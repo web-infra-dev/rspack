@@ -14,6 +14,7 @@ type Compiler = {
   };
   getInfrastructureLogger(name: string | (() => string)): Logger;
   getCache(name: string): CacheFacade;
+  worker(workerPath: string | URL, options?: WorkerOptions): Worker;
   watch(
     watchOptions: Watchpack.WatchOptions,
     handler: liteTapable.Callback<Error, Stats>,

@@ -26,3 +26,9 @@ export function registerParallelLoader(): void {}
 export function run(): Promise<never> {
   return Promise.reject(new Error('Not support browser'));
 }
+
+export class WorkerFarm {
+  constructor() {
+    throw new Error('Not support browser');
+  }
+}

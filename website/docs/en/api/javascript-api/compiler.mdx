@@ -12,6 +12,7 @@ import OutputFileSystemType from '../../types/output-file-system.mdx';
 import WatchFileSystemType from '../../types/watch-file-system.mdx';
 import CompilationType from '../../types/compilation.mdx';
 import { Collapse, CollapsePanel } from '@components/Collapse';
+import { ApiMeta, Stability } from '@components/ApiMeta';
 import { Badge } from '@theme';
 
 # Compiler
@@ -180,6 +181,97 @@ function getCache(name: string): CacheFacade;
     <CacheType />
   </CollapsePanel>
 </Collapse>
+
+### worker
+
+<ApiMeta stability={Stability.Experimental} />
+
+Binds a CommonJS module to the compiler, so that plugins can run its exports on worker threads. Threads are started on demand, shared by all compilers in the process, and ended by [compiler.close](#close).
+
+```ts
+function worker<M = Record<string, (...args: any[]) => any>>(
+  workerPath: string | URL,
+  options?: {
+    numWorkers?: number;
+    computeWorkerKey?: (
+      method: string,
+      ...args: any[]
+    ) => string | null | undefined;
+  },
+): Worker<M>;
+```
+
+- `workerPath`: Absolute path or `file:` URL of the module.
+- `options.numWorkers`: Maximum number of worker threads, capped at `os.availableParallelism() - 1`. Calls run on the main thread by default, or when it is `0`. As all compilers share the threads, the largest value requested applies.
+- `options.computeWorkerKey`: Calls that return the same key run on the same thread, so that state kept in the module can be reused. A call that returns `null` or `undefined` can run on any thread.
+
+For example, minify assets on worker threads:
+
+```js title="minify-worker.js"
+const { minify } = require('some-minifier');
+
+exports.minify = async (code, options) => (await minify(code, options)).code;
+```
+
+```js title="MinifyPlugin.js"
+const { availableParallelism } = require('node:os');
+
+class MinifyPlugin {
+  apply(compiler) {
+    const { Compilation, sources } = compiler.webpack;
+
+    compiler.hooks.thisCompilation.tap('MinifyPlugin', (compilation) => {
+      compilation.hooks.processAssets.tapPromise(
+        {
+          name: 'MinifyPlugin',
+          stage: Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE,
+        },
+        async (assets) => {
+          const worker = compiler.worker(
+            require.resolve('./minify-worker.js'),
+            {
+              numWorkers: availableParallelism() - 1,
+            },
+          );
+          const names = Object.keys(assets).filter((name) =>
+            name.endsWith('.js'),
+          );
+
+          await Promise.all(
+            names.map(async (name) => {
+              const source = assets[name].source().toString();
+              const code = await worker.run('minify', source, {
+                compress: true,
+              });
+              compilation.updateAsset(name, new sources.RawSource(code));
+            }),
+          );
+        },
+      );
+    });
+  }
+}
+```
+
+The returned worker provides a `run` method, which can be called in two ways:
+
+- `run(method, ...args)`: Calls an export of the module and resolves with its result.
+- `run({ method, args }, { transferList })`: Does the same, and moves the listed `ArrayBuffer`s to the thread instead of copying them. They can't be used by the caller afterwards.
+
+```js
+const input = new Uint8Array(4096);
+
+await worker.run(
+  { method: 'transform', args: [input] },
+  { transferList: [input.buffer] },
+);
+```
+
+Note the following when writing the module:
+
+- On worker threads, arguments and results are copied with the [structured clone algorithm](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Structured_clone_algorithm), so functions and class prototypes are not supported.
+- Use `this.webpack` to access the Rspack exports. It is not available in arrow functions.
+- If a thread exits unexpectedly, the call is retried up to 3 times and then runs on the main thread. Calls that run out of memory reject instead of running on the main thread, and calls with a non-empty `transferList` reject without a retry.
 
 ### purgeInputFileSystem
 

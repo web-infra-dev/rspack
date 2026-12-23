@@ -264,6 +264,13 @@ define.lib({
         },
       },
     }),
+    merge(nodeLibConfig, {
+      source: {
+        entry: {
+          compilerWorker: './src/worker/compiler/child.ts',
+        },
+      },
+    }),
   ],
 });
 

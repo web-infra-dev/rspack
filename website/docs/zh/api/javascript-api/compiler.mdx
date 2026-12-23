@@ -12,6 +12,7 @@ import OutputFileSystemType from '../../types/output-file-system.mdx';
 import WatchFileSystemType from '../../types/watch-file-system.mdx';
 import CompilationType from '../../types/compilation.mdx';
 import { Collapse, CollapsePanel } from '@components/Collapse';
+import { ApiMeta, Stability } from '@components/ApiMeta';
 import { Badge } from '@theme';
 
 # Compiler
@@ -180,6 +181,97 @@ function getCache(name: string): CacheFacade;
     <CacheType />
   </CollapsePanel>
 </Collapse>
+
+### worker
+
+<ApiMeta stability={Stability.Experimental} />
+
+将一个 CommonJS 模块绑定到 compiler，使插件可以在 worker 线程中运行该模块的导出方法。线程会按需启动，由进程内的所有 compiler 共享，并在调用 [compiler.close](#close) 时结束。
+
+```ts
+function worker<M = Record<string, (...args: any[]) => any>>(
+  workerPath: string | URL,
+  options?: {
+    numWorkers?: number;
+    computeWorkerKey?: (
+      method: string,
+      ...args: any[]
+    ) => string | null | undefined;
+  },
+): Worker<M>;
+```
+
+- `workerPath`：模块的绝对路径或 `file:` URL。
+- `options.numWorkers`：最大 worker 线程数，上限为 `os.availableParallelism() - 1`。默认情况下或值为 `0` 时，调用会在主线程中运行。由于所有 compiler 共享线程，实际以请求的最大值为准。
+- `options.computeWorkerKey`：返回相同 key 的调用会在同一个线程中运行，从而复用模块中保存的状态。返回 `null` 或 `undefined` 的调用可以在任意线程中运行。
+
+例如，在 worker 线程中压缩产物：
+
+```js title="minify-worker.js"
+const { minify } = require('some-minifier');
+
+exports.minify = async (code, options) => (await minify(code, options)).code;
+```
+
+```js title="MinifyPlugin.js"
+const { availableParallelism } = require('node:os');
+
+class MinifyPlugin {
+  apply(compiler) {
+    const { Compilation, sources } = compiler.webpack;
+
+    compiler.hooks.thisCompilation.tap('MinifyPlugin', (compilation) => {
+      compilation.hooks.processAssets.tapPromise(
+        {
+          name: 'MinifyPlugin',
+          stage: Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE,
+        },
+        async (assets) => {
+          const worker = compiler.worker(
+            require.resolve('./minify-worker.js'),
+            {
+              numWorkers: availableParallelism() - 1,
+            },
+          );
+          const names = Object.keys(assets).filter((name) =>
+            name.endsWith('.js'),
+          );
+
+          await Promise.all(
+            names.map(async (name) => {
+              const source = assets[name].source().toString();
+              const code = await worker.run('minify', source, {
+                compress: true,
+              });
+              compilation.updateAsset(name, new sources.RawSource(code));
+            }),
+          );
+        },
+      );
+    });
+  }
+}
+```
+
+返回的 worker 提供了 `run` 方法，支持两种调用方式：
+
+- `run(method, ...args)`：调用模块的导出方法，并返回其结果。
+- `run({ method, args }, { transferList })`：作用同上，但会将列出的 `ArrayBuffer` 转移到线程中，而不是进行拷贝。转移后调用方不能再使用它们。
+
+```js
+const input = new Uint8Array(4096);
+
+await worker.run(
+  { method: 'transform', args: [input] },
+  { transferList: [input.buffer] },
+);
+```
+
+编写该模块时，请注意以下几点：
+
+- 在 worker 线程中运行时，参数和结果通过[结构化克隆算法](https://developer.mozilla.org/zh-CN/docs/Web/API/Web_Workers_API/Structured_clone_algorithm)进行拷贝，因此不支持函数和类的原型。
+- 使用 `this.webpack` 访问 Rspack 的导出内容，箭头函数中无法使用。
+- 如果线程意外退出，调用最多会重试 3 次，之后改为在主线程中运行。若最终因内存不足而失败，则会 reject，不会在主线程中运行；`transferList` 非空的调用会直接 reject，不会重试。
 
 ### purgeInputFileSystem
 

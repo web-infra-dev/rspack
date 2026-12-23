@@ -24,6 +24,12 @@ import type { CompilationParams } from './Compilation';
 import { Compilation, getCompilationByBinding } from './Compilation';
 import { ContextModuleFactory } from './ContextModuleFactory';
 import { bindingHelpers } from './util/bindingHelpers';
+import type {
+  Worker,
+  WorkerDefaultModule,
+  WorkerOptions,
+} from './worker/compiler/Worker';
+import { WorkerFarm } from './worker/compiler/WorkerFarm';
 import { getOwnerThreadId } from './worker/pool';
 import type {
   EntryNormalized,
@@ -155,6 +161,9 @@ class Compiler {
   #registers?: binding.RegisterJsTaps;
 
   #ruleSet: RuleSetCompiler;
+
+  #workerFarm?: WorkerFarm;
+  #closed = false;
 
   hooks: CompilerHooks;
 
@@ -539,6 +548,7 @@ class Compiler {
       // Type 'void' is not assignable to type 'Watching'.
       return handler(new ConcurrentCompilationError()) as unknown as Watching;
     }
+    this.#reopen();
     this.running = true;
     this.watchMode = true;
     this.watching = new Watching(this, watchOptions as WatchOptions, handler);
@@ -560,6 +570,7 @@ class Compiler {
       return callback(new ConcurrentCompilationError());
     }
 
+    this.#reopen();
     this.modifiedFiles = options.modifiedFiles;
     this.removedFiles = options.removedFiles;
     const startTime = Date.now();
@@ -820,7 +831,33 @@ class Compiler {
     });
   }
 
+  worker<M extends Record<string, unknown> = WorkerDefaultModule>(
+    workerPath: string | URL,
+    options?: WorkerOptions,
+  ): Worker<M> {
+    if (this.isChild()) return this.root.worker<M>(workerPath, options);
+    if (!this.#workerFarm) {
+      if (this.#closed) {
+        throw new Error(
+          'compiler.worker() cannot create a worker after compiler.close()',
+        );
+      }
+      this.#workerFarm = new WorkerFarm(this);
+    }
+    return this.#workerFarm.getWorker(
+      workerPath,
+      options,
+    ) as unknown as Worker<M>;
+  }
+
+  #reopen() {
+    this.#closed = false;
+    this.#workerFarm?.reopen();
+  }
+
   close(callback: (error?: Error | null) => void) {
+    this.#closed = true;
+    this.#workerFarm?.close();
     if (this.watching) {
       // When there is still an active watching, close this #initial
       this.watching.close(() => {
@@ -841,10 +878,17 @@ class Compiler {
       }
     };
 
-    this.hooks.shutdown.callAsync((err) => {
-      if (err || this.isChild()) return instanceCallback(err);
-      this.cache.shutdown(instanceCallback);
-    });
+    const shutdown = () => {
+      this.hooks.shutdown.callAsync((err) => {
+        if (err || this.isChild()) return instanceCallback(err);
+        this.cache.shutdown(instanceCallback);
+      });
+    };
+    if (this.#workerFarm) {
+      this.#workerFarm.end().then(shutdown, shutdown);
+    } else {
+      shutdown();
+    }
   }
 
   #build(callback: (error: Error | null) => void) {
