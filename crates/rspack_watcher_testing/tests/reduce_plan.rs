@@ -11,7 +11,8 @@ use rspack_watcher::{
   testing::{
     MacosBatchFailure, MacosFlushHarness, NativeReducePlanProbe, WatchPlanTraceOp,
     WindowsPlanHarness, plan_macos_watch_entries, reduce_plan_paths, route_ancestor_remove_targets,
-    run_apply_watch_plan_trace, run_macos_batch_single_op_failure_trace, watcher_counts,
+    run_apply_watch_plan_trace, run_macos_batch_single_op_failure_trace,
+    run_macos_batch_with_parents_failure_trace, watcher_counts,
   },
 };
 use tokio::sync::mpsc;
@@ -728,6 +729,81 @@ fn macos_batch_stale_recursive_root_survives_when_replacement_sub_recursive_fail
     res.ops
   );
   assert_eq!(res.registered, vec![(ip("/repo"), true)]);
+}
+
+#[test]
+fn macos_batch_aux_parent_non_rec_failure_preserves_covering_recursive_root() {
+  // `/repo/links/pkg -> /store/pkg`: `/repo` previously had a Recursive watch;
+  // after releasing sibling dirs, desired only wants `/repo/links` (auxiliary
+  // parent with empty `member_ids`) + `/store/pkg`. A transient failure on
+  // `/repo/links` must cancel `Unwatch /repo` and mark `retained_fallback`.
+  let res = run_macos_batch_with_parents_failure_trace(
+    vec![(ip("/repo"), true), (ip("/store/pkg"), false)],
+    vec![(ip("/store/pkg"), vec![ip("/store"), ip("/repo/links")])],
+    vec![
+      (ip("/store/pkg"), false, vec![ip("/store/pkg")]),
+      (ip("/repo/links"), false, vec![]),
+    ],
+    |path, recursive| *path == ip("/repo/links") && !recursive,
+  );
+  assert!(res.retained_fallback);
+  assert!(res.stream_running);
+  assert!(res.errors.is_empty());
+  assert!(
+    !res
+      .ops
+      .contains(&WatchPlanTraceOp::Unwatch { path: ip("/repo") }),
+    "must not unwatch /repo when auxiliary parent /repo/links failed: {:?}",
+    res.ops
+  );
+  assert_eq!(
+    res.registered,
+    vec![(ip("/repo"), true), (ip("/store/pkg"), false)]
+  );
+}
+
+#[test]
+fn macos_batch_aux_parent_merged_recursive_failure_preserves_existing_parents() {
+  // Two auxiliary parents `/repo/links/a` and `/repo/links/b` are active as
+  // NonRecursive watches and get folded into `/repo/links` (Recursive, empty
+  // `member_ids`). A transient failure on `/repo/links` must retain both
+  // existing NonRecursive parent watches instead of unwatching them.
+  let res = run_macos_batch_with_parents_failure_trace(
+    vec![
+      (ip("/repo/links/a"), false),
+      (ip("/repo/links/b"), false),
+      (ip("/store"), true),
+    ],
+    vec![
+      (ip("/store/p1"), vec![ip("/store"), ip("/repo/links/a")]),
+      (ip("/store/p2"), vec![ip("/store"), ip("/repo/links/b")]),
+    ],
+    vec![
+      (ip("/store"), true, vec![ip("/store/p1"), ip("/store/p2")]),
+      (ip("/repo/links"), true, vec![]),
+    ],
+    |path, recursive| *path == ip("/repo/links") && recursive,
+  );
+  assert!(res.retained_fallback);
+  assert!(res.stream_running);
+  assert!(res.errors.is_empty());
+  assert!(
+    !res.ops.contains(&WatchPlanTraceOp::Unwatch {
+      path: ip("/repo/links/a"),
+    }) && !res.ops.contains(&WatchPlanTraceOp::Unwatch {
+      path: ip("/repo/links/b"),
+    }),
+    "must keep existing auxiliary parent watches when merged /repo/links fails: {:?}",
+    res.ops
+  );
+  assert_eq!(
+    res.registered,
+    vec![
+      (ip("/repo/links/a"), false),
+      (ip("/repo/links/b"), false),
+      (ip("/store"), true),
+    ]
+  );
 }
 
 #[test]

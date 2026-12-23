@@ -15,6 +15,7 @@ pub use reduce_plan::{
   MacosBatchFailure, MacosFlushHarness, NativeReducePlanProbe, ProbeWatchHandle, WatchPlanTraceOp,
   WindowsPlanHarness, plan_macos_watch_entries, reduce_plan_paths, route_ancestor_remove_targets,
   run_apply_watch_plan_trace, run_macos_batch_single_op_failure_trace,
+  run_macos_batch_with_parents_failure_trace,
 };
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet;

@@ -16,7 +16,7 @@ use super::{
     os_watch_path,
   },
   macos_plan::{PlannedOp, PlannedOpKind, diff_to_batch_ops, plan_macos_watches},
-  watch_plan::{covering_recursive_watch, is_notify_dir_gone},
+  watch_plan::{covering_recursive_watch, is_notify_dir_gone, is_notify_path_gone},
 };
 use crate::{
   graph::{DirId, OsWatchId},
@@ -48,6 +48,7 @@ pub(crate) struct MacosBatchError {
 pub(crate) trait MacosBatchOps {
   fn update_paths(&mut self, ops: Vec<PathOp>) -> Result<(), MacosBatchError>;
   fn is_dir_gone(&self, entry: &NativeWatchEntry, err: &notify::Error) -> bool;
+  fn is_path_gone(&self, path: &InternedPath, err: &notify::Error) -> bool;
   fn reset_watcher(&mut self);
 }
 
@@ -177,7 +178,8 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
           }
           PlannedOpKind::Watch(RecursiveMode::Recursive) => {
             // Non-limit error on a merged recursive root (e.g. unreadable parent):
-            // fall back to watching its member directories individually.
+            // preserve any active covering/fallback watches and fall back to
+            // watching uncovered members (or auxiliary parents) individually.
             let member_ids: &[OsWatchId] = desired
               .get(&failed_op.path)
               .map_or(&[], |(_, ids)| ids.as_slice());
@@ -185,6 +187,15 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
             let mut keep_non_rec: InternedPathSet = InternedPathSet::default();
             let mut extra_watches: Vec<PlannedOp> = Vec::new();
             let mut scheduled: InternedPathSet = InternedPathSet::default();
+
+            if *stream_running
+              && !ops_backend.is_path_gone(&failed_op.path, &err.source)
+              && let Some(covering) =
+                covering_recursive_watch(registered_os_watches, &failed_op.path)
+            {
+              keep_recursive.insert(covering);
+              retained_fallback = true;
+            }
 
             for &id in member_ids {
               let Some(entry) = watches.get(id) else {
@@ -218,6 +229,43 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
               }
             }
 
+            if member_ids.is_empty() && keep_recursive.is_empty() {
+              let mut aux_parents: Vec<InternedPath> = Vec::new();
+              for entry in watches.values() {
+                for parent in &entry.parent_watches {
+                  if !(parent == &failed_op.path
+                    || parent.as_path().starts_with(failed_op.path.as_path()))
+                  {
+                    continue;
+                  }
+                  if *stream_running
+                    && let Some(covering) = covering_recursive_watch(registered_os_watches, parent)
+                  {
+                    keep_recursive.insert(covering);
+                    retained_fallback = true;
+                    continue;
+                  }
+                  if *stream_running
+                    && registered_os_watches.get(parent) == Some(&RecursiveMode::NonRecursive)
+                  {
+                    keep_non_rec.insert(parent.clone());
+                    retained_fallback = true;
+                    continue;
+                  }
+                  if !desired.contains_key(parent) && scheduled.insert(parent.clone()) {
+                    aux_parents.push(parent.clone());
+                  }
+                }
+              }
+              aux_parents.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+              for parent in aux_parents {
+                extra_watches.push(PlannedOp {
+                  path: parent,
+                  kind: PlannedOpKind::Watch(RecursiveMode::NonRecursive),
+                });
+              }
+            }
+
             if !keep_recursive.is_empty() || !keep_non_rec.is_empty() {
               remaining.retain(|op| {
                 if keep_recursive.contains(&op.path)
@@ -241,33 +289,37 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
               .filter(|ids| !ids.is_empty())
               .or_else(|| fallback_members.get(&failed_op.path).map(Vec::as_slice))
               .unwrap_or(&[]);
-            // Empty `member_ids` means an auxiliary parent watch; ignore failures,
-            // except when downgrading an active Recursive root so it retries later.
-            if member_ids.is_empty()
-              && registered_os_watches.get(&failed_op.path) == Some(&RecursiveMode::Recursive)
-            {
-              retained_fallback = true;
-            }
-            let mut keep_recursive: InternedPathSet = InternedPathSet::default();
-            for &id in member_ids {
-              let Some(entry) = watches.get(id) else {
-                continue;
-              };
-              let gone = ops_backend.is_dir_gone(entry, &err.source);
-              if !gone
-                && *stream_running
-                && let Some(covering) =
-                  covering_recursive_watch(registered_os_watches, &entry.watch_path)
-              {
-                keep_recursive.insert(covering);
+
+            let covering = (*stream_running)
+              .then(|| covering_recursive_watch(registered_os_watches, &failed_op.path))
+              .flatten();
+            let mut keep_covering = false;
+
+            if member_ids.is_empty() {
+              // Auxiliary parent watch: keep any covering Recursive ancestor on
+              // transient failure without emitting DirError.
+              if covering.is_some() && !ops_backend.is_path_gone(&failed_op.path, &err.source) {
+                keep_covering = true;
                 retained_fallback = true;
-              } else {
-                on_watch_error(entry, &err.source, gone);
+              }
+            } else {
+              for &id in member_ids {
+                let Some(entry) = watches.get(id) else {
+                  continue;
+                };
+                let gone = ops_backend.is_dir_gone(entry, &err.source);
+                if !gone && covering.is_some() {
+                  keep_covering = true;
+                  retained_fallback = true;
+                } else {
+                  on_watch_error(entry, &err.source, gone);
+                }
               }
             }
-            if !keep_recursive.is_empty() {
+
+            if keep_covering && let Some(covering) = covering {
               remaining.retain(|op| {
-                !(keep_recursive.contains(&op.path)
+                !(op.path == covering
                   && matches!(
                     op.kind,
                     PlannedOpKind::Unwatch | PlannedOpKind::Watch(RecursiveMode::NonRecursive)
@@ -510,6 +562,9 @@ impl WatchEventSource for MacosEventSource {
       }
       fn is_dir_gone(&self, entry: &NativeWatchEntry, err: &notify::Error) -> bool {
         is_notify_dir_gone(entry, err)
+      }
+      fn is_path_gone(&self, path: &InternedPath, err: &notify::Error) -> bool {
+        is_notify_path_gone(path, err)
       }
       fn reset_watcher(&mut self) {
         *self.watcher =

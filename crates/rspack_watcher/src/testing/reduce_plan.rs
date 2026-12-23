@@ -262,6 +262,10 @@ impl MacosFlushHarness {
         false
       }
 
+      fn is_path_gone(&self, _path: &InternedPath, _err: &notify::Error) -> bool {
+        false
+      }
+
       fn reset_watcher(&mut self) {
         *self.reset_count += 1;
       }
@@ -392,12 +396,26 @@ pub fn run_macos_batch_single_op_failure_trace(
   initial_registered: Vec<(InternedPath, bool)>,
   watched_dirs: Vec<InternedPath>,
   desired_plan: Vec<(InternedPath, bool, Vec<InternedPath>)>,
+  fail_op: impl FnMut(&InternedPath, bool) -> bool,
+) -> MacosBatchTraceResult {
+  run_macos_batch_with_parents_failure_trace(
+    initial_registered,
+    watched_dirs.into_iter().map(|p| (p, Vec::new())).collect(),
+    desired_plan,
+    fail_op,
+  )
+}
+
+pub fn run_macos_batch_with_parents_failure_trace(
+  initial_registered: Vec<(InternedPath, bool)>,
+  watched_entries: Vec<(InternedPath, Vec<InternedPath>)>,
+  desired_plan: Vec<(InternedPath, bool, Vec<InternedPath>)>,
   mut fail_op: impl FnMut(&InternedPath, bool) -> bool,
 ) -> MacosBatchTraceResult {
   let mut dirs: SlotMap<DirId, ()> = SlotMap::with_key();
   let mut watches: SlotMap<OsWatchId, NativeWatchEntry> = SlotMap::with_key();
   let mut by_path: InternedPathMap<OsWatchId> = InternedPathMap::default();
-  for path in watched_dirs {
+  for (path, parent_watches) in watched_entries {
     let norm = normalize_dir_path(&path);
     let dir_id = dirs.insert(());
     let watch_id = watches.insert(NativeWatchEntry {
@@ -405,7 +423,10 @@ pub fn run_macos_batch_single_op_failure_trace(
       logical_path: norm.clone(),
       canonical_path: norm.clone(),
       watch_path: norm.clone(),
-      parent_watches: SmallVec::new(),
+      parent_watches: parent_watches
+        .into_iter()
+        .map(|p| normalize_dir_path(&p))
+        .collect(),
       active: true,
     });
     by_path.insert(norm, watch_id);
@@ -480,6 +501,10 @@ pub fn run_macos_batch_single_op_failure_trace(
     }
 
     fn is_dir_gone(&self, _entry: &NativeWatchEntry, _err: &notify::Error) -> bool {
+      false
+    }
+
+    fn is_path_gone(&self, _path: &InternedPath, _err: &notify::Error) -> bool {
       false
     }
 

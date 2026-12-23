@@ -185,8 +185,16 @@ fn is_notify_error_missing(err: &notify::Error) -> bool {
   not(any(target_os = "macos", target_os = "windows", feature = "testing")),
   allow(dead_code)
 )]
+pub(crate) fn is_notify_path_gone(path: &InternedPath, err: &notify::Error) -> bool {
+  is_notify_error_missing(err) || !os_dir_path(path).is_dir()
+}
+
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
 pub(crate) fn is_notify_dir_gone(entry: &NativeWatchEntry, err: &notify::Error) -> bool {
-  is_notify_error_missing(err) || !os_dir_path(&entry.logical_path).is_dir()
+  is_notify_path_gone(&entry.logical_path, err)
 }
 
 #[cfg_attr(not(any(target_os = "windows", feature = "testing")), allow(dead_code))]
