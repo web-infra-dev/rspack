@@ -1900,8 +1900,11 @@ impl ConcatenatedModule {
         let root_module = self.root_module_ctxt.id;
         let module_set: IdentifierIndexSet = self.modules.iter().map(|item| item.id).collect();
 
-        let mut list = vec![];
+        // External imports can push the list past the inner module count.
+        // Match Vec's growth steps so the next push doesn't double an arbitrary capacity.
+        let mut list = Vec::with_capacity(module_set.len().next_power_of_two().max(4));
         let mut exists_entries = IdentifierMap::default();
+        exists_entries.reserve(module_set.len());
         exists_entries.insert(
           root_module,
           MergedConcatenatedImport {
