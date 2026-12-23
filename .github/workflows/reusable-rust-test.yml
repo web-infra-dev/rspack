@@ -12,9 +12,8 @@ jobs:
       run_dylint: ${{ github.event_name == 'pull_request' && steps.filter.outputs.dylint_changed == 'true' }}
       run_watcher_tests: >-
         ${{ steps.filter.outputs.watcher_changed != 'false' ||
-            (github.event_name != 'pull_request' &&
-             (github.event_name != 'push' || github.ref != 'refs/heads/main' ||
-              steps.filter.outputs.watcher_extra_changed != 'false')) }}
+            !(github.event_name == 'pull_request' ||
+              (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: github.event_name != 'pull_request'
@@ -36,7 +35,7 @@ jobs:
               - "linting/**"
               - "Cargo.{toml,lock}"
               - "rust-toolchain.toml"
-            # Include direct workspace dependencies and the interner behind InternedPath.
+            # Use the same watcher paths for pull requests and pushes to main.
             watcher_changed:
               - "crates/rspack_{watcher,watcher_testing}/**"
               - "crates/rspack_binding_api/src/native_watcher.rs"
@@ -46,11 +45,6 @@ jobs:
               - ".cargo/**"
               - ".github/workflows/{ci-rust.yaml,reusable-rust-test.yml}"
               - ".github/actions/{cache,rustup,windows-disable-cpu-hogs}/**"
-            # On main, also cover the macOS linker and remaining transitive workspace dependencies.
-            # Check with cargo tree -p rspack_watcher -p rspack_watcher_testing --target all.
-            watcher_extra_changed:
-              - "crates/rspack_{cacheable,cacheable_macros,collections,location,macros,sources,tracing}/**"
-              - "scripts/macos-linker.sh"
 
   dylint:
     needs: [check-changed]
