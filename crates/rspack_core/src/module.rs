@@ -1003,15 +1003,22 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     exports_info_artifact: &ExportsInfoArtifact,
     strict: bool,
   ) -> ExportsType {
-    module_graph_cache.cached_get_exports_type((self.identifier(), strict), || {
+    let meta = self.build_meta();
+    let resolve = || {
       get_exports_type_impl(
         self.identifier(),
-        self.build_meta(),
+        meta,
         module_graph,
         exports_info_artifact,
         strict,
       )
-    })
+    };
+    // Only non-strict dynamic exports need a graph lookup for __esModule.
+    if !strict && matches!(meta.exports_type(), BuildMetaExportsType::Dynamic) {
+      module_graph_cache.cached_dynamic_exports_type(self.identifier(), resolve)
+    } else {
+      resolve()
+    }
   }
 
   fn get_strict_esm_module(&self) -> bool {
