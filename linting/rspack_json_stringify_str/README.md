@@ -1,7 +1,9 @@
 # rspack_json_stringify_str
 
 Use `rspack_util::json_stringify_str` to quote and escape a single Rust string.
-It calls `json_escape_simd::escape` directly and returns a `String`.
+Only this helper should call `json_escape_simd::escape` directly, so callers
+can share the same implementation. Use `json_escape_simd::escape_into` when
+appending a quoted string to an existing byte buffer.
 
 ```rust
 let name = String::from("main");

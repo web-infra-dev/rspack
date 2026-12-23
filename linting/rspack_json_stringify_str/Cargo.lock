@@ -2444,6 +2444,7 @@ dependencies = [
  "clippy_utils",
  "dylint_linting",
  "dylint_testing",
+ "json-escape-simd",
  "rspack_util",
  "serde_json",
  "simd-json",

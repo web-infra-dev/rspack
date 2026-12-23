@@ -63,5 +63,21 @@ LL |   let _ = rspack_util::json_stringify_pretty(borrowed);
    |
    = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
 
-error: aborting due to 8 previous errors
+error: direct call to `json_escape_simd::escape`
+  --> $DIR/ui.rs:34:11
+   |
+LL |   let _ = quote(&owned);
+   |           ^^^^^^^^^^^^^
+   |
+   = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
+
+error: direct call to `json_escape_simd::escape`
+  --> $DIR/ui.rs:40:3
+   |
+LL |   json_escape_simd::escape(value)
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
+
+error: aborting due to 10 previous errors
 
