@@ -57,8 +57,16 @@ impl Cache {
       path.to_path_buf().into_boxed_path(),
       parent,
     )));
-    self.paths.insert(data.clone());
-    data
+    // A concurrent miss may have inserted a different Arc. Weak links
+    // must point to the node retained by the cache.
+    if self.paths.insert(data.clone()) {
+      return data;
+    }
+    self
+      .paths
+      .get((hash, path).borrow() as &dyn CacheKey)
+      .map(|cached| cached.clone())
+      .unwrap_or(data)
   }
 
   pub async fn tsconfig<'a, F, Fut>(
@@ -360,8 +368,18 @@ impl CachedPathImpl {
       let _ = self.node_modules.set(Arc::downgrade(&path.0));
       path
     };
-    // Replay missing dependencies on cache hits as well.
-    child.is_dir(cache.fs.as_ref(), ctx).await.then_some(child)
+    if child
+      .meta(cache.fs.as_ref())
+      .await
+      .is_some_and(|meta| meta.is_dir)
+    {
+      Some(child)
+    } else {
+      // A missing directory or a file in its place can become a closer
+      // module directory. Track it on cold and warm lookups alike.
+      ctx.add_missing_dependency(child.as_ref());
+      None
+    }
   }
 
   /// Find package.json of a path by traversing parent directories.

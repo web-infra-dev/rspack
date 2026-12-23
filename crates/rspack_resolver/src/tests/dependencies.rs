@@ -11,7 +11,9 @@ mod warm_cache_missing_dependencies {
 
   fn file_system() -> MemoryFS {
     MemoryFS::new(&[
-      ("/a/b/c/some.js", ""), // makes /a/b/c and /a/b real dirs; neither has node_modules
+      // The closest node_modules is a file. The next candidate is absent.
+      ("/a/b/c/some.js", ""),
+      ("/a/b/c/node_modules", ""),
       ("/a/node_modules/module/index.js", ""),
     ])
   }
@@ -46,7 +48,7 @@ mod warm_cache_missing_dependencies {
       ctx_cold.missing_dependencies, ctx_warm.missing_dependencies,
     );
 
-    // enhanced-resolve lists traversed-but-absent node_modules dirs in missingDependencies
+    // Replacing either candidate with a directory can change resolution.
     for dir in ["/a/b/c/node_modules", "/a/b/node_modules"] {
       assert!(
         ctx_warm
