@@ -368,6 +368,12 @@ impl Dependency for ESMImportSpecifierDependency {
       return self.get_referenced_exports_in_destructuring(None);
     }
 
+    // Only default imports and calls with a receiver depend on the target's exports type.
+    let is_default = ids[0] == "default";
+    if !is_default && (!self.call || self.direct_import) {
+      return self.get_referenced_exports_in_destructuring(Some(ids));
+    }
+
     let module = module_graph
       .get_module_by_dependency_id(&self.id)
       .expect("should have module");
@@ -385,9 +391,7 @@ impl Dependency for ESMImportSpecifierDependency {
       strict,
     );
 
-    if let Some(id) = ids.first()
-      && id == "default"
-    {
+    if is_default {
       match exports_type {
         ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
           if ids.len() == 1 {
