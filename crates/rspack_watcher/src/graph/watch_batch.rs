@@ -322,9 +322,7 @@ impl WatcherEngine {
     }
     self.suppress_masked_attach_removals();
     self.finish_watch_removals(deferred_close, ignored_demote_paths);
-    for sub_id in deferred_sub_closes {
-      self.close_sub(sub_id);
-    }
+    self.close_subs(deferred_sub_closes);
     self.run_cycle_gc_if_needed();
     self.recover_absent_readable_dirs();
     self.dispatch_queue.extend(deferred_initial_missing);
@@ -582,6 +580,7 @@ impl WatcherEngine {
     deferred: Vec<LogicalSub>,
     ignored_demote_paths: &InternedPathSet,
   ) {
+    let mut to_close = Vec::with_capacity(deferred.len() * 2);
     for lsub in deferred {
       if let Some(target_sub) = lsub.target_sub
         && let Some(sub) = self.subs.get(target_sub)
@@ -591,12 +590,11 @@ impl WatcherEngine {
         self.demote_dir_to_active_ancestor(dir_id, ignored_demote_paths);
       }
       if let Some(sub) = lsub.target_sub {
-        self.close_sub(sub);
+        to_close.push(sub);
       }
-      for hop in lsub.hop_subs {
-        self.close_sub(hop);
-      }
+      to_close.extend(lsub.hop_subs);
     }
+    self.close_subs(to_close);
     self.run_cycle_gc_if_needed();
   }
 

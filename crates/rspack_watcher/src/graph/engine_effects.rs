@@ -257,9 +257,7 @@ impl WatcherEngine {
   pub(crate) fn apply_effects(&mut self, effects: Vec<DirEffect>) {
     let mut close_stack = Vec::new();
     self.collect_effects_into_stack(effects, &mut close_stack);
-    while let Some(sub_id) = close_stack.pop() {
-      self.close_sub(sub_id);
-    }
+    self.close_subs(close_stack);
   }
 
   pub(crate) fn collect_effects_into_stack(

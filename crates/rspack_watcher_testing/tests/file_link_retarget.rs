@@ -557,3 +557,81 @@ async fn retained_file_through_ignored_symlink_hop_rebinds_on_next_watch() {
     watcher.close().await.expect("close");
   }
 }
+
+#[tokio::test]
+async fn bulk_removing_missing_under_shared_symlink_hop_preserves_remaining_watchers() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("root").assert_utf8();
+  let real_dir = root.join("real");
+  let link_dir = root.join("link");
+  fs::create_dir(&real_dir).expect("mkdir real");
+  symlink(&real_dir, &link_dir).expect("symlink link -> real");
+  #[cfg(target_os = "macos")]
+  tokio::time::sleep(Duration::from_millis(500)).await;
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: true,
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    Default::default(),
+  );
+  let (tx, mut rx) = mpsc::unbounded_channel();
+  let retained = link_dir.join("retained.js");
+  let bulk_missing: Vec<InternedPath> = (0..4_000)
+    .map(|i| InternedPath::from(link_dir.join(format!("missing_{i}.js"))))
+    .collect();
+
+  let mut initial_missing = bulk_missing.clone();
+  initial_missing.push(InternedPath::from(&retained));
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (initial_missing.into_iter(), std::iter::empty()),
+      std::time::SystemTime::now(),
+      Box::new(Recorder(tx.clone())),
+      Box::new(Recorder(tx.clone())),
+    )
+    .await;
+
+  // Batch-remove 4,000 missing dependencies sharing the same symlink hop while retaining one.
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), bulk_missing.into_iter()),
+      std::time::SystemTime::now(),
+      Box::new(Recorder(tx.clone())),
+      Box::new(Recorder(tx.clone())),
+    )
+    .await;
+  tokio::time::sleep(Duration::from_millis(100)).await;
+  while rx.try_recv().is_ok() {}
+
+  // The retained subscription under the shared hop must still fire when created on disk.
+  fs::write(real_dir.join("retained.js"), "ok").expect("create retained.js");
+  expect_batch(
+    &mut rx,
+    &[&retained],
+    "retained missing dep under shared symlink hop must still fire after bulk removal",
+  )
+  .await;
+
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (
+        std::iter::empty(),
+        std::iter::once(InternedPath::from(&retained)),
+      ),
+      std::time::SystemTime::now(),
+      Box::new(Recorder(tx.clone())),
+      Box::new(Recorder(tx)),
+    )
+    .await;
+  assert_eq!(watcher.index_sizes(), (0, 0));
+  watcher.close().await.expect("close");
+}
