@@ -659,7 +659,6 @@ impl CopyRspackPlugin {
             return Ok(None);
           }
 
-          // TODO err handler
           diagnostics
             .lock()
             .expect("failed to obtain lock of `diagnostics`")

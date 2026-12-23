@@ -98,29 +98,6 @@ pub struct CssExtractOptions {
   pub enforce_relative: bool,
 }
 
-// impl PartialEq for CssExtractOptions {
-//   fn eq(&self, other: &Self) -> bool {
-//     let equal = self.ignore_order == other.ignore_order
-//       && self.insert == other.insert
-//       && self.attributes == other.attributes
-//       && self.link_type == other.link_type
-//       && self.runtime == other.runtime
-//       && self.pathinfo == other.pathinfo;
-
-//     if !equal {
-//       return false;
-//     }
-
-//     // TODO: function eq
-//     match (self.filename.template(), self.chunk_filename.template()) {
-//       (None, None) => return true,
-//       (None, Some(_)) => return false,
-//       (Some(_), None) => return false,
-//       (Some(a), Some(b)) => a == b,
-//     }
-//   }
-// }
-
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum InsertType {
   Fn(String),

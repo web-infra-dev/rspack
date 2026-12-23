@@ -309,7 +309,8 @@ async fn optimize_code_generation(
       })
       .collect::<Vec<_>>();
 
-    let mut used_name_tasks = vec![];
+    let mut used_name_tasks =
+      Vec::with_capacity(batch.iter().map(|(changes, _)| changes.len()).sum());
     for (changes, nested_exports) in batch {
       used_name_tasks.extend(changes);
       queue.extend(nested_exports);
