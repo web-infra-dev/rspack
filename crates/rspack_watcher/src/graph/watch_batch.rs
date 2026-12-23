@@ -192,7 +192,6 @@ impl WatcherEngine {
 
     let tx = self.engine_tx.clone();
     let ignored = Arc::clone(&self.ignored);
-    let follow_symlinks = self.follow_symlinks;
     super::spawn_detached(async move {
       let add_count = add_files.len() + add_dirs.len() + add_missing.len();
       let mut all_requests = Vec::with_capacity(add_count + retained_rebinds.len());
@@ -211,8 +210,10 @@ impl WatcherEngine {
 
       let mut ignored_cache: FxHashMap<InternedPath, bool> = FxHashMap::default();
       let mut rebinds = Vec::with_capacity(all_requests.len().saturating_sub(add_count));
-      let hop_updates = if follow_symlinks && !all_requests.is_empty() {
-        let (resolved_batch, hop_updates) = resolve_links_batch(all_requests).await;
+      let hop_updates = if let Some(resolver) = resolver
+        && !all_requests.is_empty()
+      {
+        let (resolved_batch, hop_updates) = resolve_links_batch(all_requests, resolver).await;
         for (idx, (kind, logical, paths, unreachable)) in resolved_batch.into_iter().enumerate() {
           let is_add = idx < add_count;
           if is_add && is_ignored_cached(&ignored, logical.as_interned(), &mut ignored_cache).await
