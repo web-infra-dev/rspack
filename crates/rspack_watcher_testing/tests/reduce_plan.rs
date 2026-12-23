@@ -807,6 +807,50 @@ fn macos_batch_aux_parent_merged_recursive_failure_preserves_existing_parents() 
 }
 
 #[test]
+fn macos_batch_mixed_real_and_aux_parent_recursive_failure_preserves_aux_parent() {
+  // `/repo` (Recursive) merges both real dir `/repo/src` (`member_ids` non-empty)
+  // and auxiliary symlink parent `/repo/links` (from `/store/pkg`). A transient
+  // failure on `/repo` must install `/repo/src` AND retain `/repo/links` instead
+  // of unwatching `/repo/links`.
+  let res = run_macos_batch_with_parents_failure_trace(
+    vec![
+      (ip("/store/pkg"), false),
+      (ip("/store"), false),
+      (ip("/repo/links"), false),
+    ],
+    vec![
+      (ip("/store/pkg"), vec![ip("/store"), ip("/repo/links")]),
+      (ip("/repo/src"), vec![ip("/repo")]),
+    ],
+    vec![
+      (ip("/store/pkg"), false, vec![ip("/store/pkg")]),
+      (ip("/store"), false, vec![]),
+      (ip("/repo"), true, vec![ip("/repo/src")]),
+    ],
+    |path, recursive| *path == ip("/repo") && recursive,
+  );
+  assert!(res.retained_fallback);
+  assert!(res.stream_running);
+  assert!(res.errors.is_empty());
+  assert!(
+    !res.ops.contains(&WatchPlanTraceOp::Unwatch {
+      path: ip("/repo/links"),
+    }),
+    "must not unwatch auxiliary parent /repo/links when mixed /repo fails: {:?}",
+    res.ops
+  );
+  assert_eq!(
+    res.registered,
+    vec![
+      (ip("/repo/links"), false),
+      (ip("/repo/src"), false),
+      (ip("/store"), false),
+      (ip("/store/pkg"), false),
+    ]
+  );
+}
+
+#[test]
 fn windows_plan_hysteresis_reuses_recursive_roots_across_limit_boundary() {
   let mut harness = WindowsPlanHarness::new(10);
   // 3 siblings under /repo/g1 + 8 independent dirs = 11 > limit 10.

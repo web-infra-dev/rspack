@@ -229,41 +229,39 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
               }
             }
 
-            if member_ids.is_empty() && keep_recursive.is_empty() {
-              let mut aux_parents: Vec<InternedPath> = Vec::new();
-              for entry in watches.values() {
-                for parent in &entry.parent_watches {
-                  if !(parent == &failed_op.path
-                    || parent.as_path().starts_with(failed_op.path.as_path()))
-                  {
-                    continue;
-                  }
-                  if *stream_running
-                    && let Some(covering) = covering_recursive_watch(registered_os_watches, parent)
-                  {
-                    keep_recursive.insert(covering);
-                    retained_fallback = true;
-                    continue;
-                  }
-                  if *stream_running
-                    && registered_os_watches.get(parent) == Some(&RecursiveMode::NonRecursive)
-                  {
-                    keep_non_rec.insert(parent.clone());
-                    retained_fallback = true;
-                    continue;
-                  }
-                  if !desired.contains_key(parent) && scheduled.insert(parent.clone()) {
-                    aux_parents.push(parent.clone());
-                  }
+            let mut aux_parents: Vec<InternedPath> = Vec::new();
+            for entry in watches.values() {
+              for parent in &entry.parent_watches {
+                if !(parent == &failed_op.path
+                  || parent.as_path().starts_with(failed_op.path.as_path()))
+                {
+                  continue;
+                }
+                if *stream_running
+                  && let Some(covering) = covering_recursive_watch(registered_os_watches, parent)
+                {
+                  keep_recursive.insert(covering);
+                  retained_fallback = true;
+                  continue;
+                }
+                if *stream_running
+                  && registered_os_watches.get(parent) == Some(&RecursiveMode::NonRecursive)
+                {
+                  keep_non_rec.insert(parent.clone());
+                  retained_fallback = true;
+                  continue;
+                }
+                if !desired.contains_key(parent) && scheduled.insert(parent.clone()) {
+                  aux_parents.push(parent.clone());
                 }
               }
-              aux_parents.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-              for parent in aux_parents {
-                extra_watches.push(PlannedOp {
-                  path: parent,
-                  kind: PlannedOpKind::Watch(RecursiveMode::NonRecursive),
-                });
-              }
+            }
+            aux_parents.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+            for parent in aux_parents {
+              extra_watches.push(PlannedOp {
+                path: parent,
+                kind: PlannedOpKind::Watch(RecursiveMode::NonRecursive),
+              });
             }
 
             if !keep_recursive.is_empty() || !keep_non_rec.is_empty() {
