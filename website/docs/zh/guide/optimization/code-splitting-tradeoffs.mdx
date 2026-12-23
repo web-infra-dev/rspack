@@ -1,0 +1,91 @@
+---
+description: 用四个页面比较 Rspack、webpack、Rollup、Vite、Rolldown、Turbopack 和 Parcel 如何在请求数、重复打包和按需加载之间做取舍。
+---
+
+# 代码分割的取舍
+
+销售报表和库存报表都有图表，也都支持导出 CSV。从销售报表切到库存报表，浏览器只请求了一个 JS 文件。图表和导出代码会再下载一遍吗？
+
+要回答这个问题，得看看这个文件里装了什么。
+
+## 拆包的「不可能三角」
+
+假设一个后台系统用 [`import()`](/guide/optimization/code-splitting) 按需加载四个页面。每页都有自己的代码，还会引入下面的模块。
+
+| 页面     | 引入的模块     |
+| -------- | -------------- |
+| 销售报表 | 图表、CSV 导出 |
+| 库存报表 | 图表、CSV 导出 |
+| 趋势页   | 图表           |
+| 订单页   | CSV 导出       |
+
+拆包时，我们希望请求尽量少、每个模块只打包一次、每页只下载需要的代码。在这个例子里，三者无法兼得。
+
+- **图表和导出各打一个包。** 没有重复，也不会多下载代码，但首次打开销售报表要发 3 个请求，分别加载页面、图表和导出。
+- **把每个页面和它的依赖打包在一起。** 每页只需 1 个请求，但图表和导出在产物中各有 3 份。切换报表时，两个模块都会再下载一遍。
+- **把图表和导出合成一个共享包。** 销售报表只需 2 个请求，两个模块也都只有一份。但只看趋势的用户也要下载导出代码，订单页则多下载了图表。
+
+浏览器下载的是整个文件。如果既要避免重复打包，又要避免多下载代码，**只有被完全相同的一组页面使用的模块，才能放进同一个文件**。大型应用里，页面之间共享依赖的组合越多，就越容易出现大量小文件。
+
+## Rspack 的取舍
+
+Rspack 的 `SplitChunksPlugin` 允许保留少量重复，避免为每个小模块多发一个请求。在这个例子里，**只有两张报表共享图表和导出代码**，趋势页和订单页各自保留需要的模块。
+
+```text
+sales.js ─────┐
+              ├─ charts-csv.js
+inventory.js ─┘
+trends.js（含图表）
+orders.js（含 CSV 导出）
+```
+
+假设图表和导出模块各有 12,000 字节，都没达到生产模式下 [`splitChunks.minSize`](/plugins/split-chunks-plugin#splitchunksminsize) 默认的 20,000 字节。默认开启的 [`splitChunks.dedupDepth`](/plugins/split-chunks-plugin#splitchunksdedupdepth) 让 Rspack 再找一轮，看看哪些页面同时用到了这两个模块。对两张报表来说，能共享的代码加起来有 24,000 字节，足够拆成一个包。
+
+打包结果中有两份图表代码。用户会下载几份？
+
+- **先看销售报表，再看库存报表**，图表只下载一次。打开销售报表要发 2 个请求，切换时只下载库存报表自己的代码。
+- **先看趋势页，再看销售报表**，图表会下载两次。趋势页只需 1 个请求，但打开销售报表时，共享包里又带了一份图表代码。
+
+## 不同打包工具的默认拆法
+
+我们用这四个页面做了对比，图表和导出模块仍各占 12,000 字节。无论用哪种工具打包，从销售报表切到库存报表时，浏览器都只发了 **1 个新请求**。
+
+| 打包工具                     | 销售报表 → 库存报表                     |
+| ---------------------------- | --------------------------------------- |
+| webpack 5、Turbopack、Parcel | 首次 1 个请求，切换时重复下载两个模块   |
+| Rspack                       | 首次 2 个请求，切换时只下载新页面的代码 |
+| Rollup、Vite 8、Rolldown     | 首次 3 个请求，切换时只下载新页面的代码 |
+
+只统计页面及其依赖的 JS 请求，不计应用入口和框架代码。把两个模块分别增大到 32,000 字节后，所有工具都为它们各生成了一个独立的共享包。
+
+<details>
+<summary>测试版本和方法</summary>
+
+Rspack 2.3.7、webpack 5.114.2、Rollup 4.71.1、Vite 8.4.5、Rolldown 1.5.1、Next.js 16.5.3（Turbopack）和 Parcel 2.16.4。
+
+入口通过四个独立的 `import()` 加载页面。每页用静态 `import` 引入表中的模块，再打印页面名。两个模块分别给 `globalThis` 上的不同属性赋值，用字符串把各自的源码补到指定字节数。
+
+各工具都用默认分包配置。Rollup 和 Rolldown 输出 ES 模块，Turbopack 通过 Next.js 客户端组件加载同一入口。在 Chrome 中从空缓存开始，检查每次打开页面时请求的 JS 文件及其内容。这里比较的是文件如何拆分，字符串的源码大小无法代表实际传输量。
+
+</details>
+
+### 为什么结果不同
+
+- **Rspack 和 [webpack](https://webpack.js.org/plugins/split-chunks-plugin/#splitchunksdedupdepth)** 都用 `SplitChunksPlugin` 控制共享包的大小和请求数。生产模式下，Rspack 的 `dedupDepth` 默认为 `1`，webpack 默认为 `0`。把 webpack 的值改为 `1` 后，两者在这个例子里拆出了相同的包。
+- **[Rollup](https://rollupjs.org/configuration-options/#output-experimentalminchunksize) 和 [Rolldown](https://rolldown.rs/in-depth/automatic-code-splitting#common-chunks)** 会把同一组入口共用的模块放在一起。使用图表和导出的页面不完全相同，所以两个模块各自成包。[Vite 8](https://vite.dev/guide/build#chunking-strategy) 使用 Rolldown。要减少小文件，Rollup 可以调高 `experimentalMinChunkSize`，允许部分入口多加载代码。Rolldown 可以启用 [`inlineChunks`](https://rolldown.rs/in-depth/inline-chunks)，把小的共享模块复制到引用它们的文件里。
+- **[Turbopack](https://nextjs.org/docs/app/api-reference/config/next-config-js/turbopackChunking)** 会权衡合并能省多少请求，以及切换页面时可能多下载多少代码。`requestCost` 越高，越倾向于合并。
+- **[Parcel](https://parceljs.org/features/code-splitting/#configuration)** 在共享包太小或并行请求过多时，会把模块放回使用它们的包里。
+
+## 大型应用该怎么选
+
+如果用户通常只打开一个页面，优先看首次访问的请求数和传输量。如果用户经常切换页面，还要看哪些代码会重复下载。
+
+**当大量路由的依赖有重叠，又不完全相同时，值得评估 Rspack。** 它可以让一部分页面复用代码，又不用让其他页面下载整个共享包。
+
+在[两个大型项目](/blog/announcing-2-3#split-chunks)中，启用 `dedupDepth: 1` 后，产物经 Brotli 压缩后的总体积分别减少了 2.4% 和 9.9%。具体到一次访问，能省多少流量还要看用户打开了哪些页面。
+
+回到报表的例子。如果用户经常从趋势页进入销售报表，可以把 `minSize` 降到 `12000`。这样图表就能单独缓存，代价是首次打开趋势页要多发 1 个请求。也可以通过 [`cacheGroups`](/plugins/split-chunks-plugin#splitchunkscachegroups) 只调整特定模块的阈值。
+
+按用户最常见的访问顺序打开页面，在浏览器的网络面板里比较调整前后的请求数、传输量和加载时间。
+
+关于这些取舍对长期缓存的影响，可以看 Tobias Koppers 的演讲 [Chunking](https://gitnation.com/contents/turbopack-updates-3607)。
