@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use rspack_core::{Compilation, ConcatenatedModule};
+use rspack_core::{Compilation, ConcatenatedModule, OptimizationBailoutItem};
 use rspack_fs::{MemoryFileSystem, WritableFileSystem};
 
 const CONCAT_GROUPS: usize = 160;
@@ -12,156 +12,93 @@ const CONCAT_LOCAL_MODULES_PER_ROOT: usize = 8;
 const CONCAT_LAZY_PANELS_PER_ROOT: usize = 3;
 
 #[derive(Clone, Copy)]
-enum ConcatenationBenchmarkTopology {
-  DisjointGroups,
-  SharedRoots(SharedRootsTopology),
-}
-
-#[derive(Clone, Copy)]
-enum SharedRootsTopology {
-  Standard,
+pub(super) enum ConcatenationBenchmarkCase {
+  // One entry imports every chain, producing a single large group.
+  SingleGroup,
+  // Each async route absorbs its local chain and keeps its imports of shared modules.
+  SharedRoots,
+  // An eval blocker and lazy panels leave route entries ungrouped, so the
+  // plugin also captures deferred bailout diagnostics for their imports.
   Bailouts,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct ConcatenationBenchmarkCase {
-  pub(super) name: &'static str,
-  pub(super) setup_label: &'static str,
-  topology: ConcatenationBenchmarkTopology,
-}
-
 impl ConcatenationBenchmarkCase {
-  pub(super) fn assert_groups(&self, compilation: &Compilation) {
-    // Validate the groups once, before timing the hook. Each size includes the root.
-    let (expected_groups, group_size) = match self.topology {
-      // The single entry can absorb every group entry and its entire chain.
-      ConcatenationBenchmarkTopology::DisjointGroups => {
-        (1, 1 + CONCAT_GROUPS * (1 + CONCAT_MODULES_PER_GROUP))
+  pub(super) fn name(self) -> &'static str {
+    match self {
+      Self::SingleGroup => "rust@create_concatenate_module",
+      Self::SharedRoots => "rust@create_concatenate_module_shared_roots",
+      Self::Bailouts => "rust@create_concatenate_module_bailouts",
+    }
+  }
+
+  pub(super) async fn prepare(self, fs: &MemoryFileSystem) {
+    match self {
+      Self::SingleGroup => prepare_single_group(fs).await,
+      Self::SharedRoots | Self::Bailouts => {
+        prepare_shared_roots(fs, matches!(self, Self::Bailouts)).await;
       }
-      ConcatenationBenchmarkTopology::SharedRoots(topology) => {
-        let size = match topology {
-          SharedRootsTopology::Standard => 1 + CONCAT_LOCAL_MODULES_PER_ROOT,
-          // The blocker keeps the chain out of the entry. Only locals not shared
-          // with the lazy panels can be grouped together.
-          SharedRootsTopology::Bailouts => {
-            CONCAT_LOCAL_MODULES_PER_ROOT - (CONCAT_LAZY_PANELS_PER_ROOT + 1)
-          }
-        };
-        (CONCAT_SHARED_ROOTS, size)
-      }
+    }
+  }
+
+  pub(super) fn assert_result(self, compilation: &Compilation) {
+    // Check the group shape and diagnostic path once, outside the timed hook.
+    let (expected_groups, group_size) = match self {
+      Self::SingleGroup => (1, 1 + CONCAT_GROUPS * (1 + CONCAT_MODULES_PER_GROUP)),
+      Self::SharedRoots => (CONCAT_SHARED_ROOTS, 1 + CONCAT_LOCAL_MODULES_PER_ROOT),
+      // Only the locals not shared with the lazy panels form a group.
+      Self::Bailouts => (
+        CONCAT_SHARED_ROOTS,
+        CONCAT_LOCAL_MODULES_PER_ROOT - (CONCAT_LAZY_PANELS_PER_ROOT + 1),
+      ),
     };
+    let graph = compilation.get_module_graph();
     let mut groups = 0;
-    for (_, module) in compilation.get_module_graph().modules() {
+    for (_, module) in graph.modules() {
       if let Some(group) = module.downcast_ref::<ConcatenatedModule>() {
         assert_eq!(
           group.get_modules().len(),
           group_size,
           "{}: unexpected group size for {}",
-          self.setup_label,
+          self.name(),
           group.get_root()
         );
         groups += 1;
       }
     }
     assert_eq!(
-      groups, expected_groups,
+      groups,
+      expected_groups,
       "{}: unexpected group count",
-      self.setup_label
+      self.name()
+    );
+    let has_deferred_bailouts = graph.modules().any(|(id, _)| {
+      graph
+        .get_optimization_bailout(id)
+        .iter()
+        .any(|item| matches!(item, OptimizationBailoutItem::Deferred { .. }))
+    });
+    assert_eq!(
+      has_deferred_bailouts,
+      matches!(self, Self::Bailouts),
+      "{}: unexpected deferred bailouts",
+      self.name()
     );
   }
 }
 
-pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 3] = [
-  // Disjoint-groups benchmark (160 groups x 12 modules):
-  //
-  //   index.js
-  //     +--static--> group-0/entry.js --imports all--> m0 ... m11
-  //     |                                         chain: m11 -> ... -> m1 -> m0
-  //     +--static--> group-1/entry.js --imports all--> m0 ... m11
-  //     `-- ... --> group-159/entry.js
-  //
-  // All chains stay in the initial chunk and form one large group with the entry.
-  ConcatenationBenchmarkCase {
-    name: "rust@create_concatenate_module",
-    setup_label: "create_concatenate_module setup",
-    topology: ConcatenationBenchmarkTopology::DisjointGroups,
-  },
-  // Shared-roots benchmark (192 route chunks, 128 shared modules, window size 16):
-  //
-  //   index.js
-  //     +--import()--> route-0/entry.js
-  //     |                +--static--> local-7 -> ... -> local-1 -> local-0
-  //     |                `--static--> { shared-0,  ..., shared-15 }
-  //     +--import()--> route-1/entry.js
-  //     |                +--static--> local-7 -> ... -> local-1 -> local-0
-  //     |                `--static--> { shared-1,  ..., shared-16 }
-  //     `-- ... ----> route-191/entry.js
-  //
-  //                           route-0 -----+
-  //                           route-128 ---+--> shared-0 --> multiple route chunks
-  //                           ... ---------+
-  //
-  // Each route absorbs its local chain. The shared modules span multiple chunks and stay separate.
-  ConcatenationBenchmarkCase {
-    name: "rust@create_concatenate_module_shared_roots",
-    setup_label: "create_concatenate_module_shared_roots setup",
-    topology: ConcatenationBenchmarkTopology::SharedRoots(SharedRootsTopology::Standard),
-  },
-  // Bailout-heavy variant: keep the shared-root graph above, then add this subtree to every route:
-  //
-  //   route-N/entry.js
-  //     +--static----> local-7 -> ... -> local-0
-  //     +--static----> blocker.js [eval] --static--> local-7
-  //     +--import()--> panel-0.js --static--> { local-0, local-1 }
-  //     +--import()--> panel-1.js --static--> { local-1, local-2 }
-  //     `--import()--> panel-2.js --static--> { local-2, local-3 }
-  //
-  // `eval` makes the blocker ineligible for concatenation, while the panels place local modules in
-  // additional async chunks. The ungrouped route entries also exercise bailout snapshot capture.
-  // Compare this larger graph against its own baseline to account for the extra modules and chunks.
-  ConcatenationBenchmarkCase {
-    name: "rust@create_concatenate_module_bailouts",
-    setup_label: "create_concatenate_module_bailouts setup",
-    topology: ConcatenationBenchmarkTopology::SharedRoots(SharedRootsTopology::Bailouts),
-  },
-];
-
-pub(super) async fn prepare_concatenation_benchmark_case(
-  case: ConcatenationBenchmarkCase,
-  fs: &MemoryFileSystem,
-) {
-  match case.topology {
-    ConcatenationBenchmarkTopology::DisjointGroups => {
-      prepare_large_concatenation_case(CONCAT_GROUPS, CONCAT_MODULES_PER_GROUP, fs).await;
-    }
-    ConcatenationBenchmarkTopology::SharedRoots(topology) => {
-      prepare_shared_concatenation_case(topology, fs).await;
-    }
-  }
-}
-
-// The code-generation benchmark uses the same single large group as the baseline.
-pub(super) async fn prepare_default_concatenation_case(fs: &MemoryFileSystem) {
-  prepare_large_concatenation_case(CONCAT_GROUPS, CONCAT_MODULES_PER_GROUP, fs).await;
-}
-
-async fn prepare_large_concatenation_case(
-  groups: usize,
-  modules_per_group: usize,
-  fs: &MemoryFileSystem,
-) {
+async fn prepare_single_group(fs: &MemoryFileSystem) {
   fs.create_dir_all("/src".into()).await.unwrap();
-  let mut root_imports = Vec::with_capacity(groups);
-  let mut root_values = Vec::with_capacity(groups);
+  let mut root_imports = Vec::with_capacity(CONCAT_GROUPS);
+  let mut root_values = Vec::with_capacity(CONCAT_GROUPS);
 
-  for group in 0..groups {
+  for group in 0..CONCAT_GROUPS {
     let group_dir = format!("/src/group-{group}");
     fs.create_dir_all(group_dir.as_str().into()).await.unwrap();
 
-    let mut group_imports = Vec::with_capacity(modules_per_group);
-    let mut group_values = Vec::with_capacity(modules_per_group);
+    let mut group_imports = Vec::with_capacity(CONCAT_MODULES_PER_GROUP);
+    let mut group_values = Vec::with_capacity(CONCAT_MODULES_PER_GROUP);
 
-    for module in 0..modules_per_group {
+    for module in 0..CONCAT_MODULES_PER_GROUP {
       let file = format!("/src/group-{group}/module-{module}.js");
       let code = if module == 0 {
         format!("export const value = {group};")
@@ -209,7 +146,7 @@ async fn prepare_large_concatenation_case(
     .unwrap();
 }
 
-async fn prepare_shared_concatenation_case(topology: SharedRootsTopology, fs: &MemoryFileSystem) {
+async fn prepare_shared_roots(fs: &MemoryFileSystem, with_bailouts: bool) {
   fs.create_dir_all("/src/shared".into()).await.unwrap();
   fs.create_dir_all("/src/routes".into()).await.unwrap();
 
@@ -246,45 +183,43 @@ async fn prepare_shared_concatenation_case(topology: SharedRootsTopology, fs: &M
       .unwrap();
     }
 
-    let lazy_panel_imports = match topology {
-      SharedRootsTopology::Bailouts => {
-        let blocker_source = format!(
-          "import value from './local-{}.js'; eval(''); console.log(value);",
-          CONCAT_LOCAL_MODULES_PER_ROOT - 1
-        );
-        fs.write(
-          format!("{route_dir}/blocker.js").as_str().into(),
-          blocker_source.as_bytes(),
-        )
-        .await
-        .unwrap();
-
-        let mut imports = Vec::with_capacity(CONCAT_LAZY_PANELS_PER_ROOT);
-        for panel in 0..CONCAT_LAZY_PANELS_PER_ROOT {
-          let left = panel % CONCAT_LOCAL_MODULES_PER_ROOT;
-          let right = (panel + 1) % CONCAT_LOCAL_MODULES_PER_ROOT;
-          let source = format!(
-            "import left from './local-{left}.js'; import right from './local-{right}.js'; export default left + right;"
-          );
-          fs.write(
-            format!("{route_dir}/panel-{panel}.js").as_str().into(),
-            source.as_bytes(),
-          )
-          .await
-          .unwrap();
-          imports.push(format!("import('./panel-{panel}.js')"));
-        }
-        imports
-      }
-      SharedRootsTopology::Standard => Vec::new(),
-    };
-
     let mut imports = vec![format!(
       "import local from './local-{}.js';",
       CONCAT_LOCAL_MODULES_PER_ROOT - 1
     )];
-    if matches!(topology, SharedRootsTopology::Bailouts) {
+    let mut panels = String::new();
+    if with_bailouts {
       imports.push("import './blocker.js';".to_string());
+      let blocker_source = format!(
+        "import value from './local-{}.js'; eval(''); console.log(value);",
+        CONCAT_LOCAL_MODULES_PER_ROOT - 1
+      );
+      fs.write(
+        format!("{route_dir}/blocker.js").as_str().into(),
+        blocker_source.as_bytes(),
+      )
+      .await
+      .unwrap();
+
+      let mut lazy_imports = Vec::with_capacity(CONCAT_LAZY_PANELS_PER_ROOT);
+      for panel in 0..CONCAT_LAZY_PANELS_PER_ROOT {
+        let left = panel % CONCAT_LOCAL_MODULES_PER_ROOT;
+        let right = (panel + 1) % CONCAT_LOCAL_MODULES_PER_ROOT;
+        let source = format!(
+          "import left from './local-{left}.js'; import right from './local-{right}.js'; export default left + right;"
+        );
+        fs.write(
+          format!("{route_dir}/panel-{panel}.js").as_str().into(),
+          source.as_bytes(),
+        )
+        .await
+        .unwrap();
+        lazy_imports.push(format!("import('./panel-{panel}.js')"));
+      }
+      panels = format!(
+        "export const panels = Promise.all([{}]);\n",
+        lazy_imports.join(", ")
+      );
     }
     let mut values = vec!["local".to_string()];
     for offset in 0..CONCAT_SHARED_WINDOW {
@@ -294,19 +229,11 @@ async fn prepare_shared_concatenation_case(topology: SharedRootsTopology, fs: &M
       ));
       values.push(format!("shared_{module}"));
     }
-    let source = match topology {
-      SharedRootsTopology::Bailouts => format!(
-        "{}\nexport const panels = Promise.all([{}]);\nexport default {};",
-        imports.join("\n"),
-        lazy_panel_imports.join(", "),
-        values.join(" + ")
-      ),
-      SharedRootsTopology::Standard => format!(
-        "{}\nexport default {};",
-        imports.join("\n"),
-        values.join(" + ")
-      ),
-    };
+    let source = format!(
+      "{}\n{panels}export default {};",
+      imports.join("\n"),
+      values.join(" + ")
+    );
     fs.write(
       format!("{route_dir}/entry.js").as_str().into(),
       source.as_bytes(),

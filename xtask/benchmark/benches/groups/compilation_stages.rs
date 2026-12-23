@@ -38,10 +38,7 @@ use rspack_regex::RspackRegex;
 use rustc_hash::FxHashMap;
 use tokio::runtime::Runtime;
 
-use self::concatenation_cases::{
-  CONCATENATION_BENCHMARK_CASES, ConcatenationBenchmarkCase, prepare_concatenation_benchmark_case,
-  prepare_default_concatenation_case,
-};
+use self::concatenation_cases::ConcatenationBenchmarkCase;
 use crate::groups::{
   build_chunk_graph::prepare_large_code_splitting_case, diagnostics::assert_no_compilation_errors,
 };
@@ -950,12 +947,14 @@ pub(crate) fn real_content_hash_benchmark(c: &mut Criterion, rt: &Runtime) {
 }
 
 pub(crate) fn create_concatenate_module_benchmark(c: &mut Criterion, rt: &Runtime) {
-  for case in CONCATENATION_BENCHMARK_CASES {
+  use ConcatenationBenchmarkCase::{Bailouts, SharedRoots, SingleGroup};
+
+  for case in [SingleGroup, SharedRoots, Bailouts] {
     let fs = Arc::new(MemoryFileSystem::default());
     let mut compiler = create_concatenate_stage_compiler(fs.clone());
 
     rt.block_on(async {
-      prepare_concatenation_benchmark_case(case, &fs).await;
+      case.prepare(&fs).await;
       prepare_for_concatenate_module(&mut compiler).await.unwrap();
     });
 
@@ -969,7 +968,7 @@ fn register_create_concatenate_module_benchmark(
   mut compiler: Compiler,
   case: ConcatenationBenchmarkCase,
 ) {
-  assert_no_compilation_errors(&compiler.compilation, case.setup_label);
+  assert_no_compilation_errors(&compiler.compilation, case.name());
   compiler
     .compilation
     .build_module_graph_artifact
@@ -991,7 +990,7 @@ fn register_create_concatenate_module_benchmark(
       .await
       .unwrap();
   });
-  case.assert_groups(&compiler.compilation);
+  case.assert_result(&compiler.compilation);
   compiler
     .compilation
     .build_module_graph_artifact
@@ -1006,7 +1005,7 @@ fn register_create_concatenate_module_benchmark(
 
   let compiler = RefCell::new(compiler);
   let should_reset = Cell::new(false);
-  c.bench_function(case.name, |b| {
+  c.bench_function(case.name(), |b| {
     b.iter_batched_ref(
       || {
         let mut compiler = compiler.borrow_mut();
@@ -1050,7 +1049,7 @@ pub(crate) fn concatenate_module_code_generation_benchmark(c: &mut Criterion, rt
   let mut compiler = create_concatenate_stage_compiler(fs.clone());
 
   rt.block_on(async {
-    prepare_default_concatenation_case(&fs).await;
+    ConcatenationBenchmarkCase::SingleGroup.prepare(&fs).await;
     compiler.build().await.unwrap();
   });
 
