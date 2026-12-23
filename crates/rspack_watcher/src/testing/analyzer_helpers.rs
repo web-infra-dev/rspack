@@ -60,7 +60,7 @@ pub(super) fn trigger_folder_create_scan(
     let tx = engine.engine_tx.clone();
     let dir_p = p.clone();
     tokio::spawn(async move {
-      let completed = run_directory_scan(req, ignored, follow_symlinks, cancel).await;
+      let completed = run_directory_scan(req, ignored, follow_symlinks, false, cancel).await;
       tx.send(EngineMsg::InspectMut(Box::new(move |engine| {
         let mut on_err = |_| {};
         let had_symlinks: FxHashSet<InternedPath> = engine

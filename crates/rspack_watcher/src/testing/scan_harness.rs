@@ -304,8 +304,14 @@ impl ScanHarness {
     let mut child_dirs = Vec::new();
     loop {
       let dir_id = req.dir_id;
-      let completed =
-        run_directory_scan(req, Arc::clone(&ignored), follow_symlinks, cancel.clone()).await;
+      let completed = run_directory_scan(
+        req,
+        Arc::clone(&ignored),
+        follow_symlinks,
+        false,
+        cancel.clone(),
+      )
+      .await;
       let mut guard = self.inner.lock().expect("scan harness poisoned");
       guard.drain_async_msgs();
       let mut on_err = |_| {};
@@ -418,10 +424,9 @@ impl ScanHarness {
       {
         let ignored = Arc::clone(&ignored);
         let cancel = cancel.clone();
-        let handle =
-          tokio::spawn(
-            async move { run_directory_scan(req, ignored, follow_symlinks, cancel).await },
-          );
+        let handle = tokio::spawn(async move {
+          run_directory_scan(req, ignored, follow_symlinks, false, cancel).await
+        });
         handles.push(handle.abort_handle());
         in_flight.push(handle);
       }

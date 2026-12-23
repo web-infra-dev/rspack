@@ -103,9 +103,11 @@ impl WatcherEngine {
     resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   ) -> Self {
     let scan_tx = engine_tx.clone();
+    let is_polling = event_source.is_polling();
     let scan_scheduler = ScanScheduler::new(
       Arc::clone(&ignored),
       follow_symlinks,
+      is_polling,
       Arc::new(move |completed| {
         scan_tx.send(EngineMsg::ScanCompleted(completed));
       }),
@@ -613,7 +615,8 @@ impl WatcherEngine {
     dw.active_stats
       .insert(entry_path.clone(), (false, LiveStatFlags::default()));
     let dir_path = dw.path.clone();
-    let is_watched = dw.has_entry_sub(&entry_path);
+    let follow_target_mtime =
+      !self.follow_symlinks && !self.event_source.is_polling() && dw.has_entry_sub(&entry_path);
     let nested_watching = dw.nested_watching;
     if flags.injected {
       self.injected.on_stat_started();
@@ -626,7 +629,7 @@ impl WatcherEngine {
       dir_path,
       entry_path,
       flags,
-      is_watched,
+      follow_target_mtime,
       follow_symlinks,
       nested_watching,
       ignored,

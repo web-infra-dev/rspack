@@ -251,6 +251,10 @@ impl WatchEventSource for PollEventSource {
     Ok(())
   }
 
+  fn is_polling(&self) -> bool {
+    true
+  }
+
   fn on_scan_finished(&mut self, dir_id: DirId) {
     self.arm_timer(dir_id);
   }

@@ -168,6 +168,12 @@ impl PollHarness {
       .await;
   }
 
+  async fn watch_now(&self, files: &[&Path], dirs: &[&Path], missing: &[&Path]) {
+    self
+      .watch((files, &[]), (dirs, &[]), (missing, &[]), SystemTime::now())
+      .await;
+  }
+
   async fn wait_until(&mut self, mut cond: impl FnMut(&FsWatcher, &PollRecorder) -> bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -281,13 +287,7 @@ async fn poll_detects_file_create_modify_and_remove() {
   write_with_past_mtime(&existing, "v0", 5);
 
   let mut h = PollHarness::default_poll();
-  h.watch(
-    (&[&existing], &[]),
-    (&[&dir], &[]),
-    (&[], &[]),
-    SystemTime::now(),
-  )
-  .await;
+  h.watch_now(&[&existing], &[&dir], &[]).await;
 
   tokio::time::sleep(Duration::from_millis(80)).await;
   h.events.clear();
@@ -316,13 +316,7 @@ async fn poll_recovers_absent_directory_and_nested_file() {
   let target = root.join("missing_dir/nested/app.js");
 
   let mut h = PollHarness::default_poll();
-  h.watch(
-    (&[&target], &[]),
-    (&[], &[]),
-    (&[&target], &[]),
-    SystemTime::now(),
-  )
-  .await;
+  h.watch_now(&[&target], &[], &[&target]).await;
 
   tokio::time::sleep(Duration::from_millis(80)).await;
   h.events.clear();
@@ -346,13 +340,7 @@ async fn poll_detects_watched_directory_removal_and_recreation() {
   write_with_past_mtime(&watched_dir.join("sub.js"), "v0", 5);
 
   let mut h = PollHarness::default_poll();
-  h.watch(
-    (&[], &[]),
-    (&[&watched_dir], &[]),
-    (&[], &[]),
-    SystemTime::now(),
-  )
-  .await;
+  h.watch_now(&[], &[&watched_dir], &[]).await;
 
   tokio::time::sleep(Duration::from_millis(80)).await;
   fs::remove_dir_all(&watched_dir).expect("remove watched_dir");
@@ -394,13 +382,7 @@ async fn poll_follows_symlinked_directory_and_file() {
   symlink(&real_file, &link_file).expect("symlink file");
 
   let mut h = PollHarness::with_options(true, 50, 30, FsWatcherIgnored::None);
-  h.watch(
-    (&[&link_file], &[]),
-    (&[&link_dir], &[]),
-    (&[], &[]),
-    SystemTime::now(),
-  )
-  .await;
+  h.watch_now(&[&link_file], &[&link_dir], &[]).await;
 
   tokio::time::sleep(Duration::from_millis(80)).await;
   h.events.clear();
@@ -409,6 +391,55 @@ async fn poll_follows_symlinked_directory_and_file() {
     .await;
 
   h.unwatch_and_close(&[&link_file], &[&link_dir], &[]).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn poll_symlink_without_follow_tracks_link_mtime() {
+  use std::{os::unix::fs::symlink, time::UNIX_EPOCH};
+
+  let (_temp, root) = temp_root();
+  let dir = root.join("src");
+  fs::create_dir(&dir).expect("create src");
+  let a = root.join("a.js");
+  let b = root.join("b.js");
+  let theme = dir.join("theme.js");
+  let fixed_mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+  for (path, body) in [(&a, "one"), (&b, "two")] {
+    fs::write(path, body).expect("write target");
+    fs::OpenOptions::new()
+      .write(true)
+      .open(path)
+      .expect("open target")
+      .set_modified(fixed_mtime)
+      .expect("set fixed mtime");
+  }
+  symlink("../a.js", &theme).expect("symlink theme -> a");
+
+  let mut h = PollHarness::new(250, 30, FsWatcherIgnored::None);
+  h.watch_now(&[&theme], &[], &[]).await;
+  tokio::time::sleep(Duration::from_millis(320)).await;
+
+  // Editing only the target must not notify when follow_symlinks is false.
+  h.events.clear();
+  fs::write(&a, "one-updated").expect("modify target a");
+  tokio::time::sleep(Duration::from_millis(350)).await;
+  assert!(!h.events.has_changed(&theme) && !h.events.has_raw_changed(&theme));
+
+  // Unlinking and recreating the link within one poll tick to an identically-timed target notifies via link mtime.
+  h.events.clear();
+  fs::remove_file(&theme).expect("remove symlink");
+  tokio::time::sleep(Duration::from_millis(50)).await;
+  symlink("../b.js", &theme).expect("symlink theme -> b");
+  h.wait_until(|_, e| e.has_changed(&theme) && e.has_raw_changed(&theme))
+    .await;
+
+  h.events.clear();
+  fs::remove_file(&theme).expect("remove symlink");
+  h.wait_until(|_, e| e.has_deleted(&theme) && e.has_raw_removed(&theme))
+    .await;
+
+  h.unwatch_and_close(&[&theme], &[], &[]).await;
 }
 
 #[tokio::test]
@@ -445,13 +476,7 @@ async fn poll_missing_directory_tracks_existence_transitions() {
   let fresh_dir = root.join("fresh_parent/fresh_src");
   fs::create_dir_all(&fresh_dir).expect("create fresh_parent/fresh_src");
   h.events.clear();
-  h.watch(
-    (&[], &[]),
-    (&[], &[]),
-    (&[&fresh_dir], &[]),
-    SystemTime::now(),
-  )
-  .await;
+  h.watch_now(&[], &[], &[&fresh_dir]).await;
   h.wait_until(|_, e| e.has_changed(&fresh_dir)).await;
   h.events.clear();
   tokio::time::sleep(Duration::from_millis(200)).await;
@@ -477,8 +502,7 @@ async fn poll_schedules_many_directories_and_cancels_unwatched() {
 
   let mut h = PollHarness::default_poll();
   let dir_refs: Vec<&Path> = dirs.iter().map(Utf8PathBuf::as_path).collect();
-  h.watch((&[], &[]), (&dir_refs, &[]), (&[], &[]), SystemTime::now())
-    .await;
+  h.watch_now(&[], &dir_refs, &[]).await;
 
   tokio::time::sleep(Duration::from_millis(120)).await;
   let (unwatched, kept) = dir_refs.split_at(16);
@@ -508,13 +532,7 @@ async fn poll_unwatching_file_while_retaining_missing_keeps_quiet() {
   write_with_past_mtime(&file, "v0", 5);
 
   let mut h = PollHarness::default_poll();
-  h.watch(
-    (&[&file], &[]),
-    (&[], &[]),
-    (&[&file], &[]),
-    SystemTime::now(),
-  )
-  .await;
+  h.watch_now(&[&file], &[], &[&file]).await;
 
   tokio::time::sleep(Duration::from_millis(80)).await;
   h.events.clear();
@@ -545,8 +563,7 @@ async fn poll_reports_dependency_removed_before_attach() {
 
   let (ignored, hold_scan, scan_entered, release_scan) = scan_pause_ignored(&sibling);
   let mut h = PollHarness::new(50, 20, ignored);
-  h.watch((&[&marker], &[]), (&[], &[]), (&[], &[]), SystemTime::now())
-    .await;
+  h.watch_now(&[&marker], &[], &[]).await;
 
   // 1) Created, read, and deleted strictly between poll ticks.
   tokio::time::sleep(Duration::from_millis(80)).await;
@@ -602,13 +619,7 @@ async fn poll_moving_created_file_from_missing_to_files_emits_only_change() {
   write_with_past_mtime(&marker, "m0", 5);
 
   let mut h = PollHarness::new(250, 30, FsWatcherIgnored::None);
-  h.watch(
-    (&[&marker], &[]),
-    (&[], &[]),
-    (&[&theme], &[]),
-    SystemTime::now(),
-  )
-  .await;
+  h.watch_now(&[&marker], &[], &[&theme]).await;
 
   let build_start = SystemTime::now();
   h.watcher.pause().expect("pause watcher");
@@ -660,8 +671,7 @@ async fn poll_recovers_unreadable_directory_even_with_slow_scans() {
   }));
 
   let mut h = PollHarness::new(50, 30, ignored);
-  h.watch((&[&entry], &[]), (&[], &[]), (&[], &[]), SystemTime::now())
-    .await;
+  h.watch_now(&[&entry], &[], &[]).await;
 
   tokio::time::sleep(Duration::from_millis(100)).await;
   h.events.clear();
@@ -705,13 +715,7 @@ async fn poll_unsearchable_parent_during_attach_does_not_emit_remove() {
 
   let (ignored, hold_scan, scan_entered, release_scan) = scan_pause_ignored(&sibling);
   let mut h = PollHarness::new(80, 20, ignored);
-  h.watch(
-    (&[&marker], &[]),
-    (&[], &[]),
-    (&[&direct, &deferred], &[]),
-    SystemTime::now(),
-  )
-  .await;
+  h.watch_now(&[&marker], &[], &[&direct, &deferred]).await;
 
   // 1) Direct attach check with parent dir at 0o600 (EACCES).
   let build_start = SystemTime::now();

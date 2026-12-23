@@ -42,6 +42,9 @@ pub(crate) trait WatchEventSource: Send {
   #[allow(dead_code)]
   fn is_covered_by_recursive(&self, id: OsWatchId) -> bool;
   fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>>;
+  fn is_polling(&self) -> bool {
+    false
+  }
   fn on_scan_finished(&mut self, _dir_id: DirId) {}
   fn close(&mut self);
   #[cfg(feature = "testing")]
