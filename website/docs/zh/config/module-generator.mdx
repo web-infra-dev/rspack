@@ -152,7 +152,7 @@ export default {
 };
 ```
 
-当 Rspack 内联资源时，会调用 `dataUrl` 函数。该函数必须返回一个 data URI 字符串。
+如果将 `dataUrl` 配置为函数，Rspack 会在内联每个资源时调用该函数。该函数必须返回一个 data URI 字符串。
 
 例如，通过 [`rules[].generator`](/config/module-rules#rulesgenerator) 仅对 SVG 文件使用 `mini-svg-data-uri`，其他类型的资源仍使用默认编码。
 
