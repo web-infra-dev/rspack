@@ -241,7 +241,13 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
               .filter(|ids| !ids.is_empty())
               .or_else(|| fallback_members.get(&failed_op.path).map(Vec::as_slice))
               .unwrap_or(&[]);
-            // Empty `member_ids` means an auxiliary parent watch; ignore failures.
+            // Empty `member_ids` means an auxiliary parent watch; ignore failures,
+            // except when downgrading an active Recursive root so it retries later.
+            if member_ids.is_empty()
+              && registered_os_watches.get(&failed_op.path) == Some(&RecursiveMode::Recursive)
+            {
+              retained_fallback = true;
+            }
             let mut keep_recursive: InternedPathSet = InternedPathSet::default();
             for &id in member_ids {
               let Some(entry) = watches.get(id) else {

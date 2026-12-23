@@ -664,6 +664,73 @@ fn macos_batch_unfold_child_failure_preserves_covering_ancestor_without_downgrad
 }
 
 #[test]
+fn macos_batch_stale_recursive_root_survives_when_replacement_non_rec_child_fails() {
+  // `/repo` is currently Recursive and exits `desired` completely when narrowed
+  // to `/repo/pkg/a` (NonRecursive) + auxiliary parent `/repo/pkg` (NonRecursive).
+  // `Unwatch /repo` must run AFTER replacement watches so a transient failure on
+  // `/repo/pkg/a` keeps `/repo` Recursive with `retained_fallback = true`.
+  let res = run_macos_batch_single_op_failure_trace(
+    vec![(ip("/repo"), true)],
+    vec![ip("/repo/pkg/a")],
+    vec![
+      (ip("/repo/pkg"), false, vec![]),
+      (ip("/repo/pkg/a"), false, vec![ip("/repo/pkg/a")]),
+    ],
+    |path, recursive| *path == ip("/repo/pkg/a") && !recursive,
+  );
+  assert!(res.retained_fallback);
+  assert!(res.stream_running);
+  assert!(
+    res.errors.is_empty(),
+    "transient child failure covered by stale /repo Recursive must not emit errors: {:?}",
+    res.errors
+  );
+  assert!(
+    !res
+      .ops
+      .contains(&WatchPlanTraceOp::Unwatch { path: ip("/repo") }),
+    "must not unwatch /repo before /repo/pkg/a succeeds: {:?}",
+    res.ops
+  );
+  assert_eq!(
+    res.registered,
+    vec![(ip("/repo"), true), (ip("/repo/pkg"), false)]
+  );
+}
+
+#[test]
+fn macos_batch_stale_recursive_root_survives_when_replacement_sub_recursive_fails() {
+  // `/repo` is currently Recursive and exits `desired` when narrowed to a deeper
+  // `/repo/pkg` Recursive root. A transient failure on `/repo/pkg` must keep `/repo`
+  // Recursive instead of unwatching it first.
+  let res = run_macos_batch_single_op_failure_trace(
+    vec![(ip("/repo"), true)],
+    vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
+    vec![(
+      ip("/repo/pkg"),
+      true,
+      vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
+    )],
+    |path, recursive| *path == ip("/repo/pkg") && recursive,
+  );
+  assert!(res.retained_fallback);
+  assert!(res.stream_running);
+  assert!(
+    res.errors.is_empty(),
+    "transient sub-recursive failure covered by stale /repo must not emit errors: {:?}",
+    res.errors
+  );
+  assert!(
+    !res
+      .ops
+      .contains(&WatchPlanTraceOp::Unwatch { path: ip("/repo") }),
+    "must not unwatch /repo before /repo/pkg succeeds: {:?}",
+    res.ops
+  );
+  assert_eq!(res.registered, vec![(ip("/repo"), true)]);
+}
+
+#[test]
 fn windows_plan_hysteresis_reuses_recursive_roots_across_limit_boundary() {
   let mut harness = WindowsPlanHarness::new(10);
   // 3 siblings under /repo/g1 + 8 independent dirs = 11 > limit 10.

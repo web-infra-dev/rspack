@@ -196,25 +196,13 @@ pub(crate) fn diff_to_batch_ops(
   shrinking_rec.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.as_str().cmp(b.1.as_str())));
   growing_rec.sort_by(|a, b| a.as_str().cmp(b.as_str()));
 
-  // Phase 2: Unwatch stale paths (NonRecursive first, then Recursive) to free
-  // FSEvents root slots before installing any root-increasing watches.
-  let mut stale_non_rec: Vec<InternedPath> = Vec::new();
-  let mut stale_rec: Vec<InternedPath> = Vec::new();
-  for (path, mode) in registered_os_watches {
-    if !desired.contains_key(path) {
-      if *mode == RecursiveMode::Recursive {
-        stale_rec.push(path.clone());
-      } else {
-        stale_non_rec.push(path.clone());
-      }
-    }
-  }
-  stale_non_rec.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-  stale_rec.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-
-  // Phase 4: Install new NonRecursive watches BEFORE downgrading existing
-  // Recursive ancestors to NonRecursive, so a single-op failure on a child
-  // still sees the covering Recursive ancestor intact and can cancel its downgrade.
+  // Phase 2 vs Phase 6: Unwatch stale paths that do NOT cover any incoming
+  // replacement watch first (to free FSEvents root slots before root-increasing
+  // watches). Defer any stale Recursive root that still covers a `growing_rec`
+  // or `new_non_rec` target until AFTER those replacements succeed (installing
+  // descendants under an active Recursive root costs 0 extra stream roots in
+  // notify, and keeping the old Recursive root alive preserves fallback coverage
+  // if a replacement op fails).
   let mut new_non_rec: Vec<InternedPath> = Vec::new();
   let mut downgrade_non_rec: Vec<InternedPath> = Vec::new();
   for (path, (mode, _)) in desired {
@@ -229,13 +217,38 @@ pub(crate) fn diff_to_batch_ops(
   new_non_rec.sort_by(|a, b| a.as_str().cmp(b.as_str()));
   downgrade_non_rec.sort_by(|a, b| a.as_str().cmp(b.as_str()));
 
+  let mut stale_non_rec: Vec<InternedPath> = Vec::new();
+  let mut stale_non_covering_rec: Vec<InternedPath> = Vec::new();
+  let mut stale_covering_rec: Vec<InternedPath> = Vec::new();
+  for (path, mode) in registered_os_watches {
+    if !desired.contains_key(path) {
+      if *mode == RecursiveMode::Recursive {
+        let covers_replacement = growing_rec
+          .iter()
+          .chain(new_non_rec.iter())
+          .any(|target| target == path || target.as_path().starts_with(path.as_path()));
+        if covers_replacement {
+          stale_covering_rec.push(path.clone());
+        } else {
+          stale_non_covering_rec.push(path.clone());
+        }
+      } else {
+        stale_non_rec.push(path.clone());
+      }
+    }
+  }
+  stale_non_rec.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+  stale_non_covering_rec.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+  stale_covering_rec.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+
   let mut ops = Vec::with_capacity(
     shrinking_rec.len()
       + stale_non_rec.len()
-      + stale_rec.len()
+      + stale_non_covering_rec.len()
       + growing_rec.len()
       + new_non_rec.len()
-      + downgrade_non_rec.len(),
+      + downgrade_non_rec.len()
+      + stale_covering_rec.len(),
   );
   for (_, path) in shrinking_rec {
     ops.push(PlannedOp {
@@ -243,7 +256,7 @@ pub(crate) fn diff_to_batch_ops(
       kind: PlannedOpKind::Watch(RecursiveMode::Recursive),
     });
   }
-  for path in stale_non_rec.into_iter().chain(stale_rec) {
+  for path in stale_non_rec.into_iter().chain(stale_non_covering_rec) {
     ops.push(PlannedOp {
       path,
       kind: PlannedOpKind::Unwatch,
@@ -259,6 +272,12 @@ pub(crate) fn diff_to_batch_ops(
     ops.push(PlannedOp {
       path,
       kind: PlannedOpKind::Watch(RecursiveMode::NonRecursive),
+    });
+  }
+  for path in stale_covering_rec {
+    ops.push(PlannedOp {
+      path,
+      kind: PlannedOpKind::Unwatch,
     });
   }
   ops
