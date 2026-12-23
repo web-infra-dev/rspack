@@ -14,16 +14,16 @@ use rspack_util::{
   itoa,
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet, FxHasher};
-use smallvec::{SmallVec, smallvec};
+use smallvec::smallvec;
 
 use super::incremental::ChunkCreateData;
 use crate::{
   AsyncDependenciesBlock, AsyncDependenciesBlockId, AsyncDependenciesBlockIdMap,
   AsyncDependenciesBlockIdSet, AsyncDependenciesBlockIds, ChunkGraph, ChunkGroup, ChunkGroupKind,
   ChunkGroupOptions, ChunkGroupUkey, ChunkLoading, ChunkUkey, Compilation, ConnectionState,
-  DependenciesBlock, DependencyId, DependencyLocation, DependencyType, EntryDependency,
-  EntryRuntime, ExportsInfoArtifact, GroupOptions, Logger, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleIdentifier, RuntimeSpec, SideEffectsStateArtifact,
+  DependenciesBlock, DependencyId, DependencyIdList, DependencyLocation, DependencyType,
+  EntryDependency, EntryRuntime, ExportsInfoArtifact, GroupOptions, Logger, ModuleDependency,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, RuntimeSpec, SideEffectsStateArtifact,
   SyntheticDependencyLocation, assign_depths,
   dependencies_block::AsyncDependenciesToInitialChunkError,
   get_entry_runtime,
@@ -36,16 +36,8 @@ pub(crate) type DependenciesBlockIdentifierMap<V> =
 pub(crate) type DependenciesBlockIdentifierSet =
   std::collections::HashSet<DependenciesBlockIdentifier, BuildHasherDefault<FxHasher>>;
 
-// Keep small groups inline. Four dependency IDs fit in the same space as two
-// on 64-bit targets with the smallvec union layout.
-const INLINE_CONNECTIONS: usize = if cfg!(target_pointer_width = "64") {
-  4
-} else {
-  2
-};
-type ConnectionIdList = SmallVec<[DependencyId; INLINE_CONNECTIONS]>;
 type PreparedBlockConnectionMap = Vec<PreparedBlockConnection>;
-type BlockModules = Vec<(ModuleIdentifier, ConnectionState, ConnectionIdList)>;
+type BlockModules = Vec<(ModuleIdentifier, ConnectionState, DependencyIdList)>;
 type BlockConnectionMap = DependenciesBlockIdentifierMap<Arc<BlockModules>>;
 
 static EMPTY_BLOCK_MODULES: LazyLock<Arc<BlockModules>> = LazyLock::new(|| Arc::new(Vec::new()));
@@ -54,7 +46,7 @@ static EMPTY_BLOCK_MODULES: LazyLock<Arc<BlockModules>> = LazyLock::new(|| Arc::
 struct PreparedBlockConnection {
   block: DependenciesBlockIdentifier,
   module: ModuleIdentifier,
-  connections: ConnectionIdList,
+  connections: DependencyIdList,
 }
 
 impl PreparedBlockConnection {
@@ -226,7 +218,7 @@ pub struct ChunkGroupInfo {
   pub available_modules_to_be_added: HashMap<CgiUkey, Arc<FixedBitSet>>,
 
   pub skipped_items: IdentifierIndexSet,
-  pub skipped_module_connections: FxIndexSet<(ModuleIdentifier, ConnectionIdList)>,
+  pub skipped_module_connections: FxIndexSet<(ModuleIdentifier, DependencyIdList)>,
   // Children revisited when Out or runtime changes.
   pub children: FxIndexSet<CgiUkey>,
   // set of chunk groups that are the source for min_available_modules
