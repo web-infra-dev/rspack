@@ -12,10 +12,7 @@ use rspack_core::{
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::{
-  ConcatConfiguration, module_runtime,
-  selection::{InnerBailout, InnerBailouts, Node},
-};
+use super::{ConcatConfiguration, InnerBailout, InnerBailouts, Node, module_runtime};
 
 struct UngroupedRootImports {
   root: ModuleIdentifier,

@@ -12,7 +12,7 @@ use rspack_core::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use super::{ConcatConfiguration, selection::Node};
+use super::{ConcatConfiguration, Node};
 
 pub(super) fn prewarm_readable_identifiers(compilation: &Compilation, nodes: &[Node]) {
   let module_graph = compilation.get_module_graph();
