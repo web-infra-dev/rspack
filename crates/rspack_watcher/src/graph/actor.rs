@@ -150,10 +150,13 @@ async fn dispatch_message(
     }
     EngineMsg::WatchBatchDone {
       batch_id,
+      rebinds,
+      hop_updates,
       ignored_demote_paths,
       done,
     } => {
-      let events = engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
+      let events =
+        engine.on_watch_batch_done(batch_id, rebinds, hop_updates, ignored_demote_paths, done);
       if let Some((pending_id, aggregate_handler, event_handler)) = pending_handlers.take() {
         if pending_id == batch_id {
           commit_watch_batch(engine, executor, aggregate_handler, event_handler, events).await;
@@ -191,10 +194,13 @@ pub(crate) fn handle_runtime_msg(
     }
     EngineMsg::WatchBatchDone {
       batch_id,
+      rebinds,
+      hop_updates,
       ignored_demote_paths,
       done,
     } => {
-      let events = engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
+      let events =
+        engine.on_watch_batch_done(batch_id, rebinds, hop_updates, ignored_demote_paths, done);
       engine.emit_resolved_if_any(events);
       engine.flush_deferred_batch_scans();
       if let Err(errs) = engine.event_source.flush_plan() {
@@ -260,8 +266,6 @@ pub(crate) fn handle_runtime_msg(
         }
       }
     }
-    // Logical rebinding lands in Milestone 2 (PR 6).
-    EngineMsg::LogicalRebindDone { .. } => {}
     EngineMsg::PollTick { dir_id } => {
       if !engine.closed
         && engine
@@ -318,7 +322,20 @@ async fn handle_control_op(
       close_engine(engine, executor).await;
       close_dones.push(done);
     }
-    _ => {}
+    EngineMsg::TriggerInjected { .. }
+    | EngineMsg::CollectTimeInfo { .. }
+    | EngineMsg::IndexSizes { .. }
+    | EngineMsg::Os(_)
+    | EngineMsg::WatchItemReady { .. }
+    | EngineMsg::WatchBatchDone { .. }
+    | EngineMsg::InjectedResolved { .. }
+    | EngineMsg::EntryStatCompleted(_)
+    | EngineMsg::DirSelfRemoved { .. }
+    | EngineMsg::ScanCompleted(_)
+    | EngineMsg::ParentChecked { .. }
+    | EngineMsg::PollTick { .. } => {}
+    #[cfg(feature = "testing")]
+    EngineMsg::Inspect(_) | EngineMsg::InspectMut(_) => {}
   }
 }
 
@@ -387,7 +404,7 @@ fn handle_os_event(
           if engine.ignored.is_async() {
             let ignored = Arc::clone(&engine.ignored);
             let tx = engine.engine_tx.clone();
-            tokio::spawn(async move {
+            super::spawn_detached(async move {
               let _ = ignored.is_ignored(dir_path.as_str()).await;
               tx.send(EngineMsg::DirSelfRemoved { dir_id });
             });

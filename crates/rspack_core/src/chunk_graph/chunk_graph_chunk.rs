@@ -208,20 +208,6 @@ impl ChunkGraph {
       cgc.runtime_modules.push(*new_module_id);
       let new_cgm = self.expect_chunk_graph_module_mut(*new_module_id);
       new_cgm.runtime_in_chunks.insert(chunk);
-
-      // TODO: full_hash_modules and dependent_hash_modules, we don't have now https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/ChunkGraph.js#L445-L462
-      // if let Some(full_hash_modules) = cgc.full_hash_modules.as_mut() {
-      //   if full_hash_modules.contains(old_module as &RuntimeModule) {
-      //     full_hash_modules.remove(old_module as &RuntimeModule);
-      //     full_hash_modules.insert(new_module as &RuntimeModule);
-      //   }
-      // }
-      // if let Some(dependent_hash_modules) = cgc.dependent_hash_modules.as_mut() {
-      //   if dependent_hash_modules.contains(old_module as &RuntimeModule) {
-      //     dependent_hash_modules.remove(old_module as &RuntimeModule);
-      //     dependent_hash_modules.insert(new_module as &RuntimeModule);
-      //   }
-      // }
     }
 
     let old_cgm = self.expect_chunk_graph_module_mut(*old_module_id);

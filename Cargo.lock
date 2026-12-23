@@ -5689,6 +5689,7 @@ dependencies = [
  "notify",
  "rspack_error",
  "rspack_paths",
+ "rspack_regex",
  "rspack_util",
  "rspack_watcher",
  "tempfile",

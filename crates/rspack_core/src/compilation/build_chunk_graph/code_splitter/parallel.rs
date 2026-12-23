@@ -131,7 +131,7 @@ impl Traversal {
       if let Some(blocks) = splitter.prepared_blocks_map.get(&item.block) {
         self
           .blocks
-          .extend(blocks.iter().map(|&id| (id, item.module)));
+          .extend(blocks.iter().map(|block| (block.identifier(), item.module)));
       }
     }
   }
