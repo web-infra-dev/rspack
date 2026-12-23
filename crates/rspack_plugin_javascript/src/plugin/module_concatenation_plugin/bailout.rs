@@ -231,10 +231,13 @@ impl ModuleBailoutInfo {
       reason: reasons.get(&id).map(Arc::clone),
       ..Default::default()
     };
-    if cg.get_number_of_module_chunks(id) == 0 {
+    let Some(chunks) = cg
+      .try_get_module_chunks(&id)
+      .filter(|chunks| !chunks.is_empty())
+    else {
       return info;
-    }
-    info.chunks.extend(cg.get_module_chunks(id).iter().copied());
+    };
+    info.chunks.extend(chunks.iter().copied());
     if info.reason.is_some() {
       return info;
     }
@@ -311,15 +314,17 @@ impl ModuleBailoutInfo {
     // In a single runtime, another supported reference from the same origin
     // cannot change the reason. Keep unsupported edges (their multiplicity is
     // printed) and partial runtime matches in their original order.
+    let redundant = |prev: Option<&IncomingReference>, edge: &ModuleGraphConnection| {
+      runtime.len() == 1
+        && prev.is_some_and(|prev| {
+          prev.unsupported.is_none() && prev.origin == edge.original_module_identifier
+        })
+        && is_esm_dep_like(mg.dependency_by_id(&edge.dependency_id))
+    };
     let collect = |edges: &[&ModuleGraphConnection]| {
-      let mut result: Vec<IncomingReference> = Vec::new();
+      let mut result = Vec::new();
       for &edge in edges {
-        if runtime.len() == 1
-          && result.last().is_some_and(|prev| {
-            prev.unsupported.is_none() && prev.origin == edge.original_module_identifier
-          })
-          && is_esm_dep_like(mg.dependency_by_id(&edge.dependency_id))
-        {
+        if redundant(result.last(), edge) {
           continue;
         }
         if let Some(fact) = capture(edge) {
@@ -344,11 +349,15 @@ impl ModuleBailoutInfo {
         if target && let Some(origin) = edge.original_module_identifier {
           origins.push(origin);
         }
-        if let Some(fact) = capture(edge) {
+        if !redundant(info.incoming.last(), edge)
+          && let Some(fact) = capture(edge)
+        {
           info.incoming.push(fact);
         }
       }
     }
+    // Only distinct origins are needed to populate the snapshot.
+    origins.dedup();
     info
   }
 }

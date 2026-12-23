@@ -12,24 +12,7 @@ use rspack_core::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use super::{ConcatConfiguration, Node};
-
-pub(super) fn prewarm_readable_identifiers(compilation: &Compilation, nodes: &[Node]) {
-  let module_graph = compilation.get_module_graph();
-  let module_static_cache = &compilation.module_static_cache;
-  let compilation_context = &compilation.options.context;
-  nodes
-    .par_iter()
-    .filter(|node| node.grouped)
-    .for_each(|node| {
-      ensure_cached_readable_identifier(
-        &node.id,
-        module_graph,
-        module_static_cache,
-        compilation_context,
-      );
-    });
-}
+use super::ConcatConfiguration;
 
 type RemainingSources = FxHashMap<(ModuleIdentifier, ChunkUkey), FxHashSet<SourceType>>;
 
@@ -59,6 +42,16 @@ pub(super) fn apply_groups(compilation: &mut Compilation, groups: Vec<ConcatConf
 }
 
 fn prepare_group(compilation: &Compilation, mut config: ConcatConfiguration) -> PreparedGroup {
+  // Small groups already run in parallel. Only split name resolution
+  // within groups large enough to keep multiple workers busy.
+  if config.modules.len() >= 128 {
+    let module_graph = compilation.get_module_graph();
+    let module_static_cache = &compilation.module_static_cache;
+    let compilation_context = &compilation.options.context;
+    config.modules.par_iter().with_min_len(64).for_each(|id| {
+      ensure_cached_readable_identifier(id, module_graph, module_static_cache, compilation_context);
+    });
+  }
   let (module, remaining) = create_concatenated_module(compilation, &mut config);
   let graph = compilation.get_module_graph();
   let inner_outgoing = inner_connections_to_copy(graph, &config);
@@ -251,8 +244,8 @@ fn inner_connections_to_copy(
         .iter()
         .filter_map(move |key| {
           let edge = graph.connection_by_id(key).expect("outgoing connection");
-          let dep = graph.dependency_by_id(&edge.dependency_id);
-          let internal = is_esm_dep_like(dep) && group.modules.contains(edge.module_identifier());
+          let internal = group.modules.contains(edge.module_identifier())
+            && is_esm_dep_like(graph.dependency_by_id(&edge.dependency_id));
           (edge.original_module_identifier == Some(*id) && !internal).then_some(*key)
         })
     })
@@ -276,8 +269,8 @@ fn root_connections_to_move(
     } else {
       Some(*edge.module_identifier())
     };
-    let dep = graph.dependency_by_id(&edge.dependency_id);
-    !(is_esm_dep_like(dep) && other.is_some_and(|id| group.modules.contains(&id)))
+    !(other.is_some_and(|id| group.modules.contains(&id))
+      && is_esm_dep_like(graph.dependency_by_id(&edge.dependency_id)))
   };
   RootConnectionMove {
     root: group.root_module,

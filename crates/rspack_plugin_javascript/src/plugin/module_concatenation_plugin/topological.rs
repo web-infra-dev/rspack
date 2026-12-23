@@ -12,6 +12,7 @@ use smallvec::SmallVec;
 
 use super::{ConcatConfiguration, Node, module_runtime};
 
+const UNASSIGNED: u32 = u32::MAX;
 type Edges = SmallVec<[u32; 2]>;
 type GroupsByRoot = FxHashMap<u32, ConcatConfiguration>;
 
@@ -31,9 +32,7 @@ pub(super) fn plan_groups(
     empty_star_exports,
   };
 
-  let owners = assign_group_roots(&graph.collect_importers(nodes), &|m| {
-    nodes[m as usize].can_be_root
-  });
+  let owners = graph.group_roots(nodes);
   // SCC ownership is independent of traversal order. Only the member order
   // inside a group contributes to its identifier. Sort each group separately,
   // keeping its root first and the entry-local suffix in its own order.
@@ -47,8 +46,7 @@ pub(super) fn plan_groups(
     .into_par_iter()
     .map(|(root, mut ids)| {
       ids.sort_unstable();
-      let mut group = new_group(compilation, nodes[root as usize].id);
-      group.modules.reserve(ids.len());
+      let mut group = new_group(compilation, nodes[root as usize].id, ids.len() + 1);
       group.modules.extend(ids);
       (root, group)
     })
@@ -64,7 +62,7 @@ pub(super) fn plan_groups(
   if !empty_star_exports.is_empty() {
     groups.retain(|group| graph.includes_empty_star_targets(group));
   }
-  // Reuse the existing dense index for diagnostics and name prewarming.
+  // Reuse the existing dense index for diagnostics.
   // A module may occur in several groups in independent runtimes.
   for group in &groups {
     for id in &group.modules {
@@ -74,7 +72,11 @@ pub(super) fn plan_groups(
   groups
 }
 
-fn new_group(compilation: &Compilation, id: ModuleIdentifier) -> ConcatConfiguration {
+fn new_group(
+  compilation: &Compilation,
+  id: ModuleIdentifier,
+  capacity: usize,
+) -> ConcatConfiguration {
   let runtime = module_runtime(compilation, id);
   let exports = compilation.exports_info_artifact.get_exports_info_data(&id);
   let active_runtime = match filter_runtime(Some(&runtime), |r| exports.is_module_used(r)) {
@@ -82,7 +84,7 @@ fn new_group(compilation: &Compilation, id: ModuleIdentifier) -> ConcatConfigura
     RuntimeCondition::Boolean(false) => None,
     RuntimeCondition::Spec(spec) => Some(spec),
   };
-  ConcatConfiguration::new(id, active_runtime)
+  ConcatConfiguration::with_capacity(id, active_runtime, capacity)
 }
 
 struct ImportGraph<'a> {
@@ -98,10 +100,11 @@ struct EntryCopy<'a> {
 }
 
 impl ImportGraph<'_> {
-  fn collect_importers(&self, nodes: &[Node]) -> Vec<Edges> {
+  fn group_roots(&self, nodes: &[Node]) -> Vec<u32> {
     let compilation = self.compilation;
     let mg = compilation.get_module_graph();
-    nodes
+    let mut owners = vec![UNASSIGNED; nodes.len()];
+    let importers: Vec<_> = nodes
       .par_iter()
       .with_min_len(16)
       .map_init(IdentifierSet::default, |seen, node| {
@@ -112,7 +115,19 @@ impl ImportGraph<'_> {
         let runtime = module_runtime(compilation, id);
         self.eligible_importers(id, &runtime, None, mg.get_incoming_connections(&id), seen)
       })
-      .collect()
+      .zip(owners.par_iter_mut())
+      .enumerate()
+      .map(|(i, (row, owner))| {
+        // An empty row cannot join another group. Publish its owner now
+        // so direct imports can resolve it without entering DFS.
+        if row.is_empty() {
+          *owner = i as u32;
+        }
+        row
+      })
+      .collect();
+    assign_group_roots(&importers, &mut owners, &|m| nodes[m as usize].can_be_root);
+    owners
   }
 
   // A blocked module may still absorb its dependencies, but cannot become
@@ -180,14 +195,14 @@ impl ImportGraph<'_> {
       let Some(origin) = edge.original_module_identifier else {
         return Edges::new();
       };
-      if cg.get_number_of_module_chunks(origin) == 0 {
-        continue;
-      }
       if !active.is_true()
         || !is_esm_dep_like(dep)
         || dep.get_phase().is_defer()
         || edge.resolved_original_module_identifier != Some(origin)
       {
+        if cg.get_number_of_module_chunks(origin) == 0 {
+          continue;
+        }
         return Edges::new();
       }
       // A non-ESM self-reference (for example CSS composition) may still
@@ -195,10 +210,15 @@ impl ImportGraph<'_> {
       if origin == id || seen.contains(&origin) {
         continue;
       }
+      let Some(other) = cg
+        .try_get_module_chunks(&origin)
+        .filter(|chunks| !chunks.is_empty())
+      else {
+        continue;
+      };
       let Some(&i) = self.indices.get(&origin) else {
         return Edges::new();
       };
-      let other = cg.get_module_chunks(origin);
       let colocated = match local_copy {
         Some(copy) => {
           // A validated ESM back edge inside the group moves with its root.
@@ -284,7 +304,7 @@ impl ImportGraph<'_> {
     let mut incoming_by_chunk: FxHashMap<_, SmallVec<[_; 2]>> = FxHashMap::default();
     for (i, node) in nodes.iter().enumerate() {
       let id = node.id;
-      if !node.can_be_inner || owners[i] as usize != i || cg.get_number_of_module_chunks(id) < 2 {
+      if !node.multiple_chunks || !node.can_be_inner || owners[i] as usize != i {
         continue;
       }
       let chunks = cg.get_module_chunks(id);
@@ -370,10 +390,10 @@ impl EntryCopyGraph {
     if self.copies.is_empty() {
       return;
     }
-    let cg = &compilation.build_chunk_graph_artifact.chunk_graph;
     // Only move copies into existing single-chunk roots. A cycle of local
     // vertices cannot create a new factory for just one copy of a shared root.
-    let mut targets = assign_group_roots(&self.importers, &|v| {
+    let mut targets = vec![UNASSIGNED; self.importers.len()];
+    assign_group_roots(&self.importers, &mut targets, &|v| {
       // A single-chunk destination is always a terminal in the copy graph.
       self.importers[v as usize].is_empty()
     });
@@ -382,7 +402,7 @@ impl EntryCopyGraph {
     for target in &mut targets {
       let root = self.vertices[*target as usize].1;
       let node = &nodes[root as usize];
-      *target = if node.can_be_root && cg.get_number_of_module_chunks(node.id) == 1 {
+      *target = if node.can_be_root && !node.multiple_chunks {
         root
       } else {
         BLOCKED
@@ -403,7 +423,7 @@ impl EntryCopyGraph {
       for destination in destinations {
         let target = groups
           .entry(destination)
-          .or_insert_with(|| new_group(compilation, nodes[destination as usize].id));
+          .or_insert_with(|| new_group(compilation, nodes[destination as usize].id, 2));
         if let Some(group) = &source {
           target.modules.extend(group.modules.iter().copied());
         } else {
@@ -458,9 +478,7 @@ impl EntryCopyGraph {
 // the modules they import, so we can assign owners as soon as an SCC closes.
 // Share the same traversal code between the global and entry-local graphs.
 // Only the check for a potential root differs.
-fn assign_group_roots(importers: &[Edges], can_be_root: &dyn Fn(u32) -> bool) -> Vec<u32> {
-  const UNASSIGNED: u32 = u32::MAX;
-  let mut owners = vec![UNASSIGNED; importers.len()];
+fn assign_group_roots(importers: &[Edges], owners: &mut [u32], can_be_root: &dyn Fn(u32) -> bool) {
   let mut discovery = vec![0u32; importers.len()];
   let mut low = vec![0u32; importers.len()];
   let mut active = Vec::<u32>::new();
@@ -502,7 +520,7 @@ fn assign_group_roots(importers: &[Edges], can_be_root: &dyn Fn(u32) -> bool) ->
     true
   }
   for start in 0..importers.len() {
-    if finish(start as u32, importers, &mut owners, can_be_root) {
+    if finish(start as u32, importers, owners, can_be_root) {
       continue;
     }
     frames.push((start as u32, 0));
@@ -518,7 +536,7 @@ fn assign_group_roots(importers: &[Edges], can_be_root: &dyn Fn(u32) -> bool) ->
         *next += 1;
         let importer = p as usize;
         if discovery[importer] == 0 {
-          if !finish(p, importers, &mut owners, can_be_root) {
+          if !finish(p, importers, owners, can_be_root) {
             frames.push((p, 0));
           }
         } else if owners[importer] == UNASSIGNED {
@@ -596,5 +614,4 @@ fn assign_group_roots(importers: &[Edges], can_be_root: &dyn Fn(u32) -> bool) ->
       active.truncate(first);
     }
   }
-  owners
 }

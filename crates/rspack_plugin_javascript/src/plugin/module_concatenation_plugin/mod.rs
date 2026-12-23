@@ -54,7 +54,6 @@ impl ModuleConcatenationPlugin {
     if groups.is_empty() {
       return;
     }
-    apply::prewarm_readable_identifiers(compilation, &candidates.nodes);
     drop(candidates);
     apply::apply_groups(compilation, groups);
   }
@@ -99,7 +98,15 @@ pub struct ConcatConfiguration {
 
 impl ConcatConfiguration {
   pub fn new(root_module: ModuleIdentifier, runtime: Option<RuntimeSpec>) -> Self {
-    let mut modules = IdentifierIndexSet::default();
+    Self::with_capacity(root_module, runtime, 1)
+  }
+
+  fn with_capacity(
+    root_module: ModuleIdentifier,
+    runtime: Option<RuntimeSpec>,
+    capacity: usize,
+  ) -> Self {
+    let mut modules = IdentifierIndexSet::with_capacity_and_hasher(capacity, Default::default());
     modules.insert(root_module);
 
     ConcatConfiguration {
@@ -153,6 +160,7 @@ struct Node {
   id: ModuleIdentifier,
   can_be_root: bool,
   can_be_inner: bool,
+  multiple_chunks: bool,
   /// Set only after the planner validates the final groups.
   grouped: bool,
   // Named imports from a module with a known export surface need no further check.
@@ -189,6 +197,7 @@ fn select_candidates(compilation: &mut Compilation) -> CandidateSelection {
 
   let results: Vec<_> = module_identifiers
     .into_par_iter()
+    .with_min_len(32)
     .map(|id| {
       let CandidateCheck { node, mut reasons } = check_eligibility(
         compilation,
@@ -255,6 +264,7 @@ fn check_eligibility(
     id: module_identifier,
     can_be_root: !empty_commonjs,
     can_be_inner: true,
+    multiple_chunks: false,
     grouped: false,
     exports_known: false,
   };
@@ -264,6 +274,7 @@ fn check_eligibility(
       id: module_identifier,
       can_be_root: false,
       can_be_inner: false,
+      multiple_chunks: false,
       grouped: false,
       exports_known: false,
     },
@@ -299,10 +310,12 @@ fn check_eligibility(
   if !module.build_info().strict {
     return reject("Module is not in strict mode".into());
   }
-  if chunk_graph.get_number_of_module_chunks(module_identifier) == 0 {
+  let chunk_count = chunk_graph.get_number_of_module_chunks(module_identifier);
+  if chunk_count == 0 {
     return reject("Module is not in any chunk".into());
   }
 
+  node.multiple_chunks = chunk_count > 1;
   match check_exports(compilation, module_identifier, empty_star_exports) {
     ExportSurface::Unresolved(reason) => return reject(reason.into()),
     ExportSurface::Dynamic(reason) => {
