@@ -1221,6 +1221,10 @@ impl ModuleGraph {
     }
   }
 
+  /// Moves connection IDs between module adjacency sets.
+  /// Each task is `(from, to, outgoings, incomings)`.
+  /// Callers must first set `to` as the source of each outgoing connection
+  /// and the target of each incoming connection.
   pub fn batch_move_connections(
     &mut self,
     tasks: Vec<(
