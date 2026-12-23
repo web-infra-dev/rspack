@@ -231,6 +231,37 @@ impl ESMImportSpecifierDependency {
     }
   }
 
+  /// Whether `default` is destructured from the namespace of a non-ES module.
+  fn is_default_destructured_from_non_esm(
+    &self,
+    module_graph: &ModuleGraph,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+  ) -> bool {
+    let Some(properties) = &self.referenced_properties_in_destructuring else {
+      return false;
+    };
+    if !properties.iter().any(|property| property.id == "default") {
+      return false;
+    }
+    let Some(module) = module_graph.get_module_by_dependency_id(&self.id) else {
+      return false;
+    };
+    let strict = module_graph
+      .get_parent_module(&self.id)
+      .and_then(|parent| module_graph.module_by_identifier(parent))
+      .is_some_and(|parent| parent.get_strict_esm_module());
+    !matches!(
+      module.get_exports_type(
+        module_graph,
+        module_graph_cache,
+        exports_info_artifact,
+        strict
+      ),
+      ExportsType::Namespace
+    )
+  }
+
   pub fn create_export_presence_mode(options: &JavascriptParserOptions) -> ExportPresenceMode {
     options
       .import_exports_presence
@@ -364,6 +395,14 @@ impl Dependency for ESMImportSpecifierDependency {
             .with_can_inline(false)
             .with_ns_access(true),
         ];
+      }
+      // Like `ns.default`, a destructured `default` is the whole `module.exports`.
+      if self.is_default_destructured_from_non_esm(
+        module_graph,
+        module_graph_cache,
+        exports_info_artifact,
+      ) {
+        return create_exports_object_referenced();
       }
       return self.get_referenced_exports_in_destructuring(None);
     }
