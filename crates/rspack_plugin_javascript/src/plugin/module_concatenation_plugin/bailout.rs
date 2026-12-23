@@ -120,20 +120,28 @@ fn collect_ungrouped_root_imports(
         return None;
       }
       let runtime = module_runtime(compilation, root);
-      let mut targets = mg
+      let mut targets = SmallVec::<[_; 2]>::new();
+      for dep in mg
         .module_by_identifier(&root)
         .expect("root")
         .get_dependencies()
-        .iter()
-        .filter_map(|dep| {
-          if !is_esm_dep_like(dep.as_ref()) {
-            return None;
-          }
-          let edge = mg.connection_by_dependency_id(dep.id())?;
-          let target = *edge.module_identifier();
-          (target != root && is_active(compilation, edge, Some(&runtime))).then_some(target)
-        })
-        .collect::<SmallVec<[_; 2]>>();
+      {
+        if !is_esm_dep_like(dep.as_ref()) {
+          continue;
+        }
+        let Some(edge) = mg.connection_by_dependency_id(dep.id()) else {
+          continue;
+        };
+        let target = *edge.module_identifier();
+        // Multiple specifier uses often follow the same side-effect import.
+        // Once an edge is active, the target is already present.
+        if target != root
+          && targets.last() != Some(&target)
+          && is_active(compilation, edge, Some(&runtime))
+        {
+          targets.push(target);
+        }
+      }
       targets.sort_unstable();
       targets.dedup();
       (!targets.is_empty()).then(|| UngroupedRootImports {
@@ -300,6 +308,26 @@ impl ModuleBailoutInfo {
         active_runtimes,
       })
     };
+    // In a single runtime, another supported reference from the same origin
+    // cannot change the reason. Keep unsupported edges (their multiplicity is
+    // printed) and partial runtime matches in their original order.
+    let collect = |edges: &[&ModuleGraphConnection]| {
+      let mut result: Vec<IncomingReference> = Vec::new();
+      for &edge in edges {
+        if runtime.len() == 1
+          && result.last().is_some_and(|prev| {
+            prev.unsupported.is_none() && prev.origin == edge.original_module_identifier
+          })
+          && is_esm_dep_like(mg.dependency_by_id(&edge.dependency_id))
+        {
+          continue;
+        }
+        if let Some(fact) = capture(edge) {
+          result.push(fact);
+        }
+      }
+      result
+    };
     let count = mg
       .module_graph_module_by_identifier(&id)
       .map_or(0, |m| m.incoming_connections().len());
@@ -310,11 +338,7 @@ impl ModuleBailoutInfo {
       if target {
         origins.extend(edges.iter().filter_map(|e| e.original_module_identifier));
       }
-      info.incoming = edges
-        .into_par_iter()
-        .with_min_len(32)
-        .filter_map(capture)
-        .collect();
+      info.incoming = edges.par_chunks(128).flat_map_iter(collect).collect();
     } else {
       for edge in mg.get_incoming_connections(&id) {
         if target && let Some(origin) = edge.original_module_identifier {

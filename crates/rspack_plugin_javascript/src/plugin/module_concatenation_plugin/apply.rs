@@ -146,9 +146,7 @@ fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>)
       module_graph
         .batch_remove_connections(moves.iter().map(|m| (m.root, &m.outgoing, &m.incoming)));
       // Copies must point to the final targets, including other replaced roots.
-      for (replacement, connections) in copies {
-        module_graph.batch_copy_connections(replacement, connections);
-      }
+      module_graph.copy_connections_for_groups(copies);
     },
   );
 }
