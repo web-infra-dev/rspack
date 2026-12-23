@@ -369,7 +369,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
 
     create_module_hashes(&mut compilation, modules.iter().copied().collect()).await?;
 
-    code_generation(&mut compilation, modules.clone()).await?;
+    code_generation(&mut compilation, modules.iter().copied().collect()).await?;
     let plugin_driver = compilation.plugin_driver.clone();
     process_modules_runtime_requirements(&mut compilation, modules.clone(), plugin_driver.clone())
       .await?;
