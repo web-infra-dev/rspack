@@ -227,13 +227,13 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
         .extend(build_info.dependencies.file.iter().cloned());
       execute_result
         .context_dependencies
-        .extend(build_info.dependencies.context.iter().cloned());
+        .extend(build_info.dependencies.context().iter().cloned());
       execute_result
         .missing_dependencies
-        .extend(build_info.dependencies.missing.iter().cloned());
+        .extend(build_info.dependencies.missing().iter().cloned());
       execute_result
         .build_dependencies
-        .extend(build_info.dependencies.build.iter().cloned());
+        .extend(build_info.dependencies.build().iter().cloned());
       if !build_info.cacheable {
         execute_result.cacheable = false;
       }

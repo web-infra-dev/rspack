@@ -142,15 +142,15 @@ impl Task<TaskContext> for BuildResultTask {
     context
       .artifact
       .context_dependencies
-      .add_module_files(module.identifier(), &build_info.dependencies.context);
+      .add_module_files(module.identifier(), build_info.dependencies.context());
     context
       .artifact
       .missing_dependencies
-      .add_module_files(module.identifier(), &build_info.dependencies.missing);
+      .add_module_files(module.identifier(), build_info.dependencies.missing());
     context
       .artifact
       .build_dependencies
-      .add_module_files(module.identifier(), &build_info.dependencies.build);
+      .add_module_files(module.identifier(), build_info.dependencies.build());
 
     let module_graph = &mut context.artifact.module_graph;
     let side_effect_free = module_declared_side_effect_free(module.as_ref()) == Some(true);
