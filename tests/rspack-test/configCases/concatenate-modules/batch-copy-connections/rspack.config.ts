@@ -1,5 +1,5 @@
 import { defineConfig } from '@rspack/cli';
-import { ConcatenatedModule, experiments } from '@rspack/core';
+import { ConcatenatedModule, experiments, type Compiler } from '@rspack/core';
 
 // CommonJS keeps the routes separate. Each route absorbs its local module
 // and copies its many outgoing references to the same set of shared targets.
@@ -31,7 +31,7 @@ export default defineConfig({
   plugins: [
     new experiments.VirtualModulesPlugin(files),
     {
-      apply(compiler) {
+      apply(compiler: Compiler) {
         compiler.hooks.afterCompile.tap('CheckCopies', (compilation) => {
           const graph = compilation.moduleGraph;
           const groups = [...compilation.modules].filter(

@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 
 use rayon::prelude::*;
-use rspack_collections::IdentifierMap;
-use rspack_util::fx_hash::{FxDashMap, FxIndexMap};
+use rspack_collections::{IdentifierDashMap, IdentifierMap};
+use rspack_util::fx_hash::FxIndexMap;
 use rustc_hash::FxHashMap;
 
 use crate::{
@@ -149,7 +149,7 @@ impl ChunkInfo {
   }
 }
 
-type SyncEdges = FxDashMap<ModuleIdentifier, Option<Vec<(ModuleIdentifier, ConnectionState)>>>;
+type SyncEdges = IdentifierDashMap<Option<Vec<(ModuleIdentifier, ConnectionState)>>>;
 
 // A bit represents one import site. Merge incoming bits before visiting a
 // shared dependency so that long shared paths are traversed together.
