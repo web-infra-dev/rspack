@@ -87,6 +87,13 @@ enum GroupRefsIter<'a> {
 impl<'a> Iterator for GroupRefsIter<'a> {
   type Item = &'a InternedPathList;
 
+  fn size_hint(&self) -> (usize, Option<usize>) {
+    match self {
+      Self::Small(lists) => lists.size_hint(),
+      Self::Hot(lists) => lists.size_hint(),
+    }
+  }
+
   #[inline]
   fn next(&mut self) -> Option<Self::Item> {
     match self {
@@ -123,10 +130,15 @@ impl<'a> RelatedResourceIds<'a> {
   /// keep adding and removing a dependency balanced, so normally every id
   /// appears exactly once.
   pub fn dependencies(&self) -> DependencyIdsIter<'a> {
+    let mut refs = self.entry.groups.iter();
+    let current = refs
+      .next()
+      .and_then(|list| self.groups.get(list))
+      .map(|ids| ids.iter());
     DependencyIdsIter {
-      refs: self.entry.groups.iter(),
+      refs,
       groups: self.groups,
-      current: None,
+      current,
     }
   }
 }
@@ -142,6 +154,13 @@ pub struct DependencyIdsIter<'a> {
 
 impl Iterator for DependencyIdsIter<'_> {
   type Item = DependencyId;
+
+  fn size_hint(&self) -> (usize, Option<usize>) {
+    let current = self.current.as_ref().map_or(0, ExactSizeIterator::len);
+    let remaining = self.refs.size_hint().0;
+    // Empty groups are removed together with their path references.
+    (current + remaining, (remaining == 0).then_some(current))
+  }
 
   #[inline]
   fn next(&mut self) -> Option<Self::Item> {
