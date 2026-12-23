@@ -5,9 +5,6 @@ import "./dep.mjs";
 
 
 
-
-var index_shared = (/* inlined export .shared */44);
-export { index_shared as shared };
 export { ns, object, value } from "./shared.mjs";
 
 ```

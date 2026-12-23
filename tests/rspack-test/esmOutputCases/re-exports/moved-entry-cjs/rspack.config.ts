@@ -7,7 +7,7 @@ export default defineConfig({
       cacheGroups: {
         dep: { test: /lib\.cjs$/, name: 'dep', enforce: true },
         shared: {
-          test: /(?:index\.js|shared\.js|other\.cjs)$/,
+          test: /(?:index\.js|other\.cjs)$/,
           name: 'shared',
           enforce: true,
         },

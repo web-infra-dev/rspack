@@ -27,8 +27,7 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result};
 use rspack_intern::{Atom, AtomMap, IndexAtomSet};
 use rspack_plugin_javascript::{
-  JsPlugin, RenderSource,
-  dependency::{ESMExportImportedSpecifierDependency, ESMExportSpecifierDependency},
+  JsPlugin, RenderSource, dependency::ESMExportImportedSpecifierDependency,
 };
 use rspack_plugin_runtime::should_export_webpack_require_for_module_chunk_loading;
 use rspack_util::fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet};
@@ -62,7 +61,8 @@ static START_EXPORTS: LazyLock<Atom> = LazyLock::new(|| "*".into());
 #[derive(Default, Debug)]
 pub(crate) struct ExportsContext {
   exports: AtomMap<IndexAtomSet>,
-  exported_symbols: FxHashSet<Atom>,
+  // Chunk that exposes each public name, including forwarded exports.
+  exported_symbols: AtomMap<ChunkUkey>,
   re_exports: FxIndexMap<ReExportFrom, FxHashMap<Atom, FxHashSet<Atom>>>,
 }
 
@@ -388,7 +388,7 @@ impl EsmLibraryPlugin {
     let ctx = chunk_exports.get_mut_unwrap(&chunk);
 
     // we've not exported this local symbol, check if we've already exported this symbol
-    if ctx.exported_symbols.contains(&exported) {
+    if ctx.exported_symbols.contains_key(&exported) {
       // the name is already exported and we know the exported_local is not the same
       if strict_exports {
         if let Some(already_exported_names) = ctx.exports.get(&local)
@@ -405,17 +405,17 @@ impl EsmLibraryPlugin {
       // we find another name to export this symbol
       let mut idx = 0;
       let mut new_export = Atom::new(format!("{exported}_{idx}"));
-      while ctx.exported_symbols.contains(&new_export) {
+      while ctx.exported_symbols.contains_key(&new_export) {
         idx += 1;
         new_export = format!("{exported}_{idx}").into();
       }
 
-      ctx.exported_symbols.insert(new_export.clone());
+      ctx.exported_symbols.insert(new_export.clone(), chunk);
       already_exported_names.insert(new_export.clone());
       already_exported_names.get(&new_export).cloned()
     } else {
       let already_exported_names = ctx.exports.entry(local).or_default();
-      ctx.exported_symbols.insert(exported.clone());
+      ctx.exported_symbols.insert(exported.clone(), chunk);
       already_exported_names.insert(exported.clone());
       already_exported_names.get(&exported).cloned()
     }
@@ -433,22 +433,28 @@ impl EsmLibraryPlugin {
   ) -> Option<&Atom> {
     let exports_context = chunk_exports.get_mut_unwrap(&orig_chunk);
 
-    let export_name = if !exports_context.exported_symbols.contains(&export_name) {
+    let export_name = if !exports_context.exported_symbols.contains_key(&export_name) {
       export_name
     } else {
       if strict_exports {
-        return None;
+        return exports_context
+          .re_exports
+          .get(&ReExportFrom::Chunk(ref_chunk))?
+          .get(&local_name)?
+          .get(&export_name);
       }
       let mut idx = 0;
       let mut new_export = Atom::new(format!("{export_name}_{idx}"));
-      while exports_context.exported_symbols.contains(&new_export) {
+      while exports_context.exported_symbols.contains_key(&new_export) {
         idx += 1;
         new_export = format!("{export_name}_{idx}").into();
       }
       new_export
     };
 
-    exports_context.exported_symbols.insert(export_name.clone());
+    exports_context
+      .exported_symbols
+      .insert(export_name.clone(), ref_chunk);
 
     let set = exports_context
       .re_exports
@@ -469,7 +475,7 @@ impl EsmLibraryPlugin {
     chunk_exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
   ) {
     let ctx = chunk_exports.get_mut_unwrap(&chunk);
-    ctx.exported_symbols.insert(export_name.clone());
+    ctx.exported_symbols.insert(export_name.clone(), chunk);
 
     ctx
       .re_exports
@@ -1865,14 +1871,13 @@ var {} = {{}};
 
   #[allow(clippy::too_many_arguments)]
   fn export_namespace_as_default(
+    &self,
     concate_modules_map: &mut IdentifierIndexMap<ModuleInfo>,
     entry_module: ModuleIdentifier,
     current_chunk: ChunkUkey,
     entry_chunk: ChunkUkey,
     link: &mut FxHashMap<ChunkUkey, ChunkLinkContext>,
     exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
-    required: &mut IdentifierIndexMap<ExternalInterop>,
-    strict_current_chunk: bool,
     allow_rename: bool,
   ) {
     let module_info = concate_modules_map
@@ -1892,30 +1897,49 @@ var {} = {{}};
           None,
           Some(info.name.clone().expect("should have required symbol")),
           &mut chunk_link.name_allocator,
-          required,
+          &mut chunk_link.required,
         );
         required_info.default_exported(&mut chunk_link.name_allocator)
       }
     };
-    let exported = Self::add_chunk_export(
+    self.add_entry_export(
       current_chunk,
+      entry_chunk,
       local,
       "default".into(),
       exports,
-      !allow_rename && (entry_chunk == current_chunk || strict_current_chunk),
+      allow_rename,
     );
-    if entry_chunk != current_chunk
-      && let Some(exported) = exported
-    {
-      Self::add_chunk_re_export(
+  }
+
+  fn add_entry_export(
+    &self,
+    current_chunk: ChunkUkey,
+    entry_chunk: ChunkUkey,
+    local: Atom,
+    name: Atom,
+    exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
+    allow_rename: bool,
+  ) -> bool {
+    let Some(exported) = Self::add_chunk_export(
+      current_chunk,
+      local,
+      name.clone(),
+      exports,
+      !allow_rename && (current_chunk == entry_chunk || self.strict_export_chunk(current_chunk)),
+    ) else {
+      return false;
+    };
+    current_chunk == entry_chunk
+      || Self::add_chunk_re_export(
         entry_chunk,
         current_chunk,
         exported,
-        "default".into(),
+        name,
         exports,
         !allow_rename,
-      );
-    }
+      )
+      .is_some()
   }
 
   fn get_same_chunk_inlined_export_binding(
@@ -1980,47 +2004,6 @@ var {} = {{}};
     None
   }
 
-  // Use codegen bindings: tracing through CommonJS assignments loses the owning property.
-  fn same_entry_binding(
-    resolver: &ConcatenationBindingResolver,
-    a: ModuleIdentifier,
-    b: ModuleIdentifier,
-    name: &Atom,
-  ) -> bool {
-    use ConcatenationBindingTarget::InteropNamespace;
-
-    let graph = resolver.context.module_graph;
-    let module = |id| graph.module_by_identifier(id).expect("binding module");
-    let resolve = |id| {
-      let strict = module(id).build_meta().strict_esm_module();
-      resolver.resolve(id, vec![name.clone()], strict)
-    };
-    let (first, second) = (resolve(&a), resolve(&b));
-    if first.info_id != second.info_id {
-      return false;
-    }
-    if first.export_name == second.export_name {
-      // The same empty path can represent a default or different namespace views.
-      return match (first.target, second.target) {
-        (InteropNamespace(a), InteropNamespace(b)) => a == b,
-        (a, b) => std::mem::discriminant(&a) == std::mem::discriminant(&b),
-      };
-    }
-    // Inlined aliases may no longer have a generated export map.
-    let ([a], [b]) = (first.export_name.as_slice(), second.export_name.as_slice()) else {
-      return false;
-    };
-    let dependencies = module(&first.info_id).get_dependencies();
-    let local = |name| {
-      dependencies.iter().find_map(|dep| {
-        dep
-          .downcast_ref::<ESMExportSpecifierDependency>()?
-          .local_binding(name)
-      })
-    };
-    local(a).is_some_and(|binding| local(b) == Some(binding))
-  }
-
   #[allow(clippy::too_many_arguments)]
   fn link_entry_module_exports(
     &self,
@@ -2029,14 +2012,11 @@ var {} = {{}};
     entry_chunk: ChunkUkey,
     compilation: &Compilation,
     binding_resolver: &mut ConcatenationBindingResolver,
-    required: &mut IdentifierIndexMap<ExternalInterop>,
     link: &mut FxHashMap<ChunkUkey, ChunkLinkContext>,
     needed_namespace_objects: &mut IdentifierIndexSet,
-    entry_imports: &mut IdentifierIndexMap<FxHashMap<Atom, Atom>>,
     exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
     allow_rename: bool,
     filter_unused: bool,
-    mut entry_bindings: Option<&mut AtomMap<ModuleIdentifier>>,
     re_export_star_cache: &mut IdentifierMap<FxIndexSet<Either<Atom, ModuleIdentifier>>>,
   ) -> Vec<Diagnostic> {
     let mut errors = vec![];
@@ -2096,15 +2076,13 @@ var {} = {{}};
     );
 
     if matches!(exports_type, ExportsType::DefaultOnly) {
-      Self::export_namespace_as_default(
+      self.export_namespace_as_default(
         &mut *binding_resolver.module_to_info_map,
         entry_module,
         current_chunk,
         entry_chunk,
         link,
         exports,
-        required,
-        self.strict_export_chunk(current_chunk),
         allow_rename,
       );
     } else {
@@ -2114,13 +2092,17 @@ var {} = {{}};
           continue;
         }
 
-        if let Some(bindings) = entry_bindings.as_deref_mut()
-          && let Some(previous) = bindings.insert(name.clone(), entry_module)
-          && Self::same_entry_binding(binding_resolver, previous, entry_module, &name)
-        {
-          continue;
-        }
-        let chunk_link = link.get_mut_unwrap(&current_chunk);
+        // Keep a forwarded CommonJS export in its original chunk. Repeated requests
+        // then use the same ExternalInterop accessors and name allocator.
+        let interop_chunk = if allow_rename {
+          current_chunk
+        } else {
+          *exports[&entry_chunk]
+            .exported_symbols
+            .get(&name)
+            .unwrap_or(&current_chunk)
+        };
+        let chunk_link = link.get_mut_unwrap(&interop_chunk);
         let Some(binding) = self.get_binding(
           None,
           binding_resolver,
@@ -2131,13 +2113,13 @@ var {} = {{}};
           false,
           module.build_meta().strict_esm_module(),
           None,
-          required,
+          &mut chunk_link.required,
           &mut chunk_link.name_allocator,
         ) else {
           continue;
         };
 
-        let (ref_chunk, exported) = match binding {
+        match binding {
           Ref::Symbol(symbol_binding) => {
             let ref_chunk = match Self::get_module_chunk(symbol_binding.module, compilation) {
               Ok(c) => c,
@@ -2148,12 +2130,10 @@ var {} = {{}};
             };
             let ref_info = &mut binding_resolver.module_to_info_map[&symbol_binding.module];
 
-            let (ref_chunk, local_name) = match ref_info {
+            match ref_info {
               ModuleInfo::External(_) => {
-                // import the ref chunk
-                entry_imports.entry(symbol_binding.module).or_default();
-
-                let required_info = &mut required[&symbol_binding.module];
+                // The chunk rendering the require already imports the module factory.
+                let required_info = &mut chunk_link.required[&symbol_binding.module];
 
                 let export_name = if let Some(id) = symbol_binding.ids.first() {
                   required_info.property_access(id, &mut chunk_link.name_allocator)
@@ -2165,8 +2145,21 @@ var {} = {{}};
                   symbol_binding.symbol
                 };
 
-                // The require and its accessors are declared alongside the entry module.
-                (current_chunk, export_name)
+                if !self.add_entry_export(
+                  interop_chunk,
+                  entry_chunk,
+                  export_name,
+                  name.clone(),
+                  exports,
+                  allow_rename,
+                ) {
+                  errors.push(
+                    rspack_error::error!(
+                      "Entry {entry_module} has conflict exports: {name} has already been exported"
+                    )
+                    .into(),
+                  );
+                }
               }
               ModuleInfo::Concatenated(info) => {
                 // A configured external property may be absent at runtime. Keep
@@ -2185,26 +2178,49 @@ var {} = {{}};
                   new_name
                 };
 
-                (ref_chunk, local_name)
+                let exported = Self::add_chunk_export(
+                  ref_chunk,
+                  local_name,
+                  name.clone(),
+                  exports,
+                  !allow_rename
+                    && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk)),
+                );
+
+                // Several entry defaults can share a chunk. Only the one that
+                // retained the public name "default" determines its syntax.
+                if symbol_binding.is_live_binding
+                  && exported.as_ref().is_some_and(|name| name == "default")
+                {
+                  link.get_mut_unwrap(&ref_chunk).default_export_is_binding = true;
+                }
+
+                if exported.is_none()
+                  && !allow_rename
+                  && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk))
+                {
+                  errors.push(
+                    rspack_error::error!(
+                      "Entry {entry_module} has conflict exports: {name} has already been exported"
+                    )
+                    .into(),
+                  );
+                }
+
+                if ref_chunk != entry_chunk
+                  && let Some(exported) = exported
+                {
+                  Self::add_chunk_re_export(
+                    entry_chunk,
+                    ref_chunk,
+                    exported,
+                    name,
+                    exports,
+                    !allow_rename,
+                  );
+                }
               }
-            };
-            let exported = Self::add_chunk_export(
-              ref_chunk,
-              local_name,
-              name.clone(),
-              exports,
-              !allow_rename && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk)),
-            );
-
-            // Several entry defaults can share a chunk. Only the one that
-            // retained the public name "default" determines its syntax.
-            if symbol_binding.is_live_binding
-              && exported.as_ref().is_some_and(|name| name == "default")
-            {
-              link.get_mut_unwrap(&ref_chunk).default_export_is_binding = true;
             }
-
-            (ref_chunk, exported)
           }
           Ref::Inline(inlined_value) => {
             let current_chunk_link = link
@@ -2228,62 +2244,64 @@ var {} = {{}};
                   && (current_chunk == entry_chunk || self.strict_export_chunk(current_chunk)),
               );
 
-              (current_chunk, exported)
-            } else {
-              let entry_chunk_link = link.get_mut_unwrap(&entry_chunk);
-              let new_name = entry_chunk_link.name_allocator.find_new_name(
-                &name,
-                binding_resolver.context.module_identifier(&entry_module),
-              );
-              let exported = Self::add_chunk_export(
-                entry_chunk,
-                new_name.clone(),
-                name.clone(),
-                exports,
-                !allow_rename,
-              );
-              if exported.is_some() {
-                entry_chunk_link
-                  .decl_before_exports
-                  .insert(format!("var {new_name} = {inlined_value};\n"));
+              if exported.is_none()
+                && !allow_rename
+                && (current_chunk == entry_chunk || self.strict_export_chunk(current_chunk))
+              {
+                errors.push(
+                  rspack_error::error!(
+                    "Entry {entry_module} has conflict exports: {name} has already been exported"
+                  )
+                  .into(),
+                );
               }
-              (entry_chunk, exported)
-            }
-          }
-        };
 
-        let registered = exported.is_some_and(|exported| {
-          ref_chunk == entry_chunk
-            || Self::add_chunk_re_export(
+              if current_chunk != entry_chunk
+                && let Some(exported) = exported
+              {
+                Self::add_chunk_re_export(
+                  entry_chunk,
+                  current_chunk,
+                  exported,
+                  name,
+                  exports,
+                  !allow_rename,
+                );
+              }
+
+              continue;
+            }
+
+            let entry_chunk_link = link.get_mut_unwrap(&entry_chunk);
+            let new_name = entry_chunk_link.name_allocator.find_new_name(
+              &name,
+              binding_resolver.context.module_identifier(&entry_module),
+            );
+            if Self::add_chunk_export(
               entry_chunk,
-              ref_chunk,
-              exported,
+              new_name.clone(),
               name.clone(),
               exports,
               !allow_rename,
             )
             .is_some()
-        });
-        if !registered && !allow_rename {
-          errors.push(
-            rspack_error::error!(
-              "Entry {entry_module} has conflict exports: {name} has already been exported"
-            )
-            .into(),
-          );
+            {
+              entry_chunk_link
+                .decl_before_exports
+                .insert(format!("var {new_name} = {inlined_value};\n"));
+            }
+          }
         }
       }
 
       if matches!(exports_type, ExportsType::DefaultWithNamed) {
-        Self::export_namespace_as_default(
+        self.export_namespace_as_default(
           &mut *binding_resolver.module_to_info_map,
           entry_module,
           current_chunk,
           entry_chunk,
           link,
           exports,
-          required,
-          self.strict_export_chunk(current_chunk),
           allow_rename,
         );
       }
@@ -2314,7 +2332,7 @@ var {} = {{}};
         None,
         None,
         &mut ConcatenationNameAllocator::default(),
-        required,
+        &mut link.get_mut_unwrap(&current_chunk).required,
       );
     }
 
@@ -2338,10 +2356,7 @@ var {} = {{}};
     let mut re_export_star_cache: IdentifierMap<FxIndexSet<Either<Atom, ModuleIdentifier>>> =
       IdentifierMap::default();
 
-    // we don't modify exports and imports in chunk_link directly unless,
-    // we re-borrow data from the chunk_link many times to avoid borrow
-    // checker issue, so put chunk_link.exports, chunk_link.imports and
-    // chunk_link.required ahead.
+    // Keep imports and exports separate while linking across chunks.
     let mut exports = compilation
       .build_chunk_graph_artifact
       .chunk_by_ukey
@@ -2354,9 +2369,6 @@ var {} = {{}};
       .keys()
       .map(|chunk| (*chunk, Default::default()))
       .collect::<FxHashMap<ChunkUkey, IdentifierIndexMap<FxHashMap<Atom, Atom>>>>();
-
-    // const symbol = __rspack_require(module);
-    let mut required = FxHashMap::<ChunkUkey, IdentifierIndexMap<ExternalInterop>>::default();
 
     // link entry direct exports
     for (entry_name, entrypoint_ukey) in compilation.build_chunk_graph_artifact.entrypoints.iter() {
@@ -2376,10 +2388,6 @@ var {} = {{}};
       // the entry modules may be moved to other chunks, in that case, we should re-export the entry exports from
       // other chunks
       let entry_data = &compilation.entries[entry_name];
-
-      let mut entry_bindings = (entry_data.all_dependencies().nth(1).is_some()
-        || compilation.global_entry.all_dependencies().next().is_some())
-      .then(AtomMap::default);
 
       for entry_module in entry_data
         .all_dependencies()
@@ -2418,26 +2426,17 @@ var {} = {{}};
           entry_chunk_link.directives = directives;
         }
 
-        /*
-        entry module sometimes are splitted to whatever chunk user needs,
-        so the entry chunk maynot actually contains entry modules
-         */
-        let required = required.entry(entry_module_chunk).or_default();
-
         errors.extend(self.link_entry_module_exports(
           entry_module,
           entry_module_chunk,
           entry_chunk_ukey,
           compilation,
           binding_resolver,
-          required,
           link,
           needed_namespace,
-          entry_imports,
           &mut exports,
           false,
           false,
-          entry_bindings.as_mut(),
           &mut re_export_star_cache,
         ));
       }
@@ -2498,7 +2497,7 @@ var {} = {{}};
               None,
               None,
               &mut ConcatenationNameAllocator::default(),
-              required.entry(*chunk_ukey).or_default(),
+              &mut link.get_mut_unwrap(chunk_ukey).required,
             );
             require_info.set_entry_module_id |= code_generation_result
               .runtime_requirements()
@@ -2508,7 +2507,6 @@ var {} = {{}};
       }
     }
 
-    let mut preserved_targets = IdentifierSet::default();
     if let Some(root) = &self.preserve_modules {
       let preserve_entry_modules = compilation
         .entries
@@ -2572,11 +2570,6 @@ var {} = {{}};
           .get_mut(&module_chunk)
           .unwrap_or_else(|| panic!("should set imports for chunk {module_chunk:?}"));
         module_imports.entry(module_id).or_default();
-        if self.all_dyn_targets.borrow().contains(&module_id) {
-          preserved_targets.insert(module_id);
-        }
-
-        let required = required.entry(module_chunk).or_default();
 
         errors.extend(self.link_entry_module_exports(
           module_id,
@@ -2584,14 +2577,11 @@ var {} = {{}};
           module_chunk,
           compilation,
           binding_resolver,
-          required,
           link,
           needed_namespace,
-          module_imports,
           &mut exports,
           false,
           false,
-          None,
           &mut re_export_star_cache,
         ));
       }
@@ -2640,7 +2630,7 @@ var {} = {{}};
             continue;
           }
         };
-        if entry_chunk_ukey_set.contains(&source_chunk) || preserved_targets.contains(&dyn_target) {
+        if entry_chunk_ukey_set.contains(&source_chunk) {
           continue;
         }
 
@@ -2662,7 +2652,6 @@ var {} = {{}};
           .entry(target_chunk)
           .or_default();
         let target_imports = imports.entry(target_chunk).or_default();
-        let required = required.entry(target_chunk).or_default();
 
         target_imports.entry(dyn_target).or_default();
 
@@ -2688,14 +2677,11 @@ var {} = {{}};
             target_chunk,
             compilation,
             binding_resolver,
-            required,
             link,
             needed_namespace,
-            target_imports,
             &mut exports,
             allow_rename,
             true,
-            None,
             &mut re_export_star_cache,
           ));
         }
@@ -2707,7 +2693,7 @@ var {} = {{}};
       let mut refs = FxIndexMap::default();
       let needed_namespace_objects = needed_namespace_objects_by_ukey.entry(*chunk).or_default();
       let chunk_imports = imports.entry(*chunk).or_default();
-      let required = required.entry(*chunk).or_default();
+      let required = &mut chunk_link.required;
       let runtime_chunk = Self::get_runtime_chunk(*chunk, compilation);
 
       // check if needs runtime
@@ -3110,9 +3096,6 @@ var {} = {{}};
     }
     for (chunk, imports) in imports {
       link.get_mut(&chunk).expect("should have chunk").imports = imports;
-    }
-    for (chunk, required) in required {
-      link.get_mut(&chunk).expect("should have chunk").required = required;
     }
 
     errors

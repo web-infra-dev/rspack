@@ -150,7 +150,6 @@ impl ConcatenationNameAllocator {
   }
 }
 
-#[derive(PartialEq, Eq)]
 pub enum ConcatenationInterop {
   Namespace,
   Namespace2,
