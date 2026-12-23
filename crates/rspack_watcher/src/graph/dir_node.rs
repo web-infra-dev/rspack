@@ -442,8 +442,7 @@ impl DirNode {
     for entry_path in known {
       effects.push(DirEffect::AttachNestedChild {
         parent: self.id,
-        entry_path: entry_path.clone(),
-        target_dir: entry_path,
+        entry_path,
         real_path: None,
         appeared: false,
       });

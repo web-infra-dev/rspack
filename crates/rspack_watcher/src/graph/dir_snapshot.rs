@@ -138,11 +138,9 @@ impl DirNode {
       .directories
       .insert(norm.clone(), ChildDirState::KnownOnly);
     if self.descends() {
-      let target_dir = real_path.clone().unwrap_or_else(|| norm.clone());
       effects.push(DirEffect::AttachNestedChild {
         parent: self.id,
         entry_path: norm.clone(),
-        target_dir,
         real_path,
         appeared: !initial,
       });
@@ -227,11 +225,9 @@ impl DirNode {
           .directories
           .insert(norm.clone(), ChildDirState::KnownOnly);
         if self.descends() {
-          let target_dir = real_path.clone().unwrap_or_else(|| norm.clone());
           effects.push(DirEffect::AttachNestedChild {
             parent: self.id,
             entry_path: norm.clone(),
-            target_dir,
             real_path,
             appeared: true,
           });
@@ -263,11 +259,9 @@ impl DirNode {
       }
       _ => {
         if matches!(existing, ChildDirState::KnownOnly) && self.descends() {
-          let target_dir = real_path.clone().unwrap_or_else(|| norm.clone());
           effects.push(DirEffect::AttachNestedChild {
             parent: self.id,
             entry_path: norm.clone(),
-            target_dir,
             real_path,
             appeared: false,
           });
@@ -330,13 +324,6 @@ impl DirNode {
     {
       effects.push(DirEffect::CloseSub(sub));
     }
-    if let Some(scope) = self.scope {
-      effects.push(DirEffect::ForgetWaitingSymlink {
-        scope,
-        dir: self.id,
-        entry_path: Some(norm.clone()),
-      });
-    }
 
     let removed_dir = self.remove_subdir_entry(&norm, initial, true, events, effects);
     let mut removed_file = self.remove_file_entry(item, initial, true, events, effects);
@@ -358,18 +345,28 @@ impl DirNode {
       return false;
     };
     self.directory_safe_times.remove(norm);
-    if let ChildDirState::Nested {
-      sub,
-      followed_real_path,
-    } = old
-    {
-      effects.push(DirEffect::CloseSub(sub));
-      if let (Some(scope), Some(real_path)) = (self.scope, followed_real_path) {
-        effects.push(DirEffect::ReleaseSymlinkScopeTarget {
-          scope,
-          real_path,
-          entry_path: norm.clone(),
-        });
+    match old {
+      ChildDirState::Nested {
+        sub,
+        followed_real_path,
+      } => {
+        effects.push(DirEffect::CloseSub(sub));
+        if let (Some(scope), Some(real_path)) = (self.scope, followed_real_path) {
+          effects.push(DirEffect::ReleaseSymlinkScopeTarget {
+            scope,
+            real_path,
+            entry_path: norm.clone(),
+          });
+        }
+      }
+      ChildDirState::KnownOnly => {
+        if let Some(scope) = self.scope {
+          effects.push(DirEffect::ForgetWaitingSymlink {
+            scope,
+            dir: self.id,
+            entry_path: Some(norm.clone()),
+          });
+        }
       }
     }
     self.record_entry_removal(

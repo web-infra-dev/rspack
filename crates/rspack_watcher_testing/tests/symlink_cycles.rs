@@ -91,6 +91,12 @@ impl EventHandler for TestEvents {
 }
 
 fn new_follow_watcher() -> (FsWatcher, TestEvents, mpsc::UnboundedReceiver<()>) {
+  new_follow_watcher_with_ignored(FsWatcherIgnored::None)
+}
+
+fn new_follow_watcher_with_ignored(
+  ignored: FsWatcherIgnored,
+) -> (FsWatcher, TestEvents, mpsc::UnboundedReceiver<()>) {
   let (events, rx) = TestEvents::with_notifier();
   let watcher = FsWatcher::new(
     FsWatcherOptions {
@@ -98,9 +104,27 @@ fn new_follow_watcher() -> (FsWatcher, TestEvents, mpsc::UnboundedReceiver<()>) 
       aggregate_timeout: Some(50),
       ..Default::default()
     },
-    FsWatcherIgnored::None,
+    ignored,
   );
   (watcher, events, rx)
+}
+
+async fn watch_dirs(
+  watcher: &FsWatcher,
+  events: &TestEvents,
+  add: Vec<InternedPath>,
+  remove: Vec<InternedPath>,
+) {
+  watcher
+    .watch(
+      (empty_paths(), empty_paths()),
+      (add.into_iter(), remove.into_iter()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
 }
 
 fn empty_paths() -> std::vec::IntoIter<InternedPath> {
@@ -176,16 +200,7 @@ async fn mutual_cross_context_cycle_does_not_loop_and_cleans_up() {
 
   let (watcher, events, mut rx) = new_follow_watcher();
   let dirs = vec![InternedPath::from(&pkg_a), InternedPath::from(&pkg_b)];
-  watcher
-    .watch(
-      (empty_paths(), empty_paths()),
-      (dirs.clone().into_iter(), empty_paths()),
-      (empty_paths(), empty_paths()),
-      SystemTime::now(),
-      Box::new(events.clone()),
-      Box::new(events.clone()),
-    )
-    .await;
+  watch_dirs(&watcher, &events, dirs.clone(), vec![]).await;
 
   tokio::time::sleep(Duration::from_millis(80)).await;
   events.clear();
@@ -200,16 +215,7 @@ async fn mutual_cross_context_cycle_does_not_loop_and_cleans_up() {
   assert!(has_entry(&dir_entries, &pkg_a));
   assert!(has_entry(&dir_entries, &pkg_b));
 
-  watcher
-    .watch(
-      (empty_paths(), empty_paths()),
-      (empty_paths(), dirs.into_iter()),
-      (empty_paths(), empty_paths()),
-      SystemTime::now(),
-      Box::new(events.clone()),
-      Box::new(events.clone()),
-    )
-    .await;
+  watch_dirs(&watcher, &events, vec![], dirs).await;
   assert_eq!(symlink_scope_count(&watcher), 0);
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
@@ -234,16 +240,7 @@ async fn single_tree_ancestor_symlink_cycle_routes_edits_and_cleans_up() {
 
   let (watcher, events, mut rx) = new_follow_watcher();
   let root_interned = InternedPath::from(&root);
-  watcher
-    .watch(
-      (empty_paths(), empty_paths()),
-      (vec![root_interned.clone()].into_iter(), empty_paths()),
-      (empty_paths(), empty_paths()),
-      SystemTime::now(),
-      Box::new(events.clone()),
-      Box::new(events.clone()),
-    )
-    .await;
+  watch_dirs(&watcher, &events, vec![root_interned.clone()], vec![]).await;
 
   tokio::time::sleep(Duration::from_millis(80)).await;
   events.clear();
@@ -258,16 +255,7 @@ async fn single_tree_ancestor_symlink_cycle_routes_edits_and_cleans_up() {
   assert!(has_entry(&dir_entries, &root));
   assert!(has_entry(&dir_entries, &sub));
 
-  watcher
-    .watch(
-      (empty_paths(), empty_paths()),
-      (empty_paths(), vec![root_interned].into_iter()),
-      (empty_paths(), empty_paths()),
-      SystemTime::now(),
-      Box::new(events.clone()),
-      Box::new(events.clone()),
-    )
-    .await;
+  watch_dirs(&watcher, &events, vec![], vec![root_interned]).await;
   assert_eq!(symlink_scope_count(&watcher), 0);
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
@@ -295,16 +283,7 @@ async fn diamond_symlink_owner_handover_preserves_target_notifications() {
 
   let (watcher, events, mut rx) = new_follow_watcher();
   let mount_interned = InternedPath::from(&mount);
-  watcher
-    .watch(
-      (empty_paths(), empty_paths()),
-      (vec![mount_interned.clone()].into_iter(), empty_paths()),
-      (empty_paths(), empty_paths()),
-      SystemTime::now(),
-      Box::new(events.clone()),
-      Box::new(events.clone()),
-    )
-    .await;
+  watch_dirs(&watcher, &events, vec![mount_interned.clone()], vec![]).await;
 
   tokio::time::sleep(Duration::from_millis(80)).await;
 
@@ -383,16 +362,165 @@ async fn diamond_symlink_owner_handover_preserves_target_notifications() {
   assert!(!has_entry(&file_entries_after, &owner_mod));
   assert!(!has_entry(&file_entries_after, &shared_file));
 
-  watcher
-    .watch(
-      (empty_paths(), empty_paths()),
-      (empty_paths(), vec![mount_interned].into_iter()),
-      (empty_paths(), empty_paths()),
-      SystemTime::now(),
-      Box::new(events.clone()),
-      Box::new(events.clone()),
-    )
-    .await;
+  watch_dirs(&watcher, &events, vec![], vec![mount_interned]).await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
+  watcher.close().await.expect("close watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+#[tokio::test]
+async fn nested_grandchild_shortcut_symlinks_stay_bounded_in_time_info() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+
+  let depth = 12usize;
+  let mut dirs = Vec::with_capacity(depth + 1);
+  let mut cur = root.join("d0");
+  dirs.push(cur.clone());
+  for i in 1..=depth {
+    cur = cur.join(format!("d{i}"));
+    dirs.push(cur.clone());
+  }
+  fs::create_dir_all(&cur).expect("create nested chain");
+  write_with_past_mtime(&cur.join("leaf.js"), "export default 1;", 5);
+  for i in 0..=(depth - 2) {
+    symlink(&dirs[i + 2], dirs[i].join("s")).expect("symlink grandchild shortcut");
+  }
+
+  let (watcher, events, _rx) = new_follow_watcher();
+  let d0 = InternedPath::from(&dirs[0]);
+  watch_dirs(&watcher, &events, vec![d0.clone()], vec![]).await;
+  tokio::time::sleep(Duration::from_millis(120)).await;
+
+  let (file_entries, dir_entries) = watcher.collect_time_info_entries();
+  let leaf_count = file_entries
+    .iter()
+    .filter(|(p, _)| Path::new(p).file_name() == Some("leaf.js"))
+    .count();
+  assert!(
+    leaf_count <= depth + 1,
+    "grandchild shortcuts must not expand exponentially (got {leaf_count} leaf paths for depth={depth})"
+  );
+  assert!(
+    dir_entries.len() < 128,
+    "directory timestamps must stay bounded (got {} for depth={depth})",
+    dir_entries.len()
+  );
+
+  watch_dirs(&watcher, &events, vec![], vec![d0]).await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
+  watcher.close().await.expect("close watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+#[tokio::test]
+async fn ignored_logical_path_filters_symlinked_directory_descendant() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let src = root.join("src");
+  let external = root.join("external_pkg");
+  fs::create_dir(&src).expect("create src");
+  fs::create_dir(&external).expect("create external");
+  let generated_real = external.join("generated.js");
+  let keep_real = external.join("keep.js");
+  write_with_past_mtime(&generated_real, "gen0", 5);
+  write_with_past_mtime(&keep_real, "keep0", 5);
+
+  let pkg_link = src.join("pkg");
+  symlink(&external, &pkg_link).expect("symlink src/pkg");
+  let generated_logical = pkg_link.join("generated.js");
+  let keep_logical = pkg_link.join("keep.js");
+
+  let (watcher, events, mut rx) =
+    new_follow_watcher_with_ignored(FsWatcherIgnored::Path(generated_logical.to_string()));
+  let src_interned = InternedPath::from(&src);
+  watch_dirs(&watcher, &events, vec![src_interned.clone()], vec![]).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  let (file_entries, _) = watcher.collect_time_info_entries();
+  assert!(has_entry(&file_entries, &keep_logical));
+  assert!(
+    !has_entry(&file_entries, &generated_logical),
+    "ignored logical path must be absent from snapshot: {file_entries:?}"
+  );
+
+  events.clear();
+  fs::write(&generated_real, "gen1").expect("edit ignored generated.js");
+  tokio::time::sleep(Duration::from_millis(120)).await;
+  assert!(
+    !events.has_changed(&src) && !events.has_raw_changed(&generated_logical),
+    "ignored logical path under symlinked dir must not emit events: {:?}",
+    events.snapshot()
+  );
+
+  fs::write(&keep_real, "keep1").expect("edit non-ignored keep.js");
+  wait_until_changed(&events, &mut rx, &[&src], &[&keep_logical]).await;
+
+  watch_dirs(&watcher, &events, vec![], vec![src_interned]).await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
+  watcher.close().await.expect("close watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+#[tokio::test]
+async fn switching_watched_root_between_mutually_linked_dirs_follows_reverse_link() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let pkg_a = root.join("pkgA");
+  let pkg_b = root.join("pkgB");
+  fs::create_dir(&pkg_a).expect("create pkgA");
+  fs::create_dir(&pkg_b).expect("create pkgB");
+  let file_a = pkg_a.join("file.js");
+  write_with_past_mtime(&file_a, "a0", 5);
+  symlink(&pkg_b, pkg_a.join("toB")).expect("symlink toB");
+  let b_to_a = pkg_b.join("toA");
+  symlink(&pkg_a, &b_to_a).expect("symlink toA");
+
+  let (watcher, events, mut rx) = new_follow_watcher();
+  let a_interned = InternedPath::from(&pkg_a);
+  let b_interned = InternedPath::from(&pkg_b);
+
+  watch_dirs(&watcher, &events, vec![a_interned.clone()], vec![]).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  // Switch watched root from A to B in a single watch() delta.
+  watch_dirs(
+    &watcher,
+    &events,
+    vec![b_interned.clone()],
+    vec![a_interned],
+  )
+  .await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  let b_to_a_file = b_to_a.join("file.js");
+  let (file_entries, dir_entries) = watcher.collect_time_info_entries();
+  assert!(
+    has_entry(&dir_entries, &b_to_a),
+    "B/toA must be followed after switching root A -> B: dirs={dir_entries:?}"
+  );
+  assert!(
+    has_entry(&file_entries, &b_to_a_file),
+    "B/toA/file.js must appear in snapshot after switching root A -> B: files={file_entries:?}"
+  );
+
+  events.clear();
+  fs::write(&file_a, "a1").expect("edit pkgA/file.js");
+  wait_until_changed(&events, &mut rx, &[&pkg_b], &[&b_to_a_file]).await;
+
+  watch_dirs(&watcher, &events, vec![], vec![b_interned]).await;
   assert_eq!(symlink_scope_count(&watcher), 0);
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
@@ -468,16 +596,7 @@ async fn context_directory_symlink_reports_logical_prefix_raw_event() {
 
   let (watcher, events, mut rx) = new_follow_watcher();
   let ctx_interned = InternedPath::from(&ctx);
-  watcher
-    .watch(
-      (empty_paths(), empty_paths()),
-      (vec![ctx_interned.clone()].into_iter(), empty_paths()),
-      (empty_paths(), empty_paths()),
-      SystemTime::now(),
-      Box::new(events.clone()),
-      Box::new(events.clone()),
-    )
-    .await;
+  watch_dirs(&watcher, &events, vec![ctx_interned.clone()], vec![]).await;
 
   tokio::time::sleep(Duration::from_millis(80)).await;
   events.clear();
@@ -485,17 +604,197 @@ async fn context_directory_symlink_reports_logical_prefix_raw_event() {
   let logical_file = linked_dir.join("deep.js");
   wait_until_changed(&events, &mut rx, &[&ctx], &[&logical_file]).await;
 
-  watcher
-    .watch(
-      (empty_paths(), empty_paths()),
-      (empty_paths(), vec![ctx_interned].into_iter()),
-      (empty_paths(), empty_paths()),
-      SystemTime::now(),
-      Box::new(events.clone()),
-      Box::new(events.clone()),
-    )
-    .await;
+  watch_dirs(&watcher, &events, vec![], vec![ctx_interned]).await;
   assert_eq!(symlink_scope_count(&watcher), 0);
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+#[tokio::test]
+async fn sibling_subdirectories_share_symlink_scope_and_bound_workspace_projection() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+
+  // 1) Sibling subdirectories under one watched context must share one SymlinkScope.
+  let ctx = root.join("ctx");
+  let shared = root.join("shared");
+  let sub_a = ctx.join("subA");
+  let sub_b = ctx.join("subB");
+  fs::create_dir_all(&sub_a).expect("create subA");
+  fs::create_dir_all(&sub_b).expect("create subB");
+  fs::create_dir(&shared).expect("create shared");
+  let shared_file = shared.join("mod.js");
+  write_with_past_mtime(&shared_file, "v0", 5);
+  let link_a = sub_a.join("link");
+  let link_b = sub_b.join("link");
+  symlink(&shared, &link_a).expect("symlink subA/link");
+  symlink(&shared, &link_b).expect("symlink subB/link");
+
+  // 2) Linked monorepo workspace DAG: p{i}/node_modules/p{j} -> p{j} (i < j).
+  // Without a shared scope across plain subdirs, k=10 blows up to 2^10 = 2048 dir entries.
+  let workspace = root.join("workspace");
+  let k = 10usize;
+  let pkg_dirs: Vec<_> = (0..k).map(|i| workspace.join(format!("p{i}"))).collect();
+  for pkg in &pkg_dirs {
+    let nm = pkg.join("node_modules");
+    fs::create_dir_all(&nm).expect("create package node_modules");
+    write_with_past_mtime(&pkg.join("index.js"), "export default 1;", 5);
+  }
+  for i in 0..k {
+    let nm = pkg_dirs[i].join("node_modules");
+    for (j, target) in pkg_dirs.iter().enumerate().skip(i + 1) {
+      symlink(target, nm.join(format!("p{j}"))).expect("symlink workspace dep");
+    }
+  }
+
+  let (watcher, events, mut rx) = new_follow_watcher();
+  let ctx_interned = InternedPath::from(&ctx);
+  let ws_interned = InternedPath::from(&workspace);
+  watch_dirs(
+    &watcher,
+    &events,
+    vec![ctx_interned.clone(), ws_interned.clone()],
+    vec![],
+  )
+  .await;
+
+  tokio::time::sleep(Duration::from_millis(120)).await;
+
+  let (file_entries, dir_entries) = watcher.collect_time_info_entries();
+  let a_owned = has_entry(&dir_entries, &link_a);
+  let b_owned = has_entry(&dir_entries, &link_b);
+  assert_ne!(
+    a_owned, b_owned,
+    "sibling subdirectories must share one SymlinkScope so only one alias owns `shared`: dirs={dir_entries:?}"
+  );
+  let (owner_link, waiting_link) = if a_owned {
+    (&link_a, &link_b)
+  } else {
+    (&link_b, &link_a)
+  };
+  assert!(has_entry(&file_entries, &owner_link.join("mod.js")));
+  assert!(!has_entry(&file_entries, &waiting_link.join("mod.js")));
+  assert!(matches!(
+    entries_for(&file_entries, waiting_link).as_slice(),
+    [TimeInfoEntry::Entry { .. }]
+  ));
+
+  let ws_dir_count = dir_entries
+    .iter()
+    .filter(|(p, _)| Path::new(p).starts_with(&workspace))
+    .count();
+  assert!(
+    ws_dir_count < 256,
+    "linked workspace projection must stay polynomial (got {ws_dir_count} dirs for k={k})"
+  );
+
+  // Unlinking the owner in one sibling subdir must hand over to the other sibling subdir.
+  events.clear();
+  fs::remove_file(owner_link).expect("unlink sibling owner");
+  wait_until_changed(&events, &mut rx, &[&ctx], &[]).await;
+
+  events.clear();
+  fs::write(&shared_file, "v1").expect("edit shared after sibling handover");
+  wait_until_changed(&events, &mut rx, &[&ctx], &[&waiting_link.join("mod.js")]).await;
+
+  watch_dirs(&watcher, &events, vec![], vec![ctx_interned, ws_interned]).await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
+  watcher.close().await.expect("close watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+#[tokio::test]
+async fn replacing_waiting_head_symlink_with_file_does_not_strand_remaining_waiter() {
+  for replace_index in 0..2usize {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonical root")
+      .assert_utf8();
+    let shared = root.join("shared");
+    let mount = root.join("mount");
+    fs::create_dir(&shared).expect("create shared");
+    fs::create_dir(&mount).expect("create mount");
+    let shared_file = shared.join("mod.js");
+    write_with_past_mtime(&shared_file, "v0", 5);
+
+    let links = [
+      mount.join("link1"),
+      mount.join("link2"),
+      mount.join("link3"),
+    ];
+    for link in &links {
+      symlink(&shared, link).expect("symlink alias");
+    }
+
+    let (watcher, events, mut rx) = new_follow_watcher();
+    let mount_interned = InternedPath::from(&mount);
+    watcher
+      .watch(
+        (empty_paths(), empty_paths()),
+        (vec![mount_interned.clone()].into_iter(), empty_paths()),
+        (empty_paths(), empty_paths()),
+        SystemTime::now(),
+        Box::new(events.clone()),
+        Box::new(events.clone()),
+      )
+      .await;
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let (_, dir_entries) = watcher.collect_time_info_entries();
+    let owners: Vec<_> = links
+      .iter()
+      .filter(|link| has_entry(&dir_entries, link))
+      .collect();
+    assert_eq!(owners.len(), 1, "expected 1 owner: dirs={dir_entries:?}");
+    let owner = owners[0];
+    let waiters: Vec<_> = links.iter().filter(|link| *link != owner).collect();
+    let victim = waiters[replace_index];
+    let survivor = waiters[1 - replace_index];
+
+    // Atomically replace one waiting symlink in-place with a regular file.
+    let tmp_file = root.join("replacement.js");
+    fs::write(&tmp_file, "plain file").expect("write replacement");
+    events.clear();
+    fs::rename(&tmp_file, victim).expect("atomically replace waiter with file");
+    wait_until_changed(&events, &mut rx, &[&mount], &[victim]).await;
+
+    // Removing the owner must skip the replaced waiter and hand over to the surviving symlink.
+    events.clear();
+    fs::remove_file(owner).expect("unlink owner");
+    wait_until_changed(&events, &mut rx, &[&mount], &[]).await;
+
+    let survivor_mod = survivor.join("mod.js");
+    events.clear();
+    fs::write(&shared_file, "v1_after_replace").expect("edit shared after handover");
+    wait_until_changed(&events, &mut rx, &[&mount], &[&survivor_mod]).await;
+
+    let (file_entries_after, dir_entries_after) = watcher.collect_time_info_entries();
+    assert!(
+      has_entry(&dir_entries_after, survivor),
+      "surviving waiter should own target (replace_index={replace_index}): dirs={dir_entries_after:?}"
+    );
+    assert!(has_entry(&file_entries_after, &survivor_mod));
+    assert!(!has_entry(&dir_entries_after, victim));
+
+    watcher
+      .watch(
+        (empty_paths(), empty_paths()),
+        (empty_paths(), vec![mount_interned].into_iter()),
+        (empty_paths(), empty_paths()),
+        SystemTime::now(),
+        Box::new(events.clone()),
+        Box::new(events.clone()),
+      )
+      .await;
+    assert_eq!(symlink_scope_count(&watcher), 0);
+    watcher.close().await.expect("close watcher");
+    assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+  }
 }

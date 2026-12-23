@@ -11,7 +11,6 @@ use super::{
   injected::InjectedQueue,
   messages::{EngineMsg, WeakEngineTx},
   rebind::CachedHopState,
-  symlink_scope::collect_unreachable_dirs,
   types::{
     ChangeKind, DirEvent, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub,
     RealChain, ScopeId, SubConsumer, SubId, SubTarget, Subscription,
@@ -82,7 +81,6 @@ pub(crate) struct WatcherEngine {
   pub(crate) logical_missing_by_norm: InternedPathMap<Vec<LogicalPath>>,
 
   pub(crate) scopes: SlotMap<ScopeId, super::symlink_scope::SymlinkScope>,
-  pub(crate) dir_symlink_edge_count: usize,
 
   pub(crate) event_source: Box<dyn WatchEventSource>,
   pub(crate) scan_scheduler: ScanScheduler,
@@ -135,7 +133,6 @@ impl WatcherEngine {
       logical_missing: LogicalPathMap::default(),
       logical_missing_by_norm: InternedPathMap::default(),
       scopes: SlotMap::with_key(),
-      dir_symlink_edge_count: 0,
       event_source,
       scan_scheduler,
       dispatch_queue: VecDeque::new(),
@@ -418,10 +415,12 @@ impl WatcherEngine {
       consumer,
       parent_has_missing_for_self,
       None,
+      None,
       false,
     )
   }
 
+  #[allow(clippy::too_many_arguments)]
   pub(crate) fn watch_dir_with_chain(
     &mut self,
     dir_path: &InternedPath,
@@ -430,6 +429,7 @@ impl WatcherEngine {
     consumer: SubConsumer,
     parent_has_missing_for_self: bool,
     initial_chain: Option<RealChain>,
+    initial_scope: Option<ScopeId>,
   ) -> SubId {
     self.watch_dir_inner(
       dir_path,
@@ -438,6 +438,7 @@ impl WatcherEngine {
       consumer,
       parent_has_missing_for_self,
       initial_chain,
+      initial_scope,
       false,
     )
   }
@@ -451,10 +452,14 @@ impl WatcherEngine {
     consumer: SubConsumer,
     parent_has_missing_for_self: bool,
     initial_chain: Option<RealChain>,
+    initial_scope: Option<ScopeId>,
     suppress_attach_notice: bool,
   ) -> SubId {
     let norm = normalize_dir_path(dir_path);
     let (dir_id, created) = self.get_or_create_dir(&norm, None);
+    if let Some(sid) = initial_scope {
+      self.assign_dir_scope(dir_id, sid);
+    }
 
     let is_external = matches!(consumer, SubConsumer::ExternalDir { .. });
     let sub_id = self.subs.insert(Subscription {
@@ -468,7 +473,7 @@ impl WatcherEngine {
 
     let (is_symlink_dir, exists, has_guard) = {
       let dw = &mut self.dirs[dir_id];
-      if created && dw.real_chain.is_none() {
+      if dw.real_chain.is_none() {
         dw.real_chain = initial_chain;
       }
       dw.refs += 1;
@@ -563,16 +568,6 @@ impl WatcherEngine {
           continue;
         }
         let dir_id = sub.dir;
-        let is_dir_symlink = matches!(
-          sub.consumer,
-          SubConsumer::NestedChild {
-            entry_path: ref ep,
-            ..
-          } if self.dirs.get(dir_id).is_some_and(|d| &d.path != ep)
-        );
-        if is_dir_symlink {
-          self.dir_symlink_edge_count = self.dir_symlink_edge_count.saturating_sub(1);
-        }
         let Some(dw) = self.dirs.get_mut(dir_id) else {
           continue;
         };
@@ -637,23 +632,6 @@ impl WatcherEngine {
       touched_dirs.clear();
       touched_dirs_seen.clear();
     }
-  }
-
-  pub(crate) fn run_cycle_gc_if_needed(&mut self) {
-    if self.dir_symlink_edge_count == 0 {
-      return;
-    }
-    let unreachable = collect_unreachable_dirs(&self.dirs, &self.subs);
-    if unreachable.is_empty() {
-      return;
-    }
-    let mut stack = Vec::new();
-    for dir_id in unreachable {
-      if self.dirs.contains_key(dir_id) {
-        self.teardown_dir(dir_id, &mut stack);
-      }
-    }
-    self.close_subs(stack);
   }
 
   fn unreadable_parent_key(path: &InternedPath) -> Option<InternedPath> {

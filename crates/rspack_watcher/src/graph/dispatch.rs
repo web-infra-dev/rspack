@@ -90,26 +90,6 @@ fn change_to_fs_kind(kind: ChangeKind, initial: bool) -> FsEventKind {
   }
 }
 
-#[inline(never)]
-fn remap_child_item(
-  item: &InternedPath,
-  child_dir_path: &InternedPath,
-  entry_path: &InternedPath,
-) -> InternedPath {
-  if child_dir_path == entry_path {
-    return item.clone();
-  }
-  if item == child_dir_path {
-    return entry_path.clone();
-  }
-  if let Ok(rel) = item.as_path().strip_prefix(child_dir_path.as_path())
-    && !rel.as_str().is_empty()
-  {
-    return InternedPath::from(entry_path.join(rel));
-  }
-  item.clone()
-}
-
 impl WatcherEngine {
   fn has_existing_ancestor_external_dir(&self, start_dir: DirId) -> bool {
     let mut queue = VecDeque::new();
@@ -222,16 +202,12 @@ impl WatcherEngine {
           entry_path,
           appeared,
         } => {
-          let remapped = self.dirs.get(sub.dir).map_or_else(
-            || notice.item.clone(),
-            |dw| remap_child_item(&notice.item, &dw.path, &entry_path),
-          );
-          if appeared && notice.kind == ChangeKind::Change && remapped == entry_path {
+          if appeared && notice.kind == ChangeKind::Change && notice.item == entry_path {
             continue;
           }
           self.dispatch_queue.push_back(DirEvent::DirChanged {
             dir: parent_dir,
-            item: remapped,
+            item: notice.item,
             safe_time: notice.safe_time,
             initial: !appeared,
             kind: notice.kind,
@@ -501,11 +477,11 @@ impl WatcherEngine {
           prop_queue.push_back((dir, item, initial));
           prop_visited.insert((dir, initial));
           while let Some((cur_dir, cur_item, cur_initial)) = prop_queue.pop_front() {
-            let Some((dir_path, self_subs)) = self.dirs.get_mut(cur_dir).map(|dw| {
+            let Some(self_subs) = self.dirs.get_mut(cur_dir).map(|dw| {
               if !cur_initial {
                 dw.mark_watch_event(safe_time);
               }
-              (dw.path.clone(), dw.self_subs.clone())
+              dw.self_subs.clone()
             }) else {
               continue;
             };
@@ -538,13 +514,12 @@ impl WatcherEngine {
                   entry_path,
                   appeared,
                 } => {
-                  let next_item = remap_child_item(&cur_item, &dir_path, &entry_path);
-                  if cur_initial && sub.start_time == 1 && next_item == entry_path {
+                  if cur_initial && sub.start_time == 1 && cur_item == entry_path {
                     continue;
                   }
                   let next_initial = cur_initial && !appeared;
                   if prop_visited.insert((parent_dir, next_initial)) {
-                    prop_queue.push_back((parent_dir, next_item, next_initial));
+                    prop_queue.push_back((parent_dir, cur_item.clone(), next_initial));
                   }
                 }
                 SubConsumer::ExternalEntry { .. }

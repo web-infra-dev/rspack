@@ -304,11 +304,16 @@ impl WatcherEngine {
         DirEffect::AttachNestedChild {
           parent,
           entry_path,
-          target_dir,
           real_path,
           appeared,
         } => {
-          self.attach_nested_child(parent, entry_path, target_dir, real_path, appeared);
+          if real_path.is_some()
+            && !close_stack.is_empty()
+            && self.dir_by_path.contains_key(&entry_path)
+          {
+            self.close_subs(std::mem::take(close_stack));
+          }
+          self.attach_nested_child(parent, entry_path, real_path, appeared);
         }
         DirEffect::UpdateSymlinkFileTarget {
           link_dir,
@@ -325,10 +330,10 @@ impl WatcherEngine {
         } => {
           let owner = DirNode::owner_path(&entry_path).and_then(|parent_path| {
             self
-              .dirs
-              .iter()
-              .find(|(_, d)| d.scope == Some(scope) && d.path == parent_path)
-              .map(|(id, _)| id)
+              .dir_by_path
+              .get(&parent_path)
+              .copied()
+              .filter(|&id| self.dirs.get(id).is_some_and(|d| d.scope == Some(scope)))
           });
           if let Some(owner_id) = owner {
             self.release_scope_target(scope, &real_path, owner_id, &entry_path);
@@ -398,7 +403,7 @@ impl WatcherEngine {
     }
   }
 
-  fn assign_dir_scope(&mut self, dir_id: DirId, scope_id: ScopeId) {
+  pub(crate) fn assign_dir_scope(&mut self, dir_id: DirId, scope_id: ScopeId) {
     if let Some(dw) = self.dirs.get_mut(dir_id)
       && dw.scope.is_none()
     {
@@ -438,7 +443,6 @@ impl WatcherEngine {
     &mut self,
     parent: DirId,
     entry_path: InternedPath,
-    target_dir: InternedPath,
     real_path: Option<InternedPath>,
     appeared: bool,
   ) {
@@ -454,8 +458,16 @@ impl WatcherEngine {
     } else {
       parent_dw.min_dir_start_time(&self.subs).unwrap_or(1).max(1)
     };
-    let mut scope_id = parent_dw.scope;
+    let parent_scope = parent_dw.scope;
     let parent_chain = parent_dw.real_chain.clone();
+
+    let scope_id = if self.follow_symlinks {
+      let sid = parent_scope.unwrap_or_else(|| self.scopes.insert(SymlinkScope::default()));
+      self.assign_dir_scope(parent, sid);
+      Some(sid)
+    } else {
+      None
+    };
 
     let is_symlink_dir = real_path.is_some();
     let mut chain_with_parent: Option<RealChain> = None;
@@ -473,16 +485,17 @@ impl WatcherEngine {
         return;
       }
       chain_with_parent = Some(with_parent);
-      let sid = scope_id.unwrap_or_else(|| self.scopes.insert(SymlinkScope::default()));
-      scope_id = Some(sid);
-      self.assign_dir_scope(parent, sid);
-      if matches!(
-        self.scopes[sid].claim_target(parent, &entry_path, real),
-        ClaimOutcome::Waiting
-      ) {
+      if let Some(sid) = scope_id
+        && matches!(
+          self.scopes[sid].claim_target(parent, &entry_path, real),
+          ClaimOutcome::Waiting
+        )
+      {
         self.record_unfollowed_dir_symlink(parent, &entry_path, appeared);
         return;
       }
+    } else if let Some(sid) = scope_id {
+      self.scopes[sid].forget_waiting(parent, Some(&entry_path));
     }
 
     let next_chain = if is_symlink_dir || parent_chain.is_some() {
@@ -494,16 +507,16 @@ impl WatcherEngine {
       None
     };
 
-    let target_norm = normalize_dir_path(&target_dir);
+    let target_norm = normalize_dir_path(&entry_path);
     if let Some(&existing_id) = self.dir_by_path.get(&target_norm)
       && self.dirs.get(existing_id).is_some_and(|d| !d.exists)
-      && probe_directory(os_dir_path(&target_dir).as_ref()).0
+      && probe_directory(os_dir_path(&entry_path).as_ref()).0
     {
       self.recover_directory(existing_id, current_time());
     }
 
     let child_sub = self.watch_dir_with_chain(
-      &target_dir,
+      &entry_path,
       child_attach_start,
       parent_depth,
       SubConsumer::NestedChild {
@@ -512,24 +525,10 @@ impl WatcherEngine {
         appeared,
       },
       false,
-      next_chain.clone(),
+      next_chain,
+      scope_id,
     );
 
-    if is_symlink_dir {
-      self.dir_symlink_edge_count += 1;
-    }
-
-    let child_dir = self.subs[child_sub].dir;
-    if self.follow_symlinks {
-      if let Some(sid) = scope_id {
-        self.assign_dir_scope(child_dir, sid);
-      }
-      if let Some(child_dw) = self.dirs.get_mut(child_dir)
-        && child_dw.real_chain.is_none()
-      {
-        child_dw.real_chain = next_chain;
-      }
-    }
     if let Some(parent_dw) = self.dirs.get_mut(parent) {
       parent_dw.clear_file(&entry_path, |rec| rec.time = None);
       parent_dw.directories.insert(
@@ -550,23 +549,43 @@ impl WatcherEngine {
     owner_dir: DirId,
     entry_path: &InternedPath,
   ) {
-    let next = self
+    let released = self
       .scopes
       .get_mut(scope_id)
-      .and_then(|s| s.release_target(real_path, owner_dir, entry_path));
-    if let Some((next_dir, next_entry)) = next
-      && self
+      .is_some_and(|s| s.release_target(real_path, owner_dir, entry_path));
+    if !released {
+      return;
+    }
+    while let Some((next_dir, next_entry)) = self
+      .scopes
+      .get_mut(scope_id)
+      .and_then(|s| s.pop_waiting(real_path))
+    {
+      if !self
         .dirs
         .get(next_dir)
         .is_some_and(|d| d.descends() && d.directories.contains_key(&next_entry))
-    {
-      self.attach_nested_child(
-        next_dir,
-        next_entry,
-        real_path.clone(),
-        Some(real_path.clone()),
-        false,
-      );
+      {
+        continue;
+      }
+      let next_os = os_dir_path(&next_entry);
+      let still_points_to_target = std::fs::symlink_metadata(next_os.as_ref())
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+        && std::fs::canonicalize(next_os.as_ref()).is_ok_and(|p| {
+          normalize_dir_path(&InternedPath::from(strip_windows_verbatim(p.assert_utf8())))
+            == *real_path
+        });
+      if !still_points_to_target {
+        continue;
+      }
+      self.attach_nested_child(next_dir, next_entry, Some(real_path.clone()), false);
+      if self
+        .scopes
+        .get(scope_id)
+        .is_some_and(|s| s.has_owner(real_path))
+      {
+        break;
+      }
     }
   }
 

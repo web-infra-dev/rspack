@@ -325,7 +325,6 @@ impl WatcherEngine {
     self.suppress_masked_attach_removals();
     self.finish_watch_removals(deferred_close, ignored_demote_paths);
     self.close_subs(deferred_sub_closes);
-    self.run_cycle_gc_if_needed();
     self.recover_absent_readable_dirs();
     self.dispatch_queue.extend(deferred_initial_missing);
     let events = self.drain_dispatch();
@@ -597,7 +596,6 @@ impl WatcherEngine {
       to_close.extend(lsub.hop_subs);
     }
     self.close_subs(to_close);
-    self.run_cycle_gc_if_needed();
   }
 
   /// Preserves child `DirNode` state (including `last_removal`) when an explicit

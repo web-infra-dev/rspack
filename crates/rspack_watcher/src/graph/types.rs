@@ -167,7 +167,6 @@ pub(crate) enum DirEffect {
   AttachNestedChild {
     parent: DirId,
     entry_path: InternedPath,
-    target_dir: InternedPath,
     real_path: Option<InternedPath>,
     appeared: bool,
   },
