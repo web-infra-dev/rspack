@@ -240,7 +240,6 @@ mod unix_top_level_follow_symlinks {
   }
 
   #[tokio::test]
-  #[ignore = "Milestone 2: follow_symlinks"]
   async fn top_level_file_symlink_aliases_multihop_unwatch_and_time_info() {
     let (_temp, root) = setup_fixture();
     let real_dir = root.join("real");
@@ -343,7 +342,6 @@ mod unix_top_level_follow_symlinks {
   }
 
   #[tokio::test]
-  #[ignore = "Milestone 2: follow_symlinks"]
   async fn top_level_symlink_cycle_does_not_loop() {
     let (_temp, root) = setup_fixture();
     let loop_a = root.join("loop_a");
@@ -364,7 +362,6 @@ mod unix_top_level_follow_symlinks {
   }
 
   #[tokio::test]
-  #[ignore = "Milestone 2: follow_symlinks"]
   async fn top_level_symlink_hop_watches_parent_dir_and_reports_unlink() {
     let (_temp, root) = setup_fixture();
     let app = root.join("app");
@@ -426,7 +423,6 @@ mod unix_top_level_follow_symlinks {
   }
 
   #[tokio::test]
-  #[ignore = "Milestone 2: follow_symlinks"]
   async fn top_level_missing_dangling_symlink_recovery_and_unmasked_file_alias() {
     let (_temp, root) = setup_fixture();
     let app = root.join("app");
@@ -622,7 +618,6 @@ mod unix_top_level_follow_symlinks {
   }
 
   #[tokio::test]
-  #[ignore = "Milestone 2: follow_symlinks"]
   async fn top_level_dangling_directory_symlink_recovers_when_target_appears() {
     let (_temp, root) = setup_fixture();
     let app = root.join("app");
@@ -649,7 +644,6 @@ mod unix_top_level_follow_symlinks {
   }
 
   #[tokio::test]
-  #[ignore = "Milestone 2: follow_symlinks"]
   async fn top_level_symlink_ignored_filters_logical_and_target() {
     let (_temp, root) = setup_fixture();
     let app = root.join("app");
@@ -722,7 +716,6 @@ mod unix_top_level_follow_symlinks {
   }
 
   #[tokio::test]
-  #[ignore = "Milestone 2: follow_symlinks"]
   async fn top_level_directory_symlink_resolves_parent_dir_after_symlink() {
     let (_temp, root) = setup_fixture();
     fs::create_dir_all(root.join("real/deep")).expect("create real/deep");

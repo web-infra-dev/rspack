@@ -3,7 +3,6 @@ use std::{fs, time::SystemTime};
 use super::fixture::Fixture;
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn multiple_missing_children_survive_empty_watch_updates() {
   let names = ["generated.js", "generated.css"];
   let f = Fixture::new(&names);
@@ -16,6 +15,7 @@ async fn multiple_missing_children_survive_empty_watch_updates() {
   for dir in ["B", "A"] {
     f.switch("current", dir);
     watch.changed(&files, dir).await;
+    watch.refresh().await;
   }
   for (name, file) in names.into_iter().zip(files) {
     let a = format!("A/{name}");
@@ -40,49 +40,41 @@ enum Output {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn direct_subscription_to_b_survives_rollback() {
   compare(Output::Shared, "A").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn missing_output() {
   compare(Output::MissingFile, "A").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn missing_output_directory() {
   compare(Output::MissingDirectory, "A").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn existing_output_through_alias() {
   compare(Output::Present, "stable").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn missing_output_through_alias() {
   compare(Output::MissingFile, "stable").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn missing_output_directory_through_alias() {
   compare(Output::MissingDirectory, "stable").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn dangling_parent_link() {
   compare(Output::DanglingParent, "A").await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn dangling_file_link() {
   compare(Output::DanglingFile, "A").await;
 }
@@ -120,10 +112,12 @@ async fn compare(output: Output, destination: &str) {
   }
   f.switch("current", "B");
   live.changed(&[&logical], "switch to B").await;
+  live.refresh().await;
   f.write(&b, "active");
   live.changed(&subscribed, "edit active B").await;
   f.switch("current", destination);
   live.changed(&[&logical], "switch back").await;
+  live.refresh().await;
 
   // Restore dist immediately after the switch without waiting for another initial scan.
   let immediate = matches!(output, Output::MissingDirectory) && destination == "A";
@@ -149,6 +143,8 @@ async fn compare(output: Output, destination: &str) {
   if destination == "stable" {
     f.switch("stable", "B");
     live.compare(&mut fresh, &logical, "switch stable").await;
+    live.refresh().await;
+    fresh.refresh().await;
     f.write(&b, "new");
     live.compare(&mut fresh, &logical, "edit B").await;
   }
