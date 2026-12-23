@@ -451,3 +451,109 @@ async fn retained_file_link_reachability_change_rebinds_on_next_watch() {
     watcher.close().await.expect("close");
   }
 }
+
+#[tokio::test]
+async fn retained_file_through_ignored_symlink_hop_rebinds_on_next_watch() {
+  use std::sync::Arc;
+
+  use rspack_watcher::{FsWatcherIgnored, IgnoredFn};
+
+  for use_async_ignored in [false, true] {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("root").assert_utf8();
+    let dir_a = root.join("pkg-a");
+    let dir_b = root.join("pkg-b");
+    fs::create_dir(&dir_a).expect("mkdir pkg-a");
+    fs::create_dir(&dir_b).expect("mkdir pkg-b");
+
+    let file_a = dir_a.join("file.js");
+    let file_b = dir_b.join("file.js");
+    let current = root.join("current");
+    let staged = root.join(".next");
+    let logical_file = current.join("file.js");
+    let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    for p in [&file_a, &file_b] {
+      fs::write(p, "init").expect("write file");
+      fs::File::options()
+        .write(true)
+        .open(p)
+        .expect("open aged file")
+        .set_modified(old)
+        .expect("age file");
+    }
+    symlink(&dir_a, &current).expect("current -> pkg-a");
+    #[cfg(target_os = "macos")]
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let ignored = if use_async_ignored {
+      let current_str = current.to_string();
+      let cb: IgnoredFn = Arc::new(move |p: String| {
+        let matched = p == current_str;
+        Box::pin(async move { matched })
+      });
+      FsWatcherIgnored::Function(cb)
+    } else {
+      FsWatcherIgnored::Regex(rspack_regex::RspackRegex::new(r"/current$").expect("regex"))
+    };
+
+    let watcher = FsWatcher::new(
+      FsWatcherOptions {
+        follow_symlinks: true,
+        aggregate_timeout: Some(50),
+        ..Default::default()
+      },
+      ignored,
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let watch_at = |added: &[&Path], removed: &[&Path]| {
+      watcher.watch(
+        (
+          added.iter().copied().map(InternedPath::from),
+          removed.iter().copied().map(InternedPath::from),
+        ),
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        std::time::SystemTime::now(),
+        Box::new(Recorder(tx.clone())),
+        Box::new(Recorder(tx.clone())),
+      )
+    };
+
+    watch_at(&[&logical_file], &[]).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while rx.try_recv().is_ok() {}
+
+    // Switching the ignored hop must not emit an event while idle, because the hop is ignored.
+    symlink(&dir_b, &staged).expect("stage current -> pkg-b");
+    fs::rename(&staged, &current).expect("switch current -> pkg-b");
+    let quiet_switch = timeout(Duration::from_millis(250), rx.recv()).await;
+    assert!(
+      quiet_switch.is_err(),
+      "switching an ignored hop must not fire live events (async={use_async_ignored}): {quiet_switch:?}"
+    );
+
+    // Next empty-delta watch() retains `current/file.js` and must rebind it from pkg-a to pkg-b.
+    watch_at(&[], &[]).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    while rx.try_recv().is_ok() {}
+
+    fs::write(&file_a, "a-edited").expect("edit old pkg-a/file.js");
+    let stale_a = timeout(Duration::from_millis(250), rx.recv()).await;
+    assert!(
+      stale_a.is_err(),
+      "old target pkg-a/file.js must stay quiet after rebind (async={use_async_ignored}): {stale_a:?}"
+    );
+
+    fs::write(&file_b, "b-edited").expect("edit new pkg-b/file.js");
+    expect_batch(
+      &mut rx,
+      &[&logical_file],
+      "new target pkg-b/file.js must notify logical file after empty-delta watch()",
+    )
+    .await;
+
+    watch_at(&[], &[&logical_file]).await;
+    assert_eq!(watcher.index_sizes(), (0, 0));
+    watcher.close().await.expect("close");
+  }
+}
