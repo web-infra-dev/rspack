@@ -2,6 +2,7 @@
 
 mod analyzer;
 mod analyzer_helpers;
+mod hop_checks;
 mod scan_harness;
 
 use std::{
@@ -10,6 +11,7 @@ use std::{
 };
 
 pub use analyzer::DirectoryAnalyzer;
+pub use hop_checks::verify_missing_hop_suppresses_initial_removal;
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet;
 pub use scan_harness::ScanHarness;

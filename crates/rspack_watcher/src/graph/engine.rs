@@ -11,8 +11,8 @@ use super::{
   injected::InjectedQueue,
   messages::{EngineMsg, WeakEngineTx},
   types::{
-    ChangeKind, DirEvent, DirId, LiveStatFlags, LogicalEntry, LogicalSub, RealChain, SubConsumer,
-    SubId, SubTarget, Subscription,
+    ChangeKind, DirEvent, DirId, ExternalEntryKind, LiveStatFlags, LogicalEntry, LogicalSub,
+    RealChain, SubConsumer, SubId, SubTarget, Subscription,
   },
 };
 use crate::{
@@ -164,10 +164,31 @@ impl WatcherEngine {
     self.logical_entries.len() + self.logical_dirs.len()
   }
 
+  pub(crate) fn has_exact_logical_missing(&self, logical: &LogicalPath) -> bool {
+    self
+      .logical_entries
+      .get(logical)
+      .is_some_and(|entry| entry.in_missing)
+  }
+
   pub(crate) fn has_normalized_logical_missing(&self, logical: &LogicalPath) -> bool {
     self
       .logical_missing_by_norm
       .contains_key(&logical.normalized_dir())
+  }
+
+  pub(crate) fn is_external_entry_initial_missing_suppressed(
+    &self,
+    kind: ExternalEntryKind,
+    logical: &LogicalPath,
+    suppress_initial_missing: bool,
+  ) -> bool {
+    suppress_initial_missing
+      || match kind {
+        ExternalEntryKind::FileHop => self.has_exact_logical_missing(logical),
+        ExternalEntryKind::DirHop => self.has_normalized_logical_missing(logical),
+        _ => kind.has_missing(),
+      }
   }
 
   pub(crate) fn get_or_create_dir(

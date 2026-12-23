@@ -9,7 +9,10 @@ use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
   TimeInfoEntries, TimeInfoEntry,
-  testing::{DirectoryAnalyzer, entry_sub_snapshot, watcher_counts},
+  testing::{
+    DirectoryAnalyzer, entry_sub_snapshot, verify_missing_hop_suppresses_initial_removal,
+    watcher_counts,
+  },
 };
 
 fn intern(path: impl AsRef<Path>) -> InternedPath {
@@ -1244,4 +1247,15 @@ async fn async_ignored_missing_to_files_switch_keeps_edit_during_batch() {
   }
 
   watcher.close().await.expect("close watcher");
+}
+
+#[test]
+fn missing_symlink_hop_suppresses_initial_removal_only() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  verify_missing_hop_suppresses_initial_removal(&intern(&root));
 }

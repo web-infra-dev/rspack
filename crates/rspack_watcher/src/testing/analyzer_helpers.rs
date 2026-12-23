@@ -228,6 +228,18 @@ pub(super) fn collect_fresh_attach_notices(
     if !sub.is_active() {
       continue;
     }
+    let entry_missing_suppressed = match &sub.consumer {
+      SubConsumer::ExternalEntry {
+        kind,
+        logical,
+        suppress_initial_missing,
+      } => Some(engine.is_external_entry_initial_missing_suppressed(
+        *kind,
+        logical,
+        *suppress_initial_missing,
+      )),
+      _ => None,
+    };
     let Some(dw) = engine.dirs.get_mut(sub.dir) else {
       continue;
     };
@@ -236,16 +248,11 @@ pub(super) fn collect_fresh_attach_notices(
     }
     match &sub.target {
       SubTarget::Entry(target) => {
-        let (is_missing, suppress) = match &sub.consumer {
-          SubConsumer::ExternalEntry {
-            kind,
-            suppress_initial_missing,
-            ..
-          } => (kind.has_missing(), *suppress_initial_missing),
-          _ => continue,
+        let Some(suppress_missing) = entry_missing_suppressed else {
+          continue;
         };
         if let Some((kind, safe_time)) =
-          dw.check_entry_on_attach(target, start_ms, is_missing, suppress)
+          dw.check_entry_on_attach(target, start_ms, suppress_missing, suppress_missing)
         {
           let notice = AttachNotice {
             sub_id,

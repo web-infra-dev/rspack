@@ -156,7 +156,11 @@ impl WatcherEngine {
           suppress_initial_missing,
         } => {
           if notice.kind == ChangeKind::Unlink {
-            if kind.has_missing() || suppress_initial_missing {
+            if self.is_external_entry_initial_missing_suppressed(
+              kind,
+              &logical,
+              suppress_initial_missing,
+            ) {
               continue;
             }
             let p = logical.into_interned();
@@ -337,7 +341,11 @@ impl WatcherEngine {
               suppress_initial_missing,
             } = sub.consumer
             {
-              if ek.has_missing() || suppress_initial_missing {
+              if self.is_external_entry_initial_missing_suppressed(
+                ek,
+                &logical,
+                suppress_initial_missing,
+              ) {
                 continue;
               }
               if std::fs::symlink_metadata(os_dir_path(&entry).as_ref()).is_ok() {
