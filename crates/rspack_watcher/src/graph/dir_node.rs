@@ -445,6 +445,7 @@ impl DirNode {
         entry_path,
         real_path: None,
         appeared: false,
+        probe_symlink: true,
       });
     }
   }

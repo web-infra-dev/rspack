@@ -13,7 +13,7 @@ use super::{
 use crate::{
   link_resolver::strip_windows_verbatim,
   paths::{normalize_dir_path, os_dir_path},
-  scan::ScanMode,
+  scan::{ContextLink, ScanMode, resolve_context_link},
   time::{FileTime, metadata_mtime, probe_directory},
 };
 
@@ -304,14 +304,31 @@ impl WatcherEngine {
         DirEffect::AttachNestedChild {
           parent,
           entry_path,
-          real_path,
+          mut real_path,
           appeared,
+          probe_symlink,
         } => {
-          if real_path.is_some()
-            && !close_stack.is_empty()
-            && self.dir_by_path.contains_key(&entry_path)
-          {
+          if !close_stack.is_empty() && self.dir_by_path.contains_key(&entry_path) {
             self.close_subs(std::mem::take(close_stack));
+          }
+          if probe_symlink && self.follow_symlinks && real_path.is_none() {
+            let entry_os = os_dir_path(&entry_path);
+            if std::fs::symlink_metadata(entry_os.as_ref())
+              .is_ok_and(|meta| meta.file_type().is_symlink())
+            {
+              let resolved = self
+                .dirs
+                .get(parent)
+                .and_then(|p| std::fs::canonicalize(os_dir_path(&p.path).as_ref()).ok())
+                .map(|p| strip_windows_verbatim(p.assert_utf8()))
+                .and_then(|real_dir| {
+                  resolve_context_link(entry_os.as_ref(), &entry_path, real_dir.as_path())
+                });
+              match resolved {
+                Some(ContextLink::Directory(target, _)) => real_path = Some(target),
+                _ => continue,
+              }
+            }
           }
           self.attach_nested_child(parent, entry_path, real_path, appeared);
         }

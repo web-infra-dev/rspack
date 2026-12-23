@@ -143,6 +143,7 @@ impl DirNode {
         entry_path: norm.clone(),
         real_path,
         appeared: !initial,
+        probe_symlink: false,
       });
     }
 
@@ -230,6 +231,7 @@ impl DirNode {
             entry_path: norm.clone(),
             real_path,
             appeared: true,
+            probe_symlink: false,
           });
         }
         let now = current_time();
@@ -264,6 +266,7 @@ impl DirNode {
             entry_path: norm.clone(),
             real_path,
             appeared: false,
+            probe_symlink: false,
           });
         }
         SubdirSync::Existing

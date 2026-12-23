@@ -516,3 +516,144 @@ async fn adding_ancestor_root_while_keeping_child_unifies_scope() {
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
+
+/// 6) Replacing a followed directory symlink with a real directory during an in-place
+/// swap (`mv ctx ctx_old && mv ctx_new ctx`) must tear down the old symlink `DirNode`
+/// so edits to the new real directory notify and the old external target stops firing.
+#[tokio::test]
+async fn swapping_followed_dir_symlink_with_real_dir_updates_watch_and_snapshot() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let outside = root.join("outside");
+  let ctx = root.join("ctx");
+  let ctx_old = root.join("ctx_old");
+  let ctx_new = root.join("ctx_new");
+  fs::create_dir(&outside).expect("create outside");
+  fs::create_dir(&ctx).expect("create ctx");
+  let old_real = outside.join("old.js");
+  write_with_past_mtime(&old_real, "old0", 5);
+  let linked = ctx.join("linked");
+  symlink(&outside, &linked).expect("symlink ctx/linked");
+
+  let new_real_dir = ctx_new.join("linked");
+  fs::create_dir_all(&new_real_dir).expect("create ctx_new/linked");
+  write_with_past_mtime(&new_real_dir.join("new.js"), "new0", 5);
+
+  let (watcher, events, mut rx) = new_follow_watcher();
+  let ctx_i = InternedPath::from(&ctx);
+  watch_dirs(&watcher, &events, vec![ctx_i.clone()], vec![]).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  let linked_old = linked.join("old.js");
+  let linked_new = linked.join("new.js");
+  let (files_before, _) = watcher.collect_time_info_entries();
+  assert!(has_entry(&files_before, &linked_old));
+
+  // Swap `ctx` in-place so `ctx/linked` transitions from symlink -> real directory.
+  events.clear();
+  fs::rename(&ctx, &ctx_old).expect("move ctx to ctx_old");
+  fs::rename(&ctx_new, &ctx).expect("move ctx_new to ctx");
+  wait_until_changed(&events, &mut rx, &[&ctx], &[]).await;
+  tokio::time::sleep(Duration::from_millis(120)).await;
+
+  let (files_after, _) = watcher.collect_time_info_entries();
+  assert!(
+    has_entry(&files_after, &linked_new),
+    "new real directory file must appear in snapshot: {files_after:?}"
+  );
+  assert!(
+    !has_entry(&files_after, &linked_old),
+    "old external symlink file must be removed from snapshot: {files_after:?}"
+  );
+
+  events.clear();
+  fs::write(&old_real, "old1").expect("edit old external file");
+  tokio::time::sleep(Duration::from_millis(120)).await;
+  assert!(
+    !events.has_raw_changed(&linked_old),
+    "editing old external target must not emit phantom events: {:?}",
+    events.raw_changed_snapshot()
+  );
+
+  events.clear();
+  fs::write(&linked_new, "new1").expect("edit new real dir file");
+  wait_until_changed(&events, &mut rx, &[&ctx], &[&linked_new]).await;
+
+  watch_dirs(&watcher, &events, vec![], vec![ctx_i]).await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
+  watcher.close().await.expect("close watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+/// 7) Re-watching a directory kept alive by a pinned file subscription must resolve
+/// `KnownOnly` directory symlinks during `start_descending` so unchanged files inside
+/// followed symlink targets do not emit spurious `change` events.
+#[tokio::test]
+async fn rewatching_pinned_context_with_dir_symlink_emits_no_spurious_target_file_changes() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let outside = root.join("outside");
+  let ctx = root.join("ctx");
+  fs::create_dir(&outside).expect("create outside");
+  fs::create_dir(&ctx).expect("create ctx");
+  let keep = ctx.join("keep.js");
+  let old_real = outside.join("old.js");
+  write_with_past_mtime(&keep, "keep0", 5);
+  write_with_past_mtime(&old_real, "old0", 5);
+  let linked = ctx.join("linked");
+  symlink(&outside, &linked).expect("symlink ctx/linked");
+
+  let (watcher, events, _rx) = new_follow_watcher();
+  let ctx_i = InternedPath::from(&ctx);
+  let keep_i = InternedPath::from(&keep);
+
+  watcher
+    .watch(
+      (vec![keep_i.clone()].into_iter(), empty_paths()),
+      (vec![ctx_i.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  // Unwatch `ctx` while keeping `ctx/keep.js` pinned so `ctx`'s DirNode stays alive.
+  watch_dirs(&watcher, &events, vec![], vec![ctx_i.clone()]).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  // Re-watch `ctx` with nothing changed on disk.
+  events.clear();
+  watch_dirs(&watcher, &events, vec![ctx_i.clone()], vec![]).await;
+  tokio::time::sleep(Duration::from_millis(150)).await;
+
+  let linked_old = linked.join("old.js");
+  assert!(
+    !events.has_raw_changed(&linked_old),
+    "unchanged file inside symlinked target must not emit spurious change: {:?}",
+    events.snapshot()
+  );
+
+  watcher
+    .watch(
+      (empty_paths(), vec![keep_i].into_iter()),
+      (empty_paths(), vec![ctx_i].into_iter()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
+  watcher.close().await.expect("close watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
