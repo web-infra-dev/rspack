@@ -201,6 +201,30 @@ impl ConcatenatedExport {
   }
 }
 
+enum RootExport {
+  Local { name: Atom, as_value: bool },
+  Resolved { name: String, reexport: bool },
+}
+
+impl RootExport {
+  fn as_esm_export<'a>(&'a self, key: &'a str) -> crate::EsmExport<'a> {
+    let (value, reexport, as_value) = match self {
+      Self::Local { name, as_value } => (name.as_str(), false, *as_value),
+      Self::Resolved { name, reexport } => (name.as_str(), *reexport, false),
+    };
+    crate::EsmExport {
+      name: key,
+      comment: if reexport {
+        "/* reexport */ "
+      } else {
+        "/* binding */ "
+      },
+      value,
+      as_value,
+    }
+  }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ConcatenatedModuleInfo {
   pub index: usize,
@@ -2866,30 +2890,6 @@ impl FinalBindingResult {
     match &self.binding {
       Binding::Raw(raw) => raw.info_id,
       Binding::Symbol(symbol) => symbol.info_id,
-    }
-  }
-}
-
-enum RootExport {
-  Local { name: Atom, as_value: bool },
-  Resolved { name: String, reexport: bool },
-}
-
-impl RootExport {
-  fn as_esm_export<'a>(&'a self, key: &'a str) -> crate::EsmExport<'a> {
-    let (value, reexport, as_value) = match self {
-      Self::Local { name, as_value } => (name.as_str(), false, *as_value),
-      Self::Resolved { name, reexport } => (name.as_str(), *reexport, false),
-    };
-    crate::EsmExport {
-      name: key,
-      comment: if reexport {
-        "/* reexport */ "
-      } else {
-        "/* binding */ "
-      },
-      value,
-      as_value,
     }
   }
 }
