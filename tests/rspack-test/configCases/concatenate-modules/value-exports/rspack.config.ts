@@ -4,6 +4,7 @@ import { CircularCheckRspackPlugin, sharing } from '@rspack/core';
 const common = defineConfig({
   mode: 'production',
   target: 'node',
+  entry: ['./index.js', './create-require.js'],
   // A cached error is rethrown, but the exports can still be read during initialization.
   output: { strictModuleErrorHandling: true },
   module: { parser: { javascript: { createRequire: true } } },
@@ -49,5 +50,12 @@ export default defineConfig([
         },
       }),
     ],
+  },
+  {
+    ...common,
+    // Reading the imported initial value already forces getters with concatenation.
+    // Ordinary ESM needs the parser to record both assignments.
+    entry: './create-require.js',
+    optimization: { ...common.optimization, concatenateModules: false },
   },
 ]);

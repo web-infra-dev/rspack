@@ -43,12 +43,3 @@ it("should publish getters before a context or cache lookup reads the root", () 
 it("should publish getters before an eager shared fallback or provider reads the root", () => {
 	expect(require("./shared").answer).toBe(42);
 });
-
-it("should keep assignments to createRequire live", () => {
-	const api = require("./install");
-	expect(api.current).toBeNull();
-	expect(api.alias).toBeNull();
-	api.install();
-	expect(api.current).toBe(require("node:module").createRequire);
-	expect(api.alias).toBe(api.current);
-});
