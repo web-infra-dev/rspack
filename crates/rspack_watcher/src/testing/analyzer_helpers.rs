@@ -247,7 +247,7 @@ pub(super) fn collect_fresh_attach_notices(
           ),
           _ => continue,
         };
-        if let Some((kind, safe_time)) =
+        if let crate::graph::dir_attach::AttachEntryCheck::Notice(kind, safe_time) =
           dw.check_entry_on_attach(target, start_ms, is_missing, suppress)
         {
           let notice = AttachNotice {

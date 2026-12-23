@@ -4,13 +4,12 @@ use rspack_paths::{InternedPath, InternedPathMap};
 use rspack_util::{fx_hash::FxHashSet, time::current_time};
 
 use super::{
-  dir_attach::{PathPresence, probe_entry_presence},
   engine::WatcherEngine,
   types::{ChangeKind, DirEvent, DirId, ExternalEntryKind, SubConsumer},
 };
 use crate::{
   EventBatch, FsEvent, FsEventKind, RawEvent, RawEventKind, RawEventList, ResolvedEvents,
-  paths::normalize_dir_path,
+  paths::{normalize_dir_path, os_dir_path},
 };
 
 #[derive(Default)]
@@ -329,7 +328,6 @@ impl WatcherEngine {
             continue;
           };
           let mut notify_dir_remove = false;
-          let mut presence = None;
           for sub_id in sub_ids {
             let Some(sub) = self.subs.get(sub_id).cloned() else {
               continue;
@@ -349,20 +347,16 @@ impl WatcherEngine {
               {
                 continue;
               }
-              match *presence.get_or_insert_with(|| probe_entry_presence(&entry)) {
-                PathPresence::Present => {
-                  back_on_disk.push((dir, entry.clone()));
-                  let p = logical.into_interned();
-                  dependencies.push(p.clone(), FsEventKind::Change);
-                  raw.push(p, FsEventKind::Change);
-                }
-                PathPresence::Missing => {
-                  notify_dir_remove = true;
-                  let p = logical.into_interned();
-                  dependencies.push(p.clone(), FsEventKind::Remove);
-                  raw.push(p, FsEventKind::Remove);
-                }
-                PathPresence::Unknown => {}
+              if std::fs::symlink_metadata(os_dir_path(&entry).as_ref()).is_ok() {
+                back_on_disk.push((dir, entry.clone()));
+                let p = logical.into_interned();
+                dependencies.push(p.clone(), FsEventKind::Change);
+                raw.push(p, FsEventKind::Change);
+              } else {
+                notify_dir_remove = true;
+                let p = logical.into_interned();
+                dependencies.push(p.clone(), FsEventKind::Remove);
+                raw.push(p, FsEventKind::Remove);
               }
             }
           }

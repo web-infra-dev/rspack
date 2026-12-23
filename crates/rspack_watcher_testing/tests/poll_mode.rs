@@ -766,6 +766,25 @@ async fn poll_unsearchable_parent_during_attach_does_not_emit_remove() {
   h.wait_until(|_, e| e.has_deleted(&deferred) && e.has_raw_removed(&deferred))
     .await;
 
-  h.unwatch_and_close(&[&marker, &direct, &deferred], &[], &[])
+  // 3) File deleted before first registration while parent dir is 0o600 must still emit Remove.
+  let gone_dir = root.join("gone_src");
+  fs::create_dir(&gone_dir).expect("create gone_src");
+  let gone = gone_dir.join("gone.js");
+  let _restore_gone = RestorePermissionsOnDrop(gone_dir.clone(), 0o700);
+  let build_start3 = SystemTime::now();
+  fs::write(&gone, "v1").expect("create gone.js");
+  let _ = fs::read_to_string(&gone).expect("read gone.js");
+  fs::remove_file(&gone).expect("remove gone.js");
+  fs::set_permissions(&gone_dir, fs::Permissions::from_mode(0o600)).expect("chmod gone_src 0o600");
+
+  h.events.clear();
+  h.watch((&[&gone], &[]), (&[], &[]), (&[], &[]), build_start3)
+    .await;
+  fs::set_permissions(&gone_dir, fs::Permissions::from_mode(0o700))
+    .expect("restore gone_src 0o700");
+  h.wait_until(|_, e| e.has_deleted(&gone) && e.has_raw_removed(&gone))
+    .await;
+
+  h.unwatch_and_close(&[&marker, &direct, &deferred, &gone], &[], &[])
     .await;
 }

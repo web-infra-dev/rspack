@@ -44,6 +44,13 @@ pub(crate) enum DirAttachScope {
   DirOnly,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttachEntryCheck {
+  None,
+  Notice(ChangeKind, u64),
+  NeedsScan,
+}
+
 impl DirNode {
   /// Applies a change or removal forwarded across a `SymlinkFileTarget` edge.
   pub(crate) fn apply_symlink_target_event(
@@ -157,7 +164,7 @@ impl DirNode {
     start_time: u64,
     is_missing_sub: bool,
     suppress_initial_missing: bool,
-  ) -> Option<(ChangeKind, u64)> {
+  ) -> AttachEntryCheck {
     let norm = normalize_dir_path(entry);
     let safe_time = self
       .files
@@ -171,25 +178,32 @@ impl DirNode {
       })
       .unwrap_or(0);
     if safe_time > 0 {
-      return (start_time > 0 && safe_time >= start_time)
-        .then_some((ChangeKind::Change, safe_time));
+      return if start_time > 0 && safe_time >= start_time {
+        AttachEntryCheck::Notice(ChangeKind::Change, safe_time)
+      } else {
+        AttachEntryCheck::None
+      };
     }
     if self.scan.is_initial() {
-      return self
-        .scan
-        .was_removed_during_initial(&norm)
-        .then_some((ChangeKind::Unlink, 0));
+      return if self.scan.was_removed_during_initial(&norm) {
+        AttachEntryCheck::Notice(ChangeKind::Unlink, 0)
+      } else {
+        AttachEntryCheck::None
+      };
     }
     if !self.directories.contains_key(&norm)
       && !is_missing_sub
       && !suppress_initial_missing
       && (self.was_removed_since(&norm, start_time)
         || (!self.scan.is_scanning() && start_time <= self.scan.last_scan_finished_at()))
-      && probe_entry_presence(entry) == PathPresence::Missing
     {
-      return Some((ChangeKind::Unlink, 0));
+      return match probe_entry_presence(entry) {
+        PathPresence::Present => AttachEntryCheck::None,
+        PathPresence::Missing => AttachEntryCheck::Notice(ChangeKind::Unlink, 0),
+        PathPresence::Unknown => AttachEntryCheck::NeedsScan,
+      };
     }
-    None
+    AttachEntryCheck::None
   }
 
   pub(crate) fn collect_dir_attach_events(

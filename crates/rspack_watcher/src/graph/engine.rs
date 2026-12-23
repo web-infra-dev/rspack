@@ -6,7 +6,7 @@ use slotmap::SlotMap;
 use tokio::sync::mpsc;
 
 use super::{
-  dir_attach::DirAttachScope,
+  dir_attach::{AttachEntryCheck, DirAttachScope},
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
   injected::InjectedQueue,
   messages::{EngineMsg, WeakEngineTx},
@@ -255,7 +255,7 @@ impl WatcherEngine {
       detached: false,
     });
 
-    let (rescan_mode, attach_notice) = {
+    let (rescan_mode, schedule_incremental, attach_notice) = {
       let dw = &mut self.dirs[dir_id];
       dw.refs += 1;
       dw.entry_subs
@@ -273,8 +273,8 @@ impl WatcherEngine {
       }
       let rescan_mode =
         (!created && dw.scan.is_scanning()).then(|| ScanMode::from_initial(dw.scan.is_initial()));
-      let attach_notice = if created {
-        None
+      let attach_check = if created {
+        AttachEntryCheck::None
       } else {
         dw.check_entry_on_attach(
           &entry_path,
@@ -283,24 +283,37 @@ impl WatcherEngine {
           suppress_initial_missing,
         )
       };
-      if !created
-        && attach_notice.is_none()
-        && is_external
-        && !is_missing_sub
-        && !suppress_initial_missing
-        && !dw.scan.is_initial()
-        && dw.scan.is_scanning()
-        && !dw
-          .files
-          .get(&entry_path)
-          .is_some_and(|rec| rec.time.is_some())
-        && !dw
-          .directories
-          .contains_key(&normalize_dir_path(&entry_path))
-      {
-        dw.scan.record_pending_missing_check(entry_path.clone());
-      }
-      (rescan_mode, attach_notice)
+      let mut schedule_incremental = false;
+      let attach_notice = match attach_check {
+        AttachEntryCheck::Notice(kind, safe_time) => Some((kind, safe_time)),
+        AttachEntryCheck::NeedsScan => {
+          if is_external {
+            dw.scan.record_pending_missing_check(entry_path.clone());
+            schedule_incremental = !dw.scan.is_scanning();
+          }
+          None
+        }
+        AttachEntryCheck::None => {
+          if !created
+            && is_external
+            && !is_missing_sub
+            && !suppress_initial_missing
+            && !dw.scan.is_initial()
+            && dw.scan.is_scanning()
+            && !dw
+              .files
+              .get(&entry_path)
+              .is_some_and(|rec| rec.time.is_some())
+            && !dw
+              .directories
+              .contains_key(&normalize_dir_path(&entry_path))
+          {
+            dw.scan.record_pending_missing_check(entry_path.clone());
+          }
+          None
+        }
+      };
+      (rescan_mode, schedule_incremental, attach_notice)
     };
 
     if created {
@@ -308,6 +321,8 @@ impl WatcherEngine {
     } else {
       if let Some(mode) = rescan_mode {
         self.dirs[dir_id].scan.request_again(mode);
+      } else if schedule_incremental {
+        self.schedule_scan(dir_id, ScanMode::Incremental);
       }
       if let Some((kind, safe_time)) = attach_notice {
         self.attach_notices.push(AttachNotice {

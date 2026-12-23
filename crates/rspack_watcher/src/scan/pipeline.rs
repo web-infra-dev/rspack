@@ -16,7 +16,7 @@ use super::fs::{
 use crate::{
   graph::{
     DirId, EntryStatOutcome, FileLink, IgnoredEntryState, LiveStatFlags, PresentEntry, RealChain,
-    ScanOutcome, ScannedItem, SymlinkTarget,
+    ScanOutcome, ScannedItem, ScannedItemKind, SymlinkTarget,
   },
   ignored::IgnoredMatcher,
   link_resolver::strip_windows_verbatim,
@@ -312,25 +312,24 @@ pub(crate) async fn run_directory_scan(
 
   let items = entries
     .into_iter()
-    .map(|entry| match entry.kind {
-      ScannedEntryKind::File { mtime } => ScannedItem {
+    .map(|entry| {
+      let kind = match entry.kind {
+        ScannedEntryKind::File { mtime } => ScannedItemKind::File {
+          mtime,
+          is_symlink: entry.is_symlink,
+          file_link: entry.link_target,
+        },
+        ScannedEntryKind::Directory { birthtime, mtime } => ScannedItemKind::Directory {
+          birthtime,
+          mtime,
+          dir_link_real_path: entry.dir_link_real_path,
+        },
+        ScannedEntryKind::Unreadable => ScannedItemKind::Unreadable,
+      };
+      ScannedItem {
         path: entry.path,
-        is_dir: false,
-        is_symlink: entry.is_symlink,
-        mtime: Some(mtime),
-        birthtime: UNIX_EPOCH,
-        file_link: entry.link_target,
-        dir_link_real_path: None,
-      },
-      ScannedEntryKind::Directory { birthtime, mtime } => ScannedItem {
-        path: entry.path,
-        is_dir: true,
-        is_symlink: entry.is_symlink,
-        mtime,
-        birthtime,
-        file_link: None,
-        dir_link_real_path: entry.dir_link_real_path,
-      },
+        kind,
+      }
     })
     .collect();
 

@@ -13,7 +13,7 @@ use crate::{
   time::probe_directory,
 };
 
-pub(super) fn is_path_missing_error(err: &std::io::Error) -> bool {
+pub(crate) fn is_path_missing_error(err: &std::io::Error) -> bool {
   matches!(
     err.kind(),
     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory

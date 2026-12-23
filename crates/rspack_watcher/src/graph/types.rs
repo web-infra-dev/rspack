@@ -193,14 +193,25 @@ pub(crate) struct ResolvedTargets {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) enum ScannedItemKind {
+  File {
+    mtime: SystemTime,
+    is_symlink: bool,
+    file_link: Option<FileLink>,
+  },
+  Directory {
+    birthtime: SystemTime,
+    mtime: Option<SystemTime>,
+    dir_link_real_path: Option<InternedPath>,
+  },
+  /// Listed by `read_dir`, but `symlink_metadata` failed with a non-missing error (e.g. `EACCES`).
+  Unreadable,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct ScannedItem {
   pub(crate) path: InternedPath,
-  pub(crate) is_dir: bool,
-  pub(crate) is_symlink: bool,
-  pub(crate) mtime: Option<SystemTime>,
-  pub(crate) birthtime: SystemTime,
-  pub(crate) file_link: Option<FileLink>,
-  pub(crate) dir_link_real_path: Option<InternedPath>,
+  pub(crate) kind: ScannedItemKind,
 }
 
 #[derive(Debug, Clone)]
