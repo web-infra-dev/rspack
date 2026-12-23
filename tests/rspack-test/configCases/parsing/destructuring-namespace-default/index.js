@@ -3,6 +3,9 @@ import * as nested from "./nested";
 import * as mixed from "./mixed";
 import * as data from "./data.json";
 import * as esm from "./esm";
+import * as flagged from "./flagged";
+import * as partialData from "./partial.json";
+import * as partial from "./partial.js";
 
 it("should keep the exports of a CommonJS module when `default` is destructured", () => {
 	const { default: lib } = properties;
@@ -36,4 +39,17 @@ it("should still tree-shake an ES module when `default` is destructured", () => 
 
 	expect(value).toBe("default");
 	expect(esm.unusedUsed).toBe(false);
+});
+
+it("should only keep the exports that are destructured from `default`", () => {
+	const { greet: outer, default: { greet } } = partial;
+	const { name: outerName, default: { name, nested: { age } } } = partialData;
+	const { default: lib } = flagged;
+
+	expect([outer("Ann"), greet("Ann")]).toEqual(["hi Ann", "hi Ann"]);
+	expect([outerName, name, age]).toEqual(["Ann", "Ann", 42]);
+	expect(lib.greet("Ann")).toBe("hi Ann");
+
+	const source = require("fs").readFileSync(__filename, "utf-8");
+	expect(source).not.toMatch(/unused[-]marker/);
 });

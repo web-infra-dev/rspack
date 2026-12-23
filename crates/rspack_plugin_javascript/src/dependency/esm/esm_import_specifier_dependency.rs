@@ -231,35 +231,47 @@ impl ESMImportSpecifierDependency {
     }
   }
 
-  /// Whether `default` is destructured from the namespace of a non-ES module.
-  fn is_default_destructured_from_non_esm(
+  /// The referenced exports when `default` is destructured from a namespace and,
+  /// like `ns.default`, is the whole `module.exports`.
+  fn get_referenced_exports_in_default_destructuring(
     &self,
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-  ) -> bool {
-    let Some(properties) = &self.referenced_properties_in_destructuring else {
-      return false;
-    };
+  ) -> Option<Vec<ReferencedExport>> {
+    let properties = self.referenced_properties_in_destructuring.as_ref()?;
     if !properties.iter().any(|property| property.id == "default") {
-      return false;
+      return None;
     }
-    let Some(module) = module_graph.get_module_by_dependency_id(&self.id) else {
-      return false;
-    };
+    let module = module_graph.get_module_by_dependency_id(&self.id)?;
     let strict = module_graph
       .get_parent_module(&self.id)
       .and_then(|parent| module_graph.module_by_identifier(parent))
       .is_some_and(|parent| parent.get_strict_esm_module());
-    !matches!(
-      module.get_exports_type(
-        module_graph,
-        module_graph_cache,
-        exports_info_artifact,
-        strict
-      ),
-      ExportsType::Namespace
-    )
+    match module.get_exports_type(
+      module_graph,
+      module_graph_cache,
+      exports_info_artifact,
+      strict,
+    ) {
+      ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
+        let mut refs = self.get_referenced_exports_in_destructuring(None);
+        for reference in &mut refs {
+          if let Some((first, rest)) = reference.name.split_first()
+            && first == "default"
+          {
+            reference.name = rest.into();
+          }
+        }
+        if refs.iter().any(|reference| reference.name.is_empty()) {
+          return Some(create_exports_object_referenced());
+        }
+        Some(refs)
+      }
+      // What `default` is in a deferred namespace is only known at runtime.
+      ExportsType::Dynamic if self.phase.is_defer() => Some(create_exports_object_referenced()),
+      _ => None,
+    }
   }
 
   pub fn create_export_presence_mode(options: &JavascriptParserOptions) -> ExportPresenceMode {
@@ -396,15 +408,13 @@ impl Dependency for ESMImportSpecifierDependency {
             .with_ns_access(true),
         ];
       }
-      // Like `ns.default`, a destructured `default` is the whole `module.exports`.
-      if self.is_default_destructured_from_non_esm(
-        module_graph,
-        module_graph_cache,
-        exports_info_artifact,
-      ) {
-        return create_exports_object_referenced();
-      }
-      return self.get_referenced_exports_in_destructuring(None);
+      return self
+        .get_referenced_exports_in_default_destructuring(
+          module_graph,
+          module_graph_cache,
+          exports_info_artifact,
+        )
+        .unwrap_or_else(|| self.get_referenced_exports_in_destructuring(None));
     }
 
     let module = module_graph
@@ -817,14 +827,12 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
     }
 
     if let Some(referenced_properties) = &dep.referenced_properties_in_destructuring {
-      let mut prefixed_ids = ids.to_vec();
-
       let Some(module) = module_graph.get_module_by_dependency_id(&dep.id) else {
         return;
       };
 
-      if ids.first().is_some_and(|id| id == "default") {
-        let exports_type = module.get_exports_type(
+      let default_is_exports_object = matches!(
+        module.get_exports_type(
           module_graph,
           &compilation.module_graph_cache_artifact,
           &compilation.exports_info_artifact,
@@ -832,23 +840,23 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
             .module
             .build_meta()
             .strict_esm_module(),
-        );
-        if matches!(
-          exports_type,
-          ExportsType::DefaultOnly | ExportsType::DefaultWithNamed
-        ) && !ids.is_empty()
-        {
-          prefixed_ids = ids[1..].to_vec();
-        }
-      }
+        ),
+        ExportsType::DefaultOnly | ExportsType::DefaultWithNamed
+      );
 
       let exports_info = compilation
         .exports_info_artifact
         .get_exports_info_data(&module.identifier());
       referenced_properties.traverse_on_enter(&mut |stack| {
         let prop = stack.last().expect("should have last");
-        let mut concated_ids = prefixed_ids.clone();
+        let mut concated_ids = ids.to_vec();
         concated_ids.extend(stack.iter().map(|p| p.id.clone()));
+        if default_is_exports_object && concated_ids[0] == "default" {
+          concated_ids.remove(0);
+          if concated_ids.is_empty() {
+            return;
+          }
+        }
         let Some(new_name) = exports_info
           .get_used_name(&compilation.exports_info_artifact, runtime, &concated_ids)
           .and_then(|used| match used {
