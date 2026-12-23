@@ -269,7 +269,7 @@ impl WatcherEngine {
                 dependencies.push(p, fs_kind);
               }
               SubConsumer::ParentGuard { child_dir } => {
-                if !self.dirs.get(child_dir).is_some_and(|dw| dw.unreadable) {
+                if !self.unreadable_dirs.contains(&child_dir) {
                   self.recover_directory_with_events(child_dir, mtime, &mut followups);
                 }
               }
@@ -332,7 +332,7 @@ impl WatcherEngine {
             let Some(sub) = self.subs.get(sub_id).cloned() else {
               continue;
             };
-            if !sub.is_active() || self.dirs[dir].scan.initial_finished_at() < sub.start_time {
+            if !sub.is_active() || self.dirs[dir].scan.last_scan_finished_at() < sub.start_time {
               continue;
             }
             if let SubConsumer::ExternalEntry {
@@ -439,7 +439,7 @@ impl WatcherEngine {
           let Some((exists, finished_at, self_subs)) = self.dirs.get(dir).map(|dw| {
             (
               dw.exists,
-              dw.scan.initial_finished_at(),
+              dw.scan.last_scan_finished_at(),
               dw.self_subs.clone(),
             )
           }) else {
