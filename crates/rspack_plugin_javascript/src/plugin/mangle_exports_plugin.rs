@@ -121,8 +121,9 @@ struct MangleExportsResult {
   nested_exports: Option<Box<[ExportsInfo]>>,
 }
 
-fn init_used_names<'a>(reserved: &[&'a str]) -> FxHashSet<Cow<'a, str>> {
-  let mut used_names = FxHashSet::with_capacity_and_hasher(reserved.len(), Default::default());
+fn init_used_names<'a>(reserved: &[&'a str], additional: usize) -> FxHashSet<Cow<'a, str>> {
+  let mut used_names =
+    FxHashSet::with_capacity_and_hasher(reserved.len() + additional, Default::default());
   for &name in reserved {
     used_names.insert(Cow::Borrowed(name));
   }
@@ -339,6 +340,10 @@ fn mangle_exports_info(
       );
       let single_char_range = START_BASE as usize;
 
+      // At most `free_slots` exports can get a single-character name, so at least
+      // `min_multi_char` names will be inserted into `used_names`.
+      let free_slots = (ALL_SINGLE_CHARS_MASK & !used_single_char_mask).count_ones() as usize;
+      let min_multi_char = mangleable_exports.len().saturating_sub(free_slots);
       for export in mangleable_exports {
         let (mut tier, mut salt) =
           if (used_single_char_mask & ALL_SINGLE_CHARS_MASK) == ALL_SINGLE_CHARS_MASK {
@@ -360,8 +365,8 @@ fn mangle_exports_info(
                 break 'assign single_char_atom(id);
               }
             } else {
-              let used_names =
-                used_names.get_or_insert_with(|| init_used_names(&reserved_multi_char));
+              let used_names = used_names
+                .get_or_insert_with(|| init_used_names(&reserved_multi_char, min_multi_char));
               let name = number_to_identifier(id as u32);
               if used_names.insert(Cow::Owned(name.as_str().to_owned())) {
                 break 'assign Atom::from(name.as_str());
@@ -404,7 +409,7 @@ fn mangle_exports_info(
               }
             } else {
               let used_names =
-                used_names.get_or_insert_with(|| init_used_names(&reserved_multi_char));
+                used_names.get_or_insert_with(|| init_used_names(&reserved_multi_char, 0));
               let name = number_to_identifier(cur);
               if !used_names.contains(name.as_str()) {
                 break Atom::from(name.as_str());
