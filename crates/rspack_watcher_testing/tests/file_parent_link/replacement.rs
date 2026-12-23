@@ -3,7 +3,6 @@ use std::fs;
 use super::fixture::Fixture;
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn directory_link_returns_as_a_regular_directory() {
   let f = Fixture::new(&["pkg/entry.js"]);
   let logical = "current/pkg/entry.js";
@@ -15,14 +14,14 @@ async fn directory_link_returns_as_a_regular_directory() {
   fs::rename(&pkg, &backup).expect("move package");
   watch.removed(logical).await;
   f.switch("A/pkg", "../src");
-  watch.changed(&[logical], "install linked package").await;
+  watch.refresh().await;
   f.write("src/entry.js", "active");
   watch.changed(&[logical], "edit linked file").await;
 
   fs::remove_file(&pkg).expect("unlink package");
   watch.removed(logical).await;
   fs::rename(backup, pkg).expect("restore regular package");
-  watch.changed(&[logical], "restore regular package").await;
+  watch.refresh().await;
   f.write("A/pkg/entry.js", "edited");
   watch.changed(&[logical], "edit restored file").await;
   f.write("src/entry.js", "obsolete");
@@ -31,7 +30,6 @@ async fn directory_link_returns_as_a_regular_directory() {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn restored_tree_contains_a_file_link() {
   let f = Fixture::new(&["pkg/entry.js"]);
   let logical = "current/pkg/entry.js";
@@ -46,9 +44,11 @@ async fn restored_tree_contains_a_file_link() {
   for target in ["B", "A"] {
     f.switch("current", target);
     watch.changed(&[logical], target).await;
+    watch.refresh().await;
   }
   fs::rename(backup, pkg).expect("restore package");
   watch.changed(&[logical], "restore package").await;
+  watch.refresh().await;
   watch.quiet().await;
   for edit in ["first edit", "second edit"] {
     f.write("src/entry.js", edit);
@@ -58,7 +58,6 @@ async fn restored_tree_contains_a_file_link() {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn file_link_returns_as_a_regular_file() {
   let f = Fixture::with_file_link();
   let logical = "current/entry.js";
@@ -67,6 +66,7 @@ async fn file_link_returns_as_a_regular_file() {
   watch.removed(logical).await;
   f.write("A/entry.js", "regular");
   watch.changed(&[logical], "restore regular file").await;
+  watch.refresh().await;
   f.write("A/generated.js", "obsolete");
   watch.quiet().await;
   watch.close().await;

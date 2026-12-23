@@ -8,11 +8,12 @@ use super::{
   engine::WatcherEngine,
   engine_effects::is_path_missing_error,
   messages::EngineMsg,
+  rebind::spawn_resolve_link,
   types::{ChangeKind, DirEvent, LiveStatFlags},
 };
 use crate::{
-  FsEventKind,
-  paths::{normalize_dir_path, os_dir_path},
+  FsEvent, FsEventKind, RawEvent, RawEventKind, ResolvedEvents,
+  paths::{LogicalPath, normalize_dir_path, os_dir_path},
   scan::ScanMode,
 };
 
@@ -78,6 +79,67 @@ impl WatcherEngine {
     self.pump_next_injected();
   }
 
+  fn notify_matching_symlink_dirs(&mut self, path: &InternedPath, kind: FsEventKind) -> bool {
+    if !self.follow_symlinks || self.logical_dirs.is_empty() {
+      return false;
+    }
+    let norm = normalize_dir_path(path);
+    let mut matched_dirs = Vec::new();
+    for (logical, lsub) in &self.logical_dirs {
+      let Some(sub_id) = lsub.target_sub else {
+        continue;
+      };
+      let Some(sub) = self.subs.get(sub_id) else {
+        continue;
+      };
+      if !sub.is_active() {
+        continue;
+      }
+      let Some(dw) = self.dirs.get(sub.dir) else {
+        continue;
+      };
+      if !dw.exists || !dw.nested_watching {
+        continue;
+      }
+      let logical_norm = logical.normalized_dir();
+      if logical_norm == dw.path {
+        continue;
+      }
+      if norm != logical_norm && path.as_path().starts_with(logical_norm.as_path()) {
+        matched_dirs.push(logical.as_interned().clone());
+      }
+    }
+    if matched_dirs.is_empty() {
+      return false;
+    }
+
+    let missing_on_disk = match std::fs::metadata(os_dir_path(path).as_ref()) {
+      Ok(_) => false,
+      Err(err) => is_path_missing_error(&err),
+    };
+    let mut dependencies = Vec::with_capacity(matched_dirs.len());
+    for logical_dep in matched_dirs {
+      dependencies.push(FsEvent {
+        path: logical_dep,
+        kind: FsEventKind::Change,
+      });
+    }
+    let raw_kind = if kind == FsEventKind::Remove || missing_on_disk {
+      RawEventKind::ContextRemove
+    } else {
+      kind.into()
+    };
+    self.emit_resolved_if_any(Some(ResolvedEvents {
+      dependencies,
+      raw: vec![RawEvent {
+        path: path.clone(),
+        kind: raw_kind,
+      }],
+      recovered: Vec::new(),
+    }));
+    true
+  }
+
   pub(crate) fn on_injected_resolved(
     &mut self,
     path: InternedPath,
@@ -87,7 +149,8 @@ impl WatcherEngine {
   ) {
     self.injected.on_resolve_finished();
     if !ignored {
-      self.inject_path_event(&path, kind, true, false);
+      let matched = self.notify_matching_symlink_dirs(&path, kind);
+      self.inject_path_event(&path, kind, true, matched);
       if let Some(real_path) = physical
         && real_path != path
       {
@@ -105,7 +168,7 @@ impl WatcherEngine {
       let Some((path, kind)) = self.injected.pop_front() else {
         break;
       };
-      if self.ignored.is_none() {
+      if !self.follow_symlinks && self.ignored.is_none() {
         self.inject_path_event(&path, kind, true, false);
         continue;
       }
@@ -113,13 +176,37 @@ impl WatcherEngine {
       let path_arg = path.clone();
       let tx = self.engine_tx.clone();
       let ignored = Arc::clone(&self.ignored);
-      tokio::spawn(async move {
-        let is_ignored = !ignored.is_none() && ignored.is_ignored(path_arg.as_str()).await;
+      let follow_symlinks = self.follow_symlinks;
+      super::spawn_detached(async move {
+        if !ignored.is_none() && ignored.is_ignored(path_arg.as_str()).await {
+          tx.send(EngineMsg::InjectedResolved {
+            path,
+            physical: None,
+            kind,
+            ignored: true,
+          });
+          return;
+        }
+        let physical = if follow_symlinks {
+          let (resolved, _) =
+            spawn_resolve_link(LogicalPath::new(path_arg.clone()), false, false).await;
+          let candidate = (resolved[0] != path_arg).then(|| resolved[0].clone());
+          match candidate {
+            Some(real_path)
+              if !(!ignored.is_none() && ignored.is_ignored(real_path.as_str()).await) =>
+            {
+              Some(real_path)
+            }
+            _ => None,
+          }
+        } else {
+          None
+        };
         tx.send(EngineMsg::InjectedResolved {
           path,
-          physical: None,
+          physical,
           kind,
-          ignored: is_ignored,
+          ignored: false,
         });
       });
       break;

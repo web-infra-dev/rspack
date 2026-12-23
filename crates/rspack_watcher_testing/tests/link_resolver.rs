@@ -242,4 +242,86 @@ mod unix_link_resolver_tests {
     assert_no_duplicates(&second);
     assert_eq!(second.as_ref(), &expected);
   }
+
+  #[test]
+  fn loop_resolution_is_independent_of_cache_and_input_order() {
+    let temp = tempfile::tempdir().expect("create tempdir");
+    let root = temp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+
+    let loop_a = root.join("loop-a");
+    let loop_b = root.join("loop-b");
+    let lead_in = root.join("lead-in");
+    let self_loop = root.join("self-loop");
+    let plain_dir = root.join("plain");
+    fs::create_dir(&plain_dir).expect("mkdir plain");
+    let plain_file = plain_dir.join("file.js");
+    fs::write(&plain_file, "ok").expect("write plain file");
+
+    symlink("loop-b", &loop_a).expect("symlink loop-a");
+    symlink("loop-a", &loop_b).expect("symlink loop-b");
+    symlink("loop-a", &lead_in).expect("symlink lead-in");
+    symlink("self-loop", &self_loop).expect("symlink self-loop");
+
+    let cases: Vec<(InternedPath, InternedPath, Vec<InternedPath>)> = vec![
+      (
+        InternedPath::from(loop_a.clone()),
+        InternedPath::from(loop_a.join("x")),
+        sorted_paths(&[
+          InternedPath::from(loop_a.clone()),
+          InternedPath::from(loop_b.clone()),
+        ]),
+      ),
+      (
+        InternedPath::from(lead_in.clone()),
+        InternedPath::from(lead_in.join("x")),
+        sorted_paths(&[
+          InternedPath::from(loop_a),
+          InternedPath::from(loop_b),
+          InternedPath::from(lead_in),
+        ]),
+      ),
+      (
+        InternedPath::from(self_loop.clone()),
+        InternedPath::from(self_loop.join("x")),
+        vec![InternedPath::from(self_loop.clone())],
+      ),
+    ];
+
+    for (entry, child, expected_hops) in cases {
+      // Order 1: resolve loop entry first (populates cache), then child below loop.
+      let mut r1 = LinkResolver::default();
+      let entry_first = r1.resolve(&entry);
+      let child_after = r1.resolve(&child);
+
+      // Order 2: resolve child below loop first, then loop entry.
+      let mut r2 = LinkResolver::default();
+      let child_first = r2.resolve(&child);
+      let entry_after = r2.resolve(&entry);
+
+      assert_no_duplicates(&entry_first);
+      assert_no_duplicates(&child_after);
+      assert_no_duplicates(&child_first);
+      assert_no_duplicates(&entry_after);
+
+      assert_eq!(entry_first[0], entry_after[0]);
+      assert_eq!(
+        sorted_paths(&entry_first[1..]),
+        sorted_paths(&entry_after[1..])
+      );
+      assert_eq!(child_after[0], child_first[0]);
+      assert_eq!(sorted_paths(&child_after[1..]), expected_hops);
+      assert_eq!(sorted_paths(&child_first[1..]), expected_hops);
+
+      // An unrelated regular path resolved by the same instance stays unaffected.
+      let plain_res = r1.resolve(&InternedPath::from(plain_file.clone()));
+      assert_eq!(
+        plain_res.as_ref(),
+        &[InternedPath::from(plain_file.clone())]
+      );
+    }
+  }
 }

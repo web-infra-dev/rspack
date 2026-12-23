@@ -82,8 +82,8 @@ async fn code_generation_pass_impl(compilation: &mut Compilation) -> Result<()> 
 #[instrument("Compilation:code_generation",target=TRACING_BENCH_TARGET, skip_all)]
 pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierSet) -> Result<()> {
   let module_graph = compilation.get_module_graph();
-  let mut no_codegen_dependencies_modules = IdentifierSet::default();
-  let mut has_codegen_dependencies_modules = IdentifierSet::default();
+  let mut no_codegen_dependencies_modules = Vec::new();
+  let mut has_codegen_dependencies_modules = Vec::new();
   for module_identifier in modules {
     let module = module_graph
       .module_by_identifier(&module_identifier)
@@ -93,9 +93,9 @@ pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierS
       .code_generation_dependencies
       .is_empty()
     {
-      no_codegen_dependencies_modules.insert(module_identifier);
+      no_codegen_dependencies_modules.push(module_identifier);
     } else {
-      has_codegen_dependencies_modules.insert(module_identifier);
+      has_codegen_dependencies_modules.push(module_identifier);
     }
   }
 
@@ -105,7 +105,7 @@ pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierS
 
 async fn code_generation_modules(
   compilation: &mut Compilation,
-  modules: IdentifierSet,
+  modules: Vec<ModuleIdentifier>,
 ) -> Result<()> {
   let cache = compilation.get_cache(namespace::CODE_GENERATION);
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;

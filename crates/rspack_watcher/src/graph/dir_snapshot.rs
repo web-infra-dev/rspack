@@ -170,7 +170,9 @@ impl DirNode {
       let dir_mtime = if initial {
         match record.reported {
           ReportedBaseline::Directory(existing) => existing,
-          _ => None,
+          ReportedBaseline::Unknown | ReportedBaseline::Present(_) | ReportedBaseline::Absent => {
+            None
+          }
         }
       } else {
         mtime

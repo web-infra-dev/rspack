@@ -663,9 +663,9 @@ impl ConcatenatedModule {
           .cloned()
       })
       .collect::<Vec<_>>();
-    for dependency in external_dependencies {
-      self.add_dependency(dependency);
-    }
+    self
+      .dependencies_block_mut()
+      .extend_dependencies(external_dependencies);
 
     let build_result = self.build_result.get_mut();
     let build_info = &mut build_result.build_info;
@@ -1834,6 +1834,8 @@ impl ConcatenatedModule {
     );
     let mut list = Vec::with_capacity(ordered_concatenation_list.len());
     let mut map = IdentifierIndexMap::default();
+    // External modules may have multiple entries for different runtimes.
+    map.reserve(ordered_concatenation_list.len().min(self.modules.len()));
     for (i, concatenation_entry) in ordered_concatenation_list.into_iter().enumerate() {
       let module_id = concatenation_entry.module(mg);
       map
@@ -1885,8 +1887,11 @@ impl ConcatenatedModule {
         let root_module = self.root_module_ctxt.id;
         let module_set: IdentifierIndexSet = self.modules.iter().map(|item| item.id).collect();
 
-        let mut list = vec![];
+        // External imports can push the list past the inner module count.
+        // Match Vec's growth steps so the next push doesn't double an arbitrary capacity.
+        let mut list = Vec::with_capacity(module_set.len().next_power_of_two().max(4));
         let mut exists_entries = IdentifierMap::default();
+        exists_entries.reserve(module_set.len());
         exists_entries.insert(
           root_module,
           MergedConcatenatedImport {
@@ -2141,15 +2146,22 @@ impl ConcatenatedModule {
 
     let mut references_map: IdentifierIndexMap<ConcatenatedImport<'mg>> =
       IdentifierIndexMap::default();
+    // to_reference already checked each target for the module's full runtime.
+    let already_checked = match (runtime, self.runtime.as_ref()) {
+      (None, None) => true,
+      (Some(r), Some(own)) => r.len() == 1 && own.len() == 1 && r == own,
+      _ => false,
+    };
     for reference in references {
       let runtime_condition = filter_runtime(runtime, |r| {
-        reference.connection.is_target_active(
-          mg,
-          r,
-          artifacts.mg_cache,
-          artifacts.side_effects_state_artifact,
-          artifacts.exports_info_artifact,
-        )
+        already_checked
+          || reference.connection.is_target_active(
+            mg,
+            r,
+            artifacts.mg_cache,
+            artifacts.side_effects_state_artifact,
+            artifacts.exports_info_artifact,
+          )
       });
       if matches!(runtime_condition, RuntimeCondition::Boolean(false)) {
         continue;
