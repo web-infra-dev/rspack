@@ -162,8 +162,8 @@ export default {
   module: {
     generator: {
       asset: {
-        dataUrl: ({ content }) => {
-          return svgToMiniDataURI(content);
+        dataUrl: (content) => {
+          return svgToMiniDataURI(content.toString());
         },
       },
     },
