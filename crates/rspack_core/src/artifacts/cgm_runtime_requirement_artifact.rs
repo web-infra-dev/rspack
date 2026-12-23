@@ -15,6 +15,10 @@ impl ArtifactExt for CgmRuntimeRequirementsArtifact {
 }
 
 impl CgmRuntimeRequirementsArtifact {
+  pub(crate) fn reserve(&mut self, additional: usize) {
+    self.module_to_runtime_requirements.reserve(additional);
+  }
+
   pub fn is_empty(&self) -> bool {
     self.module_to_runtime_requirements.is_empty()
   }

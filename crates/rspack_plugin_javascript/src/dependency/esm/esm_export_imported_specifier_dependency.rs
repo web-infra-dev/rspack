@@ -348,6 +348,16 @@ impl ESMExportImportedSpecifierDependency {
     imported_module_identifier: &ModuleIdentifier,
     previous: Option<PreviousStarExports<'_>>,
   ) -> StarReexportsInfo {
+    // `export *` from the module itself adds no names.
+    if imported_module_identifier == parent_module {
+      return StarReexportsInfo {
+        exports: Some(HashSet::default()),
+        checked: Some(HashSet::default()),
+        hidden: previous.map(|_| HashSet::default()),
+        ..Default::default()
+      };
+    }
+
     let exports_info = exports_info_artifact.get_exports_info_data(parent_module);
     let imported_exports_info =
       exports_info_artifact.get_exports_info_data(imported_module_identifier);
@@ -884,7 +894,7 @@ impl ESMExportImportedSpecifierDependency {
   fn get_reexport_deferred_namespace_object_fragments(
     &self,
     ctxt: &mut TemplateContext,
-    key: String,
+    key: Atom,
     name: &str,
     target_module: ModuleIdentifier,
     exports_type: ExportsType,
@@ -906,7 +916,7 @@ impl ESMExportImportedSpecifierDependency {
       json_stringify(&module_id),
       mode
     );
-    let export_map = vec![(key.into(), ESMExportBinding::Getter(value.into()))];
+    let export_map = vec![(key, ESMExportBinding::Getter(value.into()))];
     let cache_var = format!("var {name}_deferred_namespace_cache;\n");
 
     (
@@ -929,18 +939,18 @@ impl ESMExportImportedSpecifierDependency {
     &self,
     ctxt: &mut TemplateContext,
     comment: &str,
-    key: String,
+    key: Atom,
     name: &str,
     value_key: ValueKey,
   ) -> ESMExportInitFragment {
-    let return_value = Self::get_return_value(ctxt.runtime_template, name.to_owned(), value_key);
+    let return_value = Self::get_return_value(ctxt.runtime_template, name, value_key);
     let is_circular_module = ctxt
       .compilation
       .circular_modules
       .is_circular_module(&ctxt.module.identifier());
     let export_map = vec![(
-      key.into(),
-      ESMExportBinding::Getter(format!("/* {comment} */ {return_value}").into()),
+      key,
+      ESMExportBinding::Getter(concat_string!("/* ", comment, " */ ", return_value).into()),
     )];
     ESMExportInitFragment::new(
       ctxt.module.get_exports_argument(),
@@ -952,7 +962,7 @@ impl ESMExportImportedSpecifierDependency {
   fn get_reexport_fake_namespace_object_fragments(
     &self,
     ctxt: &mut TemplateContext,
-    key: String,
+    key: Atom,
     name: &str,
     fake_type: u8,
   ) -> (NormalInitFragment, ESMExportInitFragment) {
@@ -974,7 +984,7 @@ impl ESMExportImportedSpecifierDependency {
         format!(", {fake_type}")
       }
     );
-    let export_map = vec![(key.into(), ESMExportBinding::Getter(value.into()))];
+    let export_map = vec![(key, ESMExportBinding::Getter(value.into()))];
     let cache_var = format!("var {name}_namespace_cache;\n");
 
     (
@@ -995,18 +1005,18 @@ impl ESMExportImportedSpecifierDependency {
 
   fn get_return_value(
     runtime_template: &mut ModuleCodeTemplate,
-    name: String,
+    name: &str,
     value_key: ValueKey,
   ) -> String {
     match value_key {
       ValueKey::False => "/* unused export */ undefined".to_string(),
       ValueKey::Null => {
-        runtime_template.mark_default_interop(&name);
+        runtime_template.mark_default_interop(name);
         concat_string!(name, "_default.a")
       }
-      ValueKey::Name => name,
+      ValueKey::Name => name.to_owned(),
       ValueKey::UsedName(used) => match used {
-        UsedName::Normal(used) => format!("{}{}", name, property_access(used, 0)),
+        UsedName::Normal(used) => concat_string!(name, property_access(used, 0)),
         UsedName::Inlined(inlined) => {
           inlined.render(&to_normal_comment(&format!("inlined export {name}",)))
         }
@@ -1018,7 +1028,7 @@ impl ESMExportImportedSpecifierDependency {
     &self,
     ctxt: &mut TemplateContext<'_, '_>,
     key: Atom,
-    name: &String,
+    name: &str,
     first_value_key: Atom,
     value_key: ValueKey,
   ) -> String {
@@ -1030,7 +1040,7 @@ impl ESMExportImportedSpecifierDependency {
       runtime_template,
       ..
     } = ctxt;
-    let return_value = Self::get_return_value(runtime_template, name.clone(), value_key);
+    let return_value = Self::get_return_value(runtime_template, name, value_key);
     let exports_name = module.get_exports_argument();
     let mut definition = String::new();
     runtime_template
@@ -1695,7 +1705,9 @@ fn determine_export_assignments(
   let mut dependency_indices = Vec::with_capacity(dependencies.len());
 
   for dependency in dependencies {
-    if let Some(module_identifier) = module_graph.module_identifier_by_dependency_id(dependency) {
+    if let Some(module_identifier) = module_graph.module_identifier_by_dependency_id(dependency)
+      && module_identifier != parent_module
+    {
       let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
 
       for export_info in exports_info.exports().values() {
@@ -1787,10 +1799,10 @@ impl DependencyTemplate for ESMExportImportedSpecifierDependencyTemplate {
   }
 }
 
-fn render_used_name(used: Option<&UsedName>) -> String {
+fn render_used_name(used: Option<&UsedName>) -> Atom {
   match used {
-    None => "/* unused export */ undefined".to_string(),
-    Some(UsedName::Normal(value_key)) if value_key.len() == 1 => value_key[0].to_string(),
+    None => "/* unused export */ undefined".into(),
+    Some(UsedName::Normal(value_key)) if value_key.len() == 1 => value_key[0].clone(),
     _ => unreachable!("export should only have one name"),
   }
 }

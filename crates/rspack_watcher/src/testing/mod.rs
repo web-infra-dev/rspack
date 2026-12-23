@@ -210,24 +210,30 @@ pub fn verify_dir_node_removed_times_cap() {
     &mut events,
     &mut effects
   ));
-  assert!(dw.set_directory(
-    &subdir_slash,
-    earlier,
-    Some(earlier),
-    None,
-    true,
-    &mut events,
-    &mut effects
-  ));
-  assert!(!dw.set_directory(
-    &InternedPath::from("/r"),
-    earlier,
-    None,
-    None,
-    true,
-    &mut events,
-    &mut effects
-  ));
+  assert_eq!(
+    dw.sync_subdirectory(
+      &subdir_slash,
+      earlier,
+      Some(earlier),
+      None,
+      true,
+      &mut events,
+      &mut effects
+    ),
+    crate::graph::dir_snapshot::SubdirSync::Appeared
+  );
+  assert_eq!(
+    dw.sync_subdirectory(
+      &InternedPath::from("/r"),
+      earlier,
+      None,
+      None,
+      true,
+      &mut events,
+      &mut effects
+    ),
+    crate::graph::dir_snapshot::SubdirSync::Skipped
+  );
   assert!(dw.set_missing(&child_file, false, &mut events, &mut effects));
   assert!(dw.removed_times.contains_key(&child_file));
   assert!(dw.set_file_time(

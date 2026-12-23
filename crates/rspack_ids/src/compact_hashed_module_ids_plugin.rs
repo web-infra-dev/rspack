@@ -95,7 +95,9 @@ async fn module_ids(
     compare_modules_by_pre_order_index_or_identifier(module_graph, &a.identifier(), &b.identifier())
   });
 
-  let mut id_assigner = CompactHashedIdAssigner::new(self.min_length, used_ids);
+  module_ids_map.reserve(modules_with_hashes.len());
+  let mut id_assigner =
+    CompactHashedIdAssigner::new(self.min_length, used_ids, modules_with_hashes.len());
   for (module, hash, name) in modules_with_hashes {
     let Some(module_id) = id_assigner.assign(&name, hash, hash_name) else {
       return Err(error!(

@@ -156,7 +156,7 @@ impl Task<TaskContext> for BuildResultTask {
     let side_effect_free = module_declared_side_effect_free(module.as_ref()) == Some(true);
     let mut queue = VecDeque::new();
     let dependencies = module.get_dependencies();
-    let blocks = module.get_block_refs();
+    let blocks = module.get_blocks();
     let mut all_dependencies = Vec::with_capacity(
       dependencies.len()
         + blocks
@@ -172,14 +172,16 @@ impl Task<TaskContext> for BuildResultTask {
           module_graph.set_parents(
             dependency_id,
             DependencyParents {
-              block: current_block.map(|block| block.identifier()),
+              block: current_block.map(|block| block.identifier().index()),
               module: module.identifier(),
-              index_in_block,
+              index_in_block: u32::try_from(index_in_block)
+                .expect("too many dependencies in one block"),
             },
           );
           module_graph.add_dependency_ref(dependency.clone());
         }
         if let Some(current_block) = current_block {
+          debug_assert_eq!(current_block.parent(), &module.identifier());
           module_graph.add_block(current_block.clone());
         }
       };
@@ -188,7 +190,7 @@ impl Task<TaskContext> for BuildResultTask {
 
     while let Some(block) = queue.pop_front() {
       handle_block(block.get_dependencies(), Some(&block));
-      queue.extend(block.get_block_refs().iter().cloned());
+      queue.extend(block.get_blocks().iter().cloned());
     }
 
     {

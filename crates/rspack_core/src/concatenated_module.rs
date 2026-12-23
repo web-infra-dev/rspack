@@ -2,6 +2,7 @@ use std::{
   borrow::Cow,
   collections::{BTreeMap, VecDeque},
   fmt::Debug,
+  hash::BuildHasher,
   mem,
   sync::{Arc, LazyLock},
 };
@@ -26,7 +27,7 @@ use rspack_util::{
   SpanExt, concat_string, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str,
   swc::join_atom,
 };
-use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
   BoxModule, BuildContext, BuildInfo, ChunkGraph, ChunkInitFragments,
@@ -341,8 +342,8 @@ impl ExternalModuleInfo {
 }
 
 #[derive(Debug, Clone)]
-struct ConcatenatedImport {
-  connection: Arc<ModuleGraphConnection>,
+struct ConcatenatedImport<'a> {
+  connection: &'a ModuleGraphConnection,
   runtime_condition: RuntimeCondition,
   non_defer_access: NonDeferAccess,
 }
@@ -858,7 +859,7 @@ impl Module for ConcatenatedModule {
       }
 
       // populate blocks
-      for block in module.get_block_refs() {
+      for block in module.get_blocks() {
         build_result.dependencies_block.add_block(block.clone());
       }
       // populate diagnostic
@@ -1211,17 +1212,29 @@ impl Module for ConcatenatedModule {
           .module_by_identifier(&info.module)
           .expect("should have module");
         let build_meta = module.build_meta();
-        let mut changes = vec![];
+        let mut changes: Vec<(FinalNameResult, _)> = vec![];
+        // The resolver and strictness are fixed for this module. Keep indexes into
+        // changes so cache entries stay valid when the vector grows.
+        const SLOTS: usize = 16;
+        let mut recent: [Option<(&Atom, usize)>; SLOTS] = [None; SLOTS];
         for reference in info
           .analysis
           .iter()
           .flat_map(|analysis| analysis.unresolved_references())
         {
           let name = &reference.name;
-          let match_result = ConcatenationScope::match_module_reference(name.as_str());
-          if let Some(match_info) = match_result {
+          let slot = &mut recent[FxBuildHasher.hash_one(name) as usize % SLOTS];
+          let final_name = if let Some((key, pos)) = *slot
+            && key == name
+          {
+            changes[pos].0.clone()
+          } else {
+            let Some(match_info) = ConcatenationScope::match_module_reference(name.as_str()) else {
+              continue;
+            };
+            *slot = Some((name, changes.len()));
             let referenced_info_id = &references_info[match_info.index].0;
-            let final_name = self.get_final_name(
+            self.get_final_name(
               &binding_resolver,
               referenced_info_id,
               match_info.ids,
@@ -1230,15 +1243,15 @@ impl Module for ConcatenatedModule {
               !match_info.direct_import || match_info.this_free,
               build_meta.strict_esm_module(),
               match_info.asi_safe,
-            );
+            )
+          };
 
-            let span = reference.span;
-            let low = span.real_lo();
-            let high = span.real_hi();
-            // range is extended by 2 chars to cover the appended "._"
-            // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/ConcatenatedModule.js#L1411-L1412
-            changes.push((final_name, (low, high + 2)));
-          }
+          let span = reference.span;
+          let low = span.real_lo();
+          let high = span.real_hi();
+          // range is extended by 2 chars to cover the appended "._"
+          // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/ConcatenatedModule.js#L1411-L1412
+          changes.push((final_name, (low, high + 2)));
         }
         Some((info.module, changes))
       })
@@ -1920,7 +1933,7 @@ impl ConcatenatedModule {
       side_effects_state_artifact,
       exports_info_artifact,
     );
-    let mut list = vec![];
+    let mut list = Vec::with_capacity(ordered_concatenation_list.len());
     let mut map = IdentifierIndexMap::default();
     for (i, concatenation_entry) in ordered_concatenation_list.into_iter().enumerate() {
       let module_id = concatenation_entry.module(mg);
@@ -2020,10 +2033,10 @@ impl ConcatenatedModule {
     module_set: &IdentifierIndexSet,
     runtime: Option<&RuntimeSpec>,
     mg: &ModuleGraph,
-    import: &ConcatenatedImport,
+    import: &ConcatenatedImport<'_>,
     exists_entry: &mut IdentifierMap<MergedConcatenatedImport>,
     list: &mut Vec<ConcatenationEntry>,
-    imports_map: &IdentifierMap<Vec<ConcatenatedImport>>,
+    imports_map: &IdentifierMap<Vec<ConcatenatedImport<'_>>>,
   ) {
     let module = import.connection.module_identifier();
     if let Some(existing) = exists_entry.get(module)
@@ -2133,14 +2146,14 @@ impl ConcatenatedModule {
     }
   }
 
-  fn get_concatenated_imports(
+  fn get_concatenated_imports<'mg>(
     &self,
     module_id: &ModuleIdentifier,
     root_module_id: &ModuleIdentifier,
     runtime: Option<&RuntimeSpec>,
-    mg: &ModuleGraph,
+    mg: &'mg ModuleGraph,
     artifacts: &ConcatenationArtifacts,
-  ) -> Vec<ConcatenatedImport> {
+  ) -> Vec<ConcatenatedImport<'mg>> {
     #[derive(Debug)]
     struct ConcatenatedModuleImportInfo<'a> {
       connection: &'a ModuleGraphConnection,
@@ -2205,7 +2218,7 @@ impl ConcatenatedModule {
       .filter_map(|connection| {
         to_reference(connection, module_id, self.runtime.as_ref(), mg, artifacts)
       })
-      .collect::<Vec<_>>();
+      .collect::<smallvec::SmallVec<[_; 8]>>();
     if module_id == root_module_id {
       references.extend(
         mg.get_outgoing_connections(&self.id)
@@ -2227,7 +2240,8 @@ impl ConcatenatedModule {
       }
     });
 
-    let mut references_map: IdentifierIndexMap<ConcatenatedImport> = IdentifierIndexMap::default();
+    let mut references_map: IdentifierIndexMap<ConcatenatedImport<'mg>> =
+      IdentifierIndexMap::default();
     for reference in references {
       let runtime_condition = filter_runtime(runtime, |r| {
         reference.connection.is_target_active(
@@ -2261,7 +2275,7 @@ impl ConcatenatedModule {
         }
         indexmap::map::Entry::Vacant(vac) => {
           vac.insert(ConcatenatedImport {
-            connection: Arc::new(reference.connection.clone()),
+            connection: reference.connection,
             runtime_condition,
             non_defer_access,
           });
@@ -2888,7 +2902,9 @@ impl FinalBindingResult {
   }
 }
 
-#[derive(Debug)]
+/// Each replacement owns its string, so repeated references clone the resolved
+/// name and usage flags while keeping their own source range.
+#[derive(Debug, Clone)]
 struct FinalNameResult {
   name: String,
   info_id: Identifier,
