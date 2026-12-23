@@ -8,8 +8,8 @@ use rspack_collections::IdentifierMap;
 use rspack_core::{
   AsyncDependenciesBlockId, BuildMetaExportsType, CanInlineUse, Compilation,
   CompilationOptimizeDependencies, ConnectionState, ContextTypePrefix, DependenciesBlock,
-  DependencyId, DependencyType, ExportsInfo, ExportsInfoArtifact, ExportsInfoData, GroupOptions,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
+  Dependency, DependencyId, DependencyType, ExportsInfo, ExportsInfoArtifact, ExportsInfoData,
+  GroupOptions, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
   ReferencedExportFlags, ReferencedExportPath, RuntimeSpec, SideEffectsOptimizeArtifact,
   SideEffectsStateArtifact, UsageState, build_module_graph::BuildModuleGraphArtifact,
   get_entry_runtime, incremental::IncrementalPasses, is_exports_object_referenced,
@@ -294,8 +294,9 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     let mut map = IdentifierMap::with_capacity_and_hasher(dependencies.len(), Default::default());
 
     for &(dep_id, module_id) in dependencies.iter() {
+      let dep = module_graph.dependency_by_id(&dep_id);
       let referenced_exports_result = get_dependency_referenced_exports(
-        dep_id,
+        dep,
         module_graph,
         &compilation.module_graph_cache_artifact,
         self.exports_info_artifact,
@@ -325,7 +326,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         // An active import() must evaluate its target even when no exports are
         // read and package metadata declares the target side-effect-free.
         let force_evaluation = matches!(
-          module_graph.dependency_by_id(&dep_id).dependency_type(),
+          dep.dependency_type(),
           DependencyType::DynamicImport
             | DependencyType::DynamicImportEager
             | DependencyType::DynamicImportWeak
@@ -739,14 +740,12 @@ fn collect_active_dependencies(
 }
 
 fn get_dependency_referenced_exports(
-  dep_id: DependencyId,
+  dep: &dyn Dependency,
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
   runtime: Option<&RuntimeSpec>,
 ) -> Option<Vec<ReferencedExport>> {
-  let dep = module_graph.dependency_by_id(&dep_id);
-
   if let Some(md) = dep.as_module_dependency() {
     Some(md.get_referenced_exports(
       module_graph,
