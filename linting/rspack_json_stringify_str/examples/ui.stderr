@@ -1,0 +1,67 @@
+error: generic JSON serialization of a single string
+  --> $DIR/ui.rs:14:11
+   |
+LL |   let _ = simd_json::to_string("hello");
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
+   = note: `#[deny(rspack_json_stringify_str)]` on by default
+
+error: generic JSON serialization of a single string
+  --> $DIR/ui.rs:15:11
+   |
+LL |   let _ = encode(&owned);
+   |           ^^^^^^^^^^^^^^
+   |
+   = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
+
+error: generic JSON serialization of a single string
+  --> $DIR/ui.rs:16:11
+   |
+LL |   let _ = serde_json::to_string(&borrowed);
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
+
+error: generic JSON serialization of a single string
+  --> $DIR/ui.rs:17:11
+   |
+LL |   let _ = rspack_util::json_stringify(borrowed);
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
+
+error: generic JSON serialization of a single string
+  --> $DIR/ui.rs:18:11
+   |
+LL |   let _ = stringify(&&owned);
+   |           ^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
+
+error: generic JSON serialization of a single string
+  --> $DIR/ui.rs:19:11
+   |
+LL |   let _ = simd_json::to_string_pretty(borrowed);
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
+
+error: generic JSON serialization of a single string
+  --> $DIR/ui.rs:20:11
+   |
+LL |   let _ = serde_json::to_string_pretty(&owned);
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
+
+error: generic JSON serialization of a single string
+  --> $DIR/ui.rs:21:11
+   |
+LL |   let _ = rspack_util::json_stringify_pretty(borrowed);
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `rspack_util::json_stringify_str` to escape and quote the string directly
+
+error: aborting due to 8 previous errors
+
