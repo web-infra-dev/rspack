@@ -9,10 +9,9 @@ use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
   testing::{
-    MacosBatchFailure, MacosFlushHarness, NativeReducePlanProbe, WatchPlanTraceOp,
-    WindowsPlanHarness, is_notify_permission_denied_path_gone, reduce_plan_paths,
-    run_apply_watch_plan_trace, run_apply_watch_plan_trace_with_reinstall,
-    run_macos_flush_failure_trace, watcher_counts,
+    MacosFlushHarness, MacosOpFailure, NativeReducePlanProbe, WatchPlanTraceOp, WindowsPlanHarness,
+    is_notify_permission_denied_path_gone, plan_macos_common_root_paths, reduce_plan_paths,
+    run_apply_watch_plan_trace, run_apply_watch_plan_trace_with_reinstall, watcher_counts,
   },
 };
 use tokio::sync::mpsc;
@@ -364,47 +363,22 @@ fn apply_watch_plan_phase1_failure_retains_covering_sub_recursive_and_reinstalls
   assert!(downgrade_fail.retained_fallback);
   assert_eq!(downgrade_fail.errors, vec![(ip("/repo"), false)]);
   assert_eq!(downgrade_fail.active, vec![(ip("/repo/a"), false)]);
-}
-
-#[test]
-fn invalidated_non_recursive_watch_is_reinstalled_when_merge_fails() {
-  let win = run_apply_watch_plan_trace_with_reinstall(
+  // Invalidated NonRecursive watch must be reinstalled when merge to Recursive fails.
+  let merge_fail = run_apply_watch_plan_trace_with_reinstall(
     vec![(ip("/repo/a"), false)],
     vec![ip("/repo/a"), ip("/repo/b")],
     vec![(ip("/repo"), true, vec![ip("/repo/a"), ip("/repo/b")])],
     vec![ip("/repo/a")],
     |path, recursive| (*path == ip("/repo") && recursive).then_some(false),
   );
-  assert!(win.retained_fallback);
-  assert!(win.errors.is_empty());
-  assert!(win.ops.contains(&WatchPlanTraceOp::Watch {
+  assert!(merge_fail.retained_fallback);
+  assert!(merge_fail.errors.is_empty());
+  assert!(merge_fail.ops.contains(&WatchPlanTraceOp::Watch {
     path: ip("/repo/a"),
     recursive: false,
   }));
   assert_eq!(
-    win.active,
-    vec![(ip("/repo/a"), false), (ip("/repo/b"), false)]
-  );
-
-  let mac = run_macos_flush_failure_trace(
-    vec![(ip("/repo/a"), false)],
-    vec![ip("/repo/a"), ip("/repo/b")],
-    1,
-    true,
-    |path, recursive| (*path == ip("/repo") && recursive).then_some(false),
-  );
-  assert!(mac.retained_fallback);
-  assert!(mac.errors.is_empty());
-  assert_eq!(mac.reset_count, 1);
-  assert!(mac.ops.contains(&WatchPlanTraceOp::Watch {
-    path: ip("/repo/a"),
-    recursive: false,
-  }));
-  assert!(!mac.ops.contains(&WatchPlanTraceOp::Unwatch {
-    path: ip("/repo/a")
-  }));
-  assert_eq!(
-    mac.registered,
+    merge_fail.active,
     vec![(ip("/repo/a"), false), (ip("/repo/b"), false)]
   );
 }
@@ -430,16 +404,24 @@ async fn native_event_source_emits_rescan_dirs_only_when_watch_coverage_transiti
   probe.flush_plan().expect("flush initial");
   assert!(probe.drain_rescan_dirs().is_empty());
 
+  // On macOS common-root folds at 2 dirs (`group`); on Windows reduce_plan folds at >3 dirs.
   let h2 = probe.acquire(&InternedPath::from(&subdirs[1]));
-  probe.flush_plan().expect("flush second without fold");
-  assert!(probe.drain_rescan_dirs().is_empty());
+  probe.flush_plan().expect("flush second");
+  let after_two = probe.drain_rescan_dirs();
 
   let h3 = probe.acquire(&InternedPath::from(&subdirs[2]));
   let h4 = probe.acquire(&InternedPath::from(&subdirs[3]));
   probe.flush_plan().expect("flush fold");
-  let on_fold = probe.drain_rescan_dirs();
-  assert!(on_fold.contains(&h1) && on_fold.contains(&h2));
-  assert!(!on_fold.contains(&h3) && !on_fold.contains(&h4));
+  let after_four = probe.drain_rescan_dirs();
+
+  if cfg!(target_os = "windows") {
+    assert!(after_two.is_empty());
+    assert!(after_four.contains(&h1) && after_four.contains(&h2));
+    assert!(!after_four.contains(&h3) && !after_four.contains(&h4));
+  } else {
+    assert_eq!(after_two, vec![h1]);
+    assert!(after_four.is_empty());
+  }
 
   probe.release(h2);
   probe.release(h3);
@@ -485,16 +467,16 @@ fn permission_denied_on_unreadable_parent_is_not_classified_as_dir_gone() {
 
 #[test]
 fn macos_stream_start_failure_reports_errors_and_recovers_via_watcher_reset() {
-  let mut harness = MacosFlushHarness::new(20);
+  let mut harness = MacosFlushHarness::new();
   harness.add_watch(ip("/alpha"), ip("/alpha"));
   harness.add_watch(ip("/beta"), ip("/beta"));
 
-  let first = harness.flush(|_| false, |_| Some(MacosBatchFailure::WatchStartFailed));
+  let first = harness.flush(|_| false, |_, _| Some(MacosOpFailure::WatchStartFailed));
   assert!(!first.stream_running);
   assert!(first.retained_fallback);
   assert_eq!(first.errors, vec![ip("/alpha"), ip("/beta")]);
 
-  let second = harness.flush(|_| false, |_| None);
+  let second = harness.flush(|_| false, |_, _| None);
   assert!(second.stream_running);
   assert!(!second.retained_fallback);
   assert!(second.errors.is_empty());
@@ -506,69 +488,54 @@ fn macos_stream_start_failure_reports_errors_and_recovers_via_watcher_reset() {
 }
 
 #[test]
-fn macos_stream_start_failure_on_foldable_roots_tightens_resets_and_succeeds() {
-  let mut harness = MacosFlushHarness::new(20);
-  for name in ["d1", "d2", "d3", "d4"] {
-    let dir = ip(&format!("/repo/group/{name}"));
-    harness.add_watch(dir.clone(), dir);
-  }
-
-  let res = harness.flush(
+fn macos_common_root_groups_per_top_level_subtree_and_respects_root_and_symlinks() {
+  let planned = plan_macos_common_root_paths(
+    Vec::new(),
+    vec![
+      ip("/"),
+      ip("/Users/dev/app/src/d1"),
+      ip("/Users/dev/app/src/d2"),
+      ip("/Users/dev/app/src/d3"),
+      ip("/private/tmp/cache/a"),
+      ip("/private/tmp/cache/b"),
+    ],
     |_| false,
-    |op_count| (op_count > 2).then_some(MacosBatchFailure::WatchStartFailed),
   );
-  assert!(res.stream_running);
-  assert!(!res.retained_fallback);
-  assert!(res.errors.is_empty());
-  assert_eq!(res.reset_count, 1);
-  assert!(res.registered.contains(&(ip("/repo/group"), true)));
+  assert_eq!(
+    planned,
+    vec![
+      (ip("/"), false),
+      (ip("/Users/dev/app/src"), true),
+      (ip("/private/tmp/cache"), true),
+    ]
+  );
+
+  // Symlink between common root and member prevents folding across the symlink.
+  let with_symlink = plan_macos_common_root_paths(
+    Vec::new(),
+    vec![ip("/repo/real/a"), ip("/repo/linked/b")],
+    |p| *p == ip("/repo/linked"),
+  );
+  assert_eq!(
+    with_symlink,
+    vec![(ip("/repo/linked/b"), false), (ip("/repo/real/a"), false)]
+  );
 }
 
 #[test]
 fn macos_rebuild_fallback_non_recursive_failure_does_not_report_healthy_member() {
-  let res = run_macos_flush_failure_trace(
+  let mut harness = MacosFlushHarness::with_initial_registered(
     vec![(ip("/repo/a"), false)],
     vec![ip("/repo"), ip("/repo/a")],
-    1,
-    false,
-    |path, _| (*path == ip("/repo")).then_some(false),
+  );
+  let res = harness.flush(
+    |_| false,
+    |path, _| (*path == ip("/repo")).then_some(MacosOpFailure::TransientWatchError),
   );
   assert!(res.retained_fallback);
   assert!(res.reset_count >= 1);
   assert_eq!(res.errors, vec![ip("/repo")]);
   assert_eq!(res.registered, vec![(ip("/repo/a"), false)]);
-}
-
-#[test]
-fn macos_rebuild_retains_previous_recursive_ancestor_when_child_watch_fails() {
-  // Initial `/repo (Recursive)` covers `/repo/a`; adding `/other/{x,y}` with
-  // limit=2 plans `/other (Recursive)` + `/repo/a (NonRecursive)`. When
-  // `/repo/a` fails transiently, rebuild restores `/repo (Recursive)` as fallback.
-  let res = run_macos_flush_failure_trace(
-    vec![(ip("/repo"), true)],
-    vec![ip("/repo/a"), ip("/other/x"), ip("/other/y")],
-    2,
-    false,
-    |path, recursive| (*path == ip("/repo/a") && !recursive).then_some(false),
-  );
-  assert!(res.retained_fallback);
-  assert!(res.stream_running);
-  assert!(res.errors.is_empty());
-  assert_eq!(
-    res.registered,
-    vec![(ip("/other"), true), (ip("/repo"), true)]
-  );
-
-  // If the fallback `/repo (Recursive)` also fails, report `/repo/a` without looping.
-  let both_fail = run_macos_flush_failure_trace(
-    vec![(ip("/repo"), true)],
-    vec![ip("/repo/a"), ip("/other/x"), ip("/other/y")],
-    2,
-    false,
-    |path, _| (*path == ip("/repo/a") || *path == ip("/repo")).then_some(false),
-  );
-  assert_eq!(both_fail.errors, vec![ip("/repo/a")]);
-  assert_eq!(both_fail.registered, vec![(ip("/other"), true)]);
 }
 
 #[test]

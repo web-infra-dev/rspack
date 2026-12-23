@@ -6,7 +6,9 @@ use slotmap::SlotMap;
 use crate::{
   event_source::{
     common::{NativeWatchEntry, is_notify_path_gone},
-    macos::{MacosBatchError, MacosBatchOps, MacosWatchState, flush_macos_plan},
+    macos::{
+      MacosBatchError, MacosBatchOps, MacosWatchState, flush_macos_plan, plan_macos_common_roots,
+    },
     watch_plan::{WatchPlanOps, apply_watch_plan},
     windows::plan_windows_watches,
   },
@@ -216,10 +218,25 @@ pub fn run_apply_watch_plan_trace_with_reinstall(
   }
 }
 
+pub fn plan_macos_common_root_paths(
+  active: Vec<(InternedPath, bool)>,
+  watched_dirs: Vec<InternedPath>,
+  mut is_symlink: impl FnMut(&InternedPath) -> bool,
+) -> Vec<(InternedPath, bool)> {
+  let (_dirs, watches, _by_path) = build_mock_watches(watched_dirs);
+  let active_map = build_mode_map(active);
+  let desired = plan_macos_common_roots(&watches, &active_map, &mut is_symlink);
+  let modes: InternedPathMap<RecursiveMode> = desired
+    .into_iter()
+    .map(|(p, (mode, _))| (p, mode))
+    .collect();
+  sorted_mode_list(&modes)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MacosBatchFailure {
+pub enum MacosOpFailure {
   WatchStartFailed,
-  MaxFilesWatchOriginNone,
+  TransientWatchError,
 }
 
 #[derive(Debug)]
@@ -228,27 +245,37 @@ pub struct MacosFlushResult {
   pub retained_fallback: bool,
   pub stream_running: bool,
   pub reset_count: usize,
-  pub effective_limit: usize,
   pub registered: Vec<(InternedPath, bool)>,
 }
 
-/// Drives `flush_macos_plan` directly against an injectable `MacosBatchOps`
-/// backend so stream-start failure and recovery paths can be tested deterministically.
+/// Drives `flush_macos_plan` against an injectable `MacosBatchOps` backend so
+/// stream-start recovery and per-op fallback can be tested deterministically.
+#[derive(Default)]
 pub struct MacosFlushHarness {
   dirs: SlotMap<DirId, ()>,
   watches: SlotMap<OsWatchId, NativeWatchEntry>,
   watch_state: MacosWatchState,
-  effective_limit: usize,
   reset_count: usize,
 }
 
 impl MacosFlushHarness {
-  pub fn new(limit: usize) -> Self {
+  pub fn new() -> Self {
+    Self::default()
+  }
+
+  pub fn with_initial_registered(
+    initial_registered: Vec<(InternedPath, bool)>,
+    watched_dirs: Vec<InternedPath>,
+  ) -> Self {
+    let (dirs, watches, _by_path) = build_mock_watches(watched_dirs);
+    let registered_os_watches = build_mode_map(initial_registered);
     Self {
-      dirs: SlotMap::with_key(),
-      watches: SlotMap::with_key(),
-      watch_state: MacosWatchState::default(),
-      effective_limit: limit.max(1),
+      dirs,
+      watches,
+      watch_state: MacosWatchState {
+        stream_running: !registered_os_watches.is_empty(),
+        registered_os_watches,
+      },
       reset_count: 0,
     }
   }
@@ -270,27 +297,37 @@ impl MacosFlushHarness {
   pub fn flush(
     &mut self,
     mut is_symlink: impl FnMut(&InternedPath) -> bool,
-    mut on_batch: impl FnMut(usize) -> Option<MacosBatchFailure>,
+    mut fail_watch: impl FnMut(&InternedPath, bool) -> Option<MacosOpFailure>,
   ) -> MacosFlushResult {
     struct MockOps<'a, F> {
       reset_count: &'a mut usize,
-      on_batch: F,
+      fail_watch: F,
     }
-    impl<F: FnMut(usize) -> Option<MacosBatchFailure>> MacosBatchOps for MockOps<'_, F> {
+    impl<F: FnMut(&InternedPath, bool) -> Option<MacosOpFailure>> MacosBatchOps for MockOps<'_, F> {
       fn update_paths(&mut self, ops: Vec<PathOp>) -> Result<(), MacosBatchError> {
-        match (self.on_batch)(ops.len()) {
-          None => Ok(()),
-          Some(MacosBatchFailure::WatchStartFailed) => Err(MacosBatchError {
-            source: notify::Error::new(ErrorKind::WatchStartFailed),
-            origin_present: false,
-            remaining_len: 0,
-          }),
-          Some(MacosBatchFailure::MaxFilesWatchOriginNone) => Err(MacosBatchError {
-            source: notify::Error::new(ErrorKind::MaxFilesWatch),
-            origin_present: false,
-            remaining_len: 0,
-          }),
+        let total = ops.len();
+        for (idx, op) in ops.into_iter().enumerate() {
+          if let PathOp::Watch(path, cfg) = op {
+            let raw = path.to_str().expect("utf8 path in test");
+            let p = normalize_dir_path(&InternedPath::from(raw.cow_replace('\\', "/").as_ref()));
+            let rec = cfg.recursive_mode() == RecursiveMode::Recursive;
+            if let Some(failure) = (self.fail_watch)(&p, rec) {
+              return match failure {
+                MacosOpFailure::WatchStartFailed => Err(MacosBatchError {
+                  source: notify::Error::new(ErrorKind::WatchStartFailed),
+                  origin_present: false,
+                  remaining_len: 0,
+                }),
+                MacosOpFailure::TransientWatchError => Err(MacosBatchError {
+                  source: notify::Error::generic("transient watch failure"),
+                  origin_present: true,
+                  remaining_len: total.saturating_sub(idx + 1),
+                }),
+              };
+            }
+          }
         }
+        Ok(())
       }
 
       fn is_dir_gone(&self, _entry: &NativeWatchEntry, _err: &notify::Error) -> bool {
@@ -308,14 +345,13 @@ impl MacosFlushHarness {
 
     let mut ops = MockOps {
       reset_count: &mut self.reset_count,
-      on_batch: &mut on_batch,
+      fail_watch: &mut fail_watch,
     };
     let mut errors = Vec::new();
     let retained_fallback = flush_macos_plan(
       &mut self.watch_state,
       false,
       &self.watches,
-      &mut self.effective_limit,
       &mut ops,
       &mut is_symlink,
       |entry, _err, _gone| {
@@ -329,124 +365,8 @@ impl MacosFlushHarness {
       retained_fallback,
       stream_running: self.watch_state.stream_running,
       reset_count: self.reset_count,
-      effective_limit: self.effective_limit,
       registered: sorted_mode_list(&self.watch_state.registered_os_watches),
     }
-  }
-}
-
-#[derive(Debug)]
-pub struct MacosBatchTraceResult {
-  pub ops: Vec<WatchPlanTraceOp>,
-  pub registered: Vec<(InternedPath, bool)>,
-  pub errors: Vec<InternedPath>,
-  pub retained_fallback: bool,
-  pub stream_running: bool,
-  pub reset_count: usize,
-}
-
-/// Runs `macos::flush_macos_plan` with a per-`PathOp` failure injector
-/// returning `Some(gone)` (where `gone == true` simulates `PathNotFound` for a
-/// deleted directory) or `None` for success.
-pub fn run_macos_flush_failure_trace(
-  initial_registered: Vec<(InternedPath, bool)>,
-  watched_dirs: Vec<InternedPath>,
-  limit: usize,
-  needs_rebuild: bool,
-  mut fail_op: impl FnMut(&InternedPath, bool) -> Option<bool>,
-) -> MacosBatchTraceResult {
-  let (_dirs, watches, _by_path) = build_mock_watches(watched_dirs);
-  let registered_os_watches = build_mode_map(initial_registered);
-  let mut watch_state = MacosWatchState {
-    stream_running: !registered_os_watches.is_empty(),
-    registered_os_watches,
-  };
-  let mut effective_limit = limit.max(1);
-
-  struct SingleOpMock<'a, F> {
-    ops: Vec<WatchPlanTraceOp>,
-    reset_count: usize,
-    fail_op: &'a mut F,
-  }
-  impl<F: FnMut(&InternedPath, bool) -> Option<bool>> MacosBatchOps for SingleOpMock<'_, F> {
-    fn update_paths(&mut self, ops: Vec<PathOp>) -> Result<(), MacosBatchError> {
-      let total = ops.len();
-      for (idx, op) in ops.into_iter().enumerate() {
-        let trace_op = match &op {
-          PathOp::Watch(path, cfg) => {
-            let raw = path.to_str().expect("utf8 path in test");
-            let p = normalize_dir_path(&InternedPath::from(raw.cow_replace('\\', "/").as_ref()));
-            let rec = cfg.recursive_mode() == RecursiveMode::Recursive;
-            WatchPlanTraceOp::Watch {
-              path: p,
-              recursive: rec,
-            }
-          }
-          PathOp::Unwatch(path) => {
-            let raw = path.to_str().expect("utf8 path in test");
-            let p = normalize_dir_path(&InternedPath::from(raw.cow_replace('\\', "/").as_ref()));
-            WatchPlanTraceOp::Unwatch { path: p }
-          }
-          _ => unreachable!("unexpected PathOp variant"),
-        };
-        self.ops.push(trace_op.clone());
-        if let WatchPlanTraceOp::Watch { path, recursive } = trace_op
-          && let Some(gone) = (self.fail_op)(&path, recursive)
-        {
-          let source = if gone {
-            notify::Error::new(ErrorKind::PathNotFound)
-          } else {
-            notify::Error::generic("transient watch failure")
-          };
-          return Err(MacosBatchError {
-            source,
-            origin_present: true,
-            remaining_len: total.saturating_sub(idx + 1),
-          });
-        }
-      }
-      Ok(())
-    }
-
-    fn is_dir_gone(&self, _entry: &NativeWatchEntry, err: &notify::Error) -> bool {
-      matches!(err.kind, ErrorKind::PathNotFound)
-    }
-
-    fn is_path_gone(&self, _path: &InternedPath, err: &notify::Error) -> bool {
-      matches!(err.kind, ErrorKind::PathNotFound)
-    }
-
-    fn reset_watcher(&mut self) {
-      self.reset_count += 1;
-    }
-  }
-
-  let mut backend = SingleOpMock {
-    ops: Vec::new(),
-    reset_count: 0,
-    fail_op: &mut fail_op,
-  };
-  let mut errors = Vec::new();
-  let retained_fallback = flush_macos_plan(
-    &mut watch_state,
-    needs_rebuild,
-    &watches,
-    &mut effective_limit,
-    &mut backend,
-    |_| false,
-    |entry, _err, _gone| {
-      errors.push(entry.logical_path.clone());
-    },
-  );
-  errors.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-
-  MacosBatchTraceResult {
-    ops: backend.ops,
-    registered: sorted_mode_list(&watch_state.registered_os_watches),
-    errors,
-    retained_fallback,
-    stream_running: watch_state.stream_running,
-    reset_count: backend.reset_count,
   }
 }
 

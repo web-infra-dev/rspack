@@ -29,8 +29,15 @@ impl NativeReducePlanProbe {
     let sink = std::sync::Arc::new(move |ev: OsEvent| {
       let _ = tx.send(ev);
     });
+    #[cfg(target_os = "windows")]
+    let source = ReducePlanProbeSource::with_watch_limit(sink, limit);
+    #[cfg(not(target_os = "windows"))]
+    let source = {
+      let _ = limit;
+      ReducePlanProbeSource::new(sink)
+    };
     Self {
-      source: ReducePlanProbeSource::with_watch_limit(sink, limit),
+      source,
       dirs: SlotMap::with_key(),
       rx,
     }

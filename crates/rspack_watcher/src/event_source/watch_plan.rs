@@ -11,10 +11,7 @@ use crate::{
   paths::normalize_dir_path,
 };
 
-#[cfg_attr(
-  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
-  allow(dead_code)
-)]
+#[cfg_attr(not(any(target_os = "windows", feature = "testing")), allow(dead_code))]
 pub(crate) fn hysteresis_target(limit: usize) -> usize {
   if limit >= 10 {
     (limit * 9) / 10
@@ -44,7 +41,7 @@ pub(crate) fn group_watches_by_path(
   not(any(target_os = "macos", target_os = "windows", feature = "testing")),
   allow(dead_code)
 )]
-fn has_symlink_between<F>(
+pub(crate) fn has_symlink_between<F>(
   root: &InternedPath,
   descendant: &InternedPath,
   is_symlink: &mut F,
@@ -74,10 +71,7 @@ where
 /// `Recursive` roots while they cover at least one watched directory (without
 /// crossing symlinks), drops 0-member roots, and attaches uncovered dirs as
 /// `NonRecursive`.
-#[cfg_attr(
-  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
-  allow(dead_code)
-)]
+#[cfg_attr(not(any(target_os = "windows", feature = "testing")), allow(dead_code))]
 pub(crate) fn build_incremental_desired<F>(
   by_watch_path: &InternedPathMap<Vec<OsWatchId>>,
   active_os_watches: &InternedPathMap<RecursiveMode>,
@@ -125,10 +119,7 @@ where
 }
 
 /// Runs `reduce_plan` and collects planned watches into the desired OS watch map.
-#[cfg_attr(
-  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
-  allow(dead_code)
-)]
+#[cfg_attr(not(any(target_os = "windows", feature = "testing")), allow(dead_code))]
 pub(crate) fn build_reduced_desired<F>(
   input: &InternedPathMap<Vec<OsWatchId>>,
   target: usize,
@@ -169,10 +160,7 @@ where
 /// they cover at least one watched directory (without crossing symlinks), drops
 /// 0-member roots, and falls back to `reduce_plan` with a 10% hysteresis buffer
 /// (or exact `limit` when `force_reduce` is set).
-#[cfg_attr(
-  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
-  allow(dead_code)
-)]
+#[cfg_attr(not(any(target_os = "windows", feature = "testing")), allow(dead_code))]
 pub(crate) fn plan_limited_watches<F>(
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
   active_os_watches: &InternedPathMap<RecursiveMode>,

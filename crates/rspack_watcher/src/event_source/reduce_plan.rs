@@ -1,7 +1,4 @@
-#![cfg_attr(
-  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
-  allow(dead_code)
-)]
+#![cfg_attr(not(any(target_os = "windows", feature = "testing")), allow(dead_code))]
 
 use std::collections::VecDeque;
 
