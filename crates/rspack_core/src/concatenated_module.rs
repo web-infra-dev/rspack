@@ -608,20 +608,16 @@ impl ConcatenatedModule {
 
   fn create_identifier(
     root_module_ctxt: &RootModuleContext,
-    modules: &Vec<ConcatenatedInnerModule>,
+    modules: &[ConcatenatedInnerModule],
     hash_function: Option<HashFunction>,
   ) -> String {
-    let mut identifiers = vec![];
-    for m in modules {
-      identifiers.push(m.shorten_id.as_str());
-    }
     let mut hash = RspackHasher::new(&hash_function.unwrap_or(HashFunction::MD4));
-    if let Some(id) = identifiers.first() {
-      hash.write(id.as_bytes());
-    }
-    for id in identifiers.iter().skip(1) {
-      hash.write(b" ");
-      hash.write(id.as_bytes());
+    if let Some((first, rest)) = modules.split_first() {
+      hash.write(first.shorten_id.as_bytes());
+      for module in rest {
+        hash.write(b" ");
+        hash.write(module.shorten_id.as_bytes());
+      }
     }
     let res = hash.digest(&HashDigest::Hex);
     format!("{}|{}", root_module_ctxt.id, res.encoded())
