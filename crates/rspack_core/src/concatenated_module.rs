@@ -993,7 +993,7 @@ impl Module for ConcatenatedModule {
 
           if let Some(analysis) = &info.analysis {
             for symbol in analysis.symbol_groups() {
-              let name = analysis.symbol_name(symbol);
+              let name = &symbol.name;
               let new_name = info
                 .internal_names
                 .get(name)
