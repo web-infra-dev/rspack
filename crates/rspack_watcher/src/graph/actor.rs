@@ -453,6 +453,11 @@ fn handle_os_event(
       }
       flush_and_dispatch(engine, on_error);
     }
+    OsEvent::RescanDirs(dir_ids) => {
+      for dir_id in dir_ids {
+        engine.schedule_scan(dir_id, ScanMode::Incremental);
+      }
+    }
     OsEvent::RescanAll => {
       let dir_ids: Vec<DirId> = engine.dirs.keys().collect();
       for dir_id in dir_ids {

@@ -7,7 +7,7 @@ use super::{
   reduce_plan::{PlannedWatch, reduce_plan},
 };
 use crate::{
-  graph::OsWatchId,
+  graph::{DirId, OsWatchId},
   paths::{normalize_dir_path, os_dir_path},
 };
 
@@ -261,6 +261,74 @@ pub(crate) fn covering_recursive_watch(
     })
     .max_by_key(|(path, _)| path.as_str().len())
     .map(|(path, _)| path.clone())
+}
+
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WatchCoverage {
+  self_watch: (InternedPath, RecursiveMode),
+}
+
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
+fn effective_watch(
+  active: &InternedPathMap<RecursiveMode>,
+  path: &InternedPath,
+) -> Option<(InternedPath, RecursiveMode)> {
+  if let Some(&mode) = active.get(path) {
+    return Some((path.clone(), mode));
+  }
+  covering_recursive_watch(active, path).map(|root| (root, RecursiveMode::Recursive))
+}
+
+/// Snapshots the active OS watch covering each existing watched directory prior
+/// to a plan transition.
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
+pub(crate) fn snapshot_watch_coverage(
+  watches: &SlotMap<OsWatchId, NativeWatchEntry>,
+  active: &InternedPathMap<RecursiveMode>,
+) -> Vec<(OsWatchId, DirId, WatchCoverage)> {
+  watches
+    .iter()
+    .filter_map(|(id, entry)| {
+      let self_watch = effective_watch(active, &entry.watch_path)?;
+      Some((id, entry.dir_id, WatchCoverage { self_watch }))
+    })
+    .collect()
+}
+
+/// Returns the `DirId`s of previously-watched directories whose effective OS
+/// watch coverage changed during a plan flush and therefore need an incremental
+/// rescan to recover any in-flight events filtered by the newly installed watch's
+/// baseline.
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
+pub(crate) fn collect_transitioned_dirs(
+  before: &[(OsWatchId, DirId, WatchCoverage)],
+  watches: &SlotMap<OsWatchId, NativeWatchEntry>,
+  after_active: &InternedPathMap<RecursiveMode>,
+) -> Vec<DirId> {
+  let mut dir_ids = Vec::new();
+  for (id, dir_id, prev) in before {
+    let Some(entry) = watches.get(*id) else {
+      continue;
+    };
+    let next_self = effective_watch(after_active, &entry.watch_path);
+    if next_self.as_ref() != Some(&prev.self_watch) {
+      dir_ids.push(*dir_id);
+    }
+  }
+  dir_ids
 }
 
 /// Applies `desired` to `active_os_watches` in four deterministic phases so

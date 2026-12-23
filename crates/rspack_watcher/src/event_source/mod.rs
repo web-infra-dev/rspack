@@ -43,6 +43,9 @@ pub(crate) enum OsEvent {
   },
   /// Watch installation failed or directory became unreachable.
   DirError { dir_id: DirId, gone: bool },
+  /// Incremental rescan requested for directories whose OS watch coverage
+  /// transitioned (e.g. folded into or unfolded from a recursive root).
+  RescanDirs(Vec<DirId>),
   /// Event stream restarted or overflowed; active directories should rescan.
   RescanAll,
 }

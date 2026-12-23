@@ -15,7 +15,10 @@ use super::{
     os_watch_path,
   },
   macos_plan::{PlannedOp, PlannedOpKind, diff_to_batch_ops, plan_macos_watches},
-  watch_plan::{covering_recursive_watch, is_notify_dir_gone, is_notify_path_gone},
+  watch_plan::{
+    collect_transitioned_dirs, covering_recursive_watch, is_notify_dir_gone, is_notify_path_gone,
+    snapshot_watch_coverage,
+  },
 };
 use crate::{
   graph::{DirId, OsWatchId},
@@ -436,6 +439,7 @@ pub(crate) struct MacosEventSource {
   plan_dirty: bool,
   registered_os_watches: InternedPathMap<RecursiveMode>,
   stream_running: bool,
+  stream_failed_previously: bool,
   #[cfg(feature = "testing")]
   covered_by_recursive: FxHashSet<OsWatchId>,
 }
@@ -459,6 +463,7 @@ impl MacosEventSource {
       plan_dirty: false,
       registered_os_watches: InternedPathMap::default(),
       stream_running: false,
+      stream_failed_previously: false,
       #[cfg(feature = "testing")]
       covered_by_recursive: FxHashSet::default(),
     }
@@ -512,6 +517,13 @@ impl WatchEventSource for MacosEventSource {
       return Ok(());
     };
 
+    let was_stream_running = self.stream_running;
+    let before_coverage = if was_stream_running {
+      snapshot_watch_coverage(&self.watches, &self.registered_os_watches)
+    } else {
+      Vec::new()
+    };
+
     let mut errors: Vec<(DirId, rspack_error::Error)> = Vec::new();
     let sink = &self.sink;
 
@@ -519,6 +531,7 @@ impl WatchEventSource for MacosEventSource {
       watcher: &'a mut RecommendedWatcher,
       router: Arc<Mutex<RouterState>>,
       sink: EventSink,
+      was_reset: bool,
     }
     impl MacosBatchOps for NotifyMacosOps<'_> {
       fn update_paths(&mut self, ops: Vec<PathOp>) -> Result<(), MacosBatchError> {
@@ -538,6 +551,7 @@ impl WatchEventSource for MacosEventSource {
         is_notify_path_gone(path, err)
       }
       fn reset_watcher(&mut self) {
+        self.was_reset = true;
         *self.watcher =
           create_recommended_watcher(Arc::clone(&self.router), Arc::clone(&self.sink));
       }
@@ -547,6 +561,7 @@ impl WatchEventSource for MacosEventSource {
       watcher: &mut watcher,
       router: Arc::clone(&self.router),
       sink: Arc::clone(&self.sink),
+      was_reset: false,
     };
     let retained_fallback = flush_macos_plan(
       &mut self.registered_os_watches,
@@ -563,11 +578,26 @@ impl WatchEventSource for MacosEventSource {
         errors.push((entry.dir_id, rspack_error::error!(err.to_string())));
       },
     );
+    let watcher_was_reset = ops.was_reset;
     if retained_fallback {
       self.plan_dirty = true;
     }
 
     self.watcher = Some(watcher);
+    if self.watches.is_empty() {
+      self.stream_failed_previously = false;
+    } else if !self.stream_running {
+      self.stream_failed_previously = true;
+    } else if self.stream_failed_previously || watcher_was_reset {
+      self.stream_failed_previously = false;
+      (self.sink)(OsEvent::RescanAll);
+    } else if was_stream_running {
+      let transitioned =
+        collect_transitioned_dirs(&before_coverage, &self.watches, &self.registered_os_watches);
+      if !transitioned.is_empty() {
+        (self.sink)(OsEvent::RescanDirs(transitioned));
+      }
+    }
     #[cfg(feature = "testing")]
     {
       self.covered_by_recursive.clear();
@@ -591,6 +621,7 @@ impl WatchEventSource for MacosEventSource {
     self.effective_limit = self.watch_limit;
     self.registered_os_watches.clear();
     self.stream_running = false;
+    self.stream_failed_previously = false;
     #[cfg(feature = "testing")]
     self.covered_by_recursive.clear();
     self.watches.clear();

@@ -286,3 +286,135 @@ async fn macos_folded_ancestor_rename_deletes_descendant_files_and_nulls_snapsho
   );
   watcher.close().await.expect("close watcher");
 }
+
+#[tokio::test]
+async fn macos_in_flight_delete_during_reduce_plan_fold_is_not_lost() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let src = root.join("src");
+  let past = SystemTime::now() - Duration::from_secs(60);
+
+  let mut files = Vec::new();
+  for i in 0..21 {
+    let dir = src.join(format!("d{i:02}"));
+    fs::create_dir_all(&dir).expect("create dir");
+    let file = dir.join("index.js");
+    fs::write(&file, "v0").expect("write file");
+    fs::OpenOptions::new()
+      .write(true)
+      .open(&file)
+      .expect("open file")
+      .set_modified(past)
+      .expect("age file");
+    files.push(file);
+  }
+
+  let (tx, mut rx) = mpsc::unbounded_channel();
+  let recorder = DeleteRecorder {
+    agg_deleted: Arc::new(Mutex::new(FxHashSet::default())),
+    raw_deleted: Arc::new(Mutex::new(FxHashSet::default())),
+    errors: Arc::new(Mutex::new(Vec::new())),
+    tx,
+  };
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    FsWatcherIgnored::None,
+  );
+
+  // Watch 20 dirs first (20 == macOS limit, no folding yet).
+  watcher
+    .watch(
+      (
+        files[..20].iter().map(InternedPath::from),
+        Vec::new().into_iter(),
+      ),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  let target = &files[0];
+  let (before_snapshot, _) = watcher.collect_time_info_entries();
+  assert!(
+    before_snapshot
+      .iter()
+      .any(|(p, e)| p == target.as_str() && matches!(e, TimeInfoEntry::Entry { .. })),
+    "expected {target} recorded before delete"
+  );
+
+  // Delete `d00/index.js` and immediately add the 21st dir `d20/index.js` so
+  // `reduce_plan` folds `src/d00..d20` into `src (Recursive)` while the delete
+  // FSEvent is still in flight.
+  fs::remove_file(target).expect("delete d00/index.js");
+  watcher
+    .watch(
+      (
+        std::iter::once(InternedPath::from(&files[20])),
+        Vec::new().into_iter(),
+      ),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  loop {
+    let agg_seen = recorder
+      .agg_deleted
+      .lock()
+      .expect("lock agg_deleted")
+      .contains(target.as_str());
+    let raw_seen = recorder
+      .raw_deleted
+      .lock()
+      .expect("lock raw_deleted")
+      .contains(target.as_str());
+    if agg_seen && raw_seen {
+      break;
+    }
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    assert!(
+      !remaining.is_zero(),
+      "timed out waiting for delete of {target} across fold transition (agg={agg_seen}, raw={raw_seen})"
+    );
+    let _ = tokio::time::timeout(remaining, rx.recv()).await;
+  }
+
+  let (after_snapshot, _) = watcher.collect_time_info_entries();
+  let target_entry = after_snapshot
+    .iter()
+    .find(|(p, _)| p == target.as_str())
+    .map(|(_, e)| e);
+  assert!(
+    matches!(target_entry, Some(TimeInfoEntry::Null) | None),
+    "expected Null snapshot for deleted {target}, got {target_entry:?}"
+  );
+  let untouched = &files[1];
+  let untouched_entry = after_snapshot
+    .iter()
+    .find(|(p, _)| p == untouched.as_str())
+    .map(|(_, e)| e);
+  assert!(
+    matches!(untouched_entry, Some(TimeInfoEntry::Entry { .. })),
+    "expected untouched {untouched} to remain Entry, got {untouched_entry:?}"
+  );
+  assert!(
+    recorder.errors.lock().expect("lock errors").is_empty(),
+    "unexpected watcher errors: {:?}",
+    recorder.errors.lock().expect("lock errors")
+  );
+  watcher.close().await.expect("close watcher");
+}

@@ -16,7 +16,10 @@ use super::{
     NativeWatchEntry, RouterState, canonical_dir_key, create_recommended_watcher, is_symlink_dir,
     os_watch_path,
   },
-  watch_plan::{WatchPlanOps, apply_watch_plan, is_notify_dir_gone, plan_limited_watches},
+  watch_plan::{
+    WatchPlanOps, apply_watch_plan, collect_transitioned_dirs, is_notify_dir_gone,
+    plan_limited_watches, snapshot_watch_coverage,
+  },
 };
 use crate::{
   graph::{DirId, OsWatchId},
@@ -162,6 +165,7 @@ impl WatchEventSource for WindowsEventSource {
       }
     }
 
+    let before_coverage = snapshot_watch_coverage(&self.watches, &self.active_os_watches);
     let mut ops = NotifyWatchOps(&mut watcher);
     let retained_fallback = apply_watch_plan(
       &mut self.active_os_watches,
@@ -181,6 +185,11 @@ impl WatchEventSource for WindowsEventSource {
     }
 
     self.watcher = Some(watcher);
+    let transitioned =
+      collect_transitioned_dirs(&before_coverage, &self.watches, &self.active_os_watches);
+    if !transitioned.is_empty() {
+      (self.sink)(OsEvent::RescanDirs(transitioned));
+    }
     #[cfg(feature = "testing")]
     {
       self.covered_by_recursive.clear();
