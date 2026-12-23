@@ -351,6 +351,8 @@ pub enum TopLevelScope {
 #[derive(Debug, Clone, Copy)]
 pub struct StatementPath {
   span: Span,
+  /// Where the statement starts, including a `(` around its expression.
+  start: u32,
 }
 
 impl StatementPath {
@@ -361,7 +363,10 @@ impl StatementPath {
 
 impl StatementPath {
   fn from_span(span: Span) -> Self {
-    Self { span }
+    Self {
+      span,
+      start: span.start,
+    }
   }
 }
 
@@ -982,7 +987,7 @@ impl<'parser> JavascriptParser<'parser> {
     let curr_path = self.statement_path.last().expect("Should in statement");
     if curr_path.span().end == pos && self.semicolons.contains(&pos) {
       true
-    } else if curr_path.span().start == pos
+    } else if curr_path.start == pos
       && let Some(prev) = &self.prev_statement
       && self.semicolons.contains(&prev.span().end)
     {

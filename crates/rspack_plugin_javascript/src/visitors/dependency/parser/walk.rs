@@ -8,7 +8,7 @@ use swc_next_ecma_ast::*;
 
 use super::{
   AllowedMemberTypes, CallHooksName, ExpressionExpressionInfo, JavascriptParser,
-  MemberExpressionInfo, PatRef, RootName, TopLevelScope,
+  MemberExpressionInfo, PatRef, RootName, StatementPath, TopLevelScope,
   estree::{
     ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
     formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
@@ -246,9 +246,10 @@ impl<'parser> JavascriptParser<'parser> {
           // This is a bit different with webpack, so we can easily implement is_statement_level_expression
           // we didn't use pre_statement here like usual, this is referenced from walk_sequence_expression, which did the similar
           let old = parser.statement_path.pop().expect("should in statement");
-          parser
-            .statement_path
-            .push(stmt.expression(parser.ast.ast).span(parser.ast.ast).into());
+          parser.statement_path.push(StatementPath {
+            span: stmt.expression(parser.ast.ast).span(parser.ast.ast),
+            start: old.start,
+          });
           parser.walk_expression_statement(stmt);
           parser.statement_path.pop();
           parser.statement_path.push(old);
@@ -989,8 +990,12 @@ impl<'parser> JavascriptParser<'parser> {
       && let Some(old) = self.statement_path.pop()
     {
       let prev = self.prev_statement;
-      for expression in ast.nodes(expressions) {
-        self.statement_path.push(expression.span(ast).into());
+      for (index, expression) in ast.nodes(expressions).enumerate() {
+        let mut path = StatementPath::from(expression.span(ast));
+        if index == 0 {
+          path.start = old.start;
+        }
+        self.statement_path.push(path);
         self.walk_expression(expression);
         self.prev_statement = self.statement_path.pop();
       }

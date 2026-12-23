@@ -14,3 +14,18 @@ it("should preserve ASI boundaries for inlined exports in modern-module", () => 
   expect(b).toBe(2);
   expect(text).toBe("hi");
 });
+
+it("should not add a semicolon inside a parenthesized statement in modern-module", () => {
+  let count = 0;
+  const add = () => {
+    count += 10;
+  };
+
+  count++
+  (a && add())
+  count++
+  (a, add())
+  count++
+  (a), add()
+  expect(count).toBe(33);
+});
