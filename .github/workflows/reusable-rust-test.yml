@@ -39,7 +39,7 @@ jobs:
             watcher_changed:
               - "crates/rspack_{watcher,watcher_testing}/**"
               - "crates/rspack_binding_api/src/native_watcher.rs"
-              - "crates/rspack_{paths,intern,regex,util,error}/**"
+              - "crates/rspack_{paths,intern,regex,util,error,tracing}/**"
               - "Cargo.{toml,lock}"
               - "rust-toolchain.toml"
               - ".cargo/**"
