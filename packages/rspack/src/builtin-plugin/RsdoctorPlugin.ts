@@ -23,6 +23,8 @@ import {
   type JsRsdoctorSourceRange,
   type JsRsdoctorStatement,
   type JsRsdoctorVariable,
+  type JsRsdoctorTimings,
+  type JsRsdoctorTrial,
   type RawRsdoctorPluginOptions,
   RegisterJsTapKind,
 } from '@rspack/binding';
@@ -31,6 +33,7 @@ import { type Compilation, checkCompilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
 import type { CreatePartialRegisters } from '../taps/types';
 import { create } from './base';
+import { toRawSplitChunksOptions } from './SplitChunksPlugin';
 
 // eslint-disable-next-line @typescript-eslint/no-namespace
 export declare namespace RsdoctorPluginData {
@@ -69,6 +72,11 @@ export type RsdoctorPluginOptions = {
     cheap?: boolean;
   };
   exportUsageGraph?: boolean;
+  /** @internal Return the next trial, or undefined to resume the host build. */
+  onOptimizationTrial?: (
+    compilation: Compilation,
+    timings: JsRsdoctorTimings,
+  ) => Promise<JsRsdoctorTrial | undefined>;
 };
 
 const RsdoctorPluginImpl = create(
@@ -80,7 +88,30 @@ const RsdoctorPluginImpl = create(
       chunkGraphFeatures: true,
     },
   ): RawRsdoctorPluginOptions {
+    const compiler = this;
+    const onTrial = c.onOptimizationTrial;
     return {
+      // User plugins run before defaults. Read the final SplitChunks options
+      // when the native compiler consumes this plugin.
+      get optimization() {
+        if (!onTrial) return undefined;
+        const options = compiler.options.optimization;
+        const splitChunks = toRawSplitChunksOptions(
+          options.splitChunks ?? false,
+          compiler,
+          true,
+        );
+        if (!splitChunks) {
+          throw new Error('Rsdoctor optimization requires splitChunks');
+        }
+        return {
+          splitChunks,
+          mergeDuplicates: !!options.mergeDuplicateChunks,
+          removeEmpty: !!options.removeEmptyChunks,
+          onTrial: (timings: JsRsdoctorTimings) =>
+            onTrial(compiler.__internal__get_compilation()!, timings),
+        };
+      },
       moduleGraphFeatures: c.moduleGraphFeatures ?? true,
       chunkGraphFeatures: c.chunkGraphFeatures ?? true,
       sourceMapFeatures: c.sourceMapFeatures,

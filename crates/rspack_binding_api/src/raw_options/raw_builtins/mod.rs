@@ -929,10 +929,20 @@ impl<'a> BuiltinPlugin<'a> {
 
           use crate::rsdoctor::RawRsdoctorPluginOptions;
 
-          let raw_options = downcast_into::<RawRsdoctorPluginOptions>(self.options)
+          let mut raw_options = downcast_into::<RawRsdoctorPluginOptions>(self.options)
             .map_err(|report| napi::Error::from_reason(report.to_string()))?;
-          let options = raw_options.into();
-          plugins.push(RsdoctorPlugin::new(options).boxed());
+          let optimization = raw_options.optimization.take();
+          let report = optimization.is_none()
+            || !matches!(raw_options.module_graph_features, napi::Either::A(false))
+            || !matches!(raw_options.chunk_graph_features, napi::Either::A(false))
+            || raw_options.export_usage_graph == Some(true)
+            || raw_options.source_map_features.is_some();
+          if let Some(options) = optimization {
+            plugins.push(options.into_plugin()?.boxed());
+          }
+          if report {
+            plugins.push(RsdoctorPlugin::new(raw_options.into()).boxed());
+          }
         }
       }
       BuiltinPluginName::RstestPlugin => {

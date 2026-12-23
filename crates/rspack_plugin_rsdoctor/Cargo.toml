@@ -18,8 +18,12 @@ rspack_hook              = { workspace = true }
 rspack_intern            = { workspace = true, features = ["atom"] }
 rspack_paths             = { workspace = true }
 rspack_plugin_devtool    = { workspace = true }
+rspack_plugin_ensure_chunk_conditions = { workspace = true }
 rspack_plugin_javascript = { workspace = true }
 rspack_plugin_json       = { workspace = true }
+rspack_plugin_merge_duplicate_chunks = { workspace = true }
+rspack_plugin_remove_empty_chunks = { workspace = true }
+rspack_plugin_split_chunks = { workspace = true }
 rspack_util              = { workspace = true }
 rustc-hash               = { workspace = true }
 tokio                    = { workspace = true }
