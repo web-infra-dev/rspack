@@ -1,3 +1,5 @@
+use std::collections::hash_map::Entry;
+
 use rspack_error::Diagnostic;
 use rspack_paths::{InternedPathList, InternedPathSet};
 use rustc_hash::FxHashMap;
@@ -72,13 +74,11 @@ pub(crate) struct FactorizationArtifact {
 impl FactorizationArtifact {
   pub(crate) fn insert(&mut self, info: FactorizeInfo) {
     let owner_dep_id = info.owner_dep_id();
-
     let entry = self.infos.entry(owner_dep_id);
-    if let std::collections::hash_map::Entry::Occupied(previous) = &entry {
-      for dep_id in previous.get().related_dep_ids() {
-        self.dependency_owners.remove(dep_id);
-      }
-    }
+    debug_assert!(
+      matches!(entry, Entry::Vacant(_)),
+      "record_factorization should revoke the previous factorization before inserting"
+    );
 
     for dep_id in info.related_dep_ids() {
       let previous_owner = self.dependency_owners.insert(*dep_id, owner_dep_id);
