@@ -17,14 +17,12 @@ use rspack_util::{
 use smallvec::SmallVec;
 
 use crate::{
-  BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyCategory, DependencyType,
-  FactoryMeta, FuncUseCtx, GeneratorOptions, MatchContext, ModuleExt, ModuleFactory,
-  ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleOptions,
-  ModuleRuleEffectIndices, ModuleRuleEnforce, ModuleRuleUse, ModuleRuleUseLoader, ModuleType,
-  NormalModule, ParserAndGenerator, ParserOptions, RawModule, ResolveArgs,
-  ResolveOptionsWithDependencyType, ResolveResult, Resolver, ResolverFactory, ResourceData,
-  RunnerContext, RuntimeGlobals, SharedPluginDriver, diagnostics::EmptyDependency,
-  module_rules_matcher, resolve,
+  BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyType, FactoryMeta,
+  FuncUseCtx, GeneratorOptions, MatchContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
+  ModuleFactoryResult, ModuleIdentifier, ModuleOptions, ModuleRuleEffectIndices, ModuleRuleEnforce,
+  ModuleRuleUse, ModuleRuleUseLoader, ModuleType, NormalModule, ParserAndGenerator, ParserOptions,
+  RawModule, ResolveArgs, ResolveResult, Resolver, ResolverFactory, ResourceData, RunnerContext,
+  RuntimeGlobals, SharedPluginDriver, diagnostics::EmptyDependency, module_rules_matcher, resolve,
 };
 
 define_hook!(NormalModuleFactoryBeforeResolve: SeriesBail(data: &mut ModuleFactoryCreateData) -> bool,tracing=false, intercept = true);
@@ -101,13 +99,21 @@ impl NormalModuleFactory {
     loader_resolver_factory: Arc<ResolverFactory>,
     plugin_driver: SharedPluginDriver,
   ) -> Self {
+    Self::new_with_loader_resolver(
+      options,
+      loader_resolver_factory.get_loader_resolver(),
+      plugin_driver,
+    )
+  }
+
+  pub(crate) fn new_with_loader_resolver(
+    options: Arc<CompilerOptions>,
+    loader_resolver: Arc<Resolver>,
+    plugin_driver: SharedPluginDriver,
+  ) -> Self {
     Self {
       options,
-      loader_resolver: loader_resolver_factory.get(ResolveOptionsWithDependencyType {
-        resolve_options: None,
-        resolve_to_context: false,
-        dependency_category: DependencyCategory::CommonJS,
-      }),
+      loader_resolver,
       plugin_driver,
     }
   }
