@@ -73,8 +73,9 @@ impl FactorizationArtifact {
   pub(crate) fn insert(&mut self, info: FactorizeInfo) {
     let owner_dep_id = info.owner_dep_id();
 
-    if let Some(previous) = self.infos.remove(&owner_dep_id) {
-      for dep_id in previous.related_dep_ids() {
+    let entry = self.infos.entry(owner_dep_id);
+    if let std::collections::hash_map::Entry::Occupied(previous) = &entry {
+      for dep_id in previous.get().related_dep_ids() {
         self.dependency_owners.remove(dep_id);
       }
     }
@@ -86,7 +87,7 @@ impl FactorizationArtifact {
         "dependency should only belong to one factorization"
       );
     }
-    self.infos.insert(owner_dep_id, info);
+    entry.insert_entry(info);
   }
 
   pub(crate) fn get(&self, dep_id: &DependencyId) -> Option<&FactorizeInfo> {
