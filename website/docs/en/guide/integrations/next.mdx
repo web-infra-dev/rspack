@@ -1,26 +1,24 @@
 ---
-description: 'Use the experimental next-rspack plugin to build Next.js applications with Rspack and customize the bundler configuration.'
+description: 'Configure the experimental next-rspack plugin in Next.js 15.3 through 16.x and prepare to migrate before upgrading to Next.js 17.'
 ---
 
 import { Tabs, Tab, PackageManagerTabs } from '@theme';
 
 # Next.js
 
-[next-rspack](https://www.npmjs.com/package/next-rspack) is a community-driven plugin that enables Next.js projects to use Rspack as the bundler (experimental).
+[next-rspack](https://www.npmjs.com/package/next-rspack) is an experimental community plugin that lets you use Rspack with Next.js 15.3 through 16.x.
 
-:::tip
-See the [Rspack joins the Next.js ecosystem](/blog/rspack-next-partner) blog post to learn more details.
+:::warning next-rspack won't work with Next.js 17
+`next-rspack` relies on the webpack build pipeline in Next.js. The Next.js team [announced](https://nextjs.org/blog/deprecating-webpack-support-as-nextjs-moves-to-turbopack) that Next.js 17 will remove webpack support and use Turbopack exclusively.
+
+Use Turbopack for new projects. Before upgrading to Next.js 17, remove `withRspack` from `next.config.*` and follow the [Turbopack migration guide](https://nextjs.org/docs/app/guides/migrating/turbopack) to adapt any custom `webpack` configuration.
 :::
 
 ## Installation
 
-Install the `next-rspack` package:
+Install the same major version of `next-rspack` as `next`. The command below is for Next.js 16. For Next.js 15.x, use `next-rspack@15` instead.
 
-<PackageManagerTabs command="add next-rspack -D" />
-
-:::tip
-If you are using a Next.js version below 15.3.0, please upgrade to >= 15.3.0 first, see [Next.js - Upgrading](https://nextjs.org/docs/pages/building-your-application/upgrading).
-:::
+<PackageManagerTabs command="add next-rspack@16 -D" />
 
 ## Usage
 
@@ -53,16 +51,16 @@ export default withRspack(nextConfig);
   </Tab>
 </Tabs>
 
-> Example: [next.js/examples/with-rspack](https://github.com/vercel/next.js/tree/canary/examples/with-rspack).
+Run `next dev` and `next build` without bundler flags. Remove `--webpack`, `--turbo`, or `--turbopack` from your scripts.
 
 ## Customizing Rspack configuration
 
-Through Rspack's compatibility with webpack, when using `next-rspack`, you can customize configurations in the same way as you would with webpack.
-
-In `next.config.mjs`, modify Rspack's configuration by adding the following callback function:
+Use the `webpack` callback in the configuration you pass to `withRspack` to customize Rspack.
 
 ```js filename="next.config.mjs"
-export default {
+import withRspack from 'next-rspack';
+
+export default withRspack({
   webpack: (
     config,
     { buildId, dev, isServer, defaultLoaders, nextRuntime, webpack },
@@ -70,7 +68,7 @@ export default {
     // Important: return the modified config
     return config;
   },
-};
+});
 ```
 
 > For more details, see the [Next.js - Custom Webpack Config](https://nextjs.org/docs/app/api-reference/config/next-config-js/webpack).

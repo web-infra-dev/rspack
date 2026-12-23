@@ -1,28 +1,26 @@
 ---
-description: '通过实验性的 next-rspack 插件使用 Rspack 构建 Next.js 应用，并自定义打包配置。'
+description: '在 Next.js 15.3 至 16.x 项目中配置实验性插件 next-rspack，并了解升级到 Next.js 17 前的迁移步骤。'
 ---
 
 import { Tabs, Tab, PackageManagerTabs } from '@theme';
 
 # Next.js
 
-[next-rspack](https://www.npmjs.com/package/next-rspack) 是一个社区驱动的插件，它允许 Next.js 项目使用 Rspack 作为打包工具（实验性）。
+[next-rspack](https://www.npmjs.com/package/next-rspack) 是一个实验性社区插件，可用 Rspack 打包 Next.js 15.3 至 16.x 应用。
 
-:::tip
-查看 [Rspack 加入 Next.js 生态](/blog/rspack-next-partner) 博客文章了解更多。
+:::warning next-rspack 不适用于 Next.js 17
+`next-rspack` 依赖 Next.js 的 webpack 构建流程。根据 [Next.js 官方公告](https://nextjs.org/blog/deprecating-webpack-support-as-nextjs-moves-to-turbopack)，Next.js 17 将移除对 webpack 的支持，只保留 Turbopack。
+
+新项目建议直接使用 Turbopack。已有项目升级到 Next.js 17 前，请从 `next.config.*` 中移除 `withRspack`，并按照 [Turbopack 迁移指南](https://nextjs.org/docs/app/guides/migrating/turbopack) 调整自定义的 `webpack` 配置。
 :::
 
-## 安装
+## 安装 \{#installation}
 
-安装 `next-rspack` 包：
+请安装与 `next` 主版本一致的 `next-rspack`。以下以 Next.js 16 为例，Next.js 15.x 项目请改用 `next-rspack@15`。
 
-<PackageManagerTabs command="add next-rspack -D" />
+<PackageManagerTabs command="add next-rspack@16 -D" />
 
-:::tip
-如果你使用的 Next.js 版本低于 15.3.0，请先升级到 >= 15.3.0 版本，参考 [Next.js - Upgrading](https://nextjs.org/docs/pages/building-your-application/upgrading)。
-:::
-
-## 使用
+## 使用 \{#usage}
 
 在项目的 `next.config.mjs` 或 `next.config.ts` 中，对现有配置进行包装：
 
@@ -53,16 +51,16 @@ export default withRspack(nextConfig);
   </Tab>
 </Tabs>
 
-> 示例：[next.js/examples/with-rspack](https://github.com/vercel/next.js/tree/canary/examples/with-rspack)。
+运行 `next dev` 和 `next build` 时，无需指定打包工具。请移除脚本中的 `--webpack`、`--turbo` 或 `--turbopack` 参数。
 
-## 自定义 Rspack 配置
+## 自定义 Rspack 配置 \{#customizing-rspack-configuration}
 
-得益于 Rspack 对 webpack 的兼容性，在使用 `next-rspack` 时，可以沿用与 webpack 相同的方式来自定义配置。
-
-在 `next.config.mjs` 中，通过以下回调函数来修改 Rspack 配置：
+在传给 `withRspack` 的配置对象中，使用 `webpack` 回调修改 Rspack 配置。
 
 ```js filename="next.config.mjs"
-export default {
+import withRspack from 'next-rspack';
+
+export default withRspack({
   webpack: (
     config,
     { buildId, dev, isServer, defaultLoaders, nextRuntime, webpack },
@@ -70,12 +68,12 @@ export default {
     // 重要：返回修改后的配置
     return config;
   },
-};
+});
 ```
 
 > 更多信息请查看 [Next.js - Custom Webpack Config](https://nextjs.org/docs/app/api-reference/config/next-config-js/webpack)。
 
-## 使用 next-compose-plugins
+## 使用 next-compose-plugins \{#usage-with-next-compose-plugins}
 
 此外，你可以使用 [next-compose-plugins](https://www.npmjs.com/package/next-compose-plugins) 来快速将 `next-rspack` 与其他 Next.js 插件集成：
 
