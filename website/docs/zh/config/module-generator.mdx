@@ -152,20 +152,24 @@ export default {
 };
 ```
 
-当被作为一个函数使用，它必须为每个模块执行且并须返回一个 data URI 字符串。
+当 Rspack 内联资源时，会调用 `dataUrl` 函数。该函数必须返回一个 data URI 字符串。
+
+例如，通过 [`rules[].generator`](/config/module-rules#rulesgenerator) 仅对 SVG 文件使用 `mini-svg-data-uri`，其他类型的资源仍使用默认编码。
 
 ```js filename="rspack.config.mjs"
 import svgToMiniDataURI from 'mini-svg-data-uri';
 
 export default {
   module: {
-    generator: {
-      asset: {
-        dataUrl: (content) => {
-          return svgToMiniDataURI(content.toString());
+    rules: [
+      {
+        test: /\.svg$/i,
+        type: 'asset',
+        generator: {
+          dataUrl: (content) => svgToMiniDataURI(content.toString()),
         },
       },
-    },
+    ],
   },
 };
 ```
