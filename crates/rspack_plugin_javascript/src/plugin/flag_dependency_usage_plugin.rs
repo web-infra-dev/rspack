@@ -142,10 +142,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     }
 
     loop {
-      let mut batch = vec![];
-      while let Some(task) = q.dequeue() {
-        batch.push(task);
-      }
+      let batch = q.drain().collect::<Vec<_>>();
 
       self.compilation.module_graph_cache_artifact.freeze();
       let module_graph = self.build_module_graph_artifact.get_module_graph();
