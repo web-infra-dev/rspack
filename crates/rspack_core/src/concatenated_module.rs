@@ -210,6 +210,7 @@ pub struct ConcatenatedModuleInfo {
   pub runtime_requirements: RuntimeGlobals,
   pub runtime_requirements_write: RuntimeGlobals,
   pub has_ast: bool,
+  pub infallible_initialization: bool,
   /// Position of a missing final statement semicolon, before any trailing comments.
   pub trailing_semicolon_position: Option<u32>,
   pub source: Option<ReplaceSource>,
@@ -1248,7 +1249,13 @@ impl Module for ConcatenatedModule {
     let can_delay_exports = root_module.build_meta().esm()
       && root_module.module_type().is_js_like()
       && !root_module.build_info().has_direct_eval
-      && self.can_delay_exports(compilation);
+      && self.can_delay_exports(compilation)
+      // Without strict error handling, a second require returns the cached
+      // partial exports even if a member or an external dependency threw.
+      && (compilation.options.output.strict_module_error_handling
+        || binding_resolver.module_to_info_map.values().all(|info| {
+          matches!(info, ModuleInfo::Concatenated(info) if info.infallible_initialization)
+        }));
 
     let exports_info = compilation
       .exports_info_artifact
@@ -1795,6 +1802,11 @@ impl Module for ConcatenatedModule {
         .is_used(runtime)
     {
       "value exports".hash(&mut hasher);
+      compilation
+        .options
+        .output
+        .strict_module_error_handling
+        .hash(&mut hasher);
     }
     module_update_hash(self, &mut hasher, compilation, generation_runtime);
     Ok(hasher.digest(&compilation.options.output.hash_digest))

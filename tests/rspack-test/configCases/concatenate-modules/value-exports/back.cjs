@@ -1,1 +1,2 @@
-exports.initial = require("./cycle").seed();
+const load = require.context(".", false, /^\.\/cycle\.js$/);
+exports.initial = load("./cycle.js").seed();

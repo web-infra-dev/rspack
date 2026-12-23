@@ -2,7 +2,10 @@ use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use smallvec::SmallVec;
 
-use crate::{Compilation, ContextTypePrefix, DependencyType, ModuleGraph, ModuleIdentifier};
+use crate::{
+  Compilation, ContextMode, ContextModule, ContextTypePrefix, DependenciesBlock, DependencyType,
+  Module, ModuleGraph, ModuleIdentifier, ModuleType,
+};
 
 #[derive(Debug, Default)]
 enum CollectState<T> {
@@ -31,13 +34,20 @@ impl CircularModulesInfo {
     let collect_modules = matches!(self.modules, CollectState::NeedCollect);
     let collect_cycle_paths = matches!(self.cycle_paths, CollectState::NeedCollect);
     if collect_modules || collect_cycle_paths {
+      let mut graph = CycleGraph::build(compilation.get_module_graph(), collect_modules);
       if collect_modules {
         self.modules = CollectState::Collected(Default::default());
       }
       if collect_cycle_paths {
+        // Codegen needs all synchronous cycles, but CircularCheckRspackPlugin
+        // reports only source modules. A generated node can join unrelated
+        // source cycles, so filtering the reported paths afterwards is too late.
+        if graph.modules.len() > graph.source_module_count {
+          CycleDetector::new(&graph, self).find_circular_modules_info();
+          graph.retain_source_modules();
+        }
         self.cycle_paths = CollectState::Collected(Default::default());
       }
-      let graph = CycleGraph::build(compilation.get_module_graph());
       let detector = CycleDetector::new(&graph, self);
       detector.find_circular_modules_info();
     }
@@ -99,19 +109,38 @@ impl ModuleIndex {
 
 type ModuleEdges = SmallVec<[ModuleIndex; 6]>;
 
+fn can_load_synchronously(module: &dyn Module) -> bool {
+  if let Some(context) = module.downcast_ref::<ContextModule>() {
+    return matches!(
+      context.get_context_options().mode,
+      ContextMode::Sync | ContextMode::Weak
+    );
+  }
+  // A non-eager shared fallback lives in an async block.
+  module.module_type() == &ModuleType::ConsumeShared && !module.get_dependencies().is_empty()
+}
+
 struct CycleGraph {
   modules: Vec<ModuleIdentifier>,
+  source_module_count: usize,
   edges: Vec<ModuleEdges>,
   self_loop_modules: Vec<bool>,
 }
 
 impl CycleGraph {
-  fn build(module_graph: &ModuleGraph) -> Self {
-    let mut modules = module_graph
-      .modules()
-      .filter_map(|(&id, module)| module.build_result().source.is_some().then_some(id))
-      .collect::<Vec<_>>();
+  fn build(module_graph: &ModuleGraph, include_generated: bool) -> Self {
+    let mut modules = Vec::new();
+    let mut generated = Vec::new();
+    for (&id, module) in module_graph.modules() {
+      if module.build_result().source.is_some() {
+        modules.push(id);
+      } else if include_generated && can_load_synchronously(module.as_ref()) {
+        generated.push(id);
+      }
+    }
     modules.sort_unstable();
+    let source_module_count = modules.len();
+    modules.extend(generated);
 
     let mut indexes = IdentifierMap::default();
     indexes.reserve(modules.len());
@@ -150,8 +179,19 @@ impl CycleGraph {
 
     Self {
       modules,
+      source_module_count,
       edges,
       self_loop_modules,
+    }
+  }
+
+  fn retain_source_modules(&mut self) {
+    let count = self.source_module_count;
+    self.modules.truncate(count);
+    self.self_loop_modules.truncate(count);
+    self.edges.truncate(count);
+    for edges in &mut self.edges {
+      edges.retain(|target| target.to_usize() < count);
     }
   }
 

@@ -10,12 +10,13 @@ use rspack_util::{
   SpanExt, concat_string,
   fx_hash::{FxHashMap, FxHashSet},
   itoa,
+  swc::AstSubRangeExt,
 };
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
-  Ast, BindingIdentifier, DeclData, ExportDefaultDeclarationKindData, GetSpan, IdentifierName,
-  IdentifierReference, LabelIdentifier, Lang, NodeId, NodeKindData, ScopeId,
-  SourceType as SwcSourceType, Stmt, StmtData, Visit, VisitWith,
+  Ast, BindingIdentifier, BindingPatternData, DeclData, ExportDefaultDeclarationKindData, ExprData,
+  GetSpan, IdentifierName, IdentifierReference, LabelIdentifier, Lang, NodeId, NodeKindData,
+  ScopeId, SourceType as SwcSourceType, Stmt, StmtData, Visit, VisitWith,
 };
 use swc_next_ecma_parser::{CommentMode, NoTokenParserConfig, Options as SwcParserOptions, Parser};
 use swc_next_ecma_semantic::{AnalyzeOptions, Semantic, analyze};
@@ -774,6 +775,38 @@ fn trailing_semicolon_position(ast: &Ast<'_>, source: &str) -> Option<u32> {
   (needs_semicolon && source.as_bytes()[end as usize - 1] != b';').then_some(end)
 }
 
+/// Only allow declarations whose initialization cannot execute user code or
+/// read an uninitialized binding. Function bodies are not evaluated here.
+fn has_infallible_initialization(ast: &Ast<'_>) -> bool {
+  ast
+    .nodes(ast.root_program().body(ast))
+    .all(|stmt| match ast.stmt_data(stmt) {
+      StmtData::EmptyStatement(_) => true,
+      StmtData::Declaration(decl) => match ast.decl_data(decl) {
+        DeclData::Function(_) => true,
+        DeclData::VariableDeclaration(var) => ast.nodes(var.declarators(ast)).all(|declarator| {
+          matches!(
+            ast.binding_pattern_data(declarator.id(ast)),
+            BindingPatternData::BindingIdentifier(_)
+          ) && declarator.init(ast).is_none_or(|init| {
+            matches!(
+              ast.expr_data(init),
+              ExprData::Function(_)
+                | ExprData::ArrowFunctionExpression(_)
+                | ExprData::StringLiteral(_)
+                | ExprData::NumericLiteral(_)
+                | ExprData::BigIntLiteral(_)
+                | ExprData::BooleanLiteral(_)
+                | ExprData::NullLiteral(_)
+            )
+          })
+        }),
+        _ => false,
+      },
+      _ => false,
+    })
+}
+
 pub fn analyze_module_scope(
   source: &str,
   jsx: bool,
@@ -781,6 +814,7 @@ pub fn analyze_module_scope(
 ) -> Result<()> {
   analyze_identifiers(source, jsx, SwcSourceType::Module, |ast, semantic| {
     module_info.trailing_semicolon_position = trailing_semicolon_position(ast, source);
+    module_info.infallible_initialization = has_infallible_initialization(ast);
     let analysis = collect_ident(ast, semantic);
     module_info.all_used_names = analysis
       .non_top_level_names()

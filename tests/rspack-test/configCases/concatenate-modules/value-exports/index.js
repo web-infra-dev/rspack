@@ -1,5 +1,4 @@
 const api = require("./api");
-const cycle = require("./cycle");
 
 it("should initialize immutable exports after the concatenated body", () => {
 	expect(Object.getOwnPropertyDescriptor(api, "read").value).toBe(api.read);
@@ -26,9 +25,23 @@ it("should preserve live bindings and the order of mixed exports", () => {
 	expect(api.active).toBe(2);
 });
 
-it("should publish getters before a circular dependency reads the root", () => {
+it("should publish getters before a synchronous context reads the root", () => {
+	const cycle = require("./cycle");
 	expect(cycle.value).toBe(42);
 	expect(typeof Object.getOwnPropertyDescriptor(cycle, "value").get).toBe(
 		"function"
 	);
+});
+
+it("should publish getters before an eager shared fallback reads the root", () => {
+	expect(require("./shared").answer).toBe(42);
+});
+
+it("should keep assignments to createRequire live", () => {
+	const api = require("./install");
+	expect(api.current).toBeNull();
+	expect(api.alias).toBeNull();
+	api.install();
+	expect(api.current).toBe(require("node:module").createRequire);
+	expect(api.alias).toBe(api.current);
 });

@@ -834,6 +834,9 @@ impl<'parser> JavascriptParser<'parser> {
   ) -> Option<bool> {
     let ast = self.ast.ast;
     let ident_name = ast.get_utf8(ident.name(ast));
+    // Both assignment and declarator fast paths can bypass enter_assignment_target.
+    // Record the original binding before a createRequire alias replaces it.
+    self.mark_mutated_binding(Atom::from(ident_name));
     if matches!(
       expr.operator(ast),
       AssignmentOperator::LogicalOrAssign | AssignmentOperator::NullishAssign
