@@ -174,17 +174,14 @@ where
   };
 
   if let Some(reuse_info) = reuse_info {
-    // A rebuilt module can gain a condition while its connection stays active.
-    // Keep tracking it so later export usage changes invalidate the reused graph.
-    compilation
-      .build_chunk_graph_artifact
-      .code_splitter
-      .update_conditional_modules(reuse_info);
-    let module_idx = &compilation.build_chunk_graph_artifact.module_idx;
     let module_graph = compilation
       .build_module_graph_artifact
       .get_module_graph_mut();
-    for (m, (pre, post)) in module_idx.iter() {
+    let artifact = &mut compilation.build_chunk_graph_artifact;
+    artifact
+      .code_splitter
+      .update_reused_modules(reuse_info, module_graph);
+    for (m, (pre, post)) in &artifact.module_idx {
       let mgm = module_graph.module_graph_module_by_identifier_mut(m);
       mgm.pre_order_index = Some(*pre);
       mgm.post_order_index = Some(*post);
