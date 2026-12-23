@@ -58,6 +58,7 @@ jobs:
     runs-on: ${{ fromJSON(matrix.array.runner) }}
     env:
       RUST_BACKTRACE: 1
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -93,13 +94,6 @@ jobs:
         shell: bash
         working-directory: crates/rspack_resolver/fixtures
         run: pnpm install
-
-      # Compile test without debug info for reducing the CI cache size
-      - name: Change profile.test
-        shell: bash
-        run: |
-          echo '[profile.test]' >> Cargo.toml
-          echo 'debug = false' >> Cargo.toml
 
       - name: Run resolver test
         run: cargo test -p rspack_resolver --all-features -- --nocapture
