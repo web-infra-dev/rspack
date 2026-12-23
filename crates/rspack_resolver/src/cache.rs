@@ -5,7 +5,7 @@ use std::{
   hash::{BuildHasherDefault, Hash, Hasher},
   io,
   ops::Deref,
-  sync::Arc,
+  sync::{Arc, Weak},
 };
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
@@ -183,8 +183,17 @@ pub struct CachedPathImpl {
   path: Box<Utf8Path>,
   parent: Option<CachedPath>,
   meta: OnceLock<Option<FileMetadata>>,
+  // The child already holds this directory through `parent`. Cache only the
+  // lookup here and let the child cache its directory metadata.
+  node_modules: std::sync::OnceLock<Weak<CachedPathImpl>>,
+  details: std::sync::OnceLock<Box<PathDetails>>,
+}
+
+// Most paths are only probed for existence. Defer the async cells and
+// dependency tracking for realpath and package.json until the first lookup.
+#[derive(Default)]
+struct PathDetails {
   canonicalized: OnceLock<Option<Utf8PathBuf>>,
-  node_modules: OnceLock<Option<CachedPath>>,
   package_json: OnceLock<Option<Arc<PackageJson>>>,
   /// Memoized `<self.path>/package.json` `InternedPath` for the
   /// `missing_dependencies` push that fires on every `package_json` cache-hit
@@ -208,17 +217,20 @@ impl CachedPathImpl {
       path,
       parent,
       meta: OnceLock::new(),
-      canonicalized: OnceLock::new(),
-      node_modules: OnceLock::new(),
-      package_json: OnceLock::new(),
-      package_json_dep_path: std::sync::OnceLock::new(),
+      node_modules: std::sync::OnceLock::new(),
+      details: std::sync::OnceLock::new(),
     }
+  }
+
+  fn details(&self) -> &PathDetails {
+    self.details.get_or_init(Box::default)
   }
 
   /// Without this cache, each `None` cache-hit on `package_json` would
   /// re-`join` + re-allocate the `Arc<Path>` + re-hash on every push.
   fn package_json_dep_path(&self) -> InternedPath {
     self
+      .details()
       .package_json_dep_path
       .get_or_init(|| self.path.join("package.json").into())
       .clone()
@@ -280,7 +292,7 @@ impl CachedPathImpl {
   pub async fn realpath(&self, fs: &(dyn FileSystem + Send + Sync)) -> io::Result<Utf8PathBuf> {
     // Cache hit: avoid the heap-allocated `Box::pin` for the cache-miss state machine
     // by returning before delegating to the boxed recursive helper.
-    if let Some(cached) = self.canonicalized.get() {
+    if let Some(cached) = self.details().canonicalized.get() {
       return Ok(cached.clone().unwrap_or_else(|| self.path.to_path_buf()));
     }
     self.realpath_uncached(fs).await
@@ -292,6 +304,7 @@ impl CachedPathImpl {
   ) -> BoxFuture<'a, io::Result<Utf8PathBuf>> {
     Box::pin(async move {
       self
+        .details()
         .canonicalized
         .get_or_try_init(|| async move {
           let is_symlink = match self.meta(fs).await {
@@ -340,19 +353,15 @@ impl CachedPathImpl {
   }
 
   pub async fn cached_node_modules(&self, cache: &Cache, ctx: &mut Ctx) -> Option<CachedPath> {
-    if let Some(nm) = self.node_modules.get() {
-      // Replay ctx tracking from the cold path: module_directory -> is_dir calls
-      // ctx.add_missing_dependency when node_modules doesn't exist on disk.
-      if nm.is_none() {
-        ctx.add_missing_dependency(self.path.join("node_modules"));
-      }
-      return nm.clone();
-    }
-    self
-      .node_modules
-      .get_or_init(|| self.module_directory("node_modules", cache, ctx))
-      .await
-      .clone()
+    let child = if let Some(path) = self.node_modules.get().and_then(Weak::upgrade) {
+      CachedPath(path)
+    } else {
+      let path = cache.value(&self.path.join("node_modules"));
+      let _ = self.node_modules.set(Arc::downgrade(&path.0));
+      path
+    };
+    // Replay missing dependencies on cache hits as well.
+    child.is_dir(cache.fs.as_ref(), ctx).await.then_some(child)
   }
 
   /// Find package.json of a path by traversing parent directories.
@@ -398,7 +407,8 @@ impl CachedPathImpl {
     options: &ResolveOptions,
     ctx: &mut Ctx,
   ) -> Result<Option<Arc<PackageJson>>, ResolveError> {
-    if let Some(pkg) = self.package_json.get() {
+    let details = self.details();
+    if let Some(pkg) = details.package_json.get() {
       // Preserve ctx dependency tracking on cache hit.
       match pkg {
         Some(package_json) => ctx.add_file_dependency(&package_json.path),
@@ -411,7 +421,7 @@ impl CachedPathImpl {
       return Ok(pkg.clone());
     }
     // Change to `std::sync::OnceLock::get_or_try_init` when it is stable.
-    let result = self
+    let result = details
       .package_json
       .get_or_try_init(|| async {
         let package_json_path = self.path.join("package.json");
