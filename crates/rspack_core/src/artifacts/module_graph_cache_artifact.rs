@@ -12,7 +12,7 @@ use get_exports_type::*;
 use get_mode::*;
 use get_side_effects_connection_state::*;
 use module_graph_hash::*;
-use rspack_intern::{Atom, IndexAtomSet};
+use rspack_intern::{Atom, IndexAtomMap};
 use rspack_util::fx_hash::FxDashMap;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -344,8 +344,9 @@ pub(super) mod determine_export_assignments {
 
   /// All star re-exports of a module share its ordered dependency list.
   pub type DetermineExportAssignmentsKey = ModuleIdentifier;
-  /// Names in first-provider order and the cumulative name count after each dependency.
-  pub type DetermineExportAssignmentsValue = Arc<(IndexAtomSet, Vec<usize>)>;
+  /// Names in first-provider order mapped to the selected dependency index,
+  /// and the cumulative name count after each dependency for conflict diagnostics.
+  pub type DetermineExportAssignmentsValue = Arc<(IndexAtomMap<usize>, Vec<usize>)>;
 
   #[derive(Debug, Default)]
   pub struct DetermineExportAssignmentsCache {
