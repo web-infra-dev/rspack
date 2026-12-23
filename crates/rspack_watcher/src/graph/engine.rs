@@ -380,8 +380,8 @@ impl WatcherEngine {
         let dir_mtime = (start_time > 1 && dw.exists)
           .then(|| crate::time::disk_mtime(&norm))
           .flatten();
-        if let Some(m) = dir_mtime {
-          dw.dir_mtime = Some(m);
+        if !was_nested_watching && let Some(m) = dir_mtime {
+          dw.dir_mtime.get_or_insert(m);
         }
         let attach_scope = if is_external || !was_nested_watching {
           DirAttachScope::EntriesAndDir

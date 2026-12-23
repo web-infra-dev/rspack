@@ -67,11 +67,12 @@ impl DirNode {
       return;
     }
 
+    self.scan.record_live_update(entry_path);
+    self.scan.record_live_update(&norm);
+
     match outcome {
       EntryStatOutcome::Ignored(_) => unreachable!(),
       EntryStatOutcome::Missing { dir_missing } => {
-        self.scan.record_live_update(entry_path);
-        self.scan.record_live_update(&norm);
         let already_absent = self
           .files
           .get(entry_path)
@@ -187,10 +188,6 @@ impl DirNode {
           && dir_info.is_none()
           && (is_symlink || self.symlink_file_targets.contains_key(entry_path))
         {
-          if symlink_target_changed {
-            self.scan.record_live_update(entry_path);
-            self.scan.record_live_update(&norm);
-          }
           effects.push(DirEffect::UpdateSymlinkFileTarget {
             link_dir: self.id,
             link_path: entry_path.clone(),
@@ -207,12 +204,7 @@ impl DirNode {
             events,
             effects,
           );
-          let emit_dir_change = !changed && self.nested_watching && !is_watched_entry;
-          if changed || emit_dir_change {
-            self.scan.record_live_update(entry_path);
-            self.scan.record_live_update(&norm);
-          }
-          if emit_dir_change {
+          if !changed && self.nested_watching && !is_watched_entry {
             events.push(DirEvent::DirChanged {
               dir: self.id,
               item: norm,
@@ -243,12 +235,8 @@ impl DirNode {
             events,
             effects,
           );
-          if updated {
-            self.scan.record_live_update(entry_path);
-            self.scan.record_live_update(&norm);
-            if is_watched_entry {
-              self.record_reported_present(entry_path, m, false);
-            }
+          if is_watched_entry && updated {
+            self.record_reported_present(entry_path, m, false);
           }
         }
       }
@@ -270,7 +258,9 @@ impl DirNode {
     self.exists = true;
     self.removal_reported = false;
     self.listed = true;
-    if let Some(mtime) = dir_mtime {
+    if let Some(mtime) = dir_mtime
+      && !self.scan.is_live_updated(&self.path)
+    {
       self.dir_mtime = Some(mtime);
     }
 
