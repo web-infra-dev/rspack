@@ -62,6 +62,7 @@ pub(crate) fn collect_uncovered_parents(
       }
     }
   }
+  parents.sort_by(|a, b| a.as_str().cmp(b.as_str()));
   parents
 }
 
@@ -121,11 +122,14 @@ where
     return desired;
   }
 
-  // Including parent watches would exceed `limit`: try folding them together
-  // inside `reduce_plan` (e.g. `/p_i` + `/p_i/d_i` -> `/p_i (Recursive)`).
+  // Including parent watches would exceed `limit`: fold all raw watched
+  // directories together with all raw `parent_watches` inside `reduce_plan`
+  // so the second pass cannot lose a parent transiently covered by the first pass.
   let mut combined = by_watch_path;
-  for parent in parents {
-    combined.entry(parent).or_default();
+  for entry in watches.values() {
+    for parent in &entry.parent_watches {
+      combined.entry(parent.clone()).or_default();
+    }
   }
   let combined_desired = build_reduced_desired(&combined, target, &mut is_symlink);
   // Never let irreducible auxiliary parent watches push total roots above `limit`.
@@ -164,6 +168,9 @@ impl PlannedOp {
     match self.kind {
       PlannedOpKind::Watch(RecursiveMode::Recursive) => PathOp::watch_recursive(std_path),
       PlannedOpKind::Watch(RecursiveMode::NonRecursive) => PathOp::watch_non_recursive(std_path),
+      // TODO(notify): Fix FSEvents unwatch upstream to prefer the original registration.
+      // If a symlink replaces this root, notify 9 can remove the target's independent watch.
+      // https://github.com/stormslowly/rspack-pr-reproductions/tree/main/275-17966-b0979a9
       PlannedOpKind::Unwatch => PathOp::unwatch(std_path),
     }
   }

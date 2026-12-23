@@ -842,6 +842,7 @@ fn macos_batch_mixed_real_and_aux_parent_recursive_failure_preserves_aux_parent(
   assert_eq!(
     res.registered,
     vec![
+      (ip("/repo"), false),
       (ip("/repo/links"), false),
       (ip("/repo/src"), false),
       (ip("/store"), false),

@@ -251,8 +251,11 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
                   retained_fallback = true;
                   continue;
                 }
-                if !desired.contains_key(parent) && scheduled.insert(parent.clone()) {
+                if (!desired.contains_key(parent) || parent == &failed_op.path)
+                  && scheduled.insert(parent.clone())
+                {
                   aux_parents.push(parent.clone());
+                  retained_fallback = true;
                 }
               }
             }
