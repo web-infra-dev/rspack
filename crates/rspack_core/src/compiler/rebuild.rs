@@ -184,34 +184,36 @@ impl CompilationRecords {
   }
 
   fn record_modules(compilation: &Compilation) -> ModuleIdMap<ChunkIdMap<RspackHashDigest>> {
-    compilation
+    let mut modules = ModuleIdMap::with_capacity_and_hasher(
+      compilation.module_ids_artifact.len(),
+      Default::default(),
+    );
+    for (identifier, module) in &compilation
       .build_chunk_graph_artifact
       .chunk_graph
       .chunk_graph_module_by_module_identifier
-      .keys()
-      .filter_map(|identifier| {
-        let module_id =
-          ChunkGraph::get_module_id(&compilation.module_ids_artifact, *identifier)?.clone();
-        let mut hashes = ChunkIdMap::default();
-        for chunk in compilation
+    {
+      let Some(module_id) =
+        ChunkGraph::get_module_id(&compilation.module_ids_artifact, *identifier)
+      else {
+        continue;
+      };
+      let mut hashes = ChunkIdMap::default();
+      for chunk in &module.chunks {
+        let chunk = compilation
           .build_chunk_graph_artifact
-          .chunk_graph
-          .get_module_chunks(*identifier)
-        {
-          let chunk = compilation
-            .build_chunk_graph_artifact
-            .chunk_by_ukey
-            .expect_get(chunk);
-          let chunk_id = chunk.id().expect("should have chunk_id").clone();
-          let hash = compilation
-            .code_generation_results
-            .get_hash(identifier, Some(chunk.runtime()))
-            .expect("should have hash");
-          hashes.insert(chunk_id, hash.clone());
-        }
-        Some((module_id, hashes))
-      })
-      .collect()
+          .chunk_by_ukey
+          .expect_get(chunk);
+        let chunk_id = chunk.id().expect("should have chunk_id").clone();
+        let hash = compilation
+          .code_generation_results
+          .get_hash(identifier, Some(chunk.runtime()))
+          .expect("should have hash");
+        hashes.insert(chunk_id, hash.clone());
+      }
+      modules.insert(module_id.clone(), hashes);
+    }
+    modules
   }
 
   fn record_runtime_modules(compilation: &Compilation) -> IdentifierMap<RuntimeModuleRecord> {
