@@ -1221,39 +1221,30 @@ impl ModuleGraph {
     }
   }
 
-  pub fn batch_add_connections(
+  pub fn batch_move_connections(
     &mut self,
     tasks: Vec<(
+      ModuleIdentifier,
       ModuleIdentifier,
       Vec<ModuleGraphConnectionId>,
       Vec<ModuleGraphConnectionId>,
     )>,
   ) {
-    for (mid, outgoings, incomings) in tasks {
+    for (_, mid, outgoings, incomings) in &tasks {
       let mgm = self
         .inner
         .module_graph_modules
-        .get_mut(&mid)
+        .get_mut(mid)
         .expect("should have mgm");
       mgm.reserve_outgoing_connections(outgoings.len());
-      for outgoing in outgoings {
+      for &outgoing in outgoings {
         mgm.add_outgoing_connection(outgoing);
       }
-      for incoming in incomings {
+      for &incoming in incomings {
         mgm.add_incoming_connection(incoming);
       }
     }
-  }
-
-  pub fn batch_remove_connections(
-    &mut self,
-    tasks: Vec<(
-      ModuleIdentifier,
-      Vec<ModuleGraphConnectionId>,
-      Vec<ModuleGraphConnectionId>,
-    )>,
-  ) {
-    for (mid, outgoings, incomings) in tasks {
+    for (mid, _, outgoings, incomings) in tasks {
       let mgm = self
         .inner
         .module_graph_modules
