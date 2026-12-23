@@ -49,6 +49,10 @@ impl ESMExportSpecifierDependency {
     }
   }
 
+  pub fn local_binding(&self, export: &Atom) -> Option<&Atom> {
+    (&self.name == export).then_some(&self.value)
+  }
+
   pub(crate) fn clear_this_free(&mut self) {
     self.this_free = false;
   }

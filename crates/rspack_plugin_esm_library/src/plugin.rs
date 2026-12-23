@@ -473,13 +473,15 @@ fn additional_chunk_runtime_requirements(
   runtime_requirements: &mut RuntimeGlobals,
   _runtime_modules: &mut Vec<Box<dyn RuntimeModule>>,
 ) -> Result<()> {
-  if let Some(chunk_link) = self.links.borrow().get(chunk_ukey)
-    && chunk_link
-      .required
-      .values()
-      .any(|interop| interop.default_access.is_some())
-  {
-    runtime_requirements.insert(RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
+  if let Some(chunk_link) = self.links.borrow().get(chunk_ukey) {
+    for interop in chunk_link.required.values() {
+      if interop.default_access.is_some() {
+        runtime_requirements.insert(RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
+      }
+      if interop.namespace_object.is_some() || interop.namespace_object2.is_some() {
+        runtime_requirements.insert(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+      }
+    }
   }
 
   // Add REQUIRE_SCOPE only when runtime_requirements actually contain globals

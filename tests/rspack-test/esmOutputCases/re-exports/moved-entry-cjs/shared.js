@@ -1,1 +1,2 @@
-export let shared = 44;
+export const shared = 44;
+export { shared as alias };

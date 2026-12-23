@@ -27,7 +27,8 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result};
 use rspack_intern::{Atom, AtomMap, IndexAtomSet};
 use rspack_plugin_javascript::{
-  JsPlugin, RenderSource, dependency::ESMExportImportedSpecifierDependency,
+  JsPlugin, RenderSource,
+  dependency::{ESMExportImportedSpecifierDependency, ESMExportSpecifierDependency},
 };
 use rspack_plugin_runtime::should_export_webpack_require_for_module_chunk_loading;
 use rspack_util::fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet};
@@ -420,6 +421,7 @@ impl EsmLibraryPlugin {
     }
   }
 
+  // // orig_chunk
   // export { local_name as export_name } from 'ref_chunk'
   fn add_chunk_re_export(
     orig_chunk: ChunkUkey,
@@ -428,19 +430,14 @@ impl EsmLibraryPlugin {
     export_name: Atom,
     chunk_exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
     strict_exports: bool,
-  ) -> bool {
+  ) -> Option<&Atom> {
     let exports_context = chunk_exports.get_mut_unwrap(&orig_chunk);
 
     let export_name = if !exports_context.exported_symbols.contains(&export_name) {
       export_name
     } else {
       if strict_exports {
-        // Repeating the same binding is valid, just like a local export.
-        return exports_context
-          .re_exports
-          .get(&ReExportFrom::Chunk(ref_chunk))
-          .and_then(|names| names.get(&local_name))
-          .is_some_and(|aliases| aliases.contains(&export_name));
+        return None;
       }
       let mut idx = 0;
       let mut new_export = Atom::new(format!("{export_name}_{idx}"));
@@ -460,7 +457,8 @@ impl EsmLibraryPlugin {
       .entry(local_name)
       .or_default();
 
-    set.insert(export_name)
+    set.insert(export_name.clone());
+    Some(set.get(&export_name).expect("should have inserted"))
   }
 
   fn add_re_export_from_request(
@@ -1982,6 +1980,51 @@ var {} = {{}};
     None
   }
 
+  // Compare original bindings before the linker allocates chunk-local accessors.
+  fn same_entry_binding(
+    compilation: &Compilation,
+    a: ModuleIdentifier,
+    b: ModuleIdentifier,
+    name: &Atom,
+  ) -> bool {
+    let graph = compilation.get_module_graph();
+    let artifact = &compilation.exports_info_artifact;
+    let resolve = |module| {
+      let info = artifact
+        .get_exports_info_data(&module)
+        .get_read_only_export_info(name);
+      match rspack_core::get_target(info, graph, artifact, &|_| true) {
+        Some(rspack_core::GetTargetResult::Target(target)) => (target.module, target.export),
+        _ => (module, Some(vec![name.clone()])),
+      }
+    };
+    let (source, first) = resolve(a);
+    let (other, second) = resolve(b);
+    if source != other {
+      return false;
+    }
+    if first == second {
+      return true;
+    }
+    // Inlining can remove the generated export map. The original specifiers
+    // still tell us whether both aliases refer to the same declaration.
+    let (Some([a]), Some([b]), Some(module)) = (
+      first.as_deref(),
+      second.as_deref(),
+      graph.module_by_identifier(&source),
+    ) else {
+      return false;
+    };
+    let local = |name| {
+      module.get_dependencies().iter().find_map(|dep| {
+        dep
+          .downcast_ref::<ESMExportSpecifierDependency>()?
+          .local_binding(name)
+      })
+    };
+    local(a).is_some_and(|binding| local(b) == Some(binding))
+  }
+
   #[allow(clippy::too_many_arguments)]
   fn link_entry_module_exports(
     &self,
@@ -1997,6 +2040,7 @@ var {} = {{}};
     exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
     allow_rename: bool,
     filter_unused: bool,
+    mut entry_bindings: Option<&mut AtomMap<ModuleIdentifier>>,
     re_export_star_cache: &mut IdentifierMap<FxIndexSet<Either<Atom, ModuleIdentifier>>>,
   ) -> Vec<Diagnostic> {
     let mut errors = vec![];
@@ -2074,6 +2118,12 @@ var {} = {{}};
           continue;
         }
 
+        if let Some(bindings) = entry_bindings.as_deref_mut()
+          && let Some(previous) = bindings.insert(name.clone(), entry_module)
+          && Self::same_entry_binding(compilation, previous, entry_module, &name)
+        {
+          continue;
+        }
         let chunk_link = link.get_mut_unwrap(&current_chunk);
         let Some(binding) = self.get_binding(
           None,
@@ -2189,16 +2239,22 @@ var {} = {{}};
                 &name,
                 binding_resolver.context.module_identifier(&entry_module),
               );
-              // A preserved dynamic target can materialize the same inlined
-              // value twice. Its generated local does not identify a binding.
-              if Self::add_chunk_export(entry_chunk, new_name.clone(), name, exports, !allow_rename)
-                .is_some()
-              {
+              let exported = Self::add_chunk_export(
+                entry_chunk,
+                new_name.clone(),
+                name.clone(),
+                exports,
+                !allow_rename,
+              );
+              if exported.is_some() {
                 entry_chunk_link
                   .decl_before_exports
                   .insert(format!("var {new_name} = {inlined_value};\n"));
+              } else if entry_bindings.is_none() {
+                // A preserved dynamic target may already have materialized this value.
+                continue;
               }
-              continue;
+              (entry_chunk, exported)
             }
           }
         };
@@ -2213,6 +2269,7 @@ var {} = {{}};
               exports,
               !allow_rename,
             )
+            .is_some()
         });
         if !registered && !allow_rename {
           errors.push(
@@ -2327,9 +2384,13 @@ var {} = {{}};
       // other chunks
       let entry_data = &compilation.entries[entry_name];
 
-      for entry_module in entry_data
-        .all_dependencies()
-        .chain(compilation.global_entry.all_dependencies())
+      let dependencies = || {
+        entry_data
+          .all_dependencies()
+          .chain(compilation.global_entry.all_dependencies())
+      };
+      let mut entry_bindings = dependencies().nth(1).map(|_| AtomMap::default());
+      for entry_module in dependencies()
         .filter_map(|dep_id| module_graph.module_identifier_by_dependency_id(dep_id))
         .filter(|module| {
           compilation
@@ -2383,6 +2444,7 @@ var {} = {{}};
           &mut exports,
           false,
           false,
+          entry_bindings.as_mut(),
           &mut re_export_star_cache,
         ));
       }
@@ -2532,6 +2594,7 @@ var {} = {{}};
           &mut exports,
           false,
           false,
+          None,
           &mut re_export_star_cache,
         ));
       }
@@ -2635,6 +2698,7 @@ var {} = {{}};
             &mut exports,
             allow_rename,
             true,
+            None,
             &mut re_export_star_cache,
           ));
         }
