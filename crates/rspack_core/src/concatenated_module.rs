@@ -1831,6 +1831,8 @@ impl ConcatenatedModule {
     );
     let mut list = Vec::with_capacity(ordered_concatenation_list.len());
     let mut map = IdentifierIndexMap::default();
+    // External modules may have multiple entries for different runtimes.
+    map.reserve(ordered_concatenation_list.len().min(self.modules.len()));
     for (i, concatenation_entry) in ordered_concatenation_list.into_iter().enumerate() {
       let module_id = concatenation_entry.module(mg);
       map
