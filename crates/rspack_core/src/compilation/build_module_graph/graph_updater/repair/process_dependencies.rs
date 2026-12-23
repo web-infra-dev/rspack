@@ -101,7 +101,6 @@ impl ProcessDependenciesTask {
         .and_then(|m| m.build_result().source.clone());
       let dependency = &dependencies[0];
       let dependency_type = dependency.dependency_type();
-      // TODO move module_factory calculate to dependency factories
       let module_factory = context
         .dependency_factories
         .get(dependency_type)

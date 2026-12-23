@@ -4,7 +4,6 @@ use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_watcher::testing::DirectoryAnalyzer;
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn failed_root_switch_keeps_the_previous_watch_until_retry() {
   let tmp = tempfile::tempdir().unwrap();
   let base = tmp.path().canonicalize().unwrap().assert_utf8();

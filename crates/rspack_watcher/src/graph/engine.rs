@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, sync::Arc};
 
-use rspack_paths::{InternedPath, InternedPathMap};
+use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 use slotmap::SlotMap;
 use tokio::sync::mpsc;
@@ -10,6 +10,7 @@ use super::{
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
   injected::InjectedQueue,
   messages::{EngineMsg, WeakEngineTx},
+  rebind::CachedHopState,
   types::{
     ChangeKind, DirEvent, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub,
     RealChain, SubConsumer, SubId, SubTarget, Subscription,
@@ -38,8 +39,11 @@ pub(crate) struct AttachNotice {
 pub(crate) struct ActiveWatchBatch {
   pub(crate) batch_id: u64,
   pub(crate) start_ms: u64,
+  pub(crate) has_pending_rebinds: bool,
   pub(crate) deferred_close: Vec<LogicalSub>,
   pub(crate) deferred_initial_missing: Vec<DirEvent>,
+  pub(crate) preexisting_external_entries: InternedPathSet,
+  pub(crate) preexisting_external_dirs: InternedPathSet,
 }
 
 #[derive(Default)]
@@ -89,6 +93,9 @@ pub(crate) struct WatcherEngine {
   pub(crate) resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   pub(crate) next_batch_id: u64,
   pub(crate) active_watch_batch: Option<ActiveWatchBatch>,
+  pub(crate) dirty_rebinds: FxHashSet<(LogicalKind, LogicalPath)>,
+  pub(crate) dirty_rebind_roots: InternedPathSet,
+  pub(crate) hop_resolved: InternedPathMap<CachedHopState>,
   pub(crate) pending_control_ops: VecDeque<EngineMsg>,
   pub(crate) waiting_watch_dones: Vec<tokio::sync::oneshot::Sender<()>>,
   pub(crate) deferred_batch_scans: Option<DeferredBatchScans>,
@@ -134,6 +141,9 @@ impl WatcherEngine {
       resolved_tx,
       next_batch_id: 1,
       active_watch_batch: None,
+      dirty_rebinds: FxHashSet::default(),
+      dirty_rebind_roots: InternedPathSet::default(),
+      hop_resolved: InternedPathMap::default(),
       pending_control_ops: VecDeque::new(),
       waiting_watch_dones: Vec::new(),
       deferred_batch_scans: None,
@@ -227,12 +237,49 @@ impl WatcherEngine {
     (id, true)
   }
 
+  pub(crate) fn collect_preexisting_external_targets(&self) -> (InternedPathSet, InternedPathSet) {
+    let mut entries = InternedPathSet::default();
+    let mut dirs = InternedPathSet::default();
+    for sub in self.subs.values() {
+      if sub.closed {
+        continue;
+      }
+      match &sub.consumer {
+        SubConsumer::ExternalEntry { .. } => {
+          if let SubTarget::Entry(entry) = &sub.target {
+            entries.insert(entry.clone());
+          }
+        }
+        SubConsumer::ExternalDir { .. } => {
+          if let Some(dw) = self.dirs.get(sub.dir) {
+            dirs.insert(dw.path.clone());
+          }
+        }
+        SubConsumer::NestedChild { .. }
+        | SubConsumer::ParentGuard { .. }
+        | SubConsumer::SymlinkFileTarget { .. } => {}
+      }
+    }
+    (entries, dirs)
+  }
+
   pub(crate) fn watch_entry(
     &mut self,
     dir_path: &InternedPath,
     entry_path: InternedPath,
     start_time: u64,
     consumer: SubConsumer,
+  ) -> SubId {
+    self.watch_entry_inner(dir_path, entry_path, start_time, consumer, false)
+  }
+
+  pub(crate) fn watch_entry_inner(
+    &mut self,
+    dir_path: &InternedPath,
+    entry_path: InternedPath,
+    start_time: u64,
+    consumer: SubConsumer,
+    suppress_attach_notice: bool,
   ) -> SubId {
     let (dir_id, created) = self.get_or_create_dir(dir_path, None);
     let suppress_initial_missing = matches!(
@@ -262,10 +309,19 @@ impl WatcherEngine {
     let (rescan_mode, schedule_incremental, attach_notice) = {
       let dw = &mut self.dirs[dir_id];
       dw.refs += 1;
-      dw.entry_subs
-        .entry(entry_path.clone())
-        .or_default()
-        .push(sub_id);
+      let list = dw.entry_subs.entry(entry_path.clone()).or_default();
+      if is_external
+        && let Some(pos) = list.iter().rposition(|&id| {
+          self
+            .subs
+            .get(id)
+            .is_some_and(|s| !s.closed && matches!(s.consumer, SubConsumer::ExternalEntry { .. }))
+        })
+      {
+        list.insert(pos + 1, sub_id);
+      } else {
+        list.push(sub_id);
+      }
       if !created
         && is_external
         && dw.os_watch.is_none()
@@ -277,7 +333,7 @@ impl WatcherEngine {
       }
       let rescan_mode =
         (!created && dw.scan.is_scanning()).then(|| ScanMode::from_initial(dw.scan.is_initial()));
-      let attach_check = if created {
+      let attach_check = if created || suppress_attach_notice {
         AttachEntryCheck::None
       } else {
         dw.check_entry_on_attach(
@@ -349,13 +405,14 @@ impl WatcherEngine {
     consumer: SubConsumer,
     parent_has_missing_for_self: bool,
   ) -> SubId {
-    self.watch_dir_with_chain(
+    self.watch_dir_inner(
       dir_path,
       start_time,
       depth,
       consumer,
       parent_has_missing_for_self,
       None,
+      false,
     )
   }
 
@@ -367,6 +424,28 @@ impl WatcherEngine {
     consumer: SubConsumer,
     parent_has_missing_for_self: bool,
     initial_chain: Option<RealChain>,
+  ) -> SubId {
+    self.watch_dir_inner(
+      dir_path,
+      start_time,
+      depth,
+      consumer,
+      parent_has_missing_for_self,
+      initial_chain,
+      false,
+    )
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  pub(crate) fn watch_dir_inner(
+    &mut self,
+    dir_path: &InternedPath,
+    start_time: u64,
+    depth: u32,
+    consumer: SubConsumer,
+    parent_has_missing_for_self: bool,
+    initial_chain: Option<RealChain>,
+    suppress_attach_notice: bool,
   ) -> SubId {
     let norm = normalize_dir_path(dir_path);
     let (dir_id, created) = self.get_or_create_dir(&norm, None);
@@ -412,7 +491,7 @@ impl WatcherEngine {
         && dw.scan.is_scanning()
         && (is_external || (!was_nested_watching && dw.nested_watching)))
         .then(|| ScanMode::from_initial(dw.scan.is_initial()));
-      if !created && !dw.scan.is_initial() {
+      if !created && !suppress_attach_notice && !dw.scan.is_initial() {
         let dir_mtime = (start_time > 1 && dw.exists)
           .then(|| crate::time::disk_mtime(&norm))
           .flatten();
@@ -453,47 +532,94 @@ impl WatcherEngine {
   }
 
   pub(crate) fn close_sub(&mut self, sub_id: SubId) {
-    let mut stack = vec![sub_id];
-    while let Some(id) = stack.pop() {
-      let Some(sub) = self.subs.get_mut(id) else {
-        continue;
-      };
-      if sub.closed {
-        continue;
-      }
-      sub.closed = true;
-      let dir_id = sub.dir;
-      let target = sub.target.clone();
-      self.subs.remove(id);
+    self.close_subs(vec![sub_id]);
+  }
 
-      let Some(dw) = self.dirs.get_mut(dir_id) else {
-        continue;
-      };
-      dw.refs = dw.refs.saturating_sub(1);
-      match target {
-        SubTarget::SelfDir { .. } => {
-          dw.self_subs.retain(|s| *s != id);
+  #[inline(never)]
+  pub(crate) fn close_subs(&mut self, mut stack: Vec<SubId>) {
+    if stack.is_empty() {
+      return;
+    }
+    let mut touched_dirs = Vec::new();
+    let mut touched_dirs_seen: FxHashSet<DirId> = FxHashSet::default();
+    let mut touched_self_dirs = Vec::new();
+    let mut touched_self_seen: FxHashSet<DirId> = FxHashSet::default();
+    let mut touched_entries = Vec::new();
+    let mut touched_entries_seen = InternedPathSet::default();
+
+    while !stack.is_empty() {
+      let batch = std::mem::take(&mut stack);
+      for id in batch {
+        let Some(sub) = self.subs.remove(id) else {
+          continue;
+        };
+        if sub.closed {
+          continue;
         }
-        SubTarget::Entry(entry) => {
-          let emptied = if let Some(list) = dw.entry_subs.get_mut(&entry) {
-            list.retain(|s| *s != id);
+        let dir_id = sub.dir;
+        let Some(dw) = self.dirs.get_mut(dir_id) else {
+          continue;
+        };
+        dw.refs = dw.refs.saturating_sub(1);
+        if touched_dirs_seen.insert(dir_id) {
+          touched_dirs.push(dir_id);
+        }
+        match sub.target {
+          SubTarget::SelfDir { .. } => {
+            if touched_self_seen.insert(dir_id) {
+              touched_self_dirs.push(dir_id);
+            }
+          }
+          SubTarget::Entry(entry) => {
+            if touched_entries_seen.insert(entry.clone()) {
+              touched_entries.push((dir_id, entry));
+            }
+          }
+        }
+      }
+
+      for &dir_id in &touched_self_dirs {
+        if let Some(dw) = self.dirs.get_mut(dir_id)
+          && dw.refs > 0
+        {
+          dw.self_subs.retain(|s| self.subs.contains_key(*s));
+        }
+      }
+      touched_self_dirs.clear();
+      touched_self_seen.clear();
+
+      for (dir_id, entry) in &touched_entries {
+        if let Some(dw) = self.dirs.get_mut(*dir_id)
+          && dw.refs > 0
+        {
+          let emptied = if let Some(list) = dw.entry_subs.get_mut(entry) {
+            list.retain(|s| self.subs.contains_key(*s));
             list.is_empty()
           } else {
             false
           };
           if emptied {
-            dw.entry_subs.remove(&entry);
-            dw.clear_file(&entry, crate::time::FileRecord::clear_absent);
+            dw.entry_subs.remove(entry);
+            dw.clear_file(entry, crate::time::FileRecord::clear_absent);
           }
         }
       }
+      touched_entries.clear();
+      touched_entries_seen.clear();
 
-      if dw.refs == 0 {
-        self.teardown_dir(dir_id, &mut stack);
-      } else {
-        let effects = dw.recompute_nesting(&self.subs, self.follow_symlinks);
-        self.collect_effects_into_stack(effects, &mut stack);
+      for &dir_id in &touched_dirs {
+        let Some(dw) = self.dirs.get_mut(dir_id) else {
+          continue;
+        };
+        if dw.refs == 0 {
+          self.teardown_dir(dir_id, &mut stack);
+        } else {
+          let effects = dw.recompute_nesting(&self.subs, self.follow_symlinks);
+          self.collect_effects_into_stack(effects, &mut stack);
+        }
       }
+      touched_dirs.clear();
+      touched_dirs_seen.clear();
     }
   }
 

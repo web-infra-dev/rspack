@@ -32,7 +32,7 @@ use crate::{
   dependency::{
     DependencyBranchGuard, compose_dependency_condition, is_dependency_export_presence_guarded,
   },
-  has_impure_deferred_pure_checks, is_export_inlined,
+  is_export_inlined,
   visitors::DestructuringAssignmentProperties,
 };
 
@@ -368,6 +368,12 @@ impl Dependency for ESMImportSpecifierDependency {
       return self.get_referenced_exports_in_destructuring(None);
     }
 
+    // Only default imports and calls with a receiver depend on the target's exports type.
+    let is_default = ids[0] == "default";
+    if !is_default && (!self.call || self.direct_import) {
+      return self.get_referenced_exports_in_destructuring(Some(ids));
+    }
+
     let module = module_graph
       .get_module_by_dependency_id(&self.id)
       .expect("should have module");
@@ -385,9 +391,7 @@ impl Dependency for ESMImportSpecifierDependency {
       strict,
     );
 
-    if let Some(id) = ids.first()
-      && id == "default"
-    {
+    if is_default {
       match exports_type {
         ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
           if ids.len() == 1 {
@@ -859,16 +863,6 @@ fn connection_active_for_esm_import_specifier(
     exports_info_artifact,
   ) {
     return false;
-  }
-
-  if let Some(used_by_exports) = dependency.used_by_exports.as_deref() {
-    if has_impure_deferred_pure_checks(module_graph, exports_info_artifact, used_by_exports) {
-      return true;
-    }
-
-    if used_by_exports.is_false_without_deferred_pure_checks() {
-      return false;
-    }
   }
 
   match dependency.used_by_exports.as_deref() {

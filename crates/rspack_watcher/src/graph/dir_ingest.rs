@@ -69,7 +69,9 @@ impl DirNode {
 
     self.scan.record_live_update(entry_path);
     self.scan.record_live_update(&norm);
-    self.mark_watch_event(current_time());
+    if !flags.suppress_dir_events {
+      self.mark_watch_event(current_time());
+    }
 
     match outcome {
       EntryStatOutcome::Ignored(_) => unreachable!(),
@@ -83,13 +85,13 @@ impl DirNode {
           && ((explicit_remove
             && !already_absent
             && self.exists
-            && self.has_external_file_or_missing_sub(entry_path, subs))
+            && self.has_entry_removal_sub(entry_path, subs))
             || injected)
         {
           if explicit_remove && !injected {
             self.mark_reported_absent(entry_path);
           }
-          if self.has_external_file_or_missing_sub(entry_path, subs) {
+          if self.has_entry_removal_sub(entry_path, subs) {
             events.push(DirEvent::EntryRemoved {
               dir: self.id,
               entry: entry_path.clone(),

@@ -855,8 +855,8 @@ var {} = {{}};
         }
       }
       for symbol in analysis.symbol_groups() {
-        if let Some(internal_name) = info.get_internal_name(analysis.symbol_name(symbol))
-          && internal_name != analysis.symbol_name(symbol)
+        if let Some(internal_name) = info.get_internal_name(&symbol.name)
+          && internal_name != &symbol.name
         {
           analysis.rename_symbol(symbol, internal_name, &mut source);
         }

@@ -861,52 +861,33 @@ impl<'a> ConcatenationContext<'a> {
     let module_static_cache = &compilation.module_static_cache;
     let exports_info_artifact = &compilation.exports_info_artifact;
     let compiler_context = &compilation.options.context;
-    enum IdentifierKey {
-      Module(ModuleIdentifier),
-      Source(String),
+
+    #[derive(Default)]
+    struct PreparedNames {
+      escaped_names: FxHashMap<Atom, Atom>,
+      source_identifiers: FxHashMap<String, Vec<Atom>>,
+      module_identifiers: Vec<(ModuleIdentifier, Vec<Atom>)>,
     }
-    let (escaped_name_entries, identifier_entries) = module_to_info_map
+
+    // Reuse name lookups within each partition and merge the partitions only once.
+    let partitions = module_to_info_map
       .par_values()
-      .map(|info| {
-        let (name_capacity, identifier_capacity) = match info {
-          ModuleInfo::Concatenated(info) => {
-            let import_map = info.import_map.as_ref();
-            let import_sources = import_map.map_or(0, |map| map.len());
-            let imported_names = import_map.map_or(0, |map| {
-              map
-                .values()
-                .map(|imported| {
-                  imported.specifiers.len() + usize::from(imported.namespace.is_some())
-                })
-                .sum::<usize>()
-            });
-            (
-              info
-                .analysis
-                .as_ref()
-                .map_or(0, |analysis| analysis.binding_to_ref.len())
-                + imported_names,
-              1 + import_sources,
-            )
-          }
-          ModuleInfo::External(_) => (0, 1),
-        };
-        let mut escaped_names =
-          FxHashMap::with_capacity_and_hasher(name_capacity, Default::default());
-        let mut identifiers = Vec::with_capacity(identifier_capacity);
+      .fold(PreparedNames::default, |mut names, info| {
         let readable_identifier = get_cached_readable_identifier(
           &info.id(),
           module_graph,
           module_static_cache,
           compiler_context,
         );
-        let module_identifier = split_readable_identifier(&readable_identifier);
-        identifiers.push((IdentifierKey::Module(info.id()), module_identifier));
+        names
+          .module_identifiers
+          .push((info.id(), split_readable_identifier(&readable_identifier)));
 
         if let ModuleInfo::Concatenated(info) = info {
           if let Some(analysis) = &info.analysis {
             for symbol in analysis.binding_to_ref.values() {
-              escaped_names
+              names
+                .escaped_names
                 .entry(symbol.name.clone())
                 .or_insert_with(|| escape_name_atom_ref(&symbol.name));
             }
@@ -914,17 +895,19 @@ impl<'a> ConcatenationContext<'a> {
 
           if let Some(import_map) = &info.import_map {
             for ((source, _), imported) in import_map {
-              identifiers.push((
-                IdentifierKey::Source(source.clone()),
-                split_readable_identifier(source.as_str()),
-              ));
+              names
+                .source_identifiers
+                .entry(source.clone())
+                .or_insert_with(|| split_readable_identifier(source));
               for atom in &imported.specifiers {
-                escaped_names
+                names
+                  .escaped_names
                   .entry(atom.clone())
                   .or_insert_with(|| escape_name_atom_ref(atom));
               }
               if let Some(namespace) = &imported.namespace {
-                escaped_names
+                names
+                  .escaped_names
                   .entry(namespace.clone())
                   .or_insert_with(|| escape_name_atom_ref(namespace));
               }
@@ -932,35 +915,18 @@ impl<'a> ConcatenationContext<'a> {
           }
         }
 
-        (escaped_names.into_iter().collect::<Vec<_>>(), identifiers)
+        names
       })
-      .reduce(
-        || (Vec::new(), Vec::new()),
-        |mut left, mut right| {
-          left.0.append(&mut right.0);
-          left.1.append(&mut right.1);
-          left
-        },
-      );
+      .collect::<Vec<_>>();
 
-    let mut escaped_names =
-      FxHashMap::with_capacity_and_hasher(escaped_name_entries.len(), Default::default());
-    escaped_names.extend(escaped_name_entries);
-    let mut source_identifiers = FxHashMap::with_capacity_and_hasher(
-      identifier_entries.len() - module_to_info_map.len(),
-      Default::default(),
-    );
-    let mut module_identifiers = IdentifierMap::default();
-    module_identifiers.reserve(module_to_info_map.len());
-    for (key, identifier) in identifier_entries {
-      match key {
-        IdentifierKey::Module(module) => {
-          module_identifiers.insert(module, identifier);
-        }
-        IdentifierKey::Source(source) => {
-          source_identifiers.insert(source, identifier);
-        }
-      }
+    let mut module_identifiers =
+      IdentifierMap::with_capacity_and_hasher(module_to_info_map.len(), Default::default());
+    let mut escaped_names = FxHashMap::default();
+    let mut source_identifiers = FxHashMap::default();
+    for names in partitions {
+      module_identifiers.extend(names.module_identifiers);
+      escaped_names.extend(names.escaped_names);
+      source_identifiers.extend(names.source_identifiers);
     }
 
     Self {
