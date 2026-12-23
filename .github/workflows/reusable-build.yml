@@ -47,9 +47,14 @@ jobs:
       force-rebuild: ${{ inputs.force-rebuild }}
   test:
     name: Test ${{ inputs.target }}
-    # The wasm browser variant is a build-only artifact; the wasi (node) variant
-    # already runs the wasm tests (node + browser e2e via a renamed copy).
-    if: inputs.test && inputs.binding_postfix != '-browser'
+    # Only schedule targets with a test command in reusable-build-test.yml.
+    # The WASI job also runs browser E2E, so the browser variant is build-only.
+    if: >-
+      inputs.test && inputs.binding_postfix != '-browser' &&
+      (inputs.target == 'x86_64-unknown-linux-gnu' ||
+       inputs.target == 'x86_64-pc-windows-msvc' ||
+       contains(inputs.target, 'apple-darwin') ||
+       inputs.target == 'wasm32-wasip1-threads')
     needs: build
     uses: ./.github/workflows/reusable-build-test.yml
     with:
