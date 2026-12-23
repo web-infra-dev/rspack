@@ -9,7 +9,7 @@ use std::{
 
 use notify::{
   Event, EventKind,
-  event::{DataChange, Flag, MetadataKind, ModifyKind},
+  event::{CreateKind, DataChange, MetadataKind, ModifyKind},
 };
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
@@ -344,10 +344,12 @@ async fn deduplicated_live_stat_prevents_stale_incremental_scan_removal() {
   let dir = root.join("src");
   let target = dir.join("entry.js");
   let gate = dir.join("gate");
+  let probe = dir.join("probe.js");
   let backup = root.join("entry.bak");
   fs::create_dir(&dir).expect("create src");
   write_file_with_mtime(&target, old);
   write_file_with_mtime(&gate, old);
+  write_file_with_mtime(&probe, old);
   set_dir_mtime(&dir, old);
 
   let arm_pause = Arc::new(AtomicBool::new(false));
@@ -373,41 +375,56 @@ async fn deduplicated_live_stat_prevents_stale_incremental_scan_removal() {
   let mut analyzer = DirectoryAnalyzer::with_options(ignored, false);
   let dir_p = intern(&dir);
   let target_p = intern(&target);
+  let probe_p = intern(&probe);
   analyzer
     .register_and_scan_context(dir_p.clone(), SystemTime::now())
     .await
     .expect("register src context");
   analyzer
-    .update((vec![target_p], vec![]), (vec![], vec![]), (vec![], vec![]))
+    .update(
+      (vec![target_p.clone(), probe_p.clone()], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+    )
     .await
-    .expect("watch entry.js");
+    .expect("watch entry.js and probe.js");
 
-  // Temporarily hide entry.js so the incremental scan's read_dir omits it, then pause on gate.
+  // Temporarily hide entry.js so a single incremental scan's read_dir omits it, then pause on gate.
   fs::rename(&target, &backup).expect("temporarily move entry.js away");
   arm_pause.store(true, Ordering::SeqCst);
   analyzer.on_native_event(
-    Event::new(EventKind::Other)
-      .add_path(dir.as_std_path().to_path_buf())
-      .set_flag(Flag::Rescan),
+    Event::new(EventKind::Create(CreateKind::Folder)).add_path(dir.as_std_path().to_path_buf()),
   );
   tokio::time::timeout(Duration::from_secs(5), entered.notified())
     .await
     .expect("incremental scan should pause at ignored gate");
 
-  // Restore entry.js with the exact same aged mtime and deliver a live event that deduplicates.
+  // Restore entry.js with the exact same aged mtime and deliver a live event that deduplicates,
+  // followed by a probe edit so we deterministically wait until target's live stat has finished.
   fs::rename(&backup, &target).expect("restore entry.js");
   analyzer.on_native_event(
     Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
       .add_path(target.as_std_path().to_path_buf()),
   );
-  tokio::time::sleep(Duration::from_millis(80)).await;
-  release.notify_one();
+  write_file_with_mtime(&probe, old + Duration::from_secs(60));
+  analyzer.on_native_event(
+    Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
+      .add_path(probe.as_std_path().to_path_buf()),
+  );
+  let probe_events = tokio::time::timeout(Duration::from_secs(5), analyzer.next_events())
+    .await
+    .expect("probe edit should confirm target live stat completed");
+  assert!(probe_events.contains(&(probe_p, FsEventKind::Change)));
 
+  release.notify_one();
+  let scan_events = tokio::time::timeout(Duration::from_secs(5), analyzer.next_events())
+    .await
+    .expect("paused incremental scan should complete");
   assert!(
-    tokio::time::timeout(Duration::from_millis(200), analyzer.next_events())
-      .await
-      .is_err(),
-    "stale incremental scan must not emit a false Remove after deduplicated live stat"
+    !scan_events
+      .iter()
+      .any(|(path, kind)| path == &target_p && *kind == FsEventKind::Remove),
+    "stale incremental scan must not emit a false Remove after deduplicated live stat: {scan_events:?}"
   );
   let (files, _) = analyzer.collect_time_info_entries();
   assert!(

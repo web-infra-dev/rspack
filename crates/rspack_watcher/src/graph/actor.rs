@@ -378,11 +378,11 @@ fn handle_os_event(
           }
         } else if kind == crate::FsEventKind::Change {
           let mut notify_dir = dw.exists && dw.nested_watching;
-          if notify_dir
-            && let Some(m) = crate::time::disk_mtime(&dir_path)
-            && dw.is_aged_dir_mtime_duplicate(m)
-          {
-            notify_dir = false;
+          if notify_dir && let Some(m) = crate::time::disk_mtime(&dir_path) {
+            dw.scan.record_live_update(&dir_path);
+            if dw.is_aged_dir_mtime_duplicate(m) {
+              notify_dir = false;
+            }
           }
           if notify_dir {
             dw.scan.record_live_update(&dir_path);
