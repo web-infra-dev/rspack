@@ -144,7 +144,7 @@ impl WatcherEngine {
       return;
     }
     let norm = normalize_dir_path(changed_dir);
-    let Some(indexed) = self.unreadable_by_ancestor.get(&norm) else {
+    let Some(indexed) = self.unreadable_recovery_index.get(&norm) else {
       return;
     };
     let candidates: Vec<DirId> = indexed
