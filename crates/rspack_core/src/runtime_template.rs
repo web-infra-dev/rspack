@@ -19,13 +19,13 @@ use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use serde_json::{Value, json};
 
 use crate::{
-  AsyncDependenciesBlockIdentifier, ChunkGraph, Compilation, CompilerOptions, DependenciesBlock,
-  DependencyId, DependencyType, Environment, ExportsArgument, ExportsInfoArtifact, ExportsType,
-  FakeNamespaceObjectMode, ImportPhase, InitFragment, InitFragmentExt, InitFragmentKey,
-  InitFragmentStage, Module, ModuleArgument, ModuleGraph, ModuleGraphCacheArtifact, ModuleId,
-  ModuleIdentifier, NormalInitFragment, PathInfo, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
-  UsedName, compile_boolean_matcher_from_lists, contextify, escape_comment, property_access,
-  render_comment,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, ChunkGraph, Compilation, CompilerOptions,
+  DependenciesBlock, DependencyId, DependencyType, Environment, ExportsArgument,
+  ExportsInfoArtifact, ExportsType, FakeNamespaceObjectMode, ImportPhase, InitFragment,
+  InitFragmentExt, InitFragmentKey, InitFragmentStage, Module, ModuleArgument, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, NormalInitFragment, PathInfo,
+  RuntimeCondition, RuntimeGlobals, RuntimeSpec, UsedName, compile_boolean_matcher_from_lists,
+  contextify, escape_comment, property_access, render_comment,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,
@@ -1151,7 +1151,7 @@ impl ModuleCodeTemplate {
 
   pub fn block_promise(
     &mut self,
-    block: Option<&AsyncDependenciesBlockIdentifier>,
+    block: Option<&AsyncDependenciesBlockId>,
     compilation: &Compilation,
     message: &str,
   ) -> String {
@@ -1197,6 +1197,8 @@ impl ModuleCodeTemplate {
       && let Some(chunk) = chunk_group.get_hmr_loading_chunk(compilation)
     {
       vec![chunk]
+    } else if let Some(chunks) = block.narrowed_loading_chunks(compilation) {
+      chunks.collect()
     } else {
       chunk_group
         .get_loading_chunks(compilation)
@@ -1341,7 +1343,9 @@ impl ModuleCodeTemplate {
     expr.extend_from_slice(escaped.as_bytes());
     expr.extend_from_slice(SUFFIX);
     simd_json::to_writer(&mut expr, module_id).expect("should serialize module id");
-    String::from_utf8(expr).expect("module id expression should be valid UTF-8")
+    // SAFETY: The comment contains only ASCII delimiters and a UTF-8 string.
+    // simd_json appends a valid JSON number or string for the module ID.
+    unsafe { String::from_utf8_unchecked(expr) }
   }
 
   pub fn weak_error(&self, request: &str) -> String {
@@ -1755,7 +1759,7 @@ impl ModuleCodeTemplate {
     compilation: &Compilation,
     module_id: Identifier,
     dep_id: &DependencyId,
-    block: Option<&AsyncDependenciesBlockIdentifier>,
+    block: Option<&AsyncDependenciesBlockId>,
     request: &str,
     message: &str,
     weak: bool,
@@ -1965,19 +1969,15 @@ return {}
 
   pub fn async_module_factory(
     &mut self,
-    block_id: &AsyncDependenciesBlockIdentifier,
+    block: &AsyncDependenciesBlock,
     request: &str,
     compilation: &Compilation,
   ) -> String {
-    let module_graph = compilation.get_module_graph();
-    let block = module_graph
-      .block_by_id(block_id)
-      .expect("should have block");
     let dep = block
       .get_dependency_ids()
       .next()
       .expect("should have dependency");
-    let ensure_chunk = self.block_promise(Some(block_id), compilation, "");
+    let ensure_chunk = self.block_promise(Some(&block.identifier()), compilation, "");
     let return_value = self.module_raw(compilation, dep, request, false);
     let factory = self.returning_function(&return_value, "");
     self.returning_function(

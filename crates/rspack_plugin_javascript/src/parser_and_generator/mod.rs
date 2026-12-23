@@ -5,7 +5,7 @@ use std::{
 
 use regex::Regex;
 use rspack_core::{
-  AsyncDependenciesBlockIdentifier, BuildMetaExportsType, COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY,
+  AsyncDependenciesBlock, BuildMetaExportsType, COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY,
   ChunkGraph, CollectedTypeScriptInfo, Compilation, DependenciesBlock, Dependency, GenerateContext,
   Module, ModuleArgument, ModuleCodeTemplate, ModuleGraph, ModuleType, ParseContext, ParseResult,
   ParserAndGenerator, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable,
@@ -182,22 +182,16 @@ impl JavaScriptParserAndGenerator {
   fn source_block(
     &self,
     compilation: &Compilation,
-    block_id: &AsyncDependenciesBlockIdentifier,
+    block: &AsyncDependenciesBlock,
     source: &mut TemplateReplaceSource,
     context: &mut TemplateContext,
   ) {
-    let module_graph = compilation.get_module_graph();
-    let block = module_graph
-      .block_by_id(block_id)
-      .expect("should have block");
-    //    let block = block_id.expect_get(compilation);
-    block.get_dependencies().iter().for_each(|dependency| {
-      self.source_dependency(compilation, dependency.as_ref(), source, context)
-    });
-    block
-      .get_blocks()
-      .iter()
-      .for_each(|block_id| self.source_block(compilation, block_id, source, context));
+    for dependency in block.get_dependencies() {
+      self.source_dependency(compilation, dependency.as_ref(), source, context);
+    }
+    for child in block.get_blocks() {
+      self.source_block(compilation, child, source, context);
+    }
   }
 
   fn source_dependency(
@@ -418,9 +412,11 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       if has_side_effects {
         build_info.deferred_pure_checks.clear();
       }
-      side_effects_bailout = side_effects_item.take().and_then(|item| -> Option<_> {
-        let msg = item.loc?.to_string();
-        Some(SideEffectsBailoutItem { msg, ty: item.ty })
+      side_effects_bailout = side_effects_item.take().and_then(|item| {
+        Some(SideEffectsBailoutItem {
+          loc: item.loc?,
+          ty: item.ty,
+        })
       });
     }
 
@@ -487,10 +483,9 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         }
       }
 
-      module
-        .get_blocks()
-        .iter()
-        .for_each(|block_id| self.source_block(compilation, block_id, &mut source, &mut context));
+      for block in module.get_blocks() {
+        self.source_block(compilation, block, &mut source, &mut context);
+      }
       generate_context.concatenation_scope = context.concatenation_scope.take();
       render_init_fragments(source.boxed(), init_fragments, generate_context)
     } else {

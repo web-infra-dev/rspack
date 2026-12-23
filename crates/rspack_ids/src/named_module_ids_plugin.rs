@@ -135,6 +135,10 @@ fn assign_named_module_ids(
     keys.extend(conflict_name_to_items.keys().cloned());
     keys
   });
+  used_ids.reserve(name_to_item.len());
+  if module_ids.is_empty() {
+    module_ids.reserve(name_to_item.len());
+  }
   let mut unnamed_items = vec![];
 
   for (name, item) in name_to_item {

@@ -20,3 +20,7 @@ export type JsTaskResult<T extends JsTaskType> = T extends keyof JsTaskResultMap
 export type JsTaskHandler<T extends JsTaskType = JsTaskType> = (
   task: JsTaskByType<T>,
 ) => Promise<JsTaskResult<T>>;
+
+export type WorkerTaskHandlers = {
+  [T in JsTaskType]: JsTaskHandler<T>;
+};

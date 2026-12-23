@@ -23,6 +23,7 @@ use rspack_fs::FsResultToIoResultExt;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf, Utf8PathExt};
 use rustc_hash::FxHashMap;
+use serde_json::Value;
 
 use crate::{
   FLAG_DEPENDENCY_EXPORTS_STAGE, JS_DEFAULT_KEYWORD, deferred_pure_check_is_impure,
@@ -33,15 +34,8 @@ pub static SIDE_EFFECTS_FLAG_PLUGIN_STAGE: i32 = FLAG_DEPENDENCY_EXPORTS_STAGE +
 const CALL_WITH_SIDE_EFFECTS_BAILOUT: &str = "Call with side effects";
 
 #[derive(Debug)]
-enum SideEffects {
-  Bool(bool),
-  String(String),
-  Array(Vec<String>),
-}
-
-#[derive(Debug)]
 struct OwningSideEffects {
-  side_effects: SideEffects,
+  side_effects: Value,
   package_root: Utf8PathBuf,
 }
 
@@ -59,41 +53,22 @@ impl OwningSideEffectsResult {
   }
 }
 
-impl SideEffects {
-  pub fn from_description(description: &serde_json::Value) -> Option<Self> {
-    description.get("sideEffects").and_then(Self::from_value)
-  }
-
-  fn from_value(value: &serde_json::Value) -> Option<Self> {
-    if let Some(b) = value.as_bool() {
-      Some(SideEffects::Bool(b))
-    } else if let Some(s) = value.as_str() {
-      Some(SideEffects::String(s.to_owned()))
-    } else if let Some(vec) = value.as_array() {
-      let mut side_effects = vec![];
-      for value in vec {
-        {
-          let str = value.as_str()?;
-          side_effects.push(str.to_string());
-        }
-      }
-      Some(SideEffects::Array(side_effects))
-    } else {
-      None
-    }
+fn is_valid_side_effects(value: &Value) -> bool {
+  match value {
+    Value::Bool(_) | Value::String(_) => true,
+    // Validate the entire array before matching can short-circuit.
+    Value::Array(patterns) => patterns.iter().all(Value::is_string),
+    _ => false,
   }
 }
 
-fn get_side_effects_from_package_json(
-  side_effects: &SideEffects,
-  relative_path: &Utf8Path,
-) -> bool {
+fn get_side_effects_from_package_json(side_effects: &Value, relative_path: &Utf8Path) -> bool {
+  let matches = |pattern: &str| glob_match_with_normalized_pattern(pattern, relative_path.as_str());
   match side_effects {
-    SideEffects::Bool(s) => *s,
-    SideEffects::String(s) => glob_match_with_normalized_pattern(s, relative_path.as_str()),
-    SideEffects::Array(patterns) => patterns
-      .iter()
-      .any(|pattern| glob_match_with_normalized_pattern(pattern, relative_path.as_str())),
+    Value::Bool(b) => *b,
+    Value::String(pattern) => matches(pattern),
+    Value::Array(patterns) => patterns.iter().filter_map(Value::as_str).any(matches),
+    _ => unreachable!("sideEffects must be validated before matching"),
   }
 }
 
@@ -119,22 +94,23 @@ impl SideEffectsFlagPlugin {
     Self::new_inner(analyze_side_effects_free, Default::default())
   }
 
-  async fn get_owning_side_effects(
+  fn get_cached_owning_side_effects(
     &self,
-    data: &mut ModuleFactoryCreateData,
     description_root: &Utf8Path,
-  ) -> Arc<OwningSideEffectsResult> {
-    if let Some(cached) = self
+  ) -> Option<Arc<OwningSideEffectsResult>> {
+    self
       .owning_side_effects_cache
       .read()
       .expect("sideEffects cache lock should not be poisoned")
       .get(description_root)
       .cloned()
-    {
-      cached.add_dependencies(data);
-      return cached;
-    }
+  }
 
+  async fn resolve_owning_side_effects(
+    &self,
+    data: &mut ModuleFactoryCreateData,
+    description_root: &Utf8Path,
+  ) -> Arc<OwningSideEffectsResult> {
     let fs = data.fs();
     let mut dir = description_root.parent();
     let mut result = OwningSideEffectsResult::default();
@@ -151,12 +127,15 @@ impl SideEffectsFlagPlugin {
             .file_dependencies
             .push(description_file.as_path().into());
           // An unreadable manifest cannot be overridden by an outer declaration.
-          let Ok(description) = serde_json::from_slice::<serde_json::Value>(&content) else {
+          let Ok(mut description) = serde_json::from_slice::<Value>(&content) else {
             break;
           };
-          if let Some(side_effects) = SideEffects::from_description(&description) {
+          if let Some(side_effects) = description
+            .get_mut("sideEffects")
+            .filter(|value| is_valid_side_effects(value))
+          {
             result.owning = Some(OwningSideEffects {
-              side_effects,
+              side_effects: side_effects.take(),
               package_root: current.to_path_buf(),
             });
             break;
@@ -218,9 +197,9 @@ async fn nmf_module(
   let side_effects_value = description.get(["sideEffects"]);
   let direct = side_effects_value
     .as_deref()
-    .and_then(SideEffects::from_value);
+    .filter(|value| is_valid_side_effects(value));
   let inherited;
-  let (side_effects, package_path) = if let Some(side_effects) = &direct {
+  let (side_effects, package_path) = if let Some(side_effects) = direct {
     (side_effects, package_path)
   } else {
     // A named package owns its metadata boundary even when it omits sideEffects.
@@ -237,7 +216,13 @@ async fn nmf_module(
       return Ok(());
     }
 
-    inherited = self.get_owning_side_effects(data, description_root).await;
+    inherited = if let Some(cached) = self.get_cached_owning_side_effects(description_root) {
+      cached.add_dependencies(data);
+      cached
+    } else {
+      // Keep the filesystem lookup future out of the per-module hook.
+      Box::pin(self.resolve_owning_side_effects(data, description_root)).await
+    };
     let Some(owning) = &inherited.owning else {
       return Ok(());
     };
@@ -738,15 +723,11 @@ mod test_side_effects {
     assert!(!side_effects_config.is_empty());
     let relative_path = Utf8Path::new(relative_path);
     let side_effects = if side_effects_config.len() > 1 {
-      SideEffects::Array(
-        side_effects_config
-          .into_iter()
-          .map(String::from)
-          .collect::<Vec<_>>(),
-      )
+      Value::from(side_effects_config)
     } else {
-      SideEffects::String((&side_effects_config[0]).to_string())
+      Value::from(side_effects_config[0])
     };
+    assert!(is_valid_side_effects(&side_effects));
 
     get_side_effects_from_package_json(&side_effects, relative_path)
   }

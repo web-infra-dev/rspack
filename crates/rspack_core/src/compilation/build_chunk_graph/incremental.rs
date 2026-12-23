@@ -8,8 +8,8 @@ use tracing::instrument;
 
 use super::code_splitter::{CgiUkey, CodeSplitter, DependenciesBlockIdentifier};
 use crate::{
-  AsyncDependenciesBlockIdentifier, AsyncDependenciesBlockIdentifierSet, ChunkGroupKind,
-  ChunkGroupUkey, ChunkUkey, Compilation, GroupOptions, ModuleIdentifier, RuntimeSpec,
+  AsyncDependenciesBlockId, AsyncDependenciesBlockIdSet, ChunkGroupKind, ChunkGroupUkey, ChunkUkey,
+  Compilation, GroupOptions, ModuleIdentifier, RuntimeSpec,
   incremental::{IncrementalPasses, Mutation},
   is_runtime_equal,
 };
@@ -25,7 +25,7 @@ pub enum ChunkReCreation {
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct NormalChunkRecreation {
-  pub block: AsyncDependenciesBlockIdentifier,
+  pub block: AsyncDependenciesBlockId,
   module: ModuleIdentifier,
   pub cgi: CgiUkey,
   chunk: ChunkUkey,
@@ -323,10 +323,10 @@ impl CodeSplitter {
     &self,
     compilation: &Compilation,
     modules: impl Iterator<Item = ModuleIdentifier>,
-  ) -> AsyncDependenciesBlockIdentifierSet {
+  ) -> AsyncDependenciesBlockIdSet {
     let chunk_graph: &crate::ChunkGraph = &compilation.build_chunk_graph_artifact.chunk_graph;
     let mut chunk_groups = FxHashSet::default();
-    let mut removed = AsyncDependenciesBlockIdentifierSet::default();
+    let mut removed = AsyncDependenciesBlockIdSet::default();
     for m in modules {
       let Some(cgm) = chunk_graph.chunk_graph_module_by_module_identifier.get(&m) else {
         continue;
@@ -847,7 +847,7 @@ struct CacheResult {
   pub pre_order_indices: IdentifierMap<u32>,
   pub post_order_indices: IdentifierMap<u32>,
   pub skipped_modules: IdentifierIndexSet,
-  pub outgoings: AsyncDependenciesBlockIdentifierSet,
+  pub outgoings: AsyncDependenciesBlockIdSet,
 }
 
 #[derive(Debug, Clone)]

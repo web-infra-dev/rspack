@@ -78,26 +78,39 @@ impl Dependency for ESMExportSpecifierDependency {
     _mg_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
-    Some(ExportsSpec {
-      exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
+    let exports = match &self.enum_value {
+      None => ExportsOfExportsSpec::Single {
         name: self.name.clone(),
         inlinable: self.inlinable.clone(),
-        exports: self.enum_value.as_ref().map(|enum_value| {
-          enum_value
-            .iter()
-            .map(|(enum_name, enum_member)| {
-              ExportNameOrSpec::ExportSpec(ExportSpec {
-                name: enum_name.clone(),
-                inlinable: enum_member.clone(),
-                can_mangle: Some(false),
-                ..Default::default()
+        this_free: self.this_free,
+      },
+      Some(enum_value) => {
+        ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
+          name: self.name.clone(),
+          inlinable: self.inlinable.clone(),
+          exports: Some(
+            enum_value
+              .iter()
+              .map(|(enum_name, enum_member)| (enum_name.clone(), enum_member.clone()))
+              // reverse mappings (`Enum[0]`) are not inlinable, they read the enum object
+              .chain(enum_value.reverse_mapping_names().map(|name| (name, None)))
+              .map(|(name, inlinable)| {
+                ExportNameOrSpec::ExportSpec(ExportSpec {
+                  name,
+                  inlinable,
+                  can_mangle: Some(false),
+                  ..Default::default()
+                })
               })
-            })
-            .collect()
-        }),
-        this_free: self.this_free.then_some(true),
-        ..Default::default()
-      })]),
+              .collect(),
+          ),
+          this_free: self.this_free.then_some(true),
+          ..Default::default()
+        })])
+      }
+    };
+    Some(ExportsSpec {
+      exports,
       priority: Some(1),
       can_mangle: None,
       terminal_binding: Some(true),
@@ -191,7 +204,20 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
           *runtime,
         )
       });
-      if all_enum_member_inlined {
+      let exports_info = compilation
+        .exports_info_artifact
+        .get_exports_info_data(&module.identifier());
+      // the enum object is still needed when a reverse mapping is read from it
+      let reverse_mapping_used = enum_value.reverse_mapping_names().any(|name| {
+        exports_info
+          .get_used_name(
+            &compilation.exports_info_artifact,
+            *runtime,
+            &[dep.name.clone(), name],
+          )
+          .is_some()
+      });
+      if all_enum_member_inlined && !reverse_mapping_used {
         return;
       }
     }

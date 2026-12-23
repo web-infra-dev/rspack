@@ -2,6 +2,7 @@ pub(crate) mod common;
 pub(crate) mod linux;
 pub(crate) mod macos;
 pub(crate) mod macos_plan;
+pub(crate) mod poll;
 pub(crate) mod reduce_plan;
 pub(crate) mod watch_plan;
 pub(crate) mod windows;
@@ -29,7 +30,7 @@ use crate::{
   graph::{DirId, OsWatchId},
 };
 
-/// Raw OS-level notification routed to a specific [`DirId`].
+/// Raw OS-level or poll-level notification routed to a specific [`DirId`].
 #[derive(Debug, Clone)]
 pub(crate) enum OsEvent {
   /// Event for a child entry inside `dir_id`, or `filename: None` when the
@@ -52,6 +53,9 @@ pub(crate) trait WatchEventSource: Send {
   #[cfg(feature = "testing")]
   fn is_covered_by_recursive(&self, id: OsWatchId) -> bool;
   fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>>;
+  fn is_polling(&self) -> bool {
+    false
+  }
   fn on_scan_finished(&mut self, _dir_id: DirId) {}
   fn close(&mut self);
   #[cfg(feature = "testing")]
