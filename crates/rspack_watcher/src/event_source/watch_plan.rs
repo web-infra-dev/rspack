@@ -487,18 +487,22 @@ pub(crate) fn apply_watch_plan<O: WatchPlanOps>(
         reinstall_paths.remove(path);
       }
       Err(err) => {
-        // `path` is still active as Recursive in `active_os_watches`.
+        // Only treat `path` as a live Recursive fallback when its handle was not invalidated.
+        let invalidated = reinstall_paths.contains(path);
         for id in member_ids {
           let Some(entry) = watches.get(*id) else {
             continue;
           };
           let gone = ops.is_dir_gone(entry, &err);
-          if !gone {
+          if !gone && !invalidated {
             kept_paths.insert(path.clone());
             retained_fallback = true;
           } else {
-            on_watch_error(entry, &err, true);
+            on_watch_error(entry, &err, gone);
           }
+        }
+        if invalidated {
+          retained_fallback = true;
         }
       }
     }

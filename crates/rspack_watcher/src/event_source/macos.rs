@@ -206,6 +206,7 @@ fn rebuild_from_scratch<O: MacosBatchOps>(
   state: &mut MacosWatchState,
   reset_watcher: bool,
   desired: &InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>,
+  previous_recursive: &[InternedPath],
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
   ops_backend: &mut O,
   on_watch_error: &mut impl FnMut(&NativeWatchEntry, &notify::Error, bool),
@@ -219,7 +220,9 @@ fn rebuild_from_scratch<O: MacosBatchOps>(
   let mut pending = build_fresh_watch_ops(desired);
   let mut retained_fallback = false;
   let mut fallback_members: InternedPathMap<Vec<OsWatchId>> = InternedPathMap::default();
+  let mut fallback_recursive_members: InternedPathMap<Vec<OsWatchId>> = InternedPathMap::default();
   let mut scheduled_fallbacks: InternedPathSet = InternedPathSet::default();
+  let mut failed_fallback_recursive: InternedPathSet = InternedPathSet::default();
 
   while !pending.is_empty() {
     let total = pending.len();
@@ -264,34 +267,45 @@ fn rebuild_from_scratch<O: MacosBatchOps>(
 
         match failed_op.kind {
           PlannedOpKind::Watch(RecursiveMode::Recursive) => {
-            let member_ids: &[OsWatchId] = desired
-              .get(&failed_op.path)
-              .map_or(&[], |(_, ids)| ids.as_slice());
-            let root_gone = ops_backend.is_path_gone(&failed_op.path, &err.source);
-            for &id in member_ids {
-              let Some(entry) = watches.get(id) else {
-                continue;
-              };
-              let target = &entry.watch_path;
-              if (target == &failed_op.path || root_gone)
-                && ops_backend.is_dir_gone(entry, &err.source)
-              {
-                on_watch_error(entry, &err.source, true);
-                continue;
+            if let Some(prev_members) = fallback_recursive_members.remove(&failed_op.path) {
+              failed_fallback_recursive.insert(failed_op.path.clone());
+              for id in prev_members {
+                if let Some(entry) = watches.get(id) {
+                  let gone = ops_backend.is_dir_gone(entry, &err.source);
+                  on_watch_error(entry, &err.source, gone);
+                }
               }
-              if state.registered_os_watches.contains_key(target)
-                || covering_recursive_watch(&state.registered_os_watches, target).is_some()
-              {
-                retained_fallback = true;
-                continue;
-              }
-              fallback_members.entry(target.clone()).or_default().push(id);
-              if scheduled_fallbacks.insert(target.clone()) {
-                remaining.push(PlannedOp {
-                  path: target.clone(),
-                  kind: PlannedOpKind::Watch(RecursiveMode::NonRecursive),
-                });
-                retained_fallback = true;
+            } else {
+              failed_fallback_recursive.insert(failed_op.path.clone());
+              let member_ids: &[OsWatchId] = desired
+                .get(&failed_op.path)
+                .map_or(&[], |(_, ids)| ids.as_slice());
+              let root_gone = ops_backend.is_path_gone(&failed_op.path, &err.source);
+              for &id in member_ids {
+                let Some(entry) = watches.get(id) else {
+                  continue;
+                };
+                let target = &entry.watch_path;
+                if (target == &failed_op.path || root_gone)
+                  && ops_backend.is_dir_gone(entry, &err.source)
+                {
+                  on_watch_error(entry, &err.source, true);
+                  continue;
+                }
+                if state.registered_os_watches.contains_key(target)
+                  || covering_recursive_watch(&state.registered_os_watches, target).is_some()
+                {
+                  retained_fallback = true;
+                  continue;
+                }
+                fallback_members.entry(target.clone()).or_default().push(id);
+                if scheduled_fallbacks.insert(target.clone()) {
+                  remaining.push(PlannedOp {
+                    path: target.clone(),
+                    kind: PlannedOpKind::Watch(RecursiveMode::NonRecursive),
+                  });
+                  retained_fallback = true;
+                }
               }
             }
           }
@@ -307,12 +321,38 @@ fn rebuild_from_scratch<O: MacosBatchOps>(
                   .map(|(_, ids)| ids.as_slice())
               })
               .unwrap_or(&[]);
+            let covering_prev = previous_recursive
+              .iter()
+              .filter(|root| {
+                !failed_fallback_recursive.contains(*root)
+                  && (**root == failed_op.path
+                    || failed_op.path.as_path().starts_with(root.as_path()))
+              })
+              .max_by_key(|root| root.as_str().len())
+              .cloned();
             for &id in member_ids {
               let Some(entry) = watches.get(id) else {
                 continue;
               };
               let gone = ops_backend.is_dir_gone(entry, &err.source);
-              on_watch_error(entry, &err.source, gone);
+              if !gone && let Some(prev_root) = &covering_prev {
+                retained_fallback = true;
+                if state.registered_os_watches.get(prev_root) != Some(&RecursiveMode::Recursive) {
+                  let list = fallback_recursive_members
+                    .entry(prev_root.clone())
+                    .or_default();
+                  let need_schedule = list.is_empty();
+                  list.push(id);
+                  if need_schedule {
+                    remaining.push(PlannedOp {
+                      path: prev_root.clone(),
+                      kind: PlannedOpKind::Watch(RecursiveMode::Recursive),
+                    });
+                  }
+                }
+              } else {
+                on_watch_error(entry, &err.source, gone);
+              }
             }
           }
           PlannedOpKind::Unwatch => {}
@@ -345,6 +385,15 @@ where
   let mut force_reduce = false;
   let mut must_rebuild = needs_rebuild || !state.stream_running;
   let mut dirty_watcher = needs_rebuild || !state.registered_os_watches.is_empty();
+  let previous_recursive: Vec<InternedPath> = if state.stream_running && !needs_rebuild {
+    state
+      .registered_os_watches
+      .iter()
+      .filter_map(|(path, mode)| (*mode == RecursiveMode::Recursive).then_some(path.clone()))
+      .collect()
+  } else {
+    Vec::new()
+  };
   let mut last_failed: Option<(InternedPathMap<RecursiveMode>, notify::Error)> = None;
   let empty_active = InternedPathMap::default();
 
@@ -435,6 +484,7 @@ where
       state,
       dirty_watcher,
       &desired,
+      &previous_recursive,
       watches,
       ops_backend,
       &mut on_watch_error,

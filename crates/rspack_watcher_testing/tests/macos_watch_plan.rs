@@ -695,11 +695,16 @@ async fn macos_folded_root_replaced_with_same_name_dir_continues_reporting_edits
       fs::create_dir_all(&dir).expect("create dir");
       let file = dir.join("index.js");
       fs::write(&file, if base == &src { "v0" } else { "v1" }).expect("write file");
+      let mtime = if base == &staged && i == 0 {
+        SystemTime::now()
+      } else {
+        past
+      };
       fs::OpenOptions::new()
         .write(true)
         .open(&file)
         .expect("open file")
-        .set_modified(past)
+        .set_modified(mtime)
         .expect("age file");
     }
     files.push(src.join(format!("d{i:02}/index.js")));
@@ -729,30 +734,11 @@ async fn macos_folded_root_replaced_with_same_name_dir_continues_reporting_edits
   fs::rename(&src, &backup).expect("move old src aside");
   fs::rename(&staged, &src).expect("move new src into place");
 
-  // Wait for the replacement rebuild to settle, then verify edits in the new `src` arrive.
+  // Wait for the replacement's own scan/RescanAll event on `d00/index.js` first,
+  // then clear the recorder so the subsequent edit cannot be satisfied by RescanAll.
   let target = &files[0];
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-  for i in 0..50 {
-    fs::write(target, format!("v2-after-whole-dir-replace-{i}"))
-      .expect("edit replaced d00/index.js");
-    let step = tokio::time::Instant::now() + Duration::from_millis(200);
-    while tokio::time::Instant::now() < step {
-      if recorder
-        .agg_changed
-        .lock()
-        .expect("lock agg_changed")
-        .contains(target.as_str())
-      {
-        break;
-      }
-      let wait = step
-        .min(deadline)
-        .saturating_duration_since(tokio::time::Instant::now());
-      if wait.is_zero() {
-        break;
-      }
-      let _ = tokio::time::timeout(wait, rx.recv()).await;
-    }
+  let replace_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  loop {
     if recorder
       .agg_changed
       .lock()
@@ -761,10 +747,39 @@ async fn macos_folded_root_replaced_with_same_name_dir_continues_reporting_edits
     {
       break;
     }
+    let remaining = replace_deadline.saturating_duration_since(tokio::time::Instant::now());
     assert!(
-      tokio::time::Instant::now() < deadline,
-      "timed out waiting for edit on {target} after whole-directory replacement of folded root"
+      !remaining.is_zero(),
+      "timed out waiting for replacement event on {target}"
     );
+    let _ = tokio::time::timeout(remaining, rx.recv()).await;
+  }
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  while rx.try_recv().is_ok() {}
+  recorder
+    .agg_changed
+    .lock()
+    .expect("lock agg_changed")
+    .clear();
+
+  // Single post-replacement edit must be delivered by the reinstalled FSEvents watch.
+  fs::write(target, "v2-after-whole-dir-replace").expect("edit replaced d00/index.js");
+  let edit_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  loop {
+    if recorder
+      .agg_changed
+      .lock()
+      .expect("lock agg_changed")
+      .contains(target.as_str())
+    {
+      break;
+    }
+    let remaining = edit_deadline.saturating_duration_since(tokio::time::Instant::now());
+    assert!(
+      !remaining.is_zero(),
+      "timed out waiting for post-replacement edit on {target}"
+    );
+    let _ = tokio::time::timeout(remaining, rx.recv()).await;
   }
 
   assert!(

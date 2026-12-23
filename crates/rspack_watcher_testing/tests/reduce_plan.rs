@@ -348,6 +348,22 @@ fn apply_watch_plan_phase1_failure_retains_covering_sub_recursive_and_reinstalls
     reinstall_fail.active,
     vec![(ip("/repo/pkg/a"), false), (ip("/repo/pkg/b"), false)]
   );
+
+  // Phase 3 downgrade failure on an invalidated Recursive root must report
+  // the error and drop the dead handle instead of keeping it as active fallback.
+  let downgrade_fail = run_apply_watch_plan_trace_with_reinstall(
+    vec![(ip("/repo"), true)],
+    vec![ip("/repo"), ip("/repo/a")],
+    vec![
+      (ip("/repo"), false, vec![ip("/repo")]),
+      (ip("/repo/a"), false, vec![ip("/repo/a")]),
+    ],
+    vec![ip("/repo")],
+    |path, recursive| (*path == ip("/repo") && !recursive).then_some(false),
+  );
+  assert!(downgrade_fail.retained_fallback);
+  assert_eq!(downgrade_fail.errors, vec![(ip("/repo"), false)]);
+  assert_eq!(downgrade_fail.active, vec![(ip("/repo/a"), false)]);
 }
 
 #[test]
@@ -521,6 +537,38 @@ fn macos_rebuild_fallback_non_recursive_failure_does_not_report_healthy_member()
   assert!(res.reset_count >= 1);
   assert_eq!(res.errors, vec![ip("/repo")]);
   assert_eq!(res.registered, vec![(ip("/repo/a"), false)]);
+}
+
+#[test]
+fn macos_rebuild_retains_previous_recursive_ancestor_when_child_watch_fails() {
+  // Initial `/repo (Recursive)` covers `/repo/a`; adding `/other/{x,y}` with
+  // limit=2 plans `/other (Recursive)` + `/repo/a (NonRecursive)`. When
+  // `/repo/a` fails transiently, rebuild restores `/repo (Recursive)` as fallback.
+  let res = run_macos_flush_failure_trace(
+    vec![(ip("/repo"), true)],
+    vec![ip("/repo/a"), ip("/other/x"), ip("/other/y")],
+    2,
+    false,
+    |path, recursive| (*path == ip("/repo/a") && !recursive).then_some(false),
+  );
+  assert!(res.retained_fallback);
+  assert!(res.stream_running);
+  assert!(res.errors.is_empty());
+  assert_eq!(
+    res.registered,
+    vec![(ip("/other"), true), (ip("/repo"), true)]
+  );
+
+  // If the fallback `/repo (Recursive)` also fails, report `/repo/a` without looping.
+  let both_fail = run_macos_flush_failure_trace(
+    vec![(ip("/repo"), true)],
+    vec![ip("/repo/a"), ip("/other/x"), ip("/other/y")],
+    2,
+    false,
+    |path, _| (*path == ip("/repo/a") || *path == ip("/repo")).then_some(false),
+  );
+  assert_eq!(both_fail.errors, vec![ip("/repo/a")]);
+  assert_eq!(both_fail.registered, vec![(ip("/other"), true)]);
 }
 
 #[test]
