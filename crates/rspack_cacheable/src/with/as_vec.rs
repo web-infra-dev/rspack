@@ -39,7 +39,7 @@ pub struct AsVec<T = AsCacheable> {
 pub trait AsVecConverter {
   type Item;
   fn len(&self) -> usize;
-  fn iter(&self) -> impl Iterator<Item = &Self::Item>;
+  fn iter(&self) -> impl ExactSizeIterator<Item = &Self::Item> + Clone;
   fn from(data: impl Iterator<Item = Result<Self::Item>>) -> Result<Self>
   where
     Self: Sized;
@@ -67,10 +67,9 @@ where
   fn serialize_with(field: &T, s: &mut S) -> Result<Self::Resolver, S::Error> {
     let iter = field
       .iter()
-      .map(|value| RefWrapper::<'_, A, O>(value, PhantomData))
-      .collect::<Vec<_>>();
+      .map(|value| RefWrapper::<'_, A, O>(value, PhantomData));
 
-    ArchivedVec::serialize_from_slice(&iter, s)
+    ArchivedVec::serialize_from_iter::<RefWrapper<'_, A, O>, _, _>(iter, s)
   }
 }
 
@@ -91,7 +90,7 @@ impl<T> AsVecConverter for Vec<T> {
   fn len(&self) -> usize {
     self.len()
   }
-  fn iter(&self) -> impl Iterator<Item = &Self::Item> {
+  fn iter(&self) -> impl ExactSizeIterator<Item = &Self::Item> + Clone {
     <[T]>::iter(self)
   }
   fn from(data: impl Iterator<Item = Result<Self::Item>>) -> Result<Self> {
@@ -105,7 +104,7 @@ impl<T> AsVecConverter for std::sync::Arc<[T]> {
   fn len(&self) -> usize {
     <[T]>::len(self)
   }
-  fn iter(&self) -> impl Iterator<Item = &Self::Item> {
+  fn iter(&self) -> impl ExactSizeIterator<Item = &Self::Item> + Clone {
     <[T]>::iter(self)
   }
   fn from(data: impl Iterator<Item = Result<Self::Item>>) -> Result<Self> {
@@ -119,7 +118,7 @@ impl<T> AsVecConverter for Box<[T]> {
   fn len(&self) -> usize {
     <[T]>::len(self)
   }
-  fn iter(&self) -> impl Iterator<Item = &Self::Item> {
+  fn iter(&self) -> impl ExactSizeIterator<Item = &Self::Item> + Clone {
     <[T]>::iter(self)
   }
   fn from(data: impl Iterator<Item = Result<Self::Item>>) -> Result<Self> {
@@ -137,7 +136,7 @@ where
   fn len(&self) -> usize {
     self.len()
   }
-  fn iter(&self) -> impl Iterator<Item = &Self::Item> {
+  fn iter(&self) -> impl ExactSizeIterator<Item = &Self::Item> + Clone {
     self.iter()
   }
   fn from(data: impl Iterator<Item = Result<Self::Item>>) -> Result<Self> {
@@ -155,7 +154,7 @@ where
   fn len(&self) -> usize {
     self.len()
   }
-  fn iter(&self) -> impl Iterator<Item = &Self::Item> {
+  fn iter(&self) -> impl ExactSizeIterator<Item = &Self::Item> + Clone {
     self.iter()
   }
   fn from(data: impl Iterator<Item = Result<Self::Item>>) -> Result<Self> {
@@ -173,7 +172,7 @@ where
   fn len(&self) -> usize {
     self.len()
   }
-  fn iter(&self) -> impl Iterator<Item = &Self::Item> {
+  fn iter(&self) -> impl ExactSizeIterator<Item = &Self::Item> + Clone {
     self.iter()
   }
   fn from(data: impl Iterator<Item = Result<Self::Item>>) -> Result<Self> {
