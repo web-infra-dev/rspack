@@ -335,10 +335,11 @@ fn resolve_esm_imported_in_operator_guard(
   let provided = match exports_type {
     ExportsType::DefaultWithNamed => {
       if first == "default" {
+        // The keys of `module.exports` are only known at runtime.
         if ids.len() == 1 {
           Some(ExportProvided::Provided)
         } else {
-          exports_info.is_export_provided(exports_info_artifact, &ids[1..])
+          None
         }
       } else {
         exports_info.is_export_provided(exports_info_artifact, ids)

@@ -1,3 +1,4 @@
+import config from "./config.cjs";
 import data from "./data.cjs";
 import mutated from "./mutated.cjs";
 
@@ -18,4 +19,12 @@ it("should see keys a CommonJS default import gains or loses at runtime", () => 
     "valueOf" in mutated,
     "toString" in mutated,
   ]).toEqual([false, true, true, true]);
+});
+
+it("should keep a branch that reads a key added to a CommonJS default import", () => {
+  config.extra = 2;
+  let value;
+  if ("extra" in config) value = config.extra;
+  expect(value).toBe(2);
+  expect("extra" in config && config.extra).toBe(2);
 });
