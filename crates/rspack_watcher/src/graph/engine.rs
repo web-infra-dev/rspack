@@ -494,47 +494,94 @@ impl WatcherEngine {
   }
 
   pub(crate) fn close_sub(&mut self, sub_id: SubId) {
-    let mut stack = vec![sub_id];
-    while let Some(id) = stack.pop() {
-      let Some(sub) = self.subs.get_mut(id) else {
-        continue;
-      };
-      if sub.closed {
-        continue;
-      }
-      sub.closed = true;
-      let dir_id = sub.dir;
-      let target = sub.target.clone();
-      self.subs.remove(id);
+    self.close_subs(vec![sub_id]);
+  }
 
-      let Some(dw) = self.dirs.get_mut(dir_id) else {
-        continue;
-      };
-      dw.refs = dw.refs.saturating_sub(1);
-      match target {
-        SubTarget::SelfDir { .. } => {
-          dw.self_subs.retain(|s| *s != id);
+  #[inline(never)]
+  pub(crate) fn close_subs(&mut self, mut stack: Vec<SubId>) {
+    if stack.is_empty() {
+      return;
+    }
+    let mut touched_dirs = Vec::new();
+    let mut touched_dirs_seen: FxHashSet<DirId> = FxHashSet::default();
+    let mut touched_self_dirs = Vec::new();
+    let mut touched_self_seen: FxHashSet<DirId> = FxHashSet::default();
+    let mut touched_entries = Vec::new();
+    let mut touched_entries_seen = InternedPathSet::default();
+
+    while !stack.is_empty() {
+      let batch = std::mem::take(&mut stack);
+      for id in batch {
+        let Some(sub) = self.subs.remove(id) else {
+          continue;
+        };
+        if sub.closed {
+          continue;
         }
-        SubTarget::Entry(entry) => {
-          let emptied = if let Some(list) = dw.entry_subs.get_mut(&entry) {
-            list.retain(|s| *s != id);
+        let dir_id = sub.dir;
+        let Some(dw) = self.dirs.get_mut(dir_id) else {
+          continue;
+        };
+        dw.refs = dw.refs.saturating_sub(1);
+        if touched_dirs_seen.insert(dir_id) {
+          touched_dirs.push(dir_id);
+        }
+        match sub.target {
+          SubTarget::SelfDir { .. } => {
+            if touched_self_seen.insert(dir_id) {
+              touched_self_dirs.push(dir_id);
+            }
+          }
+          SubTarget::Entry(entry) => {
+            if touched_entries_seen.insert(entry.clone()) {
+              touched_entries.push((dir_id, entry));
+            }
+          }
+        }
+      }
+
+      for &dir_id in &touched_self_dirs {
+        if let Some(dw) = self.dirs.get_mut(dir_id)
+          && dw.refs > 0
+        {
+          dw.self_subs.retain(|s| self.subs.contains_key(*s));
+        }
+      }
+      touched_self_dirs.clear();
+      touched_self_seen.clear();
+
+      for (dir_id, entry) in &touched_entries {
+        if let Some(dw) = self.dirs.get_mut(*dir_id)
+          && dw.refs > 0
+        {
+          let emptied = if let Some(list) = dw.entry_subs.get_mut(entry) {
+            list.retain(|s| self.subs.contains_key(*s));
             list.is_empty()
           } else {
             false
           };
           if emptied {
-            dw.entry_subs.remove(&entry);
-            dw.clear_file(&entry, crate::time::FileRecord::clear_absent);
+            dw.entry_subs.remove(entry);
+            dw.clear_file(entry, crate::time::FileRecord::clear_absent);
           }
         }
       }
+      touched_entries.clear();
+      touched_entries_seen.clear();
 
-      if dw.refs == 0 {
-        self.teardown_dir(dir_id, &mut stack);
-      } else {
-        let effects = dw.recompute_nesting(&self.subs, self.follow_symlinks);
-        self.collect_effects_into_stack(effects, &mut stack);
+      for &dir_id in &touched_dirs {
+        let Some(dw) = self.dirs.get_mut(dir_id) else {
+          continue;
+        };
+        if dw.refs == 0 {
+          self.teardown_dir(dir_id, &mut stack);
+        } else {
+          let effects = dw.recompute_nesting(&self.subs, self.follow_symlinks);
+          self.collect_effects_into_stack(effects, &mut stack);
+        }
       }
+      touched_dirs.clear();
+      touched_dirs_seen.clear();
     }
   }
 
