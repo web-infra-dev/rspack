@@ -20,8 +20,8 @@ serde_json     = "1"
 simd-json      = { version = "0.17.3", default-features = false, features = ["serde_impl"] }
 
 [[test]]
-name    = "ui"
 harness = false
+name    = "ui"
 
 [workspace]
 
