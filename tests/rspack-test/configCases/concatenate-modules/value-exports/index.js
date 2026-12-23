@@ -1,11 +1,16 @@
 const api = require("./api");
 
-it("should initialize immutable exports after the concatenated body", () => {
-	expect(Object.getOwnPropertyDescriptor(api, "read").value).toBe(api.read);
-	expect(api.read()).toBe(42);
+it("should keep the order of getters and values for a group with only simple declarations", () => {
+	const safe = require("./safe");
+	expect(Object.keys(safe)).toEqual(["before", "counter", "increment", "read"]);
+	expect(Object.getOwnPropertyDescriptor(safe, "read").value).toBe(safe.read);
+	expect(safe.read()).toBe(42);
+	safe.increment();
+	expect(safe.counter).toBe(1);
+	expect(safe.read()).toBe(43);
 });
 
-it("should preserve live bindings and the order of mixed exports", () => {
+it("should preserve live bindings, re-exports and a captured default", () => {
 	expect(Object.keys(api)).toEqual([
 		"active",
 		"advance",
@@ -16,6 +21,7 @@ it("should preserve live bindings and the order of mixed exports", () => {
 		"read"
 	]);
 	expect(api.before).toBe(40);
+	expect(api.read()).toBe(42);
 	expect(api.counter).toBe(1);
 	api.increment();
 	expect(api.counter).toBe(2);

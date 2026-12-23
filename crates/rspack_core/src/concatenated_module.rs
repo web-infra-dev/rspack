@@ -1017,7 +1017,6 @@ impl Module for ConcatenatedModule {
       ConcatenationContext::prepare(&module_to_info_map, compilation, runtime);
 
     let mut name_allocator = ConcatenationNameAllocator::new(all_used_names);
-    let strict_errors = compilation.options.output.strict_module_error_handling;
     let mut can_delay_exports = self.can_delay_exports(compilation);
 
     for info in module_to_info_map.values_mut() {
@@ -1025,10 +1024,10 @@ impl Module for ConcatenatedModule {
       match info {
         // Handle concatenated type
         ModuleInfo::Concatenated(info) => {
-          // A runtime require can select a shared provider outside the graph.
-          // A module cache read can observe our exports without a dependency.
+          // Even with strict error handling, a callback can reenter the factory
+          // before it finishes, and require.cache exposes exports after a throw.
           can_delay_exports = can_delay_exports
-            && (strict_errors || info.infallible_initialization)
+            && info.infallible_initialization
             && !info
               .runtime_requirements
               .intersects(RuntimeGlobals::REQUIRE | RuntimeGlobals::MODULE_CACHE);
@@ -1842,11 +1841,6 @@ impl Module for ConcatenatedModule {
         .is_used(runtime)
     {
       "value exports".hash(&mut hasher);
-      compilation
-        .options
-        .output
-        .strict_module_error_handling
-        .hash(&mut hasher);
     }
     module_update_hash(self, &mut hasher, compilation, generation_runtime);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
