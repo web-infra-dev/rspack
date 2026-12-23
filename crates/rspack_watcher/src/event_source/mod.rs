@@ -59,6 +59,7 @@ pub(crate) trait WatchEventSource: Send {
   /// watch even when the target path and mode appear unchanged.
   fn invalidate_watch_path(&mut self, _dir_path: &InternedPath) {}
   #[cfg(feature = "testing")]
+  #[allow(dead_code)]
   fn is_covered_by_recursive(&self, id: OsWatchId) -> bool;
   fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>>;
   fn is_polling(&self) -> bool {

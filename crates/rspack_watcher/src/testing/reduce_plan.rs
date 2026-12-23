@@ -1,23 +1,17 @@
-use std::sync::Mutex;
-
 use cow_utils::CowUtils;
-use notify::{
-  ErrorKind, Event, EventKind, PathOp, RecursiveMode,
-  event::{ModifyKind, RemoveKind, RenameMode},
-};
+use notify::{ErrorKind, PathOp, RecursiveMode};
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use slotmap::SlotMap;
 
 use crate::{
   event_source::{
-    OsEvent,
-    common::{NativeWatchEntry, RouterState, is_notify_path_gone, route_notify_event},
+    common::{NativeWatchEntry, is_notify_path_gone},
     macos::{MacosBatchError, MacosBatchOps, MacosWatchState, flush_macos_plan},
     watch_plan::{WatchPlanOps, apply_watch_plan},
     windows::plan_windows_watches,
   },
   graph::{DirId, OsWatchId},
-  paths::{normalize_dir_path, os_dir_path},
+  paths::normalize_dir_path,
 };
 
 pub fn is_notify_permission_denied_path_gone(path: &InternedPath) -> bool {
@@ -339,46 +333,6 @@ impl MacosFlushHarness {
       registered: sorted_mode_list(&self.watch_state.registered_os_watches),
     }
   }
-}
-
-/// Routes a synthetic remove (or rename-from) `notify::Event` through
-/// `common::route_notify_event` and returns the watched directory paths that
-/// received a self-remove (`filename: None, kind: Remove`) notification.
-pub fn route_ancestor_remove_targets(
-  watched_dirs: &[InternedPath],
-  event_path: InternedPath,
-  rename_any: bool,
-) -> Vec<InternedPath> {
-  let mut dirs: SlotMap<DirId, InternedPath> = SlotMap::with_key();
-  let mut router = RouterState::default();
-  for dir in watched_dirs {
-    let norm = normalize_dir_path(dir);
-    let dir_id = dirs.insert(norm.clone());
-    router.insert(norm, dir_id);
-  }
-  let router = Mutex::new(router);
-  let kind = if rename_any {
-    EventKind::Modify(ModifyKind::Name(RenameMode::Any))
-  } else {
-    EventKind::Remove(RemoveKind::Folder)
-  };
-  let event = Event::new(kind).add_path(os_dir_path(&event_path).as_std_path().to_path_buf());
-  let delivered = Mutex::new(Vec::new());
-  route_notify_event(event, &router, &|ev| {
-    if let OsEvent::Entry {
-      dir_id,
-      filename: None,
-      kind: crate::FsEventKind::Remove,
-      ..
-    } = ev
-      && let Some(path) = dirs.get(dir_id)
-    {
-      delivered.lock().expect("delivered lock").push(path.clone());
-    }
-  });
-  let mut out = delivered.into_inner().expect("delivered inner");
-  out.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-  out
 }
 
 #[derive(Debug)]

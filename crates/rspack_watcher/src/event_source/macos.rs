@@ -4,8 +4,6 @@ use std::sync::{Arc, Mutex};
 
 use notify::{ErrorKind, PathOp, RecommendedWatcher, RecursiveMode, Watcher};
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
-#[cfg(feature = "testing")]
-use rspack_util::fx_hash::FxHashSet;
 use slotmap::SlotMap;
 
 use super::{
@@ -488,8 +486,6 @@ pub(crate) struct MacosEventSource {
   needs_rebuild: bool,
   watch_state: MacosWatchState,
   stream_failed_previously: bool,
-  #[cfg(feature = "testing")]
-  covered_by_recursive: FxHashSet<OsWatchId>,
 }
 
 impl MacosEventSource {
@@ -512,8 +508,6 @@ impl MacosEventSource {
       needs_rebuild: false,
       watch_state: MacosWatchState::default(),
       stream_failed_previously: false,
-      #[cfg(feature = "testing")]
-      covered_by_recursive: FxHashSet::default(),
     }
   }
 }
@@ -560,7 +554,11 @@ impl WatchEventSource for MacosEventSource {
 
   #[cfg(feature = "testing")]
   fn is_covered_by_recursive(&self, id: OsWatchId) -> bool {
-    self.covered_by_recursive.contains(&id)
+    self.watch_state.stream_running
+      && self.watches.get(id).is_some_and(|entry| {
+        covering_recursive_watch(&self.watch_state.registered_os_watches, &entry.watch_path)
+          .is_some()
+      })
   }
 
   fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>> {
@@ -575,8 +573,6 @@ impl WatchEventSource for MacosEventSource {
       .sync_from_entries(self.watches.values());
 
     let Some(mut watcher) = self.watcher.take() else {
-      #[cfg(feature = "testing")]
-      self.covered_by_recursive.clear();
       return Ok(());
     };
 
@@ -681,19 +677,6 @@ impl WatchEventSource for MacosEventSource {
         (self.sink)(OsEvent::RescanDirs(transitioned));
       }
     }
-    #[cfg(feature = "testing")]
-    {
-      self.covered_by_recursive.clear();
-      if self.watch_state.stream_running {
-        for (id, entry) in &self.watches {
-          if covering_recursive_watch(&self.watch_state.registered_os_watches, &entry.watch_path)
-            .is_some()
-          {
-            self.covered_by_recursive.insert(id);
-          }
-        }
-      }
-    }
     if errors.is_empty() {
       Ok(())
     } else {
@@ -708,8 +691,6 @@ impl WatchEventSource for MacosEventSource {
     self.watch_state.registered_os_watches.clear();
     self.watch_state.stream_running = false;
     self.stream_failed_previously = false;
-    #[cfg(feature = "testing")]
-    self.covered_by_recursive.clear();
     self.watches.clear();
     self.router.lock().expect("router lock poisoned").clear();
     self.watcher.take();

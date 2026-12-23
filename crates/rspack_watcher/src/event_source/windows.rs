@@ -4,8 +4,6 @@ use std::sync::{Arc, Mutex};
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
-#[cfg(feature = "testing")]
-use rspack_util::fx_hash::FxHashSet;
 use slotmap::SlotMap;
 
 #[cfg(feature = "testing")]
@@ -61,8 +59,6 @@ pub(crate) struct WindowsEventSource {
   plan_dirty: bool,
   active_os_watches: InternedPathMap<RecursiveMode>,
   reinstall_paths: InternedPathSet,
-  #[cfg(feature = "testing")]
-  covered_by_recursive: FxHashSet<OsWatchId>,
 }
 
 impl WindowsEventSource {
@@ -82,8 +78,6 @@ impl WindowsEventSource {
       plan_dirty: false,
       active_os_watches: InternedPathMap::default(),
       reinstall_paths: InternedPathSet::default(),
-      #[cfg(feature = "testing")]
-      covered_by_recursive: FxHashSet::default(),
     }
   }
 
@@ -136,7 +130,9 @@ impl WatchEventSource for WindowsEventSource {
 
   #[cfg(feature = "testing")]
   fn is_covered_by_recursive(&self, id: OsWatchId) -> bool {
-    self.covered_by_recursive.contains(&id)
+    self.watches.get(id).is_some_and(|entry| {
+      covering_recursive_watch(&self.active_os_watches, &entry.watch_path).is_some()
+    })
   }
 
   fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>> {
@@ -152,8 +148,6 @@ impl WatchEventSource for WindowsEventSource {
 
     let desired = self.build_desired_plan();
     let Some(mut watcher) = self.watcher.take() else {
-      #[cfg(feature = "testing")]
-      self.covered_by_recursive.clear();
       return Ok(());
     };
 
@@ -219,15 +213,6 @@ impl WatchEventSource for WindowsEventSource {
     if !transitioned.is_empty() {
       (self.sink)(OsEvent::RescanDirs(transitioned));
     }
-    #[cfg(feature = "testing")]
-    {
-      self.covered_by_recursive.clear();
-      for (id, entry) in &self.watches {
-        if covering_recursive_watch(&self.active_os_watches, &entry.watch_path).is_some() {
-          self.covered_by_recursive.insert(id);
-        }
-      }
-    }
     if errors.is_empty() {
       Ok(())
     } else {
@@ -239,8 +224,6 @@ impl WatchEventSource for WindowsEventSource {
     self.plan_dirty = false;
     self.active_os_watches.clear();
     self.reinstall_paths.clear();
-    #[cfg(feature = "testing")]
-    self.covered_by_recursive.clear();
     self.watches.clear();
     self.router.lock().expect("router lock poisoned").clear();
     self.watcher.take();

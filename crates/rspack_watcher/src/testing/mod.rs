@@ -14,14 +14,10 @@ use std::{
 pub use analyzer::DirectoryAnalyzer;
 pub use reduce_plan::{
   MacosBatchFailure, MacosFlushHarness, WatchPlanTraceOp, WindowsPlanHarness,
-  is_notify_permission_denied_path_gone, reduce_plan_paths, route_ancestor_remove_targets,
-  run_apply_watch_plan_trace, run_apply_watch_plan_trace_with_reinstall,
-  run_macos_flush_failure_trace,
+  is_notify_permission_denied_path_gone, reduce_plan_paths, run_apply_watch_plan_trace,
+  run_apply_watch_plan_trace_with_reinstall, run_macos_flush_failure_trace,
 };
-pub use reduce_plan_probe::{
-  NativeReducePlanProbe, ProbeWatchHandle, detect_transitioned_rescan_dirs,
-  detect_transitioned_rescan_dirs_with_reinstalled,
-};
+pub use reduce_plan_probe::{NativeReducePlanProbe, ProbeWatchHandle};
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet;
 pub use scan_harness::ScanHarness;

@@ -1,81 +1,15 @@
-use notify::RecursiveMode;
-use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
+use rspack_paths::InternedPath;
 use slotmap::SlotMap;
 
 use crate::{
-  event_source::{
-    OsEvent,
-    common::NativeWatchEntry,
-    watch_plan::{collect_transitioned_dirs, snapshot_watch_coverage},
-  },
+  event_source::OsEvent,
   graph::{DirId, OsWatchId},
-  paths::normalize_dir_path,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProbeWatchHandle {
   dir_id: DirId,
   watch_id: OsWatchId,
-}
-
-/// Computes which previously-covered watched directories are scheduled for
-/// incremental rescan across a transition from `before_active` to `after_active`.
-pub fn detect_transitioned_rescan_dirs(
-  entries: Vec<InternedPath>,
-  before_active: Vec<(InternedPath, bool)>,
-  after_active: Vec<(InternedPath, bool)>,
-) -> Vec<InternedPath> {
-  detect_transitioned_rescan_dirs_with_reinstalled(entries, before_active, after_active, Vec::new())
-}
-
-pub fn detect_transitioned_rescan_dirs_with_reinstalled(
-  entries: Vec<InternedPath>,
-  before_active: Vec<(InternedPath, bool)>,
-  after_active: Vec<(InternedPath, bool)>,
-  reinstalled: Vec<InternedPath>,
-) -> Vec<InternedPath> {
-  let mut dirs: SlotMap<DirId, InternedPath> = SlotMap::with_key();
-  let mut watches: SlotMap<OsWatchId, NativeWatchEntry> = SlotMap::with_key();
-  for path in entries {
-    let norm = normalize_dir_path(&path);
-    let dir_id = dirs.insert(norm.clone());
-    watches.insert(NativeWatchEntry {
-      dir_id,
-      logical_path: norm.clone(),
-      canonical_path: norm.clone(),
-      watch_path: norm,
-      active: true,
-    });
-  }
-  let to_map = |list: Vec<(InternedPath, bool)>| -> InternedPathMap<RecursiveMode> {
-    list
-      .into_iter()
-      .map(|(p, rec)| {
-        (
-          normalize_dir_path(&p),
-          if rec {
-            RecursiveMode::Recursive
-          } else {
-            RecursiveMode::NonRecursive
-          },
-        )
-      })
-      .collect()
-  };
-  let before_map = to_map(before_active);
-  let after_map = to_map(after_active);
-  let reinstalled_set: InternedPathSet = reinstalled
-    .into_iter()
-    .map(|p| normalize_dir_path(&p))
-    .collect();
-  let before = snapshot_watch_coverage(&watches, &before_map);
-  let mut out: Vec<InternedPath> =
-    collect_transitioned_dirs(&before, &watches, &after_map, &reinstalled_set)
-      .into_iter()
-      .filter_map(|id| dirs.get(id).cloned())
-      .collect();
-  out.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-  out
 }
 
 #[cfg(target_os = "windows")]
@@ -122,44 +56,6 @@ impl NativeReducePlanProbe {
       .source
       .flush_plan()
       .map_err(|mut errs| errs.remove(0).1)
-  }
-
-  pub fn watched_paths(&self) -> Vec<InternedPath> {
-    use crate::event_source::WatchEventSource;
-    self.source.watched_paths()
-  }
-
-  pub fn is_covered_by_recursive(&self, handle: ProbeWatchHandle) -> bool {
-    use crate::event_source::WatchEventSource;
-    self.source.is_covered_by_recursive(handle.watch_id)
-  }
-
-  pub async fn recv_entry_for_dir(
-    &mut self,
-    handle: ProbeWatchHandle,
-    timeout: std::time::Duration,
-  ) -> Option<(Option<String>, crate::FsEventKind)> {
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-      let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-      if remaining.is_zero() {
-        return None;
-      }
-      let ev = tokio::time::timeout(remaining, self.rx.recv())
-        .await
-        .ok()??;
-      if let OsEvent::Entry {
-        dir_id,
-        filename,
-        kind,
-        ..
-      } = ev
-        && dir_id == handle.dir_id
-        && filename.is_some()
-      {
-        return Some((filename, kind));
-      }
-    }
   }
 
   pub fn drain_rescan_dirs(&mut self) -> Vec<ProbeWatchHandle> {

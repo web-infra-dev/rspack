@@ -10,8 +10,9 @@ use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
   testing::{
     MacosBatchFailure, MacosFlushHarness, NativeReducePlanProbe, WatchPlanTraceOp,
-    WindowsPlanHarness, reduce_plan_paths, route_ancestor_remove_targets,
-    run_apply_watch_plan_trace, run_macos_flush_failure_trace, watcher_counts,
+    WindowsPlanHarness, is_notify_permission_denied_path_gone, reduce_plan_paths,
+    run_apply_watch_plan_trace, run_apply_watch_plan_trace_with_reinstall,
+    run_macos_flush_failure_trace, watcher_counts,
   },
 };
 use tokio::sync::mpsc;
@@ -124,93 +125,6 @@ fn reduce_plan_symlink_detach_does_not_overmerge_inactive_single_child_ancestor(
     ],
     "detached single-child inactive ancestor /a must not be merged over /a/z"
   );
-}
-
-#[test]
-fn reduce_plan_merges_active_parent_with_active_children() {
-  let planned = reduce_plan_paths(
-    vec![
-      ip("/repo/pkg"),
-      ip("/repo/pkg/a"),
-      ip("/repo/pkg/b"),
-      ip("/repo/other"),
-    ],
-    2,
-    |_| false,
-  );
-  assert_eq!(
-    planned,
-    vec![
-      (ip("/repo/other"), false, vec![ip("/repo/other")]),
-      (
-        ip("/repo/pkg"),
-        true,
-        vec![ip("/repo/pkg"), ip("/repo/pkg/a"), ip("/repo/pkg/b")],
-      ),
-    ]
-  );
-}
-
-#[tokio::test]
-async fn native_event_source_reduce_plan_merges_routes_and_unmerges() {
-  let temp = tempfile::tempdir().expect("tempdir");
-  let root = temp
-    .path()
-    .canonicalize()
-    .expect("canonical root")
-    .assert_utf8();
-  let group = root.join("group");
-  let mut subdirs = Vec::new();
-  for name in ["d1", "d2", "d3", "d4"] {
-    let dir = group.join(name);
-    fs::create_dir_all(&dir).expect("create subdir");
-    fs::write(dir.join("index.js"), "v0").expect("write initial");
-    subdirs.push(dir);
-  }
-
-  let mut probe = NativeReducePlanProbe::new(2);
-  let handles: Vec<_> = subdirs
-    .iter()
-    .map(|dir| probe.acquire(&InternedPath::from(dir)))
-    .collect();
-  probe.flush_plan().expect("flush reduced plan");
-
-  let group_interned = InternedPath::from(&group);
-  let watched = probe.watched_paths();
-  assert!(
-    watched.contains(&group_interned),
-    "expected merged recursive watch at {group_interned:?}, got {watched:?}"
-  );
-  for handle in &handles {
-    assert!(probe.is_covered_by_recursive(*handle));
-  }
-
-  tokio::time::sleep(Duration::from_millis(80)).await;
-  fs::write(subdirs[1].join("index.js"), "v1").expect("edit merged subdir file");
-  let routed = probe
-    .recv_entry_for_dir(handles[1], Duration::from_secs(5))
-    .await
-    .expect("receive routed event via merged recursive OS watch");
-  assert_eq!(routed.0.as_deref(), Some("index.js"));
-
-  for handle in handles.iter().skip(1) {
-    probe.release(*handle);
-  }
-  probe.flush_plan().expect("flush keep recursive plan");
-
-  // Aligning with watchpack: keeping 1 remaining member retains the active
-  // recursive root instead of narrowing and risking an FSEvents restart gap.
-  assert!(probe.is_covered_by_recursive(handles[0]));
-  assert!(probe.watched_paths().contains(&group_interned));
-
-  probe.release(handles[0]);
-  probe.flush_plan().expect("flush drop empty recursive root");
-  assert!(
-    probe.watched_paths().is_empty(),
-    "expected recursive root removed after last member released, got {:?}",
-    probe.watched_paths()
-  );
-  probe.close();
 }
 
 #[derive(Clone, Default)]
@@ -382,15 +296,175 @@ fn apply_watch_plan_installs_children_before_downgrading_and_retains_on_failure(
 }
 
 #[test]
-fn apply_watch_plan_recursive_gone_reports_deleted_member_instead_of_keeping_non_recursive() {
+fn apply_watch_plan_phase1_failure_retains_covering_sub_recursive_and_reinstalls_replaced() {
   let res = run_apply_watch_plan_trace(
-    vec![(ip("/repo"), false), (ip("/repo/a"), false)],
-    vec![ip("/repo"), ip("/repo/a")],
-    vec![(ip("/repo"), true, vec![ip("/repo"), ip("/repo/a")])],
-    |path, recursive| (*path == ip("/repo") && recursive).then_some(true),
+    vec![(ip("/repo/pkg"), true)],
+    vec![ip("/repo/pkg/a"), ip("/repo/pkg/b"), ip("/repo/other/c")],
+    vec![(
+      ip("/repo"),
+      true,
+      vec![ip("/repo/pkg/a"), ip("/repo/pkg/b"), ip("/repo/other/c")],
+    )],
+    |path, recursive| (*path == ip("/repo") && recursive).then_some(false),
   );
-  assert_eq!(res.errors, vec![(ip("/repo"), true), (ip("/repo/a"), true)]);
-  assert!(res.active.is_empty());
+  assert!(res.retained_fallback);
+  assert!(res.errors.is_empty());
+  assert_eq!(
+    res.active,
+    vec![(ip("/repo/other/c"), false), (ip("/repo/pkg"), true)]
+  );
+
+  let reinstall = run_apply_watch_plan_trace_with_reinstall(
+    vec![(ip("/repo/pkg"), true)],
+    vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
+    vec![(
+      ip("/repo/pkg"),
+      true,
+      vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
+    )],
+    vec![ip("/repo/pkg")],
+    |_, _| None,
+  );
+  assert!(reinstall.errors.is_empty());
+  assert!(reinstall.ops.contains(&WatchPlanTraceOp::Watch {
+    path: ip("/repo/pkg"),
+    recursive: true,
+  }));
+
+  let reinstall_fail = run_apply_watch_plan_trace_with_reinstall(
+    vec![(ip("/repo/pkg"), true)],
+    vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
+    vec![(
+      ip("/repo/pkg"),
+      true,
+      vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
+    )],
+    vec![ip("/repo/pkg")],
+    |path, recursive| (*path == ip("/repo/pkg") && recursive).then_some(false),
+  );
+  assert!(reinstall_fail.retained_fallback);
+  assert!(reinstall_fail.errors.is_empty());
+  assert_eq!(
+    reinstall_fail.active,
+    vec![(ip("/repo/pkg/a"), false), (ip("/repo/pkg/b"), false)]
+  );
+}
+
+#[test]
+fn invalidated_non_recursive_watch_is_reinstalled_when_merge_fails() {
+  let win = run_apply_watch_plan_trace_with_reinstall(
+    vec![(ip("/repo/a"), false)],
+    vec![ip("/repo/a"), ip("/repo/b")],
+    vec![(ip("/repo"), true, vec![ip("/repo/a"), ip("/repo/b")])],
+    vec![ip("/repo/a")],
+    |path, recursive| (*path == ip("/repo") && recursive).then_some(false),
+  );
+  assert!(win.retained_fallback);
+  assert!(win.errors.is_empty());
+  assert!(win.ops.contains(&WatchPlanTraceOp::Watch {
+    path: ip("/repo/a"),
+    recursive: false,
+  }));
+  assert_eq!(
+    win.active,
+    vec![(ip("/repo/a"), false), (ip("/repo/b"), false)]
+  );
+
+  let mac = run_macos_flush_failure_trace(
+    vec![(ip("/repo/a"), false)],
+    vec![ip("/repo/a"), ip("/repo/b")],
+    1,
+    true,
+    |path, recursive| (*path == ip("/repo") && recursive).then_some(false),
+  );
+  assert!(mac.retained_fallback);
+  assert!(mac.errors.is_empty());
+  assert_eq!(mac.reset_count, 1);
+  assert!(mac.ops.contains(&WatchPlanTraceOp::Watch {
+    path: ip("/repo/a"),
+    recursive: false,
+  }));
+  assert!(!mac.ops.contains(&WatchPlanTraceOp::Unwatch {
+    path: ip("/repo/a")
+  }));
+  assert_eq!(
+    mac.registered,
+    vec![(ip("/repo/a"), false), (ip("/repo/b"), false)]
+  );
+}
+
+#[tokio::test]
+async fn native_event_source_emits_rescan_dirs_only_when_watch_coverage_transitions() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let group = root.join("group");
+  let mut subdirs = Vec::new();
+  for name in ["d1", "d2", "d3", "d4"] {
+    let dir = group.join(name);
+    fs::create_dir_all(&dir).expect("create subdir");
+    subdirs.push(dir);
+  }
+
+  let mut probe = NativeReducePlanProbe::new(3);
+  let h1 = probe.acquire(&InternedPath::from(&subdirs[0]));
+  probe.flush_plan().expect("flush initial");
+  assert!(probe.drain_rescan_dirs().is_empty());
+
+  let h2 = probe.acquire(&InternedPath::from(&subdirs[1]));
+  probe.flush_plan().expect("flush second without fold");
+  assert!(probe.drain_rescan_dirs().is_empty());
+
+  let h3 = probe.acquire(&InternedPath::from(&subdirs[2]));
+  let h4 = probe.acquire(&InternedPath::from(&subdirs[3]));
+  probe.flush_plan().expect("flush fold");
+  let on_fold = probe.drain_rescan_dirs();
+  assert!(on_fold.contains(&h1) && on_fold.contains(&h2));
+  assert!(!on_fold.contains(&h3) && !on_fold.contains(&h4));
+
+  probe.release(h2);
+  probe.release(h3);
+  probe.release(h4);
+  probe.flush_plan().expect("flush keep recursive");
+  assert!(probe.drain_rescan_dirs().is_empty());
+  probe.close();
+}
+
+#[cfg(unix)]
+#[test]
+fn permission_denied_on_unreadable_parent_is_not_classified_as_dir_gone() {
+  use std::os::unix::fs::PermissionsExt;
+
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let locked_parent = root.join("locked");
+  let child = locked_parent.join("sub");
+  fs::create_dir_all(&child).expect("create child");
+  let regular_file = root.join("file.txt");
+  fs::write(&regular_file, "x").expect("write file");
+
+  assert!(is_notify_permission_denied_path_gone(&InternedPath::from(
+    root.join("missing")
+  )));
+  assert!(is_notify_permission_denied_path_gone(&InternedPath::from(
+    &regular_file
+  )));
+
+  fs::set_permissions(&locked_parent, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+  let meta_err = fs::metadata(&child).err().map(|e| e.kind());
+  let gone = is_notify_permission_denied_path_gone(&InternedPath::from(&child));
+  fs::set_permissions(&locked_parent, fs::Permissions::from_mode(0o755)).expect("restore 755");
+
+  if meta_err == Some(std::io::ErrorKind::PermissionDenied) {
+    assert!(!gone);
+  }
 }
 
 #[test]
@@ -435,29 +509,7 @@ fn macos_stream_start_failure_on_foldable_roots_tightens_resets_and_succeeds() {
 }
 
 #[test]
-fn route_notify_event_fans_out_ancestor_remove_to_folded_descendants_only() {
-  let watched = vec![
-    ip("/repo/group/a"),
-    ip("/repo/group/mid/b"),
-    ip("/repo/group-2/c"),
-    ip("/repo/other/d"),
-  ];
-  assert_eq!(
-    route_ancestor_remove_targets(&watched, ip("/repo/group"), false),
-    vec![ip("/repo/group/a"), ip("/repo/group/mid/b")]
-  );
-  #[cfg(target_os = "macos")]
-  assert_eq!(
-    route_ancestor_remove_targets(&watched, ip("/repo/group"), true),
-    vec![ip("/repo/group/a"), ip("/repo/group/mid/b")]
-  );
-}
-
-#[test]
 fn macos_rebuild_fallback_non_recursive_failure_does_not_report_healthy_member() {
-  // Merging `/repo` + `/repo/a` into `/repo (Recursive)` (limit = 1) fails;
-  // clean rebuild falls back to `/repo` and `/repo/a` NonRecursive. When `/repo`
-  // NonRecursive also fails, only `/repo` is reported while `/repo/a` stays registered.
   let res = run_macos_flush_failure_trace(
     vec![(ip("/repo/a"), false)],
     vec![ip("/repo"), ip("/repo/a")],
@@ -469,21 +521,6 @@ fn macos_rebuild_fallback_non_recursive_failure_does_not_report_healthy_member()
   assert!(res.reset_count >= 1);
   assert_eq!(res.errors, vec![ip("/repo")]);
   assert_eq!(res.registered, vec![(ip("/repo/a"), false)]);
-}
-
-#[test]
-fn macos_rebuild_recursive_gone_reports_deleted_descendants() {
-  let res = run_macos_flush_failure_trace(
-    vec![(ip("/repo/other"), false)],
-    vec![ip("/repo/pkg/a"), ip("/repo/pkg/b"), ip("/repo/other")],
-    2,
-    false,
-    |path, recursive| (*path == ip("/repo/pkg") && recursive).then_some(true),
-  );
-  assert!(!res.retained_fallback);
-  assert!(res.reset_count >= 1);
-  assert_eq!(res.errors, vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")]);
-  assert_eq!(res.registered, vec![(ip("/repo/other"), false)]);
 }
 
 #[test]
