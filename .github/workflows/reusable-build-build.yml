@@ -122,7 +122,7 @@ jobs:
           command -v clang
           clang --version
 
-      - name: Build ${{ inputs.target }}
+      - name: Build Linux GNU with clang
         if: ${{ inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'aarch64-unknown-linux-gnu' }}
         run: RUST_TARGET=${{ inputs.target }} USE_NAPI_CROSS=1 pnpm build:binding:${{ inputs.profile }}
         env:
@@ -139,7 +139,7 @@ jobs:
           export AR_riscv64gc_unknown_linux_gnu=riscv64-linux-gnu-ar
           RUST_TARGET=riscv64gc-unknown-linux-gnu pnpm build:binding:${{ inputs.profile }}
 
-      - name: Build ${{ inputs.target }}
+      - name: Build Linux musl with Zig
         if: >-
           inputs.target == 'x86_64-unknown-linux-musl' ||
           inputs.target == 'aarch64-unknown-linux-musl' ||
@@ -148,14 +148,14 @@ jobs:
         env:
           TARGET_CC: clang
 
-      - name: Build ${{ inputs.target }}
+      - name: Build Linux GNU with clang-15
         if: ${{ inputs.target == 'powerpc64le-unknown-linux-gnu' || inputs.target == 's390x-unknown-linux-gnu' }}
         run: RUST_TARGET=${{ inputs.target }} USE_NAPI_CROSS=1 pnpm build:binding:${{ inputs.profile }}
         env:
           TARGET_CC: clang-15
 
       # Windows
-      - name: Build ${{ inputs.target }}
+      - name: Build Windows without plugins
         if: ${{ inputs.target == 'i686-pc-windows-msvc' || inputs.target == 'aarch64-pc-windows-msvc' }}
         run: RUST_TARGET=${{ inputs.target }} DISABLE_PLUGIN=1 pnpm build:binding:${{ inputs.profile }}
 
