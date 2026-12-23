@@ -11,10 +11,10 @@ use rspack_intern::Atom;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 
 use crate::{
-  AsyncDependenciesBlock, AsyncDependenciesBlockIdentifier, AsyncDependenciesBlockIdentifierMap,
-  AsyncDependenciesBlockRef, AsyncModulesArtifact, Compilation, DependenciesBlock, Dependency,
-  ExportInfo, ImportedByDeferModulesArtifact, ModuleGraphCacheArtifact, RuntimeSpec,
-  SideEffectsStateArtifact, UsedNameItem,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, AsyncDependenciesBlockIdMap,
+  AsyncDependenciesBlockIndex, AsyncDependenciesBlockRef, AsyncModulesArtifact, Compilation,
+  DependenciesBlock, Dependency, ExportInfo, ImportedByDeferModulesArtifact,
+  ModuleGraphCacheArtifact, RuntimeSpec, SideEffectsStateArtifact, UsedNameItem,
 };
 mod module;
 pub use module::*;
@@ -83,9 +83,9 @@ impl DependencyMetaMap {
 
 #[derive(Debug, Default, Clone)]
 pub struct DependencyParents {
-  pub block: Option<AsyncDependenciesBlockIdentifier>,
+  pub block: Option<AsyncDependenciesBlockIndex>,
   pub module: ModuleIdentifier,
-  pub index_in_block: usize,
+  pub index_in_block: u32,
 }
 
 #[derive(Debug, Default)]
@@ -137,8 +137,8 @@ pub(crate) struct ModuleGraphData {
   dependencies: rollback::DenseDependencyIdMap<DependencyRef>,
   /// Current make-stage deferrals, kept with the graph across incremental rebuilds.
   lazy_dependencies: FxHashSet<DependencyId>,
-  /// AsyncDependenciesBlocks indexed by `AsyncDependenciesBlockIdentifier`.
-  blocks: AsyncDependenciesBlockIdentifierMap<AsyncDependenciesBlockRef>,
+  /// AsyncDependenciesBlocks indexed by `AsyncDependenciesBlockId`.
+  blocks: AsyncDependenciesBlockIdMap<AsyncDependenciesBlockRef>,
 
   /// Dependency_id to parent module identifier and parent block
   ///
@@ -373,7 +373,7 @@ impl ModuleGraph {
   ) -> Option<BuildDependency> {
     let original_module_identifier = self.get_parent_module(dep_id).copied();
     let module_identifier = self.module_identifier_by_dependency_id(dep_id).copied();
-    let parent_block = self.get_parent_block(dep_id).copied();
+    let parent_block = self.get_parent_block(dep_id);
 
     if force {
       assert!(
@@ -430,7 +430,7 @@ impl ModuleGraph {
   pub fn revoke_module(&mut self, module_id: &ModuleIdentifier) -> Vec<BuildDependency> {
     let mut blocks = self
       .module_by_identifier(module_id)
-      .map_or_default(|m| Vec::from(m.get_blocks()));
+      .map_or_default(|m| m.get_block_ids().copied().collect::<Vec<_>>());
 
     let (incoming_connections, all_dependencies) = self
       .module_graph_module_by_identifier(module_id)
@@ -451,7 +451,7 @@ impl ModuleGraph {
 
     while let Some(block_id) = blocks.pop() {
       if let Some(block) = self.inner.blocks.remove(&block_id) {
-        blocks.extend_from_slice(block.get_blocks());
+        blocks.extend(block.get_block_ids().copied());
       }
     }
 
@@ -604,7 +604,8 @@ impl ModuleGraph {
   }
 
   pub fn add_block(&mut self, block: AsyncDependenciesBlockRef) {
-    self.inner.blocks.insert(block.identifier(), block);
+    let previous = self.inner.blocks.insert(block.identifier(), block);
+    debug_assert!(previous.is_none(), "duplicate async block slot");
   }
 
   pub fn set_parents(&mut self, dependency_id: DependencyId, parents: DependencyParents) {
@@ -624,15 +625,12 @@ impl ModuleGraph {
   }
 
   #[inline]
-  pub fn get_parent_block(
-    &self,
-    dependency_id: &DependencyId,
-  ) -> Option<&AsyncDependenciesBlockIdentifier> {
-    self
-      .inner
-      .dependency_id_to_parents
-      .get(dependency_id)
-      .and_then(|p| p.block.as_ref())
+  pub fn get_parent_block(&self, dependency_id: &DependencyId) -> Option<AsyncDependenciesBlockId> {
+    let parents = self.inner.dependency_id_to_parents.get(dependency_id)?;
+    Some(AsyncDependenciesBlockId::from_parts(
+      parents.module,
+      parents.block?,
+    ))
   }
 
   #[inline]
@@ -641,20 +639,17 @@ impl ModuleGraph {
       .inner
       .dependency_id_to_parents
       .get(dependency_id)
-      .map(|p| p.index_in_block)
+      .map(|p| p.index_in_block as usize)
   }
 
   pub fn block_by_id(
     &self,
-    block_id: &AsyncDependenciesBlockIdentifier,
+    block_id: &AsyncDependenciesBlockId,
   ) -> Option<&AsyncDependenciesBlock> {
     self.inner.blocks.get(block_id).map(AsRef::as_ref)
   }
 
-  pub fn block_by_id_expect(
-    &self,
-    block_id: &AsyncDependenciesBlockIdentifier,
-  ) -> &AsyncDependenciesBlock {
+  pub fn block_by_id_expect(&self, block_id: &AsyncDependenciesBlockId) -> &AsyncDependenciesBlock {
     self
       .inner
       .blocks
@@ -662,7 +657,7 @@ impl ModuleGraph {
       .expect("should insert block before get it")
   }
 
-  pub fn blocks(&self) -> &AsyncDependenciesBlockIdentifierMap<AsyncDependenciesBlockRef> {
+  pub fn blocks(&self) -> &AsyncDependenciesBlockIdMap<AsyncDependenciesBlockRef> {
     &self.inner.blocks
   }
 

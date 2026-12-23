@@ -12,7 +12,7 @@ inputs:
   include-hidden-files:
     description: 'Allow upload hidden files'
     default: false
-    require: false
+    required: false
 
 runs:
   using: composite

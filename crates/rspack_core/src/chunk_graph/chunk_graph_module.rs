@@ -15,10 +15,9 @@ use smallvec::SmallVec;
 use ustr::Ustr;
 
 use crate::{
-  AsyncDependenciesBlockIdentifier, ChunkByUkey, ChunkGraph, ChunkGroup, ChunkGroupByUkey,
-  ChunkGroupUkey, ChunkUkey, Compilation, ExternalModule, Module, ModuleGraph, ModuleIdentifier,
-  ModuleIdsArtifact, RuntimeGlobals, RuntimeSpec, RuntimeSpecMap, RuntimeSpecSet, for_each_runtime,
-  get_runtime_key,
+  AsyncDependenciesBlockId, ChunkByUkey, ChunkGraph, ChunkGroup, ChunkGroupByUkey, ChunkGroupUkey,
+  ChunkUkey, Compilation, ExternalModule, Module, ModuleGraph, ModuleIdentifier, ModuleIdsArtifact,
+  RuntimeGlobals, RuntimeSpec, RuntimeSpecMap, RuntimeSpecSet, for_each_runtime, get_runtime_key,
 };
 
 pub type ModuleIdMap<V> =
@@ -151,10 +150,6 @@ impl ChunkGraph {
       chunk_graph_chunk.modules.remove(&module_identifier);
       chunk_graph_chunk.entry_modules.remove(&module_identifier);
     }
-
-    self
-      .block_to_chunk_group_ukey
-      .remove(&module_identifier.into());
   }
 
   pub fn is_module_in_chunk(
@@ -289,7 +284,7 @@ impl ChunkGraph {
 
   pub fn get_block_chunk_group<'a>(
     &self,
-    block: &AsyncDependenciesBlockIdentifier,
+    block: &AsyncDependenciesBlockId,
     chunk_group_by_ukey: &'a ChunkGroupByUkey,
   ) -> Option<&'a ChunkGroup> {
     self
@@ -300,7 +295,7 @@ impl ChunkGraph {
 
   pub fn connect_block_and_chunk_group(
     &mut self,
-    block: AsyncDependenciesBlockIdentifier,
+    block: AsyncDependenciesBlockId,
     chunk_group: ChunkGroupUkey,
   ) {
     self.block_to_chunk_group_ukey.insert(block, chunk_group);

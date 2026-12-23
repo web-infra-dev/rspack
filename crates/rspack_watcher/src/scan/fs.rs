@@ -2,7 +2,11 @@ use std::{io::ErrorKind, time::SystemTime};
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 
-use crate::{graph::FileLink, paths::os_dir_path, time::metadata_mtime};
+use crate::{
+  graph::{FileLink, engine_effects::is_path_missing_error},
+  paths::os_dir_path,
+  time::metadata_mtime,
+};
 
 pub(super) const EBUSY_MAX_RETRIES: u32 = 5;
 
@@ -14,6 +18,7 @@ pub(super) enum ScannedEntryKind {
     birthtime: SystemTime,
     mtime: Option<SystemTime>,
   },
+  Unreadable,
 }
 
 pub(super) struct ScannedEntry {
@@ -93,7 +98,19 @@ fn stat_scanned_entry(
   follow_target_mtime: bool,
 ) -> Option<ScannedEntry> {
   let os_path = os_dir_path(&path);
-  let own = std::fs::symlink_metadata(&*os_path).ok()?;
+  let own = match std::fs::symlink_metadata(&*os_path) {
+    Ok(meta) => meta,
+    Err(err) if is_path_missing_error(&err) => return None,
+    Err(_) => {
+      return Some(ScannedEntry {
+        is_symlink: false,
+        link_target: None,
+        dir_link_real_path: None,
+        path,
+        kind: ScannedEntryKind::Unreadable,
+      });
+    }
+  };
   let is_symlink = own.file_type().is_symlink();
 
   let link_target = if is_symlink && let Some(real_dir) = real_dir {
@@ -217,11 +234,11 @@ pub(super) fn stat_accepted_entries(
   real_dir: Option<&PathBuf>,
   paths: Vec<InternedPath>,
   watched_paths: &rspack_paths::InternedPathSet,
-  follow_symlinks: bool,
+  follow_watched_symlink_target_mtime: bool,
 ) -> Vec<ScannedEntry> {
   let mut entries = Vec::with_capacity(paths.len());
   for path in paths {
-    let follow_target_mtime = !follow_symlinks && watched_paths.contains(&path);
+    let follow_target_mtime = follow_watched_symlink_target_mtime && watched_paths.contains(&path);
     if let Some(entry) = stat_scanned_entry(real_dir, path, follow_target_mtime) {
       entries.push(entry);
     }

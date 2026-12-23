@@ -76,7 +76,6 @@ pub(crate) struct DirNode {
   pub(crate) nested_watching: bool,
   pub(crate) watch_depth: i64,
   pub(crate) exists: bool,
-  pub(crate) unreadable: bool,
   pub(crate) listed: bool,
   pub(crate) is_symlink_dir: bool,
   pub(crate) removal_reported: bool,
@@ -113,7 +112,6 @@ impl DirNode {
       nested_watching: false,
       watch_depth: -1,
       exists,
-      unreadable: false,
       listed: false,
       is_symlink_dir,
       removal_reported: false,
@@ -223,27 +221,6 @@ impl DirNode {
         subs
           .get(id)
           .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::ParentGuard { .. }))
-      })
-    })
-  }
-
-  pub(crate) fn has_missing_sub(
-    &self,
-    entry: &InternedPath,
-    subs: &SlotMap<SubId, Subscription>,
-  ) -> bool {
-    self.entry_subs.get(entry).is_some_and(|list| {
-      list.iter().any(|&id| {
-        subs.get(id).is_some_and(|s| {
-          s.is_active()
-            && matches!(
-              s.consumer,
-              SubConsumer::ExternalEntry {
-                kind: super::ExternalEntryKind::Missing,
-                ..
-              }
-            )
-        })
       })
     })
   }

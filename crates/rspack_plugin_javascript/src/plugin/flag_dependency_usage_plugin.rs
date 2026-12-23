@@ -6,7 +6,7 @@ use std::{
 use rayon::prelude::*;
 use rspack_collections::IdentifierMap;
 use rspack_core::{
-  AsyncDependenciesBlockIdentifier, BuildMetaExportsType, CanInlineUse, Compilation,
+  AsyncDependenciesBlockId, BuildMetaExportsType, CanInlineUse, Compilation,
   CompilationOptimizeDependencies, ConnectionState, ContextTypePrefix, DependenciesBlock,
   DependencyId, DependencyType, ExportsInfo, ExportsInfoArtifact, ExportsInfoData, GroupOptions,
   ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
@@ -40,7 +40,7 @@ struct ModuleTasks {
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 enum ModuleOrAsyncDependenciesBlock {
   Module(ModuleIdentifier),
-  AsyncDependenciesBlock(AsyncDependenciesBlockIdentifier),
+  AsyncDependenciesBlock(AsyncDependenciesBlockId),
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +83,9 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     let mut module_graph = self.build_module_graph_artifact.get_module_graph_mut();
     self.exports_info_artifact.reset_all_exports_info_used();
 
+    self
+      .exports_info_module_map
+      .reserve(module_graph.modules_len());
     for (_, mgm) in module_graph.module_graph_modules() {
       self.exports_info_module_map.insert(
         self
@@ -139,10 +142,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     }
 
     loop {
-      let mut batch = vec![];
-      while let Some(task) = q.dequeue() {
-        batch.push(task);
-      }
+      let batch = q.drain().collect::<Vec<_>>();
 
       self.compilation.module_graph_cache_artifact.freeze();
       let module_graph = self.build_module_graph_artifact.get_module_graph();
@@ -662,7 +662,7 @@ fn merge_referenced_exports(
 
 #[allow(clippy::too_many_arguments)]
 fn collect_active_dependencies(
-  mut block_id: ModuleOrAsyncDependenciesBlock,
+  block_id: ModuleOrAsyncDependenciesBlock,
   runtime: &SharedRuntimeSpec,
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
@@ -675,21 +675,20 @@ fn collect_active_dependencies(
   let mut queue = VecDeque::new();
   dependencies.clear();
   let runtime_spec = runtime.as_deref();
+  let mut current = match block_id {
+    ModuleOrAsyncDependenciesBlock::Module(module) => {
+      let block = module_graph
+        .module_by_identifier(&module)
+        .expect("should have module");
+      (block.get_blocks(), block.get_dependency_ids())
+    }
+    ModuleOrAsyncDependenciesBlock::AsyncDependenciesBlock(id) => {
+      let block = module_graph.block_by_id_expect(&id);
+      (block.get_blocks(), block.get_dependency_ids())
+    }
+  };
   loop {
-    let (blocks, block_dependencies) = match block_id {
-      ModuleOrAsyncDependenciesBlock::Module(module) => {
-        let block = module_graph
-          .module_by_identifier(&module)
-          .expect("should have module");
-        (block.get_blocks(), block.get_dependency_ids())
-      }
-      ModuleOrAsyncDependenciesBlock::AsyncDependenciesBlock(async_dependencies_block_id) => {
-        let block = module_graph
-          .block_by_id(&async_dependencies_block_id)
-          .expect("should have module");
-        (block.get_blocks(), block.get_dependency_ids())
-      }
-    };
+    let (blocks, block_dependencies) = current;
     for &dep_id in block_dependencies {
       let Some(connection) = module_graph.connection_by_dependency_id(&dep_id) else {
         continue;
@@ -718,27 +717,22 @@ fn collect_active_dependencies(
       }
       dependencies.push((dep_id, *connection.module_identifier()));
     }
-    for block_id in blocks {
-      let block = module_graph
-        .block_by_id(block_id)
-        .expect("should have block");
+    for block in blocks {
       if !global && let Some(GroupOptions::Entrypoint(options)) = block.get_group_options() {
         let runtime = RuntimeSpec::from_entry_options(options).map(Arc::new);
         q.push((
-          ModuleOrAsyncDependenciesBlock::AsyncDependenciesBlock(*block_id),
+          ModuleOrAsyncDependenciesBlock::AsyncDependenciesBlock(block.identifier()),
           runtime,
           true,
         ));
       } else {
-        queue.push_back(ModuleOrAsyncDependenciesBlock::AsyncDependenciesBlock(
-          *block_id,
-        ));
+        queue.push_back(block);
       }
     }
     let Some(next) = queue.pop_front() else {
       break;
     };
-    block_id = next;
+    current = (next.get_blocks(), next.get_dependency_ids());
   }
 
   q

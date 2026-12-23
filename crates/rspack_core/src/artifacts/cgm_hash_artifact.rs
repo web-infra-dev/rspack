@@ -15,6 +15,10 @@ impl ArtifactExt for CgmHashArtifact {
 }
 
 impl CgmHashArtifact {
+  pub(crate) fn reserve(&mut self, additional: usize) {
+    self.module_to_hashes.reserve(additional);
+  }
+
   pub fn is_empty(&self) -> bool {
     self.module_to_hashes.is_empty()
   }
