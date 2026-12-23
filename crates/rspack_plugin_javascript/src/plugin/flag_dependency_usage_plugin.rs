@@ -83,17 +83,6 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     let mut module_graph = self.build_module_graph_artifact.get_module_graph_mut();
     self.exports_info_artifact.reset_all_exports_info_used();
 
-    self
-      .exports_info_module_map
-      .reserve(module_graph.modules_len());
-    for (_, mgm) in module_graph.module_graph_modules() {
-      self.exports_info_module_map.insert(
-        self
-          .exports_info_artifact
-          .get_exports_info(&mgm.module_identifier),
-        mgm.module_identifier,
-      );
-    }
     let mut q = Queue::new();
     let mg = &mut *module_graph;
 
@@ -404,6 +393,19 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     }
   }
 
+  fn module_for_exports(&mut self, id: ExportsInfo) -> Option<ModuleIdentifier> {
+    if self.exports_info_module_map.is_empty() {
+      let graph = self.build_module_graph_artifact.get_module_graph();
+      self.exports_info_module_map.reserve(graph.modules_len());
+      for (module, _) in graph.module_graph_modules() {
+        self
+          .exports_info_module_map
+          .insert(self.exports_info_artifact.get_exports_info(module), *module);
+      }
+    }
+    self.exports_info_module_map.get(&id).copied()
+  }
+
   fn process_referenced_module(
     &mut self,
     mgm_exports_info: ExportsInfo,
@@ -500,10 +502,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
                 let current_module = if current_exports_info == mgm_exports_info {
                   Some(module_id)
                 } else {
-                  self
-                    .exports_info_module_map
-                    .get(&current_exports_info)
-                    .copied()
+                  self.module_for_exports(current_exports_info)
                 };
                 if let Some(current_module) = current_module {
                   queue.enqueue((
@@ -527,10 +526,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
               let current_module = if current_exports_info == mgm_exports_info {
                 Some(module_id)
               } else {
-                self
-                  .exports_info_module_map
-                  .get(&current_exports_info)
-                  .copied()
+                self.module_for_exports(current_exports_info)
               };
               if let Some(current_module) = current_module {
                 queue.enqueue((
