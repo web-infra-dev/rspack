@@ -191,12 +191,7 @@ impl DirNode {
           s.is_active()
             && matches!(
               s.consumer,
-              SubConsumer::ExternalEntry {
-                kind: super::ExternalEntryKind::File
-                  | super::ExternalEntryKind::FileHop
-                  | super::ExternalEntryKind::DirHop,
-                ..
-              }
+              SubConsumer::ExternalEntry { kind, .. } if kind.is_file_level()
             )
         })
       })

@@ -33,10 +33,37 @@ pub(crate) enum SubTarget {
 pub(crate) enum ExternalEntryKind {
   File,
   Missing,
+  FileAndMissing,
   /// Intermediate symlink hop for a top-level file or missing subscription.
   FileHop,
   /// Intermediate symlink hop for a top-level directory subscription.
   DirHop,
+}
+
+impl ExternalEntryKind {
+  pub(crate) fn from_membership(in_files: bool, in_missing: bool) -> Option<Self> {
+    match (in_files, in_missing) {
+      (true, true) => Some(Self::FileAndMissing),
+      (true, false) => Some(Self::File),
+      (false, true) => Some(Self::Missing),
+      (false, false) => None,
+    }
+  }
+
+  pub(crate) fn has_missing(self) -> bool {
+    matches!(self, Self::Missing | Self::FileAndMissing)
+  }
+
+  pub(crate) fn is_file_level(self) -> bool {
+    matches!(
+      self,
+      Self::File | Self::FileAndMissing | Self::FileHop | Self::DirHop
+    )
+  }
+
+  pub(crate) fn is_hop(self) -> bool {
+    matches!(self, Self::FileHop | Self::DirHop)
+  }
 }
 
 /// Logical subscription category owned by `WatcherEngine`.
@@ -97,6 +124,19 @@ pub(crate) struct LogicalSub {
   pub(crate) target_sub: Option<SubId>,
   pub(crate) hop_subs: SmallVec<[SubId; 2]>,
   pub(crate) rebind_seq: u64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LogicalEntry {
+  pub(crate) in_files: bool,
+  pub(crate) in_missing: bool,
+  pub(crate) sub: LogicalSub,
+}
+
+impl LogicalEntry {
+  pub(crate) fn entry_kind(&self) -> Option<ExternalEntryKind> {
+    ExternalEntryKind::from_membership(self.in_files, self.in_missing)
+  }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

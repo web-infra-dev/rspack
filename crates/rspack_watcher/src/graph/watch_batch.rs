@@ -9,15 +9,16 @@ use tokio::sync::oneshot;
 
 use super::{
   dir_node::DirNode,
-  engine::{ActiveWatchBatch, WatcherEngine},
+  engine::{ActiveWatchBatch, AttachNotice, DeferredWatchRemovals, WatcherEngine},
   messages::{EngineMsg, ResolvedWatchItem},
   types::{
-    ChangeKind, DirId, ExternalEntryKind, LogicalKind, LogicalSub, ResolvedTargets, SubConsumer,
+    ChangeKind, DirId, ExternalEntryKind, LogicalEntry, LogicalKind, LogicalSub, ResolvedTargets,
+    SubConsumer, SubTarget,
   },
 };
 use crate::{
   IgnoredMatcher, ResolvedEvents,
-  paths::{LogicalPath, os_dir_path},
+  paths::{LogicalPath, LogicalPathMap, os_dir_path},
   time::probe_directory,
 };
 
@@ -62,7 +63,7 @@ impl WatcherEngine {
   ) -> Option<ResolvedEvents> {
     let start_ms = system_time_to_millis(start_time);
     let mut base_dir = None;
-    let mut deferred_close = Vec::new();
+    let mut deferred_close = DeferredWatchRemovals::default();
 
     self.take_removed_logical(
       LogicalKind::File,
@@ -100,7 +101,7 @@ impl WatcherEngine {
       .collect();
     let pure_removal = add_files.is_empty() && add_dirs.is_empty() && add_missing.is_empty();
     let demote_ignore_candidates = if self.ignored.is_async() {
-      self.collect_demote_ignore_candidates(&deferred_close, &add_dirs)
+      self.collect_demote_ignore_candidates(&deferred_close.dirs, &add_dirs)
     } else {
       Vec::new()
     };
@@ -110,20 +111,40 @@ impl WatcherEngine {
       self.recover_absent_readable_dirs();
       for logical in add_files {
         if let Some(resolved) = self.resolve_sync(LogicalKind::File, &logical) {
-          self.attach_resolved_item(LogicalKind::File, logical, resolved, start_ms, false);
+          self.attach_resolved_item(
+            LogicalKind::File,
+            logical,
+            resolved,
+            start_ms,
+            false,
+            &mut deferred_close.entries,
+          );
         }
       }
       for logical in add_dirs {
         if let Some(resolved) = self.resolve_sync(LogicalKind::Directory, &logical) {
-          self.attach_resolved_item(LogicalKind::Directory, logical, resolved, start_ms, false);
+          self.attach_resolved_item(
+            LogicalKind::Directory,
+            logical,
+            resolved,
+            start_ms,
+            false,
+            &mut deferred_close.entries,
+          );
         }
       }
       for logical in add_missing {
         if let Some(resolved) = self.resolve_sync(LogicalKind::Missing, &logical) {
-          self.attach_resolved_item(LogicalKind::Missing, logical, resolved, start_ms, false);
+          self.attach_resolved_item(
+            LogicalKind::Missing,
+            logical,
+            resolved,
+            start_ms,
+            false,
+            &mut deferred_close.entries,
+          );
         }
       }
-      self.suppress_masked_attach_removals();
       self.finish_watch_removals(deferred_close, &InternedPathSet::default());
       self.recover_absent_readable_dirs();
       let events = self.drain_dispatch();
@@ -185,14 +206,31 @@ impl WatcherEngine {
   }
 
   pub(crate) fn on_watch_item_ready(&mut self, batch_id: u64, item: ResolvedWatchItem) {
-    let Some(batch) = self.active_watch_batch.as_mut() else {
-      return;
+    let (start_ms, mut deferred_entries) = {
+      let Some(batch) = self.active_watch_batch.as_mut() else {
+        return;
+      };
+      if batch.batch_id != batch_id {
+        return;
+      }
+      (
+        batch.start_ms,
+        std::mem::take(&mut batch.deferred_close.entries),
+      )
     };
-    if batch.batch_id != batch_id {
-      return;
+    self.attach_resolved_item(
+      item.kind,
+      item.logical,
+      item.resolved,
+      start_ms,
+      false,
+      &mut deferred_entries,
+    );
+    if let Some(batch) = self.active_watch_batch.as_mut()
+      && batch.batch_id == batch_id
+    {
+      batch.deferred_close.entries = deferred_entries;
     }
-    let start_ms = batch.start_ms;
-    self.attach_resolved_item(item.kind, item.logical, item.resolved, start_ms, false);
   }
 
   pub(crate) fn on_watch_batch_done(
@@ -210,7 +248,6 @@ impl WatcherEngine {
       let _ = done.send(());
       return None;
     }
-    self.suppress_masked_attach_removals();
     self.finish_watch_removals(batch.deferred_close, &ignored_demote_paths);
     self.recover_absent_readable_dirs();
     self.dispatch_queue.extend(batch.deferred_initial_missing);
@@ -219,14 +256,32 @@ impl WatcherEngine {
     events
   }
 
-  fn detach_logical_sub(&mut self, sub: &LogicalSub) {
+  fn set_logical_sub_detached(&mut self, sub: &LogicalSub, detached: bool) {
     for sub_id in sub
       .target_sub
       .into_iter()
       .chain(sub.hop_subs.iter().copied())
     {
       if let Some(entry) = self.subs.get_mut(sub_id) {
-        entry.detached = true;
+        entry.detached = detached;
+      }
+    }
+  }
+
+  fn add_logical_missing_norm(&mut self, logical: &LogicalPath) {
+    self
+      .logical_missing_by_norm
+      .entry(logical.normalized_dir())
+      .or_default()
+      .push(logical.clone());
+  }
+
+  fn remove_logical_missing_norm(&mut self, logical: &LogicalPath) {
+    let norm = logical.normalized_dir();
+    if let Some(list) = self.logical_missing_by_norm.get_mut(&norm) {
+      list.retain(|item| item != logical);
+      if list.is_empty() {
+        self.logical_missing_by_norm.remove(&norm);
       }
     }
   }
@@ -236,22 +291,46 @@ impl WatcherEngine {
     kind: LogicalKind,
     removed: &[InternedPath],
     base_dir: &mut Option<PathBuf>,
-    out: &mut Vec<LogicalSub>,
+    out: &mut DeferredWatchRemovals,
   ) {
     for path in removed {
       let logical = absolutize(base_dir, path.clone());
-      if let Some(sub) = self.logical_map_mut(kind).remove(&logical) {
-        if kind == LogicalKind::Missing {
-          let norm = logical.normalized_dir();
-          if let Some(list) = self.logical_missing_by_norm.get_mut(&norm) {
-            list.retain(|item| item != &logical);
-            if list.is_empty() {
-              self.logical_missing_by_norm.remove(&norm);
-            }
+      match kind {
+        LogicalKind::Directory => {
+          if let Some(sub) = self.logical_dirs.remove(&logical) {
+            self.set_logical_sub_detached(&sub, true);
+            out.dirs.push(sub);
           }
         }
-        self.detach_logical_sub(&sub);
-        out.push(sub);
+        LogicalKind::File | LogicalKind::Missing => {
+          let Some(entry) = self.logical_entries.get_mut(&logical) else {
+            continue;
+          };
+          let changed = match kind {
+            LogicalKind::File => std::mem::replace(&mut entry.in_files, false),
+            LogicalKind::Missing => std::mem::replace(&mut entry.in_missing, false),
+            LogicalKind::Directory => unreachable!(),
+          };
+          if !changed {
+            continue;
+          }
+          let remaining_kind = entry.entry_kind();
+          let target_sub = entry.sub.target_sub;
+          if kind == LogicalKind::Missing {
+            self.remove_logical_missing_norm(&logical);
+          }
+          if let Some(next_kind) = remaining_kind {
+            if let Some(sub_id) = target_sub
+              && let Some(sub) = self.subs.get_mut(sub_id)
+              && let SubConsumer::ExternalEntry { kind: sub_kind, .. } = &mut sub.consumer
+            {
+              *sub_kind = next_kind;
+            }
+          } else if let Some(entry) = self.logical_entries.remove(&logical) {
+            self.set_logical_sub_detached(&entry.sub, true);
+            out.entries.insert(logical, entry.sub);
+          }
+        }
       }
     }
   }
@@ -271,6 +350,70 @@ impl WatcherEngine {
     })
   }
 
+  fn try_reuse_entry_sub(
+    &mut self,
+    logical: &LogicalPath,
+    entry_kind: ExternalEntryKind,
+    resolved: &ResolvedTargets,
+    start_ms: u64,
+    suppress_initial_missing: bool,
+    reusable_entries: &mut LogicalPathMap<LogicalSub>,
+  ) -> Option<LogicalSub> {
+    let can_reuse = reusable_entries.get(logical).is_some_and(|sub| {
+      resolved.hops.is_empty()
+        && sub.hop_subs.is_empty()
+        && match (sub.target_sub, &resolved.target) {
+          (Some(sub_id), Some(target)) => self.subs.get(sub_id).is_some_and(|s| {
+            !s.closed && matches!(&s.target, SubTarget::Entry(existing) if existing == target)
+          }),
+          (None, None) => true,
+          _ => false,
+        }
+    });
+    if !can_reuse {
+      return None;
+    }
+    let reused = reusable_entries.remove(logical)?;
+    self.set_logical_sub_detached(&reused, false);
+    if let Some(sub_id) = reused.target_sub {
+      let target_dir_and_entry = self.subs.get_mut(sub_id).and_then(|sub| {
+        sub.start_time = start_ms;
+        if let SubConsumer::ExternalEntry {
+          kind,
+          suppress_initial_missing: suppress,
+          ..
+        } = &mut sub.consumer
+        {
+          *kind = entry_kind;
+          *suppress = suppress_initial_missing;
+        }
+        match &sub.target {
+          SubTarget::Entry(target) => Some((sub.dir, target.clone())),
+          SubTarget::SelfDir { .. } => None,
+        }
+      });
+      if let Some((dir_id, target)) = target_dir_and_entry
+        && let Some((notice_kind, safe_time)) = self.dirs.get(dir_id).and_then(|dw| {
+          dw.check_reused_entry(
+            &target,
+            start_ms,
+            true,
+            entry_kind.has_missing(),
+            suppress_initial_missing,
+          )
+        })
+      {
+        self.attach_notices.push(AttachNotice {
+          sub_id,
+          item: target,
+          kind: notice_kind,
+          safe_time,
+        });
+      }
+    }
+    Some(reused)
+  }
+
   pub(crate) fn attach_resolved_item(
     &mut self,
     kind: LogicalKind,
@@ -278,48 +421,121 @@ impl WatcherEngine {
     resolved: ResolvedTargets,
     start_ms: u64,
     suppress_initial_missing: bool,
+    reusable_entries: &mut LogicalPathMap<LogicalSub>,
   ) {
-    if self.logical_map(kind).contains_key(&logical) {
-      return;
-    }
-    let mut lsub = LogicalSub::default();
     match kind {
       LogicalKind::File | LogicalKind::Missing => {
+        if let Some(existing) = self.logical_entries.get_mut(&logical) {
+          let changed = match kind {
+            LogicalKind::File => !std::mem::replace(&mut existing.in_files, true),
+            LogicalKind::Missing => !std::mem::replace(&mut existing.in_missing, true),
+            LogicalKind::Directory => unreachable!(),
+          };
+          if !changed {
+            return;
+          }
+          let next_kind = existing
+            .entry_kind()
+            .expect("logical entry has at least one membership");
+          let target_sub = existing.sub.target_sub;
+          if kind == LogicalKind::Missing {
+            self.add_logical_missing_norm(&logical);
+          }
+          if let Some(sub_id) = target_sub {
+            let target_dir_and_entry = self.subs.get_mut(sub_id).and_then(|sub| {
+              if let SubConsumer::ExternalEntry { kind: sub_kind, .. } = &mut sub.consumer {
+                *sub_kind = next_kind;
+              }
+              match &sub.target {
+                SubTarget::Entry(target) => Some((sub.dir, target.clone())),
+                SubTarget::SelfDir { .. } => None,
+              }
+            });
+            if let Some((dir_id, target)) = target_dir_and_entry
+              && let Some((notice_kind, safe_time)) = self.dirs.get(dir_id).and_then(|dw| {
+                dw.check_reused_entry(
+                  &target,
+                  start_ms,
+                  false,
+                  next_kind.has_missing(),
+                  suppress_initial_missing,
+                )
+              })
+            {
+              self.attach_notices.push(AttachNotice {
+                sub_id,
+                item: target,
+                kind: notice_kind,
+                safe_time,
+              });
+            }
+          }
+          return;
+        }
+
         let entry_kind = if kind == LogicalKind::File {
           ExternalEntryKind::File
         } else {
           ExternalEntryKind::Missing
         };
-        if let Some(target) = resolved.target
-          && let Some(owner) = DirNode::owner_path(&target)
-        {
-          lsub.target_sub = Some(self.watch_entry(
-            &owner,
-            target,
-            start_ms,
-            SubConsumer::ExternalEntry {
-              kind: entry_kind,
-              logical: logical.clone(),
-              suppress_initial_missing,
-            },
-          ));
-        }
-        for hop in resolved.hops {
-          if let Some(owner) = DirNode::owner_path(&hop) {
-            lsub.hop_subs.push(self.watch_entry(
+        let lsub = if let Some(reused) = self.try_reuse_entry_sub(
+          &logical,
+          entry_kind,
+          &resolved,
+          start_ms,
+          suppress_initial_missing,
+          reusable_entries,
+        ) {
+          reused
+        } else {
+          let mut lsub = LogicalSub::default();
+          if let Some(target) = resolved.target
+            && let Some(owner) = DirNode::owner_path(&target)
+          {
+            lsub.target_sub = Some(self.watch_entry(
               &owner,
-              hop,
+              target,
               start_ms,
               SubConsumer::ExternalEntry {
-                kind: ExternalEntryKind::FileHop,
+                kind: entry_kind,
                 logical: logical.clone(),
-                suppress_initial_missing: false,
+                suppress_initial_missing,
               },
             ));
           }
+          for hop in resolved.hops {
+            if let Some(owner) = DirNode::owner_path(&hop) {
+              lsub.hop_subs.push(self.watch_entry(
+                &owner,
+                hop,
+                start_ms,
+                SubConsumer::ExternalEntry {
+                  kind: ExternalEntryKind::FileHop,
+                  logical: logical.clone(),
+                  suppress_initial_missing: false,
+                },
+              ));
+            }
+          }
+          lsub
+        };
+        if kind == LogicalKind::Missing {
+          self.add_logical_missing_norm(&logical);
         }
+        self.logical_entries.insert(
+          logical,
+          LogicalEntry {
+            in_files: kind == LogicalKind::File,
+            in_missing: kind == LogicalKind::Missing,
+            sub: lsub,
+          },
+        );
       }
       LogicalKind::Directory => {
+        if self.logical_dirs.contains_key(&logical) {
+          return;
+        }
+        let mut lsub = LogicalSub::default();
         if let Some(target) = resolved.target {
           lsub.target_sub = Some(self.watch_dir(
             &target,
@@ -346,16 +562,9 @@ impl WatcherEngine {
             ));
           }
         }
+        self.logical_dirs.insert(logical, lsub);
       }
     }
-    if kind == LogicalKind::Missing {
-      self
-        .logical_missing_by_norm
-        .entry(logical.normalized_dir())
-        .or_default()
-        .push(logical.clone());
-    }
-    self.logical_map_mut(kind).insert(logical, lsub);
   }
 
   pub(crate) fn collect_demote_ignore_candidates(
@@ -413,10 +622,10 @@ impl WatcherEngine {
 
   pub(crate) fn finish_watch_removals(
     &mut self,
-    deferred: Vec<LogicalSub>,
+    deferred: DeferredWatchRemovals,
     ignored_demote_paths: &InternedPathSet,
   ) {
-    for lsub in deferred {
+    for lsub in deferred.dirs {
       if let Some(target_sub) = lsub.target_sub
         && let Some(sub) = self.subs.get(target_sub)
         && matches!(sub.consumer, SubConsumer::ExternalDir { .. })
@@ -424,6 +633,14 @@ impl WatcherEngine {
         let dir_id = sub.dir;
         self.demote_dir_to_active_ancestor(dir_id, ignored_demote_paths);
       }
+      if let Some(sub) = lsub.target_sub {
+        self.close_sub(sub);
+      }
+      for hop in lsub.hop_subs {
+        self.close_sub(hop);
+      }
+    }
+    for lsub in deferred.entries.into_values() {
       if let Some(sub) = lsub.target_sub {
         self.close_sub(sub);
       }
@@ -502,30 +719,6 @@ impl WatcherEngine {
       }
       self.apply_effects(effects);
     }
-  }
-
-  pub(crate) fn suppress_masked_attach_removals(&mut self) {
-    if self.logical_missing.is_empty() {
-      return;
-    }
-    let subs = &self.subs;
-    let logical_missing = &self.logical_missing;
-    let logical_missing_norms = &self.logical_missing_by_norm;
-    self.attach_notices.retain(|notice| {
-      if !matches!(notice.kind, ChangeKind::Unlink | ChangeKind::UnlinkDir) {
-        return true;
-      }
-      let Some(sub) = subs.get(notice.sub_id) else {
-        return true;
-      };
-      match &sub.consumer {
-        SubConsumer::ExternalEntry { logical, .. } => !logical_missing.contains_key(logical),
-        SubConsumer::ExternalDir { logical, .. } => {
-          !logical_missing_norms.contains_key(&logical.normalized_dir())
-        }
-        _ => true,
-      }
-    });
   }
 
   pub(crate) fn recover_absent_readable_dirs(&mut self) {

@@ -142,11 +142,51 @@ pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
   inspect_engine(watcher, |engine| {
     let dir_count = engine.dirs.len();
     let files_sum = engine.dirs.values().map(|dw| dw.files.len()).sum();
-    let logical_len =
-      engine.logical_files.len() + engine.logical_dirs.len() + engine.logical_missing.len();
-    (dir_count, (files_sum, logical_len))
+    (dir_count, (files_sum, engine.logical_len()))
   })
   .unwrap_or((0, (0, 0)))
+}
+
+/// Inspect active external entry subscriptions for an exact entry path as `(sub_id_ffi, kind_tag)` pairs.
+pub fn entry_sub_snapshot(watcher: &FsWatcher, entry: &InternedPath) -> Vec<(u64, &'static str)> {
+  use slotmap::Key;
+
+  let Some(owner) = crate::paths::owner_path(entry) else {
+    return Vec::new();
+  };
+  let entry = entry.clone();
+  inspect_engine(watcher, move |engine| {
+    let Some(&dir_id) = engine.dir_by_path.get(&owner) else {
+      return Vec::new();
+    };
+    let Some(dw) = engine.dirs.get(dir_id) else {
+      return Vec::new();
+    };
+    let Some(sub_ids) = dw.entry_subs.get(&entry) else {
+      return Vec::new();
+    };
+    sub_ids
+      .iter()
+      .filter_map(|&id| {
+        let sub = engine.subs.get(id)?;
+        if !sub.is_active() {
+          return None;
+        }
+        let tag = match sub.consumer {
+          crate::graph::SubConsumer::ExternalEntry { kind, .. } => match kind {
+            crate::graph::ExternalEntryKind::File => "File",
+            crate::graph::ExternalEntryKind::Missing => "Missing",
+            crate::graph::ExternalEntryKind::FileAndMissing => "FileAndMissing",
+            crate::graph::ExternalEntryKind::FileHop => "FileHop",
+            crate::graph::ExternalEntryKind::DirHop => "DirHop",
+          },
+          _ => return None,
+        };
+        Some((id.data().as_ffi(), tag))
+      })
+      .collect()
+  })
+  .unwrap_or_default()
 }
 
 pub fn context_index_len(watcher: &FsWatcher) -> usize {

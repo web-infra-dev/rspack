@@ -11,8 +11,8 @@ use super::{
   injected::InjectedQueue,
   messages::{EngineMsg, WeakEngineTx},
   types::{
-    ChangeKind, DirEvent, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub,
-    RealChain, SubConsumer, SubId, SubTarget, Subscription,
+    ChangeKind, DirEvent, DirId, LiveStatFlags, LogicalEntry, LogicalSub, RealChain, SubConsumer,
+    SubId, SubTarget, Subscription,
   },
 };
 use crate::{
@@ -35,10 +35,16 @@ pub(crate) struct AttachNotice {
   pub(crate) safe_time: u64,
 }
 
+#[derive(Default)]
+pub(crate) struct DeferredWatchRemovals {
+  pub(crate) entries: LogicalPathMap<LogicalSub>,
+  pub(crate) dirs: Vec<LogicalSub>,
+}
+
 pub(crate) struct ActiveWatchBatch {
   pub(crate) batch_id: u64,
   pub(crate) start_ms: u64,
-  pub(crate) deferred_close: Vec<LogicalSub>,
+  pub(crate) deferred_close: DeferredWatchRemovals,
   pub(crate) deferred_initial_missing: Vec<DirEvent>,
 }
 
@@ -69,9 +75,8 @@ pub(crate) struct WatcherEngine {
   pub(crate) dir_by_path: InternedPathMap<DirId>,
   pub(crate) subs: SlotMap<SubId, Subscription>,
 
-  pub(crate) logical_files: LogicalPathMap<LogicalSub>,
+  pub(crate) logical_entries: LogicalPathMap<LogicalEntry>,
   pub(crate) logical_dirs: LogicalPathMap<LogicalSub>,
-  pub(crate) logical_missing: LogicalPathMap<LogicalSub>,
   pub(crate) logical_missing_by_norm: InternedPathMap<Vec<LogicalPath>>,
 
   pub(crate) event_source: Box<dyn WatchEventSource>,
@@ -113,9 +118,8 @@ impl WatcherEngine {
       dirs: SlotMap::with_key(),
       dir_by_path: InternedPathMap::default(),
       subs: SlotMap::with_key(),
-      logical_files: LogicalPathMap::default(),
+      logical_entries: LogicalPathMap::default(),
       logical_dirs: LogicalPathMap::default(),
-      logical_missing: LogicalPathMap::default(),
       logical_missing_by_norm: InternedPathMap::default(),
       event_source,
       scan_scheduler,
@@ -156,24 +160,8 @@ impl WatcherEngine {
     }
   }
 
-  pub(crate) fn logical_map(&self, kind: LogicalKind) -> &LogicalPathMap<LogicalSub> {
-    match kind {
-      LogicalKind::File => &self.logical_files,
-      LogicalKind::Directory => &self.logical_dirs,
-      LogicalKind::Missing => &self.logical_missing,
-    }
-  }
-
-  pub(crate) fn logical_map_mut(&mut self, kind: LogicalKind) -> &mut LogicalPathMap<LogicalSub> {
-    match kind {
-      LogicalKind::File => &mut self.logical_files,
-      LogicalKind::Directory => &mut self.logical_dirs,
-      LogicalKind::Missing => &mut self.logical_missing,
-    }
-  }
-
-  pub(crate) fn has_exact_logical_missing(&self, logical: &LogicalPath) -> bool {
-    self.logical_missing.contains_key(logical)
+  pub(crate) fn logical_len(&self) -> usize {
+    self.logical_entries.len() + self.logical_dirs.len()
   }
 
   pub(crate) fn has_normalized_logical_missing(&self, logical: &LogicalPath) -> bool {
@@ -238,10 +226,7 @@ impl WatcherEngine {
     );
     let is_missing_sub = matches!(
       consumer,
-      SubConsumer::ExternalEntry {
-        kind: ExternalEntryKind::Missing,
-        ..
-      }
+      SubConsumer::ExternalEntry { kind, .. } if kind.has_missing()
     );
     let is_external = matches!(consumer, SubConsumer::ExternalEntry { .. });
     let sub_id = self.subs.insert(Subscription {

@@ -16,6 +16,7 @@ use crate::{
   graph::{
     DirEvent, LogicalKind, SubConsumer, WatcherEngine,
     actor::handle_scan_completed,
+    engine::DeferredWatchRemovals,
     messages::{EngineMsg, WeakEngineTx},
     time_info::collect_time_info_draft,
     watch_batch,
@@ -160,7 +161,7 @@ impl ScanHarness {
       let mut guard = self.inner.lock().expect("scan harness poisoned");
       guard.drain_async_msgs();
 
-      let mut deferred_close = Vec::new();
+      let mut deferred_close = DeferredWatchRemovals::default();
       let mut base_dir_rem = None;
       {
         let engine = &mut guard.engine;
@@ -196,14 +197,19 @@ impl ScanHarness {
             added_missing.push(raw_path);
           }
         }
-        guard
-          .engine
-          .attach_resolved_item(kind, logical, resolved, start_ms, false);
+        guard.engine.attach_resolved_item(
+          kind,
+          logical,
+          resolved,
+          start_ms,
+          false,
+          &mut deferred_close.entries,
+        );
       }
       let demote_candidates = if ignored.is_async() {
         guard
           .engine
-          .collect_demote_ignore_candidates(&deferred_close, &demote_add_dirs)
+          .collect_demote_ignore_candidates(&deferred_close.dirs, &demote_add_dirs)
       } else {
         Vec::new()
       };
@@ -224,7 +230,6 @@ impl ScanHarness {
     }
 
     let mut guard = self.inner.lock().expect("scan harness poisoned");
-    guard.engine.suppress_masked_attach_removals();
     guard
       .engine
       .finish_watch_removals(deferred_close, &ignored_demote_paths);
@@ -468,9 +473,7 @@ impl ScanHarness {
     guard.drain_async_msgs();
     let engine = &guard.engine;
     let files_sum = engine.dirs.values().map(|dw| dw.files.len()).sum();
-    let logical_len =
-      engine.logical_files.len() + engine.logical_dirs.len() + engine.logical_missing.len();
-    (engine.dirs.len(), (files_sum, logical_len))
+    (engine.dirs.len(), (files_sum, engine.logical_len()))
   }
 
   pub fn is_absent_dir(&self, dir: &InternedPath) -> bool {

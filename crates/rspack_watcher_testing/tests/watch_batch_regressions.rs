@@ -7,8 +7,9 @@ use std::{
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
-  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, TimeInfoEntries, TimeInfoEntry,
-  testing::DirectoryAnalyzer,
+  EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
+  TimeInfoEntries, TimeInfoEntry,
+  testing::{DirectoryAnalyzer, entry_sub_snapshot, watcher_counts},
 };
 
 fn intern(path: impl AsRef<Path>) -> InternedPath {
@@ -892,4 +893,355 @@ async fn in_flight_initial_missing_is_deferred_until_async_watch_batch_done() {
     "unexpected aggregated delete for {absent_str}: {:?}",
     rec.agg_deleted
   );
+}
+
+#[tokio::test]
+async fn entry_subscription_reuses_same_sub_across_missing_and_files_transitions() {
+  for is_async in [false, true] {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let root = tmp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+    let file = root.join("shared.js");
+    fs::write(&file, "v0").expect("write shared.js");
+    let file_p = intern(&file);
+
+    let ignored = if is_async {
+      FsWatcherIgnored::Function(Arc::new(|_| {
+        Box::pin(async {
+          tokio::task::yield_now().await;
+          false
+        })
+      }))
+    } else {
+      FsWatcherIgnored::None
+    };
+
+    let recorder = RecordingHandler::default();
+    let watcher = FsWatcher::new(
+      FsWatcherOptions {
+        aggregate_timeout: Some(20),
+        ..Default::default()
+      },
+      ignored,
+    );
+
+    // 1. Register as Missing.
+    watcher
+      .watch(
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::once(file_p.clone()), std::iter::empty()),
+        SystemTime::now(),
+        Box::new(recorder.clone()),
+        Box::new(recorder.clone()),
+      )
+      .await;
+    let snap_missing = entry_sub_snapshot(&watcher, &file_p);
+    assert_eq!(
+      snap_missing.len(),
+      1,
+      "expected 1 entry sub (is_async={is_async}): {snap_missing:?}"
+    );
+    let sub_id = snap_missing[0].0;
+    assert_eq!(snap_missing[0].1, "Missing");
+    assert_eq!(watcher_counts(&watcher).1.1, 1);
+
+    // 2. Add Files while keeping Missing -> upgrades in place to FileAndMissing.
+    watcher
+      .watch(
+        (std::iter::once(file_p.clone()), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        SystemTime::now(),
+        Box::new(recorder.clone()),
+        Box::new(recorder.clone()),
+      )
+      .await;
+    assert_eq!(
+      entry_sub_snapshot(&watcher, &file_p),
+      vec![(sub_id, "FileAndMissing")],
+      "files+missing must share one subscription (is_async={is_async})"
+    );
+    assert_eq!(watcher_counts(&watcher).1.1, 1);
+
+    let (files_before, _) = watcher.collect_time_info_entries();
+    let cached_before = find_entry(&files_before, &file).cloned();
+    assert!(
+      matches!(cached_before, Some(TimeInfoEntry::Entry { .. })),
+      "expected cached Entry before downgrade: {files_before:?}"
+    );
+
+    // 3. Remove Files while retaining Missing -> downgrades in place to Missing.
+    watcher
+      .watch(
+        (std::iter::empty(), std::iter::once(file_p.clone())),
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        SystemTime::now(),
+        Box::new(recorder.clone()),
+        Box::new(recorder.clone()),
+      )
+      .await;
+    assert_eq!(
+      entry_sub_snapshot(&watcher, &file_p),
+      vec![(sub_id, "Missing")],
+      "files removal with retained missing must downgrade in place (is_async={is_async})"
+    );
+    let (files_after_downgrade, _) = watcher.collect_time_info_entries();
+    assert_eq!(
+      find_entry(&files_after_downgrade, &file).cloned(),
+      cached_before,
+      "downgrade must keep cached timestamp (is_async={is_async})"
+    );
+
+    // 4. Same-batch Missing -> Files switch reuses the exact same SubId.
+    watcher
+      .watch(
+        (std::iter::once(file_p.clone()), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::empty(), std::iter::once(file_p.clone())),
+        SystemTime::now(),
+        Box::new(recorder.clone()),
+        Box::new(recorder.clone()),
+      )
+      .await;
+    assert_eq!(
+      entry_sub_snapshot(&watcher, &file_p),
+      vec![(sub_id, "File")],
+      "missing->files must reuse same SubId (is_async={is_async})"
+    );
+
+    // 5. Same-batch Files -> Missing downgrade reuses the exact same SubId and preserves cache.
+    watcher
+      .watch(
+        (std::iter::empty(), std::iter::once(file_p.clone())),
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::once(file_p.clone()), std::iter::empty()),
+        SystemTime::now(),
+        Box::new(recorder.clone()),
+        Box::new(recorder.clone()),
+      )
+      .await;
+    assert_eq!(
+      entry_sub_snapshot(&watcher, &file_p),
+      vec![(sub_id, "Missing")],
+      "files->missing must reuse same SubId (is_async={is_async})"
+    );
+    let (files_after_switch, _) = watcher.collect_time_info_entries();
+    assert_eq!(
+      find_entry(&files_after_switch, &file).cloned(),
+      cached_before,
+      "files->missing must keep cached timestamp (is_async={is_async})"
+    );
+
+    // 6. Unwatching Missing cleans everything up.
+    watcher
+      .watch(
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        (std::iter::empty(), std::iter::once(file_p)),
+        SystemTime::now(),
+        Box::new(recorder.clone()),
+        Box::new(recorder.clone()),
+      )
+      .await;
+    assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+    watcher.close().await.expect("close watcher");
+  }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn trailing_slash_missing_and_file_do_not_merge_entry_subscriptions() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let target = root.join("absent");
+  let target_p = intern(&target);
+  let target_slash_p = InternedPath::from(format!("{}/", target.as_str()));
+
+  let recorder = RecordingHandler::default();
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(20),
+      ..Default::default()
+    },
+    FsWatcherIgnored::None,
+  );
+
+  watcher
+    .watch(
+      (std::iter::once(target_p.clone()), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::once(target_slash_p.clone()), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  let file_snap = entry_sub_snapshot(&watcher, &target_p);
+  let slash_snap = entry_sub_snapshot(&watcher, &target_slash_p);
+  assert_eq!(file_snap.len(), 1);
+  assert_eq!(slash_snap.len(), 1);
+  assert_eq!(file_snap[0].1, "File");
+  assert_eq!(slash_snap[0].1, "Missing");
+  assert_ne!(file_snap[0].0, slash_snap[0].0);
+  assert_eq!(watcher_counts(&watcher).1.1, 2);
+
+  // Adding exact missing merges only with the exact file sub, leaving trailing slash separate.
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::once(target_p.clone()), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+  assert_eq!(
+    entry_sub_snapshot(&watcher, &target_p),
+    vec![(file_snap[0].0, "FileAndMissing")]
+  );
+  assert_eq!(
+    entry_sub_snapshot(&watcher, &target_slash_p),
+    vec![(slash_snap[0].0, "Missing")]
+  );
+  assert_eq!(watcher_counts(&watcher).1.1, 2);
+
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::once(target_p.clone())),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), [target_p, target_slash_p].into_iter()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn async_ignored_missing_to_files_switch_keeps_edit_during_batch() {
+  use tokio::sync::Semaphore;
+
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let file = root.join("live.js");
+  let old = SystemTime::now() - Duration::from_secs(60);
+  fs::write(&file, "v0").expect("write live.js");
+  fs::File::options()
+    .write(true)
+    .open(&file)
+    .expect("open live.js")
+    .set_modified(old)
+    .expect("age live.js");
+  let file_p = intern(&file);
+
+  let entered = Arc::new(Semaphore::new(0));
+  let release = Arc::new(Semaphore::new(0));
+  let gate_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let target = file.clone();
+  let entered_cb = Arc::clone(&entered);
+  let release_cb = Arc::clone(&release);
+  let gate_calls_cb = Arc::clone(&gate_calls);
+
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |candidate: String| {
+    let should_gate = Path::new(&candidate) == target
+      && gate_calls_cb.fetch_add(1, std::sync::atomic::Ordering::AcqRel) == 1;
+    let entered = Arc::clone(&entered_cb);
+    let release = Arc::clone(&release_cb);
+    Box::pin(async move {
+      if should_gate {
+        entered.add_permits(1);
+        let _permit = release.acquire().await.expect("release semaphore closed");
+      }
+      false
+    })
+  }));
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(20),
+      ..Default::default()
+    },
+    ignored,
+  );
+  let first = RecordingHandler::default();
+  let second = RecordingHandler::default();
+
+  watcher
+    .watch(
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::once(file_p.clone()), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(first.clone()),
+      Box::new(first),
+    )
+    .await;
+  let sub_id = entry_sub_snapshot(&watcher, &file_p)[0].0;
+
+  let switch_start = SystemTime::now();
+  let update = watcher.watch(
+    (std::iter::once(file_p.clone()), std::iter::empty()),
+    (std::iter::empty(), std::iter::empty()),
+    (std::iter::empty(), std::iter::once(file_p.clone())),
+    switch_start,
+    Box::new(second.clone()),
+    Box::new(second.clone()),
+  );
+
+  tokio::time::timeout(Duration::from_secs(3), entered.acquire())
+    .await
+    .expect("timed out waiting for async ignored gate")
+    .expect("entered closed")
+    .forget();
+
+  // Edit the file while its subscription is temporarily detached in the async batch.
+  fs::write(&file, "v1-during-switch").expect("edit live.js");
+  watcher.trigger_event(&file_p, FsEventKind::Change);
+  tokio::time::sleep(Duration::from_millis(120)).await;
+
+  release.add_permits(1);
+  tokio::time::timeout(Duration::from_secs(3), update)
+    .await
+    .expect("missing->files async watch batch should finish");
+
+  assert_eq!(
+    entry_sub_snapshot(&watcher, &file_p),
+    vec![(sub_id, "File")]
+  );
+
+  let file_str = file.as_str();
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  loop {
+    let seen = {
+      let rec = second.0.lock().expect("recorder lock poisoned");
+      rec.agg_changed.iter().any(|p| p == file_str)
+    };
+    if seen {
+      break;
+    }
+    assert!(
+      tokio::time::Instant::now() < deadline,
+      "timed out waiting for edit during async missing->files switch on {file_str}"
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+
+  watcher.close().await.expect("close watcher");
 }

@@ -6,10 +6,11 @@ use rspack_util::time::current_time;
 use super::{
   dir_node::{DirNode, FileLinkTarget, SymlinkFileBinding},
   dir_snapshot::FileTimeUpdate,
+  engine_effects::is_path_missing_error,
   types::{ChangeKind, DirEffect, DirEvent},
 };
 use crate::{
-  paths::normalize_dir_path,
+  paths::{normalize_dir_path, os_dir_path},
   time::{FileRecord, FileTime},
 };
 
@@ -126,15 +127,9 @@ impl DirNode {
     }
   }
 
-  pub(crate) fn check_entry_on_attach(
-    &self,
-    entry: &InternedPath,
-    start_time: u64,
-    is_missing_sub: bool,
-    suppress_initial_missing: bool,
-  ) -> Option<(ChangeKind, u64)> {
+  pub(crate) fn entry_safe_time(&self, entry: &InternedPath, start_time: u64) -> u64 {
     let norm = normalize_dir_path(entry);
-    let safe_time = self
+    self
       .files
       .get(entry)
       .and_then(|rec| rec.time)
@@ -144,7 +139,52 @@ impl DirNode {
           .then(|| self.directory_safe_times.get(&norm).copied())
           .flatten()
       })
-      .unwrap_or(0);
+      .unwrap_or(0)
+  }
+
+  pub(crate) fn check_reused_entry(
+    &self,
+    entry: &InternedPath,
+    start_time: u64,
+    was_detached: bool,
+    is_missing_sub: bool,
+    suppress_initial_missing: bool,
+  ) -> Option<(ChangeKind, u64)> {
+    let safe_time = self.entry_safe_time(entry, start_time);
+    if safe_time > 0 {
+      return (start_time > 0 && safe_time >= start_time)
+        .then_some((ChangeKind::Change, safe_time));
+    }
+    if was_detached && !is_missing_sub && !suppress_initial_missing {
+      let norm = normalize_dir_path(entry);
+      if self.scan.is_initial() {
+        return self
+          .scan
+          .was_removed_during_initial(&norm)
+          .then_some((ChangeKind::Unlink, 0));
+      }
+      if !self.directories.contains_key(&norm)
+        && self.was_removed_since(&norm, start_time)
+        && matches!(
+          std::fs::symlink_metadata(os_dir_path(entry).as_ref()),
+          Err(err) if is_path_missing_error(&err)
+        )
+      {
+        return Some((ChangeKind::Unlink, 0));
+      }
+    }
+    None
+  }
+
+  pub(crate) fn check_entry_on_attach(
+    &self,
+    entry: &InternedPath,
+    start_time: u64,
+    is_missing_sub: bool,
+    suppress_initial_missing: bool,
+  ) -> Option<(ChangeKind, u64)> {
+    let norm = normalize_dir_path(entry);
+    let safe_time = self.entry_safe_time(entry, start_time);
     if safe_time > 0 {
       return (start_time > 0 && safe_time >= start_time)
         .then_some((ChangeKind::Change, safe_time));

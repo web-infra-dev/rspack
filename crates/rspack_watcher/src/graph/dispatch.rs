@@ -5,7 +5,7 @@ use rspack_util::{fx_hash::FxHashSet, time::current_time};
 
 use super::{
   engine::WatcherEngine,
-  types::{ChangeKind, DirEvent, DirId, ExternalEntryKind, SubConsumer},
+  types::{ChangeKind, DirEvent, DirId, SubConsumer},
 };
 use crate::{
   EventBatch, FsEvent, FsEventKind, RawEvent, RawEventKind, RawEventList, ResolvedEvents,
@@ -156,10 +156,7 @@ impl WatcherEngine {
           suppress_initial_missing,
         } => {
           if notice.kind == ChangeKind::Unlink {
-            if matches!(kind, ExternalEntryKind::Missing)
-              || suppress_initial_missing
-              || self.has_exact_logical_missing(&logical)
-            {
+            if kind.has_missing() || suppress_initial_missing {
               continue;
             }
             let p = logical.into_interned();
@@ -248,12 +245,11 @@ impl WatcherEngine {
               SubConsumer::ExternalEntry {
                 kind: ek, logical, ..
               } => {
-                let fs_kind =
-                  if matches!(ek, ExternalEntryKind::FileHop | ExternalEntryKind::DirHop) {
-                    FsEventKind::Change
-                  } else {
-                    change_to_fs_kind(kind, initial)
-                  };
+                let fs_kind = if ek.is_hop() {
+                  FsEventKind::Change
+                } else {
+                  change_to_fs_kind(kind, initial)
+                };
                 let p = logical.into_interned();
                 if let Some(m) = raw_mtime
                   && let Some(dw) = self.dirs.get_mut(dir)
@@ -341,10 +337,7 @@ impl WatcherEngine {
               suppress_initial_missing,
             } = sub.consumer
             {
-              if matches!(ek, ExternalEntryKind::Missing)
-                || suppress_initial_missing
-                || self.has_exact_logical_missing(&logical)
-              {
+              if ek.has_missing() || suppress_initial_missing {
                 continue;
               }
               if std::fs::symlink_metadata(os_dir_path(&entry).as_ref()).is_ok() {

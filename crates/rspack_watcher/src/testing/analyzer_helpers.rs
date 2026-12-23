@@ -10,8 +10,8 @@ use tokio::sync::mpsc::unbounded_channel;
 use crate::{
   FsEvent, FsEventKind, RawEvent, RawEventKind, ResolvedEvents,
   graph::{
-    AttachNotice, ChangeKind, ChildDirState, DirId, ExternalEntryKind, SubConsumer, SubId,
-    SubTarget, WatcherEngine, actor::handle_scan_completed, messages::EngineMsg,
+    AttachNotice, ChangeKind, ChildDirState, DirId, SubConsumer, SubId, SubTarget, WatcherEngine,
+    actor::handle_scan_completed, messages::EngineMsg,
   },
   paths::os_dir_path,
   scan::{
@@ -241,10 +241,7 @@ pub(super) fn collect_fresh_attach_notices(
             kind,
             suppress_initial_missing,
             ..
-          } => (
-            *kind == ExternalEntryKind::Missing,
-            *suppress_initial_missing,
-          ),
+          } => (kind.has_missing(), *suppress_initial_missing),
           _ => continue,
         };
         if let Some((kind, safe_time)) =

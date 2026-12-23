@@ -6,7 +6,7 @@ use super::{
   dir_node::{ChildDirState, DirNode},
   engine::WatcherEngine,
   messages::{DirTimeSummary, TimeInfoDraft},
-  types::{DirId, ExternalEntryKind, SubConsumer, SubId, Subscription},
+  types::{DirId, SubConsumer, SubId, Subscription},
 };
 use crate::{
   TimeInfoEntries, TimeInfoEntry,
@@ -197,11 +197,11 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
           continue;
         }
         match sub.consumer {
-          SubConsumer::ExternalEntry {
-            kind: ExternalEntryKind::Missing,
-            ..
-          } => has_missing = true,
-          SubConsumer::ExternalEntry { .. } | SubConsumer::SymlinkFileTarget { .. } => {
+          SubConsumer::ExternalEntry { kind, .. } => {
+            has_missing |= kind.has_missing();
+            has_file |= kind.is_file_level();
+          }
+          SubConsumer::SymlinkFileTarget { .. } => {
             has_file = true;
           }
           SubConsumer::ParentGuard { .. }

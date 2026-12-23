@@ -215,9 +215,7 @@ pub(crate) fn handle_runtime_msg(
     }
     EngineMsg::IndexSizes { reply } => {
       let files_sum = engine.dirs.values().map(|dw| dw.files.len()).sum();
-      let logical_len =
-        engine.logical_files.len() + engine.logical_dirs.len() + engine.logical_missing.len();
-      reply.send((files_sum, logical_len));
+      reply.send((files_sum, engine.logical_len()));
     }
     EngineMsg::Os(os_event) => handle_os_event(os_event, engine, on_error),
     EngineMsg::EntryStatCompleted(completed) => {
