@@ -6,7 +6,7 @@ use slotmap::SlotMap;
 use tokio::sync::mpsc;
 
 use super::{
-  dir_attach::DirAttachScope,
+  dir_attach::{AttachEntryCheck, DirAttachScope},
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
   injected::InjectedQueue,
   messages::{EngineMsg, WeakEngineTx},
@@ -71,6 +71,8 @@ impl DeferredBatchScans {
 pub(crate) struct WatcherEngine {
   pub(crate) dirs: SlotMap<DirId, DirNode>,
   pub(crate) dir_by_path: InternedPathMap<DirId>,
+  pub(crate) unreadable_dirs: FxHashSet<DirId>,
+  pub(crate) unreadable_by_parent: InternedPathMap<FxHashSet<DirId>>,
   pub(crate) subs: SlotMap<SubId, Subscription>,
 
   pub(crate) logical_files: LogicalPathMap<LogicalSub>,
@@ -109,9 +111,11 @@ impl WatcherEngine {
     resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   ) -> Self {
     let scan_tx = engine_tx.clone();
+    let is_polling = event_source.is_polling();
     let scan_scheduler = ScanScheduler::new(
       Arc::clone(&ignored),
       follow_symlinks,
+      is_polling,
       Arc::new(move |completed| {
         scan_tx.send(EngineMsg::ScanCompleted(completed));
       }),
@@ -119,6 +123,8 @@ impl WatcherEngine {
     Self {
       dirs: SlotMap::with_key(),
       dir_by_path: InternedPathMap::default(),
+      unreadable_dirs: FxHashSet::default(),
+      unreadable_by_parent: InternedPathMap::default(),
       subs: SlotMap::with_key(),
       logical_files: LogicalPathMap::default(),
       logical_dirs: LogicalPathMap::default(),
@@ -223,7 +229,7 @@ impl WatcherEngine {
         std::fs::metadata(os_dir_path(&norm).as_ref()),
         Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
       ) {
-        self.dirs[id].unreadable = true;
+        self.set_dir_unreadable(id, true);
       }
       self.attach_parent_guard(id, true);
     }
@@ -300,7 +306,7 @@ impl WatcherEngine {
       detached: false,
     });
 
-    let (rescan_mode, attach_notice) = {
+    let (rescan_mode, schedule_incremental, attach_notice) = {
       let dw = &mut self.dirs[dir_id];
       dw.refs += 1;
       let list = dw.entry_subs.entry(entry_path.clone()).or_default();
@@ -327,8 +333,8 @@ impl WatcherEngine {
       }
       let rescan_mode =
         (!created && dw.scan.is_scanning()).then(|| ScanMode::from_initial(dw.scan.is_initial()));
-      let attach_notice = if created || suppress_attach_notice {
-        None
+      let attach_check = if created || suppress_attach_notice {
+        AttachEntryCheck::None
       } else {
         dw.check_entry_on_attach(
           &entry_path,
@@ -337,7 +343,37 @@ impl WatcherEngine {
           suppress_initial_missing,
         )
       };
-      (rescan_mode, attach_notice)
+      let mut schedule_incremental = false;
+      let attach_notice = match attach_check {
+        AttachEntryCheck::Notice(kind, safe_time) => Some((kind, safe_time)),
+        AttachEntryCheck::NeedsScan => {
+          if is_external {
+            dw.scan.record_pending_missing_check(entry_path.clone());
+            schedule_incremental = !dw.scan.is_scanning();
+          }
+          None
+        }
+        AttachEntryCheck::None => {
+          if !created
+            && is_external
+            && !is_missing_sub
+            && !suppress_initial_missing
+            && !dw.scan.is_initial()
+            && dw.scan.is_scanning()
+            && !dw
+              .files
+              .get(&entry_path)
+              .is_some_and(|rec| rec.time.is_some())
+            && !dw
+              .directories
+              .contains_key(&normalize_dir_path(&entry_path))
+          {
+            dw.scan.record_pending_missing_check(entry_path.clone());
+          }
+          None
+        }
+      };
+      (rescan_mode, schedule_incremental, attach_notice)
     };
 
     if created {
@@ -345,6 +381,8 @@ impl WatcherEngine {
     } else {
       if let Some(mode) = rescan_mode {
         self.dirs[dir_id].scan.request_again(mode);
+      } else if schedule_incremental {
+        self.schedule_scan(dir_id, ScanMode::Incremental);
       }
       if let Some((kind, safe_time)) = attach_notice {
         self.attach_notices.push(AttachNotice {
@@ -585,11 +623,58 @@ impl WatcherEngine {
     }
   }
 
+  fn unreadable_parent_key(path: &InternedPath) -> Option<InternedPath> {
+    let norm = normalize_dir_path(path);
+    DirNode::owner_path(&norm).filter(|p| p != &norm)
+  }
+
+  pub(crate) fn set_dir_unreadable(&mut self, dir_id: DirId, unreadable: bool) -> bool {
+    if unreadable {
+      if !self.unreadable_dirs.insert(dir_id) {
+        return false;
+      }
+      if let Some(key) = self
+        .dirs
+        .get(dir_id)
+        .and_then(|dw| Self::unreadable_parent_key(&dw.path))
+      {
+        self
+          .unreadable_by_parent
+          .entry(key)
+          .or_default()
+          .insert(dir_id);
+      }
+      true
+    } else {
+      if !self.unreadable_dirs.remove(&dir_id) {
+        return false;
+      }
+      if let Some(path) = self.dirs.get(dir_id).map(|dw| dw.path.clone()) {
+        self.remove_unreadable_parent(dir_id, &path);
+      }
+      true
+    }
+  }
+
+  fn remove_unreadable_parent(&mut self, dir_id: DirId, path: &InternedPath) {
+    if let Some(key) = Self::unreadable_parent_key(path)
+      && let Some(ids) = self.unreadable_by_parent.get_mut(&key)
+    {
+      ids.remove(&dir_id);
+      if ids.is_empty() {
+        self.unreadable_by_parent.remove(&key);
+      }
+    }
+  }
+
   fn teardown_dir(&mut self, dir_id: DirId, close_stack: &mut Vec<SubId>) {
     let Some(mut dw) = self.dirs.remove(dir_id) else {
       return;
     };
     self.dir_by_path.remove(&dw.path);
+    if self.unreadable_dirs.remove(&dir_id) {
+      self.remove_unreadable_parent(dir_id, &dw.path);
+    }
     dw.scan.cancel();
     if let Some(os_id) = dw.os_watch.take() {
       self.event_source.release(os_id);
@@ -696,7 +781,8 @@ impl WatcherEngine {
     dw.active_stats
       .insert(entry_path.clone(), (false, LiveStatFlags::default()));
     let dir_path = dw.path.clone();
-    let is_watched = dw.has_entry_sub(&entry_path);
+    let follow_target_mtime =
+      !self.follow_symlinks && !self.event_source.is_polling() && dw.has_entry_sub(&entry_path);
     let nested_watching = dw.nested_watching;
     if flags.injected {
       self.injected.on_stat_started();
@@ -709,7 +795,7 @@ impl WatcherEngine {
       dir_path,
       entry_path,
       flags,
-      is_watched,
+      follow_target_mtime,
       follow_symlinks,
       nested_watching,
       ignored,

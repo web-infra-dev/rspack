@@ -250,6 +250,7 @@ impl NodePath for Utf8PathBuf {
         .is_some_and(|c| !is_posix_path_separator(c));
 
     let mut string = std::mem::take(self).into_string();
+    string.reserve(path.len() + usize::from(need_sep));
     if need_sep {
       string.push('/');
     }
@@ -373,10 +374,9 @@ impl NodePath for Utf8PathBuf {
     }
 
     if is_absolute {
-      Utf8PathBuf::from(crate::concat_string!("/", normalized_path))
-    } else {
-      Utf8PathBuf::from(normalized_path)
+      normalized_path.insert(0, '/');
     }
+    Utf8PathBuf::from(normalized_path)
   }
 
   fn node_normalize_win32(&self) -> Utf8PathBuf {

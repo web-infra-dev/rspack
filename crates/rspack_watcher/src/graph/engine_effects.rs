@@ -13,7 +13,7 @@ use crate::{
   time::probe_directory,
 };
 
-pub(super) fn is_path_missing_error(err: &std::io::Error) -> bool {
+pub(crate) fn is_path_missing_error(err: &std::io::Error) -> bool {
   matches!(
     err.kind(),
     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
@@ -127,33 +127,60 @@ impl WatcherEngine {
   pub(crate) fn enter_absent_state(&mut self, dir_id: DirId, gone: bool) {
     if let Some(dw) = self.dirs.get_mut(dir_id) {
       dw.exists = false;
-      dw.unreadable = !gone;
       if let Some(os_id) = dw.os_watch.take() {
         self.event_source.release(os_id);
       }
+      self.set_dir_unreadable(dir_id, !gone);
     }
     self.attach_parent_guard(dir_id, gone);
   }
 
+  /// Recovers any unreadable directory at or below `changed_dir` after a native OS event.
   pub(crate) fn recover_unreadable_under(&mut self, changed_dir: &InternedPath) {
-    if !self.dirs.values().any(|dw| dw.unreadable) {
+    if self.unreadable_dirs.is_empty() {
       return;
     }
     let norm = normalize_dir_path(changed_dir);
     let candidates: Vec<DirId> = self
-      .dirs
+      .unreadable_dirs
       .iter()
-      .filter(|(_, dw)| {
-        dw.unreadable && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path()))
+      .copied()
+      .filter(|&id| {
+        self
+          .dirs
+          .get(id)
+          .is_some_and(|dw| dw.path == norm || dw.path.as_path().starts_with(norm.as_path()))
       })
-      .map(|(id, _)| id)
       .collect();
+    self.try_recover_unreadable_dirs(candidates);
+  }
+
+  /// Recovers direct unreadable children of `parent_dir` after a completed directory scan.
+  pub(crate) fn recover_unreadable_children(&mut self, parent_dir: &InternedPath) {
+    if self.unreadable_dirs.is_empty() {
+      return;
+    }
+    let norm = normalize_dir_path(parent_dir);
+    let Some(indexed) = self.unreadable_by_parent.get(&norm) else {
+      return;
+    };
+    let candidates: Vec<DirId> = indexed
+      .iter()
+      .copied()
+      .filter(|&id| self.dirs.get(id).is_some_and(|dw| !dw.scan.is_scanning()))
+      .collect();
+    self.try_recover_unreadable_dirs(candidates);
+  }
+
+  fn try_recover_unreadable_dirs(&mut self, candidates: Vec<DirId>) {
     for dir_id in candidates {
-      let Some((path, has_os_watch)) = self
-        .dirs
-        .get(dir_id)
-        .map(|dw| (dw.path.clone(), dw.os_watch.is_some()))
-      else {
+      let Some((path, has_os_watch, is_scanning)) = self.dirs.get(dir_id).map(|dw| {
+        (
+          dw.path.clone(),
+          dw.os_watch.is_some(),
+          dw.scan.is_scanning(),
+        )
+      }) else {
         continue;
       };
       let os_path = os_dir_path(&path);
@@ -167,7 +194,13 @@ impl WatcherEngine {
           dw.os_watch = Some(os_id);
         }
       }
-      self.schedule_scan(dir_id, ScanMode::Incremental);
+      if is_scanning {
+        if let Some(dw) = self.dirs.get_mut(dir_id) {
+          dw.scan.request_again(ScanMode::Incremental);
+        }
+      } else {
+        self.schedule_scan(dir_id, ScanMode::Incremental);
+      }
     }
   }
 
@@ -197,8 +230,8 @@ impl WatcherEngine {
     match std::fs::read_dir(os_path.as_ref()) {
       Ok(_) => {}
       Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-        if let Some(dw) = self.dirs.get_mut(dir_id) {
-          dw.unreadable = true;
+        if self.dirs.contains_key(dir_id) {
+          self.set_dir_unreadable(dir_id, true);
         }
         events.push(DirEvent::DirChanged {
           dir: dir_id,
@@ -211,11 +244,11 @@ impl WatcherEngine {
       }
       Err(_) => return,
     }
+    self.set_dir_unreadable(dir_id, false);
     let Some(dw) = self.dirs.get_mut(dir_id) else {
       return;
     };
     dw.exists = true;
-    dw.unreadable = false;
     dw.is_symlink_dir = is_symlink;
     dw.removal_reported = false;
     if dw.os_watch.is_none() {

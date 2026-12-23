@@ -103,15 +103,13 @@ fn module_call_site_groups(
   let Some(module) = module_graph.module_by_identifier(module) else {
     return vec![];
   };
-  let mut blocks = module.get_blocks().to_vec();
+  let mut blocks = module.get_blocks().iter().collect::<Vec<_>>();
   let mut groups = vec![];
-  while let Some(block_id) = blocks.pop() {
-    if let Some(block) = module_graph.block_by_id(&block_id) {
-      blocks.extend(block.get_blocks().iter().copied());
-    }
+  while let Some(block) = blocks.pop() {
+    blocks.extend(block.get_blocks());
     // An entrypoint, such as a worker's, is loaded by URL with its own runtime, not
     // through this runtime's chunk loading.
-    if let Some(group) = chunk_graph.get_block_chunk_group(&block_id, chunk_group_by_ukey)
+    if let Some(group) = chunk_graph.get_block_chunk_group(&block.identifier(), chunk_group_by_ukey)
       && !group.kind.is_entrypoint()
     {
       groups.push(group.ukey);

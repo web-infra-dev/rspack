@@ -87,26 +87,12 @@ impl Mutations {
   }
 }
 
-pub struct IntoIter {
-  inner: std::vec::IntoIter<Mutation>,
-}
-
-impl Iterator for IntoIter {
-  type Item = Mutation;
-
-  fn next(&mut self) -> Option<Self::Item> {
-    self.inner.next()
-  }
-}
-
 impl IntoIterator for Mutations {
   type Item = Mutation;
-  type IntoIter = IntoIter;
+  type IntoIter = std::vec::IntoIter<Mutation>;
 
   fn into_iter(self) -> Self::IntoIter {
-    IntoIter {
-      inner: self.inner.into_iter(),
-    }
+    self.inner.into_iter()
   }
 }
 

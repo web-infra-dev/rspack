@@ -240,6 +240,11 @@ pub async fn process_modules_runtime_requirements(
   .map(|r| r.to_rspack_result())
   .collect::<Result<Vec<_>>>()?;
 
+  if compilation.cgm_runtime_requirements_artifact.is_empty() {
+    compilation
+      .cgm_runtime_requirements_artifact
+      .reserve(module_identifiers.len());
+  }
   for entry in module_results.into_iter().flatten() {
     let (module, map) = entry?;
     ChunkGraph::set_module_runtime_requirements(compilation, module, map);
