@@ -144,15 +144,17 @@ impl WatcherEngine {
       return;
     }
     let norm = normalize_dir_path(changed_dir);
-    let candidates: Vec<DirId> = self
-      .unreadable_dirs
+    let Some(indexed) = self.unreadable_by_ancestor.get(&norm) else {
+      return;
+    };
+    let candidates: Vec<DirId> = indexed
       .iter()
       .copied()
       .filter(|&id| {
-        self.dirs.get(id).is_some_and(|dw| {
-          (restart_in_flight || !dw.scan.is_scanning())
-            && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path()))
-        })
+        self
+          .dirs
+          .get(id)
+          .is_some_and(|dw| restart_in_flight || !dw.scan.is_scanning())
       })
       .collect();
     for dir_id in candidates {

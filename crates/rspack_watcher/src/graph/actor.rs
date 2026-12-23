@@ -643,10 +643,10 @@ pub(crate) fn handle_scan_completed(
   );
   let was_unreadable = if matches!(completed.outcome, ScanOutcome::Entries { .. }) {
     if has_unreadable_entries {
-      engine.unreadable_dirs.insert(dir_id);
+      engine.set_dir_unreadable(dir_id, true);
       false
     } else {
-      engine.unreadable_dirs.remove(&dir_id)
+      engine.set_dir_unreadable(dir_id, false)
     }
   } else {
     false
