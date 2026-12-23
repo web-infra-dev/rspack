@@ -252,21 +252,15 @@ async fn generate_hot_update(
   );
   let mut current_css_hashes = plugin.previous_css_hashes.borrow().clone();
   current_css_hashes.extend(collected);
-  let live_chunk_ids: ChunkIdSet = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .values()
-    .filter(|chunk| chunk.kind() != ChunkKind::HotUpdate)
-    .filter_map(|chunk| chunk.id().cloned())
-    .collect();
-  current_css_hashes
-    .retain(|chunk_id, css_hashes| !css_hashes.is_empty() && live_chunk_ids.contains(chunk_id));
+  let current_siblings = Arc::new(chunk_siblings(compilation));
+  current_css_hashes.retain(|chunk_id, css_hashes| {
+    !css_hashes.is_empty() && current_siblings.contains_key(chunk_id)
+  });
   let old_chunk_css_hashes = std::mem::replace(
     &mut *plugin.previous_css_hashes.borrow_mut(),
     current_css_hashes.clone(),
   );
 
-  let current_siblings = Arc::new(chunk_siblings(compilation));
   let old_siblings = {
     let recorded_hash = compilation
       .records

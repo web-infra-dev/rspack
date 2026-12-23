@@ -1,13 +1,13 @@
 use std::{borrow::Cow, sync::Arc};
 
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext, ChunkGraph,
-  CodeGenerationResultBuilder, Compilation, CompilerOptions, Context, DependenciesBlock,
-  DependenciesBlockData, DependencyRange, FactoryMetaStore, ImportPhase, LibIdentOptions, Module,
-  ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleFactoryCreateData,
-  ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType, OutputOptions, RuntimeGlobals,
-  RuntimeSpec, SourceType, ValueCacheVersions, impl_module_state, module_update_hash,
-  rspack_sources::RawStringSource,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, BoxDependency, BoxModule, BuildCachePolicy,
+  BuildContext, ChunkGraph, CodeGenerationResultBuilder, Compilation, CompilerOptions, Context,
+  DependenciesBlock, DependenciesBlockData, DependencyRange, FactoryMetaStore, ImportPhase,
+  LibIdentOptions, Module, ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext,
+  ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType, OutputOptions,
+  RuntimeGlobals, RuntimeSpec, SourceType, ValueCacheVersions, impl_module_state,
+  module_update_hash, rspack_sources::RawStringSource,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -211,8 +211,7 @@ impl Module for LazyCompilationProxyModule {
       let dep = LazyCompilationDependency::new(self.dep_options.clone());
 
       blocks.push(Box::new(AsyncDependenciesBlock::new(
-        self.identifier,
-        None,
+        AsyncDependenciesBlockId::next(self.identifier, &blocks),
         None,
         vec![BoxDependency::new(dep)],
         None,
@@ -281,11 +280,7 @@ impl Module for LazyCompilationProxyModule {
       block.is_some()
     );
 
-    let source = if let Some(block_id) = block {
-      let block = module_graph
-        .block_by_id(block_id)
-        .expect("should have block");
-
+    let source = if let Some(block) = block {
       let dep_id = block
         .get_dependency_ids()
         .next()
@@ -316,7 +311,7 @@ impl Module for LazyCompilationProxyModule {
           compilation,
           *module,
           dep_id,
-          Some(block_id),
+          Some(&block.identifier()),
           &self.resource,
           "import()",
           false,
