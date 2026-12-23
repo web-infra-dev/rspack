@@ -7,7 +7,6 @@ use rspack_paths::{InternedPath, InternedPathMap};
 #[cfg(feature = "testing")]
 use rspack_util::fx_hash::FxHashSet;
 use slotmap::SlotMap;
-use smallvec::SmallVec;
 
 #[cfg(feature = "testing")]
 use super::watch_plan::covering_recursive_watch;
@@ -17,10 +16,7 @@ use super::{
     NativeWatchEntry, RouterState, canonical_dir_key, create_recommended_watcher, is_symlink_dir,
     os_watch_path,
   },
-  watch_plan::{
-    WatchPlanOps, apply_watch_plan, build_incremental_desired, build_reduced_desired,
-    group_watches_by_path, hysteresis_target, is_notify_dir_gone,
-  },
+  watch_plan::{WatchPlanOps, apply_watch_plan, is_notify_dir_gone, plan_limited_watches},
 };
 use crate::{
   graph::{DirId, OsWatchId},
@@ -28,8 +24,8 @@ use crate::{
 };
 
 /// Matches watchpack's Windows `watcherLimit` (10000); `ReadDirectoryChangesW`
-/// handles are independent per watched directory, so folding only kicks in on
-/// very large trees while ancestor/descendant overlap is always collapsed.
+/// handles are independent per watched directory, so folding only kicks in once
+/// active handles exceed the limit.
 pub(crate) const DEFAULT_WINDOWS_WATCH_LIMIT: usize = 10_000;
 
 /// Computes the desired Windows `ReadDirectoryChangesW` watch map within
@@ -39,23 +35,12 @@ pub(crate) fn plan_windows_watches<F>(
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
   active_os_watches: &InternedPathMap<RecursiveMode>,
   limit: usize,
-  mut is_symlink: F,
+  is_symlink: F,
 ) -> InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>
 where
   F: FnMut(&InternedPath) -> bool,
 {
-  let limit = limit.max(1);
-  let by_watch_path = group_watches_by_path(watches);
-  if by_watch_path.is_empty() {
-    return InternedPathMap::default();
-  }
-
-  let incremental = build_incremental_desired(&by_watch_path, active_os_watches, &mut is_symlink);
-  if incremental.len() <= limit {
-    return incremental;
-  }
-
-  build_reduced_desired(&by_watch_path, hysteresis_target(limit), &mut is_symlink)
+  plan_limited_watches(watches, active_os_watches, limit, false, is_symlink)
 }
 
 /// Windows native watch adapter backed by `ReadDirectoryChangesW`.
@@ -117,7 +102,6 @@ impl WatchEventSource for WindowsEventSource {
       logical_path,
       canonical_path,
       watch_path,
-      parent_watches: SmallVec::new(),
       active: false,
     });
     self.plan_dirty = true;

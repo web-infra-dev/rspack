@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use rspack_paths::{InternedPath, InternedPathMap};
 use slotmap::SlotMap;
-use smallvec::SmallVec;
 
 use super::{
   EventSink, OsEvent, WatchEventSource,
@@ -147,7 +146,6 @@ impl WatchEventSource for LinuxEventSource {
       logical_path,
       canonical_path,
       watch_path,
-      parent_watches: SmallVec::new(),
       active: false,
     });
     self.pending_acquire.push(id);

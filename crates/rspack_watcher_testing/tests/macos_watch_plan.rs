@@ -9,8 +9,7 @@ use std::{
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
-  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
-  TimeInfoEntry, testing::NativeReducePlanProbe,
+  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions, TimeInfoEntry,
 };
 use tokio::sync::mpsc;
 
@@ -129,6 +128,12 @@ async fn macos_fs_watcher_folds_many_parents_without_errors() {
 
 #[tokio::test]
 async fn macos_folded_symlink_dirs_keep_logical_parent_watch_for_unlink() {
+  // End-to-end regression for #265: under `follow_symlinks: true`, watching >20
+  // symlinked directories under `workspace/links/pkg_XX -> store/pkg_XX` folds
+  // canonical targets under `store` into a single `Recursive` root, while
+  // `graph::engine`'s `ParentGuard` keeps `workspace/links` watched so unlinking
+  // a symlink (while the canonical target remains) still emits remove events and
+  // nulls its snapshot entry.
   let temp = tempfile::tempdir().expect("tempdir");
   let root = temp
     .path()
@@ -140,47 +145,99 @@ async fn macos_folded_symlink_dirs_keep_logical_parent_watch_for_unlink() {
   fs::create_dir_all(&store).expect("create store");
   fs::create_dir_all(&links).expect("create links");
 
-  let mut link_paths = Vec::new();
-  for i in 0..5 {
-    let real_pkg = store.join(format!("pkg_{i}"));
+  let past = SystemTime::now() - Duration::from_secs(60);
+  let mut link_dirs = Vec::new();
+  let mut link_files = Vec::new();
+  for i in 0..24 {
+    let real_pkg = store.join(format!("pkg_{i:02}"));
     fs::create_dir_all(&real_pkg).expect("create real pkg");
-    let link_pkg = links.join(format!("pkg_{i}"));
+    let real_file = real_pkg.join("index.js");
+    fs::write(&real_file, "v0").expect("write real file");
+    fs::OpenOptions::new()
+      .write(true)
+      .open(&real_file)
+      .expect("open real file")
+      .set_modified(past)
+      .expect("age real file");
+
+    let link_pkg = links.join(format!("pkg_{i:02}"));
     std::os::unix::fs::symlink(&real_pkg, &link_pkg).expect("create symlink");
-    link_paths.push(link_pkg);
+    link_files.push(link_pkg.join("index.js"));
+    link_dirs.push(link_pkg);
   }
 
-  let mut probe = NativeReducePlanProbe::new(3);
-  let handles: Vec<_> = link_paths
-    .iter()
-    .map(|p| probe.acquire(&InternedPath::from(p)))
-    .collect();
-  probe.flush_plan().expect("flush plan");
-
-  let watched = probe.watched_paths();
-  assert!(
-    watched.contains(&InternedPath::from(&store)),
-    "expected canonical store folded into recursive root, got {watched:?}"
+  let (tx, mut rx) = mpsc::unbounded_channel();
+  let recorder = DeleteRecorder {
+    agg_deleted: Arc::new(Mutex::new(FxHashSet::default())),
+    raw_deleted: Arc::new(Mutex::new(FxHashSet::default())),
+    errors: Arc::new(Mutex::new(Vec::new())),
+    tx,
+  };
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: true,
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    FsWatcherIgnored::None,
   );
-  assert!(
-    watched.contains(&InternedPath::from(&links)),
-    "expected symlink logical parent {links} preserved, got {watched:?}"
-  );
-  for handle in &handles {
-    assert!(probe.is_covered_by_recursive(*handle));
-  }
-
-  tokio::time::sleep(Duration::from_millis(120)).await;
-  fs::remove_file(&link_paths[2]).expect("unlink symlink pkg_2");
-  let removed = probe
-    .recv_self_remove_for_dir(handles[2], Duration::from_secs(10))
+  watcher
+    .watch(
+      (
+        link_files.iter().map(InternedPath::from),
+        Vec::new().into_iter(),
+      ),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
     .await;
-  assert!(
-    removed,
-    "expected self-remove notification when unlinking symlink {}",
-    link_paths[2]
-  );
 
-  probe.close();
+  let target_link = &link_dirs[2];
+  let target_file = &link_files[2];
+  tokio::time::sleep(Duration::from_millis(120)).await;
+  fs::remove_file(target_link).expect("unlink symlink pkg_02");
+
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  loop {
+    let agg_hit = recorder
+      .agg_deleted
+      .lock()
+      .expect("lock agg_deleted")
+      .contains(target_file.as_str());
+    let raw_hit = recorder
+      .raw_deleted
+      .lock()
+      .expect("lock raw_deleted")
+      .contains(target_file.as_str());
+    if agg_hit && raw_hit {
+      break;
+    }
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    assert!(
+      !remaining.is_zero(),
+      "timed out waiting for unlink notification on {target_file}: agg={agg_hit} raw={raw_hit}"
+    );
+    let _ = tokio::time::timeout(remaining, rx.recv()).await;
+  }
+
+  let (files_snapshot, _) = watcher.collect_time_info_entries();
+  let entry = files_snapshot
+    .iter()
+    .find(|(p, _)| p == target_file.as_str())
+    .map(|(_, e)| e);
+  assert!(
+    matches!(entry, Some(TimeInfoEntry::Null) | None),
+    "expected Null snapshot after symlink unlink for {target_file}, got {entry:?}"
+  );
+  assert!(
+    recorder.errors.lock().expect("lock errors").is_empty(),
+    "unexpected watcher errors: {:?}",
+    recorder.errors.lock().expect("lock errors")
+  );
+  watcher.close().await.expect("close watcher");
 }
 
 #[derive(Clone)]

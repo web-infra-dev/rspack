@@ -211,7 +211,7 @@ impl WatcherEngine {
     if exists {
       let os_id = self.event_source.acquire(id, norm);
       self.dirs[id].os_watch = Some(os_id);
-      if is_symlink_dir && !self.follow_symlinks {
+      if is_symlink_dir {
         self.attach_parent_guard(id, false);
       }
     } else {
@@ -400,7 +400,7 @@ impl WatcherEngine {
       (dw.is_symlink_dir, dw.exists, dw.parent_guard.is_some())
     };
 
-    if is_symlink_dir && !self.follow_symlinks && !has_guard {
+    if is_symlink_dir && !has_guard {
       self.attach_parent_guard(dir_id, !exists);
     }
 

@@ -7,7 +7,6 @@ use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 #[cfg(feature = "testing")]
 use rspack_util::fx_hash::FxHashSet;
 use slotmap::SlotMap;
-use smallvec::SmallVec;
 
 use super::{
   EventSink, OsEvent, WatchEventSource,
@@ -20,7 +19,7 @@ use super::{
 };
 use crate::{
   graph::{DirId, OsWatchId},
-  paths::{normalize_dir_path, owner_path},
+  paths::normalize_dir_path,
 };
 
 /// Matches watchpack's macOS `watcherLimit` (20) and stays within notify 9's
@@ -179,17 +178,18 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
           PlannedOpKind::Watch(RecursiveMode::Recursive) => {
             // Non-limit error on a merged recursive root (e.g. unreadable parent):
             // preserve any active covering/fallback watches and fall back to
-            // watching uncovered members (or auxiliary parents) individually.
+            // watching uncovered members individually.
             let member_ids: &[OsWatchId] = desired
               .get(&failed_op.path)
               .map_or(&[], |(_, ids)| ids.as_slice());
+            let root_gone = ops_backend.is_path_gone(&failed_op.path, &err.source);
             let mut keep_recursive: InternedPathSet = InternedPathSet::default();
             let mut keep_non_rec: InternedPathSet = InternedPathSet::default();
             let mut extra_watches: Vec<PlannedOp> = Vec::new();
             let mut scheduled: InternedPathSet = InternedPathSet::default();
 
             if *stream_running
-              && !ops_backend.is_path_gone(&failed_op.path, &err.source)
+              && !root_gone
               && let Some(covering) =
                 covering_recursive_watch(registered_os_watches, &failed_op.path)
             {
@@ -202,7 +202,9 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
                 continue;
               };
               let target = &entry.watch_path;
-              if target == &failed_op.path && ops_backend.is_dir_gone(entry, &err.source) {
+              if (target == &failed_op.path || root_gone)
+                && ops_backend.is_dir_gone(entry, &err.source)
+              {
                 on_watch_error(entry, &err.source, true);
                 continue;
               }
@@ -229,44 +231,6 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
               }
             }
 
-            let mut aux_parents: Vec<InternedPath> = Vec::new();
-            for entry in watches.values() {
-              for parent in &entry.parent_watches {
-                if !(parent == &failed_op.path
-                  || parent.as_path().starts_with(failed_op.path.as_path()))
-                {
-                  continue;
-                }
-                if *stream_running
-                  && let Some(covering) = covering_recursive_watch(registered_os_watches, parent)
-                {
-                  keep_recursive.insert(covering);
-                  retained_fallback = true;
-                  continue;
-                }
-                if *stream_running
-                  && registered_os_watches.get(parent) == Some(&RecursiveMode::NonRecursive)
-                {
-                  keep_non_rec.insert(parent.clone());
-                  retained_fallback = true;
-                  continue;
-                }
-                if (!desired.contains_key(parent) || parent == &failed_op.path)
-                  && scheduled.insert(parent.clone())
-                {
-                  aux_parents.push(parent.clone());
-                  retained_fallback = true;
-                }
-              }
-            }
-            aux_parents.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-            for parent in aux_parents {
-              extra_watches.push(PlannedOp {
-                path: parent,
-                kind: PlannedOpKind::Watch(RecursiveMode::NonRecursive),
-              });
-            }
-
             if !keep_recursive.is_empty() || !keep_non_rec.is_empty() {
               remaining.retain(|op| {
                 if keep_recursive.contains(&op.path)
@@ -280,8 +244,38 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
                 !(op.kind == PlannedOpKind::Unwatch && keep_non_rec.contains(&op.path))
               });
             }
-            extra_watches.extend(remaining);
-            remaining = extra_watches;
+
+            // Run genuinely stale unwatches before `extra_watches` so they free
+            // FSEvents root slots before installing fallback watches, while
+            // keeping covering unwatches and unwatches subsumed by another
+            // pending Recursive watch after their replacements.
+            let can_unwatch_early = |unwatch_path: &InternedPath| {
+              let covers_pending_watch = registered_os_watches.get(unwatch_path)
+                == Some(&RecursiveMode::Recursive)
+                && extra_watches.iter().chain(remaining.iter()).any(|w| {
+                  matches!(w.kind, PlannedOpKind::Watch(_))
+                    && (w.path == *unwatch_path
+                      || w.path.as_path().starts_with(unwatch_path.as_path()))
+                });
+              let subsumed_by_pending_rec = remaining.iter().any(|w| {
+                w.kind == PlannedOpKind::Watch(RecursiveMode::Recursive)
+                  && (*unwatch_path == w.path
+                    || unwatch_path.as_path().starts_with(w.path.as_path()))
+              });
+              !covers_pending_watch && !subsumed_by_pending_rec
+            };
+            let mut ordered = Vec::with_capacity(extra_watches.len() + remaining.len());
+            let mut deferred = Vec::with_capacity(remaining.len());
+            for op in &remaining {
+              if op.kind == PlannedOpKind::Unwatch && can_unwatch_early(&op.path) {
+                ordered.push(op.clone());
+              } else {
+                deferred.push(op.clone());
+              }
+            }
+            ordered.extend(extra_watches);
+            ordered.extend(deferred);
+            remaining = ordered;
           }
           PlannedOpKind::Watch(RecursiveMode::NonRecursive) => {
             let member_ids: &[OsWatchId] = desired
@@ -296,25 +290,16 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
               .flatten();
             let mut keep_covering = false;
 
-            if member_ids.is_empty() {
-              // Auxiliary parent watch: keep any covering Recursive ancestor on
-              // transient failure without emitting DirError.
-              if covering.is_some() && !ops_backend.is_path_gone(&failed_op.path, &err.source) {
+            for &id in member_ids {
+              let Some(entry) = watches.get(id) else {
+                continue;
+              };
+              let gone = ops_backend.is_dir_gone(entry, &err.source);
+              if !gone && covering.is_some() {
                 keep_covering = true;
                 retained_fallback = true;
-              }
-            } else {
-              for &id in member_ids {
-                let Some(entry) = watches.get(id) else {
-                  continue;
-                };
-                let gone = ops_backend.is_dir_gone(entry, &err.source);
-                if !gone && covering.is_some() {
-                  keep_covering = true;
-                  retained_fallback = true;
-                } else {
-                  on_watch_error(entry, &err.source, gone);
-                }
+              } else {
+                on_watch_error(entry, &err.source, gone);
               }
             }
 
@@ -439,8 +424,8 @@ where
 ///
 /// Batches plan transitions through `Watcher::update_paths` (one stream rebuild
 /// per flush), folds excess paths via `reduce_plan` with a watchpack-aligned
-/// default limit (20) and 10% hysteresis, keeps `parent_watches` inside the
-/// budget, and automatically tightens the plan on `ErrorKind::MaxFilesWatch`.
+/// default limit (20) and 10% hysteresis, and automatically tightens the plan on
+/// `ErrorKind::MaxFilesWatch`.
 pub(crate) struct MacosEventSource {
   watcher: Option<RecommendedWatcher>,
   sink: EventSink,
@@ -485,26 +470,11 @@ impl WatchEventSource for MacosEventSource {
     let logical_path = normalize_dir_path(&dir_path);
     let canonical_path = canonical_dir_key(&logical_path);
     let watch_path = os_watch_path(&logical_path, &canonical_path);
-    let mut parent_watches = SmallVec::new();
-    if let Some(p_canon) = owner_path(&canonical_path)
-      && p_canon != canonical_path
-    {
-      parent_watches.push(p_canon);
-    }
-    if let Some(p_log) = owner_path(&logical_path)
-      && p_log != logical_path
-    {
-      let p_log_key = canonical_dir_key(&p_log);
-      if !parent_watches.contains(&p_log_key) {
-        parent_watches.push(p_log_key);
-      }
-    }
     let id = self.watches.insert(NativeWatchEntry {
       dir_id,
       logical_path,
       canonical_path,
       watch_path,
-      parent_watches,
       active: false,
     });
     self.plan_dirty = true;

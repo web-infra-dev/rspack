@@ -67,7 +67,7 @@ impl WatcherEngine {
     if !dw.exists || dw.os_watch.is_none() {
       return;
     }
-    if dw.is_symlink_dir && !self.follow_symlinks {
+    if dw.is_symlink_dir {
       return;
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]

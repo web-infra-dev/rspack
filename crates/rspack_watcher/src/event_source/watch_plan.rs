@@ -165,6 +165,46 @@ where
   desired
 }
 
+/// Shared macOS/Windows watch planner: reuses active `Recursive` roots covering
+/// 2+ distinct watched directories (without crossing symlinks), narrows 1-member
+/// `Recursive` roots to `NonRecursive`, drops 0-member roots, and falls back to
+/// `reduce_plan` with a 10% hysteresis buffer (or exact `limit` when
+/// `force_reduce` is set).
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
+pub(crate) fn plan_limited_watches<F>(
+  watches: &SlotMap<OsWatchId, NativeWatchEntry>,
+  active_os_watches: &InternedPathMap<RecursiveMode>,
+  limit: usize,
+  force_reduce: bool,
+  mut is_symlink: F,
+) -> InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>
+where
+  F: FnMut(&InternedPath) -> bool,
+{
+  let limit = limit.max(1);
+  let by_watch_path = group_watches_by_path(watches);
+  if by_watch_path.is_empty() {
+    return InternedPathMap::default();
+  }
+
+  if !force_reduce {
+    let incremental = build_incremental_desired(&by_watch_path, active_os_watches, &mut is_symlink);
+    if incremental.len() <= limit {
+      return incremental;
+    }
+  }
+
+  let target = if force_reduce {
+    limit
+  } else {
+    hysteresis_target(limit)
+  };
+  build_reduced_desired(&by_watch_path, target, &mut is_symlink)
+}
+
 #[cfg_attr(
   not(any(target_os = "macos", target_os = "windows", feature = "testing")),
   allow(dead_code)
@@ -281,6 +321,9 @@ pub(crate) fn apply_watch_plan<O: WatchPlanOps>(
           let Some(entry) = watches.get(*id) else {
             continue;
           };
+          if ops.is_dir_gone(entry, &err) {
+            continue;
+          }
           let target = &entry.watch_path;
           if active_os_watches.get(target) == Some(&RecursiveMode::Recursive)
             && !retained_recursive.contains(target)
@@ -295,14 +338,14 @@ pub(crate) fn apply_watch_plan<O: WatchPlanOps>(
             continue;
           };
           let target = &entry.watch_path;
+          if ops.is_dir_gone(entry, &err) {
+            on_watch_error(entry, &err, true);
+            continue;
+          }
           if retained_recursive
             .iter()
             .any(|rec| target == rec || target.as_path().starts_with(rec.as_path()))
           {
-            continue;
-          }
-          if target == path && ops.is_dir_gone(entry, &err) {
-            on_watch_error(entry, &err, true);
             continue;
           }
           if active_os_watches.get(target) == Some(&RecursiveMode::NonRecursive) {

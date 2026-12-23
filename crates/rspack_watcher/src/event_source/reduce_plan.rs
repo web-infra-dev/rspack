@@ -136,6 +136,9 @@ where
         if !in_candidates[cand] {
           continue;
         }
+        if nodes[cand].children.len() == 1 && !nodes[cand].active {
+          continue;
+        }
         let entries = nodes[cand].entries;
         if entries <= 1 {
           continue;

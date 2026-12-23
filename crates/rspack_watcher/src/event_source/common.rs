@@ -27,8 +27,6 @@ pub(crate) struct NativeWatchEntry {
   pub(crate) logical_path: InternedPath,
   pub(crate) canonical_path: InternedPath,
   pub(crate) watch_path: InternedPath,
-  #[cfg_attr(not(any(target_os = "macos", feature = "testing")), allow(dead_code))]
-  pub(crate) parent_watches: SmallVec<[InternedPath; 1]>,
   #[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
   pub(crate) active: bool,
 }

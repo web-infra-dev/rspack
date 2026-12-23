@@ -7,14 +7,12 @@ use notify::{
 };
 use rspack_paths::{InternedPath, InternedPathMap};
 use slotmap::SlotMap;
-use smallvec::SmallVec;
 
 use crate::{
   event_source::{
     OsEvent,
     common::{NativeWatchEntry, RouterState, route_notify_event},
     macos::{BatchOutcome, MacosBatchError, MacosBatchOps, execute_macos_batch, flush_macos_plan},
-    macos_plan::plan_macos_watches,
     watch_plan::{WatchPlanOps, apply_watch_plan},
     windows::plan_windows_watches,
   },
@@ -76,7 +74,6 @@ pub fn run_apply_watch_plan_trace(
       logical_path: norm.clone(),
       canonical_path: norm.clone(),
       watch_path: norm.clone(),
-      parent_watches: SmallVec::new(),
       active: true,
     });
     by_path.insert(norm, watch_id);
@@ -209,12 +206,7 @@ impl MacosFlushHarness {
     }
   }
 
-  pub fn add_watch(
-    &mut self,
-    logical_path: InternedPath,
-    canonical_path: InternedPath,
-    parent_watches: Vec<InternedPath>,
-  ) {
+  pub fn add_watch(&mut self, logical_path: InternedPath, canonical_path: InternedPath) {
     let logical_path = normalize_dir_path(&logical_path);
     let canonical_path = normalize_dir_path(&canonical_path);
     let watch_path = canonical_path.clone();
@@ -224,10 +216,6 @@ impl MacosFlushHarness {
       logical_path,
       canonical_path,
       watch_path,
-      parent_watches: parent_watches
-        .into_iter()
-        .map(|p| normalize_dir_path(&p))
-        .collect(),
       active: false,
     });
   }
@@ -307,40 +295,6 @@ impl MacosFlushHarness {
   }
 }
 
-/// Computes `plan_macos_watches` directly for synthetic `(logical, canonical, parents)` entries.
-pub fn plan_macos_watch_entries(
-  entries: Vec<(InternedPath, InternedPath, Vec<InternedPath>)>,
-  limit: usize,
-  mut is_symlink: impl FnMut(&InternedPath) -> bool,
-) -> Vec<(InternedPath, bool)> {
-  let mut dirs: SlotMap<DirId, ()> = SlotMap::with_key();
-  let mut watches: SlotMap<OsWatchId, NativeWatchEntry> = SlotMap::with_key();
-  for (logical, canonical, parents) in entries {
-    let logical = normalize_dir_path(&logical);
-    let canonical = normalize_dir_path(&canonical);
-    let dir_id = dirs.insert(());
-    watches.insert(NativeWatchEntry {
-      dir_id,
-      logical_path: logical,
-      canonical_path: canonical.clone(),
-      watch_path: canonical,
-      parent_watches: parents
-        .into_iter()
-        .map(|p| normalize_dir_path(&p))
-        .collect(),
-      active: false,
-    });
-  }
-  let active = InternedPathMap::default();
-  let planned = plan_macos_watches(&watches, &active, limit, false, &mut is_symlink);
-  let mut out: Vec<(InternedPath, bool)> = planned
-    .into_iter()
-    .map(|(p, (m, _))| (p, m == RecursiveMode::Recursive))
-    .collect();
-  out.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-  out
-}
-
 /// Routes a synthetic remove (or rename-from) `notify::Event` through
 /// `common::route_notify_event` and returns the watched directory paths that
 /// received a self-remove (`filename: None, kind: Remove`) notification.
@@ -396,26 +350,29 @@ pub fn run_macos_batch_single_op_failure_trace(
   initial_registered: Vec<(InternedPath, bool)>,
   watched_dirs: Vec<InternedPath>,
   desired_plan: Vec<(InternedPath, bool, Vec<InternedPath>)>,
-  fail_op: impl FnMut(&InternedPath, bool) -> bool,
+  mut fail_op: impl FnMut(&InternedPath, bool) -> bool,
 ) -> MacosBatchTraceResult {
-  run_macos_batch_with_parents_failure_trace(
+  run_macos_batch_failure_trace(
     initial_registered,
-    watched_dirs.into_iter().map(|p| (p, Vec::new())).collect(),
+    watched_dirs,
     desired_plan,
-    fail_op,
+    move |p, r| fail_op(p, r).then_some(false),
   )
 }
 
-pub fn run_macos_batch_with_parents_failure_trace(
+/// Runs `macos::execute_macos_batch` with a per-`PathOp` failure injector
+/// returning `Some(gone)` (where `gone == true` simulates `PathNotFound` for a
+/// deleted directory) or `None` for success.
+pub fn run_macos_batch_failure_trace(
   initial_registered: Vec<(InternedPath, bool)>,
-  watched_entries: Vec<(InternedPath, Vec<InternedPath>)>,
+  watched_dirs: Vec<InternedPath>,
   desired_plan: Vec<(InternedPath, bool, Vec<InternedPath>)>,
-  mut fail_op: impl FnMut(&InternedPath, bool) -> bool,
+  mut fail_op: impl FnMut(&InternedPath, bool) -> Option<bool>,
 ) -> MacosBatchTraceResult {
   let mut dirs: SlotMap<DirId, ()> = SlotMap::with_key();
   let mut watches: SlotMap<OsWatchId, NativeWatchEntry> = SlotMap::with_key();
   let mut by_path: InternedPathMap<OsWatchId> = InternedPathMap::default();
-  for (path, parent_watches) in watched_entries {
+  for path in watched_dirs {
     let norm = normalize_dir_path(&path);
     let dir_id = dirs.insert(());
     let watch_id = watches.insert(NativeWatchEntry {
@@ -423,10 +380,6 @@ pub fn run_macos_batch_with_parents_failure_trace(
       logical_path: norm.clone(),
       canonical_path: norm.clone(),
       watch_path: norm.clone(),
-      parent_watches: parent_watches
-        .into_iter()
-        .map(|p| normalize_dir_path(&p))
-        .collect(),
       active: true,
     });
     by_path.insert(norm, watch_id);
@@ -465,7 +418,7 @@ pub fn run_macos_batch_with_parents_failure_trace(
     ops: Vec<WatchPlanTraceOp>,
     fail_op: &'a mut F,
   }
-  impl<F: FnMut(&InternedPath, bool) -> bool> MacosBatchOps for SingleOpMock<'_, F> {
+  impl<F: FnMut(&InternedPath, bool) -> Option<bool>> MacosBatchOps for SingleOpMock<'_, F> {
     fn update_paths(&mut self, ops: Vec<PathOp>) -> Result<(), MacosBatchError> {
       let total = ops.len();
       for (idx, op) in ops.into_iter().enumerate() {
@@ -488,10 +441,15 @@ pub fn run_macos_batch_with_parents_failure_trace(
         };
         self.ops.push(trace_op.clone());
         if let WatchPlanTraceOp::Watch { path, recursive } = trace_op
-          && (self.fail_op)(&path, recursive)
+          && let Some(gone) = (self.fail_op)(&path, recursive)
         {
+          let source = if gone {
+            notify::Error::new(ErrorKind::PathNotFound)
+          } else {
+            notify::Error::generic("transient watch failure")
+          };
           return Err(MacosBatchError {
-            source: notify::Error::generic("transient watch failure"),
+            source,
             origin_present: true,
             remaining_len: total.saturating_sub(idx + 1),
           });
@@ -500,12 +458,12 @@ pub fn run_macos_batch_with_parents_failure_trace(
       Ok(())
     }
 
-    fn is_dir_gone(&self, _entry: &NativeWatchEntry, _err: &notify::Error) -> bool {
-      false
+    fn is_dir_gone(&self, _entry: &NativeWatchEntry, err: &notify::Error) -> bool {
+      matches!(err.kind, ErrorKind::PathNotFound)
     }
 
-    fn is_path_gone(&self, _path: &InternedPath, _err: &notify::Error) -> bool {
-      false
+    fn is_path_gone(&self, _path: &InternedPath, err: &notify::Error) -> bool {
+      matches!(err.kind, ErrorKind::PathNotFound)
     }
 
     fn reset_watcher(&mut self) {}
@@ -581,7 +539,6 @@ impl WindowsPlanHarness {
       logical_path: norm.clone(),
       canonical_path: norm.clone(),
       watch_path: norm.clone(),
-      parent_watches: SmallVec::new(),
       active: true,
     });
     self.by_path.insert(norm, watch_id);
