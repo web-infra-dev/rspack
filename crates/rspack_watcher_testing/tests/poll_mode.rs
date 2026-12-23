@@ -420,19 +420,20 @@ async fn poll_symlink_without_follow_tracks_link_mtime() {
   h.watch_now(&[&theme], &[], &[]).await;
   tokio::time::sleep(Duration::from_millis(320)).await;
 
-  // Editing only the target must not notify when follow_symlinks is false.
+  // Atomically retargeting to b.js while a.js and b.js share fixed_mtime must notify via link mtime.
+  let staged = root.join("staged_theme.js");
+  symlink("../b.js", &staged).expect("symlink staged -> b");
   h.events.clear();
-  fs::write(&a, "one-updated").expect("modify target a");
-  tokio::time::sleep(Duration::from_millis(350)).await;
-  assert!(!h.events.has_changed(&theme) && !h.events.has_raw_changed(&theme));
-
-  // Unlinking and recreating the link within one poll tick to an identically-timed target notifies via link mtime.
-  h.events.clear();
-  fs::remove_file(&theme).expect("remove symlink");
-  tokio::time::sleep(Duration::from_millis(50)).await;
-  symlink("../b.js", &theme).expect("symlink theme -> b");
+  fs::rename(&staged, &theme).expect("atomically replace symlink");
   h.wait_until(|_, e| e.has_changed(&theme) && e.has_raw_changed(&theme))
     .await;
+  assert!(!h.events.has_deleted(&theme) && !h.events.has_raw_removed(&theme));
+
+  // Editing only the target must not notify when follow_symlinks is false.
+  h.events.clear();
+  fs::write(&b, "two-updated").expect("modify target b");
+  tokio::time::sleep(Duration::from_millis(350)).await;
+  assert!(!h.events.has_changed(&theme) && !h.events.has_raw_changed(&theme));
 
   h.events.clear();
   fs::remove_file(&theme).expect("remove symlink");
