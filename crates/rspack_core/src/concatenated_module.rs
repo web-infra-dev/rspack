@@ -800,11 +800,9 @@ impl Module for ConcatenatedModule {
         part
       })
       .collect::<Vec<_>>();
-    for part in dependency_parts {
-      for dependency in part {
-        self.add_dependency(dependency);
-      }
-    }
+    self
+      .dependencies_block_mut()
+      .extend_dependencies(dependency_parts);
 
     let build_result = self.build_result.get_mut();
     let build_info = &mut build_result.build_info;
