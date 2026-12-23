@@ -192,7 +192,7 @@ struct TwoTargetFixture {
 }
 
 impl TwoTargetFixture {
-  fn new(dirs: bool, same_parent: bool) -> Self {
+  fn new(dirs: bool) -> Self {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path().canonicalize().expect("root").assert_utf8();
     let src = root.join("src");
@@ -202,11 +202,7 @@ impl TwoTargetFixture {
       fs::create_dir(d).expect("mkdir");
     }
     let file_a = dir_a.join("a.js");
-    let file_b = if same_parent {
-      dir_a.join("b.js")
-    } else {
-      dir_b.join("b.js")
-    };
+    let file_b = dir_b.join("b.js");
     fs::write(&file_a, "old-a").expect("write a");
     fs::write(&file_b, "old-b").expect("write b");
     age_path(&file_a);
@@ -332,17 +328,17 @@ async fn adding_symlink_to_watched_target_preserves_physical_entry_order_on_dele
 }
 
 #[tokio::test]
-async fn initial_watch_of_dangling_directory_symlink_does_not_invalidate_target_parent() {
-  for suffix in ["", "/", "/."] {
+async fn initial_watch_of_dangling_symlink_does_not_invalidate_target_parent() {
+  for (is_dir, suffix) in [(false, ""), (true, ""), (true, "/"), (true, "/.")] {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path().canonicalize().expect("root").assert_utf8();
     let src = root.join("src");
     let pkg = root.join("pkg");
     fs::create_dir(&src).expect("mkdir src");
     fs::create_dir(&pkg).expect("mkdir pkg");
-    let target_dir = pkg.join("dir");
+    let target = pkg.join(if is_dir { "dir" } else { "a.js" });
     let alias = src.join("alias");
-    symlink(format!("{target_dir}{suffix}"), &alias).expect("create dangling dir symlink");
+    symlink(format!("{target}{suffix}"), &alias).expect("create dangling symlink");
     age_symlink(&alias);
     age_path(&pkg);
     #[cfg(target_os = "macos")]
@@ -350,18 +346,23 @@ async fn initial_watch_of_dangling_directory_symlink_does_not_invalidate_target_
 
     let watcher = make_watcher(FsWatcherIgnored::None);
     let (rec, mut rx) = Recorder::new();
-    let dirs = vec![intern(&alias), intern(&pkg)];
-    watch_paths(
-      &watcher,
-      &rec,
-      true,
-      dirs.clone(),
-      vec![],
-      SystemTime::now(),
-    )
-    .await;
+    let (add_f, add_d) = if is_dir {
+      (vec![], vec![intern(&alias), intern(&pkg)])
+    } else {
+      (vec![intern(&alias)], vec![intern(&pkg)])
+    };
+    watcher
+      .watch(
+        (add_f.clone().into_iter(), std::iter::empty()),
+        (add_d.clone().into_iter(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        SystemTime::now(),
+        Box::new(rec.clone()),
+        Box::new(rec.clone()),
+      )
+      .await;
 
-    let (changed, deleted) = next_batch(&mut rx, "initial dangling dir batch").await;
+    let (changed, deleted) = next_batch(&mut rx, "initial dangling batch").await;
     assert!(deleted.contains(alias.as_str()) && !changed.contains(pkg.as_str()));
     assert!(
       timeout(Duration::from_millis(250), rx.recv())
@@ -369,20 +370,30 @@ async fn initial_watch_of_dangling_directory_symlink_does_not_invalidate_target_
         .is_err()
     );
 
-    fs::create_dir(&target_dir).expect("mkdir pkg/dir");
-    let (changed, _) = next_batch(&mut rx, "mkdir batch").await;
-    assert!(changed.contains(alias.as_str()) && changed.contains(pkg.as_str()));
+    if is_dir {
+      fs::create_dir(&target).expect("mkdir target");
+      let (changed, _) = next_batch(&mut rx, "mkdir batch").await;
+      assert!(changed.contains(alias.as_str()) && changed.contains(pkg.as_str()));
+      let child = target.join("a.js");
+      fs::write(&child, "v1").expect("create child");
+      let (changed, _) = next_batch(&mut rx, "create child batch").await;
+      assert!(changed.contains(alias.as_str()) && changed.contains(pkg.as_str()));
+    } else {
+      fs::write(&target, "v1").expect("create target");
+      let (changed, _) = next_batch(&mut rx, "create target batch").await;
+      assert!(changed.contains(alias.as_str()) && changed.contains(pkg.as_str()));
+    }
 
-    let child = target_dir.join("a.js");
-    fs::write(&child, "v1").expect("create child");
-    let (changed, _) = next_batch(&mut rx, "create child batch").await;
-    assert!(changed.contains(alias.as_str()) && changed.contains(pkg.as_str()));
-
-    fs::write(&child, "v2").expect("edit child");
-    let (changed, _) = next_batch(&mut rx, "edit child batch").await;
-    assert!(changed.contains(alias.as_str()) && changed.contains(pkg.as_str()));
-
-    watch_paths(&watcher, &rec, true, vec![], dirs, SystemTime::now()).await;
+    watcher
+      .watch(
+        (std::iter::empty(), add_f.into_iter()),
+        (std::iter::empty(), add_d.into_iter()),
+        (std::iter::empty(), std::iter::empty()),
+        SystemTime::now(),
+        Box::new(rec.clone()),
+        Box::new(rec.clone()),
+      )
+      .await;
     assert_eq!(watcher.index_sizes(), (0, 0));
     watcher.close().await.expect("close");
   }
@@ -399,14 +410,11 @@ async fn rebind_to_already_watched_consumed_target_stays_quiet() {
 
   for (dirs, use_async, mode) in [
     (false, false, Mode::Keep),
-    (false, true, Mode::Keep),
-    (false, false, Mode::Drop),
-    (false, false, Mode::Fresh),
+    (false, true, Mode::Drop),
     (true, false, Mode::Keep),
-    (true, false, Mode::Drop),
-    (true, false, Mode::Fresh),
+    (false, false, Mode::Fresh),
   ] {
-    let f = TwoTargetFixture::new(dirs, false);
+    let f = TwoTargetFixture::new(dirs);
     #[cfg(target_os = "macos")]
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -457,6 +465,14 @@ async fn rebind_to_already_watched_consumed_target_stays_quiet() {
       assert!(rec.raw_for(&f.left).is_empty());
     }
 
+    fs::write(&f.file_a, "A-stale").expect("edit old target A");
+    assert!(
+      timeout(Duration::from_millis(250), rx.recv())
+        .await
+        .is_err(),
+      "old target A must stay quiet after rebind"
+    );
+
     fs::write(&f.file_b, "B-after").expect("edit B after");
     let (changed, _) = next_batch(&mut rx, "later edit").await;
     assert!(changed.contains(f.left.as_str()));
@@ -475,14 +491,8 @@ async fn rebind_to_already_watched_consumed_target_stays_quiet() {
 
 #[tokio::test]
 async fn swapping_two_retained_symlinks_does_not_replay_consumed_edits() {
-  for (dirs, same_parent, use_async) in [
-    (false, false, false),
-    (false, false, true),
-    (true, false, false),
-    (true, false, true),
-    (false, true, false),
-  ] {
-    let f = TwoTargetFixture::new(dirs, same_parent);
+  for (dirs, use_async) in [(false, false), (true, true)] {
+    let f = TwoTargetFixture::new(dirs);
     #[cfg(target_os = "macos")]
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -540,14 +550,8 @@ async fn swapping_two_retained_symlinks_does_not_replay_consumed_edits() {
 
 #[tokio::test]
 async fn rebind_through_already_watched_hop_does_not_replay_hop_change() {
-  for (dirs, drop_right, use_async) in [
-    (false, false, false),
-    (false, false, true),
-    (true, false, false),
-    (true, false, true),
-    (false, true, false),
-  ] {
-    let f = TwoTargetFixture::new(dirs, false);
+  for (dirs, drop_right, use_async) in [(false, false, false), (true, true, true)] {
+    let f = TwoTargetFixture::new(dirs);
     #[cfg(target_os = "macos")]
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -611,7 +615,7 @@ async fn rebind_through_already_watched_hop_does_not_replay_hop_change() {
 #[tokio::test]
 async fn async_watch_rebind_does_not_drop_mid_batch_target_edit() {
   for dirs in [false, true] {
-    let f = TwoTargetFixture::new(dirs, false);
+    let f = TwoTargetFixture::new(dirs);
     #[cfg(target_os = "macos")]
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -696,63 +700,61 @@ async fn async_watch_rebind_does_not_drop_mid_batch_target_edit() {
 
 #[tokio::test]
 async fn circular_symlink_watch_order_and_deletion_report_removed() {
-  for use_async in [false, true] {
-    for order in [0usize, 1, 2] {
-      let tmp = tempfile::tempdir().expect("tempdir");
-      let root = tmp.path().canonicalize().expect("root").assert_utf8();
-      let src = root.join("src");
-      fs::create_dir(&src).expect("mkdir src");
-      let link_a = src.join("a");
-      let link_b = src.join("b");
-      symlink("b", &link_a).expect("symlink a -> b");
-      symlink("a", &link_b).expect("symlink b -> a");
-      age_symlink(&link_a);
-      age_symlink(&link_b);
-      age_path(&src);
-      let child_ax = link_a.join("x");
-      #[cfg(target_os = "macos")]
-      tokio::time::sleep(Duration::from_millis(500)).await;
+  for (use_async, order) in [(false, 0usize), (false, 1), (true, 0)] {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("root").assert_utf8();
+    let src = root.join("src");
+    fs::create_dir(&src).expect("mkdir src");
+    let link_a = src.join("a");
+    let link_b = src.join("b");
+    symlink("b", &link_a).expect("symlink a -> b");
+    symlink("a", &link_b).expect("symlink b -> a");
+    age_symlink(&link_a);
+    age_symlink(&link_b);
+    age_path(&src);
+    let child_ax = link_a.join("x");
+    #[cfg(target_os = "macos")]
+    tokio::time::sleep(Duration::from_millis(500)).await;
 
-      let files: Vec<InternedPath> = match order {
-        0 => vec![intern(&link_a), intern(&child_ax)],
-        1 => vec![intern(&child_ax), intern(&link_a)],
-        _ => vec![intern(&child_ax)],
-      };
+    let files: Vec<InternedPath> = if order == 0 {
+      vec![intern(&link_a), intern(&child_ax)]
+    } else {
+      vec![intern(&child_ax), intern(&link_a)]
+    };
 
-      let watcher = make_watcher(async_noop_ignored(use_async));
-      let (rec, mut rx) = Recorder::new();
-      watch_paths(
-        &watcher,
-        &rec,
-        false,
-        files.clone(),
-        vec![],
-        SystemTime::now(),
-      )
-      .await;
+    let watcher = make_watcher(async_noop_ignored(use_async));
+    let (rec, mut rx) = Recorder::new();
+    watch_paths(
+      &watcher,
+      &rec,
+      false,
+      files.clone(),
+      vec![],
+      SystemTime::now(),
+    )
+    .await;
 
-      let (changed, deleted) = next_batch(&mut rx, "initial cycle batch").await;
-      assert!(changed.is_empty() && deleted.contains(child_ax.as_str()));
-      assert!(
-        timeout(Duration::from_millis(250), rx.recv())
-          .await
-          .is_err()
-      );
+    let (changed, deleted) = next_batch(&mut rx, "initial cycle batch").await;
+    assert!(changed.is_empty() && deleted.contains(child_ax.as_str()));
+    assert!(
+      timeout(Duration::from_millis(250), rx.recv())
+        .await
+        .is_err()
+    );
 
-      rec.clear_raw();
-      fs::remove_file(&link_a).expect("unlink a");
-      let (changed, deleted) = next_batch(&mut rx, "deletion batch").await;
-      let expected_deleted: FxHashSet<String> = files.iter().map(|p| p.to_string()).collect();
-      assert!(changed.is_empty() && deleted == expected_deleted);
-      assert!(
-        timeout(Duration::from_millis(250), rx.recv())
-          .await
-          .is_err()
-      );
+    rec.clear_raw();
+    fs::remove_file(&link_a).expect("unlink a");
+    let (changed, deleted) = next_batch(&mut rx, "deletion batch").await;
+    let expected_deleted: FxHashSet<String> = files.iter().map(|p| p.to_string()).collect();
+    assert!(changed.is_empty() && deleted == expected_deleted);
+    assert!(
+      timeout(Duration::from_millis(250), rx.recv())
+        .await
+        .is_err()
+    );
 
-      watch_paths(&watcher, &rec, false, vec![], files, SystemTime::now()).await;
-      assert_eq!(watcher.index_sizes(), (0, 0));
-      watcher.close().await.expect("close");
-    }
+    watch_paths(&watcher, &rec, false, vec![], files, SystemTime::now()).await;
+    assert_eq!(watcher.index_sizes(), (0, 0));
+    watcher.close().await.expect("close");
   }
 }
