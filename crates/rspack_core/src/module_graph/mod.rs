@@ -1235,6 +1235,10 @@ impl ModuleGraph {
     )>,
   ) {
     for (from, to, outgoings, incomings) in tasks {
+      if from == to {
+        continue;
+      }
+
       let target = self
         .inner
         .module_graph_modules
