@@ -52,6 +52,9 @@ fn has_symlink_between<F>(
 where
   F: FnMut(&InternedPath) -> bool,
 {
+  if is_symlink(root) {
+    return true;
+  }
   if root == descendant {
     return false;
   }
@@ -68,9 +71,9 @@ where
 }
 
 /// Incremental fast-path planner shared by macOS and Windows: preserves active
-/// `Recursive` roots covering 2+ distinct watched directories (without crossing
-/// symlinks), narrows 1-member `Recursive` roots to `NonRecursive` (0 net root
-/// increase), drops 0-member roots, and attaches uncovered dirs as `NonRecursive`.
+/// `Recursive` roots while they cover at least one watched directory (without
+/// crossing symlinks), drops 0-member roots, and attaches uncovered dirs as
+/// `NonRecursive`.
 #[cfg_attr(
   not(any(target_os = "macos", target_os = "windows", feature = "testing")),
   allow(dead_code)
@@ -110,12 +113,9 @@ where
 
   let mut desired: InternedPathMap<(RecursiveMode, Vec<OsWatchId>)> = InternedPathMap::default();
   for (rec_root, members) in covered_by {
-    if members.len() >= 2 {
-      let ids: Vec<OsWatchId> = members.into_iter().flat_map(|(_, ids)| ids).collect();
+    let ids: Vec<OsWatchId> = members.into_iter().flat_map(|(_, ids)| ids).collect();
+    if !ids.is_empty() {
       desired.insert(rec_root, (RecursiveMode::Recursive, ids));
-    } else if let Some((only_path, ids)) = members.into_iter().next() {
-      // Narrow 1-member recursive root to NonRecursive: 1 root -> 1 root (0 net increase).
-      desired.insert(only_path, (RecursiveMode::NonRecursive, ids));
     }
   }
   for (watch_path, ids) in uncovered {
@@ -165,11 +165,10 @@ where
   desired
 }
 
-/// Shared macOS/Windows watch planner: reuses active `Recursive` roots covering
-/// 2+ distinct watched directories (without crossing symlinks), narrows 1-member
-/// `Recursive` roots to `NonRecursive`, drops 0-member roots, and falls back to
-/// `reduce_plan` with a 10% hysteresis buffer (or exact `limit` when
-/// `force_reduce` is set).
+/// Shared macOS/Windows watch planner: reuses active `Recursive` roots while
+/// they cover at least one watched directory (without crossing symlinks), drops
+/// 0-member roots, and falls back to `reduce_plan` with a 10% hysteresis buffer
+/// (or exact `limit` when `force_reduce` is set).
 #[cfg_attr(
   not(any(target_os = "macos", target_os = "windows", feature = "testing")),
   allow(dead_code)
@@ -317,6 +316,7 @@ pub(crate) fn collect_transitioned_dirs(
   before: &[(OsWatchId, DirId, WatchCoverage)],
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
   after_active: &InternedPathMap<RecursiveMode>,
+  reinstalled: &InternedPathSet,
 ) -> Vec<DirId> {
   let mut dir_ids = Vec::new();
   for (id, dir_id, prev) in before {
@@ -324,7 +324,10 @@ pub(crate) fn collect_transitioned_dirs(
       continue;
     };
     let next_self = effective_watch(after_active, &entry.watch_path);
-    if next_self.as_ref() != Some(&prev.self_watch) {
+    let root_reinstalled = next_self
+      .as_ref()
+      .is_some_and(|(root, _)| reinstalled.contains(root));
+    if next_self.as_ref() != Some(&prev.self_watch) || root_reinstalled {
       dir_ids.push(*dir_id);
     }
   }
@@ -343,6 +346,7 @@ pub(crate) fn collect_transitioned_dirs(
 pub(crate) fn apply_watch_plan<O: WatchPlanOps>(
   active_os_watches: &mut InternedPathMap<RecursiveMode>,
   desired: &InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>,
+  reinstall_paths: &mut InternedPathSet,
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
   ops: &mut O,
   mut on_watch_error: impl FnMut(&NativeWatchEntry, &O::Error, bool),
@@ -350,14 +354,16 @@ pub(crate) fn apply_watch_plan<O: WatchPlanOps>(
   let mut kept_paths = InternedPathSet::default();
   let mut retain_as_recursive = InternedPathSet::default();
   let mut retained_fallback = false;
+  reinstall_paths.retain(|path| desired.contains_key(path));
 
   let mut desired_recursive: Vec<&InternedPath> = Vec::new();
   let mut new_non_recursive: Vec<&InternedPath> = Vec::new();
   let mut downgrade_non_recursive: Vec<&InternedPath> = Vec::new();
 
   for (path, (mode, _)) in desired {
+    let force_reinstall = reinstall_paths.contains(path);
     match (active_os_watches.get(path), *mode) {
-      (Some(current), target) if *current == target => {
+      (Some(current), target) if *current == target && !force_reinstall => {
         kept_paths.insert(path.clone());
       }
       (_, RecursiveMode::Recursive) => {
@@ -382,24 +388,13 @@ pub(crate) fn apply_watch_plan<O: WatchPlanOps>(
       Ok(()) => {
         active_os_watches.insert(path.clone(), RecursiveMode::Recursive);
         kept_paths.insert(path.clone());
+        reinstall_paths.remove(path);
       }
       Err(err) => {
-        let mut retained_recursive: Vec<InternedPath> = Vec::new();
-        for id in member_ids {
-          let Some(entry) = watches.get(*id) else {
-            continue;
-          };
-          if ops.is_dir_gone(entry, &err) {
-            continue;
-          }
-          let target = &entry.watch_path;
-          if active_os_watches.get(target) == Some(&RecursiveMode::Recursive)
-            && !retained_recursive.contains(target)
-          {
-            kept_paths.insert(target.clone());
-            retain_as_recursive.insert(target.clone());
-            retained_recursive.push(target.clone());
-          }
+        if reinstall_paths.contains(path) {
+          // The old handle on `path` is already invalidated; keep retrying on
+          // the next flush rather than treating `path` as a live fallback.
+          retained_fallback = true;
         }
         for id in member_ids {
           let Some(entry) = watches.get(*id) else {
@@ -410,28 +405,29 @@ pub(crate) fn apply_watch_plan<O: WatchPlanOps>(
             on_watch_error(entry, &err, true);
             continue;
           }
-          if retained_recursive
-            .iter()
-            .any(|rec| target == rec || target.as_path().starts_with(rec.as_path()))
+          if let Some(covering) = covering_recursive_watch(active_os_watches, target)
+            && !reinstall_paths.contains(&covering)
           {
+            kept_paths.insert(covering.clone());
+            retain_as_recursive.insert(covering);
+            retained_fallback = true;
             continue;
           }
-          if active_os_watches.get(target) == Some(&RecursiveMode::NonRecursive) {
+          if active_os_watches.get(target) == Some(&RecursiveMode::NonRecursive)
+            && !reinstall_paths.contains(target)
+          {
             kept_paths.insert(target.clone());
+            retained_fallback = true;
             continue;
           }
           if let Err(fallback_err) = ops.watch(target, RecursiveMode::NonRecursive) {
             let gone = ops.is_dir_gone(entry, &fallback_err);
-            if !gone && let Some(covering) = covering_recursive_watch(active_os_watches, target) {
-              kept_paths.insert(covering.clone());
-              retain_as_recursive.insert(covering);
-              retained_fallback = true;
-            } else {
-              on_watch_error(entry, &fallback_err, gone);
-            }
+            on_watch_error(entry, &fallback_err, gone);
           } else {
             active_os_watches.insert(target.clone(), RecursiveMode::NonRecursive);
             kept_paths.insert(target.clone());
+            reinstall_paths.remove(target);
+            retained_fallback = true;
           }
         }
       }
@@ -445,9 +441,14 @@ pub(crate) fn apply_watch_plan<O: WatchPlanOps>(
       Ok(()) => {
         active_os_watches.insert(path.clone(), RecursiveMode::NonRecursive);
         kept_paths.insert(path.clone());
+        reinstall_paths.remove(path);
       }
       Err(err) => {
-        let covering = covering_recursive_watch(active_os_watches, path);
+        let covering = covering_recursive_watch(active_os_watches, path)
+          .filter(|c| !reinstall_paths.contains(c));
+        if reinstall_paths.contains(path) {
+          retained_fallback = true;
+        }
         for id in member_ids {
           let Some(entry) = watches.get(*id) else {
             continue;
@@ -477,6 +478,7 @@ pub(crate) fn apply_watch_plan<O: WatchPlanOps>(
       Ok(()) => {
         active_os_watches.insert(path.clone(), RecursiveMode::NonRecursive);
         kept_paths.insert(path.clone());
+        reinstall_paths.remove(path);
       }
       Err(err) => {
         // `path` is still active as Recursive in `active_os_watches`.

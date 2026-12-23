@@ -1,7 +1,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use notify::{PathOp, RecursiveMode};
-use rspack_paths::{InternedPath, InternedPathMap};
+use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use slotmap::SlotMap;
 
 use super::{common::NativeWatchEntry, watch_plan::plan_limited_watches};
@@ -46,7 +46,8 @@ impl PlannedOp {
       PlannedOpKind::Watch(RecursiveMode::Recursive) => PathOp::watch_recursive(std_path),
       PlannedOpKind::Watch(RecursiveMode::NonRecursive) => PathOp::watch_non_recursive(std_path),
       // TODO(notify): Fix FSEvents unwatch upstream to prefer the original registration.
-      // If a symlink replaces this root, notify 9 can remove the target's independent watch.
+      // Until upstream fixes `watched_path`, `execute_macos_batch` resets the watcher
+      // before running an `Unwatch` whose path has been repointed through a symlink.
       // https://github.com/stormslowly/rspack-pr-reproductions/tree/main/275-17966-b0979a9
       PlannedOpKind::Unwatch => PathOp::unwatch(std_path),
     }
@@ -56,6 +57,7 @@ impl PlannedOp {
 pub(crate) fn diff_to_batch_ops(
   registered_os_watches: &InternedPathMap<RecursiveMode>,
   desired: &InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>,
+  reinstall_paths: &InternedPathSet,
 ) -> Vec<PlannedOp> {
   // Phase 1: Split new/upgraded Recursive watches into those that subsume at
   // least one active watch (delta <= 0, run first) and brand-new ones (delta =
@@ -64,7 +66,8 @@ pub(crate) fn diff_to_batch_ops(
   let mut growing_rec: Vec<InternedPath> = Vec::new();
   for (path, (mode, _)) in desired {
     if *mode == RecursiveMode::Recursive
-      && registered_os_watches.get(path) != Some(&RecursiveMode::Recursive)
+      && (registered_os_watches.get(path) != Some(&RecursiveMode::Recursive)
+        || reinstall_paths.contains(path))
     {
       let subsumed = registered_os_watches
         .keys()
@@ -92,7 +95,8 @@ pub(crate) fn diff_to_batch_ops(
   for (path, (mode, _)) in desired {
     if *mode == RecursiveMode::NonRecursive {
       match registered_os_watches.get(path) {
-        Some(RecursiveMode::NonRecursive) => {}
+        Some(RecursiveMode::NonRecursive) if !reinstall_paths.contains(path) => {}
+        Some(RecursiveMode::NonRecursive) => new_non_rec.push(path.clone()),
         Some(RecursiveMode::Recursive) => downgrade_non_rec.push(path.clone()),
         None => new_non_rec.push(path.clone()),
       }

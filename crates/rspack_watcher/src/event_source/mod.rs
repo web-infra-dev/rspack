@@ -53,6 +53,9 @@ pub(crate) enum OsEvent {
 pub(crate) trait WatchEventSource: Send {
   fn acquire(&mut self, dir_id: DirId, dir_path: InternedPath) -> OsWatchId;
   fn release(&mut self, id: OsWatchId);
+  /// Marks `dir_path` as replaced on disk so the next flush re-registers its OS
+  /// watch even when the target path and mode appear unchanged.
+  fn invalidate_watch_path(&mut self, _dir_path: &InternedPath) {}
   #[cfg(feature = "testing")]
   fn is_covered_by_recursive(&self, id: OsWatchId) -> bool;
   fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>>;

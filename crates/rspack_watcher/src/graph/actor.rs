@@ -496,6 +496,7 @@ fn handle_dir_self_removed(
     if let Some(old_os_id) = dw.os_watch.take() {
       engine.event_source.release(old_os_id);
     }
+    engine.event_source.invalidate_watch_path(&dir_path);
     let new_os_id = engine.event_source.acquire(dir_id, dir_path);
     dw.os_watch = Some(new_os_id);
     for rec in dw.files.values_mut() {

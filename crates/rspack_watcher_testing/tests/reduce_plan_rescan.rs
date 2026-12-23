@@ -1,7 +1,11 @@
 use std::fs;
 
 use rspack_paths::{AssertUtf8, InternedPath};
-use rspack_watcher::testing::{NativeReducePlanProbe, detect_transitioned_rescan_dirs};
+use rspack_watcher::testing::{
+  NativeReducePlanProbe, WatchPlanTraceOp, detect_transitioned_rescan_dirs,
+  detect_transitioned_rescan_dirs_with_reinstalled, run_apply_watch_plan_trace,
+  run_apply_watch_plan_trace_with_reinstall,
+};
 
 fn ip(s: &str) -> InternedPath {
   InternedPath::from(s)
@@ -46,6 +50,15 @@ fn watch_coverage_transition_detects_fold_and_unfold_without_false_rescans() {
     vec![(ip("/repo/src/a"), false)],
   );
   assert_eq!(on_unfold, vec![ip("/repo/src/a")]);
+
+  // 4. Reinstalling a replaced recursive root rescans all surviving members under it.
+  let on_reinstall = detect_transitioned_rescan_dirs_with_reinstalled(
+    vec![ip("/repo/src/a"), ip("/repo/src/b"), ip("/repo/other/x")],
+    vec![(ip("/repo/src"), true), (ip("/repo/other/x"), false)],
+    vec![(ip("/repo/src"), true), (ip("/repo/other/x"), false)],
+    vec![ip("/repo/src")],
+  );
+  assert_eq!(on_reinstall, vec![ip("/repo/src/a"), ip("/repo/src/b")]);
 }
 
 #[tokio::test]
@@ -94,16 +107,76 @@ async fn native_event_source_emits_rescan_dirs_only_when_watch_coverage_transiti
     "newly acquired dirs must not emit redundant RescanDirs, got {on_fold:?}"
   );
 
-  // Releasing d2, d3, d4 narrows `group (Recursive)` back to `d1 (NonRecursive)`: d1 transitions.
+  // Releasing d2, d3, d4 keeps `group (Recursive)` covering `d1` (no 1-member
+  // narrowing), so `d1` stays covered with zero transitions and zero rescans.
   probe.release(h2);
   probe.release(h3);
   probe.release(h4);
-  probe.flush_plan().expect("flush narrow");
-  let on_narrow = probe.drain_rescan_dirs();
-  assert_eq!(
-    on_narrow,
-    vec![h1],
-    "narrowed dir must emit RescanDirs when leaving recursive root"
+  probe.flush_plan().expect("flush keep recursive");
+  assert!(
+    probe.drain_rescan_dirs().is_empty(),
+    "retaining recursive root for last member must not emit RescanDirs"
   );
   probe.close();
+}
+
+#[test]
+fn apply_watch_plan_phase1_failure_retains_covering_sub_recursive_and_reinstalls_replaced() {
+  // Phase 1 failure on `/repo (Recursive)` must retain active `/repo/pkg (Recursive)`
+  // instead of exploding `/repo/pkg/a` and `/repo/pkg/b` into individual handles.
+  let res = run_apply_watch_plan_trace(
+    vec![(ip("/repo/pkg"), true)],
+    vec![ip("/repo/pkg/a"), ip("/repo/pkg/b"), ip("/repo/other/c")],
+    vec![(
+      ip("/repo"),
+      true,
+      vec![ip("/repo/pkg/a"), ip("/repo/pkg/b"), ip("/repo/other/c")],
+    )],
+    |path, recursive| (*path == ip("/repo") && recursive).then_some(false),
+  );
+  assert!(res.retained_fallback);
+  assert!(res.errors.is_empty());
+  assert_eq!(
+    res.active,
+    vec![(ip("/repo/other/c"), false), (ip("/repo/pkg"), true)]
+  );
+
+  // Replaced recursive root in `reinstall_paths` must re-issue `Watch` even when
+  // active path and mode match desired.
+  let reinstall = run_apply_watch_plan_trace_with_reinstall(
+    vec![(ip("/repo/pkg"), true)],
+    vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
+    vec![(
+      ip("/repo/pkg"),
+      true,
+      vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
+    )],
+    vec![ip("/repo/pkg")],
+    |_, _| None,
+  );
+  assert!(reinstall.errors.is_empty());
+  assert!(reinstall.ops.contains(&WatchPlanTraceOp::Watch {
+    path: ip("/repo/pkg"),
+    recursive: true,
+  }));
+
+  // If reinstalling `/repo/pkg` fails transiently, do not treat the invalidated
+  // root as a live covering fallback; fall back to members and keep retrying.
+  let reinstall_fail = run_apply_watch_plan_trace_with_reinstall(
+    vec![(ip("/repo/pkg"), true)],
+    vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
+    vec![(
+      ip("/repo/pkg"),
+      true,
+      vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
+    )],
+    vec![ip("/repo/pkg")],
+    |path, recursive| (*path == ip("/repo/pkg") && recursive).then_some(false),
+  );
+  assert!(reinstall_fail.retained_fallback);
+  assert!(reinstall_fail.errors.is_empty());
+  assert_eq!(
+    reinstall_fail.active,
+    vec![(ip("/repo/pkg/a"), false), (ip("/repo/pkg/b"), false)]
+  );
 }

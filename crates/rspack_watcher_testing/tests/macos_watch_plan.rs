@@ -418,3 +418,260 @@ async fn macos_in_flight_delete_during_reduce_plan_fold_is_not_lost() {
   );
   watcher.close().await.expect("close watcher");
 }
+
+#[derive(Clone)]
+struct FullEventRecorder {
+  agg_changed: Arc<Mutex<FxHashSet<String>>>,
+  agg_deleted: Arc<Mutex<FxHashSet<String>>>,
+  errors: Arc<Mutex<Vec<String>>>,
+  tx: mpsc::UnboundedSender<()>,
+}
+
+impl EventAggregateHandler for FullEventRecorder {
+  fn on_event_handle(&self, changed: FxHashSet<String>, deleted: FxHashSet<String>) {
+    self
+      .agg_changed
+      .lock()
+      .expect("lock agg_changed")
+      .extend(changed);
+    self
+      .agg_deleted
+      .lock()
+      .expect("lock agg_deleted")
+      .extend(deleted);
+    let _ = self.tx.send(());
+  }
+
+  fn on_error(&self, error: rspack_error::Error) {
+    self
+      .errors
+      .lock()
+      .expect("lock errors")
+      .push(error.to_string());
+    let _ = self.tx.send(());
+  }
+}
+
+impl EventHandler for FullEventRecorder {}
+
+#[tokio::test]
+async fn macos_folded_root_replaced_by_symlink_to_target_keeps_target_events() {
+  // Regression for #275: replacing a folded recursive root `group/pkg` with a
+  // symlink pointing to an independently watched `group/target` must not cause
+  // notify's `Unwatch("group/pkg")` to canonicalize and remove `group/target`.
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let past = SystemTime::now() - Duration::from_secs(60);
+
+  let mut files = Vec::new();
+  for name in ["target", "pkg"] {
+    for i in 0..12 {
+      let dir = root.join(format!("group/{name}/{name}_{i:02}"));
+      fs::create_dir_all(&dir).expect("create dir");
+      let file = dir.join("index.js");
+      fs::write(&file, "old").expect("write file");
+      fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .expect("open file")
+        .set_modified(past)
+        .expect("age file");
+      files.push(file);
+    }
+  }
+  for i in 0..12 {
+    let dir = root.join(format!("group/top_{i:02}"));
+    fs::create_dir_all(&dir).expect("create top dir");
+    let file = dir.join("index.js");
+    fs::write(&file, "old").expect("write top file");
+    fs::OpenOptions::new()
+      .write(true)
+      .open(&file)
+      .expect("open top file")
+      .set_modified(past)
+      .expect("age top file");
+    files.push(file);
+  }
+
+  let (tx, mut rx) = mpsc::unbounded_channel();
+  let recorder = FullEventRecorder {
+    agg_changed: Arc::new(Mutex::new(FxHashSet::default())),
+    agg_deleted: Arc::new(Mutex::new(FxHashSet::default())),
+    errors: Arc::new(Mutex::new(Vec::new())),
+    tx,
+  };
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    FsWatcherIgnored::None,
+  );
+  watcher
+    .watch(
+      (files.iter().map(InternedPath::from), Vec::new().into_iter()),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(120)).await;
+  let pkg = root.join("group/pkg");
+  let target_dir = root.join("group/target");
+  let backup = root.join("pkg_backup");
+  fs::rename(&pkg, &backup).expect("move pkg aside");
+  std::os::unix::fs::symlink(&target_dir, &pkg).expect("symlink pkg -> target");
+
+  let pkg_first = root.join("group/pkg/pkg_00/index.js");
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  loop {
+    if recorder
+      .agg_deleted
+      .lock()
+      .expect("lock agg_deleted")
+      .contains(pkg_first.as_str())
+    {
+      break;
+    }
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    assert!(!remaining.is_zero(), "timed out waiting for pkg_00 delete");
+    let _ = tokio::time::timeout(remaining, rx.recv()).await;
+  }
+
+  recorder
+    .agg_changed
+    .lock()
+    .expect("lock agg_changed")
+    .clear();
+  let target_file = root.join("group/target/target_00/index.js");
+  fs::write(&target_file, "updated-after-symlink-swap").expect("edit target file");
+
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  loop {
+    if recorder
+      .agg_changed
+      .lock()
+      .expect("lock agg_changed")
+      .contains(target_file.as_str())
+    {
+      break;
+    }
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    assert!(
+      !remaining.is_zero(),
+      "timed out waiting for target edit after symlink replacement"
+    );
+    let _ = tokio::time::timeout(remaining, rx.recv()).await;
+  }
+
+  assert!(
+    recorder.errors.lock().expect("lock errors").is_empty(),
+    "unexpected watcher errors: {:?}",
+    recorder.errors.lock().expect("lock errors")
+  );
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn macos_folded_root_replaced_by_symlink_to_empty_emits_deletes_without_errors() {
+  // Regression for #276: replacing a folded 20-subdir `pkg` with a symlink to
+  // an empty directory must emit all 20 deletions and report zero errors.
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let past = SystemTime::now() - Duration::from_secs(60);
+
+  let empty = root.join("empty");
+  fs::create_dir_all(&empty).expect("create empty");
+  let mut pkg_files = Vec::new();
+  let mut all_files = Vec::new();
+  for i in 0..20 {
+    let dir = root.join(format!("pkg/d{i:02}"));
+    fs::create_dir_all(&dir).expect("create dir");
+    let file = dir.join("index.js");
+    fs::write(&file, "old").expect("write file");
+    fs::OpenOptions::new()
+      .write(true)
+      .open(&file)
+      .expect("open file")
+      .set_modified(past)
+      .expect("age file");
+    pkg_files.push(file.clone());
+    all_files.push(file);
+  }
+  let control = root.join("control/index.js");
+  fs::create_dir_all(root.join("control")).expect("create control");
+  fs::write(&control, "old").expect("write control");
+  all_files.push(control.clone());
+
+  let (tx, mut rx) = mpsc::unbounded_channel();
+  let recorder = FullEventRecorder {
+    agg_changed: Arc::new(Mutex::new(FxHashSet::default())),
+    agg_deleted: Arc::new(Mutex::new(FxHashSet::default())),
+    errors: Arc::new(Mutex::new(Vec::new())),
+    tx,
+  };
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    FsWatcherIgnored::None,
+  );
+  watcher
+    .watch(
+      (
+        all_files.iter().map(InternedPath::from),
+        Vec::new().into_iter(),
+      ),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(120)).await;
+  let pkg = root.join("pkg");
+  let backup = root.join("pkg_backup");
+  fs::rename(&pkg, &backup).expect("move pkg aside");
+  std::os::unix::fs::symlink(&empty, &pkg).expect("symlink pkg -> empty");
+
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  loop {
+    let deleted_count = {
+      let guard = recorder.agg_deleted.lock().expect("lock agg_deleted");
+      pkg_files
+        .iter()
+        .filter(|f| guard.contains(f.as_str()))
+        .count()
+    };
+    if deleted_count == pkg_files.len() {
+      break;
+    }
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    assert!(
+      !remaining.is_zero(),
+      "timed out waiting for all 20 pkg deletes (got {deleted_count}/20)"
+    );
+    let _ = tokio::time::timeout(remaining, rx.recv()).await;
+  }
+
+  assert!(
+    recorder.errors.lock().expect("lock errors").is_empty(),
+    "unexpected watcher errors: {:?}",
+    recorder.errors.lock().expect("lock errors")
+  );
+  watcher.close().await.expect("close watcher");
+}

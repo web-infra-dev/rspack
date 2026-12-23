@@ -98,7 +98,10 @@ impl LinuxEventSource {
       }
       let gone = !os_dir_path(&logical_path).is_dir();
       (self.sink)(OsEvent::DirError { dir_id, gone });
-      return Err((dir_id, rspack_error::error!(err.to_string())));
+      if !gone {
+        return Err((dir_id, rspack_error::error!(err.to_string())));
+      }
+      return Ok(());
     }
     *count += 1;
     entry.active = true;

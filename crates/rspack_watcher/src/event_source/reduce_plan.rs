@@ -158,7 +158,20 @@ where
         break;
       };
 
-      // Check descendants lazily: symlinks become roots of separate trees.
+      // Check `best_idx` itself and its descendants lazily: symlinks cannot be
+      // merged as recursive roots or merged across from an ancestor.
+      if !nodes[best_idx].checked {
+        nodes[best_idx].checked = true;
+        if is_symlink(&nodes[best_idx].target) {
+          in_candidates[best_idx] = false;
+          if let Some(parent_idx) = nodes[best_idx].parent.take() {
+            nodes[parent_idx].children.retain(|&c| c != best_idx);
+            let entries = nodes[best_idx].entries;
+            subtract_entries_up(&mut nodes, Some(parent_idx), entries);
+          }
+          continue;
+        }
+      }
       let mut symlinks = Vec::new();
       let mut queue: VecDeque<usize> = nodes[best_idx].children.iter().copied().collect();
       while let Some(node_idx) = queue.pop_front() {

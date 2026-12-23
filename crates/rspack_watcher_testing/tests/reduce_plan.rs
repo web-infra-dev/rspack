@@ -177,14 +177,19 @@ async fn native_event_source_reduce_plan_merges_routes_and_unmerges() {
   for handle in handles.iter().skip(1) {
     probe.release(*handle);
   }
-  probe.flush_plan().expect("flush unmerged plan");
+  probe.flush_plan().expect("flush keep recursive plan");
 
-  assert!(!probe.is_covered_by_recursive(handles[0]));
-  let watched_after = probe.watched_paths();
+  // Aligning with watchpack: keeping 1 remaining member retains the active
+  // recursive root instead of narrowing and risking an FSEvents restart gap.
+  assert!(probe.is_covered_by_recursive(handles[0]));
+  assert!(probe.watched_paths().contains(&group_interned));
+
+  probe.release(handles[0]);
+  probe.flush_plan().expect("flush drop empty recursive root");
   assert!(
-    watched_after.contains(&InternedPath::from(&subdirs[0])),
-    "expected non-recursive watch restored at {:?}, got {watched_after:?}",
-    subdirs[0]
+    probe.watched_paths().is_empty(),
+    "expected recursive root removed after last member released, got {:?}",
+    probe.watched_paths()
   );
   probe.close();
 }
@@ -506,19 +511,21 @@ fn macos_batch_stale_recursive_root_survives_when_replacement_child_fails() {
 
 #[test]
 fn macos_batch_recursive_failure_runs_stale_unwatches_before_fallback_watches() {
-  // `/a` fails transiently while `/b` stays pending (subsuming `/b/1`, `/b/2`)
-  // and `/old` is genuinely stale: unwatch `/old` before fallback `/a/2`, while
-  // keeping `Unwatch(/b/1)` and `Unwatch(/b/2)` after `Watch(/b, Recursive)`.
+  // Both `/a` and `/b` subsume 2 active watches, so lexicographic tiebreak runs
+  // `/a` BEFORE `/b`: `/a` fails transiently while `/b` is still pending, so
+  // genuinely stale `/old` unwatches before fallback `/a/3`, while `Unwatch(/b/1)`
+  // and `Unwatch(/b/2)` stay deferred until after `Watch(/b, Recursive)`.
   let res = run_macos_batch_failure_trace(
     vec![
       (ip("/old"), false),
       (ip("/a/1"), false),
+      (ip("/a/2"), false),
       (ip("/b/1"), false),
       (ip("/b/2"), false),
     ],
-    vec![ip("/a/1"), ip("/a/2"), ip("/b/1"), ip("/b/2")],
+    vec![ip("/a/1"), ip("/a/2"), ip("/a/3"), ip("/b/1"), ip("/b/2")],
     vec![
-      (ip("/a"), true, vec![ip("/a/1"), ip("/a/2")]),
+      (ip("/a"), true, vec![ip("/a/1"), ip("/a/2"), ip("/a/3")]),
       (ip("/b"), true, vec![ip("/b/1"), ip("/b/2")]),
     ],
     |path, recursive| (*path == ip("/a") && recursive).then_some(false),
@@ -534,25 +541,55 @@ fn macos_batch_recursive_failure_runs_stale_unwatches_before_fallback_watches() 
       .position(|op| *op == target)
       .unwrap_or_else(|| panic!("missing {target:?} in {:?}", res.ops))
   };
-  assert!(
-    pos(WatchPlanTraceOp::Unwatch { path: ip("/old") })
-      < pos(WatchPlanTraceOp::Watch {
-        path: ip("/a/2"),
-        recursive: false,
-      })
-  );
+  let watch_a = pos(WatchPlanTraceOp::Watch {
+    path: ip("/a"),
+    recursive: true,
+  });
   let watch_b = pos(WatchPlanTraceOp::Watch {
     path: ip("/b"),
     recursive: true,
   });
+  assert!(
+    watch_a < watch_b,
+    "expected /a to run before /b: {:?}",
+    res.ops
+  );
+  assert!(
+    pos(WatchPlanTraceOp::Unwatch { path: ip("/old") })
+      < pos(WatchPlanTraceOp::Watch {
+        path: ip("/a/3"),
+        recursive: false,
+      })
+  );
   assert!(
     watch_b < pos(WatchPlanTraceOp::Unwatch { path: ip("/b/1") })
       && watch_b < pos(WatchPlanTraceOp::Unwatch { path: ip("/b/2") })
   );
   assert_eq!(
     res.registered,
-    vec![(ip("/a/1"), false), (ip("/a/2"), false), (ip("/b"), true)]
+    vec![
+      (ip("/a/1"), false),
+      (ip("/a/2"), false),
+      (ip("/a/3"), false),
+      (ip("/b"), true),
+    ]
   );
+}
+
+#[test]
+fn macos_batch_fallback_non_recursive_failure_does_not_report_healthy_member() {
+  // `/repo/a` is already actively watched. Merging `/repo` + `/repo/a` into
+  // `/repo (Recursive)` fails, keeping `/repo/a` and falling back to `/repo`
+  // NonRecursive. When that fallback also fails, only `/repo` must be reported.
+  let res = run_macos_batch_failure_trace(
+    vec![(ip("/repo/a"), false)],
+    vec![ip("/repo"), ip("/repo/a")],
+    vec![(ip("/repo"), true, vec![ip("/repo"), ip("/repo/a")])],
+    |path, _| (*path == ip("/repo")).then_some(false),
+  );
+  assert!(res.retained_fallback);
+  assert_eq!(res.errors, vec![ip("/repo")]);
+  assert_eq!(res.registered, vec![(ip("/repo/a"), false)]);
 }
 
 #[test]
@@ -593,10 +630,20 @@ fn windows_plan_hysteresis_reuses_recursive_roots_across_limit_boundary() {
   let step3 = harness.plan_step(|_| false);
   assert!(step3.contains(&(ip("/repo/g1"), true)) && step3.len() == 10);
 
+  // Retaining the last member keeps `/repo/g1` Recursive (no 1-member narrowing).
   harness.remove(&ip("/repo/g1/b"));
   harness.remove(&ip("/repo/g1/c"));
   let step4 = harness.plan_step(|_| false);
-  assert!(!step4.contains(&(ip("/repo/g1"), true)) && step4.contains(&(ip("/repo/g1/a"), false)));
+  assert!(step4.contains(&(ip("/repo/g1"), true)));
+
+  // If the active recursive root itself becomes a symlink, it must no longer cover members.
+  let step5 = harness.plan_step(|p| *p == ip("/repo/g1"));
+  assert!(!step5.contains(&(ip("/repo/g1"), true)) && step5.contains(&(ip("/repo/g1/a"), false)));
+
+  // Removing the last member drops the root completely.
+  harness.remove(&ip("/repo/g1/a"));
+  let step6 = harness.plan_step(|_| false);
+  assert!(!step6.contains(&(ip("/repo/g1"), true)) && !step6.contains(&(ip("/repo/g1/a"), false)));
 }
 
 #[cfg(windows)]

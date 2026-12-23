@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-use rspack_paths::{InternedPath, InternedPathMap};
+use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 #[cfg(feature = "testing")]
 use rspack_util::fx_hash::FxHashSet;
 use slotmap::SlotMap;
@@ -60,6 +60,7 @@ pub(crate) struct WindowsEventSource {
   watch_limit: usize,
   plan_dirty: bool,
   active_os_watches: InternedPathMap<RecursiveMode>,
+  reinstall_paths: InternedPathSet,
   #[cfg(feature = "testing")]
   covered_by_recursive: FxHashSet<OsWatchId>,
 }
@@ -80,6 +81,7 @@ impl WindowsEventSource {
       watch_limit: watch_limit.max(1),
       plan_dirty: false,
       active_os_watches: InternedPathMap::default(),
+      reinstall_paths: InternedPathSet::default(),
       #[cfg(feature = "testing")]
       covered_by_recursive: FxHashSet::default(),
     }
@@ -115,6 +117,17 @@ impl WatchEventSource for WindowsEventSource {
     if self.watches.remove(id).is_some() {
       self.plan_dirty = true;
     }
+  }
+
+  fn invalidate_watch_path(&mut self, dir_path: &InternedPath) {
+    let logical_path = normalize_dir_path(dir_path);
+    let canonical_path = canonical_dir_key(&logical_path);
+    let watch_path = os_watch_path(&logical_path, &canonical_path);
+    self.reinstall_paths.insert(watch_path);
+    if logical_path != canonical_path {
+      self.reinstall_paths.insert(logical_path);
+    }
+    self.plan_dirty = true;
   }
 
   #[cfg(feature = "testing")]
@@ -166,10 +179,12 @@ impl WatchEventSource for WindowsEventSource {
     }
 
     let before_coverage = snapshot_watch_coverage(&self.watches, &self.active_os_watches);
+    let pending_reinstalls = self.reinstall_paths.clone();
     let mut ops = NotifyWatchOps(&mut watcher);
     let retained_fallback = apply_watch_plan(
       &mut self.active_os_watches,
       &desired,
+      &mut self.reinstall_paths,
       &self.watches,
       &mut ops,
       |entry, err, gone| {
@@ -177,7 +192,9 @@ impl WatchEventSource for WindowsEventSource {
           dir_id: entry.dir_id,
           gone,
         });
-        errors.push((entry.dir_id, rspack_error::error!(err.to_string())));
+        if !gone {
+          errors.push((entry.dir_id, rspack_error::error!(err.to_string())));
+        }
       },
     );
     if retained_fallback {
@@ -185,8 +202,16 @@ impl WatchEventSource for WindowsEventSource {
     }
 
     self.watcher = Some(watcher);
-    let transitioned =
-      collect_transitioned_dirs(&before_coverage, &self.watches, &self.active_os_watches);
+    let reinstalled: InternedPathSet = pending_reinstalls
+      .into_iter()
+      .filter(|path| !self.reinstall_paths.contains(path))
+      .collect();
+    let transitioned = collect_transitioned_dirs(
+      &before_coverage,
+      &self.watches,
+      &self.active_os_watches,
+      &reinstalled,
+    );
     if !transitioned.is_empty() {
       (self.sink)(OsEvent::RescanDirs(transitioned));
     }
@@ -209,6 +234,7 @@ impl WatchEventSource for WindowsEventSource {
   fn close(&mut self) {
     self.plan_dirty = false;
     self.active_os_watches.clear();
+    self.reinstall_paths.clear();
     #[cfg(feature = "testing")]
     self.covered_by_recursive.clear();
     self.watches.clear();

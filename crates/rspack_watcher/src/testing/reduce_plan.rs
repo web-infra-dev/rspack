@@ -5,14 +5,17 @@ use notify::{
   ErrorKind, Event, EventKind, PathOp, RecursiveMode,
   event::{ModifyKind, RemoveKind, RenameMode},
 };
-use rspack_paths::{InternedPath, InternedPathMap};
+use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use slotmap::SlotMap;
 
 use crate::{
   event_source::{
     OsEvent,
     common::{NativeWatchEntry, RouterState, route_notify_event},
-    macos::{BatchOutcome, MacosBatchError, MacosBatchOps, execute_macos_batch, flush_macos_plan},
+    macos::{
+      BatchOutcome, MacosBatchError, MacosBatchOps, MacosWatchState, execute_macos_batch,
+      flush_macos_plan,
+    },
     watch_plan::{WatchPlanOps, apply_watch_plan},
     windows::plan_windows_watches,
   },
@@ -133,9 +136,31 @@ pub fn run_apply_watch_plan_trace(
   desired_plan: Vec<(InternedPath, bool, Vec<InternedPath>)>,
   fail_watch: impl FnMut(&InternedPath, bool) -> Option<bool>,
 ) -> WatchPlanTraceResult {
+  run_apply_watch_plan_trace_with_reinstall(
+    initial_active,
+    watched_dirs,
+    desired_plan,
+    Vec::new(),
+    fail_watch,
+  )
+}
+
+/// Runs `watch_plan::apply_watch_plan` with an explicit set of replaced paths
+/// that must be reinstalled even when their path and mode appear unchanged.
+pub fn run_apply_watch_plan_trace_with_reinstall(
+  initial_active: Vec<(InternedPath, bool)>,
+  watched_dirs: Vec<InternedPath>,
+  desired_plan: Vec<(InternedPath, bool, Vec<InternedPath>)>,
+  reinstall_paths: Vec<InternedPath>,
+  fail_watch: impl FnMut(&InternedPath, bool) -> Option<bool>,
+) -> WatchPlanTraceResult {
   let (_dirs, watches, by_path) = build_mock_watches(watched_dirs);
   let mut active_os_watches = build_mode_map(initial_active);
   let desired = build_desired_map(desired_plan, &by_path);
+  let mut reinstall_set: InternedPathSet = reinstall_paths
+    .into_iter()
+    .map(|p| normalize_dir_path(&p))
+    .collect();
 
   struct TraceOps<F> {
     ops: Vec<WatchPlanTraceOp>,
@@ -176,6 +201,7 @@ pub fn run_apply_watch_plan_trace(
   let retained_fallback = apply_watch_plan(
     &mut active_os_watches,
     &desired,
+    &mut reinstall_set,
     &watches,
     &mut ops_backend,
     |entry, _err, gone| {
@@ -212,8 +238,7 @@ pub struct MacosFlushResult {
 pub struct MacosFlushHarness {
   dirs: SlotMap<DirId, ()>,
   watches: SlotMap<OsWatchId, NativeWatchEntry>,
-  registered_os_watches: InternedPathMap<RecursiveMode>,
-  stream_running: bool,
+  watch_state: MacosWatchState,
   effective_limit: usize,
   reset_count: usize,
 }
@@ -223,8 +248,7 @@ impl MacosFlushHarness {
     Self {
       dirs: SlotMap::with_key(),
       watches: SlotMap::with_key(),
-      registered_os_watches: InternedPathMap::default(),
-      stream_running: false,
+      watch_state: MacosWatchState::default(),
       effective_limit: limit.max(1),
       reset_count: 0,
     }
@@ -288,9 +312,10 @@ impl MacosFlushHarness {
       on_batch: &mut on_batch,
     };
     let mut errors = Vec::new();
+    let mut empty_reinstall = InternedPathSet::default();
     let retained_fallback = flush_macos_plan(
-      &mut self.registered_os_watches,
-      &mut self.stream_running,
+      &mut self.watch_state,
+      &mut empty_reinstall,
       &self.watches,
       &mut self.effective_limit,
       &mut ops,
@@ -304,10 +329,10 @@ impl MacosFlushHarness {
     MacosFlushResult {
       errors,
       retained_fallback,
-      stream_running: self.stream_running,
+      stream_running: self.watch_state.stream_running,
       reset_count: self.reset_count,
       effective_limit: self.effective_limit,
-      registered: sorted_mode_list(&self.registered_os_watches),
+      registered: sorted_mode_list(&self.watch_state.registered_os_watches),
     }
   }
 }
@@ -371,8 +396,11 @@ pub fn run_macos_batch_failure_trace(
   mut fail_op: impl FnMut(&InternedPath, bool) -> Option<bool>,
 ) -> MacosBatchTraceResult {
   let (_dirs, watches, by_path) = build_mock_watches(watched_dirs);
-  let mut registered_os_watches = build_mode_map(initial_registered);
-  let mut stream_running = !registered_os_watches.is_empty();
+  let registered_os_watches = build_mode_map(initial_registered);
+  let mut watch_state = MacosWatchState {
+    stream_running: !registered_os_watches.is_empty(),
+    registered_os_watches,
+  };
   let desired = build_desired_map(desired_plan, &by_path);
 
   struct SingleOpMock<'a, F> {
@@ -435,10 +463,11 @@ pub fn run_macos_batch_failure_trace(
     fail_op: &mut fail_op,
   };
   let mut errors = Vec::new();
+  let mut empty_reinstall = InternedPathSet::default();
   let outcome = execute_macos_batch(
-    &mut registered_os_watches,
-    &mut stream_running,
+    &mut watch_state,
     &desired,
+    &mut empty_reinstall,
     &watches,
     &mut backend,
     &mut |entry, _err, _gone| {
@@ -455,10 +484,10 @@ pub fn run_macos_batch_failure_trace(
 
   MacosBatchTraceResult {
     ops: backend.ops,
-    registered: sorted_mode_list(&registered_os_watches),
+    registered: sorted_mode_list(&watch_state.registered_os_watches),
     errors,
     retained_fallback,
-    stream_running,
+    stream_running: watch_state.stream_running,
   }
 }
 

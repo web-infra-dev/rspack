@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
   graph::{DirId, OsWatchId},
-  paths::normalize_dir_path,
+  paths::{normalize_dir_path, os_dir_path},
 };
 
 /// Matches watchpack's macOS `watcherLimit` (20) and stays within notify 9's
@@ -51,6 +51,9 @@ pub(crate) trait MacosBatchOps {
   fn update_paths(&mut self, ops: Vec<PathOp>) -> Result<(), MacosBatchError>;
   fn is_dir_gone(&self, entry: &NativeWatchEntry, err: &notify::Error) -> bool;
   fn is_path_gone(&self, path: &InternedPath, err: &notify::Error) -> bool;
+  fn unwatch_path_repointed(&self, _path: &InternedPath) -> bool {
+    false
+  }
   fn reset_watcher(&mut self);
 }
 
@@ -80,18 +83,23 @@ fn snapshot_desired_shape(
     .collect()
 }
 
+#[derive(Default)]
+pub(crate) struct MacosWatchState {
+  pub(crate) registered_os_watches: InternedPathMap<RecursiveMode>,
+  pub(crate) stream_running: bool,
+}
+
 fn report_uncovered_entries<O: MacosBatchOps>(
-  stream_running: bool,
-  registered_os_watches: &InternedPathMap<RecursiveMode>,
+  state: &MacosWatchState,
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
   ops_backend: &O,
   err: &notify::Error,
   on_watch_error: &mut impl FnMut(&NativeWatchEntry, &notify::Error, bool),
 ) {
   for entry in watches.values() {
-    let covered = stream_running
-      && (registered_os_watches.contains_key(&entry.watch_path)
-        || covering_recursive_watch(registered_os_watches, &entry.watch_path).is_some());
+    let covered = state.stream_running
+      && (state.registered_os_watches.contains_key(&entry.watch_path)
+        || covering_recursive_watch(&state.registered_os_watches, &entry.watch_path).is_some());
     if !covered {
       let gone = ops_backend.is_dir_gone(entry, err);
       on_watch_error(entry, err, gone);
@@ -100,13 +108,16 @@ fn report_uncovered_entries<O: MacosBatchOps>(
 }
 
 pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
-  registered_os_watches: &mut InternedPathMap<RecursiveMode>,
-  stream_running: &mut bool,
+  state: &mut MacosWatchState,
   desired: &InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>,
+  reinstall_paths: &mut InternedPathSet,
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
   ops_backend: &mut O,
   on_watch_error: &mut impl FnMut(&NativeWatchEntry, &notify::Error, bool),
 ) -> BatchOutcome {
+  let registered_os_watches = &mut state.registered_os_watches;
+  let stream_running = &mut state.stream_running;
+  reinstall_paths.retain(|path| desired.contains_key(path));
   if !*stream_running && !registered_os_watches.is_empty() {
     // The previous stream failed to start while leaving registrations in
     // notify's internal map. Rebuild the watcher so the retry starts from a
@@ -114,7 +125,22 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
     ops_backend.reset_watcher();
     registered_os_watches.clear();
   }
-  let mut pending = diff_to_batch_ops(registered_os_watches, desired);
+  let mut pending = diff_to_batch_ops(registered_os_watches, desired, reinstall_paths);
+  if pending
+    .iter()
+    .any(|op| op.kind == PlannedOpKind::Unwatch && ops_backend.unwatch_path_repointed(&op.path))
+  {
+    // Work around notify 9's FSEvents `watched_path`, which canonicalizes the
+    // unwatch path before matching `reported_path`: if a watched directory (or
+    // one of its ancestors) was replaced by a symlink, `Unwatch` could delete
+    // another independently watched target instead. Rebuild from a fresh
+    // watcher so every surviving desired watch stays intact.
+    ops_backend.reset_watcher();
+    registered_os_watches.clear();
+    reinstall_paths.clear();
+    *stream_running = false;
+    pending = diff_to_batch_ops(registered_os_watches, desired, reinstall_paths);
+  }
 
   let mut retained_fallback = false;
   let mut fallback_members: InternedPathMap<Vec<OsWatchId>> = InternedPathMap::default();
@@ -126,6 +152,7 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
       Ok(()) => {
         for op in &pending {
           apply_op_to_state(registered_os_watches, op);
+          reinstall_paths.remove(&op.path);
         }
         *stream_running = !registered_os_watches.is_empty();
         return BatchOutcome::Done { retained_fallback };
@@ -151,6 +178,7 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
         let applied_count = total.saturating_sub(err.remaining_len + 1);
         for op in &pending[..applied_count] {
           apply_op_to_state(registered_os_watches, op);
+          reinstall_paths.remove(&op.path);
         }
         if applied_count > 0 {
           *stream_running = !registered_os_watches.is_empty();
@@ -195,8 +223,12 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
               && !root_gone
               && let Some(covering) =
                 covering_recursive_watch(registered_os_watches, &failed_op.path)
+                  .filter(|c| !reinstall_paths.contains(c))
             {
               keep_recursive.insert(covering);
+              retained_fallback = true;
+            }
+            if reinstall_paths.contains(&failed_op.path) {
               retained_fallback = true;
             }
 
@@ -213,6 +245,7 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
               }
               if *stream_running
                 && let Some(covering) = covering_recursive_watch(registered_os_watches, target)
+                  .filter(|c| !reinstall_paths.contains(c))
               {
                 keep_recursive.insert(covering);
                 retained_fallback = true;
@@ -220,6 +253,7 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
               }
               if *stream_running
                 && registered_os_watches.get(target) == Some(&RecursiveMode::NonRecursive)
+                && !reinstall_paths.contains(target)
               {
                 keep_non_rec.insert(target.clone());
                 retained_fallback = true;
@@ -281,16 +315,25 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
             remaining = ordered;
           }
           PlannedOpKind::Watch(RecursiveMode::NonRecursive) => {
-            let member_ids: &[OsWatchId] = desired
+            let member_ids: &[OsWatchId] = fallback_members
               .get(&failed_op.path)
-              .map(|(_, ids)| ids.as_slice())
+              .map(Vec::as_slice)
               .filter(|ids| !ids.is_empty())
-              .or_else(|| fallback_members.get(&failed_op.path).map(Vec::as_slice))
+              .or_else(|| {
+                desired
+                  .get(&failed_op.path)
+                  .filter(|(mode, _)| *mode == RecursiveMode::NonRecursive)
+                  .map(|(_, ids)| ids.as_slice())
+              })
               .unwrap_or(&[]);
 
             let covering = (*stream_running)
               .then(|| covering_recursive_watch(registered_os_watches, &failed_op.path))
-              .flatten();
+              .flatten()
+              .filter(|c| !reinstall_paths.contains(c));
+            if reinstall_paths.contains(&failed_op.path) {
+              retained_fallback = true;
+            }
             let mut keep_covering = false;
 
             for &id in member_ids {
@@ -330,8 +373,8 @@ pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
 /// `WatchStartFailed`, keeping `registered_os_watches` distinct from whether
 /// an FSEvents stream is actually running (`stream_running`).
 pub(crate) fn flush_macos_plan<O: MacosBatchOps, F>(
-  registered_os_watches: &mut InternedPathMap<RecursiveMode>,
-  stream_running: &mut bool,
+  state: &mut MacosWatchState,
+  reinstall_paths: &mut InternedPathSet,
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
   effective_limit: &mut usize,
   ops_backend: &mut O,
@@ -345,8 +388,8 @@ where
   let mut last_failed: Option<(InternedPathMap<RecursiveMode>, notify::Error)> = None;
   let empty_active = InternedPathMap::default();
   loop {
-    let active_for_plan = if *stream_running {
-      &*registered_os_watches
+    let active_for_plan = if state.stream_running {
+      &state.registered_os_watches
     } else {
       &empty_active
     };
@@ -362,21 +405,14 @@ where
     {
       // Tightening `effective_limit` could not shrink `desired` any further
       // (e.g. irreducible roots). Stop retrying and report the failure.
-      report_uncovered_entries(
-        *stream_running,
-        registered_os_watches,
-        watches,
-        ops_backend,
-        prev_err,
-        &mut on_watch_error,
-      );
+      report_uncovered_entries(state, watches, ops_backend, prev_err, &mut on_watch_error);
       return true;
     }
 
     match execute_macos_batch(
-      registered_os_watches,
-      stream_running,
+      state,
       &desired,
+      reinstall_paths,
       watches,
       ops_backend,
       &mut on_watch_error,
@@ -386,14 +422,7 @@ where
         err,
         retryable: false,
       } => {
-        report_uncovered_entries(
-          *stream_running,
-          registered_os_watches,
-          watches,
-          ops_backend,
-          &err,
-          &mut on_watch_error,
-        );
+        report_uncovered_entries(state, watches, ops_backend, &err, &mut on_watch_error);
         return true;
       }
       BatchOutcome::HitMaxFilesWatch { err }
@@ -409,14 +438,7 @@ where
           last_failed = Some((prev_shape, err));
           continue;
         }
-        report_uncovered_entries(
-          *stream_running,
-          registered_os_watches,
-          watches,
-          ops_backend,
-          &err,
-          &mut on_watch_error,
-        );
+        report_uncovered_entries(state, watches, ops_backend, &err, &mut on_watch_error);
         return true;
       }
     }
@@ -437,8 +459,8 @@ pub(crate) struct MacosEventSource {
   watch_limit: usize,
   effective_limit: usize,
   plan_dirty: bool,
-  registered_os_watches: InternedPathMap<RecursiveMode>,
-  stream_running: bool,
+  watch_state: MacosWatchState,
+  reinstall_paths: InternedPathSet,
   stream_failed_previously: bool,
   #[cfg(feature = "testing")]
   covered_by_recursive: FxHashSet<OsWatchId>,
@@ -461,8 +483,8 @@ impl MacosEventSource {
       watch_limit: limit,
       effective_limit: limit,
       plan_dirty: false,
-      registered_os_watches: InternedPathMap::default(),
-      stream_running: false,
+      watch_state: MacosWatchState::default(),
+      reinstall_paths: InternedPathSet::default(),
       stream_failed_previously: false,
       #[cfg(feature = "testing")]
       covered_by_recursive: FxHashSet::default(),
@@ -495,6 +517,17 @@ impl WatchEventSource for MacosEventSource {
     }
   }
 
+  fn invalidate_watch_path(&mut self, dir_path: &InternedPath) {
+    let logical_path = normalize_dir_path(dir_path);
+    let canonical_path = canonical_dir_key(&logical_path);
+    let watch_path = os_watch_path(&logical_path, &canonical_path);
+    self.reinstall_paths.insert(watch_path);
+    if logical_path != canonical_path {
+      self.reinstall_paths.insert(logical_path);
+    }
+    self.plan_dirty = true;
+  }
+
   #[cfg(feature = "testing")]
   fn is_covered_by_recursive(&self, id: OsWatchId) -> bool {
     self.covered_by_recursive.contains(&id)
@@ -517,9 +550,9 @@ impl WatchEventSource for MacosEventSource {
       return Ok(());
     };
 
-    let was_stream_running = self.stream_running;
+    let was_stream_running = self.watch_state.stream_running;
     let before_coverage = if was_stream_running {
-      snapshot_watch_coverage(&self.watches, &self.registered_os_watches)
+      snapshot_watch_coverage(&self.watches, &self.watch_state.registered_os_watches)
     } else {
       Vec::new()
     };
@@ -550,6 +583,18 @@ impl WatchEventSource for MacosEventSource {
       fn is_path_gone(&self, path: &InternedPath, err: &notify::Error) -> bool {
         is_notify_path_gone(path, err)
       }
+      fn unwatch_path_repointed(&self, path: &InternedPath) -> bool {
+        if is_symlink_dir(path) {
+          return true;
+        }
+        let std_path = os_dir_path(path);
+        match std::fs::canonicalize(std_path.as_std_path()) {
+          Ok(canon) => canon
+            .to_str()
+            .is_some_and(|s| normalize_dir_path(&InternedPath::from(s)) != *path),
+          Err(_) => false,
+        }
+      }
       fn reset_watcher(&mut self) {
         self.was_reset = true;
         *self.watcher =
@@ -563,9 +608,10 @@ impl WatchEventSource for MacosEventSource {
       sink: Arc::clone(&self.sink),
       was_reset: false,
     };
+    let pending_reinstalls = self.reinstall_paths.clone();
     let retained_fallback = flush_macos_plan(
-      &mut self.registered_os_watches,
-      &mut self.stream_running,
+      &mut self.watch_state,
+      &mut self.reinstall_paths,
       &self.watches,
       &mut self.effective_limit,
       &mut ops,
@@ -575,7 +621,9 @@ impl WatchEventSource for MacosEventSource {
           dir_id: entry.dir_id,
           gone,
         });
-        errors.push((entry.dir_id, rspack_error::error!(err.to_string())));
+        if !gone {
+          errors.push((entry.dir_id, rspack_error::error!(err.to_string())));
+        }
       },
     );
     let watcher_was_reset = ops.was_reset;
@@ -586,14 +634,22 @@ impl WatchEventSource for MacosEventSource {
     self.watcher = Some(watcher);
     if self.watches.is_empty() {
       self.stream_failed_previously = false;
-    } else if !self.stream_running {
+    } else if !self.watch_state.stream_running {
       self.stream_failed_previously = true;
     } else if self.stream_failed_previously || watcher_was_reset {
       self.stream_failed_previously = false;
       (self.sink)(OsEvent::RescanAll);
     } else if was_stream_running {
-      let transitioned =
-        collect_transitioned_dirs(&before_coverage, &self.watches, &self.registered_os_watches);
+      let reinstalled: InternedPathSet = pending_reinstalls
+        .into_iter()
+        .filter(|path| !self.reinstall_paths.contains(path))
+        .collect();
+      let transitioned = collect_transitioned_dirs(
+        &before_coverage,
+        &self.watches,
+        &self.watch_state.registered_os_watches,
+        &reinstalled,
+      );
       if !transitioned.is_empty() {
         (self.sink)(OsEvent::RescanDirs(transitioned));
       }
@@ -601,9 +657,11 @@ impl WatchEventSource for MacosEventSource {
     #[cfg(feature = "testing")]
     {
       self.covered_by_recursive.clear();
-      if self.stream_running {
+      if self.watch_state.stream_running {
         for (id, entry) in &self.watches {
-          if covering_recursive_watch(&self.registered_os_watches, &entry.watch_path).is_some() {
+          if covering_recursive_watch(&self.watch_state.registered_os_watches, &entry.watch_path)
+            .is_some()
+          {
             self.covered_by_recursive.insert(id);
           }
         }
@@ -619,8 +677,9 @@ impl WatchEventSource for MacosEventSource {
   fn close(&mut self) {
     self.plan_dirty = false;
     self.effective_limit = self.watch_limit;
-    self.registered_os_watches.clear();
-    self.stream_running = false;
+    self.watch_state.registered_os_watches.clear();
+    self.reinstall_paths.clear();
+    self.watch_state.stream_running = false;
     self.stream_failed_previously = false;
     #[cfg(feature = "testing")]
     self.covered_by_recursive.clear();
@@ -631,8 +690,13 @@ impl WatchEventSource for MacosEventSource {
 
   #[cfg(feature = "testing")]
   fn watched_paths(&self) -> Vec<InternedPath> {
-    if self.stream_running {
-      self.registered_os_watches.keys().cloned().collect()
+    if self.watch_state.stream_running {
+      self
+        .watch_state
+        .registered_os_watches
+        .keys()
+        .cloned()
+        .collect()
     } else {
       Vec::new()
     }

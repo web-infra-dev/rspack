@@ -1,5 +1,5 @@
 use notify::RecursiveMode;
-use rspack_paths::{InternedPath, InternedPathMap};
+use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use slotmap::SlotMap;
 
 use crate::{
@@ -24,6 +24,15 @@ pub fn detect_transitioned_rescan_dirs(
   entries: Vec<InternedPath>,
   before_active: Vec<(InternedPath, bool)>,
   after_active: Vec<(InternedPath, bool)>,
+) -> Vec<InternedPath> {
+  detect_transitioned_rescan_dirs_with_reinstalled(entries, before_active, after_active, Vec::new())
+}
+
+pub fn detect_transitioned_rescan_dirs_with_reinstalled(
+  entries: Vec<InternedPath>,
+  before_active: Vec<(InternedPath, bool)>,
+  after_active: Vec<(InternedPath, bool)>,
+  reinstalled: Vec<InternedPath>,
 ) -> Vec<InternedPath> {
   let mut dirs: SlotMap<DirId, InternedPath> = SlotMap::with_key();
   let mut watches: SlotMap<OsWatchId, NativeWatchEntry> = SlotMap::with_key();
@@ -55,11 +64,16 @@ pub fn detect_transitioned_rescan_dirs(
   };
   let before_map = to_map(before_active);
   let after_map = to_map(after_active);
-  let before = snapshot_watch_coverage(&watches, &before_map);
-  let mut out: Vec<InternedPath> = collect_transitioned_dirs(&before, &watches, &after_map)
+  let reinstalled_set: InternedPathSet = reinstalled
     .into_iter()
-    .filter_map(|id| dirs.get(id).cloned())
+    .map(|p| normalize_dir_path(&p))
     .collect();
+  let before = snapshot_watch_coverage(&watches, &before_map);
+  let mut out: Vec<InternedPath> =
+    collect_transitioned_dirs(&before, &watches, &after_map, &reinstalled_set)
+      .into_iter()
+      .filter_map(|id| dirs.get(id).cloned())
+      .collect();
   out.sort_by(|a, b| a.as_str().cmp(b.as_str()));
   out
 }

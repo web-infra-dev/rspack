@@ -14,10 +14,12 @@ use std::{
 pub use analyzer::DirectoryAnalyzer;
 pub use reduce_plan::{
   MacosBatchFailure, MacosFlushHarness, WatchPlanTraceOp, WindowsPlanHarness, reduce_plan_paths,
-  route_ancestor_remove_targets, run_apply_watch_plan_trace, run_macos_batch_failure_trace,
+  route_ancestor_remove_targets, run_apply_watch_plan_trace,
+  run_apply_watch_plan_trace_with_reinstall, run_macos_batch_failure_trace,
 };
 pub use reduce_plan_probe::{
   NativeReducePlanProbe, ProbeWatchHandle, detect_transitioned_rescan_dirs,
+  detect_transitioned_rescan_dirs_with_reinstalled,
 };
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet;
