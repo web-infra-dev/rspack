@@ -1,25 +1,12 @@
 import { defineConfig } from '@rspack/cli';
 import { CircularCheckRspackPlugin, sharing } from '@rspack/core';
 
-export default defineConfig({
+const common = defineConfig({
   mode: 'production',
   target: 'node',
-  // Exercise cycle and mutation checks even when initialization can throw.
+  // A cached error is rethrown, but the exports can still be read during initialization.
   output: { strictModuleErrorHandling: true },
   module: { parser: { javascript: { createRequire: true } } },
-  plugins: [
-    // Generated modules affect export timing without adding source diagnostics.
-    new CircularCheckRspackPlugin(),
-    new sharing.ConsumeSharedPlugin({
-      consumes: {
-        'shared-back': {
-          import: './shared-back.js',
-          eager: true,
-          requiredVersion: false,
-        },
-      },
-    }),
-  ],
   optimization: {
     concatenateModules: true,
     inlineExports: false,
@@ -27,3 +14,40 @@ export default defineConfig({
     minimize: true,
   },
 });
+
+function consume(importPath: string | false) {
+  return new sharing.ConsumeSharedPlugin({
+    consumes: {
+      'shared-back': {
+        import: importPath,
+        eager: true,
+        requiredVersion: false,
+      },
+    },
+  });
+}
+
+export default defineConfig([
+  {
+    ...common,
+    // Generated modules affect export timing without adding source diagnostics.
+    plugins: [new CircularCheckRspackPlugin(), consume('./shared-back.js')],
+  },
+  {
+    ...common,
+    // Neither an ID-only edge nor a runtime-selected provider closes a static cycle.
+    resolve: { alias: { './back.cjs': './cache.cjs' } },
+    plugins: [
+      consume(false),
+      new sharing.ProvideSharedPlugin({
+        provides: {
+          './shared-back.js': {
+            shareKey: 'shared-back',
+            version: '1.0.0',
+            eager: true,
+          },
+        },
+      }),
+    ],
+  },
+]);

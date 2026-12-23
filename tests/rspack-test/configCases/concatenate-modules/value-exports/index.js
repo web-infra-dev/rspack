@@ -25,15 +25,16 @@ it("should preserve live bindings and the order of mixed exports", () => {
 	expect(api.active).toBe(2);
 });
 
-it("should publish getters before a synchronous context reads the root", () => {
+it("should publish getters before a context or cache lookup reads the root", () => {
 	const cycle = require("./cycle");
+	expect(cycle.seed()).toBe(40);
 	expect(cycle.value).toBe(42);
 	expect(typeof Object.getOwnPropertyDescriptor(cycle, "value").get).toBe(
 		"function"
 	);
 });
 
-it("should publish getters before an eager shared fallback reads the root", () => {
+it("should publish getters before an eager shared fallback or provider reads the root", () => {
 	expect(require("./shared").answer).toBe(42);
 });
 

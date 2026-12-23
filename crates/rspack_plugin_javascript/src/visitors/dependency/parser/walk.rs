@@ -834,14 +834,14 @@ impl<'parser> JavascriptParser<'parser> {
   ) -> Option<bool> {
     let ast = self.ast.ast;
     let ident_name = ast.get_utf8(ident.name(ast));
-    // Both assignment and declarator fast paths can bypass enter_assignment_target.
-    // Record the original binding before a createRequire alias replaces it.
-    self.mark_mutated_binding(Atom::from(ident_name));
+    // Only mark assignments handled here. Otherwise the normal walker records
+    // the write. Mark before replacing the original binding with an alias.
     if matches!(
       expr.operator(ast),
       AssignmentOperator::LogicalOrAssign | AssignmentOperator::NullishAssign
     ) && self.has_create_require_tag(ident_name, true)
     {
+      self.mark_mutated_binding(Atom::from(ident_name));
       return Some(true);
     }
     if expr.operator(ast) != AssignmentOperator::Assign {
@@ -859,17 +859,20 @@ impl<'parser> JavascriptParser<'parser> {
         })
         .flatten()
     }) {
+      self.mark_mutated_binding(Atom::from(ident_name));
       self.set_variable(
         ident_name.into(),
         ExportedVariableInfo::VariableInfo(variable),
       );
       return Some(true);
     }
-    if let Some(rename_identifier) = self.get_rename_identifier(right)
+    let rename_identifier = self.get_rename_identifier(right);
+    if let Some(rename_identifier) = &rename_identifier
       && let Some(data) = self
-        .get_tag_data::<CreatedRequireTagData>(&rename_identifier, CREATED_REQUIRE_IDENTIFIER_TAG)
+        .get_tag_data::<CreatedRequireTagData>(rename_identifier, CREATED_REQUIRE_IDENTIFIER_TAG)
         .cloned()
     {
+      self.mark_mutated_binding(Atom::from(ident_name));
       self.tag_variable(
         ident_name.into(),
         CREATED_REQUIRE_IDENTIFIER_TAG,
@@ -884,13 +887,15 @@ impl<'parser> JavascriptParser<'parser> {
       return Some(true);
     }
     if is_create_require_namespace_member(self, right) {
+      self.mark_mutated_binding(Atom::from(ident_name));
       self.tag_variable_without_data(ident_name.into(), CREATE_REQUIRE_SPECIFIER_TAG);
       self.walk_expression(right);
       return Some(true);
     }
-    if let Some(rename_identifier) = self.get_rename_identifier(right)
+    if let Some(rename_identifier) = rename_identifier
       && rename_identifier == CREATE_REQUIRE_EVALUATED_TAG
     {
+      self.mark_mutated_binding(Atom::from(ident_name));
       self.set_variable(
         ident_name.into(),
         ExportedVariableInfo::Name(rename_identifier),

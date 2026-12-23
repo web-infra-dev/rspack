@@ -1018,29 +1018,39 @@ impl ModuleCodeTemplate {
   pub fn export_getter(&self, key: &str, value: &str) -> String {
     let mut out = String::from("\n  ");
     self
-      .push_export_property(&mut out, key, self.returning_function_parts(value, ""))
+      .push_export_property(&mut out, key, self.returning_function_parts("", value, ""))
       .expect("should render export property");
     out
   }
 
   pub fn returning_function(&self, return_value: &str, args: &str) -> String {
-    self.returning_function_parts(return_value, args).concat()
+    self
+      .returning_function_parts("", return_value, args)
+      .concat()
   }
 
   pub(crate) fn returning_function_parts<'a>(
     &self,
+    prefix: &'a str,
     return_value: &'a str,
     args: &'a str,
-  ) -> [&'a str; 5] {
+  ) -> [&'a str; 6] {
     if self
       .compiler_options
       .output
       .environment
       .supports_arrow_function()
     {
-      ["(", args, ") => (", return_value, ")"]
+      ["(", args, ") => (", prefix, return_value, ")"]
     } else {
-      ["function(", args, ") { return ", return_value, "; }"]
+      [
+        "function(",
+        args,
+        ") { return ",
+        prefix,
+        return_value,
+        "; }",
+      ]
     }
   }
 
