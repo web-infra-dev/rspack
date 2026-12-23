@@ -102,7 +102,11 @@ Extension.js 使用 Rspack 打包，并把 `manifest.json` 中声明的入口解
 
 <Tag color="geekblue">Web 框架</Tag> <Tag color="purple">React</Tag>
 
-实验性插件 `next-rspack` 适用于 [Next.js](https://nextjs.org/) 15.3 至 16.x。Next.js 17 将移除该插件所依赖的 webpack 支持。
+[Next.js](https://nextjs.org/) 是一个用于构建全栈 Web 应用的 React 框架。
+
+Rspack 团队与 Next.js 团队合作推出了实验性插件 [`next-rspack`](https://www.npmjs.com/package/next-rspack)，允许你在 Next.js 15.3 至 16.x 中使用 Rspack 作为打包工具。
+
+`next-rspack` 依赖于 Next.js 对 webpack 的支持。由于 [Next.js 17 将移除对 webpack 的支持](https://nextjs.org/blog/deprecating-webpack-support-as-nextjs-moves-to-turbopack)，该插件将无法在 Next.js 17 及后续版本中使用。
 
 ### Nitro
 
