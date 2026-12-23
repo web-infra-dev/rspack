@@ -55,6 +55,7 @@ pub(crate) async fn resolve_item_targets(
     return Some(ResolvedTargets {
       target: Some(target),
       hops: Vec::new(),
+      ignored_hops: Vec::new(),
     });
   }
   let is_dir = kind == LogicalKind::Directory;
@@ -142,6 +143,7 @@ impl WatcherEngine {
           if let Some(resolved) = self.resolve_sync(kind, &logical, resolver.as_mut()) {
             if let Some(res) = resolver.as_mut() {
               self.record_resolved_hops(&resolved.hops, res);
+              self.record_resolved_hops(&resolved.ignored_hops, res);
             }
             self.attach_resolved_item(kind, logical, resolved, start_ms, false);
           }
@@ -152,6 +154,7 @@ impl WatcherEngine {
         if let Some(resolved) = self.resolve_sync(kind, &logical, resolver.as_mut()) {
           if let Some(res) = resolver.as_mut() {
             self.record_resolved_hops(&resolved.hops, res);
+            self.record_resolved_hops(&resolved.ignored_hops, res);
           }
           rebinds.push(ResolvedWatchItem {
             kind,
@@ -254,6 +257,7 @@ impl WatcherEngine {
             resolved: ResolvedTargets {
               target: Some(target),
               hops: Vec::new(),
+              ignored_hops: Vec::new(),
             },
           };
           if is_add {
@@ -414,6 +418,7 @@ impl WatcherEngine {
       return Some(ResolvedTargets {
         target: Some(target),
         hops: Vec::new(),
+        ignored_hops: Vec::new(),
       });
     };
 
@@ -440,7 +445,10 @@ impl WatcherEngine {
     if self.logical_map(kind).contains_key(&logical) {
       return;
     }
-    let mut lsub = LogicalSub::default();
+    let mut lsub = LogicalSub {
+      ignored_hops: resolved.ignored_hops,
+      ..LogicalSub::default()
+    };
     match kind {
       LogicalKind::File | LogicalKind::Missing => {
         let entry_kind = if kind == LogicalKind::File {

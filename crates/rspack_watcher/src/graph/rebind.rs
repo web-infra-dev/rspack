@@ -72,6 +72,7 @@ pub(crate) fn build_resolved_targets_sync(
 
   let mut target = None;
   let mut hops = Vec::with_capacity(resolved.len().saturating_sub(1));
+  let mut ignored_hops = Vec::new();
   for (idx, inner) in resolved.iter().enumerate() {
     if idx == 0 && unreachable {
       continue;
@@ -84,9 +85,15 @@ pub(crate) fn build_resolved_targets_sync(
     if inner_norm == accepted_logical || ignored.is_ignored_sync(inner_norm.as_str()) != Some(true)
     {
       push_accepted_target(idx, inner_norm, &mut target, &mut hops);
+    } else if idx > 0 {
+      ignored_hops.push(inner_norm);
     }
   }
-  ResolvedTargets { target, hops }
+  ResolvedTargets {
+    target,
+    hops,
+    ignored_hops,
+  }
 }
 
 #[inline(never)]
@@ -123,6 +130,7 @@ pub(crate) async fn filter_resolved_targets_cached(
 
   let mut target = None;
   let mut hops = Vec::with_capacity(resolved.len().saturating_sub(1));
+  let mut ignored_hops = Vec::new();
   for (idx, inner) in resolved.iter().enumerate() {
     if idx == 0 && unreachable {
       continue;
@@ -136,9 +144,15 @@ pub(crate) async fn filter_resolved_targets_cached(
       || !is_ignored_cached(ignored, &inner_norm, ignored_cache).await
     {
       push_accepted_target(idx, inner_norm, &mut target, &mut hops);
+    } else if idx > 0 {
+      ignored_hops.push(inner_norm);
     }
   }
-  ResolvedTargets { target, hops }
+  ResolvedTargets {
+    target,
+    hops,
+    ignored_hops,
+  }
 }
 
 #[cfg(feature = "testing")]
@@ -307,14 +321,16 @@ impl WatcherEngine {
       return true;
     }
     lsub.target_sub.is_none()
-      && lsub.hop_subs.iter().any(|&sid| {
+      && (lsub.hop_subs.iter().any(|&sid| {
         self.subs.get(sid).is_some_and(|sub| match &sub.target {
           SubTarget::Entry(entry) => {
             has_ancestor_in(entry.as_path(), root_paths) || root_ancestors.contains(entry.as_path())
           }
           SubTarget::SelfDir { .. } => false,
         })
-      })
+      }) || lsub.ignored_hops.iter().any(|entry| {
+        has_ancestor_in(entry.as_path(), root_paths) || root_ancestors.contains(entry.as_path())
+      }))
   }
 
   #[inline(never)]
@@ -342,6 +358,18 @@ impl WatcherEngine {
       ) && let SubTarget::Entry(entry) = &sub.target
       {
         unique_hops.insert(entry.clone());
+      }
+    }
+
+    for map in [
+      &self.logical_files,
+      &self.logical_dirs,
+      &self.logical_missing,
+    ] {
+      for lsub in map.values() {
+        for hop in &lsub.ignored_hops {
+          unique_hops.insert(hop.clone());
+        }
       }
     }
 
@@ -394,12 +422,15 @@ impl WatcherEngine {
           },
         };
         let hop_changed = !changed_hops.is_empty()
-          && lsub.hop_subs.iter().any(|&sid| {
+          && (lsub.hop_subs.iter().any(|&sid| {
             self.subs.get(sid).is_some_and(|sub| match &sub.target {
               SubTarget::Entry(entry) => changed_hops.contains(entry),
               SubTarget::SelfDir { .. } => false,
             })
-          });
+          }) || lsub
+            .ignored_hops
+            .iter()
+            .any(|hop| changed_hops.contains(hop)));
         let is_dirty = (!dirty.is_empty() && dirty.contains(&(kind, logical.clone())))
           || (!dirty_roots.is_empty()
             && self.matches_dirty_roots(logical, lsub, &root_paths, &root_ancestors));
@@ -516,6 +547,9 @@ impl WatcherEngine {
       _ => false,
     };
     if target_matches && self.hops_match_existing(&resolved.hops, &existing.hop_subs) {
+      if let Some(slot) = self.logical_map_mut(kind).get_mut(&logical) {
+        slot.ignored_hops = resolved.ignored_hops;
+      }
       if let Some(sub_id) = existing.target_sub {
         self.recover_sub_dir_if_present(sub_id);
       }
@@ -621,6 +655,7 @@ impl WatcherEngine {
     if let Some(slot) = self.logical_map_mut(kind).get_mut(&logical) {
       slot.target_sub = next_target_sub;
       slot.hop_subs = next_hops;
+      slot.ignored_hops = resolved.ignored_hops;
     }
 
     for &sub_id in &old_subs_to_close {

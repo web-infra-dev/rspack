@@ -105,6 +105,7 @@ impl Subscription {
 pub(crate) struct LogicalSub {
   pub(crate) target_sub: Option<SubId>,
   pub(crate) hop_subs: SmallVec<[SubId; 2]>,
+  pub(crate) ignored_hops: Vec<InternedPath>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +204,7 @@ pub(crate) enum DirEffect {
 pub(crate) struct ResolvedTargets {
   pub(crate) target: Option<InternedPath>,
   pub(crate) hops: Vec<InternedPath>,
+  pub(crate) ignored_hops: Vec<InternedPath>,
 }
 
 #[derive(Debug, Clone)]
