@@ -83,7 +83,7 @@ async fn create_module_hashes_pass_impl(compilation: &mut Compilation) -> Result
       mg.modules_len()
     ));
 
-    modules
+    modules.into_iter().collect()
   } else {
     compilation
       .get_module_graph()
@@ -97,14 +97,13 @@ async fn create_module_hashes_pass_impl(compilation: &mut Compilation) -> Result
 #[instrument("Compilation:create_module_hashes", skip_all)]
 pub async fn create_module_hashes(
   compilation: &mut Compilation,
-  modules: IdentifierSet,
+  module_identifiers: Vec<ModuleIdentifier>,
 ) -> Result<()> {
   let mg = compilation.get_module_graph();
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
   let compilation_ref = &*compilation;
 
-  let module_identifiers: Vec<_> = modules.into_iter().collect();
   let tasks = rayon::current_num_threads().saturating_mul(4).max(1);
   let batch_size = (module_identifiers.len() / tasks).max(1);
   let results = rspack_parallel::scope::<_, Vec<Result<_>>>(|token| {
