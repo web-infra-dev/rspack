@@ -11,7 +11,10 @@ use std::{
 };
 
 pub use analyzer::DirectoryAnalyzer;
-pub use reduce_plan::{NativeReducePlanProbe, ProbeWatchHandle, reduce_plan_paths};
+pub use reduce_plan::{
+  MacosBatchFailure, MacosFlushHarness, NativeReducePlanProbe, ProbeWatchHandle, WatchPlanTraceOp,
+  plan_macos_watch_entries, reduce_plan_paths, run_apply_watch_plan_trace,
+};
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet;
 pub use scan_harness::ScanHarness;

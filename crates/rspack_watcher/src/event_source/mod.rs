@@ -1,6 +1,7 @@
 pub(crate) mod common;
 pub(crate) mod linux;
 pub(crate) mod macos;
+pub(crate) mod macos_plan;
 pub(crate) mod reduce_plan;
 pub(crate) mod watch_plan;
 pub(crate) mod windows;

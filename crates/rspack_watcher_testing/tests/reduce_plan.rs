@@ -8,7 +8,10 @@ use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
-  testing::{NativeReducePlanProbe, reduce_plan_paths, watcher_counts},
+  testing::{
+    MacosBatchFailure, MacosFlushHarness, NativeReducePlanProbe, WatchPlanTraceOp,
+    plan_macos_watch_entries, reduce_plan_paths, run_apply_watch_plan_trace, watcher_counts,
+  },
 };
 use tokio::sync::mpsc;
 
@@ -291,4 +294,227 @@ async fn fs_watcher_with_many_dirs_notifies_and_cleans_up() {
     .await;
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+#[test]
+fn apply_watch_plan_installs_children_before_downgrading_recursive_ancestor() {
+  let res = run_apply_watch_plan_trace(
+    vec![(ip("/repo"), true)],
+    vec![ip("/repo"), ip("/repo/a"), ip("/repo/b")],
+    vec![
+      (ip("/repo"), false, vec![ip("/repo")]),
+      (ip("/repo/a"), false, vec![ip("/repo/a")]),
+      (ip("/repo/b"), false, vec![ip("/repo/b")]),
+    ],
+    |_, _| None,
+  );
+  assert!(res.errors.is_empty(), "unexpected errors: {:?}", res.errors);
+  assert!(!res.retained_fallback);
+  let pos_a = res
+    .ops
+    .iter()
+    .position(|op| {
+      *op
+        == WatchPlanTraceOp::Watch {
+          path: ip("/repo/a"),
+          recursive: false,
+        }
+    })
+    .expect("expected /repo/a watch");
+  let pos_b = res
+    .ops
+    .iter()
+    .position(|op| {
+      *op
+        == WatchPlanTraceOp::Watch {
+          path: ip("/repo/b"),
+          recursive: false,
+        }
+    })
+    .expect("expected /repo/b watch");
+  let pos_repo = res
+    .ops
+    .iter()
+    .position(|op| {
+      *op
+        == WatchPlanTraceOp::Watch {
+          path: ip("/repo"),
+          recursive: false,
+        }
+    })
+    .expect("expected /repo downgrade");
+  assert!(
+    pos_a < pos_repo && pos_b < pos_repo,
+    "child watches must be installed before downgrading /repo, got ops: {:?}",
+    res.ops
+  );
+  assert_eq!(
+    res.active,
+    vec![
+      (ip("/repo"), false),
+      (ip("/repo/a"), false),
+      (ip("/repo/b"), false),
+    ]
+  );
+}
+
+#[test]
+fn apply_watch_plan_retains_recursive_ancestor_when_child_unfold_fails() {
+  let res = run_apply_watch_plan_trace(
+    vec![(ip("/repo"), true)],
+    vec![ip("/repo"), ip("/repo/a")],
+    vec![
+      (ip("/repo"), false, vec![ip("/repo")]),
+      (ip("/repo/a"), false, vec![ip("/repo/a")]),
+    ],
+    |path, recursive| {
+      // Transient (non-gone) failure on installing /repo/a NonRecursive.
+      if *path == ip("/repo/a") && !recursive {
+        Some(false)
+      } else {
+        None
+      }
+    },
+  );
+  assert!(
+    res.retained_fallback,
+    "expected retained_fallback when child watch fails transiently"
+  );
+  assert!(
+    res.errors.is_empty(),
+    "transient child failure covered by recursive ancestor should not emit error: {:?}",
+    res.errors
+  );
+  assert!(
+    !res.ops.contains(&WatchPlanTraceOp::Watch {
+      path: ip("/repo"),
+      recursive: false,
+    }),
+    "must not downgrade /repo when /repo/a failed transiently: {:?}",
+    res.ops
+  );
+  assert_eq!(res.active, vec![(ip("/repo"), true)]);
+}
+
+#[test]
+fn macos_stream_start_failure_reports_errors_and_recovers_via_watcher_reset() {
+  // Two top-level directories directly under `/` cannot be folded further by `reduce_plan`.
+  let mut harness = MacosFlushHarness::new(20);
+  harness.add_watch(ip("/alpha"), ip("/alpha"), vec![]);
+  harness.add_watch(ip("/beta"), ip("/beta"), vec![]);
+
+  let first = harness.flush(|_| false, |_| Some(MacosBatchFailure::WatchStartFailed));
+  assert!(
+    !first.stream_running,
+    "stream_running must be false after WatchStartFailed"
+  );
+  assert!(first.retained_fallback);
+  assert_eq!(
+    first.errors,
+    vec![ip("/alpha"), ip("/beta")],
+    "irreducible stream start failure must report errors for all watches"
+  );
+
+  // Subsequent flush retries by resetting the watcher instead of returning Ok on an empty diff.
+  let second = harness.flush(|_| false, |_| None);
+  assert!(second.stream_running);
+  assert!(!second.retained_fallback);
+  assert!(second.errors.is_empty());
+  assert_eq!(second.reset_count, 1);
+  assert_eq!(
+    second.registered,
+    vec![(ip("/alpha"), false), (ip("/beta"), false)]
+  );
+}
+
+#[test]
+fn macos_stream_start_failure_at_limit_one_reports_error_instead_of_swallowing() {
+  let mut harness = MacosFlushHarness::new(1);
+  harness.add_watch(ip("/repo/a"), ip("/repo/a"), vec![]);
+
+  let res = harness.flush(|_| false, |_| Some(MacosBatchFailure::WatchStartFailed));
+  assert!(!res.stream_running);
+  assert!(res.retained_fallback);
+  assert_eq!(res.errors, vec![ip("/repo/a")]);
+}
+
+#[test]
+fn macos_stream_start_failure_on_foldable_roots_tightens_resets_and_succeeds() {
+  let mut harness = MacosFlushHarness::new(20);
+  for name in ["d1", "d2", "d3", "d4"] {
+    let dir = ip(&format!("/repo/group/{name}"));
+    harness.add_watch(dir.clone(), dir, vec![ip("/repo/group")]);
+  }
+
+  let res = harness.flush(
+    |_| false,
+    |op_count| {
+      if op_count > 2 {
+        Some(MacosBatchFailure::WatchStartFailed)
+      } else {
+        None
+      }
+    },
+  );
+  assert!(res.stream_running);
+  assert!(!res.retained_fallback);
+  assert!(res.errors.is_empty());
+  assert_eq!(res.reset_count, 1);
+  assert!(
+    res.registered.contains(&(ip("/repo/group"), true)),
+    "expected tightened recursive root /repo/group, got {:?}",
+    res.registered
+  );
+}
+
+#[test]
+fn macos_plan_preserves_symlink_logical_parent_when_canonical_targets_fold() {
+  let mut entries = Vec::new();
+  for i in 0..4 {
+    let logical = ip(&format!("/workspace/links/pkg_{i}"));
+    let canonical = ip(&format!("/store/packages/pkg_{i}"));
+    entries.push((
+      logical,
+      canonical,
+      vec![ip("/store/packages"), ip("/workspace/links")],
+    ));
+  }
+
+  let planned = plan_macos_watch_entries(entries, 3, |_| false);
+  assert!(
+    planned.contains(&(ip("/store/packages"), true)),
+    "expected canonical targets folded to /store/packages (Recursive), got {planned:?}"
+  );
+  assert!(
+    planned.contains(&(ip("/workspace/links"), false)),
+    "expected symlink logical parent /workspace/links preserved, got {planned:?}"
+  );
+  assert!(
+    planned.len() <= 3,
+    "plan must stay within limit 3, got {planned:?}"
+  );
+}
+
+#[test]
+fn macos_plan_never_exceeds_limit_due_to_irreducible_parent_watches() {
+  // 4 top-level dirs cannot fold into `/`, and their logical parents are distinct
+  // top-level dirs that also cannot fold into `/`.
+  let entries = vec![
+    (ip("/l1/a"), ip("/c1"), vec![ip("/l1")]),
+    (ip("/l2/a"), ip("/c2"), vec![ip("/l2")]),
+    (ip("/l3/a"), ip("/c3"), vec![ip("/l3")]),
+    (ip("/l4/a"), ip("/c4"), vec![ip("/l4")]),
+  ];
+
+  let planned = plan_macos_watch_entries(entries, 5, |_| false);
+  assert!(
+    planned.len() <= 5,
+    "auxiliary parent_watches must not push plan over limit 5, got {planned:?}"
+  );
+  for canonical in ["/c1", "/c2", "/c3", "/c4"] {
+    assert!(
+      planned.contains(&(ip(canonical), false)),
+      "real watched dir {canonical} must remain watched, got {planned:?}"
+    );
+  }
 }

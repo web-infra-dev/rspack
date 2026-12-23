@@ -1,4 +1,18 @@
-use rspack_paths::InternedPath;
+use notify::{ErrorKind, PathOp, RecursiveMode};
+use rspack_paths::{InternedPath, InternedPathMap};
+use slotmap::SlotMap;
+use smallvec::SmallVec;
+
+use crate::{
+  event_source::{
+    common::NativeWatchEntry,
+    macos::{MacosBatchError, MacosBatchOps, flush_macos_plan},
+    macos_plan::plan_macos_watches,
+    watch_plan::{WatchPlanOps, apply_watch_plan},
+  },
+  graph::{DirId, OsWatchId},
+  paths::normalize_dir_path,
+};
 
 pub fn reduce_plan_paths(
   paths: Vec<InternedPath>,
@@ -19,6 +33,300 @@ pub fn reduce_plan_paths(
       (planned.root, planned.recursive, covered)
     })
     .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchPlanTraceOp {
+  Watch { path: InternedPath, recursive: bool },
+  Unwatch { path: InternedPath },
+}
+
+#[derive(Debug)]
+pub struct WatchPlanTraceResult {
+  pub ops: Vec<WatchPlanTraceOp>,
+  pub active: Vec<(InternedPath, bool)>,
+  pub errors: Vec<(InternedPath, bool)>,
+  pub retained_fallback: bool,
+}
+
+/// Runs `watch_plan::apply_watch_plan` against a deterministic recording backend
+/// to verify transition ordering and fallback retention without OS races.
+pub fn run_apply_watch_plan_trace(
+  initial_active: Vec<(InternedPath, bool)>,
+  watched_dirs: Vec<InternedPath>,
+  desired_plan: Vec<(InternedPath, bool, Vec<InternedPath>)>,
+  fail_watch: impl FnMut(&InternedPath, bool) -> Option<bool>,
+) -> WatchPlanTraceResult {
+  let mut dirs: SlotMap<DirId, ()> = SlotMap::with_key();
+  let mut watches: SlotMap<OsWatchId, NativeWatchEntry> = SlotMap::with_key();
+  let mut by_path: InternedPathMap<OsWatchId> = InternedPathMap::default();
+  for path in watched_dirs {
+    let norm = normalize_dir_path(&path);
+    let dir_id = dirs.insert(());
+    let watch_id = watches.insert(NativeWatchEntry {
+      dir_id,
+      logical_path: norm.clone(),
+      canonical_path: norm.clone(),
+      watch_path: norm.clone(),
+      parent_watches: SmallVec::new(),
+      active: true,
+    });
+    by_path.insert(norm, watch_id);
+  }
+
+  let mut active_os_watches: InternedPathMap<RecursiveMode> = initial_active
+    .into_iter()
+    .map(|(p, rec)| {
+      (
+        normalize_dir_path(&p),
+        if rec {
+          RecursiveMode::Recursive
+        } else {
+          RecursiveMode::NonRecursive
+        },
+      )
+    })
+    .collect();
+
+  let mut desired: InternedPathMap<(RecursiveMode, Vec<OsWatchId>)> = InternedPathMap::default();
+  for (root, rec, members) in desired_plan {
+    let mode = if rec {
+      RecursiveMode::Recursive
+    } else {
+      RecursiveMode::NonRecursive
+    };
+    let member_ids = members
+      .into_iter()
+      .filter_map(|m| by_path.get(&normalize_dir_path(&m)).copied())
+      .collect();
+    desired.insert(normalize_dir_path(&root), (mode, member_ids));
+  }
+
+  struct TraceOps<F> {
+    ops: Vec<WatchPlanTraceOp>,
+    fail_watch: F,
+  }
+  impl<F: FnMut(&InternedPath, bool) -> Option<bool>> WatchPlanOps for TraceOps<F> {
+    type Error = bool;
+
+    fn watch(&mut self, path: &InternedPath, mode: RecursiveMode) -> Result<(), bool> {
+      let recursive = mode == RecursiveMode::Recursive;
+      self.ops.push(WatchPlanTraceOp::Watch {
+        path: path.clone(),
+        recursive,
+      });
+      if let Some(gone) = (self.fail_watch)(path, recursive) {
+        Err(gone)
+      } else {
+        Ok(())
+      }
+    }
+
+    fn unwatch(&mut self, path: &InternedPath) {
+      self
+        .ops
+        .push(WatchPlanTraceOp::Unwatch { path: path.clone() });
+    }
+
+    fn is_dir_gone(&self, _entry: &NativeWatchEntry, err: &bool) -> bool {
+      *err
+    }
+  }
+
+  let mut ops_backend = TraceOps {
+    ops: Vec::new(),
+    fail_watch,
+  };
+  let mut errors = Vec::new();
+  let retained_fallback = apply_watch_plan(
+    &mut active_os_watches,
+    &desired,
+    &watches,
+    &mut ops_backend,
+    |entry, _err, gone| {
+      errors.push((entry.logical_path.clone(), gone));
+    },
+  );
+
+  let mut active: Vec<(InternedPath, bool)> = active_os_watches
+    .into_iter()
+    .map(|(p, m)| (p, m == RecursiveMode::Recursive))
+    .collect();
+  active.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+
+  WatchPlanTraceResult {
+    ops: ops_backend.ops,
+    active,
+    errors,
+    retained_fallback,
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacosBatchFailure {
+  WatchStartFailed,
+  MaxFilesWatchOriginNone,
+}
+
+#[derive(Debug)]
+pub struct MacosFlushResult {
+  pub errors: Vec<InternedPath>,
+  pub retained_fallback: bool,
+  pub stream_running: bool,
+  pub reset_count: usize,
+  pub effective_limit: usize,
+  pub registered: Vec<(InternedPath, bool)>,
+}
+
+/// Drives `flush_macos_plan` directly against an injectable `MacosBatchOps`
+/// backend so stream-start failure and recovery paths can be tested deterministically.
+pub struct MacosFlushHarness {
+  dirs: SlotMap<DirId, ()>,
+  watches: SlotMap<OsWatchId, NativeWatchEntry>,
+  registered_os_watches: InternedPathMap<RecursiveMode>,
+  stream_running: bool,
+  effective_limit: usize,
+  reset_count: usize,
+}
+
+impl MacosFlushHarness {
+  pub fn new(limit: usize) -> Self {
+    Self {
+      dirs: SlotMap::with_key(),
+      watches: SlotMap::with_key(),
+      registered_os_watches: InternedPathMap::default(),
+      stream_running: false,
+      effective_limit: limit.max(1),
+      reset_count: 0,
+    }
+  }
+
+  pub fn add_watch(
+    &mut self,
+    logical_path: InternedPath,
+    canonical_path: InternedPath,
+    parent_watches: Vec<InternedPath>,
+  ) {
+    let logical_path = normalize_dir_path(&logical_path);
+    let canonical_path = normalize_dir_path(&canonical_path);
+    let watch_path = canonical_path.clone();
+    let dir_id = self.dirs.insert(());
+    self.watches.insert(NativeWatchEntry {
+      dir_id,
+      logical_path,
+      canonical_path,
+      watch_path,
+      parent_watches: parent_watches
+        .into_iter()
+        .map(|p| normalize_dir_path(&p))
+        .collect(),
+      active: false,
+    });
+  }
+
+  pub fn flush(
+    &mut self,
+    mut is_symlink: impl FnMut(&InternedPath) -> bool,
+    mut on_batch: impl FnMut(usize) -> Option<MacosBatchFailure>,
+  ) -> MacosFlushResult {
+    struct MockOps<'a, F> {
+      reset_count: &'a mut usize,
+      on_batch: F,
+    }
+    impl<F: FnMut(usize) -> Option<MacosBatchFailure>> MacosBatchOps for MockOps<'_, F> {
+      fn update_paths(&mut self, ops: Vec<PathOp>) -> Result<(), MacosBatchError> {
+        match (self.on_batch)(ops.len()) {
+          None => Ok(()),
+          Some(MacosBatchFailure::WatchStartFailed) => Err(MacosBatchError {
+            source: notify::Error::new(ErrorKind::WatchStartFailed),
+            origin_present: false,
+            remaining_len: 0,
+          }),
+          Some(MacosBatchFailure::MaxFilesWatchOriginNone) => Err(MacosBatchError {
+            source: notify::Error::new(ErrorKind::MaxFilesWatch),
+            origin_present: false,
+            remaining_len: 0,
+          }),
+        }
+      }
+
+      fn is_dir_gone(&self, _entry: &NativeWatchEntry, _err: &notify::Error) -> bool {
+        false
+      }
+
+      fn reset_watcher(&mut self) {
+        *self.reset_count += 1;
+      }
+    }
+
+    let mut ops = MockOps {
+      reset_count: &mut self.reset_count,
+      on_batch: &mut on_batch,
+    };
+    let mut errors = Vec::new();
+    let retained_fallback = flush_macos_plan(
+      &mut self.registered_os_watches,
+      &mut self.stream_running,
+      &self.watches,
+      &mut self.effective_limit,
+      &mut ops,
+      &mut is_symlink,
+      |entry, _err, _gone| {
+        errors.push(entry.logical_path.clone());
+      },
+    );
+    errors.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+
+    let mut registered: Vec<(InternedPath, bool)> = self
+      .registered_os_watches
+      .iter()
+      .map(|(p, m)| (p.clone(), *m == RecursiveMode::Recursive))
+      .collect();
+    registered.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+
+    MacosFlushResult {
+      errors,
+      retained_fallback,
+      stream_running: self.stream_running,
+      reset_count: self.reset_count,
+      effective_limit: self.effective_limit,
+      registered,
+    }
+  }
+}
+
+/// Computes `plan_macos_watches` directly for synthetic `(logical, canonical, parents)` entries.
+pub fn plan_macos_watch_entries(
+  entries: Vec<(InternedPath, InternedPath, Vec<InternedPath>)>,
+  limit: usize,
+  mut is_symlink: impl FnMut(&InternedPath) -> bool,
+) -> Vec<(InternedPath, bool)> {
+  let mut dirs: SlotMap<DirId, ()> = SlotMap::with_key();
+  let mut watches: SlotMap<OsWatchId, NativeWatchEntry> = SlotMap::with_key();
+  for (logical, canonical, parents) in entries {
+    let logical = normalize_dir_path(&logical);
+    let canonical = normalize_dir_path(&canonical);
+    let dir_id = dirs.insert(());
+    watches.insert(NativeWatchEntry {
+      dir_id,
+      logical_path: logical,
+      canonical_path: canonical.clone(),
+      watch_path: canonical,
+      parent_watches: parents
+        .into_iter()
+        .map(|p| normalize_dir_path(&p))
+        .collect(),
+      active: false,
+    });
+  }
+  let active = InternedPathMap::default();
+  let planned = plan_macos_watches(&watches, &active, limit, false, &mut is_symlink);
+  let mut out: Vec<(InternedPath, bool)> = planned
+    .into_iter()
+    .map(|(p, (m, _))| (p, m == RecursiveMode::Recursive))
+    .collect();
+  out.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+  out
 }
 
 #[derive(Clone, Copy)]
@@ -106,6 +414,37 @@ impl NativeReducePlanProbe {
         && filename.is_some()
       {
         return Some((filename, kind));
+      }
+    }
+  }
+
+  pub async fn recv_self_remove_for_dir(
+    &mut self,
+    handle: ProbeWatchHandle,
+    timeout: std::time::Duration,
+  ) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+      let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+      if remaining.is_zero() {
+        return false;
+      }
+      let Some(ev) = tokio::time::timeout(remaining, self.rx.recv())
+        .await
+        .ok()
+        .flatten()
+      else {
+        return false;
+      };
+      if let crate::event_source::OsEvent::Entry {
+        dir_id,
+        filename: None,
+        kind: crate::FsEventKind::Remove,
+        ..
+      } = ev
+        && dir_id == handle.dir_id
+      {
+        return true;
       }
     }
   }

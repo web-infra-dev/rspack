@@ -10,6 +10,7 @@ use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
+  testing::NativeReducePlanProbe,
 };
 use tokio::sync::mpsc;
 
@@ -124,4 +125,60 @@ async fn macos_fs_watcher_folds_many_parents_without_errors() {
     recorder.errors.lock().expect("lock errors")
   );
   watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn macos_folded_symlink_dirs_keep_logical_parent_watch_for_unlink() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let store = root.join("store");
+  let links = root.join("workspace").join("links");
+  fs::create_dir_all(&store).expect("create store");
+  fs::create_dir_all(&links).expect("create links");
+
+  let mut link_paths = Vec::new();
+  for i in 0..5 {
+    let real_pkg = store.join(format!("pkg_{i}"));
+    fs::create_dir_all(&real_pkg).expect("create real pkg");
+    let link_pkg = links.join(format!("pkg_{i}"));
+    std::os::unix::fs::symlink(&real_pkg, &link_pkg).expect("create symlink");
+    link_paths.push(link_pkg);
+  }
+
+  let mut probe = NativeReducePlanProbe::new(3);
+  let handles: Vec<_> = link_paths
+    .iter()
+    .map(|p| probe.acquire(&InternedPath::from(p)))
+    .collect();
+  probe.flush_plan().expect("flush plan");
+
+  let watched = probe.watched_paths();
+  assert!(
+    watched.contains(&InternedPath::from(&store)),
+    "expected canonical store folded into recursive root, got {watched:?}"
+  );
+  assert!(
+    watched.contains(&InternedPath::from(&links)),
+    "expected symlink logical parent {links} preserved, got {watched:?}"
+  );
+  for handle in &handles {
+    assert!(probe.is_covered_by_recursive(*handle));
+  }
+
+  tokio::time::sleep(Duration::from_millis(120)).await;
+  fs::remove_file(&link_paths[2]).expect("unlink symlink pkg_2");
+  let removed = probe
+    .recv_self_remove_for_dir(handles[2], Duration::from_secs(10))
+    .await;
+  assert!(
+    removed,
+    "expected self-remove notification when unlinking symlink {}",
+    link_paths[2]
+  );
+
+  probe.close();
 }
