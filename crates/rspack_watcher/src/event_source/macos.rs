@@ -52,7 +52,7 @@ pub(crate) trait MacosBatchOps {
 }
 
 #[derive(Debug)]
-enum BatchOutcome {
+pub(crate) enum BatchOutcome {
   Done { retained_fallback: bool },
   HitMaxFilesWatch { err: notify::Error },
   StreamStartFailed { err: notify::Error, retryable: bool },
@@ -96,7 +96,7 @@ fn report_uncovered_entries<O: MacosBatchOps>(
   }
 }
 
-fn execute_macos_batch<O: MacosBatchOps>(
+pub(crate) fn execute_macos_batch<O: MacosBatchOps>(
   registered_os_watches: &mut InternedPathMap<RecursiveMode>,
   stream_running: &mut bool,
   desired: &InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>,
@@ -181,7 +181,8 @@ fn execute_macos_batch<O: MacosBatchOps>(
             let member_ids: &[OsWatchId] = desired
               .get(&failed_op.path)
               .map_or(&[], |(_, ids)| ids.as_slice());
-            let mut keep_paths: InternedPathSet = InternedPathSet::default();
+            let mut keep_recursive: InternedPathSet = InternedPathSet::default();
+            let mut keep_non_rec: InternedPathSet = InternedPathSet::default();
             let mut extra_watches: Vec<PlannedOp> = Vec::new();
             let mut scheduled: InternedPathSet = InternedPathSet::default();
 
@@ -197,13 +198,15 @@ fn execute_macos_batch<O: MacosBatchOps>(
               if *stream_running
                 && let Some(covering) = covering_recursive_watch(registered_os_watches, target)
               {
-                keep_paths.insert(covering);
+                keep_recursive.insert(covering);
+                retained_fallback = true;
                 continue;
               }
               if *stream_running
                 && registered_os_watches.get(target) == Some(&RecursiveMode::NonRecursive)
               {
-                keep_paths.insert(target.clone());
+                keep_non_rec.insert(target.clone());
+                retained_fallback = true;
                 continue;
               }
               fallback_members.entry(target.clone()).or_default().push(id);
@@ -215,9 +218,18 @@ fn execute_macos_batch<O: MacosBatchOps>(
               }
             }
 
-            if !keep_paths.is_empty() {
-              remaining
-                .retain(|op| !(op.kind == PlannedOpKind::Unwatch && keep_paths.contains(&op.path)));
+            if !keep_recursive.is_empty() || !keep_non_rec.is_empty() {
+              remaining.retain(|op| {
+                if keep_recursive.contains(&op.path)
+                  && matches!(
+                    op.kind,
+                    PlannedOpKind::Unwatch | PlannedOpKind::Watch(RecursiveMode::NonRecursive)
+                  )
+                {
+                  return false;
+                }
+                !(op.kind == PlannedOpKind::Unwatch && keep_non_rec.contains(&op.path))
+              });
             }
             extra_watches.extend(remaining);
             remaining = extra_watches;
@@ -230,7 +242,7 @@ fn execute_macos_batch<O: MacosBatchOps>(
               .or_else(|| fallback_members.get(&failed_op.path).map(Vec::as_slice))
               .unwrap_or(&[]);
             // Empty `member_ids` means an auxiliary parent watch; ignore failures.
-            let mut keep_covering: Option<InternedPath> = None;
+            let mut keep_recursive: InternedPathSet = InternedPathSet::default();
             for &id in member_ids {
               let Some(entry) = watches.get(id) else {
                 continue;
@@ -241,14 +253,20 @@ fn execute_macos_batch<O: MacosBatchOps>(
                 && let Some(covering) =
                   covering_recursive_watch(registered_os_watches, &entry.watch_path)
               {
-                keep_covering = Some(covering);
+                keep_recursive.insert(covering);
                 retained_fallback = true;
               } else {
                 on_watch_error(entry, &err.source, gone);
               }
             }
-            if let Some(covering) = keep_covering {
-              remaining.retain(|op| !(op.kind == PlannedOpKind::Unwatch && op.path == covering));
+            if !keep_recursive.is_empty() {
+              remaining.retain(|op| {
+                !(keep_recursive.contains(&op.path)
+                  && matches!(
+                    op.kind,
+                    PlannedOpKind::Unwatch | PlannedOpKind::Watch(RecursiveMode::NonRecursive)
+                  ))
+              });
             }
           }
         }

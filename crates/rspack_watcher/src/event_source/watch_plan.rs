@@ -2,8 +2,168 @@ use notify::RecursiveMode;
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use slotmap::SlotMap;
 
-use super::common::NativeWatchEntry;
-use crate::{graph::OsWatchId, paths::os_dir_path};
+use super::{
+  common::NativeWatchEntry,
+  reduce_plan::{PlannedWatch, reduce_plan},
+};
+use crate::{
+  graph::OsWatchId,
+  paths::{normalize_dir_path, os_dir_path},
+};
+
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
+pub(crate) fn hysteresis_target(limit: usize) -> usize {
+  if limit >= 10 {
+    (limit * 9) / 10
+  } else {
+    limit.max(1)
+  }
+}
+
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
+pub(crate) fn group_watches_by_path(
+  watches: &SlotMap<OsWatchId, NativeWatchEntry>,
+) -> InternedPathMap<Vec<OsWatchId>> {
+  let mut by_watch_path: InternedPathMap<Vec<OsWatchId>> = InternedPathMap::default();
+  for (id, entry) in watches {
+    by_watch_path
+      .entry(entry.watch_path.clone())
+      .or_default()
+      .push(id);
+  }
+  by_watch_path
+}
+
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
+fn has_symlink_between<F>(
+  root: &InternedPath,
+  descendant: &InternedPath,
+  is_symlink: &mut F,
+) -> bool
+where
+  F: FnMut(&InternedPath) -> bool,
+{
+  if root == descendant {
+    return false;
+  }
+  for ancestor in descendant.as_path().ancestors() {
+    let norm = normalize_dir_path(&InternedPath::from(ancestor));
+    if norm == *root {
+      break;
+    }
+    if is_symlink(&norm) {
+      return true;
+    }
+  }
+  false
+}
+
+/// Incremental fast-path planner shared by macOS and Windows: preserves active
+/// `Recursive` roots covering 2+ distinct watched directories (without crossing
+/// symlinks), narrows 1-member `Recursive` roots to `NonRecursive` (0 net root
+/// increase), drops 0-member roots, and attaches uncovered dirs as `NonRecursive`.
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
+pub(crate) fn build_incremental_desired<F>(
+  by_watch_path: &InternedPathMap<Vec<OsWatchId>>,
+  active_os_watches: &InternedPathMap<RecursiveMode>,
+  is_symlink: &mut F,
+) -> InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>
+where
+  F: FnMut(&InternedPath) -> bool,
+{
+  let mut active_recursive: Vec<InternedPath> = active_os_watches
+    .iter()
+    .filter_map(|(path, mode)| (*mode == RecursiveMode::Recursive).then_some(path.clone()))
+    .collect();
+  active_recursive.sort_by_key(|p| p.as_str().len());
+
+  let mut covered_by: InternedPathMap<Vec<(InternedPath, Vec<OsWatchId>)>> =
+    InternedPathMap::default();
+  let mut uncovered: Vec<(InternedPath, Vec<OsWatchId>)> = Vec::new();
+
+  for (watch_path, ids) in by_watch_path {
+    let covering = active_recursive.iter().find(|rec| {
+      (watch_path == *rec || watch_path.as_path().starts_with(rec.as_path()))
+        && !has_symlink_between(rec, watch_path, is_symlink)
+    });
+    if let Some(rec) = covering {
+      covered_by
+        .entry(rec.clone())
+        .or_default()
+        .push((watch_path.clone(), ids.clone()));
+    } else {
+      uncovered.push((watch_path.clone(), ids.clone()));
+    }
+  }
+
+  let mut desired: InternedPathMap<(RecursiveMode, Vec<OsWatchId>)> = InternedPathMap::default();
+  for (rec_root, members) in covered_by {
+    if members.len() >= 2 {
+      let ids: Vec<OsWatchId> = members.into_iter().flat_map(|(_, ids)| ids).collect();
+      desired.insert(rec_root, (RecursiveMode::Recursive, ids));
+    } else if let Some((only_path, ids)) = members.into_iter().next() {
+      // Narrow 1-member recursive root to NonRecursive: 1 root -> 1 root (0 net increase).
+      desired.insert(only_path, (RecursiveMode::NonRecursive, ids));
+    }
+  }
+  for (watch_path, ids) in uncovered {
+    desired.insert(watch_path, (RecursiveMode::NonRecursive, ids));
+  }
+  desired
+}
+
+/// Runs `reduce_plan` and collects planned watches into the desired OS watch map.
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
+pub(crate) fn build_reduced_desired<F>(
+  input: &InternedPathMap<Vec<OsWatchId>>,
+  target: usize,
+  is_symlink: &mut F,
+) -> InternedPathMap<(RecursiveMode, Vec<OsWatchId>)>
+where
+  F: FnMut(&InternedPath) -> bool,
+{
+  let planned = reduce_plan(
+    input.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+    target,
+    is_symlink,
+  );
+  let mut desired: InternedPathMap<(RecursiveMode, Vec<OsWatchId>)> = InternedPathMap::default();
+  for PlannedWatch {
+    root,
+    recursive,
+    items,
+  } in planned
+  {
+    let mode = if recursive {
+      RecursiveMode::Recursive
+    } else {
+      RecursiveMode::NonRecursive
+    };
+    let entry = desired.entry(root).or_insert((mode, Vec::new()));
+    if recursive {
+      entry.0 = RecursiveMode::Recursive;
+    }
+    for (id, _) in items {
+      entry.1.push(id);
+    }
+  }
+  desired
+}
 
 #[cfg_attr(
   not(any(target_os = "macos", target_os = "windows", feature = "testing")),

@@ -10,8 +10,8 @@ use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
   testing::{
     MacosBatchFailure, MacosFlushHarness, NativeReducePlanProbe, WatchPlanTraceOp,
-    plan_macos_watch_entries, reduce_plan_paths, route_ancestor_remove_targets,
-    run_apply_watch_plan_trace, watcher_counts,
+    WindowsPlanHarness, plan_macos_watch_entries, reduce_plan_paths, route_ancestor_remove_targets,
+    run_apply_watch_plan_trace, run_macos_batch_single_op_failure_trace, watcher_counts,
   },
 };
 use tokio::sync::mpsc;
@@ -586,4 +586,127 @@ fn route_notify_event_fans_out_ancestor_remove_to_folded_descendants_only() {
       "macOS Modify(Name(Any)) on folded ancestor /repo/group must notify strict descendants"
     );
   }
+}
+
+#[test]
+fn macos_batch_recursive_failure_preserves_covering_ancestor_without_downgrading() {
+  // `/repo` is currently Recursive; desired plan splits into `/repo/pkg` (Recursive)
+  // and `/repo` (NonRecursive). A transient single-op failure (`origin_present = true`)
+  // on `/repo/pkg` must keep `/repo` Recursive instead of executing its downgrade.
+  let res = run_macos_batch_single_op_failure_trace(
+    vec![(ip("/repo"), true)],
+    vec![ip("/repo"), ip("/repo/pkg/a"), ip("/repo/pkg/b")],
+    vec![
+      (ip("/repo"), false, vec![ip("/repo")]),
+      (
+        ip("/repo/pkg"),
+        true,
+        vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
+      ),
+    ],
+    |path, recursive| *path == ip("/repo/pkg") && recursive,
+  );
+  assert!(
+    res.retained_fallback,
+    "expected retained_fallback = true when keeping covering ancestor"
+  );
+  assert!(res.stream_running);
+  assert!(
+    res.errors.is_empty(),
+    "transient failure covered by /repo Recursive must not emit errors: {:?}",
+    res.errors
+  );
+  assert!(
+    !res.ops.contains(&WatchPlanTraceOp::Watch {
+      path: ip("/repo"),
+      recursive: false,
+    }),
+    "must not downgrade /repo after /repo/pkg failed: {:?}",
+    res.ops
+  );
+  assert_eq!(res.registered, vec![(ip("/repo"), true)]);
+}
+
+#[test]
+fn macos_batch_unfold_child_failure_preserves_covering_ancestor_without_downgrading() {
+  // Unfolding `/repo` (Recursive) into `/repo`, `/repo/a`, `/repo/b` (NonRecursive):
+  // child watches must run before the `/repo` downgrade so a single-op failure on
+  // `/repo/a` cancels the downgrade and keeps `/repo` Recursive.
+  let res = run_macos_batch_single_op_failure_trace(
+    vec![(ip("/repo"), true)],
+    vec![ip("/repo"), ip("/repo/a"), ip("/repo/b")],
+    vec![
+      (ip("/repo"), false, vec![ip("/repo")]),
+      (ip("/repo/a"), false, vec![ip("/repo/a")]),
+      (ip("/repo/b"), false, vec![ip("/repo/b")]),
+    ],
+    |path, recursive| *path == ip("/repo/a") && !recursive,
+  );
+  assert!(res.retained_fallback);
+  assert!(res.stream_running);
+  assert!(
+    res.errors.is_empty(),
+    "transient child failure covered by /repo Recursive must not emit errors: {:?}",
+    res.errors
+  );
+  assert!(
+    !res.ops.contains(&WatchPlanTraceOp::Watch {
+      path: ip("/repo"),
+      recursive: false,
+    }),
+    "must not downgrade /repo when /repo/a failed: {:?}",
+    res.ops
+  );
+  assert_eq!(
+    res.registered,
+    vec![(ip("/repo"), true), (ip("/repo/b"), false)]
+  );
+}
+
+#[test]
+fn windows_plan_hysteresis_reuses_recursive_roots_across_limit_boundary() {
+  let mut harness = WindowsPlanHarness::new(10);
+  // 3 siblings under /repo/g1 + 8 independent dirs = 11 > limit 10.
+  for name in ["a", "b", "c"] {
+    harness.add(ip(&format!("/repo/g1/{name}")));
+  }
+  for i in 0..8 {
+    harness.add(ip(&format!("/repo/s{i}/leaf")));
+  }
+
+  let step1 = harness.plan_step(|_| false);
+  assert!(
+    step1.contains(&(ip("/repo/g1"), true)),
+    "exceeding limit 10 must fold /repo/g1 to Recursive (hysteresis target 9), got {step1:?}"
+  );
+  assert_eq!(step1.len(), 9);
+
+  // Release 1 independent dir so raw count == 10 (at limit): fast path must reuse
+  // `/repo/g1` (Recursive) instead of oscillating back to 10 NonRecursive watches.
+  harness.remove(&ip("/repo/s7/leaf"));
+  let step2 = harness.plan_step(|_| false);
+  assert!(
+    step2.contains(&(ip("/repo/g1"), true)),
+    "dropping to limit 10 must keep /repo/g1 Recursive (no unfold oscillation), got {step2:?}"
+  );
+  assert_eq!(step2.len(), 8);
+
+  // Add 2 more dirs (12 raw dirs, 10 OS watches <= limit 10): still stays on fast path.
+  harness.add(ip("/repo/s7/leaf"));
+  harness.add(ip("/repo/s8/leaf"));
+  let step3 = harness.plan_step(|_| false);
+  assert!(
+    step3.contains(&(ip("/repo/g1"), true)),
+    "adding dirs within the 10% hysteresis headroom must reuse /repo/g1 Recursive, got {step3:?}"
+  );
+  assert_eq!(step3.len(), 10);
+
+  // Release until only 1 member remains under /repo/g1: narrows cleanly to NonRecursive.
+  harness.remove(&ip("/repo/g1/b"));
+  harness.remove(&ip("/repo/g1/c"));
+  let step4 = harness.plan_step(|_| false);
+  assert!(
+    !step4.contains(&(ip("/repo/g1"), true)) && step4.contains(&(ip("/repo/g1/a"), false)),
+    "1-member recursive root must narrow to NonRecursive, got {step4:?}"
+  );
 }
