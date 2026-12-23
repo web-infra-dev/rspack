@@ -14,17 +14,27 @@ use crate::{
   time::{FileRecord, FileTime},
 };
 
-fn is_entry_confirmed_missing(path: &InternedPath) -> bool {
-  matches!(
-    std::fs::symlink_metadata(os_dir_path(path).as_ref()),
-    Err(err) if is_path_missing_error(&err)
-  )
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PathPresence {
+  Present,
+  Missing,
+  Unknown,
 }
 
-fn is_dir_confirmed_missing(path: &InternedPath) -> bool {
+pub(super) fn probe_entry_presence(path: &InternedPath) -> PathPresence {
+  match std::fs::symlink_metadata(os_dir_path(path).as_ref()) {
+    Ok(_) => PathPresence::Present,
+    Err(err) if is_path_missing_error(&err) => PathPresence::Missing,
+    Err(_) => PathPresence::Unknown,
+  }
+}
+
+pub(super) fn probe_dir_presence(path: &InternedPath) -> PathPresence {
   match std::fs::metadata(os_dir_path(path).as_ref()) {
-    Ok(meta) => !meta.is_dir(),
-    Err(err) => is_path_missing_error(&err),
+    Ok(meta) if meta.is_dir() => PathPresence::Present,
+    Ok(_) => PathPresence::Missing,
+    Err(err) if is_path_missing_error(&err) => PathPresence::Missing,
+    Err(_) => PathPresence::Unknown,
   }
 }
 
@@ -175,7 +185,7 @@ impl DirNode {
       && !suppress_initial_missing
       && (self.was_removed_since(&norm, start_time)
         || (!self.scan.is_scanning() && start_time <= self.scan.last_scan_finished_at()))
-      && is_entry_confirmed_missing(entry)
+      && probe_entry_presence(entry) == PathPresence::Missing
     {
       return Some((ChangeKind::Unlink, 0));
     }
@@ -193,7 +203,7 @@ impl DirNode {
       if !self.scan.is_scanning()
         && !parent_has_missing_for_self
         && start_time <= self.scan.last_scan_finished_at()
-        && is_dir_confirmed_missing(&self.path)
+        && probe_dir_presence(&self.path) == PathPresence::Missing
       {
         return vec![(self.path.clone(), ChangeKind::UnlinkDir, 0)];
       }

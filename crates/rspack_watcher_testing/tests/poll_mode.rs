@@ -1228,3 +1228,159 @@ async fn poll_moving_newly_created_file_from_missing_to_files_with_unsearchable_
   watcher.close().await.expect("close poll watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn poll_deferred_missing_check_with_unsearchable_parent_does_not_emit_remove() {
+  use std::{
+    os::unix::fs::PermissionsExt,
+    sync::atomic::{AtomicBool, Ordering},
+  };
+
+  use tokio::sync::Notify;
+
+  struct RestorePermissionsOnDrop(rspack_paths::Utf8PathBuf, u32);
+  impl Drop for RestorePermissionsOnDrop {
+    fn drop(&mut self) {
+      let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+    }
+  }
+
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+
+  let probe_dir = root.join("probe");
+  fs::create_dir(&probe_dir).expect("create probe dir");
+  let probe_file = probe_dir.join("file.js");
+  fs::write(&probe_file, "ok").expect("create probe file");
+  let _restore_probe = RestorePermissionsOnDrop(probe_dir.clone(), 0o700);
+  fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o600)).expect("chmod probe 0o600");
+  if fs::symlink_metadata(&probe_file).is_ok() {
+    // Running as root ignores 0o600 directory search restrictions.
+    return;
+  }
+
+  let dir = root.join("src");
+  fs::create_dir(&dir).expect("create src");
+  let marker = dir.join("marker.js");
+  let sibling = dir.join("sibling.js");
+  let theme = dir.join("theme.js");
+  write_with_past_mtime(&marker, "m0", 5);
+  write_with_past_mtime(&sibling, "s0", 5);
+  let _restore_dir = RestorePermissionsOnDrop(dir.clone(), 0o700);
+
+  let hold_next_scan = Arc::new(AtomicBool::new(false));
+  let scan_entered = Arc::new(Notify::new());
+  let release_scan = Arc::new(Notify::new());
+  let sibling_str = sibling.as_str().to_owned();
+  let hold_flag = Arc::clone(&hold_next_scan);
+  let entered_notify = Arc::clone(&scan_entered);
+  let release_notify = Arc::clone(&release_scan);
+
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |path| {
+    let pause = path == sibling_str && hold_flag.swap(false, Ordering::AcqRel);
+    let entered = Arc::clone(&entered_notify);
+    let release = Arc::clone(&release_notify);
+    Box::pin(async move {
+      if pause {
+        entered.notify_one();
+        release.notified().await;
+      }
+      false
+    })
+  }));
+
+  let (events, mut rx) = PollRecorder::with_notifier();
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: false,
+      poll_interval: Some(50),
+      aggregate_timeout: Some(20),
+    },
+    ignored,
+  );
+  let marker_interned = InternedPath::from(&marker);
+  let theme_interned = InternedPath::from(&theme);
+  watcher
+    .watch(
+      (vec![marker_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (vec![theme_interned.clone()].into_iter(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  tokio::time::sleep(Duration::from_millis(80)).await;
+  let build_start = SystemTime::now();
+  watcher.pause().expect("pause watcher");
+
+  fs::write(&theme, "export const theme = 'dark';").expect("create theme.js");
+  let _ = fs::read_to_string(&theme).expect("read theme.js");
+
+  // Pause an active incremental scan of src so moving theme.js to files queues pending_missing_checks.
+  hold_next_scan.store(true, Ordering::Release);
+  tokio::time::timeout(Duration::from_secs(5), scan_entered.notified())
+    .await
+    .expect("incremental scan enters ignored pause");
+
+  // Strip execute bit on src before releasing the scan so the follow-up scan drops theme.js on EACCES
+  // and dispatches EntryInitialMissing while symlink_metadata returns PermissionDenied.
+  fs::set_permissions(&dir, fs::Permissions::from_mode(0o600)).expect("chmod src 0o600");
+  events.clear();
+  watcher
+    .watch(
+      (vec![theme_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), vec![theme_interned.clone()].into_iter()),
+      build_start,
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  release_scan.notify_one();
+  tokio::time::sleep(Duration::from_millis(160)).await;
+  assert!(
+    !events.has_deleted(&theme) && !events.has_raw_removed(&theme),
+    "deferred EntryInitialMissing must not treat EACCES as file deletion"
+  );
+
+  fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("restore src 0o700");
+  wait_until(&mut rx, || {
+    events.has_changed(&theme) && events.has_raw_changed(&theme)
+  })
+  .await;
+  assert!(
+    !events.has_deleted(&theme) && !events.has_raw_removed(&theme),
+    "recovering permissions after deferred missing check must emit only change"
+  );
+
+  events.clear();
+  fs::remove_file(&theme).expect("remove theme.js");
+  wait_until(&mut rx, || {
+    events.has_deleted(&theme) && events.has_raw_removed(&theme)
+  })
+  .await;
+
+  watcher
+    .watch(
+      (
+        empty_paths(),
+        vec![marker_interned, theme_interned].into_iter(),
+      ),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}

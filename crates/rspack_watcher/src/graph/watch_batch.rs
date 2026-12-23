@@ -8,6 +8,7 @@ use rspack_util::{
 use tokio::sync::oneshot;
 
 use super::{
+  dir_attach::{PathPresence, probe_entry_presence},
   dir_node::DirNode,
   engine::{ActiveWatchBatch, WatcherEngine},
   messages::{EngineMsg, ResolvedWatchItem},
@@ -555,7 +556,7 @@ impl WatcherEngine {
         subs
           .get(notice.sub_id)
           .is_none_or(|sub| !recovered.contains(&sub.dir))
-          || std::fs::symlink_metadata(os_dir_path(&notice.item).as_ref()).is_err()
+          || probe_entry_presence(&notice.item) == PathPresence::Missing
       }
       _ => true,
     });
