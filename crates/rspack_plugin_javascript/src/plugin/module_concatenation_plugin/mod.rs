@@ -162,6 +162,9 @@ struct CandidateSelection {
 
 /// A root exposes the group's exports. An inner module gives up its own
 /// factory. A candidate can qualify for either role or both.
+/// Copy the identifier and flags into pre-order slots so the original
+/// sequence stays intact until all indices have been validated.
+#[derive(Clone, Copy)]
 struct Node {
   id: ModuleIdentifier,
   can_be_root: bool,
@@ -181,12 +184,12 @@ struct CandidateCheck {
 fn select_candidates(compilation: &mut Compilation) -> CandidateSelection {
   let module_graph = compilation.get_module_graph();
 
-  let module_identifiers: Vec<_> = module_graph
+  let modules: Vec<_> = module_graph
     .module_graph_modules()
-    .map(|(k, _)| *k)
+    .map(|(&id, module)| (id, module.pre_order_index()))
     .collect();
   let safe_unknown_empty_commonjs_modules = get_unknown_empty_commonjs_candidates(
-    &module_identifiers,
+    &modules,
     module_graph,
     &compilation.module_graph_cache_artifact,
     &compilation
@@ -201,10 +204,10 @@ fn select_candidates(compilation: &mut Compilation) -> CandidateSelection {
     &compilation.exports_info_artifact,
   );
 
-  let results: Vec<_> = module_identifiers
+  let results: Vec<_> = modules
     .into_par_iter()
     .with_min_len(32)
-    .map(|id| {
+    .map(|(id, pre_order_index)| {
       let CandidateCheck { node, mut reasons } = check_eligibility(
         compilation,
         id,
@@ -227,16 +230,16 @@ fn select_candidates(compilation: &mut Compilation) -> CandidateSelection {
           })
         })
       };
-      (node, messages, reason)
+      (node, pre_order_index, messages, reason)
     })
     .collect();
 
   // Build messages in parallel and transfer each vector into the graph only once.
   let module_graph = compilation.get_module_graph_mut();
-  let mut nodes = Vec::with_capacity(results.len());
+  let mut candidates = Vec::with_capacity(results.len());
   let mut inner_bailouts =
     InnerBailouts::with_capacity_and_hasher(results.len() / 4, Default::default());
-  for (node, messages, reason) in results {
+  for (node, pre_order_index, messages, reason) in results {
     if !messages.is_empty() {
       let bailouts = module_graph.get_optimization_bailout_mut(&node.id);
       if bailouts.is_empty() {
@@ -249,15 +252,37 @@ fn select_candidates(compilation: &mut Compilation) -> CandidateSelection {
       }
     }
     if node.can_be_root || node.can_be_inner {
-      nodes.push(node);
+      candidates.push((node, pre_order_index));
     }
   }
 
   CandidateSelection {
-    nodes,
+    nodes: order_candidates(candidates),
     empty_star_exports,
     inner_bailouts,
   }
+}
+
+// Visit importers before their dependencies more often, so more group roots
+// can be resolved without DFS. Pre-order is only a layout hint.
+fn order_candidates(candidates: Vec<(Node, Option<u32>)>) -> Vec<Node> {
+  // Indices span the whole module graph. Bound scratch space by the number
+  // of candidates and keep the original order for sparse or invalid indices.
+  let last = candidates
+    .iter()
+    .filter_map(|(_, index)| *index)
+    .max()
+    .unwrap_or(0) as usize;
+  if last < candidates.len() * 2 {
+    let mut slots = vec![None; last + 1];
+    let valid = candidates
+      .iter()
+      .all(|&(node, index)| index.is_some_and(|i| slots[i as usize].replace(node).is_none()));
+    if valid {
+      return slots.into_iter().flatten().collect();
+    }
+  }
+  candidates.into_iter().map(|(node, _)| node).collect()
 }
 
 fn check_eligibility(
@@ -473,16 +498,16 @@ fn is_export_info_from_dependencies(
 }
 
 fn get_unknown_empty_commonjs_candidates(
-  module_identifiers: &[ModuleIdentifier],
+  modules: &[(ModuleIdentifier, Option<u32>)],
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
   side_effects_state_artifact: &SideEffectsStateArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> IdentifierSet {
-  module_identifiers
+  modules
     .par_iter()
     .with_min_len(256)
-    .filter_map(|module_identifier| {
+    .filter_map(|(module_identifier, _)| {
       let module = module_graph.module_by_identifier(module_identifier)?;
       // Most modules never qualify. Avoid export and incoming-edge analysis for those modules.
       if module.build_info().module_exports_accessed != Some(false)

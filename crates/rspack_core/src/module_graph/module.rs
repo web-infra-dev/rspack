@@ -134,6 +134,10 @@ impl ModuleGraphModule {
     &self.outgoing_connections
   }
 
+  pub fn pre_order_index(&self) -> Option<u32> {
+    self.pre_order_index
+  }
+
   pub fn all_dependencies(&self) -> &[DependencyId] {
     &self.all_dependencies
   }
