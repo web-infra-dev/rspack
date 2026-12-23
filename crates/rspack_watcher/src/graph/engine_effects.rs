@@ -135,7 +135,11 @@ impl WatcherEngine {
     self.attach_parent_guard(dir_id, gone);
   }
 
-  pub(crate) fn recover_unreadable_under(&mut self, changed_dir: &InternedPath) {
+  pub(crate) fn recover_unreadable_under(
+    &mut self,
+    changed_dir: &InternedPath,
+    restart_in_flight: bool,
+  ) {
     if self.unreadable_dirs.is_empty() {
       return;
     }
@@ -146,17 +150,19 @@ impl WatcherEngine {
       .copied()
       .filter(|&id| {
         self.dirs.get(id).is_some_and(|dw| {
-          !dw.scan.is_scanning()
+          (restart_in_flight || !dw.scan.is_scanning())
             && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path()))
         })
       })
       .collect();
     for dir_id in candidates {
-      let Some((path, has_os_watch)) = self
-        .dirs
-        .get(dir_id)
-        .map(|dw| (dw.path.clone(), dw.os_watch.is_some()))
-      else {
+      let Some((path, has_os_watch, is_scanning)) = self.dirs.get(dir_id).map(|dw| {
+        (
+          dw.path.clone(),
+          dw.os_watch.is_some(),
+          dw.scan.is_scanning(),
+        )
+      }) else {
         continue;
       };
       let os_path = os_dir_path(&path);
@@ -170,7 +176,13 @@ impl WatcherEngine {
           dw.os_watch = Some(os_id);
         }
       }
-      self.schedule_scan(dir_id, ScanMode::Incremental);
+      if is_scanning {
+        if let Some(dw) = self.dirs.get_mut(dir_id) {
+          dw.scan.request_again(ScanMode::Incremental);
+        }
+      } else {
+        self.schedule_scan(dir_id, ScanMode::Incremental);
+      }
     }
   }
 

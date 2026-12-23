@@ -645,41 +645,11 @@ async fn parent_chmod_0o700_recovers_child_directory_watch_and_scan() {
 #[cfg(unix)]
 #[tokio::test]
 async fn native_file_watch_under_unsearchable_dir_reports_change_after_chmod() {
-  use std::os::unix::fs::PermissionsExt;
-
-  use rspack_util::fx_hash::FxHashSet;
-  use rspack_watcher::{EventAggregateHandler, EventHandler, FsWatcher, FsWatcherOptions};
-  use tokio::sync::mpsc;
-
-  struct RestorePermissionsOnDrop(rspack_paths::Utf8PathBuf, u32);
-  impl Drop for RestorePermissionsOnDrop {
-    fn drop(&mut self) {
-      let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
-    }
-  }
-
-  #[derive(Clone)]
-  struct EventCapture(mpsc::UnboundedSender<(&'static str, String)>);
-  impl EventAggregateHandler for EventCapture {
-    fn on_event_handle(&self, changed: FxHashSet<String>, deleted: FxHashSet<String>) {
-      for p in changed {
-        let _ = self.0.send(("agg-change", p));
-      }
-      for p in deleted {
-        let _ = self.0.send(("agg-delete", p));
-      }
-    }
-  }
-  impl EventHandler for EventCapture {
-    fn on_change(&self, changed_file: String) -> rspack_error::Result<()> {
-      let _ = self.0.send(("raw-change", changed_file));
-      Ok(())
-    }
-    fn on_delete(&self, file: String) -> rspack_error::Result<()> {
-      let _ = self.0.send(("raw-delete", file));
-      Ok(())
-    }
-  }
+  use notify::{
+    Event, EventKind,
+    event::{MetadataKind, ModifyKind},
+  };
+  use rspack_watcher::testing::DirectoryAnalyzer;
 
   let tmp = tempfile::tempdir().expect("create tempdir");
   let root = tmp
@@ -709,52 +679,53 @@ async fn native_file_watch_under_unsearchable_dir_reports_change_after_chmod() {
   let _restore_dir = RestorePermissionsOnDrop(dir.clone(), 0o700);
   fs::set_permissions(&dir, fs::Permissions::from_mode(0o600)).expect("chmod src 0o600");
 
-  let (tx, mut rx) = mpsc::unbounded_channel();
-  let capture = EventCapture(tx);
-  let watcher = FsWatcher::new(
-    FsWatcherOptions {
-      aggregate_timeout: Some(30),
-      ..Default::default()
-    },
-    FsWatcherIgnored::None,
-  );
-  watcher
-    .watch(
-      (std::iter::once(intern(&theme)), std::iter::empty()),
-      (std::iter::empty(), std::iter::empty()),
-      (std::iter::empty(), std::iter::empty()),
-      build_start,
-      Box::new(capture.clone()),
-      Box::new(capture),
+  let mut analyzer = DirectoryAnalyzer::default();
+  analyzer
+    .update(
+      (vec![intern(&theme)], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
     )
-    .await;
+    .await
+    .expect("watch theme under 0o600 src");
+  analyzer.scan(build_start);
+  tokio::time::sleep(Duration::from_millis(80)).await;
 
   fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("restore src 0o700");
+  analyzer.on_native_event(
+    Event::new(EventKind::Modify(ModifyKind::Metadata(
+      MetadataKind::Permissions,
+    )))
+    .add_path(dir.as_std_path().to_path_buf()),
+  );
 
-  let mut saw_raw_change = false;
-  let mut saw_agg_change = false;
-  let mut saw_delete = false;
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-  while !(saw_raw_change && saw_agg_change) {
-    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-    let (kind, path) = tokio::time::timeout(remaining, rx.recv())
-      .await
-      .expect("timed out waiting for theme.js change after chmod 0o700")
-      .expect("event channel closed");
-    if path == theme.as_str() {
-      match kind {
-        "raw-change" => saw_raw_change = true,
-        "agg-change" => saw_agg_change = true,
-        "raw-delete" | "agg-delete" => saw_delete = true,
-        _ => {}
-      }
-    }
-  }
-
-  let (files, _) = watcher.collect_time_info_entries();
-  watcher.close().await.expect("close watcher");
-
-  assert!(!saw_delete, "must not emit delete for existing theme.js");
+  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("timed out waiting for theme.js recovery batch after chmod 0o700");
+  let theme_p = intern(&theme);
+  assert!(
+    batch
+      .dependencies
+      .iter()
+      .any(|(p, k)| p == &theme_p && matches!(k, FsEventKind::Create | FsEventKind::Change))
+      && batch
+        .raw
+        .iter()
+        .any(|(p, k)| p == &theme_p && matches!(k, FsEventKind::Create | FsEventKind::Change)),
+    "expected Create/Change in deps and raw after chmod 0o700, got deps={:?}, raw={:?}",
+    batch.dependencies,
+    batch.raw
+  );
+  assert!(
+    !batch
+      .dependencies
+      .contains(&(theme_p.clone(), FsEventKind::Remove))
+      && !batch.raw.contains(&(theme_p, FsEventKind::Remove)),
+    "must not emit Remove for existing theme.js, got deps={:?}, raw={:?}",
+    batch.dependencies,
+    batch.raw
+  );
+  let (files, _) = analyzer.collect_time_info_entries();
   assert!(
     matches!(
       find_entry(&files, &theme),
