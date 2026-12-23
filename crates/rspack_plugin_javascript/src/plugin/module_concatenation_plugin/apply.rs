@@ -2,8 +2,8 @@
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
-  BoxModule, ChunkUkey, Compilation, LibIdentOptions, ModuleGraph, ModuleGraphConnectionId,
-  ModuleGraphModule, ModuleIdentifier, SourceType,
+  BoxModule, ChunkUkey, Compilation, CompilationLogger, LibIdentOptions, Logger, ModuleGraph,
+  ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier, SourceType,
   concatenated_module::{
     ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
   },
@@ -31,14 +31,21 @@ struct RootConnectionMove {
   incoming: SmallVec<[ModuleGraphConnectionId; 2]>,
 }
 
-pub(super) fn apply_groups(compilation: &mut Compilation, groups: Vec<ConcatConfiguration>) {
+pub(super) fn apply_groups(
+  compilation: &mut Compilation,
+  groups: Vec<ConcatConfiguration>,
+  logger: &CompilationLogger,
+) {
   // Prepare against the original graph in group order. Only the second
   // pass mutates the graph, after all references have been inspected.
+  let start = logger.time("prepare concatenated modules");
   let prepared = groups
     .into_par_iter()
     .map(|group| prepare_group(compilation, group))
     .collect();
-  integrate_groups(compilation, prepared);
+  logger.time_end(start);
+
+  integrate_groups(compilation, prepared, logger);
 }
 
 fn prepare_group(compilation: &Compilation, mut config: ConcatConfiguration) -> PreparedGroup {
@@ -65,7 +72,12 @@ fn prepare_group(compilation: &Compilation, mut config: ConcatConfiguration) -> 
   }
 }
 
-fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>) {
+fn integrate_groups(
+  compilation: &mut Compilation,
+  prepared: Vec<PreparedGroup>,
+  logger: &CompilationLogger,
+) {
+  let start = logger.time("register concatenated modules");
   let mut copies = Vec::new();
   let mut moves = Vec::with_capacity(prepared.len());
   let mut chunks = Vec::with_capacity(prepared.len());
@@ -91,9 +103,11 @@ fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>)
     }
     moves.push(root_connections);
   }
+  logger.time_end(start);
 
   // Both graphs now have all the information they need. Each branch writes
   // to only one graph, in the original deterministic group order.
+  let start = logger.time("update module and chunk graphs");
   let cg = &mut compilation.build_chunk_graph_artifact.chunk_graph;
   let module_graph = compilation
     .build_module_graph_artifact
@@ -142,6 +156,7 @@ fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>)
       module_graph.copy_connections_for_groups(copies);
     },
   );
+  logger.time_end(start);
 }
 
 fn create_concatenated_module(

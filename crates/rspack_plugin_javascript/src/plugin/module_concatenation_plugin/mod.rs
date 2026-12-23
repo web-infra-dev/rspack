@@ -33,6 +33,8 @@ pub struct ModuleConcatenationPlugin;
 impl ModuleConcatenationPlugin {
   fn concatenate_modules(&self, compilation: &mut Compilation) {
     let logger = compilation.get_logger("rspack.ModuleConcatenationPlugin");
+    let total = logger.time("concatenate modules");
+
     let start = logger.time("select relevant modules");
     let mut candidates = select_candidates(compilation);
     logger.time_end(start);
@@ -42,20 +44,24 @@ impl ModuleConcatenationPlugin {
       compilation,
       &mut candidates.nodes,
       &candidates.empty_star_exports,
+      &logger,
     );
     logger.time_end(start);
 
+    let start = logger.time("record concatenation bailouts");
     bailout::record_bailouts(
       compilation,
       &candidates.nodes,
       &candidates.inner_bailouts,
       &groups,
     );
-    if groups.is_empty() {
-      return;
-    }
+    logger.time_end(start);
     drop(candidates);
-    apply::apply_groups(compilation, groups);
+
+    if !groups.is_empty() {
+      apply::apply_groups(compilation, groups, &logger);
+    }
+    logger.time_end(total);
   }
 }
 

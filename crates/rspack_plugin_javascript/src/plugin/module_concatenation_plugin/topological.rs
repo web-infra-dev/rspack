@@ -4,8 +4,9 @@ use indexmap::IndexSet;
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
-  ChunkUkey, Compilation, Dependency, DependencyId, ModuleGraphConnection, ModuleIdentifier,
-  RuntimeCondition, RuntimeSpec, concatenated_module::is_esm_dep_like, filter_runtime,
+  ChunkUkey, Compilation, CompilationLogger, Dependency, DependencyId, Logger,
+  ModuleGraphConnection, ModuleIdentifier, RuntimeCondition, RuntimeSpec,
+  concatenated_module::is_esm_dep_like, filter_runtime,
 };
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
@@ -20,7 +21,9 @@ pub(super) fn plan_groups(
   compilation: &Compilation,
   nodes: &mut [Node],
   empty_star_exports: &HashSet<DependencyId>,
+  logger: &CompilationLogger,
 ) -> Vec<ConcatConfiguration> {
+  let start = logger.time("index concatenation candidates");
   // Reserve u32::MAX for modules that have not yet been assigned.
   let count = u32::try_from(nodes.len()).expect("too many modules for concatenation");
   let indices = nodes.iter().zip(0..count).map(|(n, i)| (n.id, i)).collect();
@@ -31,8 +34,11 @@ pub(super) fn plan_groups(
     indices,
     empty_star_exports,
   };
+  logger.time_end(start);
 
-  let owners = graph.group_roots(nodes);
+  let owners = graph.group_roots(nodes, logger);
+
+  let start = logger.time("build concatenation groups");
   // SCC ownership is independent of traversal order. Only the member order
   // inside a group contributes to its identifier. Sort each group separately,
   // keeping its root first and the entry-local suffix in its own order.
@@ -51,7 +57,13 @@ pub(super) fn plan_groups(
       (root, group)
     })
     .collect();
+  logger.time_end(start);
+
+  let start = logger.time("merge entry copies");
   graph.merge_entry_copies(nodes, &owners, &mut groups);
+  logger.time_end(start);
+
+  let start = logger.time("finalize concatenation groups");
   // Sort identifiers instead of moving whole configurations during the sort.
   let mut roots: Vec<_> = groups.values().map(|g| g.root_module).collect();
   roots.sort_unstable();
@@ -69,6 +81,7 @@ pub(super) fn plan_groups(
       nodes[graph.indices[id] as usize].grouped = true;
     }
   }
+  logger.time_end(start);
   groups
 }
 
@@ -100,7 +113,8 @@ struct EntryCopy<'a> {
 }
 
 impl ImportGraph<'_> {
-  fn group_roots(&self, nodes: &[Node]) -> Vec<u32> {
+  fn group_roots(&self, nodes: &[Node], logger: &CompilationLogger) -> Vec<u32> {
+    let start = logger.time("collect module importers");
     let compilation = self.compilation;
     let mg = compilation.get_module_graph();
     let mut owners = vec![UNASSIGNED; nodes.len()];
@@ -126,7 +140,11 @@ impl ImportGraph<'_> {
         row
       })
       .collect();
+    logger.time_end(start);
+
+    let start = logger.time("assign group roots");
     assign_group_roots(&importers, &mut owners, &|m| nodes[m as usize].can_be_root);
+    logger.time_end(start);
     owners
   }
 
