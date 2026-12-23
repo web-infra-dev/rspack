@@ -1,2 +1,1 @@
-export const direct = 1;
-export const indirect = 2;
+export const a = 1;
