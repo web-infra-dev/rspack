@@ -336,24 +336,13 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
           Entry::Occupied(mut occ) => {
             let (old_exports, force_side_effects) = occ.get_mut();
             *force_side_effects |= force_evaluation;
-            let merged_referenced_exports = merge_referenced_exports(
-              Some(std::mem::replace(
-                old_exports,
-                ProcessModuleReferencedExports::ExtendRef(Vec::new()),
-              )),
-              referenced_exports,
-            );
-            if let Some(new_referenced_exports) = merged_referenced_exports {
-              occ.get_mut().0 = new_referenced_exports;
-            } else {
-              occ.remove();
-            }
+            merge_referenced_exports(old_exports, referenced_exports);
           }
           Entry::Vacant(vac) => {
-            if let Some(new_referenced_exports) = merge_referenced_exports(None, referenced_exports)
-            {
-              vac.insert((new_referenced_exports, force_evaluation));
-            }
+            vac.insert((
+              ProcessModuleReferencedExports::ExtendRef(referenced_exports),
+              force_evaluation,
+            ));
           }
         }
       }
@@ -625,40 +614,38 @@ impl Plugin for FlagDependencyUsagePlugin {
 }
 
 fn merge_referenced_exports(
-  old_referenced_exports: Option<ProcessModuleReferencedExports>,
+  old: &mut ProcessModuleReferencedExports,
   referenced_exports: Vec<ReferencedExport>,
-) -> Option<ProcessModuleReferencedExports> {
-  if old_referenced_exports.is_none()
-    || matches!(old_referenced_exports, Some(ProcessModuleReferencedExports::ExtendRef(ref v)) if is_no_exports_referenced(v))
+) {
+  if matches!(old, ProcessModuleReferencedExports::ExtendRef(v) if is_no_exports_referenced(v))
     || is_exports_object_referenced(&referenced_exports)
   {
-    return Some(ProcessModuleReferencedExports::ExtendRef(
-      referenced_exports,
-    ));
-  } else if let Some(old_referenced_exports) = old_referenced_exports {
-    if is_no_exports_referenced(&referenced_exports) {
-      return Some(old_referenced_exports);
-    }
+    *old = ProcessModuleReferencedExports::ExtendRef(referenced_exports);
+    return;
+  }
+  if is_no_exports_referenced(&referenced_exports) {
+    return;
+  }
 
-    let mut exports_map = match old_referenced_exports {
-      ProcessModuleReferencedExports::Map(map) => map,
-      ProcessModuleReferencedExports::ExtendRef(ref_items) => ref_items
+  if let ProcessModuleReferencedExports::ExtendRef(items) = old {
+    *old = ProcessModuleReferencedExports::Map(
+      std::mem::take(items)
         .into_iter()
         .map(|item| (item.name, item.flags))
-        .collect::<HashMap<_, _>>(),
-    };
+        .collect(),
+    );
+  }
 
+  if let ProcessModuleReferencedExports::Map(map) = old {
     for item in referenced_exports {
-      match exports_map.entry(item.name) {
+      match map.entry(item.name) {
         Entry::Occupied(mut occ) => occ.get_mut().merge(item.flags),
         Entry::Vacant(vac) => {
           vac.insert(item.flags);
         }
       }
     }
-    return Some(ProcessModuleReferencedExports::Map(exports_map));
   }
-  None
 }
 
 #[allow(clippy::too_many_arguments)]
