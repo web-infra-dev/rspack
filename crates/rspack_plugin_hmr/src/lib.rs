@@ -120,7 +120,8 @@ fn is_module_unchanged(compilation: &Compilation, chunk: &Chunk, module: ModuleI
 
 fn chunk_siblings(compilation: &Compilation) -> ChunkIdMap<ChunkIdSet> {
   let graph = &compilation.build_chunk_graph_artifact;
-  let mut result = ChunkIdMap::default();
+  let mut result =
+    ChunkIdMap::with_capacity_and_hasher(graph.chunk_by_ukey.len(), Default::default());
   for chunk in graph.chunk_by_ukey.values() {
     if chunk.kind() == ChunkKind::HotUpdate {
       continue;
