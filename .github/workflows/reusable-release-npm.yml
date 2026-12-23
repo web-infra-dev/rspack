@@ -15,17 +15,14 @@ on:
         type: boolean
         description: 'Run JS tests before release'
         required: true
-        default: true
       dry_run:
         type: boolean
         description: 'DryRun release'
         required: true
-        default: false
       push_tags:
         type: boolean
         description: 'push tags to github'
         required: true
-        default: true
 
 permissions:
   # To publish packages with provenance

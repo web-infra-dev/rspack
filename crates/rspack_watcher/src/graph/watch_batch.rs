@@ -8,6 +8,7 @@ use rspack_util::{
 use tokio::sync::oneshot;
 
 use super::{
+  dir_attach::{PathPresence, probe_entry_presence},
   dir_node::DirNode,
   engine::{ActiveWatchBatch, WatcherEngine},
   messages::{EngineMsg, ResolvedWatchItem},
@@ -655,7 +656,7 @@ impl WatcherEngine {
       let mut events = Vec::new();
       let mut effects = Vec::new();
       if let Some(parent_dw) = self.dirs.get_mut(parent_id) {
-        parent_dw.set_directory(
+        parent_dw.sync_subdirectory(
           &child_path,
           SystemTime::UNIX_EPOCH,
           None,
@@ -722,7 +723,7 @@ impl WatcherEngine {
         subs
           .get(notice.sub_id)
           .is_none_or(|sub| !recovered.contains(&sub.dir))
-          || std::fs::symlink_metadata(os_dir_path(&notice.item).as_ref()).is_err()
+          || probe_entry_presence(&notice.item) == PathPresence::Missing
       }
       ChangeKind::Change | ChangeKind::Add | ChangeKind::AddDir => true,
     });

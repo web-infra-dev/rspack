@@ -137,6 +137,11 @@ pub async fn create_module_hashes(
   .map(|r| r.to_rspack_result())
   .collect::<Result<Vec<_>>>()?;
 
+  if compilation.cgm_hash_artifact.is_empty() {
+    compilation
+      .cgm_hash_artifact
+      .reserve(module_identifiers.len());
+  }
   for result in results.into_iter().flatten() {
     let (module, hashes) = result?;
     if ChunkGraph::set_module_hashes(compilation, module, hashes)

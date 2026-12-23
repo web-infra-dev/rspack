@@ -110,6 +110,7 @@ async fn code_generation_modules(
   let cache = compilation.get_cache(namespace::CODE_GENERATION);
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let module_graph = compilation.get_module_graph();
+  let mut module_count = 0;
   let mut jobs = Vec::new();
   let scope_hook = &compilation
     .plugin_driver
@@ -127,6 +128,7 @@ async fn code_generation_modules(
     let Some(first_runtime) = runtimes.next() else {
       continue;
     };
+    module_count += 1;
     let first_hash = ChunkGraph::get_module_hash(compilation, module, first_runtime)
       .expect("should have cgm.hash in code generation");
     let first_job = CodeGenerationJob {
@@ -266,6 +268,8 @@ async fn code_generation_modules(
     .map(|res| res.to_rspack_result())
     .collect::<Result<Vec<_>>>()?;
 
+  compilation.code_generation_results.reserve(module_count);
+  compilation.code_generated_modules.reserve(module_count);
   for (module, runtimes, codegen_res) in results {
     let codegen_res = match codegen_res {
       Ok(codegen_res) => codegen_res,

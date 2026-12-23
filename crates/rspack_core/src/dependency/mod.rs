@@ -97,6 +97,12 @@ pub enum ExportsOfExportsSpec {
   #[default]
   NoExports,
   Names(Vec<ExportNameOrSpec>),
+  /// A single simple export stored inline to avoid a temporary `Vec` allocation.
+  Single {
+    name: Atom,
+    inlinable: Option<EvaluatedInlinableValue>,
+    this_free: bool,
+  },
 }
 
 #[derive(Debug, Default)]
@@ -121,6 +127,7 @@ impl ExportsSpec {
         ExportNameOrSpec::String(_) => false,
         ExportNameOrSpec::ExportSpec(spec) => spec.exports.is_some(),
       }),
+      ExportsOfExportsSpec::Single { .. } => false,
     }
   }
 }

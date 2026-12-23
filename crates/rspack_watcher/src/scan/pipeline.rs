@@ -16,7 +16,7 @@ use super::fs::{
 use crate::{
   graph::{
     DirId, EntryStatOutcome, FileLink, IgnoredEntryState, LiveStatFlags, PresentEntry, RealChain,
-    ScanOutcome, ScannedItem, SymlinkTarget,
+    ScanOutcome, ScannedItem, ScannedItemKind, SymlinkTarget,
   },
   ignored::IgnoredMatcher,
   link_resolver::strip_windows_verbatim,
@@ -214,6 +214,7 @@ pub(crate) async fn run_directory_scan(
   req: ScanRequest,
   ignored: Arc<IgnoredMatcher>,
   follow_symlinks: bool,
+  is_polling: bool,
   cancel: CancelSignal,
 ) -> ScanCompleted {
   if cancel.is_cancelled() {
@@ -266,12 +267,13 @@ pub(crate) async fn run_directory_scan(
   } else {
     let real_dir_arg = real_dir.clone();
     let watched = req.watched_entries;
+    let follow_watched_symlink_target_mtime = !follow_symlinks && !is_polling;
     let stat_task = crate::graph::run_blocking(move || {
       stat_accepted_entries(
         real_dir_arg.as_ref(),
         accepted_paths,
         &watched,
-        follow_symlinks,
+        follow_watched_symlink_target_mtime,
       )
     });
     let res = tokio::select! {
@@ -312,25 +314,24 @@ pub(crate) async fn run_directory_scan(
 
   let items = entries
     .into_iter()
-    .map(|entry| match entry.kind {
-      ScannedEntryKind::File { mtime } => ScannedItem {
+    .map(|entry| {
+      let kind = match entry.kind {
+        ScannedEntryKind::File { mtime } => ScannedItemKind::File {
+          mtime,
+          is_symlink: entry.is_symlink,
+          file_link: entry.link_target,
+        },
+        ScannedEntryKind::Directory { birthtime, mtime } => ScannedItemKind::Directory {
+          birthtime,
+          mtime,
+          dir_link_real_path: entry.dir_link_real_path,
+        },
+        ScannedEntryKind::Unreadable => ScannedItemKind::Unreadable,
+      };
+      ScannedItem {
         path: entry.path,
-        is_dir: false,
-        is_symlink: entry.is_symlink,
-        mtime: Some(mtime),
-        birthtime: UNIX_EPOCH,
-        file_link: entry.link_target,
-        dir_link_real_path: None,
-      },
-      ScannedEntryKind::Directory { birthtime, mtime } => ScannedItem {
-        path: entry.path,
-        is_dir: true,
-        is_symlink: entry.is_symlink,
-        mtime,
-        birthtime,
-        file_link: None,
-        dir_link_real_path: entry.dir_link_real_path,
-      },
+        kind,
+      }
     })
     .collect();
 
@@ -351,7 +352,7 @@ pub(crate) fn spawn_entry_stat_job(
   dir_path: InternedPath,
   entry_path: InternedPath,
   flags: LiveStatFlags,
-  is_watched_entry: bool,
+  follow_target_mtime: bool,
   follow_symlinks: bool,
   nested_watching: bool,
   ignored: Arc<IgnoredMatcher>,
@@ -378,7 +379,7 @@ pub(crate) fn spawn_entry_stat_job(
         stat_single_entry(
           &dir_for_stat,
           &path_for_stat,
-          is_watched_entry,
+          follow_target_mtime,
           follow_symlinks,
           nested_watching,
         )
@@ -424,7 +425,7 @@ pub(crate) fn spawn_entry_stat_job(
 fn stat_single_entry(
   dir_path: &InternedPath,
   entry_path: &InternedPath,
-  is_watched_entry: bool,
+  follow_target_mtime: bool,
   follow_symlinks: bool,
   nested_watching: bool,
 ) -> EntryStatOutcome {
@@ -470,7 +471,7 @@ fn stat_single_entry(
     } else {
       SymlinkTarget::Unresolved
     };
-    let mtime = if !follow_symlinks && is_watched_entry {
+    let mtime = if follow_target_mtime {
       std::fs::metadata(&*os_path)
         .ok()
         .and_then(|m| metadata_mtime(&m))
