@@ -477,17 +477,26 @@ pub async fn create_hash(
 
 #[instrument(skip_all)]
 pub async fn runtime_modules_code_generation(compilation: &mut Compilation) -> Result<()> {
+  let resources = crate::CodeGenerationResources::default();
   let compilation_ref = &*compilation;
   let results = rspack_parallel::scope::<_, Result<_>>(|token| {
     compilation
       .runtime_modules
       .iter()
       .for_each(|(runtime_module_identifier, runtime_module)| {
-        let s = unsafe { token.used((compilation_ref, runtime_module_identifier, runtime_module)) };
+        let s = unsafe {
+          token.used((
+            compilation_ref,
+            runtime_module_identifier,
+            runtime_module,
+            &resources,
+          ))
+        };
         s.spawn(
-          |(compilation, runtime_module_identifier, runtime_module)| async {
+          |(compilation, runtime_module_identifier, runtime_module, resources)| async move {
             let mut runtime_template = compilation.runtime_template.create_module_code_template();
             let mut code_generation_context = ModuleCodeGenerationContext {
+              resources,
               compilation,
               runtime: None,
               concatenation_scope: None,

@@ -44,7 +44,7 @@ use crate::{
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleLayer, ModuleOptions,
   ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule, Resolve, RuntimeCondition,
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState,
-  UsedName, UsedNameItem, UsedNamePath, analyze_module_scope, escape_identifier, fast_set,
+  UsedName, UsedNameItem, UsedNamePath, analyze_module_scope_in, escape_identifier, fast_set,
   filter_runtime, get_runtime_key, merge_runtime_condition, merge_runtime_condition_non_false,
   module_update_hash, property_access, render_make_deferred_namespace_mode_from_exports_type,
   reserved_names::RESERVED_NAMES_ATOM_SET, subtract_runtime_condition, to_normal_comment,
@@ -860,6 +860,7 @@ impl Module for ConcatenatedModule {
     &self,
     code_generation_context: &mut ModuleCodeGenerationContext,
   ) -> Result<CodeGenerationResultBuilder> {
+    let resources = code_generation_context.resources;
     let ModuleCodeGenerationContext {
       compilation,
       runtime_template,
@@ -908,12 +909,18 @@ impl Module for ConcatenatedModule {
           continue;
         };
         // SAFETY: all tasks are awaited before leaving the scope.
-        let s = unsafe { token.used((*compilation, runtime, &arc_map, info)) };
+        let s = unsafe { token.used((*compilation, runtime, &arc_map, info, resources)) };
         s.spawn(
-          move |(compilation, runtime, modules_map, info)| async move {
-            let analyzed =
-              Self::analyze_module(compilation, runtime, concat_module_id, modules_map, info)
-                .await?;
+          move |(compilation, runtime, modules_map, info, resources)| async move {
+            let analyzed = Self::analyze_module(
+              compilation,
+              runtime,
+              concat_module_id,
+              modules_map,
+              info,
+              resources,
+            )
+            .await?;
             Ok((position, analyzed))
           },
         );
@@ -2188,6 +2195,7 @@ impl ConcatenatedModule {
     concat_module_id: ModuleIdentifier,
     modules_map: &Arc<IdentifierIndexMap<ModuleInfo>>,
     info: &ConcatenatedModuleInfo,
+    resources: &crate::CodeGenerationResources,
   ) -> Result<Box<ConcatenatedModuleInfo>> {
     let module_id = info.module;
     let concatenation_scope = ConcatenationScope::new(
@@ -2206,6 +2214,7 @@ impl ConcatenatedModule {
 
     let mut runtime_template = compilation.runtime_template.create_module_code_template();
     let mut code_generation_context = ModuleCodeGenerationContext {
+      resources,
       compilation,
       runtime,
       concatenation_scope: Some(concatenation_scope),
@@ -2230,7 +2239,6 @@ impl ConcatenatedModule {
       .get(&SourceType::JavaScript)
       .cloned()
       .expect("should have javascript source");
-    let source_code = source.source().into_string_lossy();
     let mut module_info = concatenation_scope.current_module;
 
     let jsx = module
@@ -2244,7 +2252,13 @@ impl ConcatenatedModule {
       })
       .unwrap_or(false);
 
-    analyze_module_scope(source_code.as_ref(), jsx, &mut module_info)?;
+    // Only the parser needs contiguous text. Keep the original source and its
+    // mappings in the result, and borrow scratch after child generation finishes.
+    resources.with_scope_analysis(|text, allocator| {
+      text.reserve(source.size());
+      source.rope(&mut |part| text.push_str(part));
+      analyze_module_scope_in(allocator, text, jsx, &mut module_info)
+    })?;
     let result_source = ReplaceSource::new(source);
     module_info.runtime_requirements = runtime_requirements;
     if let Some(runtime_requirements_write) = codegen_res

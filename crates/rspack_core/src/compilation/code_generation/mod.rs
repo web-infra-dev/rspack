@@ -1,4 +1,7 @@
+mod scratch;
+
 use async_trait::async_trait;
+pub use scratch::{CodeGenerationResources, JavaScriptScratch};
 
 use super::*;
 use crate::{
@@ -99,13 +102,15 @@ pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierS
     }
   }
 
-  code_generation_modules(compilation, no_codegen_dependencies_modules).await?;
-  code_generation_modules(compilation, has_codegen_dependencies_modules).await
+  let resources = CodeGenerationResources::default();
+  code_generation_modules(compilation, no_codegen_dependencies_modules, &resources).await?;
+  code_generation_modules(compilation, has_codegen_dependencies_modules, &resources).await
 }
 
 async fn code_generation_modules(
   compilation: &mut Compilation,
   modules: IdentifierSet,
+  resources: &CodeGenerationResources,
 ) -> Result<()> {
   let cache = compilation.get_cache(namespace::CODE_GENERATION);
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
@@ -187,9 +192,17 @@ async fn code_generation_modules(
   let results = rspack_parallel::scope::<_, _>(|token| {
     jobs.into_iter().for_each(|job| {
       // SAFETY: await immediately and trust caller to poll future entirely
-      let s = unsafe { token.used((compilation_ref, &module_graph, cache.as_ref(), job)) };
+      let s = unsafe {
+        token.used((
+          compilation_ref,
+          &module_graph,
+          cache.as_ref(),
+          resources,
+          job,
+        ))
+      };
 
-      s.spawn(|(this, module_graph, cache, job)| async move {
+      s.spawn(|(this, module_graph, cache, resources, job)| async move {
         let options = &this.options;
 
         let module = module_graph
@@ -199,6 +212,7 @@ async fn code_generation_modules(
           let mut runtime_template = this.runtime_template.create_module_code_template();
           let mut code_generation_context = ModuleCodeGenerationContext {
             compilation: this,
+            resources,
             runtime: Some(job.runtime),
             concatenation_scope: job.scope.map(|scope| *scope),
             runtime_template: &mut runtime_template,

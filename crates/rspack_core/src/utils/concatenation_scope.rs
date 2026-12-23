@@ -7,7 +7,7 @@ use rspack_cacheable::{
 };
 use rspack_collections::IdentifierIndexMap;
 use rspack_intern::{Atom, AtomMap};
-use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify_str_array};
+use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify_str_array_into};
 
 use crate::{
   ConcatenatedExport, ModuleIdentifier,
@@ -201,6 +201,16 @@ impl ConcatenationScope {
     ids: &[Atom],
     flags: ModuleReferenceFlags,
   ) -> String {
+    self.create_module_reference_with_buffer(module, ids, flags, &mut Vec::new())
+  }
+
+  pub fn create_module_reference_with_buffer(
+    &mut self,
+    module: &ModuleIdentifier,
+    ids: &[Atom],
+    flags: ModuleReferenceFlags,
+    json: &mut Vec<u8>,
+  ) -> String {
     let ModuleReferenceFlags {
       call,
       direct_import,
@@ -213,8 +223,14 @@ impl ConcatenationScope {
       .get(module)
       .expect("should have module info");
 
-    let export_data = (!ids.is_empty()).then(|| json_stringify_str_array(ids));
-    let export_len = export_data.as_ref().map_or(2, |json| json.len() * 2);
+    // The JSON only lives until it has been hex-encoded into the identifier.
+    let export_len = if ids.is_empty() {
+      2
+    } else {
+      json.clear();
+      json_stringify_str_array_into(ids, json);
+      json.len() * 2
+    };
 
     let mut index_buffer = itoa::Buffer::new();
     let index_str = index_buffer.format(info.index());
@@ -222,10 +238,10 @@ impl ConcatenationScope {
     module_ref.push_str("__rspack_module_ref");
     module_ref.push_str(index_str);
     module_ref.push('_');
-    if let Some(json) = export_data {
-      data_encoding::HEXLOWER.encode_append(json.as_bytes(), &mut module_ref);
-    } else {
+    if ids.is_empty() {
       module_ref.push_str("ns");
+    } else {
+      data_encoding::HEXLOWER.encode_append(json, &mut module_ref);
     }
     if call {
       module_ref.push_str("_call");

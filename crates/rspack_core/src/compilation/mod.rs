@@ -58,6 +58,7 @@ use smol_str::SmolStr;
 use tracing::instrument;
 use ustr::Ustr;
 
+pub use self::code_generation::{CodeGenerationResources, JavaScriptScratch};
 #[cfg(feature = "codspeed")]
 pub use self::{
   assign_runtime_ids::AssignRuntimeIdsPass, code_generation::CodeGenerationPass,

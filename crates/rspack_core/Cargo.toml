@@ -22,6 +22,7 @@ either                     = { workspace = true }
 fast-glob                  = { workspace = true }
 fixedbitset                = { workspace = true }
 futures                    = { workspace = true }
+hashbrown                  = { workspace = true }
 hashlink                   = { workspace = true }
 heck                       = { workspace = true }
 hex                        = { workspace = true }
@@ -71,6 +72,7 @@ simdutf8                   = { workspace = true }
 smallvec                   = { workspace = true }
 smol_str                   = { workspace = true }
 swc_core                   = { workspace = true, features = ["__ecma", "__visit", "__utils", "__ecma_transforms", "ecma_ast", "ecma_parser", "ecma_codegen", "ecma_quote", "common_concurrent", "swc_ecma_ast", "ecma_transforms_react", "ecma_transforms_module", "swc_ecma_codegen", "swc_ecma_visit"] }
+thread_local               = { workspace = true }
 tokio                      = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 tracing                    = { workspace = true }
 turbo-persistence          = { workspace = true }

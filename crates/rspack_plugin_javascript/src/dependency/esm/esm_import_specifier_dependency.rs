@@ -536,10 +536,14 @@ impl ESMImportSpecifierDependencyTemplate {
         && target_active
         && let Some((last, receiver_ids)) = ids.split_last()
       {
-        scope.create_module_reference(con.module_identifier(), receiver_ids, flags)
-          + property_access(std::slice::from_ref(last), 0).as_str()
+        scope.create_module_reference_with_buffer(
+          con.module_identifier(),
+          receiver_ids,
+          flags,
+          code_generatable_context.export_path,
+        ) + property_access(std::slice::from_ref(last), 0).as_str()
       } else {
-        scope.create_module_reference(
+        scope.create_module_reference_with_buffer(
           con.module_identifier(),
           ids,
           ModuleReferenceFlags {
@@ -548,6 +552,7 @@ impl ESMImportSpecifierDependencyTemplate {
             this_free: dep.is_this_free_call(ids, compilation),
             ..flags
           },
+          code_generatable_context.export_path,
         )
       }
     } else {

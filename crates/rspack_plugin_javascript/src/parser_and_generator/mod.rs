@@ -11,7 +11,7 @@ use rspack_core::{
   ParserAndGenerator, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable,
   SideEffectsBailoutItem, SourceType, TemplateContext, TemplateReplaceSource,
   diagnostics::map_box_diagnostics_to_module_parse_diagnostics,
-  remove_bom, render_init_fragments,
+  remove_bom,
   rspack_sources::{BoxSource, ReplaceSource, Source, SourceExt},
 };
 use rspack_error::{
@@ -446,48 +446,52 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       generate_context.requested_source_type,
       SourceType::JavaScript
     ) {
-      let mut source = ReplaceSource::new(source.clone());
-      let compilation = generate_context.compilation;
-      let mut init_fragments = vec![];
-      let presentational_dependencies = &module.build_result().presentational_dependencies;
-      let has_esm_accept = compilation.hot
-        && presentational_dependencies
-          .iter()
-          .any(|dep| dep.as_any().is::<ESMAcceptDependency>());
-      let mut context = TemplateContext {
-        compilation,
-        module,
-        init_fragments: &mut init_fragments,
-        emitted_imports: has_esm_accept.then(Default::default),
-        runtime: generate_context.runtime,
-        concatenation_scope: generate_context.concatenation_scope.take(),
-        data: generate_context.data,
-        runtime_template: generate_context.runtime_template,
-      };
+      generate_context.resources.with_javascript(|scratch| {
+        let mut source = ReplaceSource::new(source.clone());
+        let compilation = generate_context.compilation;
+        let presentational_dependencies = &module.build_result().presentational_dependencies;
+        let has_esm_accept = compilation.hot
+          && presentational_dependencies
+            .iter()
+            .any(|dep| dep.as_any().is::<ESMAcceptDependency>());
+        let mut context = TemplateContext {
+          compilation,
+          module,
+          init_fragments: &mut scratch.init_fragments.fragments,
+          export_path: &mut scratch.export_path,
+          emitted_imports: has_esm_accept.then(Default::default),
+          runtime: generate_context.runtime,
+          concatenation_scope: generate_context.concatenation_scope.take(),
+          data: generate_context.data,
+          runtime_template: generate_context.runtime_template,
+        };
 
-      module.get_dependencies().iter().for_each(|dependency| {
-        self.source_dependency(compilation, dependency.as_ref(), &mut source, &mut context)
-      });
+        module.get_dependencies().iter().for_each(|dependency| {
+          self.source_dependency(compilation, dependency.as_ref(), &mut source, &mut context)
+        });
 
-      for dependency in presentational_dependencies {
-        if let Some(template) = dependency
-          .dependency_template()
-          .and_then(|template_type| compilation.get_dependency_template(template_type))
-        {
-          template.render(dependency.as_ref(), &mut source, &mut context)
-        } else {
-          panic!(
-            "Can not find dependency template of {:?}",
-            dependency.dependency_template()
-          );
+        for dependency in presentational_dependencies {
+          if let Some(template) = dependency
+            .dependency_template()
+            .and_then(|template_type| compilation.get_dependency_template(template_type))
+          {
+            template.render(dependency.as_ref(), &mut source, &mut context)
+          } else {
+            panic!(
+              "Can not find dependency template of {:?}",
+              dependency.dependency_template()
+            );
+          }
         }
-      }
 
-      for block in module.get_blocks() {
-        self.source_block(compilation, block, &mut source, &mut context);
-      }
-      generate_context.concatenation_scope = context.concatenation_scope.take();
-      render_init_fragments(source.boxed(), init_fragments, generate_context)
+        for block in module.get_blocks() {
+          self.source_block(compilation, block, &mut source, &mut context);
+        }
+        generate_context.concatenation_scope = context.concatenation_scope.take();
+        scratch
+          .init_fragments
+          .render(source.boxed(), generate_context)
+      })
     } else {
       panic!(
         "Unsupported source type: {:?}",
