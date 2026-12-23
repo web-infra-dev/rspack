@@ -192,14 +192,16 @@ impl WatcherEngine {
       return (id, false);
     }
 
-    let (exists, is_symlink_dir) = hint.unwrap_or_else(|| {
-      let (is_dir, is_sym, _) = probe_directory(os_dir_path(&norm).as_ref());
-      (is_dir, is_sym)
-    });
+    let (exists, is_symlink_dir, probed_mtime) = match hint {
+      Some((exists, is_symlink_dir)) => (exists, is_symlink_dir, None),
+      None => probe_directory(os_dir_path(&norm).as_ref()),
+    };
 
-    let id = self
-      .dirs
-      .insert_with_key(|id| DirNode::new(id, norm.clone(), exists, is_symlink_dir));
+    let id = self.dirs.insert_with_key(|id| {
+      let mut node = DirNode::new(id, norm.clone(), exists, is_symlink_dir);
+      node.dir_mtime = probed_mtime;
+      node
+    });
     self.dir_by_path.insert(norm.clone(), id);
 
     if exists {
@@ -378,6 +380,9 @@ impl WatcherEngine {
         let dir_mtime = (start_time > 1 && dw.exists)
           .then(|| crate::time::disk_mtime(&norm))
           .flatten();
+        if let Some(m) = dir_mtime {
+          dw.dir_mtime = Some(m);
+        }
         let attach_scope = if is_external || !was_nested_watching {
           DirAttachScope::EntriesAndDir
         } else {

@@ -67,13 +67,11 @@ impl DirNode {
       return;
     }
 
-    self.scan.record_live_update(entry_path);
-    self.scan.record_live_update(&norm);
-    self.mark_watch_event(current_time());
-
     match outcome {
       EntryStatOutcome::Ignored(_) => unreachable!(),
       EntryStatOutcome::Missing { dir_missing } => {
+        self.scan.record_live_update(entry_path);
+        self.scan.record_live_update(&norm);
         let already_absent = self
           .files
           .get(entry_path)
@@ -86,6 +84,9 @@ impl DirNode {
             && self.has_external_file_or_missing_sub(entry_path, subs))
             || injected)
         {
+          if !dir_missing && self.exists {
+            self.mark_watch_event(current_time());
+          }
           if explicit_remove && !injected {
             self.mark_reported_absent(entry_path);
           }
@@ -186,6 +187,10 @@ impl DirNode {
           && dir_info.is_none()
           && (is_symlink || self.symlink_file_targets.contains_key(entry_path))
         {
+          if symlink_target_changed {
+            self.scan.record_live_update(entry_path);
+            self.scan.record_live_update(&norm);
+          }
           effects.push(DirEffect::UpdateSymlinkFileTarget {
             link_dir: self.id,
             link_path: entry_path.clone(),
@@ -202,7 +207,12 @@ impl DirNode {
             events,
             effects,
           );
-          if !changed && self.nested_watching && !is_watched_entry {
+          let emit_dir_change = !changed && self.nested_watching && !is_watched_entry;
+          if changed || emit_dir_change {
+            self.scan.record_live_update(entry_path);
+            self.scan.record_live_update(&norm);
+          }
+          if emit_dir_change {
             events.push(DirEvent::DirChanged {
               dir: self.id,
               item: norm,
@@ -233,8 +243,12 @@ impl DirNode {
             events,
             effects,
           );
-          if is_watched_entry && updated {
-            self.record_reported_present(entry_path, m, false);
+          if updated {
+            self.scan.record_live_update(entry_path);
+            self.scan.record_live_update(&norm);
+            if is_watched_entry {
+              self.record_reported_present(entry_path, m, false);
+            }
           }
         }
       }
@@ -256,6 +270,9 @@ impl DirNode {
     self.exists = true;
     self.removal_reported = false;
     self.listed = true;
+    if let Some(mtime) = dir_mtime {
+      self.dir_mtime = Some(mtime);
+    }
 
     if initial
       && self.nested_watching

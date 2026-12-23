@@ -190,7 +190,7 @@ impl WatcherEngine {
       return;
     }
     let os_path = os_dir_path(&path);
-    let (is_dir, is_symlink, _) = probe_directory(os_path.as_ref());
+    let (is_dir, is_symlink, recovered_mtime) = probe_directory(os_path.as_ref());
     if !is_dir {
       return;
     }
@@ -215,6 +215,7 @@ impl WatcherEngine {
       return;
     };
     dw.exists = true;
+    dw.dir_mtime = recovered_mtime;
     dw.unreadable = false;
     dw.is_symlink_dir = is_symlink;
     dw.removal_reported = false;

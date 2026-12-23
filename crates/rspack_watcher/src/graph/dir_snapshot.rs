@@ -152,8 +152,8 @@ impl DirNode {
       let record = self.files.entry(norm.clone()).or_default();
       let dir_mtime = if initial {
         match record.reported {
-          ReportedBaseline::Directory(existing) => existing,
-          _ => None,
+          ReportedBaseline::Directory(Some(existing)) => Some(existing),
+          _ => mtime,
         }
       } else {
         mtime
@@ -426,6 +426,7 @@ impl DirNode {
     effects: &mut Vec<DirEffect>,
   ) {
     self.exists = false;
+    self.dir_mtime = None;
     self.removals += 1;
     self.scan.cancel();
     self.scan.clear_initial_removed();
@@ -445,6 +446,7 @@ impl DirNode {
     effects: &mut Vec<DirEffect>,
   ) {
     self.exists = false;
+    self.dir_mtime = None;
     self.unreadable = !gone;
     self.removals += 1;
     self.clear_entries_on_removal(mode.is_initial(), events, effects);
