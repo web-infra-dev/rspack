@@ -96,11 +96,6 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/head', inputs.pr) || github.sha }}
 
-      - name: Clean
-        uses: ./.github/actions/clean
-        with:
-          target: x86_64-unknown-linux-gnu
-
       - name: Download bindings
         uses: ./.github/actions/artifact/download
         with:
