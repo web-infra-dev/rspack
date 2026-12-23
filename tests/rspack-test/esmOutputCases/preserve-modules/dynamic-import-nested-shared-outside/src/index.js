@@ -7,4 +7,5 @@ it('should preserve nested dynamic import modules and shared outside chunks', as
 
 	expect(feature.default()).toBe('feature:util:outside')
 	expect(feature.answer).toBe(42)
+	expect(feature.util).toBe('util:outside')
 })

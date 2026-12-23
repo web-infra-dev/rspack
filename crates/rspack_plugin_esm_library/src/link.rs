@@ -2250,9 +2250,6 @@ var {} = {{}};
                 entry_chunk_link
                   .decl_before_exports
                   .insert(format!("var {new_name} = {inlined_value};\n"));
-              } else if entry_bindings.is_none() {
-                // A preserved dynamic target may already have materialized this value.
-                continue;
               }
               (entry_chunk, exported)
             }
@@ -2384,13 +2381,13 @@ var {} = {{}};
       // other chunks
       let entry_data = &compilation.entries[entry_name];
 
-      let dependencies = || {
-        entry_data
-          .all_dependencies()
-          .chain(compilation.global_entry.all_dependencies())
-      };
-      let mut entry_bindings = dependencies().nth(1).map(|_| AtomMap::default());
-      for entry_module in dependencies()
+      let mut entry_bindings = (entry_data.all_dependencies().nth(1).is_some()
+        || compilation.global_entry.all_dependencies().next().is_some())
+      .then(AtomMap::default);
+
+      for entry_module in entry_data
+        .all_dependencies()
+        .chain(compilation.global_entry.all_dependencies())
         .filter_map(|dep_id| module_graph.module_identifier_by_dependency_id(dep_id))
         .filter(|module| {
           compilation
@@ -2515,6 +2512,7 @@ var {} = {{}};
       }
     }
 
+    let mut preserved_targets = IdentifierSet::default();
     if let Some(root) = &self.preserve_modules {
       let preserve_entry_modules = compilation
         .entries
@@ -2578,6 +2576,9 @@ var {} = {{}};
           .get_mut(&module_chunk)
           .unwrap_or_else(|| panic!("should set imports for chunk {module_chunk:?}"));
         module_imports.entry(module_id).or_default();
+        if self.all_dyn_targets.borrow().contains(&module_id) {
+          preserved_targets.insert(module_id);
+        }
 
         let required = required.entry(module_chunk).or_default();
 
@@ -2643,7 +2644,7 @@ var {} = {{}};
             continue;
           }
         };
-        if entry_chunk_ukey_set.contains(&source_chunk) {
+        if entry_chunk_ukey_set.contains(&source_chunk) || preserved_targets.contains(&dyn_target) {
           continue;
         }
 

@@ -2,5 +2,5 @@ import { answer, util } from '../shared/util'
 
 const feature = () => `feature:${util}`
 
-export { answer }
+export { answer, util }
 export default feature
