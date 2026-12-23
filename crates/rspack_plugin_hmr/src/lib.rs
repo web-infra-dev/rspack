@@ -560,7 +560,8 @@ async fn generate_hot_update(
       }
     }
   }
-  let mut old_module_chunk_counts = HashMap::<ModuleId, usize>::default();
+  let mut old_module_chunk_counts =
+    ModuleIdMap::<usize>::with_capacity_and_hasher(old_all_modules.len(), Default::default());
   for (_, modules) in old_chunks.values() {
     for module_id in modules {
       *old_module_chunk_counts

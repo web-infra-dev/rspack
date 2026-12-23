@@ -54,7 +54,7 @@ runs:
       uses: ./.github/actions/cache/restore
       with:
         path: ~/.rustup/toolchains
-        key: rustup-cache-v4-${{ runner.os }}-${{ steps.get-toolchain.outputs.toolchain }}
+        key: rustup-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.get-toolchain.outputs.toolchain }}
 
     # install components for nightly toolchain
     - name: Install
@@ -65,6 +65,7 @@ runs:
           -c rustc \
           -c cargo \
           -c rust-std \
+          -c rust-src \
           -c clippy \
           -c rustfmt
 
@@ -73,7 +74,7 @@ runs:
       if: ${{ inputs.use-cache == 'true' && inputs.save-if == 'true' && steps.restore.outputs.cache-hit != 'true' && runner.os != 'Windows' }}
       with:
         path: ~/.rustup/toolchains
-        key: rustup-cache-v4-${{ runner.os }}-${{ steps.get-toolchain.outputs.toolchain }}
+        key: rustup-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.get-toolchain.outputs.toolchain }}
 
     - name: Cargo cache
       if: ${{ inputs.use-cache == 'true' }}

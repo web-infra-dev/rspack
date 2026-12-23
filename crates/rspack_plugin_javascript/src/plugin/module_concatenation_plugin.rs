@@ -1586,23 +1586,17 @@ impl ModuleConcatenationPlugin {
       batch.push(config);
     }
 
-    let mut readable_identifier_modules = IdentifierSet::default();
-    for config in &batch {
-      readable_identifier_modules.extend(config.get_modules().iter().copied());
-    }
     let module_graph = compilation.get_module_graph();
     let module_static_cache = &compilation.module_static_cache;
     let compilation_context = &compilation.options.context;
-    readable_identifier_modules
-      .into_par_iter()
-      .for_each(|module_id| {
-        ensure_cached_readable_identifier(
-          &module_id,
-          module_graph,
-          module_static_cache,
-          compilation_context,
-        );
-      });
+    used_modules.into_par_iter().for_each(|module_id| {
+      ensure_cached_readable_identifier(
+        &module_id,
+        module_graph,
+        module_static_cache,
+        compilation_context,
+      );
+    });
 
     let module_graph = compilation.get_module_graph_mut();
     for (root, warnings) in empty_config_warnings {
