@@ -1,5 +1,6 @@
 import config from "./config.cjs";
 import data from "./data.cjs";
+import json from "./data.json";
 import mutated from "./mutated.cjs";
 
 it("should keep the prototype keys of a CommonJS default import", () => {
@@ -27,4 +28,12 @@ it("should keep a branch that reads a key added to a CommonJS default import", (
   if ("extra" in config) value = config.extra;
   expect(value).toBe(2);
   expect("extra" in config && config.extra).toBe(2);
+});
+
+it("should check the keys of a JSON default import at runtime", () => {
+  expect(["flag" in json.nested, "toString" in json.nested]).toEqual([
+    true,
+    true,
+  ]);
+  expect("other" in json).toBe(false);
 });

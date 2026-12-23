@@ -383,7 +383,8 @@ impl Dependency for ESMImportSpecifierDependency {
     );
 
     if self.evaluated_in_operator && reads_exports_object(exports_type, ids) {
-      return create_exports_object_referenced();
+      // Only the object that is checked has to keep all its keys.
+      return vec![ReferencedExport::from(&ids[1..ids.len() - 1])];
     }
 
     if let Some(id) = ids.first()
