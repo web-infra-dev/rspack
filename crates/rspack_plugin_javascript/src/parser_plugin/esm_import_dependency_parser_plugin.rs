@@ -382,7 +382,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       && let Some(symbol) = parser.ast.semantic.reference(reference).symbol
       && let Some(&name) = keys.get(&symbol)
     {
-      dep.computed_export = Some(Atom::from(name));
+      dep.set_computed_export(Atom::from(name));
       dep.namespace_object_as_context = is_call;
     }
     let dep_id = *dep.id();
