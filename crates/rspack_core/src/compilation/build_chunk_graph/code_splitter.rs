@@ -1759,14 +1759,10 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .chunk_group_by_ukey
       .expect_get_mut(&cgi.chunk_group);
 
-    #[allow(clippy::map_entry)]
-    if !chunk_group
-      .module_post_order_indices
-      .contains_key(&item.module)
+    let next = chunk_group.next_post_order_index;
+    if let hash_map::Entry::Vacant(entry) = chunk_group.module_post_order_indices.entry(item.module)
     {
-      chunk_group
-        .module_post_order_indices
-        .insert(item.module, chunk_group.next_post_order_index);
+      entry.insert(next);
       chunk_group.next_post_order_index += 1;
     }
 
