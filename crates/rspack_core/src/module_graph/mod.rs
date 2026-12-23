@@ -113,6 +113,10 @@ impl<'a> IncomingConnectionsByOriginModule<'a> {
     }
   }
 
+  pub(crate) fn into_modules(self) -> IdentifierMap<Vec<&'a ModuleGraphConnection>> {
+    self.modules
+  }
+
   pub fn modules(&self) -> &IdentifierMap<Vec<&'a ModuleGraphConnection>> {
     &self.modules
   }
