@@ -162,35 +162,29 @@ impl BailoutSnapshot {
       .collect();
     // Capture direct targets and discover their importers in the same pass.
     // Keep inactive origins as well, since they can explain another bailout.
-    let first: Vec<_> = targets
-      .par_iter()
-      .map(|&id| {
-        let mut origins = Vec::new();
-        let fact = ModuleBailoutInfo::capture(compilation, id, true, reasons, &mut origins);
-        (id, fact, origins)
-      })
-      .collect();
+    let capture = |ids: &IdentifierSet, target| {
+      ids
+        .par_iter()
+        .map(|&id| {
+          let mut origins = Vec::new();
+          let fact = ModuleBailoutInfo::capture(compilation, id, target, reasons, &mut origins);
+          (id, fact, origins)
+        })
+        .collect::<Vec<_>>()
+    };
+    let first = capture(&targets, true);
     let mut needed = IdentifierSet::with_capacity_and_hasher(roots.len() * 3, Default::default());
     for (_, _, origins) in &first {
       needed.extend(origins.iter().copied());
     }
     needed.extend(roots.iter().map(|r| r.root));
     needed.retain(|id| !targets.contains(id));
-    let rest: Vec<_> = needed
-      .into_par_iter()
-      .map(|id| {
-        (
-          id,
-          ModuleBailoutInfo::capture(compilation, id, false, reasons, &mut Vec::new()),
-        )
-      })
-      .collect();
+    let rest = capture(&needed, false);
     let mut facts =
       IdentifierMap::with_capacity_and_hasher(first.len() + rest.len(), Default::default());
-    for (id, info, _) in first {
+    for (id, info, _) in first.into_iter().chain(rest) {
       facts.insert(id, info);
     }
-    facts.extend(rest);
     // An importer may already belong to a group whose root is several hops
     // away. Members cover every root chunk, so equal counts exclude modules
     // with copies outside this group.
@@ -475,14 +469,13 @@ impl RootBailout {
       }
       if !syntax.is_empty() {
         let list = syntax
-          .into_iter()
-          .sorted_unstable_by_key(|(id, _)| *id)
-          .map(|(id, deps)| {
-            format!(
-              "{} (referenced with {})",
-              readable(id),
-              deps.into_iter().sorted_unstable().join(",")
-            )
+          .keys()
+          .copied()
+          .sorted_unstable()
+          .map(|id| {
+            let deps = syntax.get_mut(&id).expect("importer");
+            deps.sort_unstable();
+            format!("{} (referenced with {})", readable(id), deps.join(","))
           })
           .join(", ");
         return Some(format!(

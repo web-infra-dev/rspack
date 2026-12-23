@@ -34,7 +34,7 @@ pub(super) fn plan_groups(
     empty_star_exports,
   };
 
-  let owners = assign_group_roots(&graph.collect_importers(nodes), |m| {
+  let owners = assign_group_roots(&graph.collect_importers(nodes), &|m| {
     nodes[m as usize].can_be_root
   });
   // SCC ownership is independent of traversal order. Only the member order
@@ -49,7 +49,7 @@ pub(super) fn plan_groups(
   let mut groups: GroupsByRoot = members
     .into_par_iter()
     .map(|(root, mut ids)| {
-      ids.par_sort_unstable();
+      ids.sort_unstable();
       let mut group = new_group(compilation, nodes[root as usize].id);
       group.modules.reserve(ids.len());
       group.modules.extend(ids);
@@ -57,7 +57,13 @@ pub(super) fn plan_groups(
     })
     .collect();
   graph.merge_entry_copies(nodes, &owners, &mut groups);
-  let mut groups = groups.into_values().collect::<Vec<_>>();
+  // Sort identifiers instead of moving whole configurations during the sort.
+  let mut roots: Vec<_> = groups.values().map(|g| g.root_module).collect();
+  roots.sort_unstable();
+  let mut groups: Vec<_> = roots
+    .into_iter()
+    .map(|id| groups.remove(&graph.indices[&id]).expect("group root"))
+    .collect();
   if !empty_star_exports.is_empty() {
     groups.retain(|group| graph.includes_empty_star_targets(group));
   }
@@ -68,7 +74,6 @@ pub(super) fn plan_groups(
       nodes[graph.indices[id] as usize].grouped = true;
     }
   }
-  groups.par_sort_unstable_by_key(|g| g.root_module);
   groups
 }
 

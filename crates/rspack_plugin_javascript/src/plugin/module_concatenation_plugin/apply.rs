@@ -2,13 +2,14 @@
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
-  BoxModule, Compilation, LibIdentOptions, ModuleGraph, ModuleGraphConnectionId, ModuleGraphModule,
-  ModuleIdentifier, SourceType,
+  BoxModule, ChunkUkey, Compilation, LibIdentOptions, ModuleGraph, ModuleGraphConnectionId,
+  ModuleGraphModule, ModuleIdentifier, SourceType,
   concatenated_module::{
     ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
   },
   ensure_cached_readable_identifier, get_cached_readable_identifier,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use super::{ConcatConfiguration, selection::Node};
@@ -30,12 +31,14 @@ pub(super) fn prewarm_readable_identifiers(compilation: &Compilation, nodes: &[N
     });
 }
 
+type RemainingSources = FxHashMap<(ModuleIdentifier, ChunkUkey), FxHashSet<SourceType>>;
+
 struct PreparedGroup {
   module: BoxModule,
   inner_outgoing: Vec<ModuleGraphConnectionId>,
   root_connections: RootConnectionMove,
   config: ConcatConfiguration,
-  only_js: bool,
+  remaining: RemainingSources,
 }
 
 struct RootConnectionMove {
@@ -56,19 +59,12 @@ pub(super) fn apply_groups(compilation: &mut Compilation, groups: Vec<ConcatConf
 }
 
 fn prepare_group(compilation: &Compilation, mut config: ConcatConfiguration) -> PreparedGroup {
-  let module = create_concatenated_module(compilation, &mut config);
+  let (module, remaining) = create_concatenated_module(compilation, &mut config);
   let graph = compilation.get_module_graph();
   let inner_outgoing = inner_connections_to_copy(graph, &config);
   let root_connections = root_connections_to_move(graph, &config, module.identifier());
-  let only_js = config.modules.par_iter().with_min_len(256).all(|id| {
-    graph
-      .module_by_identifier(id)
-      .expect("member")
-      .source_types(graph)
-      == [SourceType::JavaScript]
-  });
   PreparedGroup {
-    only_js,
+    remaining,
     module,
     inner_outgoing,
     root_connections,
@@ -85,7 +81,7 @@ fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>)
     inner_outgoing,
     root_connections,
     config,
-    only_js,
+    remaining,
   } in prepared
   {
     let replacement = root_connections.replacement;
@@ -93,23 +89,6 @@ fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>)
       .get_module_graph_mut()
       .add_module_graph_module(ModuleGraphModule::new(replacement));
     ModuleGraph::clone_module_attributes(compilation, &config.root_module, &replacement);
-    // Preserve other source types of CSS and asset modules, including any
-    // per-chunk overrides. Snapshot these before the edge updates.
-    let mut remaining = rustc_hash::FxHashMap::default();
-    if !only_js {
-      let mg = compilation.get_module_graph();
-      let cg = &compilation.build_chunk_graph_artifact.chunk_graph;
-      for &id in &config.modules {
-        let m = mg.module_by_identifier(&id).expect("module");
-        if m.source_types(mg) != [SourceType::JavaScript] {
-          for &chunk in cg.get_module_chunks(config.root_module) {
-            let mut rest = cg.get_chunk_module_source_types(&chunk, m, mg);
-            rest.remove(&SourceType::JavaScript);
-            remaining.insert((id, chunk), rest);
-          }
-        }
-      }
-    }
     chunks.push((replacement, config, remaining));
     compilation
       .get_module_graph_mut()
@@ -117,12 +96,7 @@ fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>)
     if !inner_outgoing.is_empty() {
       copies.push((replacement, inner_outgoing));
     }
-    moves.push((
-      root_connections.root,
-      replacement,
-      root_connections.outgoing,
-      root_connections.incoming,
-    ));
+    moves.push(root_connections);
   }
 
   // Both graphs now have all the information they need. Each branch writes
@@ -153,14 +127,36 @@ fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>)
         }
       }
     },
-    || module_graph.batch_rewire_groups(&moves, &copies),
+    || {
+      module_graph.batch_set_connections_original_module(
+        moves
+          .iter()
+          .flat_map(|m| m.outgoing.iter().map(move |&id| (id, m.replacement))),
+      );
+      module_graph.batch_set_connections_module(
+        moves
+          .iter()
+          .flat_map(|m| m.incoming.iter().map(move |&id| (id, m.replacement))),
+      );
+      module_graph.batch_add_connections(
+        moves
+          .iter()
+          .map(|m| (m.replacement, &m.outgoing, &m.incoming)),
+      );
+      module_graph
+        .batch_remove_connections(moves.iter().map(|m| (m.root, &m.outgoing, &m.incoming)));
+      // Copies must point to the final targets, including other replaced roots.
+      for (replacement, connections) in copies {
+        module_graph.batch_copy_connections(replacement, connections);
+      }
+    },
   );
 }
 
 fn create_concatenated_module(
   compilation: &Compilation,
   config: &mut ConcatConfiguration,
-) -> BoxModule {
+) -> (BoxModule, RemainingSources) {
   let module_graph = compilation.get_module_graph();
   let root_module_identifier = config.root_module;
   let modules_set = &config.modules;
@@ -197,6 +193,7 @@ fn create_concatenated_module(
     ),
     factory_meta: root_module.factory_meta().into(),
   };
+  let mut remaining = RemainingSources::default();
   let modules = modules_set
     .iter()
     .map(|id| {
@@ -204,6 +201,16 @@ fn create_concatenated_module(
         .module_by_identifier(id)
         .unwrap_or_else(|| panic!("should have module {id}"));
 
+      // Snapshot non-JavaScript outputs and per-chunk overrides while the
+      // original module is already in hand, before either graph changes.
+      if module.source_types(module_graph) != [SourceType::JavaScript] {
+        let cg = &compilation.build_chunk_graph_artifact.chunk_graph;
+        for &chunk in cg.get_module_chunks(root_module_identifier) {
+          let mut rest = cg.get_chunk_module_source_types(&chunk, module, module_graph);
+          rest.remove(&SourceType::JavaScript);
+          remaining.insert((*id, chunk), rest);
+        }
+      }
       ConcatenatedInnerModule {
         id: *id,
         size: module.size(Some(&SourceType::JavaScript)),
@@ -216,14 +223,15 @@ fn create_concatenated_module(
       }
     })
     .collect::<Vec<_>>();
-  Box::new(ConcatenatedModule::create(
+  let module = Box::new(ConcatenatedModule::create(
     root_module_ctxt,
     modules,
     Some(rspack_hash::HashFunction::Xxhash64),
     config.runtime.take(),
     compilation,
   ))
-  .build_from_modules(compilation, modules_set)
+  .build_from_modules(compilation, modules_set);
+  (module, remaining)
 }
 
 // Keep connections from inner modules to the outside. The original inner

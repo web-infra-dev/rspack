@@ -6,10 +6,11 @@ pub(super) type Edges = SmallVec<[u32; 2]>;
 
 // Follow edges towards importers. Tarjan finishes these components before
 // the modules they import, so we can assign owners as soon as an SCC closes.
-// No reverse adjacency lists, component graph or separate ready queue.
+// Share the same traversal code between the global and entry-local graphs.
+// Only the check for a potential root differs.
 pub(super) fn assign_group_roots(
   importers: &[Edges],
-  can_be_root: impl Fn(u32) -> bool,
+  can_be_root: &dyn Fn(u32) -> bool,
 ) -> Vec<u32> {
   const UNASSIGNED: u32 = u32::MAX;
   let mut owners = vec![UNASSIGNED; importers.len()];
@@ -22,7 +23,7 @@ pub(super) fn assign_group_roots(
   let mut revisited: Vec<bool> = Vec::new();
   // If all importers have final owners there can be no unclosed cycle here.
   #[inline]
-  fn finish(m: u32, rows: &[Edges], roots: &mut [u32], can_be_root: &impl Fn(u32) -> bool) -> bool {
+  fn finish(m: u32, rows: &[Edges], roots: &mut [u32], can_be_root: &dyn Fn(u32) -> bool) -> bool {
     let i = m as usize;
     if roots[i] != UNASSIGNED {
       return true;
@@ -54,7 +55,7 @@ pub(super) fn assign_group_roots(
     true
   }
   for start in 0..importers.len() {
-    if finish(start as u32, importers, &mut owners, &can_be_root) {
+    if finish(start as u32, importers, &mut owners, can_be_root) {
       continue;
     }
     frames.push((start as u32, 0));
@@ -70,7 +71,7 @@ pub(super) fn assign_group_roots(
         *next += 1;
         let importer = p as usize;
         if discovery[importer] == 0 {
-          if !finish(p, importers, &mut owners, &can_be_root) {
+          if !finish(p, importers, &mut owners, can_be_root) {
             frames.push((p, 0));
           }
         } else if owners[importer] == UNASSIGNED {
