@@ -27,9 +27,13 @@ authors:
   - name: Pengfei Shu
     avatar: 'https://github.com/stormslowly.png'
     github: 'stormslowly'
+  - name: Chenwei Dai
+    avatar: 'https://github.com/Timeless0911.png'
+    github: 'Timeless0911'
 ---
 
 import { BlogAuthors } from '@rstackjs/doc-ui/blog-authors';
+import { Tabs, Tab } from '@theme';
 
 # Announcing Rspack 2.4
 
@@ -339,9 +343,106 @@ Alongside Rspack 2.4, there are updates across the Rstack ecosystem, including R
 
 ### Rslib
 
-@Timeless0911
+#### Generate package exports \{#generate-exports}
 
-{/* TODO: Add Rslib updates before 2.4.0 stable release */}
+Rslib 1.1 can automatically generate the `exports` field in `package.json`, keeping package exports in sync with the build output.
+
+Set `exports: true` to enable this feature. The example below builds both ESM and CommonJS for a TypeScript library with two entry points.
+
+```ts filename="rslib.config.ts"
+import { defineConfig } from '@rslib/core';
+
+const dts = { autoExtension: true };
+
+export default defineConfig({
+  lib: [
+    { format: 'esm', dts },
+    { format: 'cjs', dts },
+  ],
+  source: {
+    entry: {
+      index: './src/index.ts',
+      date: './src/date.ts',
+    },
+  },
+  exports: true,
+});
+```
+
+After the build, Rslib writes the following `exports` field to `package.json`.
+
+```json filename="package.json"
+{
+  "name": "@example/lib",
+  "type": "module",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./date": {
+      "import": "./dist/date.js",
+      "require": "./dist/date.cjs"
+    }
+  }
+}
+```
+
+> See the [exports configuration](https://rslib.rs/config/lib/exports) for more examples.
+
+#### New runtime mode \{#new-runtime-mode}
+
+Rslib 1.1 defaults to Rspack's new [runtime mode](/config/experiments#experimentsruntimemode). In the original mode (`runtimeMode: 'webpack'`), the runtime exports a single `__webpack_require__` function with several helpers attached to it. In the new mode (`runtimeMode: 'rspack'`), the runtime exposes the module loader, module factories, and helpers as named ESM exports. Each output chunk imports only the bindings it uses, making it easier for downstream bundlers to statically analyze the runtime and remove unused code through tree shaking.
+
+The simplified code below shows how each mode organizes the generated runtime and the chunk that uses it.
+
+<Tabs>
+  <Tab label="runtimeMode: 'webpack'">
+
+```js
+// runtime.js
+var __webpack_modules__ = {};
+function __webpack_require__(moduleId) {
+  /* ... */
+}
+__webpack_require__.m = __webpack_modules__;
+__webpack_require__.n = (module) => {
+  /* ... */
+};
+
+export { __webpack_require__ };
+
+// main.js
+import { __webpack_require__ } from './runtime.js';
+
+const value = __webpack_require__(moduleId);
+const getDefault = __webpack_require__.n(value);
+```
+
+  </Tab>
+  <Tab label="runtimeMode: 'rspack'">
+
+```js
+// runtime.js
+var moduleFactories = {};
+function rspackRequire(moduleId) {
+  /* ... */
+}
+var compatGetDefaultExport = (module) => {
+  /* ... */
+};
+
+export { rspackRequire, moduleFactories, compatGetDefaultExport };
+
+// main.js
+import { rspackRequire, compatGetDefaultExport } from './runtime.js';
+
+const value = rspackRequire(moduleId);
+const getDefault = compatGetDefaultExport(value);
+```
+
+  </Tab>
+</Tabs>
 
 ### Rsdoctor
 

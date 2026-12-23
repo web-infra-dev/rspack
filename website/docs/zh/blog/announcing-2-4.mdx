@@ -27,9 +27,13 @@ authors:
   - name: Pengfei Shu
     avatar: 'https://github.com/stormslowly.png'
     github: 'stormslowly'
+  - name: Chenwei Dai
+    avatar: 'https://github.com/Timeless0911.png'
+    github: 'Timeless0911'
 ---
 
 import { BlogAuthors } from '@rstackjs/doc-ui/blog-authors';
+import { Tabs, Tab } from '@theme';
 
 # Rspack 2.4 发布公告
 
@@ -339,9 +343,106 @@ export default {
 
 ### Rslib
 
-@Timeless0911
+#### 自动生成包导出 \{#generate-exports}
 
-{/* TODO: 2.4.0 正式发布前补充 Rslib 更新 */}
+Rslib 1.1 支持自动生成 `package.json` 的 `exports` 字段，帮助你保持包导出与构建产物一致。
+
+设置 `exports: true` 即可启用，下面以同时构建 ESM 和 CommonJS 的双入口 TypeScript 库为例。
+
+```ts filename="rslib.config.ts"
+import { defineConfig } from '@rslib/core';
+
+const dts = { autoExtension: true };
+
+export default defineConfig({
+  lib: [
+    { format: 'esm', dts },
+    { format: 'cjs', dts },
+  ],
+  source: {
+    entry: {
+      index: './src/index.ts',
+      date: './src/date.ts',
+    },
+  },
+  exports: true,
+});
+```
+
+构建完成后，Rslib 会在 `package.json` 中写入以下导出项。
+
+```json filename="package.json"
+{
+  "name": "@example/lib",
+  "type": "module",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./date": {
+      "import": "./dist/date.js",
+      "require": "./dist/date.cjs"
+    }
+  }
+}
+```
+
+> 更多用法请参考 [exports 配置](https://rslib.rs/zh/config/lib/exports)。
+
+#### 新的运行时产物格式 \{#new-runtime-mode}
+
+Rslib 1.1 默认采用 Rspack 新的[运行时产物格式](/config/experiments#experimentsruntimemode)。在原有的产物格式（`runtimeMode: 'webpack'`）中，运行时导出的是一个挂载了多个辅助函数的 `__webpack_require__`。在新的产物格式（`runtimeMode: 'rspack'`）下，加载函数、模块工厂和辅助函数分别作为具名 ESM 绑定导出，每个产物 chunk 只需导入用到的绑定，便于下游打包工具进行静态分析和 tree shaking，移除未使用的运行时代码。
+
+下面展示了两种模式下生成的运行时代码及使用它的 chunk 的组织方式（代码经过简化）。
+
+<Tabs>
+  <Tab label="runtimeMode: 'webpack'">
+
+```js
+// runtime.js
+var __webpack_modules__ = {};
+function __webpack_require__(moduleId) {
+  /* ... */
+}
+__webpack_require__.m = __webpack_modules__;
+__webpack_require__.n = (module) => {
+  /* ... */
+};
+
+export { __webpack_require__ };
+
+// main.js
+import { __webpack_require__ } from './runtime.js';
+
+const value = __webpack_require__(moduleId);
+const getDefault = __webpack_require__.n(value);
+```
+
+  </Tab>
+  <Tab label="runtimeMode: 'rspack'">
+
+```js
+// runtime.js
+var moduleFactories = {};
+function rspackRequire(moduleId) {
+  /* ... */
+}
+var compatGetDefaultExport = (module) => {
+  /* ... */
+};
+
+export { rspackRequire, moduleFactories, compatGetDefaultExport };
+
+// main.js
+import { rspackRequire, compatGetDefaultExport } from './runtime.js';
+
+const value = rspackRequire(moduleId);
+const getDefault = compatGetDefaultExport(value);
+```
+
+  </Tab>
+</Tabs>
 
 ### Rsdoctor
 
