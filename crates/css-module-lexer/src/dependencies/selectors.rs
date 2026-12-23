@@ -301,7 +301,8 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       mode_data.pure_block_depth -= 1;
       mode_data.pure_selector = PureSelectorState::Global(end);
     }
-    if matches!(self.scope, Scope::InBlock) {
+    if matches!(self.scope, Scope::InBlock | Scope::AtImportInvalid) {
+      self.scope = Scope::InBlock;
       self.finish_property_value(stream.lexer_mut(), end)?;
       if self.block_nesting_level > 0 {
         self.block_nesting_level -= 1;

@@ -562,13 +562,21 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         kind: WarningKind::NamespaceNotSupportedInBundledCss,
       });
     } else if kind == AtRuleKind::Import {
-      if !self.allow_import_at_rule {
-        self.scope = Scope::AtImportInvalid;
+      if !matches!(self.scope, Scope::TopLevel) {
+        if matches!(self.scope, Scope::InBlock) {
+          self.scope = Scope::AtImportInvalid;
+        }
         self.handle_warning.handle_warning(Warning {
           range: Range::new(start, end),
           kind: WarningKind::NotPrecededAtImport,
         });
         return Some(());
+      }
+      if !self.allow_import_at_rule {
+        self.handle_warning.handle_warning(Warning {
+          range: Range::new(start, end),
+          kind: WarningKind::NotPrecededAtImport,
+        });
       }
       self.scope = Scope::InAtImport(ImportData::new(start));
     } else if kind == AtRuleKind::Charset {

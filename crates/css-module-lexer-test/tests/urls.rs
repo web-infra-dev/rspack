@@ -377,10 +377,57 @@ fn not_preceded_at_import() {
   let input = indoc! {r#"
         body {}
         @import url(./a.css);
+        .after { background: url(./b.png); }
     "#};
   let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
-  assert!(dependencies.is_empty());
+  assert_eq!(warnings.len(), 1);
   assert_warning(input, &warnings[0], "@import");
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./a.css",
+    None,
+    None,
+    None,
+    "@import url(./a.css);",
+  );
+  assert_url_dependency(
+    input,
+    &dependencies[1],
+    "./b.png",
+    UrlRangeKind::Function,
+    "url(./b.png)",
+  );
+  assert_eq!(dependencies.len(), 2);
+}
+
+#[test]
+fn not_preceded_at_import_in_block() {
+  let input = indoc! {r#"
+        .a {
+            @import url(./a.css);
+            background: url(./b.png);
+        }
+        .c { background: url(./c.png); }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert_eq!(warnings.len(), 1);
+  assert_warning(input, &warnings[0], "@import");
+  assert_url_dependency(
+    input,
+    &dependencies[0],
+    "./b.png",
+    UrlRangeKind::Function,
+    "url(./b.png)",
+  );
+  assert_url_dependency(
+    input,
+    &dependencies[1],
+    "./c.png",
+    UrlRangeKind::Function,
+    "url(./c.png)",
+  );
+  assert_eq!(dependencies.len(), 2);
 }
 
 #[test]

@@ -1,0 +1,27 @@
+import "./style.css";
+
+const fs = __non_webpack_require__("fs");
+const path = __non_webpack_require__("path");
+
+it("should hoist top-level @import rules after other rules like css-loader", () => {
+	const css = fs.readFileSync(path.resolve(__dirname, "bundle0.css"), "utf-8");
+
+	const externalIdx = css.indexOf(
+		'@import url("https://fonts.googleapis.com/css2?family=Inter");'
+	);
+	const localIdx = css.indexOf(".local");
+	const layerIdx = css.indexOf("@layer theme, base, utilities;");
+	const ignoredIdx = css.indexOf(
+		'@import /* webpackIgnore: true */ url("./ignored.css");'
+	);
+	const nestedImportIdx = css.indexOf('@import url("./nested.css");');
+	const afterIdx = css.indexOf(".after");
+
+	expect(externalIdx).toBe(0);
+	expect(localIdx).toBeGreaterThan(externalIdx);
+	expect(layerIdx).toBeGreaterThan(localIdx);
+	expect(ignoredIdx).toBeGreaterThan(layerIdx);
+	expect(nestedImportIdx).toBeGreaterThan(ignoredIdx);
+	expect(afterIdx).toBeGreaterThan(nestedImportIdx);
+	expect(css).not.toContain('@import "./local.css"');
+});
