@@ -43,8 +43,8 @@ pub struct ExportInfoData {
   belongs_to: ExportsInfo,
   // the name could be `null` you could refer https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad4153d/lib/ExportsInfo.js#L78
   name: Option<Atom>,
-  /// this is mangled name, https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/ExportsInfo.js#L1181-L1188
-  used_name: Option<UsedNameItem>,
+  // Most exports have neither a mangled name nor an inline value.
+  extras: Option<Box<ExportInfoExtras>>,
   // Boxed and created on demand: an inline hash map costs ~40 bytes in every
   // export info (two live in every exports info, plus one per named export),
   // while most exports never record a target.
@@ -54,7 +54,6 @@ pub struct ExportInfoData {
   provided: Option<ExportProvided>,
   can_mangle_provide: Option<bool>,
   can_mangle_use: Option<bool>,
-  can_inline_provide: Option<Box<EvaluatedInlinableValue>>,
   can_inline_use: Option<CanInlineUse>,
   terminal_binding: bool,
   exports_info: Option<ExportsInfo>,
@@ -69,13 +68,27 @@ pub struct ExportInfoData {
   ns_access: bool,
 }
 
+/// Cloned with `ExportInfoData` so each copy can update its export independently.
+#[derive(Debug, Clone, Default)]
+struct ExportInfoExtras {
+  /// The mangled name, see https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/ExportsInfo.js#L1181-L1188
+  used_name: Option<UsedNameItem>,
+  can_inline_provide: Option<EvaluatedInlinableValue>,
+}
+
 impl ExportInfoData {
   pub fn new(
     belongs_to: ExportsInfo,
     name: Option<Atom>,
     init_from: Option<&ExportInfoData>,
   ) -> Self {
-    let used_name = init_from.and_then(|init_from| init_from.used_name.clone());
+    // A new export inherits the mangled name, but only specific exports can be inlined.
+    let extras = init_from.and_then(Self::used_name).map(|used_name| {
+      Box::new(ExportInfoExtras {
+        used_name: Some(used_name.clone()),
+        can_inline_provide: None,
+      })
+    });
     let global_used = init_from.and_then(|init_from| init_from.global_used);
     let used_in_runtime = init_from.and_then(|init_from| init_from.used_in_runtime.clone());
     let has_use_in_runtime_info =
@@ -117,7 +130,7 @@ impl ExportInfoData {
     Self {
       belongs_to,
       name,
-      used_name,
+      extras,
       used_in_runtime,
       target,
       provided,
@@ -131,8 +144,6 @@ impl ExportInfoData {
       has_use_in_runtime_info,
       can_mangle_use,
       global_used,
-      // only specific export info can be inlined, so other_export_info.can_inline_provide is always None
-      can_inline_provide: None,
       // only specific export info can be inlined, so other_export_info.can_inline_use is always None
       can_inline_use: None,
       ns_access,
@@ -144,7 +155,7 @@ impl ExportInfoData {
   }
 
   pub fn used_name(&self) -> Option<&UsedNameItem> {
-    self.used_name.as_ref()
+    self.extras.as_ref()?.used_name.as_ref()
   }
 
   pub fn target(&self) -> &HashMap<Option<DependencyId>, ExportInfoTargetValue> {
@@ -187,7 +198,7 @@ impl ExportInfoData {
   }
 
   pub fn can_inline_provide(&self) -> Option<&EvaluatedInlinableValue> {
-    self.can_inline_provide.as_deref()
+    self.extras.as_ref()?.can_inline_provide.as_ref()
   }
 
   pub fn can_inline_use(&self) -> Option<CanInlineUse> {
@@ -276,7 +287,11 @@ impl ExportInfoData {
   }
 
   pub fn set_can_inline_provide(&mut self, value: Option<EvaluatedInlinableValue>) {
-    self.can_inline_provide = value.map(Box::new);
+    if value.is_none() && self.used_name().is_none() {
+      self.extras = None;
+    } else {
+      self.extras.get_or_insert_default().can_inline_provide = value;
+    }
   }
 
   pub fn set_can_inline_use(&mut self, value: Option<CanInlineUse>) {
@@ -304,7 +319,7 @@ impl ExportInfoData {
   }
 
   pub fn set_used_name(&mut self, name: UsedNameItem) {
-    self.used_name = Some(name);
+    self.extras.get_or_insert_default().used_name = Some(name);
   }
 
   pub fn set_target_is_set(&mut self, value: bool) {
