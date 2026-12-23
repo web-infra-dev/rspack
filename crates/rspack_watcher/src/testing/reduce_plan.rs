@@ -339,14 +339,14 @@ pub fn plan_macos_watch_entries(
 /// `common::route_notify_event` and returns the watched directory paths that
 /// received a self-remove (`filename: None, kind: Remove`) notification.
 pub fn route_ancestor_remove_targets(
-  watched_dirs: Vec<InternedPath>,
+  watched_dirs: &[InternedPath],
   event_path: InternedPath,
   rename_any: bool,
 ) -> Vec<InternedPath> {
   let mut dirs: SlotMap<DirId, InternedPath> = SlotMap::with_key();
   let mut router = RouterState::default();
   for dir in watched_dirs {
-    let norm = normalize_dir_path(&dir);
+    let norm = normalize_dir_path(dir);
     let dir_id = dirs.insert(norm.clone());
     router.insert(norm, dir_id);
   }

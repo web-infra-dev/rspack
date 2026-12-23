@@ -570,7 +570,7 @@ fn route_notify_event_fans_out_ancestor_remove_to_folded_descendants_only() {
     ip("/repo/other/d"),
   ];
 
-  let removed = route_ancestor_remove_targets(watched.clone(), ip("/repo/group"), false);
+  let removed = route_ancestor_remove_targets(&watched, ip("/repo/group"), false);
   assert_eq!(
     removed,
     vec![ip("/repo/group/a"), ip("/repo/group/mid/b")],
@@ -579,7 +579,7 @@ fn route_notify_event_fans_out_ancestor_remove_to_folded_descendants_only() {
 
   #[cfg(target_os = "macos")]
   {
-    let renamed = route_ancestor_remove_targets(watched, ip("/repo/group"), true);
+    let renamed = route_ancestor_remove_targets(&watched, ip("/repo/group"), true);
     assert_eq!(
       renamed,
       vec![ip("/repo/group/a"), ip("/repo/group/mid/b")],
