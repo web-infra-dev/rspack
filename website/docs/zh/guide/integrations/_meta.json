@@ -1,11 +1,1 @@
-[
-  "react",
-  "rsc",
-  "preact",
-  "vue",
-  "node",
-  "nestjs",
-  "solid",
-  "svelte",
-  "rstest"
-]
+["react", "rsc", "preact", "vue", "node", "nestjs", "solid", "svelte", "rstest"]
