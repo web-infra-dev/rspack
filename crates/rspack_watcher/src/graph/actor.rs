@@ -453,6 +453,9 @@ fn handle_os_event(
       }
       flush_and_dispatch(engine, on_error);
     }
+    OsEvent::PathInvalidated(path) => {
+      engine.event_source.invalidate_watch_path(&path);
+    }
     OsEvent::RescanDirs(dir_ids) => {
       for dir_id in dir_ids {
         engine.schedule_scan(dir_id, ScanMode::Incremental);

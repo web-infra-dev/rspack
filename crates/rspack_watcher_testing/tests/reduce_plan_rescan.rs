@@ -3,8 +3,9 @@ use std::fs;
 use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_watcher::testing::{
   NativeReducePlanProbe, WatchPlanTraceOp, detect_transitioned_rescan_dirs,
-  detect_transitioned_rescan_dirs_with_reinstalled, run_apply_watch_plan_trace,
-  run_apply_watch_plan_trace_with_reinstall,
+  detect_transitioned_rescan_dirs_with_reinstalled, is_notify_permission_denied_path_gone,
+  run_apply_watch_plan_trace, run_apply_watch_plan_trace_with_reinstall,
+  run_macos_flush_failure_trace,
 };
 
 fn ip(s: &str) -> InternedPath {
@@ -179,4 +180,90 @@ fn apply_watch_plan_phase1_failure_retains_covering_sub_recursive_and_reinstalls
     reinstall_fail.active,
     vec![(ip("/repo/pkg/a"), false), (ip("/repo/pkg/b"), false)]
   );
+}
+
+#[test]
+fn invalidated_non_recursive_watch_is_reinstalled_when_merge_fails() {
+  // `/repo/a` is active but invalidated; new plan folds `/repo/a` + `/repo/b`
+  // into `/repo (Recursive)`. When `/repo` fails transiently, fallback must
+  // reinstall `/repo/a` rather than treating the invalidated watch as healthy.
+  let win = run_apply_watch_plan_trace_with_reinstall(
+    vec![(ip("/repo/a"), false)],
+    vec![ip("/repo/a"), ip("/repo/b")],
+    vec![(ip("/repo"), true, vec![ip("/repo/a"), ip("/repo/b")])],
+    vec![ip("/repo/a")],
+    |path, recursive| (*path == ip("/repo") && recursive).then_some(false),
+  );
+  assert!(win.retained_fallback);
+  assert!(win.errors.is_empty());
+  assert!(win.ops.contains(&WatchPlanTraceOp::Watch {
+    path: ip("/repo/a"),
+    recursive: false,
+  }));
+  assert_eq!(
+    win.active,
+    vec![(ip("/repo/a"), false), (ip("/repo/b"), false)]
+  );
+
+  let mac = run_macos_flush_failure_trace(
+    vec![(ip("/repo/a"), false)],
+    vec![ip("/repo/a"), ip("/repo/b")],
+    1,
+    true,
+    |path, recursive| (*path == ip("/repo") && recursive).then_some(false),
+  );
+  assert!(mac.retained_fallback);
+  assert!(mac.errors.is_empty());
+  assert_eq!(mac.reset_count, 1);
+  assert!(mac.ops.contains(&WatchPlanTraceOp::Watch {
+    path: ip("/repo/a"),
+    recursive: false,
+  }));
+  assert!(!mac.ops.contains(&WatchPlanTraceOp::Unwatch {
+    path: ip("/repo/a")
+  }));
+  assert_eq!(
+    mac.registered,
+    vec![(ip("/repo/a"), false), (ip("/repo/b"), false)]
+  );
+}
+
+#[cfg(unix)]
+#[test]
+fn permission_denied_on_unreadable_parent_is_not_classified_as_dir_gone() {
+  use std::os::unix::fs::PermissionsExt;
+
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let locked_parent = root.join("locked");
+  let child = locked_parent.join("sub");
+  fs::create_dir_all(&child).expect("create child");
+  let regular_file = root.join("file.txt");
+  fs::write(&regular_file, "x").expect("write file");
+
+  // Missing path and non-directory file ARE gone.
+  assert!(is_notify_permission_denied_path_gone(&InternedPath::from(
+    root.join("missing")
+  )));
+  assert!(is_notify_permission_denied_path_gone(&InternedPath::from(
+    &regular_file
+  )));
+
+  // Unreadable parent causes `metadata(child)` to return `PermissionDenied`:
+  // must NOT be classified as gone (unless running as root, which bypasses chmod 000).
+  fs::set_permissions(&locked_parent, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+  let meta_err = fs::metadata(&child).err().map(|e| e.kind());
+  let gone = is_notify_permission_denied_path_gone(&InternedPath::from(&child));
+  fs::set_permissions(&locked_parent, fs::Permissions::from_mode(0o755)).expect("restore 755");
+
+  if meta_err == Some(std::io::ErrorKind::PermissionDenied) {
+    assert!(
+      !gone,
+      "PermissionDenied on metadata must not be treated as directory gone"
+    );
+  }
 }

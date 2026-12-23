@@ -9,7 +9,8 @@ use slotmap::SlotMap;
 use super::{
   EventSink, OsEvent, WatchEventSource,
   common::{
-    NativeWatchEntry, RouterState, canonical_dir_key, create_recommended_watcher, os_watch_path,
+    NativeWatchEntry, RouterState, canonical_dir_key, create_recommended_watcher,
+    is_notify_path_gone, os_watch_path,
   },
 };
 use crate::{
@@ -96,7 +97,7 @@ impl LinuxEventSource {
           router.remove(&logical_path, dir_id);
         }
       }
-      let gone = !os_dir_path(&logical_path).is_dir();
+      let gone = is_notify_path_gone(&logical_path, &err);
       (self.sink)(OsEvent::DirError { dir_id, gone });
       if !gone {
         return Err((dir_id, rspack_error::error!(err.to_string())));

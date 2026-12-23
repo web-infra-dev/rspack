@@ -13,12 +13,12 @@ use super::watch_plan::covering_recursive_watch;
 use super::{
   EventSink, OsEvent, WatchEventSource,
   common::{
-    NativeWatchEntry, RouterState, canonical_dir_key, create_recommended_watcher, is_symlink_dir,
-    os_watch_path,
+    NativeWatchEntry, RouterState, canonical_dir_key, create_recommended_watcher,
+    is_notify_dir_gone, is_symlink_dir, os_watch_path,
   },
   watch_plan::{
-    WatchPlanOps, apply_watch_plan, collect_transitioned_dirs, is_notify_dir_gone,
-    plan_limited_watches, snapshot_watch_coverage,
+    WatchPlanOps, apply_watch_plan, collect_transitioned_dirs, plan_limited_watches,
+    record_invalidated_watches, snapshot_watch_coverage,
   },
 };
 use crate::{
@@ -123,11 +123,15 @@ impl WatchEventSource for WindowsEventSource {
     let logical_path = normalize_dir_path(dir_path);
     let canonical_path = canonical_dir_key(&logical_path);
     let watch_path = os_watch_path(&logical_path, &canonical_path);
-    self.reinstall_paths.insert(watch_path);
-    if logical_path != canonical_path {
-      self.reinstall_paths.insert(logical_path);
+    if record_invalidated_watches(
+      &mut self.reinstall_paths,
+      &self.active_os_watches,
+      &logical_path,
+      &canonical_path,
+      &watch_path,
+    ) {
+      self.plan_dirty = true;
     }
-    self.plan_dirty = true;
   }
 
   #[cfg(feature = "testing")]

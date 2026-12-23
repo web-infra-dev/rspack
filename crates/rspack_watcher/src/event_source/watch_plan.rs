@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
   graph::{DirId, OsWatchId},
-  paths::{normalize_dir_path, os_dir_path},
+  paths::normalize_dir_path,
 };
 
 #[cfg_attr(
@@ -208,32 +208,39 @@ where
   not(any(target_os = "macos", target_os = "windows", feature = "testing")),
   allow(dead_code)
 )]
-fn is_notify_error_missing(err: &notify::Error) -> bool {
-  matches!(err.kind, notify::ErrorKind::PathNotFound)
-    || matches!(
-      &err.kind,
-      notify::ErrorKind::Io(io_err)
-        if matches!(
-          io_err.kind(),
-          std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-        )
-    )
+pub(crate) fn path_matches_invalidated(
+  active_root: &InternedPath,
+  logical_path: &InternedPath,
+  canonical_path: &InternedPath,
+  watch_path: &InternedPath,
+) -> bool {
+  *active_root == *watch_path
+    || active_root.as_path().starts_with(watch_path.as_path())
+    || *active_root == *logical_path
+    || active_root.as_path().starts_with(logical_path.as_path())
+    || *active_root == *canonical_path
+    || active_root.as_path().starts_with(canonical_path.as_path())
 }
 
 #[cfg_attr(
   not(any(target_os = "macos", target_os = "windows", feature = "testing")),
   allow(dead_code)
 )]
-pub(crate) fn is_notify_path_gone(path: &InternedPath, err: &notify::Error) -> bool {
-  is_notify_error_missing(err) || !os_dir_path(path).is_dir()
-}
-
-#[cfg_attr(
-  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
-  allow(dead_code)
-)]
-pub(crate) fn is_notify_dir_gone(entry: &NativeWatchEntry, err: &notify::Error) -> bool {
-  is_notify_path_gone(&entry.logical_path, err)
+pub(crate) fn record_invalidated_watches(
+  reinstall_paths: &mut InternedPathSet,
+  active_os_watches: &InternedPathMap<RecursiveMode>,
+  logical_path: &InternedPath,
+  canonical_path: &InternedPath,
+  watch_path: &InternedPath,
+) -> bool {
+  let mut marked = false;
+  for active_root in active_os_watches.keys() {
+    if path_matches_invalidated(active_root, logical_path, canonical_path, watch_path) {
+      reinstall_paths.insert(active_root.clone());
+      marked = true;
+    }
+  }
+  marked
 }
 
 #[cfg_attr(not(any(target_os = "windows", feature = "testing")), allow(dead_code))]
@@ -354,7 +361,6 @@ pub(crate) fn apply_watch_plan<O: WatchPlanOps>(
   let mut kept_paths = InternedPathSet::default();
   let mut retain_as_recursive = InternedPathSet::default();
   let mut retained_fallback = false;
-  reinstall_paths.retain(|path| desired.contains_key(path));
 
   let mut desired_recursive: Vec<&InternedPath> = Vec::new();
   let mut new_non_recursive: Vec<&InternedPath> = Vec::new();
@@ -509,5 +515,6 @@ pub(crate) fn apply_watch_plan<O: WatchPlanOps>(
     active_os_watches.remove(&path);
     ops.unwatch(&path);
   }
+  reinstall_paths.retain(|path| active_os_watches.contains_key(path));
   retained_fallback
 }

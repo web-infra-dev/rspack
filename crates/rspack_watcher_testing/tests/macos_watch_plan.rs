@@ -53,13 +53,7 @@ async fn macos_folded_symlink_dirs_keep_logical_parent_watch_for_unlink() {
     link_dirs.push(link_pkg);
   }
 
-  let (tx, mut rx) = mpsc::unbounded_channel();
-  let recorder = DeleteRecorder {
-    agg_deleted: Arc::new(Mutex::new(FxHashSet::default())),
-    raw_deleted: Arc::new(Mutex::new(FxHashSet::default())),
-    errors: Arc::new(Mutex::new(Vec::new())),
-    tx,
-  };
+  let (recorder, mut rx) = EventRecorder::new();
   let watcher = FsWatcher::new(
     FsWatcherOptions {
       follow_symlinks: true,
@@ -128,15 +122,37 @@ async fn macos_folded_symlink_dirs_keep_logical_parent_watch_for_unlink() {
 }
 
 #[derive(Clone)]
-struct DeleteRecorder {
+struct EventRecorder {
+  agg_changed: Arc<Mutex<FxHashSet<String>>>,
   agg_deleted: Arc<Mutex<FxHashSet<String>>>,
   raw_deleted: Arc<Mutex<FxHashSet<String>>>,
   errors: Arc<Mutex<Vec<String>>>,
   tx: mpsc::UnboundedSender<()>,
 }
 
-impl EventAggregateHandler for DeleteRecorder {
-  fn on_event_handle(&self, _changed: FxHashSet<String>, deleted: FxHashSet<String>) {
+impl EventRecorder {
+  fn new() -> (Self, mpsc::UnboundedReceiver<()>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    (
+      Self {
+        agg_changed: Arc::new(Mutex::new(FxHashSet::default())),
+        agg_deleted: Arc::new(Mutex::new(FxHashSet::default())),
+        raw_deleted: Arc::new(Mutex::new(FxHashSet::default())),
+        errors: Arc::new(Mutex::new(Vec::new())),
+        tx,
+      },
+      rx,
+    )
+  }
+}
+
+impl EventAggregateHandler for EventRecorder {
+  fn on_event_handle(&self, changed: FxHashSet<String>, deleted: FxHashSet<String>) {
+    self
+      .agg_changed
+      .lock()
+      .expect("lock agg_changed")
+      .extend(changed);
     self
       .agg_deleted
       .lock()
@@ -151,10 +167,11 @@ impl EventAggregateHandler for DeleteRecorder {
       .lock()
       .expect("lock errors")
       .push(error.to_string());
+    let _ = self.tx.send(());
   }
 }
 
-impl EventHandler for DeleteRecorder {
+impl EventHandler for EventRecorder {
   fn on_delete(&self, path: String) -> rspack_error::Result<()> {
     self
       .raw_deleted
@@ -207,13 +224,7 @@ async fn macos_folded_ancestor_rename_deletes_descendant_files_and_nulls_snapsho
     all_files.push(sibling_file);
   }
 
-  let (tx, mut rx) = mpsc::unbounded_channel();
-  let recorder = DeleteRecorder {
-    agg_deleted: Arc::new(Mutex::new(FxHashSet::default())),
-    raw_deleted: Arc::new(Mutex::new(FxHashSet::default())),
-    errors: Arc::new(Mutex::new(Vec::new())),
-    tx,
-  };
+  let (recorder, mut rx) = EventRecorder::new();
   let watcher = FsWatcher::new(
     FsWatcherOptions {
       aggregate_timeout: Some(50),
@@ -313,13 +324,7 @@ async fn macos_in_flight_delete_during_reduce_plan_fold_is_not_lost() {
     files.push(file);
   }
 
-  let (tx, mut rx) = mpsc::unbounded_channel();
-  let recorder = DeleteRecorder {
-    agg_deleted: Arc::new(Mutex::new(FxHashSet::default())),
-    raw_deleted: Arc::new(Mutex::new(FxHashSet::default())),
-    errors: Arc::new(Mutex::new(Vec::new())),
-    tx,
-  };
+  let (recorder, mut rx) = EventRecorder::new();
   let watcher = FsWatcher::new(
     FsWatcherOptions {
       aggregate_timeout: Some(50),
@@ -419,40 +424,43 @@ async fn macos_in_flight_delete_during_reduce_plan_fold_is_not_lost() {
   watcher.close().await.expect("close watcher");
 }
 
-#[derive(Clone)]
-struct FullEventRecorder {
-  agg_changed: Arc<Mutex<FxHashSet<String>>>,
-  agg_deleted: Arc<Mutex<FxHashSet<String>>>,
-  errors: Arc<Mutex<Vec<String>>>,
-  tx: mpsc::UnboundedSender<()>,
-}
-
-impl EventAggregateHandler for FullEventRecorder {
-  fn on_event_handle(&self, changed: FxHashSet<String>, deleted: FxHashSet<String>) {
-    self
-      .agg_changed
-      .lock()
-      .expect("lock agg_changed")
-      .extend(changed);
-    self
-      .agg_deleted
-      .lock()
-      .expect("lock agg_deleted")
-      .extend(deleted);
-    let _ = self.tx.send(());
+async fn wait_for_stream_ready(
+  probe_file: &rspack_paths::Utf8Path,
+  recorder: &EventRecorder,
+  rx: &mut mpsc::UnboundedReceiver<()>,
+) {
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  for i in 0..50 {
+    fs::write(probe_file, format!("warmup-{i}")).expect("write warmup");
+    let step = tokio::time::Instant::now() + Duration::from_millis(200);
+    while tokio::time::Instant::now() < step {
+      if recorder
+        .agg_changed
+        .lock()
+        .expect("lock agg_changed")
+        .contains(probe_file.as_str())
+      {
+        recorder
+          .agg_changed
+          .lock()
+          .expect("lock agg_changed")
+          .clear();
+        return;
+      }
+      let wait = step
+        .min(deadline)
+        .saturating_duration_since(tokio::time::Instant::now());
+      if wait.is_zero() {
+        break;
+      }
+      let _ = tokio::time::timeout(wait, rx.recv()).await;
+    }
+    assert!(
+      tokio::time::Instant::now() < deadline,
+      "timed out waiting for FSEvents stream warmup on {probe_file}"
+    );
   }
-
-  fn on_error(&self, error: rspack_error::Error) {
-    self
-      .errors
-      .lock()
-      .expect("lock errors")
-      .push(error.to_string());
-    let _ = self.tx.send(());
-  }
 }
-
-impl EventHandler for FullEventRecorder {}
 
 #[tokio::test]
 async fn macos_folded_root_replaced_by_symlink_to_target_keeps_target_events() {
@@ -497,13 +505,7 @@ async fn macos_folded_root_replaced_by_symlink_to_target_keeps_target_events() {
     files.push(file);
   }
 
-  let (tx, mut rx) = mpsc::unbounded_channel();
-  let recorder = FullEventRecorder {
-    agg_changed: Arc::new(Mutex::new(FxHashSet::default())),
-    agg_deleted: Arc::new(Mutex::new(FxHashSet::default())),
-    errors: Arc::new(Mutex::new(Vec::new())),
-    tx,
-  };
+  let (recorder, mut rx) = EventRecorder::new();
   let watcher = FsWatcher::new(
     FsWatcherOptions {
       aggregate_timeout: Some(50),
@@ -522,7 +524,8 @@ async fn macos_folded_root_replaced_by_symlink_to_target_keeps_target_events() {
     )
     .await;
 
-  tokio::time::sleep(Duration::from_millis(120)).await;
+  let target_file = root.join("group/target/target_00/index.js");
+  wait_for_stream_ready(&target_file, &recorder, &mut rx).await;
   let pkg = root.join("group/pkg");
   let target_dir = root.join("group/target");
   let backup = root.join("pkg_backup");
@@ -550,7 +553,6 @@ async fn macos_folded_root_replaced_by_symlink_to_target_keeps_target_events() {
     .lock()
     .expect("lock agg_changed")
     .clear();
-  let target_file = root.join("group/target/target_00/index.js");
   fs::write(&target_file, "updated-after-symlink-swap").expect("edit target file");
 
   let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -614,13 +616,7 @@ async fn macos_folded_root_replaced_by_symlink_to_empty_emits_deletes_without_er
   fs::write(&control, "old").expect("write control");
   all_files.push(control.clone());
 
-  let (tx, mut rx) = mpsc::unbounded_channel();
-  let recorder = FullEventRecorder {
-    agg_changed: Arc::new(Mutex::new(FxHashSet::default())),
-    agg_deleted: Arc::new(Mutex::new(FxHashSet::default())),
-    errors: Arc::new(Mutex::new(Vec::new())),
-    tx,
-  };
+  let (recorder, mut rx) = EventRecorder::new();
   let watcher = FsWatcher::new(
     FsWatcherOptions {
       aggregate_timeout: Some(50),
@@ -642,7 +638,7 @@ async fn macos_folded_root_replaced_by_symlink_to_empty_emits_deletes_without_er
     )
     .await;
 
-  tokio::time::sleep(Duration::from_millis(120)).await;
+  wait_for_stream_ready(&control, &recorder, &mut rx).await;
   let pkg = root.join("pkg");
   let backup = root.join("pkg_backup");
   fs::rename(&pkg, &backup).expect("move pkg aside");
@@ -666,6 +662,109 @@ async fn macos_folded_root_replaced_by_symlink_to_empty_emits_deletes_without_er
       "timed out waiting for all 20 pkg deletes (got {deleted_count}/20)"
     );
     let _ = tokio::time::timeout(remaining, rx.recv()).await;
+  }
+
+  assert!(
+    recorder.errors.lock().expect("lock errors").is_empty(),
+    "unexpected watcher errors: {:?}",
+    recorder.errors.lock().expect("lock errors")
+  );
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn macos_folded_root_replaced_with_same_name_dir_continues_reporting_edits() {
+  // End-to-end regression: when `src/d00..d20` are folded into `src (Recursive)`
+  // with NO `DirNode` on `src` itself, replacing `src` as a whole with a new
+  // directory containing the same `d00..d20` subdirs must reinstall the OS watch
+  // on the new `src` inode so subsequent edits inside `src/d00` are still reported.
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let past = SystemTime::now() - Duration::from_secs(60);
+
+  let src = root.join("src");
+  let staged = root.join("staged_src");
+  let mut files = Vec::new();
+  for i in 0..21 {
+    for base in [&src, &staged] {
+      let dir = base.join(format!("d{i:02}"));
+      fs::create_dir_all(&dir).expect("create dir");
+      let file = dir.join("index.js");
+      fs::write(&file, if base == &src { "v0" } else { "v1" }).expect("write file");
+      fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .expect("open file")
+        .set_modified(past)
+        .expect("age file");
+    }
+    files.push(src.join(format!("d{i:02}/index.js")));
+  }
+
+  let (recorder, mut rx) = EventRecorder::new();
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    FsWatcherIgnored::None,
+  );
+  watcher
+    .watch(
+      (files.iter().map(InternedPath::from), Vec::new().into_iter()),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  wait_for_stream_ready(&files[20], &recorder, &mut rx).await;
+  let backup = root.join("src_backup");
+  fs::rename(&src, &backup).expect("move old src aside");
+  fs::rename(&staged, &src).expect("move new src into place");
+
+  // Wait for the replacement rebuild to settle, then verify edits in the new `src` arrive.
+  let target = &files[0];
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  for i in 0..50 {
+    fs::write(target, format!("v2-after-whole-dir-replace-{i}"))
+      .expect("edit replaced d00/index.js");
+    let step = tokio::time::Instant::now() + Duration::from_millis(200);
+    while tokio::time::Instant::now() < step {
+      if recorder
+        .agg_changed
+        .lock()
+        .expect("lock agg_changed")
+        .contains(target.as_str())
+      {
+        break;
+      }
+      let wait = step
+        .min(deadline)
+        .saturating_duration_since(tokio::time::Instant::now());
+      if wait.is_zero() {
+        break;
+      }
+      let _ = tokio::time::timeout(wait, rx.recv()).await;
+    }
+    if recorder
+      .agg_changed
+      .lock()
+      .expect("lock agg_changed")
+      .contains(target.as_str())
+    {
+      break;
+    }
+    assert!(
+      tokio::time::Instant::now() < deadline,
+      "timed out waiting for edit on {target} after whole-directory replacement of folded root"
+    );
   }
 
   assert!(

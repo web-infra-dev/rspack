@@ -11,7 +11,7 @@ use rspack_watcher::{
   testing::{
     MacosBatchFailure, MacosFlushHarness, NativeReducePlanProbe, WatchPlanTraceOp,
     WindowsPlanHarness, reduce_plan_paths, route_ancestor_remove_targets,
-    run_apply_watch_plan_trace, run_macos_batch_failure_trace, watcher_counts,
+    run_apply_watch_plan_trace, run_macos_flush_failure_trace, watcher_counts,
   },
 };
 use tokio::sync::mpsc;
@@ -80,6 +80,25 @@ fn reduce_plan_never_merges_across_symlinks() {
         false,
         vec![ip("/repo/packages/linked/sub")],
       ),
+    ]
+  );
+
+  // Detached symlink must not be promoted to a Recursive root in a later round.
+  let detached = reduce_plan_paths(
+    vec![
+      ip("/repo/linked/a"),
+      ip("/repo/linked/b"),
+      ip("/repo/other"),
+    ],
+    1,
+    |path| path.as_str() == "/repo/linked",
+  );
+  assert_eq!(
+    detached,
+    vec![
+      (ip("/repo/linked/a"), false, vec![ip("/repo/linked/a")]),
+      (ip("/repo/linked/b"), false, vec![ip("/repo/linked/b")]),
+      (ip("/repo/other"), false, vec![ip("/repo/other")]),
     ]
   );
 }
@@ -435,177 +454,36 @@ fn route_notify_event_fans_out_ancestor_remove_to_folded_descendants_only() {
 }
 
 #[test]
-fn macos_batch_recursive_failure_preserves_covering_ancestor_without_downgrading() {
-  let res = run_macos_batch_failure_trace(
-    vec![(ip("/repo"), true)],
-    vec![ip("/repo"), ip("/repo/pkg/a"), ip("/repo/pkg/b")],
-    vec![
-      (ip("/repo"), false, vec![ip("/repo")]),
-      (
-        ip("/repo/pkg"),
-        true,
-        vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
-      ),
-    ],
-    |path, recursive| (*path == ip("/repo/pkg") && recursive).then_some(false),
-  );
-  assert!(res.retained_fallback);
-  assert!(res.stream_running);
-  assert!(res.errors.is_empty());
-  assert!(!res.ops.contains(&WatchPlanTraceOp::Watch {
-    path: ip("/repo"),
-    recursive: false,
-  }));
-  assert_eq!(res.registered, vec![(ip("/repo"), true)]);
-}
-
-#[test]
-fn macos_batch_unfold_child_failure_preserves_covering_ancestor_without_downgrading() {
-  let res = run_macos_batch_failure_trace(
-    vec![(ip("/repo"), true)],
-    vec![ip("/repo"), ip("/repo/a"), ip("/repo/b")],
-    vec![
-      (ip("/repo"), false, vec![ip("/repo")]),
-      (ip("/repo/a"), false, vec![ip("/repo/a")]),
-      (ip("/repo/b"), false, vec![ip("/repo/b")]),
-    ],
-    |path, recursive| (*path == ip("/repo/a") && !recursive).then_some(false),
-  );
-  assert!(res.retained_fallback);
-  assert!(res.stream_running);
-  assert!(res.errors.is_empty());
-  assert!(!res.ops.contains(&WatchPlanTraceOp::Watch {
-    path: ip("/repo"),
-    recursive: false,
-  }));
-  assert_eq!(
-    res.registered,
-    vec![(ip("/repo"), true), (ip("/repo/b"), false)]
-  );
-}
-
-#[test]
-fn macos_batch_stale_recursive_root_survives_when_replacement_child_fails() {
-  let res = run_macos_batch_failure_trace(
-    vec![(ip("/repo"), true)],
-    vec![ip("/repo/pkg"), ip("/repo/pkg/a")],
-    vec![
-      (ip("/repo/pkg"), false, vec![ip("/repo/pkg")]),
-      (ip("/repo/pkg/a"), false, vec![ip("/repo/pkg/a")]),
-    ],
-    |path, recursive| (*path == ip("/repo/pkg/a") && !recursive).then_some(false),
-  );
-  assert!(res.retained_fallback);
-  assert!(res.stream_running);
-  assert!(res.errors.is_empty());
-  assert!(
-    !res
-      .ops
-      .contains(&WatchPlanTraceOp::Unwatch { path: ip("/repo") })
-  );
-  assert_eq!(
-    res.registered,
-    vec![(ip("/repo"), true), (ip("/repo/pkg"), false)]
-  );
-}
-
-#[test]
-fn macos_batch_recursive_failure_runs_stale_unwatches_before_fallback_watches() {
-  // Both `/a` and `/b` subsume 2 active watches, so lexicographic tiebreak runs
-  // `/a` BEFORE `/b`: `/a` fails transiently while `/b` is still pending, so
-  // genuinely stale `/old` unwatches before fallback `/a/3`, while `Unwatch(/b/1)`
-  // and `Unwatch(/b/2)` stay deferred until after `Watch(/b, Recursive)`.
-  let res = run_macos_batch_failure_trace(
-    vec![
-      (ip("/old"), false),
-      (ip("/a/1"), false),
-      (ip("/a/2"), false),
-      (ip("/b/1"), false),
-      (ip("/b/2"), false),
-    ],
-    vec![ip("/a/1"), ip("/a/2"), ip("/a/3"), ip("/b/1"), ip("/b/2")],
-    vec![
-      (ip("/a"), true, vec![ip("/a/1"), ip("/a/2"), ip("/a/3")]),
-      (ip("/b"), true, vec![ip("/b/1"), ip("/b/2")]),
-    ],
-    |path, recursive| (*path == ip("/a") && recursive).then_some(false),
-  );
-  assert!(res.retained_fallback);
-  assert!(res.stream_running);
-  assert!(res.errors.is_empty());
-
-  let pos = |target: WatchPlanTraceOp| {
-    res
-      .ops
-      .iter()
-      .position(|op| *op == target)
-      .unwrap_or_else(|| panic!("missing {target:?} in {:?}", res.ops))
-  };
-  let watch_a = pos(WatchPlanTraceOp::Watch {
-    path: ip("/a"),
-    recursive: true,
-  });
-  let watch_b = pos(WatchPlanTraceOp::Watch {
-    path: ip("/b"),
-    recursive: true,
-  });
-  assert!(
-    watch_a < watch_b,
-    "expected /a to run before /b: {:?}",
-    res.ops
-  );
-  assert!(
-    pos(WatchPlanTraceOp::Unwatch { path: ip("/old") })
-      < pos(WatchPlanTraceOp::Watch {
-        path: ip("/a/3"),
-        recursive: false,
-      })
-  );
-  assert!(
-    watch_b < pos(WatchPlanTraceOp::Unwatch { path: ip("/b/1") })
-      && watch_b < pos(WatchPlanTraceOp::Unwatch { path: ip("/b/2") })
-  );
-  assert_eq!(
-    res.registered,
-    vec![
-      (ip("/a/1"), false),
-      (ip("/a/2"), false),
-      (ip("/a/3"), false),
-      (ip("/b"), true),
-    ]
-  );
-}
-
-#[test]
-fn macos_batch_fallback_non_recursive_failure_does_not_report_healthy_member() {
-  // `/repo/a` is already actively watched. Merging `/repo` + `/repo/a` into
-  // `/repo (Recursive)` fails, keeping `/repo/a` and falling back to `/repo`
-  // NonRecursive. When that fallback also fails, only `/repo` must be reported.
-  let res = run_macos_batch_failure_trace(
+fn macos_rebuild_fallback_non_recursive_failure_does_not_report_healthy_member() {
+  // Merging `/repo` + `/repo/a` into `/repo (Recursive)` (limit = 1) fails;
+  // clean rebuild falls back to `/repo` and `/repo/a` NonRecursive. When `/repo`
+  // NonRecursive also fails, only `/repo` is reported while `/repo/a` stays registered.
+  let res = run_macos_flush_failure_trace(
     vec![(ip("/repo/a"), false)],
     vec![ip("/repo"), ip("/repo/a")],
-    vec![(ip("/repo"), true, vec![ip("/repo"), ip("/repo/a")])],
+    1,
+    false,
     |path, _| (*path == ip("/repo")).then_some(false),
   );
   assert!(res.retained_fallback);
+  assert!(res.reset_count >= 1);
   assert_eq!(res.errors, vec![ip("/repo")]);
   assert_eq!(res.registered, vec![(ip("/repo/a"), false)]);
 }
 
 #[test]
-fn macos_batch_recursive_gone_reports_deleted_descendants_despite_covering_watch() {
-  let res = run_macos_batch_failure_trace(
-    vec![(ip("/repo"), true)],
-    vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
-    vec![(
-      ip("/repo/pkg"),
-      true,
-      vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")],
-    )],
+fn macos_rebuild_recursive_gone_reports_deleted_descendants() {
+  let res = run_macos_flush_failure_trace(
+    vec![(ip("/repo/other"), false)],
+    vec![ip("/repo/pkg/a"), ip("/repo/pkg/b"), ip("/repo/other")],
+    2,
+    false,
     |path, recursive| (*path == ip("/repo/pkg") && recursive).then_some(true),
   );
   assert!(!res.retained_fallback);
+  assert!(res.reset_count >= 1);
   assert_eq!(res.errors, vec![ip("/repo/pkg/a"), ip("/repo/pkg/b")]);
+  assert_eq!(res.registered, vec![(ip("/repo/other"), false)]);
 }
 
 #[test]

@@ -209,6 +209,40 @@ pub(crate) fn is_symlink_dir(path: &InternedPath) -> bool {
     .is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
+pub(crate) fn is_path_gone_on_disk(path: &InternedPath) -> bool {
+  match std::fs::metadata(os_dir_path(path).as_std_path()) {
+    Ok(meta) => !meta.is_dir(),
+    Err(err) => matches!(
+      err.kind(),
+      std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    ),
+  }
+}
+
+fn is_notify_error_missing(err: &notify::Error) -> bool {
+  matches!(err.kind, notify::ErrorKind::PathNotFound)
+    || matches!(
+      &err.kind,
+      notify::ErrorKind::Io(io_err)
+        if matches!(
+          io_err.kind(),
+          std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        )
+    )
+}
+
+pub(crate) fn is_notify_path_gone(path: &InternedPath, err: &notify::Error) -> bool {
+  is_notify_error_missing(err) || is_path_gone_on_disk(path)
+}
+
+#[cfg_attr(
+  not(any(target_os = "macos", target_os = "windows", feature = "testing")),
+  allow(dead_code)
+)]
+pub(crate) fn is_notify_dir_gone(entry: &NativeWatchEntry, err: &notify::Error) -> bool {
+  is_notify_path_gone(&entry.logical_path, err)
+}
+
 pub(crate) fn route_notify_event(
   event: Event,
   router: &Mutex<RouterState>,
@@ -271,6 +305,9 @@ pub(crate) fn route_notify_event(
       });
     }
     if is_remove_or_rename {
+      if !self_dirs.is_empty() {
+        sink(OsEvent::PathInvalidated(path));
+      }
       for dir_id in &self_dirs {
         sink(OsEvent::Entry {
           dir_id: *dir_id,

@@ -11,17 +11,22 @@ use slotmap::SlotMap;
 use crate::{
   event_source::{
     OsEvent,
-    common::{NativeWatchEntry, RouterState, route_notify_event},
-    macos::{
-      BatchOutcome, MacosBatchError, MacosBatchOps, MacosWatchState, execute_macos_batch,
-      flush_macos_plan,
-    },
+    common::{NativeWatchEntry, RouterState, is_notify_path_gone, route_notify_event},
+    macos::{MacosBatchError, MacosBatchOps, MacosWatchState, flush_macos_plan},
     watch_plan::{WatchPlanOps, apply_watch_plan},
     windows::plan_windows_watches,
   },
   graph::{DirId, OsWatchId},
   paths::{normalize_dir_path, os_dir_path},
 };
+
+pub fn is_notify_permission_denied_path_gone(path: &InternedPath) -> bool {
+  let err = notify::Error::io(std::io::Error::new(
+    std::io::ErrorKind::PermissionDenied,
+    "permission denied",
+  ));
+  is_notify_path_gone(path, &err)
+}
 
 fn build_mock_watches(
   watched_dirs: Vec<InternedPath>,
@@ -312,10 +317,9 @@ impl MacosFlushHarness {
       on_batch: &mut on_batch,
     };
     let mut errors = Vec::new();
-    let mut empty_reinstall = InternedPathSet::default();
     let retained_fallback = flush_macos_plan(
       &mut self.watch_state,
-      &mut empty_reinstall,
+      false,
       &self.watches,
       &mut self.effective_limit,
       &mut ops,
@@ -384,27 +388,30 @@ pub struct MacosBatchTraceResult {
   pub errors: Vec<InternedPath>,
   pub retained_fallback: bool,
   pub stream_running: bool,
+  pub reset_count: usize,
 }
 
-/// Runs `macos::execute_macos_batch` with a per-`PathOp` failure injector
+/// Runs `macos::flush_macos_plan` with a per-`PathOp` failure injector
 /// returning `Some(gone)` (where `gone == true` simulates `PathNotFound` for a
 /// deleted directory) or `None` for success.
-pub fn run_macos_batch_failure_trace(
+pub fn run_macos_flush_failure_trace(
   initial_registered: Vec<(InternedPath, bool)>,
   watched_dirs: Vec<InternedPath>,
-  desired_plan: Vec<(InternedPath, bool, Vec<InternedPath>)>,
+  limit: usize,
+  needs_rebuild: bool,
   mut fail_op: impl FnMut(&InternedPath, bool) -> Option<bool>,
 ) -> MacosBatchTraceResult {
-  let (_dirs, watches, by_path) = build_mock_watches(watched_dirs);
+  let (_dirs, watches, _by_path) = build_mock_watches(watched_dirs);
   let registered_os_watches = build_mode_map(initial_registered);
   let mut watch_state = MacosWatchState {
     stream_running: !registered_os_watches.is_empty(),
     registered_os_watches,
   };
-  let desired = build_desired_map(desired_plan, &by_path);
+  let mut effective_limit = limit.max(1);
 
   struct SingleOpMock<'a, F> {
     ops: Vec<WatchPlanTraceOp>,
+    reset_count: usize,
     fail_op: &'a mut F,
   }
   impl<F: FnMut(&InternedPath, bool) -> Option<bool>> MacosBatchOps for SingleOpMock<'_, F> {
@@ -455,30 +462,27 @@ pub fn run_macos_batch_failure_trace(
       matches!(err.kind, ErrorKind::PathNotFound)
     }
 
-    fn reset_watcher(&mut self) {}
+    fn reset_watcher(&mut self) {
+      self.reset_count += 1;
+    }
   }
 
   let mut backend = SingleOpMock {
     ops: Vec::new(),
+    reset_count: 0,
     fail_op: &mut fail_op,
   };
   let mut errors = Vec::new();
-  let mut empty_reinstall = InternedPathSet::default();
-  let outcome = execute_macos_batch(
+  let retained_fallback = flush_macos_plan(
     &mut watch_state,
-    &desired,
-    &mut empty_reinstall,
+    needs_rebuild,
     &watches,
+    &mut effective_limit,
     &mut backend,
-    &mut |entry, _err, _gone| {
+    |_| false,
+    |entry, _err, _gone| {
       errors.push(entry.logical_path.clone());
     },
-  );
-  let retained_fallback = matches!(
-    outcome,
-    BatchOutcome::Done {
-      retained_fallback: true
-    }
   );
   errors.sort_by(|a, b| a.as_str().cmp(b.as_str()));
 
@@ -488,6 +492,7 @@ pub fn run_macos_batch_failure_trace(
     errors,
     retained_fallback,
     stream_running: watch_state.stream_running,
+    reset_count: backend.reset_count,
   }
 }
 

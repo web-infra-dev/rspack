@@ -188,6 +188,7 @@ where
 
       if !symlinks.is_empty() {
         for sym_idx in symlinks {
+          in_candidates[sym_idx] = false;
           let Some(parent_idx) = nodes[sym_idx].parent.take() else {
             continue;
           };
