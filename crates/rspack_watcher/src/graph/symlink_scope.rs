@@ -35,6 +35,14 @@ impl SymlinkScope {
     entry_path: &InternedPath,
     real_path: &InternedPath,
   ) -> ClaimOutcome {
+    self.targets.retain(|target, claim| {
+      if target != real_path {
+        claim
+          .waiting
+          .retain(|(d, p)| !(*d == parent_dir && p == entry_path));
+      }
+      claim.owner.is_some() || !claim.waiting.is_empty()
+    });
     let claim = self.targets.entry(real_path.clone()).or_default();
     if let Some((owner_dir, owner_entry)) = &claim.owner
       && (*owner_dir != parent_dir || owner_entry != entry_path)

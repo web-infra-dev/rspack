@@ -14,7 +14,7 @@ use crate::{
   link_resolver::strip_windows_verbatim,
   paths::{normalize_dir_path, os_dir_path},
   scan::ScanMode,
-  time::probe_directory,
+  time::{FileTime, metadata_mtime, probe_directory},
 };
 
 pub(crate) fn is_path_missing_error(err: &std::io::Error) -> bool {
@@ -409,6 +409,30 @@ impl WatcherEngine {
     }
   }
 
+  fn record_unfollowed_dir_symlink(
+    &mut self,
+    parent: DirId,
+    entry_path: &InternedPath,
+    appeared: bool,
+  ) {
+    let Some(mtime) = std::fs::symlink_metadata(os_dir_path(entry_path).as_ref())
+      .ok()
+      .and_then(|meta| metadata_mtime(&meta))
+    else {
+      return;
+    };
+    if let Some(parent_dw) = self.dirs.get_mut(parent) {
+      let record = parent_dw.files.entry(entry_path.clone()).or_default();
+      if record.time.is_none_or(|prev| prev.mtime != mtime) {
+        record.time = Some(if appeared {
+          FileTime::observed(mtime)
+        } else {
+          FileTime::initial(mtime)
+        });
+      }
+    }
+  }
+
   #[inline(never)]
   pub(crate) fn attach_nested_child(
     &mut self,
@@ -442,6 +466,10 @@ impl WatcherEngine {
         .iter()
         .any(|ancestor| is_same_or_ancestor(real, ancestor))
       {
+        if let Some(sid) = scope_id {
+          self.scopes[sid].forget_waiting(parent, Some(&entry_path));
+        }
+        self.record_unfollowed_dir_symlink(parent, &entry_path, appeared);
         return;
       }
       chain_with_parent = Some(with_parent);
@@ -452,6 +480,7 @@ impl WatcherEngine {
         self.scopes[sid].claim_target(parent, &entry_path, real),
         ClaimOutcome::Waiting
       ) {
+        self.record_unfollowed_dir_symlink(parent, &entry_path, appeared);
         return;
       }
     }
@@ -502,6 +531,7 @@ impl WatcherEngine {
       }
     }
     if let Some(parent_dw) = self.dirs.get_mut(parent) {
+      parent_dw.clear_file(&entry_path, |rec| rec.time = None);
       parent_dw.directories.insert(
         entry_path,
         ChildDirState::Nested {

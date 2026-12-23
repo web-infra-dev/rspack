@@ -11,7 +11,7 @@ use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
-  TimeInfoEntries,
+  TimeInfoEntries, TimeInfoEntry,
   testing::{symlink_scope_count, watcher_counts},
 };
 use tokio::sync::mpsc;
@@ -109,6 +109,14 @@ fn empty_paths() -> std::vec::IntoIter<InternedPath> {
 
 fn has_entry(entries: &TimeInfoEntries, path: &Path) -> bool {
   entries.iter().any(|(name, _)| Path::new(name) == path)
+}
+
+fn entries_for<'a>(entries: &'a TimeInfoEntries, path: &Path) -> Vec<&'a TimeInfoEntry> {
+  entries
+    .iter()
+    .filter(|(name, _)| Path::new(name) == path)
+    .map(|(_, entry)| entry)
+    .collect()
 }
 
 fn write_with_past_mtime(path: &Path, content: &str, age_secs: u64) {
@@ -286,11 +294,11 @@ async fn diamond_symlink_owner_handover_preserves_target_notifications() {
   symlink(&shared, &link2).expect("symlink link2");
 
   let (watcher, events, mut rx) = new_follow_watcher();
-  let dirs = vec![InternedPath::from(&link1), InternedPath::from(&link2)];
+  let mount_interned = InternedPath::from(&mount);
   watcher
     .watch(
       (empty_paths(), empty_paths()),
-      (dirs.clone().into_iter(), empty_paths()),
+      (vec![mount_interned.clone()].into_iter(), empty_paths()),
       (empty_paths(), empty_paths()),
       SystemTime::now(),
       Box::new(events.clone()),
@@ -299,30 +307,86 @@ async fn diamond_symlink_owner_handover_preserves_target_notifications() {
     .await;
 
   tokio::time::sleep(Duration::from_millis(80)).await;
-  // Unlink link1 on disk and refresh watch() so link1 rebinds away from `shared`
-  // while ownership transfers to link2 inside SymlinkScope.
-  fs::remove_file(&link1).expect("unlink link1");
-  tokio::time::sleep(Duration::from_millis(120)).await;
-  watcher
-    .watch(
-      (empty_paths(), empty_paths()),
-      (empty_paths(), empty_paths()),
-      (empty_paths(), empty_paths()),
-      SystemTime::now(),
-      Box::new(events.clone()),
-      Box::new(events.clone()),
-    )
-    .await;
+
+  let (file_entries, dir_entries) = watcher.collect_time_info_entries();
+  let link1_owned = has_entry(&dir_entries, &link1);
+  let link2_owned = has_entry(&dir_entries, &link2);
+  assert_ne!(
+    link1_owned, link2_owned,
+    "exactly one diamond alias should own the shared target: dirs={dir_entries:?}"
+  );
+  let (owner_link, waiting_link) = if link1_owned {
+    (&link1, &link2)
+  } else {
+    (&link2, &link1)
+  };
+  let owner_mod = owner_link.join("mod.js");
+  let waiting_mod = waiting_link.join("mod.js");
+
+  assert!(has_entry(&dir_entries, &mount));
+  assert!(matches!(
+    entries_for(&dir_entries, owner_link).as_slice(),
+    [TimeInfoEntry::OnlySafeTimeEntry { .. }]
+  ));
+  assert!(!has_entry(&dir_entries, waiting_link));
+  assert!(!has_entry(&dir_entries, &shared));
+
+  assert!(matches!(
+    entries_for(&file_entries, &owner_mod).as_slice(),
+    [TimeInfoEntry::Entry { .. }]
+  ));
+  assert_eq!(
+    entries_for(&file_entries, owner_link),
+    vec![&TimeInfoEntry::ExistenceOnlyTimeEntry]
+  );
+  assert!(
+    matches!(
+      entries_for(&file_entries, waiting_link).as_slice(),
+      [TimeInfoEntry::Entry { .. }]
+    ),
+    "unfollowed diamond alias should be recorded as a file entry: files={file_entries:?}"
+  );
+  assert!(!has_entry(&file_entries, &waiting_mod));
+  assert!(!has_entry(&file_entries, &shared_file));
 
   events.clear();
-  fs::write(&shared_file, "v1").expect("edit shared mod.js");
-  wait_until_changed(&events, &mut rx, &[&link2], &[&shared_file]).await;
-  assert!(!events.has_changed(&link1));
+  fs::write(&shared_file, "v1").expect("edit shared mod.js before handover");
+  wait_until_changed(&events, &mut rx, &[&mount], &[&owner_mod]).await;
+
+  events.clear();
+  fs::remove_file(owner_link).expect("unlink owner link");
+  wait_until_changed(&events, &mut rx, &[&mount], &[]).await;
+
+  events.clear();
+  fs::write(&shared_file, "v2").expect("edit shared mod.js after handover");
+  wait_until_changed(&events, &mut rx, &[&mount], &[&waiting_mod]).await;
+
+  let (file_entries_after, dir_entries_after) = watcher.collect_time_info_entries();
+  assert!(has_entry(&dir_entries_after, &mount));
+  assert!(matches!(
+    entries_for(&dir_entries_after, waiting_link).as_slice(),
+    [TimeInfoEntry::OnlySafeTimeEntry { .. }]
+  ));
+  assert!(!has_entry(&dir_entries_after, owner_link));
+  assert!(!has_entry(&dir_entries_after, &shared));
+
+  assert!(matches!(
+    entries_for(&file_entries_after, &waiting_mod).as_slice(),
+    [TimeInfoEntry::Entry { .. }]
+  ));
+  assert_eq!(
+    entries_for(&file_entries_after, waiting_link),
+    vec![&TimeInfoEntry::ExistenceOnlyTimeEntry],
+    "promoted diamond alias should transition cleanly to a directory entry: files={file_entries_after:?}"
+  );
+  assert!(!has_entry(&file_entries_after, owner_link));
+  assert!(!has_entry(&file_entries_after, &owner_mod));
+  assert!(!has_entry(&file_entries_after, &shared_file));
 
   watcher
     .watch(
       (empty_paths(), empty_paths()),
-      (empty_paths(), dirs.into_iter()),
+      (empty_paths(), vec![mount_interned].into_iter()),
       (empty_paths(), empty_paths()),
       SystemTime::now(),
       Box::new(events.clone()),

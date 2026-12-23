@@ -126,12 +126,11 @@ impl DirNode {
     if norm == self.path {
       return SubdirSync::Skipped;
     }
-    if self.files.get(&norm).is_some_and(|r| r.time.is_some()) {
-      self.remove_file_entry(&norm, initial, true, events, effects);
-    }
-
     if let Some(existing) = self.directories.get(&norm).cloned() {
       return self.sync_existing_subdir(existing, &norm, mtime, real_path, events, effects);
+    }
+    if self.files.get(&norm).is_some_and(|r| r.time.is_some()) {
+      self.remove_file_entry(&norm, initial, true, events, effects);
     }
 
     self.removed_times.remove(&norm);
