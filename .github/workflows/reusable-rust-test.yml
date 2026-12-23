@@ -10,7 +10,10 @@ jobs:
     outputs:
       code_changed: ${{ steps.filter.outputs.code_changed == 'true' }}
       run_dylint: ${{ github.event_name == 'pull_request' && steps.filter.outputs.dylint_changed == 'true' }}
-      run_watcher_tests: ${{ github.event_name != 'pull_request' || steps.filter.outputs.watcher_changed == 'true' }}
+      run_watcher_tests: >-
+        ${{ steps.filter.outputs.watcher_changed != 'false' ||
+            !(github.event_name == 'pull_request' ||
+              (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: github.event_name != 'pull_request'
@@ -32,11 +35,11 @@ jobs:
               - "linting/**"
               - "Cargo.{toml,lock}"
               - "rust-toolchain.toml"
-            # Include direct workspace dependencies and the interner behind InternedPath.
+            # Use the same watcher paths for pull requests and pushes to main.
             watcher_changed:
               - "crates/rspack_{watcher,watcher_testing}/**"
               - "crates/rspack_binding_api/src/native_watcher.rs"
-              - "crates/rspack_{paths,intern,regex,util,error}/**"
+              - "crates/rspack_{paths,intern,regex,util,error,tracing}/**"
               - "Cargo.{toml,lock}"
               - "rust-toolchain.toml"
               - ".cargo/**"
