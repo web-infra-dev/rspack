@@ -21,7 +21,6 @@ enum ConcatenationBenchmarkTopology {
 enum SharedRootsTopology {
   Standard,
   Bailouts,
-  UnsupportedSyntax,
 }
 
 #[derive(Clone, Copy)]
@@ -47,8 +46,6 @@ impl ConcatenationBenchmarkCase {
           SharedRootsTopology::Bailouts => {
             CONCAT_LOCAL_MODULES_PER_ROOT - (CONCAT_LAZY_PANELS_PER_ROOT + 1)
           }
-          // The entry's require() keeps local-0 in its own factory.
-          SharedRootsTopology::UnsupportedSyntax => 1 + (CONCAT_LOCAL_MODULES_PER_ROOT - 1),
         };
         (CONCAT_SHARED_ROOTS, size)
       }
@@ -74,24 +71,7 @@ impl ConcatenationBenchmarkCase {
   }
 }
 
-// Benchmark case selection:
-//
-// - Use `DisjointGroups` as the general-purpose baseline for successful module concatenation. It
-//   keeps every group independent and in the same chunk, so the result is dominated by finding and
-//   creating concatenation configurations rather than rejecting candidates shared across chunks.
-// - Use `SharedRoots(Standard)` for changes that analyze the same modules from many roots, such as
-//   incoming-connection analysis, runtime-aware caches, or chunk-membership checks.
-// - Use `SharedRoots(Bailouts)` for changes to candidate rejection, importer eligibility, or
-//   graphs with many async chunks. This case intentionally contains more modules and chunks than
-//   `Standard`, so compare it with its own historical results instead of treating the difference
-//   between the two cases as the cost of bailouts alone.
-// - Use `SharedRoots(UnsupportedSyntax)` for changes to ESM eligibility and non-ESM incoming
-//   dependency handling. It keeps the standard shared-root pressure but adds a targeted CommonJS
-//   edge, without the extra lazy-panel graph used by `Bailouts`.
-//
-// Run all cases when changing importer checks or grouping, since those changes
-// can affect both successful concatenation and several independent bailout paths.
-pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 4] = [
+pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 3] = [
   // Disjoint-groups benchmark (160 groups x 12 modules):
   //
   //   index.js
@@ -100,9 +80,7 @@ pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 4] 
   //     +--static--> group-1/entry.js --imports all--> m0 ... m11
   //     `-- ... --> group-159/entry.js
   //
-  // Every group is independent and all edges stay in the initial chunk. Use this case as the
-  // stable baseline for finding and creating successful concatenation configurations without
-  // shared-module or async-chunk pressure.
+  // All chains stay in the initial chunk and form one large group with the entry.
   ConcatenationBenchmarkCase {
     name: "rust@create_concatenate_module",
     setup_label: "create_concatenate_module setup",
@@ -123,9 +101,7 @@ pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 4] 
   //                           route-128 ---+--> shared-0 --> multiple route chunks
   //                           ... ---------+
   //
-  // The sliding window makes each shared module reachable from many roots and chunks. Use this
-  // case for cross-root reuse, incoming-connection analysis, runtime-aware caches, and root/chunk
-  // compatibility checks. The shared modules stay outside each route's group.
+  // Each route absorbs its local chain. The shared modules span multiple chunks and stay separate.
   ConcatenationBenchmarkCase {
     name: "rust@create_concatenate_module_shared_roots",
     setup_label: "create_concatenate_module_shared_roots setup",
@@ -141,25 +117,12 @@ pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 4] 
   //     `--import()--> panel-2.js --static--> { local-2, local-3 }
   //
   // `eval` makes the blocker ineligible for concatenation, while the panels place local modules in
-  // additional async chunks. This exercises both ineligible importers and chunk mismatches.
+  // additional async chunks. The ungrouped route entries also exercise bailout snapshot capture.
+  // Compare this larger graph against its own baseline to account for the extra modules and chunks.
   ConcatenationBenchmarkCase {
     name: "rust@create_concatenate_module_bailouts",
     setup_label: "create_concatenate_module_bailouts setup",
     topology: ConcatenationBenchmarkTopology::SharedRoots(SharedRootsTopology::Bailouts),
-  },
-  // Unsupported-syntax variant: keep the standard shared-root graph and add one CommonJS edge per
-  // route, without adding the bailout variant's blocker or lazy panels:
-  //
-  //   route-N/entry.js
-  //     +--ESM import--> local-7 -> ... -> local-1 -> local-0
-  //     `--require()--------------------------------------^
-  //
-  // `local-0` now has an active non-ESM incoming dependency in addition to its ESM importer. Use
-  // this case for ESM eligibility and unsupported-dependency checks.
-  ConcatenationBenchmarkCase {
-    name: "rust@create_concatenate_module_unsupported_syntax",
-    setup_label: "create_concatenate_module_unsupported_syntax setup",
-    topology: ConcatenationBenchmarkTopology::SharedRoots(SharedRootsTopology::UnsupportedSyntax),
   },
 ];
 
@@ -177,9 +140,7 @@ pub(super) async fn prepare_concatenation_benchmark_case(
   }
 }
 
-// Keep the code-generation benchmark on the legacy disjoint graph: it reliably produces many
-// concatenated modules, while the shared-root variants are designed primarily to stress candidate
-// search and bailout paths before code generation.
+// The code-generation benchmark uses the same single large group as the baseline.
 pub(super) async fn prepare_default_concatenation_case(fs: &MemoryFileSystem) {
   prepare_large_concatenation_case(CONCAT_GROUPS, CONCAT_MODULES_PER_GROUP, fs).await;
 }
@@ -315,7 +276,7 @@ async fn prepare_shared_concatenation_case(topology: SharedRootsTopology, fs: &M
         }
         imports
       }
-      SharedRootsTopology::Standard | SharedRootsTopology::UnsupportedSyntax => Vec::new(),
+      SharedRootsTopology::Standard => Vec::new(),
     };
 
     let mut imports = vec![format!(
@@ -324,9 +285,6 @@ async fn prepare_shared_concatenation_case(topology: SharedRootsTopology, fs: &M
     )];
     if matches!(topology, SharedRootsTopology::Bailouts) {
       imports.push("import './blocker.js';".to_string());
-    }
-    if matches!(topology, SharedRootsTopology::UnsupportedSyntax) {
-      imports.push("require('./local-0.js');".to_string());
     }
     let mut values = vec!["local".to_string()];
     for offset in 0..CONCAT_SHARED_WINDOW {
@@ -343,7 +301,7 @@ async fn prepare_shared_concatenation_case(topology: SharedRootsTopology, fs: &M
         lazy_panel_imports.join(", "),
         values.join(" + ")
       ),
-      SharedRootsTopology::Standard | SharedRootsTopology::UnsupportedSyntax => format!(
+      SharedRootsTopology::Standard => format!(
         "{}\nexport default {};",
         imports.join("\n"),
         values.join(" + ")
