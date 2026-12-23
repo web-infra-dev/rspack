@@ -114,7 +114,10 @@ impl EntryCopyGraph {
     let cg = &compilation.build_chunk_graph_artifact.chunk_graph;
     // Only move copies into existing single-chunk roots. A cycle of local
     // vertices cannot create a new factory for just one copy of a shared root.
-    let mut targets = assign_group_roots(&self.importers, |_| false);
+    let mut targets = assign_group_roots(&self.importers, |v| {
+      // A single-chunk destination is always a terminal in the copy graph.
+      self.importers[v as usize].is_empty()
+    });
     // A copy can only disappear into a root unique to its own chunk.
     // A root shared across chunks would change all its other copies too.
     for target in &mut targets {

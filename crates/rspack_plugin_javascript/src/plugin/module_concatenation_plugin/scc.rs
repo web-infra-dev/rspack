@@ -9,7 +9,7 @@ pub(super) type Edges = SmallVec<[u32; 2]>;
 // No reverse adjacency lists, component graph or separate ready queue.
 pub(super) fn assign_group_roots(
   importers: &[Edges],
-  can_root_cycle: impl Fn(u32) -> bool,
+  can_be_root: impl Fn(u32) -> bool,
 ) -> Vec<u32> {
   const UNASSIGNED: u32 = u32::MAX;
   let mut owners = vec![UNASSIGNED; importers.len()];
@@ -18,10 +18,11 @@ pub(super) fn assign_group_roots(
   let mut active = Vec::<u32>::new();
   // Explicit DFS frames (module, next edge) keep deep chains off the call stack.
   let mut frames = Vec::<(u32, u32)>::new();
-  let mut time = 0;
+  // Only multi-entry cycles need a second pass over their private members.
+  let mut revisited: Vec<bool> = Vec::new();
   // If all importers have final owners there can be no unclosed cycle here.
   #[inline]
-  fn finish(m: u32, rows: &[Edges], roots: &mut [u32]) -> bool {
+  fn finish(m: u32, rows: &[Edges], roots: &mut [u32], can_be_root: &impl Fn(u32) -> bool) -> bool {
     let i = m as usize;
     if roots[i] != UNASSIGNED {
       return true;
@@ -43,27 +44,33 @@ pub(super) fn assign_group_roots(
         }
       }
     }
-    roots[i] = owner;
+    // A dynamic export surface can be hidden inside a group, but cannot
+    // host one. Keep the first dependency below such a boundary as a root.
+    roots[i] = if owner != m && can_be_root(owner) {
+      owner
+    } else {
+      m
+    };
     true
   }
   for start in 0..importers.len() {
-    if finish(start as u32, importers, &mut owners) {
+    if finish(start as u32, importers, &mut owners, &can_be_root) {
       continue;
     }
     frames.push((start as u32, 0));
     while let Some((id, next)) = frames.last_mut() {
       let v = *id as usize;
       if *next == 0 {
-        time += 1;
-        discovery[v] = time;
-        low[v] = time;
         active.push(*id);
+        // Only active vertices participate in low-link comparisons.
+        discovery[v] = active.len() as u32;
+        low[v] = discovery[v];
       }
       if let Some(&p) = importers[v].get(*next as usize) {
         *next += 1;
         let importer = p as usize;
         if discovery[importer] == 0 {
-          if !finish(p, importers, &mut owners) {
+          if !finish(p, importers, &mut owners, &can_be_root) {
             frames.push((p, 0));
           }
         } else if owners[importer] == UNASSIGNED {
@@ -91,18 +98,49 @@ pub(super) fn assign_group_roots(
         .flat_map(|&m| &importers[m as usize])
         .map(|&p| owners[p as usize])
         .filter(|&o| o != UNASSIGNED);
-      let mut owner = external.next().filter(|&root| external.all(|o| o == root));
-      // Different groups can still share a cycle through a single public
-      // member. Keep its factory and hide the rest of the cycle inside it.
+      let mut owner = external
+        .next()
+        .filter(|&root| can_be_root(root) && external.all(|o| o == root));
       if owner.is_none() && members.len() > 1 {
-        let mut entries = members.iter().copied().filter(|&m| {
-          importers[m as usize]
-            .iter()
-            .any(|&p| owners[p as usize] != UNASSIGNED)
-        });
-        owner = entries
-          .next()
-          .filter(|&m| entries.next().is_none() && can_root_cycle(m));
+        // Find every public member before assigning any owners. An internal
+        // edge must not look like another entry just because we visited it first.
+        let entries: Edges = members
+          .iter()
+          .copied()
+          .filter(|&m| {
+            importers[m as usize]
+              .iter()
+              .any(|&p| owners[p as usize] != UNASSIGNED)
+          })
+          .collect();
+        if let [entry] = entries.as_slice()
+          && can_be_root(*entry)
+        {
+          owner = Some(*entry);
+        } else if !entries.is_empty()
+          && entries.len() < members.len()
+          && (revisited.is_empty() || !revisited[v])
+        {
+          // Keep the public factories and resolve the interior against them.
+          // Retry the caller's vertex now. Other private members will be
+          // reached through an importer edge or by the outer loop. Bound
+          // nested cycles to one retry per vertex to retain linear work.
+          revisited.resize(importers.len(), false);
+          for &entry in &entries {
+            owners[entry as usize] = entry;
+          }
+          for &m in members {
+            if owners[m as usize] == UNASSIGNED {
+              discovery[m as usize] = 0;
+              revisited[m as usize] = true;
+            }
+          }
+          active.truncate(first);
+          if owners[v] == UNASSIGNED {
+            frames.push((id, 0));
+          }
+          continue;
+        }
       }
       for &m in members {
         owners[m as usize] = owner.unwrap_or(m);
