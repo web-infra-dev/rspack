@@ -144,7 +144,6 @@ fn prepare_module_connection_map(
   ordered_dependencies.clear();
   unordered_dependencies.clear();
   group_index_by_key.clear();
-  group_index_by_key.reserve(dependency_count);
 
   let mut ordered_dependencies_sorted = true;
   let mut last_source_order = None;
@@ -193,6 +192,7 @@ fn prepare_module_connection_map(
     return None;
   }
 
+  group_index_by_key.reserve(connection_count);
   Some(finalize_prepared_connection_map(
     ordered_dependencies
       .drain(..)
