@@ -294,7 +294,7 @@ export default {
 
 ## 提升 HMR 稳定性 \{#improved-hmr-reliability}
 
-@JSerFeng @ahabhgk
+@JSerFeng
 
 假设页面通过 `import('./icons')` 加载了图标库。开发时，你给图标加上主题支持，Rspack 把主题代码拆到了新的 `theme.js` 中。此时浏览器已经加载了 `icons.js`，却还没有它现在依赖的 `theme.js`。
 

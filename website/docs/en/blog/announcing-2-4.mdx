@@ -294,7 +294,7 @@ To emit source maps only for JavaScript while skipping CSS source maps, pass a s
 
 ## Improved HMR reliability
 
-@JSerFeng @ahabhgk
+@JSerFeng
 
 Suppose a page has already loaded an icon library with `import('./icons')`. You add theme support to the icons, and Rspack splits the theme code into a new `theme.js` chunk. The browser already has `icons.js`, but it still needs the new dependency.
 
