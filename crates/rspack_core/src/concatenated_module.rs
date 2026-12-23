@@ -2141,7 +2141,7 @@ impl ConcatenatedModule {
       }
     });
 
-    let mut references_map: IdentifierIndexMap<ConcatenatedImport<'_>> =
+    let mut references_map: IdentifierIndexMap<ConcatenatedImport<'mg>> =
       IdentifierIndexMap::default();
     for reference in references {
       let runtime_condition = filter_runtime(runtime, |r| {
