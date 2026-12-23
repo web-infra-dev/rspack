@@ -20,6 +20,17 @@ pub struct ExportInfo {
 }
 
 impl ExportInfo {
+  pub(super) fn named(exports_info: ExportsInfo, name: &Atom) -> Self {
+    Self {
+      exports_info,
+      export_name: if name == "*side effects only*" {
+        ExportName::SideEffects
+      } else {
+        ExportName::Named(name.clone())
+      },
+    }
+  }
+
   pub fn as_data<'a>(&self, exports_info_artifact: &'a ExportsInfoArtifact) -> &'a ExportInfoData {
     self
       .exports_info
@@ -199,16 +210,11 @@ impl ExportInfoData {
   }
 
   pub fn id(&self) -> ExportInfo {
-    ExportInfo {
-      exports_info: self.belongs_to,
-      export_name: if let Some(name) = &self.name {
-        if name == "*side effects only*" {
-          ExportName::SideEffects
-        } else {
-          ExportName::Named(name.clone())
-        }
-      } else {
-        ExportName::Other
+    match &self.name {
+      Some(name) => ExportInfo::named(self.belongs_to, name),
+      None => ExportInfo {
+        exports_info: self.belongs_to,
+        export_name: ExportName::Other,
       },
     }
   }
