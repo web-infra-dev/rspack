@@ -631,6 +631,7 @@ impl Module for NormalModule {
     code_generation_context: &mut ModuleCodeGenerationContext,
   ) -> Result<CodeGenerationResultBuilder> {
     let ModuleCodeGenerationContext {
+      resources,
       compilation,
       runtime,
       concatenation_scope,
@@ -681,6 +682,7 @@ impl Module for NormalModule {
           source,
           self,
           &mut GenerateContext {
+            resources,
             compilation,
             runtime_template,
             data: code_generation_result.data_mut(),

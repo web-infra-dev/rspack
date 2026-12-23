@@ -937,6 +937,7 @@ pub type ResourceIdentifier = Identifier;
 
 #[derive(Debug)]
 pub struct ModuleCodeGenerationContext<'a> {
+  pub resources: &'a crate::CodeGenerationResources,
   pub compilation: &'a Compilation,
   pub runtime: Option<&'a RuntimeSpec>,
   pub concatenation_scope: Option<ConcatenationScope>,

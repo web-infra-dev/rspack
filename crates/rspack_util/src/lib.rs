@@ -83,18 +83,23 @@ pub fn json_stringify_str(s: &str) -> String {
 /// Serialize a slice of strings as a JSON array, escaping directly into one buffer.
 pub fn json_stringify_str_array(values: &[impl AsRef<str>]) -> String {
   let mut buf = Vec::with_capacity(128);
-  buf.push(b'[');
-  if let Some((first, rest)) = values.split_first() {
-    json_escape_simd::escape_into(first, &mut buf);
-    for value in rest {
-      buf.push(b',');
-      json_escape_simd::escape_into(value, &mut buf);
-    }
-  }
-  buf.push(b']');
+  json_stringify_str_array_into(values, &mut buf);
   // SAFETY: `escape_into` appends valid UTF-8 JSON strings. The only other
   // bytes we write are ASCII brackets and commas.
   unsafe { String::from_utf8_unchecked(buf) }
+}
+
+/// Append a JSON array of strings to a reusable buffer.
+pub fn json_stringify_str_array_into(values: &[impl AsRef<str>], buf: &mut Vec<u8>) {
+  buf.push(b'[');
+  if let Some((first, rest)) = values.split_first() {
+    json_escape_simd::escape_into(first, buf);
+    for value in rest {
+      buf.push(b',');
+      json_escape_simd::escape_into(value, buf);
+    }
+  }
+  buf.push(b']');
 }
 
 /// Parse a string as a valid non-negative chunk/module ID suitable for rendering

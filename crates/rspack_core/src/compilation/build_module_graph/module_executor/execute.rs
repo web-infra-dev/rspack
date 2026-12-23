@@ -392,6 +392,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       &runtime_modules.iter().collect::<Vec<_>>()
     );
 
+    let resources = crate::CodeGenerationResources::default();
     let mut runtime_module_size = HashMap::default();
     for runtime_id in &runtime_modules {
       let runtime_module = compilation
@@ -401,6 +402,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
 
       let mut runtime_template = compilation.runtime_template.create_module_code_template();
       let mut code_generation_context = ModuleCodeGenerationContext {
+        resources: &resources,
         compilation: &compilation,
         runtime: None,
         concatenation_scope: None,

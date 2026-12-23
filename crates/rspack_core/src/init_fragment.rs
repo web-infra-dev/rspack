@@ -1,12 +1,12 @@
 use std::{
   collections::{BTreeMap, BTreeSet},
   fmt::Debug,
-  hash::BuildHasherDefault,
+  hash::{BuildHasher, BuildHasherDefault},
 };
 
 use dyn_clone::{DynClone, clone_trait_object};
+use hashbrown::{HashTable, hash_table::Entry};
 use hashlink::LinkedHashSet;
-use indexmap::IndexMap;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsPreset, AsTuple2, AsVec},
@@ -16,7 +16,8 @@ use rspack_hash::{RspackHash, RspackHasher};
 use rspack_intern::Atom;
 use rspack_sources::{BoxSource, ConcatSource, RawStringSource, SourceExt};
 use rspack_util::ext::IntoAny;
-use rustc_hash::FxHasher;
+use rustc_hash::{FxBuildHasher, FxHasher};
+use smallvec::{SmallVec, smallvec};
 
 use crate::{
   ExportsArgument, GenerateContext, ModuleCodeTemplate, RuntimeCondition, RuntimeGlobals,
@@ -296,55 +297,94 @@ impl RspackHash for InitFragmentStage {
 /// InitFragment.addToSource
 pub fn render_init_fragments(
   source: BoxSource,
-  mut fragments: Vec<BoxInitFragment>,
+  fragments: Vec<BoxInitFragment>,
   context: &mut dyn InitFragmentRenderContext,
 ) -> Result<BoxSource> {
-  // here use sort_by_key because need keep order equal stage fragments
-  fragments.sort_by(|a, b| {
-    let stage = a.stage().cmp(&b.stage());
-    if !stage.is_eq() {
-      return stage;
-    }
-    a.position().cmp(&b.position())
-  });
+  InitFragmentBuffer {
+    fragments,
+    ..Default::default()
+  }
+  .render(source, context)
+}
 
-  let mut keyed_fragments: IndexMap<
-    InitFragmentKey,
-    Vec<BoxInitFragment>,
-    BuildHasherDefault<FxHasher>,
-  > = IndexMap::default();
-  for fragment in fragments {
-    let key = fragment.key();
-    if let Some(value) = keyed_fragments.get_mut(key) {
-      // An unconditional first import already determines the merged fragment.
-      if matches!(key, InitFragmentKey::ESMImport(_)) && value[0].is_unconditional_esm_import() {
-        continue;
+/// Reuse only the temporary collections. Generated sources own their contents.
+#[derive(Default)]
+pub struct InitFragmentBuffer {
+  pub fragments: ModuleInitFragments,
+  groups: Vec<SmallVec<[BoxInitFragment; 1]>>,
+  indices: HashTable<usize>,
+  end_contents: Vec<RawStringSource>,
+}
+
+impl InitFragmentBuffer {
+  fn group_fragments(&mut self) {
+    // Preserve the relative order of fragments with equal stage and position.
+    self.fragments.sort_by(|a, b| {
+      a.stage()
+        .cmp(&b.stage())
+        .then_with(|| a.position().cmp(&b.position()))
+    });
+
+    // Keep groups in first-seen order. Index the first fragment's key in place
+    // so singleton groups need neither a cloned key nor a separate allocation.
+    let groups = &mut self.groups;
+    for fragment in self.fragments.drain(..) {
+      let key = fragment.key();
+      let entry = self.indices.entry(
+        FxBuildHasher.hash_one(key),
+        |&i| groups[i][0].key() == key,
+        |&i| FxBuildHasher.hash_one(groups[i][0].key()),
+      );
+      match entry {
+        Entry::Occupied(entry) => {
+          let group = &mut groups[*entry.get()];
+          // An unconditional first import already determines the merged fragment.
+          if matches!(key, InitFragmentKey::ESMImport(_)) && group[0].is_unconditional_esm_import()
+          {
+            continue;
+          }
+          group.push(fragment);
+        }
+        Entry::Vacant(entry) => {
+          entry.insert(groups.len());
+          groups.push(smallvec![fragment]);
+        }
       }
-      value.push(fragment);
-    } else {
-      keyed_fragments.insert(key.clone(), vec![fragment]);
     }
+    self.indices.clear();
   }
 
-  let mut end_contents = vec![];
-  let mut concat_source = ConcatSource::default();
-
-  for (key, fragments) in keyed_fragments {
-    let f = key.merge_fragments(fragments);
-    let contents = f.contents(context)?;
-    concat_source.add(RawStringSource::from(contents.start));
-    if let Some(end_content) = contents.end {
-      end_contents.push(RawStringSource::from(end_content))
+  pub fn render(
+    &mut self,
+    source: BoxSource,
+    context: &mut dyn InitFragmentRenderContext,
+  ) -> Result<BoxSource> {
+    let mut concat_source = ConcatSource::default();
+    if !self.fragments.is_empty() {
+      self.group_fragments();
     }
+    for mut group in self.groups.drain(..) {
+      let fragment = if group.len() == 1 {
+        group.pop().expect("group has one fragment")
+      } else {
+        let key = group[0].key().clone();
+        key.merge_fragments(group.into_vec())
+      };
+      let contents = fragment.contents(context)?;
+      concat_source.add(RawStringSource::from(contents.start));
+      if let Some(end_content) = contents.end {
+        self.end_contents.push(RawStringSource::from(end_content))
+      }
+    }
+
+    concat_source.add(source);
+
+    for content in self.end_contents.drain(..).rev() {
+      concat_source.add(content);
+    }
+
+    Ok(concat_source.boxed())
   }
-
-  concat_source.add(source);
-
-  for content in end_contents.into_iter().rev() {
-    concat_source.add(content);
-  }
-
-  Ok(concat_source.boxed())
 }
 
 pub type BoxInitFragment = Box<dyn InitFragment>;

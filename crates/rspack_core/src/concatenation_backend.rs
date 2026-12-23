@@ -573,31 +573,41 @@ pub fn analyze_program_identifiers(
   source: &str,
   jsx: bool,
 ) -> Result<Arc<ConcatenatedModuleAnalysis>> {
-  analyze_identifiers(source, jsx, SwcSourceType::Unambiguous, |ast, semantic| {
-    Arc::new(collect_ident(ast, semantic))
-  })
+  analyze_identifiers(
+    &Allocator::new(),
+    source,
+    jsx,
+    SwcSourceType::Unambiguous,
+    |ast, semantic| Arc::new(collect_ident(ast, semantic)),
+  )
 }
 
 /// Collect only unresolved names when no binding renaming or source positions are needed.
 pub fn analyze_program_unresolved_names(source: &str, jsx: bool) -> Result<FxHashSet<Atom>> {
-  analyze_identifiers(source, jsx, SwcSourceType::Unambiguous, |ast, semantic| {
-    semantic
-      .iter_references()
-      .filter(|entry| entry.reference.symbol.is_none())
-      .map(|entry| Atom::from(ast.get_utf8(entry.reference.name)))
-      .collect()
-  })
+  analyze_identifiers(
+    &Allocator::new(),
+    source,
+    jsx,
+    SwcSourceType::Unambiguous,
+    |ast, semantic| {
+      semantic
+        .iter_references()
+        .filter(|entry| entry.reference.symbol.is_none())
+        .map(|entry| Atom::from(ast.get_utf8(entry.reference.name)))
+        .collect()
+    },
+  )
 }
 
 fn analyze_identifiers<T>(
+  allocator: &Allocator,
   source: &str,
   jsx: bool,
   source_type: SwcSourceType,
   analyze_program: impl FnOnce(&Ast<'_>, &Semantic<'_>) -> T,
 ) -> Result<T> {
-  let allocator = Allocator::new();
   let parse_return = Parser::init(
-    &allocator,
+    allocator,
     source,
     SwcParserOptions {
       source_type,
@@ -779,22 +789,37 @@ pub fn analyze_module_scope(
   jsx: bool,
   module_info: &mut ConcatenatedModuleInfo,
 ) -> Result<()> {
-  analyze_identifiers(source, jsx, SwcSourceType::Module, |ast, semantic| {
-    module_info.trailing_semicolon_position = trailing_semicolon_position(ast, source);
-    let analysis = collect_ident(ast, semantic);
-    module_info.all_used_names = analysis
-      .non_top_level_names()
-      .iter()
-      .cloned()
-      .chain(
-        analysis
-          .unresolved_references()
-          .map(|reference| reference.name.clone()),
-      )
-      .collect();
-    module_info.analysis = Some(Arc::new(analysis));
-    module_info.has_ast = true;
-  })
+  analyze_module_scope_in(&Allocator::new(), source, jsx, module_info)
+}
+
+pub(crate) fn analyze_module_scope_in(
+  allocator: &Allocator,
+  source: &str,
+  jsx: bool,
+  module_info: &mut ConcatenatedModuleInfo,
+) -> Result<()> {
+  analyze_identifiers(
+    allocator,
+    source,
+    jsx,
+    SwcSourceType::Module,
+    |ast, semantic| {
+      module_info.trailing_semicolon_position = trailing_semicolon_position(ast, source);
+      let analysis = collect_ident(ast, semantic);
+      module_info.all_used_names = analysis
+        .non_top_level_names()
+        .iter()
+        .cloned()
+        .chain(
+          analysis
+            .unresolved_references()
+            .map(|reference| reference.name.clone()),
+        )
+        .collect();
+      module_info.analysis = Some(Arc::new(analysis));
+      module_info.has_ast = true;
+    },
+  )
 }
 
 /// Whether the program's decoded names mention an identifier with the given

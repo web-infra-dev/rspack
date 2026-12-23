@@ -23,6 +23,7 @@ pub struct TemplateContext<'a, 'b> {
   pub compilation: &'a Compilation,
   pub module: &'a dyn Module,
   pub init_fragments: &'a mut ModuleInitFragments,
+  pub export_path: &'a mut Vec<u8>,
   /// A target can have both eager and deferred bindings in the same module.
   pub emitted_imports: Option<IdentifierMap<SmallVec<[EmittedImport; 1]>>>,
   pub runtime: Option<&'a RuntimeSpec>,

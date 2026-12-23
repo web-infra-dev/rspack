@@ -146,6 +146,7 @@ pub struct ParseResult {
 
 #[derive(Debug)]
 pub struct GenerateContext<'a> {
+  pub resources: &'a crate::CodeGenerationResources,
   pub compilation: &'a Compilation,
   pub runtime_template: &'a mut ModuleCodeTemplate,
   pub data: &'a mut CodeGenerationData,
