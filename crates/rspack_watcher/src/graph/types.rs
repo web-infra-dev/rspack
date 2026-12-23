@@ -128,14 +128,30 @@ pub(crate) struct LogicalSub {
 
 #[derive(Debug, Clone)]
 pub(crate) struct LogicalEntry {
-  pub(crate) in_files: bool,
-  pub(crate) in_missing: bool,
+  pub(crate) file_start_time: Option<u64>,
+  pub(crate) missing_start_time: Option<u64>,
   pub(crate) sub: LogicalSub,
 }
 
 impl LogicalEntry {
+  pub(crate) fn in_files(&self) -> bool {
+    self.file_start_time.is_some()
+  }
+
+  pub(crate) fn in_missing(&self) -> bool {
+    self.missing_start_time.is_some()
+  }
+
   pub(crate) fn entry_kind(&self) -> Option<ExternalEntryKind> {
-    ExternalEntryKind::from_membership(self.in_files, self.in_missing)
+    ExternalEntryKind::from_membership(self.in_files(), self.in_missing())
+  }
+
+  pub(crate) fn effective_start_time(&self) -> Option<u64> {
+    match (self.file_start_time, self.missing_start_time) {
+      (Some(a), Some(b)) => Some(a.min(b)),
+      (Some(a), None) | (None, Some(a)) => Some(a),
+      (None, None) => None,
+    }
   }
 }
 

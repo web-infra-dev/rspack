@@ -10,8 +10,8 @@ use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
   TimeInfoEntries, TimeInfoEntry,
   testing::{
-    DirectoryAnalyzer, entry_sub_snapshot, verify_missing_hop_suppresses_initial_removal,
-    watcher_counts,
+    DirectoryAnalyzer, ScanHarness, entry_sub_snapshot,
+    verify_missing_hop_suppresses_initial_removal, watcher_counts,
   },
 };
 
@@ -1258,4 +1258,146 @@ fn missing_symlink_hop_suppresses_initial_removal_only() {
     .expect("canonicalize tempdir")
     .assert_utf8();
   verify_missing_hop_suppresses_initial_removal(&intern(&root));
+}
+
+#[tokio::test]
+async fn dual_entry_downgrade_during_initial_scan_uses_retained_start_time() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let dir_a = root.join("case_missing_to_file");
+  let dir_b = root.join("case_file_to_missing");
+  let dir_c = root.join("case_earlier_second_start");
+  for dir in [&dir_a, &dir_b, &dir_c] {
+    fs::create_dir(dir).expect("create case dir");
+  }
+
+  let now = SystemTime::now();
+  let t1 = now - Duration::from_secs(120);
+  let t_mid = now - Duration::from_secs(60);
+  let t2 = now - Duration::from_secs(10);
+
+  let write_at = |path: &Path, mtime: SystemTime| {
+    fs::write(path, "export default 1;").expect("write case file");
+    fs::File::options()
+      .write(true)
+      .open(path)
+      .expect("open case file")
+      .set_modified(mtime)
+      .expect("set mtime");
+  };
+
+  let file_a = dir_a.join("a.js");
+  let file_b = dir_b.join("b.js");
+  let file_c = dir_c.join("c.js");
+  write_at(&file_a, t_mid);
+  write_at(&file_b, t_mid);
+  write_at(&file_c, t_mid);
+
+  let harness = ScanHarness::new(FsWatcherIgnored::None, false);
+
+  // 1. Missing(t1) -> FileAndMissing(file: t2, missing: t1) -> File(t2):
+  //    retained File start_time is t2 (> t_mid), so initial scan must not emit a spurious Change.
+  let a_p = intern(&file_a);
+  harness
+    .update(
+      (vec![], vec![]),
+      (vec![], vec![]),
+      (vec![a_p.clone()], vec![]),
+      t1,
+    )
+    .await
+    .expect("register missing a");
+  harness
+    .update(
+      (vec![a_p.clone()], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      t2,
+    )
+    .await
+    .expect("upgrade a to FileAndMissing");
+  harness
+    .update(
+      (vec![], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![a_p.clone()]),
+      t2,
+    )
+    .await
+    .expect("downgrade a to File");
+  let (events_a, _) = harness.scan_directory(&intern(&dir_a), true).await;
+  assert!(
+    !events_a.iter().any(|(p, _)| p == &a_p),
+    "Missing->FileAndMissing->File must use File start_time t2, got: {events_a:?}"
+  );
+
+  // 2. Symmetric: File(t1) -> FileAndMissing(file: t1, missing: t2) -> Missing(t2).
+  let b_p = intern(&file_b);
+  harness
+    .update(
+      (vec![b_p.clone()], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      t1,
+    )
+    .await
+    .expect("register file b");
+  harness
+    .update(
+      (vec![], vec![]),
+      (vec![], vec![]),
+      (vec![b_p.clone()], vec![]),
+      t2,
+    )
+    .await
+    .expect("upgrade b to FileAndMissing");
+  harness
+    .update(
+      (vec![], vec![b_p.clone()]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      t2,
+    )
+    .await
+    .expect("downgrade b to Missing");
+  let (events_b, _) = harness.scan_directory(&intern(&dir_b), true).await;
+  assert!(
+    !events_b.iter().any(|(p, _)| p == &b_p),
+    "File->FileAndMissing->Missing must use Missing start_time t2, got: {events_b:?}"
+  );
+
+  // 3. Earlier second start_time: Missing(t2) -> FileAndMissing(file: t1, missing: t2)
+  //    must lower effective start_time to min(t1, t2) = t1 so initial scan reports c.js.
+  let c_p = intern(&file_c);
+  harness
+    .update(
+      (vec![], vec![]),
+      (vec![], vec![]),
+      (vec![c_p.clone()], vec![]),
+      t2,
+    )
+    .await
+    .expect("register missing c");
+  harness
+    .update(
+      (vec![c_p.clone()], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      t1,
+    )
+    .await
+    .expect("upgrade c to FileAndMissing with earlier start_time");
+  let (events_c, _) = harness.scan_directory(&intern(&dir_c), true).await;
+  assert!(
+    events_c
+      .iter()
+      .any(|(p, kind)| p == &c_p && *kind == FsEventKind::Change),
+    "Missing(t2)->FileAndMissing(t1) must report c.js with mtime > t1, got: {events_c:?}"
+  );
+
+  harness.close();
 }

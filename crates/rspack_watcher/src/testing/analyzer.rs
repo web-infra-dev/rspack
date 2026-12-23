@@ -469,6 +469,14 @@ impl DirectoryAnalyzer {
           sub.start_time = start_ms;
         }
       }
+      for entry in engine.logical_entries.values_mut() {
+        if let Some(t) = &mut entry.file_start_time {
+          *t = start_ms;
+        }
+        if let Some(t) = &mut entry.missing_start_time {
+          *t = start_ms;
+        }
+      }
       collect_fresh_attach_notices(engine, &reported, start_ms);
       let events = engine.drain_dispatch();
       engine.emit_resolved_if_any(events);

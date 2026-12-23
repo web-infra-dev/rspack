@@ -168,7 +168,7 @@ impl WatcherEngine {
     self
       .logical_entries
       .get(logical)
-      .is_some_and(|entry| entry.in_missing)
+      .is_some_and(LogicalEntry::in_missing)
   }
 
   pub(crate) fn has_normalized_logical_missing(&self, logical: &LogicalPath) -> bool {

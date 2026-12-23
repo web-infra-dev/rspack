@@ -268,6 +268,36 @@ impl WatcherEngine {
     }
   }
 
+  fn sync_entry_sub_state(
+    &mut self,
+    sub: &LogicalSub,
+    next_kind: ExternalEntryKind,
+    next_start_time: u64,
+    suppress_initial_missing: Option<bool>,
+  ) {
+    if let Some(sub_id) = sub.target_sub
+      && let Some(entry) = self.subs.get_mut(sub_id)
+    {
+      entry.start_time = next_start_time;
+      if let SubConsumer::ExternalEntry {
+        kind,
+        suppress_initial_missing: suppress,
+        ..
+      } = &mut entry.consumer
+      {
+        *kind = next_kind;
+        if let Some(next_suppress) = suppress_initial_missing {
+          *suppress = next_suppress;
+        }
+      }
+    }
+    for &hop_id in &sub.hop_subs {
+      if let Some(hop) = self.subs.get_mut(hop_id) {
+        hop.start_time = next_start_time;
+      }
+    }
+  }
+
   fn add_logical_missing_norm(&mut self, logical: &LogicalPath) {
     self
       .logical_missing_by_norm
@@ -307,25 +337,22 @@ impl WatcherEngine {
             continue;
           };
           let changed = match kind {
-            LogicalKind::File => std::mem::replace(&mut entry.in_files, false),
-            LogicalKind::Missing => std::mem::replace(&mut entry.in_missing, false),
+            LogicalKind::File => entry.file_start_time.take().is_some(),
+            LogicalKind::Missing => entry.missing_start_time.take().is_some(),
             LogicalKind::Directory => unreachable!(),
           };
           if !changed {
             continue;
           }
-          let remaining_kind = entry.entry_kind();
-          let target_sub = entry.sub.target_sub;
+          let remaining = entry
+            .entry_kind()
+            .zip(entry.effective_start_time())
+            .map(|(next_kind, next_start)| (next_kind, next_start, entry.sub.clone()));
           if kind == LogicalKind::Missing {
             self.remove_logical_missing_norm(&logical);
           }
-          if let Some(next_kind) = remaining_kind {
-            if let Some(sub_id) = target_sub
-              && let Some(sub) = self.subs.get_mut(sub_id)
-              && let SubConsumer::ExternalEntry { kind: sub_kind, .. } = &mut sub.consumer
-            {
-              *sub_kind = next_kind;
-            }
+          if let Some((next_kind, next_start, lsub)) = remaining {
+            self.sync_entry_sub_state(&lsub, next_kind, next_start, None);
           } else if let Some(entry) = self.logical_entries.remove(&logical) {
             self.set_logical_sub_detached(&entry.sub, true);
             out.entries.insert(logical, entry.sub);
@@ -375,22 +402,16 @@ impl WatcherEngine {
     }
     let reused = reusable_entries.remove(logical)?;
     self.set_logical_sub_detached(&reused, false);
+    self.sync_entry_sub_state(
+      &reused,
+      entry_kind,
+      start_ms,
+      Some(suppress_initial_missing),
+    );
     if let Some(sub_id) = reused.target_sub {
-      let target_dir_and_entry = self.subs.get_mut(sub_id).and_then(|sub| {
-        sub.start_time = start_ms;
-        if let SubConsumer::ExternalEntry {
-          kind,
-          suppress_initial_missing: suppress,
-          ..
-        } = &mut sub.consumer
-        {
-          *kind = entry_kind;
-          *suppress = suppress_initial_missing;
-        }
-        match &sub.target {
-          SubTarget::Entry(target) => Some((sub.dir, target.clone())),
-          SubTarget::SelfDir { .. } => None,
-        }
+      let target_dir_and_entry = self.subs.get(sub_id).and_then(|sub| match &sub.target {
+        SubTarget::Entry(target) => Some((sub.dir, target.clone())),
+        SubTarget::SelfDir { .. } => None,
       });
       if let Some((dir_id, target)) = target_dir_and_entry
         && let Some((notice_kind, safe_time)) = self.dirs.get(dir_id).and_then(|dw| {
@@ -427,8 +448,22 @@ impl WatcherEngine {
       LogicalKind::File | LogicalKind::Missing => {
         if let Some(existing) = self.logical_entries.get_mut(&logical) {
           let changed = match kind {
-            LogicalKind::File => !std::mem::replace(&mut existing.in_files, true),
-            LogicalKind::Missing => !std::mem::replace(&mut existing.in_missing, true),
+            LogicalKind::File => {
+              if existing.file_start_time.is_some() {
+                false
+              } else {
+                existing.file_start_time = Some(start_ms);
+                true
+              }
+            }
+            LogicalKind::Missing => {
+              if existing.missing_start_time.is_some() {
+                false
+              } else {
+                existing.missing_start_time = Some(start_ms);
+                true
+              }
+            }
             LogicalKind::Directory => unreachable!(),
           };
           if !changed {
@@ -437,19 +472,18 @@ impl WatcherEngine {
           let next_kind = existing
             .entry_kind()
             .expect("logical entry has at least one membership");
-          let target_sub = existing.sub.target_sub;
+          let next_start = existing
+            .effective_start_time()
+            .expect("logical entry has at least one start time");
+          let lsub = existing.sub.clone();
           if kind == LogicalKind::Missing {
             self.add_logical_missing_norm(&logical);
           }
-          if let Some(sub_id) = target_sub {
-            let target_dir_and_entry = self.subs.get_mut(sub_id).and_then(|sub| {
-              if let SubConsumer::ExternalEntry { kind: sub_kind, .. } = &mut sub.consumer {
-                *sub_kind = next_kind;
-              }
-              match &sub.target {
-                SubTarget::Entry(target) => Some((sub.dir, target.clone())),
-                SubTarget::SelfDir { .. } => None,
-              }
+          self.sync_entry_sub_state(&lsub, next_kind, next_start, None);
+          if let Some(sub_id) = lsub.target_sub {
+            let target_dir_and_entry = self.subs.get(sub_id).and_then(|sub| match &sub.target {
+              SubTarget::Entry(target) => Some((sub.dir, target.clone())),
+              SubTarget::SelfDir { .. } => None,
             });
             if let Some((dir_id, target)) = target_dir_and_entry
               && let Some((notice_kind, safe_time)) = self.dirs.get(dir_id).and_then(|dw| {
@@ -525,8 +559,8 @@ impl WatcherEngine {
         self.logical_entries.insert(
           logical,
           LogicalEntry {
-            in_files: kind == LogicalKind::File,
-            in_missing: kind == LogicalKind::Missing,
+            file_start_time: (kind == LogicalKind::File).then_some(start_ms),
+            missing_start_time: (kind == LogicalKind::Missing).then_some(start_ms),
             sub: lsub,
           },
         );
