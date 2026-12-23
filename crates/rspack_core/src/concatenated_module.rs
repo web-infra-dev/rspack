@@ -1834,7 +1834,7 @@ impl ConcatenatedModule {
       side_effects_state_artifact,
       exports_info_artifact,
     );
-    let mut list = vec![];
+    let mut list = Vec::with_capacity(ordered_concatenation_list.len());
     let mut map = IdentifierIndexMap::default();
     for (i, concatenation_entry) in ordered_concatenation_list.into_iter().enumerate() {
       let module_id = concatenation_entry.module(mg);
