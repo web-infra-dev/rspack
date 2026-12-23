@@ -250,8 +250,7 @@ fn collect_module_exports_specs(
   let mgm = mg.module_graph_module_by_identifier(module_id)?;
   let all_dependencies = mgm.all_dependencies();
 
-  // The first star has no preceding stars, so a module needs at least three
-  // stars to query the same assignment table more than once.
+  // Even the first star can yield to a later provider when it closes a cycle.
   let mut capacity = all_dependencies.len();
   let mut share_star_assignments = false;
   if all_dependencies.len() > 2
@@ -259,7 +258,7 @@ fn collect_module_exports_specs(
   {
     let info = module.build_info();
     let stars = info.all_star_exports.len();
-    share_star_assignments = stars > 2;
+    share_star_assignments = stars > 1;
     // Default export expressions aren't counted in esm_named_exports. Reserve at least
     // one slot for default-only modules and let the vector grow for mixed exports.
     let esm_exports = info.esm_named_exports.len() + stars;
