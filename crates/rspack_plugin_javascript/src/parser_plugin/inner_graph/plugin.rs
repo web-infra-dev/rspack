@@ -265,7 +265,7 @@ impl InnerGraphParserPlugin {
   pub fn finalize_dependency_usage(
     state: &mut InnerGraphState,
     dependencies: &mut [BoxDependency],
-    blocks: &mut [Option<Box<AsyncDependenciesBlock>>],
+    blocks: &mut [Box<AsyncDependenciesBlock>],
   ) {
     if !state.is_enabled() || state.symbols.iter().all(|symbol| symbol.usages.is_empty()) {
       return;
@@ -364,7 +364,7 @@ impl InnerGraphParserPlugin {
 
     if !import_dependency_usage.is_empty() {
       // Parser blocks are still flat here; nested blocks are assembled afterwards.
-      for block in blocks.iter_mut().flatten() {
+      for block in blocks {
         for dependency in block.dependencies_mut() {
           if let Some(used_by_exports) = import_dependency_usage.remove(dependency.id()) {
             if let Some(dependency) = dependency.downcast_mut::<ImportDependency>() {

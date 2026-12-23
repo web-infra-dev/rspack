@@ -318,9 +318,8 @@ impl AMDRequireDependenciesBlockParserPlugin {
       });
       if result.is_some_and(|x| x) {
         let dep_block = Box::new(AsyncDependenciesBlock::new(
-          *parser.module_identifier,
+          parser.next_block_id(),
           block_loc,
-          None,
           block_deps,
           self.process_array_for_request_string(&param),
         ));
@@ -366,9 +365,8 @@ impl AMDRequireDependenciesBlockParserPlugin {
 
       block_deps.insert(0, BoxDependency::new(dep));
       let dep_block = Box::new(AsyncDependenciesBlock::new(
-        *parser.module_identifier,
+        parser.next_block_id(),
         block_loc,
-        None,
         block_deps,
         self.process_array_for_request_string(&param),
       ));

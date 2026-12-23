@@ -22,7 +22,7 @@ use rspack_util::{
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  AsyncDependenciesBlock, AsyncDependenciesBlockIdentifier, BoxDependency, BoxModule, BuildContext,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, BoxDependency, BoxModule, BuildContext,
   BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, ChunkGroupOptions,
   CodeGenerationResultBuilder, Compilation, Context, ContextElementDependency, DependenciesBlock,
   DependenciesBlockData, DependencyCategory, DependencyId, DependencyLocation, DependencyRef,
@@ -251,7 +251,7 @@ pub enum FakeMapValue {
 struct ContextBlockInfo {
   user_request: String,
   dep_id: DependencyId,
-  block_id: AsyncDependenciesBlockIdentifier,
+  block_id: AsyncDependenciesBlockId,
 }
 
 pub type ResolveContextModuleDependencies = Arc<
@@ -579,13 +579,11 @@ impl ContextModule {
       .map(|import| property_access([import], 0))
   }
 
-  fn get_sorted_context_block_info(&self, compilation: &Compilation) -> Vec<ContextBlockInfo> {
-    let module_graph = compilation.get_module_graph();
+  fn get_sorted_context_block_info(&self) -> Vec<ContextBlockInfo> {
     let mut block_info: Vec<_> = self
       .get_blocks()
       .iter()
-      .filter_map(|b| {
-        let block = module_graph.block_by_id(b)?;
+      .filter_map(|block| {
         let dependency = block.get_dependencies().first()?;
         let user_request = dependency
           .as_module_dependency()
@@ -616,7 +614,7 @@ impl ContextModule {
         if self.get_blocks().is_empty() {
           return self.get_empty_object_export_source(runtime_template);
         }
-        let block_info = self.get_sorted_context_block_info(compilation);
+        let block_info = self.get_sorted_context_block_info();
 
         let mut entries = String::with_capacity(block_info.len() * 96);
         for (i, info) in block_info.iter().enumerate() {
@@ -758,12 +756,9 @@ impl ContextModule {
     runtime_template: &mut ModuleCodeTemplate,
   ) -> String {
     let module_graph = compilation.get_module_graph();
-    let blocks = self
+    let block_and_first_dependency_list = self
       .get_blocks()
       .iter()
-      .filter_map(|b| module_graph.block_by_id(b));
-    let block_and_first_dependency_list = blocks
-      .clone()
       .filter_map(|b| b.get_dependencies().first().map(|d| (b, d)));
     let first_dependencies = block_and_first_dependency_list.clone().map(|(_, d)| d.id());
     let mut has_multiple_or_no_chunks = false;
@@ -962,12 +957,11 @@ impl ContextModule {
   fn get_lazy_once_source(
     &self,
     compilation: &Compilation,
-    block_id: &AsyncDependenciesBlockIdentifier,
+    block: &AsyncDependenciesBlock,
     runtime_template: &mut ModuleCodeTemplate,
   ) -> String {
-    let mg = compilation.get_module_graph();
-    let block = mg.block_by_id_expect(block_id);
-    let promise = runtime_template.block_promise(Some(block_id), compilation, "lazy-once context");
+    let promise =
+      runtime_template.block_promise(Some(&block.identifier()), compilation, "lazy-once context");
     let map = self.get_user_request_map(block.get_dependencies(), compilation);
     let fake_map = self.get_fake_map(block.get_dependency_ids(), compilation);
     let async_deps_map = self
@@ -1436,9 +1430,8 @@ impl Module for ContextModule {
         None,
       ));
       let mut block = AsyncDependenciesBlock::new(
-        (*self.identifier).into(),
+        AsyncDependenciesBlockId::next(self.identifier, &blocks),
         Some(loc),
-        None,
         context_element_dependencies
           .into_iter()
           .map(BoxDependency::new)
@@ -1482,9 +1475,8 @@ impl Module for ContextModule {
         let prefetch_order = group_options.and_then(|o| o.prefetch_order);
         let fetch_priority = group_options.and_then(|o| o.fetch_priority);
         let mut block = AsyncDependenciesBlock::new(
-          (*self.identifier).into(),
+          AsyncDependenciesBlockId::next(self.identifier, &blocks),
           None,
-          Some(&context_element_dependency.user_request.clone()),
           vec![BoxDependency::new(context_element_dependency)],
           Some(self.options.context_options.request.clone()),
         );

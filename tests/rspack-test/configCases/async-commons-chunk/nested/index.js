@@ -17,5 +17,6 @@ it("should load nested commons chunk", () => new Promise((resolve, reject) => {
 			expect(require("./b")).toBe("b");
 			if(++counter == 3) done();
 		});
+		expect(require("./a")).toBe("a");
 	});
 }));
