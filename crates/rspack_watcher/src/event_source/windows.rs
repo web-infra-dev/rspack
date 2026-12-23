@@ -32,9 +32,10 @@ pub(crate) const DEFAULT_WINDOWS_WATCH_LIMIT: usize = 10_000;
 
 /// Windows native watch adapter backed by `ReadDirectoryChangesW`.
 ///
-/// Always folds nested ancestor/descendant watches into a single `Recursive`
-/// root so child directory handles never block parent deletion, and uses
-/// `reduce_plan` once distinct watched directories exceed `watch_limit`.
+/// Mirrors watchpack on Windows: keeps individual `NonRecursive` watches up to
+/// `watch_limit` (default `10_000`) and folds excess directories via
+/// `reduce_plan` with a 10% hysteresis buffer instead of promoting high-level
+/// ancestors to `Recursive`.
 pub(crate) struct WindowsEventSource {
   watcher: Option<RecommendedWatcher>,
   sink: EventSink,
@@ -80,9 +81,14 @@ impl WindowsEventSource {
       return InternedPathMap::default();
     }
 
+    let target_limit = if by_watch_path.len() > self.watch_limit && self.watch_limit >= 10 {
+      (self.watch_limit * 9) / 10
+    } else {
+      self.watch_limit
+    };
     let planned = reduce_plan(
       by_watch_path.into_iter().collect(),
-      self.watch_limit,
+      target_limit,
       is_symlink_dir,
     );
     let mut desired: InternedPathMap<(RecursiveMode, Vec<OsWatchId>)> = InternedPathMap::default();
@@ -103,27 +109,6 @@ impl WindowsEventSource {
       }
       for (id, _) in items {
         entry.1.push(id);
-      }
-    }
-
-    // Collapse any nested ancestor/descendant watches even below `watch_limit`
-    // so Windows never holds overlapping directory handles on a subtree.
-    let mut sorted: Vec<InternedPath> = desired.keys().cloned().collect();
-    sorted.sort_by_key(|p| p.as_str().len());
-    let mut ancestors: Vec<InternedPath> = Vec::new();
-    for path in sorted {
-      if let Some(ancestor) = ancestors
-        .iter()
-        .find(|a| path != **a && path.as_path().starts_with(a.as_path()))
-      {
-        if let Some((_, child_ids)) = desired.remove(&path)
-          && let Some((mode, ancestor_ids)) = desired.get_mut(ancestor)
-        {
-          *mode = RecursiveMode::Recursive;
-          ancestor_ids.extend(child_ids);
-        }
-      } else {
-        ancestors.push(path);
       }
     }
 

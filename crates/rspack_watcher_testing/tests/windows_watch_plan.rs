@@ -84,3 +84,43 @@ fn windows_reduce_plan_never_watches_drive_root_for_top_level_dirs() {
     ]
   );
 }
+
+#[test]
+fn windows_reduce_plan_folds_deep_src_without_promoting_high_level_ancestors() {
+  let mut paths = vec![
+    ip(r"C:\a"),
+    ip(r"C:\a\b"),
+    ip(r"C:\a\b\c"),
+    ip(r"C:\a\b\c\d"),
+    ip(r"C:\a\b\c\d\e"),
+    ip(r"C:\a\b\c\d\e\f"),
+    ip(r"C:\a\b\c\d\e\f\g"),
+  ];
+  for i in 1..=20 {
+    paths.push(ip(&format!(r"C:\a\b\c\d\e\f\g\src\d{i:02}")));
+  }
+  let planned = reduce_plan_paths(paths, 18, |_| false);
+  assert_eq!(planned.len(), 8);
+  for ancestor in [
+    r"C:\a",
+    r"C:\a\b",
+    r"C:\a\b\c",
+    r"C:\a\b\c\d",
+    r"C:\a\b\c\d\e",
+    r"C:\a\b\c\d\e\f",
+    r"C:\a\b\c\d\e\f\g",
+  ] {
+    assert!(
+      planned
+        .iter()
+        .any(|(root, recursive, _)| *root == ip(ancestor) && !*recursive),
+      "expected ancestor {ancestor} to stay NonRecursive, got {planned:?}"
+    );
+  }
+  let src = planned
+    .iter()
+    .find(|(root, _, _)| *root == ip(r"C:\a\b\c\d\e\f\g\src"))
+    .expect("expected src to be folded");
+  assert!(src.1, "expected src to be Recursive");
+  assert_eq!(src.2.len(), 20);
+}
