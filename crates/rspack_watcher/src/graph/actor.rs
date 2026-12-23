@@ -634,8 +634,23 @@ pub(crate) fn handle_scan_completed(
   let mut effects = Vec::new();
   let mut recovered_on_scan = false;
   let mut scan_succeeded = false;
-  let was_unreadable = matches!(completed.outcome, ScanOutcome::Entries { .. })
-    && engine.unreadable_dirs.remove(&dir_id);
+  let has_unreadable_entries = matches!(
+    &completed.outcome,
+    ScanOutcome::Entries { entries, .. }
+      if entries
+        .iter()
+        .any(|item| matches!(item.kind, super::types::ScannedItemKind::Unreadable))
+  );
+  let was_unreadable = if matches!(completed.outcome, ScanOutcome::Entries { .. }) {
+    if has_unreadable_entries {
+      engine.unreadable_dirs.insert(dir_id);
+      false
+    } else {
+      engine.unreadable_dirs.remove(&dir_id)
+    }
+  } else {
+    false
+  };
   if let Some(dw) = engine.dirs.get_mut(dir_id) {
     let was_exists = dw.exists;
     match completed.outcome {
