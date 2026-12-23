@@ -274,7 +274,7 @@ pub(super) fn collect_intersections(
   }
   let collect_support = |(bitmap, common): &mut (ChunkBitmap, ChunkBitmap),
                          entry: CandidateGenerator| {
-    bitmap.assign_intersection(&bitmaps[entry.order.0], &bitmaps[entry.order.1]);
+    let chunk_count = bitmap.assign_intersection(&bitmaps[entry.order.0], &bitmaps[entry.order.1]);
     let anchor = bitmap.ones().min_by_key(|chunk| counts[*chunk])?;
     let support = if counts[anchor] <= words {
       // Start with the rarest chunk's postings and verify complete containment.
@@ -303,7 +303,8 @@ pub(super) fn collect_intersections(
       }
       common.ones().collect()
     };
-    let chunks = bitmap.ones().map(|chunk| coordinates[chunk]).collect();
+    let mut chunks = Vec::with_capacity(chunk_count);
+    chunks.extend(bitmap.ones().map(|chunk| coordinates[chunk]));
     Some(Intersection { chunks, support })
   };
   // A few hundred support queries are cheaper than parallel scheduling.
