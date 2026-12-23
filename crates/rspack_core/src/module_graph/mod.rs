@@ -1230,31 +1230,30 @@ impl ModuleGraph {
       Vec<ModuleGraphConnectionId>,
     )>,
   ) {
-    for (_, mid, outgoings, incomings) in &tasks {
-      let mgm = self
+    for (from, to, outgoings, incomings) in tasks {
+      let target = self
         .inner
         .module_graph_modules
-        .get_mut(mid)
+        .get_mut(&to)
         .expect("should have mgm");
-      mgm.reserve_outgoing_connections(outgoings.len());
-      for &outgoing in outgoings {
-        mgm.add_outgoing_connection(outgoing);
+      target.reserve_outgoing_connections(outgoings.len());
+      for &outgoing in &outgoings {
+        target.add_outgoing_connection(outgoing);
       }
-      for &incoming in incomings {
-        mgm.add_incoming_connection(incoming);
+      for &incoming in &incomings {
+        target.add_incoming_connection(incoming);
       }
-    }
-    for (mid, _, outgoings, incomings) in tasks {
-      let mgm = self
+
+      let source = self
         .inner
         .module_graph_modules
-        .get_mut(&mid)
+        .get_mut(&from)
         .expect("should have mgm");
-      for outgoing in outgoings.iter() {
-        mgm.remove_outgoing_connection(outgoing);
+      for outgoing in &outgoings {
+        source.remove_outgoing_connection(outgoing);
       }
-      for incoming in incomings.iter() {
-        mgm.remove_incoming_connection(incoming);
+      for incoming in &incomings {
+        source.remove_incoming_connection(incoming);
       }
     }
   }
