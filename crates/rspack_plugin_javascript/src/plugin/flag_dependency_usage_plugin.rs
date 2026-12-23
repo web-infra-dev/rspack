@@ -83,6 +83,9 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     let mut module_graph = self.build_module_graph_artifact.get_module_graph_mut();
     self.exports_info_artifact.reset_all_exports_info_used();
 
+    self
+      .exports_info_module_map
+      .reserve(module_graph.modules_len());
     for (_, mgm) in module_graph.module_graph_modules() {
       self.exports_info_module_map.insert(
         self
