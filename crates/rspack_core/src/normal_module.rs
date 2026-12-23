@@ -555,6 +555,7 @@ impl Module for NormalModule {
     ) = self
       .parser_and_generator
       .parse(ParseContext {
+        arenas: &build_context.parse_arenas,
         source: source.clone(),
         module_context: &self.context,
         module_identifier: self.id,

@@ -60,6 +60,7 @@ impl TaskContext {
     Self {
       module_build_registry: None,
       build_context: Arc::new(BuildContext {
+        parse_arenas: Default::default(),
         compiler_id: compilation.compiler_id(),
         compilation_id: compilation.id(),
         compiler_options: compilation.options.clone(),

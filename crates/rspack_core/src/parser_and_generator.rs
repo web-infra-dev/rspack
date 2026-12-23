@@ -1,4 +1,4 @@
-use std::{any::Any, borrow::Cow, ops::Deref};
+use std::{any::Any, borrow::Cow, cell::Cell, ops::Deref, sync::OnceLock};
 
 use derive_more::with_trait::Debug;
 use rspack_cacheable::{
@@ -13,6 +13,8 @@ use rspack_sources::BoxSource;
 use rspack_util::{ext::AsAny, source_map::SourceMapKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
+use swc_next_allocator::Allocator;
+use thread_local::ThreadLocal;
 
 use crate::{
   AsyncDependenciesBlock, BoxDependency, BoxLoader, BuildInfo, BuildMeta, ChunkGraph,
@@ -23,8 +25,32 @@ use crate::{
   ValueCacheVersions,
 };
 
+/// SWC arenas shared by the modules in one graph repair.
+#[derive(Debug, Default)]
+pub struct ParseArenas {
+  // Some build contexts (e.g. concatenated modules) never parse JavaScript.
+  #[debug(skip)]
+  workers: OnceLock<Box<ThreadLocal<Cell<Allocator>>>>,
+}
+
+impl ParseArenas {
+  pub fn acquire(&self) -> impl Deref<Target = Allocator> {
+    let slot = self.workers.get_or_init(Default::default).get_or_default();
+    // Leave a fresh allocator in the slot in case parsing reenters this worker.
+    scopeguard::guard(slot.take(), move |mut arena| {
+      arena.reset();
+      // Reset keeps the largest chunk. Avoid retaining an unusually large
+      // module's allocation on each worker for the rest of the build.
+      if arena.allocated_bytes() <= 512 * 1024 {
+        slot.set(arena);
+      }
+    })
+  }
+}
+
 #[derive(Debug)]
 pub struct ParseContext<'a> {
+  pub arenas: &'a ParseArenas,
   pub source: BoxSource,
   pub module_context: &'a Context,
   pub module_identifier: ModuleIdentifier,

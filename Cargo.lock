@@ -4298,6 +4298,7 @@ dependencies = [
  "swc_next_ecma_ast",
  "swc_next_ecma_parser",
  "swc_next_ecma_semantic",
+ "thread_local",
  "tokio",
  "urlencoding",
  "ustr-fxhash",

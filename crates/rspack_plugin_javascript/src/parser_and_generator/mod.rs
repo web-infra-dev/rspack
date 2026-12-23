@@ -20,7 +20,6 @@ use rspack_error::{
 };
 use rspack_util::swc::RspackComments;
 use rustc_hash::FxHashSet;
-use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
   Ast, Diagnostic as SwcDiagnostic, GetSpan, Lang, NodeId, NodeKindData, Severity as SwcSeverity,
   SourceType as SwcSourceType, Span,
@@ -241,6 +240,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     parse_context: ParseContext<'a>,
   ) -> Result<TWithDiagnosticArray<ParseResult>> {
     let ParseContext {
+      arenas,
       source,
       module_type,
       module_layer,
@@ -296,7 +296,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       .and_then(|options| options.jsx)
       .unwrap_or(false);
 
-    let allocator = Allocator::new();
+    let allocator = arenas.acquire();
     let source_type = match module_type {
       ModuleType::JsEsm => SwcSourceType::Module,
       ModuleType::JsDynamic => SwcSourceType::CommonJs,
