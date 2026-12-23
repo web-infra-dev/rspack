@@ -643,28 +643,54 @@ async fn parent_chmod_0o700_recovers_child_directory_watch_and_scan() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn native_file_watch_under_unsearchable_dir_reports_change_after_chmod() {
+fn enforces_noexec_dir(root: &rspack_paths::Utf8Path) -> bool {
+  let probe = root.join("noexec_probe");
+  let child = probe.join("child");
+  fs::create_dir_all(&child).expect("create probe");
+  let _restore = RestorePermissionsOnDrop(probe.clone(), 0o700);
+  fs::set_permissions(&probe, fs::Permissions::from_mode(0o600)).expect("chmod probe 0o600");
+  fs::symlink_metadata(&child).is_err()
+}
+
+#[cfg(unix)]
+fn permissions_event(path: &rspack_paths::Utf8Path) -> notify::Event {
   use notify::{
     Event, EventKind,
     event::{MetadataKind, ModifyKind},
   };
+  Event::new(EventKind::Modify(ModifyKind::Metadata(
+    MetadataKind::Permissions,
+  )))
+  .add_path(path.as_std_path().to_path_buf())
+}
+
+#[cfg(unix)]
+async fn watch_and_scan_files(
+  analyzer: &mut rspack_watcher::testing::DirectoryAnalyzer,
+  files: &[&rspack_paths::Utf8Path],
+  start: SystemTime,
+) {
+  let add = files.iter().map(intern).collect();
+  analyzer
+    .update((add, vec![]), (vec![], vec![]), (vec![], vec![]))
+    .await
+    .expect("watch files");
+  analyzer.scan(start);
+  tokio::time::sleep(Duration::from_millis(80)).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn native_file_watch_under_unsearchable_dir_reports_change_after_chmod() {
   use rspack_watcher::testing::DirectoryAnalyzer;
 
   let tmp = tempfile::tempdir().expect("create tempdir");
   let root = tmp
     .path()
     .canonicalize()
-    .expect("canonicalize tempdir")
+    .expect("canonicalize")
     .assert_utf8();
-
-  let probe_dir = root.join("probe");
-  fs::create_dir(&probe_dir).expect("create probe dir");
-  let probe_file = probe_dir.join("file.js");
-  fs::write(&probe_file, "ok").expect("write probe file");
-  let _restore_probe = RestorePermissionsOnDrop(probe_dir.clone(), 0o700);
-  fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o600)).expect("chmod probe 0o600");
-  if fs::symlink_metadata(&probe_file).is_ok() {
+  if !enforces_noexec_dir(&root) {
     return;
   }
 
@@ -675,33 +701,18 @@ async fn native_file_watch_under_unsearchable_dir_reports_change_after_chmod() {
   let build_start = SystemTime::now();
   let _ = fs::read_to_string(&theme).expect("read theme v1");
   fs::write(&theme, "v2").expect("write theme v2");
-
   let _restore_dir = RestorePermissionsOnDrop(dir.clone(), 0o700);
   fs::set_permissions(&dir, fs::Permissions::from_mode(0o600)).expect("chmod src 0o600");
 
   let mut analyzer = DirectoryAnalyzer::default();
-  analyzer
-    .update(
-      (vec![intern(&theme)], vec![]),
-      (vec![], vec![]),
-      (vec![], vec![]),
-    )
-    .await
-    .expect("watch theme under 0o600 src");
-  analyzer.scan(build_start);
-  tokio::time::sleep(Duration::from_millis(80)).await;
+  watch_and_scan_files(&mut analyzer, &[&theme], build_start).await;
 
   fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("restore src 0o700");
-  analyzer.on_native_event(
-    Event::new(EventKind::Modify(ModifyKind::Metadata(
-      MetadataKind::Permissions,
-    )))
-    .add_path(dir.as_std_path().to_path_buf()),
-  );
+  analyzer.on_native_event(permissions_event(&dir));
 
   let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
     .await
-    .expect("timed out waiting for theme.js recovery batch after chmod 0o700");
+    .expect("timed out waiting for theme.js recovery batch");
   let theme_p = intern(&theme);
   assert!(
     batch
@@ -712,7 +723,7 @@ async fn native_file_watch_under_unsearchable_dir_reports_change_after_chmod() {
         .raw
         .iter()
         .any(|(p, k)| p == &theme_p && matches!(k, FsEventKind::Create | FsEventKind::Change)),
-    "expected Create/Change in deps and raw after chmod 0o700, got deps={:?}, raw={:?}",
+    "expected Create/Change after chmod 0o700, got deps={:?}, raw={:?}",
     batch.dependencies,
     batch.raw
   );
@@ -720,19 +731,66 @@ async fn native_file_watch_under_unsearchable_dir_reports_change_after_chmod() {
     !batch
       .dependencies
       .contains(&(theme_p.clone(), FsEventKind::Remove))
-      && !batch.raw.contains(&(theme_p, FsEventKind::Remove)),
-    "must not emit Remove for existing theme.js, got deps={:?}, raw={:?}",
-    batch.dependencies,
-    batch.raw
+      && !batch.raw.contains(&(theme_p, FsEventKind::Remove))
   );
   let (files, _) = analyzer.collect_time_info_entries();
+  assert!(matches!(
+    find_entry(&files, &theme),
+    Some(TimeInfoEntry::Entry { .. })
+  ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn grandparent_chmod_recovers_unreadable_descendant_with_watched_middle_dir() {
+  use rspack_watcher::testing::DirectoryAnalyzer;
+
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  if !enforces_noexec_dir(&root) {
+    return;
+  }
+
+  let a = root.join("a");
+  let b = a.join("b");
+  let c = b.join("c");
+  let anchor_a = a.join("anchor.js");
+  let middle_file = b.join("keep.js");
+  let deep_file = c.join("deep.js");
+  fs::create_dir_all(&c).expect("create a/b/c");
+  fs::write(&anchor_a, "anchor").expect("write anchor.js");
+  fs::write(&middle_file, "keep").expect("write keep.js");
+  fs::write(&deep_file, "deep").expect("write deep.js");
+  let _restore_a = RestorePermissionsOnDrop(a.clone(), 0o700);
+
+  let mut analyzer = DirectoryAnalyzer::default();
+  watch_and_scan_files(&mut analyzer, &[&anchor_a, &middle_file], SystemTime::now()).await;
+
+  fs::set_permissions(&a, fs::Permissions::from_mode(0o600)).expect("chmod a 0o600");
+  watch_and_scan_files(&mut analyzer, &[&deep_file], SystemTime::now()).await;
+
+  fs::set_permissions(&a, fs::Permissions::from_mode(0o700)).expect("restore a 0o700");
+  analyzer.on_native_event(permissions_event(&a));
+
+  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("timed out waiting for deep.js recovery after grandparent chmod");
+  let deep_p = intern(&deep_file);
   assert!(
-    matches!(
-      find_entry(&files, &theme),
-      Some(TimeInfoEntry::Entry { .. })
-    ),
-    "expected Entry for {} after chmod 0o700, got {:?}",
-    theme.as_str(),
-    find_entry(&files, &theme)
+    batch
+      .dependencies
+      .iter()
+      .any(|(p, k)| p == &deep_p && matches!(k, FsEventKind::Create | FsEventKind::Change)),
+    "expected deep.js recovery event, got deps={:?}",
+    batch.dependencies
   );
+  let (files, _) = analyzer.collect_time_info_entries();
+  assert!(matches!(
+    find_entry(&files, &deep_file),
+    Some(TimeInfoEntry::Entry { .. })
+  ));
 }

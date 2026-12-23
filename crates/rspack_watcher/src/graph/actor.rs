@@ -411,7 +411,7 @@ fn handle_os_event(
                 kind: super::types::ChangeKind::Change,
               });
           }
-          engine.recover_unreadable_under(&dir_path, true);
+          engine.recover_unreadable_under(&dir_path);
           if notify_dir {
             flush_and_dispatch(engine, on_error);
           } else if let Err(errs) = engine.event_source.flush_plan() {
@@ -556,7 +556,7 @@ fn handle_entry_stat_completed(
       engine.sweep_missing_ancestors(&norm);
     }
   } else if is_present_dir {
-    engine.recover_unreadable_under(&norm, true);
+    engine.recover_unreadable_under(&norm);
     if completed.flags.explicit_remove
       && let Some(&replaced_dir_id) = engine.dir_by_path.get(&norm)
     {
@@ -688,7 +688,7 @@ pub(crate) fn handle_scan_completed(
     && !engine.unreadable_dirs.is_empty()
     && let Some(dir_path) = engine.dirs.get(dir_id).map(|dw| dw.path.clone())
   {
-    engine.recover_unreadable_under(&dir_path, false);
+    engine.recover_unreadable_children(&dir_path);
   }
   flush_and_dispatch(engine, on_error);
 

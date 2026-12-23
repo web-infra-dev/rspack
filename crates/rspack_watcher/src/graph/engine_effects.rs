@@ -135,28 +135,44 @@ impl WatcherEngine {
     self.attach_parent_guard(dir_id, gone);
   }
 
-  pub(crate) fn recover_unreadable_under(
-    &mut self,
-    changed_dir: &InternedPath,
-    restart_in_flight: bool,
-  ) {
+  /// Recovers any unreadable directory at or below `changed_dir` after a native OS event.
+  pub(crate) fn recover_unreadable_under(&mut self, changed_dir: &InternedPath) {
     if self.unreadable_dirs.is_empty() {
       return;
     }
     let norm = normalize_dir_path(changed_dir);
-    let Some(indexed) = self.unreadable_recovery_index.get(&norm) else {
-      return;
-    };
-    let candidates: Vec<DirId> = indexed
+    let candidates: Vec<DirId> = self
+      .unreadable_dirs
       .iter()
       .copied()
       .filter(|&id| {
         self
           .dirs
           .get(id)
-          .is_some_and(|dw| restart_in_flight || !dw.scan.is_scanning())
+          .is_some_and(|dw| dw.path == norm || dw.path.as_path().starts_with(norm.as_path()))
       })
       .collect();
+    self.try_recover_unreadable_dirs(candidates);
+  }
+
+  /// Recovers direct unreadable children of `parent_dir` after a completed directory scan.
+  pub(crate) fn recover_unreadable_children(&mut self, parent_dir: &InternedPath) {
+    if self.unreadable_dirs.is_empty() {
+      return;
+    }
+    let norm = normalize_dir_path(parent_dir);
+    let Some(indexed) = self.unreadable_by_parent.get(&norm) else {
+      return;
+    };
+    let candidates: Vec<DirId> = indexed
+      .iter()
+      .copied()
+      .filter(|&id| self.dirs.get(id).is_some_and(|dw| !dw.scan.is_scanning()))
+      .collect();
+    self.try_recover_unreadable_dirs(candidates);
+  }
+
+  fn try_recover_unreadable_dirs(&mut self, candidates: Vec<DirId>) {
     for dir_id in candidates {
       let Some((path, has_os_watch, is_scanning)) = self.dirs.get(dir_id).map(|dw| {
         (

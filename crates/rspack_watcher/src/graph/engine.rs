@@ -68,7 +68,7 @@ pub(crate) struct WatcherEngine {
   pub(crate) dirs: SlotMap<DirId, DirNode>,
   pub(crate) dir_by_path: InternedPathMap<DirId>,
   pub(crate) unreadable_dirs: FxHashSet<DirId>,
-  pub(crate) unreadable_recovery_index: InternedPathMap<FxHashSet<DirId>>,
+  pub(crate) unreadable_by_parent: InternedPathMap<FxHashSet<DirId>>,
   pub(crate) subs: SlotMap<SubId, Subscription>,
 
   pub(crate) logical_files: LogicalPathMap<LogicalSub>,
@@ -117,7 +117,7 @@ impl WatcherEngine {
       dirs: SlotMap::with_key(),
       dir_by_path: InternedPathMap::default(),
       unreadable_dirs: FxHashSet::default(),
-      unreadable_recovery_index: InternedPathMap::default(),
+      unreadable_by_parent: InternedPathMap::default(),
       subs: SlotMap::with_key(),
       logical_files: LogicalPathMap::default(),
       logical_dirs: LogicalPathMap::default(),
@@ -497,10 +497,9 @@ impl WatcherEngine {
     }
   }
 
-  fn unreadable_index_keys(path: &InternedPath) -> [Option<InternedPath>; 2] {
+  fn unreadable_parent_key(path: &InternedPath) -> Option<InternedPath> {
     let norm = normalize_dir_path(path);
-    let parent = DirNode::owner_path(&norm).filter(|p| p != &norm);
-    [Some(norm), parent]
+    DirNode::owner_path(&norm).filter(|p| p != &norm)
   }
 
   pub(crate) fn set_dir_unreadable(&mut self, dir_id: DirId, unreadable: bool) -> bool {
@@ -508,14 +507,16 @@ impl WatcherEngine {
       if !self.unreadable_dirs.insert(dir_id) {
         return false;
       }
-      if let Some(path) = self.dirs.get(dir_id).map(|dw| dw.path.clone()) {
-        for key in Self::unreadable_index_keys(&path).into_iter().flatten() {
-          self
-            .unreadable_recovery_index
-            .entry(key)
-            .or_default()
-            .insert(dir_id);
-        }
+      if let Some(key) = self
+        .dirs
+        .get(dir_id)
+        .and_then(|dw| Self::unreadable_parent_key(&dw.path))
+      {
+        self
+          .unreadable_by_parent
+          .entry(key)
+          .or_default()
+          .insert(dir_id);
       }
       true
     } else {
@@ -523,19 +524,19 @@ impl WatcherEngine {
         return false;
       }
       if let Some(path) = self.dirs.get(dir_id).map(|dw| dw.path.clone()) {
-        self.remove_unreadable_index(dir_id, &path);
+        self.remove_unreadable_parent(dir_id, &path);
       }
       true
     }
   }
 
-  fn remove_unreadable_index(&mut self, dir_id: DirId, path: &InternedPath) {
-    for key in Self::unreadable_index_keys(path).into_iter().flatten() {
-      if let Some(ids) = self.unreadable_recovery_index.get_mut(&key) {
-        ids.remove(&dir_id);
-        if ids.is_empty() {
-          self.unreadable_recovery_index.remove(&key);
-        }
+  fn remove_unreadable_parent(&mut self, dir_id: DirId, path: &InternedPath) {
+    if let Some(key) = Self::unreadable_parent_key(path)
+      && let Some(ids) = self.unreadable_by_parent.get_mut(&key)
+    {
+      ids.remove(&dir_id);
+      if ids.is_empty() {
+        self.unreadable_by_parent.remove(&key);
       }
     }
   }
@@ -546,7 +547,7 @@ impl WatcherEngine {
     };
     self.dir_by_path.remove(&dw.path);
     if self.unreadable_dirs.remove(&dir_id) {
-      self.remove_unreadable_index(dir_id, &dw.path);
+      self.remove_unreadable_parent(dir_id, &dw.path);
     }
     dw.scan.cancel();
     if let Some(os_id) = dw.os_watch.take() {
