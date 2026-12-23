@@ -371,8 +371,12 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
 
     code_generation(&mut compilation, modules.clone()).await?;
     let plugin_driver = compilation.plugin_driver.clone();
-    process_modules_runtime_requirements(&mut compilation, modules.clone(), plugin_driver.clone())
-      .await?;
+    process_modules_runtime_requirements(
+      &mut compilation,
+      modules.iter().copied().collect(),
+      plugin_driver.clone(),
+    )
+    .await?;
     process_chunks_runtime_requirements(
       &mut compilation,
       FxHashSet::from_iter([chunk_ukey]),
