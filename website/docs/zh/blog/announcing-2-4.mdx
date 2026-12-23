@@ -1,5 +1,5 @@
 ---
-description: 'Rspack 2.4 发布：默认启用 compact-hashed ID 与新版缓存后端，带来更深入的 lazy barrel 转发、更精简的函数调用输出、更精准的 ESM Tree Shaking，以及 module.rules[].as、按资源配置 devtool 数组和 HMR 稳定性改进。'
+description: 'Rspack 2.4 提升了 lazy barrel 的构建性能，改进了 ESM 命名空间的 tree shaking，并通过默认启用 compact-hashed ID 和精简函数调用代码减小产物体积。'
 date:
 sidebar: false
 authors:
@@ -40,19 +40,22 @@ _2026 年 12 月 日_
 {/* TODO: 替换为 2.4 正式版 Banner 图 */}
 ![](https://assets.rspack.rs/rspack/rspack-banner-v2.4.png)
 
-Rspack 2.4 现已发布！本次更新默认启用了 compact-hashed ID 和新版缓存后端，通过更深入的 lazy barrel 转发、更精简的函数调用代码生成与更精准的 ESM 命名空间 Tree Shaking 进一步优化构建性能和产物体积，并带来了 `module.rules[].as`、按资源类型配置的 `devtool` 数组以及 HMR 稳定性改进。
+Rspack 2.4 现已发布！使用 lazy barrel 时，即使图标库通过多层 `export *` 转发导出，Rspack 也能跳过未使用的图标模块，加快构建。对于通过常量键访问的 ESM 命名空间，Rspack 现在能更精准地识别用到的导出。默认启用的 compact-hashed ID 和更精简的函数调用代码也进一步减小了产物体积。
+
+本次更新还默认启用了新版缓存后端，改进了并行 loader 的任务调度和 HMR 的稳定性。你还可以用 `module.rules[].as` 改写规则匹配路径，分别为 JavaScript 和 CSS 配置 `devtool`。
 
 ---
 
 值得关注的变更如下：
 
-- [默认启用 compact-hashed ID](#compact-hashed-ids)
-- [默认启用新版缓存后端](#new-cache-backend)
 - [性能与产物体积优化](#performance)
-  - [Lazy barrel 跨 `export *` 转发](#lazy-barrel)
+  - [提升 lazy barrel 构建性能](#lazy-barrel)
+  - [更多 tree shaking 优化](#tree-shaking)
+  - [默认启用 compact-hashed ID](#compact-hashed-ids)
   - [更精简的函数调用输出](#smaller-function-calls)
-  - [更精准的 ESM 命名空间 Tree Shaking](#tree-shaking)
+  - [默认启用新版缓存后端](#new-cache-backend)
   - [默认磁盘输出改用原生文件系统](#native-fs-emit)
+  - [直接向 worker 分发 loader 任务](#parallel-loaders)
 - [新特性](#new-features)
   - [使用 `module.rules[].as` 改写匹配路径](#rules-as)
   - [按资源类型配置 `devtool` 数组](#devtool-arrays)
@@ -64,7 +67,47 @@ Rspack 2.4 现已发布！本次更新默认启用了 compact-hashed ID 和新�
   - [Rstest](#rstest)
   - [Rspress](#rspress)
 
-## 默认启用 compact-hashed ID \{#compact-hashed-ids}
+## 性能与产物体积优化 \{#performance}
+
+{/* TODO: 如后续有 2.3 -> 2.4 的整体构建耗时 / 内存 / 产物体积基准数据，可在此补充 */}
+
+### 提升 lazy barrel 构建性能 \{#lazy-barrel}
+
+@hai-x
+
+{/* TODO @hai-x 请补充一个多层 export * 的 lazy barrel benchmark 用例，对比 Rspack 2.3 和 2.4 的构建耗时及实际构建的模块数。 */}
+
+此前，当一个无副作用（`sideEffects: false`）的 barrel 文件通过 `export *` 再次导出另一个 barrel 时，即使入口只导入了一个符号，Rspack 也会向内层 barrel 请求全部导出，导致大量未使用的模块被构建。
+
+Rspack 2.4 现支持在 lazy barrel 模式下将实际请求的导出名称沿 `export *` 链路向内传播（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）。对于图标库、组件库等存在多层 barrel 重导出的场景，未用到的模块将保持延迟状态，跳过解析与分析：
+
+```js
+// index.js
+import { Bolt } from './icons';
+render(Bolt);
+
+// icons/index.js (sideEffects: false)
+export * from './all';
+
+// icons/all.js (sideEffects: false)
+export { default as Bolt } from './Bolt'; // 正常构建
+export { default as Camera } from './Camera'; // 跳过解析与分析
+```
+
+### 更多 tree shaking 优化 \{#tree-shaking}
+
+@JSerFeng
+
+继续使用上面的图标库。如果改用命名空间导入，并通过局部常量 `key` 选择图标，Rspack 2.4 能追踪到 `key` 的值是 `'Bolt'`，因此只将 `Bolt` 标记为已使用。只要其他地方没有用到 `Camera`，它就可以从产物中移除（[#17027](https://github.com/web-infra-dev/rspack/pull/17027)）。
+
+```js
+import * as Icons from './icons';
+
+const key = 'Bolt';
+render(Icons[key]);
+```
+
+### 默认启用 compact-hashed ID \{#compact-hashed-ids}
 
 @LingyuCoder
 
@@ -101,7 +144,32 @@ export default {
 };
 ```
 
-## 默认启用新版缓存后端 \{#new-cache-backend}
+### 更精简的函数调用输出 \{#smaller-function-calls}
+
+@hai-x
+
+调用从外部模块导入的函数时，打包产物通常会生成 `(0, mod.fn)()` 包裹，以确保被调函数的 `this` 不指向模块导出对象。但大多数工具函数、React hooks 以及 `jsx()` 等并不依赖 `this`，这层包裹不仅增加了每个调用点的体积，也让压缩器难以进一步优化。
+
+Rspack 现对 ESM 与 CommonJS 导出函数进行 `this` 引用分析，对不依赖 `this` 的导入函数调用直接移除 `(0, ...)` 包裹（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）：
+
+```js
+// 输入
+import { format } from './utils'; // ESM
+import { useState } from 'react'; // CommonJS
+
+format(1);
+useState(0);
+
+// 优化前
+(0, _utils__rspack_import_0.format)(1);
+(0, react.useState)(0);
+
+// 优化后
+_utils__rspack_import_0.format(1);
+react.useState(0);
+```
+
+### 默认启用新版缓存后端 \{#new-cache-backend}
 
 @ahabhgk @intellild
 
@@ -145,77 +213,35 @@ export default {
 };
 ```
 
-## 性能与产物体积优化 \{#performance}
-
-{/* TODO: 如后续有 2.3 -> 2.4 的整体构建耗时 / 内存 / 产物体积基准数据，可在此补充 */}
-
-### Lazy barrel 跨 `export *` 转发 \{#lazy-barrel}
-
-@hai-x
-
-此前，当一个无副作用（`sideEffects: false`）的 barrel 文件通过 `export *` 再次导出另一个 barrel 时，即使入口只导入了一个符号，Rspack 也会向内层 barrel 请求全部导出，导致大量未使用的模块被构建。
-
-Rspack 2.4 现支持在 lazy barrel 模式下将实际请求的导出名称沿 `export *` 链路向内传播（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）。对于图标库、组件库等存在多层 barrel 重导出的场景，未用到的模块将保持延迟状态，跳过解析与分析：
-
-```js
-// index.js
-import { SearchOutlined } from './icons';
-
-// icons/index.js (sideEffects: false)
-export * from './all';
-
-// icons/all.js (sideEffects: false)
-export { default as SearchOutlined } from './SearchOutlined'; // 正常构建
-export { default as PlusOutlined } from './PlusOutlined'; // 跳过解析与分析
-```
-
-### 更精简的函数调用输出 \{#smaller-function-calls}
-
-@hai-x @kdy1
-
-调用从外部模块导入的函数时，打包产物通常会生成 `(0, mod.fn)()` 包裹，以确保被调函数的 `this` 不指向模块导出对象。但大多数工具函数、React hooks 以及 `jsx()` 等并不依赖 `this`，这层包裹不仅增加了每个调用点的体积，也让压缩器难以进一步优化。
-
-Rspack 现对 ESM 与 CommonJS 导出函数进行 `this` 引用分析，对不依赖 `this` 的导入函数调用直接移除 `(0, ...)` 包裹（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）：
-
-```js
-// 输入
-import { format } from './utils'; // ESM
-import { useState } from 'react'; // CommonJS
-
-format(1);
-useState(0);
-
-// 优化前
-(0, _utils__rspack_import_0.format)(1);
-(0, react.useState)(0);
-
-// 优化后
-_utils__rspack_import_0.format(1);
-react.useState(0);
-```
-
-### 更精准的 ESM 命名空间 tree shaking \{#tree-shaking}
-
-@JSerFeng
-
-当通过局部 `const` 字符串变量访问 ESM 命名空间属性时，Rspack 可以追踪该 `const` 绑定对应的常量名，仅保留实际访问到的导出，其余未使用的导出可正常被 Tree Shaking 移除（[#17027](https://github.com/web-infra-dev/rspack/pull/17027)）：
-
-```js
-import * as Icons from './icons';
-
-const key = 'Camera';
-render(Icons[key]); // 仅标记 `Camera` 为已使用，`./icons` 中的其他导出可被移除
-Icons[key]();
-```
+例如，客户端和 SSR 构建都需要编译 `theme.less`。如果两次构建共享缓存，且输入、loader 配置和依赖相同，第二次构建就可以直接复用第一次生成的 CSS。修改 `THEME_VERSION` 后，`less-loader` 会重新编译，无需清空其他 loader 的缓存。
 
 ### 默认磁盘输出改用原生文件系统 \{#native-fs-emit}
 
 @LingyuCoder
 
-在原生目标平台上，使用默认磁盘输出文件系统时，Rspack 现直接通过 Rust 写入产物，不再经过 Node.js 主线程中转（[#17278](https://github.com/web-infra-dev/rspack/pull/17278)），避免了同步 JavaScript loader 与产物写盘争抢主线程的问题。
+在原生平台上，Rspack 现在默认由 Rust 直接将构建产物写入磁盘（[#17278](https://github.com/web-infra-dev/rspack/pull/17278)）。例如，同时构建客户端和服务端时，即使一个编译器的同步 JavaScript loader 占用了 Node.js 主线程，另一个编译器也能继续写入 `main.js`。
 
 > [!NOTE]
 > 原生写盘会绕过在 Rspack 加载前或 `emit` 阶段对 `node:fs` 的 monkey patch。如果你的构建或插件需要拦截产物写入，请在调用 `run()` 或 `watch()` 之前设置自定义的 `compiler.outputFileSystem`。
+
+### 直接向 worker 分发 loader 任务 \{#parallel-loaders}
+
+@intellild
+
+以前，Rust 需要通过 Node.js 主线程向 worker 线程分发 loader 任务。如果主线程正忙，即使有空闲的 worker，也得等待主线程转发下一个任务。
+
+在原生平台上，已启用并行执行的 loader 现在默认使用 [Parallel Loaders v2](/zh/guide/features/loader#parallel-loader)。Rust 直接向 worker 分发任务并接收结果，省去了主线程转发任务和结果的开销（[#17371](https://github.com/web-infra-dev/rspack/pull/17371)）。
+
+已配置 `parallel: true` 的 loader 无需修改。要为前面的 `less-loader` 开启并行执行，可以将 `use` 数组中的条目改为下面的写法。即使没有额外选项，也需要传入 `options: {}`。
+
+```diff
+  {
+    loader: 'less-loader',
++   parallel: true,
++   options: {},
+    cache: { version: process.env.THEME_VERSION },
+  },
+```
 
 ## 新特性 \{#new-features}
 
@@ -232,7 +258,7 @@ export default {
   module: {
     rules: [
       {
-        test: /\.source\.js$/,
+        test: /\.svg$/,
         type: 'asset/source',
         as: '[resource-path].txt',
       },
@@ -247,7 +273,7 @@ export default {
 };
 ```
 
-以上配置中，`example.source.js` 会先匹配第一条规则，接着按 `example.source.js.txt` 匹配第二条规则，最后按 `example.source.js.txt.processed` 匹配第三条规则，而两个 loader 实际处理的仍是原始的 `example.source.js` 文件。
+以上配置中，`bolt.svg` 会先匹配第一条规则，接着按 `bolt.svg.txt` 匹配第二条规则，最后按 `bolt.svg.txt.processed` 匹配第三条规则，而两个 loader 实际处理的仍是原始的 `bolt.svg` 文件。
 
 ### 按资源类型配置 `devtool` 数组 \{#devtool-arrays}
 
@@ -270,17 +296,22 @@ export default {
 
 @JSerFeng @ahabhgk
 
-近期我们对 HMR 和 lazy compilation 进行了一系列改造，尽量减少开发过程中触发不必要页面 full reload 的概率。
+假设页面通过 `import('./icons')` 加载了图标库。开发时，你给图标加上主题支持，Rspack 把主题代码拆到了新的 `theme.js` 中。此时浏览器已经加载了 `icons.js`，却还没有它现在依赖的 `theme.js`。
 
-例如，在热更新过程中将导入方式从 `import` 切换为 `require` 时，accept 回调只会刷新当前代码生成阶段实际产出的导入绑定，避免因访问已失效的 ESM 绑定而触发 `ReferenceError` 和整页刷新：
+近期我们改进了 HMR 处理这类变更的方式，减少了整页刷新，让你能保留已填写的表单和选中的图标。
+
+- **缩小更新范围。** 当最后一个可加载的 chunk 能唯一确定整组依赖时，Rspack 只在 `import()` 的调用处生成对这个 chunk ID 的引用。新增 `theme.js` 时，只需更新运行时的依赖映射，调用方的代码可以保持不变（[#16328](https://github.com/web-infra-dev/rspack/pull/16328)）。
+- **先加载新增依赖。** 对于已加载的 `icons.js`，HMR 会在执行 `accept` 回调前加载新增的 `theme.js`，确保更新后的图标代码能访问主题模块。
+- **避免混用不同版本的代码。** 如果另一次 `import()` 恰好与热更新同时发生，运行时会在安装 JavaScript chunk 前校验其内容哈希。版本不匹配时，运行时会尝试同步到最新构建并重新加载该 chunk（[#16585](https://github.com/web-infra-dev/rspack/pull/16585)）。
+
+我们还修复了将 `import` 改为 `require` 后的热更新问题。以前，再次修改 `./dep` 时，生成的代码可能尝试刷新已经不存在的 ESM 绑定，导致 `ReferenceError`。现在，Rspack 只会刷新当前模块实际生成的导入绑定（[#17331](https://github.com/web-infra-dev/rspack/pull/17331)）。
 
 ```js
-// 热更新前使用 ESM import，热更新中切换为 require
-const { value } = require('./dep');
+render(require('./dep').value);
 
 if (import.meta.webpackHot) {
   import.meta.webpackHot.accept('./dep', () => {
-    render(value); // 正常完成热更新，不再触发整页刷新
+    render(require('./dep').value);
   });
 }
 ```
