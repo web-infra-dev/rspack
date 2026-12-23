@@ -240,7 +240,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     parse_context: ParseContext<'a>,
   ) -> Result<TWithDiagnosticArray<ParseResult>> {
     let ParseContext {
-      arenas,
+      allocator_pool,
       source,
       module_type,
       module_layer,
@@ -296,7 +296,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       .and_then(|options| options.jsx)
       .unwrap_or(false);
 
-    let allocator = arenas.acquire();
+    let allocator_guard = allocator_pool.get();
     let source_type = match module_type {
       ModuleType::JsEsm => SwcSourceType::Module,
       ModuleType::JsDynamic => SwcSourceType::CommonJs,
@@ -307,7 +307,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       tokens,
       diagnostics: parse_diagnostics,
     } = Parser::init(
-      &allocator,
+      &allocator_guard,
       source_string.as_ref(),
       Options {
         source_type,

@@ -27,22 +27,25 @@ use crate::{
 
 /// SWC arenas shared by the modules in one graph repair.
 #[derive(Debug, Default)]
-pub struct ParseArenas {
+pub struct AllocatorPool {
   // Some build contexts (e.g. concatenated modules) never parse JavaScript.
   #[debug(skip)]
-  workers: OnceLock<Box<ThreadLocal<Cell<Allocator>>>>,
+  allocators: OnceLock<Box<ThreadLocal<Cell<Allocator>>>>,
 }
 
-impl ParseArenas {
-  pub fn acquire(&self) -> impl Deref<Target = Allocator> {
-    let slot = self.workers.get_or_init(Default::default).get_or_default();
+impl AllocatorPool {
+  pub fn get(&self) -> impl Deref<Target = Allocator> {
+    let slot = self
+      .allocators
+      .get_or_init(Default::default)
+      .get_or_default();
     // Leave a fresh allocator in the slot in case parsing reenters this worker.
-    scopeguard::guard(slot.take(), move |mut arena| {
-      arena.reset();
+    scopeguard::guard(slot.take(), move |mut allocator| {
+      allocator.reset();
       // Reset keeps the largest chunk. Avoid retaining an unusually large
       // module's allocation on each worker for the rest of the build.
-      if arena.allocated_bytes() <= 512 * 1024 {
-        slot.set(arena);
+      if allocator.allocated_bytes() <= 512 * 1024 {
+        slot.set(allocator);
       }
     })
   }
@@ -50,7 +53,7 @@ impl ParseArenas {
 
 #[derive(Debug)]
 pub struct ParseContext<'a> {
-  pub arenas: &'a ParseArenas,
+  pub allocator_pool: &'a AllocatorPool,
   pub source: BoxSource,
   pub module_context: &'a Context,
   pub module_identifier: ModuleIdentifier,

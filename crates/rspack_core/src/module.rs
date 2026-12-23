@@ -38,7 +38,7 @@ use crate::{
 
 #[derive(Debug)]
 pub struct BuildContext {
-  pub parse_arenas: crate::ParseArenas,
+  pub allocator_pool: crate::AllocatorPool,
   pub compiler_id: CompilerId,
   pub compilation_id: CompilationId,
   pub compiler_options: Arc<CompilerOptions>,
