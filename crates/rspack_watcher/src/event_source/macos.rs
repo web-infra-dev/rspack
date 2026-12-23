@@ -1,4 +1,4 @@
-#![cfg_attr(not(any(target_os = "macos", feature = "testing")), allow(dead_code))]
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::sync::{Arc, Mutex};
 
