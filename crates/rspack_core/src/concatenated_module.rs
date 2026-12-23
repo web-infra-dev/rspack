@@ -608,20 +608,16 @@ impl ConcatenatedModule {
 
   fn create_identifier(
     root_module_ctxt: &RootModuleContext,
-    modules: &Vec<ConcatenatedInnerModule>,
+    modules: &[ConcatenatedInnerModule],
     hash_function: Option<HashFunction>,
   ) -> String {
-    let mut identifiers = vec![];
-    for m in modules {
-      identifiers.push(m.shorten_id.as_str());
-    }
     let mut hash = RspackHasher::new(&hash_function.unwrap_or(HashFunction::MD4));
-    if let Some(id) = identifiers.first() {
-      hash.write(id.as_bytes());
-    }
-    for id in identifiers.iter().skip(1) {
-      hash.write(b" ");
-      hash.write(id.as_bytes());
+    if let Some((first, rest)) = modules.split_first() {
+      hash.write(first.shorten_id.as_bytes());
+      for module in rest {
+        hash.write(b" ");
+        hash.write(module.shorten_id.as_bytes());
+      }
     }
     let res = hash.digest(&HashDigest::Hex);
     format!("{}|{}", root_module_ctxt.id, res.encoded())
@@ -902,66 +898,46 @@ impl Module for ConcatenatedModule {
     let mut needed_namespace_objects = IdentifierIndexSet::default();
     let mut needed_namespace_objects_queue = VecDeque::new();
 
-    // Generate source code and analyze scopes
-    // Prepare a ReplaceSource for the final source
-    //
-    let mut all_used_names: HashSet<Atom> = RESERVED_NAMES_ATOM_SET.clone();
-
+    // Only concatenated modules generate source here. The reference list may repeat
+    // external modules, so keep the map position separate from the reference index.
     let arc_map = Arc::new(module_to_info_map);
-
-    let tmp = rspack_parallel::scope::<_, Result<_>>(|token| {
-      arc_map.iter().for_each(|(id, info)| {
-        let module_to_info_map =
-          matches!(info, ModuleInfo::Concatenated(_)).then(|| arc_map.clone());
-        let s = unsafe { token.used((&self, &compilation, runtime, id, info)) };
-        s.spawn(|(module, compilation, runtime, id, info)| async move {
-          let concatenation_scope = if let ModuleInfo::Concatenated(info) = info {
-            let info = info.as_ref();
-            Some(ConcatenationScope::new(
-              module.id,
-              module_to_info_map.expect("should have module_to_info_map for concatenated module"),
-              ConcatenatedModuleInfo {
-                index: info.index,
-                module: info.module,
-                ..Default::default()
-              },
-            ))
-          } else {
-            None
-          };
-          let updated_module_info = module
-            .analyze_module(compilation, info, runtime, concatenation_scope)
-            .await?;
-          Ok((*id, Box::new(updated_module_info)))
-        });
-      })
+    let concat_module_id = self.id;
+    let analyzed = rspack_parallel::scope::<_, Result<_>>(|token| {
+      for (position, info) in arc_map.values().enumerate() {
+        let ModuleInfo::Concatenated(info) = info else {
+          continue;
+        };
+        // SAFETY: all tasks are awaited before leaving the scope.
+        let s = unsafe { token.used((*compilation, runtime, &arc_map, info)) };
+        s.spawn(
+          move |(compilation, runtime, modules_map, info)| async move {
+            let analyzed =
+              Self::analyze_module(compilation, runtime, concat_module_id, modules_map, info)
+                .await?;
+            Ok((position, analyzed))
+          },
+        );
+      }
     })
     .await
     .into_iter()
     .map(|r| r.to_rspack_result())
     .collect::<Result<Vec<_>>>()?;
 
-    let updated_pairs = tmp.into_iter().collect::<Result<Vec<_>>>()?;
-
+    let mut all_used_names: HashSet<Atom> = RESERVED_NAMES_ATOM_SET.clone();
     let mut module_to_info_map = Arc::into_inner(arc_map).expect("reference count should be one");
-
-    for (id, module_info) in updated_pairs {
-      module_to_info_map.insert(id, *module_info);
-    }
-
-    let mut top_level_declarations = AtomSet::default();
-    let mut public_path_auto_replace: bool = false;
-    let mut static_url_replace: bool = false;
-    let mut runtime_requirements_write = CodeGenerationRuntimeRequirementsWrite::default();
-
-    for (module_info_id, _) in references_info.iter() {
-      let Some(ModuleInfo::Concatenated(info)) = module_to_info_map.get(module_info_id) else {
-        continue;
-      };
+    for result in analyzed {
+      let (position, info) = result?;
       if info.has_ast {
         all_used_names.extend(info.all_used_names.iter().cloned());
       }
+      module_to_info_map[position] = ModuleInfo::Concatenated(info);
     }
+
+    let mut top_level_declarations = AtomSet::with_capacity(module_to_info_map.len());
+    let mut public_path_auto_replace: bool = false;
+    let mut static_url_replace: bool = false;
+    let mut runtime_requirements_write = CodeGenerationRuntimeRequirementsWrite::default();
 
     let hook = &compilation
       .plugin_driver
@@ -993,7 +969,7 @@ impl Module for ConcatenatedModule {
 
           if let Some(analysis) = &info.analysis {
             for symbol in analysis.symbol_groups() {
-              let name = analysis.symbol_name(symbol);
+              let name = &symbol.name;
               let new_name = info
                 .internal_names
                 .get(name)
@@ -1213,18 +1189,24 @@ impl Module for ConcatenatedModule {
       .collect::<Vec<_>>();
 
     for (module_info_id, module_changes) in changes.iter_mut() {
-      for (name_result, (low, high)) in mem::take(module_changes) {
+      if module_changes.is_empty() {
+        continue;
+      }
+      for (name_result, _) in module_changes.iter() {
         name_result.apply_to_info(
           &mut *binding_resolver.module_to_info_map,
           &mut needed_namespace_objects,
           &mut needed_namespace_objects_queue,
         );
-        let info = binding_resolver
-          .module_to_info_map
-          .get_mut(module_info_id)
-          .and_then(|info| info.try_as_concatenated_mut())
-          .expect("should have concatenate module info");
-        let source = info.source.as_mut().expect("should have source");
+      }
+      let info = binding_resolver
+        .module_to_info_map
+        .get_mut(module_info_id)
+        .and_then(|info| info.try_as_concatenated_mut())
+        .expect("should have concatenate module info");
+      let source = info.source.as_mut().expect("should have source");
+      source.reserve_replacements(module_changes.len());
+      for (name_result, (low, high)) in mem::take(module_changes) {
         source.replace(low, high, name_result.name, None);
       }
     }
@@ -2200,89 +2182,89 @@ impl ConcatenatedModule {
     references_map.into_values().collect()
   }
 
-  /// Using `ModuleIdentifier` instead of `ModuleInfo` to work around rustc borrow checker
   async fn analyze_module(
-    &self,
     compilation: &Compilation,
-    info: &ModuleInfo,
     runtime: Option<&RuntimeSpec>,
-    concatenation_scope: Option<ConcatenationScope>,
-  ) -> Result<ModuleInfo> {
-    if let ModuleInfo::Concatenated(boxed_info) = info {
-      let info = boxed_info.as_ref();
-      let module_id = info.module;
-      let concatenation_scope =
-        concatenation_scope.expect("should have concatenation scope for concatenated module");
+    concat_module_id: ModuleIdentifier,
+    modules_map: &Arc<IdentifierIndexMap<ModuleInfo>>,
+    info: &ConcatenatedModuleInfo,
+  ) -> Result<Box<ConcatenatedModuleInfo>> {
+    let module_id = info.module;
+    let concatenation_scope = ConcatenationScope::new(
+      concat_module_id,
+      Arc::clone(modules_map),
+      ConcatenatedModuleInfo {
+        index: info.index,
+        module: module_id,
+        ..Default::default()
+      },
+    );
+    let module_graph = compilation.get_module_graph();
+    let module = module_graph
+      .module_by_identifier(&module_id)
+      .unwrap_or_else(|| panic!("should have module {module_id}"));
 
-      let module_graph = compilation.get_module_graph();
-      let module = module_graph
-        .module_by_identifier(&module_id)
-        .unwrap_or_else(|| panic!("should have module {module_id}"));
+    let mut runtime_template = compilation.runtime_template.create_module_code_template();
+    let mut code_generation_context = ModuleCodeGenerationContext {
+      compilation,
+      runtime,
+      concatenation_scope: Some(concatenation_scope),
+      runtime_template: &mut runtime_template,
+    };
+    let codegen_res = module.code_generation(&mut code_generation_context).await?;
+    let concatenation_scope = code_generation_context
+      .concatenation_scope
+      .take()
+      .expect("should have concatenation_scope");
+    drop(code_generation_context);
 
-      let mut runtime_template = compilation.runtime_template.create_module_code_template();
-      let mut code_generation_context = ModuleCodeGenerationContext {
-        compilation,
-        runtime,
-        concatenation_scope: Some(concatenation_scope),
-        runtime_template: &mut runtime_template,
-      };
-      let codegen_res = module.code_generation(&mut code_generation_context).await?;
-      let concatenation_scope = code_generation_context
-        .concatenation_scope
-        .take()
-        .expect("should have concatenation_scope");
-      drop(code_generation_context);
+    let chunk_init_fragments = codegen_res
+      .data()
+      .get::<CodeGenerationDataChunkInitFragments>()
+      .map_or_default(|fragments| fragments.inner().clone());
+    let mut runtime_requirements = *codegen_res.runtime_requirements();
 
-      let chunk_init_fragments = codegen_res
-        .data()
-        .get::<CodeGenerationDataChunkInitFragments>()
-        .map_or_default(|fragments| fragments.inner().clone());
-      let mut runtime_requirements = *codegen_res.runtime_requirements();
+    runtime_requirements.extend(*runtime_template.runtime_requirements());
 
-      runtime_requirements.extend(*runtime_template.runtime_requirements());
+    let source = codegen_res
+      .get(&SourceType::JavaScript)
+      .cloned()
+      .expect("should have javascript source");
+    let source_code = source.source().into_string_lossy();
+    let mut module_info = concatenation_scope.current_module;
 
-      let source = codegen_res
-        .get(&SourceType::JavaScript)
-        .cloned()
-        .expect("should have javascript source");
-      let source_code = source.source().into_string_lossy();
-      let mut module_info = concatenation_scope.current_module;
+    let jsx = module
+      .as_ref()
+      .downcast_ref::<NormalModule>()
+      .and_then(|normal_module| normal_module.get_parser_options(&compilation.options.module))
+      .and_then(|options| {
+        options
+          .get_javascript()
+          .and_then(|js_options| js_options.jsx)
+      })
+      .unwrap_or(false);
 
-      let jsx = module
-        .as_ref()
-        .downcast_ref::<NormalModule>()
-        .and_then(|normal_module| normal_module.get_parser_options(&compilation.options.module))
-        .and_then(|options| {
-          options
-            .get_javascript()
-            .and_then(|js_options| js_options.jsx)
-        })
-        .unwrap_or(false);
-
-      analyze_module_scope(source_code.as_ref(), jsx, &mut module_info)?;
-      let result_source = ReplaceSource::new(source);
-      module_info.runtime_requirements = runtime_requirements;
-      if let Some(runtime_requirements_write) = codegen_res
-        .data()
-        .get::<CodeGenerationRuntimeRequirementsWrite>()
-      {
-        module_info.runtime_requirements_write = runtime_requirements_write.runtime_requirements;
-      }
-      module_info.source = Some(result_source);
-      module_info.chunk_init_fragments = chunk_init_fragments;
-      if let Some(CodeGenerationPublicPathAutoReplace(true)) = codegen_res
-        .data()
-        .get::<CodeGenerationPublicPathAutoReplace>(
-      ) {
-        module_info.public_path_auto_replacement = Some(true);
-      }
-      if codegen_res.data().contains::<URLStaticMode>() {
-        module_info.static_url_replacement = true;
-      }
-      Ok(ModuleInfo::Concatenated(Box::new(module_info)))
-    } else {
-      Ok(info.clone())
+    analyze_module_scope(source_code.as_ref(), jsx, &mut module_info)?;
+    let result_source = ReplaceSource::new(source);
+    module_info.runtime_requirements = runtime_requirements;
+    if let Some(runtime_requirements_write) = codegen_res
+      .data()
+      .get::<CodeGenerationRuntimeRequirementsWrite>()
+    {
+      module_info.runtime_requirements_write = runtime_requirements_write.runtime_requirements;
     }
+    module_info.source = Some(result_source);
+    module_info.chunk_init_fragments = chunk_init_fragments;
+    if let Some(CodeGenerationPublicPathAutoReplace(true)) = codegen_res
+      .data()
+      .get::<CodeGenerationPublicPathAutoReplace>(
+    ) {
+      module_info.public_path_auto_replacement = Some(true);
+    }
+    if codegen_res.data().contains::<URLStaticMode>() {
+      module_info.static_url_replacement = true;
+    }
+    Ok(Box::new(module_info))
   }
 
   /// A missing name is readable as `undefined`, but must not become an own star-export property.

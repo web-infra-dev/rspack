@@ -26,7 +26,6 @@ use crate::{
   ModuleIdentifier, ModuleRef,
 };
 
-// TODO Here request can be used Atom
 pub type ImportVarMap = HashMap<(Option<ModuleIdentifier>, bool), String /* import_var */>;
 
 pub type BuildDependency = (
