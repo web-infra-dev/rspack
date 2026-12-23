@@ -475,3 +475,91 @@ async fn bulk_removing_missing_under_shared_symlink_hop_preserves_remaining_watc
   assert_eq!(watcher.index_sizes(), (0, 0));
   watcher.close().await.expect("close");
 }
+
+#[tokio::test]
+async fn async_batch_adding_sibling_under_ignored_hop_converges_after_mid_batch_switch() {
+  use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  };
+
+  use rspack_watcher::{FsWatcherIgnored, IgnoredFn};
+
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("root").assert_utf8();
+  let dir_a = root.join("pkg-a");
+  let dir_b = root.join("pkg-b");
+  fs::create_dir(&dir_a).expect("mkdir pkg-a");
+  fs::create_dir(&dir_b).expect("mkdir pkg-b");
+
+  let a_in_a = dir_a.join("a.js");
+  let b_in_a = dir_a.join("b.js");
+  let a_in_b = dir_b.join("a.js");
+  let b_in_b = dir_b.join("b.js");
+  for p in [&a_in_a, &b_in_a, &a_in_b, &b_in_b] {
+    fs::write(p, "init").expect("write file");
+    age_file(p);
+  }
+  let current = root.join("current");
+  let staged = root.join(".next");
+  symlink(&dir_a, &current).expect("current -> pkg-a");
+  #[cfg(target_os = "macos")]
+  tokio::time::sleep(Duration::from_millis(500)).await;
+
+  let logical_a = current.join("a.js");
+  let logical_b = current.join("b.js");
+  let current_str = current.to_string();
+  let b_str = logical_b.to_string();
+  let flip_armed = Arc::new(AtomicBool::new(false));
+  let flip_cb = Arc::clone(&flip_armed);
+  let dir_b_cb = dir_b.clone();
+  let current_cb = current.clone();
+  let staged_cb = staged.clone();
+
+  let ignored_fn: IgnoredFn = Arc::new(move |p: String| {
+    let matched = p == current_str;
+    let should_flip = p == b_str && flip_cb.swap(false, Ordering::SeqCst);
+    let (dir_b, current, staged) = (dir_b_cb.clone(), current_cb.clone(), staged_cb.clone());
+    Box::pin(async move {
+      if should_flip {
+        let _ = fs::remove_file(&staged);
+        symlink(&dir_b, &staged).expect("stage current -> pkg-b");
+        fs::rename(&staged, &current).expect("switch current -> pkg-b mid-batch");
+      }
+      matched
+    })
+  });
+
+  let watcher = new_follow_watcher(FsWatcherIgnored::Function(ignored_fn));
+  let (tx, mut rx) = mpsc::unbounded_channel();
+
+  watch_files(&watcher, &tx, &[&logical_a], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  while rx.try_recv().is_ok() {}
+
+  // Arm mid-batch switch of ignored `current` from A -> B while adding `current/b.js`.
+  flip_armed.store(true, Ordering::SeqCst);
+  watch_files(&watcher, &tx, &[&logical_b], &[]).await;
+
+  // Next empty-delta watch() must detect `current` switched to B and converge both a.js and b.js.
+  watch_files(&watcher, &tx, &[], &[]).await;
+  tokio::time::sleep(Duration::from_millis(150)).await;
+  while rx.try_recv().is_ok() {}
+
+  fs::write(&a_in_a, "stale-a").expect("edit A/a.js");
+  fs::write(&b_in_a, "stale-b").expect("edit A/b.js");
+  let stale = timeout(Duration::from_millis(250), rx.recv()).await;
+  assert!(
+    stale.is_err(),
+    "old targets under pkg-a must stay quiet: {stale:?}"
+  );
+
+  fs::write(&a_in_b, "new-a").expect("edit B/a.js");
+  expect_batch(&mut rx, &[&logical_a], "retained a.js must rebind to pkg-b").await;
+  fs::write(&b_in_b, "new-b").expect("edit B/b.js");
+  expect_batch(&mut rx, &[&logical_b], "added b.js must follow pkg-b").await;
+
+  watch_files(&watcher, &tx, &[], &[&logical_a, &logical_b]).await;
+  assert_eq!(watcher.index_sizes(), (0, 0));
+  watcher.close().await.expect("close");
+}

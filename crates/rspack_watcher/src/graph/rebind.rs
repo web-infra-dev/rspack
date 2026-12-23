@@ -219,9 +219,9 @@ pub(crate) type BatchLinkResolution = (
 #[inline(never)]
 pub(crate) async fn resolve_links_batch(
   requests: Vec<(LogicalKind, LogicalPath)>,
+  mut resolver: LinkResolver,
 ) -> BatchLinkResolution {
   super::run_blocking(move || {
-    let mut resolver = LinkResolver::default();
     let mut results = Vec::with_capacity(requests.len());
     let mut seen_hops = InternedPathSet::default();
     let mut hop_updates = Vec::new();
@@ -288,7 +288,17 @@ impl WatcherEngine {
 
   pub(crate) fn apply_hop_updates(&mut self, updates: Vec<(InternedPath, CachedHopState)>) {
     for (hop, state) in updates {
-      self.hop_resolved.insert(hop, state);
+      match self.hop_resolved.get(&hop) {
+        None => {
+          self.hop_resolved.insert(hop, state);
+        }
+        Some(prev) if *prev != state => {
+          // A shared hop diverged mid-batch between retained probing and async resolution;
+          // evicting it forces the next `watch()` to rebind every subscriber through it.
+          self.hop_resolved.remove(&hop);
+        }
+        Some(_) => {}
+      }
     }
   }
 
