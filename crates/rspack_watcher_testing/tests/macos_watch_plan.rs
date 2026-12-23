@@ -130,10 +130,10 @@ async fn macos_fs_watcher_folds_many_parents_without_errors() {
 async fn macos_folded_symlink_dirs_keep_logical_parent_watch_for_unlink() {
   // End-to-end regression for #265: under `follow_symlinks: true`, watching >20
   // symlinked directories under `workspace/links/pkg_XX -> store/pkg_XX` folds
-  // canonical targets under `store` into a single `Recursive` root, while
-  // `graph::engine`'s `ParentGuard` keeps `workspace/links` watched so unlinking
-  // a symlink (while the canonical target remains) still emits remove events and
-  // nulls its snapshot entry.
+  // canonical targets under `store` into a single `Recursive` root, while the
+  // graph engine's symlink hop watching keeps `workspace/links` watched so
+  // unlinking a symlink (while the canonical target remains) still emits remove
+  // events and nulls its snapshot entry.
   let temp = tempfile::tempdir().expect("tempdir");
   let root = temp
     .path()

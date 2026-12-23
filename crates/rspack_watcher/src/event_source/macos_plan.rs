@@ -11,8 +11,9 @@ use crate::{graph::OsWatchId, paths::os_dir_path};
 ///
 /// Because `notify 9`'s FSEvents backend sets `kFSEventStreamCreateFlagWatchRoot`
 /// and preserves `ROOT_CHANGED` events, ordinary watched directories do not need
-/// auxiliary parent watches; symlink logical parents are watched as first-class
-/// `ParentGuard` directories in `graph::engine`.
+/// auxiliary parent watches; symlink hop/parent directories are watched as
+/// first-class `DirNode`s by the graph engine (`ParentGuard` / `FileHop` /
+/// `DirHop`).
 pub(crate) fn plan_macos_watches<F>(
   watches: &SlotMap<OsWatchId, NativeWatchEntry>,
   active_os_watches: &InternedPathMap<RecursiveMode>,
