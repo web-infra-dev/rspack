@@ -414,7 +414,7 @@ impl WatcherEngine {
     }
   }
 
-  fn record_unfollowed_dir_symlink(
+  pub(crate) fn record_unfollowed_dir_symlink(
     &mut self,
     parent: DirId,
     entry_path: &InternedPath,
@@ -529,6 +529,7 @@ impl WatcherEngine {
       scope_id,
     );
 
+    let child_dir = self.subs[child_sub].dir;
     if let Some(parent_dw) = self.dirs.get_mut(parent) {
       parent_dw.clear_file(&entry_path, |rec| rec.time = None);
       parent_dw.directories.insert(
@@ -538,6 +539,15 @@ impl WatcherEngine {
           followed_real_path: real_path,
         },
       );
+    }
+
+    if let Some(sid) = scope_id
+      && self
+        .dirs
+        .get(child_dir)
+        .is_some_and(|d| d.scope != Some(sid))
+    {
+      self.reconcile_symlink_scopes();
     }
   }
 

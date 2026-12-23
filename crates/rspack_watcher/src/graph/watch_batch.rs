@@ -325,6 +325,7 @@ impl WatcherEngine {
     self.suppress_masked_attach_removals();
     self.finish_watch_removals(deferred_close, ignored_demote_paths);
     self.close_subs(deferred_sub_closes);
+    self.reconcile_symlink_scopes();
     self.recover_absent_readable_dirs();
     self.dispatch_queue.extend(deferred_initial_missing);
     let events = self.drain_dispatch();
