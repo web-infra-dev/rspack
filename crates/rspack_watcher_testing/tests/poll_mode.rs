@@ -1025,3 +1025,206 @@ async fn poll_reports_new_dependency_created_and_deleted_between_polls() {
   watcher.close().await.expect("close poll watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
+
+#[tokio::test]
+async fn poll_moving_newly_created_file_from_missing_to_files_emits_only_change() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let dir = root.join("src");
+  fs::create_dir(&dir).expect("create src");
+  let marker = dir.join("marker.js");
+  let theme = dir.join("theme.js");
+  write_with_past_mtime(&marker, "m0", 5);
+
+  let (events, mut rx) = PollRecorder::with_notifier();
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: false,
+      poll_interval: Some(250),
+      aggregate_timeout: Some(30),
+    },
+    FsWatcherIgnored::None,
+  );
+  let marker_interned = InternedPath::from(&marker);
+  let theme_interned = InternedPath::from(&theme);
+  watcher
+    .watch(
+      (vec![marker_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (vec![theme_interned.clone()].into_iter(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  let build_start = SystemTime::now();
+  watcher.pause().expect("pause watcher");
+
+  // Wait for an incremental poll scan after build_start while theme.js is still absent,
+  // advancing last_scan_finished_at >= build_start.
+  tokio::time::sleep(Duration::from_millis(320)).await;
+
+  // Generate and read theme.js, then move it from missing to files before the next poll scan.
+  fs::write(&theme, "export const theme = 'dark';").expect("create theme.js");
+  let _ = fs::read_to_string(&theme).expect("read theme.js");
+
+  events.clear();
+  watcher
+    .watch(
+      (vec![theme_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), vec![theme_interned.clone()].into_iter()),
+      build_start,
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  wait_until(&mut rx, || {
+    events.has_changed(&theme) && events.has_raw_changed(&theme)
+  })
+  .await;
+  assert!(
+    !events.has_deleted(&theme) && !events.has_raw_removed(&theme),
+    "moving a newly created file from missing to files must not emit a premature remove"
+  );
+
+  watcher
+    .watch(
+      (
+        empty_paths(),
+        vec![marker_interned, theme_interned].into_iter(),
+      ),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn poll_moving_newly_created_file_from_missing_to_files_with_unsearchable_parent_emits_only_change()
+ {
+  use std::os::unix::fs::PermissionsExt;
+
+  struct RestorePermissionsOnDrop(rspack_paths::Utf8PathBuf, u32);
+  impl Drop for RestorePermissionsOnDrop {
+    fn drop(&mut self) {
+      let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+    }
+  }
+
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+
+  let probe_dir = root.join("probe");
+  fs::create_dir(&probe_dir).expect("create probe dir");
+  let probe_file = probe_dir.join("file.js");
+  fs::write(&probe_file, "ok").expect("create probe file");
+  let _restore_probe = RestorePermissionsOnDrop(probe_dir.clone(), 0o700);
+  fs::set_permissions(&probe_dir, fs::Permissions::from_mode(0o600)).expect("chmod probe 0o600");
+  if fs::symlink_metadata(&probe_file).is_ok() {
+    // Running as root ignores 0o600 directory search restrictions.
+    return;
+  }
+
+  let dir = root.join("src");
+  fs::create_dir(&dir).expect("create src");
+  let marker = dir.join("marker.js");
+  let theme = dir.join("theme.js");
+  write_with_past_mtime(&marker, "m0", 5);
+  let _restore_dir = RestorePermissionsOnDrop(dir.clone(), 0o700);
+
+  let (events, mut rx) = PollRecorder::with_notifier();
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      follow_symlinks: false,
+      poll_interval: Some(250),
+      aggregate_timeout: Some(30),
+    },
+    FsWatcherIgnored::None,
+  );
+  let marker_interned = InternedPath::from(&marker);
+  let theme_interned = InternedPath::from(&theme);
+  watcher
+    .watch(
+      (vec![marker_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (vec![theme_interned.clone()].into_iter(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+
+  let build_start = SystemTime::now();
+  watcher.pause().expect("pause watcher");
+
+  // Wait for an incremental poll scan after build_start while theme.js is still absent.
+  tokio::time::sleep(Duration::from_millis(320)).await;
+
+  fs::write(&theme, "export const theme = 'dark';").expect("create theme.js");
+  let _ = fs::read_to_string(&theme).expect("read theme.js");
+
+  // Temporarily strip execute bit on parent dir so symlink_metadata fails with EACCES during attach.
+  fs::set_permissions(&dir, fs::Permissions::from_mode(0o600)).expect("chmod src 0o600");
+  events.clear();
+  watcher
+    .watch(
+      (vec![theme_interned.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), vec![theme_interned.clone()].into_iter()),
+      build_start,
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("restore src 0o700");
+
+  wait_until(&mut rx, || {
+    events.has_changed(&theme) && events.has_raw_changed(&theme)
+  })
+  .await;
+  assert!(
+    !events.has_deleted(&theme) && !events.has_raw_removed(&theme),
+    "permission error during attach must not emit a premature remove"
+  );
+
+  // Subsequent genuine removal must still be reported.
+  events.clear();
+  fs::remove_file(&theme).expect("remove theme.js");
+  wait_until(&mut rx, || {
+    events.has_deleted(&theme) && events.has_raw_removed(&theme)
+  })
+  .await;
+
+  watcher
+    .watch(
+      (
+        empty_paths(),
+        vec![marker_interned, theme_interned].into_iter(),
+      ),
+      (empty_paths(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  watcher.close().await.expect("close poll watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}

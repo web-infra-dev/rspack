@@ -6,12 +6,27 @@ use rspack_util::time::current_time;
 use super::{
   dir_node::{DirNode, FileLinkTarget, SymlinkFileBinding},
   dir_snapshot::FileTimeUpdate,
+  engine_effects::is_path_missing_error,
   types::{ChangeKind, DirEffect, DirEvent},
 };
 use crate::{
-  paths::normalize_dir_path,
+  paths::{normalize_dir_path, os_dir_path},
   time::{FileRecord, FileTime},
 };
+
+fn is_entry_confirmed_missing(path: &InternedPath) -> bool {
+  matches!(
+    std::fs::symlink_metadata(os_dir_path(path).as_ref()),
+    Err(err) if is_path_missing_error(&err)
+  )
+}
+
+fn is_dir_confirmed_missing(path: &InternedPath) -> bool {
+  match std::fs::metadata(os_dir_path(path).as_ref()) {
+    Ok(meta) => !meta.is_dir(),
+    Err(err) => is_path_missing_error(&err),
+  }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DirAttachScope {
@@ -155,13 +170,14 @@ impl DirNode {
         .was_removed_during_initial(&norm)
         .then_some((ChangeKind::Unlink, 0));
     }
-    if !self.directories.contains_key(&norm) && !is_missing_sub && !suppress_initial_missing {
-      if self.was_removed_since(&norm, start_time) {
-        return Some((ChangeKind::Unlink, 0));
-      }
-      if !self.scan.is_scanning() && start_time <= self.scan.last_scan_finished_at() {
-        return Some((ChangeKind::Unlink, 0));
-      }
+    if !self.directories.contains_key(&norm)
+      && !is_missing_sub
+      && !suppress_initial_missing
+      && (self.was_removed_since(&norm, start_time)
+        || (!self.scan.is_scanning() && start_time <= self.scan.last_scan_finished_at()))
+      && is_entry_confirmed_missing(entry)
+    {
+      return Some((ChangeKind::Unlink, 0));
     }
     None
   }
@@ -177,6 +193,7 @@ impl DirNode {
       if !self.scan.is_scanning()
         && !parent_has_missing_for_self
         && start_time <= self.scan.last_scan_finished_at()
+        && is_dir_confirmed_missing(&self.path)
       {
         return vec![(self.path.clone(), ChangeKind::UnlinkDir, 0)];
       }
