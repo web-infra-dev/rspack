@@ -22,12 +22,12 @@ use rspack_cacheable::{
   with::{AsCacheable, AsOption, AsPreset, AsVec},
 };
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BuildInfo, BuildMeta, CompilerOptions, ConstDependency,
-  DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyCodeGenerationRef,
-  DependencyId, DependencyLocation, DependencyRange, FactoryMeta, ImportMetaKnownProperties,
-  JavascriptParserCommonjsExportsOption, JavascriptParserOptions, ModuleIdentifier, ModuleLayer,
-  ModuleType, ParseMeta, ResourceData, ResourceIdentifier, SideEffectsBailoutItemWithSpan,
-  ValueCacheVersions,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, BoxDependency, BuildInfo, BuildMeta,
+  CompilerOptions, ConstDependency, DependenciesBlock, DependenciesBlockData, Dependency,
+  DependencyCodeGeneration, DependencyCodeGenerationRef, DependencyId, DependencyLocation,
+  DependencyRange, FactoryMeta, ImportMetaKnownProperties, JavascriptParserCommonjsExportsOption,
+  JavascriptParserOptions, ModuleIdentifier, ModuleLayer, ModuleType, ParseMeta, ResourceData,
+  ResourceIdentifier, SideEffectsBailoutItemWithSpan, ValueCacheVersions,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_util::fx_hash::FxIndexSet;
@@ -474,8 +474,8 @@ pub struct JavascriptParser<'parser> {
   // Vec<Box<T: Sized>> makes sense if T is a large type (see #3530, 1st comment).
   // #3530: https://github.com/rust-lang/rust-clippy/issues/3530
   #[allow(clippy::vec_box)]
-  blocks: Vec<Option<Box<AsyncDependenciesBlock>>>,
-  // (child, parent) pairs in reservation order. Top-level blocks have no entry.
+  blocks: Vec<Box<AsyncDependenciesBlock>>,
+  // (child, parent) pairs in insertion order. Top-level blocks have no entry.
   block_parents: Vec<(usize, usize)>,
   // ===== inputs =======
   pub(crate) source: &'parser str,
@@ -758,8 +758,7 @@ impl<'parser> JavascriptParser<'parser> {
       // from children to parents while preserving each block's insertion order.
       let mut nested_blocks = vec![Vec::new(); self.blocks.len()];
       let mut blocks = Vec::new();
-      for (index, block) in self.blocks.into_iter().enumerate().rev() {
-        let mut block = block.expect("reserved parser block should be initialized");
+      for (index, mut block) in self.blocks.into_iter().enumerate().rev() {
         // Drain the indexed adjacency list without moving it out of its parent.
         #[allow(clippy::iter_with_drain)]
         for child in nested_blocks[index].drain(..).rev() {
@@ -816,19 +815,6 @@ impl<'parser> JavascriptParser<'parser> {
 
   pub fn get_dependency_mut(&mut self, idx: usize) -> Option<&mut (dyn Dependency + 'static)> {
     self.dependencies.get_mut(idx).map(AsMut::as_mut)
-  }
-
-  pub fn collect_dependencies_for_block(
-    &mut self,
-    block_idx: usize,
-    deps: Vec<BoxDependency>,
-    f: impl FnOnce(&mut JavascriptParser),
-  ) -> Vec<BoxDependency> {
-    let old_deps = std::mem::replace(&mut self.dependencies, deps);
-    let old_block_idx = self.collecting_dependencies_for_block.replace(block_idx);
-    f(self);
-    self.collecting_dependencies_for_block = old_block_idx;
-    std::mem::replace(&mut self.dependencies, old_deps)
   }
 
   pub fn collect_dependencies_in_branch_guard<T>(
@@ -891,36 +877,48 @@ impl<'parser> JavascriptParser<'parser> {
     Arc::get_mut(self.presentational_dependencies.get_mut(idx)?)
   }
 
-  pub fn reserve_block(&mut self) -> usize {
+  pub fn next_block_id(&self) -> AsyncDependenciesBlockId {
+    AsyncDependenciesBlockId::next(*self.module_identifier, &self.blocks)
+  }
+
+  pub fn add_block(&mut self, mut block: Box<AsyncDependenciesBlock>) -> usize {
+    debug_assert_eq!(block.identifier(), self.next_block_id());
     let index = self.blocks.len();
-    self.blocks.push(None);
     if let Some(parent) = self.collecting_dependencies_for_block {
       self.block_parents.push((index, parent));
     }
-    index
-  }
-
-  pub fn set_block(&mut self, index: usize, mut block: Box<AsyncDependenciesBlock>) {
     if let Some(guard) = &self.current_branch_guard {
       for dep in block.dependencies_mut() {
         guard.bind_dependency(dep);
       }
     }
-    debug_assert!(self.blocks[index].is_none());
-    self.blocks[index] = Some(block);
+    self.blocks.push(block);
+    index
   }
 
-  pub fn add_block(&mut self, block: Box<AsyncDependenciesBlock>) {
-    let index = self.reserve_block();
-    self.set_block(index, block);
+  /// Start with the declared dependencies so callback indices include them.
+  pub(crate) fn in_block(
+    &mut self,
+    index: usize,
+    mut deps: Vec<BoxDependency>,
+    visit: impl FnOnce(&mut Self),
+  ) {
+    debug_assert!(self.blocks[index].get_dependencies().is_empty());
+    if let Some(guard) = &self.current_branch_guard {
+      for dep in &mut deps {
+        guard.bind_dependency(dep.as_mut());
+      }
+    }
+    let parent = self.collecting_dependencies_for_block.replace(index);
+    let previous = std::mem::replace(&mut self.dependencies, deps);
+    visit(self);
+    let collected = std::mem::replace(&mut self.dependencies, previous);
+    self.collecting_dependencies_for_block = parent;
+    *self.blocks[index].dependencies_block_mut() = DependenciesBlockData::new(collected, []);
   }
 
-  pub fn next_block_idx(&self) -> usize {
-    self.blocks.len()
-  }
-
-  pub fn get_block_mut(&mut self, idx: usize) -> Option<&mut Box<AsyncDependenciesBlock>> {
-    self.blocks.get_mut(idx).and_then(Option::as_mut)
+  pub fn get_block_mut(&mut self, idx: usize) -> Option<&mut AsyncDependenciesBlock> {
+    self.blocks.get_mut(idx).map(Box::as_mut)
   }
 
   pub fn add_error(&mut self, error: Diagnostic) {

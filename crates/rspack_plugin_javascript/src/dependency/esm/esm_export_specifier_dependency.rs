@@ -78,29 +78,39 @@ impl Dependency for ESMExportSpecifierDependency {
     _mg_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
-    Some(ExportsSpec {
-      exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
+    let exports = match &self.enum_value {
+      None => ExportsOfExportsSpec::Single {
         name: self.name.clone(),
         inlinable: self.inlinable.clone(),
-        exports: self.enum_value.as_ref().map(|enum_value| {
-          enum_value
-            .iter()
-            .map(|(enum_name, enum_member)| (enum_name.clone(), enum_member.clone()))
-            // reverse mappings (`Enum[0]`) are not inlinable, they read the enum object
-            .chain(enum_value.reverse_mapping_names().map(|name| (name, None)))
-            .map(|(name, inlinable)| {
-              ExportNameOrSpec::ExportSpec(ExportSpec {
-                name,
-                inlinable,
-                can_mangle: Some(false),
-                ..Default::default()
+        this_free: self.this_free,
+      },
+      Some(enum_value) => {
+        ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
+          name: self.name.clone(),
+          inlinable: self.inlinable.clone(),
+          exports: Some(
+            enum_value
+              .iter()
+              .map(|(enum_name, enum_member)| (enum_name.clone(), enum_member.clone()))
+              // reverse mappings (`Enum[0]`) are not inlinable, they read the enum object
+              .chain(enum_value.reverse_mapping_names().map(|name| (name, None)))
+              .map(|(name, inlinable)| {
+                ExportNameOrSpec::ExportSpec(ExportSpec {
+                  name,
+                  inlinable,
+                  can_mangle: Some(false),
+                  ..Default::default()
+                })
               })
-            })
-            .collect()
-        }),
-        this_free: self.this_free.then_some(true),
-        ..Default::default()
-      })]),
+              .collect(),
+          ),
+          this_free: self.this_free.then_some(true),
+          ..Default::default()
+        })])
+      }
+    };
+    Some(ExportsSpec {
+      exports,
       priority: Some(1),
       can_mangle: None,
       terminal_binding: Some(true),

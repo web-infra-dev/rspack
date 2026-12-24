@@ -110,7 +110,6 @@ fn dir_safe_time(watcher: &FsWatcher, dir: &Path) -> Option<u64> {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn context_external_file_symlink_notifies_on_target_edit_and_cleans_up_on_unwatch() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
@@ -158,7 +157,6 @@ async fn context_external_file_symlink_notifies_on_target_edit_and_cleans_up_on_
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn context_external_file_symlink_retarget_and_shared_target_unwatch() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
@@ -245,7 +243,6 @@ async fn context_external_file_symlink_retarget_and_shared_target_unwatch() {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn context_file_symlink_same_dir_two_aliases_keeps_target_when_one_deleted() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
@@ -295,13 +292,11 @@ async fn context_file_symlink_same_dir_two_aliases_keeps_target_when_one_deleted
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn deleting_an_external_file_keeps_its_link_and_recreation_notifies_the_context() {
   check_target_recreation(false).await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn replacing_a_watched_file_with_a_directory_notifies_the_context() {
   check_target_recreation(true).await;
 }
@@ -371,7 +366,6 @@ async fn check_target_recreation(as_directory: bool) {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn initially_dangling_context_links_do_not_subscribe_to_a_guessed_target() {
   use notify::{
     Event, EventKind,
@@ -419,7 +413,6 @@ async fn initially_dangling_context_links_do_not_subscribe_to_a_guessed_target()
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn retargeting_to_a_missing_file_drops_the_old_context_subscription() {
   use notify::{
     Event, EventKind,
@@ -466,4 +459,223 @@ async fn retargeting_to_a_missing_file_drops_the_old_context_subscription() {
       .context_link_aliases(&intern(root.join("absent")))
       .is_empty()
   );
+}
+
+#[tokio::test]
+async fn retargeting_file_symlink_preserves_timestamp_and_reports_subsequent_delete() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let target_a = root.join("a.js");
+  let target_b = root.join("b.js");
+  let link = ctx.join("link.js");
+  let staged = root.join("staged.js");
+  fs::create_dir(&ctx).expect("create ctx");
+  fs::write(&target_a, "a").expect("write a");
+  fs::write(&target_b, "b").expect("write b");
+  symlink(&target_a, &link).expect("create link -> a");
+
+  let watcher = new_follow_watcher();
+  let recorder = EventRecorder::default();
+  watch_dirs(&watcher, &recorder, &[ctx.as_path()], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  recorder.clear();
+
+  symlink(&target_b, &staged).expect("stage link -> b");
+  fs::rename(&staged, &link).expect("atomically retarget link");
+  wait_until(|| recorder.has_changed(&ctx), "retarget notifies ctx").await;
+
+  let (files, _) = watcher.collect_time_info_entries();
+  assert!(
+    files.iter().any(|(path, _)| path == link.as_str()),
+    "link timestamp must be preserved after retarget: {files:?}"
+  );
+
+  recorder.clear();
+  fs::remove_file(&link).expect("remove retargeted link");
+  wait_until(
+    || recorder.has_changed(&ctx),
+    "deleting retargeted link notifies ctx",
+  )
+  .await;
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn context_file_symlink_does_not_leak_external_directory_time_info() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let ctx = root.join("ctx");
+  let external = root.join("external");
+  fs::create_dir(&ctx).expect("create ctx");
+  fs::create_dir(&external).expect("create external");
+  let target_a = external.join("a.js");
+  let unrelated_b = external.join("b.js");
+  fs::write(&target_a, "a1").expect("write a");
+  fs::write(&unrelated_b, "b1").expect("write b");
+  let link = ctx.join("link.js");
+  symlink(&target_a, &link).expect("create link -> external/a.js");
+  #[cfg(target_os = "macos")]
+  tokio::time::sleep(Duration::from_millis(500)).await;
+
+  let watcher = new_follow_watcher();
+  let recorder = EventRecorder::default();
+  watch_dirs(&watcher, &recorder, &[ctx.as_path()], &[]).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let (files, dirs) = watcher.collect_time_info_entries();
+  assert!(
+    files.iter().any(|(path, _)| path == link.as_str()),
+    "context link timestamp must be present: {files:?}"
+  );
+  assert!(
+    !files
+      .iter()
+      .any(|(path, _)| Path::new(path).starts_with(external.as_path())),
+    "internal SymlinkFileTarget must not leak external files into time_info: {files:?}"
+  );
+  assert!(
+    !dirs
+      .iter()
+      .any(|(path, _)| Path::new(path).starts_with(external.as_path())),
+    "internal SymlinkFileTarget must not leak external dir into time_info: {dirs:?}"
+  );
+
+  // Editing an unrelated file in external/ stays silent; editing target_a notifies ctx.
+  recorder.clear();
+  fs::write(&unrelated_b, "b2").expect("edit unrelated b");
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  assert!(
+    !recorder.has_changed(&ctx),
+    "editing unrelated external/b.js must stay silent: {:?}",
+    recorder.snapshot()
+  );
+
+  fs::write(&target_a, "a2").expect("edit target a");
+  wait_until(
+    || recorder.has_changed(&ctx),
+    "editing target external/a.js notifies ctx",
+  )
+  .await;
+
+  // Adding an independent explicit subscription in external/ exports external/ timestamps normally.
+  watcher
+    .watch(
+      (std::iter::once(intern(&unrelated_b)), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  let (files, _) = watcher.collect_time_info_entries();
+  assert!(
+    files.iter().any(|(path, _)| path == unrelated_b.as_str()),
+    "explicit file subscription in external/ must export time_info: {files:?}"
+  );
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn initial_missing_of_symlink_target_respects_subscription_order() {
+  use std::time::UNIX_EPOCH;
+
+  use rspack_watcher::{FsEventKind, FsWatcherIgnored, testing::ScanHarness};
+
+  #[derive(Clone, Copy, Debug)]
+  enum Order {
+    DirThenFile,
+    FileThenDir,
+  }
+
+  for order in [Order::DirThenFile, Order::FileThenDir] {
+    let tmp = tempfile::tempdir().expect("create tempdir");
+    let root = tmp
+      .path()
+      .canonicalize()
+      .expect("canonicalize tempdir")
+      .assert_utf8();
+    let src = root.join("src");
+    let pkg = root.join("pkg");
+    fs::create_dir(&src).expect("create src");
+    fs::create_dir(&pkg).expect("create pkg");
+    let target = pkg.join("a.js");
+    fs::write(&target, "a").expect("write target");
+    let link = src.join("link.js");
+    symlink(&target, &link).expect("create link");
+
+    let harness = ScanHarness::new(FsWatcherIgnored::None, true);
+    let src_p = intern(&src);
+    let pkg_p = intern(&pkg);
+    let link_p = intern(&link);
+
+    let update = |files, dirs| {
+      harness.update(
+        (files, vec![]),
+        (dirs, vec![]),
+        (vec![], vec![]),
+        UNIX_EPOCH,
+      )
+    };
+    match order {
+      Order::DirThenFile => {
+        update(vec![], vec![src_p.clone()])
+          .await
+          .expect("watch src");
+        // Scanning src attaches SymlinkFileTarget on pkg/a.js before pkg's initial scan runs.
+        harness.scan_directory(&src_p, true).await;
+        update(vec![link_p.clone()], vec![])
+          .await
+          .expect("watch link");
+      }
+      Order::FileThenDir => {
+        update(vec![link_p.clone()], vec![])
+          .await
+          .expect("watch link");
+        update(vec![], vec![src_p.clone()])
+          .await
+          .expect("watch src");
+        // Scanning src attaches SymlinkFileTarget on pkg/a.js after ExternalEntry.
+        harness.scan_directory(&src_p, true).await;
+      }
+    }
+
+    // Target disappears after both subscriptions are attached, before pkg finishes initial scan.
+    fs::remove_file(&target).expect("remove target before pkg initial scan");
+    let (events, _) = harness.scan_directory(&pkg_p, true).await;
+    harness.close();
+
+    let link_kinds: Vec<FsEventKind> = events
+      .into_iter()
+      .filter(|(p, _)| *p == link_p)
+      .map(|(_, k)| k)
+      .collect();
+    match order {
+      Order::DirThenFile => {
+        assert_eq!(
+          link_kinds,
+          vec![FsEventKind::Change, FsEventKind::Remove],
+          "dir-first initial-missing must emit Change then Remove: {link_kinds:?}"
+        );
+      }
+      Order::FileThenDir => {
+        assert_eq!(
+          link_kinds,
+          vec![FsEventKind::Remove, FsEventKind::Change],
+          "file-first initial-missing must emit Remove then Change: {link_kinds:?}"
+        );
+      }
+    }
+  }
 }

@@ -4,10 +4,9 @@ use rspack_core::{
   AsContextDependency, AsModuleDependency, DEFAULT_EXPORT, Dependency, DependencyCodeGeneration,
   DependencyId, DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType,
   DependencyType, ESMExportBinding, ESMExportInitFragment, EvaluatedInlinableValue,
-  ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId,
-  LazyRole, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, SideEffectsStateArtifact,
-  TemplateContext, TemplateReplaceSource, UsedName, property_access,
-  rspack_sources::ReplacementEnforce,
+  ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId, LazyRole, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleIdentifier, SideEffectsStateArtifact, TemplateContext,
+  TemplateReplaceSource, UsedName, property_access, rspack_sources::ReplacementEnforce,
 };
 use rspack_util::concat_string;
 
@@ -99,12 +98,11 @@ impl Dependency for ESMExportExpressionDependency {
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
     Some(ExportsSpec {
-      exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
+      exports: ExportsOfExportsSpec::Single {
         name: JS_DEFAULT_KEYWORD.clone(),
         inlinable: self.inlinable.clone(),
-        this_free: self.this_free.then_some(true),
-        ..Default::default()
-      })]),
+        this_free: self.this_free,
+      },
       priority: Some(1),
       can_mangle: None,
       terminal_binding: Some(true),

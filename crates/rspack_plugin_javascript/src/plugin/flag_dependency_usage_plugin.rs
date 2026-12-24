@@ -6,10 +6,10 @@ use std::{
 use rayon::prelude::*;
 use rspack_collections::IdentifierMap;
 use rspack_core::{
-  AsyncDependenciesBlockIdentifier, BuildMetaExportsType, CanInlineUse, Compilation,
+  AsyncDependenciesBlockId, BuildMetaExportsType, CanInlineUse, Compilation,
   CompilationOptimizeDependencies, ConnectionState, ContextTypePrefix, DependenciesBlock,
-  DependencyId, DependencyType, ExportsInfo, ExportsInfoArtifact, ExportsInfoData, GroupOptions,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
+  Dependency, DependencyId, DependencyType, ExportsInfo, ExportsInfoArtifact, ExportsInfoData,
+  GroupOptions, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
   ReferencedExportFlags, ReferencedExportPath, RuntimeSpec, SideEffectsOptimizeArtifact,
   SideEffectsStateArtifact, UsageState, build_module_graph::BuildModuleGraphArtifact,
   get_entry_runtime, incremental::IncrementalPasses, is_exports_object_referenced,
@@ -40,7 +40,7 @@ struct ModuleTasks {
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 enum ModuleOrAsyncDependenciesBlock {
   Module(ModuleIdentifier),
-  AsyncDependenciesBlock(AsyncDependenciesBlockIdentifier),
+  AsyncDependenciesBlock(AsyncDependenciesBlockId),
 }
 
 #[derive(Debug, Clone)]
@@ -294,8 +294,9 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     let mut map = IdentifierMap::with_capacity_and_hasher(dependencies.len(), Default::default());
 
     for &(dep_id, module_id) in dependencies.iter() {
+      let dep = module_graph.dependency_by_id(&dep_id);
       let referenced_exports_result = get_dependency_referenced_exports(
-        dep_id,
+        dep,
         module_graph,
         &compilation.module_graph_cache_artifact,
         self.exports_info_artifact,
@@ -325,7 +326,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         // An active import() must evaluate its target even when no exports are
         // read and package metadata declares the target side-effect-free.
         let force_evaluation = matches!(
-          module_graph.dependency_by_id(&dep_id).dependency_type(),
+          dep.dependency_type(),
           DependencyType::DynamicImport
             | DependencyType::DynamicImportEager
             | DependencyType::DynamicImportWeak
@@ -335,24 +336,13 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
           Entry::Occupied(mut occ) => {
             let (old_exports, force_side_effects) = occ.get_mut();
             *force_side_effects |= force_evaluation;
-            let merged_referenced_exports = merge_referenced_exports(
-              Some(std::mem::replace(
-                old_exports,
-                ProcessModuleReferencedExports::ExtendRef(Vec::new()),
-              )),
-              referenced_exports,
-            );
-            if let Some(new_referenced_exports) = merged_referenced_exports {
-              occ.get_mut().0 = new_referenced_exports;
-            } else {
-              occ.remove();
-            }
+            merge_referenced_exports(old_exports, referenced_exports);
           }
           Entry::Vacant(vac) => {
-            if let Some(new_referenced_exports) = merge_referenced_exports(None, referenced_exports)
-            {
-              vac.insert((new_referenced_exports, force_evaluation));
-            }
+            vac.insert((
+              ProcessModuleReferencedExports::ExtendRef(referenced_exports),
+              force_evaluation,
+            ));
           }
         }
       }
@@ -624,45 +614,43 @@ impl Plugin for FlagDependencyUsagePlugin {
 }
 
 fn merge_referenced_exports(
-  old_referenced_exports: Option<ProcessModuleReferencedExports>,
+  old: &mut ProcessModuleReferencedExports,
   referenced_exports: Vec<ReferencedExport>,
-) -> Option<ProcessModuleReferencedExports> {
-  if old_referenced_exports.is_none()
-    || matches!(old_referenced_exports, Some(ProcessModuleReferencedExports::ExtendRef(ref v)) if is_no_exports_referenced(v))
+) {
+  if matches!(old, ProcessModuleReferencedExports::ExtendRef(v) if is_no_exports_referenced(v))
     || is_exports_object_referenced(&referenced_exports)
   {
-    return Some(ProcessModuleReferencedExports::ExtendRef(
-      referenced_exports,
-    ));
-  } else if let Some(old_referenced_exports) = old_referenced_exports {
-    if is_no_exports_referenced(&referenced_exports) {
-      return Some(old_referenced_exports);
-    }
+    *old = ProcessModuleReferencedExports::ExtendRef(referenced_exports);
+    return;
+  }
+  if is_no_exports_referenced(&referenced_exports) {
+    return;
+  }
 
-    let mut exports_map = match old_referenced_exports {
-      ProcessModuleReferencedExports::Map(map) => map,
-      ProcessModuleReferencedExports::ExtendRef(ref_items) => ref_items
+  if let ProcessModuleReferencedExports::ExtendRef(items) = old {
+    *old = ProcessModuleReferencedExports::Map(
+      std::mem::take(items)
         .into_iter()
         .map(|item| (item.name, item.flags))
-        .collect::<HashMap<_, _>>(),
-    };
+        .collect(),
+    );
+  }
 
+  if let ProcessModuleReferencedExports::Map(map) = old {
     for item in referenced_exports {
-      match exports_map.entry(item.name) {
+      match map.entry(item.name) {
         Entry::Occupied(mut occ) => occ.get_mut().merge(item.flags),
         Entry::Vacant(vac) => {
           vac.insert(item.flags);
         }
       }
     }
-    return Some(ProcessModuleReferencedExports::Map(exports_map));
   }
-  None
 }
 
 #[allow(clippy::too_many_arguments)]
 fn collect_active_dependencies(
-  mut block_id: ModuleOrAsyncDependenciesBlock,
+  block_id: ModuleOrAsyncDependenciesBlock,
   runtime: &SharedRuntimeSpec,
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
@@ -675,21 +663,20 @@ fn collect_active_dependencies(
   let mut queue = VecDeque::new();
   dependencies.clear();
   let runtime_spec = runtime.as_deref();
+  let mut current = match block_id {
+    ModuleOrAsyncDependenciesBlock::Module(module) => {
+      let block = module_graph
+        .module_by_identifier(&module)
+        .expect("should have module");
+      (block.get_blocks(), block.get_dependency_ids())
+    }
+    ModuleOrAsyncDependenciesBlock::AsyncDependenciesBlock(id) => {
+      let block = module_graph.block_by_id_expect(&id);
+      (block.get_blocks(), block.get_dependency_ids())
+    }
+  };
   loop {
-    let (blocks, block_dependencies) = match block_id {
-      ModuleOrAsyncDependenciesBlock::Module(module) => {
-        let block = module_graph
-          .module_by_identifier(&module)
-          .expect("should have module");
-        (block.get_blocks(), block.get_dependency_ids())
-      }
-      ModuleOrAsyncDependenciesBlock::AsyncDependenciesBlock(async_dependencies_block_id) => {
-        let block = module_graph
-          .block_by_id(&async_dependencies_block_id)
-          .expect("should have module");
-        (block.get_blocks(), block.get_dependency_ids())
-      }
-    };
+    let (blocks, block_dependencies) = current;
     for &dep_id in block_dependencies {
       let Some(connection) = module_graph.connection_by_dependency_id(&dep_id) else {
         continue;
@@ -718,41 +705,34 @@ fn collect_active_dependencies(
       }
       dependencies.push((dep_id, *connection.module_identifier()));
     }
-    for block_id in blocks {
-      let block = module_graph
-        .block_by_id(block_id)
-        .expect("should have block");
+    for block in blocks {
       if !global && let Some(GroupOptions::Entrypoint(options)) = block.get_group_options() {
         let runtime = RuntimeSpec::from_entry_options(options).map(Arc::new);
         q.push((
-          ModuleOrAsyncDependenciesBlock::AsyncDependenciesBlock(*block_id),
+          ModuleOrAsyncDependenciesBlock::AsyncDependenciesBlock(block.identifier()),
           runtime,
           true,
         ));
       } else {
-        queue.push_back(ModuleOrAsyncDependenciesBlock::AsyncDependenciesBlock(
-          *block_id,
-        ));
+        queue.push_back(block);
       }
     }
     let Some(next) = queue.pop_front() else {
       break;
     };
-    block_id = next;
+    current = (next.get_blocks(), next.get_dependency_ids());
   }
 
   q
 }
 
 fn get_dependency_referenced_exports(
-  dep_id: DependencyId,
+  dep: &dyn Dependency,
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
   runtime: Option<&RuntimeSpec>,
 ) -> Option<Vec<ReferencedExport>> {
-  let dep = module_graph.dependency_by_id(&dep_id);
-
   if let Some(md) = dep.as_module_dependency() {
     Some(md.get_referenced_exports(
       module_graph,

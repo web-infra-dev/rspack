@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
+use rspack_core::{DependenciesBlock, DependencyId, Module};
 use rspack_fs::ReadableFileSystem;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -20,6 +21,15 @@ pub mod shared_container_plugin;
 pub mod shared_container_runtime_module;
 pub mod shared_used_exports_optimizer_plugin;
 pub mod shared_used_exports_optimizer_runtime_module;
+
+fn shared_dependency_ids(module: &dyn Module) -> impl Iterator<Item = &DependencyId> {
+  module.get_dependency_ids().chain(
+    module
+      .get_blocks()
+      .iter()
+      .flat_map(|block| block.get_dependency_ids()),
+  )
+}
 
 /// Cloned when one request and issuer layer participates in multiple resolution maps.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

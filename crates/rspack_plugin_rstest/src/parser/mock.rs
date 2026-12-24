@@ -335,8 +335,7 @@ impl RstestParserPlugin {
     ));
 
     let loc = parser.to_dependency_location(range);
-    let block =
-      AsyncDependenciesBlock::new(*parser.module_identifier, loc, None, vec![dep], Some(value));
+    let block = AsyncDependenciesBlock::new(parser.next_block_id(), loc, vec![dep], Some(value));
     parser.add_block(Box::new(block));
 
     Some(true)
@@ -721,9 +720,8 @@ impl RstestParserPlugin {
 
         let loc = parser.to_dependency_location(range);
         let block = AsyncDependenciesBlock::new(
-          *parser.module_identifier,
+          parser.next_block_id(),
           loc,
-          None,
           vec![dep],
           Some(mocked_target.to_string()),
         );

@@ -128,6 +128,11 @@ impl ReplaceSource {
     &self.inner
   }
 
+  /// Reserve space for a batch of additional replacements.
+  pub fn reserve_replacements(&mut self, additional: usize) {
+    self.replacements.reserve(additional);
+  }
+
   /// Get the sorted list of replacements.
   pub fn replacements(&self) -> &[Replacement] {
     &self.replacements

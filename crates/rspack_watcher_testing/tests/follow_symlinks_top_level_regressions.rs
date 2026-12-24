@@ -1,5 +1,4 @@
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn directory_subscription_preserves_create_kind_on_child_raw_event() {
   use std::{
     fs,
@@ -149,7 +148,6 @@ mod unix_top_level_follow_symlinks_regressions {
   }
 
   #[tokio::test]
-  #[ignore = "Milestone 2: follow_symlinks"]
   async fn missing_alias_does_not_mask_distinct_directory_initial_removal() {
     let temp = tempfile::tempdir().expect("create tempdir");
     let root = temp
@@ -229,7 +227,6 @@ mod unix_top_level_follow_symlinks_regressions {
   }
 
   #[tokio::test]
-  #[ignore = "Milestone 2: follow_symlinks"]
   async fn attaching_multiple_aliases_for_modified_file_notifies_each_alias_once() {
     let temp = tempfile::tempdir().expect("create tempdir");
     let root = temp
@@ -361,7 +358,6 @@ mod unix_top_level_follow_symlinks_regressions {
   }
 
   #[tokio::test]
-  #[ignore = "Milestone 2: follow_symlinks"]
   async fn removing_file_subscription_preserves_shared_directory_hop_binding() {
     let temp = tempfile::tempdir().expect("create tempdir");
     let root = temp

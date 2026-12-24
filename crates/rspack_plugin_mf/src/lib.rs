@@ -159,13 +159,11 @@ pub use sharing::{
 };
 
 mod utils {
-  use std::fmt;
-
   use rspack_core::{
     ChunkUkey, Compilation, DependencyType, ModuleCodeTemplate, RuntimeCodeTemplate,
     RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable, runtime_mode::RuntimeMode,
   };
-  use serde::Serialize;
+  pub use rspack_util::json_stringify;
 
   #[inline]
   pub fn has_federation_runtime(compilation: &Compilation, chunk: &ChunkUkey) -> bool {
@@ -196,10 +194,6 @@ mod utils {
     }
 
     !saw_runtime_module
-  }
-
-  pub fn json_stringify<T: ?Sized + Serialize + fmt::Debug>(v: &T) -> String {
-    simd_json::to_string(v).unwrap_or_else(|e| panic!("{e}: {v:?} should able to json stringify"))
   }
 
   pub fn module_identifier_namespace(runtime_mode: RuntimeMode) -> &'static str {

@@ -171,7 +171,9 @@ enum WindowAction {
 #[derive(Debug)]
 pub struct AccessWindows {
   index: WindowsIndex,
-  filters: Box<[Option<Filter>; WINDOW_COUNT]>,
+  // A literal length avoids duplicate drop-glue symbols in allocative builds.
+  // The initializer in load_filters checks this against WINDOW_COUNT.
+  filters: Box<[Option<Filter>; 8]>,
 }
 
 impl AccessWindows {

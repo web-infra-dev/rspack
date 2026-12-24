@@ -9,7 +9,11 @@ jobs:
     name: Check Source Changed
     outputs:
       code_changed: ${{ steps.filter.outputs.code_changed == 'true' }}
-      run_watcher_tests: ${{ github.event_name != 'pull_request' || steps.filter.outputs.watcher_changed == 'true' }}
+      run_dylint: ${{ github.event_name == 'pull_request' && steps.filter.outputs.dylint_changed == 'true' }}
+      run_watcher_tests: >-
+        ${{ steps.filter.outputs.watcher_changed != 'false' ||
+            !(github.event_name == 'pull_request' ||
+              (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: github.event_name != 'pull_request'
@@ -24,16 +28,28 @@ jobs:
               - "!**/*.mdx"
               - "!.agents/**"
               - "!website/**"
-            # Include direct workspace dependencies and the interner behind InternedPath.
+            dylint_changed:
+              - ".github/workflows/ci-dylint.yaml"
+              - ".github/actions/rustup/**"
+              - "crates/**"
+              - "linting/**"
+              - "Cargo.{toml,lock}"
+              - "rust-toolchain.toml"
+            # Use the same watcher paths for pull requests and pushes to main.
             watcher_changed:
               - "crates/rspack_{watcher,watcher_testing}/**"
               - "crates/rspack_binding_api/src/native_watcher.rs"
-              - "crates/rspack_{paths,intern,regex,util,error}/**"
+              - "crates/rspack_{paths,intern,regex,util,error,tracing}/**"
               - "Cargo.{toml,lock}"
               - "rust-toolchain.toml"
               - ".cargo/**"
               - ".github/workflows/{ci-rust.yaml,reusable-rust-test.yml}"
               - ".github/actions/{cache,rustup,windows-disable-cpu-hogs}/**"
+
+  dylint:
+    needs: [check-changed]
+    if: ${{ needs.check-changed.outputs.run_dylint == 'true' }}
+    uses: ./.github/workflows/ci-dylint.yaml
 
   rust_check:
     name: Rust check
@@ -173,6 +189,7 @@ jobs:
     name: Rust Test Required Check
     needs:
       [
+        dylint,
         rust_test,
         rust_check,
         rust_unused_dependencies,
@@ -184,9 +201,11 @@ jobs:
     steps:
       - name: Check Rust test results
         env:
+          EXPECTED_DYLINT: ${{ needs.check-changed.outputs.run_dylint == 'true' && 'success' || 'skipped' }}
           EXPECTED_WATCHER: ${{ needs.check-changed.outputs.run_watcher_tests == 'true' && 'success' || 'skipped' }}
         run: |
           test "${{ needs.check-changed.result }}" = success
+          test "${{ needs.dylint.result }}" = "$EXPECTED_DYLINT"
           if [ "${{ needs.check-changed.outputs.code_changed }}" = true ]; then
             test "${{ needs.rust_test.result }}" = success
             test "${{ needs.rust_check.result }}" = success
