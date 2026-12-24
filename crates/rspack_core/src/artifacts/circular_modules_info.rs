@@ -2,7 +2,10 @@ use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use smallvec::SmallVec;
 
-use crate::{Compilation, ContextTypePrefix, DependencyType, ModuleGraph, ModuleIdentifier};
+use crate::{
+  Compilation, ContextMode, ContextModule, ContextTypePrefix, DependenciesBlock, DependencyType,
+  Module, ModuleGraph, ModuleIdentifier, ModuleType,
+};
 
 #[derive(Debug, Default)]
 enum CollectState<T> {
@@ -31,13 +34,24 @@ impl CircularModulesInfo {
     let collect_modules = matches!(self.modules, CollectState::NeedCollect);
     let collect_cycle_paths = matches!(self.cycle_paths, CollectState::NeedCollect);
     if collect_modules || collect_cycle_paths {
+      let mut graph = CycleGraph::build(
+        compilation.get_module_graph(),
+        collect_modules,
+        collect_cycle_paths,
+      );
       if collect_modules {
         self.modules = CollectState::Collected(Default::default());
       }
       if collect_cycle_paths {
+        // Codegen needs all synchronous cycles, but CircularCheckRspackPlugin
+        // reports only source modules. A generated node can join unrelated
+        // source cycles, so filtering the reported paths afterwards is too late.
+        if graph.modules.len() > graph.source_module_count {
+          CycleDetector::new(&graph, self).find_circular_modules_info();
+          graph.retain_source_modules();
+        }
         self.cycle_paths = CollectState::Collected(Default::default());
       }
-      let graph = CycleGraph::build(compilation.get_module_graph());
       let detector = CycleDetector::new(&graph, self);
       detector.find_circular_modules_info();
     }
@@ -99,19 +113,46 @@ impl ModuleIndex {
 
 type ModuleEdges = SmallVec<[ModuleIndex; 6]>;
 
+fn can_load_synchronously(module: &dyn Module) -> bool {
+  if let Some(context) = module.downcast_ref::<ContextModule>() {
+    return matches!(
+      context.get_context_options().mode,
+      ContextMode::Sync | ContextMode::Weak
+    );
+  }
+  // A non-eager shared fallback lives in an async block.
+  module.module_type() == &ModuleType::ConsumeShared && !module.get_dependencies().is_empty()
+}
+
 struct CycleGraph {
   modules: Vec<ModuleIdentifier>,
+  source_module_count: usize,
   edges: Vec<ModuleEdges>,
   self_loop_modules: Vec<bool>,
 }
 
 impl CycleGraph {
-  fn build(module_graph: &ModuleGraph) -> Self {
-    let mut modules = module_graph
-      .modules()
-      .filter_map(|(&id, module)| module.build_result().source.is_some().then_some(id))
-      .collect::<Vec<_>>();
-    modules.sort_unstable();
+  fn build(module_graph: &ModuleGraph, include_generated: bool, collect_paths: bool) -> Self {
+    let mut modules = Vec::new();
+    let mut generated = Vec::new();
+    for (&id, module) in module_graph.modules() {
+      if module.build_result().source.is_some() {
+        modules.push(id);
+      } else if include_generated && can_load_synchronously(module.as_ref()) {
+        if collect_paths {
+          generated.push(id);
+        } else {
+          modules.push(id);
+        }
+      }
+    }
+    // Only diagnostic paths depend on traversal order. Codegen only queries
+    // membership in the set of modules belonging to a cycle.
+    if collect_paths {
+      modules.sort_unstable();
+    }
+    let source_module_count = modules.len();
+    modules.extend(generated);
 
     let mut indexes = IdentifierMap::default();
     indexes.reserve(modules.len());
@@ -150,8 +191,19 @@ impl CycleGraph {
 
     Self {
       modules,
+      source_module_count,
       edges,
       self_loop_modules,
+    }
+  }
+
+  fn retain_source_modules(&mut self) {
+    let count = self.source_module_count;
+    self.modules.truncate(count);
+    self.self_loop_modules.truncate(count);
+    self.edges.truncate(count);
+    for edges in &mut self.edges {
+      edges.retain(|target| target.to_usize() < count);
     }
   }
 
@@ -205,21 +257,22 @@ impl<'a> CycleDetector<'a> {
   }
 
   fn find_circular_modules_info(mut self) {
+    let mut visit_stack = Vec::new();
     for module_index in 0..self.graph.modules.len() {
       let module_index = ModuleIndex::from_usize(module_index);
       if self.state(module_index).index.is_none() {
-        self.connect(module_index);
+        self.connect(module_index, &mut visit_stack);
       }
     }
   }
 
-  fn connect(&mut self, module_index: ModuleIndex) {
+  fn connect(&mut self, module_index: ModuleIndex, visit_stack: &mut Vec<ConnectFrame>) {
     self.start_connect(module_index);
-    let mut visit_stack = vec![ConnectFrame {
+    visit_stack.push(ConnectFrame {
       module_index,
       next_edge_index: 0,
       parent_index: None,
-    }];
+    });
 
     while !visit_stack.is_empty() {
       let next_target = {
@@ -280,23 +333,25 @@ impl<'a> CycleDetector<'a> {
 
   fn finish_connect(&mut self, module_index: ModuleIndex) {
     if self.state(module_index).low_link == self.state(module_index).index.expect("indexed") {
-      let mut component = Vec::new();
-      loop {
-        let current = self.stack.pop().expect("root should be on the stack");
-        self.state_mut(current).on_stack = false;
-        component.push(current);
+      // The completed component is already a contiguous suffix of Tarjan's
+      // stack. Reuse it even when diagnostics need to sort the members.
+      let mut start = self.stack.len();
+      for &current in self.stack.iter().rev() {
+        start -= 1;
+        self.states[current.to_usize()].on_stack = false;
         if current == module_index {
           break;
         }
       }
-
-      if component.len() > 1 || self.graph.has_self_loop(module_index) {
-        self.record_circular_component(component);
+      if self.stack.len() - start > 1 || self.graph.has_self_loop(module_index) {
+        self.record_circular_component(start);
       }
+      self.stack.truncate(start);
     }
   }
 
-  fn record_circular_component(&mut self, mut component: Vec<ModuleIndex>) {
+  fn record_circular_component(&mut self, start: usize) {
+    let component = &mut self.stack[start..];
     if let Some(modules) = self.circular_info.modules_mut() {
       for m in component.iter() {
         let module = self.graph.module(*m);
@@ -317,7 +372,7 @@ impl<'a> CycleDetector<'a> {
 
     component.sort_unstable();
     let mut in_component = vec![false; self.graph.modules.len()];
-    for &module_index in &component {
+    for &module_index in component.iter() {
       in_component[module_index.to_usize()] = true;
     }
 

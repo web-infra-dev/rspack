@@ -19,7 +19,7 @@ use rspack_collections::{
 use rspack_error::{Diagnosable, Diagnostic, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{HashDigest, HashFunction, RspackHash, RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
-use rspack_intern::{Atom, AtomMap, AtomRef, AtomSet, IndexAtomMap, IndexAtomSet};
+use rspack_intern::{Atom, AtomMap, AtomRef, AtomSet, IndexAtomMap};
 use rspack_sources::{
   CachedSource, ConcatSource, RawStringSource, ReplaceSource, Source, SourceExt,
 };
@@ -202,6 +202,30 @@ impl ConcatenatedExport {
   }
 }
 
+enum RootExport {
+  Local { name: Atom, as_value: bool },
+  Resolved { name: String, reexport: bool },
+}
+
+impl RootExport {
+  fn as_esm_export<'a>(&'a self, key: &'a str) -> crate::EsmExport<'a> {
+    let (value, reexport, as_value) = match self {
+      Self::Local { name, as_value } => (name.as_str(), false, *as_value),
+      Self::Resolved { name, reexport } => (name.as_str(), *reexport, false),
+    };
+    crate::EsmExport {
+      name: key,
+      comment: if reexport {
+        "/* reexport */ "
+      } else {
+        "/* binding */ "
+      },
+      value,
+      as_value,
+    }
+  }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ConcatenatedModuleInfo {
   pub index: usize,
@@ -211,6 +235,7 @@ pub struct ConcatenatedModuleInfo {
   pub runtime_requirements: RuntimeGlobals,
   pub runtime_requirements_write: RuntimeGlobals,
   pub has_ast: bool,
+  pub infallible_initialization: bool,
   /// Position of a missing final statement semicolon, before any trailing comments.
   pub trailing_semicolon_position: Option<u32>,
   pub source: Option<ReplaceSource>,
@@ -631,6 +656,16 @@ impl ConcatenatedModule {
     self.root_module_ctxt.id
   }
 
+  // Circularity and defer imports are recorded before concatenation, against
+  // the original root. Unknown circularity must keep early live getters.
+  fn can_delay_exports(&self, compilation: &Compilation) -> bool {
+    let root = self.get_root();
+    compilation.circular_modules.is_circular_module(&root) == Some(false)
+      && !compilation
+        .get_module_graph()
+        .is_deferred(&compilation.imported_by_defer_modules_artifact, &root)
+  }
+
   pub fn get_modules(&self) -> &[ConcatenatedInnerModule] {
     self.modules.as_slice()
   }
@@ -957,12 +992,20 @@ impl Module for ConcatenatedModule {
       ConcatenationContext::prepare(&module_to_info_map, compilation, runtime);
 
     let mut name_allocator = ConcatenationNameAllocator::new(all_used_names);
+    let mut can_delay_exports = self.can_delay_exports(compilation);
 
     for info in module_to_info_map.values_mut() {
       // Get used names in the scope
       match info {
         // Handle concatenated type
         ModuleInfo::Concatenated(info) => {
+          // Even with strict error handling, a callback can reenter the factory
+          // before it finishes, and require.cache exposes exports after a throw.
+          can_delay_exports = can_delay_exports
+            && info.infallible_initialization
+            && !info
+              .runtime_requirements
+              .intersects(RuntimeGlobals::REQUIRE | RuntimeGlobals::MODULE_CACHE);
           name_allocator.assign_module_binding_names(info, &concatenation_context);
 
           if let Some(analysis) = &info.analysis {
@@ -1076,6 +1119,8 @@ impl Module for ConcatenatedModule {
 
         // Handle external type
         ModuleInfo::External(info) => {
+          // An external factory can throw or read this group's cached exports.
+          can_delay_exports = false;
           let module_identifier = concatenation_context.module_identifier(&info.module);
           let external_name: Atom = name_allocator.find_new_name("", module_identifier);
           info.name = Some(external_name.clone());
@@ -1213,38 +1258,45 @@ impl Module for ConcatenatedModule {
     // Move it off the critical path once all replacements are applied.
     fast_set(&mut changes, Vec::new());
 
-    let mut exports_map = IndexAtomMap::<String>::default();
-    let mut unused_exports = IndexAtomSet::default();
-    let mut inlined_exports = IndexAtomSet::default();
+    let root_module_id = self.get_root();
+    let exports_info = compilation
+      .exports_info_artifact
+      .get_exports_info_data(&root_module_id);
+    // Reserve the full table only when the namespace escapes. A large module
+    // with a handful of named imports may keep very few of its exports.
+    let capacity = if exports_info.other_exports_info().is_used(runtime) {
+      exports_info.exports().len()
+    } else {
+      0
+    };
+    let mut exports_map = IndexAtomMap::with_capacity(capacity);
+    let mut unused_exports = Vec::new();
+    let mut inlined_exports = Vec::new();
     let mut missing_star_export_cache = MissingStarExportCache::default();
-
-    let root_info = binding_resolver
-      .module_to_info_map
-      .get(&self.root_module_ctxt.id)
-      .expect("should have root module");
-    let root_module_id = root_info.id();
 
     let root_module = module_graph
       .module_by_identifier(&root_module_id)
       .expect("should have box module");
     let strict_esm_module = root_module.build_meta().strict_esm_module();
+    let direct_bindings =
+      root_module.build_meta().exports_type() == crate::BuildMetaExportsType::Namespace;
+    let can_delay_exports = can_delay_exports
+      && root_module.build_meta().esm()
+      && root_module.module_type().is_js_like()
+      && !root_module.build_info().has_direct_eval;
 
-    let exports_info = compilation
-      .exports_info_artifact
-      .get_exports_info_data(&root_module_id);
-    for export_info in exports_info.exports().values() {
-      let name = export_info.name().cloned().unwrap_or_else(|| "".into());
+    for (name, export_info) in exports_info.exports().iter() {
       if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
         continue;
       }
       let used_name = export_info.get_used_name(None, runtime);
 
       let Some(used_name) = used_name else {
-        unused_exports.insert(name);
+        unused_exports.push(name);
         continue;
       };
       let UsedNameItem::Str(used_name) = used_name else {
-        inlined_exports.insert(name);
+        inlined_exports.push(name);
         continue;
       };
       if self.is_missing_star_export(
@@ -1255,32 +1307,53 @@ impl Module for ConcatenatedModule {
       ) {
         continue;
       }
-      exports_map.insert(used_name, {
-        let final_name = self.get_final_name(
-          &binding_resolver,
-          &root_module_id,
-          [name].to_vec(),
-          false,
-          false,
-          false,
-          strict_esm_module,
-          Some(true),
-        );
-        final_name.apply_to_info(
-          &mut *binding_resolver.module_to_info_map,
-          &mut needed_namespace_objects,
-          &mut needed_namespace_objects_queue,
-        );
-        format!(
-          "/* {} */ {}",
-          if export_info.is_reexport() {
-            "reexport"
-          } else {
-            "binding"
-          },
-          final_name.name
-        )
-      });
+      // A single, used local export of an ESM namespace has no property path
+      // or interop flags. Its final name was assigned in the naming pass.
+      let reexport = export_info.is_reexport();
+      if direct_bindings && !reexport {
+        let root = binding_resolver.module_to_info_map[&root_module_id].as_concatenated();
+        if let Some(export) = root.export_map.as_ref().and_then(|map| map.get(name))
+          && let Some(local_name) = root.internal_names.get(export.symbol())
+        {
+          let as_value = can_delay_exports
+            && match export {
+              ConcatenatedExport::Binding(local) => {
+                !root_module.build_info().mutated_bindings.contains(local)
+              }
+              ConcatenatedExport::Value(_) => true,
+            };
+          exports_map.insert(
+            used_name,
+            RootExport::Local {
+              name: local_name.clone(),
+              as_value,
+            },
+          );
+          continue;
+        }
+      }
+      let final_name = self.get_final_name(
+        &binding_resolver,
+        &root_module_id,
+        vec![name.clone()],
+        false,
+        false,
+        false,
+        strict_esm_module,
+        Some(true),
+      );
+      final_name.apply_to_info(
+        &mut *binding_resolver.module_to_info_map,
+        &mut needed_namespace_objects,
+        &mut needed_namespace_objects_queue,
+      );
+      exports_map.insert(
+        used_name,
+        RootExport::Resolved {
+          name: final_name.name,
+          reexport,
+        },
+      );
     }
 
     let mut result: ConcatSource = ConcatSource::default();
@@ -1313,17 +1386,9 @@ impl Module for ConcatenatedModule {
       should_add_esm_flag = true
     }
 
-    // Assuming the necessary imports and dependencies are declared
-
-    // Define exports
+    let mut late_exports = None;
     if !exports_map.is_empty() {
-      let definitions: Vec<_> = exports_map
-        .iter()
-        .map(|(key, value)| runtime_template.export_getter(key, value))
-        .collect();
-
       let exports_argument = self.get_exports_argument();
-
       if should_add_esm_flag {
         result.add(RawStringSource::from_static("// ESM COMPAT FLAG\n"));
         result.add(RawStringSource::from(
@@ -1331,27 +1396,33 @@ impl Module for ConcatenatedModule {
         ));
       }
 
-      result.add(RawStringSource::from_static("\n// EXPORTS\n"));
-      result.add(RawStringSource::from(format!(
-        "{}({}, {{{}\n}});\n",
-        runtime_template.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS),
-        runtime_template.render_exports_argument(exports_argument),
-        definitions.join(",")
-      )));
+      let (definitions, has_values) = crate::render_esm_exports(
+        runtime_template,
+        exports_argument,
+        exports_map
+          .iter()
+          .map(|(key, export)| export.as_esm_export(key)),
+        "\n// EXPORTS\n",
+      )?;
+      if has_values {
+        late_exports = Some(definitions);
+      } else {
+        result.add(RawStringSource::from(definitions));
+      }
     }
 
     // List unused exports
     if !unused_exports.is_empty() {
       result.add(RawStringSource::from(format!(
         "\n// UNUSED EXPORTS: {}\n",
-        join_atom(unused_exports.iter(), ", ")
+        join_atom(unused_exports.into_iter(), ", ")
       )));
     }
     // List inlined exports
     if !inlined_exports.is_empty() {
       result.add(RawStringSource::from(format!(
         "\n// INLINED EXPORTS: {}\n",
-        join_atom(inlined_exports.iter(), ", ")
+        join_atom(inlined_exports.into_iter(), ", ")
       )));
     }
 
@@ -1638,6 +1709,11 @@ impl Module for ConcatenatedModule {
       }
     }
 
+    // Value exports read their bindings immediately, after initialization.
+    if let Some(exports) = late_exports {
+      result.add(RawStringSource::from(exports));
+    }
+
     // `module_to_info_map` can be large and expensive to tear down on the critical path.
     fast_set(
       &mut *binding_resolver.module_to_info_map,
@@ -1748,6 +1824,16 @@ impl Module for ConcatenatedModule {
       for hash in batch? {
         hash.hash(&mut hasher);
       }
+    }
+    // An incoming cycle can change export rendering without changing the root
+    // source. Groups with no used exports emit no registration to invalidate.
+    if self.can_delay_exports(compilation)
+      && compilation
+        .exports_info_artifact
+        .get_exports_info_data(&self.get_root())
+        .is_used(runtime)
+    {
+      "value exports".hash(&mut hasher);
     }
     module_update_hash(self, &mut hasher, compilation, generation_runtime);
     Ok(hasher.digest(&compilation.options.output.hash_digest))

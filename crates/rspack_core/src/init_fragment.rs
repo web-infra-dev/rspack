@@ -490,6 +490,82 @@ impl ESMExportInitFragment {
   }
 }
 
+pub(crate) struct EsmExport<'a> {
+  pub name: &'a str,
+  pub comment: &'static str,
+  pub value: &'a str,
+  pub as_value: bool,
+}
+
+/// Render the runtime export registration in the caller's enumeration order.
+/// The returned flag indicates whether registration must wait for initialization.
+pub(crate) fn render_esm_exports<'a>(
+  runtime_template: &mut ModuleCodeTemplate,
+  exports_argument: ExportsArgument,
+  bindings: impl ExactSizeIterator<Item = EsmExport<'a>> + Clone,
+  prefix: &str,
+) -> Result<(String, bool)> {
+  // The runtime registers getters before values. Render every export through
+  // the last getter as a getter, leaving only the sorted suffix as values.
+  let mut getter_count = 0;
+  let mut entries_len = 0;
+  for (i, binding) in bindings.clone().enumerate() {
+    if !binding.as_value {
+      getter_count = i + 1;
+    }
+    entries_len +=
+      binding.name.len() + binding.comment.len() + binding.value.len() + ",\n  : ".len();
+  }
+
+  let exports = runtime_template.render_exports_argument(exports_argument);
+  let getter_len: usize = runtime_template
+    .returning_function_parts("", "", "")
+    .iter()
+    .map(|part| part.len())
+    .sum();
+  let define =
+    runtime_template.render_runtime_globals_str(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS);
+  let has_values = getter_count != bindings.len();
+  // Include the call and both object literals when the values are split out.
+  let mut content = String::with_capacity(
+    define.len()
+      + exports.len()
+      + "(, {\n}, {\n});\n".len()
+      + entries_len
+      + getter_count * getter_len
+      + prefix.len(),
+  );
+  content.push_str(prefix);
+  content.push_str(define);
+  content.push('(');
+  content.push_str(exports);
+  content.push_str(", {");
+  for (i, binding) in bindings.enumerate() {
+    if i == getter_count {
+      content.push_str("\n}, {");
+    } else if i > 0 {
+      content.push(',');
+    }
+    content.push_str("\n  ");
+    if i < getter_count {
+      runtime_template.push_export_property(
+        &mut content,
+        binding.name,
+        runtime_template.returning_function_parts(binding.comment, binding.value, ""),
+      )?;
+    } else {
+      runtime_template.push_export_property(
+        &mut content,
+        binding.name,
+        [binding.comment, binding.value],
+      )?;
+    }
+  }
+  content.push_str("\n});\n");
+
+  Ok((content, has_values))
+}
+
 #[cacheable_dyn]
 impl InitFragment for ESMExportInitFragment {
   fn contents(
@@ -502,69 +578,21 @@ impl InitFragment for ESMExportInitFragment {
       .export_map
       .sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
 
-    // The runtime registers getters before values. Render every export through
-    // the last getter as a getter, leaving only the sorted suffix as values.
-    let getter_count = self
-      .export_map
-      .iter()
-      .rposition(|(_, binding)| matches!(binding, ESMExportBinding::Getter(_)))
-      .map_or(0, |i| i + 1);
-
-    let exports = runtime_template.render_exports_argument(self.exports_argument);
-    let getter_len: usize = runtime_template
-      .returning_function_parts("", "")
-      .iter()
-      .map(|part| part.len())
-      .sum();
-    let define =
-      runtime_template.render_runtime_globals_str(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS);
-    // Reserve for the unquoted names, values and separators. Escaping a
-    // property name may still grow the buffer.
-    let entries_len: usize = self
-      .export_map
-      .iter()
-      .map(|(key, binding)| {
-        let (ESMExportBinding::Getter(value) | ESMExportBinding::Value(value)) = binding;
-        key.len() + value.len() + ",\n  : ".len()
-      })
-      .sum();
     let render_at_end = self.is_circular_module == Some(false);
-    // Include the call and both object literals when the values are split out.
-    let mut content = String::with_capacity(
-      define.len()
-        + exports.len()
-        + "(, {\n}, {\n});\n".len()
-        + entries_len
-        + getter_count * getter_len
-        + usize::from(render_at_end),
-    );
-    if render_at_end {
-      content.push('\n');
-    }
-    content.push_str(define);
-    content.push('(');
-    content.push_str(exports);
-    content.push_str(", {");
-    for (i, (key, binding)) in self.export_map.iter().enumerate() {
-      if i == getter_count {
-        content.push_str("\n}, {");
-      } else if i > 0 {
-        content.push(',');
-      }
-      content.push_str("\n  ");
-      let (ESMExportBinding::Getter(value) | ESMExportBinding::Value(value)) = binding;
-      if i < getter_count {
-        runtime_template.push_export_property(
-          &mut content,
-          key,
-          runtime_template.returning_function_parts(value, ""),
-        )?;
-      } else {
-        runtime_template.push_export_property(&mut content, key, [value.as_str()])?;
-      }
-    }
-    content.push_str("\n});\n");
-
+    let (content, _) = render_esm_exports(
+      runtime_template,
+      self.exports_argument,
+      self.export_map.iter().map(|(name, binding)| {
+        let (ESMExportBinding::Getter(value) | ESMExportBinding::Value(value)) = binding;
+        EsmExport {
+          name,
+          comment: "",
+          value,
+          as_value: matches!(binding, ESMExportBinding::Value(_)),
+        }
+      }),
+      if render_at_end { "\n" } else { "" },
+    )?;
     let res = if !render_at_end {
       InitFragmentContents {
         start: content,
