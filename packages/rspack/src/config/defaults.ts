@@ -1243,6 +1243,10 @@ const applyOptimizationDefaults = (
     D(splitChunks, 'chunks', 'async');
     D(splitChunks, 'usedExports', optimization.usedExports === true);
     D(splitChunks, 'minChunks', 1);
+    F(splitChunks, 'minSize', () => {
+      const size = production ? 20000 : 10000;
+      return { javascript: size, css: 0, unknown: size };
+    });
     F(splitChunks, 'minRemainingSize', () => (development ? 0 : undefined));
     F(splitChunks, 'enforceSizeThreshold', () => (production ? 50000 : 30000));
     F(splitChunks, 'maxAsyncRequests', () =>

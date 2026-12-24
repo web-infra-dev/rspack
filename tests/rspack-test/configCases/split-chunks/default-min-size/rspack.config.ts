@@ -9,22 +9,15 @@ export default [undefined, 20000, { css: 20000 }].map((minSize, i) =>
       rules: [{ test: /\.css$/, type: 'css' }],
       generator: { css: { exportsOnly: false } },
     },
-    optimization: { splitChunks: { minSize } },
+    optimization: {
+      splitChunks: { minSize, defaultSizeTypes: ['wasm', '...'] },
+    },
     plugins: [
       definePlugin((compiler) => {
-        const { splitChunks } = compiler.options.optimization;
-        if (!splitChunks) throw new Error('Expected splitChunks');
-        compiler.hooks.afterEnvironment.tap('AddWasm', () => {
-          splitChunks.defaultSizeTypes!.push('wasm');
-        });
         compiler.hooks.done.tap('CheckMinSize', ({ compilation }) => {
-          expect(splitChunks.minSize).toEqual(
-            minSize ?? {
-              javascript: 20000,
-              css: 0,
-              unknown: 20000,
-              wasm: 20000,
-            },
+          const { splitChunks } = compiler.options.optimization;
+          expect(splitChunks && splitChunks.minSize).toEqual(
+            minSize ?? { javascript: 20000, css: 0, unknown: 20000 },
           );
           const css = compilation
             .getAssets()
