@@ -1657,8 +1657,7 @@ impl ModuleConcatenationPlugin {
     let mut copy_connection_tasks = vec![];
     let mut set_original_mid_tasks = vec![];
     let mut set_mid_tasks = vec![];
-    let mut add_connection_tasks = vec![];
-    let mut remove_connection_tasks = vec![];
+    let mut move_connection_tasks = Vec::with_capacity(new_modules.len());
 
     for res in new_modules {
       let (new_module, outgoings, root_outgoings, root_incomings, config) = res?;
@@ -1675,19 +1674,18 @@ impl ModuleConcatenationPlugin {
       for connection in root_incomings.iter() {
         set_mid_tasks.push((*connection, new_module_id));
       }
-      add_connection_tasks.push((
+      move_connection_tasks.push((
+        root_module_id,
         new_module_id,
-        root_outgoings.clone(),
-        root_incomings.clone(),
+        root_outgoings,
+        root_incomings,
       ));
-      remove_connection_tasks.push((root_module_id, root_outgoings, root_incomings));
     }
 
     let module_graph = compilation.get_module_graph_mut();
     module_graph.batch_set_connections_original_module(set_original_mid_tasks);
     module_graph.batch_set_connections_module(set_mid_tasks);
-    module_graph.batch_add_connections(add_connection_tasks);
-    module_graph.batch_remove_connections(remove_connection_tasks);
+    module_graph.batch_move_connections(move_connection_tasks);
     // Copy after moving root connections so references to another concatenated
     // root already point to its replacement. Inner modules may occur in multiple
     // groups, so their original connections must remain available to every copy.
