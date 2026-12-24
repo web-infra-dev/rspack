@@ -197,7 +197,7 @@ impl Chunk {
   pub fn chunk_reason<'a>(&self, env: &'a Env) -> napi::Result<Either<JsString<'a>, ()>> {
     self.with_ref(|_, chunk| {
       Ok(match chunk.chunk_reason() {
-        Some(reason) => Either::A(env.create_string(&reason)?),
+        Some(reason) => Either::A(env.create_string(reason)?),
         None => Either::B(()),
       })
     })

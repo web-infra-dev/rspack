@@ -13,8 +13,7 @@ use rspack_core::{
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{
-  JsCowStr, JsStatsChunkId, JsStatsSizes, ModuleSnapshotRegistry, ModuleTable, PackedReasons,
-  StatsModule,
+  JsStatsChunkId, JsStatsSizes, ModuleSnapshotRegistry, ModuleTable, PackedReasons, StatsModule,
   modules::{ModuleCollector, sort_modules},
   to_js_optional_stats_chunk_ids, to_js_stats_chunk_id,
 };
@@ -68,8 +67,7 @@ pub struct JsStatsChunk<'a> {
   #[napi(ts_type = "Record<string, Array<string | number>>")]
   pub children_by_order: HashMap<String, Vec<JsStatsChunkId<'a>>>,
   pub runtime: Vec<&'a str>,
-  #[napi(ts_type = "string")]
-  pub reason: Option<JsCowStr<'a>>,
+  pub reason: Option<&'a str>,
   pub rendered: bool,
   #[napi(ts_type = "Record<string, number>")]
   pub sizes: JsStatsSizes,
@@ -110,7 +108,7 @@ impl<'a> JsStatsChunk<'a> {
       children_by_order: stats.children_by_order,
       runtime,
       sizes: JsStatsSizes(sizes),
-      reason: stats.chunk.chunk_reason().map(JsCowStr),
+      reason: stats.chunk.chunk_reason(),
       rendered: stats.chunk.rendered(),
       origins: stats
         .origins

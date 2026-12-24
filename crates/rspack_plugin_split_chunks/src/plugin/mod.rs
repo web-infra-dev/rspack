@@ -579,7 +579,14 @@ impl SplitChunksPlugin {
           .chunk_by_ukey
           .expect_get_mut(&new_chunk);
         if let Some(chunk_reason) = new_chunk_mut.chunk_reason_mut() {
-          chunk_reason.add_split_group(&cache_group.key, module_group.chunk_name.as_deref());
+          // Build the complete reason once. maxSize parts can share its backing string.
+          let prefix = chunk_reason.as_str();
+          let key = cache_group.key.as_str();
+          *chunk_reason = match module_group.chunk_name.as_deref() {
+            Some(name) => [prefix, " (cache group: ", key, ") (name: ", name, ")"].concat(),
+            None => [prefix, " (cache group: ", key, ")"].concat(),
+          }
+          .into();
         }
         if let Some(filename) = &cache_group.filename {
           new_chunk_mut.set_filename_template(Some(filename.clone()));
