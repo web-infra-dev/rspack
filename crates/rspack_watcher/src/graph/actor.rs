@@ -471,7 +471,9 @@ fn handle_dir_self_removed(
     return;
   };
   let dir_path = dw.path.clone();
-  if !crate::paths::os_dir_path(&dir_path).is_dir() {
+  let (is_dir, is_symlink_dir, _) =
+    crate::time::probe_directory(crate::paths::os_dir_path(&dir_path).as_ref());
+  if !is_dir {
     let mut events = Vec::new();
     let mut effects = Vec::new();
     if dw.exists {
@@ -488,15 +490,20 @@ fn handle_dir_self_removed(
     engine.apply_effects(effects);
     flush_and_dispatch(engine, on_error);
   } else {
+    dw.is_symlink_dir = is_symlink_dir;
     if let Some(old_os_id) = dw.os_watch.take() {
       engine.event_source.release(old_os_id);
     }
-    let new_os_id = engine.event_source.acquire(dir_id, dir_path);
+    let new_os_id = engine.event_source.acquire(dir_id, dir_path.clone());
     dw.os_watch = Some(new_os_id);
     for rec in dw.files.values_mut() {
       rec.reported = crate::time::ReportedBaseline::Unknown;
     }
     dw.replaced_on_disk = true;
+    engine.sync_parent_guard(dir_id);
+    if engine.follow_symlinks {
+      engine.mark_dirty_rebinds_under(&dir_path);
+    }
     engine.schedule_scan(dir_id, ScanMode::Incremental);
     flush_and_dispatch(engine, on_error);
   }
@@ -528,7 +535,7 @@ fn handle_entry_stat_completed(
   let mut effects = Vec::new();
   let norm = crate::paths::normalize_dir_path(&completed.entry_path);
   let is_missing = completed.outcome.is_missing();
-  let is_present_dir = completed.outcome.is_present_dir();
+  let is_present_dir_or_symlink = completed.outcome.is_present_dir_or_symlink();
   if completed.flags.explicit_remove
     && !is_missing
     && engine
@@ -572,13 +579,13 @@ fn handle_entry_stat_completed(
     {
       engine.sweep_missing_ancestors(&norm);
     }
-  } else if is_present_dir {
-    engine.recover_unreadable_under(&norm);
+  } else if is_present_dir_or_symlink {
     if completed.flags.explicit_remove
       && let Some(&replaced_dir_id) = engine.dir_by_path.get(&norm)
     {
       engine.recover_directory(replaced_dir_id, current_time());
     }
+    engine.recover_unreadable_under(&norm);
   }
   if recheck {
     engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
@@ -687,6 +694,11 @@ pub(crate) fn handle_scan_completed(
           &mut effects,
         );
         if !was_exists && dw.exists {
+          let (is_dir, is_symlink_dir, _) =
+            crate::time::probe_directory(crate::paths::os_dir_path(&dw.path).as_ref());
+          if is_dir {
+            dw.is_symlink_dir = is_symlink_dir;
+          }
           if dw.os_watch.is_none() {
             let os_id = engine.event_source.acquire(dir_id, dw.path.clone());
             dw.os_watch = Some(os_id);
@@ -697,7 +709,7 @@ pub(crate) fn handle_scan_completed(
     }
   }
   if recovered_on_scan {
-    engine.maybe_release_parent_guard(dir_id);
+    engine.sync_parent_guard(dir_id);
   }
   engine.dispatch_queue.extend(events);
   engine.apply_effects(effects);

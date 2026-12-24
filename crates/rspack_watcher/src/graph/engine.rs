@@ -221,9 +221,7 @@ impl WatcherEngine {
     if exists {
       let os_id = self.event_source.acquire(id, norm);
       self.dirs[id].os_watch = Some(os_id);
-      if is_symlink_dir && !self.follow_symlinks {
-        self.attach_parent_guard(id, false);
-      }
+      self.sync_parent_guard(id);
     } else {
       if matches!(
         std::fs::metadata(os_dir_path(&norm).as_ref()),
@@ -322,14 +320,13 @@ impl WatcherEngine {
       } else {
         list.push(sub_id);
       }
-      if !created
-        && is_external
-        && dw.os_watch.is_none()
-        && !dw.exists
-        && probe_directory(os_dir_path(&dw.path).as_ref()).0
-      {
-        let os_id = self.event_source.acquire(dir_id, dw.path.clone());
-        dw.os_watch = Some(os_id);
+      if !created && is_external && dw.os_watch.is_none() && !dw.exists {
+        let (is_dir, is_symlink_dir, _) = probe_directory(os_dir_path(&dw.path).as_ref());
+        if is_dir {
+          dw.is_symlink_dir = is_symlink_dir;
+          let os_id = self.event_source.acquire(dir_id, dw.path.clone());
+          dw.os_watch = Some(os_id);
+        }
       }
       let rescan_mode =
         (!created && dw.scan.is_scanning()).then(|| ScanMode::from_initial(dw.scan.is_initial()));
@@ -460,28 +457,24 @@ impl WatcherEngine {
       detached: false,
     });
 
-    let (is_symlink_dir, exists, has_guard) = {
+    {
       let dw = &mut self.dirs[dir_id];
       if created && dw.real_chain.is_none() {
         dw.real_chain = initial_chain;
       }
       dw.refs += 1;
       dw.self_subs.push(sub_id);
-      if !created
-        && is_external
-        && dw.os_watch.is_none()
-        && !dw.exists
-        && probe_directory(os_dir_path(&norm).as_ref()).0
-      {
-        let os_id = self.event_source.acquire(dir_id, norm.clone());
-        dw.os_watch = Some(os_id);
+      if !created && is_external && dw.os_watch.is_none() && !dw.exists {
+        let (is_dir, is_symlink_dir, _) = probe_directory(os_dir_path(&norm).as_ref());
+        if is_dir {
+          dw.is_symlink_dir = is_symlink_dir;
+          let os_id = self.event_source.acquire(dir_id, norm.clone());
+          dw.os_watch = Some(os_id);
+        }
       }
-      (dw.is_symlink_dir, dw.exists, dw.parent_guard.is_some())
-    };
-
-    if is_symlink_dir && !self.follow_symlinks && !has_guard {
-      self.attach_parent_guard(dir_id, !exists);
     }
+
+    self.sync_parent_guard(dir_id);
 
     let (effects, scan_action) = {
       let dw = &mut self.dirs[dir_id];

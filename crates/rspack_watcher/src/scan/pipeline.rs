@@ -368,7 +368,9 @@ pub(crate) fn spawn_entry_stat_job(
         let os_path = os_dir_path(&path_for_stat);
         let state = match std::fs::symlink_metadata(&*os_path) {
           Ok(meta) => IgnoredEntryState::Present {
-            is_dir: meta.is_dir(),
+            is_dir: meta.is_dir()
+              || (meta.file_type().is_symlink()
+                && std::fs::metadata(&*os_path).is_ok_and(|m| m.is_dir())),
           },
           Err(_) => IgnoredEntryState::Missing {
             dir_missing: !os_dir_path(&dir_for_stat).is_dir(),

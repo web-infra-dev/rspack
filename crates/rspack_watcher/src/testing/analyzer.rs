@@ -167,6 +167,28 @@ impl DirectoryAnalyzer {
     })
   }
 
+  pub fn dir_symlink_guard_state(&self, dir: &InternedPath) -> Option<(bool, bool)> {
+    let norm = normalize_dir_path(dir);
+    self.inspect(move |engine| {
+      engine
+        .dir_by_path
+        .get(&norm)
+        .and_then(|id| engine.dirs.get(*id))
+        .map(|dw| (dw.is_symlink_dir, dw.parent_guard.is_some()))
+    })
+  }
+
+  pub fn dir_exists(&self, dir: &InternedPath) -> Option<bool> {
+    let norm = normalize_dir_path(dir);
+    self.inspect(move |engine| {
+      engine
+        .dir_by_path
+        .get(&norm)
+        .and_then(|id| engine.dirs.get(*id))
+        .map(|dw| dw.exists)
+    })
+  }
+
   /// Exercise recursive root replacement independently of directory analysis.
   pub fn recursive_root_watcher(
     &self,

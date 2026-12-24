@@ -80,6 +80,23 @@ impl WatcherEngine {
     self.close_sub(guard_sub);
   }
 
+  pub(crate) fn sync_parent_guard(&mut self, dir_id: DirId) {
+    let Some((exists, is_symlink_dir, has_guard)) = self
+      .dirs
+      .get(dir_id)
+      .map(|dw| (dw.exists, dw.is_symlink_dir, dw.parent_guard.is_some()))
+    else {
+      return;
+    };
+    if is_symlink_dir && !self.follow_symlinks {
+      if !has_guard {
+        self.attach_parent_guard(dir_id, !exists);
+      }
+    } else {
+      self.maybe_release_parent_guard(dir_id);
+    }
+  }
+
   pub(crate) fn spawn_check_parent_directory(&self, child_id: DirId) {
     let Some(child) = self.dirs.get(child_id) else {
       return;
@@ -184,9 +201,12 @@ impl WatcherEngine {
         continue;
       };
       let os_path = os_dir_path(&path);
-      let (is_dir, _, _) = probe_directory(os_path.as_ref());
+      let (is_dir, is_symlink_dir, _) = probe_directory(os_path.as_ref());
       if !is_dir || std::fs::read_dir(os_path.as_ref()).is_err() {
         continue;
+      }
+      if let Some(dw) = self.dirs.get_mut(dir_id) {
+        dw.is_symlink_dir = is_symlink_dir;
       }
       if !has_os_watch {
         let os_id = self.event_source.acquire(dir_id, path);
@@ -230,6 +250,9 @@ impl WatcherEngine {
     match std::fs::read_dir(os_path.as_ref()) {
       Ok(_) => {}
       Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+        if let Some(dw) = self.dirs.get_mut(dir_id) {
+          dw.is_symlink_dir = is_symlink;
+        }
         if self.dirs.contains_key(dir_id) {
           self.set_dir_unreadable(dir_id, true);
         }
@@ -255,7 +278,7 @@ impl WatcherEngine {
       let os_id = self.event_source.acquire(dir_id, path.clone());
       dw.os_watch = Some(os_id);
     }
-    self.maybe_release_parent_guard(dir_id);
+    self.sync_parent_guard(dir_id);
     self.schedule_scan(dir_id, ScanMode::Incremental);
     events.push(DirEvent::DirChanged {
       dir: dir_id,
