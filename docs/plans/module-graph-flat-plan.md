@@ -7,12 +7,11 @@
 ## 一、目标、范围与约束
 
 ### 1.1 背景与目标
-当前 Rspack 的 `ModuleGraph` 中，`DependencyId` 与 `ModuleGraphConnectionId` 已完成向稠密 `u32` 下标 + `PagedSlots` / `DenseIdOverlayMap` 的扁平化迁移，但仍存在五处核心结构性开销：
+当前 Rspack 的 `ModuleGraph` 中，`DependencyId` 与 `ModuleGraphConnectionId` 已完成向稠密 `u32` 下标 + `PagedSlots` / `DenseIdOverlayMap` 的扁平化迁移，但仍存在四处核心结构性开销：
 1. `ModuleIdentifier`（`Ustr`）仍是 `ModuleGraphData::{modules, module_graph_modules}` 及高频伴随表（`ExportsInfoArtifact`、`AsyncModulesArtifact`、`ImportedByDeferModulesArtifact`、遍历 `visited` 集合等）中的哈希表键；
 2. `ModuleGraphModule` 为每个模块单独堆分配两个 `FxHashSet<ModuleGraphConnectionId>`（`outgoing_connections` / `incoming_connections`），造成大量碎堆分配与遍历指针跳转；
 3. 占比 95%+ 的 `NormalModule` 均以独立的 `Arc<dyn Module>` 堆对象存储，Seal 期每次读取 `build_meta`、`module_type`、`layer`、`factory_meta` 都要经历 `Arc` 指针追逐 + vtable 虚调用，且热字段与 `loaders` / `request` / `parser_and_generator` 等冷字段混排；
-4. `BuildInfo`（`crates/rspack_core/src/module.rs:473`）内联体积高达 **~950–1,050 B**（`Snapshot` 未 Box 占 ~350–400 B、`LoaderDependencies` 4 个 HashSet 占 128 B、大量互斥/冷字段散落），且 `assets: BindingCell<FreezeLock<CompilationAssets>>` 默认急分配导致每个模块空壳即多出 **3 次堆分配**；
-5. N-API 模块绑定（`crates/rspack_binding_api/src/module.rs:277`）仍依赖 10 处 `NonNull<dyn Module>` 裸指针桥接构建期与子图访问，并与 `Arc<dyn Module>` 强耦合。
+4. N-API 模块绑定（`crates/rspack_binding_api/src/module.rs:277`）仍依赖 10 处 `NonNull<dyn Module>` 裸指针桥接构建期与子图访问，并与 `Arc<dyn Module>` 强耦合。
 
 **本阶段目标**（**零新增第三方 crate 依赖**，`parking_lot` 与 `smallvec` 已在 `crates/rspack_core/Cargo.toml` 中）：
 1. **双层 Bitset `SegmentVec<T>`（单原语同时解决并发分片、零重分配、紧凑 `0..N` ID、满段冻结与空页回收）**：
@@ -23,8 +22,7 @@
    - 将模块拆分为紧凑热元数据 `ModuleMeta` + `NormalModuleData`（无 `Arc<dyn Module>`）+ 外部/特殊模块 `Arc<dyn Module>`（按 Phase A 热投影 → Phase B 彻底去 `NormalModule` 的 `Arc` 两步平滑落地）；
    - Phase B 将模块写入提前到 `Factorize` 成功即占槽入图，通过槽级原子状态机 `SlotState` + 唯一写句柄 `BuildingModuleHandle` 把 `unsafe` 100% 封死在 `SegmentModuleStore` 内部，并让 N-API 侧 10 处裸指针全部收敛为统一的 `ModuleStoreGuard`（`Weak<RwLock<SegmentModuleStore>> + ModuleIdx + generation`）；
 3. **双向 CSR 邻接表与高频伴随表扁平化**：在 `finish_module_graph_pass` 后无条件构建冻结态双向 CSR（直接按 `ModuleIdx(0..N)` 下标访问，无需任何分片映射换算），同步扁平化 `ExportsInfoArtifact`、`AsyncModulesArtifact`、`ImportedByDeferModulesArtifact`，并将 4 个最热 Seal Pass 切入 `ModuleIdx` + `ModuleMeta` + CSR 内层循环；
-4. **`BuildInfo` 折叠瘦身（`JsHotBuildInfo` Inline）**：将 `BuildInfo` 内联壳从 ~1 KB 压到 ~176–192 B、消除空壳默认 3 次 `assets` 堆分配，并让占比 90%+ 的 TS/JS 热字段及 Asset/JSON 直接 inline（零额外 Box 堆分配）；
-5. **线程池大小 + 持久化缓存容量预分配**：冷启动时按 Tokio 线程池 / Worker 池大小（与 `Compiler/metadata` 中记录的 `last_module_count` 缓存 hint 取较大值）预分配初始 segment，消除启动瞬间的 `next_seg` 竞争与冷段堆分配（`ModuleExecutor` 临时子图仅预分配 1 段，且绝不持久化 `ModuleIdx` 本身）。
+4. **线程池大小 + 持久化缓存容量预分配**：冷启动时按 Tokio 线程池 / Worker 池大小（与 `Compiler/metadata` 中记录的 `last_module_count` 缓存 hint 取较大值）预分配初始 segment，消除启动瞬间的 `next_seg` 竞争与冷段堆分配（`ModuleExecutor` 临时子图仅预分配 1 段，且绝不持久化 `ModuleIdx` 本身）。
 
 ### 1.2 非目标（本阶段不做）
 - 本 PoC 阶段暂不重写 `make` 阶段 `TaskLoop` 为多线程并发写图（但 `SegmentAllocator`、`SegmentVec<T>` 与 `SegLease` 均原生按并发无锁写入设计，完成后可直接接入固定 Tokio Async Worker 池）；
@@ -459,112 +457,9 @@ pub struct FrozenAdjacencyCsr {
 
 ---
 
-### 2.6 `BuildInfo` 折叠瘦身（`JsHotBuildInfo` Inline + `Snapshot` Box + 惰性 `assets`）
-
-涉及文件：`crates/rspack_core/src/module.rs`（`struct BuildInfo` 第 473 行）、`crates/rspack_core/src/cache/snapshot/mod.rs`、`crates/rspack_core/src/compilation/build_module_graph/module_executor/mod.rs:195`、`crates/rspack_binding_api/src/build_info.rs`。
-
-#### 现状诊断
-当前空壳 `BuildInfo::default()` 在 64 位平台内联体积约 **~950–1,050 B**（横跨 ~15 条 Cache Line），且 `assets: BindingCell<FreezeLock<CompilationAssets>>` 默认急分配 **3 次堆对象**（`Arc<Heap>` + `Box<FreezeLock>` + `Box<HashMap>`），2 万模块仅空壳 + 默认堆对象就占 **~25 MB+**：
-1. `snapshot: OnceCell<Snapshot>` 未加 `Box`，`Snapshot` 含 12 个 `Option<HashMap/HashSet/Vec>`，内联白占 **~350–400 B**；
-2. `dependencies: LoaderDependencies` 内联 4 个 `InternedPathSet`（**128 B**），95% 模块只有 1 个 `file`，`context`/`missing`/`build` 全空；
-3. `json_data`（未 Box，~32–40 B）、`asset`、`css` 与 JS AST 分析字段严格互斥，却同时占据所有模块的内联槽位；
-4. 6 个 `bool` + 5 个小 enum/三态 `Option<bool>` 零散排布（实际信息量仅 14 bits）。
-
-#### 折叠设计（为什么 `JsHotBuildInfo` 必须 Inline 而非 Box）
-真实 Rspack 项目中 **90%+ 模块是 TypeScript / JavaScript**。若把 `JsHotBuildInfo`（104 B）单独 `Box`，会给 90%+ 模块多出 ~1.85 万次堆分配 + 二次指针跳转 + 分配器 size-class（104 B → 128 B）浪费，总内存反而高于直接 inline；将 `JsHotBuildInfo` 直接 inline 进 `BuildInfoPayload` 后，比它小的 `AssetBuildInfo`（~32 B）和 `JsonValue`（~32–40 B）也能搭便车直接 inline（0 额外堆分配），仅比它胖的 `CssBuildInfo`（~180 B）保留 `Box`：
-
-```rust
-/// 11 个 bool / 小 enum / 三态 Option<bool> + External/RscEntry 空声明标记，全压进 4 B
-#[cacheable]
-#[derive(Debug, Clone, Copy)]
-pub struct BuildInfoFlags(pub u32);
-// bit 0: cacheable, bit 1: strict, bit 2: has_direct_eval, bit 3: need_create_require,
-// bit 4: module, bit 5: inline_exports, bit 6: module_argument, bit 7: exports_argument,
-// bits 8..9: module_exports_accessed (None / Some(false) / Some(true)),
-// bits 10..11: type_reexports_presence, bits 12..13: import_phase,
-// bit 14: empty_top_level_declarations（ExternalModule / RscEntryModule 设 Some(empty) 时零分配）
-
-/// 90%+ TS/JS 模块的高频热字段：直接 inline，0 额外堆分配，0 二次指针跳转
-#[cacheable]
-#[derive(Debug, Default)]
-pub struct JsHotBuildInfo {
-  #[cacheable(with=AsVec<AsPreset>)]
-  pub esm_named_exports: HashSet<Atom>,        // 32 B（~85%+ TS/ESM 文件非空）
-  #[cacheable(with=AsOption<AsVec<AsPreset>>)]
-  pub top_level_declarations: Option<AtomSet>, // 32 B（~95%+ TS 文件非空，NonNull niche）
-  #[cacheable(with=AsOption<AsVec<AsPreset>>)]
-  pub side_effects_free: Option<AtomSet>,      // 32 B（prod 占比高；dev 若 bench 显示偏空可下沉到 cold）
-  pub cold: Option<Box<JsColdBuildInfo>>,      // 8 B（90%+ 普通 TS 文件为 None）
-} // 共 104 B
-
-/// 仅 barrel / eval / HMR / RSC / Rslib dts 等少数模块才分配
-#[cacheable]
-#[derive(Debug, Default)]
-pub struct JsColdBuildInfo {
-  #[cacheable(with=AsVec<AsPreset>)]
-  pub mutated_bindings: HashSet<Atom>,
-  pub all_star_exports: Vec<DependencyId>,
-  #[cacheable(with=AsVec)]
-  pub deferred_pure_checks: HashSet<DeferredPureCheck>,
-  pub module_concatenation_bailout: Option<Cow<'static, str>>, // 消除 "eval()" / "HMR" 等静态字面量堆分配
-  #[cacheable(with=AsOption<AsInner>)]
-  pub collected_typescript_info: Option<Box<CollectedTypeScriptInfo>>,
-  pub rsc: Option<Box<RscMeta>>,
-  pub isolated_dts: Option<Box<IsolatedDts>>,
-}
-
-#[cacheable]
-#[derive(Debug, Default)]
-pub enum BuildInfoPayload {
-  #[default]
-  None,                   // External / Raw / Context / Wasm（0 堆分配）
-  Js(JsHotBuildInfo),     // 直接 inline（0 额外堆分配）
-  Asset(AssetBuildInfo),  // 搭便车直接 inline（~32 B < 104 B，0 额外堆分配）
-  Json(JsonValue),        // 搭便车直接 inline（~32-40 B < 104 B，0 额外堆分配）
-  Css(Box<CssBuildInfo>), // 仅 ~180 B 的 CSS 走 Box，不撑大 TS 模块
-} // 约 112 B
-
-/// 仅 DefinePlugin/ProvidePlugin、bailout、自定义 JS loader extras 时按需分配
-#[cacheable]
-#[derive(Debug, Default)]
-pub struct BuildInfoRare {
-  pub value_dependencies: HashMap<Box<str>, Box<str>>,
-  pub optimization_bailouts: Vec<OptimizationBailoutItem>,
-  pub extras: crate::Extras,
-  #[cacheable(with=Skip)]
-  pub extras_version: u64,
-}
-
-/// 惰性 assets 封装：必须支持 &self 写入，以兼容 ModuleExecutor::after_build_module_graph
-/// （module_executor/mod.rs:195）在 build 完成后通过 &Module 调用 extend_build_assets()。
-/// Default 0 次堆分配；extend_build_assets 仅在传入非空时 get_or_init；freeze_build_assets 未初始化直接 no-op。
-pub struct LazyBuildAssets(OnceLock<BindingCell<FreezeLock<CompilationAssets>>>);
-
-#[cacheable]
-#[derive(Debug)]
-pub struct BuildInfo {
-  pub flags: BuildInfoFlags,                         // 4 B
-  pub hash: Option<RspackHashDigest>,                // 24 B
-  pub snapshot: OnceLock<Box<Snapshot>>,             // 16 B（或 OnceBox 8 B；原 ~350-400 B）
-  pub assets: LazyBuildAssets,                       // 16 B（或 OnceBox 8 B；原默认 3 次堆分配 -> 0 次）
-  pub dependencies: Option<Box<LoaderDependencies>>, // 8 B（原 128 B）
-  pub rare: Option<Box<BuildInfoRare>>,              // 8 B（原 ~104 B）
-  pub payload: BuildInfoPayload,                     // 112 B（TS/JS/Asset/JSON 全 inline）
-} // 总计 ~188-192 B（用 OnceBox 可压到 ~176 B），降幅 > 80%，空壳堆分配 3 -> 0
-```
-
-> 预期收益：2 万模块（92.5% TS）的 `BuildInfo` 基础开销从 **~25 MB+（含 6 万次 `assets` 废分配）** 降至 **~3.7 MB（0 次废分配）**，且同步显著压缩 `rkyv` 持久化缓存落盘体积与反序列化耗时。
-
----
-
 ## 三、分步实施顺序与阶段门禁
 
-建议按以下 6 步分批提交（Step 0 独立无耦合，可最先落地拿收益），每步保持全量可编译、可验证：
-
-### Step 0（独立先行）：`BuildInfo` 折叠瘦身（`JsHotBuildInfo` Inline）
-1. 按第 2.6 节改造 `crates/rspack_core/src/module.rs` 中的 `BuildInfo`：`BuildInfoFlags(u32)`、`OnceLock<Box<Snapshot>>`、`LazyBuildAssets`、`Option<Box<LoaderDependencies>>`、`Option<Box<BuildInfoRare>>`、`BuildInfoPayload`（`Js(JsHotBuildInfo)` / `Asset` / `Json` inline + `Css(Box)`）。
-2. 为 `BuildInfo` 提供平滑访问器方法，同步更新 `crates/rspack_plugin_javascript`、`crates/rspack_plugin_css`、`crates/rspack_plugin_asset`、`crates/rspack_plugin_json`、`crates/rspack_binding_api/src/build_info.rs` 及 `rkyv` 持久化缓存适配。
-- **验证**：`cargo check --workspace && pnpm run test:rs && pnpm run build:binding:dev && pnpm --dir tests/rspack-test run test:base && pnpm --dir tests/rspack-test run test -t "cacheCases"`。
+建议按以下 5 步分批提交，每步保持全量可编译、可验证：
 
 ### Step 1：双层 Bitset `SegmentVec` 基础设施、线程池预分配与缓存容量提示
 1. 新增 `crates/rspack_core/src/module_graph/segment_vec.rs`（`SegmentAllocator`、`SegLease`、`SegmentVec<T>`、`SegmentOverlayTable<V>`、`ModuleBitSet`、`default_prealloc_segments`）。
@@ -723,7 +618,7 @@ node bin/cli.js compare --base latest --current current
 - **端到端耗时**：`10000_production-mode`、`arco-pro_production-mode`、`rome_production-mode` 总耗时下降；
 - **单 Pass 耗时**：`module_graph_api`、`flag_dependency_exports`、`flag_dependency_usage`、`build_chunk_graph`、`create_concatenate_module` 明显提速；
 - **增量 HMR**：`10000_development-mode_hmr` 无退化（`ExportsInfoArtifact` 去除 dev 模式 `checkpoint()` 整表 clone 与 Seal 段整段释放应有正向收益）；
-- **内存占用**：`10000_*` 峰值 RSS、`module_graph_rebuild_memory` 表字节数与 `allocative` 图结构内存显著下降（Step 0 压缩 `BuildInfo` 空壳与 6 万次 `assets` 默认堆分配 + `rkyv` 缓存体积；Phase B 进一步消除 `NormalModule` 的 `Arc` 堆碎片），且 `ROTATE=1` 多轮 rebuild 内存平稳、ID 空间有界；
+- **内存占用**：`10000_*` 峰值 RSS、`module_graph_rebuild_memory` 表字节数与 `allocative` 图结构内存显著下降（Phase B 进一步消除 `NormalModule` 的 `Arc` 堆碎片），且 `ROTATE=1` 多轮 rebuild 内存平稳、ID 空间有界；
 - **安全与确定性**：Phase B 后 `rspack_binding_api` 模块绑定彻底零 `NonNull<dyn Module>` 裸指针，全部 `unsafe` 收口在 `SegmentModuleStore` 内部；全量 Rust / JS 测试通过，同配置重复冷构建产物字节级一致。
 
 ---
