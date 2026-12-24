@@ -330,11 +330,6 @@ impl Plugin for MangleExportsPlugin {
   }
 }
 
-/// Compare function for sorting exports by name.
-fn compare_strings_numeric(a: &Atom, b: &Atom) -> std::cmp::Ordering {
-  a.cmp(b)
-}
-
 fn is_identifier_start(byte: u8) -> bool {
   byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$')
 }
@@ -371,15 +366,16 @@ fn mangle_exports_info(
     nested_exports,
     mut used_single_char_mask,
     mut used_names,
-    mut mangleable_exports,
+    mangleable_exports,
   } = prepare_mangleable_exports(export_list);
 
   if mangleable_exports.is_empty() {
     return (changes, nested_exports);
   }
 
+  // NamedExports::values() yields names in ascending order. Keep that order
+  // within each group so name assignment stays deterministic without sorting again.
   if deterministic {
-    mangleable_exports.sort_unstable_by(|a, b| compare_strings_numeric(a.name, b.name));
     let single_char_range = START_BASE as usize;
 
     for export in mangleable_exports {
@@ -403,8 +399,7 @@ fn mangle_exports_info(
               break 'assign single_char_atom(id);
             }
           } else {
-            let name = number_to_identifier(id as u32);
-            let atom = Atom::from(name.as_str());
+            let atom = Atom::from(number_to_identifier(id as u32).as_str());
             if used_names.insert(atom.clone()) {
               break 'assign atom;
             }
@@ -415,20 +410,12 @@ fn mangle_exports_info(
       changes.push((export.id, UsedNameItem::Str(atom)));
     }
   } else {
-    let mut used_exports = Vec::new();
-    let mut unused_exports = Vec::new();
-
-    for export_info in mangleable_exports {
-      let used = export_info.id.as_data(exports_info_artifact).get_used(None);
-      if used == UsageState::Unused {
-        unused_exports.push(export_info);
-      } else {
-        used_exports.push(export_info);
-      }
-    }
-
-    used_exports.sort_unstable_by(|a, b| compare_strings_numeric(a.name, b.name));
-    unused_exports.sort_unstable_by(|a, b| compare_strings_numeric(a.name, b.name));
+    let mut used_exports = mangleable_exports;
+    let unused_exports = used_exports
+      .extract_if(.., |export| {
+        export.id.as_data(exports_info_artifact).get_used(None) == UsageState::Unused
+      })
+      .collect_vec();
 
     let single_char_range = START_BASE;
     let mut i = 0u32;
@@ -442,9 +429,9 @@ fn mangle_exports_info(
               break single_char_atom(cur as usize);
             }
           } else {
-            let name = number_to_identifier(cur);
-            if !used_names.contains(name.as_str()) {
-              break Atom::from(name.as_str());
+            let atom = Atom::from(number_to_identifier(cur).as_str());
+            if !used_names.contains(&atom) {
+              break atom;
             }
           }
         };
