@@ -1243,16 +1243,6 @@ const applyOptimizationDefaults = (
     D(splitChunks, 'chunks', 'async');
     D(splitChunks, 'usedExports', optimization.usedExports === true);
     D(splitChunks, 'minChunks', 1);
-    F(splitChunks, 'minSize', () => {
-      const minSize = production ? 20000 : 10000;
-      return Object.fromEntries(
-        splitChunks.defaultSizeTypes!.map((type) => [
-          type,
-          // TODO: Remove the 'css/mini-extract' check once CssExtractRspackPlugin is retired.
-          type === 'css' || type === 'css/mini-extract' ? 0 : minSize,
-        ]),
-      );
-    });
     F(splitChunks, 'minRemainingSize', () => (development ? 0 : undefined));
     F(splitChunks, 'enforceSizeThreshold', () => (production ? 50000 : 30000));
     F(splitChunks, 'maxAsyncRequests', () =>

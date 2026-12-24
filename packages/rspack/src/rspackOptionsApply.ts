@@ -349,6 +349,22 @@ export class RspackOptionsApply {
       ).apply(compiler);
     }
 
+    // Plugins can still change defaultSizeTypes in afterEnvironment.
+    const { splitChunks } = options.optimization;
+    if (splitChunks && splitChunks.minSize === undefined) {
+      const minSize =
+        options.mode === 'production' || !options.mode ? 20000 : 10000;
+      splitChunks.minSize = Object.fromEntries(
+        (splitChunks.defaultSizeTypes ?? ['javascript', 'unknown']).map(
+          (type) => [
+            type,
+            // TODO: Remove the 'css/mini-extract' check once CssExtractRspackPlugin is retired.
+            type === 'css' || type === 'css/mini-extract' ? 0 : minSize,
+          ],
+        ),
+      );
+    }
+
     let enableLibSplitChunks = false;
     if (
       options.output.enabledLibraryTypes &&
@@ -386,8 +402,8 @@ export class RspackOptionsApply {
       }
     }
 
-    if (!enableLibSplitChunks && options.optimization.splitChunks) {
-      new SplitChunksPlugin(options.optimization.splitChunks).apply(compiler);
+    if (!enableLibSplitChunks && splitChunks) {
+      new SplitChunksPlugin(splitChunks).apply(compiler);
     }
     if (options.optimization.removeEmptyChunks) {
       new RemoveEmptyChunksPlugin().apply(compiler);
