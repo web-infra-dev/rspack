@@ -69,6 +69,7 @@ pub struct ExportSpec {
   /// exports object of that module itself.
   pub default_points_to_self: Option<bool>,
   pub this_free: Option<bool>,
+  pub constant: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -102,6 +103,7 @@ pub enum ExportsOfExportsSpec {
     name: Atom,
     inlinable: Option<EvaluatedInlinableValue>,
     this_free: bool,
+    constant: bool,
   },
 }
 

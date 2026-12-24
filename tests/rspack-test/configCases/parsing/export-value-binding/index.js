@@ -1,3 +1,8 @@
+import * as reexports from "./reexport";
+import * as star from "./reexport-star";
+import * as unsafe from "./reexport-unsafe";
+import { result } from "./reexport-cycle-source";
+import * as cycle from "./reexport-cycle";
 import * as constExports from "./const-export";
 import * as constDefaultExports from "./const-default-export";
 import * as cyclicExports from "./cycle-a";
@@ -95,6 +100,9 @@ it("should keep exports in modules with direct eval as getters", () => {
 	expect(evalAliasExports.current).toBe(URL);
 	evalAliasExports.reset();
 	expect(evalAliasExports.current).toBe(null);
+	expect(unsafe.evaluated).toBe(null);
+	expectGetterDescriptor(unsafe, "evaluatedDefault");
+	expect(unsafe.evaluatedDefault).toBe(URL);
 });
 
 it("should keep const exports in circular modules as getters", () => {
@@ -116,6 +124,33 @@ it("should keep defer-target exports as getters when concatenateModules is disab
 
 it("should still bind unrelated exports as values when deferImport is enabled", () => {
 	expectValueDescriptor(unrelatedValueExports, "literal", "unrelated-literal");
+});
+
+it("should capture stable bindings through named and star re-exports", () => {
+	for (const ns of [reexports, star]) {
+		expectValueDescriptor(ns, "stable", "local");
+		expectValueDescriptor(ns, "literal", "literal-default");
+		expectValueDescriptor(ns, "fn", defaultFnExports.default);
+		expectValueDescriptor(ns, "setCounter", letExports.setCounter);
+		expectGetterDescriptor(ns, "counter");
+	}
+	expectValueDescriptor(star, "renamed", "local");
+	star.setCounter(42);
+	expect(star.counter).toBe(42);
+	expect(reexports.counter).toBe(42);
+});
+
+it("should keep getters for unsafe re-export targets", () => {
+	for (const key of ["mutable", "evaluated", "viaDefer", "cyclic"]) {
+		expectGetterDescriptor(unsafe, key);
+	}
+	mutatedDefaultFnExports.setFn(() => "changed");
+	expect(unsafe.mutable()).toBe("changed");
+});
+
+it("should not capture re-exports before a cycle finishes evaluating", () => {
+	expectGetterDescriptor(cycle, "value");
+	expect(result).toBe("initialized");
 });
 
 function expectValueDescriptor(ns, key, value) {
