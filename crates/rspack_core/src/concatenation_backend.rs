@@ -944,7 +944,7 @@ impl<'a> ConcatenationContext<'a> {
     }
   }
 
-  pub fn readable_identifier(&self, module: &ModuleIdentifier) -> String {
+  pub fn readable_identifier(&self, module: &ModuleIdentifier) -> Arc<str> {
     get_cached_readable_identifier(
       module,
       self.module_graph,
