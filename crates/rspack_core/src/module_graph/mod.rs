@@ -1297,42 +1297,44 @@ impl ModuleGraph {
     }
   }
 
-  pub fn batch_add_connections<T: AsRef<[ModuleGraphConnectionId]>>(
+  /// Moves connection IDs between module adjacency sets.
+  /// Each task is `(from, to, outgoings, incomings)`.
+  /// Callers must first set `to` as the source of each outgoing connection
+  /// and the target of each incoming connection.
+  pub fn batch_move_connections<T: AsRef<[ModuleGraphConnectionId]>>(
     &mut self,
-    tasks: impl IntoIterator<Item = (ModuleIdentifier, T, T)>,
+    tasks: impl IntoIterator<Item = (ModuleIdentifier, ModuleIdentifier, T, T)>,
   ) {
-    for (mid, outgoings, incomings) in tasks {
-      let mgm = self
-        .inner
-        .module_graph_modules
-        .get_mut(&mid)
-        .expect("should have mgm");
-      let outgoings = outgoings.as_ref();
-      mgm.reserve_outgoing_connections(outgoings.len());
-      for &outgoing in outgoings {
-        mgm.add_outgoing_connection(outgoing);
+    for (from, to, outgoings, incomings) in tasks {
+      if from == to {
+        continue;
       }
-      for &incoming in incomings.as_ref() {
-        mgm.add_incoming_connection(incoming);
-      }
-    }
-  }
 
-  pub fn batch_remove_connections<T: AsRef<[ModuleGraphConnectionId]>>(
-    &mut self,
-    tasks: impl IntoIterator<Item = (ModuleIdentifier, T, T)>,
-  ) {
-    for (mid, outgoings, incomings) in tasks {
-      let mgm = self
+      let outgoings = outgoings.as_ref();
+      let incomings = incomings.as_ref();
+      let target = self
         .inner
         .module_graph_modules
-        .get_mut(&mid)
+        .get_mut(&to)
         .expect("should have mgm");
-      for outgoing in outgoings.as_ref() {
-        mgm.remove_outgoing_connection(outgoing);
+      target.reserve_outgoing_connections(outgoings.len());
+      for &outgoing in outgoings {
+        target.add_outgoing_connection(outgoing);
       }
-      for incoming in incomings.as_ref() {
-        mgm.remove_incoming_connection(incoming);
+      for &incoming in incomings {
+        target.add_incoming_connection(incoming);
+      }
+
+      let source = self
+        .inner
+        .module_graph_modules
+        .get_mut(&from)
+        .expect("should have mgm");
+      for outgoing in outgoings {
+        source.remove_outgoing_connection(outgoing);
+      }
+      for incoming in incomings {
+        source.remove_incoming_connection(incoming);
       }
     }
   }

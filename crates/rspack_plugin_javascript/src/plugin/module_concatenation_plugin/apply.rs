@@ -145,13 +145,11 @@ fn integrate_groups(
           .iter()
           .flat_map(|m| m.incoming.iter().map(move |&id| (id, m.replacement))),
       );
-      module_graph.batch_add_connections(
+      module_graph.batch_move_connections(
         moves
           .iter()
-          .map(|m| (m.replacement, &m.outgoing, &m.incoming)),
+          .map(|m| (m.root, m.replacement, &m.outgoing, &m.incoming)),
       );
-      module_graph
-        .batch_remove_connections(moves.iter().map(|m| (m.root, &m.outgoing, &m.incoming)));
       // Copies must point to the final targets, including other replaced roots.
       module_graph.copy_connections_for_groups(copies);
     },
