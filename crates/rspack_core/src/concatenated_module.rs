@@ -1389,12 +1389,12 @@ impl Module for ConcatenatedModule {
       }
 
       result.add(RawStringSource::from_static("\n// EXPORTS\n"));
-      result.add(RawStringSource::from(format!(
-        "{}({}, {{{}\n}});\n",
-        runtime_template.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS),
-        runtime_template.render_exports_argument(exports_argument),
-        definitions.join(",")
-      )));
+      let exports = runtime_template.render_exports_argument(exports_argument);
+      let define =
+        runtime_template.render_runtime_globals_str(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS);
+      let getters = definitions.join(",");
+      let call = concat_string!(define, "(", exports, ", {", getters, "\n});\n");
+      result.add(RawStringSource::from(call));
     }
 
     // List unused exports
