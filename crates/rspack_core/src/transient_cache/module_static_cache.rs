@@ -27,26 +27,26 @@ impl ModuleStaticCacheInner {
     self.cache_enabled.store(false, Ordering::Release);
     self.readable_identifier_cache.clear();
   }
-  pub fn cached_readable_identifier<F: FnOnce() -> String>(
+  pub fn cached_readable_identifier<F: FnOnce() -> Arc<str>>(
     &self,
     key: ReadableIdentifierCacheKey,
     f: F,
   ) -> Arc<str> {
     if !self.cache_enabled.load(Ordering::Acquire) {
-      return f().into();
+      return f();
     }
 
     match self.readable_identifier_cache.get(&key) {
       Some(value) => value,
       None => {
-        let value: Arc<str> = f().into();
+        let value = f();
         self.readable_identifier_cache.set(key, value.clone());
         value
       }
     }
   }
 
-  pub fn ensure_cached_readable_identifier<F: FnOnce() -> String>(
+  pub fn ensure_cached_readable_identifier<F: FnOnce() -> Arc<str>>(
     &self,
     key: ReadableIdentifierCacheKey,
     f: F,
@@ -59,7 +59,7 @@ impl ModuleStaticCacheInner {
       return;
     }
 
-    let value: Arc<str> = f().into();
+    let value = f();
     self.readable_identifier_cache.set(key, value);
   }
 }
