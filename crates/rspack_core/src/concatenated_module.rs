@@ -1953,8 +1953,10 @@ impl ConcatenatedModule {
           },
         );
 
+        let min_len = if module_set.len() < 512 { 512 } else { 1 };
         let imports_map = module_set
           .par_iter()
+          .with_min_len(min_len)
           .map(|module| {
             let imports =
               self.get_concatenated_imports(module, &root_module, runtime, mg, &artifacts);
