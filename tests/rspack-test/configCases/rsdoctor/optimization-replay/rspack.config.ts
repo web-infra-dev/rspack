@@ -18,7 +18,7 @@ function observe(compilation: Compilation) {
 export default defineConfig({
   mode: 'production',
   entry: './index.js',
-  experiments: { incremental: false },
+  incremental: false,
   optimization: {
     splitChunks: {
       chunks: 'all',

@@ -8,7 +8,6 @@ use std::{fmt, future::Future, mem, pin::Pin, time::Instant};
 use rspack_core::{
   BuildModuleGraphArtifact, Compilation, CompilationId, CompilationOptimizeChunks,
   CompilationOptimizeDependencies, ExportsInfoArtifact, Plugin, SideEffectsOptimizeArtifact,
-  incremental::IncrementalPasses,
 };
 use rspack_error::{Diagnostic, Result, error};
 use rspack_hook::{plugin, plugin_hook};
@@ -106,12 +105,10 @@ async fn checkpoint(
   exports: &mut ExportsInfoArtifact,
   _diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Option<bool>> {
-  if c
-    .incremental
-    .passes_enabled(IncrementalPasses::BUILD_MODULE_GRAPH)
-  {
+  // Any enabled pass can record trial-only chunk mutations that outlive graph restoration.
+  if c.incremental.enabled() {
     return Err(error!(
-      "Rsdoctor optimization requires a non-incremental compilation"
+      "Rsdoctor optimization requires a non-incremental compilation. Set `incremental: false`."
     ));
   }
   self.sessions.entry(c.id()).or_insert_with(|| {
