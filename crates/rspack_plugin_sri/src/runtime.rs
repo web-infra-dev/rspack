@@ -14,7 +14,6 @@ use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
   IntegrityHashLoading, SubresourceIntegrityHashFunction, SubresourceIntegrityPlugin,
-  SubresourceIntegrityPluginInner,
   util::{find_chunks, get_hash_variable, make_placeholder},
 };
 

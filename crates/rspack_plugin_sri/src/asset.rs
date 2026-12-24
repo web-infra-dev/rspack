@@ -19,7 +19,7 @@ use tokio::sync::RwLock;
 
 use crate::{
   DIAGNOSTIC_CODE, DIAGNOSTIC_TITLE, IntegrityCallbackData, IntegrityHashLoading,
-  SubresourceIntegrityPlugin, SubresourceIntegrityPluginInner,
+  SubresourceIntegrityPlugin,
   config::IntegrityHtmlPlugin,
   integrity::{SubresourceIntegrityHashFunction, compute_source_integrity},
   util::{PLACEHOLDER_PREFIX, make_placeholder, placeholder_len, use_any_hash},
