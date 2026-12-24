@@ -596,9 +596,6 @@ impl Module for NormalModule {
     }
 
     if let Some(side_effects_bailout) = side_effects_bailout {
-      let short_id = self
-        .readable_identifier(&build_context.compiler_options.context)
-        .into();
       let bailouts = &mut self
         .build_result
         .get_mut()
@@ -609,7 +606,6 @@ impl Module for NormalModule {
       bailouts.push(OptimizationBailoutItem::SideEffects {
         node_type: side_effects_bailout.ty,
         loc: side_effects_bailout.loc,
-        short_id,
       });
     }
     // Only side effects used in code_generate can stay here

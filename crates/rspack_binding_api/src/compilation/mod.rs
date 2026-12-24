@@ -256,9 +256,13 @@ impl JsCompilation {
       Ok(
         module_graph
           .module_graph_modules()
-          .flat_map(|(_, mgm)| &mgm.optimization_bailout)
-          .map(|b| JsStatsOptimizationBailout {
-            inner: b.message(module_graph, compilation).into_owned(),
+          .flat_map(|(id, mgm)| {
+            mgm
+              .optimization_bailout
+              .iter()
+              .map(move |b| JsStatsOptimizationBailout {
+                inner: b.message(*id, module_graph, compilation, None).into_owned(),
+              })
           })
           .collect(),
       )

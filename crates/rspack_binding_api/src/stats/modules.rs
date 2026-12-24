@@ -298,7 +298,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
         mgm
           .optimization_bailout
           .iter()
-          .map(|b| b.message(module_graph, compilation))
+          .map(|b| b.message(identifier, module_graph, compilation, stats.name.as_deref()))
           .collect(),
       );
     }

@@ -30,7 +30,6 @@ pub enum OptimizationBailoutItem {
     #[cacheable(with=AsPreset)]
     node_type: SmolStr,
     loc: DependencyLocation,
-    short_id: Box<str>,
   },
   Deferred {
     module: ModuleIdentifier,
@@ -41,15 +40,24 @@ pub enum OptimizationBailoutItem {
 }
 
 impl OptimizationBailoutItem {
-  pub fn message(&self, graph: &ModuleGraph, compilation: &Compilation) -> Cow<'_, str> {
+  pub fn message(
+    &self,
+    owner: ModuleIdentifier,
+    graph: &ModuleGraph,
+    compilation: &Compilation,
+    readable_identifier: Option<&str>,
+  ) -> Cow<'_, str> {
     match self {
       Self::Message(message) => Cow::Borrowed(message),
       Self::Deferred { module, reason } => Cow::Owned(reason.message(*module, graph, compilation)),
-      Self::SideEffects {
-        node_type,
-        loc,
-        short_id,
-      } => {
+      Self::SideEffects { node_type, loc } => {
+        // Stats and verbose pathinfo already have the owner's readable name.
+        let short_id = readable_identifier.map(Cow::Borrowed).unwrap_or_else(|| {
+          graph
+            .module_by_identifier(&owner)
+            .expect("should have bailout owner")
+            .readable_identifier(&compilation.options.context)
+        });
         const REASON: &str = " with side_effects in source code at ";
         // Locations took 6–12 bytes in the React Dashboard benchmark.
         // Reserve a few extra bytes for longer ranges.
@@ -60,7 +68,7 @@ impl OptimizationBailoutItem {
         );
         message.push_str(node_type);
         message.push_str(REASON);
-        message.push_str(short_id);
+        message.push_str(&short_id);
         message.push(':');
         write!(message, "{loc}").expect("infallible write to String");
         Cow::Owned(message)
