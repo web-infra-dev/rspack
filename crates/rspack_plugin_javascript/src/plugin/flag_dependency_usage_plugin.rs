@@ -41,6 +41,13 @@ struct ModuleTasks {
   non_nested: Vec<(ModuleIdentifier, NonNestedTask)>,
 }
 
+struct NonNestedWork {
+  module_id: ModuleIdentifier,
+  tasks: Vec<NonNestedTask>,
+  exports_info: ExportsInfoData,
+  successors: Vec<ProcessBlockTask>,
+}
+
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 enum ModuleOrAsyncDependenciesBlock {
   Module(ModuleIdentifier),
@@ -169,60 +176,60 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         nested_tasks.extend(nested);
       }
 
-      // We can ensure that only the module's exports info data will be modified,
-      // so we can process these non-nested tasks parallelly by moving the exports info data out
-      // and setting it back after processing. This avoids cloning large exports info maps while
-      // preserving the original rayon work shape.
-      let non_nested_res = {
-        let non_nested_tasks = non_nested_tasks
+      // Each target owns distinct exports info. Keep it in one slot while
+      // Rayon processes the batch so we don't move it into a second vector.
+      let mut work = non_nested_tasks
+        .into_iter()
+        .map(|(module_id, tasks)| {
+          let exports_info_id = self.exports_info_artifact.get_exports_info(&module_id);
+          // The temporary default is never read before we restore the data.
+          let exports_info = std::mem::take(
+            self
+              .exports_info_artifact
+              .get_exports_info_mut_by_id(&exports_info_id),
+          );
+          NonNestedWork {
+            module_id,
+            tasks,
+            exports_info,
+            successors: Vec::new(),
+          }
+        })
+        .collect::<Vec<_>>();
+
+      work.par_iter_mut().for_each(|item| {
+        let module = module_graph
+          .module_by_identifier(&item.module_id)
+          .expect("should have module");
+        let is_exports_type_unset = matches!(
+          module.build_meta().exports_type(),
+          BuildMetaExportsType::Unset
+        );
+        let is_side_effect_free =
+          module_declared_side_effect_free(module.as_ref()).unwrap_or_default();
+
+        item.successors = std::mem::take(&mut item.tasks)
           .into_iter()
-          .map(|(module_id, tasks)| {
-            let exports_info_id = self.exports_info_artifact.get_exports_info(&module_id);
-
-            // Move the data out at the call site instead of adding an artifact helper.
-            // Here each `module_id` owns a distinct exports info id, so two module
-            // ids won't take the same exports info data. The temporary default value is
-            // not read before the processed data is set back below.
-            let exports_info = std::mem::take(
-              self
-                .exports_info_artifact
-                .get_exports_info_mut_by_id(&exports_info_id),
-            );
-            (module_id, (tasks, exports_info))
+          .filter_map(|task| {
+            process_referenced_module_without_nested(
+              item.module_id,
+              is_exports_type_unset,
+              is_side_effect_free,
+              &mut item.exports_info,
+              task,
+            )
           })
-          .collect::<Vec<_>>();
-        non_nested_tasks
-          .into_par_iter()
-          .map(|(module_id, (tasks, mut exports_info))| {
-            let module = module_graph
-              .module_by_identifier(&module_id)
-              .expect("should have module");
-            let is_exports_type_unset = matches!(
-              module.build_meta().exports_type(),
-              BuildMetaExportsType::Unset
-            );
-            let is_side_effect_free =
-              module_declared_side_effect_free(module.as_ref()).unwrap_or_default();
+          .collect();
+      });
 
-            let res = tasks
-              .into_iter()
-              .filter_map(|task| {
-                process_referenced_module_without_nested(
-                  module_id,
-                  is_exports_type_unset,
-                  is_side_effect_free,
-                  &mut exports_info,
-                  task,
-                )
-              })
-              .collect::<Vec<_>>();
-            (exports_info, res)
-          })
-          .collect::<Vec<_>>()
-      };
-
-      for (exports_info, res) in non_nested_res {
-        for task in res {
+      // Commit in the original target order, independent of worker completion.
+      for NonNestedWork {
+        exports_info,
+        successors,
+        ..
+      } in work
+      {
+        for task in successors {
           q.enqueue(task);
         }
         self
