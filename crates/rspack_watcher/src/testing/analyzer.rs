@@ -178,17 +178,6 @@ impl DirectoryAnalyzer {
     })
   }
 
-  pub fn dir_exists(&self, dir: &InternedPath) -> Option<bool> {
-    let norm = normalize_dir_path(dir);
-    self.inspect(move |engine| {
-      engine
-        .dir_by_path
-        .get(&norm)
-        .and_then(|id| engine.dirs.get(*id))
-        .map(|dw| dw.exists)
-    })
-  }
-
   /// Exercise recursive root replacement independently of directory analysis.
   pub fn recursive_root_watcher(
     &self,
