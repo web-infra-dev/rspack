@@ -12,7 +12,9 @@ use rspack_error::{Diagnosable, Diagnostic, Result, error};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
-use rspack_loader_runner::{Content, LoaderContext, LoaderMetadataList, ResourceData, run_loaders};
+use rspack_loader_runner::{
+  Content, LoaderContext, LoaderMetadataList, ResourceData, create_loader_items, run_loaders,
+};
 use rspack_sources::{
   BoxSource, CachedSource, OriginalSource, RawBufferSource, RawStringSource, SourceExt, SourceMap,
   SourceMapSource, WithoutOriginalOptions,
@@ -459,8 +461,7 @@ impl Module for NormalModule {
 
     let fs = build_context.fs.clone();
     let (loader_result, err) = run_loaders(
-      self.loaders.clone(),
-      self.loader_metadata.clone(),
+      create_loader_items(&self.loaders, self.loader_metadata.as_ref()),
       self.resource_data.clone(),
       Some(plugin),
       RunnerContext {
