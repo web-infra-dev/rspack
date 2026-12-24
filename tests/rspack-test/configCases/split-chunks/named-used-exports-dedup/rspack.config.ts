@@ -1,9 +1,15 @@
 import { defineConfig, definePlugin } from '@rspack/cli';
-import type { Configuration } from '@rspack/core';
+import type {
+  Configuration,
+  OptimizationSplitChunksCacheGroupTestFn,
+} from '@rspack/core';
 
 type Variant =
   | 'normal'
   | 'callback'
+  | 'mixed'
+  | 'mutate-usage'
+  | 'mutate-usage-sibling'
   | 'pruned-bootstrap'
   | 'pruned-helper'
   | 'protected-bootstrap'
@@ -20,6 +26,24 @@ function createConfig(
   const protectedSamePriority = variant === 'protected-same-priority';
   const protectedBootstrap =
     variant === 'protected-bootstrap' || protectedSamePriority;
+  const helperCombinations: string[] = [];
+  const modules = /[\\/]modules[\\/]/;
+  let usageChanged = false;
+  const mutateUsage: OptimizationSplitChunksCacheGroupTestFn = (
+    module,
+    { moduleGraph },
+  ) => {
+    const file = module.nameForCondition();
+    if (!file || !modules.test(file)) return false;
+    if (file.endsWith('singleton.js')) {
+      // Only page1 and page2 have identical usage before this priority runs.
+      // Reading usage after this callback would leave no pair for minChunks: 2.
+      usageChanged = moduleGraph
+        .getExportsInfo(module)
+        .setUsedInUnknownWay('page1');
+    }
+    return variant === 'mutate-usage';
+  };
   return {
     mode: 'production',
     target: 'web',
@@ -64,12 +88,36 @@ function createConfig(
             minChunks: 1,
             priority: protectedSamePriority ? 0 : 50,
           },
+          // A callback in a different group can change the same module's usage
+          // even if it never matches and doesn't use export-based splitting.
+          sibling: variant === 'mutate-usage-sibling' && {
+            test: mutateUsage,
+            usedExports: false,
+          },
           common: {
-            test: /[\\/]modules[\\/]/,
+            test: variant === 'mutate-usage' ? mutateUsage : modules,
+            usedExports: true,
             chunks: protectedSamePriority ? /^(bootstrap|page)/ : 'all',
             name: variant === 'callback' ? () => 'common' : 'common',
             minChunks: 2,
             maxInitialRequests: prunedHelper || prunedBootstrap ? 2 : Infinity,
+          },
+          // At the same priority, the callback still needs both the helper's
+          // original and the subset from the singleton's page usage partition.
+          observe: variant === 'mixed' && {
+            test: /[\\/]helper\.js$/,
+            chunks: 'all',
+            minChunks: 2,
+            minSize: 1_000_000,
+            name(_module, chunks) {
+              helperCombinations.push(
+                chunks
+                  .map((chunk) => chunk.name)
+                  .sort()
+                  .join(','),
+              );
+              return 'observe';
+            },
           },
         },
       },
@@ -77,8 +125,22 @@ function createConfig(
     plugins: [
       definePlugin(function () {
         this.hooks.compilation.tap('CheckNamedSources', (compilation) => {
+          helperCombinations.length = 0;
+          usageChanged = false;
           // Check before concatenation so scope hoisting cannot hide a duplicate.
           compilation.hooks.optimizeTree.tap('CheckNamedSources', (chunks) => {
+            if (
+              variant === 'mutate-usage' ||
+              variant === 'mutate-usage-sibling'
+            ) {
+              expect(usageChanged).toBe(true);
+            }
+            if (variant === 'mixed') {
+              expect(helperCombinations.sort()).toEqual([
+                'bootstrap,page1,page2',
+                'page1,page2',
+              ]);
+            }
             const placements = (file: string) =>
               Array.from(chunks)
                 .filter((chunk) =>
@@ -126,4 +188,7 @@ export default defineConfig([
   createConfig(6, 1, false, 'pruned-helper'),
   createConfig(7, 1, false, 'protected-bootstrap'),
   createConfig(8, 1, false, 'protected-same-priority'),
+  createConfig(9, 1, false, 'mixed'),
+  createConfig(10, 1, false, 'mutate-usage'),
+  createConfig(11, 1, false, 'mutate-usage-sibling'),
 ]);
