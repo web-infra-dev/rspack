@@ -52,7 +52,7 @@ impl ProcessDependenciesTask {
       .is_some_and(|module| module_declared_side_effect_free(module.as_ref()) == Some(true));
 
     for dependency_id in dependencies {
-      let dependency = module_graph.dependency_by_id(&dependency_id);
+      let dependency = module_graph.dependency_ref_by_id(&dependency_id);
       // FIXME: now only module/context dependency can put into resolve queue.
       // FIXME: should align webpack
       let resource_identifier = if let Some(module_dependency) = dependency.as_module_dependency() {
@@ -77,11 +77,10 @@ impl ProcessDependenciesTask {
       if let Some(resource_identifier) = resource_identifier {
         // Lazy re-exports get their own batch, so batches don't depend on build order
         let lazyable_reexport = side_effect_free && dependency.lazy_role().is_some();
-        let dependency = module_graph.dependency_ref_by_id(&dependency_id).clone();
         dependencies_by_resource
           .entry((resource_identifier, lazyable_reexport))
           .or_insert(vec![])
-          .push(dependency);
+          .push(dependency.clone());
       }
     }
 
