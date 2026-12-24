@@ -127,7 +127,15 @@ impl EsmLibraryPlugin {
         module_graph,
         &compilation.build_chunk_graph_artifact.chunk_graph,
       ) {
-        logger.debug_lazy(move || format!("module {id} has bailout reason: {reason}"));
+        logger.debug_lazy(move || {
+          [
+            "module ",
+            id.as_str(),
+            " has bailout reason: ",
+            reason.as_ref(),
+          ]
+          .concat()
+        });
         should_scope_hoisting = false;
       }
       // TODO: support config to disable scope hoisting for non strict module
@@ -152,7 +160,14 @@ impl EsmLibraryPlugin {
             )
         })
       {
-        logger.debug_lazy(move || format!("module {id} is referenced by non esm dependency"));
+        logger.debug_lazy(move || {
+          [
+            "module ",
+            id.as_str(),
+            " is referenced by non esm dependency",
+          ]
+          .concat()
+        });
         should_scope_hoisting = false;
       }
 
@@ -171,7 +186,14 @@ impl EsmLibraryPlugin {
             )
         })
       {
-        logger.debug_lazy(move || format!("module {id} contains a deferred esm dependency"));
+        logger.debug_lazy(move || {
+          [
+            "module ",
+            id.as_str(),
+            " contains a deferred esm dependency",
+          ]
+          .concat()
+        });
         should_scope_hoisting = false;
       }
 
