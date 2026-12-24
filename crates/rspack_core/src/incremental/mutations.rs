@@ -289,11 +289,11 @@ fn compute_affected_modules_with_module_graph(
     Transitive(ModuleIdentifier),
   }
 
-  let mut all_affected_modules: IdentifierSet = built_modules.clone();
+  let mut all_affected_modules = built_modules;
   let mut transitive_affected_modules: IdentifierSet = {
     let (direct_affected_modules, transitive_affected_modules) =
       get_direct_and_transitive_affected_modules(
-        &built_modules,
+        &all_affected_modules,
         &all_affected_modules,
         module_graph,
       );
