@@ -1,1 +1,1 @@
-export { guarded } from "./lib.cjs";
+export { guarded, run as then } from "./lib.cjs";

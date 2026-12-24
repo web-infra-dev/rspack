@@ -8,9 +8,3 @@ import "./dep.mjs";
 export { ns, object, value } from "./shared.mjs";
 
 ```
-
-```mjs title=other.mjs
-
-export { answer, default } from "./shared.mjs";
-
-```

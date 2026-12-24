@@ -1,20 +1,22 @@
 import { defineConfig } from '@rspack/cli';
 
-const shared = /(?:index\.js|consumer\.js|other\.cjs)$/;
+const shared = /(?:index\.js|consumer\.js|relay\.js|shadow\.js|other\.cjs)$/;
 
 export default defineConfig({
   entry: {
     // Keep the two forwarders in separate facades.
     reversed: ['./alias.js?reversed', './index.js'],
-    main: ['./index.js', './alias.js'],
-    guarded: ['./guarded.js', './index.js'],
-    local: ['./local.js', './consumer.js'],
+    main: ['./index.js', './alias.js', './alias'],
+    guarded: ['./guarded.js', './index.js', './target.js'],
+    shadow: './shadow.js',
+    local: ['./local.js', './consumer.js', './relay.js'],
     other: './other.cjs',
   },
   optimization: {
     splitChunks: {
       cacheGroups: {
-        dep: { test: /lib\.cjs$/, name: 'dep', enforce: true },
+        dep: { test: /(?:lib|star)\.cjs$/, name: 'dep', enforce: true },
+        target: { test: /target\.js$/, name: 'target', enforce: true },
         shared: { test: shared, name: 'shared', enforce: true },
       },
     },
