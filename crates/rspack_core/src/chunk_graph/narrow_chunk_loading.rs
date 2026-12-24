@@ -75,8 +75,7 @@ impl Compilation {
     });
     // Each import belongs to one group. The walks can share the costly
     // edge evaluation, but keep their visit masks and chunk order local.
-    // Use the participating chunks as a cheap size hint. Bound the table
-    // since a miss only costs another evaluation of the module's edges.
+    // Size the bounded shared cache by the number of participating chunks.
     let capacity = (cache.len() * 8).clamp(64, 65_536).next_power_of_two();
     let edges: Vec<_> = std::iter::repeat_with(EdgeSlot::new)
       .take(capacity)
@@ -101,8 +100,20 @@ impl Compilation {
           roots.extend_from_slice(&info.shared_roots);
         }
         if chunks.len() > 1 && chunks.values().any(|mask| *mask == 0) {
-          for batch in imports.chunks(u64::BITS as usize) {
-            collect(self, batch, &roots, chunks.clone(), &edges, &mut plans);
+          let batches = imports.chunks(u64::BITS as usize);
+          // A large split chunk can exceed the shared cache. Keep misses
+          // across batches of this group without allocating for a single batch.
+          let mut overflow = (batches.len() > 1).then(IdentifierMap::default);
+          for batch in batches {
+            collect(
+              self,
+              batch,
+              &roots,
+              chunks.clone(),
+              &edges,
+              &mut overflow,
+              &mut plans,
+            );
           }
         }
         plans
@@ -165,6 +176,7 @@ fn collect(
   shared_roots: &[ModuleIdentifier],
   mut chunks: FxIndexMap<ChunkUkey, u64>,
   edges: &[EdgeSlot],
+  overflow: &mut Option<IdentifierMap<SyncEdges>>,
   plans: &mut Vec<(AsyncDependenciesBlockId, Vec<ChunkUkey>)>,
 ) {
   let cg = &compilation.build_chunk_graph_artifact.chunk_graph;
@@ -213,6 +225,10 @@ fn collect(
     let uncached;
     let result = if let Some(value) = cached {
       value
+    } else if let Some(overflow) = overflow {
+      overflow
+        .entry(module)
+        .or_insert_with(|| sync_edges(compilation, module))
     } else {
       uncached = sync_edges(compilation, module);
       &uncached
