@@ -77,7 +77,9 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
 
   fn apply(&mut self) {
     let module_graph = self.build_module_graph_artifact.get_module_graph();
-    self.exports_info_artifact.reset_all_exports_info_used();
+    // Propagation only updates usage and flags. New exports inherit their
+    // used name from other_exports_info, so no new inline value can appear.
+    let has_inlined_exports = self.exports_info_artifact.reset_all_exports_info_used();
     let mut q = Queue::new();
 
     let mut global_runtime: Option<RuntimeSpec> = if self.global {
@@ -138,6 +140,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
               block_id,
               &runtime,
               force_side_effects,
+              has_inlined_exports,
               dependencies,
             )
           },
@@ -252,6 +255,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     block_id: ModuleOrAsyncDependenciesBlock,
     runtime: &SharedRuntimeSpec,
     force_side_effects: bool,
+    has_inlined_exports: bool,
     dependencies: &mut Vec<(DependencyId, ModuleIdentifier)>,
   ) -> ModuleTasks {
     let compilation = self.compilation;
@@ -264,6 +268,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       &self.build_module_graph_artifact.side_effects_state_artifact,
       self.exports_info_artifact,
       self.global,
+      has_inlined_exports,
       dependencies,
     );
     let mut map = IdentifierMap::with_capacity_and_hasher(dependencies.len(), Default::default());
@@ -638,6 +643,7 @@ fn collect_active_dependencies(
   side_effects_state_artifact: &SideEffectsStateArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
   global: bool,
+  has_inlined_exports: bool,
   dependencies: &mut Vec<(DependencyId, ModuleIdentifier)>,
 ) -> Vec<ProcessBlockTask> {
   let mut q = vec![];
@@ -645,8 +651,12 @@ fn collect_active_dependencies(
   dependencies.clear();
   let runtime_spec = runtime.as_deref();
   // The same block may be revisited after usage changes or for another runtime.
-  let mut import_state =
-    import_specifier_conditions(runtime_spec, module_graph, exports_info_artifact);
+  let mut import_state = import_specifier_conditions(
+    runtime_spec,
+    module_graph,
+    exports_info_artifact,
+    has_inlined_exports,
+  );
   let mut current = match block_id {
     ModuleOrAsyncDependenciesBlock::Module(module) => {
       let block = module_graph
