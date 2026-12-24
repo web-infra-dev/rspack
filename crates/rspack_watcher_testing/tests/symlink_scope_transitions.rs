@@ -657,3 +657,76 @@ async fn rewatching_pinned_context_with_dir_symlink_emits_no_spurious_target_fil
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
+
+/// 8) Creating a directory symlink inside an already-watched context after initial
+/// `watch()` (e.g. `pnpm add` / `npm link`) must follow the target, project its
+/// entries into `collect_time_info_entries()`, and participate in `SymlinkScope` handover.
+#[tokio::test]
+async fn directory_symlink_created_after_initial_watch_is_followed() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let outside = root.join("outside");
+  let ctx = root.join("ctx");
+  fs::create_dir(&outside).expect("create outside");
+  fs::create_dir(&ctx).expect("create ctx");
+  let deep_real = outside.join("deep.js");
+  write_with_past_mtime(&deep_real, "v0", 5);
+
+  let (watcher, events, mut rx) = new_follow_watcher();
+  let ctx_i = InternedPath::from(&ctx);
+  watch_dirs(&watcher, &events, vec![ctx_i.clone()], vec![]).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  let linked = ctx.join("linked");
+  let linked_deep = linked.join("deep.js");
+  events.clear();
+  symlink(&outside, &linked).expect("create runtime dir symlink");
+  wait_until_changed(&events, &mut rx, &[&ctx], &[&linked_deep]).await;
+
+  let (file_entries, dir_entries) = watcher.collect_time_info_entries();
+  assert!(
+    has_entry(&dir_entries, &linked),
+    "runtime-created dir symlink must appear in dir timestamps: {dir_entries:?}"
+  );
+  assert!(
+    has_entry(&file_entries, &linked_deep),
+    "files under runtime-created dir symlink must appear in file timestamps: {file_entries:?}"
+  );
+
+  events.clear();
+  fs::write(&deep_real, "v1").expect("edit deep.js via runtime dir symlink");
+  wait_until_changed(&events, &mut rx, &[&ctx], &[&linked_deep]).await;
+
+  // Adding a second runtime alias to the same target must wait in SymlinkScope and take over on unlink.
+  let linked2 = ctx.join("linked2");
+  let linked2_deep = linked2.join("deep.js");
+  events.clear();
+  symlink(&outside, &linked2).expect("create second runtime dir symlink");
+  wait_until_changed(&events, &mut rx, &[&ctx], &[]).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  let (files_two, dirs_two) = watcher.collect_time_info_entries();
+  assert!(has_entry(&dirs_two, &linked));
+  assert!(!has_entry(&dirs_two, &linked2));
+  assert!(matches!(
+    entries_for(&files_two, &linked2).as_slice(),
+    [TimeInfoEntry::Entry { .. }]
+  ));
+
+  events.clear();
+  fs::remove_file(&linked).expect("unlink first runtime dir symlink");
+  wait_until_changed(&events, &mut rx, &[&ctx], &[]).await;
+
+  events.clear();
+  fs::write(&deep_real, "v2").expect("edit deep.js after runtime handover");
+  wait_until_changed(&events, &mut rx, &[&ctx], &[&linked2_deep]).await;
+
+  watch_dirs(&watcher, &events, vec![], vec![ctx_i]).await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
+  watcher.close().await.expect("close watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}

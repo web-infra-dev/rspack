@@ -174,7 +174,7 @@ impl DirNode {
           PresentEntry::Symlink {
             target: SymlinkTarget::Directory(real_path),
             ..
-          } if follow_symlinks && self.directories.contains_key(&norm) => {
+          } if follow_symlinks && self.nested_watching => {
             (Some((UNIX_EPOCH, Some(real_path))), None)
           }
           PresentEntry::Symlink {
@@ -195,6 +195,11 @@ impl DirNode {
           });
         }
         if let Some((birthtime, dir_link_real_path)) = dir_info {
+          if let Some(binding) = self.symlink_file_targets.remove(entry_path)
+            && let FileLinkTarget::Watched { sub, .. } = binding.target
+          {
+            effects.push(DirEffect::CloseSub(sub));
+          }
           let sync = self.sync_subdirectory(
             entry_path,
             birthtime,
