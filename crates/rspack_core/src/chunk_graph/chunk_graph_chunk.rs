@@ -1128,6 +1128,20 @@ impl ChunkGraph {
     }
   }
 
+  /// Returns only the per-chunk override, without consulting the module graph.
+  pub fn get_chunk_module_source_types_override(
+    &self,
+    chunk: &ChunkUkey,
+    module: ModuleIdentifier,
+  ) -> Option<&FxHashSet<SourceType>> {
+    self
+      .chunk_graph_chunk_by_chunk_ukey
+      .get(chunk)?
+      .source_types_by_module
+      .as_ref()?
+      .get(&module)
+  }
+
   pub fn get_chunk_module_source_types(
     &self,
     chunk: &ChunkUkey,
@@ -1135,15 +1149,8 @@ impl ChunkGraph {
     module_graph: &ModuleGraph,
   ) -> FxHashSet<SourceType> {
     self
-      .chunk_graph_chunk_by_chunk_ukey
-      .get(chunk)
-      .and_then(|cgc| {
-        if let Some(source_types_by_module) = &cgc.source_types_by_module {
-          return source_types_by_module.get(&module.identifier()).cloned();
-        }
-
-        None
-      })
+      .get_chunk_module_source_types_override(chunk, module.identifier())
+      .cloned()
       .unwrap_or_else(|| module.source_types(module_graph).iter().copied().collect())
   }
 }
