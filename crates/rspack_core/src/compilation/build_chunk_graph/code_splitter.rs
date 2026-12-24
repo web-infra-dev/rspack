@@ -745,13 +745,13 @@ impl CodeSplitter {
 
     let mut modules = vec![];
     let options = &entry_data.options;
-    let dependencies = [
-      compilation.global_entry.dependencies.clone(),
-      entry_data.dependencies.clone(),
-    ]
-    .concat();
-    let requests = dependencies
+    let dependencies = compilation
+      .global_entry
+      .dependencies
       .iter()
+      .chain(&entry_data.dependencies);
+    let requests = dependencies
+      .clone()
       .map(|dep_id| {
         let module_graph = compilation.get_module_graph();
         let dep = module_graph.dependency_by_id(dep_id);
@@ -763,7 +763,6 @@ impl CodeSplitter {
       })
       .collect::<Vec<_>>();
     let module_identifiers = dependencies
-      .iter()
       .filter_map(|dep| {
         compilation
           .get_module_graph()
