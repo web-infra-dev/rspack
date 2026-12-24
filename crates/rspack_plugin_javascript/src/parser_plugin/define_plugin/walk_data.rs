@@ -6,6 +6,7 @@ use std::{
 use itertools::Itertools as _;
 use regex::Regex;
 use rspack_error::Diagnostic;
+use rspack_util::concat_string;
 use rustc_hash::FxHashMap;
 use serde_json::{Map, Value, json};
 use swc_next_ecma_ast::Span;
@@ -219,20 +220,19 @@ impl WalkData {
     prefix: Cow<'s, str>,
   ) {
     definitions.for_each(|(key, value)| {
-      let name = format!("{prefix}{key}");
+      let name = concat_string!(prefix, key);
       let value_str = value.to_string();
       if let Some(prev) = self.tiling_definitions.get(&name)
         && !prev.eq(&value_str)
       {
-        self.diagnostics.push(
-          ConflictingValuesError(format!("{prefix}{key}"), prev.clone(), value_str)
-            .into_diagnostic(),
-        );
+        self
+          .diagnostics
+          .push(ConflictingValuesError(name, prev.clone(), value_str).into_diagnostic());
       } else {
         self.tiling_definitions.insert(name, value_str);
       }
       if let Some(value) = value.as_object() {
-        self.setup_value_cache(value.iter(), Cow::Owned(format!("{prefix}{key}.")))
+        self.setup_value_cache(value.iter(), Cow::Owned(concat_string!(prefix, key, ".")))
       } else if let Some(value) = value.as_array() {
         let indexes = (0..value.len())
           .map(|index| {
@@ -241,7 +241,7 @@ impl WalkData {
           })
           .collect_vec();
         let iter = indexes.iter().zip(value.iter());
-        self.setup_value_cache(iter, Cow::Owned(format!("{prefix}{key}.")))
+        self.setup_value_cache(iter, Cow::Owned(concat_string!(prefix, key, ".")))
       }
     });
   }
@@ -251,7 +251,7 @@ impl WalkData {
       let splitted: Vec<&str> = key.split('.').collect();
       if !splitted.is_empty() {
         let iter = (0..splitted.len() - 1).map(|i| {
-          let full_key = Arc::<str>::from(format!("{prefix}{}", splitted[0..i + 1].join(".")));
+          let full_key = Arc::<str>::from(concat_string!(prefix, splitted[0..i + 1].join(".")));
           let first_key = Some(Arc::<str>::from(splitted[0]));
           (full_key, first_key)
         });
@@ -363,12 +363,12 @@ impl WalkData {
       let name: Arc<str> = if prefix.is_empty() {
         key.into()
       } else {
-        format!("{prefix}{key}").into()
+        concat_string!(prefix, key).into()
       };
       // Nested values also belong to the parent record, so only borrow them while walking.
       match code.as_ref() {
         Value::Array(array) => {
-          let prefix = format!("{name}.");
+          let prefix = concat_string!(name, ".");
           let mut index = rspack_util::itoa::Buffer::new();
           for (i, value) in array.iter().enumerate() {
             walk_code(Cow::Borrowed(value), &prefix, index.format(i), walk_data);
@@ -376,7 +376,7 @@ impl WalkData {
           apply_array_define(name, code.into_owned(), walk_data);
         }
         Value::Object(obj) => {
-          let prefix = format!("{name}.");
+          let prefix = concat_string!(name, ".");
           for (key, value) in obj {
             walk_code(Cow::Borrowed(value), &prefix, key, walk_data);
           }
