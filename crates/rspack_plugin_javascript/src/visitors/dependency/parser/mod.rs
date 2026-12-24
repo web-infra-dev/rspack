@@ -1,5 +1,5 @@
 use rspack_intern::AtomRef;
-use rspack_util::{SpanExt, swc::AstSubRangeExt};
+use rspack_util::{SpanExt, sort::SortExt, swc::AstSubRangeExt};
 mod call_hooks_name;
 pub mod estree;
 mod location_advancer;
@@ -88,7 +88,7 @@ pub(crate) fn member_property_to_atom(ast: &Ast<'_>, expr: Expr) -> Option<Atom>
     ExprData::RegExpLiteral(node) => {
       let pattern = ast.get_utf8(node.pattern(ast));
       let mut flags = ast.get_utf8(node.flags(ast)).chars().collect::<Vec<_>>();
-      flags.sort_unstable();
+      flags.sort_insertion();
       let mut property = String::with_capacity(pattern.len() + flags.len() + 2);
       property.push('/');
       property.push_str(pattern);

@@ -8,6 +8,7 @@ use std::{borrow::Cow, cell::RefCell, env, fs, rc::Rc, sync::Arc};
 use rspack_core::{RscMeta, RscModuleType};
 use rspack_javascript_compiler::{JavaScriptCompiler, transform::SwcOptions};
 use rspack_paths::{AssertUtf8, Utf8Path as Path, Utf8PathBuf as PathBuf};
+use rspack_util::sort::SortExt;
 use swc_core::{
   base::config::{IsModule, SourceMapsConfig},
   common::{FileName, comments::SingleThreadedComments},
@@ -271,7 +272,7 @@ fn format_atoms(values: &[swc_core::atoms::Wtf8Atom]) -> String {
 fn collect_inputs(root: &Path) -> Vec<PathBuf> {
   let mut inputs = vec![];
   collect_inputs_in(root, &mut inputs);
-  inputs.sort();
+  inputs.sort_insertion();
   inputs
 }
 

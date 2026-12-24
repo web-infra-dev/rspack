@@ -5,10 +5,10 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result};
 use rspack_hash::{HashDigest, HashFunction, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
+use rspack_util::sort::SortExt;
 
 use crate::id_helpers::{
-  collect_used_module_ids_and_modules, compare_modules_by_pre_order_index_or_identifier,
-  push_full_module_name,
+  PreOrderIndexOrIdKey, collect_used_module_ids_and_modules, push_full_module_name,
 };
 
 #[derive(Debug, Clone)]
@@ -80,7 +80,7 @@ async fn module_ids(
   let module_graph = compilation.get_module_graph();
 
   modules
-    .sort_unstable_by(|a, b| compare_modules_by_pre_order_index_or_identifier(module_graph, a, b));
+    .sort_introsort_by_cached_key(|module_id| PreOrderIndexOrIdKey::new(module_graph, module_id));
 
   let mut ident = String::new();
   for module_identifier in modules {

@@ -383,7 +383,7 @@ var {} = {{}};
       .namespace_object_sources
       .iter()
       .collect::<Vec<_>>();
-    namespace_object_sources.sort_by_key(|(a, _)| *a);
+    namespace_object_sources.sort_unstable_by_key(|(a, _)| *a);
     for (_, namespace) in namespace_object_sources {
       render_source.add(RawStringSource::from(format!("{namespace}\n")));
     }
@@ -656,7 +656,7 @@ var {} = {{}};
     // render re-exports
     for (re_export_from, export_symbols) in chunk_link.re_exports() {
       let mut export_symbols = export_symbols.iter().collect::<Vec<_>>();
-      export_symbols.sort_by(|a, b| a.0.cmp(b.0));
+      export_symbols.sort_unstable_by(|a, b| a.0.cmp(b.0));
 
       let source = match re_export_from {
         ReExportFrom::Chunk(chunk) => RawImportSource::Chunk(*chunk),
@@ -735,7 +735,7 @@ var {} = {{}};
     )?);
 
     let mut exports = chunk_link.exports().iter().collect::<Vec<_>>();
-    exports.sort_by(|a, b| a.0.cmp(b.0));
+    exports.sort_unstable_by(|a, b| a.0.cmp(b.0));
     for decl_before_export in chunk_link.decl_before_exports.iter() {
       final_source.add(RawStringSource::from(decl_before_export.clone()));
     }

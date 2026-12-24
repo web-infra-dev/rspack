@@ -30,7 +30,10 @@ use rspack_plugin_javascript::{
   JsPlugin, RenderSource, dependency::ESMExportImportedSpecifierDependency,
 };
 use rspack_plugin_runtime::should_export_webpack_require_for_module_chunk_loading;
-use rspack_util::fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet};
+use rspack_util::{
+  fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet},
+  sort::SortOwnedExt,
+};
 
 use crate::{
   EsmLibraryPlugin,
@@ -96,7 +99,7 @@ impl EsmLibraryPlugin {
       }
     }
 
-    ordered_fragments.sort_by(|a, b| {
+    ordered_fragments.sort_unstable_by(|a, b| {
       let stage = a.0.cmp(&b.0);
       if !stage.is_eq() {
         return stage;
@@ -184,7 +187,7 @@ impl EsmLibraryPlugin {
       }
     }
 
-    ordered_fragments.sort_by(|a, b| {
+    ordered_fragments.sort_unstable_by(|a, b| {
       let stage = a.0.cmp(&b.0);
       if !stage.is_eq() {
         return stage;
@@ -607,7 +610,7 @@ impl EsmLibraryPlugin {
     // Walk non-external modules in this chunk in DFS dependency source order starting from
     // pre-order roots so an importer's earlier requests stay ahead of a descendant module's
     // requests (and earlier local subtrees stay ahead of later requests in the importer).
-    let mut chunk_modules: IdentifierIndexSet = chunk_link
+    let chunk_modules: IdentifierIndexSet = chunk_link
       .hoisted_modules
       .iter()
       .chain(&chunk_link.decl_modules)
@@ -617,13 +620,12 @@ impl EsmLibraryPlugin {
           .module_by_identifier(module_id)
           .is_some_and(|module| !module.is::<ExternalModule>())
       })
+      .sort_by_key_owned(|module_id| {
+        module_graph
+          .get_pre_order_index(module_id)
+          .unwrap_or(u32::MAX)
+      })
       .collect();
-    chunk_modules.sort_by(|a, b| {
-      module_graph
-        .get_pre_order_index(a)
-        .unwrap_or(u32::MAX)
-        .cmp(&module_graph.get_pre_order_index(b).unwrap_or(u32::MAX))
-    });
 
     let mut visited = IdentifierSet::default();
     let mut stack = Vec::new();
@@ -786,11 +788,10 @@ impl EsmLibraryPlugin {
         decl_modules.sort_unstable();
 
         // sort scope-hoisted modules based on the post order index
-        hoisted_modules.sort_by(|m1, m2| {
-          let m1_index = module_graph.get_post_order_index(m1);
-          let m2_index = module_graph.get_post_order_index(m2);
-          m1_index.cmp(&m2_index)
-        });
+        let hoisted_modules: IdentifierIndexSet = hoisted_modules
+          .into_iter()
+          .sort_by_key_owned(|module_id| module_graph.get_post_order_index(module_id))
+          .collect();
 
         let chunk_link = ChunkLinkContext::new(*ukey, hoisted_modules, decl_modules);
 
@@ -2613,7 +2614,7 @@ var {} = {{}};
       let dyn_targets = {
         let all_dyn_targets = self.all_dyn_targets.borrow();
         let mut targets = all_dyn_targets.iter().copied().collect::<Vec<_>>();
-        targets.sort();
+        targets.sort_unstable();
         targets
       };
 

@@ -393,7 +393,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             // if not matched comments, we don't need to emit .License.txt file
             if !extracted_comments.is_empty() {
               let mut extracted_comments = extracted_comments.into_iter().collect::<Vec<_>>();
-              extracted_comments.sort();
+              extracted_comments.sort_unstable();
               all_extracted_comments
                 .lock()
                 .expect("all_extract_comments lock failed")

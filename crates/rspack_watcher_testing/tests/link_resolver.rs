@@ -24,7 +24,7 @@ mod unix_link_resolver_tests {
   use std::{fs, os::unix::fs::symlink};
 
   use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
-  use rspack_util::fx_hash::FxHashSet;
+  use rspack_util::{fx_hash::FxHashSet, sort::SortExt};
   use rspack_watcher::testing::LinkResolver;
 
   fn assert_no_duplicates(items: &[InternedPath]) {
@@ -34,7 +34,7 @@ mod unix_link_resolver_tests {
 
   fn sorted_paths(items: &[InternedPath]) -> Vec<InternedPath> {
     let mut out = items.to_vec();
-    out.sort_by(|a, b| a.as_path().cmp(b.as_path()));
+    out.sort_insertion_by(|a, b| a.as_path().cmp(b.as_path()));
     out
   }
 
