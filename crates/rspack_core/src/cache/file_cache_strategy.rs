@@ -166,6 +166,15 @@ impl FileCacheStrategy {
         }
         return;
       }
+      // A pre-warmed compiler cache may not include a shared loader cache.
+      Err(TryLockError::Error(error))
+        if handle.is_readonly()
+          && handle.file_system_info().is_none()
+          && error.kind() == std::io::ErrorKind::NotFound =>
+      {
+        handle.session_unavailable(None);
+        return;
+      }
       Err(TryLockError::Error(error)) => {
         let error = rspack_error::Error::from(error)
           .wrap_err(format!("Failed to lock cache database {path}"));

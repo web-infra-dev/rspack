@@ -22,6 +22,7 @@ use crate::cache::{
   file_cache_strategy::WriteBatch,
 };
 
+const LOCK_DIRECTORY: &str = "_locks";
 const STALE_DIRECTORY: &str = "_stale";
 
 #[derive(Clone, Copy, Default)]
@@ -233,7 +234,14 @@ impl TurboDatabase {
     path: &Utf8Path,
     readonly: bool,
   ) -> Result<Self, TryLockError> {
-    let lock = open_lock_file(path, readonly).map_err(TryLockError::Error)?;
+    // Lock and reopen the same target even when reset moves it to _stale.
+    // Renaming the link itself would leave the new database unprotected.
+    let path = if path.is_symlink() {
+      path.canonicalize_utf8().map_err(TryLockError::Error)?
+    } else {
+      path.to_owned()
+    };
+    let lock = open_lock_file(&path, readonly).map_err(TryLockError::Error)?;
     if readonly {
       lock.try_lock_shared()?;
     } else {
@@ -242,7 +250,7 @@ impl TurboDatabase {
     Ok(Self {
       inner: None,
       base_path,
-      path: path.to_owned(),
+      path,
       readonly,
       _lock: lock,
     })
@@ -337,10 +345,6 @@ impl TurboDatabase {
     if !self.path.is_dir() {
       error_bail!("cache path {} is not a directory", self.path);
     }
-    // Moving a symlink would leave the lock on its target, not the new database.
-    if self.path.is_symlink() {
-      error_bail!("cannot reset a symlinked cache database: {}", self.path);
-    }
     if !is_strict_subpath(&self.base_path, &self.path) {
       error_bail!(
         "cache path {} is outside storage directory {}",
@@ -373,22 +377,23 @@ impl TurboDatabase {
 }
 
 fn open_lock_file(path: &Utf8Path, readonly: bool) -> std::io::Result<File> {
-  // Reset moves the entire database to _stale. Keep a stable sibling file and
-  // never unlink it: another process may already have opened the same file.
-  let lock_path = if path.is_symlink() {
-    path
-      .as_std_path()
-      .canonicalize()?
-      .with_added_extension("lock")
-  } else {
-    path.as_std_path().with_added_extension("lock")
+  // Keep locks separate from database names and stable across moves to _stale.
+  // Never unlink a lock file: another process may already have it open.
+  let Some(name) = path
+    .file_name()
+    .filter(|name| !name.eq_ignore_ascii_case(LOCK_DIRECTORY))
+  else {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      format!("Invalid cache database location: {path}"),
+    ));
   };
+  let lock_dir = path.with_file_name(LOCK_DIRECTORY);
+  let lock_path = lock_dir.join(name);
   if readonly {
     return File::open(lock_path);
   }
-  if let Some(parent) = lock_path.parent() {
-    std::fs::create_dir_all(parent)?;
-  }
+  std::fs::create_dir_all(lock_dir)?;
   File::options()
     .read(true)
     .write(true)

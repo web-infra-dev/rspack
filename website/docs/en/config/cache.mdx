@@ -250,7 +250,7 @@ Rspack accepts `cache.portable` for compatibility. Setting it to `true` currentl
 
 Enable read-only cache mode. When enabled, the cache will only be read from disk and never written to, which is useful for CI environments where you want to use a pre-warmed cache without modifying it.
 
-When copying a pre-warmed cache, include the lock file next to the cache directory (for example, `client.lock` alongside `client/`). If the file is missing, a read-only build skips the disk cache. Run a writable build once to create the lock file for an older cache.
+When copying a pre-warmed cache, include the `_locks/` directory alongside the cache directories. For example, `client/` uses `_locks/client` and the shared loader cache uses `_locks/loader`. A read-only build skips any disk cache whose lock file is missing. Run a writable build once to create missing lock files.
 
 **Example:**
 
@@ -390,7 +390,7 @@ export default {
 
 `cache.storage.location` is the complete path where Rspack reads and writes cache data, matching the semantics of webpack's `cache.cacheLocation`. When omitted, Rspack derives it from `cache.storage.directory` and `cache.name`. Relative paths are resolved from [`config.context`](/config/context).
 
-Only one writable compiler can use a cache location at a time. Read-only compilers can share it when there is no writer. If the lock is busy, Rspack warns once and continues with the configured memory cache. Use different `cache.name` values to let concurrent builds persist their results independently.
+Only one writable compiler can use a cache location at a time. Read-only compilers can share it when there is no writer. If the compiler cache is busy, Rspack warns once and continues with the configured memory cache. To persist concurrent builds independently, use distinct locations or set different `cache.name` values when using the default location. Rspack reserves the `_locks` directory for lock files.
 
 ```js filename="rspack.config.mjs"
 export default {
