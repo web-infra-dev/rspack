@@ -18,13 +18,11 @@ use rspack_core::{
   ModuleGraphModule, ModuleIdentifier, NormalModule, OptimizationBailoutItem,
   OptimizationBailoutReason, Plugin, RuntimeCondition, RuntimeSpec, RuntimeSpecMap,
   SideEffectsStateArtifact, SourceType,
-  concatenated_module::{
-    ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
-  },
+  concatenated_module::{ConcatenatedModule, RootModuleContext, is_esm_dep_like},
   ensure_cached_readable_identifier, filter_runtime, get_cached_readable_identifier, get_target,
   incremental::IncrementalPasses,
 };
-use rspack_error::{Result, ToStringResultToRspackResultExt};
+use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_util::{concat_string, itoa};
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
@@ -1021,7 +1019,7 @@ impl ModuleConcatenationPlugin {
     None
   }
 
-  async fn optimize_chunk_modules_impl(&self, compilation: &mut Compilation) -> Result<()> {
+  fn optimize_chunk_modules_impl(&self, compilation: &mut Compilation) {
     let logger = compilation.get_logger("rspack.ModuleConcatenationPlugin");
 
     let mut relevant_modules = vec![];
@@ -1606,61 +1604,54 @@ impl ModuleConcatenationPlugin {
           .map(|(module, reason)| OptimizationBailoutItem::Deferred { module, reason }),
       );
     }
-    let new_modules = rspack_parallel::scope::<_, Result<_>>(|token| {
-      batch.into_iter().for_each(|config| {
-        let s = unsafe { token.used(&*compilation) };
-        s.spawn(move |compilation| async move {
-          let modules_set = config.get_modules();
-          let new_module = create_concatenated_module(compilation, &config).await?;
-          let connections = prepare_concatenated_module_connections(
-            compilation,
-            &config.root_module,
-            modules_set,
-            |m, con, dep| {
-              con.original_module_identifier.as_ref() == Some(m)
-                && !(is_esm_dep_like(dep) && modules_set.contains(con.module_identifier()))
-            },
-          );
-          let (root_outgoings, root_incomings) = prepare_concatenated_root_module_connections(
-            compilation,
-            &config.root_module,
-            |m, c, dep| {
-              let other_module = if c.module_identifier() == m {
-                c.original_module_identifier
+    let new_modules = batch
+      .into_par_iter()
+      .map(|config| {
+        let modules_set = config.get_modules();
+        let new_module = create_concatenated_module(compilation, &config);
+        let connections = prepare_concatenated_module_connections(
+          compilation,
+          &config.root_module,
+          modules_set,
+          |m, con, dep| {
+            con.original_module_identifier.as_ref() == Some(m)
+              && !(is_esm_dep_like(dep) && modules_set.contains(con.module_identifier()))
+          },
+        );
+        let (root_outgoings, root_incomings) = prepare_concatenated_root_module_connections(
+          compilation,
+          &config.root_module,
+          |m, c, dep| {
+            let other_module = if c.module_identifier() == m {
+              c.original_module_identifier
+            } else {
+              Some(*c.module_identifier())
+            };
+            let inner_connection = is_esm_dep_like(dep)
+              && if let Some(other_module) = other_module {
+                modules_set.contains(&other_module)
               } else {
-                Some(*c.module_identifier())
+                false
               };
-              let inner_connection = is_esm_dep_like(dep)
-                && if let Some(other_module) = other_module {
-                  modules_set.contains(&other_module)
-                } else {
-                  false
-                };
-              !inner_connection
-            },
-          );
-          Ok((
-            new_module,
-            connections,
-            root_outgoings,
-            root_incomings,
-            config,
-          ))
-        });
-      });
-    })
-    .await
-    .into_iter()
-    .map(|r| r.to_rspack_result())
-    .collect::<Result<Vec<_>>>()?;
+            !inner_connection
+          },
+        );
+        (
+          new_module,
+          connections,
+          root_outgoings,
+          root_incomings,
+          config,
+        )
+      })
+      .collect::<Vec<_>>();
 
     let mut copy_connection_tasks = vec![];
     let mut set_original_mid_tasks = vec![];
     let mut set_mid_tasks = vec![];
     let mut move_connection_tasks = Vec::with_capacity(new_modules.len());
 
-    for res in new_modules {
-      let (new_module, outgoings, root_outgoings, root_incomings, config) = res?;
+    for (new_module, outgoings, root_outgoings, root_incomings, config) in new_modules {
       let new_module_id = new_module.identifier();
       let root_module_id = config.root_module;
       add_concatenated_module(compilation, new_module, config);
@@ -1692,8 +1683,6 @@ impl ModuleConcatenationPlugin {
     for (new_module_id, connection_ids) in copy_connection_tasks {
       module_graph.batch_copy_connections(new_module_id, connection_ids);
     }
-
-    Ok(())
   }
 }
 
@@ -1711,7 +1700,7 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
       compilation.push_diagnostic(diagnostic);
   }
 
-  self.optimize_chunk_modules_impl(compilation).await?;
+  self.optimize_chunk_modules_impl(compilation);
 
   Ok(None)
 }
@@ -1901,10 +1890,10 @@ impl NoRuntimeModuleCache {
   }
 }
 
-async fn create_concatenated_module(
+fn create_concatenated_module(
   compilation: &Compilation,
   config: &ConcatConfiguration,
-) -> Result<BoxModule> {
+) -> BoxModule {
   let module_graph = compilation.get_module_graph();
   let root_module_id = config.root_module;
   let modules_set = config.get_modules();
@@ -1941,56 +1930,13 @@ async fn create_concatenated_module(
     ),
     factory_meta: root_module.factory_meta().into(),
   };
-  let modules = modules_set
-    .iter()
-    .map(|id| {
-      let module = module_graph
-        .module_by_identifier(id)
-        .unwrap_or_else(|| panic!("should have module {id}"));
-
-      ConcatenatedInnerModule {
-        id: *id,
-        size: module.size(Some(&rspack_core::SourceType::JavaScript)),
-        shorten_id: get_cached_readable_identifier(
-          id,
-          module_graph,
-          &compilation.module_static_cache,
-          &compilation.options.context,
-        ),
-      }
-    })
-    .collect::<Vec<_>>();
-  let mut new_module = BoxModule::new(Box::from(ConcatenatedModule::create(
+  ConcatenatedModule::create_and_build(
     root_module_ctxt,
-    modules,
+    modules_set,
     Some(rspack_hash::HashFunction::Xxhash64),
     config.runtime.clone(),
     compilation,
-  )));
-  let build_result = new_module
-    .build(
-      Arc::new(rspack_core::BuildContext {
-        compiler_id: compilation.compiler_id(),
-        compilation_id: compilation.id(),
-        resolver_factory: compilation.resolver_factory.clone(),
-        module_executor: None,
-        plugin_driver: compilation.plugin_driver.clone(),
-        compiler_options: compilation.options.clone(),
-        loader_cache: compilation.loader_cache(),
-        loader_build_dependencies_cache: compilation.loader_build_dependencies_cache(),
-        loader_cache_counters: compilation.loader_cache_counters(),
-        // Concatenated modules do not parse source or read value cache versions.
-        value_cache_versions: Default::default(),
-        file_system_info: compilation.file_system_info.clone(),
-        fs: compilation.input_filesystem.clone(),
-        runtime_template: compilation.runtime_template.create_module_code_template(),
-      }),
-      Some(compilation),
-    )
-    .await?;
-  new_module = build_result;
-
-  Ok(new_module)
+  )
 }
 
 fn prepare_concatenated_module_connections<F>(
