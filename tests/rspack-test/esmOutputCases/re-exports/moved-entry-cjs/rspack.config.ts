@@ -1,7 +1,12 @@
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
-  entry: { main: ['./index.js', './alias.js'], other: './other.cjs' },
+  entry: {
+    // Keep the two forwarders in separate facades.
+    reversed: ['./alias.js?reversed', './index.js'],
+    main: ['./index.js', './alias.js'],
+    other: './other.cjs',
+  },
   optimization: {
     splitChunks: {
       cacheGroups: {

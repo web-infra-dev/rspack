@@ -6,13 +6,17 @@ export { local as ns };
 local.default.value = 100;
 
 it("should forward CommonJS exports from the chunk containing the entry", async () => {
-  const mod = await import(/* webpackIgnore: true */ "./main.mjs");
-  const other = await import(/* webpackIgnore: true */ "./other.mjs");
+  const main = await import(/* webpackIgnore: true */ "./main.mjs");
+  const reversed = await import(/* webpackIgnore: true */ "./reversed.mjs");
 
-  expect(mod.value).toBe(42);
-  expect(mod.object.value).toBe(100);
-  expect(mod.ns).toBe(local);
-  expect(mod.ns.default).toBe(mod.object);
+  for (const mod of [main, reversed]) {
+    expect(mod.value).toBe(42);
+    expect(mod.object.value).toBe(100);
+    expect(mod.ns).toBe(local);
+    expect(mod.ns.default).toBe(mod.object);
+  }
+
+  const other = await import(/* webpackIgnore: true */ "./other.mjs");
   expect(other.answer).toBe(43);
   expect(other.default.answer).toBe(43);
 });
