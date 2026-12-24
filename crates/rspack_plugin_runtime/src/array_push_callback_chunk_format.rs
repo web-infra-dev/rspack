@@ -11,6 +11,7 @@ use rspack_plugin_javascript::{
   JavascriptModulesChunkHash, JavascriptModulesRenderChunk, JsPlugin, RenderSource,
   runtime::{get_hmr_chunk_version, render_chunk_runtime_modules, render_runtime_modules},
 };
+use rspack_util::concat_string;
 
 use super::{generate_entry_startup, update_hash_for_entry_startup};
 
@@ -136,7 +137,7 @@ async fn render_chunk(
     source.add(RawStringSource::from_static(")"));
   } else {
     let chunk_loading_global = &compilation.options.output.chunk_loading_global;
-    let chunk_loading_global_expr = format!(r#"{global_object}["{chunk_loading_global}"]"#);
+    let global = concat_string!(global_object, "[\"", chunk_loading_global, "\"]");
 
     let chunk_loading_global_init = if compilation
       .options
@@ -144,9 +145,9 @@ async fn render_chunk(
       .environment
       .supports_logical_assignment()
     {
-      format!("{chunk_loading_global_expr} ||= []")
+      concat_string!(global, " ||= []")
     } else {
-      format!("{chunk_loading_global_expr} = {chunk_loading_global_expr} || []")
+      concat_string!(global, " = ", global, " || []")
     };
 
     source.add(RawStringSource::from(format!(
