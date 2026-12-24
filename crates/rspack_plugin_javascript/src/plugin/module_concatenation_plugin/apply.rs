@@ -1,12 +1,13 @@
 //! Build replacements against an immutable graph, then rewire them in a batch.
 use rayon::prelude::*;
-use rspack_collections::{IdentifierMap, SsoHashSet};
+use rspack_collections::{IdentifierIndexSet, IdentifierMap, SsoHashSet};
 use rspack_core::{
-  BoxModule, Compilation, CompilationLogger, LibIdentOptions, Logger, ModuleGraph,
-  ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier, SourceType,
+  BoxModule, ChunkGraph, ChunkUkey, Compilation, CompilationLogger, LibIdentOptions, Logger,
+  ModuleGraph, ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier, SourceType,
   concatenated_module::{ConcatenatedModule, RootModuleContext, is_esm_dep_like},
   get_cached_readable_identifier,
 };
+use rustc_hash::FxHashSet as HashSet;
 use smallvec::SmallVec;
 
 use super::ConcatConfiguration;
@@ -15,7 +16,7 @@ struct PreparedGroup {
   module: BoxModule,
   inner_outgoing: Vec<ModuleGraphConnectionId>,
   root_connections: RootConnectionMove,
-  config: ConcatConfiguration,
+  chunks: ChunkUpdate,
 }
 
 struct RootConnectionMove {
@@ -42,16 +43,49 @@ pub(super) fn apply_groups(
   integrate_groups(compilation, prepared, logger);
 }
 
+struct ChunkUpdate {
+  root: ModuleIdentifier,
+  replacement: ModuleIdentifier,
+  members: IdentifierIndexSet,
+  placement: Option<Box<SsoHashSet<ChunkUkey>>>,
+  non_js: IdentifierMap<HashSet<SourceType>>,
+}
+
 fn prepare_group(compilation: &Compilation, mut config: ConcatConfiguration) -> PreparedGroup {
   let module = create_concatenated_module(compilation, &mut config);
   let graph = compilation.get_module_graph();
+  let replacement = module.identifier();
   let inner_outgoing = inner_connections_to_copy(graph, &config);
-  let root_connections = root_connections_to_move(graph, &config, module.identifier());
+  let root_connections = root_connections_to_move(graph, &config, replacement);
+
+  // Source types can depend on incoming connections. Capture each member's
+  // defaults once, while the original graph is still intact.
+  let mut non_js = IdentifierMap::default();
+  for &id in &config.modules {
+    let member = graph.module_by_identifier(&id).expect("should have module");
+    let sources = member.source_types(graph);
+    if sources != [SourceType::JavaScript] {
+      non_js.insert(
+        id,
+        sources
+          .iter()
+          .copied()
+          .filter(|ty| *ty != SourceType::JavaScript)
+          .collect(),
+      );
+    }
+  }
   PreparedGroup {
     module,
     inner_outgoing,
     root_connections,
-    config,
+    chunks: ChunkUpdate {
+      root: config.root_module,
+      replacement,
+      members: config.modules,
+      placement: config.placement,
+      non_js,
+    },
   }
 }
 
@@ -64,89 +98,121 @@ fn integrate_groups(
   let mut copies = Vec::new();
   let mut moves = Vec::with_capacity(prepared.len());
   let mut chunks = Vec::with_capacity(prepared.len());
-  for PreparedGroup {
-    module,
-    inner_outgoing,
-    root_connections,
-    config,
-  } in prepared
-  {
-    let replacement = root_connections.replacement;
+  for group in prepared {
+    let replacement = group.module.identifier();
     compilation
       .get_module_graph_mut()
       .add_module_graph_module(ModuleGraphModule::new(replacement));
-    ModuleGraph::clone_module_attributes(compilation, &config.root_module, &replacement);
-    chunks.push((replacement, config));
+    ModuleGraph::clone_module_attributes(compilation, &group.chunks.root, &replacement);
     compilation
       .get_module_graph_mut()
-      .add_module(module.finish());
-    if !inner_outgoing.is_empty() {
-      copies.push((replacement, inner_outgoing));
+      .add_module(group.module.finish());
+    if !group.inner_outgoing.is_empty() {
+      copies.push((replacement, group.inner_outgoing));
     }
-    moves.push(root_connections);
+    moves.push(group.root_connections);
+    chunks.push(group.chunks);
   }
-  logger.time_end(start);
 
+  logger.time_end(start);
   let start = logger.time("update module and chunk graphs");
-  // Source types can depend on incoming connections. Update the chunks
-  // before redirecting those connections to the concatenated modules.
-  let cg = &mut compilation.build_chunk_graph_artifact.chunk_graph;
-  let module_graph = compilation.build_module_graph_artifact.get_module_graph();
-  for (new, config) in chunks {
-    let root = config.root_module;
-    let partial = config.placement.is_some();
-    let keys = if let Some(placement) = config.placement {
-      // These roots are inner-eligible, so no entry or runtime records move.
-      cg.add_module(new);
+  // All replacements are registered. Each branch now writes to only one
+  // graph, in the original group order.
+  let chunk_graph = &mut compilation.build_chunk_graph_artifact.chunk_graph;
+  let module_graph = compilation
+    .build_module_graph_artifact
+    .get_module_graph_mut();
+  rayon::join(
+    || {
+      for update in chunks {
+        update.apply(chunk_graph);
+      }
+    },
+    || {
+      module_graph.batch_set_connections_original_module(
+        moves
+          .iter()
+          .flat_map(|m| m.outgoing.iter().map(move |&id| (id, m.replacement))),
+      );
+      module_graph.batch_set_connections_module(
+        moves
+          .iter()
+          .flat_map(|m| m.incoming.iter().map(move |&id| (id, m.replacement))),
+      );
+      module_graph.batch_move_connections(
+        moves
+          .iter()
+          .map(|m| (m.root, m.replacement, &m.outgoing, &m.incoming)),
+      );
+      // Copies must point at the final targets, including other replaced roots.
+      module_graph.copy_connections_for_groups(copies);
+    },
+  );
+  logger.time_end(start);
+}
+
+impl ChunkUpdate {
+  fn apply(self, graph: &mut ChunkGraph) {
+    // A public root can also be an inner module in an independent runtime.
+    // Only a full replacement moves the entry and runtime records.
+    let partial = self.placement.is_some();
+    let keys = if let Some(placement) = self.placement {
+      graph.add_module(self.replacement);
       for &key in placement.iter() {
-        cg.connect_chunk_and_module(key, new);
+        graph.connect_chunk_and_module(key, self.replacement);
       }
       *placement
     } else {
-      let keys = cg.get_module_chunks(root).clone();
-      cg.replace_module(&root, &new);
-      keys
+      graph.get_module_chunks(self.root).clone()
     };
-    for &id in &config.modules {
-      let module = module_graph
-        .module_by_identifier(&id)
-        .expect("should have module");
+    for id in self.members {
+      if id == self.root && !partial {
+        continue;
+      }
+      let defaults = self.non_js.get(&id);
       for &key in &keys {
-        let mut sources = cg.get_chunk_module_source_types(&key, module, module_graph);
-        sources.remove(&SourceType::JavaScript);
-        if sources.is_empty() {
-          if id != root || partial {
-            cg.disconnect_chunk_and_module(&key, id);
-          }
+        if let Some(types) = Self::remaining_sources(graph, &key, id, defaults) {
+          graph.set_chunk_modules_source_types(&key, id, types);
         } else {
-          cg.set_chunk_modules_source_types(&key, id, sources);
-          if id == root && !partial {
-            cg.connect_chunk_and_module(key, id);
-          }
+          graph.disconnect_chunk_and_module(&key, id);
+        }
+      }
+    }
+
+    if partial {
+      return;
+    }
+    graph.replace_module(&self.root, &self.replacement);
+    // The replacement only emits JS. Keep the original root for assets or CSS.
+    if let Some(defaults) = self.non_js.get(&self.root) {
+      for &key in &keys {
+        if let Some(types) = Self::remaining_sources(graph, &key, self.root, Some(defaults))
+          && !types.is_empty()
+        {
+          graph.set_chunk_modules_source_types(&key, self.root, types);
+          graph.connect_chunk_and_module(key, self.root);
         }
       }
     }
   }
 
-  let module_graph = compilation.get_module_graph_mut();
-  module_graph.batch_set_connections_original_module(
-    moves
-      .iter()
-      .flat_map(|m| m.outgoing.iter().map(move |&id| (id, m.replacement))),
-  );
-  module_graph.batch_set_connections_module(
-    moves
-      .iter()
-      .flat_map(|m| m.incoming.iter().map(move |&id| (id, m.replacement))),
-  );
-  module_graph.batch_move_connections(
-    moves
-      .iter()
-      .map(|m| (m.root, m.replacement, &m.outgoing, &m.incoming)),
-  );
-  // Copies must point to the final targets, including other replaced roots.
-  module_graph.copy_connections_for_groups(copies);
-  logger.time_end(start);
+  fn remaining_sources(
+    graph: &ChunkGraph,
+    key: &ChunkUkey,
+    id: ModuleIdentifier,
+    defaults: Option<&HashSet<SourceType>>,
+  ) -> Option<HashSet<SourceType>> {
+    // A chunk may already restrict a module to a subset of its source types.
+    match graph.get_chunk_module_source_types_override(key, id) {
+      Some(types) if types.len() == 1 && types.contains(&SourceType::JavaScript) => None,
+      Some(types) => {
+        let mut remaining = types.clone();
+        remaining.remove(&SourceType::JavaScript);
+        Some(remaining)
+      }
+      None => defaults.cloned(),
+    }
+  }
 }
 
 fn create_concatenated_module(

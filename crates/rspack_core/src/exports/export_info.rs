@@ -23,7 +23,7 @@ impl ExportInfo {
   pub(super) fn named(exports_info: ExportsInfo, name: &Atom) -> Self {
     Self {
       exports_info,
-      export_name: if name == "*side effects only*" {
+      export_name: if name == ExportInfoData::SIDE_EFFECTS_ONLY_NAME {
         ExportName::SideEffects
       } else {
         ExportName::Named(name.clone())
@@ -81,6 +81,8 @@ pub struct ExportInfoData {
 }
 
 impl ExportInfoData {
+  pub const SIDE_EFFECTS_ONLY_NAME: &str = "*side effects only*";
+
   pub fn new(
     belongs_to: ExportsInfo,
     name: Option<Atom>,

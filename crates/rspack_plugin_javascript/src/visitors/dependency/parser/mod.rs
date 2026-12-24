@@ -351,6 +351,8 @@ pub enum TopLevelScope {
 #[derive(Debug, Clone, Copy)]
 pub struct StatementPath {
   span: Span,
+  /// Where the statement starts, including a `(` around its expression.
+  start: u32,
 }
 
 impl StatementPath {
@@ -361,7 +363,10 @@ impl StatementPath {
 
 impl StatementPath {
   fn from_span(span: Span) -> Self {
-    Self { span }
+    Self {
+      span,
+      start: span.start,
+    }
   }
 }
 
@@ -508,6 +513,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) top_level_scope: TopLevelScope,
   pub(crate) current_tag_info: Option<TagInfoId>,
   pub in_try: bool,
+  pub(crate) in_with: bool,
   pub(crate) terminated: bool,
   pub(crate) in_short_hand: bool,
   pub(crate) in_assignment_pattern: bool,
@@ -700,6 +706,7 @@ impl<'parser> JavascriptParser<'parser> {
       presentational_dependencies,
       blocks,
       in_try: false,
+      in_with: false,
       terminated: false,
       in_short_hand: false,
       in_assignment_pattern: false,
@@ -980,7 +987,7 @@ impl<'parser> JavascriptParser<'parser> {
     let curr_path = self.statement_path.last().expect("Should in statement");
     if curr_path.span().end == pos && self.semicolons.contains(&pos) {
       true
-    } else if curr_path.span().start == pos
+    } else if curr_path.start == pos
       && let Some(prev) = &self.prev_statement
       && self.semicolons.contains(&prev.span().end)
     {
@@ -1676,18 +1683,21 @@ impl<'parser> JavascriptParser<'parser> {
     if drive.program(self, program).is_none() {
       let ast = self.ast.ast;
       let body = program.body(ast);
+      // A directive is not in `body`, but it precedes the first statement.
+      let directive = ast.nodes(program.directives(ast)).last();
+      let prev = directive.map(|it| it.span(ast).into());
       if matches!(ast.source_type(), SourceType::Module) {
         self.set_strict(true);
-        self.prev_statement = None;
+        self.prev_statement = prev;
         self.module_pre_walk_module_items(body);
       } else {
         self.detect_mode(program);
       }
-      self.prev_statement = None;
+      self.prev_statement = prev;
       self.pre_walk_module_items(body);
-      self.prev_statement = None;
+      self.prev_statement = prev;
       self.block_pre_walk_module_items(body);
-      self.prev_statement = None;
+      self.prev_statement = prev;
       self.walk_module_items(body);
     }
     drive.finish(self);
@@ -1841,7 +1851,7 @@ impl<'parser> JavascriptParser<'parser> {
         {
           call_hooks_name::call_hooks_info(state, self, evaluate)
         } else if name == "undefined" {
-          Some(eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
+          (!self.in_with).then(|| eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
         } else {
           evaluate(self, name)
         };

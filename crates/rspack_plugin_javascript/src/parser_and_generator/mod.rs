@@ -594,7 +594,8 @@ impl<'view> AstScanner<'view> {
           self.post_semi(ast.span(node));
         }
         NodeKindData::UpdateExpression(_) => self.semi(ast.span(node)),
-        NodeKindData::ExpressionStatement(_)
+        NodeKindData::Directive(_)
+        | NodeKindData::ExpressionStatement(_)
         | NodeKindData::VariableDeclaration(_)
         | NodeKindData::ContinueStatement(_)
         | NodeKindData::BreakStatement(_)

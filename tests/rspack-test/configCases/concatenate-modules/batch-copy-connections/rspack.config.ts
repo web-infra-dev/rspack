@@ -39,13 +39,17 @@ export default defineConfig({
           );
           expect(groups.length).toBe(routes.length);
           const outgoing = new Set(
-            groups.flatMap((m) => {
-              const copies = graph.getOutgoingConnections(m);
-              // One side-effect import and two specifier uses per target.
-              expect(copies).toHaveLength(shared.length * 3);
-              return copies;
+            groups.flatMap((group) => {
+              const edges = graph.getOutgoingConnections(group);
+              // Each shared module contributes one import and two references.
+              expect(edges).toHaveLength(shared.length * 3);
+              expect(edges.every((edge) => edge.originModule === group)).toBe(
+                true,
+              );
+              return edges;
             }),
           );
+          expect(outgoing.size).toBeGreaterThanOrEqual(4096);
           const targets = new Set([...outgoing].map((edge) => edge.module!));
           expect(targets.size).toBe(shared.length);
           for (const target of targets) {
