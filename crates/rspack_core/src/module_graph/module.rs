@@ -52,12 +52,13 @@ impl OptimizationBailoutItem {
       Self::Deferred { module, reason } => Cow::Owned(reason.message(*module, graph, compilation)),
       Self::SideEffects { node_type, loc } => {
         // Stats and verbose pathinfo already have the owner's readable name.
-        let short_id = readable_identifier.map(Cow::Borrowed).unwrap_or_else(|| {
-          graph
+        let short_id = match readable_identifier {
+          Some(name) => Cow::Borrowed(name),
+          None => graph
             .module_by_identifier(&owner)
             .expect("should have bailout owner")
-            .readable_identifier(&compilation.options.context)
-        });
+            .readable_identifier(&compilation.options.context),
+        };
         const REASON: &str = " with side_effects in source code at ";
         // Locations took 6–12 bytes in the React Dashboard benchmark.
         // Reserve a few extra bytes for longer ranges.
