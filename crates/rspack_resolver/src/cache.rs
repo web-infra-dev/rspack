@@ -9,7 +9,7 @@ use std::{
 };
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
-use dashmap::{DashMap, DashSet};
+use dashmap::DashMap;
 use futures::future::BoxFuture;
 use rspack_paths::{InternedPath, hash_path};
 use rustc_hash::FxHasher;
@@ -24,7 +24,7 @@ use crate::{
 
 pub struct Cache {
   pub(crate) fs: Box<dyn FileSystem + Send + Sync>,
-  paths: DashSet<CachedPath, BuildHasherDefault<IdentityHasher>>,
+  paths: DashMap<CachedPath, (), BuildHasherDefault<IdentityHasher>>,
   tsconfigs: DashMap<Utf8PathBuf, Arc<TsConfig>, BuildHasherDefault<FxHasher>>,
   /// Lazily loaded package maps of [ResolveOptions::package_map].
   pub(crate) package_map: PackageMapCache,
@@ -34,7 +34,7 @@ impl Cache {
   pub fn new(fs: Box<dyn FileSystem + Send + Sync>) -> Self {
     Self {
       fs,
-      paths: DashSet::default(),
+      paths: DashMap::default(),
       tsconfigs: DashMap::default(),
       package_map: PackageMapCache::default(),
     }
@@ -49,7 +49,7 @@ impl Cache {
   pub fn value(&self, path: &Utf8Path) -> CachedPath {
     let hash = hash_path(path);
     if let Some(cache_entry) = self.paths.get((hash, path).borrow() as &dyn CacheKey) {
-      return cache_entry.clone();
+      return cache_entry.key().clone();
     }
     let parent = path.parent().map(|p| self.value(p));
     let data = CachedPath(Arc::new(CachedPathImpl::new(
@@ -57,16 +57,9 @@ impl Cache {
       path.to_path_buf().into_boxed_path(),
       parent,
     )));
-    // A concurrent miss may have inserted a different Arc. Weak links
-    // must point to the node retained by the cache.
-    if self.paths.insert(data.clone()) {
-      return data;
-    }
-    self
-      .paths
-      .get((hash, path).borrow() as &dyn CacheKey)
-      .map(|cached| cached.clone())
-      .unwrap_or(data)
+    // A concurrent miss may have inserted this path while we looked up its
+    // parent. Weak links must point to the Arc retained by the cache.
+    self.paths.entry(data).or_insert(()).key().clone()
   }
 
   pub async fn tsconfig<'a, F, Fut>(
