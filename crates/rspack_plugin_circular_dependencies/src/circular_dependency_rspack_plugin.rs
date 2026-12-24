@@ -10,6 +10,7 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_regex::RspackRegex;
+use rspack_util::sort::SortExt;
 use rustc_hash::FxHashSet as HashSet;
 
 struct CycleDetector<'a> {
@@ -387,7 +388,7 @@ async fn optimize_modules(
       .chunk_graph
       .get_chunk_entry_modules(&chunk_group.get_entrypoint_chunk());
 
-    entry_modules.sort();
+    entry_modules.sort_insertion();
 
     for module_id in entry_modules {
       // Only consider entrypoint modules coming from existing source code.

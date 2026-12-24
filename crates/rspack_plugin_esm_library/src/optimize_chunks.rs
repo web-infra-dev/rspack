@@ -175,7 +175,7 @@ pub(crate) fn extract_tla_shared_modules(compilation: &mut Compilation) -> bool 
   let mut chunk_group_map: FxHashMap<Vec<ChunkUkey>, Vec<ModuleIdentifier>> = FxHashMap::default();
   for (module_id, source_chunks) in &modules_to_extract {
     let mut sorted: Vec<ChunkUkey> = source_chunks.iter().copied().collect();
-    sorted.sort();
+    sorted.sort_unstable();
     chunk_group_map.entry(sorted).or_default().push(*module_id);
   }
 
@@ -681,7 +681,7 @@ pub(crate) fn analyze_dyn_import_targets(
   {
     let mut ns_map = dyn_import_ns_map.borrow_mut();
     let mut sorted_targets: Vec<_> = all_dyn_targets.iter().copied().collect();
-    sorted_targets.sort();
+    sorted_targets.sort_unstable();
 
     // Step 1: Collect export names per module per chunk (for non-strict, non-external,
     // concatenated modules) to detect export name conflicts between modules sharing a chunk.
