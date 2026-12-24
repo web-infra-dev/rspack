@@ -674,7 +674,7 @@ impl ConcatenatedModule {
       }
     }
     let res = hash.digest(&HashDigest::Hex);
-    format!("{}|{}", root_module_ctxt.id, res.encoded())
+    concat_string!(root_module_ctxt.id.as_str(), "|", res.encoded())
   }
 
   fn build_from_modules(
