@@ -13,9 +13,9 @@ use rspack_core::{
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
   ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
-  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports, UsedName,
-  create_exports_object_referenced, is_this_free_export, property_access,
-  should_reference_call_receiver, to_normal_comment,
+  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
+  UsedByExportsCondition, UsedName, create_exports_object_referenced, is_this_free_export,
+  property_access, should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -876,13 +876,50 @@ struct ESMImportSpecifierDependencyCondition;
 static ESM_IMPORT_SPECIFIER_DEPENDENCY_CONDITION: LazyLock<DependencyCondition> =
   LazyLock::new(|| DependencyCondition::new(ESMImportSpecifierDependencyCondition));
 
-fn connection_active_for_esm_import_specifier(
-  dependency: &ESMImportSpecifierDependency,
+/// InnerGraph shares one UsedByExports per top-level symbol. Its uses tend to
+/// be adjacent, so only keep the last set evaluated in this read-only scan.
+#[derive(Default)]
+struct ImportSpecifierConditions<'a> {
+  last: Option<(&'a UsedByExports, ModuleIdentifier, bool)>,
+}
+
+/// Keep the runtime and the graph snapshot fixed for the lifetime of the scan.
+pub(crate) fn import_specifier_conditions<'a>(
+  runtime: Option<&'a RuntimeSpec>,
+  module_graph: &'a ModuleGraph,
+  exports_info_artifact: &'a ExportsInfoArtifact,
+) -> impl FnMut(&ModuleGraphConnection, &DependencyCondition) -> Option<ConnectionState> + 'a {
+  let mut conditions = ImportSpecifierConditions::default();
+  let import_condition = &*ESM_IMPORT_SPECIFIER_DEPENDENCY_CONDITION;
+  move |connection, condition| {
+    // A branch guard wraps the import in a distinct condition.
+    if !condition.ptr_eq(import_condition) {
+      return None;
+    }
+    Some(ConnectionState::Active(
+      connection_active_for_esm_import_specifier(
+        connection,
+        runtime,
+        module_graph,
+        exports_info_artifact,
+        Some(&mut conditions),
+      ),
+    ))
+  }
+}
+
+fn connection_active_for_esm_import_specifier<'a>(
   connection: &ModuleGraphConnection,
   runtime: Option<&RuntimeSpec>,
-  module_graph: &ModuleGraph,
+  module_graph: &'a ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
+  conditions: Option<&mut ImportSpecifierConditions<'a>>,
 ) -> bool {
+  let dependency = module_graph
+    .dependency_by_id(&connection.dependency_id)
+    .downcast_ref::<ESMImportSpecifierDependency>()
+    .expect("should be ESMImportSpecifierDependency");
+  // Only the source-side condition is shared. Inlining is per import.
   if !connection_active_inline_value_for_esm_import_specifier(
     dependency,
     connection,
@@ -893,16 +930,38 @@ fn connection_active_for_esm_import_specifier(
     return false;
   }
 
-  match dependency.used_by_exports.as_deref() {
-    Some(_) => connection_active_used_by_exports(
-      connection,
-      runtime,
-      module_graph,
+  let Some(usage) = dependency.used_by_exports.as_deref() else {
+    return true;
+  };
+  if let Some(conditions) = conditions
+    && !usage.has_deferred_pure_checks()
+    && let UsedByExportsCondition::Set(names) = usage.condition()
+  {
+    let parent = *module_graph
+      .get_parent_module(&connection.dependency_id)
+      .expect("should have parent module");
+    if let Some((prev, owner, active)) = conditions.last
+      && std::ptr::eq(prev, usage)
+      && owner == parent
+    {
+      return active;
+    }
+    let active = crate::parser_plugin::inner_graph::any_export_used(
       exports_info_artifact,
-      dependency.used_by_exports.as_deref(),
-    ),
-    None => true,
+      &parent,
+      runtime,
+      names,
+    );
+    conditions.last = Some((usage, parent, active));
+    return active;
   }
+  connection_active_used_by_exports(
+    connection,
+    runtime,
+    module_graph,
+    exports_info_artifact,
+    Some(usage),
+  )
 }
 
 impl DependencyConditionFn for ESMImportSpecifierDependencyCondition {
@@ -915,16 +974,12 @@ impl DependencyConditionFn for ESMImportSpecifierDependencyCondition {
     _side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> bool {
-    let dependency = module_graph.dependency_by_id(&connection.dependency_id);
-    let dependency = dependency
-      .downcast_ref::<ESMImportSpecifierDependency>()
-      .expect("should be ESMImportSpecifierDependency");
     connection_active_for_esm_import_specifier(
-      dependency,
       connection,
       runtime,
       module_graph,
       exports_info_artifact,
+      None,
     )
   }
 
