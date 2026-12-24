@@ -27,7 +27,10 @@ use serde_json::Value;
 
 use crate::{
   FLAG_DEPENDENCY_EXPORTS_STAGE, JS_DEFAULT_KEYWORD, deferred_pure_check_is_impure,
-  dependency::{ESMExportImportedSpecifierDependency, ESMImportSpecifierDependency},
+  dependency::{
+    CommonJsExportRequireDependency, ESMExportImportedSpecifierDependency,
+    ESMImportSpecifierDependency,
+  },
 };
 
 pub static SIDE_EFFECTS_FLAG_PLUGIN_STAGE: i32 = FLAG_DEPENDENCY_EXPORTS_STAGE + 10;
@@ -597,22 +600,34 @@ fn can_optimize_connection(
     });
   }
 
+  // An ESM import of the target can wrap a require() value in a namespace
+  // or hide properties of a default-only module. Stop at that edge and
+  // reject it as a final target too, since get_target returns the stopped edge.
+  let is_commonjs_reexport = |target: &ResolvedExportInfoTarget| {
+    module_graph
+      .dependency_by_id(&target.dependency)
+      .is::<CommonJsExportRequireDependency>()
+  };
+  let resolve_filter = |target: &ResolvedExportInfoTarget| {
+    side_effects_state_map[&target.module] == ConnectionState::Active(false)
+      && !is_commonjs_reexport(target)
+  };
+  let can_redirect = |target: &ResolvedExportInfoTarget| {
+    module_graph.can_update_module(&dependency_id, &target.module) && !is_commonjs_reexport(target)
+  };
+
   if let Some(dep) = dep.downcast_ref::<ESMExportImportedSpecifierDependency>()
     && let Some(name) = &dep.name
   {
     let exports_info = exports_info_artifact.get_exports_info_data(&original_module);
     let export_info = exports_info.get_export_info_without_mut_module_graph(name);
-
-    let resolve_filter = |target: &ResolvedExportInfoTarget| {
-      side_effects_state_map[&target.module] == ConnectionState::Active(false)
-    };
     let target = can_move_target(
       &export_info,
       module_graph,
       exports_info_artifact,
       &resolve_filter,
     )?;
-    if !module_graph.can_update_module(&dependency_id, &target.module) {
+    if !can_redirect(&target) {
       return None;
     }
 
@@ -648,9 +663,6 @@ fn can_optimize_connection(
     let exports_info = exports_info_artifact.get_exports_info_data(connection.module_identifier());
     let export_info = exports_info.get_export_info_without_mut_module_graph(&ids[0]);
 
-    let resolve_filter = |target: &ResolvedExportInfoTarget| {
-      side_effects_state_map[&target.module] == ConnectionState::Active(false)
-    };
     let Some(GetTargetResult::Target(target)) = get_target(
       &export_info,
       module_graph,
@@ -660,7 +672,7 @@ fn can_optimize_connection(
       return None;
     };
 
-    if !module_graph.can_update_module(&dependency_id, &target.module) {
+    if !can_redirect(&target) {
       return None;
     }
 
