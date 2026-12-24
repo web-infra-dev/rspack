@@ -402,17 +402,10 @@ impl RspackHasher {
   #[inline(never)]
   fn write_slow(&mut self, bytes: &[u8]) {
     self.flush();
-    if bytes.len() > BUFFERED_HASHER_CAPACITY {
+    if bytes.len() > self.buf.len() {
       self.inner.write(bytes);
     } else {
-      // SAFETY: `self.flush()` resets `self.len` to 0 and `bytes.len() <= BUFFERED_HASHER_CAPACITY`.
-      unsafe {
-        std::ptr::copy_nonoverlapping(
-          bytes.as_ptr(),
-          self.buf.as_mut_ptr().cast::<u8>(),
-          bytes.len(),
-        );
-      }
+      self.buf[..bytes.len()].write_copy_of_slice(bytes);
       self.len = bytes.len();
     }
   }
