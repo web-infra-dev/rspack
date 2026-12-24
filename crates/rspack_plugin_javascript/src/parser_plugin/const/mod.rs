@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rspack_util::{SpanExt, sort::SortExt};
+use rspack_util::{SpanExt, concat_string, sort::SortExt};
 mod if_stmt;
 mod logic_expr;
 mod switch_stmt;
@@ -144,7 +144,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
     } else {
       let mut names: Vec<&str> = declarations.iter().copied().collect();
       names.sort_insertion();
-      format!("{{ var {} }}", names.join(", "))
+      concat_string!("{ var ", names.join(", "), " }")
     };
 
     // Prepend the same comment as webpack for easier debugging.

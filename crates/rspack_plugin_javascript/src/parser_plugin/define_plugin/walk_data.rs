@@ -99,7 +99,7 @@ impl DefineRecord {
   ) -> Option<BasicEvaluatedExpression<'p>> {
     let code = code_to_string(&self.code, None, None);
     let source = if wrap_typeof {
-      Cow::Owned(format!("typeof ({code})"))
+      Cow::Owned(concat_string!("typeof (", code, ")"))
     } else {
       code
     };
