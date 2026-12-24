@@ -25,7 +25,7 @@
 4. **线程池大小 + 持久化缓存容量预分配**：冷启动时按 Tokio 线程池 / Worker 池大小（与 `Compiler/metadata` 中记录的 `last_module_count` 缓存 hint 取较大值）预分配初始 segment，消除启动瞬间的 `next_seg` 竞争与冷段堆分配（`ModuleExecutor` 临时子图仅预分配 1 段，且绝不持久化 `ModuleIdx` 本身）。
 
 ### 1.2 非目标（本阶段不做）
-- 本 PoC 阶段暂不重写 `make` 阶段 `TaskLoop` 为多线程并发写图（但 `SegmentAllocator`、`SegmentVec<T>` 与 `SegLease` 均原生按并发无锁写入设计，完成后可直接接入固定 Tokio Async Worker 池）；
+- 本 PoC 阶段（Step 1–5）暂不在同一批次内删除 `make` 阶段 `TaskLoop` 调度器（`crates/rspack_core/src/utils/task_loop.rs`），以便独立归因图扁平化、CSR、SoA 与提前入图的收益；但 `SegmentAllocator`、`SegmentVec<T>`、`SegLease` 与 `SlotState`/`BuildingModuleHandle` 均原生按并发无锁写入设计，完成 Step 5 后即可在第五节直接**彻底删除 `TaskLoop` 调度器**并切入固定 Tokio Async Worker 池直连并发 `make`；
 - Phase A 不破坏对外 `&ModuleIdentifier` 公开方法签名及 `rspack_binding_api` 行为；
 - 不将 `ModuleIdx` 写入持久化缓存文件。
 
@@ -623,17 +623,41 @@ node bin/cli.js compare --base latest --current current
 
 ---
 
-## 五、后续演进衔接（固定 Tokio Async Worker 池并发 `make`）
+## 五、后续演进衔接（删除 `TaskLoop` 调度器 + 固定 Tokio Async Worker 池直连并发 `make`）
 
-完成本方案后，下一阶段可直接无缝切换 `make` 并发写入，核心数据结构零返工：
+完成本方案（Step 1–5）后，现有 `make` 阶段的 `TaskLoop` 调度器（`crates/rspack_core/src/utils/task_loop.rs`）已**失去存在意义，可直接整体删除**，核心数据结构零返工：
+
+### 5.1 为什么现有 `TaskLoop` 调度器不再有意义
+- **原有设计动机消失**：`TaskLoop`（`TaskType::Main` / `TaskType::Background` + `mpsc::unbounded_channel<WorkerMessage>` + `Box<dyn Task<Ctx>>`）存在的唯一前提是 `ModuleGraph`（`&mut TaskContext`）只能单线程写入，不得不把每个模块的构建硬拆成 `FactorizeTask(Bg) → FactorizeResultTask(Main) → BuildTask(Bg) → BuildResultTask(Main) → ProcessDependenciesTask(Main)` 来回跨 channel 接力；同时 `succeed_module` / `still_valid_module` 等异步钩子也被串行卡在单一写者协程里，阻塞其他模块入图。
+- **改完后变为纯直线并发流水线**：在 `SegmentAllocator` + `SegLease` + 提前入图 + `SlotState`/`BuildingModuleHandle` + 并发 `id_to_idx` + Worker 独占 `LocalShard` 就位后，不再存在单写者 `Main` 协程与 `Background` 的割裂。每个模块的构建退化为一条无装箱、无 channel 往返的直线 `async` 流水线：
+  ```text
+  factorize()
+    → 抢占并发 id_to_idx + SegLease 提前占槽入图（SlotState::BuildingRust）
+    → build(BuildingModuleHandle)（JS 回调经 borrow_to_js() 保护）
+    → succeed_module / still_valid_module（各 Worker 并发执行，不再串行卡写者）
+    → publish()（冻结为 SlotState::Published）
+    → 提取并分组依赖（依赖/边/FileCounter 写本 Worker 的 LocalShard）
+    → 将子依赖直接推入共享工作队列
+  ```
+
+### 5.2 调度器删除与清理清单
+1. **彻底删除 `TaskLoop`**：
+   - 删除 `crates/rspack_core/src/utils/task_loop.rs`（`Task`、`TaskType`、`TaskResult`、`TaskLoop`、`run_task_loop`）及 `crates/rspack_core/src/utils/mod.rs` 中的 `pub mod task_loop;`；
+   - 删除 `crates/rspack_core/src/compilation/build_module_graph/graph_updater/repair/` 中的 `Main`/`Background` 分段任务壳（`FactorizeResultTask`、`BuildResultTask`、`ProcessDependenciesTask` 的 `impl Task` 包装）以及 `ModuleBuildRegistry`（已在 Step 5 被并发 `id_to_idx` 吸收）。
+2. **一并解耦全仓唯一另一个调用方 `ModuleExecutor`**：
+   - 全仓除 `repair` 外仅 `crates/rspack_core/src/compilation/build_module_graph/module_executor/` 复用 `run_task_loop`（通过 `overwrite.rs` 的 `OverwriteTask` + `downcast_ref` 拦截 `FactorizeResultTask` / `ProcessDependenciesTask` 通知 `ModuleTracker`）；
+   - 改为向共享直线 `repair` 流水线注入静态泛型 `RepairObserver`（主编译传入零开销 `NoopObserver`，`ModuleExecutor` 传入 `ExecutorObserver` 驱动 `ModuleTracker` 与 `importModule` 事件循环），同步删除 `module_executor/overwrite.rs`；
+   - `ModuleToLazyMake`（lazy barrel 按需展开）改由轻量细粒度并发状态维护，仅极少数命中 barrel 延迟展开的模块触发，不再成为全局串行点。
+
+### 5.3 替代实现：固定 Tokio Async Worker 池 + 双层限流 + 零拷贝收尾
 1. **固定逻辑 Worker 池 + 双层限流**（不绑 Tokio OS 线程，规避 TSFN `.await` 跨线程迁移）：
-   - `repair` 启动固定 `W = clamp(num_cpus * 2..4, 8, 64)` 个 Tokio Async Worker Task，从无锁任务队列（`crossbeam_deque::Injector` + `tokio::sync::Notify`）拉取任务；
+   - `repair` 启动固定 `W = clamp(num_cpus * 2..4, 8, 64)` 个 Tokio Async Worker Task，直接从无锁任务队列（`crossbeam_deque::Injector` + `tokio::sync::Notify`）拉取强类型 `MakeJob`（无 `Box<dyn Task>` 堆分配与虚表分发）；
    - `tokio::sync::Semaphore(num_cpus)` 仅包住纯 CPU 重算段（SWC parse/transform），`.await` TSFN 前释放，实现 JS 线程与 Rust 多核满载重叠；可选增加 TSFN 背压 `Semaphore` 控峰值 RSS；
    - `active_jobs: AtomicUsize` 归零 + `OnceLock<Error>` 控制优雅收尾与错误早停。
 2. **每 Worker 独占 `SegLease` + `LocalShard`**：
    - `repair` 启动前调用 `default_prealloc_segments(hint, Some(W))` 确保至少预分配 `W` 个 segment，启动时每个 Worker 直接 1:1 拿到初始 `SegLease`（启动零 `next_seg` 竞争、零冷段分配停顿）；
    - 后续每写满 256 槽才通过 `SegmentAllocator::acquire_lease()` 领下一段，256 次模块写入仅摊销 1 次 `avail_segs` CAS，彼此天然隔开 16–64 KB 物理页（零伪共享、零 realloc）；
-   - 高频细粒度产出（`StagedEdge`、`FactorizeInfo`、`built_module_ids`）写入 Worker 独占的 `LocalShard`（纯 `Vec::push`）；
-   - 仅 `ModuleIndexTable::id_to_idx` 升级为并发无锁哈希表（如 `papaya::HashMap`），`insert_if_vacant(id, idx)` 一步完成去重抢占 + 分配 `ModuleIdx` + 提前入图（无需独立 `ModuleBuildRegistry::claimed_modules`），槽位经 `BuildingRust` -> `Published (Release)` 后供全线程无锁并发读。
+   - 高频细粒度产出（`StagedEdge`、`FactorizeInfo`、`built_module_ids`、`FileCounter` 增量）写入 Worker 独占的 `LocalShard`（纯 `Vec::push`）；
+   - 仅 `ModuleIndexTable::id_to_idx` 升级为并发无锁哈希表（如 `papaya::HashMap`），`insert_if_vacant(id, idx)` 一步完成去重抢占 + 分配 `ModuleIdx` + 提前入图，槽位经 `BuildingRust` -> `Published (Release)` 后供全线程无锁并发读。
 3. **零拷贝收尾**：
-   - `repair` 结束归还所有未满 `SegLease` 至 `avail_segs`（下次 rebuild 续写），直接由 `LocalShard` 并行压平构建本文设计的 `FrozenAdjacencyCsr` 与 4 路并行归并 `FileCounter`。
+   - `repair` 结束归还所有未满 `SegLease` 至 `avail_segs`（下次 rebuild 续写），直接由各 Worker 的 `LocalShard` 并行压平构建本文设计的 `FrozenAdjacencyCsr` 与 4 路并行归并 `FileCounter`。
