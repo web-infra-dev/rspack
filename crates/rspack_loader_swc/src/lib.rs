@@ -122,6 +122,7 @@ impl SwcLoader {
       swc_options.config.input_source_map = Some(InputSourceMap::Bool(false));
       None
     };
+    let has_upstream_source_map = upstream_source_map.is_some();
 
     let javascript_compiler = JavaScriptCompiler::new();
     let comments = Rc::new(SingleThreadedComments::default());
@@ -283,32 +284,37 @@ impl SwcLoader {
     // When compiling target modules, SWC retrieves the source map via sourceMapUrl.
     // The sources paths in the source map are relative to the target module. We need to resolve these paths
     // to absolute paths using the resource path to avoid incorrect project path references.
-    if let (Some(map), Some(resource_dir)) = (
-      map.as_mut(),
-      loader_context.resource_path().and_then(Path::parent),
-    ) && map
-      .sources()
-      .iter()
-      .any(|source| Path::new(source.as_str()).is_relative())
+    //
+    // Source maps from earlier loaders have no such guarantee: vue-loader@15 reports paths relative to the
+    // project. Keep their sources like swc-loader does, except for those which name the target module itself
+    // relative to its directory, such as the bare file name reported by svelte-loader.
+    if let (Some(map), Some(resource_path)) = (map.as_mut(), loader_context.resource_path())
+      && let Some(resource_dir) = resource_path.parent()
     {
-      map.set_sources(
-        map
-          .sources()
-          .iter()
-          .map(|source| {
-            let source_path = Path::new(source.as_str());
-            if source_path.is_relative() {
-              source_path
-                .absolutize_with(resource_dir)
-                .into_owned()
-                .into_string()
-                .into()
-            } else {
-              source.clone()
-            }
-          })
-          .collect::<Vec<_>>(),
-      );
+      let should_resolve = |source: &str| {
+        let source_path = Path::new(source);
+        source_path.is_relative()
+          && (!has_upstream_source_map || resource_dir.join(source_path) == resource_path)
+      };
+      if map.sources().iter().any(|source| should_resolve(source)) {
+        map.set_sources(
+          map
+            .sources()
+            .iter()
+            .map(|source| {
+              if should_resolve(source) {
+                Path::new(source.as_str())
+                  .absolutize_with(resource_dir)
+                  .into_owned()
+                  .into_string()
+                  .into()
+              } else {
+                source.clone()
+              }
+            })
+            .collect::<Vec<_>>(),
+        );
+      }
     }
 
     // Earlier loaders may collect metadata (for example, feature flags) for later loaders
