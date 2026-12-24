@@ -687,7 +687,7 @@ impl ESMExportImportedSpecifierDependency {
           .module_identifier_by_dependency_id(&self.id)
           .expect("should have imported module identifier");
         let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
-        let can_capture = self.can_capture_reexports(compilation, runtime);
+        let can_use_value_binding = self.can_use_value_binding(compilation, runtime);
         for item in mode.items {
           let NormalReexportItem {
             name,
@@ -707,7 +707,7 @@ impl ESMExportImportedSpecifierDependency {
 
           if checked {
             let key = InitFragmentKey::ESMImport(format!("reexport (checked) {import_var} {name}"));
-            let runtime_condition = self.reexport_runtime_condition(compilation, runtime);
+            let runtime_condition = self.get_runtime_condition(compilation, runtime);
             let stmt = self.get_conditional_reexport_statement(
               ctxt,
               name,
@@ -734,7 +734,7 @@ impl ESMExportImportedSpecifierDependency {
           } else {
             let exports_info = exports_info_artifact.get_exports_info_data(imported_module);
             let used_name = exports_info.get_used_name(exports_info_artifact, runtime, &ids);
-            let binding = if can_capture
+            let binding = if can_use_value_binding
               && used_name.is_some()
               && self.is_constant_reexport(compilation, runtime, &ids)
             {
@@ -908,7 +908,7 @@ impl ESMExportImportedSpecifierDependency {
     )
   }
 
-  fn reexport_runtime_condition(
+  fn get_runtime_condition(
     &self,
     compilation: &Compilation,
     runtime: Option<&RuntimeSpec>,
@@ -933,7 +933,7 @@ impl ESMExportImportedSpecifierDependency {
     })
   }
 
-  fn can_capture_reexports(
+  fn can_use_value_binding(
     &self,
     compilation: &Compilation,
     runtime: Option<&RuntimeSpec>,
@@ -943,10 +943,10 @@ impl ESMExportImportedSpecifierDependency {
       && self.phase == ImportPhase::Evaluation
       && mg
         .get_parent_module(&self.id)
-        .is_some_and(|id| Self::can_capture_module(compilation, id))
+        .is_some_and(|id| Self::module_allows_value_binding(compilation, id))
       && if runtime.is_some_and(|runtime| runtime.len() != 1) {
         matches!(
-          self.reexport_runtime_condition(compilation, runtime),
+          self.get_runtime_condition(compilation, runtime),
           RuntimeCondition::Boolean(true)
         )
       } else {
@@ -954,7 +954,7 @@ impl ESMExportImportedSpecifierDependency {
       }
   }
 
-  fn can_capture_module(compilation: &Compilation, id: &ModuleIdentifier) -> bool {
+  fn module_allows_value_binding(compilation: &Compilation, id: &ModuleIdentifier) -> bool {
     compilation.circular_modules.is_circular_module(id) == Some(false)
       && !compilation
         .get_module_graph()
@@ -979,7 +979,7 @@ impl ESMExportImportedSpecifierDependency {
       let root = module
         .downcast_ref::<ConcatenatedModule>()
         .map_or(id, ConcatenatedModule::get_root);
-      if !module.build_meta().esm() || !Self::can_capture_module(compilation, &root) {
+      if !module.build_meta().esm() || !Self::module_allows_value_binding(compilation, &root) {
         return false;
       }
       let Some(info) = compilation
@@ -1007,7 +1007,7 @@ impl ESMExportImportedSpecifierDependency {
       let Some(dep) = mg.dependency_by_id(&next).downcast_ref::<Self>() else {
         return false;
       };
-      if !dep.can_capture_reexports(compilation, runtime) {
+      if !dep.can_use_value_binding(compilation, runtime) {
         return false;
       }
       dependency = next;
@@ -1325,7 +1325,7 @@ impl DependencyCodeGeneration for ESMExportImportedSpecifierDependency {
       .exports_info_artifact
       .get_exports_info_data(imported_module);
 
-    let can_capture = self.can_capture_reexports(compilation, runtime);
+    let can_use_value_binding = self.can_use_value_binding(compilation, runtime);
     for item in mode.items {
       if item.hidden || item.checked {
         continue;
@@ -1335,7 +1335,8 @@ impl DependencyCodeGeneration for ESMExportImportedSpecifierDependency {
       else {
         continue;
       };
-      let as_value = can_capture && self.is_constant_reexport(compilation, runtime, &item.ids);
+      let as_value =
+        can_use_value_binding && self.is_constant_reexport(compilation, runtime, &item.ids);
       if as_value || matches!(used_name, UsedName::Inlined(_)) {
         item.name.hash(hasher);
         item.ids.hash(hasher);
