@@ -118,7 +118,8 @@ impl Dependency for CommonJsFullRequireDependency {
         names = &names[..names.len().saturating_sub(1)];
       }
     }
-    vec![ReferencedExport::from(names)]
+    // Inlining would drop the `require()` call that evaluates the module.
+    vec![ReferencedExport::from(names).with_can_inline(false)]
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
