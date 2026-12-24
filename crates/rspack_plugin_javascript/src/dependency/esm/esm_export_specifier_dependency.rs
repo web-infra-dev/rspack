@@ -1,12 +1,12 @@
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, Dependency, DependencyCategory,
   DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ESMExportBinding, ESMExportInitFragment,
   EvaluatedInlinableValue, ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec,
-  ExportsSpec, LazyRole, ModuleGraph, ModuleGraphCacheArtifact, SideEffectsStateArtifact,
-  TSEnumValue, TemplateContext, TemplateReplaceSource, UsedName,
+  ExportsSpec, LazyRole, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
+  SideEffectsStateArtifact, TSEnumValue, TemplateContext, TemplateReplaceSource, UsedName,
 };
 
 use crate::{Atom, is_export_inlined};
@@ -78,26 +78,39 @@ impl Dependency for ESMExportSpecifierDependency {
     _mg_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
-    Some(ExportsSpec {
-      exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
+    let exports = match &self.enum_value {
+      None => ExportsOfExportsSpec::Single {
         name: self.name.clone(),
         inlinable: self.inlinable.clone(),
-        exports: self.enum_value.as_ref().map(|enum_value| {
-          enum_value
-            .iter()
-            .map(|(enum_name, enum_member)| {
-              ExportNameOrSpec::ExportSpec(ExportSpec {
-                name: enum_name.clone(),
-                inlinable: enum_member.clone(),
-                can_mangle: Some(false),
-                ..Default::default()
+        this_free: self.this_free,
+      },
+      Some(enum_value) => {
+        ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
+          name: self.name.clone(),
+          inlinable: self.inlinable.clone(),
+          exports: Some(
+            enum_value
+              .iter()
+              .map(|(enum_name, enum_member)| (enum_name.clone(), enum_member.clone()))
+              // reverse mappings (`Enum[0]`) are not inlinable, they read the enum object
+              .chain(enum_value.reverse_mapping_names().map(|name| (name, None)))
+              .map(|(name, inlinable)| {
+                ExportNameOrSpec::ExportSpec(ExportSpec {
+                  name,
+                  inlinable,
+                  can_mangle: Some(false),
+                  ..Default::default()
+                })
               })
-            })
-            .collect()
-        }),
-        this_free: self.this_free.then_some(true),
-        ..Default::default()
-      })]),
+              .collect(),
+          ),
+          this_free: self.this_free.then_some(true),
+          ..Default::default()
+        })])
+      }
+    };
+    Some(ExportsSpec {
+      exports,
       priority: Some(1),
       can_mangle: None,
       terminal_binding: Some(true),
@@ -113,7 +126,7 @@ impl Dependency for ESMExportSpecifierDependency {
     _module_graph: &rspack_core::ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<rspack_core::ConnectionState>,
   ) -> rspack_core::ConnectionState {
     rspack_core::ConnectionState::Active(false)
@@ -139,7 +152,6 @@ impl DependencyCodeGeneration for ESMExportSpecifierDependency {
 
 impl AsContextDependency for ESMExportSpecifierDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMExportSpecifierDependencyTemplate;
 
@@ -171,7 +183,10 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
       ..
     } = code_generatable_context;
     if let Some(scope) = concatenation_scope {
-      scope.register_export(dep.name.clone(), dep.value.to_string());
+      scope.register_export(
+        dep.name.clone(),
+        rspack_core::ConcatenatedExport::Binding(dep.value.clone()),
+      );
       return;
     }
     // remove the enum decl export if all the enum members are inlined
@@ -189,7 +204,20 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
           *runtime,
         )
       });
-      if all_enum_member_inlined {
+      let exports_info = compilation
+        .exports_info_artifact
+        .get_exports_info_data(&module.identifier());
+      // the enum object is still needed when a reverse mapping is read from it
+      let reverse_mapping_used = enum_value.reverse_mapping_names().any(|name| {
+        exports_info
+          .get_used_name(
+            &compilation.exports_info_artifact,
+            *runtime,
+            &[dep.name.clone(), name],
+          )
+          .is_some()
+      });
+      if all_enum_member_inlined && !reverse_mapping_used {
         return;
       }
     }

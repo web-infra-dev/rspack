@@ -384,22 +384,56 @@ pub fn make_paths_absolute(context: &str, identifier: &str) -> String {
   result
 }
 
+fn push_relative_segments(
+  context: &str,
+  identifier: &str,
+  separators: impl Iterator<Item = usize>,
+  out: &mut String,
+) {
+  let mut start = 0;
+  for end in separators {
+    push_absolute_to_request(context, &identifier[start..end], out);
+    out.push(identifier.as_bytes()[end] as char);
+    start = end + 1;
+  }
+  push_absolute_to_request(context, &identifier[start..], out);
+}
+
+/// Appends the context-relative identifier without clearing `out`.
+pub fn push_make_paths_relative(context: &str, identifier: &str, out: &mut String) {
+  let separators = memchr2_iter(b'|', b'!', identifier.as_bytes());
+  push_relative_segments(context, identifier, separators, out);
+}
+
 pub fn make_paths_relative(context: &str, identifier: &str) -> String {
-  let ranges = identifier_segment_ranges(identifier);
+  let mut separators = memchr2_iter(b'|', b'!', identifier.as_bytes());
+  let Some(first) = separators.next() else {
+    // Each two-byte context component like "/a" can add three bytes ("../").
+    let mut result = String::with_capacity(
+      context
+        .len()
+        .saturating_add(context.len() / 2)
+        .saturating_add(identifier.len())
+        .saturating_add(2),
+    );
+    push_absolute_to_request(context, identifier, &mut result);
+    return result;
+  };
+
+  // The first separator already accounts for two segments.
+  let remaining = separators.collect::<SmallVec<[usize; 4]>>();
   let segment_capacity = context.len().saturating_mul(2).saturating_add(2);
   let result_capacity = segment_capacity
-    .saturating_mul(ranges.len())
+    .saturating_mul(remaining.len() + 2)
     .saturating_add(identifier.len());
   let mut result = String::with_capacity(result_capacity);
 
-  for range in ranges {
-    let start = range.start as usize;
-    let end = range.end as usize;
-    push_absolute_to_request(context, &identifier[start..end], &mut result);
-    if end < identifier.len() {
-      result.push(identifier.as_bytes()[end] as char);
-    }
-  }
+  push_relative_segments(
+    context,
+    identifier,
+    std::iter::once(first).chain(remaining),
+    &mut result,
+  );
   result
 }
 

@@ -5,7 +5,7 @@ use arc_swap::ArcSwapOption;
 use futures::future::join_all;
 use rspack_cacheable::cacheable;
 use rspack_error::{Error, Result};
-use rspack_fs::{FilePermissions, IntermediateFileSystem, ReadableFileSystem, WritableFileSystem};
+use rspack_fs::{FilePermissions, ReadableFileSystem, WritableFileSystem};
 use rspack_hook::define_hook;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
 use rspack_sources::BoxSource;
@@ -74,7 +74,6 @@ pub struct CompilerHooks {
 
 static COMPILER_ID: AtomicU32 = AtomicU32::new(0);
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Ord, PartialOrd)]
 pub struct CompilerId(u32);
 
@@ -108,7 +107,7 @@ pub struct Compiler {
   pub compiler_path: Arc<str>,
   pub options: Arc<CompilerOptions>,
   pub output_filesystem: Arc<dyn WritableFileSystem>,
-  pub intermediate_filesystem: Arc<dyn IntermediateFileSystem>,
+  pub intermediate_filesystem: Arc<dyn WritableFileSystem>,
   pub input_filesystem: Arc<dyn ReadableFileSystem>,
   pub compilation: Compilation,
   pub plugin_driver: SharedPluginDriver,
@@ -135,7 +134,7 @@ impl Compiler {
     buildtime_plugins: Vec<BoxPlugin>,
     input_filesystem: Arc<dyn ReadableFileSystem>,
     output_filesystem: Arc<dyn WritableFileSystem>,
-    intermediate_filesystem: Arc<dyn IntermediateFileSystem>,
+    intermediate_filesystem: Arc<dyn WritableFileSystem>,
     resolver_factory: Arc<ResolverFactory>,
     loader_resolver_factory: Arc<ResolverFactory>,
     compiler_context: Option<Arc<CompilerContext>>,
@@ -696,15 +695,16 @@ impl Compiler {
   }
 
   pub fn new_compilation_params(&self) -> CompilationParams {
+    let loader_resolver = self.loader_resolver_factory.get_loader_resolver();
     CompilationParams {
-      normal_module_factory: Arc::new(NormalModuleFactory::new(
+      normal_module_factory: Arc::new(NormalModuleFactory::new_with_loader_resolver(
         self.options.clone(),
-        self.loader_resolver_factory.clone(),
+        loader_resolver.clone(),
         self.plugin_driver.clone(),
       )),
-      context_module_factory: Arc::new(ContextModuleFactory::new(
+      context_module_factory: Arc::new(ContextModuleFactory::new_with_loader_resolver(
         self.resolver_factory.clone(),
-        self.loader_resolver_factory.clone(),
+        loader_resolver,
         self.plugin_driver.clone(),
       )),
     }

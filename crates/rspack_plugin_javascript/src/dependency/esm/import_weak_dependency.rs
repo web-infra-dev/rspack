@@ -158,7 +158,6 @@ impl DependencyCodeGeneration for ImportWeakDependency {
 
 impl AsContextDependency for ImportWeakDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ImportWeakDependencyTemplate;
 
@@ -191,7 +190,7 @@ impl DependencyTemplate for ImportWeakDependencyTemplate {
           code_generatable_context.compilation,
           code_generatable_context.module.identifier(),
           &dep.id,
-          block,
+          block.as_ref(),
           &dep.request,
           dep.dependency_type().as_str(),
           true,

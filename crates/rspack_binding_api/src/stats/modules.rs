@@ -5,7 +5,7 @@ use rspack_collections::{IdentifierDashMap, IdentifierMap, IdentifierSet};
 use rspack_core::{
   BoxRuntimeModule, BuildModuleGraphArtifact, ChunkGraph, ConcatenatedModule, ExportsInfoArtifact,
   ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, ModuleIdsArtifact, ModuleRef, ModuleType,
-  OptimizationBailoutItem, ProvidedExports, SideEffectsStateArtifact, SourceType, UsedExports,
+  ProvidedExports, SideEffectsStateArtifact, SourceType, UsedExports,
   build_module_graph::ExecutedRuntimeModule, rspack_sources::BoxSource,
 };
 use rspack_intern::Atom;
@@ -246,7 +246,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
       let counts = self.counts.get(&identifier);
       stats.identifier = Some(identifier);
       stats.name = Some(module.readable_identifier(&compilation.options.context));
-      stats.name_for_condition = module.name_for_condition().map(|n| n.to_string());
+      stats.name_for_condition = module.name_for_condition().map(String::from);
       stats.pre_order_index = module_graph.get_pre_order_index(&identifier);
       stats.post_order_index = mgm.post_order_index;
       stats.cacheable = Some(module.build_info().cacheable);
@@ -298,10 +298,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
         mgm
           .optimization_bailout
           .iter()
-          .map(|b| match b {
-            OptimizationBailoutItem::Message(msg) => Cow::Borrowed(msg.as_str()),
-            b => Cow::Owned(b.to_string()),
-          })
+          .map(|b| b.message(module_graph, compilation))
           .collect(),
       );
     }
@@ -399,7 +396,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     if stats.code_generated || self.options.cached_modules {
       stats.identifier = Some(module.identifier());
       stats.name = Some(module.readable_identifier(&compilation.options.context));
-      stats.name_for_condition = module.name_for_condition().map(|n| n.to_string());
+      stats.name_for_condition = module.name_for_condition().map(String::from);
       stats.cacheable = Some(!(module.full_hash() || module.dependent_hash()));
       stats.orphan = Some(
         self

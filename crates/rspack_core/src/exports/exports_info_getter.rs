@@ -62,28 +62,18 @@ impl ExportsInfoData {
     Some(self)
   }
 
-  pub fn get_relevant_exports(&self, runtime: Option<&RuntimeSpec>) -> Vec<&ExportInfoData> {
-    let mut list = Vec::with_capacity(self.exports().len() + 1);
-    for export_info in self.exports().values() {
-      let used = export_info.get_used(runtime);
-      if matches!(used, UsageState::Unused) {
-        continue;
-      }
-      if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
-        continue;
-      }
-      list.push(export_info);
-    }
-
-    let other_export_info = self.other_exports_info();
-    if !matches!(
-      other_export_info.provided(),
-      Some(ExportProvided::NotProvided)
-    ) && other_export_info.get_used(runtime) != UsageState::Unused
-    {
-      list.push(other_export_info);
-    }
-    list
+  pub fn get_relevant_exports<'a>(
+    &'a self,
+    runtime: Option<&'a RuntimeSpec>,
+  ) -> impl Iterator<Item = &'a ExportInfoData> {
+    self
+      .exports()
+      .values()
+      .chain(std::iter::once(self.other_exports_info()))
+      .filter(move |info| {
+        info.get_used(runtime) != UsageState::Unused
+          && !matches!(info.provided(), Some(ExportProvided::NotProvided))
+      })
   }
 
   pub fn get_used_exports(&self, runtime: Option<&RuntimeSpec>) -> UsedExports {
@@ -175,7 +165,7 @@ impl ExportsInfoData {
 
     self
       .exports()
-      .values()
+      .values_unordered()
       .any(|export_info| export_info.is_used(runtime))
   }
 

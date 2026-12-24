@@ -1,11 +1,11 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, DEFAULT_EXPORT, Dependency, DependencyCodeGeneration,
   DependencyId, DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType,
   DependencyType, ESMExportBinding, ESMExportInitFragment, EvaluatedInlinableValue,
-  ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId,
-  LazyRole, ModuleGraph, ModuleGraphCacheArtifact, SideEffectsStateArtifact, TemplateContext,
+  ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId, LazyRole, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleIdentifier, SideEffectsStateArtifact, TemplateContext,
   TemplateReplaceSource, UsedName, property_access, rspack_sources::ReplacementEnforce,
 };
 use rspack_util::concat_string;
@@ -98,12 +98,11 @@ impl Dependency for ESMExportExpressionDependency {
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
     Some(ExportsSpec {
-      exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
+      exports: ExportsOfExportsSpec::Single {
         name: JS_DEFAULT_KEYWORD.clone(),
         inlinable: self.inlinable.clone(),
-        this_free: self.this_free.then_some(true),
-        ..Default::default()
-      })]),
+        this_free: self.this_free,
+      },
       priority: Some(1),
       can_mangle: None,
       terminal_binding: Some(true),
@@ -119,7 +118,7 @@ impl Dependency for ESMExportExpressionDependency {
     _module_graph: &rspack_core::ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<rspack_core::ConnectionState>,
   ) -> rspack_core::ConnectionState {
     rspack_core::ConnectionState::Active(false)
@@ -148,7 +147,6 @@ impl DependencyCodeGeneration for ESMExportExpressionDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMExportExpressionDependencyTemplate;
 
@@ -201,7 +199,10 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
       };
 
       if let Some(scope) = concatenation_scope {
-        scope.register_export(JS_DEFAULT_KEYWORD.clone(), name.to_string());
+        scope.register_export(
+          JS_DEFAULT_KEYWORD.clone(),
+          rspack_core::ConcatenatedExport::Binding(name.into()),
+        );
       } else if let Some(used) = compilation
         .exports_info_artifact
         .get_exports_info_data(&module_identifier)
@@ -248,7 +249,10 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
       let supports_const = compilation.options.output.environment.supports_const();
       let declaration = |prefix: &str| concat_string!(prefix, DEFAULT_EXPORT, " = (", dep.prefix);
       let content = if let Some(scope) = concatenation_scope {
-        scope.register_export(JS_DEFAULT_KEYWORD.clone(), DEFAULT_EXPORT.to_string());
+        scope.register_export(
+          JS_DEFAULT_KEYWORD.clone(),
+          rspack_core::ConcatenatedExport::Value(DEFAULT_EXPORT.into()),
+        );
         declaration(if supports_const {
           "/* export default */ const "
         } else {

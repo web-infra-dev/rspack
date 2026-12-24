@@ -2,8 +2,8 @@ use async_trait::async_trait;
 
 use super::*;
 use crate::{
-  CacheValue, ConcatenatedModule, Etag, ModuleCodeGenerationContext, MultiItemCache,
-  cache::namespace, compilation::pass::PassExt, get_runtime_key, logger::Logger,
+  CacheValue, CodeGenerationJob, ConcatenatedModule, Etag, ModuleCodeGenerationContext,
+  MultiItemCache, cache::namespace, compilation::pass::PassExt, get_runtime_key, logger::Logger,
 };
 
 pub struct CodeGenerationPass;
@@ -82,8 +82,8 @@ async fn code_generation_pass_impl(compilation: &mut Compilation) -> Result<()> 
 #[instrument("Compilation:code_generation",target=TRACING_BENCH_TARGET, skip_all)]
 pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierSet) -> Result<()> {
   let module_graph = compilation.get_module_graph();
-  let mut no_codegen_dependencies_modules = IdentifierSet::default();
-  let mut has_codegen_dependencies_modules = IdentifierSet::default();
+  let mut no_codegen_dependencies_modules = Vec::new();
+  let mut has_codegen_dependencies_modules = Vec::new();
   for module_identifier in modules {
     let module = module_graph
       .module_by_identifier(&module_identifier)
@@ -93,9 +93,9 @@ pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierS
       .code_generation_dependencies
       .is_empty()
     {
-      no_codegen_dependencies_modules.insert(module_identifier);
+      no_codegen_dependencies_modules.push(module_identifier);
     } else {
-      has_codegen_dependencies_modules.insert(module_identifier);
+      has_codegen_dependencies_modules.push(module_identifier);
     }
   }
 
@@ -103,22 +103,14 @@ pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierS
   code_generation_modules(compilation, has_codegen_dependencies_modules).await
 }
 
-struct PendingCodeGenerationJob<'a> {
-  module: ModuleIdentifier,
-  hash: RspackHashDigest,
-  runtime: &'a RuntimeSpec,
-  runtimes: Vec<RuntimeSpec>,
-  // Most jobs have no scope. Keep it out of the queue's inline storage.
-  scope: Option<Box<ConcatenationScope>>,
-}
-
 async fn code_generation_modules(
   compilation: &mut Compilation,
-  modules: IdentifierSet,
+  modules: Vec<ModuleIdentifier>,
 ) -> Result<()> {
   let cache = compilation.get_cache(namespace::CODE_GENERATION);
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let module_graph = compilation.get_module_graph();
+  let mut module_count = 0;
   let mut jobs = Vec::new();
   let scope_hook = &compilation
     .plugin_driver
@@ -136,9 +128,10 @@ async fn code_generation_modules(
     let Some(first_runtime) = runtimes.next() else {
       continue;
     };
+    module_count += 1;
     let first_hash = ChunkGraph::get_module_hash(compilation, module, first_runtime)
       .expect("should have cgm.hash in code generation");
-    let first_job = PendingCodeGenerationJob {
+    let first_job = CodeGenerationJob {
       module,
       hash: first_hash.clone(),
       runtime: first_runtime,
@@ -176,7 +169,7 @@ async fn code_generation_modules(
       } else {
         map.insert(
           hash.clone(),
-          PendingCodeGenerationJob {
+          CodeGenerationJob {
             module,
             hash: hash.clone(),
             runtime,
@@ -275,6 +268,8 @@ async fn code_generation_modules(
     .map(|res| res.to_rspack_result())
     .collect::<Result<Vec<_>>>()?;
 
+  compilation.code_generation_results.reserve(module_count);
+  compilation.code_generated_modules.reserve(module_count);
   for (module, runtimes, codegen_res) in results {
     let codegen_res = match codegen_res {
       Ok(codegen_res) => codegen_res,

@@ -20,7 +20,7 @@ use rustc_hash::FxHasher;
 
 use crate::{
   ExportsArgument, GenerateContext, ModuleCodeTemplate, RuntimeCondition, RuntimeGlobals,
-  merge_runtime, property_name,
+  merge_runtime,
 };
 
 pub struct InitFragmentContents {
@@ -134,7 +134,7 @@ impl InitFragmentKey {
             .into_any()
             .downcast::<ConditionalInitFragment>()
             .expect("fragment of InitFragmentKey::ESMImport should be a ConditionalInitFragment");
-          res = ConditionalInitFragment::merge(res, fragment);
+          res.merge(*fragment);
           if matches!(res.runtime_condition, RuntimeCondition::Boolean(true)) {
             return res;
           }
@@ -163,16 +163,18 @@ impl InitFragmentKey {
       InitFragmentKey::ESMDefaultInterop(_) => fragments
         .into_iter()
         .map(|fragment| {
-          *fragment
+          fragment
             .into_any()
             .downcast::<DefaultInteropInitFragment>()
             .expect(
               "fragment of InitFragmentKey::ESMDefaultInterop should be a DefaultInteropInitFragment",
             )
         })
-        .reduce(DefaultInteropInitFragment::merge)
-        .expect("keyed_fragments should at least have one value")
-        .boxed(),
+        .reduce(|mut first, other| {
+          first.fragment.merge(other.fragment);
+          first
+        })
+        .expect("keyed_fragments should at least have one value"),
       InitFragmentKey::AwaitDependencies => {
         let promises = fragments.into_iter().map(|f| f.into_any().downcast::<AwaitDependenciesInitFragment>().expect("fragment of InitFragmentKey::AwaitDependencies should be a AwaitDependenciesInitFragment")).flat_map(|f| f.promises).collect();
         AwaitDependenciesInitFragment::new(promises).boxed()
@@ -526,14 +528,19 @@ impl InitFragment for ESMExportInitFragment {
         key.len() + value.len() + ",\n  : ".len()
       })
       .sum();
+    let render_at_end = self.is_circular_module == Some(false);
     // Include the call and both object literals when the values are split out.
     let mut content = String::with_capacity(
       define.len()
         + exports.len()
         + "(, {\n}, {\n});\n".len()
         + entries_len
-        + getter_count * getter_len,
+        + getter_count * getter_len
+        + usize::from(render_at_end),
     );
+    if render_at_end {
+      content.push('\n');
+    }
     content.push_str(define);
     content.push('(');
     content.push_str(exports);
@@ -545,18 +552,20 @@ impl InitFragment for ESMExportInitFragment {
         content.push(',');
       }
       content.push_str("\n  ");
-      content.push_str(&property_name(key)?);
-      content.push_str(": ");
       let (ESMExportBinding::Getter(value) | ESMExportBinding::Value(value)) = binding;
       if i < getter_count {
-        content.extend(runtime_template.returning_function_parts(value, ""));
+        runtime_template.push_export_property(
+          &mut content,
+          key,
+          runtime_template.returning_function_parts(value, ""),
+        )?;
       } else {
-        content.push_str(value);
+        runtime_template.push_export_property(&mut content, key, [value.as_str()])?;
       }
     }
     content.push_str("\n});\n");
 
-    let res = if matches!(self.is_circular_module, None | Some(true)) {
+    let res = if !render_at_end {
       InitFragmentContents {
         start: content,
         end: None,
@@ -564,7 +573,7 @@ impl InitFragment for ESMExportInitFragment {
     } else {
       InitFragmentContents {
         start: String::new(),
-        end: Some(format!("\n{content}")),
+        end: Some(content),
       }
     };
     Ok(res)
@@ -687,33 +696,15 @@ impl ConditionalInitFragment {
     &self.content
   }
 
-  pub fn merge(
-    one: Box<ConditionalInitFragment>,
-    other: Box<ConditionalInitFragment>,
-  ) -> Box<ConditionalInitFragment> {
-    if matches!(one.runtime_condition, RuntimeCondition::Boolean(true)) {
-      return one;
+  pub fn merge(&mut self, other: Self) {
+    match (&self.runtime_condition, &other.runtime_condition) {
+      (RuntimeCondition::Boolean(true), _) => {}
+      (_, RuntimeCondition::Boolean(true)) | (RuntimeCondition::Boolean(false), _) => *self = other,
+      (_, RuntimeCondition::Boolean(false)) => {}
+      (RuntimeCondition::Spec(a), RuntimeCondition::Spec(b)) => {
+        self.runtime_condition = RuntimeCondition::Spec(merge_runtime(a, b));
+      }
     }
-    if matches!(other.runtime_condition, RuntimeCondition::Boolean(true)) {
-      return other;
-    }
-    if matches!(one.runtime_condition, RuntimeCondition::Boolean(false)) {
-      return other;
-    }
-    if matches!(other.runtime_condition, RuntimeCondition::Boolean(false)) {
-      return one;
-    }
-    Box::new(Self {
-      content: one.content,
-      stage: one.stage,
-      position: one.position,
-      key: one.key,
-      end_content: one.end_content,
-      runtime_condition: RuntimeCondition::Spec(merge_runtime(
-        one.runtime_condition.as_spec().expect("should be spec"),
-        other.runtime_condition.as_spec().expect("should be spec"),
-      )),
-    })
   }
 }
 
@@ -800,14 +791,6 @@ impl DefaultInteropInitFragment {
 
   pub fn import_var(&self) -> &str {
     &self.import_var
-  }
-
-  pub fn merge(one: Self, other: Self) -> Self {
-    let fragment = ConditionalInitFragment::merge(Box::new(one.fragment), Box::new(other.fragment));
-    Self {
-      import_var: one.import_var,
-      fragment: *fragment,
-    }
   }
 }
 

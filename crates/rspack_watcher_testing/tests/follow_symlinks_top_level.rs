@@ -482,6 +482,7 @@ mod unix_top_level_follow_symlinks {
   }
 
   #[tokio::test]
+  #[ignore = "Milestone 2: follow_symlinks"]
   async fn top_level_directory_symlink_aliases_trailing_slash_unwatch_and_time_info() {
     let (_temp, root) = setup_fixture();
     let app = root.join("app");

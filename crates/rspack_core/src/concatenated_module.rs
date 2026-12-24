@@ -2,6 +2,7 @@ use std::{
   borrow::Cow,
   collections::{BTreeMap, VecDeque},
   fmt::Debug,
+  hash::BuildHasher,
   mem,
   sync::{Arc, LazyLock},
 };
@@ -9,11 +10,11 @@ use std::{
 use rayon::prelude::*;
 use regex::Regex;
 use rspack_cacheable::{
-  cacheable, cacheable_dyn,
-  with::{As, AsOption, AsPreset, AsVec},
+  cacheable,
+  with::{AsOption, AsPreset, AsVec},
 };
 use rspack_collections::{
-  Identifier, IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet,
+  Identifier, IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet,
 };
 use rspack_error::{Diagnosable, Diagnostic, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{HashDigest, HashFunction, RspackHash, RspackHashDigest, RspackHasher};
@@ -26,7 +27,7 @@ use rspack_util::{
   SpanExt, concat_string, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str,
   swc::join_atom,
 };
-use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
   BoxModule, BuildContext, BuildInfo, ChunkGraph, ChunkInitFragments,
@@ -45,11 +46,9 @@ use crate::{
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState,
   UsedName, UsedNameItem, UsedNamePath, analyze_module_scope, escape_identifier, fast_set,
   filter_runtime, get_runtime_key, merge_runtime_condition, merge_runtime_condition_non_false,
-  module_update_hash, property_access, property_name,
-  render_make_deferred_namespace_mode_from_exports_type,
-  reserved_names::RESERVED_NAMES_ATOM_SET,
-  subtract_runtime_condition, to_normal_comment,
-  utils::{SourceSizeCache, SourceSizeCacheSerde},
+  module_update_hash, property_access, render_make_deferred_namespace_mode_from_exports_type,
+  reserved_names::RESERVED_NAMES_ATOM_SET, subtract_runtime_condition, to_normal_comment,
+  utils::SourceSizeCache,
 };
 
 /// Queries share a fixed module graph and concatenation membership during code generation.
@@ -69,7 +68,6 @@ pub struct ConcatenatedModuleHooks {
   pub concatenated_info: ConcatenatedModuleConcatenatedInfoHook,
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub struct RootModuleContext {
   pub id: ModuleIdentifier,
@@ -121,7 +119,6 @@ fn subtract_non_defer_access(a: NonDeferAccess, b: NonDeferAccess) -> NonDeferAc
   NonDeferAccess(a.0 && !b.0)
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct ConcatenatedInnerModule {
   pub id: ModuleIdentifier,
@@ -182,6 +179,29 @@ pub struct ConcatenatedImportMapItem {
 pub type ConcatenatedImportMap =
   Option<FxIndexMap<(String, Option<String>), ConcatenatedImportMapItem>>;
 
+/// Code generation knows whether an export denotes a live binding or a
+/// captured value. Keep that distinction when cloning cached scope output.
+#[cacheable]
+#[derive(Debug, Clone)]
+pub enum ConcatenatedExport {
+  Binding(#[cacheable(with=AsPreset)] Atom),
+  Value(#[cacheable(with=AsPreset)] Atom),
+}
+
+impl ConcatenatedExport {
+  pub fn into_symbol(self) -> Atom {
+    match self {
+      Self::Binding(symbol) | Self::Value(symbol) => symbol,
+    }
+  }
+
+  pub fn symbol(&self) -> &Atom {
+    match self {
+      Self::Binding(symbol) | Self::Value(symbol) => symbol,
+    }
+  }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ConcatenatedModuleInfo {
   pub index: usize,
@@ -195,8 +215,8 @@ pub struct ConcatenatedModuleInfo {
   pub trailing_semicolon_position: Option<u32>,
   pub source: Option<ReplaceSource>,
   pub internal_names: AtomMap<Atom>,
-  pub export_map: Option<HashMap<Atom, String>>,
-  pub raw_export_map: Option<HashMap<Atom, String>>,
+  pub export_map: Option<AtomMap<ConcatenatedExport>>,
+  pub raw_export_map: Option<AtomMap<ConcatenatedExport>>,
   pub import_map: ConcatenatedImportMap,
   pub namespace_object_name: Option<Atom>,
   pub interop_namespace_object_used: bool,
@@ -297,8 +317,8 @@ impl ExternalModuleInfo {
 }
 
 #[derive(Debug, Clone)]
-struct ConcatenatedImport {
-  connection: Arc<ModuleGraphConnection>,
+struct ConcatenatedImport<'a> {
+  connection: &'a ModuleGraphConnection,
   runtime_condition: RuntimeCondition,
   non_defer_access: NonDeferAccess,
 }
@@ -498,7 +518,6 @@ pub struct ImportSpec {
   pub ns_import: Option<Atom>,
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ConcatenatedModule {
   id: ModuleIdentifier,
@@ -507,7 +526,6 @@ pub struct ConcatenatedModule {
   modules: Vec<ConcatenatedInnerModule>,
   runtime: Option<RuntimeSpec>,
 
-  #[cacheable(with=As<SourceSizeCacheSerde>)]
   cached_source_sizes: SourceSizeCache,
   build_result: ModuleBuildResultState,
 }
@@ -590,20 +608,16 @@ impl ConcatenatedModule {
 
   fn create_identifier(
     root_module_ctxt: &RootModuleContext,
-    modules: &Vec<ConcatenatedInnerModule>,
+    modules: &[ConcatenatedInnerModule],
     hash_function: Option<HashFunction>,
   ) -> String {
-    let mut identifiers = vec![];
-    for m in modules {
-      identifiers.push(m.shorten_id.as_str());
-    }
     let mut hash = RspackHasher::new(&hash_function.unwrap_or(HashFunction::MD4));
-    if let Some(id) = identifiers.first() {
-      hash.write(id.as_bytes());
-    }
-    for id in identifiers.iter().skip(1) {
-      hash.write(b" ");
-      hash.write(id.as_bytes());
+    if let Some((first, rest)) = modules.split_first() {
+      hash.write(first.shorten_id.as_bytes());
+      for module in rest {
+        hash.write(b" ");
+        hash.write(module.shorten_id.as_bytes());
+      }
     }
     let res = hash.digest(&HashDigest::Hex);
     format!("{}|{}", root_module_ctxt.id, res.encoded())
@@ -670,7 +684,8 @@ pub fn render_imports(source: &str, attr: Option<&str>, import_spec: &ImportSpec
           if atom == internal {
             atom.to_string()
           } else {
-            format!("{atom} as {internal}")
+            let imported = crate::export_name(atom).expect("should have export_name");
+            format!("{imported} as {internal}")
           }
         })
         .collect::<Vec<String>>()
@@ -682,7 +697,6 @@ pub fn render_imports(source: &str, attr: Option<&str>, import_spec: &ImportSpec
   format!("{import_ns_stmt}{import_stmt}")
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ConcatenatedModule {
   #[inline]
@@ -786,11 +800,9 @@ impl Module for ConcatenatedModule {
         part
       })
       .collect::<Vec<_>>();
-    for part in dependency_parts {
-      for dependency in part {
-        self.add_dependency(dependency);
-      }
-    }
+    self
+      .dependencies_block_mut()
+      .extend_dependencies(dependency_parts);
 
     let build_result = self.build_result.get_mut();
     let build_info = &mut build_result.build_info;
@@ -806,7 +818,7 @@ impl Module for ConcatenatedModule {
       }
 
       // populate blocks
-      for block in module.get_block_refs() {
+      for block in module.get_blocks() {
         build_result.dependencies_block.add_block(block.clone());
       }
       // populate diagnostic
@@ -884,78 +896,58 @@ impl Module for ConcatenatedModule {
     let mut needed_namespace_objects = IdentifierIndexSet::default();
     let mut needed_namespace_objects_queue = VecDeque::new();
 
-    // Generate source code and analyze scopes
-    // Prepare a ReplaceSource for the final source
-    //
-    let mut all_used_names: HashSet<Atom> = RESERVED_NAMES_ATOM_SET.clone();
-
+    // Only concatenated modules generate source here. The reference list may repeat
+    // external modules, so keep the map position separate from the reference index.
     let arc_map = Arc::new(module_to_info_map);
-
-    let tmp = rspack_parallel::scope::<_, Result<_>>(|token| {
-      arc_map.iter().for_each(|(id, info)| {
-        let module_to_info_map =
-          matches!(info, ModuleInfo::Concatenated(_)).then(|| arc_map.clone());
-        let s = unsafe { token.used((&self, &compilation, runtime, id, info)) };
-        s.spawn(|(module, compilation, runtime, id, info)| async move {
-          let concatenation_scope = if let ModuleInfo::Concatenated(info) = info {
-            let info = info.as_ref();
-            Some(ConcatenationScope::new(
-              module.id,
-              module_to_info_map.expect("should have module_to_info_map for concatenated module"),
-              ConcatenatedModuleInfo {
-                index: info.index,
-                module: info.module,
-                ..Default::default()
-              },
-            ))
-          } else {
-            None
-          };
-          let updated_module_info = module
-            .analyze_module(compilation, info, runtime, concatenation_scope)
-            .await?;
-          Ok((*id, Box::new(updated_module_info)))
-        });
-      })
+    let concat_module_id = self.id;
+    let analyzed = rspack_parallel::scope::<_, Result<_>>(|token| {
+      for (position, info) in arc_map.values().enumerate() {
+        let ModuleInfo::Concatenated(info) = info else {
+          continue;
+        };
+        // SAFETY: all tasks are awaited before leaving the scope.
+        let s = unsafe { token.used((*compilation, runtime, &arc_map, info)) };
+        s.spawn(
+          move |(compilation, runtime, modules_map, info)| async move {
+            let analyzed =
+              Self::analyze_module(compilation, runtime, concat_module_id, modules_map, info)
+                .await?;
+            Ok((position, analyzed))
+          },
+        );
+      }
     })
     .await
     .into_iter()
     .map(|r| r.to_rspack_result())
     .collect::<Result<Vec<_>>>()?;
 
-    let mut updated_pairs = vec![];
-    for item in tmp {
-      updated_pairs.push(item?);
-    }
-
+    let mut all_used_names: HashSet<Atom> = RESERVED_NAMES_ATOM_SET.clone();
     let mut module_to_info_map = Arc::into_inner(arc_map).expect("reference count should be one");
-
-    for (id, module_info) in updated_pairs {
-      module_to_info_map.insert(id, *module_info);
+    for result in analyzed {
+      let (position, info) = result?;
+      if info.has_ast {
+        all_used_names.extend(info.all_used_names.iter().cloned());
+      }
+      module_to_info_map[position] = ModuleInfo::Concatenated(info);
     }
 
-    let mut top_level_declarations = AtomSet::default();
+    let mut top_level_declarations = AtomSet::with_capacity(module_to_info_map.len());
     let mut public_path_auto_replace: bool = false;
     let mut static_url_replace: bool = false;
     let mut runtime_requirements_write = CodeGenerationRuntimeRequirementsWrite::default();
 
-    for (module_info_id, _) in references_info.iter() {
-      let Some(ModuleInfo::Concatenated(info)) = module_to_info_map.get(module_info_id) else {
-        continue;
-      };
-      if info.has_ast {
-        all_used_names.extend(info.all_used_names.iter().cloned());
-      }
-    }
-
-    for (id, info) in module_to_info_map.iter_mut() {
-      if let ModuleInfo::Concatenated(info) = info {
-        compilation
-          .plugin_driver
-          .concatenated_module_hooks
-          .concatenated_info
-          .call(compilation, *id, runtime, info, &mut all_used_names)
-          .await?;
+    let hook = &compilation
+      .plugin_driver
+      .concatenated_module_hooks
+      .concatenated_info;
+    if !hook.is_empty() {
+      for (id, info) in module_to_info_map.iter_mut() {
+        if let ModuleInfo::Concatenated(info) = info {
+          hook
+            .call(compilation, *id, runtime, info, &mut all_used_names)
+            .await?;
+        }
       }
     }
 
@@ -974,11 +966,8 @@ impl Module for ConcatenatedModule {
           name_allocator.assign_module_binding_names(info, &concatenation_context);
 
           if let Some(analysis) = &info.analysis {
-            for symbol in analysis
-              .symbol_groups()
-              .filter(|&symbol| analysis.is_top_level(symbol))
-            {
-              let name = analysis.symbol_name(symbol);
+            for symbol in analysis.symbol_groups() {
+              let name = &symbol.name;
               let new_name = info
                 .internal_names
                 .get(name)
@@ -1125,7 +1114,7 @@ impl Module for ConcatenatedModule {
     // Move them off the critical path once naming is complete.
     fast_set(&mut concatenation_context.escaped_names, HashMap::default());
     fast_set(
-      &mut concatenation_context.escaped_identifiers,
+      &mut concatenation_context.source_identifiers,
       HashMap::default(),
     );
     fast_set(
@@ -1152,17 +1141,29 @@ impl Module for ConcatenatedModule {
           .module_by_identifier(&info.module)
           .expect("should have module");
         let build_meta = module.build_meta();
-        let mut changes = vec![];
+        let mut changes: Vec<(FinalNameResult, _)> = vec![];
+        // The resolver and strictness are fixed for this module. Keep indexes into
+        // changes so cache entries stay valid when the vector grows.
+        const SLOTS: usize = 16;
+        let mut recent: [Option<(&Atom, usize)>; SLOTS] = [None; SLOTS];
         for reference in info
           .analysis
           .iter()
           .flat_map(|analysis| analysis.unresolved_references())
         {
           let name = &reference.name;
-          let match_result = ConcatenationScope::match_module_reference(name.as_str());
-          if let Some(match_info) = match_result {
+          let slot = &mut recent[FxBuildHasher.hash_one(name) as usize % SLOTS];
+          let final_name = if let Some((key, pos)) = *slot
+            && key == name
+          {
+            changes[pos].0.clone()
+          } else {
+            let Some(match_info) = ConcatenationScope::match_module_reference(name.as_str()) else {
+              continue;
+            };
+            *slot = Some((name, changes.len()));
             let referenced_info_id = &references_info[match_info.index].0;
-            let final_name = self.get_final_name(
+            self.get_final_name(
               &binding_resolver,
               referenced_info_id,
               match_info.ids,
@@ -1171,33 +1172,39 @@ impl Module for ConcatenatedModule {
               !match_info.direct_import || match_info.this_free,
               build_meta.strict_esm_module(),
               match_info.asi_safe,
-            );
+            )
+          };
 
-            let span = reference.span;
-            let low = span.real_lo();
-            let high = span.real_hi();
-            // range is extended by 2 chars to cover the appended "._"
-            // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/ConcatenatedModule.js#L1411-L1412
-            changes.push((final_name, (low, high + 2)));
-          }
+          let span = reference.span;
+          let low = span.real_lo();
+          let high = span.real_hi();
+          // range is extended by 2 chars to cover the appended "._"
+          // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/ConcatenatedModule.js#L1411-L1412
+          changes.push((final_name, (low, high + 2)));
         }
         Some((info.module, changes))
       })
       .collect::<Vec<_>>();
 
     for (module_info_id, module_changes) in changes.iter_mut() {
-      for (name_result, (low, high)) in mem::take(module_changes) {
+      if module_changes.is_empty() {
+        continue;
+      }
+      for (name_result, _) in module_changes.iter() {
         name_result.apply_to_info(
           &mut *binding_resolver.module_to_info_map,
           &mut needed_namespace_objects,
           &mut needed_namespace_objects_queue,
         );
-        let info = binding_resolver
-          .module_to_info_map
-          .get_mut(module_info_id)
-          .and_then(|info| info.try_as_concatenated_mut())
-          .expect("should have concatenate module info");
-        let source = info.source.as_mut().expect("should have source");
+      }
+      let info = binding_resolver
+        .module_to_info_map
+        .get_mut(module_info_id)
+        .and_then(|info| info.try_as_concatenated_mut())
+        .expect("should have concatenate module info");
+      let source = info.source.as_mut().expect("should have source");
+      source.reserve_replacements(module_changes.len());
+      for (name_result, (low, high)) in mem::take(module_changes) {
         source.replace(low, high, name_result.name, None);
       }
     }
@@ -1312,13 +1319,7 @@ impl Module for ConcatenatedModule {
     if !exports_map.is_empty() {
       let definitions: Vec<_> = exports_map
         .iter()
-        .map(|(key, value)| {
-          format!(
-            "\n  {}: {}",
-            property_name(key).expect("should convert to property_name"),
-            runtime_template.returning_function(value, "")
-          )
-        })
+        .map(|(key, value)| runtime_template.export_getter(key, value))
         .collect();
 
       let exports_argument = self.get_exports_argument();
@@ -1412,11 +1413,7 @@ impl Module for ConcatenatedModule {
             &mut needed_namespace_objects_queue,
           );
 
-          ns_obj.push(format!(
-            "\n  {}: {}",
-            property_name(&used_name).expect("should have property_name"),
-            runtime_template.returning_function(&final_name.name, "")
-          ));
+          ns_obj.push(runtime_template.export_getter(&used_name, &final_name.name));
         }
       }
       // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/ConcatenatedModule.js#L1539
@@ -1778,7 +1775,7 @@ impl Module for ConcatenatedModule {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     self.root_module_ctxt.side_effect_connection_state
@@ -1830,8 +1827,10 @@ impl ConcatenatedModule {
       side_effects_state_artifact,
       exports_info_artifact,
     );
-    let mut list = vec![];
+    let mut list = Vec::with_capacity(ordered_concatenation_list.len());
     let mut map = IdentifierIndexMap::default();
+    // External modules may have multiple entries for different runtimes.
+    map.reserve(ordered_concatenation_list.len().min(self.modules.len()));
     for (i, concatenation_entry) in ordered_concatenation_list.into_iter().enumerate() {
       let module_id = concatenation_entry.module(mg);
       map
@@ -1883,8 +1882,11 @@ impl ConcatenatedModule {
         let root_module = self.root_module_ctxt.id;
         let module_set: IdentifierIndexSet = self.modules.iter().map(|item| item.id).collect();
 
-        let mut list = vec![];
+        // External imports can push the list past the inner module count.
+        // Match Vec's growth steps so the next push doesn't double an arbitrary capacity.
+        let mut list = Vec::with_capacity(module_set.len().next_power_of_two().max(4));
         let mut exists_entries = IdentifierMap::default();
+        exists_entries.reserve(module_set.len());
         exists_entries.insert(
           root_module,
           MergedConcatenatedImport {
@@ -1930,10 +1932,10 @@ impl ConcatenatedModule {
     module_set: &IdentifierIndexSet,
     runtime: Option<&RuntimeSpec>,
     mg: &ModuleGraph,
-    import: &ConcatenatedImport,
+    import: &ConcatenatedImport<'_>,
     exists_entry: &mut IdentifierMap<MergedConcatenatedImport>,
     list: &mut Vec<ConcatenationEntry>,
-    imports_map: &IdentifierMap<Vec<ConcatenatedImport>>,
+    imports_map: &IdentifierMap<Vec<ConcatenatedImport<'_>>>,
   ) {
     let module = import.connection.module_identifier();
     if let Some(existing) = exists_entry.get(module)
@@ -2043,14 +2045,14 @@ impl ConcatenatedModule {
     }
   }
 
-  fn get_concatenated_imports(
+  fn get_concatenated_imports<'mg>(
     &self,
     module_id: &ModuleIdentifier,
     root_module_id: &ModuleIdentifier,
     runtime: Option<&RuntimeSpec>,
-    mg: &ModuleGraph,
+    mg: &'mg ModuleGraph,
     artifacts: &ConcatenationArtifacts,
-  ) -> Vec<ConcatenatedImport> {
+  ) -> Vec<ConcatenatedImport<'mg>> {
     #[derive(Debug)]
     struct ConcatenatedModuleImportInfo<'a> {
       connection: &'a ModuleGraphConnection,
@@ -2115,7 +2117,7 @@ impl ConcatenatedModule {
       .filter_map(|connection| {
         to_reference(connection, module_id, self.runtime.as_ref(), mg, artifacts)
       })
-      .collect::<Vec<_>>();
+      .collect::<smallvec::SmallVec<[_; 8]>>();
     if module_id == root_module_id {
       references.extend(
         mg.get_outgoing_connections(&self.id)
@@ -2137,16 +2139,24 @@ impl ConcatenatedModule {
       }
     });
 
-    let mut references_map: IdentifierIndexMap<ConcatenatedImport> = IdentifierIndexMap::default();
+    let mut references_map: IdentifierIndexMap<ConcatenatedImport<'mg>> =
+      IdentifierIndexMap::default();
+    // to_reference already checked each target for the module's full runtime.
+    let already_checked = match (runtime, self.runtime.as_ref()) {
+      (None, None) => true,
+      (Some(r), Some(own)) => r.len() == 1 && own.len() == 1 && r == own,
+      _ => false,
+    };
     for reference in references {
       let runtime_condition = filter_runtime(runtime, |r| {
-        reference.connection.is_target_active(
-          mg,
-          r,
-          artifacts.mg_cache,
-          artifacts.side_effects_state_artifact,
-          artifacts.exports_info_artifact,
-        )
+        already_checked
+          || reference.connection.is_target_active(
+            mg,
+            r,
+            artifacts.mg_cache,
+            artifacts.side_effects_state_artifact,
+            artifacts.exports_info_artifact,
+          )
       });
       if matches!(runtime_condition, RuntimeCondition::Boolean(false)) {
         continue;
@@ -2171,7 +2181,7 @@ impl ConcatenatedModule {
         }
         indexmap::map::Entry::Vacant(vac) => {
           vac.insert(ConcatenatedImport {
-            connection: Arc::new(reference.connection.clone()),
+            connection: reference.connection,
             runtime_condition,
             non_defer_access,
           });
@@ -2182,89 +2192,89 @@ impl ConcatenatedModule {
     references_map.into_values().collect()
   }
 
-  /// Using `ModuleIdentifier` instead of `ModuleInfo` to work around rustc borrow checker
   async fn analyze_module(
-    &self,
     compilation: &Compilation,
-    info: &ModuleInfo,
     runtime: Option<&RuntimeSpec>,
-    concatenation_scope: Option<ConcatenationScope>,
-  ) -> Result<ModuleInfo> {
-    if let ModuleInfo::Concatenated(boxed_info) = info {
-      let info = boxed_info.as_ref();
-      let module_id = info.module;
-      let concatenation_scope =
-        concatenation_scope.expect("should have concatenation scope for concatenated module");
+    concat_module_id: ModuleIdentifier,
+    modules_map: &Arc<IdentifierIndexMap<ModuleInfo>>,
+    info: &ConcatenatedModuleInfo,
+  ) -> Result<Box<ConcatenatedModuleInfo>> {
+    let module_id = info.module;
+    let concatenation_scope = ConcatenationScope::new(
+      concat_module_id,
+      Arc::clone(modules_map),
+      ConcatenatedModuleInfo {
+        index: info.index,
+        module: module_id,
+        ..Default::default()
+      },
+    );
+    let module_graph = compilation.get_module_graph();
+    let module = module_graph
+      .module_by_identifier(&module_id)
+      .unwrap_or_else(|| panic!("should have module {module_id}"));
 
-      let module_graph = compilation.get_module_graph();
-      let module = module_graph
-        .module_by_identifier(&module_id)
-        .unwrap_or_else(|| panic!("should have module {module_id}"));
+    let mut runtime_template = compilation.runtime_template.create_module_code_template();
+    let mut code_generation_context = ModuleCodeGenerationContext {
+      compilation,
+      runtime,
+      concatenation_scope: Some(concatenation_scope),
+      runtime_template: &mut runtime_template,
+    };
+    let codegen_res = module.code_generation(&mut code_generation_context).await?;
+    let concatenation_scope = code_generation_context
+      .concatenation_scope
+      .take()
+      .expect("should have concatenation_scope");
+    drop(code_generation_context);
 
-      let mut runtime_template = compilation.runtime_template.create_module_code_template();
-      let mut code_generation_context = ModuleCodeGenerationContext {
-        compilation,
-        runtime,
-        concatenation_scope: Some(concatenation_scope),
-        runtime_template: &mut runtime_template,
-      };
-      let codegen_res = module.code_generation(&mut code_generation_context).await?;
-      let concatenation_scope = code_generation_context
-        .concatenation_scope
-        .take()
-        .expect("should have concatenation_scope");
-      drop(code_generation_context);
+    let chunk_init_fragments = codegen_res
+      .data()
+      .get::<CodeGenerationDataChunkInitFragments>()
+      .map_or_default(|fragments| fragments.inner().clone());
+    let mut runtime_requirements = *codegen_res.runtime_requirements();
 
-      let chunk_init_fragments = codegen_res
-        .data()
-        .get::<CodeGenerationDataChunkInitFragments>()
-        .map_or_default(|fragments| fragments.inner().clone());
-      let mut runtime_requirements = *codegen_res.runtime_requirements();
+    runtime_requirements.extend(*runtime_template.runtime_requirements());
 
-      runtime_requirements.extend(*runtime_template.runtime_requirements());
+    let source = codegen_res
+      .get(&SourceType::JavaScript)
+      .cloned()
+      .expect("should have javascript source");
+    let source_code = source.source().into_string_lossy();
+    let mut module_info = concatenation_scope.current_module;
 
-      let source = codegen_res
-        .get(&SourceType::JavaScript)
-        .cloned()
-        .expect("should have javascript source");
-      let source_code = source.source().into_string_lossy();
-      let mut module_info = concatenation_scope.current_module;
+    let jsx = module
+      .as_ref()
+      .downcast_ref::<NormalModule>()
+      .and_then(|normal_module| normal_module.get_parser_options(&compilation.options.module))
+      .and_then(|options| {
+        options
+          .get_javascript()
+          .and_then(|js_options| js_options.jsx)
+      })
+      .unwrap_or(false);
 
-      let jsx = module
-        .as_ref()
-        .downcast_ref::<NormalModule>()
-        .and_then(|normal_module| normal_module.get_parser_options(&compilation.options.module))
-        .and_then(|options| {
-          options
-            .get_javascript()
-            .and_then(|js_options| js_options.jsx)
-        })
-        .unwrap_or(false);
-
-      analyze_module_scope(source_code.as_ref(), jsx, &mut module_info)?;
-      let result_source = ReplaceSource::new(source);
-      module_info.runtime_requirements = runtime_requirements;
-      if let Some(runtime_requirements_write) = codegen_res
-        .data()
-        .get::<CodeGenerationRuntimeRequirementsWrite>()
-      {
-        module_info.runtime_requirements_write = runtime_requirements_write.runtime_requirements;
-      }
-      module_info.source = Some(result_source);
-      module_info.chunk_init_fragments = chunk_init_fragments;
-      if let Some(CodeGenerationPublicPathAutoReplace(true)) = codegen_res
-        .data()
-        .get::<CodeGenerationPublicPathAutoReplace>(
-      ) {
-        module_info.public_path_auto_replacement = Some(true);
-      }
-      if codegen_res.data().contains::<URLStaticMode>() {
-        module_info.static_url_replacement = true;
-      }
-      Ok(ModuleInfo::Concatenated(Box::new(module_info)))
-    } else {
-      Ok(info.clone())
+    analyze_module_scope(source_code.as_ref(), jsx, &mut module_info)?;
+    let result_source = ReplaceSource::new(source);
+    module_info.runtime_requirements = runtime_requirements;
+    if let Some(runtime_requirements_write) = codegen_res
+      .data()
+      .get::<CodeGenerationRuntimeRequirementsWrite>()
+    {
+      module_info.runtime_requirements_write = runtime_requirements_write.runtime_requirements;
     }
+    module_info.source = Some(result_source);
+    module_info.chunk_init_fragments = chunk_init_fragments;
+    if let Some(CodeGenerationPublicPathAutoReplace(true)) = codegen_res
+      .data()
+      .get::<CodeGenerationPublicPathAutoReplace>(
+    ) {
+      module_info.public_path_auto_replacement = Some(true);
+    }
+    if codegen_res.data().contains::<URLStaticMode>() {
+      module_info.static_url_replacement = true;
+    }
+    Ok(Box::new(module_info))
   }
 
   /// A missing name is readable as `undefined`, but must not become an own star-export property.
@@ -2411,28 +2421,27 @@ impl ConcatenatedModule {
     };
     // Size for dot access. Quoted properties can grow the buffer as needed.
     let property_len = ids.iter().map(|id| id.len() + 1).sum::<usize>();
-    let mut reference = String::with_capacity(name.len() + property_len);
+    let capacity = name.len() + property_len;
+    let wrap = is_property_access && as_call && !call_context;
+    let mut reference = if wrap {
+      let prefix = match asi_safe {
+        Some(true) => "(0,",
+        Some(false) => ";(0,",
+        None => "/*#__PURE__*/Object(",
+      };
+      let mut result = String::with_capacity(capacity + prefix.len() + 1);
+      result.push_str(prefix);
+      result
+    } else {
+      String::with_capacity(capacity)
+    };
     reference.push_str(name);
     crate::append_property_access(&mut reference, ids);
 
-    if is_property_access && as_call && !call_context {
-      let res = if asi_safe.unwrap_or_default() {
-        format!("(0,{reference})")
-      } else if let Some(_asi_safe) = asi_safe {
-        format!(";(0,{reference})")
-      } else {
-        format!("/*#__PURE__*/Object({reference})")
-      };
-      return FinalNameResult {
-        name: res,
-        info_id: binding_info_id,
-        interop_namespace_object_used,
-        interop_namespace_object2_used,
-        interop_default_access_used,
-        deferred_namespace_object_used,
-        needed_namespace_object,
-      };
+    if wrap {
+      reference.push(')');
     }
+
     FinalNameResult {
       name: reference,
       info_id: binding_info_id,
@@ -2617,7 +2626,7 @@ impl ConcatenatedModule {
         FinalBindingResult::from_binding(match used_name {
           Some(UsedName::Normal(used_name)) => Binding::Symbol(SymbolBinding {
             info_id,
-            name: symbol,
+            name: symbol.into_symbol(),
             ids: used_name[1..].into(),
           }),
           Some(UsedName::Inlined(inlined)) => Binding::Raw(RawBinding {
@@ -2641,7 +2650,7 @@ impl ConcatenatedModule {
       ConcatenationBindingTarget::Raw(symbol) => {
         FinalBindingResult::from_binding(Binding::Raw(RawBinding {
           info_id,
-          raw_name: symbol,
+          raw_name: symbol.into_symbol(),
           ids: export_name[1..].into(),
         }))
       }
@@ -2799,7 +2808,9 @@ impl FinalBindingResult {
   }
 }
 
-#[derive(Debug)]
+/// Each replacement owns its string, so repeated references clone the resolved
+/// name and usage flags while keeping their own source range.
+#[derive(Debug, Clone)]
 struct FinalNameResult {
   name: String,
   info_id: Identifier,

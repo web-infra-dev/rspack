@@ -119,13 +119,11 @@ use std::{
 use napi::{CallContext, bindgen_prelude::*};
 pub use raw_options::{CustomPluginBuilder, register_custom_plugin};
 use rspack_core::{
-  Compilation, CompilationId, CompilerId, CompilerPlatform, DependencyRef, EntryOptions,
-  ModuleIdentifier, Plugin, PluginExt,
+  Compilation, CompilationId, CompilerId, CompilerPlatform, DependencyRef, ModuleIdentifier,
+  Plugin, PluginExt,
 };
 use rspack_error::Diagnostic;
-use rspack_fs::{
-  IntermediateFileSystem, NativeFileSystem, NoopFileSystem, ReadableFileSystem, WritableFileSystem,
-};
+use rspack_fs::{NativeFileSystem, NoopFileSystem, ReadableFileSystem, WritableFileSystem};
 use rspack_tasks::{CURRENT_COMPILER_CONTEXT, CompilerContext, within_compiler_context_sync};
 use rustc_hash::{FxHashMap, FxHashSet};
 use swc_core::common::util::take::Take;
@@ -266,7 +264,7 @@ impl JsCompiler {
   #[allow(clippy::too_many_arguments)]
   #[napi(
     constructor,
-    ts_args_type = "compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: OutputFileSystemKind | ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers"
+    ts_args_type = "compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: OutputFileSystemKind | ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers, ownerThreadId: number"
   )]
   pub fn new(
     env: Env,
@@ -284,6 +282,7 @@ impl JsCompiler {
     raw_infrastructure_log_callback: Unknown<'static>,
     cache: Reference<JsCache>,
     js_helpers: JsHelpers<'_>,
+    owner_thread_id: u32,
   ) -> Result<Self> {
     tracing::info!(name:"rspack_version", version = rspack_workspace::rspack_pkg_version!());
 
@@ -336,7 +335,8 @@ impl JsCompiler {
       plugins.push(js_cleanup_plugin.boxed());
 
       for bp in builtin_plugins {
-        compiler_scoped_tsfn_manager.scope(|| bp.append_to(env, &mut this, &mut plugins))?;
+        compiler_scoped_tsfn_manager
+          .scope(|| bp.append_to(env, &mut this, owner_thread_id, &mut plugins))?;
       }
 
       let pnp = options.resolve.pnp.unwrap_or(false);
@@ -349,7 +349,7 @@ impl JsCompiler {
       let mut input_file_system: Arc<dyn ReadableFileSystem> = input_filesystem
         .and_then(|fs| {
           use_input_fs.and_then(|use_input_file_system| {
-            let node_fs = NodeFileSystem::new(fs).expect("Failed to create readable filesystem");
+            let node_fs = NodeFileSystem::new(fs);
 
             match use_input_file_system {
               WithFalse::False => None,
@@ -390,32 +390,27 @@ impl JsCompiler {
       let resolver_factory = resolver_factory_reference.get_resolver_factory();
       let loader_resolver_factory = resolver_factory_reference.get_loader_resolver_factory();
 
-      let intermediate_filesystem: Arc<dyn IntermediateFileSystem> =
+      let intermediate_filesystem: Arc<dyn WritableFileSystem> =
         if let Some(fs) = intermediate_filesystem {
-          Arc::new(NodeFileSystem::new(fs).to_napi_result_with_message(|e| {
-            format!("Failed to create intermediate filesystem: {e}")
-          })?)
+          Arc::new(NodeFileSystem::new(fs))
         } else {
           Arc::new(NativeFileSystem::new(false))
         };
 
       let platform = Arc::new(CompilerPlatform::from(platform));
-      let output_filesystem: Arc<dyn WritableFileSystem> =
-        match output_filesystem {
-          Either::A(OutputFileSystemKind::Native) => {
-            if cfg!(target_family = "wasm") {
-              return Err(Error::new(
-                Status::InvalidArg,
-                "Native output filesystem is unavailable on this target",
-              ));
-            }
-            Arc::new(NativeFileSystem::new(false))
+      let output_filesystem: Arc<dyn WritableFileSystem> = match output_filesystem {
+        Either::A(OutputFileSystemKind::Native) => {
+          if cfg!(target_family = "wasm") {
+            return Err(Error::new(
+              Status::InvalidArg,
+              "Native output filesystem is unavailable on this target",
+            ));
           }
-          Either::A(OutputFileSystemKind::Noop) => Arc::new(NoopFileSystem),
-          Either::B(fs) => Arc::new(NodeFileSystem::new(fs).to_napi_result_with_message(|e| {
-            format!("Failed to create writable filesystem: {e}")
-          })?),
-        };
+          Arc::new(NativeFileSystem::new(false))
+        }
+        Either::A(OutputFileSystemKind::Noop) => Arc::new(NoopFileSystem),
+        Either::B(fs) => Arc::new(NodeFileSystem::new(fs)),
+      };
       let cache = cache.get_or_initialize(
         &compiler_options,
         input_file_system.clone(),

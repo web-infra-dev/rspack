@@ -2,11 +2,15 @@ use std::{io::ErrorKind, time::SystemTime};
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 
-use crate::{link_resolver::FileLink, paths::os_dir_path, time::metadata_mtime};
+use crate::{
+  graph::{FileLink, engine_effects::is_path_missing_error},
+  paths::os_dir_path,
+  time::metadata_mtime,
+};
 
 pub(super) const EBUSY_MAX_RETRIES: u32 = 5;
 
-pub(crate) enum ScannedEntryKind {
+pub(super) enum ScannedEntryKind {
   File {
     mtime: SystemTime,
   },
@@ -14,11 +18,13 @@ pub(crate) enum ScannedEntryKind {
     birthtime: SystemTime,
     mtime: Option<SystemTime>,
   },
+  Unreadable,
 }
 
-pub(crate) struct ScannedEntry {
+pub(super) struct ScannedEntry {
   pub(super) is_symlink: bool,
   pub(super) link_target: Option<FileLink>,
+  pub(super) dir_link_real_path: Option<InternedPath>,
   pub(super) path: InternedPath,
   pub(super) kind: ScannedEntryKind,
 }
@@ -49,13 +55,13 @@ pub(super) fn is_retryable_ebusy(err: &std::io::Error) -> bool {
   false
 }
 
-pub(super) enum ContextLink {
+pub(crate) enum ContextLink {
   File(FileLink),
-  Directory(std::fs::Metadata),
+  Directory(InternedPath, std::fs::Metadata),
 }
 
 /// A failed realpath leaves only the link itself in the context snapshot.
-pub(super) fn resolve_context_link(
+pub(crate) fn resolve_context_link(
   os_path: &Path,
   path: &InternedPath,
   real_dir: &Path,
@@ -70,12 +76,13 @@ pub(super) fn resolve_context_link(
   if into_own_directory || above_itself {
     return None;
   }
+  let target = InternedPath::from(target);
   if meta.is_dir() {
-    return Some(ContextLink::Directory(meta));
+    return Some(ContextLink::Directory(target, meta));
   }
   meta
     .is_file()
-    .then(|| ContextLink::File(FileLink::Resolved(InternedPath::from(target))))
+    .then(|| ContextLink::File(FileLink::Resolved(target)))
 }
 
 fn metadata_birthtime(meta: &std::fs::Metadata) -> SystemTime {
@@ -91,16 +98,29 @@ fn stat_scanned_entry(
   follow_target_mtime: bool,
 ) -> Option<ScannedEntry> {
   let os_path = os_dir_path(&path);
-  let own = std::fs::symlink_metadata(&*os_path).ok()?;
+  let own = match std::fs::symlink_metadata(&*os_path) {
+    Ok(meta) => meta,
+    Err(err) if is_path_missing_error(&err) => return None,
+    Err(_) => {
+      return Some(ScannedEntry {
+        is_symlink: false,
+        link_target: None,
+        dir_link_real_path: None,
+        path,
+        kind: ScannedEntryKind::Unreadable,
+      });
+    }
+  };
   let is_symlink = own.file_type().is_symlink();
 
   let link_target = if is_symlink && let Some(real_dir) = real_dir {
     match resolve_context_link(&os_path, &path, real_dir.as_path()) {
-      Some(ContextLink::Directory(meta)) => {
+      Some(ContextLink::Directory(dir_real_path, meta)) => {
         return Some(ScannedEntry {
           is_symlink,
           path,
           link_target: None,
+          dir_link_real_path: Some(dir_real_path),
           kind: ScannedEntryKind::Directory {
             birthtime: metadata_birthtime(&meta),
             mtime: meta.modified().ok(),
@@ -118,6 +138,7 @@ fn stat_scanned_entry(
       is_symlink,
       path,
       link_target,
+      dir_link_real_path: None,
       kind: ScannedEntryKind::Directory {
         birthtime: metadata_birthtime(&own),
         mtime: own.modified().ok(),
@@ -135,6 +156,7 @@ fn stat_scanned_entry(
     is_symlink,
     path,
     link_target,
+    dir_link_real_path: None,
     kind: ScannedEntryKind::File { mtime },
   })
 }
@@ -212,11 +234,11 @@ pub(super) fn stat_accepted_entries(
   real_dir: Option<&PathBuf>,
   paths: Vec<InternedPath>,
   watched_paths: &rspack_paths::InternedPathSet,
-  follow_symlinks: bool,
+  follow_watched_symlink_target_mtime: bool,
 ) -> Vec<ScannedEntry> {
   let mut entries = Vec::with_capacity(paths.len());
   for path in paths {
-    let follow_target_mtime = !follow_symlinks && watched_paths.contains(&path);
+    let follow_target_mtime = follow_watched_symlink_target_mtime && watched_paths.contains(&path);
     if let Some(entry) = stat_scanned_entry(real_dir, path, follow_target_mtime) {
       entries.push(entry);
     }

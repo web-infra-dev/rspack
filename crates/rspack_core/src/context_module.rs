@@ -6,8 +6,8 @@ use futures::future::BoxFuture;
 use indoc::formatdoc;
 use itertools::Itertools;
 use rspack_cacheable::{
-  cacheable, cacheable_dyn,
-  with::{AsCacheable, AsOption, AsPreset, AsVec, Skip},
+  cacheable,
+  with::{AsCacheable, AsOption, AsVec},
 };
 use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
@@ -17,12 +17,12 @@ use rspack_regex::RspackRegex;
 use rspack_sources::{BoxSource, OriginalSource, RawStringSource, SourceExt};
 use rspack_util::{
   concat_string, fx_hash::FxIndexMap, identifier::make_paths_relative, itoa, json_stringify,
-  json_stringify_pretty,
+  json_stringify_pretty, json_stringify_str,
 };
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  AsyncDependenciesBlock, AsyncDependenciesBlockIdentifier, BoxDependency, BoxModule, BuildContext,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, BoxDependency, BoxModule, BuildContext,
   BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, ChunkGroupOptions,
   CodeGenerationResultBuilder, Compilation, Context, ContextElementDependency, DependenciesBlock,
   DependenciesBlockData, DependencyCategory, DependencyId, DependencyLocation, DependencyRef,
@@ -230,11 +230,9 @@ pub fn context_identifier(compiler_context: &str, context: &str) -> Option<Strin
   (context != "./.").then_some(context)
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct ContextModuleOptions {
   pub addon: String,
-  #[cacheable(with=AsPreset)]
   pub resource: Utf8PathBuf,
   pub resource_query: String,
   pub resource_fragment: String,
@@ -253,7 +251,7 @@ pub enum FakeMapValue {
 struct ContextBlockInfo {
   user_request: String,
   dep_id: DependencyId,
-  block_id: AsyncDependenciesBlockIdentifier,
+  block_id: AsyncDependenciesBlockId,
 }
 
 pub type ResolveContextModuleDependencies = Arc<
@@ -262,7 +260,6 @@ pub type ResolveContextModuleDependencies = Arc<
     + Sync,
 >;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ContextModule {
   identifier: Identifier,
@@ -271,7 +268,6 @@ pub struct ContextModule {
   build_result: ModuleBuildResultState,
   // Only needed before building. Cache misses build a fresh module from the factory.
   #[debug(skip)]
-  #[cacheable(with=Skip)]
   resolve_dependencies: Option<ResolveContextModuleDependencies>,
 }
 
@@ -557,7 +553,7 @@ impl ContextModule {
       entries.push_str(",\n");
     }
     entries.push_str("\n  ");
-    entries.push_str(&json_stringify(user_request));
+    entries.push_str(&json_stringify_str(user_request));
     entries.push_str(": ");
     entries.push_str(value);
   }
@@ -583,13 +579,11 @@ impl ContextModule {
       .map(|import| property_access([import], 0))
   }
 
-  fn get_sorted_context_block_info(&self, compilation: &Compilation) -> Vec<ContextBlockInfo> {
-    let module_graph = compilation.get_module_graph();
+  fn get_sorted_context_block_info(&self) -> Vec<ContextBlockInfo> {
     let mut block_info: Vec<_> = self
       .get_blocks()
       .iter()
-      .filter_map(|b| {
-        let block = module_graph.block_by_id(b)?;
+      .filter_map(|block| {
         let dependency = block.get_dependencies().first()?;
         let user_request = dependency
           .as_module_dependency()
@@ -620,7 +614,7 @@ impl ContextModule {
         if self.get_blocks().is_empty() {
           return self.get_empty_object_export_source(runtime_template);
         }
-        let block_info = self.get_sorted_context_block_info(compilation);
+        let block_info = self.get_sorted_context_block_info();
 
         let mut entries = String::with_capacity(block_info.len() * 96);
         for (i, info) in block_info.iter().enumerate() {
@@ -672,14 +666,14 @@ impl ContextModule {
           let module_id_expr = if let Some(id) = module_id {
             let mut module_expr = format!(
               "function() {{ var id = {}; return {return_module_object}; }}()",
-              json_stringify(id)
+              json_stringify_str(id)
             );
             if let Some(access) = &glob_import_access {
               module_expr.push_str(access);
             }
             module_expr
           } else {
-            let request = json_stringify(user_request);
+            let request = json_stringify_str(user_request);
             concat_string!("undefined /* ", request, " */")
           };
           Self::append_glob_map_entry(&mut entries, i, user_request, &module_id_expr);
@@ -762,12 +756,9 @@ impl ContextModule {
     runtime_template: &mut ModuleCodeTemplate,
   ) -> String {
     let module_graph = compilation.get_module_graph();
-    let blocks = self
+    let block_and_first_dependency_list = self
       .get_blocks()
       .iter()
-      .filter_map(|b| module_graph.block_by_id(b));
-    let block_and_first_dependency_list = blocks
-      .clone()
       .filter_map(|b| b.get_dependencies().first().map(|d| (b, d)));
     let first_dependencies = block_and_first_dependency_list.clone().map(|(_, d)| d.id());
     let mut has_multiple_or_no_chunks = false;
@@ -966,12 +957,11 @@ impl ContextModule {
   fn get_lazy_once_source(
     &self,
     compilation: &Compilation,
-    block_id: &AsyncDependenciesBlockIdentifier,
+    block: &AsyncDependenciesBlock,
     runtime_template: &mut ModuleCodeTemplate,
   ) -> String {
-    let mg = compilation.get_module_graph();
-    let block = mg.block_by_id_expect(block_id);
-    let promise = runtime_template.block_promise(Some(block_id), compilation, "lazy-once context");
+    let promise =
+      runtime_template.block_promise(Some(&block.identifier()), compilation, "lazy-once context");
     let map = self.get_user_request_map(block.get_dependencies(), compilation);
     let fake_map = self.get_fake_map(block.get_dependency_ids(), compilation);
     let async_deps_map = self
@@ -1277,7 +1267,6 @@ impl ContextModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ContextModule {
   impl_module_state!();
@@ -1441,9 +1430,8 @@ impl Module for ContextModule {
         None,
       ));
       let mut block = AsyncDependenciesBlock::new(
-        (*self.identifier).into(),
+        AsyncDependenciesBlockId::next(self.identifier, &blocks),
         Some(loc),
-        None,
         context_element_dependencies
           .into_iter()
           .map(BoxDependency::new)
@@ -1487,9 +1475,8 @@ impl Module for ContextModule {
         let prefetch_order = group_options.and_then(|o| o.prefetch_order);
         let fetch_priority = group_options.and_then(|o| o.fetch_priority);
         let mut block = AsyncDependenciesBlock::new(
-          (*self.identifier).into(),
+          AsyncDependenciesBlockId::next(self.identifier, &blocks),
           None,
-          Some(&context_element_dependency.user_request.clone()),
           vec![BoxDependency::new(context_element_dependency)],
           Some(self.options.context_options.request.clone()),
         );

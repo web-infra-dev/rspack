@@ -13,13 +13,25 @@ use crate::dependency::DependencyWrapper;
 // The JS wrapper accesses the block directly without extending its lifetime.
 #[napi]
 pub struct AsyncDependenciesBlock {
-  pub(crate) block_id: rspack_core::AsyncDependenciesBlockIdentifier,
+  pub(crate) block_id: rspack_core::AsyncDependenciesBlockId,
   block: Weak<rspack_core::AsyncDependenciesBlock>,
-  // Used for dependency graph properties only; reading the block never looks up a compilation.
   compilation_id: Option<CompilationId>,
 }
 
 impl AsyncDependenciesBlock {
+  // rebuildModule can replace a block without changing its ID.
+  fn references(&self, block: &rspack_core::AsyncDependenciesBlock) -> bool {
+    std::ptr::eq(self.block.as_ptr(), block)
+  }
+
+  pub(crate) fn is_current(&self, compilation: &rspack_core::Compilation) -> bool {
+    self.compilation_id == Some(compilation.id())
+      && compilation
+        .try_get_module_graph()
+        .and_then(|graph| graph.block_by_id(&self.block_id))
+        .is_some_and(|block| self.references(block))
+  }
+
   #[cold]
   #[inline(never)]
   fn released_error(&self) -> napi::Error {
@@ -53,7 +65,7 @@ impl AsyncDependenciesBlock {
     Ok(
       self
         .upgrade()?
-        .get_block_refs()
+        .get_blocks()
         .iter()
         .map(|block| AsyncDependenciesBlockWrapper::new(block.clone(), self.compilation_id))
         .collect(),
@@ -62,10 +74,9 @@ impl AsyncDependenciesBlock {
 }
 
 type BlockInstanceRefs =
-  rspack_core::AsyncDependenciesBlockIdentifierMap<OneShotInstanceRef<AsyncDependenciesBlock>>;
+  rspack_core::AsyncDependenciesBlockIdMap<OneShotInstanceRef<AsyncDependenciesBlock>>;
 
-type BlockInstanceRefsByCompilationId =
-  RefCell<HashMap<rspack_core::CompilationId, BlockInstanceRefs>>;
+type BlockInstanceRefsByCompilationId = RefCell<HashMap<CompilationId, BlockInstanceRefs>>;
 
 thread_local! {
   static BLOCK_INSTANCE_REFS: BlockInstanceRefsByCompilationId = Default::default();
@@ -84,7 +95,7 @@ impl AsyncDependenciesBlockWrapper {
     }
   }
 
-  pub fn cleanup_last_compilation(compilation_id: rspack_core::CompilationId) {
+  pub fn cleanup_last_compilation(compilation_id: CompilationId) {
     BLOCK_INSTANCE_REFS.with(|refs| {
       let mut refs_by_compilation_id = refs.borrow_mut();
       refs_by_compilation_id.remove(&compilation_id)
@@ -99,44 +110,26 @@ impl ToNapiValue for AsyncDependenciesBlockWrapper {
   ) -> napi::Result<napi::sys::napi_value> {
     unsafe {
       let block_id = val.block.identifier();
+      let create_block = || AsyncDependenciesBlock {
+        block_id,
+        block: Arc::downgrade(&val.block),
+        compilation_id: val.compilation_id,
+      };
       let Some(compilation_id) = val.compilation_id else {
-        return AsyncDependenciesBlock::to_napi_value(
-          env,
-          AsyncDependenciesBlock {
-            block_id,
-            block: Arc::downgrade(&val.block),
-            compilation_id: None,
-          },
-        );
+        return AsyncDependenciesBlock::to_napi_value(env, create_block());
       };
       BLOCK_INSTANCE_REFS.with(|refs| {
         let mut refs_by_compilation_id = refs.borrow_mut();
-        let entry = refs_by_compilation_id.entry(compilation_id);
-        let refs = match entry {
-          std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-          std::collections::hash_map::Entry::Vacant(entry) => {
-            let refs = rspack_core::AsyncDependenciesBlockIdentifierMap::default();
-            entry.insert(refs)
-          }
-        };
-
-        match refs.entry(block_id) {
-          std::collections::hash_map::Entry::Occupied(mut occupied_entry) => {
-            let r = occupied_entry.get_mut();
-            // A rebuild can create a new block with the same identifier.
-            r.block = Arc::downgrade(&val.block);
-            ToNapiValue::to_napi_value(env, r)
-          }
-          std::collections::hash_map::Entry::Vacant(vacant_entry) => {
-            let js_block = AsyncDependenciesBlock {
-              block_id,
-              block: Arc::downgrade(&val.block),
-              compilation_id: Some(compilation_id),
-            };
-            let r = vacant_entry.insert(OneShotInstanceRef::new(env, js_block)?);
-            ToNapiValue::to_napi_value(env, r)
-          }
+        let refs = refs_by_compilation_id.entry(compilation_id).or_default();
+        if let Some(existing) = refs.get(&block_id)
+          && existing.references(&val.block)
+        {
+          return ToNapiValue::to_napi_value(env, existing);
         }
+        let instance = OneShotInstanceRef::new(env, create_block())?;
+        let result = ToNapiValue::to_napi_value(env, &instance)?;
+        refs.insert(block_id, instance);
+        Ok(result)
       })
     }
   }

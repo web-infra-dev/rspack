@@ -162,8 +162,7 @@ fn add_dependencies(
   ));
   let range = DependencyRange::from(span);
   let loc = parser.to_dependency_location(range);
-  let mut block =
-    AsyncDependenciesBlock::new(*parser.module_identifier, loc, None, vec![dep], None);
+  let mut block = AsyncDependenciesBlock::new(parser.next_block_id(), loc, vec![dep], None);
   block.set_group_options(GroupOptions::Entrypoint(Box::new(EntryOptions {
     name,
     runtime: Some(runtime.into()),
@@ -440,25 +439,23 @@ impl WorkerPluginInner {
 
 impl WorkerPlugin {
   pub fn new(options: &JavascriptParserWorkerOptions) -> Self {
-    let default_syntax = ["...".to_string()];
-    let syntax_list = options.alias.as_deref().unwrap_or(&default_syntax);
-    if syntax_list.len() == 1 && syntax_list[0] == "..." {
-      return Self {
-        inner: DEFAULT_WORKER_PLUGIN.clone(),
-        url_mode: options.url,
-      };
-    }
-
-    let mut inner = WorkerPluginInner::empty();
-    for syntax in syntax_list {
-      if syntax == "..." {
-        inner.merge(&DEFAULT_WORKER_PLUGIN);
-      } else {
-        inner.handle_syntax(syntax);
+    let inner = match options.alias.as_deref() {
+      None => DEFAULT_WORKER_PLUGIN.clone(),
+      Some([syntax]) if syntax == "..." => DEFAULT_WORKER_PLUGIN.clone(),
+      Some(syntax_list) => {
+        let mut inner = WorkerPluginInner::empty();
+        for syntax in syntax_list {
+          if syntax == "..." {
+            inner.merge(&DEFAULT_WORKER_PLUGIN);
+          } else {
+            inner.handle_syntax(syntax);
+          }
+        }
+        Arc::new(inner)
       }
-    }
+    };
     Self {
-      inner: Arc::new(inner),
+      inner,
       url_mode: options.url,
     }
   }

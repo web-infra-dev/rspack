@@ -15,10 +15,9 @@ use smallvec::SmallVec;
 use ustr::Ustr;
 
 use crate::{
-  AsyncDependenciesBlockIdentifier, ChunkByUkey, ChunkGraph, ChunkGroup, ChunkGroupByUkey,
-  ChunkGroupUkey, ChunkUkey, Compilation, ExternalModule, Module, ModuleGraph, ModuleIdentifier,
-  ModuleIdsArtifact, RuntimeGlobals, RuntimeSpec, RuntimeSpecMap, RuntimeSpecSet, for_each_runtime,
-  get_runtime_key,
+  AsyncDependenciesBlockId, ChunkByUkey, ChunkGraph, ChunkGroup, ChunkGroupByUkey, ChunkGroupUkey,
+  ChunkUkey, Compilation, ExternalModule, Module, ModuleGraph, ModuleIdentifier, ModuleIdsArtifact,
+  RuntimeGlobals, RuntimeSpec, RuntimeSpecMap, RuntimeSpecSet, for_each_runtime, get_runtime_key,
 };
 
 pub type ModuleIdMap<V> =
@@ -151,10 +150,6 @@ impl ChunkGraph {
       chunk_graph_chunk.modules.remove(&module_identifier);
       chunk_graph_chunk.entry_modules.remove(&module_identifier);
     }
-
-    self
-      .block_to_chunk_group_ukey
-      .remove(&module_identifier.into());
   }
 
   pub fn is_module_in_chunk(
@@ -289,7 +284,7 @@ impl ChunkGraph {
 
   pub fn get_block_chunk_group<'a>(
     &self,
-    block: &AsyncDependenciesBlockIdentifier,
+    block: &AsyncDependenciesBlockId,
     chunk_group_by_ukey: &'a ChunkGroupByUkey,
   ) -> Option<&'a ChunkGroup> {
     self
@@ -300,7 +295,7 @@ impl ChunkGraph {
 
   pub fn connect_block_and_chunk_group(
     &mut self,
-    block: AsyncDependenciesBlockIdentifier,
+    block: AsyncDependenciesBlockId,
     chunk_group: ChunkGroupUkey,
   ) {
     self.block_to_chunk_group_ukey.insert(block, chunk_group);
@@ -355,16 +350,19 @@ impl ChunkGraph {
       .get_module_graph_hash_without_connections(module, compilation, runtime)
       .hash(&mut hasher);
 
-    // Keep all four inline slots available for distinct dependencies.
     let root = module.identifier();
-    let mut visited_modules = SsoHashSet::default();
+    let mut hash_modules = SmallVec::<[ModuleIdentifier; 8]>::new();
+    let mut visited_modules: Option<IdentifierSet> = None;
 
-    let hash_modules = mg
-      .get_ordered_outgoing_connections(&root)
-      .filter_map(|connection| {
+    mg.get_ordered_outgoing_connections(&root)
+      .for_each(|connection| {
         let module_identifier = connection.module_identifier();
-        if *module_identifier == root || visited_modules.contains(module_identifier) {
-          return None;
+        let visited = match &visited_modules {
+          Some(set) => set.contains(module_identifier),
+          None => hash_modules.contains(module_identifier),
+        };
+        if *module_identifier == root || visited {
+          return;
         }
         let active_state = connection.active_state(
           mg,
@@ -381,7 +379,7 @@ impl ChunkGraph {
               .is_some()
           });
         if active_state.is_false() && !is_commonjs_external {
-          return None;
+          return;
         }
         // Direct CommonJS external templates still read the request/type
         // after the placement connection is cut out. Such modules may
@@ -389,7 +387,14 @@ impl ChunkGraph {
         if is_commonjs_external {
           module_identifier.hash(&mut hasher);
         }
-        visited_modules.insert(*module_identifier);
+        // Reuse the ordered list for short scans. Index it once it spills so
+        // large barrels don't scan all previous targets for every connection.
+        hash_modules.push(*module_identifier);
+        if let Some(set) = &mut visited_modules {
+          set.insert(*module_identifier);
+        } else if hash_modules.spilled() {
+          visited_modules = Some(hash_modules.iter().copied().collect());
+        }
         // The state above already covers the only runtime we would hash.
         if runtime.is_none_or(|runtime| runtime.len() == 1) {
           active_state.hash(&mut hasher);
@@ -410,11 +415,9 @@ impl ChunkGraph {
             true,
           );
         }
-        Some(module_identifier)
-      })
-      .collect::<SmallVec<[_; 4]>>();
+      });
 
-    for module_identifier in hash_modules {
+    for module_identifier in &hash_modules {
       let module = mg
         .module_by_identifier(module_identifier)
         .expect("should have module")

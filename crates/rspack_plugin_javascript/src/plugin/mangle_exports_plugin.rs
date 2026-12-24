@@ -14,26 +14,21 @@ use rspack_util::number_hash::{get_number_hash_combined_from_state, get_number_h
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::utils::mangle_exports::{
-  NUMBER_OF_IDENTIFIER_CONTINUATION_CHARS, NUMBER_OF_IDENTIFIER_START_CHARS, number_to_identifier,
+  CONTINUATION_BASE, START_BASE, START_CHARS, number_to_identifier,
 };
 
-const IDENTIFIER_START_CHARS: &[u8; NUMBER_OF_IDENTIFIER_START_CHARS as usize] =
-  b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$";
-const ALL_SINGLE_CHARS_MASK: u64 = (1u64 << NUMBER_OF_IDENTIFIER_START_CHARS) - 1;
+const ALL_SINGLE_CHARS_MASK: u64 = (1u64 << START_BASE) - 1;
 const SINGLE_CHAR_SALT_LIMIT: u64 = 10;
 const PROBES_PER_MULTI_CHAR_TIER: u64 = 8;
 
 #[inline]
 fn deterministic_tier_range_and_probes(tier: u32) -> (usize, Option<u64>) {
   if tier == 0 {
-    return (
-      NUMBER_OF_IDENTIFIER_START_CHARS as usize,
-      Some(SINGLE_CHAR_SALT_LIMIT),
-    );
+    return (START_BASE as usize, Some(SINGLE_CHAR_SALT_LIMIT));
   }
-  let mut range = NUMBER_OF_IDENTIFIER_START_CHARS as u64;
+  let mut range = START_BASE as u64;
   for _ in 0..tier {
-    range = range.saturating_mul(NUMBER_OF_IDENTIFIER_CONTINUATION_CHARS as u64);
+    range = range.saturating_mul(CONTINUATION_BASE as u64);
   }
   if range >= u32::MAX as u64 {
     (u32::MAX as usize, None)
@@ -44,9 +39,9 @@ fn deterministic_tier_range_and_probes(tier: u32) -> (usize, Option<u64>) {
 
 #[inline]
 fn single_char_atom(slot: usize) -> Atom {
-  debug_assert!(slot < IDENTIFIER_START_CHARS.len());
-  let bytes = [IDENTIFIER_START_CHARS[slot]];
-  // SAFETY: IDENTIFIER_START_CHARS only contains valid ASCII bytes.
+  debug_assert!(slot < START_CHARS.len());
+  let bytes = [START_CHARS[slot]];
+  // SAFETY: START_CHARS only contains valid ASCII bytes.
   let s = unsafe { std::str::from_utf8_unchecked(&bytes) };
   Atom::from(s)
 }
@@ -314,7 +309,8 @@ async fn optimize_code_generation(
       })
       .collect::<Vec<_>>();
 
-    let mut used_name_tasks = vec![];
+    let mut used_name_tasks =
+      Vec::with_capacity(batch.iter().map(|(changes, _)| changes.len()).sum());
     for (changes, nested_exports) in batch {
       used_name_tasks.extend(changes);
       queue.extend(nested_exports);
@@ -386,7 +382,7 @@ fn mangle_exports_info(
 
   if deterministic {
     mangleable_exports.sort_unstable_by(|a, b| compare_strings_numeric(a.name, b.name));
-    let single_char_range = NUMBER_OF_IDENTIFIER_START_CHARS as usize;
+    let single_char_range = START_BASE as usize;
 
     for export in mangleable_exports {
       let (mut tier, mut salt) =
@@ -410,8 +406,8 @@ fn mangle_exports_info(
             }
           } else {
             let name = number_to_identifier(id as u32);
-            if used_names.insert(Cow::Owned(name.clone())) {
-              break 'assign Atom::from(name);
+            if used_names.insert(Cow::Owned(name.as_str().to_owned())) {
+              break 'assign Atom::from(name.as_str());
             }
           }
         }
@@ -435,7 +431,7 @@ fn mangle_exports_info(
     used_exports.sort_unstable_by(|a, b| compare_strings_numeric(a.name, b.name));
     unused_exports.sort_unstable_by(|a, b| compare_strings_numeric(a.name, b.name));
 
-    let single_char_range = NUMBER_OF_IDENTIFIER_START_CHARS;
+    let single_char_range = START_BASE;
     let mut i = 0u32;
     for list in [used_exports, unused_exports] {
       for export_info in list {
@@ -449,7 +445,7 @@ fn mangle_exports_info(
           } else {
             let name = number_to_identifier(cur);
             if !used_names.contains(name.as_str()) {
-              break Atom::from(name);
+              break Atom::from(name.as_str());
             }
           }
         };

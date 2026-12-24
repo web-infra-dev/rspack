@@ -521,7 +521,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
     // Skip unreachable dynamic imports that are placed after a terminating
     // statement like `return` / `throw` (non top-level). This relies on
     // `parser.terminated` which mirrors webpack's `scope.terminated` logic.
-    if parser.terminated.is_some() && !parser.is_top_level_scope() {
+    if parser.terminated && !parser.is_top_level_scope() {
       return Some(true);
     }
 
@@ -711,9 +711,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
         let range = DependencyRange::from(import_call_span);
         let loc = parser.to_dependency_location(range);
         let mut block = AsyncDependenciesBlock::new(
-          *parser.module_identifier,
+          parser.next_block_id(),
           loc,
-          None,
           vec![BoxDependency::new(dep)],
           Some(param.string().to_owned()),
         );
@@ -723,8 +722,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
           chunk_prefetch,
           fetch_priority,
         )));
-        let block_idx = parser.next_block_idx();
-        parser.add_block(Box::new(block));
+        let block_idx = parser.add_block(Box::new(block));
         InnerGraphParserPlugin::on_usage(
           parser,
           InnerGraphUsageOperation::ImportDependency(dep_id),

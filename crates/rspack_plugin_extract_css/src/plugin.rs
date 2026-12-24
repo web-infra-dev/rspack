@@ -5,7 +5,6 @@ use std::{
 
 use cow_utils::CowUtils;
 use regex::Regex;
-use rspack_cacheable::cacheable;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   AssetInfo, Chunk, ChunkGraph, ChunkGroupUkey, ChunkKind, ChunkUkey, Compilation,
@@ -99,30 +98,6 @@ pub struct CssExtractOptions {
   pub enforce_relative: bool,
 }
 
-// impl PartialEq for CssExtractOptions {
-//   fn eq(&self, other: &Self) -> bool {
-//     let equal = self.ignore_order == other.ignore_order
-//       && self.insert == other.insert
-//       && self.attributes == other.attributes
-//       && self.link_type == other.link_type
-//       && self.runtime == other.runtime
-//       && self.pathinfo == other.pathinfo;
-
-//     if !equal {
-//       return false;
-//     }
-
-//     // TODO: function eq
-//     match (self.filename.template(), self.chunk_filename.template()) {
-//       (None, None) => return true,
-//       (None, Some(_)) => return false,
-//       (Some(_), None) => return false,
-//       (Some(a), Some(b)) => a == b,
-//     }
-//   }
-// }
-
-#[cacheable]
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum InsertType {
   Fn(String),
@@ -631,7 +606,7 @@ async fn runtime_requirement_in_tree(
 }
 
 #[plugin_hook(CompilationContentHash for PluginCssExtract)]
-async fn content_hash(
+fn content_hash(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
@@ -753,7 +728,7 @@ async fn render_manifest(
 }
 
 #[plugin_hook(NormalModuleFactoryParser for PluginCssExtract)]
-async fn nmf_parser(
+fn nmf_parser(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,

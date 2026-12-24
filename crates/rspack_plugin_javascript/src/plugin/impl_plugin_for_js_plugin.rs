@@ -446,6 +446,12 @@ async fn compilation(
   Ok(())
 }
 
+#[plugin_hook(rspack_core::CompilationAfterOptimizeChunkModules for JsPlugin)]
+async fn after_optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<()> {
+  compilation.narrow_chunk_loading();
+  Ok(())
+}
+
 #[plugin_hook(CompilationAdditionalTreeRuntimeRequirements for JsPlugin)]
 async fn additional_tree_runtime_requirements(
   &self,
@@ -496,7 +502,7 @@ async fn chunk_hash(
 }
 
 #[plugin_hook(CompilationContentHash for JsPlugin)]
-async fn content_hash(
+fn content_hash(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
@@ -676,6 +682,10 @@ impl Plugin for JsPlugin {
   }
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
+    ctx
+      .compilation_hooks
+      .after_optimize_chunk_modules
+      .tap(after_optimize_chunk_modules::new(self));
     ctx
       .compilation_hooks
       .additional_tree_runtime_requirements

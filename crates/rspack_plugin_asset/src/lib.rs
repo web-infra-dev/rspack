@@ -2,7 +2,6 @@ use std::borrow::Cow;
 
 use asset_exports_dependency::AssetExportsDependency;
 use rayon::prelude::*;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AssetBuildInfo, AssetGeneratorDataUrl, AssetGeneratorDataUrlFnCtx, AssetGeneratorImportMode,
   AssetInfo, AssetParserDataUrl, BoxDependency, BuildMetaDefaultObject, BuildMetaExportsType,
@@ -60,7 +59,6 @@ fn asset_import_binding(module: &dyn Module, compilation: &Compilation) -> Strin
   let digest = digest.encoded();
   format!("__rspack_asset_{digest}")
 }
-#[cacheable]
 #[derive(Debug, Clone)]
 enum DataUrlOptions {
   Inline(bool),
@@ -69,7 +67,6 @@ enum DataUrlOptions {
   Auto(Option<AssetParserDataUrl>),
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct AssetParserAndGenerator {
   emit: bool,
@@ -327,7 +324,6 @@ impl AssetParserAndGenerator {
 // Webpack's default parser.dataUrlCondition.maxSize
 const DEFAULT_MAX_SIZE: f64 = 8096.0;
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for AssetParserAndGenerator {
   fn source_types(&self, module: &dyn Module, module_graph: &ModuleGraph) -> &[SourceType] {

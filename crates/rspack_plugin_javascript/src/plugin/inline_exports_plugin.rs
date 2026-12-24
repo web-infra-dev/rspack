@@ -137,36 +137,39 @@ async fn optimize_dependencies(
       .par_iter()
       .filter_map(|exports_info| {
         let exports_info_data = exports_info.as_data(exports_info_artifact);
-        let export_list = {
-          // If there are other usage (e.g. `import { Kind } from './enum'; Kind;`) in any runtime,
-          // then we cannot inline this export.
-          if exports_info_data.other_exports_info().get_used(None) != UsageState::Unused {
-            return None;
+        // If there are other usage (e.g. `import { Kind } from './enum'; Kind;`) in any runtime,
+        // then we cannot inline this export.
+        if exports_info_data.other_exports_info().get_used(None) != UsageState::Unused {
+          return None;
+        }
+
+        let exports = exports_info_data.exports();
+        let mut export_list = None;
+        for export_info_data in exports.values() {
+          let do_inline = !export_info_data.has_used_name()
+            && export_info_data.can_inline() == Some(true)
+            && matches!(export_info_data.provided(), Some(ExportProvided::Provided));
+
+          let nested_exports_info = if export_info_data.exports_info_owned() {
+            let used = export_info_data.get_used(None);
+            if used == UsageState::OnlyPropertiesUsed || used == UsageState::Unused {
+              export_info_data.exports_info()
+            } else {
+              None
+            }
+          } else {
+            None
+          };
+          if do_inline || nested_exports_info.is_some() {
+            // Most lists stay empty. Reserve once on the first match to avoid
+            // reallocations when many exports need work.
+            export_list
+              .get_or_insert_with(|| Vec::with_capacity(exports.len()))
+              .push((export_info_data.id(), nested_exports_info, do_inline));
           }
-          exports_info_data
-            .exports()
-            .values()
-            .map(|export_info_data| {
-              let do_inline = !export_info_data.has_used_name()
-                && export_info_data.can_inline() == Some(true)
-                && matches!(export_info_data.provided(), Some(ExportProvided::Provided));
+        }
 
-              let nested_exports_info = if export_info_data.exports_info_owned() {
-                let used = export_info_data.get_used(None);
-                if used == UsageState::OnlyPropertiesUsed || used == UsageState::Unused {
-                  export_info_data.exports_info()
-                } else {
-                  None
-                }
-              } else {
-                None
-              };
-              (export_info_data.id(), nested_exports_info, do_inline)
-            })
-            .collect::<Vec<_>>()
-        };
-
-        Some((*exports_info, export_list))
+        export_list.map(|list| (*exports_info, list))
       })
       .collect::<FxHashMap<_, _>>();
 

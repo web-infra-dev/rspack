@@ -39,6 +39,19 @@ pub struct ESMImportDependencyParserPlugin;
 
 pub const ESM_SPECIFIER_TAG: &str = "_identifier__esm_specifier_tag__";
 
+// The dependency boxes these IDs. SmallVec::into_vec gives short inline
+// paths spare capacity that would immediately be shrunk again.
+fn into_import_ids(ids: AtomMembers) -> Vec<Atom> {
+  if ids.spilled() {
+    return ids.into_vec();
+  }
+  let mut result = Vec::with_capacity(ids.len());
+  for id in ids {
+    result.push(id);
+  }
+  result
+}
+
 fn is_esm_specifier_reference(
   parser: &mut JavascriptParser,
   for_name: &str,
@@ -87,7 +100,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     &self,
     parser: &mut JavascriptParser<'p>,
     import_decl: ImportDeclaration,
-    source: &str,
+    source: &Atom,
   ) -> Option<bool> {
     let ast = parser.ast.ast;
     parser.last_esm_import_order += 1;
@@ -97,12 +110,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let import_span = import_decl.span(ast);
     let resource_identifier =
       create_resource_identifier_for_esm_dependency(source, phase, attributes.as_ref());
-    let request = Atom::from(source);
-    if !import_decl.specifiers(ast).is_empty() {
-      parser.last_import_source = Some(request.clone());
-    }
     let dependency = ESMImportSideEffectDependency::new(
-      request,
+      source.clone(),
       parser.last_esm_import_order,
       import_span.into(),
       DependencyType::EsmImport,
@@ -248,7 +257,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       !parser.is_asi_position(expr_span.real_lo()),
       !parser.needs_space_before(range.start),
       range,
-      ids.into_vec(),
+      into_import_ids(ids),
       parser.in_tagged_template_tag,
       direct_import,
       namespace_import,
@@ -351,7 +360,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       !parser.is_asi_position(span.real_lo()),
       !parser.needs_space_before(range.start),
       range,
-      settings.ids.into_vec(),
+      into_import_ids(settings.ids),
       parser.in_tagged_template_tag,
       true,
       settings.namespace_import && referenced_properties_in_destructuring.is_some(),
@@ -373,7 +382,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       && let Some(symbol) = parser.ast.semantic.reference(reference).symbol
       && let Some(&name) = keys.get(&symbol)
     {
-      dep.computed_export = Some(Atom::from(name));
+      dep.set_computed_export(Atom::from(name));
       dep.namespace_object_as_context = is_call;
     }
     let dep_id = *dep.id();
@@ -435,7 +444,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       !parser.is_asi_position(call_expr.span(ast).real_lo()),
       !parser.needs_space_before(range.start),
       range,
-      ids.into_vec(),
+      into_import_ids(ids),
       true,
       direct_import,
       ns_access,
@@ -508,7 +517,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .destructuring_assignment_properties
       .get(&member_expr.span(ast))
       .cloned();
-    let dep = ESMImportSpecifierDependency::new(
+    let mut dep = ESMImportSpecifierDependency::new(
       settings.source,
       settings.name,
       settings.source_order,
@@ -516,7 +525,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       !parser.is_asi_position(member_expr.span(ast).real_lo()),
       !parser.needs_space_before(range.start),
       range,
-      ids.into_vec(),
+      into_import_ids(ids),
       false,
       false, // x.xx()
       ns_access,
@@ -527,6 +536,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.resource_identifier,
       parser.to_dependency_location(range),
     );
+    // Keep `ns.x` as a namespace property, but leave `ns.obj.x` alone.
+    dep.namespace_object_as_context =
+      ns_access && members.len() == 1 && parser.member_write_target == Some(span);
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));

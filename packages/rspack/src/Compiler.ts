@@ -24,6 +24,7 @@ import type { CompilationParams } from './Compilation';
 import { Compilation, getCompilationByBinding } from './Compilation';
 import { ContextModuleFactory } from './ContextModuleFactory';
 import { bindingHelpers } from './util/bindingHelpers';
+import { getOwnerThreadId } from './worker/pool';
 import type {
   EntryNormalized,
   Falsy,
@@ -41,10 +42,7 @@ import type {
 import ExecuteModulePlugin from './ExecuteModulePlugin';
 import ConcurrentCompilationError from './error/ConcurrentCompilationError';
 import * as rspackExports from './exports';
-import {
-  ThreadsafeInputNodeFS,
-  ThreadsafeIntermediateNodeFS,
-} from './FileSystem';
+import { ThreadsafeInputNodeFS, ThreadsafeOutputNodeFS } from './FileSystem';
 import type { FileSystemInfoEntry } from './FileSystemInfo';
 import type { rspack } from './index';
 import Cache from './lib/Cache';
@@ -153,7 +151,7 @@ class Compiler {
 
   #moduleExecutionResultsMap: Map<number, ModuleExecutionResult>;
 
-  #nonSkippableRegisters: binding.RegisterJsTapKind[];
+  #lastHooksVersion?: number;
   #registers?: binding.RegisterJsTaps;
 
   #ruleSet: RuleSetCompiler;
@@ -224,7 +222,6 @@ class Compiler {
 
     this.#builtinPlugins = [];
 
-    this.#nonSkippableRegisters = [];
     this.#moduleExecutionResultsMap = new Map();
 
     this.#ruleSet = new RuleSetCompiler();
@@ -906,6 +903,8 @@ class Compiler {
       compilation.name = this.name;
     }
 
+    // A new compilation has fresh hooks even if no taps were added.
+    this.#lastHooksVersion = undefined;
     this.#compilation = compilation;
     return compilation;
   }
@@ -978,9 +977,7 @@ class Compiler {
         this.#registers,
         getOutputFileSystemForBinding(this.#outputFileSystem),
         this.intermediateFileSystem
-          ? ThreadsafeIntermediateNodeFS.__to_binding(
-              this.intermediateFileSystem,
-            )
+          ? ThreadsafeOutputNodeFS.__to_binding(this.intermediateFileSystem)
           : undefined,
         inputFileSystem,
         ResolverFactory.__to_binding(this.resolverFactory),
@@ -994,6 +991,7 @@ class Compiler {
         },
         Cache.__to_binding(this.cache),
         bindingHelpers,
+        getOwnerThreadId(),
       );
       compilerByBinding.set(this.#instance, this);
 
@@ -1060,25 +1058,19 @@ class Compiler {
   }
 
   #updateNonSkippableRegisters() {
+    const version = liteTapable.getHooksVersion();
+    if (version === this.#lastHooksVersion) return;
+
     const kinds: binding.RegisterJsTapKind[] = [];
     for (const { getHook, getHookMap, registerKind } of Object.values(
       this.#registers!,
     )) {
-      const get = getHook ?? getHookMap;
-      const hookOrMap = get();
-      if (hookOrMap.isUsed()) {
+      if ((getHook ?? getHookMap)().isUsed()) {
         kinds.push(registerKind);
       }
     }
-    if (
-      this.#nonSkippableRegisters.length !== kinds.length ||
-      this.#nonSkippableRegisters.some((kind, index) => kind !== kinds[index])
-    ) {
-      this.#getInstance((_error, instance) => {
-        instance!.setNonSkippableRegisters(kinds);
-        this.#nonSkippableRegisters = kinds;
-      });
-    }
+    this.#instance!.setNonSkippableRegisters(kinds);
+    this.#lastHooksVersion = version;
   }
 
   #decorateJsTaps(jsTaps: binding.JsTap[]) {

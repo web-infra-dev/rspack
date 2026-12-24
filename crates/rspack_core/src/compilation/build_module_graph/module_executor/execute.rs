@@ -367,7 +367,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
     // replace code_generation_results is the same reason
     compilation.build_chunk_graph_artifact.chunk_graph = chunk_graph;
 
-    create_module_hashes(&mut compilation, modules.clone()).await?;
+    create_module_hashes(&mut compilation, modules.iter().copied().collect()).await?;
 
     code_generation(&mut compilation, modules.clone()).await?;
     let plugin_driver = compilation.plugin_driver.clone();

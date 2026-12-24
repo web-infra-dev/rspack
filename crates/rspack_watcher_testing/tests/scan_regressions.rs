@@ -816,3 +816,101 @@ async fn initial_context_scan_new_empty_subdir_advances_context_safe_time() {
   );
   assert_context_safe_time_ge(&harness, &templates, start, "parent context");
 }
+
+#[tokio::test]
+async fn attach_during_incremental_scan_reports_cached_file_change() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize tempdir")
+    .assert_utf8();
+  let dir = root.join("dir");
+  let a = dir.join("a.js");
+  let b = dir.join("b.js");
+  let marker = dir.join("scan-marker");
+  fs::create_dir(&dir).expect("create dir");
+
+  let older_start = tick_start(40, 40).await;
+  let file_mtime = SystemTime::now();
+  write_with_mtime(&a, "a", file_mtime);
+  write_with_mtime(&b, "b", file_mtime);
+  fs::write(&marker, "ready").expect("write marker");
+
+  let entered = Arc::new(Notify::new());
+  let release = Arc::new(Notify::new());
+  let marker_checks = Arc::new(AtomicUsize::new(0));
+  let marker_target = marker.clone();
+  let entered_cb = Arc::clone(&entered);
+  let release_cb = Arc::clone(&release);
+  let checks_cb = Arc::clone(&marker_checks);
+
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |candidate: String| {
+    let pause =
+      Path::new(&candidate) == marker_target && checks_cb.fetch_add(1, Ordering::AcqRel) == 1;
+    let entered = Arc::clone(&entered_cb);
+    let release = Arc::clone(&release_cb);
+    Box::pin(async move {
+      if pause {
+        entered.notify_one();
+        release.notified().await;
+      }
+      false
+    })
+  }));
+
+  let harness = Arc::new(ScanHarness::new(ignored, false));
+  let dir_p = intern(&dir);
+  let a_p = intern(&a);
+  let b_p = intern(&b);
+
+  let _ = scan_file(&harness, a_p, file_mtime).await;
+
+  let h_scan = Arc::clone(&harness);
+  let dir_scan = dir_p.clone();
+  let incremental = tokio::spawn(async move {
+    h_scan
+      .scan_directory_tree(vec![dir_scan], false, None)
+      .await
+  });
+
+  tokio::time::timeout(Duration::from_secs(4), entered.notified())
+    .await
+    .expect("incremental scan pauses at scan-marker");
+
+  let delta_entry = harness
+    .update(
+      (vec![b_p.clone()], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      older_start,
+    )
+    .await
+    .expect("attach b.js during active incremental scan");
+  assert!(
+    has_event(&delta_entry.attach_events, &b_p, FsEventKind::Change),
+    "attach of cached file during active incremental scan must emit Change: {:?}",
+    delta_entry.attach_events
+  );
+
+  let delta_dir = harness
+    .update(
+      (vec![], vec![]),
+      (vec![dir_p.clone()], vec![]),
+      (vec![], vec![]),
+      older_start,
+    )
+    .await
+    .expect("attach dir during active incremental scan");
+  assert!(
+    has_event(&delta_dir.attach_events, &b_p, FsEventKind::Change),
+    "attach of initialized dir during active incremental scan must emit Change for cached file: {:?}",
+    delta_dir.attach_events
+  );
+
+  release.notify_one();
+  let _ = tokio::time::timeout(Duration::from_secs(4), incremental)
+    .await
+    .expect("incremental scan completes")
+    .expect("incremental scan join succeeds");
+}

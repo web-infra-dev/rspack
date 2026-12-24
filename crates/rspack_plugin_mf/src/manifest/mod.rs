@@ -85,6 +85,23 @@ impl ModuleFederationManifestPlugin {
     Self::new_inner(options)
   }
 }
+fn remote_entry_type(compilation: &Compilation, container_name: &str) -> String {
+  let library = compilation
+    .entries
+    .get(container_name)
+    .and_then(|entry| entry.options.library.as_ref())
+    .or(compilation.options.output.library.as_ref());
+  manifest_library_type(library.map(|library| library.library_type.as_str()))
+}
+
+fn manifest_library_type(library_type: Option<&str>) -> String {
+  match library_type {
+    Some("modern-module") => "module".to_string(),
+    Some("var") | None => "global".to_string(),
+    Some(library_type) => library_type.to_string(),
+  }
+}
+
 fn get_remote_entry_name(compilation: &Compilation, container_name: &str) -> Option<String> {
   let chunk_group_ukey = compilation
     .build_chunk_graph_artifact
@@ -240,12 +257,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     remoteEntry: RemoteEntryMeta {
       name: entry_name.clone(),
       path: String::new(),
-      r#type: compilation
-        .options
-        .output
-        .library
-        .as_ref()
-        .map_or_else(|| "global".to_string(), |l| l.library_type.clone()),
+      r#type: remote_entry_type(compilation, &container_name),
     },
     r#type: None,
   };
@@ -432,9 +444,7 @@ fn emit_manifest_assets(
           let expose_file_key = strip_ext(import);
           let expose_layer = options.layer.clone();
           let expose_identity = ExposeIdentity::new(expose_key, expose_layer.as_deref());
-          let expose_block = blocks
-            .get(index)
-            .and_then(|block_id| module_graph.block_by_id(block_id));
+          let expose_block = blocks.get(index);
           for (import_index, import) in options.import.iter().enumerate() {
             if import.is_empty() {
               continue;
@@ -482,12 +492,12 @@ fn emit_manifest_assets(
           });
           expose.import = expose_file_key;
 
-          if let Some(block_id) = blocks.get(index)
+          if let Some(block) = expose_block
             && let Some(chunk_group) = compilation
               .build_chunk_graph_artifact
               .chunk_graph
               .get_block_chunk_group(
-                block_id,
+                &block.identifier(),
                 &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
               )
           {
@@ -956,5 +966,29 @@ impl Plugin for ModuleFederationManifestPlugin {
       .process_assets
       .tap(process_assets::new(self));
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::manifest_library_type;
+
+  #[test]
+  fn modern_module_is_reported_as_module() {
+    assert_eq!(manifest_library_type(Some("modern-module")), "module");
+  }
+
+  #[test]
+  fn var_and_missing_library_are_reported_as_global() {
+    assert_eq!(manifest_library_type(Some("var")), "global");
+    assert_eq!(manifest_library_type(None), "global");
+  }
+
+  #[test]
+  fn other_library_types_are_passed_through() {
+    assert_eq!(
+      manifest_library_type(Some("commonjs-module")),
+      "commonjs-module"
+    );
   }
 }

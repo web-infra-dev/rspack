@@ -12,12 +12,12 @@ impl ValueCacheVersions {
     self.0.insert(key, value);
   }
 
-  pub fn has_diff(&self, value_dependencies: &HashMap<String, String>) -> bool {
+  pub fn has_diff(&self, value_dependencies: &HashMap<Box<str>, Box<str>>) -> bool {
     for (key, value) in value_dependencies {
       let Some(current) = self.get(key) else {
         return true;
       };
-      if value != current {
+      if value.as_ref() != current {
         return true;
       }
     }

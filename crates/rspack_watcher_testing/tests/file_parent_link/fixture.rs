@@ -141,6 +141,10 @@ impl Watch<'_> {
       .await;
   }
 
+  pub async fn refresh(&self) {
+    self.subscribe(&[], SystemTime::now(), None).await;
+  }
+
   async fn next(&mut self, step: &str) -> Batch {
     timeout(Duration::from_secs(5), self.rx.recv())
       .await
@@ -151,6 +155,23 @@ impl Watch<'_> {
   pub async fn changed(&mut self, files: &[&str], step: &str) {
     let expected = (self.fixture.paths(files), FxHashSet::default());
     assert_eq!(self.next(step).await, expected, "{step}");
+  }
+
+  pub async fn changed_eventually(&mut self, files: &[&str], step: &str) {
+    let expected = self.fixture.paths(files);
+    let mut seen = FxHashSet::default();
+    while seen.len() < expected.len() {
+      let (changed, removed) = self.next(step).await;
+      assert!(removed.is_empty(), "{step}: unexpected removal {removed:?}");
+      for path in changed {
+        assert!(
+          expected.contains(&path),
+          "{step}: unexpected change {path:?} (expected {expected:?})"
+        );
+        seen.insert(path);
+      }
+    }
+    assert_eq!(seen, expected, "{step}");
   }
 
   pub async fn compare(&mut self, fresh: &mut Self, file: &str, step: &str) {
