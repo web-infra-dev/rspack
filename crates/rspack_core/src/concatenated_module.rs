@@ -695,12 +695,12 @@ impl ConcatenatedModule {
     // the root's pure exports so concatenation cannot reactivate unused imports.
     build_info.side_effects_free = root_module.build_info().side_effects_free.clone();
 
-    // Groups are built in parallel. Split only large groups further and keep
-    // external dependencies in module order.
+    // Keep tiny groups on one worker, but allow a group with many external
+    // imports to split even when it has relatively few modules.
     let external_dependencies = self
       .modules
       .par_iter()
-      .with_min_len(64)
+      .with_min_len(8)
       .flat_map_iter(|item| {
         let module = module_graph
           .module_by_identifier(&item.id)
