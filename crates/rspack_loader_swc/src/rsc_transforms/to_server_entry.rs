@@ -91,7 +91,7 @@ pub fn to_server_entry(module: &NormalModule) -> Result<Option<String>> {
   }
 
   let build_info = module.build_info();
-  let Some(rsc) = build_info.rsc.as_ref() else {
+  let Some(rsc) = build_info.js().and_then(|js| js.rsc()) else {
     return Ok(None);
   };
 

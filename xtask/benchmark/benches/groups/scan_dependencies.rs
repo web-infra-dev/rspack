@@ -262,6 +262,7 @@ impl PreparedScanDependenciesBenchmarkCase<'_> {
       &mut iteration_state.semicolons,
       &mut iteration_state.parser_plugins,
       std::mem::take(&mut iteration_state.parse_meta),
+      None,
       &self.parser_runtime_requirements,
     )
     .unwrap_or_else(|diagnostics| {

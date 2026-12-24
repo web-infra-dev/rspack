@@ -253,8 +253,14 @@ async fn finish_modules(
 
   let module_graph = compilation.get_module_graph();
   for (module_identifier, module) in module_graph.modules() {
-    let build_info = module.build_info();
-    if build_info.deferred_pure_checks.is_empty() {
+    let Some(deferred_pure_checks) = module
+      .build_info()
+      .js()
+      .and_then(|js| js.deferred_pure_checks())
+    else {
+      continue;
+    };
+    if deferred_pure_checks.is_empty() {
       continue;
     }
 
@@ -262,8 +268,7 @@ async fn finish_modules(
 
     let has_impure_deferred_check =
       // find the first deferred pure check that resolves to an impure target
-      build_info
-        .deferred_pure_checks
+      deferred_pure_checks
         .iter()
         .any(|deferred_check| {
           deferred_pure_check_is_impure(
@@ -331,8 +336,11 @@ async fn optimize_dependencies(
             Some(ExportProvided::NotProvided)
           ))
         .then(|| {
-          module_graph
-            .module_identifier_by_dependency_id(&module.build_info().all_star_exports[0])
+          module
+            .build_info()
+            .js()
+            .and_then(|js| js.all_star_exports().first())
+            .and_then(|dep_id| module_graph.module_identifier_by_dependency_id(dep_id))
             .copied()
         })
         .flatten();
@@ -552,10 +560,12 @@ fn do_optimize_connection(
 }
 
 fn has_single_star_reexport(module: &dyn Module) -> bool {
-  let build_info = module.build_info();
+  let Some(js) = module.build_info().js() else {
+    return false;
+  };
   // `export *` never forwards `default`, so a default export does not change what star consumers see.
-  build_info.all_star_exports.len() == 1
-    && build_info
+  js.all_star_exports().len() == 1
+    && js
       .esm_named_exports
       .iter()
       .all(|name| *name == *JS_DEFAULT_KEYWORD)

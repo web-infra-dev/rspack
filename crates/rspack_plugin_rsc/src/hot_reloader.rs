@@ -68,7 +68,7 @@ fn collect_changed_server_components(
   }
   visited_modules.insert(module_identifier);
 
-  if let Some(rsc) = module.build_info().rsc.as_ref()
+  if let Some(rsc) = module.build_info().js().and_then(|js| js.rsc())
     && rsc.module_type == RscModuleType::Client
   {
     return;

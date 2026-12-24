@@ -168,3 +168,79 @@ where
     }
   }
 }
+
+// for OnceBox
+impl<O, A> ArchiveWith<once_cell::race::OnceBox<O>> for AsInner<A>
+where
+  A: ArchiveWith<O>,
+{
+  type Archived = ArchivedOption<<A as ArchiveWith<O>>::Archived>;
+  type Resolver = Option<<A as ArchiveWith<O>>::Resolver>;
+
+  fn resolve_with(
+    field: &once_cell::race::OnceBox<O>,
+    resolver: Self::Resolver,
+    out: Place<Self::Archived>,
+  ) {
+    match resolver {
+      None => {
+        let out = unsafe { out.cast_unchecked::<ArchivedOptionVariantNone>() };
+        munge!(let ArchivedOptionVariantNone(tag) = out);
+        tag.write(ArchivedOptionTag::None);
+      }
+      Some(resolver) => {
+        let out = unsafe {
+          out.cast_unchecked::<ArchivedOptionVariantSome<<A as ArchiveWith<O>>::Archived>>()
+        };
+        munge!(let ArchivedOptionVariantSome(tag, out_value) = out);
+        tag.write(ArchivedOptionTag::Some);
+
+        let value = if let Some(value) = field.get() {
+          value
+        } else {
+          unsafe {
+            core::hint::unreachable_unchecked();
+          }
+        };
+
+        A::resolve_with(value, resolver, out_value);
+      }
+    }
+  }
+}
+
+impl<A, O, S> SerializeWith<once_cell::race::OnceBox<O>, S> for AsInner<A>
+where
+  S: Fallible + ?Sized,
+  A: ArchiveWith<O> + SerializeWith<O, S>,
+{
+  fn serialize_with(
+    field: &once_cell::race::OnceBox<O>,
+    s: &mut S,
+  ) -> Result<Self::Resolver, S::Error> {
+    Ok(match field.get() {
+      Some(inner) => Some(A::serialize_with(inner, s)?),
+      None => None,
+    })
+  }
+}
+
+impl<A, O, D>
+  DeserializeWith<ArchivedOption<<A as ArchiveWith<O>>::Archived>, once_cell::race::OnceBox<O>, D>
+  for AsInner<A>
+where
+  D: Fallible + ?Sized,
+  A: ArchiveWith<O> + DeserializeWith<<A as ArchiveWith<O>>::Archived, O, D>,
+{
+  fn deserialize_with(
+    field: &ArchivedOption<<A as ArchiveWith<O>>::Archived>,
+    d: &mut D,
+  ) -> Result<once_cell::race::OnceBox<O>, D::Error> {
+    match field {
+      ArchivedOption::Some(value) => Ok(once_cell::race::OnceBox::with_value(Box::new(
+        A::deserialize_with(value, d)?,
+      ))),
+      ArchivedOption::None => Ok(once_cell::race::OnceBox::new()),
+    }
+  }
+}

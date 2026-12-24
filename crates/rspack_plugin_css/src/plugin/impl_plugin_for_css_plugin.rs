@@ -7,12 +7,12 @@ use rspack_collections::IdentifierMap;
 use rspack_core::{
   AssetInfo, BoxModule, Chunk, ChunkGraph, ChunkKind, ChunkUkey, Compilation,
   CompilationContentHash, CompilationId, CompilationParams, CompilationRenderManifest,
-  CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssModuleRenderCondition,
-  DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
-  ModuleRuleEffect, ModuleType, NormalModuleCreateData, NormalModuleFactoryAfterResolve,
-  NormalModuleFactoryModule, ParserAndGenerator, PathData, Plugin, PublicPath, RenderManifestEntry,
-  RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
-  css_module_render_conditions_identifier, get_css_chunk_filename_template, is_source_equal,
+  CompilationRuntimeRequirementInTree, CompilerCompilation, DependencyType, ManifestAssetType,
+  Module, ModuleFactoryCreateData, ModuleGraph, ModuleRuleEffect, ModuleType,
+  NormalModuleCreateData, NormalModuleFactoryAfterResolve, NormalModuleFactoryModule,
+  ParserAndGenerator, PathData, Plugin, PublicPath, RenderManifestEntry, RuntimeGlobals,
+  RuntimeModule, RuntimeModuleExt, SourceType, css_module_render_conditions_identifier,
+  get_css_chunk_filename_template, is_source_equal,
   rspack_sources::{BoxSource, CachedSource, ReplaceSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
@@ -332,6 +332,10 @@ async fn normal_module_factory_module(
   _create_data: &NormalModuleCreateData,
   module: &mut BoxModule,
 ) -> Result<()> {
+  if !module.module_type().is_css_like() {
+    return Ok(());
+  }
+
   let Some(dependency) = data.dependencies.first() else {
     return Ok(());
   };
@@ -346,14 +350,9 @@ async fn normal_module_factory_module(
     return Ok(());
   }
 
-  let css_build_info = module
-    .build_result_mut()
-    .build_info_mut()
-    .css
-    .get_or_insert_with(|| Box::new(CssBuildInfo::default()));
+  let css_build_info = module.build_result_mut().build_info_mut().css_mut();
   css_build_info.inherited_render_conditions =
     import.map_or_default(|dep| dep.render_conditions().cloned().collect());
-  css_build_info.render_condition = CssModuleRenderCondition::default();
   css_build_info.export_type = export_type;
   css_build_info.css_import_dependency = import.is_some();
 

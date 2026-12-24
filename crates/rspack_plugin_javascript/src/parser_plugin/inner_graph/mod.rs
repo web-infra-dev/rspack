@@ -17,7 +17,7 @@ fn module_has_side_effects_free_export(
 ) -> Option<bool> {
   let module = module_graph.module_by_identifier(module_identifier)?;
   let build_info = module.build_info();
-  let side_effects_free = build_info.side_effects_free.as_ref()?;
+  let side_effects_free = build_info.js()?.side_effects_free()?;
   Some(side_effects_free.contains(atom))
 }
 

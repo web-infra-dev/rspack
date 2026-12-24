@@ -5,11 +5,12 @@ mod util;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, BuildInfo, BuildMeta, CompilerOptions,
   DependencyCodeGenerationRef, FactoryMeta, ModuleIdentifier, ModuleLayer, ModuleType, ParseMeta,
-  ParserOptions, ResourceData, SideEffectsBailoutItemWithSpan, ValueCacheVersions,
+  ParserOptions, ResourceData, SideEffectsBailoutItemWithSpan, TSEnumValue, ValueCacheVersions,
 };
 use rspack_error::Diagnostic;
+use rspack_intern::Atom;
 use rspack_util::swc::RspackComments;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use swc_next_ecma_ast::{Ast, Program};
 use swc_next_ecma_semantic::Semantic;
 
@@ -61,6 +62,7 @@ pub fn scan_dependencies(
   semicolons: &mut FxHashSet<u32>,
   parser_plugins: &mut Vec<BoxJavascriptParserPlugin>,
   parse_meta: ParseMeta,
+  exported_ts_enums: Option<FxHashMap<Atom, TSEnumValue>>,
   parser_runtime_requirements: &ParserRuntimeRequirementsData,
 ) -> Result<ScanDependenciesResult, Vec<Diagnostic>> {
   let javascript_options = module_parser_options
@@ -92,6 +94,7 @@ pub fn scan_dependencies(
     build_info,
     semicolons,
     parse_meta,
+    exported_ts_enums,
     parser_runtime_requirements,
   );
 

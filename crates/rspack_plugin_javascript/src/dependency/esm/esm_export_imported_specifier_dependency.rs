@@ -104,12 +104,15 @@ impl ESMExportImportedSpecifierDependency {
 
   // Because it is shared by multiply ESMExportImportedSpecifierDependency, so put it to `BuildInfo`
   pub fn active_exports<'a>(&self, module_graph: &'a ModuleGraph) -> &'a HashSet<Atom> {
-    &module_graph
+    static EMPTY_ESM_NAMED_EXPORTS: std::sync::LazyLock<HashSet<Atom>> =
+      std::sync::LazyLock::new(HashSet::default);
+    module_graph
       .get_parent_module(&self.id)
       .and_then(|ident| module_graph.module_by_identifier(ident))
       .expect("should have mgm")
       .build_info()
-      .esm_named_exports
+      .js()
+      .map_or(&EMPTY_ESM_NAMED_EXPORTS, |js| &js.esm_named_exports)
   }
 
   // Because it is shared by multiply ESMExportImportedSpecifierDependency, so put it to `BuildInfo`
@@ -120,7 +123,13 @@ impl ESMExportImportedSpecifierDependency {
     let module = module_graph
       .get_parent_module(&self.id)
       .and_then(|ident| module_graph.module_by_identifier(ident))?;
-    Some((module.identifier(), &module.build_info().all_star_exports))
+    Some((
+      module.identifier(),
+      module
+        .build_info()
+        .js()
+        .map_or(&[][..], |js| js.all_star_exports()),
+    ))
   }
 
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {

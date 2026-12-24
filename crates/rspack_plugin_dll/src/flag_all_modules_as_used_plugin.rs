@@ -86,15 +86,17 @@ async fn build_module(
     side_effect_free: Some(false),
   });
 
-  let build_info = module.build_result_mut().build_info_mut();
-  if build_info.module_concatenation_bailout.is_none() {
-    // webpack avoid those modules be concatenated using add a virtual module_graph_connection.
-    // see: https://github.com/webpack/webpack/blob/4b4ca3bb53f36a5b8fc6bc1bd976ed7af161bd80/lib/FlagAllModulesAsUsedPlugin.js#L42
-    // Rspack need incremental build, so we should not add virtual connection to module.
-    // We can add a bail reason to avoid those modules be concatenated.
-    build_info.module_concatenation_bailout = Some(ModuleConcatenationBailout::ReferencedBy(
-      self.explanation.clone(),
-    ));
+  if module.module_type().is_js_like() {
+    let js = module.build_result_mut().build_info_mut().js_mut();
+    if js.module_concatenation_bailout().is_none() {
+      // webpack avoid those modules be concatenated using add a virtual module_graph_connection.
+      // see: https://github.com/webpack/webpack/blob/4b4ca3bb53f36a5b8fc6bc1bd976ed7af161bd80/lib/FlagAllModulesAsUsedPlugin.js#L42
+      // Rspack need incremental build, so we should not add virtual connection to module.
+      // We can add a bail reason to avoid those modules be concatenated.
+      js.extras_mut().module_concatenation_bailout = Some(
+        ModuleConcatenationBailout::ReferencedBy(self.explanation.clone()),
+      );
+    }
   }
 
   Ok(())

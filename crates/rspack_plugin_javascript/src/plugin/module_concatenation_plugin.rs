@@ -88,7 +88,11 @@ fn get_unknown_empty_commonjs_candidates(
     .filter_map(|module_id| {
       let module = module_graph.module_by_identifier(module_id)?;
       // Most modules never qualify. Avoid export and incoming-edge analysis for those modules.
-      if module.build_info().module_exports_accessed != Some(false)
+      if module
+        .build_info()
+        .js()
+        .and_then(|js| js.module_exports_accessed)
+        != Some(false)
         || !module.module_type().is_js_auto()
         || module.build_meta().esm()
         || !module.build_info().strict
@@ -1486,7 +1490,8 @@ impl ModuleConcatenationPlugin {
               .module_by_identifier(module)
               .expect("should have module")
               .build_info()
-              .all_star_exports
+              .js()
+              .map_or(&[][..], |js| js.all_star_exports())
               .iter()
               .any(|dependency| {
                 ignorable_dynamic_star_export_dependencies.contains(dependency)

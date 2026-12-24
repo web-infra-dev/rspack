@@ -283,7 +283,12 @@ fn collect_pure_annotations(
 }
 
 fn mark_side_effects_free(parser: &mut JavascriptParser, name: &str, export_name: Option<&str>) {
-  let side_effects_free = parser.build_info.side_effects_free.get_or_insert_default();
+  let side_effects_free = parser
+    .build_info
+    .js_mut()
+    .extras_mut()
+    .side_effects_free
+    .get_or_insert_default();
   side_effects_free.insert(Atom::from(name));
   if let Some(export_name) = export_name {
     side_effects_free.insert(Atom::from(export_name));
@@ -302,8 +307,8 @@ fn already_marked_or_duplicate(
     .is_some_and(|symbol| parser.ast.semantic.declarations(symbol).len() > 1)
     || parser
       .build_info
-      .side_effects_free
-      .as_ref()
+      .js()
+      .and_then(|js| js.side_effects_free())
       .is_some_and(|side_effects_free| side_effects_free.contains(name))
 }
 
@@ -431,8 +436,14 @@ fn mark_auto_side_effects_free_program(
 #[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for SideEffectsParserPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, program: Program) -> Option<bool> {
-    parser.build_info.side_effects_free = None;
-    parser.build_info.deferred_pure_checks.clear();
+    if let Some(extras) = parser
+      .build_info
+      .as_js_mut()
+      .and_then(|js| js.as_extras_mut())
+    {
+      extras.side_effects_free = None;
+      extras.deferred_pure_checks.clear();
+    }
 
     if self.analyze_side_effects_free {
       let ast = parser.ast.ast;
@@ -440,6 +451,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for SideEffectsParserPlugin {
       if !detected.is_empty() {
         parser
           .build_info
+          .js_mut()
+          .extras_mut()
           .side_effects_free
           .get_or_insert_default()
           .extend(detected);
@@ -455,6 +468,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for SideEffectsParserPlugin {
         if !defined.is_empty() {
           parser
             .build_info
+            .js_mut()
+            .extras_mut()
             .side_effects_free
             .get_or_insert_default()
             .extend(defined);
@@ -464,14 +479,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for SideEffectsParserPlugin {
       loop {
         let previous_len = parser
           .build_info
-          .side_effects_free
-          .as_ref()
+          .js()
+          .and_then(|js| js.side_effects_free())
           .map_or(0, |side_effects_free| side_effects_free.len());
         mark_auto_side_effects_free_program(parser, self.analyze_side_effects_free, program);
         let next_len = parser
           .build_info
-          .side_effects_free
-          .as_ref()
+          .js()
+          .and_then(|js| js.side_effects_free())
           .map_or(0, |side_effects_free| side_effects_free.len());
         if next_len == previous_len {
           break;
@@ -533,7 +548,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for SideEffectsParserPlugin {
     }
     let mut not_defined = Vec::new();
     if let Some(configured) = &parser.javascript_options.side_effects_free {
-      let defined = parser.build_info.side_effects_free.as_ref();
+      let defined = parser.build_info.js().and_then(|js| js.side_effects_free());
       for name in configured {
         if !defined.is_some_and(|defined| defined.contains(name)) {
           not_defined.push(name.as_str());
@@ -542,7 +557,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for SideEffectsParserPlugin {
       not_defined.sort_unstable();
     }
     if !not_defined.is_empty() {
-      if let Some(side_effects_free) = parser.build_info.side_effects_free.as_mut() {
+      if let Some(side_effects_free) = parser
+        .build_info
+        .as_js_mut()
+        .and_then(|js| js.as_extras_mut())
+        .and_then(|extras| extras.side_effects_free.as_mut())
+      {
         for name in &not_defined {
           side_effects_free.remove(*name);
         }
@@ -579,6 +599,8 @@ fn process_deferred_callees(parser: &mut JavascriptParser, callees: Vec<(Atom, S
     if let Some(deferred_check) = try_extract_deferred_check(parser, &callee, span) {
       parser
         .build_info
+        .js_mut()
+        .extras_mut()
         .deferred_pure_checks
         .insert(deferred_check);
     } else {
@@ -604,8 +626,8 @@ fn resolve_explicit_side_effects_free_callee(
 ) -> ExplicitSideEffectsFreeCallee {
   let is_marked = parser
     .build_info
-    .side_effects_free
-    .as_ref()
+    .js()
+    .and_then(|js| js.side_effects_free())
     .is_some_and(|side_effects_free| side_effects_free.contains(ident));
   if !is_marked {
     return ExplicitSideEffectsFreeCallee::NotMarked;

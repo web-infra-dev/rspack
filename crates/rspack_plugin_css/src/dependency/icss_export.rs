@@ -124,7 +124,7 @@ impl Dependency for CssIcssExportDependency {
     let can_mangle = self.can_mangle?;
     let module = mg.module_by_identifier(mg.get_parent_module(&self.id)?)?;
     let build_info = module.build_info();
-    let css = build_info.css.as_deref()?;
+    let css = build_info.css()?;
     let exports = export_locals_convention(&self.name, css.exports_convention)
       .filter(|name| css.exports.get(name.as_str()) == Some(&self.id))
       .map(|name| {

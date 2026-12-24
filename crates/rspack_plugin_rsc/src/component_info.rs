@@ -436,7 +436,7 @@ fn get_actions_from_build_info(module: &dyn Module) -> Option<&IndexAtomMap<Atom
 }
 
 fn get_module_rsc_information(module: &dyn Module) -> Option<&RscMeta> {
-  module.build_info().rsc.as_deref()
+  module.build_info().js().and_then(|js| js.rsc())
 }
 
 fn is_client_component_entry_module(module: &dyn Module) -> bool {

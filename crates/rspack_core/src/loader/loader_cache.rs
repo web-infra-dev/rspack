@@ -268,8 +268,12 @@ pub(crate) async fn before_normal_chain(
   if context.additional_data().is_some()
     || !context.parse_meta.is_empty()
     || has_assets_or_extras(context.context.module.build_info())
-    || context.context.module.build_info().isolated_dts.is_some()
-    || context.context.module.build_info().rsc.is_some()
+    || context
+      .context
+      .module
+      .build_info()
+      .js()
+      .is_some_and(|js| js.isolated_dts().is_some() || js.rsc().is_some())
   {
     return Ok(LoaderCacheAction::Disabled);
   }
@@ -329,8 +333,16 @@ pub(crate) async fn before_normal_chain(
     context.add_dependencies(&entry.dependency_snapshot.dependencies);
     context.parse_meta = entry.parse_meta.clone();
     let build_info = context.context.module.build_result_mut().build_info_mut();
-    build_info.isolated_dts = entry.isolated_dts.clone();
-    build_info.rsc = entry.rsc.clone();
+    if let Some(isolated_dts) = &entry.isolated_dts {
+      build_info.js_mut().extras_mut().isolated_dts = Some(isolated_dts.clone());
+    } else if let Some(extras) = build_info.as_js_mut().and_then(|js| js.as_extras_mut()) {
+      extras.isolated_dts = None;
+    }
+    if let Some(rsc) = &entry.rsc {
+      build_info.js_mut().extras_mut().rsc = Some(rsc.clone());
+    } else if let Some(extras) = build_info.as_js_mut().and_then(|js| js.as_extras_mut()) {
+      extras.rsc = None;
+    }
     context.__finish_with((content, source_map, None));
     return Ok(LoaderCacheAction::Hit);
   }
@@ -389,8 +401,18 @@ pub(crate) async fn after_normal_chain(
     source_map: context.source_map().map(SourceMap::to_json),
     dependency_snapshot,
     parse_meta: context.parse_meta.clone(),
-    isolated_dts: context.context.module.build_info().isolated_dts.clone(),
-    rsc: context.context.module.build_info().rsc.clone(),
+    isolated_dts: context
+      .context
+      .module
+      .build_info()
+      .js()
+      .and_then(|js| js.isolated_dts().cloned().map(Box::new)),
+    rsc: context
+      .context
+      .module
+      .build_info()
+      .js()
+      .and_then(|js| js.rsc().cloned().map(Box::new)),
   };
   context
     .context

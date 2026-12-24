@@ -55,12 +55,16 @@ impl SwcLoader {
   }
 
   fn loader_impl(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
-    loader_context
+    if let Some(extras) = loader_context
       .context
       .module
       .build_result_mut()
       .build_info_mut()
-      .isolated_dts = None;
+      .as_js_mut()
+      .and_then(|js| js.as_extras_mut())
+    {
+      extras.isolated_dts = None;
+    }
     let Some(content) = loader_context.take_content() else {
       return Ok(());
     };
@@ -250,23 +254,32 @@ impl SwcLoader {
     if let Some(isolated_dts) = isolated_dts? {
       handle_isolated_dts_diagnostics(isolated_dts.diagnostics)?;
 
-      let compiler_options = loader_context.context.options().clone();
-      set_build_info(
-        loader_context
-          .context
-          .module
-          .build_result_mut()
-          .build_info_mut(),
-        loader_context.resource_data.path().unwrap_or(Path::new("")),
-        compiler_options.context.as_path(),
-        isolated_dts.code,
-        isolated_dts.references,
-      );
+      if loader_context.context.module.module_type().is_js_like() {
+        let compiler_options = loader_context.context.options().clone();
+        set_build_info(
+          loader_context
+            .context
+            .module
+            .build_result_mut()
+            .build_info_mut(),
+          loader_context.resource_data.path().unwrap_or(Path::new("")),
+          compiler_options.context.as_path(),
+          isolated_dts.code,
+          isolated_dts.references,
+        );
+      }
     }
 
     if let Some(rsc) = rsc_meta.borrow_mut().take() {
       let module = &mut loader_context.context.module;
-      module.build_result_mut().build_info_mut().rsc = Some(Box::new(rsc));
+      if module.module_type().is_js_like() {
+        module
+          .build_result_mut()
+          .build_info_mut()
+          .js_mut()
+          .extras_mut()
+          .rsc = Some(Box::new(rsc));
+      }
       if let Some(code) = to_server_entry(module)? {
         loader_context.finish_with(code);
         return Ok(());

@@ -320,8 +320,11 @@ impl ImportMetaPlugin {
   }
 
   fn import_meta_main(parser: &mut JavascriptParser) -> String {
-    parser.build_info.module_concatenation_bailout =
-      Some(ModuleConcatenationBailout::ImportMetaMain);
+    parser
+      .build_info
+      .js_mut()
+      .extras_mut()
+      .module_concatenation_bailout = Some(ModuleConcatenationBailout::ImportMetaMain);
     parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::add_only(
       RuntimeGlobals::MODULE_CACHE | RuntimeGlobals::ENTRY_MODULE_ID | RuntimeGlobals::MODULE,
     )));
@@ -451,12 +454,13 @@ fn is_rsc_layer(parser: &JavascriptParser) -> bool {
 }
 
 fn mark_import_meta_rsc_used(parser: &mut JavascriptParser) {
-  match parser.build_info.rsc.as_mut() {
+  let extras = parser.build_info.js_mut().extras_mut();
+  match extras.rsc.as_mut() {
     Some(rsc) => {
       rsc.import_meta_rsc = true;
     }
     None => {
-      parser.build_info.rsc = Some(Box::new(RscMeta {
+      extras.rsc = Some(Box::new(RscMeta {
         module_type: RscModuleType::Server,
         server_refs: Default::default(),
         client_refs: Default::default(),

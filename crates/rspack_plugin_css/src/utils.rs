@@ -55,7 +55,7 @@ pub(crate) fn css_module_export_type(module: &dyn Module) -> Option<CssExportTyp
   }) {
     parser_and_generator.effective_export_type(build_info)
   } else {
-    build_info.css.as_deref().and_then(|css| css.export_type)
+    build_info.css().and_then(|css| css.export_type)
   }
 }
 
@@ -64,24 +64,18 @@ pub(crate) fn css_render_conditions_from_module(
 ) -> Vec<CssModuleRenderCondition> {
   module
     .build_info()
-    .css
-    .as_deref()
+    .css()
     .map_or_default(|css| css.render_conditions().cloned().collect())
 }
 
 pub(crate) fn css_module_has_charset(module: &dyn Module) -> bool {
-  module
-    .build_info()
-    .css
-    .as_deref()
-    .is_some_and(|css| css.has_charset)
+  module.build_info().css().is_some_and(|css| css.has_charset)
 }
 
 pub(crate) fn css_module_is_import_dependency(module: &dyn Module) -> bool {
   module
     .build_info()
-    .css
-    .as_deref()
+    .css()
     .is_some_and(|css| css.css_import_dependency)
 }
 

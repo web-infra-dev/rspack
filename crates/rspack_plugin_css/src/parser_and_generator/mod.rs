@@ -82,8 +82,7 @@ impl CssParserAndGenerator {
 
   pub(crate) fn effective_export_type(&self, build_info: &BuildInfo) -> Option<CssExportType> {
     build_info
-      .css
-      .as_deref()
+      .css()
       .and_then(|css| css.export_type)
       .or(self.export_type)
   }
@@ -267,10 +266,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     generate_context: &mut GenerateContext,
   ) -> Result<BoxSource> {
     let build_info = module.build_info();
-    let css_build_info = build_info
-      .css
-      .as_deref()
-      .expect("CSS module should have build info");
+    let css_build_info = build_info.css().expect("CSS module should have build info");
     let requested_source_type = generate_context.requested_source_type;
     let generator = CssModuleGenerator::new(
       source.clone(),
@@ -305,8 +301,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
 
     if export_type == Some(CssExportType::Style)
       && build_info
-        .css
-        .as_deref()
+        .css()
         .is_some_and(|css_build_info| css_build_info.has_render_conditions())
     {
       return Some("Conditional CSS style exports cannot be concatenated".into());

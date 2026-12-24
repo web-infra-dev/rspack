@@ -42,7 +42,7 @@ pub fn collect_json_module_sizes(
     }
 
     let build_info = module.build_info();
-    let Some(json_data) = build_info.json_data.as_ref() else {
+    let Some(json_data) = build_info.json_data() else {
       continue;
     };
 

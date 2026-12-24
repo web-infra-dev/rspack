@@ -20,7 +20,7 @@ pub(crate) fn set_build_info(
   }
   .to_slash()
   .into_owned();
-  build_info.isolated_dts = Some(Box::new(IsolatedDts {
+  build_info.js_mut().extras_mut().isolated_dts = Some(Box::new(IsolatedDts {
     resource_path,
     code,
     references,

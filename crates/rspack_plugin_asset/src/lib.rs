@@ -257,11 +257,9 @@ impl AssetParserAndGenerator {
   ) -> Result<(String, String, AssetInfo)> {
     // PreserveModules may set a per-module asset filename; otherwise use
     // [Rule.generator.filename] or [output.assetModuleFilename].
-    let build_info = module.build_info();
     let asset_filename_override = module.asset_filename_override();
     let asset_filename_template = asset_filename_override
       .as_ref()
-      .or_else(|| build_info.asset.as_ref().and_then(|x| x.filename.as_ref()))
       .or_else(|| module_generator_options.and_then(|x| x.asset_filename()))
       .unwrap_or(&compilation.options.output.asset_module_filename);
     let path_data = PathData::default()
@@ -331,8 +329,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
     if self.emit
       && module
         .build_info()
-        .asset
-        .as_ref()
+        .asset()
         .is_some_and(|x| x.data_url.is_resource())
       && module_graph
         .get_incoming_connections(&module_id)
@@ -368,8 +365,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
 
     if module
       .build_info()
-      .asset
-      .as_ref()
+      .asset()
       .is_some_and(|x| x.data_url.is_source() || x.data_url.is_inline() || x.data_url.is_bytes())
       || !self.emit
     {
@@ -417,7 +413,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
           return 0.0;
         }
 
-        let parsed_size = module.build_info().asset.as_ref().map(|asset| {
+        let parsed_size = module.build_info().asset().map(|asset| {
           match &asset.data_url {
             CanonicalizedDataUrlOption::Source | CanonicalizedDataUrlOption::Bytes => {
               original_source_size
@@ -484,10 +480,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
         CanonicalizedDataUrlOption::Asset(size <= limit_size as usize)
       }
     };
-    build_info.asset = Some(Box::new(AssetBuildInfo {
-      data_url,
-      filename: None,
-    }));
+    build_info.set_asset(AssetBuildInfo { data_url });
 
     Ok(
       rspack_core::ParseResult {
@@ -514,8 +507,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
     let compilation = generate_context.compilation;
     let build_info = module.build_info();
     let asset_build_info = build_info
-      .asset
-      .as_ref()
+      .asset()
       .expect("should have asset build info in generate phase");
     let parsed_asset_config = &asset_build_info.data_url;
     let normal_module = module
@@ -814,8 +806,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
     let mut hasher = RspackHasher::from(&compilation.options.output);
     let build_info = module.build_info();
     let asset_build_info = build_info
-      .asset
-      .as_ref()
+      .asset()
       .expect("should have asset build info in generate phase");
     let CanonicalizedDataUrlOption::Asset(is_inline) = asset_build_info.data_url else {
       return Ok(hasher.digest(&compilation.options.output.hash_digest));

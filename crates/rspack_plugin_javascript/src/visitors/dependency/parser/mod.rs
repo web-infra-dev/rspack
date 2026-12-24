@@ -489,6 +489,7 @@ pub struct JavascriptParser<'parser> {
   /// Active replacement AST index; `None` means the original module AST.
   pub(crate) active_synthetic_ast: Option<usize>,
   pub parse_meta: ParseMeta,
+  pub(crate) exported_ts_enums: Option<FxHashMap<Atom, rspack_core::TSEnumValue>>,
   pub factory_meta: Option<&'parser FactoryMeta>,
   pub build_meta: &'parser mut BuildMeta,
   pub build_info: &'parser mut BuildInfo,
@@ -642,7 +643,7 @@ impl<'parser> JavascriptParser<'parser> {
 
     let inline_exports = compiler_options.optimization.inline_exports;
     if inline_exports {
-      build_info.inline_exports = true;
+      build_info.js_mut().inline_exports = true;
     }
     builtins.const_value = Some(parser_plugin::ConstValuePlugin::new(inline_exports));
     if compiler_options.optimization.inner_graph {
@@ -677,6 +678,7 @@ impl<'parser> JavascriptParser<'parser> {
     build_info: &'parser mut BuildInfo,
     semicolons: &'parser mut FxHashSet<u32>,
     parse_meta: ParseMeta,
+    exported_ts_enums: Option<FxHashMap<Atom, rspack_core::TSEnumValue>>,
     parser_runtime_requirements: &'parser ParserRuntimeRequirementsData,
   ) -> Self {
     let warning_diagnostics: Vec<Diagnostic> = Vec::new();
@@ -739,6 +741,7 @@ impl<'parser> JavascriptParser<'parser> {
       prev_statement: None,
       inner_graph: InnerGraphState::new(),
       parse_meta,
+      exported_ts_enums,
       local_modules: Default::default(),
       side_effects_item: None,
       parser_runtime_requirements,
@@ -959,10 +962,11 @@ impl<'parser> JavascriptParser<'parser> {
     let renamed = self
       .get_tag_data::<NestedRequireData>(&name, NESTED_IDENTIFIER_TAG)
       .map(|data| Atom::from(data.name.as_str()));
+    let mutated_bindings = &mut self.build_info.js_mut().extras_mut().mutated_bindings;
     if let Some(renamed) = renamed {
-      self.build_info.mutated_bindings.insert(renamed);
+      mutated_bindings.insert(renamed);
     }
-    self.build_info.mutated_bindings.insert(name);
+    mutated_bindings.insert(name);
   }
 
   pub fn is_top_level_this(&self) -> bool {

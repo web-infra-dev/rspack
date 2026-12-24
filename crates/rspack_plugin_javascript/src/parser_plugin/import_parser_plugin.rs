@@ -867,7 +867,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
         .map(|(binding, path)| {
           // Destructuring still reads an unused property. Exports and eval can
           // also expose the entire value to otherwise untracked observations.
-          let retain = parser.build_info.has_direct_eval
+          let retain = parser.build_info.js().is_some_and(|js| js.has_direct_eval)
             || exported_bindings.contains(binding)
             || (!path.is_empty() && !referenced_paths.is_referenced(path));
           if retain {

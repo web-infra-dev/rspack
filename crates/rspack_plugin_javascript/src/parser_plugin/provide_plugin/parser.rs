@@ -53,7 +53,7 @@ impl ProvideParserPlugin {
 
       // add value dependency
       let cache_key = concat_string!(VALUE_DEP_PREFIX, name);
-      parser.build_info.value_dependencies.insert(
+      parser.build_info.js_mut().value_dependencies.insert(
         cache_key.into_boxed_str(),
         requests.join(".").into_boxed_str(),
       );

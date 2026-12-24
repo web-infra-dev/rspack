@@ -156,6 +156,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     );
     if !parser
       .build_info
+      .js_mut()
       .esm_named_exports
       .insert(export_name.clone())
     {
@@ -209,10 +210,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         .flatten()
         .and_then(|data| to_inlinable_export(&data.value));
       let enum_value = parser
-        .build_info
-        .collected_typescript_info
+        .exported_ts_enums
         .as_ref()
-        .and_then(|info| info.exported_enums.get(local_id).cloned());
+        .and_then(|enums| enums.get(local_id).cloned());
       let variable = CompatibilityPlugin::update_nested_binding_declaration(parser, local_id);
       let this_free = local_export_this_free(parser, local_id);
 
@@ -254,6 +254,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     let star_export_index = if let Some(export_name) = export_name {
       if !parser
         .build_info
+        .js_mut()
         .esm_named_exports
         .insert(export_name.clone())
       {
@@ -269,7 +270,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       }
       None
     } else {
-      Some(parser.build_info.all_star_exports.len())
+      Some(
+        parser
+          .build_info
+          .js()
+          .map_or(0, |js| js.all_star_exports().len()),
+      )
     };
     let attributes = get_import_attributes(ast, statement.attributes(ast));
     let resource_identifier = create_resource_identifier_for_esm_dependency(
@@ -291,7 +297,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       parser.to_dependency_location(DependencyRange::from(statement_span)),
     );
     if export_name.is_none() {
-      parser.build_info.all_star_exports.push(dep.id);
+      parser
+        .build_info
+        .js_mut()
+        .extras_mut()
+        .all_star_exports
+        .push(dep.id);
     }
     let is_asi_safe = !parser.is_asi_position(statement_span.start);
     if !is_asi_safe {

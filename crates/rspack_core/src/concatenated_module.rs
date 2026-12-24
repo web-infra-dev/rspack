@@ -637,18 +637,17 @@ impl ConcatenatedModule {
       .module_by_identifier(&root_module_ctxt.id)
       .expect("should have root module");
     let root_build_result = root_module.build_result();
+    let mut build_info = BuildInfo::default();
+    build_info.cacheable = true;
+    build_info.strict = true;
+    build_info.module_argument = root_module.get_module_argument();
+    build_info.exports_argument = root_module.get_exports_argument();
+    build_info.js_mut().top_level_declarations = Some(Default::default());
     let build_result = ModuleBuildResult {
       code_generation_dependencies,
       presentational_dependencies: root_build_result.presentational_dependencies.clone(),
       build_meta: root_build_result.build_meta,
-      build_info: BuildInfo {
-        cacheable: true,
-        strict: true,
-        module_argument: root_module.get_module_argument(),
-        exports_argument: root_module.get_exports_argument(),
-        top_level_declarations: Some(Default::default()),
-        ..Default::default()
-      },
+      build_info,
       ..Default::default()
     };
     Self::new(
@@ -689,11 +688,16 @@ impl ConcatenatedModule {
 
     // populate root inline_exports
     let build_info = self.build_result.get_mut().build_info_mut();
-    build_info.inline_exports = root_module.build_info().inline_exports;
+    if let Some(root_js) = root_module.build_info().js() {
+      let js = build_info.js_mut();
+      js.inline_exports = root_js.inline_exports;
 
-    // Deferred purity checks follow connections redirected to this module. Preserve
-    // the root's pure exports so concatenation cannot reactivate unused imports.
-    build_info.side_effects_free = root_module.build_info().side_effects_free.clone();
+      // Deferred purity checks follow connections redirected to this module. Preserve
+      // the root's pure exports so concatenation cannot reactivate unused imports.
+      if let Some(side_effects_free) = root_js.side_effects_free() {
+        js.extras_mut().side_effects_free = Some(side_effects_free.clone());
+      }
+    }
 
     // Even small groups can have many external imports per module. Let Rayon
     // split the scan while collecting dependencies in module order.
@@ -743,16 +747,20 @@ impl ConcatenatedModule {
         .extend(module.diagnostics().into_owned());
 
       // populate topLevelDeclarations
-      if let Some(decls) = &module_build_info.top_level_declarations
-        && let Some(top_level_declarations) = &mut build_info.top_level_declarations
+      let js = build_info.js_mut();
+      if let Some(decls) = module_build_info.top_level_declarations()
+        && let Some(top_level_declarations) = &mut js.top_level_declarations
       {
         top_level_declarations.extend(decls.iter().cloned());
       } else {
-        build_info.top_level_declarations = None;
+        js.top_level_declarations = None;
       }
 
-      if module_build_info.need_create_require {
-        build_info.need_create_require = true;
+      if module_build_info
+        .js()
+        .is_some_and(|js| js.need_create_require)
+      {
+        js.need_create_require = true;
       }
 
       // populate assets
@@ -2369,7 +2377,11 @@ impl ConcatenatedModule {
             .module_by_identifier(&module_id)
             .expect("should have module");
           if !module.build_meta().esm()
-            && module.build_info().module_exports_accessed == Some(false)
+            && module
+              .build_info()
+              .js()
+              .and_then(|js| js.module_exports_accessed)
+              == Some(false)
             && matches!(
               binding_resolver.module_to_info_map.get(&module_id),
               Some(ModuleInfo::Concatenated(_))
@@ -2394,7 +2406,8 @@ impl ConcatenatedModule {
           let dependencies = star_dependencies.entry(module_id).or_insert_with(|| {
             module
               .build_info()
-              .all_star_exports
+              .js()
+              .map_or(&[][..], crate::JsBuildInfo::all_star_exports)
               .iter()
               .copied()
               .collect()
@@ -2758,7 +2771,12 @@ impl ConcatenatedModule {
       ConcatenationBindingTarget::Missing(_) => {
         // A non-ESM module can join a concatenation only through the validated empty CommonJS
         // path. Missing properties are readable, but export-star getters must be omitted above.
-        if !module.build_meta().esm() && module.build_info().module_exports_accessed == Some(false)
+        if !module.build_meta().esm()
+          && module
+            .build_info()
+            .js()
+            .and_then(|js| js.module_exports_accessed)
+            == Some(false)
         {
           return FinalBindingResult::from_binding(Binding::Raw(RawBinding {
             info_id,

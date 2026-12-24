@@ -17,7 +17,7 @@ fn inline_enabled(connection: &ModuleGraphConnection, mg: &ModuleGraph) -> bool 
   let module = mg
     .module_by_identifier(connection.module_identifier())
     .expect("should have target module");
-  module.build_info().inline_exports
+  module.build_info().js().is_some_and(|js| js.inline_exports)
 }
 
 pub fn is_export_inlined(
