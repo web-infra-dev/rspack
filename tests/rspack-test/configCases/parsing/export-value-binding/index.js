@@ -101,6 +101,8 @@ it("should keep exports in modules with direct eval as getters", () => {
 	evalAliasExports.reset();
 	expect(evalAliasExports.current).toBe(null);
 	expect(unsafe.evaluated).toBe(null);
+	expectGetterDescriptor(unsafe, "evaluatedDefault");
+	expect(unsafe.evaluatedDefault).toBe(URL);
 });
 
 it("should keep const exports in circular modules as getters", () => {

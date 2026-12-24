@@ -1,3 +1,4 @@
+use bitflags::bitflags;
 use rspack_intern::Atom;
 use rustc_hash::FxHashMap as HashMap;
 
@@ -49,6 +50,14 @@ impl ExportInfo {
   }
 }
 
+bitflags! {
+  #[derive(Debug, Clone, Copy)]
+  struct ExportBindingFlags: u8 {
+    const THIS_FREE = 1 << 0;
+    const CONSTANT = 1 << 1;
+  }
+}
+
 #[derive(Debug, Clone)]
 pub struct ExportInfoData {
   belongs_to: ExportsInfo,
@@ -71,8 +80,7 @@ pub struct ExportInfoData {
   exports_info: Option<ExportsInfo>,
   exports_info_owned: bool,
   default_points_to_self: bool,
-  this_free: bool,
-  constant: bool,
+  binding_flags: ExportBindingFlags,
   has_use_in_runtime_info: bool,
   global_used: Option<UsageState>,
   // Boxed for the same reason as the target map: the inline map costs ~40
@@ -139,8 +147,7 @@ impl ExportInfoData {
       exports_info: None,
       exports_info_owned: false,
       default_points_to_self: false,
-      this_free: false,
-      constant: false,
+      binding_flags: ExportBindingFlags::empty(),
       has_use_in_runtime_info,
       can_mangle_use,
       global_used,
@@ -234,11 +241,11 @@ impl ExportInfoData {
   }
 
   pub fn this_free(&self) -> bool {
-    self.this_free
+    self.binding_flags.contains(ExportBindingFlags::THIS_FREE)
   }
 
   pub fn constant(&self) -> bool {
-    self.constant
+    self.binding_flags.contains(ExportBindingFlags::CONSTANT)
   }
 
   /// The names to look up in the nested exports info for `names` accessed on this export.
@@ -312,11 +319,11 @@ impl ExportInfoData {
   }
 
   pub fn set_this_free(&mut self, value: bool) {
-    self.this_free = value;
+    self.binding_flags.set(ExportBindingFlags::THIS_FREE, value);
   }
 
   pub fn set_constant(&mut self, value: bool) {
-    self.constant = value;
+    self.binding_flags.set(ExportBindingFlags::CONSTANT, value);
   }
 
   pub fn set_used_name(&mut self, name: UsedNameItem) {

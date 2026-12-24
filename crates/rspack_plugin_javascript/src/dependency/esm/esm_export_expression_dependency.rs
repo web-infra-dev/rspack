@@ -1,16 +1,16 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
-  AsContextDependency, AsModuleDependency, DEFAULT_EXPORT, Dependency, DependencyCodeGeneration,
-  DependencyId, DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType,
-  DependencyType, ESMExportBinding, ESMExportInitFragment, EvaluatedInlinableValue,
-  ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId, LazyRole, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleIdentifier, SideEffectsStateArtifact, TemplateContext,
-  TemplateReplaceSource, UsedName, property_access, rspack_sources::ReplacementEnforce,
+  AsContextDependency, AsModuleDependency, BuildInfo, DEFAULT_EXPORT, Dependency,
+  DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
+  DependencyTemplateType, DependencyType, ESMExportBinding, ESMExportInitFragment,
+  EvaluatedInlinableValue, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId,
+  LazyRole, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, SideEffectsStateArtifact,
+  TemplateContext, TemplateReplaceSource, UsedName, property_access,
+  rspack_sources::ReplacementEnforce,
 };
 use rspack_util::concat_string;
 
-use super::is_constant_local_binding;
 use crate::{Atom, parser_plugin::JS_DEFAULT_KEYWORD};
 
 #[cacheable]
@@ -48,6 +48,7 @@ pub struct ESMExportExpressionDependency {
   declaration: Option<DeclarationId>,
   inlinable: Option<EvaluatedInlinableValue>,
   this_free: bool,
+  constant: bool,
   loc: Option<DependencyLocation>,
 }
 
@@ -68,13 +69,23 @@ impl ESMExportExpressionDependency {
       declaration,
       inlinable,
       this_free,
+      constant: true,
       prefix,
       loc,
     }
   }
 
-  pub(crate) fn clear_this_free(&mut self) {
-    self.this_free = false;
+  pub(crate) fn finish_binding(&mut self, build_info: &BuildInfo) {
+    if build_info.has_direct_eval {
+      self.this_free = false;
+      self.constant = false;
+      return;
+    }
+    let local = match &self.declaration {
+      Some(DeclarationId::Id(name)) => Atom::from(name.as_str()),
+      Some(DeclarationId::Func(_)) | None => DEFAULT_EXPORT.into(),
+    };
+    self.constant = !build_info.mutated_bindings.contains(&local);
   }
 }
 
@@ -94,20 +105,16 @@ impl Dependency for ESMExportExpressionDependency {
 
   fn get_exports(
     &self,
-    mg: &ModuleGraph,
+    _mg: &ModuleGraph,
     _mg_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
-    let local = match &self.declaration {
-      Some(DeclarationId::Id(name)) => Atom::from(name.as_str()),
-      Some(DeclarationId::Func(_)) | None => DEFAULT_EXPORT.into(),
-    };
     Some(ExportsSpec {
       exports: ExportsOfExportsSpec::Single {
         name: JS_DEFAULT_KEYWORD.clone(),
         inlinable: self.inlinable.clone(),
         this_free: self.this_free,
-        constant: is_constant_local_binding(mg, &self.id, &local),
+        constant: self.constant,
       },
       priority: Some(1),
       can_mangle: None,
@@ -219,18 +226,11 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
         )
         && let UsedName::Normal(used) = used
       {
-        let local = Atom::from(name);
-        let is_mutated = module.build_info().mutated_bindings.contains(&local);
         let is_deferred = compilation.get_module_graph().is_deferred(
           &compilation.imported_by_defer_modules_artifact,
           &module_identifier,
         );
-        let has_direct_eval = module.build_info().has_direct_eval;
-        let binding = if matches!(is_circular_module, Some(false))
-          && !is_mutated
-          && !is_deferred
-          && !has_direct_eval
-        {
+        let binding = if dep.constant && matches!(is_circular_module, Some(false)) && !is_deferred {
           ESMExportBinding::Value(Atom::from(format!("/* export default binding */ {name}")))
         } else {
           ESMExportBinding::Getter(Atom::from(format!("/* export default binding */ {name}")))

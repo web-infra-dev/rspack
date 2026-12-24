@@ -4,7 +4,7 @@ use rspack_cacheable::{
 };
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
-  AsContextDependency, AsModuleDependency, Dependency, DependencyCategory,
+  AsContextDependency, AsModuleDependency, BuildInfo, Dependency, DependencyCategory,
   DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ESMExportBinding, ESMExportInitFragment,
   EvaluatedInlinableValue, ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec,
@@ -12,7 +12,6 @@ use rspack_core::{
   SideEffectsStateArtifact, TSEnumValue, TemplateContext, TemplateReplaceSource, UsedName,
 };
 
-use super::is_constant_local_binding;
 use crate::{Atom, is_export_inlined};
 
 /// Most exports have neither an inline value nor TypeScript enum members.
@@ -37,6 +36,7 @@ pub struct ESMExportSpecifierDependency {
   #[cacheable(with=AsOption<AsInner>)]
   extras: Option<Box<ExportSpecifierExtras>>,
   this_free: bool,
+  constant: bool,
 }
 
 impl ESMExportSpecifierDependency {
@@ -59,6 +59,7 @@ impl ESMExportSpecifierDependency {
         })
       }),
       this_free,
+      constant: true,
       range,
       loc,
       id: DependencyId::new(),
@@ -69,8 +70,10 @@ impl ESMExportSpecifierDependency {
     self.extras.as_ref()?.enum_value.as_ref()
   }
 
-  pub(crate) fn clear_this_free(&mut self) {
-    self.this_free = false;
+  pub(crate) fn finish_binding(&mut self, build_info: &BuildInfo) {
+    self.this_free &= !build_info.has_direct_eval;
+    self.constant =
+      !build_info.has_direct_eval && !build_info.mutated_bindings.contains(&self.value);
   }
 }
 
@@ -94,7 +97,7 @@ impl Dependency for ESMExportSpecifierDependency {
 
   fn get_exports(
     &self,
-    mg: &ModuleGraph,
+    _mg: &ModuleGraph,
     _mg_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
@@ -107,7 +110,7 @@ impl Dependency for ESMExportSpecifierDependency {
         name: self.name.clone(),
         inlinable,
         this_free: self.this_free,
-        constant: is_constant_local_binding(mg, &self.id, &self.value),
+        constant: self.constant,
       },
       Some(enum_value) => {
         ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
@@ -130,7 +133,7 @@ impl Dependency for ESMExportSpecifierDependency {
               .collect(),
           ),
           this_free: self.this_free.then_some(true),
-          constant: Some(is_constant_local_binding(mg, &self.id, &self.value)),
+          constant: Some(self.constant),
           ..Default::default()
         })])
       }
@@ -268,17 +271,11 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
     let is_circular_module = compilation
       .circular_modules
       .is_circular_module(&module.identifier());
-    let is_mutated = module.build_info().mutated_bindings.contains(&dep.value);
     let is_deferred = compilation.get_module_graph().is_deferred(
       &compilation.imported_by_defer_modules_artifact,
       &module.identifier(),
     );
-    let has_direct_eval = module.build_info().has_direct_eval;
-    let binding = if matches!(is_circular_module, Some(false))
-      && !is_mutated
-      && !is_deferred
-      && !has_direct_eval
-    {
+    let binding = if dep.constant && matches!(is_circular_module, Some(false)) && !is_deferred {
       ESMExportBinding::Value(dep.value.clone())
     } else {
       ESMExportBinding::Getter(dep.value.clone())

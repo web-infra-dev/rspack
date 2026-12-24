@@ -18,7 +18,7 @@ use super::{
     ConstValueData, EvaluatedConstValue, INLINABLE_CONST_TAG, to_evaluated_const_value,
   },
   inner_graph::state::InnerGraphMapUsage,
-  this_free::{default_export_this_free, finish_this_free_exports, local_export_this_free},
+  this_free::default_export_this_free,
 };
 use crate::{
   Atom, InnerGraphParserPlugin,
@@ -214,7 +214,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         .as_ref()
         .and_then(|info| info.exported_enums.get(local_id).cloned());
       let variable = CompatibilityPlugin::update_nested_binding_declaration(parser, local_id);
-      let this_free = local_export_this_free(parser, local_id);
+      let this_free = parser.is_this_free_top_level_function(local_id);
 
       let range = DependencyRange::from(statement_span);
       let loc = parser.to_dependency_location(range);
@@ -430,7 +430,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
   }
 
   fn finish(&self, parser: &mut JavascriptParser<'p>) -> Option<bool> {
-    finish_this_free_exports(parser);
+    parser.finish_esm_exports();
     None
   }
 }

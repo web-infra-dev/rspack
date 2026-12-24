@@ -44,7 +44,10 @@ pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expressi
 
 use crate::{
   Atom, BoxJavascriptParserPlugin,
-  dependency::{DependencyBranchGuard, local_module::LocalModule},
+  dependency::{
+    DependencyBranchGuard, ESMExportExpressionDependency, ESMExportSpecifierDependency,
+    local_module::LocalModule,
+  },
   parser_and_generator::ParserRuntimeRequirementsData,
   parser_plugin::{
     self, CreatedRequireReferencesState, ImportsReferencesState, InnerGraphParserPlugin,
@@ -944,6 +947,21 @@ impl<'parser> JavascriptParser<'parser> {
 
   pub fn is_top_level_scope(&self) -> bool {
     matches!(self.top_level_scope, TopLevelScope::Top)
+  }
+
+  pub(crate) fn finish_esm_exports(&mut self) {
+    if !self.is_esm
+      || (!self.build_info.has_direct_eval && self.build_info.mutated_bindings.is_empty())
+    {
+      return;
+    }
+    for dependency in &mut self.dependencies {
+      if let Some(dep) = dependency.downcast_mut::<ESMExportSpecifierDependency>() {
+        dep.finish_binding(self.build_info);
+      } else if let Some(dep) = dependency.downcast_mut::<ESMExportExpressionDependency>() {
+        dep.finish_binding(self.build_info);
+      }
+    }
   }
 
   pub(crate) fn mark_mutated_binding(&mut self, name: Atom) {

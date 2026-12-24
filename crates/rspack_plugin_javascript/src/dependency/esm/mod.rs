@@ -17,9 +17,7 @@ mod provide_dependency;
 use std::fmt::Write as _;
 
 use arrayvec::ArrayString;
-use rspack_core::{
-  DependencyCategory, DependencyId, ImportAttributes, ImportPhase, ModuleGraph, ResourceIdentifier,
-};
+use rspack_core::{DependencyCategory, ImportAttributes, ImportPhase, ResourceIdentifier};
 use rspack_util::sort::SortExt;
 
 pub(crate) use self::esm_import_specifier_dependency::import_specifier_conditions;
@@ -58,21 +56,6 @@ pub use self::{
   import_weak_dependency::{ImportWeakDependency, ImportWeakDependencyTemplate},
   provide_dependency::{ProvideDependency, ProvideDependencyTemplate},
 };
-use crate::Atom;
-
-fn is_constant_local_binding(
-  module_graph: &ModuleGraph,
-  dependency: &DependencyId,
-  local: &Atom,
-) -> bool {
-  module_graph
-    .get_parent_module(dependency)
-    .and_then(|module| module_graph.module_by_identifier(module))
-    .is_some_and(|module| {
-      let build_info = module.build_info();
-      !build_info.has_direct_eval && !build_info.mutated_bindings.contains(local)
-    })
-}
 
 pub fn create_resource_identifier_for_esm_dependency(
   request: &str,
