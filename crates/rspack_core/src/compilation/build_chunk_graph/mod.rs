@@ -42,12 +42,20 @@ pub fn build_chunk_graph(compilation: &mut Compilation) -> rspack_error::Result<
       .add_module(*module_identifier);
   }
 
-  splitter.prepare(&all_modules, compilation)?;
+  let assign_depths_maps = {
+    let compilation = &*compilation;
+    let (prepared, assign_depths_maps) = rayon::join(
+      || splitter.prepare(&all_modules, compilation),
+      || code_splitter::collect_entry_depths(&all_modules, compilation),
+    );
+    prepared?;
+    assign_depths_maps
+  };
 
   splitter.update_with_compilation(compilation)?;
 
   if !enable_incremental || splitter.chunk_group_infos.is_empty() {
-    let inputs = splitter.prepare_input_entrypoints_and_modules(&all_modules, compilation)?;
+    let inputs = splitter.prepare_input_entrypoints_and_modules(assign_depths_maps, compilation)?;
     splitter.prepare_entries(inputs, compilation)?;
   }
 

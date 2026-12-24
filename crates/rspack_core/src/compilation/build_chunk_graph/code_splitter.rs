@@ -117,6 +117,39 @@ struct PreparedConnectionScratch {
   group_index_by_key: HashMap<(DependenciesBlockIdentifier, ModuleIdentifier), usize>,
 }
 
+pub(crate) fn collect_entry_depths(
+  all_modules: &[ModuleIdentifier],
+  compilation: &Compilation,
+) -> Vec<IdentifierMap<usize>> {
+  let module_graph = compilation.get_module_graph();
+  let entries = compilation.entries.values().collect::<Vec<_>>();
+  let initial_depth_capacity = all_modules
+    .len()
+    .checked_div(entries.len())
+    .unwrap_or_default();
+  entries
+    .par_iter()
+    .map(|entry| {
+      let modules = compilation
+        .global_entry
+        .all_dependencies()
+        .chain(entry.all_dependencies())
+        .filter_map(|dep| module_graph.module_identifier_by_dependency_id(dep))
+        .collect::<Vec<_>>();
+      let initial_depth_capacity = initial_depth_capacity.max(modules.len());
+      let mut assign_depths_map =
+        IdentifierMap::with_capacity_and_hasher(initial_depth_capacity, Default::default());
+      assign_depths(
+        &mut assign_depths_map,
+        modules.iter().copied(),
+        module_graph,
+        initial_depth_capacity,
+      );
+      assign_depths_map
+    })
+    .collect()
+}
+
 fn prepare_module_connection_map(
   module: ModuleIdentifier,
   module_graph: &ModuleGraph,
@@ -1098,7 +1131,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
 
   pub fn prepare_input_entrypoints_and_modules(
     &mut self,
-    all_modules: &[ModuleIdentifier],
+    assign_depths_maps: Vec<IdentifierMap<usize>>,
     compilation: &mut Compilation,
   ) -> Result<FxIndexMap<ChunkGroupUkey, Vec<ModuleIdentifier>>> {
     let mut input_entrypoints_and_modules: FxIndexMap<ChunkGroupUkey, Vec<ModuleIdentifier>> =
@@ -1110,29 +1143,6 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .iter()
       .map(|name| self.prepare_entry_input(name, compilation))
       .collect::<Result<Vec<_>>>()?;
-    let initial_depth_capacity = all_modules
-      .len()
-      .checked_div(entries.len())
-      .unwrap_or_default();
-
-    let assign_depths_maps = {
-      let module_graph = compilation.get_module_graph();
-      assign_tasks
-        .par_iter()
-        .map(|(_, modules)| {
-          let initial_depth_capacity = initial_depth_capacity.max(modules.len());
-          let mut assign_depths_map =
-            IdentifierMap::with_capacity_and_hasher(initial_depth_capacity, Default::default());
-          assign_depths(
-            &mut assign_depths_map,
-            modules.iter(),
-            module_graph,
-            initial_depth_capacity,
-          );
-          assign_depths_map
-        })
-        .collect::<Vec<_>>()
-    };
 
     for (entry_point, modules) in assign_tasks {
       input_entrypoints_and_modules.insert(entry_point, modules);
