@@ -1080,32 +1080,28 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     walker: &mut CssModuleGraphWalker<'g>,
     target: &dyn Module,
     id: DependencyId,
+    requirements: CssExportRequirements,
+    follow_self_imports: bool,
   ) -> Result<CssExportValue<'g>> {
     let build_info = target.build_info();
     let Some(css_build_info) = build_info.css.as_deref() else {
       return Ok(CssExportValue::default());
     };
-    let mut child = self.child_generator(
+    let source = if requirements.css {
       target
         .build_result()
         .source
         .as_ref()
         .expect("CSS module should have a source")
-        .clone(),
-      target,
-      css_build_info,
-    );
+        .clone()
+    } else {
+      RawStringSource::from_static("").boxed()
+    };
+    let mut child = self.child_generator(source, target, css_build_info);
     // The walker owns cycle detection across modules. The child generator only
     // tracks local output and identifier usage for its module.
-    let value = walker.visit_css_export_dependency(
-      &mut child,
-      id,
-      CssExportRequirements {
-        css: true,
-        js: false,
-      },
-      true,
-    )?;
+    let value =
+      walker.visit_css_export_dependency(&mut child, id, requirements, follow_self_imports)?;
     Ok(value)
   }
 
@@ -1200,7 +1196,16 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       if css_value.is_none() {
         let export = find_export(from.as_ref(), ident).expect("should have CSS export");
         *css_value = self
-          .visit_imported_css_export(walker, from.as_ref(), export)?
+          .visit_imported_css_export(
+            walker,
+            from.as_ref(),
+            export,
+            CssExportRequirements {
+              css: true,
+              js: false,
+            },
+            true,
+          )?
           .css;
       }
       Ok(json_stringify_str(
@@ -1350,19 +1355,30 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
     let id = *import.id();
     let target_export = find_export(target, import.import_name());
     let is_self_import = target.identifier() == self.module.identifier();
+    // `exportType: "style"` targets inject `<style>` when evaluated in JS, so
+    // keep their runtime require unless the importer emits it separately.
+    let can_inline_js = target_export.is_some()
+      && (is_self_import || css_module_export_type(target) != Some(CssExportType::Style));
     let mut value = if let Some(target_export) = target_export {
+      let nested_requirements = CssExportRequirements {
+        css: requirements.css,
+        js: requirements.js && can_inline_js && follow_self_imports,
+      };
       if is_self_import {
         walker.visit_css_export_dependency(
           self,
           target_export,
-          CssExportRequirements {
-            css: requirements.css,
-            js: requirements.js && follow_self_imports,
-          },
+          nested_requirements,
           follow_self_imports,
         )?
-      } else if requirements.css {
-        self.visit_imported_css_export(walker, target, target_export)?
+      } else if nested_requirements.css || nested_requirements.js {
+        self.visit_imported_css_export(
+          walker,
+          target,
+          target_export,
+          nested_requirements,
+          follow_self_imports,
+        )?
       } else {
         CssExportValue::default()
       }
@@ -1370,7 +1386,7 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
       CssExportValue::default()
     };
 
-    if requirements.js && (!is_self_import || !follow_self_imports) {
+    if requirements.js && (!can_inline_js || !follow_self_imports) {
       value.js = Some(vec![Cow::Owned(self.render_css_import_expression(
         walker,
         id,
