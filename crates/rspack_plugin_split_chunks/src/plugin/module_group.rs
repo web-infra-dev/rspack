@@ -363,10 +363,16 @@ fn get_key<I: Iterator<Item = ChunkUkey>>(
   hasher.finish()
 }
 
+enum NamedUsage {
+  Original,
+  // An empty slice means usage split the module but no partition met minChunks.
+  Partitions(Box<[FxHashSet<ChunkUkey>]>),
+}
+
 #[derive(Default)]
 pub(crate) struct Combinator {
   single_runtime: bool,
-  named_usage_snapshot: Vec<Vec<FxHashSet<ChunkUkey>>>,
+  named_usage_snapshot: Vec<NamedUsage>,
   combinations: FxHashMap<ChunksKey, PreparedCombinations>,
   used_exports_combinations: FxHashMap<ChunksKey, PreparedCombinations>,
   non_used_exports_chunks_keys: Vec<Option<ChunksKey>>,
@@ -873,14 +879,18 @@ impl Combinator {
           .zip(module_chunks)
           .map(|(module, chunks)| {
             if chunks.len() < min_chunks || chunks.len() <= 1 {
-              return Vec::new();
+              return NamedUsage::Original;
             }
             let partitions = Self::usage_partitions(module, chunks, compilation);
-            // An empty row reuses the original set when usage didn't split it.
             if partitions.len() == 1 {
-              return Vec::new();
+              return NamedUsage::Original;
             }
-            partitions.into_values().collect()
+            NamedUsage::Partitions(
+              partitions
+                .into_values()
+                .filter(|chunks| chunks.len() >= min_chunks)
+                .collect(),
+            )
           })
           .collect();
       }
@@ -1232,12 +1242,13 @@ impl SplitChunksPlugin {
               let original = combinator.used_exports_combinations[key].original();
               add(Either::Right(original.iter()));
             }
-          } else if let Some(partitions) = combinator.named_usage_snapshot.get(module_index) {
-            if partitions.is_empty() {
-              add(Either::Left(belong_to_chunks.iter()));
-            } else {
-              for chunks in partitions {
-                add(Either::Right(chunks.iter()));
+          } else if let Some(usage) = combinator.named_usage_snapshot.get(module_index) {
+            match usage {
+              NamedUsage::Original => add(Either::Left(belong_to_chunks.iter())),
+              NamedUsage::Partitions(partitions) => {
+                for chunks in partitions {
+                  add(Either::Right(chunks.iter()));
+                }
               }
             }
           } else {

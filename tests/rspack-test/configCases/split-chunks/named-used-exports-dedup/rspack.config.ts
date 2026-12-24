@@ -10,6 +10,7 @@ type Variant =
   | 'mixed'
   | 'mutate-usage'
   | 'mutate-usage-sibling'
+  | 'no-eligible-partitions'
   | 'pruned-bootstrap'
   | 'pruned-helper'
   | 'protected-bootstrap'
@@ -23,6 +24,9 @@ function createConfig(
 ): Configuration {
   const prunedHelper = variant === 'pruned-helper';
   const prunedBootstrap = variant === 'pruned-bootstrap';
+  const noEligiblePartitions = variant === 'no-eligible-partitions';
+  const mutateFromSibling =
+    variant === 'mutate-usage-sibling' || noEligiblePartitions;
   const protectedSamePriority = variant === 'protected-same-priority';
   const protectedBootstrap =
     variant === 'protected-bootstrap' || protectedSamePriority;
@@ -90,7 +94,7 @@ function createConfig(
           },
           // A callback in a different group can change the same module's usage
           // even if it never matches and doesn't use export-based splitting.
-          sibling: variant === 'mutate-usage-sibling' && {
+          sibling: mutateFromSibling && {
             test: mutateUsage,
             usedExports: false,
           },
@@ -99,7 +103,9 @@ function createConfig(
             usedExports: true,
             chunks: protectedSamePriority ? /^(bootstrap|page)/ : 'all',
             name: variant === 'callback' ? () => 'common' : 'common',
-            minChunks: 2,
+            // At three, neither singleton partition (1 + 2) qualifies. The
+            // helper has one usage partition spanning all three entries.
+            minChunks: noEligiblePartitions ? 3 : 2,
             maxInitialRequests: prunedHelper || prunedBootstrap ? 2 : Infinity,
           },
           // At the same priority, the callback still needs both the helper's
@@ -129,10 +135,7 @@ function createConfig(
           usageChanged = false;
           // Check before concatenation so scope hoisting cannot hide a duplicate.
           compilation.hooks.optimizeTree.tap('CheckNamedSources', (chunks) => {
-            if (
-              variant === 'mutate-usage' ||
-              variant === 'mutate-usage-sibling'
-            ) {
+            if (variant === 'mutate-usage' || mutateFromSibling) {
               expect(usageChanged).toBe(true);
             }
             if (variant === 'mixed') {
@@ -155,6 +158,15 @@ function createConfig(
                 )
                 .map((chunk) => chunk.name)
                 .sort();
+            if (noEligiblePartitions) {
+              expect(placements('singleton')).toEqual([
+                'bootstrap',
+                'page1',
+                'page2',
+              ]);
+              expect(placements('helper')).toEqual(['common']);
+              return;
+            }
             expect(placements('singleton')).toEqual(
               prunedHelper
                 ? ['bootstrap', 'common', 'extra1', 'extra2']
@@ -191,4 +203,5 @@ export default defineConfig([
   createConfig(9, 1, false, 'mixed'),
   createConfig(10, 1, false, 'mutate-usage'),
   createConfig(11, 1, false, 'mutate-usage-sibling'),
+  createConfig(12, 1, false, 'no-eligible-partitions'),
 ]);
