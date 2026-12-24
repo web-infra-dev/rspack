@@ -625,12 +625,13 @@ impl ParserAndGenerator for AssetParserAndGenerator {
               original_filename
             )))
           } else {
-            Some(format!(
-              r#"{} + "{}""#,
+            Some(concat_string!(
               generate_context
                 .runtime_template
                 .render_runtime_globals(&RuntimeGlobals::PUBLIC_PATH),
-              original_filename
+              " + \"",
+              original_filename,
+              "\""
             ))
           };
 
@@ -731,8 +732,13 @@ impl ParserAndGenerator for AssetParserAndGenerator {
           let supports_const = compilation.options.output.environment.supports_const();
           let declaration_kind = if supports_const { "const" } else { "var" };
           Ok(
-            RawStringSource::from(format!(
-              r#"{declaration_kind} {NAMESPACE_OBJECT_EXPORT} = {exported_content};"#
+            RawStringSource::from(concat_string!(
+              declaration_kind,
+              " ",
+              NAMESPACE_OBJECT_EXPORT,
+              " = ",
+              exported_content,
+              ";"
             ))
             .boxed(),
           )

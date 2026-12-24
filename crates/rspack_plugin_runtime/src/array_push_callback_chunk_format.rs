@@ -123,11 +123,13 @@ async fn render_chunk(
   let mut source = ConcatSource::default();
 
   if matches!(chunk.kind(), ChunkKind::HotUpdate) {
-    source.add(RawStringSource::from(format!(
-      "{}[{}]({}, ",
+    source.add(RawStringSource::from(concat_string!(
       global_object,
+      "[",
       rspack_util::json_stringify_str(hot_update_global),
-      rspack_util::json_stringify(chunk.expect_id())
+      "](",
+      rspack_util::json_stringify(chunk.expect_id()),
+      ", "
     )));
     source.add(render_source.source.clone());
     if has_runtime_modules {
@@ -150,10 +152,12 @@ async fn render_chunk(
       concat_string!(global, " = ", global, " || []")
     };
 
-    source.add(RawStringSource::from(format!(
-      r#"({}).push([[{}], "#,
+    source.add(RawStringSource::from(concat_string!(
+      "(",
       chunk_loading_global_init,
+      ").push([[",
       rspack_util::json_stringify(chunk.expect_id()),
+      "], "
     )));
     source.add(render_source.source.clone());
     let has_entry = chunk.has_entry_module(&compilation.build_chunk_graph_artifact.chunk_graph);
@@ -210,8 +214,8 @@ async fn render_chunk(
       if !has_entry && !has_runtime_modules {
         source.add(RawStringSource::from_static(",0"));
       }
-      source.add(RawStringSource::from(format!(
-        ",{}",
+      source.add(RawStringSource::from(concat_string!(
+        ",",
         rspack_util::json_stringify_str(version)
       )));
     }

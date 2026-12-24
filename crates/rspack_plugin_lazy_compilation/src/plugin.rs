@@ -16,7 +16,7 @@ use rspack_core::{
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_regex::RspackRegex;
-use rspack_util::fx_hash::FxHashSet;
+use rspack_util::{concat_string, fx_hash::FxHashSet};
 use tokio::sync::{Mutex, OnceCell, RwLock};
 
 use crate::{
@@ -278,9 +278,9 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
       }
 
       let module_identifier: ModuleIdentifier =
-        format!("lazy-compilation-proxy|{}", module.identifier()).into();
-      let readable_identifier = format!(
-        "lazy-compilation-proxy|{}",
+        concat_string!("lazy-compilation-proxy|", module.identifier().as_str()).into();
+      let readable_identifier = concat_string!(
+        "lazy-compilation-proxy|",
         module_factory_create_data
           .context
           .shorten(&module.identifier())
