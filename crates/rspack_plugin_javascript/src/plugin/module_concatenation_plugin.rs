@@ -1,6 +1,7 @@
 #![allow(clippy::only_used_in_recursion)]
 use std::{
   borrow::Cow,
+  cell::RefCell,
   collections::VecDeque,
   sync::{Arc, OnceLock},
 };
@@ -21,7 +22,7 @@ use rspack_core::{
   concatenated_module::{
     ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
   },
-  ensure_cached_readable_identifier, filter_runtime, get_cached_readable_identifier, get_target,
+  filter_runtime, get_cached_readable_identifier, get_target,
   incremental::IncrementalPasses,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
@@ -29,6 +30,7 @@ use rspack_hook::{plugin, plugin_hook};
 use rspack_util::{concat_string, itoa};
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
+use thread_local::ThreadLocal;
 use triomphe::ThinArc;
 
 use crate::{
@@ -1586,17 +1588,7 @@ impl ModuleConcatenationPlugin {
       batch.push(config);
     }
 
-    let module_graph = compilation.get_module_graph();
-    let module_static_cache = &compilation.module_static_cache;
-    let compilation_context = &compilation.options.context;
-    used_modules.into_par_iter().for_each(|module_id| {
-      ensure_cached_readable_identifier(
-        &module_id,
-        module_graph,
-        module_static_cache,
-        compilation_context,
-      );
-    });
+    drop(used_modules);
 
     let module_graph = compilation.get_module_graph_mut();
     for (root, warnings) in empty_config_warnings {
@@ -1611,7 +1603,7 @@ impl ModuleConcatenationPlugin {
         let s = unsafe { token.used(&*compilation) };
         s.spawn(move |compilation| async move {
           let modules_set = config.get_modules();
-          let new_module = create_concatenated_module(compilation, &config).await?;
+          let (new_module, remaining) = create_concatenated_module(compilation, &config).await?;
           let connections = prepare_concatenated_module_connections(
             compilation,
             &config.root_module,
@@ -1645,6 +1637,7 @@ impl ModuleConcatenationPlugin {
             root_outgoings,
             root_incomings,
             config,
+            remaining,
           ))
         });
       });
@@ -1660,10 +1653,10 @@ impl ModuleConcatenationPlugin {
     let mut move_connection_tasks = Vec::with_capacity(new_modules.len());
 
     for res in new_modules {
-      let (new_module, outgoings, root_outgoings, root_incomings, config) = res?;
+      let (new_module, outgoings, root_outgoings, root_incomings, config, remaining) = res?;
       let new_module_id = new_module.identifier();
       let root_module_id = config.root_module;
-      add_concatenated_module(compilation, new_module, config);
+      add_concatenated_module(compilation, new_module, config, remaining);
 
       if !outgoings.is_empty() {
         copy_connection_tasks.push((new_module_id, outgoings));
@@ -1901,10 +1894,12 @@ impl NoRuntimeModuleCache {
   }
 }
 
+type RemainingSources = FxHashMap<(ModuleIdentifier, ChunkUkey), HashSet<SourceType>>;
+
 async fn create_concatenated_module(
   compilation: &Compilation,
   config: &ConcatConfiguration,
-) -> Result<BoxModule> {
+) -> Result<(BoxModule, RemainingSources)> {
   let module_graph = compilation.get_module_graph();
   let root_module_id = config.root_module;
   let modules_set = config.get_modules();
@@ -1941,25 +1936,70 @@ async fn create_concatenated_module(
     ),
     factory_meta: root_module.factory_meta().into(),
   };
-  let modules = modules_set
-    .iter()
-    .map(|id| {
-      let module = module_graph
-        .module_by_identifier(id)
-        .unwrap_or_else(|| panic!("should have module {id}"));
+  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+  let prepare_inner = |&id: &ModuleIdentifier| {
+    let module = module_graph
+      .module_by_identifier(&id)
+      .unwrap_or_else(|| panic!("should have module {id}"));
 
-      ConcatenatedInnerModule {
-        id: *id,
-        size: module.size(Some(&rspack_core::SourceType::JavaScript)),
-        shorten_id: get_cached_readable_identifier(
-          id,
-          module_graph,
-          &compilation.module_static_cache,
-          &compilation.options.context,
-        ),
-      }
-    })
-    .collect::<Vec<_>>();
+    // Snapshot per-chunk overrides before either graph changes. Pure JS
+    // modules need neither a chunk lookup nor a thread-local buffer.
+    let sources = (module.source_types(module_graph) != [SourceType::JavaScript]).then(|| {
+      chunk_graph
+        .get_module_chunks(root_module_id)
+        .iter()
+        .filter_map(move |&chunk| {
+          let mut rest = chunk_graph.get_chunk_module_source_types(&chunk, module, module_graph);
+          let js_only = rest.remove(&SourceType::JavaScript) && rest.is_empty();
+          (!js_only).then_some(((id, chunk), rest))
+        })
+    });
+    let inner = ConcatenatedInnerModule {
+      id,
+      size: module.size(Some(&SourceType::JavaScript)),
+      shorten_id: get_cached_readable_identifier(
+        &id,
+        module_graph,
+        &compilation.module_static_cache,
+        &compilation.options.context,
+      ),
+    };
+    (inner, sources)
+  };
+
+  let mut remaining = RemainingSources::default();
+  // Groups already run in parallel. Only split large groups across workers.
+  let modules = if modules_set.len() >= 128 {
+    let mut buffers = ThreadLocal::<RefCell<Vec<_>>>::new();
+    let modules = modules_set
+      .par_iter()
+      .with_min_len(64)
+      .map(|id| {
+        let (inner, sources) = prepare_inner(id);
+        if let Some(sources) = sources {
+          buffers.get_or_default().borrow_mut().extend(sources);
+        }
+        inner
+      })
+      .collect();
+
+    remaining.reserve(buffers.iter_mut().map(|buf| buf.get_mut().len()).sum());
+    for buffer in buffers {
+      remaining.extend(buffer.into_inner());
+    }
+    modules
+  } else {
+    modules_set
+      .iter()
+      .map(|id| {
+        let (inner, sources) = prepare_inner(id);
+        if let Some(sources) = sources {
+          remaining.extend(sources);
+        }
+        inner
+      })
+      .collect()
+  };
   let mut new_module = BoxModule::new(Box::from(ConcatenatedModule::create(
     root_module_ctxt,
     modules,
@@ -1990,7 +2030,7 @@ async fn create_concatenated_module(
     .await?;
   new_module = build_result;
 
-  Ok(new_module)
+  Ok((new_module, remaining))
 }
 
 fn prepare_concatenated_module_connections<F>(
@@ -2073,18 +2113,10 @@ fn add_concatenated_module(
   compilation: &mut Compilation,
   new_module: BoxModule,
   config: ConcatConfiguration,
+  mut remaining: RemainingSources,
 ) {
   let root_module_id = config.root_module;
   let modules_set = config.get_modules();
-
-  let module_graph = compilation.get_module_graph();
-  let box_module = module_graph
-    .module_by_identifier(&root_module_id)
-    .expect("should have module");
-  let root_module_source_types = box_module.source_types(module_graph);
-  let has_root_module_non_js_source_types = root_module_source_types
-    .iter()
-    .any(|source_type| !matches!(source_type, SourceType::JavaScript));
 
   let mut chunk_graph = std::mem::take(&mut compilation.build_chunk_graph_artifact.chunk_graph);
   let module_graph = compilation.get_module_graph_mut();
@@ -2097,57 +2129,29 @@ fn add_concatenated_module(
   let module_graph = compilation.get_module_graph_mut();
   let root_chunks = chunk_graph.get_module_chunks(root_module_id).clone();
 
-  for m in modules_set.iter() {
-    if *m == root_module_id {
+  for &id in modules_set {
+    if id == root_module_id {
       continue;
     }
-    let module = module_graph
-      .module_by_identifier(m)
-      .expect("should exist module");
-    for chunk_ukey in &root_chunks {
-      let source_types =
-        chunk_graph.get_chunk_module_source_types(chunk_ukey, module, module_graph);
-
-      if source_types.len() == 1 && source_types.contains(&SourceType::JavaScript) {
-        chunk_graph.disconnect_chunk_and_module(chunk_ukey, *m);
+    for &chunk in &root_chunks {
+      if let Some(sources) = remaining.remove(&(id, chunk)) {
+        chunk_graph.set_chunk_modules_source_types(&chunk, id, sources);
       } else {
-        let new_source_types = source_types
-          .into_iter()
-          .filter(|source_type| !matches!(source_type, SourceType::JavaScript))
-          .collect();
-        chunk_graph.set_chunk_modules_source_types(chunk_ukey, *m, new_source_types)
+        chunk_graph.disconnect_chunk_and_module(&chunk, id);
       }
     }
   }
 
-  // If the root module also emits non-JavaScript outputs (such as asset or CSS),
-  // keep it connected to its chunks for those remaining source types because
-  // ConcatenatedModule only emits JavaScript.
-  if has_root_module_non_js_source_types {
-    chunk_graph.replace_module(&root_module_id, &new_module.identifier());
-    chunk_graph.add_module(root_module_id);
-    for chunk_ukey in chunk_graph
-      .get_module_chunks(new_module.identifier())
-      .clone()
+  // The replacement emits only JavaScript. Keep the original root in any
+  // chunks where it still emits other source types.
+  chunk_graph.replace_module(&root_module_id, &new_module.identifier());
+  for chunk in root_chunks {
+    if let Some(sources) = remaining.remove(&(root_module_id, chunk))
+      && !sources.is_empty()
     {
-      let module = module_graph
-        .module_by_identifier(&root_module_id)
-        .expect("should exist module");
-
-      let source_types =
-        chunk_graph.get_chunk_module_source_types(&chunk_ukey, module, module_graph);
-      let new_source_types = source_types
-        .iter()
-        .filter(|source_type| !matches!(source_type, SourceType::JavaScript))
-        .copied()
-        .collect::<HashSet<_>>();
-      if !new_source_types.is_empty() {
-        chunk_graph.set_chunk_modules_source_types(&chunk_ukey, root_module_id, new_source_types);
-        chunk_graph.connect_chunk_and_module(chunk_ukey, root_module_id);
-      }
+      chunk_graph.set_chunk_modules_source_types(&chunk, root_module_id, sources);
+      chunk_graph.connect_chunk_and_module(chunk, root_module_id);
     }
-  } else {
-    chunk_graph.replace_module(&root_module_id, &new_module.identifier());
   }
 
   module_graph.add_module(new_module.finish());

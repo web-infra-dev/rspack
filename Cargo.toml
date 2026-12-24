@@ -122,6 +122,7 @@ tempfile            = { version = "3.27.0", default-features = false }
 termcolor           = { version = "1.4.1", default-features = false }
 textwrap            = { version = "0.16.1", default-features = false }
 thiserror           = { version = "2.0.21", default-features = false, features = ["std"] }
+thread_local        = { version = "1.1.10", default-features = false }
 tokio               = { version = "1.54.2", default-features = false, features = ["rt"] }
 tracing             = { package = "rspack_tracing", version = "=0.104.0-rc.0", path = "crates/rspack_tracing", default-features = false }
 tracing-subscriber  = { version = "0.3.24", default-features = false, features = ["fmt", "registry"] }

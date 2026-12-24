@@ -557,7 +557,11 @@ impl ConcatenatedModule {
     runtime: Option<RuntimeSpec>,
     compilation: &Compilation,
   ) -> Self {
-    modules.sort_unstable_by_key(|a| a.id);
+    if modules.len() >= 2048 {
+      modules.par_sort_unstable_by_key(|m| m.id);
+    } else {
+      modules.sort_unstable_by_key(|m| m.id);
+    }
     let id = Self::create_identifier(&root_module_ctxt, &modules, hash_function);
     let module_graph = compilation.get_module_graph();
     let concatenated_modules = modules
