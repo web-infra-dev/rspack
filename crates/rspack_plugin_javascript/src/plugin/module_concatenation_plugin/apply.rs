@@ -1,30 +1,23 @@
 //! Build replacements against an immutable graph, then rewire them in a batch.
-use std::cell::RefCell;
-
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
-  BoxModule, ChunkUkey, Compilation, CompilationLogger, LibIdentOptions, Logger, ModuleGraph,
+  BoxModule, Compilation, CompilationLogger, LibIdentOptions, Logger, ModuleGraph,
   ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier, SourceType,
   concatenated_module::{
     ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
   },
   get_cached_readable_identifier,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
-use thread_local::ThreadLocal;
 
 use super::ConcatConfiguration;
-
-type RemainingSources = FxHashMap<(ModuleIdentifier, ChunkUkey), FxHashSet<SourceType>>;
 
 struct PreparedGroup {
   module: BoxModule,
   inner_outgoing: Vec<ModuleGraphConnectionId>,
   root_connections: RootConnectionMove,
   config: ConcatConfiguration,
-  remaining: RemainingSources,
 }
 
 struct RootConnectionMove {
@@ -52,12 +45,11 @@ pub(super) fn apply_groups(
 }
 
 fn prepare_group(compilation: &Compilation, mut config: ConcatConfiguration) -> PreparedGroup {
-  let (module, remaining) = create_concatenated_module(compilation, &mut config);
+  let module = create_concatenated_module(compilation, &mut config);
   let graph = compilation.get_module_graph();
   let inner_outgoing = inner_connections_to_copy(graph, &config);
   let root_connections = root_connections_to_move(graph, &config, module.identifier());
   PreparedGroup {
-    remaining,
     module,
     inner_outgoing,
     root_connections,
@@ -79,7 +71,6 @@ fn integrate_groups(
     inner_outgoing,
     root_connections,
     config,
-    remaining,
   } in prepared
   {
     let replacement = root_connections.replacement;
@@ -87,7 +78,7 @@ fn integrate_groups(
       .get_module_graph_mut()
       .add_module_graph_module(ModuleGraphModule::new(replacement));
     ModuleGraph::clone_module_attributes(compilation, &config.root_module, &replacement);
-    chunks.push((replacement, config, remaining));
+    chunks.push((replacement, config));
     compilation
       .get_module_graph_mut()
       .add_module(module.finish());
@@ -98,62 +89,61 @@ fn integrate_groups(
   }
   logger.time_end(start);
 
-  // Both graphs now have all the information they need. Each branch writes
-  // to only one graph, in the original deterministic group order.
   let start = logger.time("update module and chunk graphs");
+  // Source types can depend on incoming connections. Update the chunks
+  // before redirecting those connections to the concatenated modules.
   let cg = &mut compilation.build_chunk_graph_artifact.chunk_graph;
-  let module_graph = compilation
-    .build_module_graph_artifact
-    .get_module_graph_mut();
-  rayon::join(
-    || {
-      for (new, config, mut remaining) in chunks {
-        let root = config.root_module;
-        let keys = cg.get_module_chunks(root).clone();
-        cg.replace_module(&root, &new);
-        for &id in &config.modules {
-          for &key in &keys {
-            match remaining.remove(&(id, key)) {
-              Some(rest) if !rest.is_empty() => {
-                cg.set_chunk_modules_source_types(&key, id, rest);
-                if id == root {
-                  cg.connect_chunk_and_module(key, id);
-                }
-              }
-              None if id == root => {}
-              _ => cg.disconnect_chunk_and_module(&key, id),
-            }
+  let module_graph = compilation.build_module_graph_artifact.get_module_graph();
+  for (new, config) in chunks {
+    let root = config.root_module;
+    let keys = cg.get_module_chunks(root).clone();
+    cg.replace_module(&root, &new);
+    for &id in &config.modules {
+      let module = module_graph
+        .module_by_identifier(&id)
+        .expect("should have module");
+      for &key in &keys {
+        let mut sources = cg.get_chunk_module_source_types(&key, module, module_graph);
+        sources.remove(&SourceType::JavaScript);
+        if sources.is_empty() {
+          if id != root {
+            cg.disconnect_chunk_and_module(&key, id);
+          }
+        } else {
+          cg.set_chunk_modules_source_types(&key, id, sources);
+          if id == root {
+            cg.connect_chunk_and_module(key, id);
           }
         }
       }
-    },
-    || {
-      module_graph.batch_set_connections_original_module(
-        moves
-          .iter()
-          .flat_map(|m| m.outgoing.iter().map(move |&id| (id, m.replacement))),
-      );
-      module_graph.batch_set_connections_module(
-        moves
-          .iter()
-          .flat_map(|m| m.incoming.iter().map(move |&id| (id, m.replacement))),
-      );
-      module_graph.batch_move_connections(
-        moves
-          .iter()
-          .map(|m| (m.root, m.replacement, &m.outgoing, &m.incoming)),
-      );
-      // Copies must point to the final targets, including other replaced roots.
-      module_graph.copy_connections_for_groups(copies);
-    },
+    }
+  }
+
+  let module_graph = compilation.get_module_graph_mut();
+  module_graph.batch_set_connections_original_module(
+    moves
+      .iter()
+      .flat_map(|m| m.outgoing.iter().map(move |&id| (id, m.replacement))),
   );
+  module_graph.batch_set_connections_module(
+    moves
+      .iter()
+      .flat_map(|m| m.incoming.iter().map(move |&id| (id, m.replacement))),
+  );
+  module_graph.batch_move_connections(
+    moves
+      .iter()
+      .map(|m| (m.root, m.replacement, &m.outgoing, &m.incoming)),
+  );
+  // Copies must point to the final targets, including other replaced roots.
+  module_graph.copy_connections_for_groups(copies);
   logger.time_end(start);
 }
 
 fn create_concatenated_module(
   compilation: &Compilation,
   config: &mut ConcatConfiguration,
-) -> (BoxModule, RemainingSources) {
+) -> BoxModule {
   let module_graph = compilation.get_module_graph();
   let root_module_identifier = config.root_module;
   let modules_set = &config.modules;
@@ -190,78 +180,33 @@ fn create_concatenated_module(
     ),
     factory_meta: root_module.factory_meta().into(),
   };
-  let cg = &compilation.build_chunk_graph_artifact.chunk_graph;
-  let prepare_inner = |&id: &ModuleIdentifier| {
-    let module = module_graph
-      .module_by_identifier(&id)
-      .unwrap_or_else(|| panic!("should have module {id}"));
+  let modules = modules_set
+    .iter()
+    .map(|id| {
+      let module = module_graph
+        .module_by_identifier(id)
+        .unwrap_or_else(|| panic!("should have module {id}"));
 
-    // Snapshot per-chunk overrides before either graph changes. Pure JS
-    // modules need neither a chunk lookup nor a thread-local buffer.
-    let sources = (module.source_types(module_graph) != [SourceType::JavaScript]).then(|| {
-      cg.get_module_chunks(root_module_identifier)
-        .iter()
-        .map(move |&chunk| {
-          let mut rest = cg.get_chunk_module_source_types(&chunk, module, module_graph);
-          rest.remove(&SourceType::JavaScript);
-          ((id, chunk), rest)
-        })
-    });
-    let inner = ConcatenatedInnerModule {
-      id,
-      size: module.size(Some(&SourceType::JavaScript)),
-      shorten_id: get_cached_readable_identifier(
-        &id,
-        module_graph,
-        &compilation.module_static_cache,
-        &compilation.options.context,
-      ),
-    };
-    (inner, sources)
-  };
-
-  let mut remaining = RemainingSources::default();
-  // Groups already run in parallel. Only split large groups across workers.
-  let modules = if modules_set.len() >= 128 {
-    let mut buffers = ThreadLocal::<RefCell<Vec<_>>>::new();
-    let modules = modules_set
-      .par_iter()
-      .with_min_len(64)
-      .map(|id| {
-        let (inner, sources) = prepare_inner(id);
-        if let Some(sources) = sources {
-          buffers.get_or_default().borrow_mut().extend(sources);
-        }
-        inner
-      })
-      .collect();
-
-    remaining.reserve(buffers.iter_mut().map(|buf| buf.get_mut().len()).sum());
-    for buffer in buffers {
-      remaining.extend(buffer.into_inner());
-    }
-    modules
-  } else {
-    modules_set
-      .iter()
-      .map(|id| {
-        let (inner, sources) = prepare_inner(id);
-        if let Some(sources) = sources {
-          remaining.extend(sources);
-        }
-        inner
-      })
-      .collect()
-  };
-  let module = Box::new(ConcatenatedModule::create(
+      ConcatenatedInnerModule {
+        id: *id,
+        size: module.size(Some(&SourceType::JavaScript)),
+        shorten_id: get_cached_readable_identifier(
+          id,
+          module_graph,
+          &compilation.module_static_cache,
+          &compilation.options.context,
+        ),
+      }
+    })
+    .collect::<Vec<_>>();
+  Box::new(ConcatenatedModule::create(
     root_module_ctxt,
     modules,
     Some(rspack_hash::HashFunction::Xxhash64),
     config.runtime.take(),
     compilation,
   ))
-  .build_from_modules(compilation, modules_set);
-  (module, remaining)
+  .build_from_modules(compilation, modules_set)
 }
 
 // Keep connections from inner modules to the outside. The original inner
