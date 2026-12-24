@@ -16,7 +16,9 @@ mod provide_dependency;
 
 use std::fmt::Write as _;
 
+use arrayvec::ArrayString;
 use rspack_core::{DependencyCategory, ImportAttributes, ImportPhase, ResourceIdentifier};
+use rspack_util::sort::SortExt;
 
 pub use self::{
   esm_compatibility_dependency::{ESMCompatibilityDependency, ESMCompatibilityDependencyTemplate},
@@ -33,7 +35,7 @@ pub use self::{
   },
   esm_import_dependency::{
     ESMImportSideEffectDependency, ESMImportSideEffectDependencyTemplate,
-    esm_import_dependency_apply, import_emitted_runtime,
+    esm_import_dependency_apply,
   },
   esm_import_specifier_dependency::{
     ESMImportSpecifierDependency, ESMImportSpecifierDependencyTemplate,
@@ -60,7 +62,17 @@ pub fn create_resource_identifier_for_esm_dependency(
   attributes: Option<&ImportAttributes>,
 ) -> ResourceIdentifier {
   let category = DependencyCategory::Esm.as_str();
-  let mut ident = String::with_capacity(category.len() + 1 + request.len());
+  const INLINE_CAPACITY: usize = 64;
+  let len = category.len() + 1 + request.len();
+  // Most imports only need the category and a short request before interning.
+  if phase == ImportPhase::Evaluation && attributes.is_none() && len <= INLINE_CAPACITY {
+    let mut ident = ArrayString::<INLINE_CAPACITY>::new();
+    ident.push_str(category);
+    ident.push('|');
+    ident.push_str(request);
+    return ident.as_str().into();
+  }
+  let mut ident = String::with_capacity(len);
   ident.push_str(category);
   ident.push('|');
   ident.push_str(request);
@@ -87,7 +99,7 @@ pub fn create_resource_identifier_for_esm_dependency(
   attrs.push(first);
   attrs.push(second);
   attrs.extend(iter);
-  attrs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+  attrs.sort_insertion_by(|a, b| a.0.cmp(b.0));
   let len = attrs.len();
   push_esm_resource_identifier_attributes(&mut ident, attrs.into_iter(), len);
   ident.into()

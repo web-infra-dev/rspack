@@ -51,7 +51,7 @@ const relativePathToRequest = (relativePath: string) => {
  * @param {string} maybeAbsolutePath path to make relative
  * @returns {string} relative path in request style
  */
-const absoluteToRequest = (
+export const absoluteToRequest = (
   context: string,
   maybeAbsolutePath: string,
 ): string => {
@@ -288,10 +288,16 @@ const makeCacheableWithContext = (
  * @returns {string} a converted relative path
  */
 const _makePathsRelative = (context: string, identifier: string): string => {
-  return identifier
-    .split(SEGMENTS_SPLIT_REGEXP)
-    .map((str) => absoluteToRequest(context, str))
-    .join('');
+  if (!identifier.includes('!') && !identifier.includes('|')) {
+    return absoluteToRequest(context, identifier);
+  }
+
+  const parts = identifier.split(SEGMENTS_SPLIT_REGEXP);
+  // Captured separators occupy the odd indices.
+  for (let i = 0; i < parts.length; i += 2) {
+    parts[i] = absoluteToRequest(context, parts[i]);
+  }
+  return parts.join('');
 };
 
 export const makePathsRelative = makeCacheableWithContext(_makePathsRelative);
@@ -302,6 +308,7 @@ export const makePathsRelative = makeCacheableWithContext(_makePathsRelative);
  * @returns {string} a new request string avoiding absolute paths when possible
  */
 const _contextify = (context: string, request: string): string => {
+  if (!request.includes('!')) return absoluteToRequest(context, request);
   return request
     .split('!')
     .map((r) => absoluteToRequest(context, r))
@@ -316,6 +323,7 @@ export const contextify = makeCacheableWithContext(_contextify);
  * @returns {string} a new request string using absolute paths when possible
  */
 const _absolutify = (context: string, request: string): string => {
+  if (!request.includes('!')) return requestToAbsolute(context, request);
   return request
     .split('!')
     .map((r) => requestToAbsolute(context, r))
@@ -326,9 +334,13 @@ export const absolutify = makeCacheableWithContext(_absolutify);
 
 const PATH_QUERY_FRAGMENT_REGEXP =
   /^((?:\u200b.|[^?#\u200b])*)(\?(?:\u200b.|[^#\u200b])*)?(#.*)?$/;
+const LOADER_RESOURCE_REGEXP =
+  /^((?:\0#|\u200b.|[^?#\u200b])*)(\?(?:\0#|\u200b.|[^#\u200b])*)?(#.*)?$/;
+const RESOURCE_ESCAPE_REGEXP = /\u200b(.)/g;
+const LOADER_RESOURCE_ESCAPE_REGEXP = /(?:\0(?=#)|\u200b)(.)/g;
 const PATH_QUERY_REGEXP = /^((?:\u200b.|[^?\u200b])*)(\?.*)?$/;
 
-function _parseResource(str: string): ParsedResource {
+function _parseResource(str: string, loaderResource = false): ParsedResource {
   const prefixLength = getWindowsDosDevicePathPrefixLength(str);
   const resource = str.slice(prefixLength);
 
@@ -343,17 +355,27 @@ function _parseResource(str: string): ParsedResource {
 
   // Parse only the part after a DOS device prefix so the prefix's `?` remains
   // part of the path while preserving the existing escaping semantics.
-  const match = PATH_QUERY_FRAGMENT_REGEXP.exec(resource);
+  const pattern = loaderResource
+    ? LOADER_RESOURCE_REGEXP
+    : PATH_QUERY_FRAGMENT_REGEXP;
+  const match = pattern.exec(resource);
   if (!match) return { path: '', query: '', fragment: '' };
 
+  const escape = loaderResource
+    ? LOADER_RESOURCE_ESCAPE_REGEXP
+    : RESOURCE_ESCAPE_REGEXP;
   return {
-    path: str.slice(0, prefixLength) + match[1].replace(/\u200b(.)/g, '$1'),
-    query: match[2] ? match[2].replace(/\u200b(.)/g, '$1') : '',
+    path: str.slice(0, prefixLength) + match[1].replace(escape, '$1'),
+    query: match[2] ? match[2].replace(escape, '$1') : '',
     fragment: match[3] || '',
   };
 }
 
 export const parseResource = makeCacheable(_parseResource);
+
+export function parseLoaderResource(str: string): ParsedResource {
+  return _parseResource(str, true);
+}
 
 /**
  * Parse resource, skips fragment part

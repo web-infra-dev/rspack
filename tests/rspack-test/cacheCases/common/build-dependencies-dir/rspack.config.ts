@@ -14,9 +14,9 @@ export default defineConfig({
   cache: {
     type: 'persistent',
     buildDependencies: [buildDependency],
-    snapshot: {
-      immutablePaths: [path.join(import.meta.dirname, './file.js')],
-    },
+  },
+  snapshot: {
+    immutablePaths: [path.join(import.meta.dirname, 'immutable')],
   },
   plugins: [
     definePlugin({

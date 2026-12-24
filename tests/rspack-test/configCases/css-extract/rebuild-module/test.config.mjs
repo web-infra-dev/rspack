@@ -2,9 +2,10 @@
 export default {
   checkCache({ namespace, cold, restored }) {
     if (namespace === '|Compilation/modules') {
-      // loader.mjs marks render.css non-cacheable (propagating to CssModule), and finishMake forces a rebuild.
+      // loader.mjs marks render.css non-cacheable, finishMake forces a rebuild,
+      // and CssModule content changes miss via build_cache_etag.
       expect(cold).toEqual({ hits: 0, misses: 8, reused: 0, stores: 6 });
-      expect(restored).toEqual({ hits: 8, misses: 0, reused: 4, stores: 2 });
+      expect(restored).toEqual({ hits: 6, misses: 2, reused: 4, stores: 2 });
       return true;
     }
 

@@ -1,0 +1,14 @@
+# Case provide-lazy-import: Step 0
+
+## Changed Files
+
+
+## Asset Files
+- Bundle: bundle.js
+- Bundle: node_modules_lazy-pkg_index_js.chunk.CURRENT_HASH.js
+- Bundle: node_modules_lazy-pkg_index_js_lazy-compilation-proxy.chunk.CURRENT_HASH.js
+
+## Manifest
+
+
+## Update

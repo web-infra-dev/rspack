@@ -1,6 +1,5 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::RunnerContext;
 use rspack_error::{Result, ToStringResultToRspackResultExt};
@@ -15,25 +14,24 @@ pub struct ActionEntry {
   pub exported_name: String,
 }
 
-pub const ACTION_ENTRY_LOADER_IDENTIFIER: &str = "builtin:rsc-action-entry-loader";
+pub const ACTION_ENTRY_LOADER_REQUEST: &str = "builtin:rsc-action-entry-loader";
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ActionEntryLoader {
-  identifier: Identifier,
+  request: Identifier,
 }
 
 impl ActionEntryLoader {
   pub fn new() -> Self {
     Self {
-      identifier: ACTION_ENTRY_LOADER_IDENTIFIER.into(),
+      request: ACTION_ENTRY_LOADER_REQUEST.into(),
     }
   }
 
-  pub fn with_identifier<T: Into<Identifier>>(mut self, identifier: T) -> Self {
-    let identifier = identifier.into();
-    assert!(identifier.starts_with(ACTION_ENTRY_LOADER_IDENTIFIER));
-    self.identifier = identifier;
+  pub fn with_request<T: Into<Identifier>>(mut self, request: T) -> Self {
+    let request = request.into();
+    assert!(request.starts_with(ACTION_ENTRY_LOADER_REQUEST));
+    self.request = request;
     self
   }
 }
@@ -72,11 +70,10 @@ pub fn parse_action_entries(v: String) -> Result<Option<Vec<ActionEntry>>> {
   Ok(Some(action_entries))
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for ActionEntryLoader {
-  fn identifier(&self) -> Identifier {
-    self.identifier
+  fn request(&self) -> Cow<'_, str> {
+    Cow::Borrowed(self.request.as_str())
   }
 
   #[tracing::instrument("loader:action-entry-loader", skip_all, fields(

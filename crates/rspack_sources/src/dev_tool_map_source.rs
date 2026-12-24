@@ -2,13 +2,17 @@ use std::{
   borrow::Cow,
   hash::{Hash, Hasher},
   io::{self, Write},
-  sync::{Arc, OnceLock},
+  ops::Range,
+  sync::{Arc, Mutex, OnceLock},
 };
+
+use bytes_str::BytesStr;
+use simd_json::prelude::{BaseGenerator, generator::WriterGenerator};
 
 use crate::{
   MapOptions, Source, SourceMap, SourceValue,
   helpers::{Chunks, RawRopeChunks, StreamChunks},
-  source::is_all_none,
+  source_map::is_all_none,
 };
 
 #[cfg_attr(feature = "allocative", derive(rspack_allocative::Allocative))]
@@ -84,15 +88,40 @@ impl<W: Write> Write for CountingWriter<W> {
 enum Part<'a> {
   Raw(&'a str),
   String(&'a str),
+  Strings(&'a [BytesStr]),
+  SourcesContent(&'a [Option<BytesStr>]),
 }
 
 impl MapData {
-  fn to_json(&self) -> String {
-    // Reuse the capacity estimate and concrete Vec writer so emission needs
-    // only one SIMD serialization pass. Retain the length, never the JSON.
-    let json = self.map.to_json();
-    let _ = self.size.set(json.len());
-    json
+  fn json_bytes(self: &Arc<Self>) -> Vec<u8> {
+    // RealContentHash may have already counted the exact bytes while scanning.
+    let content_bytes = self.map.sources_content_len();
+    let capacity = self
+      .size
+      .get()
+      .copied()
+      .unwrap_or_else(|| self.map.json_size_hint_with_content_len(content_bytes));
+    let mut out = Vec::with_capacity(capacity);
+    if content_bytes >= MIN_PARALLEL_BYTES
+      && self.map.sources_content().len() > 1
+      && rayon::current_num_threads() > 1
+    {
+      // Reuse the same field order and omission rules as the rope representation.
+      for part in self.json_parts() {
+        match part {
+          Part::Raw(s) => out.extend_from_slice(s.as_bytes()),
+          Part::String(s) => simd_json::to_writer(&mut out, s).expect("serialize map string"),
+          Part::Strings(items) => {
+            simd_json::to_writer(&mut out, items).expect("serialize map array")
+          }
+          Part::SourcesContent(_) => write_sources_content(&mut out, self, content_bytes),
+        }
+      }
+    } else {
+      self.map.write_json(&mut out).expect("serialize source map");
+    }
+    let _ = self.size.set(out.len());
+    out
   }
 
   fn size(&self) -> usize {
@@ -110,8 +139,6 @@ impl MapData {
   }
 
   fn json_parts(&self) -> impl Iterator<Item = Part<'_>> {
-    use std::iter::once;
-
     use Part::{Raw, String};
 
     fn string_field<'a>(
@@ -121,33 +148,20 @@ impl MapData {
       value.into_iter().flat_map(move |s| [Raw(key), String(s)])
     }
 
-    fn array<'a>(items: impl Iterator<Item = Part<'a>>) -> impl Iterator<Item = Part<'a>> {
-      items
-        .enumerate()
-        .flat_map(|(i, item)| (i != 0).then_some(Raw(",")).into_iter().chain(once(item)))
-    }
-
     let map = &self.map;
     let sources_content = (!is_all_none(&map.sources_content)).then(|| {
-      once(Raw(",\"sourcesContent\":["))
-        .chain(array(
-          map
-            .sources_content()
-            .iter()
-            .map(|s| s.as_deref().map_or(Raw("null"), String)),
-        ))
-        .chain(once(Raw("]")))
+      [
+        Raw(",\"sourcesContent\":"),
+        Part::SourcesContent(map.sources_content()),
+      ]
     });
     [Raw("{\"version\":"), Raw(&self.version)]
       .into_iter()
       .chain(string_field(",\"file\":", map.file.as_deref()))
-      .chain(once(Raw(",\"sources\":[")))
-      .chain(array(map.sources().iter().map(|s| String(s))))
-      .chain(once(Raw("]")))
+      .chain([Raw(",\"sources\":"), Part::Strings(map.sources())])
       .chain(sources_content.into_iter().flatten())
-      .chain(once(Raw(",\"names\":[")))
-      .chain(array(map.names().iter().map(|s| String(s))))
-      .chain([Raw("],\"mappings\":"), String(&map.mappings)])
+      .chain([Raw(",\"names\":"), Part::Strings(map.names())])
+      .chain([Raw(",\"mappings\":"), String(&map.mappings)])
       .chain(string_field(",\"sourceRoot\":", map.source_root.as_deref()))
       .chain(string_field(",\"debugId\":", map.debug_id.as_deref()))
       .chain(
@@ -157,8 +171,183 @@ impl MapData {
           .into_iter()
           .flat_map(|s| [Raw(",\"ignoreList\":"), Raw(s)]),
       )
-      .chain(once(Raw("}")))
+      .chain([Raw("}")])
   }
+}
+
+const MIN_PARALLEL_BYTES: usize = 256 * 1024;
+const BYTES_PER_TASK: usize = 1024 * 1024;
+const SCRATCH_BUDGET: usize = 4 * 1024 * 1024;
+
+// Commas belong to the following entry, independent of where a worker stops.
+fn write_entry(out: &mut impl Write, values: &[Option<BytesStr>], i: usize) {
+  if i != 0 {
+    out.write_all(b",").expect("write separator");
+  }
+  simd_json::to_writer(out, &values[i]).expect("serialize source content");
+}
+
+struct WorkerChunk {
+  bytes: Vec<u8>,
+  next: usize,
+  // Byte offset in the original string if the worker stopped before its closing quote.
+  offset: Option<usize>,
+}
+
+fn write_worker_chunk(
+  values: &[Option<BytesStr>],
+  range: Range<usize>,
+  capacity: usize,
+) -> WorkerChunk {
+  let mut bytes = vec![0; capacity];
+  let mut tail = &mut bytes[..];
+  let mut next = range.start;
+  let mut offset = None;
+  'entries: while next < range.end && tail.len() >= 5 {
+    // Each UTF-8 byte can expand to at most six bytes (\u00xx). Write
+    // ordinary entries, including ",null", in one call whenever possible.
+    let Some(value) = values[next]
+      .as_deref()
+      .filter(|s| s.len() > (tail.len() - 3) / 6)
+    else {
+      write_entry(&mut tail, values, next);
+      next += 1;
+      continue;
+    };
+    // Feed the same SIMD writer bounded UTF-8 spans without a sizing pass.
+    tail.write_all(b",\"").expect("open source content");
+    let mut rest = value;
+    while !rest.is_empty() {
+      let end = rest.floor_char_boundary((tail.len() - 1) / 6);
+      if end == 0 {
+        offset = Some(value.len() - rest.len());
+        break 'entries;
+      }
+      WriterGenerator::new(&mut tail)
+        .write_string_content(&rest[..end])
+        .expect("serialize source content");
+      rest = &rest[end..];
+    }
+    tail.write_all(b"\"").expect("close source content");
+    next += 1;
+  }
+  let written = capacity - tail.len();
+  bytes.truncate(written);
+  WorkerChunk {
+    bytes,
+    next,
+    offset,
+  }
+}
+
+// Keep entries intact. A single entry may be larger than the target.
+fn chunks_by_bytes(
+  values: &[Option<BytesStr>],
+  target: usize,
+) -> impl Iterator<Item = (Range<usize>, usize)> {
+  let mut start = 0;
+  std::iter::from_fn(move || {
+    let mut bytes = 0;
+    let mut end = start;
+    for entry in &values[start..] {
+      let len = entry.as_ref().map_or(4, |s| s.len() + 2) + 1;
+      if end > start && bytes + len > target {
+        break;
+      }
+      bytes += len;
+      end += 1;
+    }
+    let range = start..end;
+    start = end;
+    (!range.is_empty()).then_some((range, bytes))
+  })
+}
+
+fn write_sources_content(out: &mut Vec<u8>, data: &Arc<MapData>, bytes: usize) {
+  // Concurrent assets already serialize in parallel. Give at most one of them
+  // extra workers and temporary buffers, without making others queue for Rayon.
+  static PARALLEL_MAP: Mutex<()> = Mutex::new(());
+
+  let values = data.map.sources_content();
+  let tasks = bytes
+    .div_ceil(BYTES_PER_TASK)
+    .max(2)
+    .min(rayon::current_num_threads());
+  let target = bytes.min(SCRATCH_BUDGET).div_ceil(tasks);
+  let share = SCRATCH_BUDGET / (tasks - 1);
+  let mut chunks = chunks_by_bytes(values, target).peekable();
+  let mut pending = Vec::new();
+  let mut serial_from = values.len();
+  out.push(b'[');
+  'batches: while let Some((first, _)) = chunks.next() {
+    let mut remaining = SCRATCH_BUDGET;
+    let mut permit = None;
+    for _ in 1..tasks {
+      let Some((range, size)) = chunks.next_if(|&(_, size)| size + size / 10 <= remaining) else {
+        break;
+      };
+      // Only reserve the workers once a chunk fits the scratch budget.
+      if permit.is_none() {
+        let Ok(guard) = PARALLEL_MAP.try_lock() else {
+          serial_from = first.start;
+          break 'batches;
+        };
+        permit = Some(guard);
+      }
+      // Use spare budget for escaping, up to twice the unescaped size.
+      let capacity = share.clamp(size + size / 10, size * 2).min(remaining);
+      remaining -= capacity;
+      let result = Arc::new(OnceLock::new());
+      pending.push((range.clone(), Arc::clone(&result)));
+      let map = Arc::downgrade(data);
+      rayon::spawn(move || {
+        result.get_or_init(|| {
+          let map = map.upgrade()?;
+          Some(write_worker_chunk(
+            map.map.sources_content(),
+            range,
+            capacity,
+          ))
+        });
+      });
+    }
+    for i in first {
+      write_entry(out, values, i);
+    }
+    // The caller can be outside Rayon. Claim work that hasn't started instead
+    // of waiting for the pool. Queued jobs retain no source text or buffers.
+    let mut used_worker = false;
+    for (range, result) in &pending {
+      // Keep the completed prefix even if escaping filled the scratch buffer.
+      let mut start = range.start;
+      if let Some(chunk) = result.get_or_init(|| None) {
+        used_worker |= !chunk.bytes.is_empty();
+        out.extend_from_slice(&chunk.bytes);
+        start = chunk.next;
+        if let Some(offset) = chunk.offset {
+          let value = values[start].as_deref().expect("partially written string");
+          WriterGenerator::new(out)
+            .write_string_content(&value[offset..])
+            .expect("finish source content");
+          out.push(b'"');
+          start += 1;
+        }
+      }
+      for i in start..range.end {
+        write_entry(out, values, i);
+      }
+    }
+    // Avoid queueing further batches if no worker contributed to this one.
+    if !used_worker && let Some((last, _)) = pending.last() {
+      serial_from = last.end;
+      break;
+    }
+    pending.clear();
+  }
+  for i in serial_from..values.len() {
+    write_entry(out, values, i);
+  }
+  out.push(b']');
 }
 
 fn needs_escape(b: u8) -> bool {
@@ -238,20 +427,38 @@ impl Source for DevToolMapSource {
   }
 
   fn source(&self) -> SourceValue<'_> {
-    SourceValue::String(Cow::Owned(self.0.to_json()))
+    let json = self.0.map.to_json();
+    let _ = self.0.size.set(json.len());
+    SourceValue::String(Cow::Owned(json))
   }
 
   fn rope<'a>(&'a self, on_chunk: &mut dyn FnMut(&'a str)) {
+    fn array<'a>(items: impl Iterator<Item = Option<&'a str>>, on_chunk: &mut dyn FnMut(&'a str)) {
+      on_chunk("[");
+      for (i, item) in items.enumerate() {
+        if i != 0 {
+          on_chunk(",");
+        }
+        match item {
+          Some(s) => quoted_json(s, on_chunk),
+          None => on_chunk("null"),
+        }
+      }
+      on_chunk("]");
+    }
+
     for part in self.0.json_parts() {
       match part {
         Part::Raw(s) => on_chunk(s),
         Part::String(value) => quoted_json(value, on_chunk),
+        Part::Strings(values) => array(values.iter().map(|s| Some(s.as_str())), on_chunk),
+        Part::SourcesContent(values) => array(values.iter().map(Option::as_deref), on_chunk),
       }
     }
   }
 
   fn buffer(&self) -> Cow<'_, [u8]> {
-    Cow::Owned(self.0.to_json().into_bytes())
+    Cow::Owned(self.0.json_bytes())
   }
 
   fn size(&self) -> usize {

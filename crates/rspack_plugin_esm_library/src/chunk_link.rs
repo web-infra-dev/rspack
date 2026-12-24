@@ -3,7 +3,7 @@ use std::{borrow::Cow, sync::Arc};
 use rspack_collections::{IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet};
 use rspack_core::{
   BoxChunkInitFragment, ChunkGraph, ChunkUkey, Compilation, ConcatenationNameAllocator, ImportSpec,
-  ModuleGraph, ModuleIdentifier, RuntimeCodeTemplate, RuntimeGlobals,
+  ModuleGraph, ModuleIdentifier, RuntimeCodeTemplate, RuntimeGlobals, UsedNamePath,
   rspack_sources::{ConcatSource, RawStringSource},
 };
 use rspack_intern::{Atom, AtomMap, IndexAtomMap, IndexAtomSet};
@@ -28,7 +28,8 @@ impl Ref {
 pub struct SymbolRef {
   pub module: ModuleIdentifier,
   pub symbol: Atom,
-  pub ids: Vec<Atom>,
+  pub ids: UsedNamePath,
+  pub is_live_binding: bool,
   renderer: Arc<dyn Fn(&SymbolRef) -> String + Send + Sync>,
 }
 
@@ -46,13 +47,14 @@ impl SymbolRef {
   pub fn new(
     module: ModuleIdentifier,
     symbol: Atom,
-    ids: Vec<Atom>,
+    ids: impl Into<UsedNamePath>,
     renderer: Arc<dyn Fn(&SymbolRef) -> String + Send + Sync>,
   ) -> Self {
     Self {
       module,
       symbol,
-      ids,
+      ids: ids.into(),
+      is_live_binding: false,
       renderer,
     }
   }
@@ -173,7 +175,7 @@ impl ExternalInterop {
     let is_async = ModuleGraph::is_async(&compilation.async_modules_artifact, &self.module);
     let module_id = ChunkGraph::get_module_id(&compilation.module_ids_artifact, self.module)
       .unwrap_or_else(|| panic!("should set module id for {:?}", self.module));
-    let mut module_id_expr = rspack_util::json_stringify(module_id.as_str());
+    let mut module_id_expr = rspack_util::json_stringify_str(module_id.as_str());
     if self.set_entry_module_id {
       module_id_expr = format!(
         "{} = {module_id_expr}",
@@ -225,7 +227,8 @@ impl ExternalInterop {
 
       for (s, local) in &self.property_access {
         source.add(RawStringSource::from(format!(
-          "var {local} = {name}.{s};\n"
+          "var {local} = {name}{};\n",
+          rspack_core::property_access([s], 0)
         )));
       }
     } else {
@@ -258,17 +261,15 @@ pub struct ChunkLinkContext {
   pub chunk: ChunkUkey,
 
   pub decl_before_exports: FxIndexSet<String>,
+  /// A direct ESM binding can be exported by reference. Computed values
+  /// keep the initialization semantics of an export default expression.
+  pub default_export_is_binding: bool,
 
   /**
   specifier order doesn't matter, we can sort them based on name
   Map<module_id, Map<local_name, export_name>>
   */
   exports: AtomMap<IndexAtomSet>,
-
-  /**
-  symbols that this chunk provides
-  */
-  pub exported_symbols: FxHashSet<Atom>,
 
   /**
   exports that need to be re-exported
@@ -303,11 +304,6 @@ pub struct ChunkLinkContext {
   `const symbol = __rspack_require(module_id)`
   */
   pub required: IdentifierIndexMap<ExternalInterop>,
-
-  /**
-  which module needs namespace objects
-  */
-  pub needed_namespace_objects: IdentifierIndexSet,
 
   pub namespace_object_sources: IdentifierMap<String>,
 
@@ -349,18 +345,17 @@ impl ChunkLinkContext {
       hoisted_modules,
       decl_modules,
       decl_before_exports: Default::default(),
+      default_export_is_binding: false,
       exports: Default::default(),
       re_exports: Default::default(),
       imports: Default::default(),
       required: Default::default(),
-      needed_namespace_objects: Default::default(),
       namespace_object_sources: Default::default(),
       init_fragments: Default::default(),
       hashbang: None,
       directives: Default::default(),
       refs: Default::default(),
       name_allocator: Default::default(),
-      exported_symbols: Default::default(),
       raw_import_stmts: Default::default(),
       request_order: Default::default(),
       module_external_namespace_imports: Default::default(),

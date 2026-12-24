@@ -7,7 +7,7 @@ use crate::{RspackHash, RspackHasher};
 
 impl RspackHash for InternedPath {
   fn hash(&self, state: &mut RspackHasher) {
-    self.as_path().hash(state);
+    self.as_str().hash(state);
   }
 }
 

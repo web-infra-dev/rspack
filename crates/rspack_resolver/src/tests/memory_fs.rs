@@ -1,13 +1,8 @@
-use std::{
-  io,
-  path::{Path, PathBuf},
-};
+use std::io;
+
+use camino::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 
 use crate::{FileMetadata, FileSystem};
-
-fn path_to_str(path: &Path) -> &str {
-  path.to_str().expect("path should be UTF-8")
-}
 
 #[derive(Default)]
 pub struct MemoryFS {
@@ -36,13 +31,13 @@ impl MemoryFS {
     let fs = &mut self.fs;
     // Create all parent directories
     for path in path.ancestors().collect::<Vec<_>>().iter().rev() {
-      let path = path_to_str(path);
+      let path = path.as_str();
       if !fs.exists(path).unwrap() {
         fs.create_dir(path).unwrap();
       }
     }
     // Create file
-    let mut file = fs.create_file(path_to_str(path)).unwrap();
+    let mut file = fs.create_file(path.as_str()).unwrap();
     file.write_all(content.as_bytes()).unwrap();
   }
 }
@@ -52,7 +47,7 @@ impl FileSystem for MemoryFS {
     use vfs::FileSystem;
     let mut file = self
       .fs
-      .open_file(path_to_str(path))
+      .open_file(path.as_str())
       .map_err(|err| io::Error::new(io::ErrorKind::NotFound, err))?;
     let mut buffer = String::new();
     file.read_to_string(&mut buffer).unwrap();
@@ -67,7 +62,7 @@ impl FileSystem for MemoryFS {
     use vfs::FileSystem;
     let metadata = self
       .fs
-      .metadata(path_to_str(path))
+      .metadata(path.as_str())
       .map_err(|err| io::Error::new(io::ErrorKind::NotFound, err))?;
     let is_file = metadata.file_type == vfs::VfsFileType::File;
     let is_dir = metadata.file_type == vfs::VfsFileType::Directory;

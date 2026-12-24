@@ -66,7 +66,7 @@ impl ChunkGraph {
       let modules = compilation
         .build_chunk_graph_artifact
         .chunk_graph
-        .get_chunk_modules(&chunk.chunk_ukey, module_graph);
+        .collect_chunk_modules(&chunk.chunk_ukey, module_graph);
 
       Ok(
         modules
@@ -220,6 +220,9 @@ impl ChunkGraph {
     js_block: &AsyncDependenciesBlock,
   ) -> napi::Result<Option<ChunkGroupWrapper>> {
     self.with_compilation(|compilation| {
+      if !js_block.is_current(compilation) {
+        return Ok(None);
+      }
       Ok(
         compilation
           .build_chunk_graph_artifact

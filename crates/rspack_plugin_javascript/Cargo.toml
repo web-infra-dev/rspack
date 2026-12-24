@@ -8,9 +8,9 @@ version.workspace = true
 
 [dependencies]
 anymap                 = { workspace = true }
+arrayvec               = { workspace = true }
 async-trait            = { workspace = true }
 bitflags               = { workspace = true }
-concat-string          = { workspace = true }
 cow-utils              = { workspace = true }
 either                 = { workspace = true }
 fast-glob              = { workspace = true }
@@ -19,7 +19,6 @@ indexmap               = { workspace = true }
 itertools              = { workspace = true }
 memchr                 = { workspace = true }
 num-bigint             = { workspace = true }
-once_cell              = { workspace = true }
 rayon                  = { workspace = true }
 regex                  = { workspace = true }
 regress                = { workspace = true }
@@ -30,7 +29,6 @@ rspack_error           = { workspace = true }
 rspack_fs              = { workspace = true }
 rspack_hash            = { workspace = true }
 rspack_hook            = { workspace = true }
-rspack_ids             = { workspace = true }
 rspack_intern          = { workspace = true, features = ["swc"] }
 rspack_macros          = { workspace = true }
 rspack_parallel        = { workspace = true }
@@ -41,13 +39,14 @@ rustc-hash             = { workspace = true }
 serde_json             = { workspace = true }
 simd-utf16-len         = { workspace = true }
 smallvec               = { workspace = true }
-sugar_path             = { workspace = true }
+smol_str               = { workspace = true }
 swc_next_allocator     = { workspace = true }
 swc_next_ecma_ast      = { workspace = true }
 swc_next_ecma_parser   = { workspace = true }
 swc_next_ecma_semantic = { workspace = true }
 tokio                  = { workspace = true, features = ["sync"] }
 tracing                = { workspace = true }
+triomphe               = { workspace = true }
 url                    = { workspace = true }
 
 [lints]

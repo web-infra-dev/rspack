@@ -1,6 +1,7 @@
 use std::{
   fmt,
   hash::{Hash, Hasher},
+  mem::MaybeUninit,
   sync::Arc,
 };
 
@@ -15,7 +16,6 @@ use xxhash_rust::{xxh3::Xxh3Default, xxh64::Xxh64};
 mod hashable;
 pub use hashable::UnorderedHasher;
 
-#[cacheable]
 #[derive(Debug, Clone, Copy)]
 pub enum HashFunction {
   Xxhash64,
@@ -40,7 +40,6 @@ impl MergeFrom for HashFunction {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy)]
 pub enum HashDigest {
   Hex,
@@ -81,12 +80,11 @@ impl MergeFrom for HashDigest {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Hash, Default)]
 pub enum HashSalt {
   #[default]
   None,
-  Salt(#[cacheable(with=AsPreset)] SmolStr),
+  Salt(SmolStr),
 }
 
 impl<T> From<Option<T>> for HashSalt
@@ -120,7 +118,7 @@ impl MergeFrom for HashSalt {
 /// semantics instead of Rust collection-key hashing semantics.
 #[derive(Clone)]
 pub enum RspackHasher {
-  Xxhash64(Box<Xxh64>),
+  Xxhash64(Xxh64),
   Xxh3(Box<Xxh3Default>),
   MD4(Box<md4::Md4>),
   SHA256(Box<sha2::Sha256>),
@@ -212,9 +210,10 @@ impl fmt::Debug for RspackHasher {
 }
 
 impl RspackHasher {
+  #[inline]
   pub fn new(function: &HashFunction) -> Self {
     match function {
-      HashFunction::Xxhash64 => Self::Xxhash64(Box::new(Xxh64::new(0))),
+      HashFunction::Xxhash64 => Self::Xxhash64(Xxh64::new(0)),
       HashFunction::MD4 => Self::MD4(Box::new(md4::Md4::new())),
       HashFunction::SHA256 => Self::SHA256(Box::new(sha2::Sha256::new())),
     }
@@ -249,10 +248,12 @@ impl RspackHasher {
     }
   }
 
+  #[inline]
   pub fn update<T: RspackHash + ?Sized>(&mut self, value: &T) {
     value.hash(self);
   }
 
+  #[inline]
   pub fn write(&mut self, bytes: &[u8]) {
     match self {
       RspackHasher::Xxhash64(hasher) => hasher.write(bytes),
@@ -260,6 +261,16 @@ impl RspackHasher {
       RspackHasher::MD4(hasher) => hasher.update(bytes),
       RspackHasher::SHA256(hasher) => hasher.update(bytes),
     }
+  }
+
+  /// Runs `f` with a stack-buffered writer that batches small writes into `self`.
+  #[inline]
+  pub fn with_buffered_writer<R>(
+    &mut self,
+    f: impl FnOnce(&mut BufferedRspackHasher<'_>) -> R,
+  ) -> R {
+    let mut writer = BufferedRspackHasher::new(self);
+    f(&mut writer)
   }
 
   pub(crate) fn new_xxh3() -> Self {
@@ -335,6 +346,72 @@ impl Hasher for RspackHasher {
       RspackHasher::MD4(hasher) => hasher.update(bytes),
       RspackHasher::SHA256(hasher) => hasher.update(bytes),
     }
+  }
+}
+
+const BUFFERED_HASHER_CAPACITY: usize = 512;
+
+/// Scoped stack-buffered writer for batching small writes into a [`RspackHasher`].
+///
+/// Buffered bytes are automatically flushed when the buffer fills or when the writer is dropped.
+pub struct BufferedRspackHasher<'a> {
+  hasher: &'a mut RspackHasher,
+  buf: [MaybeUninit<u8>; BUFFERED_HASHER_CAPACITY],
+  len: usize,
+}
+
+impl fmt::Debug for BufferedRspackHasher<'_> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("BufferedRspackHasher")
+      .field("hasher", &self.hasher)
+      .field("buffered_len", &self.len)
+      .finish()
+  }
+}
+
+impl<'a> BufferedRspackHasher<'a> {
+  #[inline]
+  fn new(hasher: &'a mut RspackHasher) -> Self {
+    Self {
+      hasher,
+      buf: [MaybeUninit::uninit(); BUFFERED_HASHER_CAPACITY],
+      len: 0,
+    }
+  }
+
+  /// Buffers `bytes`, flushing to the underlying hasher only when capacity is exceeded.
+  #[inline]
+  pub fn write(&mut self, bytes: &[u8]) {
+    if bytes.is_empty() {
+      return;
+    }
+    if bytes.len() > self.buf.len() - self.len {
+      self.flush();
+      if bytes.len() > self.buf.len() {
+        self.hasher.write(bytes);
+        return;
+      }
+    }
+    self.buf[self.len..self.len + bytes.len()].write_copy_of_slice(bytes);
+    self.len += bytes.len();
+  }
+
+  /// Flushes any buffered bytes into the underlying [`RspackHasher`].
+  #[inline]
+  pub fn flush(&mut self) {
+    if self.len > 0 {
+      // SAFETY: `self.buf[..self.len]` was initialized before advancing `self.len`.
+      let initialized = unsafe { self.buf[..self.len].assume_init_ref() };
+      self.hasher.write(initialized);
+      self.len = 0;
+    }
+  }
+}
+
+impl Drop for BufferedRspackHasher<'_> {
+  #[inline]
+  fn drop(&mut self) {
+    self.flush();
   }
 }
 

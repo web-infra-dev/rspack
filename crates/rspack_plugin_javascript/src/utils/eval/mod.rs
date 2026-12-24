@@ -43,15 +43,9 @@ type String = std::string::String;
 type Regexp = (String, String); // (expr, flags)
 
 #[derive(Debug, Clone)]
-struct IdentifierData {
+struct MemberIdentifierData {
   identifier: Atom,
   root_info: ExportedVariableInfo,
-  member_path: Option<MemberPathData>,
-}
-
-/// Keeps short member paths inline when transferring them from the parser.
-#[derive(Debug, Clone)]
-struct MemberPathData {
   members: AtomMembers,
   members_optionals: OptionalMembers,
   member_ranges: MemberRanges,
@@ -117,7 +111,9 @@ enum Payload<'a> {
   Conditional(Vec<BasicEvaluatedExpression<'a>>),
   Array(Vec<BasicEvaluatedExpression<'a>>),
   Wrapped(Box<WrappedData<'a>>),
-  Identifier(Box<IdentifierData>),
+  // Keep plain identifiers inline. Only member expressions need path storage.
+  Identifier(Atom, ExportedVariableInfo),
+  MemberIdentifier(Box<MemberIdentifierData>),
   Dependency(DependencyData),
   TemplateString(Box<TemplateStringData<'a>>),
   Unknown,
@@ -138,6 +134,13 @@ impl fmt::Debug for EvaluatedExpression {
       .field("has_synthetic_ast", &self.ast.is_some())
       .finish()
   }
+}
+
+fn js_number_to_int32(n: f64) -> i32 {
+  if !n.is_finite() {
+    return 0;
+  }
+  (n.trunc().rem_euclid(4_294_967_296.0) as u32) as i32
 }
 
 #[derive(Debug, Clone)]
@@ -182,7 +185,10 @@ impl<'a> BasicEvaluatedExpression<'a> {
   // }
 
   pub fn is_identifier(&self) -> bool {
-    matches!(self.payload, Payload::Identifier(_))
+    matches!(
+      self.payload,
+      Payload::Identifier(..) | Payload::MemberIdentifier(_)
+    )
   }
 
   pub fn is_dependency(&self) -> bool {
@@ -280,7 +286,25 @@ impl<'a> BasicEvaluatedExpression<'a> {
     } else if self.is_null() {
       Some(0_f64)
     } else if self.is_string() {
-      self.string().parse::<f64>().ok()
+      match self.string() {
+        "Infinity" | "+Infinity" => Some(f64::INFINITY),
+        "-Infinity" => Some(f64::NEG_INFINITY),
+        "NaN" => Some(f64::NAN),
+        s => {
+          let rest = s.strip_prefix(['+', '-']).unwrap_or(s);
+          if rest
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_digit() || *b == b'.')
+          {
+            s.parse::<f64>().ok()
+          } else if s.parse::<f64>().is_ok() {
+            Some(f64::NAN)
+          } else {
+            None
+          }
+        }
+      }
     } else if self.is_number() {
       Some(self.number())
     } else {
@@ -294,9 +318,21 @@ impl<'a> BasicEvaluatedExpression<'a> {
     } else if self.is_null() {
       Some(0_i32)
     } else if self.is_string() {
-      self.string().parse::<i32>().ok()
+      let s = self.string();
+      if !s.is_ascii() {
+        return None;
+      }
+      let s = s.trim();
+      if s.is_empty() {
+        Some(0)
+      } else {
+        s.parse::<f64>()
+          .ok()
+          .filter(|n| n.is_finite())
+          .map(js_number_to_int32)
+      }
     } else if self.is_number() {
-      Some(self.number() as i32)
+      Some(js_number_to_int32(self.number()))
     } else {
       None
     }
@@ -348,7 +384,8 @@ impl<'a> BasicEvaluatedExpression<'a> {
     } else if self.is_string() {
       Some(!self.string().is_empty())
     } else if self.is_number() {
-      Some(self.number() != 0.0)
+      let n = self.number();
+      Some(n != 0.0 && !n.is_nan())
     } else {
       None
     }
@@ -466,17 +503,18 @@ impl<'a> BasicEvaluatedExpression<'a> {
     root_info: ExportedVariableInfo,
     member_path: Option<(AtomMembers, OptionalMembers, MemberRanges)>,
   ) {
-    self.payload = Payload::Identifier(Box::new(IdentifierData {
-      identifier: name,
-      root_info,
-      member_path: member_path.map(
-        |(members, members_optionals, member_ranges)| MemberPathData {
+    self.payload = match member_path {
+      Some((members, members_optionals, member_ranges)) => {
+        Payload::MemberIdentifier(Box::new(MemberIdentifierData {
+          identifier: name,
+          root_info,
           members,
           members_optionals,
           member_ranges,
-        },
-      ),
-    }));
+        }))
+      }
+      None => Payload::Identifier(name, root_info),
+    };
     self.side_effects = true;
   }
 
@@ -544,7 +582,8 @@ impl<'a> BasicEvaluatedExpression<'a> {
   pub fn identifier(&self) -> &Atom {
     assert!(self.is_identifier());
     match &self.payload {
-      Payload::Identifier(identifier) => &identifier.identifier,
+      Payload::Identifier(name, _) => name,
+      Payload::MemberIdentifier(identifier) => &identifier.identifier,
       _ => panic!("make sure identifier exist"),
     }
   }
@@ -552,7 +591,8 @@ impl<'a> BasicEvaluatedExpression<'a> {
   pub fn root_info(&self) -> &ExportedVariableInfo {
     assert!(self.is_identifier());
     match &self.payload {
-      Payload::Identifier(identifier) => &identifier.root_info,
+      Payload::Identifier(_, root_info) => root_info,
+      Payload::MemberIdentifier(identifier) => &identifier.root_info,
       _ => panic!("make sure identifier exist"),
     }
   }
@@ -560,7 +600,8 @@ impl<'a> BasicEvaluatedExpression<'a> {
   pub fn members(&self) -> Option<&AtomMembers> {
     assert!(self.is_identifier());
     match &self.payload {
-      Payload::Identifier(identifier) => identifier.member_path.as_ref().map(|path| &path.members),
+      Payload::Identifier(..) => None,
+      Payload::MemberIdentifier(path) => Some(&path.members),
       _ => panic!("make sure identifier exist"),
     }
   }
@@ -568,13 +609,12 @@ impl<'a> BasicEvaluatedExpression<'a> {
   pub fn member_path(&self) -> Option<(&[Atom], &[bool], &[Span])> {
     assert!(self.is_identifier());
     match &self.payload {
-      Payload::Identifier(identifier) => identifier.member_path.as_ref().map(|path| {
-        (
-          path.members.as_slice(),
-          path.members_optionals.as_slice(),
-          path.member_ranges.as_slice(),
-        )
-      }),
+      Payload::Identifier(..) => None,
+      Payload::MemberIdentifier(path) => Some((
+        path.members.as_slice(),
+        path.members_optionals.as_slice(),
+        path.member_ranges.as_slice(),
+      )),
       _ => panic!("make sure identifier exist"),
     }
   }

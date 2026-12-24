@@ -54,14 +54,16 @@ pub fn build_chunk_graph(compilation: &mut Compilation) -> rspack_error::Result<
   splitter.split(compilation)?;
 
   // remove empty chunk groups
-  splitter.remove_orphan(compilation)?;
+  let removed = splitter.remove_orphan(compilation)?;
 
-  // Orphan cleanup may remove the CGM of a module that remains in the module graph.
-  for module_identifier in all_modules {
-    compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .add_module(module_identifier);
+  // Orphan cleanup and incremental invalidation can remove a CGM for a live module.
+  if removed || enable_incremental {
+    for module_identifier in all_modules {
+      compilation
+        .build_chunk_graph_artifact
+        .chunk_graph
+        .add_module(module_identifier);
+    }
   }
 
   compilation

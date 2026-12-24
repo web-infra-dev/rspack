@@ -13,7 +13,7 @@ use futures::{
   channel::{mpsc, oneshot},
   future::join_all,
 };
-use itertools::Either;
+use itertools::{Either, Itertools};
 use rayon::prelude::*;
 use rspack_collections::SsoHashSet;
 use rspack_core::{
@@ -113,6 +113,7 @@ struct CandidateRelations {
 pub(super) struct IntersectionPreparation<'a> {
   pub dedup_depth: u32,
   pub settings: Option<(usize, Vec<&'a CacheGroup>)>,
+  pub native_matches: Option<&'a [FixedBitSet]>,
   pub module_sizes: &'a ModuleSizes,
   pub compilation: &'a Compilation,
 }
@@ -145,17 +146,31 @@ impl IntersectionPreparation<'_> {
       .unwrap_or(0)
   }
 
-  fn module_size_bound(&self, module: &ModuleIdentifier) -> u64 {
-    let Some((_, groups)) = &self.settings else {
-      return u64::MAX;
-    };
+  fn matches_group_test(
+    &self,
+    groups: &[&CacheGroup],
+    module: &ModuleIdentifier,
+    module_index: usize,
+  ) -> bool {
+    // The stage bitmaps also include type and layer filters. They are
+    // equivalent to the test-only bound when the same groups participate
+    // and neither filter narrows the match.
+    if let Some(matches) = self.native_matches
+      && matches.len() == groups.len()
+      && groups.iter().all(|group| {
+        is_default_module_type_filter(&group.r#type) && is_default_module_layer_filter(&group.layer)
+      })
+    {
+      return matches.iter().any(|set| set.contains(module_index));
+    }
+
     let graph = self.compilation.get_module_graph();
     let item = graph
       .module_by_identifier(module)
       .expect("module should exist");
     // Native string/regexp tests are exact and independent of enumeration.
     // Callback tests remain possible matches, so no callback is called twice.
-    if !groups.iter().any(|group| match &group.test {
+    groups.iter().any(|group| match &group.test {
       CacheGroupTest::String(test) => item
         .name_for_condition()
         .is_some_and(|name| name.starts_with(test)),
@@ -163,7 +178,14 @@ impl IntersectionPreparation<'_> {
         .name_for_condition()
         .is_some_and(|name| test.test(&name)),
       CacheGroupTest::Fn(_) | CacheGroupTest::Enabled => true,
-    }) {
+    })
+  }
+
+  fn module_size_bound(&self, module: &ModuleIdentifier, module_index: usize) -> u64 {
+    let Some((_, groups)) = &self.settings else {
+      return u64::MAX;
+    };
+    if !self.matches_group_test(groups, module, module_index) {
       return 0;
     }
     let sizes = self
@@ -255,6 +277,7 @@ struct PendingNameRequest {
 
 // Keep each N-API payload bounded while amortizing the fixed cost of crossing into JavaScript.
 const JS_CHUNK_NAME_BATCH_SIZE: usize = 128;
+const PARALLEL_MODULE_GROUP_THRESHOLD: usize = 1024;
 
 pub(super) fn cache_group_uses_intersections(
   cache_group: &CacheGroup,
@@ -518,12 +541,21 @@ impl Combinator {
     exports_info_artifact: &ExportsInfoArtifact,
     chunk_by_ukey: &ChunkByUkey,
     chunk_index_map: &FxHashMap<ChunkUkey, u32>,
+    single_runtime: bool,
   ) -> Vec<ChunkCombination> {
-    // A single chunk cannot produce runtime-dependent usage groups.
-    if module_chunks.len() == 1 {
+    if module_chunks.is_empty() {
+      return Vec::new();
+    }
+    // A module's usage key only depends on the runtime. Keep the same chunk
+    // insertion order as the grouping loop for function-valued cache groups.
+    if single_runtime || module_chunks.len() == 1 {
+      let mut chunks = FxHashSet::default();
+      for chunk in module_chunks.iter() {
+        chunks.insert(*chunk);
+      }
       return vec![ChunkCombination::new(
         get_key(module_chunks.iter().copied(), chunk_index_map),
-        module_chunks.iter().copied().collect(),
+        chunks,
         chunk_index_map,
       )];
     }
@@ -777,7 +809,8 @@ impl Combinator {
       .filter_map(|(module_index, chunk_key)| chunk_key.map(|chunk_key| (module_index, chunk_key)))
     {
       if intersection_min_chunks.is_some() {
-        let size = intersection_preparation.module_size_bound(&all_modules[module_index]);
+        let size =
+          intersection_preparation.module_size_bound(&all_modules[module_index], module_index);
         let total = chunk_set_size_bounds.entry(chunk_key).or_default();
         *total = total.saturating_add(size);
       }
@@ -807,33 +840,46 @@ impl Combinator {
   pub(super) fn prepare_group_by_used_exports(
     &mut self,
     all_modules: &[ModuleIdentifier],
-    exports_info_artifact: &ExportsInfoArtifact,
-    chunk_by_ukey: &ChunkByUkey,
     module_chunks: &[SsoHashSet<ChunkUkey>],
     chunk_index_map: &FxHashMap<ChunkUkey, u32>,
+    min_chunks: usize,
     intersection_preparation: IntersectionPreparation<'_>,
   ) {
+    let compilation = intersection_preparation.compilation;
+    let exports_info_artifact = &compilation.exports_info_artifact;
+    let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
     let intersection_min_chunks = intersection_preparation
       .settings
       .as_ref()
       .map(|(min_chunks, _)| *min_chunks);
+    // Only original chunks participate, even after earlier priorities split out new chunks.
+    let single_runtime = chunk_index_map
+      .keys()
+      .map(|chunk| get_runtime_key(chunk_by_ukey.expect_get(chunk).runtime()))
+      .all_equal();
     let (grouped_by_exports, used_exports_chunks): (Vec<_>, Vec<_>) = all_modules
       .par_iter()
       .enumerate()
       .map(|(module_index, module)| {
+        let chunks = module_chunks
+          .get(module_index)
+          .expect("should have module chunks");
+        // Usage grouping and intersections can only shrink a chunk set.
+        if chunks.len() < min_chunks {
+          return (Vec::new(), Vec::new());
+        }
         let grouped_chunks = Self::group_chunks_by_exports(
           module,
-          module_chunks
-            .get(module_index)
-            .expect("should have module chunks"),
+          chunks,
           exports_info_artifact,
           chunk_by_ukey,
           chunk_index_map,
+          single_runtime,
         );
         let mut grouped_chunks_key = Vec::with_capacity(grouped_chunks.len());
         let mut used_exports_chunks = Vec::with_capacity(grouped_chunks.len());
         for chunks in grouped_chunks {
-          if chunks.is_empty() {
+          if chunks.len() < min_chunks {
             continue;
           }
           grouped_chunks_key.push(chunks.key);
@@ -852,7 +898,8 @@ impl Combinator {
       for chunks in used_exports_chunks {
         let chunk_key = chunks.key;
         if intersection_min_chunks.is_some() {
-          let size = intersection_preparation.module_size_bound(&all_modules[module_index]);
+          let size =
+            intersection_preparation.module_size_bound(&all_modules[module_index], module_index);
           let total = chunk_set_size_bounds.entry(chunk_key).or_default();
           *total = total.saturating_add(size);
         }
@@ -1431,93 +1478,138 @@ impl SplitChunksPlugin {
   ) {
     // remove all modules from other entries and update size
     let placed_chunk_mask = placed_module_chunks.chunk_mask();
-    let keys_of_invalid_group = module_group_map
-      .par_iter_mut()
-      .map_init(Vec::new, |duplicated_modules, (key, other_module_group)| {
-        // Keep the exact intersection order, but reuse this job's temporary
-        // storage across groups instead of allocating for every intersection.
-        duplicated_modules.clear();
-        if !other_module_group.may_have_chunks_in_mask(placed_chunk_mask) {
-          return None;
-        }
-        let cache_group = other_module_group.get_cache_group(&self.cache_groups);
-        match other_module_group.update_candidate(
-          placed_module_chunks,
-          cache_group,
-          module_sizes,
-          duplicated_modules,
-        ) {
-          CandidateUpdate::Unchanged => return None,
-          CandidateUpdate::Discard => return Some(key.clone()),
-          CandidateUpdate::Updated => {}
-        }
-
-        if other_module_group.modules.is_empty() {
-          tracing::trace!(
-            "{key} is deleted for having empty modules",
-          );
-          return Some(key.clone());
-        }
-
-        tracing::trace!("other_module_group: {other_module_group:#?}");
-        tracing::trace!("placed_module_chunks: {placed_module_chunks:#?}");
-
-        // Since we removed some modules and chunks from the `other_module_group`. There are chances
-        // that the `min_chunks` and `min_size` validation is not satisfied anymore.
-
-        // Validate `min_size` again
-        if remove_min_size_violating_modules(key, other_module_group, cache_group, module_sizes) {
-          tracing::trace!(
-            "{key} is deleted for violating min_size {:#?}",
-            cache_group.min_size,
-          );
-          return Some(key.clone());
-        }
-
-        other_module_group.rebuild_chunks();
-
-        // Validate `min_chunks` again
-        if other_module_group.chunks.len() < cache_group.min_chunks as usize {
-          tracing::trace!(
-            "{key} is deleted for each_module_group.chunks.len()({:?}) < cache_group.min_chunks({:?})",
-            other_module_group.chunks.len(),
-            cache_group.min_chunks
-          );
-          return Some(key.clone());
-        }
-
-        let chunks_len = other_module_group.chunks.len();
-        if !Self::check_min_size_reduction(
-          other_module_group.get_sizes(module_sizes),
-          &cache_group.min_size_reduction,
-          chunks_len,
-        ) {
-          // Deleting one source type can temporarily leave another below
-          // minSizeReduction. Further native placements may remove that type;
-          // keep the remaining candidate in place when another type still fits.
-          if other_module_group.can_recover(cache_group, module_sizes, chunks_len) {
-            other_module_group.set_selectable(false);
-            other_module_group.mark_placement_changed();
-            return None;
-          }
-          tracing::trace!(
-            "{key} is deleted for violating min_size {:#?}",
-            cache_group.min_size,
-          );
-          return Some(key.clone());
-        }
-
-        other_module_group.set_selectable(true);
-        None
+    let candidates = module_group_map
+      .values()
+      .enumerate()
+      .filter_map(|(index, module_group)| {
+        module_group
+          .may_have_chunks_in_mask(placed_chunk_mask)
+          .then_some(index)
       })
-      .filter_map(std::convert::identity)
+      .take(PARALLEL_MODULE_GROUP_THRESHOLD)
       .collect::<Vec<_>>();
+    let keys_of_invalid_group = if candidates.len() < PARALLEL_MODULE_GROUP_THRESHOLD {
+      let mut duplicated_modules = Vec::new();
+      candidates
+        .into_iter()
+        .filter_map(|index| {
+          let (key, other_module_group) = module_group_map
+            .get_index_mut(index)
+            .expect("candidate index should be valid");
+          self
+            .is_invalid_after_placement(
+              key,
+              other_module_group,
+              placed_module_chunks,
+              module_sizes,
+              &mut duplicated_modules,
+            )
+            .then(|| key.clone())
+        })
+        .collect::<Vec<_>>()
+    } else {
+      module_group_map
+        .par_iter_mut()
+        .map_init(Vec::new, |duplicated_modules, (key, other_module_group)| {
+          (other_module_group.may_have_chunks_in_mask(placed_chunk_mask)
+            && self.is_invalid_after_placement(
+              key,
+              other_module_group,
+              placed_module_chunks,
+              module_sizes,
+              duplicated_modules,
+            ))
+          .then(|| key.clone())
+        })
+        .filter_map(std::convert::identity)
+        .collect::<Vec<_>>()
+    };
 
     let removed = keys_of_invalid_group
       .into_iter()
       .filter_map(|key| module_group_map.swap_remove(&key))
       .collect::<Vec<_>>();
-    removed.into_par_iter().for_each(drop);
+    if removed.len() >= PARALLEL_MODULE_GROUP_THRESHOLD {
+      removed.into_par_iter().for_each(drop);
+    }
+  }
+
+  fn is_invalid_after_placement(
+    &self,
+    key: &ModuleGroupKey,
+    other_module_group: &mut ModuleGroup,
+    placed_module_chunks: &ModuleChunkMap,
+    module_sizes: &ModuleSizes,
+    duplicated_modules: &mut Vec<ModuleIdentifier>,
+  ) -> bool {
+    duplicated_modules.clear();
+    let cache_group = other_module_group.get_cache_group(&self.cache_groups);
+    match other_module_group.update_candidate(
+      placed_module_chunks,
+      cache_group,
+      module_sizes,
+      duplicated_modules,
+    ) {
+      CandidateUpdate::Unchanged => return false,
+      CandidateUpdate::Discard => return true,
+      CandidateUpdate::Updated => {}
+    }
+
+    if other_module_group.modules.is_empty() {
+      tracing::trace!("{key} is deleted for having empty modules");
+      return true;
+    }
+
+    tracing::trace!("other_module_group: {other_module_group:#?}");
+    tracing::trace!("placed_module_chunks: {placed_module_chunks:#?}");
+
+    // Since we removed some modules and chunks from the `other_module_group`. There are chances
+    // that the `min_chunks` and `min_size` validation is not satisfied anymore.
+
+    // Validate `min_size` again
+    if remove_min_size_violating_modules(key, other_module_group, cache_group, module_sizes) {
+      tracing::trace!(
+        "{key} is deleted for violating min_size {:#?}",
+        cache_group.min_size,
+      );
+      return true;
+    }
+
+    other_module_group.rebuild_chunks();
+
+    // Validate `min_chunks` again
+    if other_module_group.chunks.len() < cache_group.min_chunks as usize {
+      tracing::trace!(
+        "{key} is deleted for each_module_group.chunks.len()({:?}) < cache_group.min_chunks({:?})",
+        other_module_group.chunks.len(),
+        cache_group.min_chunks
+      );
+      return true;
+    }
+
+    let chunks_len = other_module_group.chunks.len();
+    if !Self::check_min_size_reduction(
+      other_module_group.get_sizes(module_sizes),
+      &cache_group.min_size_reduction,
+      chunks_len,
+    ) {
+      // Deleting one source type can temporarily leave another below
+      // minSizeReduction. Further native placements may remove that type;
+      // keep the remaining candidate in place when another type still fits.
+      if other_module_group.can_recover(cache_group, module_sizes, chunks_len) {
+        other_module_group.set_selectable(false);
+        other_module_group.mark_placement_changed();
+        return false;
+      }
+      tracing::trace!(
+        "{key} is deleted for violating min_size {:#?}",
+        cache_group.min_size,
+      );
+      return true;
+    }
+
+    other_module_group.set_selectable(true);
+    false
   }
 }
 

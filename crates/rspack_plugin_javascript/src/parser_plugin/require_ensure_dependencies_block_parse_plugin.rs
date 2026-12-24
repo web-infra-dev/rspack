@@ -40,7 +40,7 @@ fn walk_require_ensure_callback(parser: &mut JavascriptParser, callback: Functio
   });
 }
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireEnsureDependenciesBlockParserPlugin {
   fn evaluate_typeof(
     &self,
@@ -145,20 +145,18 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireEnsureDependenciesBlockPa
     if failed {
       return None;
     }
-    let block_idx = parser.reserve_block();
-    deps = parser.collect_dependencies_for_block(block_idx, deps, |parser| {
+    let range = DependencyRange::from(expr.span(ast));
+    let loc = parser.to_dependency_location(range);
+    let mut block = AsyncDependenciesBlock::new(parser.next_block_id(), loc, vec![], None);
+    block.set_group_options(GroupOptions::ChunkGroup(
+      ChunkGroupOptions::default().name_optional(chunk_name),
+    ));
+    let block_idx = parser.add_block(Box::new(block));
+    parser.in_block(block_idx, deps, |parser| {
       if let Some(success_expr) = success_expr {
         walk_require_ensure_callback(parser, success_expr);
       }
     });
-
-    let range = DependencyRange::from(expr.span(ast));
-    let loc = parser.to_dependency_location(range);
-    let mut block = AsyncDependenciesBlock::new(*parser.module_identifier, loc, None, deps, None);
-    block.set_group_options(GroupOptions::ChunkGroup(
-      ChunkGroupOptions::default().name_optional(chunk_name),
-    ));
-    parser.set_block(block_idx, Box::new(block));
 
     if success_expr.is_none() {
       parser.walk_expression(success_arg);

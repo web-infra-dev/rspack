@@ -1,10 +1,12 @@
 use std::{fmt::Debug, sync::Arc};
 
 use rspack_error::{Diagnostic, Result};
+use rspack_fs::ReadableFileSystem;
 use rspack_paths::{InternedPath, InternedPathSet};
 
 use crate::{
-  BoxModule, BuildContext, Context, DependencyRef, ModuleIdentifier, ModuleLayer, Resolve,
+  BoxModule, BuildContext, CompilationId, CompilerId, CompilerOptions, Context, DependencyRef,
+  ModuleIdentifier, ModuleLayer, Resolve, ResolverFactory, SharedPluginDriver,
 };
 
 #[derive(Debug)]
@@ -40,12 +42,6 @@ impl ModuleFactoryCreateData {
       && !context.is_empty()
     {
       context
-    } else if let Some(context) = dependency
-      .as_context_dependency()
-      .and_then(|dependency| crate::ContextDependency::get_context(dependency))
-      && !context.is_empty()
-    {
-      context
     } else if let Some(context) = original_module_context
       && !context.is_empty()
     {
@@ -53,7 +49,7 @@ impl ModuleFactoryCreateData {
     } else {
       &build_context.compiler_options.context
     }
-    .into();
+    .clone();
     let issuer_layer = dependency.get_layer().or(issuer_layer.as_ref()).cloned();
     let request = dependency
       .as_module_dependency()
@@ -79,6 +75,30 @@ impl ModuleFactoryCreateData {
       missing_dependencies: Default::default(),
       diagnostics: Default::default(),
     }
+  }
+
+  pub fn compiler_id(&self) -> CompilerId {
+    self.build_context.compiler_id()
+  }
+
+  pub fn compilation_id(&self) -> CompilationId {
+    self.build_context.compilation_id()
+  }
+
+  pub fn compiler_options(&self) -> &Arc<CompilerOptions> {
+    self.build_context.compiler_options()
+  }
+
+  pub fn resolver_factory(&self) -> &Arc<ResolverFactory> {
+    self.build_context.resolver_factory()
+  }
+
+  pub fn plugin_driver(&self) -> &SharedPluginDriver {
+    self.build_context.plugin_driver()
+  }
+
+  pub fn fs(&self) -> &Arc<dyn ReadableFileSystem> {
+    self.build_context.fs()
   }
 
   pub fn add_file_dependencies<F: Into<InternedPath>>(

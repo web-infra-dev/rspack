@@ -32,12 +32,9 @@ pub fn cutout_worker_externals(
   let mut connections_to_disable = Vec::new();
 
   for (_, module) in mg.modules() {
-    let mut blocks = module.get_blocks().to_vec();
-    while let Some(block_id) = blocks.pop() {
-      let Some(block) = mg.block_by_id(&block_id) else {
-        continue;
-      };
-      blocks.extend_from_slice(block.get_blocks());
+    let mut blocks = module.get_blocks().iter().collect::<Vec<_>>();
+    while let Some(block) = blocks.pop() {
+      blocks.extend(block.get_blocks());
       for dependency in block.get_dependencies() {
         if !dependency.as_any().is::<WorkerDependency>() {
           continue;
@@ -49,7 +46,7 @@ pub fn cutout_worker_externals(
         let Some(module) = mg.module_by_identifier(connection.module_identifier()) else {
           continue;
         };
-        let Some(external_module) = module.as_external_module() else {
+        let Some(external_module) = module.downcast_ref::<ExternalModule>() else {
           continue;
         };
 
@@ -99,7 +96,7 @@ impl DependencyTemplate for ExternalWorkerDependencyTemplate {
     let module_graph = compilation.get_module_graph();
     let external_module = module_graph
       .get_module_by_dependency_id(worker_dependency.id())
-      .and_then(|module| module.as_external_module());
+      .and_then(|module| module.downcast_ref::<ExternalModule>());
 
     if let Some(external_module) = external_module
       && should_cutout_worker_external(

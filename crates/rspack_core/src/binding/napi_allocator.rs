@@ -4,7 +4,9 @@ use rspack_sources::BoxSource;
 use rustc_hash::FxHashMap;
 
 use super::BindingCell;
-use crate::{AssetInfo, CodeGenerationResult, CodeGenerationResults, CompilationAsset, SourceType};
+use crate::{
+  AssetInfo, CodeGenerationResult, CodeGenerationResults, CompilationAssets, FreezeLock, SourceType,
+};
 
 thread_local! {
   static NAPI_ALLOCATOR: OnceCell<Box<dyn NapiAllocator>> = OnceCell::default();
@@ -34,7 +36,7 @@ pub trait NapiAllocator {
   fn allocate_assets(
     &self,
     env: napi_env,
-    val: &BindingCell<FxHashMap<String, CompilationAsset>>,
+    val: &BindingCell<FreezeLock<CompilationAssets>>,
   ) -> napi::Result<napi_value>;
 }
 

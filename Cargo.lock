@@ -209,6 +209,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-channel"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "924ed96dd52d1b75e9c1a3e6275715fd320f5f9439fb5a4a11fa51f4221158d2"
+dependencies = [
+ "concurrent-queue",
+ "event-listener-strategy",
+ "futures-core",
+ "pin-project-lite",
+]
+
+[[package]]
 name = "async-recursion"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -288,9 +300,9 @@ dependencies = [
 
 [[package]]
 name = "base64"
-version = "0.22.1"
+version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "base64-simd"
@@ -326,6 +338,7 @@ version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36eaf5d7b090263e8150820482d5d93cd964a81e4019913c972f4edcc6edb740"
 dependencies = [
+ "serde",
  "unty",
 ]
 
@@ -391,11 +404,11 @@ dependencies = [
 
 [[package]]
 name = "block-buffer"
-version = "0.10.4"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
+checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
- "generic-array",
+ "hybrid-array",
 ]
 
 [[package]]
@@ -650,8 +663,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aebf35691d1bfb0ac386a69bac2fde4dd276fb618cf8bf4f5318fe285e821bb2"
 dependencies = [
  "find-msvc-tools",
- "jobserver",
- "libc",
  "shlex",
 ]
 
@@ -841,22 +852,25 @@ dependencies = [
 
 [[package]]
 name = "compact_str"
-version = "0.7.1"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f86b9c4c00838774a6d902ef931eff7470720c51d90c2e32cfe15dc304737b3f"
+checksum = "79fcda08c33bb58b97008b2cdada6622500e949e060f5913361763121abd2416"
 dependencies = [
  "castaway",
  "cfg-if",
  "itoa",
- "ryu",
  "static_assertions",
+ "zmij",
 ]
 
 [[package]]
-name = "concat-string"
-version = "1.0.1"
+name = "concurrent-queue"
+version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7439becb5fafc780b6f4de382b1a7a3e70234afe783854a4702ee8adbb838609"
+checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
+dependencies = [
+ "crossbeam-utils",
+]
 
 [[package]]
 name = "concurrent_lru"
@@ -923,45 +937,45 @@ checksum = "417bef24afe1460300965a25ff4a24b8b45ad011948302ec221e8a0a81eb2c79"
 
 [[package]]
 name = "cpufeatures"
-version = "0.2.16"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16b80225097f2e5ae4e7179dd2266824648f3e2f49d9134d584b76389d31c4c3"
+checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "cranelift-assembler-x64"
-version = "0.123.23"
+version = "0.123.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f059af2e8458d7d7711d19d69e86f987610818bd46b5647b488a61d49142cdab"
+checksum = "0f4962cd93c0895f0b2264349030490f1f13e75f081fa8cc3c14ce87bd90177e"
 dependencies = [
  "cranelift-assembler-x64-meta",
 ]
 
 [[package]]
 name = "cranelift-assembler-x64-meta"
-version = "0.123.23"
+version = "0.123.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02f75f03a4c08abcd1b5a2f175842520125f37c2163b2aa1c4b1220a96e20a3b"
+checksum = "504fd50d95541c53f68aa8d362971b5820e127e743ee88ef17d0db34cb3b89e2"
 dependencies = [
  "cranelift-srcgen",
 ]
 
 [[package]]
 name = "cranelift-bforest"
-version = "0.123.23"
+version = "0.123.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28aa268fc210c46a030a28a21b6c0b0e218f5b0fad1f13b9e6468a1a98cf3027"
+checksum = "5f75d82566cbb8ef37c9275e71dc8a12549ae9313189e81a62337b14572b6c5f"
 dependencies = [
  "cranelift-entity",
 ]
 
 [[package]]
 name = "cranelift-bitset"
-version = "0.123.23"
+version = "0.123.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1606b8fffb6345a18d96e6ad384a0c60ba30c8142979a74aa1fd7e6d2892397b"
+checksum = "7e956520eb25217e8ef33d2cfce54cb66e455092c27dc966d11c860d377cbd8b"
 dependencies = [
  "serde",
  "serde_derive",
@@ -969,9 +983,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen"
-version = "0.123.23"
+version = "0.123.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ebe5667a6f9e0bada499a1f874267f8d4d1a429b62346c6652c191762ecdf8d5"
+checksum = "70dd4dd47cd8761bfbf432919f2d805b6cc2e9396c57d4eabbb12ac5118578c8"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",
@@ -983,7 +997,7 @@ dependencies = [
  "cranelift-entity",
  "cranelift-isle",
  "gimli",
- "hashbrown 0.15.2",
+ "hashbrown 0.15.5",
  "log",
  "pulley-interpreter",
  "regalloc2",
@@ -996,9 +1010,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen-meta"
-version = "0.123.23"
+version = "0.123.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "efada320dcb45f22d8552547dfde773fa965b582bb4a2895e8e678cfedb0c85e"
+checksum = "ae916ce34f7cb1f5e686073fc3cf66c2d21647c5610f30267e4154f7185cc8d4"
 dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
@@ -1009,24 +1023,24 @@ dependencies = [
 
 [[package]]
 name = "cranelift-codegen-shared"
-version = "0.123.23"
+version = "0.123.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0776090a12a07b211fa8f26d274b04a6e8454d7d7df057ebb0ecede53159d6b1"
+checksum = "e712567a1795e1cf84005718af629a1eb9ca366088150c5f6a151109c4316d84"
 
 [[package]]
 name = "cranelift-control"
-version = "0.123.23"
+version = "0.123.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fe8b55c020a50fcabc67563395ea8afa27cc862045e486dc947d271e1f7da17"
+checksum = "c5e4a8a1a607fe4a2d8c31a888437ce04253ef5b1f61dc20c71a301ccaf0af15"
 dependencies = [
  "arbitrary",
 ]
 
 [[package]]
 name = "cranelift-entity"
-version = "0.123.23"
+version = "0.123.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da7bf7d00a780909ef584af51080a661fbd568e33b44440725c4672044eeb002"
+checksum = "52cc4756a9287e6f0347fb3bddb2aa4b79b0c66529af0bcdbaa4974fdb84d9dc"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -1035,9 +1049,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-frontend"
-version = "0.123.23"
+version = "0.123.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdbeb97775f6f5b398c7b65f321175b94157bc2d61dc05ceb14f7bf08d43d0d6"
+checksum = "fa154eb26ead0d8981b9693710b18bd4ff1b39ec67fb51349c28b7b8ec1fe13f"
 dependencies = [
  "cranelift-codegen",
  "log",
@@ -1047,15 +1061,15 @@ dependencies = [
 
 [[package]]
 name = "cranelift-isle"
-version = "0.123.23"
+version = "0.123.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5556937e08e45a1e6b4cdf9a051deb8072a81c07cf7824043e0d42d8c1663a70"
+checksum = "6755c35042de9d417cec58c2f435e3d778537d713fae6aee957ae28cc5f7f9ff"
 
 [[package]]
 name = "cranelift-native"
-version = "0.123.23"
+version = "0.123.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "028470273cdc58affb82b94bbb9ae10bcd77abb1d15c8f9dbbb3855ea71adf4a"
+checksum = "77ce490aaedd84425541fa263ed5d42249273a66681599f6bb931d055aa1ddbf"
 dependencies = [
  "cranelift-codegen",
  "libc",
@@ -1064,9 +1078,9 @@ dependencies = [
 
 [[package]]
 name = "cranelift-srcgen"
-version = "0.123.23"
+version = "0.123.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb3e5ca8a6d793f5c56aaa3a52a57e4d3da953293724d47f56562e0684136450"
+checksum = "5bafd582ee2897dd8455395fe2454912659fc61dccde0c8f54420fc1323ed7ee"
 
 [[package]]
 name = "crc32fast"
@@ -1126,23 +1140,30 @@ checksum = "7a81dae078cea95a014a339291cec439d2f232ebe854a9d672b796c6afafa9b7"
 
 [[package]]
 name = "crypto-common"
-version = "0.1.6"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bfb12502f3fc46cca1bb51ac28df9d618d813cdc3d2f25b9fe775a34af26bb3"
+checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
- "generic-array",
- "typenum",
+ "hybrid-array",
 ]
 
 [[package]]
 name = "css-module-lexer"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "bitflags 2.13.2",
- "indoc",
- "linked-hash-map",
  "memchr",
  "rustc-hash",
+ "smallvec",
+]
+
+[[package]]
+name = "css-module-lexer-test"
+version = "0.104.0-rc.0"
+dependencies = [
+ "css-module-lexer",
+ "indoc",
+ "linked-hash-map",
  "similar-asserts",
  "smallvec",
 ]
@@ -1303,9 +1324,9 @@ checksum = "524cbf6897b527295dff137cec09ecf3a05f4fddffd7dfcd1585403449e74198"
 
 [[package]]
 name = "digest"
-version = "0.10.7"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
+checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer",
  "crypto-common",
@@ -1452,6 +1473,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0440157235aa4badd45ea073af8de2ba44ffead74bf8a7833b215533c36f08e"
 
 [[package]]
+name = "event-listener"
+version = "5.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
+dependencies = [
+ "pin-project-lite",
+]
+
+[[package]]
+name = "event-listener-strategy"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
+dependencies = [
+ "event-listener",
+ "pin-project-lite",
+]
+
+[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1485,9 +1525,9 @@ dependencies = [
 
 [[package]]
 name = "filetime"
-version = "0.2.29"
+version = "0.2.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
 dependencies = [
  "cfg-if",
  "libc",
@@ -1691,16 +1731,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "generic-array"
-version = "0.14.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
-dependencies = [
- "typenum",
- "version_check",
-]
-
-[[package]]
 name = "getrandom"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1806,16 +1836,15 @@ name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
-dependencies = [
- "allocator-api2",
-]
 
 [[package]]
 name = "hashbrown"
-version = "0.15.2"
+version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf151400ff0baff5465007dd2f3e717f3fe502074ca563069ce3a6629d07b289"
+checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
+ "allocator-api2",
+ "equivalent",
  "foldhash 0.1.5",
  "serde",
 ]
@@ -1844,9 +1873,9 @@ dependencies = [
 
 [[package]]
 name = "hashlink"
-version = "0.12.2"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
+checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
 dependencies = [
  "hashbrown 0.17.2",
 ]
@@ -1914,6 +1943,15 @@ name = "html-escape"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d45ed4d99334da2a2f221504e8ffc8ad09baf2a452b154465a976bfde697b004"
+
+[[package]]
+name = "hybrid-array"
+version = "0.4.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3944cf8cf766b40e2a1a333ee5e9b563f854d5fa49d6a8ca2764e97c6eddb214"
+dependencies = [
+ "typenum",
+]
 
 [[package]]
 name = "iana-time-zone"
@@ -2081,9 +2119,9 @@ checksum = "cb56e1aa765b4b4f3aadfab769793b7087bb03a4ea4920644a6d238e2df5b9ed"
 
 [[package]]
 name = "indexmap"
-version = "2.14.2"
+version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
+checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
@@ -2107,18 +2145,18 @@ dependencies = [
 
 [[package]]
 name = "indoc"
-version = "2.0.8"
+version = "2.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a37b2691796cffeb8a8cd305ac66e65841559f147f4e63231d0eafa4db5384d1"
+checksum = "76e7217d10630ccd0e2f599fb4093264334839c620648a103ac60b863438b05d"
 dependencies = [
  "rustversion",
 ]
 
 [[package]]
 name = "inotify"
-version = "0.11.0"
+version = "0.11.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f37dccff2791ab604f9babef0ba14fbe0be30bd368dc541e2b08d07c8aa908f3"
+checksum = "4cc00ea907cab49550b7da656f80ebb97be1b997d931fbcd28d39734e17ce592"
 dependencies = [
  "bitflags 2.13.2",
  "inotify-sys",
@@ -2127,9 +2165,9 @@ dependencies = [
 
 [[package]]
 name = "inotify-sys"
-version = "0.1.5"
+version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e05c02b5e89bff3b946cedeca278abc628fe811e604f027c45a8aa3cf793d0eb"
+checksum = "c033f80b2c113cdf91ab7a33faa9cbc014726dcad99880c8609af2a370edf37d"
 dependencies = [
  "libc",
 ]
@@ -2300,16 +2338,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jobserver"
-version = "0.1.35"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
-dependencies = [
- "getrandom 0.4.3",
- "libc",
-]
-
-[[package]]
 name = "js-sys"
 version = "0.3.77"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2345,18 +2373,18 @@ dependencies = [
 
 [[package]]
 name = "jsonc-parser"
-version = "0.26.2"
+version = "0.34.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b558af6b49fd918e970471374e7a798b2c9bbcda624a210ffa3901ee5614bc8e"
+checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
 dependencies = [
- "serde_json",
+ "serde",
 ]
 
 [[package]]
 name = "kqueue"
-version = "1.1.1"
+version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eac30106d7dce88daf4a3fcb4879ea939476d5074a9b7ddd0fb97fa4bed5596a"
+checksum = "8d763e5b24120b4ddf50de6c92308156765aabfbbccebf401da7cff2d70a41ea"
 dependencies = [
  "kqueue-sys",
  "libc",
@@ -2364,11 +2392,11 @@ dependencies = [
 
 [[package]]
 name = "kqueue-sys"
-version = "1.0.4"
+version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed9625ffda8729b85e45cf04090035ac368927b8cebc34898e7c120f52e4838b"
+checksum = "07293a4e297ac234359b510362495713f75ea345d5307140414f20c69ffeb087"
 dependencies = [
- "bitflags 1.3.2",
+ "bitflags 2.13.2",
  "libc",
 ]
 
@@ -2542,18 +2570,15 @@ dependencies = [
 
 [[package]]
 name = "lru"
-version = "0.18.2"
+version = "0.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d2f2f9b4ba7e6b24d95e7e899329d35be83bcded72c8540cdd5368932d1d90a"
+checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
 
 [[package]]
-name = "lzzzz"
-version = "2.0.0"
+name = "lz4_flex"
+version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb42ba2edf1f0491b2e2c85fd49cf2a7adad3cab92ea0e29bff82d6fdafcefda"
-dependencies = [
- "cc",
-]
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
 name = "mach2"
@@ -2587,18 +2612,18 @@ checksum = "4facc753ae494aeb6e3c22f839b158aebd4f9270f55cd3c79906c45476c47ab4"
 
 [[package]]
 name = "md4"
-version = "0.10.2"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7da5ac363534dce5fabf69949225e174fbf111a498bf0ff794c8ea1fba9f3dda"
+checksum = "bd76fb0fd6b2e4be62a73f8e0858ca97f81babcb1af322dcaca196f735f17f80"
 dependencies = [
  "digest",
 ]
 
 [[package]]
 name = "memchr"
-version = "2.8.3"
+version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "memfd"
@@ -2852,12 +2877,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "610a5acd306ec67f907abe5567859a3c693fb9886eb1f012ab8f2a47bef3db51"
 
 [[package]]
-name = "normalize-path"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e857aae9abb198222e6111f38464b2c4e2466b5d55f80f5334ced249148d5e1"
-
-[[package]]
 name = "normpath"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2868,9 +2887,9 @@ dependencies = [
 
 [[package]]
 name = "notify"
-version = "8.2.2"
+version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c41a04a5f59df9322cc657286dd2d79f90816119b22c5f847607c850110205ab"
+checksum = "5482d5bd11b91a337521980e5d52fe115bdccfb4c217099daaf0abd69159dc4e"
 dependencies = [
  "bitflags 2.13.2",
  "inotify",
@@ -2883,13 +2902,17 @@ dependencies = [
  "objc2-core-services",
  "walkdir",
  "windows-sys 0.61.2",
+ "xxhash-rust",
 ]
 
 [[package]]
 name = "notify-types"
-version = "2.0.0"
+version = "2.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e0826a989adedc2a244799e823aece04662b66609d96af8dff7ac6df9a8925d"
+checksum = "cbd044e85df3d939d8e32a1c35a3b737c7d0a4eeb7acd737bd207644e00f4e5f"
+dependencies = [
+ "bitflags 2.13.2",
+]
 
 [[package]]
 name = "nu-ansi-term"
@@ -2975,7 +2998,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff76201f031d8863c38aa7f905eca4f53abbfa15f609db4277d44cd8938f33fe"
 dependencies = [
  "crc32fast",
- "hashbrown 0.15.2",
+ "hashbrown 0.15.5",
  "indexmap",
  "memchr",
 ]
@@ -3037,9 +3060,9 @@ dependencies = [
 
 [[package]]
 name = "par-core"
-version = "2.0.0"
+version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e96cbd21255b7fb29a5d51ef38a779b517a91abd59e2756c039583f43ef4c90f"
+checksum = "ddd6cc7047c5bcdbe2404c07a8223d52edd48837b5fc9a773824cc3d536ded4f"
 dependencies = [
  "once_cell",
  "rayon",
@@ -3047,9 +3070,9 @@ dependencies = [
 
 [[package]]
 name = "par-iter"
-version = "2.0.0"
+version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eae0176a010bb94b9a67f0eb9da0fd31410817d58850649c54f485124c9a71a"
+checksum = "87ec4ad38f51d441b54630f5a37e777b80089c6a480e8ea026c0814dbe4b6943"
 dependencies = [
  "either",
  "par-core",
@@ -3111,12 +3134,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "paste"
-version = "1.0.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
-
-[[package]]
 name = "pastey"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3159,7 +3176,6 @@ version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ade2d8b8f33c7333b51bcf0428d37e217e9f32192ae4772156f65063b8ce03dc"
 dependencies = [
- "phf_macros 0.11.2",
  "phf_shared 0.11.2",
 ]
 
@@ -3172,6 +3188,16 @@ dependencies = [
  "phf_macros 0.13.1",
  "phf_shared 0.13.1",
  "serde",
+]
+
+[[package]]
+name = "phf"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "010378780309880b08997fae13be7834dba947d36393bd372f2b1556deb2a2f6"
+dependencies = [
+ "phf_macros 0.14.0",
+ "phf_shared 0.14.0",
 ]
 
 [[package]]
@@ -3205,16 +3231,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "phf_macros"
-version = "0.11.2"
+name = "phf_generator"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3444646e286606587e49f3bcf1679b8cef1dc2c5ecc29ddacaffc305180d464b"
+checksum = "aeb62e0959d5a1bebc965f4d15d9e2b7cea002b6b0f5ba8cde6cc26738467100"
 dependencies = [
- "phf_generator 0.11.2",
- "phf_shared 0.11.2",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
+ "fastrand",
+ "phf_shared 0.14.0",
 ]
 
 [[package]]
@@ -3225,6 +3248,19 @@ checksum = "812f032b54b1e759ccd5f8b6677695d5268c588701effba24601f6932f8269ef"
 dependencies = [
  "phf_generator 0.13.1",
  "phf_shared 0.13.1",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "phf_macros"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5fa8d0ca26d424d27630da600c6624696e7dec8bf7b3b492b383c5dc49e5e085"
+dependencies = [
+ "phf_generator 0.14.0",
+ "phf_shared 0.14.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -3249,10 +3285,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "pin-project-lite"
-version = "0.2.15"
+name = "phf_shared"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "915a1e146535de9163f3987b8944ed8cf49a18bb0056bcebcdcece385cece4ff"
+checksum = "c6fd9027e2d9319be6349febd1db4e8d02aa544921200c9b777720ac34a3aa89"
+dependencies = [
+ "siphasher 1.0.4",
+]
+
+[[package]]
+name = "pin-project-lite"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pnp"
@@ -3327,12 +3372,6 @@ name = "precomputed-hash"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
-
-[[package]]
-name = "precomputed-map"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84350ffee5cedfabf9bee3e8825721f651da8ff79d50fe7a37cf0ca015c428ee"
 
 [[package]]
 name = "preset_env_base"
@@ -3445,9 +3484,9 @@ dependencies = [
 
 [[package]]
 name = "pulley-interpreter"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3897ec6f561af55029e36987aa84d805679ae459d28966bfb1e6a266db811259"
+checksum = "7bec66840c4acdd14748acaa4e26f5d800515d3826f5e1e63b59a8ee7acf2d2b"
 dependencies = [
  "cranelift-bitset",
  "log",
@@ -3457,9 +3496,9 @@ dependencies = [
 
 [[package]]
 name = "pulley-macros"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4645332efe32c01e952d3e3135dac1ccbb671bb8bf7779e322d401dc6978ceb9"
+checksum = "d40e4561f6209701cfe5432cf996841fe7a797e108c1e5dffa1f38afa24db102"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3628,7 +3667,7 @@ checksum = "5216b1837de2149f8bc8e6d5f88a9326b63b8c836ed58ce4a0a29ec736a59734"
 dependencies = [
  "allocator-api2",
  "bumpalo",
- "hashbrown 0.15.2",
+ "hashbrown 0.15.5",
  "log",
  "rustc-hash",
  "smallvec",
@@ -3763,7 +3802,7 @@ dependencies = [
 
 [[package]]
 name = "rspack"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "bitflags 2.13.2",
  "derive_more",
@@ -3775,6 +3814,7 @@ dependencies = [
  "rspack_error",
  "rspack_fs",
  "rspack_hash",
+ "rspack_hook",
  "rspack_ids",
  "rspack_loader_lightningcss",
  "rspack_loader_preact_refresh",
@@ -3811,7 +3851,7 @@ dependencies = [
 
 [[package]]
 name = "rspack-allocative"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "arc-swap",
  "atomic_refcell",
@@ -3845,7 +3885,7 @@ dependencies = [
 
 [[package]]
 name = "rspack-allocative_derive"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
  "proc-macro2",
@@ -3855,19 +3895,24 @@ dependencies = [
 
 [[package]]
 name = "rspack-turbo-persistence"
-version = "0.1.1"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be5bb8d1b648815f264b0503bbfdb6b763e8011f6636d45418c5446f7538635d"
+checksum = "bc4963f63e510eadb673d7c0521abd53dc9652d80c91add64e4f6b0efb0825f5"
 dependencies = [
  "anyhow",
+ "arrayvec",
+ "bincode",
  "bitfield",
  "byteorder",
  "crc32fast",
  "dashmap",
  "either",
  "fs-err",
+ "hashbrown 0.15.5",
+ "indexmap",
  "jiff",
- "lzzzz",
+ "libc",
+ "lz4_flex",
  "memmap2",
  "nohash-hasher",
  "parking_lot",
@@ -3875,6 +3920,8 @@ dependencies = [
  "qfilter",
  "quick_cache",
  "rustc-hash",
+ "serde",
+ "serde_json",
  "smallvec",
  "thread_local",
  "tracing",
@@ -3884,17 +3931,18 @@ dependencies = [
 
 [[package]]
 name = "rspack_allocative_driver"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "proc-macro2",
  "quote",
+ "rspack_sort",
  "rustc-hash",
  "syn 2.0.119",
 ]
 
 [[package]]
 name = "rspack_allocative_testing"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
  "hashlink",
@@ -3911,7 +3959,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_allocator"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "mimalloc",
  "sftrace-setup",
@@ -3920,9 +3968,8 @@ dependencies = [
 
 [[package]]
 name = "rspack_benchmark"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
- "async-trait",
  "codspeed-criterion-compat",
  "mimalloc",
  "rayon",
@@ -3934,6 +3981,7 @@ dependencies = [
  "rspack_fs",
  "rspack_hash",
  "rspack_javascript_compiler",
+ "rspack_paths",
  "rspack_plugin_javascript",
  "rspack_plugin_split_chunks",
  "rspack_regex",
@@ -3952,12 +4000,12 @@ dependencies = [
 
 [[package]]
 name = "rspack_binding_api"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "async-trait",
  "atomic_refcell",
- "concat-string",
  "cow-utils",
  "derive_more",
  "futures",
@@ -3971,7 +4019,6 @@ dependencies = [
  "rspack_allocator",
  "rspack_binding_build",
  "rspack_browserslist",
- "rspack_cacheable",
  "rspack_collections",
  "rspack_core",
  "rspack_error",
@@ -3996,7 +4043,6 @@ dependencies = [
  "rspack_plugin_circular_dependencies",
  "rspack_plugin_copy",
  "rspack_plugin_css",
- "rspack_plugin_css_chunking",
  "rspack_plugin_devtool",
  "rspack_plugin_dll",
  "rspack_plugin_dynamic_entry",
@@ -4052,29 +4098,27 @@ dependencies = [
  "slotmap",
  "swc_core",
  "tokio",
- "tracing",
- "tracing-subscriber",
  "tracy-client",
  "ustr-fxhash",
 ]
 
 [[package]]
 name = "rspack_binding_build"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "napi-build",
 ]
 
 [[package]]
 name = "rspack_binding_builder"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "rspack_binding_api",
 ]
 
 [[package]]
 name = "rspack_binding_builder_macros"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4084,7 +4128,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_binding_builder_testing"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "napi",
  "napi-derive",
@@ -4098,7 +4142,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_browserslist"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "browserslist-rs",
  "lightningcss",
@@ -4107,7 +4151,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_cacheable"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "arc-swap",
  "camino",
@@ -4136,7 +4180,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_cacheable_macros"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -4144,7 +4188,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_cacheable_test"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "camino",
  "dashmap",
@@ -4166,7 +4210,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_collections"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "dashmap",
  "either",
@@ -4182,16 +4226,17 @@ dependencies = [
 
 [[package]]
 name = "rspack_core"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "anymap3",
  "arc-swap",
+ "arrayvec",
  "async-recursion",
  "async-trait",
  "bitflags 2.13.2",
- "concat-string",
  "cow-utils",
  "dashmap",
+ "data-encoding",
  "derive_more",
  "dyn-clone",
  "either",
@@ -4211,8 +4256,9 @@ dependencies = [
  "napi",
  "once_cell",
  "parking_lot",
- "paste",
+ "postcard",
  "pretty_assertions",
+ "qfilter",
  "rayon",
  "regex",
  "rkyv 0.8.18",
@@ -4236,8 +4282,8 @@ dependencies = [
  "rspack_regex",
  "rspack_resolver",
  "rspack_sources",
- "rspack_storage",
  "rspack_tasks",
+ "rspack_tracing",
  "rspack_util",
  "rspack_workspace",
  "rustc-hash",
@@ -4248,32 +4294,31 @@ dependencies = [
  "simdutf8",
  "smallvec",
  "smol_str",
- "sugar_path",
  "swc_core",
  "swc_next_allocator",
  "swc_next_ecma_ast",
  "swc_next_ecma_parser",
  "swc_next_ecma_semantic",
  "tokio",
- "tracing",
- "triomphe",
  "urlencoding",
  "ustr-fxhash",
 ]
 
 [[package]]
 name = "rspack_dojang"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "html-escape",
  "rspack-allocative",
+ "rspack_paths",
  "rustc-hash",
  "serde_json",
+ "smallvec",
 ]
 
 [[package]]
 name = "rspack_error"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "anyhow",
  "miette",
@@ -4283,6 +4328,7 @@ dependencies = [
  "rspack_collections",
  "rspack_location",
  "rspack_paths",
+ "rspack_sort",
  "serde_json",
  "termcolor",
  "textwrap",
@@ -4291,7 +4337,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_fs"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "cfg-if",
@@ -4299,15 +4345,14 @@ dependencies = [
  "pnp",
  "rspack_error",
  "rspack_paths",
+ "rspack_tracing",
  "rspack_util",
- "tempfile",
  "tokio",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_hash"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "base64-simd 0.8.0",
  "itoa",
@@ -4329,17 +4374,18 @@ dependencies = [
 
 [[package]]
 name = "rspack_hook"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "rspack_error",
  "rspack_macros",
- "tracing",
+ "rspack_sort",
+ "rspack_tracing",
 ]
 
 [[package]]
 name = "rspack_ids"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "derive_more",
  "futures",
@@ -4352,17 +4398,18 @@ dependencies = [
  "rspack_hash",
  "rspack_hook",
  "rspack_paths",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde_json",
  "simd-json",
- "tracing",
+ "smol_str",
  "xxhash-rust",
 ]
 
 [[package]]
 name = "rspack_intern"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "dashmap",
  "hstr",
@@ -4377,12 +4424,13 @@ dependencies = [
 
 [[package]]
 name = "rspack_javascript_compiler"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "anyhow",
  "bytes-str",
  "indoc",
  "rspack_error",
+ "rspack_paths",
  "rspack_sources",
  "rspack_util",
  "rspack_workspace",
@@ -4399,7 +4447,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_loader_lightningcss"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "cow-utils",
@@ -4407,46 +4455,41 @@ dependencies = [
  "lightningcss",
  "parcel_sourcemap",
  "rspack_browserslist",
- "rspack_cacheable",
  "rspack_core",
  "rspack_error",
  "rspack_hook",
  "rspack_loader_runner",
+ "rspack_tracing",
  "serde",
  "serde_json",
  "tokio",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_loader_preact_refresh"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
- "rspack_cacheable",
  "rspack_core",
  "rspack_error",
  "rspack_hook",
  "rspack_loader_runner",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_loader_react_refresh"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
- "rspack_cacheable",
  "rspack_core",
  "rspack_error",
  "rspack_hook",
  "rspack_loader_runner",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_loader_runner"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "anymap3",
  "async-trait",
@@ -4462,17 +4505,17 @@ dependencies = [
  "rspack_regex",
  "rspack_resolver",
  "rspack_sources",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde_json",
  "simdutf8",
  "tokio",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_loader_swc"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "either",
@@ -4480,7 +4523,6 @@ dependencies = [
  "indoc",
  "once_cell",
  "regex",
- "rspack_cacheable",
  "rspack_core",
  "rspack_error",
  "rspack_hash",
@@ -4491,6 +4533,7 @@ dependencies = [
  "rspack_paths",
  "rspack_swc_plugin_import",
  "rspack_swc_plugin_ts_collector",
+ "rspack_tracing",
  "rspack_util",
  "rspack_workspace",
  "rustc-hash",
@@ -4498,20 +4541,17 @@ dependencies = [
  "serde_json",
  "sha2",
  "stacker",
- "sugar_path",
  "swc",
  "swc_config",
  "swc_core",
  "tokio",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_loader_testing"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
- "rspack_cacheable",
  "rspack_core",
  "rspack_error",
  "rspack_loader_runner",
@@ -4521,7 +4561,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_location"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "itoa",
  "memchr",
@@ -4532,36 +4572,36 @@ dependencies = [
 
 [[package]]
 name = "rspack_macros"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
  "heck",
  "proc-macro2",
  "quote",
+ "rspack_sort",
  "syn 2.0.119",
 ]
 
 [[package]]
 name = "rspack_macros_test"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
- "rspack_cacheable",
  "rspack_collections",
  "rspack_core",
  "rspack_error",
  "rspack_hash",
  "rspack_hook",
  "rspack_macros",
+ "rspack_tracing",
  "rspack_util",
  "tokio",
- "tracing",
  "trybuild",
 ]
 
 [[package]]
 name = "rspack_napi"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "napi",
  "oneshot",
@@ -4574,7 +4614,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_napi_macros"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4583,17 +4623,17 @@ dependencies = [
 
 [[package]]
 name = "rspack_node"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "napi-derive",
  "rspack_binding_api",
  "rspack_binding_build",
- "tracing",
+ "rspack_tracing",
 ]
 
 [[package]]
 name = "rspack_parallel"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "rayon",
  "rspack_tasks",
@@ -4602,7 +4642,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_paths"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "camino",
  "dashmap",
@@ -4610,12 +4650,13 @@ dependencies = [
  "rspack_cacheable",
  "rspack_intern",
  "rustc-hash",
+ "sugar_path",
  "ustr-fxhash",
 ]
 
 [[package]]
 name = "rspack_plugin_asset"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "mime_guess",
@@ -4625,14 +4666,14 @@ dependencies = [
  "rspack_error",
  "rspack_hash",
  "rspack_hook",
+ "rspack_paths",
  "rspack_util",
- "tracing",
  "urlencoding",
 ]
 
 [[package]]
 name = "rspack_plugin_banner"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
  "futures",
@@ -4641,12 +4682,11 @@ dependencies = [
  "rspack_error",
  "rspack_hook",
  "rspack_util",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_case_sensitive"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
  "itertools 0.14.0",
@@ -4654,13 +4694,13 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_util",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_circular_dependencies"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
  "derive_more",
@@ -4670,14 +4710,15 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_paths",
  "rspack_regex",
+ "rspack_util",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_copy"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
  "derive_more",
@@ -4687,23 +4728,21 @@ dependencies = [
  "regex",
  "rspack_core",
  "rspack_error",
+ "rspack_fs",
  "rspack_hash",
  "rspack_hook",
  "rspack_parallel",
  "rspack_paths",
  "rspack_util",
  "rustc-hash",
- "sugar_path",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_css"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "atomic_refcell",
- "concat-string",
  "css-module-lexer",
  "cssparser",
  "heck",
@@ -4718,34 +4757,20 @@ dependencies = [
  "rspack_hook",
  "rspack_intern",
  "rspack_parallel",
+ "rspack_paths",
  "rspack_plugin_javascript",
  "rspack_plugin_runtime",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde_json",
  "smol_str",
- "tracing",
  "urlencoding",
 ]
 
 [[package]]
-name = "rspack_plugin_css_chunking"
-version = "0.103.6"
-dependencies = [
- "indexmap",
- "rspack_collections",
- "rspack_core",
- "rspack_error",
- "rspack_hook",
- "rspack_plugin_css",
- "rspack_regex",
- "rustc-hash",
- "tracing",
-]
-
-[[package]]
 name = "rspack_plugin_devtool"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "base64",
  "base64-simd 0.8.0",
@@ -4765,14 +4790,12 @@ dependencies = [
  "rspack_plugin_javascript",
  "rspack_util",
  "rustc-hash",
- "sugar_path",
- "tracing",
  "url",
 ]
 
 [[package]]
 name = "rspack_plugin_dll"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "rspack_cacheable",
@@ -4789,12 +4812,11 @@ dependencies = [
  "serde",
  "serde_json",
  "simd-json",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_dynamic_entry"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "atomic_refcell",
  "derive_more",
@@ -4803,33 +4825,31 @@ dependencies = [
  "rspack_error",
  "rspack_hook",
  "rspack_util",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_ensure_chunk_conditions"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_tracing",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_entry"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_esm_library"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "atomic_refcell",
@@ -4844,32 +4864,31 @@ dependencies = [
  "rspack_hook",
  "rspack_intern",
  "rspack_parallel",
+ "rspack_paths",
  "rspack_plugin_javascript",
  "rspack_plugin_rslib",
  "rspack_plugin_runtime",
  "rspack_plugin_split_chunks",
+ "rspack_tracing",
  "rspack_util",
  "serde_json",
- "sugar_path",
  "tokio",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_externals"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
  "rspack_plugin_css",
  "rspack_plugin_javascript",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_extract_css"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "cow-utils",
@@ -4887,17 +4906,15 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
- "tracing",
  "ustr-fxhash",
 ]
 
 [[package]]
 name = "rspack_plugin_hmr"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "atomic_refcell",
- "rspack_cacheable",
  "rspack_collections",
  "rspack_core",
  "rspack_error",
@@ -4910,12 +4927,11 @@ dependencies = [
  "rustc-hash",
  "serde_json",
  "smol_str",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_html"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "anyhow",
  "atomic_refcell",
@@ -4935,21 +4951,19 @@ dependencies = [
  "serde",
  "serde_json",
  "simd-json",
- "sugar_path",
  "swc_core",
  "swc_html",
  "swc_html_minifier",
  "swc_next_allocator",
  "swc_next_ecma_ast",
  "swc_next_ecma_parser",
- "tracing",
  "url",
  "urlencoding",
 ]
 
 [[package]]
 name = "rspack_plugin_ignore"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "derive_more",
  "futures",
@@ -4957,17 +4971,16 @@ dependencies = [
  "rspack_error",
  "rspack_hook",
  "rspack_regex",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_javascript"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "anymap3",
+ "arrayvec",
  "async-trait",
  "bitflags 2.13.2",
- "concat-string",
  "cow-utils",
  "either",
  "fast-glob",
@@ -4976,7 +4989,6 @@ dependencies = [
  "itertools 0.14.0",
  "memchr",
  "num-bigint 0.5.1",
- "once_cell",
  "rayon",
  "regex",
  "regress",
@@ -4987,34 +4999,35 @@ dependencies = [
  "rspack_fs",
  "rspack_hash",
  "rspack_hook",
- "rspack_ids",
  "rspack_intern",
  "rspack_macros",
  "rspack_parallel",
  "rspack_paths",
  "rspack_regex",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde_json",
  "simd-utf16-len",
  "smallvec",
- "sugar_path",
+ "smol_str",
  "swc_next_allocator",
  "swc_next_ecma_ast",
  "swc_next_ecma_parser",
  "swc_next_ecma_semantic",
  "tokio",
- "tracing",
+ "triomphe",
  "url",
 ]
 
 [[package]]
 name = "rspack_plugin_json"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "cow-utils",
  "json",
+ "memchr",
  "rspack_cacheable",
  "rspack_core",
  "rspack_error",
@@ -5024,7 +5037,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_plugin_lazy_compilation"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "rspack_cacheable",
@@ -5039,32 +5052,30 @@ dependencies = [
  "rspack_util",
  "simd-json",
  "tokio",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_library"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "futures",
  "regex",
- "rspack_collections",
  "rspack_core",
  "rspack_error",
  "rspack_hash",
  "rspack_hook",
+ "rspack_paths",
  "rspack_plugin_esm_library",
  "rspack_plugin_javascript",
  "rspack_plugin_remove_duplicate_modules",
  "rspack_plugin_split_chunks",
  "rspack_util",
  "simd-json",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_lightning_css_minimizer"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "lightningcss",
  "parcel_sourcemap",
@@ -5075,35 +5086,32 @@ dependencies = [
  "rspack_hash",
  "rspack_hook",
  "rspack_util",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_limit_chunk_count"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_merge_duplicate_chunks"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "rayon",
  "rspack_core",
  "rspack_error",
  "rspack_hook",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_mf"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "camino",
@@ -5120,19 +5128,29 @@ dependencies = [
  "rspack_loader_runner",
  "rspack_plugin_javascript",
  "rspack_plugin_runtime",
+ "rspack_regex",
  "rspack_util",
  "rustc-hash",
  "serde",
  "serde_json",
  "simd-json",
  "tokio",
- "tracing",
+]
+
+[[package]]
+name = "rspack_plugin_mf_test"
+version = "0.104.0-rc.0"
+dependencies = [
+ "rspack_core",
+ "rspack_plugin_mf",
+ "simd-json",
 ]
 
 [[package]]
 name = "rspack_plugin_module_info_header"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
+ "cow-utils",
  "rspack_cacheable",
  "rspack_core",
  "rspack_error",
@@ -5140,13 +5158,13 @@ dependencies = [
  "rspack_hook",
  "rspack_plugin_css",
  "rspack_plugin_javascript",
+ "rspack_util",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_module_replacement"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "derive_more",
  "futures",
@@ -5156,22 +5174,20 @@ dependencies = [
  "rspack_paths",
  "rspack_regex",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_no_emit_on_errors"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_progress"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "futures",
  "indicatif",
@@ -5180,12 +5196,11 @@ dependencies = [
  "rspack_error",
  "rspack_hook",
  "tokio",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_real_content_hash"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "aho-corasick",
  "atomic_refcell",
@@ -5200,12 +5215,11 @@ dependencies = [
  "rspack_parallel",
  "rspack_util",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_remove_duplicate_modules"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "rayon",
  "rspack_collections",
@@ -5213,22 +5227,20 @@ dependencies = [
  "rspack_error",
  "rspack_hook",
  "rspack_util",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_remove_empty_chunks"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_rsc"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "atomic_refcell",
@@ -5250,19 +5262,19 @@ dependencies = [
  "rspack_intern",
  "rspack_loader_runner",
  "rspack_plugin_javascript",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "serde",
  "simd-json",
  "swc_core",
  "tokio",
- "tracing",
  "urlencoding",
 ]
 
 [[package]]
 name = "rspack_plugin_rsdoctor"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "atomic_refcell",
  "json",
@@ -5279,17 +5291,15 @@ dependencies = [
  "rspack_util",
  "rustc-hash",
  "tokio",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_rslib"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "cow-utils",
  "pathdiff",
- "rspack_cacheable",
  "rspack_collections",
  "rspack_core",
  "rspack_error",
@@ -5303,16 +5313,14 @@ dependencies = [
  "rspack_plugin_javascript",
  "rspack_util",
  "rustc-hash",
- "serde_json",
  "simd-json",
  "swc_core",
  "swc_next_ecma_ast",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_rstest"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "camino",
  "cow-utils",
@@ -5327,12 +5335,11 @@ dependencies = [
  "rspack_util",
  "rustc-hash",
  "swc_next_ecma_ast",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_runtime"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "atomic_refcell",
@@ -5341,7 +5348,6 @@ dependencies = [
  "futures",
  "itertools 0.14.0",
  "regex",
- "rspack_cacheable",
  "rspack_collections",
  "rspack_core",
  "rspack_error",
@@ -5351,23 +5357,21 @@ dependencies = [
  "rspack_util",
  "rustc-hash",
  "serde_json",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_runtime_chunk"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "futures",
  "rspack_core",
  "rspack_error",
  "rspack_hook",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_schemes"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5385,14 +5389,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
- "tracing",
  "url",
  "urlencoding",
 ]
 
 [[package]]
 name = "rspack_plugin_size_limits"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "derive_more",
  "futures",
@@ -5402,12 +5405,11 @@ dependencies = [
  "rspack_parallel",
  "rspack_util",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_split_chunks"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "derive_more",
  "fixedbitset",
@@ -5423,16 +5425,16 @@ dependencies = [
  "rspack_hook",
  "rspack_parallel",
  "rspack_regex",
+ "rspack_tracing",
  "rspack_util",
  "rustc-hash",
  "smallvec",
  "tokio",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_sri"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "cow-utils",
@@ -5442,7 +5444,6 @@ dependencies = [
  "pathdiff",
  "rayon",
  "regex",
- "rspack_cacheable",
  "rspack_collections",
  "rspack_core",
  "rspack_error",
@@ -5458,14 +5459,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
- "tracing",
  "url",
  "urlencoding",
 ]
 
 [[package]]
 name = "rspack_plugin_swc_js_minimizer"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
  "once_cell",
@@ -5476,19 +5476,20 @@ dependencies = [
  "rspack_hash",
  "rspack_hook",
  "rspack_javascript_compiler",
+ "rspack_paths",
  "rspack_plugin_javascript",
  "rspack_regex",
+ "rspack_tracing",
  "rspack_util",
  "simd-json",
  "swc_config",
  "swc_core",
  "swc_ecma_minifier",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_plugin_wasm"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "async-trait",
  "cow-utils",
@@ -5500,23 +5501,21 @@ dependencies = [
  "rspack_hook",
  "rspack_intern",
  "rspack_util",
- "tracing",
  "wasmparser",
 ]
 
 [[package]]
 name = "rspack_plugin_worker"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_regex"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
  "napi",
@@ -5526,12 +5525,13 @@ dependencies = [
  "rspack-allocative",
  "rspack_cacheable",
  "rspack_error",
+ "rspack_sort",
  "swc_core",
 ]
 
 [[package]]
 name = "rspack_resolver"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -5545,11 +5545,12 @@ dependencies = [
  "indexmap",
  "json-strip-comments",
  "memchr",
- "normalize-path",
  "pnp",
  "regex",
  "rspack-allocative",
  "rspack_paths",
+ "rspack_sort",
+ "rspack_tracing",
  "rustc-hash",
  "serde",
  "serde_json",
@@ -5557,17 +5558,21 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
  "vfs",
 ]
 
 [[package]]
+name = "rspack_sort"
+version = "0.104.0-rc.0"
+
+[[package]]
 name = "rspack_sources"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "bytes",
  "bytes-str",
  "memchr",
+ "rayon",
  "regex",
  "rkyv 0.8.18",
  "rspack-allocative",
@@ -5581,25 +5586,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "rspack_storage"
-version = "0.103.6"
-dependencies = [
- "async-trait",
- "cow-utils",
- "futures",
- "itertools 0.14.0",
- "rspack-allocative",
- "rspack_error",
- "rspack_fs",
- "rspack_parallel",
- "rspack_paths",
- "rustc-hash",
- "tokio",
-]
-
-[[package]]
 name = "rspack_swc_plugin_import"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
  "heck",
@@ -5611,71 +5599,56 @@ dependencies = [
 
 [[package]]
 name = "rspack_swc_plugin_ts_collector"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "glob",
  "insta",
  "rspack_javascript_compiler",
+ "rspack_paths",
  "rustc-hash",
  "swc_core",
 ]
 
 [[package]]
 name = "rspack_tasks"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
- "tokio",
-]
-
-[[package]]
-name = "rspack_tools"
-version = "0.103.6"
-dependencies = [
- "clap",
- "itertools 0.14.0",
- "rspack_cacheable",
- "rspack_core",
- "rspack_error",
- "rspack_fs",
- "rspack_paths",
- "rustc-hash",
  "tokio",
 ]
 
 [[package]]
 name = "rspack_tracing"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
- "chrono",
- "rspack_tracing_perfetto",
+ "pin-project-lite",
+ "rspack_macros",
+ "rspack_sort",
  "rustc-hash",
  "serde_json",
- "simd-json",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "rspack_tracing_perfetto"
-version = "0.103.6"
-dependencies = [
- "bytes",
- "micromegas-perfetto",
- "prost",
- "rspack-allocative",
- "rustc-hash",
  "tracing",
  "tracing-subscriber",
 ]
 
 [[package]]
+name = "rspack_tracing_perfetto"
+version = "0.104.0-rc.0"
+dependencies = [
+ "bytes",
+ "micromegas-perfetto",
+ "prost",
+ "rspack-allocative",
+ "rspack_tracing",
+ "rustc-hash",
+]
+
+[[package]]
 name = "rspack_util"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "aho-corasick",
  "anyhow",
  "base64-simd 0.8.0",
  "bitflags 2.13.2",
- "concat-string",
  "cow-utils",
  "dashmap",
  "hashlink",
@@ -5690,6 +5663,7 @@ dependencies = [
  "rspack_intern",
  "rspack_paths",
  "rspack_regex",
+ "rspack_sort",
  "rustc-hash",
  "ryu-js",
  "serde",
@@ -5697,7 +5671,6 @@ dependencies = [
  "signal-hook",
  "simd-json",
  "smallvec",
- "sugar_path",
  "swc_core",
  "swc_next_ecma_ast",
  "swc_plugin_runner",
@@ -5708,29 +5681,31 @@ dependencies = [
 
 [[package]]
 name = "rspack_watcher"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
- "dashmap",
  "futures",
  "notify",
  "regex",
  "rspack_error",
  "rspack_paths",
  "rspack_regex",
+ "rspack_tracing",
  "rspack_util",
+ "slotmap",
+ "smallvec",
  "tempfile",
  "tokio",
- "tracing",
 ]
 
 [[package]]
 name = "rspack_watcher_testing"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "notify",
  "rspack_error",
  "rspack_paths",
+ "rspack_regex",
  "rspack_util",
  "rspack_watcher",
  "tempfile",
@@ -5739,7 +5714,7 @@ dependencies = [
 
 [[package]]
 name = "rspack_workspace"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 
 [[package]]
 name = "rustc-demangle"
@@ -5749,9 +5724,9 @@ checksum = "719b953e2095829ee67db738b3bfa9fa368c94900df327b3f07fe6e794d2fe1f"
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.3"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustc_version"
@@ -5861,9 +5836,9 @@ checksum = "1bc711410fbe7399f390ca1c3b60ad0f53f80e95c5eb935e52268a0e2cd49acc"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -5899,18 +5874,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5919,9 +5894,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash 0.2.0",
  "indexmap",
@@ -5949,9 +5924,9 @@ checksum = "98fb782409291a83a40a6d272876e7bbbfe226e095df441d6102ec0bd37d4922"
 
 [[package]]
 name = "sha1"
-version = "0.10.6"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3bf829a2d51ab4a5ddf1352d8470c140cadc8301b2ae1789db023f01cedd6ba"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
 dependencies = [
  "cfg-if",
  "cpufeatures",
@@ -5960,9 +5935,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.10.9"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures",
@@ -6106,9 +6081,7 @@ version = "1.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 dependencies = [
- "bincode",
  "serde",
- "unty",
 ]
 
 [[package]]
@@ -6273,9 +6246,9 @@ checksum = "b7401a30af6cb5818bb64852270bb722533397edcfc7344954a38f420819ece2"
 
 [[package]]
 name = "swc"
-version = "83.0.1"
+version = "85.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ffbd078f3eb55171ddb15ec0323745c5b9816a3919f47893ff2e93d4b34264d2"
+checksum = "8fe6d32b30a2836cbe128552ac8f135d1e0553bb761e4435578b5591ed1cde21"
 dependencies = [
  "anyhow",
  "base64",
@@ -6329,7 +6302,6 @@ checksum = "c95e61d933ac4c44456f38a17b387fcc3f8c7398d3291cfdc360ebb0d1e02616"
 dependencies = [
  "allocator-api2",
  "bumpalo",
- "hashbrown 0.14.5",
  "rustc-hash",
 ]
 
@@ -6376,9 +6348,9 @@ dependencies = [
 
 [[package]]
 name = "swc_compiler_base"
-version = "68.0.0"
+version = "68.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d22484d38b924eefbea53e492f7c6fbc0c7ed97e0f97a629919fc87f35464f48"
+checksum = "147a604161f9e63bedde0e0de842aac0a1bd123352b561adbaf0be6af8e3f1f0"
 dependencies = [
  "anyhow",
  "base64",
@@ -6434,9 +6406,9 @@ dependencies = [
 
 [[package]]
 name = "swc_core"
-version = "85.1.0"
+version = "88.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bff6d1e5a0dac3c214e42372ea9ea350bfc62681001d1f940c234a04424dc76d"
+checksum = "70de2c07866b24b09087c3da4435830c3f4dc66ff615dcc0bb4a533aa3bf7c69"
 dependencies = [
  "par-core",
  "swc",
@@ -6463,16 +6435,16 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_ast"
-version = "31.0.0"
+version = "31.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1d3a9541fb51e6b8112991f219af1d2e23c656a0f1d5343a9f0c10389cdd2dc"
+checksum = "4e5eb676330c31162ca9841cd402bcfbc02fc515cedcb6142a3bea55749d92e2"
 dependencies = [
  "bitflags 2.13.2",
  "cbor4ii",
  "is-macro",
  "num-bigint 0.4.6",
  "once_cell",
- "phf 0.11.2",
+ "phf 0.14.0",
  "rustc-hash",
  "serde",
  "string_enum",
@@ -6484,9 +6456,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_codegen"
-version = "34.0.1"
+version = "34.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65e203a8b3d4c4f082e8bf5b601ed5cc62b8232bfb91a8a73fef6775cf09ec91"
+checksum = "2ef309fcd6465f67d38dc00637df0a146d3ea7e130835f653cfb5876f20aac92"
 dependencies = [
  "ascii",
  "compact_str",
@@ -6495,9 +6467,7 @@ dependencies = [
  "num-bigint 0.4.6",
  "once_cell",
  "regex",
- "rustc-hash",
  "serde",
- "swc_allocator",
  "swc_atoms",
  "swc_common",
  "swc_ecma_ast",
@@ -6536,9 +6506,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_compat_common"
-version = "48.0.0"
+version = "48.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95a67eb50e8f091af0d5c9fa4576a6b2deecf91a4bf50b0130d6a75d9c054706"
+checksum = "470b9b8435510ab9d44e0bad47a34c221470c7c0f91df914610c44f6175a28bb"
 dependencies = [
  "swc_common",
  "swc_ecma_ast",
@@ -6548,9 +6518,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_compat_es2015"
-version = "58.0.0"
+version = "58.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64e4e522bc43459d548bf424a31af669df646d2931a722c575efce7c2242cca0"
+checksum = "eeeefa02e2df7dc26246bca8a16f89aae6d63d15f0c068a4eacc3e45b225cf2a"
 dependencies = [
  "arrayvec",
  "indexmap",
@@ -6661,9 +6631,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_compat_es2022"
-version = "56.0.0"
+version = "56.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3395a546cd36dfde71939e3dfd23672c7888cc3a575f93def823820ffdfb6f1"
+checksum = "eeb7260d3d48d5ce20d04b641987b00d5100d46cdd7c94af8aefefbe0b9975bb"
 dependencies = [
  "rustc-hash",
  "swc_atoms",
@@ -6694,11 +6664,11 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_ext_transforms"
-version = "37.0.0"
+version = "37.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "508a5d01e91ea914cba78ac0928a131f3cda128c6bd56302d934742283124cd4"
+checksum = "8197f27904ff3f0d313af3bb44b51edbe3db3b2c163c3af9fd47f2acb10fdfb7"
 dependencies = [
- "phf 0.11.2",
+ "phf 0.14.0",
  "swc_common",
  "swc_ecma_ast",
  "swc_ecma_utils",
@@ -6719,9 +6689,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_loader"
-version = "29.0.0"
+version = "29.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5045f68df87912ce21fe6087354d6c8b8cf30ad3df45fc40a136c9458d6ff35c"
+checksum = "0b8b8a01ed0c87ee4b1f7c91e879cd60312928b60fef4296db12ecce90c0d275"
 dependencies = [
  "anyhow",
  "dashmap",
@@ -6741,9 +6711,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_minifier"
-version = "65.0.1"
+version = "65.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a714eb7c6b559cc128d71fda750c51e2fe4f705c23ab4764bc88e6977bf86edc"
+checksum = "03a8a3ac2ffea2f998c844997496c9437de2c302970909e79e0f64a9c9ed826b"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
@@ -6754,7 +6724,7 @@ dependencies = [
  "par-core",
  "par-iter",
  "parking_lot",
- "phf 0.11.2",
+ "phf 0.14.0",
  "radix_fmt",
  "rustc-hash",
  "ryu-js",
@@ -6776,14 +6746,14 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_parser"
-version = "48.1.0"
+version = "48.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aeb93c8091af3f8347661a835cfb8f2e76d7da25b3e7d8c7341692c4dea6525"
+checksum = "2b352190f9cd75f6b7fb4eeb3db97d820961f2a7b40390e07080ba6af3dfa87e"
 dependencies = [
  "bitflags 2.13.2",
  "either",
  "num-bigint 0.4.6",
- "phf 0.11.2",
+ "phf 0.14.0",
  "rustc-hash",
  "seq-macro",
  "serde",
@@ -6795,15 +6765,13 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_preset_env"
-version = "69.0.1"
+version = "70.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0de6b9192069274ad9535990ec5412c7e02f0859e479ab57b450b0d5d7c54ba4"
+checksum = "5e6fd8aa95faadd8de525281216a599291d20ddf7de3563939f3107fb233dc09"
 dependencies = [
  "anyhow",
- "foldhash 0.1.5",
  "indexmap",
  "once_cell",
- "precomputed-map",
  "preset_env_base",
  "rustc-hash",
  "serde",
@@ -6838,9 +6806,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_react_compiler"
-version = "28.0.1"
+version = "28.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f456380c4cdd1f3126dd1a8b462ee13cbe7507975b80017b41d45bf39360422e"
+checksum = "1120dec152beabb1cae0ce0b09fb081af2295e8f73fd89087789497575f4889c"
 dependencies = [
  "indexmap",
  "rustc-hash",
@@ -6860,11 +6828,11 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_regexp"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a62edd00c54d755dce4aa105ef3cdf2c9e44e2b519605da9faa427f1ae116974"
+checksum = "88f4d169213d77335bcfc34dc089331c18e83ae2bdef4b61f9ae4656618c179c"
 dependencies = [
- "phf 0.11.2",
+ "phf 0.14.0",
  "rustc-hash",
  "swc_atoms",
  "swc_common",
@@ -6908,9 +6876,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_testing"
-version = "29.0.0"
+version = "29.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ae91542fcff9f988df719e86746d2ec52fa852a9f8d2c3745509cc66300cc4f"
+checksum = "2a6e72972f6dbc1e4e291e0eb31df96d159c63be742bbbeb13c53590cf34e3e6"
 dependencies = [
  "anyhow",
  "hex",
@@ -6940,9 +6908,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_transforms"
-version = "66.0.0"
+version = "67.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb5d0319fd55a114da6f37a68205e89cd7d7815d5a4818bef9646ad5950971e2"
+checksum = "bf90b30b1434560350186cb0ae2020a8506ad6b28dd580f5ef2f91470a3a7ef3"
 dependencies = [
  "par-core",
  "swc_common",
@@ -6959,16 +6927,16 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_transforms_base"
-version = "52.0.1"
+version = "52.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a897146308d1765cbb3759337750ce517729738498b6f8a12c8007a886251e6e"
+checksum = "b9f7a1a4cd799f6bcdb8dece90c60b7d5031526c119b82fb6c934b1ed5e5c896"
 dependencies = [
  "better_scoped_tls",
  "indexmap",
  "once_cell",
  "par-core",
  "par-iter",
- "phf 0.11.2",
+ "phf 0.14.0",
  "rustc-hash",
  "serde",
  "swc_atoms",
@@ -6995,9 +6963,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_transforms_compat"
-version = "60.0.0"
+version = "60.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13b2535a44f17946af337c70c737815859e58e3c9e29d3844702fb1d72b5e4d9"
+checksum = "887bcca2f35dba763d77a5b8216d0926da93e3c01c7e1d2d9cdcaabd618c59b3"
 dependencies = [
  "indexmap",
  "par-core",
@@ -7063,9 +7031,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_transforms_optimization"
-version = "55.0.0"
+version = "55.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7f746476f5c28e4fd761c0b7f55869845970b2a32e178d4d83538a48113ab0a"
+checksum = "39f2f92501113285626e390f22f05a94b811f497e9edfdd47747cebebb300393"
 dependencies = [
  "bytes-str",
  "dashmap",
@@ -7088,9 +7056,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_transforms_proposal"
-version = "52.0.0"
+version = "52.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73f4545dea25c9fe7ba9f769cd9875c40893b8a2aec59991f9f2799acdb174e1"
+checksum = "98060c796df38cbbbc7f22b5d43c28a764672aa2ffd9f23431204e26d56c3caa"
 dependencies = [
  "either",
  "rustc-hash",
@@ -7106,9 +7074,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_transforms_react"
-version = "58.0.0"
+version = "59.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90063f7e63001501347e58f79628677206cddadb4434d2e1d0648827eebb9ea6"
+checksum = "7779097016d4e6c5dedee58dca10916db7505ccdb08a1fb3dbd87a8a0e555873"
 dependencies = [
  "base64",
  "bytes-str",
@@ -7131,9 +7099,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_transforms_testing"
-version = "56.0.0"
+version = "56.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95a229f858fc44fba8c1be4b7865f81af81fc7a569906dff35baa4ae39c251ac"
+checksum = "3f4e0ba7a208207ba895c195710994a81b04ce1b899c8efdcf632855a0f2939d"
 dependencies = [
  "ansi_term",
  "anyhow",
@@ -7157,9 +7125,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_transforms_typescript"
-version = "58.0.0"
+version = "59.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f11ef8893bad1cabd307e03bae3bbdc943b390b26fa100f8cf4ba2c562138d0"
+checksum = "bf4822b8ea9e776965847031fd5adb4c394888b15607da7287c56a91033b63a5"
 dependencies = [
  "bytes-str",
  "rustc-hash",
@@ -7175,9 +7143,9 @@ dependencies = [
 
 [[package]]
 name = "swc_ecma_utils"
-version = "37.0.1"
+version = "37.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7ff65050ce973959f01dc773b671b2156b154b93f5b0bea60f33a6ec4a3f920"
+checksum = "4ad09d7209921e70deafb5d1817f6a14e4b1e004a57488f73711c656756b905b"
 dependencies = [
  "dragonbox_ecma",
  "hashbrown 0.14.5",
@@ -7222,15 +7190,16 @@ dependencies = [
 
 [[package]]
 name = "swc_error_reporters"
-version = "30.0.0"
+version = "30.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f9d92a9bcd23bf85a52a6951437992c2407648e7ae14f43be75524d4bbfa22"
+checksum = "28974d739223b596742235c26c9d014b461424de97baa2687bf89589ae1e3597"
 dependencies = [
  "anyhow",
  "miette",
  "once_cell",
  "serde",
  "swc_common",
+ "unicode-width 0.1.14",
 ]
 
 [[package]]
@@ -7423,9 +7392,9 @@ dependencies = [
 
 [[package]]
 name = "swc_html_codegen"
-version = "29.0.0"
+version = "29.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bf4dac4197e596fd3cfdc995da0aac3b2c6cbbfa57cf3dee438b31ca6f8841e"
+checksum = "15a3b13a3af9b0de0612d41427d77f3b956f3675b03d523e37e8e66bd69a2743"
 dependencies = [
  "auto_impl",
  "bitflags 2.13.2",
@@ -7524,9 +7493,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_allocator"
-version = "0.9.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "858450f5438becb6a377d1cf3c6293158ff17e6a0072cf2b5eb2ce6e720479eb"
+checksum = "3d525644b309a13975773bbba66e560812506ffa280beb8a217a5d227bb86723"
 dependencies = [
  "allocator-api2",
  "bumpalo",
@@ -7537,9 +7506,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_ast_macros"
-version = "0.9.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8c425e31437d35c9508719b78bd75025326f71c04ab89a13fb44793dacbfd4f"
+checksum = "12ce2e75fc328c0001a29497185a7739714f778a0326c9d3bf3c15c466c700e6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7548,9 +7517,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_ecma_ast"
-version = "0.9.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b68f03ec76309fe97858877c50ada19cc0f842eb6ecf5e5adc3f85240d0831c"
+checksum = "326a7fbe7bf1eda540c5b2a3170eb84eff959b5a94317804db8a4f6915dba449"
 dependencies = [
  "cow-utils",
  "num-bigint 0.5.1",
@@ -7561,9 +7530,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_ecma_parser"
-version = "0.9.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17dea08ef5259529ddb60e18502d369db16e41f8a2c392e15b8cca7c4d9d3d5d"
+checksum = "84e4805767b7069210f7a49f644cb306299d8f30599fb421c0cd56ec4bda5e64"
 dependencies = [
  "bitflags 2.13.2",
  "indexmap",
@@ -7577,9 +7546,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_ecma_semantic"
-version = "0.9.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c10207b91d414c570ef97ad32f2383a1ed10bf088a9dbc5e00efe1d065860d98"
+checksum = "ee5f480ee78736d5d085e147f3940b033e7e8e7317f367b0d6bbb2db2696c546"
 dependencies = [
  "bitflags 2.13.2",
  "chumsky",
@@ -7594,9 +7563,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_simd"
-version = "0.9.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e84db3cb657bd7b142a482c4e22793791dd38cd6c73bbf6c1738c63fb62ce354"
+checksum = "8de9d95fcba0d324dd9221fee1ed506d16b67d172d59f38515a5e9c07f3b6825"
 
 [[package]]
 name = "swc_node_comments"
@@ -7646,9 +7615,9 @@ dependencies = [
 
 [[package]]
 name = "swc_sourcemap"
-version = "10.0.4"
+version = "10.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21f150474e1a309c34abef7be75923685428bc4eca455709365cde05c7446072"
+checksum = "875fbc34c856799255b78a1aa9e9d2768e2cda3cd85073bd9dbc63269dc5c7de"
 dependencies = [
  "base64-simd 0.8.0",
  "bitvec",
@@ -7944,9 +7913,9 @@ checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
 name = "tokio"
-version = "1.54.1"
+version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
+checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
 dependencies = [
  "parking_lot",
  "pin-project-lite",
@@ -8006,9 +7975,9 @@ checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
 
 [[package]]
 name = "tracing"
-version = "0.1.44"
+version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
 dependencies = [
  "pin-project-lite",
  "tracing-attributes",
@@ -8017,13 +7986,13 @@ dependencies = [
 
 [[package]]
 name = "tracing-attributes"
-version = "0.1.31"
+version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
+checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -8048,34 +8017,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "tracing-serde"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "704b1aeb7be0d0a84fc9828cae51dab5970fee5088f83d1dd7ee6f6246fc6ff1"
-dependencies = [
- "serde",
- "tracing-core",
-]
-
-[[package]]
 name = "tracing-subscriber"
-version = "0.3.23"
+version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
 dependencies = [
  "matchers",
  "nu-ansi-term",
  "once_cell",
  "regex-automata",
- "serde",
- "serde_json",
  "sharded-slab",
  "smallvec",
  "thread_local",
  "tracing",
  "tracing-core",
  "tracing-log",
- "tracing-serde",
 ]
 
 [[package]]
@@ -8108,9 +8064,9 @@ checksum = "0d15f4f5898bcfc5d8a8e45ed30b2f108d710c1a2e5489dbf80e078f707181bc"
 
 [[package]]
 name = "trybuild"
-version = "1.0.125"
+version = "1.0.128"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9838b494ee14d28f1eeea490e8f4f10248fa6dd371d4bc874b635de499408245"
+checksum = "0bd7cc68bc02c186badf1590aeb00882eb8349d397f952517ffb4d2273d38db1"
 dependencies = [
  "dissimilar",
  "glob",
@@ -8324,9 +8280,9 @@ dependencies = [
 
 [[package]]
 name = "wasi-common"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10551d530c906794782fc49b6388e9fb688089bf74e55d1d6f4f70c2bc206e41"
+checksum = "500741e0d7522b559b92a8241cdd95a1efd66c962698a1bb9513ccf5011e1b6a"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -8422,7 +8378,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a9b1e81f3eb254cf7404a82cee6926a4a3ccc5aad80cc3d43608a070c67aa1d7"
 dependencies = [
  "bitflags 2.13.2",
- "hashbrown 0.15.2",
+ "hashbrown 0.15.5",
  "indexmap",
  "semver",
  "serde",
@@ -8441,9 +8397,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac421e68f25e93eda1f5d977fab839f030da3d13bbb2e80392f487809e44e6e4"
+checksum = "c0c483ec9741f1979426ca1f5d8ba20b498e5d09f2c9339fc43fec3525f1c6aa"
 dependencies = [
  "addr2line",
  "anyhow",
@@ -8452,7 +8408,7 @@ dependencies = [
  "cc",
  "cfg-if",
  "encoding_rs",
- "hashbrown 0.15.2",
+ "hashbrown 0.15.5",
  "indexmap",
  "libc",
  "log",
@@ -8488,9 +8444,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-environ"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d73c145a50af3f8695592c4f9b708496cc6ece5ad2c0f3779c9d14e34af0b8b"
+checksum = "ce561dd1024b9c03817f62004558040f70a46dd1997b8294ed46b20f4ab15821"
 dependencies = [
  "anyhow",
  "cranelift-bitset",
@@ -8513,18 +8469,18 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-asm-macros"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a9c18f7190716a028036b0e36bd491258b3760d81af82c3ddc2c75b05cf30ae"
+checksum = "33760a5766ee7a553dbf4842ccb39e4c9bf0ae07996fded89fd5354894a85d76"
 dependencies = [
  "cfg-if",
 ]
 
 [[package]]
 name = "wasmtime-internal-component-macro"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96d90fbe8941f59927db80ccf926caaf27addc906435afbefcb50c5f3e98ebbf"
+checksum = "2eae8dfe6f3709b96eae58e82e51443992c5eb33d112cff3844c5cf990cdee14"
 dependencies = [
  "anyhow",
  "proc-macro2",
@@ -8537,15 +8493,15 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-component-util"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "997779d92d220639b36265cb8f429663cdd4df550b21374b6bb6dcefd195fd99"
+checksum = "877198447cfd4fdb60e28be1fefe012ef52432118217a16ddda341930d7dfde7"
 
 [[package]]
 name = "wasmtime-internal-cranelift"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01294d7a391d60b5d156a9b601c9682ae6a38495f1d068db262383a8ec189ad9"
+checksum = "925246532fce007277d71fb871b23e5fcd6502e3a6ae772abaa4fcb7de792ab2"
 dependencies = [
  "anyhow",
  "cfg-if",
@@ -8570,9 +8526,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-fiber"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af65880e9122ea5f746c144f0a1edae9c0c5d6f32c0527620db4f7e499e22abc"
+checksum = "2abdf8d80bb7de6f398e9cdc3fb4b350127554ab7d7c5a5aaa612a19d8d0424d"
 dependencies = [
  "anyhow",
  "cc",
@@ -8586,9 +8542,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-debug"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74bbcf971a0d8bac92608e7749d5ced9eee8846c9f637bcadb8b09bdb3d71386"
+checksum = "836e1012d7ae95a48da4db660ca4aa131e5b76351241287709ae0e143f2c6b13"
 dependencies = [
  "cc",
  "wasmtime-internal-versioned-export-macros",
@@ -8596,9 +8552,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-jit-icache-coherence"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c4a9719db54c6b7ace5b5b02c591cf6b435b5894cd8ebf0026dbe5cc121cd87"
+checksum = "24bfb98bf7d92d88b2f093dcb57d3e74ccdb1dc0d44dd58e741d88539436183f"
 dependencies = [
  "anyhow",
  "cfg-if",
@@ -8608,24 +8564,24 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-math"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97ddd17fc03e6c11b07e6836d4b4d7b6fda0db449367cf21815898db50223140"
+checksum = "ca0f3f194ce0a5e1f534918225da7ad3227cce5c59627b5fe5f793ecdcbdd947"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "wasmtime-internal-slab"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "638a2cff31ff9f6aab12dfed712518af4974f6264d92e84c6b69c49895217916"
+checksum = "552a8e8d7574cc18702258f843c492b2c86ce7152ad26d3904c6bae1ac25f8e8"
 
 [[package]]
 name = "wasmtime-internal-unwinder"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be397e4b6f5e08547a387d382d6cc6b3cc008254f8f07009865d456fa70792d7"
+checksum = "da3e9276dfad98301d25600422c88dee391ec2b4e3d1f5f0c424f52cc4133111"
 dependencies = [
  "anyhow",
  "cfg-if",
@@ -8636,9 +8592,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-versioned-export-macros"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a404dcbf507b7b371283a0b77052c67c520dd0b2b9f3d42015aa6a74e6ceeca"
+checksum = "039ac1c274e574c3a302d8404b632a64cd477113fdc616966723be46957530ad"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8647,9 +8603,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-winch"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "726ced70eb0d1f6eabd2381ad306afd2c5ed314d76ef44eab9c96bf9feccb252"
+checksum = "2e4419bf1ca9b93ca4d27772385e6c88cb3879a1fb8f8280cebba6764cee18a7"
 dependencies = [
  "anyhow",
  "cranelift-codegen",
@@ -8664,9 +8620,9 @@ dependencies = [
 
 [[package]]
 name = "wasmtime-internal-wit-bindgen"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27c906fb941d8334ffb42bd3ad4bc8bda65e91a04abfecff0bb8ebc84efcdaf4"
+checksum = "2f2043b7a3f1d8e2be6294f36a53c6082bfc3ceea260db68c8b76253b0524417"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -8696,9 +8652,9 @@ dependencies = [
 
 [[package]]
 name = "wiggle"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09d4a07b31bf22f702c61dac8684523c4c9c1166f14054bf83a95720ea63a826"
+checksum = "dd8f6000c652583d9f1f3043f8e211d3f158487f11c7d13e947029b31d076763"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8711,9 +8667,9 @@ dependencies = [
 
 [[package]]
 name = "wiggle-generate"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8187bb2d7c7be08484b82d1bcfac2426be1f3f5a65e7b40ca0c4d70addf17302"
+checksum = "22cbcb20105c5d49fde2048f5fe3dc0fc4e7b71dcac2523ca827f687ebb818d9"
 dependencies = [
  "anyhow",
  "heck",
@@ -8725,9 +8681,9 @@ dependencies = [
 
 [[package]]
 name = "wiggle-macro"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01ab46161861e2d65a5a6d9423cf97eb999836969c6b49d797864711daf17013"
+checksum = "27c70243c9a14ae4ad7d1ccc13ef26538ca7bf6b2391d479eec500e0152fd73d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8768,9 +8724,9 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "winch-codegen"
-version = "36.0.23"
+version = "36.0.25"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8372e9942acc32775282d0a1818f22e28411823d4158fedb2bf60b21e8657b64"
+checksum = "9e6eff3e02ab3bbe3779fd2a74444a2025a222c1a938508052753916c640f58c"
 dependencies = [
  "anyhow",
  "cranelift-assembler-x64",
@@ -9148,11 +9104,12 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.103.6"
+version = "0.104.0-rc.0"
 dependencies = [
  "anyhow",
  "cargo_toml",
  "clap",
+ "rspack_paths",
  "serde_json",
 ]
 

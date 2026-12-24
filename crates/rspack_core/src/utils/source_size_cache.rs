@@ -6,10 +6,6 @@ use std::{
   },
 };
 
-use rspack_cacheable::{
-  Result, cacheable,
-  with::{AsConverter, AsMap, AsPreset},
-};
 #[cfg(allocative)]
 use rspack_util::rspack_allocative;
 use ustr::UstrMap;
@@ -26,7 +22,7 @@ pub struct SourceSizeCache {
   // Fixed slots for builtin SourceType variants to avoid hashing/locking overhead.
   builtins: [AtomicU64; SOURCE_SIZE_CACHE_SLOTS],
   // Rare fallback for SourceType::Custom(...)
-  custom: RwLock<UstrMap<f64>>,
+  custom: RwLock<Option<Box<UstrMap<f64>>>>,
 }
 
 impl Default for SourceSizeCache {
@@ -68,6 +64,7 @@ impl SourceSizeCache {
         .custom
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()?
         .get(custom)
         .copied()
     } else {
@@ -92,42 +89,12 @@ impl SourceSizeCache {
         .custom
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-      *custom_sizes.entry(*custom).or_insert(size)
+      *custom_sizes
+        .get_or_insert_default()
+        .entry(*custom)
+        .or_insert(size)
     } else {
       size
     }
-  }
-}
-
-#[cacheable(crate=rspack_cacheable)]
-pub struct SourceSizeCacheSerde {
-  builtins: [Option<f64>; SOURCE_SIZE_CACHE_SLOTS],
-  #[cacheable(with=AsMap<AsPreset>)]
-  custom: UstrMap<f64>,
-}
-
-impl AsConverter<SourceSizeCache> for SourceSizeCacheSerde {
-  fn serialize(data: &SourceSizeCache, _guard: &rspack_cacheable::ContextGuard) -> Result<Self> {
-    let builtins = array::from_fn(|index| {
-      let bits = data.builtins[index].load(Ordering::Relaxed);
-      (bits != SOURCE_SIZE_UNSET).then_some(f64::from_bits(bits))
-    });
-    let custom = data
-      .custom
-      .read()
-      .unwrap_or_else(|poisoned| poisoned.into_inner())
-      .clone();
-    Ok(Self { builtins, custom })
-  }
-
-  fn deserialize(self, _guard: &rspack_cacheable::ContextGuard) -> Result<SourceSizeCache> {
-    let builtins = array::from_fn(|index| match self.builtins[index] {
-      Some(size) => AtomicU64::new(size.to_bits()),
-      None => AtomicU64::new(SOURCE_SIZE_UNSET),
-    });
-    Ok(SourceSizeCache {
-      builtins,
-      custom: RwLock::new(self.custom),
-    })
   }
 }

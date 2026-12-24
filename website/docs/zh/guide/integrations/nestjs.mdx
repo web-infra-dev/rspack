@@ -34,7 +34,7 @@ NestJS 应用运行在 Node.js 中，因此大部分配置都与通用的 [Node.
 
 以下配置改编自 NestJS 示例，它组合了通用 Node.js 配置和 NestJS 所需的 decorator metadata 选项：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 // @ts-check
 import { defineConfig } from '@rspack/cli';
 import { rspack } from '@rspack/core';
@@ -118,7 +118,7 @@ export default defineConfig({
 
 开发阶段使用 `rspack dev`，生产构建使用 `rspack build`：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "scripts": {
     "build": "rspack build",
@@ -136,7 +136,7 @@ export default defineConfig({
 
 NestJS 使用 `@Module()`、`@Controller()`、`@Injectable()`、`@Get()` 等 decorators。需要配置 `builtin:swc-loader`，让 SWC 能够解析这些 decorators，并生成 NestJS 需要的 metadata：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [
@@ -165,7 +165,7 @@ export default {
 
 如果项目同时运行 `tsc`，请在 `tsconfig.json` 中启用 `experimentalDecorators` 和 `emitDecoratorMetadata`，让 TypeScript 和 Rspack 使用一致的 decorator 配置：
 
-```json title="tsconfig.json"
+```json filename="tsconfig.json"
 {
   "compilerOptions": {
     "experimentalDecorators": true,
@@ -178,7 +178,7 @@ export default {
 
 只在开发入口中添加 `@rspack/core/hot/poll`。如果生产 bundle 中包含它，Node.js 应用会在运行时失败，因为 build mode 下不会启用 HMR：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: {
     main:
@@ -191,7 +191,7 @@ export default {
 
 在 NestJS bootstrap 文件中添加 HMR 处理，在接受更新前关闭旧的应用实例：
 
-```ts title="src/main.ts"
+```ts filename="src/main.ts"
 declare const module: any;
 
 import { NestFactory } from '@nestjs/core';
@@ -215,7 +215,7 @@ bootstrap();
 
 压缩 NestJS 服务端 bundle 时，需要保留 class name 和 function name。NestJS 可能会通过 metadata reflection 和 execution context API 使用对应的 class 与 handler 引用。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {

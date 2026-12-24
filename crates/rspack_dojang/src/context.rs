@@ -1,13 +1,14 @@
 use std::{fmt, sync::Mutex};
 
 use rustc_hash::FxHashMap as HashMap;
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Value};
 
 use crate::{eval::*, exec::*, expr::*};
 
 #[derive(Debug)]
 pub struct Context {
   pub context: Value,
+  defaults: Option<&'static HashMap<&'static str, Value>>,
 }
 
 pub enum FunctionContainer {
@@ -47,28 +48,40 @@ impl FunctionContainer {
 
 impl Context {
   pub fn new(context: Value) -> Self {
-    Context { context }
+    Self {
+      context,
+      defaults: None,
+    }
   }
 
-  fn get_value(&self, names: &Vec<&str>) -> Result<&Value, String> {
-    if names.is_empty() {
+  /// Look up missing top-level names in read-only defaults. Assignments stay local.
+  pub fn with_defaults(context: Value, defaults: &'static HashMap<&'static str, Value>) -> Self {
+    Self {
+      context,
+      defaults: Some(defaults),
+    }
+  }
+
+  fn get_variable(&self, name: &str) -> Result<&Value, String> {
+    if name.contains('.') {
+      self.get_value(&name.split('.').collect::<Vec<_>>())
+    } else {
+      self.get_value(&[name])
+    }
+  }
+
+  fn get_value(&self, names: &[&str]) -> Result<&Value, String> {
+    let Some((&name, path)) = names.split_first() else {
       return Err(format!("Mapping not exist : {names:?}"));
-    }
+    };
 
-    let mut value;
-    match self.context.get(names.first().unwrap()) {
-      Some(v) => {
-        value = v;
-      }
-      _ => {
-        return Err(format!(
-          "ReferenceError: {} is not defined",
-          names.first().unwrap()
-        ));
-      }
-    }
+    let mut value = self
+      .context
+      .get(name)
+      .or_else(|| self.defaults?.get(name))
+      .ok_or_else(|| format!("ReferenceError: {name} is not defined"))?;
 
-    for n in names.iter().skip(1) {
+    for n in path {
       if value.is_array() {
         match n.parse::<usize>() {
           Ok(index) => {
@@ -105,7 +118,7 @@ impl Context {
     Ok(value)
   }
 
-  fn set_value(&mut self, names: &Vec<&str>, provided: &Value) -> Result<(), String> {
+  fn set_value(&mut self, names: &[&str], provided: Value) -> Result<(), String> {
     if names.is_empty() {
       return Err(format!("Mapping not exist : {names:?}"));
     }
@@ -131,7 +144,7 @@ impl Context {
           .context
           .as_object_mut()
           .unwrap()
-          .insert(names.first().unwrap().to_string(), provided.clone());
+          .insert(names.first().unwrap().to_string(), provided);
 
         return Ok(());
       }
@@ -146,47 +159,75 @@ impl Context {
       }
     }
 
-    *value = provided.clone();
+    *value = provided;
     Ok(())
   }
 }
 
-pub trait ComputeExpr {
-  fn run(
-    &self,
-    context: &mut Context,
-    templates: &HashMap<String, (Executer, String)>,
-    functions: &HashMap<String, FunctionContainer>,
-    includes: &mut Mutex<HashMap<String, String>>,
-  ) -> Result<Operand, String>;
-
-  fn run_for_range(
-    &self,
-    context: &mut Context,
-    templates: &HashMap<String, (Executer, String)>,
-    functions: &HashMap<String, FunctionContainer>,
-    includes: &mut Mutex<HashMap<String, String>>,
-  ) -> Result<Operand, String>;
-
-  fn run_for_loop(
-    &self,
-    context: &mut Context,
-    range: &Operand,
-    for_index: usize,
-  ) -> Result<bool, String>;
+pub struct ForLoop<'a> {
+  variable: &'a str,
+  range: Operand,
+  index: usize,
+  byte_offset: usize,
 }
 
-impl ComputeExpr for Eval {
-  fn run(
+impl ForLoop<'_> {
+  pub fn advance(&mut self, context: &mut Context) -> Result<bool, String> {
+    let element = match &mut self.range {
+      Operand::Value(Value::Array(values)) => values.get_mut(self.index).map(Value::take),
+      Operand::Array(values) => match values.get_mut(self.index) {
+        Some(Operand::Value(value)) => Some(value.take()),
+        _ => None,
+      },
+      // The visible index counts characters. Advance a separate byte cursor
+      // so each character is decoded once, including multibyte characters.
+      Operand::Value(Value::String(s)) => s[self.byte_offset..].chars().next().map(|ch| {
+        self.byte_offset += ch.len_utf8();
+        Value::from(ch.to_string())
+      }),
+      _ => None,
+    };
+    let Some(element) = element else {
+      return Ok(false);
+    };
+    context.set_value(&[self.variable], element)?;
+    context.set_value(&["index"], Value::from(self.index))?;
+    self.index += 1;
+    Ok(true)
+  }
+}
+
+impl Eval {
+  pub fn run(
     &self,
     context: &mut Context,
     templates: &HashMap<String, (Executer, String)>,
     functions: &HashMap<String, FunctionContainer>,
     includes: &mut Mutex<HashMap<String, String>>,
   ) -> Result<Operand, String> {
+    Self::run_slice(&self.expr, context, templates, functions, includes)
+  }
+
+  fn run_slice(
+    exprs: &[Expr],
+    context: &mut Context,
+    templates: &HashMap<String, (Executer, String)>,
+    functions: &HashMap<String, FunctionContainer>,
+    includes: &mut Mutex<HashMap<String, String>>,
+  ) -> Result<Operand, String> {
+    // A single interpolation needs neither an operand stack nor a copy of
+    // the variable name.
+    if let [Expr::Op(Op::Operand(operand))] = exprs {
+      return match operand {
+        Operand::Object(obj) => Ok(convert_value_to_operand(
+          context.get_variable(&obj.name)?.clone(),
+        )),
+        operand => Ok(operand.clone()),
+      };
+    }
     let mut operands: Vec<Operand> = Vec::new();
 
-    for expr in self.expr.iter().rev() {
+    for expr in exprs.iter().rev() {
       match expr {
         Expr::Op(op) => match op {
           Op::Operand(operand) => {
@@ -285,7 +326,7 @@ impl ComputeExpr for Eval {
 
             operands.push(convert_value_to_operand(
               context
-                .get_value(&obj_name.iter().map(String::as_str).collect())?
+                .get_value(&obj_name.iter().map(String::as_str).collect::<Vec<_>>())?
                 .clone(),
             ))
           }
@@ -301,85 +342,42 @@ impl ComputeExpr for Eval {
 
     match operands.pop().unwrap() {
       Operand::Object(obj) => Ok(convert_value_to_operand(
-        context.get_value(&obj.name.split(".").collect())?.clone(),
+        context.get_variable(&obj.name)?.clone(),
       )),
       operand => Ok(operand),
     }
   }
 
-  fn run_for_range(
+  pub fn run_for_range(
     &self,
     context: &mut Context,
     templates: &HashMap<String, (Executer, String)>,
     functions: &HashMap<String, FunctionContainer>,
     includes: &mut Mutex<HashMap<String, String>>,
-  ) -> Result<Operand, String> {
-    if self.expr.len() != 3 {
+  ) -> Result<ForLoop<'_>, String> {
+    let [
+      Expr::Op(Op::Operand(Operand::Object(variable))),
+      Expr::Op(Op::Operand(Operand::Keyword(Keyword::In))),
+      range,
+    ] = self.expr.as_slice()
+    else {
       return Err(format!(
         "For loop must use 'for a in b' format, yours use {:?}",
         self.expr
       ));
-    }
-
-    match self.expr.first().unwrap() {
-      Expr::Op(Op::Operand(Operand::Object(_))) => {}
-      _ => {
-        return Err(format!(
-          "Range declaration in for loop must be an object; Yours : {:?}",
-          self.expr
-        ));
-      }
-    }
-
-    if self.expr[1] != Expr::Op(Op::Operand(Operand::Keyword(Keyword::In))) {
-      return Err(format!(
-        "'in' is missing in your for-loop. Yours : {:?}",
-        self.expr
-      ));
-    }
-
-    let range = Eval {
-      expr: vec![self.expr[2].clone()],
     };
-
-    range.run(context, templates, functions, includes)
-  }
-
-  // Returns true if the for loop's condition is true.
-  fn run_for_loop(
-    &self,
-    context: &mut Context,
-    range: &Operand,
-    for_index: usize,
-  ) -> Result<bool, String> {
-    if self.expr.len() != 3 {
-      return Err(format!(
-        "For loop must use 'for a in b' format, yours use {:?}",
-        self.expr
-      ));
-    }
-
-    let object_name = match self.expr.first().unwrap() {
-      Expr::Op(Op::Operand(Operand::Object(object))) => &object.name,
-      _ => {
-        return Err(format!(
-          "Range declaration in for loop must be an object; Yours : {:?}",
-          self.expr
-        ));
-      }
-    };
-
-    match get_nth_element_from_operand(range, for_index) {
-      Some(element) => {
-        context.set_value(&object_name.split(".").collect(), &element)?;
-        context.set_value(
-          &vec!["index"],
-          &Value::Number(Number::from(for_index as u64)),
-        )?;
-        Ok(true)
-      }
-      _ => Ok(false),
-    }
+    Ok(ForLoop {
+      variable: &variable.name,
+      range: Self::run_slice(
+        std::slice::from_ref(range),
+        context,
+        templates,
+        functions,
+        includes,
+      )?,
+      index: 0,
+      byte_offset: 0,
+    })
   }
 }
 
@@ -535,7 +533,7 @@ fn get_value_from_operand<'a>(
   operand: &'a Operand,
 ) -> Result<&'a Value, String> {
   if let Operand::Object(obj) = operand {
-    context.get_value(&obj.name.split(".").collect())
+    context.get_variable(&obj.name)
   } else if let Operand::Value(v) = operand {
     Ok(v)
   } else {
@@ -569,15 +567,13 @@ fn compute_simple_assign(
   if let Operand::Object(ref object) = left {
     match right {
       Operand::Object(right_obj) => {
-        let val = context
-          .get_value(&right_obj.name.split(".").collect())?
-          .clone();
-        context.set_value(&object.name.split(".").collect(), &val)?;
+        let val = context.get_variable(&right_obj.name)?.clone();
+        context.set_value(&object.name.split(".").collect::<Vec<_>>(), val)?;
       }
       _ => {
         context.set_value(
-          &object.name.split(".").collect(),
-          &convert_operand_to_value(right),
+          &object.name.split(".").collect::<Vec<_>>(),
+          convert_operand_to_value(right),
         )?;
       }
     }

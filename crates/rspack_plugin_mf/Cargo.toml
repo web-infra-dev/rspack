@@ -19,6 +19,7 @@ rspack_intern            = { workspace = true, features = ["atom"] }
 rspack_loader_runner     = { workspace = true }
 rspack_plugin_javascript = { workspace = true }
 rspack_plugin_runtime    = { workspace = true }
+rspack_regex             = { workspace = true }
 rspack_util              = { workspace = true }
 
 async-trait = { workspace = true }
@@ -30,10 +31,6 @@ serde       = { workspace = true }
 serde_json  = { workspace = true }
 simd-json   = { workspace = true }
 tokio       = { workspace = true, features = ["rt"] }
-tracing     = { workspace = true }
-
-[package.metadata.cargo-shear]
-ignored = ["tracing"]
 
 [lints]
 workspace = true

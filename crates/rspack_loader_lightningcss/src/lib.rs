@@ -17,7 +17,6 @@ use lightningcss::{
   traits::IntoOwned,
   values::ident::DashedIdent,
 };
-use rspack_cacheable::{cacheable, cacheable_dyn, with::Skip};
 use rspack_core::{
   Loader, LoaderContext, RunnerContext,
   rspack_sources::{
@@ -34,16 +33,14 @@ mod plugin;
 
 pub use plugin::LightningcssLoaderPlugin;
 
-pub const LIGHTNINGCSS_LOADER_IDENTIFIER: &str = "builtin:lightningcss-loader";
+pub const LIGHTNINGCSS_LOADER_REQUEST: &str = "builtin:lightningcss-loader";
 
 pub type LightningcssLoaderVisitor = Box<dyn Send + Fn(&mut StyleSheet<'static>)>;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct LightningCssLoader {
-  id: Identifier,
+  request: Identifier,
   #[debug(skip)]
-  #[cacheable(with=Skip)]
   visitors: Option<Mutex<Vec<LightningcssLoaderVisitor>>>,
   config: Config,
 }
@@ -52,10 +49,10 @@ impl LightningCssLoader {
   pub fn new(
     visitors: Option<Vec<LightningcssLoaderVisitor>>,
     config: Config,
-    ident: &str,
+    request: &str,
   ) -> Self {
     Self {
-      id: ident.into(),
+      request: request.into(),
       visitors: visitors.map(|v| Mutex::new(v)),
       config,
     }
@@ -208,13 +205,13 @@ impl LightningCssLoader {
         while let Some(error) = undefined.take() {
           loader_context.emit_diagnostic(
             Diagnostic::warn(
-              LIGHTNINGCSS_LOADER_IDENTIFIER.to_string(),
+              LIGHTNINGCSS_LOADER_REQUEST.to_string(),
               format!(
                 "{} in this file. Skipping custom media expansion.",
                 error.kind
               ),
             )
-            .with_title(LIGHTNINGCSS_LOADER_IDENTIFIER),
+            .with_title(LIGHTNINGCSS_LOADER_REQUEST),
           );
           if let MinifyErrorKind::CustomMediaNotDefined { name } = error.kind {
             undefined_names.push(name);
@@ -249,7 +246,7 @@ impl LightningCssLoader {
     }
 
     let mut parcel_source_map = if loader_context.context.source_map_kind.enabled() {
-      let mut sm = parcel_sourcemap::SourceMap::new(&loader_context.context.options.context);
+      let mut sm = parcel_sourcemap::SourceMap::new(&loader_context.context.options().context);
       sm.add_source(&filename);
       sm.set_source_content(0, &content_str).to_rspack_result()?;
       Some(sm)
@@ -295,7 +292,7 @@ impl LightningCssLoader {
 
       let mut posix_context = loader_context
         .context
-        .options
+        .options()
         .context
         .cow_replace("\\", "/");
       if !posix_context.ends_with('/') {
@@ -353,11 +350,10 @@ impl LightningCssLoader {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for LightningCssLoader {
-  fn identifier(&self) -> rspack_loader_runner::Identifier {
-    self.id
+  fn request(&self) -> Cow<'_, str> {
+    Cow::Borrowed(self.request.as_str())
   }
 
   #[tracing::instrument("loader:lightningcss", skip_all, fields(

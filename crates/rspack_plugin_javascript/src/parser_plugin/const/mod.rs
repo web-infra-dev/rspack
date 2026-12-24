@@ -1,23 +1,27 @@
 use std::sync::Arc;
 
-use rspack_util::SpanExt;
+use rspack_util::{SpanExt, sort::SortExt};
 mod if_stmt;
 mod logic_expr;
+mod switch_stmt;
 
 use rspack_core::{CachedConstDependency, ConstDependency};
 use swc_next_ecma_ast::{
-  ConditionalExpression, GetSpan, IfStatement, LogicalExpression, Span, Stmt,
+  ConditionalExpression, GetSpan, IfStatement, LogicalExpression, Span, Stmt, SwitchStatement,
 };
 
-use super::JavascriptParserPlugin;
-use crate::{utils::eval::evaluate_to_string, visitors::JavascriptParser};
+use super::{JavascriptParserPlugin, SwitchMatch};
+use crate::{
+  utils::eval::{BasicEvaluatedExpression, evaluate_to_string},
+  visitors::JavascriptParser,
+};
 
 pub struct ConstPlugin;
 
 const RESOURCE_FRAGMENT: &str = "__resourceFragment";
 const RESOURCE_QUERY: &str = "__resourceQuery";
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
   fn expression_logical_operator(
     &self,
@@ -62,6 +66,15 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
 
   fn statement_if(&self, parser: &mut JavascriptParser<'p>, expr: IfStatement) -> Option<bool> {
     self::if_stmt::statement_if(parser, expr)
+  }
+
+  fn statement_switch(
+    &self,
+    parser: &mut JavascriptParser<'p>,
+    stmt: SwitchStatement,
+    discriminant: &BasicEvaluatedExpression<'p>,
+  ) -> Option<SwitchMatch> {
+    self::switch_stmt::statement_switch(parser, stmt, discriminant)
   }
 
   fn identifier(
@@ -123,21 +136,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
   }
 
   fn unused_statement(&self, parser: &mut JavascriptParser<'p>, stmt: Stmt) -> Option<bool> {
-    // Skip top level scope to align with webpack's ConstPlugin behavior.
-    if parser.is_top_level_scope() {
-      return None;
-    }
-
     // Compute hoisted declarations from the dead statement without cloning the AST.
-    let include_function_declarations = !parser.is_strict();
-    let declarations =
-      self::if_stmt::get_hoisted_declarations(parser.ast.ast, stmt, include_function_declarations);
+    let declarations = self::if_stmt::get_hoisted_declarations(parser, stmt);
 
     let replacement_body = if declarations.is_empty() {
       "{}".to_string()
     } else {
       let mut names: Vec<&str> = declarations.iter().copied().collect();
-      names.sort_unstable();
+      names.sort_insertion();
       format!("{{ var {} }}", names.join(", "))
     };
 

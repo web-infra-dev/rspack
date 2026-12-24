@@ -4,64 +4,100 @@ use rspack_error::Result;
 
 use super::{TaskContext, build::BuildTask, lazy::process_unlazy_dependencies};
 use crate::{
-  BoxModule, BuildContext, DependencyRef, ModuleIdentifier,
-  compilation::build_module_graph::ForwardedIdSet,
+  BoxModule, BuildContext, DependencyRef, ModuleIdentifier, SelfModule,
   module_graph::{ModuleGraph, ModuleGraphModule},
-  utils::task_loop::{Task, TaskResult, TaskType},
+  utils::task_loop::TaskResult,
 };
 
+/// How the graph writer handles the build claim for a resolved dependency edge.
 #[derive(Debug)]
-pub struct AddTask {
-  pub build_context: Arc<BuildContext>,
-  pub original_module_identifier: Option<ModuleIdentifier>,
-  pub module: BoxModule,
-  pub module_graph_module: Box<ModuleGraphModule>,
-  pub dependencies: Vec<DependencyRef>,
-  pub from_unlazy: bool,
+pub(super) enum ModuleBuild {
+  /// This edge won the claim. Its factory result goes to the build task, and
+  /// its parent determines the issuer even if another edge arrives first.
+  BuildOwner(ModuleIdentifier),
+  /// Another edge claimed this module ID. The graph writer connects this edge
+  /// without setting the issuer or scheduling a second build.
+  ClaimedByOther(ModuleIdentifier),
+  /// The worker bypassed the registry. The graph writer decides whether to
+  /// schedule a build and resolves `SelfModule` directly to its issuer.
+  Unclaimed(BoxModule),
 }
 
-#[async_trait::async_trait]
-impl Task<TaskContext> for AddTask {
-  fn get_task_type(&self) -> TaskType {
-    TaskType::Main
+impl ModuleBuild {
+  pub(super) fn identifier(&self) -> ModuleIdentifier {
+    match self {
+      Self::BuildOwner(id) | Self::ClaimedByOther(id) => *id,
+      Self::Unclaimed(module) => module.identifier(),
+    }
   }
-  async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
-    let Self {
-      build_context,
-      original_module_identifier,
-      module,
-      module_graph_module,
-      dependencies,
-      from_unlazy,
-    } = *self;
-    let module_identifier = module.identifier();
 
-    // reuse module for self referenced module
-    if module.as_self_module().is_some() {
-      let issuer = module_graph_module
-        .issuer()
-        .identifier()
-        .expect("self module should have issuer");
+  pub(super) fn add_to_graph(
+    self,
+    context: &mut TaskContext,
+    build_context: Arc<BuildContext>,
+    original_module_identifier: Option<ModuleIdentifier>,
+    dependencies: Vec<DependencyRef>,
+    from_unlazy: bool,
+  ) -> TaskResult<TaskContext> {
+    let module_identifier = self.identifier();
+    tracing::trace!("Module created: {module_identifier}");
+
+    // Reuse the issuer for a self reference.
+    if matches!(&self, Self::Unclaimed(module) if module.is::<SelfModule>()) {
+      let issuer = original_module_identifier.expect("self module should have issuer");
 
       set_resolved_module(
         &mut context.artifact.module_graph,
         original_module_identifier,
         dependencies,
-        *issuer,
+        issuer,
       )?;
 
       return Ok(vec![]);
     }
 
-    let forwarded_ids = ForwardedIdSet::from_dependencies(&dependencies);
-
-    // reuse module if module is already added by other dependency
+    // Another dependency may already have added this module.
     if context
       .artifact
       .module_graph
       .module_graph_module_by_identifier(&module_identifier)
       .is_some()
     {
+      // Another edge can reach the writer before the build owner.
+      if matches!(self, Self::BuildOwner(_)) {
+        context
+          .artifact
+          .module_graph
+          .module_graph_module_by_identifier_mut(&module_identifier)
+          .set_issuer_if_unset(original_module_identifier);
+      }
+
+      let built = context
+        .artifact
+        .module_graph
+        .module_by_identifier(&module_identifier)
+        .is_some();
+      let requested_ids = if built {
+        context
+          .artifact
+          .module_to_lazy_make
+          .requested_forwarded_ids(
+            module_identifier,
+            &dependencies,
+            &context.artifact.module_graph,
+          )
+      } else {
+        context
+          .artifact
+          .module_to_lazy_make
+          .record_pending_forwarded_ids(
+            module_identifier,
+            &dependencies,
+            &context.artifact.module_graph,
+          );
+        None
+      };
+
       set_resolved_module(
         &mut context.artifact.module_graph,
         original_module_identifier,
@@ -69,54 +105,47 @@ impl Task<TaskContext> for AddTask {
         module_identifier,
       )?;
 
-      if from_unlazy {
+      let tasks = requested_ids.map_or_else(Vec::new, |forwarded_ids| {
+        process_unlazy_dependencies(
+          &mut context.artifact.module_to_lazy_make,
+          &mut context.artifact.module_graph,
+          module_identifier,
+          forwarded_ids,
+        )
+      });
+
+      if from_unlazy && built {
         context
           .artifact
           .affected_modules
           .mark_as_add(&module_identifier);
       }
 
-      if context
-        .artifact
-        .module_graph
-        .module_by_identifier(&module_identifier)
-        .is_some()
-      {
-        if context
-          .artifact
-          .module_to_lazy_make
-          .has_lazy_dependencies(&module_identifier)
-          && !forwarded_ids.is_empty()
-        {
-          if let Some(task) = process_unlazy_dependencies(
-            &context.artifact.module_to_lazy_make,
-            &mut context.artifact.module_graph,
-            forwarded_ids,
-            module_identifier,
-          ) {
-            return Ok(vec![Box::new(task)]);
-          }
-          return Ok(vec![]);
-        }
-      } else {
-        let pending_forwarded_ids = context
-          .artifact
-          .module_to_lazy_make
-          .pending_forwarded_ids(module_identifier);
-        pending_forwarded_ids.append(forwarded_ids);
-      }
-
-      return Ok(vec![]);
+      return Ok(tasks);
     }
 
+    let mut module_graph_module = ModuleGraphModule::new(module_identifier);
+    // Keep the issuer unset until the edge whose factory result is used arrives.
+    if !matches!(self, Self::ClaimedByOther(_)) {
+      module_graph_module.set_issuer_if_unset(original_module_identifier);
+    }
     context
       .artifact
       .module_graph
-      .add_module_graph_module(*module_graph_module);
+      .add_module_graph_module(module_graph_module);
 
     context
       .exports_info_artifact
       .new_exports_info(module_identifier);
+
+    context
+      .artifact
+      .module_to_lazy_make
+      .record_pending_forwarded_ids(
+        module_identifier,
+        &dependencies,
+        &context.artifact.module_graph,
+      );
 
     set_resolved_module(
       &mut context.artifact.module_graph,
@@ -126,17 +155,15 @@ impl Task<TaskContext> for AddTask {
     )?;
 
     tracing::trace!("Module added: {module_identifier}");
-    context
-      .artifact
-      .affected_modules
-      .mark_as_add(&module_identifier);
 
+    let Self::Unclaimed(module) = self else {
+      return Ok(vec![]);
+    };
     Ok(vec![Box::new(BuildTask {
       build_context,
       module,
-      forwarded_ids,
       module_build_cache: context.module_build_cache.clone(),
-      force_build: context.force_build_modules.contains(&module_identifier),
+      force_build: context.force_build_modules.contains_key(&module_identifier),
     })])
   }
 }

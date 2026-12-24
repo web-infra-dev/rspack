@@ -72,25 +72,26 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
         && (request.len() == key_len || request[key_len..].starts_with('/'))
       {
         let internal_request = &request[key_len..];
-        let runtime_mode = data.build_context.compiler_options.experiments.runtime_mode;
+        let runtime_mode = data.compiler_options().experiments.runtime_mode;
         let namespace = module_identifier_namespace(runtime_mode);
+        let mut fallback_index = 0;
         let remote = RemoteModule::new(
           request.to_owned(),
           config
             .external
             .iter()
-            .enumerate()
-            .map(|(i, e)| {
+            .map(|e| {
               if let Some(stripped) = e.strip_prefix("internal ") {
                 stripped.to_string()
               } else {
-                let fallback_suffix = if i > 0 {
+                let fallback_suffix = if fallback_index > 0 {
                   let mut i_buffer = itoa::Buffer::new();
-                  let i_str = i_buffer.format(i);
+                  let i_str = i_buffer.format(fallback_index);
                   format!("/fallback-{i_str}")
                 } else {
                   Default::default()
                 };
+                fallback_index += 1;
                 format!("{namespace}/container/reference/{key}{fallback_suffix}")
               }
             })
@@ -99,6 +100,7 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
           config.share_scope.clone(),
           key.clone(),
           runtime_mode,
+          self.options.enhanced,
         )
         .boxed();
         return Ok(Some(remote));
@@ -118,6 +120,9 @@ async fn runtime_requirements_in_tree(
   _runtime_requirements_mut: &mut RuntimeGlobals,
   runtime_modules_to_add: &mut Vec<(ChunkUkey, Box<dyn RuntimeModule>)>,
 ) -> Result<Option<()>> {
+  if self.options.enhanced && !crate::utils::has_federation_runtime(compilation, chunk_ukey) {
+    return Ok(None);
+  }
   if runtime_requirements.contains(RuntimeGlobals::ENSURE_CHUNK_HANDLERS) {
     runtime_modules_to_add.push((
       *chunk_ukey,

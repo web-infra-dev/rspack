@@ -26,7 +26,7 @@ import { Tabs, Tab } from '@theme';
 
 例如，将资源文件输出到 `assets` 目录，并保留原始文件名：`logo.png` 会输出为 `assets/logo.png`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     assetModuleFilename: 'assets/[name][ext]',
@@ -38,7 +38,7 @@ export default {
 
 可以通过 [rules[].generator.filename](/config/module-rules#rulesgenerator) 为某条规则单独设置文件名。下面的 PNG 规则使用 `images/[name][ext]` 覆盖全局设置，因此 `logo.png` 会输出为 `images/logo.png`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     assetModuleFilename: 'assets/[name][ext]',
@@ -67,7 +67,7 @@ export default {
 - `true`：通过 `import()` 加载的模块会被拆分为独立的异步 chunk。这些 chunk 会作为单独的文件输出，并在运行时按需加载。这样可以启用代码拆分，减小初始包体积。
 - `false`：通过动态导入加载的模块不会生成单独的文件，而是被直接打包进现有的 chunk 中。此时不会额外生成异步 chunk 文件。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     asyncChunks: false,
@@ -102,7 +102,7 @@ export default {
 - [`import.meta.rspackVersion`](/api/runtime-api/module-variables#importmetarspackversion)：注入版本信息
 - [`import.meta.rspackUniqueId`](/api/runtime-api/module-variables#importmetarspackuniqueid)：注入打包工具唯一 ID
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     bundlerInfo: { force: true },
@@ -134,7 +134,7 @@ export default {
 
 你也可以显式指定其他文件名模板：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkFilename: '[id].js',
@@ -148,7 +148,7 @@ export default {
 
 使用函数：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkFilename: (pathData) => {
@@ -169,7 +169,7 @@ chunk 产物的格式，一般来说，target 为 web 或 webworker'时会使用
 这个选项的默认值取决于 [`target`](/config/target) 和 [`output.module`](#outputmodule) 设置。要了解更多详情，请在 Rspack [默认设置中](https://github.com/web-infra-dev/rspack/blob/main/packages/rspack/src/config/defaults.ts)搜索 `"chunkFormat"`。
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkFormat: 'commonjs',
@@ -187,7 +187,7 @@ export default {
 这个选项的默认值取决于 [`target`](/config/target) 和 [`output.chunkFormat`](#outputchunkformat) 设置。要了解更多详情，请在 Rspack [默认设置中](https://github.com/web-infra-dev/rspack/blob/main/packages/rspack/src/config/defaults.ts)搜索 `"chunkLoading"`。
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkLoading: 'async-node',
@@ -202,7 +202,7 @@ export default {
 
 此选项决定了 Rspack 用于加载 chunk 的全局变量。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkLoadingGlobal: 'myCustomFunc',
@@ -217,7 +217,7 @@ export default {
 
 Chunk 加载的超时时间（毫秒）。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     chunkLoadTimeout: 30000, // Chunk 加载会在 30 秒后超时
@@ -232,7 +232,7 @@ export default {
 
 在输出产物之前清理输出目录中的文件。将 `clean` 设为 `true` 可启用清理：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     clean: true, // Clean the output directory before emit.
@@ -242,7 +242,7 @@ export default {
 
 通过 `clean.keep` 保留指定路径：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     clean: {
@@ -254,7 +254,7 @@ export default {
 
 也可以使用正则表达式匹配要保留的路径：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     clean: {
@@ -266,7 +266,7 @@ export default {
 
 如需自定义匹配逻辑，可以通过函数返回 `true` 来保留文件：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     clean: {
@@ -287,7 +287,7 @@ export default {
 当在文件系统中已经存在有相同内容的文件时，Rspack 将不会写入产物文件。
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     compareBeforeEmit: false,
@@ -316,7 +316,7 @@ export default {
 
 比如将 [output.publicPath](#outputpublicpath) 设置为 `https://example.com/`，并将 `output.crossOriginLoading` 设置为 `'anonymous'`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -361,7 +361,7 @@ export default {
 
 使用函数配置 JavaScript 文件名时，如果需要按名称输出 CSS 产物，可以单独配置 CSS 文件名：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: () => 'scripts/[name].js',
@@ -402,7 +402,7 @@ type DevtoolModuleFilenameTemplate =
 
 自定义每个 source map 的 `sources` 数组中使用的名称。可以通过传递模板字符串或者函数来完成。例如，当使用 `devtool: 'eval'`，默认值是：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     devtoolModuleFilenameTemplate:
@@ -429,7 +429,7 @@ export default {
 
 函数模板通过 `info` 参数接收对应的驼峰式字段，其中 `info.absoluteResourcePath` 和 `info.relativeResourcePath` 也使用上述路径归一化规则。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     devtoolModuleFilenameTemplate: (info) => {
@@ -457,7 +457,7 @@ export default {
 
 启用用于入口 chunk 加载类型的列表。将由 Rspack 自动填充，仅在使用函数作为入口选项并从那里返回 chunkLoading 选项时需要。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     enabledChunkLoadingTypes: ['jsonp', 'require'],
@@ -472,7 +472,7 @@ export default {
 
 入口点可用的 library 类型列表。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     enabledLibraryTypes: ['module'],
@@ -487,7 +487,7 @@ export default {
 
 为启用的 Wasm 加载类型包含相应的 Rspack 运行时模块。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     enabledWasmLoadingTypes: ['fetch'],
@@ -568,7 +568,7 @@ Rspack 会基于 `target` 识别目标环境支持的语言能力，例如：
 
 例如，当 `target` 为 `['web', 'es2018']` 时，Rspack 会默认启用 `const` 语法，你可以通过手动配置 `output.environment.const: false` 来禁用它。此时 Rspack 会生成使用 `var` 声明变量的 Rspack 运行时代码。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: ['web', 'es2018'],
   output: {
@@ -588,7 +588,7 @@ export default {
 
 对于单个 [Entry](/config/entry) 来说，你可以使用一个固定名称，如：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: 'bundle.js',
@@ -607,7 +607,7 @@ Rspack 会对用户输入的代码进行代码分割优化，这些优化可能�
 
 使用 [Entry](/config/entry) 名称：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: '[name].bundle.js',
@@ -617,7 +617,7 @@ export default {
 
 使用内部 chunk id：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: '[id].bundle.js',
@@ -627,7 +627,7 @@ export default {
 
 使用从生成内容中生成的哈希值：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: '[contenthash].bundle.js',
@@ -637,7 +637,7 @@ export default {
 
 将多个替换组合起来：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: '[name].[contenthash].bundle.js',
@@ -651,7 +651,7 @@ export default {
 
 使用函数返回文件名：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     filename: (pathData) => {
@@ -684,7 +684,7 @@ export default {
 
 示例：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -711,7 +711,7 @@ export default {
 
 要使用的 hash 摘要的长度，详见 [Hash 长度](/config/filename-placeholders#hash-长度)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     hashDigestLength: 8,
@@ -726,7 +726,7 @@ export default {
 
 指定要使用的哈希算法。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     hashFunction: 'xxhash64',
@@ -748,7 +748,7 @@ export default {
 
 自定义热更新文件的文件名，参阅 [`output.filename`](#outputfilename)，了解可能的值。只有 `[fullhash]` 和 `[id]` 可用作占位符。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     hotUpdateChunkFilename: '[id].[fullhash].hot-update.js',
@@ -789,7 +789,7 @@ JSONP 函数用于异步加载热更新块。
 
 让 Rspack 为生成的代码添加 [IIFE](https://developer.mozilla.org/en-US/docs/Glossary/IIFE) 包装器。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     iife: true,
@@ -804,7 +804,7 @@ export default {
 
 内部 `import()` 函数的名称. 可用于 polyfilling，例如通过 [`dynamic-import-polyfill`](https://github.com/GoogleChromeLabs/dynamic-import-polyfill).
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     importFunctionName: '__import__',
@@ -819,7 +819,7 @@ export default {
 
 内部 `import.meta` 对象的名字，可将其换成 polyfill 的对象。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     importMetaName: 'pseudoImport.meta',
@@ -835,7 +835,7 @@ export default {
 
 一起来看一个简单的示例。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: './src/index.js',
   output: {
@@ -865,7 +865,7 @@ export function hello(name) {
 
 1. 如果你将 `entry` 设置为一个 `array`，那么只有数组中的最后一个会被暴露。
 
-   ```js title="rspack.config.mjs"
+   ```js filename="rspack.config.mjs"
    export default {
      entry: ['./src/a.js', './src/b.js'], // 只有在 b.js 中导出的内容才会被暴露
      output: {
@@ -876,7 +876,7 @@ export function hello(name) {
 
 2. 如果你将 `entry` 设置为一个 `object`，所以入口都可以通过 `library` 的 `array` 语法暴露：
 
-   ```js title="rspack.config.mjs"
+   ```js filename="rspack.config.mjs"
    export default {
      entry: {
        a: './src/a.js',
@@ -910,7 +910,7 @@ export function hello(name) {
 请注意，`amdContainer` 的值必须设置为全局变量。
 :::
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -933,7 +933,7 @@ window['clientContainer'].define(/*define args*/); // or 'amd-require' window['c
 
 - **类型：**`string | string[] | {amd?: string, commonjs?: string, root?: string | string[]}`
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -959,7 +959,7 @@ export default {
 
 ##### type: 'var'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -981,7 +981,7 @@ MyLibrary.doSomething();
 
 ##### type: 'assign'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1002,7 +1002,7 @@ MyLibrary = _entry_return_;
 
 ##### type: 'assign-properties'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1037,7 +1037,7 @@ MyLibrary.hello('World');
 
 ##### type: 'this'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1060,7 +1060,7 @@ MyLibrary.doSomething(); // 如果 `this` 为 window 对象
 
 ##### type: 'window'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1081,7 +1081,7 @@ window.MyLibrary.doSomething();
 
 ##### type: 'global'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1102,7 +1102,7 @@ global.MyLibrary.doSomething();
 
 ##### type: 'commonjs'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1133,7 +1133,7 @@ require('MyLibrary').doSomething();
 
 构建 ESM 库时，推荐使用 `'modern-module'`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: { type: 'modern-module' },
@@ -1158,7 +1158,7 @@ export default {
 
 `'module'` 也能构建 ESM 库，但已不推荐使用。它主要用于兼容原先配置了 `library.type: 'module'` 的 webpack 项目。使用此类型时，请省略 [`output.library.name`](#outputlibraryname)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: { type: 'module' },
@@ -1170,7 +1170,7 @@ export default {
 
 ##### type: 'commonjs2'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1197,7 +1197,7 @@ require('MyLibrary').doSomething();
 
 ##### type: 'commonjs-static'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1261,7 +1261,7 @@ AMD 模块要求入口 chunk（例如，通过 `<script>` 标签加载的第一�
 
 配置如下配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1300,7 +1300,7 @@ define(function () {
 
 ##### type: 'amd-require'
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1323,7 +1323,7 @@ export default {
 
 在这种情况下，你需要使用 `library.name` 属性命名你的模块：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1350,7 +1350,7 @@ export default {
 
 请注意，根据[对象赋值部分](#通过对象赋值暴露)，省略 `library.name` 将导致入口起点返回的所有属性直接赋值给根对象。示例：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1378,7 +1378,7 @@ export default {
 
 你可以为 `library.name` 指定一个对象，每个目标的名称不同：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1399,7 +1399,7 @@ export default {
 
 System 模块要求当 bundle 执行时，全局变量 `System` 出现在浏览器中。编译的 `System.register` 格式允许你在没有额外配置的情况下使用 `System.import('/bundle.js')`，并将你的 bundle 加载到系统模块注册表中。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1441,7 +1441,7 @@ System.register(
 
 **type: 'jsonp'**
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1469,7 +1469,7 @@ MyLibrary(_entry_return_);
 
 默认情况下为 `undefined`，将导出整个（命名空间）对象。下述 demo 演示了使用 [`output.library.type: 'var'`](#type-var) 配置型产生的作用。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1490,7 +1490,7 @@ var MyLibrary = _entry_return_.default;
 
 你可以传递一个数组给 `output.library.export`，它将被解析为要分配给库名称的模块路径：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     library: {
@@ -1517,7 +1517,7 @@ var MyLibrary = _entry_return_.default.subModule;
 
 为每个 `umd` 类型插入相同的注释，将 `auxiliaryComment` 设置为 string。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'development',
   output: {
@@ -1550,7 +1550,7 @@ export default {
 
 对于细粒度控制，可以传递一个对象：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   mode: 'development',
   output: {
@@ -1611,7 +1611,7 @@ import { formatDate } from 'my-lib/utils';
 
 将这两个导入路径对应的源文件都列入 `entry`，这样 Rspack 会保留它们各自的导出。将 `preserveModules` 设为 `src` 的绝对路径，Rspack 就会按模块在 `src` 下的相对路径输出文件。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1638,7 +1638,7 @@ src/utils/formatDate.js  → dist/utils/formatDate.mjs
 
 最后，在 `package.json` 的 `exports` 中指定 `my-lib` 和 `my-lib/utils` 分别加载哪个产物：
 
-```json title="package.json"
+```json filename="package.json"
 {
   "name": "my-lib",
   "exports": {
@@ -1663,7 +1663,7 @@ src/utils/formatDate.js  → dist/utils/formatDate.mjs
 
 设为 `true` 时，Rspack 会以 ES 模块（ESM）格式输出 JavaScript。构建库时，如果已将 [`output.library.type`](#outputlibrarytype) 设为 `'module'` 或 `'modern-module'`，Rspack 会自动启用此选项。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     module: true,
@@ -1693,7 +1693,7 @@ export default {
 <Tabs>
   <Tab label="ESM">
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import path from 'node:path';
 
 export default {
@@ -1706,7 +1706,7 @@ export default {
   </Tab>
   <Tab label="CJS">
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 const path = require('node:path');
 
 module.exports = {
@@ -1741,7 +1741,7 @@ module.exports = {
 
 例如将 `pathinfo` 设置为 `true`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     pathinfo: true,
@@ -1770,7 +1770,7 @@ pathinfo 主要用于开发调试。这些注释会增加 bundle 体积，同时
 
 例如，`'web'` 和 `'webworker'` 目标默认为 `'auto'`，而 `'node'` 默认为空字符串。使用空字符串时，资源 URL 不会添加额外前缀。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     publicPath: '/assets/',
@@ -1787,7 +1787,7 @@ export default {
 
 Rspack 运行时通过 `<script>` 标签加载异步 chunk 时，会使用此选项设置标签的 `type` 属性。设为 `false` 时，运行时会省略该属性。要配置生成的 HTML 中的入口脚本，请使用 [`HtmlRspackPlugin.scriptLoading`](/plugins/html-rspack-plugin#scriptloading)。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     scriptType: 'module',
@@ -1811,7 +1811,7 @@ export default {
 
 按照 ES modules 规范处理 module 加载时的错误，会有性能损失。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     strictModuleErrorHandling: true,
@@ -1834,7 +1834,7 @@ export default {
 
 默认情况下是不启用。将其设置为 `true` 时，Rspack 会启用 Trusted Types，并从 [`output.uniqueName`](#outputuniquename) 推导策略名称。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     trustedTypes: true,
@@ -1851,7 +1851,7 @@ Rspack 创建用于加载 bundle chunk 的 Trusted Types 策略名称。当策�
 
 如果省略 `policyName`，Rspack 会从 [`output.uniqueName`](#outputuniquename) 推导策略名称，并将不支持的字符替换为 `_`。如果推导结果为空，则回退为 `'rspack'`。字符串简写 `trustedTypes: 'my-policy'` 等价于设置 `trustedTypes.policyName`。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     trustedTypes: {
@@ -1868,7 +1868,7 @@ export default {
 
 确定当 [`require-trusted-types-for 'script'`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Security-Policy/require-trusted-types-for) 未能正确执行时，是继续加载还是异常终止。未能正确执行可能是由于策略名称不在 CSP 的 `trusted-types` 列表中或策略名称重复而使得 `trustedTypes.createPolicy(...)` 执行失败。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     trustedTypes: {
@@ -1898,7 +1898,7 @@ export default {
 
 你也可以覆盖默认值：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     uniqueName: 'my-package-xyz',
@@ -1927,7 +1927,7 @@ export default {
 
 你也可以覆盖推断出的加载方式：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     wasmLoading: 'fetch',
@@ -1944,7 +1944,7 @@ export default {
 
 如果服务器始终以正确的 MIME 类型提供 WebAssembly 文件，可以将此选项设置为 `false`，从而省略 Rspack 运行时中相关的回退代码。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     wasmStreamingFallback: false,
@@ -1959,7 +1959,7 @@ export default {
 
 指定 WebAssembly 模块的文件名。作为 `output.path` 目录下的相对路径。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     webassemblyModuleFilename: '[contenthash:8].wasm',
@@ -1991,7 +1991,7 @@ export default {
 
 可以显式禁用 Worker 的 chunk 加载：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     workerChunkLoading: false,
@@ -2008,7 +2008,7 @@ export default {
 
 使用默认的 Worker URL 处理方式时，Worker 的相对 URL 会基于 Rspack 运行时的 [Base URI](/guide/features/asset-base-path#base-uri) 解析。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     workerPublicPath: '/workerPublicPath2/',
@@ -2025,7 +2025,7 @@ export default {
 
 设为 `false` 可禁用 Worker 内部的 WebAssembly 加载：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     workerWasmLoading: false,

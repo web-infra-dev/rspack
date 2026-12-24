@@ -5,7 +5,6 @@ use std::{collections::VecDeque, fmt, hash::BuildHasherDefault};
 use hashlink::LinkedHashMap;
 use indexmap::IndexMap;
 use itertools::Itertools;
-use rspack_cacheable::{cacheable, with::AsPreset};
 use rspack_collections::{IdentifierHasher, IdentifierLinkedMap, IdentifierMap, IdentifierSet};
 use rspack_hash::RspackHasher;
 use rspack_util::fx_hash::FxIndexSet;
@@ -33,9 +32,8 @@ pub type ChunkIdMap<V> =
 pub type IndexChunkIdMap<V> = IndexMap<ChunkId, V, BuildHasherDefault<IdentifierHasher>>;
 pub type ChunkIdSet = std::collections::HashSet<ChunkId, BuildHasherDefault<IdentifierHasher>>;
 
-#[cacheable]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ChunkId(#[cacheable(with=AsPreset)] Ustr);
+pub struct ChunkId(Ustr);
 
 impl From<String> for ChunkId {
   fn from(s: String) -> Self {
@@ -100,9 +98,20 @@ impl ChunkGraphChunk {
   pub fn modules(&self) -> &IdentifierSet {
     &self.modules
   }
+
+  pub(crate) fn runtime_modules(&self) -> &[ModuleIdentifier] {
+    &self.runtime_modules
+  }
+
+  pub(crate) fn entry_modules(&self) -> &IdentifierLinkedMap<ChunkGroupUkey> {
+    &self.entry_modules
+  }
 }
 
-fn get_modules_size(modules: &[&ModuleRef], compilation: &Compilation) -> f64 {
+fn get_modules_size<'a>(
+  modules: impl Iterator<Item = &'a ModuleRef>,
+  compilation: &Compilation,
+) -> f64 {
   let mut size = 0f64;
   let module_graph = compilation.get_module_graph();
   for module in modules {
@@ -160,7 +169,10 @@ impl ChunkGraph {
     let old_cgm = self.expect_chunk_graph_module_mut(*old_module_id);
     old_cgm.chunks.clear();
 
-    for chunk in old_cgm.entry_in_chunks.clone() {
+    let Some(extras) = old_cgm.extras.take() else {
+      return;
+    };
+    for &chunk in &extras.entry_in_chunks {
       let cgc = self.expect_chunk_graph_chunk_mut(chunk);
       if let Some(old) = cgc.entry_modules.get(old_module_id).copied() {
         let mut new_entry_modules = LinkedHashMap::default();
@@ -173,16 +185,9 @@ impl ChunkGraph {
         }
         cgc.entry_modules = new_entry_modules;
       }
-
-      let new_cgm = self.expect_chunk_graph_module_mut(*new_module_id);
-      new_cgm.entry_in_chunks.insert(chunk);
     }
 
-    let old_cgm = self.expect_chunk_graph_module_mut(*old_module_id);
-    old_cgm.entry_in_chunks.clear();
-    let old_cgm = self.expect_chunk_graph_module(*old_module_id);
-
-    for chunk in old_cgm.runtime_in_chunks.clone() {
+    for &chunk in &extras.runtime_in_chunks {
       let cgc = self.expect_chunk_graph_chunk_mut(chunk);
       // delete old module
       cgc.runtime_modules = std::mem::take(&mut cgc.runtime_modules)
@@ -190,26 +195,15 @@ impl ChunkGraph {
         .filter(|id| old_module_id != id)
         .collect::<Vec<_>>();
       cgc.runtime_modules.push(*new_module_id);
-      let new_cgm = self.expect_chunk_graph_module_mut(*new_module_id);
-      new_cgm.runtime_in_chunks.insert(chunk);
-
-      // TODO: full_hash_modules and dependent_hash_modules, we don't have now https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/ChunkGraph.js#L445-L462
-      // if let Some(full_hash_modules) = cgc.full_hash_modules.as_mut() {
-      //   if full_hash_modules.contains(old_module as &RuntimeModule) {
-      //     full_hash_modules.remove(old_module as &RuntimeModule);
-      //     full_hash_modules.insert(new_module as &RuntimeModule);
-      //   }
-      // }
-      // if let Some(dependent_hash_modules) = cgc.dependent_hash_modules.as_mut() {
-      //   if dependent_hash_modules.contains(old_module as &RuntimeModule) {
-      //     dependent_hash_modules.remove(old_module as &RuntimeModule);
-      //     dependent_hash_modules.insert(new_module as &RuntimeModule);
-      //   }
-      // }
     }
 
-    let old_cgm = self.expect_chunk_graph_module_mut(*old_module_id);
-    old_cgm.runtime_in_chunks.clear();
+    let new_cgm = self.expect_chunk_graph_module_mut(*new_module_id);
+    if let Some(current) = &mut new_cgm.extras {
+      current.entry_in_chunks.extend(extras.entry_in_chunks);
+      current.runtime_in_chunks.extend(extras.runtime_in_chunks);
+    } else {
+      new_cgm.extras = Some(extras);
+    }
   }
 
   pub fn get_chunk_entry_modules(&self, chunk_ukey: &ChunkUkey) -> Vec<ModuleIdentifier> {
@@ -250,7 +244,11 @@ impl ChunkGraph {
       .chunk_graph_module_by_module_identifier
       .entry(module_identifier)
       .or_default();
-    chunk_graph_module.entry_in_chunks.insert(chunk);
+    chunk_graph_module
+      .extras
+      .get_or_insert_default()
+      .entry_in_chunks
+      .insert(chunk);
 
     let chunk_graph_chunk = self
       .chunk_graph_chunk_by_chunk_ukey
@@ -306,7 +304,11 @@ impl ChunkGraph {
       .entry(module_identifier)
       .or_default();
     let cgm = self.expect_chunk_graph_module_mut(module_identifier);
-    cgm.runtime_in_chunks.insert(chunk);
+    cgm
+      .extras
+      .get_or_insert_default()
+      .runtime_in_chunks
+      .insert(chunk);
 
     self
       .chunk_graph_chunk_by_chunk_ukey
@@ -326,8 +328,13 @@ impl ChunkGraph {
     let cgm = self
       .chunk_graph_module_by_module_identifier
       .get_mut(module_identifier);
-    if let Some(cgm) = cgm {
-      cgm.runtime_in_chunks.remove(chunk);
+    if let Some(cgm) = cgm
+      && let Some(extras) = &mut cgm.extras
+    {
+      extras.runtime_in_chunks.remove(chunk);
+      if extras.runtime_in_chunks.is_empty() && extras.entry_in_chunks.is_empty() {
+        cgm.extras = None;
+      }
     }
 
     let cgc = self.chunk_graph_chunk_by_chunk_ukey.get_mut(chunk);
@@ -374,18 +381,29 @@ impl ChunkGraph {
     }
   }
 
-  // Get chunk modules without runtime modules
-  pub fn get_chunk_modules<'module>(
+  /// Iterate over chunk modules, skipping identifiers missing from the module graph.
+  pub fn get_chunk_modules<'graph, 'module>(
+    &'graph self,
+    chunk: &ChunkUkey,
+    module_graph: &'module ModuleGraph,
+  ) -> impl Iterator<Item = &'module ModuleRef> + use<'graph, 'module> {
+    self
+      .get_chunk_modules_identifier(chunk)
+      .iter()
+      .filter_map(move |id| module_graph.module_by_identifier(id))
+  }
+
+  /// Collect module references in one allocation for callers that need a snapshot
+  /// or benefit from separating graph lookups from module processing.
+  pub fn collect_chunk_modules<'module>(
     &self,
     chunk: &ChunkUkey,
     module_graph: &'module ModuleGraph,
   ) -> Vec<&'module ModuleRef> {
-    let chunk_graph_chunk = self.expect_chunk_graph_chunk(chunk);
-    chunk_graph_chunk
-      .modules
-      .iter()
-      .filter_map(|uri| module_graph.module_by_identifier(uri))
-      .collect()
+    let modules = self.get_chunk_modules(chunk, module_graph);
+    let mut result = Vec::with_capacity(modules.size_hint().1.unwrap_or_default());
+    result.extend(modules);
+    result
   }
 
   /// Get all identifiers of chunk modules, including runtime modules
@@ -409,7 +427,7 @@ impl ChunkGraph {
     chunk: &ChunkUkey,
     module_graph: &'module ModuleGraph,
   ) -> Vec<&'module ModuleRef> {
-    let mut modules = self.get_chunk_modules(chunk, module_graph);
+    let mut modules = self.collect_chunk_modules(chunk, module_graph);
     // SAFETY: module identifier is unique
     modules.sort_unstable_by_key(|m| m.identifier().as_str());
     modules
@@ -953,13 +971,8 @@ impl ChunkGraph {
     module_graph: &ModuleGraph,
     compilation: &Compilation,
   ) -> f64 {
-    let cgc = self.expect_chunk_graph_chunk(chunk_ukey);
-    let modules: Vec<&ModuleRef> = cgc
-      .modules
-      .iter()
-      .filter_map(|id| module_graph.module_by_identifier(id))
-      .collect::<Vec<_>>();
-    let modules_size = get_modules_size(&modules, compilation);
+    let modules = self.get_chunk_modules(chunk_ukey, module_graph);
+    let modules_size = get_modules_size(modules, compilation);
     let chunk_overhead = options.chunk_overhead.unwrap_or(10000f64);
     let entry_chunk_multiplicator = options.entry_chunk_multiplicator.unwrap_or(10f64);
     let chunk = chunk_by_ukey.expect_get(chunk_ukey);
@@ -985,18 +998,12 @@ impl ChunkGraph {
   ) -> f64 {
     let cgc_a = self.expect_chunk_graph_chunk(chunk_a_ukey);
     let cgc_b = self.expect_chunk_graph_chunk(chunk_b_ukey);
-    let mut all_modules: Vec<&ModuleRef> = cgc_a
+    let modules = cgc_a
       .modules
       .iter()
-      .filter_map(|id| module_graph.module_by_identifier(id))
-      .collect::<Vec<_>>();
-    for id in &cgc_b.modules {
-      let module = module_graph.module_by_identifier(id);
-      if let Some(module) = module {
-        all_modules.push(module);
-      }
-    }
-    let modules_size = get_modules_size(&all_modules, compilation);
+      .chain(&cgc_b.modules)
+      .filter_map(|id| module_graph.module_by_identifier(id));
+    let modules_size = get_modules_size(modules, compilation);
     let chunk_overhead = options.chunk_overhead.unwrap_or(10000f64);
     let entry_chunk_multiplicator = options.entry_chunk_multiplicator.unwrap_or(10f64);
 
@@ -1065,8 +1072,8 @@ impl ChunkGraph {
     // Merge runtime
     chunk_a.set_runtime(merge_runtime(chunk_a.runtime(), chunk_b.runtime()));
 
-    // get_chunk_modules is used here to create a clone, because disconnect_chunk_and_module modifies
-    for module in self.get_chunk_modules(b, module_graph) {
+    // Collect first because disconnect_chunk_and_module mutates the chunk's module set.
+    for module in self.collect_chunk_modules(b, module_graph) {
       self.disconnect_chunk_and_module(b, module.identifier());
       self.connect_chunk_and_module(*a, module.identifier());
     }

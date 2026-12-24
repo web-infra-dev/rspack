@@ -5,11 +5,10 @@
 use std::{
   fmt::{Debug, Formatter},
   marker::PhantomData,
-  path::{Path, PathBuf},
   sync::OnceLock,
 };
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use cow_utils::CowUtils;
 use rspack_paths::InternedPath;
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
@@ -148,7 +147,7 @@ pub struct PackageJson {
   pub path: InternedPath,
 
   /// Realpath to `package.json`. Contains the `package.json` filename.
-  pub realpath: PathBuf,
+  pub realpath: Utf8PathBuf,
 
   /// The "name" field defines your package's name.
   /// The "name" field can be used in addition to the "exports" field to self-reference a package using its name.
@@ -203,7 +202,11 @@ impl From<SimdParseError> for ParseError {
 impl PackageJson {
   /// # Panics
   /// # Errors
-  pub(crate) fn parse(path: PathBuf, realpath: PathBuf, json: Vec<u8>) -> Result<Self, ParseError> {
+  pub(crate) fn parse(
+    path: Utf8PathBuf,
+    realpath: Utf8PathBuf,
+    json: Vec<u8>,
+  ) -> Result<Self, ParseError> {
     if json.starts_with(&BOM) {
       return Err(ParseError {
         message: "BOM character found".to_string(),
@@ -315,7 +318,7 @@ impl PackageJson {
   /// # Panics
   ///
   /// * When the package.json path is misconfigured.
-  pub fn directory(&self) -> &Path {
+  pub fn directory(&self) -> &Utf8Path {
     debug_assert!(
       self
         .realpath
@@ -422,13 +425,10 @@ impl PackageJson {
           return Self::alias_value(path, value);
         }
       } else {
-        let dir = Utf8Path::from_path(
-          self
-            .path
-            .parent()
-            .expect("package.json path must have a parent"),
-        )
-        .expect("path should be UTF-8");
+        let dir = self
+          .path
+          .parent()
+          .expect("package.json path must have a parent");
         for (key, value) in object {
           let joined = dir.normalize_with(key.to_string());
           if joined == path {
@@ -448,7 +448,7 @@ impl PackageJson {
       JSONValue::String(value) => Ok(Some(value)),
       JSONValue::Static(sn) => {
         if matches!(sn.as_bool(), Some(false)) {
-          Err(ResolveError::Ignored(key.as_std_path().to_path_buf()))
+          Err(ResolveError::Ignored(key.to_path_buf()))
         } else {
           Ok(None)
         }

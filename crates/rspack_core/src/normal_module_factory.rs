@@ -6,20 +6,23 @@ use std::{
 use memchr::{memchr, memmem, memrchr};
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
-use rspack_loader_runner::{Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme};
-use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
+use rspack_loader_runner::{
+  Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme, parse_resource,
+};
+use rspack_paths::{InternedPathSet, Utf8PathExt};
+use rspack_util::{
+  concat_string,
+  identifier::{split_resource, strip_zero_width_space_for_fragment},
+};
 use smallvec::SmallVec;
-use sugar_path::SugarPath;
 
 use crate::{
-  BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyCategory, DependencyType,
-  FactoryMeta, FuncUseCtx, GeneratorOptions, MatchContext, ModuleExt, ModuleFactory,
-  ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleOptions,
-  ModuleRuleEffectIndices, ModuleRuleEnforce, ModuleRuleUse, ModuleRuleUseLoader, ModuleType,
-  NormalModule, ParserAndGenerator, ParserOptions, RawModule, ResolveArgs,
-  ResolveOptionsWithDependencyType, ResolveResult, Resolver, ResolverFactory, ResourceData,
-  RunnerContext, RuntimeGlobals, SharedPluginDriver, diagnostics::EmptyDependency,
-  module_rules_matcher, resolve,
+  BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyType, FactoryMeta,
+  FuncUseCtx, GeneratorOptions, MatchContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
+  ModuleFactoryResult, ModuleIdentifier, ModuleOptions, ModuleRuleEffectIndices, ModuleRuleEnforce,
+  ModuleRuleUse, ModuleRuleUseLoader, ModuleType, NormalModule, ParserAndGenerator, ParserOptions,
+  RawModule, ResolveArgs, ResolveResult, Resolver, ResolverFactory, ResourceData, RunnerContext,
+  RuntimeGlobals, SharedPluginDriver, diagnostics::EmptyDependency, module_rules_matcher, resolve,
 };
 
 define_hook!(NormalModuleFactoryBeforeResolve: SeriesBail(data: &mut ModuleFactoryCreateData) -> bool,tracing=false, intercept = true);
@@ -30,9 +33,9 @@ define_hook!(NormalModuleFactoryResolveInScheme: SeriesBail(data: &mut ModuleFac
 define_hook!(NormalModuleFactoryAfterResolve: SeriesBail(data: &mut ModuleFactoryCreateData, create_data: &mut NormalModuleCreateData) -> bool,tracing=false, intercept = true);
 define_hook!(NormalModuleFactoryCreateModule: SeriesBail(data: &mut ModuleFactoryCreateData, create_data: &mut NormalModuleCreateData) -> BoxModule,tracing=false, intercept = true);
 define_hook!(NormalModuleFactoryModule: Series(data: &mut ModuleFactoryCreateData, create_data: &NormalModuleCreateData, module: &mut BoxModule),tracing=false);
-define_hook!(NormalModuleFactoryParser: Series(module_type: &ModuleType, parser: &mut Box<dyn ParserAndGenerator>, parser_options: Option<&ParserOptions>),tracing=false);
+define_hook!(NormalModuleFactoryParser: Sync(module_type: &ModuleType, parser: &mut Box<dyn ParserAndGenerator>, parser_options: Option<&ParserOptions>),tracing=false);
 define_hook!(NormalModuleFactoryResolveLoader: SeriesBail(context: &Context, resolver: &Resolver, l: &ModuleRuleUseLoader, data: &mut ModuleFactoryCreateData) -> BoxLoader,tracing=false);
-define_hook!(NormalModuleFactoryAfterFactorize: Series(data: &mut ModuleFactoryCreateData, module: &mut BoxModule),tracing=false);
+define_hook!(NormalModuleFactoryAfterFactorize: Sync(data: &mut ModuleFactoryCreateData, module: &mut BoxModule),tracing=false);
 
 pub enum NormalModuleFactoryResolveResult {
   Module(BoxModule),
@@ -60,7 +63,7 @@ pub struct NormalModuleFactoryHooks {
 #[derive(Debug)]
 pub struct NormalModuleFactory {
   options: Arc<CompilerOptions>,
-  loader_resolver_factory: Arc<ResolverFactory>,
+  loader_resolver: Arc<Resolver>,
   plugin_driver: SharedPluginDriver,
 }
 
@@ -77,8 +80,7 @@ impl ModuleFactory for NormalModuleFactory {
         .plugin_driver
         .normal_module_factory_hooks
         .after_factorize
-        .call(data, module)
-        .await?;
+        .call(data, module)?;
     }
 
     Ok(factory_result)
@@ -97,9 +99,21 @@ impl NormalModuleFactory {
     loader_resolver_factory: Arc<ResolverFactory>,
     plugin_driver: SharedPluginDriver,
   ) -> Self {
+    Self::new_with_loader_resolver(
+      options,
+      loader_resolver_factory.get_loader_resolver(),
+      plugin_driver,
+    )
+  }
+
+  pub(crate) fn new_with_loader_resolver(
+    options: Arc<CompilerOptions>,
+    loader_resolver: Arc<Resolver>,
+    plugin_driver: SharedPluginDriver,
+  ) -> Self {
     Self {
       options,
-      loader_resolver_factory,
+      loader_resolver,
       plugin_driver,
     }
   }
@@ -123,16 +137,6 @@ impl NormalModuleFactory {
     Ok(None)
   }
 
-  fn get_loader_resolver(&self) -> Arc<Resolver> {
-    self
-      .loader_resolver_factory
-      .get(ResolveOptionsWithDependencyType {
-        resolve_options: None,
-        resolve_to_context: false,
-        dependency_category: DependencyCategory::CommonJS,
-      })
-  }
-
   async fn resolve_normal_module(
     &self,
     data: &mut ModuleFactoryCreateData,
@@ -152,7 +156,7 @@ impl NormalModuleFactory {
     let context = data.context.clone();
 
     let plugin_driver = &self.plugin_driver;
-    let loader_resolver = self.get_loader_resolver();
+    let loader_resolver = &self.loader_resolver;
 
     let mut match_resource_data = None;
     let mut match_module_type = None;
@@ -164,7 +168,9 @@ impl NormalModuleFactory {
     let mut scheme = get_scheme(&raw_request);
     let context_scheme = get_scheme(context.as_str());
     let mut unresolved_resource = raw_request.as_str();
-    if scheme.is_none() {
+    // Only match resources and inline loaders can change the request here.
+    // Empty requests still need the validation below.
+    if scheme.is_none() && (raw_request.is_empty() || raw_request.contains(EXCLAMATION)) {
       let mut request_without_match_resource = raw_request.as_str();
       request_without_match_resource = {
         if let Some((resource, full_matched)) = match_resource(request_without_match_resource) {
@@ -182,16 +188,15 @@ impl NormalModuleFactory {
                 .context
                 .as_path()
                 .join(resource)
-                .as_std_path()
                 .absolutize()
-                .to_string_lossy()
                 .into_owned()
+                .into_string()
             } else {
               resource.to_owned()
             }
           };
 
-          match_resource_data = Some(ResourceData::from(match_resource));
+          match_resource_data = Some(ResourceData::parse_match_resource(match_resource));
 
           // e.g. ./index.js!=!
           let whole_matched = full_matched;
@@ -230,37 +235,29 @@ impl NormalModuleFactory {
         no_pre_post_auto_loaders =
           matches!(first_char, Some(EXCLAMATION)) && matches!(second_char, Some(EXCLAMATION));
 
-        let mut raw_elements = {
-          let s = match request_without_match_resource.char_indices().nth({
-            if no_pre_auto_loaders || no_pre_post_auto_loaders {
-              2
-            } else if no_auto_loaders {
-              1
-            } else {
-              0
-            }
-          }) {
-            Some((pos, _)) => &request_without_match_resource[pos..],
-            None => request_without_match_resource,
-          };
-          split_element(s)
+        let request = match request_without_match_resource.char_indices().nth({
+          if no_pre_auto_loaders || no_pre_post_auto_loaders {
+            2
+          } else if no_auto_loaders {
+            1
+          } else {
+            0
+          }
+        }) {
+          Some((pos, _)) => &request_without_match_resource[pos..],
+          None => request_without_match_resource,
         };
-
-        unresolved_resource = raw_elements
-          .pop()
-          .ok_or_else(|| error!("Invalid request: {request_without_match_resource}"))?;
-
-        inline_loaders = raw_elements;
+        (inline_loaders, unresolved_resource) = split_loader_request(request);
         scheme = get_scheme(unresolved_resource);
       } else {
         unresolved_resource = request_without_match_resource;
       }
     }
 
-    let resource = unresolved_resource.to_owned();
     let resource_data = if !scheme.is_none() {
       // resource with scheme
-      let mut resource_data = UniqueArc::new(ResourceData::from(resource));
+      let mut resource_data =
+        UniqueArc::new(ResourceData::parse_raw(unresolved_resource.to_owned()));
       plugin_driver
         .normal_module_factory_hooks
         .resolve_for_scheme
@@ -270,7 +267,8 @@ impl NormalModuleFactory {
     } else if !context_scheme.is_none()
       // resource within scheme
       && let Some(resource_data) = {
-        let mut resource_data = UniqueArc::new(ResourceData::from(resource.clone()));
+        let mut resource_data =
+          UniqueArc::new(ResourceData::parse_raw(unresolved_resource.to_owned()));
         let handled = plugin_driver
           .normal_module_factory_hooks
           .resolve_in_scheme
@@ -283,8 +281,8 @@ impl NormalModuleFactory {
       resource_data
     } else {
       // resource without scheme and without path
-      if resource.is_empty() || resource.starts_with(QUESTION_MARK) {
-        UniqueArc::new(ResourceData::from(resource))
+      if unresolved_resource.is_empty() || unresolved_resource.starts_with(QUESTION_MARK) {
+        UniqueArc::new(ResourceData::parse_raw(unresolved_resource.to_owned()))
       } else {
         // resource without scheme and with path
         let resolve_args = ResolveArgs {
@@ -295,7 +293,7 @@ impl NormalModuleFactory {
           } else {
             data.context.clone()
           },
-          specifier: &resource,
+          specifier: unresolved_resource,
           dependency_type: &dependency_type,
           dependency_category: &dependency_category,
           span: dependency_range,
@@ -305,17 +303,19 @@ impl NormalModuleFactory {
         };
 
         let (resource_data, resolve_dependencies) = resolve(resolve_args, plugin_driver).await;
-        data
-          .file_dependencies
-          .extend(resolve_dependencies.file_dependencies);
-        data
-          .missing_dependencies
-          .extend(resolve_dependencies.missing_dependencies);
+        merge_resolve_dependencies(
+          &mut data.file_dependencies,
+          resolve_dependencies.file_dependencies,
+        );
+        merge_resolve_dependencies(
+          &mut data.missing_dependencies,
+          resolve_dependencies.missing_dependencies,
+        );
 
         match resource_data {
           Ok(ResolveResult::Resource(resource)) => UniqueArc::new(resource.into()),
           Ok(ResolveResult::Ignored) => {
-            let ident = format!("{}/{}", data.context, resource);
+            let ident = format!("{}/{unresolved_resource}", data.context);
 
             let raw_module = if matches!(
               dependency_type,
@@ -358,7 +358,7 @@ module.exports = "data:,";
       && let Some((module, module_type)) = match_ext(match_resource_data.resource())
     {
       match_module_type = Some(module_type.into());
-      match_resource_data.set_resource(module.into());
+      *match_resource_data = ResourceData::parse_match_resource(module.to_owned());
 
       ModuleRuleEffectIndices::new()
     } else {
@@ -381,7 +381,7 @@ module.exports = "data:,";
     for r in inline_loaders {
       let l = resolve_inline_loader(r, module_options);
       resolved_inline_loaders.push(
-        resolve_each_with_resolved_metadata(plugin_driver, &context, &loader_resolver, &l, data)
+        resolve_each_with_resolved_metadata(plugin_driver, &context, loader_resolver, &l, data)
           .await?,
       );
     }
@@ -465,7 +465,7 @@ module.exports = "data:,";
           resolve_each_with_metadata(
             plugin_driver,
             &self.options.context,
-            &loader_resolver,
+            loader_resolver,
             l,
             module_options,
             data,
@@ -474,13 +474,17 @@ module.exports = "data:,";
         )
       }
 
-      let mut resolved_normal_loaders = Vec::with_capacity(normal_len);
+      // With matchResource, inline loaders follow the normal loaders.
+      if match_resource_data.is_none() {
+        all_loaders.append(&mut resolved_inline_loaders);
+      }
+
       for l in normal_loaders.iter().flat_map(|loaders| loaders.iter()) {
-        resolved_normal_loaders.push(
+        all_loaders.push(
           resolve_each_with_metadata(
             plugin_driver,
             &self.options.context,
-            &loader_resolver,
+            loader_resolver,
             l,
             module_options,
             data,
@@ -489,20 +493,14 @@ module.exports = "data:,";
         )
       }
 
-      if match_resource_data.is_some() {
-        all_loaders.extend(resolved_normal_loaders);
-        all_loaders.extend(resolved_inline_loaders);
-      } else {
-        all_loaders.extend(resolved_inline_loaders);
-        all_loaders.extend(resolved_normal_loaders);
-      }
+      all_loaders.extend(resolved_inline_loaders);
 
       for l in pre_loaders.iter().flat_map(|loaders| loaders.iter()) {
         all_loaders.push(
           resolve_each_with_metadata(
             plugin_driver,
             &self.options.context,
-            &loader_resolver,
+            loader_resolver,
             l,
             module_options,
             data,
@@ -514,15 +512,23 @@ module.exports = "data:,";
       all_loaders
     };
 
-    let request = if !resolved_loaders.is_empty() {
-      let s = resolved_loaders
+    let resource = resource_data.resource();
+    let request = match resolved_loaders.as_slice() {
+      [] => resource.to_owned(),
+      [loader] => [loader.loader.request().as_ref(), "!", resource].concat(),
+      [first, second] => concat_string!(
+        first.loader.request(),
+        "!",
+        second.loader.request(),
+        "!",
+        resource
+      ),
+      loaders => loaders
         .iter()
-        .map(|i| i.loader.identifier().as_str())
+        .map(|i| i.loader.request())
+        .chain(std::iter::once(Cow::Borrowed(resource)))
         .collect::<Vec<_>>()
-        .join("!");
-      format!("{s}!{}", resource_data.resource())
-    } else {
-      resource_data.resource().to_owned()
+        .join("!"),
     };
     let has_metadata = resolved_loaders
       .iter()
@@ -575,16 +581,11 @@ module.exports = "data:,";
       rule_options.parser.as_deref(),
       rule_options.generator.as_deref(),
     );
-    self
-      .plugin_driver
-      .normal_module_factory_hooks
-      .parser
-      .call(
-        &resolved_module_type,
-        &mut resolved_parser_and_generator,
-        rule_options.parser.as_deref(),
-      )
-      .await?;
+    self.plugin_driver.normal_module_factory_hooks.parser.call(
+      &resolved_module_type,
+      &mut resolved_parser_and_generator,
+      rule_options.parser.as_deref(),
+    )?;
 
     let mut create_data = {
       let mut create_data = NormalModuleCreateData {
@@ -626,8 +627,8 @@ module.exports = "data:,";
       module
     } else {
       NormalModule::new(
-        create_data.request.clone(),
-        create_data.user_request.clone(),
+        create_data.request.as_str(),
+        create_data.user_request.as_str(),
         create_data.raw_request.clone(),
         resolved_module_type,
         resolved_module_layer,
@@ -706,6 +707,15 @@ module.exports = "data:,";
   }
 }
 
+fn merge_resolve_dependencies(target: &mut InternedPathSet, resolved: InternedPathSet) {
+  // Hooks may have added dependencies before resolution.
+  if target.is_empty() {
+    *target = resolved;
+  } else {
+    target.extend(resolved);
+  }
+}
+
 async fn resolve_each(
   plugin_driver: &SharedPluginDriver,
   context: &Context,
@@ -733,11 +743,11 @@ fn stringify_resolved_loaders_and_resource<'a>(
   if !loaders.is_empty() {
     let mut s = String::new();
     for resolved in loaders {
-      let identifier = resolved.loader.identifier();
-      if let Some((_type, ident)) = identifier.split_once('|') {
+      let request = resolved.loader.request();
+      if let Some((_type, ident)) = request.split_once('|') {
         s.push_str(ident);
       } else {
-        s.push_str(identifier.as_str());
+        s.push_str(&request);
       }
       s.push('!');
     }
@@ -858,16 +868,24 @@ impl NormalModuleCreateData {
   }
 
   pub fn update_resource_data(&mut self, new_resource: String) {
-    Arc::get_mut(&mut self.resource_resolve_data)
-      .expect("shared resource resolve data cannot be mutated after module creation")
-      .update_resource_data(new_resource);
+    let resource_data = Arc::get_mut(&mut self.resource_resolve_data)
+      .expect("shared resource resolve data cannot be mutated after module creation");
+    if resource_data.resource() != new_resource {
+      let parsed = parse_resource(&new_resource);
+      resource_data.update(
+        new_resource,
+        Some(parsed.path.into_string()),
+        parsed.query,
+        parsed.fragment,
+      );
+    }
   }
 }
 
-fn split_element(mut input: &str) -> Vec<&str> {
-  let mut elements = Vec::new();
+fn split_loader_request(mut input: &str) -> (Vec<&str>, &str) {
+  let mut loaders = Vec::new();
   while let Some(end) = memchr(b'!', input.as_bytes()) {
-    elements.push(&input[..end]);
+    loaders.push(&input[..end]);
     // Consecutive separators form one split point.
     let rest = &input[end + 1..];
     let skip = rest
@@ -877,8 +895,7 @@ fn split_element(mut input: &str) -> Vec<&str> {
       .count();
     input = &rest[skip..];
   }
-  elements.push(input);
-  elements
+  (loaders, input)
 }
 
 fn match_resource(input: &str) -> Option<(&str, &str)> {
@@ -918,10 +935,11 @@ fn match_ext(input: &str) -> Option<(&str, &str)> {
 mod tests {
   use super::*;
   #[test]
-  fn test_split_element() {
-    assert_eq!(split_element("a!a"), vec!["a", "a"]);
-    assert_eq!(split_element("a!!a"), vec!["a", "a"]);
-    assert_eq!(split_element("!!a!!a!!"), vec!["", "a", "a", ""]);
+  fn test_split_loader_request() {
+    assert_eq!(split_loader_request("./index.js"), (vec![], "./index.js"));
+    assert_eq!(split_loader_request("a!b"), (vec!["a"], "b"));
+    assert_eq!(split_loader_request("a!!b"), (vec!["a"], "b"));
+    assert_eq!(split_loader_request("!!a!!a!!"), (vec!["", "a", "a"], ""));
   }
 
   #[test]

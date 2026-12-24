@@ -11,7 +11,7 @@ import ChunkType from '../../types/chunk.mdx';
 
 You can obtain these hooks like below:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   //...
   plugins: [
@@ -56,6 +56,8 @@ hooks.createScript.tap('MyPlugin', (code, chunk) => {
 `SyncWaterfallHook<[string, Chunk]>`
 
 Can modify the code executed when creating a generic `<link>` tag.
+
+Note that the generated code and loader parameters differ slightly depending on whether HMR is enabled (e.g. development vs. production), so avoid relying on HMR-specific variables such as `hmr`.
 
 ```js
 hooks.createLink.tap('MyPlugin', (code, chunk) => {

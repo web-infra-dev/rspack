@@ -4,8 +4,8 @@ use crate::{ArtifactExt, ChunkUkey, chunk_graph_chunk::ChunkId, incremental::Inc
 
 #[derive(Debug, Default)]
 pub struct ChunkNamedIdArtifact {
-  pub chunk_short_names: FxHashMap<ChunkUkey, String>,
-  pub chunk_long_names: FxHashMap<ChunkUkey, String>,
+  pub chunk_short_names: FxHashMap<ChunkUkey, ChunkId>,
+  pub chunk_long_names: FxHashMap<ChunkUkey, ChunkId>,
   pub chunk_ids: FxHashMap<ChunkUkey, ChunkId>,
 }
 

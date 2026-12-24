@@ -13,7 +13,7 @@ use rspack_cacheable::{
     rc::{ArcFlavor, ArchivedRc, RcResolver},
   },
 };
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_error::Diagnostic;
 use rspack_location::DependencyLocation;
 use rspack_util::ext::AsAny;
@@ -24,8 +24,8 @@ use super::{
 };
 use crate::{
   AsContextDependency, ConnectionState, Context, ExportsInfoArtifact, ForwardId, ImportAttributes,
-  ImportPhase, JavascriptParserUrl, LazyUntil, Module, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleLayer, ReferencedExport, RuntimeSpec, SideEffectsStateArtifact,
+  ImportPhase, JavascriptParserUrl, LazyRole, Module, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleIdentifier, ModuleLayer, ReferencedExport, RuntimeSpec, SideEffectsStateArtifact,
   create_exports_object_referenced,
 };
 
@@ -51,7 +51,9 @@ impl DependencyDiagnosticsContext {
   pub fn module_source(&self, module: &dyn Module) -> Option<Arc<str>> {
     self.get_or_init_module_source(|| {
       module
-        .source()
+        .build_result()
+        .source
+        .as_ref()
         .map(|source| source.source().into_string_lossy().into())
     })
   }
@@ -113,7 +115,7 @@ pub trait Dependency:
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     ConnectionState::Active(true)
@@ -170,8 +172,12 @@ pub trait Dependency:
 
   /// Static classification used when collecting a side-effect-free module's reexports.
   /// Whether the dependency is currently deferred belongs to the module graph.
-  fn lazy_until(&self) -> Option<LazyUntil> {
+  fn lazy_role(&self) -> Option<LazyRole> {
     None
+  }
+
+  fn forwards_this_free(&self) -> bool {
+    true
   }
 }
 

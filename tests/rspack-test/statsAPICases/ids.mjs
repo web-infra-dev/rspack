@@ -28,7 +28,7 @@ export default {
 			        main,
 			      ],
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      emitted: true,
 			      info: Object {
@@ -41,7 +41,7 @@ export default {
 			        related: Object {},
 			      },
 			      name: main.js,
-			      size: 195,
+			      size: 193,
 			      type: asset,
 			    },
 			  ],
@@ -58,8 +58,8 @@ export default {
 			      files: Array [
 			        main.js,
 			      ],
-			      hash: 84617a4097364ca5,
-			      id: 889,
+			      hash: b3adde10ee6e83df,
+			      id: 6,
 			      idHints: Array [],
 			      initial: true,
 			      names: Array [
@@ -86,13 +86,13 @@ export default {
 			      cacheable: true,
 			      cached: false,
 			      chunks: Array [
-			        889,
+			        6,
 			      ],
 			      codeGenerated: true,
 			      dependent: undefined,
 			      errors: 0,
 			      failed: false,
-			      id: 195,
+			      id: E,
 			      identifier: <TEST_ROOT>/fixtures/a.js,
 			      index: 0,
 			      index2: 0,
@@ -119,9 +119,9 @@ export default {
 			}
 		`);
 		expect(stats?.toString(options)).toBeEquivalentStatsStringWith(`
-			asset main.js 195 bytes {889} [emitted] (name: main)
-			chunk {889} (runtime: main) main.js (main) 55 bytes [entry] [rendered]
-			./fixtures/a.js [195] 55 bytes {889} [built] [code generated]
+			asset main.js 193 bytes {6} [emitted] (name: main)
+			chunk {6} (runtime: main) main.js (main) 55 bytes [entry] [rendered]
+			./fixtures/a.js [E] 55 bytes {6} [built] [code generated]
 		`);
 	}
 };

@@ -1,18 +1,19 @@
 use std::borrow::Cow;
 
-use concat_string::concat_string;
+use once_cell::sync::OnceCell;
+use rspack_collections::IdentifierMap;
 use rspack_core::{
-  ChunkGraph, Compilation, Context, CssBuildInfo, CssExportType, CssModuleRenderCondition,
-  Dependency, DependencyCodeGeneration, DependencyId, DependencyType, ExternalModule,
-  GenerateContext, Module, ModuleArgument, ModuleIdentifier, ModuleInitFragments,
-  RESERVED_IDENTIFIER, RuntimeGlobals, SourceType, TemplateContext, UsageState, UsedNameItem,
-  css_module_render_conditions_identifier,
+  ChunkGraph, Compilation, Context, CssBuildInfo, CssExportType, CssLayer,
+  CssModuleRenderCondition, DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyId,
+  DependencyType, ExternalModule, GenerateContext, Module, ModuleArgument, ModuleIdentifier,
+  ModuleInitFragments, RESERVED_IDENTIFIER, RuntimeGlobals, SourceType, TemplateContext,
+  UsageState, UsedNameItem, css_module_render_conditions_identifier,
   rspack_sources::{BoxSource, OriginalSource, RawStringSource, ReplaceSource, Source, SourceExt},
   to_identifier,
 };
 use rspack_error::Result;
 use rspack_intern::Atom;
-use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str};
+use rspack_util::{concat_string, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smol_str::SmolStr;
 
@@ -20,7 +21,7 @@ use super::walker::{CssExportRequirements, CssModuleGraphSink, CssModuleGraphWal
 use crate::{
   css_exports::{
     css_export_dependency, css_export_name, find_css_export_target, find_export,
-    resolve_imported_local_ident,
+    resolve_imported_local_dashed_ident, resolve_imported_local_ident,
   },
   css_syntax::{escape_identifier, unescape_identifier},
   dependency::{
@@ -32,12 +33,32 @@ use crate::{
   },
   utils::{
     RUNTIME_PUBLIC_PATH_MATCHER, css_generator_options, css_module_export_type,
-    replace_css_module_id_placeholder,
+    prepared_css_module_id_for_local_ident, replace_css_module_id_placeholder,
   },
 };
 
 fn css_javascript_source_map_module_name(module: &dyn Module, context: &Context) -> String {
-  concat_string!("css ", module.readable_identifier(context))
+  let identifier = module.readable_identifier(context);
+  concat_string!("css ", identifier)
+}
+
+fn get_prepared_module_id<'id>(
+  compilation: &Compilation,
+  target_module: &dyn Module,
+  self_module_id: ModuleIdentifier,
+  self_prepared_module_id: &'id OnceCell<String>,
+  imported_prepared_module_ids: &'id mut IdentifierMap<String>,
+) -> &'id str {
+  if target_module.identifier() == self_module_id {
+    self_prepared_module_id
+      .get_or_init(|| prepared_css_module_id_for_local_ident(compilation, target_module))
+      .as_str()
+  } else {
+    imported_prepared_module_ids
+      .entry(target_module.identifier())
+      .or_insert_with(|| prepared_css_module_id_for_local_ident(compilation, target_module))
+      .as_str()
+  }
 }
 
 fn render_dependency_template(
@@ -92,9 +113,10 @@ pub(crate) struct CssModuleGenerator<'a, 'g> {
   export_type: Option<CssExportType>,
   exports_only: bool,
   es_module: bool,
-  module_argument: Option<String>,
+  module_argument: Option<&'static str>,
   css_inject_style: Option<String>,
   css_style_sheet: Option<String>,
+  prepared_module_id: OnceCell<String>,
   css_output_prepared: bool,
   used_local_idents: HashSet<DependencyId>,
   outputs_prepared: bool,
@@ -126,13 +148,25 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       module_argument: None,
       css_inject_style: None,
       css_style_sheet: None,
+      prepared_module_id: OnceCell::new(),
       css_output_prepared: false,
       used_local_idents: Default::default(),
       outputs_prepared: false,
     }
   }
 
-  fn module_argument(&mut self) -> &str {
+  fn replace_self_module_id_placeholder<'b>(&self, local_ident: &'b str) -> Cow<'b, str> {
+    replace_css_module_id_placeholder(local_ident, || {
+      self
+        .prepared_module_id
+        .get_or_init(|| {
+          prepared_css_module_id_for_local_ident(self.generate_context.compilation, self.module)
+        })
+        .as_str()
+    })
+  }
+
+  fn module_argument(&mut self) -> &'static str {
     self.module_argument.get_or_insert_with(|| {
       self
         .generate_context
@@ -210,7 +244,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       _ => self.generate_js_exports()?,
     };
     self.store_unused_local_idents();
-    if self.module.get_source_map_kind().enabled() {
+    if self.module.build_result().source_map_kind.enabled() {
       let source_name = css_javascript_source_map_module_name(
         self.module,
         &self.generate_context.compilation.options.context,
@@ -384,6 +418,9 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     compilation: &Compilation,
     module: &dyn Module,
     definition: &CssIcssExportDependency,
+    self_module_id: ModuleIdentifier,
+    self_prepared_module_id: &OnceCell<String>,
+    imported_prepared_module_ids: &mut IdentifierMap<String>,
   ) -> String {
     let (target_module, target_definition) = match definition.kind {
       CssExportKind::ImportedSelector { import } => {
@@ -393,24 +430,59 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     };
     escape_identifier(&replace_css_module_id_placeholder(
       &target_definition.value,
-      compilation,
-      target_module,
+      move || {
+        get_prepared_module_id(
+          compilation,
+          target_module,
+          self_module_id,
+          self_prepared_module_id,
+          imported_prepared_module_ids,
+        )
+      },
     ))
     .into_owned()
   }
 
+  fn render_local_ident_cached<'c>(
+    local_idents: &'c mut HashMap<DependencyId, String>,
+    compilation: &Compilation,
+    target_module: &dyn Module,
+    target_definition: &CssIcssExportDependency,
+    self_module_id: ModuleIdentifier,
+    self_prepared_module_id: &OnceCell<String>,
+    imported_prepared_module_ids: &mut IdentifierMap<String>,
+  ) -> &'c str {
+    local_idents
+      .entry(*target_definition.id())
+      .or_insert_with(|| {
+        Self::render_local_ident(
+          compilation,
+          target_module,
+          target_definition,
+          self_module_id,
+          self_prepared_module_id,
+          imported_prepared_module_ids,
+        )
+      })
+      .as_str()
+  }
+
   fn render_css_dependencies(&mut self, css_values: &HashMap<DependencyId, Option<String>>) {
     let mut local_idents = HashMap::default();
+    let mut imported_prepared_module_ids = IdentifierMap::default();
+    let prepared_module_id = &self.prepared_module_id;
     let mut init_fragments = ModuleInitFragments::default();
     let mut context = TemplateContext {
       compilation: self.generate_context.compilation,
       module: self.module,
       runtime: self.generate_context.runtime,
       init_fragments: &mut init_fragments,
+      emitted_imports: None,
       concatenation_scope: self.generate_context.concatenation_scope.take(),
       data: self.generate_context.data,
       runtime_template: self.generate_context.runtime_template,
     };
+    let self_module_id = context.module.identifier();
     // Keep each source occurrence in parser order, including imports and URLs.
     // Grouping replacements by definition makes ReplaceSource repeatedly shift
     // its sorted replacement vector for interleaved occurrences.
@@ -421,12 +493,17 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
           | CssIcssSymbolKind::LocalReference
           | CssIcssSymbolKind::LocalGridStart
           | CssIcssSymbolKind::LocalGridEnd => {
-            let value = local_idents.entry(symbol.target).or_insert_with(|| {
-              let definition =
-                css_export_dependency(context.compilation.get_module_graph(), &symbol.target);
-              Self::render_local_ident(context.compilation, context.module, definition)
-            });
-            Some(value.as_str())
+            let definition =
+              css_export_dependency(context.compilation.get_module_graph(), &symbol.target);
+            Some(Self::render_local_ident_cached(
+              &mut local_idents,
+              context.compilation,
+              context.module,
+              definition,
+              self_module_id,
+              prepared_module_id,
+              &mut imported_prepared_module_ids,
+            ))
           }
           CssIcssSymbolKind::IcssReference => {
             css_values.get(&symbol.target).and_then(Option::as_deref)
@@ -435,15 +512,33 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
             if let Some((target_module, target_definition)) =
               resolve_imported_local_ident(context.compilation, symbol.target)
             {
-              let value = local_idents
-                .entry(*target_definition.id())
-                .or_insert_with(|| {
-                  Self::render_local_ident(context.compilation, target_module, target_definition)
-                });
-              Some(value.as_str())
+              Some(Self::render_local_ident_cached(
+                &mut local_idents,
+                context.compilation,
+                target_module,
+                target_definition,
+                self_module_id,
+                prepared_module_id,
+                &mut imported_prepared_module_ids,
+              ))
             } else {
               css_values.get(&symbol.target).and_then(Option::as_deref)
             }
+          }
+          CssIcssSymbolKind::IcssDashedReference => {
+            resolve_imported_local_dashed_ident(context.compilation, symbol.target).map(
+              |(target_module, target_definition)| {
+                Self::render_local_ident_cached(
+                  &mut local_idents,
+                  context.compilation,
+                  target_module,
+                  target_definition,
+                  self_module_id,
+                  prepared_module_id,
+                  &mut imported_prepared_module_ids,
+                )
+              },
+            )
           }
         };
         if let Some(value) = value {
@@ -464,10 +559,8 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
         render_dependency_template(dependency, &mut self.css_output, &mut context);
       }
     }
-    if let Some(dependencies) = self.module.get_presentational_dependencies() {
-      for dependency in dependencies {
-        render_dependency_template(dependency.as_ref(), &mut self.css_output, &mut context);
-      }
+    for dependency in &self.module.build_result().presentational_dependencies {
+      render_dependency_template(dependency.as_ref(), &mut self.css_output, &mut context);
     }
     self.generate_context.concatenation_scope = context.concatenation_scope.take();
   }
@@ -477,7 +570,12 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       return;
     };
     let compilation = self.generate_context.compilation;
+    let runtime = self.generate_context.runtime;
     let graph = compilation.get_module_graph();
+    let exports_info = compilation
+      .exports_info_artifact
+      .get_exports_info_optional(&self.module.identifier())
+      .map(|info| info.as_data(&compilation.exports_info_artifact));
     let idents = local_names
       .values()
       .filter(|id| !self.used_local_idents.contains(id))
@@ -487,6 +585,21 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
           && resolve_imported_local_ident(compilation, import).is_some()
         {
           return None;
+        }
+        // A same-named class or @value keeps the public export slot while
+        // `var(--name from ...)` still resolves to this dashed ident and marks
+        // that export name as used.
+        if dep.kind == CssExportKind::LocalDashedIdent {
+          let export_name = css_export_name(self.module, &dep.name);
+          let is_used = exports_info.as_ref().is_none_or(|info| {
+            info
+              .get_read_only_export_info(&Atom::from(export_name.as_str()))
+              .get_used(runtime)
+              != UsageState::Unused
+          });
+          if is_used {
+            return None;
+          }
         }
         Some(dep.value.clone())
       })
@@ -511,7 +624,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     }
 
     let mut walker = CssModuleGraphWalker::new(self.generate_context.compilation);
-    let mut builder = self.css_source_builder(false);
+    let mut builder = CssSourceBuilder::new(false);
     let render_conditions = self
       .css_build_info
       .render_conditions()
@@ -519,7 +632,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       .collect::<Vec<_>>();
     self.render_ordered_css_sources(&mut walker, &mut builder, &render_conditions)?;
     Ok(json_stringify_str(
-      &builder.into_css_text(*self.module.get_source_map_kind()),
+      &builder.into_css_text(&self.generate_context.compilation.options),
     ))
   }
 
@@ -529,17 +642,25 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     builder: &mut CssSourceBuilder,
     render_conditions: &[CssModuleRenderCondition],
   ) -> Result<()> {
-    self.render_css_import_sources(walker, builder)?;
+    if render_conditions.is_empty() {
+      self.render_css_import_sources(walker, builder)?;
+      self.push_own_css_source(builder)
+    } else {
+      let mut inner_builder = CssSourceBuilder::new(false);
+      self.render_css_import_sources(walker, &mut inner_builder)?;
+      self.push_own_css_source(&mut inner_builder)?;
+      builder.push_builder(inner_builder, render_conditions);
+      Ok(())
+    }
+  }
+
+  fn push_own_css_source(&mut self, builder: &mut CssSourceBuilder) -> Result<()> {
     let css_source = self.render_css_module_source()?;
     if !css_source.source().is_empty() {
       if self.css_build_info.has_charset {
         builder.set_has_charset();
       }
-      builder.push_css_source(
-        css_source,
-        render_conditions,
-        self.css_build_info.has_charset,
-      );
+      builder.push_css_source(css_source, &[], self.css_build_info.has_charset);
     }
     Ok(())
   }
@@ -554,6 +675,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       &mut CssSourceSink {
         generator: self,
         builder,
+        builders: Vec::new(),
       },
       module,
       true,
@@ -565,13 +687,18 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     css_source: BoxSource,
     render_conditions: &[CssModuleRenderCondition],
   ) -> String {
-    let mut builder = self.css_source_builder(self.css_build_info.has_charset);
+    let mut builder = CssSourceBuilder::new(self.css_build_info.has_charset);
     builder.push_css_source(
       css_source,
       render_conditions,
       self.css_build_info.has_charset,
     );
-    let css_text = json_stringify_str(&builder.into_css_text(*self.module.get_source_map_kind()));
+    self.css_builder_expr(builder)
+  }
+
+  fn css_builder_expr(&mut self, builder: CssSourceBuilder) -> String {
+    let css_text =
+      json_stringify_str(&builder.into_css_text(&self.generate_context.compilation.options));
     let css_expression = RUNTIME_PUBLIC_PATH_MATCHER.replace_with(&css_text, || {
       let public_path = self
         .generate_context
@@ -583,14 +710,6 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       Cow::Borrowed(_) => css_text,
       Cow::Owned(expression) => expression,
     }
-  }
-
-  fn css_source_builder(&self, with_charset: bool) -> CssSourceBuilder {
-    CssSourceBuilder::new(
-      with_charset,
-      !self.module.get_source_map_kind().no_sources(),
-      self.generate_context.compilation.options.context.clone(),
-    )
   }
 
   fn render_require_call_parts(&mut self) -> (String, &'static str, &'static str) {
@@ -688,6 +807,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       visited: visited_inlined_modules,
       code: String::new(),
       require,
+      anonymous_layer_builders: Vec::new(),
     };
     let module = sink.generator.module;
     walker.walk_css_imports(&mut sink, module, false)?;
@@ -738,7 +858,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
   }
 
   fn generate_css_default_exports(&mut self, prelude: &str, default_expr: &str) -> String {
-    let module_argument = self.module_argument().to_string();
+    let module_argument = self.module_argument();
     let (ns_obj, left, right) = self.render_namespace_object_parts();
 
     let used_exports = self.collect_used_css_exports();
@@ -859,7 +979,10 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     let Some(ref mut scope) = self.generate_context.concatenation_scope else {
       unreachable!();
     };
-    scope.register_export(key.into(), identifier);
+    scope.register_export(
+      key.into(),
+      rspack_core::ConcatenatedExport::Value(identifier.into()),
+    );
     export_source
   }
 
@@ -886,7 +1009,9 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     };
     let mut child = self.child_generator(
       target
-        .source()
+        .build_result()
+        .source
+        .as_ref()
         .expect("CSS module should have a source")
         .clone(),
       target,
@@ -1093,11 +1218,7 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
     self.used_local_idents.insert(*export.id());
     let mut resolved = CssExportValue::default();
     if requirements.css || requirements.js {
-      let text = replace_css_module_id_placeholder(
-        &export.value,
-        self.generate_context.compilation,
-        self.module,
-      );
+      let text = self.replace_self_module_id_placeholder(&export.value);
       resolved.append_text(text, requirements);
     }
     resolved
@@ -1109,10 +1230,7 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
     text: &'g str,
     requirements: CssExportRequirements,
   ) {
-    value.append_text(
-      replace_css_module_id_placeholder(text, self.generate_context.compilation, self.module),
-      requirements,
-    );
+    value.append_text(self.replace_self_module_id_placeholder(text), requirements);
   }
 
   fn append_reference(&self, value: &mut Self::ExportValue, reference: Self::ExportValue) {
@@ -1188,27 +1306,41 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
 struct CssSourceSink<'v, 'a, 'g> {
   generator: &'v mut CssModuleGenerator<'a, 'g>,
   builder: &'v mut CssSourceBuilder,
+  builders: Vec<CssSourceBuilder>,
+}
+
+impl CssSourceSink<'_, '_, '_> {
+  fn current_builder(&mut self) -> &mut CssSourceBuilder {
+    self.builders.last_mut().unwrap_or(self.builder)
+  }
 }
 
 impl<'g> CssModuleGraphSink<'g> for CssSourceSink<'_, '_, 'g> {
   type ExportValue = ();
-  type State = ();
+  type State = bool;
 
   fn enter_import(
     &mut self,
     _walker: &mut CssModuleGraphWalker<'g>,
-    _dependency: &'g CssImportDependency,
+    dependency: &'g CssImportDependency,
     module: &'g dyn Module,
     _include_import_sources: bool,
   ) -> Result<Option<Self::State>> {
-    Ok(module.source().is_some().then_some(()))
+    if module.build_result().source.is_none() {
+      return Ok(None);
+    }
+    let pushed = !dependency.render_condition().is_empty();
+    if pushed {
+      self.builders.push(CssSourceBuilder::new(false));
+    }
+    Ok(Some(pushed))
   }
 
   fn leave_import(
     &mut self,
     dependency: &'g CssImportDependency,
     module: &'g dyn Module,
-    _state: (),
+    pushed: bool,
   ) -> Result<()> {
     let build_info = module.build_info();
     let css_build_info = build_info
@@ -1217,7 +1349,9 @@ impl<'g> CssModuleGraphSink<'g> for CssSourceSink<'_, '_, 'g> {
       .expect("imported CSS module should have build info");
     let mut child = self.generator.child_generator(
       module
-        .source()
+        .build_result()
+        .source
+        .as_ref()
         .expect("imported CSS module should have a source")
         .clone(),
       module,
@@ -1225,17 +1359,35 @@ impl<'g> CssModuleGraphSink<'g> for CssSourceSink<'_, '_, 'g> {
     );
     let source = child.render_css_module_source()?;
     if !source.source().is_empty() {
+      let target = self.current_builder();
       if css_build_info.has_charset {
-        self.builder.set_has_charset();
+        target.set_has_charset();
       }
-      self.builder.push_css_source(
-        source,
-        &dependency.render_conditions().cloned().collect::<Vec<_>>(),
-        css_build_info.has_charset,
+      target.push_css_source(source, &[], css_build_info.has_charset);
+    }
+    if pushed {
+      let sub_builder = self
+        .builders
+        .pop()
+        .expect("pushed CssSourceBuilder should match enter_import");
+      self.current_builder().push_builder(
+        sub_builder,
+        std::slice::from_ref(dependency.render_condition()),
       );
     }
     Ok(())
   }
+}
+
+enum CssStyleImportState {
+  StyleTag {
+    style_module_id: String,
+    conditions: Vec<CssModuleRenderCondition>,
+    merge_anonymous_layer: bool,
+  },
+  MergedChild {
+    pushed_builder: bool,
+  },
 }
 
 struct CssStyleSink<'v, 'a, 'g> {
@@ -1243,11 +1395,14 @@ struct CssStyleSink<'v, 'a, 'g> {
   visited: &'v mut HashSet<String>,
   code: String,
   require: (String, &'static str, &'static str),
+  // Non-empty while collecting an inlined anonymous `@import ... layer` subtree
+  // into a single `<style>` tag so descendants stay in the same anonymous layer.
+  anonymous_layer_builders: Vec<CssSourceBuilder>,
 }
 
 impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
   type ExportValue = ();
-  type State = (String, Vec<CssModuleRenderCondition>);
+  type State = CssStyleImportState;
 
   fn enter_import(
     &mut self,
@@ -1262,7 +1417,9 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
     else {
       return Ok(None);
     };
-    if !walker.is_css_import_inlined_style(dependency, module) {
+    if self.anonymous_layer_builders.is_empty()
+      && !walker.is_css_import_inlined_style(dependency, module)
+    {
       let concatenated = self
         .generator
         .generate_context
@@ -1272,17 +1429,15 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
           scope.is_module_in_scope(&identifier) && scope.is_module_concatenated(&identifier)
         });
       if !concatenated {
-        self.code.push_str(&concat_string!(
-          self.require.0,
-          self.require.1,
-          json_stringify(module_id),
-          self.require.2,
-          ";\n"
-        ));
+        self.code.push_str(&self.require.0);
+        self.code.push_str(self.require.1);
+        self.code.push_str(&json_stringify(module_id));
+        self.code.push_str(self.require.2);
+        self.code.push_str(";\n");
       }
       return Ok(None);
     }
-    if module.source().is_none() {
+    if module.build_result().source.is_none() {
       // `css-import` external modules have no source or JavaScript output. Their
       // generated `@import` rule is only emitted into the chunk CSS asset, which
       // `exportType: "style"` never loads, so inject it as a style element here
@@ -1300,25 +1455,46 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
       }
       return Ok(None);
     }
+    if !self.anonymous_layer_builders.is_empty() {
+      let pushed_builder = !dependency.render_condition().is_empty();
+      if pushed_builder {
+        self
+          .anonymous_layer_builders
+          .push(CssSourceBuilder::new(false));
+      }
+      return Ok(Some(CssStyleImportState::MergedChild { pushed_builder }));
+    }
     let conditions: Vec<_> = dependency.render_conditions().cloned().collect();
     let conditions_key = css_module_render_conditions_identifier(&conditions).unwrap_or_default();
-    let key = concat_string!(identifier.as_str(), "|", conditions_key);
+    let identifier = identifier.as_str();
+    let key = concat_string!(identifier, "|", conditions_key);
     if !self.visited.insert(key) {
       return Ok(None);
     }
+    let module_id = module_id.as_str();
     let style_module_id = if conditions_key.is_empty() {
       module_id.to_string()
     } else {
-      concat_string!(module_id.to_string(), "|", conditions_key)
+      concat_string!(module_id, "|", conditions_key)
     };
-    Ok(Some((style_module_id, conditions)))
+    let merge_anonymous_layer = dependency.render_condition().layer == Some(CssLayer::Anonymous);
+    if merge_anonymous_layer {
+      self
+        .anonymous_layer_builders
+        .push(CssSourceBuilder::new(false));
+    }
+    Ok(Some(CssStyleImportState::StyleTag {
+      style_module_id,
+      conditions,
+      merge_anonymous_layer,
+    }))
   }
 
   fn leave_import(
     &mut self,
-    _dependency: &'g CssImportDependency,
+    dependency: &'g CssImportDependency,
     module: &'g dyn Module,
-    (style_module_id, conditions): Self::State,
+    state: Self::State,
   ) -> Result<()> {
     let build_info = module.build_info();
     let css_build_info = build_info
@@ -1327,19 +1503,71 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
       .expect("imported CSS module should have build info");
     let mut child = self.generator.child_generator(
       module
-        .source()
+        .build_result()
+        .source
+        .as_ref()
         .expect("imported CSS module should have a source")
         .clone(),
       module,
       css_build_info,
     );
     let source = child.render_css_module_source()?;
-    let css = child.css_text_expr(source, &conditions);
-    self.code.push_str(
-      &self
-        .generator
-        .render_inject_style_call(json_stringify_str(&style_module_id), &css),
-    );
+    match state {
+      CssStyleImportState::MergedChild { pushed_builder } => {
+        if !source.source().is_empty() {
+          let target = self
+            .anonymous_layer_builders
+            .last_mut()
+            .expect("anonymous layer builder should be active");
+          if css_build_info.has_charset {
+            target.set_has_charset();
+          }
+          target.push_css_source(source, &[], css_build_info.has_charset);
+        }
+        if pushed_builder {
+          let sub_builder = self
+            .anonymous_layer_builders
+            .pop()
+            .expect("pushed CssSourceBuilder should match enter_import");
+          self
+            .anonymous_layer_builders
+            .last_mut()
+            .expect("outer anonymous layer builder should be active")
+            .push_builder(
+              sub_builder,
+              std::slice::from_ref(dependency.render_condition()),
+            );
+        }
+      }
+      CssStyleImportState::StyleTag {
+        style_module_id,
+        conditions,
+        merge_anonymous_layer,
+      } => {
+        let css = if merge_anonymous_layer {
+          let mut sub_builder = self
+            .anonymous_layer_builders
+            .pop()
+            .expect("anonymous layer builder should match enter_import");
+          if !source.source().is_empty() {
+            if css_build_info.has_charset {
+              sub_builder.set_has_charset();
+            }
+            sub_builder.push_css_source(source, &[], css_build_info.has_charset);
+          }
+          let mut builder = CssSourceBuilder::new(false);
+          builder.push_builder(sub_builder, &conditions);
+          child.css_builder_expr(builder)
+        } else {
+          child.css_text_expr(source, &conditions)
+        };
+        self.code.push_str(
+          &self
+            .generator
+            .render_inject_style_call(json_stringify_str(&style_module_id), &css),
+        );
+      }
+    }
     Ok(())
   }
 }

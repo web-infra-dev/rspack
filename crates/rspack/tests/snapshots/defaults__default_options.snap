@@ -3,6 +3,7 @@ source: crates/rspack/tests/defaults.rs
 expression: options
 ---
 CompilerOptions {
+    devtool: None,
     name: None,
     context: Context {
         inner: "<cwd>",
@@ -226,6 +227,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                     "esm": Resolve {
@@ -274,6 +276,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                     "loaderImport": Resolve {
@@ -322,6 +325,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                     "url": Resolve {
@@ -349,6 +353,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                     "worker": Resolve {
@@ -399,6 +404,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                     "commonjs": Resolve {
@@ -447,6 +453,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                     "amd": Resolve {
@@ -495,6 +502,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                     "loader": Resolve {
@@ -543,6 +551,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                     "unknown": Resolve {
@@ -591,6 +600,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                 },
@@ -599,6 +609,7 @@ CompilerOptions {
         description_files: None,
         enforce_extension: None,
         pnp: None,
+        package_map: None,
         builtin_modules: false,
     },
     resolve_loader: Resolve {
@@ -649,6 +660,7 @@ CompilerOptions {
         description_files: None,
         enforce_extension: None,
         pnp: None,
+        package_map: None,
         builtin_modules: false,
     },
     module: ModuleOptions {
@@ -1311,6 +1323,7 @@ CompilerOptions {
                                         description_files: None,
                                         enforce_extension: None,
                                         pnp: None,
+                                        package_map: None,
                                         builtin_modules: false,
                                     },
                                 },
@@ -1319,6 +1332,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                 ),
@@ -1382,6 +1396,7 @@ CompilerOptions {
                                         description_files: None,
                                         enforce_extension: None,
                                         pnp: None,
+                                        package_map: None,
                                         builtin_modules: false,
                                     },
                                 },
@@ -1390,6 +1405,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                 ),
@@ -1479,6 +1495,7 @@ CompilerOptions {
                                         description_files: None,
                                         enforce_extension: None,
                                         pnp: None,
+                                        package_map: None,
                                         builtin_modules: false,
                                     },
                                 },
@@ -1487,6 +1504,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                 ),
@@ -1539,6 +1557,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                 ),
@@ -1591,6 +1610,7 @@ CompilerOptions {
                         description_files: None,
                         enforce_extension: None,
                         pnp: None,
+                        package_map: None,
                         builtin_modules: false,
                     },
                 ),
@@ -1828,14 +1848,6 @@ CompilerOptions {
     },
     experiments: Experiments {
         css: false,
-        new_cache: NewCacheOptions {
-            code_generation: false,
-            module: false,
-            devtool: false,
-            loader: false,
-            minimize: false,
-            resolver: false,
-        },
         defer_import: false,
         source_import: false,
         pure_functions: false,
@@ -1861,6 +1873,7 @@ CompilerOptions {
         inner_graph: false,
         inline_exports: false,
         mangle_exports: False,
+        module_ids: Natural,
         concatenate_modules: false,
         avoid_entry_iife: false,
         real_content_hash: false,

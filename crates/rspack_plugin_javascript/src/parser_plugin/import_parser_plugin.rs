@@ -3,7 +3,7 @@ use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, ChunkGroupOptions, ContextDependency,
   ContextNameSpaceObject, ContextOptions, Dependency, DependencyCategory, DependencyRange,
   DependencyType, DynamicImportFetchPriority, DynamicImportMode, GroupOptions, ImportAttributes,
-  ReferencedSpecifier, get_context,
+  ReferencedSpecifier,
 };
 use rspack_error::{Error, Severity, cyan};
 use rspack_util::{
@@ -392,7 +392,7 @@ fn add_import_member_reference(
 
 pub struct ImportParserPlugin;
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
   fn can_collect_destructuring_assignment_properties(
     &self,
@@ -521,7 +521,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
     // Skip unreachable dynamic imports that are placed after a terminating
     // statement like `return` / `throw` (non top-level). This relies on
     // `parser.terminated` which mirrors webpack's `scope.terminated` logic.
-    if parser.terminated.is_some() && !parser.is_top_level_scope() {
+    if parser.terminated && !parser.is_top_level_scope() {
       return Some(true);
     }
 
@@ -711,9 +711,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
         let range = DependencyRange::from(import_call_span);
         let loc = parser.to_dependency_location(range);
         let mut block = AsyncDependenciesBlock::new(
-          *parser.module_identifier,
+          parser.next_block_id(),
           loc,
-          None,
           vec![BoxDependency::new(dep)],
           Some(param.string().to_owned()),
         );
@@ -723,8 +722,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
           chunk_prefetch,
           fetch_priority,
         )));
-        let block_idx = parser.next_block_idx();
-        parser.add_block(Box::new(block));
+        let block_idx = parser.add_block(Box::new(block));
         InnerGraphParserPlugin::on_usage(
           parser,
           InnerGraphUsageOperation::ImportDependency(dep_id),
@@ -776,8 +774,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
           exclude,
           category: DependencyCategory::Esm,
           request,
-          context: get_context(parser.resource_data).to_string(),
-          compiler_context: parser.compiler_options.context.clone(),
           namespace_object: if parser.build_meta.strict_esm_module() {
             ContextNameSpaceObject::Strict
           } else {
@@ -793,9 +789,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
           start: import_call_span.real_lo(),
           end: import_call_span.real_hi(),
           referenced_specifiers: None,
-          glob_import: None,
-          glob_exhaustive: false,
-          glob_case_sensitive: true,
+          glob: None,
           attributes,
           phase: Some(phase),
         },

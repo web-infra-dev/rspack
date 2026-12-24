@@ -68,6 +68,12 @@ fn impl_generics(
   }
 }
 
+// A macro_rules! expansion may give the type and its fields different hygiene
+// contexts. Keep the generated visitor binding independent of their spans.
+fn visitor_ident() -> Ident {
+  Ident::new("visitor", Span::mixed_site())
+}
+
 fn derive_allocative_impl(
   input: proc_macro2::TokenStream,
 ) -> syn::Result<proc_macro2::TokenStream> {
@@ -104,16 +110,17 @@ fn derive_allocative_impl(
     gen_visit_body(&input)?
   };
 
+  let visitor = visitor_ident();
   let generated = quote_spanned! {input.span()=>
       impl #impl_generics rspack_allocative::Allocative for #name #type_generics #where_clause {
           #[allow(unused, warnings)]
           fn visit<'allocative_a, 'allocative_b: 'allocative_a>(
               &self,
-              visitor: &'allocative_a mut rspack_allocative::Visitor<'allocative_b>,
+              #visitor: &'allocative_a mut rspack_allocative::Visitor<'allocative_b>,
           ) {
-              let mut visitor = visitor.enter_self::<Self>(self);
+              let mut #visitor = #visitor.enter_self::<Self>(self);
               #body
-              visitor.exit();
+              #visitor.exit();
           }
       }
   };
@@ -210,6 +217,7 @@ impl<'ast> syn::visit::Visit<'ast> for NonliteralArrays {
 }
 
 fn gen_reflected_enum(input: &DataEnum) -> proc_macro2::TokenStream {
+  let visitor = visitor_ident();
   if input.variants.is_empty() {
     return quote_spanned! { input.variants.span() => };
   }
@@ -224,7 +232,7 @@ fn gen_reflected_enum(input: &DataEnum) -> proc_macro2::TokenStream {
         #pattern => {
             // SAFETY: This match arm proves the active variant's declaration-order index.
             unsafe {
-                rspack_allocative::__macro_refs::visit_enum_variant::<Self, #index>(self, &mut visitor);
+                rspack_allocative::__macro_refs::visit_enum_variant::<Self, #index>(self, &mut #visitor);
             }
         },
     }
@@ -276,6 +284,7 @@ fn gen_visit_enum_variant(input: &Variant) -> syn::Result<proc_macro2::TokenStre
   let name = &input.ident;
   let name_str = name.to_string();
 
+  let visitor = visitor_ident();
   let variant_attrs = extract_attrs(&input.attrs)?;
 
   let variant_key = allocative_key(&name_str);
@@ -303,9 +312,9 @@ fn gen_visit_enum_variant(input: &Variant) -> syn::Result<proc_macro2::TokenStre
         .collect::<syn::Result<proc_macro2::TokenStream>>()?;
       Ok(quote_spanned! {input.span()=>
           Self::#name(#(#field_names),*) => {
-              let mut visitor = visitor.enter(#variant_key, std::mem::size_of::<Self>());
+              let mut #visitor = #visitor.enter(#variant_key, std::mem::size_of::<Self>());
               #visit_fields
-              visitor.exit();
+              #visitor.exit();
           },
       })
     }
@@ -325,9 +334,9 @@ fn gen_visit_enum_variant(input: &Variant) -> syn::Result<proc_macro2::TokenStre
         .collect::<syn::Result<proc_macro2::TokenStream>>()?;
       Ok(quote_spanned! {input.span()=>
           Self::#name { #(#field_names),* } => {
-              let mut visitor = visitor.enter(#variant_key, std::mem::size_of::<Self>());
+              let mut #visitor = #visitor.enter(#variant_key, std::mem::size_of::<Self>());
               #visit_fields
-              visitor.exit();
+              #visitor.exit();
           },
       })
     }
@@ -392,6 +401,7 @@ fn gen_visit_field(
   field: &Field,
 ) -> syn::Result<proc_macro2::TokenStream> {
   let attrs = extract_attrs(&field.attrs)?;
+  let visitor = visitor_ident();
   let field_key = allocative_key(label);
   if attrs.skip {
     Ok(quote_spanned! {field.span()=>})
@@ -400,16 +410,16 @@ fn gen_visit_field(
     Ok(quote_spanned! {field.span()=>
         // TODO(nga): figure out how to put this snippet in a member function of the visitor.
         {
-            let mut visitor = visitor.enter(#field_key, std::mem::size_of::<#ty>());
-            #visit(#ident, &mut visitor);
-            visitor.exit();
+            let mut #visitor = #visitor.enter(#field_key, std::mem::size_of::<#ty>());
+            #visit(#ident, &mut #visitor);
+            #visitor.exit();
         }
     })
   } else {
     // Specify type parameter explicitly to prevent implicit conversion.
     let ty = &field.ty;
     Ok(quote_spanned! {ident.span()=>
-        visitor.visit_field::<#ty>(#field_key, #ident);
+        #visitor.visit_field::<#ty>(#field_key, #ident);
     })
   }
 }

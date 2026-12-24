@@ -1,16 +1,19 @@
 use std::sync::{
-  Arc, RwLock,
+  Arc, OnceLock, RwLock,
   atomic::{AtomicBool, Ordering},
 };
 
 use concatenated_module_entries::*;
-pub use determine_export_assignments::DetermineExportAssignmentsKey;
 use determine_export_assignments::*;
-use get_exports_type::*;
+pub use determine_export_assignments::{
+  DetermineExportAssignmentsKey, DetermineExportAssignmentsValue,
+};
 use get_mode::*;
 use get_side_effects_connection_state::*;
 use module_graph_hash::*;
-use rspack_intern::Atom;
+use rspack_collections::IdentifierDashMap;
+use rspack_intern::{Atom, IndexAtomSet};
+use rspack_util::fx_hash::FxDashMap;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
@@ -28,7 +31,8 @@ pub struct ModuleGraphCacheArtifactInner {
   freezed: AtomicBool,
   get_mode_cache: GetModeCache,
   determine_export_assignments_cache: DetermineExportAssignmentsCache,
-  get_exports_type_cache: GetExportsTypeCache,
+  dynamic_exports_type: IdentifierDashMap<ExportsType>,
+  esm_export_this_free: OnceLock<FxDashMap<ExportInfo, Option<bool>>>,
   get_side_effects_connection_state_cache: GetSideEffectsConnectionStateCache,
   concatenated_module_entries: ConcatenatedModuleEntriesCache,
   module_graph_hash_cache: ModuleGraphHashCache,
@@ -38,7 +42,10 @@ impl ModuleGraphCacheArtifactInner {
   pub fn freeze(&self) {
     self.get_mode_cache.freeze();
     self.determine_export_assignments_cache.freeze();
-    self.get_exports_type_cache.freeze();
+    self.dynamic_exports_type.clear();
+    if let Some(bindings) = self.esm_export_this_free.get() {
+      bindings.clear();
+    }
     self.get_side_effects_connection_state_cache.freeze();
     self.concatenated_module_entries.freeze();
     self.module_graph_hash_cache.freeze();
@@ -49,20 +56,36 @@ impl ModuleGraphCacheArtifactInner {
     self.freezed.store(false, Ordering::Release);
   }
 
-  pub fn cached_get_exports_type<F: FnOnce() -> ExportsType>(
+  /// None means the export could not be resolved through ESM bindings alone.
+  pub fn cached_esm_export_this_free(
     &self,
-    key: GetExportsTypeCacheKey,
+    export: ExportInfo,
+    resolve: impl FnOnce() -> Option<bool>,
+  ) -> Option<bool> {
+    if !self.freezed.load(Ordering::Acquire) {
+      return resolve();
+    }
+    *self
+      .esm_export_this_free
+      .get_or_init(Default::default)
+      .entry(export)
+      .or_insert_with(resolve)
+  }
+
+  pub fn cached_dynamic_exports_type<F: FnOnce() -> ExportsType>(
+    &self,
+    key: ModuleIdentifier,
     f: F,
   ) -> ExportsType {
     if !self.freezed.load(Ordering::Acquire) {
       return f();
     }
 
-    match self.get_exports_type_cache.get(&key) {
+    match self.dynamic_exports_type.get(&key).map(|value| *value) {
       Some(value) => value,
       None => {
         let value = f();
-        self.get_exports_type_cache.set(key, value);
+        self.dynamic_exports_type.insert(key, value);
         value
       }
     }
@@ -245,45 +268,6 @@ pub(super) mod get_side_effects_connection_state {
   }
 }
 
-pub(super) mod get_exports_type {
-  use rspack_collections::IdentifierDashMap;
-
-  use crate::{ExportsType, ModuleIdentifier};
-
-  pub type GetExportsTypeCacheKey = (ModuleIdentifier, bool);
-
-  #[derive(Debug, Default)]
-  pub struct GetExportsTypeCache {
-    strict_cache: IdentifierDashMap<ExportsType>,
-    dynamic_cache: IdentifierDashMap<ExportsType>,
-  }
-
-  impl GetExportsTypeCache {
-    pub fn freeze(&self) {
-      self.strict_cache.clear();
-      self.dynamic_cache.clear();
-    }
-
-    pub fn get(&self, key: &GetExportsTypeCacheKey) -> Option<ExportsType> {
-      let (module_identifier, strict) = key;
-      if *strict {
-        self.strict_cache.get(module_identifier).map(|x| *x)
-      } else {
-        self.dynamic_cache.get(module_identifier).map(|x| *x)
-      }
-    }
-
-    pub fn set(&self, key: GetExportsTypeCacheKey, value: ExportsType) {
-      let (module_identifier, strict) = key;
-      if strict {
-        self.strict_cache.insert(module_identifier, value);
-      } else {
-        self.dynamic_cache.insert(module_identifier, value);
-      }
-    }
-  }
-}
-
 pub(super) mod get_mode {
   use super::*;
 
@@ -315,23 +299,18 @@ pub(super) mod get_mode {
 }
 
 pub(super) mod determine_export_assignments {
-  use super::*;
-  use crate::ModuleIdentifier;
+  use rspack_collections::IdentifierMap;
 
-  /// Webpack cache the result of `determineExportAssignments` with the keys of dependencies arraris of `allStarExports.dependencies` and `otherStarExports` + `this`(DependencyId).
-  /// See: https://github.com/webpack/webpack/blob/19ca74127f7668aaf60d59f4af8fcaee7924541a/lib/dependencies/HarmonyExportImportedSpecifierDependency.js#L645
-  ///
-  /// However, we can simplify the cache key since dependencies under the same parent module share `allStarExports` and copy their own `otherStarExports`.
-  #[derive(Debug, PartialEq, Eq, Hash)]
-  pub enum DetermineExportAssignmentsKey {
-    All(ModuleIdentifier),
-    Other(DependencyId),
-  }
-  pub type DetermineExportAssignmentsValue = (Vec<Atom>, Vec<usize>);
+  use super::*;
+
+  /// All star re-exports of a module share its ordered dependency list.
+  pub type DetermineExportAssignmentsKey = ModuleIdentifier;
+  /// Names in first-provider order and the cumulative name count after each dependency.
+  pub type DetermineExportAssignmentsValue = Arc<(IndexAtomSet, Vec<usize>)>;
 
   #[derive(Debug, Default)]
   pub struct DetermineExportAssignmentsCache {
-    cache: RwLock<HashMap<DetermineExportAssignmentsKey, DetermineExportAssignmentsValue>>,
+    cache: RwLock<IdentifierMap<DetermineExportAssignmentsValue>>,
   }
 
   impl DetermineExportAssignmentsCache {

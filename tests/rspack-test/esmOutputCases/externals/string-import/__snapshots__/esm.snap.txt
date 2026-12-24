@@ -1,0 +1,34 @@
+```mjs title=data.mjs
+// ./data.js
+const value = 42;
+
+const external_data_mjs_a_b = 100;
+
+export { external_data_mjs_a_b, value as "a-b" };
+
+```
+
+```mjs title=main.mjs
+import { "a-b" as external_data_mjs_a_b, external_data_mjs_a_b as external_data_mjs_external_data_mjs_a_b } from "./data.mjs";
+
+// data
+
+// quoted
+
+// ./index.js
+
+
+
+const result = [external_data_mjs_a_b, external_data_mjs_external_data_mjs_a_b];
+
+it("should separate string import aliases and escape re-export requests", async () => {
+  const mod = await import(/* webpackIgnore: true */ "./main.mjs");
+
+  expect(mod.result).toEqual([42, 100]);
+  expect(mod.value).toBe("hello");
+});
+
+export { result };
+export { value } from "pkg\"quoted";
+
+```

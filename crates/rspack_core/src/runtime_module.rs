@@ -6,12 +6,14 @@ use std::{
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use rspack_cacheable::cacheable;
 use rspack_collections::Identifier;
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_sources::{BoxSource, OriginalSource, RawStringSource, Source, SourceExt};
-use rspack_util::{ext::AsAny, source_map::SourceMapKind};
+use rspack_util::{
+  ext::AsAny,
+  source_map::{ModuleSourceMapConfig, SourceMapKind},
+};
 use tokio::sync::OnceCell;
 
 use crate::{
@@ -97,14 +99,12 @@ impl BitOrAssign for RuntimeModuleRuntimeRequirements {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Default, Clone)]
 pub struct RuntimeModuleCommon {
   pub id: Identifier,
   pub chunk: Option<ChunkUkey>,
   pub source_map_kind: SourceMapKind,
   pub custom_source: Option<String>,
-  #[cacheable(with=rspack_cacheable::with::Skip)]
   pub cached_generated_code: Arc<OnceCell<BoxSource>>,
 }
 
@@ -266,7 +266,11 @@ macro_rules! runtime_module_template {
 
 #[async_trait]
 pub trait RuntimeModule:
-  Module + CustomSourceRuntimeModule + AttachableRuntimeModule + NamedRuntimeModule
+  Module
+  + ModuleSourceMapConfig
+  + CustomSourceRuntimeModule
+  + AttachableRuntimeModule
+  + NamedRuntimeModule
 {
   /// Only a JavaScript runtime generator supplies opaque source without a hook override.
   fn generated_source_for_bridge<'a>(
@@ -368,7 +372,6 @@ pub trait CustomSourceRuntimeModule {
 
 pub type BoxRuntimeModule = Box<dyn RuntimeModule>;
 
-#[cacheable]
 #[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RuntimeModuleStage {
   #[default]

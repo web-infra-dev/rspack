@@ -9,6 +9,7 @@ use rspack_core::{
   Chunk, ChunkUkey, Compilation, Module, ModuleIdentifier, compare_modules_by_identifier,
 };
 use rspack_hook::plugin;
+use rspack_util::sort::SortExt;
 
 #[plugin]
 #[derive(Debug, Default)]
@@ -25,14 +26,16 @@ impl CssPlugin {
   pub(crate) fn get_ordered_chunk_css_modules<'a>(
     chunk: &Chunk,
     compilation: &Compilation,
-    mut css_import_modules: Vec<&'a dyn Module>,
-    mut css_modules: Vec<&'a dyn Module>,
+    css_import_modules: Vec<&'a dyn Module>,
+    css_modules: Vec<&'a dyn Module>,
   ) -> (Vec<&'a dyn Module>, Option<Vec<CssOrderConflicts>>) {
-    css_import_modules.sort_unstable_by_key(|module| module.identifier());
+    let mut css_import_modules = css_import_modules;
+    css_import_modules.sort_introsort_by_cached_key(|module| module.identifier());
     let (mut external_css_modules, conflicts_external) =
       Self::get_modules_in_order(chunk, css_import_modules, compilation);
 
-    css_modules.sort_unstable_by_key(|module| module.identifier());
+    let mut css_modules = css_modules;
+    css_modules.sort_introsort_by_cached_key(|module| module.identifier());
     let (mut css_modules, conflicts) = Self::get_modules_in_order(chunk, css_modules, compilation);
 
     external_css_modules.append(&mut css_modules);
@@ -62,8 +65,8 @@ impl CssPlugin {
 
     // Get ordered list of modules per chunk group
 
-    let mut modules_by_chunk_group = chunk
-      .groups()
+    let groups = chunk.groups();
+    let mut sorted_modules_by_group = groups
       .iter()
       .map(|group| {
         compilation
@@ -87,30 +90,25 @@ impl CssPlugin {
 
         // After sort, we get a list [A, B, C].
         // Lists are in reverse order to allow to use `.pop()`
-        let sorted_modules = {
-          indexed_modules.sort_by_key(|item| Reverse(item.0));
-          indexed_modules
-            .into_iter()
-            .map(|item| item.1)
-            .collect::<Vec<_>>()
-        };
+        indexed_modules.sort_by_key(|item| Reverse(item.0));
+        indexed_modules
+          .into_iter()
+          .map(|item| item.1)
+          .collect::<Vec<_>>()
+      });
 
-        SortedModules {
-          set: sorted_modules.iter().map(|m| m.identifier()).collect(),
-          list: sorted_modules,
-        }
-      })
-      .collect::<Vec<_>>();
-
-    if modules_by_chunk_group.len() == 1 {
-      let mut ret = modules_by_chunk_group
-        .into_iter()
-        .next()
-        .expect("must have one")
-        .list;
+    if groups.len() == 1 {
+      let mut ret = sorted_modules_by_group.next().expect("must have one group");
       ret.reverse();
       return (ret, None);
     };
+
+    let mut modules_by_chunk_group = sorted_modules_by_group
+      .map(|list| SortedModules {
+        set: list.iter().map(|m| m.identifier()).collect(),
+        list,
+      })
+      .collect::<Vec<_>>();
 
     modules_by_chunk_group.sort_unstable_by(compare_module_lists);
 
@@ -154,7 +152,6 @@ impl CssPlugin {
       }
       if let Some(has_failed) = has_failed {
         // There is a not resolve-able conflict with the selectedModule
-        // TODO(hyf0): we should emit a warning here
         tracing::warn!("Conflicting order between");
         let conflict = CssOrderConflicts {
           chunk: chunk.ukey(),
@@ -166,20 +163,6 @@ impl CssPlugin {
         } else {
           conflicts = Some(vec![conflict])
         }
-        // 		if (compilation) {
-        // 			// TODO print better warning
-        // 			compilation.warnings.push(
-        // 				new Error(
-        // 					`chunk ${
-        // 						chunk.name || chunk.id
-        // 					}\nConflicting order between ${hasFailed.readableIdentifier(
-        // 						compilation.requestShortener
-        // 					)} and ${selectedModule.readableIdentifier(
-        // 						compilation.requestShortener
-        // 					)}`
-        // 				)
-        // 			);
-        // 		}
 
         selected_module = has_failed;
       }

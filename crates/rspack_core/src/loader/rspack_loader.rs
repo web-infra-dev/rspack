@@ -9,14 +9,20 @@ use rspack_paths::InternedPath;
 use rspack_sources::SourceMap;
 
 use crate::{
-  RunnerContext, SharedPluginDriver,
+  BuildContext, RunnerContext,
   loader::loader_cache::{LoaderCacheAction, after_normal_chain, before_normal_chain},
   utils::{SourceMapExtraction, extract_source_map_cow},
 };
 
 pub struct RspackLoaderRunnerPlugin {
-  pub plugin_driver: SharedPluginDriver,
+  pub build_context: Arc<BuildContext>,
   pub extract_source_map: Option<bool>,
+}
+
+impl RspackLoaderRunnerPlugin {
+  fn plugin_driver(&self) -> &crate::SharedPluginDriver {
+    self.build_context.plugin_driver()
+  }
 }
 
 #[async_trait::async_trait]
@@ -27,13 +33,12 @@ impl LoaderRunnerPlugin for RspackLoaderRunnerPlugin {
     "rspack-loader-runner"
   }
 
-  async fn before_all(&self, context: &mut LoaderContext<Self::Context>) -> Result<()> {
+  fn before_all(&self, context: &mut LoaderContext<Self::Context>) -> Result<()> {
     self
-      .plugin_driver
+      .plugin_driver()
       .normal_module_hooks
       .loader
       .call(context)
-      .await
   }
 
   async fn process_resource(
@@ -45,7 +50,7 @@ impl LoaderRunnerPlugin for RspackLoaderRunnerPlugin {
   ) -> Result<Option<(Content, Option<SourceMap>)>> {
     // First try the plugin's read_resource hook
     let result = self
-      .plugin_driver
+      .plugin_driver()
       .normal_module_hooks
       .read_resource
       .call(resource_data, &fs)
@@ -95,7 +100,7 @@ impl LoaderRunnerPlugin for RspackLoaderRunnerPlugin {
 
   async fn start_yielding(&self, context: &mut LoaderContext<Self::Context>) -> Result<()> {
     self
-      .plugin_driver
+      .plugin_driver()
       .normal_module_hooks
       .loader_yield
       .call(context)
@@ -106,8 +111,9 @@ impl LoaderRunnerPlugin for RspackLoaderRunnerPlugin {
     let chain = context
       .current_root_chain()
       .expect("normal execution requires a current root chain");
-    let range = chain.range();
-    if chain.is_cache() && context.loader_index == chain.end() as i32 - 1 {
+    let is_cache_entry =
+      context.current_loader().cache() && context.loader_index == chain.end as i32 - 1;
+    if is_cache_entry {
       let loader_index = context.loader_index as usize;
       if context.loader_items[loader_index].filter().is_some()
         && context.loader_items[loader_index].should_skip_normal(context.content())
@@ -117,18 +123,19 @@ impl LoaderRunnerPlugin for RspackLoaderRunnerPlugin {
         return Ok(());
       }
     }
-    let cache_action = if chain.is_cache() && context.loader_index == chain.end() as i32 - 1 {
+    let cache_action = if is_cache_entry {
       before_normal_chain(context).await?
     } else {
       LoaderCacheAction::Disabled
     };
     if matches!(cache_action, LoaderCacheAction::Hit) {
-      for loader_index in range.clone() {
-        let state = &context.loader_items[usize::from(loader_index)];
+      let chain_start = chain.start;
+      for loader_index in chain {
+        let state = &context.loader_items[loader_index];
         state.set_normal_executed();
         state.set_finish_called();
       }
-      context.loader_index = i32::from(range.start) - 1;
+      context.loader_index = chain_start as i32 - 1;
       context.merge_dependency_changes();
       return Ok(());
     }

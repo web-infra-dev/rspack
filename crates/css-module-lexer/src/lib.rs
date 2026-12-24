@@ -3,11 +3,14 @@ mod dependencies;
 mod dependency_types;
 mod lexer;
 mod parser;
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub mod testing;
 
 pub use dependencies::{LexDependencies, ModeData};
 pub use dependency_types::{
-  Dependency, DependencyContext, DependencyIndex, DependencyListRange, ImportAttributes, Mode,
-  Range, UrlRangeKind, Warning, WarningKind,
+  Dependency, DependencyContext, DependencyIndex, DependencyListRange, ImportAttributes,
+  LocalIdentKind, Mode, Range, UrlRangeKind, Warning, WarningKind,
 };
 pub use lexer::{Lexer, Pos, Token, TokenFlags, TokenKind, TokenWithTrivia, Trivia};
 

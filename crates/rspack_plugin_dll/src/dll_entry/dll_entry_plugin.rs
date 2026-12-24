@@ -9,7 +9,7 @@ use rspack_hook::{plugin, plugin_hook};
 
 use super::{dll_entry_dependency::DllEntryDependency, dll_module_factory};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct DllEntryPluginOptions {
   pub name: String,
 

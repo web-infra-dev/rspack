@@ -3,11 +3,11 @@ use std::borrow::Cow;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::IdentifierIndexMap;
 use rspack_core::{
-  AssetInfo, BoxDependency, BuildMetaExportsType, ChunkGraph, CodeGenerationDataItem, Dependency,
-  DependencyId, DependencyType, ExportsArgument, GenerateContext, ImportPhase, Module,
-  ModuleArgument, ModuleDependency, ModuleGraph, ModuleInitFragments, ParseContext, ParseResult,
-  ParserAndGenerator, PathData, RuntimeGlobals, SourceType, StaticExportsDependency,
-  StaticExportsSpec,
+  AssetInfo, BoxDependency, BuildMetaExportsType, ChunkGraph, CodeGenerationDataItem,
+  DependenciesBlock, Dependency, DependencyId, DependencyType, ExportsArgument, GenerateContext,
+  ImportPhase, Module, ModuleArgument, ModuleDependency, ModuleGraph, ModuleInitFragments,
+  ParseContext, ParseResult, ParserAndGenerator, PathData, RuntimeGlobals, SourceType,
+  StaticExportsDependency, StaticExportsSpec,
   rspack_sources::{BoxSource, RawStringSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, TWithDiagnosticArray};
@@ -17,7 +17,6 @@ use wasmparser::{Import, Parser, Payload};
 
 use crate::dependency::WasmImportDependency;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct AsyncWasmParserAndGenerator;
 
@@ -41,7 +40,6 @@ struct DepModule<'a> {
   deps: Vec<(DependencyId, Atom)>,
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for AsyncWasmParserAndGenerator {
   fn source_types(&self, _module: &dyn Module, _module_graph: &ModuleGraph) -> &[SourceType] {
@@ -152,12 +150,13 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
   fn size(&self, module: &dyn Module, source_type: Option<&SourceType>) -> f64 {
     match source_type.unwrap_or(&SourceType::Wasm) {
       SourceType::JavaScript => {
-        40.0
-          + module
-            .get_presentational_dependencies()
-            .map_or(0.0, |i| i.len() as f64 * 10.0)
+        40.0 + module.build_result().presentational_dependencies.len() as f64 * 10.0
       }
-      SourceType::Wasm => module.source().map_or(0, |source| source.size()) as f64,
+      SourceType::Wasm => module
+        .build_result()
+        .source
+        .as_ref()
+        .map_or(0, |source| source.size()) as f64,
       _ => 0.0,
     }
   }

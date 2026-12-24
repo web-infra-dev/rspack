@@ -112,10 +112,6 @@ impl ContextDependency for ImportContextDependency {
     &self.options.request
   }
 
-  fn get_context(&self) -> Option<&str> {
-    None
-  }
-
   fn resource_identifier(&self) -> &str {
     &self.resource_identifier
   }
@@ -146,7 +142,6 @@ impl DependencyCodeGeneration for ImportContextDependency {
 
 impl AsModuleDependency for ImportContextDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ImportContextDependencyTemplate;
 

@@ -1,7 +1,9 @@
 //! Cacheable source types for serialization/deserialization.
 #![allow(missing_docs)]
 
-use bytes_str::BytesStr;
+mod source_map_input;
+
+pub use bytes_str::BytesStr;
 use rkyv::{
   Place,
   rancor::{Fallible, Source as RkyvSource},
@@ -9,12 +11,13 @@ use rkyv::{
   string::{ArchivedString, StringResolver},
   with::{ArchiveWith, DeserializeWith, Map, SerializeWith},
 };
+pub use source_map_input::SourceMapInput;
 use triomphe::ThinArc;
 
 use crate::{
   BoxSource, CachedSource, ConcatSource, DevToolCodeSource, DevToolMapSource, OriginalSource,
   RawBufferSource, RawStringSource, ReplaceSource, ReplacementEnforce, Source, SourceExt,
-  SourceMap, SourceMapSource, SourceMapSourceOptions, source::shared_slice,
+  SourceMap, SourceMapSource, SourceMapSourceOptions, source_map::shared_slice,
 };
 
 /// Source map fields stored without an intermediate JSON representation.
@@ -39,7 +42,7 @@ pub struct CacheableSourceMap {
 }
 
 // Archive text as strings so cache validation checks UTF-8 before restoring BytesStr.
-struct AsStr;
+pub struct AsStr;
 
 impl ArchiveWith<BytesStr> for AsStr {
   type Archived = ArchivedString;
@@ -192,6 +195,25 @@ pub enum CacheableSource {
   },
 }
 
+// The emitted JSON may omit an all-null array. Keep its length in the archive
+// so restoring a SourceMapSource preserves the input map and its hash.
+fn to_cache_json(map: &SourceMap) -> String {
+  #[derive(serde::Serialize)]
+  struct WithNullContents<'a> {
+    #[serde(flatten)]
+    map: &'a SourceMap,
+    #[serde(rename = "sourcesContent")]
+    contents: &'a [Option<BytesStr>],
+  }
+
+  let contents = map.sources_content();
+  if !contents.is_empty() && contents.iter().all(Option::is_none) {
+    simd_json::to_string(&WithNullContents { map, contents }).expect("serialize source map")
+  } else {
+    map.to_json()
+  }
+}
+
 /// Convert a [`Source`] trait object into a serializable [`CacheableSource`].
 pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
   if let Some(s) = source.as_any().downcast_ref::<DevToolMapSource>() {
@@ -234,9 +256,9 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
     return CacheableSource::SourceMap {
       value: s.value().to_string(),
       name: s.name().to_string(),
-      source_map: s.source_map().to_json(),
+      source_map: to_cache_json(s.source_map()),
       original_source: s.original_source().map(|v| v.to_string()),
-      inner_source_map: s.inner_source_map().map(|m| m.to_json()),
+      inner_source_map: s.inner_source_map().map(to_cache_json),
       remove_original_source: s.remove_original_source(),
     };
   }

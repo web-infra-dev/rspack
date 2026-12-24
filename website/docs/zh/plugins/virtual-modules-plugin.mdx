@@ -26,7 +26,7 @@ new rspack.experiments.VirtualModulesPlugin({
 });
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -63,7 +63,7 @@ function writeModule(filePath: string, contents: string): void;
 
 - **示例：**
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 const virtualModulesPlugin = new rspack.experiments.VirtualModulesPlugin();

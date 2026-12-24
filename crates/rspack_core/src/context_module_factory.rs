@@ -17,8 +17,8 @@ use self::glob::{
 };
 use crate::{
   CompilationId, ContextElementDependency, ContextMode, ContextModule, ContextModuleOptions,
-  ContextModulePattern, DependencyCategory, DependencyId, DependencyRef, DependencyType, ModuleExt,
-  ModuleFactory, ModuleFactoryCreateData, ModuleFactoryResult, OverrideStrict, ResolveArgs,
+  ContextModulePattern, DependencyId, DependencyRef, DependencyType, ModuleExt, ModuleFactory,
+  ModuleFactoryCreateData, ModuleFactoryResult, OverrideStrict, ResolveArgs,
   ResolveContextModuleDependencies, ResolveInnerOptions, ResolveOptionsWithDependencyType,
   ResolveResult, Resolver, ResolverFactory, SharedPluginDriver, resolve, walk_dir,
 };
@@ -93,7 +93,7 @@ pub struct ContextModuleFactoryHooks {
 
 #[derive(Debug)]
 pub struct ContextModuleFactory {
-  loader_resolver_factory: Arc<ResolverFactory>,
+  loader_resolver: Arc<Resolver>,
   plugin_driver: SharedPluginDriver,
   #[debug(skip)]
   resolve_dependencies: ResolveContextModuleDependencies,
@@ -131,6 +131,18 @@ impl ContextModuleFactory {
     loader_resolver_factory: Arc<ResolverFactory>,
     plugin_driver: SharedPluginDriver,
   ) -> Self {
+    Self::new_with_loader_resolver(
+      resolver_factory,
+      loader_resolver_factory.get_loader_resolver(),
+      plugin_driver,
+    )
+  }
+
+  pub(crate) fn new_with_loader_resolver(
+    resolver_factory: Arc<ResolverFactory>,
+    loader_resolver: Arc<Resolver>,
+    plugin_driver: SharedPluginDriver,
+  ) -> Self {
     let resolve_dependencies: ResolveContextModuleDependencies = Arc::new(move |options| {
       let resolver_factory = resolver_factory.clone();
       Box::pin(async move {
@@ -157,7 +169,7 @@ impl ContextModuleFactory {
           resolver.inner_fs(),
         )
         .await?;
-        context_element_dependencies.sort_by_cached_key(|d| d.user_request.clone());
+        context_element_dependencies.sort_by(|a, b| a.user_request.cmp(&b.user_request));
 
         tracing::trace!(
           "resolving dependencies for {:?}",
@@ -169,7 +181,7 @@ impl ContextModuleFactory {
     });
 
     Self {
-      loader_resolver_factory,
+      loader_resolver,
       plugin_driver,
       resolve_dependencies,
     }
@@ -208,16 +220,6 @@ impl ContextModuleFactory {
     }
   }
 
-  fn get_loader_resolver(&self) -> Arc<Resolver> {
-    self
-      .loader_resolver_factory
-      .get(ResolveOptionsWithDependencyType {
-        resolve_options: None,
-        resolve_to_context: false,
-        dependency_category: DependencyCategory::CommonJS,
-      })
-  }
-
   async fn resolve(
     &self,
     data: &mut ModuleFactoryCreateData,
@@ -252,9 +254,9 @@ impl ContextModuleFactory {
         let resource = request[idx + 1..].to_string();
 
         let mut loader_result = Vec::with_capacity(loaders.len());
-        let loader_resolver = self.get_loader_resolver();
         for loader_request in loaders {
-          let (result, dependencies) = loader_resolver
+          let (result, dependencies) = self
+            .loader_resolver
             .resolve_with_context(data.context.as_ref(), loader_request)
             .await;
           data
@@ -295,7 +297,6 @@ impl ContextModuleFactory {
 
     let context = before_resolve_data.context;
     let recursive = before_resolve_data.recursive;
-    let is_glob = matches!(&before_resolve_data.pattern, ContextModulePattern::Glob(_));
     let specifier = match &before_resolve_data.pattern {
       ContextModulePattern::Glob(patterns) => {
         let resolver = plugin_driver
@@ -337,9 +338,8 @@ impl ContextModuleFactory {
         dependency_options.request = hook_request.clone();
         dependency_options.recursive = recursive;
         dependency_options.pattern = before_resolve_data.pattern.clone();
-        if !is_glob {
-          dependency_options.context = context.clone();
-        } else if !specifier.starts_with('.')
+        if let Some(glob) = dependency_options.glob.as_deref()
+          && !specifier.starts_with('.')
           && !specifier.starts_with('/')
           && let ContextModulePattern::Glob(patterns) = &dependency_options.pattern
         {
@@ -349,8 +349,8 @@ impl ContextModuleFactory {
               patterns,
               request.path.as_str(),
               resource.path.as_str(),
-              dependency_options.context.as_str(),
-              dependency_options.compiler_context.as_str(),
+              glob.context.as_str(),
+              glob.compiler_context.as_str(),
             ));
         }
 
@@ -378,9 +378,6 @@ impl ContextModuleFactory {
         dependency_options.request = hook_request;
         dependency_options.recursive = recursive;
         dependency_options.pattern = before_resolve_data.pattern.clone();
-        if !is_glob {
-          dependency_options.context = context.clone();
-        }
 
         let options = ContextModuleOptions {
           addon: loader_request.clone(),
@@ -435,7 +432,7 @@ impl ContextModuleFactory {
     let context_module_options = &mut options;
     let context_options = &context_module_options.context_options;
     let after_resolve_data = AfterResolveData {
-      compilation_id: data.build_context.compilation_id,
+      compilation_id: data.compilation_id(),
       resource: context_module_options.resource.clone(),
       context: resolve_context,
       dependencies: data.dependencies.clone(),
@@ -466,9 +463,6 @@ impl ContextModuleFactory {
             context_module_options.resource_fragment = fragment;
           }
           context_module_options.resource = parsed_resource.path;
-        }
-        if !matches!(&after_resolve_data.pattern, ContextModulePattern::Glob(_)) {
-          context_module_options.context_options.context = after_resolve_data.context;
         }
         context_module_options.context_options.pattern = after_resolve_data.pattern.clone();
         context_module_options.context_options.recursive = after_resolve_data.recursive;
@@ -515,7 +509,11 @@ async fn visit_dirs(
   }
   let is_import_meta_glob = matcher.is_glob();
   let skip_dotfiles = !is_import_meta_glob;
-  let glob_exhaustive = options.context_options.glob_exhaustive;
+  let glob_exhaustive = options
+    .context_options
+    .glob
+    .as_deref()
+    .is_some_and(|glob| glob.exhaustive);
 
   walk_dir(
     dir,

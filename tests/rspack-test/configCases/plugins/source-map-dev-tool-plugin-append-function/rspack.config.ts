@@ -1,6 +1,6 @@
 import { defineConfig } from '@rspack/cli';
 import { rspack } from '@rspack/core';
-import TerserPlugin from 'terser-webpack-plugin';
+import MinimizerPlugin from 'minimizer-webpack-plugin';
 
 export default defineConfig({
   node: {
@@ -15,7 +15,7 @@ export default defineConfig({
     filename: '[name].js',
   },
   optimization: {
-    minimizer: [new TerserPlugin()],
+    minimizer: [new MinimizerPlugin()],
   },
   plugins: [
     new rspack.SourceMapDevToolPlugin({

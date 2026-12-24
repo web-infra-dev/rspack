@@ -2,7 +2,8 @@ use std::cmp::Ordering;
 
 use itertools::Itertools;
 use rspack_collections::Identifier;
-use rspack_util::comparators::compare_ids;
+use rspack_util::{comparators::compare_ids, sort::SortExt};
+use rustc_hash::FxHashMap;
 
 use crate::{
   ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkUkey, Compilation, ConcatenatedModule,
@@ -36,7 +37,6 @@ mod runtime;
 mod source;
 mod source_size_cache;
 pub mod task_loop;
-mod template;
 mod to_path;
 mod topological_sort;
 pub use compile_boolean_matcher::*;
@@ -44,7 +44,7 @@ pub use concatenated_module_visitor::*;
 pub use concatenation_scope::*;
 pub use freeze_lock::{FreezeLock, FreezeReadGuard};
 pub use memory_gc::MemoryGCStorage;
-pub use rspack_parallel::{FutureConsumer, RayonConsumer};
+pub use rspack_parallel::RayonConsumer;
 pub use steal_cell::StealCell;
 
 #[cfg(feature = "codspeed")]
@@ -53,7 +53,7 @@ pub use self::{
   comment::*, extract_source_map::*, extract_url_and_global::*, fast_actions::*,
   file_counter::FileCounter, find_graph_roots::*, identifier::*, module_rules::*,
   property_access::*, property_name::*, remove_bom::*, runtime::*, source::*, source_size_cache::*,
-  template::*, to_path::to_path, topological_sort::*,
+  to_path::to_path, topological_sort::*,
 };
 
 /// join string component in a more human readable way
@@ -111,30 +111,133 @@ pub fn compare_chunk_group(
   ukey_b: &ChunkGroupUkey,
   compilation: &Compilation,
 ) -> Ordering {
-  let chunks_a = &compilation
-    .build_chunk_graph_artifact
-    .chunk_group_by_ukey
-    .expect_get(ukey_a)
-    .chunks;
-  let chunks_b = &compilation
-    .build_chunk_graph_artifact
-    .chunk_group_by_ukey
-    .expect_get(ukey_b)
-    .chunks;
-  match chunks_a.len().cmp(&chunks_b.len()) {
-    Ordering::Less => Ordering::Greater,
-    Ordering::Greater => Ordering::Less,
-    Ordering::Equal => compare_chunks_iterables(
-      &compilation.build_chunk_graph_artifact.chunk_graph,
-      compilation.get_module_graph(),
-      chunks_a,
-      chunks_b,
-    ),
+  compare_chunk_groups_by(
+    &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+    ukey_a,
+    ukey_b,
+    |a, b| {
+      compare_chunks_with_graph(
+        &compilation.build_chunk_graph_artifact.chunk_graph,
+        compilation.get_module_graph(),
+        a,
+        b,
+      )
+    },
+  )
+}
+
+fn compare_chunk_groups_by(
+  groups: &ChunkGroupByUkey,
+  a: &ChunkGroupUkey,
+  b: &ChunkGroupUkey,
+  mut compare_chunks: impl FnMut(&ChunkUkey, &ChunkUkey) -> Ordering,
+) -> Ordering {
+  if a == b {
+    return Ordering::Equal;
   }
+  let a = &groups.expect_get(a).chunks;
+  let b = &groups.expect_get(b).chunks;
+  b.len().cmp(&a.len()).then_with(|| {
+    for (a, b) in a.iter().zip(b) {
+      if a != b {
+        let order = compare_chunks(a, b);
+        if order != Ordering::Equal {
+          return order;
+        }
+      }
+    }
+    Ordering::Equal
+  })
 }
 
 pub fn compare_modules_by_identifier(a: &Identifier, b: &Identifier) -> std::cmp::Ordering {
   compare_ids(a, b)
+}
+
+/// Precomputed comparison key for [`compare_chunks_with_graph`].
+///
+/// Computing this once per chunk avoids repeatedly collecting and sorting the
+/// chunk's module identifiers inside the sort comparator.
+pub struct CachedChunkCompareKey {
+  len: usize,
+  modules: Vec<ModuleIdentifier>,
+}
+
+impl CachedChunkCompareKey {
+  pub fn new(chunk_graph: &ChunkGraph, module_graph: &ModuleGraph, chunk: &ChunkUkey) -> Self {
+    let mut modules = chunk_graph.get_ordered_chunk_modules_identifier(chunk);
+    let len = modules.len();
+    modules.retain(|module_id| module_graph.module_by_identifier(module_id).is_some());
+    Self { len, modules }
+  }
+}
+
+impl PartialEq for CachedChunkCompareKey {
+  fn eq(&self, other: &Self) -> bool {
+    self.cmp(other) == Ordering::Equal
+  }
+}
+
+impl Eq for CachedChunkCompareKey {}
+
+impl PartialOrd for CachedChunkCompareKey {
+  fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Ord for CachedChunkCompareKey {
+  fn cmp(&self, other: &Self) -> Ordering {
+    match self.len.cmp(&other.len) {
+      Ordering::Less => Ordering::Greater,
+      Ordering::Greater => Ordering::Less,
+      Ordering::Equal => compare_module_iterables(&self.modules, &other.modules),
+    }
+  }
+}
+
+fn compare_chunks_cached(
+  a: &ChunkUkey,
+  b: &ChunkUkey,
+  chunk_graph: &ChunkGraph,
+  module_graph: &ModuleGraph,
+  keys: &mut FxHashMap<ChunkUkey, CachedChunkCompareKey>,
+) -> Ordering {
+  if let (Some(a), Some(b)) = (keys.get(a), keys.get(b)) {
+    return a.cmp(b);
+  }
+  let a_len = chunk_graph.get_number_of_chunk_modules(a);
+  let order = chunk_graph.get_number_of_chunk_modules(b).cmp(&a_len);
+  if order != Ordering::Equal || a_len == 0 {
+    return order;
+  }
+  for &chunk in [a, b] {
+    keys
+      .entry(chunk)
+      .or_insert_with(|| CachedChunkCompareKey::new(chunk_graph, module_graph, &chunk));
+  }
+  keys[a].cmp(&keys[b])
+}
+
+/// Stable-sorts rows by descending order, breaking ties as in [`compare_chunk_group`].
+/// Only distinct chunks with equal module counts need sorted module lists.
+pub fn sort_chunk_groups_by_order<T>(
+  rows: &mut [T],
+  order_and_group: impl Fn(&T) -> (i32, ChunkGroupUkey),
+  chunk_group_by_ukey: &ChunkGroupByUkey,
+  chunk_graph: &ChunkGraph,
+  module_graph: &ModuleGraph,
+) {
+  let mut keys = FxHashMap::default();
+  rows.sort_stable_by(|a, b| {
+    let (a_order, a) = order_and_group(a);
+    let (b_order, b) = order_and_group(b);
+    b_order.cmp(&a_order).then_with(|| {
+      compare_chunk_groups_by(chunk_group_by_ukey, &a, &b, |a, b| {
+        compare_chunks_cached(a, b, chunk_graph, module_graph, &mut keys)
+      })
+    })
+  });
 }
 
 /// # Returns
@@ -159,9 +262,8 @@ pub fn get_module_hashbang(
 
   build_info
     .extras
-    .get("hashbang")
-    .and_then(|v| v.as_str())
-    .map(|s| s.to_string())
+    .get_str("hashbang")
+    .map(|s| s.into_owned())
 }
 
 /// # Returns
@@ -186,14 +288,7 @@ pub fn get_module_directives(
 
   build_info
     .extras
-    .get("react_directives")
-    .and_then(|v| v.as_array())
-    .map(|arr| {
-      arr
-        .iter()
-        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-        .collect()
-    })
+    .deserialize::<Vec<String>>("react_directives")
 }
 
 pub fn compare_module_iterables(modules_a: &[Identifier], modules_b: &[Identifier]) -> Ordering {
@@ -267,18 +362,18 @@ pub fn compare_chunks_with_graph(
 pub fn snapshot_allocative(name: &str, compiler: &crate::Compiler) -> rspack_error::Result<()> {
   use std::{
     collections::BTreeMap,
-    path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
   };
 
   use rspack_error::ToStringResultToRspackResultExt;
+  use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
   use rspack_util::rspack_allocative;
 
   static COUNT: AtomicUsize = AtomicUsize::new(0);
   let Some(dir) = std::env::var_os("RSPACK_ALLOCATIVE_DIR") else {
     return Ok(());
   };
-  let dir = PathBuf::from(dir);
+  let dir = PathBuf::from(dir.assert_utf8());
   std::fs::create_dir_all(&dir).to_rspack_result()?;
   let snapshot = format!("{}-{name}", COUNT.fetch_add(1, Ordering::Relaxed));
   let mut builder = rspack_allocative::FlameGraphBuilder::with_shared_ownership();

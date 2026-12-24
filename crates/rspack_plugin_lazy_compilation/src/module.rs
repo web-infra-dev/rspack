@@ -1,23 +1,18 @@
 use std::{borrow::Cow, sync::Arc};
 
-use rspack_cacheable::{cacheable, cacheable_dyn, with::AsVec};
-use rspack_collections::Identifiable;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta, ChunkGraph,
-  CodeGenerationResultBuilder, Compilation, Context, DependenciesBlock, DependenciesBlockData,
-  DependencyRange, FactoryMetaStore, FreezeLock, ImportPhase, LibIdentOptions, Module,
-  ModuleArgument, ModuleCodeGenerationContext, ModuleFactoryCreateData, ModuleGraph,
-  ModuleIdentifier, ModuleLayer, ModuleType, NeedBuildContext, OutputOptions, RuntimeGlobals,
-  RuntimeSpec, SourceType, ValueCacheVersions, impl_module_meta_info, module_update_hash,
-  rspack_sources::{BoxSource, RawStringSource},
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, BoxDependency, BoxModule, BuildCachePolicy,
+  BuildContext, ChunkGraph, CodeGenerationResultBuilder, Compilation, CompilerOptions, Context,
+  DependenciesBlock, DependenciesBlockData, DependencyRange, FactoryMetaStore, ImportPhase,
+  LibIdentOptions, Module, ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext,
+  ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType, OutputOptions,
+  RuntimeGlobals, RuntimeSpec, SourceType, ValueCacheVersions, impl_module_state,
+  module_update_hash, rspack_sources::RawStringSource,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_plugin_javascript::dependency::CommonJsRequireDependency;
-use rspack_util::{
-  json_stringify,
-  source_map::{ModuleSourceMapConfig, SourceMapKind},
-};
+use rspack_util::json_stringify;
 
 use crate::{
   dependency::{DependencyOptions, LazyCompilationDependency, ReservedExternalDependency},
@@ -27,11 +22,9 @@ use crate::{
 static MODULE_TYPE: ModuleType = ModuleType::JsAuto;
 static SOURCE_TYPE: [SourceType; 1] = [SourceType::JavaScript];
 
-#[cacheable]
 #[derive(Debug)]
 pub(crate) struct ReservedLayerExternals {
   pub layer: ModuleLayer,
-  #[cacheable(with=AsVec)]
   pub requests: Arc<[String]>,
 }
 
@@ -52,20 +45,14 @@ pub(crate) fn has_closure_library(output: &OutputOptions) -> bool {
     .is_some_and(|library| CLOSURE_LIBRARY_TYPES.contains(&library.library_type.as_str()))
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub(crate) struct LazyCompilationProxyModule {
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
   factory_meta: FactoryMetaStore,
+  build_result: ModuleBuildResultState,
 
   readable_identifier: String,
   identifier: ModuleIdentifier,
   lib_ident: Option<String>,
-
-  dependencies_block: DependenciesBlockData,
-
-  source_map_kind: SourceMapKind,
 
   context: Box<Context>,
   layer: Option<ModuleLayer>,
@@ -75,22 +62,9 @@ pub(crate) struct LazyCompilationProxyModule {
   client: String,
   // Immutable once collected for a layer; shared across its proxy modules as a
   // slice so each clones the `Arc`, not the whole list.
-  #[cacheable(with=AsVec)]
   reserved_externals: Arc<[String]>,
-  #[cacheable(with=AsVec)]
   reserved_layer_externals: Arc<[ReservedLayerExternals]>,
-  #[cacheable(with=rspack_cacheable::rkyv::with::AtomicLoad<rspack_cacheable::rkyv::with::Relaxed>)]
   need_build: std::sync::atomic::AtomicBool,
-}
-
-impl ModuleSourceMapConfig for LazyCompilationProxyModule {
-  fn get_source_map_kind(&self) -> &SourceMapKind {
-    &self.source_map_kind
-  }
-
-  fn set_source_map_kind(&mut self, source_map: SourceMapKind) {
-    self.source_map_kind = source_map;
-  }
 }
 
 impl LazyCompilationProxyModule {
@@ -124,14 +98,11 @@ impl LazyCompilationProxyModule {
     };
 
     Self {
-      build_info: Default::default(),
-      build_meta: Default::default(),
       factory_meta: Default::default(),
+      build_result: ModuleBuildResultState::default(),
       readable_identifier,
       lib_ident,
       identifier,
-      source_map_kind: SourceMapKind::empty(),
-      dependencies_block: Default::default(),
       context: Box::new(create_data.context.clone()),
       layer,
       dep_options,
@@ -142,6 +113,13 @@ impl LazyCompilationProxyModule {
       reserved_layer_externals,
       need_build: false.into(),
     }
+  }
+
+  fn other_layer_externals(&self) -> impl Iterator<Item = &ReservedLayerExternals> {
+    self
+      .reserved_layer_externals
+      .iter()
+      .filter(|externals| Some(&externals.layer) != self.layer.as_ref())
   }
 
   pub fn invalid(&self) {
@@ -157,10 +135,13 @@ impl LazyCompilationProxyModule {
 
 impl_empty_diagnosable_trait!(LazyCompilationProxyModule);
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for LazyCompilationProxyModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> ModuleIdentifier {
+    self.identifier
+  }
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
     &SOURCE_TYPE
@@ -180,10 +161,6 @@ impl Module for LazyCompilationProxyModule {
 
   fn size(&self, _source_type: Option<&SourceType>) -> f64 {
     200f64
-  }
-
-  fn source(&self) -> Option<&BoxSource> {
-    None
   }
 
   fn readable_identifier(&self, _context: &Context) -> std::borrow::Cow<'_, str> {
@@ -209,8 +186,8 @@ impl Module for LazyCompilationProxyModule {
     }
   }
 
-  async fn need_build(&self, context: &NeedBuildContext<'_>) -> Result<bool> {
-    Ok(self.need_build_for_incremental(context.value_cache_versions))
+  fn build_cache_policy(&self, _options: &CompilerOptions) -> BuildCachePolicy {
+    BuildCachePolicy::Disabled
   }
 
   async fn build(
@@ -234,8 +211,7 @@ impl Module for LazyCompilationProxyModule {
       let dep = LazyCompilationDependency::new(self.dep_options.clone());
 
       blocks.push(Box::new(AsyncDependenciesBlock::new(
-        self.identifier,
-        None,
+        AsyncDependenciesBlockId::next(self.identifier, &blocks),
         None,
         vec![BoxDependency::new(dep)],
         None,
@@ -251,10 +227,7 @@ impl Module for LazyCompilationProxyModule {
           self.layer.clone(),
         )));
       }
-      for externals in self.reserved_layer_externals.iter() {
-        if self.layer.as_ref() == Some(&externals.layer) {
-          continue;
-        }
+      for externals in self.other_layer_externals() {
         for request in externals.requests.iter() {
           dependencies.push(BoxDependency::new(ReservedExternalDependency::new(
             request.clone(),
@@ -264,10 +237,9 @@ impl Module for LazyCompilationProxyModule {
       }
     }
 
-    Ok(BoxModule::new(self).with_dependencies(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    ))
+    self.build_result.get_mut().dependencies_block =
+      DependenciesBlockData::new(dependencies, blocks);
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("LazyCompilationProxyModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
@@ -308,11 +280,7 @@ impl Module for LazyCompilationProxyModule {
       block.is_some()
     );
 
-    let source = if let Some(block_id) = block {
-      let block = module_graph
-        .block_by_id(block_id)
-        .expect("should have block");
-
+    let source = if let Some(block) = block {
       let dep_id = block
         .get_dependency_ids()
         .next()
@@ -343,7 +311,7 @@ impl Module for LazyCompilationProxyModule {
           compilation,
           *module,
           dep_id,
-          Some(block_id),
+          Some(&block.identifier()),
           &self.resource,
           "import()",
           false,
@@ -391,21 +359,5 @@ impl Module for LazyCompilationProxyModule {
     self.active.hash(&mut hasher);
     self.identifier.hash(&mut hasher);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
-  }
-}
-
-impl Identifiable for LazyCompilationProxyModule {
-  fn identifier(&self) -> rspack_collections::Identifier {
-    self.identifier
-  }
-}
-
-impl DependenciesBlock for LazyCompilationProxyModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
   }
 }

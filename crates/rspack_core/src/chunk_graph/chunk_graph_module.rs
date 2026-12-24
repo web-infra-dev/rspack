@@ -11,11 +11,12 @@ use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_util::ext::DynHash;
 use rustc_hash::{FxHashSet, FxHasher};
 use serde::{Serialize, Serializer};
+use smallvec::SmallVec;
 use ustr::Ustr;
 
 use crate::{
-  AsyncDependenciesBlockIdentifier, ChunkByUkey, ChunkGraph, ChunkGroup, ChunkGroupByUkey,
-  ChunkGroupUkey, ChunkUkey, Compilation, Module, ModuleGraph, ModuleIdentifier, ModuleIdsArtifact,
+  AsyncDependenciesBlockId, ChunkByUkey, ChunkGraph, ChunkGroup, ChunkGroupByUkey, ChunkGroupUkey,
+  ChunkUkey, Compilation, ExternalModule, Module, ModuleGraph, ModuleIdentifier, ModuleIdsArtifact,
   RuntimeGlobals, RuntimeSpec, RuntimeSpecMap, RuntimeSpecSet, for_each_runtime, get_runtime_key,
 };
 
@@ -65,6 +66,17 @@ impl Serialize for ModuleId {
 }
 
 impl ModuleId {
+  /// Render a module ID as a JavaScript number or a quoted JSON string.
+  pub fn to_json(&self) -> String {
+    if self.as_number().is_some() {
+      return self.as_str().to_owned();
+    }
+    let mut json = Vec::with_capacity(self.as_str().len() + 2);
+    simd_json::to_writer(&mut json, self.as_str()).expect("should serialize module id");
+    // SAFETY: `json` was empty and `simd_json` only wrote a valid UTF-8 JSON string.
+    unsafe { String::from_utf8_unchecked(json) }
+  }
+
   pub fn as_number(&self) -> Option<u32> {
     rspack_util::numeric_id_value(self.0.as_str())
   }
@@ -84,20 +96,23 @@ impl rspack_hash::RspackHash for ModuleId {
   }
 }
 
+/// Only entry and runtime modules need these reverse links. A cloned chunk
+/// graph owns independent sets so it can update its connections separately.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ChunkGraphModuleExtras {
+  pub(super) entry_in_chunks: FxHashSet<ChunkUkey>,
+  pub(super) runtime_in_chunks: FxHashSet<ChunkUkey>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ChunkGraphModule {
-  pub(super) entry_in_chunks: FxHashSet<ChunkUkey>,
   pub chunks: SsoHashSet<ChunkUkey>,
-  pub(super) runtime_in_chunks: FxHashSet<ChunkUkey>,
+  pub(super) extras: Option<Box<ChunkGraphModuleExtras>>,
 }
 
 impl ChunkGraphModule {
   pub fn new() -> Self {
-    Self {
-      entry_in_chunks: Default::default(),
-      chunks: Default::default(),
-      runtime_in_chunks: Default::default(),
-    }
+    Self::default()
   }
 }
 
@@ -138,10 +153,6 @@ impl ChunkGraph {
       chunk_graph_chunk.modules.remove(&module_identifier);
       chunk_graph_chunk.entry_modules.remove(&module_identifier);
     }
-
-    self
-      .block_to_chunk_group_ukey
-      .remove(&module_identifier.into());
   }
 
   pub fn is_module_in_chunk(
@@ -192,6 +203,7 @@ impl ChunkGraph {
       .get_mut(&module_identifier)
   }
 
+  #[inline]
   pub fn get_module_chunks(&self, module_identifier: ModuleIdentifier) -> &SsoHashSet<ChunkUkey> {
     let chunk_graph_module = self
       .chunk_graph_module_by_module_identifier
@@ -201,6 +213,7 @@ impl ChunkGraph {
   }
 
   /// Returns the number of chunks that the specified module is part of.
+  #[inline]
   pub fn get_number_of_module_chunks(&self, module_identifier: ModuleIdentifier) -> usize {
     self
       .get_chunk_graph_module(module_identifier)
@@ -274,7 +287,7 @@ impl ChunkGraph {
 
   pub fn get_block_chunk_group<'a>(
     &self,
-    block: &AsyncDependenciesBlockIdentifier,
+    block: &AsyncDependenciesBlockId,
     chunk_group_by_ukey: &'a ChunkGroupByUkey,
   ) -> Option<&'a ChunkGroup> {
     self
@@ -285,7 +298,7 @@ impl ChunkGraph {
 
   pub fn connect_block_and_chunk_group(
     &mut self,
-    block: AsyncDependenciesBlockIdentifier,
+    block: AsyncDependenciesBlockId,
     chunk_group: ChunkGroupUkey,
   ) {
     self.block_to_chunk_group_ukey.insert(block, chunk_group);
@@ -340,16 +353,19 @@ impl ChunkGraph {
       .get_module_graph_hash_without_connections(module, compilation, runtime)
       .hash(&mut hasher);
 
-    let mut visited_modules = IdentifierSet::default();
-    visited_modules.insert(module.identifier());
+    let root = module.identifier();
+    let mut hash_modules = SmallVec::<[ModuleIdentifier; 8]>::new();
+    let mut visited_modules: Option<IdentifierSet> = None;
 
-    let hash_modules = mg
-      .get_outgoing_deps_in_order(&module.identifier())
-      .filter_map(|c| {
-        let connection = mg.connection_by_dependency_id(c)?;
+    mg.get_ordered_outgoing_connections(&root)
+      .for_each(|connection| {
         let module_identifier = connection.module_identifier();
-        if visited_modules.contains(module_identifier) {
-          return None;
+        let visited = match &visited_modules {
+          Some(set) => set.contains(module_identifier),
+          None => hash_modules.contains(module_identifier),
+        };
+        if *module_identifier == root || visited {
+          return;
         }
         let active_state = connection.active_state(
           mg,
@@ -360,13 +376,13 @@ impl ChunkGraph {
         );
         let is_commonjs_external = mg
           .module_by_identifier(module_identifier)
-          .and_then(|module| module.as_external_module())
+          .and_then(|module| module.downcast_ref::<ExternalModule>())
           .is_some_and(|external| {
             crate::CommonJsExternalRequireKind::from_external_type(external.resolve_external_type())
               .is_some()
           });
         if active_state.is_false() && !is_commonjs_external {
-          return None;
+          return;
         }
         // Direct CommonJS external templates still read the request/type
         // after the placement connection is cut out. Such modules may
@@ -374,27 +390,37 @@ impl ChunkGraph {
         if is_commonjs_external {
           module_identifier.hash(&mut hasher);
         }
-        visited_modules.insert(*module_identifier);
-        for_each_runtime(
-          runtime,
-          |runtime| {
-            let runtime = runtime.map(|r| RuntimeSpec::from_iter([*r]));
-            let active_state = connection.active_state(
-              mg,
-              runtime.as_ref(),
-              mg_cache,
-              side_effects_state_artifact,
-              &compilation.exports_info_artifact,
-            );
-            active_state.hash(&mut hasher);
-          },
-          true,
-        );
-        Some(module_identifier)
-      })
-      .collect::<Vec<_>>();
+        // Reuse the ordered list for short scans. Index it once it spills so
+        // large barrels don't scan all previous targets for every connection.
+        hash_modules.push(*module_identifier);
+        if let Some(set) = &mut visited_modules {
+          set.insert(*module_identifier);
+        } else if hash_modules.spilled() {
+          visited_modules = Some(hash_modules.iter().copied().collect());
+        }
+        // The state above already covers the only runtime we would hash.
+        if runtime.is_none_or(|runtime| runtime.len() == 1) {
+          active_state.hash(&mut hasher);
+        } else {
+          for_each_runtime(
+            runtime,
+            |runtime| {
+              let runtime = runtime.map(|r| RuntimeSpec::from_iter([*r]));
+              let active_state = connection.active_state(
+                mg,
+                runtime.as_ref(),
+                mg_cache,
+                side_effects_state_artifact,
+                &compilation.exports_info_artifact,
+              );
+              active_state.hash(&mut hasher);
+            },
+            true,
+          );
+        }
+      });
 
-    for module_identifier in hash_modules {
+    for module_identifier in &hash_modules {
       let module = mg
         .module_by_identifier(module_identifier)
         .expect("should have module")

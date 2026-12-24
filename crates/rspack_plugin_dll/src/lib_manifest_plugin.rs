@@ -1,6 +1,6 @@
 use rspack_core::{
-  ChunkGraph, Compilation, CompilerEmit, Context, EntryDependency, Filename, LibIdentOptions,
-  PathData, Plugin, ProvidedExports, SourceType,
+  ChunkGraph, Compilation, CompilerEmit, ConcatenatedModule, Context, EntryDependency, Filename,
+  LibIdentOptions, PathData, Plugin, ProvidedExports, SourceType,
 };
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt};
 use rspack_hook::{plugin, plugin_hook};
@@ -127,7 +127,7 @@ async fn emit(&self, compilation: &mut Compilation) -> Result<()> {
 
       // Match webpack by deriving the library identifier from the concatenation root.
       let module_for_ident = module
-        .as_concatenated_module()
+        .downcast_ref::<ConcatenatedModule>()
         .and_then(|concatenated_module| {
           module_graph.module_by_identifier(&concatenated_module.get_root())
         })
@@ -151,7 +151,7 @@ async fn emit(&self, compilation: &mut Compilation) -> Result<()> {
           ident.into_owned(),
           DllManifestContentItem {
             id: id.map(|id| id.to_owned()),
-            build_meta: module.build_meta().clone(),
+            build_meta: *module.build_meta(),
             exports: provided_exports,
           },
         );

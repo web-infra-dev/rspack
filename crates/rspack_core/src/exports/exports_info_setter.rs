@@ -3,7 +3,7 @@ use rustc_hash::FxHashSet;
 
 use crate::{
   CanInlineUse, DependencyId, ExportInfo, ExportInfoData, ExportProvided, ExportsInfoData,
-  Nullable, RuntimeSpec, UsageState,
+  RuntimeSpec, UsageState,
 };
 
 impl ExportsInfoData {
@@ -27,17 +27,10 @@ impl ExportsInfoData {
   }
 
   pub fn ensure_owned_export_info(&mut self, name: &Atom) -> &mut ExportInfoData {
-    if self.named_exports(name).is_none() {
-      let new_info = ExportInfoData::new(
-        self.id(),
-        Some(name.clone()),
-        Some(self.other_exports_info()),
-      );
-      self.exports_mut().insert(name.clone(), new_info);
-    }
-    self
-      .named_exports_mut(name)
-      .expect("should have export info")
+    let (id, exports, other_exports_info) = self.exports_and_other_mut();
+    exports.get_or_insert_with(name, || {
+      ExportInfoData::new(id, Some(name.clone()), Some(other_exports_info))
+    })
   }
 
   pub fn set_unknown_exports_provided(
@@ -75,10 +68,13 @@ impl ExportsInfoData {
         changed = true;
       }
       if let Some(target_key) = target_key {
-        let name = export_info
-          .name()
-          .map(|name| Nullable::Value(vec![name.clone()]));
-        export_info.set_target(Some(target_key), target_module, name.as_ref(), priority);
+        let name = export_info.name().cloned();
+        export_info.set_target(
+          Some(target_key),
+          target_module,
+          name.as_ref().map(std::slice::from_ref),
+          priority,
+        );
       }
     }
 
@@ -178,14 +174,6 @@ impl ExportsInfoData {
   }
 
   pub fn ensure_export_info(&mut self, name: &Atom) -> ExportInfo {
-    if let Some(export_info) = self.named_exports(name) {
-      return export_info.id();
-    }
-
-    let other_export_info = self.other_exports_info();
-    let new_info = ExportInfoData::new(self.id(), Some(name.clone()), Some(other_export_info));
-    let new_info_id = new_info.id();
-    self.exports_mut().insert(name.clone(), new_info);
-    new_info_id
+    self.ensure_owned_export_info(name).id()
   }
 }

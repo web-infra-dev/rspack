@@ -20,7 +20,7 @@ Install it before using `rspack dev`, `rspack serve`, or `rspack preview`:
 
 By default, Rspack enables HMR in dev mode. You can disable HMR by configuring the `devServer.hot` option in Rspack configuration.
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     hot: false,
@@ -36,7 +36,7 @@ Do not include `[hash]` or `[contenthash]` in [output.cssFilename](/config/outpu
 
 The dev server includes proxy support. Configure the `devServer.proxy` option to proxy matching requests. This feature is powered by [http-proxy-middleware](https://github.com/chimurai/http-proxy-middleware). For example, you can proxy `/api` to `http://localhost:3000` as follows:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devServer: {
     proxy: [

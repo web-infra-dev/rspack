@@ -1,44 +1,39 @@
 use std::{borrow::Cow, fmt::Write, hash::Hash, sync::Arc};
 
-use concat_string::concat_string;
 use cow_utils::CowUtils;
 use derive_more::Debug;
 use futures::future::BoxFuture;
 use indoc::formatdoc;
 use itertools::Itertools;
 use rspack_cacheable::{
-  cacheable, cacheable_dyn,
-  with::{AsCacheable, AsOption, AsPreset, AsVec, Skip},
+  cacheable,
+  with::{AsCacheable, AsOption, AsVec},
 };
-use rspack_collections::{Identifiable, Identifier};
+use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
-use rspack_macros::impl_source_map_config;
 use rspack_paths::{InternedPathSet, Utf8PathBuf};
 use rspack_regex::RspackRegex;
 use rspack_sources::{BoxSource, OriginalSource, RawStringSource, SourceExt};
 use rspack_util::{
-  fx_hash::FxIndexMap,
-  identifier::make_paths_relative,
-  itoa, json_stringify, json_stringify_pretty,
-  source_map::{ModuleSourceMapConfig, SourceMapKind},
+  concat_string, fx_hash::FxIndexMap, identifier::make_paths_relative, itoa, json_stringify,
+  json_stringify_pretty, json_stringify_str,
 };
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  AsyncDependenciesBlock, AsyncDependenciesBlockIdentifier, BoxDependency, BoxModule, BuildContext,
-  BuildInfo, BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph,
-  ChunkGroupOptions, CodeGenerationResultBuilder, Compilation, Context, ContextElementDependency,
-  DependenciesBlock, DependenciesBlockData, DependencyCategory, DependencyId, DependencyLocation,
-  DependencyRef, DynamicImportMode, ExportsType, FactoryMetaStore, FakeNamespaceObjectMode,
-  FreezeLock, GroupOptions, ImportAttributes, ImportPhase, LibIdentOptions, Module, ModuleArgument,
-  ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleGraph, ModuleId, ModuleIdsArtifact,
-  ModuleLayer, ModuleType, NeedBuildContext, RealDependencyLocation, ReferencedSpecifier, Resolve,
-  RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType, contextify,
-  get_exports_type_with_strict, get_outgoing_async_modules, impl_module_meta_info,
-  module_update_hash,
-  new_cache::{FileSystemInfo, Snapshot, SnapshotValidationResult},
-  property_access, to_path,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, BoxDependency, BoxModule, BuildContext,
+  BuildMeta, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, ChunkGroupOptions,
+  CodeGenerationResultBuilder, Compilation, Context, ContextElementDependency, DependenciesBlock,
+  DependenciesBlockData, DependencyCategory, DependencyId, DependencyLocation, DependencyRef,
+  DynamicImportMode, ExportsType, FactoryMetaStore, FakeNamespaceObjectMode, GroupOptions,
+  ImportAttributes, ImportPhase, LibIdentOptions, Module, ModuleArgument, ModuleBuildResult,
+  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleGraph, ModuleId,
+  ModuleIdsArtifact, ModuleLayer, ModuleType, NeedBuildContext, RealDependencyLocation,
+  ReferencedSpecifier, Resolve, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType,
+  cache::{FileSystemInfo, SnapshotValidationResult},
+  contextify, get_exports_type_with_strict, get_outgoing_async_modules, impl_module_state,
+  module_update_hash, property_access, to_path,
 };
 
 static CHUNK_NAME_INDEX_PLACEHOLDER: &str = "[index]";
@@ -166,6 +161,19 @@ impl From<Option<RspackRegex>> for ContextModulePattern {
 
 #[cacheable]
 #[derive(Debug, Clone)]
+pub struct ContextGlobOptions {
+  /// The parser-derived request context (the importer directory or the explicit `base`).
+  /// Remains the matching coordinate even when context module factory hooks relocate the scan request.
+  pub context: Context,
+  /// The compiler `options.context`, used for root-relative (`/`) glob patterns and identifier formatting.
+  pub compiler_context: Context,
+  pub import: Option<String>,
+  pub exhaustive: bool,
+  pub case_sensitive: bool,
+}
+
+#[cacheable]
+#[derive(Debug, Clone)]
 pub struct ContextOptions {
   pub mode: ContextMode,
   pub recursive: bool,
@@ -175,14 +183,6 @@ pub struct ContextOptions {
   pub category: DependencyCategory,
   /// The context request passed to the resolver.
   pub request: String,
-  /// The base directory used to resolve relative context requests. For glob patterns, this is the
-  /// parser-derived request context (the importer directory or the explicit `base`) and remains
-  /// the matching coordinate even when context module factory hooks relocate the scan request.
-  pub context: String,
-  /// The compiler `options.context`. Root-relative glob patterns are resolved from this directory.
-  /// This value is stable for the lifetime of a compilation and must not be changed by context
-  /// module factory hooks.
-  pub compiler_context: Context,
   pub namespace_object: ContextNameSpaceObject,
   pub group_options: Option<GroupOptions>,
   pub replaces: Vec<(String, u32, u32)>,
@@ -190,9 +190,7 @@ pub struct ContextOptions {
   pub end: u32,
   #[cacheable(with=AsOption<AsVec<AsCacheable>>)]
   pub referenced_specifiers: Option<Vec<ReferencedSpecifier>>,
-  pub glob_import: Option<String>,
-  pub glob_exhaustive: bool,
-  pub glob_case_sensitive: bool,
+  pub glob: Option<Box<ContextGlobOptions>>,
   pub attributes: Option<ImportAttributes>,
   pub phase: Option<ImportPhase>,
 }
@@ -207,17 +205,13 @@ impl Default for ContextOptions {
       exclude: None,
       category: DependencyCategory::Unknown,
       request: String::new(),
-      context: String::new(),
-      compiler_context: Context::default(),
       namespace_object: ContextNameSpaceObject::Unset,
       group_options: None,
       replaces: Vec::new(),
       start: 0,
       end: 0,
       referenced_specifiers: None,
-      glob_import: None,
-      glob_exhaustive: false,
-      glob_case_sensitive: true,
+      glob: None,
       attributes: None,
       phase: None,
     }
@@ -236,11 +230,9 @@ pub fn context_identifier(compiler_context: &str, context: &str) -> Option<Strin
   (context != "./.").then_some(context)
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct ContextModuleOptions {
   pub addon: String,
-  #[cacheable(with=AsPreset)]
   pub resource: Utf8PathBuf,
   pub resource_query: String,
   pub resource_fragment: String,
@@ -259,7 +251,7 @@ pub enum FakeMapValue {
 struct ContextBlockInfo {
   user_request: String,
   dep_id: DependencyId,
-  block_id: AsyncDependenciesBlockIdentifier,
+  block_id: AsyncDependenciesBlockId,
 }
 
 pub type ResolveContextModuleDependencies = Arc<
@@ -268,19 +260,14 @@ pub type ResolveContextModuleDependencies = Arc<
     + Sync,
 >;
 
-#[impl_source_map_config]
-#[cacheable]
 #[derive(Debug)]
 pub struct ContextModule {
-  dependencies_block: DependenciesBlockData,
   identifier: Identifier,
   options: ContextModuleOptions,
   factory_meta: FactoryMetaStore,
-  build_info: FreezeLock<BuildInfo>,
-  build_meta: FreezeLock<BuildMeta>,
+  build_result: ModuleBuildResultState,
   // Only needed before building. Cache misses build a fresh module from the factory.
   #[debug(skip)]
-  #[cacheable(with=Skip)]
   resolve_dependencies: Option<ResolveContextModuleDependencies>,
 }
 
@@ -290,47 +277,20 @@ impl ContextModule {
     options: ContextModuleOptions,
     strict: Option<bool>,
   ) -> Self {
-    let mut build_info = BuildInfo::default();
-    if let Some(strict) = strict {
-      build_info.strict = strict;
-    }
+    let mut build_result = ModuleBuildResultState::default();
+    let result = build_result.get_mut();
+    result.build_info_mut().strict = strict.unwrap_or(false);
+    result.build_meta = BuildMeta::default()
+      .with_exports_type(BuildMetaExportsType::Default)
+      .with_default_object(BuildMetaDefaultObject::RedirectWarn);
 
     Self {
-      dependencies_block: Default::default(),
       identifier: create_identifier(&options, None),
       options,
       factory_meta: Default::default(),
-      build_info: build_info.into(),
-      build_meta: BuildMeta::default()
-        .with_exports_type(BuildMetaExportsType::Default)
-        .with_default_object(BuildMetaDefaultObject::RedirectWarn)
-        .into(),
-      source_map_kind: SourceMapKind::empty(),
+      build_result,
       resolve_dependencies: Some(resolve_dependencies),
     }
-  }
-
-  async fn create_cache_snapshot(
-    &self,
-    file_system_info: &FileSystemInfo,
-    build_start_time: u64,
-  ) -> Result<Option<Snapshot>> {
-    let build_info = self.build_info.read();
-    if !build_info.cacheable || self.options.resource.as_str().is_empty() {
-      return Ok(None);
-    }
-
-    Ok(Some(
-      file_system_info
-        .create_snapshot(
-          Some(build_start_time),
-          &build_info.dependencies.file,
-          &build_info.dependencies.context,
-          &build_info.dependencies.missing,
-          file_system_info.context_module_strategy(),
-        )
-        .await?,
-    ))
   }
 
   fn get_module_id<'a>(&self, module_ids: &'a ModuleIdsArtifact) -> &'a ModuleId {
@@ -584,11 +544,8 @@ impl ContextModule {
   }
 
   fn get_empty_object_export_source(&self, runtime_template: &mut ModuleCodeTemplate) -> String {
-    concat_string!(
-      "\n",
-      runtime_template.render_module_argument(ModuleArgument::Module),
-      ".exports = {};\n"
-    )
+    let module = runtime_template.render_module_argument(ModuleArgument::Module);
+    concat_string!("\n", module, ".exports = {};\n")
   }
 
   fn append_glob_map_entry(entries: &mut String, index: usize, user_request: &str, value: &str) {
@@ -596,7 +553,7 @@ impl ContextModule {
       entries.push_str(",\n");
     }
     entries.push_str("\n  ");
-    entries.push_str(&json_stringify(user_request));
+    entries.push_str(&json_stringify_str(user_request));
     entries.push_str(": ");
     entries.push_str(value);
   }
@@ -606,32 +563,27 @@ impl ContextModule {
     runtime_template: &mut ModuleCodeTemplate,
     entries: String,
   ) -> String {
-    concat_string!(
-      "\n",
-      runtime_template.render_module_argument(ModuleArgument::Module),
-      ".exports = {\n",
-      entries,
-      "\n};\n"
-    )
+    let module = runtime_template.render_module_argument(ModuleArgument::Module);
+    concat_string!("\n", module, ".exports = {\n", entries, "\n};\n")
   }
 
   fn get_glob_import_property_access(&self) -> Option<String> {
     self
       .options
       .context_options
-      .glob_import
+      .glob
+      .as_deref()?
+      .import
       .as_deref()
       .filter(|import| *import != "*")
       .map(|import| property_access([import], 0))
   }
 
-  fn get_sorted_context_block_info(&self, compilation: &Compilation) -> Vec<ContextBlockInfo> {
-    let module_graph = compilation.get_module_graph();
+  fn get_sorted_context_block_info(&self) -> Vec<ContextBlockInfo> {
     let mut block_info: Vec<_> = self
       .get_blocks()
       .iter()
-      .filter_map(|b| {
-        let block = module_graph.block_by_id(b)?;
+      .filter_map(|block| {
         let dependency = block.get_dependencies().first()?;
         let user_request = dependency
           .as_module_dependency()
@@ -662,7 +614,7 @@ impl ContextModule {
         if self.get_blocks().is_empty() {
           return self.get_empty_object_export_source(runtime_template);
         }
-        let block_info = self.get_sorted_context_block_info(compilation);
+        let block_info = self.get_sorted_context_block_info();
 
         let mut entries = String::with_capacity(block_info.len() * 96);
         for (i, info) in block_info.iter().enumerate() {
@@ -714,23 +666,26 @@ impl ContextModule {
           let module_id_expr = if let Some(id) = module_id {
             let mut module_expr = format!(
               "function() {{ var id = {}; return {return_module_object}; }}()",
-              json_stringify(id)
+              json_stringify_str(id)
             );
             if let Some(access) = &glob_import_access {
               module_expr.push_str(access);
             }
             module_expr
           } else {
-            concat_string!("undefined /* ", json_stringify(user_request), " */")
+            let request = json_stringify_str(user_request);
+            concat_string!("undefined /* ", request, " */")
           };
           Self::append_glob_map_entry(&mut entries, i, user_request, &module_id_expr);
         }
 
+        let fake_map_init = self.get_fake_map_init_statement(&fake_map);
+        let module = runtime_template.render_module_argument(ModuleArgument::Module);
         concat_string!(
           "\n",
-          self.get_fake_map_init_statement(&fake_map),
+          fake_map_init,
           "\n",
-          runtime_template.render_module_argument(ModuleArgument::Module),
+          module,
           ".exports = {\n",
           entries,
           "\n};\n"
@@ -801,12 +756,9 @@ impl ContextModule {
     runtime_template: &mut ModuleCodeTemplate,
   ) -> String {
     let module_graph = compilation.get_module_graph();
-    let blocks = self
+    let block_and_first_dependency_list = self
       .get_blocks()
       .iter()
-      .filter_map(|b| module_graph.block_by_id(b));
-    let block_and_first_dependency_list = blocks
-      .clone()
       .filter_map(|b| b.get_dependencies().first().map(|d| (b, d)));
     let first_dependencies = block_and_first_dependency_list.clone().map(|(_, d)| d.id());
     let mut has_multiple_or_no_chunks = false;
@@ -820,19 +772,21 @@ impl ContextModule {
         let graph = &compilation.build_chunk_graph_artifact;
         let group = graph
           .chunk_graph
-          .get_block_chunk_group(&b.identifier(), &graph.chunk_group_by_ukey)
-          .expect("should have block chunk group");
-        let chunks: Vec<_> = if compilation.hot
-          && let Some(chunk) = group.get_hmr_loading_chunk(compilation)
-        {
-          vec![chunk.expect_id()]
-        } else {
-          group
-            .chunks
-            .iter()
-            .map(|c| graph.chunk_by_ukey.expect_get(c).expect_id())
-            .collect()
-        };
+          .get_block_chunk_group(&b.identifier(), &graph.chunk_group_by_ukey);
+        // Async blocks bundled into their parent chunk have no chunk group.
+        let chunks: Vec<_> = group.map_or_else(Vec::new, |group| {
+          if compilation.hot
+            && let Some(chunk) = group.get_hmr_loading_chunk(compilation)
+          {
+            vec![chunk.expect_id()]
+          } else {
+            group
+              .chunks
+              .iter()
+              .map(|c| graph.chunk_by_ukey.expect_get(c).expect_id())
+              .collect()
+          }
+        });
         if !chunks.is_empty() {
           has_no_chunk = false;
         }
@@ -889,7 +843,7 @@ impl ContextModule {
       .collect::<HashMap<_, _>>();
 
     let chunks_position = if has_fake_map { 2 } else { 1 };
-    let async_deps_position = chunks_position + 1;
+    let async_deps_position = chunks_position + usize::from(!has_no_chunk);
     let fetch_priority = match &self.options.context_options.group_options {
       Some(GroupOptions::ChunkGroup(group)) => group.fetch_priority,
       _ => None,
@@ -1003,12 +957,11 @@ impl ContextModule {
   fn get_lazy_once_source(
     &self,
     compilation: &Compilation,
-    block_id: &AsyncDependenciesBlockIdentifier,
+    block: &AsyncDependenciesBlock,
     runtime_template: &mut ModuleCodeTemplate,
   ) -> String {
-    let mg = compilation.get_module_graph();
-    let block = mg.block_by_id_expect(block_id);
-    let promise = runtime_template.block_promise(Some(block_id), compilation, "lazy-once context");
+    let promise =
+      runtime_template.block_promise(Some(&block.identifier()), compilation, "lazy-once context");
     let map = self.get_user_request_map(block.get_dependencies(), compilation);
     let fake_map = self.get_fake_map(block.get_dependency_ids(), compilation);
     let async_deps_map = self
@@ -1297,7 +1250,7 @@ impl ContextModule {
   }
 
   fn get_source(&self, source_string: String, compilation: &Compilation) -> BoxSource {
-    let source_map_kind = self.get_source_map_kind();
+    let source_map_kind = self.build_result.get().source_map_kind;
     if source_map_kind.enabled() {
       let source_protocol = compilation.options.experiments.runtime_mode.to_string();
       OriginalSource::new(
@@ -1314,20 +1267,13 @@ impl ContextModule {
   }
 }
 
-impl DependenciesBlock for ContextModule {
-  fn dependencies_block(&self) -> &DependenciesBlockData {
-    &self.dependencies_block
-  }
-
-  fn dependencies_block_mut(&mut self) -> &mut DependenciesBlockData {
-    &mut self.dependencies_block
-  }
-}
-
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ContextModule {
-  impl_module_meta_info!();
+  impl_module_state!();
+
+  fn identifier(&self) -> Identifier {
+    self.identifier
+  }
 
   fn module_type(&self) -> &ModuleType {
     &ModuleType::JsAuto
@@ -1335,10 +1281,6 @@ impl Module for ContextModule {
 
   fn source_types(&self, _module_graph: &ModuleGraph) -> &[SourceType] {
     &[SourceType::JavaScript]
-  }
-
-  fn source(&self) -> Option<&rspack_sources::BoxSource> {
-    None
   }
 
   fn readable_identifier(&self, context: &crate::Context) -> std::borrow::Cow<'_, str> {
@@ -1402,17 +1344,7 @@ impl Module for ContextModule {
         .map(ReferencedSpecifier::to_identifier_string)
         .join(", ");
     }
-    if let Some(import) = &self.options.context_options.glob_import {
-      id += " globImport: ";
-      id += import;
-    }
-    if self.options.context_options.glob_exhaustive {
-      id += " globExhaustive";
-    }
-    append_context_identifier(&mut id, &self.options.context_options, " context: ");
-    if !self.options.context_options.glob_case_sensitive {
-      id += " globCaseInsensitive";
-    }
+    append_glob_options(&mut id, &self.options.context_options, ' ');
     Some(Cow::Owned(id))
   }
 
@@ -1421,14 +1353,12 @@ impl Module for ContextModule {
       return Ok(true);
     }
 
-    let Some(build_info) = self.build_info.frozen() else {
-      return Ok(true);
-    };
-    if !build_info.cacheable {
+    let build_info = context.build_result.build_info();
+    if !build_info.cacheable || build_info.strict != self.build_info().strict {
       return Ok(true);
     }
 
-    let Some(snapshot) = &build_info.snapshot else {
+    let Some(snapshot) = build_info.snapshot.get() else {
       return Ok(!self.options.resource.as_str().is_empty());
     };
 
@@ -1448,17 +1378,30 @@ impl Module for ContextModule {
     ))
   }
 
-  async fn prepare_for_cache(
+  fn restore_build_result(&mut self, build_result: Arc<ModuleBuildResult>) {
+    self.resolve_dependencies = None;
+    self.build_result.set_built(build_result);
+  }
+
+  async fn prepare_build_cache(
     &self,
     file_system_info: &FileSystemInfo,
     build_start_time: u64,
   ) -> Result<()> {
-    let snapshot = self
-      .create_cache_snapshot(file_system_info, build_start_time)
+    let build_info = self.build_result.get().build_info();
+    if !build_info.cacheable || self.options.resource.as_str().is_empty() {
+      return Ok(());
+    }
+    let snapshot = file_system_info
+      .create_snapshot(
+        Some(build_start_time),
+        &build_info.dependencies.file,
+        build_info.dependencies.context(),
+        build_info.dependencies.missing(),
+        file_system_info.context_module_strategy(),
+      )
       .await?;
-    self
-      .build_info
-      .update(|build_info| build_info.snapshot = snapshot);
+    let _ = build_info.snapshot.set(snapshot);
     Ok(())
   }
 
@@ -1467,7 +1410,6 @@ impl Module for ContextModule {
     _build_context: Arc<BuildContext>,
     _: Option<&Compilation>,
   ) -> Result<BoxModule> {
-    self.build_info.get_mut().snapshot = None;
     let resolve_dependencies = self
       .resolve_dependencies
       .take()
@@ -1488,9 +1430,8 @@ impl Module for ContextModule {
         None,
       ));
       let mut block = AsyncDependenciesBlock::new(
-        (*self.identifier).into(),
+        AsyncDependenciesBlockId::next(self.identifier, &blocks),
         Some(loc),
-        None,
         context_element_dependencies
           .into_iter()
           .map(BoxDependency::new)
@@ -1534,9 +1475,8 @@ impl Module for ContextModule {
         let prefetch_order = group_options.and_then(|o| o.prefetch_order);
         let fetch_priority = group_options.and_then(|o| o.fetch_priority);
         let mut block = AsyncDependenciesBlock::new(
-          (*self.identifier).into(),
+          AsyncDependenciesBlockId::next(self.identifier, &blocks),
           None,
-          Some(&context_element_dependency.user_request.clone()),
           vec![BoxDependency::new(context_element_dependency)],
           Some(self.options.context_options.request.clone()),
         );
@@ -1555,16 +1495,15 @@ impl Module for ContextModule {
         .collect();
     }
 
+    let build_result = self.build_result.get_mut();
+    build_result.dependencies_block = DependenciesBlockData::new(dependencies, blocks);
     if !self.options.resource.as_str().is_empty() {
       let mut context_dependencies: InternedPathSet = Default::default();
-      context_dependencies.insert(self.options.resource.as_std_path().into());
-      self.build_info.get_mut().dependencies.context = context_dependencies;
+      context_dependencies.insert(self.options.resource.as_path().into());
+      *build_result.build_info_mut().dependencies.context_mut() = context_dependencies;
     }
 
-    Ok(BoxModule::new(self).with_dependencies(
-      dependencies.into_iter().map(Into::into).collect(),
-      blocks.into_iter().map(Into::into).collect(),
-    ))
+    Ok(BoxModule::new(self))
   }
 
   // #[tracing::instrument("ContextModule::code_generation", skip_all, fields(identifier = ?self.identifier()))]
@@ -1599,12 +1538,6 @@ impl Module for ContextModule {
 }
 
 impl_empty_diagnosable_trait!(ContextModule);
-
-impl Identifiable for ContextModule {
-  fn identifier(&self) -> Identifier {
-    self.identifier
-  }
-}
 
 fn create_identifier(options: &ContextModuleOptions, resource: Option<&str>) -> Identifier {
   let mut id = resource
@@ -1650,17 +1583,7 @@ fn create_identifier(options: &ContextModuleOptions, resource: Option<&str>) -> 
       .map(ReferencedSpecifier::to_identifier_string)
       .join(", ");
   }
-  if let Some(import) = &options.context_options.glob_import {
-    id += "|globImport: ";
-    id += import;
-  }
-  if options.context_options.glob_exhaustive {
-    id += "|globExhaustive";
-  }
-  append_context_identifier(&mut id, &options.context_options, "|context: ");
-  if !options.context_options.glob_case_sensitive {
-    id += "|globCaseInsensitive";
-  }
+  append_glob_options(&mut id, &options.context_options, '|');
 
   if let Some(GroupOptions::ChunkGroup(group)) = &options.context_options.group_options {
     if let Some(chunk_name) = &group.name {
@@ -1699,13 +1622,28 @@ fn create_identifier(options: &ContextModuleOptions, resource: Option<&str>) -> 
   id.into()
 }
 
-fn append_context_identifier(id: &mut String, options: &ContextOptions, prefix: &str) {
-  if !matches!(options.pattern, ContextModulePattern::Glob(_)) {
-    return;
-  }
-  let Some(context) = context_identifier(&options.compiler_context, &options.context) else {
+fn append_glob_options(id: &mut String, options: &ContextOptions, separator: char) {
+  let Some(glob) = &options.glob else {
     return;
   };
-  id.push_str(prefix);
-  id.push_str(&context);
+  if let Some(import) = &glob.import {
+    id.push(separator);
+    id.push_str("globImport: ");
+    id.push_str(import);
+  }
+  if glob.exhaustive {
+    id.push(separator);
+    id.push_str("globExhaustive");
+  }
+  if matches!(options.pattern, ContextModulePattern::Glob(_))
+    && let Some(context) = context_identifier(&glob.compiler_context, &glob.context)
+  {
+    id.push(separator);
+    id.push_str("context: ");
+    id.push_str(&context);
+  }
+  if !glob.case_sensitive {
+    id.push(separator);
+    id.push_str("globCaseInsensitive");
+  }
 }

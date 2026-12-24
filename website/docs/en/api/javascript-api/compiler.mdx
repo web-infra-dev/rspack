@@ -359,7 +359,7 @@ class ExamplePlugin {
 
 Or access `compiler.target` in a custom loader:
 
-```js title="my-loader.js"
+```js filename="my-loader.js"
 export default function myLoader(source) {
   const options = this.getOptions();
   const compilerTarget = this._compiler.target ?? {};
@@ -408,9 +408,9 @@ Get the proxy object used for reading from the file system, which has optimizati
 
 ### outputFileSystem
 
-- **Type:** `OutputFileSystem`
+- **Type:** `OutputFileSystem | null`
 
-Get the proxy object used for writing to the file system, `fs` by default.
+By default, `compiler.outputFileSystem` returns `node:fs` in Node.js and Rust writes assets directly to disk, but you can set it to `null` to disable writes.
 
 <Collapse>
   <CollapsePanel
@@ -605,9 +605,9 @@ Set the proxy object used for reading from the file system for each compiler.
 
 <Badge text="WriteOnly" type="info" />
 
-- **Type:** `OutputFileSystem`
+- **Type:** `OutputFileSystem | null`
 
-Set the proxy object used for writing from the file system for each compiler.
+Set the [output file system](#outputfilesystem) for every compiler.
 
 <Collapse>
   <CollapsePanel

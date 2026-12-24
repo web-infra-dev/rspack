@@ -4,8 +4,14 @@ mod sharing;
 
 use rspack_hash::{RspackHash, RspackHasher};
 
-#[rspack_cacheable::cacheable]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+pub(crate) fn push_identifier_component(key: &mut String, value: &str) {
+  key.push_str(rspack_util::itoa::Buffer::new().format(value.len()));
+  key.push(':');
+  key.push_str(value);
+}
+
+#[rspack_cacheable::cacheable(hashable)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum ShareScope {
   Single(String),
@@ -15,8 +21,36 @@ pub enum ShareScope {
 impl ShareScope {
   pub fn key(&self) -> String {
     match self {
-      ShareScope::Single(s) => s.clone(),
-      ShareScope::Multiple(v) => v.join("|"),
+      ShareScope::Single(scope) => scope.clone(),
+      ShareScope::Multiple(scopes) => scopes.join("|"),
+    }
+  }
+
+  /// Stable, collision-free representation for internal module identifiers.
+  /// Runtime and display values must continue to use [`Self::scopes`] or [`Self::key`].
+  pub(crate) fn identifier_key(&self) -> String {
+    let mut key = String::new();
+    match self {
+      ShareScope::Single(scope) => {
+        key.push('s');
+        push_identifier_component(&mut key, scope);
+      }
+      ShareScope::Multiple(scopes) => {
+        key.push('m');
+        key.push_str(rspack_util::itoa::Buffer::new().format(scopes.len()));
+        key.push(':');
+        for scope in scopes {
+          push_identifier_component(&mut key, scope);
+        }
+      }
+    }
+    key
+  }
+
+  pub(crate) fn identifier_fragment(&self) -> String {
+    match self {
+      ShareScope::Single(scope) => format!("({scope})"),
+      ShareScope::Multiple(_) => format!("[{}]", self.identifier_key()),
     }
   }
 
@@ -35,6 +69,38 @@ impl ShareScope {
   }
 }
 
+/// Cloned to key independent provider, consumer, and export-usage maps with the same identity.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct SharedIdentity {
+  pub(crate) share_scope: ShareScope,
+  pub(crate) share_key: String,
+  pub(crate) layer: Option<String>,
+}
+
+impl SharedIdentity {
+  pub(crate) fn new(share_scope: &ShareScope, share_key: &str, layer: Option<&str>) -> Self {
+    Self {
+      share_scope: share_scope.clone(),
+      share_key: share_key.to_string(),
+      layer: layer.map(str::to_string),
+    }
+  }
+
+  pub(crate) fn identifier_key(&self) -> String {
+    let mut key = String::new();
+    push_identifier_component(&mut key, &self.share_scope.identifier_key());
+    match &self.layer {
+      Some(layer) => {
+        key.push('l');
+        push_identifier_component(&mut key, layer);
+      }
+      None => key.push('n'),
+    }
+    push_identifier_component(&mut key, &self.share_key);
+    key
+  }
+}
+
 impl RspackHash for ShareScope {
   fn hash(&self, state: &mut RspackHasher) {
     match self {
@@ -45,49 +111,89 @@ impl RspackHash for ShareScope {
 }
 
 pub use container::{
-  container_plugin::{ContainerPlugin, ContainerPluginOptions, ExposeOptions},
+  container_plugin::{
+    ContainerPlugin, ContainerPluginOptions, EnhancedContainerPluginOptions, EnhancedExposeOptions,
+    ExposeOptions,
+  },
   container_reference_plugin::{
     ContainerReferencePlugin, ContainerReferencePluginOptions, RemoteOptions,
   },
   embed_federation_runtime_module::EmbedFederationRuntimeModule,
   module_federation_runtime_plugin::{
-    ModuleFederationRuntimeExperimentsOptions, ModuleFederationRuntimePlugin,
-    ModuleFederationRuntimePluginOptions,
+    BundlerRuntimeExclusion, ModuleFederationRuntimeExperimentsOptions,
+    ModuleFederationRuntimePlugin, ModuleFederationRuntimePluginOptions,
   },
 };
 pub use manifest::{
-  ManifestExposeOption, ManifestSharedOption, ModuleFederationManifestPlugin,
-  ModuleFederationManifestPluginOptions, RemoteAliasTarget, StatsBuildInfo,
+  EnhancedManifestExposeOption, EnhancedManifestSharedOption,
+  EnhancedModuleFederationManifestPluginOptions, ManifestExposeOption, ManifestSharedOption,
+  ModuleFederationManifestPlugin, ModuleFederationManifestPluginOptions, RemoteAliasTarget,
+  StatsBuildInfo,
 };
 pub use sharing::{
-  collect_shared_entry_plugin::{CollectSharedEntryPlugin, CollectSharedEntryPluginOptions},
+  collect_shared_entry_plugin::{
+    CollectSharedEntryPlugin, CollectSharedEntryPluginOptions,
+    EnhancedCollectSharedEntryPluginOptions,
+  },
   consume_shared_module::ConsumeSharedModule,
   consume_shared_plugin::{
     ConsumeOptions, ConsumeSharedPlugin, ConsumeSharedPluginOptions, ConsumeVersion,
+    EnhancedConsumeOptions, EnhancedConsumeSharedPluginOptions,
   },
   provide_shared_module::ProvideSharedModule,
-  provide_shared_plugin::{ProvideOptions, ProvideSharedPlugin, ProvideVersion},
+  provide_shared_plugin::{
+    EnhancedProvideOptions, ProvideOptions, ProvideSharedPlugin, ProvideVersion,
+  },
   share_runtime_module::{
     CodeGenerationDataShareInit, DataInitStage, ShareInitData, ShareRuntimeModule,
   },
   share_runtime_plugin::ShareRuntimePlugin,
-  shared_container_plugin::{SharedContainerPlugin, SharedContainerPluginOptions},
+  shared_container_plugin::{
+    EnhancedSharedContainerPluginOptions, SharedContainerPlugin, SharedContainerPluginOptions,
+  },
   shared_used_exports_optimizer_plugin::{
-    OptimizeSharedConfig, SharedUsedExportsOptimizerPlugin, SharedUsedExportsOptimizerPluginOptions,
+    EnhancedOptimizeSharedConfig, EnhancedSharedUsedExportsOptimizerPluginOptions,
+    OptimizeSharedConfig, SharedUsedExportsOptimizerPlugin,
+    SharedUsedExportsOptimizerPluginOptions,
   },
 };
 
 mod utils {
-  use std::fmt;
-
   use rspack_core::{
-    Compilation, ModuleCodeTemplate, RuntimeCodeTemplate, RuntimeGlobals, RuntimeGlobalsRenderMode,
-    RuntimeVariable, runtime_mode::RuntimeMode,
+    ChunkUkey, Compilation, DependencyType, ModuleCodeTemplate, RuntimeCodeTemplate,
+    RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable, runtime_mode::RuntimeMode,
   };
-  use serde::Serialize;
+  pub use rspack_util::json_stringify;
 
-  pub fn json_stringify<T: ?Sized + Serialize + fmt::Debug>(v: &T) -> String {
-    simd_json::to_string(v).unwrap_or_else(|e| panic!("{e}: {v:?} should able to json stringify"))
+  #[inline]
+  pub fn has_federation_runtime(compilation: &Compilation, chunk: &ChunkUkey) -> bool {
+    let mg = compilation.get_module_graph();
+    let artifact = &compilation.build_chunk_graph_artifact;
+    let mut saw_runtime_module = false;
+    let mut chunk_runtime = None;
+
+    for dep in &compilation.global_entry.include_dependencies {
+      if mg.dependency_by_id(dep).dependency_type() != &DependencyType::FederationRuntime {
+        continue;
+      }
+      let Some(module) = mg.module_identifier_by_dependency_id(dep) else {
+        continue;
+      };
+      saw_runtime_module = true;
+      if artifact.chunk_graph.is_module_in_chunk(module, *chunk) {
+        return true;
+      }
+      let target_runtime =
+        chunk_runtime.get_or_insert_with(|| artifact.chunk_by_ukey.expect_get(chunk).runtime());
+      for module_chunk in artifact.chunk_graph.get_module_chunks(*module) {
+        let runtime = artifact.chunk_by_ukey.expect_get(module_chunk).runtime();
+        if target_runtime.iter().any(|r| runtime.contains(r)) {
+          return true;
+        }
+      }
+    }
+
+    !saw_runtime_module
   }
 
   pub fn module_identifier_namespace(runtime_mode: RuntimeMode) -> &'static str {

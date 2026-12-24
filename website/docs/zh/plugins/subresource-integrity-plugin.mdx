@@ -42,13 +42,13 @@ Import map 的完整性校验需要 Chrome 127+、Firefox 138+ 或 Safari 18+。
 
 可以从 `@rspack/core` 中导入：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { SubresourceIntegrityPlugin } from '@rspack/core';
 ```
 
 或
 
-```js title="rspack.config.cjs"
+```js filename="rspack.config.cjs"
 const { SubresourceIntegrityPlugin } = require('@rspack/core');
 ```
 
@@ -56,7 +56,7 @@ const { SubresourceIntegrityPlugin } = require('@rspack/core');
 
 为了确保 SRI 正常工作，需要配置 [output.crossOriginLoading](/config/output#outputcrossoriginloading) 选项：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { SubresourceIntegrityPlugin } from '@rspack/core';
 
 export default {
@@ -73,7 +73,7 @@ export default {
 
 SubresourceIntegrityPlugin 默认会与 [`HtmlRspackPlugin`](/plugins/html-rspack-plugin) 交互：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { SubresourceIntegrityPlugin, HtmlRspackPlugin } from '@rspack/core';
 
 export default {
@@ -83,7 +83,7 @@ export default {
 
 如果使用 [`html-webpack-plugin`](https://github.com/jantimon/html-webpack-plugin)，需要在 `htmlPlugin` 选项中指定其路径：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import HtmlWebpackPlugin from 'html-webpack-plugin';
 import { SubresourceIntegrityPlugin } from '@rspack/core';
 
@@ -104,7 +104,7 @@ export default {
 
 对于 [`HtmlRspackPlugin`](/plugins/html-rspack-plugin)，模板的语法与标准 `.ejs` 稍有不同（参考[文档](/plugins/html-rspack-plugin#模板语法)），可以这样注入属性：
 
-```ejs title="index.ejs"
+```ejs filename="index.ejs"
 <% for src in htmlRspackPlugin.files.js { %>
   <script src="<%= htmlRspackPlugin.files.js[index] %>"
     integrity="<%= htmlRspackPlugin.files.jsIntegrity[index] %>"
@@ -123,7 +123,7 @@ export default {
 
 对于 [`html-webpack-plugin`](https://github.com/jantimon/html-webpack-plugin)，可以这样注入属性：
 
-```ejs title="index.ejs"
+```ejs filename="index.ejs"
 <% for (let index in htmlWebpackPlugin.files.js) { %>
   <script
     src="<%= htmlWebpackPlugin.files.js[index] %>"

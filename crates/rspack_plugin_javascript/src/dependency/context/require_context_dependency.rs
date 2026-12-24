@@ -79,10 +79,6 @@ impl ContextDependency for RequireContextDependency {
     &self.options
   }
 
-  fn get_context(&self) -> Option<&str> {
-    None
-  }
-
   fn resource_identifier(&self) -> &str {
     &self.resource_identifier
   }
@@ -113,7 +109,6 @@ impl DependencyCodeGeneration for RequireContextDependency {
 
 impl AsModuleDependency for RequireContextDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct RequireContextDependencyTemplate;
 

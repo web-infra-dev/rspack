@@ -14,7 +14,7 @@ This plugin is used to minify JavaScript files using [SWC](https://swc.rs/).
 
 Use this plugin via [optimization.minimizer](/config/optimization#optimizationminimizer):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -168,7 +168,7 @@ const defaultOptions = {
   ecma: 5, // or derived from Rspack's target configuration
   compress: {
     passes: 2,
-  }
+  },
   format: {
     comments: false,
   },

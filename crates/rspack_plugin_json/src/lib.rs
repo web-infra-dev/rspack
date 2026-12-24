@@ -9,7 +9,6 @@ use json::{
   number::Number,
   object::Object,
 };
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   BoxDependency, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, ExportsInfoArtifact,
   ExportsInfoData, GenerateContext, GeneratorOptions, Module, ModuleArgument, ModuleGraph,
@@ -26,14 +25,12 @@ use crate::json_exports_dependency::JsonExportsDependency;
 mod json_exports_dependency;
 mod utils;
 
-#[cacheable]
 #[derive(Debug)]
 struct JsonParserAndGenerator {
   pub exports_depth: u32,
   pub json_parse: bool,
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for JsonParserAndGenerator {
   fn source_types(&self, _module: &dyn Module, _module_graph: &ModuleGraph) -> &[SourceType] {
@@ -206,24 +203,41 @@ impl ParserAndGenerator for JsonParserAndGenerator {
         let is_js_object = final_json.is_object() || final_json.is_array();
         let final_json_string = final_json.dump();
         let json_str = utils::escape_json(&final_json_string);
-        let json_expr = if self.json_parse && is_js_object && json_str.len() > 20 {
-          Cow::Owned(format!(
-            "/*#__PURE__*/JSON.parse('{}')",
-            json_str.cow_replace('\\', r"\\").cow_replace('\'', r"\'")
-          ))
-        } else {
-          json_str.cow_replace("\"__proto__\":", "[\"__proto__\"]:")
-        };
-        let content = if let Some(scope) = concatenation_scope {
+        let (declaration, name, assignment) = if let Some(scope) = concatenation_scope {
           scope.register_namespace_export(NAMESPACE_OBJECT_EXPORT);
-          format!("var {NAMESPACE_OBJECT_EXPORT} = {json_expr}")
+          ("var ", NAMESPACE_OBJECT_EXPORT, " = ")
         } else {
-          format!(
-            r#"{}.exports = {json_expr}"#,
+          (
+            "",
             generate_context
               .runtime_template
-              .render_module_argument(ModuleArgument::Module)
+              .render_module_argument(ModuleArgument::Module),
+            ".exports = ",
           )
+        };
+        let content = if self.json_parse && is_js_object && json_str.len() > 20 {
+          [
+            declaration,
+            name,
+            assignment,
+            "/*#__PURE__*/JSON.parse('",
+            json_str
+              .cow_replace('\\', r"\\")
+              .cow_replace('\'', r"\'")
+              .as_ref(),
+            "')",
+          ]
+          .concat()
+        } else {
+          [
+            declaration,
+            name,
+            assignment,
+            json_str
+              .cow_replace("\"__proto__\":", "[\"__proto__\"]:")
+              .as_ref(),
+          ]
+          .concat()
         };
         Ok(RawStringSource::from(content).boxed())
       }

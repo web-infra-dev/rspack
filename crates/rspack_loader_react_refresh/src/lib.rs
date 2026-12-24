@@ -1,39 +1,38 @@
 mod plugin;
 
+use std::borrow::Cow;
+
 pub use plugin::ReactRefreshLoaderPlugin;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::RunnerContext;
 use rspack_error::Result;
 use rspack_loader_runner::{Identifier, Loader, LoaderContext};
 
-#[cacheable]
 pub struct ReactRefreshLoader {
-  identifier: Identifier,
+  request: Identifier,
 }
 
 impl Default for ReactRefreshLoader {
   fn default() -> Self {
     Self {
-      identifier: REACT_REFRESH_LOADER_IDENTIFIER.into(),
+      request: REACT_REFRESH_LOADER_REQUEST.into(),
     }
   }
 }
 
 impl ReactRefreshLoader {
   /// Panics:
-  /// Panics if `identifier` passed in is not starting with `builtin:react-refresh-loader`.
-  pub fn with_identifier(mut self, identifier: Identifier) -> Self {
-    debug_assert!(identifier.starts_with(REACT_REFRESH_LOADER_IDENTIFIER));
-    self.identifier = identifier;
+  /// Panics if `request` passed in is not starting with `builtin:react-refresh-loader`.
+  pub fn with_request(mut self, request: Identifier) -> Self {
+    debug_assert!(request.starts_with(REACT_REFRESH_LOADER_REQUEST));
+    self.request = request;
     self
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for ReactRefreshLoader {
-  fn identifier(&self) -> Identifier {
-    self.identifier
+  fn request(&self) -> Cow<'_, str> {
+    Cow::Borrowed(self.request.as_str())
   }
 
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -42,7 +41,7 @@ impl Loader<RunnerContext> for ReactRefreshLoader {
     };
     let supports_arrow_function = loader_context
       .context
-      .options
+      .options()
       .output
       .environment
       .supports_arrow_function();
@@ -69,4 +68,4 @@ Promise.resolve().then(function() { $ReactRefreshRuntime$.refresh(__webpack_modu
   }
 }
 
-pub const REACT_REFRESH_LOADER_IDENTIFIER: &str = "builtin:react-refresh-loader";
+pub const REACT_REFRESH_LOADER_REQUEST: &str = "builtin:react-refresh-loader";

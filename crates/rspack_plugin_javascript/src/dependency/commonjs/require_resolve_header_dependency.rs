@@ -48,7 +48,6 @@ impl DependencyCodeGeneration for RequireResolveHeaderDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct RequireResolveHeaderDependencyTemplate;
 

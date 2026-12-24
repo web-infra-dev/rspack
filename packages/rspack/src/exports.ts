@@ -13,6 +13,11 @@ export type {
 } from './Compilation';
 export { Compilation } from './Compilation';
 export { Compiler, type CompilerHooks } from './Compiler';
+export {
+  type GlobalOptions,
+  setGlobalOptions,
+  type WorkerPoolOptions,
+} from './globalOptions';
 export type { MultiCompilerOptions, MultiRspackOptions } from './MultiCompiler';
 export { MultiCompiler } from './MultiCompiler';
 export { rspackVersion, version };
@@ -263,7 +268,6 @@ interface Webworker {
 export const webworker: Webworker = { WebWorkerTemplatePlugin };
 
 import {
-  CssChunkingPlugin,
   LimitChunkCountPlugin,
   RealContentHashPlugin,
   RemoveDuplicateModulesPlugin,
@@ -294,13 +298,17 @@ export type { ModuleFederationPluginOptions } from './container/ModuleFederation
 
 import { ModuleFederationPluginV1 } from './container/ModuleFederationPluginV1';
 
-export type { ModuleFederationPluginV1Options } from './container/ModuleFederationPluginV1';
+export type {
+  EnhancedModuleFederationPluginV1Options,
+  ModuleFederationPluginV1Options,
+} from './container/ModuleFederationPluginV1';
 
 import { ContainerPlugin } from './container/ContainerPlugin';
 import { ContainerReferencePlugin } from './container/ContainerReferencePlugin';
 
 export type {
   ContainerPluginOptions,
+  EnhancedContainerPluginOptions,
   Exposes,
   ExposesConfig,
   ExposesItem,
@@ -333,6 +341,7 @@ export type {
   ConsumesConfig,
   ConsumesItem,
   ConsumesObject,
+  EnhancedConsumeSharedPluginOptions,
 } from './sharing/ConsumeSharedPlugin';
 export type {
   ProvideSharedPluginOptions,
@@ -445,7 +454,6 @@ interface Experiments {
     async: typeof resolveAsync;
     sync: typeof resolveSync;
   };
-  CssChunkingPlugin: typeof CssChunkingPlugin;
   createNativePlugin: typeof createNativePlugin;
   VirtualModulesPlugin: typeof VirtualModulesPlugin;
   ids: {
@@ -499,7 +507,6 @@ export const experiments: Experiments = {
     async: resolveAsync,
     sync: resolveSync,
   },
-  CssChunkingPlugin,
   createNativePlugin,
   VirtualModulesPlugin,
   ids: {

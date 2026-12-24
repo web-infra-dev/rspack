@@ -1,11 +1,11 @@
-use std::{fmt::Debug, io, path::PathBuf, sync::Arc};
+use std::{fmt::Debug, io, sync::Arc};
 
 use async_trait::async_trait;
 use cow_utils::CowUtils;
 use napi::bindgen_prelude::Buffer;
 use rspack_error::{Result, error};
 use rspack_fs::{FsResultToIoResultExt, WritableFileSystem};
-use rspack_paths::Utf8Path;
+use rspack_paths::{Utf8Path, Utf8PathBuf};
 use rspack_util::{
   base64, current_time,
   fx_hash::{FxDashMap, FxHashMap},
@@ -79,7 +79,7 @@ pub enum FetchResultType {
 
 #[derive(Debug)]
 pub struct HttpCache {
-  cache_location: Option<PathBuf>,
+  cache_location: Option<Utf8PathBuf>,
   lockfile_cache: LockfileCache,
   filesystem: Arc<dyn WritableFileSystem + Send + Sync>,
   http_client: Arc<dyn HttpClient>,
@@ -94,8 +94,8 @@ impl HttpCache {
     filesystem: Arc<dyn WritableFileSystem + Send + Sync>,
     http_client: Arc<dyn HttpClient>,
   ) -> Self {
-    let cache_location = cache_location.map(PathBuf::from);
-    let lockfile_path = lockfile_location.map(PathBuf::from);
+    let cache_location = cache_location.map(Utf8PathBuf::from);
+    let lockfile_path = lockfile_location.map(Utf8PathBuf::from);
     HttpCache {
       cache_location,
       lockfile_cache: LockfileCache::new(lockfile_path, filesystem.clone()),
@@ -378,10 +378,9 @@ impl HttpCache {
   async fn read_from_cache(&self, entry: &LockfileEntry) -> Result<Option<ContentFetchResult>> {
     if let Some(cache_location) = &self.cache_location {
       let cache_key = self.get_cache_key(&entry.resolved);
-      let cache_path_buf = cache_location.join(&cache_key);
-      let cache_path = Utf8Path::from_path(&cache_path_buf).expect("Invalid cache path");
+      let cache_path = cache_location.join(&cache_key);
 
-      match self.filesystem.read_file(cache_path).await.to_io_result() {
+      match self.filesystem.read_file(&cache_path).await.to_io_result() {
         Ok(content) => {
           let mut meta = self
             .fetch_metadata
@@ -420,18 +419,15 @@ impl HttpCache {
       let cache_key = self.get_cache_key(resource);
 
       // Create the full path to the cache file
-      let cache_path_buf = PathBuf::from(cache_location).join(&cache_key);
-      let cache_path = Utf8Path::from_path(&cache_path_buf).expect("Invalid cache path");
+      let cache_path = cache_location.join(&cache_key);
 
       // Create parent directories
       if let Some(parent) = cache_path.parent() {
-        let parent_path = parent.to_string();
-        let parent_utf8_path = Utf8Path::new(&parent_path);
-        self.filesystem.create_dir_all(parent_utf8_path).await?;
+        self.filesystem.create_dir_all(parent).await?;
       }
 
       // Write the cache file
-      self.filesystem.write(cache_path, content).await?;
+      self.filesystem.write(&cache_path, content).await?;
     }
     Ok(())
   }
@@ -456,8 +452,8 @@ impl HttpCache {
     let query = self.to_safe_path(url.query().unwrap_or(""));
 
     // Get extension using the Path functionality, just like webpack does
-    let path = std::path::Path::new(pathname.as_str());
-    let ext_opt = path.extension().and_then(|e| e.to_str());
+    let path = Utf8Path::new(pathname.as_str());
+    let ext_opt = path.extension();
 
     // Limit extension to 20 chars as webpack does
     let ext = if let Some(ext) = ext_opt {

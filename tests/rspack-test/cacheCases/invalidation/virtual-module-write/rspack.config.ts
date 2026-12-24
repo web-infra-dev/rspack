@@ -4,8 +4,6 @@ import { experiments } from '@rspack/core';
 let compilerIndex = 0;
 
 export default defineConfig({
-  mode: 'development',
-  cache: { type: 'persistent' },
   plugins: [
     definePlugin((compiler) => {
       const virtualModules = new experiments.VirtualModulesPlugin({

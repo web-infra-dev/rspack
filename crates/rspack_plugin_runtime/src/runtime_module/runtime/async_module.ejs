@@ -90,7 +90,7 @@
 			});
 		}
 		var promise = new Promise(<%- basicFunction("resolve") %> {
-			fn = <%- expressionFunction("resolve(getResult)", "") %>;
+			fn = <%- expressionFunction("queue || ((queue = []).d = 0), resolve(getResult)", "") %>;
 			fn.r = 0;
 			var fnQueue = <%- expressionFunction("q !== queue && !depQueues.has(q) && (depQueues.add(q), q && !q.d && (fn.r++, q.push(fn)))", "q") %>;
 			currentDeps.map(<%- expressionFunction("dep[rspackDefer] || dep[rspackQueues](fnQueue)", "dep") %>);

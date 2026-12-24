@@ -1,0 +1,14 @@
+# Case lazy-barrel-star-cycle: Step 0
+
+## Changed Files
+
+
+## Asset Files
+- Bundle: bundle.js
+- Bundle: d_js_lazy-compilation-proxy.chunk.CURRENT_HASH.js
+- Bundle: e_js_lazy-compilation-proxy.chunk.CURRENT_HASH.js
+
+## Manifest
+
+
+## Update

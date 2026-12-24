@@ -56,7 +56,7 @@ Network 面板中显示 HTTP 200，并不代表 chunk 已经加载成功。服�
 
 此时，可以通过 `output.publicPath` 直接指定资源的加载地址。例如，资源的访问路径是 `/assets/main.js`、`/assets/logo.png` 时：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   output: {
     publicPath: '/assets/',

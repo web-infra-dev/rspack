@@ -9,12 +9,8 @@ version.workspace = true
 [lints]
 workspace = true
 
-[package.metadata.cargo-shear]
-ignored = ["tracing"]
-
 [dependencies]
-rayon   = { workspace = true }
-tracing = { workspace = true }
+rayon = { workspace = true }
 
 rspack_collections = { workspace = true }
 rspack_core        = { workspace = true }

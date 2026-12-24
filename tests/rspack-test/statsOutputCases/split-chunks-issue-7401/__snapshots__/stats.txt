@@ -5,10 +5,10 @@ default:
   chunk (runtime: a) a.js (a) xx bytes [entry] [rendered]
     > ./a a
     ./a.js xx bytes [built] [code generated]
-  chunk (runtime: b) b.js (b) xx bytes (javascript) xx KiB (runtime) >{907}< [entry] [rendered]
-    > ./b b
-    ./b.js xx bytes [built] [code generated]
-  chunk (runtime: b) c.js (c) xx bytes <{364}> [rendered]
+  chunk (runtime: b) c.js (c) xx bytes <{r}> [rendered]
     > ./c ./b.js 1:1-42
     ./c.js xx bytes [built] [code generated]
+  chunk (runtime: b) b.js (b) xx bytes (javascript) xx KiB (runtime) >{h}< [entry] [rendered]
+    > ./b b
+    ./b.js xx bytes [built] [code generated]
   default (Rspack x.x.x) compiled successfully

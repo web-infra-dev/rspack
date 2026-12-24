@@ -6,8 +6,9 @@ use derive_more::Debug;
 use futures::future::join_all;
 use rspack_core::{
   ChunkGraph, ChunkInitFragments, ChunkUkey, Compilation,
-  CompilationAdditionalModuleRuntimeRequirements, CompilationParams, CompilerCompilation, Filename,
-  Module, ModuleIdentifier, PathData, Plugin, RuntimeCodeTemplate, RuntimeGlobals,
+  CompilationAdditionalModuleRuntimeRequirements, CompilationParams, CompilerCompilation,
+  ConcatenatedModule, Filename, Module, ModuleIdentifier, NormalModule, PathData, Plugin,
+  RuntimeCodeTemplate, RuntimeGlobals,
   rspack_sources::{BoxSource, MapOptions, RawStringSource, Source, SourceExt},
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
@@ -21,10 +22,13 @@ use rspack_util::{
   asset_condition::{AssetConditions, AssetConditionsObject, match_object},
   fx_hash::FxDashMap,
   json_stringify_str,
+  source_map::SourceMapKind,
 };
 
 use crate::{
-  ModuleFilenameTemplate, SourceMapDevToolPluginOptions, default_eval_module_filename_template,
+  ModuleFilenameTemplate, SourceMapDevToolModuleOptionsPlugin,
+  SourceMapDevToolModuleOptionsPluginOptions, SourceMapDevToolPluginOptions,
+  default_eval_module_filename_template,
   generate_debug_id::generate_debug_id,
   inline_source_map::{append_source_map_data_url, source_map_data_url_size_hint},
   module_filename_helpers::ModuleFilenameHelpers,
@@ -36,6 +40,7 @@ const EVAL_SOURCE_MAP_DEV_TOOL_PLUGIN_NAME: &str = "rspack.EvalSourceMapDevToolP
 #[plugin]
 #[derive(Debug)]
 pub struct EvalSourceMapDevToolPlugin {
+  source_map_kind: SourceMapKind,
   columns: bool,
   no_sources: bool,
   #[debug(skip)]
@@ -54,9 +59,11 @@ pub struct EvalSourceMapDevToolPlugin {
 
 impl EvalSourceMapDevToolPlugin {
   pub fn new(options: SourceMapDevToolPluginOptions) -> Self {
+    let source_map_kind = options.module_source_map_kind();
     let namespace = options.namespace.unwrap_or_default();
 
     Self::new_inner(
+      source_map_kind,
       options.columns,
       options.no_sources,
       options.module_filename_template,
@@ -120,19 +127,22 @@ async fn render_module_content(
   };
 
   if module
-    .as_normal_module()
+    .downcast_ref::<NormalModule>()
     .is_some_and(|m| !match_object(&condition_object, m.resource_resolved_data().resource()))
   {
     return Ok(());
   }
 
-  if module.as_concatenated_module().is_some_and(|c| {
-    let mg = compilation.get_module_graph();
-    let root_id = c.get_root();
-    mg.module_by_identifier(&root_id)
-      .and_then(|m| m.as_normal_module())
-      .is_some_and(|m| !match_object(&condition_object, m.resource_resolved_data().resource()))
-  }) {
+  if module
+    .downcast_ref::<ConcatenatedModule>()
+    .is_some_and(|c| {
+      let mg = compilation.get_module_graph();
+      let root_id = c.get_root();
+      mg.module_by_identifier(&root_id)
+        .and_then(|m| m.downcast_ref::<NormalModule>())
+        .is_some_and(|m| !match_object(&condition_object, m.resource_resolved_data().resource()))
+    })
+  {
     return Ok(());
   }
 
@@ -167,7 +177,7 @@ async fn render_module_content(
           .module_filename_template
           .as_ref()
           .unwrap_or(default_module_filename_template);
-        let module_filenames = match module_filename_template {
+        let mut module_filenames = match module_filename_template {
           ModuleFilenameTemplate::String(s) => modules
             .map(|source_reference| {
               ModuleFilenameHelpers::create_filename_of_string_template(
@@ -198,11 +208,7 @@ async fn render_module_content(
               .collect::<Result<Vec<_>>>()?
           }
         };
-        let module_filenames =
-          ModuleFilenameHelpers::replace_duplicates(module_filenames, |mut filename, _, n| {
-            filename.extend(std::iter::repeat_n('*', n));
-            filename
-          });
+        ModuleFilenameHelpers::deduplicate_filenames(&mut module_filenames);
         map.set_sources(module_filenames);
       }
 
@@ -241,11 +247,11 @@ async fn render_module_content(
       } else {
         module_id.to_owned()
       };
-      map.set_file(Some(map_file.clone().into()));
 
       if self.debug_ids {
         map.set_debug_id(Some(generate_debug_id(&map_file, source.as_bytes()).into()));
       }
+      map.set_file(Some(map_file.into()));
       let module_content = {
         const SOURCE_MAPPING_URL_PREFIX: &str = "\n//# sourceMappingURL=";
         const SOURCE_URL_PREFIX: &str = "\n//# sourceURL=webpack-internal:///";
@@ -269,17 +275,10 @@ async fn render_module_content(
         body.push_str(BODY_SUFFIX);
         json_stringify_str(&body)
       };
-      RawStringSource::from(format!(
-        "eval({});",
-        if compilation.options.output.trusted_types.is_some() {
-          format!(
-            "{}({})",
-            runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_SCRIPT),
-            module_content
-          )
-        } else {
-          module_content
-        }
+      RawStringSource::from(crate::render_eval(
+        &module_content,
+        runtime_template,
+        compilation.options.output.trusted_types.is_some(),
       ))
       .boxed()
     };
@@ -326,6 +325,11 @@ impl Plugin for EvalSourceMapDevToolPlugin {
   }
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
+    SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
+      source_map_kind: ctx.merge_module_source_map_kind(self.source_map_kind),
+    })
+    .apply(ctx)?;
+
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx
       .compilation_hooks

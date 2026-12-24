@@ -1,9 +1,6 @@
-import value from "./file";
+import value from "./toggle";
 
-it("should keep one compiler cache directory across versions", async () => {
-	expect(value).toBe(COMPILER_INDEX + 1);
-
-	if (COMPILER_INDEX < 2) {
-		await NEXT_START();
-	}
+it("should evict only unused cache entries after maxAge", async () => {
+	expect(value).toBe(COMPILER_INDEX === 1 ? "skip" : "cold");
+	if (COMPILER_INDEX < 2) await NEXT_START();
 });

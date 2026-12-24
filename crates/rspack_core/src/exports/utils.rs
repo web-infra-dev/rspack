@@ -11,8 +11,9 @@ use rspack_cacheable::{
 };
 use rspack_hash::RspackHasher;
 use rspack_intern::Atom;
-use rspack_util::{json_stringify, ryu_js};
+use rspack_util::{json_stringify_str, ryu_js};
 use rustc_hash::FxHashSet as HashSet;
+use smallvec::SmallVec;
 
 use crate::{DependencyId, property_access};
 
@@ -101,7 +102,7 @@ impl EvaluatedInlinableValue {
       Self::Undefined => "undefined".into(),
       Self::Boolean(v) => if *v { "true" } else { "false" }.into(),
       Self::Number(v) => ryu_js::format_number_literal(&mut number_buffer, *v).into(),
-      Self::String(v) => json_stringify(v.as_str()).into(),
+      Self::String(v) => json_stringify_str(v.as_str()).into(),
     };
     format!("({comment}{s})")
   }
@@ -162,9 +163,11 @@ impl InlinedUsedName {
   }
 }
 
+pub type UsedNamePath = SmallVec<[Atom; 2]>;
+
 #[derive(Debug, Clone)]
 pub enum UsedName {
-  Normal(Vec<Atom>),
+  Normal(UsedNamePath),
   Inlined(InlinedUsedName),
 }
 

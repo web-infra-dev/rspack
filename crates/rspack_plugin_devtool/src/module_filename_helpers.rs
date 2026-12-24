@@ -1,16 +1,16 @@
-use std::{borrow::Cow, cell::OnceCell, path::Path, sync::LazyLock};
+use std::{borrow::Cow, cell::OnceCell};
 
-use regex::Regex;
-use rspack_core::{ChunkGraph, Compilation, OutputOptions, contextify, runtime_mode::RuntimeMode};
+use rspack_core::{
+  ChunkGraph, Compilation, NormalModule, OutputOptions, contextify, runtime_mode::RuntimeMode,
+};
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_paths::Utf8Path;
+use rspack_paths::{Utf8Path, Utf8PathExt};
 use rspack_util::{
   identifier::{split_at_query_mark, split_resource},
   node_path::normalize_path_to_posix,
 };
 use rustc_hash::FxHashMap as HashMap;
-use sugar_path::SugarPath;
 
 use crate::{
   ModuleFilenameTemplateFn, ModuleFilenameTemplateFnCtx, SourceReference,
@@ -43,15 +43,12 @@ fn get_hash(text: &str, output_options: &OutputOptions) -> String {
 
 pub struct ModuleFilenameHelpers;
 
-static DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"^(webpack://|rspack://)\[namespace\]/\[resourcePath\]$")
-    .expect("failed to compile DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP regex")
-});
-
-fn default_resource_path_template_scheme(module_filename_template: &str) -> Option<&str> {
-  DEFAULT_RESOURCE_PATH_TEMPLATE_REGEXP
-    .captures(module_filename_template)
-    .and_then(|captures| captures.get(1).map(|scheme| scheme.as_str()))
+fn default_resource_path_template_scheme(module_filename_template: &str) -> Option<&'static str> {
+  match module_filename_template {
+    "webpack://[namespace]/[resourcePath]" => Some("webpack://"),
+    "rspack://[namespace]/[resourcePath]" => Some("rspack://"),
+    _ => None,
+  }
 }
 
 fn format_resource_path<'a>(path: &'a str, relative_to: Option<&Utf8Path>) -> Cow<'a, str> {
@@ -68,16 +65,13 @@ fn format_resource_path<'a>(path: &'a str, relative_to: Option<&Utf8Path>) -> Co
   let is_unc_path = path.starts_with(r"\\");
   let relative = relative_to
     .filter(|_| cfg!(windows) || (!windows_drive && !is_unc_path))
-    .map(|base| Path::new(path).relative(base));
-  let path = relative
-    .as_deref()
-    .map(Path::to_string_lossy)
-    .unwrap_or(Cow::Borrowed(path));
+    .map(|base| Utf8Path::new(path).relative(base));
+  let path = relative.as_deref().map_or(path, Utf8Path::as_str);
   // A path can remain absolute when it is on a different Windows share.
   let normalized = if path.starts_with("//") || path.starts_with(r"\\") {
-    path.into_owned()
+    path.to_owned()
   } else {
-    normalize_path_to_posix(Utf8Path::new(path.as_ref())).into_string()
+    normalize_path_to_posix(Utf8Path::new(path)).into_string()
   };
   Cow::Owned(normalized)
 }
@@ -138,7 +132,7 @@ impl ModuleFilenameHelpers {
         let short_identifier = module.readable_identifier(context).to_string();
         let identifier = contextify(context, module_identifier);
         // Readable identifiers may contain display-only prefixes such as `css `.
-        let resource_identifier = match module.as_normal_module() {
+        let resource_identifier = match module.downcast_ref::<NormalModule>() {
           Some(normal_module) => contextify(context, normal_module.user_request()),
           None => short_identifier.clone(),
         };
@@ -146,7 +140,7 @@ impl ModuleFilenameHelpers {
           ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module_identifier)
             .map_or_default(|s| s.to_string());
         let resolved_path = module
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
           .and_then(|module| module.resource_resolved_data().path());
         let absolute_resource_path = resolved_path.map_or_else(
           || module_identifier.rsplit('!').next().unwrap_or_default(),
@@ -297,37 +291,20 @@ impl ModuleFilenameHelpers {
     template_replace(module_filename_template, &ctx)
   }
 
-  pub fn replace_duplicates<F>(filenames: Vec<String>, mut fn_replace: F) -> Vec<String>
-  where
-    F: FnMut(String, usize, usize) -> String,
-  {
-    let mut count_map: HashMap<String, Vec<usize>> = HashMap::default();
-    let mut pos_map: HashMap<String, usize> = HashMap::default();
-
-    for (idx, item) in filenames.iter().enumerate() {
-      count_map.entry(item.clone()).or_default().push(idx);
-      pos_map.entry(item.clone()).or_insert(0);
+  pub fn deduplicate_filenames(filenames: &mut [String]) {
+    if filenames.len() < 2 {
+      return;
     }
 
-    filenames
-      .into_iter()
-      .enumerate()
-      .map(|(i, item)| {
-        let count = count_map
-          .get(&item)
-          .expect("should have a count entry in count_map");
-        if count.len() > 1 {
-          let pos = pos_map
-            .get_mut(&item)
-            .expect("should have a position entry in pos_map");
-          let result = fn_replace(item, i, *pos);
-          *pos += 1;
-          result
-        } else {
-          item
-        }
-      })
-      .collect()
+    let mut counts = HashMap::<&str, usize>::default();
+    for filename in filenames {
+      if let Some(count) = counts.get_mut(filename.as_str()) {
+        filename.extend(std::iter::repeat_n('*', *count));
+        *count += 1;
+      } else {
+        counts.insert(filename, 1);
+      }
+    }
   }
 
   fn create_module_filename_template_string_ctx<'a>(
@@ -450,7 +427,7 @@ impl<'a> ModuleFilenameTemplateStringCtx<'a> {
           .module_by_identifier(module_identifier)
           .expect("source reference should resolve to a module");
         if let Some(resource) = module
-          .as_normal_module()
+          .downcast_ref::<NormalModule>()
           .map(|module| module.resource_resolved_data())
           .filter(|resource| resource.path().is_some())
         {
@@ -533,7 +510,7 @@ impl<'a> ModuleFilenameTemplateStringCtx<'a> {
             .unwrap_or_else(|| {
               panic!("failed to find a module for the given identifier '{module_identifier}'")
             });
-          match module.as_normal_module() {
+          match module.downcast_ref::<NormalModule>() {
             Some(normal_module) => Cow::Owned(contextify(context, normal_module.user_request())),
             None => module.readable_identifier(context),
           }

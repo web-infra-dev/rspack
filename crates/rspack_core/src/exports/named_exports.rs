@@ -1,43 +1,49 @@
-use std::collections::BTreeMap;
-
 use either::Either;
 use rspack_intern::Atom;
+use rspack_util::fx_hash::FxIndexMap;
 use smallvec::SmallVec;
 
 use super::ExportInfoData;
 
 /// Named exports of one module.
 ///
-/// Small modules keep their exports in an array sorted by name, which avoids
-/// the BTreeMap node allocation (11 * size_of::<ExportInfoData>(), about 1.4 KiB
-/// before the struct was shrunk) that used to dominate the exports info
-/// artifact. Inserting into that array memmoves the trailing entries, which is
-/// free at a handful of exports but quadratic for a module with thousands of
-/// them (a CSS module exposes one class per export, inserted in source order),
-/// so once a module outgrows [`INLINE_EXPORTS`] the entries move back into a
-/// BTreeMap. Both variants iterate in key order.
-///
-/// Lookups in the inline variant scan linearly: Atom equality is a raw word
-/// comparison (plus a hash comparison for non-inline atoms), which is cheaper
-/// than the string comparisons of a binary search at this size. Keys are
-/// unique, so the result is the same.
+/// Small modules keep up to [`INLINE_EXPORTS`] entries in a sorted `SmallVec`
+/// (with 0..=1 entries stored completely inline and zero heap allocation).
+/// Lookups scan linearly using `Atom` equality (word/pointer comparison without
+/// `memcmp`). Once a module exceeds [`INLINE_EXPORTS`], entries spill to a
+/// boxed [`FxIndexMap`] for `O(1)` hash-indexed lookups while keeping the enum
+/// size unchanged. Both variants iterate in ascending key order by default.
 #[derive(Debug, Clone)]
 pub enum NamedExports {
   Inline(SmallVec<[(Atom, ExportInfoData); 1]>),
-  Spilled(BTreeMap<Atom, ExportInfoData>),
+  Spilled(Box<FxIndexMap<Atom, ExportInfoData>>),
 }
 
 /// Number of exports kept in the sorted inline vector before spilling to a
-/// BTreeMap.
-const INLINE_EXPORTS: usize = 16;
+/// boxed [`FxIndexMap`].
+const INLINE_EXPORTS: usize = 8;
 
 impl Default for NamedExports {
+  #[inline]
   fn default() -> Self {
     Self::Inline(SmallVec::new())
   }
 }
 
 impl NamedExports {
+  fn spill_from_inline(
+    exports: &mut SmallVec<[(Atom, ExportInfoData); 1]>,
+    extra_name: Atom,
+    extra_info: ExportInfoData,
+  ) -> FxIndexMap<Atom, ExportInfoData> {
+    let mut map = FxIndexMap::with_capacity_and_hasher(exports.len() + 1, Default::default());
+    for (key, value) in exports.drain(..) {
+      map.insert(key, value);
+    }
+    map.insert(extra_name, extra_info);
+    map
+  }
+
   #[inline]
   pub fn len(&self) -> usize {
     match self {
@@ -74,22 +80,74 @@ impl NamedExports {
     }
   }
 
-  pub fn insert(&mut self, name: Atom, info: ExportInfoData) -> Option<ExportInfoData> {
-    if let Self::Inline(exports) = self
-      && exports.len() >= INLINE_EXPORTS
-      && exports.binary_search_by(|(key, _)| key.cmp(&name)).is_err()
-    {
-      let spilled: BTreeMap<Atom, ExportInfoData> = exports.drain(..).collect();
-      *self = Self::Spilled(spilled);
-    }
+  #[inline]
+  pub fn get_or_insert_with(
+    &mut self,
+    name: &Atom,
+    f: impl FnOnce() -> ExportInfoData,
+  ) -> &mut ExportInfoData {
     match self {
-      Self::Inline(exports) => match exports.binary_search_by(|(key, _)| key.cmp(&name)) {
-        Ok(index) => Some(std::mem::replace(&mut exports[index].1, info)),
-        Err(index) => {
-          exports.insert(index, (name, info));
-          None
+      Self::Inline(exports) => {
+        if let Some(index) = exports.iter().position(|(key, _)| key == name) {
+          let Self::Inline(exports) = self else {
+            unreachable!()
+          };
+          return &mut exports[index].1;
         }
-      },
+        if exports.len() < INLINE_EXPORTS {
+          let insert_idx = exports
+            .binary_search_by(|(key, _)| key.cmp(name))
+            .expect_err("absent key must not match binary search");
+          exports.insert(insert_idx, (name.clone(), f()));
+          let Self::Inline(exports) = self else {
+            unreachable!()
+          };
+          return &mut exports[insert_idx].1;
+        }
+        let spilled = Box::new(Self::spill_from_inline(exports, name.clone(), f()));
+        let last_index = spilled.len() - 1;
+        *self = Self::Spilled(spilled);
+        let Self::Spilled(spilled) = self else {
+          unreachable!()
+        };
+        spilled
+          .get_index_mut(last_index)
+          .expect("newly inserted entry must exist")
+          .1
+      }
+      Self::Spilled(exports) => {
+        if let Some(index) = exports.get_index_of(name) {
+          return exports
+            .get_index_mut(index)
+            .expect("index returned by get_index_of must exist")
+            .1;
+        }
+        let (index, _) = exports.insert_full(name.clone(), f());
+        exports
+          .get_index_mut(index)
+          .expect("just inserted entry must exist")
+          .1
+      }
+    }
+  }
+
+  pub fn insert(&mut self, name: Atom, info: ExportInfoData) -> Option<ExportInfoData> {
+    match self {
+      Self::Inline(exports) => {
+        if let Some(index) = exports.iter().position(|(key, _)| *key == name) {
+          return Some(std::mem::replace(&mut exports[index].1, info));
+        }
+        if exports.len() < INLINE_EXPORTS {
+          let insert_idx = exports
+            .binary_search_by(|(key, _)| key.cmp(&name))
+            .expect_err("absent key must not match binary search");
+          exports.insert(insert_idx, (name, info));
+          return None;
+        }
+        let spilled = Box::new(Self::spill_from_inline(exports, name, info));
+        *self = Self::Spilled(spilled);
+        None
+      }
       Self::Spilled(exports) => exports.insert(name, info),
     }
   }
@@ -97,11 +155,11 @@ impl NamedExports {
   #[inline]
   pub fn remove(&mut self, name: &Atom) -> Option<ExportInfoData> {
     match self {
-      Self::Inline(exports) => match exports.binary_search_by(|(key, _)| key.cmp(name)) {
-        Ok(index) => Some(exports.remove(index).1),
-        Err(_) => None,
-      },
-      Self::Spilled(exports) => exports.remove(name),
+      Self::Inline(exports) => exports
+        .iter()
+        .position(|(key, _)| key == name)
+        .map(|index| exports.remove(index).1),
+      Self::Spilled(exports) => exports.swap_remove(name),
     }
   }
 
@@ -116,19 +174,34 @@ impl NamedExports {
   pub fn iter(&self) -> impl Iterator<Item = (&Atom, &ExportInfoData)> {
     match self {
       Self::Inline(exports) => Either::Left(exports.iter().map(|(key, info)| (key, info))),
-      Self::Spilled(exports) => Either::Right(exports.iter()),
+      Self::Spilled(exports) => {
+        let mut entries: Vec<(&Atom, &ExportInfoData)> = exports.iter().collect();
+        entries.sort_unstable_by_key(|(a, _)| *a);
+        Either::Right(entries.into_iter())
+      }
     }
   }
 
   pub fn iter_mut(&mut self) -> impl Iterator<Item = (&Atom, &mut ExportInfoData)> {
     match self {
       Self::Inline(exports) => Either::Left(exports.iter_mut().map(|(key, info)| (&*key, info))),
-      Self::Spilled(exports) => Either::Right(exports.iter_mut()),
+      Self::Spilled(exports) => {
+        exports.sort_unstable_keys();
+        Either::Right(exports.iter_mut())
+      }
     }
   }
 
   pub fn values(&self) -> impl Iterator<Item = &ExportInfoData> {
     self.iter().map(|(_, info)| info)
+  }
+
+  /// Skip allocating and sorting spilled entries for order-independent checks.
+  pub(super) fn values_unordered(&self) -> impl Iterator<Item = &ExportInfoData> {
+    match self {
+      Self::Inline(exports) => Either::Left(exports.iter().map(|(_, info)| info)),
+      Self::Spilled(exports) => Either::Right(exports.values()),
+    }
   }
 
   pub fn values_mut(&mut self) -> impl Iterator<Item = &mut ExportInfoData> {

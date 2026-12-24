@@ -76,6 +76,7 @@ mod fs_node;
 mod html;
 mod identifier;
 mod js_helpers;
+mod js_tasks;
 mod location;
 mod logging;
 mod module;
@@ -107,6 +108,7 @@ mod symbols;
 mod trace_event;
 mod utils;
 mod virtual_modules;
+mod weak_ref_registry;
 
 use std::{
   cell::RefCell,
@@ -117,11 +119,11 @@ use std::{
 use napi::{CallContext, bindgen_prelude::*};
 pub use raw_options::{CustomPluginBuilder, register_custom_plugin};
 use rspack_core::{
-  Compilation, CompilationId, CompilerId, CompilerPlatform, DependencyRef, EntryOptions,
-  ModuleIdentifier, Plugin, PluginExt,
+  Compilation, CompilationId, CompilerId, CompilerPlatform, DependencyRef, ModuleIdentifier,
+  Plugin, PluginExt,
 };
 use rspack_error::Diagnostic;
-use rspack_fs::{IntermediateFileSystem, NativeFileSystem, ReadableFileSystem};
+use rspack_fs::{NativeFileSystem, NoopFileSystem, ReadableFileSystem, WritableFileSystem};
 use rspack_tasks::{CURRENT_COMPILER_CONTEXT, CompilerContext, within_compiler_context_sync};
 use rustc_hash::{FxHashMap, FxHashSet};
 use swc_core::common::util::take::Take;
@@ -153,6 +155,7 @@ use crate::{
   virtual_modules::{
     JsVirtualFileStore, TrieVirtualFileStore, VirtualFileStore, VirtualFileSystem,
   },
+  weak_ref_registry::WeakRefRegistry,
 };
 
 // Export expected @rspack/core version
@@ -161,41 +164,38 @@ use crate::{
 #[napi]
 pub const EXPECTED_RSPACK_CORE_VERSION: &str = rspack_workspace::rspack_pkg_version!();
 
+/// @internal
+#[napi(string_enum)]
+pub enum OutputFileSystemKind {
+  #[napi(value = "NativeFileSystem")]
+  Native,
+  #[napi(value = "NoopFileSystem")]
+  Noop,
+}
+
 thread_local! {
-  static COMPILER_REFERENCES: RefCell<FxHashMap<CompilerId, WeakReference<JsCompiler>>> = Default::default();
+  static COMPILER_REFERENCES: WeakRefRegistry<CompilerId, JsCompiler> = WeakRefRegistry::new("Compiler");
 }
 
 pub(crate) fn upgrade_compiler(
   env: &Env,
   compiler_id: CompilerId,
 ) -> napi::Result<Reference<JsCompiler>> {
-  let weak = COMPILER_REFERENCES.with(|references| references.borrow().get(&compiler_id).cloned());
-  let owner = weak
-    .map(|reference| reference.upgrade(*env))
-    .transpose()?
-    .flatten()
-    .ok_or_else(|| napi::Error::from_reason(format!(
-      "Unable to access compiler with id = {compiler_id:?}. The Compiler has been garbage collected by JavaScript."
-    )))?;
   // Pin for the active binding call: N-API allocations may otherwise collect the owner
   // while a native-backed wrapper, which stores only its id, is still reachable.
-  Ok(owner)
+  COMPILER_REFERENCES.with(|references| {
+    references.upgrade_or_err(env, &compiler_id, || {
+      format!("Unable to access compiler with id = {compiler_id:?}")
+    })
+  })
 }
 
 pub(crate) fn with_compilation<R>(
   compilation_id: CompilationId,
   f: impl FnOnce(&Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  let compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
-    let references = ref_cell.borrow();
-    references
-      .values()
-      .find(|reference| {
-        reference
-          .get()
-          .is_some_and(|compiler| compiler.compiler.compilation.id() == compilation_id)
-      })
-      .cloned()
+  let compiler_reference = COMPILER_REFERENCES.with(|references| {
+    references.find(|compiler| compiler.compiler.compilation.id() == compilation_id)
   });
 
   let Some(compiler) = compiler_reference
@@ -214,16 +214,8 @@ pub(crate) fn with_compilation_mut<R>(
   compilation_id: CompilationId,
   f: impl FnOnce(&mut Compilation) -> napi::Result<R>,
 ) -> napi::Result<R> {
-  let mut compiler_reference = COMPILER_REFERENCES.with(|ref_cell| {
-    let references = ref_cell.borrow();
-    references
-      .values()
-      .find(|reference| {
-        reference
-          .get()
-          .is_some_and(|compiler| compiler.compiler.compilation.id() == compilation_id)
-      })
-      .cloned()
+  let mut compiler_reference = COMPILER_REFERENCES.with(|references| {
+    references.find(|compiler| compiler.compiler.compilation.id() == compilation_id)
   });
 
   let Some(compiler) = compiler_reference
@@ -272,7 +264,7 @@ impl JsCompiler {
   #[allow(clippy::too_many_arguments)]
   #[napi(
     constructor,
-    ts_args_type = "compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers"
+    ts_args_type = "compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: OutputFileSystemKind | ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers, ownerThreadId: number"
   )]
   pub fn new(
     env: Env,
@@ -281,7 +273,7 @@ impl JsCompiler {
     raw_options: Unknown<'static>,
     raw_builtin_plugins: Unknown<'static>,
     raw_register_js_taps: Unknown<'static>,
-    output_filesystem: ThreadsafeNodeFS,
+    output_filesystem: Either<OutputFileSystemKind, ThreadsafeNodeFS>,
     intermediate_filesystem: Option<ThreadsafeNodeFS>,
     input_filesystem: Option<ThreadsafeNodeFS>,
     mut resolver_factory_reference: Reference<JsResolverFactory>,
@@ -290,6 +282,7 @@ impl JsCompiler {
     raw_infrastructure_log_callback: Unknown<'static>,
     cache: Reference<JsCache>,
     js_helpers: JsHelpers<'_>,
+    owner_thread_id: u32,
   ) -> Result<Self> {
     tracing::info!(name:"rspack_version", version = rspack_workspace::rspack_pkg_version!());
 
@@ -342,7 +335,8 @@ impl JsCompiler {
       plugins.push(js_cleanup_plugin.boxed());
 
       for bp in builtin_plugins {
-        compiler_scoped_tsfn_manager.scope(|| bp.append_to(env, &mut this, &mut plugins))?;
+        compiler_scoped_tsfn_manager
+          .scope(|| bp.append_to(env, &mut this, owner_thread_id, &mut plugins))?;
       }
 
       let pnp = options.resolve.pnp.unwrap_or(false);
@@ -355,7 +349,7 @@ impl JsCompiler {
       let mut input_file_system: Arc<dyn ReadableFileSystem> = input_filesystem
         .and_then(|fs| {
           use_input_fs.and_then(|use_input_file_system| {
-            let node_fs = NodeFileSystem::new(fs).expect("Failed to create readable filesystem");
+            let node_fs = NodeFileSystem::new(fs);
 
             match use_input_file_system {
               WithFalse::False => None,
@@ -396,24 +390,31 @@ impl JsCompiler {
       let resolver_factory = resolver_factory_reference.get_resolver_factory();
       let loader_resolver_factory = resolver_factory_reference.get_loader_resolver_factory();
 
-      let intermediate_filesystem: Arc<dyn IntermediateFileSystem> =
+      let intermediate_filesystem: Arc<dyn WritableFileSystem> =
         if let Some(fs) = intermediate_filesystem {
-          Arc::new(NodeFileSystem::new(fs).to_napi_result_with_message(|e| {
-            format!("Failed to create intermediate filesystem: {e}")
-          })?)
+          Arc::new(NodeFileSystem::new(fs))
         } else {
           Arc::new(NativeFileSystem::new(false))
         };
 
       let platform = Arc::new(CompilerPlatform::from(platform));
-      let output_filesystem = Arc::new(
-        NodeFileSystem::new(output_filesystem)
-          .to_napi_result_with_message(|e| format!("Failed to create writable filesystem: {e}"))?,
-      );
+      let output_filesystem: Arc<dyn WritableFileSystem> = match output_filesystem {
+        Either::A(OutputFileSystemKind::Native) => {
+          if cfg!(target_family = "wasm") {
+            return Err(Error::new(
+              Status::InvalidArg,
+              "Native output filesystem is unavailable on this target",
+            ));
+          }
+          Arc::new(NativeFileSystem::new(false))
+        }
+        Either::A(OutputFileSystemKind::Noop) => Arc::new(NoopFileSystem),
+        Either::B(fs) => Arc::new(NodeFileSystem::new(fs)),
+      };
       let cache = cache.get_or_initialize(
         &compiler_options,
         input_file_system.clone(),
-        infrastructure_log_sink.clone(),
+        infrastructure_log_sink,
       );
 
       let rspack = rspack_core::Compiler::new(
@@ -429,7 +430,6 @@ impl JsCompiler {
         Some(compiler_context.clone()),
         platform,
         cache,
-        infrastructure_log_sink,
       );
 
       Ok(Self {
@@ -464,14 +464,17 @@ impl JsCompiler {
     reference: Reference<JsCompiler>,
     f: Function<'static>,
   ) -> Result<(), ErrorCode> {
+    let infrastructure_log_dispatcher = self.infrastructure_log_dispatcher.clone();
     unsafe {
       self.run(&env, reference, |compiler, guard| {
         callbackify(
           f,
           async move {
-            compiler.build().await.map_err(|error| {
+            let result = compiler.build().await.map_err(|error| {
               CallbackError::from_diagnostic(error, compiler.options.stats.colors)
-            })?;
+            });
+            infrastructure_log_dispatcher.flush().await;
+            result?;
             tracing::debug!("build ok");
             Ok(())
           },
@@ -493,12 +496,13 @@ impl JsCompiler {
     removed_files: Vec<String>,
     f: Function<'static>,
   ) -> Result<(), ErrorCode> {
+    let infrastructure_log_dispatcher = self.infrastructure_log_dispatcher.clone();
     unsafe {
       self.run(&env, reference, |compiler, guard| {
         callbackify(
           f,
           async move {
-            compiler
+            let result = compiler
               .rebuild(
                 changed_files.into_iter().collect::<FxHashSet<_>>(),
                 removed_files.into_iter().collect::<FxHashSet<_>>(),
@@ -506,7 +510,9 @@ impl JsCompiler {
               .await
               .map_err(|error| {
                 CallbackError::from_diagnostic(error, compiler.options.stats.colors)
-              })?;
+              });
+            infrastructure_log_dispatcher.flush().await;
+            result?;
             tracing::debug!("rebuild ok");
             Ok(())
           },
@@ -573,6 +579,11 @@ impl JsCompiler {
   pub fn get_compiler_id(&self) -> External<CompilerId> {
     External::new(self.compiler.id())
   }
+
+  #[napi(ts_args_type = "id: CompilerId", ts_return_type = "JsCompiler | null")]
+  pub fn get_by_id<'env>(env: &'env Env, id: u32) -> Result<Option<Object<'env>>> {
+    COMPILER_REFERENCES.with(|references| references.get_object(env, &CompilerId::from_u32(id)))
+  }
 }
 
 struct RunGuard {
@@ -623,8 +634,7 @@ impl JsCompiler {
     };
 
     let weak_reference = reference.downgrade();
-    COMPILER_REFERENCES.with(|ref_cell| {
-      let mut references = ref_cell.borrow_mut();
+    COMPILER_REFERENCES.with(|references| {
       references.insert(compiler.id(), weak_reference);
     });
 
@@ -658,8 +668,7 @@ impl ObjectFinalize for JsCompiler {
   fn finalize(mut self, _env: Env) -> Result<()> {
     let compiler_id = self.compiler.id();
 
-    COMPILER_REFERENCES.with(|ref_cell| {
-      let mut references = ref_cell.borrow_mut();
+    COMPILER_REFERENCES.with(|references| {
       references.remove(&compiler_id);
     });
 

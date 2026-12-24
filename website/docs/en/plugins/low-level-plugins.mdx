@@ -38,7 +38,7 @@ The [`externalsPresets.electron`](/config/externals#externalspresetselectron), [
 
 For a regular Electron application, prefer the corresponding [target](/config/target):
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'electron-main',
   entry: './src/main.js',
@@ -79,7 +79,7 @@ new rspack.node.NodeTargetPlugin();
 
 For a regular Node.js application, prefer the `node` target:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   entry: './src/index.js',
@@ -106,7 +106,7 @@ new rspack.DynamicEntryPlugin(context, entry);
 
 The direct API receives normalized entry descriptions, so each `import` value is an array:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 const context = process.cwd();
@@ -166,7 +166,7 @@ The supported built-in types are `'jsonp'`, `'import-scripts'`, `'require'`, `'a
 
 Direct application is useful when a dynamic entry selects a type that Rspack cannot discover while normalizing the configuration:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -195,11 +195,11 @@ new rspack.library.EnableLibraryPlugin(type);
 
 The following dynamic entry selects the `'var'` library type and enables it explicitly because Rspack cannot inspect a function entry during configuration normalization:
 
-```js title="src/index.js"
+```js filename="src/index.js"
 export const add = (a, b) => a + b;
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -221,38 +221,12 @@ For a regular library build, prefer [`output.library`](/config/output#outputlibr
 ### EnableWasmLoadingPlugin \{#enable-wasm-loading-plugin}
 
 ```js
-new rspack.wasm.EnableWasmLoadingPlugin(type);
+new rspack.wasm.EnableWasmLoadingPlugin('fetch');
 ```
 
-`EnableWasmLoadingPlugin` enables the Rspack runtime modules required by a WebAssembly loading type. Rspack normally applies it for the types collected in [`output.enabledWasmLoadingTypes`](/config/output#outputenabledwasmloadingtypes).
+`EnableWasmLoadingPlugin` enables a WebAssembly loading type. Supported types are `'fetch'`, `'async-node'`, and `'universal'`.
 
-The supported types are `'fetch'`, `'async-node'`, and `'universal'`.
-
-The following example sets `output.wasmLoading` to `false` to disable automatic setup, then directly applies `EnableWasmLoadingPlugin` to install the Rspack runtime code for `'fetch'` loading:
-
-```js title="src/index.js"
-import { add } from './add.wasm';
-
-console.log(add(1, 2));
-```
-
-```js title="rspack.config.mjs"
-import { rspack } from '@rspack/core';
-
-export default {
-  target: 'web',
-  entry: './src/index.js',
-  experiments: {
-    asyncWebAssembly: true,
-  },
-  output: {
-    wasmLoading: false,
-  },
-  plugins: [new rspack.wasm.EnableWasmLoadingPlugin('fetch')],
-};
-```
-
-For a regular build, prefer [`output.wasmLoading`](/config/output#outputwasmloading), which automatically enables the selected type.
+Rspack automatically applies this plugin for each type in [`output.enabledWasmLoadingTypes`](/config/output#outputenabledwasmloadingtypes). If a dynamic entry needs an additional type, you can enable it manually with this plugin.
 
 ### EvalDevToolModulePlugin
 
@@ -264,7 +238,7 @@ new rspack.EvalDevToolModulePlugin(options);
 
 The following configuration applies it directly and uses `dashboard` as the source URL namespace:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -286,33 +260,9 @@ The `moduleFilenameTemplate` and `sourceUrlComment` options can customize the ge
 new rspack.web.FetchCompileAsyncWasmPlugin();
 ```
 
-`FetchCompileAsyncWasmPlugin` adds Rspack runtime code that fetches and compiles asynchronous WebAssembly modules in the browser. `EnableWasmLoadingPlugin('fetch')` applies this implementation internally.
+`FetchCompileAsyncWasmPlugin` adds runtime code to fetch and compile asynchronous WebAssembly modules for chunks whose `wasmLoading` is `'fetch'`.
 
-This example disables automatic WebAssembly loading setup and installs the fetch implementation directly:
-
-```js title="src/index.js"
-import { add } from './add.wasm';
-
-console.log(add(1, 2));
-```
-
-```js title="rspack.config.mjs"
-import { rspack } from '@rspack/core';
-
-export default {
-  target: 'web',
-  entry: './src/index.js',
-  experiments: {
-    asyncWebAssembly: true,
-  },
-  output: {
-    wasmLoading: false,
-  },
-  plugins: [new rspack.web.FetchCompileAsyncWasmPlugin()],
-};
-```
-
-For a regular web build, prefer `output.wasmLoading: 'fetch'`, which automatically enables the same WebAssembly loading code in the Rspack runtime.
+`EnableWasmLoadingPlugin('fetch')` applies this plugin internally.
 
 ### JsonpTemplatePlugin \{#jsonp-template-plugin}
 
@@ -324,20 +274,20 @@ new rspack.web.JsonpTemplatePlugin();
 
 The following browser entry creates an asynchronous chunk:
 
-```js title="src/browser-child.js"
+```js filename="src/browser-child.js"
 document.querySelector('button').addEventListener('click', async () => {
   const { message } = await import('./message.js');
   console.log(message);
 });
 ```
 
-```js title="src/message.js"
+```js filename="src/message.js"
 export const message = 'Hello from the child compiler';
 ```
 
 This configuration creates a child compiler and applies `JsonpTemplatePlugin` directly:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'web',
   entry: {},
@@ -391,7 +341,7 @@ When `asyncChunkLoading` is `true`, the plugin uses `'async-node'` chunk loading
 
 The following Node.js entry creates an asynchronous chunk:
 
-```js title="src/node-child.js"
+```js filename="src/node-child.js"
 async function main() {
   const { run } = await import('./task.js');
   run();
@@ -400,7 +350,7 @@ async function main() {
 main();
 ```
 
-```js title="src/task.js"
+```js filename="src/task.js"
 export function run() {
   console.log('Task completed');
 }
@@ -408,7 +358,7 @@ export function run() {
 
 This configuration creates a child compiler and applies `NodeTemplatePlugin` directly:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'node',
   entry: {},
@@ -455,20 +405,20 @@ new rspack.webworker.WebWorkerTemplatePlugin();
 
 The following worker creates an asynchronous chunk:
 
-```js title="src/worker-child.js"
+```js filename="src/worker-child.js"
 self.onmessage = async ({ data }) => {
   const { double } = await import('./math.js');
   self.postMessage(double(data));
 };
 ```
 
-```js title="src/math.js"
+```js filename="src/math.js"
 export const double = (value) => value * 2;
 ```
 
 This configuration creates a child compiler and applies `WebWorkerTemplatePlugin` directly:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   target: 'webworker',
   entry: {},
@@ -519,7 +469,7 @@ new rspack.LoaderOptionsPlugin(options);
 
 This loader reads a custom `message` property from its context:
 
-```js title="loaders/message-loader.cjs"
+```js filename="loaders/message-loader.cjs"
 module.exports = function () {
   return `export default ${JSON.stringify(this.message)};`;
 };
@@ -527,7 +477,7 @@ module.exports = function () {
 
 The plugin provides that property only while processing `.message` files:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -561,7 +511,7 @@ new rspack.LoaderTargetPlugin(target);
 
 The following loader replaces its input with the target it observes:
 
-```js title="loaders/target-loader.cjs"
+```js filename="loaders/target-loader.cjs"
 module.exports = function () {
   return `console.log(${JSON.stringify(this.target)});`;
 };
@@ -569,7 +519,7 @@ module.exports = function () {
 
 Although the build target is `web`, this plugin makes the loader receive `'node'`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {
@@ -603,7 +553,7 @@ new rspack.container.ContainerPlugin(options);
 
 This configuration emits `remoteEntry.js` and exposes `src/Button.js` as `./Button`:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { container } from '@rspack/core';
 
 export default {
@@ -630,7 +580,7 @@ new rspack.container.ContainerReferencePlugin(options);
 
 With the following configuration, an import such as `import('catalog/Button')` loads `./Button` from the remote container:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { container } from '@rspack/core';
 
 export default {
@@ -656,7 +606,7 @@ new rspack.sharing.ConsumeSharedPlugin(options);
 
 This example consumes `react` as a singleton from the default share scope and falls back to the locally installed package without checking its version:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { sharing } from '@rspack/core';
 
 export default {
@@ -685,7 +635,7 @@ new rspack.sharing.ProvideSharedPlugin(options);
 
 The shorthand form below provides the locally installed `react` package under the `react` share key and infers its version from the package metadata:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { sharing } from '@rspack/core';
 
 export default {
@@ -707,7 +657,7 @@ new rspack.sharing.SharePlugin(options);
 
 This example provides the local `react` package as a fallback and consumes a singleton instance from the default share scope:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { sharing } from '@rspack/core';
 
 export default {
@@ -743,13 +693,13 @@ new rspack.sharing.TreeShakingSharedPlugin(options);
 
 Direct application is mainly intended for deployment integrations that perform a secondary build. It must be combined with a sharing plugin so `TreeShakingSharedPlugin` can collect the shared modules to build:
 
-```js title="src/index.js"
+```js filename="src/index.js"
 import { add } from 'lodash-es';
 
 console.log(add(1, 2));
 ```
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { sharing } from '@rspack/core';
 
 const shared = {
@@ -791,7 +741,7 @@ new rspack.experiments.RemoveDuplicateModulesPlugin();
 
 In this example, both entries import the same `src/shared.js` module. Disabling `splitChunks` makes `RemoveDuplicateModulesPlugin` responsible for extracting that duplicated module:
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 import { rspack } from '@rspack/core';
 
 export default {

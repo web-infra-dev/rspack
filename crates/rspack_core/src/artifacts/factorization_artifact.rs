@@ -1,14 +1,14 @@
-use rspack_cacheable::cacheable;
+use std::collections::hash_map::Entry;
+
 use rspack_error::Diagnostic;
 use rspack_paths::{InternedPathList, InternedPathSet};
 use rustc_hash::FxHashMap;
 
-use crate::DependencyId;
+use crate::{DependencyId, DependencyIdList};
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct FactorizeInfo {
-  related_dep_ids: Vec<DependencyId>,
+  related_dep_ids: DependencyIdList,
   file_dependencies: InternedPathList,
   context_dependencies: InternedPathList,
   missing_dependencies: InternedPathList,
@@ -18,7 +18,7 @@ pub struct FactorizeInfo {
 impl FactorizeInfo {
   pub fn new(
     diagnostics: Vec<Diagnostic>,
-    related_dep_ids: Vec<DependencyId>,
+    related_dep_ids: DependencyIdList,
     file_dependencies: InternedPathSet,
     context_dependencies: InternedPathSet,
     missing_dependencies: InternedPathSet,
@@ -29,9 +29,9 @@ impl FactorizeInfo {
     );
     Self {
       related_dep_ids,
-      file_dependencies: InternedPathList::from_vec(file_dependencies.into_iter().collect()),
-      context_dependencies: InternedPathList::from_vec(context_dependencies.into_iter().collect()),
-      missing_dependencies: InternedPathList::from_vec(missing_dependencies.into_iter().collect()),
+      file_dependencies: file_dependencies.into_iter().collect(),
+      context_dependencies: context_dependencies.into_iter().collect(),
+      missing_dependencies: missing_dependencies.into_iter().collect(),
       diagnostics,
     }
   }
@@ -74,12 +74,11 @@ pub(crate) struct FactorizationArtifact {
 impl FactorizationArtifact {
   pub(crate) fn insert(&mut self, info: FactorizeInfo) {
     let owner_dep_id = info.owner_dep_id();
-
-    if let Some(previous) = self.infos.remove(&owner_dep_id) {
-      for dep_id in previous.related_dep_ids() {
-        self.dependency_owners.remove(dep_id);
-      }
-    }
+    let entry = self.infos.entry(owner_dep_id);
+    debug_assert!(
+      matches!(entry, Entry::Vacant(_)),
+      "record_factorization should revoke the previous factorization before inserting"
+    );
 
     for dep_id in info.related_dep_ids() {
       let previous_owner = self.dependency_owners.insert(*dep_id, owner_dep_id);
@@ -88,16 +87,12 @@ impl FactorizationArtifact {
         "dependency should only belong to one factorization"
       );
     }
-    self.infos.insert(owner_dep_id, info);
+    entry.insert_entry(info);
   }
 
   pub(crate) fn get(&self, dep_id: &DependencyId) -> Option<&FactorizeInfo> {
     let owner_dep_id = self.dependency_owners.get(dep_id)?;
     self.infos.get(owner_dep_id)
-  }
-
-  pub(crate) fn get_by_owner(&self, dep_id: &DependencyId) -> Option<&FactorizeInfo> {
-    self.infos.get(dep_id)
   }
 
   pub(crate) fn revoke(&mut self, dep_id: &DependencyId) -> Option<(DependencyId, FactorizeInfo)> {
@@ -110,9 +105,5 @@ impl FactorizationArtifact {
       self.dependency_owners.remove(related_dep_id);
     }
     Some((owner_dep_id, info))
-  }
-
-  pub(crate) fn iter(&self) -> impl Iterator<Item = (DependencyId, &FactorizeInfo)> {
-    self.infos.iter().map(|(dep_id, info)| (*dep_id, info))
   }
 }

@@ -1,5 +1,7 @@
 import binding from '@rspack/binding';
+import { commitCustomFieldsToRust } from '../BuildInfo';
 import { tryRunOrWebpackError } from '../lib/HookWebpackError';
+import { hasParallelCompiler } from '../loader-runner/parallel';
 import type { Module } from '../Module';
 import {
   __from_binding_runtime_globals,
@@ -12,6 +14,7 @@ import {
 } from '../RuntimeGlobals';
 import { createRenderedRuntimeModule } from '../RuntimeModule';
 import { createHash } from '../util/createHash';
+import { MODULE_BUILD_INFO_SYMBOL } from '../util/symbols';
 import type { CreatePartialRegisters } from './types';
 
 export class CodeGenerationResult {
@@ -175,8 +178,16 @@ export const createCompilationHooksRegisters: CreatePartialRegisters<
       },
 
       function (queried) {
-        return function (module: Module) {
-          return queried.call(module);
+        return function (module: Module, hasParallelLoaders: boolean) {
+          const result = queried.call(module);
+          if (
+            hasParallelLoaders &&
+            hasParallelCompiler(getCompiler()) &&
+            Object.hasOwn(module, MODULE_BUILD_INFO_SYMBOL)
+          ) {
+            commitCustomFieldsToRust(module.buildInfo, true);
+          }
+          return result;
         };
       },
     ),
@@ -314,11 +325,11 @@ export const createCompilationHooksRegisters: CreatePartialRegisters<
             const executeResult = moduleRequireFn(entry);
             getCompiler()
               .__internal__get_module_execution_results_map()
-              .set(id, executeResult);
+              .set(id, { ok: true, exports: executeResult });
           } catch (e) {
             getCompiler()
               .__internal__get_module_execution_results_map()
-              .set(id, e);
+              .set(id, { ok: false, error: e });
             throw e;
           }
         };

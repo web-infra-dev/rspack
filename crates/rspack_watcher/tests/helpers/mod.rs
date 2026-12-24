@@ -1,16 +1,17 @@
 #![allow(clippy::unwrap_used)]
 
+pub mod snapshot;
+
 use std::{
   mem::ManuallyDrop,
-  path::PathBuf,
   sync::{
     Arc, Condvar, Mutex,
     mpsc::{Receiver, Sender},
   },
-  time::SystemTime,
+  time::{Duration, Instant, SystemTime},
 };
 
-use rspack_paths::{InternedPath, Utf8PathBuf};
+use rspack_paths::{AssertUtf8, InternedPath, Utf8PathBuf};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, TimeInfoEntries, TimeInfoEntry,
@@ -25,7 +26,7 @@ pub struct TestHelper {
   ///
   /// on macOS, TempDir::path() returns a path with symlink (/var -> /private/var),
   /// which causes issues when matching paths. Therefore, we use the canonicalized path.
-  canonicalized_temp_dir: PathBuf,
+  canonicalized_temp_dir: Utf8PathBuf,
   /// File system watcher instance
   watcher: Arc<RwLock<FsWatcher>>,
 }
@@ -137,7 +138,7 @@ impl TestHelper {
   /// Creates a new `TestHelper` instance
   pub fn new(watcher: impl FnOnce() -> FsWatcher) -> Self {
     let temp_dir = TempDir::new().expect("Failed to create temp dir");
-    let canonicalized_temp_dir = temp_dir.path().canonicalize().unwrap();
+    let canonicalized_temp_dir = temp_dir.path().canonicalize().unwrap().assert_utf8();
     let watcher = watcher();
     Self {
       temp_dir: ManuallyDrop::new(temp_dir),
@@ -147,7 +148,7 @@ impl TestHelper {
   }
 
   pub fn join(&self, name: &str) -> Utf8PathBuf {
-    Utf8PathBuf::from(self.canonicalized_temp_dir.join(name).to_str().unwrap())
+    self.canonicalized_temp_dir.join(name)
   }
 
   pub fn file(&self, name: &str) {
@@ -225,17 +226,63 @@ impl TestHelper {
     self.watcher.blocking_read().collect_time_info_entries()
   }
 
+  /// Raw callbacks precede the aggregate that contains their dependency.
+  pub fn wait_for_change(
+    &self,
+    rx: &Receiver<Event>,
+    source: &str,
+    dependency: &str,
+    ready: impl Fn(Option<&TimeInfoEntry>) -> bool,
+  ) {
+    let source = self.join(source);
+    let dependency = self.join(dependency);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut saw_source = false;
+    let mut last = None;
+    loop {
+      match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Event::Changed(ChangedEvent::Changed(path))) if path == source.as_str() => {
+          saw_source = true;
+        }
+        Ok(Event::Aggregated(batch)) => {
+          if saw_source && batch.changed_files.contains(dependency.as_str()) {
+            let (files, _) = self.collect_time_info_entries();
+            if ready(snapshot::entry(&files, &source)) {
+              return;
+            }
+          }
+          saw_source = false;
+          last = Some(batch);
+        }
+        Ok(_) => {}
+        Err(err) => panic!(
+          "waiting for {source} to change {dependency}: {err}, last batch {last:?}, snapshot {:?}",
+          self.collect_time_info_entries()
+        ),
+      }
+    }
+  }
+
+  pub fn wait_for_snapshot(
+    &self,
+    ready: impl Fn(&TimeInfoEntries, &TimeInfoEntries) -> bool,
+  ) -> (TimeInfoEntries, TimeInfoEntries) {
+    let watcher = self.watcher.blocking_read();
+    TOKIO_RUNTIME.block_on(snapshot::wait_for_snapshot(&watcher, ready))
+  }
+
+  // Explicit file subscriptions can be stat'ed on demand. Include an unregistered
+  // sibling when the next operation depends on the directory scan.
+  pub fn wait_for_files(&self, names: &[&str]) -> (TimeInfoEntries, TimeInfoEntries) {
+    let paths = names.iter().map(|name| self.join(name)).collect::<Vec<_>>();
+    self.wait_for_snapshot(|files, _| paths.iter().all(|path| snapshot::has_file(files, path)))
+  }
+
   /// The entry recorded for `name` (relative to the temporary directory) in
   /// `entries`, panicking when the path was never reported.
   pub fn time_info_entry<'a>(&self, entries: &'a TimeInfoEntries, name: &str) -> &'a TimeInfoEntry {
     let path = self.join(name);
-    entries
-      .iter()
-      .find(|(entry_path, _)| entry_path == path.as_str())
-      .map_or_else(
-        || panic!("no time-info entry for {path}"),
-        |(_, entry)| entry,
-      )
+    snapshot::entry(entries, &path).unwrap_or_else(|| panic!("no time-info entry for {path}"))
   }
 
   /// Watches the specified files, directories, and missing paths.
@@ -288,11 +335,11 @@ impl TestHelper {
       ($expr:expr) => {{
         let left = $expr
           .0
-          .map(|p| InternedPath::from(self.canonicalized_temp_dir.join(p)))
+          .map(|p| InternedPath::from(self.canonicalized_temp_dir.join(p.as_path())))
           .collect::<Vec<_>>();
         let right = $expr
           .1
-          .map(|p| InternedPath::from(self.canonicalized_temp_dir.join(p)))
+          .map(|p| InternedPath::from(self.canonicalized_temp_dir.join(p.as_path())))
           .collect::<Vec<_>>();
         (left, right)
       }};

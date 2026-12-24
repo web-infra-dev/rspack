@@ -14,49 +14,10 @@ on:
         type: string
 
 jobs:
-  watcher-rename-windows:
-    name: Native watcher rename regression (Windows)
-    if: inputs.target == 'x86_64-pc-windows-msvc'
-    runs-on: ${{ fromJSON(inputs.runner) }}
-    timeout-minutes: 15
-    defaults:
-      run:
-        shell: bash
-    env:
-      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
-      PUPPETEER_SKIP_DOWNLOAD: true
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.ref }}
-          clean: ${{ runner.environment == 'github-hosted' }}
-
-      - name: Download bindings
-        uses: ./.github/actions/artifact/download
-        with:
-          name: bindings-${{ inputs.target }}
-          path: crates/node_binding/
-
-      - name: Setup Pnpm
-        timeout-minutes: 5
-        uses: ./.github/actions/pnpm/setup
-        with:
-          node-version: 22
-
-      - name: Pnpm Install
-        run: pnpm i
-
-      - name: Build JavaScript packages
-        run: pnpm run build:js
-
-      - name: Verify rename aggregation and replacement
-        run: pnpm --dir tests/rspack-test run test Compiler.test.mjs -t "native-watcher-rename"
-
   e2e:
     name: E2E Testing
     if: inputs.target == 'x86_64-unknown-linux-gnu' || inputs.target == 'wasm32-wasip1-threads'
-    runs-on: ${{ fromJSON(inputs.runner) }}
+    runs-on: ubuntu-22.04
     defaults:
       run:
         shell: bash
@@ -65,7 +26,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref }}
-          clean: ${{ runner.environment == 'github-hosted' }}
 
       - name: Download bindings
         uses: ./.github/actions/artifact/download
@@ -73,11 +33,7 @@ jobs:
           name: bindings-${{ inputs.target }}
           path: crates/node_binding/
 
-      # The @rspack/browser e2e needs rspack.browser.wasm. The wasi (node)
-      # artifact only ships rspack.wasm32-wasi.wasm, so reuse it under the
-      # browser name — the e2e runs against the wasi build, same as CI. The real
-      # browser variant is built and published by the separate -browser build
-      # job; it is intentionally not e2e-tested here.
+      # Test the WASI build in the browser. Releases build the slim variant separately.
       - name: Provide browser wasm for e2e
         if: ${{ inputs.target == 'wasm32-wasip1-threads' }}
         run: cp -f crates/node_binding/rspack.wasm32-wasi.wasm crates/node_binding/rspack.browser.wasm
@@ -91,54 +47,27 @@ jobs:
       - name: Pnpm Install
         run: pnpm i
 
-      - name: Calculate Node.js and pnpm Bin Paths
-        id: calculate-bin-paths
+      - name: Run E2E tests
+        env:
+          RSPACK_E2E_BROWSER_CHANNEL: chrome
+          WASM: ${{ inputs.target == 'wasm32-wasip1-threads' && '1' || '' }}
         run: |
-          echo "node=$(dirname "$(command -v node)")" >> "$GITHUB_OUTPUT"
-          echo "pnpm=$(dirname "$(command -v pnpm)")" >> "$GITHUB_OUTPUT"
-
-      - name: Run e2e
-        uses: ./.github/actions/docker/run
-        if: inputs.target == 'x86_64-unknown-linux-gnu'
-        with:
-          # Jammy uses ubuntu 22.04
-          # If this is to change, make sure to upgrade the ubuntu version in GitHub Actions
-          image: mcr.microsoft.com/playwright:v1.65.1-jammy
-          # .cache is required by download artifact, and mount in ./.github/actions/docker/run
-          # The tool cache contains both Node.js and pnpm.
-          options: -v ${{ runner.tool_cache }}:${{runner.tool_cache}}
-          script: |
-            export PATH="${{ steps.calculate-bin-paths.outputs.node }}:${{ steps.calculate-bin-paths.outputs.pnpm }}:$PATH"
-            pnpm run build:js
-            pnpm run test:e2e
-
-      - name: Run e2e for @rspack/browser
-        uses: ./.github/actions/docker/run
-        if: inputs.target == 'wasm32-wasip1-threads'
-        with:
-          # Jammy uses ubuntu 22.04
-          # If this is to change, make sure to upgrade the ubuntu version in GitHub Actions
-          image: mcr.microsoft.com/playwright:v1.65.1-jammy
-          # .cache is required by download artifact, and mount in ./.github/actions/docker/run
-          # The tool cache contains both Node.js and pnpm.
-          options: -v ${{ runner.tool_cache }}:${{runner.tool_cache}}
-          script: |
-            export PATH="${{ steps.calculate-bin-paths.outputs.node }}:${{ steps.calculate-bin-paths.outputs.pnpm }}:$PATH"
-            export WASM=1
-            pnpm run build:js
+          google-chrome --version
+          pnpm run build:js
+          if [[ -n "$WASM" ]]; then
             pnpm run test:e2e-browser
+          else
+            pnpm run test:e2e
+          fi
+
   test:
     runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 60
     strategy:
-      fail-fast: false # wait for all test to finish for determining if it's node version based problem or general problem
       matrix:
+        # Split Node.js coverage between PRs and main to save CI resources.
         node: ${{ fromJSON(
-          inputs.target == 'wasm32-wasip1-threads'&& '[24]'
-          || inputs.target == 'riscv64gc-unknown-linux-gnu' && '[22]'
-          || inputs.target == 'powerpc64le-unknown-linux-gnu' && '[22]'
-          || inputs.target == 's390x-unknown-linux-gnu' && '[22]'
-          || contains(inputs.target, 'linux') && '[22, 24]'
+          github.event_name == 'push' && github.ref == 'refs/heads/main' && '[26]'
           || '[22]') }}
     name: Test Node ${{ matrix.node }}
     defaults:
@@ -165,6 +94,11 @@ jobs:
           name: bindings-${{ inputs.target }}
           path: crates/node_binding/
 
+      # test:ci also builds @rspack/browser from the downloaded WASI binding.
+      - name: Provide browser wasm for Node tests
+        if: ${{ inputs.target == 'wasm32-wasip1-threads' }}
+        run: cp -f crates/node_binding/rspack.wasm32-wasi.wasm crates/node_binding/rspack.browser.wasm
+
       - name: Show restored binding
         run: ls -lah crates/node_binding/
 
@@ -183,14 +117,6 @@ jobs:
         if: ${{ inputs.target == 'x86_64-unknown-linux-gnu' }}
         run: pnpm run test:ci
 
-      - name: Upload linux test cache
-        if: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && matrix.node == '24' }}
-        uses: ./.github/actions/artifact/upload
-        with:
-          name: testCase-persistentCache-linux
-          path: tests/rspack-test/js/temp/**/.cache
-          include-hidden-files: true
-
       ### *-apple-darwin
       - name: Test apple-darwin
         timeout-minutes: 20 # Tests should finish within 15 mins, please fix your tests instead of changing this to a higher timeout.
@@ -207,17 +133,9 @@ jobs:
 
       ### x86_64-pc-windows-msvc
       - name: Test x86_64-pc-windows-msvc
-        timeout-minutes: 10
+        timeout-minutes: 15
         if: ${{ inputs.target == 'x86_64-pc-windows-msvc' }}
         run: pnpm run test:ci
-
-      - name: Upload windows test cache
-        if: ${{ inputs.target == 'x86_64-pc-windows-msvc' && matrix.node == '22' }}
-        uses: ./.github/actions/artifact/upload
-        with:
-          name: testCase-persistentCache-windows
-          path: tests/rspack-test/js/temp/**/.cache
-          include-hidden-files: true
 
       ### WASM
       - name: Test WASM

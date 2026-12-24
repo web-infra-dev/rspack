@@ -108,7 +108,7 @@ async fn render(
     .filter_map(|identifier| {
       module_graph
         .module_by_identifier(identifier)
-        .and_then(|module| module.as_external_module())
+        .and_then(|module| module.downcast_ref::<ExternalModule>())
         .and_then(|m| {
           let ty = m.get_external_type();
           (ty == "amd" || ty == "amd-require").then_some(m)
@@ -190,7 +190,7 @@ async fn js_chunk_hash(
 }
 
 #[plugin_hook(CompilationAdditionalChunkRuntimeRequirements for AmdLibraryPlugin)]
-async fn additional_chunk_runtime_requirements(
+fn additional_chunk_runtime_requirements(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,

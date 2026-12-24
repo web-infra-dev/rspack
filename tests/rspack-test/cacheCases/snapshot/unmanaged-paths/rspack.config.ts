@@ -3,11 +3,10 @@ import path from 'node:path';
 
 export default defineConfig({
   context: import.meta.dirname,
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      managedPaths: [path.join(import.meta.dirname, './test_lib')],
-      unmanagedPaths: [path.join(import.meta.dirname, './test_lib/changed.js')],
-    },
+  snapshot: {
+    managedPaths: [path.join(import.meta.dirname, './packages')],
+    unmanagedPaths: [
+      path.join(import.meta.dirname, 'packages/test_lib/unmanaged'),
+    ],
   },
 });

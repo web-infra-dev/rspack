@@ -1,4 +1,6 @@
 import type { JsHelpers } from '@rspack/binding';
+import { hydrateBuildInfo } from '../BuildInfo';
+import { createDescriptionFileData } from './createDescriptionFileData';
 import { createModule } from './createModule';
 
 // Internal synchronous binding protocol: fill or patch a target using source
@@ -40,6 +42,8 @@ function swapRemoveArrayElements<T>(
 
 export const bindingHelpers = {
   createModule,
+  createDescriptionFileData,
   applyIndexedArrayUpdates,
   swapRemoveArrayElements,
+  hydrateBuildInfo,
 } satisfies JsHelpers;

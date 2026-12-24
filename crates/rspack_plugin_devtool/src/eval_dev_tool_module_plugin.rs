@@ -6,8 +6,8 @@ use cow_utils::CowUtils;
 use derive_more::Debug;
 use rspack_core::{
   ChunkInitFragments, ChunkUkey, Compilation, CompilationAdditionalModuleRuntimeRequirements,
-  CompilationParams, CompilerCompilation, Filename, Module, ModuleIdentifier, PathData, Plugin,
-  RuntimeCodeTemplate, RuntimeGlobals,
+  CompilationParams, CompilerCompilation, ExternalModule, Filename, Module, ModuleIdentifier,
+  PathData, Plugin, RuntimeCodeTemplate, RuntimeGlobals,
   rspack_sources::{BoxSource, RawStringSource, Source, SourceExt},
 };
 use rspack_error::Result;
@@ -17,7 +17,7 @@ use rspack_plugin_javascript::{
   JavascriptModulesChunkHash, JavascriptModulesInlineInRuntimeBailout,
   JavascriptModulesRenderModuleContent, JsPlugin, RenderSource,
 };
-use rspack_util::{fx_hash::FxDashMap, json_stringify_str};
+use rspack_util::{concat_string, fx_hash::FxDashMap, json_stringify_str};
 
 use crate::{
   ModuleFilenameTemplate, SourceReference, default_eval_module_filename_template,
@@ -99,7 +99,7 @@ async fn render_module_content(
   if let Some(cached_source) = self.cache.get(&cache_key) {
     render_source.source = cached_source.value().clone();
     return Ok(());
-  } else if module.as_external_module().is_some() {
+  } else if module.is::<ExternalModule>() {
     return Ok(());
   }
 
@@ -152,31 +152,28 @@ async fn render_module_content(
   };
   let source = {
     let source = &origin_source.source().into_string_lossy();
-    let footer = format!(
-      "\n{}",
-      self.source_url_comment.cow_replace(
-        "[url]",
-        encode_uri(&str)
+    let render_footer = |url: &str| {
+      self
+        .source_url_comment
+        .cow_replace("[url]", url.trim_start_matches('/'))
+    };
+    let footer = match encode_uri(&str) {
+      // Unescaped URLs cannot contain percent escapes.
+      Cow::Borrowed(url) => render_footer(url),
+      Cow::Owned(url) => render_footer(
+        &url
           .cow_replace("%2F", "/")
           .cow_replace("%20", "_")
           .cow_replace("%5E", "^")
-          .cow_replace("%5C", "\\")
-          .trim_start_matches('/')
-      )
-    );
+          .cow_replace("%5C", "\\"),
+      ),
+    };
 
-    let module_content = json_stringify_str(&format!("{{{source}{footer}\n}}"));
-    RawStringSource::from(format!(
-      "eval({});",
-      if compilation.options.output.trusted_types.is_some() {
-        format!(
-          "{}({})",
-          runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_SCRIPT),
-          module_content
-        )
-      } else {
-        module_content
-      }
+    let module_content = json_stringify_str(&concat_string!("{", source, "\n", footer, "\n}"));
+    RawStringSource::from(crate::render_eval(
+      &module_content,
+      runtime_template,
+      compilation.options.output.trusted_types.is_some(),
     ))
     .boxed()
   };
@@ -265,12 +262,7 @@ fn encode_uri(string: &str) -> Cow<'_, str> {
   let mut r = Cow::Borrowed(string);
   // Let alwaysUnescaped be the string-concatenation of the ASCII word characters and "-.!~*'()".
   for (byte_idx, c) in string.char_indices() {
-    let is_unescape = c
-      .try_into()
-      .ok()
-      .filter(|&ascii| is_unescape(ascii))
-      .is_some();
-    if is_unescape {
+    if c.is_ascii() && is_unescape(c as u8) {
       match r {
         Cow::Borrowed(_) => {}
         Cow::Owned(mut inner) => {

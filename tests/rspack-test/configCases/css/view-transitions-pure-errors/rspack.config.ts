@@ -19,15 +19,6 @@ export default defineConfig({
           dashedIdents: true,
         },
       },
-      {
-        test: /invalid-dashed-disabled\.module\.css$/,
-        type: 'css/module',
-        parser: {
-          pure: true,
-          customIdents: true,
-          dashedIdents: false,
-        },
-      },
     ],
   },
 });

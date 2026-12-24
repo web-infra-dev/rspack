@@ -9,21 +9,47 @@ jobs:
     name: Check Source Changed
     outputs:
       code_changed: ${{ steps.filter.outputs.code_changed == 'true' }}
-      document_changed: ${{ steps.filter.outputs.document_changed == 'true' }}
+      run_dylint: ${{ github.event_name == 'pull_request' && steps.filter.outputs.dylint_changed == 'true' }}
+      run_watcher_tests: >-
+        ${{ steps.filter.outputs.watcher_changed != 'false' ||
+            !(github.event_name == 'pull_request' ||
+              (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name != 'pull_request'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
-          predicate-quantifier: 'every'
+          predicate-quantifier: 'some-with-excludes'
           filters: |
             code_changed:
+              - "**"
               - "!**/*.md"
               - "!**/*.mdx"
               - "!.agents/**"
               - "!website/**"
-            document_changed:
-              - "website/**"
+            dylint_changed:
+              - ".github/workflows/ci-dylint.yaml"
+              - ".github/actions/rustup/**"
+              - "crates/**"
+              - "linting/**"
+              - "Cargo.{toml,lock}"
+              - "rust-toolchain.toml"
+            # Use the same watcher paths for pull requests and pushes to main.
+            watcher_changed:
+              - "crates/rspack_{watcher,watcher_testing}/**"
+              - "crates/rspack_binding_api/src/native_watcher.rs"
+              - "crates/rspack_{paths,intern,regex,util,error,tracing}/**"
+              - "Cargo.{toml,lock}"
+              - "rust-toolchain.toml"
+              - ".cargo/**"
+              - ".github/workflows/{ci-rust.yaml,reusable-rust-test.yml}"
+              - ".github/actions/{cache,rustup,windows-disable-cpu-hogs}/**"
+
+  dylint:
+    needs: [check-changed]
+    if: ${{ needs.check-changed.outputs.run_dylint == 'true' }}
+    uses: ./.github/workflows/ci-dylint.yaml
 
   rust_check:
     name: Rust check
@@ -96,6 +122,8 @@ jobs:
     runs-on: ${{ fromJSON(vars.LINUX_SELF_HOSTED_RUNNER_LABELS || '"ubuntu-22.04"') }}
     needs: [check-changed]
     if: ${{ needs.check-changed.outputs.code_changed == 'true' }}
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -108,12 +136,6 @@ jobs:
       - name: Run Cargo codegen
         run: cargo codegen
 
-      # Compile test without debug info for reducing the CI cache size
-      - name: Change profile.test
-        shell: bash
-        run: |
-          echo '[profile.test]' >> Cargo.toml
-          echo 'debug = false' >> Cargo.toml
       - name: Run rspack test
         run: |
           cargo test --workspace \
@@ -138,9 +160,11 @@ jobs:
         array:
           - runner: ${{ vars.LINUX_SELF_HOSTED_RUNNER_LABELS || '"ubuntu-22.04"' }}
           - runner: ${{ '"windows-latest"' }}
-          - runner: ${{ '"macos-latest"' }}
+          - runner: ${{ vars.MAC_SELF_HOSTED_RUNNER_LABELS || '"macos-latest"' }}
     needs: [check-changed]
-    if: ${{ needs.check-changed.outputs.code_changed == 'true' }}
+    if: ${{ needs.check-changed.outputs.code_changed == 'true' && needs.check-changed.outputs.run_watcher_tests == 'true' }}
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -155,13 +179,6 @@ jobs:
           save-if: true
           key: test-os-${{ matrix.array.runner }}
 
-      # Compile test without debug info for reducing the CI cache size
-      - name: Change profile.test
-        shell: bash
-        run: |
-          echo '[profile.test]' >> Cargo.toml
-          echo 'debug = false' >> Cargo.toml
-
       - name: Run watcher tests
         run: cargo test -p rspack_watcher -- --nocapture
 
@@ -172,6 +189,7 @@ jobs:
     name: Rust Test Required Check
     needs:
       [
+        dylint,
         rust_test,
         rust_check,
         rust_unused_dependencies,
@@ -181,10 +199,16 @@ jobs:
     if: ${{ always() && !cancelled() }}
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
-      - name: Log
-        run: echo ${{ join(needs.*.result, ',') }}
-      - name: Test check
-        if: ${{ needs.check-changed.outputs.code_changed == 'true' && join(needs.*.result, ',')!='success,success,success,success,success' }}
-        run: echo "Tests Failed" && exit 1
-      - name: No check to Run test
-        run: echo "Success"
+      - name: Check Rust test results
+        env:
+          EXPECTED_DYLINT: ${{ needs.check-changed.outputs.run_dylint == 'true' && 'success' || 'skipped' }}
+          EXPECTED_WATCHER: ${{ needs.check-changed.outputs.run_watcher_tests == 'true' && 'success' || 'skipped' }}
+        run: |
+          test "${{ needs.check-changed.result }}" = success
+          test "${{ needs.dylint.result }}" = "$EXPECTED_DYLINT"
+          if [ "${{ needs.check-changed.outputs.code_changed }}" = true ]; then
+            test "${{ needs.rust_test.result }}" = success
+            test "${{ needs.rust_check.result }}" = success
+            test "${{ needs.rust_unused_dependencies.result }}" = success
+            test "${{ needs.rust_watcher_test.result }}" = "$EXPECTED_WATCHER"
+          fi

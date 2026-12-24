@@ -5,7 +5,6 @@ use itertools::Itertools;
 use rspack_core::{
   AsyncDependenciesBlock, BoxDependency, ContextDependency, ContextMode, ContextOptions,
   Dependency, DependencyCategory, DependencyRange, RuntimeGlobals, RuntimeRequirementsDependency,
-  get_context,
 };
 use rspack_error::{Error, Severity};
 use rspack_intern::Atom;
@@ -40,7 +39,7 @@ fn is_reserved_param(ast: &Ast<'_>, pat: BindingPattern) -> bool {
 
 pub struct AMDRequireDependenciesBlockParserPlugin;
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for AMDRequireDependenciesBlockParserPlugin {
   fn call(
     &self,
@@ -175,8 +174,6 @@ impl AMDRequireDependenciesBlockParserPlugin {
       pattern: context_reg_exp(&result.reg, "", Some(call_span.into()), parser).into(),
       category: DependencyCategory::Amd,
       request,
-      context: get_context(parser.resource_data).to_string(),
-      compiler_context: parser.compiler_options.context.clone(),
       replaces: result.replaces,
       start: call_span.real_lo(),
       end: call_span.real_hi(),
@@ -321,9 +318,8 @@ impl AMDRequireDependenciesBlockParserPlugin {
       });
       if result.is_some_and(|x| x) {
         let dep_block = Box::new(AsyncDependenciesBlock::new(
-          *parser.module_identifier,
+          parser.next_block_id(),
           block_loc,
-          None,
           block_deps,
           self.process_array_for_request_string(&param),
         ));
@@ -369,9 +365,8 @@ impl AMDRequireDependenciesBlockParserPlugin {
 
       block_deps.insert(0, BoxDependency::new(dep));
       let dep_block = Box::new(AsyncDependenciesBlock::new(
-        *parser.module_identifier,
+        parser.next_block_id(),
         block_loc,
-        None,
         block_deps,
         self.process_array_for_request_string(&param),
       ));

@@ -5,11 +5,12 @@ use itertools::Itertools;
 use rspack_collections::{Identifier, IdentifierMap};
 use rspack_core::{
   CircularModulesInfo, Compilation, CompilationOptimizeModules, DependencyType, ModuleIdentifier,
-  Plugin,
+  NormalModule, Plugin,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_regex::RspackRegex;
+use rspack_util::sort::SortExt;
 use rustc_hash::FxHashSet as HashSet;
 
 struct CycleDetector<'a> {
@@ -153,7 +154,7 @@ fn build_module_map(compilation: &Compilation) -> IdentifierMap<GraphModule> {
   let mut module_map: IdentifierMap<GraphModule> = IdentifierMap::default();
   module_map.reserve(module_graph.modules_len());
   for (&id, module) in module_graph.modules() {
-    let mut graph_module = GraphModule::new(id, module.source().is_some());
+    let mut graph_module = GraphModule::new(id, module.build_result().source.is_some());
     // if allow async cycles, the async dependencies should not be collected to check for cycles
     for dependency_id in module_graph
       .get_outgoing_connections(&id)
@@ -164,7 +165,7 @@ fn build_module_map(compilation: &Compilation) -> IdentifierMap<GraphModule> {
         continue;
       };
       // Only include dependencies that represent a real source file.
-      if dependent_module.source().is_none() {
+      if dependent_module.build_result().source.is_none() {
         continue;
       }
       // Self dependencies are added in various ways, but don't mean anything here.
@@ -282,7 +283,7 @@ impl CircularDependencyRspackPlugin {
 
       let Some(module) = compilation
         .module_by_identifier(module_id)
-        .and_then(|m| m.as_normal_module())
+        .and_then(|m| m.downcast_ref::<NormalModule>())
       else {
         continue;
       };
@@ -327,10 +328,10 @@ impl CircularDependencyRspackPlugin {
       Diagnostic::warn
     };
 
-    let cwd = std::env::current_dir()
-      .expect("cwd should be available")
-      .to_string_lossy()
-      .to_string();
+    let cwd = rspack_paths::AssertUtf8::assert_utf8(
+      std::env::current_dir().expect("cwd should be available"),
+    )
+    .into_string();
 
     // remove the root path here.
     let cycle_without_root: Vec<String> = cycle
@@ -387,7 +388,7 @@ async fn optimize_modules(
       .chunk_graph
       .get_chunk_entry_modules(&chunk_group.get_entrypoint_chunk());
 
-    entry_modules.sort();
+    entry_modules.sort_insertion();
 
     for module_id in entry_modules {
       // Only consider entrypoint modules coming from existing source code.

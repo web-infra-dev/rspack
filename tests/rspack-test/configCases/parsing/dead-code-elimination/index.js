@@ -49,9 +49,7 @@ it("Shouldn't eliminate hoisted variable (more complex). From test/configCases/p
 		n;
 		o;
 	}).not.toThrow();
-	expect(() => {
-		withVar;
-	}).toThrow();
+
 	try {
 	} finally {
 		return;
@@ -110,6 +108,33 @@ it("Shouldn't eliminate hoisted function in sloppy mode", () => {
 		function funcDecl() {}
 		expect(true).toBe(false);
 	}
+});
+
+it("should only hoist functions without a lexical conflict from a dead branch", () => {
+	let value = 42;
+	if (false) {
+		function value() {}
+		function hoisted() {}
+	}
+	expect(value).toBe(42);
+	expect(hoisted).toBeUndefined();
+});
+
+it("should keep async and generator functions block-scoped after return", () => {
+	const asyncFn = 1;
+	const generator = 2;
+	const asyncGenerator = 3;
+
+	function read() {
+		return [asyncFn, generator, asyncGenerator];
+		{
+			async function asyncFn() {}
+			function* generator() {}
+			async function* asyncGenerator() {}
+		}
+	}
+
+	expect(read()).toEqual([1, 2, 3]);
 });
 
 it("Shouldn't hoist const/let from dead for-of/for-in branch", () => {

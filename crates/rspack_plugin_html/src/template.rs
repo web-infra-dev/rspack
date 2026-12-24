@@ -1,4 +1,4 @@
-use std::{io::ErrorKind, path::PathBuf};
+use std::io::ErrorKind;
 
 use anyhow::{Context, anyhow};
 use itertools::Itertools;
@@ -6,7 +6,7 @@ use rspack_core::{Compilation, Mode};
 use rspack_dojang::{Dojang, Operand, dojang::DojangOptions};
 use rspack_error::{AnyhowResultToRspackResultExt, Result, ToStringResultToRspackResultExt, error};
 use rspack_fs::FsResultToIoResultExt;
-use rspack_paths::AssertUtf8;
+use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
 use serde_json::Value;
 
 use crate::{
@@ -78,7 +78,7 @@ impl HtmlTemplate {
             render: TemplateRender::Template(content),
             url,
             filename: template.clone(),
-            file_dependencies: vec![resolved_template.into_std_path_buf()],
+            file_dependencies: vec![resolved_template],
             parameters: None,
           })
           .to_rspack_result_from_anyhow()
@@ -98,7 +98,7 @@ impl HtmlTemplate {
           render: TemplateRender::Template(content),
           url: default_src_template.as_str().to_string(),
           filename: "src/index.ejs".to_string(),
-          file_dependencies: vec![default_src_template.into_std_path_buf()],
+          file_dependencies: vec![default_src_template],
           parameters: None,
         }),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(Self {
@@ -213,7 +213,9 @@ impl HtmlTemplate {
           .expect("failed to add template function `renderTag`");
 
         dj.add_with_option(self.url.clone(), content.clone())
-          .expect("failed to add template");
+          .to_rspack_result_with_message(|e| {
+            format!("HtmlRspackPlugin: failed to parse template from string: {e}")
+          })?;
 
         dj.render(&self.url, parameters)
           .to_rspack_result_with_message(|e| {

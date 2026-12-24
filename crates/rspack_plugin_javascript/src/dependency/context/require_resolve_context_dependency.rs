@@ -93,10 +93,6 @@ impl ContextDependency for RequireResolveContextDependency {
     &self.options
   }
 
-  fn get_context(&self) -> Option<&str> {
-    self.context.as_ref().map(|c| c.as_str())
-  }
-
   fn resource_identifier(&self) -> &str {
     &self.resource_identifier
   }
@@ -127,7 +123,6 @@ impl DependencyCodeGeneration for RequireResolveContextDependency {
 
 impl AsModuleDependency for RequireResolveContextDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct RequireResolveContextDependencyTemplate;
 

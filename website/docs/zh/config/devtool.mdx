@@ -11,7 +11,10 @@ import Attribution from '@components/Attribution';
 - **类型：**
 
 ```ts
-type Devtool = string | false;
+type Devtool =
+  | string
+  | false
+  | { type: 'all' | 'javascript' | 'css'; use: string | false }[];
 ```
 
 - **默认值：** development 模式为 `cheap-module-source-map`，production 模式为 `false`
@@ -24,7 +27,7 @@ type Devtool = string | false;
 
 如果仅在开发阶段需要调试信息，生产环境不需要生成 source map，使用以下配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
 
 export default {
@@ -39,7 +42,7 @@ export default {
 
 如果两个环境都不需要 source map，使用以下配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   devtool: false,
 };
@@ -51,7 +54,7 @@ export default {
 
 如果开发阶段需要快速的 source map，同时希望在生产环境获得完整的行列映射，使用以下配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
 
 export default {
@@ -66,7 +69,7 @@ export default {
 
 如果生产环境需要 source map 来还原错误堆栈，但不希望浏览器从 bundle 中自动发现它，使用以下配置：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 const isDev = process.env.NODE_ENV === 'development';
 
 export default {
@@ -80,6 +83,29 @@ export default {
 :::warning
 `hidden-source-map` 只会移除 bundle 中的引用，并不会加密或保护 `.map` 文件。除非你明确希望公开源码，否则不要将生产环境的 `.map` 文件部署到可公开访问的 Web 服务器或 CDN；应将它们上传到受限的错误监控服务。
 :::
+
+## 按资源类型配置 \{#source-maps-by-asset-type}
+
+如果 JavaScript 和 CSS 需要使用不同的 source map 模式，可以将 `devtool` 设为数组。下面的示例为 JavaScript 启用 `eval-source-map`，同时为 CSS 生成独立的 `.map` 文件。
+
+```js filename="rspack.config.mjs"
+export default {
+  devtool: [
+    { type: 'javascript', use: 'eval-source-map' },
+    { type: 'css', use: 'source-map' },
+  ],
+};
+```
+
+每条配置用 `type` 指定文件类型，用 `use` 指定 source map 模式。将 `use` 设为 `false` 可关闭该类型的 source map。
+
+- `javascript` 匹配 `.js`、`.mjs` 和 `.cjs` 文件。
+- `css` 匹配 `.css` 文件。
+- `all` 同时匹配 JavaScript 和 CSS 文件，但 [`eval`](#eval) 系列模式仅对 JavaScript 生效。
+
+Rspack 对每种文件类型使用最后一条适用的配置。例如，你可以先用 `all` 设置默认模式，再用 `css` 单独指定 CSS 的模式。没有匹配配置的文件不会生成 source map。
+
+将 CSS 嵌入 JavaScript 时（例如使用 `exportType: 'style'`），如果希望在 CSS 文本中包含 source map，可以为 CSS 选择带有 `inline` 修饰符的模式，如 `inline-source-map`。
 
 ## 常用值
 
@@ -103,9 +129,11 @@ export default {
 
 ### `eval`
 
-将每个模块包装在 `eval()` 中。当它与 `source-map` 组合为 `eval-source-map` 时，每个模块的 source map 会以 Data URL 的形式写入对应的 `eval()`，从而避免合并 chunk 级 source map，提升重新构建速度。该修饰符通常只用于开发环境。
+`eval` 修饰符将每个 JavaScript 模块包装在 `eval()` 中。使用 `eval-source-map` 时，Rspack 会将每个模块的 source map 以 Data URL 的形式写入对应的 `eval()` 中，从而避免合并 chunk 级 source map，提升重新构建速度。该修饰符通常只用于开发环境。
 
 单独使用 `devtool: 'eval'` 时不会生成 source map，而是通过 `//# sourceURL` 为每个模块提供可读的模块名称，只能定位到模块，不能映射回原始源码。
+
+CSS 不支持 `eval` 或以 `eval-` 开头的模式。如果 JavaScript 使用 `eval-source-map`，你可以[按资源类型配置](#source-maps-by-asset-type)，为 CSS 单独指定 `source-map`。
 
 ### `inline`
 

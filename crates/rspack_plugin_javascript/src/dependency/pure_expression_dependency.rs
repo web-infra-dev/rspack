@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, Compilation, ConnectionState, Dependency,
   DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
@@ -17,6 +17,7 @@ use crate::runtime_condition_used_by_exports;
 #[derive(Debug)]
 pub struct PureExpressionDependency {
   pub range: DependencyRange,
+  is_super_class: bool,
   used_by_exports: Option<Arc<UsedByExports>>,
   id: DependencyId,
   pub module_identifier: ModuleIdentifier,
@@ -26,9 +27,17 @@ impl PureExpressionDependency {
   pub fn new(range: DependencyRange, module_identifier: ModuleIdentifier) -> Self {
     Self {
       range,
+      is_super_class: false,
       used_by_exports: None,
       id: DependencyId::default(),
       module_identifier,
+    }
+  }
+
+  pub fn new_super_class(range: DependencyRange, module_identifier: ModuleIdentifier) -> Self {
+    Self {
+      is_super_class: true,
+      ..Self::new(range, module_identifier)
     }
   }
 
@@ -65,7 +74,7 @@ impl Dependency for PureExpressionDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     ConnectionState::Active(false)
@@ -97,7 +106,6 @@ impl DependencyCodeGeneration for PureExpressionDependency {
 
 impl AsContextDependency for PureExpressionDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct PureExpressionDependencyTemplate;
 
@@ -146,14 +154,24 @@ impl DependencyTemplate for PureExpressionDependencyTemplate {
         format!("(/* runtime-dependent pure expression or super */ {condition} ? ("),
         None,
       );
-      source.insert_static(dep.range.end, ") : null)", None);
+      let suffix = if dep.is_super_class {
+        ") : class {})"
+      } else {
+        ") : null)"
+      };
+      source.insert_static(dep.range.end, suffix, None);
     } else {
       source.insert_static(
         dep.range.start,
         "(/* unused pure expression or super */ null && (",
         None,
       );
-      source.insert_static(dep.range.end, "))", None);
+      let suffix = if dep.is_super_class {
+        ") || class {})"
+      } else {
+        "))"
+      };
+      source.insert_static(dep.range.end, suffix, None);
     }
   }
 }

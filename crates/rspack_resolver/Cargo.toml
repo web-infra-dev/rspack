@@ -18,6 +18,7 @@ workspace = true
 [dependencies]
 dashmap           = { workspace = true }
 rspack-allocative = { workspace = true, optional = true }
+rspack_sort       = { workspace = true }
 serde             = { workspace = true, features = ["derive"] }            # derive for Deserialize from package.json
 serde_json        = { workspace = true, features = ["preserve_order"] }    # preserve_order: package_json.exports requires order such as `["require", "import", "default"]`
 tracing           = { workspace = true, features = ["attributes", "std"] }
@@ -50,10 +51,9 @@ tokio = { workspace = true, features = ["sync", "rt-multi-thread", "macros"] }
 tokio = { workspace = true, features = ["sync", "macros"] }
 
 [dev-dependencies]
-normalize-path = { workspace = true }
-regex          = { workspace = true }
-tempfile       = { workspace = true }
-vfs            = { workspace = true } # for testing with in memory file system
+regex    = { workspace = true }
+tempfile = { workspace = true }
+vfs      = { workspace = true } # for testing with in memory file system
 
 [features]
 allocative = ["dep:rspack-allocative", "rspack-allocative/pnp"]

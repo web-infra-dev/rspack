@@ -74,7 +74,7 @@ const text = decoder.decode(module.default);
 
 从 Rspack 1.7 开始，Rspack CLI 在构建 web 应用时也将默认对动态导入的模块启用按需编译。这一改进可以减少首次构建的模块数量，从而加快开发服务器的启动速度。
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   // 当前默认配置
   lazyCompilation: {
@@ -114,7 +114,7 @@ Rsbuild 的 error overlay 现在支持显示**运行时错误**。当应用在�
 
 该功能默认关闭，可通过 [dev.client.overlay.runtime](https://rsbuild.rs/zh/config/dev/client#overlayruntime) 选项按需开启：
 
-```js title=rsbuild.config.ts
+```js filename="rsbuild.config.ts"
 export default {
   dev: {
     client: {
@@ -134,7 +134,7 @@ Rsbuild 现在支持输出产物体积对比，用来查看构建结果是否发
 
 开启 [performance.printFileSize.diff](https://rsbuild.rs/zh/config/performance/print-file-size#diff) 选项后，Rsbuild 构建完成时会记录一份产物体积快照，后续构建会自动与上一次结果对比，并在日志中直接展示体积变化。你可以清楚地看到每个文件是变大还是变小，以及整体体积的增减情况，适合在日常开发和性能回归中快速发现体积变化。
 
-```js title=rsbuild.config.ts
+```js filename="rsbuild.config.ts"
 export default {
   performance: {
     printFileSize: {
@@ -203,7 +203,7 @@ Rstest 0.7 引入了 [extends](https://rstest.rs/zh/config/test/extends) 选项�
 
 例如，在一个使用 Rslib 的库项目中，通过 [@rstest/adapter-rslib](https://www.npmjs.com/package/@rstest/adapter-rslib) 适配器，你可以直接复用已有的 Rslib 配置：
 
-```js title=rstest.config.ts
+```js filename="rstest.config.ts"
 import { defineConfig } from '@rstest/core';
 import { withRslibConfig } from '@rstest/adapter-rslib';
 
@@ -219,7 +219,7 @@ export default defineConfig({
 
 适配器则负责将不同工具的配置转换为 Rstest 的配置（如 `define`、`alias` 等），而 `extends` 则负责将转换后的配置与 Rstest 的配置进行合并。通过二者的配合，任何基于 Rspack 的工具或框架，都可以以最小成本与 Rstest 集成。
 
-目前 `@rstest/adapter-rslib` 适配器已正式发布，后续我们还将推出更多适配器，以对接 Rstack 的各个工具。你也可以参考 [Rstest - 适配器](https://rstest.rs/zh/guide/integration/adapters) 来编写自定义的适配器。
+目前 `@rstest/adapter-rslib` 适配器已正式发布，后续我们还将推出更多适配器，以对接 Rstack 的各个工具。你也可以参考 [Rstest - 适配器](https://rstest.rs/zh/guide/advanced/adapters) 来编写自定义的适配器。
 
 #### 测试反馈优化
 
@@ -242,7 +242,7 @@ Rstest 针对本地开发与调试场景进行了多项体验优化，让测试�
 
 启用方式非常简单：
 
-```js title="rspress.config.ts"
+```js filename="rspress.config.ts"
 import { defineConfig } from '@rspress/core';
 
 export default defineConfig({
@@ -291,7 +291,7 @@ export function Tab({ label }: { label: string }) {
 
 - 以下实验性选项已废弃，可以直接移除：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   // [!code --]
   experiments: {
@@ -307,7 +307,7 @@ export default {
 
 - 调整 `builtin:swc-loader` 中的 [collectTypeScriptInfo](/guide/builtin-loaders/swc-loader#collecttypescriptinfo) 选项位置，移除 `rspackExperiments` 层级：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   module: {
     rules: [

@@ -5,7 +5,6 @@ use std::{
 
 use cow_utils::CowUtils;
 use regex::Regex;
-use rspack_cacheable::cacheable;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   AssetInfo, Chunk, ChunkGraph, ChunkGroupUkey, ChunkKind, ChunkUkey, Compilation,
@@ -99,30 +98,6 @@ pub struct CssExtractOptions {
   pub enforce_relative: bool,
 }
 
-// impl PartialEq for CssExtractOptions {
-//   fn eq(&self, other: &Self) -> bool {
-//     let equal = self.ignore_order == other.ignore_order
-//       && self.insert == other.insert
-//       && self.attributes == other.attributes
-//       && self.link_type == other.link_type
-//       && self.runtime == other.runtime
-//       && self.pathinfo == other.pathinfo;
-
-//     if !equal {
-//       return false;
-//     }
-
-//     // TODO: function eq
-//     match (self.filename.template(), self.chunk_filename.template()) {
-//       (None, None) => return true,
-//       (None, Some(_)) => return false,
-//       (Some(_), None) => return false,
-//       (Some(a), Some(b)) => a == b,
-//     }
-//   }
-// }
-
-#[cacheable]
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum InsertType {
   Fn(String),
@@ -143,39 +118,22 @@ impl PluginCssExtract {
     compilation: &'comp Compilation,
     module_graph: &'comp ModuleGraph,
   ) -> (Vec<&'comp dyn Module>, Option<Vec<CssOrderConflicts>>) {
-    let mut module_deps_reasons: IdentifierMap<IdentifierMap<FxHashSet<ChunkGroupUkey>>> = modules
+    let mut groups = chunk
+      .groups()
       .iter()
-      .map(|m| (m.identifier(), Default::default()))
-      .collect();
-
-    let mut module_dependencies: IdentifierMap<IdentifierSet> = modules
-      .iter()
-      .map(|module| (module.identifier(), IdentifierSet::default()))
-      .collect();
-
-    let mut groups = chunk.groups().iter().copied().collect::<Vec<_>>();
-    groups.sort_by(|a, b| {
-      let a = compilation
-        .build_chunk_graph_artifact
-        .chunk_group_by_ukey
-        .expect_get(a);
-      let b = compilation
-        .build_chunk_graph_artifact
-        .chunk_group_by_ukey
-        .expect_get(b);
-      match a.index.cmp(&b.index) {
-        std::cmp::Ordering::Equal => a.ukey.cmp(&b.ukey),
-        order_res => order_res,
-      }
-    });
+      .map(|ukey| {
+        compilation
+          .build_chunk_graph_artifact
+          .chunk_group_by_ukey
+          .expect_get(ukey)
+      })
+      .collect::<Vec<_>>();
+    groups.sort_unstable_by_key(|group| (group.index, group.ukey));
 
     let mut modules_by_chunk_group = groups
       .iter()
+      .copied()
       .map(|chunk_group| {
-        let chunk_group = compilation
-          .build_chunk_graph_artifact
-          .chunk_group_by_ukey
-          .expect_get(chunk_group);
         let mut sorted_module = modules
           .iter()
           .map(|module| {
@@ -187,30 +145,53 @@ impl PluginCssExtract {
 
         sorted_module.sort_by(|(_, idx1), (_, idx2)| idx2.cmp(idx1));
 
-        for (i, (module, _)) in sorted_module.iter().enumerate() {
-          let set = module_dependencies
-            .get_mut(module)
-            .expect("should have module before");
-
-          let reasons = module_deps_reasons
-            .get_mut(module)
-            .expect("should have module dep reason");
-
-          let mut j = i + 1;
-          while j < sorted_module.len() {
-            let (module, _) = sorted_module[j];
-            set.insert(module);
-
-            let reason = reasons.entry(module).or_default();
-            reason.insert(chunk_group.ukey);
-
-            j += 1;
-          }
-        }
-
         sorted_module
       })
       .collect::<Vec<Vec<(ModuleIdentifier, u32)>>>();
+
+    if let [sorted_modules] = modules_by_chunk_group.as_slice()
+      && sorted_modules.len() == modules.len()
+    {
+      // With one complete list, popping from the back satisfies all ordering constraints.
+      let result = sorted_modules
+        .iter()
+        .rev()
+        .map(|(module, _)| {
+          module_graph
+            .module_by_identifier(module)
+            .expect("should have module")
+            .as_ref()
+        })
+        .collect();
+      return (result, None);
+    }
+
+    let mut module_deps_reasons: IdentifierMap<IdentifierMap<FxHashSet<ChunkGroupUkey>>> = modules
+      .iter()
+      .map(|m| (m.identifier(), Default::default()))
+      .collect();
+
+    let mut module_dependencies: IdentifierMap<IdentifierSet> = modules
+      .iter()
+      .map(|module| (module.identifier(), IdentifierSet::default()))
+      .collect();
+
+    for (group, sorted_modules) in groups.into_iter().zip(&modules_by_chunk_group) {
+      for (i, (module, _)) in sorted_modules.iter().enumerate() {
+        let set = module_dependencies
+          .get_mut(module)
+          .expect("should have module before");
+
+        let reasons = module_deps_reasons
+          .get_mut(module)
+          .expect("should have module dep reason");
+
+        for &(dependency, _) in &sorted_modules[i + 1..] {
+          set.insert(dependency);
+          reasons.entry(dependency).or_default().insert(group.ukey);
+        }
+      }
+    }
 
     let mut used_modules: IdentifierSet = Default::default();
     let mut result: Vec<&dyn Module> = Default::default();
@@ -618,7 +599,7 @@ async fn runtime_requirement_in_tree(
 }
 
 #[plugin_hook(CompilationContentHash for PluginCssExtract)]
-async fn content_hash(
+fn content_hash(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
@@ -740,7 +721,7 @@ async fn render_manifest(
 }
 
 #[plugin_hook(NormalModuleFactoryParser for PluginCssExtract)]
-async fn nmf_parser(
+fn nmf_parser(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,

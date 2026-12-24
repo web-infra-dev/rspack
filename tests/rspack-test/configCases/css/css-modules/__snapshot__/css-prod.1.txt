@@ -189,11 +189,24 @@
 
 
 :root {
+	--k0mP0g: red;
+	--PraUrP: blue;
+	--Vn7SCB: black;
+	--ZfxQUb: red;
+	--Gv497-: red;
+	--qsHPHm: red;
+}
+
+.OJJl8q {
+	color: red;
+}
+
+:root {
 	--v8l2al: brown;
 	---vxNcY: red;
 	--YiJ7g3: blue;
 	--Zx9jKU: yellow;
-	--hOUNtO: "reserved";
+	--: "reserved";
 	--pXpOo6: green;
 }
 
@@ -207,7 +220,7 @@
 	initial-value: #c0ffee;
 }
 
-@property --hOUNtO {
+@property -- {
 	syntax: "<color>";
 	inherits: false;
 	initial-value: #c0ffee;
@@ -241,7 +254,7 @@ div {
 }
 
 .NVKUtX {
-	color: var(--hOUNtO);
+	color: var(--);
 }
 
 .rPorbB {
@@ -249,67 +262,67 @@ div {
 }
 
 .KXTJ1G {
-	color: var(--my-global from global);
+	color: var(--my-global);
 }
 
 .fFr_cz {
-	color: var(--my-global from global, pink);
+	color: var(--my-global, pink);
 }
 
 .jHi2f0 {
-	color: var(--my-global from global, var(--my-global-background from global));
+	color: var(--my-global, var(--my-global-background));
 }
 
 ._6QmWl6 {
-	color: var(--my-global from global, var(--my-global-background from global, pink));
+	color: var(--my-global, var(--my-global-background, pink));
 }
 
 .FhfLT4 {
-	color: var(--my-global from global, var(--YiJ7g3, pink));
+	color: var(--my-global, var(--YiJ7g3, pink));
 }
 
 .qK3PRy {
-	color: var(   --my-global   from   global,var(--YiJ7g3,pink));
+	color: var(   --my-global,var(--YiJ7g3,pink));
 }
 
 ._35GALq {
-	background: var(   --v8l2al   ,   var(   --YiJ7g3   ,   pink   )   )   , var(--my-global from   global);
+	background: var(   --v8l2al   ,   var(   --YiJ7g3   ,   pink   )   )   , var(--my-global);
 }
 
 ._6RNvPx {
-	background: var(--v8l2al,var(--YiJ7g3,pink)),var(--my-global from global);
+	background: var(--v8l2al,var(--YiJ7g3,pink)),var(--my-global);
 }
 
 .Ei9epB {
-	color: var(--epeIq9 from "./var-function-export.modules.css");
+	color: var(--k0mP0g);
 }
 
 .u9ypVT {
-	color: var(--v8l2al, var(--epeIq9 from "./var-function-export.modules.css"));
+	color: var(--v8l2al, var(--k0mP0g));
 }
 
 .aM7fgE {
-	color: var(--epeIq9 from "./var-function-export.modules.css",  var(--v8l2al));
+	color: var(--k0mP0g,  var(--v8l2al));
 }
 
 .o8AOgO {
-	color: var(--epeIq9 from "./var-function-export.modules.css",  var(--tRilbX from "./var-function-export.modules.css"));
+	color: var(--k0mP0g,  var(--PraUrP));
 }
 
 .G5AIHJ {
-	color: var(--_6UzX6O from "./var-function-export.modules.css");
+	color: var(--ZfxQUb);
 }
 
 ._08zSUb {
-	color: var(--JW9_gK from "./var-function-export.modules.css");
+	color: var(--Gv497-);
 }
 
 .IBxHpE {
-	color: var(--v8l2al from "./var-function-export.modules.css");
+	color: var(--qsHPHm);
 }
 
 .i6lNVV {
-	color: var(--epeIq9 from "./var-function-export.modules.css", var(--my-global from global, var(--v8l2al, red)));
+	color: var(--k0mP0g, var(--my-global, var(--v8l2al, red)));
 }
 
 ._4yrXDH {
@@ -325,7 +338,7 @@ div {
 }
 
 ._1D83RF {
-	color: var(--I7bLGr from "./var-function-export.modules.css")
+	color: var(--Vn7SCB)
 }
 
 .ciGKnS {
@@ -1130,10 +1143,10 @@ div {
 }
 
 .again-again-global {
-	color: var(--_1Yn-0i);
+	color: var(--foo-prop);
 
 	.again-again-global {
-		color: var(--_1Yn-0i);
+		color: var(--foo-prop);
 	}
 }
 
@@ -1463,12 +1476,12 @@ div {
 	}
 }
 
-@font-palette-values r07wcT {
+@font-palette-values --r07wcT {
 	font-family: Bixa;
 }
 
 .eB2iHs {
-	font-palette: r07wcT;
+	font-palette: --r07wcT;
 }
 
 @keyframes _48kaEr { /* ... */ }
@@ -2287,8 +2300,8 @@ p:not(#Gonxc7) {
 			/** Deprecated syntax */
 		var(:local(--local-foo-bar)),
 		var(:global(--global-foo-bar)),
-		var(--global-foo-bar from global),
-		var(--c3dlif from "./shared.css");
+		var(--global-foo-bar),
+		var(--from-shared);
 }
 
 /** Custom local value */
@@ -2313,19 +2326,19 @@ p:not(#Gonxc7) {
 }
 
 .phGyst {
-	grid: "a" 100px "b" 1fr;
+	grid: "_9cXp2R" 100px "_4xeVhB" 1fr;
 }
 
 .R83ujV {
-	grid: [line-name1] "a" 100px [line-name2];
+	grid: [line-name1] "_9cXp2R" 100px [line-name2];
 }
 
 .L5ayLS {
-	grid: "a" 200px "b" min-content;
+	grid: "_9cXp2R" 200px "_4xeVhB" min-content;
 }
 
 .YeXDdX {
-	grid: "a" minmax(100px, max-content) "b" 20%;
+	grid: "_9cXp2R" minmax(100px, max-content) "_4xeVhB" 20%;
 }
 
 .sAXZPJ {
@@ -2599,14 +2612,14 @@ p:not(#Gonxc7) {
 
 	color: red !important;
 
-	container: ltFW9R / inline-size !d_ommv;
-	container-name: TzDBrZ !d_ommv;
+	container: ltFW9R / inline-size !important;
+	container-name: TzDBrZ !important;
 
 	grid-column: col-start / col-start 5 !important;
 	grid-area: some-grid-area !important;
 
-	list-style-type: extend-thumbs !important;
-	list-style: extend-thumbs !important;
+	list-style-type: _2sAoSR !important;
+	list-style: _2sAoSR !important;
 
 	fallback: thumbs !important;
 	system: extends thumbs !important;

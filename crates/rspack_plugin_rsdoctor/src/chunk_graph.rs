@@ -4,9 +4,12 @@ use rayon::iter::{IntoParallelRefIterator, ParallelBridge, ParallelIterator};
 use rspack_collections::IdentifierMap;
 use rspack_core::{
   Chunk, ChunkByUkey, ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkUkey, CompilationAsset,
-  ModuleGraph,
+  ConcatenatedModule, ModuleGraph,
 };
-use rspack_util::fx_hash::{FxHashMap, FxIndexMap};
+use rspack_util::{
+  fx_hash::{FxHashMap, FxIndexMap},
+  sort::SortExt,
+};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::{
@@ -26,7 +29,7 @@ pub fn collect_chunks(
       let names = chunk.name().map_or_default(|n| vec![n.to_owned()]);
       let files: Vec<_> = {
         let mut vec = chunk.files().iter().cloned().collect::<Vec<_>>();
-        vec.sort_unstable();
+        vec.sort_insertion();
         vec
       };
       let name = if names.is_empty() {
@@ -190,7 +193,7 @@ pub fn collect_chunk_modules(
           }
           if let Some(concatenated_module) = module_graph
             .module_by_identifier(mid)
-            .and_then(|m| m.as_concatenated_module())
+            .and_then(|m| m.downcast_ref::<ConcatenatedModule>())
           {
             res.extend(
               concatenated_module

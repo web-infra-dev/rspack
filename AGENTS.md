@@ -11,12 +11,15 @@ Before testing changed code, build the artifacts those tests consume using the [
 - **Rust:** Do not add new Rust tests in ordinary changes. New cases belong in dedicated test crates; do not add inline `#[test]` functions or crate-local unit tests.
 - **Core unit tests:** Use `packages/rspack/tests/**/*.test.ts` to test the behavior of a single function in isolation.
 - **CLI tests:** Add tests under `packages/rspack-cli/tests/` for behavior implemented by `@rspack/cli`, such as command handling and option parsing.
-- **JavaScript integration tests:** Reuse existing runners and add cases under `tests/rspack-test/{type}Cases/`. Do not add top-level or suite-level `test.js` runners. Harness-required files inside a case, such as `hookCases/**/test.js`, are allowed. Use `compilerCases` only when a test must drive the `Compiler` or `Compilation` API directly; otherwise use `configCases`, `normalCases`, `watchCases` or another runner that builds from config.
+- **JavaScript integration tests:** Add cases under `tests/rspack-test/{type}Cases/`.
+  - Prefer `configCases`, `normalCases`, `watchCases`, `hotCases`, `cacheCases`, or another existing harness suited to the behavior under test.
+  - Use `compilerCases` only when no other existing harness can cover the scenario **and** the test requires full control over the compiler lifecycle. Accessing `Compiler` or `Compilation` through plugin hooks alone does not justify using `compilerCases`.
+  - Reuse existing runners. Do not add top-level or suite-level `test.js` runners. Harness-required files inside a case, such as `hookCases/**/test.js`, are allowed.
 
 ## Pull requests
 
 - Follow [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md).
-- Update relevant English and Chinese docs when public behavior or APIs change.
+- When updating docs, keep the English and Chinese versions in sync.
 
 ## References
 

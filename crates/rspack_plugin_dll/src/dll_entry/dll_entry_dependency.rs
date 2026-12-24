@@ -13,7 +13,6 @@ pub struct DllEntryDependency {
 
   pub entries: Vec<String>,
 
-  // TODO: The fields `name` for serialize & deserialize.
   pub name: String,
 
   id: DependencyId,

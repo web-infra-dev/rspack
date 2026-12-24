@@ -70,9 +70,7 @@ fn push_version_delete(buf: &mut String, map: &str, id: &ChunkId) {
 #[impl_runtime_module]
 #[derive(Debug)]
 pub struct HotModuleReplacementChunkVersionsRuntimeModule {
-  #[cacheable(with=rspack_cacheable::with::Skip)]
   reachable_chunks: OnceLock<Box<[(ChunkId, ChunkUkey)]>>,
-  #[cacheable(with=rspack_cacheable::with::Skip)]
   cache: Mutex<CachedChunkVersions>,
 }
 

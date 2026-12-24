@@ -268,6 +268,45 @@ impl<'text> LineIndex<'text> {
 }
 
 impl<'text> IndexedLine<'text, '_> {
+  /// Slice by UTF-16 columns, rejecting ranges beyond the line ending.
+  #[inline]
+  #[allow(unsafe_code)]
+  pub(crate) fn checked_substring(&self, start: usize, end: usize) -> Option<&'text str> {
+    if start > end {
+      return None;
+    }
+    if self.wide.is_some() {
+      return (end <= self.end_column()).then(|| self.substring(start, end));
+    }
+
+    // Only the last two byte positions can be inside a line ending.
+    match self.line.len().checked_sub(end)? {
+      0 if self.line.ends_with('\n') => return None,
+      1 if self.line.ends_with("\r\n") => return None,
+      _ => {}
+    }
+    // SAFETY: The line is ASCII, and both offsets were checked above.
+    Some(unsafe { self.line.get_unchecked(start..end) })
+  }
+
+  /// Return the UTF-16 column at the end of the line, excluding its line ending.
+  fn end_column(&self) -> usize {
+    let content = self
+      .line
+      .strip_suffix("\r\n")
+      .or_else(|| self.line.strip_suffix('\n'))
+      .unwrap_or(self.line);
+    let Some(last_wide) = self.wide.and_then(|wide| wide.last()) else {
+      return content.len();
+    };
+
+    // Only ASCII follows the last indexed character.
+    let byte_start = last_wide.byte_start as usize;
+    let byte_len = content.as_bytes()[byte_start].leading_ones() as usize;
+    let utf16_len = if byte_len == 4 { 2 } else { 1 };
+    last_wide.utf16_start as usize + utf16_len + (content.len() - byte_start - byte_len)
+  }
+
   /// Slice by UTF-16 columns, rounding a position inside a surrogate pair down
   /// to the start of its UTF-8 character.
   #[inline(always)]

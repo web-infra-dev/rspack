@@ -3,7 +3,10 @@ import { resolve } from 'node:path';
 import type { Compiler } from '../Compiler';
 import { createCompilerRuntimeGlobals } from '../RuntimeGlobals';
 import type { ExternalsType } from '../config';
-import type { ShareFallback } from '../sharing/IndependentSharedPlugin';
+import type {
+  ShareFallback,
+  ShareFallbackVariants,
+} from '../sharing/IndependentSharedPlugin';
 import type { SharedConfig, ShareScope } from '../sharing/SharePlugin';
 import { TreeShakingSharedPlugin } from '../sharing/TreeShakingSharedPlugin';
 import { isRequiredVersion } from '../sharing/utils';
@@ -11,7 +14,7 @@ import {
   ModuleFederationManifestPlugin,
   type ModuleFederationManifestPluginOptions,
 } from './ModuleFederationManifestPlugin';
-import type { ModuleFederationPluginV1Options } from './ModuleFederationPluginV1';
+import type { ModuleFederationPluginV1BaseOptions } from './ModuleFederationPluginV1';
 import {
   type ModuleFederationRuntimeExperimentsOptions,
   ModuleFederationRuntimePlugin,
@@ -24,10 +27,12 @@ const MF_RUNTIME_LOADER = '@module-federation/runtime/rspack.js';
 declare const MF_RUNTIME_CODE: string;
 
 export interface ModuleFederationPluginOptions extends Omit<
-  ModuleFederationPluginV1Options,
+  ModuleFederationPluginV1BaseOptions<true>,
   'enhanced'
 > {
   runtimePlugins?: RuntimePlugins;
+  /** Remove unused federation runtime code from all entries, or matching entry names. Defaults to false. */
+  removeUnusedRuntime?: boolean | RegExp;
   implementation?: string;
   shareStrategy?: 'version-first' | 'loaded-first';
   manifest?: ModuleFederationManifestPluginOptions;
@@ -71,17 +76,32 @@ export class ModuleFederationPlugin {
         })
       : undefined;
     runtimeVirtualPlugin?.apply(compiler);
-    const updateRuntimeShareFallbacks = (buildAssets: ShareFallback) => {
+    const updateRuntimeShareFallbacks = (
+      _buildAssets: ShareFallback,
+      variants: ShareFallbackVariants,
+    ) => {
       if (!runtimeVirtualPath || !runtimeVirtualPlugin) {
         return;
       }
+      const runtimeBuildAssets = Object.fromEntries(
+        Object.entries(variants).map(([shareKey, entries]) => [
+          shareKey,
+          entries.map(({ entry, version, globalName, shareScope, layer }) => [
+            entry,
+            version,
+            globalName,
+            { shareScope, layer },
+          ]),
+        ]),
+      ) as ShareFallback;
       runtimeVirtualPlugin.writeModule(
         runtimeVirtualPath,
         getDefaultEntryRuntimeSource(
           paths,
           this._options,
           compiler,
-          buildAssets,
+          runtimeBuildAssets,
+          variants,
         ),
       );
     };
@@ -112,6 +132,7 @@ export class ModuleFederationPlugin {
           : getDefaultEntryRuntime(paths, this._options, compiler);
         new ModuleFederationRuntimePlugin({
           entryRuntime,
+          removeUnusedRuntime: this._options.removeUnusedRuntime,
           experiments: runtimeExperiments,
         }).apply(compiler);
       },
@@ -127,16 +148,18 @@ export class ModuleFederationPlugin {
         const entryRuntime = runtimeVirtualPath
           ? getDefaultEntryRuntimeRequest(runtimeVirtualPath)
           : getDefaultEntryRuntime(paths, this._options, compiler);
-        // Pass only the entry runtime to the Rust-side plugin
         new ModuleFederationRuntimePlugin({
           entryRuntime,
+          removeUnusedRuntime: this._options.removeUnusedRuntime,
           experiments: runtimeExperiments,
         }).apply(compiler);
       },
     );
 
     // Keep v1 options isolated from v2-only fields like `experiments`.
-    const v1Options: ModuleFederationPluginV1Options = {
+    const v1Options: ModuleFederationPluginV1BaseOptions<true> & {
+      enhanced: true;
+    } = {
       name: this._options.name,
       exposes: this._options.exposes,
       filename: this._options.filename,
@@ -327,10 +350,8 @@ function getRuntimeVirtualPath(
   const name = String(
     options.name ?? compiler.options.output.uniqueName ?? 'default',
   ).replace(/[^\w.-]/g, '_');
-  return resolve(
-    compiler.context,
-    `node_modules/.rspack-mf-runtime/${name}.js`,
-  );
+  // Keep the entry in compiler.context so relative runtime plugin imports resolve from there.
+  return resolve(compiler.context, `.rspack-mf-runtime-${name}.js`);
 }
 
 function getDefaultEntryRuntimeRequest(resource: string) {
@@ -342,6 +363,7 @@ function getDefaultEntryRuntimeSource(
   options: ModuleFederationPluginOptions,
   compiler: Compiler,
   treeShakingShareFallbacks?: ShareFallback,
+  treeShakingShareFallbackVariants?: ShareFallbackVariants,
 ) {
   const runtimePlugins = getRuntimePlugins(options);
   const remoteInfos = getRemoteInfos(options);
@@ -410,6 +432,9 @@ function getDefaultEntryRuntimeSource(
     `const __module_federation_share_fallbacks__ = ${JSON.stringify(
       treeShakingShareFallbacks,
     )}`,
+    `const __module_federation_share_fallback_variants__ = ${JSON.stringify(
+      treeShakingShareFallbackVariants,
+    )}`,
     `const __module_federation_library_type__ = ${JSON.stringify(libraryType)}`,
     runtimeSource,
   ].join(';');
@@ -439,6 +464,7 @@ function getDefaultEntryRuntime(
   options: ModuleFederationPluginOptions,
   compiler: Compiler,
   treeShakingShareFallbacks?: ShareFallback,
+  treeShakingShareFallbackVariants?: ShareFallbackVariants,
 ) {
   return `${MF_RUNTIME_LOADER}!=!data:text/javascript,${encodeURIComponent(
     getDefaultEntryRuntimeSource(
@@ -446,6 +472,7 @@ function getDefaultEntryRuntime(
       options,
       compiler,
       treeShakingShareFallbacks,
+      treeShakingShareFallbackVariants,
     ),
   )}`;
 }

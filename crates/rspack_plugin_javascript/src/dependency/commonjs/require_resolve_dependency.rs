@@ -126,7 +126,6 @@ impl DependencyCodeGeneration for RequireResolveDependency {
 
 impl AsContextDependency for RequireResolveDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct RequireResolveDependencyTemplate;
 

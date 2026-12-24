@@ -272,6 +272,18 @@ compiler.hooks.compilation.tap('MyPlugin', (compilation) => {
   </CollapsePanel>
 </Collapse>
 
+### getAssetBuffer
+
+- **版本：** `>= 2.4.0`
+
+以 Node.js `Buffer` 的形式返回指定产物的内容。如果产物不存在或没有对应的 `Source`，则返回 `undefined`。
+
+计算哈希或压缩产物时，可以用这个方法直接读取字节，省去创建 JavaScript `Source` 对象的开销。每次调用都会返回独立的副本，修改返回的 `Buffer` 不会影响产物本身。
+
+```ts
+getAssetBuffer(name: string): Buffer | undefined;
+```
+
 ### getPath
 
 基于模板生成路径字符串，模板规则见 [文件名占位符](/config/filename-placeholders)。
@@ -448,7 +460,7 @@ addRuntimeModule(
 
 以下代码向 `"main"` chunk 添加一个 Rspack 运行时模块，用于定义 `__webpack_require__.mock`：
 
-```js title="rspack.config.mjs"
+```js filename="rspack.config.mjs"
 export default {
   entry: './index.js',
   plugins: [
@@ -743,7 +755,7 @@ class EntryManifestPlugin {
 
 清单以入口名称为键、文件名数组为值。例如，`main` 入口生成了入口脚本、独立的 Rspack 运行时和 CSS 文件时，清单可能如下：
 
-```json title="entrypoints.json"
+```json filename="entrypoints.json"
 {
   "main": ["runtime.js", "main.js", "main.css"]
 }

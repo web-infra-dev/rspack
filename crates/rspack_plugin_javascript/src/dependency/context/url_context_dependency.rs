@@ -88,10 +88,6 @@ impl ContextDependency for URLContextDependency {
     &self.options
   }
 
-  fn get_context(&self) -> Option<&str> {
-    None
-  }
-
   fn resource_identifier(&self) -> &str {
     &self.resource_identifier
   }
@@ -122,7 +118,6 @@ impl DependencyCodeGeneration for URLContextDependency {
 
 impl AsModuleDependency for URLContextDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct URLContextDependencyTemplate;
 

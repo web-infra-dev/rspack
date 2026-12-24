@@ -63,7 +63,6 @@ impl DependencyCodeGeneration for RequireEnsureDependency {
 
 impl AsContextDependency for RequireEnsureDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct RequireEnsureDependencyTemplate;
 
@@ -88,7 +87,7 @@ impl DependencyTemplate for RequireEnsureDependencyTemplate {
     let module_graph = code_generatable_context.compilation.get_module_graph();
     let block = module_graph.get_parent_block(&dep.id);
     let promise = code_generatable_context.runtime_template.block_promise(
-      block,
+      block.as_ref(),
       code_generatable_context.compilation,
       dep.dependency_type().as_str(),
     );

@@ -1,19 +1,17 @@
 use std::{
   future::Future,
   hash::{Hash, Hasher},
-  path::Path,
   sync::Arc,
 };
 
 use rspack_cacheable::cacheable;
+use rspack_paths::Utf8Path as Path;
 use rspack_util::{fx_hash::FxDashMap, time::current_time};
 use rustc_hash::FxHasher;
 use tokio::sync::Mutex;
 
 use super::{ResolveDependencies, ResolveInnerError, ResolveResult};
-use crate::new_cache::{
-  CacheFacade, CacheValue, FileSystemInfo, Snapshot, SnapshotValidationResult,
-};
+use crate::cache::{CacheFacade, CacheValue, FileSystemInfo, Snapshot, SnapshotValidationResult};
 
 #[cacheable]
 enum CachedResolutionResult {

@@ -1,6 +1,5 @@
 use std::{
   borrow::Cow,
-  path::{Path, PathBuf},
   sync::{Arc, LazyLock},
 };
 
@@ -9,10 +8,10 @@ use cow_utils::CowUtils;
 use rspack_core::{Compilation, CompilationId, CompilationProcessAssets, Filename, Plugin};
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
+use rspack_paths::{Utf8Path as Path, Utf8PathBuf as PathBuf, Utf8PathExt};
 use rspack_util::fx_hash::FxDashMap;
 #[cfg(allocative)]
 use rspack_util::rspack_allocative;
-use sugar_path::SugarPath;
 
 use crate::{
   AfterEmitData, AfterTemplateExecutionData, AlterAssetTagGroupsData, AlterAssetTagsData,
@@ -226,12 +225,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       let filename_path = Path::new(filename.as_ref());
       if filename_path.is_absolute() {
         let output_path = &compilation.options.output.path;
-        Cow::from(
-          filename_path
-            .relative(output_path)
-            .to_string_lossy()
-            .to_string(),
-        )
+        Cow::from(filename_path.relative(output_path).into_string())
       } else {
         filename
       }

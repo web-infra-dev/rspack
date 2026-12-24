@@ -7,7 +7,7 @@
 - Bundle: bundle.js
 - Bundle: consumer_js.chunk.CURRENT_HASH.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 28
-- Update: main.LAST_HASH.hot-update.js, size: 32990
+- Update: main.LAST_HASH.hot-update.js, size: 33094
 
 ## Manifest
 
@@ -143,7 +143,7 @@ __webpack_require__.a = (module, body, hasAwait, useModuleExports) => {
 			});
 		}
 		var promise = new Promise((resolve) => {
-			fn = () => (resolve(getResult));
+			fn = () => (queue || ((queue = []).d = 0), resolve(getResult));
 			fn.r = 0;
 			var fnQueue = (q) => (q !== queue && !depQueues.has(q) && (depQueues.add(q), q && !q.d && (fn.r++, q.push(fn))));
 			currentDeps.map((dep) => (dep[rspackDefer] || dep[rspackQueues](fnQueue)));
@@ -175,7 +175,7 @@ __webpack_require__.t = function(value, mode) {
 	}
 	var ns = Object.create(null);
   __webpack_require__.r(ns);
-	var def = {};
+	var def = Object.create(null);
 	leafPrototypes = leafPrototypes || [null, getProto({}), getProto([]), getProto(getProto)];
 	for(var current = mode & 2 && value; (typeof current == 'object' || typeof current == 'function') && !~leafPrototypes.indexOf(current); current = getProto(current)) {
 		Object.getOwnPropertyNames(current).forEach((key) => { def[key] = () => (value[key]) });
@@ -312,7 +312,7 @@ __webpack_require__.z = (moduleId, mode) => {
 // webpack/runtime/make_optimized_deferred_namespace_object
 (() => {
 __webpack_require__.zO = function(moduleId, mode, asyncDeps) {
-	var r = __webpack_require__;
+	var r = typeof this === "function" ? this : (this && this.r) || __webpack_require__;
 	
 	var isAsync = asyncDeps && asyncDeps.length;
 	

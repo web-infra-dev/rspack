@@ -1,16 +1,16 @@
 use std::sync::Arc;
 
+use arrayvec::ArrayString;
 use fixedbitset::FixedBitSet;
 use rayon::prelude::*;
-use rspack_collections::{IdentifierIndexMap, IdentifierMap};
+use rspack_collections::{IdentifierIndexMap, IdentifierMap, SsoHashSet};
 use rspack_error::{Error, Result};
 use rspack_intern::{Atom, AtomSet};
 use rspack_util::{
-  SpanExt,
+  SpanExt, concat_string,
   fx_hash::{FxHashMap, FxHashSet},
   itoa,
 };
-use smallvec::SmallVec;
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
   Ast, BindingIdentifier, DeclData, ExportDefaultDeclarationKindData, GetSpan, IdentifierName,
@@ -26,7 +26,7 @@ use crate::{
   ConcatenatedModuleSymbol, Context, ExportInfo, ExportProvided, ExportsInfoArtifact, ExportsType,
   FindTargetResult, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleInfo,
   ModuleStaticCache, RuntimeSpec, UsedName, escape_name_atom_ref, find_target,
-  get_cached_readable_identifier, split_readable_identifier, to_identifier_with_escaped,
+  get_cached_readable_identifier, split_readable_identifier, utils::to_identifier_with_escaped,
 };
 
 /// Reusable read-only context shared by concatenation implementations.
@@ -38,7 +38,7 @@ pub struct ConcatenationContext<'a> {
   pub runtime: Option<&'a RuntimeSpec>,
   pub compiler_context: &'a Context,
   pub escaped_names: FxHashMap<Atom, Atom>,
-  pub escaped_identifiers: FxHashMap<String, Vec<Atom>>,
+  pub source_identifiers: FxHashMap<String, Vec<Atom>>,
   pub module_identifiers: IdentifierMap<Vec<Atom>>,
 }
 
@@ -84,38 +84,46 @@ impl ConcatenationNameAllocator {
 
   /// Returns a unique name and reserves it in this allocator.
   pub fn find_new_name(&mut self, old_name: &str, extra_info: &[Atom]) -> Atom {
-    let mut name = old_name.to_string();
+    let mut name = old_name;
+    let mut inline;
+    let mut owned;
 
     for info_part in extra_info {
-      let info_str = info_part.as_ref();
-      let mut new_name = String::with_capacity(info_str.len() + 1 + name.len());
-      new_name.push_str(info_str);
-      if !name.is_empty() {
-        if name.starts_with('_') || info_str.ends_with('_') {
-          new_name.push_str(&name);
-        } else {
-          new_name.push('_');
-          new_name.push_str(&name);
-        }
+      let prefix = info_part.as_str();
+      let separator = if name.is_empty() || name.starts_with('_') || prefix.ends_with('_') {
+        ""
+      } else {
+        "_"
+      };
+      // Keep the unescaped candidate for the next prefix in case of a collision.
+      let mut candidate = ArrayString::<64>::new();
+      if prefix.len() + separator.len() + name.len() <= candidate.capacity() {
+        candidate.push_str(prefix);
+        candidate.push_str(separator);
+        candidate.push_str(name);
+        inline = candidate;
+        name = inline.as_str();
+      } else {
+        owned = concat_string!(prefix, separator, name);
+        name = &owned;
       }
-      name = new_name;
 
-      let escaped = to_identifier_with_escaped(name.clone());
-      if !self.used_names.contains(&escaped) {
-        let candidate: Atom = escaped.into();
+      let escaped = to_identifier_with_escaped(name);
+      if !self.used_names.contains(escaped.as_ref()) {
+        let candidate = Atom::from(escaped.as_ref());
         self.used_names.insert(candidate.clone());
         return candidate;
       }
     }
 
     let base_str = to_identifier_with_escaped(name);
-    if !base_str.is_empty() && !self.used_names.contains(&base_str) {
-      let base: Atom = base_str.into();
+    if !base_str.is_empty() && !self.used_names.contains(base_str.as_ref()) {
+      let base = Atom::from(base_str.as_ref());
       self.used_names.insert(base.clone());
       return base;
     }
 
-    let base: Atom = base_str.into();
+    let base = Atom::from(base_str.as_ref());
     let counter = self.suffix_counters.entry(base.clone()).or_insert(0);
     let mut i = *counter;
     let mut i_buffer = itoa::Buffer::new();
@@ -163,10 +171,10 @@ pub enum ConcatenationBindingTarget {
   Namespace,
   Circular,
   Direct {
-    symbol: Atom,
+    symbol: crate::ConcatenatedExport,
     used_name: Option<UsedName>,
   },
-  Raw(Atom),
+  Raw(crate::ConcatenatedExport),
   Inlined(UsedName),
   NamespaceExport(UsedName),
   Missing(Option<UsedName>),
@@ -204,7 +212,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
     info_id: &ModuleIdentifier,
     mut export_name: Vec<Atom>,
     strict_esm_module: bool,
-    visited_exports: &mut FxHashSet<ExportInfo>,
+    visited_exports: &mut SsoHashSet<ExportInfo>,
   ) -> ConcatenationBindingPlan {
     let module_graph = self.context.module_graph;
     let module_graph_cache = self.context.module_graph_cache;
@@ -338,10 +346,10 @@ impl<'a> ConcatenationBindingResolver<'a> {
           };
         }
 
-        let export_id = export_name.first().cloned();
+        let export_id = export_name.first();
         let used_name = exports_info.get_used_name(exports_info_artifact, runtime, &export_name);
 
-        if let Some(export_id) = &export_id
+        if let Some(export_id) = export_id
           && let Some(direct_export) = info.export_map.as_ref().and_then(|map| map.get(export_id))
         {
           return ConcatenationBindingPlan {
@@ -349,13 +357,13 @@ impl<'a> ConcatenationBindingResolver<'a> {
             export_name,
             reexport_deferred: None,
             target: ConcatenationBindingTarget::Direct {
-              symbol: direct_export.as_str().into(),
+              symbol: direct_export.clone(),
               used_name,
             },
           };
         }
 
-        if let Some(export_id) = &export_id
+        if let Some(export_id) = export_id
           && let Some(raw_export) = info
             .raw_export_map
             .as_ref()
@@ -365,7 +373,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
             info_id: info.module,
             export_name,
             reexport_deferred: None,
-            target: ConcatenationBindingTarget::Raw(raw_export.as_str().into()),
+            target: ConcatenationBindingTarget::Raw(raw_export.clone()),
           };
         }
 
@@ -378,14 +386,12 @@ impl<'a> ConcatenationBindingResolver<'a> {
         ) {
           FindTargetResult::NoTarget => {}
           FindTargetResult::InvalidTarget(target) => {
-            if let Some(export) = target.export {
+            if let Some(mut export) = target.export {
               let target_exports_info = exports_info_artifact.get_exports_info_data(&target.module);
-              let target_export_name = [export, export_name[1..].to_vec()].concat();
-              if let Some(used_name @ UsedName::Inlined(_)) = target_exports_info.get_used_name(
-                exports_info_artifact,
-                runtime,
-                &target_export_name,
-              ) {
+              export.extend_from_slice(&export_name[1..]);
+              if let Some(used_name @ UsedName::Inlined(_)) =
+                target_exports_info.get_used_name(exports_info_artifact, runtime, &export)
+              {
                 return ConcatenationBindingPlan {
                   info_id: info.module,
                   export_name,
@@ -400,10 +406,12 @@ impl<'a> ConcatenationBindingResolver<'a> {
           }
           FindTargetResult::ValidTarget(reexport) => {
             if let Some(ref_info) = module_to_info_map.get(&reexport.module) {
-              let target_export_name = if let Some(reexport_export) = reexport.export {
-                [reexport_export, export_name[1..].to_vec()].concat()
+              let target_export_name = if let Some(mut export) = reexport.export {
+                export.extend(export_name.into_iter().skip(1));
+                export
               } else {
-                export_name[1..].to_vec()
+                export_name.remove(0);
+                export_name
               };
               let mut plan = self.resolve_inner(
                 &ref_info.id(),
@@ -458,12 +466,8 @@ impl ConcatenationNameAllocator {
     let Some(analysis) = &module_info.analysis else {
       return;
     };
-    for symbol in analysis.symbol_groups() {
-      if !analysis.is_top_level(symbol) {
-        continue;
-      }
-
-      let name = &analysis.binding_to_ref[&symbol].name;
+    for symbol in analysis.binding_to_ref.values() {
+      let name = &symbol.name;
       let internal_name = if self.contains(name) {
         self.find_new_name(
           context
@@ -491,9 +495,10 @@ impl ConcatenationNameAllocator {
     module_info: &mut ConcatenatedModuleInfo,
     context: &ConcatenationContext,
   ) -> Atom {
-    let should_update_raw_export = existing_name.is_some() || self.contains(imported_name);
+    let can_use_name =
+      !self.contains(imported_name) && crate::SAFE_IDENTIFIER.is_match(imported_name);
     let internal_name = existing_name.cloned().unwrap_or_else(|| {
-      if !self.contains(imported_name) {
+      if can_use_name {
         self.insert(imported_name.clone());
         return imported_name.clone();
       }
@@ -512,11 +517,12 @@ impl ConcatenationNameAllocator {
       }
     });
 
-    if should_update_raw_export
+    if (existing_name.is_some() || !can_use_name)
       && let Some(raw_export_map) = module_info.raw_export_map.as_mut()
-      && raw_export_map.contains_key(imported_name)
+      && let Some(crate::ConcatenatedExport::Binding(symbol)) =
+        raw_export_map.get_mut(imported_name)
     {
-      raw_export_map.insert(imported_name.clone(), internal_name.to_string());
+      *symbol = internal_name.clone();
     }
     module_info
       .internal_names
@@ -598,6 +604,7 @@ fn analyze_identifiers<T>(
       lang: if jsx { Lang::Jsx } else { Lang::Js },
       preserve_parens: true,
       comments: CommentMode::None,
+      decode_jsx_html_entities: false,
     },
     NoTokenParserConfig,
   )
@@ -623,7 +630,7 @@ fn analyze_identifiers<T>(
 /// Binding identity, linked names, declarations and uses all come from semantic;
 /// the node scan only records syntax needed to preserve shorthand property keys.
 fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAnalysis {
-  let mut shorthand = FxHashSet::default();
+  let mut shorthand = SsoHashSet::default();
   for index in 0..ast.node_count() {
     let node = NodeId::from_raw_unchecked(index as u32);
     match ast.kind_data(node) {
@@ -640,29 +647,37 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
       _ => {}
     }
   }
+  let has_shorthand = !shorthand.is_empty();
   let mut analysis = ConcatenatedModuleAnalysis::default();
   let mut collected = FixedBitSet::with_capacity(semantic.iter_symbols().count());
-  // Reuse storage across rename groups, including declarations shared by linked symbols.
+  // Reuse storage across top-level rename groups, including declarations shared by linked symbols.
   let mut nodes = Vec::new();
+  let mut non_top_level_seen = SsoHashSet::default();
   let top_level_scope = ScopeId::program(ast.source_type());
   for entry in semantic.iter_symbols() {
     if collected.contains(entry.id.index()) {
       continue;
     }
-    let symbols = semantic
-      .linked_symbols(entry.id)
-      .collect::<SmallVec<[_; 1]>>();
-    let name = Atom::from(
-      ast
-        .get_wtf8(entry.symbol.name)
-        .as_str()
-        .expect("JavaScript identifier is UTF-8"),
-    );
-    nodes.clear();
     let mut top_level = false;
-    for &symbol in &symbols {
+    for symbol in semantic.linked_symbols(entry.id) {
       collected.insert(symbol.index());
       top_level |= semantic.scope_of_symbol(symbol) == top_level_scope;
+    }
+    let name_str = ast
+      .get_wtf8(entry.symbol.name)
+      .as_str()
+      .expect("JavaScript identifier is UTF-8");
+    // Only top-level symbols are ever renamed during scope hoisting; non-top-level
+    // symbols only contribute their name to collision avoidance.
+    if !top_level {
+      if non_top_level_seen.insert(name_str) {
+        analysis.non_top_level_names.push(Atom::from(name_str));
+      }
+      continue;
+    }
+    let name = Atom::from(name_str);
+    nodes.clear();
+    for symbol in semantic.linked_symbols(entry.id) {
       nodes.extend(
         semantic
           .declarations(symbol)
@@ -682,18 +697,12 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
       .references
       .extend(nodes.iter().map(|&node| ConcatenatedModuleReference {
         span: ast.span(node),
-        shorthand: shorthand.contains(&node),
+        shorthand: has_shorthand && shorthand.contains(&node),
       }));
     let references = start..analysis.references.len();
-    analysis.binding_to_ref.insert(
-      entry.id,
-      ConcatenatedModuleSymbol {
-        name,
-        symbols,
-        top_level,
-        references,
-      },
-    );
+    analysis
+      .binding_to_ref
+      .insert(entry.id, ConcatenatedModuleSymbol { name, references });
   }
   // SymbolId breaks ties in original insertion order without allocating cached sort keys.
   let references = &analysis.references;
@@ -710,7 +719,7 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
       analysis.global_scope_ident.push(ConcatenatedModuleIdent {
         name: Atom::from(ast.get_utf8(entry.reference.name)),
         span: ast.span(entry.reference.node),
-        shorthand: shorthand.contains(&entry.reference.node),
+        shorthand: has_shorthand && shorthand.contains(&entry.reference.node),
       });
     }
   }
@@ -774,9 +783,9 @@ pub fn analyze_module_scope(
     module_info.trailing_semicolon_position = trailing_semicolon_position(ast, source);
     let analysis = collect_ident(ast, semantic);
     module_info.all_used_names = analysis
-      .symbol_groups()
-      .filter(|&symbol| !analysis.is_top_level(symbol))
-      .map(|symbol| analysis.symbol_name(symbol).clone())
+      .non_top_level_names()
+      .iter()
+      .cloned()
       .chain(
         analysis
           .unresolved_references()
@@ -852,48 +861,33 @@ impl<'a> ConcatenationContext<'a> {
     let module_static_cache = &compilation.module_static_cache;
     let exports_info_artifact = &compilation.exports_info_artifact;
     let compiler_context = &compilation.options.context;
-    let (escaped_name_entries, escaped_identifier_entries) = module_to_info_map
+
+    #[derive(Default)]
+    struct PreparedNames {
+      escaped_names: FxHashMap<Atom, Atom>,
+      source_identifiers: FxHashMap<String, Vec<Atom>>,
+      module_identifiers: Vec<(ModuleIdentifier, Vec<Atom>)>,
+    }
+
+    // Reuse name lookups within each partition and merge the partitions only once.
+    let partitions = module_to_info_map
       .par_values()
-      .map(|info| {
-        let (name_capacity, identifier_capacity) = match info {
-          ModuleInfo::Concatenated(info) => {
-            let import_map = info.import_map.as_ref();
-            let import_sources = import_map.map_or(0, |map| map.len());
-            let imported_names = import_map.map_or(0, |map| {
-              map
-                .values()
-                .map(|imported| {
-                  imported.specifiers.len() + usize::from(imported.namespace.is_some())
-                })
-                .sum::<usize>()
-            });
-            (
-              info
-                .analysis
-                .as_ref()
-                .map_or(0, |analysis| analysis.binding_to_ref.len())
-                + imported_names,
-              1 + import_sources,
-            )
-          }
-          ModuleInfo::External(_) => (0, 1),
-        };
-        let mut escaped_names =
-          FxHashMap::with_capacity_and_hasher(name_capacity, Default::default());
-        let mut escaped_identifiers = Vec::with_capacity(identifier_capacity);
+      .fold(PreparedNames::default, |mut names, info| {
         let readable_identifier = get_cached_readable_identifier(
           &info.id(),
           module_graph,
           module_static_cache,
           compiler_context,
         );
-        let module_identifier = split_readable_identifier(&readable_identifier);
-        escaped_identifiers.push((Some(info.id()), readable_identifier, module_identifier));
+        names
+          .module_identifiers
+          .push((info.id(), split_readable_identifier(&readable_identifier)));
 
         if let ModuleInfo::Concatenated(info) = info {
           if let Some(analysis) = &info.analysis {
             for symbol in analysis.binding_to_ref.values() {
-              escaped_names
+              names
+                .escaped_names
                 .entry(symbol.name.clone())
                 .or_insert_with(|| escape_name_atom_ref(&symbol.name));
             }
@@ -901,18 +895,19 @@ impl<'a> ConcatenationContext<'a> {
 
           if let Some(import_map) = &info.import_map {
             for ((source, _), imported) in import_map {
-              escaped_identifiers.push((
-                None,
-                source.clone(),
-                split_readable_identifier(source.as_str()),
-              ));
+              names
+                .source_identifiers
+                .entry(source.clone())
+                .or_insert_with(|| split_readable_identifier(source));
               for atom in &imported.specifiers {
-                escaped_names
+                names
+                  .escaped_names
                   .entry(atom.clone())
                   .or_insert_with(|| escape_name_atom_ref(atom));
               }
               if let Some(namespace) = &imported.namespace {
-                escaped_names
+                names
+                  .escaped_names
                   .entry(namespace.clone())
                   .or_insert_with(|| escape_name_atom_ref(namespace));
               }
@@ -920,32 +915,18 @@ impl<'a> ConcatenationContext<'a> {
           }
         }
 
-        (
-          escaped_names.into_iter().collect::<Vec<_>>(),
-          escaped_identifiers,
-        )
+        names
       })
-      .reduce(
-        || (Vec::new(), Vec::new()),
-        |mut left, mut right| {
-          left.0.append(&mut right.0);
-          left.1.append(&mut right.1);
-          left
-        },
-      );
+      .collect::<Vec<_>>();
 
-    let mut escaped_names =
-      FxHashMap::with_capacity_and_hasher(escaped_name_entries.len(), Default::default());
-    escaped_names.extend(escaped_name_entries);
-    let mut escaped_identifiers =
-      FxHashMap::with_capacity_and_hasher(escaped_identifier_entries.len(), Default::default());
-    let mut module_identifiers = IdentifierMap::default();
-    module_identifiers.reserve(module_to_info_map.len());
-    for (module, identifier, escaped_identifier) in escaped_identifier_entries {
-      if let Some(module) = module {
-        module_identifiers.insert(module, escaped_identifier.clone());
-      }
-      escaped_identifiers.insert(identifier, escaped_identifier);
+    let mut module_identifiers =
+      IdentifierMap::with_capacity_and_hasher(module_to_info_map.len(), Default::default());
+    let mut escaped_names = FxHashMap::default();
+    let mut source_identifiers = FxHashMap::default();
+    for names in partitions {
+      module_identifiers.extend(names.module_identifiers);
+      escaped_names.extend(names.escaped_names);
+      source_identifiers.extend(names.source_identifiers);
     }
 
     Self {
@@ -956,7 +937,7 @@ impl<'a> ConcatenationContext<'a> {
       runtime,
       compiler_context,
       escaped_names,
-      escaped_identifiers,
+      source_identifiers,
       module_identifiers,
     }
   }
@@ -979,7 +960,7 @@ impl<'a> ConcatenationContext<'a> {
 
   pub fn source_identifier(&self, source: &str) -> &[Atom] {
     self
-      .escaped_identifiers
+      .source_identifiers
       .get(source)
       .expect("should have escaped identifier")
   }

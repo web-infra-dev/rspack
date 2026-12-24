@@ -3,7 +3,6 @@ mod raw_bundle_info;
 mod raw_circular_dependency;
 mod raw_context_replacement;
 mod raw_copy;
-mod raw_css_chunking;
 mod raw_css_extract;
 mod raw_dll;
 mod raw_esm_lib;
@@ -22,11 +21,11 @@ mod raw_size_limits;
 mod raw_sri;
 mod raw_swc_js_minimizer;
 
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 use napi::{
-  Either, Env, Unknown, ValueType,
-  bindgen_prelude::{ClassInstance, FromNapiValue, JsObjectValue, Object},
+  Either, Env, JsValue, Unknown, ValueType,
+  bindgen_prelude::{Buffer, FromNapiValue, JsObjectValue, Object},
 };
 use napi_derive::napi;
 use raw_dll::{RawDllReferenceAgencyPluginOptions, RawFlagAllModulesAsUsedPluginOptions};
@@ -58,10 +57,8 @@ use rspack_plugin_circular_dependencies::{
 };
 use rspack_plugin_copy::{CopyRspackPlugin, CopyRspackPluginOptions};
 use rspack_plugin_css::CssPlugin;
-use rspack_plugin_css_chunking::CssChunkingPlugin;
 use rspack_plugin_devtool::{
-  EvalDevToolModulePlugin, EvalSourceMapDevToolPlugin, SourceMapDevToolModuleOptionsPlugin,
-  SourceMapDevToolModuleOptionsPluginOptions, SourceMapDevToolPlugin,
+  EvalDevToolModulePlugin, EvalSourceMapDevToolPlugin, SourceMapDevToolPlugin,
 };
 use rspack_plugin_dll::{
   DllEntryPlugin, DllReferenceAgencyPlugin, FlagAllModulesAsUsedPlugin, LibManifestPlugin,
@@ -99,6 +96,7 @@ use rspack_plugin_no_emit_on_errors::NoEmitOnErrorsPlugin;
 use rspack_plugin_real_content_hash::RealContentHashPlugin;
 use rspack_plugin_remove_duplicate_modules::RemoveDuplicateModulesPlugin;
 use rspack_plugin_remove_empty_chunks::RemoveEmptyChunksPlugin;
+#[cfg(not(feature = "browser"))]
 use rspack_plugin_rsc::{RscClientPlugin, RscServerPlugin};
 use rspack_plugin_rslib::RslibPlugin;
 use rspack_plugin_runtime::{
@@ -124,7 +122,6 @@ use self::{
   },
   raw_context_replacement::RawContextReplacementPluginOptions,
   raw_copy::RawCopyRspackPluginOptions,
-  raw_css_chunking::RawCssChunkingPluginOptions,
   raw_css_extract::RawCssExtractPluginOption,
   raw_dll::{RawDllEntryPluginOptions, RawLibManifestPluginOptions},
   raw_html::RawHtmlRspackPluginOptions,
@@ -140,12 +137,11 @@ use self::{
   raw_size_limits::RawSizeLimitsPluginOptions,
   raw_swc_js_minimizer::RawSwcJsMinimizerRspackPluginOptions,
 };
+#[cfg(not(feature = "browser"))]
+use crate::plugins::{JsRscClientPluginOptions, JsRscServerPluginOptions};
 use crate::{
   options::entry::JsEntryPluginOptions,
-  plugins::{
-    JsCoordinator, JsLoaderRspackPlugin, JsLoaderRunnerGetter, JsRscClientPluginOptions,
-    JsRscServerPluginOptions,
-  },
+  plugins::{JsLoaderRspackPlugin, JsLoaderRunnerGetter},
   raw_options::{
     RawDynamicEntryPluginOptions, RawEvalDevToolModulePluginOptions, RawExternalItemWrapper,
     RawExternalsPluginOptions, RawHttpExternalsRspackPluginOptions, RawSplitChunksOptions,
@@ -266,7 +262,6 @@ pub enum BuiltinPluginName {
   LazyCompilationPlugin,
   ModuleInfoHeaderPlugin,
   HttpUriPlugin,
-  CssChunkingPlugin,
 
   // react server components
   RscServerPlugin,
@@ -310,6 +305,7 @@ impl<'a> BuiltinPlugin<'a> {
     self,
     env: Env,
     compiler_object: &mut Object,
+    owner_thread_id: u32,
     plugins: &mut Vec<BoxPlugin>,
   ) -> napi::Result<()> {
     let name = match self.name {
@@ -522,17 +518,13 @@ impl<'a> BuiltinPlugin<'a> {
         let options = downcast_into::<RawSharedUsedExportsOptimizerPluginOptions>(self.options)
           .map_err(|report| napi::Error::from_reason(report.to_string()))?
           .into();
-        plugins.push(SharedUsedExportsOptimizerPlugin::new(options).boxed());
+        plugins.push(SharedUsedExportsOptimizerPlugin::new_enhanced(options).boxed());
       }
       BuiltinPluginName::ContainerPlugin => {
-        plugins.push(
-          ContainerPlugin::new(
-            downcast_into::<RawContainerPluginOptions>(self.options)
-              .map_err(|report| napi::Error::from_reason(report.to_string()))?
-              .into(),
-          )
-          .boxed(),
-        );
+        let options = downcast_into::<RawContainerPluginOptions>(self.options)
+          .map_err(|report| napi::Error::from_reason(report.to_string()))?
+          .into_options();
+        plugins.push(ContainerPlugin::new_enhanced(options).boxed());
       }
       BuiltinPluginName::ContainerReferencePlugin => {
         plugins.push(
@@ -550,23 +542,23 @@ impl<'a> BuiltinPlugin<'a> {
           .into_iter()
           .map(Into::into)
           .collect();
-        provides.sort_unstable_by_key(|(k, _)| k.clone());
-        plugins.push(ProvideSharedPlugin::new(provides).boxed())
+        provides.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        plugins.push(ProvideSharedPlugin::new_enhanced(provides).boxed())
       }
       BuiltinPluginName::CollectSharedEntryPlugin => {
         let options = downcast_into::<RawCollectShareEntryPluginOptions>(self.options)
           .map_err(|report| napi::Error::from_reason(report.to_string()))?
           .into();
-        plugins.push(CollectSharedEntryPlugin::new(options).boxed())
+        plugins.push(CollectSharedEntryPlugin::new_enhanced(options).boxed())
       }
       BuiltinPluginName::SharedContainerPlugin => {
         let options = downcast_into::<RawSharedContainerPluginOptions>(self.options)
           .map_err(|report| napi::Error::from_reason(report.to_string()))?
           .into();
-        plugins.push(SharedContainerPlugin::new(options).boxed())
+        plugins.push(SharedContainerPlugin::new_enhanced(options).boxed())
       }
       BuiltinPluginName::ConsumeSharedPlugin => plugins.push(
-        ConsumeSharedPlugin::new(
+        ConsumeSharedPlugin::new_enhanced(
           downcast_into::<RawConsumeSharedPluginOptions>(self.options)
             .map_err(|report| napi::Error::from_reason(report.to_string()))?
             .into(),
@@ -581,7 +573,7 @@ impl<'a> BuiltinPlugin<'a> {
       BuiltinPluginName::ModuleFederationManifestPlugin => {
         let options = downcast_into::<RawModuleFederationManifestPluginOptions>(self.options)
           .map_err(|report| napi::Error::from_reason(report.to_string()))?;
-        plugins.push(ModuleFederationManifestPlugin::new(options.into()).boxed())
+        plugins.push(ModuleFederationManifestPlugin::new_enhanced(options.into()).boxed())
       }
       BuiltinPluginName::NamedModuleIdsPlugin => {
         plugins.push(NamedModuleIdsPlugin::default().boxed())
@@ -682,30 +674,24 @@ impl<'a> BuiltinPlugin<'a> {
       }
       BuiltinPluginName::AssetModulesPlugin => plugins.push(AssetPlugin::default().boxed()),
       BuiltinPluginName::SourceMapDevToolPlugin => {
-        let options: rspack_plugin_devtool::SourceMapDevToolPluginOptions =
-          downcast_into::<SourceMapDevToolPluginOptions>(self.options)
-            .map_err(|report| napi::Error::from_reason(report.to_string()))?
-            .into();
         plugins.push(
-          SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-            source_map_kind: options.module_source_map_kind(),
-          })
+          SourceMapDevToolPlugin::new(
+            downcast_into::<SourceMapDevToolPluginOptions>(self.options)
+              .map_err(|report| napi::Error::from_reason(report.to_string()))?
+              .into(),
+          )
           .boxed(),
         );
-        plugins.push(SourceMapDevToolPlugin::new(options).boxed());
       }
       BuiltinPluginName::EvalSourceMapDevToolPlugin => {
-        let options: rspack_plugin_devtool::SourceMapDevToolPluginOptions =
-          downcast_into::<SourceMapDevToolPluginOptions>(self.options)
-            .map_err(|report| napi::Error::from_reason(report.to_string()))?
-            .into();
         plugins.push(
-          SourceMapDevToolModuleOptionsPlugin::new(SourceMapDevToolModuleOptionsPluginOptions {
-            source_map_kind: options.module_source_map_kind(),
-          })
+          EvalSourceMapDevToolPlugin::new(
+            downcast_into::<SourceMapDevToolPluginOptions>(self.options)
+              .map_err(|report| napi::Error::from_reason(report.to_string()))?
+              .into(),
+          )
           .boxed(),
         );
-        plugins.push(EvalSourceMapDevToolPlugin::new(options).boxed());
       }
       BuiltinPluginName::EvalDevToolModulePlugin => {
         plugins.push(
@@ -859,11 +845,29 @@ impl<'a> BuiltinPlugin<'a> {
         plugins.push(CircularModulesInfoPlugin::default().boxed())
       }
       BuiltinPluginName::JsLoaderRspackPlugin => {
+        let options = self.options.coerce_to_object()?;
         // Set the compiler._runLoader property on the JsObject to ensure that the runLoader
         // is not garbage collected by JS while the stats Object holds a reference to JsLoaderPlugin.
-        compiler_object.set_named_property("_runLoader", self.options)?;
+        compiler_object.set_named_property(
+          "_runLoader",
+          options.get_named_property::<napi::Unknown>("runner")?,
+        )?;
+        let parallel_mode = options
+          .get_named_property::<Option<u8>>("parallelMode")?
+          .unwrap_or(1);
+        let worker_options = options
+          .get_named_property::<Option<Buffer>>("workerOptionsSerialized")?
+          .map(|bytes| Arc::<[u8]>::from(bytes.as_ref()));
         let loader_runner_getter = JsLoaderRunnerGetter::new(&env)?;
-        plugins.push(JsLoaderRspackPlugin::new(loader_runner_getter).boxed());
+        plugins.push(
+          JsLoaderRspackPlugin::new(
+            loader_runner_getter,
+            owner_thread_id,
+            parallel_mode,
+            worker_options,
+          )
+          .boxed(),
+        );
       }
       BuiltinPluginName::LazyCompilationPlugin => {
         let options = downcast_into::<RawLazyCompilationOption>(self.options)
@@ -967,11 +971,6 @@ impl<'a> BuiltinPlugin<'a> {
         let verbose = downcast_into::<bool>(self.options)
           .map_err(|report| napi::Error::from_reason(report.to_string()))?;
         plugins.push(ModuleInfoHeaderPlugin::new(verbose).boxed());
-      }
-      BuiltinPluginName::CssChunkingPlugin => {
-        let options = downcast_into::<RawCssChunkingPluginOptions>(self.options)
-          .map_err(|report| napi::Error::from_reason(report.to_string()))?;
-        plugins.push(CssChunkingPlugin::new(options.into()).boxed());
       }
       BuiltinPluginName::RscServerPlugin => {
         #[cfg(not(feature = "browser"))]

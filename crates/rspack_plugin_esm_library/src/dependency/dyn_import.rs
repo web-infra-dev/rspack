@@ -4,7 +4,7 @@ use atomic_refcell::AtomicRefCell;
 use rspack_collections::IdentifierMap;
 use rspack_core::{
   Dependency, DependencyId, DependencyTemplate, ExportsType, ExternalModule,
-  FakeNamespaceObjectMode, ModuleGraph, ModuleReferenceOptions, RuntimeGlobals, TemplateContext,
+  FakeNamespaceObjectMode, ModuleGraph, ModuleReferenceFlags, RuntimeGlobals, TemplateContext,
   get_exports_type_with_strict, property_access,
 };
 use rspack_intern::Atom;
@@ -226,7 +226,7 @@ impl DynamicImportDependencyTemplate {
       );
     };
 
-    if let Some(external_module) = ref_module.as_external_module()
+    if let Some(external_module) = ref_module.downcast_ref::<ExternalModule>()
       && matches!(external_module.resolve_external_type(), "import" | "module")
     {
       // `render_dyn_import_external_module` is phase-aware (it emits
@@ -235,7 +235,7 @@ impl DynamicImportDependencyTemplate {
       render_dyn_import_external_module(import_dep, external_module, source);
       return None;
     }
-    if let Some(external_module) = ref_module.as_external_module() {
+    if let Some(external_module) = ref_module.downcast_ref::<ExternalModule>() {
       let fake_type = get_fake_namespace_object_mode(code_generatable_context, dep_id);
       if let Some(external_import) =
         render_lazy_commonjs_external_import(code_generatable_context, external_module, fake_type)
@@ -337,11 +337,9 @@ impl DynamicImportDependencyTemplate {
       // module's namespace object (e.g., `Promise.resolve(dynamic_namespaceObject)`).
       let ns_ref = concatenation_scope.create_module_reference(
         &ref_module.identifier(),
-        ModuleReferenceOptions {
-          ids: vec![],
-          call: false,
+        &[],
+        ModuleReferenceFlags {
           direct_import: true,
-          deferred_import: false,
           asi_safe: Some(true),
           ..Default::default()
         },

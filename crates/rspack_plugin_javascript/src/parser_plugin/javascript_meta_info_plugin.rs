@@ -1,3 +1,4 @@
+use rspack_core::ModuleConcatenationBailout;
 use rspack_util::swc::AstSubRangeExt;
 use swc_next_ecma_ast::{Ast, CallExpression, DeclData, Program, StmtData, VariableKind};
 
@@ -22,12 +23,13 @@ pub(crate) fn has_top_level_using_declaration(ast: &Ast<'_>, program: Program) -
 
 pub struct JavascriptMetaInfoPlugin;
 
-#[rspack_macros::implemented_javascript_parser_hooks]
+#[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for JavascriptMetaInfoPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, program: Program) -> Option<bool> {
     if has_top_level_using_declaration(parser.ast.ast, program) {
       // Concatenation would defer disposal to the end of the enclosing scope.
-      parser.build_info.module_concatenation_bailout = Some("a top-level using declaration".into());
+      parser.build_info.module_concatenation_bailout =
+        Some(ModuleConcatenationBailout::TopLevelUsing);
     }
     None
   }
@@ -39,7 +41,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for JavascriptMetaInfoPlugin {
     for_name: &str,
   ) -> Option<bool> {
     if for_name == "eval" {
-      parser.build_info.module_concatenation_bailout = Some("eval()".into());
+      parser.build_info.module_concatenation_bailout = Some(ModuleConcatenationBailout::Eval);
       parser.build_info.has_direct_eval = true;
       if let Some(top_level_symbol) = parser.inner_graph.get_top_level_symbol() {
         parser.inner_graph.add_usage(
@@ -55,25 +57,24 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for JavascriptMetaInfoPlugin {
   }
 
   fn finish(&self, parser: &mut JavascriptParser<'p>) -> Option<bool> {
-    if parser.build_info.top_level_declarations.is_none() {
-      parser.build_info.top_level_declarations = Some(Default::default());
-    }
-    let variables = parser.definitions_db.current_variables();
+    let declarations = parser
+      .build_info
+      .top_level_declarations
+      .get_or_insert_default();
     let has_direct_eval = parser.build_info.has_direct_eval;
-    for (name, info) in variables {
-      if !parser.definitions_db.expect_get_variable(info).is_free() {
-        parser
-          .build_info
-          .top_level_declarations
-          .as_mut()
-          .expect("must have value")
-          .insert(name.clone());
-        // Direct eval can reach any top-level binding through a FREE alias;
-        // treat all of them as mutated so value-binding emit bails out.
+    let mut mutated = Vec::new();
+    let definitions = &parser.definitions_db;
+    definitions.for_each_current_variable(|name, info| {
+      if !definitions.expect_get_variable(info).is_free() {
+        // Direct eval can reach any top-level binding through a FREE alias.
         if has_direct_eval {
-          parser.mark_mutated_binding(name);
+          mutated.push(name.clone());
         }
+        declarations.insert(name);
       }
+    });
+    for name in mutated {
+      parser.mark_mutated_binding(name);
     }
     None
   }

@@ -5,7 +5,7 @@
  * Author Donny/강동윤
  * Copyright (c)
  */
-use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use anyhow::{Context, bail};
 use indoc::formatdoc;
@@ -84,6 +84,39 @@ impl JavaScriptCompiler {
     P: Pass + 'a,
     S: Into<String>,
   {
+    self.transform_with_input_source_map(
+      source,
+      filename,
+      comments,
+      options,
+      module_source_map_kind,
+      None,
+      inspect_parsed_ast,
+      before_pass,
+    )
+  }
+
+  /// Transforms source using an already parsed input map when one is supplied.
+  #[allow(clippy::too_many_arguments)]
+  pub fn transform_with_input_source_map<'a, S, P>(
+    &self,
+    source: S,
+    filename: Option<Arc<FileName>>,
+    comments: Rc<SingleThreadedComments>,
+    mut options: SwcOptions,
+    module_source_map_kind: Option<SourceMapKind>,
+    upstream_source_map: Option<RspackSourceMap>,
+    inspect_parsed_ast: impl FnOnce(&Program, Mark),
+    before_pass: impl FnOnce(&Program) -> P + 'a,
+  ) -> Result<TransformOutput>
+  where
+    P: Pass + 'a,
+    S: Into<String>,
+  {
+    if upstream_source_map.is_some() {
+      // Avoid cloning the unused string when SWC builds its input configuration.
+      options.config.input_source_map = Some(InputSourceMap::Bool(false));
+    }
     let fm = self.cm.new_source_file(
       filename.unwrap_or_else(|| Arc::new(FileName::Anon)),
       source.into(),
@@ -91,7 +124,12 @@ impl JavaScriptCompiler {
     let javascript_transformer =
       JavaScriptTransformer::new(self.cm.clone(), fm, comments, self, options)?;
 
-    javascript_transformer.transform(inspect_parsed_ast, before_pass, module_source_map_kind)
+    javascript_transformer.transform(
+      inspect_parsed_ast,
+      before_pass,
+      module_source_map_kind,
+      upstream_source_map,
+    )
   }
 
   pub fn emit_isolated_dts(
@@ -316,15 +354,17 @@ impl<'a> JavaScriptTransformer<'a> {
   }
 
   fn transform<P>(
-    self,
+    mut self,
     inspect_parsed_ast: impl FnOnce(&Program, Mark),
     before_pass: impl FnOnce(&Program) -> P + 'a,
     module_source_map_kind: Option<SourceMapKind>,
+    upstream_source_map: Option<RspackSourceMap>,
   ) -> Result<TransformOutput>
   where
     P: Pass + 'a,
   {
-    let mut built_input = self.parse_built_input(before_pass)?;
+    let source_file_name = self.options.source_file_name.take();
+    let mut built_input = self.parse_built_input(source_file_name, before_pass)?;
 
     let target = built_input.target;
     let source_map_kind: SourceMapKind = match self.options.config.source_maps {
@@ -337,7 +377,10 @@ impl<'a> JavaScriptTransformer<'a> {
       names: Default::default(),
     };
 
-    let input_source_map = self.input_source_map(&built_input.input_source_map)?;
+    let input_source_map = match upstream_source_map {
+      Some(map) => Some(map),
+      None => self.input_source_map(&built_input.input_source_map)?,
+    };
 
     let diagnostics = self.transform_with_built_input(&mut built_input, inspect_parsed_ast)?;
     let ascii_only = built_input
@@ -352,6 +395,7 @@ impl<'a> JavaScriptTransformer<'a> {
       target,
       source_map_config,
       input_source_map,
+      single_source_file: None,
       minify,
       comments: Some(&self.comments as &dyn Comments),
       preamble: &built_input.output.preamble,
@@ -408,6 +452,7 @@ impl<'a> JavaScriptTransformer<'a> {
 
   fn parse_built_input<P>(
     &'a self,
+    source_file_name: Option<String>,
     before_pass: impl FnOnce(&Program) -> P + 'a,
   ) -> Result<BuiltInput<impl Pass + 'a>>
   where
@@ -432,7 +477,7 @@ impl<'a> JavaScriptTransformer<'a> {
           },
           self.options.output_path.as_deref(),
           self.options.source_root.clone(),
-          self.options.source_file_name.clone(),
+          source_file_name,
           self.config.source_map_ignore_list.clone(),
           handler,
           Some(self.config.clone()),
@@ -566,6 +611,9 @@ impl<'a> JavaScriptTransformer<'a> {
       |data_url: Option<&str>| -> Result<Option<RspackSourceMap>, anyhow::Error> {
         match name.as_ref() {
           FileName::Real(filename) => {
+            use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
+
+            let filename = filename.as_path().assert_utf8();
             let dir = match filename.parent() {
               Some(v) => v,
               None => {
@@ -584,13 +632,13 @@ impl<'a> JavaScriptTransformer<'a> {
                   // code.
                   // Map files are for internal troubleshooting
                   // convenience.
-                  map_path = PathBuf::from(format!("{}.map", filename.display()));
+                  map_path = PathBuf::from(format!("{filename}.map"));
                   if !map_path.exists() {
                     bail!(
                       "failed to find input source map file {:?} in \
                                                   {:?} file",
-                      map_path.display(),
-                      filename.display()
+                      map_path.as_str(),
+                      filename.as_str()
                     )
                   }
                 }
@@ -599,7 +647,7 @@ impl<'a> JavaScriptTransformer<'a> {
               }
               None => {
                 // Old behavior.
-                let map_path = PathBuf::from(format!("{}.map", filename.display()));
+                let map_path = PathBuf::from(format!("{filename}.map"));
                 if map_path.exists() {
                   Some(map_path)
                 } else {
@@ -610,8 +658,7 @@ impl<'a> JavaScriptTransformer<'a> {
 
             match map_path {
               Some(map_path) => {
-                let path = map_path.display().to_string();
-                let content = std::fs::read(&path);
+                let content = std::fs::read(&map_path);
 
                 // Old behavior.
                 let content = content?;
@@ -620,7 +667,7 @@ impl<'a> JavaScriptTransformer<'a> {
                   || {
                     format!(
                       "failed to read input source map
-                                  from file at {path}"
+                                  from file at {map_path}"
                     )
                   },
                 )?))

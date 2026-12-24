@@ -1,17 +1,13 @@
-use std::{
-  fmt,
-  path::{Path, PathBuf},
-  sync::Arc,
-};
+use std::{fmt, sync::Arc};
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 
 use crate::package_json::PackageJson;
 
 /// The final path resolution with optional `?query` and `#fragment`
 #[derive(Clone)]
 pub struct Resolution {
-  pub(crate) path: Utf8PathBuf,
+  pub(crate) path: PathBuf,
 
   /// path query `?query`, contains `?`.
   pub(crate) query: Option<String>,
@@ -43,12 +39,12 @@ impl Eq for Resolution {}
 impl Resolution {
   /// Returns the path without query and fragment
   pub fn path(&self) -> &Path {
-    self.path.as_std_path()
+    &self.path
   }
 
   /// Returns the path without query and fragment
   pub fn into_path_buf(self) -> PathBuf {
-    self.path.into_std_path_buf()
+    self.path
   }
 
   /// Returns the path query `?query`, contains the leading `?`

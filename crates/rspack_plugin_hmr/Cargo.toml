@@ -7,7 +7,6 @@ repository        = "https://github.com/web-infra-dev/rspack"
 version.workspace = true
 
 [dependencies]
-rspack_cacheable         = { workspace = true }
 rspack_collections       = { workspace = true }
 rspack_core              = { workspace = true }
 rspack_error             = { workspace = true }
@@ -23,10 +22,6 @@ atomic_refcell = { workspace = true }
 rustc-hash     = { workspace = true }
 serde_json     = { workspace = true }
 smol_str       = { workspace = true }
-tracing        = { workspace = true }
-
-[package.metadata.cargo-shear]
-ignored = ["tracing", "rspack_cacheable"]
 
 [lints]
 workspace = true

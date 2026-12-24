@@ -14,6 +14,10 @@ export default defineConfig({
     function test(compiler: Compiler) {
       const assets: string[] = [];
       Object.assign(compiler, { assets });
+      // Each rebuild has its own emissions, even when HMR coalesces updates.
+      compiler.hooks.emit.tap('test', () => {
+        assets.length = 0;
+      });
       compiler.hooks.assetEmitted.tap('test', (name) => {
         if (name.includes('.hot-update.')) {
           return;

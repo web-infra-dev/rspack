@@ -1,11 +1,10 @@
 use std::sync::Arc;
 
 use rspack_cacheable::{cacheable, with::AsMap};
-use rspack_collections::Identifiable;
 use rspack_error::Result;
 use rspack_hash::{HashFunction, RspackHasher, UnorderedHasher};
 use rspack_loader_runner::{
-  Content, LoaderCacheMetadata, LoaderContext, LoaderDependencies, LoaderItem, ParseMeta,
+  Content, LoaderContext, LoaderDependencies, LoaderItem, ParseMeta, ResourceData,
 };
 use rspack_paths::{InternedPath, InternedPathDashMap};
 use rspack_sources::SourceMap;
@@ -13,9 +12,9 @@ use rspack_util::time::current_time;
 use tokio::sync::OnceCell;
 
 use crate::{
-  CacheOptions, CacheRecord, CacheValue, Etag, FileSystemInfo, IsolatedDts, Module, RscMeta,
-  RunnerContext,
-  new_cache::{CacheKey, Snapshot, SnapshotValidationResult},
+  BuildInfo, CacheOptions, CacheRecord, CacheValue, Etag, FileSystemInfo, IsolatedDts, Module,
+  RscMeta, RunnerContext,
+  cache::{CacheKey, Snapshot, SnapshotValidationResult},
 };
 
 /// Per-compilation cache for hashing resolved loader build dependencies.
@@ -95,19 +94,33 @@ impl LoaderBuildDependenciesCache {
   }
 }
 
-fn loader_cache_key<'a>(
-  module_identifier: &str,
-  loader_cache_metadata: impl Iterator<Item = Option<&'a LoaderCacheMetadata>>,
+fn loader_cache_key(
+  resource_data: &ResourceData,
+  loaders: &[LoaderItem<RunnerContext>],
 ) -> Option<String> {
   let mut hasher = RspackHasher::new(&HashFunction::Xxhash64);
-  rspack_hash::rspack_hash_object!(&mut hasher, {
-    "module" => module_identifier,
-  });
-  for cache in loader_cache_metadata {
-    let cache = cache?;
+  if let Some(path) = resource_data.path() {
     rspack_hash::rspack_hash_object!(&mut hasher, {
-      "loader" => &cache.loader_name,
+      "resource_path" => path,
+      "resource_query" => resource_data.query(),
+      "resource_fragment" => resource_data.fragment(),
     });
+  } else {
+    rspack_hash::rspack_hash_object!(&mut hasher, {
+      "resource" => resource_data.resource(),
+    });
+  }
+  for loader in loaders {
+    loader.cache_metadata()?;
+    if let Some(loader_name) = loader.loader().cache_name() {
+      rspack_hash::rspack_hash_object!(&mut hasher, {
+        "loader" => loader_name,
+      });
+    } else {
+      rspack_hash::rspack_hash_object!(&mut hasher, {
+        "loader_path" => loader.path(),
+      });
+    }
   }
   Some(format!("{:016x}", hasher.finish()))
 }
@@ -134,13 +147,14 @@ async fn loader_cache_etag(
   for loader in loaders {
     let loader_build_dependencies_hash = build_dependencies_cache
       .build_dependencies_hash(
-        &context.file_system_info,
+        context.file_system_info(),
         &mut loader.loader().build_dependencies().iter(),
       )
       .await
       .ok()?;
     rspack_hash::rspack_hash_object!(&mut hasher, {
-      "rule_loader_options" => loader.options_cache_key(),
+      "cache_version" => loader.cache_version(),
+      "loader_query" => loader.query().filter(|query| !query.starts_with("??")),
       "loader_version" => loader.loader().cache_version().unwrap_or(rspack_workspace::rspack_pkg_version!()),
       "has_loader_build_dependencies" => loader_build_dependencies_hash.is_some(),
       "loader_build_dependencies_hash" => loader_build_dependencies_hash,
@@ -230,27 +244,30 @@ pub(crate) enum LoaderCacheAction {
   Miss(Box<LoaderCacheMissState>),
 }
 
+fn has_assets_or_extras(build_info: &BuildInfo) -> bool {
+  !build_info.assets.read().is_empty() || !build_info.extras.is_empty()
+}
+
 pub(crate) async fn before_normal_chain(
   context: &mut LoaderContext<RunnerContext>,
 ) -> Result<LoaderCacheAction> {
   let (Some(loader_cache), Some(build_dependencies_cache)) = (
-    &context.context.loader_cache,
-    &context.context.loader_build_dependencies_cache,
+    context.context.loader_cache(),
+    context.context.loader_build_dependencies_cache(),
   ) else {
     return Ok(LoaderCacheAction::Disabled);
   };
   let chain = context
     .current_root_chain()
     .expect("normal execution requires a current root chain");
-  debug_assert!(chain.is_cache());
+  debug_assert!(context.current_loader().cache());
   if !context.cacheable {
     return Ok(LoaderCacheAction::Disabled);
   }
   let existing_dependencies = context.existing_dependencies();
   if context.additional_data().is_some()
     || !context.parse_meta.is_empty()
-    || !context.context.module.build_info().assets.is_empty()
-    || !context.context.module.build_info().extras.is_empty()
+    || has_assets_or_extras(context.context.module.build_info())
     || context.context.module.build_info().isolated_dts.is_some()
     || context.context.module.build_info().rsc.is_some()
   {
@@ -259,13 +276,8 @@ pub(crate) async fn before_normal_chain(
   let Some(content) = context.content() else {
     return Ok(LoaderCacheAction::Disabled);
   };
-  let range = chain.range();
-  let loaders = &context.loader_items[usize::from(range.start)..usize::from(range.end)];
-  let module_identifier = context.context.module.identifier();
-  let Some(cache_key) = loader_cache_key(
-    module_identifier.as_str(),
-    loaders.iter().map(LoaderItem::cache_metadata),
-  ) else {
+  let loaders = &context.loader_items[chain];
+  let Some(cache_key) = loader_cache_key(&context.resource_data, loaders) else {
     return Ok(LoaderCacheAction::Disabled);
   };
   let Some(etag) = loader_cache_etag(
@@ -283,7 +295,7 @@ pub(crate) async fn before_normal_chain(
   let entry = loader_cache.get::<LoaderCacheEntry>(cache_key.clone(), Some(etag.clone()));
   context
     .context
-    .loader_cache_counters
+    .loader_cache_counters()
     .record(if entry.is_some() {
       CacheRecord::Hit
     } else {
@@ -291,7 +303,7 @@ pub(crate) async fn before_normal_chain(
     });
   if let Some(entry) = entry
     && loader_cache_dependency_snapshot_is_valid(
-      &context.context.file_system_info,
+      context.context.file_system_info(),
       build_dependencies_cache,
       &entry.dependency_snapshot,
     )
@@ -312,11 +324,11 @@ pub(crate) async fn before_normal_chain(
       .and_then(|source_map| SourceMap::from_json(source_map).ok());
     context
       .context
-      .loader_cache_counters
+      .loader_cache_counters()
       .record(CacheRecord::Reuse);
     context.add_dependencies(&entry.dependency_snapshot.dependencies);
     context.parse_meta = entry.parse_meta.clone();
-    let build_info = context.context.module.build_info_mut();
+    let build_info = context.context.module.build_result_mut().build_info_mut();
     build_info.isolated_dts = entry.isolated_dts.clone();
     build_info.rsc = entry.rsc.clone();
     context.__finish_with((content, source_map, None));
@@ -336,16 +348,17 @@ pub(crate) async fn after_normal_chain(
   state: &LoaderCacheMissState,
 ) {
   let (Some(loader_cache), Some(build_dependencies_cache)) = (
-    &context.context.loader_cache,
-    &context.context.loader_build_dependencies_cache,
+    context.context.loader_cache(),
+    context.context.loader_build_dependencies_cache(),
   ) else {
     return;
   };
-  if matches!(&context.context.options.cache, CacheOptions::Persistent(options) if options.readonly)
-    || !context.cacheable
+  if matches!(
+    &context.context.options().cache,
+    CacheOptions::Persistent(options) if options.readonly
+  ) || !context.cacheable
     || context.diagnostics.len() != state.diagnostics_len
-    || !context.context.module.build_info().assets.is_empty()
-    || !context.context.module.build_info().extras.is_empty()
+    || has_assets_or_extras(context.context.module.build_info())
     || context.additional_data().is_some()
   {
     return;
@@ -355,7 +368,7 @@ pub(crate) async fn after_normal_chain(
     return;
   }
   let Some(dependency_snapshot) = loader_cache_dependency_snapshot(
-    &context.context.file_system_info,
+    context.context.file_system_info(),
     build_dependencies_cache,
     context.added_dependencies(),
     state.start_time,
@@ -381,7 +394,7 @@ pub(crate) async fn after_normal_chain(
   };
   context
     .context
-    .loader_cache_counters
+    .loader_cache_counters()
     .record(CacheRecord::Store);
   loader_cache.store(
     state.cache_key.clone(),

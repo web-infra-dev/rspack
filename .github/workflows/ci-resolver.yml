@@ -9,7 +9,6 @@ on:
   push:
     branches:
       - main
-      - release/2.3.0
     paths:
       - 'crates/rspack_resolver/**'
       - '.github/workflows/ci-resolver.yml'
@@ -21,7 +20,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.ref_name != 'main' && github.ref_name != 'release/2.3.0' }}
+  cancel-in-progress: ${{ github.ref_name != 'main' }}
 
 permissions:
   contents: read
@@ -31,9 +30,10 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     name: Check Resolver Changed
     outputs:
-      changed: ${{ steps.filter.outputs.changed == 'true' }}
+      changed: ${{ steps.filter.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name != 'pull_request'
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
@@ -55,10 +55,10 @@ jobs:
         array:
           - runner: ${{ vars.LINUX_SELF_HOSTED_RUNNER_LABELS || '"ubuntu-22.04"' }}
           - runner: ${{ '"windows-latest"' }}
-          - runner: ${{ '"macos-latest"' }}
     runs-on: ${{ fromJSON(matrix.array.runner) }}
     env:
       RUST_BACKTRACE: 1
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -94,13 +94,6 @@ jobs:
         shell: bash
         working-directory: crates/rspack_resolver/fixtures
         run: pnpm install
-
-      # Compile test without debug info for reducing the CI cache size
-      - name: Change profile.test
-        shell: bash
-        run: |
-          echo '[profile.test]' >> Cargo.toml
-          echo 'debug = false' >> Cargo.toml
 
       - name: Run resolver test
         run: cargo test -p rspack_resolver --all-features -- --nocapture
@@ -142,10 +135,14 @@ jobs:
     if: ${{ always() && !cancelled() }}
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
-      - name: Log
-        run: echo ${{ join(needs.*.result, ',') }}
-      - name: Test check
-        if: ${{ needs.check-changed.outputs.changed == 'true' && (needs.test.result != 'success' || needs.check.result != 'success') }}
-        run: echo "Resolver CI Failed" && exit 1
-      - name: No check to run
-        run: echo "Success"
+      - name: Check resolver results
+        env:
+          CHANGED: ${{ needs.check-changed.outputs.changed }}
+        run: |
+          test "${{ needs.check-changed.result }}" = success
+          if [ "$CHANGED" = false ]; then
+            exit 0
+          fi
+          test "$CHANGED" = true
+          test "${{ needs.test.result }}" = success
+          test "${{ needs.check.result }}" = success

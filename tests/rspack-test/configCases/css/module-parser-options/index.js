@@ -13,8 +13,8 @@ it("should support css module parser feature toggles", () => {
   expect(css).toContain("@container summary--local (min-width: 400px)");
   expect(css).toContain("@counter-style thumbs--local");
   expect(css).toContain("list-style: thumbs--local");
-  expect(css).toContain("@font-palette-values palette--local");
-  expect(css).toContain("font-palette: palette--local");
+  expect(css).toContain("@font-palette-values --palette--local");
+  expect(css).toContain("font-palette: --palette--local");
   expect(css).toContain("@function --transparent--local(--color, --alpha)");
   expect(css).toContain("--transparent--local(var(--brand-color--local), 0.8)");
   expect(css).toContain('"header--local header--local"');

@@ -7,8 +7,8 @@ pub struct NoopFileSystem;
 
 #[async_trait::async_trait]
 impl WritableFileSystem for NoopFileSystem {
-  async fn create_dir(&self, _dir: &Utf8Path) -> Result<()> {
-    Ok(())
+  fn is_noop(&self) -> bool {
+    true
   }
 
   async fn create_dir_all(&self, _dir: &Utf8Path) -> Result<()> {
@@ -37,6 +37,10 @@ impl WritableFileSystem for NoopFileSystem {
 
   async fn stat(&self, _file: &Utf8Path) -> Result<FileMetadata> {
     Err(not_found())
+  }
+
+  fn supports_set_permissions(&self) -> bool {
+    false
   }
 
   async fn set_permissions(&self, _path: &Utf8Path, _perm: FilePermissions) -> Result<()> {

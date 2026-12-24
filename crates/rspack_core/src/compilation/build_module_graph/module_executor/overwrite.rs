@@ -1,6 +1,6 @@
 use super::{
   super::graph_updater::repair::{
-    add::AddTask, context::TaskContext, factorize::FactorizeResultTask,
+    build::BuildTask, context::TaskContext, factorize::FactorizeResultTask,
     process_dependencies::ProcessDependenciesTask,
   },
   context::ExecutorTaskContext,
@@ -39,43 +39,33 @@ impl Task<ExecutorTaskContext> for OverwriteTask {
       tracker,
       ..
     } = context;
-    // factorize result task
-    if let Some(factorize_result_task) = origin_task.as_any().downcast_ref::<FactorizeResultTask>()
-    {
-      let dep_id = *factorize_result_task.dependencies[0].id();
-      let original_module_identifier = factorize_result_task.original_module_identifier;
-      let mut res = overwrite_tasks(origin_task.main_run(origin_context).await?);
-      if res.is_empty() {
-        res.extend(tracker.on_factorize_failed(origin_context, original_module_identifier, dep_id))
+    // Factorization and adding the edge run in one writer task.
+    if let Some(result) = origin_task.downcast_ref::<FactorizeResultTask>() {
+      let dep_id = *result.dependencies[0].id();
+      let parent = result.original_module_identifier;
+      let target = result.resolved_module_identifier();
+      let tasks = origin_task.main_run(origin_context).await?;
+      let mut built = false;
+      for task in &tasks {
+        if task.downcast_ref::<BuildTask>().is_some() {
+          built = true;
+        } else if let Some(task) = task.downcast_ref::<ProcessDependenciesTask>() {
+          tracker.on_unlazy(task.original_module_identifier);
+        }
       }
-      return Ok(res);
-    }
-
-    // add task
-    if let Some(add_task) = origin_task.as_any().downcast_ref::<AddTask>() {
-      let dep_id = *add_task.dependencies[0].id();
-      let original_module_identifier = add_task.original_module_identifier;
-      let target_module_identifier = add_task.module.identifier();
-
-      let mut res = overwrite_tasks(origin_task.main_run(origin_context).await?);
-      if res.is_empty() {
-        res.extend(tracker.on_add_resolved_module(
-          origin_context,
-          original_module_identifier,
-          dep_id,
-          target_module_identifier,
-        ));
-      } else {
-        tracker.on_add(target_module_identifier);
+      let mut tasks = overwrite_tasks(tasks);
+      match target {
+        None => tasks.extend(tracker.on_factorize_failed(origin_context, parent, dep_id)),
+        Some(id) if built => tracker.on_add(id),
+        Some(id) => {
+          tasks.extend(tracker.on_add_resolved_module(origin_context, parent, dep_id, id))
+        }
       }
-      return Ok(res);
+      return Ok(tasks);
     }
 
     // process dependencies
-    if let Some(process_dependencies_task) = origin_task
-      .as_any()
-      .downcast_ref::<ProcessDependenciesTask>()
-    {
+    if let Some(process_dependencies_task) = origin_task.downcast_ref::<ProcessDependenciesTask>() {
       let original_module_identifier = process_dependencies_task.original_module_identifier;
       let mut res = overwrite_tasks(origin_task.main_run(origin_context).await?);
       res.extend(tracker.on_process_dependencies(

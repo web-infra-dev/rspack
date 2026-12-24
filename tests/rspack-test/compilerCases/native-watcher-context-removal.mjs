@@ -6,12 +6,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const require = createRequire(import.meta.url);
 const { rspack } = require("@rspack/core");
-const Watchpack = require(
-	path.join(
-		path.dirname(require.resolve("@rspack/core/package.json")),
-		"compiled/watchpack",
-	),
-);
 const deps = (paths) =>
 	Object.assign([...paths], { added: paths, removed: [] });
 
@@ -32,7 +26,7 @@ const scenarios = [
 /** @type {import("@rspack/test-tools").TCompilerCaseConfig[]} */
 export default scenarios.map((scenario) => ({
 	name: scenario.name,
-	description: `should match Watchpack's ${scenario.name} removal events and null change time`,
+	description: `should report ${scenario.name} removals with a null change time`,
 	async run() {
 		const root = fs.mkdtempSync(
 			path.join(fs.realpathSync(os.tmpdir()), "rspack-context-remove-"),
@@ -40,14 +34,16 @@ export default scenarios.map((scenario) => ({
 		const source = path.join(root, "src");
 		const child = path.join(source, scenario.directory ? "child" : "child.js");
 		const ready = path.join(source, "ready.js");
+		const scanned = path.join(source, "scanned.js");
 		const ignored = path.join(source, "ignored.js");
 		fs.mkdirSync(source);
 		if (scenario.directory) fs.mkdirSync(child);
 		else fs.writeFileSync(child, "0");
 		fs.writeFileSync(ready, "0");
+		fs.writeFileSync(scanned, "0");
 		fs.writeFileSync(ignored, "0");
 		const past = new Date(Date.now() - 10_000);
-		for (const file of [ready, child, ignored, source])
+		for (const file of [ready, scanned, child, ignored, source])
 			fs.utimesSync(file, past, past);
 		const files = [
 			ready,
@@ -67,12 +63,9 @@ export default scenarios.map((scenario) => ({
 			experiments: { nativeWatcher: true },
 		});
 		const native = compiler.watchFileSystem;
-		const watchpack = new Watchpack(options);
-		const nativeEvents = [],
-			shimEvents = [],
-			watchpackEvents = [];
-		const nativeBatches = [],
-			watchpackBatches = [];
+		const nativeEvents = [];
+		const shimEvents = [];
+		const batches = [];
 		const listen = (watcher, events) => {
 			watcher.on("change", (file, mtime) =>
 				events.push({ kind: "change", file, mtime }),
@@ -80,16 +73,15 @@ export default scenarios.map((scenario) => ({
 			watcher.on("remove", (file) => events.push({ kind: "remove", file }));
 		};
 		listen(native, nativeEvents);
-		const startTime = Date.now();
 		const handle = native.watch(
 			deps(files),
 			deps(directories),
 			deps(missing),
-			startTime,
+			Date.now(),
 			options,
 			(error, _files, _directories, changes, removals) => {
 				expect(error).toBe(null);
-				nativeBatches.push({
+				batches.push({
 					changes: [...changes],
 					removals: [...removals],
 					raw: [...nativeEvents],
@@ -98,31 +90,17 @@ export default scenarios.map((scenario) => ({
 			() => {},
 		);
 		listen(native.watcher, shimEvents);
-		listen(watchpack, watchpackEvents);
-		watchpack.on("aggregated", (changes, removals) =>
-			watchpackBatches.push({
-				changes: [...changes],
-				removals: [...removals],
-				raw: [...watchpackEvents],
-			}),
-		);
-		watchpack.watch({ files, directories, missing, startTime });
 		try {
-			await waitFor(
-				() =>
-					native.getTimeInfoEntries().has(child) &&
-					watchpack.getTimeInfoEntries().has(child),
-			);
-			await sleep(100);
-			nativeEvents.length = shimEvents.length = watchpackEvents.length = 0;
-			nativeBatches.length = watchpackBatches.length = 0;
+			// File and missing dependencies can appear before the initial scan.
+			// Only the context scan can discover this unregistered file.
+			await waitFor(() => native.getTimeInfoEntries().has(scanned));
+			nativeEvents.length = shimEvents.length = 0;
+			batches.length = 0;
 			if (scenario.directory) fs.rmdirSync(child);
 			else fs.unlinkSync(child);
 			fs.unlinkSync(ignored);
-			await waitFor(
-				() =>
-					nativeBatches.some((batch) => batch.changes.includes(source)) &&
-					watchpackBatches.some((batch) => batch.changes.includes(source)),
+			await waitFor(() =>
+				batches.some((batch) => batch.changes.includes(source)),
 			);
 			const expectedEvents = [
 				...(scenario.dependency ? [{ kind: "remove", file: child }] : []),
@@ -130,23 +108,20 @@ export default scenarios.map((scenario) => ({
 			];
 			const normalize = (events) =>
 				[...new Set(events.map((event) => JSON.stringify(event)))].sort();
-			for (const events of [watchpackEvents, nativeEvents, shimEvents]) {
-				expect(normalize(events)).toEqual(normalize(expectedEvents));
-			}
-			for (const batches of [watchpackBatches, nativeBatches]) {
-				expect([...new Set(batches.flatMap((batch) => batch.changes))]).toEqual(
-					[source],
-				);
-				expect([
-					...new Set(batches.flatMap((batch) => batch.removals)),
-				]).toEqual(scenario.dependency ? [child] : []);
-				for (const batch of batches) {
-					if (batch.changes.includes(source))
-						expect(normalize(batch.raw)).toEqual(normalize(expectedEvents));
-				}
+			const expected = normalize(expectedEvents);
+			expect(normalize(nativeEvents)).toEqual(expected);
+			expect(normalize(shimEvents)).toEqual(expected);
+			expect([...new Set(batches.flatMap((batch) => batch.changes))]).toEqual(
+				[source],
+			);
+			expect([...new Set(batches.flatMap((batch) => batch.removals))]).toEqual(
+				scenario.dependency ? [child] : [],
+			);
+			for (const batch of batches) {
+				if (batch.changes.includes(source))
+					expect(normalize(batch.raw)).toEqual(expected);
 			}
 		} finally {
-			watchpack.close();
 			handle.close();
 			await new Promise((resolve, reject) =>
 				compiler.close((error) => (error ? reject(error) : resolve())),

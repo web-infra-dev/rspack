@@ -85,7 +85,6 @@ impl Dependency for ModuleDecoratorDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ModuleDecoratorDependencyTemplate;
 

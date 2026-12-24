@@ -1,60 +1,26 @@
+use std::{borrow::Cow, sync::LazyLock};
+
 use itertools::Itertools;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
-  AsContextDependency, AwaitDependenciesInitFragment, BuildMetaDefaultObject, ChunkGraph,
-  ConditionalInitFragment, ConnectionState, DefaultInteropInitFragment, Dependency,
+  AsContextDependency, AwaitDependenciesInitFragment, BuildMetaDefaultObject, BuildMetaExportsType,
+  ChunkGraph, ConditionalInitFragment, ConnectionState, DefaultInteropInitFragment, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
   DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
-  DependencyTemplate, DependencyTemplateType, DependencyType, ExportProvided, ExportsInfoArtifact,
-  ExportsType, ForwardId, ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey,
-  InitFragmentStage, LazyUntil, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ProvidedExports, ReferencedExport, ResourceIdentifier, RuntimeCondition,
-  RuntimeSpec, SideEffectsStateArtifact, SourceType, TemplateContext, TemplateReplaceSource,
-  TypeReexportPresenceMode, filter_runtime,
+  DependencyTemplate, DependencyTemplateType, DependencyType, EmittedImport, ExportProvided,
+  ExportsInfoArtifact, ExportsType, ForwardId, ImportAttributes, ImportPhase, InitFragmentExt,
+  InitFragmentKey, InitFragmentStage, LazyRole, ModuleDependency, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleIdentifier, ProvidedExports, ReferencedExport,
+  ResourceIdentifier, RuntimeCondition, RuntimeSpec, SideEffectsStateArtifact, SourceType,
+  TemplateContext, TemplateReplaceSource, TypeReexportPresenceMode, filter_runtime,
+  merge_runtime_condition_non_false,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
+use rspack_util::{concat_string, sort::SortExt};
 
 use crate::Atom;
-
-// TODO: find a better way to implement this for performance
-// Align with https://github.com/webpack/webpack/blob/51f0f0aeac072f989f8d40247f6c23a1995c5c37/lib/dependencies/HarmonyImportDependency.js#L361-L365
-// This map is used to save the runtime conditions of modules and used by ESMAcceptDependency in hot module replacement.
-// It can not be saved in TemplateContext because only dependencies of rebuild modules will be templated again.
-pub mod import_emitted_runtime {
-  use once_cell::sync::OnceCell;
-  use rspack_collections::{IdentifierDashMap, IdentifierMap};
-  use rspack_core::{ModuleIdentifier, RuntimeCondition};
-  #[cfg(allocative)]
-  use rspack_util::rspack_allocative;
-
-  #[cfg_attr(allocative, rspack_allocative::root)]
-  static IMPORT_EMITTED_MAP: OnceCell<IdentifierDashMap<IdentifierMap<RuntimeCondition>>> =
-    OnceCell::new();
-
-  pub fn init_map() {
-    IMPORT_EMITTED_MAP.get_or_init(Default::default);
-  }
-
-  pub fn get_map() -> Option<&'static IdentifierDashMap<IdentifierMap<RuntimeCondition>>> {
-    IMPORT_EMITTED_MAP.get()
-  }
-
-  pub fn get_runtime(
-    module: &ModuleIdentifier,
-    referenced_module: &ModuleIdentifier,
-  ) -> RuntimeCondition {
-    let map = get_map().expect("must call import_emitted_runtime::init_map() before");
-    let Some(condition_map) = map.get(module) else {
-      return RuntimeCondition::Boolean(false);
-    };
-    match condition_map.get(referenced_module) {
-      Some(r) => r.to_owned(),
-      None => RuntimeCondition::Boolean(false),
-    }
-  }
-}
 
 // ESMImportDependency is merged ESMImportSideEffectDependency.
 #[cacheable]
@@ -109,10 +75,13 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
   module_dependency: &T,
   source_order: i32,
   phase: ImportPhase,
+  import_var: Option<&str>,
   code_generatable_context: &mut TemplateContext,
 ) {
   let TemplateContext {
     compilation,
+    emitted_imports,
+    init_fragments,
     module,
     runtime,
     runtime_template,
@@ -158,7 +127,9 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
 
   let runtime_condition = if weak {
     RuntimeCondition::Boolean(false)
-  } else if let Some(connection) = connection {
+  } else if let Some(connection) = connection
+    && runtime.is_some_and(|runtime| runtime.len() != 1)
+  {
     filter_runtime(*runtime, |r| {
       connection.is_target_active(
         module_graph,
@@ -171,16 +142,20 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
       )
     })
   } else {
+    // For a single or unspecified runtime, the target already passed the same check.
     RuntimeCondition::Boolean(true)
   };
 
-  let import_var = compilation.get_import_var(
-    module.identifier(),
-    target_module,
-    module_dependency.user_request(),
-    phase,
-    *runtime,
-  );
+  let import_var = match import_var {
+    Some(name) => Cow::Borrowed(name),
+    None => Cow::Owned(compilation.get_import_var(
+      module.identifier(),
+      target_module,
+      module_dependency.user_request(),
+      phase,
+      *runtime,
+    )),
+  };
   let (import_content, default_interop) = runtime_template.import_statement(
     *module,
     compilation,
@@ -190,52 +165,37 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     phase,
     false,
   );
-  let TemplateContext {
-    init_fragments,
-    compilation,
-    module,
-    ..
-  } = code_generatable_context;
-
   // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/dependencies/HarmonyImportDependency.js#L282-L285
   let module_key = target_module.map_or(module_dependency.request(), |m| m.identifier().as_str());
-  let key = format!(
-    "{}ESM import {module_key}",
-    match phase {
-      ImportPhase::Evaluation => "",
-      ImportPhase::Source => "",
-      ImportPhase::Defer => "deferred ",
-    }
-  );
+  let prefix = if phase.is_defer() {
+    "deferred ESM import "
+  } else {
+    "ESM import "
+  };
+  let key = concat_string!(prefix, module_key);
 
-  // The import emitted map is consumed by ESMAcceptDependency which enabled by HotModuleReplacementPlugin
-  if let Some(import_emitted_map) = import_emitted_runtime::get_map()
-    && let Some(target_module) = target_module
+  if let Some(imports) = emitted_imports
+    && let Some(target) = target_module
+    && !matches!(runtime_condition, RuntimeCondition::Boolean(false))
   {
-    let target_module = target_module.identifier();
-    let mut emitted_modules = import_emitted_map.entry(module.identifier()).or_default();
-
-    let old_runtime_condition = match emitted_modules.get(&target_module) {
-      Some(v) => v.to_owned(),
-      None => RuntimeCondition::Boolean(false),
-    };
-
-    let mut merged_runtime_condition = runtime_condition.clone();
-    if !matches!(old_runtime_condition, RuntimeCondition::Boolean(false))
-      && !matches!(merged_runtime_condition, RuntimeCondition::Boolean(true))
+    let bindings = imports.entry(target.identifier()).or_default();
+    if let Some(binding) = bindings
+      .iter_mut()
+      .find(|binding| binding.import_var == import_var)
     {
-      if matches!(merged_runtime_condition, RuntimeCondition::Boolean(false))
-        || matches!(old_runtime_condition, RuntimeCondition::Boolean(true))
-      {
-        merged_runtime_condition = old_runtime_condition;
-      } else {
-        merged_runtime_condition
-          .as_spec_mut()
-          .expect("should be spec")
-          .extend(old_runtime_condition.as_spec().expect("should be spec"));
-      }
+      binding.runtime_condition =
+        merge_runtime_condition_non_false(&binding.runtime_condition, &runtime_condition, *runtime);
+    } else {
+      bindings.push(EmittedImport {
+        import_var: import_var.to_string(),
+        phase: if phase.is_defer() && target.build_meta().has_top_level_await() {
+          ImportPhase::Evaluation
+        } else {
+          phase
+        },
+        runtime_condition: runtime_condition.clone(),
+      });
     }
-    emitted_modules.insert(target_module, merged_runtime_condition);
   }
 
   let is_async_module = matches!(target_module, Some(target_module) if ModuleGraph::is_async(&compilation.async_modules_artifact, &target_module.identifier()));
@@ -248,12 +208,12 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     runtime_condition.clone(),
   )));
   if is_async_module {
-    init_fragments.push(AwaitDependenciesInitFragment::new_single(import_var.clone()).boxed());
+    init_fragments.push(AwaitDependenciesInitFragment::new_single(import_var.to_string()).boxed());
   }
   if default_interop {
     init_fragments.push(
       DefaultInteropInitFragment::new(
-        import_var,
+        import_var.into_owned(),
         if is_async_module {
           InitFragmentStage::StageAsyncESMImports
         } else {
@@ -298,6 +258,25 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
 ) -> Option<Diagnostic> {
   let imported_module = module_graph.get_module_by_dependency_id(module_dependency.id())?;
   if imported_module.first_error().is_some() {
+    return None;
+  }
+  // CommonJS wrappers like `react/jsx-runtime` only report named imports known to be missing.
+  // Fast path: skips `get_exports_type` so JSX imports don't contend on the same DashMap shard.
+  let imported_meta = imported_module.build_meta();
+  if matches!(
+    (imported_meta.exports_type(), imported_meta.default_object()),
+    (
+      BuildMetaExportsType::Dynamic,
+      BuildMetaDefaultObject::Redirect
+    )
+  ) && ids.first().is_some_and(|id| id != "default")
+    && !matches!(
+      exports_info_artifact
+        .get_exports_info_data(&imported_module.identifier())
+        .is_export_provided(exports_info_artifact, ids),
+      Some(ExportProvided::NotProvided)
+    )
+  {
     return None;
   }
   let parent_module_identifier = module_graph
@@ -417,7 +396,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
             && !names.iter().any(|name| name == "default")
           {
             names.push("default".into());
-            names.sort_unstable();
+            names.sort_introsort();
           }
           let more_info = if let ProvidedExports::ProvidedNames(exports) = &provided_exports {
             if exports.is_empty() {
@@ -583,7 +562,7 @@ impl Dependency for ESMImportSideEffectDependency {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     side_effects_state_artifact: &SideEffectsStateArtifact,
-    module_chain: &mut IdentifierSet,
+    module_chain: &mut SsoHashSet<ModuleIdentifier>,
     connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     if let Some(module) = module_graph.get_module_by_dependency_id(&self.id) {
@@ -621,11 +600,11 @@ impl Dependency for ESMImportSideEffectDependency {
     ForwardId::Empty
   }
 
-  fn lazy_until(&self) -> Option<LazyUntil> {
+  fn lazy_role(&self) -> Option<LazyRole> {
     (self.dependency_type == DependencyType::EsmExportImport).then_some(if self.star_export {
-      LazyUntil::Fallback
+      LazyRole::StarReexportSideEffect
     } else {
-      LazyUntil::NoUntil
+      LazyRole::ReexportSideEffect
     })
   }
 }
@@ -641,15 +620,16 @@ impl ModuleDependency for ESMImportSideEffectDependency {
   }
 
   fn get_condition(&self) -> Option<DependencyCondition> {
-    Some(DependencyCondition::new(
-      ESMImportSideEffectDependencyCondition,
-    ))
+    Some(ESM_IMPORT_SIDE_EFFECT_DEPENDENCY_CONDITION.clone())
   }
 }
 
 impl AsContextDependency for ESMImportSideEffectDependency {}
 
 struct ESMImportSideEffectDependencyCondition;
+
+static ESM_IMPORT_SIDE_EFFECT_DEPENDENCY_CONDITION: LazyLock<DependencyCondition> =
+  LazyLock::new(|| DependencyCondition::new(ESMImportSideEffectDependencyCondition));
 
 impl DependencyConditionFn for ESMImportSideEffectDependencyCondition {
   fn get_connection_state(
@@ -670,7 +650,7 @@ impl DependencyConditionFn for ESMImportSideEffectDependencyCondition {
         module_graph,
         module_graph_cache,
         side_effects_state_artifact,
-        &mut IdentifierSet::default(),
+        &mut SsoHashSet::default(),
         &mut IdentifierMap::default(),
       )
     } else {
@@ -699,7 +679,6 @@ impl DependencyCodeGeneration for ESMImportSideEffectDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMImportSideEffectDependencyTemplate;
 
@@ -748,6 +727,12 @@ impl DependencyTemplate for ESMImportSideEffectDependencyTemplate {
     {
       return;
     }
-    esm_import_dependency_apply(dep, dep.source_order, dep.phase, code_generatable_context);
+    esm_import_dependency_apply(
+      dep,
+      dep.source_order,
+      dep.phase,
+      None,
+      code_generatable_context,
+    );
   }
 }

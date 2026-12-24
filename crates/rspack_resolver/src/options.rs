@@ -1,10 +1,6 @@
-use std::{
-  fmt,
-  path::{Path, PathBuf},
-  sync::Arc,
-};
+use std::{fmt, sync::Arc};
 
-use camino::Utf8Path;
+use camino::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 
 use crate::path::PathUtil;
 
@@ -55,6 +51,17 @@ pub struct ResolveOptions {
   /// Default `true`
   #[cfg(feature = "yarn_pnp")]
   pub enable_pnp: bool,
+
+  /// Path to a [Node.js package map](https://nodejs.org/api/packages.html#package-maps), the file
+  /// given to Node's `--experimental-package-map` option.
+  ///
+  /// When set, packages are located through the package map instead of the `node_modules`
+  /// hierarchy: the map takes the place of the `"node_modules"` entry of [ResolveOptions::modules],
+  /// and Yarn PnP and `NODE_PATH` lookups are skipped. A relative path is resolved from the
+  /// current working directory.
+  ///
+  /// Default `None`
+  pub package_map: Option<PathBuf>,
 
   /// Set to [EnforceExtension::Enabled] for [ESM Mandatory file extensions](https://nodejs.org/api/esm.html#mandatory-file-extensions).
   ///
@@ -213,12 +220,10 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
-  /// use rspack_resolver::ResolveOptions;
+  /// use rspack_resolver::{ResolveOptions, Utf8PathBuf};
   ///
   /// let options = ResolveOptions::default().with_root("foo");
-  /// assert_eq!(options.roots, vec![PathBuf::from("foo")])
+  /// assert_eq!(options.roots, vec![Utf8PathBuf::from("foo")])
   /// ```
   #[must_use]
   pub fn with_root<P: AsRef<Path>>(mut self, root: P) -> Self {
@@ -231,8 +236,6 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
   /// use rspack_resolver::ResolveOptions;
   ///
   /// let options = ResolveOptions::default().with_extension("jsonc");
@@ -249,8 +252,6 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
   /// use rspack_resolver::ResolveOptions;
   ///
   /// let options = ResolveOptions::default().with_main_field("something");
@@ -267,8 +268,6 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
   /// use rspack_resolver::{EnforceExtension, ResolveOptions};
   ///
   /// let options = ResolveOptions::default().with_force_extension(EnforceExtension::Enabled);
@@ -285,8 +284,6 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
   /// use rspack_resolver::ResolveOptions;
   ///
   /// let options = ResolveOptions::default().with_fully_specified(true);
@@ -302,8 +299,6 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
   /// use rspack_resolver::ResolveOptions;
   ///
   /// let options = ResolveOptions::default().with_prefer_relative(true);
@@ -319,8 +314,6 @@ impl ResolveOptions {
   /// ## Examples
   ///
   /// ```
-  /// use std::path::{Path, PathBuf};
-  ///
   /// use rspack_resolver::ResolveOptions;
   ///
   /// let options = ResolveOptions::default().with_prefer_absolute(true);
@@ -400,9 +393,9 @@ impl ResolveOptions {
     }
     for restriction in &mut self.restrictions {
       if let Restriction::Path(path) = restriction {
-        let normalized = Utf8Path::from_path(path).map(PathUtil::normalize);
-        if let Some(normalized) = normalized.filter(|p| !p.as_str().is_empty()) {
-          *path = normalized.into_std_path_buf();
+        let normalized = path.normalize();
+        if !normalized.as_str().is_empty() {
+          *path = normalized;
         }
       }
     }
@@ -515,6 +508,7 @@ impl Default for ResolveOptions {
       modules: vec!["node_modules".into()],
       #[cfg(feature = "yarn_pnp")]
       enable_pnp: true,
+      package_map: None,
       resolve_to_context: false,
       prefer_relative: false,
       prefer_absolute: false,
@@ -596,13 +590,16 @@ impl fmt::Display for ResolveOptions {
     if self.node_path {
       write!(f, "node_path:{:?},", self.node_path)?;
     }
+    if let Some(package_map) = &self.package_map {
+      write!(f, "package_map:{package_map:?},")?;
+    }
     Ok(())
   }
 }
 
 #[cfg(test)]
 mod test {
-  use std::path::PathBuf;
+  use camino::Utf8PathBuf as PathBuf;
 
   use super::{
     AliasValue, EnforceExtension, ResolveOptions, Restriction, TsconfigOptions, TsconfigReferences,
@@ -677,6 +674,7 @@ mod test {
       symlinks: false,
       tsconfig: None,
       node_path: false,
+      package_map: None,
     };
 
     assert_eq!(format!("{options}"), "");

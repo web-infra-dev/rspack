@@ -1,12 +1,21 @@
 import { defineConfig, definePlugin } from '@rspack/cli';
+import { rspack } from '@rspack/core';
 
 const PLUGIN_NAME = 'rspack.SourceMapDevToolPlugin';
 
+const expected = [
+  { hits: 0, misses: 2 },
+  { hits: 2, misses: 0 },
+  { hits: 1, misses: 1 },
+];
 let updateIndex = 0;
 
 export default defineConfig({
   context: import.meta.dirname,
-  devtool: 'source-map',
+  devtool: false,
+  // SWC emits a SourceMapSource with a complete map, so DevTool skips its cache.
+  // Keep assets unminified to test map reuse across compiler restarts.
+  optimization: { minimize: false },
   output: {
     filename: 'bundle.js',
     chunkFilename: '[name].chunk.js',
@@ -15,56 +24,44 @@ export default defineConfig({
     type: 'persistent',
   },
   plugins: [
+    new rspack.SourceMapDevToolPlugin({
+      filename: '[file].map',
+      append: () => `\n//# sourceMappingURL=[url]?build=${updateIndex}`,
+      moduleFilenameTemplate: 'shared-name',
+      fallbackModuleFilenameTemplate: '[resource-path]',
+    }),
     definePlugin({
       apply(compiler) {
         compiler.hooks.compilation.tap('CheckDevtoolSource', (compilation) => {
           compilation.hooks.afterProcessAssets.tap('CheckDevtoolSource', () => {
+            const contents = new Map<string, string>();
             for (const asset of compilation.getAssets()) {
+              if (asset.name.endsWith('.map')) {
+                const map = JSON.parse(asset.source.source().toString());
+                for (const [i, name] of map.sources.entries()) {
+                  if (contents.has(name)) {
+                    expect(map.sourcesContent[i]).toBe(contents.get(name));
+                  }
+                  contents.set(name, map.sourcesContent[i]);
+                }
+              }
               if (!asset.name.endsWith('.js')) continue;
               expect(asset.source.map()).toBeNull();
               const text = asset.source.source().toString();
               expect(text.match(/sourceMappingURL=/g)).toHaveLength(1);
-              expect(text).toContain(`sourceMappingURL=${asset.name}.map`);
+              expect(text).toContain(
+                `sourceMappingURL=${asset.name}.map?build=${updateIndex}`,
+              );
             }
           });
         });
         compiler.hooks.done.tap('SourceMapPersistentCacheTest', (stats) => {
-          const s = stats.toJson({
+          const { cacheInfo } = stats.toJson({
             all: false,
-            logging: 'verbose',
+            cacheInfo: true,
           });
-
-          const logEntries = s.logging?.[PLUGIN_NAME]?.entries ?? [];
-          const cacheLogEntry = logEntries.find(
-            (e) =>
-              e.type === 'cache' &&
-              e.message &&
-              e.message.startsWith('source map persistent cache:'),
-          );
-          expect(cacheLogEntry).toBeTruthy();
-
-          const match = cacheLogEntry?.message.match(
-            /source map persistent cache: [\d.]+% \((\d+)\/(\d+)\)/,
-          );
-          expect(match).toBeTruthy();
-
-          const hits = parseInt(match![1], 10);
-          const total = parseInt(match![2], 10);
-          const misses = total - hits;
-
-          if (updateIndex === 0) {
-            expect(hits).toBe(0);
-            expect(misses).toBe(2);
-          }
-          if (updateIndex === 1) {
-            expect(hits).toBe(2);
-            expect(misses).toBe(0);
-          }
-          if (updateIndex === 2) {
-            expect(hits).toBe(1);
-            expect(misses).toBe(1);
-          }
-
+          const counts = cacheInfo?.[`${compiler.compilerPath}|${PLUGIN_NAME}`];
+          expect(counts).toMatchObject(expected[updateIndex]);
           updateIndex++;
         });
       },

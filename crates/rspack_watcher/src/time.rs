@@ -1,18 +1,22 @@
 use std::{
-  path::Path,
   sync::atomic::{AtomicU64, Ordering},
   time::{SystemTime, UNIX_EPOCH},
 };
 
-use rspack_paths::InternedPath;
+use rspack_paths::{InternedPath, Utf8Path as Path};
 use rspack_util::time::current_time;
 
-use crate::{TimeInfoEntry, watcher_manager::os_dir_path};
+use crate::{TimeInfoEntry, paths::os_dir_path};
 
 static FS_ACCURACY: AtomicU64 = AtomicU64::new(2000);
 
 pub(crate) fn fs_accuracy() -> u64 {
   FS_ACCURACY.load(Ordering::Relaxed)
+}
+
+#[cfg(feature = "testing")]
+pub(crate) fn set_fs_accuracy_for_test(accuracy: u64) {
+  FS_ACCURACY.store(accuracy, Ordering::Relaxed);
 }
 
 /// Match Node's `Stats.mtime`: `new Date(Math.round(mtimeMs))`.
@@ -65,10 +69,20 @@ pub(crate) fn disk_mtime(path: &InternedPath) -> Option<SystemTime> {
     .and_then(|metadata| metadata_mtime(&metadata))
 }
 
-pub(crate) fn path_to_string(path: &Path) -> String {
-  path
-    .to_str()
-    .map_or_else(|| path.to_string_lossy().into_owned(), str::to_owned)
+pub(crate) fn probe_directory(path: &Path) -> (bool, bool, Option<SystemTime>) {
+  let Some(lstat) = std::fs::symlink_metadata(path).ok() else {
+    return (false, false, None);
+  };
+  let is_symlink = lstat.file_type().is_symlink();
+  let meta = if is_symlink {
+    std::fs::metadata(path).ok()
+  } else {
+    Some(lstat)
+  };
+  let Some(meta) = meta.filter(std::fs::Metadata::is_dir) else {
+    return (false, is_symlink, None);
+  };
+  (true, is_symlink, metadata_mtime(&meta))
 }
 
 /// One value of watchpack's `files` map, as written by `setFileTime`: the mtime
@@ -98,7 +112,10 @@ impl FileTime {
   /// watchpack's `fixupEntryAccuracy`: a record taken while the filesystem
   /// accuracy was coarser is read with the accuracy learned since.
   pub(crate) fn narrowed(self) -> Self {
-    let accuracy = fs_accuracy();
+    self.narrowed_with(fs_accuracy())
+  }
+
+  pub(crate) fn narrowed_with(self, accuracy: u64) -> Self {
     if self.accuracy <= accuracy {
       return self;
     }
@@ -122,8 +139,20 @@ impl FileTime {
     }
   }
 
+  pub(crate) fn from_safe_time(safe_time: u64) -> Self {
+    Self {
+      mtime: UNIX_EPOCH,
+      safe_time,
+      accuracy: 0,
+    }
+  }
+
   pub(crate) fn to_time_info_entry(self) -> TimeInfoEntry {
-    let time = self.narrowed();
+    self.to_time_info_entry_with(fs_accuracy())
+  }
+
+  pub(crate) fn to_time_info_entry_with(self, accuracy: u64) -> TimeInfoEntry {
+    let time = self.narrowed_with(accuracy);
     TimeInfoEntry::Entry {
       safe_time: time.safe_time,
       timestamp: mtime_to_millis(time.mtime),
@@ -139,11 +168,6 @@ pub(crate) enum ReportedBaseline {
   Present(SystemTime),
   Directory(Option<SystemTime>),
   Absent,
-}
-
-pub(crate) struct FileRecordSnapshot {
-  pub(crate) time: Option<FileTime>,
-  pub(crate) reported: ReportedBaseline,
 }
 
 #[derive(Default)]

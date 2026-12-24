@@ -863,6 +863,13 @@ export type ResolveOptions = {
   byDependency?: Record<string, ResolveOptions>;
   /** enable Yarn PnP */
   pnp?: boolean;
+
+  /**
+   * Path to a [Node.js package map](https://nodejs.org/api/packages.html#package-maps), which is used to locate packages instead of the `node_modules` hierarchy.
+   * Set to `false` to ignore the package map that Node.js was started with.
+   * @default the path passed to Node.js through `--experimental-package-map`
+   */
+  packageMap?: string | false;
 };
 
 /** Used to configure the Rspack module resolution */
@@ -891,6 +898,17 @@ export type RuleSetLoaderOptions = string | Record<string, any>;
 
 export type RuleSetLoaderCodeFilter = string | RegExp;
 
+export type RuleSetLoaderCacheOptions = {
+  /**
+   * Additional version string included in the loader cache etag.
+   * Use this to include external values that affect the loader's output
+   * (such as `mode` or environment variables) without passing them in `options`.
+   */
+  version?: string;
+};
+
+export type RuleSetLoaderCache = boolean | RuleSetLoaderCacheOptions;
+
 export type RuleSetLoaderWithOptions = {
   /**
    * Stable identifier used to reference object-form loader options.
@@ -905,18 +923,29 @@ export type RuleSetLoaderWithOptions = {
    * with `parallel` are scheduled across multiple threads, reducing pressure on the main thread and improving
    * overall build performance.
    * - When set to `true`, the loader runs in a worker. Rspack automatically selects an appropriate number of
-   * worker threads.
-   * - When set to `{ maxWorkers }`, you can explicitly define the maximum number of workers to use.
+   * worker threads (configurable via `rspack.setGlobalOptions({ workerPool: { maxWorkers } })` or the
+   * `RSPACK_LOADER_WORKER_THREADS` environment variable).
+   * - When set to `{ maxWorkers }` (deprecated), Rspack emits a deprecation warning and applies `maxWorkers`
+   * globally to the shared worker pool; use `parallel: true` and configure
+   * `rspack.setGlobalOptions({ workerPool: { maxWorkers } })` instead (`RSPACK_LOADER_WORKER_THREADS` also
+   * remains supported as an environment variable fallback).
    * - When set to `false` or omitted, the loader runs on the main thread.
    */
-  parallel?: boolean | { maxWorkers?: number };
+  parallel?:
+    | boolean
+    | {
+        /**
+         * @deprecated Use `parallel: true` and configure `rspack.setGlobalOptions({ workerPool: { maxWorkers } })` instead. The `RSPACK_LOADER_WORKER_THREADS` environment variable also remains supported as a fallback.
+         */
+        maxWorkers?: number;
+      };
 
   /**
-   * Cache this loader in `experiments.newCache`.
+   * Cache this loader when the top-level `cache` option is enabled.
    * This is an experimental API and may change or be removed in the future.
    * @experimental
    */
-  cache?: boolean;
+  cache?: RuleSetLoaderCache;
 
   /**
    * Filters the current input before calling the normal loader handler.
@@ -1180,13 +1209,17 @@ export type CssModuleParserOptions = {
   container?: boolean;
 
   /**
-   * Enable/disable renaming of custom identifiers.
+   * Enable/disable renaming of [`<custom-ident>`](https://www.w3.org/TR/css-values-4/#custom-idents)
+   * identifiers, for example `@counter-style` and `view-transition-name`.
+   * `animation`, `container`, and `grid` are controlled by separate options.
    * @default true
    */
   customIdents?: boolean;
 
   /**
-   * Enable/disable renaming of dashed identifiers, e.g. custom properties.
+   * Enable/disable renaming of [`<dashed-ident>`](https://www.w3.org/TR/css-values-4/#dashed-idents)
+   * identifiers, for example CSS custom properties (`--*`), `@property`, and `@font-palette-values`.
+   * `function` is controlled by a separate option.
    * @default true
    */
   dashedIdents?: boolean;
@@ -2063,9 +2096,6 @@ export type InfrastructureLogging = {
 //#endregion
 
 //#region DevTool
-/**
- * Configuration used to control the behavior of the Source Map generation.
- */
 type DevToolPosition = 'inline-' | 'hidden-' | 'eval-' | '';
 
 type DevToolNoSources = 'nosources-' | '';
@@ -2075,10 +2105,21 @@ type DevToolCheap = 'cheap-' | 'cheap-module-' | '';
 type DevToolDebugIds = '-debugids' | '';
 
 // [inline-|hidden-|eval-][nosources-][cheap-[module-]]source-map[-debugids].
-export type DevTool =
+export type DevToolValue =
   | false
   | 'eval'
   | `${DevToolPosition}${DevToolNoSources}${DevToolCheap}source-map${DevToolDebugIds}`;
+
+/** CSS source maps do not support eval-based devtools. */
+export type CssDevToolValue = Exclude<DevToolValue, `eval${string}`>;
+
+/** The devtool value to use for the selected output asset type. */
+export type DevToolEntry =
+  | { type: 'all' | 'javascript'; use: DevToolValue }
+  | { type: 'css'; use: CssDevToolValue };
+
+/** Controls how source maps are generated. */
+export type DevTool = DevToolValue | DevToolEntry[];
 //#endregion
 
 //#region Node
@@ -2168,9 +2209,6 @@ export type SnapshotStrategyOptions = {
   timestamp?: boolean;
 };
 
-/** @deprecated Use `SnapshotOptions` and the top-level `snapshot` option. */
-export type CacheSnapshotOptions = SnapshotOptions;
-
 /**
  * Storage options for persistent cache.
  */
@@ -2216,8 +2254,8 @@ export type PersistentCacheOptions = {
    */
   version?: string;
   /**
-   * Maximum age of unused filesystem cache in seconds. Must be an integer
-   * between 1 and 4294967295, or Infinity to disable age-based cleanup.
+   * Minimum time in seconds to keep a persistent cache entry after its last
+   * hit or write. Time windows may delay cleanup. Set to `Infinity` to disable it.
    * @default 7 * 24 * 60 * 60
    */
   maxAge?: number;
@@ -2234,14 +2272,14 @@ export type PersistentCacheOptions = {
    */
   maxVersions?: number;
   /** @deprecated Use the top-level `snapshot` option instead. */
-  snapshot?: CacheSnapshotOptions;
+  snapshot?: SnapshotOptions;
   /**
    * Storage options for cache.
    */
   storage?: CacheStorageOptions;
   /**
-   * Enable portable cache mode. When enabled, the generated cache content can be shared across different platforms and paths within the same project.
-   * @description Portable cache makes the cache platform-independent by converting platform-specific data (e.g., absolute paths to relative paths) during serialization and deserialization.
+   * Request portable cache paths. Accepted for compatibility.
+   * Cache paths are still stored in their native form.
    * @default false
    */
   portable?: boolean;
@@ -2260,7 +2298,13 @@ export type MemoryCacheOptions = {
   /**
    * Cache type.
    */
-  type: 'memory';
+  type?: 'memory';
+  /**
+   * Number of compilations to retain unused cache entries in memory.
+   * Set to Infinity to keep entries for the lifetime of the compiler.
+   * @default 5
+   */
+  maxGenerations?: number;
 };
 
 /**
@@ -3245,24 +3289,6 @@ export type HttpUriOptions = HttpUriPluginOptions;
  */
 export type UseInputFileSystem = false | RegExp[];
 
-/** Fine-grained switches for the experimental new cache implementation. */
-export type NewCache = {
-  /** Enable the module code generation cache. @default true */
-  codeGeneration?: boolean;
-  /** Enable the module build cache. @default true */
-  module?: boolean;
-  /** Enable the devtool asset cache. @default true */
-  devtool?: boolean;
-  /** Enable the per-loader cache. @default true */
-  loader?: boolean;
-  /** Enable the asset minimization cache. @default true */
-  minimize?: boolean;
-  /** Enable the module and loader resolution cache. @default false */
-  resolver?: boolean;
-};
-
-export type NewCachePresets = boolean;
-
 /**
  * Experimental features configuration.
  */
@@ -3300,10 +3326,18 @@ export type Experiments = {
    */
   futureDefaults?: boolean;
   /**
-   * Enable the experimental new cache implementation.
-   * @default false
+   * @deprecated This option has no effect. Use `cache` to enable caching.
    */
-  newCache?: NewCachePresets | NewCache;
+  newCache?:
+    | boolean
+    | {
+        codeGeneration?: boolean;
+        module?: boolean;
+        devtool?: boolean;
+        loader?: boolean;
+        minimize?: boolean;
+        resolver?: boolean;
+      };
   /**
    * Enable loading of modules via HTTP/HTTPS requests.
    * @default false

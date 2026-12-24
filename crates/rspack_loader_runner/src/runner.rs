@@ -7,8 +7,7 @@ use rspack_sources::SourceMap;
 use tracing::{Instrument, info_span};
 
 use crate::{
-  LoaderExecutionKind, LoaderMetadataList, ParseMeta,
-  chain::LoaderChains,
+  LoaderMetadataList, ParseMeta,
   content::{AdditionalData, Content, ResourceData},
   context::{LoaderContext, LoaderDependencies, State},
   loader::{Loader, LoaderItem},
@@ -17,7 +16,7 @@ use crate::{
 
 impl<Context: Send> LoaderContext<Context> {
   async fn start_yielding(&mut self) -> Result<bool> {
-    if self.current_loader().execution_kind() == LoaderExecutionKind::JavaScript
+    if self.current_loader().execution_kind().is_javascript()
       && let Some(plugin) = &self.plugin
     {
       plugin.clone().start_yielding(self).await?;
@@ -27,26 +26,23 @@ impl<Context: Send> LoaderContext<Context> {
   }
 }
 
-async fn run_pitch_chain<Context: Send>(
-  cx: &mut LoaderContext<Context>,
-  resource: &str,
-) -> Result<()> {
+async fn run_pitch_chain<Context: Send>(cx: &mut LoaderContext<Context>) -> Result<()> {
   let chain = cx
     .current_chain()
     .expect("pitching requires a current loader chain");
-  let chain_end = chain.end() as i32;
+  let chain_end = chain.end as i32;
   let span = info_span!(
     "run_loader_chain:pitch",
-    resource,
+    resource = cx.resource(),
     chain_len = chain.len(),
-    chain_start = chain.start(),
-    chain_end = chain.end(),
-    execution_kind = ?chain.execution_kind(),
+    chain_start = chain.start,
+    chain_end = chain.end,
+    execution_kind = ?cx.current_loader().execution_kind(),
   );
 
   async {
     while cx.loader_index < chain_end {
-      let yield_span = info_span!("run_loader:pitch:yield_to_js", resource);
+      let yield_span = info_span!("run_loader:pitch:yield_to_js", resource = cx.resource());
       if cx.start_yielding().instrument(yield_span).await? {
         if cx.content.is_some() {
           break;
@@ -61,7 +57,7 @@ async fn run_pitch_chain<Context: Send>(
 
       cx.current_loader().set_pitch_executed();
       let loader = cx.current_loader().loader().clone();
-      let loader_span = info_span!("run_loader:pitch", resource);
+      let loader_span = info_span!("run_loader:pitch", resource = cx.resource());
       cx.reset_dependency_changes();
       let result = loader.pitch(cx).instrument(loader_span).await;
       cx.merge_dependency_changes();
@@ -83,14 +79,14 @@ impl<Context: Send> LoaderContext<Context> {
     let chain = cx
       .current_root_chain()
       .expect("normal execution requires a current root chain");
-    let chain_start = chain.start() as i32;
+    let chain_start = chain.start as i32;
     let span = info_span!(
       "run_loader_chain:normal",
       resource = cx.resource(),
       chain_len = chain.len(),
-      chain_start = chain.start(),
-      chain_end = chain.end(),
-      execution_kind = ?chain.execution_kind(),
+      chain_start = chain.start,
+      chain_end = chain.end,
+      is_cache = cx.current_loader().cache(),
     );
 
     async {
@@ -180,7 +176,8 @@ fn create_loader_context<Context: Send>(
   context: Context,
 ) -> LoaderContext<Context> {
   let mut dependencies = LoaderDependencies::default();
-  if let Some(resource_path) = resource_data.path()
+  if resource_data.get_scheme().is_none()
+    && let Some(resource_path) = resource_data.path()
     && resource_path.is_absolute()
   {
     dependencies.file.insert(resource_path.into());
@@ -199,7 +196,6 @@ fn create_loader_context<Context: Send>(
     additional_data: None,
     state: State::Init,
     loader_index: 0,
-    loader_chains: LoaderChains::new(&loader_items),
     loader_items,
     plugin,
     resource_data,
@@ -241,10 +237,8 @@ async fn run_loaders_impl<Context: Send>(
   fs: Arc<dyn ReadableFileSystem>,
 ) -> Result<()> {
   if let Some(plugin) = cx.plugin.clone() {
-    plugin.before_all(cx).await?;
+    plugin.before_all(cx)?;
   }
-  let resource = cx.resource().to_owned();
-  let resource = resource.as_str();
   loop {
     match cx.state {
       State::Init => {
@@ -255,14 +249,14 @@ async fn run_loaders_impl<Context: Send>(
           cx.state.transition(State::ProcessResource);
           continue;
         }
-        run_pitch_chain(cx, resource).await?;
+        run_pitch_chain(cx).await?;
         if cx.content.is_some() {
           cx.state.transition(State::Normal);
           cx.loader_index -= 1;
         }
       }
       State::ProcessResource => {
-        let span = info_span!("run_loader:process_resource", resource);
+        let span = info_span!("run_loader:process_resource", resource = cx.resource());
         process_resource(cx, fs.clone()).instrument(span).await?;
         cx.loader_index = cx.loader_items.len() as i32 - 1;
         cx.state.transition(State::Normal);
@@ -339,10 +333,8 @@ impl<Context: Send> LoaderResult<Context> {
 
 #[cfg(test)]
 mod test {
-  use std::{cell::RefCell, sync::Arc};
+  use std::{borrow::Cow, cell::RefCell, sync::Arc};
 
-  use rspack_cacheable::{cacheable, cacheable_dyn};
-  use rspack_collections::Identifier;
   use rspack_error::{Diagnostic, Result};
   use rspack_fs::{NativeFileSystem, ReadableFileSystem};
   use rspack_sources::SourceMap;
@@ -358,10 +350,6 @@ mod test {
 
     fn name(&self) -> &'static str {
       "test-content"
-    }
-
-    async fn before_all(&self, _context: &mut LoaderContext<Self::Context>) -> Result<()> {
-      Ok(())
     }
 
     async fn process_resource(
@@ -381,13 +369,11 @@ mod test {
       static IDENTS: RefCell<Vec<String>> = RefCell::default();
     }
 
-    #[cacheable]
     struct Pitching;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Pitching {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitching-loader1".into()
       }
 
@@ -397,13 +383,11 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Pitching2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Pitching2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitching-loader2".into()
       }
 
@@ -413,13 +397,11 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Normal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader1".into()
       }
 
@@ -429,13 +411,11 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Normal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader2".into()
       }
 
@@ -445,13 +425,11 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct PitchNormalBase;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormalBase {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitch-normal-base-loader".into()
       }
 
@@ -466,13 +444,11 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct PitchNormal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitch-normal-loader".into()
       }
 
@@ -488,13 +464,11 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct PitchNormal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/pitch-normal-2-loader".into()
       }
 
@@ -515,7 +489,9 @@ mod test {
     let p1 = Arc::new(Pitching) as Arc<dyn Loader<()>>;
     let p2 = Arc::new(Pitching2) as Arc<dyn Loader<()>>;
 
-    let rs = Arc::new(ResourceData::from("/rspack/main.js?abc=123#efg".to_owned()));
+    let rs = Arc::new(ResourceData::parse(
+      "/rspack/main.js?abc=123#efg".to_owned(),
+    ));
 
     // Ignore error: Final loader didn't return a Buffer or String
     assert!(
@@ -568,13 +544,11 @@ mod test {
 
   #[tokio::test]
   async fn should_able_to_consume_additional_data() {
-    #[cacheable]
     struct Normal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader1".into()
       }
 
@@ -591,13 +565,11 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Normal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader2".into()
       }
 
@@ -609,7 +581,9 @@ mod test {
       }
     }
 
-    let rs = Arc::new(ResourceData::from("/rspack/main.js?abc=123#efg".to_owned()));
+    let rs = Arc::new(ResourceData::parse(
+      "/rspack/main.js?abc=123#efg".to_owned(),
+    ));
 
     assert!(
       run_loaders(
@@ -628,13 +602,11 @@ mod test {
 
   #[tokio::test]
   async fn should_override_data_if_finish_with_is_not_called() {
-    #[cacheable]
     struct Normal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader1".into()
       }
 
@@ -645,15 +617,15 @@ mod test {
       }
     }
 
-    let rs = Arc::new(ResourceData::from("/rspack/main.js?abc=123#efg".to_owned()));
+    let rs = Arc::new(ResourceData::parse(
+      "/rspack/main.js?abc=123#efg".to_owned(),
+    ));
 
-    #[cacheable]
     struct Normal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn identifier(&self) -> Identifier {
+      fn request(&self) -> Cow<'_, str> {
         "/rspack/normal-loader2".into()
       }
 
