@@ -42,7 +42,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
       if !param.could_have_side_effects() {
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
           param.range().into(),
-          format!(" {bool}").into(),
+          (if bool { " true" } else { " false" }).into(),
         )));
       } else {
         parser.walk_expression(expression.test(ast));
