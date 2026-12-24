@@ -1,5 +1,5 @@
 use rspack_core::{
-  CompilerOptions, CssLayer, CssModuleRenderCondition,
+  CompilerOptions, CssModuleRenderCondition,
   rspack_sources::{
     BoxSource, ConcatSource, MapOptions, RawStringSource, ReplaceSource, Source, SourceExt,
   },
@@ -49,16 +49,9 @@ impl CssSourceBuilder {
       }
 
       if let Some(layer) = &conditions.layer {
-        match layer {
-          CssLayer::Named(layer) => {
-            self.add(RawStringSource::from_static("@layer "));
-            self.add(RawStringSource::from(layer.to_string()));
-            self.add(RawStringSource::from_static(" {\n"));
-          }
-          CssLayer::Anonymous => {
-            self.add(RawStringSource::from_static("@layer {\n"));
-          }
-        }
+        self.add(RawStringSource::from_static("@layer "));
+        self.add(RawStringSource::from(layer.as_str().to_string()));
+        self.add(RawStringSource::from_static(" {\n"));
         depth += 1;
       }
     }

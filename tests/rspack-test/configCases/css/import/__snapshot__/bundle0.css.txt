@@ -15,8 +15,8 @@ Array [
     (font-tech(color-COLRv1)));
 @import url("external-5.css") layer(default);
 @import url("external-6.css") layer(default);
-@import url("external-7.css") layer();
-@import url("external-8.css") layer();
+@import url("external-7.css") layer(rspack-anonymous-60e4c74e);
+@import url("external-8.css") layer(rspack-anonymous-35a369cc);
 @import url("external-9.css") print;
 @import url("external-10.css") print, screen;
 @import url("external-11.css") screen;
@@ -561,7 +561,7 @@ a {
 }
 
 }
-@layer {
+@layer rspack-anonymous-7e56706a {
 .class {
 	content: "layer.css";
 }
@@ -585,7 +585,7 @@ a {
 }
 @media screen and (min-width: 400px){
 @supports (display: flex) {
-@layer {
+@layer rspack-anonymous-14d3d66d {
 .class {
 	content: "layer.css";
 }
@@ -595,7 +595,7 @@ a {
 }
 @media screen and (min-width: 400px){
 @supports (display: flex) {
-@layer {
+@layer rspack-anonymous-288cd268 {
 .class {
 	content: "layer.css";
 }
@@ -603,7 +603,7 @@ a {
 }
 }
 }
-@layer {
+@layer rspack-anonymous-be65f565 {
 .class {
 	content: "layer.css";
 }
@@ -615,7 +615,7 @@ a {
 }
 
 }
-@layer {
+@layer rspack-anonymous-fb4e0fd1 {
 .class {
 	content: "layer.css";
 }
@@ -689,7 +689,7 @@ a {
 }
 @media SCREEN AND (MIN-WIDTH: 400PX){
 @supports (DISPLAY: FLEX) {
-@layer {
+@layer rspack-anonymous-b1e16a69 {
 .class {
 	content: "style6.css";
 }
@@ -831,7 +831,13 @@ a {
 }
 }
 }
-@layer {
+@layer rspack-anonymous-d7d53429 {
+a {
+	color: red;
+}
+
+}
+@layer rspack-anonymous-4dede209 {
 a {
 	color: red;
 }
@@ -1035,9 +1041,9 @@ div{color: red;}
 }
 
 }
-@layer {
-@layer {
-@layer {
+@layer rspack-anonymous-c2d9e91a {
+@layer rspack-anonymous-50271aa3 {
+@layer rspack-anonymous-be09365a {
 .class {
 	deep-deep-nested: 1;
 }
@@ -1045,8 +1051,8 @@ div{color: red;}
 }
 }
 }
-@layer {
-@layer {
+@layer rspack-anonymous-c2d9e91a {
+@layer rspack-anonymous-50271aa3 {
 
 
 .class {
@@ -1055,7 +1061,7 @@ div{color: red;}
 
 }
 }
-@layer {
+@layer rspack-anonymous-c2d9e91a {
 @layer base {
 @layer baz {
 .class {
@@ -1065,7 +1071,7 @@ div{color: red;}
 }
 }
 }
-@layer {
+@layer rspack-anonymous-c2d9e91a {
 @layer base {
 
 
@@ -1075,7 +1081,7 @@ div{color: red;}
 
 }
 }
-@layer {
+@layer rspack-anonymous-c2d9e91a {
 
 
 
@@ -1109,8 +1115,8 @@ div{color: red;}
 }
 @media screen and (orientation: portrait){
 @supports (display: flex) {
-@layer {
-@layer {
+@layer rspack-anonymous-e78d33e7 {
+@layer rspack-anonymous-f1096367 {
 .class {
 	deep-deep-nested: 1;
 }
@@ -1121,7 +1127,7 @@ div{color: red;}
 }
 @media screen and (orientation: portrait){
 @supports (display: flex) {
-@layer {
+@layer rspack-anonymous-e78d33e7 {
 
 
 .class {
@@ -1597,8 +1603,8 @@ body {
     (font-tech(color-COLRv1)));
 @import url("external-5.css") layer(default);
 @import url("external-6.css") layer(default);
-@import url("external-7.css") layer();
-@import url("external-8.css") layer();
+@import url("external-7.css") layer(rspack-anonymous-60e4c74e);
+@import url("external-8.css") layer(rspack-anonymous-35a369cc);
 @import url("external-9.css") print;
 @import url("external-10.css") print, screen;
 @import url("external-11.css") screen;
@@ -2143,7 +2149,7 @@ a {
 }
 
 }
-@layer {
+@layer rspack-anonymous-7e56706a {
 .class {
 	content: "layer.css";
 }
@@ -2167,7 +2173,7 @@ a {
 }
 @media screen and (min-width: 400px){
 @supports (display: flex) {
-@layer {
+@layer rspack-anonymous-14d3d66d {
 .class {
 	content: "layer.css";
 }
@@ -2177,7 +2183,7 @@ a {
 }
 @media screen and (min-width: 400px){
 @supports (display: flex) {
-@layer {
+@layer rspack-anonymous-288cd268 {
 .class {
 	content: "layer.css";
 }
@@ -2185,7 +2191,7 @@ a {
 }
 }
 }
-@layer {
+@layer rspack-anonymous-be65f565 {
 .class {
 	content: "layer.css";
 }
@@ -2197,7 +2203,7 @@ a {
 }
 
 }
-@layer {
+@layer rspack-anonymous-fb4e0fd1 {
 .class {
 	content: "layer.css";
 }
@@ -2271,7 +2277,7 @@ a {
 }
 @media SCREEN AND (MIN-WIDTH: 400PX){
 @supports (DISPLAY: FLEX) {
-@layer {
+@layer rspack-anonymous-b1e16a69 {
 .class {
 	content: "style6.css";
 }
@@ -2413,7 +2419,13 @@ a {
 }
 }
 }
-@layer {
+@layer rspack-anonymous-d7d53429 {
+a {
+	color: red;
+}
+
+}
+@layer rspack-anonymous-4dede209 {
 a {
 	color: red;
 }
@@ -2617,9 +2629,9 @@ div{color: red;}
 }
 
 }
-@layer {
-@layer {
-@layer {
+@layer rspack-anonymous-c2d9e91a {
+@layer rspack-anonymous-50271aa3 {
+@layer rspack-anonymous-be09365a {
 .class {
 	deep-deep-nested: 1;
 }
@@ -2627,8 +2639,8 @@ div{color: red;}
 }
 }
 }
-@layer {
-@layer {
+@layer rspack-anonymous-c2d9e91a {
+@layer rspack-anonymous-50271aa3 {
 
 
 .class {
@@ -2637,7 +2649,7 @@ div{color: red;}
 
 }
 }
-@layer {
+@layer rspack-anonymous-c2d9e91a {
 @layer base {
 @layer baz {
 .class {
@@ -2647,7 +2659,7 @@ div{color: red;}
 }
 }
 }
-@layer {
+@layer rspack-anonymous-c2d9e91a {
 @layer base {
 
 
@@ -2657,7 +2669,7 @@ div{color: red;}
 
 }
 }
-@layer {
+@layer rspack-anonymous-c2d9e91a {
 
 
 
@@ -2691,8 +2703,8 @@ div{color: red;}
 }
 @media screen and (orientation: portrait){
 @supports (display: flex) {
-@layer {
-@layer {
+@layer rspack-anonymous-e78d33e7 {
+@layer rspack-anonymous-f1096367 {
 .class {
 	deep-deep-nested: 1;
 }
@@ -2703,7 +2715,7 @@ div{color: red;}
 }
 @media screen and (orientation: portrait){
 @supports (display: flex) {
-@layer {
+@layer rspack-anonymous-e78d33e7 {
 
 
 .class {

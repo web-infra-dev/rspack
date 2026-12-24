@@ -1,0 +1,5 @@
+@import "./shared.css";
+
+.layer-b {
+  color: green !important;
+}

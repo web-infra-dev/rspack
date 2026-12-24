@@ -13,7 +13,7 @@ use crate::{
   BoxChunkInitFragment, BoxDependency, BoxModule, BuildContext, BuildMetaDefaultObject,
   BuildMetaExportsType, ChunkGraph, ChunkInitFragments, ChunkUkey,
   CodeGenerationDataChunkInitFragments, CodeGenerationDataUrl, CodeGenerationResultBuilder,
-  Compilation, ConcatenatedModule, ConcatenationScope, Context, CssLayer, CssModuleRenderCondition,
+  Compilation, ConcatenatedModule, ConcatenationScope, Context, CssModuleRenderCondition,
   DependenciesBlockData, ExportProvided, ExternalType, FactoryMetaStore, ImportAttributes,
   ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage, LibIdentOptions, Module,
   ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleCodeTemplate,
@@ -653,9 +653,7 @@ impl ExternalModule {
     if let Some(conditions) = &self.dependency_meta.css_import_conditions {
       if let Some(layer) = &conditions.layer {
         source.push_str(" layer(");
-        if let CssLayer::Named(layer) = layer {
-          source.push_str(layer);
-        }
+        source.push_str(layer.as_str());
         source.push(')');
       }
       if let Some(supports) = conditions

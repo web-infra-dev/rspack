@@ -1,0 +1,5 @@
+@import "./print-inner-layer.css" layer;
+
+.print-outer {
+  color: teal;
+}

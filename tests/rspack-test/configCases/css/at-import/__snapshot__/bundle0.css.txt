@@ -8,7 +8,7 @@
 
 }
 @supports (display: grid) {
-@layer {
+@layer rspack-anonymous-7ba08d29 {
 .c {
 	color: pink;
 }

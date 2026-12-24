@@ -346,8 +346,16 @@ pub type CssLocalNames = HashMap<SmolStr, DependencyId>;
 #[cacheable]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CssLayer {
-  Anonymous,
+  Anonymous(#[cacheable(with=AsPreset)] SmolStr),
   Named(#[cacheable(with=AsPreset)] SmolStr),
+}
+
+impl CssLayer {
+  pub fn as_str(&self) -> &str {
+    match self {
+      Self::Anonymous(layer) | Self::Named(layer) => layer.as_str(),
+    }
+  }
 }
 
 #[cacheable]
@@ -394,11 +402,12 @@ pub fn css_module_render_conditions_identifier<'a>(
     .filter(|condition| !condition.is_empty())
   {
     count += 1;
-    let layer = match &condition.layer {
-      Some(CssLayer::Anonymous) => "<anonymous>",
-      Some(CssLayer::Named(layer)) => layer.as_str(),
-      None => "",
+    let (layer_kind, layer) = match &condition.layer {
+      Some(CssLayer::Anonymous(layer)) => ("a", layer.as_str()),
+      Some(CssLayer::Named(layer)) => ("n", layer.as_str()),
+      None => ("", ""),
     };
+    push_css_module_identifier_part(&mut key, layer_kind);
     push_css_module_identifier_part(&mut key, layer);
     push_css_module_identifier_part(&mut key, condition.supports.as_deref().unwrap_or_default());
     push_css_module_identifier_part(&mut key, condition.media.as_deref().unwrap_or_default());
