@@ -236,6 +236,8 @@ Rspack 保留 `cache.portable` 以兼容已有配置。当前设置为 `true` �
 
 启用只读缓存模式。启用后，缓存将仅从磁盘读取而不会被写入，这在 CI 环境中非常有用，可以使用预热的缓存而不修改它。
 
+复制预热缓存时，请一并复制缓存目录旁的锁文件，例如与 `client/` 同级的 `client.lock`。如果缺少锁文件，只读构建会跳过磁盘缓存。对于旧版缓存，运行一次可写构建即可生成锁文件。
+
 **示例：**
 
 仅在 CI 启用：
@@ -373,6 +375,8 @@ export default {
 - **默认值：** `<storage.directory>/<cache.name>`
 
 `cache.storage.location` 是 Rspack 实际读写缓存数据的完整路径，语义与 webpack 的 `cache.cacheLocation` 一致。未设置时，Rspack 会根据 `cache.storage.directory` 和 `cache.name` 推导该路径。相对路径会基于 [`config.context`](/config/context) 解析。
+
+同一缓存路径同时只能由一个可写编译器使用。没有写入者时，多个只读编译器可以共享该路径。如果锁已被占用，Rspack 会发出一次警告，并继续使用已配置的内存缓存。并发构建需要分别持久化结果时，可以设置不同的 `cache.name`。
 
 ```js filename="rspack.config.mjs"
 export default {

@@ -1,3 +1,4 @@
+import { cpSync, existsSync } from 'node:fs';
 import { rspack } from '@rspack/core';
 import {
   closeCompiler,
@@ -60,5 +61,15 @@ export default {
       await closeCompiler(reader);
     }
     expect(await build()).toEqual({ warnings: [], reused: 1 });
+
+    // A pre-warmed cache copied without its lock must not be opened unguarded.
+    const copy = context.getDist('cache/copy');
+    cpSync(context.getDist('cache/development'), copy, { recursive: true });
+    expect(await build({ name: 'copy', readonly: true })).toEqual({
+      warnings: [expect.stringContaining('Failed to lock cache database')],
+      reused: 0,
+    });
+    expect(existsSync(`${copy}.lock`)).toBe(false);
+    expect(await build({ name: 'copy' })).toEqual({ warnings: [], reused: 1 });
   },
 };
