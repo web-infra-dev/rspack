@@ -3,7 +3,7 @@
 > 本文档为系列改造方案的**总入口、分步实施计划（Step 1–5）与 Benchmark 评测规范**。各子系统的详细架构与数据结构设计已拆分为 3 份独立文档，便于独立评审与演进：
 >
 > 1. **核心数据结构与内存布局**：[module-graph-data-structures.md](./module-graph-data-structures.md)
->    - `ModuleIdx(u32)`、双层 Bitset `SegmentAllocator` / `SegmentVec<T>`、线程池与缓存容量预分配、`Module` 热冷拆分 SoA、双态 N-API 安全 Guard（`Owned` / `ReadOnly`）、冻结态双向 CSR 与高频伴随 Artifact 扁平化。
+>    - `ModuleIdx(u32)`、`StealCell` 分段 `SegmentVec<T>`（`Box<[StealCell<Box<Segment<T>>>; 4096]>` + `[Option<T>; 256]` + `Vec<u32>` 空段表，0 `unsafe`）、线程池与缓存容量预分配、`Module` 热冷拆分 SoA、双态 N-API 安全 Guard（`Owned` / `ReadOnly`）、冻结态双向 CSR 与高频伴随 Artifact 扁平化。
 > 2. **Make 阶段并发架构**：[make-parallel-architecture.md](./make-parallel-architecture.md)
 >    - 彻底删除 `TaskLoop` 调度器、固定 Tokio Async Worker 池 + 双层限流、Worker 独占 `Box<Segment>` 与 `LocalShard`、直线并发 `async` 流水线、解耦 `ModuleExecutor`（`RepairObserver`）与 Watch `cutout` 闭环。
 > 3. **Seal 阶段并发架构（兼容 Webpack）**：[seal-parallel-architecture.md](./seal-parallel-architecture.md)
@@ -19,7 +19,7 @@
 
 | 里程碑 | 核心目标 | 架构参考 |
 | --- | --- | --- |
-| **PoC Phase A（Step 1–4）** | 落地双层 Bitset `SegmentVec`、线程池/缓存预分配、`ModuleMeta` 热投影、冻结态双向 CSR、伴随 Artifact 扁平化，4 个热点 Seal Pass 切入 `ModuleIdx` + `ModuleMeta` + CSR（100% 兼容外部插件） | [module-graph-data-structures.md](./module-graph-data-structures.md) |
+| **PoC Phase A（Step 1–4）** | 落地 `StealCell` 分段 `SegmentVec`（0 `unsafe`）、线程池/缓存预分配、`ModuleMeta` 热投影、冻结态双向 CSR、伴随 Artifact 扁平化，4 个热点 Seal Pass 切入 `ModuleIdx` + `ModuleMeta` + CSR（100% 兼容外部插件） | [module-graph-data-structures.md](./module-graph-data-structures.md) |
 | **PoC Phase B（Step 5）** | 落地 Worker 独占 `Box<Segment>` 原地构建、`NormalModule` 脱离 `Arc<dyn Module>`、双态 N-API `ModuleBindingGuard::{Owned, ReadOnly}` 消除全仓 10 处裸指针 | [module-graph-data-structures.md](./module-graph-data-structures.md) |
 | **Make 并发化（Post-PoC）** | 删除 `TaskLoop` 调度器与 `module_executor/overwrite.rs`，切入固定 Tokio Async Worker 池 + 直线并发流水线 + 并发 `id_to_idx` + `LocalShard` 零拷贝压平 | [make-parallel-architecture.md](./make-parallel-architecture.md) |
 | **Seal 并发化（Post-PoC）** | 扁平化 per-module Seal Artifact 落地按段原地并行写、图算法并行 BFS / 三步并发 Scope Hoisting、跨 Pass DAG 与 Per-Segment 流水融合 | [seal-parallel-architecture.md](./seal-parallel-architecture.md) |
@@ -27,7 +27,7 @@
 ### 非目标与开发约束
 - **PoC 阶段（Step 1–5）** 暂不在同一批次内删除 `make` 阶段 `TaskLoop` 调度器，以便独立归因图扁平化、CSR、SoA 与 Worker 独占段模型的收益；但底层原语均原生按并发无锁独占段设计，完成 Step 5 后即可零返工进入 Make / Seal 并发化；
 - **Phase A** 不破坏对外 `&ModuleIdentifier` 公开方法签名及 `rspack_binding_api` 行为；不将 `ModuleIdx` 写入持久化缓存文件；
-- **Allocative 约束**：定长数组类型必须使用整数字面量（`[AtomicPtr<Segment<T>>; 4096]`、`[MaybeUninit<T>; 256]`、`[AtomicU64; 64]` 等）；
+- **Allocative 约束**：定长数组类型必须使用整数字面量（`[StealCell<Box<Segment<T>>>; 4096]`、`[Option<T>; 256]`、`[Option<V>; 1024]` 等）；`Segment<T>` 与 `SegmentVec<T>` 无裸指针/未初始化内存，可直接 `#[derive(Allocative)]`；
 - **测试规范**（见 `AGENTS.md`）：不在普通源码改动中新增散落的 crate 内联 `#[test]`，优先复用现有 Rust 测试套件与 `tests/rspack-test/`；修改 Rust 后运行 JS 测试前须先 `pnpm run build:binding:dev`（或 `build:cli:dev`），运行性能基准前须先 `pnpm run build:cli:release`。
 
 ---
@@ -53,8 +53,8 @@
 
 建议按以下 5 步分批提交，每步保持全量可编译、可验证：
 
-### Step 1：双层 Bitset `SegmentVec` 基础设施、线程池预分配与缓存容量提示
-1. 新增 `crates/rspack_core/src/module_graph/segment_vec.rs`（`SegmentAllocator`、`OwnedSegSlotAllocator`、`Segment<T>`、`SegmentVec<T>`、`SegmentOverlayTable<V>`、`ModuleBitSet`、`default_prealloc_segments`）。
+### Step 1：`StealCell` 分段 `SegmentVec` 基础设施、线程池预分配与缓存容量提示
+1. 扩展 `crates/rspack_core/src/utils/steal_cell.rs`（`StealCell::empty()`、`StealCell::restore()`），新增 `crates/rspack_core/src/module_graph/segment_vec.rs`（`SegmentAllocator`（`empty_segs: Mutex<Vec<u32>>` / `partial_segs: Vec<u32>`）、`OwnedSegSlotAllocator`、`Segment<T>`（`[Option<T>; 256]` + `live: u16`）、`SegmentVec<T>`（`Box<[StealCell<Box<Segment<T>>>; 4096]>`）、`SegmentOverlayTable<V>`、`ModuleBitSet`、`default_prealloc_segments`）。
 2. 新增 `crates/rspack_core/src/module_graph/module_index.rs`（`ModuleIdx`、`ModuleIndexTable`、`SharedModuleIndexTable`）。
 3. 扩展 `PagedSlots` 与 `DenseIdOverlayMap` 缺失方法（`with_flat_capacity`、`live_len`、`iter`、`par_iter_mut` 等）。
 4. 接入主 `Compilation` 与 `ModuleExecutor` 各自的独立 `SharedModuleIndexTable`（主编译按 `default_prealloc_segments` 预分配稠密表初始空段，`ModuleExecutor` 仅预分配 `1` 段；确保 `IncrementalArtifacts::recover` 跨 rebuild 一致）。
@@ -103,9 +103,9 @@
 3. **执行第四节 Benchmark（Gate 1）**：记录 Phase A 相对 Base 的耗时、单 Pass 提速与 RSS / allocative 降幅。
 
 ### Step 5（Phase B）：Worker 独占段构建 + `NormalModule` 脱离 `Arc<dyn Module>` + N-API 去裸指针
-1. 将 `NormalModule` 拆分为 `ModuleMeta` + `NormalModuleData`，`SegmentModuleStore` 升级为 `Arc<RwLock<SegmentModuleStore>>`，底层存储切换为 `metas: SegmentVec<ModuleMeta>` + `normal_modules: SegmentVec<NormalModuleData>` + `other_modules: SegmentVec<Arc<dyn Module>>`（零 `UnsafeCell`、零每槽 `SlotState`，仅在 `SegmentAllocator` 维护 16 KB 段级 `seg_generations`）。
-2. 落地 `WorkerModuleSegments` 独占构建：`Factorize` 抢占胜出后直接在独占 `Box<Segment>` 顺序占槽写入并拿 `&mut` 完成纯 Rust 构建（可同步删除 `ModuleBuildRegistry::claimed_modules`）；写满 256 槽或 `make` 结束时整体交还 `SegmentModuleStore` 冻结（此后直到下次 `rebuild` 全段只读、仅允许字段级内部可变性）。
-3. 落地双态 N-API 安全 Guard（`ModuleBindingGuard::{Owned, ReadOnly}`）：构建期 4 处 JS 回调（`buildModule` / JS Loader / Parallel Worker / `succeedModule`）使用 `Owned` 作用域守卫原地零拷贝指向 `Box<Segment>` 槽位（出回调 RAII 置空，并带 `fallback: ReadOnlyModuleGuard` 兼容插件缓存至 Seal）；冻结后全部只读场景统一使用 `ModuleGraph` 提供的 `ReadOnlyModuleGuard`（内部封装段指针直读与生命周期校验），彻底删除 `crates/rspack_binding_api/src/module.rs` 中的 `ModulePointer` 及全仓 10 处散落裸指针；新增轻量值类型 `ModuleView<'a>` 适配 `ModuleGraph` 调用方与 `rspack_stats`。
+1. 将 `NormalModule` 拆分为 `ModuleMeta` + `NormalModuleData`，`SegmentModuleStore` 升级为 `Arc<RwLock<SegmentModuleStore>>`，底层存储切换为 `metas: SegmentVec<ModuleMeta>` + `normal_modules: SegmentVec<NormalModuleData>` + `other_modules: SegmentVec<Arc<dyn Module>>`（0 `unsafe`、零 `UnsafeCell`、零每槽 `SlotState`、零 `seg_occupied` 位图）。
+2. 落地 `WorkerModuleSegments` 独占构建：`Factorize` 抢占胜出后直接在独占 `Box<Segment>` 顺序占槽写入并拿 `&mut` 完成纯 Rust 构建（可同步删除 `ModuleBuildRegistry::claimed_modules`）；写满 256 槽暂存 `LocalShard::finished_segs`，`make` 结束单线程一次性归还 `spine` 冻结（此后直到下次 `rebuild` 全段只读、仅允许字段级内部可变性）。
+3. 落地双态 N-API 安全 Guard（`ModuleBindingGuard::{Owned, ReadOnly}`）：构建期 4 处 JS 回调（`buildModule` / JS Loader / Parallel Worker / `succeedModule`）使用 `Owned` 作用域守卫原地零拷贝指向 `Box<Segment>` 槽位（出回调 RAII 置空，并带 `fallback: ReadOnlyModuleGuard` 兼容插件缓存至 Seal）；冻结后全部只读场景统一使用 `ModuleGraph` 提供的 `ReadOnlyModuleGuard`（经 `StealCell::try_read()` 100% Safe Rust 直读，0 裸指针，配合 `seg_generation` + `identifier` 防 UAF/ABA），彻底删除 `crates/rspack_binding_api/src/module.rs` 中的 `ModulePointer` 及全仓 10 处散落裸指针；新增轻量值类型 `ModuleView<'a>` 适配 `ModuleGraph` 调用方与 `rspack_stats`。
 4. 重复 Step 4 全量测试与第四节 Benchmark（Gate 2），量化去除 95%+ `Arc<dyn Module>` 堆分配与虚调用后的额外 RSS 与 CPU 净收益。
 
 ---

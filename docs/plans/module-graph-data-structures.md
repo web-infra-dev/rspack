@@ -21,15 +21,15 @@
 
 **核心设计原则**（**零新增第三方 crate 依赖**，`parking_lot` 与 `smallvec` 已在 `crates/rspack_core/Cargo.toml` 中）：
 - **单一 `Segment(256)` 物理页原语同时服务 Make 与 Seal**：`make` 期每 Worker 独占 `Box<Segment<T>>` 拿 `&mut` 写入、写满即冻结；`seal` 期基图冻结只读 `&`，各产出 Artifact 按同一 `ModuleIdx` / `Segment(256)` 切片并发 `&mut` 原地写；
-- **零 `realloc`、零伪共享、极薄 `unsafe` 边界**：`Segment<T>` 内部无 `UnsafeCell`、无每槽状态机，安全边界收口在 `SegmentVec` 的「取空段 / 发布冻结段 / 读冻结段」与双态 N-API Guard 两处；
+- **零 `realloc`、零伪共享、`SegmentVec` 0 `unsafe`**：`SegmentVec<T>` 外层目录直接采用 `Box<[StealCell<Box<Segment<T>>>; 4096]>`（借 `Option<Box<_>>` niche 优化恰好 32 KB），段内采用 `[Option<T>; 256]` + `live: u16`（零 `MaybeUninit`、零 `UnsafeCell`、零 `seg_occupied` 位图、Rust 原生自动 `Drop`）；全仓仅构建期 JS 回调的 `ModuleBindingGuard::Owned` 局部作用域守卫保留极薄 `unsafe`；
 - **不破坏确定性与增量回滚**：`ModuleIdx` 永不持久化、严禁用于影响产物结果的排序或哈希；Seal 临时段与 `make` 段物理隔离，`reset()` 整段丢弃。
 
 ### 仓库开发约束
-- **Allocative 反射约束**：所有结构体中的定长数组类型必须使用整数字面量（如 `[Option<V>; 1024]`、`[AtomicPtr<Segment<T>>; 4096]`、`[MaybeUninit<T>; 256]`、`[AtomicU64; 64]`），不可在类型位置使用 `const` 常量名（参见 `crates/rspack_core/src/module_graph/rollback/paged_slots.rs:5`）。
+- **Allocative 反射约束**：所有结构体中的定长数组类型必须使用整数字面量（如 `[Option<V>; 1024]`、`[StealCell<Box<Segment<T>>>; 4096]`、`[Option<T>; 256]`），不可在类型位置使用 `const` 常量名（参见 `crates/rspack_core/src/module_graph/rollback/paged_slots.rs:5`）；因为彻底去掉了 `AtomicPtr` 与 `MaybeUninit`，`Segment<T>` 与 `SegmentVec<T>` 可直接 `#[derive(Allocative)]` 开箱即用。
 
 ---
 
-## 二、`ModuleIdx(u32)` 与双层 Bitset `SegmentAllocator` / `SegmentVec<T>`
+## 二、`ModuleIdx(u32)` 与 `StealCell` 分段容器 `SegmentAllocator` / `SegmentVec<T>`
 
 - **规划落点**：
   - `crates/rspack_core/src/module_graph/segment_vec.rs`（`SegmentAllocator`、`OwnedSegSlotAllocator`、`Segment<T>`、`SegmentVec<T>`、`SegmentOverlayTable<V>`、`ModuleBitSet`、`default_prealloc_segments`）
@@ -89,25 +89,26 @@ impl std::ops::Deref for ModuleIdx {
 | `ModuleGraphModule`（CSR 后） | ~64–96 B | **16–24 KB** | 对齐页边界 | ~79 段 |
 | `ExportsInfo` 映射 | 4 B | **1 KB** | — | ~79 段 |
 
-### 2.2 段级两态所有权：`SegmentAllocator` 与 `OwnedSegSlotAllocator`
+### 2.2 段级两态所有权：`SegmentAllocator`、`Vec<u32>` 空段表与 `OwnedSegSlotAllocator`
 
 ```rust
 /// 全局段分配器（所有按 ModuleIdx 索引的表共享同一个 seg_id 空间与段级版本号）
+/// 彻底删除原设计的 `empty_segs: [AtomicU64; 64]` 与 `seg_occupied: Box<[[u64; 4]; 4096]>`（立省 128 KB）：
+/// - 空段分配改为 O(1) `Vec<u32>` pop/push，无需扫描 64 个 atomic word；
+/// - 槽位占用直接由每段 `Segment<T>` 内的 `[Option<T>; 256]` + `live: u16` 表示（niche 优化 0 额外字节）。
 pub struct SegmentAllocator {
-  /// 外层全局空段 Bitset（64 * 8B = 512 B，仅 4-8 条 Cache Line）：
-  /// - bit = 1: 该 segment 是 make 区间的「全空段」（冷启动预分配空段，或 cutout 彻底删空的段），
-  ///            可被某个 Worker 以独占所有权领走写入
-  /// - bit = 0: 正被某 Worker 独占 / 已发布冻结（满段或未满旧段）/ 未分配 / 属于 Seal 临时段
-  empty_segs: [AtomicU64; 64],
-  /// 内层每段 256-bit 存活位图（4096 * 32B = 128 KB），供冻结态读端校验与 cutout 精确析构
-  seg_occupied: Box<[[u64; 4]; 4096]>,
-  /// 段级版本号（4096 * 4B = 16 KB）：仅当整段被 cutout 清空复用或 Seal reset 时递增，
-  /// 无需每槽维护 AtomicU32 即可彻底防止 N-API Guard 的 ABA 问题。
+  /// `make` 区间的「全空段（live == 0）」空闲栈（冷启动预分配空段，或 cutout 彻底删空的段）：
+  /// 供并发多 Worker 在 repair 启动前或写满换段时 O(1) pop 独占（每 256 模块仅 1 次锁，摊销 < 0.1 ns）。
+  empty_segs: parking_lot::Mutex<Vec<u32>>,
+  /// 可选：记录 `0 < live < 256` 的半满旧段，仅在单线程小改动 Watch rebuild 时（直接持 `&mut spine`，无需 steal）
+  /// 原地回填 `None` 空槽；并发多 Worker 路径绝不 steal 半满段，防止隐藏同段内未变更的父模块/lazy barrel。
+  partial_segs: Vec<u32>,
+  /// 段级版本号（4096 * 4B = 16 KB）：当整段被 cutout 清空复用或 Seal reset 时递增，防止 N-API Guard ABA。
   seg_generations: Box<[u32; 4096]>,
   /// 尚未分配过的最小 seg_id
   next_seg: AtomicU32,
   /// make 阶段结束后的段高水位；Seal 阶段临时模块（ConcatenatedModule）严格从 >= make_end_seg 分配，
-  /// 不得从 make 的 empty_segs 领取，从而使 reset() 只需整段丢弃 >= make_end_seg。
+  /// 不得从 make 的 empty_segs / partial_segs 领取，从而使 reset() 只需整段丢弃 >= make_end_seg。
   make_end_seg: u32,
   seal_mode: bool,
 }
@@ -123,46 +124,58 @@ pub struct OwnedSegSlotAllocator {
 
 #### 段级两态生命周期流转（`WorkerOwned(&mut)` → `Frozen(&, 仅内部可变)`）
 1. **领空段（`acquire_empty_seg`）**：
-   - `make` 期：扫描 `empty_segs[0..64]`，用 `trailing_zeros()` 找到置位 bit，通过 `fetch_and(!(1 << bit), AcqRel)` 原子抢占独占权（同一时刻绝无两个 Worker 领走同一段）；若全 0 则 `next_seg.fetch_add(1, AcqRel)` 开启新段。
-   - **硬规则**：Worker **只领全空段**（从不以 `&mut` 领走含旧模块的已发布段），彻底杜绝增量 `rebuild` 时其他线程读旧槽与 Worker `&mut` 写新槽的别名冲突。
-   - `Seal` 期（`seal_mode == true`）：不读 `empty_segs`，直接从 `next_seg`（`>= make_end_seg`）分配专属 Seal 段。
-2. **段内独占写入（纯 Safe Rust `&mut`，零原子、零锁）**：
-   - Worker 独占持有该段的 `Box<Segment<T>>`，按 `next_off += 1` 顺序写入槽位，Rust 借用检查器直接保证整个构建期 `&mut` 读写安全；
-   - 取消/异常时只需回滚该槽位（未发布给任何其他线程，无并发可见性风险）。
-3. **写满即冻结 = `make` 结束冻结（两种退出路径效果完全等价）**：
-   - **路径 A（段写满 256 槽）**：Worker 立即将该 `Box<Segment<T>>` 交还并发布到 `SegmentVec::spine[seg_id]`（`Release`），同步写入 `seg_occupied[seg_id]`，随即领下一空段；
-   - **路径 B（`make` 阶段结束）**：所有 Worker 把手里剩余未满的尾段同样交还发布到 `SegmentVec::spine[seg_id]`。
-   - **冻结契约**：无论满段还是未满尾段，一旦交还发布，即进入 `Frozen` 只读态——**直到下一次 `rebuild`（`cutout` / `reset`）之前，绝不再取出 `&mut`**；外部与 Seal 阶段全程 Wait-Free `&T` 并发直读，极少数冻结后仍需追加的字段（如 `build_result().extend_build_assets`、`cached_source_sizes`）严格通过字段自身的安全内部可变性（`OnceLock` / `DashMap` / `RwLock`）完成。
+   - `make` 期：`empty_segs.lock().pop()` O(1) 领取一个全空段 `seg_id`；若空则 `next_seg.fetch_add(1, AcqRel)` 开启新段。
+   - **并发硬规则**：并发多 Worker **只从 `empty_segs` 领全空段**（从不 `steal()` 含旧模块的已发布段）——因为 Watch `cutout` 后 `repair` 会立即并发读取未变更的父模块（`repair/mod.rs:43` → `process_dependencies.rs:50,92`）与未变更的 `lazy barrel`，而父模块极大概率就在被删文件的同一段内；若把半满段 `steal` 走会导致该段其他 255 个旧模块瞬间不可读。
+   - **单线程小改动可选快路径**：若 Watch 改动极小（如 `< 64` 模块）走单线程 `&mut` rebuild，可直接持 `&mut spine` 对 `partial_segs` 调用 `try_write()` 原地回填 `None` 空槽（无需 `steal()`、连 1 个新段都不开）。
+   - `Seal` 期（`seal_mode == true`）：不读 `empty_segs` / `partial_segs`，直接从 `next_seg`（`>= make_end_seg`）分配专属 Seal 段。
+2. **段内独占写入（100% Safe Rust `&mut`，零原子、零锁）**：
+   - Worker 独占持有该段的 `Box<Segment<T>>`，按 `next_off += 1` 写入 `slots[off] = Some(val)` 并递增 `live += 1`，Rust 借用检查器原生保证构建期 `&mut` 读写安全；
+   - 取消/异常时只需将该槽置回 `None` 并递减 `live`（段尚未放回 `spine`，无并发可见性风险）。
+3. **写满即冻结 = `make` 结束冻结（`spine` 并发期全程只读 `&spine`）**：
+   - **路径 A（段写满 256 槽）**：并发 `make` 期 Worker 不碰 `spine`，直接把 `(seg_id, Box<Segment<T>>)` 放入自己的 `LocalShard::finished_segs`（`Box` 堆地址不变，N-API `Owned` 守卫照旧零拷贝），随即领下一空段；
+   - **路径 B（`make` 阶段结束）**：单线程 `&mut` 收尾时，一次性将所有 Worker 的 `finished_segs` 与剩余未满尾段放回 `spine[seg_id] = StealCell::new(seg)`（2 万模块仅 ~80 次指针写入，< 1 µs）；
+   - **冻结契约**：无论满段还是未满尾段，一旦归还 `spine` 即进入 `Frozen` 只读态——**直到下一次 `rebuild`（`cutout` / `reset`）之前，绝不再取出 `&mut`**；外部与 Seal 阶段全程零锁零原子 `&T` 直读（`spine[seg_id].try_read()`），极少数冻结后仍需追加的字段（如 `build_result().extend_build_assets`、`cached_source_sizes`）严格通过字段自身的安全内部可变性（`OnceLock` / `DashMap` / `RwLock`）完成。
 4. **Watch `cutout` 空段回收与稀疏旧段整理**：
-   - `cutout`（单线程，持有 `&mut`）删模块并清掉 `seg_occupied[seg_id]` 对应 bit：
-     - 若整段变为全 0（`[0; 4]`）：**立即 `drop` 释放各表对应的 `Segment<T>` 内存归还 OS**，置空 `spine[seg_id]`，递增 `seg_generations[seg_id]`，并把 `empty_segs` 对应 bit 置 `1` 供后续 Worker 以 `Box<Segment<T>>` 独占复用；
-     - 若段内仍有存活旧模块：保持 `Frozen` 只读，不放回 `empty_segs`；
-     - **防长跑 Watch 碎片膨胀**：单次小改动最多开 1 个新段（~80 KB）；若 dev server 连续数百次小改动导致只读旧段空闲率超过阈值（如 `> 50%` 且稀疏旧段 `> 32` 个），在单线程 `cutout` 间隙做一次轻量段整理即可，平时零开销。
+   - `cutout`（单线程，持有 `&mut`）将 `slots[off].take()` 置为 `None` 并递减 `seg.live -= 1`：
+     - 若 `seg.live == 0`：**立即 `drop` 释放各表对应的 `Segment<T>` 内存归还 OS**，将 `spine[seg_id]` 置空（`StealCell::empty()`），递增 `seg_generations[seg_id]`，并把 `seg_id` 压入 `empty_segs` 供后续并发 Worker 独占复用；
+     - 若 `0 < seg.live < 256`：保持 `Frozen` 只读留在 `spine`，记录进 `partial_segs`（供单线程小改动快路径或碎片统计，绝不放入 `empty_segs`）；
+     - **防长跑 Watch 碎片膨胀**：单次小改动最多开 1 个新段（~80 KB）；若 dev server 连续数百次小改动导致 `partial_segs` 空闲率超阈值（如 `> 50%` 且 `> 32` 段），在单线程 `cutout` 间隙做一次轻量段整理即可，平时零开销。
 5. **Seal 回滚（`reset_seal_segments`）**：
-   - 增量 `rebuild` 执行 `reset()` 时，遍历 `seg_id in make_end_seg..next_seg`：整段释放各表对应的 `Segment<T>`、清空 `seg_occupied[seg_id]`、递增 `seg_generations[seg_id]`、`next_seg.store(make_end_seg)`、`seal_mode = false`。
+   - 增量 `rebuild` 执行 `reset()` 时，遍历 `seg_id in make_end_seg..next_seg`：置空 `spine[seg_id]` 自动整段释放 `Box<Segment<T>>`、递增 `seg_generations[seg_id]`、`next_seg.store(make_end_seg)`、`seal_mode = false`。
 
-### 2.3 `SegmentVec<T>`（固定外层目录 + 零 `UnsafeCell`）
+### 2.3 `SegmentVec<T>`（`StealCell` 固定外层目录 + `[Option<T>; 256]`，100% Safe Rust）
 
 ```rust
+#[derive(Debug)] // + #[derive(Allocative)] 开箱即用
 pub struct Segment<T> {
-  /// 无需 UnsafeCell：段在 Worker 手里是独占 Box<Segment<T>>（纯 &mut），
-  /// 写满或 make 结束交还 spine 后即为冻结只读（纯 &T，仅允许 T 的受控内部可变性）。
-  slots: [MaybeUninit<T>; 256],
+  /// 无需 MaybeUninit / UnsafeCell / 外部 seg_occupied 位图：
+  /// ModuleMeta、NormalModuleData、Arc<dyn Module>、ModuleIdentifier、ModuleGraphModule
+  /// 均含 NonNull 或 enum niche，Option<T> 额外内存开销严格为 0 字节；
+  /// ExportsInfo(u32) 内部改用 NonMaxU32 同样保持 4 B 零膨胀；
+  /// 使用 `[const { None }; 256]` 初始化，Drop 由 Rust 自动精确析构。
+  pub slots: [Option<T>; 256],
+  /// 当前段内存活槽位数量（0..=256），O(1) 判断满段与 cutout 归零整段释放
+  pub live: u16,
 }
 
+#[derive(Debug)] // + #[derive(Allocative)] 开箱即用
 pub struct SegmentVec<T> {
-  /// 固定 32 KB 外层目录，自身永不扩容；段发布后地址终身不变（永不 realloc）。
-  /// Seal 阶段新建 ConcatenatedModule 时，normal_modules 表不会为 Seal 段分配 64 KB 内存。
-  spine: Box<[AtomicPtr<Segment<T>>; 4096]>,
+  /// 固定 32 KB 外层目录：StealCell<Box<Segment<T>>> 内部为 Option<Box<_>>，
+  /// 借 NonNull niche 优化每槽恰好 8 B（4096 * 8 B = 32 KB），与 AtomicPtr 同体积但 0 unsafe！
+  /// 并发 make 期间 spine 全程只读（&spine），Seal 临时段惰性不分配 normal_modules 64 KB 内存。
+  spine: Box<[StealCell<Box<Segment<T>>>; 4096]>,
+  /// 冷启动预分配但尚未被 Worker 领走的空段池（启动前单线程预先放入，Worker 按需 O(1) pop）
+  prealloc_pool: parking_lot::Mutex<Vec<(u32, Box<Segment<T>>)>>,
 }
 ```
 
-**极薄安全边界（仅封装在「取段 / 发布段 / 读冻结段」3 处）**：
-- `take_preallocated_or_new(&self, seg_id: usize) -> Box<Segment<T>>`：Worker 凭 `acquire_empty_seg` 拿到的唯一 `seg_id` 取出预分配空段（或新建 `Box<Segment<T>>`），拥有完整 Rust 所有权；
-- `publish_frozen_segment(&self, seg_id: usize, seg: Box<Segment<T>>)`：将写满或收尾的 `Box<Segment<T>>` 转为不可变发布指针 `Release` 存入 `spine[seg_id]`，从此冻结只读直到 `cutout`/`reset`；
-- `get(&self, idx: ModuleIdx) -> Option<&T>`：检查 `spine[seg_id]` 非空（`Acquire`）且槽位有效，**Wait-Free 无锁直读**，仅 2 条位运算 + 2 次指针解引用；
-- `drop_slot(&mut self, idx: ModuleIdx) -> Option<T>` / `drop_segment(&mut self, seg_id: usize)`：仅在单线程独占期（`cutout` / `reset` / `Drop`）按 `seg_occupied` 位图精确析构，杜绝内存泄漏或 double-drop；
-- `preallocate_empty_segments(&mut self, count: usize)`：冷启动时根据「线程池大小 + `Meta.last_module_count`」一次性预先分配 `0..count` 的空 `Box<Segment<T>>`（仅对稠密表调用，稀疏表如 `other_modules` 与 Seal 段保持惰性分配）。
+*(扩展 `crates/rspack_core/src/utils/steal_cell.rs` 新增 2 个极简安全辅助方法：`StealCell::empty() -> Self { Self(None) }` 与 `StealCell::restore(&mut self, value: T)`。)*
+
+**零 `unsafe` 的 4 个核心操作**：
+- `preallocate_empty_segments(&mut self, seg_ids: &[u32])`：冷启动按「线程池大小 + `Meta.last_module_count`」一次性预分配空 `Box<Segment<T>>` 放入 `prealloc_pool`（仅对稠密表调用，稀疏表 `other_modules` 与 Seal 段惰性分配）；
+- `take_or_new_segment(&self, seg_id: u32) -> Box<Segment<T>>`：Worker 凭 `acquire_empty_seg` 拿到的唯一 `seg_id` 从 `prealloc_pool` 取出预分配空段（或新建 `Box::new(Segment::empty())`），直接拥有完整所有权；
+- `restore_frozen_segment(&mut self, seg_id: usize, seg: Box<Segment<T>>)`：`make` 结束（单线程 `&mut`）将 Worker 写满或收尾的 `Box<Segment<T>>` 一次性放回 `spine[seg_id]`，从此冻结只读直到 `cutout`/`reset`；
+- `get(&self, idx: ModuleIdx) -> Option<&T>`：`self.spine[idx.seg_id()].try_read()?.slots[idx.offset()].as_ref()`——**100% Safe Rust、零锁、零原子、零裸指针**，仅 2 条位运算 + 2 次解引用。
 
 ### 2.4 按线程池大小 + 持久化缓存 Hint 预分配 Segment
 
@@ -208,11 +221,11 @@ pub fn default_prealloc_segments(
 ```
 
 - **两层预分配**：
-  1. **逻辑预留（`SegmentAllocator::preallocate_segments(count)`）**：初始化阶段将 `next_seg` 推进至 `count`，并把 `empty_segs` 的 `0..count` 位置 `1`（`seg_occupied[0..count]` 全 `0`）。后续并发 `make` 启动时，`W` 个 Worker 可直接 1:1 领走初始独占空段，零启动竞争。
-  2. **物理空段预分配（仅稠密表）**：对必定高频写入的稠密表预先分配 `count` 个空 `Box<Segment<T>>` 放入空闲段槽——包括 `idx_to_id`、`SegmentModuleStore::metas`、`SegmentModuleStore::modules`（Phase B 为 `normal_modules`）、`ModuleGraphData::module_graph_modules` 的 `base`；**不对 `other_modules`（< 5%）与 Seal 临时段预分配**。
+  1. **逻辑预留（`SegmentAllocator::preallocate_segments(count)`）**：初始化阶段将 `next_seg` 推进至 `count`，并把 `0..count` 压入 `empty_segs: Mutex<Vec<u32>>`。后续并发 `make` 启动时，`W` 个 Worker 可直接 1:1 领走初始独占空段，零启动竞争。
+  2. **物理空段预分配（仅稠密表）**：对必定高频写入的稠密表预先分配 `count` 个空 `Box<Segment<T>>` 放入 `prealloc_pool`——包括 `idx_to_id`、`SegmentModuleStore::metas`、`SegmentModuleStore::modules`（Phase B 为 `normal_modules`）、`ModuleGraphData::module_graph_modules` 的 `base`；**不对 `other_modules`（< 5%）与 Seal 临时段预分配**。
 - **内存开销与小项目边界**：
   - 典型 8–16 核机器无缓存冷启动预分配 8–16 段：`metas`（128–256 KB）+ `normal_modules`（0.5–1 MB）+ `module_graph_modules`（128–256 KB），合计仅 **~0.8–1.5 MB**；
-  - 若小项目实际未用到全部预分配空段，`make` 结束时未领用的空段留在 `empty_segs` 中供后续 `rebuild` 使用，`FrozenAdjacencyCsr::node_count` 按**实际最高非空段 `(highest_non_empty_make_seg + 1) * MODULE_SEG_LEN`**（不超过 `make_end_seg * MODULE_SEG_LEN`）计算，避免小项目浪费 CSR `offsets`；
+  - 若小项目实际未用到全部预分配空段，`make` 结束时未领用的空段继续留在 `empty_segs` / `prealloc_pool` 中供后续 `rebuild` 使用，`FrozenAdjacencyCsr::node_count` 按**实际最高非空段 `(highest_non_empty_make_seg + 1) * MODULE_SEG_LEN`**（不超过 `make_end_seg * MODULE_SEG_LEN`）计算，避免小项目浪费 CSR `offsets`；
   - `ModuleExecutor` 临时子图固定只预分配 `1` 段（或按需惰性分配），不受主线程池大小影响。
 
 ### 2.5 `SegmentOverlayTable<V>` 与 `ModuleBitSet`
@@ -332,14 +345,15 @@ pub(crate) enum ScopedModulePtr {
   },
 }
 
-/// 冻结态只读 Guard（由 `ModuleGraph` 统一提供，内部封装 `SegmentVec` 裸指针直读与生命周期校验）：
+/// 冻结态只读 Guard（由 `ModuleGraph` 统一提供，经 `StealCell::try_read` 100% Safe Rust 直读，0 裸指针）：
 /// 必须持 `Weak` 防止 JS 插件缓存 Module 对象钉死旧整图内存；
-/// 读时通过 `RwLock::read()` + `seg_generation` 校验防 `cutout`/`reset` UAF 与 ABA。
+/// 读时通过 `RwLock::read()` + `seg_generation`（若启用单线程 `partial_segs` 原地回填则再加 8 B `identifier` 判等）防 UAF 与 ABA。
 #[derive(Clone)]
 pub struct ReadOnlyModuleGuard {
   pub(crate) store: Weak<RwLock<SegmentModuleStore>>,
   pub idx: ModuleIdx,
   pub seg_generation: u32,
+  pub identifier: ModuleIdentifier,
 }
 
 /// N-API 侧双态安全模块句柄（取代全仓 10 处散落的 `ModulePointer` / `NonNull<dyn Module>`）：
@@ -376,7 +390,7 @@ pub enum ModuleBindingGuard {
 | 组件 / 字段 | 现状 | 改造后 | 说明 |
 | --- | --- | --- | --- |
 | `ModuleGraphData::module_index_table` | 无 | `SharedModuleIndexTable` | 统一持有 `SegmentAllocator` 与 `id <-> idx` 双向映射 |
-| `ModuleGraphData::modules` | `RollbackMap<ModuleIdentifier, ModuleRef, ...>` | `SegmentModuleStore` | 双层 Bitset `SegmentVec`；满段只读冻结；Seal 段 `reset()` 整段释放；热点字段零 vtable |
+| `ModuleGraphData::modules` | `RollbackMap<ModuleIdentifier, ModuleRef, ...>` | `SegmentModuleStore` | `StealCell` 分段 `SegmentVec`（0 `unsafe`）；满段只读冻结；Seal 段 `reset()` 整段释放；热点字段零 vtable |
 | `ModuleGraphData::module_graph_modules` | `OverlayMap<ModuleIdentifier, ModuleGraphModule, ...>` | `SegmentOverlayTable<ModuleGraphModule>` | 共享同一 `ModuleIdx` 坐标，消除双层哈希查表 |
 | `ModuleGraphConnection` | 仅存 `module_identifier` / `original_module_identifier` | 增加 `module_idx: ModuleIdx`、`original_module_idx: Option<ModuleIdx>` | 图遍历直接拿 `ModuleIdx` 跳转，彻底跳过 `id_to_idx` |
 | `ModuleGraphModule` 邻接表 | `FxHashSet<ModuleGraphConnectionId>` × 2 | `CompactConnectionSet`（`<= 32` 内联 `SmallVec<[ModuleGraphConnectionId; 4]>`，`> 32` 升级 `FxHashSet` 防超高入度模块 `cutout` 退化）+ 冻结态 `FrozenAdjacencyCsr` | 消除 95%+ 模块的 `2 * N` 碎堆哈希表 |
@@ -419,7 +433,7 @@ pub struct FrozenAdjacencyCsr {
    - `batch_set_connections_original_module`（`module_graph/mod.rs:1206`）：同步更新 `original_module_idx`。
    - `batch_set_connections_module`（`module_graph/mod.rs:1218`）：同步更新 `module_idx`。
    - `batch_add_connections`（`module_graph/mod.rs:1230`）与 `batch_remove_connections`（`module_graph/mod.rs:1254`）：按非空 `outgoings`/`incomings` 标脏。
-   - `revoke_dependency` / `revoke_module`（`module_graph/mod.rs:369, 430`）：在 `cutout` 阶段清空被删模块在 `SegmentModuleStore`、`module_graph_modules` 与伴随 Artifact 中的槽位，再归还 `occupied` bit（全空段同步释放）。
+   - `revoke_dependency` / `revoke_module`（`module_graph/mod.rs:369, 430`）：在 `cutout` 阶段将 `slots[off]` 置为 `None`（`live -= 1`）并同步清空伴随 Artifact 中对应 `idx` 的状态；若 `live == 0` 则整段释放并压回 `empty_segs`。
 3. **对外兼容与内部高速接口**：
    - 保留全部 `&ModuleIdentifier` 公开方法（内部查一次 `module_idx(id)` 转发）；
    - 新增内部高速接口：`module_idx`、`module_id_by_idx`、`module_meta_by_idx`、`module_by_idx`、`module_graph_module_by_idx`、`outgoing_connection_ids_by_idx`（未标脏且 `idx < node_count` 直返 `&[ModuleGraphConnectionId]` CSR 切片）、`incoming_connection_ids_by_idx`、`get_outgoing_connections_by_idx`、`get_incoming_connections_by_idx`。
