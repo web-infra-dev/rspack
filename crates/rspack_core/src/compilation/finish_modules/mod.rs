@@ -234,46 +234,10 @@ fn apply_side_effects_state_artifact(
     }
 
     let bailouts = module_graph.get_optimization_bailout_mut(module_id);
-    bailouts.retain(|item| {
-      !state
-        .optimization_bailouts_to_remove
-        .iter()
-        .any(|target| optimization_bailout_item_eq(item, target))
-    });
-    for item in &state.optimization_bailouts_to_add {
-      if bailouts
-        .iter()
-        .any(|existing| optimization_bailout_item_eq(existing, item))
-      {
-        continue;
-      }
-      bailouts.push(item.clone());
+    // An unchanged caller can gain or lose the bailout when its callee changes.
+    bailouts.retain(|item| !matches!(item, OptimizationBailoutItem::CallWithSideEffects));
+    if state.has_impure_deferred_check {
+      bailouts.push(OptimizationBailoutItem::CallWithSideEffects);
     }
-  }
-}
-
-fn optimization_bailout_item_eq(
-  left: &OptimizationBailoutItem,
-  right: &OptimizationBailoutItem,
-) -> bool {
-  match (left, right) {
-    (OptimizationBailoutItem::Message(left), OptimizationBailoutItem::Message(right)) => {
-      left == right
-    }
-    (
-      OptimizationBailoutItem::SideEffects {
-        node_type: left_node_type,
-        loc: left_loc,
-        short_id: left_short_id,
-      },
-      OptimizationBailoutItem::SideEffects {
-        node_type: right_node_type,
-        loc: right_loc,
-        short_id: right_short_id,
-      },
-    ) => {
-      left_node_type == right_node_type && left_loc == right_loc && left_short_id == right_short_id
-    }
-    _ => false,
   }
 }

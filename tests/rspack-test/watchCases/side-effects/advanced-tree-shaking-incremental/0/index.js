@@ -18,7 +18,7 @@ it("should invalidate stale side effects optimize artifacts", () => {
 
 	if (WATCH_STEP === "1") {
 		expect(orphanModules).not.toContain("./bridge.js");
-		expect(bridgeBailouts).toContain("Call with side effects");
+		expect(bridgeBailouts).toEqual(["Call with side effects"]);
 	} else {
 		expect(orphanModules).toContain("./bridge.js");
 		expect(bridgeBailouts).not.toContain("Call with side effects");

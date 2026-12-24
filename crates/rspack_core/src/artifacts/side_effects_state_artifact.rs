@@ -5,13 +5,12 @@ use std::{
 
 use rspack_collections::IdentifierMap;
 
-use crate::{ConnectionState, Module, ModuleIdentifier, OptimizationBailoutItem};
+use crate::{ConnectionState, Module, ModuleIdentifier};
 
 #[derive(Debug, Default, Clone)]
 pub struct SideEffectsState {
   pub side_effect_free: bool,
-  pub optimization_bailouts_to_add: Vec<OptimizationBailoutItem>,
-  pub optimization_bailouts_to_remove: Vec<OptimizationBailoutItem>,
+  pub has_impure_deferred_check: bool,
 }
 
 #[derive(Debug, Clone, Default)]
