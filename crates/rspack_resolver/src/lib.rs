@@ -136,7 +136,7 @@ pub struct ResolveContext {
   /// Files that were found on file system
   pub file_dependencies: InternedPathSet,
 
-  /// Dependencies that were not found on file system
+  /// Unavailable candidates, including module directories blocked by a file.
   pub missing_dependencies: InternedPathSet,
 }
 
@@ -1160,7 +1160,7 @@ impl ResolverInner {
     let (package_name, subpath) = Self::parse_package_specifier(specifier);
     for dir in dirs {
       let cached_path = self.cache.value(dir);
-      if !cached_path.is_dir(self.cache.fs.as_ref(), ctx).await {
+      if !cached_path.is_module_directory(&self.cache, ctx).await {
         continue;
       }
       if let Some(path) = self
@@ -1299,17 +1299,19 @@ impl ResolverInner {
     module_name: &str,
     ctx: &mut Ctx,
   ) -> Option<CachedPath> {
-    if module_name == "node_modules" {
-      cached_path.cached_node_modules(&self.cache, ctx).await
+    let candidate = if module_name == "node_modules" {
+      cached_path.cached_node_modules(&self.cache)
     } else if cached_path.path().components().next_back()
       == Some(Utf8Component::Normal(module_name))
     {
-      Some(cached_path.clone())
+      cached_path.clone()
     } else {
-      cached_path
-        .module_directory(module_name, &self.cache, ctx)
-        .await
-    }
+      self.cache.value(&cached_path.path().join(module_name))
+    };
+    candidate
+      .is_module_directory(&self.cache, ctx)
+      .await
+      .then_some(candidate)
   }
 
   async fn load_package_exports(
@@ -1983,7 +1985,7 @@ impl ResolverInner {
     // Fallback: search NODE_PATH directories
     for dir in self.node_path_dirs() {
       let cached_path = self.cache.value(dir);
-      if !cached_path.is_dir(self.cache.fs.as_ref(), ctx).await {
+      if !cached_path.is_module_directory(&self.cache, ctx).await {
         continue;
       }
       if let Some(path) = self

@@ -340,34 +340,27 @@ impl CachedPathImpl {
     })
   }
 
-  pub async fn module_directory(
-    &self,
-    module_name: &str,
-    cache: &Cache,
-    ctx: &mut Ctx,
-  ) -> Option<CachedPath> {
-    let cached_path = cache.value(&self.path.join(module_name));
-    cached_path
-      .is_dir(cache.fs.as_ref(), ctx)
+  pub async fn is_module_directory(&self, cache: &Cache, ctx: &mut Ctx) -> bool {
+    if self
+      .meta(cache.fs.as_ref())
       .await
-      .then_some(cached_path)
+      .is_some_and(|meta| meta.is_dir)
+    {
+      return true;
+    }
+    // The directory is missing even if a file occupies its path. Only the
+    // path kind matters for this lookup, never the contents of that file.
+    ctx.add_missing_dependency(self);
+    false
   }
 
-  pub async fn cached_node_modules(&self, cache: &Cache, ctx: &mut Ctx) -> Option<CachedPath> {
-    let child = if let Some(path) = self.node_modules.get().and_then(Weak::upgrade) {
-      CachedPath(path)
-    } else {
-      let path = cache.value(&self.path.join("node_modules"));
-      let _ = self.node_modules.set(Arc::downgrade(&path.0));
-      path
-    };
-    match child.meta(cache.fs.as_ref()).await {
-      Some(meta) if meta.is_dir => return Some(child),
-      // An existence check alone misses a file being replaced by a directory.
-      Some(_) => ctx.add_file_dependency(child.as_ref()),
-      None => ctx.add_missing_dependency(child.as_ref()),
+  pub fn cached_node_modules(&self, cache: &Cache) -> CachedPath {
+    if let Some(path) = self.node_modules.get().and_then(Weak::upgrade) {
+      return CachedPath(path);
     }
-    None
+    let path = cache.value(&self.path.join("node_modules"));
+    let _ = self.node_modules.set(Arc::downgrade(&path.0));
+    path
   }
 
   /// Find package.json of a path by traversing parent directories.

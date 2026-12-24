@@ -1,16 +1,16 @@
 [
   {
     "|Compilation/codeGeneration": {
-      "hits": 1,
-      "misses": 2,
-      "reused": 1,
-      "stores": 2
+      "hits": 4,
+      "misses": 0,
+      "reused": 4,
+      "stores": 0
     },
     "|Compilation/modules": {
-      "hits": 3,
+      "hits": 4,
       "misses": 0,
-      "reused": 1,
-      "stores": 2
+      "reused": 4,
+      "stores": 0
     },
     "|Compiler/metadata": {
       "hits": 1,

@@ -1268,8 +1268,8 @@ mod serialization_and_iteration {
       "context_timestamp_hashes"
     );
     assert_eq!(
-      original.missing_existence, restored.missing_existence,
-      "missing_existence"
+      original.missing_path_kinds, restored.missing_path_kinds,
+      "missing_path_kinds"
     );
     assert_eq!(
       original.managed_item_info, restored.managed_item_info,
@@ -1351,7 +1351,7 @@ mod serialization_and_iteration {
     assert!(restored.context_timestamps.is_some());
     assert!(restored.context_hashes.is_some());
     assert!(restored.context_timestamp_hashes.is_some());
-    assert!(restored.missing_existence.is_some());
+    assert!(restored.missing_path_kinds.is_some());
     assert!(restored.managed_item_info.is_some());
     assert!(restored.managed_files.is_some());
     assert!(restored.managed_contexts.is_some());

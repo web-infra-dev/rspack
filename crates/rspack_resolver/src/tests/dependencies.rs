@@ -44,12 +44,11 @@ mod warm_cache_dependencies {
     assert_eq!(ctx_cold.file_dependencies, ctx_warm.file_dependencies);
     assert_eq!(ctx_cold.missing_dependencies, ctx_warm.missing_dependencies);
 
-    let file = PathBuf::from("/a/b/c/node_modules").into();
-    let missing = PathBuf::from("/a/b/node_modules").into();
-    assert!(ctx_warm.file_dependencies.contains(&file));
-    assert!(!ctx_warm.missing_dependencies.contains(&file));
-    assert!(ctx_warm.missing_dependencies.contains(&missing));
-    assert!(!ctx_warm.file_dependencies.contains(&missing));
+    for dir in ["/a/b/c/node_modules", "/a/b/node_modules"] {
+      let candidate = dir.into();
+      assert!(ctx_warm.missing_dependencies.contains(&candidate));
+      assert!(!ctx_warm.file_dependencies.contains(&candidate));
+    }
   }
 }
 
