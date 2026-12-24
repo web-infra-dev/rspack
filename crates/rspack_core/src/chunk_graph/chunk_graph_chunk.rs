@@ -169,7 +169,10 @@ impl ChunkGraph {
     let old_cgm = self.expect_chunk_graph_module_mut(*old_module_id);
     old_cgm.chunks.clear();
 
-    for chunk in old_cgm.entry_in_chunks.clone() {
+    let Some(extras) = old_cgm.extras.take() else {
+      return;
+    };
+    for &chunk in &extras.entry_in_chunks {
       let cgc = self.expect_chunk_graph_chunk_mut(chunk);
       if let Some(old) = cgc.entry_modules.get(old_module_id).copied() {
         let mut new_entry_modules = LinkedHashMap::default();
@@ -182,16 +185,9 @@ impl ChunkGraph {
         }
         cgc.entry_modules = new_entry_modules;
       }
-
-      let new_cgm = self.expect_chunk_graph_module_mut(*new_module_id);
-      new_cgm.entry_in_chunks.insert(chunk);
     }
 
-    let old_cgm = self.expect_chunk_graph_module_mut(*old_module_id);
-    old_cgm.entry_in_chunks.clear();
-    let old_cgm = self.expect_chunk_graph_module(*old_module_id);
-
-    for chunk in old_cgm.runtime_in_chunks.clone() {
+    for &chunk in &extras.runtime_in_chunks {
       let cgc = self.expect_chunk_graph_chunk_mut(chunk);
       // delete old module
       cgc.runtime_modules = std::mem::take(&mut cgc.runtime_modules)
@@ -199,26 +195,15 @@ impl ChunkGraph {
         .filter(|id| old_module_id != id)
         .collect::<Vec<_>>();
       cgc.runtime_modules.push(*new_module_id);
-      let new_cgm = self.expect_chunk_graph_module_mut(*new_module_id);
-      new_cgm.runtime_in_chunks.insert(chunk);
-
-      // TODO: full_hash_modules and dependent_hash_modules, we don't have now https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/ChunkGraph.js#L445-L462
-      // if let Some(full_hash_modules) = cgc.full_hash_modules.as_mut() {
-      //   if full_hash_modules.contains(old_module as &RuntimeModule) {
-      //     full_hash_modules.remove(old_module as &RuntimeModule);
-      //     full_hash_modules.insert(new_module as &RuntimeModule);
-      //   }
-      // }
-      // if let Some(dependent_hash_modules) = cgc.dependent_hash_modules.as_mut() {
-      //   if dependent_hash_modules.contains(old_module as &RuntimeModule) {
-      //     dependent_hash_modules.remove(old_module as &RuntimeModule);
-      //     dependent_hash_modules.insert(new_module as &RuntimeModule);
-      //   }
-      // }
     }
 
-    let old_cgm = self.expect_chunk_graph_module_mut(*old_module_id);
-    old_cgm.runtime_in_chunks.clear();
+    let new_cgm = self.expect_chunk_graph_module_mut(*new_module_id);
+    if let Some(current) = &mut new_cgm.extras {
+      current.entry_in_chunks.extend(extras.entry_in_chunks);
+      current.runtime_in_chunks.extend(extras.runtime_in_chunks);
+    } else {
+      new_cgm.extras = Some(extras);
+    }
   }
 
   pub fn get_chunk_entry_modules(&self, chunk_ukey: &ChunkUkey) -> Vec<ModuleIdentifier> {
@@ -259,7 +244,11 @@ impl ChunkGraph {
       .chunk_graph_module_by_module_identifier
       .entry(module_identifier)
       .or_default();
-    chunk_graph_module.entry_in_chunks.insert(chunk);
+    chunk_graph_module
+      .extras
+      .get_or_insert_default()
+      .entry_in_chunks
+      .insert(chunk);
 
     let chunk_graph_chunk = self
       .chunk_graph_chunk_by_chunk_ukey
@@ -315,7 +304,11 @@ impl ChunkGraph {
       .entry(module_identifier)
       .or_default();
     let cgm = self.expect_chunk_graph_module_mut(module_identifier);
-    cgm.runtime_in_chunks.insert(chunk);
+    cgm
+      .extras
+      .get_or_insert_default()
+      .runtime_in_chunks
+      .insert(chunk);
 
     self
       .chunk_graph_chunk_by_chunk_ukey
@@ -335,8 +328,13 @@ impl ChunkGraph {
     let cgm = self
       .chunk_graph_module_by_module_identifier
       .get_mut(module_identifier);
-    if let Some(cgm) = cgm {
-      cgm.runtime_in_chunks.remove(chunk);
+    if let Some(cgm) = cgm
+      && let Some(extras) = &mut cgm.extras
+    {
+      extras.runtime_in_chunks.remove(chunk);
+      if extras.runtime_in_chunks.is_empty() && extras.entry_in_chunks.is_empty() {
+        cgm.extras = None;
+      }
     }
 
     let cgc = self.chunk_graph_chunk_by_chunk_ukey.get_mut(chunk);

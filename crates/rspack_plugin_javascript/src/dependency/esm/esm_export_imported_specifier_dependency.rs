@@ -15,17 +15,17 @@ use rspack_core::{
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
   DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, DetermineExportAssignmentsValue,
-  ESMExportBinding, ESMExportInitFragment, ExportInfoData, ExportMode, ExportModeDynamicReexport,
+  ESMExportBinding, ESMExportInitFragment, ExportMode, ExportModeDynamicReexport,
   ExportModeEmptyStar, ExportModeFakeNamespaceObject, ExportModeNormalReexport,
   ExportModeReexportDynamicDefault, ExportModeReexportNamedDefault,
   ExportModeReexportNamespaceObject, ExportModeReexportUndefined, ExportModeUnused,
   ExportNameOrSpec, ExportPresenceMode, ExportProvided, ExportSpec, ExportsInfoArtifact,
-  ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, ImportAttributes, ImportPhase,
-  InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions, LazyRole,
-  ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier, RuntimeCondition,
-  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo, TemplateContext,
-  TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
+  ExportsInfoData, ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, ImportAttributes,
+  ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions,
+  LazyRole, ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleIdentifier, NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier,
+  RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo,
+  TemplateContext, TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
   create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_exports_type,
   get_runtime_key, get_terminal_binding, property_access,
   render_make_deferred_namespace_mode_from_exports_type, to_normal_comment,
@@ -265,7 +265,7 @@ impl ESMExportImportedSpecifierDependency {
       module_graph,
       exports_info_artifact,
       runtime,
-      parent_module,
+      exports_info,
       imported_module_identifier,
       self.get_previous_star_exports(
         module_graph,
@@ -321,14 +321,14 @@ impl ESMExportImportedSpecifierDependency {
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
     runtime: Option<&RuntimeSpec>,
-    parent_module: &ModuleIdentifier,
+    exports_info: &ExportsInfoData,
     imported_module_identifier: &ModuleIdentifier,
   ) -> StarReexportsInfo {
     self.get_star_reexports_with_assignments(
       module_graph,
       exports_info_artifact,
       runtime,
-      parent_module,
+      exports_info,
       imported_module_identifier,
       self.get_previous_star_exports(
         module_graph,
@@ -344,11 +344,10 @@ impl ESMExportImportedSpecifierDependency {
     module_graph: &ModuleGraph,
     exports_info_artifact: &ExportsInfoArtifact,
     runtime: Option<&RuntimeSpec>,
-    parent_module: &ModuleIdentifier,
+    exports_info: &ExportsInfoData,
     imported_module_identifier: &ModuleIdentifier,
     previous: Option<PreviousStarExports<'_>>,
   ) -> StarReexportsInfo {
-    let exports_info = exports_info_artifact.get_exports_info_data(parent_module);
     let imported_exports_info =
       exports_info_artifact.get_exports_info_data(imported_module_identifier);
 
@@ -422,15 +421,6 @@ impl ESMExportImportedSpecifierDependency {
           continue;
         }
 
-        if is_star_reexport_back_to_parent(
-          module_graph,
-          exports_info_artifact,
-          imported_export_info,
-          parent_module,
-        ) {
-          continue;
-        }
-
         exports.insert(export_name.clone());
         if matches!(
           imported_export_info.provided(),
@@ -464,15 +454,6 @@ impl ESMExportImportedSpecifierDependency {
           && is_hidden(imported_export_info_name)
         {
           hidden.insert(imported_export_info_name.clone());
-          continue;
-        }
-
-        if is_star_reexport_back_to_parent(
-          module_graph,
-          exports_info_artifact,
-          imported_export_info,
-          parent_module,
-        ) {
           continue;
         }
 
@@ -510,7 +491,7 @@ impl ESMExportImportedSpecifierDependency {
     let (parent, dependencies) = self.all_star_exports(module_graph)?;
     debug_assert_eq!(dependencies[index], self.id);
     let compute =
-      || determine_export_assignments(module_graph, exports_info_artifact, &parent, dependencies);
+      || determine_export_assignments(module_graph, exports_info_artifact, dependencies);
     let assignments = match shared_star_assignments {
       Some(assignments) => assignments.get_or_init(compute).clone(),
       None => module_graph_cache.cached_determine_export_assignments(parent, compute),
@@ -641,7 +622,6 @@ impl ESMExportImportedSpecifierDependency {
         ctxt.init_fragments.push(init_fragment);
       }
       ExportMode::ReexportFakeNamespaceObject(mode) => {
-        // TODO: reexport fake namespace object
         let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
         let used_name = exports_info.get_used_name(
           exports_info_artifact,
@@ -1631,50 +1611,10 @@ impl From<Option<UsedName>> for ValueKey {
 
 impl AsContextDependency for ESMExportImportedSpecifierDependency {}
 
-/// A star branch that resolves back to the same (module, name) cannot supply that
-/// binding. Leave the name available for a sibling star export.
-fn is_star_reexport_back_to_parent(
-  module_graph: &ModuleGraph,
-  exports_info_artifact: &ExportsInfoArtifact,
-  export_info: &ExportInfoData,
-  parent_module: &ModuleIdentifier,
-) -> bool {
-  let mut current = export_info;
-  let mut visited = HashSet::default();
-  while current.target_is_set() {
-    // Follow one hop at a time, as in webpack's isStarReexportBackToParent.
-    let targets = current.get_max_target();
-    let Some(target) = targets.values().next() else {
-      break;
-    };
-    let Some(module) = target
-      .dependency
-      .as_ref()
-      .and_then(|dep| module_graph.module_identifier_by_dependency_id(dep))
-    else {
-      break;
-    };
-    let Some([name, rest @ ..]) = target.export.as_deref() else {
-      break;
-    };
-    if module == parent_module && rest.is_empty() && Some(name) == export_info.name() {
-      return true;
-    }
-    current = exports_info_artifact
-      .get_exports_info_data(module)
-      .get_read_only_export_info(name);
-    if !current.target_is_set() || !visited.insert(current.id()) {
-      break;
-    }
-  }
-  false
-}
-
 /// return (names, dependency_indices)
 fn determine_export_assignments(
   module_graph: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
-  parent_module: &ModuleIdentifier,
   dependencies: &[DependencyId],
 ) -> StarExportAssignments {
   // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/dependencies/HarmonyExportImportedSpecifierDependency.js#L109
@@ -1703,13 +1643,6 @@ fn determine_export_assignments(
         let export_info_name = export_info.name().expect("export name is empty");
         if matches!(export_info.provided(), Some(ExportProvided::Provided))
           && export_info_name != "default"
-          && !names.contains(export_info_name)
-          && !is_star_reexport_back_to_parent(
-            module_graph,
-            exports_info_artifact,
-            export_info,
-            parent_module,
-          )
         {
           names.insert(export_info_name.clone());
         }

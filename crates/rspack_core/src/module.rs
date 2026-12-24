@@ -2,6 +2,7 @@ use std::{
   any::Any,
   borrow::Cow,
   fmt::{Debug, Display, Formatter},
+  hash::BuildHasherDefault,
   sync::{Arc, UniqueArc, Weak},
 };
 
@@ -16,6 +17,7 @@ use rspack_error::{Diagnosable, Diagnostic, Result};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher, write_u64_hex};
 use rspack_intern::{Atom, AtomSet, IndexAtomMap};
+use rspack_paths::InternedPathSet;
 use rspack_sources::BoxSource;
 use rspack_util::{ext::AsAny, fx_hash::FxIndexMap, source_map::SourceMapKind};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -468,6 +470,73 @@ pub struct AssetBuildInfo {
   pub filename: Option<Filename>,
 }
 
+/// Keep file dependencies inline after the loader finishes. Most modules
+/// need none of the other three sets for watching or cache validation.
+#[cacheable]
+#[derive(Debug, Default)]
+pub struct ModuleBuildDependencies {
+  pub file: InternedPathSet,
+  #[cacheable(with=AsOption<AsInner>)]
+  extras: Option<Box<ModuleBuildDependencyExtras>>,
+}
+
+#[cacheable]
+#[derive(Debug, Default)]
+struct ModuleBuildDependencyExtras {
+  context: InternedPathSet,
+  missing: InternedPathSet,
+  build: InternedPathSet,
+}
+
+impl From<crate::LoaderDependencies> for ModuleBuildDependencies {
+  fn from(dependencies: crate::LoaderDependencies) -> Self {
+    let crate::LoaderDependencies {
+      file,
+      context,
+      missing,
+      build,
+    } = dependencies;
+    let extras = (!context.is_empty() || !missing.is_empty() || !build.is_empty()).then(|| {
+      Box::new(ModuleBuildDependencyExtras {
+        context,
+        missing,
+        build,
+      })
+    });
+    Self { file, extras }
+  }
+}
+
+static EMPTY_DEPENDENCIES: InternedPathSet =
+  InternedPathSet::with_hasher(BuildHasherDefault::new());
+
+impl ModuleBuildDependencies {
+  pub fn context(&self) -> &InternedPathSet {
+    self
+      .extras
+      .as_ref()
+      .map_or(&EMPTY_DEPENDENCIES, |extras| &extras.context)
+  }
+
+  pub(crate) fn context_mut(&mut self) -> &mut InternedPathSet {
+    &mut self.extras.get_or_insert_default().context
+  }
+
+  pub fn missing(&self) -> &InternedPathSet {
+    self
+      .extras
+      .as_ref()
+      .map_or(&EMPTY_DEPENDENCIES, |extras| &extras.missing)
+  }
+
+  pub fn build(&self) -> &InternedPathSet {
+    self
+      .extras
+      .as_ref()
+      .map_or(&EMPTY_DEPENDENCIES, |extras| &extras.build)
+  }
+}
+
 #[cacheable]
 #[derive(Debug)]
 pub struct BuildInfo {
@@ -477,7 +546,7 @@ pub struct BuildInfo {
   pub strict: bool,
   pub module_argument: ModuleArgument,
   pub exports_argument: ExportsArgument,
-  pub dependencies: crate::LoaderDependencies,
+  pub dependencies: ModuleBuildDependencies,
   /// Snapshot used by `need_build` when validating a cached module.
   #[cacheable(with=AsInner)]
   pub snapshot: once_cell::sync::OnceCell<Snapshot>,
@@ -1003,15 +1072,22 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     exports_info_artifact: &ExportsInfoArtifact,
     strict: bool,
   ) -> ExportsType {
-    module_graph_cache.cached_get_exports_type((self.identifier(), strict), || {
+    let meta = self.build_meta();
+    let resolve = || {
       get_exports_type_impl(
         self.identifier(),
-        self.build_meta(),
+        meta,
         module_graph,
         exports_info_artifact,
         strict,
       )
-    })
+    };
+    // Only non-strict dynamic exports need a graph lookup for __esModule.
+    if !strict && matches!(meta.exports_type(), BuildMetaExportsType::Dynamic) {
+      module_graph_cache.cached_dynamic_exports_type(self.identifier(), resolve)
+    } else {
+      resolve()
+    }
   }
 
   fn get_strict_esm_module(&self) -> bool {

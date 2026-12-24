@@ -19,11 +19,11 @@ use smallvec::{SmallVec, smallvec};
 use super::incremental::ChunkCreateData;
 use crate::{
   AsyncDependenciesBlock, AsyncDependenciesBlockId, AsyncDependenciesBlockIdMap,
-  AsyncDependenciesBlockIdSet, AsyncDependenciesBlockIds, ChunkGraph, ChunkGroup, ChunkGroupKind,
+  AsyncDependenciesBlockIdSet, AsyncDependenciesBlockRef, ChunkGraph, ChunkGroup, ChunkGroupKind,
   ChunkGroupOptions, ChunkGroupUkey, ChunkLoading, ChunkUkey, Compilation, ConnectionState,
-  DependenciesBlock, DependencyId, DependencyLocation, DependencyType, EntryDependency,
-  EntryRuntime, ExportsInfoArtifact, GroupOptions, Logger, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleIdentifier, RuntimeSpec, SideEffectsStateArtifact,
+  DependenciesBlock, DependencyId, DependencyIdList, DependencyLocation, DependencyType,
+  EntryDependency, EntryRuntime, ExportsInfoArtifact, GroupOptions, Logger, ModuleDependency,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, RuntimeSpec, SideEffectsStateArtifact,
   SyntheticDependencyLocation, assign_depths,
   dependencies_block::AsyncDependenciesToInitialChunkError,
   get_entry_runtime,
@@ -36,16 +36,8 @@ pub(crate) type DependenciesBlockIdentifierMap<V> =
 pub(crate) type DependenciesBlockIdentifierSet =
   std::collections::HashSet<DependenciesBlockIdentifier, BuildHasherDefault<FxHasher>>;
 
-// Keep small groups inline. Four dependency IDs fit in the same space as two
-// on 64-bit targets with the smallvec union layout.
-const INLINE_CONNECTIONS: usize = if cfg!(target_pointer_width = "64") {
-  4
-} else {
-  2
-};
-type ConnectionIdList = SmallVec<[DependencyId; INLINE_CONNECTIONS]>;
 type PreparedBlockConnectionMap = Vec<PreparedBlockConnection>;
-type BlockModules = Vec<(ModuleIdentifier, ConnectionState, ConnectionIdList)>;
+type BlockModules = Vec<(ModuleIdentifier, ConnectionState, DependencyIdList)>;
 type BlockConnectionMap = DependenciesBlockIdentifierMap<Arc<BlockModules>>;
 
 static EMPTY_BLOCK_MODULES: LazyLock<Arc<BlockModules>> = LazyLock::new(|| Arc::new(Vec::new()));
@@ -54,7 +46,7 @@ static EMPTY_BLOCK_MODULES: LazyLock<Arc<BlockModules>> = LazyLock::new(|| Arc::
 struct PreparedBlockConnection {
   block: DependenciesBlockIdentifier,
   module: ModuleIdentifier,
-  connections: ConnectionIdList,
+  connections: DependencyIdList,
 }
 
 impl PreparedBlockConnection {
@@ -80,6 +72,7 @@ impl PreparedBlockConnection {
 
 pub(crate) struct ModuleReuseInfo {
   has_conditional_imports: bool,
+  blocks_replaced: bool,
 }
 
 struct PreparedBlockConnectionBuilder {
@@ -151,7 +144,6 @@ fn prepare_module_connection_map(
   ordered_dependencies.clear();
   unordered_dependencies.clear();
   group_index_by_key.clear();
-  group_index_by_key.reserve(dependency_count);
 
   let mut ordered_dependencies_sorted = true;
   let mut last_source_order = None;
@@ -200,6 +192,7 @@ fn prepare_module_connection_map(
     return None;
   }
 
+  group_index_by_key.reserve(connection_count);
   Some(finalize_prepared_connection_map(
     ordered_dependencies
       .drain(..)
@@ -226,7 +219,7 @@ pub struct ChunkGroupInfo {
   pub available_modules_to_be_added: HashMap<CgiUkey, Arc<FixedBitSet>>,
 
   pub skipped_items: IdentifierIndexSet,
-  pub skipped_module_connections: FxIndexSet<(ModuleIdentifier, ConnectionIdList)>,
+  pub skipped_module_connections: FxIndexSet<(ModuleIdentifier, DependencyIdList)>,
   // Children revisited when Out or runtime changes.
   pub children: FxIndexSet<CgiUkey>,
   // set of chunk groups that are the source for min_available_modules
@@ -461,30 +454,12 @@ pub(crate) struct CodeSplitter {
 
   prepared_connection_map: IdentifierMap<PreparedBlockConnectionMap>,
 
-  // Only parents with at least one child are present.
-  prepared_blocks_map: DependenciesBlockIdentifierMap<Vec<AsyncDependenciesBlockId>>,
-
-  prepared_block_metadata: AsyncDependenciesBlockIdMap<BlockMetadata>,
+  // Only parents with children are present.
+  prepared_blocks_map: DependenciesBlockIdentifierMap<Vec<AsyncDependenciesBlockRef>>,
 
   // Conditions on async and eager dynamic imports can change with exports
   // usage even when their owning module is not part of the mutation set.
   conditional_modules: IdentifierSet,
-}
-
-/// Chunk group options and origins can change even when the block ID stays the same.
-#[derive(Debug)]
-struct BlockMetadata {
-  options: Option<GroupOptions>,
-  loc: Option<DependencyLocation>,
-  request: Option<String>,
-}
-
-impl BlockMetadata {
-  fn matches(&self, block: &AsyncDependenciesBlock) -> bool {
-    self.options.as_ref() == block.get_group_options()
-      && self.loc.as_ref() == block.loc()
-      && &self.request == block.request()
-  }
 }
 
 /// Merged groups need a stable traversal root for CSS ordering. Use the slot only to break ties.
@@ -590,15 +565,30 @@ impl CodeSplitter {
     })
   }
 
-  pub(crate) fn update_conditional_modules(
+  pub(crate) fn update_reused_modules(
     &mut self,
     modules: impl IntoIterator<Item = (ModuleIdentifier, ModuleReuseInfo)>,
+    module_graph: &ModuleGraph,
   ) {
     for (module, info) in modules {
+      // A rebuilt module can gain a condition while its connection stays active.
       if info.has_conditional_imports {
         self.conditional_modules.insert(module);
       } else {
         self.conditional_modules.remove(&module);
+      }
+
+      // Drop references to the previous build's dependencies.
+      if info.blocks_replaced {
+        let blocks = module_graph
+          .module_by_identifier(&module)
+          .expect("should have module")
+          .get_blocks();
+        self
+          .prepared_blocks_map
+          .get_mut(&module.into())
+          .expect("should have prepared blocks")
+          .clone_from_slice(blocks);
       }
     }
   }
@@ -623,20 +613,23 @@ impl CodeSplitter {
       return None;
     }
 
-    for (block, block_id) in current_blocks.iter().zip(cached_blocks) {
-      if block.identifier() != *block_id {
+    let mut blocks_replaced = false;
+    for (current, cached) in current_blocks.iter().zip(cached_blocks) {
+      // Reuse only supports top-level blocks.
+      if !current.get_blocks().is_empty() || !cached.get_blocks().is_empty() {
         return None;
       }
-      // We only validate top-level blocks, so check for children in both builds.
-      if !block.get_blocks().is_empty()
-        || self.prepared_blocks_map.contains_key(&(*block_id).into())
+      if Arc::ptr_eq(current, cached) {
+        continue;
+      }
+      if current.identifier() != cached.identifier()
+        || current.get_group_options() != cached.get_group_options()
+        || current.loc() != cached.loc()
+        || current.request() != cached.request()
       {
         return None;
       }
-
-      if !self.prepared_block_metadata.get(block_id)?.matches(block) {
-        return None;
-      }
+      blocks_replaced = true;
     }
 
     let mut current_connections_by_block = DependenciesBlockIdentifierMap::default();
@@ -680,12 +673,9 @@ impl CodeSplitter {
         continue;
       }
 
-      for block in std::iter::once(module_block).chain(
-        cached_blocks
-          .iter()
-          .copied()
-          .map(DependenciesBlockIdentifier::AsyncDependenciesBlock),
-      ) {
+      for block in std::iter::once(module_block)
+        .chain(cached_blocks.iter().map(|block| block.identifier().into()))
+      {
         let cached_modules = block_modules.get(&block)?;
         found_cached_root |= block == module_block;
 
@@ -717,6 +707,7 @@ impl CodeSplitter {
 
     found_cached_root.then_some(ModuleReuseInfo {
       has_conditional_imports,
+      blocks_replaced,
     })
   }
 
@@ -1768,14 +1759,10 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .chunk_group_by_ukey
       .expect_get_mut(&cgi.chunk_group);
 
-    #[allow(clippy::map_entry)]
-    if !chunk_group
-      .module_post_order_indices
-      .contains_key(&item.module)
+    let next = chunk_group.next_post_order_index;
+    if let hash_map::Entry::Vacant(entry) = chunk_group.module_post_order_indices.entry(item.module)
     {
-      chunk_group
-        .module_post_order_indices
-        .insert(item.module, chunk_group.next_post_order_index);
+      entry.insert(next);
       chunk_group.next_post_order_index += 1;
     }
 
@@ -1846,13 +1833,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         }));
       }
     }
-    let blocks = self
-      .prepared_blocks_map
-      .get(&item.block.into())
-      .cloned()
-      .unwrap_or_default();
-
-    for block in blocks {
+    for block in self.child_block_ids(&item.block.into()) {
       self.make_chunk_group(
         block,
         item.module,
@@ -1948,13 +1929,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         }));
       }
     }
-    let blocks = self
-      .prepared_blocks_map
-      .get(&item.block)
-      .cloned()
-      .unwrap_or_default();
-
-    for block in blocks {
+    for block in self.child_block_ids(&item.block) {
       self.make_chunk_group(
         block,
         item.module,
@@ -1963,6 +1938,16 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         compilation,
       );
     }
+  }
+
+  fn child_block_ids(
+    &self,
+    parent: &DependenciesBlockIdentifier,
+  ) -> SmallVec<[AsyncDependenciesBlockId; 1]> {
+    self
+      .prepared_blocks_map
+      .get(parent)
+      .map_or_default(|blocks| blocks.iter().map(|block| block.identifier()).collect())
   }
 
   pub(crate) fn make_chunk_group(
@@ -2912,10 +2897,10 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       })
       .filter_map(|entry| entry)
       .collect::<IdentifierMap<_>>();
-    let track_reuse = compilation
+    if compilation
       .incremental
-      .passes_enabled(IncrementalPasses::BUILD_CHUNK_GRAPH);
-    if track_reuse {
+      .passes_enabled(IncrementalPasses::BUILD_CHUNK_GRAPH)
+    {
       self.conditional_modules = self
         .prepared_connection_map
         .iter()
@@ -2929,37 +2914,24 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     }
 
     let mut prepared_blocks_map = DependenciesBlockIdentifierMap::with_capacity_and_hasher(
-      all_modules.len(),
+      mg.blocks().len().min(all_modules.len()),
       Default::default(),
     );
-    let mut record_blocks = |parent, ids: AsyncDependenciesBlockIds<'_>| {
-      if ids.len() > 0 {
-        prepared_blocks_map.insert(parent, ids.copied().collect());
+    let mut record_blocks = |parent, blocks: &[AsyncDependenciesBlockRef]| {
+      if !blocks.is_empty() {
+        prepared_blocks_map.insert(parent, blocks.to_vec());
       }
     };
-    let mut prepared_block_metadata = AsyncDependenciesBlockIdMap::default();
 
-    for &id in all_modules {
-      let module = mg.module_by_identifier(&id).expect("should have module");
-      record_blocks(id.into(), module.get_block_ids());
+    for (&id, module) in mg.modules() {
+      record_blocks(id.into(), module.get_blocks());
     }
 
     for (&block_id, block) in mg.blocks() {
-      record_blocks(block_id.into(), block.get_block_ids());
-      if track_reuse {
-        prepared_block_metadata.insert(
-          block_id,
-          BlockMetadata {
-            options: block.get_group_options().cloned(),
-            loc: block.loc().cloned(),
-            request: block.request().clone(),
-          },
-        );
-      }
+      record_blocks(block_id.into(), block.get_blocks());
     }
 
     self.prepared_blocks_map = prepared_blocks_map;
-    self.prepared_block_metadata = prepared_block_metadata;
 
     Ok(())
   }
@@ -3057,14 +3029,14 @@ fn extract_block_modules(
   module: ModuleIdentifier,
   runtime: Option<Arc<RuntimeSpec>>,
   compilation: &Compilation,
-  prepared_blocks_map: &DependenciesBlockIdentifierMap<Vec<AsyncDependenciesBlockId>>,
+  prepared_blocks_map: &DependenciesBlockIdentifierMap<Vec<AsyncDependenciesBlockRef>>,
   prepared_connection_map: &IdentifierMap<PreparedBlockConnectionMap>,
   map: &mut BlockConnectionMap,
 ) {
   let block = module.into();
   let blocks = prepared_blocks_map
     .get(&block)
-    .map_or_default(|blocks| blocks.as_slice());
+    .map_or_default(Vec::as_slice);
   let connection_map = prepared_connection_map.get(&module);
 
   if blocks.is_empty() && connection_map.is_none() {
@@ -3089,23 +3061,12 @@ fn extract_block_modules(
     )
   };
 
-  // A single direct async block can still contain nested async blocks, and the
-  // dependencies inside those are attributed to the nested block rather than to
-  // the root or its direct child. Only take the direct path when the single
-  // block has no nested children; the map-based path below walks them.
-  let has_nested_async_blocks = blocks
-    .first()
-    .is_some_and(|async_block| prepared_blocks_map.contains_key(&(*async_block).into()));
-
-  // Most roots have no async block or a single async block. Construct their results
-  // directly, without a temporary hash map or repeatedly growing the output vectors.
-  if blocks.len() <= 1 && !has_nested_async_blocks {
+  // Skip the temporary map for roots with at most one non-nested async block.
+  let first = blocks.first();
+  if blocks.len() <= 1 && first.is_none_or(|block| block.get_blocks().is_empty()) {
     let connections = connection_map.map_or_default(Vec::as_slice);
     let root_cached = map.contains_key(&block);
-    let async_block = blocks
-      .first()
-      .copied()
-      .map(DependenciesBlockIdentifier::from);
+    let async_block = first.map(|block| block.identifier().into());
     let async_cached = async_block.is_some_and(|block| map.contains_key(&block));
     let root_count = connections.iter().filter(|c| c.block == block).count();
     let mut root_modules = Vec::with_capacity(if root_cached { 0 } else { root_count });
@@ -3141,13 +3102,10 @@ fn extract_block_modules(
   let mut module_map: DependenciesBlockIdentifierMap<BlockModules> =
     DependenciesBlockIdentifierMap::with_capacity_and_hasher(blocks.len() + 1, Default::default());
   module_map.insert(block, Vec::new());
-  let mut queue = blocks.to_vec();
+  let mut queue = blocks.iter().collect_vec();
   while let Some(block) = queue.pop() {
-    let block = block.into();
-    module_map.insert(block, Vec::new());
-    if let Some(blocks) = prepared_blocks_map.get(&block) {
-      queue.extend_from_slice(blocks);
-    }
+    module_map.insert(block.identifier().into(), Vec::new());
+    queue.extend(block.get_blocks());
   }
 
   if let Some(connection_map) = connection_map {

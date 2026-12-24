@@ -16,7 +16,7 @@ use super::fs::{
 use crate::{
   graph::{
     DirId, EntryStatOutcome, FileLink, IgnoredEntryState, LiveStatFlags, PresentEntry, RealChain,
-    ScanOutcome, ScannedItem, SymlinkTarget,
+    ScanOutcome, ScannedItem, ScannedItemKind, SymlinkTarget,
   },
   ignored::IgnoredMatcher,
   link_resolver::strip_windows_verbatim,
@@ -112,7 +112,7 @@ async fn read_dir_with_retry(
     }
     let dir_arg = dir_path.clone();
     let ancestry_arg = ancestry.clone();
-    let res = tokio::task::spawn_blocking(move || {
+    let res = crate::graph::run_blocking(move || {
       read_single_directory_paths(&dir_arg, follow_symlinks, read_dir_mtime, &ancestry_arg)
     });
     let res = tokio::select! {
@@ -120,16 +120,16 @@ async fn read_dir_with_retry(
       res = res => res,
     };
     match res {
-      Ok(Ok(paths)) => return Some(paths),
-      Ok(Err(err)) if is_retryable_ebusy(&err) && attempt < EBUSY_MAX_RETRIES => {
+      Some(Ok(paths)) => return Some(paths),
+      Some(Err(err)) if is_retryable_ebusy(&err) && attempt < EBUSY_MAX_RETRIES => {
         attempt += 1;
         tokio::select! {
           _ = cancel.cancelled() => return None,
           _ = tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt))) => {}
         }
       }
-      Ok(Err(_)) => return Some(DirPathsResult::Unreadable { gone: false }),
-      Err(_) => return None,
+      Some(Err(_)) => return Some(DirPathsResult::Unreadable { gone: false }),
+      None => return None,
     }
   }
 }
@@ -214,6 +214,7 @@ pub(crate) async fn run_directory_scan(
   req: ScanRequest,
   ignored: Arc<IgnoredMatcher>,
   follow_symlinks: bool,
+  is_polling: bool,
   cancel: CancelSignal,
 ) -> ScanCompleted {
   if cancel.is_cancelled() {
@@ -266,19 +267,20 @@ pub(crate) async fn run_directory_scan(
   } else {
     let real_dir_arg = real_dir.clone();
     let watched = req.watched_entries;
-    let stat_task = tokio::task::spawn_blocking(move || {
+    let follow_watched_symlink_target_mtime = !follow_symlinks && !is_polling;
+    let stat_task = crate::graph::run_blocking(move || {
       stat_accepted_entries(
         real_dir_arg.as_ref(),
         accepted_paths,
         &watched,
-        follow_symlinks,
+        follow_watched_symlink_target_mtime,
       )
     });
     let res = tokio::select! {
       _ = cancel.cancelled() => return aborted_scan(req.dir_id, req.scan_id, req.mode),
       res = stat_task => res,
     };
-    let Ok(entries) = res else {
+    let Some(entries) = res else {
       return aborted_scan(req.dir_id, req.scan_id, req.mode);
     };
     entries
@@ -312,25 +314,24 @@ pub(crate) async fn run_directory_scan(
 
   let items = entries
     .into_iter()
-    .map(|entry| match entry.kind {
-      ScannedEntryKind::File { mtime } => ScannedItem {
+    .map(|entry| {
+      let kind = match entry.kind {
+        ScannedEntryKind::File { mtime } => ScannedItemKind::File {
+          mtime,
+          is_symlink: entry.is_symlink,
+          file_link: entry.link_target,
+        },
+        ScannedEntryKind::Directory { birthtime, mtime } => ScannedItemKind::Directory {
+          birthtime,
+          mtime,
+          dir_link_real_path: entry.dir_link_real_path,
+        },
+        ScannedEntryKind::Unreadable => ScannedItemKind::Unreadable,
+      };
+      ScannedItem {
         path: entry.path,
-        is_dir: false,
-        is_symlink: entry.is_symlink,
-        mtime: Some(mtime),
-        birthtime: UNIX_EPOCH,
-        file_link: entry.link_target,
-        dir_link_real_path: None,
-      },
-      ScannedEntryKind::Directory { birthtime, mtime } => ScannedItem {
-        path: entry.path,
-        is_dir: true,
-        is_symlink: entry.is_symlink,
-        mtime,
-        birthtime,
-        file_link: None,
-        dir_link_real_path: entry.dir_link_real_path,
-      },
+        kind,
+      }
     })
     .collect();
 
@@ -351,19 +352,19 @@ pub(crate) fn spawn_entry_stat_job(
   dir_path: InternedPath,
   entry_path: InternedPath,
   flags: LiveStatFlags,
-  is_watched_entry: bool,
+  follow_target_mtime: bool,
   follow_symlinks: bool,
   nested_watching: bool,
   ignored: Arc<IgnoredMatcher>,
   reply: impl FnOnce(EntryStatCompleted) + Send + 'static,
 ) {
-  tokio::spawn(async move {
+  crate::graph::spawn_detached(async move {
     let entry_ignored =
       !flags.injected && !ignored.is_none() && ignored.is_ignored(entry_path.as_str()).await;
-    if entry_ignored {
-      let path_for_stat = entry_path.clone();
-      let dir_for_stat = dir_path.clone();
-      let outcome = tokio::task::spawn_blocking(move || {
+    let path_for_stat = entry_path.clone();
+    let dir_for_stat = dir_path.clone();
+    let mut outcome = crate::graph::run_blocking(move || {
+      if entry_ignored {
         let os_path = os_dir_path(&path_for_stat);
         let state = match std::fs::symlink_metadata(&*os_path) {
           Ok(meta) => IgnoredEntryState::Present {
@@ -374,45 +375,41 @@ pub(crate) fn spawn_entry_stat_job(
           },
         };
         EntryStatOutcome::Ignored(state)
-      })
-      .await
-      .unwrap_or(EntryStatOutcome::Ignored(IgnoredEntryState::Missing {
-        dir_missing: false,
-      }));
-      reply(EntryStatCompleted {
-        dir_id,
-        entry_path,
-        flags,
-        outcome,
-      });
-      return;
-    }
-
-    let path_for_stat = entry_path.clone();
-    let dir_for_stat = dir_path.clone();
-    let mut outcome = tokio::task::spawn_blocking(move || {
-      stat_single_entry(
-        &dir_for_stat,
-        &path_for_stat,
-        is_watched_entry,
-        follow_symlinks,
-        nested_watching,
-      )
+      } else {
+        stat_single_entry(
+          &dir_for_stat,
+          &path_for_stat,
+          follow_target_mtime,
+          follow_symlinks,
+          nested_watching,
+        )
+      }
     })
     .await
-    .unwrap_or(EntryStatOutcome::Missing { dir_missing: false });
+    .unwrap_or_else(|| {
+      if entry_ignored {
+        EntryStatOutcome::Ignored(IgnoredEntryState::Missing { dir_missing: false })
+      } else {
+        EntryStatOutcome::Missing { dir_missing: false }
+      }
+    });
 
-    if let EntryStatOutcome::Present(PresentEntry::Symlink { target, .. }) = &mut outcome
+    if !entry_ignored
+      && let EntryStatOutcome::Present(PresentEntry::Symlink { target, .. }) = &mut outcome
       && !ignored.is_none()
     {
       match target {
-        SymlinkTarget::File(FileLink::Resolved(p)) if ignored.is_ignored(p.as_str()).await => {
-          *target = SymlinkTarget::File(FileLink::Ignored(p.clone()));
+        SymlinkTarget::File(FileLink::Resolved(p)) => {
+          if ignored.is_ignored(p.as_str()).await {
+            *target = SymlinkTarget::File(FileLink::Ignored(p.clone()));
+          }
         }
-        SymlinkTarget::Directory(real_dir) if ignored.is_ignored(real_dir.as_str()).await => {
-          *target = SymlinkTarget::Unresolved;
+        SymlinkTarget::Directory(real_dir) => {
+          if ignored.is_ignored(real_dir.as_str()).await {
+            *target = SymlinkTarget::Unresolved;
+          }
         }
-        _ => {}
+        SymlinkTarget::File(FileLink::Ignored(_)) | SymlinkTarget::Unresolved => {}
       }
     }
 
@@ -428,7 +425,7 @@ pub(crate) fn spawn_entry_stat_job(
 fn stat_single_entry(
   dir_path: &InternedPath,
   entry_path: &InternedPath,
-  is_watched_entry: bool,
+  follow_target_mtime: bool,
   follow_symlinks: bool,
   nested_watching: bool,
 ) -> EntryStatOutcome {
@@ -474,7 +471,7 @@ fn stat_single_entry(
     } else {
       SymlinkTarget::Unresolved
     };
-    let mtime = if !follow_symlinks && is_watched_entry {
+    let mtime = if follow_target_mtime {
       std::fs::metadata(&*os_path)
         .ok()
         .and_then(|m| metadata_mtime(&m))

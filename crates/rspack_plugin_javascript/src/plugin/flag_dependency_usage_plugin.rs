@@ -56,7 +56,7 @@ pub struct FlagDependencyUsagePluginProxy<'a> {
   compilation: &'a Compilation,
   build_module_graph_artifact: &'a BuildModuleGraphArtifact,
   exports_info_artifact: &'a mut ExportsInfoArtifact,
-  exports_info_module_map: Option<HashMap<ExportsInfo, ModuleIdentifier>>,
+  exports_info_module_map: HashMap<ExportsInfo, ModuleIdentifier>,
 }
 
 impl<'a> FlagDependencyUsagePluginProxy<'a> {
@@ -71,7 +71,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       compilation,
       build_module_graph_artifact,
       exports_info_artifact,
-      exports_info_module_map: None,
+      exports_info_module_map: HashMap::default(),
     }
   }
 
@@ -311,24 +311,13 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
           Entry::Occupied(mut occ) => {
             let (old_exports, force_side_effects) = occ.get_mut();
             *force_side_effects |= force_evaluation;
-            let merged_referenced_exports = merge_referenced_exports(
-              Some(std::mem::replace(
-                old_exports,
-                ProcessModuleReferencedExports::ExtendRef(Vec::new()),
-              )),
-              referenced_exports,
-            );
-            if let Some(new_referenced_exports) = merged_referenced_exports {
-              occ.get_mut().0 = new_referenced_exports;
-            } else {
-              occ.remove();
-            }
+            merge_referenced_exports(old_exports, referenced_exports);
           }
           Entry::Vacant(vac) => {
-            if let Some(new_referenced_exports) = merge_referenced_exports(None, referenced_exports)
-            {
-              vac.insert((new_referenced_exports, force_evaluation));
-            }
+            vac.insert((
+              ProcessModuleReferencedExports::ExtendRef(referenced_exports),
+              force_evaluation,
+            ));
           }
         }
       }
@@ -389,22 +378,17 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     }
   }
 
-  // Only a change below the root of a nested path needs this index. The
-  // module-to-exports mapping is immutable throughout usage propagation.
-  fn module_for_exports_info(&mut self, info: ExportsInfo) -> Option<ModuleIdentifier> {
-    self
-      .exports_info_module_map
-      .get_or_insert_with(|| {
-        let graph = self.build_module_graph_artifact.get_module_graph();
-        let mut owners = HashMap::with_capacity_and_hasher(graph.modules_len(), Default::default());
-        for (_, module) in graph.module_graph_modules() {
-          let id = module.module_identifier;
-          owners.insert(self.exports_info_artifact.get_exports_info(&id), id);
-        }
-        owners
-      })
-      .get(&info)
-      .copied()
+  fn module_for_exports(&mut self, id: ExportsInfo) -> Option<ModuleIdentifier> {
+    if self.exports_info_module_map.is_empty() {
+      let graph = self.build_module_graph_artifact.get_module_graph();
+      self.exports_info_module_map.reserve(graph.modules_len());
+      for (module, _) in graph.module_graph_modules() {
+        self
+          .exports_info_module_map
+          .insert(self.exports_info_artifact.get_exports_info(module), *module);
+      }
+    }
+    self.exports_info_module_map.get(&id).copied()
   }
 
   fn process_referenced_module(
@@ -503,7 +487,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
                 let current_module = if current_exports_info == mgm_exports_info {
                   Some(module_id)
                 } else {
-                  self.module_for_exports_info(current_exports_info)
+                  self.module_for_exports(current_exports_info)
                 };
                 if let Some(current_module) = current_module {
                   queue.enqueue((
@@ -527,7 +511,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
               let current_module = if current_exports_info == mgm_exports_info {
                 Some(module_id)
               } else {
-                self.module_for_exports_info(current_exports_info)
+                self.module_for_exports(current_exports_info)
               };
               if let Some(current_module) = current_module {
                 queue.enqueue((
@@ -611,40 +595,38 @@ impl Plugin for FlagDependencyUsagePlugin {
 }
 
 fn merge_referenced_exports(
-  old_referenced_exports: Option<ProcessModuleReferencedExports>,
+  old: &mut ProcessModuleReferencedExports,
   referenced_exports: Vec<ReferencedExport>,
-) -> Option<ProcessModuleReferencedExports> {
-  if old_referenced_exports.is_none()
-    || matches!(old_referenced_exports, Some(ProcessModuleReferencedExports::ExtendRef(ref v)) if is_no_exports_referenced(v))
+) {
+  if matches!(old, ProcessModuleReferencedExports::ExtendRef(v) if is_no_exports_referenced(v))
     || is_exports_object_referenced(&referenced_exports)
   {
-    return Some(ProcessModuleReferencedExports::ExtendRef(
-      referenced_exports,
-    ));
-  } else if let Some(old_referenced_exports) = old_referenced_exports {
-    if is_no_exports_referenced(&referenced_exports) {
-      return Some(old_referenced_exports);
-    }
+    *old = ProcessModuleReferencedExports::ExtendRef(referenced_exports);
+    return;
+  }
+  if is_no_exports_referenced(&referenced_exports) {
+    return;
+  }
 
-    let mut exports_map = match old_referenced_exports {
-      ProcessModuleReferencedExports::Map(map) => map,
-      ProcessModuleReferencedExports::ExtendRef(ref_items) => ref_items
+  if let ProcessModuleReferencedExports::ExtendRef(items) = old {
+    *old = ProcessModuleReferencedExports::Map(
+      std::mem::take(items)
         .into_iter()
         .map(|item| (item.name, item.flags))
-        .collect::<HashMap<_, _>>(),
-    };
+        .collect(),
+    );
+  }
 
+  if let ProcessModuleReferencedExports::Map(map) = old {
     for item in referenced_exports {
-      match exports_map.entry(item.name) {
+      match map.entry(item.name) {
         Entry::Occupied(mut occ) => occ.get_mut().merge(item.flags),
         Entry::Vacant(vac) => {
           vac.insert(item.flags);
         }
       }
     }
-    return Some(ProcessModuleReferencedExports::Map(exports_map));
   }
-  None
 }
 
 #[allow(clippy::too_many_arguments)]

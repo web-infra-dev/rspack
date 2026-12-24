@@ -17,14 +17,12 @@ use rspack_util::{
 use smallvec::SmallVec;
 
 use crate::{
-  BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyCategory, DependencyType,
-  FactoryMeta, FuncUseCtx, GeneratorOptions, MatchContext, ModuleExt, ModuleFactory,
-  ModuleFactoryCreateData, ModuleFactoryResult, ModuleIdentifier, ModuleOptions,
-  ModuleRuleEffectIndices, ModuleRuleEnforce, ModuleRuleUse, ModuleRuleUseLoader, ModuleType,
-  NormalModule, ParserAndGenerator, ParserOptions, RawModule, ResolveArgs,
-  ResolveOptionsWithDependencyType, ResolveResult, Resolver, ResolverFactory, ResourceData,
-  RunnerContext, RuntimeGlobals, SharedPluginDriver, diagnostics::EmptyDependency,
-  module_rules_matcher, resolve,
+  BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyType, FactoryMeta,
+  FuncUseCtx, GeneratorOptions, MatchContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
+  ModuleFactoryResult, ModuleIdentifier, ModuleOptions, ModuleRuleEffectIndices, ModuleRuleEnforce,
+  ModuleRuleUse, ModuleRuleUseLoader, ModuleType, NormalModule, ParserAndGenerator, ParserOptions,
+  RawModule, ResolveArgs, ResolveResult, Resolver, ResolverFactory, ResourceData, RunnerContext,
+  RuntimeGlobals, SharedPluginDriver, diagnostics::EmptyDependency, module_rules_matcher, resolve,
 };
 
 define_hook!(NormalModuleFactoryBeforeResolve: SeriesBail(data: &mut ModuleFactoryCreateData) -> bool,tracing=false, intercept = true);
@@ -65,7 +63,7 @@ pub struct NormalModuleFactoryHooks {
 #[derive(Debug)]
 pub struct NormalModuleFactory {
   options: Arc<CompilerOptions>,
-  loader_resolver_factory: Arc<ResolverFactory>,
+  loader_resolver: Arc<Resolver>,
   plugin_driver: SharedPluginDriver,
 }
 
@@ -101,9 +99,21 @@ impl NormalModuleFactory {
     loader_resolver_factory: Arc<ResolverFactory>,
     plugin_driver: SharedPluginDriver,
   ) -> Self {
+    Self::new_with_loader_resolver(
+      options,
+      loader_resolver_factory.get_loader_resolver(),
+      plugin_driver,
+    )
+  }
+
+  pub(crate) fn new_with_loader_resolver(
+    options: Arc<CompilerOptions>,
+    loader_resolver: Arc<Resolver>,
+    plugin_driver: SharedPluginDriver,
+  ) -> Self {
     Self {
       options,
-      loader_resolver_factory,
+      loader_resolver,
       plugin_driver,
     }
   }
@@ -127,16 +137,6 @@ impl NormalModuleFactory {
     Ok(None)
   }
 
-  fn get_loader_resolver(&self) -> Arc<Resolver> {
-    self
-      .loader_resolver_factory
-      .get(ResolveOptionsWithDependencyType {
-        resolve_options: None,
-        resolve_to_context: false,
-        dependency_category: DependencyCategory::CommonJS,
-      })
-  }
-
   async fn resolve_normal_module(
     &self,
     data: &mut ModuleFactoryCreateData,
@@ -156,7 +156,7 @@ impl NormalModuleFactory {
     let context = data.context.clone();
 
     let plugin_driver = &self.plugin_driver;
-    let loader_resolver = self.get_loader_resolver();
+    let loader_resolver = &self.loader_resolver;
 
     let mut match_resource_data = None;
     let mut match_module_type = None;
@@ -381,7 +381,7 @@ module.exports = "data:,";
     for r in inline_loaders {
       let l = resolve_inline_loader(r, module_options);
       resolved_inline_loaders.push(
-        resolve_each_with_resolved_metadata(plugin_driver, &context, &loader_resolver, &l, data)
+        resolve_each_with_resolved_metadata(plugin_driver, &context, loader_resolver, &l, data)
           .await?,
       );
     }
@@ -465,7 +465,7 @@ module.exports = "data:,";
           resolve_each_with_metadata(
             plugin_driver,
             &self.options.context,
-            &loader_resolver,
+            loader_resolver,
             l,
             module_options,
             data,
@@ -484,7 +484,7 @@ module.exports = "data:,";
           resolve_each_with_metadata(
             plugin_driver,
             &self.options.context,
-            &loader_resolver,
+            loader_resolver,
             l,
             module_options,
             data,
@@ -500,7 +500,7 @@ module.exports = "data:,";
           resolve_each_with_metadata(
             plugin_driver,
             &self.options.context,
-            &loader_resolver,
+            loader_resolver,
             l,
             module_options,
             data,

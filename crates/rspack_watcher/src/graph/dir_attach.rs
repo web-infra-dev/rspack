@@ -6,17 +6,49 @@ use rspack_util::time::current_time;
 use super::{
   dir_node::{DirNode, FileLinkTarget, SymlinkFileBinding},
   dir_snapshot::FileTimeUpdate,
+  engine_effects::is_path_missing_error,
   types::{ChangeKind, DirEffect, DirEvent},
 };
 use crate::{
-  paths::normalize_dir_path,
-  time::{FileRecord, FileTime},
+  paths::{normalize_dir_path, os_dir_path},
+  time::FileTime,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PathPresence {
+  Present,
+  Missing,
+  Unknown,
+}
+
+pub(super) fn probe_entry_presence(path: &InternedPath) -> PathPresence {
+  match std::fs::symlink_metadata(os_dir_path(path).as_ref()) {
+    Ok(_) => PathPresence::Present,
+    Err(err) if is_path_missing_error(&err) => PathPresence::Missing,
+    Err(_) => PathPresence::Unknown,
+  }
+}
+
+pub(super) fn probe_dir_presence(path: &InternedPath) -> PathPresence {
+  match std::fs::metadata(os_dir_path(path).as_ref()) {
+    Ok(meta) if meta.is_dir() => PathPresence::Present,
+    Ok(_) => PathPresence::Missing,
+    Err(err) if is_path_missing_error(&err) => PathPresence::Missing,
+    Err(_) => PathPresence::Unknown,
+  }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DirAttachScope {
   EntriesAndDir,
   DirOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttachEntryCheck {
+  None,
+  Notice(ChangeKind, u64),
+  NeedsScan,
 }
 
 impl DirNode {
@@ -95,9 +127,7 @@ impl DirNode {
           _ => false,
         };
         if same {
-          if std::mem::take(&mut existing.target_missing) {
-            self.clear_file(link_path, FileRecord::clear_present);
-          }
+          existing.target_missing = false;
           if let FileLinkTarget::Watched { sub, .. } = next_target {
             effects.push(DirEffect::CloseSub(sub));
           }
@@ -110,19 +140,14 @@ impl DirNode {
           target: next_target,
           target_missing: false,
         },
-      ) {
-        if let FileLinkTarget::Watched { sub, .. } = old.target {
-          effects.push(DirEffect::CloseSub(sub));
-        }
-        self.clear_file(link_path, FileRecord::clear_present);
-      }
-    } else if let Some(old) = self.symlink_file_targets.remove(link_path) {
-      if let FileLinkTarget::Watched { sub, .. } = old.target {
+      ) && let FileLinkTarget::Watched { sub, .. } = old.target
+      {
         effects.push(DirEffect::CloseSub(sub));
       }
-      if !old.target_missing {
-        self.clear_file(link_path, FileRecord::clear_present);
-      }
+    } else if let Some(old) = self.symlink_file_targets.remove(link_path)
+      && let FileLinkTarget::Watched { sub, .. } = old.target
+    {
+      effects.push(DirEffect::CloseSub(sub));
     }
   }
 
@@ -132,7 +157,7 @@ impl DirNode {
     start_time: u64,
     is_missing_sub: bool,
     suppress_initial_missing: bool,
-  ) -> Option<(ChangeKind, u64)> {
+  ) -> AttachEntryCheck {
     let norm = normalize_dir_path(entry);
     let safe_time = self
       .files
@@ -146,27 +171,32 @@ impl DirNode {
       })
       .unwrap_or(0);
     if safe_time > 0 {
-      return (start_time > 0 && safe_time >= start_time)
-        .then_some((ChangeKind::Change, safe_time));
+      return if start_time > 0 && safe_time >= start_time {
+        AttachEntryCheck::Notice(ChangeKind::Change, safe_time)
+      } else {
+        AttachEntryCheck::None
+      };
     }
     if self.scan.is_initial() {
-      return self
-        .scan
-        .was_removed_during_initial(&norm)
-        .then_some((ChangeKind::Unlink, 0));
+      return if self.scan.was_removed_during_initial(&norm) {
+        AttachEntryCheck::Notice(ChangeKind::Unlink, 0)
+      } else {
+        AttachEntryCheck::None
+      };
     }
-    if !self.scan.is_scanning()
-      && !self.directories.contains_key(&norm)
+    if !self.directories.contains_key(&norm)
       && !is_missing_sub
       && !suppress_initial_missing
+      && (self.was_removed_since(&norm, start_time)
+        || (!self.scan.is_scanning() && start_time <= self.scan.last_scan_finished_at()))
     {
-      let missing =
-        start_time <= self.scan.initial_finished_at() || self.was_removed_since(&norm, start_time);
-      if missing {
-        return Some((ChangeKind::Unlink, 0));
-      }
+      return match probe_entry_presence(entry) {
+        PathPresence::Present => AttachEntryCheck::None,
+        PathPresence::Missing => AttachEntryCheck::Notice(ChangeKind::Unlink, 0),
+        PathPresence::Unknown => AttachEntryCheck::NeedsScan,
+      };
     }
-    None
+    AttachEntryCheck::None
   }
 
   pub(crate) fn collect_dir_attach_events(
@@ -179,7 +209,8 @@ impl DirNode {
     if !self.exists {
       if !self.scan.is_scanning()
         && !parent_has_missing_for_self
-        && start_time <= self.scan.initial_finished_at()
+        && start_time <= self.scan.last_scan_finished_at()
+        && probe_dir_presence(&self.path) == PathPresence::Missing
       {
         return vec![(self.path.clone(), ChangeKind::UnlinkDir, 0)];
       }

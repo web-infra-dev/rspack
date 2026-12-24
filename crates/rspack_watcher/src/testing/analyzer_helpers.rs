@@ -1,4 +1,4 @@
-use std::time::SystemTime;
+use std::{sync::Arc, time::SystemTime};
 
 use rspack_paths::InternedPath;
 use rspack_util::{
@@ -10,9 +10,10 @@ use tokio::sync::mpsc::unbounded_channel;
 use crate::{
   FsEvent, FsEventKind, RawEvent, RawEventKind, ResolvedEvents,
   graph::{
-    AttachNotice, ChangeKind, ChildDirState, DirId, ExternalEntryKind, SubConsumer, SubId,
-    SubTarget, WatcherEngine, actor::handle_scan_completed, messages::EngineMsg,
+    AttachNotice, ChangeKind, ChildDirState, DirId, ExternalEntryKind, LogicalKind, SubConsumer,
+    SubId, SubTarget, WatcherEngine, actor::handle_scan_completed, messages::EngineMsg,
   },
+  link_resolver::LinkResolver,
   paths::os_dir_path,
   scan::{
     ScanMode,
@@ -60,7 +61,7 @@ pub(super) fn trigger_folder_create_scan(
     let tx = engine.engine_tx.clone();
     let dir_p = p.clone();
     tokio::spawn(async move {
-      let completed = run_directory_scan(req, ignored, follow_symlinks, cancel).await;
+      let completed = run_directory_scan(req, ignored, follow_symlinks, false, cancel).await;
       tx.send(EngineMsg::InspectMut(Box::new(move |engine| {
         let mut on_err = |_| {};
         let had_symlinks: FxHashSet<InternedPath> = engine
@@ -202,6 +203,98 @@ pub(super) fn refresh_missing_and_recover(engine: &mut WatcherEngine, emit_event
 
 pub(super) fn refresh_testing_dirs(engine: &mut WatcherEngine) {
   refresh_missing_and_recover(engine, false);
+  if engine.follow_symlinks {
+    let mut logicals = Vec::new();
+    for (kind, map) in [
+      (LogicalKind::File, &engine.logical_files),
+      (LogicalKind::Directory, &engine.logical_dirs),
+      (LogicalKind::Missing, &engine.logical_missing),
+    ] {
+      for logical in map.keys() {
+        logicals.push((kind, logical.clone()));
+      }
+    }
+    let mut resolver = LinkResolver::default();
+    let start_ms = current_time();
+    if engine.ignored.is_async() {
+      let ignored = Arc::clone(&engine.ignored);
+      let tx = engine.engine_tx.clone();
+      let resolved_list: Vec<_> = logicals
+        .into_iter()
+        .map(|(kind, logical)| {
+          let is_dir = kind == LogicalKind::Directory;
+          let resolved = resolver.resolve_detailed(logical.as_interned());
+          let unreachable =
+            crate::graph::rebind::is_link_target_unreachable(&logical, &resolved, is_dir);
+          (kind, logical, resolved.paths, unreachable)
+        })
+        .collect();
+      tokio::spawn(async move {
+        let mut updates = Vec::with_capacity(resolved_list.len());
+        for (kind, logical, paths, unreachable) in resolved_list {
+          let targets = crate::graph::rebind::filter_resolved_targets(
+            &logical,
+            kind == LogicalKind::Directory,
+            &paths,
+            unreachable,
+            &ignored,
+          )
+          .await;
+          updates.push((kind, logical, targets));
+        }
+        tx.send(EngineMsg::InspectMut(Box::new(move |engine| {
+          let (preexisting_entries, preexisting_dirs) =
+            engine.collect_preexisting_external_targets();
+          let mut deferred_sub_closes = Vec::new();
+          for (kind, logical, targets) in updates {
+            engine.commit_rebind_in_batch(
+              kind,
+              logical,
+              targets,
+              start_ms,
+              &preexisting_entries,
+              &preexisting_dirs,
+              &mut deferred_sub_closes,
+            );
+          }
+          for sub_id in deferred_sub_closes {
+            engine.close_sub(sub_id);
+          }
+          engine.dispatch_queue.clear();
+          engine.attach_notices.clear();
+          let _ = engine.event_source.flush_plan();
+        })));
+      });
+    } else {
+      let (preexisting_entries, preexisting_dirs) = engine.collect_preexisting_external_targets();
+      let mut deferred_sub_closes = Vec::new();
+      for (kind, logical) in logicals {
+        let is_dir = kind == LogicalKind::Directory;
+        let resolved = resolver.resolve_detailed(logical.as_interned());
+        let unreachable =
+          crate::graph::rebind::is_link_target_unreachable(&logical, &resolved, is_dir);
+        let targets = crate::graph::rebind::build_resolved_targets_sync(
+          &logical,
+          is_dir,
+          &resolved.paths,
+          unreachable,
+          &engine.ignored,
+        );
+        engine.commit_rebind_in_batch(
+          kind,
+          logical,
+          targets,
+          start_ms,
+          &preexisting_entries,
+          &preexisting_dirs,
+          &mut deferred_sub_closes,
+        );
+      }
+      for sub_id in deferred_sub_closes {
+        engine.close_sub(sub_id);
+      }
+    }
+  }
   engine.dispatch_queue.clear();
   engine.attach_notices.clear();
   let _ = engine.event_source.flush_plan();
@@ -247,7 +340,7 @@ pub(super) fn collect_fresh_attach_notices(
           ),
           _ => continue,
         };
-        if let Some((kind, safe_time)) =
+        if let crate::graph::dir_attach::AttachEntryCheck::Notice(kind, safe_time) =
           dw.check_entry_on_attach(target, start_ms, is_missing, suppress)
         {
           let notice = AttachNotice {

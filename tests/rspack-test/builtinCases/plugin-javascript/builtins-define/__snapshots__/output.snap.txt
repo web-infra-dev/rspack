@@ -187,10 +187,6 @@ assert.deepStrictEqual(error_count, 8);
 // just make sure `MemberExpr` fold success.
 console.log(console.log(console.log));
 
-// TODO: recursive
-// assert.equal(wurst, unde);
-// assert.equal(suppe, wurst);
-
 
 },
 "./lib.js"(__unused_rspack_module, __webpack_exports__, __webpack_require__) {

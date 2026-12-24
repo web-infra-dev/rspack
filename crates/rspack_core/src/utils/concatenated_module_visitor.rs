@@ -60,20 +60,21 @@ impl ConcatenatedModuleAnalysis {
     &self.non_top_level_names
   }
 
-  pub fn symbol_groups(&self) -> impl Iterator<Item = SymbolId> + '_ {
-    self.binding_to_ref.keys().copied()
-  }
-
-  pub fn symbol_name(&self, symbol: SymbolId) -> &Atom {
-    &self.binding_to_ref[&symbol].name
+  pub fn symbol_groups(&self) -> impl Iterator<Item = &ConcatenatedModuleSymbol> {
+    self.binding_to_ref.values()
   }
 
   pub fn unresolved_references(&self) -> impl Iterator<Item = &ConcatenatedModuleIdent> {
     self.global_scope_ident.iter()
   }
 
-  pub fn rename_symbol(&self, symbol: SymbolId, name: &str, source: &mut ReplaceSource) {
-    for ident in &self.references[self.binding_to_ref[&symbol].references.clone()] {
+  pub fn rename_symbol(
+    &self,
+    symbol: &ConcatenatedModuleSymbol,
+    name: &str,
+    source: &mut ReplaceSource,
+  ) {
+    for ident in &self.references[symbol.references.clone()] {
       if ident.shorthand {
         source.insert(ident.span.real_hi(), format!(": {name}"), None);
       } else {
