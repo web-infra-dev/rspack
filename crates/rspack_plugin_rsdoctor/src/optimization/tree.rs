@@ -101,7 +101,7 @@ impl Checkpoint {
         )
         .await
       {
-        Ok(Some(true)) => continue,
+        Ok(Some(true)) => {}
         result => break result,
       }
     };
@@ -122,7 +122,7 @@ impl Checkpoint {
         .call(c, &mut circular, &mut diagnostics)
         .await
       {
-        Ok(Some(true)) => continue,
+        Ok(Some(true)) => {}
         result => break result,
       }
     };

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { defineConfig } from '@rspack/cli';
-import { rspack, type Compilation } from '@rspack/core';
+import { rspack, type Compilation, type Compiler } from '@rspack/core';
 
 const observations: [number, boolean][] = [];
 let hostCalls = 0;
@@ -54,7 +54,7 @@ export default defineConfig({
         }
       },
     }),
-    (compiler) => {
+    (compiler: Compiler) => {
       const name = 'ReplayTest';
       compiler.hooks.thisCompilation.tap(name, (compilation) => {
         observations.length = 0;
