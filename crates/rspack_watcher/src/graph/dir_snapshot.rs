@@ -134,9 +134,12 @@ impl DirNode {
     }
 
     self.removed_times.remove(&norm);
-    self
-      .directories
-      .insert(norm.clone(), ChildDirState::KnownOnly);
+    self.directories.insert(
+      norm.clone(),
+      ChildDirState::KnownOnly {
+        real_path: real_path.clone(),
+      },
+    );
     if self.descends() {
       effects.push(DirEffect::AttachNestedChild {
         parent: self.id,
@@ -222,45 +225,23 @@ impl DirNode {
             entry_path: norm.clone(),
           });
         }
-        self
-          .directories
-          .insert(norm.clone(), ChildDirState::KnownOnly);
-        if self.descends() {
-          effects.push(DirEffect::AttachNestedChild {
-            parent: self.id,
-            entry_path: norm.clone(),
-            real_path,
-            appeared: true,
-            probe_symlink: false,
+      }
+      ChildDirState::KnownOnly {
+        real_path: old_real,
+      } if old_real != real_path => {
+        if old_real.is_some()
+          && let Some(scope) = self.scope
+        {
+          effects.push(DirEffect::ForgetWaitingSymlink {
+            scope,
+            dir: self.id,
+            entry_path: Some(norm.clone()),
           });
         }
-        let now = current_time();
-        self.directory_safe_times.insert(norm.clone(), now);
-        if self.entry_subs.contains_key(norm) {
-          let record = self.files.entry(norm.clone()).or_default();
-          record.time = None;
-          record.reported = ReportedBaseline::Directory(mtime);
-        }
-        events.push(DirEvent::EntryChanged {
-          dir: self.id,
-          entry: norm.clone(),
-          mtime: now,
-          raw_mtime: mtime,
-          initial: false,
-          kind: ChangeKind::Change,
-          is_symlink: false,
-        });
-        events.push(DirEvent::DirChanged {
-          dir: self.id,
-          item: norm.clone(),
-          safe_time: now,
-          initial: false,
-          kind: ChangeKind::Change,
-        });
-        SubdirSync::Retargeted
+        self.clear_file(norm, |rec| rec.time = None);
       }
-      _ => {
-        if matches!(existing, ChildDirState::KnownOnly) && self.descends() {
+      ChildDirState::KnownOnly { .. } => {
+        if self.descends() {
           effects.push(DirEffect::AttachNestedChild {
             parent: self.id,
             entry_path: norm.clone(),
@@ -269,9 +250,50 @@ impl DirNode {
             probe_symlink: false,
           });
         }
-        SubdirSync::Existing
+        return SubdirSync::Existing;
       }
+      ChildDirState::Nested { .. } => return SubdirSync::Existing,
     }
+
+    self.directories.insert(
+      norm.clone(),
+      ChildDirState::KnownOnly {
+        real_path: real_path.clone(),
+      },
+    );
+    if self.descends() {
+      effects.push(DirEffect::AttachNestedChild {
+        parent: self.id,
+        entry_path: norm.clone(),
+        real_path,
+        appeared: true,
+        probe_symlink: false,
+      });
+    }
+    let now = current_time();
+    self.directory_safe_times.insert(norm.clone(), now);
+    if self.entry_subs.contains_key(norm) {
+      let record = self.files.entry(norm.clone()).or_default();
+      record.time = None;
+      record.reported = ReportedBaseline::Directory(mtime);
+    }
+    events.push(DirEvent::EntryChanged {
+      dir: self.id,
+      entry: norm.clone(),
+      mtime: now,
+      raw_mtime: mtime,
+      initial: false,
+      kind: ChangeKind::Change,
+      is_symlink: false,
+    });
+    events.push(DirEvent::DirChanged {
+      dir: self.id,
+      item: norm.clone(),
+      safe_time: now,
+      initial: false,
+      kind: ChangeKind::Change,
+    });
+    SubdirSync::Retargeted
   }
 
   pub(crate) fn emit_existing_subdir_change(
@@ -362,7 +384,7 @@ impl DirNode {
           });
         }
       }
-      ChildDirState::KnownOnly => {
+      ChildDirState::KnownOnly { .. } => {
         if let Some(scope) = self.scope {
           effects.push(DirEffect::ForgetWaitingSymlink {
             scope,

@@ -171,6 +171,9 @@ pub(crate) enum DirEffect {
     appeared: bool,
     probe_symlink: bool,
   },
+  FollowKnownSymlinks {
+    dir: DirId,
+  },
   UpdateSymlinkFileTarget {
     link_dir: DirId,
     link_path: InternedPath,

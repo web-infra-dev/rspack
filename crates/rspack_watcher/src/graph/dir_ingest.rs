@@ -5,7 +5,7 @@ use rspack_util::time::current_time;
 use slotmap::SlotMap;
 
 use super::{
-  dir_node::{DirNode, FileLinkTarget},
+  dir_node::{ChildDirState, DirNode, FileLinkTarget},
   dir_snapshot::{FileTimeUpdate, SubdirSync},
   types::{
     ChangeKind, DirEffect, DirEvent, EntryStatOutcome, IgnoredEntryState, LiveStatFlags,
@@ -15,7 +15,7 @@ use super::{
 use crate::{
   paths::normalize_dir_path,
   scan::ScanMode,
-  time::{FileTime, ReportedBaseline},
+  time::{FileRecord, FileTime, ReportedBaseline},
 };
 
 impl DirNode {
@@ -135,24 +135,34 @@ impl DirNode {
         let symlink_target_changed = follow_symlinks
           && self.nested_watching
           && !is_dir
-          && (is_symlink || self.symlink_file_targets.contains_key(entry_path))
-          && match (self.symlink_file_targets.get(entry_path), &entry) {
-            (
-              Some(old),
-              PresentEntry::Symlink {
-                target: SymlinkTarget::File(next),
-                ..
-              },
-            ) => !old.target.matches_file_link(next),
-            (
-              None,
-              PresentEntry::Symlink {
-                target: SymlinkTarget::File(_),
-                ..
-              },
-            ) => true,
-            (Some(_), _) => true,
-            (None, _) => false,
+          && (is_symlink
+            || self.symlink_file_targets.contains_key(entry_path)
+            || self.directories.contains_key(&norm))
+          && match &entry {
+            PresentEntry::Symlink {
+              target: SymlinkTarget::Directory(next_dir),
+              ..
+            } => {
+              self
+                .directories
+                .get(&norm)
+                .and_then(ChildDirState::real_path)
+                != Some(next_dir)
+            }
+            PresentEntry::Symlink {
+              target: SymlinkTarget::File(next),
+              ..
+            } => {
+              self.directories.contains_key(&norm)
+                || self
+                  .symlink_file_targets
+                  .get(entry_path)
+                  .is_none_or(|old| !old.target.matches_file_link(next))
+            }
+            _ => {
+              self.symlink_file_targets.contains_key(entry_path)
+                || self.directories.contains_key(&norm)
+            }
           };
         if is_watched_entry
           && !symlink_target_changed
@@ -255,6 +265,7 @@ impl DirNode {
   ) {
     let initial = mode.is_initial();
     let replaced_on_disk = std::mem::take(&mut self.replaced_on_disk);
+    let promoting_symlinks = std::mem::take(&mut self.promoting_nested_symlinks);
     self.exists = true;
     self.removal_reported = false;
     self.listed = true;
@@ -304,12 +315,19 @@ impl DirNode {
           {
             effects.push(DirEffect::CloseSub(sub));
           }
+          let silent_promotion = !initial
+            && !replaced_on_disk
+            && dir_link_real_path.is_some()
+            && promoting_symlinks.contains(&norm);
+          if silent_promotion {
+            self.clear_file(&norm, FileRecord::clear_present);
+          }
           let sync = self.sync_subdirectory(
             &item.path,
             birthtime,
             mtime,
             dir_link_real_path,
-            initial,
+            initial || silent_promotion,
             events,
             effects,
           );

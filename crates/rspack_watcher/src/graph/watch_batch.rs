@@ -640,6 +640,9 @@ impl WatcherEngine {
         self.sweep_missing_ancestors(&current);
         return;
       }
+      if is_sym {
+        return;
+      }
       chain.push((parent_path.clone(), current));
       if let Some(&parent_id) = self.dir_by_path.get(&parent_path)
         && self.dirs[parent_id].nested_watching

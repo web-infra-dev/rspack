@@ -20,11 +20,24 @@ pub(crate) const REMOVED_RETENTION_MS: u64 = 600_000;
 
 #[derive(Debug, Clone)]
 pub(crate) enum ChildDirState {
-  KnownOnly,
+  KnownOnly {
+    real_path: Option<InternedPath>,
+  },
   Nested {
     sub: SubId,
     followed_real_path: Option<InternedPath>,
   },
+}
+
+impl ChildDirState {
+  pub(crate) fn real_path(&self) -> Option<&InternedPath> {
+    match self {
+      Self::KnownOnly { real_path } => real_path.as_ref(),
+      Self::Nested {
+        followed_real_path, ..
+      } => followed_real_path.as_ref(),
+    }
+  }
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +103,7 @@ pub(crate) struct DirNode {
 
   pub(crate) scope: Option<ScopeId>,
   pub(crate) real_chain: Option<RealChain>,
+  pub(crate) promoting_nested_symlinks: InternedPathSet,
 
   pub(crate) scan: ScanState,
   pub(crate) active_stats: InternedPathMap<(bool, LiveStatFlags)>,
@@ -124,6 +138,7 @@ impl DirNode {
       symlink_file_targets: InternedPathMap::default(),
       scope: None,
       real_chain: None,
+      promoting_nested_symlinks: InternedPathSet::default(),
       scan: ScanState::new(),
       active_stats: InternedPathMap::default(),
     }
@@ -404,6 +419,9 @@ impl DirNode {
       self.nested_watching = true;
       if self.descends() {
         self.start_descending(&mut effects);
+        if follow_symlinks && !self.scan.is_initial() {
+          effects.push(DirEffect::FollowKnownSymlinks { dir: self.id });
+        }
         if (follow_symlinks || self.has_parent_guard_sub(subs))
           && !self.scan.is_initial()
           && !self.scan.is_scanning()
@@ -418,6 +436,9 @@ impl DirNode {
       self.stop_descending(&mut effects);
     } else if !was_descending && self.descends() {
       self.start_descending(&mut effects);
+      if follow_symlinks && !self.scan.is_initial() {
+        effects.push(DirEffect::FollowKnownSymlinks { dir: self.id });
+      }
       if (follow_symlinks || self.has_parent_guard_sub(subs))
         && !self.scan.is_initial()
         && !self.scan.is_scanning()
@@ -436,7 +457,7 @@ impl DirNode {
     let known: Vec<InternedPath> = self
       .directories
       .iter()
-      .filter(|&(_, state)| matches!(state, ChildDirState::KnownOnly))
+      .filter(|&(_, state)| matches!(state, ChildDirState::KnownOnly { .. }))
       .map(|(path, _)| path.clone())
       .collect();
     for entry_path in known {
@@ -452,19 +473,26 @@ impl DirNode {
 
   pub(crate) fn stop_descending(&mut self, effects: &mut Vec<DirEffect>) {
     for (entry_path, state) in &mut self.directories {
-      let prev = std::mem::replace(state, ChildDirState::KnownOnly);
-      if let ChildDirState::Nested {
-        sub,
-        followed_real_path,
-      } = prev
-      {
-        effects.push(DirEffect::CloseSub(sub));
-        if let (Some(scope), Some(real_path)) = (self.scope, followed_real_path) {
-          effects.push(DirEffect::ReleaseSymlinkScopeTarget {
-            scope,
-            real_path,
-            entry_path: entry_path.clone(),
-          });
+      let prev = std::mem::replace(state, ChildDirState::KnownOnly { real_path: None });
+      match prev {
+        ChildDirState::Nested {
+          sub,
+          followed_real_path,
+        } => {
+          *state = ChildDirState::KnownOnly {
+            real_path: followed_real_path.clone(),
+          };
+          effects.push(DirEffect::CloseSub(sub));
+          if let (Some(scope), Some(real_path)) = (self.scope, followed_real_path) {
+            effects.push(DirEffect::ReleaseSymlinkScopeTarget {
+              scope,
+              real_path,
+              entry_path: entry_path.clone(),
+            });
+          }
+        }
+        ChildDirState::KnownOnly { real_path } => {
+          *state = ChildDirState::KnownOnly { real_path };
         }
       }
     }

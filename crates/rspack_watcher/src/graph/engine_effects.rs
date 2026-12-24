@@ -13,7 +13,7 @@ use super::{
 use crate::{
   link_resolver::strip_windows_verbatim,
   paths::{normalize_dir_path, os_dir_path},
-  scan::{ContextLink, ScanMode, resolve_context_link},
+  scan::ScanMode,
   time::{FileTime, metadata_mtime, probe_directory},
 };
 
@@ -316,21 +316,16 @@ impl WatcherEngine {
             if std::fs::symlink_metadata(entry_os.as_ref())
               .is_ok_and(|meta| meta.file_type().is_symlink())
             {
-              let resolved = self
-                .dirs
-                .get(parent)
-                .and_then(|p| std::fs::canonicalize(os_dir_path(&p.path).as_ref()).ok())
-                .map(|p| strip_windows_verbatim(p.assert_utf8()))
-                .and_then(|real_dir| {
-                  resolve_context_link(entry_os.as_ref(), &entry_path, real_dir.as_path())
-                });
-              match resolved {
-                Some(ContextLink::Directory(target, _)) => real_path = Some(target),
-                _ => continue,
+              match self.resolve_unignored_context_dir_symlink(parent, &entry_path) {
+                Some(target) => real_path = Some(target),
+                None => continue,
               }
             }
           }
           self.attach_nested_child(parent, entry_path, real_path, appeared);
+        }
+        DirEffect::FollowKnownSymlinks { dir } => {
+          self.follow_known_symlinks(dir);
         }
         DirEffect::UpdateSymlinkFileTarget {
           link_dir,
@@ -617,7 +612,7 @@ impl WatcherEngine {
   }
 
   #[inline(never)]
-  fn update_symlink_file_target(
+  pub(crate) fn update_symlink_file_target(
     &mut self,
     link_dir: DirId,
     link_path: InternedPath,

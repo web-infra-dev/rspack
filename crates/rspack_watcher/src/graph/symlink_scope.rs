@@ -1,18 +1,22 @@
 use std::collections::VecDeque;
 
 use rspack_paths::{AssertUtf8, InternedPath, InternedPathMap};
-use rspack_util::fx_hash::{FxHashMap, FxHashSet};
+use rspack_util::{
+  fx_hash::{FxHashMap, FxHashSet},
+  time::current_time,
+};
 use slotmap::SecondaryMap;
 
 use super::{
   dir_node::ChildDirState,
   engine::WatcherEngine,
-  types::{DirId, ScopeId, SubConsumer, SubId},
+  types::{DirId, FileLink, ScopeId, SubConsumer, SubId},
 };
 use crate::{
   link_resolver::strip_windows_verbatim,
-  paths::os_dir_path,
-  scan::{ContextLink, resolve_context_link},
+  paths::{normalize_dir_path, os_dir_path},
+  scan::{ContextLink, ScanMode, resolve_context_link},
+  time::{FileRecord, ReportedBaseline, fs_accuracy, mtime_accuracy, mtime_to_millis},
 };
 
 pub(crate) enum ClaimOutcome {
@@ -136,6 +140,130 @@ pub(crate) fn is_same_or_ancestor(
 }
 
 impl WatcherEngine {
+  pub(crate) fn resolve_unignored_context_dir_symlink(
+    &self,
+    parent: DirId,
+    entry_path: &InternedPath,
+  ) -> Option<InternedPath> {
+    let entry_os = os_dir_path(entry_path);
+    if !std::fs::symlink_metadata(entry_os.as_ref()).is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+      return None;
+    }
+    let real_dir = self
+      .dirs
+      .get(parent)
+      .and_then(|p| std::fs::canonicalize(os_dir_path(&p.path).as_ref()).ok())
+      .map(|p| strip_windows_verbatim(p.assert_utf8()))?;
+    let ContextLink::Directory(target, _) =
+      resolve_context_link(entry_os.as_ref(), entry_path, real_dir.as_path())?
+    else {
+      return None;
+    };
+    (self.ignored.is_ignored_sync(target.as_str()) == Some(false)).then_some(target)
+  }
+
+  /// Aligns with Watchpack's `followKnownSymlinks`: when an already-scanned directory
+  /// upgrades from file-only watching to nested directory watching, promote pre-existing
+  /// symlinks silently (`appeared: false`) instead of treating them as newly appeared.
+  #[inline(never)]
+  pub(crate) fn follow_known_symlinks(&mut self, dir_id: DirId) {
+    let Some((dir_path, descends, candidates)) = self.dirs.get(dir_id).map(|dw| {
+      let candidates: Vec<InternedPath> = dw
+        .files
+        .iter()
+        .filter(|(_, rec)| rec.time.is_some())
+        .map(|(p, _)| p.clone())
+        .collect();
+      (dw.path.clone(), dw.descends(), candidates)
+    }) else {
+      return;
+    };
+    if !descends || candidates.is_empty() {
+      return;
+    }
+
+    if self.ignored.is_async() {
+      if let Some(dw) = self.dirs.get_mut(dir_id) {
+        for path in candidates {
+          if std::fs::symlink_metadata(os_dir_path(&path).as_ref())
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+          {
+            dw.promoting_nested_symlinks
+              .insert(normalize_dir_path(&path));
+          }
+        }
+      }
+      return;
+    }
+
+    let Ok(real_dir) = std::fs::canonicalize(os_dir_path(&dir_path).as_ref()) else {
+      return;
+    };
+    let real_dir = strip_windows_verbatim(real_dir.assert_utf8());
+
+    for entry_path in candidates {
+      let entry_os = os_dir_path(&entry_path);
+      if !std::fs::symlink_metadata(entry_os.as_ref())
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+      {
+        continue;
+      }
+      match resolve_context_link(entry_os.as_ref(), &entry_path, real_dir.as_path()) {
+        Some(ContextLink::Directory(target, meta)) => {
+          if self.ignored.is_ignored_sync(target.as_str()) != Some(false) {
+            continue;
+          }
+          let norm = normalize_dir_path(&entry_path);
+          let mtime = meta.modified().ok();
+          if let Some(m) = mtime {
+            mtime_accuracy(m);
+          }
+          let birthtime = meta
+            .created()
+            .or_else(|_| meta.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+          let safe_time = current_time()
+            .min(mtime_to_millis(birthtime))
+            .saturating_add(fs_accuracy());
+          if let Some(dw) = self.dirs.get_mut(dir_id) {
+            if dw.directories.contains_key(&norm) {
+              continue;
+            }
+            if dw.entry_subs.contains_key(&norm) {
+              let rec = dw.files.entry(norm.clone()).or_default();
+              rec.time = None;
+              rec.reported = ReportedBaseline::Directory(mtime);
+            } else {
+              dw.clear_file(&norm, FileRecord::clear_present);
+            }
+            dw.removed_times.remove(&norm);
+            dw.directories.insert(
+              norm.clone(),
+              ChildDirState::KnownOnly {
+                real_path: Some(target.clone()),
+              },
+            );
+            dw.directory_safe_times.insert(norm.clone(), safe_time);
+          }
+          self.attach_nested_child(dir_id, norm, Some(target), false);
+        }
+        Some(ContextLink::File(FileLink::Resolved(target))) => {
+          let link = if self.ignored.is_ignored_sync(target.as_str()) == Some(true) {
+            FileLink::Ignored(target)
+          } else {
+            FileLink::Resolved(target)
+          };
+          self.update_symlink_file_target(dir_id, entry_path, Some(link));
+        }
+        Some(ContextLink::File(FileLink::Ignored(target))) => {
+          self.update_symlink_file_target(dir_id, entry_path, Some(FileLink::Ignored(target)));
+        }
+        None => {}
+      }
+    }
+  }
+
   fn detach_dir_scope(&mut self, dir_id: DirId) {
     let Some(old_sid) = self.dirs.get_mut(dir_id).and_then(|dw| dw.scope.take()) else {
       return;
@@ -242,23 +370,23 @@ impl WatcherEngine {
       let mut queue = VecDeque::from([root_id]);
       let mut to_close: Vec<SubId> = Vec::new();
       let mut to_promote: Vec<(DirId, InternedPath, InternedPath)> = Vec::new();
+      let mut to_rescan_async: FxHashSet<DirId> = FxHashSet::default();
 
       while let Some(dir_id) = queue.pop_front() {
         if !self.dirs.contains_key(dir_id) {
           continue;
         }
         self.assign_dir_scope(dir_id, new_sid);
-        let (dir_path, descends, entries) = {
+        let (descends, entries) = {
           let dw = &self.dirs[dir_id];
           let entries: Vec<(InternedPath, ChildDirState)> = dw
             .directories
             .iter()
             .map(|(p, s)| (p.clone(), s.clone()))
             .collect();
-          (dw.path.clone(), dw.descends(), entries)
+          (dw.descends(), entries)
         };
 
-        let mut dir_real: Option<Option<rspack_paths::Utf8PathBuf>> = None;
         for (entry_path, state) in entries {
           match state {
             ChildDirState::Nested {
@@ -284,31 +412,31 @@ impl WatcherEngine {
               }
               ClaimOutcome::Waiting => {
                 if let Some(dw) = self.dirs.get_mut(dir_id) {
-                  dw.directories
-                    .insert(entry_path.clone(), ChildDirState::KnownOnly);
+                  dw.directories.insert(
+                    entry_path.clone(),
+                    ChildDirState::KnownOnly {
+                      real_path: Some(real_path),
+                    },
+                  );
                 }
                 to_close.push(sub);
                 self.record_unfollowed_dir_symlink(dir_id, &entry_path, false);
               }
             },
-            ChildDirState::KnownOnly if descends => {
-              let real_dir = dir_real.get_or_insert_with(|| {
-                std::fs::canonicalize(os_dir_path(&dir_path).as_ref())
-                  .ok()
-                  .map(|p| strip_windows_verbatim(p.assert_utf8()))
-              });
-              if let Some(real_dir) = real_dir.as_ref() {
-                let entry_os = os_dir_path(&entry_path);
-                if std::fs::symlink_metadata(entry_os.as_ref())
+            ChildDirState::KnownOnly { .. } if descends => {
+              if self.ignored.is_async() {
+                if std::fs::symlink_metadata(os_dir_path(&entry_path).as_ref())
                   .is_ok_and(|meta| meta.file_type().is_symlink())
-                  && let Some(ContextLink::Directory(real_path, _)) =
-                    resolve_context_link(entry_os.as_ref(), &entry_path, real_dir.as_path())
                 {
-                  to_promote.push((dir_id, entry_path, real_path));
+                  to_rescan_async.insert(dir_id);
                 }
+              } else if let Some(real_path) =
+                self.resolve_unignored_context_dir_symlink(dir_id, &entry_path)
+              {
+                to_promote.push((dir_id, entry_path, real_path));
               }
             }
-            ChildDirState::KnownOnly => {}
+            ChildDirState::KnownOnly { .. } => {}
           }
         }
       }
@@ -316,6 +444,9 @@ impl WatcherEngine {
       self.close_subs(to_close);
       for (parent_id, entry_path, real_path) in to_promote {
         self.attach_nested_child(parent_id, entry_path, Some(real_path), false);
+      }
+      for dir_id in to_rescan_async {
+        self.schedule_scan(dir_id, ScanMode::Incremental);
       }
     }
   }
