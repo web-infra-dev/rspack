@@ -1,4 +1,5 @@
 import "./style.css";
+import * as nestedStyles from "./nested.module.css";
 
 const fs = __non_webpack_require__("fs");
 const path = __non_webpack_require__("path");
@@ -24,4 +25,8 @@ it("should hoist top-level @import rules after other rules like css-loader", () 
 	expect(nestedImportIdx).toBeGreaterThan(ignoredIdx);
 	expect(afterIdx).toBeGreaterThan(nestedImportIdx);
 	expect(css).not.toContain('@import "./local.css"');
+
+	expect(nestedStyles.a).toBeTruthy();
+	expect(nestedStyles.b).toBeTruthy();
+	expect(css).toContain('@import "./missing.css";');
 });

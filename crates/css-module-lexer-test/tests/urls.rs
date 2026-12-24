@@ -431,6 +431,38 @@ fn not_preceded_at_import_in_block() {
 }
 
 #[test]
+fn not_preceded_at_import_in_grouping_at_rule_css_module() {
+  let input = indoc! {r#"
+        @media print {
+            .a {
+                color: red;
+            }
+            @import "./missing.css";
+            .b {
+                color: blue;
+            }
+        }
+        @import "./after.css";
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert_eq!(warnings.len(), 2);
+  assert_warning(input, &warnings[0], "@import");
+  assert_warning(input, &warnings[1], "@import");
+  assert_local_class_dependency(input, &dependencies[0], ".a", false);
+  assert_local_class_dependency(input, &dependencies[1], ".b", false);
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 2),
+    "./after.css",
+    None,
+    None,
+    None,
+    r#"@import "./after.css";"#,
+  );
+  assert_eq!(dependencies.len(), 3);
+}
+
+#[test]
 fn url_string() {
   let input = indoc! {r#"
         body {

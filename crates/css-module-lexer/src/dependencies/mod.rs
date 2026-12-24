@@ -39,6 +39,7 @@ pub struct LexDependencies<'s, W> {
   mode_data: Option<ModeData<'s>>,
   scope: Scope<'s>,
   block_nesting_level: u32,
+  structural_block_depth: u32,
   allow_import_at_rule: bool,
   balanced: BalancedStack,
   is_next_rule_prelude: bool,
@@ -69,6 +70,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       },
       scope: Scope::TopLevel,
       block_nesting_level: 0,
+      structural_block_depth: 0,
       allow_import_at_rule: true,
       balanced: Default::default(),
       is_next_rule_prelude: true,
@@ -428,7 +430,10 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           self.fast_forward_selector(stream, keep_comments, has_mode);
         }
         ScanContext::AtRule(_)
-          if !matches!(self.scope, Scope::InAtImport(_) | Scope::AtImportInvalid) =>
+          if !matches!(
+            self.scope,
+            Scope::InAtImport(_) | Scope::AtImportInvalid { .. }
+          ) =>
         {
           self.fast_forward_at_rule(stream, keep_comments);
         }
@@ -733,7 +738,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     let import_semicolon = token.kind == TokenKind::Semicolon
       && matches!(
         self.scope,
-        Scope::InAtImport(_) | Scope::AtImportInvalid | Scope::AtNamespaceInvalid
+        Scope::InAtImport(_) | Scope::AtImportInvalid { .. } | Scope::AtNamespaceInvalid
       );
     match RecoveryBoundary::at(token.kind, nested && !import_semicolon) {
       Some(RecoveryBoundary::Eof) => {
