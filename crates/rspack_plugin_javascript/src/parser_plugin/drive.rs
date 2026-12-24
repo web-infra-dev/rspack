@@ -600,7 +600,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
   ) -> Option<BasicEvaluatedExpression<'p>> {
     dispatch!(
       self,
-      bail_evaluated,
+      bail,
       EvaluateTypeof,
       evaluate_typeof,
       (parser, expr, for_name)

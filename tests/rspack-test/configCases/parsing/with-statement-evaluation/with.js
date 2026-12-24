@@ -50,6 +50,8 @@ with ({
 }
 
 with ({}) {
+	if (typeof require !== "function") require("./missing");
+	if (typeof require.resolve !== "function") require("./missing-resolve");
 	result.required = require("./dep");
 }
 
