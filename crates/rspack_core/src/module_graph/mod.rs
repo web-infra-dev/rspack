@@ -967,6 +967,82 @@ impl ModuleGraph {
       origin_mgm.add_outgoing_connection(ModuleGraphConnectionId::from(id));
     }
   }
+
+  /// Copy external edges in group order. Each copy keeps its own connection ID,
+  /// even when several groups share the same dependency.
+  pub fn copy_connections_for_groups(
+    &mut self,
+    copies: Vec<(ModuleIdentifier, Vec<ModuleGraphConnectionId>)>,
+  ) {
+    let len = copies.iter().map(|(_, ids)| ids.len()).sum::<usize>();
+    // Avoid building a separate target list when there is little work to split.
+    if len < 4096 || rayon::current_num_threads() == 1 {
+      for (origin, ids) in copies {
+        self.batch_copy_connections(origin, ids);
+      }
+      return;
+    }
+    let start_id = *self.next_connection_id();
+    let end_id = start_id
+      .checked_add(u32::try_from(len).expect("too many connections to copy"))
+      .expect("too many module graph connections");
+    // The root moves have finished. Resolve the final targets before writing
+    // so the connection store and the adjacency sets can be updated independently.
+    let inner = &mut self.inner;
+    let targets: Vec<_> = copies
+      .par_iter()
+      .flat_map_iter(|(_, ids)| {
+        ids.iter().map(|id| {
+          *inner
+            .connections
+            .get(id)
+            .expect("should have connection")
+            .module_identifier()
+        })
+      })
+      .collect();
+    rayon::join(
+      || {
+        // Assign IDs in the same group and edge order as the target list.
+        let mut ids = (start_id..end_id).map(ModuleGraphConnectionId::from);
+        for (origin, keys) in &copies {
+          for (key, id) in keys.iter().zip(ids.by_ref()) {
+            let mut edge = inner
+              .connections
+              .get(key)
+              .expect("should have connection")
+              .clone();
+            edge.id = id;
+            edge.original_module_identifier = Some(*origin);
+            inner.connections.insert(id, edge);
+          }
+        }
+      },
+      || {
+        let mut first = start_id;
+        for (origin, keys) in &copies {
+          let module = inner
+            .module_graph_modules
+            .get_mut(origin)
+            .expect("should have mgm");
+          module.reserve_outgoing_connections(keys.len());
+          let end = first + keys.len() as u32;
+          for id in first..end {
+            module.add_outgoing_connection(ModuleGraphConnectionId::from(id));
+          }
+          first = end;
+        }
+        for (id, target) in (start_id..end_id).zip(targets) {
+          inner
+            .module_graph_modules
+            .get_mut(&target)
+            .expect("should have mgm")
+            .add_incoming_connection(ModuleGraphConnectionId::from(id));
+        }
+      },
+    );
+  }
+
   #[inline(always)]
   pub fn get_resolved_module(&self, dependency_id: &DependencyId) -> Option<&ModuleIdentifier> {
     match self.connection_by_dependency_id(dependency_id) {
@@ -1204,7 +1280,7 @@ impl ModuleGraph {
 
   pub fn batch_set_connections_original_module(
     &mut self,
-    tasks: Vec<(ModuleGraphConnectionId, ModuleIdentifier)>,
+    tasks: impl IntoIterator<Item = (ModuleGraphConnectionId, ModuleIdentifier)>,
   ) {
     for (connection_id, original_module_identifier) in tasks {
       self
@@ -1216,7 +1292,7 @@ impl ModuleGraph {
 
   pub fn batch_set_connections_module(
     &mut self,
-    tasks: Vec<(ModuleGraphConnectionId, ModuleIdentifier)>,
+    tasks: impl IntoIterator<Item = (ModuleGraphConnectionId, ModuleIdentifier)>,
   ) {
     for (connection_id, module_identifier) in tasks {
       self
@@ -1230,30 +1306,27 @@ impl ModuleGraph {
   /// Each task is `(from, to, outgoings, incomings)`.
   /// Callers must first set `to` as the source of each outgoing connection
   /// and the target of each incoming connection.
-  pub fn batch_move_connections(
+  pub fn batch_move_connections<T: AsRef<[ModuleGraphConnectionId]>>(
     &mut self,
-    tasks: Vec<(
-      ModuleIdentifier,
-      ModuleIdentifier,
-      Vec<ModuleGraphConnectionId>,
-      Vec<ModuleGraphConnectionId>,
-    )>,
+    tasks: impl IntoIterator<Item = (ModuleIdentifier, ModuleIdentifier, T, T)>,
   ) {
     for (from, to, outgoings, incomings) in tasks {
       if from == to {
         continue;
       }
 
+      let outgoings = outgoings.as_ref();
+      let incomings = incomings.as_ref();
       let target = self
         .inner
         .module_graph_modules
         .get_mut(&to)
         .expect("should have mgm");
       target.reserve_outgoing_connections(outgoings.len());
-      for &outgoing in &outgoings {
+      for &outgoing in outgoings {
         target.add_outgoing_connection(outgoing);
       }
-      for &incoming in &incomings {
+      for &incoming in incomings {
         target.add_incoming_connection(incoming);
       }
 
@@ -1262,10 +1335,10 @@ impl ModuleGraph {
         .module_graph_modules
         .get_mut(&from)
         .expect("should have mgm");
-      for outgoing in &outgoings {
+      for outgoing in outgoings {
         source.remove_outgoing_connection(outgoing);
       }
-      for incoming in &incomings {
+      for incoming in incomings {
         source.remove_incoming_connection(incoming);
       }
     }
