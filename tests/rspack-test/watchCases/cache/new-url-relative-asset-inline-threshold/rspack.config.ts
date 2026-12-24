@@ -1,14 +1,13 @@
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
-  mode: 'production',
+  mode: 'development',
   output: {
     module: true,
     filename: '[name].mjs',
   },
   incremental: true,
   optimization: {
-    minimize: false,
     concatenateModules: false,
   },
   module: {
