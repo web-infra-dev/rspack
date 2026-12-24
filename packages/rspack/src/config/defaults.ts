@@ -1248,6 +1248,7 @@ const applyOptimizationDefaults = (
       return Object.fromEntries(
         splitChunks.defaultSizeTypes!.map((type) => [
           type,
+          // TODO: Remove the 'css/mini-extract' check once CssExtractRspackPlugin is retired.
           type === 'css' || type === 'css/mini-extract' ? 0 : minSize,
         ]),
       );
