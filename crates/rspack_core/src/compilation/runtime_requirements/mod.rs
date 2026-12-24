@@ -31,6 +31,8 @@ impl PassExt for RuntimeRequirementsPass {
 
 async fn runtime_requirements_pass_impl(compilation: &mut Compilation) -> Result<()> {
   let plugin_driver = compilation.plugin_driver.clone();
+  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+  let in_chunk = |module: &ModuleIdentifier| chunk_graph.get_number_of_module_chunks(*module) > 0;
   let process_runtime_requirements_modules = if let Some(mutations) = compilation
     .incremental
     .mutations_read(IncrementalPasses::MODULES_RUNTIME_REQUIREMENTS)
@@ -58,7 +60,7 @@ async fn runtime_requirements_pass_impl(compilation: &mut Compilation) -> Result
       modules.len(),
       compilation.get_module_graph().modules_len()
     ));
-    modules
+    modules.into_iter().filter(in_chunk).collect()
   } else {
     compilation.cgm_runtime_requirements_artifact =
       CgmRuntimeRequirementsArtifact::default().into();
@@ -66,6 +68,7 @@ async fn runtime_requirements_pass_impl(compilation: &mut Compilation) -> Result
       .get_module_graph()
       .modules_keys()
       .copied()
+      .filter(in_chunk)
       .collect()
   };
   process_modules_runtime_requirements(
@@ -145,23 +148,13 @@ async fn runtime_requirements_pass_impl(compilation: &mut Compilation) -> Result
 #[instrument("Compilation:process_modules_runtime_requirements", skip_all)]
 pub async fn process_modules_runtime_requirements(
   compilation: &mut Compilation,
-  modules: IdentifierSet,
+  module_identifiers: Vec<ModuleIdentifier>,
   plugin_driver: SharedPluginDriver,
 ) -> Result<()> {
   let logger = compilation.get_logger("rspack.Compilation");
   let start = logger.time("runtime requirements.modules");
 
   let compilation_ref = &*compilation;
-  let module_identifiers: Vec<_> = modules
-    .into_iter()
-    .filter(|module| {
-      compilation
-        .build_chunk_graph_artifact
-        .chunk_graph
-        .get_number_of_module_chunks(*module)
-        > 0
-    })
-    .collect();
   let tasks = rayon::current_num_threads().saturating_mul(4).max(1);
   let batch_size = (module_identifiers.len() / tasks).max(1);
   let module_results = rspack_parallel::scope::<_, Vec<Result<_>>>(|token| {
