@@ -1626,11 +1626,10 @@ impl Module for ConcatenatedModule {
             result.add(RawStringSource::from(format!(
               "var {} = {annotation}{}({});",
               info.name.as_ref().expect("should have name"),
-              runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE),
-              json_stringify(
-                ChunkGraph::get_module_id(&compilation.module_ids_artifact, info.module)
-                  .expect("should have module id")
-              )
+              runtime_template.render_runtime_globals_str(&RuntimeGlobals::REQUIRE),
+              ChunkGraph::get_module_id(&compilation.module_ids_artifact, info.module)
+                .expect("should have module id")
+                .to_json()
             )));
 
             name.clone_from(&info.name);
