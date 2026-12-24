@@ -77,7 +77,12 @@ export class SharedContainerPlugin extends RspackBuiltinPlugin {
     };
   }
   getData(): [string, string, string] {
-    return [this._options.fileName!, this._globalName, this._options.version];
+    return [
+      // Placeholders such as `[contenthash]` are only resolved in the emitted filename.
+      this.filename || this._options.fileName!,
+      this._globalName,
+      this._options.version,
+    ];
   }
 
   raw(compiler: Compiler): BuiltinPlugin {
@@ -97,6 +102,10 @@ export class SharedContainerPlugin extends RspackBuiltinPlugin {
         compilation.hooks.processAssets.tap(
           {
             name: 'getShareContainerFile',
+            // The real content hash renames the file in `PROCESS_ASSETS_STAGE_OPTIMIZE_HASH`.
+            stage:
+              compiler.rspack.Compilation
+                .PROCESS_ASSETS_STAGE_OPTIMIZE_TRANSFER,
           },
           () => {
             const remoteEntryPoint = compilation.entrypoints.get(shareName);
