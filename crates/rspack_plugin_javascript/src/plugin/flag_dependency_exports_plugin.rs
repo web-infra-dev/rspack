@@ -1,17 +1,18 @@
 use std::cell::OnceCell;
 
 use rayon::prelude::*;
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
   AsyncModulesArtifact, BuildMetaExportsType, Compilation, CompilationFinishModules, DependencyId,
   EvaluatedInlinableValue, ExportInfo, ExportInfoData, ExportNameOrSpec, ExportProvided,
-  ExportsInfo, ExportsInfoArtifact, ExportsInfoData, ExportsOfExportsSpec, ExportsSpec, Logger,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, Nullable, Plugin,
-  SideEffectsStateArtifact, get_target_exports_info,
+  ExportsInfo, ExportsInfoArtifact, ExportsInfoData, ExportsOfExportsSpec, ExportsSpec,
+  GetTargetResult, Logger, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection,
+  ModuleIdentifier, NormalModule, Nullable, Plugin, SideEffectsStateArtifact, get_target,
   incremental::{self, IncrementalPasses},
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
+use rustc_hash::FxHashMap;
 
 use crate::{Atom, dependency::ESMExportImportedSpecifierDependency};
 
@@ -55,136 +56,287 @@ impl<'a> FlagDependencyExportsState<'a> {
       }
     }
 
+    let mut dependents = IdentifierMap::<IdentifierSet>::default();
+    let mut fixed_names = IdentifierSet::default();
     let mut batch = modules;
-    let mut dependents: IdentifierMap<IdentifierSet> = IdentifierMap::default();
     while !batch.is_empty() {
-      let modules = std::mem::take(&mut batch);
-      let batch_len = modules.len();
-
-      // Collection and non-nested merges both read the same snapshot. Keep the
-      // writes local until every worker has finished reading this round.
-      let mut updates = modules
+      // Keep several refreshes together so they can share resolved suffixes.
+      // The initial analysis has no such cache and can split freely.
+      let modules: Vec<_> = std::mem::take(&mut batch).into_iter().collect();
+      let mut results = modules
         .into_par_iter()
-        .fold(
-          || (Vec::new(), ExportUpdates::default()),
-          |(mut specs, mut updates), module_id| {
-            self.process_module(module_id, &mut specs, &mut updates);
-            (specs, updates)
-          },
-        )
-        .map(|(_, updates)| updates)
+        .with_min_len(if fixed_names.is_empty() { 1 } else { 4 })
+        .fold(Round::default, |mut round, id| {
+          if !fixed_names.is_empty() && fixed_names.contains(&id) {
+            self.refresh_links(id, &mut round);
+          } else {
+            self.analyze(id, &mut round);
+          }
+          round
+        })
+        .map(|round| round.updates)
         .collect::<Vec<_>>();
 
-      // Only build a worklist if a module can depend on another module.
-      // Nested merges can still discover dependencies below.
-      let track_changes = !dependents.is_empty()
-        || updates
-          .iter()
-          .any(|u| !u.dependencies.is_empty() || !u.nested.is_empty());
-      let mut changed_modules = IdentifierSet::with_capacity_and_hasher(
-        if track_changes { batch_len } else { 0 },
-        Default::default(),
-      );
-      for update in &mut updates {
-        for (module_id, changed, exports_info) in update.merged.drain(..) {
-          if track_changes && changed {
-            changed_modules.insert(module_id);
+      // Publish all flat changes before nested specs can write other records.
+      for result in &mut results {
+        for local in result.locals.drain(..) {
+          let info = self
+            .exports_info_artifact
+            .get_exports_info_data_mut(&local.module);
+          let export = info.ensure_owned_export_info(&local.name);
+          if set_export_base_info(
+            export,
+            local.can_mangle,
+            local.terminal_binding,
+            local.inlinable.as_ref(),
+            false,
+            local.this_free,
+          ) {
+            result.changed.push(local.module);
           }
+        }
+        for info in result.merged.drain(..) {
           self
             .exports_info_artifact
-            .set_exports_info_by_id(exports_info.id(), exports_info);
+            .set_exports_info_by_id(info.id(), info);
         }
-        for (target, dependent) in update.dependencies.drain(..) {
-          dependents.entry(target).or_default().insert(dependent);
+        for (owner, name, target) in result.links.drain(..) {
+          owner
+            .as_data_mut(self.exports_info_artifact)
+            .named_exports_mut(&name)
+            .expect("named reexport")
+            .set_exports_info(target);
         }
       }
-
-      // Nested merges can create or modify other exports info. They must see
-      // all non-nested writes and run in the original module order.
-      for (module_id, specs) in updates.into_iter().flat_map(|update| update.nested) {
-        let mut changed = false;
-        for (dep_id, spec) in specs {
-          let (is_changed, dependencies) = process_exports_spec(
-            self.mg,
-            self.exports_info_artifact,
-            &module_id,
-            dep_id,
-            &spec,
-          );
-          changed |= is_changed;
-          for (target, dependent) in dependencies {
-            dependents.entry(target).or_default().insert(dependent);
+      for result in &mut results {
+        for (id, specs) in result.nested.drain(..) {
+          let mut changed = false;
+          for (dep, spec) in specs {
+            let (updated, edges) =
+              process_exports_spec(self.mg, self.exports_info_artifact, &id, dep, &spec);
+            changed |= updated;
+            result.edges.extend(edges);
+          }
+          if changed {
+            result.changed.push(id);
           }
         }
-        if changed {
-          changed_modules.insert(module_id);
+        fixed_names.extend(result.fixed_names.drain(..));
+        for (source, consumer) in result.edges.drain(..) {
+          dependents.entry(source).or_default().insert(consumer);
         }
       }
-
-      // Edges discovered in this round also need to observe this round's changes.
-      batch.extend(changed_modules.into_iter().flat_map(|m| {
-        dependents
-          .get(&m)
-          .into_iter()
-          .flat_map(|d| d.iter())
-          .copied()
-      }));
+      if dependents.is_empty() {
+        break;
+      }
+      // A newly discovered edge can be affected by a change in this same round.
+      for id in results.into_iter().flat_map(|result| result.changed) {
+        if let Some(consumers) = dependents.get(&id) {
+          batch.extend(consumers);
+        }
+      }
     }
   }
 
-  fn process_module(
-    &self,
-    module_id: ModuleIdentifier,
-    specs: &mut Vec<DependencyExportsSpec>,
-    updates: &mut ExportUpdates,
-  ) {
-    let has_nested = collect_module_exports_specs(
-      &module_id,
-      self.mg,
-      self.mg_cache,
-      self.exports_info_artifact,
-      specs,
-    );
+  fn analyze(&self, id: ModuleIdentifier, round: &mut Round) {
+    let specs = &mut round.specs;
+    let Some(mgm) = self.mg.module_graph_module_by_identifier(&id) else {
+      return;
+    };
+    let stars = OnceCell::new();
+    let mut nested = false;
+    let mut fixed = true;
+    let mut last_source = None;
+    for &dep in mgm.all_dependencies() {
+      let dependency = self.mg.dependency_by_id(&dep);
+      let reexport = dependency.downcast_ref::<ESMExportImportedSpecifierDependency>();
+      let spec = if let Some(star) = reexport.filter(|dep| dep.name.is_none()) {
+        star.get_exports_with_star_assignments(
+          self.mg,
+          self.mg_cache,
+          self.exports_info_artifact,
+          &stars,
+        )
+      } else {
+        dependency.get_exports(self.mg, self.mg_cache, self.exports_info_artifact)
+      };
+      let Some(spec) = spec else { continue };
+      nested |= spec.has_nested_exports();
+      // Custom modules can override get_exports_type. For normal modules
+      // only Dynamic consults __esModule and can change between rounds.
+      fixed = fixed
+        && match (reexport, spec.dependencies.as_deref()) {
+          (Some(dep), Some([source])) if dep.name.is_some() => {
+            // Aliases of the same source share its export type.
+            last_source.replace(*source) == Some(*source)
+              || self.mg.module_by_identifier(source).is_some_and(|module| {
+                module.downcast_ref::<NormalModule>().is_some()
+                  && module.build_meta().exports_type() != BuildMetaExportsType::Dynamic
+              })
+          }
+          (None, None) => {
+            matches!(spec.exports, ExportsOfExportsSpec::Single { .. })
+              && spec.from.is_none()
+              && spec.hide_export.is_none()
+          }
+          _ => false,
+        };
+      specs.push((dep, spec));
+    }
     if specs.is_empty() {
       return;
     }
-    if has_nested {
-      // A previous module may have left a much larger scratch buffer.
-      let nested_specs = std::mem::take(specs).into_boxed_slice();
-      updates.nested.push((module_id, nested_specs));
+    if nested {
+      round.updates.nested.push((id, std::mem::take(specs)));
       return;
     }
 
-    let mut exports_info = self
+    // The common single local export only needs one write. The module was
+    // reset before this round and has no edges that can schedule a revisit.
+    if let [(_, spec)] = specs.as_mut_slice()
+      && spec.from.is_none()
+      && spec.dependencies.is_none()
+      && spec.hide_export.is_none()
+      && let ExportsOfExportsSpec::Single {
+        name,
+        inlinable,
+        this_free,
+      } = &mut spec.exports
+    {
+      round.updates.locals.push(LocalExport {
+        module: id,
+        name: name.clone(),
+        inlinable: inlinable.take(),
+        this_free: *this_free,
+        can_mangle: spec.can_mangle,
+        terminal_binding: spec.terminal_binding.unwrap_or(false),
+      });
+      specs.clear();
+      return;
+    }
+
+    self.merge_flat(id, fixed, round);
+  }
+
+  fn merge_flat(&self, id: ModuleIdentifier, fixed: bool, round: &mut Round) {
+    let updates = &mut round.updates;
+    let mut info = self
       .exports_info_artifact
-      .get_exports_info_data(&module_id)
+      .get_exports_info_data(&id)
       .clone();
     let mut changed = false;
-    for (dep_id, spec) in specs.drain(..) {
-      changed |= process_exports_spec_without_nested(
+    let start = updates.edges.len();
+    for (dep, spec) in round.specs.drain(..) {
+      let (defaults, updated) = prepare_exports(&mut info, dep, &spec);
+      changed |= updated;
+      for_each_export(&spec, &defaults, |parsed| {
+        changed |= merge_export_without_nested(
+          self.mg,
+          self.exports_info_artifact,
+          &id,
+          &mut info,
+          parsed,
+          dep,
+          updates,
+        );
+      });
+      if let Some(sources) = spec.dependencies {
+        for source in sources {
+          updates.add_edge(source, id);
+        }
+      }
+    }
+    if fixed
+      && updates.edges.len() > start
+      && info
+        .exports()
+        .values_unordered()
+        .all(|e| !e.target_is_set() || e.target().len() == 1)
+    {
+      updates.fixed_names.push(id);
+    }
+    if changed {
+      updates.changed.push(id);
+    }
+    updates.merged.push(info);
+  }
+
+  // Only the nested exports reachable through these bindings can change.
+  // Reuse the bindings themselves and publish just the links that moved.
+  fn refresh_links(&self, id: ModuleIdentifier, round: &mut Round) {
+    let updates = &mut round.updates;
+    let info = self.exports_info_artifact.get_exports_info_data(&id);
+    let start = updates.links.len();
+    for export in info
+      .exports()
+      .values_unordered()
+      .filter(|e| e.target_is_set())
+    {
+      let (target, source) = find_target_exports_info(
         self.mg,
         self.exports_info_artifact,
-        &module_id,
-        dep_id,
-        &spec,
-        &mut exports_info,
-        &mut updates.dependencies,
+        info.id(),
+        export,
+        Some(&mut round.resolved),
       );
+      if let Some(source) = source {
+        updates.add_edge(source, id);
+      }
+      if export.exports_info() != target {
+        updates.links.push((
+          info.id(),
+          export.name().expect("named reexport").clone(),
+          target,
+        ));
+      }
     }
-    updates.merged.push((module_id, changed, exports_info));
+    if start != updates.links.len() {
+      updates.changed.push(id);
+    }
   }
 }
 
-type DependencyExportsSpec = (DependencyId, ExportsSpec);
-
-#[derive(Default)]
-struct ExportUpdates {
-  merged: Vec<(ModuleIdentifier, bool, ExportsInfoData)>,
-  nested: Vec<(ModuleIdentifier, Box<[DependencyExportsSpec]>)>,
-  dependencies: Vec<(ModuleIdentifier, ModuleIdentifier)>,
+struct LocalExport {
+  module: ModuleIdentifier,
+  name: Atom,
+  inlinable: Option<EvaluatedInlinableValue>,
+  this_free: bool,
+  can_mangle: Option<bool>,
+  terminal_binding: bool,
 }
 
-/// Used for reducing nums of params
+type Spec = (DependencyId, ExportsSpec);
+type Link = (Option<ExportsInfo>, Option<ModuleIdentifier>);
+
+// Drop scratch space on the worker before collecting the pending writes.
+#[derive(Default)]
+struct Round {
+  specs: Vec<Spec>,
+  resolved: FxHashMap<ExportInfo, Link>,
+  updates: Updates,
+}
+
+#[derive(Default)]
+struct Updates {
+  locals: Vec<LocalExport>,
+  merged: Vec<ExportsInfoData>,
+  nested: Vec<(ModuleIdentifier, Vec<Spec>)>,
+  links: Vec<(ExportsInfo, Atom, Option<ExportsInfo>)>,
+  fixed_names: Vec<ModuleIdentifier>,
+  changed: Vec<ModuleIdentifier>,
+  edges: Vec<(ModuleIdentifier, ModuleIdentifier)>,
+}
+
+impl Updates {
+  fn add_edge(&mut self, source: ModuleIdentifier, consumer: ModuleIdentifier) {
+    let edge = (source, consumer);
+    if self.edges.last() != Some(&edge) {
+      self.edges.push(edge);
+    }
+  }
+}
+
+/// Defaults inherited by the individual names of one export spec.
 #[derive(Debug, Clone)]
 pub struct DefaultExportInfo<'a> {
   can_mangle: Option<bool>,
@@ -246,244 +398,90 @@ impl Plugin for FlagDependencyExportsPlugin {
   }
 }
 
-/// Fill the reusable buffer and return whether the module needs a nested merge.
-fn collect_module_exports_specs(
-  module_id: &ModuleIdentifier,
-  mg: &ModuleGraph,
-  mg_cache: &ModuleGraphCacheArtifact,
-  exports_info_artifact: &ExportsInfoArtifact,
-  specs: &mut Vec<DependencyExportsSpec>,
-) -> bool {
-  let Some(mgm) = mg.module_graph_module_by_identifier(module_id) else {
-    return false;
-  };
-  let all_dependencies = mgm.all_dependencies();
-
-  // The first star has no preceding stars, so a module needs at least three
-  // stars to query the same assignment table more than once.
-  let mut capacity = all_dependencies.len();
-  let mut share_star_assignments = false;
-  if all_dependencies.len() > 2
-    && let Some(module) = mg.module_by_identifier(module_id)
-  {
-    let info = module.build_info();
-    let stars = info.all_star_exports.len();
-    share_star_assignments = stars > 2;
-    // Default export expressions aren't counted in esm_named_exports. Reserve at least
-    // one slot for default-only modules and let the vector grow for mixed exports.
-    let esm_exports = info.esm_named_exports.len() + stars;
-    if module.build_meta().esm() {
-      capacity = capacity.min(esm_exports.max(1));
+/// Initialize the module-wide fields before merging individual names.
+fn prepare_exports<'a>(
+  info: &mut ExportsInfoData,
+  dep: DependencyId,
+  spec: &'a ExportsSpec,
+) -> (DefaultExportInfo<'a>, bool) {
+  if let Some(hidden) = &spec.hide_export {
+    for name in hidden {
+      info.ensure_owned_export_info(name).unset_target(&dep);
     }
   }
-  let star_assignments = OnceCell::new();
-  let mut has_nested_exports = false;
-  // Nested modules often have just one spec and hand off their buffer.
-  specs.reserve_exact(capacity);
-  for id in all_dependencies.iter().copied() {
-    let dependency = mg.dependency_by_id(&id);
-    let exports_spec = if share_star_assignments
-      && let Some(star) = dependency.downcast_ref::<ESMExportImportedSpecifierDependency>()
-      && star.name.is_none()
-    {
-      star.get_exports_with_star_assignments(mg, mg_cache, exports_info_artifact, &star_assignments)
-    } else {
-      dependency.get_exports(mg, mg_cache, exports_info_artifact)
-    };
-    let Some(exports_spec) = exports_spec else {
-      continue;
-    };
-    has_nested_exports |= exports_spec.has_nested_exports();
-    specs.push((id, exports_spec));
-  }
-  has_nested_exports
+  let defaults = DefaultExportInfo {
+    can_mangle: spec.can_mangle,
+    terminal_binding: spec.terminal_binding.unwrap_or_default(),
+    from: spec.from.as_ref(),
+    priority: spec.priority,
+  };
+  let from = spec.from.as_ref().map(|_| dep);
+  let changed = matches!(spec.exports, ExportsOfExportsSpec::UnknownExports)
+    && info.set_unknown_exports_provided(
+      spec.can_mangle.unwrap_or_default(),
+      spec.exclude_exports.as_ref(),
+      from,
+      from,
+      spec.priority,
+    );
+  (defaults, changed)
 }
 
-/// Merge exports specs to exports info data
-/// and also collect the dependencies
-/// which will be used to backtrack when target exports info is changed
+fn for_each_export<'a>(
+  spec: &'a ExportsSpec,
+  defaults: &'a DefaultExportInfo<'a>,
+  mut visit: impl FnMut(ParsedExportSpec<'a>),
+) {
+  match &spec.exports {
+    ExportsOfExportsSpec::Names(names) => {
+      for name in names {
+        visit(ParsedExportSpec::new(name, defaults));
+      }
+    }
+    ExportsOfExportsSpec::Single {
+      name,
+      inlinable,
+      this_free,
+    } => {
+      visit(ParsedExportSpec::single(
+        name,
+        inlinable.as_ref(),
+        *this_free,
+        defaults,
+      ));
+    }
+    ExportsOfExportsSpec::NoExports | ExportsOfExportsSpec::UnknownExports => {}
+  }
+}
+
+/// Apply a spec that may allocate or update nested exports in the artifact.
 pub fn process_exports_spec(
   mg: &ModuleGraph,
   exports_info_artifact: &mut ExportsInfoArtifact,
   module_id: &ModuleIdentifier,
   dep_id: DependencyId,
-  export_desc: &ExportsSpec,
+  spec: &ExportsSpec,
 ) -> (bool, Vec<(ModuleIdentifier, ModuleIdentifier)>) {
-  let mut changed = false;
   let mut dependencies = vec![];
-  let exports = &export_desc.exports;
-  let global_can_mangle = &export_desc.can_mangle;
-  let global_from = export_desc.from.as_ref();
-  let global_priority = &export_desc.priority;
-  let global_terminal_binding = export_desc.terminal_binding.unwrap_or(false);
-  let export_dependencies = &export_desc.dependencies;
-  if let Some(hide_export) = &export_desc.hide_export {
-    let exports_info = exports_info_artifact.get_exports_info_data_mut(module_id);
-    for name in hide_export.iter() {
-      exports_info.ensure_export_info(name);
-    }
-    for name in hide_export.iter() {
-      exports_info
-        .named_exports_mut(name)
-        .expect("should have named export")
-        .unset_target(&dep_id);
-    }
+  let info = exports_info_artifact.get_exports_info(module_id);
+  let (defaults, mut changed) =
+    prepare_exports(info.as_data_mut(exports_info_artifact), dep_id, spec);
+  for_each_export(spec, &defaults, |parsed| {
+    changed |= merge_export(
+      mg,
+      exports_info_artifact,
+      module_id,
+      info,
+      parsed,
+      &defaults,
+      dep_id,
+      &mut dependencies,
+    );
+  });
+  if let Some(sources) = &spec.dependencies {
+    dependencies.extend(sources.iter().map(|source| (*source, *module_id)));
   }
-  match exports {
-    ExportsOfExportsSpec::UnknownExports => {
-      changed |= exports_info_artifact
-        .get_exports_info_data_mut(module_id)
-        .set_unknown_exports_provided(
-          global_can_mangle.unwrap_or_default(),
-          export_desc.exclude_exports.as_ref(),
-          global_from.map(|_| dep_id),
-          global_from.map(|_| dep_id),
-          *global_priority,
-        );
-    }
-    ExportsOfExportsSpec::NoExports => {}
-    ExportsOfExportsSpec::Names(ele) => {
-      let (merge_changed, merge_dependencies) = merge_exports(
-        mg,
-        exports_info_artifact,
-        module_id,
-        exports_info_artifact.get_exports_info(module_id),
-        ele,
-        DefaultExportInfo {
-          can_mangle: *global_can_mangle,
-          terminal_binding: global_terminal_binding,
-          from: global_from,
-          priority: *global_priority,
-        },
-        dep_id,
-      );
-      changed |= merge_changed;
-      dependencies.extend(merge_dependencies);
-    }
-    ExportsOfExportsSpec::Single {
-      name,
-      inlinable,
-      this_free,
-    } => {
-      let global_export_info = DefaultExportInfo {
-        can_mangle: *global_can_mangle,
-        terminal_binding: global_terminal_binding,
-        from: global_from,
-        priority: *global_priority,
-      };
-      let parsed =
-        ParsedExportSpec::single(name, inlinable.as_ref(), *this_free, &global_export_info);
-      changed |= merge_export(
-        mg,
-        exports_info_artifact,
-        module_id,
-        exports_info_artifact.get_exports_info(module_id),
-        parsed,
-        &global_export_info,
-        dep_id,
-        &mut dependencies,
-      );
-    }
-  }
-
-  if let Some(export_dependencies) = export_dependencies {
-    for export_dep in export_dependencies {
-      dependencies.push((*export_dep, *module_id));
-    }
-  }
-
   (changed, dependencies)
-}
-
-/// Merge exports specs to exports info data
-/// and also collect the dependencies
-/// which will be used to backtrack when target exports info is changed
-/// This method is used for the case that the exports info data will not be nested modified
-/// that means this exports info can be modified parallelly
-fn process_exports_spec_without_nested(
-  mg: &ModuleGraph,
-  exports_info_artifact: &ExportsInfoArtifact,
-  module_id: &ModuleIdentifier,
-  dep_id: DependencyId,
-  export_desc: &ExportsSpec,
-  exports_info: &mut ExportsInfoData,
-  dependencies: &mut Vec<(ModuleIdentifier, ModuleIdentifier)>,
-) -> bool {
-  let mut changed = false;
-
-  let exports = &export_desc.exports;
-  let global_can_mangle = &export_desc.can_mangle;
-  let global_from = export_desc.from.as_ref();
-  let global_priority = &export_desc.priority;
-  let global_terminal_binding = export_desc.terminal_binding.unwrap_or(false);
-  let export_dependencies = &export_desc.dependencies;
-  if let Some(hide_export) = &export_desc.hide_export {
-    for name in hide_export.iter() {
-      exports_info
-        .ensure_owned_export_info(name)
-        .unset_target(&dep_id);
-    }
-  }
-  match exports {
-    ExportsOfExportsSpec::UnknownExports => {
-      changed |= exports_info.set_unknown_exports_provided(
-        global_can_mangle.unwrap_or_default(),
-        export_desc.exclude_exports.as_ref(),
-        global_from.map(|_| dep_id),
-        global_from.map(|_| dep_id),
-        *global_priority,
-      );
-    }
-    ExportsOfExportsSpec::NoExports => {}
-    ExportsOfExportsSpec::Names(ele) => {
-      changed |= merge_exports_without_nested(
-        mg,
-        exports_info_artifact,
-        module_id,
-        exports_info,
-        ele,
-        DefaultExportInfo {
-          can_mangle: *global_can_mangle,
-          terminal_binding: global_terminal_binding,
-          from: global_from,
-          priority: *global_priority,
-        },
-        dep_id,
-        dependencies,
-      );
-    }
-    ExportsOfExportsSpec::Single {
-      name,
-      inlinable,
-      this_free,
-    } => {
-      let global_export_info = DefaultExportInfo {
-        can_mangle: *global_can_mangle,
-        terminal_binding: global_terminal_binding,
-        from: global_from,
-        priority: *global_priority,
-      };
-      let parsed =
-        ParsedExportSpec::single(name, inlinable.as_ref(), *this_free, &global_export_info);
-      changed |= merge_export_without_nested(
-        mg,
-        exports_info_artifact,
-        module_id,
-        exports_info,
-        parsed,
-        dep_id,
-        dependencies,
-      );
-    }
-  }
-
-  if let Some(export_dependencies) = export_dependencies {
-    for export_dep in export_dependencies {
-      dependencies.push((*export_dep, *module_id));
-    }
-  }
-
-  changed
 }
 
 struct ParsedExportSpec<'a> {
@@ -559,37 +557,6 @@ impl<'a> ParsedExportSpec<'a> {
   }
 }
 
-/// Do merging of exports info and create export infos from export specs
-///
-/// This method is used for the case that the exports info data will not be nested modified
-/// that means this exports info can be modified parallelly
-#[allow(clippy::too_many_arguments)]
-fn merge_exports_without_nested(
-  mg: &ModuleGraph,
-  exports_info_artifact: &ExportsInfoArtifact,
-  module_id: &ModuleIdentifier,
-  exports_info: &mut ExportsInfoData,
-  exports: &[ExportNameOrSpec],
-  global_export_info: DefaultExportInfo,
-  dep_id: DependencyId,
-  dependencies: &mut Vec<(ModuleIdentifier, ModuleIdentifier)>,
-) -> bool {
-  let mut changed = false;
-  for export_name_or_spec in exports {
-    let parsed = ParsedExportSpec::new(export_name_or_spec, &global_export_info);
-    changed |= merge_export_without_nested(
-      mg,
-      exports_info_artifact,
-      module_id,
-      exports_info,
-      parsed,
-      dep_id,
-      dependencies,
-    );
-  }
-  changed
-}
-
 fn merge_export_without_nested(
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
@@ -609,9 +576,10 @@ fn merge_export_without_nested(
     ..
   }: ParsedExportSpec<'_>,
   dep_id: DependencyId,
-  dependencies: &mut Vec<(ModuleIdentifier, ModuleIdentifier)>,
+  updates: &mut Updates,
 ) -> bool {
   let mut changed = false;
+  let owner = exports_info.id();
   let export_info = exports_info.ensure_owned_export_info(name);
   changed |= set_export_base_info(
     export_info,
@@ -633,9 +601,9 @@ fn merge_export_without_nested(
   );
 
   let (target_exports_info, target_module) =
-    get_target_exports_info(export_info, mg, exports_info_artifact);
+    find_target_exports_info(mg, exports_info_artifact, owner, export_info, None);
   if let Some(target_module) = target_module {
-    dependencies.push((target_module, *module_id));
+    updates.add_edge(target_module, *module_id);
   }
 
   if export_info.exports_info() != target_exports_info {
@@ -735,10 +703,12 @@ fn merge_export(
     name,
   );
 
-  let (target_exports_info, target_module) = get_target_exports_info(
-    export_info.as_data(exports_info_artifact),
+  let (target_exports_info, target_module) = find_target_exports_info(
     mg,
     exports_info_artifact,
+    exports_info,
+    export_info.as_data(exports_info_artifact),
+    None,
   );
   if let Some(target_module) = target_module {
     dependencies.push((target_module, *module_id));
@@ -881,4 +851,79 @@ fn set_export_target(
     }
   }
   changed
+}
+
+fn find_target_exports_info(
+  mg: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+  owner: ExportsInfo,
+  export_info: &ExportInfoData,
+  cache: Option<&mut FxHashMap<ExportInfo, Link>>,
+) -> Link {
+  if !export_info.target_is_set() {
+    return (None, None);
+  }
+
+  // A single-name chain needs only its final module and nested exports.
+  // Restart from the root for branching or implicit targets so get_target
+  // owns the cycle guard for the entire general traversal.
+  let mut current = export_info;
+  let mut visited = SsoHashSet::new();
+  let result = loop {
+    if current.target().len() != 1 {
+      break None;
+    }
+    let edge = current.target().values().next().expect("single target");
+    let Some(module) = edge
+      .dependency
+      .and_then(|dep| mg.module_identifier_by_dependency_id(&dep))
+    else {
+      break None;
+    };
+    let info = exports_info_artifact.get_exports_info_data(module);
+    let Some(path) = edge.export.as_deref() else {
+      break Some((Some(info.id()), Some(*module)));
+    };
+    let [name] = path else { break None };
+    // The root may only exist in the pending write, not in the snapshot.
+    if info.id() == owner && Some(name) == export_info.name() {
+      return (None, None);
+    }
+    let next = info.get_read_only_export_info(name);
+    if !next.target_is_set() || next.target().is_empty() {
+      break Some((next.exports_info(), Some(*module)));
+    }
+    if next.name().is_none() {
+      break None;
+    }
+    let key = next.id();
+    if let Some(link) = cache.as_ref().and_then(|memo| memo.get(&key)) {
+      break Some(*link);
+    }
+    if !visited.insert(key) {
+      return (None, None);
+    }
+    current = next;
+  };
+
+  if let Some(link) = result {
+    // Share successful suffixes only between reads of the same snapshot.
+    // A merge has a pending root that might close a different cycle.
+    if let Some(cache) = cache {
+      for key in visited {
+        cache.insert(key, link);
+      }
+    }
+    return link;
+  }
+
+  let Some(GetTargetResult::Target(target)) =
+    get_target(export_info, mg, exports_info_artifact, &|_| true)
+  else {
+    return (None, None);
+  };
+  let nested = exports_info_artifact
+    .get_exports_info_data(&target.module)
+    .get_nested_exports_info(exports_info_artifact, target.export.as_deref());
+  (nested.map(ExportsInfoData::id), Some(target.module))
 }
