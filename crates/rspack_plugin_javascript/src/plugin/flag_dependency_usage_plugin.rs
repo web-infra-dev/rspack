@@ -20,17 +20,19 @@ use rspack_hook::{plugin, plugin_hook};
 use rspack_util::queue::Queue;
 use rustc_hash::FxHashMap as HashMap;
 
-use crate::dependency::import_specifier_conditions;
+use crate::dependency::{
+  ESMImportSpecifierDependency, ReferencedExports, import_specifier_conditions,
+};
 
 type SharedRuntimeSpec = Option<Arc<RuntimeSpec>>;
 type ProcessBlockTask = (ModuleOrAsyncDependenciesBlock, SharedRuntimeSpec, bool);
-type NonNestedTask = (SharedRuntimeSpec, bool, Vec<ReferencedExport>);
+type NonNestedTask = (SharedRuntimeSpec, bool, ReferencedExports);
 type NestedTask = (
   SharedRuntimeSpec,
   bool,
   ModuleIdentifier,
   ExportsInfo,
-  Vec<ReferencedExport>,
+  ReferencedExports,
 );
 
 struct ModuleTasks {
@@ -48,7 +50,7 @@ enum ModuleOrAsyncDependenciesBlock {
 #[derive(Debug, Clone)]
 enum ProcessModuleReferencedExports {
   Map(HashMap<ReferencedExportPath, ReferencedExportFlags>),
-  ExtendRef(Vec<ReferencedExport>),
+  ExtendRef(ReferencedExports),
 }
 
 pub struct FlagDependencyUsagePluginProxy<'a> {
@@ -273,57 +275,62 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     );
     let mut map = IdentifierMap::with_capacity_and_hasher(dependencies.len(), Default::default());
 
+    let hook = &compilation
+      .plugin_driver
+      .compilation_hooks
+      .dependency_referenced_exports;
+    let has_hook = !hook.is_empty();
     for &(dep_id, module_id) in dependencies.iter() {
       let dep = module_graph.dependency_by_id(&dep_id);
-      let referenced_exports_result = get_dependency_referenced_exports(
-        dep,
-        module_graph,
-        &compilation.module_graph_cache_artifact,
-        self.exports_info_artifact,
-        runtime.as_deref(),
-      );
-
-      if !compilation
-        .plugin_driver
-        .compilation_hooks
-        .dependency_referenced_exports
-        .is_empty()
-      {
-        let _ = compilation
-          .plugin_driver
-          .compilation_hooks
-          .dependency_referenced_exports
-          .call(
-            compilation,
-            &dep_id,
-            &referenced_exports_result,
+      let referenced_exports =
+        if !has_hook && let Some(import) = dep.downcast_ref::<ESMImportSpecifierDependency>() {
+          import.referenced_exports(
+            module_graph,
+            &compilation.module_graph_cache_artifact,
+            self.exports_info_artifact,
+          )
+        } else {
+          let references = get_dependency_referenced_exports(
+            dep,
+            module_graph,
+            &compilation.module_graph_cache_artifact,
+            self.exports_info_artifact,
             runtime.as_deref(),
-            Some(module_graph),
           );
-      }
-
-      if let Some(referenced_exports) = referenced_exports_result {
-        // An active import() must evaluate its target even when no exports are
-        // read and package metadata declares the target side-effect-free.
-        let force_evaluation = matches!(
-          dep.dependency_type(),
-          DependencyType::DynamicImport
-            | DependencyType::DynamicImportEager
-            | DependencyType::DynamicImportWeak
-            | DependencyType::ContextElement(ContextTypePrefix::Import)
-        );
-        match map.entry(module_id) {
-          Entry::Occupied(mut occ) => {
-            let (old_exports, force_side_effects) = occ.get_mut();
-            *force_side_effects |= force_evaluation;
-            merge_referenced_exports(old_exports, referenced_exports);
+          if has_hook {
+            let _ = hook.call(
+              compilation,
+              &dep_id,
+              &references,
+              runtime.as_deref(),
+              Some(module_graph),
+            );
           }
-          Entry::Vacant(vac) => {
-            vac.insert((
-              ProcessModuleReferencedExports::ExtendRef(referenced_exports),
-              force_evaluation,
-            ));
-          }
+          let Some(references) = references else {
+            continue;
+          };
+          ReferencedExports::from_vec(references)
+        };
+      // An active import() must evaluate its target even when no exports are
+      // read and package metadata declares the target side-effect-free.
+      let force_evaluation = matches!(
+        dep.dependency_type(),
+        DependencyType::DynamicImport
+          | DependencyType::DynamicImportEager
+          | DependencyType::DynamicImportWeak
+          | DependencyType::ContextElement(ContextTypePrefix::Import)
+      );
+      match map.entry(module_id) {
+        Entry::Occupied(mut occ) => {
+          let (old_exports, force_side_effects) = occ.get_mut();
+          *force_side_effects |= force_evaluation;
+          merge_referenced_exports(old_exports, referenced_exports);
+        }
+        Entry::Vacant(vac) => {
+          vac.insert((
+            ProcessModuleReferencedExports::ExtendRef(referenced_exports),
+            force_evaluation,
+          ));
         }
       }
     }
@@ -375,7 +382,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       self.process_referenced_module(
         exports_info,
         module.module_identifier,
-        vec![],
+        ReferencedExports::new(),
         runtime,
         true,
         queue,
@@ -400,7 +407,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     &mut self,
     mgm_exports_info: ExportsInfo,
     module_id: ModuleIdentifier,
-    used_exports: Vec<ReferencedExport>,
+    used_exports: ReferencedExports,
     runtime: SharedRuntimeSpec,
     force_side_effects: bool,
     queue: &mut Queue<ProcessBlockTask>,
@@ -601,7 +608,7 @@ impl Plugin for FlagDependencyUsagePlugin {
 
 fn merge_referenced_exports(
   old: &mut ProcessModuleReferencedExports,
-  referenced_exports: Vec<ReferencedExport>,
+  referenced_exports: ReferencedExports,
 ) {
   if matches!(old, ProcessModuleReferencedExports::ExtendRef(v) if is_no_exports_referenced(v))
     || is_exports_object_referenced(&referenced_exports)
@@ -614,6 +621,14 @@ fn merge_referenced_exports(
   }
 
   if let ProcessModuleReferencedExports::ExtendRef(items) = old {
+    // A second mention of the same path only changes the flags. Keep the
+    // single item until we actually need a map for distinct paths.
+    if let ([prev], [next]) = (items.as_mut_slice(), referenced_exports.as_slice())
+      && prev.name == next.name
+    {
+      prev.flags.merge(next.flags);
+      return;
+    }
     *old = ProcessModuleReferencedExports::Map(
       std::mem::take(items)
         .into_iter()

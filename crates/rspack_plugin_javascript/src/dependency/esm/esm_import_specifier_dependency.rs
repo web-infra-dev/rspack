@@ -14,8 +14,8 @@ use rspack_core::{
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
   ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
   SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
-  UsedByExportsCondition, UsedName, create_exports_object_referenced, is_this_free_export,
-  property_access, should_reference_call_receiver, to_normal_comment,
+  UsedByExportsCondition, UsedName, is_this_free_export, property_access,
+  should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -205,13 +205,10 @@ impl ESMImportSpecifierDependency {
     self.extras.as_ref()?.referenced_properties.as_ref()
   }
 
-  pub fn get_referenced_exports_in_destructuring(
-    &self,
-    ids: Option<&[Atom]>,
-  ) -> Vec<ReferencedExport> {
+  fn referenced_exports_in_destructuring(&self, ids: Option<&[Atom]>) -> ReferencedExports {
     if let Some(referenced_properties) = self.destructuring_properties() {
       let prefix = ids.unwrap_or_default();
-      let mut refs = Vec::new();
+      let mut refs = ReferencedExports::new();
       referenced_properties.traverse_on_leaf(&mut |stack| {
         // Keep short paths inline. Longer paths reuse the Vec allocation.
         let name = match (prefix, stack.as_slice()) {
@@ -236,14 +233,17 @@ impl ESMImportSpecifierDependency {
     } else if let Some(v) = ids {
       // A namespace write must retain the property used by the generated access.
       let namespace_write = self.namespace_object_as_context && !self.call;
-      vec![
-        ReferencedExport::from(v)
-          .with_can_mangle(!namespace_write)
-          .with_can_inline(!self.phase.is_defer() && !namespace_write)
-          .with_ns_access(self.ns_access),
+      smallvec![
+        ReferencedExport::from(match v {
+          [name] => smallvec![name.clone()],
+          _ => ReferencedExportPath::from(v),
+        })
+        .with_can_mangle(!namespace_write)
+        .with_can_inline(!self.phase.is_defer() && !namespace_write)
+        .with_ns_access(self.ns_access),
       ]
     } else {
-      create_exports_object_referenced()
+      smallvec![ReferencedExport::default()]
     }
   }
 
@@ -371,35 +371,47 @@ impl Dependency for ESMImportSpecifierDependency {
     exports_info_artifact: &ExportsInfoArtifact,
     _runtime: Option<&RuntimeSpec>,
   ) -> Vec<ReferencedExport> {
+    self
+      .referenced_exports(module_graph, module_graph_cache, exports_info_artifact)
+      .into_vec()
+  }
+
+  fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
+    rspack_core::AffectType::True
+  }
+
+  fn forward_id(&self) -> ForwardId {
+    match self.ids.as_ref() {
+      [] => ForwardId::All,
+      [_] if self.call && self.namespace_object_as_context => ForwardId::All,
+      [first, ..] => ForwardId::Id(first.clone()),
+    }
+  }
+}
+
+/// Most imports reference exactly one path. Keep it inline through usage collection.
+pub(crate) type ReferencedExports = smallvec::SmallVec<[ReferencedExport; 1]>;
+
+impl ESMImportSpecifierDependency {
+  /// Share path resolution with the public dependency API. Only callers that
+  /// require an owned Vec need to allocate for a single reference.
+  #[inline]
+  pub(crate) fn referenced_exports(
+    &self,
+    module_graph: &ModuleGraph,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+  ) -> ReferencedExports {
     let mut ids = self.get_ids(module_graph);
     // namespace import
     if ids.is_empty() {
-      if let Some(name) = self
-        .extras
-        .as_ref()
-        .and_then(|e| e.computed_export.as_ref())
-        && let Some(this_free) = self.computed_export_this_free(
-          name,
-          module_graph,
-          module_graph_cache,
-          exports_info_artifact,
-        )
-        && (!self.namespace_object_as_context || this_free)
-      {
-        return vec![
-          ReferencedExport::from(name)
-            .with_can_mangle(false)
-            .with_can_inline(false)
-            .with_ns_access(true),
-        ];
-      }
-      return self.get_referenced_exports_in_destructuring(None);
+      return self.namespace_references(module_graph, module_graph_cache, exports_info_artifact);
     }
 
     // Only default imports and calls with a receiver depend on the target's exports type.
     let is_default = ids[0] == "default";
     if !is_default && (!self.call || self.direct_import) {
-      return self.get_referenced_exports_in_destructuring(Some(ids));
+      return self.referenced_exports_in_destructuring(Some(ids));
     }
 
     let module = module_graph
@@ -423,12 +435,12 @@ impl Dependency for ESMImportSpecifierDependency {
       match exports_type {
         ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
           if ids.len() == 1 {
-            return self.get_referenced_exports_in_destructuring(None);
+            return self.referenced_exports_in_destructuring(None);
           }
           ids = &ids[1..];
         }
         ExportsType::Dynamic => {
-          return create_exports_object_referenced();
+          return smallvec![ReferencedExport::default()];
         }
         _ => {}
       }
@@ -447,22 +459,10 @@ impl Dependency for ESMImportSpecifierDependency {
       // remove last one
       ids = &ids[..ids.len().saturating_sub(1)];
       if ids.is_empty() {
-        return create_exports_object_referenced();
+        return smallvec![ReferencedExport::default()];
       }
     }
-    self.get_referenced_exports_in_destructuring(Some(ids))
-  }
-
-  fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
-    rspack_core::AffectType::True
-  }
-
-  fn forward_id(&self) -> ForwardId {
-    match self.ids.as_ref() {
-      [] => ForwardId::All,
-      [_] if self.call && self.namespace_object_as_context => ForwardId::All,
-      [first, ..] => ForwardId::Id(first.clone()),
-    }
+    self.referenced_exports_in_destructuring(Some(ids))
   }
 }
 
@@ -523,6 +523,43 @@ impl DependencyCodeGeneration for ESMImportSpecifierDependency {
 
   fn dependency_template(&self) -> Option<DependencyTemplateType> {
     Some(ESMImportSpecifierDependencyTemplate::template_type())
+  }
+}
+
+impl ESMImportSpecifierDependency {
+  pub fn get_referenced_exports_in_destructuring(
+    &self,
+    ids: Option<&[Atom]>,
+  ) -> Vec<ReferencedExport> {
+    self.referenced_exports_in_destructuring(ids).into_vec()
+  }
+
+  fn namespace_references(
+    &self,
+    module_graph: &ModuleGraph,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+  ) -> ReferencedExports {
+    if let Some(name) = self
+      .extras
+      .as_ref()
+      .and_then(|e| e.computed_export.as_ref())
+      && let Some(this_free) = self.computed_export_this_free(
+        name,
+        module_graph,
+        module_graph_cache,
+        exports_info_artifact,
+      )
+      && (!self.namespace_object_as_context || this_free)
+    {
+      return smallvec![
+        ReferencedExport::from(name)
+          .with_can_mangle(false)
+          .with_can_inline(false)
+          .with_ns_access(true),
+      ];
+    }
+    self.referenced_exports_in_destructuring(None)
   }
 }
 
