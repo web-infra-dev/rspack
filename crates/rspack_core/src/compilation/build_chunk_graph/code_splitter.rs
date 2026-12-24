@@ -745,13 +745,13 @@ impl CodeSplitter {
 
     let mut modules = vec![];
     let options = &entry_data.options;
-    let dependencies = [
-      compilation.global_entry.dependencies.clone(),
-      entry_data.dependencies.clone(),
-    ]
-    .concat();
-    let requests = dependencies
+    let dependencies = compilation
+      .global_entry
+      .dependencies
       .iter()
+      .chain(&entry_data.dependencies);
+    let requests = dependencies
+      .clone()
       .map(|dep_id| {
         let module_graph = compilation.get_module_graph();
         let dep = module_graph.dependency_by_id(dep_id);
@@ -763,7 +763,6 @@ impl CodeSplitter {
       })
       .collect::<Vec<_>>();
     let module_identifiers = dependencies
-      .iter()
       .filter_map(|dep| {
         compilation
           .get_module_graph()
@@ -1759,14 +1758,10 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .chunk_group_by_ukey
       .expect_get_mut(&cgi.chunk_group);
 
-    #[allow(clippy::map_entry)]
-    if !chunk_group
-      .module_post_order_indices
-      .contains_key(&item.module)
+    let next = chunk_group.next_post_order_index;
+    if let hash_map::Entry::Vacant(entry) = chunk_group.module_post_order_indices.entry(item.module)
     {
-      chunk_group
-        .module_post_order_indices
-        .insert(item.module, chunk_group.next_post_order_index);
+      entry.insert(next);
       chunk_group.next_post_order_index += 1;
     }
 
@@ -2918,7 +2913,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     }
 
     let mut prepared_blocks_map = DependenciesBlockIdentifierMap::with_capacity_and_hasher(
-      all_modules.len(),
+      mg.blocks().len().min(all_modules.len()),
       Default::default(),
     );
     let mut record_blocks = |parent, blocks: &[AsyncDependenciesBlockRef]| {
@@ -2927,8 +2922,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       }
     };
 
-    for &id in all_modules {
-      let module = mg.module_by_identifier(&id).expect("should have module");
+    for (&id, module) in mg.modules() {
       record_blocks(id.into(), module.get_blocks());
     }
 

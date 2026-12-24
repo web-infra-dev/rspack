@@ -25,6 +25,9 @@ pub struct ChunkGraph {
 impl ChunkGraph {
   pub fn is_entry_module(&self, module_id: &ModuleIdentifier) -> bool {
     let cgm = self.expect_chunk_graph_module(*module_id);
-    !cgm.entry_in_chunks.is_empty()
+    cgm
+      .extras
+      .as_ref()
+      .is_some_and(|extras| !extras.entry_in_chunks.is_empty())
   }
 }

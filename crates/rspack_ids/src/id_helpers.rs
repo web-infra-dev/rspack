@@ -15,7 +15,8 @@ use rspack_core::{
   Chunk, ChunkByUkey, ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkKind,
   ChunkNamedIdArtifact, ChunkUkey, Compilation, CompilerId, DependencyLocation,
   ExportsInfoArtifact, ExternalModule, Module, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ModuleIdsArtifact, ModuleRef, SideEffectsStateArtifact, compare_runtime,
+  ModuleIdentifier, ModuleIdsArtifact, ModuleRef, SideEffectsStateArtifact,
+  chunk_graph_chunk::ChunkId, compare_runtime,
 };
 use rspack_error::{Result, error};
 use rspack_util::{
@@ -312,7 +313,7 @@ pub fn get_short_chunk_name(
   side_effects_state_artifact: &SideEffectsStateArtifact,
   named_chunk_ids_artifact: &ChunkNamedIdArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> String {
+) -> ChunkId {
   if let Some(name) = named_chunk_ids_artifact
     .chunk_short_names
     .get(&chunk.ukey())
@@ -352,7 +353,7 @@ pub fn get_short_chunk_name(
     .filter(|id| !id.is_empty())
     .join(delimiter);
 
-  shorten_long_string(chunk_name, delimiter)
+  shorten_long_string(chunk_name, delimiter).into()
 }
 
 pub fn shorten_long_string(string: String, delimiter: &str) -> String {
@@ -379,7 +380,7 @@ pub fn get_long_chunk_name(
   side_effects_state_artifact: &SideEffectsStateArtifact,
   named_chunk_ids_artifact: &ChunkNamedIdArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> String {
+) -> ChunkId {
   if let Some(name) = named_chunk_ids_artifact.chunk_long_names.get(&chunk.ukey()) {
     return name.clone();
   }
@@ -418,7 +419,7 @@ pub fn get_long_chunk_name(
     id_name_hints.join(delimiter)
   };
 
-  shorten_long_string(chunk_name, delimiter)
+  shorten_long_string(chunk_name, delimiter).into()
 }
 
 #[allow(clippy::too_many_arguments)]

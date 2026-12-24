@@ -54,7 +54,7 @@ async fn code_generation_pass_impl(compilation: &mut Compilation) -> Result<()> 
       modules.len(),
       compilation.get_module_graph().modules_len()
     ));
-    modules
+    modules.into_iter().collect()
   } else {
     *compilation.code_generation_results = Default::default();
     compilation
@@ -80,24 +80,21 @@ async fn code_generation_pass_impl(compilation: &mut Compilation) -> Result<()> 
 }
 
 #[instrument("Compilation:code_generation",target=TRACING_BENCH_TARGET, skip_all)]
-pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierSet) -> Result<()> {
+pub async fn code_generation(
+  compilation: &mut Compilation,
+  mut no_codegen_dependencies_modules: Vec<ModuleIdentifier>,
+) -> Result<()> {
   let module_graph = compilation.get_module_graph();
-  let mut no_codegen_dependencies_modules = Vec::new();
-  let mut has_codegen_dependencies_modules = Vec::new();
-  for module_identifier in modules {
-    let module = module_graph
-      .module_by_identifier(&module_identifier)
-      .expect("should have module");
-    if module
-      .build_result()
-      .code_generation_dependencies
-      .is_empty()
-    {
-      no_codegen_dependencies_modules.push(module_identifier);
-    } else {
-      has_codegen_dependencies_modules.push(module_identifier);
-    }
-  }
+  let has_codegen_dependencies_modules = no_codegen_dependencies_modules
+    .extract_if(.., |id| {
+      !module_graph
+        .module_by_identifier(id)
+        .expect("should have module")
+        .build_result()
+        .code_generation_dependencies
+        .is_empty()
+    })
+    .collect();
 
   code_generation_modules(compilation, no_codegen_dependencies_modules).await?;
   code_generation_modules(compilation, has_codegen_dependencies_modules).await
