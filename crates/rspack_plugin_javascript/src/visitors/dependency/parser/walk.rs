@@ -8,7 +8,7 @@ use swc_next_ecma_ast::*;
 
 use super::{
   AllowedMemberTypes, CallHooksName, ExpressionExpressionInfo, JavascriptParser,
-  MemberExpressionInfo, PatRef, RootName, TopLevelScope,
+  MemberExpressionInfo, PatRef, RootName, StatementPath, TopLevelScope,
   estree::{
     ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
     formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
@@ -246,9 +246,10 @@ impl<'parser> JavascriptParser<'parser> {
           // This is a bit different with webpack, so we can easily implement is_statement_level_expression
           // we didn't use pre_statement here like usual, this is referenced from walk_sequence_expression, which did the similar
           let old = parser.statement_path.pop().expect("should in statement");
-          parser
-            .statement_path
-            .push(stmt.expression(parser.ast.ast).span(parser.ast.ast).into());
+          parser.statement_path.push(StatementPath {
+            span: stmt.expression(parser.ast.ast).span(parser.ast.ast),
+            start: old.start,
+          });
           parser.walk_expression_statement(stmt);
           parser.statement_path.pop();
           parser.statement_path.push(old);
@@ -990,7 +991,11 @@ impl<'parser> JavascriptParser<'parser> {
     {
       let prev = self.prev_statement;
       for expression in ast.nodes(expressions) {
-        self.statement_path.push(expression.span(ast).into());
+        // Only the first expression can be at the start of the statement.
+        self.statement_path.push(StatementPath {
+          span: expression.span(ast),
+          start: old.start,
+        });
         self.walk_expression(expression);
         self.prev_statement = self.statement_path.pop();
       }
@@ -1556,8 +1561,11 @@ impl<'parser> JavascriptParser<'parser> {
       this.pre_walk_statements(statements);
       this.prev_statement = prev;
       this.block_pre_walk_statements(statements);
-      this.prev_statement = prev;
+      // A directive is not in `statements`, but it precedes the first one.
+      let directive = ast.nodes(body.directives(ast)).last();
+      this.prev_statement = directive.map(|it| it.span(ast).into()).or(prev);
       this.walk_statements(statements);
+      this.prev_statement = prev;
     });
   }
 

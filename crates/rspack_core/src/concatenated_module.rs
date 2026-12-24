@@ -2499,6 +2499,9 @@ impl ConcatenatedModule {
     if wrap {
       reference.push(')');
     }
+    if asi_safe == Some(false) && reference.starts_with('(') {
+      reference.insert(0, ';');
+    }
 
     FinalNameResult {
       name: reference,
