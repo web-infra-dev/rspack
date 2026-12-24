@@ -31,7 +31,7 @@ catalog:
   '@microsoft/api-extractor': '^7.61.1'
   '@module-federation/runtime-tools': '2.9.7'
   '@napi-rs/cli': '3.10.12'
-  '@napi-rs/wasm-runtime': '1.2.7'
+  '@napi-rs/wasm-runtime': '1.3.1'
   '@prefresh/core': '1.5.11'
   '@prefresh/utils': '1.2.1'
   '@rsbuild/plugin-node-polyfill': '^1.4.6'
