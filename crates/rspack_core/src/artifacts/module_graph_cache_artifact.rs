@@ -12,6 +12,7 @@ use get_exports_type::*;
 use get_mode::*;
 use get_side_effects_connection_state::*;
 use module_graph_hash::*;
+use rspack_collections::IdentifierSet;
 use rspack_intern::{Atom, IndexAtomMap};
 use rspack_util::fx_hash::FxDashMap;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -31,6 +32,7 @@ pub struct ModuleGraphCacheArtifactInner {
   freezed: AtomicBool,
   get_mode_cache: GetModeCache,
   determine_export_assignments_cache: DetermineExportAssignmentsCache,
+  star_export_cycles: OnceLock<IdentifierSet>,
   get_exports_type_cache: GetExportsTypeCache,
   esm_export_this_free: OnceLock<FxDashMap<ExportInfo, Option<bool>>>,
   get_side_effects_connection_state_cache: GetSideEffectsConnectionStateCache,
@@ -108,6 +110,15 @@ impl ModuleGraphCacheArtifactInner {
         value
       }
     }
+  }
+
+  // Declared star edges stay fixed across export analysis rounds, even while
+  // export assignments are still changing and their cache is disabled.
+  pub fn cached_star_export_cycles(
+    &self,
+    compute: impl FnOnce() -> IdentifierSet,
+  ) -> &IdentifierSet {
+    self.star_export_cycles.get_or_init(compute)
   }
 
   pub fn cached_determine_export_assignments<F: FnOnce() -> DetermineExportAssignmentsValue>(

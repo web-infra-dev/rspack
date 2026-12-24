@@ -6,11 +6,12 @@ use std::{
 };
 
 use indexmap::IndexMap;
+use petgraph::{algo::kosaraju_scc, graph::DiGraph};
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsOption, AsPreset, AsVec},
 };
-use rspack_collections::{IdentifierMap, SsoHashSet};
+use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
   AsContextDependency, ChunkGraph, ConditionalInitFragment, ConnectionState, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
@@ -509,8 +510,15 @@ impl ESMExportImportedSpecifierDependency {
       return None;
     }
     debug_assert_eq!(dependencies[index], self.id);
-    let compute =
-      || determine_export_assignments(module_graph, exports_info_artifact, parent, dependencies);
+    let compute = || {
+      determine_export_assignments(
+        module_graph,
+        module_graph_cache,
+        exports_info_artifact,
+        parent,
+        dependencies,
+      )
+    };
     let assignments = match shared_star_assignments {
       Some(assignments) => assignments.get_or_init(compute).clone(),
       None => module_graph_cache.cached_determine_export_assignments(parent, compute),
@@ -1662,6 +1670,7 @@ impl AsContextDependency for ESMExportImportedSpecifierDependency {}
 
 fn determine_export_assignments(
   module_graph: &ModuleGraph,
+  module_graph_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
   parent: ModuleIdentifier,
   dependencies: &[DependencyId],
@@ -1706,8 +1715,11 @@ fn determine_export_assignments(
     dependency_indices.push(assignments.len());
   }
 
-  // Avoid walking the same acyclic barrel once per duplicate name.
-  if duplicates.is_empty() || !has_reexport_cycle(module_graph, parent, dependencies) {
+  if duplicates.is_empty()
+    || !module_graph_cache
+      .cached_star_export_cycles(|| star_export_cycles(module_graph))
+      .contains(&parent)
+  {
     return Arc::new((assignments, dependency_indices));
   }
   for (name, providers) in duplicates {
@@ -1725,25 +1737,28 @@ fn determine_export_assignments(
   Arc::new((assignments, dependency_indices))
 }
 
-fn has_reexport_cycle(
-  module_graph: &ModuleGraph,
-  parent: ModuleIdentifier,
-  dependencies: &[DependencyId],
-) -> bool {
-  let mut stack = dependencies.to_vec();
-  let mut visited = SsoHashSet::new();
-  while let Some(dep) = stack.pop() {
-    let Some(module) = module_graph.get_module_by_dependency_id(&dep) else {
-      continue;
-    };
-    if module.identifier() == parent {
-      return true;
-    }
-    if visited.insert(module.identifier()) {
-      stack.extend_from_slice(&module.build_info().all_star_exports);
+/// Use the original star edges, before side-effect optimization skips barrels.
+/// Kosaraju's two iterative passes also handle deep chains without recursion.
+fn star_export_cycles(module_graph: &ModuleGraph) -> IdentifierSet {
+  let mut stars = DiGraph::new();
+  let mut nodes = IdentifierMap::default();
+  for (&id, module) in module_graph.modules() {
+    for dep in &module.build_info().all_star_exports {
+      if let Some(&target) = module_graph.get_resolved_module(dep) {
+        let from = *nodes.entry(id).or_insert_with(|| stars.add_node(id));
+        let to = *nodes
+          .entry(target)
+          .or_insert_with(|| stars.add_node(target));
+        stars.add_edge(from, to, ());
+      }
     }
   }
-  false
+  kosaraju_scc(&stars)
+    .into_iter()
+    .filter(|group| group.len() > 1 || stars.contains_edge(group[0], group[0]))
+    .flatten()
+    .map(|node| stars[node])
+    .collect()
 }
 
 /// Follow declared stars instead of the targets being computed by finishModules.

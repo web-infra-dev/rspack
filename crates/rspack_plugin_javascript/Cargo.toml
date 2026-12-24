@@ -19,6 +19,7 @@ indexmap               = { workspace = true }
 itertools              = { workspace = true }
 memchr                 = { workspace = true }
 num-bigint             = { workspace = true }
+petgraph               = { workspace = true }
 rayon                  = { workspace = true }
 regex                  = { workspace = true }
 regress                = { workspace = true }
