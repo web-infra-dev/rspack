@@ -490,21 +490,7 @@ fn handle_dir_self_removed(
     engine.apply_effects(effects);
     flush_and_dispatch(engine, on_error);
   } else {
-    dw.is_symlink_dir = is_symlink_dir;
-    if let Some(old_os_id) = dw.os_watch.take() {
-      engine.event_source.release(old_os_id);
-    }
-    let new_os_id = engine.event_source.acquire(dir_id, dir_path.clone());
-    dw.os_watch = Some(new_os_id);
-    for rec in dw.files.values_mut() {
-      rec.reported = crate::time::ReportedBaseline::Unknown;
-    }
-    dw.replaced_on_disk = true;
-    engine.sync_parent_guard(dir_id);
-    if engine.follow_symlinks {
-      engine.mark_dirty_rebinds_under(&dir_path);
-    }
-    engine.schedule_scan(dir_id, ScanMode::Incremental);
+    engine.refresh_replaced_dir_subtree(dir_id, is_symlink_dir);
     flush_and_dispatch(engine, on_error);
   }
 }

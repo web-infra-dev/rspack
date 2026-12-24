@@ -20,7 +20,7 @@ use rspack_watcher::{
   testing::{DirectoryAnalyzer, dir_symlink_guard_state, setup_test_fs_accuracy},
 };
 use tokio::{
-  sync::Notify,
+  sync::{Notify, RwLock},
   time::{Instant, sleep, timeout},
 };
 
@@ -89,6 +89,13 @@ fn snapshot_entry(entries: &TimeInfoEntries, path: &Path) -> Option<TimeInfoEntr
     .map(|(_, entry)| entry.clone())
 }
 
+fn is_present(entries: &TimeInfoEntries, path: &Path) -> bool {
+  matches!(
+    snapshot_entry(entries, path),
+    Some(entry) if !matches!(entry, TimeInfoEntry::Null)
+  )
+}
+
 fn gated_ignored(
   target_path: &Path,
 ) -> (FsWatcherIgnored, Arc<AtomicBool>, Arc<Notify>, Arc<Notify>) {
@@ -132,12 +139,13 @@ async fn real_dir_replaced_with_symlink_attaches_parent_guard_and_reports_unlink
   let ctx = root.join("parent/ctx");
   let target = root.join("external_target");
   let old = root.join("ctx.old");
-  let from_target = ctx.join("from_target.js");
+  let sub_old = ctx.join("sub/old.js");
+  let sub_new = ctx.join("sub/new.js");
 
-  fs::create_dir_all(&ctx).expect("create ctx");
-  fs::write(ctx.join("orig.js"), "orig").expect("write orig.js");
-  fs::create_dir_all(&target).expect("create target");
-  fs::write(target.join("from_target.js"), "target").expect("write from_target.js");
+  fs::create_dir_all(ctx.join("sub")).expect("create ctx/sub");
+  fs::write(&sub_old, "orig").expect("write sub/old.js");
+  fs::create_dir_all(target.join("sub")).expect("create target/sub");
+  fs::write(target.join("sub/new.js"), "target").expect("write target/sub/new.js");
 
   let (ignored, gate_armed, entered, release) = gated_ignored(&ctx);
   let watcher = FsWatcher::new(
@@ -164,6 +172,7 @@ async fn real_dir_replaced_with_symlink_attaches_parent_guard_and_reports_unlink
     dir_symlink_guard_state(&watcher, &intern(&ctx)),
     Some((false, false))
   );
+  assert!(is_present(&watcher.collect_time_info_entries().0, &sub_old));
 
   // Hold `DirSelfRemoved` until the symlink is on disk to exercise the in-place replacement branch.
   gate_armed.store(true, Ordering::SeqCst);
@@ -176,15 +185,34 @@ async fn real_dir_replaced_with_symlink_attaches_parent_guard_and_reports_unlink
 
   wait_until(
     || {
+      let (files, _) = watcher.collect_time_info_entries();
       dir_symlink_guard_state(&watcher, &intern(&ctx)) == Some((true, true))
-        && snapshot_entry(&watcher.collect_time_info_entries().0, &from_target).is_some()
+        && is_present(&files, &sub_new)
+        && !is_present(&files, &sub_old)
     },
-    "replaced symlink dir to attach ParentGuard and scan target",
+    "replaced symlink dir to attach ParentGuard and rescan sub/new.js",
   )
   .await;
 
   sleep(Duration::from_millis(250)).await;
   recorder.clear();
+
+  // Edits inside the new symlinked subdir must notify; edits to the moved-away dir stay quiet.
+  fs::write(&sub_new, "edited-new").expect("edit sub/new.js");
+  wait_until(
+    || recorder.has_changed(&ctx),
+    "edit in symlinked sub/new.js",
+  )
+  .await;
+  sleep(Duration::from_millis(250)).await;
+  recorder.clear();
+
+  fs::write(old.join("sub/old.js"), "edited-old").expect("edit moved-away old.js");
+  sleep(Duration::from_millis(350)).await;
+  assert!(
+    !recorder.has_changed(&ctx),
+    "moved-away directory must no longer trigger changes on ctx"
+  );
 
   // Delete only the symlink while `target` remains intact.
   fs::remove_file(&ctx).expect("unlink symlink ctx");
@@ -213,21 +241,37 @@ async fn symlink_dir_replaced_with_real_dir_releases_parent_guard() {
     .assert_utf8();
   let parent = root.join("parent");
   let ctx = parent.join("ctx");
-  let target = root.join("external_target");
-  let real_file = ctx.join("real.js");
+  let target = root.join("old");
+  let staged = root.join("stage");
+  let sub_old = ctx.join("sub/old.js");
+  let sub_new = ctx.join("sub/new.js");
 
   fs::create_dir_all(&parent).expect("create parent");
-  fs::create_dir_all(&target).expect("create target");
-  fs::write(target.join("from_target.js"), "target").expect("write from_target.js");
+  fs::create_dir_all(target.join("sub")).expect("create old/sub");
+  fs::write(target.join("sub/old.js"), "old").expect("write old/sub/old.js");
+  fs::create_dir_all(staged.join("sub")).expect("create stage/sub");
+  fs::write(staged.join("sub/new.js"), "new").expect("write stage/sub/new.js");
   symlink(&target, &ctx).expect("create symlink ctx");
+
+  let gate = Arc::new(RwLock::new(()));
+  let ignored = FsWatcherIgnored::Function(Arc::new({
+    let gate = Arc::clone(&gate);
+    move |_| {
+      let gate = Arc::clone(&gate);
+      Box::pin(async move {
+        let _read = gate.read().await;
+        false
+      })
+    }
+  }));
 
   let watcher = FsWatcher::new(
     FsWatcherOptions {
-      aggregate_timeout: Some(100),
+      aggregate_timeout: Some(50),
       follow_symlinks: false,
       ..Default::default()
     },
-    FsWatcherIgnored::None,
+    ignored,
   );
   let recorder = BatchRecorder::default();
   watcher
@@ -245,32 +289,142 @@ async fn symlink_dir_replaced_with_real_dir_releases_parent_guard() {
     dir_symlink_guard_state(&watcher, &intern(&ctx)),
     Some((true, true))
   );
+  assert!(is_present(&watcher.collect_time_info_entries().0, &sub_old));
 
+  // Let both parent and self removal handlers observe the completed replacement.
+  let held = gate.write().await;
   fs::remove_file(&ctx).expect("unlink symlink ctx");
-  fs::create_dir(&ctx).expect("create real dir ctx");
-  fs::write(&real_file, "v1").expect("write real.js");
+  fs::rename(&staged, &ctx).expect("move staged real dir into ctx");
+  sleep(Duration::from_millis(100)).await;
+  drop(held);
 
   wait_until(
     || {
+      let (files, _) = watcher.collect_time_info_entries();
       dir_symlink_guard_state(&watcher, &intern(&ctx)) == Some((false, false))
-        && snapshot_entry(&watcher.collect_time_info_entries().0, &real_file).is_some()
+        && recorder.has_changed(&ctx)
+        && is_present(&files, &sub_new)
+        && !is_present(&files, &sub_old)
     },
-    "symlink dir replaced with real dir to release ParentGuard",
+    "symlink dir replaced with real dir to release ParentGuard and rescan sub/new.js",
   )
   .await;
 
   sleep(Duration::from_millis(250)).await;
   recorder.clear();
-  fs::write(&real_file, "v2").expect("edit real.js");
-  wait_until(|| recorder.has_changed(&ctx), "edit in new real dir").await;
+  fs::write(&sub_new, "v2").expect("edit sub/new.js");
+  wait_until(|| recorder.has_changed(&ctx), "edit in new sub/new.js").await;
 
   sleep(Duration::from_millis(250)).await;
   recorder.clear();
+  fs::write(target.join("sub/old.js"), "v2").expect("edit former target sub/old.js");
+  sleep(Duration::from_millis(350)).await;
+  assert!(
+    !recorder.has_changed(&ctx),
+    "former symlink target must no longer trigger changes on ctx"
+  );
+
   fs::remove_dir_all(&ctx).expect("remove real dir ctx");
   wait_until(|| recorder.has_deleted(&ctx), "delete new real dir").await;
   assert_eq!(
     snapshot_entry(&watcher.collect_time_info_entries().1, &ctx),
     Some(TimeInfoEntry::Null)
+  );
+
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn replaced_dir_refreshes_explicitly_watched_descendant_dir() {
+  setup_test_fs_accuracy();
+
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let ctx = root.join("parent/ctx");
+  let sub = ctx.join("sub");
+  let target = root.join("old");
+  let staged = root.join("stage");
+  let sub_old = sub.join("old.js");
+  let sub_new = sub.join("new.js");
+
+  fs::create_dir_all(ctx.parent().expect("parent")).expect("create parent");
+  fs::create_dir_all(target.join("sub")).expect("create old/sub");
+  fs::write(target.join("sub/old.js"), "old").expect("write old/sub/old.js");
+  fs::create_dir_all(staged.join("sub")).expect("create stage/sub");
+  fs::write(staged.join("sub/new.js"), "new").expect("write stage/sub/new.js");
+  symlink(&target, &ctx).expect("create symlink ctx");
+
+  let gate = Arc::new(RwLock::new(()));
+  let ignored = FsWatcherIgnored::Function(Arc::new({
+    let gate = Arc::clone(&gate);
+    move |_| {
+      let gate = Arc::clone(&gate);
+      Box::pin(async move {
+        let _read = gate.read().await;
+        false
+      })
+    }
+  }));
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(50),
+      follow_symlinks: false,
+      ..Default::default()
+    },
+    ignored,
+  );
+  let recorder = BatchRecorder::default();
+  watcher
+    .watch(
+      (empty(), empty()),
+      ([intern(&ctx), intern(&sub)].into_iter(), empty()),
+      (empty(), empty()),
+      SystemTime::now() + Duration::from_secs(60),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  assert!(is_present(&watcher.collect_time_info_entries().0, &sub_old));
+
+  let held = gate.write().await;
+  fs::remove_file(&ctx).expect("unlink symlink ctx");
+  fs::rename(&staged, &ctx).expect("move staged real dir into ctx");
+  sleep(Duration::from_millis(100)).await;
+  drop(held);
+
+  wait_until(
+    || {
+      let (files, _) = watcher.collect_time_info_entries();
+      dir_symlink_guard_state(&watcher, &intern(&ctx)) == Some((false, false))
+        && is_present(&files, &sub_new)
+        && !is_present(&files, &sub_old)
+    },
+    "explicitly watched descendant sub refreshed after ctx replacement",
+  )
+  .await;
+
+  sleep(Duration::from_millis(250)).await;
+  recorder.clear();
+  fs::write(&sub_new, "v2").expect("edit sub/new.js");
+  wait_until(
+    || recorder.has_changed(&sub) && recorder.has_changed(&ctx),
+    "edit in explicitly watched sub/new.js",
+  )
+  .await;
+
+  sleep(Duration::from_millis(250)).await;
+  recorder.clear();
+  fs::write(target.join("sub/old.js"), "v2").expect("edit former target sub/old.js");
+  sleep(Duration::from_millis(350)).await;
+  assert!(
+    !recorder.has_changed(&sub) && !recorder.has_changed(&ctx),
+    "former target must stay quiet for explicitly watched descendant"
   );
 
   watcher.close().await.expect("close watcher");

@@ -492,4 +492,80 @@ impl WatcherEngine {
     }
     self.apply_effects(effects);
   }
+
+  fn refresh_single_replaced_dir(&mut self, dir_id: DirId, is_symlink_dir: bool) {
+    let follow_symlinks = self.follow_symlinks;
+    let mut events = Vec::new();
+    let mut effects = Vec::new();
+    let Some(dir_path) = self.dirs.get(dir_id).map(|dw| dw.path.clone()) else {
+      return;
+    };
+    let old_os_id = self.dirs.get_mut(dir_id).and_then(|dw| dw.os_watch.take());
+    if let Some(old_os_id) = old_os_id {
+      self.event_source.release(old_os_id);
+    }
+    let new_os_id = self.event_source.acquire(dir_id, dir_path.clone());
+    if let Some(dw) = self.dirs.get_mut(dir_id) {
+      dw.is_symlink_dir = is_symlink_dir;
+      dw.os_watch = Some(new_os_id);
+      for rec in dw.files.values_mut() {
+        rec.reported = crate::time::ReportedBaseline::Unknown;
+      }
+      dw.replaced_on_disk = true;
+      dw.detach_replaced_subdirs(follow_symlinks, &mut events, &mut effects);
+    } else {
+      self.event_source.release(new_os_id);
+      return;
+    }
+    self.dispatch_queue.extend(events);
+    self.apply_effects(effects);
+    self.sync_parent_guard(dir_id);
+    if follow_symlinks {
+      self.mark_dirty_rebinds_under(&dir_path);
+    }
+    self.schedule_scan(dir_id, ScanMode::Incremental);
+  }
+
+  pub(crate) fn refresh_replaced_dir_subtree(&mut self, root_id: DirId, root_is_symlink: bool) {
+    let Some(root_path) = self.dirs.get(root_id).map(|dw| dw.path.clone()) else {
+      return;
+    };
+    self.refresh_single_replaced_dir(root_id, root_is_symlink);
+
+    let mut descendants: Vec<(usize, DirId)> = self
+      .dirs
+      .iter()
+      .filter(|&(id, dw)| {
+        id != root_id && dw.path != root_path && dw.path.as_path().starts_with(root_path.as_path())
+      })
+      .map(|(id, dw)| (dw.path.as_str().len(), id))
+      .collect();
+    descendants.sort_by_key(|a| std::cmp::Reverse(a.0));
+
+    for (_, desc_id) in descendants {
+      let Some((desc_path, desc_exists)) = self
+        .dirs
+        .get(desc_id)
+        .map(|dw| (dw.path.clone(), dw.exists))
+      else {
+        continue;
+      };
+      let (is_dir, is_symlink_dir, _) = probe_directory(os_dir_path(&desc_path).as_ref());
+      if !is_dir {
+        if desc_exists {
+          let mut events = Vec::new();
+          let mut effects = Vec::new();
+          if let Some(dw) = self.dirs.get_mut(desc_id) {
+            dw.on_directory_removed(true, &mut events, &mut effects);
+          }
+          self.dispatch_queue.extend(events);
+          self.apply_effects(effects);
+        }
+      } else if desc_exists {
+        self.refresh_single_replaced_dir(desc_id, is_symlink_dir);
+      } else {
+        self.recover_directory(desc_id, current_time());
+      }
+    }
+  }
 }
