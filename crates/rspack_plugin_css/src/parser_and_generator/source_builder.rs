@@ -1,5 +1,5 @@
 use rspack_core::{
-  CompilerOptions, CssModuleRenderCondition,
+  CompilerOptions, CssLayer, CssModuleRenderCondition,
   rspack_sources::{
     BoxSource, ConcatSource, MapOptions, RawStringSource, ReplaceSource, Source, SourceExt,
   },
@@ -11,6 +11,7 @@ const CSS_UTF8_CHARSET: &str = r#"@charset "UTF-8";"#;
 pub(crate) struct CssSourceBuilder {
   source: ConcatSource,
   has_charset: bool,
+  has_content: bool,
 }
 
 impl CssSourceBuilder {
@@ -18,6 +19,7 @@ impl CssSourceBuilder {
     Self {
       source: ConcatSource::default(),
       has_charset: with_charset,
+      has_content: false,
     }
   }
 
@@ -49,9 +51,16 @@ impl CssSourceBuilder {
       }
 
       if let Some(layer) = &conditions.layer {
-        self.add(RawStringSource::from_static("@layer "));
-        self.add(RawStringSource::from(layer.as_str().to_string()));
-        self.add(RawStringSource::from_static(" {\n"));
+        match layer {
+          CssLayer::Named(layer) => {
+            self.add(RawStringSource::from_static("@layer "));
+            self.add(RawStringSource::from(layer.to_string()));
+            self.add(RawStringSource::from_static(" {\n"));
+          }
+          CssLayer::Anonymous => {
+            self.add(RawStringSource::from_static("@layer {\n"));
+          }
+        }
         depth += 1;
       }
     }
@@ -63,7 +72,22 @@ impl CssSourceBuilder {
       self.add(RawStringSource::from_static("\n"));
       self.add(RawStringSource::from_static("}"));
     }
+    self.has_content = true;
     true
+  }
+
+  pub(crate) fn push_builder<'a>(
+    &mut self,
+    other: CssSourceBuilder,
+    conditions: impl IntoIterator<Item = &'a CssModuleRenderCondition>,
+  ) -> bool {
+    if other.has_charset {
+      self.set_has_charset();
+    }
+    if !other.has_content {
+      return false;
+    }
+    self.push_css_source(other.source.boxed(), conditions, false)
   }
 
   pub(crate) fn push_line(&mut self) {

@@ -1,5 +1,4 @@
 @import url("https://example.com/layered.css") layer(inner) supports(display: flex);
-@import url("https://example.com/layered-anon-inner.css") layer;
 
 .layered {
 	color: purple;

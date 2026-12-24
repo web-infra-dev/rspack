@@ -7,14 +7,12 @@ use rspack_core::{
   CssModuleRenderCondition, CssParserImport, CssParserImportContext, Dependency,
   DependencyCodeGenerationRef, DependencyId, DependencyRange, ModuleType, ParseContext,
   ParseResult, ResourceData, StaticExportsDependency, StaticExportsSpec,
-  css_module_render_conditions_identifier,
   diagnostics::map_box_diagnostics_to_module_parse_diagnostics, remove_bom, rspack_sources::Source,
   topological_sort,
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, Severity, TWithDiagnosticArray};
-use rspack_hash::{HashDigest, RspackHasher};
 use rspack_plugin_javascript::{RawMagicComment, try_extract_magic_comment_from_comments};
-use rspack_util::{fx_hash::FxIndexMap, identifier::make_paths_relative};
+use rspack_util::fx_hash::FxIndexMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
@@ -75,7 +73,6 @@ pub(super) struct CssModuleParser<'context> {
   // Tracks view-transition selector ident ranges scoped by this parser so pure-mode
   // checks can ignore `NotPure` warnings for selectors already localized here.
   scoped_view_transition_selector_ranges: Vec<css_module_lexer::Range>,
-  anonymous_layer_count: u32,
   local_ident_options: OnceCell<LocalIdentOptions<'context>>,
 }
 
@@ -332,7 +329,6 @@ impl<'context> CssModuleParser<'context> {
       current_icss_import_from: None,
       composes_order: Default::default(),
       scoped_view_transition_selector_ranges: Vec::new(),
-      anonymous_layer_count: 0,
       local_ident_options: OnceCell::new(),
     }
   }
@@ -790,14 +786,14 @@ impl<'context> CssModuleParser<'context> {
       range.end,
     )
     .to_string();
-    let inherited_render_conditions = self.css_import_inherited_render_conditions();
     let layer = layer.map(str::trim).map(|s| {
       if s.is_empty() {
-        CssLayer::Anonymous(self.next_anonymous_layer_name(&inherited_render_conditions))
+        CssLayer::Anonymous
       } else {
         CssLayer::Named(s.into())
       }
     });
+    let inherited_render_conditions = self.css_import_inherited_render_conditions();
     let render_condition = CssModuleRenderCondition::new(
       media.map(|media| media.trim().into()),
       supports.map(|supports| supports.trim().into()),
@@ -813,34 +809,6 @@ impl<'context> CssModuleParser<'context> {
     self.code_generation_dependencies.push(*dep.id());
     self.add_dependency(dep);
     Ok(())
-  }
-
-  fn next_anonymous_layer_name(
-    &mut self,
-    inherited_render_conditions: &[CssModuleRenderCondition],
-  ) -> SmolStr {
-    let index = self.anonymous_layer_count;
-    self.anonymous_layer_count += 1;
-
-    let options = self.parse_context.compiler_options;
-    let output = &options.output;
-    let relative_resource = make_paths_relative(&options.context, self.resource_data().resource());
-    let inherited_key =
-      css_module_render_conditions_identifier(inherited_render_conditions).unwrap_or_default();
-
-    let mut hasher = RspackHasher::with_salt(&output.hash_function, &output.hash_salt);
-    if !output.unique_name.is_empty() {
-      hasher.write(output.unique_name.as_bytes());
-      hasher.write(b"\0");
-    }
-    hasher.write(relative_resource.as_bytes());
-    hasher.write(b"\0");
-    hasher.write(inherited_key.as_bytes());
-    hasher.write(b"\0");
-    hasher.write(&index.to_le_bytes());
-
-    let digest = hasher.digest(&HashDigest::Hex);
-    format!("rspack-anonymous-{}", digest.rendered(8)).into()
   }
 
   fn css_import_inherited_render_conditions(&self) -> Vec<CssModuleRenderCondition> {

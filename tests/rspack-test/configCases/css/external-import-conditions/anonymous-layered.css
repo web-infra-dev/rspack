@@ -1,6 +1,0 @@
-@import url("https://example.com/anon-layered-inner.css") layer(inner);
-@import url("https://example.com/anon-layered-anon.css") layer;
-
-.anonymous-layered {
-	color: navy;
-}

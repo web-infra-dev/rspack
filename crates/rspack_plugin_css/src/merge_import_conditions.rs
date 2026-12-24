@@ -404,12 +404,19 @@ pub(crate) fn merge_css_import_conditions(
 
 /// Merges a nested layer into its outer layer.
 ///
-/// Anonymous layers carry deterministic synthetic names, so nested combinations
-/// stay addressable as dot-separated layer paths.
+/// Anonymous layers have no addressable name, so they fall back to the closest
+/// representable form: an anonymous outer layer stays anonymous, while an
+/// anonymous inner layer keeps the named outer layer.
 fn merge_css_layers(outer: CssLayer, inner: CssLayer) -> CssLayer {
-  let mut merged = String::new();
-  push_all(&mut merged, &[outer.as_str(), ".", inner.as_str()]);
-  CssLayer::Named(merged.into())
+  match (outer, inner) {
+    (CssLayer::Named(outer), CssLayer::Named(inner)) => {
+      let mut merged = String::new();
+      push_all(&mut merged, &[&outer, ".", &inner]);
+      CssLayer::Named(merged.into())
+    }
+    (CssLayer::Anonymous, _) => CssLayer::Anonymous,
+    (CssLayer::Named(outer), CssLayer::Anonymous) => CssLayer::Named(outer),
+  }
 }
 
 fn push_comma_item(out: &mut String, item: &str) {
