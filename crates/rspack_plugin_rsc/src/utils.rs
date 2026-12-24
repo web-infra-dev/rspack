@@ -160,7 +160,8 @@ impl<'a> Iterator for ChunkModules<'a> {
 /// - input:  `{"a":1}`
 /// - output: "\"{\\\"a\\\":1}\""
 pub fn to_json_string_literal<T: ?Sized + Serialize>(value: &T) -> Result<String> {
-  simd_json::to_string(&simd_json::to_string(value).to_rspack_result()?).to_rspack_result()
+  let json = simd_json::to_string(value).to_rspack_result()?;
+  Ok(rspack_util::json_stringify_str(&json))
 }
 
 pub fn encode_uri_path(file: &str) -> String {

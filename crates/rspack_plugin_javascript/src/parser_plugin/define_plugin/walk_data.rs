@@ -206,7 +206,7 @@ pub struct WalkData {
 }
 
 impl WalkData {
-  pub fn new(definitions: &DefineValue) -> Self {
+  pub fn new(definitions: DefineValue) -> Self {
     let mut data = Self::default();
     data.setup_value_cache(definitions.iter(), "".into());
     data.setup_record(definitions);
@@ -246,7 +246,7 @@ impl WalkData {
     });
   }
 
-  fn setup_record(&mut self, definitions: &DefineValue) {
+  fn setup_record(&mut self, definitions: DefineValue) {
     fn apply_define_key(prefix: Cow<str>, key: Cow<str>, walk_data: &mut WalkData) {
       let splitted: Vec<&str> = key.split('.').collect();
       if !splitted.is_empty() {
@@ -388,7 +388,7 @@ impl WalkData {
         .for_each(|(key, code)| walk_code(code, prefix.clone(), Cow::Owned(key.clone()), walk_data))
     }
 
-    let object = definitions.clone().into_iter().collect();
+    let object = definitions.into_iter().collect();
     walk_object(&object, "".into(), self);
   }
 }

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use rspack_core::{BoxDependency, DependencyRange, ImportMetaKnownProperties};
+use rspack_core::{
+  BoxDependency, DependencyRange, ImportMetaKnownProperties, ModuleConcatenationBailout,
+};
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{ArgumentData, CallExpression, GetSpan, Span};
 
@@ -47,7 +49,8 @@ fn extract_deps(
 
 impl JavascriptParser<'_> {
   fn create_hmr_expression_handler(&mut self, span: Span) {
-    self.build_info.module_concatenation_bailout = Some(String::from("Hot Module Replacement"));
+    self.build_info.module_concatenation_bailout =
+      Some(ModuleConcatenationBailout::HotModuleReplacement);
     let range = DependencyRange::from(span);
     let loc = self.to_dependency_location(range);
     self.add_presentational_dependency(Arc::new(ModuleArgumentDependency::new(
@@ -63,7 +66,8 @@ impl JavascriptParser<'_> {
     create_dependency: CreateDependency,
   ) -> Option<bool> {
     let ast = self.ast.ast;
-    self.build_info.module_concatenation_bailout = Some(String::from("Hot Module Replacement"));
+    self.build_info.module_concatenation_bailout =
+      Some(ModuleConcatenationBailout::HotModuleReplacement);
     let callee_span = call_expr.callee(ast).span(ast);
     let callee_range = DependencyRange::from(callee_span);
     let loc = self.to_dependency_location(callee_range);
@@ -103,7 +107,8 @@ impl JavascriptParser<'_> {
     create_dependency: CreateDependency,
   ) -> Option<bool> {
     let ast = self.ast.ast;
-    self.build_info.module_concatenation_bailout = Some(String::from("Hot Module Replacement"));
+    self.build_info.module_concatenation_bailout =
+      Some(ModuleConcatenationBailout::HotModuleReplacement);
     let callee_span = call_expr.callee(ast).span(ast);
     let callee_range = DependencyRange::from(callee_span);
     let loc = self.to_dependency_location(callee_range);

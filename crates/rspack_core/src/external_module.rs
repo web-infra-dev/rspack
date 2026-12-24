@@ -1173,10 +1173,12 @@ impl Module for ExternalModule {
     _cg: &ChunkGraph,
   ) -> Option<Cow<'static, str>> {
     match self.external_type.as_ref() {
-      "amd" | "umd" | "amd-require" | "umd2" | "system" | "jsonp" => {
-        // return `${this.externalType} externals can't be concatenated`;
-        Some(format!("{} externals can't be concatenated", self.external_type).into())
-      }
+      "amd" => Some("amd externals can't be concatenated".into()),
+      "umd" => Some("umd externals can't be concatenated".into()),
+      "amd-require" => Some("amd-require externals can't be concatenated".into()),
+      "umd2" => Some("umd2 externals can't be concatenated".into()),
+      "system" => Some("system externals can't be concatenated".into()),
+      "jsonp" => Some("jsonp externals can't be concatenated".into()),
       _ => None,
     }
   }

@@ -150,13 +150,13 @@ impl BuildModuleGraphArtifact {
       .remove_module_files(*module_identifier, &build_info.dependencies.file);
     self
       .context_dependencies
-      .remove_module_files(*module_identifier, &build_info.dependencies.context);
+      .remove_module_files(*module_identifier, build_info.dependencies.context());
     self
       .missing_dependencies
-      .remove_module_files(*module_identifier, &build_info.dependencies.missing);
+      .remove_module_files(*module_identifier, build_info.dependencies.missing());
     self
       .build_dependencies
-      .remove_module_files(*module_identifier, &build_info.dependencies.build);
+      .remove_module_files(*module_identifier, build_info.dependencies.build());
     self.make_failed_module.remove(module_identifier);
 
     // clean incoming & all_dependencies(outgoing) factorize info
