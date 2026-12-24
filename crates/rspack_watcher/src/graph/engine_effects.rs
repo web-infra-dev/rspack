@@ -553,11 +553,13 @@ impl WatcherEngine {
       );
     }
 
+    // An empty explicit context can inherit its parent's scope before its
+    // first symlink appears. Its subscription still changes the scope boundaries.
     if let Some(sid) = scope_id
       && self
         .dirs
         .get(child_dir)
-        .is_some_and(|d| d.scope != Some(sid))
+        .is_some_and(|d| d.scope != Some(sid) || d.has_external_sub(&self.subs))
     {
       self.reconcile_symlink_scopes();
     }

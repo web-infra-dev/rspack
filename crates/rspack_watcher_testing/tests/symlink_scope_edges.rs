@@ -446,3 +446,96 @@ async fn ignored_directory_symlink_target_is_not_followed_on_scan_or_rewatch() {
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
+
+async fn wait_for_snapshot_files(watcher: &FsWatcher, paths: &[&Path]) {
+  tokio::time::timeout(Duration::from_secs(5), async {
+    loop {
+      let (files, _) = watcher.collect_time_info_entries();
+      if paths.iter().all(|path| has_entry(&files, path)) {
+        break;
+      }
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+  })
+  .await
+  .expect("snapshot must include both watched paths or the parent marker");
+}
+
+#[tokio::test]
+async fn adding_parent_keeps_both_explicit_child_contexts_notified() {
+  check_explicit_child_contexts(false).await;
+}
+
+#[tokio::test]
+async fn adding_parent_before_links_exist_keeps_both_explicit_child_contexts_notified() {
+  check_explicit_child_contexts(true).await;
+}
+
+async fn check_explicit_child_contexts(link_after_parent: bool) {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let parent = root.join("parent");
+  let a = parent.join("a");
+  let b = parent.join("b");
+  let shared = root.join("shared");
+  fs::create_dir(&shared).expect("create shared");
+  for child in [&a, &b] {
+    fs::create_dir_all(child).expect("create child");
+  }
+  let link_children = || {
+    for child in [&a, &b] {
+      symlink(&shared, child.join("link")).expect("link shared");
+    }
+  };
+  let target = shared.join("mod.js");
+  let file_a = a.join("link/mod.js");
+  let file_b = b.join("link/mod.js");
+  let marker = parent.join("marker");
+  write_with_past_mtime(&target, "before", 60);
+  write_with_past_mtime(&marker, "", 60);
+
+  let (watcher, events, mut rx) = new_watcher(None, FsWatcherIgnored::None);
+  let a_id = InternedPath::from(&a);
+  let b_id = InternedPath::from(&b);
+  let parent_id = InternedPath::from(&parent);
+  if !link_after_parent {
+    link_children();
+  }
+  watch_dirs(&watcher, &events, vec![a_id.clone(), b_id.clone()], vec![]).await;
+  if !link_after_parent {
+    wait_for_snapshot_files(&watcher, &[&file_a, &file_b]).await;
+  }
+
+  watch_dirs(&watcher, &events, vec![parent_id.clone()], vec![]).await;
+  wait_for_snapshot_files(&watcher, &[&marker]).await;
+  if link_after_parent {
+    link_children();
+    wait_for_snapshot_files(&watcher, &[&file_a, &file_b]).await;
+  }
+  watcher.take_aggregated();
+  events.clear();
+  fs::write(&target, "after").expect("edit shared target");
+  wait_until_changed(&events, &mut rx, &[&parent, &a, &b], &[&file_a, &file_b]).await;
+  let (files, _) = watcher.collect_time_info_entries();
+  assert!(
+    has_entry(&files, &file_a) && has_entry(&files, &file_b),
+    "{files:?}"
+  );
+
+  // Removing just one explicit root must leave the other one able to notify its parent.
+  watch_dirs(&watcher, &events, vec![], vec![a_id]).await;
+  events.clear();
+  fs::write(&target, "retained").expect("edit after removing a");
+  wait_until_changed(&events, &mut rx, &[&parent, &b], &[&file_b]).await;
+
+  watch_dirs(&watcher, &events, vec![], vec![b_id]).await;
+  let (files, _) = watcher.collect_time_info_entries();
+  assert_ne!(has_entry(&files, &file_a), has_entry(&files, &file_b));
+  watch_dirs(&watcher, &events, vec![], vec![parent_id]).await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
+  watcher.close().await.expect("close watcher");
+}
