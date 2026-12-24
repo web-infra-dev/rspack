@@ -41,6 +41,8 @@ export default defineConfig({
           const outgoing = new Set(
             groups.flatMap((group) => {
               const edges = graph.getOutgoingConnections(group);
+              // Each shared module contributes one import and two references.
+              expect(edges).toHaveLength(shared.length * 3);
               expect(edges.every((edge) => edge.originModule === group)).toBe(
                 true,
               );
