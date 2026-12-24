@@ -549,10 +549,68 @@ impl ConcatenatedModule {
     }
   }
 
-  // TODO: caching https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/optimize/ConcatenatedModule.js#L663-L664
+  /// Derive the inner modules and filter both dependency lists from the same group.
+  pub fn create_and_build(
+    root_module_ctxt: RootModuleContext,
+    members: &IdentifierIndexSet,
+    hash_function: Option<HashFunction>,
+    runtime: Option<RuntimeSpec>,
+    compilation: &Compilation,
+  ) -> BoxModule {
+    let module_graph = compilation.get_module_graph();
+    let modules = members
+      .iter()
+      .map(|id| {
+        let module = module_graph
+          .module_by_identifier(id)
+          .unwrap_or_else(|| panic!("should have module {id}"));
+
+        ConcatenatedInnerModule {
+          id: *id,
+          size: module.size(Some(&SourceType::JavaScript)),
+          shorten_id: get_cached_readable_identifier(
+            id,
+            module_graph,
+            &compilation.module_static_cache,
+            &compilation.options.context,
+          ),
+        }
+      })
+      .collect::<Vec<_>>();
+    let module = Self::create_with_members(
+      root_module_ctxt,
+      modules,
+      members,
+      hash_function,
+      runtime,
+      compilation,
+    );
+    Box::new(module).build_from_modules(compilation, members)
+  }
+
   pub fn create(
     root_module_ctxt: RootModuleContext,
+    modules: Vec<ConcatenatedInnerModule>,
+    hash_function: Option<HashFunction>,
+    runtime: Option<RuntimeSpec>,
+    compilation: &Compilation,
+  ) -> Self {
+    let members = modules.iter().map(|module| module.id).collect();
+    Self::create_with_members(
+      root_module_ctxt,
+      modules,
+      &members,
+      hash_function,
+      runtime,
+      compilation,
+    )
+  }
+
+  // TODO: caching https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/optimize/ConcatenatedModule.js#L663-L664
+  fn create_with_members(
+    root_module_ctxt: RootModuleContext,
     mut modules: Vec<ConcatenatedInnerModule>,
+    members: &IdentifierIndexSet,
     hash_function: Option<HashFunction>,
     runtime: Option<RuntimeSpec>,
     compilation: &Compilation,
@@ -560,8 +618,6 @@ impl ConcatenatedModule {
     modules.sort_unstable_by_key(|a| a.id);
     let id = Self::create_identifier(&root_module_ctxt, &modules, hash_function);
     let module_graph = compilation.get_module_graph();
-    // The modules are already sorted for the identifier. Most groups have
-    // no code generation dependencies, so avoid another membership set.
     let mut code_generation_dependencies = Vec::new();
     for module in &modules {
       let Some(module) = module_graph.module_by_identifier(&module.id) else {
@@ -570,7 +626,7 @@ impl ConcatenatedModule {
       for dependency in &module.build_result().code_generation_dependencies {
         let references_concatenated_module = module_graph
           .module_identifier_by_dependency_id(dependency)
-          .is_some_and(|module_id| modules.binary_search_by_key(module_id, |m| m.id).is_ok());
+          .is_some_and(|module_id| members.contains(module_id));
         if references_concatenated_module {
           continue;
         }
@@ -621,9 +677,7 @@ impl ConcatenatedModule {
     format!("{}|{}", root_module_ctxt.id, res.encoded())
   }
 
-  /// Build from the group's existing membership index. Concatenated modules
-  /// reuse built modules and need neither loaders nor a build context.
-  pub fn build_from_modules(
+  fn build_from_modules(
     mut self: Box<Self>,
     compilation: &Compilation,
     members: &IdentifierIndexSet,
@@ -641,12 +695,11 @@ impl ConcatenatedModule {
     // the root's pure exports so concatenation cannot reactivate unused imports.
     build_info.side_effects_free = root_module.build_info().side_effects_free.clone();
 
-    // Groups are already built in parallel. Split only large groups further,
-    // preserving the order of modules and their external dependencies.
+    // Even small groups can have many external imports per module. Let Rayon
+    // split the scan while collecting dependencies in module order.
     let external_dependencies = self
       .modules
       .par_iter()
-      .with_min_len(64)
       .flat_map_iter(|item| {
         let module = module_graph
           .module_by_identifier(&item.id)

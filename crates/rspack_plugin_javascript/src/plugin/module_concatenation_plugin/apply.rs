@@ -4,9 +4,7 @@ use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   BoxModule, Compilation, CompilationLogger, LibIdentOptions, Logger, ModuleGraph,
   ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier, SourceType,
-  concatenated_module::{
-    ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
-  },
+  concatenated_module::{ConcatenatedModule, RootModuleContext, is_esm_dep_like},
   get_cached_readable_identifier,
 };
 use smallvec::SmallVec;
@@ -146,7 +144,6 @@ fn create_concatenated_module(
 ) -> BoxModule {
   let module_graph = compilation.get_module_graph();
   let root_module_identifier = config.root_module;
-  let modules_set = &config.modules;
 
   let root_module = module_graph
     .module_by_identifier(&root_module_identifier)
@@ -180,33 +177,13 @@ fn create_concatenated_module(
     ),
     factory_meta: root_module.factory_meta().into(),
   };
-  let modules = modules_set
-    .iter()
-    .map(|id| {
-      let module = module_graph
-        .module_by_identifier(id)
-        .unwrap_or_else(|| panic!("should have module {id}"));
-
-      ConcatenatedInnerModule {
-        id: *id,
-        size: module.size(Some(&SourceType::JavaScript)),
-        shorten_id: get_cached_readable_identifier(
-          id,
-          module_graph,
-          &compilation.module_static_cache,
-          &compilation.options.context,
-        ),
-      }
-    })
-    .collect::<Vec<_>>();
-  Box::new(ConcatenatedModule::create(
+  ConcatenatedModule::create_and_build(
     root_module_ctxt,
-    modules,
+    &config.modules,
     Some(rspack_hash::HashFunction::Xxhash64),
     config.runtime.take(),
     compilation,
-  ))
-  .build_from_modules(compilation, modules_set)
+  )
 }
 
 // Keep connections from inner modules to the outside. The original inner
