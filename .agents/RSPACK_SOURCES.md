@@ -259,7 +259,8 @@ representation optimizations.
 
 Important implementation details:
 
-- `OriginalSource` splits potential JavaScript tokens with `memchr`; it is not an AST tokenizer.
+- `OriginalSource` splits potential JavaScript tokens with a single-pass boundary scan (SSE2 on
+  SSE2-enabled `x86`/`x86_64` targets, 64-bit SWAR elsewhere); it is not an AST tokenizer.
 - `SourceMapSource` composition indexes inner mappings by line and binary-searches the closest
   preceding segment. Avoid rebuilding shared maps or eagerly splitting all `sourcesContent`.
 - `DevToolCodeSource` keeps the generated code and rendered URL/debugId comment
