@@ -804,14 +804,11 @@ var {} = {{}};
       }
     }
 
-    let chunk_modules = all_modules.iter().copied().filter(|module| {
-      inlined_modules.is_none_or(|entries| !entries.contains_key(&module.identifier()))
-    });
-
     let chunk_modules_result = render_chunk_modules(
       compilation,
       chunk_ukey,
-      chunk_modules,
+      &all_modules,
+      inlined_modules,
       all_strict,
       output_path,
       &hooks,
@@ -1351,7 +1348,8 @@ var {} = {{}};
     let (chunk_modules_source, chunk_init_fragments) = render_chunk_modules(
       compilation,
       chunk_ukey,
-      chunk_modules.into_iter(),
+      &chunk_modules,
+      None,
       all_strict,
       output_path,
       &hooks,

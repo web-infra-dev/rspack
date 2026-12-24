@@ -724,14 +724,11 @@ impl JsPlugin {
       }
     }
 
-    let chunk_modules = all_modules.iter().copied().filter(|module| {
-      inlined_modules.is_none_or(|entries| !entries.contains_key(&module.identifier()))
-    });
-
     let chunk_modules_result = render_chunk_modules(
       compilation,
       chunk_ukey,
-      chunk_modules,
+      &all_modules,
+      inlined_modules,
       all_strict,
       output_path,
       &hooks,

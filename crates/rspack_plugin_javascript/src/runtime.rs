@@ -1,8 +1,9 @@
 use std::sync::LazyLock;
 
 use rayon::prelude::*;
+use rspack_collections::IdentifierLinkedMap;
 use rspack_core::{
-  Chunk, ChunkGraph, ChunkInitFragments, ChunkKind, ChunkUkey,
+  Chunk, ChunkGraph, ChunkGroupUkey, ChunkInitFragments, ChunkKind, ChunkUkey,
   CodeGenerationDataChunkInitFragments, CodeGenerationDataPreservedAssetImport,
   CodeGenerationPublicPathAutoReplace, Compilation, ExternalModuleInitFragment, InitFragmentExt,
   InitFragmentStage, Module, RuntimeCodeTemplate, RuntimeGlobals, RuntimeGlobalsRenderMode,
@@ -82,10 +83,12 @@ pub fn get_hmr_chunk_version<'a>(compilation: &'a Compilation, chunk: &Chunk) ->
   )
 }
 
-pub async fn render_chunk_modules<'a>(
+#[allow(clippy::too_many_arguments)]
+pub async fn render_chunk_modules(
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
-  ordered_modules: impl Iterator<Item = &'a dyn Module>,
+  ordered_modules: &[&dyn Module],
+  inlined_modules: Option<&IdentifierLinkedMap<ChunkGroupUkey>>,
   all_strict: bool,
   output_path: &str,
   hooks: &JavascriptModulesPluginHooks,
@@ -96,7 +99,11 @@ pub async fn render_chunk_modules<'a>(
     .create_module_code_template()
     .render_runtime_scope();
   let module_sources = rspack_parallel::scope::<_, _>(|token| {
-    ordered_modules.for_each(|module| {
+    for &module in ordered_modules {
+      if inlined_modules.is_some_and(|entries| entries.contains_key(&module.identifier())) {
+        continue;
+      }
+
       let s = unsafe {
         token.used((
           compilation,
@@ -136,7 +143,7 @@ pub async fn render_chunk_modules<'a>(
           .map(|result| result.map(|(source, fragments)| (module.identifier(), source, fragments)))
         },
       );
-    });
+    }
   })
   .await
   .into_iter()
