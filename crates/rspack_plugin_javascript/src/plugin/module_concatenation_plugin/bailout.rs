@@ -40,6 +40,7 @@ struct IncomingReference {
 #[derive(Debug)]
 struct BailoutSnapshot {
   facts: IdentifierMap<ModuleBailoutInfo>,
+  importer_roots: IdentifierMap<ModuleIdentifier>,
   chunk_names: FxHashMap<ChunkUkey, Option<Box<str>>>,
 }
 
@@ -184,35 +185,42 @@ impl BailoutSnapshot {
     }
     needed.extend(roots.iter().map(|r| r.root));
     needed.retain(|id| !targets.contains(id));
+    // A direct importer may be inside a different concatenation group.
+    // Keep the root's incoming syntax as well as its static bailout reason.
+    // Entry-local copies cannot speak for other runtimes.
+    let cg = &artifact.chunk_graph;
+    let mut importer_roots = IdentifierMap::default();
+    for group in groups {
+      let root = group.root_module;
+      let count = cg.get_number_of_module_chunks(root);
+      for &id in group.modules.iter().skip(1) {
+        if needed.contains(&id) && cg.get_number_of_module_chunks(id) == count {
+          importer_roots.insert(id, root);
+        }
+      }
+    }
+    needed.extend(
+      importer_roots
+        .values()
+        .copied()
+        .filter(|id| !targets.contains(id)),
+    );
     let rest = capture(&needed, false);
     let mut facts =
       IdentifierMap::with_capacity_and_hasher(first.len() + rest.len(), Default::default());
     for (id, info, _) in first.into_iter().chain(rest) {
       facts.insert(id, info);
     }
-    // An importer may already belong to a group whose root is several hops
-    // away. Members cover every root chunk, so equal counts exclude modules
-    // with copies outside this group.
-    for group in groups {
-      let Some(reason) = reasons.get(&group.root_module) else {
-        continue;
-      };
-      let root_chunks = artifact.chunk_graph.get_module_chunks(group.root_module);
-      for id in group.modules.iter().skip(1) {
-        if let Some(info) = facts.get_mut(id)
-          && info.chunks.len() == root_chunks.len()
-          && !targets.contains(id)
-        {
-          info.reason = Some(Arc::clone(reason));
-        }
-      }
-    }
     let chunk_names = artifact
       .chunk_by_ukey
       .values()
       .map(|chunk| (chunk.ukey(), chunk.name().map(Into::into)))
       .collect();
-    Self { facts, chunk_names }
+    Self {
+      facts,
+      importer_roots,
+      chunk_names,
+    }
   }
 }
 
@@ -418,6 +426,21 @@ impl OptimizationBailoutReason for RootBailout {
       );
     }
 
+    // A guarded use cannot make a full import from the same origin
+    // runtime-dependent. Keep unsupported syntax for the explanation below.
+    let mut covered = IdentifierSet::default();
+    if self.runtime.len() > 1 {
+      for edge in &info.incoming {
+        if let Some(origin) = edge.origin
+          && edge
+            .active_runtimes
+            .as_ref()
+            .is_none_or(|set| self.runtime.is_subset(set))
+        {
+          covered.insert(origin);
+        }
+      }
+    }
     let mut others = IdentifierSet::default();
     for edge in info.incoming.iter().filter(|e| e.applies_to(&self.runtime)) {
       let Some(origin) = edge.origin else {
@@ -425,6 +448,7 @@ impl OptimizationBailoutReason for RootBailout {
       };
       if let Some(set) = &edge.active_runtimes
         && !self.runtime.is_subset(set)
+        && !covered.contains(&origin)
       {
         return format!(
           "{prefix}: Module {name} is runtime-dependent referenced by these modules: {} (expected runtime {}, module is only referenced in {set})",
@@ -468,6 +492,7 @@ impl RootBailout {
     readable: impl Fn(ModuleIdentifier) -> String,
   ) -> Option<String> {
     for id in std::iter::once(module).chain(others.into_iter().sorted_unstable()) {
+      let id = self.snapshot.importer_roots.get(&id).copied().unwrap_or(id);
       let fact = &self.snapshot.facts[&id];
       if let Some(reason) = &fact.reason {
         return Some(format!(
