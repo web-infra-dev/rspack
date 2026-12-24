@@ -1,4 +1,7 @@
-use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
+use rspack_cacheable::{
+  cacheable, cacheable_dyn,
+  with::{AsInner, AsOption, AsPreset},
+};
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, Dependency, DependencyCategory,
@@ -11,6 +14,14 @@ use rspack_core::{
 
 use crate::{Atom, is_export_inlined};
 
+/// Most exports have neither an inline value nor TypeScript enum members.
+#[cacheable]
+#[derive(Debug)]
+struct ExportSpecifierExtras {
+  inlinable: Option<EvaluatedInlinableValue>,
+  enum_value: Option<TSEnumValue>,
+}
+
 // Create __rspack_context.d(__rspack_exports, {}) for each export.
 #[cacheable]
 #[derive(Debug)]
@@ -22,8 +33,8 @@ pub struct ESMExportSpecifierDependency {
   name: Atom,
   #[cacheable(with=AsPreset)]
   value: Atom, // id
-  inlinable: Option<EvaluatedInlinableValue>,
-  enum_value: Option<TSEnumValue>,
+  #[cacheable(with=AsOption<AsInner>)]
+  extras: Option<Box<ExportSpecifierExtras>>,
   this_free: bool,
 }
 
@@ -40,13 +51,21 @@ impl ESMExportSpecifierDependency {
     Self {
       name,
       value,
-      inlinable,
-      enum_value,
+      extras: (inlinable.is_some() || enum_value.is_some()).then(|| {
+        Box::new(ExportSpecifierExtras {
+          inlinable,
+          enum_value,
+        })
+      }),
       this_free,
       range,
       loc,
       id: DependencyId::new(),
     }
+  }
+
+  fn enum_value(&self) -> Option<&TSEnumValue> {
+    self.extras.as_ref()?.enum_value.as_ref()
   }
 
   pub(crate) fn clear_this_free(&mut self) {
@@ -78,16 +97,20 @@ impl Dependency for ESMExportSpecifierDependency {
     _mg_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
-    let exports = match &self.enum_value {
+    let inlinable = self
+      .extras
+      .as_ref()
+      .and_then(|extras| extras.inlinable.clone());
+    let exports = match self.enum_value() {
       None => ExportsOfExportsSpec::Single {
         name: self.name.clone(),
-        inlinable: self.inlinable.clone(),
+        inlinable,
         this_free: self.this_free,
       },
       Some(enum_value) => {
         ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
           name: self.name.clone(),
-          inlinable: self.inlinable.clone(),
+          inlinable,
           exports: Some(
             enum_value
               .iter()
@@ -190,7 +213,7 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
       return;
     }
     // remove the enum decl export if all the enum members are inlined
-    if let Some(enum_value) = &dep.enum_value {
+    if let Some(enum_value) = dep.enum_value() {
       let all_enum_member_inlined = enum_value.iter().all(|(enum_key, enum_member)| {
         // if there are enum member need to keep origin/non-inlineable, then we need to keep the enum decl
         if enum_member.is_none() {
