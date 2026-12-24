@@ -1,6 +1,7 @@
 //! Build the importer graph, group modules and handle existing entry-local copies.
 
 use indexmap::IndexSet;
+use itertools::Itertools;
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
@@ -143,7 +144,12 @@ impl ImportGraph<'_> {
     logger.time_end(start);
 
     let start = logger.time("assign group roots");
-    assign_group_roots(&importers, &mut owners, &|m| nodes[m as usize].can_be_root);
+    assign_group_roots(
+      &importers,
+      &mut owners,
+      &|m| nodes[m as usize].can_be_root,
+      None,
+    );
     logger.time_end(start);
     owners
   }
@@ -196,16 +202,19 @@ impl ImportGraph<'_> {
       } else {
         state(runtime)
       };
-      if edge.conditional && !invariant && runtime.len() > 1 {
+      let partial = if edge.conditional && !invariant && runtime.len() > 1 {
         let specs = individual_runtimes.get_or_insert_with(|| {
           runtime
             .iter()
             .map(|&r| RuntimeSpec::from_iter([r]))
             .collect::<Vec<_>>()
         });
-        if specs.iter().any(|spec| state(spec) != active) {
-          return Edges::new();
-        }
+        specs.iter().any(|spec| state(spec) != active)
+      } else {
+        false
+      };
+      if partial && !active.is_true() {
+        return Edges::new();
       }
       if active.is_false() {
         continue;
@@ -257,8 +266,10 @@ impl ImportGraph<'_> {
         return Edges::new();
       }
 
-      if !self.can_reference_exports(i, dep) {
-        // A separate import from the same module may name the binding.
+      // Code generation coalesces imports by origin and target. Require
+      // one independently usable edge covering every runtime per origin.
+      // An additional guarded use does not narrow that edge's coverage.
+      if partial || !self.can_reference_exports(i, dep) {
         pending.push(origin);
         continue;
       }
@@ -310,7 +321,7 @@ impl ImportGraph<'_> {
 
   // Entry chunks can already contain separate copies of a module. Partition
   // incoming edges by runtime so a require in one entry does not block ESM
-  // concatenation in another. Never create a new copy or split a shared root.
+  // concatenation in another. Only move copies that already exist.
   fn merge_entry_copies(&self, nodes: &[Node], owners: &[u32], groups: &mut GroupsByRoot) {
     let compilation = self.compilation;
     let mg = compilation.get_module_graph();
@@ -364,8 +375,7 @@ impl ImportGraph<'_> {
         let runtime = artifact.chunk_by_ukey.expect_get(&key).runtime();
         let edges = incoming_by_chunk.remove(&key).into_iter().flatten();
         let mut importers = self.eligible_importers(id, runtime, Some(&copy), edges, &mut seen);
-        // Collapse the already planned groups. A shared importer can itself
-        // move into a different single-chunk root in each runtime.
+        // Collapse the already planned groups before solving each chunk.
         for parent in &mut importers {
           *parent = graph.intern_vertex(key, owners[*parent as usize]);
         }
@@ -404,35 +414,37 @@ impl EntryCopyGraph {
     u32::try_from(index).expect("too many module copies")
   }
 
-  fn apply(self, compilation: &Compilation, nodes: &[Node], groups: &mut GroupsByRoot) {
+  fn apply(mut self, compilation: &Compilation, nodes: &[Node], groups: &mut GroupsByRoot) {
     if self.copies.is_empty() {
       return;
     }
-    // Only move copies into existing single-chunk roots. A cycle of local
-    // vertices cannot create a new factory for just one copy of a shared root.
+    // Compute a destination separately in each chunk, then validate moves
+    // that have to agree across chunks before changing any group.
     let mut targets = vec![UNASSIGNED; self.importers.len()];
-    assign_group_roots(&self.importers, &mut targets, &|v| {
-      // A single-chunk destination is always a terminal in the copy graph.
-      self.importers[v as usize].is_empty()
-    });
-    // A copy can only disappear into a root unique to its own chunk.
-    // A root shared across chunks would change all its other copies too.
-    for target in &mut targets {
+    let mut in_cycle = vec![false; self.importers.len()];
+    assign_group_roots(
+      &self.importers,
+      &mut targets,
+      &|v| self.importers[v as usize].is_empty(),
+      Some(&mut in_cycle),
+    );
+    for (v, target) in targets.iter_mut().enumerate() {
       let root = self.vertices[*target as usize].1;
-      let node = &nodes[root as usize];
-      *target = if node.can_be_root && !node.multiple_chunks {
+      *target = if *target as usize != v && nodes[root as usize].can_be_root {
         root
       } else {
         BLOCKED
       };
     }
-    self.retain_shared_groups(groups, &mut targets);
+    self.validate_moves(compilation, nodes, groups, &mut targets, &in_cycle);
 
     for (root, copies) in self.copies {
+      // validate_moves puts copies with the same destination together.
       let mut destinations = copies
         .into_iter()
         .map(|i| targets[i as usize])
         .filter(|&target| target != BLOCKED)
+        .dedup()
         .peekable();
       if destinations.peek().is_none() {
         continue;
@@ -451,19 +463,57 @@ impl EntryCopyGraph {
     }
   }
 
-  // A planned group replaces its root in every chunk. If one copy must
-  // keep the factory, retain all siblings and the dependencies that were
-  // going to move through them. Only build reverse edges on this slow path.
-  fn retain_shared_groups(&self, groups: &GroupsByRoot, targets: &mut [u32]) {
+  fn validate_moves(
+    &mut self,
+    compilation: &Compilation,
+    nodes: &[Node],
+    groups: &GroupsByRoot,
+    targets: &mut [u32],
+    in_cycle: &[bool],
+  ) {
+    let cg = &compilation.build_chunk_graph_artifact.chunk_graph;
     let mut pending = Vec::new();
-    for (root, copies) in &self.copies {
-      if groups.contains_key(root) && copies.iter().any(|&v| targets[v as usize] == BLOCKED) {
-        pending.extend(
-          copies
-            .iter()
-            .copied()
-            .filter(|&v| targets[v as usize] != BLOCKED),
-        );
+    let mut linked = Vec::new();
+    let destination = |&v: &u32| targets[v as usize];
+    for (root, copies) in &mut self.copies {
+      // Each source has exactly one copy per chunk. A shared destination
+      // can absorb it only if all of that destination's chunks agree.
+      if copies
+        .iter()
+        .map(destination)
+        .any(|t| t != BLOCKED && nodes[t as usize].multiple_chunks)
+      {
+        copies.sort_unstable_by_key(destination);
+        for vertices in copies.chunk_by(|a, b| destination(a) == destination(b)) {
+          let target = destination(&vertices[0]);
+          if target == BLOCKED {
+            continue;
+          }
+          if vertices.len() != cg.get_number_of_module_chunks(nodes[target as usize].id) {
+            pending.extend_from_slice(vertices);
+          } else {
+            // A later rejection must cancel every copy of the same move.
+            linked.extend(vertices.windows(2).map(|p| (p[0], p[1])));
+          }
+        }
+      }
+
+      let Some(group) = groups.get(root) else {
+        continue;
+      };
+      let movable = |v: &u32| targets[*v as usize] != BLOCKED;
+      // Only an entry-local cycle needs to split an existing group. An
+      // initially valid destination can still be rejected below, so also
+      // check groups whose copies appear to be movable in every chunk.
+      if copies.iter().any(|&v| movable(&v) && in_cycle[v as usize])
+        && can_split_group(compilation, group)
+      {
+        continue;
+      }
+      if copies.iter().all(movable) {
+        linked.extend(copies.windows(2).map(|p| (p[0], p[1])));
+      } else {
+        pending.extend(copies.iter().copied().filter(movable));
       }
     }
     if pending.is_empty() {
@@ -475,13 +525,9 @@ impl EntryCopyGraph {
         dependents[parent as usize].push(v as u32);
       }
     }
-    for (root, copies) in &self.copies {
-      if groups.contains_key(root) {
-        for pair in copies.windows(2) {
-          dependents[pair[0] as usize].push(pair[1]);
-          dependents[pair[1] as usize].push(pair[0]);
-        }
-      }
+    for (a, b) in linked {
+      dependents[a as usize].push(b);
+      dependents[b as usize].push(a);
     }
     while let Some(v) = pending.pop() {
       if targets[v as usize] != BLOCKED {
@@ -492,11 +538,74 @@ impl EntryCopyGraph {
   }
 }
 
+// A shared group may be dissolved only if doing so preserves every
+// internal cycle in the chunks that still need its original factories.
+fn can_split_group(compilation: &Compilation, group: &ConcatConfiguration) -> bool {
+  let mg = compilation.get_module_graph();
+  let members = &group.modules;
+  let mut order = ImporterOrder::new(members.len());
+  for (i, id) in members.iter().enumerate() {
+    for edge in mg.get_outgoing_connections(id) {
+      if let Some(j) = members.get_index_of(edge.module_identifier()) {
+        order.add_import(i, j);
+      }
+    }
+  }
+  order.visit(|_| {})
+}
+
+// Kahn's algorithm for the two slow paths that need to distinguish the
+// acyclic part of a small subgraph. Indices here are local to that subgraph.
+struct ImporterOrder {
+  remaining: Vec<usize>,
+  imports: Vec<Edges>,
+}
+
+impl ImporterOrder {
+  fn new(len: usize) -> Self {
+    Self {
+      remaining: vec![0; len],
+      imports: vec![Edges::new(); len],
+    }
+  }
+
+  fn add_import(&mut self, importer: usize, dependency: usize) {
+    self.imports[importer].push(dependency as u32);
+    self.remaining[dependency] += 1;
+  }
+
+  // Visit a dependency only after all its importers. Return true if the
+  // entire subgraph is acyclic.
+  fn visit(mut self, mut visit: impl FnMut(usize)) -> bool {
+    let mut ready: Vec<_> = (0..self.remaining.len())
+      .filter(|&i| self.remaining[i] == 0)
+      .collect();
+    let mut left = self.remaining.len();
+    while let Some(i) = ready.pop() {
+      visit(i);
+      left -= 1;
+      for &child in &self.imports[i] {
+        let j = child as usize;
+        self.remaining[j] -= 1;
+        if self.remaining[j] == 0 {
+          ready.push(j);
+        }
+      }
+    }
+    left == 0
+  }
+}
+
 // Follow edges towards importers. Tarjan finishes these components before
 // the modules they import, so we can assign owners as soon as an SCC closes.
 // Share the same traversal code between the global and entry-local graphs.
 // Only the check for a potential root differs.
-fn assign_group_roots(importers: &[Edges], owners: &mut [u32], can_be_root: &dyn Fn(u32) -> bool) {
+fn assign_group_roots(
+  importers: &[Edges],
+  owners: &mut [u32],
+  can_be_root: &dyn Fn(u32) -> bool,
+  mut in_cycle: Option<&mut [bool]>,
+) {
   let mut discovery = vec![0u32; importers.len()];
   let mut low = vec![0u32; importers.len()];
   let mut active = Vec::<u32>::new();
@@ -585,6 +694,13 @@ fn assign_group_roots(importers: &[Edges], owners: &mut [u32], can_be_root: &dyn
       let mut owner = external
         .next()
         .filter(|&root| can_be_root(root) && external.all(|o| o == root));
+      if members.len() > 1
+        && let Some(flags) = in_cycle.as_deref_mut()
+      {
+        for &m in members {
+          flags[m as usize] = true;
+        }
+      }
       if owner.is_none() && members.len() > 1 {
         // Find every public member before assigning any owners. An internal
         // edge must not look like another entry just because we visited it first.
@@ -601,18 +717,44 @@ fn assign_group_roots(importers: &[Edges], owners: &mut [u32], can_be_root: &dyn
           && can_be_root(*entry)
         {
           owner = Some(*entry);
-        } else if !entries.is_empty()
-          && entries.len() < members.len()
-          && (revisited.is_empty() || !revisited[v])
-        {
-          // Keep the public factories and resolve the interior against them.
-          // Retry the caller's vertex now. Other private members will be
-          // reached through an importer edge or by the outer loop. Bound
-          // nested cycles to one retry per vertex to retain linear work.
-          revisited.resize(importers.len(), false);
+        } else if !entries.is_empty() && entries.len() < members.len() {
+          // Pin all public factories at once. Their private dependencies
+          // can still have a common owner even with multiple incoming edges.
           for &entry in &entries {
             owners[entry as usize] = entry;
           }
+          if !revisited.is_empty() && revisited[v] {
+            // The SCC has closed, so its low links are free for local
+            // indices. Resolve private DAGs without further Tarjan retries.
+            let mut order = ImporterOrder::new(members.len());
+            for (i, &m) in members.iter().enumerate() {
+              low[m as usize] = i as u32;
+            }
+            for (i, &m) in members.iter().enumerate() {
+              if owners[m as usize] == UNASSIGNED {
+                for &parent in &importers[m as usize] {
+                  // All unresolved importers belong to this component.
+                  if owners[parent as usize] == UNASSIGNED {
+                    order.add_import(low[parent as usize] as usize, i);
+                  }
+                }
+              }
+            }
+            if !order.visit(|i| {
+              finish(members[i], importers, owners, can_be_root);
+            }) {
+              for &m in members {
+                if owners[m as usize] == UNASSIGNED {
+                  owners[m as usize] = m;
+                }
+              }
+            }
+            active.truncate(first);
+            continue;
+          }
+          // Retry the caller now. Reach the rest through importer edges
+          // or the outer loop. Each vertex is revisited at most once.
+          revisited.resize(importers.len(), false);
           for &m in members {
             if owners[m as usize] == UNASSIGNED {
               discovery[m as usize] = 0;

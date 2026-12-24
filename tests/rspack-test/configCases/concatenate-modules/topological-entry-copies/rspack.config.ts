@@ -2,10 +2,13 @@ import { basename } from 'node:path';
 import { defineConfig } from '@rspack/cli';
 import { ConcatenatedModule, type Compiler } from '@rspack/core';
 
-export default ['b', 'require'].map((second) =>
+export default ['b', 'require', 'partial'].map((second) =>
   defineConfig({
     mode: 'production',
-    entry: { a: './direct.js', b: `./${second}.js` },
+    entry: {
+      a: second === 'partial' ? './require.js' : './direct.js',
+      b: `./${second}.js`,
+    },
     output: { filename: `${second}-[name].js` },
     optimization: {
       concatenateModules: true,
@@ -25,9 +28,9 @@ export default ['b', 'require'].map((second) =>
                   .map((child) => basename(child.nameForCondition()!))
                   .sort(),
               );
-              if (second === 'require') {
-                // Keeping mid + step for require() also keeps counter outside
-                // the entry that imports it both directly and through mid.
+              if (second !== 'b') {
+                // Both copies of mid must agree on whether to absorb counter.
+                // A direct consumer in either entry needs the original factory.
                 expect(groups).toHaveLength(3);
                 expect(groups).toContainEqual(['mid.js', 'step.js']);
                 expect(groups).toContainEqual(['counter.js']);
