@@ -1,7 +1,7 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::OnceLock};
 
 use rayon::prelude::*;
-use rspack_collections::{IdentifierDashMap, IdentifierMap};
+use rspack_collections::IdentifierMap;
 use rspack_util::fx_hash::FxIndexMap;
 use rustc_hash::FxHashMap;
 
@@ -75,7 +75,12 @@ impl Compilation {
     });
     // Each import belongs to one group. The walks can share the costly
     // edge evaluation, but keep their visit masks and chunk order local.
-    let edges = SyncEdges::default();
+    // Use the participating chunks as a cheap size hint. Bound the table
+    // since a miss only costs another evaluation of the module's edges.
+    let capacity = (cache.len() * 8).clamp(64, 65_536).next_power_of_two();
+    let edges: Vec<_> = std::iter::repeat_with(EdgeSlot::new)
+      .take(capacity)
+      .collect();
     groups
       .into_par_iter()
       .flat_map_iter(|(key, imports)| {
@@ -149,7 +154,8 @@ impl ChunkInfo {
   }
 }
 
-type SyncEdges = IdentifierDashMap<Option<Vec<(ModuleIdentifier, ConnectionState)>>>;
+type SyncEdges = Option<Vec<(ModuleIdentifier, ConnectionState)>>;
+type EdgeSlot = OnceLock<(ModuleIdentifier, SyncEdges)>;
 
 // A bit represents one import site. Merge incoming bits before visiting a
 // shared dependency so that long shared paths are traversed together.
@@ -158,7 +164,7 @@ fn collect(
   imports: &[(AsyncDependenciesBlockId, ModuleIdentifier)],
   shared_roots: &[ModuleIdentifier],
   mut chunks: FxIndexMap<ChunkUkey, u64>,
-  edges: &SyncEdges,
+  edges: &[EdgeSlot],
   plans: &mut Vec<(AsyncDependenciesBlockId, Vec<ChunkUkey>)>,
 ) {
   let cg = &compilation.build_chunk_graph_artifact.chunk_graph;
@@ -196,10 +202,22 @@ fn collect(
         *load |= mask;
       }
     }
-    let cached = edges
-      .entry(module)
-      .or_insert_with(|| sync_edges(compilation, module));
-    let Some(children) = cached.value() else {
+    // Share expensive edge evaluation across groups without locking a
+    // whole shard. On collision, check the full id and bound the search.
+    let hash = module.precomputed_hash() as usize;
+    let cached = (0..4).find_map(|offset| {
+      let slot = &edges[hash.wrapping_add(offset) & (edges.len() - 1)];
+      let (key, value) = slot.get_or_init(|| (module, sync_edges(compilation, module)));
+      (*key == module).then_some(value)
+    });
+    let uncached;
+    let result = if let Some(value) = cached {
+      value
+    } else {
+      uncached = sync_edges(compilation, module);
+      &uncached
+    };
+    let Some(children) = result else {
       fallback |= mask;
       continue;
     };
@@ -231,10 +249,7 @@ fn collect(
   }
 }
 
-fn sync_edges(
-  compilation: &Compilation,
-  module: ModuleIdentifier,
-) -> Option<Vec<(ModuleIdentifier, ConnectionState)>> {
+fn sync_edges(compilation: &Compilation, module: ModuleIdentifier) -> SyncEdges {
   let mg = compilation.get_module_graph();
   let mut edges = Vec::new();
   let graph = &compilation.build_module_graph_artifact;
