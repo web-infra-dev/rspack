@@ -273,7 +273,13 @@ pub type CustomPluginBuilder =
   for<'a> fn(env: Env, options: Unknown<'a>) -> napi::Result<BoxPlugin>;
 
 thread_local! {
-  static CUSTOMED_PLUGINS_CTOR: RefCell<HashMap<CustomPluginName, CustomPluginBuilder>> = RefCell::new(HashMap::default());
+  // Only initialized for createNativePlugin users. The regular Rsdoctor plugin
+  // has no dependency on replay options or callbacks.
+  static CUSTOMED_PLUGINS_CTOR: RefCell<HashMap<CustomPluginName, CustomPluginBuilder>> =
+    RefCell::new(HashMap::from_iter([
+      #[cfg(not(feature = "browser"))]
+      ("rspack:rsdoctor/optimization".into(), crate::rsdoctor::optimization::create as CustomPluginBuilder),
+    ]));
 }
 
 #[doc(hidden)]
@@ -929,20 +935,10 @@ impl<'a> BuiltinPlugin<'a> {
 
           use crate::rsdoctor::RawRsdoctorPluginOptions;
 
-          let mut raw_options = downcast_into::<RawRsdoctorPluginOptions>(self.options)
+          let raw_options = downcast_into::<RawRsdoctorPluginOptions>(self.options)
             .map_err(|report| napi::Error::from_reason(report.to_string()))?;
-          let optimization = raw_options.optimization.take();
-          let report = optimization.is_none()
-            || !matches!(raw_options.module_graph_features, napi::Either::A(false))
-            || !matches!(raw_options.chunk_graph_features, napi::Either::A(false))
-            || raw_options.export_usage_graph == Some(true)
-            || raw_options.source_map_features.is_some();
-          if let Some(options) = optimization {
-            plugins.push(options.into_plugin()?.boxed());
-          }
-          if report {
-            plugins.push(RsdoctorPlugin::new(raw_options.into()).boxed());
-          }
+          let options = raw_options.into();
+          plugins.push(RsdoctorPlugin::new(options).boxed());
         }
       }
       BuiltinPluginName::RstestPlugin => {

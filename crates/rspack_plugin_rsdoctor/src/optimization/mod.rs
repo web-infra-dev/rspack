@@ -1,5 +1,5 @@
-//! Optional, compiler-local Rsdoctor experiments. Nothing is installed on the
-//! host compiler when the callback is absent.
+//! Compiler-local experiments registered separately from the reporting plugin.
+//! The caller selects the next trial and decides what to read from each graph.
 mod split;
 mod tree;
 
@@ -15,12 +15,14 @@ use rspack_util::fx_hash::FxDashMap;
 pub use split::SplitTemplate;
 use tree::Checkpoint;
 
+/// An empty request restores the original side-effect analysis and thresholds.
 #[derive(Default)]
 pub struct Trial {
   pub min_size: Option<u32>,
   pub pure: Vec<String>,
 }
 
+/// Elapsed milliseconds for the passes executed in this trial.
 #[derive(Default)]
 pub struct Timings {
   pub restore: f64,
@@ -33,8 +35,13 @@ fn ms(start: Instant) -> f64 {
   start.elapsed().as_secs_f64() * 1000.0
 }
 
-type Next = Pin<Box<dyn Future<Output = Result<Option<Trial>>> + Send>>;
-pub type OnTrial = Box<dyn Fn(Timings) -> Next + Send + Sync>;
+/// Inspect the current graph before returning a future for the next request.
+/// The graph is borrowed only for this call. Returning `None` resumes the host build.
+pub type OnTrial = Box<
+  dyn Fn(&Compilation, Timings) -> Pin<Box<dyn Future<Output = Result<Option<Trial>>> + Send>>
+    + Send
+    + Sync,
+>;
 
 #[plugin]
 pub struct RsdoctorOptimizationPlugin {
@@ -69,7 +76,7 @@ impl RsdoctorOptimizationPlugin {
       let start = Instant::now();
       self.template.run(c, trial.min_size).await?;
       timings.chunks = ms(start);
-      let next = (self.on_trial)(timings).await?;
+      let next = (self.on_trial)(c, timings).await?;
       timings = Timings::default();
       let Some(next) = next else { break };
       if next.pure != trial.pure {

@@ -1328,18 +1328,6 @@ export interface JsRsdoctorStatement {
   transformedPosition: JsRsdoctorSourceRange
 }
 
-export interface JsRsdoctorTimings {
-  restore: number
-  treeShaking: number
-  buildChunkGraph: number
-  optimizeChunks: number
-}
-
-export interface JsRsdoctorTrial {
-  minSize?: number
-  pure: Array<string>
-}
-
 export interface JsRsdoctorVariable {
   ukey: number
   name: string
@@ -3253,15 +3241,7 @@ export interface RawResolveTsconfigOptions {
   references?: Array<string>
 }
 
-export interface RawRsdoctorOptimization {
-  splitChunks: RawSplitChunksOptions
-  mergeDuplicates: boolean
-  removeEmpty: boolean
-  onTrial: (timings: JsRsdoctorTimings) => Promise<JsRsdoctorTrial | undefined>
-}
-
 export interface RawRsdoctorPluginOptions {
-  optimization?: RawRsdoctorOptimization
   moduleGraphFeatures: boolean | Array<'graph' | 'ids' | 'sources'>
   chunkGraphFeatures: boolean | Array<'graph' | 'assets'>
   sourceMapFeatures?: { module?: boolean; cheap?: boolean } | undefined
