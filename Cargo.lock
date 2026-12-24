@@ -4245,7 +4245,6 @@ dependencies = [
  "futures",
  "hashlink",
  "heck",
- "hex",
  "indexmap",
  "indoc",
  "inventory",
