@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use itertools::Itertools;
 use rayon::prelude::*;
 use rspack_core::{
@@ -9,7 +7,7 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_intern::Atom;
+use rspack_intern::{Atom, AtomSet};
 use rspack_util::number_hash::{get_number_hash_combined_from_state, get_number_hash_state};
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
@@ -110,22 +108,16 @@ impl MangleExportsPlugin {
   }
 }
 
-struct MangleableExport<'a> {
-  name: &'a Atom,
-  is_used: bool,
-}
-
 struct MangleExportsResult {
   exports_info: ExportsInfo,
   changes: SmallVec<[(Atom, Atom); 1]>,
   nested_exports: Option<Box<[ExportsInfo]>>,
 }
 
-fn init_used_names<'a>(reserved: &[&'a str], additional: usize) -> FxHashSet<Cow<'a, str>> {
-  let mut used_names =
-    FxHashSet::with_capacity_and_hasher(reserved.len() + additional, Default::default());
+fn init_used_names(reserved: &[&Atom], additional: usize) -> AtomSet {
+  let mut used_names = AtomSet::with_capacity(reserved.len() + additional);
   for &name in reserved {
-    used_names.insert(Cow::Borrowed(name));
+    used_names.insert(name.clone());
   }
   used_names
 }
@@ -237,11 +229,6 @@ impl Plugin for MangleExportsPlugin {
   }
 }
 
-/// Compare function for sorting exports by name.
-fn compare_strings_numeric(a: &Atom, b: &Atom) -> std::cmp::Ordering {
-  a.cmp(b)
-}
-
 fn is_identifier_start(byte: u8) -> bool {
   byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$')
 }
@@ -277,8 +264,10 @@ fn mangle_exports_info(
   let mut changes = SmallVec::<[(Atom, Atom); 1]>::new();
   let mut nested_exports = Vec::new();
   let mut used_single_char_mask = 0u64;
-  let mut reserved_multi_char = SmallVec::<[&str; 4]>::new();
-  let mut mangleable_exports = SmallVec::<[MangleableExport<'_>; 8]>::new();
+  let mut reserved_multi_char = SmallVec::<[&Atom; 4]>::new();
+  let mut mangleable_exports = SmallVec::<[&Atom; 8]>::new();
+  // Size mode assigns the shortest names to used exports first.
+  let mut unused_exports = SmallVec::<[&Atom; 8]>::new();
 
   for export_info_data in exports.values_unordered() {
     if !export_info_data.has_used_name() {
@@ -296,24 +285,27 @@ fn mangle_exports_info(
         if let Some(slot) = identifier_start_char_to_slot(name.as_str()) {
           used_single_char_mask |= 1u64 << slot;
         } else {
-          reserved_multi_char.push(name.as_str());
+          reserved_multi_char.push(name);
         }
+      } else if deterministic {
+        mangleable_exports.push(name);
       } else {
-        mangleable_exports.push(MangleableExport {
-          name,
-          is_used: !deterministic
-            && if name == ExportInfoData::SIDE_EFFECTS_ONLY_NAME {
-              exports_info_data.side_effects_only_info().get_used(None)
-            } else {
-              export_info_data.get_used(None)
-            } != UsageState::Unused,
-        });
+        let used = if name == ExportInfoData::SIDE_EFFECTS_ONLY_NAME {
+          exports_info_data.side_effects_only_info().get_used(None)
+        } else {
+          export_info_data.get_used(None)
+        };
+        if used == UsageState::Unused {
+          unused_exports.push(name);
+        } else {
+          mangleable_exports.push(name);
+        }
       }
     } else if let Some(UsedNameItem::Str(name)) = export_info_data.used_name() {
       if let Some(slot) = identifier_start_char_to_slot(name.as_str()) {
         used_single_char_mask |= 1u64 << slot;
       } else {
-        reserved_multi_char.push(name.as_str());
+        reserved_multi_char.push(name);
       }
     }
 
@@ -327,24 +319,26 @@ fn mangle_exports_info(
     }
   }
 
-  if !mangleable_exports.is_empty() {
-    changes.reserve(mangleable_exports.len());
+  if !mangleable_exports.is_empty() || !unused_exports.is_empty() {
+    changes.reserve(mangleable_exports.len() + unused_exports.len());
     let mut used_names = None;
 
+    // Inline exports are already in name order, including within each group.
+    if !is_sorted {
+      mangleable_exports.sort_unstable();
+      unused_exports.sort_unstable();
+    }
+    debug_assert!(mangleable_exports.is_sorted());
+    debug_assert!(unused_exports.is_sorted());
+
     if deterministic {
-      if !is_sorted {
-        mangleable_exports.sort_unstable_by(|a, b| compare_strings_numeric(a.name, b.name));
-      }
-      debug_assert!(
-        mangleable_exports.is_sorted_by(|a, b| compare_strings_numeric(a.name, b.name).is_le())
-      );
       let single_char_range = START_BASE as usize;
 
       // At most `free_slots` exports can get a single-character name, so at least
       // `min_multi_char` names will be inserted into `used_names`.
       let free_slots = (ALL_SINGLE_CHARS_MASK & !used_single_char_mask).count_ones() as usize;
       let min_multi_char = mangleable_exports.len().saturating_sub(free_slots);
-      for export in mangleable_exports {
+      for export_name in mangleable_exports {
         let (mut tier, mut salt) =
           if (used_single_char_mask & ALL_SINGLE_CHARS_MASK) == ALL_SINGLE_CHARS_MASK {
             (1u32, SINGLE_CHAR_SALT_LIMIT)
@@ -353,7 +347,7 @@ fn mangle_exports_info(
           };
         let atom = 'assign: loop {
           let (probe_range, max_probes) = deterministic_tier_range_and_probes(tier);
-          let hash_state = get_number_hash_state(export.name.as_str(), probe_range);
+          let hash_state = get_number_hash_state(export_name.as_str(), probe_range);
           let mut attempts = 0u64;
           while max_probes.is_none_or(|limit| attempts < limit) {
             let id = get_number_hash_combined_from_state(hash_state, salt);
@@ -367,38 +361,20 @@ fn mangle_exports_info(
             } else {
               let used_names = used_names
                 .get_or_insert_with(|| init_used_names(&reserved_multi_char, min_multi_char));
-              let name = number_to_identifier(id as u32);
-              if used_names.insert(Cow::Owned(name.as_str().to_owned())) {
-                break 'assign Atom::from(name.as_str());
+              let atom = Atom::from(number_to_identifier(id as u32).as_str());
+              if used_names.insert(atom.clone()) {
+                break 'assign atom;
               }
             }
           }
           tier += 1;
         };
-        changes.push((export.name.clone(), atom));
+        changes.push((export_name.clone(), atom));
       }
     } else {
-      let mut used_exports = SmallVec::<[&Atom; 8]>::new();
-      let mut unused_exports = SmallVec::<[&Atom; 8]>::new();
-
-      for export_info in mangleable_exports {
-        if export_info.is_used {
-          used_exports.push(export_info.name);
-        } else {
-          unused_exports.push(export_info.name);
-        }
-      }
-
-      if !is_sorted {
-        used_exports.sort_unstable_by(|a, b| compare_strings_numeric(a, b));
-        unused_exports.sort_unstable_by(|a, b| compare_strings_numeric(a, b));
-      }
-      debug_assert!(used_exports.is_sorted_by(|a, b| compare_strings_numeric(a, b).is_le()));
-      debug_assert!(unused_exports.is_sorted_by(|a, b| compare_strings_numeric(a, b).is_le()));
-
       let single_char_range = START_BASE;
       let mut i = 0u32;
-      for list in [used_exports, unused_exports] {
+      for list in [mangleable_exports, unused_exports] {
         for export_name in list {
           let atom = loop {
             let cur = i;
@@ -410,9 +386,9 @@ fn mangle_exports_info(
             } else {
               let used_names =
                 used_names.get_or_insert_with(|| init_used_names(&reserved_multi_char, 0));
-              let name = number_to_identifier(cur);
-              if !used_names.contains(name.as_str()) {
-                break Atom::from(name.as_str());
+              let atom = Atom::from(number_to_identifier(cur).as_str());
+              if !used_names.contains(&atom) {
+                break atom;
               }
             }
           };
