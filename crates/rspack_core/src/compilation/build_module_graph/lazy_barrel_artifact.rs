@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, rc::Rc};
 
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_intern::Atom;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -75,14 +75,14 @@ fn take(
 struct LazyDependencies {
   forward_id_to_request: FxHashMap<Atom, Atom>,
   request_to_dependencies: FxHashMap<Atom, Vec<DependencyId>>,
-  terminal_forward_ids: FxHashSet<Atom>,
+  terminal_forward_ids: SsoHashSet<Atom>,
   star_dependencies: Vec<DependencyId>,
 }
 
 impl LazyDependencies {
   fn create(dependencies: &[DependencyRef], module_graph: &mut ModuleGraph) -> Option<Self> {
     let mut info: Option<Self> = None;
-    let mut local_ids = FxHashSet::default();
+    let mut local_ids = SsoHashSet::default();
 
     for dependency in dependencies {
       let Some(role) = dependency.lazy_role() else {
