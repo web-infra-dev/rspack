@@ -1,6 +1,7 @@
 use rspack_collections::IdentifierSet;
 use rspack_core::{
   Compilation, CssExportType, DependenciesBlock, Dependency, DependencyId, DependencyType, Module,
+  sort_by_source_order,
 };
 use rspack_error::Result;
 use rustc_hash::FxHashSet;
@@ -125,9 +126,10 @@ impl<'g> CssModuleGraphWalker<'g> {
       || crate::utils::css_module_export_type(module) != Some(CssExportType::Style)
   }
 
-  /// Visit source imports in parser order. The sink controls global dedup and
-  /// whether an import is embedded; recursively embedded CSS includes its own
-  /// source imports before the sink consumes its output.
+  /// Visit source imports in source order (respecting topological `composes`
+  /// order when present). The sink controls global dedup and whether an import
+  /// is embedded; recursively embedded CSS includes its own source imports
+  /// before the sink consumes its output.
   pub(super) fn walk_css_imports<S: CssModuleGraphSink<'g>>(
     &mut self,
     sink: &mut S,
@@ -149,7 +151,19 @@ impl<'g> CssModuleGraphWalker<'g> {
     module: &dyn Module,
     include_import_sources: bool,
   ) -> Result<()> {
-    for dependency in module.get_dependencies() {
+    let dependencies = sort_by_source_order(
+      module
+        .get_dependencies()
+        .iter()
+        .filter(|dependency| {
+          matches!(
+            dependency.dependency_type(),
+            DependencyType::CssImport | DependencyType::CssIcssImport | DependencyType::CssUrl
+          )
+        })
+        .map(|dependency| (dependency.source_order(), dependency.as_ref())),
+    );
+    for dependency in dependencies {
       match dependency.dependency_type() {
         DependencyType::CssIcssImport => {
           self.visit_css_export_dependency(
@@ -168,27 +182,27 @@ impl<'g> CssModuleGraphWalker<'g> {
             sink.visit_module(module.as_ref());
           }
         }
+        DependencyType::CssImport => {
+          let Some((dependency, module)) = self.find_css_import(dependency.id()) else {
+            continue;
+          };
+          let identifier = module.identifier();
+          if !self.active_imports.insert(identifier) {
+            continue;
+          }
+          let result = if let Some(state) =
+            sink.enter_import(self, dependency, module, include_import_sources)?
+          {
+            self.walk_css_import_dependencies(sink, module, true)?;
+            sink.leave_import(dependency, module, state)
+          } else {
+            Ok(())
+          };
+          self.active_imports.remove(&identifier);
+          result?;
+        }
         _ => {}
       }
-      if dependency.dependency_type() != &DependencyType::CssImport {
-        continue;
-      }
-      let Some((dependency, module)) = self.find_css_import(dependency.id()) else {
-        continue;
-      };
-      let identifier = module.identifier();
-      if !self.active_imports.insert(identifier) {
-        continue;
-      }
-      let result =
-        if let Some(state) = sink.enter_import(self, dependency, module, include_import_sources)? {
-          self.walk_css_import_dependencies(sink, module, true)?;
-          sink.leave_import(dependency, module, state)
-        } else {
-          Ok(())
-        };
-      self.active_imports.remove(&identifier);
-      result?;
     }
     Ok(())
   }
