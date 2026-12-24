@@ -20,6 +20,7 @@ regress           = { workspace = true, features = ["backend-pikevm", "std"] }
 rspack-allocative = { workspace = true, optional = true }
 rspack_cacheable  = { workspace = true }
 rspack_error      = { workspace = true }
+rspack_sort       = { workspace = true }
 swc_core          = { workspace = true, features = ["ecma_ast"] }
 
 [dev-dependencies]

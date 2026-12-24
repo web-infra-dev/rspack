@@ -13,7 +13,7 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::plugin_hook;
 use rspack_plugin_real_content_hash::RealContentHashPluginUpdateHash;
-use rspack_util::placeholder::PlaceholderFinder;
+use rspack_util::{placeholder::PlaceholderFinder, sort::SortExt};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use tokio::sync::RwLock;
 
@@ -72,15 +72,13 @@ See https://w3c.github.io/webappsec-subresource-integrity/#cross-origin-data-lea
       .into_par_iter()
       .flat_map(|c| {
         let mut files = c.files().iter().map(|f| (c.id(), f)).collect::<Vec<_>>();
-        files.sort_by(|a, b| {
+        files.sort_by_dyn(&|a, b| {
           let a_file = a.1.split("?").next().expect("should have a file name");
           let b_file = b.1.split("?").next().expect("should have a file name");
-          if a_file.ends_with(".css") {
-            Ordering::Less
-          } else if b_file.ends_with(".css") {
-            Ordering::Greater
-          } else {
-            a_file.cmp(b_file)
+          match (a_file.ends_with(".css"), b_file.ends_with(".css")) {
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            _ => a_file.cmp(b_file),
           }
         });
         files

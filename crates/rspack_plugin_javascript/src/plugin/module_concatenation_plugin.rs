@@ -18,15 +18,13 @@ use rspack_core::{
   ModuleGraphModule, ModuleIdentifier, NormalModule, OptimizationBailoutItem,
   OptimizationBailoutReason, Plugin, RuntimeCondition, RuntimeSpec, RuntimeSpecMap,
   SideEffectsStateArtifact, SourceType,
-  concatenated_module::{
-    ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
-  },
+  concatenated_module::{ConcatenatedModule, RootModuleContext, is_esm_dep_like},
   ensure_cached_readable_identifier, filter_runtime, get_cached_readable_identifier, get_target,
   incremental::IncrementalPasses,
 };
-use rspack_error::{Result, ToStringResultToRspackResultExt};
+use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::{concat_string, itoa};
+use rspack_util::{concat_string, itoa, sort::SortExt};
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 use triomphe::ThinArc;
@@ -257,9 +255,9 @@ impl ConcatenationProblem {
           .filter(|(chunk, _)| !module_chunks.contains_key(chunk))
           .map(|(_, name)| chunk_name(name))
           .collect::<Vec<_>>();
-        missing_chunks.sort_unstable();
+        missing_chunks.sort_introsort();
         let mut chunks = module_chunks.values().map(chunk_name).collect::<Vec<_>>();
-        chunks.sort_unstable();
+        chunks.sort_introsort();
         format!(
           "Module {} is not in the same chunk(s) (expected in chunk(s) {}, module is in chunk(s) {})",
           module_readable_identifier,
@@ -315,7 +313,7 @@ impl ConcatenationProblem {
             )
           })
           .collect();
-        names.sort();
+        names.sort_introsort();
         format!(
           "Module {} is referenced from different chunks by these modules: {}",
           module_readable_identifier,
@@ -389,7 +387,7 @@ impl ConcatConfiguration {
   }
 
   fn into_warnings_sorted(mut self) -> Vec<(ModuleIdentifier, Arc<Warning>)> {
-    self.warnings.sort_unstable_by_key(|(id, _)| *id);
+    self.warnings.sort_introsort_by_key(|(id, _)| *id);
     self.warnings
   }
 
@@ -1021,7 +1019,7 @@ impl ModuleConcatenationPlugin {
     None
   }
 
-  async fn optimize_chunk_modules_impl(&self, compilation: &mut Compilation) -> Result<()> {
+  fn optimize_chunk_modules_impl(&self, compilation: &mut Compilation) {
     let logger = compilation.get_logger("rspack.ModuleConcatenationPlugin");
 
     let mut relevant_modules = vec![];
@@ -1608,19 +1606,12 @@ impl ModuleConcatenationPlugin {
     }
 
     // Prepare against the original graph before redirecting any connections.
-    let prepared = rspack_parallel::scope::<_, Result<_>>(|token| {
-      for config in batch {
-        let s = unsafe { token.used(&*compilation) };
-        s.spawn(move |compilation| prepare_group(compilation, config));
-      }
-    })
-    .await
-    .into_iter()
-    .map(|result| result.to_rspack_result()?)
-    .collect::<Result<Vec<_>>>()?;
+    let prepared = batch
+      .into_par_iter()
+      .map(|config| prepare_group(compilation, config))
+      .collect::<Vec<_>>();
 
     integrate_groups(compilation, prepared);
-    Ok(())
   }
 }
 
@@ -1638,7 +1629,7 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
       compilation.push_diagnostic(diagnostic);
   }
 
-  self.optimize_chunk_modules_impl(compilation).await?;
+  self.optimize_chunk_modules_impl(compilation);
 
   Ok(None)
 }
@@ -1828,10 +1819,10 @@ impl NoRuntimeModuleCache {
   }
 }
 
-async fn create_concatenated_module(
+fn create_concatenated_module(
   compilation: &Compilation,
   config: &ConcatConfiguration,
-) -> Result<BoxModule> {
+) -> BoxModule {
   let module_graph = compilation.get_module_graph();
   let root_module_id = config.root_module;
   let modules_set = config.get_modules();
@@ -1868,56 +1859,13 @@ async fn create_concatenated_module(
     ),
     factory_meta: root_module.factory_meta().into(),
   };
-  let modules = modules_set
-    .iter()
-    .map(|id| {
-      let module = module_graph
-        .module_by_identifier(id)
-        .unwrap_or_else(|| panic!("should have module {id}"));
-
-      ConcatenatedInnerModule {
-        id: *id,
-        size: module.size(Some(&rspack_core::SourceType::JavaScript)),
-        shorten_id: get_cached_readable_identifier(
-          id,
-          module_graph,
-          &compilation.module_static_cache,
-          &compilation.options.context,
-        ),
-      }
-    })
-    .collect::<Vec<_>>();
-  let mut new_module = BoxModule::new(Box::from(ConcatenatedModule::create(
+  ConcatenatedModule::create_and_build(
     root_module_ctxt,
-    modules,
+    modules_set,
     Some(rspack_hash::HashFunction::Xxhash64),
     config.runtime.clone(),
     compilation,
-  )));
-  let build_result = new_module
-    .build(
-      Arc::new(rspack_core::BuildContext {
-        compiler_id: compilation.compiler_id(),
-        compilation_id: compilation.id(),
-        resolver_factory: compilation.resolver_factory.clone(),
-        module_executor: None,
-        plugin_driver: compilation.plugin_driver.clone(),
-        compiler_options: compilation.options.clone(),
-        loader_cache: compilation.loader_cache(),
-        loader_build_dependencies_cache: compilation.loader_build_dependencies_cache(),
-        loader_cache_counters: compilation.loader_cache_counters(),
-        // Concatenated modules do not parse source or read value cache versions.
-        value_cache_versions: Default::default(),
-        file_system_info: compilation.file_system_info.clone(),
-        fs: compilation.input_filesystem.clone(),
-        runtime_template: compilation.runtime_template.create_module_code_template(),
-      }),
-      Some(compilation),
-    )
-    .await?;
-  new_module = build_result;
-
-  Ok(new_module)
+  )
 }
 
 struct PreparedGroup {
@@ -1941,11 +1889,8 @@ struct ChunkUpdate {
   non_js: IdentifierMap<HashSet<SourceType>>,
 }
 
-async fn prepare_group(
-  compilation: &Compilation,
-  config: ConcatConfiguration,
-) -> Result<PreparedGroup> {
-  let module = create_concatenated_module(compilation, &config).await?;
+fn prepare_group(compilation: &Compilation, config: ConcatConfiguration) -> PreparedGroup {
+  let module = create_concatenated_module(compilation, &config);
   let graph = compilation.get_module_graph();
   let replacement = module.identifier();
   let inner_outgoing = inner_connections_to_copy(graph, &config);
@@ -1968,7 +1913,7 @@ async fn prepare_group(
       );
     }
   }
-  Ok(PreparedGroup {
+  PreparedGroup {
     module,
     inner_outgoing,
     root_connections,
@@ -1978,7 +1923,7 @@ async fn prepare_group(
       members: config.modules,
       non_js,
     },
-  })
+  }
 }
 
 fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>) {

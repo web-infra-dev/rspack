@@ -302,6 +302,46 @@ pub(crate) fn compare_by_pre_order_index_or_id(
     .then_with(|| compare_ids(a_id, b_id))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreOrderIndexOrIdKey {
+  pre_order_index: Option<u32>,
+  identifier: ModuleIdentifier,
+}
+
+impl PreOrderIndexOrIdKey {
+  pub(crate) fn new(module_graph: &ModuleGraph, identifier: &ModuleIdentifier) -> Self {
+    Self {
+      pre_order_index: module_graph.get_pre_order_index(identifier),
+      identifier: *identifier,
+    }
+  }
+}
+
+impl PartialEq for PreOrderIndexOrIdKey {
+  fn eq(&self, other: &Self) -> bool {
+    self.cmp(other).is_eq()
+  }
+}
+
+impl Eq for PreOrderIndexOrIdKey {}
+
+impl PartialOrd for PreOrderIndexOrIdKey {
+  fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Ord for PreOrderIndexOrIdKey {
+  fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    compare_by_pre_order_index_or_id(
+      self.pre_order_index,
+      self.identifier.as_str(),
+      other.pre_order_index,
+      other.identifier.as_str(),
+    )
+  }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn get_short_chunk_name(
   chunk: &Chunk,

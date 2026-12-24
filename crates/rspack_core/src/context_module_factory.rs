@@ -169,7 +169,7 @@ impl ContextModuleFactory {
           resolver.inner_fs(),
         )
         .await?;
-        context_element_dependencies.sort_by_cached_key(|d| d.user_request.clone());
+        context_element_dependencies.sort_by(|a, b| a.user_request.cmp(&b.user_request));
 
         tracing::trace!(
           "resolving dependencies for {:?}",

@@ -1,7 +1,7 @@
 use core::fmt;
 
 use itertools::Itertools;
-use rspack_util::fx_hash::FxHashMap;
+use rspack_util::{fx_hash::FxHashMap, sort::SortExt};
 use serde::{
   Deserialize, Deserializer, Serialize, Serializer,
   de::{MapAccess, Visitor},
@@ -243,7 +243,7 @@ impl fmt::Display for HtmlPluginTag {
       })
       .collect::<Vec<String>>();
 
-    attributes.sort();
+    attributes.sort_insertion();
 
     let res = format!(
       "<{} {}{}>{}{}",
