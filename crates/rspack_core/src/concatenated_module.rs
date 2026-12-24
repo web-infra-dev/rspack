@@ -695,12 +695,11 @@ impl ConcatenatedModule {
     // the root's pure exports so concatenation cannot reactivate unused imports.
     build_info.side_effects_free = root_module.build_info().side_effects_free.clone();
 
-    // Keep tiny groups on one worker, but allow a group with many external
-    // imports to split even when it has relatively few modules.
+    // Even small groups can have many external imports per module. Let Rayon
+    // split the scan while collecting dependencies in module order.
     let external_dependencies = self
       .modules
       .par_iter()
-      .with_min_len(8)
       .flat_map_iter(|item| {
         let module = module_graph
           .module_by_identifier(&item.id)
