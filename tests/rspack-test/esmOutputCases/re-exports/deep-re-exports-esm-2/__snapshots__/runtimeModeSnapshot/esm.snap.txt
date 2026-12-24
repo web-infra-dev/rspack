@@ -69,9 +69,9 @@ const lib3 = 42
 
 const lib_local = 24
 
+;
 
-
-
+;
 definePropertyGetters(exports, {
   fs: () => (/* reexport module object */ fs__rspack_import_0)
 });

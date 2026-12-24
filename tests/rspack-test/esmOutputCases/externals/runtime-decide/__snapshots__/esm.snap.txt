@@ -50,7 +50,7 @@ const runtime_decide = __webpack_require__("./runtime-decide.js");
 
 
 
-;
+
 
 it('should have correct exports as its exports is decided at runtime', async () => {
   const { resolve } = await import(/* webpackIgnore: true */ './main.mjs');

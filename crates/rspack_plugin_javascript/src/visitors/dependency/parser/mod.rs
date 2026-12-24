@@ -1676,18 +1676,23 @@ impl<'parser> JavascriptParser<'parser> {
     if drive.program(self, program).is_none() {
       let ast = self.ast.ast;
       let body = program.body(ast);
+      // Directives are not part of `body`, but the first statement still follows the last one.
+      let last_directive = ast
+        .nodes(program.directives(ast))
+        .next_back()
+        .map(|directive| directive.span(ast).into());
       if matches!(ast.source_type(), SourceType::Module) {
         self.set_strict(true);
-        self.prev_statement = None;
+        self.prev_statement = last_directive;
         self.module_pre_walk_module_items(body);
       } else {
         self.detect_mode(program);
       }
-      self.prev_statement = None;
+      self.prev_statement = last_directive;
       self.pre_walk_module_items(body);
-      self.prev_statement = None;
+      self.prev_statement = last_directive;
       self.block_pre_walk_module_items(body);
-      self.prev_statement = None;
+      self.prev_statement = last_directive;
       self.walk_module_items(body);
     }
     drive.finish(self);

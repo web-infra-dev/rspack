@@ -68,7 +68,7 @@ __webpack_require__.d(__webpack_exports__, {
 /* export default */ function __rspack_default_export() {
 	return mod;
 }
-
+;
 
 const exportDefaultUsed = false;
 

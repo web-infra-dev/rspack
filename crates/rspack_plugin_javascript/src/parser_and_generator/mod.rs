@@ -22,8 +22,8 @@ use rspack_util::swc::RspackComments;
 use rustc_hash::FxHashSet;
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
-  Ast, Diagnostic as SwcDiagnostic, GetSpan, Lang, NodeId, NodeKindData, Severity as SwcSeverity,
-  SourceType as SwcSourceType, Span,
+  Ast, DeclData, Diagnostic as SwcDiagnostic, GetSpan, Lang, NodeId, NodeKindData,
+  Severity as SwcSeverity, SourceType as SwcSourceType, Span,
 };
 use swc_next_ecma_parser::{
   CommentMode, Options, ParseReturn, Parser, Token, TokenParserConfig, TokenTag,
@@ -594,7 +594,16 @@ impl<'view> AstScanner<'view> {
           self.post_semi(ast.span(node));
         }
         NodeKindData::UpdateExpression(_) => self.semi(ast.span(node)),
-        NodeKindData::ExpressionStatement(_)
+        // No semicolon is inserted after a function or class declaration.
+        NodeKindData::ExportNamedDeclaration(export)
+          if export.declaration(ast).is_some_and(|decl| {
+            matches!(
+              ast.decl_data(decl),
+              DeclData::Function(_) | DeclData::Class(_)
+            )
+          }) => {}
+        NodeKindData::Directive(_)
+        | NodeKindData::ExpressionStatement(_)
         | NodeKindData::VariableDeclaration(_)
         | NodeKindData::ContinueStatement(_)
         | NodeKindData::BreakStatement(_)

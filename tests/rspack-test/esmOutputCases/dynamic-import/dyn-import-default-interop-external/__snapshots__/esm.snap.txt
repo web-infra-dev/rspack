@@ -19,7 +19,7 @@ import * as __rspack_external_fs from "fs";
 // ./wrapper.js
 
 
-;
+
 
 
 var default_0 = __rspack_external_fs["default"];
