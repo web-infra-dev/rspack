@@ -2,7 +2,7 @@ import { defineConfig } from '@rspack/cli';
 import { ConcatenatedModule, experiments, type Compiler } from '@rspack/core';
 
 // CommonJS keeps the routes separate. Each route absorbs its local module
-// and copies its many outgoing references to the same set of shared targets.
+// and copies enough connections to exercise the parallel path (4,096+).
 const routes = Array.from({ length: 32 }, (_, i) => i);
 const shared = Array.from({ length: 64 }, (_, i) => i);
 const files: Record<string, string> = {
@@ -44,12 +44,16 @@ export default defineConfig({
           const targets = new Set([...outgoing].map((edge) => edge.module!));
           expect(targets.size).toBe(shared.length);
           for (const target of targets) {
-            for (const edge of graph.getIncomingConnections(target)) {
-              if (edge.originModule instanceof ConcatenatedModule) {
-                expect(edge.module).toBe(target);
-                expect(outgoing.delete(edge)).toBe(true);
-              }
-            }
+            const copies = graph
+              .getIncomingConnections(target)
+              .filter(
+                (edge) => edge.originModule instanceof ConcatenatedModule,
+              );
+            expect(
+              copies.every(
+                (edge) => edge.module === target && outgoing.delete(edge),
+              ),
+            ).toBe(true);
           }
           expect(outgoing.size).toBe(0);
         });

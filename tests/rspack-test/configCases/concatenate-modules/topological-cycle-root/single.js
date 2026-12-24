@@ -1,7 +1,8 @@
-import { even } from './even';
-const { read } = require('./right');
+import { middle } from './middle';
 
-it('keeps even as the only public root of the cycle', () => {
-  expect(even(3)).toBe(false);
-  expect(read()).toBe(true);
+const { read } = require('./reader');
+
+it('keeps the only public member as the root of the cycle', () => {
+  expect(middle(3)).toBe('BCAB');
+  expect(read(2)).toBe('BCA');
 });

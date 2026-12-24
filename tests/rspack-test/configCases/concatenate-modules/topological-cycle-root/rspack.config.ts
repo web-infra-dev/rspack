@@ -1,15 +1,20 @@
+import { basename } from 'node:path';
 import { defineConfig } from '@rspack/cli';
 import { ConcatenatedModule, type Compiler } from '@rspack/core';
 
-export default ['single', 'split', 'partial'].map((name) =>
+// All three entries use the same cycle: start -> middle -> end -> start.
+// The first member in each expected group is its public root.
+const cases = {
+  joined: ['joined.js', 'reader.js', 'start.js', 'middle.js', 'end.js'],
+  single: ['middle.js', 'start.js', 'end.js'],
+  partial: ['middle.js', 'end.js'],
+};
+
+export default Object.entries(cases).map(([name, expected]) =>
   defineConfig({
     mode: 'production',
     entry: `./${name}.js`,
-    optimization: {
-      concatenateModules: true,
-      minimize: false,
-      splitChunks: false,
-    },
+    optimization: { concatenateModules: true, minimize: false },
     plugins: [
       {
         apply(compiler: Compiler) {
@@ -17,24 +22,14 @@ export default ['single', 'split', 'partial'].map((name) =>
             const groups = [...compilation.modules].filter(
               (m) => m instanceof ConcatenatedModule,
             );
-            if (name === 'split') {
-              expect(groups).toHaveLength(0);
-              return;
-            }
-            const [root, inner] =
-              name === 'single'
-                ? ['even.js', 'odd.js']
-                : ['middle.js', 'end.js'];
             expect(groups).toHaveLength(1);
+            const [group] = groups;
+            expect(basename(group.rootModule.nameForCondition()!)).toBe(
+              expected[0],
+            );
             expect(
-              groups[0].rootModule.nameForCondition()?.endsWith(root),
-            ).toBe(true);
-            expect(groups[0].modules).toHaveLength(2);
-            expect(
-              groups[0].modules.some((m) =>
-                m.nameForCondition()?.endsWith(inner),
-              ),
-            ).toBe(true);
+              group.modules.map((m) => basename(m.nameForCondition()!)).sort(),
+            ).toEqual([...expected].sort());
           });
         },
       },
