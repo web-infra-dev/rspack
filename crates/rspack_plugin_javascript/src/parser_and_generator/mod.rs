@@ -169,10 +169,11 @@ impl JavaScriptParserAndGenerator {
       return Some("Module is not an ECMAScript module".into());
     }
 
-    if let Some(bailout) = module.build_info().module_concatenation_bailout.as_deref() {
-      return Some(format!("Module uses {bailout}").into());
-    }
-    None
+    module
+      .build_info()
+      .module_concatenation_bailout
+      .as_ref()
+      .map(|reason| reason.message(module.identifier()))
   }
 
   pub fn add_parser_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {

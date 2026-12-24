@@ -537,6 +537,37 @@ impl ModuleBuildDependencies {
   }
 }
 
+/// Parser and plugin reasons kept in the module build cache.
+#[cacheable]
+#[derive(Debug)]
+pub enum ModuleConcatenationBailout {
+  Eval,
+  TopLevelReturn,
+  TopLevelUsing,
+  ModuleId,
+  ModuleLoaded,
+  ImportMetaMain,
+  HotModuleReplacement,
+  ReferencedBy(#[cacheable(with=AsPreset)] Atom),
+}
+
+impl ModuleConcatenationBailout {
+  pub fn message(&self, module: ModuleIdentifier) -> Cow<'static, str> {
+    match self {
+      Self::Eval => "Module uses eval()".into(),
+      Self::TopLevelReturn => "Module uses top-level return".into(),
+      Self::TopLevelUsing => "Module uses a top-level using declaration".into(),
+      Self::ModuleId => "Module uses module.id".into(),
+      Self::ModuleLoaded => "Module uses module.loaded".into(),
+      Self::ImportMetaMain => "Module uses import.meta.main".into(),
+      Self::HotModuleReplacement => "Module uses Hot Module Replacement".into(),
+      Self::ReferencedBy(explanation) => {
+        format!("Module uses Module {module} is referenced by {explanation}").into()
+      }
+    }
+  }
+}
+
 #[cacheable]
 #[derive(Debug)]
 pub struct BuildInfo {
@@ -573,7 +604,7 @@ pub struct BuildInfo {
   pub top_level_declarations: Option<AtomSet>,
   /// Bailouts produced during module builds, before compilation-specific optimizations.
   pub optimization_bailouts: Vec<OptimizationBailoutItem>,
-  pub module_concatenation_bailout: Option<String>,
+  pub module_concatenation_bailout: Option<ModuleConcatenationBailout>,
   #[cacheable(with=AsInner)]
   pub assets: BindingCell<crate::FreezeLock<CompilationAssets>>,
   pub module: bool,
