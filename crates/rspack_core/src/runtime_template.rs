@@ -1872,7 +1872,7 @@ impl ModuleCodeTemplate {
           )
         );
       }
-      return format!("{promise}{appending}");
+      return concat_string!(promise, appending);
     }
 
     let mut fake_type = FakeNamespaceObjectMode::PROMISE_LIKE;
@@ -1958,7 +1958,7 @@ return {}
       }
     }
 
-    format!("{promise}{appending}")
+    concat_string!(promise, appending)
   }
 
   pub fn sync_module_factory(
