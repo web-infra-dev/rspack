@@ -1,0 +1,5 @@
+@import "./nested-a.css" screen;
+
+.nestedEntry {
+  color: black;
+}

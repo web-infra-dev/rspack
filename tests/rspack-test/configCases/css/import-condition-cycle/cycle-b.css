@@ -1,0 +1,5 @@
+@import "./cycle-a.css" screen;
+
+.cycleB {
+  color: steelblue;
+}

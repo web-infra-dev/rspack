@@ -1,0 +1,5 @@
+@import "./self-cycle.css" print;
+
+.selfCycle {
+  color: plum;
+}

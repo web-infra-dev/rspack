@@ -8,9 +8,10 @@ use once_cell::sync::OnceCell;
 use regex::Regex;
 use rspack_core::{
   ChunkGraph, Compilation, CompiledStringTemplate, CompilerOptions, CssExportType,
-  CssExportsConvention, CssModuleGeneratorOptions, CssModuleRenderCondition, Dependency,
-  FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module, NormalModule,
-  NormalModuleCreateData, ParseContext, PathData, PlaceholderKind, ResourceData,
+  CssExportsConvention, CssImportAncestor, CssModuleGeneratorOptions, CssModuleRenderCondition,
+  Dependency, FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module,
+  NormalModule, NormalModuleCreateData, ParseContext, PathData, PlaceholderKind, ResourceData,
+  css_module_render_conditions_identifier,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
@@ -105,6 +106,49 @@ pub(crate) fn css_attribute_export_type(
   attributes
     .and_then(|attributes| attributes.get("type"))
     .and_then(|value| (value == "css").then_some(CssExportType::CssStyleSheet))
+}
+
+pub(crate) fn css_create_data_resource(create_data: &NormalModuleCreateData) -> &str {
+  create_data
+    .match_resource
+    .as_deref()
+    .unwrap_or_else(|| create_data.resource_resolve_data().resource())
+}
+
+pub(crate) fn css_import_cycle_ancestor(
+  import_ancestors: &[CssImportAncestor],
+  target_resource: &str,
+) -> Option<(usize, usize)> {
+  import_ancestors
+    .iter()
+    .enumerate()
+    .find(|(_, ancestor)| ancestor.resource.as_str() == target_resource)
+    .map(|(idx, ancestor)| (idx, ancestor.condition_len as usize))
+}
+
+pub(crate) fn css_import_render_conditions_identifier<'a>(
+  conditions: impl IntoIterator<Item = &'a CssModuleRenderCondition>,
+  import_ancestors: &[CssImportAncestor],
+  target_resource: &str,
+) -> Option<String> {
+  let limit = css_import_cycle_ancestor(import_ancestors, target_resource)
+    .map_or(usize::MAX, |(_, condition_len)| condition_len);
+  css_module_render_conditions_identifier(conditions.into_iter().take(limit))
+}
+
+pub(crate) fn css_import_collect_render_conditions<'a>(
+  conditions: impl IntoIterator<Item = &'a CssModuleRenderCondition>,
+  import_ancestors: &[CssImportAncestor],
+  target_resource: &str,
+) -> (Vec<CssModuleRenderCondition>, Vec<CssImportAncestor>) {
+  let cycle = css_import_cycle_ancestor(import_ancestors, target_resource);
+  let limit = cycle.map_or(usize::MAX, |(_, condition_len)| condition_len);
+  let conditions = conditions.into_iter().take(limit).cloned().collect();
+  let ancestors = match cycle {
+    Some((ancestor_idx, _)) => import_ancestors[..ancestor_idx].to_vec(),
+    None => import_ancestors.to_vec(),
+  };
+  (conditions, ancestors)
 }
 
 pub(crate) fn css_dependency_meta(

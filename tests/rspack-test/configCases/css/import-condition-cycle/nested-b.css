@@ -1,0 +1,5 @@
+@import "./nested-a.css" print;
+
+.nestedB {
+  color: teal;
+}

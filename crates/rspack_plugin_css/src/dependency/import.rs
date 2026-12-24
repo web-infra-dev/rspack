@@ -1,9 +1,9 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  AsContextDependency, Compilation, CssExportType, CssModuleRenderCondition, Dependency,
-  DependencyCategory, DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
-  DependencyTemplateType, DependencyType, ModuleDependency, ResourceIdentifier, RuntimeSpec,
-  TemplateContext, TemplateReplaceSource, css_module_render_conditions_identifier,
+  AsContextDependency, Compilation, CssExportType, CssImportAncestor, CssModuleRenderCondition,
+  Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId, DependencyRange,
+  DependencyTemplate, DependencyTemplateType, DependencyType, ModuleDependency, ResourceIdentifier,
+  RuntimeSpec, TemplateContext, TemplateReplaceSource, css_module_render_conditions_identifier,
   iter_css_module_render_conditions, push_css_module_identifier_part,
 };
 use rspack_hash::{RspackHasher, rspack_hash_object};
@@ -22,6 +22,7 @@ pub struct CssImportDependency {
   source_order: i32,
   inherited_render_conditions: Vec<CssModuleRenderCondition>,
   render_condition: CssModuleRenderCondition,
+  import_ancestors: Vec<CssImportAncestor>,
   export_type: Option<CssExportType>,
   resource_identifier: ResourceIdentifier,
 }
@@ -32,6 +33,7 @@ impl CssImportDependency {
     range: DependencyRange,
     inherited_render_conditions: Vec<CssModuleRenderCondition>,
     render_condition: CssModuleRenderCondition,
+    import_ancestors: Vec<CssImportAncestor>,
     export_type: Option<CssExportType>,
   ) -> Self {
     let resource_identifier = create_resource_identifier(
@@ -47,6 +49,7 @@ impl CssImportDependency {
       source_order: source_order_to_i32(range.start),
       inherited_render_conditions,
       render_condition,
+      import_ancestors,
       export_type,
       resource_identifier,
     }
@@ -58,6 +61,10 @@ impl CssImportDependency {
 
   pub fn render_condition(&self) -> &CssModuleRenderCondition {
     &self.render_condition
+  }
+
+  pub fn import_ancestors(&self) -> &[CssImportAncestor] {
+    &self.import_ancestors
   }
 
   pub fn merged_render_condition(&self) -> Option<CssModuleRenderCondition> {

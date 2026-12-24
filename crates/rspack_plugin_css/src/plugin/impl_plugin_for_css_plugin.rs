@@ -11,8 +11,8 @@ use rspack_core::{
   DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
   ModuleRuleEffect, ModuleType, NormalModuleCreateData, NormalModuleFactoryAfterResolve,
   NormalModuleFactoryModule, ParserAndGenerator, PathData, Plugin, PublicPath, RenderManifestEntry,
-  RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
-  css_module_render_conditions_identifier, get_css_chunk_filename_template, is_source_equal,
+  RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType, get_css_chunk_filename_template,
+  is_source_equal,
   rspack_sources::{BoxSource, CachedSource, ReplaceSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
@@ -31,9 +31,10 @@ use crate::{
   plugin::{CssModulesPluginHooks, CssModulesRenderSource, CssPluginInner},
   runtime::CssLoadingRuntimeModule,
   utils::{
-    AUTO_PUBLIC_PATH_MATCHER, append_css_export_type_key, css_dependency_meta,
-    css_module_has_charset, css_module_is_import_dependency, css_module_resource,
-    css_render_conditions_from_module,
+    AUTO_PUBLIC_PATH_MATCHER, append_css_export_type_key, css_create_data_resource,
+    css_dependency_meta, css_import_collect_render_conditions,
+    css_import_render_conditions_identifier, css_module_has_charset,
+    css_module_is_import_dependency, css_module_resource, css_render_conditions_from_module,
   },
 };
 
@@ -303,9 +304,13 @@ async fn normal_module_factory_after_resolve(
   // module identity.
   let (import, export_type) = css_dependency_meta(dependency.as_ref());
 
+  let target_resource = css_create_data_resource(create_data);
   if let Some(import) = import
-    && let Some(conditions_key) =
-      css_module_render_conditions_identifier(import.render_conditions())
+    && let Some(conditions_key) = css_import_render_conditions_identifier(
+      import.render_conditions(),
+      import.import_ancestors(),
+      target_resource,
+    )
   {
     create_data.request.push_str("|css-render-conditions|");
     create_data.request.push_str(&conditions_key);
@@ -329,7 +334,7 @@ async fn normal_module_factory_after_resolve(
 async fn normal_module_factory_module(
   &self,
   data: &mut ModuleFactoryCreateData,
-  _create_data: &NormalModuleCreateData,
+  create_data: &NormalModuleCreateData,
   module: &mut BoxModule,
 ) -> Result<()> {
   let Some(dependency) = data.dependencies.first() else {
@@ -351,9 +356,17 @@ async fn normal_module_factory_module(
     .build_info_mut()
     .css
     .get_or_insert_with(|| Box::new(CssBuildInfo::default()));
-  css_build_info.inherited_render_conditions =
-    import.map_or_default(|dep| dep.render_conditions().cloned().collect());
+  let target_resource = css_create_data_resource(create_data);
+  let (inherited_render_conditions, import_ancestors) = import.map_or_default(|dep| {
+    css_import_collect_render_conditions(
+      dep.render_conditions(),
+      dep.import_ancestors(),
+      target_resource,
+    )
+  });
+  css_build_info.inherited_render_conditions = inherited_render_conditions;
   css_build_info.render_condition = CssModuleRenderCondition::default();
+  css_build_info.import_ancestors = import_ancestors;
   css_build_info.export_type = export_type;
   css_build_info.css_import_dependency = import.is_some();
 

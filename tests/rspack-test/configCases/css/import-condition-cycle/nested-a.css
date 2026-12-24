@@ -1,0 +1,5 @@
+@import "./nested-b.css" layer;
+
+.nestedA {
+  color: olive;
+}

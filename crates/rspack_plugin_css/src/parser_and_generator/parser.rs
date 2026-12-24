@@ -3,7 +3,7 @@ use std::sync::Arc;
 use once_cell::sync::OnceCell;
 use rspack_core::{
   BoxDependency, ConstDependency, CssAutoOrModuleParserOptions, CssExportType, CssExports,
-  CssExportsConvention, CssLayer, CssLocalNames, CssModuleGeneratorOptions,
+  CssExportsConvention, CssImportAncestor, CssLayer, CssLocalNames, CssModuleGeneratorOptions,
   CssModuleRenderCondition, CssParserImport, CssParserImportContext, Dependency,
   DependencyCodeGenerationRef, DependencyId, DependencyRange, ModuleType, ParseContext,
   ParseResult, ResourceData, StaticExportsDependency, StaticExportsSpec,
@@ -799,11 +799,16 @@ impl<'context> CssModuleParser<'context> {
       supports.map(|supports| supports.trim().into()),
       layer,
     );
+    let import_ancestors = self.css_import_ancestors(
+      inherited_render_conditions.len(),
+      !inherited_render_conditions.is_empty() || !render_condition.is_empty(),
+    );
     let dep = CssImportDependency::new(
       request,
       DependencyRange::new(range.start, range.end),
       inherited_render_conditions,
       render_condition,
+      import_ancestors,
       self.export_type(),
     );
     self.code_generation_dependencies.push(*dep.id());
@@ -812,23 +817,40 @@ impl<'context> CssModuleParser<'context> {
   }
 
   fn css_import_inherited_render_conditions(&self) -> Vec<CssModuleRenderCondition> {
-    let (mut inherited_render_conditions, render_condition) = self
+    self
       .parse_context
       .build_info
       .css
       .as_deref()
-      .map_or_default(|css| {
-        (
-          css.inherited_render_conditions.clone(),
-          css.render_condition.clone(),
-        )
-      });
+      .map_or_default(|css| css.render_conditions().cloned().collect())
+  }
 
-    if render_condition.is_empty() {
-      return inherited_render_conditions;
+  fn css_import_ancestors(
+    &self,
+    inherited_condition_len: usize,
+    has_conditions: bool,
+  ) -> Vec<CssImportAncestor> {
+    if !has_conditions {
+      return Vec::new();
     }
-    inherited_render_conditions.push(render_condition);
-    inherited_render_conditions
+    let mut ancestors = self
+      .parse_context
+      .build_info
+      .css
+      .as_deref()
+      .map_or_default(|css| css.import_ancestors.clone());
+    let resource = self.parse_context.effective_resource_data().resource();
+    if !ancestors
+      .iter()
+      .any(|ancestor| ancestor.resource.as_str() == resource)
+    {
+      ancestors.push(CssImportAncestor {
+        resource: SmolStr::new(resource),
+        condition_len: u32::try_from(inherited_condition_len)
+          .expect("CSS render condition chain length should fit in u32"),
+      });
+    }
+    ancestors
   }
 
   async fn should_import(

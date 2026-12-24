@@ -419,6 +419,14 @@ pub fn push_css_module_identifier_part(identifier: &mut String, value: &str) {
 }
 
 #[cacheable]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CssImportAncestor {
+  #[cacheable(with=AsPreset)]
+  pub resource: SmolStr,
+  pub condition_len: u32,
+}
+
+#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct CssBuildInfo {
   pub export_type: Option<CssExportType>,
@@ -435,6 +443,10 @@ pub struct CssBuildInfo {
   /// Rspack stores inherited conditions from outermost to innermost
   pub inherited_render_conditions: Vec<CssModuleRenderCondition>,
   pub render_condition: CssModuleRenderCondition,
+  /// Resolved ancestor stylesheets along the current conditional CSS import
+  /// chain, each paired with the prefix length of `inherited_render_conditions`
+  /// at which that stylesheet was entered.
+  pub import_ancestors: Vec<CssImportAncestor>,
 }
 
 impl CssBuildInfo {
