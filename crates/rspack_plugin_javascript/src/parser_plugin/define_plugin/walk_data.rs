@@ -247,7 +247,7 @@ impl WalkData {
   }
 
   fn setup_record(&mut self, definitions: DefineValue) {
-    fn apply_define_key(prefix: Cow<str>, key: Cow<str>, walk_data: &mut WalkData) {
+    fn apply_define_key(prefix: &str, key: &str, walk_data: &mut WalkData) {
       let splitted: Vec<&str> = key.split('.').collect();
       if !splitted.is_empty() {
         let iter = (0..splitted.len() - 1).map(|i| {
@@ -259,13 +259,12 @@ impl WalkData {
       }
     }
 
-    fn apply_define(key: Cow<str>, code: &Value, walk_data: &mut WalkData) {
-      let name = Arc::<str>::from(key);
+    fn apply_define(name: Arc<str>, code: Value, walk_data: &mut WalkData) {
       let typeof_prefix = TYPEOF_OPERATOR_REGEXP.find(&name);
       let is_typeof = typeof_prefix.is_some();
       let key =
         typeof_prefix.map_or_else(|| name.clone(), |prefix| Arc::from(&name[prefix.end()..]));
-      let mut define_record = DefineRecord::from_code(name, code.clone());
+      let mut define_record = DefineRecord::from_code(name, code);
       if !is_typeof {
         walk_data.can_rename.insert(key.clone(), None);
         define_record = define_record.with_on_expression(Box::new(
@@ -320,10 +319,9 @@ impl WalkData {
       evaluated
     }
 
-    fn apply_array_define(key: Cow<str>, obj: &[Value], walk_data: &mut WalkData) {
-      let key = Arc::<str>::from(key);
+    fn apply_array_define(key: Arc<str>, obj: Value, walk_data: &mut WalkData) {
       walk_data.can_rename.insert(key.clone(), None);
-      let define_record = ObjectDefineRecord::from_code(Value::Array(obj.to_owned()))
+      let define_record = ObjectDefineRecord::from_code(obj)
         .with_on_evaluate_identifier(Box::new(move |_, _, _, start, end| {
           Some(object_evaluate_identifier(start, end))
         }))
@@ -341,10 +339,9 @@ impl WalkData {
       walk_data.object_define_record.insert(key, define_record);
     }
 
-    fn apply_object_define(key: Cow<str>, obj: &Map<String, Value>, walk_data: &mut WalkData) {
-      let key = Arc::<str>::from(key);
+    fn apply_object_define(key: Arc<str>, obj: Value, walk_data: &mut WalkData) {
       walk_data.can_rename.insert(key.clone(), None);
-      let define_record = ObjectDefineRecord::from_code(Value::Object(obj.clone()))
+      let define_record = ObjectDefineRecord::from_code(obj)
         .with_on_evaluate_identifier(Box::new(move |_, _, _, start, end| {
           Some(object_evaluate_identifier(start, end))
         }))
@@ -362,33 +359,39 @@ impl WalkData {
       walk_data.object_define_record.insert(key, define_record);
     }
 
-    fn walk_code(code: &Value, prefix: Cow<str>, key: Cow<str>, walk_data: &mut WalkData) {
-      let prefix_for_object = || Cow::Owned(format!("{prefix}{key}."));
-      if let Some(array) = code.as_array() {
-        walk_array(array, prefix_for_object(), walk_data);
-        apply_array_define(Cow::Owned(format!("{prefix}{key}")), array, walk_data);
-      } else if let Some(obj) = code.as_object() {
-        walk_object(obj, prefix_for_object(), walk_data);
-        apply_object_define(Cow::Owned(format!("{prefix}{key}")), obj, walk_data);
+    fn walk_code(code: Cow<'_, Value>, prefix: &str, key: &str, walk_data: &mut WalkData) {
+      let name: Arc<str> = if prefix.is_empty() {
+        key.into()
       } else {
-        apply_define_key(prefix.clone(), Cow::Owned(key.to_string()), walk_data);
-        apply_define(Cow::Owned(format!("{prefix}{key}")), code, walk_data);
+        format!("{prefix}{key}").into()
+      };
+      // Nested values also belong to the parent record, so only borrow them while walking.
+      match code.as_ref() {
+        Value::Array(array) => {
+          let prefix = format!("{name}.");
+          let mut index = rspack_util::itoa::Buffer::new();
+          for (i, value) in array.iter().enumerate() {
+            walk_code(Cow::Borrowed(value), &prefix, index.format(i), walk_data);
+          }
+          apply_array_define(name, code.into_owned(), walk_data);
+        }
+        Value::Object(obj) => {
+          let prefix = format!("{name}.");
+          for (key, value) in obj {
+            walk_code(Cow::Borrowed(value), &prefix, key, walk_data);
+          }
+          apply_object_define(name, code.into_owned(), walk_data);
+        }
+        _ => {
+          apply_define_key(prefix, key, walk_data);
+          apply_define(name, code.into_owned(), walk_data);
+        }
       }
     }
 
-    fn walk_array(arr: &[Value], prefix: Cow<str>, walk_data: &mut WalkData) {
-      arr.iter().enumerate().for_each(|(key, code)| {
-        walk_code(code, prefix.clone(), Cow::Owned(key.to_string()), walk_data)
-      })
+    let object: Map<String, Value> = definitions.into_iter().collect();
+    for (key, value) in object {
+      walk_code(Cow::Owned(value), "", &key, self);
     }
-
-    fn walk_object(obj: &Map<String, Value>, prefix: Cow<str>, walk_data: &mut WalkData) {
-      obj
-        .iter()
-        .for_each(|(key, code)| walk_code(code, prefix.clone(), Cow::Owned(key.clone()), walk_data))
-    }
-
-    let object = definitions.into_iter().collect();
-    walk_object(&object, "".into(), self);
   }
 }
