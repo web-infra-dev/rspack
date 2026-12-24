@@ -18,9 +18,7 @@ use rspack_core::{
   ModuleGraphModule, ModuleIdentifier, NormalModule, OptimizationBailoutItem,
   OptimizationBailoutReason, Plugin, RuntimeCondition, RuntimeSpec, RuntimeSpecMap,
   SideEffectsStateArtifact, SourceType,
-  concatenated_module::{
-    ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
-  },
+  concatenated_module::{ConcatenatedModule, RootModuleContext, is_esm_dep_like},
   ensure_cached_readable_identifier, filter_runtime, get_cached_readable_identifier, get_target,
   incremental::IncrementalPasses,
 };
@@ -1932,33 +1930,13 @@ fn create_concatenated_module(
     ),
     factory_meta: root_module.factory_meta().into(),
   };
-  let modules = modules_set
-    .iter()
-    .map(|id| {
-      let module = module_graph
-        .module_by_identifier(id)
-        .unwrap_or_else(|| panic!("should have module {id}"));
-
-      ConcatenatedInnerModule {
-        id: *id,
-        size: module.size(Some(&rspack_core::SourceType::JavaScript)),
-        shorten_id: get_cached_readable_identifier(
-          id,
-          module_graph,
-          &compilation.module_static_cache,
-          &compilation.options.context,
-        ),
-      }
-    })
-    .collect::<Vec<_>>();
-  Box::new(ConcatenatedModule::create(
+  ConcatenatedModule::create_and_build(
     root_module_ctxt,
-    modules,
+    modules_set,
     Some(rspack_hash::HashFunction::Xxhash64),
     config.runtime.clone(),
     compilation,
-  ))
-  .build_from_modules(compilation, modules_set)
+  )
 }
 
 fn prepare_concatenated_module_connections<F>(
