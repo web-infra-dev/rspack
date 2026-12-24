@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 
-use rspack_collections::IdentifierMap;
+use rayon::prelude::*;
+use rspack_collections::{IdentifierDashMap, IdentifierMap};
 use rspack_util::fx_hash::FxIndexMap;
 use rustc_hash::FxHashMap;
 
@@ -18,7 +19,6 @@ impl Compilation {
   }
 
   fn collect_block_loading_chunks(&self) -> AsyncDependenciesBlockIdMap<Vec<ChunkUkey>> {
-    let mut plans = AsyncDependenciesBlockIdMap::default();
     let output = &self.options.output;
     // HMR and incremental rebuilds rely on group-wide loading plans. With native
     // module output, loading a chunk can also evaluate its static imports.
@@ -28,7 +28,7 @@ impl Compilation {
       || output.module
       || !matches!(output.chunk_format.as_str(), "array-push" | "commonjs")
     {
-      return plans;
+      return Default::default();
     }
 
     let graph = &self.build_chunk_graph_artifact;
@@ -55,36 +55,54 @@ impl Compilation {
       }
     }
 
+    if groups.is_empty() {
+      return Default::default();
+    }
+
+    // Checking a shared chunk can involve thousands of incoming connections.
+    // Inspect each distinct chunk once, independently of the group walks.
     let mut cache = FxHashMap::default();
-    let mut edges = IdentifierMap::default();
-    'groups: for (key, imports) in groups {
-      let group = graph.chunk_group_by_ukey.expect_get(&key);
-      let mut chunks = FxIndexMap::default();
-      let mut roots = Vec::new();
-      // Before ID assignment, checking for a runtime walks the chunk's groups.
-      // Cache that result too, so a shared chunk only pays for the walk once.
-      for &key in &group.chunks {
-        let chunk = graph.chunk_by_ukey.expect_get(&key);
-        let Some(info) = cache
-          .entry(key)
-          .or_insert_with(|| (!graph.is_runtime_chunk(chunk)).then(|| ChunkInfo::new(cg, mg, key)))
-        else {
-          continue;
-        };
-        if cg.get_number_of_entry_modules(&key) != 0 || cg.has_chunk_runtime_modules(&key) {
-          continue 'groups;
-        }
-        let keep = info.keep || chunk.name() == group.name();
-        chunks.insert(key, if keep { u64::MAX } else { 0 });
-        roots.extend_from_slice(&info.shared_roots);
-      }
-      if chunks.len() > 1 && chunks.values().any(|mask| *mask == 0) {
-        for batch in imports.chunks(u64::BITS as usize) {
-          collect(self, batch, &roots, chunks.clone(), &mut edges, &mut plans);
-        }
+    for key in groups.keys() {
+      for &chunk in &graph.chunk_group_by_ukey.expect_get(key).chunks {
+        cache.entry(chunk).or_insert(None);
       }
     }
-    plans
+    cache.par_iter_mut().for_each(|(&key, info)| {
+      let chunk = graph.chunk_by_ukey.expect_get(&key);
+      if !graph.is_runtime_chunk(chunk) {
+        *info = Some(ChunkInfo::new(cg, mg, key));
+      }
+    });
+    // Each import belongs to one group. The walks can share the costly
+    // edge evaluation, but keep their visit masks and chunk order local.
+    let edges = SyncEdges::default();
+    groups
+      .into_par_iter()
+      .flat_map_iter(|(key, imports)| {
+        let mut plans = Vec::new();
+        let group = graph.chunk_group_by_ukey.expect_get(&key);
+        let mut chunks = FxIndexMap::default();
+        let mut roots = Vec::new();
+        for &key in &group.chunks {
+          let chunk = graph.chunk_by_ukey.expect_get(&key);
+          let Some(info) = &cache[&key] else {
+            continue;
+          };
+          if cg.get_number_of_entry_modules(&key) != 0 || cg.has_chunk_runtime_modules(&key) {
+            return plans;
+          }
+          let keep = info.keep || chunk.name() == group.name();
+          chunks.insert(key, if keep { u64::MAX } else { 0 });
+          roots.extend_from_slice(&info.shared_roots);
+        }
+        if chunks.len() > 1 && chunks.values().any(|mask| *mask == 0) {
+          for batch in imports.chunks(u64::BITS as usize) {
+            collect(self, batch, &roots, chunks.clone(), &edges, &mut plans);
+          }
+        }
+        plans
+      })
+      .collect()
   }
 }
 
@@ -131,7 +149,7 @@ impl ChunkInfo {
   }
 }
 
-type SyncEdges = IdentifierMap<Option<Vec<(ModuleIdentifier, ConnectionState)>>>;
+type SyncEdges = IdentifierDashMap<Option<Vec<(ModuleIdentifier, ConnectionState)>>>;
 
 // A bit represents one import site. Merge incoming bits before visiting a
 // shared dependency so that long shared paths are traversed together.
@@ -140,8 +158,8 @@ fn collect(
   imports: &[(AsyncDependenciesBlockId, ModuleIdentifier)],
   shared_roots: &[ModuleIdentifier],
   mut chunks: FxIndexMap<ChunkUkey, u64>,
-  edges: &mut SyncEdges,
-  plans: &mut AsyncDependenciesBlockIdMap<Vec<ChunkUkey>>,
+  edges: &SyncEdges,
+  plans: &mut Vec<(AsyncDependenciesBlockId, Vec<ChunkUkey>)>,
 ) {
   let cg = &compilation.build_chunk_graph_artifact.chunk_graph;
   let mut walk = Walk::default();
@@ -178,10 +196,10 @@ fn collect(
         *load |= mask;
       }
     }
-    let Some(children) = edges
+    let cached = edges
       .entry(module)
-      .or_insert_with(|| sync_edges(compilation, module))
-    else {
+      .or_insert_with(|| sync_edges(compilation, module));
+    let Some(children) = cached.value() else {
       fallback |= mask;
       continue;
     };
@@ -202,13 +220,13 @@ fn collect(
   for (i, &(block, _)) in imports.iter().enumerate() {
     let bit = 1u64 << i;
     if fallback & bit == 0 && chunks.values().any(|mask| mask & bit == 0) {
-      plans.insert(
+      plans.push((
         block,
         chunks
           .iter()
           .filter_map(|(k, m)| (m & bit != 0).then_some(*k))
           .collect(),
-      );
+      ));
     }
   }
 }
