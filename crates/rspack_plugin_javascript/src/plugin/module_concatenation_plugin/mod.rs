@@ -7,7 +7,6 @@ mod topological;
 
 use std::{borrow::Cow, sync::Arc};
 
-use rayon::prelude::*;
 use rspack_collections::{IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
   ChunkUkey, Compilation, CompilationOptimizeChunkModules, ConstDependency, Dependency,
@@ -118,24 +117,38 @@ fn for_each_batch<T: Send>(rows: &mut [T], min_len: usize, run: impl Fn(usize, &
   });
 }
 
-// Sparse phases collect only the matching rows. Concatenate batches in
-// input order, which also preserves the first applicable bailout reason.
+// Keep each worker's results in input order. Consumers that only need
+// one pass can drain the batches without copying them into a single vector.
+fn map_batches<T: Send>(
+  len: usize,
+  min_len: usize,
+  run: impl Fn(std::ops::Range<usize>) -> Vec<T> + Sync,
+) -> Vec<Vec<T>> {
+  let width = batch_width(len, min_len);
+  let mut output: Vec<_> = (0..len.div_ceil(width)).map(|_| Vec::new()).collect();
+  for_each_batch(&mut output, 1, |offset, batches| {
+    for (i, batch) in batches.iter_mut().enumerate() {
+      let start = (offset + i) * width;
+      *batch = run(start..(start + width).min(len));
+    }
+  });
+  output
+}
+
 fn filter_map_batches<I: Sync, T: Send>(
   input: &[I],
   min_len: usize,
   map: impl Fn(&I) -> Option<T> + Sync,
 ) -> Vec<T> {
-  let width = batch_width(input.len(), min_len);
-  if input.len() <= width {
+  if input.len() <= min_len {
     return input.iter().filter_map(map).collect();
   }
-  let mut batches: Vec<_> = input.chunks(width).map(|rows| (rows, Vec::new())).collect();
-  for_each_batch(&mut batches, 1, |_, items| {
-    for (rows, output) in items {
-      output.extend(rows.iter().filter_map(&map));
-    }
-  });
-  batches.into_iter().flat_map(|(_, output)| output).collect()
+  map_batches(input.len(), min_len, |range| {
+    input[range].iter().filter_map(&map).collect()
+  })
+  .into_iter()
+  .flatten()
+  .collect()
 }
 
 /// A single factory and its members, including the root itself.
@@ -213,7 +226,7 @@ struct Node {
   id: ModuleIdentifier,
   can_be_root: bool,
   can_be_inner: bool,
-  multiple_chunks: bool,
+  may_need_scopes: bool,
   /// Set only after the planner validates the final groups.
   grouped: bool,
   // Named imports from a module with a known export surface need no further check.
@@ -248,42 +261,43 @@ fn select_candidates(compilation: &mut Compilation) -> CandidateSelection {
     &compilation.exports_info_artifact,
   );
 
-  let results: Vec<_> = modules
-    .into_par_iter()
-    .with_min_len(32)
-    .map(|(id, pre_order_index)| {
-      let CandidateCheck { node, mut reasons } = check_eligibility(
-        compilation,
-        id,
-        safe_unknown_empty_commonjs_modules.contains(&id),
-        &empty_star_exports,
-      );
-      let messages = reasons
-        .iter()
-        .map(|r| {
-          OptimizationBailoutItem::Message(concat_string!("ModuleConcatenation bailout: ", r))
-        })
-        .collect::<Vec<_>>();
-      let reason = if node.can_be_inner {
-        None
-      } else {
-        reasons.pop().map(|message| {
-          Arc::new(InnerBailout {
-            module: id,
-            message,
+  let results = map_batches(modules.len(), 32, |range| {
+    modules[range]
+      .iter()
+      .map(|&(id, pre_order_index)| {
+        let CandidateCheck { node, mut reasons } = check_eligibility(
+          compilation,
+          id,
+          safe_unknown_empty_commonjs_modules.contains(&id),
+          &empty_star_exports,
+        );
+        let messages = reasons
+          .iter()
+          .map(|r| {
+            OptimizationBailoutItem::Message(concat_string!("ModuleConcatenation bailout: ", r))
           })
-        })
-      };
-      (node, pre_order_index, messages, reason)
-    })
-    .collect();
+          .collect::<Vec<_>>();
+        let reason = if node.can_be_inner {
+          None
+        } else {
+          reasons.pop().map(|message| {
+            Arc::new(InnerBailout {
+              module: id,
+              message,
+            })
+          })
+        };
+        (node, pre_order_index, messages, reason)
+      })
+      .collect()
+  });
 
   // Build messages in parallel and transfer each vector into the graph only once.
   let module_graph = compilation.get_module_graph_mut();
-  let mut candidates = Vec::with_capacity(results.len());
+  let mut candidates = Vec::with_capacity(modules.len());
   let mut inner_bailouts =
-    InnerBailouts::with_capacity_and_hasher(results.len() / 4, Default::default());
-  for (node, pre_order_index, messages, reason) in results {
+    InnerBailouts::with_capacity_and_hasher(modules.len() / 4, Default::default());
+  for (node, pre_order_index, messages, reason) in results.into_iter().flatten() {
     if !messages.is_empty() {
       let bailouts = module_graph.get_optimization_bailout_mut(&node.id);
       if bailouts.is_empty() {
@@ -339,7 +353,7 @@ fn check_eligibility(
     id: module_identifier,
     can_be_root: !empty_commonjs,
     can_be_inner: true,
-    multiple_chunks: false,
+    may_need_scopes: false,
     grouped: false,
     exports_known: false,
   };
@@ -349,7 +363,7 @@ fn check_eligibility(
       id: module_identifier,
       can_be_root: false,
       can_be_inner: false,
-      multiple_chunks: false,
+      may_need_scopes: false,
       grouped: false,
       exports_known: false,
     },
@@ -385,12 +399,13 @@ fn check_eligibility(
   if !module.build_info().strict {
     return reject("Module is not in strict mode".into());
   }
-  let chunk_count = chunk_graph.get_number_of_module_chunks(module_identifier);
-  if chunk_count == 0 {
+  let Some(chunks) = chunk_graph
+    .try_get_module_chunks(&module_identifier)
+    .filter(|chunks| !chunks.is_empty())
+  else {
     return reject("Module is not in any chunk".into());
-  }
+  };
 
-  node.multiple_chunks = chunk_count > 1;
   match check_exports(compilation, module_identifier, empty_star_exports) {
     ExportSurface::Unresolved(reason) => return reject(reason.into()),
     ExportSurface::Dynamic(reason) => {
@@ -398,6 +413,20 @@ fn check_eligibility(
       reasons.push(reason.into());
     }
     ExportSurface::Static => {}
+  }
+  // Check for independent copies while the chunk set is already available.
+  // If one chunk covers every runtime, all copies must agree on one owner.
+  if chunks.len() > 1 {
+    let runtime = |key| {
+      compilation
+        .build_chunk_graph_artifact
+        .chunk_by_ukey
+        .expect_get(key)
+        .runtime()
+    };
+    let mut keys = chunks.iter();
+    let first = runtime(keys.next().expect("multiple chunks"));
+    node.may_need_scopes = keys.any(|key| !runtime(key).is_subset(first));
   }
   node.exports_known = matches!(
     compilation

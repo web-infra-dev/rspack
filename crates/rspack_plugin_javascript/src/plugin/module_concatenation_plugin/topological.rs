@@ -49,7 +49,7 @@ pub(super) fn plan_groups(
       let i = offset + j;
       let node = nodes[i];
       if !node.can_be_inner
-        || (node.multiple_chunks
+        || (node.may_need_scopes
           && (layout.split.contains_key(&(i as u32))
             || layout.shared.parent.contains_key(&(i as u32))))
       {
@@ -549,18 +549,7 @@ impl Layout {
     let candidates: Vec<_> = nodes
       .iter()
       .enumerate()
-      .filter_map(|(i, n)| {
-        if !n.multiple_chunks {
-          return None;
-        }
-        let keys = artifact.chunk_graph.get_module_chunks(n.id);
-        let runtime = |key| artifact.chunk_by_ukey.expect_get(key).runtime();
-        let first = runtime(keys.iter().next().expect("multiple chunks"));
-        if keys.iter().all(|k| runtime(k).is_subset(first)) {
-          return None;
-        }
-        Some(i as u32)
-      })
+      .filter_map(|(i, n)| n.may_need_scopes.then_some(i as u32))
       .collect();
     let shared = graph.shared_dependencies(nodes, &candidates);
     let mut layout = Self {

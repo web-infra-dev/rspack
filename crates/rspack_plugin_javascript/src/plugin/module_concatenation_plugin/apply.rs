@@ -10,7 +10,7 @@ use rspack_core::{
 use rustc_hash::FxHashSet as HashSet;
 use smallvec::SmallVec;
 
-use super::ConcatConfiguration;
+use super::{ConcatConfiguration, map_batches};
 
 struct PreparedGroup {
   module: BoxModule,
@@ -269,24 +269,33 @@ fn inner_connections_to_copy(
   graph: &ModuleGraph,
   group: &ConcatConfiguration,
 ) -> Vec<ModuleGraphConnectionId> {
-  group
-    .modules
-    .par_iter()
-    .with_min_len(64)
-    .filter(|&&id| id != group.root_module)
-    .flat_map_iter(|id| {
-      graph
-        .module_graph_module_by_identifier(id)
-        .expect("inner module")
-        .outgoing_connections()
-        .iter()
-        .filter_map(move |key| {
-          let edge = graph.connection_by_id(key).expect("outgoing connection");
-          let internal = group.modules.contains(edge.module_identifier())
-            && is_esm_dep_like(graph.dependency_by_id(&edge.dependency_id));
-          (edge.original_module_identifier == Some(*id) && !internal).then_some(*key)
-        })
-    })
+  let collect = |range: std::ops::Range<usize>| {
+    group.modules[range]
+      .iter()
+      .filter(|&&id| id != group.root_module)
+      .flat_map(|id| {
+        graph
+          .module_graph_module_by_identifier(id)
+          .expect("inner module")
+          .outgoing_connections()
+          .iter()
+          .filter_map(move |key| {
+            let edge = graph.connection_by_id(key).expect("outgoing connection");
+            let internal = group.modules.contains(edge.module_identifier())
+              && is_esm_dep_like(graph.dependency_by_id(&edge.dependency_id));
+            (edge.original_module_identifier == Some(*id) && !internal).then_some(*key)
+          })
+      })
+      .collect()
+  };
+  // Small groups are already processed in parallel with their siblings.
+  let len = group.modules.len();
+  if len < 128 {
+    return collect(0..len);
+  }
+  map_batches(len, 64, collect)
+    .into_iter()
+    .flatten()
     .collect()
 }
 
