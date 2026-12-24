@@ -19,7 +19,7 @@
    - Seal 期临时 `ConcatenatedModule` 独立从 `seg_id >= make_end_seg` 分配，`reset()` 直接整段丢弃，零 `undo_stack`；
 2. **`Module` 热冷拆分（SoA）**：将模块拆分为紧凑热元数据 `ModuleMeta` + `NormalModuleData`（无 `Arc<dyn Module>`）+ 外部/特殊模块 `Arc<dyn Module>`（按 Phase A 热投影 → Phase B 彻底去 `NormalModule` 的 `Arc` 两步平滑落地）；
 3. **双向 CSR 邻接表与高频伴随表扁平化**：在 `finish_module_graph_pass` 后无条件构建冻结态双向 CSR（直接按 `ModuleIdx(0..N)` 下标访问，无需任何分片映射换算），同步扁平化 `ExportsInfoArtifact`、`AsyncModulesArtifact`、`ImportedByDeferModulesArtifact`，并将 4 个最热 Seal Pass 切入 `ModuleIdx` + `ModuleMeta` + CSR 内层循环；
-4. **持久化缓存容量预分配**：在 `Compiler/metadata` 中记录活跃规模 hint，冷启动按需预分配底层段与 `PagedSlots` 容量（绝不持久化 `ModuleIdx` 本身）。
+4. **线程池大小 + 持久化缓存容量预分配**：冷启动时按 Tokio 线程池 / Worker 池大小（与 `Compiler/metadata` 中记录的 `last_module_count` 缓存 hint 取较大值）预分配初始 segment，消除启动瞬间的 `next_seg` 竞争与冷段堆分配（`ModuleExecutor` 临时子图仅预分配 1 段，且绝不持久化 `ModuleIdx` 本身）。
 
 ### 1.2 非目标（本阶段不做）
 - 本 PoC 阶段暂不重写 `make` 阶段 `TaskLoop` 为多线程并发写图（但 `SegmentAllocator`、`SegmentVec<T>` 与 `SegLease` 均原生按并发无锁写入设计，完成后可直接接入固定 Tokio Async Worker 池）；
@@ -156,7 +156,57 @@ pub struct SegmentVec<T> {
   - `write_slot(&self, idx: ModuleIdx, val: T)`：仅允许持有该 `seg_id` 独占 `SegLease` 的写入方调用（段不存在时由持有者一次性分配并 `Release` 存入 `spine[seg_id]`），写完 `slots[off]` 后再将 `(id -> idx)` 发布到 `id_to_idx`；
   - `get(&self, idx: ModuleIdx) -> Option<&T>`：检查段指针非空（`Acquire`）且槽位已占用，**Wait-Free 无锁直读**，仅 2 条位运算 + 2 次指针解引用；
   - `drop_slot(&mut self, idx: ModuleIdx) -> Option<T>` / `drop_segment(&mut self, seg_id: usize)`：在独占阶段（`cutout` / `reset` / `Drop`）按 `seg_occupied` 位图精确 `assume_init_read` / `drop_in_place`，杜绝内存泄漏或 double-drop；
-  - `preallocate_segments(&mut self, count: usize)`：冷启动时根据持久化缓存 `Meta.last_module_count` 提前分配前 `ceil(count / 256)` 个段（仅对稠密表如 `metas`/`normal_modules` 按需调用）。
+  - `preallocate_segments(&mut self, count: usize)`：冷启动时根据「线程池大小 + `Meta.last_module_count`」一次性预先分配 `spine[0..count]` 的段内存（仅对稠密表调用，稀疏表如 `other_modules` 与 Seal 段保持惰性分配）。
+
+#### 3.1 按线程池大小 + 缓存 Hint 预分配 Segment
+冷启动即使没有持久化缓存（`last_module_count == None`），也应按线程池 / Worker 池大小预分配初始段，避免启动瞬间多个 Worker 争抢 `next_seg` 并在热路径上集中触发大页堆分配：
+
+```rust
+/// 计算主 Compilation 启动时的预分配 segment 数量：
+/// - 下界为线程池 / Worker 池大小（无缓存冷启动也能保证每 Worker 启动即有专属段）；
+/// - 有持久化缓存 hint 时取 `max(pool_segs, ceil(last_module_count * 1.1 / 256))`；
+/// - ModuleExecutor 临时子图不走此函数，固定按 1 段（或按需）初始化，避免小编译过分配。
+pub fn default_prealloc_segments(
+  last_module_count_hint: Option<u32>,
+  worker_count: Option<usize>,
+) -> usize {
+  let pool_segs = worker_count
+    .unwrap_or_else(|| {
+      #[cfg(target_family = "wasm")]
+      {
+        1
+      }
+      #[cfg(not(target_family = "wasm"))]
+      {
+        tokio::runtime::Handle::try_current()
+          .map(|h| h.metrics().num_workers())
+          .unwrap_or_else(|_| {
+            std::thread::available_parallelism()
+              .map(std::num::NonZeroUsize::get)
+              .unwrap_or(1)
+          })
+      }
+    })
+    .clamp(1, 64);
+
+  let hint_segs = last_module_count_hint
+    .map(|c| {
+      let padded = (c.min(1_000_000) as usize).saturating_mul(11) / 10;
+      padded.div_ceil(MODULE_SEG_LEN)
+    })
+    .unwrap_or(0);
+
+  pool_segs.max(hint_segs).min(MODULE_MAX_SEGS / 2)
+}
+```
+
+- **预分配动作拆分为两层**：
+  1. **逻辑预留（`SegmentAllocator::preallocate_segments(count)`）**：在初始化阶段将 `next_seg` 推进至 `count`，并把 `avail_segs` 的 `0..count` 位置 `1`（`seg_occupied[0..count]` 全 `0`）。后续并发 `make` 启动时，`W` 个 Worker 可直接 1:1 领取初始 `SegLease`，零启动竞争。
+  2. **物理段预分配（仅稠密表）**：对必定高频写入的稠密表调用 `SegmentVec::preallocate_segments(count)`——包括 `idx_to_id`、`SegmentModuleStore::metas`、`SegmentModuleStore::modules`（Phase B 为 `normal_modules`）、`ModuleGraphData::module_graph_modules` 的 `base`；**不对 `other_modules`（< 5%）与 Seal 临时段预分配**。
+- **内存开销与小项目边界**：
+  - 典型 8–16 核机器无缓存冷启动预分配 8–16 段：`metas`（128–256 KB）+ `normal_modules`（0.5–1 MB）+ `module_graph_modules`（128–256 KB），合计仅 **~0.8–1.5 MB**；
+  - 若小项目实际未填满全部预分配段，`make` 结束时 `FrozenAdjacencyCsr::node_count` 按**实际最高非空段 `(highest_non_empty_make_seg + 1) * MODULE_SEG_LEN`**（不超过 `make_end_seg * MODULE_SEG_LEN`）计算，避免小项目为未用的预分配尾段浪费 CSR `offsets`；空闲预分配段保留在 `avail_segs` 中供后续增量 `rebuild` 零分配复用。
+  - `ModuleExecutor` 临时子图固定只预分配 `1` 段（或按需惰性分配），不受主线程池大小影响。
 
 #### 4. `SegmentOverlayTable<V>` 与 `ModuleBitSet`
 - **`SegmentOverlayTable<V>`**（替代 `OverlayMap<ModuleIdentifier, ModuleGraphModule>`）：
@@ -190,11 +240,11 @@ pub type SharedModuleIndexTable = Arc<RwLock<ModuleIndexTable>>;
 3. **确定性禁令**：
    - `ModuleIdx` 受段租约顺序与空槽复用影响，**严禁**用于模块 ID 分配、chunk 排序或 Hash 计算（排序仍按 `ModuleIdentifier` / AST 依赖顺序 / `pre_order_index`）。
 4. **`SharedModuleIndexTable` 共享与 `ModuleExecutor` 隔离**：
-   - 主 `Compilation` 在 `Compilation::new`（`crates/rspack_core/src/compilation/mod.rs`）创建一份 `SharedModuleIndexTable`，注入 `build_module_graph_artifact.module_graph`、`exports_info_artifact`、`async_modules_artifact`、`imported_by_defer_modules_artifact`；`IncrementalArtifacts::recover`（`crates/rspack_core/src/artifacts/incremental_artifacts.rs`）跨 rebuild 保持共享同一句柄。
-   - `ModuleExecutor`（`crates/rspack_core/src/compilation/build_module_graph/module_executor/mod.rs:61-75`）在 `ModuleExecutor::default()` 中创建独立的 `SharedModuleIndexTable`，与主 `Compiler` 编号空间 100% 隔离。
-5. **持久化缓存容量提示（绝不持久化 `ModuleIdx`）**：
+   - 主 `Compilation` 在 `Compilation::new`（`crates/rspack_core/src/compilation/mod.rs`）创建一份 `SharedModuleIndexTable`（按 `default_prealloc_segments(last_module_count_hint, None)` 预分配初始段），注入 `build_module_graph_artifact.module_graph`、`exports_info_artifact`、`async_modules_artifact`、`imported_by_defer_modules_artifact`；`IncrementalArtifacts::recover`（`crates/rspack_core/src/artifacts/incremental_artifacts.rs`）跨 rebuild 保持共享同一句柄。
+   - `ModuleExecutor`（`crates/rspack_core/src/compilation/build_module_graph/module_executor/mod.rs:61-75`）在 `ModuleExecutor::default()` 中创建独立的 `SharedModuleIndexTable`（固定仅预分配 `1` 段），与主 `Compiler` 编号空间 100% 隔离。
+5. **线程池大小 + 持久化缓存容量提示（绝不持久化 `ModuleIdx`）**：
    - 涉及文件：`crates/rspack_core/src/compiler/mod.rs`（`struct Meta` 第 36 行、`store_cache_metadata` 第 244 行、`build_inner` 第 277 行）。
-   - 扩展 `Meta` 增加 `last_module_count: u32`、`last_connection_count: u32`，读取时 clamp（如 `min(1_000_000)` / `min(4_000_000)`），用于冷启动预分配 `id_to_idx`、`SegmentVec` 初始段数和 `PagedSlots` 容量。
+   - 扩展 `Meta` 增加 `last_module_count: u32`、`last_connection_count: u32`，读取时 clamp（如 `min(1_000_000)` / `min(4_000_000)`），与 Tokio 线程池大小共同通过 `default_prealloc_segments` 决定冷启动初始段数，并预分配 `id_to_idx` 与 `PagedSlots` 容量。
 
 ---
 
@@ -275,13 +325,15 @@ pub struct SegmentModuleStore {
 ```rust
 #[derive(Debug, Default)]
 pub struct FrozenAdjacencyCsr {
-  pub node_count: usize,                        // = make_end_seg * MODULE_SEG_LEN（直接覆盖全部 make 节点）
+  /// = (highest_non_empty_make_seg + 1) * MODULE_SEG_LEN（不超过 make_end_seg * MODULE_SEG_LEN），
+  /// 既覆盖全部活跃 make 节点，又避免小项目为未用到的预分配尾段浪费 offsets 空间。
+  pub node_count: usize,
   pub out_offsets: Vec<u32>,                    // len = node_count + 1
   pub out_edges: Vec<ModuleGraphConnectionId>,  // 节点 idx 的出边: out_edges[out_offsets[idx]..out_offsets[idx + 1]]
   pub in_offsets: Vec<u32>,                     // len = node_count + 1
   pub in_edges: Vec<ModuleGraphConnectionId>,   // 节点 idx 的入边: in_edges[in_offsets[idx]..in_offsets[idx + 1]]
   /// Seal 期发生过邻接表增删的少量节点（直接按 ModuleIdx 索引），读取时回退到 overlay；
-  /// Seal 期新增的 ConcatenatedModule（idx.0 >= node_count）天然越界自动回退到 overlay。
+  /// Seal 期新增的 ConcatenatedModule（idx.0 >= make_end_seg * MODULE_SEG_LEN >= node_count）天然越界自动回退到 overlay。
   pub modified_out: ModuleBitSet,
   pub modified_in: ModuleBitSet,
 }
@@ -359,12 +411,12 @@ pub struct FrozenAdjacencyCsr {
 
 建议按以下 5 步分批提交，每步保持全量可编译、可验证：
 
-### Step 1：双层 Bitset `SegmentVec` 基础设施与缓存容量提示
-1. 新增 `crates/rspack_core/src/module_graph/segment_vec.rs`（`SegmentAllocator`、`SegLease`、`SegmentVec<T>`、`SegmentOverlayTable<V>`、`ModuleBitSet`）。
+### Step 1：双层 Bitset `SegmentVec` 基础设施、线程池预分配与缓存容量提示
+1. 新增 `crates/rspack_core/src/module_graph/segment_vec.rs`（`SegmentAllocator`、`SegLease`、`SegmentVec<T>`、`SegmentOverlayTable<V>`、`ModuleBitSet`、`default_prealloc_segments`）。
 2. 新增 `crates/rspack_core/src/module_graph/module_index.rs`（`ModuleIdx`、`ModuleIndexTable`、`SharedModuleIndexTable`）。
 3. 扩展 `PagedSlots` 与 `DenseIdOverlayMap` 缺失方法（`with_flat_capacity`、`live_len`、`iter`、`par_iter_mut` 等）。
-4. 接入主 `Compilation` 与 `ModuleExecutor` 各自的独立 `SharedModuleIndexTable`（确保 `IncrementalArtifacts::recover` 跨 rebuild 一致）。
-5. 扩展 `crates/rspack_core/src/compiler/mod.rs` 的 `Meta`，记录并读取（clamp）`last_module_count`、`last_connection_count`。
+4. 接入主 `Compilation` 与 `ModuleExecutor` 各自的独立 `SharedModuleIndexTable`（主编译按 `default_prealloc_segments` 预分配稠密表初始段，`ModuleExecutor` 仅预分配 `1` 段；确保 `IncrementalArtifacts::recover` 跨 rebuild 一致）。
+5. 扩展 `crates/rspack_core/src/compiler/mod.rs` 的 `Meta`，记录并读取（clamp）`last_module_count`、`last_connection_count`，与 Tokio 线程池大小联动决定冷启动预分配段数。
 - **验证**：`cargo check --workspace && pnpm run test:rs`。
 
 ### Step 2：`SegmentVec` 节点表 + 热 `ModuleMeta`（Phase A）
@@ -528,7 +580,8 @@ node bin/cli.js compare --base latest --current current
    - `tokio::sync::Semaphore(num_cpus)` 仅包住纯 CPU 重算段（SWC parse/transform），`.await` TSFN 前释放，实现 JS 线程与 Rust 多核满载重叠；可选增加 TSFN 背压 `Semaphore` 控峰值 RSS；
    - `active_jobs: AtomicUsize` 归零 + `OnceLock<Error>` 控制优雅收尾与错误早停。
 2. **每 Worker 独占 `SegLease` + `LocalShard`**：
-   - 每个 Worker 通过 `SegmentAllocator::acquire_lease()` 独占一整段 256 槽位，256 次模块写入仅摊销 1 次 `avail_segs` CAS，彼此天然隔开 16–64 KB 物理页（零伪共享、零 realloc）；
+   - `repair` 启动前调用 `default_prealloc_segments(hint, Some(W))` 确保至少预分配 `W` 个 segment，启动时每个 Worker 直接 1:1 拿到初始 `SegLease`（启动零 `next_seg` 竞争、零冷段分配停顿）；
+   - 后续每写满 256 槽才通过 `SegmentAllocator::acquire_lease()` 领下一段，256 次模块写入仅摊销 1 次 `avail_segs` CAS，彼此天然隔开 16–64 KB 物理页（零伪共享、零 realloc）；
    - 高频细粒度产出（`StagedEdge`、`FactorizeInfo`、`built_module_ids`）写入 Worker 独占的 `LocalShard`（纯 `Vec::push`）；
    - 仅 `ModuleIndexTable::id_to_idx` 升级为并发无锁哈希表（如 `papaya::HashMap`），写入槽位后以 Release 语义发布 `(id -> idx)` 供并发读。
 3. **零拷贝收尾**：
