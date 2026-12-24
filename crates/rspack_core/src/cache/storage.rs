@@ -1,6 +1,7 @@
 use std::{ops::Deref, sync::Arc, time::Duration};
 
 use rspack_paths::InternedPathSet;
+use rspack_util::concat_string;
 use rustc_hash::FxHashMap;
 
 use super::{
@@ -185,7 +186,7 @@ impl CompilerCache {
     self
       .cache
       .statistics()
-      .register(format!("{}|{name}", self.compiler_path).into())
+      .register(concat_string!(self.compiler_path, "|", name).into())
   }
 
   fn is_namespace_enabled(&self, name: &str) -> bool {

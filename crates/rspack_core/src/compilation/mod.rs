@@ -1224,10 +1224,10 @@ impl Compilation {
       .build_chunk_graph_artifact
       .chunk_by_ukey
       .expect_get(chunk_ukey);
-    let runtime_module_identifier = ModuleIdentifier::from(format!(
-      "{}/{}",
+    let runtime_module_identifier = ModuleIdentifier::from(concat_string!(
       get_runtime_key(chunk.runtime()),
-      module.identifier()
+      "/",
+      module.identifier().as_str()
     ));
     module.attach(*chunk_ukey);
 
