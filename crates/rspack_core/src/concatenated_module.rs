@@ -1329,12 +1329,11 @@ impl Module for ConcatenatedModule {
           &mut needed_namespace_objects,
           &mut needed_namespace_objects_queue,
         );
-        format!(
-          "/* {} */ {}",
+        concat_string!(
           if export_info.is_reexport() {
-            "reexport"
+            "/* reexport */ "
           } else {
-            "binding"
+            "/* binding */ "
           },
           final_name.name
         )
