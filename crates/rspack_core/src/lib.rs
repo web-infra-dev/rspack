@@ -219,6 +219,13 @@ pub enum ModuleType {
 }
 
 impl ModuleType {
+  pub fn is_css_like(&self) -> bool {
+    matches!(
+      self,
+      ModuleType::Css | ModuleType::CssModule | ModuleType::CssAuto | ModuleType::CssGlobal
+    )
+  }
+
   pub fn is_js_like(&self) -> bool {
     matches!(
       self,

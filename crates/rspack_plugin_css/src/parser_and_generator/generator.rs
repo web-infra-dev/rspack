@@ -236,7 +236,12 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
         let mut visited_inlined_modules = HashSet::default();
         let imports = self.render_style_imports(&mut visited_inlined_modules)?;
         let css_source = self.render_css_module_source()?;
-        let css = self.css_text_expr(css_source, &[]);
+        let render_conditions = self
+          .css_build_info
+          .render_conditions()
+          .cloned()
+          .collect::<Vec<_>>();
+        let css = self.css_text_expr(css_source, &render_conditions);
         let inject_style = self.render_css_inject_style(&css);
         let exports = self.generate_js_exports()?;
         concat_string!(imports, inject_style, exports)
@@ -618,18 +623,18 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       .get_dependencies()
       .iter()
       .any(|dependency| matches!(dependency.dependency_type(), DependencyType::CssImport));
-    if !has_css_imports {
-      let css_source = self.render_css_module_source()?;
-      return Ok(self.css_text_expr(css_source, &[]));
-    }
-
-    let mut walker = CssModuleGraphWalker::new(self.generate_context.compilation);
-    let mut builder = CssSourceBuilder::new(false);
     let render_conditions = self
       .css_build_info
       .render_conditions()
       .cloned()
       .collect::<Vec<_>>();
+    if !has_css_imports {
+      let css_source = self.render_css_module_source()?;
+      return Ok(self.css_text_expr(css_source, &render_conditions));
+    }
+
+    let mut walker = CssModuleGraphWalker::new(self.generate_context.compilation);
+    let mut builder = CssSourceBuilder::new(false);
     self.render_ordered_css_sources(&mut walker, &mut builder, &render_conditions)?;
     Ok(json_stringify_str(
       &builder.into_css_text(&self.generate_context.compilation.options),

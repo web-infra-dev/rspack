@@ -1,0 +1,4 @@
+.printB {
+  composes: shared from "./shared.module.css";
+  color: darkred;
+}

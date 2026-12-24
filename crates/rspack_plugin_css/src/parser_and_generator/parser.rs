@@ -11,6 +11,7 @@ use rspack_core::{
   topological_sort,
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, Severity, TWithDiagnosticArray};
+use rspack_intern::Atom;
 use rspack_plugin_javascript::{RawMagicComment, try_extract_magic_comment_from_comments};
 use rspack_util::fx_hash::FxIndexMap;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -420,6 +421,31 @@ impl<'context> CssModuleParser<'context> {
 
   fn export_type(&self) -> Option<CssExportType> {
     self.export_type
+  }
+
+  fn add_icss_import_dependency(
+    &mut self,
+    request: String,
+    import_name: Atom,
+    local_name: SmolStr,
+    range: DependencyRange,
+  ) -> DependencyId {
+    let inherited_render_conditions = self.css_import_inherited_render_conditions();
+    let import_ancestors = self.css_import_ancestors(
+      inherited_render_conditions.len(),
+      !inherited_render_conditions.is_empty(),
+    );
+    let dep = CssIcssImportDependency::new(
+      request,
+      import_name,
+      local_name,
+      range,
+      inherited_render_conditions,
+      import_ancestors,
+    );
+    let id = *dep.id();
+    self.add_dependency(dep);
+    id
   }
 
   fn collect_local_css_ident_declarations<'source>(
@@ -1094,14 +1120,12 @@ impl<'context> CssModuleParser<'context> {
         id
       } else {
         let local_name = SmolStr::from(format!("--{name}"));
-        let dep = CssIcssImportDependency::new(
+        let id = self.add_icss_import_dependency(
           request,
           name.as_str().into(),
           local_name,
           (range.start, from_end).into(),
         );
-        let id = *dep.id();
-        self.add_dependency(dep);
         self.imported_var_dependencies.insert(key, id);
         id
       };
@@ -1620,17 +1644,15 @@ impl<'context> CssModuleParser<'context> {
         continue;
       }
       let target = if let Some(request) = &request {
-        let dep = CssIcssImportDependency::new(
+        let id = self.add_icss_import_dependency(
           request.clone(),
           name.as_ref().into(),
           name.as_ref().into(),
           (range.start, range.end).into(),
         );
-        let id = *dep.id();
         self
           .composes_order
           .track_request_order(&local_classes, request, range.start, id);
-        self.add_dependency(dep);
         id
       } else if from_is_global {
         if let Some(id) = self.global_composes.get(name.as_ref()) {
@@ -1830,9 +1852,7 @@ impl<'context> CssModuleParser<'context> {
     let Some(request) = self.current_icss_import_from.clone() else {
       return;
     };
-    let dep = CssIcssImportDependency::new(request, value.into(), prop.into(), (0, 0).into());
-    let id = *dep.id();
-    self.add_dependency(dep);
+    let id = self.add_icss_import_dependency(request, value.into(), prop.into(), (0, 0).into());
     self.bind_icss(prop, id, IcssInterpolation::Identifier, Some(id));
     if let Some(name) = prop.strip_prefix("--") {
       self.bind_icss(name, id, IcssInterpolation::WholeValue, None);

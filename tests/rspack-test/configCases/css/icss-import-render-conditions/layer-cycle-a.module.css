@@ -1,0 +1,5 @@
+@import "./layer-cycle-b.module.css" layer;
+
+.layerCycleA {
+  color: olive;
+}

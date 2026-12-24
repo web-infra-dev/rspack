@@ -1,0 +1,4 @@
+.cycleB {
+  composes: cycleA from "./cycle-a.module.css";
+  color: steelblue;
+}

@@ -24,16 +24,15 @@ use smol_str::SmolStr;
 
 use crate::{
   CssPlugin,
-  dependency::{CssIcssImportDependency, CssImportDependencyTemplate, CssUrlDependencyTemplate},
+  dependency::{CssImportDependencyTemplate, CssUrlDependencyTemplate},
   parser_and_generator::{
     CodeGenerationDataUnusedLocalIdent, CssParserAndGenerator, CssSourceBuilder,
   },
   plugin::{CssModulesPluginHooks, CssModulesRenderSource, CssPluginInner},
   runtime::CssLoadingRuntimeModule,
   utils::{
-    AUTO_PUBLIC_PATH_MATCHER, CSS_RENDER_CONDITIONS_KEY, append_css_export_type_key,
-    css_dependency_meta, css_import_collect_render_conditions,
-    css_import_render_conditions_identifier, css_module_has_charset,
+    AUTO_PUBLIC_PATH_MATCHER, CSS_RENDER_CONDITIONS_KEY, CssImportDependencyMeta,
+    append_css_export_type_key, css_dependency_meta, css_module_has_charset,
     css_module_is_import_dependency, css_module_resource, css_render_conditions_from_module,
     strip_css_request_suffixes,
   },
@@ -301,17 +300,16 @@ async fn normal_module_factory_after_resolve(
   let Some(dependency) = data.dependencies.first() else {
     return Ok(None);
   };
+  if !create_data.module_type().is_css_like() {
+    return Ok(None);
+  }
   // Use the same dependency metadata as the module hook when constructing
   // module identity.
   let (import, export_type) = css_dependency_meta(dependency.as_ref());
 
   let target_request = strip_css_request_suffixes(&create_data.request);
   if let Some(import) = import
-    && let Some(conditions_key) = css_import_render_conditions_identifier(
-      import.render_conditions(),
-      import.import_ancestors(),
-      target_request,
-    )
+    && let Some(conditions_key) = import.render_conditions_identifier(target_request)
   {
     create_data.request.push_str(CSS_RENDER_CONDITIONS_KEY);
     create_data.request.push_str(&conditions_key);
@@ -341,14 +339,12 @@ async fn normal_module_factory_module(
   let Some(dependency) = data.dependencies.first() else {
     return Ok(());
   };
+  if !module.module_type().is_css_like() {
+    return Ok(());
+  }
 
   let (import, export_type) = css_dependency_meta(dependency.as_ref());
-  if import.is_none()
-    && export_type.is_none()
-    && dependency
-      .downcast_ref::<CssIcssImportDependency>()
-      .is_none()
-  {
+  if import.is_none() && export_type.is_none() {
     return Ok(());
   }
 
@@ -358,18 +354,16 @@ async fn normal_module_factory_module(
     .css
     .get_or_insert_with(|| Box::new(CssBuildInfo::default()));
   let target_request = strip_css_request_suffixes(&create_data.request);
-  let (inherited_render_conditions, import_ancestors) = import.map_or_default(|dep| {
-    css_import_collect_render_conditions(
-      dep.render_conditions(),
-      dep.import_ancestors(),
-      target_request,
-    )
-  });
+  let (inherited_render_conditions, import_ancestors) = import
+    .as_ref()
+    .map_or_default(|import| import.collect_render_conditions(target_request));
   css_build_info.inherited_render_conditions = inherited_render_conditions;
   css_build_info.render_condition = CssModuleRenderCondition::default();
   css_build_info.import_ancestors = import_ancestors;
   css_build_info.export_type = export_type;
-  css_build_info.css_import_dependency = import.is_some();
+  css_build_info.css_import_dependency = import
+    .as_ref()
+    .is_some_and(CssImportDependencyMeta::is_css_import);
 
   Ok(())
 }

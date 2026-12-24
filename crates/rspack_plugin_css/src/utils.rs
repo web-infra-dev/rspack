@@ -21,7 +21,10 @@ use rspack_util::{
   placeholder::PlaceholderFinder,
 };
 
-use crate::{dependency::CssImportDependency, parser_and_generator::CssParserAndGenerator};
+use crate::{
+  dependency::{CssIcssImportDependency, CssImportDependency},
+  parser_and_generator::CssParserAndGenerator,
+};
 
 pub const AUTO_PUBLIC_PATH_PLACEHOLDER: &str = "__RSPACK_PLUGIN_CSS_AUTO_PUBLIC_PATH__";
 pub const RUNTIME_PUBLIC_PATH_PLACEHOLDER: &str = "__RSPACK_PLUGIN_CSS_RUNTIME_PUBLIC_PATH__";
@@ -144,7 +147,7 @@ pub(crate) fn css_module_base_request<'a>(
   strip_css_request_suffixes(request)
 }
 
-pub(crate) fn css_import_cycle_ancestor(
+fn css_import_cycle_ancestor(
   import_ancestors: &[CssImportAncestor],
   target_request: &str,
 ) -> Option<(usize, usize)> {
@@ -155,7 +158,7 @@ pub(crate) fn css_import_cycle_ancestor(
     .map(|(idx, ancestor)| (idx, ancestor.condition_len as usize))
 }
 
-pub(crate) fn css_import_render_conditions_identifier<'a>(
+fn css_import_render_conditions_identifier<'a>(
   conditions: impl IntoIterator<Item = &'a CssModuleRenderCondition>,
   import_ancestors: &[CssImportAncestor],
   target_request: &str,
@@ -165,7 +168,7 @@ pub(crate) fn css_import_render_conditions_identifier<'a>(
   css_module_render_conditions_identifier(conditions.into_iter().take(limit))
 }
 
-pub(crate) fn css_import_collect_render_conditions<'a>(
+fn css_import_collect_render_conditions<'a>(
   conditions: impl IntoIterator<Item = &'a CssModuleRenderCondition>,
   import_ancestors: &[CssImportAncestor],
   target_request: &str,
@@ -180,12 +183,71 @@ pub(crate) fn css_import_collect_render_conditions<'a>(
   (conditions, ancestors)
 }
 
+pub(crate) enum CssImportDependencyMeta<'a> {
+  Import(&'a CssImportDependency),
+  IcssImport(&'a CssIcssImportDependency),
+}
+
+impl CssImportDependencyMeta<'_> {
+  pub(crate) fn is_css_import(&self) -> bool {
+    matches!(self, Self::Import(_))
+  }
+
+  pub(crate) fn export_type(&self) -> Option<CssExportType> {
+    match self {
+      Self::Import(dep) => dep.export_type(),
+      Self::IcssImport(_) => None,
+    }
+  }
+
+  pub(crate) fn render_conditions_identifier(&self, target_request: &str) -> Option<String> {
+    match self {
+      Self::Import(dep) => css_import_render_conditions_identifier(
+        dep.render_conditions(),
+        dep.import_ancestors(),
+        target_request,
+      ),
+      Self::IcssImport(dep) => css_import_render_conditions_identifier(
+        dep.render_conditions(),
+        dep.import_ancestors(),
+        target_request,
+      ),
+    }
+  }
+
+  pub(crate) fn collect_render_conditions(
+    &self,
+    target_request: &str,
+  ) -> (Vec<CssModuleRenderCondition>, Vec<CssImportAncestor>) {
+    match self {
+      Self::Import(dep) => css_import_collect_render_conditions(
+        dep.render_conditions(),
+        dep.import_ancestors(),
+        target_request,
+      ),
+      Self::IcssImport(dep) => css_import_collect_render_conditions(
+        dep.render_conditions(),
+        dep.import_ancestors(),
+        target_request,
+      ),
+    }
+  }
+}
+
 pub(crate) fn css_dependency_meta(
   dependency: &dyn Dependency,
-) -> (Option<&CssImportDependency>, Option<CssExportType>) {
-  let import = dependency.downcast_ref::<CssImportDependency>();
+) -> (Option<CssImportDependencyMeta<'_>>, Option<CssExportType>) {
+  let import = dependency
+    .downcast_ref::<CssImportDependency>()
+    .map(CssImportDependencyMeta::Import)
+    .or_else(|| {
+      dependency
+        .downcast_ref::<CssIcssImportDependency>()
+        .map(CssImportDependencyMeta::IcssImport)
+    });
   let export_type = import
-    .and_then(|dep| dep.export_type())
+    .as_ref()
+    .and_then(CssImportDependencyMeta::export_type)
     .or_else(|| css_attribute_export_type(dependency.get_attributes()));
   (import, export_type)
 }

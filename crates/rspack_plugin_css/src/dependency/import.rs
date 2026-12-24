@@ -3,11 +3,11 @@ use rspack_core::{
   AsContextDependency, Compilation, CssExportType, CssImportAncestor, CssModuleRenderCondition,
   Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, ModuleDependency, ResourceIdentifier,
-  RuntimeSpec, TemplateContext, TemplateReplaceSource, css_module_render_conditions_identifier,
-  iter_css_module_render_conditions, push_css_module_identifier_part,
+  RuntimeSpec, TemplateContext, TemplateReplaceSource, iter_css_module_render_conditions,
 };
 use rspack_hash::{RspackHasher, rspack_hash_object};
 
+use super::create_css_dependency_resource_identifier;
 use crate::{merge_import_conditions::merge_css_import_conditions, utils::source_order_to_i32};
 
 /// A stylesheet import, for example `@import "./base.css" screen;`.
@@ -36,10 +36,10 @@ impl CssImportDependency {
     import_ancestors: Vec<CssImportAncestor>,
     export_type: Option<CssExportType>,
   ) -> Self {
-    let resource_identifier = create_resource_identifier(
+    let resource_identifier = create_css_dependency_resource_identifier(
+      DependencyCategory::CssImport,
       &request,
-      &inherited_render_conditions,
-      &render_condition,
+      iter_css_module_render_conditions(&inherited_render_conditions, &render_condition),
       export_type,
     );
     Self {
@@ -142,33 +142,6 @@ impl DependencyCodeGeneration for CssImportDependency {
 }
 
 impl AsContextDependency for CssImportDependency {}
-
-fn create_resource_identifier(
-  request: &str,
-  inherited_render_conditions: &[CssModuleRenderCondition],
-  render_condition: &CssModuleRenderCondition,
-  export_type: Option<CssExportType>,
-) -> ResourceIdentifier {
-  let category = DependencyCategory::CssImport.as_str();
-  let mut identifier = String::with_capacity(category.len() + request.len() + 16);
-  identifier.push_str(category);
-  push_css_module_identifier_part(&mut identifier, request);
-
-  if let Some(conditions_identifier) = css_module_render_conditions_identifier(
-    iter_css_module_render_conditions(inherited_render_conditions, render_condition),
-  ) {
-    identifier.push('|');
-    identifier.push_str(&conditions_identifier);
-  }
-
-  if let Some(export_type) = export_type {
-    identifier.push('|');
-    identifier.push_str("exportType=");
-    identifier.push_str(&export_type.to_string());
-  }
-
-  identifier.into()
-}
 
 #[derive(Debug, Clone, Default)]
 pub struct CssImportDependencyTemplate;

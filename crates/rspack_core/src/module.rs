@@ -344,14 +344,14 @@ pub type CssExports = FxIndexMap<SmolStr, DependencyId>;
 pub type CssLocalNames = HashMap<SmolStr, DependencyId>;
 
 #[cacheable]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, RspackHash)]
 pub enum CssLayer {
   Anonymous,
   Named(#[cacheable(with=AsPreset)] SmolStr),
 }
 
 #[cacheable]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, RspackHash)]
 pub struct CssModuleRenderCondition {
   #[cacheable(with=AsOption<AsPreset>)]
   pub media: Option<SmolStr>,
@@ -443,9 +443,9 @@ pub struct CssBuildInfo {
   /// Rspack stores inherited conditions from outermost to innermost
   pub inherited_render_conditions: Vec<CssModuleRenderCondition>,
   pub render_condition: CssModuleRenderCondition,
-  /// Resolved ancestor stylesheets along the current conditional CSS import
-  /// chain, each paired with the prefix length of `inherited_render_conditions`
-  /// at which that stylesheet was entered.
+  /// Resolved ancestor stylesheets along the current conditional CSS
+  /// import/ICSS chain, each paired with the prefix length of
+  /// `inherited_render_conditions` at which that stylesheet was entered.
   pub import_ancestors: Vec<CssImportAncestor>,
 }
 

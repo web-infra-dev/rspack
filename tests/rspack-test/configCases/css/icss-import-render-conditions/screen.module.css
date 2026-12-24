@@ -1,0 +1,5 @@
+.screen {
+  composes: shared from "./shared.module.css";
+  composes: jsToken from "./tokens.js";
+  color: navy;
+}

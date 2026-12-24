@@ -1,0 +1,4 @@
+.layerCycleB {
+  composes: layerCycleA from "./layer-cycle-a.module.css";
+  color: teal;
+}

@@ -592,6 +592,7 @@ module.exports = "data:,";
         raw_request,
         request,
         user_request,
+        module_type: resolved_module_type,
         match_resource: match_resource_data
           .as_ref()
           .map(|d| d.resource().to_owned()),
@@ -856,6 +857,7 @@ pub struct NormalModuleCreateData {
   pub raw_request: String,
   pub request: String,
   pub user_request: String,
+  module_type: ModuleType,
   resource_resolve_data: Arc<ResourceData>,
   pub match_resource: Option<String>,
   pub side_effects: Option<bool>,
@@ -863,6 +865,10 @@ pub struct NormalModuleCreateData {
 }
 
 impl NormalModuleCreateData {
+  pub fn module_type(&self) -> ModuleType {
+    self.module_type
+  }
+
   pub fn resource_resolve_data(&self) -> &ResourceData {
     &self.resource_resolve_data
   }

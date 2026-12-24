@@ -1,12 +1,14 @@
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_core::{
-  AsContextDependency, Compilation, Dependency, DependencyCategory, DependencyCodeGeneration,
-  DependencyId, DependencyRange, DependencyType, ExportsInfoArtifact, ModuleDependency,
-  ReferencedExport, RuntimeSpec,
+  AsContextDependency, Compilation, CssImportAncestor, CssModuleRenderCondition, Dependency,
+  DependencyCategory, DependencyCodeGeneration, DependencyId, DependencyRange, DependencyType,
+  ExportsInfoArtifact, ModuleDependency, ReferencedExport, ResourceIdentifier, RuntimeSpec,
 };
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_intern::Atom;
 use smol_str::SmolStr;
+
+use super::create_css_dependency_resource_identifier;
 
 /// A named import, shared by ICSS, `@value`, and cross-file `composes`.
 /// For `@value color as accent from "./colors.css"`, this owns the request,
@@ -23,6 +25,11 @@ pub struct CssIcssImportDependency {
   #[cacheable(with=AsPreset)]
   local_name: SmolStr,
   range: DependencyRange,
+  inherited_render_conditions: Vec<CssModuleRenderCondition>,
+  #[rspack_hash(skip)]
+  import_ancestors: Vec<CssImportAncestor>,
+  #[rspack_hash(skip)]
+  resource_identifier: ResourceIdentifier,
   // Dependencies are already hashed in source order.
   #[rspack_hash(skip)]
   source_order: Option<i32>,
@@ -34,15 +41,37 @@ impl CssIcssImportDependency {
     import_name: Atom,
     local_name: SmolStr,
     range: DependencyRange,
+    inherited_render_conditions: Vec<CssModuleRenderCondition>,
+    import_ancestors: Vec<CssImportAncestor>,
   ) -> Self {
+    let resource_identifier = create_css_dependency_resource_identifier(
+      DependencyCategory::CssCompose,
+      &request,
+      &inherited_render_conditions,
+      None,
+    );
     Self {
       id: DependencyId::new(),
       request,
       import_name,
       local_name,
       range,
+      inherited_render_conditions,
+      import_ancestors,
+      resource_identifier,
       source_order: None,
     }
+  }
+
+  pub fn render_conditions(&self) -> impl Iterator<Item = &CssModuleRenderCondition> {
+    self
+      .inherited_render_conditions
+      .iter()
+      .filter(|condition| !condition.is_empty())
+  }
+
+  pub fn import_ancestors(&self) -> &[CssImportAncestor] {
+    &self.import_ancestors
   }
 
   pub(crate) fn import_name(&self) -> &str {
@@ -78,6 +107,10 @@ impl Dependency for CssIcssImportDependency {
 
   fn source_order(&self) -> Option<i32> {
     self.source_order
+  }
+
+  fn resource_identifier(&self) -> Option<&str> {
+    Some(&self.resource_identifier)
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {

@@ -1,0 +1,5 @@
+@import "./cycle-b.module.css" print;
+
+.cycleA {
+  color: tomato;
+}
