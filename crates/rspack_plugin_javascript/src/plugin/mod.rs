@@ -804,20 +804,11 @@ var {} = {{}};
       }
     }
 
-    let chunk_modules: Vec<&dyn Module> = if let Some(inlined_modules) = inlined_modules {
-      all_modules
-        .clone()
-        .into_iter()
-        .filter(|m| !inlined_modules.contains_key(&m.identifier()))
-        .collect::<Vec<_>>()
-    } else {
-      all_modules.clone()
-    };
-
     let chunk_modules_result = render_chunk_modules(
       compilation,
       chunk_ukey,
-      &chunk_modules,
+      &all_modules,
+      inlined_modules,
       all_strict,
       output_path,
       &hooks,
@@ -1358,6 +1349,7 @@ var {} = {{}};
       compilation,
       chunk_ukey,
       &chunk_modules,
+      None,
       all_strict,
       output_path,
       &hooks,
