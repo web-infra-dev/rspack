@@ -139,7 +139,7 @@ var asyncModule = (module, body, hasAwait, useModuleExports) => {
 		outerResolve = resolve;
 	});
 	promise[rspackExports] = exports;
-	promise[rspackQueues] = (fn) => { queue && fn(queue), depQueues.forEach(fn), promise["catch"](x => {}); };
+	promise[rspackQueues] = (fn) => { queue && fn(queue), depQueues.forEach(fn), body || promise["catch"](x => {}); };
 	module.exports = promise;
 	var asyncModule = module;
 	if (useModuleExports) {
@@ -166,6 +166,7 @@ var asyncModule = (module, body, hasAwait, useModuleExports) => {
 	};
 	var done = (err) => ((err ? reject(promise[rspackError] = err) : (useModuleExports && (exports = promise[rspackExports] = asyncModule.exports), outerResolve(exports))), resolveQueue(queue), promise[rspackDone] = true);
 	body(handle, done, asyncModule);
+	body = 0;
 	queue && queue.d < 0 && (queue.d = 0);
 };
 ;
