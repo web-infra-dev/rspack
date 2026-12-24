@@ -14,9 +14,12 @@ pub fn format_size(size: f64) -> String {
     index = abbreviations.len() - 1;
   }
 
+  let value = size / 1024.0_f64.powi(index as i32);
+  let scale = 10.0_f64.powi(2 - value.log10().floor() as i32);
+
   format!(
-    "{:.3} {}",
-    size / 1024.0_f64.powf(index as f64),
+    "{} {}",
+    (value * scale).round() / scale,
     abbreviations[index]
   )
 }
