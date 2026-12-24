@@ -193,7 +193,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     })
   }
 
-  fn collect_used_css_exports<'b>(&self) -> CssExportsRef<'b>
+  fn collect_raw_used_css_exports<'b>(&self) -> CssExportsRef<'b>
   where
     'a: 'b,
     'g: 'b,
@@ -209,6 +209,23 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       exports_info_artifact,
     )
     .unwrap_or_default()
+  }
+
+  fn collect_used_css_exports<'b>(&self) -> CssExportsRef<'b>
+  where
+    'a: 'b,
+    'g: 'b,
+  {
+    let mut exports = self.collect_raw_used_css_exports();
+    if matches!(
+      self.export_type,
+      Some(CssExportType::Text | CssExportType::CssStyleSheet)
+    ) {
+      // `exportType: "text"` and `"css-style-sheet"` reserve the JS `default`
+      // export for the stylesheet value rather than a `.default` CSS export.
+      exports.shift_remove("default");
+    }
+    exports
   }
 
   pub(crate) fn generate_css_source(mut self) -> Result<BoxSource> {
@@ -861,7 +878,8 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     let module_argument = self.module_argument();
     let (ns_obj, left, right) = self.render_namespace_object_parts();
 
-    let used_exports = self.collect_used_css_exports();
+    let mut used_exports = self.collect_raw_used_css_exports();
+    let had_default_export = used_exports.shift_remove("default").is_some();
 
     if !used_exports.is_empty() {
       let (decl_name, exports_string) = self.stringified_exports(used_exports);
@@ -882,7 +900,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
         default_expr,
         ";\n"
       )
-    } else if self.es_module {
+    } else if self.es_module || had_default_export {
       concat_string!(
         prelude,
         ns_obj,
