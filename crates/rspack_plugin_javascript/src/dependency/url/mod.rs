@@ -1,14 +1,15 @@
-use std::sync::Arc;
+use std::{hash::Hash, sync::Arc};
 
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_core::{
-  AsContextDependency, CodeGenerationPublicPathAutoReplace, ConnectionState, Dependency,
-  DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
-  DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ExportsInfoArtifact, JavascriptParserUrl, Module, ModuleDependency, ModuleGraph,
+  AsContextDependency, CodeGenerationPublicPathAutoReplace, Compilation, ConnectionState,
+  Dependency, DependencyCategory, DependencyCodeGeneration, DependencyCondition,
+  DependencyConditionFn, DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType,
+  DependencyType, ExportsInfoArtifact, JavascriptParserUrl, Module, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, RuntimeGlobals, RuntimeSpec,
   SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, URLStaticMode, UsedByExports,
 };
+use rspack_hash::RspackHasher;
 use rspack_util::concat_string;
 
 use crate::{Atom, connection_active_used_by_exports, runtime::AUTO_PUBLIC_PATH_PLACEHOLDER};
@@ -106,6 +107,21 @@ impl ModuleDependency for URLDependency {
 
 #[cacheable_dyn]
 impl DependencyCodeGeneration for URLDependency {
+  fn update_hash(
+    &self,
+    hasher: &mut RspackHasher,
+    compilation: &Compilation,
+    _runtime: Option<&RuntimeSpec>,
+  ) {
+    if matches!(self.mode, Some(JavascriptParserUrl::NewUrlRelative)) {
+      compilation
+        .get_module_graph()
+        .get_module_by_dependency_id(&self.id)
+        .is_some_and(|module| is_static_url_target(module.as_ref()))
+        .hash(hasher);
+    }
+  }
+
   fn dependency_template(&self) -> Option<DependencyTemplateType> {
     Some(URLDependencyTemplate::template_type())
   }
