@@ -31,10 +31,11 @@ use crate::{
   plugin::{CssModulesPluginHooks, CssModulesRenderSource, CssPluginInner},
   runtime::CssLoadingRuntimeModule,
   utils::{
-    AUTO_PUBLIC_PATH_MATCHER, append_css_export_type_key, css_create_data_resource,
+    AUTO_PUBLIC_PATH_MATCHER, CSS_RENDER_CONDITIONS_KEY, append_css_export_type_key,
     css_dependency_meta, css_import_collect_render_conditions,
     css_import_render_conditions_identifier, css_module_has_charset,
     css_module_is_import_dependency, css_module_resource, css_render_conditions_from_module,
+    strip_css_request_suffixes,
   },
 };
 
@@ -304,15 +305,15 @@ async fn normal_module_factory_after_resolve(
   // module identity.
   let (import, export_type) = css_dependency_meta(dependency.as_ref());
 
-  let target_resource = css_create_data_resource(create_data);
+  let target_request = strip_css_request_suffixes(&create_data.request);
   if let Some(import) = import
     && let Some(conditions_key) = css_import_render_conditions_identifier(
       import.render_conditions(),
       import.import_ancestors(),
-      target_resource,
+      target_request,
     )
   {
-    create_data.request.push_str("|css-render-conditions|");
+    create_data.request.push_str(CSS_RENDER_CONDITIONS_KEY);
     create_data.request.push_str(&conditions_key);
   }
 
@@ -356,12 +357,12 @@ async fn normal_module_factory_module(
     .build_info_mut()
     .css
     .get_or_insert_with(|| Box::new(CssBuildInfo::default()));
-  let target_resource = css_create_data_resource(create_data);
+  let target_request = strip_css_request_suffixes(&create_data.request);
   let (inherited_render_conditions, import_ancestors) = import.map_or_default(|dep| {
     css_import_collect_render_conditions(
       dep.render_conditions(),
       dep.import_ancestors(),
-      target_resource,
+      target_request,
     )
   });
   css_build_info.inherited_render_conditions = inherited_render_conditions;

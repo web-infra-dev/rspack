@@ -24,8 +24,8 @@ use crate::{
     CssIcssSymbolDependency, CssIcssSymbolKind, CssImportDependency, CssUrlDependency,
   },
   utils::{
-    LocalIdentOptions, css_parsing_traceable_error, export_locals_convention,
-    replace_module_request_prefix, source_order_to_i32,
+    LocalIdentOptions, css_module_base_request, css_parsing_traceable_error,
+    export_locals_convention, replace_module_request_prefix, source_order_to_i32,
   },
 };
 
@@ -839,13 +839,17 @@ impl<'context> CssModuleParser<'context> {
       .css
       .as_deref()
       .map_or_default(|css| css.import_ancestors.clone());
-    let resource = self.parse_context.effective_resource_data().resource();
+    let request = css_module_base_request(
+      self.parse_context.module_identifier.as_str(),
+      self.parse_context.module_type,
+      self.parse_context.module_layer.map(String::as_str),
+    );
     if !ancestors
       .iter()
-      .any(|ancestor| ancestor.resource.as_str() == resource)
+      .any(|ancestor| ancestor.request.as_str() == request)
     {
       ancestors.push(CssImportAncestor {
-        resource: SmolStr::new(resource),
+        request: SmolStr::new(request),
         condition_len: u32::try_from(inherited_condition_len)
           .expect("CSS render condition chain length should fit in u32"),
       });

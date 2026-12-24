@@ -422,7 +422,7 @@ pub fn push_css_module_identifier_part(identifier: &mut String, value: &str) {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CssImportAncestor {
   #[cacheable(with=AsPreset)]
-  pub resource: SmolStr,
+  pub request: SmolStr,
   pub condition_len: u32,
 }
 

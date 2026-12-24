@@ -10,8 +10,8 @@ use rspack_core::{
   ChunkGraph, Compilation, CompiledStringTemplate, CompilerOptions, CssExportType,
   CssExportsConvention, CssImportAncestor, CssModuleGeneratorOptions, CssModuleRenderCondition,
   Dependency, FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module,
-  NormalModule, NormalModuleCreateData, ParseContext, PathData, PlaceholderKind, ResourceData,
-  css_module_render_conditions_identifier,
+  ModuleType, NormalModule, NormalModuleCreateData, ParseContext, PathData, PlaceholderKind,
+  ResourceData, css_module_render_conditions_identifier,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
@@ -92,11 +92,14 @@ pub(crate) fn css_module_resource(module: &dyn Module) -> Option<&str> {
     .map(|module| module.resource_resolved_data().resource())
 }
 
+pub(crate) const CSS_RENDER_CONDITIONS_KEY: &str = "|css-render-conditions|";
+pub(crate) const CSS_EXPORT_TYPE_KEY: &str = "|css-export-type|";
+
 pub(crate) fn append_css_export_type_key(
   create_data: &mut NormalModuleCreateData,
   export_type: CssExportType,
 ) {
-  create_data.request.push_str("|css-export-type|");
+  create_data.request.push_str(CSS_EXPORT_TYPE_KEY);
   create_data.request.push_str(&export_type.to_string());
 }
 
@@ -108,30 +111,56 @@ pub(crate) fn css_attribute_export_type(
     .and_then(|value| (value == "css").then_some(CssExportType::CssStyleSheet))
 }
 
-pub(crate) fn css_create_data_resource(create_data: &NormalModuleCreateData) -> &str {
-  create_data
-    .match_resource
-    .as_deref()
-    .unwrap_or_else(|| create_data.resource_resolve_data().resource())
+pub(crate) fn strip_css_request_suffixes(request: &str) -> &str {
+  let request = request
+    .strip_suffix("|css-export-type|link")
+    .or_else(|| request.strip_suffix("|css-export-type|text"))
+    .or_else(|| request.strip_suffix("|css-export-type|style"))
+    .or_else(|| request.strip_suffix("|css-export-type|css-style-sheet"))
+    .unwrap_or(request);
+  match request.rsplit_once(CSS_RENDER_CONDITIONS_KEY) {
+    Some((base, suffix)) if suffix.starts_with("conditions=") => base,
+    _ => request,
+  }
+}
+
+pub(crate) fn css_module_base_request<'a>(
+  module_identifier: &'a str,
+  module_type: &ModuleType,
+  module_layer: Option<&str>,
+) -> &'a str {
+  let request = module_identifier
+    .strip_prefix(module_type.as_str())
+    .and_then(|rest| rest.strip_prefix('|'))
+    .unwrap_or(module_identifier);
+  let request = if let Some(layer) = module_layer {
+    request
+      .strip_suffix(layer)
+      .and_then(|rest| rest.strip_suffix('|'))
+      .unwrap_or(request)
+  } else {
+    request
+  };
+  strip_css_request_suffixes(request)
 }
 
 pub(crate) fn css_import_cycle_ancestor(
   import_ancestors: &[CssImportAncestor],
-  target_resource: &str,
+  target_request: &str,
 ) -> Option<(usize, usize)> {
   import_ancestors
     .iter()
     .enumerate()
-    .find(|(_, ancestor)| ancestor.resource.as_str() == target_resource)
+    .find(|(_, ancestor)| ancestor.request.as_str() == target_request)
     .map(|(idx, ancestor)| (idx, ancestor.condition_len as usize))
 }
 
 pub(crate) fn css_import_render_conditions_identifier<'a>(
   conditions: impl IntoIterator<Item = &'a CssModuleRenderCondition>,
   import_ancestors: &[CssImportAncestor],
-  target_resource: &str,
+  target_request: &str,
 ) -> Option<String> {
-  let limit = css_import_cycle_ancestor(import_ancestors, target_resource)
+  let limit = css_import_cycle_ancestor(import_ancestors, target_request)
     .map_or(usize::MAX, |(_, condition_len)| condition_len);
   css_module_render_conditions_identifier(conditions.into_iter().take(limit))
 }
@@ -139,9 +168,9 @@ pub(crate) fn css_import_render_conditions_identifier<'a>(
 pub(crate) fn css_import_collect_render_conditions<'a>(
   conditions: impl IntoIterator<Item = &'a CssModuleRenderCondition>,
   import_ancestors: &[CssImportAncestor],
-  target_resource: &str,
+  target_request: &str,
 ) -> (Vec<CssModuleRenderCondition>, Vec<CssImportAncestor>) {
-  let cycle = css_import_cycle_ancestor(import_ancestors, target_resource);
+  let cycle = css_import_cycle_ancestor(import_ancestors, target_request);
   let limit = cycle.map_or(usize::MAX, |(_, condition_len)| condition_len);
   let conditions = conditions.into_iter().take(limit).cloned().collect();
   let ancestors = match cycle {

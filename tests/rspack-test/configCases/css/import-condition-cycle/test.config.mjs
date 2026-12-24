@@ -33,6 +33,30 @@ export default {
       expect(nestedB[0].identifier()).toContain(
         "|css-render-conditions|conditions=2|0:|0:|6:screen|11:<anonymous>|0:|0:"
       );
+
+      const loaded = byBasename("loaded.css");
+      expect(loaded).toHaveLength(2);
+      expect(
+        loaded.some(
+          module =>
+            module.identifier().includes("wrapper-loader.js") &&
+            !module.identifier().includes("|css-render-conditions|")
+        )
+      ).toBe(true);
+      expect(
+        loaded.some(
+          module =>
+            !module.identifier().includes("wrapper-loader.js") &&
+            module
+              .identifier()
+              .includes("|css-render-conditions|conditions=1|0:|0:|5:print")
+        )
+      ).toBe(true);
+
+      const loop = byBasename("loop.css");
+      expect(loop).toHaveLength(1);
+      expect(loop[0].identifier()).toContain("loop-loader.js");
+      expect(loop[0].identifier()).not.toContain("|css-render-conditions|");
     }
   }
 };
