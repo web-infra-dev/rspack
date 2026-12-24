@@ -7,6 +7,7 @@ const cases = [
   ['direct', 'require'],
   ['require', 'partial'],
   ['star', 'require'],
+  ['diamond', 'separate'],
 ];
 
 export default cases.map(([first, second]) =>
@@ -36,7 +37,25 @@ export default cases.map(([first, second]) =>
                   .map((child) => basename(child.nameForCondition()!))
                   .sort(),
               );
-              if (first === 'star' && name === 'a') {
+              if (first === 'diamond') {
+                // step follows mid in both runtimes. Its import of counter
+                // meets the other path at the entry in a, but not in b.
+                if (name === 'a') {
+                  expect(groups).toEqual([
+                    [
+                      'counter.js',
+                      'diamond.js',
+                      'mid.js',
+                      'side.js',
+                      'step.js',
+                    ],
+                  ]);
+                } else {
+                  expect(groups).toHaveLength(4);
+                  expect(groups).toContainEqual(['mid.js', 'step.js']);
+                  expect(groups).toContainEqual(['counter.js']);
+                }
+              } else if (first === 'star' && name === 'a') {
                 expect(groups).toContainEqual(['barrel.js']);
                 expect(groups).toContainEqual(['empty.js']);
               } else if (second === 'partial') {

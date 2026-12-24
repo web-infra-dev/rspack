@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 
-use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
   ChunkUkey, Compilation, CompilationLogger, Dependency, DependencyId, Logger,
@@ -13,7 +12,7 @@ use rspack_util::sort::SortExt;
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 
-use super::{ConcatConfiguration, Node, module_runtime};
+use super::{ConcatConfiguration, Node, filter_map_batches, for_each_batch, module_runtime};
 
 const UNASSIGNED: u32 = u32::MAX;
 type Edges = SmallVec<[u32; 2]>;
@@ -38,55 +37,53 @@ pub(super) fn plan_groups(
   logger.time_end(start);
 
   let start = logger.time("partition module runtimes");
-  let layout = Layout::new(compilation, nodes);
+  let layout = Layout::new(&graph, nodes);
   logger.time_end(start);
 
   let start = logger.time("collect module importers");
   let mg = compilation.get_module_graph();
-  let mut owners = vec![UNASSIGNED; layout.len()];
-  let mut importers: Vec<_> = nodes
-    .par_iter()
-    .enumerate()
-    .with_min_len(16)
-    .map_init(IdentifierSet::default, |seen, (i, node)| {
-      if !node.can_be_inner || (node.multiple_chunks && layout.split.contains_key(&(i as u32))) {
-        return Edges::new();
+  let mut importers = vec![Edges::new(); layout.len()];
+  for_each_batch(&mut importers[..nodes.len()], 16, |offset, rows| {
+    let mut seen = IdentifierSet::default();
+    for (j, row) in rows.iter_mut().enumerate() {
+      let i = offset + j;
+      let node = nodes[i];
+      if !node.can_be_inner
+        || (node.multiple_chunks
+          && (layout.split.contains_key(&(i as u32))
+            || layout.shared.parent.contains_key(&(i as u32))))
+      {
+        continue;
       }
-      // Fuse the edge and placement checks on the common path. A single
-      // external access can reject a module without reading its remaining edges.
-      graph.eligible_importers(
-        &layout,
+      *row = graph.eligible_importers(
         node.id,
         &module_runtime(compilation, node.id),
-        None,
-        mg.get_incoming_connections(&node.id),
-        seen,
-      )
-    })
-    .zip(owners.par_iter_mut())
-    .enumerate()
-    .map(|(i, (row, owner))| {
-      if row.is_empty() {
-        *owner = i as u32;
-      }
-      row
-    })
-    .collect();
+        Placement::Module(&layout),
+        &mut mg.get_incoming_connections(&node.id),
+        &mut seen,
+      );
+    }
+  });
+
   if !layout.split.is_empty() {
-    importers.resize_with(layout.len(), Edges::new);
-    let scoped: Vec<_> = layout
-      .split
-      .par_iter()
-      .map_init(IdentifierSet::default, |seen, (&i, parts)| {
-        let node = nodes[i as usize];
-        graph.scoped_importers(&layout, node, parts, seen)
-      })
-      .collect();
-    for (v, row) in scoped.into_iter().flatten() {
-      owners[v as usize] = if row.is_empty() { v } else { UNASSIGNED };
-      importers[v as usize] = row;
+    let mut scoped: Vec<_> = layout.split.keys().map(|&i| (i, Vec::new())).collect();
+    for_each_batch(&mut scoped, 1, |_, items| {
+      let mut seen = IdentifierSet::default();
+      for (i, rows) in items {
+        *rows = graph.scoped_importers(&layout, nodes[*i as usize], &layout.split[i], &mut seen);
+      }
+    });
+    for (_, rows) in scoped {
+      for (v, row) in rows {
+        importers[v as usize] = row;
+      }
     }
   }
+  let mut owners: Vec<_> = importers
+    .iter()
+    .enumerate()
+    .map(|(i, row)| if row.is_empty() { i as u32 } else { UNASSIGNED })
+    .collect();
   logger.time_end(start);
 
   let start = logger.time("assign group roots");
@@ -105,51 +102,67 @@ pub(super) fn plan_groups(
     layout.reconcile(&graph, nodes, &importers, &mut owners, &mut members);
   }
 
-  let mut groups: Vec<_> = members
-    .into_par_iter()
-    .filter_map(|(v, resolved)| {
-      let root = layout.node(v);
-      let root_id = nodes[root as usize].id;
-      let mut placement = None;
-      if let Some(scopes) = layout.split.get(&root) {
-        // Reconciliation already made all exposed copies identical. Emit once.
-        let exposed = || {
-          scopes
-            .iter()
-            .filter(|p| owners[p.vertex as usize] == p.vertex)
-        };
-        if exposed().next()?.vertex != v {
-          return None;
-        }
-        if exposed().count() < scopes.len() {
-          let mut chunks = SsoHashSet::default();
-          for p in exposed() {
-            chunks.extend(p.chunks.iter().copied());
-          }
-          placement = Some(Box::new(chunks));
-        }
+  // A public group may consist entirely of shared dependencies. Only
+  // materialize their IDs after the public copies have been reconciled.
+  for &parent in layout.shared.members.keys() {
+    for scope in &layout.split[&parent] {
+      if owners[scope.vertex as usize] == scope.vertex {
+        members.entry(scope.vertex).or_default();
       }
-      let mut ids = resolved
-        .iter()
-        .map(|&m| nodes[layout.node(m) as usize].id)
-        .collect::<SmallVec<[_; 3]>>();
-      ids.sort_introsort();
-      let runtime = match &placement {
-        None => module_runtime(compilation, root_id),
-        Some(p) => Cow::Owned(RuntimeSpec::from_runtimes(p.iter().map(|key| {
-          compilation
-            .build_chunk_graph_artifact
-            .chunk_by_ukey
-            .expect_get(key)
-            .runtime()
-        }))),
+    }
+  }
+
+  let build = |v, resolved: &Edges| {
+    let root = layout.node(v);
+    let root_id = nodes[root as usize].id;
+    let mut placement = None;
+    if let Some(scopes) = layout.split.get(&root) {
+      // Reconciliation already made all exposed copies identical. Emit once.
+      let exposed = || {
+        scopes
+          .iter()
+          .filter(|p| owners[p.vertex as usize] == p.vertex)
       };
-      let mut group = new_group(compilation, root_id, ids.len() + 1, runtime);
-      group.modules.extend(ids);
-      group.placement = placement;
-      Some(group)
-    })
-    .collect();
+      if exposed().next()?.vertex != v {
+        return None;
+      }
+      if exposed().count() < scopes.len() {
+        let mut chunks = SsoHashSet::default();
+        for p in exposed() {
+          chunks.extend(p.chunks.iter().copied());
+        }
+        placement = Some(Box::new(chunks));
+      }
+    }
+    let mut ids = SmallVec::<[_; 3]>::with_capacity(resolved.len());
+    for m in std::iter::once(root).chain(resolved.iter().map(|&v| layout.node(v))) {
+      if m != root {
+        ids.push(nodes[m as usize].id);
+      }
+      if !layout.shared.members.is_empty()
+        && let Some(extra) = layout.shared.members.get(&m)
+      {
+        ids.extend(extra.iter().map(|&i| nodes[i as usize].id));
+      }
+    }
+    ids.sort_introsort();
+    let runtime = match &placement {
+      None => module_runtime(compilation, root_id),
+      Some(p) => Cow::Owned(RuntimeSpec::from_runtimes(p.iter().map(|key| {
+        compilation
+          .build_chunk_graph_artifact
+          .chunk_by_ukey
+          .expect_get(key)
+          .runtime()
+      }))),
+    };
+    let mut group = new_group(compilation, root_id, ids.len() + 1, runtime);
+    group.modules.extend(ids);
+    group.placement = placement;
+    Some(group)
+  };
+  let work: Vec<_> = members.into_iter().collect();
+  let mut groups = filter_map_batches(&work, 1, |(v, row)| build(*v, row));
   logger.time_end(start);
   let start = logger.time("finalize concatenation groups");
   groups.sort_introsort_by_key(|g| g.root_module);
@@ -186,8 +199,109 @@ struct ImportGraph<'a> {
   empty_star_exports: &'a HashSet<DependencyId>,
 }
 
+enum Placement<'a> {
+  Module(&'a Layout),
+  Scope(&'a Layout, &'a SsoHashSet<ChunkUkey>),
+  // Compare the original placements before creating per-scope vertices.
+  Common(&'a SsoHashSet<ChunkUkey>),
+}
+
+#[derive(Default)]
+struct Shared {
+  // Map a dependency to its representative and keep the inverse list for emission.
+  parent: FxHashMap<u32, u32>,
+  members: FxHashMap<u32, Edges>,
+}
+
 impl ImportGraph<'_> {
-  // Read each original incoming list once. Classify the origins by runtime
+  // Check each placement once. A shared row must have the same eligible
+  // importers in every runtime, including conditionally active references.
+  fn common_importers(&self, nodes: &[Node], i: u32) -> Option<Edges> {
+    let node = nodes[i as usize];
+    if !node.can_be_inner {
+      return None;
+    }
+    let artifact = &self.compilation.build_chunk_graph_artifact;
+    let mg = self.compilation.get_module_graph();
+    let keys = artifact.chunk_graph.get_module_chunks(node.id);
+    // Chunks with overlapping runtime sets need the full partition first.
+    if keys
+      .iter()
+      .any(|key| artifact.chunk_by_ukey.expect_get(key).runtime().len() != 1)
+    {
+      return None;
+    }
+    let parents = self.eligible_importers(
+      node.id,
+      &module_runtime(self.compilation, node.id),
+      Placement::Common(keys),
+      &mut mg.get_incoming_connections(&node.id),
+      &mut IdentifierSet::default(),
+    );
+    // A parent that cannot host a group might turn its dependency into
+    // a new root. Its child cannot unconditionally inherit its owner.
+    if parents.is_empty() || parents.iter().any(|&p| !nodes[p as usize].can_be_root) {
+      return None;
+    }
+    Some(parents)
+  }
+
+  fn shared_dependencies(&self, nodes: &[Node], candidates: &[u32]) -> Shared {
+    let mut shared = Shared::default();
+    // Empty star re-exports can pin direct children during reconciliation.
+    // Keep those boundaries visible to the solver.
+    if candidates.len() < 2 || !self.empty_star_exports.is_empty() {
+      return shared;
+    }
+    let mg = self.compilation.get_module_graph();
+    let mut common: FxHashMap<_, _> = filter_map_batches(candidates, 1, |&i| {
+      let parents = self.common_importers(nodes, i)?;
+      let pending = mg.get_outgoing_connections(&nodes[i as usize].id).count();
+      Some((i, (parents, pending)))
+    })
+    .into_iter()
+    .collect();
+
+    // Peel the common DAG from its leaves. Keep cycles and paths back to
+    // runtime-specific rows explicit for the existing SCC solver.
+    let mut order: Vec<_> = common
+      .iter()
+      .filter_map(|(&i, &(_, n))| (n == 0).then_some(i))
+      .collect();
+    let mut cursor = 0;
+    while cursor < order.len() {
+      let id = nodes[order[cursor] as usize].id;
+      cursor += 1;
+      for edge in mg.get_incoming_connections(&id) {
+        if let Some(p) = edge
+          .original_module_identifier
+          .as_ref()
+          .and_then(|id| self.indices.get(id))
+          && let Some((_, n)) = common.get_mut(p)
+        {
+          *n -= 1;
+          if *n == 0 {
+            order.push(*p);
+          }
+        }
+      }
+    }
+
+    // In forward order an entire diamond can inherit one representative.
+    // A join with different representatives still needs per-scope resolution.
+    for i in order.into_iter().rev() {
+      let parents = &common[&i].0;
+      let representative = |p: &u32| shared.parent.get(p).copied().unwrap_or(*p);
+      let root = representative(&parents[0]);
+      if parents.iter().all(|p| representative(p) == root) {
+        shared.parent.insert(i, root);
+        shared.members.entry(root).or_default().push(i);
+      }
+    }
+    shared
+  }
+
+  // Classify the origins by runtime
   // before consulting dependency kinds: a require in an unrelated runtime
   // cannot prevent a static import here.
   fn scoped_importers(
@@ -248,7 +362,13 @@ impl ImportGraph<'_> {
       .map(|(p, row)| {
         (
           p.vertex,
-          self.eligible_importers(layout, node.id, &p.runtime, Some(p), row.into_iter(), seen),
+          self.eligible_importers(
+            node.id,
+            &p.runtime,
+            Placement::Scope(layout, &p.chunks),
+            &mut row.into_iter(),
+            seen,
+          ),
         )
       })
       .collect()
@@ -256,13 +376,12 @@ impl ImportGraph<'_> {
 
   // A blocked module may still absorb its dependencies, but cannot become
   // an inner module itself. Never cross a factory boundary within a runtime.
-  fn eligible_importers<'a>(
+  fn eligible_importers(
     &self,
-    layout: &Layout,
     id: ModuleIdentifier,
     runtime: &RuntimeSpec,
-    part: Option<&Scope>,
-    incoming: impl Iterator<Item = &'a ModuleGraphConnection>,
+    placement: Placement<'_>,
+    incoming: &mut dyn Iterator<Item = &ModuleGraphConnection>,
     seen: &mut IdentifierSet,
   ) -> Edges {
     let compilation = self.compilation;
@@ -281,6 +400,9 @@ impl ImportGraph<'_> {
     let mut pending = SmallVec::<[ModuleIdentifier; 2]>::new();
     seen.clear();
     for edge in incoming {
+      if edge.original_module_identifier.is_none() && matches!(placement, Placement::Common(_)) {
+        return Edges::new();
+      }
       let state = |spec: &RuntimeSpec| {
         edge.active_state(
           mg,
@@ -313,7 +435,9 @@ impl ImportGraph<'_> {
       } else {
         false
       };
-      if partial && !active.is_true() {
+      // The shared pass must prove equivalence before dropping a row.
+      // The scoped pass may accept a guarded use alongside an unconditional one.
+      if partial && (!active.is_true() || matches!(placement, Placement::Common(_))) {
         return Edges::new();
       }
       if active.is_false() {
@@ -343,9 +467,25 @@ impl ImportGraph<'_> {
       let Some(&i) = self.indices.get(&origin) else {
         return Edges::new();
       };
-      let chunks = part.map_or_else(|| cg.get_module_chunks(id), |p| &p.chunks);
-      let Some(parent) = layout.vertex(i, chunks, other) else {
-        return Edges::new();
+      let parent = match placement {
+        Placement::Common(keys) => {
+          if keys.len() != other.len() || !keys.is_subset(other) {
+            return Edges::new();
+          }
+          i
+        }
+        Placement::Module(layout) => {
+          let Some(p) = layout.vertex(i, cg.get_module_chunks(id), other) else {
+            return Edges::new();
+          };
+          p
+        }
+        Placement::Scope(layout, chunks) => {
+          let Some(p) = layout.vertex(i, chunks, other) else {
+            return Edges::new();
+          };
+          p
+        }
       };
 
       // Code generation coalesces imports by origin and target. Require
@@ -397,17 +537,18 @@ struct Layout {
   base: u32,
   extra: Vec<u32>,
   split: FxHashMap<u32, Vec<Scope>>,
+  // Dependencies that follow the same importer in every scope.
+  shared: Shared,
   // Any one chunk identifies the origin scope to compare.
   by_chunk: FxHashMap<(u32, ChunkUkey), usize>,
 }
 
 impl Layout {
-  fn new(compilation: &Compilation, nodes: &[Node]) -> Self {
-    let artifact = &compilation.build_chunk_graph_artifact;
-    let parts: Vec<_> = nodes
-      .par_iter()
+  fn new(graph: &ImportGraph<'_>, nodes: &[Node]) -> Self {
+    let artifact = &graph.compilation.build_chunk_graph_artifact;
+    let candidates: Vec<_> = nodes
+      .iter()
       .enumerate()
-      .with_min_len(64)
       .filter_map(|(i, n)| {
         if !n.multiple_chunks {
           return None;
@@ -418,64 +559,76 @@ impl Layout {
         if keys.iter().all(|k| runtime(k).is_subset(first)) {
           return None;
         }
-        let mut scopes = Vec::<Scope>::new();
-        if keys.iter().all(|k| runtime(k).len() == 1) {
-          let mut by_runtime = FxHashMap::default();
-          for key in keys {
-            let r = runtime(key);
-            let i = *by_runtime
-              .entry(*r.iter().next().expect("single runtime"))
-              .or_insert_with(|| {
-                let slot = scopes.len();
-                scopes.push(Scope {
-                  vertex: i as u32,
-                  chunks: SsoHashSet::default(),
-                  runtime: r.clone(),
-                });
-                slot
-              });
-            scopes[i].chunks.insert(*key);
-          }
-          return Some((i as u32, scopes));
-        }
-        for key in keys {
-          let r = runtime(key);
-          if r.is_empty() {
-            return None;
-          }
-          if let Some(s) = scopes.iter_mut().find(|s| r.is_subset(&s.runtime)) {
-            s.chunks.insert(*key);
-            continue;
-          }
-          let mut chunks = SsoHashSet::default();
-          chunks.insert(*key);
-          let mut combined = r.clone();
-          scopes.retain(|s| {
-            if r.is_disjoint(&s.runtime) {
-              return true;
-            }
-            combined.extend(&s.runtime);
-            chunks.extend(s.chunks.iter().copied());
-            false
-          });
-          scopes.push(Scope {
-            vertex: i as u32,
-            chunks,
-            runtime: combined,
-          });
-        }
-        (scopes.len() > 1).then_some((i as u32, scopes))
+        Some(i as u32)
       })
       .collect();
+    let shared = graph.shared_dependencies(nodes, &candidates);
     let mut layout = Self {
       base: nodes.len() as u32,
       extra: Vec::new(),
       split: FxHashMap::default(),
+      shared,
       by_chunk: FxHashMap::default(),
     };
+    let parts = candidates.into_iter().filter_map(|i| {
+      if layout.shared.parent.contains_key(&i) {
+        return None;
+      }
+      let i = i as usize;
+      let keys = artifact.chunk_graph.get_module_chunks(nodes[i].id);
+      let runtime = |key| artifact.chunk_by_ukey.expect_get(key).runtime();
+      let mut scopes = Vec::<Scope>::new();
+      if keys.iter().all(|k| runtime(k).len() == 1) {
+        let mut by_runtime = FxHashMap::default();
+        for key in keys {
+          let r = runtime(key);
+          let i = *by_runtime
+            .entry(*r.iter().next().expect("single runtime"))
+            .or_insert_with(|| {
+              let slot = scopes.len();
+              scopes.push(Scope {
+                vertex: i as u32,
+                chunks: SsoHashSet::default(),
+                runtime: r.clone(),
+              });
+              slot
+            });
+          scopes[i].chunks.insert(*key);
+        }
+        return Some((i as u32, scopes));
+      }
+      for key in keys {
+        let r = runtime(key);
+        if r.is_empty() {
+          return None;
+        }
+        if let Some(s) = scopes.iter_mut().find(|s| r.is_subset(&s.runtime)) {
+          s.chunks.insert(*key);
+          continue;
+        }
+        let mut chunks = SsoHashSet::default();
+        chunks.insert(*key);
+        let mut combined = r.clone();
+        scopes.retain(|s| {
+          if r.is_disjoint(&s.runtime) {
+            return true;
+          }
+          combined.extend(&s.runtime);
+          chunks.extend(s.chunks.iter().copied());
+          false
+        });
+        scopes.push(Scope {
+          vertex: i as u32,
+          chunks,
+          runtime: combined,
+        });
+      }
+      (scopes.len() > 1).then_some((i as u32, scopes))
+    });
     for (i, mut scopes) in parts {
       for s in scopes.iter_mut().skip(1) {
-        s.vertex = u32::try_from(layout.len()).expect("too many concatenation scopes");
+        s.vertex = u32::try_from(layout.base as usize + layout.extra.len())
+          .expect("too many concatenation scopes");
         layout.extra.push(i);
       }
       for (slot, scope) in scopes.iter().enumerate() {
@@ -514,6 +667,8 @@ impl Layout {
     if original.len() <= chunks.len() {
       return None;
     }
+    // An explicit join may import through a shared branch of a diamond.
+    let i = self.shared.parent.get(&i).copied().unwrap_or(i);
     let &slot = self.by_chunk.get(&(i, *chunks.iter().next()?))?;
     let scope = &self.split[&i][slot];
     same(&scope.chunks).then_some(scope.vertex)

@@ -2,7 +2,6 @@
 use std::sync::Arc;
 
 use itertools::Itertools;
-use rayon::prelude::*;
 use rspack_collections::{IdentifierIndexSet, IdentifierMap, IdentifierSet};
 use rspack_core::{
   ChunkUkey, Compilation, DependenciesBlock, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
@@ -13,7 +12,10 @@ use rspack_util::sort::SortExt;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::{ConcatConfiguration, InnerBailout, InnerBailouts, Node, module_runtime};
+use super::{
+  ConcatConfiguration, InnerBailout, InnerBailouts, Node, filter_map_batches, for_each_batch,
+  module_runtime,
+};
 
 struct UngroupedRootImports {
   root: ModuleIdentifier,
@@ -113,46 +115,42 @@ fn collect_ungrouped_root_imports(
   nodes: &[Node],
 ) -> Vec<UngroupedRootImports> {
   let mg = compilation.get_module_graph();
-  nodes
-    .par_iter()
-    .with_min_len(16)
-    .filter_map(|node| {
-      let root = node.id;
-      if !node.can_be_root || node.grouped {
-        return None;
+  filter_map_batches(nodes, 16, |node| {
+    let root = node.id;
+    if !node.can_be_root || node.grouped {
+      return None;
+    }
+    let runtime = module_runtime(compilation, root);
+    let mut targets = SmallVec::<[_; 2]>::new();
+    for dep in mg
+      .module_by_identifier(&root)
+      .expect("root")
+      .get_dependencies()
+    {
+      if !is_esm_dep_like(dep.as_ref()) {
+        continue;
       }
-      let runtime = module_runtime(compilation, root);
-      let mut targets = SmallVec::<[_; 2]>::new();
-      for dep in mg
-        .module_by_identifier(&root)
-        .expect("root")
-        .get_dependencies()
+      let Some(edge) = mg.connection_by_dependency_id(dep.id()) else {
+        continue;
+      };
+      let target = *edge.module_identifier();
+      // Multiple specifier uses often follow the same side-effect import.
+      // Once an edge is active, the target is already present.
+      if target != root
+        && targets.last() != Some(&target)
+        && is_active(compilation, edge, Some(&runtime))
       {
-        if !is_esm_dep_like(dep.as_ref()) {
-          continue;
-        }
-        let Some(edge) = mg.connection_by_dependency_id(dep.id()) else {
-          continue;
-        };
-        let target = *edge.module_identifier();
-        // Multiple specifier uses often follow the same side-effect import.
-        // Once an edge is active, the target is already present.
-        if target != root
-          && targets.last() != Some(&target)
-          && is_active(compilation, edge, Some(&runtime))
-        {
-          targets.push(target);
-        }
+        targets.push(target);
       }
-      targets.sort_introsort();
-      targets.dedup();
-      (!targets.is_empty()).then(|| UngroupedRootImports {
-        root,
-        runtime: runtime.into_owned(),
-        targets,
-      })
+    }
+    targets.sort_introsort();
+    targets.dedup();
+    (!targets.is_empty()).then(|| UngroupedRootImports {
+      root,
+      runtime: runtime.into_owned(),
+      targets,
     })
-    .collect()
+  })
 }
 
 impl BailoutSnapshot {
@@ -170,14 +168,16 @@ impl BailoutSnapshot {
     // Capture direct targets and discover their importers in the same pass.
     // Keep inactive origins as well, since they can explain another bailout.
     let capture = |ids: &IdentifierSet, target| {
-      ids
-        .par_iter()
-        .map(|&id| {
-          let mut origins = Vec::new();
-          let fact = ModuleBailoutInfo::capture(compilation, id, target, reasons, &mut origins);
-          (id, fact, origins)
-        })
-        .collect::<Vec<_>>()
+      let mut facts: Vec<_> = ids
+        .iter()
+        .map(|&id| (id, ModuleBailoutInfo::default(), Vec::new()))
+        .collect();
+      for_each_batch(&mut facts, 4, |_, rows| {
+        for (id, info, origins) in rows {
+          *info = ModuleBailoutInfo::capture(compilation, *id, target, reasons, origins);
+        }
+      });
+      facts
     };
     let first = capture(&targets, true);
     let mut needed = IdentifierSet::with_capacity_and_hasher(roots.len() * 3, Default::default());
@@ -355,7 +355,13 @@ impl ModuleBailoutInfo {
       if target {
         origins.extend(edges.iter().filter_map(|e| e.original_module_identifier));
       }
-      info.incoming = edges.par_chunks(128).flat_map_iter(collect).collect();
+      let mut batches: Vec<_> = edges.chunks(128).map(|chunk| (chunk, Vec::new())).collect();
+      for_each_batch(&mut batches, 1, |_, items| {
+        for (chunk, output) in items {
+          *output = collect(chunk);
+        }
+      });
+      info.incoming = batches.into_iter().flat_map(|(_, rows)| rows).collect();
     } else {
       for edge in mg.get_incoming_connections(&id) {
         if target && let Some(origin) = edge.original_module_identifier {

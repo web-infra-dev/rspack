@@ -94,6 +94,50 @@ impl Plugin for ModuleConcatenationPlugin {
   }
 }
 
+// Bound the number of tasks while leaving room to balance uneven importer
+// counts. Use the same batch boundaries for dense and sparse phases.
+fn batch_width(len: usize, min_len: usize) -> usize {
+  let threads = rayon::current_num_threads();
+  if threads == 1 {
+    return len.max(1);
+  }
+  len.div_ceil(threads * 8).max(min_len)
+}
+
+fn for_each_batch<T: Send>(rows: &mut [T], min_len: usize, run: impl Fn(usize, &mut [T]) + Sync) {
+  let width = batch_width(rows.len(), min_len);
+  if rows.len() <= width {
+    run(0, rows);
+    return;
+  }
+  rayon::in_place_scope(|scope| {
+    let run = &run;
+    for (i, chunk) in rows.chunks_mut(width).enumerate() {
+      scope.spawn(move |_| run(i * width, chunk));
+    }
+  });
+}
+
+// Sparse phases collect only the matching rows. Concatenate batches in
+// input order, which also preserves the first applicable bailout reason.
+fn filter_map_batches<I: Sync, T: Send>(
+  input: &[I],
+  min_len: usize,
+  map: impl Fn(&I) -> Option<T> + Sync,
+) -> Vec<T> {
+  let width = batch_width(input.len(), min_len);
+  if input.len() <= width {
+    return input.iter().filter_map(map).collect();
+  }
+  let mut batches: Vec<_> = input.chunks(width).map(|rows| (rows, Vec::new())).collect();
+  for_each_batch(&mut batches, 1, |_, items| {
+    for (rows, output) in items {
+      output.extend(rows.iter().filter_map(&map));
+    }
+  });
+  batches.into_iter().flat_map(|(_, output)| output).collect()
+}
+
 /// A single factory and its members, including the root itself.
 #[derive(Debug, Clone)]
 pub struct ConcatConfiguration {
@@ -504,63 +548,61 @@ fn get_unknown_empty_commonjs_candidates(
   side_effects_state_artifact: &SideEffectsStateArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> IdentifierSet {
-  modules
-    .par_iter()
-    .with_min_len(256)
-    .filter_map(|(module_identifier, _)| {
-      let module = module_graph.module_by_identifier(module_identifier)?;
-      // Most modules never qualify. Avoid export and incoming-edge analysis for those modules.
-      if module.build_info().module_exports_accessed != Some(false)
-        || !module.module_type().is_js_auto()
-        || module.build_meta().esm()
-        || !module.build_info().strict
-      {
-        return None;
-      }
-      let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
-      if !matches!(
-        exports_info.other_exports_info().provided(),
-        Some(ExportProvided::Unknown)
-      ) {
-        return None;
-      }
-      // Replacements can inject unwalked factory bindings, e.g. DefinePlugin injecting `exports`.
-      // Empty replacements only remove source, including the original strict directive.
-      if module
-        .build_result()
-        .presentational_dependencies
-        .iter()
-        .any(|dependency| {
-          dependency
-            .as_any()
-            .downcast_ref::<ConstDependency>()
-            .is_some_and(|dependency| !dependency.content.is_empty())
-        })
-      {
-        return None;
-      }
-      let safe_imports = module_graph
-        .get_incoming_connections(module_identifier)
-        .all(|connection| {
-          // Ignore only connections that are inactive in every runtime. A namespace used by
-          // another entry must still retain the wrapper, even if unused in this one.
-          if !connection.is_active(
-            module_graph,
-            None,
-            module_graph_cache,
-            side_effects_state_artifact,
-            exports_info_artifact,
-          ) {
-            return true;
-          }
-          let dependency = module_graph.dependency_by_id(&connection.dependency_id);
-          // A star reexport does not expose the CommonJS object itself. Missing names are
-          // omitted from the ESM barrel's surface during concatenation code generation.
-          can_reference_unknown_empty_commonjs_without_wrapper(dependency, module_graph)
-        });
-      safe_imports.then_some(*module_identifier)
-    })
-    .collect()
+  filter_map_batches(modules, 256, |(module_identifier, _)| {
+    let module = module_graph.module_by_identifier(module_identifier)?;
+    // Most modules never qualify. Avoid export and incoming-edge analysis for those modules.
+    if module.build_info().module_exports_accessed != Some(false)
+      || !module.module_type().is_js_auto()
+      || module.build_meta().esm()
+      || !module.build_info().strict
+    {
+      return None;
+    }
+    let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
+    if !matches!(
+      exports_info.other_exports_info().provided(),
+      Some(ExportProvided::Unknown)
+    ) {
+      return None;
+    }
+    // Replacements can inject unwalked factory bindings, e.g. DefinePlugin injecting `exports`.
+    // Empty replacements only remove source, including the original strict directive.
+    if module
+      .build_result()
+      .presentational_dependencies
+      .iter()
+      .any(|dependency| {
+        dependency
+          .as_any()
+          .downcast_ref::<ConstDependency>()
+          .is_some_and(|dependency| !dependency.content.is_empty())
+      })
+    {
+      return None;
+    }
+    let safe_imports = module_graph
+      .get_incoming_connections(module_identifier)
+      .all(|connection| {
+        // Ignore only connections that are inactive in every runtime. A namespace used by
+        // another entry must still retain the wrapper, even if unused in this one.
+        if !connection.is_active(
+          module_graph,
+          None,
+          module_graph_cache,
+          side_effects_state_artifact,
+          exports_info_artifact,
+        ) {
+          return true;
+        }
+        let dependency = module_graph.dependency_by_id(&connection.dependency_id);
+        // A star reexport does not expose the CommonJS object itself. Missing names are
+        // omitted from the ESM barrel's surface during concatenation code generation.
+        can_reference_unknown_empty_commonjs_without_wrapper(dependency, module_graph)
+      });
+    safe_imports.then_some(*module_identifier)
+  })
+  .into_iter()
+  .collect()
 }
 
 fn get_empty_star_exports(
