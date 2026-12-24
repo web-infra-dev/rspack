@@ -261,7 +261,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
     return None;
   }
   // CommonJS wrappers like `react/jsx-runtime` only report named imports known to be missing.
-  // Skip `get_exports_type` for the rest, or every JSX call contends on its shared cache lock.
+  // Fast path: skips `get_exports_type` so JSX imports don't contend on the same DashMap shard.
   let imported_meta = imported_module.build_meta();
   if matches!(
     (imported_meta.exports_type(), imported_meta.default_object()),
