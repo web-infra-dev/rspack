@@ -54,6 +54,7 @@ pub struct RawSplitChunksOptions<'a> {
   pub min_chunks: Option<u32>,
   pub hide_path_info: Option<bool>,
   pub min_size: Option<Either<f64, RawSplitChunkSizes>>,
+  pub default_css_min_size: Option<bool>,
   pub min_size_reduction: Option<Either<f64, RawSplitChunkSizes>>,
   //   pub min_size_reduction: usize,
   pub enforce_size_threshold: Option<Either<f64, RawSplitChunkSizes>>,
@@ -152,6 +153,8 @@ impl<'a> RawSplitChunksOptions<'a> {
     let empty_sizes = SplitChunkSizes::empty();
 
     let overall_min_size = create_sizes(raw_opts.min_size);
+    let overall_default_css_min_size = raw_opts.default_css_min_size.unwrap_or(false)
+      && default_size_types.contains(&SourceType::Css);
 
     let overall_min_size_reduction = create_sizes(raw_opts.min_size_reduction);
 
@@ -177,6 +180,8 @@ impl<'a> RawSplitChunksOptions<'a> {
         .into_iter()
         .map(|v| {
           let enforce = v.enforce.unwrap_or_default();
+          let default_css_min_size =
+            !enforce && v.min_size.is_none() && overall_default_css_min_size;
 
           let min_size = create_sizes(v.min_size);
           let min_remaining_size =
@@ -259,6 +264,7 @@ impl<'a> RawSplitChunksOptions<'a> {
             ),
             min_chunks,
             min_size,
+            default_css_min_size,
             min_size_reduction,
             min_remaining_size,
             enforce_size_threshold: create_sizes(v.enforce_size_threshold).merge(if enforce {

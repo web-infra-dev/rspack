@@ -20,7 +20,7 @@ import { isNil } from '../util';
 import { assertNotNill } from '../util/assertNotNil';
 import { cleverMerge } from '../util/cleverMerge';
 import {
-  markSplitChunksDefaultMinSize,
+  defineSplitChunksDefaultMinSize,
   registerSplitChunksZeroMinSizeType,
 } from '../util/SplitChunkSize';
 import type {
@@ -123,6 +123,7 @@ export const applyRspackOptionsDefaults = (
   });
 
   applyOptimizationDefaults(options.optimization, {
+    options,
     production,
     development,
   });
@@ -1199,9 +1200,11 @@ const applyPerformanceDefaults = (
 const applyOptimizationDefaults = (
   optimization: Optimization,
   {
+    options,
     production,
     development,
   }: {
+    options: RspackOptionsNormalized;
     production: boolean;
     development: boolean;
   },
@@ -1244,17 +1247,15 @@ const applyOptimizationDefaults = (
     D(splitChunks, 'dedupDepth', production ? 1 : 0);
     A(splitChunks, 'defaultSizeTypes', () => ['javascript', 'css', 'unknown']);
     if (splitChunks.defaultSizeTypes!.includes('css')) {
-      registerSplitChunksZeroMinSizeType(splitChunks, 'css');
+      registerSplitChunksZeroMinSizeType(options, 'css');
     }
     D(splitChunks, 'hidePathInfo', production);
     D(splitChunks, 'chunks', 'async');
     D(splitChunks, 'usedExports', optimization.usedExports === true);
     D(splitChunks, 'minChunks', 1);
-    F(splitChunks, 'minSize', () => {
-      const defaultMinSize = production ? 20000 : 10000;
-      markSplitChunksDefaultMinSize(splitChunks, defaultMinSize);
-      return defaultMinSize;
-    });
+    if (splitChunks.minSize === undefined) {
+      defineSplitChunksDefaultMinSize(options, production ? 20000 : 10000);
+    }
     F(splitChunks, 'minRemainingSize', () => (development ? 0 : undefined));
     F(splitChunks, 'enforceSizeThreshold', () => (production ? 50000 : 30000));
     F(splitChunks, 'maxAsyncRequests', () =>

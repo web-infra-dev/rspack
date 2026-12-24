@@ -13,7 +13,7 @@ use futures::future::BoxFuture;
 use itertools::Itertools;
 use rayon::iter::{IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator};
 use rspack_collections::IdentifierMap;
-use rspack_core::{ChunkUkey, Compilation, CompilationOptimizeChunks, Logger, Plugin};
+use rspack_core::{ChunkUkey, Compilation, CompilationOptimizeChunks, Logger, Plugin, SourceType};
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_util::{fx_hash::FxIndexMap, tracing_preset::TRACING_BENCH_TARGET};
@@ -512,16 +512,47 @@ impl SplitChunksPlugin {
           }
         }
 
-        if !Self::check_min_size_reduction_for_module_chunks(
+        let reduction_violations = Self::get_min_size_reduction_violations_for_module_chunks(
           &placed_module_chunks,
           new_chunk,
           &module_sizes,
           &cache_group.min_size_reduction,
-        ) {
+        );
+        if !reduction_violations.is_empty() {
           tracing::trace!(
             "ModuleGroup({module_group_key}) is skipped after selecting its actual placements because it violates min_size_reduction {:#?}",
             cache_group.min_size_reduction,
           );
+          if cache_group.default_css_min_size
+            && reduction_violations.contains(&SourceType::JavaScript)
+            && module_group
+              .get_sizes(&module_sizes)
+              .get(&SourceType::Css)
+              .copied()
+              .unwrap_or_default()
+              > 0.0
+          {
+            let old_modules_size = module_group.modules.len();
+            if is_reuse_existing_chunk {
+              module_group.restore_reused_group_chunk(new_chunk);
+            }
+            module_group.remove_source_types(&[SourceType::JavaScript], &module_sizes);
+            if !module_group.modules.is_empty()
+              && module_group.modules.len() != old_modules_size
+              && !min_size::remove_min_size_violating_modules(
+                &module_group_key,
+                &mut module_group,
+                cache_group,
+                &module_sizes,
+              )
+            {
+              module_group.rebuild_chunks();
+              let _ = module_group.get_sizes(&module_sizes);
+              if module_group.chunks.len() >= cache_group.min_chunks as usize {
+                module_group_map.insert(module_group_key, module_group);
+              }
+            }
+          }
           continue;
         }
 

@@ -32,4 +32,6 @@ it('should expose entry CSS only for server-entry components', async () => {
 	);
 	expect(sharedCss.length).toBe(1);
 	expect(Page1Nested.entryCssFiles).not.toContain(sharedCss[0]);
+	expect(Page1.entryCssFiles).not.toContain(Page1Nested.entryCssFiles[0]);
+	expect(Page2.entryCssFiles).not.toContain(Page1Nested.entryCssFiles[0]);
 });

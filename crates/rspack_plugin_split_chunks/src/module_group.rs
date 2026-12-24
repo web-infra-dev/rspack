@@ -290,36 +290,31 @@ impl ModuleGroup {
     }
   }
 
-  /// Remove modules violating `minSize` / `minSizeReduction` while keeping native CSS Modules
-  /// (`css/auto` / `css/module`, which expose both `Css` and `JavaScript` source types) when
-  /// their `Css` source type satisfies the threshold and only their JS exports wrapper violates it.
-  pub fn remove_min_size_violating_source_types(
+  /// Remove modules violating `minSize` while keeping native CSS Modules (`css/auto` /
+  /// `css/module`, which expose both `Css` and `JavaScript` source types) when the cache group
+  /// uses the default CSS `minSize` of `0` and only the JS exports wrapper violates `minSize`.
+  pub fn remove_min_size_violating_source_types_with_css_exemption(
     &mut self,
     types: &[SourceType],
-    has_css: bool,
     module_sizes: &ModuleSizes,
   ) {
-    if has_css && !types.contains(&SourceType::Css) {
-      let mut modules = self.get_source_types_modules(types, module_sizes);
-      modules.retain(|module| {
-        let sizes = module_sizes.get(module).expect("should have module size");
-        if sizes.get(&SourceType::Css).copied().unwrap_or_default() > 0.0 {
-          types.iter().any(|ty| {
-            *ty != SourceType::JavaScript && sizes.get(ty).copied().unwrap_or_default() > 0.0
-          })
-        } else {
-          true
-        }
-      });
-      self.remove_modules(modules);
-      if !self.modules.is_empty() {
-        self.get_sizes(module_sizes);
-        self
-          .sizes
-          .retain(|ty, size| *size != 0.0 || !types.contains(ty));
+    let mut modules = self.get_source_types_modules(types, module_sizes);
+    modules.retain(|module| {
+      let sizes = module_sizes.get(module).expect("should have module size");
+      if sizes.get(&SourceType::Css).copied().unwrap_or_default() > 0.0 {
+        types
+          .iter()
+          .any(|ty| *ty != SourceType::JavaScript && sizes.contains_key(ty))
+      } else {
+        true
       }
-    } else {
-      self.remove_source_types(types, module_sizes);
+    });
+    self.remove_modules(modules);
+    if !self.modules.is_empty() {
+      self.get_sizes(module_sizes);
+      self
+        .sizes
+        .retain(|ty, size| *size != 0.0 || !types.contains(ty));
     }
   }
 
@@ -369,6 +364,16 @@ impl ModuleGroup {
       *shared_chunks = Some(self.chunks.clone());
     }
     self.chunks.remove(chunk);
+  }
+
+  pub fn restore_reused_group_chunk(&mut self, chunk: ChunkUkey) {
+    if let ModuleGroupChunks::Shared(shared_chunks) = &mut self.module_chunks
+      && let Some(original_chunks) = shared_chunks.take()
+    {
+      self.chunks = original_chunks;
+    } else {
+      self.chunks.insert(chunk);
+    }
   }
 
   pub fn get_module_chunks(&self, module: &ModuleIdentifier) -> Option<&FxHashSet<ChunkUkey>> {
@@ -792,6 +797,40 @@ impl ModuleGroup {
       self.size_reduction = total_size;
     }
     &self.sizes
+  }
+
+  pub fn get_source_type_size_reductions(&mut self, module_sizes: &ModuleSizes) -> SplitChunkSizes {
+    match &self.module_chunks {
+      ModuleGroupChunks::Shared(_) => {
+        let chunk_count = self.chunks.len() as f64;
+        let mut reductions = SplitChunkSizes::empty();
+        for (ty, size) in self.get_sizes(module_sizes).iter() {
+          if *size != 0.0 {
+            reductions.insert(*ty, *size * chunk_count);
+          }
+        }
+        reductions
+      }
+      ModuleGroupChunks::ByModule(module_chunks) => {
+        let mut reductions = SplitChunkSizes::empty();
+        for module in &self.modules {
+          let count = module_chunks.get(module).map_or(0, |chunks| chunks.len()) as f64;
+          if count == 0.0 {
+            continue;
+          }
+          for (ty, size) in module_sizes
+            .get(module)
+            .expect("should have module size")
+            .iter()
+          {
+            if *size != 0.0 {
+              *reductions.entry(*ty).or_default() += *size * count;
+            }
+          }
+        }
+        reductions
+      }
+    }
   }
 }
 

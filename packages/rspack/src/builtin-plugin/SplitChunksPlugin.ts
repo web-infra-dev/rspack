@@ -156,11 +156,13 @@ export function toRawSplitChunksOptions(
     'javascript',
     'unknown',
   ];
-  const resolvedMinSize = resolveSplitChunksDefaultMinSize(
-    sc,
-    minSize,
-    resolvedDefaultSizeTypes,
-  );
+  const { minSize: resolvedMinSize, defaultCssMinSize } =
+    resolveSplitChunksDefaultMinSize(
+      compiler.options,
+      sc,
+      minSize,
+      resolvedDefaultSizeTypes,
+    );
 
   return {
     ...getName(name),
@@ -204,6 +206,7 @@ export function toRawSplitChunksOptions(
       ...fallbackCacheGroup,
     },
     minSize: JsSplitChunkSizes.__to_binding(resolvedMinSize),
+    defaultCssMinSize,
     minSizeReduction: JsSplitChunkSizes.__to_binding(minSizeReduction),
     minRemainingSize: JsSplitChunkSizes.__to_binding(minRemainingSize),
     enforceSizeThreshold: JsSplitChunkSizes.__to_binding(enforceSizeThreshold),

@@ -122,6 +122,12 @@ export default defineConfig([
           expect(mainEntry.entryCssFiles[page1NestedPath]).not.toContain(
             sharedBetweenPage1AndPage2[0],
           );
+          expect(mainEntry.entryCssFiles[page1Path]).not.toContain(
+            mainEntry.entryCssFiles[page1NestedPath][0],
+          );
+          expect(mainEntry.entryCssFiles[page2Path]).not.toContain(
+            mainEntry.entryCssFiles[page1NestedPath][0],
+          );
         },
       }),
     ],

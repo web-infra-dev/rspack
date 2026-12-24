@@ -1,6 +1,7 @@
 use rayon::prelude::*;
 use rspack_collections::IdentifierSet;
 use rspack_core::{ChunkUkey, Compilation, ModuleIdentifier, SourceType};
+use smallvec::SmallVec;
 
 use super::ModuleGroupMap;
 use crate::{
@@ -54,6 +55,109 @@ pub(crate) fn remove_min_size_violating_modules<T: std::fmt::Display>(
   let chunk_count = module_group.chunks.len() as f64;
   let sizes = module_group.get_sizes(module_sizes);
   let has_css = sizes.get(&SourceType::Css).copied().unwrap_or_default() > 0.0;
+
+  if cache_group.default_css_min_size && has_css {
+    loop {
+      module_group.rebuild_chunks();
+      let sizes = module_group.get_sizes(module_sizes);
+      let currently_has_css = sizes.get(&SourceType::Css).copied().unwrap_or_default() > 0.0;
+      let min_size_violating_types: SmallVec<[SourceType; 4]> = sizes
+        .iter()
+        .filter_map(|(module_group_ty, module_group_ty_size)| {
+          let cache_group_ty_min_size = cache_group
+            .min_size
+            .get(module_group_ty)
+            .copied()
+            .unwrap_or_default();
+          if *module_group_ty_size < cache_group_ty_min_size {
+            tracing::trace!(
+              "ModuleGroup({}) has minSize-violating SourceType({:?}): size({:?}), minSize({:?}), CacheGroup({})",
+              module_group_key,
+              module_group_ty,
+              module_group_ty_size,
+              cache_group_ty_min_size,
+              cache_group.key,
+            );
+            Some(*module_group_ty)
+          } else {
+            None
+          }
+        })
+        .collect();
+
+      let mut removed_in_min_size = false;
+      if !min_size_violating_types.is_empty() {
+        if module_group.has_only_source_types(&min_size_violating_types) {
+          return true;
+        }
+        let before_len = module_group.modules.len();
+        if currently_has_css && !min_size_violating_types.contains(&SourceType::Css) {
+          module_group.remove_min_size_violating_source_types_with_css_exemption(
+            &min_size_violating_types,
+            module_sizes,
+          );
+        } else {
+          module_group.remove_source_types(&min_size_violating_types, module_sizes);
+        }
+        if module_group.modules.is_empty() {
+          return true;
+        }
+        removed_in_min_size = module_group.modules.len() != before_len;
+      }
+
+      if cache_group.min_size_reduction.is_empty() {
+        break;
+      }
+
+      module_group.rebuild_chunks();
+      let reductions = module_group.get_source_type_size_reductions(module_sizes);
+      let sizes = module_group.get_sizes(module_sizes);
+      let reduction_violating_types: SmallVec<[SourceType; 4]> = sizes
+        .iter()
+        .filter_map(|(module_group_ty, module_group_ty_size)| {
+          let min_reduction = cache_group
+            .min_size_reduction
+            .get(module_group_ty)
+            .copied()
+            .unwrap_or_default();
+          let actual_reduction = reductions.get(module_group_ty).copied().unwrap_or_default();
+          if *module_group_ty_size != 0.0 && actual_reduction < min_reduction {
+            tracing::trace!(
+              "ModuleGroup({}) has minSizeReduction-violating SourceType({:?}): size({:?}), sizeReduction({:?}), minSizeReduction({:?}), CacheGroup({})",
+              module_group_key,
+              module_group_ty,
+              module_group_ty_size,
+              actual_reduction,
+              min_reduction,
+              cache_group.key,
+            );
+            Some(*module_group_ty)
+          } else {
+            None
+          }
+        })
+        .collect();
+
+      if reduction_violating_types.is_empty() {
+        if !removed_in_min_size {
+          break;
+        }
+        continue;
+      }
+
+      if module_group.has_only_source_types(&reduction_violating_types) {
+        return true;
+      }
+      let before_len = module_group.modules.len();
+      module_group.remove_source_types(&reduction_violating_types, module_sizes);
+      if module_group.modules.is_empty() || module_group.modules.len() == before_len {
+        break;
+      }
+    }
+
+    return module_group.modules.is_empty();
+  }
+
   // Apply minSizeReduction to the same source-type pruning path as minSize.
   let violating_source_types: Box<[SourceType]> = sizes
     .iter()
@@ -99,11 +203,7 @@ pub(crate) fn remove_min_size_violating_modules<T: std::fmt::Display>(
     return true;
   }
 
-  module_group.remove_min_size_violating_source_types(
-    &violating_source_types,
-    has_css,
-    module_sizes,
-  );
+  module_group.remove_source_types(&violating_source_types, module_sizes);
   module_group.modules.is_empty()
 }
 
@@ -175,12 +275,13 @@ impl SplitChunksPlugin {
 
   /// Calculate the actual reduction from module-source edges. A reused destination can be part of
   /// `module_chunks`, but it keeps the module and therefore contributes no size reduction.
-  pub(crate) fn check_min_size_reduction_for_module_chunks(
+  pub(crate) fn get_min_size_reduction_violations_for_module_chunks(
     module_chunks: &ModuleChunkMap,
     destination_chunk: ChunkUkey,
     module_sizes: &ModuleSizes,
     min_size_reduction: &SplitChunkSizes,
-  ) -> bool {
+  ) -> SmallVec<[SourceType; 4]> {
+    let mut violations = SmallVec::new();
     for (ty, min_reduction_size) in min_size_reduction.iter() {
       if *min_reduction_size == 0.0f64 {
         continue;
@@ -219,11 +320,11 @@ impl SplitChunksPlugin {
       }
 
       if has_non_zero_size && total_size_reduction < *min_reduction_size {
-        return false;
+        violations.push(*ty);
       }
     }
 
-    true
+    violations
   }
 
   /// Affected by `splitChunks.minSize`/`splitChunks.cacheGroups.{cacheGroup}.minSize`

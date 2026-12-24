@@ -60,7 +60,7 @@ export class CssExtractRspackPlugin {
       ) {
         /** @type {string[]} */
         splitChunks.defaultSizeTypes!.push(MODULE_TYPE);
-        registerSplitChunksZeroMinSizeType(splitChunks, MODULE_TYPE);
+        registerSplitChunksZeroMinSizeType(compiler.options, MODULE_TYPE);
       }
     }
 
