@@ -11,6 +11,7 @@ const CSS_UTF8_CHARSET: &str = r#"@charset "UTF-8";"#;
 pub(crate) struct CssSourceBuilder {
   source: ConcatSource,
   has_charset: bool,
+  has_content: bool,
 }
 
 impl CssSourceBuilder {
@@ -18,6 +19,7 @@ impl CssSourceBuilder {
     Self {
       source: ConcatSource::default(),
       has_charset: with_charset,
+      has_content: false,
     }
   }
 
@@ -70,7 +72,22 @@ impl CssSourceBuilder {
       self.add(RawStringSource::from_static("\n"));
       self.add(RawStringSource::from_static("}"));
     }
+    self.has_content = true;
     true
+  }
+
+  pub(crate) fn push_builder<'a>(
+    &mut self,
+    other: CssSourceBuilder,
+    conditions: impl IntoIterator<Item = &'a CssModuleRenderCondition>,
+  ) -> bool {
+    if other.has_charset {
+      self.set_has_charset();
+    }
+    if !other.has_content {
+      return false;
+    }
+    self.push_css_source(other.source.boxed(), conditions, false)
   }
 
   pub(crate) fn push_line(&mut self) {
