@@ -2914,7 +2914,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     }
 
     let mut prepared_blocks_map = DependenciesBlockIdentifierMap::with_capacity_and_hasher(
-      all_modules.len(),
+      mg.blocks().len().min(all_modules.len()),
       Default::default(),
     );
     let mut record_blocks = |parent, blocks: &[AsyncDependenciesBlockRef]| {
@@ -2923,8 +2923,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       }
     };
 
-    for &id in all_modules {
-      let module = mg.module_by_identifier(&id).expect("should have module");
+    for (&id, module) in mg.modules() {
       record_blocks(id.into(), module.get_blocks());
     }
 
