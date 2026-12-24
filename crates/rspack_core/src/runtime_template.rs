@@ -1884,10 +1884,8 @@ impl ModuleCodeTemplate {
             self.module_raw(compilation, dep_id, request, weak)
           )
         } else {
-          appending = format!(
-            ".then({})",
-            self.deferred_call(&RuntimeGlobals::REQUIRE, &module_id_expr)
-          );
+          let call = self.deferred_call(&RuntimeGlobals::REQUIRE, &module_id_expr);
+          appending = concat_string!(".then(", call, ")");
         }
       }
       _ => {
