@@ -591,9 +591,13 @@ fn an_unregistered_inner_context_removed_before_is_new_again_to_its_outer_one() 
 
   let rx = helper.watch(f!("sibling"), f!("ctx", "ctx/sub"), e!());
   std::thread::sleep(std::time::Duration::from_millis(300));
-  while rx.try_recv().is_ok() {}
 
-  helper.tick(|| std::fs::remove_dir(helper.join("ctx/sub")).unwrap());
+  helper.tick(|| {
+    while rx.try_recv().is_ok() {}
+    std::fs::remove_dir(helper.join("ctx/sub")).unwrap();
+  });
+  let sub = helper.join("ctx/sub");
+  helper.wait_for_snapshot(|_, dirs| entry(dirs, &sub) == Some(&TimeInfoEntry::Null));
   let context = helper.join("ctx");
   wait_for_aggregated(&helper, rx, |batch| {
     batch.changed_files.contains(context.as_str())

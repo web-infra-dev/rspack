@@ -65,6 +65,16 @@ impl NativeReducePlanProbe {
       .map_err(|mut errs| errs.remove(0).1)
   }
 
+  pub fn watched_paths(&self) -> Vec<InternedPath> {
+    use crate::event_source::WatchEventSource;
+    self.source.watched_paths()
+  }
+
+  #[cfg(not(target_os = "windows"))]
+  pub fn is_plan_dirty(&self) -> bool {
+    self.source.is_plan_dirty()
+  }
+
   pub fn drain_rescan_dirs(&mut self) -> Vec<ProbeWatchHandle> {
     let mut out = Vec::new();
     while let Ok(ev) = self.rx.try_recv() {

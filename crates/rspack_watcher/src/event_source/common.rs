@@ -104,10 +104,7 @@ impl RouterState {
     self.sorted_paths.clear();
   }
 
-  #[cfg_attr(
-    not(any(target_os = "macos", target_os = "windows", feature = "testing")),
-    allow(dead_code)
-  )]
+  #[cfg_attr(not(any(target_os = "windows", feature = "testing")), allow(dead_code))]
   pub(crate) fn sync_from_entries<'a>(
     &mut self,
     entries: impl IntoIterator<Item = &'a NativeWatchEntry>,

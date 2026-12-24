@@ -62,22 +62,21 @@ fn top_level_bucket(path: &InternedPath) -> Option<InternedPath> {
 }
 
 fn longest_common_ancestor(a: &InternedPath, b: &InternedPath) -> Option<InternedPath> {
-  let mut parts = Vec::new();
-  for (ca, cb) in a.as_path().components().zip(b.as_path().components()) {
-    if ca == cb {
+  let a_rest = a.as_str().strip_prefix('/')?;
+  let b_rest = b.as_str().strip_prefix('/')?;
+  let mut parts: Vec<&str> = Vec::new();
+  for (ca, cb) in a_rest.split('/').zip(b_rest.split('/')) {
+    if !ca.is_empty() && ca == cb {
       parts.push(ca);
     } else {
       break;
     }
   }
   if parts.is_empty() {
-    return None;
+    Some(InternedPath::from("/"))
+  } else {
+    Some(InternedPath::from(format!("/{}", parts.join("/"))))
   }
-  let mut out = rspack_paths::Utf8PathBuf::new();
-  for part in parts {
-    out.push(part);
-  }
-  Some(normalize_dir_path(&InternedPath::from(out)))
 }
 
 /// Plans macOS FSEvents watches using a simple per-top-level-subtree common-root
@@ -515,6 +514,30 @@ impl MacosEventSource {
     }
   }
 
+  fn active_covering_recursive(
+    &self,
+    watch_path: &InternedPath,
+    check_symlink: bool,
+  ) -> Option<InternedPath> {
+    if !self.watch_state.stream_running {
+      return None;
+    }
+    let rec_root = covering_recursive_watch(&self.watch_state.registered_os_watches, watch_path)?;
+    if self.watch_state.registered_os_watches.get(watch_path) == Some(&RecursiveMode::NonRecursive)
+    {
+      return None;
+    }
+    if check_symlink && has_symlink_between(&rec_root, watch_path, &mut is_symlink_dir) {
+      return None;
+    }
+    Some(rec_root)
+  }
+
+  #[cfg(feature = "testing")]
+  pub(crate) fn is_plan_dirty(&self) -> bool {
+    self.plan_dirty
+  }
+
   fn schedule_delayed_rescan(&mut self) {
     if let Some(handle) = self.delayed_rescan.take() {
       handle.abort();
@@ -545,6 +568,14 @@ impl WatchEventSource for MacosEventSource {
     let logical_path = normalize_dir_path(&dir_path);
     let canonical_path = canonical_dir_key(&logical_path);
     let watch_path = os_watch_path(&logical_path, &canonical_path);
+    {
+      let mut router = self.router.lock().expect("router lock poisoned");
+      router.insert(canonical_path.clone(), dir_id);
+      if logical_path != canonical_path {
+        router.insert(logical_path.clone(), dir_id);
+      }
+    }
+    let covered = self.active_covering_recursive(&watch_path, true).is_some();
     let id = self.watches.insert(NativeWatchEntry {
       dir_id,
       logical_path,
@@ -552,12 +583,31 @@ impl WatchEventSource for MacosEventSource {
       watch_path,
       active: false,
     });
-    self.plan_dirty = true;
+    if !covered {
+      self.plan_dirty = true;
+    }
     id
   }
 
   fn release(&mut self, id: OsWatchId) {
-    if self.watches.remove(id).is_some() {
+    let Some(entry) = self.watches.remove(id) else {
+      return;
+    };
+    {
+      let mut router = self.router.lock().expect("router lock poisoned");
+      router.remove(&entry.canonical_path, entry.dir_id);
+      if entry.logical_path != entry.canonical_path {
+        router.remove(&entry.logical_path, entry.dir_id);
+      }
+    }
+    let covered_with_remaining = self
+      .active_covering_recursive(&entry.watch_path, false)
+      .is_some_and(|rec_root| {
+        self.watches.values().any(|other| {
+          other.watch_path == rec_root || other.watch_path.as_path().starts_with(rec_root.as_path())
+        })
+      });
+    if !covered_with_remaining {
       self.plan_dirty = true;
     }
   }
@@ -591,11 +641,6 @@ impl WatchEventSource for MacosEventSource {
       return Ok(());
     }
     self.plan_dirty = false;
-    self
-      .router
-      .lock()
-      .expect("router lock poisoned")
-      .sync_from_entries(self.watches.values());
 
     let Some(mut watcher) = self.watcher.take() else {
       return Ok(());

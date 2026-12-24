@@ -431,6 +431,63 @@ async fn native_event_source_emits_rescan_dirs_only_when_watch_coverage_transiti
   probe.close();
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_acquire_and_release_under_active_recursive_watch_skip_dirty_plan() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let group = root.join("group");
+  let d1 = group.join("d1");
+  let d2 = group.join("d2");
+  let d3 = group.join("d3");
+  for dir in [&d1, &d2, &d3] {
+    fs::create_dir_all(dir).expect("create subdir");
+  }
+  let broken_link = group.join("broken");
+  std::os::unix::fs::symlink(root.join("nonexistent"), &broken_link).expect("create broken link");
+
+  let mut probe = NativeReducePlanProbe::new(3);
+  let h1 = probe.acquire(&InternedPath::from(&d1));
+  let h2 = probe.acquire(&InternedPath::from(&d2));
+  assert!(probe.is_plan_dirty());
+  probe.flush_plan().expect("flush fold to group");
+  assert!(!probe.is_plan_dirty());
+  assert_eq!(probe.watched_paths(), vec![InternedPath::from(&group)]);
+
+  // Acquiring another dir or the recursive root itself stays clean (fast path).
+  let h3 = probe.acquire(&InternedPath::from(&d3));
+  assert!(!probe.is_plan_dirty());
+  let h_root = probe.acquire(&InternedPath::from(&group));
+  assert!(!probe.is_plan_dirty());
+
+  // Acquiring a symlink under the recursive root must NOT take the fast path.
+  let h_broken = probe.acquire(&InternedPath::from(&broken_link));
+  assert!(probe.is_plan_dirty());
+  probe.release(h_broken);
+  probe.flush_plan().expect("flush after releasing symlink");
+  assert!(!probe.is_plan_dirty());
+
+  // Releasing while other members remain under `group` stays clean (fast path).
+  probe.release(h3);
+  assert!(!probe.is_plan_dirty());
+  probe.release(h_root);
+  assert!(!probe.is_plan_dirty());
+  probe.release(h2);
+  assert!(!probe.is_plan_dirty());
+
+  // Releasing the last member under `group` must mark dirty and unwatch `group`.
+  probe.release(h1);
+  assert!(probe.is_plan_dirty());
+  probe.flush_plan().expect("flush unwatch last member");
+  assert!(!probe.is_plan_dirty());
+  assert!(probe.watched_paths().is_empty());
+  probe.close();
+}
+
 #[cfg(unix)]
 #[test]
 fn permission_denied_on_unreadable_parent_is_not_classified_as_dir_gone() {

@@ -577,3 +577,97 @@ async fn macos_folded_root_replaced_with_same_name_dir_continues_reporting_edits
   );
   watcher.close().await.expect("close watcher");
 }
+
+#[tokio::test]
+async fn macos_fast_path_acquire_under_folded_recursive_root_routes_live_edits() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let src = root.join("src");
+  let past = SystemTime::now() - Duration::from_secs(60);
+
+  let mut files = Vec::new();
+  for i in 0..3 {
+    let dir = src.join(format!("d{i:02}"));
+    fs::create_dir_all(&dir).expect("create dir");
+    let file = dir.join("index.js");
+    fs::write(&file, "v0").expect("write file");
+    fs::OpenOptions::new()
+      .write(true)
+      .open(&file)
+      .expect("open file")
+      .set_modified(past)
+      .expect("age file");
+    files.push(file);
+  }
+
+  let (recorder, mut rx) = EventRecorder::new();
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(50),
+      ..Default::default()
+    },
+    FsWatcherIgnored::None,
+  );
+  // First watch folds `src/d00` + `src/d01` into `src (Recursive)`.
+  watcher
+    .watch(
+      (
+        files[..2].iter().map(InternedPath::from),
+        Vec::new().into_iter(),
+      ),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+  wait_for_stream_ready(&files[0], &recorder, &mut rx).await;
+
+  // Adding `src/d02` takes the fast path (no plan_dirty / no stream restart)
+  // and must still register `d02` in the event router for live edits.
+  watcher
+    .watch(
+      (
+        std::iter::once(InternedPath::from(&files[2])),
+        Vec::new().into_iter(),
+      ),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      (Vec::new().into_iter(), Vec::new().into_iter()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  let target = &files[2];
+  fs::write(target, "v1-fast-path").expect("edit d02/index.js");
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  loop {
+    if recorder
+      .agg_changed
+      .lock()
+      .expect("lock agg_changed")
+      .contains(target.as_str())
+    {
+      break;
+    }
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    assert!(
+      !remaining.is_zero(),
+      "timed out waiting for edit on fast-path acquired {target}"
+    );
+    let _ = tokio::time::timeout(remaining, rx.recv()).await;
+  }
+
+  assert!(
+    recorder.errors.lock().expect("lock errors").is_empty(),
+    "unexpected watcher errors: {:?}",
+    recorder.errors.lock().expect("lock errors")
+  );
+  watcher.close().await.expect("close watcher");
+}
