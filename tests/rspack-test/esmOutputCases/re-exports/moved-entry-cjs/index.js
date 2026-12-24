@@ -19,4 +19,9 @@ it("should forward CommonJS exports from the chunk containing the entry", async 
   const other = await import(/* webpackIgnore: true */ "./other.mjs");
   expect(other.answer).toBe(43);
   expect(other.default.answer).toBe(43);
+  const entry = await import(/* webpackIgnore: true */ "./local.mjs");
+  expect(entry.ns).toBe(entry.read());
+  await expect(
+    import(/* webpackIgnore: true */ "./guarded.mjs")
+  ).rejects.toThrow("guarded entry only");
 });

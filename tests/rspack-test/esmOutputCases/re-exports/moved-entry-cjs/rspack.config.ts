@@ -5,6 +5,8 @@ export default defineConfig({
     // Keep the two forwarders in separate facades.
     reversed: ['./alias.js?reversed', './index.js'],
     main: ['./index.js', './alias.js'],
+    guarded: ['./guarded.js', './index.js'],
+    local: ['./local.js', './consumer.js'],
     other: './other.cjs',
   },
   optimization: {
@@ -12,7 +14,7 @@ export default defineConfig({
       cacheGroups: {
         dep: { test: /lib\.cjs$/, name: 'dep', enforce: true },
         shared: {
-          test: /(?:index\.js|other\.cjs)$/,
+          test: /(?:index\.js|consumer\.js|other\.cjs)$/,
           name: 'shared',
           enforce: true,
         },
