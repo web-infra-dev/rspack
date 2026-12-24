@@ -203,6 +203,8 @@ impl DependencyTemplate for CommonJsFullRequireDependencyTemplate {
       };
       if dep.asi_safe {
         require_expr = format!("({require_expr})");
+      } else if require_expr.starts_with('(') {
+        require_expr.insert(0, ';');
       }
       require_expr
     } else {

@@ -96,20 +96,23 @@ impl rspack_hash::RspackHash for ModuleId {
   }
 }
 
+/// Only entry and runtime modules need these reverse links. A cloned chunk
+/// graph owns independent sets so it can update its connections separately.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ChunkGraphModuleExtras {
+  pub(super) entry_in_chunks: FxHashSet<ChunkUkey>,
+  pub(super) runtime_in_chunks: FxHashSet<ChunkUkey>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ChunkGraphModule {
-  pub(super) entry_in_chunks: FxHashSet<ChunkUkey>,
   pub chunks: SsoHashSet<ChunkUkey>,
-  pub(super) runtime_in_chunks: FxHashSet<ChunkUkey>,
+  pub(super) extras: Option<Box<ChunkGraphModuleExtras>>,
 }
 
 impl ChunkGraphModule {
   pub fn new() -> Self {
-    Self {
-      entry_in_chunks: Default::default(),
-      chunks: Default::default(),
-      runtime_in_chunks: Default::default(),
-    }
+    Self::default()
   }
 }
 

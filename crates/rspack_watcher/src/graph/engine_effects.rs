@@ -504,6 +504,7 @@ impl WatcherEngine {
     if let Some(old_os_id) = old_os_id {
       self.event_source.release(old_os_id);
     }
+    self.event_source.invalidate_watch_path(&dir_path);
     let new_os_id = self.event_source.acquire(dir_id, dir_path.clone());
     if let Some(dw) = self.dirs.get_mut(dir_id) {
       dw.is_symlink_dir = is_symlink_dir;

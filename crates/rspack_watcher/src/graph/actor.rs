@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
   FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
-  event_source::{OsEvent, WatchEventSource, native::NativeEventSource, poll::PollEventSource},
+  event_source::{NativeEventSource, OsEvent, WatchEventSource, poll::PollEventSource},
   executor::Executor,
   ignored::IgnoredMatcher,
   scan::{
@@ -452,6 +452,14 @@ fn handle_os_event(
         engine.enter_absent_state(dir_id, false);
       }
       flush_and_dispatch(engine, on_error);
+    }
+    OsEvent::PathInvalidated(path) => {
+      engine.event_source.invalidate_watch_path(&path);
+    }
+    OsEvent::RescanDirs(dir_ids) => {
+      for dir_id in dir_ids {
+        engine.schedule_scan(dir_id, ScanMode::Incremental);
+      }
     }
     OsEvent::RescanAll => {
       let dir_ids: Vec<DirId> = engine.dirs.keys().collect();

@@ -3947,6 +3947,7 @@ impl ExperimentsBuilder {
 mod test {
   use enum_tag::EnumTag;
   use rspack_tasks::within_compiler_context_for_testing_sync;
+  use rspack_util::sort::SortExt;
 
   use super::*;
 
@@ -3964,7 +3965,7 @@ mod test {
         .target(vec!["web".to_string()])
         .build(&mut context)
         .unwrap();
-      context.plugins.sort_by_key(|p| p.tag());
+      context.plugins.sort_insertion_by_key(|p| p.tag());
 
       type BuiltinPluginOptionsTag = <BuiltinPluginOptions as EnumTag>::Tag;
 

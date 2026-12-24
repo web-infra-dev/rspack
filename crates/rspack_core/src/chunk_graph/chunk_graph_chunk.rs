@@ -169,7 +169,10 @@ impl ChunkGraph {
     let old_cgm = self.expect_chunk_graph_module_mut(*old_module_id);
     old_cgm.chunks.clear();
 
-    for chunk in old_cgm.entry_in_chunks.clone() {
+    let Some(extras) = old_cgm.extras.take() else {
+      return;
+    };
+    for &chunk in &extras.entry_in_chunks {
       let cgc = self.expect_chunk_graph_chunk_mut(chunk);
       if let Some(old) = cgc.entry_modules.get(old_module_id).copied() {
         let mut new_entry_modules = LinkedHashMap::default();
@@ -182,16 +185,9 @@ impl ChunkGraph {
         }
         cgc.entry_modules = new_entry_modules;
       }
-
-      let new_cgm = self.expect_chunk_graph_module_mut(*new_module_id);
-      new_cgm.entry_in_chunks.insert(chunk);
     }
 
-    let old_cgm = self.expect_chunk_graph_module_mut(*old_module_id);
-    old_cgm.entry_in_chunks.clear();
-    let old_cgm = self.expect_chunk_graph_module(*old_module_id);
-
-    for chunk in old_cgm.runtime_in_chunks.clone() {
+    for &chunk in &extras.runtime_in_chunks {
       let cgc = self.expect_chunk_graph_chunk_mut(chunk);
       // delete old module
       cgc.runtime_modules = std::mem::take(&mut cgc.runtime_modules)
@@ -199,12 +195,15 @@ impl ChunkGraph {
         .filter(|id| old_module_id != id)
         .collect::<Vec<_>>();
       cgc.runtime_modules.push(*new_module_id);
-      let new_cgm = self.expect_chunk_graph_module_mut(*new_module_id);
-      new_cgm.runtime_in_chunks.insert(chunk);
     }
 
-    let old_cgm = self.expect_chunk_graph_module_mut(*old_module_id);
-    old_cgm.runtime_in_chunks.clear();
+    let new_cgm = self.expect_chunk_graph_module_mut(*new_module_id);
+    if let Some(current) = &mut new_cgm.extras {
+      current.entry_in_chunks.extend(extras.entry_in_chunks);
+      current.runtime_in_chunks.extend(extras.runtime_in_chunks);
+    } else {
+      new_cgm.extras = Some(extras);
+    }
   }
 
   pub fn get_chunk_entry_modules(&self, chunk_ukey: &ChunkUkey) -> Vec<ModuleIdentifier> {
@@ -245,7 +244,11 @@ impl ChunkGraph {
       .chunk_graph_module_by_module_identifier
       .entry(module_identifier)
       .or_default();
-    chunk_graph_module.entry_in_chunks.insert(chunk);
+    chunk_graph_module
+      .extras
+      .get_or_insert_default()
+      .entry_in_chunks
+      .insert(chunk);
 
     let chunk_graph_chunk = self
       .chunk_graph_chunk_by_chunk_ukey
@@ -301,7 +304,11 @@ impl ChunkGraph {
       .entry(module_identifier)
       .or_default();
     let cgm = self.expect_chunk_graph_module_mut(module_identifier);
-    cgm.runtime_in_chunks.insert(chunk);
+    cgm
+      .extras
+      .get_or_insert_default()
+      .runtime_in_chunks
+      .insert(chunk);
 
     self
       .chunk_graph_chunk_by_chunk_ukey
@@ -321,8 +328,13 @@ impl ChunkGraph {
     let cgm = self
       .chunk_graph_module_by_module_identifier
       .get_mut(module_identifier);
-    if let Some(cgm) = cgm {
-      cgm.runtime_in_chunks.remove(chunk);
+    if let Some(cgm) = cgm
+      && let Some(extras) = &mut cgm.extras
+    {
+      extras.runtime_in_chunks.remove(chunk);
+      if extras.runtime_in_chunks.is_empty() && extras.entry_in_chunks.is_empty() {
+        cgm.extras = None;
+      }
     }
 
     let cgc = self.chunk_graph_chunk_by_chunk_ukey.get_mut(chunk);
@@ -1116,6 +1128,20 @@ impl ChunkGraph {
     }
   }
 
+  /// Returns only the per-chunk override, without consulting the module graph.
+  pub fn get_chunk_module_source_types_override(
+    &self,
+    chunk: &ChunkUkey,
+    module: ModuleIdentifier,
+  ) -> Option<&FxHashSet<SourceType>> {
+    self
+      .chunk_graph_chunk_by_chunk_ukey
+      .get(chunk)?
+      .source_types_by_module
+      .as_ref()?
+      .get(&module)
+  }
+
   pub fn get_chunk_module_source_types(
     &self,
     chunk: &ChunkUkey,
@@ -1123,15 +1149,8 @@ impl ChunkGraph {
     module_graph: &ModuleGraph,
   ) -> FxHashSet<SourceType> {
     self
-      .chunk_graph_chunk_by_chunk_ukey
-      .get(chunk)
-      .and_then(|cgc| {
-        if let Some(source_types_by_module) = &cgc.source_types_by_module {
-          return source_types_by_module.get(&module.identifier()).cloned();
-        }
-
-        None
-      })
+      .get_chunk_module_source_types_override(chunk, module.identifier())
+      .cloned()
       .unwrap_or_else(|| module.source_types(module_graph).iter().copied().collect())
   }
 }

@@ -178,7 +178,7 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
   // we should merge modules' dependencies into the same group
   let module_graph = compilation.get_module_graph();
   let mut group_order = group_modules.keys().cloned().collect::<Vec<_>>();
-  group_order.sort_by(|a, b| match (a, b) {
+  group_order.sort_unstable_by(|a, b| match (a, b) {
     (Either::Left(la), Either::Left(lb)) => la.cmp(lb),
     (Either::Right(ra), Either::Right(rb)) => ra.cmp(rb),
     (Either::Left(_), Either::Right(_)) => std::cmp::Ordering::Less,

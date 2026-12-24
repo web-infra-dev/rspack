@@ -18,6 +18,7 @@ use rspack_plugin_css::{
 use rspack_plugin_javascript::{
   JavascriptModulesChunkHash, JavascriptModulesRenderModulePackage, JsPlugin, RenderSource,
 };
+use rspack_util::sort::SortExt;
 use rustc_hash::FxHashSet;
 
 #[plugin]
@@ -281,7 +282,7 @@ async fn render_js_module_package(
           .iter()
           .map(|v| runtime_template.render_runtime_globals(&v))
           .collect::<Vec<_>>();
-        rr.sort_by(|a, b| b.cmp(a));
+        rr.sort_insertion_by(|a, b| b.cmp(a));
         rr.join(", ")
       };
 

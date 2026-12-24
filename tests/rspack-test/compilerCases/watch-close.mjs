@@ -11,8 +11,8 @@ function close(watcher, callback) {
     watcher.close(onClose);
   });
 }
-/** @type {import('@rspack/test-tools').TCompilerCaseConfig} */
-export default {
+/** @type {import('@rspack/test-tools').TCompilerCaseConfig[]} */
+export default [{
   description: "multiple calls watcher: each callback should be called",
   options(context) {
     return {
@@ -44,4 +44,21 @@ export default {
 
     expect(num).toBe(1111);
   }
-}
+}, {
+  name: "close-before-initial-build",
+  description: "should not start the initial build after closing",
+  async build(context, compiler) {
+    let builds = 0;
+    compiler.hooks.watchRun.tap("WatchClose", () => {
+      builds++;
+    });
+    const watching = compiler.watch({}, () => { });
+
+    await new Promise((resolve, reject) => {
+      watching.close(err => (err ? reject(err) : resolve()));
+    });
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(builds).toBe(0);
+  }
+}];

@@ -403,8 +403,8 @@ impl Module for NormalModule {
       .create_snapshot(
         Some(build_start_time),
         &build_info.dependencies.file,
-        &build_info.dependencies.context,
-        &build_info.dependencies.missing,
+        build_info.dependencies.context(),
+        build_info.dependencies.missing(),
         file_system_info.module_strategy(),
       )
       .await?;
@@ -484,7 +484,7 @@ impl Module for NormalModule {
 
     let build_info = build_result.build_info_mut();
     build_info.cacheable = loader_result.cacheable;
-    build_info.dependencies = loader_result.dependencies;
+    build_info.dependencies = loader_result.dependencies.into();
 
     if let Some(err) = err {
       build_result.source = None;

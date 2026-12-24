@@ -1,6 +1,6 @@
 mod asset_files;
 
-use std::{cmp::Ordering, fmt::Debug};
+use std::fmt::Debug;
 
 use itertools::Itertools;
 use rayon::prelude::*;
@@ -17,7 +17,7 @@ use crate::{
   Compilation, EntryOptions, Filename, ModuleIdentifier, ModuleIdsArtifact, RenderManifestEntry,
   RuntimeSpec, SourceType,
   chunk_graph_chunk::{ChunkId, IndexChunkIdMap},
-  compare_chunk_group, sort_group_by_index,
+  sort_chunk_groups_by_order, sort_group_by_index,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -869,13 +869,13 @@ impl Chunk {
       return None;
     }
 
-    list.sort_by(|a, b| {
-      let order = b.0.cmp(&a.0);
-      match order {
-        Ordering::Equal => compare_chunk_group(&a.1, &b.1, compilation),
-        _ => order,
-      }
-    });
+    sort_chunk_groups_by_order(
+      &mut list,
+      |&(order, group_ukey, _)| (order, group_ukey),
+      chunk_group_by_ukey,
+      &compilation.build_chunk_graph_artifact.chunk_graph,
+      compilation.get_module_graph(),
+    );
 
     let mut result: FxIndexMap<ChunkGroupUkey, FxIndexSet<ChunkUkey>> = FxIndexMap::default();
     for (_, group_ukey, child_group_ukey) in list.iter() {
@@ -938,13 +938,13 @@ impl Chunk {
       }
     }
 
-    list.sort_by(|a, b| {
-      let order = b.0.cmp(&a.0);
-      match order {
-        Ordering::Equal => compare_chunk_group(&a.1, &b.1, compilation),
-        _ => order,
-      }
-    });
+    sort_chunk_groups_by_order(
+      &mut list,
+      |&(order, child_group_ukey)| (order, child_group_ukey),
+      &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+      &compilation.build_chunk_graph_artifact.chunk_graph,
+      compilation.get_module_graph(),
+    );
 
     let mut chunk_ids = vec![];
     for (_, child_group_ukey) in list.iter() {

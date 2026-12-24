@@ -1648,10 +1648,15 @@ impl ModuleCodeTemplate {
             !is_deferred,
             "can't inline the exports of defer imported module"
           );
-          return inlined.render(&to_normal_comment(&format!(
+          let rendered = inlined.render(&to_normal_comment(&format!(
             "inlined export {}",
             property_access(export_name, 0)
           )));
+          return if asi_safe == Some(false) {
+            format!(";{rendered}")
+          } else {
+            rendered
+          };
         }
         None => {
           let mut result = to_normal_comment(&format!(

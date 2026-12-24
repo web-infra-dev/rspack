@@ -3,6 +3,7 @@ use std::sync::Arc;
 use camino::{Utf8Path, Utf8PathBuf};
 use rspack_core::{DependenciesBlock, DependencyId, Module};
 use rspack_fs::ReadableFileSystem;
+use rspack_util::sort::SortExt;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 pub mod collect_shared_entry_plugin;
@@ -147,7 +148,7 @@ async fn get_description_file(
   }
 
   let mut checked_file_paths = checked_file_paths.into_iter().collect::<Vec<_>>();
-  checked_file_paths.sort_unstable();
+  checked_file_paths.sort_introsort();
 
   (None, Some(checked_file_paths))
 }
