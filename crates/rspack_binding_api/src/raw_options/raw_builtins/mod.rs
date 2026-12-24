@@ -273,7 +273,13 @@ pub type CustomPluginBuilder =
   for<'a> fn(env: Env, options: Unknown<'a>) -> napi::Result<BoxPlugin>;
 
 thread_local! {
-  static CUSTOMED_PLUGINS_CTOR: RefCell<HashMap<CustomPluginName, CustomPluginBuilder>> = RefCell::new(HashMap::default());
+  // Only initialized for createNativePlugin users. The regular Rsdoctor plugin
+  // has no dependency on replay options or callbacks.
+  static CUSTOMED_PLUGINS_CTOR: RefCell<HashMap<CustomPluginName, CustomPluginBuilder>> =
+    RefCell::new(HashMap::from_iter([
+      #[cfg(not(feature = "browser"))]
+      ("rspack:rsdoctor/optimization".into(), crate::rsdoctor::optimization::create as CustomPluginBuilder),
+    ]));
 }
 
 #[doc(hidden)]
