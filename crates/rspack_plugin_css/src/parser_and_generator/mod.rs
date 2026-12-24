@@ -2,7 +2,7 @@ pub mod generator;
 pub(crate) mod hash;
 mod parser;
 mod source_builder;
-mod walker;
+pub(crate) mod walker;
 
 use std::{borrow::Cow, sync::LazyLock};
 
@@ -303,13 +303,17 @@ impl ParserAndGenerator for CssParserAndGenerator {
       return Some("CSS module is not configured with exportsOnly or exportType".into());
     }
 
-    if export_type == Some(CssExportType::Style)
-      && build_info
+    if export_type == Some(CssExportType::Style) {
+      if build_info
         .css
         .as_deref()
         .is_some_and(|css_build_info| css_build_info.has_render_conditions())
-    {
-      return Some("Conditional CSS style exports cannot be concatenated".into());
+      {
+        return Some("Conditional CSS style exports cannot be concatenated".into());
+      }
+      if walker::is_in_runtime_cycle_check(module, mg) {
+        return Some("Its @import can be a cycle, which is checked when it runs".into());
+      }
     }
 
     if !self

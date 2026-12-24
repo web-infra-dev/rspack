@@ -8,9 +8,10 @@ use once_cell::sync::OnceCell;
 use regex::Regex;
 use rspack_core::{
   ChunkGraph, Compilation, CompiledStringTemplate, CompilerOptions, CssExportType,
-  CssExportsConvention, CssModuleGeneratorOptions, CssModuleRenderCondition, Dependency,
-  FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module, NormalModule,
-  NormalModuleCreateData, ParseContext, PathData, PlaceholderKind, ResourceData,
+  CssExportsConvention, CssInheritedRenderCondition, CssModuleGeneratorOptions,
+  CssModuleRenderCondition, Dependency, FileReplacements, GeneratorOptions, ImportAttributes,
+  LocalIdentName, Module, ModuleType, NormalModule, NormalModuleCreateData, ParseContext, PathData,
+  PlaceholderKind, ResourceData,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
@@ -19,6 +20,7 @@ use rspack_util::{
   identifier::{make_paths_relative, split_at_query_mark},
   placeholder::PlaceholderFinder,
 };
+use smol_str::SmolStr;
 
 use crate::{dependency::CssImportDependency, parser_and_generator::CssParserAndGenerator};
 
@@ -91,12 +93,103 @@ pub(crate) fn css_module_resource(module: &dyn Module) -> Option<&str> {
     .map(|module| module.resource_resolved_data().resource())
 }
 
+pub(crate) const CSS_RENDER_CONDITIONS_KEY: &str = "|css-render-conditions|";
+pub(crate) const CSS_EXPORT_TYPE_KEY: &str = "|css-export-type|";
+
 pub(crate) fn append_css_export_type_key(
   create_data: &mut NormalModuleCreateData,
   export_type: CssExportType,
 ) {
-  create_data.request.push_str("|css-export-type|");
+  create_data.request.push_str(CSS_EXPORT_TYPE_KEY);
   create_data.request.push_str(&export_type.to_string());
+}
+
+pub(crate) fn strip_css_export_type_suffix(request: &str) -> &str {
+  request
+    .strip_suffix("|css-export-type|link")
+    .or_else(|| request.strip_suffix("|css-export-type|text"))
+    .or_else(|| request.strip_suffix("|css-export-type|style"))
+    .or_else(|| request.strip_suffix("|css-export-type|css-style-sheet"))
+    .unwrap_or(request)
+}
+
+pub(crate) fn strip_css_request_suffixes(request: &str) -> &str {
+  let request = strip_css_export_type_suffix(request);
+  match request.rsplit_once(CSS_RENDER_CONDITIONS_KEY) {
+    Some((base, suffix)) if suffix.starts_with("conditions=") => base,
+    _ => request,
+  }
+}
+
+pub(crate) fn extract_css_render_conditions_key(request: &str) -> Option<&str> {
+  let request = strip_css_export_type_suffix(request);
+  match request.rsplit_once(CSS_RENDER_CONDITIONS_KEY) {
+    Some((_, suffix)) if suffix.starts_with("conditions=") => Some(suffix),
+    _ => None,
+  }
+}
+
+pub(crate) fn css_module_base_request<'a>(
+  module_identifier: &'a str,
+  module_type: &ModuleType,
+  module_layer: Option<&str>,
+) -> &'a str {
+  let request = module_identifier
+    .strip_prefix(module_type.as_str())
+    .and_then(|rest| rest.strip_prefix('|'))
+    .unwrap_or(module_identifier);
+  let request = if let Some(layer) = module_layer {
+    request
+      .strip_suffix(layer)
+      .and_then(|rest| rest.strip_suffix('|'))
+      .unwrap_or(request)
+  } else {
+    request
+  };
+  strip_css_request_suffixes(request)
+}
+
+pub(crate) fn css_module_base_identifier(module: &dyn Module) -> SmolStr {
+  let identifier = module.identifier();
+  let module_type = module.module_type();
+  let layer = module.get_layer().map(String::as_str);
+  let base_request = css_module_base_request(identifier.as_str(), module_type, layer);
+  let mut base = String::with_capacity(
+    module_type.as_str().len() + 1 + base_request.len() + layer.map_or(0, |l| l.len() + 1),
+  );
+  base.push_str(module_type.as_str());
+  base.push('|');
+  base.push_str(base_request);
+  if let Some(layer) = layer {
+    base.push('|');
+    base.push_str(layer);
+  }
+  SmolStr::from(base)
+}
+
+/// Resolves the effective inherited and own render conditions for a CSS `@import`
+/// target, folding conditional `@import` cycles back to the ancestor copy that
+/// introduced the repeated stylesheet in this condition chain.
+pub(crate) fn resolve_css_import_cycle_conditions(
+  import: &CssImportDependency,
+  target_base_request: &str,
+) -> (Vec<CssInheritedRenderCondition>, CssModuleRenderCondition) {
+  let inherited = import.inherited_render_conditions();
+  if import.importer_base() == target_base_request {
+    if let Some((last, rest)) = inherited.split_last()
+      && last.from.as_str() == import.importer_base()
+    {
+      return (rest.to_vec(), last.condition.clone());
+    }
+    return (inherited.to_vec(), CssModuleRenderCondition::default());
+  }
+  if let Some(idx) = inherited
+    .iter()
+    .rposition(|entry| entry.from.as_str() == target_base_request)
+  {
+    return (inherited[..idx].to_vec(), inherited[idx].condition.clone());
+  }
+  (inherited.to_vec(), import.render_condition().clone())
 }
 
 pub(crate) fn css_attribute_export_type(

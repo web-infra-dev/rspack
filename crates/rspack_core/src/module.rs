@@ -374,12 +374,28 @@ impl CssModuleRenderCondition {
   }
 }
 
+/// A CSS `@import` render condition inherited from an ancestor stylesheet,
+/// paired with the base request of the stylesheet whose own `@import` added it.
+///
+/// The `from` request is intentionally excluded from `ModuleIdentifier` and
+/// merged CSS condition output so copies under equal conditions still merge
+/// into one module while conditional `@import` cycles fold back to their
+/// ancestor copy.
+#[cacheable]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CssInheritedRenderCondition {
+  pub condition: CssModuleRenderCondition,
+  #[cacheable(with=AsPreset)]
+  pub from: SmolStr,
+}
+
 pub fn iter_css_module_render_conditions<'a>(
-  inherited_render_conditions: &'a [CssModuleRenderCondition],
+  inherited_render_conditions: &'a [CssInheritedRenderCondition],
   render_condition: &'a CssModuleRenderCondition,
 ) -> impl Iterator<Item = &'a CssModuleRenderCondition> {
   inherited_render_conditions
     .iter()
+    .map(|entry| &entry.condition)
     .chain(std::iter::once(render_condition))
     .filter(|condition| !condition.is_empty())
 }
@@ -429,11 +445,9 @@ pub struct CssBuildInfo {
   pub exports: CssExports,
   #[cacheable(with=AsMap<AsPreset>)]
   pub local_names: CssLocalNames,
-  /// Conditions inherited from parent CSS modules.
-  ///
-  /// Webpack stores the current module condition before inherited conditions.
-  /// Rspack stores inherited conditions from outermost to innermost
-  pub inherited_render_conditions: Vec<CssModuleRenderCondition>,
+  /// Conditions inherited from ancestor CSS modules, from outermost to innermost.
+  pub inherited_render_conditions: Vec<CssInheritedRenderCondition>,
+  /// This module's own incoming `@import` render condition.
   pub render_condition: CssModuleRenderCondition,
 }
 

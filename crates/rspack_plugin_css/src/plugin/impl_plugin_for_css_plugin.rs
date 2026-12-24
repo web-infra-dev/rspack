@@ -1,18 +1,19 @@
 #![allow(clippy::comparison_chain)]
 
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use atomic_refcell::AtomicRefCell;
 use rspack_collections::IdentifierMap;
 use rspack_core::{
   AssetInfo, BoxModule, Chunk, ChunkGraph, ChunkKind, ChunkUkey, Compilation,
   CompilationContentHash, CompilationId, CompilationParams, CompilationRenderManifest,
-  CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssModuleRenderCondition,
-  DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
-  ModuleRuleEffect, ModuleType, NormalModuleCreateData, NormalModuleFactoryAfterResolve,
-  NormalModuleFactoryModule, ParserAndGenerator, PathData, Plugin, PublicPath, RenderManifestEntry,
-  RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
+  CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssExportType,
+  CssInheritedRenderCondition, CssModuleRenderCondition, DependencyType, ManifestAssetType, Module,
+  ModuleFactoryCreateData, ModuleGraph, ModuleRuleEffect, ModuleType, NormalModuleCreateData,
+  NormalModuleFactoryAfterResolve, NormalModuleFactoryModule, ParserAndGenerator, PathData, Plugin,
+  PublicPath, RenderManifestEntry, RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
   css_module_render_conditions_identifier, get_css_chunk_filename_template, is_source_equal,
+  iter_css_module_render_conditions,
   rspack_sources::{BoxSource, CachedSource, ReplaceSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
@@ -31,11 +32,16 @@ use crate::{
   plugin::{CssModulesPluginHooks, CssModulesRenderSource},
   runtime::CssLoadingRuntimeModule,
   utils::{
-    AUTO_PUBLIC_PATH_MATCHER, append_css_export_type_key, css_dependency_meta,
-    css_module_has_charset, css_module_is_import_dependency, css_module_resource,
-    css_render_conditions_from_module,
+    AUTO_PUBLIC_PATH_MATCHER, CSS_RENDER_CONDITIONS_KEY, append_css_export_type_key,
+    css_dependency_meta, css_module_has_charset, css_module_is_import_dependency,
+    css_module_resource, css_render_conditions_from_module, extract_css_render_conditions_key,
+    resolve_css_import_cycle_conditions, strip_css_request_suffixes,
   },
 };
+
+/// Most extra copies conditional `@import` chains may make of stylesheets in one
+/// compilation: a file importing the next twice doubles them with each file.
+const MAX_CSS_IMPORT_COPIES: isize = 1000;
 
 /// Safety with [atomic_refcell::AtomicRefCell]:
 ///
@@ -47,8 +53,58 @@ struct CssModuleRenderSources {
   rendered_source: BoxSource,
 }
 
+#[derive(Debug)]
+struct CssResolvedImportConditions {
+  inherited_render_conditions: Vec<CssInheritedRenderCondition>,
+  render_condition: CssModuleRenderCondition,
+  conditions_key: Option<String>,
+}
+
+#[derive(Debug)]
+struct CssImportCopyLimiter {
+  first_copies: HashMap<(SmolStr, Option<CssExportType>), CssResolvedImportConditions>,
+  identifiers: HashSet<String>,
+  left: isize,
+}
+
+impl Default for CssImportCopyLimiter {
+  fn default() -> Self {
+    Self {
+      first_copies: HashMap::default(),
+      identifiers: HashSet::default(),
+      left: MAX_CSS_IMPORT_COPIES,
+    }
+  }
+}
+
+fn css_import_copy_key(
+  base_request: &str,
+  conditions_key: Option<&str>,
+  export_type: Option<CssExportType>,
+) -> String {
+  let mut key = String::with_capacity(
+    base_request.len()
+      + conditions_key.map_or(0, |k| CSS_RENDER_CONDITIONS_KEY.len() + k.len())
+      + 32,
+  );
+  key.push_str(base_request);
+  if let Some(conditions_key) = conditions_key {
+    key.push_str(CSS_RENDER_CONDITIONS_KEY);
+    key.push_str(conditions_key);
+  }
+  if let Some(export_type) = export_type {
+    key.push_str("|css-export-type|");
+    key.push_str(&export_type.to_string());
+  }
+  key
+}
+
 static COMPILATION_HOOKS_MAP: LazyLock<FxDashMap<CompilationId, ArcCssModulesPluginHooks>> =
   LazyLock::new(Default::default);
+
+static COMPILATION_IMPORT_COPIES_MAP: LazyLock<
+  FxDashMap<CompilationId, Mutex<CssImportCopyLimiter>>,
+> = LazyLock::new(Default::default);
 
 impl CssPlugin {
   pub fn get_compilation_hooks(id: CompilationId) -> ArcCssModulesPluginHooks {
@@ -303,22 +359,79 @@ async fn normal_module_factory_after_resolve(
   // module identity.
   let (import, export_type) = css_dependency_meta(dependency.as_ref());
 
-  if let Some(import) = import
-    && let Some(conditions_key) =
-      css_module_render_conditions_identifier(import.render_conditions())
-  {
-    create_data.request.push_str("|css-render-conditions|");
-    create_data.request.push_str(&conditions_key);
-  }
-
   let configured_export_type = create_data
     .parser_options
     .as_deref()
     .and_then(|options| options.get_css_module())
     .and_then(|options| options.export_type);
+  let effective_export_type = export_type.or(configured_export_type);
+
+  if let Some(import) = import {
+    let target_base = strip_css_request_suffixes(&create_data.request).to_owned();
+    let (inherited_render_conditions, render_condition) =
+      resolve_css_import_cycle_conditions(import, &target_base);
+    let conditions_key = css_module_render_conditions_identifier(
+      iter_css_module_render_conditions(&inherited_render_conditions, &render_condition),
+    );
+    let copy_key = css_import_copy_key(
+      &target_base,
+      conditions_key.as_deref(),
+      effective_export_type,
+    );
+    let base_key = (SmolStr::new(&target_base), effective_export_type);
+    let chosen_conditions_key = {
+      let limiter_entry = COMPILATION_IMPORT_COPIES_MAP
+        .entry(data.compilation_id())
+        .or_default();
+      let mut limiter = limiter_entry
+        .lock()
+        .expect("CSS import copy limiter lock poisoned");
+      if let Some(first) = limiter.first_copies.get(&base_key) {
+        if limiter.identifiers.contains(&copy_key) {
+          conditions_key
+        } else if limiter.left > 0 {
+          limiter.left -= 1;
+          limiter.identifiers.insert(copy_key);
+          conditions_key
+        } else {
+          let first_conditions_key = first.conditions_key.clone();
+          if limiter.left == 0 {
+            limiter.left -= 1;
+            let mut diagnostic = Diagnostic::error(
+              "CSS @import error".into(),
+              format!(
+                "Conditional CSS @import rules reach stylesheets under more than {MAX_CSS_IMPORT_COPIES} extra chains of conditions; the remaining imports were merged into the first copy of their stylesheet"
+              ),
+            );
+            diagnostic.loc = dependency.loc();
+            diagnostic.module_identifier = data.issuer_identifier;
+            data.diagnostics.push(diagnostic);
+          }
+          first_conditions_key
+        }
+      } else {
+        limiter.first_copies.insert(
+          base_key,
+          CssResolvedImportConditions {
+            inherited_render_conditions,
+            render_condition,
+            conditions_key: conditions_key.clone(),
+          },
+        );
+        limiter.identifiers.insert(copy_key);
+        conditions_key
+      }
+    };
+
+    if let Some(conditions_key) = chosen_conditions_key {
+      create_data.request.push_str(CSS_RENDER_CONDITIONS_KEY);
+      create_data.request.push_str(&conditions_key);
+    }
+  }
+
   // Match the module's effective export type for every incoming dependency so
   // unconditional CSS imports, compositions and JS imports share an instance.
-  if let Some(export_type) = export_type.or(configured_export_type) {
+  if let Some(export_type) = effective_export_type {
     append_css_export_type_key(create_data, export_type);
   }
 
@@ -329,7 +442,7 @@ async fn normal_module_factory_after_resolve(
 async fn normal_module_factory_module(
   &self,
   data: &mut ModuleFactoryCreateData,
-  _create_data: &NormalModuleCreateData,
+  create_data: &NormalModuleCreateData,
   module: &mut BoxModule,
 ) -> Result<()> {
   let Some(dependency) = data.dependencies.first() else {
@@ -346,14 +459,48 @@ async fn normal_module_factory_module(
     return Ok(());
   }
 
+  let (inherited_render_conditions, render_condition) = if let Some(import) = import {
+    let target_base = strip_css_request_suffixes(&create_data.request);
+    let actual_conditions_key = extract_css_render_conditions_key(&create_data.request);
+    let (inherited, own) = resolve_css_import_cycle_conditions(import, target_base);
+    let folded_conditions_key =
+      css_module_render_conditions_identifier(iter_css_module_render_conditions(&inherited, &own));
+    if folded_conditions_key.as_deref() == actual_conditions_key {
+      (inherited, own)
+    } else {
+      let configured_export_type = create_data
+        .parser_options
+        .as_deref()
+        .and_then(|options| options.get_css_module())
+        .and_then(|options| options.export_type);
+      let effective_export_type = export_type.or(configured_export_type);
+      COMPILATION_IMPORT_COPIES_MAP
+        .get(&data.compilation_id())
+        .and_then(|entry| {
+          let limiter = entry.lock().expect("CSS import copy limiter lock poisoned");
+          limiter
+            .first_copies
+            .get(&(SmolStr::new(target_base), effective_export_type))
+            .map(|first| {
+              (
+                first.inherited_render_conditions.clone(),
+                first.render_condition.clone(),
+              )
+            })
+        })
+        .unwrap_or((inherited, own))
+    }
+  } else {
+    Default::default()
+  };
+
   let css_build_info = module
     .build_result_mut()
     .build_info_mut()
     .css
     .get_or_insert_with(|| Box::new(CssBuildInfo::default()));
-  css_build_info.inherited_render_conditions =
-    import.map_or_default(|dep| dep.render_conditions().cloned().collect());
-  css_build_info.render_condition = CssModuleRenderCondition::default();
+  css_build_info.inherited_render_conditions = inherited_render_conditions;
+  css_build_info.render_condition = render_condition;
   css_build_info.export_type = export_type;
   css_build_info.css_import_dependency = import.is_some();
 
@@ -676,5 +823,6 @@ impl Plugin for CssPlugin {
 
   fn clear_cache(&self, id: CompilationId) {
     COMPILATION_HOOKS_MAP.remove(&id);
+    COMPILATION_IMPORT_COPIES_MAP.remove(&id);
   }
 }

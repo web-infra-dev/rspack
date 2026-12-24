@@ -17,7 +17,10 @@ use rspack_util::{concat_string, fx_hash::FxIndexMap, itoa, json_stringify, json
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smol_str::SmolStr;
 
-use super::walker::{CssExportRequirements, CssModuleGraphSink, CssModuleGraphWalker};
+use super::walker::{
+  CssExportRequirements, CssImportVisit, CssModuleGraphSink, CssModuleGraphWalker,
+  get_copies_on_paths,
+};
 use crate::{
   css_exports::{
     css_export_dependency, css_export_name, find_css_export_target, find_export,
@@ -233,8 +236,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
         self.generate_css_style_sheet_exports(&css)?
       }
       Some(CssExportType::Style) if !self.exports_only => {
-        let mut visited_inlined_modules = HashSet::default();
-        let imports = self.render_style_imports(&mut visited_inlined_modules)?;
+        let imports = self.render_style_imports()?;
         let css_source = self.render_css_module_source()?;
         let css = self.css_text_expr(css_source, &[]);
         let inject_style = self.render_css_inject_style(&css);
@@ -623,7 +625,8 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       return Ok(self.css_text_expr(css_source, &[]));
     }
 
-    let mut walker = CssModuleGraphWalker::new(self.generate_context.compilation);
+    let mut walker =
+      CssModuleGraphWalker::new(self.generate_context.compilation).with_import_cycles(self.module);
     let mut builder = CssSourceBuilder::new(false);
     let render_conditions = self
       .css_build_info
@@ -796,15 +799,43 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     }
   }
 
-  fn render_style_imports(
-    &mut self,
-    visited_inlined_modules: &mut HashSet<String>,
-  ) -> Result<String> {
+  fn render_style_runtime_cycle_guard(&mut self, imported: &dyn Module) -> Option<String> {
+    let compilation = self.generate_context.compilation;
+    let mg = compilation.get_module_graph();
+    let ancestors = get_copies_on_paths(self.module, imported, mg);
+    if ancestors.is_empty() {
+      return None;
+    }
+    let mut checks = Vec::new();
+    for ancestor in ancestors {
+      let Some(ancestor_id) = ChunkGraph::get_module_id(&compilation.module_ids_artifact, ancestor)
+      else {
+        continue;
+      };
+      let module_cache = self
+        .generate_context
+        .runtime_template
+        .render_runtime_globals(&RuntimeGlobals::MODULE_CACHE);
+      let cached = concat_string!(module_cache, "[", json_stringify(ancestor_id), "]");
+      checks.push(concat_string!("(!", cached, " || ", cached, ".loaded)"));
+    }
+    if checks.is_empty() {
+      return None;
+    }
+    self
+      .generate_context
+      .runtime_template
+      .runtime_requirements_mut()
+      .insert(RuntimeGlobals::MODULE_LOADED);
+    Some(checks.join(" && "))
+  }
+
+  fn render_style_imports(&mut self) -> Result<String> {
     let require = self.render_require_call_parts();
-    let mut walker = CssModuleGraphWalker::new(self.generate_context.compilation);
+    let mut walker =
+      CssModuleGraphWalker::new(self.generate_context.compilation).with_import_cycles(self.module);
     let mut sink = CssStyleSink {
       generator: self,
-      visited: visited_inlined_modules,
       code: String::new(),
       require,
       anonymous_layer_builders: Vec::new(),
@@ -1325,15 +1356,15 @@ impl<'g> CssModuleGraphSink<'g> for CssSourceSink<'_, '_, 'g> {
     dependency: &'g CssImportDependency,
     module: &'g dyn Module,
     _include_import_sources: bool,
-  ) -> Result<Option<Self::State>> {
+  ) -> Result<CssImportVisit<Self::State>> {
     if module.build_result().source.is_none() {
-      return Ok(None);
+      return Ok(CssImportVisit::Skip);
     }
     let pushed = !dependency.render_condition().is_empty();
     if pushed {
       self.builders.push(CssSourceBuilder::new(false));
     }
-    Ok(Some(pushed))
+    Ok(CssImportVisit::Enter(pushed))
   }
 
   fn leave_import(
@@ -1384,6 +1415,7 @@ enum CssStyleImportState {
     style_module_id: String,
     conditions: Vec<CssModuleRenderCondition>,
     merge_anonymous_layer: bool,
+    has_runtime_guard: bool,
   },
   MergedChild {
     pushed_builder: bool,
@@ -1392,7 +1424,6 @@ enum CssStyleImportState {
 
 struct CssStyleSink<'v, 'a, 'g> {
   generator: &'v mut CssModuleGenerator<'a, 'g>,
-  visited: &'v mut HashSet<String>,
   code: String,
   require: (String, &'static str, &'static str),
   // Non-empty while collecting an inlined anonymous `@import ... layer` subtree
@@ -1410,12 +1441,12 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
     dependency: &'g CssImportDependency,
     module: &'g dyn Module,
     _include_import_sources: bool,
-  ) -> Result<Option<Self::State>> {
+  ) -> Result<CssImportVisit<Self::State>> {
     let compilation = self.generator.generate_context.compilation;
     let identifier = module.identifier();
     let Some(module_id) = ChunkGraph::get_module_id(&compilation.module_ids_artifact, identifier)
     else {
-      return Ok(None);
+      return Ok(CssImportVisit::Skip);
     };
     if self.anonymous_layer_builders.is_empty()
       && !walker.is_css_import_inlined_style(dependency, module)
@@ -1429,13 +1460,17 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
           scope.is_module_in_scope(&identifier) && scope.is_module_concatenated(&identifier)
         });
       if !concatenated {
+        if let Some(guard) = self.generator.render_style_runtime_cycle_guard(module) {
+          self.code.push_str(&guard);
+          self.code.push_str(" && ");
+        }
         self.code.push_str(&self.require.0);
         self.code.push_str(self.require.1);
         self.code.push_str(&json_stringify(module_id));
         self.code.push_str(self.require.2);
         self.code.push_str(";\n");
       }
-      return Ok(None);
+      return Ok(CssImportVisit::Skip);
     }
     if module.build_result().source.is_none() {
       // `css-import` external modules have no source or JavaScript output. Their
@@ -1444,7 +1479,6 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
       // to keep the external import in the runtime, like style-loader does.
       if let Some(external_module) = module.downcast_ref::<ExternalModule>()
         && let Some(css) = external_module.css_import_source()
-        && self.visited.insert(identifier.as_str().to_string())
       {
         let css = json_stringify_str(&css);
         self.code.push_str(
@@ -1453,7 +1487,7 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
             .render_inject_style_call(json_stringify_str(module_id.as_str()), &css),
         );
       }
-      return Ok(None);
+      return Ok(CssImportVisit::Skip);
     }
     if !self.anonymous_layer_builders.is_empty() {
       let pushed_builder = !dependency.render_condition().is_empty();
@@ -1462,15 +1496,21 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
           .anonymous_layer_builders
           .push(CssSourceBuilder::new(false));
       }
-      return Ok(Some(CssStyleImportState::MergedChild { pushed_builder }));
+      return Ok(CssImportVisit::Enter(CssStyleImportState::MergedChild {
+        pushed_builder,
+      }));
     }
     let conditions: Vec<_> = dependency.render_conditions().cloned().collect();
     let conditions_key = css_module_render_conditions_identifier(&conditions).unwrap_or_default();
-    let identifier = identifier.as_str();
-    let key = concat_string!(identifier, "|", conditions_key);
-    if !self.visited.insert(key) {
-      return Ok(None);
-    }
+    let has_runtime_guard =
+      if let Some(guard) = self.generator.render_style_runtime_cycle_guard(module) {
+        self.code.push_str("if (");
+        self.code.push_str(&guard);
+        self.code.push_str(") {\n");
+        true
+      } else {
+        false
+      };
     let module_id = module_id.as_str();
     let style_module_id = if conditions_key.is_empty() {
       module_id.to_string()
@@ -1483,11 +1523,17 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
         .anonymous_layer_builders
         .push(CssSourceBuilder::new(false));
     }
-    Ok(Some(CssStyleImportState::StyleTag {
+    let state = CssStyleImportState::StyleTag {
       style_module_id,
       conditions,
       merge_anonymous_layer,
-    }))
+      has_runtime_guard,
+    };
+    Ok(if has_runtime_guard {
+      CssImportVisit::EnterGuarded(state)
+    } else {
+      CssImportVisit::Enter(state)
+    })
   }
 
   fn leave_import(
@@ -1543,6 +1589,7 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
         style_module_id,
         conditions,
         merge_anonymous_layer,
+        has_runtime_guard,
       } => {
         let css = if merge_anonymous_layer {
           let mut sub_builder = self
@@ -1566,6 +1613,9 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
             .generator
             .render_inject_style_call(json_stringify_str(&style_module_id), &css),
         );
+        if has_runtime_guard {
+          self.code.push_str("}\n");
+        }
       }
     }
     Ok(())

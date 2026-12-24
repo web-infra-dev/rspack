@@ -1,6 +1,9 @@
 use std::borrow::Cow;
 
-use rspack_core::{CssLayer, CssModuleRenderCondition, iter_css_module_render_conditions};
+use rspack_core::{
+  CssInheritedRenderCondition, CssLayer, CssModuleRenderCondition,
+  iter_css_module_render_conditions,
+};
 use smol_str::SmolStr;
 
 fn push_all(out: &mut String, parts: &[&str]) {
@@ -355,7 +358,7 @@ impl<'a> MediaScanner<'a> {
 /// combined with `and`, and media query lists are intersected.
 #[inline(never)]
 pub(crate) fn merge_css_import_conditions(
-  inherited: &[CssModuleRenderCondition],
+  inherited: &[CssInheritedRenderCondition],
   current: &CssModuleRenderCondition,
 ) -> Option<CssModuleRenderCondition> {
   let mut layer: Option<CssLayer> = None;

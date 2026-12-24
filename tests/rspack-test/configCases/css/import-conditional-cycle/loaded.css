@@ -1,0 +1,2 @@
+@import "./wrapper-loader.js!./loaded-loop.css" print;
+.loaded-entry { color: olive; }
