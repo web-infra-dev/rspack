@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use readable_identifier::*;
-use rspack_util::fx_hash::FxDashMap;
+use rspack_collections::IdentifierDashMap;
 
 pub type ModuleStaticCache = Arc<ModuleStaticCacheInner>;
 
@@ -68,12 +68,11 @@ pub(super) mod readable_identifier {
   use super::*;
   use crate::ModuleIdentifier;
 
-  // When using compilation context, the context string should be `None`
-  pub type ReadableIdentifierCacheKey = (ModuleIdentifier, Option<String>);
+  pub type ReadableIdentifierCacheKey = ModuleIdentifier;
 
   #[derive(Debug, Default)]
   pub struct ReadableIdentifierCache {
-    cache: FxDashMap<ReadableIdentifierCacheKey, String>,
+    cache: IdentifierDashMap<String>,
   }
 
   impl ReadableIdentifierCache {
