@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use itertools::Itertools;
 use rayon::prelude::*;
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierIndexSet, IdentifierMap, IdentifierSet};
 use rspack_core::{
   ChunkUkey, Compilation, DependenciesBlock, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
   OptimizationBailoutItem, OptimizationBailoutReason, RuntimeSpec,
@@ -491,7 +491,14 @@ impl RootBailout {
     prefix: &str,
     readable: impl Fn(ModuleIdentifier) -> String,
   ) -> Option<String> {
-    for id in std::iter::once(module).chain(others.into_iter().sorted_unstable()) {
+    // Direct importers can themselves be ungrouped targets. Follow their
+    // captured incoming edges as well, visiting a cycle only once.
+    let mut pending = IdentifierIndexSet::default();
+    pending.insert(module);
+    pending.extend(others.into_iter().sorted_unstable());
+    let mut next = 0;
+    while let Some(&id) = pending.get_index(next) {
+      next += 1;
       let id = self.snapshot.importer_roots.get(&id).copied().unwrap_or(id);
       let fact = &self.snapshot.facts[&id];
       if let Some(reason) = &fact.reason {
@@ -508,18 +515,8 @@ impl RootBailout {
         }
         if let Some(kind) = edge.unsupported {
           syntax.entry(origin).or_default().push(kind);
-        } else if id != module
-          && origin != self.root
-          && let Some(reason) = self
-            .snapshot
-            .facts
-            .get(&origin)
-            .and_then(|f| f.reason.as_ref())
-        {
-          return Some(format!(
-            "{prefix} because of {}: {}",
-            reason.module, reason.message
-          ));
+        } else if id != module && origin != self.root && self.snapshot.facts.contains_key(&origin) {
+          pending.insert(origin);
         }
       }
       if !syntax.is_empty() {
