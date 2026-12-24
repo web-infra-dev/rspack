@@ -6,18 +6,21 @@ use rspack_util::asset_condition::{AssetCondition, AssetConditions};
 use crate::{RspackHash, RspackHasher};
 
 impl RspackHash for InternedPath {
+  #[inline]
   fn hash(&self, state: &mut RspackHasher) {
     self.as_str().hash(state);
   }
 }
 
 impl RspackHash for Atom {
+  #[inline]
   fn hash(&self, state: &mut RspackHasher) {
     self.as_str().hash(state);
   }
 }
 
 impl RspackHash for Identifier {
+  #[inline]
   fn hash(&self, state: &mut RspackHasher) {
     self.as_str().hash(state);
   }

@@ -72,6 +72,7 @@ pub struct OutputOptions {
 }
 
 impl From<&OutputOptions> for RspackHasher {
+  #[inline]
   fn from(value: &OutputOptions) -> Self {
     Self::with_salt(&value.hash_function, &value.hash_salt)
   }
