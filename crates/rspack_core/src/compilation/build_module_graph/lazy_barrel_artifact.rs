@@ -75,7 +75,7 @@ fn take(
 struct LazyDependencies {
   forward_id_to_request: FxHashMap<Atom, Atom>,
   request_to_dependencies: FxHashMap<Atom, Vec<DependencyId>>,
-  terminal_forward_ids: SsoHashSet<Atom>,
+  terminal_forward_ids: FxHashSet<Atom>,
   star_dependencies: Vec<DependencyId>,
 }
 
@@ -116,7 +116,7 @@ impl LazyDependencies {
     }
 
     let mut info = info?;
-    info.terminal_forward_ids = local_ids;
+    info.terminal_forward_ids = local_ids.into_hash_set();
     Some(info)
   }
 
