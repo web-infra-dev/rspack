@@ -218,7 +218,6 @@ pub struct RspackHasher {
 }
 
 impl Clone for RspackHasher {
-  #[inline]
   fn clone(&self) -> Self {
     let mut inner = self.inner.clone();
     let buffered = self.buffered_bytes();
@@ -336,7 +335,6 @@ impl RspackHasher {
     }
   }
 
-  #[inline]
   pub fn new(function: &HashFunction) -> Self {
     let inner = match function {
       HashFunction::Xxhash64 => RspackHasherInner::Xxhash64(Xxh64::new(0)),
@@ -346,7 +344,6 @@ impl RspackHasher {
     Self::from_inner(inner)
   }
 
-  #[inline]
   pub fn with_salt(function: &HashFunction, salt: &HashSalt) -> Self {
     let mut this = Self::new(function);
     if let HashSalt::Salt(salt) = salt {
@@ -357,16 +354,16 @@ impl RspackHasher {
 
   #[inline]
   fn buffered_bytes(&self) -> &[u8] {
-    // SAFETY: `self.buf[..self.len]` is always initialized before advancing `self.len`.
-    unsafe { self.buf[..self.len].assume_init_ref() }
+    // SAFETY: `self.len <= BUFFERED_HASHER_CAPACITY` and `self.buf[..self.len]` is always initialized.
+    unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), self.len) }
   }
 
   /// Flushes any buffered bytes into the underlying hash state.
-  #[inline]
   pub fn flush(&mut self) {
     if self.len > 0 {
-      // SAFETY: `self.buf[..self.len]` was initialized before advancing `self.len`.
-      let initialized = unsafe { self.buf[..self.len].assume_init_ref() };
+      // SAFETY: `self.len <= BUFFERED_HASHER_CAPACITY` and `self.buf[..self.len]` is initialized.
+      let initialized =
+        unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), self.len) };
       self.inner.write(initialized);
       self.len = 0;
     }
@@ -382,16 +379,22 @@ impl RspackHasher {
     value.hash(self);
   }
 
-  #[inline]
   pub fn write(&mut self, bytes: &[u8]) {
-    if bytes.is_empty() {
-      return;
-    }
-    if bytes.len() > self.buf.len() - self.len {
+    let remaining = BUFFERED_HASHER_CAPACITY - self.len;
+    if bytes.len() > remaining {
       self.write_slow(bytes);
       return;
     }
-    self.buf[self.len..self.len + bytes.len()].write_copy_of_slice(bytes);
+    // SAFETY: `self.len <= BUFFERED_HASHER_CAPACITY` is a struct invariant, and
+    // `bytes.len() <= BUFFERED_HASHER_CAPACITY - self.len` ensures the destination range
+    // is in-bounds and non-overlapping with `bytes`.
+    unsafe {
+      std::ptr::copy_nonoverlapping(
+        bytes.as_ptr(),
+        self.buf.as_mut_ptr().add(self.len).cast::<u8>(),
+        bytes.len(),
+      );
+    }
     self.len += bytes.len();
   }
 
@@ -399,10 +402,17 @@ impl RspackHasher {
   #[inline(never)]
   fn write_slow(&mut self, bytes: &[u8]) {
     self.flush();
-    if bytes.len() > self.buf.len() {
+    if bytes.len() > BUFFERED_HASHER_CAPACITY {
       self.inner.write(bytes);
     } else {
-      self.buf[..bytes.len()].write_copy_of_slice(bytes);
+      // SAFETY: `self.flush()` resets `self.len` to 0 and `bytes.len() <= BUFFERED_HASHER_CAPACITY`.
+      unsafe {
+        std::ptr::copy_nonoverlapping(
+          bytes.as_ptr(),
+          self.buf.as_mut_ptr().cast::<u8>(),
+          bytes.len(),
+        );
+      }
       self.len = bytes.len();
     }
   }
@@ -433,12 +443,10 @@ impl RspackHasher {
 }
 
 impl Hasher for RspackHasher {
-  #[inline]
   fn finish(&self) -> u64 {
     RspackHasher::finish(self)
   }
 
-  #[inline]
   fn write(&mut self, bytes: &[u8]) {
     RspackHasher::write(self, bytes);
   }

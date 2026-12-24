@@ -97,28 +97,24 @@ impl UnorderedHasher {
 }
 
 impl<T: RspackHash + ?Sized> RspackHash for &T {
-  #[inline]
   fn hash(&self, state: &mut RspackHasher) {
     (*self).hash(state);
   }
 }
 
 impl<T: RspackHash + ?Sized> RspackHash for Box<T> {
-  #[inline]
   fn hash(&self, state: &mut RspackHasher) {
     (**self).hash(state);
   }
 }
 
 impl<T: RspackHash + ?Sized> RspackHash for Arc<T> {
-  #[inline]
   fn hash(&self, state: &mut RspackHasher) {
     (**self).hash(state);
   }
 }
 
 impl<T: RspackHash> RspackHash for Option<T> {
-  #[inline]
   fn hash(&self, state: &mut RspackHasher) {
     if let Some(value) = self {
       value.hash(state);
