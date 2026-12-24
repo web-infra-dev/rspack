@@ -1,5 +1,7 @@
 export default {
-  findBundle() {
-    return ['shared.js', 'a.js', 'b.js'];
+  findBundle(index) {
+    return index === 0
+      ? ['shared.js', 'a.js', 'b.js']
+      : ['local-a.js', 'local-b.js'];
   },
 };

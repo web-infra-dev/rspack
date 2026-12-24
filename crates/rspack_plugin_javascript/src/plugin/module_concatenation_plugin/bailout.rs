@@ -9,6 +9,7 @@ use rspack_core::{
   OptimizationBailoutItem, OptimizationBailoutReason, RuntimeSpec,
   concatenated_module::is_esm_dep_like, get_cached_readable_identifier,
 };
+use rspack_util::sort::SortExt;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -143,7 +144,7 @@ fn collect_ungrouped_root_imports(
           targets.push(target);
         }
       }
-      targets.sort_unstable();
+      targets.sort_introsort();
       targets.dedup();
       (!targets.is_empty()).then(|| UngroupedRootImports {
         root,
@@ -191,6 +192,9 @@ impl BailoutSnapshot {
     let cg = &artifact.chunk_graph;
     let mut importer_roots = IdentifierMap::default();
     for group in groups {
+      if group.placement.is_some() {
+        continue;
+      }
       let root = group.root_module;
       let count = cg.get_number_of_module_chunks(root);
       for &id in group.modules.iter().skip(1) {
@@ -526,7 +530,7 @@ impl RootBailout {
           .sorted_unstable()
           .map(|id| {
             let deps = syntax.get_mut(&id).expect("importer");
-            deps.sort_unstable();
+            deps.sort_introsort();
             format!("{} (referenced with {})", readable(id), deps.join(","))
           })
           .join(", ");

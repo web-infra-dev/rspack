@@ -110,10 +110,10 @@ LOG from rspack.EnsureChunkConditionsPlugin
 LOG from rspack.ModuleConcatenationPlugin
 <t> select relevant modules: xx ms
 <t> index concatenation candidates: xx ms
+<t> partition module runtimes: xx ms
 <t> collect module importers: xx ms
 <t> assign group roots: xx ms
 <t> build concatenation groups: xx ms
-<t> merge entry copies: xx ms
 <t> finalize concatenation groups: xx ms
 <t> find modules to concatenate: xx ms
 <t> record concatenation bailouts: xx ms

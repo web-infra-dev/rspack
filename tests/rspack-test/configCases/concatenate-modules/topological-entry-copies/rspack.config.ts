@@ -2,14 +2,22 @@ import { basename } from 'node:path';
 import { defineConfig } from '@rspack/cli';
 import { ConcatenatedModule, type Compiler } from '@rspack/core';
 
-export default ['b', 'require', 'partial'].map((second) =>
+const cases = [
+  ['direct', 'b'],
+  ['direct', 'require'],
+  ['require', 'partial'],
+  ['star', 'require'],
+];
+
+export default cases.map(([first, second]) =>
   defineConfig({
     mode: 'production',
     entry: {
-      a: second === 'partial' ? './require.js' : './direct.js',
+      a: `./${first}.js`,
       b: `./${second}.js`,
     },
-    output: { filename: `${second}-[name].js` },
+    output: { filename: `${first}-${second}-[name].js` },
+    module: { rules: [{ test: /empty\.js$/, sideEffects: true }] },
     optimization: {
       concatenateModules: true,
       splitChunks: false,
@@ -28,12 +36,24 @@ export default ['b', 'require', 'partial'].map((second) =>
                   .map((child) => basename(child.nameForCondition()!))
                   .sort(),
               );
-              if (second !== 'b') {
+              if (first === 'star' && name === 'a') {
+                expect(groups).toContainEqual(['barrel.js']);
+                expect(groups).toContainEqual(['empty.js']);
+              } else if (second === 'partial') {
                 // Both copies of mid must agree on whether to absorb counter.
                 // A direct consumer in either entry needs the original factory.
                 expect(groups).toHaveLength(3);
                 expect(groups).toContainEqual(['mid.js', 'step.js']);
                 expect(groups).toContainEqual(['counter.js']);
+              } else if (second === 'require' && name === 'b') {
+                // Only this runtime needs mid as a public factory.
+                expect(groups).toHaveLength(2);
+                expect(groups).toContainEqual(['require.js']);
+                expect(groups).toContainEqual([
+                  'counter.js',
+                  'mid.js',
+                  'step.js',
+                ]);
               } else {
                 const entry = name === 'a' ? 'direct.js' : 'b.js';
                 expect(groups).toEqual([

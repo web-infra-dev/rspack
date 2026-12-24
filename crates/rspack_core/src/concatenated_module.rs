@@ -773,6 +773,25 @@ impl ConcatenatedModule {
     self.id
   }
 
+  /// A dependency has one global target, but a different runtime may
+  /// already contain its original root as an inner module. Resolve it
+  /// locally only when that root actually belongs to the current group.
+  #[inline]
+  pub(crate) fn resolve_in_scope(
+    mg: &ModuleGraph,
+    id: &ModuleIdentifier,
+    contains: impl Fn(&ModuleIdentifier) -> bool,
+  ) -> Option<ModuleIdentifier> {
+    if contains(id) {
+      return Some(*id);
+    }
+    let root = mg
+      .module_by_identifier(id)?
+      .downcast_ref::<Self>()?
+      .get_root();
+    contains(&root).then_some(root)
+  }
+
   pub fn get_root(&self) -> ModuleIdentifier {
     self.root_module_ctxt.id
   }
@@ -1995,7 +2014,9 @@ impl ConcatenatedModule {
     list: &mut Vec<ConcatenationEntry>,
     imports_map: &IdentifierMap<Vec<ConcatenatedImport<'_>>>,
   ) {
-    let module = import.connection.module_identifier();
+    let target = import.connection.module_identifier();
+    let local = Self::resolve_in_scope(mg, target, |id| module_set.contains(id));
+    let module = local.as_ref().unwrap_or(target);
     if let Some(existing) = exists_entry.get(module)
       && existing.runtime_condition == RuntimeCondition::Boolean(true)
       && existing.non_defer_access == NonDeferAccess(true)
@@ -2003,7 +2024,7 @@ impl ConcatenatedModule {
       // runtime condition and non-defer access both no need to update
       return;
     }
-    if module_set.contains(module) {
+    if local.is_some() {
       exists_entry.insert(
         *module,
         MergedConcatenatedImport {

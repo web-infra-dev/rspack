@@ -8,12 +8,12 @@ mod topological;
 use std::{borrow::Cow, sync::Arc};
 
 use rayon::prelude::*;
-use rspack_collections::{IdentifierIndexSet, IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
-  Compilation, CompilationOptimizeChunkModules, ConstDependency, Dependency, DependencyId,
-  DependencyType, ExportInfoData, ExportMode, ExportProvided, ExportsInfoArtifact, GetTargetResult,
-  ImportPhase, Logger, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, NormalModule,
-  OptimizationBailoutItem, Plugin, RuntimeSpec, SideEffectsStateArtifact, get_target,
+  ChunkUkey, Compilation, CompilationOptimizeChunkModules, ConstDependency, Dependency,
+  DependencyId, DependencyType, ExportInfoData, ExportMode, ExportProvided, ExportsInfoArtifact,
+  GetTargetResult, ImportPhase, Logger, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
+  NormalModule, OptimizationBailoutItem, Plugin, RuntimeSpec, SideEffectsStateArtifact, get_target,
   incremental::IncrementalPasses,
 };
 use rspack_error::Result;
@@ -100,6 +100,9 @@ pub struct ConcatConfiguration {
   pub root_module: ModuleIdentifier,
   runtime: Option<RuntimeSpec>,
   modules: IdentifierIndexSet,
+  // A root may be an inner module in independent runtimes. Only replace
+  // its factory in the chunks where it is still a root.
+  placement: Option<Box<SsoHashSet<ChunkUkey>>>,
 }
 
 impl ConcatConfiguration {
@@ -119,11 +122,8 @@ impl ConcatConfiguration {
       root_module,
       runtime,
       modules,
+      placement: None,
     }
-  }
-
-  fn add(&mut self, module: ModuleIdentifier) {
-    self.modules.insert(module);
   }
 }
 

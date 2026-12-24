@@ -723,7 +723,11 @@ impl DependencyTemplate for ESMImportSideEffectDependencyTemplate {
     }
 
     if let Some(scope) = concatenation_scope
-      && module.is_some_and(|m| scope.is_module_in_scope(&m.identifier()))
+      && module.is_some_and(|m| {
+        scope
+          .resolve_module(module_graph, &m.identifier())
+          .is_some()
+      })
     {
       return;
     }

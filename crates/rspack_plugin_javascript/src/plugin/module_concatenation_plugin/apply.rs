@@ -94,8 +94,19 @@ fn integrate_groups(
   let module_graph = compilation.build_module_graph_artifact.get_module_graph();
   for (new, config) in chunks {
     let root = config.root_module;
-    let keys = cg.get_module_chunks(root).clone();
-    cg.replace_module(&root, &new);
+    let partial = config.placement.is_some();
+    let keys = if let Some(placement) = config.placement {
+      // These roots are inner-eligible, so no entry or runtime records move.
+      cg.add_module(new);
+      for &key in placement.iter() {
+        cg.connect_chunk_and_module(key, new);
+      }
+      *placement
+    } else {
+      let keys = cg.get_module_chunks(root).clone();
+      cg.replace_module(&root, &new);
+      keys
+    };
     for &id in &config.modules {
       let module = module_graph
         .module_by_identifier(&id)
@@ -104,12 +115,12 @@ fn integrate_groups(
         let mut sources = cg.get_chunk_module_source_types(&key, module, module_graph);
         sources.remove(&SourceType::JavaScript);
         if sources.is_empty() {
-          if id != root {
+          if id != root || partial {
             cg.disconnect_chunk_and_module(&key, id);
           }
         } else {
           cg.set_chunk_modules_source_types(&key, id, sources);
-          if id == root {
+          if id == root && !partial {
             cg.connect_chunk_and_module(key, id);
           }
         }
@@ -213,8 +224,8 @@ fn inner_connections_to_copy(
     .collect()
 }
 
-// The concatenated module replaces the root in every chunk. Redirect both
-// directions of the root's connections, except ESM edges inside the group.
+// Redirect the root's external connections. A different group containing
+// the original root resolves its own inner references during code generation.
 fn root_connections_to_move(
   graph: &ModuleGraph,
   group: &ConcatConfiguration,

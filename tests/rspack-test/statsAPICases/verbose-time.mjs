@@ -58,10 +58,10 @@ export default {
 			LOG from rspack.ModuleConcatenationPlugin
 			<t> select relevant modules: X ms
 			<t> index concatenation candidates: X ms
+			<t> partition module runtimes: X ms
 			<t> collect module importers: X ms
 			<t> assign group roots: X ms
 			<t> build concatenation groups: X ms
-			<t> merge entry copies: X ms
 			<t> finalize concatenation groups: X ms
 			<t> find modules to concatenate: X ms
 			<t> record concatenation bailouts: X ms

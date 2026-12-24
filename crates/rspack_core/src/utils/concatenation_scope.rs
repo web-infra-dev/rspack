@@ -10,7 +10,7 @@ use rspack_intern::{Atom, AtomMap};
 use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify_str_array};
 
 use crate::{
-  ConcatenatedExport, ModuleIdentifier,
+  ConcatenatedExport, ConcatenatedModule, ModuleGraph, ModuleIdentifier,
   concatenated_module::{ConcatenatedImportMap, ConcatenatedModuleInfo, ModuleInfo},
 };
 
@@ -126,6 +126,14 @@ impl ConcatenationScope {
       import_map: self.current_module.import_map.take(),
       refs: std::mem::take(&mut self.refs),
     }
+  }
+
+  pub fn resolve_module(
+    &self,
+    mg: &ModuleGraph,
+    id: &ModuleIdentifier,
+  ) -> Option<ModuleIdentifier> {
+    ConcatenatedModule::resolve_in_scope(mg, id, |id| self.is_module_in_scope(id))
   }
 
   pub fn is_module_in_scope(&self, module: &ModuleIdentifier) -> bool {
