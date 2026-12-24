@@ -18,9 +18,9 @@
    - 统一 `SEG_LEN = 256`（`idx = (seg_id << 8) | off`），跨表对齐 OS 物理页（x86 4 KB / Apple Silicon 16 KB）；
    - 段级两态模型：**`WorkerOwned`（独占 `Box<Segment<T>>`，仅领全空段，Rust 侧纯 `&mut` 安全写入、零 `UnsafeCell`）→ `Frozen`（写满 256 槽或 `make` 结束交还 `SegmentModuleStore`，此后直到下一次 `rebuild` 全段只读、仅允许字段级内部可变性）**；
    - 全局 `empty_segs` Bitset（仅 512 B）管理预分配及 `cutout` 释放归零的全空段；Seal 期临时 `ConcatenatedModule` 独立从 `seg_id >= make_end_seg` 分配，`reset()` 直接整段丢弃，零 `undo_stack`；
-2. **`Module` 热冷拆分（SoA）+ Worker 独占构建 + 统一 N-API 安全 Guard**：
+2. **`Module` 热冷拆分（SoA）+ Worker 独占构建 + 双态 N-API 安全 Guard**：
    - 将模块拆分为紧凑热元数据 `ModuleMeta` + `NormalModuleData`（无 `Arc<dyn Module>`）+ 外部/特殊模块 `Arc<dyn Module>`（按 Phase A 热投影 → Phase B 彻底去 `NormalModule` 的 `Arc` 两步平滑落地）；
-   - Phase B 中每个 Worker 通过独占的 `WorkerModuleSegments` 直接拿 `&mut` 原地写入与构建模块（无需每槽状态机）；仅在 `.await` JS 回调（`buildModule`/Loader/`succeedModule`）窗口临时借出当前模块，全仓 10 处 `NonNull<dyn Module>` 裸指针全部收敛为安全的 `ModuleStoreGuard`；
+   - Phase B 中每个 Worker 通过独占的 `WorkerModuleSegments` 直接拿 `&mut` 原地写入与构建模块（无需每槽状态机）；N-API 绑定收敛为 **`Owned`（构建期作用域裸指针守卫，零拷贝原地读写，出回调 RAII 置空）** 与 **`ReadOnly`（由 `ModuleGraph` 统一提供共享 Guard 封装段内只读指针）** 两种安全变体，消除全仓 10 处散落裸指针；
 3. **双向 CSR 邻接表与高频伴随表扁平化**：在 `finish_module_graph_pass` 后无条件构建冻结态双向 CSR（直接按 `ModuleIdx(0..N)` 下标访问，无需任何分片映射换算），同步扁平化 `ExportsInfoArtifact`、`AsyncModulesArtifact`、`ImportedByDeferModulesArtifact`，并将 4 个最热 Seal Pass 切入 `ModuleIdx` + `ModuleMeta` + CSR 内层循环；
 4. **线程池大小 + 持久化缓存容量预分配**：冷启动时按 Tokio 线程池 / Worker 池大小（与 `Compiler/metadata` 中记录的 `last_module_count` 缓存 hint 取较大值）预分配初始空 segment，消除启动瞬间的 `next_seg` 竞争与冷段堆分配（`ModuleExecutor` 临时子图仅预分配 1 段，且绝不持久化 `ModuleIdx` 本身）。
 
@@ -259,7 +259,7 @@ pub type SharedModuleIndexTable = Arc<RwLock<ModuleIndexTable>>;
 
 ---
 
-### 2.2 `Module` 热冷拆分、Worker 独占段构建与统一 N-API `ModuleStoreGuard`
+### 2.2 `Module` 热冷拆分、Worker 独占段构建与双态 N-API `ModuleBindingGuard`
 
 对照 `crates/rspack_core/src/normal_module.rs:84-126` 与全仓约 15 个 `impl Module` 类型（`NormalModule` 占 95%+），将 `ModuleGraphData::modules` 改造为可由 `Arc<RwLock<SegmentModuleStore>>` 共享的 **`SegmentModuleStore`**；整个 `make` 阶段 `build_module_graph_artifact` 本身被 `StealCell` 独占（`crates/rspack_binding_api/src/compilation/mod.rs:64`），外部不可读 `ModuleGraph`，因此**彻底不需要每槽 `SlotState` 状态机**：
 
@@ -311,24 +311,43 @@ pub struct WorkerModuleSegments {
   pub other_modules: Option<Box<Segment<Arc<dyn Module>>>>,
 }
 
-/// 仅在 .await JS 回调（buildModule / JS Loader / succeedModule）极短窗口内存在的临时借用壳：
-/// 进入 JS 前从 WorkerModuleSegments 当前槽位临时 take，回调返回（或 unwind）立刻放回原槽并失效。
-pub enum BuildingModuleSlot {
-  Normal { meta: ModuleMeta, data: NormalModuleData },
-  Other { meta: ModuleMeta, module: Box<dyn Module> },
+/// 构建期 JS 回调（buildModule / JS Loader / succeedModule）作用域内指向 Worker 独占段槽位的内部裸指针：
+/// `Box<Segment<T>>` 堆地址固定，零拷贝（无需 take/放回 NormalModuleData），
+/// 全部 unsafe 封装在 `OwnedModuleGuard` 内部。
+pub(crate) enum ScopedModulePtr {
+  Normal {
+    meta: NonNull<ModuleMeta>,
+    data: NonNull<NormalModuleData>,
+  },
+  Other {
+    meta: NonNull<ModuleMeta>,
+    module: NonNull<dyn Module>,
+  },
 }
 
-/// N-API 侧统一安全访问句柄（取代全仓 10 处 NonNull<dyn Module> 裸指针）：
-/// 主 Compilation 与 ModuleExecutor（importModule 子图）各自持有独立 store，N-API 统一只持 Weak。
+/// 冻结态只读 Guard（由 `ModuleGraph` 统一提供，内部封装 `SegmentVec` 裸指针直读与生命周期校验）：
+/// 必须持 `Weak` 防止 JS 插件缓存 Module 对象钉死旧整图内存；
+/// 读时通过 `RwLock::read()` + `seg_generation` 校验防 `cutout`/`reset` UAF 与 ABA。
 #[derive(Clone)]
-pub struct ModuleStoreGuard {
-  /// 必须用 Weak，防止 JS 插件长期缓存 Module 对象钉死整张旧图内存
-  pub store: Weak<RwLock<SegmentModuleStore>>,
+pub struct ReadOnlyModuleGuard {
+  pub(crate) store: Weak<RwLock<SegmentModuleStore>>,
   pub idx: ModuleIdx,
   pub seg_generation: u32,
-  /// 仅构建期 JS 回调（buildModule / loader / succeedModule）窗口为 Some；
-  /// 回调结束后该 borrow 立即置空失效，段冻结后同一 JS Module 对象无缝回退到 store 按 idx 只读访问。
-  pub active_borrow: Option<Weak<RwLock<Option<BuildingModuleSlot>>>>,
+}
+
+/// N-API 侧双态安全模块句柄（取代全仓 10 处散落的 `ModulePointer` / `NonNull<dyn Module>`）：
+#[derive(Clone)]
+pub enum ModuleBindingGuard {
+  /// 1. 构建期独占可变态（仅 buildModule / JS Loader / Parallel Worker / succeedModule 4 处）：
+  /// - 进入 `.await` JS 前 Rust 创建 `Arc<RwLock<Option<ScopedModulePtr>>>`（零拷贝原地指向段内槽位），
+  ///   回调返回或 unwind 时 RAII 写锁将其置为 `None`（确保在途 JS 调用完成后 Rust 才恢复 `&mut`）；
+  /// - 若 JS 插件把该对象缓存到回调外再读，写操作被直接拦截，读操作自动无缝回退到 `fallback`（段冻结后只读）。
+  Owned {
+    scope: Weak<RwLock<Option<ScopedModulePtr>>>,
+    fallback: ReadOnlyModuleGuard,
+  },
+  /// 2. 冻结只读态（段写满或 make 结束移交 `SegmentModuleStore` 后的全部只读场景，含子图 `ModuleExecutor`）
+  ReadOnly(ReadOnlyModuleGuard),
 }
 ```
 
@@ -336,7 +355,7 @@ pub struct ModuleStoreGuard {
 - **Phase A（Step 2 ~ Step 4）**：
   - `SegmentModuleStore` 维护 `metas: SegmentVec<ModuleMeta>` + `modules: SegmentVec<ModuleRef>`。
   - `add_module` 写入时同步填充 `ModuleMeta`；4 个热点 Seal Pass 只读 `identifier` / `module_type` / `build_meta` / `factory_meta` / `layer` / `has_top_level_await` / `side_effect_free` 的路径直读 `module_meta_by_idx(idx)`（零 vtable、连续 16 KB 物理页扫描），对外 `&ModuleRef` API 与全部外部插件 100% 兼容。
-- **Phase B（Step 5：Worker 独占段构建 + 去 `NormalModule` 的 `Arc` + 消除 N-API 裸指针）**：
+- **Phase B（Step 5：Worker 独占段构建 + 去 `NormalModule` 的 `Arc` + 双态 N-API 安全 Guard）**：
   - **1. Worker 独占 `Box<Segment>` 原地构建（Rust 侧纯 `&mut`，零状态机）**：
     - 全仓 `impl Module::build` 均只原地修改内部字段（`build_result`、`factory_meta`、`match_resource`、`cached_source_sizes`），不会替换模块类型。
     - `Factorize` 成功并抢占 `id_to_idx` 胜出后，直接在本 Worker 独占的 `WorkerModuleSegments` 里按 `next_off` 占槽写入初始 `ModuleMeta` + `NormalModuleData`（或 `Other`）；
@@ -346,12 +365,10 @@ pub struct ModuleStoreGuard {
     - Worker 每写满 256 槽，立即调用 `store.publish_frozen_segment(worker_segs)` 将整段 `Box<Segment>` 移交 `SegmentModuleStore` 冻结，并领下一全空段；
     - `make` 阶段结束时，所有 Worker 将手里剩余未满尾段同样移交 `SegmentModuleStore` 冻结；
     - 冻结后直到下一次 `rebuild`（`cutout` / `reset`），**段内模块彻底只读**（Wait-Free `&T`），极少数冻结后修改点（如 `ModuleExecutor` 结束时 `extend_build_assets`、`cached_source_sizes`）走字段自身内部可变性。
-  - **3. 跨 `.await` JS 回调的临时借出（0 `unsafe`、0 裸指针）**：
-    - 仅当模块构建需要 `.await` JS 回调（`buildModule` / JS Loader / Parallel Worker Loader / `succeedModule`）时，从 `WorkerModuleSegments` 当前槽位临时 `take` 放入短生命周期 `Arc<RwLock<Option<BuildingModuleSlot>>>`，将其 `Weak` 挂进 `ModuleStoreGuard::active_borrow` 传给 N-API；
-    - `.await` 返回（或 unwind）时 RAII 立即 `take` 放回 `WorkerModuleSegments` 原槽位，借用壳随之失效（若 JS 插件缓存对象并在回调外尝试修改，借用壳已空且冻结后只读，直接报错拦截）；
-    - 若 JS 插件在 `buildModule` / `succeedModule` 中缓存了 `Module` 对象并在后续 `seal` / `processAssets` / `stats` 读取，此时段已发布冻结，`ModuleStoreGuard` 自动走 `store.upgrade()` + `seg_generation` 校验按 `idx` 只读访问，行为 100% 兼容。
-  - **4. 彻底消灭 N-API 10 处 `NonNull<dyn Module>` 裸指针**：
-    - 统一替换 `crates/rspack_binding_api/src/module.rs:277` 的 `ModulePointer` 及全部 10 处调用（`interceptor.rs:1301,1322,1341`、`js_loader/context.rs:565,567`、`raw_module/mod.rs:927`、`raw_lazy_compilation.rs:55`、`raw_circular_dependency.rs:156`、`raw_ids.rs:66`）为 `ModuleStoreGuard`；
+  - **3. 双态 N-API 封装（`Owned` 临时零拷贝守卫 + `ReadOnly` 共享图 Guard，将 `unsafe` 彻底内聚）**：
+    - **`Owned` 态（仅构建期 4 处可变回调）**：利用 `Box<Segment<T>>` 堆地址固定的特性，进入 JS `buildModule` / JS Loader / Parallel Worker / `succeedModule` 前用 RAII 作用域守卫包裹指向当前槽位的 `ScopedModulePtr`（**零 `NormalModuleData` 搬运拷贝**）；回调返回（或 unwind）时 RAII 获取写锁将其置为 `None`，彻底杜绝 JS 闭包/`setTimeout` 逃逸导致的 UAF 或数据竞争；同时携带 `fallback: ReadOnlyModuleGuard`，使 JS 插件缓存的 `Module` 对象在段冻结后的 `seal` / `processAssets` / `stats` 阶段自动无缝切换为只读访问；
+    - **`ReadOnly` 态（全部只读场景，含 `stillValidModule`、`importModule`、`dataUrl`、`lazyCompilation`、`circularDependency`、`ids`、Seal、Stats）**：由 `ModuleGraph` 统一提供 `ReadOnlyModuleGuard`，内部封装 `SegmentModuleStore` 的段指针直读与 `RwLock::read()` + `seg_generation` 生命周期校验；
+    - **收敛全仓 10 处裸指针**：统一替换 `crates/rspack_binding_api/src/module.rs:277` 的 `ModulePointer` 及全部 10 处调用（`interceptor.rs:1301,1322,1341`、`js_loader/context.rs:565,567`、`raw_module/mod.rs:927`、`raw_lazy_compilation.rs:55`、`raw_circular_dependency.rs:156`、`raw_ids.rs:66`）为 `ModuleBindingGuard`；
     - 同步将 `ModuleGraph` 查询返回类型升级为轻量值类型 `ModuleView<'a>`（`Normal(&'a ModuleMeta, &'a NormalModuleData)` / `Other(&'a ModuleMeta, &'a dyn Module)`），适配 `rspack_binding_api` 与 `rspack_stats`。
     - 对外常规只读接口 `module_by_idx` / `module_by_identifier` 天然只读取已发布至 `SegmentModuleStore` 的冻结段（对构建中尚未发布的段返回 `None`），100% 兼容既有以 `module_by_identifier().is_some()` 判断模块构建完成的逻辑（如 `repair/add.rs:76-79`、`graph_updater/mod.rs:38,51`）。
 
@@ -519,7 +536,7 @@ pub struct FrozenAdjacencyCsr {
 ### Step 5（Phase B）：Worker 独占段构建 + `NormalModule` 脱离 `Arc<dyn Module>` + N-API 去裸指针
 1. 将 `NormalModule` 拆分为 `ModuleMeta` + `NormalModuleData`，`SegmentModuleStore` 升级为 `Arc<RwLock<SegmentModuleStore>>`，底层存储切换为 `metas: SegmentVec<ModuleMeta>` + `normal_modules: SegmentVec<NormalModuleData>` + `other_modules: SegmentVec<Arc<dyn Module>>`（零 `UnsafeCell`、零每槽 `SlotState`，仅在 `SegmentAllocator` 维护 16 KB 段级 `seg_generations`）。
 2. 落地 `WorkerModuleSegments` 独占构建：`Factorize` 抢占胜出后直接在独占 `Box<Segment>` 顺序占槽写入并拿 `&mut` 完成纯 Rust 构建（可同步删除 `ModuleBuildRegistry::claimed_modules`）；写满 256 槽或 `make` 结束时整体交还 `SegmentModuleStore` 冻结（此后直到下次 `rebuild` 全段只读、仅允许字段级内部可变性）。
-3. 落地 JS 回调临时借出与统一 N-API 安全 Guard：仅在 `.await` JS `buildModule` / Loader / `succeedModule` 时临时 `take` 到 `Arc<RwLock<Option<BuildingModuleSlot>>>` 借给 N-API，返回即放回原槽；统一替换 `crates/rspack_binding_api/src/module.rs` 中的 `ModulePointer` 及全仓 10 处 `NonNull<dyn Module>` 裸指针为 `ModuleStoreGuard`；新增轻量值类型 `ModuleView<'a>` 适配 `ModuleGraph` 调用方与 `rspack_stats`。
+3. 落地双态 N-API 安全 Guard（`ModuleBindingGuard::{Owned, ReadOnly}`）：构建期 4 处 JS 回调（`buildModule` / JS Loader / Parallel Worker / `succeedModule`）使用 `Owned` 作用域守卫原地零拷贝指向 `Box<Segment>` 槽位（出回调 RAII 置空，并带 `fallback: ReadOnlyModuleGuard` 兼容插件缓存至 Seal）；冻结后全部只读场景统一使用 `ModuleGraph` 提供的 `ReadOnlyModuleGuard`（内部封装段指针直读与生命周期校验），彻底删除 `crates/rspack_binding_api/src/module.rs` 中的 `ModulePointer` 及全仓 10 处散落裸指针；新增轻量值类型 `ModuleView<'a>` 适配 `ModuleGraph` 调用方与 `rspack_stats`。
 4. 重复 Step 4 全量测试与第四节 Benchmark（Gate 2），量化去除 95%+ `Arc<dyn Module>` 堆分配与虚调用后的额外 RSS 与 CPU 净收益。
 
 ---
@@ -625,7 +642,7 @@ node bin/cli.js compare --base latest --current current
 - **单 Pass 耗时**：`module_graph_api`、`flag_dependency_exports`、`flag_dependency_usage`、`build_chunk_graph`、`create_concatenate_module` 明显提速；
 - **增量 HMR**：`10000_development-mode_hmr` 无退化（`ExportsInfoArtifact` 去除 dev 模式 `checkpoint()` 整表 clone 与 Seal 段整段释放应有正向收益）；
 - **内存占用**：`10000_*` 峰值 RSS、`module_graph_rebuild_memory` 表字节数与 `allocative` 图结构内存显著下降（Phase B 进一步消除 `NormalModule` 的 `Arc` 堆碎片），且 `ROTATE=1` 多轮 rebuild 内存平稳、ID 空间有界；
-- **安全与确定性**：Phase B 后 `rspack_binding_api` 模块绑定彻底零 `NonNull<dyn Module>` 裸指针，Rust 构建期全程通过 Worker 独占 `Box<Segment>` 拿 `&mut`（零 `SlotState`、零槽级 `UnsafeCell`），安全边界仅收口在取空段 / 发布冻结段；全量 Rust / JS 测试通过，同配置重复冷构建产物字节级一致。
+- **安全与确定性**：Phase B 后 `rspack_binding_api` 彻底删除散落的 `ModulePointer` 裸指针，收敛为双态安全封装 `ModuleBindingGuard::{Owned, ReadOnly}`（`Owned` 用 RAII 作用域守卫零拷贝封装构建期可变指针、`ReadOnly` 由 `ModuleGraph` 共享 Guard 封装冻结段指针生命周期）；Rust 构建期全程通过 Worker 独占 `Box<Segment>` 拿 `&mut`（零 `SlotState`、零槽级 `UnsafeCell`）；全量 Rust / JS 测试通过，同配置重复冷构建产物字节级一致。
 
 ---
 
@@ -639,7 +656,7 @@ node bin/cli.js compare --base latest --current current
   ```text
   factorize()
     → 抢占并发 id_to_idx + 从 Worker 独占空段顺序占槽（纯 &mut 写入）
-    → build(&mut slot)（纯 Rust 零锁直写；仅 JS 回调窗口临时借出给 N-API，返回放回原槽）
+    → build(&mut slot)（纯 Rust 零锁直写；仅 JS 回调窗口用 Owned 作用域守卫零拷贝暴露给 N-API，出回调 RAII 置空）
     → succeed_module / still_valid_module（各 Worker 并发执行，不再串行卡写者）
     → 写满 256 槽立即整段交还 SegmentModuleStore 冻结（与 make 结束冻结等价，此后仅内部可变）
     → 提取并分组依赖（依赖/边/FileCounter 写本 Worker 的 LocalShard）
