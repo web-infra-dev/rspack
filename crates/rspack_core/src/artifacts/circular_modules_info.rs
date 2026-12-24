@@ -37,7 +37,7 @@ impl CircularModulesInfo {
       if collect_cycle_paths {
         self.cycle_paths = CollectState::Collected(Default::default());
       }
-      let graph = CycleGraph::build(compilation.get_module_graph());
+      let graph = CycleGraph::build(compilation.get_module_graph(), self.cycle_paths().is_some());
       let detector = CycleDetector::new(&graph, self);
       detector.find_circular_modules_info();
     }
@@ -106,12 +106,14 @@ struct CycleGraph {
 }
 
 impl CycleGraph {
-  fn build(module_graph: &ModuleGraph) -> Self {
+  fn build(module_graph: &ModuleGraph, sort_modules: bool) -> Self {
     let mut modules = module_graph
       .modules()
       .filter_map(|(&id, module)| module.build_result().source.is_some().then_some(id))
       .collect::<Vec<_>>();
-    modules.sort_unstable();
+    if sort_modules {
+      modules.sort_unstable();
+    }
 
     let mut indexes = IdentifierMap::default();
     indexes.reserve(modules.len());
