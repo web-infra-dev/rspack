@@ -371,7 +371,12 @@ impl ModuleToLazyMake {
     }
     match self.modules.get_mut(&module) {
       Some(state) => match (&mut state.forwarded_ids, ids) {
-        (ForwardedIdSet::IdSet(current), ForwardedIdSet::IdSet(ids)) => current.extend(ids),
+        (ForwardedIdSet::IdSet(current), ForwardedIdSet::IdSet(ids)) => {
+          // Extending the set can reserve space for IDs that are already pending.
+          for id in ids {
+            current.insert(id);
+          }
+        }
         (current, _) => *current = ForwardedIdSet::All,
       },
       None => {
