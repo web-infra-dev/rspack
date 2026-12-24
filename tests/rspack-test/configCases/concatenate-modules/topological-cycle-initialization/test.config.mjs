@@ -6,7 +6,12 @@ export default {
       ['multi-a.js', 'multi-b.js', 'multi-c.js'],
       ['internal-a.js', 'internal-b.js'],
       ['both-a.js', 'both-b.js', 'both-c.js'],
-      ['nested.js'],
+      ['nested-main.js'],
+      ['overlap-a.js', 'overlap-other.js', 'overlap-b.js', 'overlap-c.js'],
+      ['owners-a.js', 'owners-b.js', 'owners-c.js'],
+      ['lazy-a.js', 'lazy-b.js'],
+      ['deep-main.js'],
+      ['pair-common.js', 'pair-a.js', 'pair-b.js', 'pair-c.js'],
     ][index];
   },
 };
