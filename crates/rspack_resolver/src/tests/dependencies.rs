@@ -1,9 +1,8 @@
 //! https://github.com/webpack/enhanced-resolve/blob/main/test/dependencies.test.js
 
-// Warm-cache calls must report the same missing_dependencies as the cold path so that
-// webpack/rspack watchers can track non-existent node_modules dirs across multiple resolves.
+// Cold and warm lookups must track both missing paths and files blocking node_modules.
 #[cfg(not(target_os = "windows"))]
-mod warm_cache_missing_dependencies {
+mod warm_cache_dependencies {
   use camino::Utf8PathBuf as PathBuf;
 
   use super::super::memory_fs::MemoryFS;
@@ -19,7 +18,7 @@ mod warm_cache_missing_dependencies {
   }
 
   #[tokio::test]
-  async fn node_modules_missing_deps_same_on_warm_cache() {
+  async fn node_modules_deps_same_on_warm_cache() {
     let resolver = ResolverGeneric::<MemoryFS>::new_with_file_system(
       file_system(),
       ResolveOptions {
@@ -42,20 +41,15 @@ mod warm_cache_missing_dependencies {
 
     assert_eq!(cold.map(|r| r.full_path()), warm.map(|r| r.full_path()));
 
-    assert_eq!(
-      ctx_cold.missing_dependencies, ctx_warm.missing_dependencies,
-      "cold: {:?}\nwarm: {:?}",
-      ctx_cold.missing_dependencies, ctx_warm.missing_dependencies,
-    );
+    assert_eq!(ctx_cold.file_dependencies, ctx_warm.file_dependencies);
+    assert_eq!(ctx_cold.missing_dependencies, ctx_warm.missing_dependencies);
 
-    // Replacing either candidate with a directory can change resolution.
-    for dir in ["/a/b/c/node_modules", "/a/b/node_modules"] {
-      assert!(
-        ctx_warm
-          .missing_dependencies
-          .contains(&PathBuf::from(dir).into())
-      );
-    }
+    let file = PathBuf::from("/a/b/c/node_modules").into();
+    let missing = PathBuf::from("/a/b/node_modules").into();
+    assert!(ctx_warm.file_dependencies.contains(&file));
+    assert!(!ctx_warm.missing_dependencies.contains(&file));
+    assert!(ctx_warm.missing_dependencies.contains(&missing));
+    assert!(!ctx_warm.file_dependencies.contains(&missing));
   }
 }
 

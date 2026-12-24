@@ -368,18 +368,13 @@ impl CachedPathImpl {
       let _ = self.node_modules.set(Arc::downgrade(&path.0));
       path
     };
-    if child
-      .meta(cache.fs.as_ref())
-      .await
-      .is_some_and(|meta| meta.is_dir)
-    {
-      Some(child)
-    } else {
-      // A missing directory or a file in its place can become a closer
-      // module directory. Track it on cold and warm lookups alike.
-      ctx.add_missing_dependency(child.as_ref());
-      None
+    match child.meta(cache.fs.as_ref()).await {
+      Some(meta) if meta.is_dir => return Some(child),
+      // An existence check alone misses a file being replaced by a directory.
+      Some(_) => ctx.add_file_dependency(child.as_ref()),
+      None => ctx.add_missing_dependency(child.as_ref()),
     }
+    None
   }
 
   /// Find package.json of a path by traversing parent directories.
