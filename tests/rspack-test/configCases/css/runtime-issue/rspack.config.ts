@@ -22,7 +22,6 @@ export default defineConfig({
   optimization: {
     splitChunks: {
       chunks: 'all',
-      minSize: 10000,
       cacheGroups: {
         common: {
           name: false,

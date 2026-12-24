@@ -30,13 +30,13 @@ Rspack ships with two default cache groups:
 In production mode, the default splitting conditions are:
 
 - The new chunk can be shared by multiple chunks, or it contains modules from `node_modules`.
-- The new chunk is at least 20,000 bytes, based on module sizes before minification and gzip compression.
+- The minimum size is 0 bytes for CSS and 20,000 bytes for other source types, measured before minification and gzip compression.
 - On-demand loading requires no more than 30 parallel requests.
 - Initial loading requires no more than 30 parallel requests.
 
 When trying to fulfill the last two conditions, bigger chunks are preferred.
 
-In other modes, the default [`minSize`](#splitchunksminsize) is `10000` bytes, and both [`maxAsyncRequests`](#splitchunksmaxasyncrequests) and [`maxInitialRequests`](#splitchunksmaxinitialrequests) default to `Infinity` (no limit).
+In other modes, the default [`minSize`](#splitchunksminsize) is `0` for CSS and `10000` bytes for other source types, and both [`maxAsyncRequests`](#splitchunksmaxasyncrequests) and [`maxInitialRequests`](#splitchunksmaxinitialrequests) default to `Infinity` (no limit).
 
 ## Examples
 
@@ -74,7 +74,7 @@ export default {
       chunks: 'async',
       dedupDepth: 1,
       minChunks: 1,
-      minSize: 20000,
+      minSize: { javascript: 20000, css: 0, unknown: 20000 },
       maxAsyncRequests: 30,
       maxInitialRequests: 30,
       cacheGroups: {
@@ -939,7 +939,7 @@ A cache group's explicit `minRemainingSize` takes precedence over its own `minSi
 ### splitChunks.minSize
 
 - **Type:** `number | Record<string, number>`
-- **Default:** `20000` in production and `10000` in others (when not explicitly configured, `css` and `css/mini-extract` default to `0` to avoid duplicating shared stylesheets)
+- **Default:** `0` for `css` and `css/mini-extract`. Other source types default to `20000` in production and `10000` otherwise.
 
 Sets the minimum size of the modules to extract, in bytes. A numeric value applies the same threshold to each source type in [`defaultSizeTypes`](#splitchunksdefaultsizetypes). For example, set the threshold to 100KB:
 

@@ -9,9 +9,4 @@ export default defineConfig({
       import: ['./index-two.js'],
     },
   },
-  optimization: {
-    splitChunks: {
-      minSize: 20000,
-    },
-  },
 });

@@ -30,11 +30,11 @@ Rspack 默认提供两个缓存组：
 在生产模式下，Rspack 默认按以下条件拆分 chunk：
 
 - 拆分出的 chunk 可供多个 chunk 共享，或者包含来自 `node_modules` 的模块。
-- 拆分出的 chunk 体积至少为 20,000 字节，按代码压缩和 gzip 压缩前的模块体积计算。
+- CSS 的最小体积为 0 字节，其他类型为 20,000 字节，按代码压缩和 gzip 压缩前的模块体积计算。
 - 按需加载时，并行请求数不超过 30。
 - 初始加载时，并行请求数不超过 30。
 
-在其他模式下，[`minSize`](#splitchunksminsize) 默认为 `10000` 字节，[`maxAsyncRequests`](#splitchunksmaxasyncrequests) 和 [`maxInitialRequests`](#splitchunksmaxinitialrequests) 均默认为 `Infinity`（不限制请求数量）。
+在其他模式下，CSS 的 [`minSize`](#splitchunksminsize) 默认为 `0`，其他类型默认为 `10000` 字节，[`maxAsyncRequests`](#splitchunksmaxasyncrequests) 和 [`maxInitialRequests`](#splitchunksmaxinitialrequests) 均默认为 `Infinity`（不限制请求数量）。
 
 ## 示例
 
@@ -72,7 +72,7 @@ export default {
       chunks: 'async',
       dedupDepth: 1,
       minChunks: 1,
-      minSize: 20000,
+      minSize: { javascript: 20000, css: 0, unknown: 20000 },
       maxAsyncRequests: 30,
       maxInitialRequests: 30,
       cacheGroups: {
@@ -937,7 +937,7 @@ export default {
 ### splitChunks.minSize
 
 - **类型：** `number | Record<string, number>`
-- **默认值：** 生产环境下为 `20000`，其余模式下为 `10000`（当未显式配置 `minSize` 时，`css` 与 `css/mini-extract` 默认按 `0` 处理以避免重复打包共享样式）
+- **默认值：** `css` 和 `css/mini-extract` 默认为 `0`。其他类型在生产模式下默认为 `20000`，其余模式下默认为 `10000`。
 
 设置待抽离模块的最小体积，单位为字节。设为数字时，同一阈值会分别应用于 [`defaultSizeTypes`](#splitchunksdefaultsizetypes) 中的各个 source type。例如，将阈值设为 100KB：
 

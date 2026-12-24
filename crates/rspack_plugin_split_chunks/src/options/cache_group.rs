@@ -30,7 +30,6 @@ pub struct CacheGroup {
   pub name: ChunkNameGetter,
   pub priority: f64,
   pub min_size: SplitChunkSizes,
-  pub default_css_min_size: bool,
   pub min_size_reduction: SplitChunkSizes,
   pub min_remaining_size: SplitChunkSizes,
   pub enforce_size_threshold: SplitChunkSizes,

@@ -4,7 +4,6 @@ import {
   type RawCssExtractPluginOption,
 } from '@rspack/binding';
 import type { Compilation, Compiler, LiteralUnion } from '../..';
-import { registerSplitChunksZeroMinSizeType } from '../../util/SplitChunkSize';
 import { MODULE_TYPE } from './loader';
 import {
   type CssExtractPluginContext,
@@ -60,7 +59,6 @@ export class CssExtractRspackPlugin {
       ) {
         /** @type {string[]} */
         splitChunks.defaultSizeTypes!.push(MODULE_TYPE);
-        registerSplitChunksZeroMinSizeType(compiler.options, MODULE_TYPE);
       }
     }
 
