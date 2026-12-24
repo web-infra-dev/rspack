@@ -1,14 +1,21 @@
 mod asset_files;
 
-use std::{cmp::Ordering, fmt::Debug};
+use std::{
+  borrow::Cow,
+  cmp::Ordering,
+  fmt::{Debug, Write as _},
+  sync::Arc,
+};
 
 use itertools::Itertools;
 use rayon::prelude::*;
 use rspack_collections::IdentifierSet;
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
+use rspack_intern::Atom;
 use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use smallvec::SmallVec;
 use ustr::Ustr;
 
 pub(crate) use self::asset_files::ChunkFileLookup;
@@ -95,6 +102,63 @@ impl ChunkSplitData {
   }
 }
 
+/// Copy the atom handles only when appending to a shared reason.
+#[derive(Debug, Clone)]
+struct SplitChunkGroup {
+  key: Atom,
+  name: Option<Atom>,
+}
+
+/// A reused chunk can accumulate several groups. Parts created by maxSize
+/// share the same group list until a later split adds another group.
+#[derive(Debug, Clone)]
+pub struct ChunkReason {
+  summary: &'static str,
+  groups: Option<Arc<SmallVec<[SplitChunkGroup; 1]>>>,
+}
+
+impl From<&'static str> for ChunkReason {
+  fn from(summary: &'static str) -> Self {
+    Self {
+      summary,
+      groups: None,
+    }
+  }
+}
+
+impl ChunkReason {
+  pub fn add_split_group(&mut self, key: &str, name: Option<&str>) {
+    Arc::make_mut(self.groups.get_or_insert_default()).push(SplitChunkGroup {
+      key: key.into(),
+      name: name.map(Atom::from),
+    });
+  }
+
+  fn message(&self) -> Cow<'_, str> {
+    let Some(groups) = &self.groups else {
+      return self.summary.into();
+    };
+    let capacity = groups.iter().fold(self.summary.len(), |len, group| {
+      len
+        + " (cache group: )".len()
+        + group.key.len()
+        + group
+          .name
+          .as_ref()
+          .map_or(0, |name| " (name: )".len() + name.len())
+    });
+    let mut text = String::with_capacity(capacity);
+    text.push_str(self.summary);
+    for group in groups.iter() {
+      write!(text, " (cache group: {})", group.key).expect("infallible write to String");
+      if let Some(name) = &group.name {
+        write!(text, " (name: {name})").expect("infallible write to String");
+      }
+    }
+    text.into()
+  }
+}
+
 #[derive(Debug, Clone)]
 pub struct Chunk {
   ukey: ChunkUkey,
@@ -112,7 +176,7 @@ pub struct Chunk {
   runtime: RuntimeSpec,
   files: HashSet<String>,
   auxiliary_files: HashSet<String>,
-  chunk_reason: Option<String>,
+  chunk_reason: Option<ChunkReason>,
   rendered: bool,
 }
 
@@ -237,11 +301,15 @@ impl Chunk {
     self.auxiliary_files.remove(auxiliary_file)
   }
 
-  pub fn chunk_reason(&self) -> Option<&str> {
-    self.chunk_reason.as_deref()
+  pub fn chunk_reason(&self) -> Option<Cow<'_, str>> {
+    self.chunk_reason.as_ref().map(ChunkReason::message)
   }
 
-  pub fn chunk_reason_mut(&mut self) -> &mut Option<String> {
+  pub fn copy_chunk_reason_from(&mut self, other: &Self) {
+    self.chunk_reason.clone_from(&other.chunk_reason);
+  }
+
+  pub fn chunk_reason_mut(&mut self) -> &mut Option<ChunkReason> {
     &mut self.chunk_reason
   }
 

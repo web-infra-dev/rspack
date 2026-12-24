@@ -705,7 +705,7 @@ impl SplitChunksPlugin {
             new_part,
             &mut compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
           );
-          *new_part.chunk_reason_mut() = chunk.chunk_reason().map(ToString::to_string);
+          new_part.copy_chunk_reason_from(chunk);
           if chunk.filename_template().is_some() {
             new_part.set_filename_template(chunk.filename_template().cloned());
           }

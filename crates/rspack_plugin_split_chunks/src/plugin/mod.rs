@@ -579,10 +579,7 @@ impl SplitChunksPlugin {
           .chunk_by_ukey
           .expect_get_mut(&new_chunk);
         if let Some(chunk_reason) = new_chunk_mut.chunk_reason_mut() {
-          chunk_reason.push_str(&format!(" (cache group: {})", cache_group.key.as_str()));
-          if let Some(chunk_name) = &module_group.chunk_name {
-            chunk_reason.push_str(&format!(" (name: {chunk_name})"));
-          }
+          chunk_reason.add_split_group(&cache_group.key, module_group.chunk_name.as_deref());
         }
         if let Some(filename) = &cache_group.filename {
           new_chunk_mut.set_filename_template(Some(filename.clone()));
