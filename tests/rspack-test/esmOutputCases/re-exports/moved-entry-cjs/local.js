@@ -1,3 +1,4 @@
 import * as ns from "./lib.cjs";
-export { ns };
-export const read = () => ns;
+import { other } from "./barrel.js";
+export { ns, other };
+export const read = () => ({ ns, other });

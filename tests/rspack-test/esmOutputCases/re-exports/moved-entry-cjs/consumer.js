@@ -1,2 +1,4 @@
 import * as ns from "./lib.cjs";
-export const readShared = () => ns;
+import { answer } from "./other.cjs";
+export * as otherAlias from "./other.cjs";
+export const readShared = () => ({ ns, answer });

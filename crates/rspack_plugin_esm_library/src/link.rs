@@ -928,11 +928,8 @@ impl EsmLibraryPlugin {
             }
 
             if let Some(UsedNameItem::Str(used_name)) = export_info.get_used_name(None, None) {
-              let plan = binding_resolver.resolve(
-                module_info_id,
-                vec![export_info.name().cloned().unwrap_or("".into())],
-                strict_esm_module,
-              );
+              let name = export_info.name().cloned().unwrap_or_default();
+              let plan = binding_resolver.resolve(module_info_id, vec![name], strict_esm_module);
               let Some(mut binding) = self.get_binding(
                 None,
                 &mut binding_resolver,
@@ -1875,8 +1872,8 @@ var {} = {{}};
     &self,
     concate_modules_map: &mut IdentifierIndexMap<ModuleInfo>,
     entry_module: ModuleIdentifier,
-    current_chunk: ChunkUkey,
-    entry_chunk: ChunkUkey,
+    chunk: ChunkUkey,
+    entry: ChunkUkey,
     link: &mut FxHashMap<ChunkUkey, ChunkLinkContext>,
     exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
     allow_rename: bool,
@@ -1892,7 +1889,7 @@ var {} = {{}};
         .expect("should have namespace name"),
       ModuleInfo::External(info) => {
         info.interop_default_access_used = true;
-        let chunk_link = link.get_mut_unwrap(&current_chunk);
+        let chunk_link = link.get_mut_unwrap(&chunk);
         let required_info = Self::add_require(
           info.module,
           None,
@@ -1903,14 +1900,7 @@ var {} = {{}};
         required_info.default_exported(&mut chunk_link.name_allocator)
       }
     };
-    self.add_entry_export(
-      current_chunk,
-      entry_chunk,
-      local,
-      "default".into(),
-      exports,
-      allow_rename,
-    );
+    self.add_entry_export(chunk, entry, local, "default".into(), exports, allow_rename);
   }
 
   fn add_entry_export(
@@ -2354,6 +2344,8 @@ var {} = {{}};
       .map(|chunk| (*chunk, Default::default()))
       .collect::<FxHashMap<ChunkUkey, IdentifierIndexMap<FxHashMap<Atom, Atom>>>>();
 
+    let mut scanned_chunks = FxHashSet::default();
+    let mut references = FxHashMap::default();
     // link entry direct exports
     for (entry_name, entrypoint_ukey) in compilation.build_chunk_graph_artifact.entrypoints.iter() {
       let entrypoint = compilation
@@ -2420,67 +2412,76 @@ var {} = {{}};
       if entries.len() > 1 && entries.iter().any(|&(_, chunk)| chunk != entry_chunk_ukey) {
         let mut owners = FxHashMap::default();
         let mut aliases = FxHashMap::default();
+        // Share ExternalInterop slots across aliases. The export registry still checks conflicts.
         let accessor = |p: &ConcatenationBindingPlan| match &p.target {
           ConcatenationBindingTarget::External(Some(UsedName::Normal(ids))) => {
-            ids.first().cloned().map(|id| (p.info_id, Either::Left(id)))
+            Some((p.info_id, Either::Left(ids.first().cloned())))
           }
+          ConcatenationBindingTarget::InteropDefault => Some((p.info_id, Either::Left(None))),
           ConcatenationBindingTarget::InteropNamespace(kind) => Some((
             p.info_id,
             Either::Right(matches!(kind, ConcatenationInterop::Namespace)),
           )),
           _ => None,
         };
-        let mut references = FxHashMap::default();
-        let chunks = entries.iter().map(|&(_, chunk)| chunk);
-        for chunk in chunks.collect::<FxIndexSet<_>>() {
+        let strict_esm = |id: &ModuleIdentifier| {
+          let m = module_graph
+            .module_by_identifier(id)
+            .expect("should have module");
+          m.build_meta().strict_esm_module()
+        };
+        for &(_, chunk) in entries.iter().filter(|(_, c)| scanned_chunks.insert(*c)) {
           for m in &link[&chunk].hoisted_modules {
+            let strict = strict_esm(m);
             let codegen = compilation.code_generation_results.get_one(m);
             let scope = codegen
               .data()
               .get::<CodeGenerationDataConcatenationScopeOutput>()
               .expect("should have scope output");
             for (id, refs) in scope.refs() {
-              *references.entry((chunk, *id)).or_insert(false) |=
-                refs.values().any(|r| r.ids.is_empty());
+              for r in refs.values() {
+                let plan = binding_resolver.resolve(id, r.ids.clone(), strict);
+                if !binding_resolver.module_to_info_map[&plan.info_id].is_external() {
+                  continue;
+                }
+                let ns = matches!(plan.target, ConcatenationBindingTarget::InteropNamespace(_));
+                *references.entry((chunk, plan.info_id)).or_insert(false) |= ns;
+              }
             }
           }
         }
         let info = binding_resolver.context.exports_info_artifact;
         for &(module, chunk) in &entries {
-          let m = module_graph
-            .module_by_identifier(&module)
-            .expect("should have module");
-          let strict = m.build_meta().strict_esm_module();
+          let strict = strict_esm(&module);
           for (name, export) in info.get_exports_info_data(&module).exports().iter() {
             if matches!(export.provided(), Some(ExportProvided::NotProvided)) {
               continue;
             }
             let plan = binding_resolver.resolve(&module, vec![name.clone()], strict);
             if binding_resolver.module_to_info_map[&plan.info_id].is_external() {
-              // A namespace use materializes the object whose identity must be preserved.
-              let used = references.get(&(chunk, plan.info_id)).copied();
-              let key = (plan.info_id, name.clone());
-              let owner = owners.entry(key).or_insert((None, entry_chunk_ukey));
-              if (used, chunk != entry_chunk_ukey) > (owner.0, owner.1 != entry_chunk_ukey) {
-                *owner = (used, chunk);
-              }
-              if used.is_some()
-                && let Some(key) = accessor(&plan)
-              {
-                aliases.entry(key).or_insert(chunk);
+              let rank = |c| (references.get(&(c, plan.info_id)), c != entry_chunk_ukey);
+              let prefer = |owner: &mut ChunkUkey| {
+                if rank(chunk) > rank(*owner) {
+                  *owner = chunk;
+                }
+              };
+              prefer(owners.entry((plan.info_id, name.clone())).or_insert(chunk));
+              if let Some(key) = accessor(&plan) {
+                prefer(aliases.entry(key).or_insert(chunk));
               }
             }
             bindings.insert((module, name.clone()), (plan, chunk));
           }
         }
         for ((_, name), (plan, chunk)) in &mut bindings {
-          if let Some(&(used, owner)) = owners.get(&(plan.info_id, name.clone())) {
-            *chunk = owner;
-            if used.is_none()
-              && let Some(alias) = accessor(plan).and_then(|k| aliases.get(&k))
-            {
-              *chunk = *alias;
-            }
+          if let Some(&owner) = owners.get(&(plan.info_id, name.clone())) {
+            // Keep a locally observed namespace. A property reference alone
+            // does not materialize the namespace for a re-export.
+            *chunk = match accessor(plan) {
+              Some((id, Either::Right(_))) if references.get(&(owner, id)) == Some(&true) => owner,
+              Some(key) => aliases[&key],
+              None => owner,
+            };
           }
         }
       }
@@ -2889,6 +2890,7 @@ var {} = {{}};
           .get::<CodeGenerationDataConcatenationScopeOutput>()
           .expect("should have concatenation scope output for scope hoisted module");
 
+        let strict = module.build_meta().strict_esm_module();
         for (ref_module, all_refs) in concatenation_scope_output.refs() {
           // import all atoms from ref_module
           for (ref_string, options) in all_refs.iter() {
@@ -2896,11 +2898,7 @@ var {} = {{}};
               continue;
             }
 
-            let plan = binding_resolver.resolve(
-              ref_module,
-              options.ids.clone(),
-              module.build_meta().strict_esm_module(),
-            );
+            let plan = binding_resolver.resolve(ref_module, options.ids.clone(), strict);
             let Some(binding) = self.get_binding(
               Some(*m),
               binding_resolver,

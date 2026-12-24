@@ -6,10 +6,8 @@ export { local as ns };
 local.default.value = 100;
 
 it("should forward CommonJS exports from the chunk containing the entry", async () => {
-  const main = await import(/* webpackIgnore: true */ "./main.mjs");
-  const reversed = await import(/* webpackIgnore: true */ "./reversed.mjs");
-
-  for (const mod of [main, reversed]) {
+  for (const file of ["./main.mjs", "./reversed.mjs"]) {
+    const mod = await import(/* webpackIgnore: true */ file);
     expect(mod.value).toBe(42);
     expect(mod.object.value).toBe(100);
     expect(mod.ns).toBe(local);
@@ -20,8 +18,9 @@ it("should forward CommonJS exports from the chunk containing the entry", async 
   expect(other.answer).toBe(43);
   expect(other.default.answer).toBe(43);
   const entry = await import(/* webpackIgnore: true */ "./local.mjs");
-  expect(entry.ns).toBe(entry.read());
-  await expect(
-    import(/* webpackIgnore: true */ "./guarded.mjs")
-  ).rejects.toThrow("guarded entry only");
+  expect(entry.ns).toBe(entry.read().ns);
+  expect(entry.other).toBe(entry.read().other);
+  expect(entry.otherAlias).toBe(entry.read().other);
+  const guarded = import(/* webpackIgnore: true */ "./guarded.mjs");
+  await expect(guarded).rejects.toThrow("guarded entry only");
 });

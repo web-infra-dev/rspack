@@ -1,1 +1,1 @@
-exports.answer = 43;
+Object.defineProperty(exports, "answer", { get: () => 43 });
