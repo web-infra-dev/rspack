@@ -17,6 +17,24 @@ it("should preserve inherited conditions and avoid deduplicating external @impor
 	).toContain(
 		'@import url("https://example.com/layered.css") layer(outer.inner) supports((display: grid) and (display: flex));'
 	);
+	expect(css).toMatch(
+		/@import url\("https:\/\/example\.com\/layered-anon-inner\.css"\) layer\(outer\.rspack-anonymous-[0-9a-f]+\) supports\(display: grid\);/
+	);
+	const anonOuterMatch = css.match(
+		/@layer (rspack-anonymous-[0-9a-f]+)\s*\{\s*\.anonymous-layered\s*\{/
+	);
+	expect(anonOuterMatch).not.toBeNull();
+	const anonOuter = anonOuterMatch[1];
+	expect(css).toContain(
+		`@import url("https://example.com/anon-layered-inner.css") layer(${anonOuter}.inner);`
+	);
+	const anonInnerMatch = css.match(
+		new RegExp(
+			`@import url\\("https://example\\.com/anon-layered-anon\\.css"\\) layer\\(${anonOuter}\\.(rspack-anonymous-[0-9a-f]+)\\);`
+		)
+	);
+	expect(anonInnerMatch).not.toBeNull();
+	expect(anonInnerMatch[1]).not.toBe(anonOuter);
 });
 
 it("should intersect nested media query syntax properly in CSS chunks", () => {

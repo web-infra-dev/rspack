@@ -1,7 +1,0 @@
-@import "./shared.css";
-@import "./nested-print.css" print;
-@import url("https://example.com/layer-a-external.css");
-
-.layer-a {
-  color: blue !important;
-}

@@ -1,8 +1,0 @@
-@import "./layer-a.css" layer;
-@import "./layer-b.css" layer;
-@import "./layer-print.css" layer print;
-@import "./print-outer.css" print;
-
-.entry {
-  color: black;
-}
