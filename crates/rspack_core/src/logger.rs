@@ -12,6 +12,22 @@ use std::{
 use dashmap::DashMap;
 use rustc_hash::FxHasher;
 
+/// A compilation log that can be rendered more than once by Stats.
+#[derive(Clone)]
+pub struct DeferredLogMessage(Arc<dyn Fn() -> String + Send + Sync>);
+
+impl DeferredLogMessage {
+  pub fn render(&self) -> String {
+    (self.0)()
+  }
+}
+
+impl fmt::Debug for DeferredLogMessage {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    self.render().fmt(f)
+  }
+}
+
 #[derive(Debug, Clone)]
 pub enum LogType {
   Error {
@@ -30,6 +46,9 @@ pub enum LogType {
   },
   Debug {
     message: String,
+  },
+  DeferredDebug {
+    message: DeferredLogMessage,
   },
   Trace {
     message: String,
@@ -71,7 +90,7 @@ impl LogType {
       LogType::Warn { .. } => 1 << 1,
       LogType::Info { .. } => 1 << 2,
       LogType::Log { .. } => 1 << 3,
-      LogType::Debug { .. } => 1 << 4,
+      LogType::Debug { .. } | LogType::DeferredDebug { .. } => 1 << 4,
       LogType::Trace { .. } => 1 << 5,
       LogType::Group { .. } => 1 << 6,
       LogType::GroupCollapsed { .. } => 1 << 7,
@@ -305,6 +324,7 @@ impl InfrastructureLogSink for PrintlnInfrastructureLogSink {
       | LogType::Log { message }
       | LogType::Debug { message }
       | LogType::Trace { message, .. } => println!("[{name}] {message}"),
+      LogType::DeferredDebug { message } => println!("[{name}] {}", message.render()),
       LogType::Group { message } | LogType::GroupCollapsed { message } => {
         println!("[{name}] {message}")
       }
@@ -385,6 +405,13 @@ impl fmt::Debug for CompilationLogger {
 }
 
 impl CompilationLogger {
+  /// Capture only the facts needed for the message, never the compilation itself.
+  pub fn debug_lazy(&self, render: impl Fn() -> String + Send + Sync + 'static) {
+    self.raw(LogType::DeferredDebug {
+      message: DeferredLogMessage(Arc::new(render)),
+    });
+  }
+
   pub fn new(name: impl Into<Arc<str>>, logging: CompilationLogging) -> Self {
     Self {
       logging,

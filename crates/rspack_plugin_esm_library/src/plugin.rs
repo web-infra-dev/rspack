@@ -11,11 +11,10 @@ use rspack_core::{
   CompilationParams, CompilationProcessAssets, CompilationRuntimeRequirementInTree,
   CompilerCompilation, ConcatenatedModuleInfo, ConcatenationScope, DependenciesBlock,
   DependencyType, ExportsInfoArtifact, ExternalModule, ExternalModuleInfo, GetTargetResult,
-  JavascriptParserUrl, Logger, Module, ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier,
-  ModuleInfo, ModuleType, NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser,
-  ParserAndGenerator, ParserOptions, Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate,
-  RuntimeGlobals, RuntimeModule, SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target,
-  is_esm_dep_like,
+  JavascriptParserUrl, Module, ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleInfo,
+  ModuleType, NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser, ParserAndGenerator,
+  ParserOptions, Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
+  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target, is_esm_dep_like,
   rspack_sources::{ReplaceSource, Source},
 };
 use rspack_error::{Diagnostic, Result};
@@ -122,14 +121,13 @@ impl EsmLibraryPlugin {
     for (idx, (module_identifier, module)) in modules.into_iter().enumerate() {
       // make sure all exports are provided
       let mut should_scope_hoisting = true;
+      let id = *module_identifier;
 
       if let Some(reason) = module.get_concatenation_bailout_reason(
         module_graph,
         &compilation.build_chunk_graph_artifact.chunk_graph,
       ) {
-        logger.debug(format!(
-          "module {module_identifier} has bailout reason: {reason}",
-        ));
+        logger.debug_lazy(move || format!("module {id} has bailout reason: {reason}"));
         should_scope_hoisting = false;
       }
       // TODO: support config to disable scope hoisting for non strict module
@@ -154,9 +152,7 @@ impl EsmLibraryPlugin {
             )
         })
       {
-        logger.debug(format!(
-          "module {module_identifier} is referenced by non esm dependency"
-        ));
+        logger.debug_lazy(move || format!("module {id} is referenced by non esm dependency"));
         should_scope_hoisting = false;
       }
 
@@ -175,9 +171,7 @@ impl EsmLibraryPlugin {
             )
         })
       {
-        logger.debug(format!(
-          "module {module_identifier} contains a deferred esm dependency"
-        ));
+        logger.debug_lazy(move || format!("module {id} contains a deferred esm dependency"));
         should_scope_hoisting = false;
       }
 
@@ -194,13 +188,12 @@ impl EsmLibraryPlugin {
                 Some(GetTargetResult::Target(_))
               )
           })
+          .map(|export| export.name().cloned())
           .collect::<Vec<_>>();
 
         if !unknown_exports.is_empty() {
-          logger.debug(format!(
-            "module {module_identifier} has unknown reexport: {:?}",
-            unknown_exports.iter().map(|e| e.name()).collect::<Vec<_>>()
-          ));
+          logger
+            .debug_lazy(move || format!("module {id} has unknown reexport: {unknown_exports:?}"));
           should_scope_hoisting = false;
         }
       }

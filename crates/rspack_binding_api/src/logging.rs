@@ -40,6 +40,7 @@ impl From<(Arc<str>, LogType)> for JsLog {
       LogType::Info { message } => ("info", vec![Either::A(message)], None),
       LogType::Log { message } => ("log", vec![Either::A(message)], None),
       LogType::Debug { message } => ("debug", vec![Either::A(message)], None),
+      LogType::DeferredDebug { message } => ("debug", vec![Either::A(message.render())], None),
       LogType::Trace { message, trace } => ("trace", vec![Either::A(message)], Some(trace)),
       LogType::Group { message } => ("group", vec![Either::A(message)], None),
       LogType::GroupCollapsed { message } => ("groupCollapsed", vec![Either::A(message)], None),
