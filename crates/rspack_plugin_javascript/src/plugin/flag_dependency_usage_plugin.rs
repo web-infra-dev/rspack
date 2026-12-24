@@ -76,10 +76,6 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
   }
 
   async fn apply(&mut self) {
-    let side_effects_state_artifact = self
-      .build_module_graph_artifact
-      .side_effects_state_artifact
-      .clone();
     let mut module_graph = self.build_module_graph_artifact.get_module_graph_mut();
     self.exports_info_artifact.reset_all_exports_info_used();
 
@@ -155,7 +151,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
           |dependencies, (block_id, runtime, force_side_effects)| {
             self.collect_module_tasks(
               module_graph,
-              &side_effects_state_artifact,
+              &self.build_module_graph_artifact.side_effects_state_artifact,
               block_id,
               &runtime,
               force_side_effects,
