@@ -370,9 +370,10 @@ impl ModuleToLazyMake {
       return;
     }
     match self.modules.get_mut(&module) {
-      Some(state) => {
-        merge_forwarded_ids(&mut state.forwarded_ids, &ids);
-      }
+      Some(state) => match (&mut state.forwarded_ids, ids) {
+        (ForwardedIdSet::IdSet(current), ForwardedIdSet::IdSet(ids)) => current.extend(ids),
+        (current, _) => *current = ForwardedIdSet::All,
+      },
       None => {
         self.modules.insert(
           module,
