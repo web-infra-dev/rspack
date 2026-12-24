@@ -1,0 +1,5 @@
+@import "./leaf.module.css" (min-width: 600px);
+
+.shared {
+  color: coral;
+}

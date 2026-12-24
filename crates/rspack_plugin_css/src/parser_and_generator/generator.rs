@@ -683,11 +683,12 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
   }
 
   fn css_text_expr_with_imports(&mut self) -> Result<String> {
-    let has_css_imports = self
-      .module
-      .get_dependencies()
-      .iter()
-      .any(|dependency| matches!(dependency.dependency_type(), DependencyType::CssImport));
+    let has_css_imports = self.module.get_dependencies().iter().any(|dependency| {
+      matches!(
+        dependency.dependency_type(),
+        DependencyType::CssImport | DependencyType::CssIcssImport
+      )
+    });
     let render_conditions = self
       .css_build_info
       .render_conditions()
@@ -741,15 +742,8 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     builder: &mut CssSourceBuilder,
   ) -> Result<()> {
     let module = self.module;
-    walker.walk_css_imports(
-      &mut CssSourceSink {
-        generator: self,
-        builder,
-        builders: Vec::new(),
-      },
-      module,
-      true,
-    )
+    let mut sink = CssSourceSink::new(self, builder);
+    walker.walk_css_imports(&mut sink, module, true)
   }
 
   fn css_text_expr(
@@ -1419,45 +1413,87 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
   }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CssConditionScope {
+  condition: CssModuleRenderCondition,
+  anonymous_layer_id: Option<u32>,
+}
+
+fn css_module_unconditional_identifier(module: &dyn Module) -> ModuleIdentifier {
+  let identifier = module.identifier();
+  let Some(conditions_key) = module
+    .build_info()
+    .css
+    .as_deref()
+    .and_then(|css| css_module_render_conditions_identifier(css.render_conditions()))
+  else {
+    return identifier;
+  };
+  let id = identifier.as_str();
+  let (rest, layer_suffix) = if let Some(layer) = module.get_layer()
+    && let Some(prefix) = id
+      .strip_suffix(layer.as_str())
+      .and_then(|rest| rest.strip_suffix('|'))
+  {
+    (prefix, &id[prefix.len()..])
+  } else {
+    (id, "")
+  };
+  let (rest, export_type_suffix) = if let Some(export_type) = css_module_export_type(module)
+    && let Some(prefix) = rest
+      .strip_suffix(match export_type {
+        CssExportType::Link => "link",
+        CssExportType::Text => "text",
+        CssExportType::CssStyleSheet => "css-style-sheet",
+        CssExportType::Style => "style",
+      })
+      .and_then(|rest| rest.strip_suffix("|css-export-type|"))
+  {
+    (prefix, &rest[prefix.len()..])
+  } else {
+    (rest, "")
+  };
+  let Some(base) = rest
+    .strip_suffix(conditions_key.as_str())
+    .and_then(|rest| rest.strip_suffix("|css-render-conditions|"))
+  else {
+    return identifier;
+  };
+  ModuleIdentifier::from(concat_string!(base, export_type_suffix, layer_suffix))
+}
+
 struct CssSourceSink<'v, 'a, 'g> {
   generator: &'v mut CssModuleGenerator<'a, 'g>,
   builder: &'v mut CssSourceBuilder,
   builders: Vec<CssSourceBuilder>,
+  conditions: Vec<CssConditionScope>,
+  next_anonymous_layer_id: u32,
+  active_modules: Vec<ModuleIdentifier>,
+  emitted: HashSet<(ModuleIdentifier, Vec<CssConditionScope>)>,
 }
 
-impl CssSourceSink<'_, '_, '_> {
+impl<'g> CssSourceSink<'_, '_, 'g> {
+  fn new<'v, 'a>(
+    generator: &'v mut CssModuleGenerator<'a, 'g>,
+    builder: &'v mut CssSourceBuilder,
+  ) -> CssSourceSink<'v, 'a, 'g> {
+    let root_id = css_module_unconditional_identifier(generator.module);
+    CssSourceSink {
+      generator,
+      builder,
+      builders: Vec::new(),
+      conditions: Vec::new(),
+      next_anonymous_layer_id: 0,
+      active_modules: vec![root_id],
+      emitted: HashSet::default(),
+    }
+  }
+
   fn current_builder(&mut self) -> &mut CssSourceBuilder {
     self.builders.last_mut().unwrap_or(self.builder)
   }
-}
 
-impl<'g> CssModuleGraphSink<'g> for CssSourceSink<'_, '_, 'g> {
-  type ExportValue = ();
-  type State = bool;
-
-  fn enter_import(
-    &mut self,
-    _walker: &mut CssModuleGraphWalker<'g>,
-    dependency: &'g CssImportDependency,
-    module: &'g dyn Module,
-    _include_import_sources: bool,
-  ) -> Result<Option<Self::State>> {
-    if module.build_result().source.is_none() {
-      return Ok(None);
-    }
-    let pushed = !dependency.render_condition().is_empty();
-    if pushed {
-      self.builders.push(CssSourceBuilder::new(false));
-    }
-    Ok(Some(pushed))
-  }
-
-  fn leave_import(
-    &mut self,
-    dependency: &'g CssImportDependency,
-    module: &'g dyn Module,
-    pushed: bool,
-  ) -> Result<()> {
+  fn push_module_source(&mut self, module: &'g dyn Module) -> Result<()> {
     let build_info = module.build_info();
     let css_build_info = build_info
       .css
@@ -1481,7 +1517,89 @@ impl<'g> CssModuleGraphSink<'g> for CssSourceSink<'_, '_, 'g> {
       }
       target.push_css_source(source, &[], css_build_info.has_charset);
     }
+    Ok(())
+  }
+}
+
+impl<'g> CssModuleGraphSink<'g> for CssSourceSink<'_, '_, 'g> {
+  type ExportValue = ();
+  type State = (&'g dyn Module, ModuleIdentifier, bool);
+
+  fn visit_icss_import(
+    &mut self,
+    walker: &mut CssModuleGraphWalker<'g>,
+    _import: &'g CssIcssImportDependency,
+    module: &'g dyn Module,
+    _requirements: CssExportRequirements,
+    _follow_self_imports: bool,
+  ) -> Result<Self::ExportValue> {
+    let Some(module) = walker
+      .unwrap_concatenated_module(module)
+      .filter(|module| module.build_result().source.is_some())
+    else {
+      return Ok(());
+    };
+    let identifier = module.identifier();
+    let canonical_id = css_module_unconditional_identifier(module);
+    if walker.is_active_import(&identifier)
+      || self.active_modules.contains(&canonical_id)
+      || !matches!(
+        css_module_export_type(module),
+        Some(CssExportType::Text | CssExportType::CssStyleSheet)
+      )
+      || !self.emitted.insert((canonical_id, self.conditions.clone()))
+    {
+      return Ok(());
+    }
+    self.active_modules.push(canonical_id);
+    let result = walker.walk_css_imports(self, module, true);
+    self.active_modules.pop();
+    result?;
+    self.push_module_source(module)
+  }
+
+  fn enter_import(
+    &mut self,
+    walker: &mut CssModuleGraphWalker<'g>,
+    dependency: &'g CssImportDependency,
+    module: &'g dyn Module,
+    _include_import_sources: bool,
+  ) -> Result<Option<Self::State>> {
+    let Some(module) = walker
+      .unwrap_concatenated_module(module)
+      .filter(|module| module.build_result().source.is_some())
+    else {
+      return Ok(None);
+    };
+    let canonical_id = css_module_unconditional_identifier(module);
+    self.active_modules.push(canonical_id);
+    let condition = dependency.render_condition();
+    let pushed = !condition.is_empty();
     if pushed {
+      let anonymous_layer_id = (condition.layer == Some(CssLayer::Anonymous)).then(|| {
+        self.next_anonymous_layer_id += 1;
+        self.next_anonymous_layer_id
+      });
+      self.conditions.push(CssConditionScope {
+        condition: condition.clone(),
+        anonymous_layer_id,
+      });
+      self.builders.push(CssSourceBuilder::new(false));
+    }
+    Ok(Some((module, canonical_id, pushed)))
+  }
+
+  fn leave_import(
+    &mut self,
+    dependency: &'g CssImportDependency,
+    _module: &'g dyn Module,
+    (module, canonical_id, pushed): (&'g dyn Module, ModuleIdentifier, bool),
+  ) -> Result<()> {
+    self.emitted.insert((canonical_id, self.conditions.clone()));
+    self.push_module_source(module)?;
+    self.active_modules.pop();
+    if pushed {
+      self.conditions.pop();
       let sub_builder = self
         .builders
         .pop()

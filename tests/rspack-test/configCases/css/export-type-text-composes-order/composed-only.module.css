@@ -1,0 +1,4 @@
+.composedOnly {
+  composes: x from "./x.module.css";
+  color: teal;
+}
