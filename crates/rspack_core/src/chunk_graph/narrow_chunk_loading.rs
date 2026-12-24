@@ -100,11 +100,10 @@ impl Compilation {
           roots.extend_from_slice(&info.shared_roots);
         }
         if chunks.len() > 1 && chunks.values().any(|mask| *mask == 0) {
-          let batches = imports.chunks(u64::BITS as usize);
-          // A large split chunk can exceed the shared cache. Keep misses
-          // across batches of this group without allocating for a single batch.
-          let mut overflow = (batches.len() > 1).then(IdentifierMap::default);
-          for batch in batches {
+          // Import bits can reach a module in different batches or at
+          // different depths in the same batch. Reuse misses in both cases.
+          let mut overflow = IdentifierMap::default();
+          for batch in imports.chunks(u64::BITS as usize) {
             collect(
               self,
               batch,
@@ -176,7 +175,7 @@ fn collect(
   shared_roots: &[ModuleIdentifier],
   mut chunks: FxIndexMap<ChunkUkey, u64>,
   edges: &[EdgeSlot],
-  overflow: &mut Option<IdentifierMap<SyncEdges>>,
+  overflow: &mut IdentifierMap<SyncEdges>,
   plans: &mut Vec<(AsyncDependenciesBlockId, Vec<ChunkUkey>)>,
 ) {
   let cg = &compilation.build_chunk_graph_artifact.chunk_graph;
@@ -222,17 +221,11 @@ fn collect(
       let (key, value) = slot.get_or_init(|| (module, sync_edges(compilation, module)));
       (*key == module).then_some(value)
     });
-    let uncached;
-    let result = if let Some(value) = cached {
-      value
-    } else if let Some(overflow) = overflow {
+    let result = cached.unwrap_or_else(|| {
       overflow
         .entry(module)
         .or_insert_with(|| sync_edges(compilation, module))
-    } else {
-      uncached = sync_edges(compilation, module);
-      &uncached
-    };
+    });
     let Some(children) = result else {
       fallback |= mask;
       continue;
