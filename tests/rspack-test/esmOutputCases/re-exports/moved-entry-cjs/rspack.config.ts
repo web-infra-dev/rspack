@@ -1,5 +1,7 @@
 import { defineConfig } from '@rspack/cli';
 
+const shared = /(?:index\.js|consumer\.js|other\.cjs)$/;
+
 export default defineConfig({
   entry: {
     // Keep the two forwarders in separate facades.
@@ -13,11 +15,7 @@ export default defineConfig({
     splitChunks: {
       cacheGroups: {
         dep: { test: /lib\.cjs$/, name: 'dep', enforce: true },
-        shared: {
-          test: /(?:index\.js|consumer\.js|other\.cjs)$/,
-          name: 'shared',
-          enforce: true,
-        },
+        shared: { test: shared, name: 'shared', enforce: true },
       },
     },
   },

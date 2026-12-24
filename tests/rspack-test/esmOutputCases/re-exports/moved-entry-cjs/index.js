@@ -1,4 +1,5 @@
 import * as local from "./lib.cjs";
+import * as sharedOther from "./other.cjs";
 
 export { value, default as object } from "./lib.cjs";
 export { local as ns };
@@ -15,6 +16,7 @@ it("should forward CommonJS exports from the chunk containing the entry", async 
   }
 
   const other = await import(/* webpackIgnore: true */ "./other.mjs");
+  expect(Reflect.get(sharedOther, "answer")).toBe(43);
   expect(other.answer).toBe(43);
   expect(other.default.answer).toBe(43);
   const entry = await import(/* webpackIgnore: true */ "./local.mjs");

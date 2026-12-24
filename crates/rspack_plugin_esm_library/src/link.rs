@@ -2345,7 +2345,7 @@ var {} = {{}};
       .collect::<FxHashMap<ChunkUkey, IdentifierIndexMap<FxHashMap<Atom, Atom>>>>();
 
     let mut scanned_chunks = FxHashSet::default();
-    let mut references = FxHashMap::default();
+    let mut references = FxHashMap::<_, IdentifierSet>::default();
     // link entry direct exports
     for (entry_name, entrypoint_ukey) in compilation.build_chunk_graph_artifact.entrypoints.iter() {
       let entrypoint = compilation
@@ -2406,8 +2406,8 @@ var {} = {{}};
         entries.push((entry_module, entry_module_chunk));
       }
 
-      // Only publishers can own an eager read. Prefer a publisher that actually
-      // uses the module, then a dependency that executes before the facade.
+      // Only publishers can own an eager read. Prefer one using the namespace,
+      // then a chunk using the module, then a dependency of the facade.
       let mut bindings = EntryBindings::default();
       if entries.len() > 1 && entries.iter().any(|&(_, chunk)| chunk != entry_chunk_ukey) {
         let mut owners = FxHashMap::default();
@@ -2425,9 +2425,7 @@ var {} = {{}};
           _ => None,
         };
         let strict_esm = |id: &ModuleIdentifier| {
-          let m = module_graph
-            .module_by_identifier(id)
-            .expect("should have module");
+          let m = module_graph.module_by_identifier(id).expect("known module");
           m.build_meta().strict_esm_module()
         };
         for &(_, chunk) in entries.iter().filter(|(_, c)| scanned_chunks.insert(*c)) {
@@ -2441,11 +2439,12 @@ var {} = {{}};
             for (id, refs) in scope.refs() {
               for r in refs.values() {
                 let plan = binding_resolver.resolve(id, r.ids.clone(), strict);
-                if !binding_resolver.module_to_info_map[&plan.info_id].is_external() {
-                  continue;
+                if binding_resolver.module_to_info_map[&plan.info_id].is_external() {
+                  let users = references.entry((chunk, plan.info_id)).or_default();
+                  if matches!(plan.target, ConcatenationBindingTarget::InteropNamespace(_)) {
+                    users.insert(*m);
+                  }
                 }
-                let ns = matches!(plan.target, ConcatenationBindingTarget::InteropNamespace(_));
-                *references.entry((chunk, plan.info_id)).or_insert(false) |= ns;
               }
             }
           }
@@ -2459,27 +2458,28 @@ var {} = {{}};
             }
             let plan = binding_resolver.resolve(&module, vec![name.clone()], strict);
             if binding_resolver.module_to_info_map[&plan.info_id].is_external() {
-              let rank = |c| (references.get(&(c, plan.info_id)), c != entry_chunk_ukey);
-              let prefer = |owner: &mut ChunkUkey| {
-                if rank(chunk) > rank(*owner) {
-                  *owner = chunk;
+              let users = references.get(&(chunk, plan.info_id));
+              let source = (users.map(|u| u.contains(&module)), chunk);
+              let prefer = |owner: &mut (Option<bool>, ChunkUkey)| {
+                if (source.0, chunk != entry_chunk_ukey) > (owner.0, owner.1 != entry_chunk_ukey) {
+                  *owner = source;
                 }
               };
-              prefer(owners.entry((plan.info_id, name.clone())).or_insert(chunk));
+              prefer(owners.entry((plan.info_id, name.clone())).or_insert(source));
               if let Some(key) = accessor(&plan) {
-                prefer(aliases.entry(key).or_insert(chunk));
+                prefer(aliases.entry(key).or_insert(source));
               }
             }
             bindings.insert((module, name.clone()), (plan, chunk));
           }
         }
         for ((_, name), (plan, chunk)) in &mut bindings {
-          if let Some(&owner) = owners.get(&(plan.info_id, name.clone())) {
+          if let Some(&(used, owner)) = owners.get(&(plan.info_id, name.clone())) {
             // Keep a locally observed namespace. A property reference alone
             // does not materialize the namespace for a re-export.
             *chunk = match accessor(plan) {
-              Some((id, Either::Right(_))) if references.get(&(owner, id)) == Some(&true) => owner,
-              Some(key) => aliases[&key],
+              Some((_, Either::Right(_))) if used == Some(true) => owner,
+              Some(key) => aliases[&key].1,
               None => owner,
             };
           }
