@@ -21,3 +21,10 @@
 .after {
 	color: blue;
 }
+
+.malformed {
+	@import "./ignored-block.css" {}
+	@import "./missing-after-block.css";
+}
+
+@import "./after-malformed.css";

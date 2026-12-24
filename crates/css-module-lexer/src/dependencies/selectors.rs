@@ -225,6 +225,27 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           self.block_nesting_level += 1;
         }
       }
+      Scope::AtImportInvalid { in_block } => {
+        let mut depth = 1u32;
+        while depth > 0 {
+          match stream.next(false).token.kind {
+            TokenKind::LeftCurlyBracket => depth += 1,
+            TokenKind::RightCurlyBracket => depth -= 1,
+            TokenKind::Eof => return None,
+            _ => {}
+          }
+        }
+        while self.balanced.pop(self.mode_data.as_mut()).is_some() {}
+        if in_block {
+          self.scope = Scope::InBlock;
+          self.set_scan_context(stream, ScanContext::BlockItem);
+        } else {
+          self.scope = Scope::TopLevel;
+          self.set_scan_context(stream, ScanContext::TopLevel);
+          self.is_next_rule_prelude = true;
+        }
+        return Some(());
+      }
       _ => return Some(()),
     }
     if self.mode_data.is_none() {

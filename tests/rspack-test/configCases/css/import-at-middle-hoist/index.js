@@ -29,4 +29,10 @@ it("should hoist top-level @import rules after other rules like css-loader", () 
 	expect(nestedStyles.a).toBeTruthy();
 	expect(nestedStyles.b).toBeTruthy();
 	expect(css).toContain('@import "./missing.css";');
+	expect(css).toContain('@import "./missing-after-block.css";');
+
+	const afterMalformedIdx = css.indexOf(".hoisted-after-malformed");
+	expect(afterMalformedIdx).toBeGreaterThan(localIdx);
+	expect(layerIdx).toBeGreaterThan(afterMalformedIdx);
+	expect(css).not.toContain('@import "./after-malformed.css"');
 });
