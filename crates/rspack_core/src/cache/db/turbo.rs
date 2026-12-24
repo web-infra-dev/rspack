@@ -1,5 +1,6 @@
 use std::{
   fmt,
+  fs::{File, TryLockError},
   hash::Hasher,
   time::{SystemTime, UNIX_EPOCH},
 };
@@ -187,6 +188,8 @@ pub struct TurboDatabase {
   base_path: Utf8PathBuf,
   path: Utf8PathBuf,
   readonly: bool,
+  // Keep the lock across reset and release it only after the database is dropped.
+  _lock: File,
 }
 
 // The pinned nightly emits duplicate drop symbols when creating a reflection
@@ -204,6 +207,11 @@ impl rspack_allocative::Allocative for TurboDatabase {
     visitor.visit_field(rspack_allocative::ident_key!(base_path), &self.base_path);
     visitor.visit_field(rspack_allocative::ident_key!(path), &self.path);
     visitor.visit_field(rspack_allocative::ident_key!(readonly), &self.readonly);
+    visitor.visit_field_with(
+      rspack_allocative::ident_key!(_lock),
+      std::mem::size_of_val(&self._lock),
+      |visitor| visitor.visit_opaque(&self._lock),
+    );
     visitor.exit();
   }
 }
@@ -220,13 +228,24 @@ impl fmt::Debug for TurboDatabase {
 }
 
 impl TurboDatabase {
-  pub fn new(base_path: Utf8PathBuf, path: Utf8PathBuf, readonly: bool) -> Self {
-    Self {
+  pub fn new(
+    base_path: Utf8PathBuf,
+    path: &Utf8Path,
+    readonly: bool,
+  ) -> Result<Self, TryLockError> {
+    let lock = open_lock_file(path, readonly).map_err(TryLockError::Error)?;
+    if readonly {
+      lock.try_lock_shared()?;
+    } else {
+      lock.try_lock()?;
+    }
+    Ok(Self {
       inner: None,
       base_path,
-      path,
+      path: path.to_owned(),
       readonly,
-    }
+      _lock: lock,
+    })
   }
 
   pub fn open(&mut self) -> Result<()> {
@@ -318,6 +337,10 @@ impl TurboDatabase {
     if !self.path.is_dir() {
       error_bail!("cache path {} is not a directory", self.path);
     }
+    // Moving a symlink would leave the lock on its target, not the new database.
+    if self.path.is_symlink() {
+      error_bail!("cannot reset a symlinked cache database: {}", self.path);
+    }
     if !is_strict_subpath(&self.base_path, &self.path) {
       error_bail!(
         "cache path {} is outside storage directory {}",
@@ -347,6 +370,31 @@ impl TurboDatabase {
       inner.shutdown();
     }
   }
+}
+
+fn open_lock_file(path: &Utf8Path, readonly: bool) -> std::io::Result<File> {
+  // Reset moves the entire database to _stale. Keep a stable sibling file and
+  // never unlink it: another process may already have opened the same file.
+  let lock_path = if path.is_symlink() {
+    path
+      .as_std_path()
+      .canonicalize()?
+      .with_added_extension("lock")
+  } else {
+    path.as_std_path().with_added_extension("lock")
+  };
+  if readonly {
+    return File::open(lock_path);
+  }
+  if let Some(parent) = lock_path.parent() {
+    std::fs::create_dir_all(parent)?;
+  }
+  File::options()
+    .read(true)
+    .write(true)
+    .create(true)
+    .truncate(false)
+    .open(lock_path)
 }
 
 fn is_strict_subpath(base_path: &Utf8Path, path: &Utf8Path) -> bool {

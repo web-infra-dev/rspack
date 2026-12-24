@@ -1,4 +1,5 @@
 use std::{
+  fs::TryLockError,
   mem::take,
   sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
@@ -150,7 +151,28 @@ impl FileCacheStrategy {
     let handle = &self.handle;
     let logger = handle.logger();
     let start = logger.time("open cache database");
-    let mut database = Database::new(base_path, path, handle.is_readonly());
+    // Lock contention must never trigger recovery of another session's database.
+    let mut database = match Database::new(base_path, &path, handle.is_readonly()) {
+      Ok(database) => database,
+      Err(TryLockError::WouldBlock) => {
+        let message = format!("cache database is already in use: {path}");
+        // The shared loader cache may also be busy for independent named caches.
+        // Only warn about contention on the compiler's own database.
+        if handle.file_system_info().is_some() {
+          handle.session_unavailable(Some(&rspack_error::error!("{message}")));
+        } else {
+          logger.log(message);
+          handle.session_unavailable(None);
+        }
+        return;
+      }
+      Err(TryLockError::Error(error)) => {
+        let error = rspack_error::Error::from(error)
+          .wrap_err(format!("Failed to lock cache database {path}"));
+        handle.session_unavailable(Some(&error));
+        return;
+      }
+    };
     if let Err(open_error) = database.open() {
       if handle.is_readonly() {
         handle.session_unavailable(Some(&open_error));

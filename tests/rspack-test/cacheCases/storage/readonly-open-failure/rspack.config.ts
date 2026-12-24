@@ -6,6 +6,7 @@ const cacheDir = path.join(import.meta.dirname, 'cache');
 const cacheLocation = path.join(cacheDir, 'development');
 
 fs.mkdirSync(cacheLocation, { recursive: true });
+fs.writeFileSync(`${cacheLocation}.lock`, '');
 fs.writeFileSync(path.join(cacheLocation, 'CURRENT'), 'corrupt');
 
 export default defineConfig({
