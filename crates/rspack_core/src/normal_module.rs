@@ -1,10 +1,4 @@
-use std::{
-  borrow::Cow,
-  sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-  },
-};
+use std::{borrow::Cow, sync::Arc};
 
 use derive_more::Debug;
 use rspack_collections::{IdentifierMap, SsoHashSet};
@@ -114,8 +108,6 @@ pub struct NormalModule {
   /// enable/disable extracting source map
   extract_source_map: Option<bool>,
 
-  #[allow(unused)]
-  debug_id: usize,
   cached_source_sizes: SourceSizeCache,
 
   factory_meta: FactoryMetaStore,
@@ -123,8 +115,6 @@ pub struct NormalModule {
   /// A seal-stage override, excluded from reusable build state.
   asset_filename_override: std::sync::RwLock<Option<crate::Filename>>,
 }
-
-static DEBUG_ID: AtomicUsize = AtomicUsize::new(1);
 
 impl NormalModule {
   fn create_id<'request>(
@@ -193,7 +183,6 @@ impl NormalModule {
       resource_data,
       loaders,
       loader_metadata,
-      debug_id: DEBUG_ID.fetch_add(1, Ordering::Relaxed),
       extract_source_map,
 
       cached_source_sizes: SourceSizeCache::default(),
