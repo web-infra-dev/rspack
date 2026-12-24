@@ -96,6 +96,10 @@ impl EvaluatedInlinableValue {
   }
 
   pub fn render(&self, comment: &str) -> String {
+    self.render_with_asi(comment, None)
+  }
+
+  pub fn render_with_asi(&self, comment: &str, asi_safe: Option<bool>) -> String {
     let mut number_buffer = ryu_js::Buffer::new();
     let s: Cow<str> = match self {
       Self::Null => "null".into(),
@@ -104,7 +108,8 @@ impl EvaluatedInlinableValue {
       Self::Number(v) => ryu_js::format_number_literal(&mut number_buffer, *v).into(),
       Self::String(v) => json_stringify_str(v.as_str()).into(),
     };
-    format!("({comment}{s})")
+    let prefix = if asi_safe == Some(false) { ";" } else { "" };
+    format!("{prefix}({comment}{s})")
   }
 }
 
@@ -149,7 +154,11 @@ impl InlinedUsedName {
   }
 
   pub fn render(&self, comment: &str) -> String {
-    let mut inlined = self.value.render(comment);
+    self.render_with_asi(comment, None)
+  }
+
+  pub fn render_with_asi(&self, comment: &str, asi_safe: Option<bool>) -> String {
+    let mut inlined = self.value.render_with_asi(comment, asi_safe);
     inlined.push_str(&property_access(&self.suffix, 0));
     inlined
   }

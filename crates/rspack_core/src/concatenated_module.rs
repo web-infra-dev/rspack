@@ -99,6 +99,7 @@ pub struct SymbolBinding {
 #[derive(Debug, Clone)]
 pub enum Binding {
   Raw(RawBinding),
+  Inlined(RawBinding),
   Symbol(SymbolBinding),
 }
 
@@ -2453,7 +2454,7 @@ impl ConcatenatedModule {
     } = final_binding_result;
 
     let (name, ids, is_property_access) = match &binding {
-      Binding::Raw(b) => (&b.raw_name, &b.ids, !b.ids.is_empty()),
+      Binding::Raw(b) | Binding::Inlined(b) => (&b.raw_name, &b.ids, !b.ids.is_empty()),
       Binding::Symbol(binding) => {
         let export_id = &binding.name;
         let info = binding_resolver
@@ -2499,7 +2500,9 @@ impl ConcatenatedModule {
     if wrap {
       reference.push(')');
     }
-
+    if matches!(binding, Binding::Inlined(_)) && asi_safe == Some(false) {
+      reference.insert(0, ';');
+    }
     FinalNameResult {
       name: reference,
       info_id: binding_info_id,
@@ -2687,7 +2690,7 @@ impl ConcatenatedModule {
             name: symbol.into_symbol(),
             ids: used_name[1..].into(),
           }),
-          Some(UsedName::Inlined(inlined)) => Binding::Raw(RawBinding {
+          Some(UsedName::Inlined(inlined)) => Binding::Inlined(RawBinding {
             raw_name: inlined
               .inlined_value()
               .render(&to_normal_comment(&format!(
@@ -2716,7 +2719,7 @@ impl ConcatenatedModule {
         let UsedName::Inlined(inlined) = used_name else {
           unreachable!("inlined binding plan should contain an inlined used name")
         };
-        FinalBindingResult::from_binding(Binding::Raw(RawBinding {
+        FinalBindingResult::from_binding(Binding::Inlined(RawBinding {
           raw_name: inlined
             .inlined_value()
             .render(&to_normal_comment(&format!(
@@ -2739,7 +2742,7 @@ impl ConcatenatedModule {
               .expect("should have raw name"),
             ids: used_name,
           }),
-          UsedName::Inlined(inlined) => Binding::Raw(RawBinding {
+          UsedName::Inlined(inlined) => Binding::Inlined(RawBinding {
             info_id,
             raw_name: inlined
               .inlined_value()
@@ -2800,7 +2803,7 @@ impl ConcatenatedModule {
               !is_deferred,
               "inlined export is not possible for deferred external module"
             );
-            Binding::Raw(RawBinding {
+            Binding::Inlined(RawBinding {
               raw_name: inlined
                 .inlined_value()
                 .render(&to_normal_comment(&format!(
@@ -2860,7 +2863,7 @@ impl FinalBindingResult {
 
   pub fn get_info_id(&self) -> Identifier {
     match &self.binding {
-      Binding::Raw(raw) => raw.info_id,
+      Binding::Raw(raw) | Binding::Inlined(raw) => raw.info_id,
       Binding::Symbol(symbol) => symbol.info_id,
     }
   }
