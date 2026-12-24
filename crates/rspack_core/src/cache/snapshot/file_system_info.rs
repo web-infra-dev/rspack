@@ -595,6 +595,10 @@ impl FileSystemInfo {
     };
     let hash = if metadata.is_directory {
       FileHash::Directory
+    } else if !metadata.is_file {
+      // Reading a FIFO can block indefinitely. Keep its kind distinct from
+      // directories so a replacement invalidates the snapshot.
+      FileHash::Special
     } else {
       let content = match self.inner.fs.read(path).await {
         Ok(content) => content,
@@ -860,6 +864,8 @@ impl FileSystemInfo {
     let hash = hash.map(|hash| match hash {
       FileHash::Digest(hash) => hash,
       FileHash::Directory => self.digest(b"directory"),
+      // A non-hex marker cannot match a regular file's content digest.
+      FileHash::Special => "special".into(),
     });
     // Timestamp-based contexts include virtual content hashes with a distinct
     // tag, so file contents cannot match a real file's timestamp encoding.

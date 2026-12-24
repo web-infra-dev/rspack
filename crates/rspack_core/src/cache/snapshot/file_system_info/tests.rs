@@ -605,21 +605,30 @@ mod unsupported_directory_entries {
   async fn should_hash_a_context_containing_an_unsupported_entry() {
     let fs = create_fs();
     fs.write("/path/special/file.txt", "Hello World");
-    // The upstream fixture likewise overrides the file's lstat type while
-    // leaving the empty file readable, rather than opening a real FIFO/socket.
-    fs.special("/path/special/socket");
+    let socket = "/path/special/socket";
+    fs.special(socket);
     let path = InternedPath::from("/path/special");
     let hash = create_fs_info(fs.clone())
       .context_hash(&path)
       .await
       .expect("context hash")
       .expect("context exists");
-    let tsh = create_fs_info(fs)
+    let tsh = create_fs_info(fs.clone())
       .context_timestamp_and_hash(&path)
       .await
       .expect("context tsh")
       .expect("context exists");
     assert_eq!(hash, tsh.hash);
+    assert!(!fs.calls().contains_key(&(Operation::Read, socket.into())));
+
+    // A file containing the marker text must not match a special entry.
+    fs.write(socket, "special");
+    let updated = create_fs_info(fs)
+      .context_hash(&path)
+      .await
+      .expect("context hash")
+      .expect("context exists");
+    assert_ne!(hash, updated);
   }
 }
 

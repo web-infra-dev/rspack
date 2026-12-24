@@ -31,6 +31,7 @@ pub struct FileSystemInfoEntry {
 pub enum FileHash {
   Digest(RspackHashDigest),
   Directory,
+  Special,
 }
 
 #[cacheable]
