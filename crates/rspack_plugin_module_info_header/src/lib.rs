@@ -145,8 +145,7 @@ impl ModuleInfoHeaderPlugin {
     Self::new_inner(verbose)
   }
 
-  pub fn generate_header(module: &dyn Module, compilation: &Compilation) -> String {
-    let req = module.readable_identifier(&compilation.options.context);
+  fn generate_header(req: &str) -> String {
     let req = req.cow_replace("*/", "*_/");
 
     let req_stars_str = "*".repeat(req.len());
@@ -208,8 +207,9 @@ async fn render_css_module_package(
 ) -> Result<()> {
   let mut new_source: ConcatSource = Default::default();
 
+  let name = module.readable_identifier(&compilation.options.context);
   new_source.add(RawStringSource::from(
-    ModuleInfoHeaderPlugin::generate_header(module, compilation),
+    ModuleInfoHeaderPlugin::generate_header(&name),
   ));
 
   new_source.add(render_source.source.clone());
@@ -230,8 +230,9 @@ async fn render_js_module_package(
 ) -> Result<()> {
   let mut new_source: ConcatSource = Default::default();
 
+  let name = module.readable_identifier(&compilation.options.context);
   new_source.add(RawStringSource::from(
-    ModuleInfoHeaderPlugin::generate_header(module, compilation),
+    ModuleInfoHeaderPlugin::generate_header(&name),
   ));
 
   if self.verbose {
@@ -291,7 +292,7 @@ async fn render_js_module_package(
     }
 
     for b in module_graph.get_optimization_bailout(&module.identifier()) {
-      let s = b.message(module_graph, compilation);
+      let s = b.message(module.identifier(), module_graph, compilation, Some(&name));
       new_source.add(RawStringSource::from(to_comment_with_nl(&s)));
     }
   }
