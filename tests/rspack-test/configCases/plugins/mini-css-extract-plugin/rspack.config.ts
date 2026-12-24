@@ -33,6 +33,9 @@ const config = (i: number) =>
     },
     optimization: {
       chunkIds: 'named',
+      splitChunks: {
+        minSize: 20000,
+      },
     },
     target: 'web',
     node: {

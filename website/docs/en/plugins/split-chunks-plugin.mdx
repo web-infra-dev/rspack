@@ -939,7 +939,7 @@ A cache group's explicit `minRemainingSize` takes precedence over its own `minSi
 ### splitChunks.minSize
 
 - **Type:** `number | Record<string, number>`
-- **Default:** `20000` in production and `10000` in others
+- **Default:** `20000` in production and `10000` in others (when not explicitly configured, `css` and `css/mini-extract` default to `0` to avoid duplicating shared stylesheets)
 
 Sets the minimum size of the modules to extract, in bytes. A numeric value applies the same threshold to each source type in [`defaultSizeTypes`](#splitchunksdefaultsizetypes). For example, set the threshold to 100KB:
 

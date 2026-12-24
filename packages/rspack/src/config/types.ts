@@ -2854,6 +2854,8 @@ type SharedOptimizationSplitChunksCacheGroup = {
    *
    * The value is `20000` in production mode.
    * The value is `10000` in others mode.
+   * When not explicitly configured, CSS size types (`css` and `css/mini-extract`)
+   * use `0` so shared stylesheets are not duplicated across chunks.
    */
   minSize?: OptimizationSplitChunksSizes;
 

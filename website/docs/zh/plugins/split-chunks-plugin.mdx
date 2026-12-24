@@ -937,7 +937,7 @@ export default {
 ### splitChunks.minSize
 
 - **类型：** `number | Record<string, number>`
-- **默认值：** 生产环境下为 `20000`, 其余为 `10000`
+- **默认值：** 生产环境下为 `20000`，其余模式下为 `10000`（当未显式配置 `minSize` 时，`css` 与 `css/mini-extract` 默认按 `0` 处理以避免重复打包共享样式）
 
 设置待抽离模块的最小体积，单位为字节。设为数字时，同一阈值会分别应用于 [`defaultSizeTypes`](#splitchunksdefaultsizetypes) 中的各个 source type。例如，将阈值设为 100KB：
 

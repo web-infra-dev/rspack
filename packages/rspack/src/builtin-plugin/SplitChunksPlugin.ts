@@ -13,7 +13,10 @@ import type {
   OptimizationSplitChunksOptions,
 } from '../config';
 import type { Module } from '../Module';
-import { JsSplitChunkSizes } from '../util/SplitChunkSize';
+import {
+  JsSplitChunkSizes,
+  resolveSplitChunksDefaultMinSize,
+} from '../util/SplitChunkSize';
 import { createBuiltinPlugin, RspackBuiltinPlugin } from './base';
 
 export class SplitChunksPlugin extends RspackBuiltinPlugin {
@@ -149,10 +152,20 @@ export function toRawSplitChunksOptions(
     ...passThrough
   } = sc;
 
+  const resolvedDefaultSizeTypes = defaultSizeTypes || [
+    'javascript',
+    'unknown',
+  ];
+  const resolvedMinSize = resolveSplitChunksDefaultMinSize(
+    sc,
+    minSize,
+    resolvedDefaultSizeTypes,
+  );
+
   return {
     ...getName(name),
     chunks: getChunks(chunks),
-    defaultSizeTypes: defaultSizeTypes || ['javascript', 'unknown'],
+    defaultSizeTypes: resolvedDefaultSizeTypes,
     cacheGroups: Object.entries(cacheGroups)
       .filter(([_key, group]) => group !== false)
       .map(([key, group]) => {
@@ -190,7 +203,7 @@ export function toRawSplitChunksOptions(
       chunks: getChunks(chunks),
       ...fallbackCacheGroup,
     },
-    minSize: JsSplitChunkSizes.__to_binding(minSize),
+    minSize: JsSplitChunkSizes.__to_binding(resolvedMinSize),
     minSizeReduction: JsSplitChunkSizes.__to_binding(minSizeReduction),
     minRemainingSize: JsSplitChunkSizes.__to_binding(minRemainingSize),
     enforceSizeThreshold: JsSplitChunkSizes.__to_binding(enforceSizeThreshold),

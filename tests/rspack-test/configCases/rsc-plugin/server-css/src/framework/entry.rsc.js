@@ -12,18 +12,24 @@ it('should expose entry CSS only for server-entry components', async () => {
 	expect(Root.entryCssFiles).toBeUndefined();
 
 	expect(Page1.entryCssFiles).toBeDefined();
-	expect(Page1.entryCssFiles.length).toBe(1);
-	expect(Page1.entryCssFiles[0]).toMatch(/\.css$/);
+	expect(Page1.entryCssFiles.length).toBe(2);
+	for (const file of Page1.entryCssFiles) {
+		expect(file).toMatch(/\.css$/);
+	}
 
 	expect(Page1Nested.entryCssFiles).toBeDefined();
 	expect(Page1Nested.entryCssFiles.length).toBe(1);
 	expect(Page1Nested.entryCssFiles[0]).toMatch(/\.css$/);
 
 	expect(Page2.entryCssFiles).toBeDefined();
-	expect(Page2.entryCssFiles.length).toBe(1);
-	expect(Page2.entryCssFiles[0]).toMatch(/\.css$/);
+	expect(Page2.entryCssFiles.length).toBe(2);
+	for (const file of Page2.entryCssFiles) {
+		expect(file).toMatch(/\.css$/);
+	}
 
-	expect(Page1.entryCssFiles[0]).not.toBe(Page1Nested.entryCssFiles[0]);
-	expect(Page1.entryCssFiles[0]).not.toBe(Page2.entryCssFiles[0]);
-	expect(Page1Nested.entryCssFiles[0]).not.toBe(Page2.entryCssFiles[0]);
+	const sharedCss = Page1.entryCssFiles.filter(file =>
+		Page2.entryCssFiles.includes(file)
+	);
+	expect(sharedCss.length).toBe(1);
+	expect(Page1Nested.entryCssFiles).not.toContain(sharedCss[0]);
 });

@@ -100,25 +100,27 @@ export default defineConfig([
           expect(mainEntry.entryCssFiles[rootPath]).toBeUndefined();
 
           expect(mainEntry.entryCssFiles[page1Path]).toBeDefined();
-          expect(mainEntry.entryCssFiles[page1Path].length).toBe(1);
-          expect(mainEntry.entryCssFiles[page1Path][0]).toMatch(/\.css$/);
+          expect(mainEntry.entryCssFiles[page1Path].length).toBe(2);
+          for (const file of mainEntry.entryCssFiles[page1Path]) {
+            expect(file).toMatch(/\.css$/);
+          }
 
           expect(mainEntry.entryCssFiles[page1NestedPath]).toBeDefined();
           expect(mainEntry.entryCssFiles[page1NestedPath].length).toBe(1);
           expect(mainEntry.entryCssFiles[page1NestedPath][0]).toMatch(/\.css$/);
 
           expect(mainEntry.entryCssFiles[page2Path]).toBeDefined();
-          expect(mainEntry.entryCssFiles[page2Path].length).toBe(1);
-          expect(mainEntry.entryCssFiles[page2Path][0]).toMatch(/\.css$/);
+          expect(mainEntry.entryCssFiles[page2Path].length).toBe(2);
+          for (const file of mainEntry.entryCssFiles[page2Path]) {
+            expect(file).toMatch(/\.css$/);
+          }
 
-          expect(mainEntry.entryCssFiles[page1Path][0]).not.toBe(
-            mainEntry.entryCssFiles[page1NestedPath][0],
-          );
-          expect(mainEntry.entryCssFiles[page1Path][0]).not.toBe(
-            mainEntry.entryCssFiles[page2Path][0],
-          );
-          expect(mainEntry.entryCssFiles[page1NestedPath][0]).not.toBe(
-            mainEntry.entryCssFiles[page2Path][0],
+          const sharedBetweenPage1AndPage2 = mainEntry.entryCssFiles[
+            page1Path
+          ].filter((file) => mainEntry.entryCssFiles[page2Path].includes(file));
+          expect(sharedBetweenPage1AndPage2.length).toBe(1);
+          expect(mainEntry.entryCssFiles[page1NestedPath]).not.toContain(
+            sharedBetweenPage1AndPage2[0],
           );
         },
       }),
@@ -171,13 +173,20 @@ export default defineConfig([
             'shared-nested-server-css',
           );
 
+          const serverEntrySharedCssFile = findCssAsset(
+            compilation,
+            'server-entry-shared-css',
+          );
+          expect(entryCssFiles).not.toContain(serverEntrySharedCssFile);
+
           const page1CssFile = findCssAsset(compilation, 'page-one-css');
           const page1Css = readAsset(compilation, page1CssFile);
           expect(page1CssFile).not.toBe(rootCssFile);
+          expect(page1CssFile).not.toBe(serverEntrySharedCssFile);
           expect(entryCssFiles).not.toContain(page1CssFile);
           expect(page1Css).toContain('page-one-css');
           expect(page1Css).toContain('page-one-child-css');
-          expect(page1Css).toContain('server-entry-shared-css');
+          expect(page1Css).not.toContain('server-entry-shared-css');
           expect(page1Css).not.toContain('shared-server-css');
           expect(page1Css).not.toContain('shared-nested-server-css');
           expect(page1Css).not.toContain('page-one-nested-css');
@@ -202,12 +211,13 @@ export default defineConfig([
           const page2CssFile = findCssAsset(compilation, 'page-two-css');
           const page2Css = readAsset(compilation, page2CssFile);
           expect(page2CssFile).not.toBe(rootCssFile);
+          expect(page2CssFile).not.toBe(serverEntrySharedCssFile);
           expect(page2CssFile).not.toBe(page1CssFile);
           expect(page2CssFile).not.toBe(page1NestedCssFile);
           expect(entryCssFiles).not.toContain(page2CssFile);
           expect(page2Css).toContain('page-two-css');
           expect(page2Css).toContain('page-two-child-css');
-          expect(page2Css).toContain('server-entry-shared-css');
+          expect(page2Css).not.toContain('server-entry-shared-css');
           expect(page2Css).not.toContain('shared-server-css');
           expect(page2Css).not.toContain('shared-nested-server-css');
           expect(page2Css).not.toContain('page-one-nested-css');

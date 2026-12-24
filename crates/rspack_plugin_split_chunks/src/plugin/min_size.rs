@@ -52,41 +52,42 @@ pub(crate) fn remove_min_size_violating_modules<T: std::fmt::Display>(
 ) -> bool {
   module_group.rebuild_chunks();
   let chunk_count = module_group.chunks.len() as f64;
+  let sizes = module_group.get_sizes(module_sizes);
+  let has_css = sizes.get(&SourceType::Css).copied().unwrap_or_default() > 0.0;
   // Apply minSizeReduction to the same source-type pruning path as minSize.
-  let violating_source_types: Box<[SourceType]> = module_group
-  .get_sizes(module_sizes)
-  .iter()
-  .filter_map(|(module_group_ty, module_group_ty_size)| {
-    let cache_group_ty_min_size = cache_group
-      .min_size
-      .get(module_group_ty)
-      .copied()
-      .unwrap_or_default();
+  let violating_source_types: Box<[SourceType]> = sizes
+    .iter()
+    .filter_map(|(module_group_ty, module_group_ty_size)| {
+      let cache_group_ty_min_size = cache_group
+        .min_size
+        .get(module_group_ty)
+        .copied()
+        .unwrap_or_default();
 
-    let min_reduction = cache_group
-      .min_size_reduction
-      .get(module_group_ty)
-      .copied()
-      .unwrap_or_default();
-    if *module_group_ty_size < cache_group_ty_min_size
-      || (*module_group_ty_size != 0.0 && *module_group_ty_size * chunk_count < min_reduction)
-    {
-      tracing::trace!(
-        "ModuleGroup({}) has violating SourceType({:?}): size({:?}), minSize({:?}), sizeReduction({:?}), minSizeReduction({:?}), CacheGroup({})",
-        module_group_key,
-        module_group_ty,
-        module_group_ty_size,
-        cache_group_ty_min_size,
-        module_group_ty_size * chunk_count,
-        min_reduction,
-        cache_group.key,
-      );
-      Some(*module_group_ty)
-    } else {
-      None
-    }
-  })
-  .collect::<Box<[_]>>();
+      let min_reduction = cache_group
+        .min_size_reduction
+        .get(module_group_ty)
+        .copied()
+        .unwrap_or_default();
+      if *module_group_ty_size < cache_group_ty_min_size
+        || (*module_group_ty_size != 0.0 && *module_group_ty_size * chunk_count < min_reduction)
+      {
+        tracing::trace!(
+          "ModuleGroup({}) has violating SourceType({:?}): size({:?}), minSize({:?}), sizeReduction({:?}), minSizeReduction({:?}), CacheGroup({})",
+          module_group_key,
+          module_group_ty,
+          module_group_ty_size,
+          cache_group_ty_min_size,
+          module_group_ty_size * chunk_count,
+          min_reduction,
+          cache_group.key,
+        );
+        Some(*module_group_ty)
+      } else {
+        None
+      }
+    })
+    .collect::<Box<[_]>>();
 
   if violating_source_types.is_empty() {
     return module_group.modules.is_empty();
@@ -98,7 +99,11 @@ pub(crate) fn remove_min_size_violating_modules<T: std::fmt::Display>(
     return true;
   }
 
-  module_group.remove_source_types(&violating_source_types, module_sizes);
+  module_group.remove_min_size_violating_source_types(
+    &violating_source_types,
+    has_css,
+    module_sizes,
+  );
   module_group.modules.is_empty()
 }
 

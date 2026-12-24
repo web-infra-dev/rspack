@@ -290,6 +290,39 @@ impl ModuleGroup {
     }
   }
 
+  /// Remove modules violating `minSize` / `minSizeReduction` while keeping native CSS Modules
+  /// (`css/auto` / `css/module`, which expose both `Css` and `JavaScript` source types) when
+  /// their `Css` source type satisfies the threshold and only their JS exports wrapper violates it.
+  pub fn remove_min_size_violating_source_types(
+    &mut self,
+    types: &[SourceType],
+    has_css: bool,
+    module_sizes: &ModuleSizes,
+  ) {
+    if has_css && !types.contains(&SourceType::Css) {
+      let mut modules = self.get_source_types_modules(types, module_sizes);
+      modules.retain(|module| {
+        let sizes = module_sizes.get(module).expect("should have module size");
+        if sizes.get(&SourceType::Css).copied().unwrap_or_default() > 0.0 {
+          types.iter().any(|ty| {
+            *ty != SourceType::JavaScript && sizes.get(ty).copied().unwrap_or_default() > 0.0
+          })
+        } else {
+          true
+        }
+      });
+      self.remove_modules(modules);
+      if !self.modules.is_empty() {
+        self.get_sizes(module_sizes);
+        self
+          .sizes
+          .retain(|ty, size| *size != 0.0 || !types.contains(ty));
+      }
+    } else {
+      self.remove_source_types(types, module_sizes);
+    }
+  }
+
   pub fn has_only_source_types(&self, source_types: &[SourceType]) -> bool {
     debug_assert!(!self.pending_initial_sizes);
     // Size keys conservatively cover every remaining module, including
