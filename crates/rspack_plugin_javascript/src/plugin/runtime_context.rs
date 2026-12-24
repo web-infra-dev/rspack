@@ -2,8 +2,8 @@ use std::borrow::Cow;
 
 use rspack_core::{
   ChunkGraph, ChunkInitFragments, ChunkRenderContext, ChunkUkey, Compilation, ExportsArgument,
-  Module, ModuleGraph, RuntimeCodeTemplate, RuntimeGlobals, RuntimeGlobalsRenderMode,
-  RuntimeVariable, SourceType, property_access, render_init_fragments,
+  ModuleGraph, RuntimeCodeTemplate, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable,
+  SourceType, property_access, render_init_fragments,
   rspack_sources::{BoxSource, ConcatSource, OriginalSource, RawStringSource, SourceExt},
   runtime_variable_name,
 };
@@ -724,20 +724,14 @@ impl JsPlugin {
       }
     }
 
-    let chunk_modules: Vec<&dyn Module> = if let Some(inlined_modules) = inlined_modules {
-      all_modules
-        .clone()
-        .into_iter()
-        .filter(|m| !inlined_modules.contains_key(&m.identifier()))
-        .collect::<Vec<_>>()
-    } else {
-      all_modules.clone()
-    };
+    let chunk_modules = all_modules.iter().copied().filter(|module| {
+      inlined_modules.is_none_or(|entries| !entries.contains_key(&module.identifier()))
+    });
 
     let chunk_modules_result = render_chunk_modules(
       compilation,
       chunk_ukey,
-      &chunk_modules,
+      chunk_modules,
       all_strict,
       output_path,
       &hooks,

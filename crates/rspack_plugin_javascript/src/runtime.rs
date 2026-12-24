@@ -82,10 +82,10 @@ pub fn get_hmr_chunk_version<'a>(compilation: &'a Compilation, chunk: &Chunk) ->
   )
 }
 
-pub async fn render_chunk_modules(
+pub async fn render_chunk_modules<'a>(
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
-  ordered_modules: &Vec<&dyn Module>,
+  ordered_modules: impl Iterator<Item = &'a dyn Module>,
   all_strict: bool,
   output_path: &str,
   hooks: &JavascriptModulesPluginHooks,
@@ -96,7 +96,7 @@ pub async fn render_chunk_modules(
     .create_module_code_template()
     .render_runtime_scope();
   let module_sources = rspack_parallel::scope::<_, _>(|token| {
-    ordered_modules.iter().for_each(|module| {
+    ordered_modules.for_each(|module| {
       let s = unsafe {
         token.used((
           compilation,
@@ -123,7 +123,7 @@ pub async fn render_chunk_modules(
           render_module(
             compilation,
             chunk_ukey,
-            *module,
+            module,
             all_strict,
             true,
             true,
