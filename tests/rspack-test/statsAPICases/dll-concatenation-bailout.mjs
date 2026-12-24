@@ -1,4 +1,5 @@
 import { DllPlugin } from "@rspack/core";
+import { createFsFromVolume, Volume } from "memfs";
 
 /** @type {import("@rspack/test-tools").TStatsAPICaseConfig} */
 export default {
@@ -13,6 +14,9 @@ export default {
 				path: context.getSource("./js/statsAPI/dll-concatenation-bailout/manifest.json")
 			})]
 		};
+	},
+	compiler(_context, compiler) {
+		compiler.intermediateFileSystem = createFsFromVolume(new Volume());
 	},
 	check(stats) {
 		const { modules } = stats.toJson({
