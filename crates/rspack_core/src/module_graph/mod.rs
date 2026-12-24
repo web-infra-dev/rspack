@@ -846,13 +846,9 @@ impl ModuleGraph {
   ) -> impl Iterator<Item = &ModuleGraphConnection> {
     self
       .module_graph_module_by_identifier(module_identifier)
-      .map(|m| {
-        m.all_dependencies()
-          .iter()
-          .filter_map(|dep_id| self.connection_by_dependency_id(dep_id))
-      })
-      .into_iter()
-      .flatten()
+      .map_or_default(ModuleGraphModule::all_dependencies)
+      .iter()
+      .filter_map(|dep_id| self.connection_by_dependency_id(dep_id))
   }
 
   pub fn get_outgoing_deps_in_order(
