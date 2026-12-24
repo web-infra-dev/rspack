@@ -260,12 +260,8 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
   if imported_module.first_error().is_some() {
     return None;
   }
-  // Fast path for CommonJS wrappers (`module.exports = require(...)`), e.g. `react/jsx-runtime`.
-  // `get_exports_type` reads a shared locked cache for these modules. Every JSX call checks the
-  // same few modules, so the worker threads would contend on the same lock.
-  //
-  // The exports type can only be namespace, default-with-named or dynamic here. None of them
-  // reports a named import that is not known to be missing, so there is no need to query it.
+  // CommonJS wrappers like `react/jsx-runtime` only report named imports known to be missing.
+  // Skip `get_exports_type` for the rest, or every JSX call contends on its shared cache lock.
   let imported_meta = imported_module.build_meta();
   if matches!(
     (imported_meta.exports_type(), imported_meta.default_object()),
