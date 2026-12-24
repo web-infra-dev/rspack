@@ -2919,7 +2919,7 @@ pub fn get_cached_readable_identifier(
   module_static_cache: &ModuleStaticCache,
   compilation_context: &Context,
 ) -> String {
-  module_static_cache.cached_readable_identifier((*mid, None), || {
+  module_static_cache.cached_readable_identifier(*mid, || {
     let module = mg.module_by_identifier(mid).expect("should have module");
     module.readable_identifier(compilation_context).into_owned()
   })
@@ -2931,7 +2931,7 @@ pub fn ensure_cached_readable_identifier(
   module_static_cache: &ModuleStaticCache,
   compilation_context: &Context,
 ) {
-  module_static_cache.ensure_cached_readable_identifier((*mid, None), || {
+  module_static_cache.ensure_cached_readable_identifier(*mid, || {
     let module = mg.module_by_identifier(mid).expect("should have module");
     module.readable_identifier(compilation_context).into_owned()
   });

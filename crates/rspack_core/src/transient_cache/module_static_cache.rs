@@ -68,8 +68,7 @@ pub(super) mod readable_identifier {
   use super::*;
   use crate::ModuleIdentifier;
 
-  // When using compilation context, the context string should be `None`
-  pub type ReadableIdentifierCacheKey = (ModuleIdentifier, Option<String>);
+  pub type ReadableIdentifierCacheKey = ModuleIdentifier;
 
   #[derive(Debug, Default)]
   pub struct ReadableIdentifierCache {
