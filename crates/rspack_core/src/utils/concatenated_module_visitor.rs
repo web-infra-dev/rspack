@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use rspack_intern::Atom;
 use rspack_sources::ReplaceSource;
-use rspack_util::{SpanExt, fx_hash::FxIndexMap};
+use rspack_util::SpanExt;
 use swc_next_ecma_ast::{Span, SymbolId};
 
 /// An owned declaration or reference position retained after dropping the AST.
@@ -23,18 +23,18 @@ pub struct ConcatenatedModuleReference {
 /// A group of declarations and references that must be renamed together.
 #[derive(Debug)]
 pub struct ConcatenatedModuleSymbol {
+  pub id: SymbolId,
   pub name: Atom,
   /// Occurrences in the analysis's shared reference buffer.
   pub references: Range<usize>,
 }
 
 /// Owned renaming facts extracted from semantic for module rendering and caches.
-/// Each key is a representative SymbolId. Occurrences of linked symbols are
-/// collected once per rename group, including declarations without uses.
+/// Each group includes all occurrences of its linked symbols, even unused declarations.
 #[derive(Debug, Default)]
 pub struct ConcatenatedModuleAnalysis {
-  /// Top-level rename groups keyed by representative `SymbolId`.
-  pub binding_to_ref: FxIndexMap<SymbolId, ConcatenatedModuleSymbol>,
+  /// Top-level rename groups in source order.
+  pub symbols: Vec<ConcatenatedModuleSymbol>,
   /// Deduplicated names of non-top-level bindings, used only to avoid name collisions.
   pub non_top_level_names: Vec<Atom>,
   pub references: Vec<ConcatenatedModuleReference>,
@@ -44,8 +44,8 @@ pub struct ConcatenatedModuleAnalysis {
 impl ConcatenatedModuleAnalysis {
   pub fn used_names(&self) -> impl Iterator<Item = &Atom> {
     self
-      .binding_to_ref
-      .values()
+      .symbols
+      .iter()
       .map(|symbol| &symbol.name)
       .chain(self.non_top_level_names.iter())
       .chain(
@@ -61,7 +61,7 @@ impl ConcatenatedModuleAnalysis {
   }
 
   pub fn symbol_groups(&self) -> impl Iterator<Item = &ConcatenatedModuleSymbol> {
-    self.binding_to_ref.values()
+    self.symbols.iter()
   }
 
   pub fn unresolved_references(&self) -> impl Iterator<Item = &ConcatenatedModuleIdent> {
