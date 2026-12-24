@@ -360,7 +360,7 @@ impl CodeSplitter {
   }
 
   #[instrument(skip_all)]
-  pub(crate) fn remove_orphan(&mut self, compilation: &mut Compilation) -> Result<()> {
+  pub(crate) fn remove_orphan(&mut self, compilation: &mut Compilation) -> Result<bool> {
     let mut removed = vec![];
     for chunk_group in compilation
       .build_chunk_graph_artifact
@@ -381,7 +381,7 @@ impl CodeSplitter {
       self.remove_orphan(compilation)?;
     }
 
-    Ok(())
+    Ok(!removed.is_empty())
   }
 
   pub fn recover_from_cache(&mut self, cgi_ukey: CgiUkey, compilation: &mut Compilation) -> bool {
