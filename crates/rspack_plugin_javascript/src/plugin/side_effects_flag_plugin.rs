@@ -454,6 +454,8 @@ async fn optimize_dependencies(
         ),
       )
     })
+    // A full refresh starts with an empty artifact, so misses need no removal.
+    .filter(|(_, result)| !self.analyze_side_effects_free || result.is_some())
     .collect::<Vec<_>>();
   for (dep_id, can_optimize) in optimized_connections {
     if let Some(do_optimize) = can_optimize {
