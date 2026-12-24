@@ -18,6 +18,7 @@ it("should forward CommonJS exports from the chunk containing the entry", async 
   expect(Reflect.get(sharedOther, "answer")).toBe(43);
   expect(other.answer).toBe(43);
   expect(other.default.answer).toBe(43);
+  expect((await other.load()).named).toBe(7);
   const entry = await import(/* webpackIgnore: true */ "./local.mjs");
   expect(entry.value).toBe(42);
   expect(entry.named).toBe(7);

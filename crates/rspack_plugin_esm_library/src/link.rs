@@ -1932,9 +1932,8 @@ var {} = {{}};
 
         let symbol = required_info.default_exported(&mut chunk_link.name_allocator);
         let name = Atom::from("default");
-        let source = (current_chunk, name.clone());
         Self::add_entry_export(
-          source,
+          (current_chunk, name.clone()),
           entry_chunk,
           symbol,
           name,
@@ -2417,15 +2416,19 @@ var {} = {{}};
 
     // Reserve import() names without changing the order of CommonJS property reads.
     let graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+    let has_entry = |c| graph.get_number_of_entry_modules(&c) > 0 && !self.strict_export_chunk(c);
+    // Native import() invokes a callable "then" even for non-hoisted callers.
+    for (&chunk, ctx) in &mut exports {
+      if has_entry(chunk) {
+        ctx.dynamic_names.insert("then".into());
+      }
+    }
     let cache = &mut re_export_star_cache;
     for &id in self.all_dyn_targets.borrow().iter() {
       if let Ok(chunk) = Self::get_module_chunk(id, compilation)
-        && !self.strict_export_chunk(chunk)
-        && graph.get_number_of_entry_modules(&chunk) > 0
+        && has_entry(chunk)
       {
         let names = &mut exports.get_mut_unwrap(&chunk).dynamic_names;
-        // A callable "then" runs before import() can select the target namespace.
-        names.insert("then".into());
         if let Some(name) = self.dyn_import_ns_map.borrow().get(&id) {
           Self::add_chunk_export(chunk, name.clone(), name.clone(), &mut exports, false);
         } else if !binding_resolver.module_to_info_map[&id].is_external() {
