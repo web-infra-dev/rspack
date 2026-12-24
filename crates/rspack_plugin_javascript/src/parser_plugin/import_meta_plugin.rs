@@ -4,8 +4,9 @@ use cow_utils::CowUtils;
 use itertools::Itertools;
 use rspack_core::{
   BoxDependency, ConstDependency, ContextDependency, ContextMode, ContextOptions,
-  DependencyCategory, DependencyRange, ImportMeta, ImportMetaKnownProperties, RscMeta,
-  RscModuleType, RuntimeGlobals, RuntimeRequirementsDependency, property_access, to_normal_comment,
+  DependencyCategory, DependencyRange, ImportMeta, ImportMetaKnownProperties,
+  ModuleConcatenationBailout, RscMeta, RscModuleType, RuntimeGlobals,
+  RuntimeRequirementsDependency, property_access, to_normal_comment,
 };
 use rspack_error::{Error, Severity};
 use rspack_util::{
@@ -319,7 +320,8 @@ impl ImportMetaPlugin {
   }
 
   fn import_meta_main(parser: &mut JavascriptParser) -> String {
-    parser.build_info.module_concatenation_bailout = Some("import.meta.main".into());
+    parser.build_info.module_concatenation_bailout =
+      Some(ModuleConcatenationBailout::ImportMetaMain);
     parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::add_only(
       RuntimeGlobals::MODULE_CACHE | RuntimeGlobals::ENTRY_MODULE_ID | RuntimeGlobals::MODULE,
     )));
