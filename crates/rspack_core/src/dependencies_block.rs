@@ -121,10 +121,11 @@ impl DependenciesBlockData {
     }
   }
 
-  pub(crate) fn extend_dependencies(&mut self, parts: Vec<Vec<DependencyRef>>) {
-    self.dependencies.reserve(parts.iter().map(Vec::len).sum());
-    for part in parts {
-      self.dependencies.extend(part);
+  pub(crate) fn extend_dependencies(&mut self, dependencies: Vec<DependencyRef>) {
+    if self.dependencies.is_empty() {
+      self.dependencies = dependencies;
+    } else {
+      self.dependencies.extend(dependencies);
     }
   }
 
