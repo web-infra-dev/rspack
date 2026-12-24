@@ -5269,7 +5269,6 @@ name = "rspack_plugin_rsdoctor"
 version = "0.104.0-rc.0"
 dependencies = [
  "atomic_refcell",
- "json",
  "rayon",
  "rspack_collections",
  "rspack_core",

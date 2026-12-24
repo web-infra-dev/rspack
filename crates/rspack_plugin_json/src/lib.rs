@@ -10,10 +10,10 @@ use json::{
   object::Object,
 };
 use rspack_core::{
-  BoxDependency, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, ExportsInfoArtifact,
-  ExportsInfoData, GenerateContext, GeneratorOptions, Module, ModuleArgument, ModuleGraph,
-  NAMESPACE_OBJECT_EXPORT, ParseOption, ParserAndGenerator, ParserOptions, Plugin, RuntimeSpec,
-  SourceType, UsageState, UsedNameItem,
+  BoxDependency, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, ExportInfoData,
+  ExportsInfoArtifact, ExportsInfoData, GenerateContext, GeneratorOptions, Module, ModuleArgument,
+  ModuleGraph, NAMESPACE_OBJECT_EXPORT, ParseOption, ParserAndGenerator, ParserOptions, Plugin,
+  RuntimeSpec, SourceType, UsageState, UsedNameItem,
   diagnostics::ModuleParseError,
   rspack_sources::{BoxSource, RawStringSource, Source, SourceExt},
 };
@@ -184,22 +184,12 @@ impl ParserAndGenerator for JsonParserAndGenerator {
           .exports_info_artifact
           .get_exports_info_data(&module.identifier());
 
-        let final_json = match json_data {
-          json::JsonValue::Object(_) | json::JsonValue::Array(_)
-            if matches!(
-              exports_info.other_exports_info().get_used(*runtime),
-              UsageState::Unused
-            ) =>
-          {
-            Cow::Owned(create_object_for_exports_info(
-              json_data.clone(),
-              exports_info,
-              *runtime,
-              &compilation.exports_info_artifact,
-            ))
-          }
-          _ => Cow::Borrowed(json_data),
-        };
+        let final_json = create_object_for_exports_info(
+          json_data,
+          exports_info,
+          *runtime,
+          &compilation.exports_info_artifact,
+        );
         let is_js_object = final_json.is_object() || final_json.is_array();
         let final_json_string = final_json.dump();
         let json_str = utils::escape_json(&final_json_string);
@@ -289,59 +279,58 @@ impl Plugin for JsonPlugin {
   }
 }
 
-pub fn create_object_for_exports_info(
-  data: JsonValue,
+/// Borrow the input when it is used as a whole. Only materialize retained
+/// properties when export usage allows pruning or renaming them.
+pub fn create_object_for_exports_info<'a>(
+  data: &'a JsonValue,
   exports_info: &ExportsInfoData,
   runtime: Option<&RuntimeSpec>,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> JsonValue {
+) -> Cow<'a, JsonValue> {
   if exports_info.other_exports_info().get_used(runtime) != UsageState::Unused {
-    return data;
+    return Cow::Borrowed(data);
   }
 
+  let used_value = |value: &JsonValue, export_info: &ExportInfoData, used: UsageState| {
+    if used == UsageState::OnlyPropertiesUsed
+      && let Some(nested) = export_info.exports_info()
+    {
+      create_object_for_exports_info(
+        value,
+        nested.as_data(exports_info_artifact),
+        runtime,
+        exports_info_artifact,
+      )
+      .into_owned()
+    } else {
+      value.clone()
+    }
+  };
+
   match data {
-    JsonValue::Null
-    | JsonValue::Short(_)
-    | JsonValue::String(_)
-    | JsonValue::Number(_)
-    | JsonValue::Boolean(_) => unreachable!(),
-    JsonValue::Object(mut obj) => {
-      let mut used_pair = vec![];
-      for (key, value) in obj.iter_mut() {
-        let export_info = exports_info.get_read_only_export_info(&key.into());
+    JsonValue::Object(obj) => {
+      let mut result = Object::new();
+      for (key, value) in obj.iter() {
+        let name = key.into();
+        let export_info = exports_info.get_read_only_export_info(&name);
         let used = export_info.get_used(runtime);
         if used == UsageState::Unused {
           continue;
         }
-        let new_value = if used == UsageState::OnlyPropertiesUsed
-          && let Some(exports_info) = export_info.exports_info()
-        {
-          // avoid clone
-          let temp = std::mem::replace(value, JsonValue::Null);
-          let exports_info = exports_info.as_data(exports_info_artifact);
-          create_object_for_exports_info(temp, exports_info, runtime, exports_info_artifact)
-        } else {
-          std::mem::replace(value, JsonValue::Null)
-        };
         let UsedNameItem::Str(used_name) = export_info
-          .get_used_name(Some(&(key.into())), runtime)
+          .get_used_name(Some(&name), runtime)
           .expect("should have used name")
         else {
           continue;
         };
-        used_pair.push((used_name, new_value));
+        result.insert(&used_name, used_value(value, export_info, used));
       }
-      let mut new_obj = Object::new();
-      for (k, v) in used_pair {
-        new_obj.insert(&k, v);
-      }
-      JsonValue::Object(new_obj)
+      Cow::Owned(JsonValue::Object(result))
     }
     JsonValue::Array(arr) => {
-      let original_len = arr.len();
       let mut max_used_index = 0;
-      let mut ret = arr
-        .into_iter()
+      let mut result = arr
+        .iter()
         .enumerate()
         .map(|(i, item)| {
           let mut i_buffer = itoa::Buffer::new();
@@ -349,42 +338,21 @@ pub fn create_object_for_exports_info(
           let export_info = exports_info.get_read_only_export_info(&i_str.into());
           let used = export_info.get_used(runtime);
           if used == UsageState::Unused {
-            return None;
+            return JsonValue::Number(Number::from(0));
           }
-          max_used_index = max_used_index.max(i);
-          if used == UsageState::OnlyPropertiesUsed
-            && let Some(exports_info) = export_info.exports_info()
-          {
-            let exports_info = exports_info.as_data(exports_info_artifact);
-            Some(create_object_for_exports_info(
-              item,
-              exports_info,
-              runtime,
-              exports_info_artifact,
-            ))
-          } else {
-            Some(item)
-          }
+          max_used_index = i;
+          used_value(item, export_info, used)
         })
         .collect::<Vec<_>>();
-      let arr_length_used = exports_info
+      if exports_info
         .get_read_only_export_info(&"length".into())
-        .get_used(runtime);
-      let array_length_when_used = match arr_length_used {
-        UsageState::Unused => None,
-        _ => Some(original_len),
-      };
-      let used_length = if let Some(array_length_when_used) = array_length_when_used {
-        array_length_when_used
-      } else {
-        (max_used_index + 1).min(ret.len())
-      };
-      ret.drain(used_length..);
-      let normalized_ret = ret
-        .into_iter()
-        .map(|item| item.unwrap_or(JsonValue::Number(Number::from(0))))
-        .collect::<Vec<_>>();
-      JsonValue::Array(normalized_ret)
+        .get_used(runtime)
+        == UsageState::Unused
+      {
+        result.truncate(max_used_index + 1);
+      }
+      Cow::Owned(JsonValue::Array(result))
     }
+    _ => Cow::Borrowed(data),
   }
 }
