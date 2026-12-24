@@ -96,7 +96,7 @@ where
 /// Stable sort.
 ///
 /// Small slices use insertion sort. Larger slices sort an index permutation
-/// with [`sort_unstable_by`] and apply it in place, avoiding a merge buffer
+/// with [`sort_indices_by`] and apply it in place, avoiding a merge buffer
 /// while preserving the relative order of equal elements.
 fn sort<T: Ord>(slice: &mut [T]) {
   sort_by(slice, T::cmp);
@@ -120,20 +120,14 @@ where
     return;
   }
 
-  let mut indices: Vec<usize> = (0..slice.len()).collect();
-  {
-    let compare = &mut compare;
-    sort_unstable_by(&mut indices, |&a, &b| {
-      compare(&slice[a], &slice[b]).then_with(|| a.cmp(&b))
-    });
-  }
+  let mut indices = sort_indices_by(slice.len(), &mut |a, b| compare(&slice[a], &slice[b]), true);
   apply_permutation(slice, &mut indices);
 }
 
 /// Stable sort with a type-erased comparator.
 ///
 /// All call sites share one monomorphization of the standard library sort:
-/// indices are sorted by a single non-generic `&dyn Fn(usize, usize)` helper,
+/// indices are sorted by a single non-generic [`sort_indices_by`] helper,
 /// then the resulting permutation is applied in place.
 fn sort_by_dyn<T>(slice: &mut [T], compare: &dyn Fn(&T, &T) -> Ordering) {
   let len = slice.len();
@@ -144,13 +138,13 @@ fn sort_by_dyn<T>(slice: &mut [T], compare: &dyn Fn(&T, &T) -> Ordering) {
     sort_small_by(slice, |a, b| compare(a, b));
     return;
   }
-  let mut indices = sort_indices_by(len, &|a, b| compare(&slice[a], &slice[b]), true);
+  let mut indices = sort_indices_by(len, &mut |a, b| compare(&slice[a], &slice[b]), true);
   apply_permutation(slice, &mut indices);
 }
 
 fn sort_indices_by(
   len: usize,
-  compare: &dyn Fn(usize, usize) -> Ordering,
+  compare: &mut dyn FnMut(usize, usize) -> Ordering,
   stable: bool,
 ) -> Vec<usize> {
   let mut indices: Vec<usize> = (0..len).collect();
@@ -195,7 +189,7 @@ where
     return;
   }
 
-  let mut indices = sort_indices_by(len, &|a, b| keys[a].cmp(&keys[b]), true);
+  let mut indices = sort_indices_by(len, &mut |a, b| keys[a].cmp(&keys[b]), true);
   apply_permutation(slice, &mut indices);
 }
 
@@ -223,7 +217,7 @@ where
     return;
   }
 
-  let mut indices = sort_indices_by(len, &|a, b| keys[a].cmp(&keys[b]), false);
+  let mut indices = sort_indices_by(len, &mut |a, b| keys[a].cmp(&keys[b]), false);
   apply_permutation(slice, &mut indices);
 }
 

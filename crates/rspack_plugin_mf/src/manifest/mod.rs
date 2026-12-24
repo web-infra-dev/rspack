@@ -809,7 +809,7 @@ fn emit_manifest_assets(
         expose.requires.sort_unstable();
         expose
           .required_shared
-          .sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.layer.cmp(&b.layer)));
+          .sort_by_dyn(&|a, b| a.name.cmp(&b.name).then_with(|| a.layer.cmp(&b.layer)));
         for run in expose
           .required_shared
           .chunk_by_mut(|a, b| a.name == b.name && a.layer == b.layer)
@@ -852,7 +852,7 @@ fn emit_manifest_assets(
     }
   }
   exposes.sort_by_dyn(&|a, b| a.id.cmp(&b.id).then_with(|| a.layer.cmp(&b.layer)));
-  shared.sort_by(|a, b| {
+  shared.sort_by_dyn(&|a, b| {
     a.id
       .cmp(&b.id)
       .then_with(|| a.name.cmp(&b.name))
