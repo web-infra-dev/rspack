@@ -5,6 +5,7 @@ use rspack_util::time::current_time;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
+  dir_attach::probe_dir_metadata,
   engine::WatcherEngine,
   messages::{EngineMsg, WeakEngineTx},
   time_info::collect_time_info_draft,
@@ -414,8 +415,14 @@ fn handle_os_event(
         } else if kind == crate::FsEventKind::Change {
           let notify_dir = dw.exists && dw.nested_watching;
           if notify_dir {
-            if let Some(m) = crate::time::disk_mtime(&dir_path) {
-              crate::time::mtime_accuracy(m);
+            // A stale metadata event can arrive before the removal is processed.
+            let mtime = match probe_dir_metadata(&dir_path) {
+              Ok(None) => return,
+              Ok(Some(meta)) => crate::time::metadata_mtime(&meta),
+              Err(_) => None,
+            };
+            if let Some(mtime) = mtime {
+              crate::time::mtime_accuracy(mtime);
             }
             dw.scan.record_live_update(&dir_path);
             engine
