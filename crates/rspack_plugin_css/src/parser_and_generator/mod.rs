@@ -117,6 +117,21 @@ pub fn get_used_exports<'a>(
     .get_exports_info_optional(&identifier)
     .map(|info| info.as_data(exports_info_artifact));
 
+  let all_used = exports_info.as_ref().is_none_or(|info| {
+    info.other_exports_info().get_used(runtime) != UsageState::Unused
+      && info
+        .exports()
+        .values_unordered()
+        .all(|e| e.get_used(runtime) != UsageState::Unused)
+  });
+  if all_used {
+    let mut used = FxIndexMap::with_capacity_and_hasher(exports.len(), Default::default());
+    for (name, id) in exports.iter() {
+      used.insert(name.as_str(), css_export_dependency(module_graph, id));
+    }
+    return Some(used);
+  }
+
   Some(
     exports
       .iter()
