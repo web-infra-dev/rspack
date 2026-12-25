@@ -1457,9 +1457,9 @@ var {} = {{}};
     // Build a targeted set for external module name deconfliction:
     // Start from chunk_link.name_allocator (cross-chunk accumulated names) and add
     // names that will actually be emitted at the chunk top level. We intentionally
-    // avoid using the full name allocator directly because it also contains transient
-    // binding_to_ref keys (e.g. `cjs`, `foo`) that are rewritten during rendering
-    // and should not block external module names.
+    // avoid using the full name allocator because it also contains original binding
+    // names (e.g. `cjs`, `foo`) that are rewritten during rendering and should
+    // not block external module names.
     let mut emitted_external_name_allocator = chunk_link.name_allocator.clone();
     for module in chunk_link
       .hoisted_modules
