@@ -19,6 +19,7 @@ use rspack_util::{
   identifier::{make_paths_relative, split_at_query_mark},
   placeholder::PlaceholderFinder,
 };
+use smol_str::SmolStr;
 
 use crate::{dependency::CssImportDependency, parser_and_generator::CssParserAndGenerator};
 
@@ -134,6 +135,10 @@ pub(crate) fn css_module_base_request<'a>(
   } else {
     request
   }
+}
+
+pub(crate) fn css_module_base_identifier(module: &dyn Module) -> SmolStr {
+  SmolStr::from(strip_css_identifier_modifiers(module.identifier().as_str()))
 }
 
 /// Resolves the effective inherited and own render conditions for a CSS `@import`

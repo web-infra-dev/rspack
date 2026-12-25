@@ -11,6 +11,8 @@ use rspack_core::{
 use rspack_hook::plugin;
 use rspack_util::sort::SortExt;
 
+use crate::parser_and_generator::walker::get_chunk_css_modules_only_in_cycles;
+
 #[plugin]
 #[derive(Debug, Default)]
 pub struct CssPlugin;
@@ -26,15 +28,23 @@ impl CssPlugin {
   pub(crate) fn get_ordered_chunk_css_modules<'a>(
     chunk: &Chunk,
     compilation: &Compilation,
-    css_import_modules: Vec<&'a dyn Module>,
-    css_modules: Vec<&'a dyn Module>,
+    mut css_import_modules: Vec<&'a dyn Module>,
+    mut css_modules: Vec<&'a dyn Module>,
   ) -> (Vec<&'a dyn Module>, Option<Vec<CssOrderConflicts>>) {
-    let mut css_import_modules = css_import_modules;
+    let combined: Vec<&'a dyn Module> = css_import_modules
+      .iter()
+      .chain(css_modules.iter())
+      .copied()
+      .collect();
+    if let Some(left) = get_chunk_css_modules_only_in_cycles(chunk, compilation, &combined) {
+      css_import_modules.retain(|module| !left.contains(&module.identifier()));
+      css_modules.retain(|module| !left.contains(&module.identifier()));
+    }
+
     css_import_modules.sort_introsort_by_cached_key(|module| module.identifier());
     let (mut external_css_modules, conflicts_external) =
       Self::get_modules_in_order(chunk, css_import_modules, compilation);
 
-    let mut css_modules = css_modules;
     css_modules.sort_introsort_by_cached_key(|module| module.identifier());
     let (mut css_modules, conflicts) = Self::get_modules_in_order(chunk, css_modules, compilation);
 

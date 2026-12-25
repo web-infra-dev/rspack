@@ -31,6 +31,7 @@ pub(crate) fn hash_css_modules(
   };
   sink.visit_module(module);
   CssModuleGraphWalker::new(compilation)
+    .with_import_cycles(module)
     .walk_css_imports(&mut sink, module, true)
     .expect("CSS hash sink should not fail");
 }

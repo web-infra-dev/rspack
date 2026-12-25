@@ -2,7 +2,7 @@ pub mod generator;
 pub(crate) mod hash;
 mod parser;
 mod source_builder;
-mod walker;
+pub(crate) mod walker;
 
 use std::sync::LazyLock;
 

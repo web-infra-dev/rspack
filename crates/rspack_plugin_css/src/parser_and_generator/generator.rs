@@ -695,7 +695,8 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       return Ok(self.css_text_expr(css_source, &[]));
     }
 
-    let mut walker = CssModuleGraphWalker::new(self.generate_context.compilation);
+    let mut walker =
+      CssModuleGraphWalker::new(self.generate_context.compilation).with_import_cycles(self.module);
     let mut builder = CssSourceBuilder::new(false);
     let render_conditions = self
       .css_build_info
@@ -881,7 +882,8 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     if !has_relevant_deps {
       return Ok(String::new());
     }
-    let mut walker = CssModuleGraphWalker::new(self.generate_context.compilation);
+    let mut walker =
+      CssModuleGraphWalker::new(self.generate_context.compilation).with_import_cycles(self.module);
     let mut sink = CssStyleSink {
       generator: self,
       embed_imports,
