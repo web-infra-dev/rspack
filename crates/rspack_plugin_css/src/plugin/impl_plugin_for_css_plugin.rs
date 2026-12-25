@@ -289,18 +289,22 @@ impl CssPlugin {
   }
 }
 
+const CSS_MODULE_TYPES: [ModuleType; 4] = [
+  ModuleType::Css,
+  ModuleType::CssGlobal,
+  ModuleType::CssModule,
+  ModuleType::CssAuto,
+];
+
 #[plugin_hook(NormalModuleFactoryCreateModuleClass for CssPlugin)]
 fn create_module_class(
   &self,
   create_data: &mut Option<NormalModuleCreateData>,
   resolve_data: &ModuleFactoryCreateData,
 ) -> Result<Option<BoxModule>> {
-  let Some(data) = create_data.take_if(|data| {
-    matches!(
-      data.module_type,
-      ModuleType::Css | ModuleType::CssModule | ModuleType::CssAuto | ModuleType::CssGlobal
-    )
-  }) else {
+  use rspack_core::ModuleExt;
+
+  let Some(data) = create_data.take_if(|data| CSS_MODULE_TYPES.contains(&data.module_type)) else {
     return Ok(None);
   };
 
@@ -327,12 +331,7 @@ fn create_module_class(
   let id = NormalModule::create_identifier(&data, modifiers);
   let mut module = NormalModule::new(id, data);
 
-  if import.is_some()
-    || export_type.is_some()
-    || dependency
-      .downcast_ref::<CssIcssImportDependency>()
-      .is_some()
-  {
+  if import.is_some() || export_type.is_some() || dependency.is::<CssIcssImportDependency>() {
     module.build_result_mut().build_info_mut().css = Some(Box::new(CssBuildInfo {
       inherited_render_conditions: import
         .map_or_default(|dep| dep.render_conditions().cloned().collect()),
@@ -341,7 +340,7 @@ fn create_module_class(
       ..Default::default()
     }));
   }
-  Ok(Some(BoxModule::new(Box::new(module))))
+  Ok(Some(module.boxed()))
 }
 
 #[plugin_hook(CompilerCompilation for CssPlugin)]
@@ -375,12 +374,10 @@ async fn compilation(
 // stylesheet is imported. Otherwise the first stylesheet added via HMR is emitted but
 // never requested, because the runtime baked at the initial build lacks `hmrC.css`.
 fn has_css_module_rule(effects: &[ModuleRuleEffect]) -> bool {
-  effects.iter().any(|effect| {
-    matches!(
-      effect.r#type,
-      Some(ModuleType::Css | ModuleType::CssModule | ModuleType::CssAuto | ModuleType::CssGlobal)
-    )
-  })
+  effects
+    .iter()
+    .filter_map(|effect| effect.r#type)
+    .any(|ty| CSS_MODULE_TYPES.contains(&ty))
 }
 
 #[plugin_hook(CompilationRuntimeRequirementInTree for CssPlugin)]
@@ -634,12 +631,7 @@ impl Plugin for CssPlugin {
       .render_manifest
       .tap(render_manifest::new(self));
 
-    for module_type in [
-      ModuleType::Css,
-      ModuleType::CssGlobal,
-      ModuleType::CssModule,
-      ModuleType::CssAuto,
-    ] {
+    for module_type in CSS_MODULE_TYPES {
       ctx.register_parser_and_generator_builder(
         module_type,
         Box::new(|parser_options, generator_options| {

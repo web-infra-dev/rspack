@@ -3,6 +3,7 @@ use std::{
   sync::{Arc, LazyLock, UniqueArc},
 };
 
+use derive_more::Debug;
 use memchr::{memchr, memmem, memrchr};
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
@@ -59,8 +60,7 @@ pub struct NormalModuleFactoryHooks {
   pub resolve_in_scheme: NormalModuleFactoryResolveInSchemeHook,
   pub after_resolve: NormalModuleFactoryAfterResolveHook,
   pub create_module: NormalModuleFactoryCreateModuleHook,
-  /// Called when `create_module` did not supply a module. Only the matching tap
-  /// takes the creation data and must return the module it creates.
+  /// Only take the creation data when returning a module.
   pub create_module_class: NormalModuleFactoryCreateModuleClassHook,
   pub module: NormalModuleFactoryModuleHook,
   pub parser: NormalModuleFactoryParserHook,
@@ -580,8 +580,7 @@ module.exports = "data:,";
       .options
       .module
       .get_rule_options(&effect_indices, resolved_module_type);
-    let mut resolved_parser_and_generator = self
-      .plugin_driver
+    let mut resolved_parser_and_generator = plugin_driver
       .registered_parser_and_generator_builder
       .get(&resolved_module_type)
       .ok_or_else(|| {
@@ -593,7 +592,8 @@ module.exports = "data:,";
       rule_options.parser.as_deref(),
       rule_options.generator.as_deref(),
     );
-    self.plugin_driver.normal_module_factory_hooks.parser.call(
+    let hooks = &plugin_driver.normal_module_factory_hooks;
+    hooks.parser.call(
       &resolved_module_type,
       &mut resolved_parser_and_generator,
       rule_options.parser.as_deref(),
@@ -617,7 +617,6 @@ module.exports = "data:,";
       loader_metadata,
       extract_source_map: resolved_extract_source_map,
     };
-    let hooks = &plugin_driver.normal_module_factory_hooks;
     if let Some(false) = hooks.after_resolve.call(data, &mut create_data).await? {
       return Ok(Some(ModuleFactoryResult::default()));
     }
@@ -635,22 +634,15 @@ module.exports = "data:,";
     } else {
       let module_type = create_data.module_type;
       let mut create_data = Some(create_data);
-      hooks
-        .create_module_class
-        .call(&mut create_data, data)?
-        .ok_or_else(|| {
-          if create_data.is_none() {
-            error!(
-              "Module creator for '{}' consumed the creation data without returning a module",
-              module_type.as_str()
-            )
-          } else {
-            error!(
-              "No module creator registered for '{}'",
-              module_type.as_str()
-            )
-          }
-        })?
+      match hooks.create_module_class.call(&mut create_data, data)? {
+        Some(module) => module,
+        None if create_data.is_none() => {
+          return Err(error!(
+            "Module creator for '{module_type}' consumed the creation data without returning a module"
+          ));
+        }
+        None => return Err(error!("No module creator registered for '{module_type}'")),
+      }
     };
 
     hooks.module.call(data, &module_data, &mut module).await?;
@@ -852,7 +844,7 @@ async fn resolve_each_with_metadata(
   resolve_each_with_resolved_metadata(plugin_driver, context, loader_resolver, &loader, data).await
 }
 
-#[derive(derive_more::Debug)]
+#[derive(Debug)]
 pub struct NormalModuleCreateData {
   pub raw_request: String,
   pub request: String,

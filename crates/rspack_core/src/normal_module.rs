@@ -119,7 +119,6 @@ pub struct NormalModule {
 }
 
 impl NormalModule {
-  /// Append type-specific modifiers after the optional layer, then intern the ID once.
   pub fn create_identifier(data: &NormalModuleCreateData, modifiers: &[&str]) -> ModuleIdentifier {
     let module_type =
       (!data.module_type.is_js_auto() || data.layer.is_some()).then_some(data.module_type.as_str());
@@ -150,44 +149,25 @@ impl NormalModule {
   }
 
   pub fn new(id: ModuleIdentifier, data: NormalModuleCreateData) -> Self {
-    let NormalModuleCreateData {
-      request,
-      user_request,
-      raw_request,
-      module_type,
-      layer,
-      parser_and_generator,
-      effect_indices,
-      match_resource,
-      resource_resolve_data: resource_data,
-      loaders,
-      loader_metadata,
-      context,
-      extract_source_map,
-      import_phase,
-      ..
-    } = data;
-    let request = (request != id.as_str()).then(|| request.into_boxed_str());
-    let user_request =
-      (user_request != resource_data.resource()).then(|| user_request.into_boxed_str());
+    let resource_data = data.resource_resolve_data;
     let mut build_result = ModuleBuildResultState::default();
-    build_result.get_mut().build_info_mut().import_phase = import_phase;
+    build_result.get_mut().build_info_mut().import_phase = data.import_phase;
     Self {
       id,
-      context: context.unwrap_or_else(|| get_context(&resource_data)),
-      request,
-      user_request,
-      raw_request: raw_request.into_boxed_str(),
-      module_type,
-      layer,
-      parser_and_generator,
-      effect_indices,
-      match_resource,
+      context: data.context.unwrap_or_else(|| get_context(&resource_data)),
+      request: (data.request != id.as_str()).then(|| data.request.into_boxed_str()),
+      user_request: (data.user_request != resource_data.resource())
+        .then(|| data.user_request.into_boxed_str()),
+      raw_request: data.raw_request.into_boxed_str(),
+      module_type: data.module_type,
+      layer: data.layer,
+      parser_and_generator: data.parser_and_generator,
+      effect_indices: data.effect_indices,
+      match_resource: data.match_resource,
       resource_data,
-      loaders,
-      loader_metadata,
-      extract_source_map,
-
+      loaders: data.loaders,
+      loader_metadata: data.loader_metadata,
+      extract_source_map: data.extract_source_map,
       cached_source_sizes: SourceSizeCache::default(),
       factory_meta: Default::default(),
       build_result,
