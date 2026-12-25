@@ -26,7 +26,7 @@ it("concatenation and mangling should work", () => {
 			default: 'afbNg0'
 		});
 
-		expect(Object.keys(__webpack_modules__).length).toBe(target === "web" ? 8 : 1)
+		expect(Object.keys(__webpack_modules__).length).toBe(target === "web" ? 6 : 1)
 	}
 });
 

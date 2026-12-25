@@ -299,7 +299,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
 
     let build_info = module.build_info();
     let export_type = self.effective_export_type(build_info);
-    if !self.exports_only && export_type.is_none() {
+    if !self.exports_only && export_type.is_none() && !module.build_meta().is_css_module() {
       return Some("CSS module is not configured with exportsOnly or exportType".into());
     }
 

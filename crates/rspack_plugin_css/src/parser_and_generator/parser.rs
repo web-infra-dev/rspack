@@ -1373,7 +1373,7 @@ impl<'context> CssModuleParser<'context> {
         ident.into(),
         vec![],
         export_kind,
-        None,
+        Some(true),
       ));
       match kind {
         LocalCssIdentKind::Ident => self.local_ident_definitions.insert(name.into(), id),
@@ -1384,7 +1384,6 @@ impl<'context> CssModuleParser<'context> {
       id
     };
     if declared {
-      self.definition_mut(id).can_mangle = Some(true);
       self.css_local_names.insert(name.into(), id);
     }
     let mut appended = FxHashMap::default();
@@ -1818,7 +1817,7 @@ impl<'context> CssModuleParser<'context> {
           dependency_id: id,
         }],
         CssExportKind::Value,
-        None,
+        Some(false),
       ));
       self.index_definition(name, export);
     }
