@@ -408,8 +408,8 @@ fn buffered_hasher_matches_single_write_across_hash_functions() {
     HashFunction::MD4,
     HashFunction::SHA256,
   ];
-  let payload_700: Vec<u8> = (0..700).map(|i| (i * 13 + 5) as u8).collect();
-  let exact_512 = vec![0x5a; 512];
+  let payload_400: Vec<u8> = (0..400).map(|i| (i * 13 + 5) as u8).collect();
+  let exact_256 = vec![0x5a; 256];
   let bytes_16 = *b"0123456789abcdef";
   let bytes_32 = *b"0123456789abcdef0123456789abcdef";
   let bytes_64 = *b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -428,14 +428,14 @@ fn buffered_hasher_matches_single_write_across_hash_functions() {
       direct_empty.digest(&HashDigest::Hex)
     );
 
-    // Exact 512B boundary, oversized writes on empty/non-empty buffer, and mid-stream flush.
+    // Exact 256B boundary, oversized writes on empty/non-empty buffer, and mid-stream flush.
     let chunks: &[&[u8]] = &[
       b"",
-      &exact_512,
+      &exact_256,
       b"x",
-      &payload_700[..600],
+      &payload_400[..300],
       b"abc",
-      &payload_700,
+      &payload_400,
       &bytes_16,
     ];
     let mut combined = Vec::new();
@@ -461,9 +461,9 @@ fn buffered_hasher_matches_single_write_across_hash_functions() {
 
     // Oversized write starting from an empty buffer.
     let mut buffered_big_first = RspackHasher::new(&function);
-    buffered_big_first.write(&payload_700);
+    buffered_big_first.write(&payload_400);
     buffered_big_first.write(b"tail");
-    let mut combined_big_first = payload_700.clone();
+    let mut combined_big_first = payload_400.clone();
     combined_big_first.extend_from_slice(b"tail");
     let mut single_big_first = RspackHasher::new(&function);
     single_big_first.write(&combined_big_first);
@@ -473,7 +473,7 @@ fn buffered_hasher_matches_single_write_across_hash_functions() {
       single_big_first.digest(&HashDigest::Hex)
     );
 
-    // Mixed widths (1, 3, 7, 8, 16, 32, 64) crossing 512B multiple times.
+    // Mixed widths (1, 3, 7, 8, 16, 32, 64) crossing 256B multiple times.
     let mut buffered_mixed = RspackHasher::new(&function);
     let mut combined_mixed = Vec::new();
     for i in 0..32u8 {

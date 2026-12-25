@@ -109,7 +109,7 @@ impl MergeFrom for HashSalt {
   }
 }
 
-const BUFFERED_HASHER_CAPACITY: usize = 512;
+const BUFFERED_HASHER_CAPACITY: usize = 256;
 
 #[derive(Clone)]
 enum RspackHasherInner {
