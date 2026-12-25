@@ -17,16 +17,22 @@ const createConfig = (prod: boolean) =>
           parser: { exportType: 'style' },
         },
         {
+          test: /(?:^|[\\/])plain-icss-eo-style\.module\.css$/,
+          type: 'css/module',
+          parser: { exportType: 'style' },
+          generator: { exportsOnly: true },
+        },
+        {
           test: /exports-only\.module\.css$/,
           type: 'css/module',
           generator: { exportsOnly: true },
         },
         {
-          test: /(?:^|[\\/])(?:[ab]|plain-icss-mid)\.module\.css$/,
+          test: /(?:^|[\\/])(?:[ab]|plain-icss-mid|plain-icss-eo-mid)\.module\.css$/,
           type: 'css/module',
         },
         {
-          test: /(?:^|[\\/])plain-icss-parent\.css$/,
+          test: /(?:^|[\\/])(?:plain-icss-parent|plain-icss-eo-parent)\.css$/,
           type: 'css/auto',
         },
       ],

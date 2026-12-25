@@ -70,6 +70,20 @@ pub(crate) fn css_module_export_type(module: &dyn Module) -> Option<CssExportTyp
   }
 }
 
+pub(crate) fn css_module_injects_style(module: &dyn Module) -> bool {
+  let build_info = module.build_info();
+  if let Some(parser_and_generator) = module.downcast_ref::<NormalModule>().and_then(|module| {
+    module
+      .parser_and_generator()
+      .downcast_ref::<CssParserAndGenerator>()
+  }) {
+    !parser_and_generator.exports_only
+      && parser_and_generator.effective_export_type(build_info) == Some(CssExportType::Style)
+  } else {
+    build_info.css.as_deref().and_then(|css| css.export_type) == Some(CssExportType::Style)
+  }
+}
+
 pub(crate) fn css_render_conditions_from_module(
   module: &dyn Module,
 ) -> Vec<CssModuleRenderCondition> {

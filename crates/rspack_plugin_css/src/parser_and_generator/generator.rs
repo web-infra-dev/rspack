@@ -33,7 +33,8 @@ use crate::{
   },
   utils::{
     RUNTIME_PUBLIC_PATH_MATCHER, css_generator_options, css_module_export_type,
-    prepared_css_module_id_for_local_ident, replace_css_module_id_placeholder,
+    css_module_injects_style, prepared_css_module_id_for_local_ident,
+    replace_css_module_id_placeholder,
   },
 };
 
@@ -1374,9 +1375,7 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
     // `render_style_imports`, so their class exports can be statically inlined
     // unless the importer skips style injection (`exportsOnly: true`).
     let can_inline_js = target_export.is_some()
-      && (is_self_import
-        || !self.exports_only
-        || css_module_export_type(target) != Some(CssExportType::Style));
+      && (is_self_import || !self.exports_only || !css_module_injects_style(target));
     let mut value = if let Some(target_export) = target_export {
       let nested_requirements = CssExportRequirements {
         css: requirements.css,
@@ -1570,7 +1569,7 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
     if walker.is_active_import(&identifier) {
       return Ok(());
     }
-    if css_module_export_type(module) == Some(CssExportType::Style) {
+    if css_module_injects_style(module) {
       let compilation = self.generator.generate_context.compilation;
       if let Some(module_id) =
         ChunkGraph::get_module_id(&compilation.module_ids_artifact, identifier)

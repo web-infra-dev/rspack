@@ -1,5 +1,5 @@
 use rspack_collections::IdentifierSet;
-use rspack_core::{ChunkGraph, Compilation, CssExportType, Module, ModuleIdentifier, RuntimeSpec};
+use rspack_core::{ChunkGraph, Compilation, Module, ModuleIdentifier, RuntimeSpec};
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_intern::Atom;
@@ -8,7 +8,7 @@ use crate::{
   css_exports::{css_export_name, find_export},
   dependency::{CssIcssImportDependency, CssImportDependency},
   parser_and_generator::walker::{CssExportRequirements, CssModuleGraphSink, CssModuleGraphWalker},
-  utils::css_module_export_type,
+  utils::css_module_injects_style,
 };
 
 pub(crate) fn hash_css_modules(
@@ -62,9 +62,7 @@ impl<'g> CssModuleGraphSink<'g> for CssHashSink<'_> {
       return false;
     }
     module.build_info().hash.hash(self.hasher);
-    if module.build_meta().need_id_in_concatenation()
-      || css_module_export_type(module) == Some(CssExportType::Style)
-    {
+    if module.build_meta().need_id_in_concatenation() || css_module_injects_style(module) {
       self.hash_module_id(identifier);
     }
     true
@@ -81,7 +79,7 @@ impl<'g> CssModuleGraphSink<'g> for CssHashSink<'_> {
     let identifier = module.identifier();
     if identifier != self.root
       && (find_export(module, import.import_name()).is_none()
-        || (self.exports_only && css_module_export_type(module) == Some(CssExportType::Style)))
+        || (self.exports_only && css_module_injects_style(module)))
     {
       self.hash_module_id(identifier);
       let export_name = css_export_name(module, import.import_name());

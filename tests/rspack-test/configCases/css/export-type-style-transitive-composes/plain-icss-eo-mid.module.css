@@ -1,0 +1,4 @@
+.eoMid {
+  composes: eoLeaf from "./plain-icss-eo-style.module.css";
+  color: slateblue;
+}

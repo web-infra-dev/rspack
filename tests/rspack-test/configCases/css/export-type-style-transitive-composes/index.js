@@ -1,6 +1,7 @@
 import { a } from "./a.module.css";
 import { eo } from "./exports-only.module.css";
 import "./plain-icss-parent.css";
+import "./plain-icss-eo-parent.css";
 
 const getStyles = () =>
   Array.from(document.getElementsByTagName("style")).map((s) => s.textContent);
@@ -53,4 +54,19 @@ it("should emit JS for bare plain CSS imports that transitively reach exportType
   const parentIndex = linkedCss.indexOf("color: maroon");
   expect(midIndex).toBeGreaterThanOrEqual(0);
   expect(midIndex).toBeLessThan(parentIndex);
+
+  // When the only reachable `exportType: "style"` leaf has `exportsOnly: true`,
+  // it does not inject styles, so the plain parent must remain CSS-only.
+  expect(getStyles().filter((css) => css.includes("color: brown"))).toHaveLength(
+    0,
+  );
+  expect(
+    Object.keys(__webpack_modules__).some((id) =>
+      id.includes("plain-icss-eo-parent.css"),
+    ),
+  ).toBe(false);
+  const eoMidIndex = linkedCss.indexOf("color: slateblue");
+  const eoParentIndex = linkedCss.indexOf("color: darkgreen");
+  expect(eoMidIndex).toBeGreaterThanOrEqual(0);
+  expect(eoMidIndex).toBeLessThan(eoParentIndex);
 });

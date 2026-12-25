@@ -33,7 +33,7 @@ use crate::{
   css_exports::css_export_dependency,
   dependency::CssIcssExportDependency,
   parser_and_generator::{generator::CssModuleGenerator, parser::CssModuleParser},
-  utils::{css_generator_options, css_module_export_type},
+  utils::{css_generator_options, css_module_injects_style},
 };
 
 static REGEX_IS_MODULES: LazyLock<Regex> =
@@ -158,7 +158,7 @@ fn collect_css_style_reachable_modules(module_graph: &ModuleGraph) -> Identifier
     if matches!(
       module.module_type(),
       ModuleType::Css | ModuleType::CssAuto | ModuleType::CssModule | ModuleType::CssGlobal
-    ) && css_module_export_type(module.as_ref()) == Some(CssExportType::Style)
+    ) && css_module_injects_style(module.as_ref())
     {
       reachable.insert(*module_id);
       stack.push(*module_id);
