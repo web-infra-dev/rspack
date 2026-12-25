@@ -231,12 +231,19 @@ impl CachedPathImpl {
     }
   }
 
+  fn join_child(&self, name: &str) -> Utf8PathBuf {
+    let mut path = Utf8PathBuf::with_capacity(self.path.as_str().len() + 1 + name.len());
+    path.push(self.path.as_ref());
+    path.push(name);
+    path
+  }
+
   /// Without this cache, each `None` cache-hit on `package_json` would
   /// re-`join` + re-allocate the `Arc<Path>` + re-hash on every push.
   fn package_json_dep_path(&self) -> InternedPath {
     self
       .package_json_dep_path
-      .get_or_init(|| self.path.join("package.json").into())
+      .get_or_init(|| self.join_child("package.json").into())
       .clone()
   }
 
@@ -348,7 +355,7 @@ impl CachedPathImpl {
     cache: &Cache,
     ctx: &mut Ctx,
   ) -> Option<CachedPath> {
-    let cached_path = cache.value(&self.path.join(module_name));
+    let cached_path = cache.value(&self.join_child(module_name));
     cached_path
       .is_dir(cache.fs.as_ref(), ctx)
       .await
@@ -360,10 +367,7 @@ impl CachedPathImpl {
       // Replay ctx tracking from the cold path: module_directory -> is_dir calls
       // ctx.add_missing_dependency when node_modules doesn't exist on disk.
       if nm.is_none() && ctx.missing_dependencies.is_some() {
-        let mut path = Utf8PathBuf::with_capacity(self.path.as_str().len() + "/node_modules".len());
-        path.push(self.path.as_ref());
-        path.push("node_modules");
-        ctx.add_missing_dependency(path);
+        ctx.add_missing_dependency(self.join_child("node_modules"));
       }
       return nm.clone();
     }
@@ -433,7 +437,7 @@ impl CachedPathImpl {
     let result = self
       .package_json
       .get_or_try_init(|| async {
-        let package_json_path = self.path.join("package.json");
+        let package_json_path = self.join_child("package.json");
         let Ok(package_json_string) = fs.read(&package_json_path).await else {
           return Ok(None);
         };
@@ -445,7 +449,7 @@ impl CachedPathImpl {
         match PackageJson::parse(package_json_path, real_path, package_json_string) {
           Ok(v) => Ok(Some(Arc::new(v))),
           Err(parse_err) => {
-            let package_json_path = self.path.join("package.json");
+            let package_json_path = self.join_child("package.json");
             let package_json_string = match fs.read_to_string(&package_json_path).await {
               Ok(c) => c,
               Err(io_err) => {
@@ -490,7 +494,7 @@ impl CachedPathImpl {
       }
       Err(_) => {
         if ctx.file_dependencies.is_some() {
-          ctx.add_file_dependency(self.path.join("package.json"));
+          ctx.add_file_dependency(self.join_child("package.json"));
         }
       }
     }
