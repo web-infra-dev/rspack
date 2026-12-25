@@ -97,6 +97,12 @@ pub enum ExportsOfExportsSpec {
   #[default]
   NoExports,
   Names(Vec<ExportNameOrSpec>),
+  /// A single simple export stored inline to avoid a temporary `Vec` allocation.
+  Single {
+    name: Atom,
+    inlinable: Option<EvaluatedInlinableValue>,
+    this_free: bool,
+  },
 }
 
 #[derive(Debug, Default)]
@@ -121,6 +127,7 @@ impl ExportsSpec {
         ExportNameOrSpec::String(_) => false,
         ExportNameOrSpec::ExportSpec(spec) => spec.exports.is_some(),
       }),
+      ExportsOfExportsSpec::Single { .. } => false,
     }
   }
 }
@@ -164,6 +171,10 @@ pub struct DependencyCondition(Arc<dyn DependencyConditionFn>);
 impl DependencyCondition {
   pub fn new(f: impl DependencyConditionFn + 'static) -> Self {
     Self(Arc::new(f))
+  }
+
+  pub fn ptr_eq(&self, other: &Self) -> bool {
+    Arc::ptr_eq(&self.0, &other.0)
   }
 
   pub fn get_connection_state(

@@ -10,16 +10,13 @@ description: Install Rust with cache
 inputs:
   key:
     required: true
-    type: string
   save-if:
     default: false
     required: false
-    type: boolean
   use-cache:
     description: 'Set to false to disable cache entirely (no restore and no save), e.g. for release builds that must build from scratch'
     default: true
     required: false
-    type: boolean
 
 runs:
   using: composite

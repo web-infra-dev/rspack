@@ -200,7 +200,9 @@ impl Task<TaskContext> for FactorizeResultTask {
     for dep in &dependencies {
       // Some dependencies do not come from the process_dependencies task,
       // so add all dependencies here.
-      artifact.affected_dependencies.mark_as_add(dep.id());
+      if context.track_dependency_mutations {
+        artifact.affected_dependencies.mark_as_add(dep.id());
+      }
       // Clear any previous deferral before the failure path returns; otherwise
       // code generation would suppress the runtime error for a now-missing target.
       artifact

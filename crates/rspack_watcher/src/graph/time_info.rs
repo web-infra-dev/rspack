@@ -27,7 +27,7 @@ enum AbsentDirProbe {
   Absent,
 }
 
-fn is_guard_only_dir(dw: &DirNode, subs: &SlotMap<SubId, Subscription>) -> bool {
+fn is_internal_only_dir(dw: &DirNode, subs: &SlotMap<SubId, Subscription>) -> bool {
   if dw
     .self_subs
     .iter()
@@ -38,7 +38,7 @@ fn is_guard_only_dir(dw: &DirNode, subs: &SlotMap<SubId, Subscription>) -> bool 
   dw.entry_subs.values().flatten().all(|&sub_id| {
     subs
       .get(sub_id)
-      .is_some_and(|s| !s.is_active() || matches!(s.consumer, SubConsumer::ParentGuard { .. }))
+      .is_some_and(|s| !s.is_active() || s.consumer.is_internal())
   })
 }
 
@@ -109,7 +109,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
   let mut missing_dir_entries = Vec::new();
 
   for (dir_id, dw) in &engine.dirs {
-    if is_guard_only_dir(dw, &engine.subs) {
+    if is_internal_only_dir(dw, &engine.subs) {
       for (entry_path, sub_ids) in &dw.entry_subs {
         let is_non_followed_symlink_child = sub_ids.iter().any(|&id| {
           engine.subs.get(id).is_some_and(|s| {
@@ -150,7 +150,10 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
         .filter(|s| s.is_active())
         .filter_map(|s| match &s.consumer {
           SubConsumer::ExternalDir { logical, .. } => Some(logical.clone()),
-          _ => None,
+          SubConsumer::ExternalEntry { .. }
+          | SubConsumer::NestedChild { .. }
+          | SubConsumer::ParentGuard { .. }
+          | SubConsumer::SymlinkFileTarget { .. } => None,
         })
         .collect();
       let has_nested_parent = dw.self_subs.iter().any(|&id| {
@@ -201,10 +204,11 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
             kind: ExternalEntryKind::Missing,
             ..
           } => has_missing = true,
-          SubConsumer::ExternalEntry { .. } | SubConsumer::SymlinkFileTarget { .. } => {
+          SubConsumer::ExternalEntry { .. } => {
             has_file = true;
           }
           SubConsumer::ParentGuard { .. }
+          | SubConsumer::SymlinkFileTarget { .. }
           | SubConsumer::ExternalDir { .. }
           | SubConsumer::NestedChild { .. } => {}
         }

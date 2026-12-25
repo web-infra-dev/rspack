@@ -382,7 +382,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       && let Some(symbol) = parser.ast.semantic.reference(reference).symbol
       && let Some(&name) = keys.get(&symbol)
     {
-      dep.computed_export = Some(Atom::from(name));
+      dep.set_computed_export(Atom::from(name));
       dep.namespace_object_as_context = is_call;
     }
     let dep_id = *dep.id();
@@ -441,7 +441,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.name,
       settings.source_order,
       false,
-      !parser.is_asi_position(call_expr.span(ast).real_lo()),
+      !parser.is_asi_position(range.start),
       !parser.needs_space_before(range.start),
       range,
       into_import_ids(ids),
@@ -522,7 +522,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.name,
       settings.source_order,
       false,
-      !parser.is_asi_position(member_expr.span(ast).real_lo()),
+      !parser.is_asi_position(range.start),
       !parser.needs_space_before(range.start),
       range,
       into_import_ids(ids),

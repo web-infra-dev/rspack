@@ -1,32 +1,26 @@
-#![allow(clippy::only_used_in_recursion)]
 use std::{
-  borrow::Cow,
   collections::VecDeque,
   sync::{Arc, OnceLock},
 };
 
 use itertools::Itertools;
 use rayon::prelude::*;
-use rspack_collections::{
-  IdentifierDashMap, IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet,
-};
+use rspack_collections::{IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
-  BoxModule, ChunkUkey, Compilation, CompilationOptimizeChunkModules, ConstDependency,
-  DependenciesBlock, Dependency, DependencyId, DependencyType, ExportInfoData, ExportMode,
-  ExportProvided, ExportsInfoArtifact, GetTargetResult, ImportPhase, LibIdentOptions, Logger,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleGraphConnectionId,
-  ModuleGraphModule, ModuleIdentifier, NormalModule, OptimizationBailoutItem,
-  OptimizationBailoutReason, Plugin, RuntimeCondition, RuntimeSpec, RuntimeSpecMap,
-  SideEffectsStateArtifact, SourceType,
-  concatenated_module::{
-    ConcatenatedInnerModule, ConcatenatedModule, RootModuleContext, is_esm_dep_like,
-  },
+  BoxModule, ChunkGraph, ChunkUkey, Compilation, CompilationOptimizeChunkModules,
+  ConcatenationBailout, ConstDependency, DependenciesBlock, Dependency, DependencyId,
+  DependencyType, ExportInfoData, ExportMode, ExportProvided, ExportsInfoArtifact, GetTargetResult,
+  ImportPhase, LibIdentOptions, Logger, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleGraphConnection, ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier,
+  NormalModule, OptimizationBailoutItem, OptimizationBailoutReason, Plugin, RuntimeCondition,
+  RuntimeSpec, RuntimeSpecMap, SideEffectsStateArtifact, SourceType,
+  concatenated_module::{ConcatenatedModule, RootModuleContext, is_esm_dep_like},
   ensure_cached_readable_identifier, filter_runtime, get_cached_readable_identifier, get_target,
   incremental::IncrementalPasses,
 };
-use rspack_error::{Result, ToStringResultToRspackResultExt};
+use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::{concat_string, itoa};
+use rspack_util::{concat_string, itoa, sort::SortExt};
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 use triomphe::ThinArc;
@@ -175,9 +169,49 @@ fn get_ignorable_dynamic_star_export_dependencies(
     .collect()
 }
 
+#[derive(Default)]
+struct ModuleSelection {
+  can_be_root: bool,
+  can_be_inner: bool,
+  reason: Option<ConcatenationBailout>,
+  // Entry and deferred-import restrictions can coexist with dynamic exports.
+  // Keep the flags inline instead of allocating a list for every such module.
+  entry: bool,
+  deferred: bool,
+}
+
+impl ModuleSelection {
+  fn rejected(reason: ConcatenationBailout) -> Self {
+    Self {
+      reason: Some(reason),
+      ..Default::default()
+    }
+  }
+
+  fn record_bailouts(self, graph: &mut ModuleGraph, module: ModuleIdentifier) {
+    let count =
+      usize::from(self.reason.is_some()) + usize::from(self.entry) + usize::from(self.deferred);
+    if count == 0 {
+      return;
+    }
+    let bailouts = graph.get_optimization_bailout_mut(&module);
+    bailouts.reserve_exact(count);
+    let mut add = |reason| bailouts.push(OptimizationBailoutItem::Concatenation { module, reason });
+    if let Some(reason) = self.reason {
+      add(reason);
+    }
+    if self.entry {
+      add(ConcatenationBailout::Entry);
+    }
+    if self.deferred {
+      add(ConcatenationBailout::Deferred);
+    }
+  }
+}
+
 #[derive(Debug)]
 enum Warning {
-  Id(ModuleIdentifier, Option<Arc<Cow<'static, str>>>),
+  Id(ModuleIdentifier),
   // A failure can propagate to several candidates in this root's search.
   // They share the detail, but each candidate has its own prefix.
   Problem {
@@ -257,9 +291,9 @@ impl ConcatenationProblem {
           .filter(|(chunk, _)| !module_chunks.contains_key(chunk))
           .map(|(_, name)| chunk_name(name))
           .collect::<Vec<_>>();
-        missing_chunks.sort_unstable();
+        missing_chunks.sort_introsort();
         let mut chunks = module_chunks.values().map(chunk_name).collect::<Vec<_>>();
-        chunks.sort_unstable();
+        chunks.sort_introsort();
         format!(
           "Module {} is not in the same chunk(s) (expected in chunk(s) {}, module is in chunk(s) {})",
           module_readable_identifier,
@@ -315,7 +349,7 @@ impl ConcatenationProblem {
             )
           })
           .collect();
-        names.sort();
+        names.sort_introsort();
         format!(
           "Module {} is referenced from different chunks by these modules: {}",
           module_readable_identifier,
@@ -389,7 +423,7 @@ impl ConcatConfiguration {
   }
 
   fn into_warnings_sorted(mut self) -> Vec<(ModuleIdentifier, Arc<Warning>)> {
-    self.warnings.sort_unstable_by_key(|(id, _)| *id);
+    self.warnings.sort_introsort_by_key(|(id, _)| *id);
     self.warnings
   }
 
@@ -412,9 +446,7 @@ impl ConcatConfiguration {
 
 #[plugin]
 #[derive(Debug, Default)]
-pub struct ModuleConcatenationPlugin {
-  bailout_reason_map: IdentifierDashMap<Arc<Cow<'static, str>>>,
-}
+pub struct ModuleConcatenationPlugin;
 
 // Keep each cached list one pointer wide. A cached empty list needs no allocation
 // and remains distinct from a cache miss.
@@ -530,28 +562,36 @@ impl OptimizationBailoutReason for Warning {
     module_graph: &ModuleGraph,
     compilation: &Compilation,
   ) -> String {
+    const PREFIX: &str = "ModuleConcatenation bailout: Cannot concat with ";
     match self {
       Warning::Problem { cause, detail } => {
         let detail = detail.get_or_init(|| cause.format(module_graph, compilation));
-        format!("ModuleConcatenation bailout: Cannot concat with {module}: {detail}")
+        concat_string!(PREFIX, module.as_str(), ": ", detail)
       }
-      Warning::Id(id, reason) => {
-        let reason = reason.as_deref();
-        match (id == &module, reason) {
-          (true, Some(reason)) => format!(
-            "ModuleConcatenation bailout: Cannot concat with {module}: {}",
-            reason.as_ref()
-          ),
-          (true, None) => {
-            format!("ModuleConcatenation bailout: Cannot concat with {module}")
-          }
-          (false, Some(reason)) => format!(
-            "ModuleConcatenation bailout: Cannot concat with {module} because of {id}: {}",
-            reason.as_ref()
-          ),
-          (false, None) => {
-            format!("ModuleConcatenation bailout: Cannot concat with {module} because of {id}")
-          }
+      Warning::Id(id) => {
+        // Importers report the last candidate reason, even when root warnings follow it.
+        let detail = module_graph
+          .get_optimization_bailout(id)
+          .iter()
+          .rev()
+          .find_map(|item| match item {
+            OptimizationBailoutItem::Concatenation { reason, .. } => {
+              Some(reason.detail(*id, compilation))
+            }
+            _ => None,
+          });
+        let (separator, detail) = detail.as_deref().map_or(("", ""), |s| (": ", s));
+        if *id == module {
+          concat_string!(PREFIX, module.as_str(), separator, detail)
+        } else {
+          concat_string!(
+            PREFIX,
+            module.as_str(),
+            " because of ",
+            id.as_str(),
+            separator,
+            detail
+          )
         }
       }
     }
@@ -559,16 +599,6 @@ impl OptimizationBailoutReason for Warning {
 }
 
 impl ModuleConcatenationPlugin {
-  fn get_inner_bailout_reason(
-    &self,
-    module_id: &ModuleIdentifier,
-  ) -> Option<Arc<Cow<'static, str>>> {
-    self
-      .bailout_reason_map
-      .get(module_id)
-      .map(|reason| reason.clone())
-  }
-
   fn get_imports(
     mg: &ModuleGraph,
     artifacts: &ModuleGraphArtifacts,
@@ -844,7 +874,6 @@ impl ModuleConcatenationPlugin {
   }
 
   fn try_to_add(
-    &self,
     context: &ConcatenationSearchContext<'_>,
     state: &mut ConcatenationSearchState<'_>,
     config: &mut ConcatConfiguration,
@@ -870,10 +899,7 @@ impl ModuleConcatenationPlugin {
 
     if !context.possible_modules.contains(module_id) {
       state.statistics.invalid_module += 1;
-      let problem = Arc::new(Warning::Id(
-        *module_id,
-        self.get_inner_bailout_reason(module_id),
-      ));
+      let problem = Arc::new(Warning::Id(*module_id));
       state.failure_cache.insert(*module_id, problem.clone());
       return Some(problem);
     }
@@ -996,7 +1022,7 @@ impl ModuleConcatenationPlugin {
       .iter()
       .map(|incoming_module| &incoming_module.module_identifier)
     {
-      if let Some(problem) = self.try_to_add(context, state, config, origin_module, false) {
+      if let Some(problem) = Self::try_to_add(context, state, config, origin_module, false) {
         if let Some(backup) = &backup {
           config.rollback(*backup);
         }
@@ -1021,11 +1047,9 @@ impl ModuleConcatenationPlugin {
     None
   }
 
-  async fn optimize_chunk_modules_impl(&self, compilation: &mut Compilation) -> Result<()> {
+  fn optimize_chunk_modules_impl(&self, compilation: &mut Compilation) {
     let logger = compilation.get_logger("rspack.ModuleConcatenationPlugin");
 
-    let mut relevant_modules = vec![];
-    let mut possible_inners = IdentifierSet::default();
     let start = logger.time("select relevant modules");
     let module_graph = compilation.get_module_graph();
 
@@ -1049,27 +1073,14 @@ impl ModuleConcatenationPlugin {
       &safe_unknown_empty_commonjs_modules,
       &compilation.exports_info_artifact,
     );
+    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
     let res: Vec<_> = modules
       .into_par_iter()
       .map(|module_id| {
-        let mut can_be_root = true;
-        let mut can_be_inner = true;
-        let mut bailout_reason = vec![];
-        let number_of_module_chunks = compilation
-          .build_chunk_graph_artifact
-          .chunk_graph
-          .get_number_of_module_chunks(module_id);
-        let is_entry_module = compilation
-          .build_chunk_graph_artifact
-          .chunk_graph
-          .is_entry_module(&module_id);
-        let module_graph = compilation.get_module_graph();
+        let reject = |reason| (module_id, ModuleSelection::rejected(reason));
         let m = module_graph
           .module_by_identifier(&module_id)
           .expect("should have module");
-        let exports_info = compilation
-          .exports_info_artifact
-          .get_exports_info_data(&module_id);
         let can_concatenate_unknown_empty_commonjs =
           safe_unknown_empty_commonjs_modules.contains(&module_id);
 
@@ -1083,38 +1094,28 @@ impl ModuleConcatenationPlugin {
           }) {
           generator.concatenation_bailout_reason(m.as_ref(), true)
         } else {
-          m.get_concatenation_bailout_reason(
-            module_graph,
-            &compilation.build_chunk_graph_artifact.chunk_graph,
-          )
+          m.get_concatenation_bailout_reason(module_graph, chunk_graph)
         };
         if let Some(reason) = bailout {
-          bailout_reason.push(reason);
-          return (false, false, module_id, bailout_reason);
+          return reject(reason);
         }
-
         if ModuleGraph::is_async(&compilation.async_modules_artifact, &module_id) {
-          bailout_reason.push("Module is async".into());
-          return (false, false, module_id, bailout_reason);
+          return reject(ConcatenationBailout::Async);
         }
-
         if !m.build_info().strict {
-          bailout_reason.push("Module is not in strict mode".into());
-          return (false, false, module_id, bailout_reason);
+          return reject(ConcatenationBailout::NotStrict);
         }
-        if number_of_module_chunks == 0 {
-          bailout_reason.push("Module is not in any chunk".into());
-          return (false, false, module_id, bailout_reason);
+        if chunk_graph.get_number_of_module_chunks(module_id) == 0 {
+          return reject(ConcatenationBailout::NoChunks);
         }
 
-        if can_concatenate_unknown_empty_commonjs {
-          // Unknown CommonJS exports cannot provide the root's export surface.
-          can_be_root = false;
-        }
-
-        let relevant_exports = exports_info.get_relevant_exports(None);
-        let mut unknown_exports = None;
-        let mut unknown_provided_exports = None;
+        let relevant_exports = compilation
+          .exports_info_artifact
+          .get_exports_info_data(&module_id)
+          .get_relevant_exports(None);
+        let mut unresolved = Vec::new();
+        let mut dynamic = Vec::new();
+        // Code generation omits missing star exports from the validated empty targets.
         for export_info in relevant_exports {
           if export_info.is_reexport()
             && !matches!(
@@ -1131,97 +1132,64 @@ impl ModuleConcatenationPlugin {
               &ignorable_dynamic_star_export_dependencies,
             )
           {
-            unknown_exports.get_or_insert_with(Vec::new).push({
-              let name = export_info
-                .name()
-                .map_or("other exports".to_string(), |name| name.to_string());
-              format!("{} : {}", name, export_info.get_used_info())
-            });
-          }
-          // Code generation omits missing star exports from the validated empty targets.
-          // Other unknown exports still need runtime checks and cannot provide a root surface.
-          if !matches!(export_info.provided(), Some(ExportProvided::Provided))
+            unresolved.push(export_info.id());
+          } else if unresolved.is_empty()
+            && !matches!(export_info.provided(), Some(ExportProvided::Provided))
             && !is_export_info_from_dependencies(
               export_info,
               &ignorable_dynamic_star_export_dependencies,
             )
           {
-            unknown_provided_exports.get_or_insert_with(Vec::new).push({
-              let name = export_info
-                .name()
-                .map_or("other exports".to_string(), |name| name.to_string());
-              format!(
-                "{} : {} and {}",
-                name,
-                export_info.get_provided_info(),
-                export_info.get_used_info(),
-              )
-            });
+            dynamic.push(export_info.id());
           }
         }
 
-        if let Some(unknown_exports) = unknown_exports {
-          let cur_bailout_reason = unknown_exports.join(", ");
-          bailout_reason.push(
-            format!("Reexports in this module do not have a static target ({cur_bailout_reason})")
-              .into(),
-          );
-
-          return (false, false, module_id, bailout_reason);
-        }
-        if let Some(unknown_provided_exports) = unknown_provided_exports {
-          let cur_bailout_reason = unknown_provided_exports.join(", ");
-          bailout_reason
-            .push(format!("List of module exports is dynamic ({cur_bailout_reason})").into());
-          can_be_root = false;
+        if !unresolved.is_empty() {
+          return reject(ConcatenationBailout::UnresolvedReexports(unresolved));
         }
 
-        if is_entry_module {
-          can_be_inner = false;
-          bailout_reason.push("Module is an entry point".into());
-        }
-
-        if compilation.options.experiments.defer_import
-          && module_graph.is_deferred(&compilation.imported_by_defer_modules_artifact, &module_id)
-        {
-          bailout_reason.push("Module is deferred".into());
-          can_be_inner = false;
-        }
-
-        (can_be_root, can_be_inner, module_id, bailout_reason)
-        // if can_be_root {
-        //   relevant_modules.push(module_id);
-        // }
-        // if can_be_inner {
-        //   possible_inners.insert(module_id);
-        // }
+        // Unknown CommonJS exports cannot provide the root's export surface.
+        let can_be_root = !can_concatenate_unknown_empty_commonjs && dynamic.is_empty();
+        let entry = chunk_graph.is_entry_module(&module_id);
+        let deferred = compilation.options.experiments.defer_import
+          && module_graph.is_deferred(&compilation.imported_by_defer_modules_artifact, &module_id);
+        let selection = ModuleSelection {
+          can_be_root,
+          can_be_inner: !entry && !deferred,
+          reason: (!dynamic.is_empty()).then_some(ConcatenationBailout::DynamicExports(dynamic)),
+          entry,
+          deferred,
+        };
+        (module_id, selection)
       })
       .collect();
 
     let module_graph = compilation.get_module_graph_mut();
 
+    let (root_count, inner_count) =
+      res
+        .iter()
+        .fold((0usize, 0usize), |(roots, inners), (_, selection)| {
+          (
+            roots + usize::from(selection.can_be_root),
+            inners + usize::from(selection.can_be_inner),
+          )
+        });
+    let mut relevant_modules = Vec::with_capacity(root_count);
+    let mut possible_inners =
+      IdentifierSet::with_capacity_and_hasher(inner_count, Default::default());
     let mut cache_modules = Vec::with_capacity(res.len());
-    for (can_be_root, can_be_inner, module_id, bailout_reasons) in res {
-      if can_be_root || can_be_inner {
+    for (module_id, selection) in res {
+      if selection.can_be_root || selection.can_be_inner {
         cache_modules.push(module_id);
       }
-      if can_be_root {
+      if selection.can_be_root {
         relevant_modules.push(module_id);
       }
-      if can_be_inner {
+      if selection.can_be_inner {
         possible_inners.insert(module_id);
       }
-      if !bailout_reasons.is_empty() {
-        let bailouts = module_graph.get_optimization_bailout_mut(&module_id);
-        bailouts.reserve_exact(bailout_reasons.len());
-        for reason in bailout_reasons {
-          bailouts.push(OptimizationBailoutItem::Message(concat_string!(
-            "ModuleConcatenation bailout: ",
-            reason
-          )));
-          self.bailout_reason_map.insert(module_id, Arc::new(reason));
-        }
-      }
+      selection.record_bailouts(module_graph, module_id);
     }
 
     let module_graph = compilation.get_module_graph();
@@ -1458,7 +1426,7 @@ impl ModuleConcatenationPlugin {
             statistics: &mut statistics,
             imports_cache: &mut imports_cache,
           };
-          self.try_to_add(
+          Self::try_to_add(
             &search_context,
             &mut search_state,
             &mut current_configuration,
@@ -1606,96 +1574,14 @@ impl ModuleConcatenationPlugin {
           .map(|(module, reason)| OptimizationBailoutItem::Deferred { module, reason }),
       );
     }
-    let new_modules = rspack_parallel::scope::<_, Result<_>>(|token| {
-      batch.into_iter().for_each(|config| {
-        let s = unsafe { token.used(&*compilation) };
-        s.spawn(move |compilation| async move {
-          let modules_set = config.get_modules();
-          let new_module = create_concatenated_module(compilation, &config).await?;
-          let connections = prepare_concatenated_module_connections(
-            compilation,
-            &config.root_module,
-            modules_set,
-            |m, con, dep| {
-              con.original_module_identifier.as_ref() == Some(m)
-                && !(is_esm_dep_like(dep) && modules_set.contains(con.module_identifier()))
-            },
-          );
-          let (root_outgoings, root_incomings) = prepare_concatenated_root_module_connections(
-            compilation,
-            &config.root_module,
-            |m, c, dep| {
-              let other_module = if c.module_identifier() == m {
-                c.original_module_identifier
-              } else {
-                Some(*c.module_identifier())
-              };
-              let inner_connection = is_esm_dep_like(dep)
-                && if let Some(other_module) = other_module {
-                  modules_set.contains(&other_module)
-                } else {
-                  false
-                };
-              !inner_connection
-            },
-          );
-          Ok((
-            new_module,
-            connections,
-            root_outgoings,
-            root_incomings,
-            config,
-          ))
-        });
-      });
-    })
-    .await
-    .into_iter()
-    .map(|r| r.to_rspack_result())
-    .collect::<Result<Vec<_>>>()?;
 
-    let mut copy_connection_tasks = vec![];
-    let mut set_original_mid_tasks = vec![];
-    let mut set_mid_tasks = vec![];
-    let mut add_connection_tasks = vec![];
-    let mut remove_connection_tasks = vec![];
+    // Prepare against the original graph before redirecting any connections.
+    let prepared = batch
+      .into_par_iter()
+      .map(|config| prepare_group(compilation, config))
+      .collect::<Vec<_>>();
 
-    for res in new_modules {
-      let (new_module, outgoings, root_outgoings, root_incomings, config) = res?;
-      let new_module_id = new_module.identifier();
-      let root_module_id = config.root_module;
-      add_concatenated_module(compilation, new_module, config);
-
-      if !outgoings.is_empty() {
-        copy_connection_tasks.push((new_module_id, outgoings));
-      }
-      for connection in &root_outgoings {
-        set_original_mid_tasks.push((*connection, new_module_id));
-      }
-      for connection in root_incomings.iter() {
-        set_mid_tasks.push((*connection, new_module_id));
-      }
-      add_connection_tasks.push((
-        new_module_id,
-        root_outgoings.clone(),
-        root_incomings.clone(),
-      ));
-      remove_connection_tasks.push((root_module_id, root_outgoings, root_incomings));
-    }
-
-    let module_graph = compilation.get_module_graph_mut();
-    module_graph.batch_set_connections_original_module(set_original_mid_tasks);
-    module_graph.batch_set_connections_module(set_mid_tasks);
-    module_graph.batch_add_connections(add_connection_tasks);
-    module_graph.batch_remove_connections(remove_connection_tasks);
-    // Copy after moving root connections so references to another concatenated
-    // root already point to its replacement. Inner modules may occur in multiple
-    // groups, so their original connections must remain available to every copy.
-    for (new_module_id, connection_ids) in copy_connection_tasks {
-      module_graph.batch_copy_connections(new_module_id, connection_ids);
-    }
-
-    Ok(())
+    integrate_groups(compilation, prepared);
   }
 }
 
@@ -1713,7 +1599,7 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
       compilation.push_diagnostic(diagnostic);
   }
 
-  self.optimize_chunk_modules_impl(compilation).await?;
+  self.optimize_chunk_modules_impl(compilation);
 
   Ok(None)
 }
@@ -1903,10 +1789,10 @@ impl NoRuntimeModuleCache {
   }
 }
 
-async fn create_concatenated_module(
+fn create_concatenated_module(
   compilation: &Compilation,
   config: &ConcatConfiguration,
-) -> Result<BoxModule> {
+) -> BoxModule {
   let module_graph = compilation.get_module_graph();
   let root_module_id = config.root_module;
   let modules_set = config.get_modules();
@@ -1943,216 +1829,241 @@ async fn create_concatenated_module(
     ),
     factory_meta: root_module.factory_meta().into(),
   };
-  let modules = modules_set
-    .iter()
-    .map(|id| {
-      let module = module_graph
-        .module_by_identifier(id)
-        .unwrap_or_else(|| panic!("should have module {id}"));
-
-      ConcatenatedInnerModule {
-        id: *id,
-        size: module.size(Some(&rspack_core::SourceType::JavaScript)),
-        shorten_id: get_cached_readable_identifier(
-          id,
-          module_graph,
-          &compilation.module_static_cache,
-          &compilation.options.context,
-        ),
-      }
-    })
-    .collect::<Vec<_>>();
-  let mut new_module = BoxModule::new(Box::from(ConcatenatedModule::create(
+  ConcatenatedModule::create_and_build(
     root_module_ctxt,
-    modules,
+    modules_set,
     Some(rspack_hash::HashFunction::Xxhash64),
     config.runtime.clone(),
     compilation,
-  )));
-  let build_result = new_module
-    .build(
-      Arc::new(rspack_core::BuildContext {
-        compiler_id: compilation.compiler_id(),
-        compilation_id: compilation.id(),
-        resolver_factory: compilation.resolver_factory.clone(),
-        module_executor: None,
-        plugin_driver: compilation.plugin_driver.clone(),
-        compiler_options: compilation.options.clone(),
-        loader_cache: compilation.loader_cache(),
-        loader_build_dependencies_cache: compilation.loader_build_dependencies_cache(),
-        loader_cache_counters: compilation.loader_cache_counters(),
-        // Concatenated modules do not parse source or read value cache versions.
-        value_cache_versions: Default::default(),
-        file_system_info: compilation.file_system_info.clone(),
-        fs: compilation.input_filesystem.clone(),
-        runtime_template: compilation.runtime_template.create_module_code_template(),
-      }),
-      Some(compilation),
-    )
-    .await?;
-  new_module = build_result;
-
-  Ok(new_module)
+  )
 }
 
-fn prepare_concatenated_module_connections<F>(
-  compilation: &Compilation,
-  root_module: &ModuleIdentifier,
-  modules_set: &IdentifierIndexSet,
-  filter_connection: F,
-) -> Vec<ModuleGraphConnectionId>
-where
-  F: Fn(&ModuleIdentifier, &ModuleGraphConnection, &dyn Dependency) -> bool + Sync,
-{
-  let mg = compilation.get_module_graph();
+struct PreparedGroup {
+  module: BoxModule,
+  inner_outgoing: Vec<ModuleGraphConnectionId>,
+  root_connections: RootConnectionMove,
+  chunks: ChunkUpdate,
+}
 
-  modules_set
+struct RootConnectionMove {
+  root: ModuleIdentifier,
+  replacement: ModuleIdentifier,
+  outgoing: SmallVec<[ModuleGraphConnectionId; 2]>,
+  incoming: SmallVec<[ModuleGraphConnectionId; 2]>,
+}
+
+struct ChunkUpdate {
+  root: ModuleIdentifier,
+  replacement: ModuleIdentifier,
+  members: IdentifierIndexSet,
+  non_js: IdentifierMap<HashSet<SourceType>>,
+}
+
+fn prepare_group(compilation: &Compilation, config: ConcatConfiguration) -> PreparedGroup {
+  let module = create_concatenated_module(compilation, &config);
+  let graph = compilation.get_module_graph();
+  let replacement = module.identifier();
+  let inner_outgoing = inner_connections_to_copy(graph, &config);
+  let root_connections = root_connections_to_move(graph, &config, replacement);
+
+  // Source types can depend on incoming connections. Capture each member's
+  // defaults once, while the original graph is still intact.
+  let mut non_js = IdentifierMap::default();
+  for &id in &config.modules {
+    let member = graph.module_by_identifier(&id).expect("should have module");
+    let sources = member.source_types(graph);
+    if sources != [SourceType::JavaScript] {
+      non_js.insert(
+        id,
+        sources
+          .iter()
+          .copied()
+          .filter(|ty| *ty != SourceType::JavaScript)
+          .collect(),
+      );
+    }
+  }
+  PreparedGroup {
+    module,
+    inner_outgoing,
+    root_connections,
+    chunks: ChunkUpdate {
+      root: config.root_module,
+      replacement,
+      members: config.modules,
+      non_js,
+    },
+  }
+}
+
+fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>) {
+  if prepared.is_empty() {
+    return;
+  }
+  let mut copies = Vec::new();
+  let mut moves = Vec::with_capacity(prepared.len());
+  let mut chunks = Vec::with_capacity(prepared.len());
+  for group in prepared {
+    let replacement = group.module.identifier();
+    compilation
+      .get_module_graph_mut()
+      .add_module_graph_module(ModuleGraphModule::new(replacement));
+    ModuleGraph::clone_module_attributes(compilation, &group.chunks.root, &replacement);
+    compilation
+      .get_module_graph_mut()
+      .add_module(group.module.finish());
+    if !group.inner_outgoing.is_empty() {
+      copies.push((replacement, group.inner_outgoing));
+    }
+    moves.push(group.root_connections);
+    chunks.push(group.chunks);
+  }
+
+  // All replacements are registered. Each branch now writes to only one
+  // graph, in the original group order.
+  let chunk_graph = &mut compilation.build_chunk_graph_artifact.chunk_graph;
+  let module_graph = compilation
+    .build_module_graph_artifact
+    .get_module_graph_mut();
+  rayon::join(
+    || {
+      for update in chunks {
+        update.apply(chunk_graph);
+      }
+    },
+    || {
+      module_graph.batch_set_connections_original_module(
+        moves
+          .iter()
+          .flat_map(|m| m.outgoing.iter().map(move |&id| (id, m.replacement))),
+      );
+      module_graph.batch_set_connections_module(
+        moves
+          .iter()
+          .flat_map(|m| m.incoming.iter().map(move |&id| (id, m.replacement))),
+      );
+      module_graph.batch_move_connections(
+        moves
+          .iter()
+          .map(|m| (m.root, m.replacement, &m.outgoing, &m.incoming)),
+      );
+      // Copies must point at the final targets, including other replaced roots.
+      module_graph.copy_connections_for_groups(copies);
+    },
+  );
+}
+
+impl ChunkUpdate {
+  fn apply(self, graph: &mut ChunkGraph) {
+    let keys = graph.get_module_chunks(self.root).clone();
+    for id in self.members {
+      if id == self.root {
+        continue;
+      }
+      let defaults = self.non_js.get(&id);
+      for &key in &keys {
+        if let Some(types) = Self::remaining_sources(graph, &key, id, defaults) {
+          graph.set_chunk_modules_source_types(&key, id, types);
+        } else {
+          graph.disconnect_chunk_and_module(&key, id);
+        }
+      }
+    }
+
+    graph.replace_module(&self.root, &self.replacement);
+    // The replacement only emits JS. Keep the original root for assets or CSS.
+    if let Some(defaults) = self.non_js.get(&self.root) {
+      for &key in &keys {
+        if let Some(types) = Self::remaining_sources(graph, &key, self.root, Some(defaults))
+          && !types.is_empty()
+        {
+          graph.set_chunk_modules_source_types(&key, self.root, types);
+          graph.connect_chunk_and_module(key, self.root);
+        }
+      }
+    }
+  }
+
+  fn remaining_sources(
+    graph: &ChunkGraph,
+    key: &ChunkUkey,
+    id: ModuleIdentifier,
+    defaults: Option<&HashSet<SourceType>>,
+  ) -> Option<HashSet<SourceType>> {
+    // A chunk may already restrict a module to a subset of its source types.
+    match graph.get_chunk_module_source_types_override(key, id) {
+      Some(types) if types.len() == 1 && types.contains(&SourceType::JavaScript) => None,
+      Some(types) => {
+        let mut remaining = types.clone();
+        remaining.remove(&SourceType::JavaScript);
+        Some(remaining)
+      }
+      None => defaults.cloned(),
+    }
+  }
+}
+
+// Keep connections from inner modules to the outside. The original inner
+// modules can still be used in other chunks, so copy these connections.
+fn inner_connections_to_copy(
+  graph: &ModuleGraph,
+  group: &ConcatConfiguration,
+) -> Vec<ModuleGraphConnectionId> {
+  group
+    .modules
     .par_iter()
-    .filter(|m| *m != root_module)
-    .flat_map_iter(|m| {
-      let filter_connection = &filter_connection;
-      mg.module_graph_module_by_identifier(m)
-        .expect("should have mgm")
+    .with_min_len(64)
+    .filter(|&&id| id != group.root_module)
+    .flat_map_iter(|id| {
+      graph
+        .module_graph_module_by_identifier(id)
+        .expect("inner module")
         .outgoing_connections()
         .iter()
-        .filter_map(move |connection_id| {
-          let connection = mg
-            .connection_by_id(connection_id)
-            .expect("should have connection");
-          let dep = mg.dependency_by_id(&connection.dependency_id);
-          filter_connection(m, connection, dep).then_some(*connection_id)
+        .filter_map(move |key| {
+          let edge = graph.connection_by_id(key).expect("outgoing connection");
+          let internal = group.modules.contains(edge.module_identifier())
+            && is_esm_dep_like(graph.dependency_by_id(&edge.dependency_id));
+          (edge.original_module_identifier == Some(*id) && !internal).then_some(*key)
         })
     })
     .collect()
 }
 
-fn prepare_concatenated_root_module_connections<F>(
-  compilation: &Compilation,
-  root_module_id: &ModuleIdentifier,
-  filter_connection: F,
-) -> (Vec<ModuleGraphConnectionId>, Vec<ModuleGraphConnectionId>)
-where
-  F: Fn(&ModuleIdentifier, &ModuleGraphConnection, &dyn Dependency) -> bool,
-{
-  let mg = compilation.get_module_graph();
-  let mut outgoings = vec![];
-  let old_mgm_connections = mg
-    .module_graph_module_by_identifier(root_module_id)
-    .expect("should have mgm")
-    .outgoing_connections();
-
-  for connection_id in old_mgm_connections {
-    let connection = mg
-      .connection_by_id(connection_id)
-      .expect("should have connection");
-
-    let dep = mg.dependency_by_id(&connection.dependency_id);
-    if filter_connection(root_module_id, connection, dep) {
-      outgoings.push(*connection_id);
-    }
+// The concatenated module replaces the root in every chunk. Redirect both
+// directions of the root's connections, except ESM edges inside the group.
+fn root_connections_to_move(
+  graph: &ModuleGraph,
+  group: &ConcatConfiguration,
+  replacement: ModuleIdentifier,
+) -> RootConnectionMove {
+  let root = graph
+    .module_graph_module_by_identifier(&group.root_module)
+    .expect("root module");
+  let external = |key: &ModuleGraphConnectionId| {
+    let edge = graph.connection_by_id(key).expect("root connection");
+    let other = if *edge.module_identifier() == group.root_module {
+      edge.original_module_identifier
+    } else {
+      Some(*edge.module_identifier())
+    };
+    !(other.is_some_and(|id| group.modules.contains(&id))
+      && is_esm_dep_like(graph.dependency_by_id(&edge.dependency_id)))
+  };
+  RootConnectionMove {
+    root: group.root_module,
+    replacement,
+    outgoing: root
+      .outgoing_connections()
+      .iter()
+      .copied()
+      .filter(external)
+      .collect(),
+    incoming: root
+      .incoming_connections()
+      .iter()
+      .copied()
+      .filter(external)
+      .collect(),
   }
-
-  let mut incomings = vec![];
-  let incoming_connections = mg
-    .module_graph_module_by_identifier(root_module_id)
-    .expect("should have mgm")
-    .incoming_connections();
-
-  for connection_id in incoming_connections {
-    let connection = mg
-      .connection_by_id(connection_id)
-      .expect("should have connection");
-    let dependency = mg.dependency_by_id(&connection.dependency_id);
-    if filter_connection(root_module_id, connection, dependency) {
-      incomings.push(*connection_id);
-    }
-  }
-
-  (outgoings, incomings)
-}
-
-fn add_concatenated_module(
-  compilation: &mut Compilation,
-  new_module: BoxModule,
-  config: ConcatConfiguration,
-) {
-  let root_module_id = config.root_module;
-  let modules_set = config.get_modules();
-
-  let module_graph = compilation.get_module_graph();
-  let box_module = module_graph
-    .module_by_identifier(&root_module_id)
-    .expect("should have module");
-  let root_module_source_types = box_module.source_types(module_graph);
-  let has_root_module_non_js_source_types = root_module_source_types
-    .iter()
-    .any(|source_type| !matches!(source_type, SourceType::JavaScript));
-
-  let mut chunk_graph = std::mem::take(&mut compilation.build_chunk_graph_artifact.chunk_graph);
-  let module_graph = compilation.get_module_graph_mut();
-
-  let module_graph_module = ModuleGraphModule::new(new_module.identifier());
-  module_graph.add_module_graph_module(module_graph_module);
-  ModuleGraph::clone_module_attributes(compilation, &root_module_id, &new_module.identifier());
-  // integrate
-
-  let module_graph = compilation.get_module_graph_mut();
-  let root_chunks = chunk_graph.get_module_chunks(root_module_id).clone();
-
-  for m in modules_set.iter() {
-    if *m == root_module_id {
-      continue;
-    }
-    let module = module_graph
-      .module_by_identifier(m)
-      .expect("should exist module");
-    // TODO: optimize asset module https://github.com/webpack/webpack/pull/15515/files
-    for chunk_ukey in &root_chunks {
-      let source_types =
-        chunk_graph.get_chunk_module_source_types(chunk_ukey, module, module_graph);
-
-      if source_types.len() == 1 && source_types.contains(&SourceType::JavaScript) {
-        chunk_graph.disconnect_chunk_and_module(chunk_ukey, *m);
-      } else {
-        let new_source_types = source_types
-          .into_iter()
-          .filter(|source_type| !matches!(source_type, SourceType::JavaScript))
-          .collect();
-        chunk_graph.set_chunk_modules_source_types(chunk_ukey, *m, new_source_types)
-      }
-    }
-  }
-
-  // If the root module also emits non-JavaScript outputs (such as asset or CSS),
-  // keep it connected to its chunks for those remaining source types because
-  // ConcatenatedModule only emits JavaScript.
-  if has_root_module_non_js_source_types {
-    chunk_graph.replace_module(&root_module_id, &new_module.identifier());
-    chunk_graph.add_module(root_module_id);
-    for chunk_ukey in chunk_graph
-      .get_module_chunks(new_module.identifier())
-      .clone()
-    {
-      let module = module_graph
-        .module_by_identifier(&root_module_id)
-        .expect("should exist module");
-
-      let source_types =
-        chunk_graph.get_chunk_module_source_types(&chunk_ukey, module, module_graph);
-      let new_source_types = source_types
-        .iter()
-        .filter(|source_type| !matches!(source_type, SourceType::JavaScript))
-        .copied()
-        .collect::<HashSet<_>>();
-      if !new_source_types.is_empty() {
-        chunk_graph.set_chunk_modules_source_types(&chunk_ukey, root_module_id, new_source_types);
-        chunk_graph.connect_chunk_and_module(chunk_ukey, root_module_id);
-      }
-    }
-  } else {
-    chunk_graph.replace_module(&root_module_id, &new_module.identifier());
-  }
-
-  module_graph.add_module(new_module.finish());
-  compilation.build_chunk_graph_artifact.chunk_graph = chunk_graph;
 }

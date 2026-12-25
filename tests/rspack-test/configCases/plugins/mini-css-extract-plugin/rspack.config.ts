@@ -33,6 +33,8 @@ const config = (i: number) =>
     },
     optimization: {
       chunkIds: 'named',
+      // Keep each async import's styles in a single file for the loader tests.
+      splitChunks: { minSize: 20000 },
     },
     target: 'web',
     node: {

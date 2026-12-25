@@ -655,6 +655,9 @@ async fn replacing_directory_symlink_with_directory_while_unwatching_keeps_paren
   watcher.close().await.expect("close watcher");
 }
 
+// Windows NTFS forbids renaming `inner` (`parts`) while its watched child
+// (`parts/nested`) holds an open `ReadDirectoryChangesW` handle.
+#[cfg(not(windows))]
 #[tokio::test]
 async fn moving_away_nested_context_while_unwatching_it_sweeps_deleted_descendants() {
   let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);

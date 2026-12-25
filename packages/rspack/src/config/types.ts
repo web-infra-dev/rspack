@@ -2852,8 +2852,8 @@ type SharedOptimizationSplitChunksCacheGroup = {
   /**
    * Minimum size, in bytes, for a chunk to be generated.
    *
-   * The value is `20000` in production mode.
-   * The value is `10000` in others mode.
+   * Defaults to `20000` in production and `10000` otherwise for `javascript`
+   * and `unknown`. CSS and other source types default to `0`.
    */
   minSize?: OptimizationSplitChunksSizes;
 

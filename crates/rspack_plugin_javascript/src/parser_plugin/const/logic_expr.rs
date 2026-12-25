@@ -24,7 +24,7 @@ pub fn expression_logic_operator(
     if !param.could_have_side_effects() && (keep_right || param.is_bool()) {
       scanner.add_presentational_dependency(Arc::new(ConstDependency::new(
         param.range().into(),
-        format!(" {boolean}").into(),
+        (if boolean { " true" } else { " false" }).into(),
       )));
     } else {
       scanner.walk_expression(expr.left(ast));

@@ -42,7 +42,7 @@ criterion = { package = "codspeed-criterion-compat", default-features = false, v
 
 cssparser           = { version = "0.37.0", default-features = false }
 dashmap             = { version = "6.2.1", default-features = false }
-data-encoding       = { version = "2.9.0", default-features = false, features = ["alloc"] }
+data-encoding       = { version = "2.11.1", default-features = false, features = ["alloc"] }
 derive_more         = { version = "2.1.1", default-features = false }
 document-features   = { version = "0.2.12", default-features = false, features = ["default"] }
 dunce               = { version = "1.0.5", default-features = false }
@@ -150,10 +150,10 @@ rkyv      = { version = "=0.8.18", default-features = false, features = ["std", 
 # Must be pinned with the same swc versions
 # pnp 0.12.12 requires regress 0.12, while swc_config still requires regress 0.11.
 pnp                 = { version = "=0.12.11", default-features = false }
-swc                 = { version = "=84.0.0", default-features = false }
+swc                 = { version = "=85.0.0", default-features = false }
 swc_config          = { version = "7.0.0", default-features = false }
-swc_core            = { version = "=87.0.2", default-features = false, features = ["parallel_rayon"] }
-swc_ecma_minifier   = { version = "65.0.6", default-features = false }
+swc_core            = { version = "=88.0.0", default-features = false, features = ["parallel_rayon"] }
+swc_ecma_minifier   = { version = "65.0.7", default-features = false }
 swc_error_reporters = { version = "30.1.0", default-features = false }
 swc_html            = { version = "40.0.0", default-features = false }
 swc_html_minifier   = { version = "65.0.0", default-features = false }
@@ -253,6 +253,7 @@ rspack_plugin_wasm                     = { version = "=0.104.0-rc.0", path = "cr
 rspack_plugin_worker                   = { version = "=0.104.0-rc.0", path = "crates/rspack_plugin_worker", default-features = false }
 rspack_regex                           = { version = "=0.104.0-rc.0", path = "crates/rspack_regex", default-features = false }
 rspack_resolver                        = { version = "=0.104.0-rc.0", path = "crates/rspack_resolver", default-features = false, features = ["package_json_raw_json_api", "yarn_pnp"] }
+rspack_sort                            = { version = "=0.104.0-rc.0", path = "crates/rspack_sort", default-features = false }
 rspack_sources                         = { version = "=0.104.0-rc.0", path = "crates/rspack_sources", default-features = false, features = ["rspack_cacheable"] }
 rspack_swc_plugin_import               = { version = "=0.104.0-rc.0", path = "crates/swc_plugin_import", default-features = false }
 rspack_swc_plugin_ts_collector         = { version = "=0.104.0-rc.0", path = "crates/swc_plugin_ts_collector", default-features = false }
@@ -574,7 +575,7 @@ unused_lifetimes                       = "warn"
 unused_macro_rules                     = "warn"
 
 [workspace.lints.rust.unexpected_cfgs]
-check-cfg = ['cfg(allocative)', 'cfg(codspeed)', 'cfg(dylint_lib, values("rspack_collection_hasher"))']
+check-cfg = ['cfg(allocative)', 'cfg(codspeed)', 'cfg(dylint_lib, values("rspack_collection_hasher", "rspack_json_stringify_str"))']
 level     = "warn"
 
 [workspace.lints.clippy]

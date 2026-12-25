@@ -9,6 +9,7 @@ use rspack_core::{
   build_module_graph::ExecutedRuntimeModule, rspack_sources::BoxSource,
 };
 use rspack_intern::Atom;
+use rspack_util::sort::SortExt;
 
 use super::{JsStatsOptions, Stats, diagnostics::DiagnosticCounts};
 
@@ -193,7 +194,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
           .map(|id| id.as_str())
       })
       .collect::<Vec<_>>();
-    chunks.sort_unstable();
+    chunks.sort_introsort();
     chunks
   }
 
@@ -267,7 +268,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     }
     if options.module_assets && !executed {
       let mut assets: Vec<_> = module.build_info().assets.read().keys().cloned().collect();
-      assets.sort_unstable();
+      assets.sort_introsort();
       stats.assets = Some(assets);
     }
 
@@ -457,7 +458,7 @@ impl StatsModule<'_> {
 }
 
 pub(super) fn sort_modules(modules: &mut [StatsModule]) {
-  modules.sort_unstable_by(|a, b| {
+  modules.sort_by_dyn(&|a, b| {
     // align with MODULES_SORTER
     // https://github.com/webpack/webpack/blob/ab3e93b19ead869727592d09d36f94e649eb9d83/lib/stats/DefaultStatsFactoryPlugin.js#L1546
     if a.depth != b.depth {

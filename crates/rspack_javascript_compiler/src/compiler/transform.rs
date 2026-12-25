@@ -11,7 +11,7 @@ use anyhow::{Context, bail};
 use indoc::formatdoc;
 use rspack_error::Result;
 use rspack_sources::SourceMap as RspackSourceMap;
-use rspack_util::{base64, source_map::SourceMapKind};
+use rspack_util::{base64, concat_string, source_map::SourceMapKind};
 use rustc_hash::FxHashSet as HashSet;
 use swc_config::{is_module::IsModule, merge::Merge};
 pub use swc_core::base::config::Options as SwcOptions;
@@ -647,7 +647,7 @@ impl<'a> JavaScriptTransformer<'a> {
               }
               None => {
                 // Old behavior.
-                let map_path = PathBuf::from(format!("{filename}.map"));
+                let map_path = PathBuf::from(concat_string!(filename.as_str(), ".map"));
                 if map_path.exists() {
                   Some(map_path)
                 } else {

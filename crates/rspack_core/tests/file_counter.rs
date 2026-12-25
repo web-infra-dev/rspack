@@ -3,6 +3,7 @@
 
 use rspack_core::{DependencyId, FileCounter, ModuleIdentifier};
 use rspack_paths::{InternedPath, InternedPathList};
+use rspack_util::sort::SortExt;
 
 fn path(value: &str) -> InternedPath {
   InternedPath::from(value)
@@ -16,7 +17,7 @@ fn dependencies(counter: &FileCounter, path: &InternedPath) -> Vec<u32> {
     .dependencies()
     .map(|id| id.as_u32())
     .collect();
-  dependencies.sort_unstable();
+  dependencies.sort_insertion();
   dependencies
 }
 

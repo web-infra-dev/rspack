@@ -8,6 +8,7 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Error, Result};
 use rspack_hook::{plugin, plugin_hook};
+use rspack_util::concat_string;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use self::parser::ProvideParserPlugin;
@@ -59,7 +60,7 @@ async fn compilation(
   _params: &mut CompilationParams,
 ) -> Result<()> {
   for (key, value) in self.provide.iter() {
-    let cache_key = format!("{VALUE_DEP_PREFIX}{key}");
+    let cache_key = concat_string!(VALUE_DEP_PREFIX, key);
     let value = value.join(".");
     if let Some(prev) = compilation.value_cache_versions.get(&cache_key)
       && prev != &value

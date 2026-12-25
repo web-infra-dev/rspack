@@ -4,38 +4,52 @@ const ESCAPE_STRING_LENGTH: usize = 3;
 const U2028: &str = "\\u2028";
 const U2029: &str = "\\u2029";
 
-pub fn escape_json(input: &str) -> Cow<'_, str> {
-  let mut vec = input
-    .match_indices('\u{2028}')
-    .chain(input.match_indices('\u{2029}'))
-    .collect::<Vec<_>>();
-
-  if !vec.is_empty() {
-    // The replace algorithm require our byte index is ordered,
-    // which we could not ensure in the two chaining `match_indices`,
-    // because `\u2028` and `\u2029` could place in any where in a string.
-    //  We need to sort the indices to make sure the byte index is ordered.
-    // ## Example
-    // ```json
-    // "\u2028\u2029\u2028"
-    // ```
-    // The final vec would be `[(0, '\u{2028}'),(2, '\u{2028}'),(1, '\u{2029}'),]`
-    vec.sort_unstable_by_key(|a| a.0);
-    // Length of `\u2028` and `\u2029` are both 3 , and would be replaced by raw string `r#"\\u2028"#` or `r#"\\u2029"#`
-    // which length is 7.That's why we need to allocate extra `vec.len() * (7 - 3)` bytes.
-    let mut ret = String::with_capacity(input.len() + vec.len() * 4);
-    let mut last = 0;
-    // The replace algorithm is copied from rust std lib https://doc.rust-lang.org/src/alloc/str.rs.html#288
-    for (i, str) in vec {
-      ret.push_str(unsafe { input.get_unchecked(last..i) });
-      ret.push_str(if str == "\u{2028}" { U2028 } else { U2029 });
-      last = i + ESCAPE_STRING_LENGTH;
+fn find_line_separator(bytes: &[u8]) -> Option<usize> {
+  let mut offset = 0;
+  while let Some(found) = memchr::memchr(0xE2, &bytes[offset..]) {
+    let index = offset + found;
+    if index + 2 < bytes.len()
+      && bytes[index + 1] == 0x80
+      && matches!(bytes[index + 2], 0xA8 | 0xA9)
+    {
+      return Some(index);
     }
-    ret.push_str(unsafe { input.get_unchecked(last..) });
-    Cow::Owned(ret)
-  } else {
-    Cow::Borrowed(input)
+    offset = index + 1;
   }
+  None
+}
+
+pub fn escape_json(input: &str) -> Cow<'_, str> {
+  let bytes = input.as_bytes();
+  let Some(first_index) = find_line_separator(bytes) else {
+    return Cow::Borrowed(input);
+  };
+
+  // Length of `\u2028` and `\u2029` are both 3, and would be replaced by raw string
+  // `\\u2028` or `\\u2029` which length is 6. Reserve space for at least one
+  // replacement; String grows on demand for further matches.
+  let mut ret = String::with_capacity(input.len() + (U2028.len() - ESCAPE_STRING_LENGTH));
+  ret.push_str(unsafe { input.get_unchecked(..first_index) });
+  ret.push_str(if bytes[first_index + 2] == 0xA8 {
+    U2028
+  } else {
+    U2029
+  });
+  let mut last = first_index + ESCAPE_STRING_LENGTH;
+  let mut search_from = last;
+  while let Some(found) = find_line_separator(&bytes[search_from..]) {
+    let index = search_from + found;
+    ret.push_str(unsafe { input.get_unchecked(last..index) });
+    ret.push_str(if bytes[index + 2] == 0xA8 {
+      U2028
+    } else {
+      U2029
+    });
+    last = index + ESCAPE_STRING_LENGTH;
+    search_from = last;
+  }
+  ret.push_str(unsafe { input.get_unchecked(last..) });
+  Cow::Owned(ret)
 }
 mod test {
   #[test]
