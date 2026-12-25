@@ -59,7 +59,8 @@ MakeJob（Entry / DependencyGroup）
   │
   ├─ 4. 提取并分组依赖（依赖、边、FactorizeInfo、built_module_ids、FileCounter 增量写入线程/分片 staging 缓冲）
   │
-  └─ 5. 将子依赖 MakeJob 直接派发给 Tokio 调度器，驱动后续模块发现
+  └─ 5. 将每个子依赖 MakeJob 通过 `tokio::spawn` 推入 Tokio 任务队列（绝不在父任务内联直接调用 `module_factory`）
+        └─ 空闲 Tokio OS 工作线程通过 work-stealing 正常窃取排队任务，并在目标线程本地完成 `module_factory.create` + `TlsCursor` 占槽分配 + `build`
 ```
 
 ---
@@ -69,7 +70,7 @@ MakeJob（Entry / DependencyGroup）
 ### 3.1 为什么选「Tokio OS 线程 `TlsCursor` + `Arc<MakeArena>`」而非固定逻辑 Worker 池或裸 TLS `Box<Segment>`
 
 1. **相较「固定 `W` 个逻辑 Async Worker 池传递 `WorkerModuleSegments`」**：
-   - **零调度器耦合**：任意 `tokio::spawn` 任务都可在 `NormalModuleFactory` 中同步占槽拿到 `BoxModule::Normal(OwnedNormalSlot)`，无需为了透传段句柄强行手写固定协程池；
+   - **零调度器耦合 + 充分释放 Tokio work-stealing**：子依赖的 `module_factory` **不在父任务中直接同步/内联执行，而是统一 `tokio::spawn` 放入 Tokio 任务队列**；空闲的 Tokio OS 工作线程可正常通过 **work-stealing** 窃取排队任务，在**该线程本地**完成 `resolve + module_factory.create + TlsCursor 占槽 + mimalloc 建段 + build`，天然把 `factory` 分配与编译负载打散到全部 OS 核心，避免父任务单线程热点；
    - **更少的尾段碎片**：每个参与 `make` 的 Tokio OS 工作线程最多保留 1 个未写满尾段（`num_cpus` 通常 8–16 个），远少于逻辑 Worker 数（32–64 个）；
    - **彻底聚焦 `NormalModule` 热路径，14 个外部插件 crate 0 改动**：`OwnedNormalSlot` 本身是 `'static + Send + DerefMut<Target = NormalModule>`，直接充当 `RunnerContext::module`，无需 `Box<NormalModule>` 或 `OwnedNormalModule` 包装枚举，且外部工厂照旧走 `Box<dyn Module>` → `Arc<dyn Module>`。
 2. **为什么 TLS 只放轻量游标（`Weak<MakeArena>`），段所有权必须放在 `Arc<MakeArena>` 里**：
@@ -89,10 +90,11 @@ MakeJob（Entry / DependencyGroup）
 
 ## 四、TLS 同步占槽、分片 Staging 与 `make` 末零拷贝冻结
 
-### 4.1 按需并发建段、只读 `spine` 与零伪共享写入
-- **`mimalloc` v3 线程本地无锁建段**：无需预分配段池，各 Tokio OS 线程在首次占槽或写满换段时直接拿号（冷启动 `empty_seg_count == 0` 跳过 `empty_segs` 锁，纯 `next_seg.fetch_add(1)`）并由全局 `mimalloc` v3（`local_dynamic_tls`）原地 `Box::new(RawSegment::empty(seg_id))` 分配（2 万模块仅 ~80 次，`< 0.1 ms`，分配线程 = 首写线程，NUMA/Cache 本地性最优且小项目零空段浪费）；
+### 4.1 逻辑槽位预留（零内存预分配）、`mimalloc` 按需建段与只读 `spine`
+- **启动逻辑预留槽位（消除冷启动单 atomic 争用，0 字节内存预分配）**：`make` 启动前单线程预先为前 `W`（Tokio `num_workers`）个 OS 线程逻辑预留 `reserved_seg_ids`（`arena.next_idx` 初始设为 `W`，`segs[0..W]` 保持空 `OnceLock`、不预分配物理段）；启动瞬间各 Tokio OS 线程凭进程内一次性稳定编号 `tls.thread_slot = t` **零原子、零锁**认领专属 `(arena_idx = t, seg_id = reserved_seg_ids[t])`，彻底避免所有线程同时争抢 `next_seg` / `next_idx`；
+- **`mimalloc` v3 线程本地无锁建段**：各线程在真正需要写入第 1 个模块或写满换段时，才由全局 `mimalloc` v3（`local_dynamic_tls`）原地 `Box::new(RawSegment::empty())` 按需分配（`RawSegment` / `Segment` 纯粹为 256 槽整页，`seg_id` 外置在 `MakeArena::seg_ids`，`live` 活跃期仅由本地 `TlsCursor::next_off` 跟踪，彻底消除 +8 B 跨档浪费；2 万模块仅 ~80 次分配，`< 0.1 ms`，分配线程 = 首写线程，NUMA/Cache 本地性最优）；小项目未触碰的预留逻辑段号 0 字节物理内存开销，`make` 末直接退回 `empty_segs` / `next_seg`；
 - **并发 `make` 期 `spine` 全程只读（`&spine`）**：活跃段全部定址在 `MakeArena::segs` 中，不进入全局 `spine`；整个并发 `make` 期间 `spine: Box<[StealCell<Box<Segment<T>>>; 4096]>` 仅作共享不可变读（读未失效旧段零锁零原子零 `unsafe`）；
-- **O(1) 换段与零伪共享**：每 256 个模块仅触发 1 次 `next_seg.fetch_add(1)`（或 Watch 回收空段 `pop`）+ `Box::new` + `next_idx.fetch_add(1)` + `OnceLock::set`（摊销 `< 0.5 ns/模块`）；不同 Tokio OS 线程写入的段天然物理隔离，零 `realloc`、零伪共享；
+- **O(1) 换段与零伪共享**：首段 256 个模块零 atomic 争用；后续换段已自然错峰，每 256 个模块仅触发 1 次 `next_seg.fetch_add(1)`（或 Watch 回收空段 `pop`）+ `Box::new` + `next_idx.fetch_add(1)` + `OnceLock::set`（摊销 `< 0.5 ns/模块`）；不同 Tokio OS 线程写入的段天然物理隔离，零 `realloc`、零伪共享；
 - **取消与异常安全**：若某模块在 `build` 期间报错、取消或 panic unwind，`OwnedNormalSlot::drop` 在 `!committed` 时自动清空自己那一槽（`*slot_ptr = None`，若仍在同线程尾槽则 LIFO 回退 `tls.next_off -= 1`）并从 `id_to_idx` 移除条目；若整轮 `make` 异常中止，待最后一个在途 `OwnedNormalSlot` drop 后，`MakeArena` 的 `OnceLock<Box<RawSegment>>` 自动析构释放全部段，零泄漏、零 UAF。
 
 ### 4.2 分片 Staging（高频细粒度产物无锁聚合）
@@ -104,8 +106,10 @@ MakeJob（Entry / DependencyGroup）
 - `built_module_ids: Vec<ModuleIdx>`
 - `file_counter_delta`（文件 / 目录 / 缺失依赖增量）
 
-### 4.3 并发去重与 `id_to_idx`（前置 `create_id` 避免重复构造）
-- `ModuleIndexTable::id_to_idx` 升级为并发无锁哈希表（如 `papaya::HashMap`）；
+### 4.3 并发去重与 `id_to_idx`（`papaya` + `FxBuildHasher`，前置 `create_id` 避免重复构造）
+- `ModuleIndexTable::id_to_idx` 直接采用 **`papaya::HashMap<ModuleIdentifier, ModuleIdx, rustc_hash::FxBuildHasher>`**：
+  - `papaya` 全无锁并发读写与扩容，彻底消除 `DashMap` 分片锁竞争，在多核并发 `make` 中最大化查重与注册吞吐；
+  - 配合 `rustc_hash::FxBuildHasher`（单周期乘法打散高低位，适配 `papaya` SwissTable 的 h1/h2 tag 分布），最大化查找速度与并行能力；
 - `NormalModuleFactory::create` 在构造 `NormalModule` 之前先用 `NormalModule::create_id(...)` 计算 `id`：
   - 在无替换型 `nmf.hooks.module` 插件（仅 `DelegatedPlugin` / `LazyCompilationPlugin` 会替换 `*module`）且非纯副作用 `EsmImport` 边时，先以 `try_claim` 查 `id_to_idx` 去重——80–90% 重复依赖边当场早退（连 `NormalModule` 构造与 `SideEffectsFlagPlugin::nmf_module` 都省掉），仅胜出者访问 `TlsCursor` 原地构造 `BoxModule::Normal(OwnedNormalSlot)`，**0 `Box`、0 段空洞**；
   - 极少数替换/延迟边若落槽后被替换或判定 `Deferred`，`OwnedNormalSlot::drop` 清槽并做同线程 LIFO 尾槽回退；
@@ -115,7 +119,7 @@ MakeJob（Entry / DependencyGroup）
 当 `active_jobs` 归零、所有构建任务退出后，进入极薄收尾：
 1. **单次 `Arc::try_unwrap(arena)` 冻结归还 `spine`**：
    - `Arc::try_unwrap(arena)` 成功即运行时强证明全进程已零在途 `OwnedNormalSlot`；
-   - 遍历 `i in 0..arena.next_idx` 取出全部 `OnceLock::into_inner()`（包含写满段与所有 Tokio OS 线程的未满尾段），利用 `#[repr(C)]` 同布局零拷贝转为 0-`unsafe` 的 `Box<Segment<ModuleBody>>`（顺手统计 `seg.live`）直接插回 `bodies.spine[seg_id] = StealCell::new(seg)`（2 万模块仅 ~80 次指针写入，`< 1 µs`）；同时将少量 `staged_other_modules` 以 `ModuleBody::Other(module_ref)` 写入对应槽位；
+   - 遍历 `i in 0..arena.next_idx`：读取 `seg_id = *arena.seg_ids[i].get_mut() as usize`，对已分配的 `Some(raw_seg)`（写满段 + 已触碰的 Tokio OS 线程未满尾段）利用 `#[repr(transparent)]` 零拷贝转为 0-`unsafe` 的 `Box<Segment<ModuleBody>>` 插回 `bodies.spine[seg_id] = StealCell::new(seg)`（2 万模块仅 ~80 次指针写入，`< 1 µs`），同时记录 `allocator.seg_live[seg_id]` 并将未满段记入 `allocator.partial_segs`；未触碰的预留逻辑段号（`None`）零内存浪费，直接回收进 `empty_segs`（或回退尾部 `next_seg`）；同时将少量 `staged_other_modules` 以 `ModuleBody::Other(module_ref)` 写入对应槽位；
    - 此后直到下一次 `rebuild`（`cutout` / `reset`），整个模块本体存储只读冻结；
 2. **按本轮新增段单遍并行投影 `ModuleMeta`**：
    - 遍历本轮新冻结的 `seg_id` 集合，Rayon 按段并行扫描 `bodies.spine[seg_id]`，从每个已冻结模块的 `build_result` 与本体单向投影构造 64 B `ModuleMeta` 写入 `metas.spine[seg_id]`（2 万模块 1.2 MB，多核 `< 0.2 ms`；增量 Watch 仅投影新增段，微秒级）；
@@ -161,9 +165,9 @@ MakeJob（Entry / DependencyGroup）
 
 增量重建包含 `cutout`（单线程删旧）→ `repair`（增量建新）两步：
 1. **`cutout` 独占清理**：
-   - 单线程持有 `&mut`，将失效模块在 `SegmentModuleStore`（`bodies` 与 `metas`）与 `module_graph_modules` 对应槽位 `slots[off].take()` 置为 `None`（`seg.live -= 1`），同步清理 `id_to_idx` 与全部按 `ModuleIdx` 索引的伴随 Artifact 中的条目；
-   - 若 `seg.live == 0`（整段归零）：立即 `drop` 释放整段内存归还 OS、置空 `spine[seg_id]`、递增 `seg_generations[seg_id]` 并将 `seg_id` 压入 `empty_segs: Vec<u32>` 供下一轮 `MakeArena` 复用；
-   - 若 `0 < seg.live < 256`（段内仍有存活旧模块）：保持 `Frozen` 只读留在 `spine`，记录进 `partial_segs: Vec<u32>`，**绝不压入 `empty_segs`**。
+   - 单线程持有 `&mut`，将失效模块在 `SegmentModuleStore`（`bodies` 与 `metas`）与 `module_graph_modules` 对应槽位 `slots[off].take()` 置为 `None` 并递减 `allocator.seg_live[seg_id] -= 1`，同步清理 `id_to_idx` 与全部按 `ModuleIdx` 索引的伴随 Artifact 中的条目；
+   - 若 `allocator.seg_live[seg_id] == 0`（整段归零）：立即 `drop` 释放整段内存归还 OS、置空 `spine[seg_id]`、递增 `seg_generations[seg_id]` 并将 `seg_id` 压入 `empty_segs: Vec<u32>` 供下一轮 `MakeArena` 复用；
+   - 若 `0 < allocator.seg_live[seg_id] < 256`（段内仍有存活旧模块）：保持 `Frozen` 只读留在 `spine`，记录进 `partial_segs: Vec<u32>`，**绝不压入 `empty_segs`**。
 2. **`repair` 增量构建（区分并发路径与单线程小改动快路径）**：
    - **并发路径**：本轮新建独立 `Arc<MakeArena>`，各 Tokio OS 线程 `TlsCursor` **仅从 `empty_segs`（或 `next_seg`）领全空段**写入变更/新增模块，同时无锁只读 `spine` 中全部未失效的旧段——因为 `repair` 会立即读未变更父模块（`repair/mod.rs:43` → `process_dependencies.rs:50,92`）与 `lazy barrel`，而父模块常与被删文件同段，绝不可复用半满段导致并发读写冲突；`repair` 结束时仅对本轮新增段投影生成 `ModuleMeta`；
    - **单线程小改动快路径（可选）**：当 Watch 改动很小（如 `< 64` 模块）直接走单线程 `&mut` rebuild 时，无需新开 `MakeArena` 段，直接对 `partial_segs` 调用 `spine[seg_id].try_write()` 原地回填 `None` 空槽并同步更新对应槽的 `ModuleMeta`（连 1 个新段都不开），N-API `ReadOnlyModuleGuard` 通过 `identifier` 判等防槽级 ABA。
