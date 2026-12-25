@@ -36,15 +36,18 @@ pub struct ESMExportSpecifierDependency {
   #[cacheable(with=AsOption<AsInner>)]
   extras: Option<Box<ExportSpecifierExtras>>,
   this_free: bool,
+  non_callable: bool,
 }
 
 impl ESMExportSpecifierDependency {
+  #[allow(clippy::too_many_arguments)]
   pub fn new(
     name: Atom,
     value: Atom,
     inlinable: Option<EvaluatedInlinableValue>,
     enum_value: Option<TSEnumValue>,
     this_free: bool,
+    non_callable: bool,
     range: DependencyRange,
     loc: Option<DependencyLocation>,
   ) -> Self {
@@ -58,6 +61,7 @@ impl ESMExportSpecifierDependency {
         })
       }),
       this_free,
+      non_callable,
       range,
       loc,
       id: DependencyId::new(),
@@ -106,6 +110,7 @@ impl Dependency for ESMExportSpecifierDependency {
         name: self.name.clone(),
         inlinable,
         this_free: self.this_free,
+        non_callable: self.non_callable,
       },
       Some(enum_value) => {
         ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {

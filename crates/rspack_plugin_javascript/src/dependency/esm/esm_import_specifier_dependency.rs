@@ -14,8 +14,8 @@ use rspack_core::{
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
   ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
   SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
-  UsedByExportsCondition, UsedName, create_exports_object_referenced, is_this_free_export,
-  property_access, should_reference_call_receiver, to_normal_comment,
+  UsedByExportsCondition, UsedName, could_be_thenable, create_exports_object_referenced,
+  is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -295,7 +295,7 @@ impl ESMImportSpecifierDependency {
 
   /// `const { a } = await imported` reads `imported.then` before `a`, and a
   /// callable `then` receives `imported` as its receiver. So, like a dynamic
-  /// import, the import is kept whole unless it is known not to provide `then`.
+  /// import, the import is kept whole unless it is known not to be a thenable.
   fn get_referenced_exports_in_awaitable_destructuring(
     &self,
     module_graph: &ModuleGraph,
@@ -304,14 +304,11 @@ impl ESMImportSpecifierDependency {
   ) -> Vec<ReferencedExport> {
     if self.is_awaited()
       && let Some(module) = module_graph.module_identifier_by_dependency_id(&self.id)
-      && !matches!(
-        exports_info_artifact
-          .get_exports_info_data(module)
-          .is_export_provided(
-            exports_info_artifact,
-            &[ids.unwrap_or_default(), &[Atom::from("then")]].concat()
-          ),
-        Some(ExportProvided::NotProvided)
+      && could_be_thenable(
+        exports_info_artifact.get_exports_info_data(module),
+        ids.unwrap_or_default(),
+        module_graph,
+        exports_info_artifact,
       )
     {
       return match ids {

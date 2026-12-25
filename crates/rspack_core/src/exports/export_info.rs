@@ -72,6 +72,7 @@ pub struct ExportInfoData {
   exports_info_owned: bool,
   default_points_to_self: bool,
   this_free: bool,
+  non_callable: bool,
   has_use_in_runtime_info: bool,
   global_used: Option<UsageState>,
   // Boxed for the same reason as the target map: the inline map costs ~40
@@ -141,6 +142,7 @@ impl ExportInfoData {
       exports_info_owned: false,
       default_points_to_self: false,
       this_free: false,
+      non_callable: false,
       has_use_in_runtime_info,
       can_mangle_use,
       global_used,
@@ -237,6 +239,12 @@ impl ExportInfoData {
     self.this_free
   }
 
+  /// Whether the value of the export is known not to be callable.
+  pub fn non_callable(&self) -> bool {
+    // Only primitive values can be inlined.
+    self.non_callable || self.can_inline_provide.is_some()
+  }
+
   /// The names to look up in the nested exports info for `names` accessed on this export.
   ///
   /// The `default` property of a fake namespace object is the exports object the nested exports
@@ -309,6 +317,10 @@ impl ExportInfoData {
 
   pub fn set_this_free(&mut self, value: bool) {
     self.this_free = value;
+  }
+
+  pub fn set_non_callable(&mut self, value: bool) {
+    self.non_callable = value;
   }
 
   pub fn set_used_name(&mut self, name: UsedNameItem) {

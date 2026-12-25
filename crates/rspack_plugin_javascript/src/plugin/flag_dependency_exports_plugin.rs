@@ -364,6 +364,7 @@ pub fn process_exports_spec(
       name,
       inlinable,
       this_free,
+      non_callable,
     } => {
       let global_export_info = DefaultExportInfo {
         can_mangle: *global_can_mangle,
@@ -371,8 +372,13 @@ pub fn process_exports_spec(
         from: global_from,
         priority: *global_priority,
       };
-      let parsed =
-        ParsedExportSpec::single(name, inlinable.as_ref(), *this_free, &global_export_info);
+      let parsed = ParsedExportSpec::single(
+        name,
+        inlinable.as_ref(),
+        *this_free,
+        *non_callable,
+        &global_export_info,
+      );
       changed |= merge_export(
         mg,
         exports_info_artifact,
@@ -456,6 +462,7 @@ fn process_exports_spec_without_nested(
       name,
       inlinable,
       this_free,
+      non_callable,
     } => {
       let global_export_info = DefaultExportInfo {
         can_mangle: *global_can_mangle,
@@ -463,8 +470,13 @@ fn process_exports_spec_without_nested(
         from: global_from,
         priority: *global_priority,
       };
-      let parsed =
-        ParsedExportSpec::single(name, inlinable.as_ref(), *this_free, &global_export_info);
+      let parsed = ParsedExportSpec::single(
+        name,
+        inlinable.as_ref(),
+        *this_free,
+        *non_callable,
+        &global_export_info,
+      );
       changed |= merge_export_without_nested(
         mg,
         exports_info_artifact,
@@ -498,6 +510,7 @@ struct ParsedExportSpec<'a> {
   inlinable: Option<&'a EvaluatedInlinableValue>,
   default_points_to_self: bool,
   this_free: bool,
+  non_callable: bool,
 }
 
 impl<'a> ParsedExportSpec<'a> {
@@ -518,6 +531,7 @@ impl<'a> ParsedExportSpec<'a> {
         inlinable: None,
         default_points_to_self: false,
         this_free: false,
+        non_callable: false,
       },
       ExportNameOrSpec::ExportSpec(spec) => Self {
         name: &spec.name,
@@ -533,6 +547,7 @@ impl<'a> ParsedExportSpec<'a> {
         inlinable: spec.inlinable.as_ref(),
         default_points_to_self: spec.default_points_to_self.unwrap_or(false),
         this_free: spec.this_free.unwrap_or(false),
+        non_callable: spec.non_callable.unwrap_or(false),
       },
     }
   }
@@ -541,6 +556,7 @@ impl<'a> ParsedExportSpec<'a> {
     name: &'a Atom,
     inlinable: Option<&'a EvaluatedInlinableValue>,
     this_free: bool,
+    non_callable: bool,
     global_export_info: &DefaultExportInfo<'a>,
   ) -> Self {
     Self {
@@ -555,6 +571,7 @@ impl<'a> ParsedExportSpec<'a> {
       inlinable,
       default_points_to_self: false,
       this_free,
+      non_callable,
     }
   }
 }
@@ -606,6 +623,7 @@ fn merge_export_without_nested(
     inlinable,
     default_points_to_self,
     this_free,
+    non_callable,
     ..
   }: ParsedExportSpec<'_>,
   dep_id: DependencyId,
@@ -620,6 +638,7 @@ fn merge_export_without_nested(
     inlinable,
     default_points_to_self,
     this_free,
+    non_callable,
   );
 
   changed |= set_export_target(
@@ -693,6 +712,7 @@ fn merge_export(
     inlinable,
     default_points_to_self,
     this_free,
+    non_callable,
   }: ParsedExportSpec<'_>,
   global_export_info: &DefaultExportInfo,
   dep_id: DependencyId,
@@ -709,6 +729,7 @@ fn merge_export(
     inlinable,
     default_points_to_self,
     this_free,
+    non_callable,
   );
 
   if let Some(exports) = exports {
@@ -755,6 +776,7 @@ fn merge_export(
   changed
 }
 
+#[allow(clippy::fn_params_excessive_bools)]
 fn set_export_base_info(
   export_info: &mut ExportInfoData,
   can_mangle: Option<bool>,
@@ -762,6 +784,7 @@ fn set_export_base_info(
   inlinable: Option<&EvaluatedInlinableValue>,
   default_points_to_self: bool,
   this_free: bool,
+  non_callable: bool,
 ) -> bool {
   let mut changed = false;
   if let Some(provided) = export_info.provided()
@@ -798,6 +821,11 @@ fn set_export_base_info(
 
   if this_free && !export_info.this_free() {
     export_info.set_this_free(true);
+    changed = true;
+  }
+
+  if non_callable && !export_info.non_callable() {
+    export_info.set_non_callable(true);
     changed = true;
   }
   changed
