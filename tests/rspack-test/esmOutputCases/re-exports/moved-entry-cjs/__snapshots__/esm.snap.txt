@@ -1,10 +1,5 @@
-```mjs title=main.mjs
-import "./dep.mjs";
+```mjs title=other.mjs
 
-// ./alias.js
-
-
-
-export { ns, object, value } from "./shared.mjs";
+export { answer, default, load } from "./shared.mjs";
 
 ```

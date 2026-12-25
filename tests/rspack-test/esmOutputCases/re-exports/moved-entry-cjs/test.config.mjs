@@ -1,3 +1,1 @@
-export default {
-  snapshotFileFilter: (file) => file === 'main.mjs',
-};
+export default { snapshotFileFilter: file => file === 'other.mjs' };
