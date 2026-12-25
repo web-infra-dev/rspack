@@ -542,16 +542,11 @@ impl Module for NormalModule {
       .parser_and_generator
       .parse(ParseContext {
         source: source.clone(),
-        module_context: &self.context,
         module_identifier: self.id,
         module_parser_options: rule_options.parser.as_deref(),
         module_generator_options: rule_options.generator.as_deref(),
         module_type: &self.module_type,
         module_layer: self.layer.as_ref(),
-        module_user_request: self
-          .user_request
-          .as_deref()
-          .unwrap_or_else(|| self.resource_data.resource()),
         module_match_resource: self.match_resource.as_deref(),
         module_source_map_kind: build_result.source_map_kind,
         loaders: &self.loaders,
