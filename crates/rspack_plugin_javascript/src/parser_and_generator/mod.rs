@@ -488,6 +488,11 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         self.source_block(compilation, block, &mut source, &mut context);
       }
       generate_context.concatenation_scope = context.concatenation_scope.take();
+      // Concatenated modules consume this intermediate source directly.
+      // Standalone modules need the ConcatSource wrapper for hashing.
+      if init_fragments.is_empty() && generate_context.concatenation_scope.is_some() {
+        return Ok(source.boxed());
+      }
       render_init_fragments(source.boxed(), init_fragments, generate_context)
     } else {
       panic!(
