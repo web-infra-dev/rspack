@@ -1,23 +1,19 @@
-#![allow(clippy::only_used_in_recursion)]
 use std::{
-  borrow::Cow,
   collections::VecDeque,
   sync::{Arc, OnceLock},
 };
 
 use itertools::Itertools;
 use rayon::prelude::*;
-use rspack_collections::{
-  IdentifierDashMap, IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet,
-};
+use rspack_collections::{IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
-  BoxModule, ChunkGraph, ChunkUkey, Compilation, CompilationOptimizeChunkModules, ConstDependency,
-  DependenciesBlock, Dependency, DependencyId, DependencyType, ExportInfoData, ExportMode,
-  ExportProvided, ExportsInfoArtifact, GetTargetResult, ImportPhase, LibIdentOptions, Logger,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleGraphConnectionId,
-  ModuleGraphModule, ModuleIdentifier, NormalModule, OptimizationBailoutItem,
-  OptimizationBailoutReason, Plugin, RuntimeCondition, RuntimeSpec, RuntimeSpecMap,
-  SideEffectsStateArtifact, SourceType,
+  BoxModule, ChunkGraph, ChunkUkey, Compilation, CompilationOptimizeChunkModules,
+  ConcatenationBailout, ConstDependency, DependenciesBlock, Dependency, DependencyId,
+  DependencyType, ExportInfoData, ExportMode, ExportProvided, ExportsInfoArtifact, GetTargetResult,
+  ImportPhase, LibIdentOptions, Logger, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleGraphConnection, ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier,
+  NormalModule, OptimizationBailoutItem, OptimizationBailoutReason, Plugin, RuntimeCondition,
+  RuntimeSpec, RuntimeSpecMap, SideEffectsStateArtifact, SourceType,
   concatenated_module::{ConcatenatedModule, RootModuleContext, is_esm_dep_like},
   ensure_cached_readable_identifier, filter_runtime, get_cached_readable_identifier, get_target,
   incremental::IncrementalPasses,
@@ -173,9 +169,49 @@ fn get_ignorable_dynamic_star_export_dependencies(
     .collect()
 }
 
+#[derive(Default)]
+struct ModuleSelection {
+  can_be_root: bool,
+  can_be_inner: bool,
+  reason: Option<ConcatenationBailout>,
+  // Entry and deferred-import restrictions can coexist with dynamic exports.
+  // Keep the flags inline instead of allocating a list for every such module.
+  entry: bool,
+  deferred: bool,
+}
+
+impl ModuleSelection {
+  fn rejected(reason: ConcatenationBailout) -> Self {
+    Self {
+      reason: Some(reason),
+      ..Default::default()
+    }
+  }
+
+  fn record_bailouts(self, graph: &mut ModuleGraph, module: ModuleIdentifier) {
+    let count =
+      usize::from(self.reason.is_some()) + usize::from(self.entry) + usize::from(self.deferred);
+    if count == 0 {
+      return;
+    }
+    let bailouts = graph.get_optimization_bailout_mut(&module);
+    bailouts.reserve_exact(count);
+    let mut add = |reason| bailouts.push(OptimizationBailoutItem::Concatenation { module, reason });
+    if let Some(reason) = self.reason {
+      add(reason);
+    }
+    if self.entry {
+      add(ConcatenationBailout::Entry);
+    }
+    if self.deferred {
+      add(ConcatenationBailout::Deferred);
+    }
+  }
+}
+
 #[derive(Debug)]
 enum Warning {
-  Id(ModuleIdentifier, Option<Arc<Cow<'static, str>>>),
+  Id(ModuleIdentifier),
   // A failure can propagate to several candidates in this root's search.
   // They share the detail, but each candidate has its own prefix.
   Problem {
@@ -410,9 +446,7 @@ impl ConcatConfiguration {
 
 #[plugin]
 #[derive(Debug, Default)]
-pub struct ModuleConcatenationPlugin {
-  bailout_reason_map: IdentifierDashMap<Arc<Cow<'static, str>>>,
-}
+pub struct ModuleConcatenationPlugin;
 
 // Keep each cached list one pointer wide. A cached empty list needs no allocation
 // and remains distinct from a cache miss.
@@ -528,28 +562,36 @@ impl OptimizationBailoutReason for Warning {
     module_graph: &ModuleGraph,
     compilation: &Compilation,
   ) -> String {
+    const PREFIX: &str = "ModuleConcatenation bailout: Cannot concat with ";
     match self {
       Warning::Problem { cause, detail } => {
         let detail = detail.get_or_init(|| cause.format(module_graph, compilation));
-        format!("ModuleConcatenation bailout: Cannot concat with {module}: {detail}")
+        concat_string!(PREFIX, module.as_str(), ": ", detail)
       }
-      Warning::Id(id, reason) => {
-        let reason = reason.as_deref();
-        match (id == &module, reason) {
-          (true, Some(reason)) => format!(
-            "ModuleConcatenation bailout: Cannot concat with {module}: {}",
-            reason.as_ref()
-          ),
-          (true, None) => {
-            format!("ModuleConcatenation bailout: Cannot concat with {module}")
-          }
-          (false, Some(reason)) => format!(
-            "ModuleConcatenation bailout: Cannot concat with {module} because of {id}: {}",
-            reason.as_ref()
-          ),
-          (false, None) => {
-            format!("ModuleConcatenation bailout: Cannot concat with {module} because of {id}")
-          }
+      Warning::Id(id) => {
+        // Importers report the last candidate reason, even when root warnings follow it.
+        let detail = module_graph
+          .get_optimization_bailout(id)
+          .iter()
+          .rev()
+          .find_map(|item| match item {
+            OptimizationBailoutItem::Concatenation { reason, .. } => {
+              Some(reason.detail(*id, compilation))
+            }
+            _ => None,
+          });
+        let (separator, detail) = detail.as_deref().map_or(("", ""), |s| (": ", s));
+        if *id == module {
+          concat_string!(PREFIX, module.as_str(), separator, detail)
+        } else {
+          concat_string!(
+            PREFIX,
+            module.as_str(),
+            " because of ",
+            id.as_str(),
+            separator,
+            detail
+          )
         }
       }
     }
@@ -557,16 +599,6 @@ impl OptimizationBailoutReason for Warning {
 }
 
 impl ModuleConcatenationPlugin {
-  fn get_inner_bailout_reason(
-    &self,
-    module_id: &ModuleIdentifier,
-  ) -> Option<Arc<Cow<'static, str>>> {
-    self
-      .bailout_reason_map
-      .get(module_id)
-      .map(|reason| reason.clone())
-  }
-
   fn get_imports(
     mg: &ModuleGraph,
     artifacts: &ModuleGraphArtifacts,
@@ -842,7 +874,6 @@ impl ModuleConcatenationPlugin {
   }
 
   fn try_to_add(
-    &self,
     context: &ConcatenationSearchContext<'_>,
     state: &mut ConcatenationSearchState<'_>,
     config: &mut ConcatConfiguration,
@@ -868,10 +899,7 @@ impl ModuleConcatenationPlugin {
 
     if !context.possible_modules.contains(module_id) {
       state.statistics.invalid_module += 1;
-      let problem = Arc::new(Warning::Id(
-        *module_id,
-        self.get_inner_bailout_reason(module_id),
-      ));
+      let problem = Arc::new(Warning::Id(*module_id));
       state.failure_cache.insert(*module_id, problem.clone());
       return Some(problem);
     }
@@ -994,7 +1022,7 @@ impl ModuleConcatenationPlugin {
       .iter()
       .map(|incoming_module| &incoming_module.module_identifier)
     {
-      if let Some(problem) = self.try_to_add(context, state, config, origin_module, false) {
+      if let Some(problem) = Self::try_to_add(context, state, config, origin_module, false) {
         if let Some(backup) = &backup {
           config.rollback(*backup);
         }
@@ -1045,27 +1073,14 @@ impl ModuleConcatenationPlugin {
       &safe_unknown_empty_commonjs_modules,
       &compilation.exports_info_artifact,
     );
+    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
     let res: Vec<_> = modules
       .into_par_iter()
       .map(|module_id| {
-        let mut can_be_root = true;
-        let mut can_be_inner = true;
-        let mut bailout_reason = vec![];
-        let number_of_module_chunks = compilation
-          .build_chunk_graph_artifact
-          .chunk_graph
-          .get_number_of_module_chunks(module_id);
-        let is_entry_module = compilation
-          .build_chunk_graph_artifact
-          .chunk_graph
-          .is_entry_module(&module_id);
-        let module_graph = compilation.get_module_graph();
+        let reject = |reason| (module_id, ModuleSelection::rejected(reason));
         let m = module_graph
           .module_by_identifier(&module_id)
           .expect("should have module");
-        let exports_info = compilation
-          .exports_info_artifact
-          .get_exports_info_data(&module_id);
         let can_concatenate_unknown_empty_commonjs =
           safe_unknown_empty_commonjs_modules.contains(&module_id);
 
@@ -1079,38 +1094,28 @@ impl ModuleConcatenationPlugin {
           }) {
           generator.concatenation_bailout_reason(m.as_ref(), true)
         } else {
-          m.get_concatenation_bailout_reason(
-            module_graph,
-            &compilation.build_chunk_graph_artifact.chunk_graph,
-          )
+          m.get_concatenation_bailout_reason(module_graph, chunk_graph)
         };
         if let Some(reason) = bailout {
-          bailout_reason.push(reason);
-          return (false, false, module_id, bailout_reason);
+          return reject(reason);
         }
-
         if ModuleGraph::is_async(&compilation.async_modules_artifact, &module_id) {
-          bailout_reason.push("Module is async".into());
-          return (false, false, module_id, bailout_reason);
+          return reject(ConcatenationBailout::Async);
         }
-
         if !m.build_info().strict {
-          bailout_reason.push("Module is not in strict mode".into());
-          return (false, false, module_id, bailout_reason);
+          return reject(ConcatenationBailout::NotStrict);
         }
-        if number_of_module_chunks == 0 {
-          bailout_reason.push("Module is not in any chunk".into());
-          return (false, false, module_id, bailout_reason);
+        if chunk_graph.get_number_of_module_chunks(module_id) == 0 {
+          return reject(ConcatenationBailout::NoChunks);
         }
 
-        if can_concatenate_unknown_empty_commonjs {
-          // Unknown CommonJS exports cannot provide the root's export surface.
-          can_be_root = false;
-        }
-
-        let relevant_exports = exports_info.get_relevant_exports(None);
-        let mut unknown_exports = None;
-        let mut unknown_provided_exports = None;
+        let relevant_exports = compilation
+          .exports_info_artifact
+          .get_exports_info_data(&module_id)
+          .get_relevant_exports(None);
+        let mut unresolved = Vec::new();
+        let mut dynamic = Vec::new();
+        // Code generation omits missing star exports from the validated empty targets.
         for export_info in relevant_exports {
           if export_info.is_reexport()
             && !matches!(
@@ -1127,70 +1132,35 @@ impl ModuleConcatenationPlugin {
               &ignorable_dynamic_star_export_dependencies,
             )
           {
-            unknown_exports.get_or_insert_with(Vec::new).push({
-              let name = export_info
-                .name()
-                .map_or("other exports".to_string(), |name| name.to_string());
-              format!("{} : {}", name, export_info.get_used_info())
-            });
-          }
-          // Code generation omits missing star exports from the validated empty targets.
-          // Other unknown exports still need runtime checks and cannot provide a root surface.
-          if !matches!(export_info.provided(), Some(ExportProvided::Provided))
+            unresolved.push(export_info.id());
+          } else if unresolved.is_empty()
+            && !matches!(export_info.provided(), Some(ExportProvided::Provided))
             && !is_export_info_from_dependencies(
               export_info,
               &ignorable_dynamic_star_export_dependencies,
             )
           {
-            unknown_provided_exports.get_or_insert_with(Vec::new).push({
-              let name = export_info
-                .name()
-                .map_or("other exports".to_string(), |name| name.to_string());
-              format!(
-                "{} : {} and {}",
-                name,
-                export_info.get_provided_info(),
-                export_info.get_used_info(),
-              )
-            });
+            dynamic.push(export_info.id());
           }
         }
 
-        if let Some(unknown_exports) = unknown_exports {
-          let cur_bailout_reason = unknown_exports.join(", ");
-          bailout_reason.push(
-            format!("Reexports in this module do not have a static target ({cur_bailout_reason})")
-              .into(),
-          );
-
-          return (false, false, module_id, bailout_reason);
-        }
-        if let Some(unknown_provided_exports) = unknown_provided_exports {
-          let cur_bailout_reason = unknown_provided_exports.join(", ");
-          bailout_reason
-            .push(format!("List of module exports is dynamic ({cur_bailout_reason})").into());
-          can_be_root = false;
+        if !unresolved.is_empty() {
+          return reject(ConcatenationBailout::UnresolvedReexports(unresolved));
         }
 
-        if is_entry_module {
-          can_be_inner = false;
-          bailout_reason.push("Module is an entry point".into());
-        }
-
-        if compilation.options.experiments.defer_import
-          && module_graph.is_deferred(&compilation.imported_by_defer_modules_artifact, &module_id)
-        {
-          bailout_reason.push("Module is deferred".into());
-          can_be_inner = false;
-        }
-
-        (can_be_root, can_be_inner, module_id, bailout_reason)
-        // if can_be_root {
-        //   relevant_modules.push(module_id);
-        // }
-        // if can_be_inner {
-        //   possible_inners.insert(module_id);
-        // }
+        // Unknown CommonJS exports cannot provide the root's export surface.
+        let can_be_root = !can_concatenate_unknown_empty_commonjs && dynamic.is_empty();
+        let entry = chunk_graph.is_entry_module(&module_id);
+        let deferred = compilation.options.experiments.defer_import
+          && module_graph.is_deferred(&compilation.imported_by_defer_modules_artifact, &module_id);
+        let selection = ModuleSelection {
+          can_be_root,
+          can_be_inner: !entry && !deferred,
+          reason: (!dynamic.is_empty()).then_some(ConcatenationBailout::DynamicExports(dynamic)),
+          entry,
+          deferred,
+        };
+        (module_id, selection)
       })
       .collect();
 
@@ -1199,34 +1169,27 @@ impl ModuleConcatenationPlugin {
     let (root_count, inner_count) =
       res
         .iter()
-        .fold((0usize, 0usize), |(roots, inners), (root, inner, ..)| {
-          (roots + usize::from(*root), inners + usize::from(*inner))
+        .fold((0usize, 0usize), |(roots, inners), (_, selection)| {
+          (
+            roots + usize::from(selection.can_be_root),
+            inners + usize::from(selection.can_be_inner),
+          )
         });
     let mut relevant_modules = Vec::with_capacity(root_count);
     let mut possible_inners =
       IdentifierSet::with_capacity_and_hasher(inner_count, Default::default());
     let mut cache_modules = Vec::with_capacity(res.len());
-    for (can_be_root, can_be_inner, module_id, bailout_reasons) in res {
-      if can_be_root || can_be_inner {
+    for (module_id, selection) in res {
+      if selection.can_be_root || selection.can_be_inner {
         cache_modules.push(module_id);
       }
-      if can_be_root {
+      if selection.can_be_root {
         relevant_modules.push(module_id);
       }
-      if can_be_inner {
+      if selection.can_be_inner {
         possible_inners.insert(module_id);
       }
-      if !bailout_reasons.is_empty() {
-        let bailouts = module_graph.get_optimization_bailout_mut(&module_id);
-        bailouts.reserve_exact(bailout_reasons.len());
-        for reason in bailout_reasons {
-          bailouts.push(OptimizationBailoutItem::Message(concat_string!(
-            "ModuleConcatenation bailout: ",
-            reason
-          )));
-          self.bailout_reason_map.insert(module_id, Arc::new(reason));
-        }
-      }
+      selection.record_bailouts(module_graph, module_id);
     }
 
     let module_graph = compilation.get_module_graph();
@@ -1463,7 +1426,7 @@ impl ModuleConcatenationPlugin {
             statistics: &mut statistics,
             imports_cache: &mut imports_cache,
           };
-          self.try_to_add(
+          Self::try_to_add(
             &search_context,
             &mut search_state,
             &mut current_configuration,

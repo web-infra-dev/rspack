@@ -6,7 +6,9 @@ use rspack_error::{Diagnosable, Diagnostic, Result, error};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
-use rspack_loader_runner::{Content, LoaderContext, LoaderMetadataList, ResourceData, run_loaders};
+use rspack_loader_runner::{
+  Content, LoaderContext, LoaderMetadataList, ResourceData, create_loader_items, run_loaders,
+};
 use rspack_sources::{
   BoxSource, CachedSource, OriginalSource, RawBufferSource, RawStringSource, SourceExt, SourceMap,
   SourceMapSource, WithoutOriginalOptions,
@@ -17,16 +19,17 @@ use tracing::{Instrument, info_span};
 
 use crate::{
   BoxLoader, BoxModule, BuildContext, ChunkGraph, CodeGenerationResultBuilder, Compilation,
-  ConnectionState, Context, DependenciesBlock, DependenciesBlockData, FactoryMetaStore,
-  GenerateContext, GeneratorOptions, ImportPhase, LibIdentOptions, Module, ModuleBuildResultState,
-  ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType, NeedBuildContext,
-  OptimizationBailoutItem, OutputOptions, ParseContext, ParseResult, ParserAndGenerator,
-  ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext, RuntimeGlobals, RuntimeSpec,
-  SideEffectsStateArtifact, SnapshotValidationResult, SourceType, ValueCacheVersions,
-  cache::FileSystemInfo, contextify, contextify_source_map, contextify_source_url,
-  diagnostics::ModuleBuildError, get_context, impl_module_state, module_analyzed_side_effect_free,
-  module_declared_side_effect_free, module_update_hash, utils::SourceSizeCache,
+  ConcatenationBailout, ConnectionState, Context, DependenciesBlock, DependenciesBlockData,
+  FactoryMetaStore, GenerateContext, GeneratorOptions, ImportPhase, LibIdentOptions, Module,
+  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType,
+  NeedBuildContext, OptimizationBailoutItem, OutputOptions, ParseContext, ParseResult,
+  ParserAndGenerator, ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext,
+  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SnapshotValidationResult, SourceType,
+  ValueCacheVersions, cache::FileSystemInfo, contextify, contextify_source_map,
+  contextify_source_url, diagnostics::ModuleBuildError, get_context, impl_module_state,
+  module_analyzed_side_effect_free, module_declared_side_effect_free, module_update_hash,
+  utils::SourceSizeCache,
 };
 
 #[derive(Debug, Clone)]
@@ -448,8 +451,7 @@ impl Module for NormalModule {
 
     let fs = build_context.fs.clone();
     let (loader_result, err) = run_loaders(
-      self.loaders.clone(),
-      self.loader_metadata.clone(),
+      create_loader_items(&self.loaders, self.loader_metadata.as_ref()),
       self.resource_data.clone(),
       Some(plugin),
       RunnerContext {
@@ -801,7 +803,7 @@ impl Module for NormalModule {
     &self,
     mg: &ModuleGraph,
     cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     self
       .parser_and_generator
       .get_concatenation_bailout_reason(self, mg, cg)

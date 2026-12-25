@@ -27,15 +27,15 @@ use swc_core::atoms::Wtf8Atom;
 
 use crate::{
   BindingCell, ChunkGraph, ChunkUkey, CodeGenerationResultBuilder, CollectedTypeScriptInfo,
-  Compilation, CompilationAssets, CompilationId, CompilerId, CompilerOptions, ConcatenationScope,
-  ConnectionState, Context, CssExportType, CssExportsConvention, DependenciesBlock,
-  DependenciesBlockData, DependencyCodeGenerationRef, DependencyId, ExportProvided,
-  ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase, LoaderCache,
-  ModuleCodeTemplate, ModuleExecutorHandle, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer,
-  ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory, RuntimeSpec,
-  SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType, TypeReexportPresenceMode,
-  cache::Etag, dependencies_block::dependencies_block_update_hash, get_target,
-  value_cache_versions::ValueCacheVersions,
+  Compilation, CompilationAssets, CompilationId, CompilerId, CompilerOptions, ConcatenationBailout,
+  ConcatenationScope, ConnectionState, Context, CssExportType, CssExportsConvention,
+  DependenciesBlock, DependenciesBlockData, DependencyCodeGenerationRef, DependencyId,
+  ExportProvided, ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase,
+  LoaderCache, ModuleCodeTemplate, ModuleExecutorHandle, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleLayer, ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory,
+  RuntimeSpec, SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType,
+  TypeReexportPresenceMode, cache::Etag, dependencies_block::dependencies_block_update_hash,
+  get_target, value_cache_versions::ValueCacheVersions,
 };
 
 #[derive(Debug)]
@@ -538,8 +538,9 @@ impl ModuleBuildDependencies {
 }
 
 /// Parser and plugin reasons kept in the module build cache.
+/// The graph retains its own copy of the tag or interned explanation for diagnostics.
 #[cacheable]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ModuleConcatenationBailout {
   Eval,
   TopLevelReturn,
@@ -1161,14 +1162,8 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     &self,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
-    Some(
-      format!(
-        "Module Concatenation is not implemented for {}",
-        self.module_type()
-      )
-      .into(),
-    )
+  ) -> Option<ConcatenationBailout> {
+    Some(ConcatenationBailout::UnsupportedModule(*self.module_type()))
   }
 
   /// Resolve options matched by module rules.

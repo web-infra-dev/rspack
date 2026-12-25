@@ -71,7 +71,7 @@ pub struct ConcatenatedModuleHooks {
 #[derive(Debug)]
 pub struct RootModuleContext {
   pub id: ModuleIdentifier,
-  pub readable_identifier: String,
+  pub readable_identifier: Arc<str>,
   pub name_for_condition: Option<Box<str>>,
   pub lib_indent: Option<String>,
   pub resolve_options: Option<Arc<Resolve>>,
@@ -123,7 +123,7 @@ fn subtract_non_defer_access(a: NonDeferAccess, b: NonDeferAccess) -> NonDeferAc
 pub struct ConcatenatedInnerModule {
   pub id: ModuleIdentifier,
   pub size: f64,
-  pub shorten_id: String,
+  pub shorten_id: Arc<str>,
 }
 
 static REGEX: LazyLock<Regex> = LazyLock::new(|| {
@@ -2931,10 +2931,10 @@ pub fn get_cached_readable_identifier(
   mg: &ModuleGraph,
   module_static_cache: &ModuleStaticCache,
   compilation_context: &Context,
-) -> String {
+) -> Arc<str> {
   module_static_cache.cached_readable_identifier(*mid, || {
     let module = mg.module_by_identifier(mid).expect("should have module");
-    module.readable_identifier(compilation_context).into_owned()
+    module.readable_identifier(compilation_context).into()
   })
 }
 
@@ -2946,7 +2946,7 @@ pub fn ensure_cached_readable_identifier(
 ) {
   module_static_cache.ensure_cached_readable_identifier(*mid, || {
     let module = mg.module_by_identifier(mid).expect("should have module");
-    module.readable_identifier(compilation_context).into_owned()
+    module.readable_identifier(compilation_context).into()
   });
 }
 

@@ -1,0 +1,8 @@
+.default {
+  color: red;
+}
+
+.foo {
+  composes: default;
+  color: blue;
+}
