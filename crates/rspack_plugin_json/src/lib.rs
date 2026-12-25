@@ -10,10 +10,12 @@ use json::{
   object::Object,
 };
 use rspack_core::{
-  BoxDependency, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, ConcatenationBailout,
-  ExportInfoData, ExportsInfoArtifact, ExportsInfoData, GenerateContext, GeneratorOptions, Module,
-  ModuleArgument, ModuleGraph, NAMESPACE_OBJECT_EXPORT, ParseOption, ParserAndGenerator,
-  ParserOptions, Plugin, RuntimeSpec, SourceType, UsageState, UsedNameItem,
+  BoxDependency, BoxModule, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph,
+  ConcatenationBailout, ExportInfoData, ExportsInfoArtifact, ExportsInfoData, GenerateContext,
+  GeneratorOptions, Module, ModuleArgument, ModuleExt, ModuleFactoryCreateData, ModuleGraph,
+  ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule, NormalModuleCreateData,
+  NormalModuleFactoryCreateModuleClass, ParseOption, ParserAndGenerator, ParserOptions, Plugin,
+  RuntimeSpec, SourceType, UsageState, UsedNameItem,
   diagnostics::ModuleParseError,
   rspack_sources::{BoxSource, RawStringSource, Source, SourceExt},
 };
@@ -251,14 +253,32 @@ impl ParserAndGenerator for JsonParserAndGenerator {
 #[derive(Debug)]
 pub struct JsonPlugin;
 
+impl NormalModuleFactoryCreateModuleClass for JsonPlugin {
+  fn run(
+    &self,
+    create_data: &mut Option<NormalModuleCreateData>,
+    _resolve_data: &ModuleFactoryCreateData,
+  ) -> Result<Option<BoxModule>> {
+    let Some(data) = create_data.take_if(|data| data.module_type == ModuleType::Json) else {
+      return Ok(None);
+    };
+    let id = NormalModule::create_identifier(&data, &[]);
+    Ok(Some(NormalModule::new(id, data).boxed()))
+  }
+}
+
 impl Plugin for JsonPlugin {
   fn name(&self) -> &'static str {
     "json"
   }
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
+    ctx
+      .normal_module_factory_hooks
+      .create_module_class
+      .tap(JsonPlugin);
     ctx.register_parser_and_generator_builder(
-      rspack_core::ModuleType::Json,
+      ModuleType::Json,
       Box::new(|parser_options, generator_options| {
         let p = parser_options
           .and_then(ParserOptions::get_json)

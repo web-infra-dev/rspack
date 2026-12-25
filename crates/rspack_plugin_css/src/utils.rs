@@ -5,12 +5,11 @@ use std::{
 
 use heck::{ToKebabCase, ToLowerCamelCase};
 use once_cell::sync::OnceCell;
-use regex::Regex;
 use rspack_core::{
   ChunkGraph, Compilation, CompiledStringTemplate, CompilerOptions, CssExportType,
   CssExportsConvention, CssModuleGeneratorOptions, CssModuleRenderCondition, Dependency,
   FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module, NormalModule,
-  NormalModuleCreateData, ParseContext, PathData, PlaceholderKind, ResourceData,
+  ParseContext, PathData, PlaceholderKind, ResourceData,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
@@ -31,8 +30,20 @@ pub(crate) static RUNTIME_PUBLIC_PATH_MATCHER: LazyLock<PlaceholderFinder> =
   LazyLock::new(|| PlaceholderFinder::new(RUNTIME_PUBLIC_PATH_PLACEHOLDER));
 static CSS_MODULE_ID_MATCHER: LazyLock<PlaceholderFinder> =
   LazyLock::new(|| PlaceholderFinder::new(CSS_MODULE_ID_PLACEHOLDER));
-pub static LEADING_DIGIT_REGEX: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"^((-?[0-9])|--)").expect("Invalid regexp"));
+
+fn prefix_leading_digit_or_dashes(s: &str) -> Cow<'_, str> {
+  let bytes = s.as_bytes();
+  if bytes.first().is_some_and(u8::is_ascii_digit)
+    || (bytes.first() == Some(&b'-')
+      && bytes
+        .get(1)
+        .is_some_and(|&b| b.is_ascii_digit() || b == b'-'))
+  {
+    Cow::Owned(format!("_{s}"))
+  } else {
+    Cow::Borrowed(s)
+  }
+}
 
 pub(crate) fn css_generator_options(
   generator_options: Option<&GeneratorOptions>,
@@ -91,14 +102,6 @@ pub(crate) fn css_module_resource(module: &dyn Module) -> Option<&str> {
     .map(|module| module.resource_resolved_data().resource())
 }
 
-pub(crate) fn append_css_export_type_key(
-  create_data: &mut NormalModuleCreateData,
-  export_type: CssExportType,
-) {
-  create_data.request.push_str("|css-export-type|");
-  create_data.request.push_str(&export_type.to_string());
-}
-
 pub(crate) fn css_attribute_export_type(
   attributes: Option<&ImportAttributes>,
 ) -> Option<CssExportType> {
@@ -117,6 +120,43 @@ pub(crate) fn css_dependency_meta(
   (import, export_type)
 }
 
+/// Pre-rendered template pieces when `[local]` is the only per-identifier input.
+/// Clones owned template fragments only when the enclosing `LocalIdentRenderCache` /
+/// `LocalIdentOptions` is cloned.
+#[derive(Debug, Clone)]
+enum LocalIdentFastTemplate {
+  Static(String),
+  SingleLocal { prefix: String, suffix: String },
+  MultiLocal(Vec<String>),
+}
+
+impl LocalIdentFastTemplate {
+  fn render(&self, local: &str) -> String {
+    match self {
+      Self::Static(text) => text.clone(),
+      Self::SingleLocal { prefix, suffix } => {
+        let mut out = String::with_capacity(prefix.len() + local.len() + suffix.len());
+        out.push_str(prefix);
+        out.push_str(local);
+        out.push_str(suffix);
+        out
+      }
+      Self::MultiLocal(parts) => {
+        let total = parts.iter().map(String::len).sum::<usize>()
+          + local.len().saturating_mul(parts.len().saturating_sub(1));
+        let mut out = String::with_capacity(total);
+        for (idx, part) in parts.iter().enumerate() {
+          if idx > 0 {
+            out.push_str(local);
+          }
+          out.push_str(part);
+        }
+        out
+      }
+    }
+  }
+}
+
 /// Values that only depend on the module and the generator options, reused by every local ident
 /// rendered for the module.
 #[derive(Debug, Clone)]
@@ -133,6 +173,8 @@ struct LocalIdentRenderCache {
   needs_deferred_module_id: bool,
   chunk_name: String,
   folder: String,
+  /// Pre-rendered template pieces when the template does not depend on a per-local hash.
+  fast_template: Option<LocalIdentFastTemplate>,
 }
 
 impl LocalIdentRenderCache {
@@ -216,6 +258,69 @@ impl LocalIdentRenderCache {
         .content_hash(&content_hash),
     );
 
+    let has_local = compiled_template.has_placeholder(PlaceholderKind::Local);
+    let has_hash_placeholder = compiled_template.has_placeholder(PlaceholderKind::Hash);
+    let has_full_hash = compiled_template.has_placeholder(PlaceholderKind::FullHash);
+    let needs_per_local_hash = has_full_hash || (has_hash_placeholder && !has_local);
+    let fast_template = if !needs_per_local_hash
+      && !options.local_ident_name.template.as_str().contains('\0')
+      && !output.unique_name.contains('\0')
+      && !options.relative_resource.contains('\0')
+      && !content_hash.contains('\0')
+    {
+      let hash = if has_hash_placeholder && has_local {
+        let hash_relative_resource = relative_resource_for_hash
+          .as_deref()
+          .unwrap_or(&options.relative_resource);
+        options
+          .hash_without_local
+          .get_or_init(|| options.hash_ident(hash_relative_resource, None))
+          .rendered(options.local_ident_hash_digest_length)
+      } else {
+        ""
+      };
+      if hash.contains('\0') {
+        None
+      } else {
+        let rendered = LocalIdentNameRenderOptions {
+          compiled_template: &compiled_template,
+          path_data: PathData::default()
+            .filename(&options.relative_resource)
+            .chunk_name(&chunk_name)
+            .hash(hash)
+            .content_hash(&content_hash)
+            .id(module_id.as_ref()),
+          file_replacements: &file_replacements,
+          local: "\0",
+          local_ident_hash: "",
+          unique_name: &output.unique_name,
+          folder: &folder,
+        }
+        .render_local_ident_name();
+        let mut parts = rendered.split('\0');
+        let first = parts.next().unwrap_or_default().to_owned();
+        match parts.next() {
+          None => Some(LocalIdentFastTemplate::Static(first)),
+          Some(second) => {
+            let second = second.to_owned();
+            match parts.next() {
+              None => Some(LocalIdentFastTemplate::SingleLocal {
+                prefix: first,
+                suffix: second,
+              }),
+              Some(third) => {
+                let mut all = vec![first, second, third.to_owned()];
+                all.extend(parts.map(str::to_owned));
+                Some(LocalIdentFastTemplate::MultiLocal(all))
+              }
+            }
+          }
+        }
+      }
+    } else {
+      None
+    };
+
     Self {
       compiled_template,
       file_replacements,
@@ -225,6 +330,7 @@ impl LocalIdentRenderCache {
       needs_deferred_module_id,
       chunk_name,
       folder,
+      fast_template,
     }
   }
 }
@@ -257,6 +363,8 @@ pub struct LocalIdentOptions<'a> {
   source: Arc<str>,
   /// With `[local]` in the template, `[hash]` shares one digest across local names.
   hash_without_local: OnceCell<RspackHashDigest>,
+  /// Pre-seeded hasher containing salt, `unique_name`, and `relative_resource_for_hash`.
+  base_hasher: OnceCell<RspackHasher>,
   /// Values reused by every local ident rendered for this module.
   render_cache: OnceCell<LocalIdentRenderCache>,
   compiler_options: &'a CompilerOptions,
@@ -304,6 +412,7 @@ impl<'a> LocalIdentOptions<'a> {
       source_resource,
       source,
       hash_without_local: OnceCell::new(),
+      base_hasher: OnceCell::new(),
       render_cache: OnceCell::new(),
       compiler_options,
       local_ident_name,
@@ -315,13 +424,20 @@ impl<'a> LocalIdentOptions<'a> {
   }
 
   fn hash_ident(&self, relative_resource: &str, local: Option<&str>) -> RspackHashDigest {
-    let output = &self.compiler_options.output;
-    let mut hasher =
-      RspackHasher::with_salt(&self.local_ident_hash_function, self.local_ident_hash_salt);
-    if !output.unique_name.is_empty() {
-      hasher.write(output.unique_name.as_bytes());
-    }
-    hasher.write(relative_resource.as_bytes());
+    let base = self.base_hasher.get_or_init(|| {
+      let output = &self.compiler_options.output;
+      let mut hasher =
+        RspackHasher::with_salt(&self.local_ident_hash_function, self.local_ident_hash_salt);
+      if !output.unique_name.is_empty() {
+        hasher.write(output.unique_name.as_bytes());
+      }
+      hasher.write(relative_resource.as_bytes());
+      // Flush the shared prefix into the streaming state once so per-local
+      // clones reuse it instead of re-hashing the buffered prefix.
+      hasher.flush();
+      hasher
+    });
+    let mut hasher = base.clone();
     if let Some(local) = local {
       hasher.write(local.as_bytes());
     }
@@ -329,10 +445,18 @@ impl<'a> LocalIdentOptions<'a> {
   }
 
   pub fn get_local_ident(&self, local: &str) -> String {
-    let output = &self.compiler_options.output;
     let cache = self
       .render_cache
       .get_or_init(|| LocalIdentRenderCache::new(self));
+    if let Some(fast_template) = &cache.fast_template {
+      let local_ident = fast_template.render(local);
+      return match prefix_leading_digit_or_dashes(&local_ident) {
+        Cow::Borrowed(_) => local_ident,
+        Cow::Owned(prefixed) => prefixed,
+      };
+    }
+
+    let output = &self.compiler_options.output;
     let has_local = cache.has_local_placeholder();
     let has_hash = cache.has_hash_placeholder();
     let has_full_hash = cache.has_full_hash_placeholder();
@@ -369,9 +493,10 @@ impl<'a> LocalIdentOptions<'a> {
       folder: &cache.folder,
     }
     .render_local_ident_name();
-    LEADING_DIGIT_REGEX
-      .replace(&local_ident, "_${1}")
-      .into_owned()
+    match prefix_leading_digit_or_dashes(&local_ident) {
+      Cow::Borrowed(_) => local_ident,
+      Cow::Owned(prefixed) => prefixed,
+    }
   }
 
   pub fn has_id_placeholder(&self) -> bool {
@@ -391,12 +516,15 @@ pub(crate) fn replace_css_module_id_placeholder<'a, 'id>(
     prefix_len += 2;
   }
   let body = &local_ident[prefix_len..];
+  if body.len() < CSS_MODULE_ID_PLACEHOLDER.len() {
+    return Cow::Borrowed(local_ident);
+  }
   let replaced =
     CSS_MODULE_ID_MATCHER.replace_with(body, || Cow::Borrowed(get_prepared_module_id()));
   let Cow::Owned(replaced) = replaced else {
     return Cow::Borrowed(local_ident);
   };
-  let normalized = LEADING_DIGIT_REGEX.replace(&replaced, "_${1}");
+  let normalized = prefix_leading_digit_or_dashes(&replaced);
   if prefix_len == 0 {
     return match normalized {
       Cow::Borrowed(_) => Cow::Owned(replaced),
@@ -441,18 +569,24 @@ fn css_module_id_for_local_ident<'a>(
   )
 }
 
-static PREPARE_CSS_MODULE_ID_START_REGEX: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"^([.-]|[^a-zA-Z0-9_-])+").expect("invalid Regex"));
-static PREPARE_CSS_MODULE_ID_REGEX: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"[^a-zA-Z0-9@_-]+").expect("invalid Regex"));
-
 fn prepare_css_module_id(v: &str) -> Cow<'_, str> {
-  let v = PREPARE_CSS_MODULE_ID_START_REGEX.replace(v, "");
-  Cow::Owned(
-    PREPARE_CSS_MODULE_ID_REGEX
-      .replace_all(&v, "_")
-      .into_owned(),
-  )
+  let trimmed = v.trim_start_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+  let is_valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'_' | b'-');
+  if trimmed.bytes().all(is_valid) {
+    return Cow::Borrowed(trimmed);
+  }
+  let mut out = String::with_capacity(trimmed.len());
+  let mut in_invalid_run = false;
+  for byte in trimmed.bytes() {
+    if is_valid(byte) {
+      out.push(byte as char);
+      in_invalid_run = false;
+    } else if !in_invalid_run {
+      out.push('_');
+      in_invalid_run = true;
+    }
+  }
+  Cow::Owned(out)
 }
 
 struct LocalIdentNameRenderOptions<'a> {

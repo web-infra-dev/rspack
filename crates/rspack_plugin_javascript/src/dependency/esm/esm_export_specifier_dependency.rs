@@ -5,7 +5,7 @@ use rspack_cacheable::{
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, Dependency, DependencyCategory,
-  DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
+  DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyTemplate,
   DependencyTemplateType, DependencyType, ESMExportBinding, ESMExportInitFragment,
   EvaluatedInlinableValue, ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec,
   ExportsSpec, LazyRole, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
@@ -27,7 +27,6 @@ struct ExportSpecifierExtras {
 #[derive(Debug)]
 pub struct ESMExportSpecifierDependency {
   id: DependencyId,
-  range: DependencyRange,
   loc: Option<DependencyLocation>,
   #[cacheable(with=AsPreset)]
   name: Atom,
@@ -40,7 +39,6 @@ pub struct ESMExportSpecifierDependency {
 }
 
 impl ESMExportSpecifierDependency {
-  #[allow(clippy::too_many_arguments)]
   pub fn new(
     name: Atom,
     value: Atom,
@@ -48,7 +46,6 @@ impl ESMExportSpecifierDependency {
     enum_value: Option<TSEnumValue>,
     this_free: bool,
     non_callable: bool,
-    range: DependencyRange,
     loc: Option<DependencyLocation>,
   ) -> Self {
     Self {
@@ -62,7 +59,6 @@ impl ESMExportSpecifierDependency {
       }),
       this_free,
       non_callable,
-      range,
       loc,
       id: DependencyId::new(),
     }

@@ -265,7 +265,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         enum_value,
         this_free,
         non_callable,
-        statement_span.into(),
         loc,
       ))
     };

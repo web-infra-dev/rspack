@@ -1,0 +1,4 @@
+.bJs {
+  composes: token from "./tokens.js";
+  color: purple;
+}

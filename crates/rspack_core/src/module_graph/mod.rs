@@ -775,14 +775,13 @@ impl ModuleGraph {
       return Ok(());
     }
     let dependency = self.dependency_by_id(&dependency_id);
-    let is_module_dependency =
-      dependency.as_module_dependency().is_some() || dependency.as_context_dependency().is_some();
-    let condition = dependency
-      .as_module_dependency()
-      .and_then(|dep| dep.get_condition());
-    if !is_module_dependency {
+    let condition = if let Some(module_dependency) = dependency.as_module_dependency() {
+      module_dependency.get_condition()
+    } else if dependency.as_context_dependency().is_some() {
+      None
+    } else {
       return Ok(());
-    }
+    };
 
     let conditional = condition.is_some();
     let new_connection = ModuleGraphConnection::new(

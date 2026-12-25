@@ -285,10 +285,8 @@ impl APIPlugin {
     }
 
     if for_name == API_MODULE {
-      let range = span.into();
-      let loc = parser.to_dependency_location(range);
       parser
-        .add_presentational_dependency(Arc::new(ModuleArgumentDependency::new(None, range, loc)));
+        .add_presentational_dependency(Arc::new(ModuleArgumentDependency::new(None, span.into())));
       return Some(true);
     }
 
@@ -744,12 +742,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
     }
 
     if for_name == "__webpack_module__.id" {
-      let range = span.into();
-      let loc = parser.to_dependency_location(range);
       parser.add_presentational_dependency(Arc::new(ModuleArgumentDependency::new(
         Some("id".into()),
-        range,
-        loc,
+        span.into(),
       )));
       return Some(true);
     }

@@ -117,6 +117,21 @@ pub fn get_used_exports<'a>(
     .get_exports_info_optional(&identifier)
     .map(|info| info.as_data(exports_info_artifact));
 
+  let all_used = exports_info.as_ref().is_none_or(|info| {
+    info.other_exports_info().get_used(runtime) != UsageState::Unused
+      && info
+        .exports()
+        .values_unordered()
+        .all(|e| e.get_used(runtime) != UsageState::Unused)
+  });
+  if all_used {
+    let mut used = FxIndexMap::with_capacity_and_hasher(exports.len(), Default::default());
+    for (name, id) in exports.iter() {
+      used.insert(name.as_str(), css_export_dependency(module_graph, id));
+    }
+    return Some(used);
+  }
+
   Some(
     exports
       .iter()
@@ -326,7 +341,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     &self,
     module: &NormalModule,
     compilation: &Compilation,
-    _runtime: Option<&RuntimeSpec>,
+    runtime: Option<&RuntimeSpec>,
   ) -> Result<RspackHashDigest> {
     let mut hasher = RspackHasher::from(&compilation.options.output);
     self.es_module.hash(&mut hasher);
@@ -340,7 +355,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     ) {
       compilation.options.css_devtool().hash(&mut hasher);
     }
-    hash::hash_css_modules(module, compilation, &mut hasher);
+    hash::hash_css_modules(module, compilation, runtime, self.exports_only, &mut hasher);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 

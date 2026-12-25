@@ -27,7 +27,12 @@ impl BuiltModules {
   #[napi]
   pub fn size(&self) -> napi::Result<u32> {
     with_module_graph(self.compilation_id, |compilation| {
-      Ok(compilation.build_module_graph_artifact.built_modules_len() as u32)
+      Ok(
+        compilation
+          .build_module_graph_artifact
+          .built_modules()
+          .len() as u32,
+      )
     })
   }
 
@@ -47,10 +52,11 @@ impl BuiltModules {
         return Ok(false);
       }
 
-      let affected = &compilation.build_module_graph_artifact.affected_modules;
       Ok(
-        (affected.added().contains(&module.identifier)
-          || affected.updated().contains(&module.identifier))
+        compilation
+          .build_module_graph_artifact
+          .built_modules()
+          .contains(&module.identifier)
           && module_bridge::is_current_handle(module),
       )
     })
@@ -64,6 +70,7 @@ impl BuiltModules {
       let compiler_id = compilation.compiler_id();
       let modules = artifact
         .built_modules()
+        .iter()
         .filter_map(|identifier| module_graph.module_by_identifier(identifier))
         .map(|module| ModuleObject::with_ref(module.as_ref(), compiler_id))
         .collect();
