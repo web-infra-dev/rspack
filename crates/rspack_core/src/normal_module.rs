@@ -126,24 +126,36 @@ impl NormalModule {
       return data.request.as_str().into();
     }
 
-    let suffix = data
-      .layer
-      .as_deref()
-      .into_iter()
-      .chain(modifiers.iter().copied());
+    let layer = data.layer.as_deref();
+    let modifiers_len = if modifiers.is_empty() {
+      0
+    } else {
+      modifiers.iter().map(|part| part.len()).sum::<usize>() + modifiers.len() + 1
+    };
     let mut id = String::with_capacity(
       module_type.map_or(0, |ty| ty.len() + 1)
         + data.request.len()
-        + suffix.clone().map(|part| part.len() + 1).sum::<usize>(),
+        + layer.map_or(0, |layer| layer.len() + 2)
+        + modifiers_len,
     );
     if let Some(ty) = module_type {
       id.push_str(ty);
       id.push('|');
     }
     id.push_str(&data.request);
-    for part in suffix {
-      id.push('|');
-      id.push_str(part);
+    if let Some(layer) = layer {
+      id.push('[');
+      id.push_str(layer);
+      id.push(']');
+    }
+    if let Some((first, rest)) = modifiers.split_first() {
+      id.push('(');
+      id.push_str(first);
+      for part in rest {
+        id.push('|');
+        id.push_str(part);
+      }
+      id.push(')');
     }
     id.into()
   }
