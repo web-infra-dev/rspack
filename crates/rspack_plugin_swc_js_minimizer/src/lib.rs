@@ -284,9 +284,8 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
   assets
     .into_iter()
-    .map(|(_, asset_filename, original)| (asset_filename, original))
     .par_bridge()
-    .try_for_each_with(tx,|tx, (asset_filename, original)| -> Result<()>  {
+    .try_for_each_with(tx,|tx, (size, asset_filename, original)| -> Result<()>  {
       let _guard = enter_span.enter();
       let filename = asset_filename.split('?').next().expect("Should have filename");
       if let Some(original_source) = original.get_source() {
@@ -320,7 +319,10 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           }
           return Ok(());
         }
-        let input = original_source.source().into_string_lossy().into_owned();
+        // Minification consumes the text once. Use the size from sorting and
+        // stream directly into SWC's input without caching a second list of spans.
+        let mut input = String::with_capacity(size);
+        original_source.rope(&mut |chunk| input.push_str(chunk));
         let input_source_map = original_source.map(&MapOptions::default());
 
         let js_minify_options = rspack_javascript_compiler::minify::JsMinifyOptions {

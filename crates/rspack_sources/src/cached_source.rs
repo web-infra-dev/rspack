@@ -2,7 +2,10 @@ use std::{
   borrow::Cow,
   cell::OnceCell,
   hash::{Hash, Hasher},
-  sync::{Arc, OnceLock},
+  sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+  },
 };
 
 use rustc_hash::FxHasher;
@@ -21,6 +24,7 @@ struct CachedData {
   hash: OnceLock<u64>,
   size: OnceLock<usize>,
   is_ascii: OnceLock<bool>,
+  rope_read: AtomicBool,
   chunks: OnceLock<Box<[&'static str]>>,
   columns_map: OnceLock<Option<SourceMap>>,
   line_only_map: OnceLock<Option<SourceMap>>,
@@ -167,7 +171,14 @@ impl Source for CachedSource {
   }
 
   fn rope<'a>(&'a self, on_chunk: &mut dyn FnMut(&'a str)) {
-    let chunks = self.get_or_init_chunks();
+    // Parents often collect these spans just once. Cache them on a second
+    // traversal or when source() needs them. The flag is only a hint: the
+    // OnceLock publishes the actual spans.
+    let chunks = match self.cache.chunks.get() {
+      Some(chunks) => chunks,
+      None if self.cache.rope_read.swap(true, Ordering::Relaxed) => self.get_or_init_chunks(),
+      None => return self.inner.rope(on_chunk),
+    };
     chunks.iter().for_each(|chunk| on_chunk(chunk));
   }
 
