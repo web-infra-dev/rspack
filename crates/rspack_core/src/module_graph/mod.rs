@@ -678,8 +678,10 @@ impl ModuleGraph {
     self.add_dependency_ref(dependency.shareable());
   }
 
-  pub(crate) fn add_dependency_ref(&mut self, dependency: DependencyRef) {
-    self.inner.dependencies.insert(*dependency.id(), dependency);
+  pub(crate) fn add_dependency_ref(&mut self, dependency: DependencyRef) -> DependencyId {
+    let id = *dependency.id();
+    self.inner.dependencies.insert(id, dependency);
+    id
   }
 
   #[inline]
