@@ -43,12 +43,19 @@ fn apply_parent_missing(
   engine.apply_effects(effects);
 }
 
-fn recover_absent_dirs_under(norm: &InternedPath, engine: &mut WatcherEngine, now: u64) {
+fn recover_absent_dirs_under(
+  norm: &InternedPath,
+  include_unreadable: bool,
+  engine: &mut WatcherEngine,
+  now: u64,
+) {
   let mut absent: Vec<(usize, DirId)> = engine
     .dirs
     .iter()
-    .filter(|(_, dw)| {
-      !dw.exists && (dw.path == *norm || dw.path.as_path().starts_with(norm.as_path()))
+    .filter(|(id, dw)| {
+      !dw.exists
+        && (include_unreadable || !engine.unreadable_dirs.contains(id))
+        && (dw.path == *norm || dw.path.as_path().starts_with(norm.as_path()))
     })
     .map(|(id, dw)| (dw.path.as_str().len(), id))
     .collect();
@@ -87,7 +94,7 @@ pub(crate) fn sync_watched_dir_lifecycle_on_entry(
   }
   let (norm_is_dir, _, _) = probe_directory(os_dir_path(&norm).as_ref());
   let handled = if has_absent_or_unreadable && norm_is_dir {
-    recover_absent_dirs_under(&norm, engine, current_time());
+    recover_absent_dirs_under(&norm, false, engine, current_time());
     engine.recover_unreadable_under(&norm);
     flush_and_dispatch(engine, on_error);
     true
@@ -134,14 +141,31 @@ pub(crate) fn handle_path_removed(
       engine.sweep_existing_subtree(&norm, false);
       apply_parent_missing(&live_parents, &event_path, engine);
       flush_and_dispatch(engine, on_error);
-      recover_absent_dirs_under(&norm, engine, current_time());
+      recover_absent_dirs_under(&norm, true, engine, current_time());
       engine.recover_unreadable_under(&norm);
       flush_and_dispatch(engine, on_error);
     }
     handled_watched_dirs = true;
+  } else if kind != FsEventKind::Remove && !live_parents.is_empty() {
+    let has_absent_or_unreadable = has_watched_dir_at_or_below(engine, &norm, false);
+    if has_absent_or_unreadable || has_watched_dir {
+      let (norm_is_dir, _, _) = probe_directory(os_dir_path(&norm).as_ref());
+      if has_absent_or_unreadable && norm_is_dir {
+        recover_absent_dirs_under(&norm, false, engine, current_time());
+        engine.recover_unreadable_under(&norm);
+        flush_and_dispatch(engine, on_error);
+        handled_watched_dirs = true;
+      } else if has_watched_dir && !norm_is_dir {
+        engine.sweep_missing_ancestors(&norm);
+        apply_parent_missing(&live_parents, &event_path, engine);
+        flush_and_dispatch(engine, on_error);
+        handled_watched_dirs = true;
+      }
+    }
   }
 
   if let Some(name) = filename {
+    let appeared = kind == FsEventKind::Create;
     let explicit_remove = kind == FsEventKind::Remove;
     for &parent_id in &live_parents {
       if handled_watched_dirs && should_skip_parent_entry_stat(engine, parent_id) {
@@ -159,7 +183,7 @@ pub(crate) fn handle_path_removed(
           parent_id,
           entry_path,
           LiveStatFlags {
-            appeared: false,
+            appeared,
             explicit_remove,
             injected: false,
             suppress_dir_events: false,
