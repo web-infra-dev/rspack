@@ -30,12 +30,11 @@ pub fn is_export_inlined(
     return false;
   }
 
-  if ids.len() == 1 {
-    let export_name = &ids[0];
-    let exports_info = exports_info_artifact.get_exports_info_data(module);
-    let export_info = exports_info
-      .named_exports(export_name)
-      .unwrap_or_else(|| exports_info.other_exports_info());
+  let exports_info = exports_info_artifact.get_exports_info_data(module);
+  let export_name = &ids[0];
+  let export_info = exports_info.get_read_only_export_info(export_name);
+  // Without nested exports a property suffix cannot change whether the root is inlined.
+  if ids.len() == 1 || export_info.exports_info().is_none() {
     return matches!(export_info.used_name(), Some(UsedNameItem::Inlined(_)))
       && matches!(
         export_info.get_used_name(Some(export_name), runtime),
@@ -43,7 +42,6 @@ pub fn is_export_inlined(
       );
   }
 
-  let exports_info = exports_info_artifact.get_exports_info_data(module);
   let used_name = exports_info.get_used_name(exports_info_artifact, runtime, ids);
   matches!(used_name, Some(UsedName::Inlined(_)))
 }
