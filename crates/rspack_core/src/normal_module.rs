@@ -13,18 +13,17 @@ use rspack_sources::{
   BoxSource, CachedSource, OriginalSource, RawBufferSource, RawStringSource, SourceExt, SourceMap,
   SourceMapSource, WithoutOriginalOptions,
 };
-use rspack_util::concat_string;
 use serde_json::json;
 use tracing::{Instrument, info_span};
 
 use crate::{
   BoxLoader, BoxModule, BuildContext, ChunkGraph, CodeGenerationResultBuilder, Compilation,
   ConcatenationBailout, ConnectionState, Context, DependenciesBlock, DependenciesBlockData,
-  FactoryMetaStore, GenerateContext, GeneratorOptions, ImportPhase, LibIdentOptions, Module,
+  FactoryMetaStore, GenerateContext, GeneratorOptions, LibIdentOptions, Module,
   ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType,
-  NeedBuildContext, OptimizationBailoutItem, OutputOptions, ParseContext, ParseResult,
-  ParserAndGenerator, ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext,
+  NeedBuildContext, NormalModuleCreateData, OptimizationBailoutItem, OutputOptions, ParseContext,
+  ParseResult, ParserAndGenerator, ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext,
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SnapshotValidationResult, SourceType,
   ValueCacheVersions, cache::FileSystemInfo, contextify, contextify_source_map,
   contextify_source_url, diagnostics::ModuleBuildError, get_context, impl_module_state,
@@ -120,56 +119,57 @@ pub struct NormalModule {
 }
 
 impl NormalModule {
-  fn create_id<'request>(
-    module_type: &ModuleType,
-    layer: Option<&ModuleLayer>,
-    request: &'request str,
-    phase: ImportPhase,
-  ) -> Cow<'request, str> {
-    if matches!(module_type, ModuleType::WasmAsync) {
-      let separator = if layer.is_some() { "|" } else { "" };
-      concat_string!(
-        module_type.as_str(),
-        "|",
-        request,
-        "|",
-        phase.as_str(),
-        separator,
-        layer.map_or("", String::as_str)
-      )
-      .into()
-    } else if let Some(layer) = layer {
-      concat_string!(module_type.as_str(), "|", request, "|", layer).into()
-    } else if *module_type == ModuleType::JsAuto {
-      request.into()
-    } else {
-      concat_string!(module_type.as_str(), "|", request).into()
+  /// Append type-specific modifiers after the optional layer, then intern the ID once.
+  pub fn create_identifier(data: &NormalModuleCreateData, modifiers: &[&str]) -> ModuleIdentifier {
+    let module_type =
+      (!data.module_type.is_js_auto() || data.layer.is_some()).then_some(data.module_type.as_str());
+    if module_type.is_none() && modifiers.is_empty() {
+      return data.request.as_str().into();
     }
+
+    let suffix = data
+      .layer
+      .as_deref()
+      .into_iter()
+      .chain(modifiers.iter().copied());
+    let mut id = String::with_capacity(
+      module_type.map_or(0, |ty| ty.len() + 1)
+        + data.request.len()
+        + suffix.clone().map(|part| part.len() + 1).sum::<usize>(),
+    );
+    if let Some(ty) = module_type {
+      id.push_str(ty);
+      id.push('|');
+    }
+    id.push_str(&data.request);
+    for part in suffix {
+      id.push('|');
+      id.push_str(part);
+    }
+    id.into()
   }
 
-  #[allow(clippy::too_many_arguments)]
-  pub fn new(
-    request: &str,
-    user_request: &str,
-    raw_request: String,
-    module_type: impl Into<ModuleType>,
-    layer: Option<ModuleLayer>,
-    parser_and_generator: Box<dyn ParserAndGenerator>,
-    effect_indices: ModuleRuleEffectIndices,
-    match_resource: Option<ResourceData>,
-    resource_data: Arc<ResourceData>,
-    loaders: Vec<BoxLoader>,
-    loader_metadata: Option<LoaderMetadataList>,
-    context: Option<Context>,
-    extract_source_map: Option<bool>,
-    import_phase: ImportPhase,
-  ) -> Self {
-    let module_type = module_type.into();
-    let id = ModuleIdentifier::from(
-      Self::create_id(&module_type, layer.as_ref(), request, import_phase).as_ref(),
-    );
-    let request = (request != id.as_str()).then(|| request.into());
-    let user_request = (user_request != resource_data.resource()).then(|| user_request.into());
+  pub fn new(id: ModuleIdentifier, data: NormalModuleCreateData) -> Self {
+    let NormalModuleCreateData {
+      request,
+      user_request,
+      raw_request,
+      module_type,
+      layer,
+      parser_and_generator,
+      effect_indices,
+      match_resource,
+      resource_resolve_data: resource_data,
+      loaders,
+      loader_metadata,
+      context,
+      extract_source_map,
+      import_phase,
+      ..
+    } = data;
+    let request = (request != id.as_str()).then(|| request.into_boxed_str());
+    let user_request =
+      (user_request != resource_data.resource()).then(|| user_request.into_boxed_str());
     let mut build_result = ModuleBuildResultState::default();
     build_result.get_mut().build_info_mut().import_phase = import_phase;
     Self {
@@ -182,7 +182,7 @@ impl NormalModule {
       layer,
       parser_and_generator,
       effect_indices,
-      match_resource: match_resource.map(Box::new),
+      match_resource,
       resource_data,
       loaders,
       loader_metadata,

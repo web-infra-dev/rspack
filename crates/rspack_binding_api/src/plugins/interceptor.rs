@@ -1855,7 +1855,10 @@ impl NormalModuleFactoryCreateModule for NormalModuleFactoryCreateModuleTap {
           data.compiler_id(),
         ),
         context: data.context.to_string(),
-        match_resource: create_data.match_resource.clone(),
+        match_resource: create_data
+          .match_resource
+          .as_deref()
+          .map(|r| r.resource().to_owned()),
       })
       .await?;
     Ok(None)
