@@ -1486,6 +1486,9 @@ impl ResolverInner {
     trie: &AliasTrie,
     ctx: &mut Ctx,
   ) -> ResolveResult {
+    if aliases.is_empty() {
+      return Ok(None);
+    }
     // The trie has already done all the prefix / `$`-exact / `SLASH_START`
     // bookkeeping that the previous strip_prefix loop hand-rolled; here we
     // only walk the matches in declared order and dispatch each one.
