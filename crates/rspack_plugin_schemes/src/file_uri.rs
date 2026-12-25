@@ -1,3 +1,5 @@
+#[cfg(all(not(target_family = "wasm"), not(feature = "codspeed")))]
+use std::any::TypeId;
 use std::sync::Arc;
 
 use rspack_core::{
@@ -50,7 +52,7 @@ async fn read_resource(
     && !resource_path.as_str().is_empty()
   {
     #[cfg(all(not(target_family = "wasm"), not(feature = "codspeed")))]
-    let result = if fs.supports_direct_module_read() {
+    let result = if fs.as_ref().type_id() == TypeId::of::<rspack_fs::NativeFileSystem>() {
       fs.read_sync(resource_path)
     } else {
       // Keep custom filesystems off the Tokio worker thread.

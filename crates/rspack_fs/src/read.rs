@@ -1,19 +1,14 @@
-use std::fmt::Debug;
+use std::{any::Any, fmt::Debug};
 
 use rspack_paths::{Utf8Path, Utf8PathBuf};
 
 use crate::{Error, FileMetadata, FilePermissions, Result};
 
 #[async_trait::async_trait]
-pub trait ReadableFileSystem: Debug + Send + Sync {
+pub trait ReadableFileSystem: Debug + Send + Sync + Any {
   /// See [std::fs::read]
   async fn read(&self, path: &Utf8Path) -> Result<Vec<u8>>;
   fn read_sync(&self, path: &Utf8Path) -> Result<Vec<u8>>;
-
-  /// Whether module source reads can run directly on the current worker.
-  fn supports_direct_module_read(&self) -> bool {
-    false
-  }
 
   // See [std::fs::read_to_string]
   async fn read_to_string(&self, path: &Utf8Path) -> Result<String> {
