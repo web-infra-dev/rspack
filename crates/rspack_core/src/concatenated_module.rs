@@ -882,9 +882,11 @@ impl Module for ConcatenatedModule {
   fn readable_identifier(&self, _context: &Context) -> Cow<'_, str> {
     let mut modules_count_buffer = itoa::Buffer::new();
     let modules_count_str = modules_count_buffer.format(self.modules.len() - 1);
-    Cow::Owned(format!(
-      "{} + {} modules",
-      self.root_module_ctxt.readable_identifier, modules_count_str
+    Cow::Owned(concat_string!(
+      self.root_module_ctxt.readable_identifier,
+      " + ",
+      modules_count_str,
+      " modules"
     ))
   }
 
@@ -1399,9 +1401,10 @@ impl Module for ConcatenatedModule {
 
     // List unused exports
     if !unused_exports.is_empty() {
-      result.add(RawStringSource::from(format!(
-        "\n// UNUSED EXPORTS: {}\n",
-        join_atom(unused_exports.iter(), ", ")
+      result.add(RawStringSource::from(concat_string!(
+        "\n// UNUSED EXPORTS: ",
+        join_atom(unused_exports.iter(), ", "),
+        "\n"
       )));
     }
     // List inlined exports
@@ -1476,11 +1479,13 @@ impl Module for ConcatenatedModule {
       // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/ConcatenatedModule.js#L1539
       let name = name_space_name.expect("should have name_space_name");
       let define_getters = if !ns_obj.is_empty() {
-        format!(
-          "{}({}, {{ {} }});\n",
+        concat_string!(
           runtime_template.render_runtime_globals(&RuntimeGlobals::DEFINE_PROPERTY_GETTERS),
+          "(",
           name,
-          ns_obj.join(",")
+          ", { ",
+          ns_obj.join(","),
+          " });\n"
         )
       } else {
         String::new()
@@ -1623,13 +1628,17 @@ impl Module for ConcatenatedModule {
             } else {
               ""
             };
-            result.add(RawStringSource::from(format!(
-              "var {} = {annotation}{}({});",
+            result.add(RawStringSource::from(concat_string!(
+              "var ",
               info.name.as_ref().expect("should have name"),
+              " = ",
+              annotation,
               runtime_template.render_runtime_globals_str(&RuntimeGlobals::REQUIRE),
+              "(",
               ChunkGraph::get_module_id(&compilation.module_ids_artifact, info.module)
                 .expect("should have module id")
-                .to_json()
+                .to_json(),
+              ");"
             )));
 
             name.clone_from(&info.name);
@@ -1657,13 +1666,16 @@ impl Module for ConcatenatedModule {
       }
 
       if info.get_interop_namespace_object_used() {
-        result.add(RawStringSource::from(format!(
-          "\nvar {} = /*#__PURE__*/{}({}, 2);",
+        result.add(RawStringSource::from(concat_string!(
+          "\nvar ",
           info
             .get_interop_namespace_object_name()
             .expect("should have interop_namespace_object_name"),
+          " = /*#__PURE__*/",
           runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-          name.as_ref().expect("should have name")
+          "(",
+          name.as_ref().expect("should have name"),
+          ", 2);"
         )));
       }
 
@@ -1679,13 +1691,16 @@ impl Module for ConcatenatedModule {
       }
 
       if info.get_interop_default_access_used() {
-        result.add(RawStringSource::from(format!(
-          "\nvar {} = /*#__PURE__*/{}({});",
+        result.add(RawStringSource::from(concat_string!(
+          "\nvar ",
           info
             .get_interop_default_access_name()
             .expect("should have interop_default_access_name"),
+          " = /*#__PURE__*/",
           runtime_template.render_runtime_globals(&RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT),
-          name.expect("should have name")
+          "(",
+          name.expect("should have name"),
+          ");"
         )));
       }
 
@@ -2597,9 +2612,9 @@ impl ConcatenatedModule {
           .cloned()
           .expect("should have default access name");
         let default_export = if as_call {
-          format!("{default_access_name}()")
+          concat_string!(default_access_name, "()")
         } else if let Some(true) = asi_safe {
-          format!("({default_access_name}())")
+          concat_string!("(", default_access_name, "())")
         } else if let Some(false) = asi_safe {
           format!(";({default_access_name}())")
         } else {
@@ -2691,8 +2706,8 @@ impl ConcatenatedModule {
           Some(UsedName::Inlined(inlined)) => Binding::Raw(RawBinding {
             raw_name: inlined
               .inlined_value()
-              .render(&to_normal_comment(&format!(
-                "inlined export {}",
+              .render(&to_normal_comment(&concat_string!(
+                "inlined export ",
                 property_access(&export_name, 0)
               )))
               .into(),
@@ -2804,8 +2819,8 @@ impl ConcatenatedModule {
             Binding::Raw(RawBinding {
               raw_name: inlined
                 .inlined_value()
-                .render(&to_normal_comment(&format!(
-                  "inlined export {}",
+                .render(&to_normal_comment(&concat_string!(
+                  "inlined export ",
                   property_access(&export_name, 0)
                 )))
                 .into(),

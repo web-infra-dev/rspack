@@ -531,9 +531,10 @@ pub async fn render_chunk_runtime_modules(
   }
 
   let mut sources = ConcatSource::default();
-  sources.add(RawStringSource::from(format!(
-    "function({}) {{\n",
-    runtime_template.render_runtime_argument()
+  sources.add(RawStringSource::from(concat_string!(
+    "function(",
+    runtime_template.render_runtime_argument(),
+    ") {\n"
   )));
   sources.add(runtime_modules_sources);
   sources.add(RawStringSource::from_static("\n}\n"));

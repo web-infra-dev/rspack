@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::RspackHashDigest;
+use rspack_util::concat_string;
 
 use crate::{
   BoxModule, BuildContext, ChunkUkey, CodeGenerationResultBuilder, Compilation, Context,
@@ -21,7 +22,7 @@ pub struct SelfModule {
 
 impl SelfModule {
   pub fn new(module_identifier: ModuleIdentifier) -> Self {
-    let identifier = format!("self {module_identifier}");
+    let identifier = concat_string!("self ", module_identifier.as_str());
     let mut build_result = ModuleBuildResultState::default();
     build_result.get_mut().build_info_mut().strict = true;
     Self {

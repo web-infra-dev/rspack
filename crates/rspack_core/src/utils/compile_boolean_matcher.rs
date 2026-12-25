@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use rspack_util::quote_meta;
+use rspack_util::{concat_string, quote_meta};
 use rustc_hash::FxHashMap as HashMap;
 
 pub enum BooleanMatcher {
@@ -30,7 +30,7 @@ pub fn compile_boolean_matcher_from_lists(
     // coerces to the same number under loose equality, e.g. `0 == "00"`.
     // Keep loose equality to also accept chunk IDs serialized as numbers.
     let item = rspack_util::json_stringify_str(&positive_items[0]);
-    BooleanMatcher::Matcher(Box::new(move |value| format!("{item} == {value}")))
+    BooleanMatcher::Matcher(Box::new(move |value| concat_string!(item, " == ", value)))
   } else if negative_items.len() == 1 {
     let item = rspack_util::json_stringify_str(&negative_items[0]);
     BooleanMatcher::Matcher(Box::new(move |value| format!("{item} != {value}")))
@@ -40,11 +40,11 @@ pub fn compile_boolean_matcher_from_lists(
 
     if positive_regexp.len() <= negative_regexp.len() {
       BooleanMatcher::Matcher(Box::new(move |value| {
-        format!("/^{positive_regexp}$/.test({value})")
+        concat_string!("/^", positive_regexp, "$/.test(", value, ")")
       }))
     } else {
       BooleanMatcher::Matcher(Box::new(move |value| {
-        format!("!/^{negative_regexp}$/.test({value})")
+        concat_string!("!/^", negative_regexp, "$/.test(", value, ")")
       }))
     }
   }
@@ -91,7 +91,7 @@ pub(crate) fn items_to_regexp(items_arr: Vec<String>) -> String {
   if count_of_single_char_items == items_set.len() {
     let items_arr = items_set.into_iter().collect::<Vec<_>>();
     let single_char_items = items_arr.join("");
-    return format!("[{}]", quote_meta(&single_char_items));
+    return concat_string!("[", quote_meta(&single_char_items), "]");
   }
 
   // align with js insertion order https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/util/compileBooleanMatcher.js#L152
@@ -108,7 +108,7 @@ pub(crate) fn items_to_regexp(items_arr: Vec<String>) -> String {
       new_items.insert(item);
     }
     items = new_items;
-    finished_items.push(format!("[{}]", quote_meta(&single_char_items)));
+    finished_items.push(concat_string!("[", quote_meta(&single_char_items), "]"));
   }
 
   // Special case for 2 items with common prefix/suffix
@@ -190,8 +190,7 @@ pub(crate) fn items_to_regexp(items_arr: Vec<String>) -> String {
 
   for prefixed_items in prefixed {
     let prefix = get_common_prefix(prefixed_items.iter().map(|item| item.as_str()));
-    finished_items.push(format!(
-      "{}{}",
+    finished_items.push(concat_string!(
       quote_meta(prefix),
       items_to_regexp(
         prefixed_items
@@ -244,8 +243,7 @@ pub(crate) fn items_to_regexp(items_arr: Vec<String>) -> String {
 
   for suffixed_items in suffixed {
     let suffix = get_common_suffix(suffixed_items.iter().map(|item| item.as_str()));
-    finished_items.push(format!(
-      "{}{}",
+    finished_items.push(concat_string!(
       items_to_regexp(
         suffixed_items
           .iter()
@@ -268,7 +266,7 @@ pub(crate) fn items_to_regexp(items_arr: Vec<String>) -> String {
   if conditional.len() == 1 {
     conditional[0].clone()
   } else {
-    format!("({})", conditional.join("|"))
+    concat_string!("(", conditional.join("|"), ")")
   }
 }
 

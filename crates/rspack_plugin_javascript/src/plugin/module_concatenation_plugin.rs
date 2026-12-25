@@ -1022,8 +1022,6 @@ impl ModuleConcatenationPlugin {
   fn optimize_chunk_modules_impl(&self, compilation: &mut Compilation) {
     let logger = compilation.get_logger("rspack.ModuleConcatenationPlugin");
 
-    let mut relevant_modules = vec![];
-    let mut possible_inners = IdentifierSet::default();
     let start = logger.time("select relevant modules");
     let module_graph = compilation.get_module_graph();
 
@@ -1198,6 +1196,15 @@ impl ModuleConcatenationPlugin {
 
     let module_graph = compilation.get_module_graph_mut();
 
+    let (root_count, inner_count) =
+      res
+        .iter()
+        .fold((0usize, 0usize), |(roots, inners), (root, inner, ..)| {
+          (roots + usize::from(*root), inners + usize::from(*inner))
+        });
+    let mut relevant_modules = Vec::with_capacity(root_count);
+    let mut possible_inners =
+      IdentifierSet::with_capacity_and_hasher(inner_count, Default::default());
     let mut cache_modules = Vec::with_capacity(res.len());
     for (can_be_root, can_be_inner, module_id, bailout_reasons) in res {
       if can_be_root || can_be_inner {

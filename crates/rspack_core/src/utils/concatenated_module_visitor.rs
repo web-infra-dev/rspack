@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use rspack_intern::Atom;
 use rspack_sources::ReplaceSource;
-use rspack_util::SpanExt;
+use rspack_util::{SpanExt, concat_string};
 use swc_next_ecma_ast::{Span, SymbolId};
 
 /// An owned declaration or reference position retained after dropping the AST.
@@ -76,7 +76,7 @@ impl ConcatenatedModuleAnalysis {
   ) {
     for ident in &self.references[symbol.references.clone()] {
       if ident.shorthand {
-        source.insert(ident.span.real_hi(), format!(": {name}"), None);
+        source.insert(ident.span.real_hi(), concat_string!(": ", name), None);
       } else {
         source.replace(
           ident.span.real_lo(),
