@@ -765,11 +765,17 @@ impl WatcherEngine {
     };
     if let Some((pending_again, pending_flags)) = dw.active_stats.get_mut(&entry_path) {
       if *pending_again {
+        let need_sweep = (pending_flags.explicit_remove && !pending_flags.skip_dir_sweep)
+          || (flags.explicit_remove && !flags.skip_dir_sweep);
         pending_flags.appeared |= flags.appeared;
         pending_flags.explicit_remove |= flags.explicit_remove;
         pending_flags.injected |= flags.injected;
         pending_flags.suppress_dir_events &= flags.suppress_dir_events;
-        pending_flags.skip_dir_sweep &= flags.skip_dir_sweep;
+        if pending_flags.explicit_remove {
+          pending_flags.skip_dir_sweep = !need_sweep;
+        } else {
+          pending_flags.skip_dir_sweep &= flags.skip_dir_sweep;
+        }
       } else {
         *pending_again = true;
         *pending_flags = flags;

@@ -207,6 +207,50 @@ impl DirectoryAnalyzer {
     });
   }
 
+  pub fn deliver_native_event_immediately(&self, event: Event) {
+    self.inspect_mut(move |engine| {
+      engine.scan_scheduler.set_auto_pump(true);
+      let routed = Mutex::new(Vec::new());
+      engine.event_source.route_test_notify(event, &|ev| {
+        routed.lock().expect("routed events poisoned").push(ev);
+      });
+      let mut on_err = |_err| {};
+      for ev in routed.into_inner().expect("routed events poisoned") {
+        handle_runtime_msg(EngineMsg::Os(ev), engine, &mut on_err);
+      }
+    });
+  }
+
+  pub fn entry_stat_recheck_flags(
+    &self,
+    parent: &InternedPath,
+    entry: &InternedPath,
+  ) -> Option<(bool, bool, bool, bool)> {
+    let norm = normalize_dir_path(parent);
+    let entry = entry.clone();
+    self.inspect(move |engine| {
+      engine
+        .dir_by_path
+        .get(&norm)
+        .and_then(|id| engine.dirs.get(*id))
+        .and_then(|dw| dw.active_stats.get(&entry))
+        .map(|&(pending_again, flags)| {
+          (
+            pending_again,
+            flags.appeared,
+            flags.explicit_remove,
+            flags.skip_dir_sweep,
+          )
+        })
+    })
+  }
+
+  pub fn is_scanning_idle(&self) -> bool {
+    self.inspect(|engine| {
+      engine.scan_scheduler.is_idle() && engine.dirs.values().all(|dw| !dw.scan.is_scanning())
+    })
+  }
+
   pub fn is_idle(&self) -> bool {
     self.inspect(|engine| {
       engine.scan_scheduler.is_idle()
