@@ -1,6 +1,7 @@
 use std::sync::{Arc, LazyLock};
 
 use anymap::CloneAny;
+use data_encoding::HEXLOWER_PERMISSIVE;
 use rspack_cacheable::{
   cacheable,
   with::{AsCacheable, AsMap, AsOption, AsPreset, AsVec},
@@ -280,11 +281,14 @@ impl ConcatenationScope {
     } else {
       // Most export paths are short, so decode them on the stack to avoid a temporary allocation.
       let mut buffer = [0; 64];
-      if let Some(bytes) = buffer.get_mut(..export_data.len() / 2) {
-        hex::decode_to_slice(export_data, bytes).ok()?;
+      let len = HEXLOWER_PERMISSIVE.decode_len(export_data.len()).ok()?;
+      if let Some(bytes) = buffer.get_mut(..len) {
+        HEXLOWER_PERMISSIVE
+          .decode_mut(export_data.as_bytes(), bytes)
+          .ok()?;
         serde_json::from_slice(bytes).ok()?
       } else {
-        serde_json::from_slice(&hex::decode(export_data).ok()?).ok()?
+        serde_json::from_slice(&HEXLOWER_PERMISSIVE.decode(export_data.as_bytes()).ok()?).ok()?
       }
     };
 
