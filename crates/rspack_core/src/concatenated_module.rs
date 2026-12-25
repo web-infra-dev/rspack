@@ -521,14 +521,14 @@ pub struct ImportSpec {
 /// A public replacement in another runtime can name a member of this group.
 /// Only groups containing such a member need a map.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct LocalRoots(Option<Arc<IdentifierMap<ModuleIdentifier>>>);
+pub(crate) struct LocalModuleAliases(Option<Arc<IdentifierMap<ModuleIdentifier>>>);
 
-impl LocalRoots {
+impl LocalModuleAliases {
   pub(crate) fn resolve<'a>(&'a self, id: &'a ModuleIdentifier) -> &'a ModuleIdentifier {
     self
       .0
       .as_ref()
-      .and_then(|roots| roots.get(id))
+      .and_then(|aliases| aliases.get(id))
       .unwrap_or(id)
   }
 }
@@ -540,7 +540,7 @@ pub struct ConcatenatedModule {
   root_module_ctxt: RootModuleContext,
   modules: Vec<ConcatenatedInnerModule>,
   runtime: Option<RuntimeSpec>,
-  local_roots: LocalRoots,
+  local_module_aliases: LocalModuleAliases,
 
   cached_source_sizes: SourceSizeCache,
   build_result: ModuleBuildResultState,
@@ -560,7 +560,7 @@ impl ConcatenatedModule {
       root_module_ctxt,
       modules,
       runtime,
-      local_roots: LocalRoots::default(),
+      local_module_aliases: LocalModuleAliases::default(),
       cached_source_sizes: SourceSizeCache::default(),
       build_result: ModuleBuildResultState::new(build_result),
     }
@@ -790,8 +790,8 @@ impl ConcatenatedModule {
     self.id
   }
 
-  pub fn set_local_roots(&mut self, roots: IdentifierMap<ModuleIdentifier>) {
-    self.local_roots = LocalRoots(Some(Arc::new(roots)));
+  pub fn set_local_module_aliases(&mut self, aliases: IdentifierMap<ModuleIdentifier>) {
+    self.local_module_aliases = LocalModuleAliases(Some(Arc::new(aliases)));
   }
 
   pub fn get_root(&self) -> ModuleIdentifier {
@@ -1035,7 +1035,7 @@ impl Module for ConcatenatedModule {
 
     let mut concatenation_context =
       ConcatenationContext::prepare(&module_to_info_map, compilation, runtime);
-    concatenation_context.local_roots = self.local_roots.clone();
+    concatenation_context.local_module_aliases = self.local_module_aliases.clone();
 
     let mut name_allocator = ConcatenationNameAllocator::new(all_used_names);
 
@@ -2030,7 +2030,7 @@ impl ConcatenatedModule {
     imports_map: &IdentifierMap<Vec<ConcatenatedImport<'_>>>,
   ) {
     let module = self
-      .local_roots
+      .local_module_aliases
       .resolve(import.connection.module_identifier());
     if let Some(existing) = exists_entry.get(module)
       && existing.runtime_condition == RuntimeCondition::Boolean(true)
@@ -2303,7 +2303,7 @@ impl ConcatenatedModule {
         ..Default::default()
       },
     );
-    concatenation_scope.local_roots = self.local_roots.clone();
+    concatenation_scope.local_module_aliases = self.local_module_aliases.clone();
     let module_graph = compilation.get_module_graph();
     let module = module_graph
       .module_by_identifier(&module_id)

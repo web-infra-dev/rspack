@@ -1,9 +1,9 @@
 //! Module concatenation keeps one externally visible root per group.
 //! Selection and planning inspect the original graph. Record diagnostics
 //! before replacing any modules, while the original connections still exist.
-mod apply;
-mod bailout;
-mod topological;
+mod bailout_reasons;
+mod graph_updates;
+mod grouping;
 
 use std::borrow::Cow;
 
@@ -38,18 +38,18 @@ impl ModuleConcatenationPlugin {
     logger.time_end(start);
 
     let start = logger.time("find modules to concatenate");
-    let groups = topological::plan_groups(
+    let groups = grouping::build_groups(
       compilation,
-      &mut candidates.nodes,
+      &mut candidates.modules,
       &candidates.empty_star_exports,
     );
     logger.time_end(start);
 
-    bailout::record_bailouts(compilation, &candidates.nodes, &groups);
+    bailout_reasons::record_group_bailouts(compilation, &candidates.modules, &groups);
     drop(candidates);
 
     if !groups.is_empty() {
-      apply::apply_groups(compilation, groups);
+      graph_updates::apply_group_replacements(compilation, groups);
     }
     logger.time_end(total);
   }
@@ -150,7 +150,7 @@ pub struct ConcatConfiguration {
   modules: IdentifierIndexSet,
   // A root may be an inner module in independent runtimes. Only replace
   // its factory in the chunks where it is still a root.
-  placement: Option<Box<SsoHashSet<ChunkUkey>>>,
+  replacement_chunks: Option<Box<SsoHashSet<ChunkUkey>>>,
 }
 
 impl ConcatConfiguration {
@@ -170,7 +170,7 @@ impl ConcatConfiguration {
       root_module,
       runtime,
       modules,
-      placement: None,
+      replacement_chunks: None,
     }
   }
 }
@@ -194,8 +194,8 @@ fn module_runtime(compilation: &Compilation, id: ModuleIdentifier) -> Cow<'_, Ru
   Cow::Owned(RuntimeSpec::from_runtimes(runtimes()))
 }
 
-struct CandidateSelection {
-  nodes: Vec<Node>,
+struct ConcatenationCandidates {
+  modules: Vec<ModuleCandidate>,
   empty_star_exports: HashSet<DependencyId>,
 }
 
@@ -204,27 +204,27 @@ struct CandidateSelection {
 /// Copy the identifier and flags into pre-order slots so the original
 /// sequence stays intact until all indices have been validated.
 #[derive(Clone, Copy)]
-struct Node {
+struct ModuleCandidate {
   id: ModuleIdentifier,
   can_be_root: bool,
   can_be_inner: bool,
-  may_need_scopes: bool,
+  may_span_runtimes: bool,
   /// Set only after the planner validates the final groups.
-  grouped: bool,
+  is_grouped: bool,
   // Named imports from a module with a known export surface need no further check.
   exports_known: bool,
 }
 
-struct CandidateCheck {
-  node: Node,
+struct CandidateEligibility {
+  candidate: ModuleCandidate,
   reason: Option<ConcatenationBailout>,
   entry: bool,
   deferred: bool,
 }
 
-impl CandidateCheck {
-  fn record_bailouts(self, graph: &mut ModuleGraph) {
-    let module = self.node.id;
+impl CandidateEligibility {
+  fn record_eligibility_bailouts(self, graph: &mut ModuleGraph) {
+    let module = self.candidate.id;
     let count =
       usize::from(self.reason.is_some()) + usize::from(self.entry) + usize::from(self.deferred);
     if count == 0 {
@@ -245,7 +245,7 @@ impl CandidateCheck {
   }
 }
 
-fn select_candidates(compilation: &mut Compilation) -> CandidateSelection {
+fn select_candidates(compilation: &mut Compilation) -> ConcatenationCandidates {
   let module_graph = compilation.get_module_graph();
 
   let modules: Vec<_> = module_graph
@@ -286,22 +286,24 @@ fn select_candidates(compilation: &mut Compilation) -> CandidateSelection {
   let module_graph = compilation.get_module_graph_mut();
   let mut candidates = Vec::with_capacity(modules.len());
   for (check, pre_order_index) in results.into_iter().flatten() {
-    let node = check.node;
-    check.record_bailouts(module_graph);
-    if node.can_be_root || node.can_be_inner {
-      candidates.push((node, pre_order_index));
+    let candidate = check.candidate;
+    check.record_eligibility_bailouts(module_graph);
+    if candidate.can_be_root || candidate.can_be_inner {
+      candidates.push((candidate, pre_order_index));
     }
   }
 
-  CandidateSelection {
-    nodes: order_candidates(candidates),
+  ConcatenationCandidates {
+    modules: order_candidates_by_preorder(candidates),
     empty_star_exports,
   }
 }
 
 // Visit importers before their dependencies more often, so more group roots
 // can be resolved without DFS. Pre-order is only a layout hint.
-fn order_candidates(candidates: Vec<(Node, Option<u32>)>) -> Vec<Node> {
+fn order_candidates_by_preorder(
+  candidates: Vec<(ModuleCandidate, Option<u32>)>,
+) -> Vec<ModuleCandidate> {
   // Indices span the whole module graph. Bound scratch space by the number
   // of candidates and keep the original order for sparse or invalid indices.
   let last = candidates
@@ -311,14 +313,17 @@ fn order_candidates(candidates: Vec<(Node, Option<u32>)>) -> Vec<Node> {
     .unwrap_or(0) as usize;
   if last < candidates.len() * 2 {
     let mut slots = vec![None; last + 1];
-    let valid = candidates
-      .iter()
-      .all(|&(node, index)| index.is_some_and(|i| slots[i as usize].replace(node).is_none()));
+    let valid = candidates.iter().all(|&(candidate, index)| {
+      index.is_some_and(|i| slots[i as usize].replace(candidate).is_none())
+    });
     if valid {
       return slots.into_iter().flatten().collect();
     }
   }
-  candidates.into_iter().map(|(node, _)| node).collect()
+  candidates
+    .into_iter()
+    .map(|(candidate, _)| candidate)
+    .collect()
 }
 
 fn check_eligibility(
@@ -326,17 +331,17 @@ fn check_eligibility(
   module_identifier: ModuleIdentifier,
   empty_commonjs: bool,
   empty_star_exports: &HashSet<DependencyId>,
-) -> CandidateCheck {
-  let mut node = Node {
+) -> CandidateEligibility {
+  let mut candidate = ModuleCandidate {
     id: module_identifier,
     can_be_root: false,
     can_be_inner: false,
-    may_need_scopes: false,
-    grouped: false,
+    may_span_runtimes: false,
+    is_grouped: false,
     exports_known: false,
   };
-  let reject = |reason| CandidateCheck {
-    node,
+  let reject = |reason| CandidateEligibility {
+    candidate,
     reason: Some(reason),
     entry: false,
     deferred: false,
@@ -405,7 +410,7 @@ fn check_eligibility(
   if !unresolved.is_empty() {
     return reject(ConcatenationBailout::UnresolvedReexports(unresolved));
   }
-  node.can_be_root = !empty_commonjs && dynamic.is_empty();
+  candidate.can_be_root = !empty_commonjs && dynamic.is_empty();
   // Check for independent copies while the chunk set is already available.
   // If one chunk covers every runtime, all copies must agree on one owner.
   if chunks.len() > 1 {
@@ -418,9 +423,9 @@ fn check_eligibility(
     };
     let mut keys = chunks.iter();
     let first = runtime(keys.next().expect("multiple chunks"));
-    node.may_need_scopes = keys.any(|key| !runtime(key).is_subset(first));
+    candidate.may_span_runtimes = keys.any(|key| !runtime(key).is_subset(first));
   }
-  node.exports_known = matches!(
+  candidate.exports_known = matches!(
     exports_info.other_exports_info().provided(),
     Some(ExportProvided::NotProvided)
   );
@@ -430,9 +435,9 @@ fn check_eligibility(
       &compilation.imported_by_defer_modules_artifact,
       &module_identifier,
     );
-  node.can_be_inner = !entry && !deferred;
-  CandidateCheck {
-    node,
+  candidate.can_be_inner = !entry && !deferred;
+  CandidateEligibility {
+    candidate,
     reason: (!dynamic.is_empty()).then_some(ConcatenationBailout::DynamicExports(dynamic)),
     entry,
     deferred,

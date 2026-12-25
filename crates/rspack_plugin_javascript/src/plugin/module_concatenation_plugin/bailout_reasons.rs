@@ -12,11 +12,16 @@ use rspack_util::sort::SortExt;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::{ConcatConfiguration, Node, filter_map_batches, for_each_batch, module_runtime};
+use super::{
+  ConcatConfiguration, ModuleCandidate, filter_map_batches, for_each_batch, module_runtime,
+};
 
 // Candidate reasons stay on the original module. A dynamic export surface
 // only blocks the root role. An entry or deferred reason can follow it.
-fn inner_bailout(graph: &ModuleGraph, id: ModuleIdentifier) -> Option<&ConcatenationBailout> {
+fn inner_module_bailout(
+  graph: &ModuleGraph,
+  id: ModuleIdentifier,
+) -> Option<&ConcatenationBailout> {
   graph
     .get_optimization_bailout(&id)
     .iter()
@@ -61,18 +66,18 @@ struct BailoutSnapshot {
 }
 
 #[derive(Debug)]
-struct RootBailout {
+struct DeferredRootBailout {
   root: ModuleIdentifier,
   runtime: RuntimeSpec,
   snapshot: triomphe::Arc<BailoutSnapshot>,
 }
 
-pub(super) fn record_bailouts(
+pub(super) fn record_group_bailouts(
   compilation: &mut Compilation,
-  nodes: &[Node],
+  candidates: &[ModuleCandidate],
   groups: &[ConcatConfiguration],
 ) {
-  let roots = collect_ungrouped_root_imports(compilation, nodes);
+  let roots = collect_ungrouped_root_imports(compilation, candidates);
   if roots.is_empty() {
     return;
   }
@@ -84,7 +89,7 @@ pub(super) fn record_bailouts(
     targets,
   } in roots
   {
-    let reason: Arc<dyn OptimizationBailoutReason> = Arc::new(RootBailout {
+    let reason: Arc<dyn OptimizationBailoutReason> = Arc::new(DeferredRootBailout {
       root,
       runtime,
       snapshot: triomphe::Arc::clone(&snapshot),
@@ -119,12 +124,12 @@ fn is_active(
 
 fn collect_ungrouped_root_imports(
   compilation: &Compilation,
-  nodes: &[Node],
+  candidates: &[ModuleCandidate],
 ) -> Vec<UngroupedRootImports> {
   let mg = compilation.get_module_graph();
-  filter_map_batches(nodes, 16, |node| {
-    let root = node.id;
-    if !node.can_be_root || node.grouped {
+  filter_map_batches(candidates, 16, |candidate| {
+    let root = candidate.id;
+    if !candidate.can_be_root || candidate.is_grouped {
       return None;
     }
     let runtime = module_runtime(compilation, root);
@@ -198,7 +203,7 @@ impl BailoutSnapshot {
     let cg = &artifact.chunk_graph;
     let mut importer_roots = IdentifierMap::default();
     for group in groups {
-      if group.placement.is_some() {
+      if group.replacement_chunks.is_some() {
         continue;
       }
       let root = group.root_module;
@@ -252,7 +257,7 @@ impl ModuleBailoutInfo {
       return info;
     };
     info.chunks.extend(chunks.iter().copied());
-    if inner_bailout(mg, id).is_some() {
+    if inner_module_bailout(mg, id).is_some() {
       return info;
     }
     let runtime = module_runtime(compilation, id);
@@ -272,7 +277,10 @@ impl ModuleBailoutInfo {
       let origin = edge.original_module_identifier;
       let dep = mg.dependency_by_id(&edge.dependency_id);
       let unsupported = (!is_esm_dep_like(dep)).then(|| dep.dependency_type().as_str());
-      if !target && unsupported.is_none() && origin.and_then(|k| inner_bailout(mg, k)).is_none() {
+      if !target
+        && unsupported.is_none()
+        && origin.and_then(|k| inner_module_bailout(mg, k)).is_none()
+      {
         return None;
       }
       if runtime.is_empty() || origin.is_some_and(|mid| cg.get_number_of_module_chunks(mid) == 0) {
@@ -391,7 +399,7 @@ impl IncomingReference {
   }
 }
 
-impl OptimizationBailoutReason for RootBailout {
+impl OptimizationBailoutReason for DeferredRootBailout {
   fn message(
     &self,
     module: ModuleIdentifier,
@@ -400,7 +408,7 @@ impl OptimizationBailoutReason for RootBailout {
   ) -> String {
     let prefix = format!("ModuleConcatenation bailout: Cannot concat with {module}");
     let info = &self.snapshot.facts[&module];
-    if let Some(reason) = inner_bailout(graph, module) {
+    if let Some(reason) = inner_module_bailout(graph, module) {
       return format!("{prefix}: {}", reason.detail(module, compilation));
     }
     let root = &self.snapshot.facts[&self.root];
@@ -490,13 +498,13 @@ impl OptimizationBailoutReason for RootBailout {
       );
     }
     self
-      .importer_reason(module, others, &prefix, readable, compilation)
+      .blocking_importer_reason(module, others, &prefix, readable, compilation)
       .unwrap_or(prefix)
   }
 }
 
-impl RootBailout {
-  fn importer_reason(
+impl DeferredRootBailout {
+  fn blocking_importer_reason(
     &self,
     module: ModuleIdentifier,
     others: IdentifierSet,
@@ -514,7 +522,7 @@ impl RootBailout {
       next += 1;
       let id = self.snapshot.importer_roots.get(&id).copied().unwrap_or(id);
       let fact = &self.snapshot.facts[&id];
-      if let Some(reason) = inner_bailout(compilation.get_module_graph(), id) {
+      if let Some(reason) = inner_module_bailout(compilation.get_module_graph(), id) {
         return Some(format!(
           "{prefix} because of {id}: {}",
           reason.detail(id, compilation)

@@ -12,45 +12,51 @@ use smallvec::SmallVec;
 
 use super::{ConcatConfiguration, map_batches};
 
-struct PreparedGroup {
+struct PreparedReplacement {
   module: BoxModule,
   inner_outgoing: Vec<ModuleGraphConnectionId>,
-  root_connections: RootConnectionMove,
-  chunks: ChunkUpdate,
+  root_connections: RootConnectionUpdate,
+  chunks: ChunkMembershipUpdate,
 }
 
-struct RootConnectionMove {
+struct RootConnectionUpdate {
   root: ModuleIdentifier,
   replacement: ModuleIdentifier,
   outgoing: SmallVec<[ModuleGraphConnectionId; 2]>,
   incoming: SmallVec<[ModuleGraphConnectionId; 2]>,
 }
 
-pub(super) fn apply_groups(compilation: &mut Compilation, groups: Vec<ConcatConfiguration>) {
+pub(super) fn apply_group_replacements(
+  compilation: &mut Compilation,
+  groups: Vec<ConcatConfiguration>,
+) {
   // Prepare against the original graph in group order. Only the second
   // pass mutates the graph, after all references have been inspected.
   let prepared = groups
     .into_par_iter()
-    .map(|group| prepare_group(compilation, group))
+    .map(|group| prepare_replacement(compilation, group))
     .collect();
 
-  integrate_groups(compilation, prepared);
+  register_and_rewire_groups(compilation, prepared);
 }
 
-struct ChunkUpdate {
+struct ChunkMembershipUpdate {
   root: ModuleIdentifier,
   replacement: ModuleIdentifier,
   members: IdentifierIndexSet,
-  placement: Option<Box<SsoHashSet<ChunkUkey>>>,
+  replacement_chunks: Option<Box<SsoHashSet<ChunkUkey>>>,
   non_js: IdentifierMap<HashSet<SourceType>>,
 }
 
-fn prepare_group(compilation: &Compilation, mut config: ConcatConfiguration) -> PreparedGroup {
+fn prepare_replacement(
+  compilation: &Compilation,
+  mut config: ConcatConfiguration,
+) -> PreparedReplacement {
   let module = create_concatenated_module(compilation, &mut config);
   let graph = compilation.get_module_graph();
   let replacement = module.identifier();
-  let inner_outgoing = inner_connections_to_copy(graph, &config);
-  let root_connections = root_connections_to_move(graph, &config, replacement);
+  let inner_outgoing = collect_inner_outgoing_connections(graph, &config);
+  let root_connections = collect_root_connections(graph, &config, replacement);
 
   // Source types can depend on incoming connections. Capture each member's
   // defaults once, while the original graph is still intact.
@@ -69,47 +75,51 @@ fn prepare_group(compilation: &Compilation, mut config: ConcatConfiguration) -> 
       );
     }
   }
-  PreparedGroup {
+  PreparedReplacement {
     module,
     inner_outgoing,
     root_connections,
-    chunks: ChunkUpdate {
+    chunks: ChunkMembershipUpdate {
       root: config.root_module,
       replacement,
       members: config.modules,
-      placement: config.placement,
+      replacement_chunks: config.replacement_chunks,
       non_js,
     },
   }
 }
 
-fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>) {
+fn register_and_rewire_groups(compilation: &mut Compilation, prepared: Vec<PreparedReplacement>) {
   let mut copies = Vec::new();
   let mut moves = Vec::with_capacity(prepared.len());
   let mut chunks = Vec::with_capacity(prepared.len());
   // A connection has a single global target. Inside a group that absorbed
   // a copy of a public root, both the old and the new ID name that member.
   // Derive this from membership, independent of the import traversal order.
-  let partial: IdentifierMap<_> = prepared
+  let partial_replacements: IdentifierMap<_> = prepared
     .iter()
-    .filter(|g| g.chunks.placement.is_some())
+    .filter(|g| g.chunks.replacement_chunks.is_some())
     .map(|g| (g.chunks.root, g.chunks.replacement))
     .collect();
   for mut group in prepared {
-    if !partial.is_empty() {
-      let local_roots: IdentifierMap<_> = group
+    if !partial_replacements.is_empty() {
+      let local_module_aliases: IdentifierMap<_> = group
         .chunks
         .members
         .iter()
         .skip(1)
-        .filter_map(|id| partial.get(id).map(|&replacement| (replacement, *id)))
+        .filter_map(|id| {
+          partial_replacements
+            .get(id)
+            .map(|&replacement| (replacement, *id))
+        })
         .collect();
-      if !local_roots.is_empty() {
+      if !local_module_aliases.is_empty() {
         group
           .module
           .downcast_mut::<ConcatenatedModule>()
           .expect("prepared concatenated module")
-          .set_local_roots(local_roots);
+          .set_local_module_aliases(local_module_aliases);
       }
     }
     let replacement = group.module.identifier();
@@ -161,17 +171,17 @@ fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>)
   );
 }
 
-impl ChunkUpdate {
+impl ChunkMembershipUpdate {
   fn apply(self, graph: &mut ChunkGraph) {
     // A public root can also be an inner module in an independent runtime.
     // Only a full replacement moves the entry and runtime records.
-    let partial = self.placement.is_some();
-    let keys = if let Some(placement) = self.placement {
+    let partial = self.replacement_chunks.is_some();
+    let keys = if let Some(replacement_chunks) = self.replacement_chunks {
       graph.add_module(self.replacement);
-      for &key in placement.iter() {
+      for &key in replacement_chunks.iter() {
         graph.connect_chunk_and_module(key, self.replacement);
       }
-      *placement
+      *replacement_chunks
     } else {
       graph.get_module_chunks(self.root).clone()
     };
@@ -181,7 +191,7 @@ impl ChunkUpdate {
       }
       let defaults = self.non_js.get(&id);
       for &key in &keys {
-        if let Some(types) = Self::remaining_sources(graph, &key, id, defaults) {
+        if let Some(types) = Self::remaining_source_types(graph, &key, id, defaults) {
           graph.set_chunk_modules_source_types(&key, id, types);
         } else {
           graph.disconnect_chunk_and_module(&key, id);
@@ -196,7 +206,7 @@ impl ChunkUpdate {
     // The replacement only emits JS. Keep the original root for assets or CSS.
     if let Some(defaults) = self.non_js.get(&self.root) {
       for &key in &keys {
-        if let Some(types) = Self::remaining_sources(graph, &key, self.root, Some(defaults))
+        if let Some(types) = Self::remaining_source_types(graph, &key, self.root, Some(defaults))
           && !types.is_empty()
         {
           graph.set_chunk_modules_source_types(&key, self.root, types);
@@ -206,7 +216,7 @@ impl ChunkUpdate {
     }
   }
 
-  fn remaining_sources(
+  fn remaining_source_types(
     graph: &ChunkGraph,
     key: &ChunkUkey,
     id: ModuleIdentifier,
@@ -275,7 +285,7 @@ fn create_concatenated_module(
 
 // Keep connections from inner modules to the outside. The original inner
 // modules can still be used in other chunks, so copy these connections.
-fn inner_connections_to_copy(
+fn collect_inner_outgoing_connections(
   graph: &ModuleGraph,
   group: &ConcatConfiguration,
 ) -> Vec<ModuleGraphConnectionId> {
@@ -311,11 +321,11 @@ fn inner_connections_to_copy(
 
 // Redirect the root's external connections. A different group containing
 // the original root resolves its own inner references during code generation.
-fn root_connections_to_move(
+fn collect_root_connections(
   graph: &ModuleGraph,
   group: &ConcatConfiguration,
   replacement: ModuleIdentifier,
-) -> RootConnectionMove {
+) -> RootConnectionUpdate {
   let root = graph
     .module_graph_module_by_identifier(&group.root_module)
     .expect("root module");
@@ -329,7 +339,7 @@ fn root_connections_to_move(
     !(other.is_some_and(|id| group.modules.contains(&id))
       && is_esm_dep_like(graph.dependency_by_id(&edge.dependency_id)))
   };
-  RootConnectionMove {
+  RootConnectionUpdate {
     root: group.root_module,
     replacement,
     outgoing: root

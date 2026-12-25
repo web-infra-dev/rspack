@@ -12,7 +12,9 @@ use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify_str_array};
 
 use crate::{
   ConcatenatedExport, ModuleIdentifier,
-  concatenated_module::{ConcatenatedImportMap, ConcatenatedModuleInfo, LocalRoots, ModuleInfo},
+  concatenated_module::{
+    ConcatenatedImportMap, ConcatenatedModuleInfo, LocalModuleAliases, ModuleInfo,
+  },
 };
 
 pub static DEFAULT_EXPORT_ATOM: LazyLock<Atom> = LazyLock::new(|| "__rspack_default_export".into());
@@ -87,7 +89,7 @@ pub struct ConcatenationScope {
   pub modules_map: Arc<IdentifierIndexMap<ModuleInfo>>,
   pub data: anymap::Map<dyn CloneAny + Send + Sync>,
   pub refs: IdentifierIndexMap<FxIndexMap<String, ModuleReferenceOptions>>,
-  pub(crate) local_roots: LocalRoots,
+  pub(crate) local_module_aliases: LocalModuleAliases,
   collect_codegen_data: bool,
 }
 
@@ -104,7 +106,7 @@ impl ConcatenationScope {
       modules_map,
       data: Default::default(),
       refs: IdentifierIndexMap::default(),
-      local_roots: LocalRoots::default(),
+      local_module_aliases: LocalModuleAliases::default(),
       collect_codegen_data: false,
     }
   }
@@ -134,7 +136,7 @@ impl ConcatenationScope {
   pub fn is_module_in_scope(&self, module: &ModuleIdentifier) -> bool {
     self
       .modules_map
-      .contains_key(self.local_roots.resolve(module))
+      .contains_key(self.local_module_aliases.resolve(module))
   }
 
   /**
@@ -215,7 +217,7 @@ impl ConcatenationScope {
     } = flags;
     let info = self
       .modules_map
-      .get(self.local_roots.resolve(module))
+      .get(self.local_module_aliases.resolve(module))
       .expect("should have module info");
 
     let export_data = (!ids.is_empty()).then(|| json_stringify_str_array(ids));

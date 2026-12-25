@@ -40,7 +40,7 @@ pub struct ConcatenationContext<'a> {
   pub escaped_names: FxHashMap<Atom, Atom>,
   pub source_identifiers: FxHashMap<String, Vec<Atom>>,
   pub module_identifiers: IdentifierMap<Vec<Atom>>,
-  pub(crate) local_roots: crate::concatenated_module::LocalRoots,
+  pub(crate) local_module_aliases: crate::concatenated_module::LocalModuleAliases,
 }
 
 /// Allocates unique JavaScript identifiers while retaining per-base suffix cursors.
@@ -378,8 +378,9 @@ impl<'a> ConcatenationBindingResolver<'a> {
           };
         }
 
-        let local =
-          |id: &ModuleIdentifier| module_to_info_map.get(self.context.local_roots.resolve(id));
+        let local = |id: &ModuleIdentifier| {
+          module_to_info_map.get(self.context.local_module_aliases.resolve(id))
+        };
         match find_target(
           &export_info,
           module_graph,
@@ -944,7 +945,7 @@ impl<'a> ConcatenationContext<'a> {
       escaped_names,
       source_identifiers,
       module_identifiers,
-      local_roots: Default::default(),
+      local_module_aliases: Default::default(),
     }
   }
 
