@@ -26,6 +26,17 @@ use rspack_util::asset_condition::{AssetConditions, AssetConditionsObject, match
 static CSS_ASSET_REGEXP: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"\.css(\?.*)?$").expect("Invalid RegExp"));
 
+/// Keep Lightning CSS's generic minifier and printer in one crate for CSS assets and inline stylesheets.
+#[inline(never)]
+pub fn minify_stylesheet(
+  mut stylesheet: StyleSheet<'_>,
+  options: MinifyOptions,
+  printer: PrinterOptions<'_>,
+) -> Result<String> {
+  stylesheet.minify(options).to_rspack_result()?;
+  Ok(stylesheet.to_css(printer).to_rspack_result()?.code)
+}
+
 #[derive(Debug, rspack_hash::RspackHash)]
 pub struct PluginOptions {
   pub test: Option<AssetConditions>,
@@ -146,9 +157,9 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             Ok(sm)
           })
           .transpose()?;
-        let result = {
+        let code = {
           let warnings: Arc<RwLock<Vec<_>>> = Default::default();
-          let mut stylesheet = StyleSheet::parse(
+          let stylesheet = StyleSheet::parse(
             &input,
             ParserOptions {
               filename: filename.clone(),
@@ -178,12 +189,6 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           {
             unused_symbols.extend(css_unused_idents.into_iter().map(String::from));
           }
-          stylesheet
-            .minify(MinifyOptions {
-              targets,
-              unused_symbols,
-            })
-            .to_rspack_result()?;
           // FIXME: Disable the warnings for now, cause it cause too much positive-negative warnings,
           // enable when we have a better way to handle it. let warnings = warnings.read().expect("should lock");
           // all_warnings.write().expect("should lock").extend(
@@ -205,8 +210,13 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           //     }
           //   }),
           // );
-          stylesheet
-            .to_css(PrinterOptions {
+          minify_stylesheet(
+            stylesheet,
+            MinifyOptions {
+              targets,
+              unused_symbols,
+            },
+            PrinterOptions {
               minify: true,
               source_map: source_map.as_mut(),
               project_root: None,
@@ -221,13 +231,13 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
                 focus_visible: pseudo_classes.focus_visible.as_deref(),
                 focus_within: pseudo_classes.focus_within.as_deref(),
               }),
-            })
-            .to_rspack_result()?
+            },
+          )?
         };
 
         let minimized_source = if let Some(source_map) = source_map {
           SourceMapSource::new(SourceMapSourceOptions {
-            value: result.code,
+            value: code,
             name: filename,
             source_map: convert_source_map(source_map)?,
             original_source: Some(Box::from(input)),
@@ -236,7 +246,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           })
           .boxed()
         } else {
-          RawStringSource::from(result.code).boxed()
+          RawStringSource::from(code).boxed()
         };
 
         original.set_source(Some(minimized_source));

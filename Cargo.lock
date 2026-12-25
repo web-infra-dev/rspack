@@ -4948,6 +4948,7 @@ dependencies = [
  "rspack_hash",
  "rspack_hook",
  "rspack_paths",
+ "rspack_plugin_lightning_css_minimizer",
  "rspack_util",
  "serde",
  "serde_json",

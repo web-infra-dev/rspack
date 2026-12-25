@@ -36,6 +36,8 @@ swc_html_minifier = { workspace = true, features = ["custom-css-minifier"] }
 url               = { workspace = true }
 urlencoding       = { workspace = true }
 
+rspack_plugin_lightning_css_minimizer = { workspace = true }
+
 swc_next_allocator   = { workspace = true }
 swc_next_ecma_ast    = { workspace = true }
 swc_next_ecma_parser = { workspace = true }
