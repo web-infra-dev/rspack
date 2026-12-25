@@ -505,6 +505,23 @@ impl ScanHarness {
 
   pub fn reset(&self) {}
 
+  /// Replays an attach queued when the child was observed as a plain directory.
+  pub fn replay_plain_child_attach(&self, child: &InternedPath) {
+    let entry_path = normalize_dir_path(child);
+    let parent_path = owner_path(&entry_path).expect("child must have a parent");
+    let mut guard = self.inner.lock().expect("scan harness poisoned");
+    let parent = guard.engine.dir_by_path[&parent_path];
+    guard
+      .engine
+      .apply_effects(vec![crate::graph::DirEffect::AttachNestedChild {
+        parent,
+        entry_path,
+        real_path: None,
+        appeared: false,
+      }]);
+    guard.absorb_scheduler_queue();
+  }
+
   pub fn record_discovered_directory(
     &self,
     dir: &InternedPath,

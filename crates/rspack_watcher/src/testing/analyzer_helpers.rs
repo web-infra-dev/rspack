@@ -432,6 +432,6 @@ pub(super) fn link_nested_external_dirs(engine: &mut WatcherEngine) {
         ChildDirState::KnownOnly { real_path: None },
       );
     }
-    engine.attach_nested_child(parent_id, child_path.clone(), child_path, None, false);
+    engine.attach_nested_child(parent_id, child_path, None, false);
   }
 }

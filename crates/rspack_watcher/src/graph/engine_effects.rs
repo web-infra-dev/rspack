@@ -286,11 +286,10 @@ impl WatcherEngine {
         DirEffect::AttachNestedChild {
           parent,
           entry_path,
-          target_dir,
           real_path,
           appeared,
         } => {
-          self.attach_nested_child(parent, entry_path, target_dir, real_path, appeared);
+          self.attach_nested_child(parent, entry_path, real_path, appeared);
         }
         DirEffect::UpdateSymlinkFileTarget {
           link_dir,
@@ -361,18 +360,22 @@ impl WatcherEngine {
     &mut self,
     parent: DirId,
     entry_path: InternedPath,
-    target_dir: InternedPath,
     real_path: Option<InternedPath>,
     appeared: bool,
   ) {
-    // Directory symlink following lands in Milestone 2 (PR 7).
-    if real_path.is_some() {
-      return;
-    }
     let Some(parent_dw) = self.dirs.get(parent) else {
       return;
     };
-    if !parent_dw.descends() || !parent_dw.directories.contains_key(&entry_path) {
+    let Some(ChildDirState::KnownOnly { real_path: current }) =
+      parent_dw.directories.get(&entry_path)
+    else {
+      return;
+    };
+    if !parent_dw.descends() || current != &real_path {
+      return;
+    }
+    // Directory symlink following lands in Milestone 2 (PR 7).
+    if real_path.is_some() {
       return;
     }
     let parent_depth = u32::try_from(parent_dw.watch_depth.saturating_sub(1)).unwrap_or(0);
@@ -382,16 +385,15 @@ impl WatcherEngine {
       parent_dw.min_dir_start_time(&self.subs).unwrap_or(1).max(1)
     };
 
-    let target_norm = normalize_dir_path(&target_dir);
-    if let Some(&existing_id) = self.dir_by_path.get(&target_norm)
+    if let Some(&existing_id) = self.dir_by_path.get(&entry_path)
       && self.dirs.get(existing_id).is_some_and(|d| !d.exists)
-      && probe_directory(os_dir_path(&target_dir).as_ref()).0
+      && probe_directory(os_dir_path(&entry_path).as_ref()).0
     {
       self.recover_directory(existing_id, current_time());
     }
 
     let child_sub = self.watch_dir_with_chain(
-      &target_dir,
+      &entry_path,
       child_attach_start,
       parent_depth,
       SubConsumer::NestedChild {
