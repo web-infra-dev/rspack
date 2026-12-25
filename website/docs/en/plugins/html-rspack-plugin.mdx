@@ -732,6 +732,8 @@ Controls the order in which selected entry points contribute their files to the 
 
 Controls whether the generated HTML is minified after template rendering and tag injection. An explicit value overrides the mode-dependent default.
 
+When minification is enabled, the plugin uses Lightning CSS to minify CSS in `<style>` elements, `style` attributes, and media queries in `media` attributes.
+
 ```js
 new rspack.HtmlRspackPlugin({
   minify: false,
