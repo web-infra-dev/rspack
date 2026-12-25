@@ -353,7 +353,7 @@ impl WatcherEngine {
     self.sweep_existing_subtree(&top_missing, true);
   }
 
-  pub(crate) fn sweep_existing_subtree(&mut self, root: &InternedPath, gone: bool) {
+  pub(crate) fn sweep_existing_subtree(&mut self, root: &InternedPath, gone: bool) -> Vec<DirId> {
     let mut targets: Vec<(usize, DirId)> = self
       .dirs
       .iter()
@@ -364,6 +364,7 @@ impl WatcherEngine {
       .collect();
     targets.sort_by_key(|a| std::cmp::Reverse(a.0));
 
+    let mut swept = Vec::with_capacity(targets.len());
     let mut close_stack = Vec::new();
     for (_, dir_id) in targets {
       let mut events = Vec::new();
@@ -372,6 +373,7 @@ impl WatcherEngine {
         && dw.exists
       {
         dw.on_directory_removed(gone, &mut events, &mut effects);
+        swept.push(dir_id);
       }
       self.dispatch_queue.extend(events);
       self.collect_effects_into_stack(effects, &mut close_stack);
@@ -379,6 +381,8 @@ impl WatcherEngine {
     while let Some(sub_id) = close_stack.pop() {
       self.close_sub(sub_id);
     }
+    swept.reverse();
+    swept
   }
 
   pub(crate) fn attach_nested_child(

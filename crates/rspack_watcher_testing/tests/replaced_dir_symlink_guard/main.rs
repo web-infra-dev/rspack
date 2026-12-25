@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+mod alias;
 mod helpers;
 
 use std::{
