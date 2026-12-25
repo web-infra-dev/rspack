@@ -506,8 +506,12 @@ impl Module for NormalModule {
       return Ok(BoxModule::new(self));
     }
 
-    let generator_options = self.get_generator_options(&build_context.compiler_options.module);
-    let is_binary = generator_options
+    let rule_options = build_context
+      .compiler_options
+      .module
+      .get_rule_options(&self.effect_indices, self.module_type);
+    let is_binary = rule_options
+      .generator
       .as_deref()
       .and_then(|g| match g {
         GeneratorOptions::Asset(g) => g.binary,
@@ -539,7 +543,6 @@ impl Module for NormalModule {
       return Ok(BoxModule::new(self));
     }
 
-    let parser_options = self.get_parser_options(&build_context.compiler_options.module);
     let factory_meta = self.factory_meta.get();
     let build_result = self.build_result.get_mut();
     let (
@@ -558,8 +561,8 @@ impl Module for NormalModule {
         source: source.clone(),
         module_context: &self.context,
         module_identifier: self.id,
-        module_parser_options: parser_options.as_deref(),
-        module_generator_options: generator_options.as_deref(),
+        module_parser_options: rule_options.parser.as_deref(),
+        module_generator_options: rule_options.generator.as_deref(),
         module_type: &self.module_type,
         module_layer: self.layer.as_ref(),
         module_user_request: self
@@ -671,8 +674,10 @@ impl Module for NormalModule {
     }
 
     let module_graph = compilation.get_module_graph();
-    let parser_options = self.get_parser_options(&compilation.options.module);
-    let generator_options = self.get_generator_options(&compilation.options.module);
+    let rule_options = compilation
+      .options
+      .module
+      .get_rule_options(&self.effect_indices, self.module_type);
     for source_type in self.source_types(module_graph) {
       let in_concatenation = concatenation_scope.is_some();
       let generation_result = self
@@ -685,8 +690,8 @@ impl Module for NormalModule {
             runtime_template,
             data: code_generation_result.data_mut(),
             requested_source_type: *source_type,
-            module_parser_options: parser_options.as_deref(),
-            module_generator_options: generator_options.as_deref(),
+            module_parser_options: rule_options.parser.as_deref(),
+            module_generator_options: rule_options.generator.as_deref(),
             runtime: *runtime,
             concatenation_scope: concatenation_scope.as_mut(),
           },
