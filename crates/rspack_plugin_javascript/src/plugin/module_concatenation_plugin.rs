@@ -1196,8 +1196,12 @@ impl ModuleConcatenationPlugin {
 
     let module_graph = compilation.get_module_graph_mut();
 
-    let root_count = res.iter().filter(|(root, ..)| *root).count();
-    let inner_count = res.iter().filter(|(_, inner, ..)| *inner).count();
+    let (root_count, inner_count) =
+      res
+        .iter()
+        .fold((0usize, 0usize), |(roots, inners), (root, inner, ..)| {
+          (roots + usize::from(*root), inners + usize::from(*inner))
+        });
     let mut relevant_modules = Vec::with_capacity(root_count);
     let mut possible_inners =
       IdentifierSet::with_capacity_and_hasher(inner_count, Default::default());
