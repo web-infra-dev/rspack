@@ -84,6 +84,7 @@ pub(crate) struct DirNode {
   pub(crate) last_watch_event: u64,
   pub(crate) last_removal: u64,
   pub(crate) observed_dir_time: Option<FileTime>,
+  pub(crate) dir_mtime: Option<SystemTime>,
 
   pub(crate) parent_guard: Option<SubId>,
   pub(crate) symlink_file_targets: InternedPathMap<SymlinkFileBinding>,
@@ -120,6 +121,7 @@ impl DirNode {
       last_watch_event: 0,
       last_removal: 0,
       observed_dir_time: None,
+      dir_mtime: None,
       parent_guard: None,
       symlink_file_targets: InternedPathMap::default(),
       scope: None,
@@ -336,6 +338,14 @@ impl DirNode {
     let record = self.files.entry(path.clone()).or_default();
     record.time = None;
     record.reported = ReportedBaseline::Absent;
+  }
+
+  pub(crate) fn is_aged_dir_mtime_duplicate(&mut self, mtime: SystemTime) -> bool {
+    let accuracy = crate::time::mtime_accuracy(mtime);
+    let duplicate = self.dir_mtime == Some(mtime)
+      && mtime_to_millis(mtime).saturating_add(accuracy) < current_time();
+    self.dir_mtime = Some(mtime);
+    duplicate
   }
 
   pub(crate) fn is_aged_duplicate(

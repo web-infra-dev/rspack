@@ -344,7 +344,7 @@ async fn stale_file_mtime_does_not_override_scanned_directory_baseline() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn missing_directory_backfilled_with_old_mtime_keeps_live_create_event() {
+async fn missing_directory_backfilled_with_old_mtime_suppresses_aged_duplicates() {
   let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
@@ -354,6 +354,7 @@ async fn missing_directory_backfilled_with_old_mtime_keeps_live_create_event() {
     .assert_utf8();
   let optional = root.join("optional");
   let generated = optional.join("generated");
+  let stage = root.join("stage");
   let sentinel = root.join("sentinel");
   fs::create_dir(&optional).expect("create optional");
   fs::create_dir(&generated).expect("create generated");
@@ -377,20 +378,48 @@ async fn missing_directory_backfilled_with_old_mtime_keeps_live_create_event() {
   .await;
   wait_until(|| time_info_state(&watcher, &generated).1).await;
 
-  // Do not clear `recorder` before checking `#57`: on macOS, FSEvents can replay the
-  // pre-watch `create_dir(&generated)` first and consume `ReportedBaseline::Directory(None)`.
-  watcher.trigger_event(&intern(&generated), FsEventKind::Create);
-  wait_until(|| recorder.has_changed(&generated)).await;
-
-  // Drain any pending scan/OS/injected batch before testing aged unchanged suppression (#53).
+  // Flush any initial scan/OS batch before testing aged duplicate suppression on the
+  // already-scanned directory baseline.
   write_file_with_mtime(&sentinel, old + Duration::from_secs(10));
   watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
   wait_until(|| recorder.has_changed(&sentinel)).await;
   tokio::time::sleep(Duration::from_millis(80)).await;
 
-  // Once the live event confirms the directory baseline, an aged unchanged event is suppressed (#53).
   recorder.clear();
   write_file_with_mtime(&sentinel, old + Duration::from_secs(20));
+  watcher.trigger_event(&intern(&generated), FsEventKind::Create);
+  watcher.trigger_event(&intern(&generated), FsEventKind::Change);
+  watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
+  wait_until(|| recorder.has_changed(&sentinel)).await;
+  assert!(
+    !recorder.has_changed(&generated),
+    "aged Create/Change for an already-scanned missing directory must be suppressed"
+  );
+
+  // Removing and recreating the directory with an aged mtime must still report Create,
+  // and subsequent aged unchanged events must again be suppressed (#53).
+  fs::remove_dir(&generated).expect("remove generated");
+  watcher.trigger_event(&intern(&generated), FsEventKind::Remove);
+  wait_until(|| !time_info_state(&watcher, &generated).1).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  recorder.clear();
+  fs::create_dir(&stage).expect("create stage");
+  fs::File::open(&stage)
+    .expect("open stage")
+    .set_modified(old)
+    .expect("set stage mtime");
+  fs::rename(&stage, &generated).expect("rename aged stage into generated");
+  watcher.trigger_event(&intern(&generated), FsEventKind::Create);
+  wait_until(|| recorder.has_changed(&generated)).await;
+
+  write_file_with_mtime(&sentinel, old + Duration::from_secs(30));
+  watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
+  wait_until(|| recorder.has_changed(&sentinel)).await;
+  tokio::time::sleep(Duration::from_millis(80)).await;
+
+  recorder.clear();
+  write_file_with_mtime(&sentinel, old + Duration::from_secs(40));
   watcher.trigger_event(&intern(&generated), FsEventKind::Change);
   watcher.trigger_event(&intern(&sentinel), FsEventKind::Change);
   wait_until(|| recorder.has_changed(&sentinel)).await;

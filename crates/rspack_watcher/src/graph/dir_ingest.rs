@@ -69,9 +69,6 @@ impl DirNode {
 
     self.scan.record_live_update(entry_path);
     self.scan.record_live_update(&norm);
-    if !flags.suppress_dir_events {
-      self.mark_watch_event(current_time());
-    }
 
     match outcome {
       EntryStatOutcome::Ignored(_) => unreachable!(),
@@ -88,6 +85,9 @@ impl DirNode {
             && self.has_entry_removal_sub(entry_path, subs))
             || injected)
         {
+          if !flags.suppress_dir_events && !dir_missing && self.exists {
+            self.mark_watch_event(current_time());
+          }
           if explicit_remove && !injected {
             self.mark_reported_absent(entry_path);
           }
@@ -253,6 +253,11 @@ impl DirNode {
     self.exists = true;
     self.removal_reported = false;
     self.listed = true;
+    if let Some(mtime) = dir_mtime
+      && !self.scan.is_live_updated(&self.path)
+    {
+      self.dir_mtime = Some(mtime);
+    }
 
     if initial
       && self.nested_watching
