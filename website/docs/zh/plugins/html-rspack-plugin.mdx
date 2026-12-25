@@ -228,6 +228,15 @@ export default {
 
 使用 JavaScript 函数渲染模板时，还可以访问 Rspack 的 `compilation` 对象。但如果 `templateParameters` 为 `false` 或函数，则不会传入该对象。
 
+:::warning 布尔属性判断的迁移方式
+
+`htmlRspackPlugin.tags` 中自动生成的 `defer` 属性已从字符串 `"true"` 改为布尔值 `true`。`data-is-initial="true"` 和 `data-empty=""` 等字符串属性会保留原值。
+
+- 在内置模板中，将 `<% if tag.attributes.defer == "true" { %>` 改为 `<% if tag.attributes.defer { %>`。比较布尔值和字符串会导致渲染报错。请仅在标签包含 `defer` 属性时读取它。
+- 在 JavaScript 模板和 `templateParameters` 回调中，将 `tag.attributes.defer === "true"` 改为 `tag.attributes.defer === true`。
+
+:::
+
 在内置模板中，可以通过 EJS 风格的插值读取这些参数：
 
 ```js filename="rspack.config.mjs"

@@ -32,6 +32,19 @@ export default defineConfig({
       templateContent:
         '<head><%= toHtml(htmlRspackPlugin.tags.headTags) %></head>',
     }),
+    new HtmlRspackPlugin({
+      filename: 'conditional.html',
+      inject: false,
+      minify: false,
+      scriptLoading: 'defer',
+      templateContent: `<head>
+        <% for tag in htmlRspackPlugin.tags.headTags { %>
+          <% if tag.attributes.defer { %>
+            <%= toHtml(tag) %>
+          <% } %>
+        <% } %>
+      </head>`,
+    }),
     definePlugin({
       apply(compiler) {
         compiler.hooks.compilation.tap('TestPlugin', (compilation) => {
