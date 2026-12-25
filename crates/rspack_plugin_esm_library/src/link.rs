@@ -19,10 +19,11 @@ use rspack_core::{
   ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleInfo, NAMESPACE_OBJECT_EXPORT,
   NormalModule, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeTemplateRenderMode,
   RuntimeVariable, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState, UsedName,
-  UsedNameItem, all_runtime_module_variables, analyze_module_scope, find_target,
-  get_cached_readable_identifier, get_module_directives, get_module_hashbang, property_access,
-  property_name, reserved_names::RESERVED_NAMES_ATOM_SET, rspack_sources::ReplaceSource,
-  runtime_variable_name, to_normal_comment,
+  UsedNameItem, all_runtime_module_variables, analyze_module_scope,
+  analyze_program_unresolved_names, find_target, get_cached_readable_identifier,
+  get_module_directives, get_module_hashbang, property_access, property_name,
+  reserved_names::RESERVED_NAMES_ATOM_SET, rspack_sources::ReplaceSource, runtime_variable_name,
+  to_normal_comment,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_intern::{Atom, AtomMap, IndexAtomSet};
@@ -1238,6 +1239,20 @@ var {} = {{}};
         .flat_map(|analysis| analysis.unresolved_references())
         .map(|ident| ident.name.clone())
     }));
+
+    // Reserve free variables of decl modules too: generated top-level
+    // bindings in this chunk must not shadow them inside CJS factories.
+    for id in &chunk_link.decl_modules {
+      if let Some(source) = compilation
+        .code_generation_results
+        .get_one(id)
+        .get(&SourceType::JavaScript)
+        && let Ok(names) =
+          analyze_program_unresolved_names(source.source().into_string_lossy().as_ref(), false)
+      {
+        all_used_names.extend(names);
+      }
+    }
 
     // merge all all_used_names from hoisted modules
     for id in &chunk_link.hoisted_modules {

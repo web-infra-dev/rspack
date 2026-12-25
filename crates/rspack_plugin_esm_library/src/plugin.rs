@@ -14,8 +14,8 @@ use rspack_core::{
   JavascriptParserUrl, Logger, Module, ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier,
   ModuleInfo, ModuleType, NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser,
   ParserAndGenerator, ParserOptions, Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate,
-  RuntimeGlobals, RuntimeModule, SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target,
-  is_esm_dep_like,
+  RuntimeGlobals, RuntimeModule, RuntimeTemplateRenderMode, SideEffectsOptimizeArtifact,
+  SideEffectsStateArtifact, get_target, is_esm_dep_like,
   rspack_sources::{ReplaceSource, Source},
 };
 use rspack_error::{Diagnostic, Result};
@@ -473,7 +473,7 @@ async fn additional_module_runtime_requirements(
 #[plugin_hook(CompilationAdditionalChunkRuntimeRequirements for EsmLibraryPlugin)]
 async fn additional_chunk_runtime_requirements(
   &self,
-  _compilation: &Compilation,
+  compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
   runtime_requirements: &mut RuntimeGlobals,
   _runtime_modules: &mut Vec<Box<dyn RuntimeModule>>,
@@ -485,6 +485,14 @@ async fn additional_chunk_runtime_requirements(
       .any(|interop| interop.default_access.is_some())
   {
     runtime_requirements.insert(RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
+  }
+
+  // A chunk registering shared factories references the factories object
+  // directly in rspack-export mode, so it must import it from its runtime.
+  if compilation.runtime_template.render_mode() == RuntimeTemplateRenderMode::RspackExport
+    && !Self::shared_factories_targets(*chunk_ukey, compilation, &self.links.borrow()).is_empty()
+  {
+    runtime_requirements.insert(RuntimeGlobals::MODULE_FACTORIES);
   }
 
   // Add REQUIRE_SCOPE only when runtime_requirements actually contain globals

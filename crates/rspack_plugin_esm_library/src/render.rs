@@ -93,48 +93,103 @@ pub(super) struct RequestSlot {
 type RequestSlots = FxIndexMap<RawImportSource, RequestSlot>;
 
 impl EsmLibraryPlugin {
-  fn get_entrypoint(chunk_ukey: ChunkUkey, compilation: &Compilation) -> Option<&ChunkGroup> {
-    let chunk = compilation
-      .build_chunk_graph_artifact
-      .chunk_by_ukey
-      .expect_get(&chunk_ukey);
-    let group = chunk.groups().iter().next()?;
-    let group = compilation
-      .build_chunk_graph_artifact
-      .chunk_group_by_ukey
-      .expect_get(group);
-    let mut stack = vec![group];
+  fn get_entrypoints(
+    chunk_ukey: ChunkUkey,
+    compilation: &Compilation,
+  ) -> impl Iterator<Item = &ChunkGroup> {
+    let groups = &compilation.build_chunk_graph_artifact.chunk_group_by_ukey;
+    let mut stack = get_chunk(compilation, chunk_ukey)
+      .get_sorted_groups_iter(groups)
+      .collect::<Vec<_>>();
+    stack.reverse();
     let mut visited = FxHashSet::default();
 
-    while let Some(group) = stack.pop() {
-      if !visited.insert(group.ukey) {
-        continue;
+    std::iter::from_fn(move || {
+      while let Some(ukey) = stack.pop() {
+        if !visited.insert(*ukey) {
+          continue;
+        }
+        let group = groups.expect_get(ukey);
+        if group.kind.is_entrypoint() {
+          return Some(group);
+        }
+        stack.extend(group.parents_iterable());
       }
-
-      if group.kind.is_entrypoint() {
-        return Some(group);
-      }
-
-      stack.extend(group.parents_iterable().map(|group| {
-        compilation
-          .build_chunk_graph_artifact
-          .chunk_group_by_ukey
-          .expect_get(group)
-      }));
-    }
-
-    None
-  }
-
-  pub(crate) fn get_runtime_chunk(chunk_ukey: ChunkUkey, compilation: &Compilation) -> ChunkUkey {
-    Self::get_entrypoint(chunk_ukey, compilation).map_or(chunk_ukey, |group| {
-      group.get_runtime_chunk(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
+      None
     })
   }
 
-  pub(crate) fn get_entry_chunk(chunk_ukey: ChunkUkey, compilation: &Compilation) -> ChunkUkey {
-    Self::get_entrypoint(chunk_ukey, compilation)
-      .map_or(chunk_ukey, ChunkGroup::get_entrypoint_chunk)
+  pub(crate) fn get_runtime_chunk(chunk_ukey: ChunkUkey, compilation: &Compilation) -> ChunkUkey {
+    Self::get_entrypoints(chunk_ukey, compilation)
+      .next()
+      .map_or(chunk_ukey, |group| {
+        group.get_runtime_chunk(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
+      })
+  }
+
+  // Distinct runtime chunks of every entrypoint that loads this chunk. A decl
+  // chunk with more than one cannot register its factories into a single
+  // runtime: it exports them and each importing chunk registers them into
+  // its own runtime, so loading one entry never pulls in sibling entries.
+  fn get_runtime_chunks(chunk_ukey: ChunkUkey, compilation: &Compilation) -> FxIndexSet<ChunkUkey> {
+    let groups = &compilation.build_chunk_graph_artifact.chunk_group_by_ukey;
+    Self::get_entrypoints(chunk_ukey, compilation)
+      .map(|group| group.get_runtime_chunk(groups))
+      .collect()
+  }
+
+  fn factories_export_name(chunk_link: &ChunkLinkContext) -> String {
+    let mut name = "__rspack_module_factories".to_string();
+    let taken = |name: &str| {
+      chunk_link
+        .exports()
+        .values()
+        .flat_map(|exports| exports.iter())
+        .chain(
+          chunk_link
+            .re_exports()
+            .values()
+            .flat_map(|exports| exports.values())
+            .flat_map(|exports| exports.iter()),
+        )
+        .any(|export| export.as_str() == name)
+    };
+    while taken(&name) {
+      name.push_str("_0");
+    }
+    name
+  }
+
+  // Shared decl chunks whose factories this chunk must register into its
+  // own runtime because the shared chunk self-registers into another one.
+  pub(crate) fn shared_factories_targets(
+    chunk_ukey: ChunkUkey,
+    compilation: &Compilation,
+    links: &FxHashMap<ChunkUkey, ChunkLinkContext>,
+  ) -> Vec<ChunkUkey> {
+    let Some(chunk_link) = links.get(&chunk_ukey) else {
+      return Vec::new();
+    };
+    let runtime_chunk_ukey = Self::get_runtime_chunk(chunk_ukey, compilation);
+    let mut targets = FxIndexSet::default();
+    for module in chunk_link.required.keys() {
+      if let Ok(target) = Self::get_module_chunk(*module, compilation) {
+        targets.insert(target);
+      }
+    }
+    targets
+      .into_iter()
+      .filter(|target| {
+        *target != chunk_ukey
+          && links
+            .get(target)
+            .is_some_and(|link| !link.decl_modules.is_empty())
+          && {
+            let runtimes = Self::get_runtime_chunks(*target, compilation);
+            runtimes.len() > 1 && runtimes.first() != Some(&runtime_chunk_ukey)
+          }
+      })
+      .collect()
   }
 
   pub(crate) async fn render_chunk(
@@ -161,8 +216,11 @@ impl EsmLibraryPlugin {
     let concatenated_modules_map = self.concatenated_modules_map.read().await;
 
     let chunk = get_chunk(compilation, *chunk_ukey);
-    let runtime_chunk_ukey = Self::get_runtime_chunk(*chunk_ukey, compilation);
-    let entry_chunk_ukey = Self::get_entry_chunk(*chunk_ukey, compilation);
+    let groups = &compilation.build_chunk_graph_artifact.chunk_group_by_ukey;
+    let entrypoint = Self::get_entrypoints(*chunk_ukey, compilation).next();
+    let runtime_chunk_ukey =
+      entrypoint.map_or(*chunk_ukey, |group| group.get_runtime_chunk(groups));
+    let entry_chunk_ukey = entrypoint.map_or(*chunk_ukey, ChunkGroup::get_entrypoint_chunk);
     let is_separate_runtime_chunk =
       runtime_chunk_ukey == *chunk_ukey && runtime_chunk_ukey != entry_chunk_ukey;
     let module_runtime_template = runtime_template;
@@ -198,6 +256,7 @@ impl EsmLibraryPlugin {
 
     // modules that are not scope hoisted, store in runtime
     let mut decl_source = ConcatSource::default();
+    let mut import_source = ConcatSource::default();
 
     if !chunk_link.decl_modules.is_empty() {
       let hooks = JsPlugin::get_compilation_hooks(compilation.id());
@@ -260,14 +319,62 @@ impl EsmLibraryPlugin {
         decl_inner.add(module_source.clone());
       }
 
-      if !decl_inner.source().is_empty() {
+      let multi_runtime = Self::get_runtime_chunks(*chunk_ukey, compilation).len() > 1;
+      let decl_empty = decl_inner.source().is_empty();
+      if multi_runtime || !decl_empty {
         let register_modules =
           runtime_mode_renderer.render_module_registration_ident(runtime_template);
-        decl_source.add(RawStringSource::from(format!(
-          "{register_modules}.add({{\n"
+        if multi_runtime {
+          // Other runtimes register these factories themselves; exporting
+          // them avoids importing every sibling entry runtime here. The
+          // local name goes through the chunk allocator, which reserves
+          // free variables of decl modules, so it cannot shadow one.
+          let export_name = Self::factories_export_name(chunk_link);
+          let local = chunk_link
+            .name_allocator
+            .clone()
+            .find_new_name(&export_name, &[]);
+          decl_source.add(RawStringSource::from(format!("var {local} = {{\n")));
+          decl_source.add(decl_inner);
+          decl_source.add(RawStringSource::from_static("};\n"));
+          if !decl_empty {
+            decl_source.add(RawStringSource::from(format!(
+              "{register_modules}.add({local});\n"
+            )));
+          }
+          decl_source.add(RawStringSource::from(format!(
+            "export {{ {local} as {export_name} }};\n"
+          )));
+        } else {
+          decl_source.add(RawStringSource::from(format!(
+            "{register_modules}.add({{\n"
+          )));
+          decl_source.add(decl_inner);
+          decl_source.add(RawStringSource::from_static("});\n"));
+        }
+      }
+    }
+
+    // Register factories from shared decl chunks into this chunk's runtime.
+    // The shared chunk only self-registers into its first entrypoint's
+    // runtime; chunks running on another runtime import the factories
+    // instead of the shared chunk importing every sibling runtime.
+    let mut register_source = ConcatSource::default();
+    {
+      let register_modules =
+        runtime_mode_renderer.render_module_registration_ident(runtime_template);
+      let mut allocator = chunk_link.name_allocator.clone();
+      for target in Self::shared_factories_targets(*chunk_ukey, compilation, &chunk_link_guard) {
+        let export_name = Self::factories_export_name(&chunk_link_guard[&target]);
+        let alias = allocator.find_new_name(&export_name, &[]);
+        allocator.insert(alias.clone());
+        let id = get_chunk(compilation, target).expect_id().as_str();
+        import_source.add(RawStringSource::from(format!(
+          "import {{ {export_name} as {alias} }} from \"__RSPACK_ESM_CHUNK_{id}\";\n"
         )));
-        decl_source.add(decl_inner);
-        decl_source.add(RawStringSource::from_static("});\n"));
+        register_source.add(RawStringSource::from(format!(
+          "{register_modules}.add({alias});\n"
+        )));
       }
     }
 
@@ -279,7 +386,6 @@ impl EsmLibraryPlugin {
 
     // render cross module links
     let mut runtime_source = ConcatSource::default();
-    let mut import_source = ConcatSource::default();
     let mut request_slots: RequestSlots = chunk_link
       .request_order
       .iter()
@@ -721,6 +827,7 @@ var {} = {{}};
       ConcatSource::new([
         runtime_source.boxed(),
         decl_source.boxed(),
+        register_source.boxed(),
         render_source.boxed(),
       ])
       .boxed(),
