@@ -408,8 +408,8 @@ fn buffered_hasher_matches_single_write_across_hash_functions() {
     HashFunction::MD4,
     HashFunction::SHA256,
   ];
-  let payload_220: Vec<u8> = (0..220).map(|i| (i * 13 + 5) as u8).collect();
-  let exact_128 = vec![0x5a; 128];
+  let payload_400: Vec<u8> = (0..400).map(|i| (i * 13 + 5) as u8).collect();
+  let exact_256 = vec![0x5a; 256];
   let bytes_16 = *b"0123456789abcdef";
   let bytes_32 = *b"0123456789abcdef0123456789abcdef";
   let bytes_64 = *b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -428,14 +428,14 @@ fn buffered_hasher_matches_single_write_across_hash_functions() {
       direct_empty.digest(&HashDigest::Hex)
     );
 
-    // Exact 128B boundary, oversized writes on empty/non-empty buffer, and mid-stream flush.
+    // Exact 256B boundary, oversized writes on empty/non-empty buffer, and mid-stream flush.
     let chunks: &[&[u8]] = &[
       b"",
-      &exact_128,
+      &exact_256,
       b"x",
-      &payload_220[..160],
+      &payload_400[..300],
       b"abc",
-      &payload_220,
+      &payload_400,
       &bytes_16,
     ];
     let mut combined = Vec::new();
@@ -461,9 +461,9 @@ fn buffered_hasher_matches_single_write_across_hash_functions() {
 
     // Oversized write starting from an empty buffer.
     let mut buffered_big_first = RspackHasher::new(&function);
-    buffered_big_first.write(&payload_220);
+    buffered_big_first.write(&payload_400);
     buffered_big_first.write(b"tail");
-    let mut combined_big_first = payload_220.clone();
+    let mut combined_big_first = payload_400.clone();
     combined_big_first.extend_from_slice(b"tail");
     let mut single_big_first = RspackHasher::new(&function);
     single_big_first.write(&combined_big_first);
@@ -473,7 +473,7 @@ fn buffered_hasher_matches_single_write_across_hash_functions() {
       single_big_first.digest(&HashDigest::Hex)
     );
 
-    // Mixed widths (1, 3, 7, 8, 16, 32, 64) crossing 128B multiple times.
+    // Mixed widths (1, 3, 7, 8, 16, 32, 64) crossing 256B multiple times.
     let mut buffered_mixed = RspackHasher::new(&function);
     let mut combined_mixed = Vec::new();
     for i in 0..32u8 {
@@ -545,7 +545,7 @@ fn unordered_hasher_matches_across_short_and_long_entries() {
   let short_entries: Vec<String> = (0..16).map(|i| format!("/src/module_{i}.js")).collect();
   let long_entry = format!("/src/{}.js", "a".repeat(320));
 
-  // Verify mixed short + oversized (>128B) entries hash identically regardless of order,
+  // Verify mixed short + oversized (>256B) entries hash identically regardless of order,
   // including short entries hashed after an oversized entry forces streaming Xxh3 allocation.
   let mut forward = HashSet::new();
   forward.insert(long_entry.as_str());
