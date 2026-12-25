@@ -42,7 +42,7 @@ criterion = { package = "codspeed-criterion-compat", default-features = false, v
 
 cssparser           = { version = "0.37.0", default-features = false }
 dashmap             = { version = "6.2.1", default-features = false }
-data-encoding       = { version = "2.9.0", default-features = false, features = ["alloc"] }
+data-encoding       = { version = "2.11.1", default-features = false, features = ["alloc"] }
 derive_more         = { version = "2.1.1", default-features = false }
 document-features   = { version = "0.2.12", default-features = false, features = ["default"] }
 dunce               = { version = "1.0.5", default-features = false }
