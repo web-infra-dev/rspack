@@ -35,10 +35,7 @@ pub fn is_export_inlined(
   // Without nested exports a property suffix cannot change whether the root is inlined.
   if suffix.is_empty() || export_info.exports_info().is_none() {
     return matches!(export_info.used_name(), Some(UsedNameItem::Inlined(_)))
-      && matches!(
-        export_info.get_used_name(Some(export_name), runtime),
-        Some(UsedNameItem::Inlined(_))
-      );
+      && export_info.is_used(runtime);
   }
 
   let used_name =

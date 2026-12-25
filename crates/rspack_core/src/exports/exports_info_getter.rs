@@ -256,10 +256,7 @@ impl ExportsInfoData {
     names: &[Atom],
   ) -> Option<UsedName> {
     let Some((name, suffix)) = names.split_first() else {
-      if !self.is_used(runtime) {
-        return None;
-      }
-      return Some(UsedName::Normal(smallvec![]));
+      return self.is_used(runtime).then(|| UsedName::Normal(smallvec![]));
     };
 
     self.get_read_only_export_info(name).get_used_name_for_path(
