@@ -17,6 +17,7 @@ use crate::{
 #[derive(Debug)]
 pub struct TaskContext {
   pub(crate) track_dependency_mutations: bool,
+  pub(super) fresh_graph: Option<Box<super::writer::FreshGraph>>,
   pub(crate) module_build_registry: Option<Arc<ModuleBuildRegistry>>,
   pub build_context: Arc<BuildContext>,
   pub buildtime_plugin_driver: SharedPluginDriver,
@@ -24,7 +25,7 @@ pub struct TaskContext {
   pub output_fs: Arc<dyn WritableFileSystem>,
   pub platform: Arc<CompilerPlatform>,
   pub loader_resolver_factory: Arc<ResolverFactory>,
-  pub dependency_factories: HashMap<DependencyType, Arc<dyn ModuleFactory>>,
+  pub dependency_factories: Arc<HashMap<DependencyType, Arc<dyn ModuleFactory>>>,
   pub dependency_templates: HashMap<DependencyTemplateType, Arc<dyn DependencyTemplate>>,
   pub(crate) cache: CompilerCache,
   pub(crate) module_build_cache: Option<ModuleBuildCache>,
@@ -60,6 +61,7 @@ impl TaskContext {
   ) -> Self {
     Self {
       track_dependency_mutations: compilation.incremental.mutations_writable(),
+      fresh_graph: None,
       module_build_registry: None,
       build_context: Arc::new(BuildContext {
         compiler_id: compilation.compiler_id(),
@@ -80,7 +82,7 @@ impl TaskContext {
       buildtime_plugin_driver: compilation.buildtime_plugin_driver.clone(),
       platform: compilation.platform.clone(),
       loader_resolver_factory: compilation.loader_resolver_factory.clone(),
-      dependency_factories: compilation.dependency_factories.clone(),
+      dependency_factories: Arc::new(compilation.dependency_factories.clone()),
       dependency_templates: compilation.dependency_templates.clone(),
       intermediate_fs: compilation.intermediate_filesystem.clone(),
       output_fs: compilation.output_filesystem.clone(),
@@ -145,7 +147,7 @@ impl TaskContext {
     );
     compilation.runtime_template =
       RuntimeTemplate::for_module_execution(self.compiler_options().clone());
-    compilation.dependency_factories = self.dependency_factories.clone();
+    compilation.dependency_factories = (*self.dependency_factories).clone();
     compilation.dependency_templates = self.dependency_templates.clone();
     std::mem::swap(
       &mut *compilation.build_module_graph_artifact,

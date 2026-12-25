@@ -4,6 +4,7 @@ pub mod context;
 pub mod factorize;
 pub mod lazy;
 pub mod process_dependencies;
+mod writer;
 
 use std::sync::Arc;
 
@@ -74,6 +75,17 @@ pub async fn repair(
     }
   }
 
+  if ctx.module_build_registry.is_some()
+    && main_tasks.is_empty()
+    && !background_tasks.is_empty()
+    && !cfg!(any(target_family = "wasm", feature = "codspeed"))
+  {
+    ctx.fresh_graph = Some(Box::new(writer::FreshGraph::start(&mut ctx)));
+  }
   let result = run_task_loop(&mut ctx, main_tasks, background_tasks, |_| {}).await;
+  if let Some(fresh) = ctx.fresh_graph.take() {
+    // Always return graph ownership, including partial results on bail.
+    fresh.finish(&mut ctx).await;
+  }
   (ctx.artifact, ctx.exports_info_artifact, result)
 }

@@ -2,10 +2,14 @@ use std::{collections::VecDeque, sync::Arc};
 
 use rspack_util::time::current_time;
 
-use super::{TaskContext, process_dependencies::ProcessDependenciesTask};
+use super::{
+  TaskContext,
+  process_dependencies::{GroupDependenciesTask, GroupSource, ProcessDependenciesTask},
+  writer::LazyIds,
+};
 use crate::{
-  AsyncDependenciesBlockRef, BoxModule, BuildContext, DependenciesBlock, DependencyParents,
-  DependencyRef, ModuleRef,
+  AsyncDependenciesBlockRef, BoxModule, BuildContext, BuildModuleGraphArtifact, DependenciesBlock,
+  DependencyId, DependencyParents, DependencyRef, ModuleGraph, ModuleRef,
   compilation::build_module_graph::module_build_cache::ModuleBuildCache,
   module_declared_side_effect_free,
   utils::task_loop::{Task, TaskResult, TaskType},
@@ -115,90 +119,9 @@ impl Task<TaskContext> for BuildResultTask {
       }
     };
 
-    let build_info = module.build_info();
-
-    if !module.diagnostics().is_empty() {
-      context
-        .artifact
-        .make_failed_module
-        .insert(module.identifier());
-    }
-
-    tracing::trace!("Module built: {}", module.identifier());
-    let build_bailouts = &build_info.optimization_bailouts;
-    if !build_bailouts.is_empty() {
-      let bailouts = context
-        .artifact
-        .module_graph
-        .get_optimization_bailout_mut(&module.identifier());
-      // Leave room for a second bailout from module concatenation.
-      bailouts.reserve_exact(build_bailouts.len().max(2));
-      bailouts.extend_from_slice(build_bailouts);
-    }
-    context
-      .artifact
-      .file_dependencies
-      .add_module_files(module.identifier(), &build_info.dependencies.file);
-    context
-      .artifact
-      .context_dependencies
-      .add_module_files(module.identifier(), build_info.dependencies.context());
-    context
-      .artifact
-      .missing_dependencies
-      .add_module_files(module.identifier(), build_info.dependencies.missing());
-    context
-      .artifact
-      .build_dependencies
-      .add_module_files(module.identifier(), build_info.dependencies.build());
-
-    let module_graph = &mut context.artifact.module_graph;
-    let side_effect_free = module_declared_side_effect_free(module.as_ref()) == Some(true);
-    let mut queue = VecDeque::new();
-    let dependencies = module.get_dependencies();
-    let blocks = module.get_blocks();
-    let mut all_dependencies = Vec::with_capacity(
-      dependencies.len()
-        + blocks
-          .iter()
-          .map(|block| block.get_dependencies().len())
-          .sum::<usize>(),
-    );
-    let mut handle_block =
-      |dependencies: &[DependencyRef], current_block: Option<&AsyncDependenciesBlockRef>| {
-        for (index_in_block, dependency) in dependencies.iter().enumerate() {
-          let dependency_id = *dependency.id();
-          all_dependencies.push(dependency_id);
-          module_graph.set_parents(
-            dependency_id,
-            DependencyParents {
-              block: current_block.map(|block| block.identifier().index()),
-              module: module.identifier(),
-              index_in_block: u32::try_from(index_in_block)
-                .expect("too many dependencies in one block"),
-            },
-          );
-          module_graph.add_dependency_ref(dependency.clone());
-        }
-        if let Some(current_block) = current_block {
-          debug_assert_eq!(current_block.parent(), &module.identifier());
-          module_graph.add_block(current_block.clone());
-        }
-      };
-    handle_block(dependencies, None);
-    queue.extend(blocks.iter().cloned());
-
-    while let Some(block) = queue.pop_front() {
-      handle_block(block.get_dependencies(), Some(&block));
-      queue.extend(block.get_blocks().iter().cloned());
-    }
-
-    {
-      let mgm = module_graph.module_graph_module_by_identifier_mut(&module.identifier());
-      mgm.all_dependencies_mut().clone_from(&all_dependencies);
-    }
-
     let module_identifier = module.identifier();
+    let side_effect_free = module_declared_side_effect_free(module.as_ref()) == Some(true);
+    let module_graph = &mut context.artifact.module_graph;
     let has_lazy_dependencies = context.artifact.module_to_lazy_make.classify(
       module_graph,
       module_identifier,
@@ -206,12 +129,36 @@ impl Task<TaskContext> for BuildResultTask {
       side_effect_free,
     );
 
-    module_graph.add_module(module);
-    context
-      .artifact
-      .affected_modules
-      .mark_as_add(&module_identifier);
+    if let Some(fresh) = &mut context.fresh_graph {
+      // Only the direct, deferred reexports can be requested again during make.
+      let lazy: LazyIds = has_lazy_dependencies.then(|| {
+        let mut ids = rustc_hash::FxHashSet::default();
+        for dep in module.get_dependencies() {
+          if module_graph.is_lazy_dependency(dep.id()) {
+            ids.insert(*dep.id());
+            fresh.defer(dep);
+          }
+        }
+        Arc::new(ids)
+      });
+      fresh.record_module(&module, lazy.clone());
+      let tasks = if module.get_blocks().is_empty()
+        && module.get_dependencies().len() == lazy.as_ref().map_or(0, |ids| ids.len())
+      {
+        Vec::new()
+      } else {
+        GroupDependenciesTask::schedule(context, &module, GroupSource::Built(lazy))
+      };
+      context.artifact.module_graph.add_module(module);
+      return Ok(tasks);
+    }
 
+    record_module(&mut context.artifact, &module);
+    let module_graph = &mut context.artifact.module_graph;
+    let mut all_dependencies = index_dependencies(module_graph, &module);
+    let mgm = module_graph.module_graph_module_by_identifier_mut(&module_identifier);
+    mgm.all_dependencies_mut().clone_from(&all_dependencies);
+    module_graph.add_module(module);
     if has_lazy_dependencies {
       all_dependencies.retain(|dep| !module_graph.is_lazy_dependency(dep));
     }
@@ -229,4 +176,89 @@ impl Task<TaskContext> for BuildResultTask {
       Ok(vec![Box::new(process_dependencies)])
     }
   }
+}
+
+pub(super) fn record_module(artifact: &mut BuildModuleGraphArtifact, module: &ModuleRef) {
+  let build_info = module.build_info();
+
+  if !module.diagnostics().is_empty() {
+    artifact.make_failed_module.insert(module.identifier());
+  }
+
+  tracing::trace!("Module built: {}", module.identifier());
+  artifact
+    .file_dependencies
+    .add_module_files(module.identifier(), &build_info.dependencies.file);
+  artifact
+    .context_dependencies
+    .add_module_files(module.identifier(), build_info.dependencies.context());
+  artifact
+    .missing_dependencies
+    .add_module_files(module.identifier(), build_info.dependencies.missing());
+  artifact
+    .build_dependencies
+    .add_module_files(module.identifier(), build_info.dependencies.build());
+
+  artifact.affected_modules.mark_as_add(&module.identifier());
+}
+
+pub(super) fn index_dependencies(
+  module_graph: &mut ModuleGraph,
+  module: &ModuleRef,
+) -> Vec<DependencyId> {
+  let build_info = module.build_info();
+  let build_bailouts = &build_info.optimization_bailouts;
+  if !build_bailouts.is_empty() {
+    let bailouts = module_graph.get_optimization_bailout_mut(&module.identifier());
+    // Leave room for a second bailout from module concatenation.
+    bailouts.reserve_exact(build_bailouts.len().max(2));
+    bailouts.extend_from_slice(build_bailouts);
+  }
+
+  let dependencies = module.get_dependencies();
+  let blocks = module.get_blocks();
+  let mut all_dependencies = Vec::with_capacity(
+    dependencies.len()
+      + blocks
+        .iter()
+        .map(|block| block.get_dependencies().len())
+        .sum::<usize>(),
+  );
+  let mut handle_block =
+    |dependencies: &[DependencyRef], current_block: Option<&AsyncDependenciesBlockRef>| {
+      for (index_in_block, dependency) in dependencies.iter().enumerate() {
+        let dependency_id = *dependency.id();
+        all_dependencies.push(dependency_id);
+        module_graph.set_parents(
+          dependency_id,
+          DependencyParents {
+            block: current_block.map(|block| block.identifier().index()),
+            module: module.identifier(),
+            index_in_block: u32::try_from(index_in_block)
+              .expect("too many dependencies in one block"),
+          },
+        );
+        module_graph.add_dependency_ref(dependency.clone());
+      }
+      if let Some(current_block) = current_block {
+        debug_assert_eq!(current_block.parent(), &module.identifier());
+        module_graph.add_block(current_block.clone());
+      }
+    };
+  handle_block(dependencies, None);
+  for block in all_blocks(module) {
+    handle_block(block.get_dependencies(), Some(block));
+  }
+
+  all_dependencies
+}
+
+/// Both graph indexing and factorization must visit nested blocks in breadth-first order.
+pub(super) fn all_blocks(module: &ModuleRef) -> impl Iterator<Item = &AsyncDependenciesBlockRef> {
+  let mut queue: VecDeque<_> = module.get_blocks().iter().collect();
+  std::iter::from_fn(move || {
+    let block = queue.pop_front()?;
+    queue.extend(block.get_blocks());
+    Some(block)
+  })
 }

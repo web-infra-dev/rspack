@@ -147,11 +147,18 @@ impl LazyDependencies {
     );
   }
 
-  fn star_targets(&self, module_graph: &ModuleGraph) -> Vec<ModuleIdentifier> {
+  fn star_targets(
+    &self,
+    module_graph: &ModuleGraph,
+    stars: Option<&StarEdges>,
+  ) -> Vec<ModuleIdentifier> {
     self
       .star_dependencies
       .iter()
-      .filter_map(|dependency| module_graph.get_resolved_module(dependency))
+      .filter_map(|dependency| match stars {
+        Some(stars) => stars.targets.get(dependency),
+        None => module_graph.get_resolved_module(dependency),
+      })
       .copied()
       .collect::<IdentifierSet>()
       .into_iter()
@@ -181,7 +188,12 @@ impl LazyDependencies {
         .any(|dependency| module_graph.is_lazy_dependency(dependency))
   }
 
-  fn request(&mut self, ids: &ForwardedIdSet, module_graph: &mut ModuleGraph) -> LazyRequest {
+  fn request(
+    &mut self,
+    ids: &ForwardedIdSet,
+    module_graph: &mut ModuleGraph,
+    stars: Option<&StarEdges>,
+  ) -> LazyRequest {
     let mut dependencies = vec![];
     let fallback_ids = match ids {
       ForwardedIdSet::All => {
@@ -200,7 +212,7 @@ impl LazyDependencies {
         .map(ForwardedIdSet::IdSet),
     };
     let fallback_targets = if fallback_ids.is_some() {
-      self.star_targets(module_graph)
+      self.star_targets(module_graph, stars)
     } else {
       vec![]
     };
@@ -246,8 +258,16 @@ struct LazyMakeState {
   lazy_dependencies: Option<Box<LazyDependencies>>,
 }
 
+/// Only `export *` traverses resolved edges while the graph writer is running.
+#[derive(Debug, Default)]
+struct StarEdges {
+  parents: IdentifierMap<Vec<ModuleIdentifier>>,
+  targets: FxHashMap<DependencyId, ModuleIdentifier>,
+}
+
 #[derive(Debug, Default)]
 pub struct ModuleToLazyMake {
+  stars: Option<Box<StarEdges>>,
   /// Expand a barrel before its local exports make its factory observable.
   /// Enabled by lazy compilation to avoid changing that factory on activation.
   pub eager_on_local_reference: bool,
@@ -256,6 +276,32 @@ pub struct ModuleToLazyMake {
 }
 
 impl ModuleToLazyMake {
+  pub(super) fn record_star_edges(
+    &mut self,
+    origin: Option<ModuleIdentifier>,
+    target: ModuleIdentifier,
+    dependencies: &[DependencyRef],
+  ) {
+    let Some(origin) = origin else { return };
+    for dep in dependencies {
+      let role = dep.lazy_role();
+      if matches!(
+        role,
+        Some(LazyRole::StarReexport | LazyRole::StarReexportSideEffect)
+      ) {
+        let stars = self.stars.get_or_insert_default();
+        stars.targets.insert(*dep.id(), target);
+        if role == Some(LazyRole::StarReexport) {
+          stars.parents.entry(target).or_default().push(origin);
+        }
+      }
+    }
+  }
+
+  pub(super) fn clear_star_edges(&mut self) {
+    self.stars = None;
+  }
+
   pub fn classify(
     &mut self,
     module_graph: &mut ModuleGraph,
@@ -289,7 +335,7 @@ impl ModuleToLazyMake {
     if self.eager_on_local_reference && info.references_local(&forwarded_ids) {
       forwarded_ids = ForwardedIdSet::All;
     }
-    info.request(&forwarded_ids, module_graph);
+    info.request(&forwarded_ids, module_graph, self.stars.as_deref());
     let has_lazy_dependencies = info.has_lazy_dependencies(module_graph);
     if !matches!(forwarded_ids, ForwardedIdSet::All) && !info.is_exhausted() {
       self.modules.insert(
@@ -310,6 +356,17 @@ impl ModuleToLazyMake {
     module_graph: &ModuleGraph,
   ) {
     if self.eager_on_star_reexports {
+      return;
+    }
+    if let Some(stars) = &self.stars {
+      if let Some(parents) = stars.parents.get(module)
+        && let ForwardedIdSet::IdSet(ids) = forwarded_ids
+        && parents
+          .iter()
+          .any(|parent| !self.extend_star_parent_ids(parent, ids))
+      {
+        *forwarded_ids = ForwardedIdSet::All;
+      }
       return;
     }
     for connection in module_graph.get_incoming_connections(module) {
@@ -356,7 +413,7 @@ impl ModuleToLazyMake {
     &mut self,
     module: ModuleIdentifier,
     dependencies: &[DependencyRef],
-    module_graph: &ModuleGraph,
+    _module_graph: &ModuleGraph,
   ) {
     if self
       .modules
@@ -365,7 +422,7 @@ impl ModuleToLazyMake {
     {
       return;
     }
-    let ids = self.resolve_forwarded_ids(dependencies, module_graph, false);
+    let ids = self.resolve_forwarded_ids(dependencies, None, false);
     if ids.is_empty() {
       return;
     }
@@ -389,7 +446,7 @@ impl ModuleToLazyMake {
     &self,
     original_module: ModuleIdentifier,
     dependencies: &[DependencyRef],
-    module_graph: &ModuleGraph,
+    origin: Option<ModuleIdentifier>,
   ) -> Option<ForwardedIdSet> {
     if self
       .modules
@@ -398,13 +455,13 @@ impl ModuleToLazyMake {
     {
       return None;
     }
-    Some(self.resolve_forwarded_ids(dependencies, module_graph, true))
+    Some(self.resolve_forwarded_ids(dependencies, origin, true))
   }
 
   fn resolve_forwarded_ids(
     &self,
     dependencies: &[DependencyRef],
-    module_graph: &ModuleGraph,
+    origin: Option<ModuleIdentifier>,
     pull_star_parents: bool,
   ) -> ForwardedIdSet {
     let mut ids = FxHashSet::default();
@@ -413,8 +470,8 @@ impl ModuleToLazyMake {
         if !pull_star_parents {
           continue;
         }
-        let pulled = module_graph
-          .get_parent_module(dependency.id())
+        let pulled = origin
+          .as_ref()
           .is_some_and(|parent| self.extend_star_parent_ids(parent, &mut ids));
         if pulled {
           continue;
@@ -465,7 +522,7 @@ impl ModuleToLazyMake {
         dependencies,
         fallback_ids,
         fallback_targets,
-      } = info.request(&new_ids, module_graph);
+      } = info.request(&new_ids, module_graph, self.stars.as_deref());
       let should_remove = matches!(state.forwarded_ids, ForwardedIdSet::All) || info.is_exhausted();
       if should_remove {
         self.modules.remove(&module);

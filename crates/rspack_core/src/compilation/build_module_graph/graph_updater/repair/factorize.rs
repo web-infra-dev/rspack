@@ -5,7 +5,7 @@ use rspack_error::Diagnostic;
 use rspack_sources::BoxSource;
 use smallvec::SmallVec;
 
-use super::{TaskContext, add::ModuleBuild, build::BuildTask};
+use super::{TaskContext, add::ModuleBuild, build::BuildTask, writer::GraphUpdate};
 use crate::{
   BoxModule, BuildContext, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
   ModuleFactoryCreateData, ModuleIdentifier, ModuleLayer, NormalModule, Resolve, SelfModule,
@@ -195,12 +195,15 @@ impl Task<TaskContext> for FactorizeResultTask {
     } = *self;
 
     let artifact = &mut context.artifact;
-    artifact.record_factorization(factorize_info);
-
+    if let Some(fresh) = &mut context.fresh_graph {
+      fresh.record_factorization(factorize_info);
+    } else {
+      artifact.record_factorization(factorize_info);
+    }
     for dep in &dependencies {
       // Some dependencies do not come from the process_dependencies task,
       // so add all dependencies here.
-      if context.track_dependency_mutations {
+      if context.track_dependency_mutations && context.fresh_graph.is_none() {
         artifact.affected_dependencies.mark_as_add(dep.id());
       }
       // Clear any previous deferral before the failure path returns; otherwise
@@ -220,12 +223,17 @@ impl Task<TaskContext> for FactorizeResultTask {
       ),
       FactorizationOutcome::Deferred | FactorizationOutcome::Unresolved => {
         tracing::trace!("Module factorization {outcome:?}: {:?}", dependencies[0]);
-        let module_graph = artifact.get_module_graph_mut();
-        for dep in dependencies {
-          if matches!(outcome, FactorizationOutcome::Deferred) {
-            module_graph.add_lazy_dependency(*dep.id());
+        if matches!(outcome, FactorizationOutcome::Deferred) {
+          for dep in &dependencies {
+            artifact.module_graph.add_lazy_dependency(*dep.id());
           }
-          module_graph.add_dependency_ref(dep);
+        }
+        if let Some(fresh) = &mut context.fresh_graph {
+          fresh.update_graph(GraphUpdate::Unresolved(dependencies));
+        } else {
+          for dep in dependencies {
+            artifact.module_graph.add_dependency_ref(dep);
+          }
         }
         Ok(vec![])
       }

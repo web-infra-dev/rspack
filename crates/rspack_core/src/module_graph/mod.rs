@@ -206,6 +206,15 @@ pub struct ModuleGraph {
 }
 
 impl ModuleGraph {
+  /// The scheduler owns these two tables while a fresh graph is assembled.
+  pub(crate) fn swap_scheduling_data(&mut self, other: &mut Self) {
+    std::mem::swap(&mut self.inner.modules, &mut other.inner.modules);
+    std::mem::swap(
+      &mut self.inner.lazy_dependencies,
+      &mut other.inner.lazy_dependencies,
+    );
+  }
+
   // checkpoint
   pub fn checkpoint(&mut self) {
     self.inner.checkpoint()
@@ -769,8 +778,18 @@ impl ModuleGraph {
     dependency_id: DependencyId,
     module_identifier: ModuleIdentifier,
   ) -> Result<()> {
+    self.connect_dependency(original_module_identifier, dependency_id, module_identifier);
+    Ok(())
+  }
+
+  pub(crate) fn connect_dependency(
+    &mut self,
+    original_module_identifier: Option<ModuleIdentifier>,
+    dependency_id: DependencyId,
+    module_identifier: ModuleIdentifier,
+  ) {
     if self.connection_by_dependency_id(&dependency_id).is_some() {
-      return Ok(());
+      return;
     }
     let dependency = self.dependency_by_id(&dependency_id);
     let is_module_dependency =
@@ -779,7 +798,7 @@ impl ModuleGraph {
       .as_module_dependency()
       .and_then(|dep| dep.get_condition());
     if !is_module_dependency {
-      return Ok(());
+      return;
     }
 
     let conditional = condition.is_some();
@@ -806,8 +825,6 @@ impl ModuleGraph {
       .dependency_id_to_connection_id
       .insert(dependency_id, encoded_id);
     self.insert_connection(new_connection);
-
-    Ok(())
   }
 
   /// Uniquely identify a module by its identifier and return the aliased reference
