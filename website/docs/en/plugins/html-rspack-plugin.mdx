@@ -228,15 +228,6 @@ Use `templateParameters` to customize the values passed when rendering an HTML t
 
 When a JavaScript function renders the template, it can also access the Rspack `compilation` object. That object is not passed when `templateParameters` is `false` or a function.
 
-:::warning Migrating boolean attribute checks
-
-In `htmlRspackPlugin.tags`, the generated `defer` attribute has changed from the string `"true"` to the boolean `true`. String attributes such as `data-is-initial="true"` and `data-empty=""` keep their values.
-
-- In built-in templates, replace `<% if tag.attributes.defer == "true" { %>` with `<% if tag.attributes.defer { %>`. Comparing a boolean with a string causes a rendering error. Only read `defer` on tags that have the attribute.
-- In JavaScript templates and `templateParameters` callbacks, replace `tag.attributes.defer === "true"` with `tag.attributes.defer === true`.
-
-:::
-
 In a built-in template, use EJS-style interpolation to read these parameters:
 
 ```js filename="rspack.config.mjs"
