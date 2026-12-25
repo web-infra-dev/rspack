@@ -1,4 +1,7 @@
-use std::{convert::Infallible, ops::ControlFlow};
+use std::{
+  convert::Infallible,
+  ops::{ControlFlow, Range},
+};
 
 use crate::{Mapping, OriginalLocation};
 
@@ -87,7 +90,7 @@ impl<'a> MappingsDecoder<'a> {
 
   /// Decode just the first segment of a map emitted by FullMappingsEncoder.
   /// The iterator consumes the delimiter, which belongs to the copied suffix.
-  pub(crate) fn first_segment(mut self) -> (Mapping, usize) {
+  pub(crate) fn decode_first_segment(mut self) -> (Mapping, usize) {
     let len = self.bytes.len();
     let first = self.next().expect("cached mappings are non-empty");
     let delimiter = usize::from(!self.bytes.is_empty());
@@ -295,7 +298,7 @@ impl<'a> MappingsDecoder<'a> {
 
 /// The first name is encoded relative to zero, even if earlier segments
 /// already changed the source and original position.
-pub(crate) fn decode_first_name(bytes: &[u8]) -> (u32, &[u8]) {
+pub(crate) fn decode_first_name_index(bytes: &[u8]) -> (u32, &[u8]) {
   let mut end = 0;
   let VlqStep::Value(index) = next_vlq(bytes, &mut end) else {
     unreachable!("the encoder recorded a name field here")
@@ -303,24 +306,30 @@ pub(crate) fn decode_first_name(bytes: &[u8]) -> (u32, &[u8]) {
   (index, &bytes[end..])
 }
 
-/// Walk name fields of canonical full mappings. A completed VLQ has a final
-/// sextet below 32. Leave the four position fields encoded.
-pub(crate) fn visit_name_deltas(bytes: &[u8], mut visit: impl FnMut(usize, usize, u32)) {
+/// Visit the byte range and local index of each name in an encoded suffix.
+/// The first segment has already been read, so its name is the initial delta base.
+pub(crate) fn visit_name_indices(
+  bytes: &[u8],
+  mut name_index: u32,
+  mut visit: impl FnMut(Range<usize>, u32),
+) {
   let mut fields = 0;
   let mut pos = 0;
   while pos < bytes.len() {
     let value = B64[bytes[pos] as usize];
     if value < 0 {
-      fields = 0;
+      fields = 0; // Segment or line separator.
     } else if fields == 4 {
       let start = pos;
       let VlqStep::Value(delta) = next_vlq(bytes, &mut pos) else {
         unreachable!("expected a name after four location fields")
       };
-      visit(start, pos, delta);
+      name_index = name_index.wrapping_add(delta);
+      visit(start..pos, name_index);
       fields = 0;
       continue;
     } else if value < 32 {
+      // The VLQ continuation bit is clear. Skip the completed position field.
       fields += 1;
     }
     pos += 1;

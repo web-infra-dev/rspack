@@ -18,7 +18,7 @@ use crate::{
 };
 
 pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<SourceMap> {
-  build_map(options, |options, encoder, on_source, on_name| {
+  build_final_map(options, |options, encoder, on_source, on_name| {
     chunks.stream(
       options,
       &mut |_, mapping| encoder.encode(&mapping),
@@ -28,7 +28,7 @@ pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<Sour
   })
 }
 
-pub(crate) fn build_map(
+pub(crate) fn build_final_map(
   options: &MapOptions,
   stream: impl FnOnce(&MapOptions, &mut MappingsEncoder, OnSource<'_>, OnName<'_>) -> GeneratedInfo,
 ) -> Option<SourceMap> {
@@ -36,14 +36,14 @@ pub(crate) fn build_map(
     columns: options.columns,
     final_source: true,
   };
-  collect_map(
+  collect_source_map(
     &mut create_encoder(options.columns),
     |encoder, on_source, on_name| stream(&options, encoder, on_source, on_name),
   )
   .1
 }
 
-pub(crate) fn collect_map(
+pub(crate) fn collect_source_map(
   encoder: &mut MappingsEncoder,
   stream: impl FnOnce(&mut MappingsEncoder, OnSource<'_>, OnName<'_>) -> GeneratedInfo,
 ) -> (GeneratedInfo, Option<SourceMap>) {

@@ -11,7 +11,9 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::{
   BoxSource, CachedSource, MapOptions, RawStringSource, Source, SourceExt, SourceMap, SourceValue,
   encoder::{LinesOnlyMappingsEncoder, MappingsEncoder},
-  helpers::{Chunks, GeneratedInfo, OnChunk, OnName, OnSource, StreamChunks, TextSpan, build_map},
+  helpers::{
+    Chunks, GeneratedInfo, OnChunk, OnName, OnSource, StreamChunks, TextSpan, build_final_map,
+  },
   linear_map::LinearMap,
   raw_source::RawStringChunks,
   source_map::Mapping,
@@ -225,8 +227,8 @@ impl Source for ConcatSource {
       }
     }
     let chunks = ConcatSourceChunks::new(self);
-    build_map(options, |options, encoder, on_source, on_name| {
-      chunks.stream_into(options, ConcatOutput::Map(encoder), on_source, on_name)
+    build_final_map(options, |options, encoder, on_source, on_name| {
+      chunks.stream_into(options, ConcatOutput::Encoder(encoder), on_source, on_name)
     })
   }
 
@@ -305,7 +307,7 @@ fn concat_line_maps(children: &[BoxSource]) -> Option<SourceMap> {
     };
 
     if let Some(cached) = source.downcast_ref::<CachedSource>()
-      && let Some((map, end, newlines)) = cached.cached_line_map()
+      && let Some((map, end, newlines)) = cached.line_map_for_concat()
     {
       for (i, path) in map.sources().iter().enumerate() {
         add_source(i as u32, path, map.get_source_content(i));
@@ -358,7 +360,7 @@ fn intern_index(
 
 enum ConcatOutput<'a, 'chunk> {
   Stream(OnChunk<'a, 'chunk>),
-  Map(&'a mut MappingsEncoder),
+  Encoder(&'a mut MappingsEncoder),
 }
 
 impl<'chunk> ConcatOutput<'_, 'chunk> {
@@ -366,7 +368,7 @@ impl<'chunk> ConcatOutput<'_, 'chunk> {
   fn emit(&mut self, chunk: Option<TextSpan<'chunk>>, mapping: Mapping) {
     match self {
       Self::Stream(on_chunk) => on_chunk(chunk, mapping),
-      Self::Map(encoder) => encoder.encode(&mapping),
+      Self::Encoder(encoder) => encoder.encode(&mapping),
     }
   }
 }
@@ -375,10 +377,10 @@ impl<'chunk> ConcatOutput<'_, 'chunk> {
 // handle. Keep handles alive for transforms that borrow the emitted text.
 enum ChildChunks<'source> {
   Raw(RawStringChunks<'source>),
-  Cached(
-    &'source CachedSource,
-    OnceCell<Box<dyn Chunks<'source> + 'source>>,
-  ),
+  Cached {
+    source: &'source CachedSource,
+    chunks: OnceCell<Box<dyn Chunks<'source> + 'source>>,
+  },
   Other(Box<dyn Chunks<'source> + 'source>),
 }
 
@@ -388,7 +390,10 @@ impl<'source> ChildChunks<'source> {
     if let Some(raw) = child.downcast_ref::<RawStringSource>() {
       Self::Raw(RawStringChunks::new(raw))
     } else if let Some(cached) = child.downcast_ref::<CachedSource>() {
-      Self::Cached(cached, OnceCell::new())
+      Self::Cached {
+        source: cached,
+        chunks: OnceCell::new(),
+      }
     } else {
       Self::Other(source.stream_chunks())
     }
@@ -397,7 +402,7 @@ impl<'source> ChildChunks<'source> {
   fn chunks(&self) -> &dyn Chunks<'source> {
     match self {
       Self::Raw(raw) => raw,
-      Self::Cached(source, chunks) => chunks.get_or_init(|| source.stream_chunks()).as_ref(),
+      Self::Cached { source, chunks } => chunks.get_or_init(|| source.stream_chunks()).as_ref(),
       Self::Other(chunks) => chunks.as_ref(),
     }
   }
@@ -447,62 +452,68 @@ impl<'source> ConcatSourceChunks<'source> {
         on_name,
       );
     }
-    let mut current_line_offset = 0;
-    let mut current_column_offset = 0;
-    let mut sources: HashMap<BytesStr, u32> = HashMap::default();
-    let mut names: HashMap<BytesStr, u32> = HashMap::default();
-    let mut need_to_close_mapping = false;
-    let mut previous_names: &[BytesStr] = &[];
-    let mut cached_name_indices = Vec::new();
-
-    let source_indices: RefCell<LinearMap<u32>> = RefCell::new(LinearMap::default());
-    let name_indices: RefCell<LinearMap<u32>> = RefCell::new(LinearMap::default());
+    let mut line_offset = 0;
+    let mut column_offset = 0;
+    let mut source_indices = HashMap::default();
+    let mut name_indices = HashMap::default();
+    let mut pending_close = false;
+    // Indices are global to the concatenation. Remaps translate each child's
+    // local indices into those global tables.
+    let source_remap = RefCell::new(LinearMap::new());
+    let name_remap = RefCell::new(LinearMap::new());
+    let mut previous_cached_names: &[BytesStr] = &[];
+    let mut cached_name_remap = Vec::new();
 
     for (i, child) in self.children.iter().enumerate() {
-      reserve_source_indices(&mut sources, i, self.children.len());
-      source_indices.borrow_mut().clear();
-      name_indices.borrow_mut().clear();
+      reserve_source_indices(&mut source_indices, i, self.children.len());
+      source_remap.borrow_mut().clear();
       let mut add_source = |i, source: &BytesStr, source_content: Option<&BytesStr>| {
-        let index = intern_index(&mut sources, source, |index| {
+        let index = intern_index(&mut source_indices, source, |index| {
           on_source(index, source, source_content)
         });
-        source_indices.borrow_mut().insert(i, index);
+        source_remap.borrow_mut().insert(i, index);
       };
       let mut intern_name =
-        |name: &BytesStr| intern_index(&mut names, name, |index| on_name(index, name));
+        |name: &BytesStr| intern_index(&mut name_indices, name, |index| on_name(index, name));
 
       // A transform or a same-line join needs the ordinary event stream.
       // Only the terminal encoder can consume a whole child at once.
-      if current_column_offset == 0
-        && !need_to_close_mapping
-        && let ConcatOutput::Map(MappingsEncoder::Full(encoder)) = &mut output
-        && encoder.starts_new_line(current_line_offset)
-        && let ChildChunks::Cached(cached, _) = child
-        && let Some((map, encoder_state, text_end)) = cached.cached_column_map(options)
+      if column_offset == 0
+        && !pending_close
+        && let ConcatOutput::Encoder(MappingsEncoder::Full(encoder)) = &mut output
+        && encoder.can_append_at_line_offset(line_offset)
+        && let ChildChunks::Cached { source, .. } = child
+        && let Some((map, encoder_state, text_end)) = source.column_map_for_concat(options)
       {
         for (i, source) in map.sources().iter().enumerate() {
           add_source(i as u32, source, map.get_source_content(i));
         }
         // Repeated modules often have the same name table. Global indices are
         // append-only, so the previous translation remains valid across wrappers.
-        if map.names() != previous_names {
-          previous_names = map.names();
-          cached_name_indices.clear();
-          cached_name_indices.extend(previous_names.iter().map(intern_name));
+        if map.names() != previous_cached_names {
+          previous_cached_names = map.names();
+          cached_name_remap.clear();
+          cached_name_remap.extend(previous_cached_names.iter().map(intern_name));
         }
         encoder.append_cached_columns(
-          map.mappings(),
+          map,
           encoder_state,
-          current_line_offset,
-          source_indices.borrow().as_slice(),
-          &cached_name_indices,
+          line_offset,
+          source_remap.borrow().as_slice(),
+          &cached_name_remap,
         );
-        current_line_offset += text_end.generated_line - 1;
-        current_column_offset = text_end.generated_column;
-        need_to_close_mapping =
+        line_offset += text_end.generated_line - 1;
+        column_offset = text_end.generated_column;
+        pending_close =
           encoder_state.active_mapping && encoder_state.generated_line == text_end.generated_line;
         continue;
       }
+      name_remap.borrow_mut().clear();
+      let boundary = Mapping {
+        generated_line: line_offset + 1,
+        generated_column: column_offset,
+        original: None,
+      };
       let mut last_mapping_line = 0;
       let GeneratedInfo {
         generated_line,
@@ -510,30 +521,23 @@ impl<'source> ConcatSourceChunks<'source> {
       } = child.chunks().stream(
         options,
         &mut |chunk, mapping| {
-          let line = mapping.generated_line + current_line_offset;
+          let line = mapping.generated_line + line_offset;
           let column = if mapping.generated_line == 1 {
-            mapping.generated_column + current_column_offset
+            mapping.generated_column + column_offset
           } else {
             mapping.generated_column
           };
-          if need_to_close_mapping {
+          if pending_close {
             if mapping.generated_line != 1 || mapping.generated_column != 0 {
-              output.emit(
-                None,
-                Mapping {
-                  generated_line: current_line_offset + 1,
-                  generated_column: current_column_offset,
-                  original: None,
-                },
-              );
+              output.emit(None, boundary);
             }
-            need_to_close_mapping = false;
+            pending_close = false;
           }
           let original = mapping.original.and_then(|mut original| {
-            original.source_index = *source_indices.borrow().get(&original.source_index)?;
+            original.source_index = *source_remap.borrow().get(&original.source_index)?;
             original.name_index = original
               .name_index
-              .and_then(|index| name_indices.borrow().get(&index).copied());
+              .and_then(|index| name_remap.borrow().get(&index).copied());
             Some(original)
           });
           last_mapping_line = if original.is_some() {
@@ -552,32 +556,24 @@ impl<'source> ConcatSourceChunks<'source> {
         },
         &mut add_source,
         &mut |i, name| {
-          name_indices.borrow_mut().insert(i, intern_name(name));
+          name_remap.borrow_mut().insert(i, intern_name(name));
         },
       );
-      if need_to_close_mapping && (generated_line != 1 || generated_column != 0) {
-        output.emit(
-          None,
-          Mapping {
-            generated_line: current_line_offset + 1,
-            generated_column: current_column_offset,
-            original: None,
-          },
-        );
-        need_to_close_mapping = false;
+      if pending_close && (generated_line != 1 || generated_column != 0) {
+        output.emit(None, boundary);
+        pending_close = false;
       }
       if generated_line > 1 {
-        current_column_offset = generated_column;
+        column_offset = generated_column;
       } else {
-        current_column_offset += generated_column;
+        column_offset += generated_column;
       }
-      need_to_close_mapping =
-        need_to_close_mapping || (options.final_source && last_mapping_line == generated_line);
-      current_line_offset += generated_line - 1;
+      pending_close |= options.final_source && last_mapping_line == generated_line;
+      line_offset += generated_line - 1;
     }
     GeneratedInfo {
-      generated_line: current_line_offset + 1,
-      generated_column: current_column_offset,
+      generated_line: line_offset + 1,
+      generated_column: column_offset,
     }
   }
 }

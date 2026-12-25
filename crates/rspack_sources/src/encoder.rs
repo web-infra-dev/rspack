@@ -2,7 +2,7 @@ use std::{mem::MaybeUninit, num::NonZeroUsize};
 
 use crate::{
   Mapping, SourceMap,
-  decoder::{MappingsDecoder, decode_first_name, visit_name_deltas},
+  decoder::{MappingsDecoder, decode_first_name_index, visit_name_indices},
 };
 
 const B64_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -94,14 +94,14 @@ pub fn create_encoder(columns: bool) -> MappingsEncoder {
 }
 
 pub(crate) struct FullMappingsEncoder {
-  state: FullMappingEnd,
+  state: FullEncoderState,
   mappings: Vec<u8>,
 }
 
 /// The encoder must resume at the last encoded position, which may be
 /// earlier than the end of the generated text.
 #[derive(Clone, Copy)]
-pub(crate) struct FullMappingEnd {
+pub(crate) struct FullEncoderState {
   pub(crate) generated_line: u32,
   pub(crate) generated_column: u32,
   original_line: u32,
@@ -113,7 +113,7 @@ pub(crate) struct FullMappingEnd {
   active_name: bool,
 }
 
-impl FullMappingEnd {
+impl FullEncoderState {
   fn record_first_name(&mut self, offset: usize) {
     if self.first_name_offset.is_none() {
       // A name always follows the four location fields.
@@ -133,34 +133,35 @@ fn uniform_index_offset(indices: &[u32]) -> Option<u32> {
 }
 
 impl FullMappingsEncoder {
-  pub(crate) fn mapping_end(&self) -> FullMappingEnd {
+  pub(crate) fn into_state(self) -> FullEncoderState {
     self.state
   }
 
-  pub(crate) fn starts_new_line(&self, line_offset: u32) -> bool {
+  pub(crate) fn can_append_at_line_offset(&self, line_offset: u32) -> bool {
     self.mappings.is_empty() || self.state.generated_line <= line_offset
   }
 
-  /// When both tables shift uniformly, only the first segment and first name
-  /// depend on the parent. The first name may be thousands of segments later.
+  /// A constant source offset preserves all position deltas after the first
+  /// segment. Names have their own delta base, independent of positions.
   pub(crate) fn append_cached_columns(
     &mut self,
-    mappings: &str,
-    state: &FullMappingEnd,
+    map: &SourceMap,
+    child: &FullEncoderState,
     line_offset: u32,
-    source_indices: &[u32],
-    name_indices: &[u32],
+    source_remap: &[u32],
+    name_remap: &[u32],
   ) {
-    debug_assert!(self.starts_new_line(line_offset));
+    debug_assert!(self.can_append_at_line_offset(line_offset));
+    let mappings = map.mappings();
     let decoder = MappingsDecoder::new(mappings);
-    let Some(source_offset) = uniform_index_offset(source_indices) else {
+    let Some(source_offset) = uniform_index_offset(source_remap) else {
       // Source deduplication can make adjacent original positions identical.
       decoder.for_each(|mut mapping| {
         mapping.generated_line += line_offset;
         if let Some(original) = &mut mapping.original {
-          original.source_index = source_indices[original.source_index as usize];
+          original.source_index = source_remap[original.source_index as usize];
           if let Some(index) = &mut original.name_index {
-            *index = name_indices[*index as usize];
+            *index = name_remap[*index as usize];
           }
         }
         self.encode(&mapping);
@@ -168,53 +169,65 @@ impl FullMappingsEncoder {
       return;
     };
 
-    let (mut first, suffix_start) = decoder.first_segment();
+    let (mut first, suffix_start) = decoder.decode_first_segment();
     first.generated_line += line_offset;
     let original = first
       .original
       .as_mut()
       .expect("full maps start with an original location");
     original.source_index += source_offset;
-    let mut local_name = original.name_index.unwrap_or_default();
-    original.name_index = original
-      .name_index
-      .map(|index| name_indices[index as usize]);
+    let local_name_index = original.name_index;
+    original.name_index = local_name_index.map(|index| name_remap[index as usize]);
     self.encode_segment(&first);
 
     let bytes = mappings.as_bytes();
-    let mut suffix = &bytes[suffix_start..];
-    if let Some(offset) = state.first_name_offset {
-      if uniform_index_offset(name_indices).is_none() {
-        // Only names moved non-uniformly. Copy positions and rewrite the fifth field.
-        let mut copied = 0;
-        visit_name_deltas(suffix, |start, end, delta| {
-          local_name = local_name.wrapping_add(delta);
-          self.mappings.extend_from_slice(&suffix[copied..start]);
-          self.encode_name(name_indices[local_name as usize]);
-          copied = end;
-        });
-        suffix = &suffix[copied..];
-      } else if offset.get() >= suffix_start {
-        // A name in the first segment was already relocated by encode_segment.
+    let suffix = &bytes[suffix_start..];
+    match child.first_name_offset {
+      Some(_) if uniform_index_offset(name_remap).is_none() => {
+        self.append_with_remapped_names(suffix, local_name_index.unwrap_or_default(), name_remap);
+      }
+      Some(offset) if offset.get() >= suffix_start => {
+        // The first name can occur long after the first segment.
         self
           .mappings
           .extend_from_slice(&bytes[suffix_start..offset.get()]);
-        let (index, rest) = decode_first_name(&bytes[offset.get()..]);
-        self.encode_name(name_indices[index as usize]);
-        suffix = rest;
+        let (index, rest) = decode_first_name_index(&bytes[offset.get()..]);
+        self.encode_name(name_remap[index as usize]);
+        self.mappings.extend_from_slice(rest);
       }
-      self.state.name_index = name_indices[state.name_index as usize];
+      // No names, or the first name was already relocated by encode_segment.
+      _ => self.mappings.extend_from_slice(suffix),
     }
-    self.mappings.extend_from_slice(suffix);
 
-    // An unnamed child leaves the parent's name delta base unchanged.
-    self.state = FullMappingEnd {
-      generated_line: line_offset + state.generated_line,
-      source_index: source_offset + state.source_index,
+    self.state = FullEncoderState {
+      generated_line: line_offset + child.generated_line,
+      source_index: source_offset + child.source_index,
       first_name_offset: self.state.first_name_offset,
-      name_index: self.state.name_index,
-      ..*state
+      // Unnamed children leave the parent's name delta base unchanged.
+      name_index: if child.first_name_offset.is_some() {
+        name_remap[child.name_index as usize]
+      } else {
+        self.state.name_index
+      },
+      ..*child
     };
+  }
+
+  fn append_with_remapped_names(
+    &mut self,
+    suffix: &[u8],
+    initial_name_index: u32,
+    name_remap: &[u32],
+  ) {
+    let mut copy_from = 0;
+    visit_name_indices(suffix, initial_name_index, |field, index| {
+      self
+        .mappings
+        .extend_from_slice(&suffix[copy_from..field.start]);
+      self.encode_name(name_remap[index as usize]);
+      copy_from = field.end;
+    });
+    self.mappings.extend_from_slice(&suffix[copy_from..]);
   }
 
   #[inline(always)]
@@ -228,7 +241,7 @@ impl FullMappingsEncoder {
 
   pub fn new() -> Self {
     Self {
-      state: FullMappingEnd {
+      state: FullEncoderState {
         generated_line: 1,
         generated_column: 0,
         original_line: 1,
@@ -277,12 +290,13 @@ impl FullMappingsEncoder {
   #[inline(always)]
   #[allow(unsafe_code)]
   pub(crate) fn encode_segment(&mut self, mapping: &Mapping) {
-    let write_comma = if self.state.generated_line < mapping.generated_line {
-      let count = (mapping.generated_line - self.state.generated_line) as usize;
+    let state = &mut self.state;
+    let write_comma = if state.generated_line < mapping.generated_line {
+      let count = (mapping.generated_line - state.generated_line) as usize;
       let new_len = self.mappings.len() + count;
       self.mappings.resize(new_len, b';');
-      self.state.generated_line = mapping.generated_line;
-      self.state.generated_column = 0;
+      state.generated_line = mapping.generated_line;
+      state.generated_column = 0;
       false
     } else {
       !self.mappings.is_empty()
@@ -297,52 +311,27 @@ impl FullMappingsEncoder {
       pos += 1;
     }
 
-    pos = encode_vlq_into(
-      spare,
-      pos,
-      mapping.generated_column,
-      self.state.generated_column,
-    );
-    self.state.generated_column = mapping.generated_column;
+    pos = encode_vlq_into(spare, pos, mapping.generated_column, state.generated_column);
+    state.generated_column = mapping.generated_column;
 
     if let Some(original) = &mapping.original {
-      self.state.active_mapping = true;
-      if original.source_index == self.state.source_index {
-        spare[pos].write(b'A');
-        pos += 1;
-      } else {
-        pos = encode_vlq_into(spare, pos, original.source_index, self.state.source_index);
-        self.state.source_index = original.source_index;
-      }
-      if original.original_line == self.state.original_line {
-        spare[pos].write(b'A');
-        pos += 1;
-      } else {
-        pos = encode_vlq_into(spare, pos, original.original_line, self.state.original_line);
-        self.state.original_line = original.original_line;
-      }
-      if original.original_column == self.state.original_column {
-        spare[pos].write(b'A');
-        pos += 1;
-      } else {
-        pos = encode_vlq_into(
-          spare,
-          pos,
-          original.original_column,
-          self.state.original_column,
-        );
-        self.state.original_column = original.original_column;
-      }
+      state.active_mapping = true;
+      pos = encode_vlq_into(spare, pos, original.source_index, state.source_index);
+      pos = encode_vlq_into(spare, pos, original.original_line, state.original_line);
+      pos = encode_vlq_into(spare, pos, original.original_column, state.original_column);
+      state.source_index = original.source_index;
+      state.original_line = original.original_line;
+      state.original_column = original.original_column;
       if let Some(name_index) = original.name_index {
-        self.state.record_first_name(base_len + pos);
-        pos = encode_vlq_into(spare, pos, name_index, self.state.name_index);
-        self.state.name_index = name_index;
-        self.state.active_name = true;
+        state.record_first_name(base_len + pos);
+        pos = encode_vlq_into(spare, pos, name_index, state.name_index);
+        state.name_index = name_index;
+        state.active_name = true;
       } else {
-        self.state.active_name = false;
+        state.active_name = false;
       }
     } else {
-      self.state.active_mapping = false;
+      state.active_mapping = false;
     }
 
     // SAFETY: `spare[..pos]` was initialized above via `MaybeUninit::write` and
