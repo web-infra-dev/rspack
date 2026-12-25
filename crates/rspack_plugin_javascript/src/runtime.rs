@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::{fmt::Write, sync::LazyLock};
 
 use rayon::prelude::*;
 use rspack_collections::IdentifierLinkedMap;
@@ -127,7 +127,7 @@ pub async fn render_chunk_modules(
           runtime_template,
           module_runtime_scope,
         )| async move {
-          render_module(
+          render_module_parts(
             compilation,
             chunk_ukey,
             module,
@@ -166,25 +166,115 @@ pub async fn render_chunk_modules(
   });
 
   let mut chunk_init_fragments = ChunkInitFragments::default();
-  let mut module_sources = Vec::with_capacity(module_code_array.len());
-  for (_, source, fragments) in module_code_array {
+  let mut builder = ModuleFactoriesBuilder::new();
+  for (_, module, fragments) in module_code_array {
     chunk_init_fragments.extend(fragments);
-    module_sources.push(source);
+    builder.add(module);
   }
-  let module_sources = module_sources
-    .into_par_iter()
-    .fold(ConcatSource::default, |mut output, source| {
-      output.add(source);
-      output
-    })
-    .collect::<Vec<ConcatSource>>();
 
-  let mut sources = ConcatSource::default();
-  sources.add(RawStringSource::from_static("{\n"));
-  sources.add(ConcatSource::new(module_sources));
-  sources.add(RawStringSource::from_static("\n}"));
+  Ok(Some((builder.finish(), chunk_init_fragments)))
+}
 
-  Ok(Some((sources.boxed(), chunk_init_fragments)))
+// Factory wrappers can stay as text until the module order is known. Hooks
+// that inspect or replace a wrapper still receive a complete source.
+enum RenderedModule {
+  Factory {
+    prefix: String,
+    body: BoxSource,
+    suffix: &'static str,
+  },
+  Source(BoxSource),
+}
+
+impl RenderedModule {
+  fn into_source(self) -> BoxSource {
+    match self {
+      Self::Source(source) => source,
+      Self::Factory {
+        prefix,
+        body,
+        suffix,
+      } => {
+        let mut source = ConcatSource::default();
+        source.add(RawStringSource::from(prefix));
+        source.add(body);
+        source.add(RawStringSource::from_static(suffix));
+        source.boxed()
+      }
+    }
+  }
+}
+
+struct ModuleFactoriesBuilder {
+  sources: ConcatSource,
+  pending: &'static str,
+  wrapped: Vec<BoxSource>,
+}
+
+impl ModuleFactoriesBuilder {
+  fn new() -> Self {
+    Self {
+      sources: ConcatSource::default(),
+      pending: "{\n",
+      wrapped: Vec::new(),
+    }
+  }
+
+  fn add(&mut self, module: RenderedModule) {
+    match module {
+      RenderedModule::Factory {
+        prefix,
+        body,
+        suffix,
+      } => {
+        self.flush_wrapped();
+        // Merge the previous closing delimiter and this prefix before boxing.
+        self
+          .sources
+          .add(RawStringSource::from(concat_string!(self.pending, prefix)));
+        self.sources.add(body);
+        self.pending = suffix;
+      }
+      RenderedModule::Source(source) => {
+        if !self.pending.is_empty() {
+          self.sources.add(RawStringSource::from_static(self.pending));
+          self.pending = "";
+        }
+        self.wrapped.push(source);
+      }
+    }
+  }
+
+  fn flush_wrapped(&mut self) {
+    if self.wrapped.is_empty() {
+      return;
+    }
+    // Plugin wrappers are already sources. Flatten them in parallel, keeping
+    // the sorted order and avoiding a temporary ConcatSource per small job.
+    let batches = std::mem::take(&mut self.wrapped)
+      .into_par_iter()
+      .with_min_len(32)
+      .fold(ConcatSource::default, |mut batch, source| {
+        batch.add(source);
+        batch
+      })
+      .collect::<Vec<_>>();
+    for batch in batches {
+      self.sources.add(batch);
+    }
+  }
+
+  fn finish(mut self) -> BoxSource {
+    self.flush_wrapped();
+    if self.pending.is_empty() {
+      self.sources.add(RawStringSource::from_static("\n}"));
+    } else {
+      self
+        .sources
+        .add(RawStringSource::from(concat_string!(self.pending, "\n}")));
+    }
+    self.sources.boxed()
+  }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -200,6 +290,38 @@ pub async fn render_module(
   runtime_template: &RuntimeCodeTemplate,
   module_runtime_scope: Option<&str>,
 ) -> Result<Option<(BoxSource, ChunkInitFragments)>> {
+  let Some((module, fragments)) = render_module_parts(
+    compilation,
+    chunk_ukey,
+    module,
+    all_strict,
+    factory,
+    render_preserved_asset_import_fragment,
+    output_path,
+    hooks,
+    runtime_template,
+    module_runtime_scope,
+  )
+  .await?
+  else {
+    return Ok(None);
+  };
+  Ok(Some((module.into_source(), fragments)))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn render_module_parts(
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  module: &dyn Module,
+  all_strict: bool,
+  factory: bool,
+  render_preserved_asset_import_fragment: bool,
+  output_path: &str,
+  hooks: &JavascriptModulesPluginHooks,
+  runtime_template: &RuntimeCodeTemplate,
+  module_runtime_scope: Option<&str>,
+) -> Result<Option<(RenderedModule, ChunkInitFragments)>> {
   let module_identifier = module.identifier();
   let chunk = compilation
     .build_chunk_graph_artifact
@@ -305,10 +427,9 @@ pub async fn render_module(
     .await?;
 
   let sources = if factory {
-    let mut sources = ConcatSource::default();
     let module_id = ChunkGraph::get_module_id(&compilation.module_ids_artifact, module_identifier)
-      .expect("should have module_id in render_module");
-    sources.add(RawStringSource::from(module_id.to_json()));
+      .expect("should have module_id in render_module")
+      .to_json();
 
     let mut post_module_container = {
       let runtime_requirements = ChunkGraph::get_module_runtime_requirements(
@@ -368,20 +489,25 @@ pub async fn render_module(
         ("", "")
       };
 
-      // Without wrapper hooks the module ID and container can share one source.
       let direct =
         hooks.render_module_container.is_empty() && hooks.render_module_package.is_empty();
-      let mut container_sources = if direct {
-        std::mem::take(&mut sources)
-      } else {
-        ConcatSource::default()
-      };
       let opening = if use_method_shorthand {
         "("
       } else {
         ": (function ("
       };
-      let container_prefix = concat_string!(
+      let suffix = if use_method_shorthand {
+        "\n\n},\n"
+      } else {
+        "\n\n}),\n"
+      };
+      let strict = if module.build_info().strict && !all_strict {
+        "\"use strict\";\n"
+      } else {
+        ""
+      };
+      let mut container_prefix = concat_string!(
+        if direct { module_id.as_str() } else { "" },
         opening,
         module_prefix,
         module_argument,
@@ -389,12 +515,9 @@ pub async fn render_module(
         exports_argument,
         require_prefix,
         require_argument,
-        ") {\n"
+        ") {\n",
+        strict,
       );
-      container_sources.add(RawStringSource::from(container_prefix));
-      if module.build_info().strict && !all_strict {
-        container_sources.add(RawStringSource::from_static("\"use strict\";\n"));
-      }
       if need_require
         && runtime_template.render_mode() == RuntimeGlobalsRenderMode::RspackContext
         && compilation
@@ -409,7 +532,7 @@ pub async fn render_module(
           .rspack_context_property_name()
           .expect("Rspack namespace helper");
         // A webpack interceptor can call the original factory with a replacement loader.
-        container_sources.add(RawStringSource::from(format!(
+        write!(container_prefix,
           r#"if (typeof {scope} === "function") {scope} = (function(require) {{
   var context = Object.create(require, {{
     r: {{ configurable: true, value: require }},
@@ -422,24 +545,18 @@ pub async fn render_module(
   }}) : context;
 }})({scope});
 "#
-        )));
+        ).expect("writing to a String cannot fail");
       }
-      container_sources.add(render_source.source);
-
-      if use_method_shorthand {
-        container_sources.add(RawStringSource::from_static("\n\n},\n"));
-      } else {
-        container_sources.add(RawStringSource::from_static("\n\n}),\n"));
-      }
-
+      let container = RenderedModule::Factory {
+        prefix: container_prefix,
+        body: render_source.source,
+        suffix,
+      };
       if direct {
-        return Ok(Some((
-          container_sources.boxed(),
-          module_chunk_init_fragments,
-        )));
+        return Ok(Some((container, module_chunk_init_fragments)));
       }
       RenderSource {
-        source: container_sources.boxed(),
+        source: container.into_source(),
       }
     };
 
@@ -469,6 +586,8 @@ pub async fn render_module(
       )
       .await?;
 
+    let mut sources = ConcatSource::default();
+    sources.add(RawStringSource::from(module_id));
     sources.add(post_module_package.source);
     sources.boxed()
   } else {
@@ -487,7 +606,10 @@ pub async fn render_module(
     render_source.source
   };
 
-  Ok(Some((sources, module_chunk_init_fragments)))
+  Ok(Some((
+    RenderedModule::Source(sources),
+    module_chunk_init_fragments,
+  )))
 }
 
 pub async fn render_chunk_runtime_modules(
