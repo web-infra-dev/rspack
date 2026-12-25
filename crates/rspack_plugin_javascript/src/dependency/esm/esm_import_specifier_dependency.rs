@@ -23,8 +23,8 @@ use rspack_util::{concat_string, json_stringify_str};
 use rustc_hash::FxHashSet;
 use smallvec::smallvec;
 
-use super::{
-  esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
+use super::esm_import_dependency::{
+  apply_active_esm_import, esm_import_dependency_get_linking_error,
 };
 use crate::{
   Atom, connection_active_inline_value_for_esm_import_specifier, connection_active_used_by_exports,
@@ -580,7 +580,8 @@ impl ESMImportSpecifierDependencyTemplate {
       }
     } else {
       let mg = code_generatable_context.compilation.get_module_graph();
-      let target_module = mg.get_module_by_dependency_id(&dep.id);
+      let target_module =
+        connection.and_then(|con| mg.module_by_identifier(con.module_identifier()));
       let import_var = code_generatable_context.compilation.get_import_var(
         code_generatable_context.module.identifier(),
         target_module,
@@ -589,13 +590,17 @@ impl ESMImportSpecifierDependencyTemplate {
         code_generatable_context.runtime,
       );
       let this_free = dep.is_this_free_call(ids, code_generatable_context.compilation);
-      esm_import_dependency_apply(
-        dep,
-        dep.source_order,
-        dep.phase,
-        Some(&import_var),
-        code_generatable_context,
-      );
+      if target_active {
+        apply_active_esm_import(
+          dep,
+          dep.source_order,
+          dep.phase,
+          Some(&import_var),
+          connection,
+          target_module,
+          code_generatable_context,
+        );
+      }
       let TemplateContext {
         compilation,
         module,
