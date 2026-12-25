@@ -1,15 +1,12 @@
-use std::{
-  borrow::Cow,
-  sync::{Arc, LazyLock, OnceLock},
-};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use regex::Regex;
 use rspack_core::{
   AsyncDependenciesBlock, BuildMetaExportsType, COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY,
-  ChunkGraph, CollectedTypeScriptInfo, Compilation, DependenciesBlock, Dependency, GenerateContext,
-  Module, ModuleArgument, ModuleCodeTemplate, ModuleGraph, ModuleType, ParseContext, ParseResult,
-  ParserAndGenerator, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable,
-  SideEffectsBailoutItem, SourceType, TemplateContext, TemplateReplaceSource,
+  ChunkGraph, CollectedTypeScriptInfo, Compilation, ConcatenationBailout, DependenciesBlock,
+  Dependency, GenerateContext, Module, ModuleArgument, ModuleCodeTemplate, ModuleGraph, ModuleType,
+  ParseContext, ParseResult, ParserAndGenerator, RuntimeGlobals, RuntimeGlobalsRenderMode,
+  RuntimeVariable, SideEffectsBailoutItem, SourceType, TemplateContext, TemplateReplaceSource,
   diagnostics::map_box_diagnostics_to_module_parse_diagnostics,
   remove_bom, render_init_fragments,
   rspack_sources::{BoxSource, ReplaceSource, Source, SourceExt},
@@ -154,7 +151,7 @@ impl JavaScriptParserAndGenerator {
     &self,
     module: &dyn rspack_core::Module,
     allow_empty_commonjs: bool,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     // https://github.com/webpack/webpack/blob/b9fb99c63ca433b24233e0bbc9ce336b47872c08/lib/javascript/JavascriptGenerator.js#L65-L74
     // Only ESM eligibility may be skipped for a validated empty CommonJS candidate.
     // All other bailouts stay on the ordinary concatenation path.
@@ -166,14 +163,14 @@ impl JavaScriptParserAndGenerator {
           .iter()
           .any(|dep| dep.as_any().is::<ESMCompatibilityDependency>()))
     {
-      return Some("Module is not an ECMAScript module".into());
+      return Some(ConcatenationBailout::NotEsModule);
     }
 
     module
       .build_info()
       .module_concatenation_bailout
-      .as_ref()
-      .map(|reason| reason.message(module.identifier()))
+      .clone()
+      .map(ConcatenationBailout::Build)
   }
 
   pub fn add_parser_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {
@@ -502,7 +499,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     module: &dyn rspack_core::Module,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     self.concatenation_bailout_reason(module, false)
   }
 }
