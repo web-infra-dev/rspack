@@ -732,6 +732,8 @@ export default {
 
 控制是否在模板渲染和标签注入后压缩生成的 HTML。显式配置的值优先于根据构建模式得到的默认值。
 
+启用压缩后，插件会使用 Lightning CSS 压缩 `<style>` 标签和 `style` 属性中的 CSS，以及 `media` 属性中的媒体查询。
+
 ```js
 new rspack.HtmlRspackPlugin({
   minify: false,
