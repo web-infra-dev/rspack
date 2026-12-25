@@ -7,8 +7,8 @@ use rspack_collections::IdentifierMap;
 use rspack_core::{
   AssetInfo, BoxModule, Chunk, ChunkGraph, ChunkKind, ChunkUkey, Compilation,
   CompilationContentHash, CompilationId, CompilationParams, CompilationRenderManifest,
-  CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssExportType,
-  DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
+  CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssConditionalImportKey,
+  CssExportType, DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
   ModuleRuleEffect, ModuleType, NormalModule, NormalModuleCreateData,
   NormalModuleFactoryCreateModuleClass, ParserAndGenerator, PathData, Plugin, PublicPath,
   RenderManifestEntry, RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
@@ -345,8 +345,14 @@ fn create_module_class(
       ));
     }
 
+    let ancestor_key = CssConditionalImportKey {
+      request: data.request.as_str().into(),
+      module_type: data.module_type,
+      layer: data.layer.as_deref().map(Box::from),
+      export_type: effective_export_type,
+    };
     let conditional_import_ancestors = if let Some(ancestors) = &incoming_ancestors
-      && let Some(&ancestor_depth) = ancestors.get(data.request.as_str())
+      && let Some(&ancestor_depth) = ancestors.get(&ancestor_key)
     {
       if condition_depth > ancestor_depth {
         return Err(error!(
@@ -357,7 +363,7 @@ fn create_module_class(
       Some(Arc::clone(ancestors))
     } else {
       let mut next_ancestors = incoming_ancestors.map_or_default(Arc::unwrap_or_clone);
-      next_ancestors.insert(data.request.as_str().into(), condition_depth);
+      next_ancestors.insert(ancestor_key, condition_depth);
       Some(Arc::new(next_ancestors))
     };
 

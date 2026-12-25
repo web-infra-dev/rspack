@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use once_cell::sync::OnceCell;
 use rspack_core::{
-  BoxDependency, ConstDependency, CssAutoOrModuleParserOptions, CssExportType, CssExports,
-  CssExportsConvention, CssLayer, CssLocalNames, CssModuleGeneratorOptions,
-  CssModuleRenderCondition, CssParserImport, CssParserImportContext, Dependency,
-  DependencyCodeGenerationRef, DependencyId, DependencyRange, ModuleType, ParseContext,
+  BoxDependency, ConstDependency, CssAutoOrModuleParserOptions, CssConditionalImportAncestors,
+  CssExportType, CssExports, CssExportsConvention, CssLayer, CssLocalNames,
+  CssModuleGeneratorOptions, CssModuleRenderCondition, CssParserImport, CssParserImportContext,
+  Dependency, DependencyCodeGenerationRef, DependencyId, DependencyRange, ModuleType, ParseContext,
   ParseResult, ResourceData, StaticExportsDependency, StaticExportsSpec,
   diagnostics::map_box_diagnostics_to_module_parse_diagnostics, remove_bom, rspack_sources::Source,
   topological_sort,
@@ -90,7 +90,7 @@ pub(super) struct CssModuleParser<'context> {
   // checks can ignore `NotPure` warnings for selectors already localized here.
   scoped_view_transition_selector_ranges: Vec<css_module_lexer::Range>,
   local_ident_options: OnceCell<LocalIdentOptions<'context>>,
-  conditional_import_ancestors: Option<Arc<FxHashMap<Box<str>, usize>>>,
+  conditional_import_ancestors: Option<Arc<CssConditionalImportAncestors>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

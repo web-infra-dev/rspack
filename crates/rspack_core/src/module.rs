@@ -418,6 +418,22 @@ pub fn push_css_module_identifier_part(identifier: &mut String, value: &str) {
   identifier.push_str(value);
 }
 
+/// Condition-independent identity of a CSS module used to detect circular
+/// conditional `@import` chains without conflating distinct layers, module
+/// types, or export types.
+///
+/// Implements `Clone` so branching conditional `@import` chains can
+/// copy-on-write clone the ancestor map via `Arc::unwrap_or_clone`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CssConditionalImportKey {
+  pub request: Box<str>,
+  pub module_type: ModuleType,
+  pub layer: Option<Box<str>>,
+  pub export_type: Option<CssExportType>,
+}
+
+pub type CssConditionalImportAncestors = HashMap<CssConditionalImportKey, usize>;
+
 #[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct CssBuildInfo {
@@ -435,11 +451,11 @@ pub struct CssBuildInfo {
   /// Rspack stores inherited conditions from outermost to innermost
   pub inherited_render_conditions: Vec<CssModuleRenderCondition>,
   pub render_condition: CssModuleRenderCondition,
-  /// Ancestor CSS module requests and their condition depths along the current
+  /// Ancestor CSS modules and their condition depths along the current
   /// conditional `@import` chain. Used only for cycle detection during module
   /// graph building; excluded from hashing and cache persistence.
   #[cacheable(with=Skip)]
-  pub conditional_import_ancestors: Option<Arc<HashMap<Box<str>, usize>>>,
+  pub conditional_import_ancestors: Option<Arc<CssConditionalImportAncestors>>,
 }
 
 impl CssBuildInfo {
