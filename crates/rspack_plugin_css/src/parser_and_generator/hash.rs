@@ -7,7 +7,9 @@ use rspack_intern::Atom;
 use crate::{
   css_exports::{css_export_name, find_export},
   dependency::{CssIcssImportDependency, CssImportDependency},
-  parser_and_generator::walker::{CssExportRequirements, CssModuleGraphSink, CssModuleGraphWalker},
+  parser_and_generator::walker::{
+    CssExportRequirements, CssImportVisit, CssModuleGraphSink, CssModuleGraphWalker,
+  },
   utils::css_module_export_type,
 };
 
@@ -106,7 +108,11 @@ impl<'g> CssModuleGraphSink<'g> for CssHashSink<'_> {
     _dependency: &'g CssImportDependency,
     module: &'g dyn Module,
     _include_import_sources: bool,
-  ) -> Result<Option<Self::State>> {
-    Ok(self.visit_module(module).then_some(()))
+  ) -> Result<CssImportVisit<Self::State>> {
+    Ok(if self.visit_module(module) {
+      CssImportVisit::Enter(())
+    } else {
+      CssImportVisit::Skip
+    })
   }
 }

@@ -1,4 +1,5 @@
 import * as entry from "./entry.css";
+import * as repeated from "./repeated.css";
 
 function getCssChunks() {
 	if (EXPORT_TYPE === "style") {
@@ -61,4 +62,18 @@ it("should keep each inlined anonymous @import layer and its descendants in one 
 			/@media print\s*\{\s*@layer\s*\{\s*\.shared\s*\{[^}]*\}\s*\.layer-b\s*\{[^}]*\}\s*\}\s*\.print-outer\s*\{[^}]*\}\s*\}/
 		);
 	}
+});
+
+it("should preserve repeated anonymous @import layer occurrences in order", () => {
+	if (EXPORT_TYPE === "style") {
+		return;
+	}
+	const css =
+		EXPORT_TYPE === "css-style-sheet"
+			? repeated["default"]._cssText
+			: repeated["default"];
+	expect(css.match(/@layer\s*\{/g)).toHaveLength(3);
+	expect(css).toMatch(
+		/@layer\s*\{\s*\.shared\s*\{[^}]*\}\s*@media print\s*\{\s*\.nested-print\s*\{[^}]*\}\s*\}\s*\.layer-a\s*\{[^}]*\}\s*\}\s*@layer\s*\{\s*\.shared\s*\{[^}]*\}\s*\.layer-b\s*\{[^}]*\}\s*\}\s*@layer\s*\{\s*\.shared\s*\{[^}]*\}\s*@media print\s*\{\s*\.nested-print\s*\{[^}]*\}\s*\}\s*\.layer-a\s*\{[^}]*\}\s*\}/
+	);
 });

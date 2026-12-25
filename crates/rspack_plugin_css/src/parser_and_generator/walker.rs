@@ -1,7 +1,7 @@
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  Compilation, CssExportType, DependenciesBlock, Dependency, DependencyId, DependencyType, Module,
-  ModuleIdentifier, sort_by_source_order,
+  Compilation, CssExportType, CssLayer, DependenciesBlock, Dependency, DependencyId,
+  DependencyType, Module, ModuleIdentifier, sort_by_source_order,
 };
 use rspack_error::Result;
 use rustc_hash::FxHashSet;
@@ -19,10 +19,19 @@ pub(super) struct CssExportRequirements {
   pub js: bool,
 }
 
+pub(super) enum CssImportVisit<S> {
+  /// Do not recurse into the imported module's dependencies.
+  Skip,
+  /// Recurse into the imported module's dependencies in the current dedup scope
+  /// (or a fresh isolated scope when the edge opens an anonymous `@layer`).
+  Enter(S),
+}
+
 pub(super) struct CssModuleGraphWalker<'g> {
   compilation: &'g Compilation,
   active_exports: FxHashSet<DependencyId>,
   active_imports: IdentifierSet,
+  visited_import_scopes: Vec<IdentifierSet>,
 }
 
 impl<'g> CssModuleGraphWalker<'g> {
@@ -31,7 +40,31 @@ impl<'g> CssModuleGraphWalker<'g> {
       compilation,
       active_exports: Default::default(),
       active_imports: Default::default(),
+      visited_import_scopes: vec![IdentifierSet::default()],
     }
+  }
+
+  fn is_import_visited(&self, id: &ModuleIdentifier) -> bool {
+    self
+      .visited_import_scopes
+      .last()
+      .is_some_and(|scope| scope.contains(id))
+  }
+
+  fn mark_import_visited(&mut self, id: ModuleIdentifier) {
+    self
+      .visited_import_scopes
+      .last_mut()
+      .expect("walker should always have a root import scope")
+      .insert(id);
+  }
+
+  fn push_import_scope(&mut self) {
+    self.visited_import_scopes.push(IdentifierSet::default());
+  }
+
+  fn pop_import_scope(&mut self) {
+    self.visited_import_scopes.pop();
   }
 
   pub(super) fn visit_css_export_dependency<S: CssModuleGraphSink<'g>>(
@@ -131,9 +164,9 @@ impl<'g> CssModuleGraphWalker<'g> {
   }
 
   /// Visit source imports in source order (respecting topological `composes`
-  /// order when present). The sink controls global dedup and whether an import
-  /// is embedded; recursively embedded CSS includes its own source imports
-  /// before the sink consumes its output.
+  /// order when present). The walker handles scoped import deduplication
+  /// (isolating anonymous `@layer` subtrees), while the sink decides whether
+  /// each import is skipped or entered.
   pub(super) fn walk_css_imports<S: CssModuleGraphSink<'g>>(
     &mut self,
     sink: &mut S,
@@ -144,9 +177,45 @@ impl<'g> CssModuleGraphWalker<'g> {
     if !self.active_imports.insert(root) {
       return Ok(());
     }
+    self.mark_import_visited(root);
     let result = self.walk_css_import_dependencies(sink, module, include_import_sources);
     self.active_imports.remove(&root);
     result
+  }
+
+  /// Walk a module's imports in a fresh isolated dedup scope so traverse-only
+  /// visits (e.g. collecting transitive `exportType: "style"` requires via
+  /// ICSS imports) do not suppress later embedding of the same modules.
+  pub(super) fn walk_css_imports_in_isolated_scope<S: CssModuleGraphSink<'g>>(
+    &mut self,
+    sink: &mut S,
+    module: &dyn Module,
+    include_import_sources: bool,
+  ) -> Result<()> {
+    self.push_import_scope();
+    let result = self.walk_css_imports(sink, module, include_import_sources);
+    self.pop_import_scope();
+    result
+  }
+
+  fn walk_entered_import<S: CssModuleGraphSink<'g>>(
+    &mut self,
+    sink: &mut S,
+    dependency: &'g CssImportDependency,
+    module: &'g dyn Module,
+    state: S::State,
+    anonymous_layer: bool,
+  ) -> Result<()> {
+    if anonymous_layer {
+      self.push_import_scope();
+      self.mark_import_visited(module.identifier());
+    }
+    let result = self.walk_css_import_dependencies(sink, module, true);
+    if anonymous_layer {
+      self.pop_import_scope();
+    }
+    result?;
+    sink.leave_import(dependency, module, state)
   }
 
   fn walk_css_import_dependencies<S: CssModuleGraphSink<'g>>(
@@ -191,16 +260,29 @@ impl<'g> CssModuleGraphWalker<'g> {
             continue;
           };
           let identifier = module.identifier();
-          if !self.active_imports.insert(identifier) {
+          // Each anonymous `@import ... layer;` opens a fresh cascade layer, so
+          // repeated occurrences in the same parent must not be deduplicated
+          // against earlier siblings; `active_imports` still breaks cycles.
+          let anonymous_layer = dependency.render_condition().layer == Some(CssLayer::Anonymous);
+          if (!anonymous_layer && self.is_import_visited(&identifier))
+            || !self.active_imports.insert(identifier)
+          {
             continue;
           }
-          let result = if let Some(state) =
-            sink.enter_import(self, dependency, module, include_import_sources)?
-          {
-            self.walk_css_import_dependencies(sink, module, true)?;
-            sink.leave_import(dependency, module, state)
-          } else {
-            Ok(())
+          let result = match sink.enter_import(self, dependency, module, include_import_sources) {
+            Ok(CssImportVisit::Skip) => {
+              if !anonymous_layer {
+                self.mark_import_visited(identifier);
+              }
+              Ok(())
+            }
+            Ok(CssImportVisit::Enter(state)) => {
+              if !anonymous_layer {
+                self.mark_import_visited(identifier);
+              }
+              self.walk_entered_import(sink, dependency, module, state, anonymous_layer)
+            }
+            Err(err) => Err(err),
           };
           self.active_imports.remove(&identifier);
           result?;
@@ -259,8 +341,8 @@ pub(super) trait CssModuleGraphSink<'g>: Send {
     _dependency: &'g CssImportDependency,
     _module: &'g dyn Module,
     _include_import_sources: bool,
-  ) -> Result<Option<Self::State>> {
-    Ok(None)
+  ) -> Result<CssImportVisit<Self::State>> {
+    Ok(CssImportVisit::Skip)
   }
   fn leave_import(
     &mut self,
