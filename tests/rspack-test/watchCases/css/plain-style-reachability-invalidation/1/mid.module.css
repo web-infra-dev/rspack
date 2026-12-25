@@ -1,0 +1,4 @@
+.mid {
+  composes: leaf from "./leaf.module.css";
+  color: coral;
+}

@@ -16,8 +16,9 @@ use rspack_core::{
   BuildInfo, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, CodeGenerationDataItem,
   Compilation, ConcatenationBailout, CssAutoOrModuleParserOptions, CssBuildInfo, CssExportType,
   DependenciesBlock, DependencyType, ExportsInfoArtifact, GenerateContext, GeneratorOptions,
-  Module, ModuleGraph, ModuleIdentifier, NO_SOURCE_TYPE_LIST, NormalModule, ParseContext,
-  ParseResult, ParserAndGenerator, ParserOptions, RuntimeSpec, SourceType, UsageState,
+  Module, ModuleGraph, ModuleIdentifier, ModuleType, NO_SOURCE_TYPE_LIST, NormalModule,
+  ParseContext, ParseResult, ParserAndGenerator, ParserOptions, RuntimeSpec, SourceType,
+  UsageState,
   rspack_sources::{BoxSource, Source},
 };
 use rspack_error::{Result, TWithDiagnosticArray};
@@ -90,12 +91,10 @@ impl CssParserAndGenerator {
   }
 }
 
-fn is_css_module(module_type: &rspack_core::ModuleType, resource_path: Option<&str>) -> bool {
+fn is_css_module(module_type: &ModuleType, resource_path: Option<&str>) -> bool {
   match module_type {
-    rspack_core::ModuleType::CssModule => true,
-    rspack_core::ModuleType::CssAuto => {
-      resource_path.is_some_and(|path| REGEX_IS_MODULES.is_match(path))
-    }
+    ModuleType::CssModule => true,
+    ModuleType::CssAuto => resource_path.is_some_and(|path| REGEX_IS_MODULES.is_match(path)),
     _ => false,
   }
 }
@@ -152,6 +151,43 @@ pub fn get_used_exports<'a>(
   )
 }
 
+fn collect_css_style_reachable_modules(module_graph: &ModuleGraph) -> IdentifierSet {
+  let mut reachable = IdentifierSet::default();
+  let mut stack = Vec::new();
+  for (module_id, module) in module_graph.modules() {
+    if matches!(
+      module.module_type(),
+      ModuleType::Css | ModuleType::CssAuto | ModuleType::CssModule | ModuleType::CssGlobal
+    ) && css_module_export_type(module.as_ref()) == Some(CssExportType::Style)
+    {
+      reachable.insert(*module_id);
+      stack.push(*module_id);
+    }
+  }
+  while let Some(current_id) = stack.pop() {
+    for conn in module_graph.get_incoming_connections(&current_id) {
+      let Some(origin_id) = conn.original_module_identifier else {
+        continue;
+      };
+      let dep = module_graph.dependency_by_id(&conn.dependency_id);
+      if !matches!(
+        dep.dependency_type(),
+        DependencyType::CssImport | DependencyType::CssIcssImport
+      ) {
+        continue;
+      }
+      if module_graph
+        .module_by_identifier(&origin_id)
+        .is_some_and(|module| module.build_info().css.is_some())
+        && reachable.insert(origin_id)
+      {
+        stack.push(origin_id);
+      }
+    }
+  }
+  reachable
+}
+
 fn has_reachable_style_export_type(module: &dyn Module, module_graph: &ModuleGraph) -> bool {
   let has_css_deps = module.get_dependencies().iter().any(|dep| {
     matches!(
@@ -162,32 +198,9 @@ fn has_reachable_style_export_type(module: &dyn Module, module_graph: &ModuleGra
   if !has_css_deps {
     return false;
   }
-  let mut visited = IdentifierSet::default();
-  let mut stack = vec![module.identifier()];
-  visited.insert(module.identifier());
-  while let Some(current_id) = stack.pop() {
-    let Some(current) = module_graph.module_by_identifier(&current_id) else {
-      continue;
-    };
-    for dep in current.get_dependencies() {
-      if !matches!(
-        dep.dependency_type(),
-        DependencyType::CssImport | DependencyType::CssIcssImport
-      ) {
-        continue;
-      }
-      let Some(target) = module_graph.get_module_by_dependency_id(dep.id()) else {
-        continue;
-      };
-      if css_module_export_type(target.as_ref()) == Some(CssExportType::Style) {
-        return true;
-      }
-      if target.build_info().css.is_some() && visited.insert(target.identifier()) {
-        stack.push(target.identifier());
-      }
-    }
-  }
-  false
+  module_graph
+    .get_or_init_css_style_reachable_modules(collect_css_style_reachable_modules)
+    .contains(&module.identifier())
 }
 
 #[cacheable]

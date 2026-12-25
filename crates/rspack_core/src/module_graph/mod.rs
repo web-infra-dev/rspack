@@ -1,11 +1,15 @@
 pub mod internal;
 pub mod rollback;
 
-use std::{hash::BuildHasherDefault, num::NonZeroU32, sync::Arc};
+use std::{
+  hash::BuildHasherDefault,
+  num::NonZeroU32,
+  sync::{Arc, OnceLock},
+};
 
 use internal::try_get_module_graph_module_mut_by_identifier;
 use rayon::prelude::*;
-use rspack_collections::{IdentifierHasher, IdentifierMap};
+use rspack_collections::{IdentifierHasher, IdentifierMap, IdentifierSet};
 use rspack_error::Result;
 use rspack_intern::Atom;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
@@ -205,15 +209,29 @@ impl ModuleGraphData {
 #[derive(Debug, Default)]
 pub struct ModuleGraph {
   pub(super) inner: ModuleGraphData,
+  css_style_reachable_modules: OnceLock<IdentifierSet>,
 }
 
 impl ModuleGraph {
+  #[inline]
+  fn invalidate_derived_caches(&mut self) {
+    self.css_style_reachable_modules.take();
+  }
+
+  pub fn get_or_init_css_style_reachable_modules(
+    &self,
+    init: impl FnOnce(&ModuleGraph) -> IdentifierSet,
+  ) -> &IdentifierSet {
+    self.css_style_reachable_modules.get_or_init(|| init(self))
+  }
+
   // checkpoint
   pub fn checkpoint(&mut self) {
     self.inner.checkpoint()
   }
   // reset to last checkpoint
   pub fn reset(&mut self) {
+    self.invalidate_derived_caches();
     self.inner.recover()
   }
 
@@ -376,6 +394,7 @@ impl ModuleGraph {
     dep_id: &DependencyId,
     force: bool,
   ) -> Option<BuildDependency> {
+    self.invalidate_derived_caches();
     let original_module_identifier = self.get_parent_module(dep_id).copied();
     let module_identifier = self.module_identifier_by_dependency_id(dep_id).copied();
     let parent_block = self.get_parent_block(dep_id);
@@ -433,6 +452,7 @@ impl ModuleGraph {
   }
 
   pub fn revoke_module(&mut self, module_id: &ModuleIdentifier) -> Vec<BuildDependency> {
+    self.invalidate_derived_caches();
     let mut blocks = self
       .module_by_identifier(module_id)
       .map_or_default(|m| m.get_block_ids().copied().collect::<Vec<_>>());
@@ -523,6 +543,7 @@ impl ModuleGraph {
     if old_module == new_module {
       return;
     }
+    self.invalidate_derived_caches();
 
     // Outgoing connections
     let outgoing_connections = self
@@ -605,6 +626,7 @@ impl ModuleGraph {
   }
 
   pub fn add_module(&mut self, module: ModuleRef) {
+    self.invalidate_derived_caches();
     self.inner.modules.insert(module.identifier(), module);
   }
 
@@ -679,6 +701,7 @@ impl ModuleGraph {
   }
 
   pub(crate) fn add_dependency_ref(&mut self, dependency: DependencyRef) {
+    self.invalidate_derived_caches();
     self.inner.dependencies.insert(*dependency.id(), dependency);
   }
 
@@ -743,6 +766,7 @@ impl ModuleGraph {
   }
 
   fn insert_connection(&mut self, connection: ModuleGraphConnection) {
+    self.invalidate_derived_caches();
     let module_id = *connection.module_identifier();
     let origin_module_id = connection.original_module_identifier;
     let connection_id = connection.id;
@@ -919,6 +943,7 @@ impl ModuleGraph {
     if connection_ids.is_empty() {
       return;
     }
+    self.invalidate_derived_caches();
     let start_id: u32 = self
       .inner
       .connections
@@ -975,6 +1000,7 @@ impl ModuleGraph {
       }
       return;
     }
+    self.invalidate_derived_caches();
     let start_id = *self.next_connection_id();
     let end_id = start_id
       .checked_add(u32::try_from(len).expect("too many connections to copy"))
@@ -1049,6 +1075,7 @@ impl ModuleGraph {
     dependency_id: &DependencyId,
   ) -> Option<&mut ModuleGraphConnection> {
     let connection_id = self.primary_connection_id(dependency_id)?;
+    self.invalidate_derived_caches();
     self.connection_by_id_mut(&connection_id)
   }
 
@@ -1275,6 +1302,7 @@ impl ModuleGraph {
     &mut self,
     tasks: impl IntoIterator<Item = (ModuleGraphConnectionId, ModuleIdentifier)>,
   ) {
+    self.invalidate_derived_caches();
     for (connection_id, original_module_identifier) in tasks {
       self
         .connection_by_id_mut(&connection_id)
@@ -1287,6 +1315,7 @@ impl ModuleGraph {
     &mut self,
     tasks: impl IntoIterator<Item = (ModuleGraphConnectionId, ModuleIdentifier)>,
   ) {
+    self.invalidate_derived_caches();
     for (connection_id, module_identifier) in tasks {
       self
         .connection_by_id_mut(&connection_id)
@@ -1303,6 +1332,7 @@ impl ModuleGraph {
     &mut self,
     tasks: impl IntoIterator<Item = (ModuleIdentifier, ModuleIdentifier, T, T)>,
   ) {
+    self.invalidate_derived_caches();
     for (from, to, outgoings, incomings) in tasks {
       if from == to {
         continue;
