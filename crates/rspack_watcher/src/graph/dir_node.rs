@@ -63,6 +63,12 @@ pub(crate) struct ActiveStat {
   pub(crate) next_flags: LiveStatFlags,
 }
 
+impl ActiveStat {
+  pub(crate) fn has_pending_explicit_remove(self) -> bool {
+    self.in_flight_explicit_remove || (self.recheck && self.next_flags.explicit_remove)
+  }
+}
+
 /// Single-directory autonomous node in `WatcherEngine`'s graph.
 /// Owns only direct child records and edge IDs (never touches other `DirNode`s).
 pub(crate) struct DirNode {
@@ -143,14 +149,14 @@ impl DirNode {
   }
 
   pub(crate) fn has_pending_explicit_remove(&self, norm_entry: &InternedPath) -> bool {
-    let is_pending = |stat: &ActiveStat| {
-      stat.in_flight_explicit_remove || (stat.recheck && stat.next_flags.explicit_remove)
-    };
-    self.active_stats.get(norm_entry).is_some_and(is_pending)
+    self
+      .active_stats
+      .get(norm_entry)
+      .is_some_and(|stat| stat.has_pending_explicit_remove())
       || self
         .active_stats
         .iter()
-        .any(|(k, stat)| normalize_dir_path(k) == *norm_entry && is_pending(stat))
+        .any(|(k, stat)| normalize_dir_path(k) == *norm_entry && stat.has_pending_explicit_remove())
   }
 
   pub(crate) fn descends(&self) -> bool {

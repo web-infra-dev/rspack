@@ -539,6 +539,7 @@ impl WatcherEngine {
     let mut touched_self_seen: FxHashSet<DirId> = FxHashSet::default();
     let mut touched_entries = Vec::new();
     let mut touched_entries_seen = InternedPathSet::default();
+    let mut orphaned_explicit_removes = InternedPathSet::default();
 
     while !stack.is_empty() {
       let batch = std::mem::take(&mut stack);
@@ -605,7 +606,7 @@ impl WatcherEngine {
           continue;
         };
         if dw.refs == 0 {
-          self.teardown_dir(dir_id, &mut stack);
+          self.teardown_dir(dir_id, &mut stack, &mut orphaned_explicit_removes);
         } else {
           let effects = dw.recompute_nesting(&self.subs, self.follow_symlinks);
           self.collect_effects_into_stack(effects, &mut stack);
@@ -613,6 +614,9 @@ impl WatcherEngine {
       }
       touched_dirs.clear();
       touched_dirs_seen.clear();
+    }
+    if !self.closed && !orphaned_explicit_removes.is_empty() {
+      self.handoff_orphaned_explicit_removes(orphaned_explicit_removes);
     }
   }
 
@@ -660,13 +664,23 @@ impl WatcherEngine {
     }
   }
 
-  fn teardown_dir(&mut self, dir_id: DirId, close_stack: &mut Vec<SubId>) {
+  fn teardown_dir(
+    &mut self,
+    dir_id: DirId,
+    close_stack: &mut Vec<SubId>,
+    orphaned_explicit_removes: &mut InternedPathSet,
+  ) {
     let Some(mut dw) = self.dirs.remove(dir_id) else {
       return;
     };
     self.dir_by_path.remove(&dw.path);
     if self.unreadable_dirs.remove(&dir_id) {
       self.remove_unreadable_parent(dir_id, &dw.path);
+    }
+    for (entry_path, stat) in dw.active_stats.drain() {
+      if stat.has_pending_explicit_remove() {
+        orphaned_explicit_removes.insert(normalize_dir_path(&entry_path));
+      }
     }
     dw.scan.cancel();
     if let Some(os_id) = dw.os_watch.take() {
@@ -695,6 +709,58 @@ impl WatcherEngine {
       }
       self.subs.remove(sub_id);
     }
+  }
+
+  fn handoff_orphaned_explicit_removes(&self, norms: InternedPathSet) {
+    let mut matches: Vec<(DirId, InternedPath)> = self
+      .dirs
+      .iter()
+      .filter(|(_, dw)| {
+        dw.exists
+          && norms
+            .iter()
+            .any(|norm| dw.path == *norm || dw.path.as_path().starts_with(norm.as_path()))
+      })
+      .map(|(dir_id, dw)| (dir_id, dw.path.clone()))
+      .collect();
+    matches.sort_by_key(|(_, path)| path.as_str().len());
+
+    let mut selected_roots: Vec<InternedPath> = Vec::new();
+    for (dir_id, dir_path) in matches {
+      if selected_roots
+        .iter()
+        .any(|root| dir_path.as_path().starts_with(root.as_path()))
+      {
+        continue;
+      }
+      selected_roots.push(dir_path.clone());
+      let captured_watch = self.dirs[dir_id].os_watch;
+      if self.ignored.is_async() {
+        self.spawn_dir_self_removed(dir_id, dir_path, captured_watch);
+      } else {
+        self.engine_tx.send(EngineMsg::DirSelfRemoved {
+          dir_id,
+          captured_watch,
+        });
+      }
+    }
+  }
+
+  pub(crate) fn spawn_dir_self_removed(
+    &self,
+    dir_id: DirId,
+    dir_path: InternedPath,
+    captured_watch: Option<super::OsWatchId>,
+  ) {
+    let ignored = Arc::clone(&self.ignored);
+    let tx = self.engine_tx.clone();
+    super::spawn_detached(async move {
+      let _ = ignored.is_ignored(dir_path.as_str()).await;
+      tx.send(EngineMsg::DirSelfRemoved {
+        dir_id,
+        captured_watch,
+      });
+    });
   }
 
   pub(crate) fn begin_batch_scan_coalescing(&mut self) {

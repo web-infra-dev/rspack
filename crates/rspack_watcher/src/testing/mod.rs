@@ -180,18 +180,6 @@ pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -
   .unwrap_or(false)
 }
 
-pub fn dir_symlink_guard_state(watcher: &FsWatcher, dir: &InternedPath) -> Option<(bool, bool)> {
-  let norm = normalize_dir_path(dir);
-  inspect_engine(watcher, move |engine| {
-    engine
-      .dir_by_path
-      .get(&norm)
-      .and_then(|id| engine.dirs.get(*id))
-      .map(|dw| (dw.is_symlink_dir, dw.parent_guard.is_some()))
-  })
-  .flatten()
-}
-
 pub fn verify_dir_node_removed_times_cap() {
   use std::time::{Duration, SystemTime};
   let now = SystemTime::now();

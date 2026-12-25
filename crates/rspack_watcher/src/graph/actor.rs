@@ -499,15 +499,7 @@ fn dispatch_dir_self_removed(
   let dir_path = dw.path.clone();
   let captured_watch = dw.os_watch;
   if engine.ignored.is_async() {
-    let ignored = Arc::clone(&engine.ignored);
-    let tx = engine.engine_tx.clone();
-    super::spawn_detached(async move {
-      let _ = ignored.is_ignored(dir_path.as_str()).await;
-      tx.send(EngineMsg::DirSelfRemoved {
-        dir_id,
-        captured_watch,
-      });
-    });
+    engine.spawn_dir_self_removed(dir_id, dir_path, captured_watch);
   } else {
     handle_dir_self_removed(dir_id, engine, on_error);
   }

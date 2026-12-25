@@ -178,6 +178,51 @@ impl DirectoryAnalyzer {
     })
   }
 
+  pub fn dir_watch_id(&self, dir: &InternedPath) -> Option<u64> {
+    let norm = normalize_dir_path(dir);
+    self.inspect(move |engine| {
+      engine
+        .dir_by_path
+        .get(&norm)
+        .and_then(|id| engine.dirs.get(*id))
+        .and_then(|dw| dw.os_watch)
+        .map(|w| slotmap::Key::data(&w).as_ffi())
+    })
+  }
+
+  pub fn send_dir_self_removed(
+    &self,
+    dir: &InternedPath,
+    event_path: &InternedPath,
+    parent_explicit_remove: bool,
+  ) {
+    let norm = normalize_dir_path(dir);
+    let event_path = event_path.clone();
+    self.inspect_mut(move |engine| {
+      engine.scan_scheduler.set_auto_pump(true);
+      if let Some(&dir_id) = engine.dir_by_path.get(&norm) {
+        engine
+          .engine_tx
+          .send(EngineMsg::Os(OsEvent::DirSelfRemoved {
+            dir_id,
+            event_path,
+            parent_explicit_remove,
+          }));
+      }
+    });
+  }
+
+  pub fn is_idle(&self) -> bool {
+    self.inspect(|engine| {
+      engine.scan_scheduler.is_idle()
+        && engine.active_watch_batch.is_none()
+        && engine
+          .dirs
+          .values()
+          .all(|dw| !dw.scan.is_scanning() && dw.active_stats.is_empty())
+    })
+  }
+
   /// Exercise recursive root replacement independently of directory analysis.
   pub fn recursive_root_watcher(
     &self,
@@ -288,6 +333,25 @@ impl DirectoryAnalyzer {
     wait_existing_scans(self).await;
     drain_channel(&self.events).await;
     Ok(())
+  }
+
+  pub async fn watch_update(
+    &self,
+    files: (Vec<InternedPath>, Vec<InternedPath>),
+    contexts: (Vec<InternedPath>, Vec<InternedPath>),
+    missing: (Vec<InternedPath>, Vec<InternedPath>),
+  ) {
+    let (done_tx, done_rx) = oneshot::channel();
+    let _ = self.engine_tx.send(EngineMsg::Watch {
+      files,
+      directories: contexts,
+      missing,
+      start_time: SystemTime::now(),
+      aggregate_handler: Box::new(NoopAgg),
+      event_handler: Box::new(NoopEv),
+      done: done_tx,
+    });
+    let _ = done_rx.await;
   }
 
   pub async fn register_and_scan_context(
@@ -516,22 +580,35 @@ impl DirectoryAnalyzer {
       .recv()
       .await
       .expect("event processor should remain active");
-    let into_pair = |event: crate::FsEvent| (event.path, event.kind);
-    let mut context_removal = None;
-    let mut raw = Vec::with_capacity(events.raw.len() + events.recovered.len());
-    for event in events.raw {
-      if let Some(kind) = event.kind.as_fs_event_kind() {
-        raw.push((event.path, kind));
-      } else if context_removal.is_none() {
-        context_removal = Some(event.path);
-      }
+    into_analyzed_events(events)
+  }
+
+  pub fn drain_events(&mut self) -> Vec<AnalyzedEvents> {
+    let mut batches = Vec::new();
+    let rx = self.events.get_mut();
+    while let Ok(events) = rx.try_recv() {
+      batches.push(into_analyzed_events(events));
     }
-    raw.extend(events.recovered.into_iter().map(into_pair));
-    AnalyzedEvents {
-      dependencies: events.dependencies.into_iter().map(into_pair).collect(),
-      raw,
-      context_removal,
+    batches
+  }
+}
+
+fn into_analyzed_events(events: ResolvedEvents) -> AnalyzedEvents {
+  let into_pair = |event: crate::FsEvent| (event.path, event.kind);
+  let mut context_removal = None;
+  let mut raw = Vec::with_capacity(events.raw.len() + events.recovered.len());
+  for event in events.raw {
+    if let Some(kind) = event.kind.as_fs_event_kind() {
+      raw.push((event.path, kind));
+    } else if context_removal.is_none() {
+      context_removal = Some(event.path);
     }
+  }
+  raw.extend(events.recovered.into_iter().map(into_pair));
+  AnalyzedEvents {
+    dependencies: events.dependencies.into_iter().map(into_pair).collect(),
+    raw,
+    context_removal,
   }
 }
 
