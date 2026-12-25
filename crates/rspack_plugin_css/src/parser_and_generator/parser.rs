@@ -821,7 +821,7 @@ impl<'context> CssModuleParser<'context> {
       DependencyRange::new(range.start, range.end),
       inherited_render_conditions,
       render_condition,
-      self.export_type(),
+      Some(self.export_type().unwrap_or(CssExportType::Link)),
     );
     self.code_generation_dependencies.push(*dep.id());
     self.add_dependency(dep);
