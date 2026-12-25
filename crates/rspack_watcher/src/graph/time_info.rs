@@ -149,8 +149,13 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
         .filter_map(|&id| engine.subs.get(id))
         .filter(|s| s.is_active())
         .filter_map(|s| match &s.consumer {
-          SubConsumer::ExternalDir { logical, .. } => Some(logical.clone()),
-          SubConsumer::ExternalEntry { .. }
+          SubConsumer::ExternalDir { logical, .. }
+            if !engine.follow_symlinks || logical.normalized_dir() == dw.path =>
+          {
+            Some(logical.clone())
+          }
+          SubConsumer::ExternalDir { .. }
+          | SubConsumer::ExternalEntry { .. }
           | SubConsumer::NestedChild { .. }
           | SubConsumer::ParentGuard { .. }
           | SubConsumer::SymlinkFileTarget { .. } => None,
