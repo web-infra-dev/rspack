@@ -1,4 +1,7 @@
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
+use rspack_cacheable::{cacheable, cacheable_dyn, with::Skip};
 use rspack_core::{
   AsContextDependency, Compilation, CssExportType, CssModuleRenderCondition, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
@@ -7,6 +10,7 @@ use rspack_core::{
   iter_css_module_render_conditions, push_css_module_identifier_part,
 };
 use rspack_hash::{RspackHasher, rspack_hash_object};
+use rustc_hash::FxHashMap;
 
 use crate::{merge_import_conditions::merge_css_import_conditions, utils::source_order_to_i32};
 
@@ -24,6 +28,8 @@ pub struct CssImportDependency {
   render_condition: CssModuleRenderCondition,
   export_type: Option<CssExportType>,
   resource_identifier: ResourceIdentifier,
+  #[cacheable(with=Skip)]
+  conditional_import_ancestors: ArcSwapOption<FxHashMap<Box<str>, usize>>,
 }
 
 impl CssImportDependency {
@@ -33,6 +39,7 @@ impl CssImportDependency {
     inherited_render_conditions: Vec<CssModuleRenderCondition>,
     render_condition: CssModuleRenderCondition,
     export_type: Option<CssExportType>,
+    conditional_import_ancestors: Option<Arc<FxHashMap<Box<str>, usize>>>,
   ) -> Self {
     let resource_identifier = create_resource_identifier(
       &request,
@@ -49,7 +56,15 @@ impl CssImportDependency {
       render_condition,
       export_type,
       resource_identifier,
+      conditional_import_ancestors: ArcSwapOption::new(conditional_import_ancestors),
     }
+  }
+
+  pub fn take_conditional_import_ancestors(&self) -> Option<Arc<FxHashMap<Box<str>, usize>>> {
+    if self.conditional_import_ancestors.load().is_none() {
+      return None;
+    }
+    self.conditional_import_ancestors.swap(None)
   }
 
   pub fn render_conditions(&self) -> impl Iterator<Item = &CssModuleRenderCondition> {

@@ -435,6 +435,11 @@ pub struct CssBuildInfo {
   /// Rspack stores inherited conditions from outermost to innermost
   pub inherited_render_conditions: Vec<CssModuleRenderCondition>,
   pub render_condition: CssModuleRenderCondition,
+  /// Ancestor CSS module requests and their condition depths along the current
+  /// conditional `@import` chain. Used only for cycle detection during module
+  /// graph building; excluded from hashing and cache persistence.
+  #[cacheable(with=Skip)]
+  pub conditional_import_ancestors: Option<Arc<HashMap<Box<str>, usize>>>,
 }
 
 impl CssBuildInfo {
