@@ -1,7 +1,7 @@
 use rspack_collections::IdentifierSet;
 use rspack_core::{
   Compilation, CssExportType, DependenciesBlock, Dependency, DependencyId, DependencyType, Module,
-  sort_by_source_order,
+  ModuleIdentifier, sort_by_source_order,
 };
 use rspack_error::Result;
 use rustc_hash::FxHashSet;
@@ -124,6 +124,10 @@ impl<'g> CssModuleGraphWalker<'g> {
     parent_has_conditions
       || dependency.render_conditions().next().is_some()
       || crate::utils::css_module_export_type(module) != Some(CssExportType::Style)
+  }
+
+  pub(super) fn is_active_import(&self, identifier: &ModuleIdentifier) -> bool {
+    self.active_imports.contains(identifier)
   }
 
   /// Visit source imports in source order (respecting topological `composes`

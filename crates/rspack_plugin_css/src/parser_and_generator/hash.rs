@@ -15,11 +15,13 @@ pub(crate) fn hash_css_modules(
   module: &dyn Module,
   compilation: &Compilation,
   runtime: Option<&RuntimeSpec>,
+  exports_only: bool,
   hasher: &mut RspackHasher,
 ) {
   let mut sink = CssHashSink {
     compilation,
     runtime,
+    exports_only,
     root: module.identifier(),
     hasher,
     visited: IdentifierSet::default(),
@@ -34,6 +36,7 @@ pub(crate) fn hash_css_modules(
 struct CssHashSink<'a> {
   compilation: &'a Compilation,
   runtime: Option<&'a RuntimeSpec>,
+  exports_only: bool,
   root: ModuleIdentifier,
   hasher: &'a mut RspackHasher,
   visited: IdentifierSet,
@@ -59,7 +62,9 @@ impl<'g> CssModuleGraphSink<'g> for CssHashSink<'_> {
       return false;
     }
     module.build_info().hash.hash(self.hasher);
-    if module.build_meta().need_id_in_concatenation() {
+    if module.build_meta().need_id_in_concatenation()
+      || css_module_export_type(module) == Some(CssExportType::Style)
+    {
       self.hash_module_id(identifier);
     }
     true
@@ -76,7 +81,7 @@ impl<'g> CssModuleGraphSink<'g> for CssHashSink<'_> {
     let identifier = module.identifier();
     if identifier != self.root
       && (find_export(module, import.import_name()).is_none()
-        || css_module_export_type(module) == Some(CssExportType::Style))
+        || (self.exports_only && css_module_export_type(module) == Some(CssExportType::Style)))
     {
       self.hash_module_id(identifier);
       let export_name = css_export_name(module, import.import_name());

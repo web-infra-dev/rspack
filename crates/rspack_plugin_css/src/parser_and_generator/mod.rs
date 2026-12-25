@@ -355,7 +355,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     ) {
       compilation.options.css_devtool().hash(&mut hasher);
     }
-    hash::hash_css_modules(module, compilation, runtime, &mut hasher);
+    hash::hash_css_modules(module, compilation, runtime, self.exports_only, &mut hasher);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 
