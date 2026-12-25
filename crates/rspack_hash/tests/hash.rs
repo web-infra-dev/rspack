@@ -539,3 +539,29 @@ fn buffered_hasher_matches_single_write_across_hash_functions() {
     );
   }
 }
+
+#[test]
+fn unordered_hasher_matches_across_short_and_long_entries() {
+  let short_entries: Vec<String> = (0..16).map(|i| format!("/src/module_{i}.js")).collect();
+  let long_entry = format!("/src/{}.js", "a".repeat(320));
+
+  // Verify mixed short + oversized (>256B) entries hash identically regardless of order,
+  // including short entries hashed after an oversized entry forces streaming Xxh3 allocation.
+  let mut forward = HashSet::new();
+  forward.insert(long_entry.as_str());
+  for entry in &short_entries {
+    forward.insert(entry.as_str());
+  }
+
+  let mut reverse = HashSet::new();
+  for entry in short_entries.iter().rev() {
+    reverse.insert(entry.as_str());
+  }
+  reverse.insert(long_entry.as_str());
+
+  let mut h1 = RspackHasher::new(&HashFunction::Xxhash64);
+  h1.update(&forward);
+  let mut h2 = RspackHasher::new(&HashFunction::Xxhash64);
+  h2.update(&reverse);
+  assert_eq!(h1.digest(&HashDigest::Hex), h2.digest(&HashDigest::Hex));
+}
