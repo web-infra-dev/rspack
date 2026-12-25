@@ -146,9 +146,9 @@ impl RspackHasherInner {
   fn digest_with_tail(&mut self, tail: &[u8], digest: &HashDigest) -> RspackHashDigest {
     match self {
       Self::Xxhash64(hasher) => {
-        let value = match hasher.take() {
+        let value = match hasher {
           None => xxh64(tail, 0),
-          Some(mut hasher) => {
+          Some(hasher) => {
             if !tail.is_empty() {
               hasher.write(tail);
             }
@@ -158,8 +158,8 @@ impl RspackHasherInner {
         RspackHashDigest::new(&value.to_be_bytes(), digest)
       }
       Self::Xxh3 { hasher, flushed } => {
-        let value = match hasher.take() {
-          Some(mut hasher) if *flushed => {
+        let value = match hasher {
+          Some(hasher) if *flushed => {
             if !tail.is_empty() {
               hasher.update(tail);
             }
@@ -167,7 +167,6 @@ impl RspackHasherInner {
           }
           _ => xxh3_128(tail),
         };
-        *flushed = false;
         RspackHashDigest::new(&value.to_be_bytes(), digest)
       }
       Self::MD4(hasher) => {
