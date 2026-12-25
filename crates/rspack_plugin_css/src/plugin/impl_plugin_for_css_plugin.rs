@@ -311,6 +311,7 @@ fn create_module_class(
   let dependency = &resolve_data.dependencies[0];
   let (import, export_type) = css_dependency_meta(dependency.as_ref());
   let configured_export_type = data
+    .effect
     .rule_options
     .parser
     .as_deref()

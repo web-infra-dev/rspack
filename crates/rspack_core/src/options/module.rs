@@ -1789,7 +1789,7 @@ pub struct ModuleRuleMatcher {
   pub with: Option<With>,
 }
 
-pub type ModuleRuleEffectIndex = usize;
+pub type ModuleRuleEffectIndex = u32;
 pub type ModuleRuleEffectIndices = SmallVec<[ModuleRuleEffectIndex; 4]>;
 
 #[derive(Debug, Default)]
@@ -1808,7 +1808,8 @@ pub struct ModuleRuleEffect {
 
 impl ModuleRuleEffect {
   pub fn push(self, effects: &mut Vec<Self>) -> ModuleRuleEffectIndex {
-    let index = effects.len();
+    let index = ModuleRuleEffectIndex::try_from(effects.len())
+      .expect("module rule effects count exceeds u32::MAX");
     effects.push(self);
     index
   }

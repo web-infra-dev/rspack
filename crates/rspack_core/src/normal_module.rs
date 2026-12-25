@@ -13,6 +13,8 @@ use rspack_sources::{
   BoxSource, CachedSource, OriginalSource, RawBufferSource, RawStringSource, SourceExt, SourceMap,
   SourceMapSource, WithoutOriginalOptions,
 };
+#[cfg(allocative)]
+use rspack_util::rspack_allocative;
 use serde_json::json;
 use tracing::{Instrument, info_span};
 
@@ -21,9 +23,9 @@ use crate::{
   ConcatenationBailout, ConnectionState, Context, DependenciesBlock, DependenciesBlockData,
   FactoryMetaStore, GenerateContext, GeneratorOptions, LibIdentOptions, Module,
   ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType,
-  NeedBuildContext, NormalModuleCreateData, OptimizationBailoutItem, OutputOptions, ParseContext,
-  ParseResult, ParserAndGenerator, ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext,
+  ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleOptions, ModuleType, NeedBuildContext,
+  NormalModuleCreateData, OptimizationBailoutItem, OutputOptions, ParseContext, ParseResult,
+  ParserAndGenerator, ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext,
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SnapshotValidationResult, SourceType,
   ValueCacheVersions, cache::FileSystemInfo, contextify, contextify_source_map,
   contextify_source_url, diagnostics::ModuleBuildError, get_context, impl_module_state,
@@ -77,6 +79,21 @@ pub struct NormalModuleHooks {
   pub before_loaders: NormalModuleBeforeLoadersHook,
 }
 
+#[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
+#[derive(Debug)]
+pub struct ResolvedModuleEffect {
+  /// Rule-derived resolve, parser, and generator options deduplicated by
+  /// `(effect_indices, module_type)` in `ModuleOptions::options_store`.
+  #[cfg_attr(allocative, allocative(skip))]
+  pub rule_options: Arc<ModuleRuleOptions>,
+  #[debug(skip)]
+  #[cfg_attr(allocative, allocative(skip))]
+  pub loaders: Box<[BoxLoader]>,
+  #[cfg_attr(allocative, allocative(skip))]
+  pub loader_metadata: Option<LoaderMetadataList>,
+  pub extract_source_map: Option<bool>,
+}
+
 #[derive(Debug)]
 pub struct NormalModule {
   id: ModuleIdentifier,
@@ -100,15 +117,8 @@ pub struct NormalModule {
   match_resource: Option<Box<ResourceData>>,
   /// Resource data (path, query, fragment etc.)
   resource_data: Arc<ResourceData>,
-  /// Loaders for the module
-  #[debug(skip)]
-  loaders: Vec<BoxLoader>,
-  loader_metadata: Option<LoaderMetadataList>,
-
-  /// Matched rule effects used to resolve parser, generator, and resolve options.
-  effect_indices: ModuleRuleEffectIndices,
-  /// enable/disable extracting source map
-  extract_source_map: Option<bool>,
+  /// Shared rule-derived options, loaders, metadata, and source map extraction setting.
+  effect: Arc<ResolvedModuleEffect>,
 
   cached_source_sizes: SourceSizeCache,
 
@@ -174,12 +184,9 @@ impl NormalModule {
       module_type: data.module_type,
       layer: data.layer,
       parser_and_generator: data.parser_and_generator,
-      effect_indices: data.effect_indices,
       match_resource: data.match_resource,
       resource_data,
-      loaders: data.loaders,
-      loader_metadata: data.loader_metadata,
-      extract_source_map: data.extract_source_map,
+      effect: data.effect,
       cached_source_sizes: SourceSizeCache::default(),
       factory_meta: Default::default(),
       build_result,
@@ -219,20 +226,25 @@ impl NormalModule {
   }
 
   pub fn loaders(&self) -> &[BoxLoader] {
-    &self.loaders
+    &self.effect.loaders
   }
 
   pub fn has_parallel_js_loaders(&self) -> bool {
-    let metadata = self.loader_metadata.as_deref();
-    self.loaders.iter().enumerate().any(|(index, loader)| {
-      let metadata = metadata
-        .and_then(|list| list.get(index))
-        .and_then(Option::as_deref);
-      loader
-        .execution_kind()
-        .resolve(metadata)
-        .is_parallel_javascript()
-    })
+    let metadata = self.effect.loader_metadata.as_deref();
+    self
+      .effect
+      .loaders
+      .iter()
+      .enumerate()
+      .any(|(index, loader)| {
+        let metadata = metadata
+          .and_then(|list| list.get(index))
+          .and_then(Option::as_deref);
+        loader
+          .execution_kind()
+          .resolve(metadata)
+          .is_parallel_javascript()
+      })
   }
 
   pub fn error(&self) -> Option<&Diagnostic> {
@@ -262,21 +274,15 @@ impl NormalModule {
     hasher.digest(&output_options.hash_digest)
   }
 
-  pub fn get_parser_options(&self, module_options: &ModuleOptions) -> Option<Arc<ParserOptions>> {
-    module_options
-      .get_rule_options(&self.effect_indices, self.module_type)
-      .parser
-      .clone()
+  pub fn get_parser_options(&self, _module_options: &ModuleOptions) -> Option<Arc<ParserOptions>> {
+    self.effect.rule_options.parser.clone()
   }
 
   pub fn get_generator_options(
     &self,
-    module_options: &ModuleOptions,
+    _module_options: &ModuleOptions,
   ) -> Option<Arc<GeneratorOptions>> {
-    module_options
-      .get_rule_options(&self.effect_indices, self.module_type)
-      .generator
-      .clone()
+    self.effect.rule_options.generator.clone()
   }
 
   pub fn asset_filename_override(&self) -> Option<crate::Filename> {
@@ -401,7 +407,7 @@ impl Module for NormalModule {
     perfetto.process_name = "Rspack Build Detail",
     module.resource = self.resource_resolved_data().resource(),
     module.identifier = self.identifier().as_str(),
-    module.loaders = ?self.loaders.iter().map(|l| l.request()).collect::<Vec<_>>())
+    module.loaders = ?self.effect.loaders.iter().map(|l| l.request()).collect::<Vec<_>>())
   )]
   async fn build(
     mut self: Box<Self>,
@@ -438,12 +444,12 @@ impl Module for NormalModule {
 
     let plugin = Arc::new(RspackLoaderRunnerPlugin {
       build_context: build_context.clone(),
-      extract_source_map: self.extract_source_map,
+      extract_source_map: self.effect.extract_source_map,
     });
 
     let fs = build_context.fs.clone();
     let (loader_result, err) = run_loaders(
-      create_loader_items(&self.loaders, self.loader_metadata.as_ref()),
+      create_loader_items(&self.effect.loaders, self.effect.loader_metadata.as_ref()),
       self.resource_data.clone(),
       Some(plugin),
       RunnerContext {
@@ -489,11 +495,9 @@ impl Module for NormalModule {
       return Ok(BoxModule::new(self));
     }
 
-    let rule_options = build_context
-      .compiler_options
-      .module
-      .get_rule_options(&self.effect_indices, self.module_type);
-    let is_binary = rule_options
+    let is_binary = self
+      .effect
+      .rule_options
       .generator
       .as_deref()
       .and_then(|g| match g {
@@ -544,8 +548,8 @@ impl Module for NormalModule {
         source: source.clone(),
         module_context: &self.context,
         module_identifier: self.id,
-        module_parser_options: rule_options.parser.as_deref(),
-        module_generator_options: rule_options.generator.as_deref(),
+        module_parser_options: self.effect.rule_options.parser.as_deref(),
+        module_generator_options: self.effect.rule_options.generator.as_deref(),
         module_type: &self.module_type,
         module_layer: self.layer.as_ref(),
         module_user_request: self
@@ -554,7 +558,7 @@ impl Module for NormalModule {
           .unwrap_or_else(|| self.resource_data.resource()),
         module_match_resource: self.match_resource.as_deref(),
         module_source_map_kind: build_result.source_map_kind,
-        loaders: &self.loaders,
+        loaders: &self.effect.loaders,
         resource_data: &self.resource_data,
         compiler_options: &build_context.compiler_options,
         value_cache_versions: &build_context.value_cache_versions,
@@ -657,10 +661,7 @@ impl Module for NormalModule {
     }
 
     let module_graph = compilation.get_module_graph();
-    let rule_options = compilation
-      .options
-      .module
-      .get_rule_options(&self.effect_indices, self.module_type);
+    let rule_options = &self.effect.rule_options;
     for source_type in self.source_types(module_graph) {
       let in_concatenation = concatenation_scope.is_some();
       let generation_result = self
@@ -730,11 +731,8 @@ impl Module for NormalModule {
     Some(Cow::Owned(ident))
   }
 
-  fn get_resolve_options(&self, module_options: &ModuleOptions) -> Option<Arc<Resolve>> {
-    module_options
-      .get_rule_options(&self.effect_indices, self.module_type)
-      .resolve
-      .clone()
+  fn get_resolve_options(&self, _module_options: &ModuleOptions) -> Option<Arc<Resolve>> {
+    self.effect.rule_options.resolve.clone()
   }
 
   fn get_context(&self) -> Option<&Context> {

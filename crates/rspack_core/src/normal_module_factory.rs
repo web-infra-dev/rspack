@@ -3,16 +3,16 @@ use std::{
   sync::{Arc, LazyLock, UniqueArc},
 };
 
-use derive_more::Debug;
 use memchr::{memchr, memmem, memrchr};
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
 use rspack_loader_runner::{
   Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme, parse_resource,
 };
-use rspack_paths::{InternedPathSet, Utf8PathExt};
+use rspack_paths::{InternedPath, InternedPathSet, Utf8PathExt};
 use rspack_util::{
   concat_string,
+  fx_hash::FxDashMap,
   identifier::{split_resource, strip_zero_width_space_for_fragment},
 };
 use smallvec::SmallVec;
@@ -21,8 +21,8 @@ use crate::{
   BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyType, FactoryMeta,
   FuncUseCtx, ImportPhase, MatchContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
   ModuleFactoryResult, ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices,
-  ModuleRuleEnforce, ModuleRuleOptions, ModuleRuleUse, ModuleRuleUseLoader, ModuleType,
-  ParserAndGenerator, ParserOptions, RawModule, ResolveArgs, ResolveResult, Resolver,
+  ModuleRuleEnforce, ModuleRuleUse, ModuleRuleUseLoader, ModuleType, ParserAndGenerator,
+  ParserOptions, RawModule, ResolveArgs, ResolveResult, ResolvedModuleEffect, Resolver,
   ResolverFactory, ResourceData, RunnerContext, RuntimeGlobals, SharedPluginDriver,
   diagnostics::EmptyDependency, module_rules_matcher, resolve,
 };
@@ -72,11 +72,31 @@ pub struct NormalModuleFactoryHooks {
   pub after_factorize: NormalModuleFactoryAfterFactorizeHook,
 }
 
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct RuleEffectCacheKey {
+  effect_indices: ModuleRuleEffectIndices,
+  module_type: ModuleType,
+  no_auto_loaders: bool,
+  no_pre_auto_loaders: bool,
+  no_pre_post_auto_loaders: bool,
+}
+
+#[derive(Debug)]
+struct CachedRuleEffect {
+  effect: Arc<ResolvedModuleEffect>,
+  /// Pre-formatted loader request prefix (`""` or `"{loader1}!{loader2}!"`) for modules without inline loaders.
+  request_prefix: Box<str>,
+  /// Preserves watch dependencies recorded during loader resolution (e.g. `JsLoaderRspackPlugin::resolve_loader`).
+  file_dependencies: Box<[InternedPath]>,
+  missing_dependencies: Box<[InternedPath]>,
+}
+
 #[derive(Debug)]
 pub struct NormalModuleFactory {
   options: Arc<CompilerOptions>,
   loader_resolver: Arc<Resolver>,
   plugin_driver: SharedPluginDriver,
+  rule_effect_cache: FxDashMap<RuleEffectCacheKey, Arc<CachedRuleEffect>>,
 }
 
 #[async_trait::async_trait]
@@ -127,6 +147,7 @@ impl NormalModuleFactory {
       options,
       loader_resolver,
       plugin_driver,
+      rule_effect_cache: Default::default(),
     }
   }
 
@@ -389,184 +410,31 @@ module.exports = "data:,";
         .await?
     };
     let module_options = &self.options.module;
-    let mut resolved_inline_loaders = Vec::with_capacity(inline_loaders.len());
-    for r in inline_loaders {
-      let l = resolve_inline_loader(r, module_options);
-      resolved_inline_loaders.push(
-        resolve_each_with_resolved_metadata(plugin_driver, &context, loader_resolver, &l, data)
-          .await?,
-      );
-    }
-
-    let user_request = {
-      let suffix =
-        stringify_resolved_loaders_and_resource(&resolved_inline_loaders, resource_data.resource());
-      if let Some(match_resource_data) = &match_resource_data {
-        let mut resource = match_resource_data.resource().to_owned();
-        resource += "!=!";
-        resource += &*suffix;
-        resource
-      } else {
-        suffix.into_owned()
-      }
-    };
-
-    let resolved_loaders: Vec<ResolvedLoader> = {
-      let mut pre_loaders: SmallVec<[Cow<'_, [ModuleRuleUseLoader]>; 2]> = SmallVec::new();
-      let mut post_loaders: SmallVec<[Cow<'_, [ModuleRuleUseLoader]>; 2]> = SmallVec::new();
-      let mut normal_loaders: SmallVec<[Cow<'_, [ModuleRuleUseLoader]>; 2]> = SmallVec::new();
-      let mut pre_len = 0usize;
-      let mut post_len = 0usize;
-      let mut normal_len = 0usize;
-
-      for &idx in &effect_indices {
-        let effect = &self.options.module.effects[idx];
-        let rule_use = match &effect.r#use {
-          ModuleRuleUse::Array(array_use) => {
-            if array_use.is_empty() {
-              continue;
-            }
-            Cow::Borrowed(array_use.as_slice())
-          }
-          ModuleRuleUse::Func(func_use) => {
-            let resource_data_for_rules = match_resource_data.as_ref().unwrap_or(&resource_data);
-            let context = FuncUseCtx {
-              // align with webpack https://github.com/webpack/webpack/blob/899f06934391baede59da3dcd35b5ef51c675dbe/lib/NormalModuleFactory.js#L576
-              resource: resource_data_for_rules.path().map(|x| x.to_string()),
-              resource_query: resource_data_for_rules.query().map(|q| q.to_owned()),
-              resource_fragment: resource_data_for_rules.fragment().map(|f| f.to_owned()),
-              real_resource: resource_data.path().map(|p| p.to_string()),
-              issuer: data.issuer.clone(),
-              issuer_layer: data.issuer_layer.clone(),
-            };
-            let uses = func_use(context).await?;
-            for loader in &uses {
-              module_options.record_dynamic_loader_reference(loader);
-            }
-            Cow::Owned(uses)
-          }
-        };
-
-        match effect.enforce {
-          ModuleRuleEnforce::Pre => {
-            if !no_pre_auto_loaders && !no_pre_post_auto_loaders {
-              pre_len += rule_use.len();
-              pre_loaders.push(rule_use);
-            }
-          }
-          ModuleRuleEnforce::Normal => {
-            if !no_auto_loaders && !no_pre_auto_loaders {
-              normal_len += rule_use.len();
-              normal_loaders.push(rule_use);
-            }
-          }
-          ModuleRuleEnforce::Post => {
-            if !no_pre_post_auto_loaders {
-              post_len += rule_use.len();
-              post_loaders.push(rule_use);
-            }
-          }
-        }
-      }
-
-      let mut all_loaders =
-        Vec::with_capacity(pre_len + post_len + normal_len + resolved_inline_loaders.len());
-
-      for l in post_loaders.iter().flat_map(|loaders| loaders.iter()) {
-        all_loaders.push(
-          resolve_each_with_metadata(
-            plugin_driver,
-            &self.options.context,
-            loader_resolver,
-            l,
-            module_options,
-            data,
-          )
-          .await?,
-        )
-      }
-
-      // With matchResource, inline loaders follow the normal loaders.
-      if match_resource_data.is_none() {
-        all_loaders.append(&mut resolved_inline_loaders);
-      }
-
-      for l in normal_loaders.iter().flat_map(|loaders| loaders.iter()) {
-        all_loaders.push(
-          resolve_each_with_metadata(
-            plugin_driver,
-            &self.options.context,
-            loader_resolver,
-            l,
-            module_options,
-            data,
-          )
-          .await?,
-        )
-      }
-
-      all_loaders.extend(resolved_inline_loaders);
-
-      for l in pre_loaders.iter().flat_map(|loaders| loaders.iter()) {
-        all_loaders.push(
-          resolve_each_with_metadata(
-            plugin_driver,
-            &self.options.context,
-            loader_resolver,
-            l,
-            module_options,
-            data,
-          )
-          .await?,
-        )
-      }
-
-      all_loaders
-    };
-
-    let resource = resource_data.resource();
-    let request = match resolved_loaders.as_slice() {
-      [] => resource.to_owned(),
-      [loader] => [loader.loader.request().as_ref(), "!", resource].concat(),
-      [first, second] => concat_string!(
-        first.loader.request(),
-        "!",
-        second.loader.request(),
-        "!",
-        resource
-      ),
-      loaders => loaders
-        .iter()
-        .map(|i| i.loader.request())
-        .chain(std::iter::once(Cow::Borrowed(resource)))
-        .collect::<Vec<_>>()
-        .join("!"),
-    };
-    let has_metadata = resolved_loaders
-      .iter()
-      .any(|resolved| resolved.metadata.is_some());
-    let loader_metadata: Option<LoaderMetadataList> = has_metadata.then(|| {
-      resolved_loaders
-        .iter()
-        .map(|resolved| resolved.metadata.clone())
-        .collect::<Vec<_>>()
-        .into_boxed_slice()
-    });
-    let loaders = resolved_loaders
-      .into_iter()
-      .map(|resolved| resolved.loader)
-      .collect();
-
     let mut rule_module_type = None;
     let mut resolved_module_layer = data.issuer_layer.as_ref();
     let mut resolved_side_effects = None;
     let mut resolved_extract_source_map = None;
+    let mut can_cache_rule_effect = inline_loaders.is_empty();
     for &idx in &effect_indices {
-      let effect = &self.options.module.effects[idx];
+      let effect = &module_options.effects[idx as usize];
       rule_module_type = effect.r#type.or(rule_module_type);
       resolved_module_layer = effect.layer.as_ref().or(resolved_module_layer);
       resolved_side_effects = effect.side_effects.or(resolved_side_effects);
       resolved_extract_source_map = effect.extract_source_map.or(resolved_extract_source_map);
+      if can_cache_rule_effect {
+        match &effect.r#use {
+          ModuleRuleUse::Array(array_use) => {
+            if array_use.iter().any(|loader| {
+              loader.ident.is_none() && extract_loader_reference_ident(&loader.loader).is_some()
+            }) {
+              can_cache_rule_effect = false;
+            }
+          }
+          ModuleRuleUse::Func(_) => {
+            can_cache_rule_effect = false;
+          }
+        }
+      }
     }
     // Like webpack, `!!` also disables Rule.type, but preserves an explicit matchResource type.
     let resolved_module_type = if no_pre_post_auto_loaders {
@@ -576,10 +444,259 @@ module.exports = "data:,";
     }
     .unwrap_or(ModuleType::JsAuto);
     let resolved_module_layer = resolved_module_layer.cloned();
-    let rule_options = self
-      .options
-      .module
-      .get_rule_options(&effect_indices, resolved_module_type);
+
+    let resource = resource_data.resource();
+    let (user_request, request, resolved_effect) = if can_cache_rule_effect {
+      let user_request = if let Some(match_resource_data) = &match_resource_data {
+        concat_string!(match_resource_data.resource(), "!=!", resource)
+      } else {
+        resource.to_owned()
+      };
+      let cache_key = RuleEffectCacheKey {
+        effect_indices,
+        module_type: resolved_module_type,
+        no_auto_loaders,
+        no_pre_auto_loaders,
+        no_pre_post_auto_loaders,
+      };
+      if let Some(cached) = self
+        .rule_effect_cache
+        .get(&cache_key)
+        .map(|entry| Arc::clone(entry.value()))
+      {
+        if !cached.file_dependencies.is_empty() {
+          data
+            .file_dependencies
+            .extend(cached.file_dependencies.iter().cloned());
+        }
+        if !cached.missing_dependencies.is_empty() {
+          data
+            .missing_dependencies
+            .extend(cached.missing_dependencies.iter().cloned());
+        }
+        let request = format_request_with_prefix(&cached.request_prefix, resource);
+        (user_request, request, Arc::clone(&cached.effect))
+      } else {
+        let prev_file_deps = std::mem::take(&mut data.file_dependencies);
+        let prev_missing_deps = std::mem::take(&mut data.missing_dependencies);
+        let resolve_result = resolve_rule_loaders(
+          plugin_driver,
+          &self.options.context,
+          loader_resolver,
+          module_options,
+          &cache_key.effect_indices,
+          no_auto_loaders,
+          no_pre_auto_loaders,
+          no_pre_post_auto_loaders,
+          data,
+        )
+        .await;
+        let loader_file_deps = std::mem::replace(&mut data.file_dependencies, prev_file_deps);
+        let loader_missing_deps =
+          std::mem::replace(&mut data.missing_dependencies, prev_missing_deps);
+        let resolved_loaders = match resolve_result {
+          Ok(loaders) => loaders,
+          Err(err) => {
+            merge_resolve_dependencies(&mut data.file_dependencies, loader_file_deps);
+            merge_resolve_dependencies(&mut data.missing_dependencies, loader_missing_deps);
+            return Err(err);
+          }
+        };
+        let cached_file_deps: Box<[InternedPath]> = loader_file_deps.iter().cloned().collect();
+        let cached_missing_deps: Box<[InternedPath]> =
+          loader_missing_deps.iter().cloned().collect();
+        merge_resolve_dependencies(&mut data.file_dependencies, loader_file_deps);
+        merge_resolve_dependencies(&mut data.missing_dependencies, loader_missing_deps);
+
+        let request_prefix = build_loader_request_prefix(&resolved_loaders);
+        let (loaders, loader_metadata) = split_resolved_loaders(resolved_loaders);
+        let rule_options =
+          module_options.get_rule_options(&cache_key.effect_indices, resolved_module_type);
+        let cached = self
+          .rule_effect_cache
+          .entry(cache_key)
+          .or_insert_with(|| {
+            Arc::new(CachedRuleEffect {
+              effect: Arc::new(ResolvedModuleEffect {
+                rule_options,
+                loaders,
+                loader_metadata,
+                extract_source_map: resolved_extract_source_map,
+              }),
+              request_prefix,
+              file_dependencies: cached_file_deps,
+              missing_dependencies: cached_missing_deps,
+            })
+          })
+          .value()
+          .clone();
+        let request = format_request_with_prefix(&cached.request_prefix, resource);
+        (user_request, request, Arc::clone(&cached.effect))
+      }
+    } else {
+      let mut resolved_inline_loaders = Vec::with_capacity(inline_loaders.len());
+      for r in inline_loaders {
+        let l = resolve_inline_loader(r, module_options);
+        resolved_inline_loaders.push(
+          resolve_each_with_resolved_metadata(plugin_driver, &context, loader_resolver, &l, data)
+            .await?,
+        );
+      }
+
+      let user_request = {
+        let suffix = stringify_resolved_loaders_and_resource(&resolved_inline_loaders, resource);
+        if let Some(match_resource_data) = &match_resource_data {
+          let mut resource = match_resource_data.resource().to_owned();
+          resource += "!=!";
+          resource += &*suffix;
+          resource
+        } else {
+          suffix.into_owned()
+        }
+      };
+
+      let resolved_loaders: Vec<ResolvedLoader> = {
+        let mut pre_loaders: SmallVec<[Cow<'_, [ModuleRuleUseLoader]>; 2]> = SmallVec::new();
+        let mut post_loaders: SmallVec<[Cow<'_, [ModuleRuleUseLoader]>; 2]> = SmallVec::new();
+        let mut normal_loaders: SmallVec<[Cow<'_, [ModuleRuleUseLoader]>; 2]> = SmallVec::new();
+        let mut pre_len = 0usize;
+        let mut post_len = 0usize;
+        let mut normal_len = 0usize;
+
+        for &idx in &effect_indices {
+          let effect = &module_options.effects[idx as usize];
+          let rule_use = match &effect.r#use {
+            ModuleRuleUse::Array(array_use) => {
+              if array_use.is_empty() {
+                continue;
+              }
+              Cow::Borrowed(array_use.as_slice())
+            }
+            ModuleRuleUse::Func(func_use) => {
+              let resource_data_for_rules = match_resource_data.as_ref().unwrap_or(&resource_data);
+              let context = FuncUseCtx {
+                // align with webpack https://github.com/webpack/webpack/blob/899f06934391baede59da3dcd35b5ef51c675dbe/lib/NormalModuleFactory.js#L576
+                resource: resource_data_for_rules.path().map(|x| x.to_string()),
+                resource_query: resource_data_for_rules.query().map(|q| q.to_owned()),
+                resource_fragment: resource_data_for_rules.fragment().map(|f| f.to_owned()),
+                real_resource: resource_data.path().map(|p| p.to_string()),
+                issuer: data.issuer.clone(),
+                issuer_layer: data.issuer_layer.clone(),
+              };
+              let uses = func_use(context).await?;
+              for loader in &uses {
+                module_options.record_dynamic_loader_reference(loader);
+              }
+              Cow::Owned(uses)
+            }
+          };
+
+          match effect.enforce {
+            ModuleRuleEnforce::Pre => {
+              if !no_pre_auto_loaders && !no_pre_post_auto_loaders {
+                pre_len += rule_use.len();
+                pre_loaders.push(rule_use);
+              }
+            }
+            ModuleRuleEnforce::Normal => {
+              if !no_auto_loaders && !no_pre_auto_loaders {
+                normal_len += rule_use.len();
+                normal_loaders.push(rule_use);
+              }
+            }
+            ModuleRuleEnforce::Post => {
+              if !no_pre_post_auto_loaders {
+                post_len += rule_use.len();
+                post_loaders.push(rule_use);
+              }
+            }
+          }
+        }
+
+        let mut all_loaders =
+          Vec::with_capacity(pre_len + post_len + normal_len + resolved_inline_loaders.len());
+
+        for l in post_loaders.iter().flat_map(|loaders| loaders.iter()) {
+          all_loaders.push(
+            resolve_each_with_metadata(
+              plugin_driver,
+              &self.options.context,
+              loader_resolver,
+              l,
+              module_options,
+              data,
+            )
+            .await?,
+          )
+        }
+
+        // With matchResource, inline loaders follow the normal loaders.
+        if match_resource_data.is_none() {
+          all_loaders.append(&mut resolved_inline_loaders);
+        }
+
+        for l in normal_loaders.iter().flat_map(|loaders| loaders.iter()) {
+          all_loaders.push(
+            resolve_each_with_metadata(
+              plugin_driver,
+              &self.options.context,
+              loader_resolver,
+              l,
+              module_options,
+              data,
+            )
+            .await?,
+          )
+        }
+
+        all_loaders.extend(resolved_inline_loaders);
+
+        for l in pre_loaders.iter().flat_map(|loaders| loaders.iter()) {
+          all_loaders.push(
+            resolve_each_with_metadata(
+              plugin_driver,
+              &self.options.context,
+              loader_resolver,
+              l,
+              module_options,
+              data,
+            )
+            .await?,
+          )
+        }
+
+        all_loaders
+      };
+
+      let request = match resolved_loaders.as_slice() {
+        [] => resource.to_owned(),
+        [loader] => [loader.loader.request().as_ref(), "!", resource].concat(),
+        [first, second] => concat_string!(
+          first.loader.request(),
+          "!",
+          second.loader.request(),
+          "!",
+          resource
+        ),
+        loaders => loaders
+          .iter()
+          .map(|i| i.loader.request())
+          .chain(std::iter::once(Cow::Borrowed(resource)))
+          .collect::<Vec<_>>()
+          .join("!"),
+      };
+      let (loaders, loader_metadata) = split_resolved_loaders(resolved_loaders);
+      let rule_options = module_options.get_rule_options(&effect_indices, resolved_module_type);
+      let effect = Arc::new(ResolvedModuleEffect {
+        rule_options,
+        loaders,
+        loader_metadata,
+        extract_source_map: resolved_extract_source_map,
+      });
+      (user_request, request, effect)
+    };
+
+    let rule_options = &resolved_effect.rule_options;
     let mut resolved_parser_and_generator = plugin_driver
       .registered_parser_and_generator_builder
       .get(&resolved_module_type)
@@ -611,11 +728,7 @@ module.exports = "data:,";
       context: resource_data.context().map(Context::from),
       resource_resolve_data: UniqueArc::into_arc(resource_data),
       parser_and_generator: resolved_parser_and_generator,
-      rule_options,
-      effect_indices,
-      loaders,
-      loader_metadata,
-      extract_source_map: resolved_extract_source_map,
+      effect: resolved_effect,
     };
     if let Some(false) = hooks.after_resolve.call(data, &mut create_data).await? {
       return Ok(Some(ModuleFactoryResult::default()));
@@ -703,12 +816,131 @@ module.exports = "data:,";
 }
 
 fn merge_resolve_dependencies(target: &mut InternedPathSet, resolved: InternedPathSet) {
+  if resolved.is_empty() {
+    return;
+  }
   // Hooks may have added dependencies before resolution.
   if target.is_empty() {
     *target = resolved;
   } else {
     target.extend(resolved);
   }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_rule_loaders(
+  plugin_driver: &SharedPluginDriver,
+  context: &Context,
+  loader_resolver: &Resolver,
+  module_options: &ModuleOptions,
+  effect_indices: &ModuleRuleEffectIndices,
+  no_auto_loaders: bool,
+  no_pre_auto_loaders: bool,
+  no_pre_post_auto_loaders: bool,
+  data: &mut ModuleFactoryCreateData,
+) -> Result<Vec<ResolvedLoader>> {
+  let mut pre_loaders: SmallVec<[&[ModuleRuleUseLoader]; 2]> = SmallVec::new();
+  let mut post_loaders: SmallVec<[&[ModuleRuleUseLoader]; 2]> = SmallVec::new();
+  let mut normal_loaders: SmallVec<[&[ModuleRuleUseLoader]; 2]> = SmallVec::new();
+  let mut pre_len = 0usize;
+  let mut post_len = 0usize;
+  let mut normal_len = 0usize;
+
+  for &idx in effect_indices {
+    let effect = &module_options.effects[idx as usize];
+    let ModuleRuleUse::Array(array_use) = &effect.r#use else {
+      unreachable!("dynamic rule uses bypass rule_effect_cache");
+    };
+    if array_use.is_empty() {
+      continue;
+    }
+    let rule_use = array_use.as_slice();
+    match effect.enforce {
+      ModuleRuleEnforce::Pre => {
+        if !no_pre_auto_loaders && !no_pre_post_auto_loaders {
+          pre_len += rule_use.len();
+          pre_loaders.push(rule_use);
+        }
+      }
+      ModuleRuleEnforce::Normal => {
+        if !no_auto_loaders && !no_pre_auto_loaders {
+          normal_len += rule_use.len();
+          normal_loaders.push(rule_use);
+        }
+      }
+      ModuleRuleEnforce::Post => {
+        if !no_pre_post_auto_loaders {
+          post_len += rule_use.len();
+          post_loaders.push(rule_use);
+        }
+      }
+    }
+  }
+
+  let mut all_loaders = Vec::with_capacity(pre_len + post_len + normal_len);
+  for l in post_loaders
+    .iter()
+    .chain(normal_loaders.iter())
+    .chain(pre_loaders.iter())
+    .flat_map(|loaders| loaders.iter())
+  {
+    all_loaders.push(
+      resolve_each_with_metadata(
+        plugin_driver,
+        context,
+        loader_resolver,
+        l,
+        module_options,
+        data,
+      )
+      .await?,
+    );
+  }
+  Ok(all_loaders)
+}
+
+fn build_loader_request_prefix(loaders: &[ResolvedLoader]) -> Box<str> {
+  if loaders.is_empty() {
+    return Box::from("");
+  }
+  let requests: SmallVec<[Cow<'_, str>; 4]> = loaders
+    .iter()
+    .map(|resolved| resolved.loader.request())
+    .collect();
+  let total_len: usize = requests.iter().map(|req| req.len() + 1).sum();
+  let mut prefix = String::with_capacity(total_len);
+  for req in requests {
+    prefix.push_str(&req);
+    prefix.push('!');
+  }
+  prefix.into_boxed_str()
+}
+
+fn format_request_with_prefix(prefix: &str, resource: &str) -> String {
+  if prefix.is_empty() {
+    resource.to_owned()
+  } else {
+    concat_string!(prefix, resource)
+  }
+}
+
+fn split_resolved_loaders(
+  resolved_loaders: Vec<ResolvedLoader>,
+) -> (Box<[BoxLoader]>, Option<LoaderMetadataList>) {
+  let has_metadata = resolved_loaders
+    .iter()
+    .any(|resolved| resolved.metadata.is_some());
+  let loader_metadata = has_metadata.then(|| {
+    resolved_loaders
+      .iter()
+      .map(|resolved| resolved.metadata.clone())
+      .collect()
+  });
+  let loaders = resolved_loaders
+    .into_iter()
+    .map(|resolved| resolved.loader)
+    .collect();
+  (loaders, loader_metadata)
 }
 
 async fn resolve_each(
@@ -855,14 +1087,9 @@ pub struct NormalModuleCreateData {
   pub(crate) resource_resolve_data: Arc<ResourceData>,
   pub match_resource: Option<Box<ResourceData>>,
   pub context: Option<Context>,
-  #[debug(skip)]
-  pub loaders: Vec<BoxLoader>,
-  pub loader_metadata: Option<LoaderMetadataList>,
   pub parser_and_generator: Box<dyn ParserAndGenerator>,
-  pub rule_options: Arc<ModuleRuleOptions>,
-  pub effect_indices: ModuleRuleEffectIndices,
+  pub effect: Arc<ResolvedModuleEffect>,
   pub side_effects: Option<bool>,
-  pub extract_source_map: Option<bool>,
 }
 
 impl NormalModuleCreateData {

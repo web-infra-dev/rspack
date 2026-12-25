@@ -52,7 +52,7 @@ impl ModuleOptions {
     let mut local_generator = None;
     let mut resolve: Option<Resolve> = None;
     for &idx in indices {
-      let effect = &self.effects[idx];
+      let effect = &self.effects[idx as usize];
       local_parser = local_parser.merge_from(&effect.parser);
       local_generator = local_generator.merge_from(&effect.generator);
       if entries.is_empty()
