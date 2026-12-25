@@ -1,12 +1,13 @@
 use rspack_cacheable::{cacheable, with::AsInner};
 use rspack_core::{
-  ConnectionState, Dependency, DependencyCondition, DependencyConditionFn, DependencyId,
-  EvaluatedInlinableValue, ExportProvided, ExportsInfoArtifact, ExportsType, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleGraphConnection, RuntimeSpec, SideEffectsStateArtifact, UsedName,
+  BuildMetaExportsType, ConnectionState, Dependency, DependencyCondition, DependencyConditionFn,
+  DependencyId, EvaluatedInlinableValue, ExportProvided, ExportsInfoArtifact, ExportsType,
+  GetTargetResult, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleRef,
+  RuntimeSpec, SideEffectsStateArtifact, UsedName, get_target,
 };
 
 use super::{CommonJsRequireDependency, ESMImportSpecifierDependency, ImportDependency};
-use crate::utils::eval::DependencyData;
+use crate::{Atom, utils::eval::DependencyData};
 
 #[cacheable]
 #[derive(Debug, Clone)]
@@ -311,6 +312,71 @@ fn resolve_esm_imported_boolean_guard(
   }
 }
 
+/// Whether the path `object` in `module.exports` is the namespace of an ES module that is
+/// forwarded, e.g. `module.exports = require("./esm")` for an empty path.
+fn is_forwarded_namespace(
+  module: &ModuleRef,
+  module_graph: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+  object: &[Atom],
+) -> bool {
+  match module.build_meta().exports_type() {
+    BuildMetaExportsType::Namespace => return object.is_empty(),
+    // `module.exports` can also be something else.
+    BuildMetaExportsType::Unset => return false,
+    _ => {}
+  }
+  let exports_info = exports_info_artifact.get_exports_info_data(&module.identifier());
+  let es_module = Atom::from("__esModule");
+  let export_info = if object.is_empty() {
+    Some(exports_info.get_read_only_export_info(&es_module))
+  } else {
+    exports_info.get_read_only_export_info_recursive(exports_info_artifact, object)
+  };
+  let Some(GetTargetResult::Target(target)) = export_info.and_then(|export_info| {
+    get_target(export_info, module_graph, exports_info_artifact, &|_| true)
+  }) else {
+    return false;
+  };
+  let is_whole_module = match target.export.as_deref() {
+    None | Some([]) => !object.is_empty(),
+    Some([name]) => object.is_empty() && *name == es_module,
+    _ => false,
+  };
+  is_whole_module
+    && module_graph
+      .module_by_identifier(&target.module)
+      .is_some_and(|target| {
+        // `__esModule` already leads to the last module.
+        if object.is_empty() {
+          target.build_meta().exports_type() == BuildMetaExportsType::Namespace
+        } else {
+          is_forwarded_namespace(target, module_graph, exports_info_artifact, &[])
+        }
+      })
+}
+
+/// Whether `module.exports` has the path `ids`, if that is known at build time.
+///
+/// `module.exports` inherits `Object.prototype` and gains or loses keys at runtime, but the keys
+/// of an ES module namespace are known.
+pub(crate) fn is_provided_by_exports_object(
+  module: &ModuleRef,
+  module_graph: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+  ids: &[Atom],
+) -> Option<ExportProvided> {
+  let Some((_, object)) = ids.split_last() else {
+    return Some(ExportProvided::Provided);
+  };
+  if !is_forwarded_namespace(module, module_graph, exports_info_artifact, object) {
+    return None;
+  }
+  exports_info_artifact
+    .get_exports_info_data(&module.identifier())
+    .is_export_provided(exports_info_artifact, ids)
+}
+
 fn resolve_esm_imported_in_operator_guard(
   dependency: &ESMImportSpecifierDependency,
   dependency_id: &DependencyId,
@@ -335,12 +401,7 @@ fn resolve_esm_imported_in_operator_guard(
   let provided = match exports_type {
     ExportsType::DefaultWithNamed => {
       if first == "default" {
-        // The keys of `module.exports` are only known at runtime.
-        if ids.len() == 1 {
-          Some(ExportProvided::Provided)
-        } else {
-          None
-        }
+        is_provided_by_exports_object(module, module_graph, exports_info_artifact, &ids[1..])
       } else {
         exports_info.is_export_provided(exports_info_artifact, ids)
       }

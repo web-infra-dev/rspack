@@ -31,6 +31,7 @@ use crate::{
   define_plugin::VALUE_DEP_PREFIX,
   dependency::{
     DependencyBranchGuard, compose_dependency_condition, is_dependency_export_presence_guarded,
+    is_provided_by_exports_object,
   },
   is_export_inlined,
   visitors::DestructuringAssignmentProperties,
@@ -420,8 +421,13 @@ impl Dependency for ESMImportSpecifierDependency {
     );
 
     if self.evaluated_in_operator && reads_exports_object(exports_type, ids) {
-      // Only the object that is checked has to keep all its keys.
-      return self.get_referenced_exports_in_destructuring(Some(&ids[1..ids.len() - 1]));
+      // The key is looked up at runtime, so it keeps its name and no other export can get it.
+      return vec![
+        ReferencedExport::from(&ids[1..])
+          .with_can_mangle(false)
+          .with_can_inline(false)
+          .with_ns_access(true),
+      ];
     }
 
     if is_default {
@@ -668,13 +674,7 @@ impl ESMImportSpecifierDependencyTemplate {
     let value = match exports_type {
       ExportsType::DefaultWithNamed => {
         if first == "default" {
-          // `module.exports` inherits `Object.prototype` and gains or loses keys
-          // at runtime, so only the bare default import is known to be present.
-          if ids.len() == 1 {
-            Some(ExportProvided::Provided)
-          } else {
-            None
-          }
+          is_provided_by_exports_object(module, mg, &compilation.exports_info_artifact, &ids[1..])
         } else {
           exports_info.is_export_provided(&compilation.exports_info_artifact, ids)
         }
