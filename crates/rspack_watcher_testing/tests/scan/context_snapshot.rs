@@ -320,3 +320,83 @@ async fn file_only_scans_preserve_retained_symlink_hop_timestamp() {
   let (events, _) = harness.scan_directory(&intern(&ctx), false).await;
   assert!(events.is_empty(), "unchanged symlink hop: {events:?}");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rewatch_skips_cached_directory_replaced_by_an_ignored_symlink() {
+  let (_temp, ctx) = fixture();
+  let target = ctx.parent().expect("fixture root").join("outside");
+  let child = ctx.join("child");
+  let plain = ctx.join("plain");
+  let keep = ctx.join("keep.js");
+  fs::create_dir(&plain).expect("create unchanged directory");
+  write_with_mtime(&keep, "keep", SystemTime::now());
+  write_with_mtime(&target.join("deep.js"), "outside", SystemTime::now());
+
+  for ignored in [
+    FsWatcherIgnored::Path(target.to_string()),
+    FsWatcherIgnored::Function(Arc::new({
+      let target = target.clone();
+      move |path| {
+        let ignored = Path::new(&path) == target;
+        Box::pin(async move { ignored })
+      }
+    })),
+  ] {
+    fs::create_dir(&child).expect("create original directory");
+    let harness = ScanHarness::new(ignored, true);
+    let delta = harness
+      .update(
+        (vec![intern(&keep)], vec![]),
+        (vec![intern(&ctx)], vec![]),
+        Default::default(),
+        SystemTime::now(),
+      )
+      .await
+      .expect("watch context and file");
+    harness
+      .scan_directory_tree(delta.dirs_to_scan, true, None)
+      .await;
+    assert!(harness.directory_state(&intern(&child)).is_some());
+    harness
+      .update(
+        Default::default(),
+        (vec![], vec![intern(&ctx)]),
+        Default::default(),
+        SystemTime::now(),
+      )
+      .await
+      .expect("keep only the file watch");
+
+    fs::remove_dir(&child).expect("remove directory");
+    symlink(&target, &child).expect("replace directory with symlink");
+    let delta = harness
+      .update(
+        Default::default(),
+        (vec![intern(&ctx)], vec![]),
+        Default::default(),
+        SystemTime::now(),
+      )
+      .await
+      .expect("rewatch context");
+
+    assert!(delta.dirs_to_scan.contains(&intern(&plain)));
+    assert!(delta.dirs_to_scan.contains(&intern(&ctx)));
+    assert!(!delta.dirs_to_scan.contains(&intern(&child)));
+    assert!(harness.directory_state(&intern(&child)).is_none());
+    let events = harness
+      .scan_directory_tree(delta.dirs_to_scan, false, None)
+      .await;
+    let (files, dirs) = harness.collect_time_info_entries();
+    let deep = child.join("deep.js");
+    file_safe_time(&files, &child);
+    assert!(
+      !events
+        .iter()
+        .any(|(path, _)| path.as_str() == deep.as_str())
+    );
+    assert_eq!(find_entry(&files, &deep), None);
+    assert_eq!(find_entry(&dirs, &child), None);
+    fs::remove_file(&child).expect("remove symlink");
+  }
+}

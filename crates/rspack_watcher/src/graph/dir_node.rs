@@ -13,7 +13,7 @@ use super::{
   },
 };
 use crate::{
-  paths::normalize_dir_path,
+  paths::{normalize_dir_path, os_dir_path},
   scan::{ScanMode, ScanState},
   time::{FileRecord, FileTime, ReportedBaseline, mtime_to_millis},
 };
@@ -412,7 +412,7 @@ impl DirNode {
     } else if !self.nested_watching {
       self.nested_watching = true;
       if self.descends() {
-        self.start_descending(&mut effects);
+        self.start_descending(follow_symlinks, &mut effects);
         if (follow_symlinks || self.has_parent_guard_sub(subs))
           && !self.scan.is_initial()
           && !self.scan.is_scanning()
@@ -426,7 +426,7 @@ impl DirNode {
     } else if next_depth == 0 {
       self.stop_descending(&mut effects);
     } else if !was_descending && self.descends() {
-      self.start_descending(&mut effects);
+      self.start_descending(follow_symlinks, &mut effects);
       if (follow_symlinks || self.has_parent_guard_sub(subs))
         && !self.scan.is_initial()
         && !self.scan.is_scanning()
@@ -459,11 +459,20 @@ impl DirNode {
     }
   }
 
-  fn start_descending(&self, effects: &mut Vec<DirEffect>) {
+  fn start_descending(&self, follow_symlinks: bool, effects: &mut Vec<DirEffect>) {
     for (entry_path, state) in &self.directories {
-      if let ChildDirState::KnownOnly { real_path } = state {
-        self.queue_child_attach(entry_path, real_path.clone(), false, effects);
+      let ChildDirState::KnownOnly { real_path } = state else {
+        continue;
+      };
+      // While only files were watched, a directory may have become a symlink.
+      // Let the parent rescan resolve its target and apply ignored rules first.
+      if follow_symlinks
+        && real_path.is_none()
+        && !std::fs::symlink_metadata(os_dir_path(entry_path).as_ref()).is_ok_and(|m| m.is_dir())
+      {
+        continue;
       }
+      self.queue_child_attach(entry_path, real_path.clone(), false, effects);
     }
   }
 
