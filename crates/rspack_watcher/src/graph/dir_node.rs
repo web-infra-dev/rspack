@@ -20,11 +20,19 @@ pub(crate) const REMOVED_RETENTION_MS: u64 = 600_000;
 
 #[derive(Debug, Clone)]
 pub(crate) enum ChildDirState {
-  KnownOnly,
+  KnownOnly {
+    real_path: Option<InternedPath>,
+  },
   Nested {
     sub: SubId,
     followed_real_path: Option<InternedPath>,
   },
+}
+
+impl ChildDirState {
+  pub(super) fn is_known_symlink(&self) -> bool {
+    matches!(self, Self::KnownOnly { real_path: Some(_) })
+  }
 }
 
 #[derive(Debug, Clone)]
@@ -430,40 +438,50 @@ impl DirNode {
     effects
   }
 
-  fn start_descending(&mut self, effects: &mut Vec<DirEffect>) {
-    let known: Vec<InternedPath> = self
-      .directories
-      .iter()
-      .filter(|&(_, state)| matches!(state, ChildDirState::KnownOnly))
-      .map(|(path, _)| path.clone())
-      .collect();
-    for entry_path in known {
+  pub(super) fn queue_child_attach(
+    &self,
+    entry_path: &InternedPath,
+    real_path: Option<InternedPath>,
+    appeared: bool,
+    effects: &mut Vec<DirEffect>,
+  ) {
+    if self.descends() {
       effects.push(DirEffect::AttachNestedChild {
         parent: self.id,
         entry_path: entry_path.clone(),
-        target_dir: entry_path,
-        real_path: None,
-        appeared: false,
+        target_dir: real_path.as_ref().unwrap_or(entry_path).clone(),
+        real_path,
+        appeared,
       });
+    }
+  }
+
+  fn start_descending(&self, effects: &mut Vec<DirEffect>) {
+    for (entry_path, state) in &self.directories {
+      if let ChildDirState::KnownOnly { real_path } = state {
+        self.queue_child_attach(entry_path, real_path.clone(), false, effects);
+      }
     }
   }
 
   pub(crate) fn stop_descending(&mut self, effects: &mut Vec<DirEffect>) {
     for (entry_path, state) in &mut self.directories {
-      let prev = std::mem::replace(state, ChildDirState::KnownOnly);
       if let ChildDirState::Nested {
         sub,
         followed_real_path,
-      } = prev
+      } = state
       {
-        effects.push(DirEffect::CloseSub(sub));
-        if let (Some(scope), Some(real_path)) = (self.scope, followed_real_path) {
+        effects.push(DirEffect::CloseSub(*sub));
+        if let (Some(scope), Some(real_path)) = (self.scope, followed_real_path.as_ref()) {
           effects.push(DirEffect::ReleaseSymlinkScopeTarget {
             scope,
-            real_path,
+            real_path: real_path.clone(),
             entry_path: entry_path.clone(),
           });
         }
+        *state = ChildDirState::KnownOnly {
+          real_path: followed_real_path.take(),
+        };
       }
     }
     if let Some(scope) = self.scope {

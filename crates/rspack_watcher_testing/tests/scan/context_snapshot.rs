@@ -185,3 +185,102 @@ async fn ignored_directory_target_keeps_only_the_link_on_scan_and_rewatch() {
     }
   }
 }
+
+#[cfg(unix)]
+async fn pin_file_in_context(ctx: &Path) -> ScanHarness {
+  let keep = ctx.join("keep.js");
+  write_with_mtime(&keep, "keep", SystemTime::now());
+  let harness = ScanHarness::new(FsWatcherIgnored::None, true);
+  let delta = harness
+    .update(
+      (vec![intern(keep)], vec![]),
+      (vec![intern(ctx)], vec![]),
+      Default::default(),
+      SystemTime::now(),
+    )
+    .await
+    .expect("watch context and file");
+  harness
+    .scan_directory_tree(delta.dirs_to_scan, true, None)
+    .await;
+  harness
+    .update(
+      Default::default(),
+      (vec![], vec![intern(ctx)]),
+      Default::default(),
+      SystemTime::now(),
+    )
+    .await
+    .expect("keep only the file watch");
+  harness
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rewatch_preserves_known_directory_symlinks_without_reporting_changes() {
+  let (_temp, ctx) = fixture();
+  link_outside(&ctx, &["linked"]);
+  let link = intern(ctx.join("linked"));
+  let plain = ctx.join("plain");
+  fs::create_dir(&plain).expect("create ordinary directory");
+  for scan_while_pinned in [false, true] {
+    let harness = pin_file_in_context(&ctx).await;
+    if scan_while_pinned {
+      harness.scan_directory(&intern(&ctx), false).await;
+      let (files, _) = harness.collect_time_info_entries();
+      file_safe_time(&files, link.as_path());
+      assert_eq!(files.iter().filter(|(p, _)| p == link.as_str()).count(), 1);
+    }
+    let delta = harness
+      .update(
+        Default::default(),
+        (vec![intern(&ctx)], vec![]),
+        Default::default(),
+        SystemTime::now(),
+      )
+      .await
+      .expect("rewatch context");
+    assert!(delta.dirs_to_scan.contains(&intern(&plain)));
+    assert!(!delta.dirs_to_scan.contains(&link));
+    let (events, _) = harness.scan_directory(&intern(&ctx), false).await;
+    assert!(events.is_empty(), "unchanged directory link: {events:?}");
+    assert!(harness.directory_state(&link).is_none());
+  }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rewatch_reports_a_retargeted_link_and_descends_into_a_real_replacement() {
+  let (_temp, ctx) = fixture();
+  link_outside(&ctx, &["retargeted", "replaced"]);
+  let retargeted = ctx.join("retargeted");
+  let replaced = ctx.join("replaced");
+  let harness = pin_file_in_context(&ctx).await;
+  let other = ctx.parent().expect("fixture root").join("other");
+  fs::create_dir(&other).expect("create new target");
+  fs::remove_file(&retargeted).expect("remove old link");
+  symlink(&other, &retargeted).expect("retarget link");
+  fs::remove_file(&replaced).expect("remove second link");
+  fs::create_dir(&replaced).expect("replace link with directory");
+  write_with_mtime(
+    &replaced.join("file"),
+    "new",
+    SystemTime::UNIX_EPOCH + Duration::from_secs(60),
+  );
+
+  harness
+    .update(
+      Default::default(),
+      (vec![intern(&ctx)], vec![]),
+      Default::default(),
+      SystemTime::now(),
+    )
+    .await
+    .expect("rewatch context");
+  let (events, children) = harness.scan_directory(&intern(&ctx), false).await;
+  assert!(events.contains(&(intern(&retargeted), FsEventKind::Change)));
+  assert!(events.contains(&(intern(&replaced), FsEventKind::Change)));
+  assert_eq!(children, [intern(&replaced)]);
+  let events = harness.scan_directory_tree(children, true, None).await;
+  assert!(events.contains(&(intern(replaced.join("file")), FsEventKind::Change)));
+}
