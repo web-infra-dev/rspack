@@ -228,7 +228,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         inlinable,
         enum_value,
         this_free,
-        statement_span.into(),
         loc,
       ))
     };

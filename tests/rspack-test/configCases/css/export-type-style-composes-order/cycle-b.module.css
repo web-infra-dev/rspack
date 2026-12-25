@@ -1,0 +1,8 @@
+:root {
+  --cycle-accent: rgb(4, 5, 6);
+}
+
+.cycleB {
+  composes: cycleA from "./cycle-a.module.css";
+  background: yellow;
+}

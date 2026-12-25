@@ -3,6 +3,7 @@ use std::{
   sync::{Arc, LazyLock, UniqueArc},
 };
 
+use derive_more::Debug;
 use memchr::{memchr, memmem, memrchr};
 use rspack_error::{Result, error};
 use rspack_hook::define_hook;
@@ -18,11 +19,11 @@ use smallvec::SmallVec;
 
 use crate::{
   BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyType, FactoryMeta,
-  FuncUseCtx, GeneratorOptions, MatchContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
-  ModuleFactoryResult, ModuleIdentifier, ModuleOptions, ModuleRuleEffectIndices, ModuleRuleEnforce,
-  ModuleRuleUse, ModuleRuleUseLoader, ModuleType, NormalModule, ParserAndGenerator, ParserOptions,
-  RawModule, ResolveArgs, Resolver, ResolverFactory, ResourceData, RunnerContext, RuntimeGlobals,
-  SharedPluginDriver,
+  FuncUseCtx, ImportPhase, MatchContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
+  ModuleFactoryResult, ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices,
+  ModuleRuleEnforce, ModuleRuleOptions, ModuleRuleUse, ModuleRuleUseLoader, ModuleType,
+  ParserAndGenerator, ParserOptions, RawModule, ResolveArgs, Resolver, ResolverFactory,
+  ResourceData, RunnerContext, RuntimeGlobals, SharedPluginDriver,
   diagnostics::EmptyDependency,
   module_rules_matcher,
   resolver::{ResolveResultWithHint, resolve_with_hint},
@@ -35,13 +36,21 @@ define_hook!(NormalModuleFactoryResolveForScheme: SeriesBail(data: &mut ModuleFa
 define_hook!(NormalModuleFactoryResolveInScheme: SeriesBail(data: &mut ModuleFactoryCreateData, resource_data: &mut ResourceData, for_name: &Scheme) -> bool,tracing=false);
 define_hook!(NormalModuleFactoryAfterResolve: SeriesBail(data: &mut ModuleFactoryCreateData, create_data: &mut NormalModuleCreateData) -> bool,tracing=false, intercept = true);
 define_hook!(NormalModuleFactoryCreateModule: SeriesBail(data: &mut ModuleFactoryCreateData, create_data: &mut NormalModuleCreateData) -> BoxModule,tracing=false, intercept = true);
-define_hook!(NormalModuleFactoryModule: Series(data: &mut ModuleFactoryCreateData, create_data: &NormalModuleCreateData, module: &mut BoxModule),tracing=false);
+define_hook!(NormalModuleFactoryCreateModuleClass: SyncBail(create_data: &mut Option<NormalModuleCreateData>, resolve_data: &ModuleFactoryCreateData) -> BoxModule,tracing=false);
+define_hook!(NormalModuleFactoryModule: Series(data: &mut ModuleFactoryCreateData, module_data: &NormalModuleFactoryModuleData<'_>, module: &mut BoxModule),tracing=false);
 define_hook!(NormalModuleFactoryParser: Sync(module_type: &ModuleType, parser: &mut Box<dyn ParserAndGenerator>, parser_options: Option<&ParserOptions>),tracing=false);
 define_hook!(NormalModuleFactoryResolveLoader: SeriesBail(context: &Context, resolver: &Resolver, l: &ModuleRuleUseLoader, data: &mut ModuleFactoryCreateData) -> BoxLoader,tracing=false);
 define_hook!(NormalModuleFactoryAfterFactorize: Sync(data: &mut ModuleFactoryCreateData, module: &mut BoxModule),tracing=false);
 
 pub enum NormalModuleFactoryResolveResult {
   Module(BoxModule),
+}
+
+/// Original resolution and rule settings, even if a `module` tap replaces the module.
+#[derive(Debug)]
+pub struct NormalModuleFactoryModuleData<'a> {
+  pub resource_data: &'a ResourceData,
+  pub side_effects: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -53,6 +62,8 @@ pub struct NormalModuleFactoryHooks {
   pub resolve_in_scheme: NormalModuleFactoryResolveInSchemeHook,
   pub after_resolve: NormalModuleFactoryAfterResolveHook,
   pub create_module: NormalModuleFactoryCreateModuleHook,
+  /// Only take the creation data when returning a module.
+  pub create_module_class: NormalModuleFactoryCreateModuleClassHook,
   pub module: NormalModuleFactoryModuleHook,
   pub parser: NormalModuleFactoryParserHook,
   /// Webpack resolves loaders in `NormalModuleFactory`,
@@ -574,8 +585,7 @@ module.exports = "data:,";
       .options
       .module
       .get_rule_options(&effect_indices, resolved_module_type);
-    let mut resolved_parser_and_generator = self
-      .plugin_driver
+    let mut resolved_parser_and_generator = plugin_driver
       .registered_parser_and_generator_builder
       .get(&resolved_module_type)
       .ok_or_else(|| {
@@ -587,76 +597,60 @@ module.exports = "data:,";
       rule_options.parser.as_deref(),
       rule_options.generator.as_deref(),
     );
-    self.plugin_driver.normal_module_factory_hooks.parser.call(
+    let hooks = &plugin_driver.normal_module_factory_hooks;
+    hooks.parser.call(
       &resolved_module_type,
       &mut resolved_parser_and_generator,
       rule_options.parser.as_deref(),
     )?;
 
-    let mut create_data = {
-      let mut create_data = NormalModuleCreateData {
-        raw_request,
-        request,
-        user_request,
-        match_resource: match_resource_data
-          .as_ref()
-          .map(|d| d.resource().to_owned()),
-        side_effects: resolved_side_effects,
-        context: resource_data.context().map(str::to_owned),
-        parser_options: rule_options.parser.clone(),
-        generator_options: rule_options.generator.clone(),
-        resource_resolve_data: UniqueArc::into_arc(resource_data),
-      };
-      if let Some(plugin_result) = self
-        .plugin_driver
-        .normal_module_factory_hooks
-        .after_resolve
-        .call(data, &mut create_data)
-        .await?
-        && !plugin_result
-      {
-        // ignored
-        // See https://github.com/webpack/webpack/blob/6be4065ade1e252c1d8dcba4af0f43e32af1bdc1/lib/NormalModuleFactory.js#L301
-        return Ok(Some(ModuleFactoryResult::default()));
-      }
+    let mut create_data = NormalModuleCreateData {
+      raw_request,
+      request,
+      user_request,
+      module_type: resolved_module_type,
+      layer: resolved_module_layer,
+      import_phase: dependency_phase,
+      match_resource: match_resource_data.map(Box::new),
+      side_effects: resolved_side_effects,
+      context: resource_data.context().map(Context::from),
+      resource_resolve_data: UniqueArc::into_arc(resource_data),
+      parser_and_generator: resolved_parser_and_generator,
+      rule_options,
+      effect_indices,
+      loaders,
+      loader_metadata,
+      extract_source_map: resolved_extract_source_map,
+    };
+    if let Some(false) = hooks.after_resolve.call(data, &mut create_data).await? {
+      return Ok(Some(ModuleFactoryResult::default()));
+    }
 
-      create_data
+    let created_module = hooks.create_module.call(data, &mut create_data).await?;
+    // Keep the resource unique until the hooks that update it have finished.
+    let resource_data = Arc::clone(&create_data.resource_resolve_data);
+    let module_data = NormalModuleFactoryModuleData {
+      resource_data: &resource_data,
+      side_effects: create_data.side_effects,
     };
 
-    let mut module = if let Some(module) = self
-      .plugin_driver
-      .normal_module_factory_hooks
-      .create_module
-      .call(data, &mut create_data)
-      .await?
-    {
+    let mut module = if let Some(module) = created_module {
       module
     } else {
-      NormalModule::new(
-        create_data.request.as_str(),
-        create_data.user_request.as_str(),
-        create_data.raw_request.clone(),
-        resolved_module_type,
-        resolved_module_layer,
-        resolved_parser_and_generator,
-        effect_indices,
-        match_resource_data,
-        Arc::clone(&create_data.resource_resolve_data),
-        loaders,
-        loader_metadata,
-        create_data.context.clone().map(|x| x.into()),
-        resolved_extract_source_map,
-        dependency_phase,
-      )
-      .boxed()
+      let module_type = create_data.module_type;
+      let mut create_data = Some(create_data);
+      match hooks.create_module_class.call(&mut create_data, data)? {
+        Some(module) => module,
+        None if create_data.is_none() => {
+          return Err(error!(
+            "Module creator for '{module_type}' consumed the creation data without returning a module"
+          ));
+        }
+        None => return Err(error!("No module creator registered for '{module_type}'")),
+      }
     };
 
-    self
-      .plugin_driver
-      .normal_module_factory_hooks
-      .module
-      .call(data, &create_data, &mut module)
-      .await?;
+    hooks.module.call(data, &module_data, &mut module).await?;
 
     Ok(Some(ModuleFactoryResult::new_with_module(module)))
   }
@@ -857,15 +851,23 @@ async fn resolve_each_with_metadata(
 
 #[derive(Debug)]
 pub struct NormalModuleCreateData {
-  pub parser_options: Option<Arc<ParserOptions>>,
-  pub generator_options: Option<Arc<GeneratorOptions>>,
   pub raw_request: String,
   pub request: String,
   pub user_request: String,
-  resource_resolve_data: Arc<ResourceData>,
-  pub match_resource: Option<String>,
+  pub module_type: ModuleType,
+  pub layer: Option<ModuleLayer>,
+  pub import_phase: ImportPhase,
+  pub(crate) resource_resolve_data: Arc<ResourceData>,
+  pub match_resource: Option<Box<ResourceData>>,
+  pub context: Option<Context>,
+  #[debug(skip)]
+  pub loaders: Vec<BoxLoader>,
+  pub loader_metadata: Option<LoaderMetadataList>,
+  pub parser_and_generator: Box<dyn ParserAndGenerator>,
+  pub rule_options: Arc<ModuleRuleOptions>,
+  pub effect_indices: ModuleRuleEffectIndices,
   pub side_effects: Option<bool>,
-  pub context: Option<String>,
+  pub extract_source_map: Option<bool>,
 }
 
 impl NormalModuleCreateData {

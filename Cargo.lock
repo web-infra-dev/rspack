@@ -4466,6 +4466,7 @@ dependencies = [
  "rspack_error",
  "rspack_hook",
  "rspack_loader_runner",
+ "rspack_plugin_lightning_css_minimizer",
  "rspack_tracing",
  "serde",
  "serde_json",
@@ -4748,6 +4749,7 @@ dependencies = [
 name = "rspack_plugin_css"
 version = "0.104.0-rc.0"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "atomic_refcell",
  "css-module-lexer",

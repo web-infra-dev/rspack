@@ -1,0 +1,3 @@
+.eo {
+  composes: eoStyle from "./eo-style.module.css";
+}

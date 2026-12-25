@@ -842,7 +842,15 @@ impl ResolverInner {
         .realpath(self.cache.fs.as_ref())
         .await
         .inspect(|path| {
-          ctx.add_file_dependency(path.as_path());
+          // A successful file probe usually just recorded this exact path.
+          if let Some(deps) = &mut ctx.file_dependencies {
+            if deps
+              .last()
+              .is_none_or(|last| last.as_str() != path.as_str())
+            {
+              deps.push(path.into());
+            }
+          }
         })
         .map_err(ResolveError::from)
     } else {

@@ -770,38 +770,25 @@ impl WatcherEngine {
     let Some(dw) = self.dirs.get_mut(dir_id) else {
       return;
     };
-    if let Some((pending_again, pending_flags)) = dw.active_stats.get_mut(&entry_path) {
-      *pending_again = true;
-      pending_flags.appeared |= flags.appeared;
-      pending_flags.explicit_remove |= flags.explicit_remove;
-      pending_flags.injected |= flags.injected;
-      pending_flags.suppress_dir_events &= flags.suppress_dir_events;
+    if !dw.begin_live_stat(&entry_path, flags) {
       return;
     }
-    dw.active_stats
-      .insert(entry_path.clone(), (false, LiveStatFlags::default()));
-    let dir_path = dw.path.clone();
-    let follow_target_mtime =
-      !self.follow_symlinks && !self.event_source.is_polling() && dw.has_entry_sub(&entry_path);
-    let nested_watching = dw.nested_watching;
     if flags.injected {
       self.injected.on_stat_started();
     }
-    let follow_symlinks = self.follow_symlinks;
-    let ignored = Arc::clone(&self.ignored);
+    let follow_target_mtime =
+      !self.follow_symlinks && !self.event_source.is_polling() && dw.has_entry_sub(&entry_path);
     let tx = self.engine_tx.clone();
     spawn_entry_stat_job(
       dir_id,
-      dir_path,
+      dw.path.clone(),
       entry_path,
       flags,
       follow_target_mtime,
-      follow_symlinks,
-      nested_watching,
-      ignored,
-      move |completed| {
-        tx.send(EngineMsg::EntryStatCompleted(completed));
-      },
+      self.follow_symlinks,
+      dw.nested_watching,
+      Arc::clone(&self.ignored),
+      move |completed| tx.send(EngineMsg::EntryStatCompleted(completed)),
     );
   }
 
