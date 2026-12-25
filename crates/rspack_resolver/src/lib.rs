@@ -83,6 +83,11 @@ use std::{
   marker::PhantomData,
   sync::{Arc, OnceLock},
 };
+#[cfg(feature = "yarn_pnp")]
+use std::{
+  sync::atomic::{AtomicBool, Ordering as AtomicOrdering},
+  time::SystemTime,
+};
 
 use camino::Utf8Component;
 use cow_utils::CowUtils;
@@ -162,8 +167,9 @@ struct ResolverInner {
   /// Keep the discovered path across cache clears so global cache packages can reload the manifest.
   #[cfg(feature = "yarn_pnp")]
   pnp_manifest_path: Arc<OnceLock<Utf8PathBuf>>,
+  /// Kept across cache clears, and parsed again only when its files change.
   #[cfg(feature = "yarn_pnp")]
-  pnp_manifest: Arc<arc_swap::ArcSwapOption<(Utf8PathBuf, pnp::Manifest)>>,
+  pnp_manifest: Arc<arc_swap::ArcSwapOption<PnpManifest>>,
   /// Paths that have been searched and confirmed to have no `.pnp.cjs` reachable by filesystem walk.
   #[cfg(feature = "yarn_pnp")]
   pnp_no_manifest_cache: Arc<FxDashSet<CachedPath>>,
@@ -260,6 +266,36 @@ impl<Fs> ResolverGeneric<Fs> {
   }
 }
 
+/// A parsed Yarn PnP manifest, and the state of its files when it was read.
+#[cfg(feature = "yarn_pnp")]
+struct PnpManifest {
+  path: Utf8PathBuf,
+  manifest: pnp::Manifest,
+  stamp: PnpManifestStamp,
+  /// `false` after a cache clear, until its files are checked again.
+  checked: AtomicBool,
+}
+
+/// Size and modification time of `.pnp.cjs`, and of `.pnp.data.json` next to
+/// it when Yarn doesn't inline the data. `None` for a missing file.
+#[cfg(feature = "yarn_pnp")]
+#[derive(PartialEq, Eq)]
+struct PnpManifestStamp([Option<(u64, SystemTime)>; 2]);
+
+#[cfg(feature = "yarn_pnp")]
+impl PnpManifestStamp {
+  fn read(manifest_path: &Utf8Path) -> Self {
+    let stamp = |path: &Utf8Path| {
+      let metadata = std::fs::metadata(path).ok()?;
+      Some((metadata.len(), metadata.modified().ok()?))
+    };
+    Self([
+      stamp(manifest_path),
+      stamp(&manifest_path.with_file_name(".pnp.data.json")),
+    ])
+  }
+}
+
 impl ResolverInner {
   fn new(file_system: Box<dyn FileSystem + Send + Sync>, options: ResolveOptions) -> Self {
     let options = options.sanitize();
@@ -303,7 +339,11 @@ impl ResolverInner {
     self.cache.clear();
     #[cfg(feature = "yarn_pnp")]
     {
-      self.pnp_manifest.store(None);
+      // Parsing a large manifest takes hundreds of milliseconds: keep it, and
+      // check on its next use whether its files changed.
+      if let Some(manifest) = self.pnp_manifest.load_full() {
+        manifest.checked.store(false, AtomicOrdering::Release);
+      }
       self.pnp_no_manifest_cache.clear();
     }
   }
@@ -1181,13 +1221,19 @@ impl ResolverInner {
 
   #[cfg(feature = "yarn_pnp")]
   #[cfg_attr(feature = "enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = cached_path.path().as_str())))]
-  fn find_pnp_manifest(
-    &self,
-    cached_path: &CachedPath,
-  ) -> Option<Arc<(Utf8PathBuf, pnp::Manifest)>> {
-    // 1. Already have a manifest → return it (covers global cache paths too)
+  fn find_pnp_manifest(&self, cached_path: &CachedPath) -> Option<Arc<PnpManifest>> {
+    // 1. Already have a manifest → return it (covers global cache paths too),
+    // unless its files changed since the last cache clear.
     if let Some(manifest) = self.pnp_manifest.load_full() {
-      return Some(manifest);
+      if manifest.checked.load(AtomicOrdering::Acquire)
+        || manifest.stamp == PnpManifestStamp::read(&manifest.path)
+      {
+        manifest.checked.store(true, AtomicOrdering::Release);
+        return Some(manifest);
+      }
+      self
+        .pnp_manifest
+        .compare_and_swap(&Some(Arc::clone(&manifest)), None::<Arc<_>>);
     }
 
     let manifest_path = if let Some(path) = self.pnp_manifest_path.get() {
@@ -1219,8 +1265,15 @@ impl ResolverInner {
 
     tracing::debug!("use manifest path: {:?}", manifest_path);
 
+    // Read the stamp first: a change made while parsing reloads it next time.
+    let stamp = PnpManifestStamp::read(manifest_path);
     let manifest = pnp::load_pnp_manifest(manifest_path.as_std_path()).ok()?;
-    let manifest = Arc::new((manifest_path.clone(), manifest));
+    let manifest = Arc::new(PnpManifest {
+      path: manifest_path.clone(),
+      manifest,
+      stamp,
+      checked: AtomicBool::new(true),
+    });
 
     let previous = self
       .pnp_manifest
@@ -1244,7 +1297,11 @@ impl ResolverInner {
     let Some(pnp_data) = self.find_pnp_manifest(cached_path) else {
       return Ok(None);
     };
-    let (manifest_path, manifest) = pnp_data.as_ref();
+    let PnpManifest {
+      path: manifest_path,
+      manifest,
+      ..
+    } = pnp_data.as_ref();
     ctx.add_file_dependency(manifest_path);
 
     let mut path = cached_path.to_path_buf();
