@@ -781,21 +781,22 @@ pub fn analyze_module_scope(
   jsx: bool,
   module_info: &mut ConcatenatedModuleInfo,
 ) -> Result<()> {
+  analyze_module_scope_inner(source, jsx, module_info, true)
+}
+
+pub(crate) fn analyze_module_scope_inner(
+  source: &str,
+  jsx: bool,
+  module_info: &mut ConcatenatedModuleInfo,
+  collect_used_names: bool,
+) -> Result<()> {
   analyze_identifiers(source, jsx, SwcSourceType::Module, |ast, semantic| {
     module_info.trailing_semicolon_position = trailing_semicolon_position(ast, source);
     let analysis = collect_ident(ast, semantic);
-    module_info.all_used_names = analysis
-      .non_top_level_names()
-      .iter()
-      .cloned()
-      .chain(
-        analysis
-          .unresolved_references()
-          .map(|reference| reference.name.clone()),
-      )
-      .collect();
+    if collect_used_names {
+      module_info.all_used_names = analysis.names_to_avoid().cloned().collect();
+    }
     module_info.analysis = Some(Arc::new(analysis));
-    module_info.has_ast = true;
   })
 }
 

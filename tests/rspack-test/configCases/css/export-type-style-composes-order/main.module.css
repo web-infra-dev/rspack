@@ -1,0 +1,14 @@
+@import "./imported.module.css";
+
+.first {
+  composes: y from "./y.module.css";
+  composes: token from "./tokens.js";
+  color: var(--accent from "./vars.module.css");
+}
+
+.second {
+  composes: x from "./x.module.css";
+  composes: y from "./y.module.css";
+  composes: first from "./main.module.css";
+  color: green;
+}

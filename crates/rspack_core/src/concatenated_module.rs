@@ -44,7 +44,7 @@ use crate::{
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleLayer, ModuleOptions,
   ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule, Resolve, RuntimeCondition,
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState,
-  UsedName, UsedNameItem, UsedNamePath, analyze_module_scope, escape_identifier, fast_set,
+  UsedName, UsedNameItem, UsedNamePath, analyze_module_scope_inner, escape_identifier, fast_set,
   filter_runtime, get_runtime_key, merge_runtime_condition, merge_runtime_condition_non_false,
   module_update_hash, property_access, render_make_deferred_namespace_mode_from_exports_type,
   reserved_names::RESERVED_NAMES_ATOM_SET, subtract_runtime_condition, to_normal_comment,
@@ -210,7 +210,6 @@ pub struct ConcatenatedModuleInfo {
   pub chunk_init_fragments: ChunkInitFragments,
   pub runtime_requirements: RuntimeGlobals,
   pub runtime_requirements_write: RuntimeGlobals,
-  pub has_ast: bool,
   /// Position of a missing final statement semicolon, before any trailing comments.
   pub trailing_semicolon_position: Option<u32>,
   pub source: Option<ReplaceSource>,
@@ -742,12 +741,7 @@ impl ConcatenatedModule {
         .diagnostics
         .extend(module.diagnostics().into_owned());
 
-      // populate topLevelDeclarations
-      if let Some(decls) = &module_build_info.top_level_declarations
-        && let Some(top_level_declarations) = &mut build_info.top_level_declarations
-      {
-        top_level_declarations.extend(decls.iter().cloned());
-      } else {
+      if module_build_info.top_level_declarations.is_none() {
         build_info.top_level_declarations = None;
       }
 
@@ -982,12 +976,25 @@ impl Module for ConcatenatedModule {
     .map(|r| r.to_rspack_result())
     .collect::<Result<Vec<_>>>()?;
 
+    let hook = &compilation
+      .plugin_driver
+      .concatenated_module_hooks
+      .concatenated_info;
     let mut all_used_names: HashSet<Atom> = RESERVED_NAMES_ATOM_SET.clone();
     let mut module_to_info_map = Arc::into_inner(arc_map).expect("reference count should be one");
     for result in analyzed {
       let (position, info) = result?;
-      if info.has_ast {
-        all_used_names.extend(info.all_used_names.iter().cloned());
+      if let Some(analysis) = &info.analysis {
+        if hook.is_empty() {
+          // References can repeat within a module and across modules.
+          for name in analysis.names_to_avoid() {
+            if !all_used_names.contains(name) {
+              all_used_names.insert(name.clone());
+            }
+          }
+        } else {
+          all_used_names.extend(info.all_used_names.iter().cloned());
+        }
       }
       module_to_info_map[position] = ModuleInfo::Concatenated(info);
     }
@@ -997,10 +1004,6 @@ impl Module for ConcatenatedModule {
     let mut static_url_replace: bool = false;
     let mut runtime_requirements_write = CodeGenerationRuntimeRequirementsWrite::default();
 
-    let hook = &compilation
-      .plugin_driver
-      .concatenated_module_hooks
-      .concatenated_info;
     if !hook.is_empty() {
       for (id, info) in module_to_info_map.iter_mut() {
         if let ModuleInfo::Concatenated(info) = info {
@@ -2325,7 +2328,18 @@ impl ConcatenatedModule {
       })
       .unwrap_or(false);
 
-    analyze_module_scope(source_code.as_ref(), jsx, &mut module_info)?;
+    // Only the concatenated_info hook needs the per-module set.
+    let collect_used_names = !compilation
+      .plugin_driver
+      .concatenated_module_hooks
+      .concatenated_info
+      .is_empty();
+    analyze_module_scope_inner(
+      source_code.as_ref(),
+      jsx,
+      &mut module_info,
+      collect_used_names,
+    )?;
     let result_source = ReplaceSource::new(source);
     module_info.runtime_requirements = runtime_requirements;
     if let Some(runtime_requirements_write) = codegen_res

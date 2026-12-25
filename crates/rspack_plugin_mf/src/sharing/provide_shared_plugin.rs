@@ -8,7 +8,7 @@ use regex::Regex;
 use rspack_core::{
   BoxDependency, BoxModule, Compilation, CompilationParams, CompilerCompilation,
   CompilerFinishMake, Dependency, DependencyId, DependencyType, EntryOptions,
-  ModuleFactoryCreateData, NormalModuleCreateData, NormalModuleFactoryModule, Plugin,
+  ModuleFactoryCreateData, NormalModuleFactoryModule, NormalModuleFactoryModuleData, Plugin,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -527,10 +527,10 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
 }
 
 #[plugin_hook(NormalModuleFactoryModule for ProvideSharedPlugin)]
-async fn normal_module_factory_module(
+async fn normal_module_factory_module<'a>(
   &self,
   data: &mut ModuleFactoryCreateData,
-  create_data: &NormalModuleCreateData,
+  module_data: &NormalModuleFactoryModuleData<'a>,
   module: &mut BoxModule,
 ) -> Result<()> {
   let effective_layer = module.get_layer().or(data.issuer_layer.as_ref());
@@ -550,7 +550,7 @@ async fn normal_module_factory_module(
     .collect_providers(
       &data.request,
       effective_layer.map(String::as_str),
-      create_data.resource_resolve_data(),
+      module_data.resource_data,
       &dependency_ids,
       |diagnostic| data.diagnostics.push(diagnostic),
     )

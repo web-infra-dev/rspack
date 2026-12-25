@@ -234,9 +234,10 @@ impl DirectoryAnalyzer {
         .get(&norm)
         .and_then(|id| engine.dirs.get(*id))
         .and_then(|dw| dw.active_stats.get(&entry))
-        .map(|&(pending_again, flags)| {
+        .map(|active| {
+          let flags = active.pending.unwrap_or_default();
           (
-            pending_again,
+            active.pending.is_some(),
             flags.appeared,
             flags.explicit_remove,
             flags.skip_dir_sweep,
@@ -608,6 +609,23 @@ impl DirectoryAnalyzer {
     guard.extend(active_subs);
   }
 
+  /// Process all entries in one dispatch, without filesystem or timer callbacks.
+  pub fn dispatch_logical_entries(
+    &self,
+    entries: Vec<(InternedPath, FsEventKind)>,
+  ) -> Option<AnalyzedEvents> {
+    self.inspect_mut(move |engine| {
+      for (path, kind) in entries {
+        engine.dispatch_queue.push_back(DirEvent::LogicalEntry {
+          path,
+          kind,
+          initial: false,
+        });
+      }
+      engine.drain_dispatch().map(AnalyzedEvents::from)
+    })
+  }
+
   pub async fn next_events(&mut self) -> Vec<(InternedPath, FsEventKind)> {
     self.next_event_batch().await.dependencies
   }
@@ -619,35 +637,37 @@ impl DirectoryAnalyzer {
       .recv()
       .await
       .expect("event processor should remain active");
-    into_analyzed_events(events)
+    events.into()
   }
 
   pub fn drain_events(&mut self) -> Vec<AnalyzedEvents> {
     let mut batches = Vec::new();
     let rx = self.events.get_mut();
     while let Ok(events) = rx.try_recv() {
-      batches.push(into_analyzed_events(events));
+      batches.push(events.into());
     }
     batches
   }
 }
 
-fn into_analyzed_events(events: ResolvedEvents) -> AnalyzedEvents {
-  let into_pair = |event: crate::FsEvent| (event.path, event.kind);
-  let mut context_removal = None;
-  let mut raw = Vec::with_capacity(events.raw.len() + events.recovered.len());
-  for event in events.raw {
-    if let Some(kind) = event.kind.as_fs_event_kind() {
-      raw.push((event.path, kind));
-    } else if context_removal.is_none() {
-      context_removal = Some(event.path);
+impl From<ResolvedEvents> for AnalyzedEvents {
+  fn from(events: ResolvedEvents) -> Self {
+    let into_pair = |event: crate::FsEvent| (event.path, event.kind);
+    let mut context_removal = None;
+    let mut raw = Vec::with_capacity(events.raw.len() + events.recovered.len());
+    for event in events.raw {
+      if let Some(kind) = event.kind.as_fs_event_kind() {
+        raw.push((event.path, kind));
+      } else if context_removal.is_none() {
+        context_removal = Some(event.path);
+      }
     }
-  }
-  raw.extend(events.recovered.into_iter().map(into_pair));
-  AnalyzedEvents {
-    dependencies: events.dependencies.into_iter().map(into_pair).collect(),
-    raw,
-    context_removal,
+    raw.extend(events.recovered.into_iter().map(into_pair));
+    AnalyzedEvents {
+      dependencies: events.dependencies.into_iter().map(into_pair).collect(),
+      raw,
+      context_removal,
+    }
   }
 }
 

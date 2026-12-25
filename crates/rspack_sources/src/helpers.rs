@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::{
   MapOptions, SourceMap,
   decoder::MappingsDecoder,
-  encoder::create_encoder,
+  encoder::{LineMappingEnd, MappingsEncoder, create_encoder},
   line_index::LineIndex,
   linear_map::LinearMap,
   source_content_lines::SourceContentLines,
@@ -48,6 +48,9 @@ pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<Sour
     },
     // on_name
     &mut |name_index, name| {
+      if !options.columns {
+        return;
+      }
       let name_index = name_index as usize;
       if names.len() <= name_index {
         names.resize(name_index + 1, BytesStr::new());
@@ -1451,7 +1454,7 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
   on_chunk: OnChunk<'_, 'chunk>,
   on_source: OnSource<'_>,
   on_name: OnName<'_>,
-) -> (GeneratedInfo, Option<SourceMap>) {
+) -> (GeneratedInfo, Option<SourceMap>, Option<LineMappingEnd>) {
   let mut mappings_encoder = create_encoder(options.columns);
   let mut sources: Vec<BytesStr> = Vec::new();
   let mut sources_content: Vec<Option<BytesStr>> = Vec::new();
@@ -1459,7 +1462,12 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
 
   let generated_info = chunks.stream(
     options,
-    &mut |chunk, mapping| {
+    &mut |chunk, mut mapping| {
+      if !options.columns
+        && let Some(original) = &mut mapping.original
+      {
+        original.name_index = None;
+      }
       mappings_encoder.encode(&mapping);
       on_chunk(chunk, mapping);
     },
@@ -1478,6 +1486,9 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
       on_source(source_index, source, source_content);
     },
     &mut |name_index, name| {
+      if !options.columns {
+        return;
+      }
       let name_index2 = name_index as usize;
       while names.len() <= name_index2 {
         names.push(BytesStr::new());
@@ -1506,7 +1517,11 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
       ignore_list: None,
     })
   };
-  (generated_info, map)
+  let mapping_end = match (&mappings_encoder, &map) {
+    (MappingsEncoder::LinesOnly(encoder), Some(map)) => encoder.mapping_end(map.sources().len()),
+    _ => None,
+  };
+  (generated_info, map, mapping_end)
 }
 
 #[cfg(test)]

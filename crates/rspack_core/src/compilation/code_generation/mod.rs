@@ -234,6 +234,7 @@ async fn code_generation_modules(
           }
           Ok(codegen_result_builder.build())
         };
+        let mut code_generated = true;
         let codegen_res: Result<CodeGenerationResult> = if let Some(cache) = cache {
           let etag = Etag::from(job.hash.encoded());
           let items = MultiItemCache::new(job.runtimes.iter().map(|runtime| {
@@ -245,6 +246,7 @@ async fn code_generation_modules(
           }));
           if let Some(cached) = items.get::<CodeGenerationResult>() {
             cache.record_reuse();
+            code_generated = false;
             Ok((*cached).clone())
           } else {
             generator
@@ -255,7 +257,7 @@ async fn code_generation_modules(
           generator.await
         };
 
-        (job.module, job.runtimes, codegen_res)
+        (job.module, job.runtimes, codegen_res, code_generated)
       })
     })
   })
@@ -266,8 +268,13 @@ async fn code_generation_modules(
     .collect::<Result<Vec<_>>>()?;
 
   compilation.code_generation_results.reserve(module_count);
-  compilation.code_generated_modules.reserve(module_count);
-  for (module, runtimes, codegen_res) in results {
+  compilation.code_generated_modules.reserve(
+    results
+      .iter()
+      .filter(|(_, _, _, code_generated)| *code_generated)
+      .count(),
+  );
+  for (module, runtimes, codegen_res, code_generated) in results {
     let codegen_res = match codegen_res {
       Ok(codegen_res) => codegen_res,
       Err(err) => {
@@ -286,7 +293,9 @@ async fn code_generation_modules(
     compilation
       .code_generation_results
       .insert(module, codegen_res, runtimes);
-    compilation.code_generated_modules.insert(module);
+    if code_generated {
+      compilation.code_generated_modules.insert(module);
+    }
   }
   Ok(())
 }

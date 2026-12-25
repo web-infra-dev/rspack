@@ -5,7 +5,7 @@ use rspack_cacheable::{
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, Dependency, DependencyCategory,
-  DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
+  DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyTemplate,
   DependencyTemplateType, DependencyType, ESMExportBinding, ESMExportInitFragment,
   EvaluatedInlinableValue, ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec,
   ExportsSpec, LazyRole, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
@@ -27,7 +27,6 @@ struct ExportSpecifierExtras {
 #[derive(Debug)]
 pub struct ESMExportSpecifierDependency {
   id: DependencyId,
-  range: DependencyRange,
   loc: Option<DependencyLocation>,
   #[cacheable(with=AsPreset)]
   name: Atom,
@@ -45,7 +44,6 @@ impl ESMExportSpecifierDependency {
     inlinable: Option<EvaluatedInlinableValue>,
     enum_value: Option<TSEnumValue>,
     this_free: bool,
-    range: DependencyRange,
     loc: Option<DependencyLocation>,
   ) -> Self {
     Self {
@@ -58,7 +56,6 @@ impl ESMExportSpecifierDependency {
         })
       }),
       this_free,
-      range,
       loc,
       id: DependencyId::new(),
     }

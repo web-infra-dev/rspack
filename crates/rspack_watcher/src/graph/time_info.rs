@@ -143,31 +143,29 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
 
     let my_idx = if dw.nested_watching {
       let idx = dir_summaries.len();
-      let mut logical_dirs: Vec<LogicalPath> = dw
+      let mut logical_dirs = Vec::new();
+      let mut include_resolved_path = false;
+      for sub in dw
         .self_subs
         .iter()
         .filter_map(|&id| engine.subs.get(id))
         .filter(|s| s.is_active())
-        .filter_map(|s| match &s.consumer {
+      {
+        match &sub.consumer {
           SubConsumer::ExternalDir { logical, .. }
             if !engine.follow_symlinks || logical.normalized_dir() == dw.path =>
           {
-            Some(logical.clone())
+            logical_dirs.push(logical.clone());
           }
-          SubConsumer::ExternalDir { .. }
-          | SubConsumer::ExternalEntry { .. }
-          | SubConsumer::NestedChild { .. }
+          SubConsumer::ExternalDir { .. } | SubConsumer::NestedChild { .. } => {
+            include_resolved_path = true;
+          }
+          SubConsumer::ExternalEntry { .. }
           | SubConsumer::ParentGuard { .. }
-          | SubConsumer::SymlinkFileTarget { .. } => None,
-        })
-        .collect();
-      let has_nested_parent = dw.self_subs.iter().any(|&id| {
-        engine
-          .subs
-          .get(id)
-          .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::NestedChild { .. }))
-      });
-      if (has_nested_parent || logical_dirs.is_empty())
+          | SubConsumer::SymlinkFileTarget { .. } => {}
+        }
+      }
+      if (include_resolved_path || logical_dirs.is_empty())
         && !logical_dirs.iter().any(|l| l.as_interned() == &dw.path)
       {
         logical_dirs.push(LogicalPath::new(dw.path.clone()));
@@ -187,7 +185,12 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       }
       idx
     } else {
-      non_nested_subdirs.extend(dw.directories.keys().cloned());
+      non_nested_subdirs.extend(
+        dw.directories
+          .keys()
+          .filter(|path| !exported.contains(*path))
+          .cloned(),
+      );
       usize::MAX
     };
 

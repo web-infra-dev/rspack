@@ -369,6 +369,8 @@ export interface ModuleFilenameTemplateContext {
   resourcePath: string;
   /** The absolute resource path of the module request */
   absoluteResourcePath: string;
+  /** The resource path relative to the source map directory, or the asset directory for inline source maps. */
+  relativeResourcePath?: string;
   /** The loaders of the module request */
   loaders: string;
   /** All loaders of the module request */
