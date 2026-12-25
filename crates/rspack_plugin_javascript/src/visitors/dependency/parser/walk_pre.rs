@@ -10,10 +10,28 @@ use crate::{
   visitors::DestructuringAssignmentProperties,
 };
 
+fn is_literal_expression(ast: &Ast<'_>, expression: Expr) -> bool {
+  match ast.expr_data(expression) {
+    ExprData::StringLiteral(_) | ExprData::NumericLiteral(_) | ExprData::BigIntLiteral(_) => true,
+    ExprData::TemplateLiteral(template) => ast
+      .nodes(template.expressions(ast))
+      .all(|expression| is_literal_expression(ast, expression)),
+    ExprData::ParenthesizedExpression(parenthesized) => {
+      is_literal_expression(ast, parenthesized.expression(ast))
+    }
+    ExprData::BinaryExpression(binary) => {
+      binary.operator(ast) == BinaryOperator::Add
+        && is_literal_expression(ast, binary.left(ast))
+        && is_literal_expression(ast, binary.right(ast))
+    }
+    _ => false,
+  }
+}
+
 fn eval_property_key<'parser>(
   parser: &mut JavascriptParser<'parser>,
   key: PropertyKey,
-) -> BasicEvaluatedExpression<'parser> {
+) -> Option<BasicEvaluatedExpression<'parser>> {
   let ast = parser.ast.ast;
   let span = key.span(ast);
   let mut evaluated = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
@@ -33,9 +51,14 @@ fn eval_property_key<'parser>(
     PropertyKeyValue::PrivateIdentifier(identifier) => {
       evaluated.set_string(ast.get_utf8(identifier.name(ast)));
     }
-    PropertyKeyValue::OtherExpr(expression) => return parser.evaluate_expression(expression),
+    // The key can be replaced with a mangled name. Anything but literals may have side effects or
+    // contain code that another plugin replaces too.
+    PropertyKeyValue::OtherExpr(expression) => {
+      return is_literal_expression(ast, expression)
+        .then(|| parser.evaluate_expression(expression));
+    }
   }
-  evaluated
+  Some(evaluated)
 }
 
 impl JavascriptParser<'_> {
@@ -258,7 +281,7 @@ impl JavascriptParser<'_> {
     for property in ast.nodes(object.properties(ast)) {
       let key = property.key(ast);
       let value = property.value(ast);
-      let id = Atom::from(eval_property_key(self, key).as_string()?);
+      let id = Atom::from(eval_property_key(self, key)?.as_string()?);
 
       keys.insert(DestructuringAssignmentProperty {
         id,

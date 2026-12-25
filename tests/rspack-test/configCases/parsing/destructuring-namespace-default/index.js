@@ -1,6 +1,7 @@
 import * as properties from "./properties";
 import * as nested from "./nested";
 import * as mixed from "./mixed";
+import * as computed from "./computed.json";
 import * as data from "./data.json";
 import * as esm from "./esm";
 import * as flagged from "./flagged";
@@ -52,4 +53,22 @@ it("should only keep the exports that are destructured from `default`", () => {
 
 	const source = require("fs").readFileSync(__filename, "utf-8");
 	expect(source).not.toMatch(/unused[-]marker/);
+});
+
+it("should keep the side effects of a computed key", () => {
+	let count = 0;
+	const {
+		default: {
+			[(count++ && false) || "firstName"]: firstName,
+			nested: { [(count++ && false) || "lastName"]: lastName }
+		}
+	} = computed;
+
+	expect([firstName, lastName, count]).toEqual(["Ann", "Lee", 2]);
+});
+
+it("should read a computed key that is also replaced by another plugin", () => {
+	const { default: { [true ? "firstName" : "name"]: firstName } } = computed;
+
+	expect(firstName).toBe("Ann");
 });
