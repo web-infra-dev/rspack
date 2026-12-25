@@ -1056,7 +1056,7 @@ impl ResolverInner {
       // `normalize_with` requires a relative operand; subpaths begin with `/`.
       // A package location is a directory unless the map points to a single file.
       ModuleDir::Package(package_path) => (
-        package_path.path().normalize_with(format!(".{subpath}")),
+        package_path.path().normalize_with([".", subpath].concat()),
         subpath.is_empty(),
       ),
     };
@@ -1342,7 +1342,7 @@ impl ResolverInner {
     // Note: The subpath is not prepended with a dot on purpose
     for exports in package_json.exports_fields(&self.options.exports_fields) {
       if let Some(path) = self
-        .package_exports_resolve(cached_path.path(), &format!(".{subpath}"), exports, ctx)
+        .package_exports_resolve(cached_path.path(), &[".", subpath].concat(), exports, ctx)
         .await?
       {
         // 6. RESOLVE_ESM_MATCH(MATCH)
@@ -1382,7 +1382,7 @@ impl ResolverInner {
       // because `package_exports_resolve` matches subpath without the leading dot.
       for exports in package_json.exports_fields(&self.options.exports_fields) {
         if let Some(cached_path) = self
-          .package_exports_resolve(package_url, &format!(".{subpath}"), exports, ctx)
+          .package_exports_resolve(package_url, &[".", subpath].concat(), exports, ctx)
           .await?
         {
           // 6. RESOLVE_ESM_MATCH(MATCH)
@@ -2038,7 +2038,7 @@ impl ResolverInner {
     {
       for exports in package_json.exports_fields(&self.options.exports_fields) {
         if let Some(path) = self
-          .package_exports_resolve(cached_path.path(), &format!(".{subpath}"), exports, ctx)
+          .package_exports_resolve(cached_path.path(), &[".", subpath].concat(), exports, ctx)
           .await?
         {
           return Ok(Some(path));
@@ -2056,7 +2056,7 @@ impl ResolverInner {
         }
       }
     }
-    let subpath = format!(".{subpath}");
+    let subpath = [".", subpath].concat();
     ctx.with_fully_specified(false);
     self.require(&cached_path, &subpath, ctx).await.map(Some)
   }
