@@ -91,11 +91,13 @@ impl ProcessDependenciesTask {
     let module = module.expect("Module expected");
 
     let normal_module = module.downcast_ref::<NormalModule>();
+    let original_module_context = module.get_context();
+    let issuer_layer = module.get_layer();
+    let original_module_source = normal_module.and_then(|m| m.build_result().source.as_ref());
     let resolve_options = module.get_resolve_options(&context.compiler_options().module);
     let mut tasks: Vec<Box<dyn Task<TaskContext>>> =
       Vec::with_capacity(dependencies_by_resource.len());
     for dependencies in dependencies_by_resource.into_values() {
-      let original_module_source = normal_module.and_then(|m| m.build_result().source.clone());
       let dependency = &dependencies[0];
       let dependency_type = dependency.dependency_type();
       let module_factory = context
@@ -114,10 +116,10 @@ impl ProcessDependenciesTask {
         build_context: context.build_context.clone(),
         module_factory,
         original_module_identifier: Some(original_module_identifier),
-        original_module_context: module.get_context().cloned(),
-        original_module_source,
+        original_module_context: original_module_context.cloned(),
+        original_module_source: original_module_source.cloned(),
         issuer: normal_module.and_then(|module| module.name_for_condition()),
-        issuer_layer: module.get_layer().cloned(),
+        issuer_layer: issuer_layer.cloned(),
         dependencies,
         resolve_options: resolve_options.clone(),
         from_unlazy,

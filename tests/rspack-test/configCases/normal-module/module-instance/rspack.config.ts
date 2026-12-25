@@ -34,7 +34,7 @@ class Plugin {
       expect(module.request).toBe(request);
       expect(module.identifier()).toBe(
         this.layer
-          ? `${this.type}|${module.request}|${this.layer}`
+          ? `${this.type}|${module.request}[${this.layer}]`
           : this.type === 'javascript/auto'
             ? module.request
             : `${this.type}|${module.request}`,

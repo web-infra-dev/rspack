@@ -11,7 +11,7 @@ use rspack_core::{
   CompilationOptimizeDependencies, ConnectionState, DependencyExtraMeta, DependencyId,
   ExportProvided, ExportsInfoArtifact, FactoryMeta, GetTargetResult, Logger, Module,
   ModuleFactoryCreateData, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
-  NormalModuleCreateData, NormalModuleFactoryModule, OptimizationBailoutItem, Plugin,
+  NormalModuleFactoryModule, NormalModuleFactoryModuleData, OptimizationBailoutItem, Plugin,
   ResolvedExportInfoTarget, SideEffectsDoOptimize, SideEffectsDoOptimizeMoveTarget,
   SideEffectsOptimizeArtifact, SideEffectsState, SideEffectsStateArtifact,
   build_module_graph::BuildModuleGraphArtifact,
@@ -173,20 +173,20 @@ impl SideEffectsFlagPlugin {
 }
 
 #[plugin_hook(NormalModuleFactoryModule for SideEffectsFlagPlugin,tracing=false)]
-async fn nmf_module(
+async fn nmf_module<'a>(
   &self,
   data: &mut ModuleFactoryCreateData,
-  create_data: &NormalModuleCreateData,
+  module_data: &NormalModuleFactoryModuleData<'a>,
   module: &mut BoxModule,
 ) -> Result<()> {
-  if let Some(has_side_effects) = create_data.side_effects {
+  if let Some(has_side_effects) = module_data.side_effects {
     module.set_factory_meta(FactoryMeta {
       side_effect_free: Some(!has_side_effects),
     });
     return Ok(());
   }
 
-  let resource_data = create_data.resource_resolve_data();
+  let resource_data = module_data.resource_data;
   let Some(resource_path) = resource_data.path() else {
     return Ok(());
   };

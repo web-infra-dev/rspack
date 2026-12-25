@@ -219,8 +219,27 @@ impl ConcatenationScope {
 
     let mut index_buffer = itoa::Buffer::new();
     let index_str = index_buffer.format(info.index());
-    let mut module_ref = String::with_capacity(index_str.len() + export_len + 64);
-    module_ref.push_str("__rspack_module_ref");
+    let suffix = [
+      if call { "_call" } else { "" },
+      if direct_import { "_directImport" } else { "" },
+      if this_free { "_thisFree" } else { "" },
+      if deferred_import {
+        "_deferredImport"
+      } else {
+        ""
+      },
+      match asi_safe {
+        Some(true) => "_asiSafe1",
+        Some(false) => "_asiSafe0",
+        None => "",
+      },
+      "__._",
+    ];
+    let suffix_len = suffix.iter().map(|s| s.len()).sum::<usize>();
+    let mut module_ref = String::with_capacity(
+      MODULE_REFERENCE_PREFIX.len() + index_str.len() + 1 + export_len + suffix_len,
+    );
+    module_ref.push_str(MODULE_REFERENCE_PREFIX);
     module_ref.push_str(index_str);
     module_ref.push('_');
     if let Some(json) = export_data {
@@ -228,22 +247,9 @@ impl ConcatenationScope {
     } else {
       module_ref.push_str("ns");
     }
-    if call {
-      module_ref.push_str("_call");
+    for part in suffix {
+      module_ref.push_str(part);
     }
-    if direct_import {
-      module_ref.push_str("_directImport");
-    }
-    if this_free {
-      module_ref.push_str("_thisFree");
-    }
-    if deferred_import {
-      module_ref.push_str("_deferredImport");
-    }
-    if let Some(asi_safe) = asi_safe {
-      module_ref.push_str(if asi_safe { "_asiSafe1" } else { "_asiSafe0" });
-    }
-    module_ref.push_str("__._");
     // Regular concatenation decodes references from the generated identifiers.
     // Only the ESM library linker needs the reference map.
     if self.collect_codegen_data {

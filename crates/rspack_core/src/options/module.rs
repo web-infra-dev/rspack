@@ -764,7 +764,7 @@ impl RspackHash for CssExportType {
 }
 
 impl CssExportType {
-  fn as_str(&self) -> &'static str {
+  pub fn as_str(&self) -> &'static str {
     match self {
       CssExportType::Link => "link",
       CssExportType::Text => "text",

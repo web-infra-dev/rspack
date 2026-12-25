@@ -111,6 +111,8 @@ fn dir_safe_time(watcher: &FsWatcher, dir: &Path) -> Option<u64> {
 
 #[tokio::test]
 async fn context_external_file_symlink_notifies_on_target_edit_and_cleans_up_on_unwatch() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
+
   let tmp = tempfile::tempdir().expect("tempdir");
   let root = tmp
     .path()
