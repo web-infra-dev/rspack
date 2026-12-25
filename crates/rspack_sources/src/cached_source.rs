@@ -2,10 +2,7 @@ use std::{
   borrow::Cow,
   cell::OnceCell,
   hash::{Hash, Hasher},
-  sync::{
-    Arc, OnceLock,
-    atomic::{AtomicBool, Ordering},
-  },
+  sync::{Arc, OnceLock},
 };
 
 use rustc_hash::FxHasher;
@@ -14,7 +11,7 @@ use crate::{
   BoxSource, MapOptions, RawBufferSource, Source, SourceExt, SourceMap,
   helpers::{
     Chunks, GeneratedInfo, StreamChunks, TextSpan, stream_and_get_source_and_map,
-    stream_chunks_of_raw_rope, stream_chunks_of_source_map,
+    stream_chunks_of_raw_rope, stream_chunks_of_source_map, stream_final_mappings,
   },
   source::SourceValue,
 };
@@ -24,7 +21,7 @@ struct CachedData {
   hash: OnceLock<u64>,
   size: OnceLock<usize>,
   is_ascii: OnceLock<bool>,
-  rope_read: AtomicBool,
+  generated_info: OnceLock<GeneratedInfo>,
   chunks: OnceLock<Box<[&'static str]>>,
   columns_map: OnceLock<Option<SourceMap>>,
   line_only_map: OnceLock<Option<SourceMap>>,
@@ -171,14 +168,7 @@ impl Source for CachedSource {
   }
 
   fn rope<'a>(&'a self, on_chunk: &mut dyn FnMut(&'a str)) {
-    // Parents often collect these spans just once. Cache them on a second
-    // traversal or when source() needs them. The flag is only a hint: the
-    // OnceLock publishes the actual spans.
-    let chunks = match self.cache.chunks.get() {
-      Some(chunks) => chunks,
-      None if self.cache.rope_read.swap(true, Ordering::Relaxed) => self.get_or_init_chunks(),
-      None => return self.inner.rope(on_chunk),
-    };
+    let chunks = self.get_or_init_chunks();
     chunks.iter().for_each(|chunk| on_chunk(chunk));
   }
 
@@ -246,12 +236,16 @@ impl<'source> Chunks<'source> for CachedSourceChunks<'source> {
     on_source: crate::helpers::OnSource<'_>,
     on_name: crate::helpers::OnName<'_>,
   ) -> GeneratedInfo {
-    let cell = if options.columns {
-      &self.cache_source.cache.columns_map
-    } else {
-      &self.cache_source.cache.line_only_map
-    };
+    let cell = self.cache_source.map_cache(options);
     match cell.get() {
+      Some(Some(map)) if options.final_source => {
+        // Edits can make the original stream's end differ from the rendered text.
+        // Count the rendered spans once. Final streams never emit text chunks.
+        let end = self.cache_source.cache.generated_info.get_or_init(|| {
+          stream_chunks_of_raw_rope(self.cache_source.inner.as_ref(), options, on_chunk)
+        });
+        stream_final_mappings(options, *end, map, on_chunk, on_source, on_name)
+      }
       Some(Some(map)) => {
         let source = self.get_or_init_source();
         stream_chunks_of_source_map(options, source, map, on_chunk, on_source, on_name)
