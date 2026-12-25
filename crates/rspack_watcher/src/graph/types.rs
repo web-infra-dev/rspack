@@ -113,6 +113,10 @@ pub(crate) enum ChangeKind {
   Add,
   AddDir,
   Change,
+  /// The directory remained present across observations.
+  ExistingDir {
+    injected: bool,
+  },
   Unlink,
   UnlinkDir,
 }

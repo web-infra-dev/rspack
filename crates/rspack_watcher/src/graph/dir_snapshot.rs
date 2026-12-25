@@ -271,32 +271,26 @@ impl DirNode {
   }
 
   pub(crate) fn emit_existing_subdir_change(
-    &mut self,
+    &self,
     norm: &InternedPath,
     mtime: Option<SystemTime>,
-    is_watched_entry: bool,
+    injected: bool,
     events: &mut Vec<DirEvent>,
   ) {
     let now = current_time();
+    let is_watched_entry = self.has_entry_sub(norm);
     if is_watched_entry {
-      self.directory_safe_times.insert(norm.clone(), now);
       events.push(DirEvent::EntryChanged {
         dir: self.id,
         entry: norm.clone(),
         mtime: now,
         raw_mtime: mtime,
         initial: false,
-        kind: ChangeKind::Change,
+        kind: ChangeKind::ExistingDir { injected },
         is_symlink: false,
       });
-      events.push(DirEvent::DirChanged {
-        dir: self.id,
-        item: norm.clone(),
-        safe_time: now,
-        initial: false,
-        kind: ChangeKind::Change,
-      });
-    } else if self.nested_watching {
+    }
+    if is_watched_entry || self.nested_watching {
       events.push(DirEvent::DirChanged {
         dir: self.id,
         item: norm.clone(),

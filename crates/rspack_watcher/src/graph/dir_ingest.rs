@@ -205,9 +205,8 @@ impl DirNode {
             effects,
           );
           if sync == SubdirSync::Existing {
-            self.emit_existing_subdir_change(&norm, mtime, is_watched_entry, events);
-          }
-          if is_watched_entry && let Some(m) = mtime {
+            self.emit_existing_subdir_change(&norm, mtime, injected, events);
+          } else if is_watched_entry && let Some(m) = mtime {
             self.record_reported_present(entry_path, m, true);
           }
         } else if let Some(m) = mtime {
@@ -312,10 +311,7 @@ impl DirNode {
             && sync == SubdirSync::Existing
             && self.has_entry_sub(&norm)
           {
-            self.emit_existing_subdir_change(&norm, mtime, true, events);
-            if let Some(m) = mtime {
-              self.record_reported_present(&norm, m, true);
-            }
+            self.emit_existing_subdir_change(&norm, mtime, false, events);
           }
         }
         ScannedItemKind::File {

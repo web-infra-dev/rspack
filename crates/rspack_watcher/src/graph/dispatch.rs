@@ -85,7 +85,7 @@ fn change_to_fs_kind(kind: ChangeKind, initial: bool) -> FsEventKind {
   }
   match kind {
     ChangeKind::Add | ChangeKind::AddDir => FsEventKind::Create,
-    ChangeKind::Change => FsEventKind::Change,
+    ChangeKind::Change | ChangeKind::ExistingDir { .. } => FsEventKind::Change,
     ChangeKind::Unlink | ChangeKind::UnlinkDir => FsEventKind::Remove,
   }
 }
@@ -274,6 +274,11 @@ impl WatcherEngine {
               SubConsumer::ExternalEntry {
                 kind: ek, logical, ..
               } => {
+                if ek == ExternalEntryKind::Missing
+                  && matches!(kind, ChangeKind::ExistingDir { injected: false })
+                {
+                  continue;
+                }
                 if self.follow_symlinks
                   && is_symlink
                   && matches!(ek, ExternalEntryKind::File | ExternalEntryKind::Missing)
@@ -287,12 +292,15 @@ impl WatcherEngine {
                     change_to_fs_kind(kind, initial)
                   };
                 let p = logical.into_interned();
-                if !is_symlink
-                  && let Some(m) = raw_mtime
-                  && let Some(dw) = self.dirs.get_mut(dir)
-                  && dw.directories.contains_key(&normalize_dir_path(&entry))
-                {
-                  dw.record_reported_present(&entry, m, true);
+                if !is_symlink && let Some(dw) = self.dirs.get_mut(dir) {
+                  if matches!(kind, ChangeKind::ExistingDir { .. }) {
+                    dw.directory_safe_times.insert(entry.clone(), mtime);
+                  }
+                  if let Some(m) = raw_mtime
+                    && dw.directories.contains_key(&normalize_dir_path(&entry))
+                  {
+                    dw.record_reported_present(&entry, m, true);
+                  }
                 }
                 followups.push(DirEvent::LogicalEntry {
                   path: p,
