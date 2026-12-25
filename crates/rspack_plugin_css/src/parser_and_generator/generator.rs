@@ -122,7 +122,7 @@ fn should_lookup_used_export_names(
   exports_info.other_exports_info().used_name().is_some()
     || exports_info
       .exports()
-      .values()
+      .values_unordered()
       .any(|export| export.used_name().is_some())
 }
 

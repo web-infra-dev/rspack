@@ -121,7 +121,7 @@ pub fn get_used_exports<'a>(
     info.other_exports_info().get_used(runtime) != UsageState::Unused
       && info
         .exports()
-        .values()
+        .values_unordered()
         .all(|e| e.get_used(runtime) != UsageState::Unused)
   });
   if all_used {
