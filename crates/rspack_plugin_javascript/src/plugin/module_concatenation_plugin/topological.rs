@@ -24,9 +24,7 @@ pub(super) fn plan_groups(
   logger: &CompilationLogger,
 ) -> Vec<ConcatConfiguration> {
   let start = logger.time("index concatenation candidates");
-  // Reserve u32::MAX for modules that have not yet been assigned.
-  let count = u32::try_from(nodes.len()).expect("too many modules for concatenation");
-  let indices = nodes.iter().zip(0..count).map(|(n, i)| (n.id, i)).collect();
+  let indices = nodes.iter().zip(0..).map(|(n, i)| (n.id, i)).collect();
 
   let graph = ImportGraph {
     compilation,
@@ -670,8 +668,7 @@ impl Layout {
     });
     for (i, mut scopes) in parts {
       for s in scopes.iter_mut().skip(1) {
-        s.vertex = u32::try_from(layout.base as usize + layout.extra.len())
-          .expect("too many concatenation scopes");
+        s.vertex = layout.len() as u32;
         layout.extra.push(i);
       }
       for (slot, scope) in scopes.iter().enumerate() {
