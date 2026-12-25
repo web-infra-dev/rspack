@@ -32,7 +32,7 @@ const createConfig = (prod: boolean) =>
           type: 'css/module',
         },
         {
-          test: /(?:^|[\\/])(?:plain-icss-parent|plain-icss-eo-parent)\.css$/,
+          test: /(?:^|[\\/])(?:plain-icss-parent|plain-icss-eo-parent|plain-icss-eo-leaf)\.css$/,
           type: 'css/auto',
         },
       ],

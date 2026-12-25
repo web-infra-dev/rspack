@@ -155,13 +155,32 @@ fn collect_css_style_reachable_modules(module_graph: &ModuleGraph) -> Identifier
   let mut reachable = IdentifierSet::default();
   let mut stack = Vec::new();
   for (module_id, module) in module_graph.modules() {
-    if matches!(
+    if !matches!(
       module.module_type(),
       ModuleType::Css | ModuleType::CssAuto | ModuleType::CssModule | ModuleType::CssGlobal
-    ) && css_module_injects_style(module.as_ref())
+    ) || !css_module_injects_style(module.as_ref())
     {
-      reachable.insert(*module_id);
-      stack.push(*module_id);
+      continue;
+    }
+    for conn in module_graph.get_incoming_connections(module_id) {
+      let Some(origin_id) = conn.original_module_identifier else {
+        continue;
+      };
+      if origin_id == *module_id {
+        continue;
+      }
+      if matches!(
+        module_graph
+          .dependency_by_id(&conn.dependency_id)
+          .dependency_type(),
+        DependencyType::CssIcssImport
+      ) && module_graph
+        .module_by_identifier(&origin_id)
+        .is_some_and(|origin| origin.build_info().css.is_some())
+        && reachable.insert(origin_id)
+      {
+        stack.push(origin_id);
+      }
     }
   }
   while let Some(current_id) = stack.pop() {

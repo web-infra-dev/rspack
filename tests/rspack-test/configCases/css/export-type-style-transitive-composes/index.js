@@ -55,9 +55,13 @@ it("should emit JS for bare plain CSS imports that transitively reach exportType
   expect(midIndex).toBeGreaterThanOrEqual(0);
   expect(midIndex).toBeLessThan(parentIndex);
 
-  // When the only reachable `exportType: "style"` leaf has `exportsOnly: true`,
-  // it does not inject styles, so the plain parent must remain CSS-only.
+  // When the only reachable `exportType: "style"` leaf has `exportsOnly: true`
+  // (even if it `@import`s a child that inherits `exportType: "style"`), it
+  // does not inject styles, so the plain parent must remain CSS-only.
   expect(getStyles().filter((css) => css.includes("color: brown"))).toHaveLength(
+    0,
+  );
+  expect(getStyles().filter((css) => css.includes("color: orange"))).toHaveLength(
     0,
   );
   expect(
