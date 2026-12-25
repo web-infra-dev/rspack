@@ -1,0 +1,7 @@
+:global(.plain-icss-leaf) {
+  color: indigo;
+}
+
+.leaf {
+  font-weight: bold;
+}

@@ -11,12 +11,13 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsPreset, AsVec},
 };
+use rspack_collections::IdentifierSet;
 use rspack_core::{
   BuildInfo, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, CodeGenerationDataItem,
   Compilation, ConcatenationBailout, CssAutoOrModuleParserOptions, CssBuildInfo, CssExportType,
-  DependencyType, ExportsInfoArtifact, GenerateContext, GeneratorOptions, Module, ModuleGraph,
-  ModuleIdentifier, NO_SOURCE_TYPE_LIST, NormalModule, ParseContext, ParseResult,
-  ParserAndGenerator, ParserOptions, RuntimeSpec, SourceType, UsageState,
+  DependenciesBlock, DependencyType, ExportsInfoArtifact, GenerateContext, GeneratorOptions,
+  Module, ModuleGraph, ModuleIdentifier, NO_SOURCE_TYPE_LIST, NormalModule, ParseContext,
+  ParseResult, ParserAndGenerator, ParserOptions, RuntimeSpec, SourceType, UsageState,
   rspack_sources::{BoxSource, Source},
 };
 use rspack_error::{Result, TWithDiagnosticArray};
@@ -31,7 +32,7 @@ use crate::{
   css_exports::css_export_dependency,
   dependency::CssIcssExportDependency,
   parser_and_generator::{generator::CssModuleGenerator, parser::CssModuleParser},
-  utils::css_generator_options,
+  utils::{css_generator_options, css_module_export_type},
 };
 
 static REGEX_IS_MODULES: LazyLock<Regex> =
@@ -151,6 +152,44 @@ pub fn get_used_exports<'a>(
   )
 }
 
+fn has_reachable_style_export_type(module: &dyn Module, module_graph: &ModuleGraph) -> bool {
+  let has_css_deps = module.get_dependencies().iter().any(|dep| {
+    matches!(
+      dep.dependency_type(),
+      DependencyType::CssImport | DependencyType::CssIcssImport
+    )
+  });
+  if !has_css_deps {
+    return false;
+  }
+  let mut visited = IdentifierSet::default();
+  let mut stack = vec![module.identifier()];
+  visited.insert(module.identifier());
+  while let Some(current_id) = stack.pop() {
+    let Some(current) = module_graph.module_by_identifier(&current_id) else {
+      continue;
+    };
+    for dep in current.get_dependencies() {
+      if !matches!(
+        dep.dependency_type(),
+        DependencyType::CssImport | DependencyType::CssIcssImport
+      ) {
+        continue;
+      }
+      let Some(target) = module_graph.get_module_by_dependency_id(dep.id()) else {
+        continue;
+      };
+      if css_module_export_type(target.as_ref()) == Some(CssExportType::Style) {
+        return true;
+      }
+      if target.build_info().css.is_some() && visited.insert(target.identifier()) {
+        stack.push(target.identifier());
+      }
+    }
+  }
+  false
+}
+
 #[cacheable]
 #[derive(Debug, Clone)]
 pub struct CodeGenerationDataUnusedLocalIdent {
@@ -195,21 +234,31 @@ impl ParserAndGenerator for CssParserAndGenerator {
       };
     }
 
-    let is_css_only_connection = |conn: &rspack_core::ModuleGraphConnection| {
+    let mut has_incoming = false;
+    let mut all_css_only = true;
+    let mut has_entry_or_esm_import = false;
+    for conn in incoming_connections {
+      has_incoming = true;
       if conn.original_module_identifier.is_none() {
-        return true;
+        has_entry_or_esm_import = true;
+        continue;
       }
 
       let dep = module_graph.dependency_by_id(&conn.dependency_id);
-      matches!(
-        dep.dependency_type(),
-        DependencyType::CssImport | DependencyType::EsmImport
-      )
-    };
-    let no_need_js = incoming_connections
-      .next()
-      .is_some_and(is_css_only_connection)
-      && incoming_connections.all(is_css_only_connection);
+      match dep.dependency_type() {
+        DependencyType::CssImport => {}
+        DependencyType::EsmImport => {
+          has_entry_or_esm_import = true;
+        }
+        _ => {
+          all_css_only = false;
+          break;
+        }
+      }
+    }
+    let no_need_js = has_incoming
+      && all_css_only
+      && !(has_entry_or_esm_import && has_reachable_style_export_type(module, module_graph));
 
     if no_need_js {
       CSS_MODULE_SOURCE_TYPE_LIST

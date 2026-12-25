@@ -1,0 +1,5 @@
+@import "./plain-icss-mid.module.css";
+
+.plain-icss-parent {
+  color: maroon;
+}

@@ -1,8 +1,14 @@
 import { a } from "./a.module.css";
 import { eo } from "./exports-only.module.css";
+import "./plain-icss-parent.css";
 
 const getStyles = () =>
   Array.from(document.getElementsByTagName("style")).map((s) => s.textContent);
+
+const getLinkedCss = () =>
+  Array.from(document.getElementsByTagName("link"))
+    .map((l) => l.sheet.css)
+    .join("\n");
 
 it("should inject transitive exportType style dependencies while keeping class exports inlined", () => {
   const classes = a.split(" ");
@@ -34,4 +40,17 @@ it("should retain runtime require when an exportsOnly module composes an exportT
 
   const eoStyles = getStyles().filter((css) => css.includes("color: teal"));
   expect(eoStyles).toHaveLength(1);
+});
+
+it("should emit JS for bare plain CSS imports that transitively reach exportType style via ICSS", () => {
+  const leafStyles = getStyles().filter(
+    (css) => css.includes(".plain-icss-leaf") && css.includes("color: indigo"),
+  );
+  expect(leafStyles).toHaveLength(1);
+
+  const linkedCss = getLinkedCss();
+  const midIndex = linkedCss.indexOf("color: coral");
+  const parentIndex = linkedCss.indexOf("color: maroon");
+  expect(midIndex).toBeGreaterThanOrEqual(0);
+  expect(midIndex).toBeLessThan(parentIndex);
 });

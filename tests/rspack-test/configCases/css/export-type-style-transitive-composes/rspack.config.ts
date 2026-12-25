@@ -12,7 +12,7 @@ const createConfig = (prod: boolean) =>
     module: {
       rules: [
         {
-          test: /(?:^|[\\/])(?:c|eo-style)\.module\.css$/,
+          test: /(?:^|[\\/])(?:c|eo-style|plain-icss-style)\.module\.css$/,
           type: 'css/module',
           parser: { exportType: 'style' },
         },
@@ -22,8 +22,12 @@ const createConfig = (prod: boolean) =>
           generator: { exportsOnly: true },
         },
         {
-          test: /(?:^|[\\/])[ab]\.module\.css$/,
+          test: /(?:^|[\\/])(?:[ab]|plain-icss-mid)\.module\.css$/,
           type: 'css/module',
+        },
+        {
+          test: /(?:^|[\\/])plain-icss-parent\.css$/,
+          type: 'css/auto',
         },
       ],
     },

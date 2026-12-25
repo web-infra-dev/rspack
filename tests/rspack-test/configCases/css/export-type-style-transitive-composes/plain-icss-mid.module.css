@@ -1,0 +1,4 @@
+.mid {
+  composes: leaf from "./plain-icss-style.module.css";
+  color: coral;
+}
