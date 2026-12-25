@@ -2,7 +2,7 @@ use cow_utils::CowUtils;
 use derive_more::Debug;
 use futures::future::BoxFuture;
 use itertools::Itertools;
-use rspack_collections::{Identifier, IdentifierMap};
+use rspack_collections::IdentifierMap;
 use rspack_core::{
   CircularModulesInfo, Compilation, CompilationOptimizeModules, DependencyType, ModuleIdentifier,
   NormalModule, Plugin,
@@ -86,16 +86,10 @@ impl<'a> CycleDetector<'a> {
 /// Single Dependency representing all types of connections to a target module.
 #[derive(Debug)]
 struct AggregatedDependency {
-  #[allow(unused)]
-  target_id: ModuleIdentifier,
   types: Vec<DependencyType>,
 }
 
 impl AggregatedDependency {
-  fn new(target_id: ModuleIdentifier, types: Vec<DependencyType>) -> Self {
-    Self { target_id, types }
-  }
-
   /// Returns true if _every_ type of this dependency is dynamic, meaning there
   /// are _no_ static connections that would cause a cycle.
   fn is_asynchronous_only(&self) -> bool {
@@ -124,16 +118,13 @@ impl AggregatedDependency {
 
 #[derive(Debug)]
 struct GraphModule {
-  #[allow(unused)]
-  id: Identifier,
   is_source: bool,
   dependencies: IdentifierMap<AggregatedDependency>,
 }
 
 impl GraphModule {
-  fn new(id: ModuleIdentifier, is_source: bool) -> Self {
+  fn new(is_source: bool) -> Self {
     Self {
-      id,
       is_source,
       dependencies: IdentifierMap::default(),
     }
@@ -144,7 +135,7 @@ impl GraphModule {
       .dependencies
       .entry(target_id)
       .and_modify(|dep| dep.types.push(ty))
-      .or_insert_with(|| AggregatedDependency::new(target_id, vec![ty]));
+      .or_insert_with(|| AggregatedDependency { types: vec![ty] });
   }
 }
 
@@ -154,7 +145,7 @@ fn build_module_map(compilation: &Compilation) -> IdentifierMap<GraphModule> {
   let mut module_map: IdentifierMap<GraphModule> = IdentifierMap::default();
   module_map.reserve(module_graph.modules_len());
   for (&id, module) in module_graph.modules() {
-    let mut graph_module = GraphModule::new(id, module.build_result().source.is_some());
+    let mut graph_module = GraphModule::new(module.build_result().source.is_some());
     // if allow async cycles, the async dependencies should not be collected to check for cycles
     for dependency_id in module_graph
       .get_outgoing_connections(&id)
