@@ -1,5 +1,8 @@
 //! Preserve the pre-concatenation graph facts needed by deferred stats messages.
-use std::sync::Arc;
+use std::sync::{
+  Arc,
+  atomic::{AtomicBool, Ordering},
+};
 
 use itertools::Itertools;
 use rayon::prelude::*;
@@ -48,6 +51,8 @@ struct UngroupedRootImports {
 #[derive(Debug, Default)]
 struct ModuleBailoutInfo {
   chunks: SmallVec<[ChunkUkey; 1]>,
+  // Fully grouped importers use their own placement and their root's incoming edges.
+  group_root: Option<ModuleIdentifier>,
   incoming: Vec<IncomingReference>,
 }
 
@@ -62,7 +67,6 @@ struct IncomingReference {
 #[derive(Debug)]
 struct BailoutSnapshot {
   facts: IdentifierIndexMap<ModuleBailoutInfo>,
-  importer_roots: IdentifierMap<ModuleIdentifier>,
   chunk_names: FxHashMap<ChunkUkey, Option<Box<str>>>,
 }
 
@@ -77,12 +81,18 @@ pub(super) fn record_group_bailouts(
   compilation: &mut Compilation,
   candidates: &[ModuleCandidate],
   groups: &[ConcatConfiguration],
+  module_indices: &IdentifierMap<u32>,
 ) {
   let roots = collect_ungrouped_root_imports(compilation, candidates);
   if roots.is_empty() {
     return;
   }
-  let snapshot = triomphe::Arc::new(BailoutSnapshot::capture(compilation, &roots, groups));
+  let snapshot = triomphe::Arc::new(BailoutSnapshot::capture(
+    compilation,
+    &roots,
+    groups,
+    module_indices,
+  ));
   let mg = compilation.get_module_graph_mut();
   for UngroupedRootImports {
     root,
@@ -171,6 +181,7 @@ impl BailoutSnapshot {
     compilation: &Compilation,
     roots: &[UngroupedRootImports],
     groups: &[ConcatConfiguration],
+    module_indices: &IdentifierMap<u32>,
   ) -> Self {
     let artifact = &compilation.build_chunk_graph_artifact;
     // Insert direct targets first. The insertion order lets us fill each row
@@ -183,16 +194,40 @@ impl BailoutSnapshot {
       }
     }
     let target_count = facts.len();
-    // Collect importers in worker-local buffers. Even an inactive origin
-    // can explain another bailout, so collect it before filtering the edge.
-    // A few high fan-in targets can dominate the scan. Leave enough
-    // parallel work for each worker before batching small rows together.
+
+    // A shared dependency can repeat the same importers across many targets.
+    // Filter these in parallel before inserting them into the snapshot. Roots
+    // are already known and will be inserted separately.
+    let seen: Vec<_> = (0..module_indices.len())
+      .map(|_| AtomicBool::new(false))
+      .collect();
+    for root in roots {
+      seen[module_indices[&root.root] as usize].store(true, Ordering::Relaxed);
+    }
+
+    // A few high fan-in targets can dominate the scan.
     let min_len = (target_count / rayon::current_num_threads()).clamp(1, 4);
     let origins: Vec<_> = facts
       .par_iter_mut()
       .with_min_len(min_len)
       .fold(Vec::new, |mut origins, (&id, info)| {
         *info = ModuleBailoutInfo::capture(compilation, id, Some(&mut origins));
+        origins
+      })
+      .map(|mut origins| {
+        // The flags only suppress duplicate work. Two workers may both keep
+        // an ID. The final map deduplicates it along with non-candidates.
+        origins.retain(|id| {
+          let Some(&index) = module_indices.get(id) else {
+            return true;
+          };
+          let flag = &seen[index as usize];
+          if flag.load(Ordering::Relaxed) {
+            return false;
+          }
+          flag.store(true, Ordering::Relaxed);
+          true
+        });
         origins
       })
       .collect();
@@ -203,44 +238,51 @@ impl BailoutSnapshot {
     {
       facts.entry(id).or_default();
     }
-    // A direct importer may be inside a different concatenation group.
-    // Keep the root's incoming syntax as well as its static bailout reason.
+
+    // Only redirect importers. Direct targets need their own incoming edges,
+    // and roots added below must not be redirected on a later iteration.
     // Entry-local copies cannot speak for other runtimes.
     let cg = &artifact.chunk_graph;
-    let mut importer_roots = IdentifierMap::default();
+    let importers = target_count..facts.len();
     for group in groups {
       if group.replacement_chunks.is_some() {
         continue;
       }
       let root = group.root_module;
       let count = cg.get_number_of_module_chunks(root);
+      let mut needs_root = false;
       for &id in group.modules.iter().skip(1) {
-        if facts.get_index_of(&id).is_some_and(|i| i >= target_count)
+        if let Some((index, _, row)) = facts.get_full_mut(&id)
+          && importers.contains(&index)
           && cg.get_number_of_module_chunks(id) == count
         {
-          importer_roots.insert(id, root);
+          row.group_root = Some(root);
+          needs_root = true;
         }
       }
+      if needs_root {
+        facts.entry(root).or_default();
+      }
     }
-    for &root in importer_roots.values() {
-      facts.entry(root).or_default();
-    }
+
+    // These rows are cheaper than direct targets, especially for members
+    // whose incoming edges are already covered by a group root.
     facts[target_count..]
       .par_iter_mut()
-      .with_min_len(4)
+      .with_min_len(32)
       .for_each(|(&id, info)| {
-        *info = ModuleBailoutInfo::capture(compilation, id, None);
+        if info.group_root.is_some() {
+          info.chunks.extend(cg.get_module_chunks(id).iter().copied());
+        } else {
+          *info = ModuleBailoutInfo::capture(compilation, id, None);
+        }
       });
     let chunk_names = artifact
       .chunk_by_ukey
       .values()
       .map(|chunk| (chunk.ukey(), chunk.name().map(Into::into)))
       .collect();
-    Self {
-      facts,
-      importer_roots,
-      chunk_names,
-    }
+    Self { facts, chunk_names }
   }
 }
 
@@ -277,6 +319,8 @@ impl ModuleBailoutInfo {
     };
     // The evaluator for ESM side-effect imports depends only on this target.
     let side_effect_active = std::sync::OnceLock::new();
+    // Even inactive origins can explain a different bailout. Record them
+    // before filtering connections for direct targets.
     let is_target = origins.is_some();
     let capture = |edge: &ModuleGraphConnection| -> Option<IncomingReference> {
       let origin = edge.original_module_identifier;
@@ -530,8 +574,11 @@ impl DeferredRootBailout {
     let mut next = 0;
     while let Some(&id) = pending.get_index(next) {
       next += 1;
-      let id = self.snapshot.importer_roots.get(&id).copied().unwrap_or(id);
       let fact = &self.snapshot.facts[&id];
+      let (id, fact) = match fact.group_root {
+        Some(root) => (root, &self.snapshot.facts[&root]),
+        None => (id, fact),
+      };
       if let Some(reason) = inner_module_bailout(compilation.get_module_graph(), id) {
         return Some(format!(
           "{prefix} because of {id}: {}",

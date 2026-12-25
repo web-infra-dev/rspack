@@ -24,7 +24,7 @@ pub(super) fn build_groups(
   compilation: &Compilation,
   candidates: &mut [ModuleCandidate],
   empty_star_exports: &HashSet<DependencyId>,
-) -> Vec<ConcatConfiguration> {
+) -> (Vec<ConcatConfiguration>, IdentifierMap<u32>) {
   let module_indices = candidates.iter().zip(0..).map(|(n, i)| (n.id, i)).collect();
 
   let analysis = ImporterAnalysis {
@@ -176,14 +176,14 @@ pub(super) fn build_groups(
   let work: Vec<_> = members.into_iter().collect();
   let mut groups = filter_map_batches(&work, 1, |(v, row)| build_group(*v, row));
   groups.sort_introsort_by_key(|g| g.root_module);
-  // Reuse the existing dense index for diagnostics.
+  // Keep the dense index for deduplicating importers in the bailout snapshot.
   // A module may occur in several groups in independent runtimes.
   for group in &groups {
     for id in &group.modules {
       candidates[analysis.module_indices[id] as usize].is_grouped = true;
     }
   }
-  groups
+  (groups, analysis.module_indices)
 }
 
 fn new_group(

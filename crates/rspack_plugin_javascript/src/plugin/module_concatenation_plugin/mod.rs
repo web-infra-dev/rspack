@@ -38,15 +38,20 @@ impl ModuleConcatenationPlugin {
     logger.time_end(start);
 
     let start = logger.time("find modules to concatenate");
-    let groups = grouping::build_groups(
+    let (groups, module_indices) = grouping::build_groups(
       compilation,
       &mut candidates.modules,
       &candidates.empty_star_exports,
     );
     logger.time_end(start);
 
-    bailout_reasons::record_group_bailouts(compilation, &candidates.modules, &groups);
-    drop(candidates);
+    bailout_reasons::record_group_bailouts(
+      compilation,
+      &candidates.modules,
+      &groups,
+      &module_indices,
+    );
+    drop((candidates, module_indices));
 
     if !groups.is_empty() {
       graph_updates::apply_group_replacements(compilation, groups);
