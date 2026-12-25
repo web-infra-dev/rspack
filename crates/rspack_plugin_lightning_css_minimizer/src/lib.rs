@@ -5,8 +5,9 @@ use std::{
 
 pub use lightningcss::targets::Browsers;
 use lightningcss::{
+  error::{Error, MinifyErrorKind, PrinterError},
   printer::PrinterOptions,
-  stylesheet::{MinifyOptions, ParserFlags, ParserOptions, StyleSheet},
+  stylesheet::{MinifyOptions, ParserFlags, ParserOptions, StyleSheet, ToCssResult},
   targets::{Features, Targets},
 };
 use rayon::prelude::*;
@@ -26,15 +27,23 @@ use rspack_util::asset_condition::{AssetConditions, AssetConditionsObject, match
 static CSS_ASSET_REGEXP: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"\.css(\?.*)?$").expect("Invalid RegExp"));
 
-/// Keep Lightning CSS's generic minifier and printer in one crate for CSS assets and inline stylesheets.
+// Keep both generic Lightning CSS operations in one crate to avoid duplicate code in callers.
+/// Minify a stylesheet, preserving typed errors for the loader's custom media recovery.
 #[inline(never)]
 pub fn minify_stylesheet(
-  mut stylesheet: StyleSheet<'_>,
+  stylesheet: &mut StyleSheet<'_>,
   options: MinifyOptions,
-  printer: PrinterOptions<'_>,
-) -> Result<String> {
-  stylesheet.minify(options).to_rspack_result()?;
-  Ok(stylesheet.to_css(printer).to_rspack_result()?.code)
+) -> Result<(), Error<MinifyErrorKind>> {
+  stylesheet.minify(options)
+}
+
+/// Serialize a stylesheet using the caller's formatting and source map options.
+#[inline(never)]
+pub fn print_stylesheet(
+  stylesheet: &StyleSheet<'_>,
+  options: PrinterOptions<'_>,
+) -> Result<ToCssResult, PrinterError> {
+  stylesheet.to_css(options)
 }
 
 #[derive(Debug, rspack_hash::RspackHash)]
@@ -157,9 +166,9 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             Ok(sm)
           })
           .transpose()?;
-        let code = {
+        let result = {
           let warnings: Arc<RwLock<Vec<_>>> = Default::default();
-          let stylesheet = StyleSheet::parse(
+          let mut stylesheet = StyleSheet::parse(
             &input,
             ParserOptions {
               filename: filename.clone(),
@@ -189,6 +198,14 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           {
             unused_symbols.extend(css_unused_idents.into_iter().map(String::from));
           }
+          minify_stylesheet(
+            &mut stylesheet,
+            MinifyOptions {
+              targets,
+              unused_symbols,
+            },
+          )
+          .to_rspack_result()?;
           // FIXME: Disable the warnings for now, cause it cause too much positive-negative warnings,
           // enable when we have a better way to handle it. let warnings = warnings.read().expect("should lock");
           // all_warnings.write().expect("should lock").extend(
@@ -210,12 +227,8 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           //     }
           //   }),
           // );
-          minify_stylesheet(
-            stylesheet,
-            MinifyOptions {
-              targets,
-              unused_symbols,
-            },
+          print_stylesheet(
+            &stylesheet,
             PrinterOptions {
               minify: true,
               source_map: source_map.as_mut(),
@@ -232,12 +245,13 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
                 focus_within: pseudo_classes.focus_within.as_deref(),
               }),
             },
-          )?
+          )
+          .to_rspack_result()?
         };
 
         let minimized_source = if let Some(source_map) = source_map {
           SourceMapSource::new(SourceMapSourceOptions {
-            value: code,
+            value: result.code,
             name: filename,
             source_map: convert_source_map(source_map)?,
             original_source: Some(Box::from(input)),
@@ -246,7 +260,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           })
           .boxed()
         } else {
-          RawStringSource::from(code).boxed()
+          RawStringSource::from(result.code).boxed()
         };
 
         original.set_source(Some(minimized_source));

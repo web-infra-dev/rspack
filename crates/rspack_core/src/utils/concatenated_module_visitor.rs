@@ -47,13 +47,15 @@ impl ConcatenatedModuleAnalysis {
       .symbols
       .iter()
       .map(|symbol| &symbol.name)
-      .chain(self.non_top_level_names.iter())
-      .chain(
-        self
-          .global_scope_ident
-          .iter()
-          .map(|reference| &reference.name),
-      )
+      .chain(self.names_to_avoid())
+  }
+
+  pub(crate) fn names_to_avoid(&self) -> impl Iterator<Item = &Atom> {
+    self.non_top_level_names().iter().chain(
+      self
+        .unresolved_references()
+        .map(|reference| &reference.name),
+    )
   }
 
   pub fn non_top_level_names(&self) -> &[Atom] {

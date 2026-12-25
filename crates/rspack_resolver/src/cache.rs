@@ -379,7 +379,7 @@ impl CachedPathImpl {
     let mut cache_value = Some(cache_value);
     while let Some(cv) = cache_value {
       if let Some(package_json) = cv.package_json(fs, options, ctx).await? {
-        return Ok(Some(Arc::clone(&package_json)));
+        return Ok(Some(package_json));
       }
       cache_value = cv.parent.as_deref();
     }
@@ -423,7 +423,7 @@ impl CachedPathImpl {
         } else {
           package_json_path.clone()
         };
-        match PackageJson::parse(package_json_path.clone(), real_path, package_json_string) {
+        match PackageJson::parse(package_json_path, real_path, package_json_string) {
           Ok(v) => Ok(Some(Arc::new(v))),
           Err(parse_err) => {
             let package_json_path = self.path.join("package.json");

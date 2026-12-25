@@ -7,11 +7,11 @@ use rspack_collections::IdentifierMap;
 use rspack_core::{
   AssetInfo, BoxModule, Chunk, ChunkGraph, ChunkKind, ChunkUkey, Compilation,
   CompilationContentHash, CompilationId, CompilationParams, CompilationRenderManifest,
-  CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssModuleRenderCondition,
-  DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
-  ModuleRuleEffect, ModuleType, NormalModuleCreateData, NormalModuleFactoryAfterResolve,
-  NormalModuleFactoryModule, ParserAndGenerator, PathData, Plugin, PublicPath, RenderManifestEntry,
-  RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
+  CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssExportType,
+  CssModuleRenderCondition, DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData,
+  ModuleGraph, ModuleRuleEffect, ModuleType, NormalModuleCreateData,
+  NormalModuleFactoryAfterResolve, NormalModuleFactoryModule, ParserAndGenerator, PathData, Plugin,
+  PublicPath, RenderManifestEntry, RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
   css_module_render_conditions_identifier, get_css_chunk_filename_template, is_source_equal,
   rspack_sources::{BoxSource, CachedSource, ReplaceSource, Source, SourceExt},
 };
@@ -290,6 +290,14 @@ impl CssPlugin {
   }
 }
 
+fn configured_css_export_type(create_data: &NormalModuleCreateData) -> Option<CssExportType> {
+  create_data
+    .parser_options
+    .as_deref()
+    .and_then(|options| options.get_css_module())
+    .and_then(|options| options.export_type)
+}
+
 #[plugin_hook(NormalModuleFactoryAfterResolve for CssPlugin)]
 async fn normal_module_factory_after_resolve(
   &self,
@@ -311,14 +319,14 @@ async fn normal_module_factory_after_resolve(
     create_data.request.push_str(&conditions_key);
   }
 
-  let configured_export_type = create_data
-    .parser_options
-    .as_deref()
-    .and_then(|options| options.get_css_module())
-    .and_then(|options| options.export_type);
+  let configured_export_type = configured_css_export_type(create_data);
   // Match the module's effective export type for every incoming dependency so
   // unconditional CSS imports, compositions and JS imports share an instance.
-  if let Some(export_type) = export_type.or(configured_export_type) {
+  // Omit `|css-export-type|link` when the target has no explicit configured
+  // exportType so default-link `@import` shares identity with JS imports.
+  if let Some(export_type) = export_type.or(configured_export_type)
+    && !(export_type == CssExportType::Link && configured_export_type.is_none())
+  {
     append_css_export_type_key(create_data, export_type);
   }
 
@@ -329,7 +337,7 @@ async fn normal_module_factory_after_resolve(
 async fn normal_module_factory_module(
   &self,
   data: &mut ModuleFactoryCreateData,
-  _create_data: &NormalModuleCreateData,
+  create_data: &NormalModuleCreateData,
   module: &mut BoxModule,
 ) -> Result<()> {
   let Some(dependency) = data.dependencies.first() else {
@@ -345,6 +353,11 @@ async fn normal_module_factory_module(
   {
     return Ok(());
   }
+
+  let configured_export_type = configured_css_export_type(create_data);
+  let export_type = export_type.filter(|export_type| {
+    !(*export_type == CssExportType::Link && configured_export_type.is_none())
+  });
 
   let css_build_info = module
     .build_result_mut()
