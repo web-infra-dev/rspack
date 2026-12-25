@@ -58,6 +58,7 @@ export default defineConfig({
               .filter(
                 (edge) => edge.originModule instanceof ConcatenatedModule,
               );
+            expect(copies).toHaveLength(routes.length * 3);
             expect(
               copies.every(
                 (edge) => edge.module === target && outgoing.delete(edge),

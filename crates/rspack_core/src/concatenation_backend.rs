@@ -40,6 +40,7 @@ pub struct ConcatenationContext<'a> {
   pub escaped_names: FxHashMap<Atom, Atom>,
   pub source_identifiers: FxHashMap<String, Vec<Atom>>,
   pub module_identifiers: IdentifierMap<Vec<Atom>>,
+  pub(crate) local_module_aliases: crate::concatenated_module::LocalModuleAliases,
 }
 
 /// Allocates unique JavaScript identifiers while retaining per-base suffix cursors.
@@ -377,11 +378,14 @@ impl<'a> ConcatenationBindingResolver<'a> {
           };
         }
 
+        let local = |id: &ModuleIdentifier| {
+          module_to_info_map.get(self.context.local_module_aliases.resolve(id))
+        };
         match find_target(
           &export_info,
           module_graph,
           exports_info_artifact,
-          Arc::new(|module: &ModuleIdentifier| module_to_info_map.contains_key(module)),
+          Arc::new(|module: &ModuleIdentifier| local(module).is_some()),
           &mut Default::default(),
         ) {
           FindTargetResult::NoTarget => {}
@@ -405,7 +409,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
             );
           }
           FindTargetResult::ValidTarget(reexport) => {
-            if let Some(ref_info) = module_to_info_map.get(&reexport.module) {
+            if let Some(ref_info) = local(&reexport.module) {
               let target_export_name = if let Some(mut export) = reexport.export {
                 export.extend(export_name.into_iter().skip(1));
                 export
@@ -942,6 +946,7 @@ impl<'a> ConcatenationContext<'a> {
       escaped_names,
       source_identifiers,
       module_identifiers,
+      local_module_aliases: Default::default(),
     }
   }
 

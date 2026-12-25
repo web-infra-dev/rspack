@@ -517,6 +517,21 @@ pub struct ImportSpec {
   pub ns_import: Option<Atom>,
 }
 
+/// A public replacement in another runtime can name a member of this group.
+/// Only groups containing such a member need a map.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LocalModuleAliases(Option<Arc<IdentifierMap<ModuleIdentifier>>>);
+
+impl LocalModuleAliases {
+  pub(crate) fn resolve<'a>(&'a self, id: &'a ModuleIdentifier) -> &'a ModuleIdentifier {
+    self
+      .0
+      .as_ref()
+      .and_then(|aliases| aliases.get(id))
+      .unwrap_or(id)
+  }
+}
+
 #[derive(Debug)]
 pub struct ConcatenatedModule {
   id: ModuleIdentifier,
@@ -524,6 +539,7 @@ pub struct ConcatenatedModule {
   root_module_ctxt: RootModuleContext,
   modules: Vec<ConcatenatedInnerModule>,
   runtime: Option<RuntimeSpec>,
+  local_module_aliases: LocalModuleAliases,
 
   cached_source_sizes: SourceSizeCache,
   build_result: ModuleBuildResultState,
@@ -543,6 +559,7 @@ impl ConcatenatedModule {
       root_module_ctxt,
       modules,
       runtime,
+      local_module_aliases: LocalModuleAliases::default(),
       cached_source_sizes: SourceSizeCache::default(),
       build_result: ModuleBuildResultState::new(build_result),
     }
@@ -767,6 +784,10 @@ impl ConcatenatedModule {
     self.id
   }
 
+  pub fn set_local_module_aliases(&mut self, aliases: IdentifierMap<ModuleIdentifier>) {
+    self.local_module_aliases = LocalModuleAliases(Some(Arc::new(aliases)));
+  }
+
   pub fn get_root(&self) -> ModuleIdentifier {
     self.root_module_ctxt.id
   }
@@ -953,19 +974,18 @@ impl Module for ConcatenatedModule {
     // Only concatenated modules generate source here. The reference list may repeat
     // external modules, so keep the map position separate from the reference index.
     let arc_map = Arc::new(module_to_info_map);
-    let concat_module_id = self.id;
     let analyzed = rspack_parallel::scope::<_, Result<_>>(|token| {
       for (position, info) in arc_map.values().enumerate() {
         let ModuleInfo::Concatenated(info) = info else {
           continue;
         };
         // SAFETY: all tasks are awaited before leaving the scope.
-        let s = unsafe { token.used((*compilation, runtime, &arc_map, info)) };
+        let s = unsafe { token.used((self, *compilation, runtime, &arc_map, info)) };
         s.spawn(
-          move |(compilation, runtime, modules_map, info)| async move {
-            let analyzed =
-              Self::analyze_module(compilation, runtime, concat_module_id, modules_map, info)
-                .await?;
+          move |(group, compilation, runtime, modules_map, info)| async move {
+            let analyzed = group
+              .analyze_module(compilation, runtime, modules_map, info)
+              .await?;
             Ok((position, analyzed))
           },
         );
@@ -1018,6 +1038,7 @@ impl Module for ConcatenatedModule {
 
     let mut concatenation_context =
       ConcatenationContext::prepare(&module_to_info_map, compilation, runtime);
+    concatenation_context.local_module_aliases = self.local_module_aliases.clone();
 
     let mut name_allocator = ConcatenationNameAllocator::new(all_used_names);
 
@@ -2011,7 +2032,9 @@ impl ConcatenatedModule {
     list: &mut Vec<ConcatenationEntry>,
     imports_map: &IdentifierMap<Vec<ConcatenatedImport<'_>>>,
   ) {
-    let module = import.connection.module_identifier();
+    let module = self
+      .local_module_aliases
+      .resolve(import.connection.module_identifier());
     if let Some(existing) = exists_entry.get(module)
       && existing.runtime_condition == RuntimeCondition::Boolean(true)
       && existing.non_defer_access == NonDeferAccess(true)
@@ -2267,15 +2290,15 @@ impl ConcatenatedModule {
   }
 
   async fn analyze_module(
+    &self,
     compilation: &Compilation,
     runtime: Option<&RuntimeSpec>,
-    concat_module_id: ModuleIdentifier,
     modules_map: &Arc<IdentifierIndexMap<ModuleInfo>>,
     info: &ConcatenatedModuleInfo,
   ) -> Result<Box<ConcatenatedModuleInfo>> {
     let module_id = info.module;
-    let concatenation_scope = ConcatenationScope::new(
-      concat_module_id,
+    let mut concatenation_scope = ConcatenationScope::new(
+      self.id,
       Arc::clone(modules_map),
       ConcatenatedModuleInfo {
         index: info.index,
@@ -2283,6 +2306,7 @@ impl ConcatenatedModule {
         ..Default::default()
       },
     );
+    concatenation_scope.local_module_aliases = self.local_module_aliases.clone();
     let module_graph = compilation.get_module_graph();
     let module = module_graph
       .module_by_identifier(&module_id)
