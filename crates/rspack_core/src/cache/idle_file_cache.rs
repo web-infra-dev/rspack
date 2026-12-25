@@ -26,7 +26,7 @@ const DEFAULT_IDLE_TIMEOUT_AFTER_LARGE_CHANGES: Duration = Duration::from_secs(1
 #[derive(Debug)]
 enum Command {
   BeginIdle { epoch: u64, build_time: Duration },
-  EndIdle,
+  EndIdle { retry: bool },
   Shutdown,
 }
 
@@ -37,6 +37,7 @@ struct IdleDeadline {
 }
 
 struct BackgroundJob {
+  database_paths: (Utf8PathBuf, Utf8PathBuf),
   strategy: FileCacheStrategy,
   logger: Arc<InfrastructureLogger>,
   command_receiver: mpsc::UnboundedReceiver<Command>,
@@ -50,8 +51,8 @@ struct BackgroundJob {
 }
 
 impl BackgroundJob {
-  async fn run(mut self, database_paths: (Utf8PathBuf, Utf8PathBuf)) {
-    self.strategy.db_init(database_paths).await;
+  async fn run(mut self) {
+    self.strategy.db_init(self.database_paths.clone()).await;
 
     let idle_epoch = Arc::clone(&self.idle_epoch);
     loop {
@@ -114,8 +115,11 @@ impl BackgroundJob {
           });
         }
       }
-      Command::EndIdle => {
+      Command::EndIdle { retry } => {
         self.idle_deadline = None;
+        if retry {
+          self.strategy.db_init(self.database_paths.clone()).await;
+        }
       }
       Command::Shutdown => {
         self.idle_deadline = None;
@@ -174,6 +178,7 @@ impl IdleFileCache {
     let idle_epoch = Arc::new(AtomicU64::new(0));
     let handle = strategy.handle();
     let background_job = BackgroundJob {
+      database_paths,
       strategy,
       logger: Arc::clone(&logger),
       command_receiver,
@@ -192,7 +197,7 @@ impl IdleFileCache {
           .enable_time()
           .build()
           .expect("failed to create idle file cache runtime");
-        runtime.block_on(background_job.run(database_paths));
+        runtime.block_on(background_job.run());
       })
       .expect("failed to spawn idle file cache background thread");
 
@@ -209,6 +214,9 @@ impl IdleFileCache {
     if self.handle.is_available()
       && let Err(e) = self.command_sender.send(command)
     {
+      if matches!(e.0, Command::EndIdle { retry: true }) {
+        self.handle.session_unavailable(None);
+      }
       self.logger.warn(format!(
         "Failed to send command to idle file cache background job: {e}"
       ));
@@ -244,7 +252,9 @@ impl IdleFileCache {
 
   pub fn end_idle(&self) {
     self.idle_epoch.fetch_add(1, Ordering::Release);
-    self.send(Command::EndIdle);
+    self.send(Command::EndIdle {
+      retry: self.handle.prepare_retry(),
+    });
   }
 
   pub async fn shutdown(&self) {

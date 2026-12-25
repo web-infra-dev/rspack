@@ -392,6 +392,8 @@ export default {
 
 Only one writable compiler can use a cache location at a time. Read-only compilers can share it when there is no writer. If the compiler cache is busy, Rspack warns once and continues with the configured memory cache. To persist concurrent builds independently, use distinct locations or set different `cache.name` values when using the default location.
 
+Compilers using the same `cache.storage.directory` share a loader cache even when their names differ. If that cache is busy, a writable compiler skips it and tries to acquire the lock again at the start of the next module build.
+
 Rspack reserves `_locks` for lock files. The final directory in a cache location cannot be named `_locks` (case-insensitive), even when the location is derived from `cache.name`.
 
 ```js filename="rspack.config.mjs"

@@ -132,6 +132,63 @@ const readonlyCase = {
 };
 
 /** @type {import('@rspack/test-tools').TCompilerCaseConfig} */
+const loaderLockRetry = {
+  name: 'loader-lock-retry',
+  description: 'should resume persisting loader results after a reader closes',
+  options(context) {
+    return createOptions(context, 'seed', 'persistent');
+  },
+  async build(context, seed) {
+    expect((await runCompiler(seed)).hasErrors()).toBe(false);
+    await context.closeCompiler();
+
+    const reader = rspack({
+      ...createOptions(context, 'reader', 'persistent', { readonly: true }),
+      infrastructureLogging: { level: 'none' },
+    });
+    const createWriter = (name) =>
+      rspack({
+        ...createOptions(context, name, 'persistent', {
+          maxMemoryGenerations: 0,
+        }),
+        // Use a different resource key so the pre-warmed entry cannot supply a hit.
+        entry: './index.js?writer',
+        incremental: false,
+      });
+    async function checkReuse(compiler, expected) {
+      const stats = await runCompiler(compiler);
+      expect(stats.hasErrors()).toBe(false);
+      const { cacheInfo } = stats.toJson({ all: false, cacheInfo: true });
+      expect(cacheInfo[`${compiler.compilerPath}|LoaderRunner`].reused).toBe(expected);
+    }
+
+    let writer;
+    try {
+      try {
+        await checkReuse(reader, 1);
+        writer = createWriter('writer');
+        await checkReuse(writer, 0);
+        // A second attempt while the reader is still alive must also fall back.
+        await checkReuse(writer, 0);
+      } finally {
+        await closeCompiler(reader);
+      }
+      await checkReuse(writer, 0);
+    } finally {
+      if (writer) await closeCompiler(writer);
+    }
+
+    // A fresh compiler name bypasses the writer's module cache.
+    const reopened = createWriter('reopened');
+    try {
+      await checkReuse(reopened, 1);
+    } finally {
+      await closeCompiler(reopened);
+    }
+  },
+};
+
+/** @type {import('@rspack/test-tools').TCompilerCaseConfig} */
 const sourceMapCase = {
   name: 'source-map',
   description: 'should only reuse loader results with matching source map requirements',
@@ -274,6 +331,7 @@ const swcSourceMapCase = {
 export default [
   ...closeCases,
   readonlyCase,
+  loaderLockRetry,
   sourceMapCase,
   loaderOptionsCase,
   swcSourceMapCase,

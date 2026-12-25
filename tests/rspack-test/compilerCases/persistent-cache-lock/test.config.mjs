@@ -1,11 +1,15 @@
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   readdirSync,
+  readFileSync,
   realpathSync,
+  statSync,
   symlinkSync,
   unlinkSync,
 } from 'node:fs';
+import { join } from 'node:path';
 import { rspack } from '@rspack/core';
 import {
   closeCompiler,
@@ -117,14 +121,45 @@ const readonlyLoader = {
     expect((await runCompiler(owner)).hasErrors()).toBe(false);
     await context.closeCompiler();
 
-    // Simulate restoring the compiler cache without the optional loader lock.
+    const directory = context.getDist('cache');
+    const snapshot = () =>
+      readdirSync(directory, { recursive: true })
+        .sort()
+        .map((name) => {
+          const path = join(directory, name);
+          return [name, statSync(path).isDirectory() ? null : readFileSync(path)];
+        });
+    const checkReadonly = async () => {
+      const before = snapshot();
+      const result = await buildOnce(options(context, { readonly: true }));
+      expect(snapshot()).toEqual(before);
+      expect(result).toEqual({ warnings: [], reused: 1 });
+    };
+    await checkReadonly();
+    // A pre-warmed cache may omit the optional loader lock.
     unlinkSync(context.getDist('cache/_locks/loader'));
-    const files = () =>
-      readdirSync(context.getDist('cache'), { recursive: true }).sort();
-    const before = files();
-    const result = await buildOnce(options(context, { readonly: true }));
-    expect(files()).toEqual(before);
-    expect(result).toEqual({ warnings: [], reused: 1 });
+    await checkReadonly();
+  },
+};
+
+/** @type {import('@rspack/test-tools').TCompilerCaseConfig} */
+const loaderLockError = {
+  name: 'loader-lock-error',
+  description: 'should warn once on a loader lock I/O error across rebuilds',
+  options,
+  async build(context, owner) {
+    expect((await runCompiler(owner)).hasErrors()).toBe(false);
+    await context.closeCompiler();
+
+    // A directory cannot be opened as a writable lock file.
+    const lock = context.getDist('cache/_locks/loader');
+    unlinkSync(lock);
+    mkdirSync(lock);
+    const result = await buildOnce(options(context), true);
+    expect(result.warnings).toEqual([
+      expect.stringContaining('Failed to lock cache database'),
+    ]);
+    expect(result.reused).toBe(1);
   },
 };
 
@@ -156,4 +191,4 @@ const symlink = {
   },
 };
 
-export default [contention, lockNames, readonlyLoader, symlink];
+export default [contention, lockNames, readonlyLoader, loaderLockError, symlink];
