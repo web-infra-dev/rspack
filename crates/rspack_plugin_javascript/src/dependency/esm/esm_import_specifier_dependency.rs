@@ -19,7 +19,7 @@ use rspack_core::{
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_util::json_stringify_str;
+use rspack_util::{concat_string, json_stringify_str};
 use rustc_hash::FxHashSet;
 use smallvec::smallvec;
 
@@ -728,7 +728,7 @@ impl ESMImportSpecifierDependencyTemplate {
         source.replace(
           dep.range.start,
           dep.range.end,
-          format!("{} in {code}", json_stringify_str(used_name.as_str())),
+          concat_string!(json_stringify_str(used_name.as_str()), " in ", code),
           None,
         )
       }
@@ -799,7 +799,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
     );
 
     if dep.shorthand {
-      source.insert(dep.range.end, format!(": {export_expr}"), None);
+      source.insert(dep.range.end, concat_string!(": ", export_expr), None);
     } else {
       let export_expr = if dep.space_safe {
         export_expr

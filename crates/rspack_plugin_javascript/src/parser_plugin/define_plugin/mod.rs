@@ -13,6 +13,7 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Error, Result, cyan, yellow};
 use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
+use rspack_util::concat_string;
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 
@@ -85,7 +86,7 @@ async fn compilation(
   {
     hasher.write(&key.len().to_le_bytes());
     hasher.update(key);
-    let cache_key = format!("{VALUE_DEP_PREFIX}{key}");
+    let cache_key = concat_string!(VALUE_DEP_PREFIX, key);
     if let Some(prev) = compilation.value_cache_versions.get(&cache_key)
       && prev != value
     {
