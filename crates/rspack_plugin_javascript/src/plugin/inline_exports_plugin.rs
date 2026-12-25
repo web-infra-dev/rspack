@@ -26,15 +26,14 @@ pub fn is_export_inlined(
   ids: &[Atom],
   runtime: Option<&RuntimeSpec>,
 ) -> bool {
-  if ids.is_empty() {
+  let Some((export_name, suffix)) = ids.split_first() else {
     return false;
-  }
+  };
 
   let exports_info = exports_info_artifact.get_exports_info_data(module);
-  let export_name = &ids[0];
   let export_info = exports_info.get_read_only_export_info(export_name);
   // Without nested exports a property suffix cannot change whether the root is inlined.
-  if ids.len() == 1 || export_info.exports_info().is_none() {
+  if suffix.is_empty() || export_info.exports_info().is_none() {
     return matches!(export_info.used_name(), Some(UsedNameItem::Inlined(_)))
       && matches!(
         export_info.get_used_name(Some(export_name), runtime),
@@ -42,7 +41,8 @@ pub fn is_export_inlined(
       );
   }
 
-  let used_name = exports_info.get_used_name(exports_info_artifact, runtime, ids);
+  let used_name =
+    export_info.get_used_name_for_path(exports_info_artifact, runtime, export_name, suffix);
   matches!(used_name, Some(UsedName::Inlined(_)))
 }
 
