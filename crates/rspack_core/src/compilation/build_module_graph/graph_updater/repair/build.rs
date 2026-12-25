@@ -87,6 +87,7 @@ impl Task<TaskContext> for BuildResultTask {
     let BuildResultTask { build_result } = *self;
     let module = match build_result {
       BuildTaskResult::Built(mut module) => {
+        context.artifact.built_modules.insert(module.identifier());
         context
           .plugin_driver()
           .compilation_hooks
