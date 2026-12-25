@@ -140,8 +140,8 @@ fn get_unknown_empty_commonjs_candidates(
 /// Collects the modules to which `export *` adds names that are only known at runtime, either
 /// directly or through further ES modules.
 ///
-/// Walks `export *` edges backwards from the modules that introduce such names, so every module is
-/// expanded at most once no matter how long the barrel chains are.
+/// Starts from the modules that reexport such names directly and only follows `export *` edges, each
+/// at most once, so neither long barrel chains nor other connections make it slow.
 fn get_modules_with_runtime_star_reexports(
   module_graph: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
@@ -156,38 +156,33 @@ fn get_modules_with_runtime_star_reexports(
       Some(ExportProvided::Unknown)
     )
   };
-  let is_esm = |module_id: &ModuleIdentifier| {
-    module_graph
-      .module_by_identifier(module_id)
-      .is_some_and(|module| module.build_meta().esm())
-  };
 
-  let mut queue: Vec<_> = module_graph
-    .module_graph_modules()
-    .map(|(module_id, _)| *module_id)
-    .filter(|module_id| {
-      !is_esm(module_id)
-        && !safe_unknown_empty_commonjs_modules.contains(module_id)
-        && has_unknown_exports(module_id)
-    })
-    .collect();
   let mut result = IdentifierSet::default();
-  while let Some(module_id) = queue.pop() {
-    for connection in module_graph.get_incoming_connections(&module_id) {
-      let Some(origin_id) = connection.original_module_identifier else {
+  let mut queue = vec![];
+  // ES modules with unknown exports, and the modules that reexport them with `export *`.
+  let mut reexported_by: IdentifierMap<Vec<ModuleIdentifier>> = IdentifierMap::default();
+  for (module_id, module) in module_graph.modules() {
+    for dependency_id in &module.build_info().all_star_exports {
+      let Some(target) = module_graph.get_module_by_dependency_id(dependency_id) else {
         continue;
       };
-      let is_export_star = module_graph
-        .dependency_by_id(&connection.dependency_id)
-        .downcast_ref::<ESMExportImportedSpecifierDependency>()
-        .is_some_and(|dependency| is_plain_export_star(dependency, module_graph));
-      if is_export_star
-        && result.insert(origin_id)
-        // Any other module that passes names on is already in the initial queue.
-        && is_esm(&origin_id)
-        && has_unknown_exports(&origin_id)
+      let target_id = target.identifier();
+      if !has_unknown_exports(&target_id) {
+        continue;
+      }
+      if target.build_meta().esm() {
+        reexported_by.entry(target_id).or_default().push(*module_id);
+      } else if !safe_unknown_empty_commonjs_modules.contains(&target_id)
+        && result.insert(*module_id)
       {
-        queue.push(origin_id);
+        queue.push(*module_id);
+      }
+    }
+  }
+  while let Some(module_id) = queue.pop() {
+    for origin_id in reexported_by.get(&module_id).into_iter().flatten() {
+      if result.insert(*origin_id) {
+        queue.push(*origin_id);
       }
     }
   }
@@ -1203,6 +1198,7 @@ impl ModuleConcatenationPlugin {
             // Concatenation code generation builds the namespace object of an inner module from
             // static names, so names that only exist at runtime need a standalone module.
             if export_info.name().is_none()
+              && !m.build_info().all_star_exports.is_empty()
               && modules_with_runtime_star_reexports
                 .get_or_init(|| {
                   get_modules_with_runtime_star_reexports(
