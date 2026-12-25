@@ -433,18 +433,18 @@ async fn ignored_logical_path_filters_symlinked_directory_descendant() {
   let keep_real = external.join("keep.js");
   write_with_past_mtime(&generated_real, "gen0", 5);
   write_with_past_mtime(&keep_real, "keep0", 5);
-
   let pkg_link = src.join("pkg");
   symlink(&external, &pkg_link).expect("symlink src/pkg");
   let generated_logical = pkg_link.join("generated.js");
   let keep_logical = pkg_link.join("keep.js");
 
+  #[cfg(target_os = "macos")]
+  tokio::time::sleep(Duration::from_millis(500)).await;
   let (watcher, events, mut rx) =
     new_follow_watcher_with_ignored(FsWatcherIgnored::Path(generated_logical.to_string()));
   let src_interned = InternedPath::from(&src);
   watch_dirs(&watcher, &events, vec![src_interned.clone()], vec![]).await;
   tokio::time::sleep(Duration::from_millis(80)).await;
-
   let (file_entries, _) = watcher.collect_time_info_entries();
   assert!(has_entry(&file_entries, &keep_logical));
   assert!(

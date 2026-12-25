@@ -588,7 +588,7 @@ impl WatcherEngine {
       if !self
         .dirs
         .get(next_dir)
-        .is_some_and(|d| d.descends() && d.directories.contains_key(&next_entry))
+        .is_some_and(|d| d.refs > 0 && d.descends() && d.directories.contains_key(&next_entry))
       {
         continue;
       }

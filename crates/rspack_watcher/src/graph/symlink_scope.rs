@@ -291,25 +291,7 @@ impl WatcherEngine {
     })
   }
 
-  /// Group explicit contexts under their nearest explicitly watched ancestor.
-  fn context_children(&self) -> FxHashMap<DirId, Vec<DirId>> {
-    let mut children = FxHashMap::<DirId, Vec<DirId>>::default();
-    for (dir, node) in &self.dirs {
-      if !node.has_external_sub(&self.subs) {
-        continue;
-      }
-      let mut current = dir;
-      while let Some(parent) = self.nested_parent(current) {
-        if self.dirs[parent].has_external_sub(&self.subs) {
-          children.entry(parent).or_default().push(dir);
-          break;
-        }
-        current = parent;
-      }
-    }
-    children
-  }
-
+  /// Each explicit context owns a scope. Only implicit descendants share it.
   #[inline(never)]
   pub(crate) fn reconcile_symlink_scopes(&mut self) {
     if !self.follow_symlinks || self.scopes.is_empty() {
@@ -329,21 +311,13 @@ impl WatcherEngine {
       return;
     }
 
-    // A nested edit reaches ancestors, but cannot reach a sibling context.
-    let children = self.context_children();
-    let independent: FxHashSet<DirId> = children
-      .values()
-      .filter(|siblings| siblings.len() > 1)
-      .flatten()
-      .copied()
-      .collect();
     let mut root_of: SecondaryMap<DirId, DirId> = SecondaryMap::new();
     for (dir_id, dw) in &self.dirs {
       if !dw.nested_watching {
         continue;
       }
       let mut cur = dir_id;
-      while !independent.contains(&cur)
+      while !self.dirs[cur].has_external_sub(&self.subs)
         && let Some(parent_id) = self.nested_parent(cur)
       {
         if let Some(&cached) = root_of.get(parent_id) {
@@ -395,26 +369,13 @@ impl WatcherEngine {
         continue;
       }
       let new_sid = self.scopes.insert(SymlinkScope::default());
-      // Within a single chain, claim from the deepest explicit context first:
-      // its aliases can notify every ancestor, whereas the reverse is not true.
-      let mut contexts = vec![root_id];
-      let mut current = root_id;
-      while let Some([child]) = children.get(&current).map(Vec::as_slice) {
-        contexts.push(*child);
-        current = *child;
-      }
-      let mut queue = VecDeque::new();
+      let mut queue = VecDeque::from([root_id]);
       let mut to_close: Vec<SubId> = Vec::new();
       let mut to_promote: Vec<(DirId, InternedPath, InternedPath)> = Vec::new();
       let mut to_rescan_async: FxHashSet<DirId> = FxHashSet::default();
 
-      while let Some(dir_id) = queue.pop_front().or_else(|| contexts.pop()) {
-        if root_of.get(dir_id) != Some(&root_id)
-          || self
-            .dirs
-            .get(dir_id)
-            .is_none_or(|dw| dw.scope == Some(new_sid))
-        {
+      while let Some(dir_id) = queue.pop_front() {
+        if root_of.get(dir_id) != Some(&root_id) || !self.dirs.contains_key(dir_id) {
           continue;
         }
         self.assign_dir_scope(dir_id, new_sid);

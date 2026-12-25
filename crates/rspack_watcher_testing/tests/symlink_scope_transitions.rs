@@ -471,10 +471,8 @@ async fn splitting_watched_tree_promotes_waiting_alias_in_new_scope() {
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
 }
 
-/// 5) Adding parent root while keeping child root watched (`[second] -> [first, second]`)
-/// must also unify their scopes when `first`'s scan discovers `second`.
 #[tokio::test]
-async fn adding_ancestor_root_while_keeping_child_unifies_scope() {
+async fn adding_ancestor_keeps_explicit_child_scope_until_unwatch() {
   let temp = tempfile::tempdir().expect("tempdir");
   let root = temp
     .path()
@@ -494,24 +492,52 @@ async fn adding_ancestor_root_while_keeping_child_unifies_scope() {
   symlink(&shared, &link_top).expect("symlink first/link");
   symlink(&shared, &link_nested).expect("symlink first/second/pkg");
 
-  let (watcher, events, _rx) = new_follow_watcher();
+  let (watcher, events, mut rx) = new_follow_watcher();
   let first_i = InternedPath::from(&first);
   let second_i = InternedPath::from(&second);
 
-  watch_dirs(&watcher, &events, vec![second_i.clone()], vec![]).await;
-  tokio::time::sleep(Duration::from_millis(80)).await;
+  let top_file = link_top.join("mod.js");
+  let nested_file = link_nested.join("mod.js");
+  for (dir, file) in [(&second_i, &nested_file), (&first_i, &top_file)] {
+    watch_dirs(&watcher, &events, vec![dir.clone()], vec![]).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+      while !has_entry(&watcher.collect_time_info_entries().0, file) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+      }
+    })
+    .await
+    .expect("explicit context must follow its own alias");
+  }
+  assert_eq!(symlink_scope_count(&watcher), 2);
+  watcher.take_aggregated();
+  events.clear();
+  fs::write(&shared_file, "v1").expect("edit shared target");
+  wait_until_changed(
+    &events,
+    &mut rx,
+    &[&first, &second],
+    &[&top_file, &nested_file],
+  )
+  .await;
 
-  watch_dirs(&watcher, &events, vec![first_i.clone()], vec![]).await;
-  tokio::time::sleep(Duration::from_millis(120)).await;
-
-  let (_, dir_entries) = watcher.collect_time_info_entries();
+  watch_dirs(&watcher, &events, vec![], vec![second_i]).await;
+  assert_eq!(symlink_scope_count(&watcher), 1);
+  let (files, dirs) = watcher.collect_time_info_entries();
+  assert_ne!(has_entry(&dirs, &link_top), has_entry(&dirs, &link_nested));
   assert_ne!(
-    has_entry(&dir_entries, &link_top),
-    has_entry(&dir_entries, &link_nested),
-    "adding ancestor root while keeping child must converge to one owner: dirs={dir_entries:?}"
+    has_entry(&files, &top_file),
+    has_entry(&files, &nested_file)
   );
+  let owner_file = if has_entry(&dirs, &link_top) {
+    &top_file
+  } else {
+    &nested_file
+  };
+  events.clear();
+  fs::write(&shared_file, "v2").expect("edit after removing child context");
+  wait_until_changed(&events, &mut rx, &[&first], &[owner_file]).await;
 
-  watch_dirs(&watcher, &events, vec![], vec![first_i, second_i]).await;
+  watch_dirs(&watcher, &events, vec![], vec![first_i]).await;
   assert_eq!(symlink_scope_count(&watcher), 0);
   watcher.close().await.expect("close watcher");
   assert_eq!(watcher_counts(&watcher), (0, (0, 0)));

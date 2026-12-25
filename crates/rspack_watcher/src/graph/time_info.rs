@@ -187,7 +187,12 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       }
       idx
     } else {
-      non_nested_subdirs.extend(dw.directories.keys().cloned());
+      non_nested_subdirs.extend(
+        dw.directories
+          .keys()
+          .filter(|path| !exported.contains(*path))
+          .cloned(),
+      );
       usize::MAX
     };
 

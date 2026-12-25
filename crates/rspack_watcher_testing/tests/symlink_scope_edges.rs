@@ -539,3 +539,181 @@ async fn check_explicit_child_contexts(link_after_parent: bool) {
   assert_eq!(symlink_scope_count(&watcher), 0);
   watcher.close().await.expect("close watcher");
 }
+
+#[tokio::test]
+async fn explicit_child_follows_target_already_owned_by_parent() {
+  check_parent_and_child_links(false).await;
+}
+
+#[tokio::test]
+async fn explicit_child_follows_runtime_link_created_after_parent_link() {
+  check_parent_and_child_links(true).await;
+}
+
+async fn check_parent_and_child_links(runtime: bool) {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp.path().canonicalize().expect("root").assert_utf8();
+  let parent = root.join("parent");
+  let child = parent.join("a");
+  let shared = root.join("shared");
+  fs::create_dir_all(&child).expect("create child");
+  fs::create_dir(&shared).expect("create shared");
+  let target = shared.join("mod.js");
+  write_with_past_mtime(&target, "before", 60);
+  let parent_link = parent.join("link");
+  let child_link = child.join("link");
+  let parent_file = parent_link.join("mod.js");
+  let child_file = child_link.join("mod.js");
+  let parent_id = InternedPath::from(&parent);
+  let child_id = InternedPath::from(&child);
+  let (watcher, events, mut rx) = new_watcher(None, FsWatcherIgnored::None);
+
+  if runtime {
+    let marker = parent.join("marker");
+    write_with_past_mtime(&marker, "", 60);
+    watch_dirs(
+      &watcher,
+      &events,
+      vec![parent_id.clone(), child_id.clone()],
+      vec![],
+    )
+    .await;
+    wait_for_snapshot_files(&watcher, &[&marker, &child]).await;
+    symlink(&shared, &parent_link).expect("link parent");
+    wait_for_snapshot_files(&watcher, &[&parent_file]).await;
+    symlink(&shared, &child_link).expect("link child");
+  } else {
+    symlink(&shared, &parent_link).expect("link parent");
+    symlink(&shared, &child_link).expect("link child");
+    watch_dirs(&watcher, &events, vec![parent_id.clone()], vec![]).await;
+    wait_for_snapshot_files(&watcher, &[&parent_file, &child_link]).await;
+    assert!(!has_entry(
+      &watcher.collect_time_info_entries().0,
+      &child_file
+    ));
+    watch_dirs(&watcher, &events, vec![child_id.clone()], vec![]).await;
+  }
+
+  wait_for_snapshot_files(&watcher, &[&parent_file, &child_file]).await;
+  watcher.take_aggregated();
+  events.clear();
+  fs::write(&target, "after").expect("edit shared");
+  wait_until_changed(
+    &events,
+    &mut rx,
+    &[&parent, &child],
+    &[&parent_file, &child_file],
+  )
+  .await;
+
+  watch_dirs(&watcher, &events, vec![], vec![child_id]).await;
+  let (files, _) = watcher.collect_time_info_entries();
+  assert_ne!(
+    has_entry(&files, &parent_file),
+    has_entry(&files, &child_file)
+  );
+  assert_eq!(symlink_scope_count(&watcher), 1);
+  watch_dirs(&watcher, &events, vec![], vec![parent_id]).await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
+  watcher.close().await.expect("close watcher");
+}
+
+#[tokio::test]
+async fn explicit_child_promotes_waiting_sibling_alias() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp.path().canonicalize().expect("root").assert_utf8();
+  let parent = root.join("parent");
+  let shared = root.join("shared");
+  let a = parent.join("a");
+  let b = parent.join("b");
+  fs::create_dir(&shared).expect("create shared");
+  let target = shared.join("mod.js");
+  write_with_past_mtime(&target, "before", 60);
+  for child in [&a, &b] {
+    fs::create_dir_all(child).expect("create child");
+    symlink(&shared, child.join("link")).expect("link shared");
+  }
+  let link_a = a.join("link");
+  let link_b = b.join("link");
+  let file_a = link_a.join("mod.js");
+  let file_b = link_b.join("mod.js");
+  let ignored = FsWatcherIgnored::Function(Arc::new(|_| Box::pin(async { false })));
+  let (watcher, events, mut rx) = new_watcher(None, ignored);
+  let parent_id = InternedPath::from(&parent);
+  watch_dirs(&watcher, &events, vec![parent_id.clone()], vec![]).await;
+  wait_for_snapshot_files(&watcher, &[&link_a, &link_b]).await;
+  let (_, dirs) = watcher.collect_time_info_entries();
+  assert_ne!(has_entry(&dirs, &link_a), has_entry(&dirs, &link_b));
+  let waiter = if has_entry(&dirs, &link_a) { &b } else { &a };
+  let waiter_id = InternedPath::from(waiter);
+  watch_dirs(&watcher, &events, vec![waiter_id.clone()], vec![]).await;
+  wait_for_snapshot_files(&watcher, &[&file_a, &file_b]).await;
+  watcher.take_aggregated();
+  events.clear();
+  fs::write(&target, "after").expect("edit shared");
+  wait_until_changed(&events, &mut rx, &[&parent, waiter], &[&file_a, &file_b]).await;
+
+  watch_dirs(&watcher, &events, vec![], vec![parent_id, waiter_id]).await;
+  assert_eq!(symlink_scope_count(&watcher), 0);
+  watcher.close().await.expect("close watcher");
+  assert_eq!(watcher_counts(&watcher), (0, (0, 0)));
+}
+
+#[tokio::test]
+async fn pinned_file_keeps_one_timestamp_for_waiting_directory_link() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp.path().canonicalize().expect("root").assert_utf8();
+  let ctx = root.join("ctx");
+  let shared = root.join("shared");
+  fs::create_dir(&ctx).expect("create ctx");
+  fs::create_dir(&shared).expect("create shared");
+  let keep = ctx.join("keep.js");
+  write_with_past_mtime(&keep, "", 60);
+  let a = ctx.join("a");
+  let b = ctx.join("b");
+  symlink(&shared, &a).expect("link a");
+  symlink(&shared, &b).expect("link b");
+  let (watcher, events, _rx) = new_watcher(None, FsWatcherIgnored::None);
+  let ctx_id = InternedPath::from(&ctx);
+  watcher
+    .watch(
+      (vec![InternedPath::from(&keep)].into_iter(), empty_paths()),
+      (vec![ctx_id.clone()].into_iter(), empty_paths()),
+      (empty_paths(), empty_paths()),
+      SystemTime::now(),
+      Box::new(events.clone()),
+      Box::new(events.clone()),
+    )
+    .await;
+  wait_for_snapshot_files(&watcher, &[&a, &b, &keep]).await;
+  let (_, dirs) = watcher.collect_time_info_entries();
+  assert_ne!(has_entry(&dirs, &a), has_entry(&dirs, &b));
+  let (owner, waiter) = if has_entry(&dirs, &a) {
+    (&a, &b)
+  } else {
+    (&b, &a)
+  };
+
+  watch_dirs(&watcher, &events, vec![], vec![ctx_id]).await;
+  let (files, _) = watcher.collect_time_info_entries();
+  let entries = |path: &Path| {
+    files
+      .iter()
+      .filter(|(p, _)| Path::new(p) == path)
+      .map(|(_, e)| e)
+      .collect::<Vec<_>>()
+  };
+  assert!(
+    matches!(entries(waiter).as_slice(), [TimeInfoEntry::Entry { .. }]),
+    "{files:?}"
+  );
+  assert!(
+    matches!(
+      entries(owner).as_slice(),
+      [TimeInfoEntry::ExistenceOnlyTimeEntry]
+    ),
+    "{files:?}"
+  );
+  assert_eq!(symlink_scope_count(&watcher), 0);
+  watcher.close().await.expect("close watcher");
+}
