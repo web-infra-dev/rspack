@@ -284,3 +284,39 @@ async fn rewatch_reports_a_retargeted_link_and_descends_into_a_real_replacement(
   let events = harness.scan_directory_tree(children, true, None).await;
   assert!(events.contains(&(intern(replaced.join("file")), FsEventKind::Change)));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_only_scans_preserve_retained_symlink_hop_timestamp() {
+  let (_temp, ctx) = fixture();
+  link_outside(&ctx, &["linked"]);
+  let link = ctx.join("linked");
+  let harness = ScanHarness::new(FsWatcherIgnored::None, true);
+  let delta = harness
+    .update(
+      (vec![intern(link.join("deep"))], vec![]),
+      (vec![intern(&ctx)], vec![]),
+      Default::default(),
+      SystemTime::now(),
+    )
+    .await
+    .expect("watch context and file through link");
+  harness
+    .scan_directory_tree(delta.dirs_to_scan, true, None)
+    .await;
+  harness
+    .update(
+      Default::default(),
+      (vec![], vec![intern(&ctx)]),
+      Default::default(),
+      SystemTime::now(),
+    )
+    .await
+    .expect("keep only the file through the link");
+
+  harness.scan_directory(&intern(&ctx), false).await;
+  let (files, _) = harness.collect_time_info_entries();
+  file_safe_time(&files, &link);
+  let (events, _) = harness.scan_directory(&intern(&ctx), false).await;
+  assert!(events.is_empty(), "unchanged symlink hop: {events:?}");
+}
