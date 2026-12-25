@@ -1,0 +1,7 @@
+:global(.global-in-c) {
+  background: yellow;
+}
+
+.c {
+  color: green;
+}

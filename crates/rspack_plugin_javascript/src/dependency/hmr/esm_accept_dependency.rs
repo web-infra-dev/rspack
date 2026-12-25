@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
+  DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
   DependencyTemplateType, TemplateContext, TemplateReplaceSource,
 };
 
@@ -12,7 +12,6 @@ pub struct ESMAcceptDependency {
   range: DependencyRange,
   has_callback: bool,
   dependency_ids: Vec<DependencyId>,
-  loc: Option<DependencyLocation>,
 }
 
 impl ESMAcceptDependency {
@@ -20,13 +19,11 @@ impl ESMAcceptDependency {
     range: DependencyRange,
     has_callback: bool,
     dependency_ids: Vec<DependencyId>,
-    loc: Option<DependencyLocation>,
   ) -> Self {
     Self {
       range,
       has_callback,
       dependency_ids,
-      loc,
     }
   }
 }

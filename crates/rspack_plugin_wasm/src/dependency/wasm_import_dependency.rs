@@ -1,12 +1,11 @@
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_core::{
   AsContextDependency, AsDependencyCodeGeneration, Dependency, DependencyCategory, DependencyId,
-  DependencyRange, DependencyType, ExportsInfoArtifact, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ReferencedExport, RuntimeSpec,
+  DependencyType, ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
+  ReferencedExport, RuntimeSpec,
 };
 use rspack_intern::Atom;
 
-#[allow(dead_code)]
 #[cacheable]
 #[derive(Debug)]
 pub struct WasmImportDependency {
@@ -14,8 +13,6 @@ pub struct WasmImportDependency {
   #[cacheable(with=AsPreset)]
   name: Atom,
   request: String,
-  // only_direct_import: bool,
-  span: Option<DependencyRange>,
 }
 
 impl WasmImportDependency {
@@ -24,8 +21,6 @@ impl WasmImportDependency {
       id: DependencyId::new(),
       name: name.into(),
       request,
-      // only_direct_import,
-      span: None,
     }
   }
 

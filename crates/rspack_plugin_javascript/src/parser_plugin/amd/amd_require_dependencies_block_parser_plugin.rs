@@ -130,7 +130,7 @@ impl AMDRequireDependenciesBlockParserPlugin {
         ));
         parser.add_presentational_dependency(dep);
       } else if param_str == "module" {
-        let dep = Arc::new(ModuleArgumentDependency::new(None, range.into(), None));
+        let dep = Arc::new(ModuleArgumentDependency::new(None, range.into()));
         parser.add_presentational_dependency(dep);
       } else if param_str == "exports" {
         let dep = Arc::new(AMDExportsDependency::new(range.into()));
