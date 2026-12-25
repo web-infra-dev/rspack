@@ -2,7 +2,8 @@
 use std::sync::Arc;
 
 use itertools::Itertools;
-use rspack_collections::{IdentifierIndexSet, IdentifierMap, IdentifierSet};
+use rayon::prelude::*;
+use rspack_collections::{IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet};
 use rspack_core::{
   ChunkUkey, Compilation, ConcatenationBailout, DependenciesBlock, ModuleGraph,
   ModuleGraphConnection, ModuleIdentifier, OptimizationBailoutItem, OptimizationBailoutReason,
@@ -60,7 +61,7 @@ struct IncomingReference {
 
 #[derive(Debug)]
 struct BailoutSnapshot {
-  facts: IdentifierMap<ModuleBailoutInfo>,
+  facts: IdentifierIndexMap<ModuleBailoutInfo>,
   importer_roots: IdentifierMap<ModuleIdentifier>,
   chunk_names: FxHashMap<ChunkUkey, Option<Box<str>>>,
 }
@@ -172,31 +173,36 @@ impl BailoutSnapshot {
     groups: &[ConcatConfiguration],
   ) -> Self {
     let artifact = &compilation.build_chunk_graph_artifact;
-    let targets: IdentifierSet = roots
-      .iter()
-      .flat_map(|root| root.targets.iter().copied())
-      .collect();
-    // Capture direct targets and discover their importers in the same pass.
-    // Keep inactive origins as well, since they can explain another bailout.
-    let capture = |ids: &IdentifierSet, target| {
-      let mut facts: Vec<_> = ids
-        .iter()
-        .map(|&id| (id, ModuleBailoutInfo::default(), Vec::new()))
-        .collect();
-      for_each_batch(&mut facts, 4, |_, rows| {
-        for (id, info, origins) in rows {
-          *info = ModuleBailoutInfo::capture(compilation, *id, target, origins);
-        }
-      });
-      facts
-    };
-    let first = capture(&targets, true);
-    let mut needed = IdentifierSet::with_capacity_and_hasher(roots.len() * 3, Default::default());
-    for (_, _, origins) in &first {
-      needed.extend(origins.iter().copied());
+    // Insert direct targets first. The insertion order lets us fill each row
+    // once, even when a target is also an importer or a group root.
+    let mut facts =
+      IdentifierIndexMap::with_capacity_and_hasher(roots.len() * 2, Default::default());
+    for root in roots {
+      for &id in &root.targets {
+        facts.entry(id).or_default();
+      }
     }
-    needed.extend(roots.iter().map(|r| r.root));
-    needed.retain(|id| !targets.contains(id));
+    let target_count = facts.len();
+    // Collect importers in worker-local buffers. Even an inactive origin
+    // can explain another bailout, so collect it before filtering the edge.
+    // A few high fan-in targets can dominate the scan. Leave enough
+    // parallel work for each worker before batching small rows together.
+    let min_len = (target_count / rayon::current_num_threads()).clamp(1, 4);
+    let origins: Vec<_> = facts
+      .par_iter_mut()
+      .with_min_len(min_len)
+      .fold(Vec::new, |mut origins, (&id, info)| {
+        *info = ModuleBailoutInfo::capture(compilation, id, Some(&mut origins));
+        origins
+      })
+      .collect();
+    for id in origins
+      .into_iter()
+      .flatten()
+      .chain(roots.iter().map(|r| r.root))
+    {
+      facts.entry(id).or_default();
+    }
     // A direct importer may be inside a different concatenation group.
     // Keep the root's incoming syntax as well as its static bailout reason.
     // Entry-local copies cannot speak for other runtimes.
@@ -209,23 +215,22 @@ impl BailoutSnapshot {
       let root = group.root_module;
       let count = cg.get_number_of_module_chunks(root);
       for &id in group.modules.iter().skip(1) {
-        if needed.contains(&id) && cg.get_number_of_module_chunks(id) == count {
+        if facts.get_index_of(&id).is_some_and(|i| i >= target_count)
+          && cg.get_number_of_module_chunks(id) == count
+        {
           importer_roots.insert(id, root);
         }
       }
     }
-    needed.extend(
-      importer_roots
-        .values()
-        .copied()
-        .filter(|id| !targets.contains(id)),
-    );
-    let rest = capture(&needed, false);
-    let mut facts =
-      IdentifierMap::with_capacity_and_hasher(first.len() + rest.len(), Default::default());
-    for (id, info, _) in first.into_iter().chain(rest) {
-      facts.insert(id, info);
+    for &root in importer_roots.values() {
+      facts.entry(root).or_default();
     }
+    facts[target_count..]
+      .par_iter_mut()
+      .with_min_len(4)
+      .for_each(|(&id, info)| {
+        *info = ModuleBailoutInfo::capture(compilation, id, None);
+      });
     let chunk_names = artifact
       .chunk_by_ukey
       .values()
@@ -243,8 +248,7 @@ impl ModuleBailoutInfo {
   fn capture(
     compilation: &Compilation,
     id: ModuleIdentifier,
-    target: bool,
-    origins: &mut Vec<ModuleIdentifier>,
+    mut origins: Option<&mut Vec<ModuleIdentifier>>,
   ) -> Self {
     let mg = compilation.get_module_graph();
     let artifact = &compilation.build_chunk_graph_artifact;
@@ -273,11 +277,12 @@ impl ModuleBailoutInfo {
     };
     // The evaluator for ESM side-effect imports depends only on this target.
     let side_effect_active = std::sync::OnceLock::new();
+    let is_target = origins.is_some();
     let capture = |edge: &ModuleGraphConnection| -> Option<IncomingReference> {
       let origin = edge.original_module_identifier;
       let dep = mg.dependency_by_id(&edge.dependency_id);
       let unsupported = (!is_esm_dep_like(dep)).then(|| dep.dependency_type().as_str());
-      if !target
+      if !is_target
         && unsupported.is_none()
         && origin.and_then(|k| inner_module_bailout(mg, k)).is_none()
       {
@@ -362,7 +367,7 @@ impl ModuleBailoutInfo {
     // Preserve edge order because the first applicable reason wins.
     if count > 128 {
       let edges: Vec<_> = mg.get_incoming_connections(&id).collect();
-      if target {
+      if let Some(origins) = origins {
         origins.extend(edges.iter().filter_map(|e| e.original_module_identifier));
       }
       let mut batches: Vec<_> = edges.chunks(128).map(|chunk| (chunk, Vec::new())).collect();
@@ -371,10 +376,17 @@ impl ModuleBailoutInfo {
           *output = collect(chunk);
         }
       });
-      info.incoming = batches.into_iter().flat_map(|(_, rows)| rows).collect();
+      info
+        .incoming
+        .reserve(batches.iter().map(|(_, rows)| rows.len()).sum());
+      for (_, rows) in batches {
+        info.incoming.extend(rows);
+      }
     } else {
       for edge in mg.get_incoming_connections(&id) {
-        if target && let Some(origin) = edge.original_module_identifier {
+        if let Some(origins) = &mut origins
+          && let Some(origin) = edge.original_module_identifier
+        {
           origins.push(origin);
         }
         if !redundant(info.incoming.last(), edge)
@@ -384,8 +396,6 @@ impl ModuleBailoutInfo {
         }
       }
     }
-    // Only distinct origins are needed to populate the snapshot.
-    origins.dedup();
     info
   }
 }
