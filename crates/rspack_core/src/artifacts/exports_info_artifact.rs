@@ -2,7 +2,7 @@ use rayon::prelude::*;
 use rspack_collections::IdentifierMap;
 
 use crate::{
-  ArtifactExt, ExportsInfo, ExportsInfoData, ModuleIdentifier,
+  ArtifactExt, ExportsInfo, ExportsInfoData, ModuleIdentifier, UsedNameItem,
   incremental::{Incremental, IncrementalPasses},
   module_graph::rollback,
 };
@@ -109,16 +109,27 @@ impl ExportsInfoArtifact {
     self.exports_info_map.reset();
   }
 
-  pub fn reset_all_exports_info_used(&mut self) {
-    self.exports_info_map.par_iter_mut().for_each(
-      |(_, exports_info): (&ExportsInfo, &mut ExportsInfoData)| {
-        for export_info in exports_info.exports_mut().values_mut() {
+  /// Initialize usage tracking and report whether any export already has an
+  /// inlined name, including exports reached through nested namespaces.
+  pub fn reset_all_exports_info_used(&mut self) -> bool {
+    self
+      .exports_info_map
+      .par_iter_mut()
+      .map(|(_, exports_info): (&ExportsInfo, &mut ExportsInfoData)| {
+        let mut has_inlined_exports = false;
+        let mut initialize = |export_info: &mut crate::ExportInfoData| {
           export_info.set_has_use_info();
+          has_inlined_exports |= matches!(export_info.used_name(), Some(UsedNameItem::Inlined(_)));
+        };
+        for export_info in exports_info.exports_mut().values_mut() {
+          initialize(export_info);
         }
-        exports_info.side_effects_only_info_mut().set_has_use_info();
-        exports_info.other_exports_info_mut().set_has_use_info();
-      },
-    );
+        initialize(exports_info.side_effects_only_info_mut());
+        initialize(exports_info.other_exports_info_mut());
+        has_inlined_exports
+      })
+      // Every entry must be initialized even after finding an inlined export.
+      .reduce(|| false, |a, b| a | b)
   }
 }
 

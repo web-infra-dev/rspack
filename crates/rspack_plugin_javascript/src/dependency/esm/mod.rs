@@ -20,7 +20,9 @@ use arrayvec::ArrayString;
 use rspack_core::{DependencyCategory, ImportAttributes, ImportPhase, ResourceIdentifier};
 use rspack_util::sort::SortExt;
 
-pub(crate) use self::esm_import_specifier_dependency::import_specifier_conditions;
+pub(crate) use self::esm_import_specifier_dependency::{
+  ReferencedExports, import_specifier_conditions,
+};
 pub use self::{
   esm_compatibility_dependency::{ESMCompatibilityDependency, ESMCompatibilityDependencyTemplate},
   esm_export_expression_dependency::{
