@@ -1,5 +1,5 @@
 import { run } from './parent';
 
-it('keeps parent as a root when two entries use it', () => {
+it('calls price through the local copy of parent', () => {
   expect(run(100)).toBe(110);
 });

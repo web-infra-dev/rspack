@@ -3,7 +3,7 @@ export default {
 	description: "should report require even with a guarded use of the same import",
 	options(context) {
 		return {
-			context: context.getSource("./configCases/concatenate-modules/topological-cycle-initialization"),
+			context: context.getSource("./configCases/concatenate-modules/cycle-initialization"),
 			mode: "production",
 			entry: { a: "./a", b: "./b" },
 			resolve: { alias: { "./price$": "./mixed.js" } },

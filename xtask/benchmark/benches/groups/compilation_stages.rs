@@ -991,8 +991,7 @@ fn register_create_concatenate_module_benchmark(
       .await
       .unwrap();
   });
-  // Verify the planned groups before timing. Topological grouping does not
-  // produce the recursive planner's per-attempt debug counters.
+  // Check group counts and sizes before timing the plugin.
   let mut groups = 0;
   for (_, module) in compiler.compilation.get_module_graph().modules() {
     if let Some(group) = module.downcast_ref::<ConcatenatedModule>() {

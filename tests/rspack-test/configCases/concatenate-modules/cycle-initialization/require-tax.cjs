@@ -1,5 +1,5 @@
 const { tax } = require('./tax');
 
-it('keeps the other entry independent', () => {
+it('can load the cycle through the public tax factory', () => {
   expect(tax(200)).toBe(20);
 });

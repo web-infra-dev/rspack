@@ -5,10 +5,10 @@ export default {
 	description: "should explain a bailout through an already concatenated importer",
 	options(context) {
 		return {
-			context: context.getSource("./configCases/concatenate-modules/topological-entry-copies"),
+			context: context.getSource("./configCases/concatenate-modules/independent-entry-copies"),
 			mode: "production",
-			// step?entry -> counter, b -> mid -> step -> counter.
-			entry: ["./step?entry", "./b"],
+			// step?entry -> counter, import-mid -> mid -> step -> counter.
+			entry: ["./step?entry", "./import-mid"],
 			optimization: { usedExports: false, minimize: false, splitChunks: false }
 		};
 	},
@@ -17,7 +17,7 @@ export default {
 		const entry = modules.find(m => m.name === "./step.js?entry");
 		const counter = modules.find(m => m.name === "./counter.js");
 		expect(entry.optimizationBailout).toContain(
-			`ModuleConcatenation bailout: Cannot concat with ${counter.identifier} because of ${path.join(stats.compilation.compiler.context, "b.js")}: Module is an entry point`
+			`ModuleConcatenation bailout: Cannot concat with ${counter.identifier} because of ${path.join(stats.compilation.compiler.context, "import-mid.js")}: Module is an entry point`
 		);
 	}
 };

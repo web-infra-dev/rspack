@@ -1,5 +1,5 @@
 import { next } from './mid';
 
-it('uses an independent counter in b', () => {
+it('uses the counter in the local copy of mid', () => {
   expect(next()).toBe(1);
 });
