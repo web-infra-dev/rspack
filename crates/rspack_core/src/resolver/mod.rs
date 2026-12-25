@@ -8,7 +8,10 @@ use std::{
 };
 
 use regex::Regex;
-use rspack_cacheable::{cacheable, with::AsPreset};
+use rspack_cacheable::{
+  cacheable,
+  with::{AsPreset, Skip},
+};
 use rspack_error::{Error, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
 use rspack_loader_runner::{DescriptionData, FileResource, ResourceData};
@@ -61,6 +64,8 @@ pub enum ResolveResult {
 pub struct Resource {
   #[cacheable(with=AsPreset)]
   pub path: Utf8PathBuf,
+  #[cacheable(with=Skip)]
+  pub size_hint: Option<std::num::NonZeroU32>,
   pub query: String,
   pub fragment: String,
   pub description_data: Option<DescriptionData>,
@@ -88,7 +93,8 @@ impl Resource {
 
 impl From<Resource> for ResourceData {
   fn from(resource: Resource) -> Self {
-    let mut resource_data = Self::new(FileResource::new(resource.path));
+    let file = FileResource::new(resource.path).with_size_hint(resource.size_hint);
+    let mut resource_data = Self::new(file);
     resource_data.set_query(Some(resource.query));
     resource_data.set_fragment(Some(resource.fragment));
     resource_data.set_description(resource.description_data);
