@@ -8,15 +8,15 @@
 <% } %>		var links = document.getElementsByTagName("link");
 		for (var i = 0; i < links.length; i++) {
 			var l = links[i];
+			if (l.rel != "stylesheet") continue;
 			var href = l.getAttribute("href") || l.href;
 			if (href && !href.startsWith(<%- PUBLIC_PATH %>)) {
 				href =
 					<%- PUBLIC_PATH %> + (href.startsWith("/") ? href.slice(1) : href);
 			}
 			if (
-				l.rel == "stylesheet" &&
-				((href && href.startsWith(url)) ||
-					l.getAttribute("data-rspack") == cssLoadingUniqueName + ":" + key)
+				(href && href.startsWith(url)) ||
+				l.getAttribute("data-rspack") == cssLoadingUniqueName + ":" + key
 			) {
 				link = l;
 				break;
