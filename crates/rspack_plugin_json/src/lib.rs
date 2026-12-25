@@ -10,10 +10,10 @@ use json::{
   object::Object,
 };
 use rspack_core::{
-  BoxDependency, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, ExportInfoData,
-  ExportsInfoArtifact, ExportsInfoData, GenerateContext, GeneratorOptions, Module, ModuleArgument,
-  ModuleGraph, NAMESPACE_OBJECT_EXPORT, ParseOption, ParserAndGenerator, ParserOptions, Plugin,
-  RuntimeSpec, SourceType, UsageState, UsedNameItem,
+  BoxDependency, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, ConcatenationBailout,
+  ExportInfoData, ExportsInfoArtifact, ExportsInfoData, GenerateContext, GeneratorOptions, Module,
+  ModuleArgument, ModuleGraph, NAMESPACE_OBJECT_EXPORT, ParseOption, ParserAndGenerator,
+  ParserOptions, Plugin, RuntimeSpec, SourceType, UsageState, UsedNameItem,
   diagnostics::ModuleParseError,
   rspack_sources::{BoxSource, RawStringSource, Source, SourceExt},
 };
@@ -243,7 +243,7 @@ impl ParserAndGenerator for JsonParserAndGenerator {
     _module: &dyn Module,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     None
   }
 }

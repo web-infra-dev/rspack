@@ -16,6 +16,8 @@ use crate::{
   DependenciesBlock, Dependency, ExportInfo, ImportedByDeferModulesArtifact,
   ModuleGraphCacheArtifact, RuntimeSpec, SideEffectsStateArtifact, UsedNameItem,
 };
+mod concatenation_bailout;
+pub use concatenation_bailout::*;
 mod module;
 pub use module::*;
 mod connection;
