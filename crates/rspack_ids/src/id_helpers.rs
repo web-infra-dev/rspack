@@ -399,8 +399,7 @@ pub fn shorten_long_string(string: String, delimiter: &str) -> String {
   if string.len() < 100 {
     string
   } else {
-    format!(
-      "{}{}{}",
+    concat_string!(
       &string[..(100 - 6 - delimiter.len())],
       delimiter,
       get_hash(&string, 6)

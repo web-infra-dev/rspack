@@ -2,6 +2,7 @@ use rspack_core::{
   Compilation, PathData, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
   RuntimeTemplate, SourceType, impl_runtime_module, runtime_module_template,
 };
+use rspack_util::concat_string;
 
 // TODO workaround for get_chunk_update_filename
 #[impl_runtime_module]
@@ -70,9 +71,10 @@ impl RuntimeModule for GetChunkUpdateFilenameRuntimeModule {
               compilation.options.output.hash_digest_length,
             ))
             .hash(
-              format!(
-                "' + {}() + '",
-                runtime_template.render_runtime_globals(&RuntimeGlobals::GET_FULL_HASH)
+              concat_string!(
+                "' + ",
+                runtime_template.render_runtime_globals(&RuntimeGlobals::GET_FULL_HASH),
+                "() + '"
               )
               .as_str(),
             )
@@ -84,7 +86,7 @@ impl RuntimeModule for GetChunkUpdateFilenameRuntimeModule {
       let source = runtime_template.render(
         self.id(),
         Some(serde_json::json!({
-          "_filename": format!("'{}'", filename),
+          "_filename": concat_string!("'", filename, "'"),
         })),
       )?;
 
