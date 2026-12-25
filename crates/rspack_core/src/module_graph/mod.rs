@@ -857,13 +857,9 @@ impl ModuleGraph {
   ) -> impl Iterator<Item = &DependencyId> {
     self
       .module_graph_module_by_identifier(module_identifier)
-      .map(|m| {
-        m.all_dependencies()
-          .iter()
-          .filter(|dep_id| self.connection_by_dependency_id(dep_id).is_some())
-      })
-      .into_iter()
-      .flatten()
+      .map_or_default(ModuleGraphModule::all_dependencies)
+      .iter()
+      .filter(|dep_id| self.connection_by_dependency_id(dep_id).is_some())
   }
 
   #[inline(always)]
