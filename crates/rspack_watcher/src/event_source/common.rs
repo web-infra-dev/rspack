@@ -293,37 +293,37 @@ pub(crate) fn route_notify_event(
       (parent_dirs, self_dirs)
     };
 
-    let parent_explicit_remove = kind == FsEventKind::Remove && !parent_dirs.is_empty();
-    for dir_id in parent_dirs {
-      sink(OsEvent::Entry {
-        dir_id,
-        filename: file_name.clone(),
-        kind,
-        appeared,
-      });
-    }
     if is_remove_or_rename {
-      if !self_dirs.is_empty() {
-        sink(OsEvent::PathInvalidated(path.clone()));
-      }
-      for dir_id in &self_dirs {
-        sink(OsEvent::DirSelfRemoved {
-          dir_id: *dir_id,
-          event_path: path.clone(),
-          parent_explicit_remove,
+      if !parent_dirs.is_empty() || !self_dirs.is_empty() {
+        sink(OsEvent::PathRemoved {
+          event_path: path,
+          filename: file_name,
+          kind,
+          parent_dirs,
+          self_dirs,
         });
       }
-    } else if matches!(
-      event.kind,
-      EventKind::Modify(ModifyKind::Metadata(_) | ModifyKind::Any)
-    ) {
-      for dir_id in &self_dirs {
+    } else {
+      for dir_id in parent_dirs {
         sink(OsEvent::Entry {
-          dir_id: *dir_id,
-          filename: None,
-          kind: FsEventKind::Change,
-          appeared: false,
+          dir_id,
+          filename: file_name.clone(),
+          kind,
+          appeared,
         });
+      }
+      if matches!(
+        event.kind,
+        EventKind::Modify(ModifyKind::Metadata(_) | ModifyKind::Any)
+      ) {
+        for dir_id in &self_dirs {
+          sink(OsEvent::Entry {
+            dir_id: *dir_id,
+            filename: None,
+            kind: FsEventKind::Change,
+            appeared: false,
+          });
+        }
       }
     }
   }

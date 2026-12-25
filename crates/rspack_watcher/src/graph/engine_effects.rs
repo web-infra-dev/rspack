@@ -4,8 +4,7 @@ use rspack_util::time::current_time;
 use super::{
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
   engine::WatcherEngine,
-  messages::EngineMsg,
-  types::{ChangeKind, DirEffect, DirEvent, DirId, FileLink, SubConsumer, SubId, SubTarget},
+  types::{ChangeKind, DirEffect, DirEvent, DirId, FileLink, SubConsumer, SubId},
 };
 use crate::{
   paths::{normalize_dir_path, os_dir_path},
@@ -27,7 +26,7 @@ impl WatcherEngine {
     };
     if child_dw.parent_guard.is_some() {
       if gone {
-        self.spawn_check_parent_directory(child_id);
+        self.check_parent_directory(child_id);
       }
       return;
     }
@@ -53,7 +52,7 @@ impl WatcherEngine {
       return;
     }
     if gone {
-      self.spawn_check_parent_directory(child_id);
+      self.check_parent_directory(child_id);
     }
   }
 
@@ -72,19 +71,6 @@ impl WatcherEngine {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     if !dw.has_any_external_sub(&self.subs) {
-      return;
-    }
-    // Keep the parent alive while it still has in-flight stat work for this child
-    // (for example an `explicit_remove` stat racing ahead of `DirSelfRemoved`).
-    if let Some(sub) = self.subs.get(guard_sub)
-      && let SubTarget::Entry(ref guarded_entry) = sub.target
-      && let Some(parent_dw) = self.dirs.get(sub.dir)
-      && (parent_dw.active_stats.contains_key(guarded_entry)
-        || parent_dw
-          .active_stats
-          .keys()
-          .any(|k| normalize_dir_path(k) == *guarded_entry))
-    {
       return;
     }
     if let Some(dw) = self.dirs.get_mut(child_id) {
@@ -110,7 +96,7 @@ impl WatcherEngine {
     }
   }
 
-  pub(crate) fn spawn_check_parent_directory(&self, child_id: DirId) {
+  pub(crate) fn check_parent_directory(&mut self, child_id: DirId) {
     let Some(child) = self.dirs.get(child_id) else {
       return;
     };
@@ -128,30 +114,21 @@ impl WatcherEngine {
     {
       return;
     }
-    let child_path = child.path.clone();
-    let tx = self.engine_tx.clone();
-    super::spawn_detached(async move {
-      let (is_dir, is_missing) = super::run_blocking(move || {
-        let os_path = os_dir_path(&child_path);
-        match std::fs::metadata(&*os_path) {
-          Ok(meta) => (meta.is_dir(), false),
-          Err(_) => (
-            false,
-            matches!(
-              std::fs::symlink_metadata(&*os_path),
-              Err(err) if is_path_missing_error(&err)
-            ),
-          ),
+    let os_path = os_dir_path(&child.path);
+    match std::fs::metadata(&*os_path) {
+      Ok(meta) if meta.is_dir() => {
+        self.recover_directory(child_id, current_time());
+      }
+      Ok(_) => {}
+      Err(_) => {
+        if matches!(
+          std::fs::symlink_metadata(&*os_path),
+          Err(err) if is_path_missing_error(&err)
+        ) {
+          self.schedule_scan(parent_id, ScanMode::Incremental);
         }
-      })
-      .await
-      .unwrap_or((false, false));
-      tx.send(EngineMsg::ParentChecked {
-        child_id,
-        is_dir,
-        is_missing,
-      });
-    });
+      }
+    }
   }
 
   pub(crate) fn enter_absent_state(&mut self, dir_id: DirId, gone: bool) {
@@ -288,6 +265,7 @@ impl WatcherEngine {
     dw.is_symlink_dir = is_symlink;
     dw.removal_reported = false;
     if dw.os_watch.is_none() {
+      self.event_source.invalidate_watch_path(&path);
       let os_id = self.event_source.acquire(dir_id, path.clone());
       dw.os_watch = Some(os_id);
     }

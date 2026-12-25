@@ -56,19 +56,6 @@ pub(crate) struct SymlinkFileBinding {
   pub(crate) target_missing: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct ActiveStat {
-  pub(crate) in_flight_explicit_remove: bool,
-  pub(crate) recheck: bool,
-  pub(crate) next_flags: LiveStatFlags,
-}
-
-impl ActiveStat {
-  pub(crate) fn has_pending_explicit_remove(self) -> bool {
-    self.in_flight_explicit_remove || (self.recheck && self.next_flags.explicit_remove)
-  }
-}
-
 /// Single-directory autonomous node in `WatcherEngine`'s graph.
 /// Owns only direct child records and edge IDs (never touches other `DirNode`s).
 pub(crate) struct DirNode {
@@ -105,7 +92,7 @@ pub(crate) struct DirNode {
   pub(crate) real_chain: Option<RealChain>,
 
   pub(crate) scan: ScanState,
-  pub(crate) active_stats: InternedPathMap<ActiveStat>,
+  pub(crate) active_stats: InternedPathMap<(bool, LiveStatFlags)>,
 }
 
 impl DirNode {
@@ -146,17 +133,6 @@ impl DirNode {
     path
       .parent()
       .map(|parent| normalize_dir_path(&InternedPath::from(parent)))
-  }
-
-  pub(crate) fn has_pending_explicit_remove(&self, norm_entry: &InternedPath) -> bool {
-    self
-      .active_stats
-      .get(norm_entry)
-      .is_some_and(|stat| stat.has_pending_explicit_remove())
-      || self
-        .active_stats
-        .iter()
-        .any(|(k, stat)| normalize_dir_path(k) == *norm_entry && stat.has_pending_explicit_remove())
   }
 
   pub(crate) fn descends(&self) -> bool {
@@ -253,6 +229,20 @@ impl DirNode {
           .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::ParentGuard { .. }))
       })
     })
+  }
+
+  pub(crate) fn has_any_non_guard_sub(&self, subs: &SlotMap<SubId, Subscription>) -> bool {
+    self
+      .self_subs
+      .iter()
+      .any(|&id| subs.get(id).is_some_and(|s| s.is_active()))
+      || self.entry_subs.values().any(|list| {
+        list.iter().any(|&id| {
+          subs.get(id).is_some_and(|s| {
+            s.is_active() && !matches!(s.consumer, SubConsumer::ParentGuard { .. })
+          })
+        })
+      })
   }
 
   pub(crate) fn has_external_sub(&self, subs: &SlotMap<SubId, Subscription>) -> bool {

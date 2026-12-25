@@ -365,7 +365,9 @@ impl WatcherEngine {
                   dirty_affected_paths.push(entry.clone());
                 }
                 let mut effects = Vec::new();
-                if let Some(child_dw) = self.dirs.get_mut(child_dir) {
+                if let Some(child_dw) = self.dirs.get_mut(child_dir)
+                  && child_dw.exists
+                {
                   child_dw.on_directory_removed(true, &mut followups, &mut effects);
                 }
                 self.apply_effects(effects);

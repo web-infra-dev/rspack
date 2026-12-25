@@ -19,6 +19,7 @@ use rspack_paths::InternedPath;
 use rspack_paths::InternedPathMap;
 #[cfg(feature = "testing")]
 use slotmap::SlotMap;
+use smallvec::SmallVec;
 #[cfg(target_os = "windows")]
 pub(crate) use windows::WindowsEventSource as NativeEventSource;
 
@@ -40,17 +41,17 @@ pub(crate) enum OsEvent {
     kind: FsEventKind,
     appeared: bool,
   },
-  /// A watched directory, symlink logical path, or ancestor path was removed or renamed.
-  DirSelfRemoved {
-    dir_id: DirId,
+  /// A remove or rename event coordinated across parent entries and any watched
+  /// directories, symlink logical paths, or folded descendants at/below `event_path`.
+  PathRemoved {
     event_path: InternedPath,
-    parent_explicit_remove: bool,
+    filename: Option<String>,
+    kind: FsEventKind,
+    parent_dirs: SmallVec<[DirId; 2]>,
+    self_dirs: SmallVec<[DirId; 1]>,
   },
   /// Watch installation failed or directory became unreachable.
   DirError { dir_id: DirId, gone: bool },
-  /// A watched directory or folded ancestor path was removed or renamed on disk
-  /// so any active OS watch rooted at or below it must be reinstalled if kept.
-  PathInvalidated(InternedPath),
   /// Incremental rescan requested for directories whose OS watch coverage
   /// transitioned (e.g. folded into or unfolded from a recursive root).
   RescanDirs(Vec<DirId>),

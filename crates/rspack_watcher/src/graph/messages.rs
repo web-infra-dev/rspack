@@ -172,16 +172,7 @@ pub(crate) enum EngineMsg {
     ignored: bool,
   },
   EntryStatCompleted(EntryStatCompleted),
-  DirSelfRemoved {
-    dir_id: DirId,
-    captured_watch: Option<super::OsWatchId>,
-  },
   ScanCompleted(ScanCompleted),
-  ParentChecked {
-    child_id: DirId,
-    is_dir: bool,
-    is_missing: bool,
-  },
   PollTick {
     dir_id: DirId,
   },

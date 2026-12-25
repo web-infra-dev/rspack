@@ -190,24 +190,19 @@ impl DirectoryAnalyzer {
     })
   }
 
-  pub fn send_dir_self_removed(
-    &self,
-    dir: &InternedPath,
-    event_path: &InternedPath,
-    parent_explicit_remove: bool,
-  ) {
+  pub fn send_dir_self_removed(&self, dir: &InternedPath, event_path: &InternedPath) {
     let norm = normalize_dir_path(dir);
     let event_path = event_path.clone();
     self.inspect_mut(move |engine| {
       engine.scan_scheduler.set_auto_pump(true);
       if let Some(&dir_id) = engine.dir_by_path.get(&norm) {
-        engine
-          .engine_tx
-          .send(EngineMsg::Os(OsEvent::DirSelfRemoved {
-            dir_id,
-            event_path,
-            parent_explicit_remove,
-          }));
+        engine.engine_tx.send(EngineMsg::Os(OsEvent::PathRemoved {
+          filename: event_path.file_name().map(str::to_owned),
+          event_path,
+          kind: FsEventKind::Remove,
+          parent_dirs: smallvec::SmallVec::new(),
+          self_dirs: smallvec::SmallVec::from_elem(dir_id, 1),
+        }));
       }
     });
   }
@@ -684,6 +679,9 @@ fn drain_pending_os_events(pending: &mut VecDeque<OsEvent>, engine: &mut Watcher
     let blocked_by_active_stat = matches!(
       front,
       OsEvent::Entry {
+        filename: Some(_),
+        ..
+      } | OsEvent::PathRemoved {
         filename: Some(_),
         ..
       }

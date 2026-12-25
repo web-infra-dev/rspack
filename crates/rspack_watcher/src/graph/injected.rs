@@ -70,7 +70,7 @@ impl WatcherEngine {
       || self.dirs.values().any(|dw| {
         dw.active_stats
           .values()
-          .any(|stat| stat.recheck && stat.next_flags.injected)
+          .any(|(again, flags)| *again && flags.injected)
       })
   }
 

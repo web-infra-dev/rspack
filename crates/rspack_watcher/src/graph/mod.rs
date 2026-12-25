@@ -1,6 +1,7 @@
 pub(crate) mod actor;
 pub(crate) mod dir_attach;
 pub(crate) mod dir_ingest;
+pub(crate) mod dir_lifecycle;
 pub(crate) mod dir_node;
 pub(crate) mod dir_snapshot;
 pub(crate) mod dispatch;

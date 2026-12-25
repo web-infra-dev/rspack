@@ -48,10 +48,17 @@ fn is_present(entries: &TimeInfoEntries, path: &Path) -> bool {
   )
 }
 
-fn safe_time_of(analyzer: &DirectoryAnalyzer, path: &Path) -> u64 {
+fn dir_safe_time_of(analyzer: &DirectoryAnalyzer, path: &Path) -> u64 {
   match snapshot_entry(&analyzer.collect_time_info_entries().1, path) {
     Some(TimeInfoEntry::OnlySafeTimeEntry { safe_time }) => safe_time,
     other => panic!("expected OnlySafeTimeEntry for {path}, got {other:?}"),
+  }
+}
+
+fn file_safe_time_of(analyzer: &DirectoryAnalyzer, path: &Path) -> u64 {
+  match snapshot_entry(&analyzer.collect_time_info_entries().0, path) {
+    Some(TimeInfoEntry::Entry { safe_time, .. }) => safe_time,
+    other => panic!("expected Entry for {path}, got {other:?}"),
   }
 }
 
@@ -168,7 +175,7 @@ async fn sync_parent_guard_tracks_dir_symlink_and_file_replacements() {
   // real dir -> symlink dir: updates is_symlink_dir, attaches ParentGuard, renews watch.
   fs::rename(&ctx, &old).expect("move ctx away");
   symlink(&target, &ctx).expect("replace ctx with symlink");
-  analyzer.send_dir_self_removed(&intern(&ctx), &intern(&ctx), false);
+  analyzer.send_dir_self_removed(&intern(&ctx), &intern(&ctx));
   wait_until(
     || analyzer.dir_symlink_guard_state(&intern(&ctx)) == Some((true, true)) && analyzer.is_idle(),
     "real dir -> symlink dir transition",
@@ -200,11 +207,11 @@ async fn sync_parent_guard_tracks_dir_symlink_and_file_replacements() {
     Some((_, true))
   ));
 
-  // regular file -> real dir: recovers DirNode and releases ParentGuard.
+  // regular file -> real dir via Entry Create: recovers DirNode synchronously and releases ParentGuard.
   fs::remove_file(&ctx).expect("remove regular file ctx");
   fs::create_dir(&ctx).expect("recreate real dir ctx");
   analyzer.on_native_event(
-    Event::new(EventKind::Create(notify::event::CreateKind::Folder))
+    Event::new(EventKind::Create(notify::event::CreateKind::Any))
       .add_path(ctx.as_std_path().to_path_buf()),
   );
   wait_until(
@@ -238,7 +245,7 @@ async fn sync_parent_guard_tracks_dir_symlink_and_file_replacements() {
 
   fs::remove_dir_all(&ctx).expect("remove real dir ctx");
   symlink(&target, &ctx).expect("replace ctx with symlink");
-  file_analyzer.send_dir_self_removed(&intern(&ctx), &intern(&ctx), false);
+  file_analyzer.send_dir_self_removed(&intern(&ctx), &intern(&ctx));
   wait_until(
     || {
       file_analyzer.dir_symlink_guard_state(&intern(&ctx)) == Some((true, true))
@@ -252,7 +259,7 @@ async fn sync_parent_guard_tracks_dir_symlink_and_file_replacements() {
 }
 
 #[tokio::test]
-async fn parent_guard_release_defers_while_parent_stat_is_in_flight() {
+async fn empty_symlink_dir_replaced_with_empty_real_dir_syncs_in_one_event() {
   setup_test_fs_accuracy();
 
   let tmp = tempfile::tempdir().expect("tempdir");
@@ -277,47 +284,34 @@ async fn parent_guard_release_defers_while_parent_stat_is_in_flight() {
   }
   symlink(&old, &ctx).expect("create symlink ctx");
 
-  let (ignored, armed, entered, release) = gated_first_ignored(&ctx);
-  let mut analyzer = DirectoryAnalyzer::with_options(ignored, false);
-  watch_and_scan(&mut analyzer, &[], &[intern(&ctx)], SystemTime::now()).await;
+  // Even when ignored is async and stalled, parent-guarded dir transition must decide synchronously
+  // without awaiting parent's JS ignored check.
+  let (mut analyzer, armed, _entered, _release) =
+    start_gated_watch(&ctx, &[], &[intern(&ctx)], SystemTime::now()).await;
 
-  let before_safe = safe_time_of(&analyzer, &ctx);
+  let before_safe = dir_safe_time_of(&analyzer, &ctx);
   assert_eq!(
     analyzer.dir_symlink_guard_state(&intern(&ctx)),
     Some((true, true))
   );
 
-  // Replace symlink with empty real dir, then block parent's explicit_remove stat.
+  sleep(Duration::from_millis(20)).await;
   armed.store(true, Ordering::SeqCst);
   fs::remove_file(&ctx).expect("unlink symlink ctx");
   fs::rename(&staged, &ctx).expect("move staged real dir into ctx");
   analyzer.on_native_event(
     Event::new(EventKind::Remove(RemoveKind::File)).add_path(ctx.as_std_path().to_path_buf()),
   );
-  timeout(Duration::from_secs(5), entered.notified())
-    .await
-    .expect("parent explicit_remove stat gate must fire");
-
-  // Even if DirSelfRemoved fires now, ParentGuard must stay attached while parent stat is in flight.
-  analyzer.send_dir_self_removed(&intern(&ctx), &intern(&ctx), false);
-  wait_until(
-    || analyzer.dir_symlink_guard_state(&intern(&ctx)) == Some((false, true)),
-    "is_symlink_dir updated while ParentGuard deferred",
-  )
-  .await;
-  assert!(analyzer.dir_symlink_guard_state(&intern(&parent)).is_some());
-
-  sleep(Duration::from_millis(20)).await;
-  release.notify_one();
   wait_until(
     || {
-      analyzer.dir_symlink_guard_state(&intern(&ctx)) == Some((false, false)) && analyzer.is_idle()
+      analyzer.dir_symlink_guard_state(&intern(&ctx)) == Some((false, false))
+        && analyzer.dir_symlink_guard_state(&intern(&parent)).is_none()
+        && analyzer.is_idle()
     },
-    "ParentGuard released after parent stat completes",
+    "empty symlink swap settles synchronously and releases ParentGuard",
   )
   .await;
-  assert_eq!(analyzer.dir_symlink_guard_state(&intern(&parent)), None);
-  assert!(safe_time_of(&analyzer, &ctx) > before_safe);
+  assert!(dir_safe_time_of(&analyzer, &ctx) > before_safe);
   let batches = analyzer.drain_events();
   assert!(has_dep(&batches, &intern(&ctx), FsEventKind::Remove));
   assert!(has_dep(&batches, &intern(&ctx), FsEventKind::Change));
@@ -364,7 +358,7 @@ async fn refresh_replaced_dir_subtree_detaches_nested_and_explicit_descendants()
 
   fs::remove_file(&ctx).expect("unlink symlink ctx");
   fs::rename(&staged, &ctx).expect("move staged real dir into ctx");
-  analyzer.send_dir_self_removed(&intern(&ctx), &intern(&ctx), false);
+  analyzer.send_dir_self_removed(&intern(&ctx), &intern(&ctx));
   wait_until(
     || {
       analyzer.dir_symlink_guard_state(&intern(&ctx)) == Some((false, false)) && analyzer.is_idle()
@@ -384,7 +378,7 @@ async fn refresh_replaced_dir_subtree_detaches_nested_and_explicit_descendants()
 }
 
 #[tokio::test]
-async fn parent_explicit_remove_coordinates_dir_self_removed_single_transition() {
+async fn path_removed_coordinates_parent_and_self_and_preserves_unparented_self() {
   setup_test_fs_accuracy();
 
   let tmp = tempfile::tempdir().expect("tempdir");
@@ -409,35 +403,21 @@ async fn parent_explicit_remove_coordinates_dir_self_removed_single_transition()
   }
   symlink(&old, &ctx).expect("create symlink ctx");
 
-  let (ignored, armed, entered, release) = gated_first_ignored(&ctx);
-  let mut analyzer = DirectoryAnalyzer::with_options(ignored, false);
+  let mut analyzer = DirectoryAnalyzer::with_follow_symlinks(false);
   watch_and_scan(&mut analyzer, &[], &[intern(&ctx)], SystemTime::now()).await;
-
   let w0 = analyzer.dir_watch_id(&intern(&ctx));
 
-  // Case A: Remove event routes both parent Entry(Remove) and DirSelfRemoved(parent_explicit_remove: true).
-  armed.store(true, Ordering::SeqCst);
+  // Case A: Single PathRemoved carries both parent (ParentGuard) and self (ctx); runs once.
   fs::remove_file(&ctx).expect("unlink symlink ctx");
   fs::rename(&staged, &ctx).expect("move staged into ctx");
   analyzer.on_native_event(
     Event::new(EventKind::Remove(RemoveKind::File)).add_path(ctx.as_std_path().to_path_buf()),
   );
-  timeout(Duration::from_secs(5), entered.notified())
-    .await
-    .expect("parent explicit_remove stat must fire");
-
-  // Coordinated DirSelfRemoved must be skipped before refreshing ctx or emitting anything.
-  assert_eq!(analyzer.dir_watch_id(&intern(&ctx)), w0);
-  assert_eq!(
-    analyzer.dir_symlink_guard_state(&intern(&ctx)),
-    Some((true, true))
-  );
-  assert!(analyzer.drain_events().is_empty());
-
-  release.notify_one();
   wait_until(
     || {
-      analyzer.dir_symlink_guard_state(&intern(&ctx)) == Some((false, false)) && analyzer.is_idle()
+      analyzer.dir_symlink_guard_state(&intern(&ctx)) == Some((false, false))
+        && analyzer.dir_symlink_guard_state(&intern(&parent)).is_none()
+        && analyzer.is_idle()
     },
     "coordinated replacement completed",
   )
@@ -456,16 +436,10 @@ async fn parent_explicit_remove_coordinates_dir_self_removed_single_transition()
     .iter()
     .filter(|(p, k)| *p == intern(&ctx) && *k == FsEventKind::Remove)
     .count();
-  assert_eq!(
-    ctx_removes, 1,
-    "coordinated transition must remove ctx once: {deps:?}"
-  );
-  assert_eq!(
-    raw_sub_count, 1,
-    "coordinated transition must report subdir once: {deps:?}"
-  );
+  assert_eq!(ctx_removes, 1, "must remove ctx once: {deps:?}");
+  assert_eq!(raw_sub_count, 1, "must report subdir once: {deps:?}");
 
-  // Case B: Once parent is unwatched, Remove(Folder) has parent_explicit_remove == false so self handles it.
+  // Case B: Once parent is unwatched, Remove(Folder) has empty parent_dirs so self refreshes ctx.
   fs::remove_dir_all(&ctx).expect("remove real dir ctx");
   fs::rename(&staged_two, &ctx).expect("move staged_two into ctx");
   analyzer.on_native_event(
@@ -473,13 +447,13 @@ async fn parent_explicit_remove_coordinates_dir_self_removed_single_transition()
   );
   wait_until(
     || analyzer.dir_watch_id(&intern(&ctx)) != w1 && analyzer.is_idle(),
-    "uncoordinated DirSelfRemoved refreshes watch directly",
+    "unparented self PathRemoved refreshes watch",
   )
   .await;
 }
 
 #[tokio::test]
-async fn stale_async_dir_self_removed_dropped_and_shared_target_remove_preserved() {
+async fn shared_symlink_target_remove_and_ignored_entry_filtering_preserved() {
   setup_test_fs_accuracy();
 
   let tmp = tempfile::tempdir().expect("tempdir");
@@ -488,62 +462,6 @@ async fn stale_async_dir_self_removed_dropped_and_shared_target_remove_preserved
     .canonicalize()
     .expect("canonicalize")
     .assert_utf8();
-  let parent = root.join("parent");
-  let ctx = parent.join("ctx");
-  let old = root.join("old");
-  let staged = root.join("staged");
-  let input_js = ctx.join("sub/input.js");
-
-  fs::create_dir_all(&parent).expect("create parent");
-  fs::create_dir(&old).expect("create old");
-  fs::create_dir_all(staged.join("sub")).expect("create staged/sub");
-  fs::write(staged.join("sub/input.js"), "staged").expect("write staged/sub/input.js");
-  symlink(&old, &ctx).expect("create symlink ctx");
-
-  let (ignored, armed, entered, release) = gated_first_ignored(&ctx);
-  let mut analyzer = DirectoryAnalyzer::with_options(ignored, false);
-  watch_and_scan(&mut analyzer, &[], &[intern(&ctx)], SystemTime::now()).await;
-  let w_old = analyzer.dir_watch_id(&intern(&ctx));
-
-  // Part A: Start async DirSelfRemoved capturing w_old and stall it in ignored.
-  armed.store(true, Ordering::SeqCst);
-  analyzer.send_dir_self_removed(&intern(&ctx), &intern(&ctx), false);
-  timeout(Duration::from_secs(5), entered.notified())
-    .await
-    .expect("stale async DirSelfRemoved gate must fire");
-
-  // Perform swap and let parent's explicit_remove recover ctx with w_new != w_old.
-  fs::remove_file(&ctx).expect("unlink symlink ctx");
-  fs::rename(&staged, &ctx).expect("move staged into ctx");
-  analyzer.on_native_event(
-    Event::new(EventKind::Remove(RemoveKind::File)).add_path(ctx.as_std_path().to_path_buf()),
-  );
-  wait_until(
-    || {
-      analyzer.is_idle()
-        && analyzer.dir_watch_id(&intern(&ctx)) != w_old
-        && is_present(&analyzer.collect_time_info_entries().0, &input_js)
-    },
-    "parent stat recovery before delayed DirSelfRemoved completes",
-  )
-  .await;
-  let w_new = analyzer.dir_watch_id(&intern(&ctx));
-  let safe_after_swap = safe_time_of(&analyzer, &ctx);
-  let _ = analyzer.drain_events();
-
-  // Release stale EngineMsg::DirSelfRemoved; OsWatchId mismatch must drop it completely.
-  sleep(Duration::from_millis(20)).await;
-  release.notify_one();
-  sleep(Duration::from_millis(40)).await;
-  assert!(analyzer.drain_events().is_empty());
-  assert_eq!(analyzer.dir_watch_id(&intern(&ctx)), w_new);
-  assert_eq!(safe_time_of(&analyzer, &ctx), safe_after_swap);
-  assert!(is_present(
-    &analyzer.collect_time_info_entries().0,
-    &input_js
-  ));
-
-  // Part B: Shared symlink target removal must not be skipped even when external parent emits Remove.
   let external = root.join("external");
   let pkg = external.join("pkg");
   let app = root.join("app");
@@ -582,7 +500,6 @@ async fn stale_async_dir_self_removed_dropped_and_shared_target_remove_preserved
     shared.dir_symlink_guard_state(&intern(&other)),
     Some((true, true))
   );
-  assert!(shared.dir_symlink_guard_state(&intern(&app)).is_some());
   let _ = shared.drain_events();
 
   fs::remove_dir_all(&pkg).expect("remove external/pkg");
@@ -598,12 +515,41 @@ async fn stale_async_dir_self_removed_dropped_and_shared_target_remove_preserved
     "deleting shared target external/pkg removes alias app/other",
   )
   .await;
-  let batches = shared.drain_events();
-  assert!(has_dep(&batches, &intern(&other), FsEventKind::Remove));
+  assert!(has_dep(
+    &shared.drain_events(),
+    &intern(&other),
+    FsEventKind::Remove
+  ));
+
+  // Unwatched entries under a watched parent keep async `ignored` filtering semantics on Remove.
+  let ignored_dir = external.join("ignored_dir");
+  fs::create_dir_all(&ignored_dir).expect("create ignored_dir");
+  let ignored_match = ignored_dir.to_string();
+  let mut filtered = DirectoryAnalyzer::with_options(
+    FsWatcherIgnored::Function(Arc::new(move |path: String| {
+      let skip = path == ignored_match;
+      Box::pin(async move { skip })
+    })),
+    false,
+  );
+  watch_and_scan(
+    &mut filtered,
+    &[],
+    &[intern(&external)],
+    SystemTime::now() + Duration::from_secs(60),
+  )
+  .await;
+  fs::remove_dir(&ignored_dir).expect("remove ignored_dir");
+  filtered.on_native_event(
+    Event::new(EventKind::Remove(RemoveKind::Folder))
+      .add_path(ignored_dir.as_std_path().to_path_buf()),
+  );
+  wait_until(|| filtered.is_idle(), "ignored entry remove stat finishes").await;
+  assert!(filtered.drain_events().is_empty());
 }
 
 #[tokio::test]
-async fn parent_teardown_hands_off_pending_explicit_remove_to_surviving_dirs() {
+async fn split_unwatch_and_fresh_rebind_do_not_miss_or_misreport() {
   setup_test_fs_accuracy();
 
   let tmp = tempfile::tempdir().expect("tempdir");
@@ -612,143 +558,179 @@ async fn parent_teardown_hands_off_pending_explicit_remove_to_surviving_dirs() {
     .canonicalize()
     .expect("canonicalize")
     .assert_utf8();
-  let parent = root.join("parent");
-  let sibling = parent.join("sibling.js");
-  let ctx = parent.join("ctx");
-  let old = root.join("old");
-  let staged = root.join("staged");
-  let staged_recheck = root.join("staged_recheck");
-
-  fs::create_dir_all(&ctx).expect("create ctx");
-  fs::write(&sibling, "sibling").expect("write sibling");
-  fs::write(ctx.join("old.js"), "old").expect("write old.js");
-  fs::create_dir_all(&staged).expect("create staged");
-  fs::write(staged.join("new.js"), "new").expect("write new.js");
-  fs::create_dir_all(&staged_recheck).expect("create staged_recheck");
-  fs::write(staged_recheck.join("v2.js"), "v2").expect("write v2.js");
-
-  // 1. In-flight explicit_remove on parent hands off to surviving ctx when sibling is withdrawn.
   let future = SystemTime::now() + Duration::from_secs(60);
-  let (mut analyzer, armed, entered, release) =
-    start_gated_watch(&ctx, &[intern(&sibling)], &[intern(&ctx)], future).await;
-  let w0 = analyzer.dir_watch_id(&intern(&ctx));
+  let aged = SystemTime::UNIX_EPOCH + Duration::from_secs(123);
 
-  armed.store(true, Ordering::SeqCst);
-  fs::rename(&ctx, &old).expect("move ctx away");
-  fs::rename(&staged, &ctx).expect("move staged into ctx");
-  analyzer.on_native_event(
-    Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(ctx.as_std_path().to_path_buf()),
+  // 1. Repro 303 (split unwatch): keep ctx/sub while withdrawing sibling.js first, then ctx.
+  let p303 = root.join("r303");
+  let sib303 = p303.join("parent/sibling.js");
+  let ctx303 = p303.join("parent/ctx");
+  let sub303 = ctx303.join("sub");
+  let staged303 = p303.join("staged");
+  fs::create_dir_all(&sub303).expect("create 303 sub");
+  fs::write(&sib303, "sibling").expect("write 303 sibling");
+  fs::write(sub303.join("old.js"), "old").expect("write 303 old.js");
+  fs::create_dir_all(staged303.join("sub")).expect("create 303 staged/sub");
+  fs::write(staged303.join("sub/new.js"), "new").expect("write 303 new.js");
+
+  let (a303, armed303, entered303, release303) = start_gated_watch(
+    &ctx303,
+    &[intern(&sib303)],
+    &[intern(&ctx303), intern(&sub303)],
+    future,
+  )
+  .await;
+  let w_sub0 = a303.dir_watch_id(&intern(&sub303));
+  armed303.store(true, Ordering::SeqCst);
+  fs::rename(&ctx303, p303.join("old")).expect("move 303 ctx away");
+  fs::rename(&staged303, &ctx303).expect("move 303 staged into ctx");
+  a303.on_native_event(
+    Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(ctx303.as_std_path().to_path_buf()),
   );
-  timeout(Duration::from_secs(5), entered.notified())
+  timeout(Duration::from_secs(5), entered303.notified())
     .await
-    .expect("parent explicit_remove stat must fire");
-  assert_eq!(analyzer.dir_watch_id(&intern(&ctx)), w0);
+    .expect("303 parent stat reaches gate");
 
-  analyzer
+  a303
     .watch_update(
-      (vec![], vec![intern(&sibling)]),
+      (vec![], vec![intern(&sib303)]),
       Default::default(),
       Default::default(),
     )
     .await;
-  assert_eq!(analyzer.dir_symlink_guard_state(&intern(&parent)), None);
+  a303
+    .watch_update(
+      Default::default(),
+      (vec![], vec![intern(&ctx303)]),
+      Default::default(),
+    )
+    .await;
+  release303.notify_one();
   wait_until(
     || {
-      analyzer.is_idle()
-        && analyzer.dir_watch_id(&intern(&ctx)) != w0
-        && is_present(&analyzer.collect_time_info_entries().0, &ctx.join("new.js"))
+      a303.is_idle()
+        && a303.dir_watch_id(&intern(&sub303)) != w_sub0
+        && is_present(&a303.collect_time_info_entries().0, &sub303.join("new.js"))
     },
-    "surviving ctx refreshed after parent teardown",
+    "303 surviving ctx/sub refreshed despite split unwatch",
   )
   .await;
   assert!(!is_present(
-    &analyzer.collect_time_info_entries().0,
-    &ctx.join("old.js")
+    &a303.collect_time_info_entries().0,
+    &sub303.join("old.js")
   ));
-  let _ = analyzer.drain_events();
-  release.notify_one();
-  sleep(Duration::from_millis(20)).await;
-  assert!(analyzer.drain_events().is_empty());
-  assert_eq!(analyzer.dir_symlink_guard_state(&intern(&parent)), None);
-
-  // 2. Explicit remove coalesced into an in-flight Change stat recheck also hands off cleanly.
-  let (mut recheck_analyzer, armed2, entered2, release2) =
-    start_gated_watch(&ctx, &[intern(&sibling)], &[intern(&ctx)], future).await;
-  let w1 = recheck_analyzer.dir_watch_id(&intern(&ctx));
-
-  armed2.store(true, Ordering::SeqCst);
-  recheck_analyzer.on_native_event(
-    Event::new(EventKind::Modify(notify::event::ModifyKind::Data(
-      notify::event::DataChange::Any,
-    )))
-    .add_path(ctx.as_std_path().to_path_buf()),
-  );
-  timeout(Duration::from_secs(5), entered2.notified())
-    .await
-    .expect("in-flight normal stat must fire");
-
-  fs::remove_dir_all(&ctx).expect("remove ctx");
-  fs::rename(&staged_recheck, &ctx).expect("move staged_recheck into ctx");
-  recheck_analyzer.on_native_event(
-    Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(ctx.as_std_path().to_path_buf()),
-  );
-  recheck_analyzer
-    .watch_update(
-      (vec![], vec![intern(&sibling)]),
-      Default::default(),
-      Default::default(),
-    )
-    .await;
+  assert_eq!(a303.dir_symlink_guard_state(&intern(&ctx303)), None);
   assert_eq!(
-    recheck_analyzer.dir_symlink_guard_state(&intern(&parent)),
+    a303.dir_symlink_guard_state(&intern(p303.join("parent"))),
     None
   );
-  wait_until(
-    || {
-      recheck_analyzer.is_idle()
-        && recheck_analyzer.dir_watch_id(&intern(&ctx)) != w1
-        && is_present(
-          &recheck_analyzer.collect_time_info_entries().0,
-          &ctx.join("v2.js"),
-        )
-    },
-    "surviving ctx refreshed when explicit_remove coalesced into recheck",
-  )
-  .await;
-  let _ = recheck_analyzer.drain_events();
-  release2.notify_one();
-  sleep(Duration::from_millis(20)).await;
-  assert!(recheck_analyzer.drain_events().is_empty());
 
-  // 3. Replacing an ancestor under parent hands off to surviving descendant dir.
-  let anc = parent.join("a");
+  // 2. Repro 304 (fresh) and switch.rs (prior ctx/previous.js, withdraw & keep sibling):
+  // stale parent stat must not sweep or advance safe_time for newly subscribed ctx/sub/new.js.
+  for (idx, (with_previous, keep_sibling)) in [(false, false), (true, false), (true, true)]
+    .into_iter()
+    .enumerate()
+  {
+    let base = root.join(format!("r304_{idx}"));
+    let sib = base.join("parent/sibling.js");
+    let ctx = base.join("parent/ctx");
+    let previous = ctx.join("previous.js");
+    let new_file = ctx.join("sub/new.js");
+    let staged = base.join("staged");
+    fs::create_dir_all(ctx.join("sub")).expect("create sub");
+    fs::write(&sib, "sibling").expect("write sibling");
+    fs::write(ctx.join("sub/old.js"), "old").expect("write old.js");
+    if with_previous {
+      fs::write(&previous, "previous").expect("write previous.js");
+    }
+    fs::create_dir_all(staged.join("sub")).expect("create staged/sub");
+    fs::write(staged.join("sub/new.js"), "new").expect("write staged new.js");
+    fs::File::open(staged.join("sub/new.js"))
+      .expect("open new.js")
+      .set_modified(aged)
+      .expect("age new.js");
+
+    let initial_files = if with_previous {
+      vec![intern(&sib), intern(&previous)]
+    } else {
+      vec![intern(&sib)]
+    };
+    let (mut analyzer, armed, entered, release) =
+      start_gated_watch(&ctx, &initial_files, &[], SystemTime::now()).await;
+
+    armed.store(true, Ordering::SeqCst);
+    fs::rename(&ctx, base.join("old")).expect("move ctx away");
+    fs::rename(&staged, &ctx).expect("move staged into ctx");
+    analyzer.on_native_event(
+      Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(ctx.as_std_path().to_path_buf()),
+    );
+    timeout(Duration::from_secs(5), entered.notified())
+      .await
+      .expect("stale parent stat reaches gate");
+
+    let mut remove_files = Vec::new();
+    if !keep_sibling {
+      remove_files.push(intern(&sib));
+    }
+    if with_previous {
+      remove_files.push(intern(&previous));
+    }
+    analyzer
+      .watch_update(
+        (vec![intern(&new_file)], remove_files),
+        Default::default(),
+        Default::default(),
+      )
+      .await;
+    wait_until(
+      || is_present(&analyzer.collect_time_info_entries().0, &new_file),
+      "newly subscribed ctx/sub/new.js scanned",
+    )
+    .await;
+    let safe_before = file_safe_time_of(&analyzer, &new_file);
+    let _ = analyzer.drain_events();
+
+    release.notify_one();
+    wait_until(|| analyzer.is_idle(), "stale parent stat finishes").await;
+    assert!(
+      analyzer.drain_events().is_empty(),
+      "stale parent stat must not misreport new.js (with_previous={with_previous}, keep_sibling={keep_sibling})"
+    );
+    assert_eq!(file_safe_time_of(&analyzer, &new_file), safe_before);
+  }
+
+  // 3. Replacing an ancestor under parent synchronously refreshes surviving descendant dir.
+  let p_anc = root.join("anc_case");
+  let sib_anc = p_anc.join("parent/sibling.js");
+  let anc = p_anc.join("parent/a");
   let nested_ctx = anc.join("b/ctx");
-  let anc_old = root.join("a.old");
-  let target = root.join("sym_target");
+  let target = p_anc.join("sym_target");
   fs::create_dir_all(&nested_ctx).expect("create parent/a/b/ctx");
+  fs::write(&sib_anc, "sibling").expect("write anc sibling");
   fs::write(nested_ctx.join("old.js"), "old").expect("write nested old.js");
   fs::create_dir_all(&target).expect("create sym_target");
   fs::write(target.join("sym.js"), "sym").expect("write sym.js");
 
-  let (anc_analyzer, armed3, entered3, release3) =
-    start_gated_watch(&anc, &[intern(&sibling)], &[intern(&nested_ctx)], future).await;
-  armed3.store(true, Ordering::SeqCst);
-  fs::rename(&anc, &anc_old).expect("move ancestor away");
+  let (anc_analyzer, armed_anc, entered_anc, release_anc) =
+    start_gated_watch(&anc, &[intern(&sib_anc)], &[intern(&nested_ctx)], future).await;
+  armed_anc.store(true, Ordering::SeqCst);
+  fs::rename(&anc, p_anc.join("a.old")).expect("move ancestor away");
   fs::create_dir_all(anc.join("b")).expect("recreate ancestor/b");
   symlink(&target, &nested_ctx).expect("replace nested_ctx with symlink");
   anc_analyzer.on_native_event(
     Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(anc.as_std_path().to_path_buf()),
   );
-  timeout(Duration::from_secs(5), entered3.notified())
+  timeout(Duration::from_secs(5), entered_anc.notified())
     .await
-    .expect("ancestor explicit_remove stat must fire");
+    .expect("ancestor parent stat reaches gate");
   anc_analyzer
     .watch_update(
-      (vec![], vec![intern(&sibling)]),
+      (vec![], vec![intern(&sib_anc)]),
       Default::default(),
       Default::default(),
     )
     .await;
+  release_anc.notify_one();
   wait_until(
     || {
       anc_analyzer.is_idle()
@@ -758,32 +740,7 @@ async fn parent_teardown_hands_off_pending_explicit_remove_to_surviving_dirs() {
           &nested_ctx.join("sym.js"),
         )
     },
-    "surviving descendant refreshed after parent teardown",
+    "surviving descendant refreshed after ancestor replacement",
   )
   .await;
-  release3.notify_one();
-
-  // 4. Withdrawing both sibling and ctx in the same batch emits nothing after teardown.
-  let (mut same_batch, armed4, entered4, release4) =
-    start_gated_watch(&ctx, &[intern(&sibling)], &[intern(&ctx)], future).await;
-  armed4.store(true, Ordering::SeqCst);
-  same_batch.on_native_event(
-    Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(ctx.as_std_path().to_path_buf()),
-  );
-  timeout(Duration::from_secs(5), entered4.notified())
-    .await
-    .expect("same-batch explicit_remove stat must fire");
-  same_batch
-    .watch_update(
-      (vec![], vec![intern(&sibling)]),
-      (vec![], vec![intern(&ctx)]),
-      Default::default(),
-    )
-    .await;
-  assert_eq!(same_batch.dir_symlink_guard_state(&intern(&parent)), None);
-  assert_eq!(same_batch.dir_symlink_guard_state(&intern(&ctx)), None);
-  let _ = same_batch.drain_events();
-  release4.notify_one();
-  sleep(Duration::from_millis(20)).await;
-  assert!(same_batch.drain_events().is_empty());
 }
