@@ -795,7 +795,6 @@ pub(crate) fn analyze_module_scope_inner(
       module_info.all_used_names = analysis.names_to_avoid().cloned().collect();
     }
     module_info.analysis = Some(Arc::new(analysis));
-    module_info.has_ast = true;
   })
 }
 
