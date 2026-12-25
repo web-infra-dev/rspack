@@ -371,7 +371,7 @@ impl<'context> CssModuleParser<'context> {
         .set_need_id_in_concatenation(true);
     }
 
-    let css_build_info = self.parse_context.build_info.css.get_or_insert_default();
+    let css_build_info = self.parse_context.build_info.css_mut();
     css_build_info.exports_convention = self
       .generator_options
       .exports_convention
@@ -812,23 +812,11 @@ impl<'context> CssModuleParser<'context> {
   }
 
   fn css_import_inherited_render_conditions(&self) -> Vec<CssModuleRenderCondition> {
-    let (mut inherited_render_conditions, render_condition) = self
+    self
       .parse_context
       .build_info
-      .css
-      .as_deref()
-      .map_or_default(|css| {
-        (
-          css.inherited_render_conditions.clone(),
-          css.render_condition.clone(),
-        )
-      });
-
-    if render_condition.is_empty() {
-      return inherited_render_conditions;
-    }
-    inherited_render_conditions.push(render_condition);
-    inherited_render_conditions
+      .css()
+      .map_or_default(|css| css.inherited_render_conditions.clone())
   }
 
   async fn should_import(

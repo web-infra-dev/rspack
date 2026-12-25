@@ -266,12 +266,12 @@ fn collect_module_exports_specs(
   if all_dependencies.len() > 2
     && let Some(module) = mg.module_by_identifier(module_id)
   {
-    let info = module.build_info();
-    let stars = info.all_star_exports.len();
+    let js = module.build_info().js();
+    let stars = js.map_or(0, |js| js.all_star_exports().len());
     share_star_assignments = stars > 2;
     // Default export expressions aren't counted in esm_named_exports. Reserve at least
     // one slot for default-only modules and let the vector grow for mixed exports.
-    let esm_exports = info.esm_named_exports.len() + stars;
+    let esm_exports = js.map_or(0, |js| js.esm_named_exports.len()) + stars;
     if module.build_meta().esm() {
       capacity = capacity.min(esm_exports.max(1));
     }

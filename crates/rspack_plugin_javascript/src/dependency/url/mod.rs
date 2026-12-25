@@ -140,8 +140,7 @@ pub static URL_STATIC_PLACEHOLDER: &str = "RSPACK_AUTO_URL_STATIC_PLACEHOLDER_";
 pub fn is_static_url_target(module: &dyn Module) -> bool {
   module
     .build_info()
-    .asset
-    .as_ref()
+    .asset()
     .is_some_and(|asset| asset.data_url.is_resource())
 }
 

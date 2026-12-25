@@ -1475,7 +1475,7 @@ fn entry_top_level_declarations_bailout(
     return declares_runtime_table(data.inner());
   }
   if let Some(module) = compilation.get_module_graph().module_by_identifier(module)
-    && let Some(top_level_declarations) = &module.build_info().top_level_declarations
+    && let Some(top_level_declarations) = module.build_info().top_level_declarations()
   {
     return declares_runtime_table(top_level_declarations);
   }

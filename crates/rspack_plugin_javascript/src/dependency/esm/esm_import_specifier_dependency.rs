@@ -152,9 +152,8 @@ impl ESMImportSpecifierDependency {
             info.this_free()
               && !module
                 .build_info()
-                .value_dependencies
-                .keys()
-                .any(|key| key.starts_with(VALUE_DEP_PREFIX)),
+                .value_dependencies()
+                .is_some_and(|deps| deps.keys().any(|key| key.starts_with(VALUE_DEP_PREFIX))),
           );
         }
         if info.target().len() != 1 || !seen.insert(info.id()) {

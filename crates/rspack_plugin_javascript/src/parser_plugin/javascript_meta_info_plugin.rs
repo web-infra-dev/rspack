@@ -28,8 +28,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for JavascriptMetaInfoPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, program: Program) -> Option<bool> {
     if has_top_level_using_declaration(parser.ast.ast, program) {
       // Concatenation would defer disposal to the end of the enclosing scope.
-      parser.build_info.module_concatenation_bailout =
-        Some(ModuleConcatenationBailout::TopLevelUsing);
+      parser
+        .build_info
+        .js_mut()
+        .extras_mut()
+        .module_concatenation_bailout = Some(ModuleConcatenationBailout::TopLevelUsing);
     }
     None
   }
@@ -41,8 +44,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for JavascriptMetaInfoPlugin {
     for_name: &str,
   ) -> Option<bool> {
     if for_name == "eval" {
-      parser.build_info.module_concatenation_bailout = Some(ModuleConcatenationBailout::Eval);
-      parser.build_info.has_direct_eval = true;
+      let js = parser.build_info.js_mut();
+      js.has_direct_eval = true;
+      js.extras_mut().module_concatenation_bailout = Some(ModuleConcatenationBailout::Eval);
       if let Some(top_level_symbol) = parser.inner_graph.get_top_level_symbol() {
         parser.inner_graph.add_usage(
           TopLevelSymbol::global(),
@@ -57,11 +61,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for JavascriptMetaInfoPlugin {
   }
 
   fn finish(&self, parser: &mut JavascriptParser<'p>) -> Option<bool> {
-    let declarations = parser
-      .build_info
-      .top_level_declarations
-      .get_or_insert_default();
-    let has_direct_eval = parser.build_info.has_direct_eval;
+    let js = parser.build_info.js_mut();
+    let declarations = js.top_level_declarations.get_or_insert_default();
+    let has_direct_eval = js.has_direct_eval;
     let mut mutated = Vec::new();
     let definitions = &parser.definitions_db;
     definitions.for_each_current_variable(|name, info| {

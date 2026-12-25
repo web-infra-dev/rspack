@@ -117,8 +117,7 @@ impl<'g> CssModuleGraphWalker<'g> {
     let parent_has_conditions = self.css_import_parent(dependency).is_some_and(|parent| {
       parent
         .build_info()
-        .css
-        .as_deref()
+        .css()
         .is_some_and(|css| css.has_render_conditions())
     });
     parent_has_conditions

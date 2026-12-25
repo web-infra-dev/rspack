@@ -1004,7 +1004,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     id: DependencyId,
   ) -> Result<CssExportValue<'g>> {
     let build_info = target.build_info();
-    let Some(css_build_info) = build_info.css.as_deref() else {
+    let Some(css_build_info) = build_info.css() else {
       return Ok(CssExportValue::default());
     };
     let mut child = self.child_generator(
@@ -1344,8 +1344,7 @@ impl<'g> CssModuleGraphSink<'g> for CssSourceSink<'_, '_, 'g> {
   ) -> Result<()> {
     let build_info = module.build_info();
     let css_build_info = build_info
-      .css
-      .as_deref()
+      .css()
       .expect("imported CSS module should have build info");
     let mut child = self.generator.child_generator(
       module
@@ -1498,8 +1497,7 @@ impl<'g> CssModuleGraphSink<'g> for CssStyleSink<'_, '_, 'g> {
   ) -> Result<()> {
     let build_info = module.build_info();
     let css_build_info = build_info
-      .css
-      .as_deref()
+      .css()
       .expect("imported CSS module should have build info");
     let mut child = self.generator.child_generator(
       module

@@ -47,13 +47,19 @@ impl CommonJsPlugin {
   }
 
   fn mark_module_exports_accessed(parser: &mut JavascriptParser) {
-    if parser.build_info.module_exports_accessed.is_some() {
-      parser.build_info.module_exports_accessed = Some(true);
+    let js = parser.build_info.js_mut();
+    if js.module_exports_accessed.is_some() {
+      js.module_exports_accessed = Some(true);
     }
   }
 
   fn tag_require_access(parser: &mut JavascriptParser) {
-    if parser.build_info.module_exports_accessed != Some(false) {
+    if parser
+      .build_info
+      .js()
+      .and_then(|js| js.module_exports_accessed)
+      != Some(false)
+    {
       return;
     }
 
@@ -73,7 +79,12 @@ impl CommonJsPlugin {
   }
 
   fn observe_factory_binding(&self, parser: &mut JavascriptParser, for_name: &str) {
-    if parser.build_info.module_exports_accessed != Some(false) {
+    if parser
+      .build_info
+      .js()
+      .and_then(|js| js.module_exports_accessed)
+      != Some(false)
+    {
       return;
     }
 
@@ -94,7 +105,7 @@ impl CommonJsPlugin {
 #[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, _ast: Program) -> Option<bool> {
-    parser.build_info.module_exports_accessed =
+    parser.build_info.js_mut().module_exports_accessed =
       Self::should_track_module_exports_access(parser).then_some(false);
     None
   }
@@ -103,8 +114,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
     // Statement walking starts after scope pre-walking, so shadowed bindings are already known.
     Self::tag_require_access(parser);
     if statement.is_return_statement(parser.ast.ast) && parser.is_top_level_scope() {
-      parser.build_info.module_concatenation_bailout =
-        Some(ModuleConcatenationBailout::TopLevelReturn);
+      parser
+        .build_info
+        .js_mut()
+        .extras_mut()
+        .module_concatenation_bailout = Some(ModuleConcatenationBailout::TopLevelReturn);
     }
     None
   }
@@ -177,7 +191,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
       parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::add_only(
         RuntimeGlobals::MODULE_ID,
       )));
-      parser.build_info.module_concatenation_bailout = Some(ModuleConcatenationBailout::ModuleId);
+      parser
+        .build_info
+        .js_mut()
+        .extras_mut()
+        .module_concatenation_bailout = Some(ModuleConcatenationBailout::ModuleId);
       return Some(true);
     }
 
@@ -185,8 +203,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
       parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::add_only(
         RuntimeGlobals::MODULE_LOADED,
       )));
-      parser.build_info.module_concatenation_bailout =
-        Some(ModuleConcatenationBailout::ModuleLoaded);
+      parser
+        .build_info
+        .js_mut()
+        .extras_mut()
+        .module_concatenation_bailout = Some(ModuleConcatenationBailout::ModuleLoaded);
       return Some(true);
     }
 

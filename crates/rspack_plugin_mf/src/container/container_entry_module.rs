@@ -112,12 +112,11 @@ impl ContainerEntryModule {
   }
 
   fn initial_build_result() -> ModuleBuildResultState {
+    let mut build_info = BuildInfo::default();
+    build_info.strict = true;
+    build_info.set_empty_top_level_declarations();
     ModuleBuildResultState::new(ModuleBuildResult {
-      build_info: BuildInfo {
-        strict: true,
-        top_level_declarations: Some(Default::default()),
-        ..Default::default()
-      },
+      build_info,
       build_meta: BuildMeta::default().with_exports_type(BuildMetaExportsType::Namespace),
       ..Default::default()
     })

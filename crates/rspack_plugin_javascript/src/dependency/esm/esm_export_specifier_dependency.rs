@@ -265,12 +265,13 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
     let is_circular_module = compilation
       .circular_modules
       .is_circular_module(&module.identifier());
-    let is_mutated = module.build_info().mutated_bindings.contains(&dep.value);
+    let js = module.build_info().js();
+    let is_mutated = js.is_some_and(|js| js.is_binding_mutated(&dep.value));
     let is_deferred = compilation.get_module_graph().is_deferred(
       &compilation.imported_by_defer_modules_artifact,
       &module.identifier(),
     );
-    let has_direct_eval = module.build_info().has_direct_eval;
+    let has_direct_eval = js.is_some_and(|js| js.has_direct_eval);
     let binding = if matches!(is_circular_module, Some(false))
       && !is_mutated
       && !is_deferred

@@ -226,6 +226,13 @@ impl ModuleType {
     )
   }
 
+  pub fn is_css_like(&self) -> bool {
+    matches!(
+      self,
+      ModuleType::Css | ModuleType::CssGlobal | ModuleType::CssModule | ModuleType::CssAuto
+    )
+  }
+
   pub fn is_asset_like(&self) -> bool {
     matches!(
       self,

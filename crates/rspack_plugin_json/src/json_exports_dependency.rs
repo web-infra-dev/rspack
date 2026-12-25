@@ -27,7 +27,7 @@ impl JsonExportsDependency {
     module_graph
       .get_parent_module(&self.id)
       .and_then(|identifier| module_graph.module_by_identifier(identifier))
-      .and_then(|module| module.build_info().json_data.as_ref())
+      .and_then(|module| module.build_info().json_data())
       .expect("JSON export dependency should have parent JSON module data")
   }
 }

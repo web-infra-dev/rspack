@@ -37,6 +37,7 @@ impl DefineParserPlugin {
       let cache_key = concat_string!(VALUE_DEP_PREFIX, key);
       parser
         .build_info
+        .js_mut()
         .value_dependencies
         .insert(cache_key.into_boxed_str(), value.as_str().into());
     }
@@ -60,7 +61,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
       .get(VALUE_DEP_MAIN)
       .expect("DefinePlugin should register its key hash")
       .as_str();
-    let dependencies = &mut parser.build_info.value_dependencies;
+    let dependencies = &mut parser.build_info.js_mut().value_dependencies;
     if dependencies.get(VALUE_DEP_MAIN).map(Box::as_ref) != Some(value) {
       dependencies.insert(VALUE_DEP_MAIN.into(), value.into());
     }

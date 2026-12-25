@@ -322,7 +322,9 @@ impl JavascriptParser<'_> {
 
   pub(crate) fn take_this_free_common_js_dependencies(&mut self) -> Vec<usize> {
     let state = std::mem::take(&mut self.this_free.common_js);
-    if state.disabled || self.parser_exports_state != Some(true) || self.build_info.has_direct_eval
+    if state.disabled
+      || self.parser_exports_state != Some(true)
+      || self.build_info.js().is_some_and(|js| js.has_direct_eval)
     {
       return Vec::new();
     }
@@ -369,7 +371,7 @@ impl JavascriptParser<'_> {
 
   pub(crate) fn take_this_free_dependencies_under_direct_eval(&mut self) -> Vec<usize> {
     let pending = std::mem::take(&mut self.this_free.pending);
-    if self.build_info.has_direct_eval {
+    if self.build_info.js().is_some_and(|js| js.has_direct_eval) {
       pending
     } else {
       Vec::new()

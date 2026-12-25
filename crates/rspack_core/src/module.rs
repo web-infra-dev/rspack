@@ -3,7 +3,7 @@ use std::{
   borrow::Cow,
   fmt::{Debug, Display, Formatter},
   hash::BuildHasherDefault,
-  sync::{Arc, UniqueArc, Weak},
+  sync::{Arc, LazyLock, UniqueArc, Weak},
 };
 
 use async_trait::async_trait;
@@ -26,15 +26,15 @@ use smol_str::SmolStr;
 use swc_core::atoms::Wtf8Atom;
 
 use crate::{
-  BindingCell, ChunkGraph, ChunkUkey, CodeGenerationResultBuilder, CollectedTypeScriptInfo,
-  Compilation, CompilationAssets, CompilationId, CompilerId, CompilerOptions, ConcatenationScope,
-  ConnectionState, Context, CssExportType, CssExportsConvention, DependenciesBlock,
-  DependenciesBlockData, DependencyCodeGenerationRef, DependencyId, ExportProvided,
-  ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase, LoaderCache,
-  ModuleCodeTemplate, ModuleExecutorHandle, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer,
-  ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory, RuntimeSpec,
-  SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType, TypeReexportPresenceMode,
-  cache::Etag, dependencies_block::dependencies_block_update_hash, get_target,
+  BindingCell, ChunkGraph, ChunkUkey, CodeGenerationResultBuilder, Compilation, CompilationAssets,
+  CompilationId, CompilerId, CompilerOptions, ConcatenationScope, ConnectionState, Context,
+  CssExportType, CssExportsConvention, DependenciesBlock, DependenciesBlockData,
+  DependencyCodeGenerationRef, DependencyId, ExportProvided, ExportsInfoArtifact, FileSystemInfo,
+  GetTargetResult, ImportPhase, LoaderCache, ModuleCodeTemplate, ModuleExecutorHandle, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleLayer, ModuleOptions, ModuleType, OptimizationBailoutItem,
+  Resolve, ResolverFactory, RuntimeSpec, SharedPluginDriver, SideEffectsStateArtifact, Snapshot,
+  SourceType, TypeReexportPresenceMode, cache::Etag,
+  dependencies_block::dependencies_block_update_hash, get_target,
   value_cache_versions::ValueCacheVersions,
 };
 
@@ -314,7 +314,7 @@ pub struct RscMeta {
 }
 
 #[cacheable]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub enum CanonicalizedDataUrlOption {
   Source,
   Bytes,
@@ -434,7 +434,6 @@ pub struct CssBuildInfo {
   /// Webpack stores the current module condition before inherited conditions.
   /// Rspack stores inherited conditions from outermost to innermost
   pub inherited_render_conditions: Vec<CssModuleRenderCondition>,
-  pub render_condition: CssModuleRenderCondition,
 }
 
 impl CssBuildInfo {
@@ -447,7 +446,10 @@ impl CssBuildInfo {
   }
 
   pub fn render_conditions(&self) -> impl Iterator<Item = &CssModuleRenderCondition> {
-    iter_css_module_render_conditions(&self.inherited_render_conditions, &self.render_condition)
+    self
+      .inherited_render_conditions
+      .iter()
+      .filter(|condition| !condition.is_empty())
   }
 
   pub fn has_render_conditions(&self) -> bool {
@@ -464,10 +466,9 @@ pub struct IsolatedDts {
 }
 
 #[cacheable]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct AssetBuildInfo {
   pub data_url: CanonicalizedDataUrlOption,
-  pub filename: Option<Filename>,
 }
 
 /// Keep file dependencies inline after the loader finishes. Most modules
@@ -569,6 +570,122 @@ impl ModuleConcatenationBailout {
 }
 
 #[cacheable]
+#[derive(Debug, Default)]
+pub struct JsBuildInfoExtras {
+  #[cacheable(with=AsVec<AsPreset>)]
+  pub mutated_bindings: HashSet<Atom>,
+  pub all_star_exports: Vec<DependencyId>,
+  #[cacheable(with=AsOption<AsVec<AsPreset>>)]
+  pub side_effects_free: Option<AtomSet>,
+  pub module_concatenation_bailout: Option<ModuleConcatenationBailout>,
+  pub rsc: Option<Box<RscMeta>>,
+  pub isolated_dts: Option<Box<IsolatedDts>>,
+  #[cacheable(with=AsVec)]
+  pub deferred_pure_checks: HashSet<DeferredPureCheck>,
+}
+
+#[cacheable]
+#[derive(Debug, Default)]
+pub struct JsBuildInfo {
+  pub value_dependencies: HashMap<Box<str>, Box<str>>,
+  #[cacheable(with=AsVec<AsPreset>)]
+  pub esm_named_exports: HashSet<Atom>,
+  #[cacheable(with=AsOption<AsVec<AsPreset>>)]
+  pub top_level_declarations: Option<AtomSet>,
+  /// Type-only exports collected from TypeScript sources.
+  /// `Some(_)` indicates the module was transpiled from TypeScript with type info collection
+  /// enabled, even when the set is empty.
+  #[cacheable(with=AsOption<AsVec<AsPreset>>)]
+  pub type_exports: Option<HashSet<Atom>>,
+  pub has_direct_eval: bool,
+  pub need_create_require: bool,
+  /// Whether parsing observed access to the current CommonJS factory's export surface or an
+  /// escape path that may expose it.
+  /// `Some(false)` means an eligible `javascript/auto` module was parsed without observing an
+  /// access. `None` means this signal is unavailable and must not relax concatenation bailouts.
+  pub module_exports_accessed: Option<bool>,
+  pub inline_exports: bool,
+  pub type_reexports_presence: TypeReexportPresenceMode,
+  /// Cold JS-only metadata boxed on demand so ordinary JS/TS modules avoid an extra heap allocation.
+  #[cacheable(with=AsOption<AsInner>)]
+  extras: Option<Box<JsBuildInfoExtras>>,
+}
+
+impl JsBuildInfo {
+  #[inline]
+  pub fn extras(&self) -> Option<&JsBuildInfoExtras> {
+    self.extras.as_deref()
+  }
+
+  #[inline]
+  pub fn extras_mut(&mut self) -> &mut JsBuildInfoExtras {
+    self.extras.get_or_insert_default()
+  }
+
+  #[inline]
+  pub fn as_extras_mut(&mut self) -> Option<&mut JsBuildInfoExtras> {
+    self.extras.as_deref_mut()
+  }
+
+  #[inline]
+  pub fn is_binding_mutated(&self, name: &Atom) -> bool {
+    self
+      .extras()
+      .is_some_and(|extras| extras.mutated_bindings.contains(name))
+  }
+
+  #[inline]
+  pub fn all_star_exports(&self) -> &[DependencyId] {
+    self
+      .extras()
+      .map_or(&[], |extras| extras.all_star_exports.as_slice())
+  }
+
+  #[inline]
+  pub fn side_effects_free(&self) -> Option<&AtomSet> {
+    self
+      .extras()
+      .and_then(|extras| extras.side_effects_free.as_ref())
+  }
+
+  #[inline]
+  pub fn module_concatenation_bailout(&self) -> Option<&ModuleConcatenationBailout> {
+    self
+      .extras()
+      .and_then(|extras| extras.module_concatenation_bailout.as_ref())
+  }
+
+  #[inline]
+  pub fn rsc(&self) -> Option<&RscMeta> {
+    self.extras().and_then(|extras| extras.rsc.as_deref())
+  }
+
+  #[inline]
+  pub fn isolated_dts(&self) -> Option<&IsolatedDts> {
+    self
+      .extras()
+      .and_then(|extras| extras.isolated_dts.as_deref())
+  }
+
+  #[inline]
+  pub fn deferred_pure_checks(&self) -> Option<&HashSet<DeferredPureCheck>> {
+    self.extras().map(|extras| &extras.deferred_pure_checks)
+  }
+}
+
+#[cacheable]
+#[derive(Debug, Default)]
+pub enum BuildInfoPayload {
+  /// Raw / External / Context / Wasm etc. modules without a specialized payload: 0 heap allocations.
+  #[default]
+  None,
+  Js(JsBuildInfo),
+  Css(CssBuildInfo),
+  Asset(AssetBuildInfo),
+  Json(#[cacheable(with=AsPreset)] JsonValue),
+}
+
+#[cacheable]
 #[derive(Debug)]
 pub struct BuildInfo {
   /// Whether the result is cacheable, i.e shared between builds.
@@ -580,49 +697,23 @@ pub struct BuildInfo {
   pub dependencies: ModuleBuildDependencies,
   /// Snapshot used by `need_build` when validating a cached module.
   #[cacheable(with=AsInner)]
-  pub snapshot: once_cell::sync::OnceCell<Snapshot>,
-  pub value_dependencies: HashMap<Box<str>, Box<str>>,
-  #[cacheable(with=AsVec<AsPreset>)]
-  pub esm_named_exports: HashSet<Atom>,
-  #[cacheable(with=AsVec<AsPreset>)]
-  pub mutated_bindings: HashSet<Atom>,
-  pub has_direct_eval: bool,
-  pub all_star_exports: Vec<DependencyId>,
-  pub need_create_require: bool,
-  /// Whether parsing observed access to the current CommonJS factory's export surface or an
-  /// escape path that may expose it.
-  /// `Some(false)` means an eligible `javascript/auto` module was parsed without observing an
-  /// access. `None` means this signal is unavailable and must not relax concatenation bailouts.
-  pub module_exports_accessed: Option<bool>,
-  #[cacheable(with=AsOption<AsPreset>)]
-  pub json_data: Option<JsonValue>,
-  pub asset: Option<Box<AssetBuildInfo>>,
-  pub css: Option<Box<CssBuildInfo>>,
-  #[cacheable(with=AsOption<AsVec<AsPreset>>)]
-  pub side_effects_free: Option<AtomSet>,
-  #[cacheable(with=AsOption<AsVec<AsPreset>>)]
-  pub top_level_declarations: Option<AtomSet>,
+  pub snapshot: once_cell::race::OnceBox<Snapshot>,
+  pub payload: BuildInfoPayload,
   /// Bailouts produced during module builds, before compilation-specific optimizations.
   pub optimization_bailouts: Vec<OptimizationBailoutItem>,
-  pub module_concatenation_bailout: Option<ModuleConcatenationBailout>,
   #[cacheable(with=AsInner)]
   pub assets: BindingCell<crate::FreezeLock<CompilationAssets>>,
   pub module: bool,
-  pub inline_exports: bool,
-  pub type_reexports_presence: TypeReexportPresenceMode,
-  #[cacheable(with=AsOption<AsInner>)]
-  pub collected_typescript_info: Option<Box<CollectedTypeScriptInfo>>,
-  pub rsc: Option<Box<RscMeta>>,
+  /// Whether this non-JS module is known to declare no top-level bindings (e.g.
+  /// `ExternalModule`, `ContainerEntryModule`, `RscEntryModule`) without allocating `JsBuildInfo`.
+  known_empty_top_level_declarations: bool,
   pub import_phase: ImportPhase,
-  pub isolated_dts: Option<Box<IsolatedDts>>,
   /// Custom fields from JS loaders and plugins. Most modules have none.
   pub extras: crate::Extras,
   /// Monotonic version bumped whenever a worker mutates `extras`, used by the
   /// binding layer to detect stale cached JS `buildInfo` objects.
   #[cacheable(with=Skip)]
   pub extras_version: u64,
-  #[cacheable(with=AsVec)]
-  pub deferred_pure_checks: HashSet<DeferredPureCheck>,
 }
 
 impl Default for BuildInfo {
@@ -634,33 +725,133 @@ impl Default for BuildInfo {
       module_argument: Default::default(),
       exports_argument: Default::default(),
       dependencies: Default::default(),
-      snapshot: once_cell::sync::OnceCell::new(),
-      value_dependencies: HashMap::default(),
-      esm_named_exports: HashSet::default(),
-      mutated_bindings: HashSet::default(),
-      has_direct_eval: false,
-      all_star_exports: Vec::default(),
-      need_create_require: false,
-      module_exports_accessed: None,
-      json_data: None,
-      asset: None,
-      css: None,
-      side_effects_free: None,
-      top_level_declarations: None,
+      snapshot: once_cell::race::OnceBox::new(),
+      payload: BuildInfoPayload::None,
       optimization_bailouts: Vec::new(),
-      module_concatenation_bailout: None,
       assets: Default::default(),
       module: false,
-      inline_exports: false,
-      type_reexports_presence: Default::default(),
-      collected_typescript_info: None,
-      rsc: None,
+      known_empty_top_level_declarations: false,
       import_phase: ImportPhase::Evaluation,
-      isolated_dts: None,
       extras: crate::Extras::default(),
       extras_version: 0,
-      deferred_pure_checks: HashSet::default(),
     }
+  }
+}
+
+impl BuildInfo {
+  #[inline]
+  pub fn js(&self) -> Option<&JsBuildInfo> {
+    match &self.payload {
+      BuildInfoPayload::Js(js) => Some(js),
+      _ => None,
+    }
+  }
+
+  #[inline]
+  pub fn js_mut(&mut self) -> &mut JsBuildInfo {
+    if matches!(self.payload, BuildInfoPayload::None) {
+      self.payload = BuildInfoPayload::Js(JsBuildInfo::default());
+    }
+    match &mut self.payload {
+      BuildInfoPayload::Js(js) => js,
+      other => unreachable!(
+        "expected Js or None build info payload, found {:?}",
+        std::mem::discriminant(other)
+      ),
+    }
+  }
+
+  #[inline]
+  pub fn as_js_mut(&mut self) -> Option<&mut JsBuildInfo> {
+    match &mut self.payload {
+      BuildInfoPayload::Js(js) => Some(js),
+      _ => None,
+    }
+  }
+
+  #[inline]
+  pub fn css(&self) -> Option<&CssBuildInfo> {
+    match &self.payload {
+      BuildInfoPayload::Css(css) => Some(css),
+      _ => None,
+    }
+  }
+
+  #[inline]
+  pub fn css_mut(&mut self) -> &mut CssBuildInfo {
+    if matches!(self.payload, BuildInfoPayload::None) {
+      self.payload = BuildInfoPayload::Css(CssBuildInfo::default());
+    }
+    match &mut self.payload {
+      BuildInfoPayload::Css(css) => css,
+      other => unreachable!(
+        "expected Css or None build info payload, found {:?}",
+        std::mem::discriminant(other)
+      ),
+    }
+  }
+
+  #[inline]
+  pub fn asset(&self) -> Option<&AssetBuildInfo> {
+    match &self.payload {
+      BuildInfoPayload::Asset(asset) => Some(asset),
+      _ => None,
+    }
+  }
+
+  #[inline]
+  pub fn set_asset(&mut self, asset: AssetBuildInfo) {
+    debug_assert!(matches!(
+      self.payload,
+      BuildInfoPayload::None | BuildInfoPayload::Asset(_)
+    ));
+    self.payload = BuildInfoPayload::Asset(asset);
+  }
+
+  #[inline]
+  pub fn json_data(&self) -> Option<&JsonValue> {
+    match &self.payload {
+      BuildInfoPayload::Json(json) => Some(json),
+      _ => None,
+    }
+  }
+
+  #[inline]
+  pub fn set_json_data(&mut self, data: JsonValue) {
+    debug_assert!(matches!(
+      self.payload,
+      BuildInfoPayload::None | BuildInfoPayload::Json(_)
+    ));
+    self.payload = BuildInfoPayload::Json(data);
+  }
+
+  #[inline]
+  pub fn value_dependencies(&self) -> Option<&HashMap<Box<str>, Box<str>>> {
+    self.js().map(|js| &js.value_dependencies)
+  }
+
+  #[inline]
+  pub fn has_value_dependency_diff(&self, value_cache_version: &ValueCacheVersions) -> bool {
+    self
+      .value_dependencies()
+      .is_some_and(|deps| value_cache_version.has_diff(deps))
+  }
+
+  #[inline]
+  pub fn top_level_declarations(&self) -> Option<&AtomSet> {
+    if let Some(js) = self.js() {
+      js.top_level_declarations.as_ref()
+    } else if self.known_empty_top_level_declarations {
+      static EMPTY_TOP_LEVEL_DECLARATIONS: LazyLock<AtomSet> = LazyLock::new(AtomSet::default);
+      Some(&EMPTY_TOP_LEVEL_DECLARATIONS)
+    } else {
+      None
+    }
+  }
+
+  #[inline]
+  pub fn set_empty_top_level_declarations(&mut self) {
+    self.known_empty_top_level_declarations = true;
   }
 }
 
@@ -1230,7 +1421,7 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
   fn need_build_for_incremental(&self, value_cache_version: &ValueCacheVersions) -> bool {
     let build_info = self.build_info();
     !build_info.cacheable
-      || value_cache_version.has_diff(&build_info.value_dependencies)
+      || build_info.has_value_dependency_diff(value_cache_version)
       || self.diagnostics().iter().any(|item| item.is_error())
   }
 

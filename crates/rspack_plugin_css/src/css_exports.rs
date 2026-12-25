@@ -20,7 +20,7 @@ pub(crate) fn css_export_dependency<'a>(
 
 pub(crate) fn css_export_name(module: &dyn Module, name: &str) -> SmolStr {
   let info = module.build_info();
-  let Some(css) = info.css.as_deref() else {
+  let Some(css) = info.css() else {
     return name.into();
   };
   if css.exports.contains_key(name) {
@@ -39,8 +39,7 @@ pub(crate) fn find_export(module: &dyn Module, name: &str) -> Option<DependencyI
   let name = css_export_name(module, name);
   module
     .build_info()
-    .css
-    .as_deref()?
+    .css()?
     .exports
     .get(name.as_str())
     .copied()

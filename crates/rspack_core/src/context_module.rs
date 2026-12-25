@@ -1362,10 +1362,7 @@ impl Module for ContextModule {
       return Ok(!self.options.resource.as_str().is_empty());
     };
 
-    if context
-      .value_cache_versions
-      .has_diff(&build_info.value_dependencies)
-    {
+    if build_info.has_value_dependency_diff(context.value_cache_versions) {
       return Ok(true);
     }
 
@@ -1401,7 +1398,7 @@ impl Module for ContextModule {
         file_system_info.context_module_strategy(),
       )
       .await?;
-    let _ = build_info.snapshot.set(snapshot);
+    let _ = build_info.snapshot.set(Box::new(snapshot));
     Ok(())
   }
 

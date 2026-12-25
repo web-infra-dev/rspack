@@ -31,8 +31,7 @@ impl ParserAndGenerator for RslibAssetParserAndGenerator {
     if source_types.is_empty()
       && module
         .build_info()
-        .asset
-        .as_ref()
+        .asset()
         .is_some_and(|asset| !asset.data_url.is_inline() && !asset.data_url.is_source())
     {
       return &[SourceType::JavaScript, SourceType::Asset];

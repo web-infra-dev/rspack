@@ -171,8 +171,8 @@ impl JavaScriptParserAndGenerator {
 
     module
       .build_info()
-      .module_concatenation_bailout
-      .as_ref()
+      .js()
+      .and_then(|js| js.module_concatenation_bailout())
       .map(|reason| reason.message(module.identifier()))
   }
 
@@ -260,16 +260,25 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     } = parse_context;
     let mut diagnostics: Vec<Diagnostic> = vec![];
 
+    let mut exported_ts_enums = None;
     if let Some(collected_ts_info) = parse_meta.remove(COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY)
       && let Ok(collected_ts_info) = collected_ts_info
         .into_any()
         .downcast::<CollectedTypeScriptInfo>()
     {
-      build_info.type_reexports_presence = module_parser_options
+      let CollectedTypeScriptInfo {
+        type_exports,
+        exported_enums,
+      } = *collected_ts_info;
+      let js = build_info.js_mut();
+      js.type_reexports_presence = module_parser_options
         .and_then(|options| options.get_javascript())
         .and_then(|options| options.type_reexports_presence)
         .unwrap_or_default();
-      build_info.collected_typescript_info = Some(collected_ts_info);
+      js.type_exports = Some(type_exports);
+      if !exported_enums.is_empty() {
+        exported_ts_enums = Some(exported_enums);
+      }
     }
 
     let default_with_diagnostics = |source: Arc<dyn Source>, diagnostics: Vec<Diagnostic>| {
@@ -396,6 +405,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       &mut semicolons,
       &mut self.parser_plugins,
       parse_meta,
+      exported_ts_enums,
       ParserRuntimeRequirementsData::for_template(runtime_template),
     ) {
       Ok(result) => result,
@@ -410,8 +420,10 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     if compiler_options.optimization.side_effects.is_true() {
       let has_side_effects = side_effects_item.is_some();
       build_meta.set_side_effect_free(!has_side_effects);
-      if has_side_effects {
-        build_info.deferred_pure_checks.clear();
+      if has_side_effects
+        && let Some(extras) = build_info.as_js_mut().and_then(|js| js.as_extras_mut())
+      {
+        extras.deferred_pure_checks.clear();
       }
       side_effects_bailout = side_effects_item.take().and_then(|item| {
         Some(SideEffectsBailoutItem {

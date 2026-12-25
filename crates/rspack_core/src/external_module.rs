@@ -602,7 +602,7 @@ impl ExternalModule {
   ) -> Self {
     let mut build_result = ModuleBuildResultState::default();
     let build_info = build_result.get_mut().build_info_mut();
-    build_info.top_level_declarations = Some(Default::default());
+    build_info.set_empty_top_level_declarations();
     build_info.strict = true;
     Self {
       id: Self::create_identifier(&request, &external_type, &dependency_meta, interop),

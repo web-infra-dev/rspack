@@ -214,12 +214,13 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
         && let UsedName::Normal(used) = used
       {
         let local = Atom::from(name);
-        let is_mutated = module.build_info().mutated_bindings.contains(&local);
+        let js = module.build_info().js();
+        let is_mutated = js.is_some_and(|js| js.is_binding_mutated(&local));
         let is_deferred = compilation.get_module_graph().is_deferred(
           &compilation.imported_by_defer_modules_artifact,
           &module_identifier,
         );
-        let has_direct_eval = module.build_info().has_direct_eval;
+        let has_direct_eval = js.is_some_and(|js| js.has_direct_eval);
         let binding = if matches!(is_circular_module, Some(false))
           && !is_mutated
           && !is_deferred
@@ -273,7 +274,10 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
               &compilation.imported_by_defer_modules_artifact,
               &module_identifier,
             );
-            let has_direct_eval = module.build_info().has_direct_eval;
+            let has_direct_eval = module
+              .build_info()
+              .js()
+              .is_some_and(|js| js.has_direct_eval);
             let binding =
               if matches!(is_circular_module, Some(false)) && !is_deferred && !has_direct_eval {
                 ESMExportBinding::Value(DEFAULT_EXPORT.into())

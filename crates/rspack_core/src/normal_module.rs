@@ -354,7 +354,7 @@ impl Module for NormalModule {
     };
     let build_info = build_result.build_info();
     !build_info.cacheable
-      || value_cache_version.has_diff(&build_info.value_dependencies)
+      || build_info.has_value_dependency_diff(value_cache_version)
       || build_result.error.is_some()
   }
 
@@ -373,10 +373,7 @@ impl Module for NormalModule {
       return Ok(true);
     };
 
-    if context
-      .value_cache_versions
-      .has_diff(&build_info.value_dependencies)
-    {
+    if build_info.has_value_dependency_diff(context.value_cache_versions) {
       return Ok(true);
     }
 
@@ -408,7 +405,7 @@ impl Module for NormalModule {
         file_system_info.module_strategy(),
       )
       .await?;
-    let _ = build_info.snapshot.set(snapshot);
+    let _ = build_info.snapshot.set(Box::new(snapshot));
     Ok(())
   }
 

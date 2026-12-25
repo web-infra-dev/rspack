@@ -294,7 +294,7 @@ impl APIPlugin {
 
     if for_name == API_NON_REQUIRE {
       let content = if self.options.module {
-        parser.build_info.need_create_require = true;
+        parser.build_info.js_mut().need_create_require = true;
         "__rspack_createRequire_require".into()
       } else {
         "require".into()

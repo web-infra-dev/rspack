@@ -344,15 +344,13 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
       //   1. export { T } from "./types";
       //   2. import { T } from "./types"; export { T };
       // Check if the export is really a type export, if it is, then skip the error.
-      let type_reexports_presence = parent_module.build_info().type_reexports_presence;
+      let parent_js = parent_module.build_info().js();
+      let type_reexports_presence = parent_js.map_or_default(|js| js.type_reexports_presence);
       // ref: https://github.com/evanw/esbuild/blob/f4159a7b823cd5fe2217da2c30e8873d2f319667/internal/linker/linker.go#L3129-L3131
       if !matches!(
         type_reexports_presence,
         TypeReexportPresenceMode::NoTolerant
-      ) && parent_module
-        .build_info()
-        .collected_typescript_info
-        .is_some()
+      ) && parent_js.is_some_and(|js| js.type_exports.is_some())
         && ids.len() == 1
         && matches!(
           exports_info_artifact
@@ -467,7 +465,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
         )
         // Ignore the JSON named exports warning: this doesn't follow the standards
         // but it's widely used by the community, other bundlers also ignore the warning.
-        && imported_module.build_info().json_data.is_none()
+        && imported_module.build_info().json_data().is_none()
       {
         let msg = format!(
           "Should not import the named export {} {} from default-exporting module (only default export is available soon)",
@@ -499,10 +497,14 @@ fn find_type_exports_from_outgoings(
   // bailout the check of this export chain if there is a module that not transpiled from
   // typescript, we only support that the export chain is all transpiled typescript, if not
   // the check will be very slow especially when big javascript npm package exists.
-  let Some(info) = &module.build_info().collected_typescript_info else {
+  let Some(type_exports) = module
+    .build_info()
+    .js()
+    .and_then(|js| js.type_exports.as_ref())
+  else {
     return false;
   };
-  if info.type_exports.contains(export_name) {
+  if type_exports.contains(export_name) {
     return true;
   }
   for connection in mg.get_outgoing_connections(module_identifier) {
