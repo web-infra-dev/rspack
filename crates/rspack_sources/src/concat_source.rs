@@ -254,6 +254,9 @@ impl Eq for ConcatSource {}
 /// Final line-only output needs neither text spans nor column and name offsets.
 /// Keep transforms and full maps on the ordinary Chunks path.
 fn concat_line_maps(children: &[BoxSource]) -> Option<SourceMap> {
+  const SAMPLE_SIZE: usize = 64;
+  const MAX_PREALLOCATED_SOURCES: usize = 8192;
+
   let options = MapOptions {
     columns: false,
     final_source: true,
@@ -264,7 +267,14 @@ fn concat_line_maps(children: &[BoxSource]) -> Option<SourceMap> {
   let mut sources_content = Vec::new();
   let mut source_indices = HashMap::default();
   let local_to_global = RefCell::new(LinearMap::new());
-  for child in children {
+  for (i, child) in children.iter().enumerate() {
+    // Sample distinct paths once to avoid overallocating for wrappers and repeated sources.
+    if i == SAMPLE_SIZE && source_indices.len() >= SAMPLE_SIZE / 4 {
+      let distinct = source_indices.len().min(SAMPLE_SIZE);
+      let estimated = (children.len() / SAMPLE_SIZE * distinct).min(MAX_PREALLOCATED_SOURCES);
+      source_indices.reserve(estimated.saturating_sub(source_indices.len()));
+    }
+
     let source = child.as_ref().as_any();
     if let Some(raw) = source.downcast_ref::<RawStringSource>() {
       line_offset += memchr::memchr_iter(b'\n', &raw.buffer()).count() as u32;
