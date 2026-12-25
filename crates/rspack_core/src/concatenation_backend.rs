@@ -21,13 +21,12 @@ use swc_next_ecma_parser::{CommentMode, NoTokenParserConfig, Options as SwcParse
 use swc_next_ecma_semantic::{AnalyzeOptions, Semantic, analyze};
 
 use crate::{
-  BuildMetaDefaultObject, BuildMetaExportsType, Compilation, ConcatenatedModule,
-  ConcatenatedModuleAnalysis, ConcatenatedModuleIdent, ConcatenatedModuleInfo,
-  ConcatenatedModuleReference, ConcatenatedModuleSymbol, Context, ExportInfo, ExportProvided,
-  ExportsInfoArtifact, ExportsType, FindTargetResult, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ModuleInfo, ModuleStaticCache, RuntimeSpec, UsedName, escape_name_atom_ref,
-  find_target, get_cached_readable_identifier, split_readable_identifier,
-  utils::to_identifier_with_escaped,
+  BuildMetaDefaultObject, BuildMetaExportsType, Compilation, ConcatenatedModuleAnalysis,
+  ConcatenatedModuleIdent, ConcatenatedModuleInfo, ConcatenatedModuleReference,
+  ConcatenatedModuleSymbol, Context, ExportInfo, ExportProvided, ExportsInfoArtifact, ExportsType,
+  FindTargetResult, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleInfo,
+  ModuleStaticCache, RuntimeSpec, UsedName, escape_name_atom_ref, find_target,
+  get_cached_readable_identifier, split_readable_identifier, utils::to_identifier_with_escaped,
 };
 
 /// Reusable read-only context shared by concatenation implementations.
@@ -41,6 +40,7 @@ pub struct ConcatenationContext<'a> {
   pub escaped_names: FxHashMap<Atom, Atom>,
   pub source_identifiers: FxHashMap<String, Vec<Atom>>,
   pub module_identifiers: IdentifierMap<Vec<Atom>>,
+  pub(crate) local_roots: crate::concatenated_module::LocalRoots,
 }
 
 /// Allocates unique JavaScript identifiers while retaining per-base suffix cursors.
@@ -378,16 +378,13 @@ impl<'a> ConcatenationBindingResolver<'a> {
           };
         }
 
-        let local_target = |id: &ModuleIdentifier| {
-          ConcatenatedModule::resolve_in_scope(module_graph, id, |id| {
-            module_to_info_map.contains_key(id)
-          })
-        };
+        let local =
+          |id: &ModuleIdentifier| module_to_info_map.get(self.context.local_roots.resolve(id));
         match find_target(
           &export_info,
           module_graph,
           exports_info_artifact,
-          Arc::new(|module: &ModuleIdentifier| local_target(module).is_some()),
+          Arc::new(|module: &ModuleIdentifier| local(module).is_some()),
           &mut Default::default(),
         ) {
           FindTargetResult::NoTarget => {}
@@ -411,7 +408,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
             );
           }
           FindTargetResult::ValidTarget(reexport) => {
-            if let Some(target) = local_target(&reexport.module) {
+            if let Some(ref_info) = local(&reexport.module) {
               let target_export_name = if let Some(mut export) = reexport.export {
                 export.extend(export_name.into_iter().skip(1));
                 export
@@ -420,7 +417,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
                 export_name
               };
               let mut plan = self.resolve_inner(
-                &target,
+                &ref_info.id(),
                 target_export_name,
                 module.build_meta().strict_esm_module(),
                 visited_exports,
@@ -947,6 +944,7 @@ impl<'a> ConcatenationContext<'a> {
       escaped_names,
       source_identifiers,
       module_identifiers,
+      local_roots: Default::default(),
     }
   }
 

@@ -115,6 +115,14 @@ export default defineConfig([
     { './add$': './lazy-add.js' },
   ),
   copies('deep', ['./start', './reader'], { './rate$': './deep-rate.js' }),
+  // A reaches tax through price before its direct import. Both IDs must
+  // resolve to the same local member even though B exposes a tax factory.
+  copies(
+    'alias',
+    { a: './both', b: './require.cjs' },
+    {},
+    { a: ['add.js', 'both.js', 'price.js', 'tax.js'], b: cycle },
+  ),
   // Both copies of parent can host the same group in the shared runtime.
   copies('pair', {
     a: { import: './load.cjs?a', runtime: 'common' },

@@ -2,8 +2,8 @@
 use rayon::prelude::*;
 use rspack_collections::{IdentifierIndexSet, IdentifierMap, SsoHashSet};
 use rspack_core::{
-  BoxModule, ChunkGraph, ChunkUkey, Compilation, CompilationLogger, LibIdentOptions, Logger,
-  ModuleGraph, ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier, SourceType,
+  BoxModule, ChunkGraph, ChunkUkey, Compilation, LibIdentOptions, ModuleGraph,
+  ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier, SourceType,
   concatenated_module::{ConcatenatedModule, RootModuleContext, is_esm_dep_like},
   get_cached_readable_identifier,
 };
@@ -26,21 +26,15 @@ struct RootConnectionMove {
   incoming: SmallVec<[ModuleGraphConnectionId; 2]>,
 }
 
-pub(super) fn apply_groups(
-  compilation: &mut Compilation,
-  groups: Vec<ConcatConfiguration>,
-  logger: &CompilationLogger,
-) {
+pub(super) fn apply_groups(compilation: &mut Compilation, groups: Vec<ConcatConfiguration>) {
   // Prepare against the original graph in group order. Only the second
   // pass mutates the graph, after all references have been inspected.
-  let start = logger.time("prepare concatenated modules");
   let prepared = groups
     .into_par_iter()
     .map(|group| prepare_group(compilation, group))
     .collect();
-  logger.time_end(start);
 
-  integrate_groups(compilation, prepared, logger);
+  integrate_groups(compilation, prepared);
 }
 
 struct ChunkUpdate {
@@ -89,16 +83,35 @@ fn prepare_group(compilation: &Compilation, mut config: ConcatConfiguration) -> 
   }
 }
 
-fn integrate_groups(
-  compilation: &mut Compilation,
-  prepared: Vec<PreparedGroup>,
-  logger: &CompilationLogger,
-) {
-  let start = logger.time("register concatenated modules");
+fn integrate_groups(compilation: &mut Compilation, prepared: Vec<PreparedGroup>) {
   let mut copies = Vec::new();
   let mut moves = Vec::with_capacity(prepared.len());
   let mut chunks = Vec::with_capacity(prepared.len());
-  for group in prepared {
+  // A connection has a single global target. Inside a group that absorbed
+  // a copy of a public root, both the old and the new ID name that member.
+  // Derive this from membership, independent of the import traversal order.
+  let partial: IdentifierMap<_> = prepared
+    .iter()
+    .filter(|g| g.chunks.placement.is_some())
+    .map(|g| (g.chunks.root, g.chunks.replacement))
+    .collect();
+  for mut group in prepared {
+    if !partial.is_empty() {
+      let local_roots: IdentifierMap<_> = group
+        .chunks
+        .members
+        .iter()
+        .skip(1)
+        .filter_map(|id| partial.get(id).map(|&replacement| (replacement, *id)))
+        .collect();
+      if !local_roots.is_empty() {
+        group
+          .module
+          .downcast_mut::<ConcatenatedModule>()
+          .expect("prepared concatenated module")
+          .set_local_roots(local_roots);
+      }
+    }
     let replacement = group.module.identifier();
     compilation
       .get_module_graph_mut()
@@ -114,8 +127,6 @@ fn integrate_groups(
     chunks.push(group.chunks);
   }
 
-  logger.time_end(start);
-  let start = logger.time("update module and chunk graphs");
   // All replacements are registered. Each branch now writes to only one
   // graph, in the original group order.
   let chunk_graph = &mut compilation.build_chunk_graph_artifact.chunk_graph;
@@ -148,7 +159,6 @@ fn integrate_groups(
       module_graph.copy_connections_for_groups(copies);
     },
   );
-  logger.time_end(start);
 }
 
 impl ChunkUpdate {

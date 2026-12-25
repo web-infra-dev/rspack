@@ -64,7 +64,7 @@ struct BailoutSnapshot {
 struct RootBailout {
   root: ModuleIdentifier,
   runtime: RuntimeSpec,
-  snapshot: Arc<BailoutSnapshot>,
+  snapshot: triomphe::Arc<BailoutSnapshot>,
 }
 
 pub(super) fn record_bailouts(
@@ -76,7 +76,7 @@ pub(super) fn record_bailouts(
   if roots.is_empty() {
     return;
   }
-  let snapshot = Arc::new(BailoutSnapshot::capture(compilation, &roots, groups));
+  let snapshot = triomphe::Arc::new(BailoutSnapshot::capture(compilation, &roots, groups));
   let mg = compilation.get_module_graph_mut();
   for UngroupedRootImports {
     root,
@@ -87,7 +87,7 @@ pub(super) fn record_bailouts(
     let reason: Arc<dyn OptimizationBailoutReason> = Arc::new(RootBailout {
       root,
       runtime,
-      snapshot: Arc::clone(&snapshot),
+      snapshot: triomphe::Arc::clone(&snapshot),
     });
     mg.get_optimization_bailout_mut(&root)
       .extend(

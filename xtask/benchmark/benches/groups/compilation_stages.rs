@@ -38,7 +38,10 @@ use rspack_regex::RspackRegex;
 use rustc_hash::FxHashMap;
 use tokio::runtime::Runtime;
 
-use self::concatenation_cases::ConcatenationBenchmarkCase;
+use self::concatenation_cases::{
+  CONCATENATION_BENCHMARK_CASES, ConcatenationBenchmarkCase, prepare_concatenation_benchmark_case,
+  prepare_default_concatenation_case,
+};
 use crate::groups::{
   build_chunk_graph::prepare_large_code_splitting_case, diagnostics::assert_no_compilation_errors,
 };
@@ -947,14 +950,12 @@ pub(crate) fn real_content_hash_benchmark(c: &mut Criterion, rt: &Runtime) {
 }
 
 pub(crate) fn create_concatenate_module_benchmark(c: &mut Criterion, rt: &Runtime) {
-  use ConcatenationBenchmarkCase::{Bailouts, SharedRoots, SingleGroup};
-
-  for case in [SingleGroup, SharedRoots, Bailouts] {
+  for case in CONCATENATION_BENCHMARK_CASES {
     let fs = Arc::new(MemoryFileSystem::default());
     let mut compiler = create_concatenate_stage_compiler(fs.clone());
 
     rt.block_on(async {
-      case.prepare(&fs).await;
+      prepare_concatenation_benchmark_case(case, &fs).await;
       prepare_for_concatenate_module(&mut compiler).await.unwrap();
     });
 
@@ -968,7 +969,7 @@ fn register_create_concatenate_module_benchmark(
   mut compiler: Compiler,
   case: ConcatenationBenchmarkCase,
 ) {
-  assert_no_compilation_errors(&compiler.compilation, case.name());
+  assert_no_compilation_errors(&compiler.compilation, case.setup_label);
   compiler
     .compilation
     .build_module_graph_artifact
@@ -990,7 +991,21 @@ fn register_create_concatenate_module_benchmark(
       .await
       .unwrap();
   });
-  case.assert_result(&compiler.compilation);
+  // Verify the planned groups before timing. Topological grouping does not
+  // produce the recursive planner's per-attempt debug counters.
+  let mut groups = 0;
+  for (_, module) in compiler.compilation.get_module_graph().modules() {
+    if let Some(group) = module.downcast_ref::<ConcatenatedModule>() {
+      assert_eq!(
+        group.get_modules().len(),
+        case.group_size,
+        "{}",
+        case.setup_label
+      );
+      groups += 1;
+    }
+  }
+  assert_eq!(groups, case.expected_groups, "{}", case.setup_label);
   compiler
     .compilation
     .build_module_graph_artifact
@@ -1001,11 +1016,11 @@ fn register_create_concatenate_module_benchmark(
     .compilation
     .build_chunk_graph_artifact
     .chunk_by_ukey = initial_chunk_by_ukey.clone();
-  clear_concatenation_logs(&compiler.compilation);
+  clear_concatenation_statistics_logs(&compiler.compilation);
 
   let compiler = RefCell::new(compiler);
   let should_reset = Cell::new(false);
-  c.bench_function(case.name(), |b| {
+  c.bench_function(case.name, |b| {
     b.iter_batched_ref(
       || {
         let mut compiler = compiler.borrow_mut();
@@ -1028,7 +1043,7 @@ fn register_create_concatenate_module_benchmark(
           .compilation
           .build_chunk_graph_artifact
           .chunk_by_ukey = initial_chunk_by_ukey.clone();
-        clear_concatenation_logs(&compiler.compilation);
+        clear_concatenation_statistics_logs(&compiler.compilation);
       },
       |_| {
         let mut compiler = compiler.borrow_mut();
@@ -1049,7 +1064,7 @@ pub(crate) fn concatenate_module_code_generation_benchmark(c: &mut Criterion, rt
   let mut compiler = create_concatenate_stage_compiler(fs.clone());
 
   rt.block_on(async {
-    ConcatenationBenchmarkCase::SingleGroup.prepare(&fs).await;
+    prepare_default_concatenation_case(&fs).await;
     compiler.build().await.unwrap();
   });
 
@@ -1970,7 +1985,7 @@ async fn prepare_large_split_chunks_case(
   }
 }
 
-fn clear_concatenation_logs(compilation: &Compilation) {
+fn clear_concatenation_statistics_logs(compilation: &Compilation) {
   compilation
     .get_logging()
     .remove("rspack.ModuleConcatenationPlugin");

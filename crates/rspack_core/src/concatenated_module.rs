@@ -518,6 +518,21 @@ pub struct ImportSpec {
   pub ns_import: Option<Atom>,
 }
 
+/// A public replacement in another runtime can name a member of this group.
+/// Only groups containing such a member need a map.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LocalRoots(Option<Arc<IdentifierMap<ModuleIdentifier>>>);
+
+impl LocalRoots {
+  pub(crate) fn resolve<'a>(&'a self, id: &'a ModuleIdentifier) -> &'a ModuleIdentifier {
+    self
+      .0
+      .as_ref()
+      .and_then(|roots| roots.get(id))
+      .unwrap_or(id)
+  }
+}
+
 #[derive(Debug)]
 pub struct ConcatenatedModule {
   id: ModuleIdentifier,
@@ -525,6 +540,7 @@ pub struct ConcatenatedModule {
   root_module_ctxt: RootModuleContext,
   modules: Vec<ConcatenatedInnerModule>,
   runtime: Option<RuntimeSpec>,
+  local_roots: LocalRoots,
 
   cached_source_sizes: SourceSizeCache,
   build_result: ModuleBuildResultState,
@@ -544,6 +560,7 @@ impl ConcatenatedModule {
       root_module_ctxt,
       modules,
       runtime,
+      local_roots: LocalRoots::default(),
       cached_source_sizes: SourceSizeCache::default(),
       build_result: ModuleBuildResultState::new(build_result),
     }
@@ -773,23 +790,8 @@ impl ConcatenatedModule {
     self.id
   }
 
-  /// A dependency has one global target, but a different runtime may
-  /// already contain its original root as an inner module. Resolve it
-  /// locally only when that root actually belongs to the current group.
-  #[inline]
-  pub(crate) fn resolve_in_scope(
-    mg: &ModuleGraph,
-    id: &ModuleIdentifier,
-    contains: impl Fn(&ModuleIdentifier) -> bool,
-  ) -> Option<ModuleIdentifier> {
-    if contains(id) {
-      return Some(*id);
-    }
-    let root = mg
-      .module_by_identifier(id)?
-      .downcast_ref::<Self>()?
-      .get_root();
-    contains(&root).then_some(root)
+  pub fn set_local_roots(&mut self, roots: IdentifierMap<ModuleIdentifier>) {
+    self.local_roots = LocalRoots(Some(Arc::new(roots)));
   }
 
   pub fn get_root(&self) -> ModuleIdentifier {
@@ -978,19 +980,18 @@ impl Module for ConcatenatedModule {
     // Only concatenated modules generate source here. The reference list may repeat
     // external modules, so keep the map position separate from the reference index.
     let arc_map = Arc::new(module_to_info_map);
-    let concat_module_id = self.id;
     let analyzed = rspack_parallel::scope::<_, Result<_>>(|token| {
       for (position, info) in arc_map.values().enumerate() {
         let ModuleInfo::Concatenated(info) = info else {
           continue;
         };
         // SAFETY: all tasks are awaited before leaving the scope.
-        let s = unsafe { token.used((*compilation, runtime, &arc_map, info)) };
+        let s = unsafe { token.used((self, *compilation, runtime, &arc_map, info)) };
         s.spawn(
-          move |(compilation, runtime, modules_map, info)| async move {
-            let analyzed =
-              Self::analyze_module(compilation, runtime, concat_module_id, modules_map, info)
-                .await?;
+          move |(group, compilation, runtime, modules_map, info)| async move {
+            let analyzed = group
+              .analyze_module(compilation, runtime, modules_map, info)
+              .await?;
             Ok((position, analyzed))
           },
         );
@@ -1034,6 +1035,7 @@ impl Module for ConcatenatedModule {
 
     let mut concatenation_context =
       ConcatenationContext::prepare(&module_to_info_map, compilation, runtime);
+    concatenation_context.local_roots = self.local_roots.clone();
 
     let mut name_allocator = ConcatenationNameAllocator::new(all_used_names);
 
@@ -2027,9 +2029,9 @@ impl ConcatenatedModule {
     list: &mut Vec<ConcatenationEntry>,
     imports_map: &IdentifierMap<Vec<ConcatenatedImport<'_>>>,
   ) {
-    let target = import.connection.module_identifier();
-    let local = Self::resolve_in_scope(mg, target, |id| module_set.contains(id));
-    let module = local.as_ref().unwrap_or(target);
+    let module = self
+      .local_roots
+      .resolve(import.connection.module_identifier());
     if let Some(existing) = exists_entry.get(module)
       && existing.runtime_condition == RuntimeCondition::Boolean(true)
       && existing.non_defer_access == NonDeferAccess(true)
@@ -2037,7 +2039,7 @@ impl ConcatenatedModule {
       // runtime condition and non-defer access both no need to update
       return;
     }
-    if local.is_some() {
+    if module_set.contains(module) {
       exists_entry.insert(
         *module,
         MergedConcatenatedImport {
@@ -2285,15 +2287,15 @@ impl ConcatenatedModule {
   }
 
   async fn analyze_module(
+    &self,
     compilation: &Compilation,
     runtime: Option<&RuntimeSpec>,
-    concat_module_id: ModuleIdentifier,
     modules_map: &Arc<IdentifierIndexMap<ModuleInfo>>,
     info: &ConcatenatedModuleInfo,
   ) -> Result<Box<ConcatenatedModuleInfo>> {
     let module_id = info.module;
-    let concatenation_scope = ConcatenationScope::new(
-      concat_module_id,
+    let mut concatenation_scope = ConcatenationScope::new(
+      self.id,
       Arc::clone(modules_map),
       ConcatenatedModuleInfo {
         index: info.index,
@@ -2301,6 +2303,7 @@ impl ConcatenatedModule {
         ..Default::default()
       },
     );
+    concatenation_scope.local_roots = self.local_roots.clone();
     let module_graph = compilation.get_module_graph();
     let module = module_graph
       .module_by_identifier(&module_id)

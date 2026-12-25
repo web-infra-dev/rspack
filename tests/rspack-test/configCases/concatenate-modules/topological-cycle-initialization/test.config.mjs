@@ -14,6 +14,7 @@ export default {
       ['owners-a.js', 'owners-b.js', 'owners-c.js'],
       ['lazy-a.js', 'lazy-b.js'],
       ['deep-main.js'],
+      ['alias-a.js', 'alias-b.js'],
       ['pair-common.js', 'pair-a.js', 'pair-b.js', 'pair-c.js'],
     ][index];
   },

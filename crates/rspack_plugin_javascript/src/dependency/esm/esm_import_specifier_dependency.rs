@@ -550,8 +550,7 @@ impl ESMImportSpecifierDependencyTemplate {
     } = code_generatable_context;
     if let Some(scope) = concatenation_scope
       && let Some(con) = connection
-      && let Some(target) =
-        scope.resolve_module(compilation.get_module_graph(), con.module_identifier())
+      && scope.is_module_in_scope(con.module_identifier())
     {
       let flags = ModuleReferenceFlags {
         asi_safe: Some(asi_safe),
@@ -559,17 +558,17 @@ impl ESMImportSpecifierDependencyTemplate {
         ..Default::default()
       };
       if ids.is_empty() {
-        scope.create_module_reference(&target, ids, flags)
+        scope.create_module_reference(con.module_identifier(), ids, flags)
       } else if dep.namespace_object_as_context
         // Inactive connections only reach here for inlined exports
         && target_active
         && let Some((last, receiver_ids)) = ids.split_last()
       {
-        scope.create_module_reference(&target, receiver_ids, flags)
+        scope.create_module_reference(con.module_identifier(), receiver_ids, flags)
           + property_access(std::slice::from_ref(last), 0).as_str()
       } else {
         scope.create_module_reference(
-          &target,
+          con.module_identifier(),
           ids,
           ModuleReferenceFlags {
             call: dep.call,

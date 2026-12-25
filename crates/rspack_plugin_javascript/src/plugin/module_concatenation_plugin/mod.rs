@@ -42,17 +42,14 @@ impl ModuleConcatenationPlugin {
       compilation,
       &mut candidates.nodes,
       &candidates.empty_star_exports,
-      &logger,
     );
     logger.time_end(start);
 
-    let start = logger.time("record concatenation bailouts");
     bailout::record_bailouts(compilation, &candidates.nodes, &groups);
-    logger.time_end(start);
     drop(candidates);
 
     if !groups.is_empty() {
-      apply::apply_groups(compilation, groups, &logger);
+      apply::apply_groups(compilation, groups);
     }
     logger.time_end(total);
   }
@@ -253,7 +250,7 @@ fn select_candidates(compilation: &mut Compilation) -> CandidateSelection {
 
   let modules: Vec<_> = module_graph
     .module_graph_modules()
-    .map(|(&id, module)| (id, module.pre_order_index()))
+    .map(|(&id, _)| (id, module_graph.get_pre_order_index(&id)))
     .collect();
   let safe_unknown_empty_commonjs_modules = get_unknown_empty_commonjs_candidates(
     &modules,

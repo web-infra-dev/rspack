@@ -4,9 +4,8 @@ use std::borrow::Cow;
 
 use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
-  ChunkUkey, Compilation, CompilationLogger, Dependency, DependencyId, Logger,
-  ModuleGraphConnection, ModuleIdentifier, RuntimeCondition, RuntimeSpec,
-  concatenated_module::is_esm_dep_like, filter_runtime,
+  ChunkUkey, Compilation, Dependency, DependencyId, ModuleGraphConnection, ModuleIdentifier,
+  RuntimeCondition, RuntimeSpec, concatenated_module::is_esm_dep_like, filter_runtime,
 };
 use rspack_util::sort::SortExt;
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
@@ -21,9 +20,7 @@ pub(super) fn plan_groups(
   compilation: &Compilation,
   nodes: &mut [Node],
   empty_star_exports: &HashSet<DependencyId>,
-  logger: &CompilationLogger,
 ) -> Vec<ConcatConfiguration> {
-  let start = logger.time("index concatenation candidates");
   let indices = nodes.iter().zip(0..).map(|(n, i)| (n.id, i)).collect();
 
   let graph = ImportGraph {
@@ -32,13 +29,9 @@ pub(super) fn plan_groups(
     indices,
     empty_star_exports,
   };
-  logger.time_end(start);
 
-  let start = logger.time("partition module runtimes");
   let layout = Layout::new(&graph, nodes);
-  logger.time_end(start);
 
-  let start = logger.time("collect module importers");
   let mg = compilation.get_module_graph();
   let mut importers = vec![Edges::new(); layout.len()];
   for_each_batch(&mut importers[..nodes.len()], 16, |offset, rows| {
@@ -82,14 +75,10 @@ pub(super) fn plan_groups(
     .enumerate()
     .map(|(i, row)| if row.is_empty() { i as u32 } else { UNASSIGNED })
     .collect();
-  logger.time_end(start);
 
-  let start = logger.time("assign group roots");
   let can_be_root = |v| nodes[layout.node(v) as usize].can_be_root;
   assign_group_roots(&importers, &mut owners, &can_be_root);
-  logger.time_end(start);
 
-  let start = logger.time("build concatenation groups");
   let mut members = FxHashMap::<u32, Edges>::default();
   for (v, &root) in owners.iter().enumerate() {
     if v != root as usize {
@@ -161,8 +150,6 @@ pub(super) fn plan_groups(
   };
   let work: Vec<_> = members.into_iter().collect();
   let mut groups = filter_map_batches(&work, 1, |(v, row)| build(*v, row));
-  logger.time_end(start);
-  let start = logger.time("finalize concatenation groups");
   groups.sort_introsort_by_key(|g| g.root_module);
   // Reuse the existing dense index for diagnostics.
   // A module may occur in several groups in independent runtimes.
@@ -171,7 +158,6 @@ pub(super) fn plan_groups(
       nodes[graph.indices[id] as usize].grouped = true;
     }
   }
-  logger.time_end(start);
   groups
 }
 
