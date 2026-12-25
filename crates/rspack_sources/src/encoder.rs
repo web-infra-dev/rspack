@@ -1,6 +1,6 @@
 use std::mem::MaybeUninit;
 
-use crate::Mapping;
+use crate::{Mapping, decoder::MappingsDecoder};
 
 const B64_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 // Covers common short mappings while keeping empty/no-map encoders cheap.
@@ -96,7 +96,109 @@ pub(crate) struct FullMappingsEncoder {
   mappings: Vec<u8>,
 }
 
+/// State needed by the next segment after copying the encoded suffix.
+pub(crate) struct MappingSummary {
+  pub(crate) line: u32,
+  pub(crate) column: u32,
+  original_line: u32,
+  original_column: u32,
+  source: u32,
+  name: u32,
+  has_name: bool,
+  pub(crate) active_mapping: bool,
+  active_name: bool,
+}
+
+// Deduplication can reorder a child's table. Only a translation
+// preserves all deltas between successive indices.
+fn index_offset(indices: &[u32]) -> Option<u32> {
+  let base = indices.first().copied().unwrap_or_default();
+  indices
+    .iter()
+    .enumerate()
+    .all(|(i, &index)| index.checked_sub(base) == Some(i as u32))
+    .then_some(base)
+}
+
 impl FullMappingsEncoder {
+  pub(crate) fn summary(&self, has_name: bool) -> MappingSummary {
+    MappingSummary {
+      line: self.current_line,
+      column: self.current_column,
+      original_line: self.current_original_line,
+      original_column: self.current_original_column,
+      source: self.current_source_index,
+      name: self.current_name_index,
+      has_name,
+      active_mapping: self.active_mapping,
+      active_name: self.active_name,
+    }
+  }
+
+  pub(crate) fn starts_new_line(&self, line_offset: u32) -> bool {
+    self.initial || self.current_line <= line_offset
+  }
+
+  /// Starting on a fresh line keeps the generated columns and mapping
+  /// suppression rules local to the child. Once both delta streams have
+  /// their new bases, all remaining VLQ bytes are position-independent.
+  pub(crate) fn append_mappings(
+    &mut self,
+    mappings: &str,
+    summary: &MappingSummary,
+    line_offset: u32,
+    sources: &[u32],
+    names: &[u32],
+  ) {
+    debug_assert!(self.starts_new_line(line_offset));
+    let mut decoder = MappingsDecoder::new(mappings);
+    let (Some(source_offset), Some(name_offset)) = (index_offset(sources), index_offset(names))
+    else {
+      // The indices were checked when the summary was created. A non-linear
+      // remap still needs per-segment encoding, including duplicate suppression.
+      decoder.for_each(|mut mapping| {
+        mapping.generated_line += line_offset;
+        if let Some(original) = &mut mapping.original {
+          original.source_index = sources[original.source_index as usize];
+          if let Some(index) = &mut original.name_index {
+            *index = names[*index as usize];
+          }
+        }
+        self.encode(&mapping);
+      });
+      return;
+    };
+    // The first name can appear later than the first original location.
+
+    for mut mapping in decoder.by_ref() {
+      mapping.generated_line += line_offset;
+      if let Some(original) = &mut mapping.original {
+        original.source_index += source_offset;
+        if let Some(index) = &mut original.name_index {
+          *index += name_offset;
+        }
+      }
+      self.encode_segment(&mapping);
+      if !summary.has_name || mapping.original.is_some_and(|o| o.name_index.is_some()) {
+        break;
+      }
+    }
+    let bytes = mappings.as_bytes();
+    self
+      .mappings
+      .extend_from_slice(&bytes[bytes.len() - decoder.suffix_len()..]);
+    self.current_line = line_offset + summary.line;
+    self.current_column = summary.column;
+    self.current_original_line = summary.original_line;
+    self.current_original_column = summary.original_column;
+    self.current_source_index = source_offset + summary.source;
+    if summary.has_name {
+      self.current_name_index = name_offset + summary.name;
+    }
+    self.active_mapping = summary.active_mapping;
+    self.active_name = summary.active_name;
+  }
+
   pub fn new() -> Self {
     Self {
       current_line: 1,

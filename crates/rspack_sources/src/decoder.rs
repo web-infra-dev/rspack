@@ -85,6 +85,12 @@ impl<'a> MappingsDecoder<'a> {
     }
   }
 
+  // next() consumes the separator following the segment. Keep it when
+  // copying the undecoded suffix of a canonical, internally encoded map.
+  pub(crate) fn suffix_len(&self) -> usize {
+    self.bytes.len() + usize::from(!self.bytes.is_empty())
+  }
+
   #[inline(always)]
   fn decode_mappings<B>(&mut self, mut f: impl FnMut(Mapping) -> ControlFlow<B>) -> ControlFlow<B> {
     let bytes = self.bytes;

@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::{
   MapOptions, SourceMap,
   decoder::MappingsDecoder,
-  encoder::create_encoder,
+  encoder::{MappingSummary, MappingsEncoder, create_encoder},
   line_index::LineIndex,
   linear_map::LinearMap,
   source_content_lines::SourceContentLines,
@@ -18,20 +18,31 @@ use crate::{
 };
 
 pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<SourceMap> {
+  build_map(options, |options, encoder, on_source, on_name| {
+    chunks.stream(
+      options,
+      &mut |_, mapping| encoder.encode(&mapping),
+      on_source,
+      on_name,
+    );
+  })
+}
+
+pub(crate) fn build_map(
+  options: &MapOptions,
+  stream: impl FnOnce(&MapOptions, &mut MappingsEncoder, OnSource<'_>, OnName<'_>),
+) -> Option<SourceMap> {
   let mut mappings_encoder = create_encoder(options.columns);
   let mut sources: Vec<BytesStr> = Vec::new();
   let mut sources_content: Vec<Option<BytesStr>> = Vec::new();
   let mut names: Vec<BytesStr> = Vec::new();
 
-  chunks.stream(
+  stream(
     &MapOptions {
       columns: options.columns,
       final_source: true,
     },
-    // on_chunk
-    &mut |_, mapping| {
-      mappings_encoder.encode(&mapping);
-    },
+    &mut mappings_encoder,
     // on_source
     &mut |source_index, source, source_content| {
       let source_index = source_index as usize;
@@ -1451,7 +1462,8 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
   on_chunk: OnChunk<'_, 'chunk>,
   on_source: OnSource<'_>,
   on_name: OnName<'_>,
-) -> (GeneratedInfo, Option<SourceMap>) {
+) -> (GeneratedInfo, Option<SourceMap>, Option<MappingSummary>) {
+  let mut bounds = MappingBounds::default();
   let mut mappings_encoder = create_encoder(options.columns);
   let mut sources: Vec<BytesStr> = Vec::new();
   let mut sources_content: Vec<Option<BytesStr>> = Vec::new();
@@ -1460,6 +1472,9 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
   let generated_info = chunks.stream(
     options,
     &mut |chunk, mapping| {
+      if options.columns {
+        bounds.record(&mapping);
+      }
       mappings_encoder.encode(&mapping);
       on_chunk(chunk, mapping);
     },
@@ -1490,6 +1505,12 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
   if !sources_content.is_empty() {
     sources_content.resize(sources.len(), None);
   }
+  let summary = match &mappings_encoder {
+    MappingsEncoder::Full(encoder) if bounds.valid(sources.len(), names.len()) => {
+      Some(encoder.summary(bounds.has_name))
+    }
+    _ => None,
+  };
   let mappings = mappings_encoder.drain();
   let map = if mappings.is_empty() {
     None
@@ -1506,7 +1527,39 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
       ignore_list: None,
     })
   };
-  (generated_info, map)
+  (generated_info, map, summary)
+}
+
+// Only ordered, in-range segments can bypass the replay filters. Check the
+// actual text end separately, since transforms may report a different end.
+#[derive(Default)]
+struct MappingBounds {
+  last: (u32, u32),
+  unordered: bool,
+  max_source: u32,
+  max_name: u32,
+  has_name: bool,
+}
+
+impl MappingBounds {
+  fn record(&mut self, mapping: &Mapping) {
+    let pos = (mapping.generated_line, mapping.generated_column);
+    self.unordered |= pos < self.last || pos.0 == 0;
+    self.last = pos;
+    if let Some(original) = mapping.original {
+      self.max_source = self.max_source.max(original.source_index);
+      if let Some(index) = original.name_index {
+        self.has_name = true;
+        self.max_name = self.max_name.max(index);
+      }
+    }
+  }
+
+  fn valid(&self, sources: usize, names: usize) -> bool {
+    !self.unordered
+      && (self.max_source as usize) < sources
+      && (!self.has_name || (self.max_name as usize) < names)
+  }
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use rustc_hash::FxHasher;
 
 use crate::{
   BoxSource, MapOptions, RawBufferSource, Source, SourceExt, SourceMap,
+  encoder::MappingSummary,
   helpers::{
     Chunks, GeneratedInfo, StreamChunks, TextSpan, stream_and_get_source_and_map,
     stream_chunks_of_raw_rope, stream_chunks_of_source_map,
@@ -22,8 +23,26 @@ struct CachedData {
   size: OnceLock<usize>,
   is_ascii: OnceLock<bool>,
   chunks: OnceLock<Box<[&'static str]>>,
-  columns_map: OnceLock<Option<SourceMap>>,
+  columns_map: OnceLock<Option<Box<ColumnMap>>>,
   line_only_map: OnceLock<Option<SourceMap>>,
+}
+
+// Keep the summary with the exact map that won cache initialization.
+// Only our own streaming encoder can supply a canonical mapping sequence.
+struct ColumnMap {
+  map: SourceMap,
+  summary: Option<MappingSummary>,
+  end: OnceLock<GeneratedInfo>,
+}
+
+impl ColumnMap {
+  fn new(map: SourceMap, summary: Option<MappingSummary>) -> Box<Self> {
+    Box::new(Self {
+      map,
+      summary,
+      end: OnceLock::new(),
+    })
+  }
 }
 
 /// It tries to reused cached results from other methods to avoid calculations,
@@ -112,18 +131,21 @@ impl CachedSource {
     })
   }
 
-  fn map_cache(&self, options: &MapOptions) -> &OnceLock<Option<SourceMap>> {
-    if options.columns {
-      &self.cache.columns_map
-    } else {
-      &self.cache.line_only_map
+  pub(crate) fn replay(
+    &self,
+    options: &MapOptions,
+  ) -> Option<(&SourceMap, &MappingSummary, &GeneratedInfo)> {
+    let cached = self.cache.columns_map.get()?.as_ref()?;
+    let summary = cached.summary.as_ref()?;
+    // Replay is bounded by the actual UTF-16 text end, not the final
+    // mapping or the position reported by a previous transform.
+    let end = cached
+      .end
+      .get_or_init(|| stream_chunks_of_raw_rope(self.inner.as_ref(), options, &mut |_, _| {}));
+    if (summary.line, summary.column) >= (end.generated_line, end.generated_column) {
+      return None;
     }
-  }
-
-  fn get_or_init_map(&self, options: &MapOptions) -> &Option<SourceMap> {
-    self
-      .map_cache(options)
-      .get_or_init(|| self.inner.map(options))
+    Some((&cached.map, summary, end))
   }
 }
 
@@ -185,10 +207,21 @@ impl Source for CachedSource {
   }
 
   fn map(&self, options: &MapOptions) -> Option<SourceMap> {
-    self
-      .get_or_init_map(options)
-      .as_ref()
-      .map(SourceMap::as_borrowed)
+    if options.columns {
+      self
+        .cache
+        .columns_map
+        .get_or_init(|| self.inner.map(options).map(|map| ColumnMap::new(map, None)))
+        .as_ref()
+        .map(|cached| cached.map.as_borrowed())
+    } else {
+      self
+        .cache
+        .line_only_map
+        .get_or_init(|| self.inner.map(options))
+        .as_ref()
+        .map(SourceMap::as_borrowed)
+    }
   }
 
   fn to_writer(&self, writer: &mut dyn std::io::Write) -> std::io::Result<()> {
@@ -235,26 +268,36 @@ impl<'source> Chunks<'source> for CachedSourceChunks<'source> {
     on_source: crate::helpers::OnSource<'_>,
     on_name: crate::helpers::OnName<'_>,
   ) -> GeneratedInfo {
-    let cell = if options.columns {
-      &self.cache_source.cache.columns_map
+    let cache = &self.cache_source.cache;
+    let cached = if options.columns {
+      cache
+        .columns_map
+        .get()
+        .map(|value| value.as_ref().map(|c| &c.map))
     } else {
-      &self.cache_source.cache.line_only_map
+      cache.line_only_map.get().map(Option::as_ref)
     };
-    match cell.get() {
+    match cached {
       Some(Some(map)) => {
         let source = self.get_or_init_source();
         stream_chunks_of_source_map(options, source, map, on_chunk, on_source, on_name)
       }
       Some(None) => stream_chunks_of_raw_rope(self.cache_source.inner.as_ref(), options, on_chunk),
       None => {
-        let (generated_info, map) = stream_and_get_source_and_map(
+        let (generated_info, map, summary) = stream_and_get_source_and_map(
           options,
           self.get_or_init_chunks(),
           on_chunk,
           on_source,
           on_name,
         );
-        cell.get_or_init(|| map);
+        if options.columns {
+          cache
+            .columns_map
+            .get_or_init(|| map.map(|map| ColumnMap::new(map, summary)));
+        } else {
+          cache.line_only_map.get_or_init(|| map);
+        }
         generated_info
       }
     }
@@ -359,7 +402,7 @@ mod tests {
       .and_then(Option::as_ref)
       .unwrap();
     let map = source.map(&map_options).unwrap();
-    assert_eq!(cached_map, &map);
+    assert_eq!(cached_map.map, map);
   }
 
   #[test]
