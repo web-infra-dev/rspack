@@ -173,6 +173,11 @@ pub(crate) enum EngineMsg {
   },
   EntryStatCompleted(EntryStatCompleted),
   ScanCompleted(ScanCompleted),
+  ParentChecked {
+    child_id: DirId,
+    is_dir: bool,
+    is_missing: bool,
+  },
   PollTick {
     dir_id: DirId,
   },

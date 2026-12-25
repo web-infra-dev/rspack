@@ -293,16 +293,14 @@ pub(crate) fn route_notify_event(
       (parent_dirs, self_dirs)
     };
 
-    if is_remove_or_rename {
-      if !parent_dirs.is_empty() || !self_dirs.is_empty() {
-        sink(OsEvent::PathRemoved {
-          event_path: path,
-          filename: file_name,
-          kind,
-          parent_dirs,
-          self_dirs,
-        });
-      }
+    if is_remove_or_rename && kind != FsEventKind::Create && !self_dirs.is_empty() {
+      sink(OsEvent::PathRemoved {
+        event_path: path,
+        filename: file_name,
+        kind,
+        parent_dirs,
+        self_dirs,
+      });
     } else {
       for dir_id in parent_dirs {
         sink(OsEvent::Entry {
@@ -312,7 +310,19 @@ pub(crate) fn route_notify_event(
           appeared,
         });
       }
-      if matches!(
+      if is_remove_or_rename {
+        if !self_dirs.is_empty() {
+          sink(OsEvent::PathInvalidated(path));
+        }
+        for dir_id in &self_dirs {
+          sink(OsEvent::Entry {
+            dir_id: *dir_id,
+            filename: None,
+            kind: FsEventKind::Remove,
+            appeared: false,
+          });
+        }
+      } else if matches!(
         event.kind,
         EventKind::Modify(ModifyKind::Metadata(_) | ModifyKind::Any)
       ) {

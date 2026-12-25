@@ -247,6 +247,7 @@ pub(crate) struct LiveStatFlags {
   pub(crate) explicit_remove: bool,
   pub(crate) injected: bool,
   pub(crate) suppress_dir_events: bool,
+  pub(crate) skip_dir_sweep: bool,
 }
 
 #[derive(Debug, Clone)]

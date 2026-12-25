@@ -4,6 +4,7 @@ use rspack_util::time::current_time;
 use super::{
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
   engine::WatcherEngine,
+  messages::EngineMsg,
   types::{ChangeKind, DirEffect, DirEvent, DirId, FileLink, SubConsumer, SubId},
 };
 use crate::{
@@ -26,7 +27,7 @@ impl WatcherEngine {
     };
     if child_dw.parent_guard.is_some() {
       if gone {
-        self.check_parent_directory(child_id);
+        self.spawn_check_parent_directory(child_id);
       }
       return;
     }
@@ -52,7 +53,7 @@ impl WatcherEngine {
       return;
     }
     if gone {
-      self.check_parent_directory(child_id);
+      self.spawn_check_parent_directory(child_id);
     }
   }
 
@@ -96,7 +97,7 @@ impl WatcherEngine {
     }
   }
 
-  pub(crate) fn check_parent_directory(&mut self, child_id: DirId) {
+  pub(crate) fn spawn_check_parent_directory(&self, child_id: DirId) {
     let Some(child) = self.dirs.get(child_id) else {
       return;
     };
@@ -114,21 +115,30 @@ impl WatcherEngine {
     {
       return;
     }
-    let os_path = os_dir_path(&child.path);
-    match std::fs::metadata(&*os_path) {
-      Ok(meta) if meta.is_dir() => {
-        self.recover_directory(child_id, current_time());
-      }
-      Ok(_) => {}
-      Err(_) => {
-        if matches!(
-          std::fs::symlink_metadata(&*os_path),
-          Err(err) if is_path_missing_error(&err)
-        ) {
-          self.schedule_scan(parent_id, ScanMode::Incremental);
+    let child_path = child.path.clone();
+    let tx = self.engine_tx.clone();
+    super::spawn_detached(async move {
+      let (is_dir, is_missing) = super::run_blocking(move || {
+        let os_path = os_dir_path(&child_path);
+        match std::fs::metadata(&*os_path) {
+          Ok(meta) => (meta.is_dir(), false),
+          Err(_) => (
+            false,
+            matches!(
+              std::fs::symlink_metadata(&*os_path),
+              Err(err) if is_path_missing_error(&err)
+            ),
+          ),
         }
-      }
-    }
+      })
+      .await
+      .unwrap_or((false, false));
+      tx.send(EngineMsg::ParentChecked {
+        child_id,
+        is_dir,
+        is_missing,
+      });
+    });
   }
 
   pub(crate) fn enter_absent_state(&mut self, dir_id: DirId, gone: bool) {
