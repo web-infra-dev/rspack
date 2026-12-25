@@ -22,10 +22,16 @@ use crate::{
   package_map::PackageMapCache,
 };
 
+struct CachedTsConfig {
+  config: Arc<TsConfig>,
+  // Intern only when dependency tracking needs to replay this config.
+  dependencies: std::sync::OnceLock<Box<[InternedPath]>>,
+}
+
 pub struct Cache {
   pub(crate) fs: Box<dyn FileSystem + Send + Sync>,
   paths: DashSet<CachedPath, BuildHasherDefault<IdentityHasher>>,
-  tsconfigs: DashMap<Utf8PathBuf, Arc<TsConfig>, BuildHasherDefault<FxHasher>>,
+  tsconfigs: DashMap<Utf8PathBuf, CachedTsConfig, BuildHasherDefault<FxHasher>>,
   /// Lazily loaded package maps of [ResolveOptions::package_map].
   pub(crate) package_map: PackageMapCache,
 }
@@ -80,13 +86,19 @@ impl Cache {
       Cow::Owned(camino::absolute_utf8(path)?)
     };
     let path = path.as_ref();
-    if let Some(tsconfig_ref) = self.tsconfigs.get(path) {
-      if ctx.file_dependencies.is_some() {
-        for dependency in &tsconfig_ref.file_dependencies {
-          ctx.add_file_dependency(dependency.as_path());
-        }
+    if let Some(cached) = self.tsconfigs.get(path) {
+      if let Some(deps) = &mut ctx.file_dependencies {
+        let paths = cached.dependencies.get_or_init(|| {
+          cached
+            .config
+            .file_dependencies
+            .iter()
+            .map(InternedPath::from)
+            .collect()
+        });
+        deps.extend_from_slice(paths);
       }
-      return Ok(Arc::clone(tsconfig_ref.value()));
+      return Ok(Arc::clone(&cached.config));
     }
     let meta = self.fs.metadata(path).await.ok();
     let tsconfig_path = if meta.is_some_and(|m| m.is_file) {
@@ -114,9 +126,13 @@ impl Cache {
       })?;
     tsconfig = callback(tsconfig, ctx).await?;
     let tsconfig = Arc::new(tsconfig.build());
-    self
-      .tsconfigs
-      .insert(path.to_path_buf(), Arc::clone(&tsconfig));
+    self.tsconfigs.insert(
+      path.to_path_buf(),
+      CachedTsConfig {
+        config: Arc::clone(&tsconfig),
+        dependencies: Default::default(),
+      },
+    );
     Ok(tsconfig)
   }
 }
