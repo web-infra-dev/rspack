@@ -1,6 +1,5 @@
 use std::{borrow::Cow, iter, sync::Arc};
 
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
@@ -14,14 +13,15 @@ use crate::{
   BoxChunkInitFragment, BoxDependency, BoxModule, BuildContext, BuildMetaDefaultObject,
   BuildMetaExportsType, ChunkGraph, ChunkInitFragments, ChunkUkey,
   CodeGenerationDataChunkInitFragments, CodeGenerationDataUrl, CodeGenerationResultBuilder,
-  Compilation, ConcatenatedModule, ConcatenationScope, Context, CssLayer, CssModuleRenderCondition,
-  DependenciesBlockData, ExportProvided, ExternalType, FactoryMetaStore, ImportAttributes,
-  ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage, LibIdentOptions, Module,
-  ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleCodeTemplate,
-  ModuleGraph, ModuleType, NAMESPACE_OBJECT_EXPORT, NeedBuildContext, NormalInitFragment,
-  RuntimeGlobals, RuntimeSpec, SourceType, StaticExportsDependency, StaticExportsSpec, UsageState,
-  UsedExports, UsedNameItem, css_module_render_conditions_identifier, extract_url_and_global,
-  impl_module_state, module_update_hash, property_access,
+  Compilation, ConcatenatedModule, ConcatenationBailout, ConcatenationScope, Context, CssLayer,
+  CssModuleRenderCondition, DependenciesBlockData, ExportProvided, ExternalType, FactoryMetaStore,
+  ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage,
+  LibIdentOptions, Module, ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext,
+  ModuleCodeTemplate, ModuleGraph, ModuleType, NAMESPACE_OBJECT_EXPORT, NeedBuildContext,
+  NormalInitFragment, RuntimeGlobals, RuntimeSpec, SourceType, StaticExportsDependency,
+  StaticExportsSpec, UsageState, UsedExports, UsedNameItem,
+  css_module_render_conditions_identifier, extract_url_and_global, impl_module_state,
+  module_update_hash, property_access,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
   to_identifier,
 };
@@ -30,7 +30,6 @@ static EXTERNAL_MODULE_JS_SOURCE_TYPES: &[SourceType] = &[SourceType::JavaScript
 static EXTERNAL_MODULE_CSS_SOURCE_TYPES: &[SourceType] = &[SourceType::CssImport];
 static EXTERNAL_MODULE_ASSET_URL_SOURCE_TYPES: &[SourceType] = &[SourceType::AssetUrl];
 
-#[cacheable]
 #[derive(Debug, Clone, Copy)]
 pub enum ExternalInterop {
   Default,
@@ -51,7 +50,6 @@ define_hook!(ExternalModuleChunkCondition: SeriesBail(
   compilation: &Compilation
 ) -> bool,tracing=false, intercept = true);
 
-#[cacheable]
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum ExternalRequest {
@@ -59,7 +57,6 @@ pub enum ExternalRequest {
   Map(HashMap<String, ExternalRequestValue>),
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct ExternalRequestValue {
   pub primary: String,
@@ -528,7 +525,6 @@ fn resolve_external_type<'a>(
   }
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ExternalModule {
   pub id: Identifier,
@@ -543,7 +539,6 @@ pub struct ExternalModule {
   interop: Option<ExternalInterop>,
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub enum ExternalTypeEnum {
   Import,
@@ -553,7 +548,6 @@ pub enum ExternalTypeEnum {
 
 pub type MetaExternalType = Option<ExternalTypeEnum>;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct DependencyMeta {
   pub external_type: MetaExternalType,
@@ -1166,7 +1160,6 @@ if(typeof {global} !== "undefined") return resolve();
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for ExternalModule {
   impl_module_state!();
@@ -1179,12 +1172,14 @@ impl Module for ExternalModule {
     &self,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     match self.external_type.as_ref() {
-      "amd" | "umd" | "amd-require" | "umd2" | "system" | "jsonp" => {
-        // return `${this.externalType} externals can't be concatenated`;
-        Some(format!("{} externals can't be concatenated", self.external_type).into())
-      }
+      "amd" => Some(ConcatenationBailout::UnsupportedExternal("amd")),
+      "umd" => Some(ConcatenationBailout::UnsupportedExternal("umd")),
+      "amd-require" => Some(ConcatenationBailout::UnsupportedExternal("amd-require")),
+      "umd2" => Some(ConcatenationBailout::UnsupportedExternal("umd2")),
+      "system" => Some(ConcatenationBailout::UnsupportedExternal("system")),
+      "jsonp" => Some(ConcatenationBailout::UnsupportedExternal("jsonp")),
       _ => None,
     }
   }

@@ -76,8 +76,6 @@ pub(crate) struct DirNode {
   pub(crate) nested_watching: bool,
   pub(crate) watch_depth: i64,
   pub(crate) exists: bool,
-  pub(crate) unreadable: bool,
-  pub(crate) listed: bool,
   pub(crate) is_symlink_dir: bool,
   pub(crate) removal_reported: bool,
   pub(crate) replaced_on_disk: bool,
@@ -113,8 +111,6 @@ impl DirNode {
       nested_watching: false,
       watch_depth: -1,
       exists,
-      unreadable: false,
-      listed: false,
       is_symlink_dir,
       removal_reported: false,
       replaced_on_disk: false,
@@ -142,6 +138,10 @@ impl DirNode {
   }
 
   pub(crate) fn local_safe_time(&self) -> u64 {
+    self.local_safe_time_with(crate::time::fs_accuracy())
+  }
+
+  pub(crate) fn local_safe_time_with(&self, accuracy: u64) -> u64 {
     let mut safe = self
       .last_watch_event
       .max(self.last_removal)
@@ -149,11 +149,11 @@ impl DirNode {
       .max(
         self
           .observed_dir_time
-          .map_or(0, |ft| ft.narrowed().safe_time),
+          .map_or(0, |ft| ft.narrowed_with(accuracy).safe_time),
       );
     for rec in self.files.values() {
       if let Some(ft) = rec.time {
-        safe = safe.max(ft.narrowed().safe_time);
+        safe = safe.max(ft.narrowed_with(accuracy).safe_time);
       }
     }
     for &dir_safe in self.directory_safe_times.values() {
@@ -199,16 +199,22 @@ impl DirNode {
     })
   }
 
-  pub(crate) fn has_external_file_or_missing_sub(
+  pub(crate) fn has_entry_removal_sub(
     &self,
     entry: &InternedPath,
     subs: &SlotMap<SubId, Subscription>,
   ) -> bool {
     self.entry_subs.get(entry).is_some_and(|list| {
       list.iter().any(|&id| {
-        subs
-          .get(id)
-          .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::ExternalEntry { .. }))
+        subs.get(id).is_some_and(|s| {
+          s.is_active()
+            && match s.consumer {
+              SubConsumer::ExternalEntry { .. } | SubConsumer::SymlinkFileTarget { .. } => true,
+              SubConsumer::ParentGuard { .. }
+              | SubConsumer::ExternalDir { .. }
+              | SubConsumer::NestedChild { .. } => false,
+            }
+        })
       })
     })
   }
@@ -223,27 +229,6 @@ impl DirNode {
     })
   }
 
-  pub(crate) fn has_missing_sub(
-    &self,
-    entry: &InternedPath,
-    subs: &SlotMap<SubId, Subscription>,
-  ) -> bool {
-    self.entry_subs.get(entry).is_some_and(|list| {
-      list.iter().any(|&id| {
-        subs.get(id).is_some_and(|s| {
-          s.is_active()
-            && matches!(
-              s.consumer,
-              SubConsumer::ExternalEntry {
-                kind: super::ExternalEntryKind::Missing,
-                ..
-              }
-            )
-        })
-      })
-    })
-  }
-
   pub(crate) fn has_external_sub(&self, subs: &SlotMap<SubId, Subscription>) -> bool {
     self.self_subs.iter().any(|&id| {
       subs
@@ -254,13 +239,9 @@ impl DirNode {
 
   pub(crate) fn has_any_external_sub(&self, subs: &SlotMap<SubId, Subscription>) -> bool {
     self.self_subs.iter().any(|&id| {
-      subs.get(id).is_some_and(|s| {
-        s.is_active()
-          && matches!(
-            s.consumer,
-            SubConsumer::ExternalDir { .. } | SubConsumer::MissingDir { .. }
-          )
-      })
+      subs
+        .get(id)
+        .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::ExternalDir { .. }))
     }) || self.entry_subs.values().any(|list| {
       list.iter().any(|&id| {
         subs

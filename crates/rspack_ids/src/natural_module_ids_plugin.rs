@@ -3,10 +3,10 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
+use rspack_util::sort::SortExt;
 
 use crate::id_helpers::{
-  assign_ascending_module_ids, compare_modules_by_pre_order_index_or_identifier,
-  get_used_module_ids_and_modules_with_artifact,
+  PreOrderIndexOrIdKey, assign_ascending_module_ids, collect_used_module_ids_and_modules,
 };
 
 #[plugin]
@@ -33,13 +33,13 @@ async fn module_ids(
   }
 
   let (used_ids, mut modules_in_natural_order) =
-    get_used_module_ids_and_modules_with_artifact(compilation, module_ids, None);
+    collect_used_module_ids_and_modules(compilation, module_ids);
 
   let mut module_ids_artifact = std::mem::take(module_ids);
   let module_graph = compilation.get_module_graph();
 
   modules_in_natural_order
-    .sort_unstable_by(|a, b| compare_modules_by_pre_order_index_or_identifier(module_graph, a, b));
+    .sort_introsort_by_cached_key(|module_id| PreOrderIndexOrIdKey::new(module_graph, module_id));
 
   let modules_in_natural_order = modules_in_natural_order
     .into_iter()

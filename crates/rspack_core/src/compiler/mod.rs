@@ -74,7 +74,6 @@ pub struct CompilerHooks {
 
 static COMPILER_ID: AtomicU32 = AtomicU32::new(0);
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Ord, PartialOrd)]
 pub struct CompilerId(u32);
 
@@ -696,15 +695,16 @@ impl Compiler {
   }
 
   pub fn new_compilation_params(&self) -> CompilationParams {
+    let loader_resolver = self.loader_resolver_factory.get_loader_resolver();
     CompilationParams {
-      normal_module_factory: Arc::new(NormalModuleFactory::new(
+      normal_module_factory: Arc::new(NormalModuleFactory::new_with_loader_resolver(
         self.options.clone(),
-        self.loader_resolver_factory.clone(),
+        loader_resolver.clone(),
         self.plugin_driver.clone(),
       )),
-      context_module_factory: Arc::new(ContextModuleFactory::new(
+      context_module_factory: Arc::new(ContextModuleFactory::new_with_loader_resolver(
         self.resolver_factory.clone(),
-        self.loader_resolver_factory.clone(),
+        loader_resolver,
         self.plugin_driver.clone(),
       )),
     }

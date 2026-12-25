@@ -48,30 +48,9 @@ pub fn collect_json_module_sizes(
 
     let exports_info = exports_info_artifact.get_exports_info_data(module_id);
 
-    let final_json = match json_data {
-      json::JsonValue::Object(_) | json::JsonValue::Array(_) => {
-        let needs_tree_shaking = exports_info.other_exports_info().get_used(None)
-          == UsageState::Unused
-          || exports_info.exports().values().any(|info| {
-            let used = info.get_used(None);
-            used == UsageState::Unused || used == UsageState::OnlyPropertiesUsed
-          });
-
-        if needs_tree_shaking {
-          create_object_for_exports_info(
-            json_data.clone(),
-            exports_info,
-            None,
-            exports_info_artifact,
-          )
-        } else {
-          json_data.clone()
-        }
-      }
-      _ => json_data.clone(),
-    };
-
-    let json_str = json::stringify(final_json);
+    let final_json =
+      create_object_for_exports_info(json_data, exports_info, None, exports_info_artifact);
+    let json_str = final_json.dump();
     let size = ("module.exports = ".len() + json_str.len()) as i32;
     json_sizes.insert(module_id.to_string(), size);
   }
@@ -775,8 +754,8 @@ pub fn collect_module_side_effects_locations(
         .filter_map(|item| match item {
           OptimizationBailoutItem::SideEffects { node_type, loc, .. } => {
             Some(RsdoctorSideEffectLocation {
-              location: loc.clone(),
-              node_type: node_type.clone(),
+              location: loc.to_string(),
+              node_type: node_type.to_string(),
               module: *module_ukey,
               request: request.clone(),
             })

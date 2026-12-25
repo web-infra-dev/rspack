@@ -10,6 +10,7 @@ use rspack_core::{
   ModuleId,
   rspack_sources::{Source, SourceValue},
 };
+use rspack_util::sort::SortExt;
 
 use super::{
   JsAtomVec, JsCowStr, JsStatsChunkId, StatsModule,
@@ -90,7 +91,7 @@ impl<'a> ModuleSnapshot<'a> {
     });
 
     let mut sizes = stats.sizes;
-    sizes.sort_by(compare_module_sizes);
+    sizes.sort_insertion_by(compare_module_sizes);
     Self {
       r#type: Some("module"),
       module_type: Some(stats.module_type.as_str()),

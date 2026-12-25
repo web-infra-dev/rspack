@@ -51,6 +51,17 @@ fn has_css_extension(s: &str) -> bool {
   s.ends_with(".css") || s.contains(".css?")
 }
 
+fn mask_content_hashes(filename: &str, content_hashes: &HashSet<String>) -> String {
+  let mut masked = filename.to_owned();
+  for hash in content_hashes {
+    let mask = "x".repeat(hash.len());
+    for (start, _) in filename.match_indices(hash.as_str()) {
+      masked.replace_range(start..start + hash.len(), &mask);
+    }
+  }
+  masked
+}
+
 pub(super) fn starts_with_url_scheme(s: &str) -> bool {
   let Some((scheme, _)) = s.split_once(':') else {
     return false;
@@ -201,7 +212,7 @@ struct SourceMapTask {
   pub asset_filename: Arc<str>,
   pub source: BoxSource,
   pub source_map: SourceMap,
-  pub unresolved_source_map_path: Option<Utf8PathBuf>,
+  pub unresolved_source_map_path: Arc<Utf8PathBuf>,
   pub source_references: Vec<SourceReference>,
 }
 
@@ -236,15 +247,12 @@ impl SourceName {
 #[derive(Debug, Clone)]
 struct SourceNameWithBaseUrl {
   source_name: SourceName,
-  unresolved_source_map_path: Option<Utf8PathBuf>,
+  unresolved_source_map_path: Arc<Utf8PathBuf>,
 }
 
 impl SourceNameWithBaseUrl {
-  fn new(source_name: String, unresolved_source_map_path: Option<Utf8PathBuf>) -> Self {
-    let source_name = SourceName::new(
-      source_name,
-      unresolved_source_map_path.as_ref().map(|p| p.as_path()),
-    );
+  fn new(source_name: String, unresolved_source_map_path: Arc<Utf8PathBuf>) -> Self {
+    let source_name = SourceName::new(source_name, Some(unresolved_source_map_path.as_path()));
     Self {
       source_name,
       unresolved_source_map_path,
@@ -362,7 +370,7 @@ impl SourceMapDevToolPlugin {
     compilation: &Compilation,
     output_path: &Utf8Path,
     asset_filename: &str,
-  ) -> Result<Option<Utf8PathBuf>> {
+  ) -> Result<Arc<Utf8PathBuf>> {
     match self.source_map_filename.as_ref() {
       Some(template) => {
         let filename = match &self.file_context {
@@ -377,9 +385,9 @@ impl SourceMapDevToolPlugin {
         let data = PathData::default().filename(&filename);
         // The SourceMapDevToolPlugin 'filename' option is a plain string
         let filename = compilation.get_asset_path(template, data).await?;
-        Ok(Some(output_path.node_join(filename.as_str())))
+        Ok(Arc::new(output_path.node_join(filename.as_str())))
       }
-      None => Ok(Some(output_path.node_join(asset_filename))),
+      None => Ok(Arc::new(output_path.node_join(asset_filename))),
     }
   }
 
@@ -535,7 +543,7 @@ impl SourceMapDevToolPlugin {
                   template,
                   &compilation.options.output,
                   &namespace,
-                  unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+                  Some(unresolved_source_map_path.as_path()),
                 );
                 source_name_entries.push((
                   source_reference.clone(),
@@ -609,7 +617,7 @@ impl SourceMapDevToolPlugin {
                   f,
                   &compilation.options.output,
                   &plugin.namespace,
-                  unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+                  Some(unresolved_source_map_path.as_path()),
                 )
                 .await?;
                 source_name_entries.push((
@@ -660,7 +668,18 @@ impl SourceMapDevToolPlugin {
     reference_to_source_name_mapping: &mut ReferenceToSourceNameMapping,
   ) -> Result<()> {
     let output_options = &compilation.options.output;
-    let mut used_names_set = HashSet::<SourceName>::with_capacity_and_hasher(
+    // Only collisions need a stable order to choose which source keeps its name.
+    let mut seen =
+      HashSet::with_capacity_and_hasher(reference_to_source_name_mapping.len(), FxBuildHasher);
+    if reference_to_source_name_mapping
+      .values()
+      .all(|entry| seen.insert(&entry.source_name))
+    {
+      return Ok(());
+    }
+    drop(seen);
+
+    let mut used_names_set = HashSet::<&SourceName>::with_capacity_and_hasher(
       reference_to_source_name_mapping.len(),
       Default::default(),
     );
@@ -695,7 +714,8 @@ impl SourceMapDevToolPlugin {
         });
 
     for (source_reference, source_name_entry) in sorted_iter {
-      if used_names_set.insert(source_name_entry.source_name.clone()) {
+      if !used_names_set.contains(&source_name_entry.source_name) {
+        used_names_set.insert(&source_name_entry.source_name);
         continue;
       }
 
@@ -708,7 +728,7 @@ impl SourceMapDevToolPlugin {
             s,
             output_options,
             self.namespace.as_str(),
-            unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+            Some(unresolved_source_map_path.as_path()),
           )
         }
         ModuleFilenameTemplate::Fn(f) => {
@@ -718,27 +738,20 @@ impl SourceMapDevToolPlugin {
             f,
             output_options,
             self.namespace.as_str(),
-            unresolved_source_map_path.as_ref().map(|p| p.as_path()),
+            Some(unresolved_source_map_path.as_path()),
           )
           .await?
         }
       };
-      let mut new_source_name = SourceName::new(
-        new_source_name,
-        unresolved_source_map_path.as_ref().map(|p| p.as_path()),
-      );
-
-      if used_names_set.insert(new_source_name.clone()) {
-        source_name_entry.source_name = new_source_name;
-        continue;
-      }
+      let mut new_source_name =
+        SourceName::new(new_source_name, Some(unresolved_source_map_path.as_path()));
 
       // Otherwise, append stars until we have a valid name
       while used_names_set.contains(&new_source_name) {
         new_source_name.push('*');
       }
-      used_names_set.insert(new_source_name.clone());
       source_name_entry.source_name = new_source_name;
+      used_names_set.insert(&source_name_entry.source_name);
     }
 
     Ok(())
@@ -821,7 +834,6 @@ impl SourceMapDevToolPlugin {
     debug_id: Option<&str>,
   ) {
     // Update source_map with deduplicated source names
-    source_map.set_file(Some(asset_filename.to_owned().into()));
     source_map.set_sources(source_references.iter().map(|source_reference| {
       reference_to_source_name_mapping
         .get(source_reference)
@@ -878,24 +890,9 @@ impl SourceMapDevToolPlugin {
     asset_filename: Arc<str>,
     source: BoxSource,
     mut source_map: SourceMap,
-    unresolved_source_map_path: Option<Utf8PathBuf>,
+    unresolved_source_map_path: Arc<Utf8PathBuf>,
     source_references: Vec<SourceReference>,
   ) -> Result<MappedAsset> {
-    // Generate debug ID and serialize source map
-    let debug_id = plugin
-      .debug_ids
-      .then(|| generate_debug_id(&asset_filename, &source.buffer()));
-    let asset_filename_ref = asset_filename.as_ref();
-
-    plugin.update_source_map(
-      &mut source_map,
-      reference_to_source_name_mapping,
-      asset_filename_ref,
-      unresolved_source_map_path.as_ref().map(|p| p.as_path()),
-      &source_references,
-      debug_id.as_deref(),
-    );
-
     let asset = compilation
       .assets()
       .get(asset_filename.as_ref())
@@ -905,6 +902,31 @@ impl SourceMapDevToolPlugin {
           asset_filename.as_ref()
         )
       });
+
+    let chunk = file_to_chunk.get(asset_filename.as_ref());
+    let uses_content_hash = chunk.is_some()
+      && plugin
+        .source_map_filename
+        .as_ref()
+        .is_some_and(Filename::has_content_hash_placeholder);
+    let map_file = if uses_content_hash && compilation.options.optimization.real_content_hash {
+      mask_content_hashes(&asset_filename, &asset.info.content_hash)
+    } else {
+      asset_filename.to_string()
+    };
+
+    let debug_id = plugin
+      .debug_ids
+      .then(|| generate_debug_id(&map_file, &source.buffer()));
+    source_map.set_file(Some(map_file.into()));
+    plugin.update_source_map(
+      &mut source_map,
+      reference_to_source_name_mapping,
+      &asset_filename,
+      Some(unresolved_source_map_path.as_path()),
+      &source_references,
+      debug_id.as_deref(),
+    );
 
     let source = if plugin.should_detach_source(&asset.info) {
       RawStringSource::from(source.source().into_string_lossy().into_owned()).boxed()
@@ -940,7 +962,6 @@ impl SourceMapDevToolPlugin {
         map_info.version = format!("devtool-{hash:x}");
       }
       let dev_tool_map_source = DevToolMapSource::new(source_map);
-      let chunk = file_to_chunk.get(asset_filename.as_ref());
       let filename = match &plugin.file_context {
         Some(file_context) => Cow::Owned(
           Utf8Path::new(asset_filename.as_ref())
@@ -950,15 +971,14 @@ impl SourceMapDevToolPlugin {
         None => Cow::Borrowed(asset_filename.as_ref()),
       };
 
-      let content_hash_digest =
-        if chunk.is_some() && source_map_filename_config.has_content_hash_placeholder() {
-          let mut hasher = RspackHasher::from(&compilation.options.output);
-          update_content_hash(&dev_tool_map_source, &mut hasher);
-          let digest = hasher.digest(&compilation.options.output.hash_digest);
-          Some(digest)
-        } else {
-          None
-        };
+      let content_hash_digest = if uses_content_hash {
+        let mut hasher = RspackHasher::from(&compilation.options.output);
+        update_content_hash(&dev_tool_map_source, &mut hasher);
+        let digest = hasher.digest(&compilation.options.output.hash_digest);
+        Some(digest)
+      } else {
+        None
+      };
 
       let data = PathData::default().filename(&filename);
       let data = match chunk {

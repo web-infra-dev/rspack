@@ -17,8 +17,8 @@ use self::glob::{
 };
 use crate::{
   CompilationId, ContextElementDependency, ContextMode, ContextModule, ContextModuleOptions,
-  ContextModulePattern, DependencyCategory, DependencyId, DependencyRef, DependencyType, ModuleExt,
-  ModuleFactory, ModuleFactoryCreateData, ModuleFactoryResult, OverrideStrict, ResolveArgs,
+  ContextModulePattern, DependencyId, DependencyRef, DependencyType, ModuleExt, ModuleFactory,
+  ModuleFactoryCreateData, ModuleFactoryResult, OverrideStrict, ResolveArgs,
   ResolveContextModuleDependencies, ResolveInnerOptions, ResolveOptionsWithDependencyType,
   ResolveResult, Resolver, ResolverFactory, SharedPluginDriver, resolve, walk_dir,
 };
@@ -93,7 +93,7 @@ pub struct ContextModuleFactoryHooks {
 
 #[derive(Debug)]
 pub struct ContextModuleFactory {
-  loader_resolver_factory: Arc<ResolverFactory>,
+  loader_resolver: Arc<Resolver>,
   plugin_driver: SharedPluginDriver,
   #[debug(skip)]
   resolve_dependencies: ResolveContextModuleDependencies,
@@ -131,6 +131,18 @@ impl ContextModuleFactory {
     loader_resolver_factory: Arc<ResolverFactory>,
     plugin_driver: SharedPluginDriver,
   ) -> Self {
+    Self::new_with_loader_resolver(
+      resolver_factory,
+      loader_resolver_factory.get_loader_resolver(),
+      plugin_driver,
+    )
+  }
+
+  pub(crate) fn new_with_loader_resolver(
+    resolver_factory: Arc<ResolverFactory>,
+    loader_resolver: Arc<Resolver>,
+    plugin_driver: SharedPluginDriver,
+  ) -> Self {
     let resolve_dependencies: ResolveContextModuleDependencies = Arc::new(move |options| {
       let resolver_factory = resolver_factory.clone();
       Box::pin(async move {
@@ -157,7 +169,7 @@ impl ContextModuleFactory {
           resolver.inner_fs(),
         )
         .await?;
-        context_element_dependencies.sort_by_cached_key(|d| d.user_request.clone());
+        context_element_dependencies.sort_by(|a, b| a.user_request.cmp(&b.user_request));
 
         tracing::trace!(
           "resolving dependencies for {:?}",
@@ -169,7 +181,7 @@ impl ContextModuleFactory {
     });
 
     Self {
-      loader_resolver_factory,
+      loader_resolver,
       plugin_driver,
       resolve_dependencies,
     }
@@ -208,16 +220,6 @@ impl ContextModuleFactory {
     }
   }
 
-  fn get_loader_resolver(&self) -> Arc<Resolver> {
-    self
-      .loader_resolver_factory
-      .get(ResolveOptionsWithDependencyType {
-        resolve_options: None,
-        resolve_to_context: false,
-        dependency_category: DependencyCategory::CommonJS,
-      })
-  }
-
   async fn resolve(
     &self,
     data: &mut ModuleFactoryCreateData,
@@ -252,9 +254,9 @@ impl ContextModuleFactory {
         let resource = request[idx + 1..].to_string();
 
         let mut loader_result = Vec::with_capacity(loaders.len());
-        let loader_resolver = self.get_loader_resolver();
         for loader_request in loaders {
-          let (result, dependencies) = loader_resolver
+          let (result, dependencies) = self
+            .loader_resolver
             .resolve_with_context(data.context.as_ref(), loader_request)
             .await;
           data

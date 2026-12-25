@@ -11,6 +11,7 @@ version.workspace = true
 async-trait   = { workspace = true }
 rspack_error  = { workspace = true }
 rspack_macros = { workspace = true }
+rspack_sort   = { workspace = true }
 tracing       = { workspace = true }
 
 [lints]

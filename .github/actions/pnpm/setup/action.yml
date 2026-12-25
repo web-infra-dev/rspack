@@ -6,7 +6,6 @@ inputs:
   node-version:
     default: '22'
     required: false
-    type: string
 
 runs:
   using: composite
@@ -38,6 +37,3 @@ runs:
       env:
         # Mirrors may omit platform packages required by pnpm's self-update.
         PNPM_CONFIG_REGISTRY: https://registry.npmjs.org
-      with:
-        # E2E containers mount the tool cache to access Node.js and pnpm.
-        dest: ${{ runner.tool_cache }}/pnpm

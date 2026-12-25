@@ -12,11 +12,11 @@ use crate::{
   ExportsInfoArtifact, ModuleExecutorHandle, ModuleFactory, ResolverFactory, RuntimeTemplate,
   SharedPluginDriver, cache::CompilerCache,
   compilation::build_module_graph::module_build_cache::ModuleBuildCache, incremental::Incremental,
-  module_graph::ModuleGraph,
 };
 
 #[derive(Debug)]
 pub struct TaskContext {
+  pub(crate) track_dependency_mutations: bool,
   pub(crate) module_build_registry: Option<Arc<ModuleBuildRegistry>>,
   pub build_context: Arc<BuildContext>,
   pub buildtime_plugin_driver: SharedPluginDriver,
@@ -59,6 +59,7 @@ impl TaskContext {
     module_executor: Option<ModuleExecutorHandle>,
   ) -> Self {
     Self {
+      track_dependency_mutations: compilation.incremental.mutations_writable(),
       module_build_registry: None,
       build_context: Arc::new(BuildContext {
         compiler_id: compilation.compiler_id(),
@@ -115,11 +116,6 @@ impl TaskContext {
 
   pub fn fs(&self) -> &Arc<dyn ReadableFileSystem> {
     self.build_context.fs()
-  }
-
-  // TODO use module graph with make artifact
-  pub fn get_module_graph_mut(artifact: &mut BuildModuleGraphArtifact) -> &mut ModuleGraph {
-    artifact.get_module_graph_mut()
   }
 
   // TODO remove it after incremental rebuild cover all stage

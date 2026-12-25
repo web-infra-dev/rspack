@@ -111,25 +111,35 @@ impl InnerGraphParserPlugin {
     deferred_pure_checks_by_symbol: &[Vec<UsedByExportsDeferredPureCheck>],
     mut apply: impl FnMut(InnerGraphUsageOperation, Arc<UsedByExports>),
   ) {
+    let checks = |index: usize| {
+      deferred_pure_checks_by_symbol
+        .get(index)
+        .map_or(&[][..], Vec::as_slice)
+    };
     let mut non_terminal = state
       .symbols
       .iter()
       .enumerate()
       .filter_map(|(index, symbol)| symbol.graph.is_some().then_some(index))
-      .collect::<Vec<_>>();
+      .collect::<smallvec::SmallVec<[_; 8]>>();
     let mut processed = vec![HashSet::default(); state.symbols.len()];
     // Reuse a drained source set as the next propagation buffer.
     let mut new_set = HashSet::default();
 
     while !non_terminal.is_empty() {
-      non_terminal.retain(|&key| {
+      non_terminal.retain(|&mut key| {
         // Using enum to manipulate original is pretty hard, so I use an extra variable to
         // flagging the new set has changed to boolean `true`
         // you could refer https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/optimize/InnerGraph.js#L150
         let mut set_is_true = false;
         let mut is_terminal = true;
         let already_processed = &mut processed[key];
-        if matches!(state.symbols[key].graph, Some(InnerGraphMapValue::Set(_))) {
+        if let Some(InnerGraphMapValue::Set(names)) = &state.symbols[key].graph
+          && (names.is_empty()
+            || names
+              .iter()
+              .any(|name| matches!(name, InnerGraphMapSetValue::TopLevel(_))))
+        {
           let Some(InnerGraphMapValue::Set(mut names)) = state.symbols[key].graph.take() else {
             unreachable!("checked Set value before removing inner graph entry")
           };
@@ -143,7 +153,7 @@ impl InnerGraphParserPlugin {
                 if dep_symbol.index() == key {
                   continue;
                 }
-                if !deferred_pure_checks_by_symbol[dep_symbol.index()].is_empty() {
+                if !checks(dep_symbol.index()).is_empty() {
                   new_set.insert(InnerGraphMapSetValue::TopLevel(dep_symbol));
                 }
                 match state.symbols[dep_symbol.index()].graph.as_ref() {
@@ -218,7 +228,7 @@ impl InnerGraphParserPlugin {
       if symbol.usages.is_empty() {
         continue;
       }
-      let mut deferred_pure_checks = deferred_pure_checks_by_symbol[index].clone();
+      let mut deferred_pure_checks = checks(index).to_vec();
       let usage = symbol.graph.as_ref();
       let used_by_exports = if let Some(usage) = usage {
         match usage {
@@ -227,11 +237,7 @@ impl InnerGraphParserPlugin {
             for item in set {
               match item {
                 InnerGraphMapSetValue::TopLevel(dep_symbol) => {
-                  deferred_pure_checks.extend(
-                    deferred_pure_checks_by_symbol[dep_symbol.index()]
-                      .iter()
-                      .cloned(),
-                  );
+                  deferred_pure_checks.extend_from_slice(checks(dep_symbol.index()));
                 }
                 InnerGraphMapSetValue::Str(export_name) => {
                   finalized_set.insert(export_name.clone());
@@ -259,18 +265,19 @@ impl InnerGraphParserPlugin {
   pub fn finalize_dependency_usage(
     state: &mut InnerGraphState,
     dependencies: &mut [BoxDependency],
-    blocks: &mut [Option<Box<AsyncDependenciesBlock>>],
+    blocks: &mut [Box<AsyncDependenciesBlock>],
   ) {
     if !state.is_enabled() || state.symbols.iter().all(|symbol| symbol.usages.is_empty()) {
       return;
     }
 
-    let mut deferred_pure_checks_by_symbol = vec![Vec::new(); state.symbols.len()];
+    let mut deferred_pure_checks_by_symbol = Vec::new();
     if state
       .symbols
       .iter()
       .any(|symbol_data| !symbol_data.depend_on_pure.is_empty())
     {
+      deferred_pure_checks_by_symbol.resize_with(state.symbols.len(), Vec::new);
       let mut dep_by_span: HashMap<(u32, u32), (DependencyId, Atom)> = dependencies
         .iter()
         .filter_map(|dep| {
@@ -357,7 +364,7 @@ impl InnerGraphParserPlugin {
 
     if !import_dependency_usage.is_empty() {
       // Parser blocks are still flat here; nested blocks are assembled afterwards.
-      for block in blocks.iter_mut().flatten() {
+      for block in blocks {
         for dependency in block.dependencies_mut() {
           if let Some(used_by_exports) = import_dependency_usage.remove(dependency.id()) {
             if let Some(dependency) = dependency.downcast_mut::<ImportDependency>() {

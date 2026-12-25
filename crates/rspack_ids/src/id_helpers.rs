@@ -15,13 +15,14 @@ use rspack_core::{
   Chunk, ChunkByUkey, ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkKind,
   ChunkNamedIdArtifact, ChunkUkey, Compilation, CompilerId, DependencyLocation,
   ExportsInfoArtifact, ExternalModule, Module, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ModuleIdsArtifact, ModuleRef, SideEffectsStateArtifact, compare_runtime,
+  ModuleIdentifier, ModuleIdsArtifact, ModuleRef, SideEffectsStateArtifact,
+  chunk_graph_chunk::ChunkId, compare_runtime,
 };
 use rspack_error::{Result, error};
 use rspack_util::{
   comparators::{compare_ids, compare_numbers},
   concat_string,
-  identifier::make_paths_relative,
+  identifier::{make_paths_relative, push_make_paths_relative},
   number_hash::get_number_hash_combined,
 };
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -34,13 +35,13 @@ pub(crate) fn should_assign_module_id_without_chunk(module: &dyn Module) -> bool
   build_meta.is_css_module() || build_meta.need_id_in_concatenation()
 }
 
-#[allow(clippy::type_complexity)]
-#[allow(clippy::collapsible_else_if)]
-pub fn get_used_module_ids_and_modules_with_artifact(
+pub(crate) fn collect_used_module_ids_and_modules<T>(
   compilation: &Compilation,
   module_ids_artifact: &ModuleIdsArtifact,
-  filter: Option<Box<dyn Fn(&ModuleRef) -> bool>>,
-) -> (FxHashSet<String>, Vec<ModuleIdentifier>) {
+) -> (FxHashSet<T>, Vec<ModuleIdentifier>)
+where
+  T: Eq + Hash + for<'a> From<&'a str>,
+{
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let mut modules = vec![];
   let mut used_ids = FxHashSet::default();
@@ -55,19 +56,15 @@ pub fn get_used_module_ids_and_modules_with_artifact(
   compilation
     .get_module_graph()
     .modules()
-    .map(|(_, module)| module)
-    .filter(|m| m.need_id())
-    .for_each(|module| {
-      let module_id = ChunkGraph::get_module_id(module_ids_artifact, module.identifier());
+    .filter(|(_, module)| module.need_id())
+    .for_each(|(&id, module)| {
+      let module_id = ChunkGraph::get_module_id(module_ids_artifact, id);
       if let Some(module_id) = module_id {
-        used_ids.insert(module_id.to_string());
-      } else {
-        if filter.as_ref().is_none_or(|f| (f)(module))
-          && (chunk_graph.get_number_of_module_chunks(module.identifier()) != 0
-            || should_assign_module_id_without_chunk(module.as_ref()))
-        {
-          modules.push(module.identifier());
-        }
+        used_ids.insert(T::from(module_id.as_str()));
+      } else if chunk_graph.get_number_of_module_chunks(id) != 0
+        || should_assign_module_id_without_chunk(module.as_ref())
+      {
+        modules.push(id);
       }
     });
   (used_ids, modules)
@@ -163,6 +160,10 @@ pub fn get_long_module_name(short_name: &str, module: &ModuleRef, context: &str)
   let full_name = get_full_module_name(module, context);
 
   format!("{}?{}", short_name, get_hash(full_name, 4))
+}
+
+pub fn push_full_module_name(module: &ModuleRef, context: &str, out: &mut String) {
+  push_make_paths_relative(context, &module.identifier(), out);
 }
 
 pub fn get_full_module_name(module: &ModuleRef, context: &str) -> String {
@@ -300,6 +301,46 @@ pub(crate) fn compare_by_pre_order_index_or_id(
     .then_with(|| compare_ids(a_id, b_id))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreOrderIndexOrIdKey {
+  pre_order_index: Option<u32>,
+  identifier: ModuleIdentifier,
+}
+
+impl PreOrderIndexOrIdKey {
+  pub(crate) fn new(module_graph: &ModuleGraph, identifier: &ModuleIdentifier) -> Self {
+    Self {
+      pre_order_index: module_graph.get_pre_order_index(identifier),
+      identifier: *identifier,
+    }
+  }
+}
+
+impl PartialEq for PreOrderIndexOrIdKey {
+  fn eq(&self, other: &Self) -> bool {
+    self.cmp(other).is_eq()
+  }
+}
+
+impl Eq for PreOrderIndexOrIdKey {}
+
+impl PartialOrd for PreOrderIndexOrIdKey {
+  fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Ord for PreOrderIndexOrIdKey {
+  fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    compare_by_pre_order_index_or_id(
+      self.pre_order_index,
+      self.identifier.as_str(),
+      other.pre_order_index,
+      other.identifier.as_str(),
+    )
+  }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn get_short_chunk_name(
   chunk: &Chunk,
@@ -311,7 +352,7 @@ pub fn get_short_chunk_name(
   side_effects_state_artifact: &SideEffectsStateArtifact,
   named_chunk_ids_artifact: &ChunkNamedIdArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> String {
+) -> ChunkId {
   if let Some(name) = named_chunk_ids_artifact
     .chunk_short_names
     .get(&chunk.ukey())
@@ -351,15 +392,14 @@ pub fn get_short_chunk_name(
     .filter(|id| !id.is_empty())
     .join(delimiter);
 
-  shorten_long_string(chunk_name, delimiter)
+  shorten_long_string(chunk_name, delimiter).into()
 }
 
 pub fn shorten_long_string(string: String, delimiter: &str) -> String {
   if string.len() < 100 {
     string
   } else {
-    format!(
-      "{}{}{}",
+    concat_string!(
       &string[..(100 - 6 - delimiter.len())],
       delimiter,
       get_hash(&string, 6)
@@ -378,7 +418,7 @@ pub fn get_long_chunk_name(
   side_effects_state_artifact: &SideEffectsStateArtifact,
   named_chunk_ids_artifact: &ChunkNamedIdArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> String {
+) -> ChunkId {
   if let Some(name) = named_chunk_ids_artifact.chunk_long_names.get(&chunk.ukey()) {
     return name.clone();
   }
@@ -417,7 +457,7 @@ pub fn get_long_chunk_name(
     id_name_hints.join(delimiter)
   };
 
-  shorten_long_string(chunk_name, delimiter)
+  shorten_long_string(chunk_name, delimiter).into()
 }
 
 #[allow(clippy::too_many_arguments)]

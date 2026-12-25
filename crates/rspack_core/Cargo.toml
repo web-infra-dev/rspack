@@ -24,7 +24,6 @@ fixedbitset                = { workspace = true }
 futures                    = { workspace = true }
 hashlink                   = { workspace = true }
 heck                       = { workspace = true }
-hex                        = { workspace = true }
 indexmap                   = { workspace = true, features = ["rayon"] }
 indoc                      = { workspace = true }
 inventory                  = { workspace = true }
@@ -35,6 +34,8 @@ mime_guess                 = { workspace = true }
 napi                       = { workspace = true, optional = true }
 once_cell                  = { workspace = true }
 parking_lot                = { workspace = true }
+postcard                   = { workspace = true }
+qfilter                    = { workspace = true }
 rayon                      = { workspace = true }
 regex                      = { workspace = true }
 rkyv                       = { workspace = true, optional = true }

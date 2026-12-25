@@ -12,7 +12,7 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, Severity, TWithDiagnosticArray};
 use rspack_plugin_javascript::{RawMagicComment, try_extract_magic_comment_from_comments};
-use rspack_util::fx_hash::FxIndexMap;
+use rspack_util::{concat_string, fx_hash::FxIndexMap, sort::SortExt};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
@@ -172,7 +172,7 @@ impl ComposesOrderState {
 
   fn source_order(&self) -> Vec<(DependencyId, i32)> {
     let mut dependencies_in_source_order = self.dependencies_in_source_order.clone();
-    dependencies_in_source_order.sort_by_key(|(_, source_order)| *source_order);
+    dependencies_in_source_order.sort_insertion_by_key(|(_, source_order)| *source_order);
     let base_source_order = dependencies_in_source_order
       .first()
       .map_or_default(|(_, source_order)| *source_order);
@@ -1361,7 +1361,7 @@ impl<'context> CssModuleParser<'context> {
       let ident = match kind {
         LocalCssIdentKind::Ident => ident,
         LocalCssIdentKind::DashedIdent => {
-          format!("--{}", ident.strip_prefix("_--").unwrap_or(&ident))
+          concat_string!("--", ident.strip_prefix("_--").unwrap_or(&ident))
         }
       };
       let export_kind = match kind {

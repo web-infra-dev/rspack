@@ -1,7 +1,3 @@
-use rspack_cacheable::{
-  cacheable,
-  with::{AsRefStr, AsRefStrConverter},
-};
 use rspack_paths::Utf8Path;
 use rspack_swc_plugin_import::{ImportOptions, RawImportOptions};
 use serde::{Deserialize, Deserializer};
@@ -381,7 +377,6 @@ pub struct SwcLoaderJsOptions {
   detect_syntax: DetectSyntax,
 }
 
-#[cacheable(with=AsRefStr)]
 #[derive(Debug)]
 pub(crate) struct SwcCompilerOptionsWithAdditional {
   raw_options: String,
@@ -406,16 +401,6 @@ impl SwcCompilerOptionsWithAdditional {
       .as_ref()
       .map(|resolver| resolver.parse_for_resource(resource_path))
       .transpose()
-  }
-}
-
-impl AsRefStrConverter for SwcCompilerOptionsWithAdditional {
-  fn as_str(&self) -> &str {
-    &self.raw_options
-  }
-  fn from_str(s: &str) -> Self {
-    s.try_into()
-      .expect("failed to generate SwcCompilerOptionsWithAdditional")
   }
 }
 

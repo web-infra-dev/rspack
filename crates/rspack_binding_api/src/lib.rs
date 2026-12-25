@@ -119,8 +119,8 @@ use std::{
 use napi::{CallContext, bindgen_prelude::*};
 pub use raw_options::{CustomPluginBuilder, register_custom_plugin};
 use rspack_core::{
-  Compilation, CompilationId, CompilerId, CompilerPlatform, DependencyRef, EntryOptions,
-  ModuleIdentifier, Plugin, PluginExt,
+  Compilation, CompilationId, CompilerId, CompilerPlatform, DependencyRef, ModuleIdentifier,
+  Plugin, PluginExt,
 };
 use rspack_error::Diagnostic;
 use rspack_fs::{NativeFileSystem, NoopFileSystem, ReadableFileSystem, WritableFileSystem};
@@ -264,7 +264,7 @@ impl JsCompiler {
   #[allow(clippy::too_many_arguments)]
   #[napi(
     constructor,
-    ts_args_type = "compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: OutputFileSystemKind | ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers"
+    ts_args_type = "compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: OutputFileSystemKind | ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers, ownerThreadId: number"
   )]
   pub fn new(
     env: Env,
@@ -282,6 +282,7 @@ impl JsCompiler {
     raw_infrastructure_log_callback: Unknown<'static>,
     cache: Reference<JsCache>,
     js_helpers: JsHelpers<'_>,
+    owner_thread_id: u32,
   ) -> Result<Self> {
     tracing::info!(name:"rspack_version", version = rspack_workspace::rspack_pkg_version!());
 
@@ -334,7 +335,8 @@ impl JsCompiler {
       plugins.push(js_cleanup_plugin.boxed());
 
       for bp in builtin_plugins {
-        compiler_scoped_tsfn_manager.scope(|| bp.append_to(env, &mut this, &mut plugins))?;
+        compiler_scoped_tsfn_manager
+          .scope(|| bp.append_to(env, &mut this, owner_thread_id, &mut plugins))?;
       }
 
       let pnp = options.resolve.pnp.unwrap_or(false);

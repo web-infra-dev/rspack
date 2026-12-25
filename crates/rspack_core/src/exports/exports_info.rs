@@ -1,6 +1,5 @@
 use std::{hash::Hash, sync::atomic::Ordering::Relaxed};
 
-use rspack_cacheable::cacheable;
 use rspack_intern::Atom;
 use rustc_hash::FxHashSet;
 use serde::Serialize;
@@ -8,7 +7,6 @@ use serde::Serialize;
 use super::{ExportInfoData, NEXT_EXPORTS_INFO_UKEY, NamedExports};
 use crate::{ExportsInfoArtifact, RuntimeSpec};
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub struct ExportsInfo(u32);
 
@@ -53,7 +51,11 @@ impl Default for ExportsInfoData {
     Self {
       exports: NamedExports::default(),
       other_exports_info: ExportInfoData::new(id, None, None),
-      side_effects_only_info: ExportInfoData::new(id, Some("*side effects only*".into()), None),
+      side_effects_only_info: ExportInfoData::new(
+        id,
+        Some(ExportInfoData::SIDE_EFFECTS_ONLY_NAME.into()),
+        None,
+      ),
       id,
     }
   }

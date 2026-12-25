@@ -144,6 +144,10 @@ impl Source for CachedSource {
     }
 
     let chunks = self.get_or_init_chunks();
+    if let [chunk] = chunks {
+      return SourceValue::String(Cow::Borrowed(chunk));
+    }
+
     let mut string = String::with_capacity(self.size());
     if self.cache.is_ascii.get().is_none() {
       let mut is_ascii = true;

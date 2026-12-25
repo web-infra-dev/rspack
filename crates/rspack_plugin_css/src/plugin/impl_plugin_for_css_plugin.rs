@@ -24,11 +24,11 @@ use smol_str::SmolStr;
 
 use crate::{
   CssPlugin,
-  dependency::{CssImportDependencyTemplate, CssUrlDependencyTemplate},
+  dependency::{CssIcssImportDependency, CssImportDependencyTemplate, CssUrlDependencyTemplate},
   parser_and_generator::{
     CodeGenerationDataUnusedLocalIdent, CssParserAndGenerator, CssSourceBuilder,
   },
-  plugin::{CssModulesPluginHooks, CssModulesRenderSource, CssPluginInner},
+  plugin::{CssModulesPluginHooks, CssModulesRenderSource},
   runtime::CssLoadingRuntimeModule,
   utils::{
     AUTO_PUBLIC_PATH_MATCHER, append_css_export_type_key, css_dependency_meta,
@@ -301,16 +301,14 @@ async fn normal_module_factory_after_resolve(
   };
   // Use the same dependency metadata as the module hook when constructing
   // module identity.
-  let css_dependency_meta = css_dependency_meta(dependency.as_ref());
+  let (import, export_type) = css_dependency_meta(dependency.as_ref());
 
-  if css_dependency_meta.is_css_import_dependency {
-    let conditions_key =
-      css_module_render_conditions_identifier(css_dependency_meta.render_conditions.iter())
-        .unwrap_or_default();
-    if !conditions_key.is_empty() {
-      create_data.request.push_str("|css-render-conditions|");
-      create_data.request.push_str(&conditions_key);
-    }
+  if let Some(import) = import
+    && let Some(conditions_key) =
+      css_module_render_conditions_identifier(import.render_conditions())
+  {
+    create_data.request.push_str("|css-render-conditions|");
+    create_data.request.push_str(&conditions_key);
   }
 
   let configured_export_type = create_data
@@ -320,7 +318,7 @@ async fn normal_module_factory_after_resolve(
     .and_then(|options| options.export_type);
   // Match the module's effective export type for every incoming dependency so
   // unconditional CSS imports, compositions and JS imports share an instance.
-  if let Some(export_type) = css_dependency_meta.export_type.or(configured_export_type) {
+  if let Some(export_type) = export_type.or(configured_export_type) {
     append_css_export_type_key(create_data, export_type);
   }
 
@@ -338,10 +336,12 @@ async fn normal_module_factory_module(
     return Ok(());
   };
 
-  let css_dependency_meta = css_dependency_meta(dependency.as_ref());
-  if css_dependency_meta.render_conditions.is_empty()
-    && css_dependency_meta.export_type.is_none()
-    && !css_dependency_meta.is_css_dependency
+  let (import, export_type) = css_dependency_meta(dependency.as_ref());
+  if import.is_none()
+    && export_type.is_none()
+    && dependency
+      .downcast_ref::<CssIcssImportDependency>()
+      .is_none()
   {
     return Ok(());
   }
@@ -351,10 +351,11 @@ async fn normal_module_factory_module(
     .build_info_mut()
     .css
     .get_or_insert_with(|| Box::new(CssBuildInfo::default()));
-  css_build_info.inherited_render_conditions = css_dependency_meta.render_conditions;
+  css_build_info.inherited_render_conditions =
+    import.map_or_default(|dep| dep.render_conditions().cloned().collect());
   css_build_info.render_condition = CssModuleRenderCondition::default();
-  css_build_info.export_type = css_dependency_meta.export_type;
-  css_build_info.css_import_dependency = css_dependency_meta.is_css_import_dependency;
+  css_build_info.export_type = export_type;
+  css_build_info.css_import_dependency = import.is_some();
 
   Ok(())
 }

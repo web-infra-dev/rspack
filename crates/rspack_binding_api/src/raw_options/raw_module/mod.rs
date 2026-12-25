@@ -1,16 +1,11 @@
-use std::{
-  fmt::Formatter,
-  sync::{Arc, LazyLock},
-};
+use std::sync::Arc;
 
 use derive_more::Debug;
-use futures::future::BoxFuture;
 use napi::{
   Either,
   bindgen_prelude::{Buffer, Either3, FnArgs},
 };
 use napi_derive::napi;
-use regex::Regex;
 use rspack_core::{
   AssetGeneratorDataUrl, AssetGeneratorDataUrlOptions, AssetGeneratorOptions,
   AssetInlineGeneratorOptions, AssetParserDataUrl, AssetParserDataUrlOptions, AssetParserOptions,

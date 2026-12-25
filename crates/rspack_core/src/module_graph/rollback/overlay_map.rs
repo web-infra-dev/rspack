@@ -48,6 +48,13 @@ where
 {
   type Item = (&'a K, &'a V);
 
+  fn size_hint(&self) -> (usize, Option<usize>) {
+    match self {
+      Self::Base(iter) => iter.size_hint(),
+      Self::Combined { .. } => (0, None),
+    }
+  }
+
   fn next(&mut self) -> Option<Self::Item> {
     match self {
       Self::Base(iter) => iter.next(),

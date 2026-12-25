@@ -7,7 +7,7 @@ use rspack_sources::SourceMap;
 use tracing::{Instrument, info_span};
 
 use crate::{
-  LoaderMetadataList, ParseMeta,
+  LoaderMetadataList, ParseMeta, ResourceKind,
   content::{AdditionalData, Content, ResourceData},
   context::{LoaderContext, LoaderDependencies, State},
   loader::{Loader, LoaderItem},
@@ -180,7 +180,10 @@ fn create_loader_context<Context: Send>(
     && let Some(resource_path) = resource_data.path()
     && resource_path.is_absolute()
   {
-    dependencies.file.insert(resource_path.into());
+    dependencies.file.insert(match resource_data.kind() {
+      ResourceKind::File(file) => file.path().clone(),
+      _ => resource_path.into(),
+    });
   }
 
   LoaderContext {
@@ -203,30 +206,37 @@ fn create_loader_context<Context: Send>(
   }
 }
 
+pub fn create_loader_items<C: Send>(
+  loaders: &[Arc<dyn Loader<C>>],
+  loader_metadata: Option<&LoaderMetadataList>,
+) -> Vec<LoaderItem<C>> {
+  if let Some(metadata) = loader_metadata {
+    assert_eq!(
+      loaders.len(),
+      metadata.len(),
+      "loader metadata must stay aligned with loaders"
+    );
+  }
+  loaders
+    .iter()
+    .enumerate()
+    .map(|(i, loader)| {
+      LoaderItem::new(
+        loader.clone(),
+        loader_metadata.and_then(|metadata| metadata[i].clone()),
+      )
+    })
+    .collect()
+}
+
 #[tracing::instrument("LoaderRunner:run_loaders", skip_all, level = "trace")]
 pub async fn run_loaders<Context: Send>(
-  loaders: Vec<Arc<dyn Loader<Context>>>,
-  loader_metadata: Option<LoaderMetadataList>,
+  loaders: Vec<LoaderItem<Context>>,
   resource_data: Arc<ResourceData>,
   plugin: Option<Arc<dyn LoaderRunnerPlugin<Context = Context>>>,
   context: Context,
   fs: Arc<dyn ReadableFileSystem>,
 ) -> (LoaderResult<Context>, Option<Error>) {
-  if let Some(loader_metadata) = &loader_metadata {
-    assert_eq!(
-      loaders.len(),
-      loader_metadata.len(),
-      "loader metadata must stay aligned with loaders"
-    );
-  }
-  let mut loader_metadata = loader_metadata.map(|metadata| metadata.into_vec().into_iter());
-  let loaders = loaders
-    .into_iter()
-    .map(|loader| {
-      let metadata = loader_metadata.as_mut().and_then(Iterator::next).flatten();
-      LoaderItem::new(loader, metadata)
-    })
-    .collect::<Vec<LoaderItem<Context>>>();
   let mut cx = create_loader_context(loaders, resource_data, plugin, context);
   let result = run_loaders_impl(&mut cx, fs).await;
   (LoaderResult::new(cx), result.err())
@@ -335,12 +345,11 @@ impl<Context: Send> LoaderResult<Context> {
 mod test {
   use std::{borrow::Cow, cell::RefCell, sync::Arc};
 
-  use rspack_cacheable::{cacheable, cacheable_dyn};
   use rspack_error::{Diagnostic, Result};
   use rspack_fs::{NativeFileSystem, ReadableFileSystem};
   use rspack_sources::SourceMap;
 
-  use super::{Loader, LoaderContext, ResourceData, run_loaders};
+  use super::{Loader, LoaderContext, ResourceData, create_loader_items, run_loaders};
   use crate::{AdditionalData, LoaderDependencies, content::Content, plugin::LoaderRunnerPlugin};
 
   struct TestContentPlugin;
@@ -370,10 +379,8 @@ mod test {
       static IDENTS: RefCell<Vec<String>> = RefCell::default();
     }
 
-    #[cacheable]
     struct Pitching;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Pitching {
       fn request(&self) -> Cow<'_, str> {
@@ -386,10 +393,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Pitching2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Pitching2 {
       fn request(&self) -> Cow<'_, str> {
@@ -402,10 +407,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Normal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
       fn request(&self) -> Cow<'_, str> {
@@ -418,10 +421,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Normal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
       fn request(&self) -> Cow<'_, str> {
@@ -434,10 +435,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct PitchNormalBase;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormalBase {
       fn request(&self) -> Cow<'_, str> {
@@ -455,10 +454,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct PitchNormal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal {
       fn request(&self) -> Cow<'_, str> {
@@ -477,10 +474,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct PitchNormal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal2 {
       fn request(&self) -> Cow<'_, str> {
@@ -511,8 +506,7 @@ mod test {
     // Ignore error: Final loader didn't return a Buffer or String
     assert!(
       run_loaders(
-        vec![p1, p2, c1, c2],
-        None,
+        create_loader_items(&[p1, p2, c1, c2], None),
         rs.clone(),
         Some(Arc::new(TestContentPlugin)),
         (),
@@ -532,8 +526,7 @@ mod test {
     // Ignore error: Final loader didn't return a Buffer or String
     assert!(
       run_loaders(
-        vec![p1, p2, p3],
-        None,
+        create_loader_items(&[p1, p2, p3], None),
         rs.clone(),
         Some(Arc::new(TestContentPlugin)),
         (),
@@ -559,10 +552,8 @@ mod test {
 
   #[tokio::test]
   async fn should_able_to_consume_additional_data() {
-    #[cacheable]
     struct Normal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
       fn request(&self) -> Cow<'_, str> {
@@ -582,10 +573,8 @@ mod test {
       }
     }
 
-    #[cacheable]
     struct Normal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
       fn request(&self) -> Cow<'_, str> {
@@ -606,8 +595,10 @@ mod test {
 
     assert!(
       run_loaders(
-        vec![Arc::new(Normal) as Arc<dyn Loader>, Arc::new(Normal2)],
-        None,
+        create_loader_items(
+          &[Arc::new(Normal) as Arc<dyn Loader>, Arc::new(Normal2)],
+          None
+        ),
         rs,
         Some(Arc::new(TestContentPlugin)),
         (),
@@ -621,10 +612,8 @@ mod test {
 
   #[tokio::test]
   async fn should_override_data_if_finish_with_is_not_called() {
-    #[cacheable]
     struct Normal;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
       fn request(&self) -> Cow<'_, str> {
@@ -642,10 +631,8 @@ mod test {
       "/rspack/main.js?abc=123#efg".to_owned(),
     ));
 
-    #[cacheable]
     struct Normal2;
 
-    #[cacheable_dyn]
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
       fn request(&self) -> Cow<'_, str> {
@@ -664,8 +651,7 @@ mod test {
     // Ignore error: Final loader didn't return a Buffer or String
     assert!(
       run_loaders(
-        vec![Arc::new(Normal2), Arc::new(Normal)],
-        None,
+        create_loader_items(&[Arc::new(Normal2), Arc::new(Normal)], None),
         rs,
         Some(Arc::new(TestContentPlugin)),
         (),

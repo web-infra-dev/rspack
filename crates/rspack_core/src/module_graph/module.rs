@@ -1,10 +1,16 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, fmt::Write as _, sync::Arc};
 
-use rspack_cacheable::{cacheable, with::Unsupported};
+use rspack_cacheable::{
+  cacheable,
+  with::{AsPreset, Unsupported},
+};
+use rspack_util::concat_string;
 use rustc_hash::FxHashSet;
+use smol_str::SmolStr;
 
 use crate::{
-  Compilation, DependencyId, ModuleGraph, ModuleGraphConnectionId, ModuleIdentifier, ModuleIssuer,
+  Compilation, ConcatenationBailout, DependencyId, DependencyLocation, ModuleGraph,
+  ModuleGraphConnectionId, ModuleIdentifier, ModuleIssuer,
 };
 
 /// A compilation-specific diagnostic produced during seal, outside the module build cache.
@@ -22,14 +28,20 @@ pub trait OptimizationBailoutReason: std::fmt::Debug + Send + Sync {
 pub enum OptimizationBailoutItem {
   Message(String),
   SideEffects {
-    node_type: String,
-    loc: String,
-    short_id: String,
+    #[cacheable(with=AsPreset)]
+    node_type: SmolStr,
+    loc: DependencyLocation,
+    short_id: Box<str>,
   },
   Deferred {
     module: ModuleIdentifier,
     #[cacheable(with=Unsupported)]
     reason: Arc<dyn OptimizationBailoutReason>,
+  },
+  Concatenation {
+    module: ModuleIdentifier,
+    #[cacheable(with=Unsupported)]
+    reason: ConcatenationBailout,
   },
 }
 
@@ -37,14 +49,31 @@ impl OptimizationBailoutItem {
   pub fn message(&self, graph: &ModuleGraph, compilation: &Compilation) -> Cow<'_, str> {
     match self {
       Self::Message(message) => Cow::Borrowed(message),
+      Self::Concatenation { module, reason } => Cow::Owned(concat_string!(
+        "ModuleConcatenation bailout: ",
+        reason.detail(*module, compilation)
+      )),
       Self::Deferred { module, reason } => Cow::Owned(reason.message(*module, graph, compilation)),
       Self::SideEffects {
         node_type,
         loc,
         short_id,
-      } => Cow::Owned(format!(
-        "{node_type} with side_effects in source code at {short_id}:{loc}"
-      )),
+      } => {
+        const REASON: &str = " with side_effects in source code at ";
+        // Locations took 6–12 bytes in the React Dashboard benchmark.
+        // Reserve a few extra bytes for longer ranges.
+        const LOCATION_HINT: usize = 16;
+
+        let mut message = String::with_capacity(
+          node_type.len() + REASON.len() + short_id.len() + 1 + LOCATION_HINT,
+        );
+        message.push_str(node_type);
+        message.push_str(REASON);
+        message.push_str(short_id);
+        message.push(':');
+        write!(message, "{loc}").expect("infallible write to String");
+        Cow::Owned(message)
+      }
     }
   }
 }

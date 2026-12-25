@@ -213,7 +213,9 @@ impl HtmlTemplate {
           .expect("failed to add template function `renderTag`");
 
         dj.add_with_option(self.url.clone(), content.clone())
-          .expect("failed to add template");
+          .to_rspack_result_with_message(|e| {
+            format!("HtmlRspackPlugin: failed to parse template from string: {e}")
+          })?;
 
         dj.render(&self.url, parameters)
           .to_rspack_result_with_message(|e| {

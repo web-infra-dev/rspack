@@ -1,18 +1,15 @@
-use std::borrow::Cow;
-
 use asset_exports_dependency::AssetExportsDependency;
 use rayon::prelude::*;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AssetBuildInfo, AssetGeneratorDataUrl, AssetGeneratorDataUrlFnCtx, AssetGeneratorImportMode,
   AssetInfo, AssetParserDataUrl, BoxDependency, BuildMetaDefaultObject, BuildMetaExportsType,
   ChunkGraph, ChunkUkey, CodeGenerationDataAssetInfo, CodeGenerationDataFilename,
   CodeGenerationDataPreservedAssetImport, CodeGenerationDataUrl,
   CodeGenerationPublicPathAutoReplace, Compilation, CompilationRenderManifest, CompilerOptions,
-  DependencyType, Filename, GenerateContext, GeneratorOptions, JavascriptParserUrl,
-  ManifestAssetType, Module, ModuleArgument, ModuleGraph, NAMESPACE_OBJECT_EXPORT, NormalModule,
-  ParseContext, ParserAndGenerator, ParserOptions, PathData, Plugin, PublicPath,
-  RenderManifestEntry, ResourceData, RuntimeGlobals, RuntimeSpec, SourceType,
+  ConcatenationBailout, DependencyType, Filename, GenerateContext, GeneratorOptions,
+  JavascriptParserUrl, ManifestAssetType, Module, ModuleArgument, ModuleGraph,
+  NAMESPACE_OBJECT_EXPORT, NormalModule, ParseContext, ParserAndGenerator, ParserOptions, PathData,
+  Plugin, PublicPath, RenderManifestEntry, ResourceData, RuntimeGlobals, RuntimeSpec, SourceType,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, error};
@@ -60,7 +57,6 @@ fn asset_import_binding(module: &dyn Module, compilation: &Compilation) -> Strin
   let digest = digest.encoded();
   format!("__rspack_asset_{digest}")
 }
-#[cacheable]
 #[derive(Debug, Clone)]
 enum DataUrlOptions {
   Inline(bool),
@@ -69,7 +65,6 @@ enum DataUrlOptions {
   Auto(Option<AssetParserDataUrl>),
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct AssetParserAndGenerator {
   emit: bool,
@@ -327,7 +322,6 @@ impl AssetParserAndGenerator {
 // Webpack's default parser.dataUrlCondition.maxSize
 const DEFAULT_MAX_SIZE: f64 = 8096.0;
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for AssetParserAndGenerator {
   fn source_types(&self, module: &dyn Module, module_graph: &ModuleGraph) -> &[SourceType] {
@@ -629,12 +623,13 @@ impl ParserAndGenerator for AssetParserAndGenerator {
               original_filename
             )))
           } else {
-            Some(format!(
-              r#"{} + "{}""#,
+            Some(concat_string!(
               generate_context
                 .runtime_template
                 .render_runtime_globals(&RuntimeGlobals::PUBLIC_PATH),
-              original_filename
+              " + \"",
+              original_filename,
+              "\""
             ))
           };
 
@@ -735,8 +730,13 @@ impl ParserAndGenerator for AssetParserAndGenerator {
           let supports_const = compilation.options.output.environment.supports_const();
           let declaration_kind = if supports_const { "const" } else { "var" };
           Ok(
-            RawStringSource::from(format!(
-              r#"{declaration_kind} {NAMESPACE_OBJECT_EXPORT} = {exported_content};"#
+            RawStringSource::from(concat_string!(
+              declaration_kind,
+              " ",
+              NAMESPACE_OBJECT_EXPORT,
+              " = ",
+              exported_content,
+              ";"
             ))
             .boxed(),
           )
@@ -805,7 +805,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
     _module: &dyn rspack_core::Module,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     None
   }
 

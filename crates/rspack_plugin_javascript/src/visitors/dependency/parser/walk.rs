@@ -8,7 +8,7 @@ use swc_next_ecma_ast::*;
 
 use super::{
   AllowedMemberTypes, CallHooksName, ExpressionExpressionInfo, JavascriptParser,
-  MemberExpressionInfo, PatRef, RootName, TopLevelScope,
+  MemberExpressionInfo, PatRef, RootName, StatementPath, TopLevelScope,
   estree::{
     ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
     formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
@@ -246,9 +246,10 @@ impl<'parser> JavascriptParser<'parser> {
           // This is a bit different with webpack, so we can easily implement is_statement_level_expression
           // we didn't use pre_statement here like usual, this is referenced from walk_sequence_expression, which did the similar
           let old = parser.statement_path.pop().expect("should in statement");
-          parser
-            .statement_path
-            .push(stmt.expression(parser.ast.ast).span(parser.ast.ast).into());
+          parser.statement_path.push(StatementPath {
+            span: stmt.expression(parser.ast.ast).span(parser.ast.ast),
+            start: old.start,
+          });
           parser.walk_expression_statement(stmt);
           parser.statement_path.pop();
           parser.statement_path.push(old);
@@ -281,9 +282,11 @@ impl<'parser> JavascriptParser<'parser> {
   fn walk_with_statement(&mut self, stmt: WithStatement) {
     self.in_block_scope(true, |this| {
       this.walk_expression(stmt.object(this.ast.ast));
+      let old_in_with = std::mem::replace(&mut this.in_with, true);
       this.in_semantic_scope(stmt.node_id(), |this| {
         this.walk_nested_statement(stmt.body(this.ast.ast));
       });
+      this.in_with = old_in_with;
     });
   }
 
@@ -934,6 +937,11 @@ impl<'parser> JavascriptParser<'parser> {
   fn walk_unary_expression(&mut self, expr: UnaryExpression) {
     let ast = self.ast.ast;
     let argument = expr.argument(ast);
+    if expr.operator(ast) == UnaryOperator::Delete
+      && let Some(member) = argument.as_member_expression(ast)
+    {
+      return self.walk_member_write_target(member);
+    }
     let drive = self.plugin_drive();
     if expr.operator(ast) == UnaryOperator::Typeof
       && let Some(expr_info) =
@@ -985,7 +993,11 @@ impl<'parser> JavascriptParser<'parser> {
     {
       let prev = self.prev_statement;
       for expression in ast.nodes(expressions) {
-        self.statement_path.push(expression.span(ast).into());
+        // Only the first expression can be at the start of the statement.
+        self.statement_path.push(StatementPath {
+          span: expression.span(ast),
+          start: old.start,
+        });
         self.walk_expression(expression);
         self.prev_statement = self.statement_path.pop();
       }
@@ -1308,6 +1320,13 @@ impl<'parser> JavascriptParser<'parser> {
     }
   }
 
+  fn walk_member_write_target(&mut self, member: MemberExpression) {
+    // The object and computed key may contain other member reads.
+    let previous = self.member_write_target.replace(member.span(self.ast.ast));
+    self.walk_member_expression(member);
+    self.member_write_target = previous;
+  }
+
   fn walk_member_expression(&mut self, expr: MemberExpression) {
     let ast = self.ast.ast;
     let drive = self.plugin_drive();
@@ -1544,8 +1563,11 @@ impl<'parser> JavascriptParser<'parser> {
       this.pre_walk_statements(statements);
       this.prev_statement = prev;
       this.block_pre_walk_statements(statements);
-      this.prev_statement = prev;
+      // A directive is not in `statements`, but it precedes the first one.
+      let directive = ast.nodes(body.directives(ast)).last();
+      this.prev_statement = directive.map(|it| it.span(ast).into()).or(prev);
       this.walk_statements(statements);
+      this.prev_statement = prev;
     });
   }
 
@@ -2322,7 +2344,7 @@ impl<'parser> JavascriptParser<'parser> {
       SimpleAssignmentTargetData::IdentifierReference(identifier) => {
         self.walk_identifier(identifier);
       }
-      SimpleAssignmentTargetData::MemberExpression(member) => self.walk_member_expression(member),
+      SimpleAssignmentTargetData::MemberExpression(member) => self.walk_member_write_target(member),
       SimpleAssignmentTargetData::TsAsExpression(expression) => {
         self.walk_expression(expression.expression(ast));
       }

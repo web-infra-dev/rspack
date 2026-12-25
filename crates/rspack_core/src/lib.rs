@@ -35,9 +35,9 @@ pub use concatenation_backend::*;
 pub mod diagnostics;
 pub mod incremental;
 pub use dependencies_block::{
-  AsyncDependenciesBlock, AsyncDependenciesBlockIdentifier, AsyncDependenciesBlockIdentifierMap,
-  AsyncDependenciesBlockIdentifierSet, AsyncDependenciesBlockRef, DependenciesBlock,
-  DependenciesBlockData, DependencyIds,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, AsyncDependenciesBlockIdMap,
+  AsyncDependenciesBlockIdSet, AsyncDependenciesBlockIds, AsyncDependenciesBlockIndex,
+  AsyncDependenciesBlockRef, DependenciesBlock, DependenciesBlockData, DependencyIds,
 };
 mod fake_namespace_object;
 pub use fake_namespace_object::*;
@@ -191,7 +191,6 @@ impl From<&ModuleType> for SourceType {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ModuleType {
   Json,
@@ -216,7 +215,7 @@ pub enum ModuleType {
   ConsumeShared,
   ShareContainerShared,
   SelfReference,
-  Custom(#[cacheable(with=AsPreset)] Ustr),
+  Custom(Ustr),
 }
 
 impl ModuleType {

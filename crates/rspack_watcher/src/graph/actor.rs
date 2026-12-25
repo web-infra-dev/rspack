@@ -1,24 +1,29 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
+  dir_attach::probe_dir_metadata,
   engine::WatcherEngine,
-  event_source::{OsEvent, WatchEventSource, native::NativeEventSource},
   messages::{EngineMsg, WeakEngineTx},
-  scan_pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest},
   time_info::collect_time_info_draft,
   types::{DirId, ScanOutcome},
 };
 use crate::{
-  FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE, executor::Executor,
-  ignored::IgnoredMatcher, scan::ScanMode,
+  FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
+  event_source::{NativeEventSource, OsEvent, WatchEventSource, poll::PollEventSource},
+  executor::Executor,
+  ignored::IgnoredMatcher,
+  scan::{
+    ScanMode,
+    pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest},
+  },
 };
 
 pub(crate) fn spawn_engine_thread(
-  _options: &FsWatcherOptions,
+  options: &FsWatcherOptions,
   ignored: Arc<IgnoredMatcher>,
   mut executor: Executor,
   engine_tx: WeakEngineTx,
@@ -26,12 +31,20 @@ pub(crate) fn spawn_engine_thread(
   resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   closed_tx: watch::Sender<bool>,
 ) -> std::thread::JoinHandle<()> {
-  let follow_symlinks = _options.follow_symlinks;
-  let sink_tx = engine_tx.clone();
-  let sink = Arc::new(move |ev: OsEvent| {
-    sink_tx.send(EngineMsg::Os(ev));
-  });
-  let event_source: Box<dyn WatchEventSource> = Box::new(NativeEventSource::new(sink));
+  let follow_symlinks = options.follow_symlinks;
+  let event_source: Box<dyn WatchEventSource> = match options.poll_interval.filter(|&ms| ms > 0) {
+    Some(interval_ms) => Box::new(PollEventSource::new(
+      Duration::from_millis(u64::from(interval_ms)),
+      engine_tx.clone(),
+    )),
+    None => {
+      let sink_tx = engine_tx.clone();
+      let sink = Arc::new(move |ev: OsEvent| {
+        sink_tx.send(EngineMsg::Os(ev));
+      });
+      Box::new(NativeEventSource::new(sink))
+    }
+  };
 
   std::thread::Builder::new()
     .name("rspack-fs-watcher".to_string())
@@ -138,10 +151,13 @@ async fn dispatch_message(
     }
     EngineMsg::WatchBatchDone {
       batch_id,
+      rebinds,
+      hop_updates,
       ignored_demote_paths,
       done,
     } => {
-      let events = engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
+      let events =
+        engine.on_watch_batch_done(batch_id, rebinds, hop_updates, ignored_demote_paths, done);
       if let Some((pending_id, aggregate_handler, event_handler)) = pending_handlers.take() {
         if pending_id == batch_id {
           commit_watch_batch(engine, executor, aggregate_handler, event_handler, events).await;
@@ -179,10 +195,13 @@ pub(crate) fn handle_runtime_msg(
     }
     EngineMsg::WatchBatchDone {
       batch_id,
+      rebinds,
+      hop_updates,
       ignored_demote_paths,
       done,
     } => {
-      let events = engine.on_watch_batch_done(batch_id, ignored_demote_paths, done);
+      let events =
+        engine.on_watch_batch_done(batch_id, rebinds, hop_updates, ignored_demote_paths, done);
       engine.emit_resolved_if_any(events);
       engine.flush_deferred_batch_scans();
       if let Err(errs) = engine.event_source.flush_plan() {
@@ -248,8 +267,16 @@ pub(crate) fn handle_runtime_msg(
         }
       }
     }
-    // Logical rebinding lands in Milestone 2 (PR 6); polling lands in Milestone 3 (PR 9).
-    EngineMsg::LogicalRebindDone { .. } | EngineMsg::PollTick { .. } => {}
+    EngineMsg::PollTick { dir_id } => {
+      if !engine.closed
+        && engine
+          .dirs
+          .get(dir_id)
+          .is_some_and(|dw| dw.exists && dw.os_watch.is_some())
+      {
+        engine.schedule_scan(dir_id, ScanMode::Incremental);
+      }
+    }
     #[cfg(feature = "testing")]
     EngineMsg::Inspect(inspector) => inspector(engine),
     #[cfg(feature = "testing")]
@@ -296,7 +323,20 @@ async fn handle_control_op(
       close_engine(engine, executor).await;
       close_dones.push(done);
     }
-    _ => {}
+    EngineMsg::TriggerInjected { .. }
+    | EngineMsg::CollectTimeInfo { .. }
+    | EngineMsg::IndexSizes { .. }
+    | EngineMsg::Os(_)
+    | EngineMsg::WatchItemReady { .. }
+    | EngineMsg::WatchBatchDone { .. }
+    | EngineMsg::InjectedResolved { .. }
+    | EngineMsg::EntryStatCompleted(_)
+    | EngineMsg::DirSelfRemoved { .. }
+    | EngineMsg::ScanCompleted(_)
+    | EngineMsg::ParentChecked { .. }
+    | EngineMsg::PollTick { .. } => {}
+    #[cfg(feature = "testing")]
+    EngineMsg::Inspect(_) | EngineMsg::InspectMut(_) => {}
   }
 }
 
@@ -365,7 +405,7 @@ fn handle_os_event(
           if engine.ignored.is_async() {
             let ignored = Arc::clone(&engine.ignored);
             let tx = engine.engine_tx.clone();
-            tokio::spawn(async move {
+            super::spawn_detached(async move {
               let _ = ignored.is_ignored(dir_path.as_str()).await;
               tx.send(EngineMsg::DirSelfRemoved { dir_id });
             });
@@ -375,8 +415,14 @@ fn handle_os_event(
         } else if kind == crate::FsEventKind::Change {
           let notify_dir = dw.exists && dw.nested_watching;
           if notify_dir {
-            if let Some(m) = crate::time::disk_mtime(&dir_path) {
-              crate::time::mtime_accuracy(m);
+            // A stale metadata event can arrive before the removal is processed.
+            let mtime = match probe_dir_metadata(&dir_path) {
+              Ok(None) => return,
+              Ok(Some(meta)) => crate::time::metadata_mtime(&meta),
+              Err(_) => None,
+            };
+            if let Some(mtime) = mtime {
+              crate::time::mtime_accuracy(mtime);
             }
             dw.scan.record_live_update(&dir_path);
             engine
@@ -413,6 +459,14 @@ fn handle_os_event(
         engine.enter_absent_state(dir_id, false);
       }
       flush_and_dispatch(engine, on_error);
+    }
+    OsEvent::PathInvalidated(path) => {
+      engine.event_source.invalidate_watch_path(&path);
+    }
+    OsEvent::RescanDirs(dir_ids) => {
+      for dir_id in dir_ids {
+        engine.schedule_scan(dir_id, ScanMode::Incremental);
+      }
     }
     OsEvent::RescanAll => {
       let dir_ids: Vec<DirId> = engine.dirs.keys().collect();
@@ -452,6 +506,7 @@ fn handle_dir_self_removed(
     if let Some(old_os_id) = dw.os_watch.take() {
       engine.event_source.release(old_os_id);
     }
+    engine.event_source.invalidate_watch_path(&dir_path);
     let new_os_id = engine.event_source.acquire(dir_id, dir_path);
     dw.os_watch = Some(new_os_id);
     for rec in dw.files.values_mut() {
@@ -501,6 +556,13 @@ fn handle_entry_stat_completed(
     if let Some(dw) = engine.dirs.get_mut(dir_id) {
       dw.set_missing(&completed.entry_path, false, &mut events, &mut effects);
     }
+    if completed.flags.suppress_dir_events {
+      events.retain(|ev| !matches!(ev, super::types::DirEvent::DirChanged { .. }));
+    }
+    engine.dispatch_queue.extend(std::mem::take(&mut events));
+    engine.apply_effects(std::mem::take(&mut effects));
+    let resolved = engine.drain_dispatch();
+    engine.emit_resolved_if_any(resolved);
   }
   if let Some(dw) = engine.dirs.get_mut(dir_id) {
     dw.apply_live_stat(
@@ -604,6 +666,24 @@ pub(crate) fn handle_scan_completed(
   let mut events = Vec::new();
   let mut effects = Vec::new();
   let mut recovered_on_scan = false;
+  let mut scan_succeeded = false;
+  let has_unreadable_entries = matches!(
+    &completed.outcome,
+    ScanOutcome::Entries { entries, .. }
+      if entries
+        .iter()
+        .any(|item| matches!(item.kind, super::types::ScannedItemKind::Unreadable))
+  );
+  let was_unreadable = if matches!(completed.outcome, ScanOutcome::Entries { .. }) {
+    if has_unreadable_entries {
+      engine.set_dir_unreadable(dir_id, true);
+      false
+    } else {
+      engine.set_dir_unreadable(dir_id, false)
+    }
+  } else {
+    false
+  };
   if let Some(dw) = engine.dirs.get_mut(dir_id) {
     let was_exists = dw.exists;
     match completed.outcome {
@@ -612,11 +692,13 @@ pub(crate) fn handle_scan_completed(
         dw.on_scan_unreadable(completed.mode, gone, &mut events, &mut effects);
       }
       ScanOutcome::Entries { dir_mtime, entries } => {
+        scan_succeeded = true;
         dw.apply_scan_entries(
           completed.mode,
           dir_mtime,
           entries,
           engine.follow_symlinks,
+          was_unreadable,
           &mut events,
           &mut effects,
         );
@@ -635,6 +717,12 @@ pub(crate) fn handle_scan_completed(
   }
   engine.dispatch_queue.extend(events);
   engine.apply_effects(effects);
+  if scan_succeeded
+    && !engine.unreadable_dirs.is_empty()
+    && let Some(dir_path) = engine.dirs.get(dir_id).map(|dw| dw.path.clone())
+  {
+    engine.recover_unreadable_children(&dir_path);
+  }
   flush_and_dispatch(engine, on_error);
 
   let restart = engine
@@ -677,10 +765,7 @@ async fn commit_watch_batch(
   if let Err(errs) = engine.event_source.flush_plan()
     && let Some(err) = first_external_watch_error(engine, errs)
   {
-    engine.deferred_batch_scans = None;
     aggregate_handler.on_error(err);
-    engine.flush_waiting_watch_dones();
-    return;
   }
   executor
     .wait_for_execute(aggregate_handler, event_handler)

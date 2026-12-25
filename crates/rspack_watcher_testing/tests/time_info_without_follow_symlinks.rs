@@ -55,6 +55,7 @@ async fn snapshot_with_file(
 
 #[tokio::test]
 async fn a_file_subscription_only_exports_the_registered_file() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
     .path()
@@ -82,6 +83,7 @@ async fn a_file_subscription_only_exports_the_registered_file() {
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn a_file_registered_through_a_directory_link_keeps_its_logical_path() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
     .path()
@@ -106,6 +108,7 @@ async fn a_file_registered_through_a_directory_link_keeps_its_logical_path() {
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn an_initial_context_scan_records_a_directory_link_as_a_file() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
     .path()
@@ -131,6 +134,7 @@ async fn an_initial_context_scan_records_a_directory_link_as_a_file() {
 
 #[tokio::test]
 async fn removing_a_context_subdirectory_forgets_its_scanned_and_live_members() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
     .path()
@@ -209,6 +213,7 @@ async fn removing_a_context_subdirectory_forgets_its_scanned_and_live_members() 
 
 #[tokio::test]
 async fn promoting_context_members_during_a_snapshot_keeps_their_timestamps() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
     .path()
@@ -271,6 +276,7 @@ async fn promoting_context_members_during_a_snapshot_keeps_their_timestamps() {
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn an_explicit_directory_link_keeps_its_file_time_after_its_parent_unsubscribes() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
     .path()

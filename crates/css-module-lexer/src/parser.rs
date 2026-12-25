@@ -189,7 +189,7 @@ pub(crate) struct BlockItemCandidates {
   retain_next_atom: bool,
   retain_current_atom: bool,
   preserve_next_ident: bool,
-  pub(crate) flat_probe_start: Option<Pos>,
+  pub(crate) flat_probe_blocked_until: Pos,
 }
 
 impl BlockItemCandidates {
@@ -207,7 +207,7 @@ impl BlockItemCandidates {
       retain_next_atom: true,
       retain_current_atom: true,
       preserve_next_ident: false,
-      flat_probe_start: None,
+      flat_probe_blocked_until: 0,
     }
   }
 

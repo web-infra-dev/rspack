@@ -294,7 +294,7 @@ export declare class JsCompilation {
 }
 
 export declare class JsCompiler {
-  constructor(compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: OutputFileSystemKind | ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers)
+  constructor(compilerPath: string, options: RawOptions, builtinPlugins: BuiltinPlugin[], registerJsTaps: RegisterJsTaps, outputFilesystem: OutputFileSystemKind | ThreadsafeNodeFS, intermediateFilesystem: ThreadsafeNodeFS | undefined | null, inputFilesystem: ThreadsafeNodeFS | undefined | null, resolverFactoryReference: JsResolverFactory, unsafeFastDrop: boolean, platform: RawCompilerPlatform, infrastructureLogCallback: (logs: JsLog[]) => void, cache: JsCache, jsHelpers: JsHelpers, ownerThreadId: number)
   setNonSkippableRegisters(kinds: Array<RegisterJsTapKind>): void
   /** Build with the given option passed to the constructor */
   build(callback: (err: null | Error) => void): void
@@ -486,6 +486,13 @@ export type JsVirtualFileStore = VirtualFileStore
 
 export interface AssetInfoRelated {
   sourceMap?: string | null
+}
+
+export interface AssetTimestamps {
+  /** Last access time in milliseconds since the Unix epoch. */
+  atime: number
+  /** Last modification time in milliseconds since the Unix epoch. */
+  mtime: number
 }
 
 export declare function async(path: string, request: string): Promise<ResolveResult>
@@ -1637,6 +1644,9 @@ export interface JsTap {
   stage: number
 }
 
+export type JsTask =
+  | { type: 'Loader'; request: JsLoaderRunRequest }
+
 export interface JsVirtualFile {
   path: string
   content: string
@@ -1666,6 +1676,10 @@ export interface KnownAssetInfo {
   sourceFilename?: string
   /** when asset was created from a source file (potentially transformed), it should be flagged as copied */
   copied?: boolean
+  /** Permissions to apply to the emitted file. */
+  mode?: number
+  /** Access and modification times to apply to the emitted file. */
+  timestamps?: AssetTimestamps
   /**
    * size in bytes, only set after asset has been emitted
    * when asset is only used for development and doesn't count towards user-facing assets
@@ -2907,6 +2921,7 @@ export interface RawModuleFederationRuntimeExperimentsOptions {
 
 export interface RawModuleFederationRuntimePluginOptions {
   entryRuntime?: string | undefined
+  removeUnusedRuntime?: boolean | RegExp
   experiments?: RawModuleFederationRuntimeExperimentsOptions
 }
 
@@ -3642,7 +3657,7 @@ export interface SourcePosition {
   column?: number
 }
 
-export declare function subscribeJsTasks(ownerThreadId: number, runner: (request: JsLoaderRunRequest) => Promise<JsLoaderRunResult>, helpers: JsHelpers): void
+export declare function subscribeJsTasks(ownerThreadId: number, runner: (task: JsTask) => Promise<unknown>, helpers: JsHelpers): void
 
 export declare function sync(path: string, request: string): ResolveResult
 
@@ -3655,7 +3670,6 @@ export interface SyntheticDependencyLocation {
 export interface ThreadsafeNodeFS {
   writeFile: (name: string, content: Buffer) => Promise<void>
   removeFile: (name: string) => Promise<void>
-  mkdir: (name: string) => Promise<void>
   mkdirp: (name: string) => Promise<string | void>
   removeDirAll: (name: string) => Promise<string | void>
   readDir: (name: string) => Promise<string[] | void>

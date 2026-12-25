@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use rspack_fs::ReadableFileSystem;
 use rspack_paths::{InternedPath, InternedPathDashMap};
+use rspack_util::concat_string;
 use simd_json::prelude::{ValueAsScalar, ValueObjectAccess};
 
 use crate::Context;
@@ -41,7 +42,7 @@ impl PackageHelper {
         .get("version")
         .and_then(|v| v.as_str())
         .unwrap_or_default();
-      res = Some(format!("{name}@{version}"));
+      res = Some(concat_string!(name, "@", version));
     }
 
     if res.is_none()

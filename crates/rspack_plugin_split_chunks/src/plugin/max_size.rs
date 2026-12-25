@@ -211,8 +211,26 @@ fn remove_problematic_nodes(
 
       let best_group: &mut Group =
         best_group.expect("best_group exist as possible_result_groups is not empty");
-      best_group.nodes.extend(problem_nodes);
-      best_group.nodes.sort_by(|a, b| a.key.cmp(&b.key));
+      let existing = std::mem::take(&mut best_group.nodes);
+      let capacity = existing.len() + problem_nodes.len();
+      let mut left = existing.into_iter().peekable();
+      let mut right = problem_nodes.into_iter().peekable();
+      let mut merged = Vec::with_capacity(capacity);
+      loop {
+        match (left.peek(), right.peek()) {
+          (Some(a), Some(b)) => {
+            if a.key <= b.key {
+              merged.push(left.next().expect("peeked"));
+            } else {
+              merged.push(right.next().expect("peeked"));
+            }
+          }
+          (Some(_), None) => merged.push(left.next().expect("peeked")),
+          (None, Some(_)) => merged.push(right.next().expect("peeked")),
+          (None, None) => break,
+        }
+      }
+      best_group.nodes = merged;
     }
 
     return true;

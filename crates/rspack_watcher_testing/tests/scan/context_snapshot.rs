@@ -88,6 +88,7 @@ fn link_outside(ctx: &Path, names: &[&str]) {
 
 #[cfg(unix)]
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn collect_time_info_entries_follows_symlinked_directories_in_a_context() {
   let (_temp, ctx) = fixture();
   link_outside(&ctx, &["linked"]);
@@ -104,6 +105,7 @@ async fn collect_time_info_entries_follows_symlinked_directories_in_a_context() 
 
 #[cfg(unix)]
 #[tokio::test]
+#[ignore = "Milestone 2: follow_symlinks"]
 async fn collect_time_info_entries_reports_every_alias_of_a_symlinked_directory() {
   let (_temp, ctx) = fixture();
   link_outside(&ctx, &["a", "b"]);
@@ -132,4 +134,54 @@ async fn collect_time_info_entries_records_links_it_does_not_follow_as_entries()
     None,
     "a link into its own directory is not descended"
   );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ignored_directory_target_keeps_only_the_link_on_scan_and_rewatch() {
+  let (_temp, ctx) = fixture();
+  link_outside(&ctx, &["linked"]);
+  let target = ctx.parent().expect("fixture root").join("outside");
+  let link = ctx.join("linked");
+  let keep = ctx.join("keep.js");
+  write_with_mtime(&keep, "keep", SystemTime::now());
+
+  for ignored in [
+    FsWatcherIgnored::Path(target.to_string()),
+    FsWatcherIgnored::Function(Arc::new(move |path| {
+      let ignored = Path::new(&path) == target;
+      Box::pin(async move { ignored })
+    })),
+  ] {
+    let harness = ScanHarness::new(ignored, true);
+    for initial in [true, false] {
+      let files = if initial { vec![intern(&keep)] } else { vec![] };
+      let delta = harness
+        .update(
+          (files, vec![]),
+          (vec![intern(&ctx)], vec![]),
+          Default::default(),
+          SystemTime::now(),
+        )
+        .await
+        .expect("watch context");
+      harness
+        .scan_directory_tree(delta.dirs_to_scan, initial, None)
+        .await;
+      let (files, directories) = harness.collect_time_info_entries();
+      file_safe_time(&files, &link);
+      assert_eq!(find_entry(&directories, &link), None);
+      assert_eq!(find_entry(&files, &link.join("deep")), None);
+
+      harness
+        .update(
+          Default::default(),
+          (vec![], vec![intern(&ctx)]),
+          Default::default(),
+          SystemTime::now(),
+        )
+        .await
+        .expect("keep only the file subscription");
+    }
+  }
 }

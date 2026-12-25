@@ -1,13 +1,11 @@
-use std::borrow::Cow;
-
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::IdentifierIndexMap;
 use rspack_core::{
   AssetInfo, BoxDependency, BuildMetaExportsType, ChunkGraph, CodeGenerationDataItem,
-  DependenciesBlock, Dependency, DependencyId, DependencyType, ExportsArgument, GenerateContext,
-  ImportPhase, Module, ModuleArgument, ModuleDependency, ModuleGraph, ModuleInitFragments,
-  ParseContext, ParseResult, ParserAndGenerator, PathData, RuntimeGlobals, SourceType,
-  StaticExportsDependency, StaticExportsSpec,
+  ConcatenationBailout, DependenciesBlock, Dependency, DependencyId, DependencyType,
+  ExportsArgument, GenerateContext, ImportPhase, Module, ModuleArgument, ModuleDependency,
+  ModuleGraph, ModuleInitFragments, ParseContext, ParseResult, ParserAndGenerator, PathData,
+  RuntimeGlobals, SourceType, StaticExportsDependency, StaticExportsSpec,
   rspack_sources::{BoxSource, RawStringSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, TWithDiagnosticArray};
@@ -17,7 +15,6 @@ use wasmparser::{Import, Parser, Payload};
 
 use crate::dependency::WasmImportDependency;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct AsyncWasmParserAndGenerator;
 
@@ -41,7 +38,6 @@ struct DepModule<'a> {
   deps: Vec<(DependencyId, Atom)>,
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for AsyncWasmParserAndGenerator {
   fn source_types(&self, _module: &dyn Module, _module_graph: &ModuleGraph) -> &[SourceType] {
@@ -385,7 +381,7 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
     _module: &dyn Module,
     _mg: &rspack_core::ModuleGraph,
     _cg: &rspack_core::ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
-    Some("Module Concatenation is not implemented for AsyncWasmParserAndGenerator".into())
+  ) -> Option<ConcatenationBailout> {
+    Some(ConcatenationBailout::AsyncWasm)
   }
 }

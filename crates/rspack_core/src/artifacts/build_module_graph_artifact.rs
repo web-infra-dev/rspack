@@ -23,8 +23,9 @@ pub struct BuildModuleGraphArtifact {
   pub affected_modules: IncrementalInfo<ModuleIdentifier, BuildHasherDefault<IdentifierHasher>>,
   /// BuildModuleGraph stage affected dependencies.
   ///
-  /// This field will contain added dependencies, updated dependencies, removed dependencies.
-  pub affected_dependencies: IncrementalInfo<DependencyId>,
+  /// Dependency additions are tracked only when mutations are writable.
+  /// Removals are always tracked.
+  pub(crate) affected_dependencies: IncrementalInfo<DependencyId>,
   /// Main-graph cache session for the current build; never recovered or persisted.
   pub(crate) module_build_cache: Option<ModuleBuildCache>,
 
@@ -149,13 +150,13 @@ impl BuildModuleGraphArtifact {
       .remove_module_files(*module_identifier, &build_info.dependencies.file);
     self
       .context_dependencies
-      .remove_module_files(*module_identifier, &build_info.dependencies.context);
+      .remove_module_files(*module_identifier, build_info.dependencies.context());
     self
       .missing_dependencies
-      .remove_module_files(*module_identifier, &build_info.dependencies.missing);
+      .remove_module_files(*module_identifier, build_info.dependencies.missing());
     self
       .build_dependencies
-      .remove_module_files(*module_identifier, &build_info.dependencies.build);
+      .remove_module_files(*module_identifier, build_info.dependencies.build());
     self.make_failed_module.remove(module_identifier);
 
     // clean incoming & all_dependencies(outgoing) factorize info

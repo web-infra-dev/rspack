@@ -1,5 +1,3 @@
-#![cfg(feature = "graph_engine")]
-
 use std::{
   sync::{
     Arc, Mutex,

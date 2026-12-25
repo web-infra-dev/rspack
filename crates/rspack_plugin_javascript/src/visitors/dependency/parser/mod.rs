@@ -1,5 +1,5 @@
 use rspack_intern::AtomRef;
-use rspack_util::{SpanExt, swc::AstSubRangeExt};
+use rspack_util::{SpanExt, sort::SortExt, swc::AstSubRangeExt};
 mod call_hooks_name;
 pub mod estree;
 mod location_advancer;
@@ -22,12 +22,12 @@ use rspack_cacheable::{
   with::{AsCacheable, AsOption, AsPreset, AsVec},
 };
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BuildInfo, BuildMeta, CompilerOptions, ConstDependency,
-  DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyCodeGenerationRef,
-  DependencyId, DependencyLocation, DependencyRange, FactoryMeta, ImportMetaKnownProperties,
-  JavascriptParserCommonjsExportsOption, JavascriptParserOptions, ModuleIdentifier, ModuleLayer,
-  ModuleType, ParseMeta, ResourceData, ResourceIdentifier, SideEffectsBailoutItemWithSpan,
-  ValueCacheVersions,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, BoxDependency, BuildInfo, BuildMeta,
+  CompilerOptions, ConstDependency, DependenciesBlock, DependenciesBlockData, Dependency,
+  DependencyCodeGeneration, DependencyCodeGenerationRef, DependencyId, DependencyLocation,
+  DependencyRange, FactoryMeta, ImportMetaKnownProperties, JavascriptParserCommonjsExportsOption,
+  JavascriptParserOptions, ModuleIdentifier, ModuleLayer, ModuleType, ParseMeta, ResourceData,
+  ResourceIdentifier, SideEffectsBailoutItemWithSpan, ValueCacheVersions,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_util::fx_hash::FxIndexSet;
@@ -88,7 +88,7 @@ pub(crate) fn member_property_to_atom(ast: &Ast<'_>, expr: Expr) -> Option<Atom>
     ExprData::RegExpLiteral(node) => {
       let pattern = ast.get_utf8(node.pattern(ast));
       let mut flags = ast.get_utf8(node.flags(ast)).chars().collect::<Vec<_>>();
-      flags.sort_unstable();
+      flags.sort_insertion();
       let mut property = String::with_capacity(pattern.len() + flags.len() + 2);
       property.push('/');
       property.push_str(pattern);
@@ -351,6 +351,8 @@ pub enum TopLevelScope {
 #[derive(Debug, Clone, Copy)]
 pub struct StatementPath {
   span: Span,
+  /// Where the statement starts, including a `(` around its expression.
+  start: u32,
 }
 
 impl StatementPath {
@@ -361,7 +363,10 @@ impl StatementPath {
 
 impl StatementPath {
   fn from_span(span: Span) -> Self {
-    Self { span }
+    Self {
+      span,
+      start: span.start,
+    }
   }
 }
 
@@ -482,8 +487,8 @@ pub struct JavascriptParser<'parser> {
   // Vec<Box<T: Sized>> makes sense if T is a large type (see #3530, 1st comment).
   // #3530: https://github.com/rust-lang/rust-clippy/issues/3530
   #[allow(clippy::vec_box)]
-  blocks: Vec<Option<Box<AsyncDependenciesBlock>>>,
-  // (child, parent) pairs in reservation order. Top-level blocks have no entry.
+  blocks: Vec<Box<AsyncDependenciesBlock>>,
+  // (child, parent) pairs in insertion order. Top-level blocks have no entry.
   block_parents: Vec<(usize, usize)>,
   // ===== inputs =======
   pub(crate) source: &'parser str,
@@ -516,10 +521,12 @@ pub struct JavascriptParser<'parser> {
   pub(crate) top_level_scope: TopLevelScope,
   pub(crate) current_tag_info: Option<TagInfoId>,
   pub in_try: bool,
+  pub(crate) in_with: bool,
   pub(crate) terminated: bool,
   pub(crate) in_short_hand: bool,
   pub(crate) in_assignment_pattern: bool,
   pub(crate) in_tagged_template_tag: bool,
+  pub(crate) member_write_target: Option<Span>,
   /// The key and whether the object is the call receiver while walking `obj[key]`.
   pub(crate) computed_member: Option<(IdentifierReference, bool)>,
   pub(crate) namespace_keys: Option<FxHashMap<SymbolId, &'parser str>>,
@@ -707,12 +714,14 @@ impl<'parser> JavascriptParser<'parser> {
       presentational_dependencies,
       blocks,
       in_try: false,
+      in_with: false,
       terminated: false,
       in_short_hand: false,
       in_assignment_pattern: false,
       top_level_scope: TopLevelScope::Top,
       is_esm: matches!(module_type, ModuleType::JsEsm),
       in_tagged_template_tag: false,
+      member_write_target: None,
       computed_member: None,
       namespace_keys: None,
       definitions_db,
@@ -764,8 +773,7 @@ impl<'parser> JavascriptParser<'parser> {
       // from children to parents while preserving each block's insertion order.
       let mut nested_blocks = vec![Vec::new(); self.blocks.len()];
       let mut blocks = Vec::new();
-      for (index, block) in self.blocks.into_iter().enumerate().rev() {
-        let mut block = block.expect("reserved parser block should be initialized");
+      for (index, mut block) in self.blocks.into_iter().enumerate().rev() {
         // Drain the indexed adjacency list without moving it out of its parent.
         #[allow(clippy::iter_with_drain)]
         for child in nested_blocks[index].drain(..).rev() {
@@ -822,19 +830,6 @@ impl<'parser> JavascriptParser<'parser> {
 
   pub fn get_dependency_mut(&mut self, idx: usize) -> Option<&mut (dyn Dependency + 'static)> {
     self.dependencies.get_mut(idx).map(AsMut::as_mut)
-  }
-
-  pub fn collect_dependencies_for_block(
-    &mut self,
-    block_idx: usize,
-    deps: Vec<BoxDependency>,
-    f: impl FnOnce(&mut JavascriptParser),
-  ) -> Vec<BoxDependency> {
-    let old_deps = std::mem::replace(&mut self.dependencies, deps);
-    let old_block_idx = self.collecting_dependencies_for_block.replace(block_idx);
-    f(self);
-    self.collecting_dependencies_for_block = old_block_idx;
-    std::mem::replace(&mut self.dependencies, old_deps)
   }
 
   pub fn collect_dependencies_in_branch_guard<T>(
@@ -897,36 +892,48 @@ impl<'parser> JavascriptParser<'parser> {
     Arc::get_mut(self.presentational_dependencies.get_mut(idx)?)
   }
 
-  pub fn reserve_block(&mut self) -> usize {
+  pub fn next_block_id(&self) -> AsyncDependenciesBlockId {
+    AsyncDependenciesBlockId::next(*self.module_identifier, &self.blocks)
+  }
+
+  pub fn add_block(&mut self, mut block: Box<AsyncDependenciesBlock>) -> usize {
+    debug_assert_eq!(block.identifier(), self.next_block_id());
     let index = self.blocks.len();
-    self.blocks.push(None);
     if let Some(parent) = self.collecting_dependencies_for_block {
       self.block_parents.push((index, parent));
     }
-    index
-  }
-
-  pub fn set_block(&mut self, index: usize, mut block: Box<AsyncDependenciesBlock>) {
     if let Some(guard) = &self.current_branch_guard {
       for dep in block.dependencies_mut() {
         guard.bind_dependency(dep);
       }
     }
-    debug_assert!(self.blocks[index].is_none());
-    self.blocks[index] = Some(block);
+    self.blocks.push(block);
+    index
   }
 
-  pub fn add_block(&mut self, block: Box<AsyncDependenciesBlock>) {
-    let index = self.reserve_block();
-    self.set_block(index, block);
+  /// Start with the declared dependencies so callback indices include them.
+  pub(crate) fn in_block(
+    &mut self,
+    index: usize,
+    mut deps: Vec<BoxDependency>,
+    visit: impl FnOnce(&mut Self),
+  ) {
+    debug_assert!(self.blocks[index].get_dependencies().is_empty());
+    if let Some(guard) = &self.current_branch_guard {
+      for dep in &mut deps {
+        guard.bind_dependency(dep.as_mut());
+      }
+    }
+    let parent = self.collecting_dependencies_for_block.replace(index);
+    let previous = std::mem::replace(&mut self.dependencies, deps);
+    visit(self);
+    let collected = std::mem::replace(&mut self.dependencies, previous);
+    self.collecting_dependencies_for_block = parent;
+    *self.blocks[index].dependencies_block_mut() = DependenciesBlockData::new(collected, []);
   }
 
-  pub fn next_block_idx(&self) -> usize {
-    self.blocks.len()
-  }
-
-  pub fn get_block_mut(&mut self, idx: usize) -> Option<&mut Box<AsyncDependenciesBlock>> {
-    self.blocks.get_mut(idx).and_then(Option::as_mut)
+  pub fn get_block_mut(&mut self, idx: usize) -> Option<&mut AsyncDependenciesBlock> {
+    self.blocks.get_mut(idx).map(Box::as_mut)
   }
 
   pub fn add_error(&mut self, error: Diagnostic) {
@@ -988,7 +995,7 @@ impl<'parser> JavascriptParser<'parser> {
     let curr_path = self.statement_path.last().expect("Should in statement");
     if curr_path.span().end == pos && self.semicolons.contains(&pos) {
       true
-    } else if curr_path.span().start == pos
+    } else if curr_path.start == pos
       && let Some(prev) = &self.prev_statement
       && self.semicolons.contains(&prev.span().end)
     {
@@ -1685,18 +1692,21 @@ impl<'parser> JavascriptParser<'parser> {
     if drive.program(self, program).is_none() {
       let ast = self.ast.ast;
       let body = program.body(ast);
+      // A directive is not in `body`, but it precedes the first statement.
+      let directive = ast.nodes(program.directives(ast)).last();
+      let prev = directive.map(|it| it.span(ast).into());
       if matches!(ast.source_type(), SourceType::Module) {
         self.set_strict(true);
-        self.prev_statement = None;
+        self.prev_statement = prev;
         self.module_pre_walk_module_items(body);
       } else {
         self.detect_mode(program);
       }
-      self.prev_statement = None;
+      self.prev_statement = prev;
       self.pre_walk_module_items(body);
-      self.prev_statement = None;
+      self.prev_statement = prev;
       self.block_pre_walk_module_items(body);
-      self.prev_statement = None;
+      self.prev_statement = prev;
       self.walk_module_items(body);
     }
     drive.finish(self);
@@ -1850,7 +1860,7 @@ impl<'parser> JavascriptParser<'parser> {
         {
           call_hooks_name::call_hooks_info(state, self, evaluate)
         } else if name == "undefined" {
-          Some(eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
+          (!self.in_with).then(|| eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
         } else {
           evaluate(self, name)
         };

@@ -1,4 +1,4 @@
-use std::{any::Any, borrow::Cow, ops::Deref};
+use std::{any::Any, ops::Deref};
 
 use derive_more::with_trait::Debug;
 use rspack_cacheable::{
@@ -12,11 +12,12 @@ use rspack_loader_runner::{AdditionalData, ParseMeta, ParseMetaValue, ResourceDa
 use rspack_sources::BoxSource;
 use rspack_util::{ext::AsAny, source_map::SourceMapKind};
 use rustc_hash::{FxHashMap, FxHashSet};
+use smol_str::SmolStr;
 
 use crate::{
   AsyncDependenciesBlock, BoxDependency, BoxLoader, BuildInfo, BuildMeta, ChunkGraph,
-  CodeGenerationData, Compilation, CompilerOptions, ConcatenationScope, Context,
-  DependencyCodeGenerationRef, DependencyId, DependencyLocation, DependencyRange,
+  CodeGenerationData, Compilation, CompilerOptions, ConcatenationBailout, ConcatenationScope,
+  Context, DependencyCodeGenerationRef, DependencyId, DependencyLocation, DependencyRange,
   EvaluatedInlinableValue, FactoryMeta, GeneratorOptions, Module, ModuleCodeTemplate, ModuleGraph,
   ModuleIdentifier, ModuleLayer, ModuleType, NormalModule, ParserOptions, RuntimeSpec, SourceType,
   ValueCacheVersions,
@@ -89,6 +90,17 @@ impl TSEnumValue {
   pub fn new(value: FxHashMap<Atom, Option<EvaluatedInlinableValue>>) -> Self {
     Self(value)
   }
+
+  /// Property keys of the reverse mappings (`E[E["A"] = 0] = "A"`) that TypeScript
+  /// generates for numeric enum members.
+  pub fn reverse_mapping_names(&self) -> impl Iterator<Item = Atom> + '_ {
+    self.0.values().filter_map(|value| match value {
+      Some(EvaluatedInlinableValue::Number(n)) => {
+        Some(Atom::from(rspack_util::ryu_js::Buffer::new().format(*n)))
+      }
+      _ => None,
+    })
+  }
 }
 
 impl Deref for TSEnumValue {
@@ -101,9 +113,9 @@ impl Deref for TSEnumValue {
 
 #[derive(Debug)]
 pub struct SideEffectsBailoutItem {
-  pub msg: String,
+  pub loc: DependencyLocation,
   /// The type of AstNode
-  pub ty: String,
+  pub ty: SmolStr,
 }
 
 impl SideEffectsBailoutItem {}
@@ -113,11 +125,11 @@ pub struct SideEffectsBailoutItemWithSpan {
   pub range: DependencyRange,
   pub loc: Option<DependencyLocation>,
   /// The type of AstNode
-  pub ty: String,
+  pub ty: SmolStr,
 }
 
 impl SideEffectsBailoutItemWithSpan {
-  pub fn new(range: DependencyRange, loc: Option<DependencyLocation>, ty: String) -> Self {
+  pub fn new(range: DependencyRange, loc: Option<DependencyLocation>, ty: SmolStr) -> Self {
     Self { range, loc, ty }
   }
 }
@@ -144,7 +156,6 @@ pub struct GenerateContext<'a> {
   pub concatenation_scope: Option<&'a mut ConcatenationScope>,
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 pub trait ParserAndGenerator: Send + Sync + Debug + AsAny {
   /// The source types that the generator can generate (the source types you can make requests for)
@@ -169,7 +180,7 @@ pub trait ParserAndGenerator: Send + Sync + Debug + AsAny {
     _module: &dyn Module,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>>;
+  ) -> Option<ConcatenationBailout>;
 
   async fn get_runtime_hash(
     &self,

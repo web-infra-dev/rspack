@@ -25,7 +25,7 @@ use std::{cell::RefCell, sync::Arc};
 
 use napi::{
   Either, Env, JsValue, Unknown, ValueType,
-  bindgen_prelude::{Buffer, ClassInstance, FromNapiValue, JsObjectValue, Object},
+  bindgen_prelude::{Buffer, FromNapiValue, JsObjectValue, Object},
 };
 use napi_derive::napi;
 use raw_dll::{RawDllReferenceAgencyPluginOptions, RawFlagAllModulesAsUsedPluginOptions};
@@ -96,6 +96,7 @@ use rspack_plugin_no_emit_on_errors::NoEmitOnErrorsPlugin;
 use rspack_plugin_real_content_hash::RealContentHashPlugin;
 use rspack_plugin_remove_duplicate_modules::RemoveDuplicateModulesPlugin;
 use rspack_plugin_remove_empty_chunks::RemoveEmptyChunksPlugin;
+#[cfg(not(feature = "browser"))]
 use rspack_plugin_rsc::{RscClientPlugin, RscServerPlugin};
 use rspack_plugin_rslib::RslibPlugin;
 use rspack_plugin_runtime::{
@@ -136,12 +137,11 @@ use self::{
   raw_size_limits::RawSizeLimitsPluginOptions,
   raw_swc_js_minimizer::RawSwcJsMinimizerRspackPluginOptions,
 };
+#[cfg(not(feature = "browser"))]
+use crate::plugins::{JsRscClientPluginOptions, JsRscServerPluginOptions};
 use crate::{
   options::entry::JsEntryPluginOptions,
-  plugins::{
-    JsCoordinator, JsLoaderRspackPlugin, JsLoaderRunnerGetter, JsRscClientPluginOptions,
-    JsRscServerPluginOptions,
-  },
+  plugins::{JsLoaderRspackPlugin, JsLoaderRunnerGetter},
   raw_options::{
     RawDynamicEntryPluginOptions, RawEvalDevToolModulePluginOptions, RawExternalItemWrapper,
     RawExternalsPluginOptions, RawHttpExternalsRspackPluginOptions, RawSplitChunksOptions,
@@ -305,6 +305,7 @@ impl<'a> BuiltinPlugin<'a> {
     self,
     env: Env,
     compiler_object: &mut Object,
+    owner_thread_id: u32,
     plugins: &mut Vec<BoxPlugin>,
   ) -> napi::Result<()> {
     let name = match self.name {
@@ -541,7 +542,7 @@ impl<'a> BuiltinPlugin<'a> {
           .into_iter()
           .map(Into::into)
           .collect();
-        provides.sort_unstable_by_key(|(k, _)| k.clone());
+        provides.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
         plugins.push(ProvideSharedPlugin::new_enhanced(provides).boxed())
       }
       BuiltinPluginName::CollectSharedEntryPlugin => {
@@ -851,9 +852,6 @@ impl<'a> BuiltinPlugin<'a> {
           "_runLoader",
           options.get_named_property::<napi::Unknown>("runner")?,
         )?;
-        let compiler_thread_id = options
-          .get_named_property::<Option<u32>>("threadId")?
-          .unwrap_or(0);
         let parallel_mode = options
           .get_named_property::<Option<u8>>("parallelMode")?
           .unwrap_or(1);
@@ -864,7 +862,7 @@ impl<'a> BuiltinPlugin<'a> {
         plugins.push(
           JsLoaderRspackPlugin::new(
             loader_runner_getter,
-            compiler_thread_id,
+            owner_thread_id,
             parallel_mode,
             worker_options,
           )

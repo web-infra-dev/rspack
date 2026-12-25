@@ -3,7 +3,7 @@ use std::{sync::Arc, time::SystemTime};
 use rspack_paths::InternedPath;
 use smallvec::SmallVec;
 
-use crate::{paths::LogicalPath, scan::ScanMode};
+use crate::{FsEventKind, paths::LogicalPath, scan::ScanMode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FileLink {
@@ -61,8 +61,6 @@ pub(crate) enum SubConsumer {
     /// Suppresses initial-missing removals when retargeted to a missing directory.
     suppress_initial_missing: bool,
   },
-  /// Watches inside a recovered `missing` directory so edits to children notify it.
-  MissingDir { logical: LogicalPath },
   /// Parent directory watching a child directory (plain subdir or context dir symlink).
   NestedChild {
     parent_dir: DirId,
@@ -76,6 +74,15 @@ pub(crate) enum SubConsumer {
     link_dir: DirId,
     link_path: InternedPath,
   },
+}
+
+impl SubConsumer {
+  pub(crate) fn is_internal(&self) -> bool {
+    match self {
+      Self::ParentGuard { .. } | Self::SymlinkFileTarget { .. } | Self::NestedChild { .. } => true,
+      Self::ExternalEntry { .. } | Self::ExternalDir { .. } => false,
+    }
+  }
 }
 
 #[derive(Debug, Clone)]
@@ -98,8 +105,7 @@ impl Subscription {
 pub(crate) struct LogicalSub {
   pub(crate) target_sub: Option<SubId>,
   pub(crate) hop_subs: SmallVec<[SubId; 2]>,
-  pub(crate) missing_dir_sub: Option<SubId>,
-  pub(crate) rebind_seq: u64,
+  pub(crate) ignored_hops: Vec<InternedPath>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +132,11 @@ pub(crate) enum DirEvent {
   EntryRemoved {
     dir: DirId,
     entry: InternedPath,
+  },
+  LogicalEntry {
+    path: InternedPath,
+    kind: FsEventKind,
+    initial: bool,
   },
   EntryInitialMissing {
     dir: DirId,
@@ -193,17 +204,29 @@ pub(crate) enum DirEffect {
 pub(crate) struct ResolvedTargets {
   pub(crate) target: Option<InternedPath>,
   pub(crate) hops: Vec<InternedPath>,
+  pub(crate) ignored_hops: Vec<InternedPath>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ScannedItemKind {
+  File {
+    mtime: SystemTime,
+    is_symlink: bool,
+    file_link: Option<FileLink>,
+  },
+  Directory {
+    birthtime: SystemTime,
+    mtime: Option<SystemTime>,
+    dir_link_real_path: Option<InternedPath>,
+  },
+  /// Listed by `read_dir`, but `symlink_metadata` failed with a non-missing error (e.g. `EACCES`).
+  Unreadable,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct ScannedItem {
   pub(crate) path: InternedPath,
-  pub(crate) is_dir: bool,
-  pub(crate) is_symlink: bool,
-  pub(crate) mtime: Option<SystemTime>,
-  pub(crate) birthtime: SystemTime,
-  pub(crate) file_link: Option<FileLink>,
-  pub(crate) dir_link_real_path: Option<InternedPath>,
+  pub(crate) kind: ScannedItemKind,
 }
 
 #[derive(Debug, Clone)]

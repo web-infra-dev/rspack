@@ -13,18 +13,18 @@ use rspack_core::{
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
   ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
-  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports, UsedName,
-  create_exports_object_referenced, is_this_free_export, property_access,
-  should_reference_call_receiver, to_normal_comment,
+  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
+  UsedByExportsCondition, UsedName, create_exports_object_referenced, is_this_free_export,
+  property_access, should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_util::json_stringify_str;
+use rspack_util::{concat_string, json_stringify_str};
 use rustc_hash::FxHashSet;
 use smallvec::smallvec;
 
-use super::{
-  esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
+use super::esm_import_dependency::{
+  apply_active_esm_import, esm_import_dependency_get_linking_error,
 };
 use crate::{
   Atom, connection_active_inline_value_for_esm_import_specifier, connection_active_used_by_exports,
@@ -32,9 +32,50 @@ use crate::{
   dependency::{
     DependencyBranchGuard, compose_dependency_condition, is_dependency_export_presence_guarded,
   },
-  has_impure_deferred_pure_checks, is_export_inlined,
-  visitors::DestructuringAssignmentProperties,
+  is_export_inlined,
+  visitors::{AtomMembers, DestructuringAssignmentProperties},
 };
+
+#[cacheable]
+#[derive(Debug)]
+enum ImportIds {
+  Single(#[cacheable(with=AsPreset)] Atom),
+  Other(#[cacheable(with=AsVec<AsPreset>)] Box<[Atom]>),
+}
+
+impl ImportIds {
+  fn new(mut ids: AtomMembers) -> Self {
+    if ids.len() == 1 {
+      return Self::Single(ids.remove(0));
+    }
+    // Box a full inline pair directly. Going through Vec would allocate spare
+    // capacity and immediately shrink it again.
+    Self::Other(match ids.into_inner() {
+      Ok(pair) => Box::new(pair),
+      Err(ids) => ids.into_boxed_slice(),
+    })
+  }
+
+  fn as_slice(&self) -> &[Atom] {
+    match self {
+      Self::Single(id) => std::slice::from_ref(id),
+      Self::Other(ids) => ids,
+    }
+  }
+}
+
+/// Rare import metadata kept off the common dependency allocation.
+#[cacheable]
+#[derive(Debug, Default)]
+struct ImportSpecifierExtras {
+  // Usage only. Keep the namespace and the original `[key]` in generated code.
+  #[cacheable(with=AsOption<AsPreset>)]
+  computed_export: Option<Atom>,
+  #[cacheable(with=AsOption<AsCacheable>)]
+  branch_guard: Option<DependencyBranchGuard>,
+  attributes: Option<ImportAttributes>,
+  referenced_properties: Option<DestructuringAssignmentProperties>,
+}
 
 #[cacheable]
 #[derive(Debug)]
@@ -49,22 +90,15 @@ pub struct ESMImportSpecifierDependency {
   asi_safe: bool,
   space_safe: bool,
   range: DependencyRange,
-  #[cacheable(with=AsVec<AsPreset>)]
-  ids: Box<[Atom]>,
-  // Usage only. Keep the namespace and the original `[key]` in generated code.
-  #[cacheable(with=AsOption<AsPreset>)]
-  pub(crate) computed_export: Option<Atom>,
+  ids: ImportIds,
   call: bool,
   direct_import: bool,
   used_by_exports: Option<Arc<UsedByExports>>,
-  #[cacheable(with=AsOption<AsCacheable>)]
-  branch_guard: Option<DependencyBranchGuard>,
   #[cacheable(with=AsOption<AsInner>)]
-  referenced_properties_in_destructuring: Option<Box<DestructuringAssignmentProperties>>,
+  extras: Option<Box<ImportSpecifierExtras>>,
   resource_identifier: ResourceIdentifier,
   export_presence_mode: ExportPresenceMode,
   phase: ImportPhase,
-  attributes: Option<ImportAttributes>,
   pub evaluated_in_operator: bool,
   loc: Option<DependencyLocation>,
   pub namespace_object_as_context: bool,
@@ -81,7 +115,7 @@ impl ESMImportSpecifierDependency {
     asi_safe: bool,
     space_safe: bool,
     range: DependencyRange,
-    ids: Vec<Atom>,
+    ids: impl Into<AtomMembers>,
     call: bool,
     direct_import: bool,
     ns_access: bool,
@@ -101,19 +135,24 @@ impl ESMImportSpecifierDependency {
       asi_safe,
       space_safe,
       range,
-      ids: ids.into_boxed_slice(),
-      computed_export: None,
+      ids: ImportIds::new(ids.into()),
       call,
       direct_import,
       export_presence_mode,
       used_by_exports: None,
-      branch_guard: None,
       evaluated_in_operator: false,
       namespace_object_as_context: false,
       ns_access,
-      referenced_properties_in_destructuring: referenced_properties_in_destructuring.map(Box::new),
+      extras: (attributes.is_some() || referenced_properties_in_destructuring.is_some()).then(
+        || {
+          Box::new(ImportSpecifierExtras {
+            attributes,
+            referenced_properties: referenced_properties_in_destructuring,
+            ..Default::default()
+          })
+        },
+      ),
       phase,
-      attributes,
       resource_identifier,
       loc,
     }
@@ -182,18 +221,22 @@ impl ESMImportSpecifierDependency {
 
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
     mg.get_dep_meta_if_existing(&self.id)
-      .map_or(self.ids.as_ref(), |meta| meta.ids.as_slice())
+      .map_or(self.ids.as_slice(), |meta| meta.ids.as_slice())
   }
 
   pub fn imported_name(&self) -> &Atom {
-    self.ids.first().unwrap_or(&self.name)
+    self.ids.as_slice().first().unwrap_or(&self.name)
+  }
+
+  fn destructuring_properties(&self) -> Option<&DestructuringAssignmentProperties> {
+    self.extras.as_ref()?.referenced_properties.as_ref()
   }
 
   pub fn get_referenced_exports_in_destructuring(
     &self,
     ids: Option<&[Atom]>,
   ) -> Vec<ReferencedExport> {
-    if let Some(referenced_properties) = &self.referenced_properties_in_destructuring {
+    if let Some(referenced_properties) = self.destructuring_properties() {
       let prefix = ids.unwrap_or_default();
       let mut refs = Vec::new();
       referenced_properties.traverse_on_leaf(&mut |stack| {
@@ -230,10 +273,12 @@ impl ESMImportSpecifierDependency {
       }
       refs
     } else if let Some(v) = ids {
+      // A namespace write must retain the property used by the generated access.
+      let namespace_write = self.namespace_object_as_context && !self.call;
       vec![
         ReferencedExport::from(v)
-          // Need access the export value to trigger side effects for deferred module
-          .with_can_inline(!self.phase.is_defer())
+          .with_can_mangle(!namespace_write)
+          .with_can_inline(!self.phase.is_defer() && !namespace_write)
           .with_ns_access(self.ns_access),
       ]
     } else {
@@ -251,8 +296,7 @@ impl ESMImportSpecifierDependency {
     ids: Option<&[Atom]>,
   ) -> Vec<ReferencedExport> {
     if self
-      .referenced_properties_in_destructuring
-      .as_ref()
+      .destructuring_properties()
       .is_some_and(|properties| properties.awaited())
       && let Some(module) = module_graph.module_identifier_by_dependency_id(&self.id)
       && !matches!(
@@ -292,8 +336,17 @@ impl ESMImportSpecifierDependency {
     self.used_by_exports.as_deref()
   }
 
+  pub(crate) fn set_computed_export(&mut self, name: Atom) {
+    self.extras.get_or_insert_default().computed_export = Some(name);
+  }
+
+  fn branch_guard(&self) -> Option<&DependencyBranchGuard> {
+    self.extras.as_ref()?.branch_guard.as_ref()
+  }
+
   pub fn set_branch_guard(&mut self, guard: DependencyBranchGuard) {
-    self.branch_guard = Some(match self.branch_guard.take() {
+    let extras = self.extras.get_or_insert_default();
+    extras.branch_guard = Some(match extras.branch_guard.take() {
       Some(old_guard) => old_guard.and(guard),
       None => guard,
     });
@@ -323,7 +376,7 @@ impl Dependency for ESMImportSpecifierDependency {
   }
 
   fn get_attributes(&self) -> Option<&ImportAttributes> {
-    self.attributes.as_ref()
+    self.extras.as_ref()?.attributes.as_ref()
   }
 
   fn category(&self) -> &DependencyCategory {
@@ -363,7 +416,7 @@ impl Dependency for ESMImportSpecifierDependency {
       .export_presence_mode
       .get_effective_export_presence(module.as_ref())?;
 
-    if let Some(branch_guard) = &self.branch_guard
+    if let Some(branch_guard) = self.branch_guard()
       && is_dependency_export_presence_guarded(branch_guard, self, module_graph)
     {
       return None;
@@ -395,7 +448,10 @@ impl Dependency for ESMImportSpecifierDependency {
     let mut ids = self.get_ids(module_graph);
     // namespace import
     if ids.is_empty() {
-      if let Some(name) = &self.computed_export
+      if let Some(name) = self
+        .extras
+        .as_ref()
+        .and_then(|e| e.computed_export.as_ref())
         && let Some(this_free) = self.computed_export_this_free(
           name,
           module_graph,
@@ -418,6 +474,16 @@ impl Dependency for ESMImportSpecifierDependency {
       );
     }
 
+    // Only default imports and calls with a receiver depend on the target's exports type.
+    let is_default = ids[0] == "default";
+    if !is_default && (!self.call || self.direct_import) {
+      return self.get_referenced_exports_in_awaitable_destructuring(
+        module_graph,
+        exports_info_artifact,
+        Some(ids),
+      );
+    }
+
     let module = module_graph
       .get_module_by_dependency_id(&self.id)
       .expect("should have module");
@@ -435,9 +501,7 @@ impl Dependency for ESMImportSpecifierDependency {
       strict,
     );
 
-    if let Some(id) = ids.first()
-      && id == "default"
-    {
+    if is_default {
       match exports_type {
         ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
           if ids.len() == 1 {
@@ -484,9 +548,9 @@ impl Dependency for ESMImportSpecifierDependency {
   }
 
   fn forward_id(&self) -> ForwardId {
-    match self.ids.as_ref() {
+    match self.ids.as_slice() {
       [] => ForwardId::All,
-      [_] if self.namespace_object_as_context => ForwardId::All,
+      [_] if self.call && self.namespace_object_as_context => ForwardId::All,
       [first, ..] => ForwardId::Id(first.clone()),
     }
   }
@@ -505,7 +569,7 @@ impl ModuleDependency for ESMImportSpecifierDependency {
   fn get_condition(&self) -> Option<DependencyCondition> {
     compose_dependency_condition(
       Some(ESM_IMPORT_SPECIFIER_DEPENDENCY_CONDITION.clone()),
-      self.branch_guard.as_ref(),
+      self.branch_guard(),
     )
   }
 }
@@ -552,7 +616,6 @@ impl DependencyCodeGeneration for ESMImportSpecifierDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMImportSpecifierDependencyTemplate;
 
@@ -607,7 +670,8 @@ impl ESMImportSpecifierDependencyTemplate {
       }
     } else {
       let mg = code_generatable_context.compilation.get_module_graph();
-      let target_module = mg.get_module_by_dependency_id(&dep.id);
+      let target_module =
+        connection.and_then(|con| mg.module_by_identifier(con.module_identifier()));
       let import_var = code_generatable_context.compilation.get_import_var(
         code_generatable_context.module.identifier(),
         target_module,
@@ -616,13 +680,17 @@ impl ESMImportSpecifierDependencyTemplate {
         code_generatable_context.runtime,
       );
       let this_free = dep.is_this_free_call(ids, code_generatable_context.compilation);
-      esm_import_dependency_apply(
-        dep,
-        dep.source_order,
-        dep.phase,
-        Some(&import_var),
-        code_generatable_context,
-      );
+      if target_active {
+        apply_active_esm_import(
+          dep,
+          dep.source_order,
+          dep.phase,
+          Some(&import_var),
+          connection,
+          target_module,
+          code_generatable_context,
+        );
+      }
       let TemplateContext {
         compilation,
         module,
@@ -755,7 +823,7 @@ impl ESMImportSpecifierDependencyTemplate {
         source.replace(
           dep.range.start,
           dep.range.end,
-          format!("{} in {code}", json_stringify_str(used_name.as_str())),
+          concat_string!(json_stringify_str(used_name.as_str()), " in ", code),
           None,
         )
       }
@@ -826,7 +894,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
     );
 
     if dep.shorthand {
-      source.insert(dep.range.end, format!(": {export_expr}"), None);
+      source.insert(dep.range.end, concat_string!(": ", export_expr), None);
     } else {
       let export_expr = if dep.space_safe {
         export_expr
@@ -836,7 +904,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
       source.replace(dep.range.start, dep.range.end, export_expr, None);
     }
 
-    if let Some(referenced_properties) = &dep.referenced_properties_in_destructuring {
+    if let Some(referenced_properties) = dep.destructuring_properties() {
       let mut prefixed_ids = ids.to_vec();
 
       let Some(module) = module_graph.get_module_by_dependency_id(&dep.id) else {
@@ -903,13 +971,50 @@ struct ESMImportSpecifierDependencyCondition;
 static ESM_IMPORT_SPECIFIER_DEPENDENCY_CONDITION: LazyLock<DependencyCondition> =
   LazyLock::new(|| DependencyCondition::new(ESMImportSpecifierDependencyCondition));
 
-fn connection_active_for_esm_import_specifier(
-  dependency: &ESMImportSpecifierDependency,
+/// InnerGraph shares one UsedByExports per top-level symbol. Its uses tend to
+/// be adjacent, so only keep the last set evaluated in this read-only scan.
+#[derive(Default)]
+struct ImportSpecifierConditions<'a> {
+  last: Option<(&'a UsedByExports, ModuleIdentifier, bool)>,
+}
+
+/// Keep the runtime and the graph snapshot fixed for the lifetime of the scan.
+pub(crate) fn import_specifier_conditions<'a>(
+  runtime: Option<&'a RuntimeSpec>,
+  module_graph: &'a ModuleGraph,
+  exports_info_artifact: &'a ExportsInfoArtifact,
+) -> impl FnMut(&ModuleGraphConnection, &DependencyCondition) -> Option<ConnectionState> + 'a {
+  let mut conditions = ImportSpecifierConditions::default();
+  let import_condition = &*ESM_IMPORT_SPECIFIER_DEPENDENCY_CONDITION;
+  move |connection, condition| {
+    // A branch guard wraps the import in a distinct condition.
+    if !condition.ptr_eq(import_condition) {
+      return None;
+    }
+    Some(ConnectionState::Active(
+      connection_active_for_esm_import_specifier(
+        connection,
+        runtime,
+        module_graph,
+        exports_info_artifact,
+        Some(&mut conditions),
+      ),
+    ))
+  }
+}
+
+fn connection_active_for_esm_import_specifier<'a>(
   connection: &ModuleGraphConnection,
   runtime: Option<&RuntimeSpec>,
-  module_graph: &ModuleGraph,
+  module_graph: &'a ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
+  conditions: Option<&mut ImportSpecifierConditions<'a>>,
 ) -> bool {
+  let dependency = module_graph
+    .dependency_by_id(&connection.dependency_id)
+    .downcast_ref::<ESMImportSpecifierDependency>()
+    .expect("should be ESMImportSpecifierDependency");
+  // Only the source-side condition is shared. Inlining is per import.
   if !connection_active_inline_value_for_esm_import_specifier(
     dependency,
     connection,
@@ -920,26 +1025,38 @@ fn connection_active_for_esm_import_specifier(
     return false;
   }
 
-  if let Some(used_by_exports) = dependency.used_by_exports.as_deref() {
-    if has_impure_deferred_pure_checks(module_graph, exports_info_artifact, used_by_exports) {
-      return true;
+  let Some(usage) = dependency.used_by_exports.as_deref() else {
+    return true;
+  };
+  if let Some(conditions) = conditions
+    && !usage.has_deferred_pure_checks()
+    && let UsedByExportsCondition::Set(names) = usage.condition()
+  {
+    let parent = *module_graph
+      .get_parent_module(&connection.dependency_id)
+      .expect("should have parent module");
+    if let Some((prev, owner, active)) = conditions.last
+      && std::ptr::eq(prev, usage)
+      && owner == parent
+    {
+      return active;
     }
-
-    if used_by_exports.is_false_without_deferred_pure_checks() {
-      return false;
-    }
-  }
-
-  match dependency.used_by_exports.as_deref() {
-    Some(_) => connection_active_used_by_exports(
-      connection,
-      runtime,
-      module_graph,
+    let active = crate::parser_plugin::inner_graph::any_export_used(
       exports_info_artifact,
-      dependency.used_by_exports.as_deref(),
-    ),
-    None => true,
+      &parent,
+      runtime,
+      names,
+    );
+    conditions.last = Some((usage, parent, active));
+    return active;
   }
+  connection_active_used_by_exports(
+    connection,
+    runtime,
+    module_graph,
+    exports_info_artifact,
+    Some(usage),
+  )
 }
 
 impl DependencyConditionFn for ESMImportSpecifierDependencyCondition {
@@ -952,16 +1069,12 @@ impl DependencyConditionFn for ESMImportSpecifierDependencyCondition {
     _side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> bool {
-    let dependency = module_graph.dependency_by_id(&connection.dependency_id);
-    let dependency = dependency
-      .downcast_ref::<ESMImportSpecifierDependency>()
-      .expect("should be ESMImportSpecifierDependency");
     connection_active_for_esm_import_specifier(
-      dependency,
       connection,
       runtime,
       module_graph,
       exports_info_artifact,
+      None,
     )
   }
 

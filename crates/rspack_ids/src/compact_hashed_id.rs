@@ -1,5 +1,6 @@
 use rspack_error::{Result, error};
 use rustc_hash::FxHashSet;
+use smol_str::SmolStr;
 use xxhash_rust::xxh64::xxh64;
 
 pub(crate) const FULL_IDENTIFIER_LENGTH: usize = 11;
@@ -68,25 +69,26 @@ pub(crate) const MAX_REHASH_ATTEMPTS: usize = 1024;
 
 pub(crate) struct CompactHashedIdAssigner<const N: usize> {
   min_length: usize,
-  used_ids: FxHashSet<String>,
+  used_ids: FxHashSet<SmolStr>,
   used_hashes: FxHashSet<[u8; N]>,
 }
 
 impl<const N: usize> CompactHashedIdAssigner<N> {
-  pub(crate) fn new(min_length: usize, used_ids: FxHashSet<String>) -> Self {
+  pub(crate) fn new(min_length: usize, mut used_ids: FxHashSet<SmolStr>, count: usize) -> Self {
+    used_ids.reserve(count);
     Self {
       min_length,
       used_ids,
-      used_hashes: FxHashSet::default(),
+      used_hashes: FxHashSet::with_capacity_and_hasher(count, Default::default()),
     }
   }
 
-  pub(crate) fn assign(
+  pub(crate) fn assign<T: for<'a> From<&'a str>>(
     &mut self,
     key: &str,
     hash: [u8; N],
     rehash: impl Fn(&str) -> [u8; N],
-  ) -> Option<String> {
+  ) -> Option<T> {
     let mut hash = hash;
     for salt in 1..=MAX_REHASH_ATTEMPTS {
       // SAFETY: The hash encoders only emit ASCII characters.
@@ -96,24 +98,18 @@ impl<const N: usize> CompactHashedIdAssigner<N> {
       if self.used_hashes.insert(hash)
         && let Some(id) = self.assign_prefix(hash_str)
       {
-        return Some(id);
+        return Some(T::from(id));
       }
       hash = rehash(&format!("{key}\0{salt}"));
     }
     None
   }
 
-  fn assign_prefix(&mut self, hash: &str) -> Option<String> {
-    let id = (self.min_length..=hash.len()).find_map(|length| {
-      let candidate = &hash[..length];
-      if self.used_ids.contains(candidate) {
-        None
-      } else {
-        Some(candidate.to_string())
-      }
-    })?;
-
-    self.used_ids.insert(id.clone());
+  fn assign_prefix<'a>(&mut self, hash: &'a str) -> Option<&'a str> {
+    let id = (self.min_length..=hash.len())
+      .map(|length| &hash[..length])
+      .find(|id| !self.used_ids.contains(*id))?;
+    self.used_ids.insert(SmolStr::from(id));
     Some(id)
   }
 }

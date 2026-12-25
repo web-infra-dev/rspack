@@ -142,27 +142,27 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         if first.kind == TokenKind::Ident {
           let name = stream.slice_trusted(first.range.start, first.range.end);
           let custom = dashed_ident_name_start(name).is_some();
-          let property = if !has_mode {
-            PropertyKind::Generic
-          } else {
-            let property_local = self
+          let property_local = has_mode
+            && self
               .mode_data
               .as_ref()
               .is_some_and(ModeData::is_property_local_mode);
-            if custom {
-              if property_local {
-                PropertyKind::CustomProperty
-              } else {
-                PropertyKind::Generic
-              }
+          let property = if !has_mode {
+            PropertyKind::Generic
+          } else if custom {
+            if property_local {
+              PropertyKind::CustomProperty
             } else {
-              Self::classify_property(name, first.flags, property_local)
+              PropertyKind::Generic
             }
+          } else {
+            Self::classify_property(name, first.flags, property_local)
           };
-          let (prepared, flat_probe_start) = stream.prepare_declaration(
+          let (prepared, flat_probe_blocked_until) = stream.prepare_declaration(
             first,
             custom,
             property == PropertyKind::Generic && self.icss_symbols.is_empty() && !keep_comments,
+            property_local,
           );
           if !prepared {
             self.block_item_checkpoint = Some(BlockItemCheckpoint {
@@ -178,7 +178,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
               }),
             });
             self.handle_warning.deferred = true;
-            stream.begin_block_item(custom, has_mode, flat_probe_start);
+            stream.begin_block_item(custom, has_mode, flat_probe_blocked_until);
           }
           self.declaration.kind = property;
           self.declaration.phase = if property == PropertyKind::CustomProperty {
@@ -245,12 +245,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
         TokenKind::WhiteSpace => {}
         TokenKind::QuotedString | TokenKind::BadString => {
-          result = self.handle_string(
-            stream.lexer_mut(),
-            token.range.start,
-            token.range.end,
-            token.flags,
-          );
+          result = self.handle_string(stream.lexer_mut(), token.range.start, token.range.end);
         }
         TokenKind::Url => {
           result = self.handle_url(
@@ -259,7 +254,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             token.range.end,
             token.value_range.start,
             token.value_range.end,
-            token.flags,
           );
         }
         TokenKind::Function => {

@@ -130,7 +130,6 @@ impl DependencyCodeGeneration for MockModuleIdDependency {
 
 impl AsContextDependency for MockModuleIdDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct MockModuleIdDependencyTemplate;
 

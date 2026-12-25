@@ -4,6 +4,7 @@ use std::{
 };
 
 use rayon::prelude::*;
+use rspack_util::concat_string;
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 pub mod api_plugin;
 mod drive;
@@ -160,10 +161,10 @@ impl JsPlugin {
     let mut sources: Vec<Cow<str>> = Vec::new();
 
     sources.push(
-      format!(
-        r#"// Check if module is in cache
-var cachedModule = {module_cache}[moduleId];
-if (cachedModule !== undefined) {{"#,
+      concat_string!(
+        "// Check if module is in cache\nvar cachedModule = ",
+        module_cache,
+        "[moduleId];\nif (cachedModule !== undefined) {"
       )
       .into(),
     );
@@ -173,11 +174,13 @@ if (cachedModule !== undefined) {{"#,
     }
 
     sources.push(
-      format!(
+      concat_string!(
         r#"return cachedModule.exports;
-}}
+}
 // Create a new module (and put it into the cache)
-var module = ({module_cache}[moduleId] = {{"#,
+var module = ("#,
+        module_cache,
+        "[moduleId] = {"
       )
       .into(),
     );
@@ -197,29 +200,37 @@ var module = ({module_cache}[moduleId] = {{"#,
     }
     sources.push("});\n// Execute the module function".into());
 
-    let module_execution = if runtime_requirements
-      .contains(RuntimeGlobals::INTERCEPT_MODULE_EXECUTION)
-    {
-      format!(
-        r#"
+    let module_execution =
+      if runtime_requirements.contains(RuntimeGlobals::INTERCEPT_MODULE_EXECUTION) {
+        format!(
+          r#"
         var execOptions = {{ id: moduleId, module: module, factory: {}[moduleId], require: {} }};
         {}.forEach(function(handler) {{ handler(execOptions); }});
         module = execOptions.module;
         execOptions.factory.call(module.exports, module, module.exports, execOptions.require);
       "#,
-        module_factories,
-        callable_require,
-        runtime_template.render_runtime_globals(&RuntimeGlobals::INTERCEPT_MODULE_EXECUTION)
-      )
-      .into()
-    } else if runtime_requirements.contains(RuntimeGlobals::THIS_AS_EXPORTS) {
-      format!(
-          "{module_factories}[moduleId].call(module.exports, module, module.exports, {require_argument});\n"
+          module_factories,
+          callable_require,
+          runtime_template.render_runtime_globals(&RuntimeGlobals::INTERCEPT_MODULE_EXECUTION)
         )
         .into()
-    } else {
-      format!("{module_factories}[moduleId](module, module.exports, {require_argument});\n").into()
-    };
+      } else if runtime_requirements.contains(RuntimeGlobals::THIS_AS_EXPORTS) {
+        concat_string!(
+          module_factories,
+          "[moduleId].call(module.exports, module, module.exports, ",
+          require_argument,
+          ");\n"
+        )
+        .into()
+      } else {
+        concat_string!(
+          module_factories,
+          "[moduleId](module, module.exports, ",
+          require_argument,
+          ");\n"
+        )
+        .into()
+      };
 
     if strict_module_error_handling {
       sources.push("try {\n".into());
@@ -305,11 +316,10 @@ var module = ({module_cache}[moduleId] = {{"#,
 
     if use_require || module_cache {
       header.push(
-        format!(
-          r#"// The module cache
-var {} = {{}};
-"#,
-          runtime_template.render_runtime_variable(&RuntimeVariable::ModuleCache)
+        concat_string!(
+          "// The module cache\nvar ",
+          runtime_template.render_runtime_variable(&RuntimeVariable::ModuleCache),
+          " = {};\n"
         )
         .into(),
       );
@@ -330,11 +340,10 @@ var __rspack_deferred_exports = {};
 
     if use_require {
       header.push(
-        format!(
-          r#"// The require function
-function {}(moduleId) {{
-"#,
-          runtime_template.render_runtime_variable(&RuntimeVariable::Require)
+        concat_string!(
+          "// The require function\nfunction ",
+          runtime_template.render_runtime_variable(&RuntimeVariable::Require),
+          "(moduleId) {\n"
         )
         .into(),
       );
@@ -381,12 +390,12 @@ var {} = {{}};
       let module_cache_runtime_global =
         runtime_template.render_runtime_globals(&RuntimeGlobals::MODULE_CACHE);
       header.push(
-        format!(
-          r#"// expose the module cache
-{} = {};
-"#,
+        concat_string!(
+          "// expose the module cache\n",
           module_cache_runtime_global,
+          " = ",
           runtime_template.render_runtime_variable(&RuntimeVariable::ModuleCache),
+          ";\n"
         )
         .into(),
       );
@@ -406,10 +415,10 @@ var {} = {{}};
       let intercept_module_execution =
         runtime_template.render_runtime_globals(&RuntimeGlobals::INTERCEPT_MODULE_EXECUTION);
       header.push(
-        format!(
-          r#"// expose the module execution interceptor
-{intercept_module_execution} = [];
-"#,
+        concat_string!(
+          "// expose the module execution interceptor\n",
+          intercept_module_execution,
+          " = [];\n"
         )
         .into(),
       );
@@ -570,14 +579,16 @@ var {} = {{}};
             }
           } else if use_require {
             buf2.push(
-              format!(
-                "{}{}({module_id_expr});",
+              concat_string!(
                 if is_last_entry || await_entry {
                   format!("var {target} = ")
                 } else {
                   String::new()
                 },
-                runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE)
+                runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE),
+                "(",
+                module_id_expr,
+                ");"
               )
               .into(),
             );
@@ -804,20 +815,11 @@ var {} = {{}};
       }
     }
 
-    let chunk_modules: Vec<&dyn Module> = if let Some(inlined_modules) = inlined_modules {
-      all_modules
-        .clone()
-        .into_iter()
-        .filter(|m| !inlined_modules.contains_key(&m.identifier()))
-        .collect::<Vec<_>>()
-    } else {
-      all_modules.clone()
-    };
-
     let chunk_modules_result = render_chunk_modules(
       compilation,
       chunk_ukey,
-      &chunk_modules,
+      &all_modules,
+      inlined_modules,
       all_strict,
       output_path,
       &hooks,
@@ -837,9 +839,10 @@ var {} = {{}};
         } else {
           RawStringSource::from_static("{}").boxed()
         };
-      sources.add(RawStringSource::from(format!(
-        "var {} = (",
-        runtime_template.render_runtime_variable(&RuntimeVariable::Modules)
+      sources.add(RawStringSource::from(concat_string!(
+        "var ",
+        runtime_template.render_runtime_variable(&RuntimeVariable::Modules),
+        " = ("
       )));
       sources.add(chunk_modules_source);
       sources.add(RawStringSource::from_static(");\n"));
@@ -868,9 +871,10 @@ var {} = {{}};
       let mut startup_sources = ConcatSource::default();
 
       if runtime_requirements.contains(RuntimeGlobals::EXPORTS) {
-        startup_sources.add(RawStringSource::from(format!(
-          "var {} = {{}};\n",
-          runtime_template.render_runtime_globals(&RuntimeGlobals::EXPORTS)
+        startup_sources.add(RawStringSource::from(concat_string!(
+          "var ",
+          runtime_template.render_runtime_globals(&RuntimeGlobals::EXPORTS),
+          " = {};\n"
         )));
       }
 
@@ -952,8 +956,10 @@ var {} = {{}};
         };
         let footer;
         if let Some(iife) = iife {
-          startup_sources.add(RawStringSource::from(format!(
-            "// This entry needs to be wrapped in an IIFE because {iife}\n"
+          startup_sources.add(RawStringSource::from(concat_string!(
+            "// This entry needs to be wrapped in an IIFE because ",
+            iife,
+            "\n"
           )));
           if supports_arrow_function {
             startup_sources.add(RawStringSource::from_static("(() => {\n"));
@@ -1297,7 +1303,7 @@ var {} = {{}};
       let mut identifier = None;
       let analysis = &info.analysis;
       for symbol in analysis.symbol_groups() {
-        let name = analysis.symbol_name(symbol);
+        let name = &symbol.name;
         if !non_inlined_module_used_names.contains(name) {
           continue;
         }
@@ -1358,6 +1364,7 @@ var {} = {{}};
       compilation,
       chunk_ukey,
       &chunk_modules,
+      None,
       all_strict,
       output_path,
       &hooks,

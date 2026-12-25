@@ -1,4 +1,5 @@
 name: Ecosystem Benchmark Compare
+description: Compare ecosystem benchmark results with the base commit
 
 inputs:
   event-name:

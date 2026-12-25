@@ -30,13 +30,13 @@ Rspack ships with two default cache groups:
 In production mode, the default splitting conditions are:
 
 - The new chunk can be shared by multiple chunks, or it contains modules from `node_modules`.
-- The new chunk is at least 20,000 bytes, based on module sizes before minification and gzip compression.
+- The minimum size is 20,000 bytes for `javascript` and `unknown`, measured before minification and gzip compression. CSS and other source types have no minimum.
 - On-demand loading requires no more than 30 parallel requests.
 - Initial loading requires no more than 30 parallel requests.
 
 When trying to fulfill the last two conditions, bigger chunks are preferred.
 
-In other modes, the default [`minSize`](#splitchunksminsize) is `10000` bytes, and both [`maxAsyncRequests`](#splitchunksmaxasyncrequests) and [`maxInitialRequests`](#splitchunksmaxinitialrequests) default to `Infinity` (no limit).
+In other modes, the default [`minSize`](#splitchunksminsize) for `javascript` and `unknown` drops to `10000` bytes. Both [`maxAsyncRequests`](#splitchunksmaxasyncrequests) and [`maxInitialRequests`](#splitchunksmaxinitialrequests) default to `Infinity` (no limit).
 
 ## Examples
 
@@ -74,7 +74,7 @@ export default {
       chunks: 'async',
       dedupDepth: 1,
       minChunks: 1,
-      minSize: 20000,
+      minSize: { javascript: 20000, css: 0, unknown: 20000 },
       maxAsyncRequests: 30,
       maxInitialRequests: 30,
       cacheGroups: {
@@ -560,13 +560,14 @@ Specifies which source types to check when options such as [`minSize`](#splitchu
 
 A source type describes the content a module generates. It differs from the module type matched by a cache group’s [`type`](#type), such as `javascript/auto`. Sizes are checked separately for each source type present in the modules to extract. JavaScript and CSS sizes are not added together, and a JavaScript-only chunk does not need to meet a CSS threshold.
 
-For example, add `wasm` to include WebAssembly in size checks, and use `'...'` to keep the default source types:
+For example, add `wasm` to apply a numeric `minSize` to WebAssembly, and use `'...'` to keep the default source types:
 
 ```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
       defaultSizeTypes: ['wasm', '...'],
+      minSize: 20000,
     },
   },
 };
@@ -939,7 +940,9 @@ A cache group's explicit `minRemainingSize` takes precedence over its own `minSi
 ### splitChunks.minSize
 
 - **Type:** `number | Record<string, number>`
-- **Default:** `20000` in production and `10000` in others
+- **Default:** `{ javascript: 20000, css: 0, unknown: 20000 }` in production and `{ javascript: 10000, css: 0, unknown: 10000 }` in other modes.
+
+Changing `defaultSizeTypes` does not change this object. Source types omitted from it, such as `wasm` and `css/mini-extract`, have no minimum by default.
 
 Sets the minimum size of the modules to extract, in bytes. A numeric value applies the same threshold to each source type in [`defaultSizeTypes`](#splitchunksdefaultsizetypes). For example, set the threshold to 100KB:
 

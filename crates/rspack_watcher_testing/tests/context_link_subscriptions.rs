@@ -173,6 +173,77 @@ async fn explicit_missing_link_still_notifies_its_context() {
   check_explicit_link(true).await;
 }
 
+#[tokio::test]
+async fn context_file_symlink_reports_target_edit_made_during_compile_window() {
+  for (pre_scanned_target_dir, edited_in_window) in [(false, true), (true, true), (false, false)] {
+    let tmp = tempfile::tempdir().expect("temporary project");
+    let (ctx, link, target) = create_link(&tmp);
+    let data_dir = target.parent().expect("data dir");
+    let sibling = data_dir.join("sibling.js");
+    fs::write(&sibling, "sibling").expect("write sibling");
+
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    for p in [&target, &sibling, ctx.as_path(), data_dir] {
+      fs::File::open(p)
+        .expect("open aged path")
+        .set_modified(old)
+        .expect("age path");
+    }
+    let status = std::process::Command::new("touch")
+      .args(["-h", "-t", "202001010000", link.as_str()])
+      .status()
+      .expect("age link");
+    assert!(status.success());
+
+    let mut sub = Subscription::new();
+    if pre_scanned_target_dir {
+      sub.watch(Some(&sibling), None, None).await;
+      tokio::time::sleep(Duration::from_millis(150)).await;
+      while sub.batches.try_recv().is_ok() {}
+    }
+
+    let start_time = SystemTime::now();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    if edited_in_window {
+      fs::write(&target, "edited-during-compile").expect("edit target");
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    sub
+      .watcher
+      .watch(
+        (std::iter::empty(), std::iter::empty()),
+        (
+          std::iter::once(InternedPath::from(&ctx)),
+          std::iter::empty(),
+        ),
+        (std::iter::empty(), std::iter::empty()),
+        start_time,
+        Box::new(sub.recorder.clone()),
+        Box::new(sub.recorder.clone()),
+      )
+      .await;
+
+    if edited_in_window {
+      let changed = sub
+        .batch()
+        .await
+        .expect("compile-window target edit must invalidate ctx");
+      assert!(
+        changed.contains(ctx.as_str()),
+        "expected ctx invalidated (pre_scanned={pre_scanned_target_dir}): {changed:?}"
+      );
+    } else {
+      let quiet = tokio::time::timeout(Duration::from_millis(300), sub.batches.recv()).await;
+      assert!(
+        quiet.is_err(),
+        "aged target untouched in window must stay quiet (pre_scanned={pre_scanned_target_dir}): {quiet:?}"
+      );
+    }
+    sub.watcher.close().await.expect("close watcher");
+  }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
   use std::os::unix::fs::PermissionsExt;

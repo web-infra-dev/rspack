@@ -4,10 +4,9 @@ use rspack_core::{
   AsContextDependency, AsModuleDependency, DEFAULT_EXPORT, Dependency, DependencyCodeGeneration,
   DependencyId, DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType,
   DependencyType, ESMExportBinding, ESMExportInitFragment, EvaluatedInlinableValue,
-  ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId,
-  LazyRole, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, SideEffectsStateArtifact,
-  TemplateContext, TemplateReplaceSource, UsedName, property_access,
-  rspack_sources::ReplacementEnforce,
+  ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ForwardId, LazyRole, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleIdentifier, SideEffectsStateArtifact, TemplateContext,
+  TemplateReplaceSource, UsedName, property_access, rspack_sources::ReplacementEnforce,
 };
 use rspack_util::concat_string;
 
@@ -99,12 +98,11 @@ impl Dependency for ESMExportExpressionDependency {
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
     Some(ExportsSpec {
-      exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
+      exports: ExportsOfExportsSpec::Single {
         name: JS_DEFAULT_KEYWORD.clone(),
         inlinable: self.inlinable.clone(),
-        this_free: self.this_free.then_some(true),
-        ..Default::default()
-      })]),
+        this_free: self.this_free,
+      },
       priority: Some(1),
       can_mangle: None,
       terminal_binding: Some(true),
@@ -149,7 +147,6 @@ impl DependencyCodeGeneration for ESMExportExpressionDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMExportExpressionDependencyTemplate;
 
@@ -194,7 +191,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
           source.replace(
             func.range.start,
             func.range.end,
-            format!("{}{}{}", func.prefix, DEFAULT_EXPORT, func.suffix),
+            concat_string!(func.prefix, DEFAULT_EXPORT, func.suffix),
             None,
           );
           DEFAULT_EXPORT
@@ -228,9 +225,15 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
           && !is_deferred
           && !has_direct_eval
         {
-          ESMExportBinding::Value(Atom::from(format!("/* export default binding */ {name}")))
+          ESMExportBinding::Value(Atom::from(concat_string!(
+            "/* export default binding */ ",
+            name
+          )))
         } else {
-          ESMExportBinding::Getter(Atom::from(format!("/* export default binding */ {name}")))
+          ESMExportBinding::Getter(Atom::from(concat_string!(
+            "/* export default binding */ ",
+            name
+          )))
         };
         init_fragments.push(Box::new(ESMExportInitFragment::new(
           module.get_exports_argument(),
@@ -244,7 +247,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
       source.replace(
         dep.range_stmt.start,
         dep.range.start,
-        format!("/* export default */ {}", dep.prefix),
+        concat_string!("/* export default */ ", dep.prefix),
         None,
       );
     } else {

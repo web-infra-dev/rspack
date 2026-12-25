@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
   BoxModule, BuildCachePolicy, BuildContext, CodeGenerationResultBuilder, Compilation,
@@ -18,7 +17,6 @@ use crate::{
   plugin::{MODULE_TYPE, SOURCE_TYPE},
 };
 
-#[cacheable]
 #[derive(Debug)]
 pub(crate) struct CssModule {
   pub(crate) identifier: String,
@@ -85,7 +83,6 @@ impl CssModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for CssModule {
   impl_module_state!();

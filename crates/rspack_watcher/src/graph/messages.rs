@@ -7,13 +7,17 @@ use rspack_paths::{InternedPath, InternedPathSet};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
-  event_source::OsEvent,
-  scan_pipeline::{EntryStatCompleted, ScanCompleted},
+  rebind::CachedHopState,
   types::{DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets, ScanOutcome},
 };
 use crate::{
-  EventAggregateHandler, EventHandler, FsEventKind, TimeInfoEntries, paths::LogicalPath,
-  scan::ScanMode,
+  EventAggregateHandler, EventHandler, FsEventKind, TimeInfoEntries,
+  event_source::OsEvent,
+  paths::LogicalPath,
+  scan::{
+    ScanMode,
+    pipeline::{EntryStatCompleted, ScanCompleted},
+  },
 };
 
 #[derive(Clone)]
@@ -156,15 +160,10 @@ pub(crate) enum EngineMsg {
   },
   WatchBatchDone {
     batch_id: u64,
+    rebinds: Vec<ResolvedWatchItem>,
+    hop_updates: Vec<(InternedPath, CachedHopState)>,
     ignored_demote_paths: InternedPathSet,
     done: oneshot::Sender<()>,
-  },
-  LogicalRebindDone {
-    kind: LogicalKind,
-    logical: LogicalPath,
-    seq: u64,
-    resolved: ResolvedTargets,
-    notify_on_change: bool,
   },
   InjectedResolved {
     path: InternedPath,

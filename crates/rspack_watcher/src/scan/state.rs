@@ -69,6 +69,7 @@ struct ActiveScan {
 pub(crate) struct ScanState {
   initial: InitialScanState,
   active: Option<ActiveScan>,
+  pending_missing_checks: InternedPathSet,
   #[cfg(feature = "testing")]
   last_scan_id: u64,
 }
@@ -78,6 +79,7 @@ impl ScanState {
     Self {
       initial: InitialScanState::default(),
       active: None,
+      pending_missing_checks: InternedPathSet::default(),
       #[cfg(feature = "testing")]
       last_scan_id: next_scan_id(),
     }
@@ -91,15 +93,28 @@ impl ScanState {
     self.active.is_some()
   }
 
+  #[cfg(feature = "testing")]
   pub(crate) fn needs_initial_scan(&self) -> bool {
     self.is_initial() && !self.is_scanning()
   }
 
-  pub(crate) fn initial_finished_at(&self) -> u64 {
+  pub(crate) fn last_scan_finished_at(&self) -> u64 {
     match self.initial {
       InitialScanState::Pending { .. } => 0,
       InitialScanState::Finished { finished_at } => finished_at,
     }
+  }
+
+  pub(crate) fn record_pending_missing_check(&mut self, entry: InternedPath) {
+    self.pending_missing_checks.insert(entry);
+  }
+
+  pub(crate) fn take_pending_missing_checks(&mut self) -> InternedPathSet {
+    std::mem::take(&mut self.pending_missing_checks)
+  }
+
+  pub(crate) fn clear_pending_missing_checks(&mut self) {
+    self.pending_missing_checks.clear();
   }
 
   pub(crate) fn was_removed_during_initial(&self, norm: &InternedPath) -> bool {
@@ -121,7 +136,7 @@ impl ScanState {
     }
   }
 
-  pub(crate) fn mark_initial_finished(&mut self) -> u64 {
+  pub(crate) fn mark_scan_finished(&mut self) -> u64 {
     let finished_at = current_time();
     self.initial = InitialScanState::Finished { finished_at };
     finished_at
@@ -134,7 +149,6 @@ impl ScanState {
       .is_some_and(|scan| scan.scan_again.is_some())
   }
 
-  #[cfg(feature = "graph_engine")]
   pub(crate) fn restart_mode(&self, current_mode: ScanMode) -> Option<ScanMode> {
     let again = self.active.as_ref()?.scan_again?;
     if current_mode.is_initial() || again.is_initial() {
@@ -176,6 +190,7 @@ impl ScanState {
       self.last_scan_id = next_scan_id();
     }
     self.active = None;
+    self.pending_missing_checks.clear();
   }
 
   pub(crate) fn begin(&mut self) -> u64 {
@@ -212,7 +227,7 @@ impl ScanState {
     }
     self.active = None;
     if allow_restart && self.is_initial() {
-      self.mark_initial_finished();
+      self.mark_scan_finished();
     }
     None
   }

@@ -3,6 +3,7 @@ use rspack_core::{
   ModuleGraphConnection, ModuleIdentifier, ResolvedExportInfoTarget, RuntimeCondition, RuntimeSpec,
   UsageState, UsedByExports, UsedByExportsCondition, filter_runtime, get_target,
 };
+use rustc_hash::FxHashSet;
 
 use crate::Atom;
 
@@ -146,8 +147,22 @@ pub fn connection_active_used_by_exports(
   let module_identifier = mg
     .get_parent_module(&connection.dependency_id)
     .expect("should have parent module");
+  any_export_used(
+    exports_info_artifact,
+    module_identifier,
+    runtime,
+    used_by_exports,
+  )
+}
+
+pub(crate) fn any_export_used(
+  exports_info_artifact: &ExportsInfoArtifact,
+  module_identifier: &ModuleIdentifier,
+  runtime: Option<&RuntimeSpec>,
+  names: &FxHashSet<Atom>,
+) -> bool {
   let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
-  used_by_exports.iter().any(|name| {
+  names.iter().any(|name| {
     exports_info
       .named_exports(name)
       .unwrap_or_else(|| exports_info.other_exports_info())

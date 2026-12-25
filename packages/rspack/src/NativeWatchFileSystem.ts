@@ -26,6 +26,21 @@ import {
  * Copyright (c) JS Foundation and other contributors
  * https://github.com/webpack/watchpack/blob/main/LICENSE
  */
+const DEFAULT_POLL_INTERVAL = 5007;
+const MAX_POLL_INTERVAL = 0xffff_ffff;
+
+export const toJsWatcherPollInterval = (
+  poll: WatchOptions['poll'],
+): number | undefined => {
+  if (typeof poll === 'number') {
+    if (!Number.isFinite(poll) || poll <= 0) {
+      return undefined;
+    }
+    return Math.max(1, Math.min(MAX_POLL_INTERVAL, Math.trunc(poll)));
+  }
+  return poll ? DEFAULT_POLL_INTERVAL : undefined;
+};
+
 type JsWatcherIgnored =
   | string
   | RegExp
@@ -427,7 +442,7 @@ export default class NativeWatchFileSystem implements WatchFileSystem {
     const nativeWatcherOptions: binding.NativeWatcherOptions = {
       followSymlinks: options.followSymlinks,
       aggregateTimeout: options.aggregateTimeout,
-      pollInterval: typeof options.poll === 'boolean' ? 0 : options.poll,
+      pollInterval: toJsWatcherPollInterval(options.poll),
       ignored: toJsWatcherIgnored(options.ignored),
     };
     const nativeWatcher = new binding.NativeWatcher(nativeWatcherOptions);

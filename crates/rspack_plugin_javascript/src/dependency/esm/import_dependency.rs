@@ -237,7 +237,6 @@ impl DependencyCodeGeneration for ImportDependency {
 
 impl AsContextDependency for ImportDependency {}
 
-#[cacheable]
 #[derive(Debug, Default)]
 pub struct ImportDependencyTemplate;
 
@@ -267,7 +266,7 @@ impl DependencyTemplate for ImportDependencyTemplate {
         code_generatable_context.compilation,
         code_generatable_context.module.identifier(),
         dep.id(),
-        block,
+        block.as_ref(),
         dep.request(),
         dep.dependency_type().as_str(),
         false,

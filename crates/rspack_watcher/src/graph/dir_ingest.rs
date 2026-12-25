@@ -6,16 +6,16 @@ use slotmap::SlotMap;
 
 use super::{
   dir_node::{DirNode, FileLinkTarget},
-  dir_snapshot::FileTimeUpdate,
+  dir_snapshot::{FileTimeUpdate, SubdirSync},
   types::{
     ChangeKind, DirEffect, DirEvent, EntryStatOutcome, IgnoredEntryState, LiveStatFlags,
-    PresentEntry, ScannedItem, SubConsumer, SubId, Subscription, SymlinkTarget,
+    PresentEntry, ScannedItem, ScannedItemKind, SubConsumer, SubId, Subscription, SymlinkTarget,
   },
 };
 use crate::{
   paths::normalize_dir_path,
   scan::ScanMode,
-  time::{FileTime, ReportedBaseline, mtime_accuracy, mtime_to_millis},
+  time::{FileTime, ReportedBaseline},
 };
 
 impl DirNode {
@@ -37,34 +37,44 @@ impl DirNode {
       ..
     } = flags;
     let norm = normalize_dir_path(entry_path);
-    self.scan.record_live_update(entry_path);
-    self.scan.record_live_update(&norm);
-    self.mark_watch_event(current_time());
 
-    match outcome {
-      EntryStatOutcome::Ignored(IgnoredEntryState::Missing { dir_missing }) => {
-        if dir_missing && self.exists {
-          self.on_directory_removed(true, events, effects);
-          effects.push(DirEffect::SweepMissingAncestors {
-            start: self.path.clone(),
-          });
+    if let EntryStatOutcome::Ignored(state) = outcome {
+      match state {
+        IgnoredEntryState::Missing { dir_missing } => {
+          if dir_missing && self.exists {
+            self.on_directory_removed(true, events, effects);
+            effects.push(DirEffect::SweepMissingAncestors {
+              start: self.path.clone(),
+            });
+          }
         }
-      }
-      EntryStatOutcome::Ignored(IgnoredEntryState::Present { .. }) => {
-        if let Some(sub_ids) = self.entry_subs.get(&norm) {
-          for &sub_id in sub_ids {
-            if let Some(sub) = subs.get(sub_id)
-              && !sub.closed
-              && let SubConsumer::ParentGuard { child_dir } = sub.consumer
-            {
-              effects.push(DirEffect::RecoverDirectory {
-                dir: child_dir,
-                mtime: current_time(),
-              });
+        IgnoredEntryState::Present { .. } => {
+          if let Some(sub_ids) = self.entry_subs.get(&norm) {
+            for &sub_id in sub_ids {
+              if let Some(sub) = subs.get(sub_id)
+                && !sub.closed
+                && let SubConsumer::ParentGuard { child_dir } = sub.consumer
+              {
+                effects.push(DirEffect::RecoverDirectory {
+                  dir: child_dir,
+                  mtime: current_time(),
+                });
+              }
             }
           }
         }
       }
+      return;
+    }
+
+    self.scan.record_live_update(entry_path);
+    self.scan.record_live_update(&norm);
+    if !flags.suppress_dir_events {
+      self.mark_watch_event(current_time());
+    }
+
+    match outcome {
+      EntryStatOutcome::Ignored(_) => unreachable!(),
       EntryStatOutcome::Missing { dir_missing } => {
         let already_absent = self
           .files
@@ -75,34 +85,24 @@ impl DirNode {
           && ((explicit_remove
             && !already_absent
             && self.exists
-            && self.has_external_file_or_missing_sub(entry_path, subs))
+            && self.has_entry_removal_sub(entry_path, subs))
             || injected)
         {
           if explicit_remove && !injected {
             self.mark_reported_absent(entry_path);
           }
-          if self.has_external_file_or_missing_sub(entry_path, subs) {
+          if self.has_entry_removal_sub(entry_path, subs) {
             events.push(DirEvent::EntryRemoved {
               dir: self.id,
               entry: entry_path.clone(),
             });
           }
-          if injected && !explicit_remove && self.nested_watching && self.exists {
-            events.push(DirEvent::DirChanged {
-              dir: self.id,
-              item: entry_path.clone(),
-              safe_time: current_time(),
-              initial: false,
-              kind: ChangeKind::Unlink,
-            });
-          }
         }
         if !removed
-          && explicit_remove
           && !dir_missing
           && self.exists
           && self.nested_watching
-          && self.scan.is_initial()
+          && (injected || (explicit_remove && self.scan.is_initial()))
         {
           events.push(DirEvent::DirChanged {
             dir: self.id,
@@ -195,7 +195,7 @@ impl DirNode {
           });
         }
         if let Some((birthtime, dir_link_real_path)) = dir_info {
-          let changed = self.set_directory(
+          let sync = self.sync_subdirectory(
             entry_path,
             birthtime,
             mtime,
@@ -204,32 +204,19 @@ impl DirNode {
             events,
             effects,
           );
-          if !changed && self.nested_watching && !is_watched_entry {
-            events.push(DirEvent::DirChanged {
-              dir: self.id,
-              item: norm,
-              safe_time: current_time(),
-              initial: false,
-              kind: ChangeKind::Change,
-            });
+          if sync == SubdirSync::Existing {
+            self.emit_existing_subdir_change(&norm, mtime, is_watched_entry, events);
           }
           if is_watched_entry && let Some(m) = mtime {
             self.record_reported_present(entry_path, m, true);
           }
         } else if let Some(m) = mtime {
           let now = current_time();
-          let aged = mtime_to_millis(m).saturating_add(mtime_accuracy(m)) < now;
-          let preserve_initial = is_watched_entry
-            && !injected
-            && aged
-            && self.scan.is_initial()
-            && self.scan.is_scanning()
-            && !self.files.contains_key(entry_path);
           let updated = self.set_file_time(
             entry_path,
             m,
             FileTimeUpdate {
-              initial: preserve_initial,
+              initial: false,
               ignore_when_equal: false,
               check_aged_same_mtime: !is_watched_entry
                 && !explicit_remove
@@ -242,7 +229,7 @@ impl DirNode {
             events,
             effects,
           );
-          if is_watched_entry && updated && !preserve_initial {
+          if is_watched_entry && updated {
             self.record_reported_present(entry_path, m, false);
           }
         }
@@ -250,21 +237,21 @@ impl DirNode {
     }
   }
 
+  #[allow(clippy::too_many_arguments)]
   pub(crate) fn apply_scan_entries(
     &mut self,
     mode: ScanMode,
     dir_mtime: Option<SystemTime>,
     entries: Vec<ScannedItem>,
     follow_symlinks: bool,
+    was_unreadable: bool,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) {
     let initial = mode.is_initial();
     let replaced_on_disk = std::mem::take(&mut self.replaced_on_disk);
-    let was_unreadable = std::mem::replace(&mut self.unreadable, false);
     self.exists = true;
     self.removal_reported = false;
-    self.listed = true;
 
     if initial
       && self.nested_watching
@@ -299,66 +286,84 @@ impl DirNode {
       if self.scan.is_live_updated(&item.path) || self.scan.is_live_updated(&norm) {
         continue;
       }
-      if item.is_dir {
-        if let Some(binding) = self.symlink_file_targets.remove(&item.path)
-          && let FileLinkTarget::Watched { sub, .. } = binding.target
-        {
-          effects.push(DirEffect::CloseSub(sub));
+      match item.kind {
+        ScannedItemKind::Unreadable => {}
+        ScannedItemKind::Directory {
+          birthtime,
+          mtime,
+          dir_link_real_path,
+        } => {
+          if let Some(binding) = self.symlink_file_targets.remove(&item.path)
+            && let FileLinkTarget::Watched { sub, .. } = binding.target
+          {
+            effects.push(DirEffect::CloseSub(sub));
+          }
+          let sync = self.sync_subdirectory(
+            &item.path,
+            birthtime,
+            mtime,
+            dir_link_real_path,
+            initial,
+            events,
+            effects,
+          );
+          if replaced_on_disk
+            && !initial
+            && sync == SubdirSync::Existing
+            && self.has_entry_sub(&norm)
+          {
+            self.emit_existing_subdir_change(&norm, mtime, true, events);
+            if let Some(m) = mtime {
+              self.record_reported_present(&norm, m, true);
+            }
+          }
         }
-        self.set_directory(
-          &item.path,
-          item.birthtime,
-          item.mtime,
-          item.dir_link_real_path,
-          initial,
-          events,
-          effects,
-        );
-      } else {
-        let had_binding = self.symlink_file_targets.get(&item.path);
-        let was_dangling = had_binding.is_some_and(|b| b.target_missing);
-        let is_still_dangling = was_dangling && item.is_symlink && item.file_link.is_none();
-        let newly_dangling = had_binding.is_some_and(|b| !b.target_missing)
-          && item.is_symlink
-          && item.file_link.is_none();
-        if follow_symlinks
-          && self.nested_watching
-          && (item.is_symlink || self.symlink_file_targets.contains_key(&item.path))
-        {
-          effects.push(DirEffect::UpdateSymlinkFileTarget {
-            link_dir: self.id,
-            link_path: item.path.clone(),
-            next: item.file_link,
-          });
-        }
-        if let Some(m) = item.mtime {
+        ScannedItemKind::File {
+          mtime,
+          is_symlink,
+          file_link,
+        } => {
+          let had_binding = self.symlink_file_targets.get(&item.path);
+          let was_dangling = had_binding.is_some_and(|b| b.target_missing);
+          let is_still_dangling = was_dangling && is_symlink && file_link.is_none();
+          let newly_dangling =
+            had_binding.is_some_and(|b| !b.target_missing) && is_symlink && file_link.is_none();
+          if follow_symlinks
+            && self.nested_watching
+            && (is_symlink || self.symlink_file_targets.contains_key(&item.path))
+          {
+            effects.push(DirEffect::UpdateSymlinkFileTarget {
+              link_dir: self.id,
+              link_path: item.path.clone(),
+              next: file_link,
+            });
+          }
           if is_still_dangling {
             if let Some(rec) = self.files.get_mut(&item.path) {
-              rec.time = Some(FileTime::initial(m));
+              rec.time = Some(FileTime::initial(mtime));
             }
           } else {
-            let force_report =
-              (was_dangling && !item.is_symlink) || newly_dangling || replaced_on_disk;
+            let force_report = (was_dangling && !is_symlink) || newly_dangling || replaced_on_disk;
             let is_new_entry = !self
               .files
               .get(&item.path)
               .is_some_and(|rec| rec.time.is_some());
             self.set_file_time(
               &item.path,
-              m,
+              mtime,
               FileTimeUpdate {
                 initial,
                 ignore_when_equal: !force_report,
                 check_aged_same_mtime: !force_report,
                 appeared: is_new_entry,
-                is_symlink: item.is_symlink,
+                is_symlink,
                 now,
               },
               events,
               effects,
             );
             if replaced_on_disk && self.has_entry_sub(&item.path) {
-              self.record_reported_present(&item.path, m, false);
+              self.record_reported_present(&item.path, mtime, false);
             }
           }
         }
@@ -386,7 +391,8 @@ impl DirNode {
     }
 
     if initial && self.scan.is_initial() && !self.scan.has_initial_scan_again() {
-      self.scan.mark_initial_finished();
+      self.scan.mark_scan_finished();
+      self.scan.clear_pending_missing_checks();
       for entry in self.entry_subs.keys() {
         if !seen.contains(entry)
           && !self.scan.is_live_updated(entry)
@@ -395,6 +401,21 @@ impl DirNode {
           events.push(DirEvent::EntryInitialMissing {
             dir: self.id,
             entry: entry.clone(),
+          });
+        }
+      }
+    } else if !initial && !self.scan.is_initial() && !self.scan.has_scan_again() {
+      self.scan.mark_scan_finished();
+      for entry in self.scan.take_pending_missing_checks() {
+        if self.entry_subs.contains_key(&entry)
+          && !seen.contains(&entry)
+          && !self.scan.is_live_updated(&entry)
+          && !self.files.get(&entry).is_some_and(|rec| rec.time.is_some())
+          && !self.directories.contains_key(&normalize_dir_path(&entry))
+        {
+          events.push(DirEvent::EntryInitialMissing {
+            dir: self.id,
+            entry,
           });
         }
       }

@@ -4,6 +4,7 @@ use rspack_core::{
   RuntimeTemplate, compile_boolean_matcher, impl_runtime_module, runtime_module_template,
 };
 use rspack_plugin_javascript::impl_plugin_for_js_plugin::chunk_has_js;
+use rspack_util::concat_string;
 
 use super::utils::{
   get_initial_chunk_ids, get_output_dir, javascript_hmr_runtime_data, stringify_chunks,
@@ -45,8 +46,8 @@ impl RequireChunkLoadingRuntimeModule {
       .and_then(|options| options.base_uri.as_ref())
       .map_or_else(
         || {
-          format!(
-            "require(\"url\").pathToFileURL({})",
+          concat_string!(
+            "require(\"url\").pathToFileURL(",
             if root_output_dir != "./" {
               format!(
                 "__dirname + {}",
@@ -54,15 +55,17 @@ impl RequireChunkLoadingRuntimeModule {
               )
             } else {
               "__filename".to_string()
-            }
+            },
+            ")"
           )
         },
         |base_uri| rspack_util::json_stringify_str(base_uri),
       );
-    format!(
-      "{} = {};\n",
+    concat_string!(
       runtime_template.render_runtime_globals(&RuntimeGlobals::BASE_URI),
-      base_uri
+      " = ",
+      base_uri,
+      ";\n"
     )
   }
 

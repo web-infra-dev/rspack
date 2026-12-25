@@ -263,21 +263,35 @@ fn derive_rspack_hash_can_use_explicit_json() {
 
 #[test]
 fn rspack_hash_object_hashes_object_fields() {
+  let mut empty = RspackHasher::new(&HashFunction::Xxhash64);
+  rspack_hash::rspack_hash_object!(&mut empty, {});
+  let mut expected_empty = RspackHasher::new(&HashFunction::Xxhash64);
+  expected_empty.write(b"{}");
+  assert_eq!(
+    empty.digest(&HashDigest::Hex),
+    expected_empty.digest(&HashDigest::Hex)
+  );
+
   let mut derived = RspackHasher::new(&HashFunction::Xxhash64);
   rspack_hash::rspack_hash_object!(&mut derived, {
     "content" => "payload",
+    "count" => 42u32,
   });
   let derived = derived.digest(&HashDigest::Hex).encoded().to_string();
 
   let mut expected = RspackHasher::new(&HashFunction::Xxhash64);
-  expected.write(b"{");
-  expected.write(b"content");
-  expected.write(b":");
-  expected.write(b"payload");
-  expected.write(b"}");
+  expected.write(b"{content:payload,count:42}");
   let expected = expected.digest(&HashDigest::Hex).encoded().to_string();
 
   assert_eq!(derived, expected);
+
+  let dynamic_key = "content";
+  let mut dynamic = RspackHasher::new(&HashFunction::Xxhash64);
+  rspack_hash::rspack_hash_object!(&mut dynamic, {
+    dynamic_key => "payload",
+    "count" => 42u32,
+  });
+  assert_eq!(dynamic.digest(&HashDigest::Hex).encoded(), expected);
 }
 
 #[test]
@@ -388,105 +402,80 @@ fn interned_path_hashes_identically_to_path() {
 }
 
 #[test]
-fn buffered_writer_matches_direct_writes_across_hash_functions() {
+fn buffered_hasher_matches_single_write_across_hash_functions() {
   let functions = [
     HashFunction::Xxhash64,
     HashFunction::MD4,
     HashFunction::SHA256,
   ];
-  let payload_700: Vec<u8> = (0..700).map(|i| (i * 13 + 5) as u8).collect();
-  let exact_512 = vec![0x5a; 512];
+  let payload_400: Vec<u8> = (0..400).map(|i| (i * 13 + 5) as u8).collect();
+  let exact_256 = vec![0x5a; 256];
   let bytes_16 = *b"0123456789abcdef";
   let bytes_32 = *b"0123456789abcdef0123456789abcdef";
   let bytes_64 = *b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   let bytes_8 = 0x1122_3344_5566_7788u64.to_le_bytes();
 
   for function in functions {
-    // Empty closure and empty slice writes should match an untouched hasher.
+    // Empty writes and explicit flush should match an untouched hasher.
     let mut buffered_empty = RspackHasher::new(&function);
-    let ret = buffered_empty.with_buffered_writer(|writer| {
-      writer.write(b"");
-      writer.flush();
-      writer.write(b"");
-      42usize
-    });
-    assert_eq!(ret, 42);
+    buffered_empty.write(b"");
+    buffered_empty.flush();
+    buffered_empty.write(b"");
     let direct_empty = RspackHasher::new(&function);
+    assert_eq!(buffered_empty.finish(), direct_empty.finish());
     assert_eq!(
       buffered_empty.digest(&HashDigest::Hex),
       direct_empty.digest(&HashDigest::Hex)
     );
 
-    // Exact 512B boundary, oversized writes on empty/non-empty buffer, and mid-stream flush.
+    // Exact 256B boundary, oversized writes on empty/non-empty buffer, and mid-stream flush.
     let chunks: &[&[u8]] = &[
       b"",
-      &exact_512,
+      &exact_256,
       b"x",
-      &payload_700[..600],
+      &payload_400[..300],
       b"abc",
-      &payload_700,
+      &payload_400,
       &bytes_16,
     ];
-    let mut buffered = RspackHasher::new(&function);
-    let mut direct = RspackHasher::new(&function);
-    buffered.with_buffered_writer(|writer| {
-      writer.write(chunks[0]);
-      writer.write(chunks[1]);
-      writer.write(chunks[2]);
-      writer.write(chunks[3]);
-      writer.write(chunks[4]);
-      writer.flush();
-      writer.write(chunks[5]);
-      writer.write(chunks[6]);
-    });
+    let mut combined = Vec::new();
     for chunk in chunks {
-      direct.write(chunk);
+      combined.extend_from_slice(chunk);
     }
+    let mut buffered = RspackHasher::new(&function);
+    buffered.write(chunks[0]);
+    buffered.write(chunks[1]);
+    buffered.write(chunks[2]);
+    buffered.write(chunks[3]);
+    buffered.write(chunks[4]);
+    buffered.flush();
+    buffered.write(chunks[5]);
+    buffered.write(chunks[6]);
+    let mut single = RspackHasher::new(&function);
+    single.write(&combined);
+    assert_eq!(buffered.finish(), single.finish());
     assert_eq!(
       buffered.digest(&HashDigest::Hex),
-      direct.digest(&HashDigest::Hex)
+      single.digest(&HashDigest::Hex)
     );
 
     // Oversized write starting from an empty buffer.
     let mut buffered_big_first = RspackHasher::new(&function);
-    let mut direct_big_first = RspackHasher::new(&function);
-    buffered_big_first.with_buffered_writer(|writer| {
-      writer.write(&payload_700);
-      writer.write(b"tail");
-    });
-    direct_big_first.write(&payload_700);
-    direct_big_first.write(b"tail");
+    buffered_big_first.write(&payload_400);
+    buffered_big_first.write(b"tail");
+    let mut combined_big_first = payload_400.clone();
+    combined_big_first.extend_from_slice(b"tail");
+    let mut single_big_first = RspackHasher::new(&function);
+    single_big_first.write(&combined_big_first);
+    assert_eq!(buffered_big_first.finish(), single_big_first.finish());
     assert_eq!(
       buffered_big_first.digest(&HashDigest::Hex),
-      direct_big_first.digest(&HashDigest::Hex)
+      single_big_first.digest(&HashDigest::Hex)
     );
 
-    // Mixed specialized widths (1, 3, 7, 8, 16, 24, 32, 64) crossing 512B multiple times.
+    // Mixed widths (1, 3, 7, 8, 16, 32, 64) crossing 256B multiple times.
     let mut buffered_mixed = RspackHasher::new(&function);
-    let mut direct_mixed = RspackHasher::new(&function);
-    buffered_mixed.with_buffered_writer(|writer| {
-      for i in 0..32u8 {
-        let one = [i];
-        let three = [i, i.wrapping_add(1), i.wrapping_add(2)];
-        let seven = [i; 7];
-        for part in [
-          &one[..],
-          &three[..],
-          &seven[..],
-          &bytes_8[..],
-          &bytes_16[..],
-          &bytes_32[..],
-          &bytes_64[..],
-          &bytes_16[..],
-          &bytes_8[..],
-        ] {
-          writer.write(part);
-        }
-        if i % 5 == 0 {
-          writer.flush();
-        }
-      }
-    });
+    let mut combined_mixed = Vec::new();
     for i in 0..32u8 {
       let one = [i];
       let three = [i, i.wrapping_add(1), i.wrapping_add(2)];
@@ -502,12 +491,77 @@ fn buffered_writer_matches_direct_writes_across_hash_functions() {
         &bytes_16[..],
         &bytes_8[..],
       ] {
-        direct_mixed.write(part);
+        buffered_mixed.write(part);
+        combined_mixed.extend_from_slice(part);
+      }
+      if i % 5 == 0 {
+        buffered_mixed.flush();
       }
     }
+    let mut single_mixed = RspackHasher::new(&function);
+    single_mixed.write(&combined_mixed);
+    assert_eq!(buffered_mixed.finish(), single_mixed.finish());
     assert_eq!(
       buffered_mixed.digest(&HashDigest::Hex),
-      direct_mixed.digest(&HashDigest::Hex)
+      single_mixed.digest(&HashDigest::Hex)
+    );
+
+    // Cloning with pending buffered bytes flushes into the clone cleanly and preserves independence.
+    let mut base = RspackHasher::new(&function);
+    base.write(b"prefix:");
+    base.write(b"module-path");
+    let mut clone_a = base.clone();
+    let mut clone_b = base.clone();
+    clone_a.write(b":alpha");
+    clone_b.write(b":beta");
+
+    let mut expected_a = RspackHasher::new(&function);
+    expected_a.write(b"prefix:module-path:alpha");
+    let mut expected_b = RspackHasher::new(&function);
+    expected_b.write(b"prefix:module-path:beta");
+    let mut expected_base = RspackHasher::new(&function);
+    expected_base.write(b"prefix:module-path");
+
+    assert_eq!(clone_a.finish(), expected_a.finish());
+    assert_eq!(clone_b.finish(), expected_b.finish());
+    assert_eq!(base.finish(), expected_base.finish());
+    assert_eq!(
+      clone_a.digest(&HashDigest::Hex),
+      expected_a.digest(&HashDigest::Hex)
+    );
+    assert_eq!(
+      clone_b.digest(&HashDigest::Hex),
+      expected_b.digest(&HashDigest::Hex)
+    );
+    assert_eq!(
+      base.digest(&HashDigest::Hex),
+      expected_base.digest(&HashDigest::Hex)
     );
   }
+}
+
+#[test]
+fn unordered_hasher_matches_across_short_and_long_entries() {
+  let short_entries: Vec<String> = (0..16).map(|i| format!("/src/module_{i}.js")).collect();
+  let long_entry = format!("/src/{}.js", "a".repeat(320));
+
+  // Verify mixed short + oversized (>256B) entries hash identically regardless of order,
+  // including short entries hashed after an oversized entry forces streaming Xxh3 allocation.
+  let mut forward = HashSet::new();
+  forward.insert(long_entry.as_str());
+  for entry in &short_entries {
+    forward.insert(entry.as_str());
+  }
+
+  let mut reverse = HashSet::new();
+  for entry in short_entries.iter().rev() {
+    reverse.insert(entry.as_str());
+  }
+  reverse.insert(long_entry.as_str());
+
+  let mut h1 = RspackHasher::new(&HashFunction::Xxhash64);
+  h1.update(&forward);
+  let mut h2 = RspackHasher::new(&HashFunction::Xxhash64);
+  h2.update(&reverse);
+  assert_eq!(h1.digest(&HashDigest::Hex), h2.digest(&HashDigest::Hex));
 }

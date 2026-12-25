@@ -5,8 +5,6 @@ mod data;
 mod options;
 mod utils;
 
-use std::cmp::Ordering;
-
 use asset::{
   collect_assets_for_module, collect_assets_from_chunk, collect_usage_files_for_module,
   empty_assets_group, merge_assets_group, module_source_path, normalize_assets_group,
@@ -14,7 +12,7 @@ use asset::{
 use camino::Utf8Path as Path;
 use data::{
   BasicStatsMetaData, ManifestExpose, ManifestRemote, ManifestRoot, ManifestShared,
-  RemoteEntryMeta, StatsAssetsGroup, StatsExpose, StatsRemote, StatsShared, StatsSharedRequirement,
+  RemoteEntryMeta, StatsAssetsGroup, StatsExpose, StatsRemote, StatsShared,
 };
 pub use data::{StatsBuildInfo, StatsRoot};
 pub use options::{
@@ -30,7 +28,10 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::fx_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use rspack_util::{
+  fx_hash::{FxHashMap as HashMap, FxHashSet as HashSet},
+  sort::SortExt,
+};
 use utils::{
   ExposeIdentity, ExposeInfo, SharedInfo, collect_entry_files, collect_expose_requirements,
   compose_id_with_separator, compose_shared_id, ensure_configured_remotes, ensure_shared_entry,
@@ -41,35 +42,6 @@ use crate::{
   ConsumeSharedModule, ConsumeVersion, ProvideSharedModule, ShareScope, SharedIdentity,
   container::{container_entry_module::ContainerEntryModule, remote_module::RemoteModule},
 };
-
-// Keep scope-key formatting out of the inlined sorting algorithms.
-#[inline(never)]
-fn compare_required_shared(a: &StatsSharedRequirement, b: &StatsSharedRequirement) -> Ordering {
-  a.name
-    .cmp(&b.name)
-    .then_with(|| a.layer.cmp(&b.layer))
-    .then_with(|| {
-      a.share_scope
-        .as_ref()
-        .map(ShareScope::identifier_key)
-        .cmp(&b.share_scope.as_ref().map(ShareScope::identifier_key))
-    })
-}
-
-#[inline(never)]
-fn compare_shared_rows(a: &StatsShared, b: &StatsShared) -> Ordering {
-  a.id
-    .cmp(&b.id)
-    .then_with(|| a.name.cmp(&b.name))
-    .then_with(|| a.version.cmp(&b.version))
-    .then_with(|| a.layer.cmp(&b.layer))
-    .then_with(|| {
-      a.share_scope
-        .as_ref()
-        .map(ShareScope::identifier_key)
-        .cmp(&b.share_scope.as_ref().map(ShareScope::identifier_key))
-    })
-}
 
 #[plugin]
 #[derive(Debug)]
@@ -85,6 +57,23 @@ impl ModuleFederationManifestPlugin {
     Self::new_inner(options)
   }
 }
+fn remote_entry_type(compilation: &Compilation, container_name: &str) -> String {
+  let library = compilation
+    .entries
+    .get(container_name)
+    .and_then(|entry| entry.options.library.as_ref())
+    .or(compilation.options.output.library.as_ref());
+  manifest_library_type(library.map(|library| library.library_type.as_str()))
+}
+
+fn manifest_library_type(library_type: Option<&str>) -> String {
+  match library_type {
+    Some("modern-module") => "module".to_string(),
+    Some("var") | None => "global".to_string(),
+    Some(library_type) => library_type.to_string(),
+  }
+}
+
 fn get_remote_entry_name(compilation: &Compilation, container_name: &str) -> Option<String> {
   let chunk_group_ukey = compilation
     .build_chunk_graph_artifact
@@ -240,12 +229,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
     remoteEntry: RemoteEntryMeta {
       name: entry_name.clone(),
       path: String::new(),
-      r#type: compilation
-        .options
-        .output
-        .library
-        .as_ref()
-        .map_or_else(|| "global".to_string(), |l| l.library_type.clone()),
+      r#type: remote_entry_type(compilation, &container_name),
     },
     r#type: None,
   };
@@ -432,9 +416,7 @@ fn emit_manifest_assets(
           let expose_file_key = strip_ext(import);
           let expose_layer = options.layer.clone();
           let expose_identity = ExposeIdentity::new(expose_key, expose_layer.as_deref());
-          let expose_block = blocks
-            .get(index)
-            .and_then(|block_id| module_graph.block_by_id(block_id));
+          let expose_block = blocks.get(index);
           for (import_index, import) in options.import.iter().enumerate() {
             if import.is_empty() {
               continue;
@@ -482,12 +464,12 @@ fn emit_manifest_assets(
           });
           expose.import = expose_file_key;
 
-          if let Some(block_id) = blocks.get(index)
+          if let Some(block) = expose_block
             && let Some(chunk_group) = compilation
               .build_chunk_graph_artifact
               .chunk_graph
               .get_block_chunk_group(
-                block_id,
+                &block.identifier(),
                 &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
               )
           {
@@ -827,7 +809,16 @@ fn emit_manifest_assets(
         expose.requires.sort_unstable();
         expose
           .required_shared
-          .sort_unstable_by(compare_required_shared);
+          .sort_by_dyn(&|a, b| a.name.cmp(&b.name).then_with(|| a.layer.cmp(&b.layer)));
+        for run in expose
+          .required_shared
+          .chunk_by_mut(|a, b| a.name == b.name && a.layer == b.layer)
+        {
+          if run.len() > 1 {
+            run
+              .sort_by_cached_key(|item| item.share_scope.as_ref().map(ShareScope::identifier_key));
+          }
+        }
         expose
       })
       .collect::<Vec<_>>();
@@ -860,8 +851,21 @@ fn emit_manifest_assets(
       entry.share_scope = Some(ShareScope::Single("default".to_string()));
     }
   }
-  exposes.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.layer.cmp(&b.layer)));
-  shared.sort_unstable_by(compare_shared_rows);
+  exposes.sort_by_dyn(&|a, b| a.id.cmp(&b.id).then_with(|| a.layer.cmp(&b.layer)));
+  shared.sort_by_dyn(&|a, b| {
+    a.id
+      .cmp(&b.id)
+      .then_with(|| a.name.cmp(&b.name))
+      .then_with(|| a.version.cmp(&b.version))
+      .then_with(|| a.layer.cmp(&b.layer))
+  });
+  for run in shared.chunk_by_mut(|a, b| {
+    a.id == b.id && a.name == b.name && a.version == b.version && a.layer == b.layer
+  }) {
+    if run.len() > 1 {
+      run.sort_by_cached_key(|item| item.share_scope.as_ref().map(ShareScope::identifier_key));
+    }
+  }
   // Ensure all configured remotes exist in stats, add missing with defaults
   let mut remote_list = remote_list;
   ensure_configured_remotes(&mut remote_list, &options.remote_alias_map, container_name);
@@ -956,5 +960,29 @@ impl Plugin for ModuleFederationManifestPlugin {
       .process_assets
       .tap(process_assets::new(self));
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::manifest_library_type;
+
+  #[test]
+  fn modern_module_is_reported_as_module() {
+    assert_eq!(manifest_library_type(Some("modern-module")), "module");
+  }
+
+  #[test]
+  fn var_and_missing_library_are_reported_as_global() {
+    assert_eq!(manifest_library_type(Some("var")), "global");
+    assert_eq!(manifest_library_type(None), "global");
+  }
+
+  #[test]
+  fn other_library_types_are_passed_through() {
+    assert_eq!(
+      manifest_library_type(Some("commonjs-module")),
+      "commonjs-module"
+    );
   }
 }

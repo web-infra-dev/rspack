@@ -6,10 +6,6 @@ use std::{
   },
 };
 
-use rspack_cacheable::{
-  Result, cacheable,
-  with::{AsConverter, AsMap, AsPreset},
-};
 #[cfg(allocative)]
 use rspack_util::rspack_allocative;
 use ustr::UstrMap;
@@ -100,40 +96,5 @@ impl SourceSizeCache {
     } else {
       size
     }
-  }
-}
-
-#[cacheable(crate=rspack_cacheable)]
-pub struct SourceSizeCacheSerde {
-  builtins: [Option<f64>; SOURCE_SIZE_CACHE_SLOTS],
-  #[cacheable(with=AsMap<AsPreset>)]
-  custom: UstrMap<f64>,
-}
-
-impl AsConverter<SourceSizeCache> for SourceSizeCacheSerde {
-  fn serialize(data: &SourceSizeCache, _guard: &rspack_cacheable::ContextGuard) -> Result<Self> {
-    let builtins = array::from_fn(|index| {
-      let bits = data.builtins[index].load(Ordering::Relaxed);
-      (bits != SOURCE_SIZE_UNSET).then_some(f64::from_bits(bits))
-    });
-    let custom = data
-      .custom
-      .read()
-      .unwrap_or_else(|poisoned| poisoned.into_inner())
-      .as_deref()
-      .cloned()
-      .unwrap_or_default();
-    Ok(Self { builtins, custom })
-  }
-
-  fn deserialize(self, _guard: &rspack_cacheable::ContextGuard) -> Result<SourceSizeCache> {
-    let builtins = array::from_fn(|index| match self.builtins[index] {
-      Some(size) => AtomicU64::new(size.to_bits()),
-      None => AtomicU64::new(SOURCE_SIZE_UNSET),
-    });
-    Ok(SourceSizeCache {
-      builtins,
-      custom: RwLock::new((!self.custom.is_empty()).then(|| Box::new(self.custom))),
-    })
   }
 }

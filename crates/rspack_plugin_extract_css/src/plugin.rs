@@ -5,7 +5,6 @@ use std::{
 
 use cow_utils::CowUtils;
 use regex::Regex;
-use rspack_cacheable::cacheable;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   AssetInfo, Chunk, ChunkGraph, ChunkGroupUkey, ChunkKind, ChunkUkey, Compilation,
@@ -99,30 +98,6 @@ pub struct CssExtractOptions {
   pub enforce_relative: bool,
 }
 
-// impl PartialEq for CssExtractOptions {
-//   fn eq(&self, other: &Self) -> bool {
-//     let equal = self.ignore_order == other.ignore_order
-//       && self.insert == other.insert
-//       && self.attributes == other.attributes
-//       && self.link_type == other.link_type
-//       && self.runtime == other.runtime
-//       && self.pathinfo == other.pathinfo;
-
-//     if !equal {
-//       return false;
-//     }
-
-//     // TODO: function eq
-//     match (self.filename.template(), self.chunk_filename.template()) {
-//       (None, None) => return true,
-//       (None, Some(_)) => return false,
-//       (Some(_), None) => return false,
-//       (Some(a), Some(b)) => a == b,
-//     }
-//   }
-// }
-
-#[cacheable]
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum InsertType {
   Fn(String),
@@ -143,29 +118,22 @@ impl PluginCssExtract {
     compilation: &'comp Compilation,
     module_graph: &'comp ModuleGraph,
   ) -> (Vec<&'comp dyn Module>, Option<Vec<CssOrderConflicts>>) {
-    let mut groups = chunk.groups().iter().copied().collect::<Vec<_>>();
-    groups.sort_by(|a, b| {
-      let a = compilation
-        .build_chunk_graph_artifact
-        .chunk_group_by_ukey
-        .expect_get(a);
-      let b = compilation
-        .build_chunk_graph_artifact
-        .chunk_group_by_ukey
-        .expect_get(b);
-      match a.index.cmp(&b.index) {
-        std::cmp::Ordering::Equal => a.ukey.cmp(&b.ukey),
-        order_res => order_res,
-      }
-    });
+    let mut groups = chunk
+      .groups()
+      .iter()
+      .map(|ukey| {
+        compilation
+          .build_chunk_graph_artifact
+          .chunk_group_by_ukey
+          .expect_get(ukey)
+      })
+      .collect::<Vec<_>>();
+    groups.sort_unstable_by_key(|group| (group.index, group.ukey));
 
     let mut modules_by_chunk_group = groups
       .iter()
+      .copied()
       .map(|chunk_group| {
-        let chunk_group = compilation
-          .build_chunk_graph_artifact
-          .chunk_group_by_ukey
-          .expect_get(chunk_group);
         let mut sorted_module = modules
           .iter()
           .map(|module| {
@@ -220,7 +188,7 @@ impl PluginCssExtract {
 
         for &(dependency, _) in &sorted_modules[i + 1..] {
           set.insert(dependency);
-          reasons.entry(dependency).or_default().insert(group);
+          reasons.entry(dependency).or_default().insert(group.ukey);
         }
       }
     }

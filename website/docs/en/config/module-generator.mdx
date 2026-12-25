@@ -153,20 +153,24 @@ export default {
 };
 ```
 
-When used as a function, it executes for every module and must return a data URI string.
+If `dataUrl` is a function, Rspack calls it for each inline asset. The function must return a data URI string.
+
+For example, use [`rules[].generator`](/config/module-rules#rulesgenerator) to apply `mini-svg-data-uri` only to SVG files. Other asset types keep their default encoding.
 
 ```js filename="rspack.config.mjs"
 import svgToMiniDataURI from 'mini-svg-data-uri';
 
 export default {
   module: {
-    generator: {
-      asset: {
-        dataUrl: ({ content }) => {
-          return svgToMiniDataURI(content);
+    rules: [
+      {
+        test: /\.svg$/i,
+        type: 'asset',
+        generator: {
+          dataUrl: (content) => svgToMiniDataURI(content.toString()),
         },
       },
-    },
+    ],
   },
 };
 ```

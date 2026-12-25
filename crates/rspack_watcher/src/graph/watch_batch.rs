@@ -2,23 +2,28 @@ use std::{sync::Arc, time::SystemTime};
 
 use rspack_paths::{AssertUtf8, InternedPath, InternedPathSet, Utf8PathBuf as PathBuf};
 use rspack_util::{
-  fx_hash::FxHashSet,
+  fx_hash::{FxHashMap, FxHashSet},
   time::{current_time, system_time_to_millis},
 };
 use tokio::sync::oneshot;
 
 use super::{
+  dir_attach::{PathPresence, probe_entry_presence},
   dir_node::DirNode,
   engine::{ActiveWatchBatch, WatcherEngine},
   messages::{EngineMsg, ResolvedWatchItem},
+  rebind::{
+    CachedHopState, build_resolved_targets_sync, filter_resolved_targets_cached, is_ignored_cached,
+    is_link_target_unreachable, resolve_links_batch,
+  },
   types::{
     ChangeKind, DirId, ExternalEntryKind, LogicalKind, LogicalSub, ResolvedTargets, SubConsumer,
-    SubTarget,
   },
 };
 use crate::{
-  IgnoredMatcher, ResolvedEvents,
-  paths::{LogicalPath, normalize_dir_path, os_dir_path},
+  ResolvedEvents,
+  link_resolver::LinkResolver,
+  paths::{LogicalPath, os_dir_path},
   time::probe_directory,
 };
 
@@ -32,24 +37,35 @@ pub(crate) fn absolutize(base_dir: &mut Option<PathBuf>, path: InternedPath) -> 
   LogicalPath::new(InternedPath::from(dir.join(path.as_path())))
 }
 
+#[cfg(feature = "testing")]
 pub(crate) async fn resolve_item_targets(
   kind: LogicalKind,
   logical: &LogicalPath,
-  _follow_symlinks: bool,
-  ignored: &IgnoredMatcher,
+  follow_symlinks: bool,
+  ignored: &crate::IgnoredMatcher,
 ) -> Option<ResolvedTargets> {
   if !ignored.is_none() && ignored.is_ignored(logical.as_str()).await {
     return None;
   }
-  let target = if kind == LogicalKind::Directory {
-    logical.normalized_dir()
-  } else {
-    logical.as_interned().clone()
-  };
-  Some(ResolvedTargets {
-    target: Some(target),
-    hops: Vec::new(),
-  })
+  if !follow_symlinks {
+    let target = if kind == LogicalKind::Directory {
+      logical.normalized_dir()
+    } else {
+      logical.as_interned().clone()
+    };
+    return Some(ResolvedTargets {
+      target: Some(target),
+      hops: Vec::new(),
+      ignored_hops: Vec::new(),
+    });
+  }
+  let is_dir = kind == LogicalKind::Directory;
+  let (resolved_paths, unreachable) =
+    super::rebind::spawn_resolve_link(logical.clone(), is_dir, true).await;
+  Some(
+    super::rebind::filter_resolved_targets(logical, is_dir, &resolved_paths, unreachable, ignored)
+      .await,
+  )
 }
 
 impl WatcherEngine {
@@ -99,9 +115,19 @@ impl WatcherEngine {
       .into_iter()
       .map(|p| absolutize(&mut base_dir, p))
       .collect();
-    let pure_removal = add_files.is_empty() && add_dirs.is_empty() && add_missing.is_empty();
+    let mut resolver = self.follow_symlinks.then(LinkResolver::default);
+    let retained_rebinds = self.collect_retained_symlink_rebinds(resolver.as_mut());
+    let (preexisting_entries, preexisting_dirs) = if retained_rebinds.is_empty() {
+      (InternedPathSet::default(), InternedPathSet::default())
+    } else {
+      self.collect_preexisting_external_targets()
+    };
+    let pure_removal = add_files.is_empty()
+      && add_dirs.is_empty()
+      && add_missing.is_empty()
+      && retained_rebinds.is_empty();
     let demote_ignore_candidates = if self.ignored.is_async() {
-      self.collect_demote_ignore_candidates(&deferred_close, &add_dirs, &add_missing)
+      self.collect_demote_ignore_candidates(&deferred_close, &add_dirs)
     } else {
       Vec::new()
     };
@@ -109,27 +135,45 @@ impl WatcherEngine {
     if !self.ignored.is_async() || (pure_removal && demote_ignore_candidates.is_empty()) {
       self.begin_batch_scan_coalescing();
       self.recover_absent_readable_dirs();
-      for logical in add_files {
-        if let Some(resolved) = self.resolve_sync(LogicalKind::File, &logical) {
-          self.attach_resolved_item(LogicalKind::File, logical, resolved, start_ms, false);
+      for (kind, list) in [
+        (LogicalKind::File, add_files),
+        (LogicalKind::Directory, add_dirs),
+        (LogicalKind::Missing, add_missing),
+      ] {
+        for logical in list {
+          if let Some(resolved) = self.resolve_sync(kind, &logical, resolver.as_mut()) {
+            if let Some(res) = resolver.as_mut() {
+              self.record_resolved_hops(&resolved.hops, res);
+              self.record_resolved_hops(&resolved.ignored_hops, res);
+            }
+            self.attach_resolved_item(kind, logical, resolved, start_ms, false);
+          }
         }
       }
-      for logical in add_dirs {
-        if let Some(resolved) = self.resolve_sync(LogicalKind::Directory, &logical) {
-          self.attach_resolved_item(LogicalKind::Directory, logical, resolved, start_ms, false);
+      let mut rebinds = Vec::with_capacity(retained_rebinds.len());
+      for (kind, logical) in retained_rebinds {
+        if let Some(resolved) = self.resolve_sync(kind, &logical, resolver.as_mut()) {
+          if let Some(res) = resolver.as_mut() {
+            self.record_resolved_hops(&resolved.hops, res);
+            self.record_resolved_hops(&resolved.ignored_hops, res);
+          }
+          rebinds.push(ResolvedWatchItem {
+            kind,
+            logical,
+            resolved,
+          });
         }
       }
-      for logical in add_missing {
-        if let Some(resolved) = self.resolve_sync(LogicalKind::Missing, &logical) {
-          self.attach_resolved_item(LogicalKind::Missing, logical, resolved, start_ms, false);
-        }
-      }
-      self.suppress_masked_attach_removals();
-      self.finish_watch_removals(deferred_close, &InternedPathSet::default());
-      self.recover_absent_readable_dirs();
-      let events = self.drain_dispatch();
-      self.waiting_watch_dones.push(done);
-      return events;
+      return self.finish_watch_batch_commit(
+        rebinds,
+        start_ms,
+        deferred_close,
+        &InternedPathSet::default(),
+        &preexisting_entries,
+        &preexisting_dirs,
+        Vec::new(),
+        done,
+      );
     }
 
     self.begin_batch_scan_coalescing();
@@ -139,45 +183,103 @@ impl WatcherEngine {
     self.active_watch_batch = Some(ActiveWatchBatch {
       batch_id,
       start_ms,
+      has_pending_rebinds: !retained_rebinds.is_empty(),
       deferred_close,
       deferred_initial_missing: Vec::new(),
+      preexisting_external_entries: preexisting_entries,
+      preexisting_external_dirs: preexisting_dirs,
     });
 
     let tx = self.engine_tx.clone();
     let ignored = Arc::clone(&self.ignored);
-    let follow_symlinks = self.follow_symlinks;
-    tokio::spawn(async move {
-      let stream_kind = |kind: LogicalKind, list: Vec<LogicalPath>| {
-        let tx = &tx;
-        let ignored = &ignored;
-        async move {
-          for logical in list {
-            if let Some(resolved) =
-              resolve_item_targets(kind, &logical, follow_symlinks, ignored).await
-            {
-              tx.send(EngineMsg::WatchItemReady {
-                batch_id,
-                item: ResolvedWatchItem {
-                  kind,
-                  logical,
-                  resolved,
-                },
-              });
-            }
+    super::spawn_detached(async move {
+      let add_count = add_files.len() + add_dirs.len() + add_missing.len();
+      let mut all_requests = Vec::with_capacity(add_count + retained_rebinds.len());
+      for (kind, list) in [
+        (LogicalKind::File, add_files),
+        (LogicalKind::Directory, add_dirs),
+        (LogicalKind::Missing, add_missing),
+      ] {
+        for logical in list {
+          all_requests.push((kind, logical));
+        }
+      }
+      for item in retained_rebinds {
+        all_requests.push(item);
+      }
+
+      let mut ignored_cache: FxHashMap<InternedPath, bool> = FxHashMap::default();
+      let mut rebinds = Vec::with_capacity(all_requests.len().saturating_sub(add_count));
+      let hop_updates = if let Some(resolver) = resolver
+        && !all_requests.is_empty()
+      {
+        let (resolved_batch, hop_updates) = resolve_links_batch(all_requests, resolver).await;
+        for (idx, (kind, logical, paths, unreachable)) in resolved_batch.into_iter().enumerate() {
+          let is_add = idx < add_count;
+          if is_add && is_ignored_cached(&ignored, logical.as_interned(), &mut ignored_cache).await
+          {
+            continue;
+          }
+          let resolved = filter_resolved_targets_cached(
+            &logical,
+            kind == LogicalKind::Directory,
+            &paths,
+            unreachable,
+            &ignored,
+            &mut ignored_cache,
+          )
+          .await;
+          let item = ResolvedWatchItem {
+            kind,
+            logical,
+            resolved,
+          };
+          if is_add {
+            tx.send(EngineMsg::WatchItemReady { batch_id, item });
+          } else {
+            rebinds.push(item);
           }
         }
+        hop_updates
+      } else {
+        for (idx, (kind, logical)) in all_requests.into_iter().enumerate() {
+          let is_add = idx < add_count;
+          if is_add && is_ignored_cached(&ignored, logical.as_interned(), &mut ignored_cache).await
+          {
+            continue;
+          }
+          let target = if kind == LogicalKind::Directory {
+            logical.normalized_dir()
+          } else {
+            logical.as_interned().clone()
+          };
+          let item = ResolvedWatchItem {
+            kind,
+            logical,
+            resolved: ResolvedTargets {
+              target: Some(target),
+              hops: Vec::new(),
+              ignored_hops: Vec::new(),
+            },
+          };
+          if is_add {
+            tx.send(EngineMsg::WatchItemReady { batch_id, item });
+          } else {
+            rebinds.push(item);
+          }
+        }
+        Vec::new()
       };
-      stream_kind(LogicalKind::File, add_files).await;
-      stream_kind(LogicalKind::Directory, add_dirs).await;
-      stream_kind(LogicalKind::Missing, add_missing).await;
       let mut ignored_demote_paths = InternedPathSet::default();
       for path in demote_ignore_candidates {
-        if ignored.is_ignored(path.as_str()).await {
+        if is_ignored_cached(&ignored, &path, &mut ignored_cache).await {
           ignored_demote_paths.insert(path);
         }
       }
       tx.send(EngineMsg::WatchBatchDone {
         batch_id,
+        rebinds,
+        hop_updates,
         ignored_demote_paths,
         done,
       });
@@ -196,9 +298,45 @@ impl WatcherEngine {
     self.attach_resolved_item(item.kind, item.logical, item.resolved, start_ms, false);
   }
 
+  #[allow(clippy::too_many_arguments)]
+  fn finish_watch_batch_commit(
+    &mut self,
+    rebinds: Vec<ResolvedWatchItem>,
+    start_ms: u64,
+    deferred_close: Vec<LogicalSub>,
+    ignored_demote_paths: &InternedPathSet,
+    preexisting_entries: &InternedPathSet,
+    preexisting_dirs: &InternedPathSet,
+    deferred_initial_missing: Vec<super::types::DirEvent>,
+    done: oneshot::Sender<()>,
+  ) -> Option<ResolvedEvents> {
+    let mut deferred_sub_closes = Vec::new();
+    for rebind in rebinds {
+      self.commit_rebind_in_batch(
+        rebind.kind,
+        rebind.logical,
+        rebind.resolved,
+        start_ms,
+        preexisting_entries,
+        preexisting_dirs,
+        &mut deferred_sub_closes,
+      );
+    }
+    self.suppress_masked_attach_removals();
+    self.finish_watch_removals(deferred_close, ignored_demote_paths);
+    self.close_subs(deferred_sub_closes);
+    self.recover_absent_readable_dirs();
+    self.dispatch_queue.extend(deferred_initial_missing);
+    let events = self.drain_dispatch();
+    self.waiting_watch_dones.push(done);
+    events
+  }
+
   pub(crate) fn on_watch_batch_done(
     &mut self,
     batch_id: u64,
+    rebinds: Vec<ResolvedWatchItem>,
+    hop_updates: Vec<(InternedPath, CachedHopState)>,
     ignored_demote_paths: InternedPathSet,
     done: oneshot::Sender<()>,
   ) -> Option<ResolvedEvents> {
@@ -211,20 +349,23 @@ impl WatcherEngine {
       let _ = done.send(());
       return None;
     }
-    self.suppress_masked_attach_removals();
-    self.finish_watch_removals(batch.deferred_close, &ignored_demote_paths);
-    self.recover_absent_readable_dirs();
-    self.dispatch_queue.extend(batch.deferred_initial_missing);
-    let events = self.drain_dispatch();
-    self.waiting_watch_dones.push(done);
-    events
+    self.apply_hop_updates(hop_updates);
+    self.finish_watch_batch_commit(
+      rebinds,
+      batch.start_ms,
+      batch.deferred_close,
+      &ignored_demote_paths,
+      &batch.preexisting_external_entries,
+      &batch.preexisting_external_dirs,
+      batch.deferred_initial_missing,
+      done,
+    )
   }
 
   fn detach_logical_sub(&mut self, sub: &LogicalSub) {
     for sub_id in sub
       .target_sub
       .into_iter()
-      .chain(sub.missing_dir_sub)
       .chain(sub.hop_subs.iter().copied())
     {
       if let Some(entry) = self.subs.get_mut(sub_id) {
@@ -258,19 +399,38 @@ impl WatcherEngine {
     }
   }
 
-  fn resolve_sync(&self, kind: LogicalKind, logical: &LogicalPath) -> Option<ResolvedTargets> {
+  fn resolve_sync(
+    &self,
+    kind: LogicalKind,
+    logical: &LogicalPath,
+    resolver: Option<&mut LinkResolver>,
+  ) -> Option<ResolvedTargets> {
     if self.ignored.is_ignored_sync(logical.as_str()) == Some(true) {
       return None;
     }
-    let target = if kind == LogicalKind::Directory {
-      logical.normalized_dir()
-    } else {
-      logical.as_interned().clone()
+    let Some(resolver) = resolver else {
+      let target = if kind == LogicalKind::Directory {
+        logical.normalized_dir()
+      } else {
+        logical.as_interned().clone()
+      };
+      return Some(ResolvedTargets {
+        target: Some(target),
+        hops: Vec::new(),
+        ignored_hops: Vec::new(),
+      });
     };
-    Some(ResolvedTargets {
-      target: Some(target),
-      hops: Vec::new(),
-    })
+
+    let is_dir = kind == LogicalKind::Directory;
+    let resolved = resolver.resolve_detailed(logical.as_interned());
+    let unreachable = is_link_target_unreachable(logical, &resolved, is_dir);
+    Some(build_resolved_targets_sync(
+      logical,
+      is_dir,
+      &resolved.paths,
+      unreachable,
+      &self.ignored,
+    ))
   }
 
   pub(crate) fn attach_resolved_item(
@@ -284,7 +444,10 @@ impl WatcherEngine {
     if self.logical_map(kind).contains_key(&logical) {
       return;
     }
-    let mut lsub = LogicalSub::default();
+    let mut lsub = LogicalSub {
+      ignored_hops: resolved.ignored_hops,
+      ..LogicalSub::default()
+    };
     match kind {
       LogicalKind::File | LogicalKind::Missing => {
         let entry_kind = if kind == LogicalKind::File {
@@ -292,30 +455,19 @@ impl WatcherEngine {
         } else {
           ExternalEntryKind::Missing
         };
-        if let Some(target) = resolved.target {
-          if kind == LogicalKind::Missing && probe_directory(os_dir_path(&target).as_ref()).0 {
-            lsub.missing_dir_sub = Some(self.watch_dir(
-              &target,
-              start_ms,
-              u32::MAX,
-              SubConsumer::MissingDir {
-                logical: logical.clone(),
-              },
-              false,
-            ));
-          }
-          if let Some(owner) = DirNode::owner_path(&target) {
-            lsub.target_sub = Some(self.watch_entry(
-              &owner,
-              target,
-              start_ms,
-              SubConsumer::ExternalEntry {
-                kind: entry_kind,
-                logical: logical.clone(),
-                suppress_initial_missing,
-              },
-            ));
-          }
+        if let Some(target) = resolved.target
+          && let Some(owner) = DirNode::owner_path(&target)
+        {
+          lsub.target_sub = Some(self.watch_entry(
+            &owner,
+            target,
+            start_ms,
+            SubConsumer::ExternalEntry {
+              kind: entry_kind,
+              logical: logical.clone(),
+              suppress_initial_missing,
+            },
+          ));
         }
         for hop in resolved.hops {
           if let Some(owner) = DirNode::owner_path(&hop) {
@@ -375,14 +527,9 @@ impl WatcherEngine {
     &self,
     deferred_close: &[LogicalSub],
     add_dirs: &[LogicalPath],
-    add_missing: &[LogicalPath],
   ) -> Vec<InternedPath> {
     let added_dir_norms: FxHashSet<InternedPath> =
       add_dirs.iter().map(LogicalPath::normalized_dir).collect();
-    let added_missing_norms: FxHashSet<InternedPath> = add_missing
-      .iter()
-      .map(LogicalPath::normalized_dir)
-      .collect();
     let mut seen = InternedPathSet::default();
     let mut candidates = Vec::new();
     for lsub in deferred_close {
@@ -413,7 +560,6 @@ impl WatcherEngine {
           .get(&parent_path)
           .is_some_and(|&id| self.dirs[id].nested_watching)
           || added_dir_norms.contains(&parent_path)
-          || added_missing_norms.contains(&parent_path)
         {
           last_match_len = Some(chain.len());
         }
@@ -435,62 +581,21 @@ impl WatcherEngine {
     deferred: Vec<LogicalSub>,
     ignored_demote_paths: &InternedPathSet,
   ) {
-    let mut removed_file_entries = Vec::new();
+    let mut to_close = Vec::with_capacity(deferred.len() * 2);
     for lsub in deferred {
       if let Some(target_sub) = lsub.target_sub
         && let Some(sub) = self.subs.get(target_sub)
+        && matches!(sub.consumer, SubConsumer::ExternalDir { .. })
       {
-        match sub.consumer {
-          SubConsumer::ExternalDir { .. } => {
-            let dir_id = sub.dir;
-            self.demote_dir_to_active_ancestor(dir_id, ignored_demote_paths);
-          }
-          SubConsumer::ExternalEntry {
-            kind: ExternalEntryKind::File | ExternalEntryKind::FileHop | ExternalEntryKind::DirHop,
-            ..
-          } => {
-            if let SubTarget::Entry(ref entry) = sub.target {
-              removed_file_entries.push((sub.dir, entry.clone()));
-            }
-          }
-          _ => {}
-        }
+        let dir_id = sub.dir;
+        self.demote_dir_to_active_ancestor(dir_id, ignored_demote_paths);
       }
       if let Some(sub) = lsub.target_sub {
-        self.close_sub(sub);
+        to_close.push(sub);
       }
-      if let Some(sub) = lsub.missing_dir_sub {
-        self.close_sub(sub);
-      }
-      for hop in lsub.hop_subs {
-        self.close_sub(hop);
-      }
+      to_close.extend(lsub.hop_subs);
     }
-    for (dir_id, entry) in removed_file_entries {
-      self.prune_demoted_file_time(dir_id, &entry);
-    }
-  }
-
-  fn prune_demoted_file_time(&mut self, dir_id: DirId, entry: &InternedPath) {
-    let below_context = entry.ancestors().skip(1).any(|ancestor| {
-      let norm = normalize_dir_path(&InternedPath::from(ancestor));
-      self
-        .dir_by_path
-        .get(&norm)
-        .is_some_and(|&id| self.dirs[id].has_external_sub(&self.subs))
-    });
-    if below_context {
-      return;
-    }
-    let Some(dw) = self.dirs.get_mut(dir_id) else {
-      return;
-    };
-    if !dw.nested_watching
-      && !dw.has_file_level_sub(entry, &self.subs)
-      && dw.has_missing_sub(entry, &self.subs)
-    {
-      dw.clear_file(entry, |record| record.time = None);
-    }
+    self.close_subs(to_close);
   }
 
   /// Preserves child `DirNode` state (including `last_removal`) when an explicit
@@ -550,7 +655,7 @@ impl WatcherEngine {
       let mut events = Vec::new();
       let mut effects = Vec::new();
       if let Some(parent_dw) = self.dirs.get_mut(parent_id) {
-        parent_dw.set_directory(
+        parent_dw.sync_subdirectory(
           &child_path,
           SystemTime::UNIX_EPOCH,
           None,
@@ -583,7 +688,9 @@ impl WatcherEngine {
         SubConsumer::ExternalDir { logical, .. } => {
           !logical_missing_norms.contains_key(&logical.normalized_dir())
         }
-        _ => true,
+        SubConsumer::NestedChild { .. }
+        | SubConsumer::ParentGuard { .. }
+        | SubConsumer::SymlinkFileTarget { .. } => true,
       }
     });
   }
@@ -615,9 +722,9 @@ impl WatcherEngine {
         subs
           .get(notice.sub_id)
           .is_none_or(|sub| !recovered.contains(&sub.dir))
-          || std::fs::symlink_metadata(os_dir_path(&notice.item).as_ref()).is_err()
+          || probe_entry_presence(&notice.item) == PathPresence::Missing
       }
-      _ => true,
+      ChangeKind::Change | ChangeKind::Add | ChangeKind::AddDir => true,
     });
   }
 }

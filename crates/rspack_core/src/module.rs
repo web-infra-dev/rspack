@@ -2,20 +2,22 @@ use std::{
   any::Any,
   borrow::Cow,
   fmt::{Debug, Display, Formatter},
+  hash::BuildHasherDefault,
   sync::{Arc, UniqueArc, Weak},
 };
 
 use async_trait::async_trait;
 use json::JsonValue;
 use rspack_cacheable::{
-  cacheable, cacheable_dyn,
-  with::{AsInner, AsInnerConverter, AsMap, AsOption, AsPreset, AsVec, Skip, Unsupported},
+  cacheable,
+  with::{AsInner, AsMap, AsOption, AsPreset, AsVec, Skip},
 };
 use rspack_collections::{Identifier, IdentifierMap, SsoHashSet};
 use rspack_error::{Diagnosable, Diagnostic, Result};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher, write_u64_hex};
 use rspack_intern::{Atom, AtomSet, IndexAtomMap};
+use rspack_paths::InternedPathSet;
 use rspack_sources::BoxSource;
 use rspack_util::{ext::AsAny, fx_hash::FxIndexMap, source_map::SourceMapKind};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -25,15 +27,15 @@ use swc_core::atoms::Wtf8Atom;
 
 use crate::{
   BindingCell, ChunkGraph, ChunkUkey, CodeGenerationResultBuilder, CollectedTypeScriptInfo,
-  Compilation, CompilationAssets, CompilationId, CompilerId, CompilerOptions, ConcatenationScope,
-  ConnectionState, Context, CssExportType, CssExportsConvention, DependenciesBlock,
-  DependenciesBlockData, DependencyCodeGenerationRef, DependencyId, ExportProvided,
-  ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase, LoaderCache,
-  ModuleCodeTemplate, ModuleExecutorHandle, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer,
-  ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory, RuntimeSpec,
-  SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType, TypeReexportPresenceMode,
-  cache::Etag, dependencies_block::dependencies_block_update_hash, get_target,
-  value_cache_versions::ValueCacheVersions,
+  Compilation, CompilationAssets, CompilationId, CompilerId, CompilerOptions, ConcatenationBailout,
+  ConcatenationScope, ConnectionState, Context, CssExportType, CssExportsConvention,
+  DependenciesBlock, DependenciesBlockData, DependencyCodeGenerationRef, DependencyId,
+  ExportProvided, ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase,
+  LoaderCache, ModuleCodeTemplate, ModuleExecutorHandle, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleLayer, ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory,
+  RuntimeSpec, SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType,
+  TypeReexportPresenceMode, cache::Etag, dependencies_block::dependencies_block_update_hash,
+  get_target, value_cache_versions::ValueCacheVersions,
 };
 
 #[derive(Debug)]
@@ -151,15 +153,13 @@ impl ModuleBuildResult {
   }
 }
 
-#[cacheable]
 #[derive(Debug)]
 enum ModuleBuildResultInner {
-  Unbuilt(#[cacheable(with=Unsupported)] UniqueArc<ModuleBuildResult>),
+  Unbuilt(UniqueArc<ModuleBuildResult>),
   Built(Arc<ModuleBuildResult>),
 }
 
 /// Lifecycle state of a module's build result across factory setup, build, and cache sharing.
-#[cacheable]
 #[derive(Debug)]
 pub struct ModuleBuildResultState(ModuleBuildResultInner);
 
@@ -470,6 +470,105 @@ pub struct AssetBuildInfo {
   pub filename: Option<Filename>,
 }
 
+/// Keep file dependencies inline after the loader finishes. Most modules
+/// need none of the other three sets for watching or cache validation.
+#[cacheable]
+#[derive(Debug, Default)]
+pub struct ModuleBuildDependencies {
+  pub file: InternedPathSet,
+  #[cacheable(with=AsOption<AsInner>)]
+  extras: Option<Box<ModuleBuildDependencyExtras>>,
+}
+
+#[cacheable]
+#[derive(Debug, Default)]
+struct ModuleBuildDependencyExtras {
+  context: InternedPathSet,
+  missing: InternedPathSet,
+  build: InternedPathSet,
+}
+
+impl From<crate::LoaderDependencies> for ModuleBuildDependencies {
+  fn from(dependencies: crate::LoaderDependencies) -> Self {
+    let crate::LoaderDependencies {
+      file,
+      context,
+      missing,
+      build,
+    } = dependencies;
+    let extras = (!context.is_empty() || !missing.is_empty() || !build.is_empty()).then(|| {
+      Box::new(ModuleBuildDependencyExtras {
+        context,
+        missing,
+        build,
+      })
+    });
+    Self { file, extras }
+  }
+}
+
+static EMPTY_DEPENDENCIES: InternedPathSet =
+  InternedPathSet::with_hasher(BuildHasherDefault::new());
+
+impl ModuleBuildDependencies {
+  pub fn context(&self) -> &InternedPathSet {
+    self
+      .extras
+      .as_ref()
+      .map_or(&EMPTY_DEPENDENCIES, |extras| &extras.context)
+  }
+
+  pub(crate) fn context_mut(&mut self) -> &mut InternedPathSet {
+    &mut self.extras.get_or_insert_default().context
+  }
+
+  pub fn missing(&self) -> &InternedPathSet {
+    self
+      .extras
+      .as_ref()
+      .map_or(&EMPTY_DEPENDENCIES, |extras| &extras.missing)
+  }
+
+  pub fn build(&self) -> &InternedPathSet {
+    self
+      .extras
+      .as_ref()
+      .map_or(&EMPTY_DEPENDENCIES, |extras| &extras.build)
+  }
+}
+
+/// Parser and plugin reasons kept in the module build cache.
+/// The graph retains its own copy of the tag or interned explanation for diagnostics.
+#[cacheable]
+#[derive(Debug, Clone)]
+pub enum ModuleConcatenationBailout {
+  Eval,
+  TopLevelReturn,
+  TopLevelUsing,
+  ModuleId,
+  ModuleLoaded,
+  ImportMetaMain,
+  HotModuleReplacement,
+  ReferencedBy(#[cacheable(with=AsPreset)] Atom),
+}
+
+impl ModuleConcatenationBailout {
+  pub fn message(&self, module: ModuleIdentifier) -> Cow<'static, str> {
+    match self {
+      Self::Eval => "Module uses eval()".into(),
+      Self::TopLevelReturn => "Module uses top-level return".into(),
+      Self::TopLevelUsing => "Module uses a top-level using declaration".into(),
+      Self::ModuleId => "Module uses module.id".into(),
+      Self::ModuleLoaded => "Module uses module.loaded".into(),
+      Self::ImportMetaMain => "Module uses import.meta.main".into(),
+      Self::HotModuleReplacement => "Module uses Hot Module Replacement".into(),
+      Self::ReferencedBy(explanation) => {
+        format!("Module uses Module {module} is referenced by {explanation}").into()
+      }
+    }
+  }
+}
+
 #[cacheable]
 #[derive(Debug)]
 pub struct BuildInfo {
@@ -479,7 +578,7 @@ pub struct BuildInfo {
   pub strict: bool,
   pub module_argument: ModuleArgument,
   pub exports_argument: ExportsArgument,
-  pub dependencies: crate::LoaderDependencies,
+  pub dependencies: ModuleBuildDependencies,
   /// Snapshot used by `need_build` when validating a cached module.
   #[cacheable(with=AsInner)]
   pub snapshot: once_cell::sync::OnceCell<Snapshot>,
@@ -506,7 +605,7 @@ pub struct BuildInfo {
   pub top_level_declarations: Option<AtomSet>,
   /// Bailouts produced during module builds, before compilation-specific optimizations.
   pub optimization_bailouts: Vec<OptimizationBailoutItem>,
-  pub module_concatenation_bailout: Option<String>,
+  pub module_concatenation_bailout: Option<ModuleConcatenationBailout>,
   #[cacheable(with=AsInner)]
   pub assets: BindingCell<crate::FreezeLock<CompilationAssets>>,
   pub module: bool,
@@ -866,7 +965,6 @@ impl RspackHash for ExportsArgument {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FactoryMeta {
   pub side_effect_free: Option<bool>,
@@ -879,7 +977,6 @@ pub struct FactoryMeta {
 /// - `1`: `Some(FactoryMeta { side_effect_free: None })`
 /// - `2`: `Some(FactoryMeta { side_effect_free: Some(false) })`
 /// - `3`: `Some(FactoryMeta { side_effect_free: Some(true) })`
-#[cacheable(with=rspack_cacheable::with::Custom)]
 #[derive(Debug, Default)]
 pub struct FactoryMetaStore(std::sync::atomic::AtomicU8);
 
@@ -936,24 +1033,6 @@ impl From<Option<FactoryMeta>> for FactoryMetaStore {
   }
 }
 
-impl rspack_cacheable::with::CustomConverter for FactoryMetaStore {
-  type Target = Option<FactoryMeta>;
-
-  fn serialize(
-    &self,
-    _guard: &rspack_cacheable::ContextGuard,
-  ) -> rspack_cacheable::Result<Self::Target> {
-    Ok(self.get())
-  }
-
-  fn deserialize(
-    data: Self::Target,
-    _guard: &rspack_cacheable::ContextGuard,
-  ) -> rspack_cacheable::Result<Self> {
-    Ok(Self::from(data))
-  }
-}
-
 pub type ModuleIdentifier = Identifier;
 pub type ResourceIdentifier = Identifier;
 
@@ -965,7 +1044,6 @@ pub struct ModuleCodeGenerationContext<'a> {
   pub runtime_template: &'a mut ModuleCodeTemplate,
 }
 
-#[cacheable_dyn]
 #[async_trait]
 pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
   /// Modules with the same identifier are considered the same module.
@@ -1026,15 +1104,22 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     exports_info_artifact: &ExportsInfoArtifact,
     strict: bool,
   ) -> ExportsType {
-    module_graph_cache.cached_get_exports_type((self.identifier(), strict), || {
+    let meta = self.build_meta();
+    let resolve = || {
       get_exports_type_impl(
         self.identifier(),
-        self.build_meta(),
+        meta,
         module_graph,
         exports_info_artifact,
         strict,
       )
-    })
+    };
+    // Only non-strict dynamic exports need a graph lookup for __esModule.
+    if !strict && matches!(meta.exports_type(), BuildMetaExportsType::Dynamic) {
+      module_graph_cache.cached_dynamic_exports_type(self.identifier(), resolve)
+    } else {
+      resolve()
+    }
   }
 
   fn get_strict_esm_module(&self) -> bool {
@@ -1077,14 +1162,8 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     &self,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
-    Some(
-      format!(
-        "Module Concatenation is not implemented for {}",
-        self.module_type()
-      )
-      .into(),
-    )
+  ) -> Option<ConcatenationBailout> {
+    Some(ConcatenationBailout::UnsupportedModule(*self.module_type()))
   }
 
   /// Resolve options matched by module rules.
@@ -1289,13 +1368,11 @@ impl<T: Module> ModuleExt for T {
 }
 
 /// A newtype wrapper around `Box<dyn Module>` for improved type safety.
-#[cacheable(with=AsInner)]
 #[repr(transparent)]
 pub struct BoxModule(Box<dyn Module>);
 
 /// A built module shared by the module graph. After publication, the executor
 /// merges imported assets and the module build cache initializes the snapshot.
-#[cacheable]
 #[derive(Debug, Clone)]
 #[repr(transparent)]
 pub struct ModuleRef(Arc<dyn Module>);
@@ -1331,18 +1408,6 @@ impl BoxModule {
   pub fn finish(mut self) -> ModuleRef {
     self.build_result_mut().finish();
     ModuleRef(Arc::from(self.0))
-  }
-}
-
-impl AsInnerConverter for BoxModule {
-  type Inner = Box<dyn Module>;
-
-  fn to_inner(&self) -> &Self::Inner {
-    &self.0
-  }
-
-  fn from_inner(data: Self::Inner) -> Self {
-    BoxModule(data)
   }
 }
 
@@ -1427,7 +1492,6 @@ pub struct LibIdentOptions<'me> {
 mod test {
   use std::{borrow::Cow, sync::Arc};
 
-  use rspack_cacheable::cacheable;
   use rspack_collections::Identifier;
   use rspack_error::{Result, impl_empty_diagnosable_trait};
   use rspack_hash::RspackHashDigest;
@@ -1438,11 +1502,9 @@ mod test {
     ModuleExt, ModuleGraph, ModuleType, RuntimeSpec, SourceType,
   };
 
-  #[cacheable]
   #[derive(Debug)]
   struct RawModule(String);
 
-  #[cacheable]
   #[derive(Debug)]
   struct ExternalModule(String);
 
@@ -1450,7 +1512,6 @@ mod test {
     ($ident: ident) => {
       impl_empty_diagnosable_trait!($ident);
 
-      #[::rspack_cacheable::cacheable_dyn]
       #[::async_trait::async_trait]
       impl Module for $ident {
         fn identifier(&self) -> Identifier {
