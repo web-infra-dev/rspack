@@ -559,7 +559,11 @@ impl<'view> AstScanner<'view> {
   }
 
   #[inline]
-  fn post_semi(&mut self, span: Span) {
+  fn post_semi(&mut self, span: Span, source: &[u8]) {
+    // An explicit semicolon ends the span, so no ASI check is needed.
+    if source.get(span.end.wrapping_sub(1) as usize) == Some(&b';') {
+      return;
+    }
     let Some(index) = self.next_token(span) else {
       return;
     };
@@ -591,7 +595,7 @@ impl<'view> AstScanner<'view> {
               property.key(ast).span(ast),
             ));
           }
-          self.post_semi(ast.span(node));
+          self.post_semi(ast.span(node), ast.source().as_bytes());
         }
         NodeKindData::UpdateExpression(_) => self.semi(ast.span(node)),
         NodeKindData::Directive(_)
@@ -606,7 +610,9 @@ impl<'view> AstScanner<'view> {
         | NodeKindData::ExportNamedDeclaration(_)
         | NodeKindData::ExportDefaultDeclaration(_)
         | NodeKindData::ExportAllDeclaration(_)
-        | NodeKindData::DebuggerStatement(_) => self.post_semi(ast.span(node)),
+        | NodeKindData::DebuggerStatement(_) => {
+          self.post_semi(ast.span(node), ast.source().as_bytes())
+        }
         _ => {}
       }
     }
