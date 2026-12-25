@@ -90,9 +90,9 @@ Function-based [`externals`](/config/externals#function) adds cross-language cal
 
 Rspack internally uses a dedicated thread pool to handle blocking operations such as file system reads and writes, preventing the main thread from being blocked.
 
-By default, the pool size is set to `4`, matching Node.js's [libuv](https://docs.libuv.org/en/v1.x/threadpool.html) behavior, which provides stable performance across most development and CI environments.
+By default, native builds set the maximum number of blocking threads to the number of available logical CPUs, with a minimum of `4` and a maximum of `32`. If Rspack cannot determine the CPU count, it uses `4`. WebAssembly builds default to `1`.
 
-If your build environment uses high-speed storage, you can adjust the thread count via the `RSPACK_BLOCKING_THREADS` environment variable to improve parallelism and potentially reduce build time, for example:
+You can override this limit with the `RSPACK_BLOCKING_THREADS` environment variable.
 
 ```bash
 # Need to install cross-env package to set environment variables

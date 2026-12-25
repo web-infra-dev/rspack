@@ -177,7 +177,7 @@ fn blocking_threads() -> usize {
   std::env::var(ENV_BLOCKING_THREADS)
     .ok()
     .and_then(|v| v.parse::<usize>().ok())
-    .unwrap_or(default_blocking_threads())
+    .unwrap_or_else(default_blocking_threads)
 }
 
 fn default_blocking_threads() -> usize {
@@ -188,7 +188,9 @@ fn default_blocking_threads() -> usize {
 
   #[cfg(not(target_family = "wasm"))]
   {
-    // Keep the original binding runtime default: macOS can hold IORWLock on each file open.
-    4
+    // Scale concurrent file reads with the available CPUs while limiting I/O contention.
+    std::thread::available_parallelism()
+      .map_or(4, usize::from)
+      .clamp(4, 32)
   }
 }
