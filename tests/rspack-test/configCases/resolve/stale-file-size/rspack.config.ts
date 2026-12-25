@@ -7,9 +7,7 @@ const directory = fs.realpathSync(
   fs.mkdtempSync(path.join(os.tmpdir(), 'rspack-stale-size-')),
 );
 const file = path.join(directory, 'asset.txt');
-fs.writeFileSync(file, '');
-// On 32-bit Windows the resolved size exceeds Vec<u8>'s capacity limit.
-fs.truncateSync(file, process.arch === 'ia32' ? 2 ** 31 : 4096);
+fs.writeFileSync(file, 'original contents');
 
 export default defineConfig({
   resolve: { alias: { 'temporary-asset': file } },

@@ -1,0 +1,13 @@
+[package]
+edition.workspace = true
+license.workspace = true
+name              = "rspack_fs_testing"
+publish           = false
+version.workspace = true
+
+[dev-dependencies]
+rspack_fs    = { workspace = true }
+rspack_paths = { workspace = true }
+
+[lints]
+workspace = true

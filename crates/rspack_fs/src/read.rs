@@ -14,7 +14,7 @@ pub trait ReadableFileSystem: Debug + Send + Sync {
   fn read_sync_with_size_hint(
     &self,
     path: &Utf8Path,
-    _size_hint: Option<std::num::NonZeroU32>,
+    _size_hint: Option<std::num::NonZeroUsize>,
   ) -> Result<Vec<u8>> {
     self.read_sync(path)
   }
