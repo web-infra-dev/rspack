@@ -232,6 +232,13 @@ impl ESMImportSpecifierDependency {
     self.extras.as_ref()?.referenced_properties.as_ref()
   }
 
+  /// Whether the import is destructured after an `await`, which reads its `then`.
+  pub fn is_awaited(&self) -> bool {
+    self
+      .destructuring_properties()
+      .is_some_and(|properties| properties.awaited())
+  }
+
   pub fn get_referenced_exports_in_destructuring(
     &self,
     ids: Option<&[Atom]>,
@@ -295,9 +302,7 @@ impl ESMImportSpecifierDependency {
     exports_info_artifact: &ExportsInfoArtifact,
     ids: Option<&[Atom]>,
   ) -> Vec<ReferencedExport> {
-    if self
-      .destructuring_properties()
-      .is_some_and(|properties| properties.awaited())
+    if self.is_awaited()
       && let Some(module) = module_graph.module_identifier_by_dependency_id(&self.id)
       && !matches!(
         exports_info_artifact
