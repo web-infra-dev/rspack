@@ -16,7 +16,7 @@ use rspack_collections::IdentifierMap;
 use rspack_core::{ChunkUkey, Compilation, CompilationOptimizeChunks, Logger, Plugin};
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::{concat_string, fx_hash::FxIndexMap, tracing_preset::TRACING_BENCH_TARGET};
+use rspack_util::{fx_hash::FxIndexMap, tracing_preset::TRACING_BENCH_TARGET};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::instrument;
 
@@ -579,13 +579,13 @@ impl SplitChunksPlugin {
           .chunk_by_ukey
           .expect_get_mut(&new_chunk);
         if let Some(chunk_reason) = new_chunk_mut.chunk_reason_mut() {
-          chunk_reason.push_str(&concat_string!(
-            " (cache group: ",
-            cache_group.key.as_str(),
-            ")"
-          ));
+          chunk_reason.push_str(" (cache group: ");
+          chunk_reason.push_str(cache_group.key.as_str());
+          chunk_reason.push(')');
           if let Some(chunk_name) = &module_group.chunk_name {
-            chunk_reason.push_str(&format!(" (name: {chunk_name})"));
+            chunk_reason.push_str(" (name: ");
+            chunk_reason.push_str(chunk_name);
+            chunk_reason.push(')');
           }
         }
         if let Some(filename) = &cache_group.filename {

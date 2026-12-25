@@ -278,6 +278,7 @@ fn url_encode_path(file_path: &str) -> String {
       .split('/')
       .map(|p| { urlencoding::encode(p) })
       .join("/"),
+    // Use a placeholder so element.outerHTML doesn't escape '&'.
     query_string.cow_replace("&", "$$RSPACK_URL_AMP$$")
   )
 }

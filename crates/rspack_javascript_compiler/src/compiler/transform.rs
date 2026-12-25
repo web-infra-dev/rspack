@@ -1,9 +1,3 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc};
-
-use anyhow::{Context, bail};
-use indoc::formatdoc;
-use rspack_error::Result;
-use rspack_sources::SourceMap as RspackSourceMap;
 /**
  * Some code is modified based on
  * https://github.com/swc-project/swc/blob/5dacaa174baaf6bf40594d79d14884c8c2fc0de2/crates/swc/src/lib.rs
@@ -11,8 +5,13 @@ use rspack_sources::SourceMap as RspackSourceMap;
  * Author Donny/강동윤
  * Copyright (c)
  */
-use rspack_util::concat_string;
-use rspack_util::{base64, source_map::SourceMapKind};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+use anyhow::{Context, bail};
+use indoc::formatdoc;
+use rspack_error::Result;
+use rspack_sources::SourceMap as RspackSourceMap;
+use rspack_util::{base64, concat_string, source_map::SourceMapKind};
 use rustc_hash::FxHashSet as HashSet;
 use swc_config::{is_module::IsModule, merge::Merge};
 pub use swc_core::base::config::Options as SwcOptions;
