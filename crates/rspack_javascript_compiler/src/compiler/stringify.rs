@@ -111,6 +111,10 @@ impl JavaScriptCompiler {
 
       node.visit_with(&mut v);
 
+      // Start on the normal Vec growth sequence using the known identifier count.
+      if !v.names.is_empty() {
+        src_map_buf.reserve(v.names.len().next_power_of_two());
+      }
       source_map_config.names = v.names;
     }
 
