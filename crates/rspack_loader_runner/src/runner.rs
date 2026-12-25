@@ -7,7 +7,7 @@ use rspack_sources::SourceMap;
 use tracing::{Instrument, info_span};
 
 use crate::{
-  LoaderMetadataList, ParseMeta,
+  LoaderMetadataList, ParseMeta, ResourceKind,
   content::{AdditionalData, Content, ResourceData},
   context::{LoaderContext, LoaderDependencies, State},
   loader::{Loader, LoaderItem},
@@ -180,7 +180,10 @@ fn create_loader_context<Context: Send>(
     && let Some(resource_path) = resource_data.path()
     && resource_path.is_absolute()
   {
-    dependencies.file.insert(resource_path.into());
+    dependencies.file.insert(match resource_data.kind() {
+      ResourceKind::File(file) => file.path().clone(),
+      _ => resource_path.into(),
+    });
   }
 
   LoaderContext {
