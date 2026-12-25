@@ -420,11 +420,7 @@ async fn nested_grandchild_shortcut_symlinks_stay_bounded_in_time_info() {
 #[tokio::test]
 async fn ignored_logical_path_filters_symlinked_directory_descendant() {
   let temp = tempfile::tempdir().expect("tempdir");
-  let root = temp
-    .path()
-    .canonicalize()
-    .expect("canonical root")
-    .assert_utf8();
+  let root = temp.path().canonicalize().expect("root").assert_utf8();
   let src = root.join("src");
   let external = root.join("external_pkg");
   fs::create_dir(&src).expect("create src");
@@ -438,8 +434,6 @@ async fn ignored_logical_path_filters_symlinked_directory_descendant() {
   let generated_logical = pkg_link.join("generated.js");
   let keep_logical = pkg_link.join("keep.js");
 
-  #[cfg(target_os = "macos")]
-  tokio::time::sleep(Duration::from_millis(500)).await;
   let (watcher, events, mut rx) =
     new_follow_watcher_with_ignored(FsWatcherIgnored::Path(generated_logical.to_string()));
   let src_interned = InternedPath::from(&src);
@@ -451,7 +445,13 @@ async fn ignored_logical_path_filters_symlinked_directory_descendant() {
     !has_entry(&file_entries, &generated_logical),
     "ignored logical path must be absent from snapshot: {file_entries:?}"
   );
-
+  #[cfg(target_os = "macos")]
+  tokio::time::timeout(Duration::from_secs(10), async {
+    let quiet = Duration::from_millis(500);
+    while let Ok(Some(())) = tokio::time::timeout(quiet, rx.recv()).await {}
+  })
+  .await
+  .expect("setup FSEvents must settle");
   events.clear();
   fs::write(&generated_real, "gen1").expect("edit ignored generated.js");
   tokio::time::sleep(Duration::from_millis(120)).await;
