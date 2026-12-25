@@ -472,8 +472,6 @@ impl RspackHasher {
     self.len += bytes.len();
   }
 
-  #[cold]
-  #[inline(never)]
   fn write_slow(&mut self, bytes: &[u8]) {
     self.flush();
     if bytes.len() > self.buf.len() {
