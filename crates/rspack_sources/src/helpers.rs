@@ -10,28 +10,50 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::{
   MapOptions, SourceMap,
   decoder::MappingsDecoder,
-  encoder::{LineMappingEnd, MappingsEncoder, create_encoder},
+  encoder::{MappingsEncoder, create_encoder},
   line_index::LineIndex,
   linear_map::LinearMap,
   source_content_lines::SourceContentLines,
-  source_map::{Mapping, OriginalLocation, shared_slice},
+  source_map::{Mapping, OriginalLocation},
 };
 
 pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<SourceMap> {
-  let mut mappings_encoder = create_encoder(options.columns);
+  build_map(options, |options, encoder, on_source, on_name| {
+    chunks.stream(
+      options,
+      &mut |_, mapping| encoder.encode(&mapping),
+      on_source,
+      on_name,
+    )
+  })
+}
+
+pub(crate) fn build_map(
+  options: &MapOptions,
+  stream: impl FnOnce(&MapOptions, &mut MappingsEncoder, OnSource<'_>, OnName<'_>) -> GeneratedInfo,
+) -> Option<SourceMap> {
+  let options = MapOptions {
+    columns: options.columns,
+    final_source: true,
+  };
+  collect_map(
+    &mut create_encoder(options.columns),
+    |encoder, on_source, on_name| stream(&options, encoder, on_source, on_name),
+  )
+  .1
+}
+
+pub(crate) fn collect_map(
+  encoder: &mut MappingsEncoder,
+  stream: impl FnOnce(&mut MappingsEncoder, OnSource<'_>, OnName<'_>) -> GeneratedInfo,
+) -> (GeneratedInfo, Option<SourceMap>) {
+  let columns = matches!(encoder, MappingsEncoder::Full(_));
   let mut sources: Vec<BytesStr> = Vec::new();
   let mut sources_content: Vec<Option<BytesStr>> = Vec::new();
   let mut names: Vec<BytesStr> = Vec::new();
 
-  chunks.stream(
-    &MapOptions {
-      columns: options.columns,
-      final_source: true,
-    },
-    // on_chunk
-    &mut |_, mapping| {
-      mappings_encoder.encode(&mapping);
-    },
+  let end = stream(
+    encoder,
     // on_source
     &mut |source_index, source, source_content| {
       let source_index = source_index as usize;
@@ -48,7 +70,7 @@ pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<Sour
     },
     // on_name
     &mut |name_index, name| {
-      if !options.columns {
+      if !columns {
         return;
       }
       let name_index = name_index as usize;
@@ -61,21 +83,10 @@ pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<Sour
   if !sources_content.is_empty() {
     sources_content.resize(sources.len(), None);
   }
-  let mappings = mappings_encoder.drain();
-  if mappings.is_empty() {
-    return None;
-  }
-  Some(SourceMap {
-    version: 3,
-    file: None,
-    mappings: mappings.into(),
-    sources: shared_slice(sources.into_iter()),
-    sources_content: shared_slice(sources_content.into_iter()),
-    names: shared_slice(names.into_iter()),
-    source_root: None,
-    debug_id: None,
-    ignore_list: None,
-  })
+  let mappings = encoder.drain();
+  let map = (!mappings.is_empty())
+    .then(|| SourceMap::new(mappings.into(), sources, sources_content, names));
+  (end, map)
 }
 
 /// A trait for processing source code chunks and generating source maps.
@@ -1446,82 +1457,6 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
       name_index_mapping.borrow_mut().insert(i, -2);
     },
   )
-}
-
-pub fn stream_and_get_source_and_map<'source, 'chunk>(
-  options: &MapOptions,
-  chunks: &'chunk dyn Chunks<'source>,
-  on_chunk: OnChunk<'_, 'chunk>,
-  on_source: OnSource<'_>,
-  on_name: OnName<'_>,
-) -> (GeneratedInfo, Option<SourceMap>, Option<LineMappingEnd>) {
-  let mut mappings_encoder = create_encoder(options.columns);
-  let mut sources: Vec<BytesStr> = Vec::new();
-  let mut sources_content: Vec<Option<BytesStr>> = Vec::new();
-  let mut names: Vec<BytesStr> = Vec::new();
-
-  let generated_info = chunks.stream(
-    options,
-    &mut |chunk, mut mapping| {
-      if !options.columns
-        && let Some(original) = &mut mapping.original
-      {
-        original.name_index = None;
-      }
-      mappings_encoder.encode(&mapping);
-      on_chunk(chunk, mapping);
-    },
-    &mut |source_index, source, source_content| {
-      let source_index2 = source_index as usize;
-      while sources.len() <= source_index2 {
-        sources.push(BytesStr::new());
-      }
-      sources[source_index2] = source.clone();
-      if let Some(source_content) = source_content {
-        while sources_content.len() <= source_index2 {
-          sources_content.push(None);
-        }
-        sources_content[source_index2] = Some(source_content.clone());
-      }
-      on_source(source_index, source, source_content);
-    },
-    &mut |name_index, name| {
-      if !options.columns {
-        return;
-      }
-      let name_index2 = name_index as usize;
-      while names.len() <= name_index2 {
-        names.push(BytesStr::new());
-      }
-      names[name_index2] = name.clone();
-      on_name(name_index, name);
-    },
-  );
-
-  if !sources_content.is_empty() {
-    sources_content.resize(sources.len(), None);
-  }
-  let mappings = mappings_encoder.drain();
-  let map = if mappings.is_empty() {
-    None
-  } else {
-    Some(SourceMap {
-      version: 3,
-      file: None,
-      mappings: mappings.into(),
-      sources: shared_slice(sources.into_iter()),
-      sources_content: shared_slice(sources_content.into_iter()),
-      names: shared_slice(names.into_iter()),
-      source_root: None,
-      debug_id: None,
-      ignore_list: None,
-    })
-  };
-  let mapping_end = match (&mappings_encoder, &map) {
-    (MappingsEncoder::LinesOnly(encoder), Some(map)) => encoder.mapping_end(map.sources().len()),
-    _ => None,
-  };
-  (generated_info, map, mapping_end)
 }
 
 #[cfg(test)]
