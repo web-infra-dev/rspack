@@ -16,23 +16,17 @@ pub struct ClientReferenceDependency {
   request: String,
   #[cacheable(with=AsVec<AsPreset>)]
   referenced_exports: IndexAtomSet,
-  is_server_side_rendering: bool,
   resource_identifier: ResourceIdentifier,
 }
 
 impl ClientReferenceDependency {
-  pub fn new(
-    request: String,
-    referenced_exports: IndexAtomSet,
-    is_server_side_rendering: bool,
-  ) -> Self {
+  pub fn new(request: String, referenced_exports: IndexAtomSet) -> Self {
     let resource_identifier = format!("rsc-client-reference={request}").into();
     Self {
       id: DependencyId::new(),
       request,
       referenced_exports,
       resource_identifier,
-      is_server_side_rendering,
     }
   }
 }

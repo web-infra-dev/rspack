@@ -84,11 +84,9 @@ struct PendingCreatedRequire {
 struct DeferredCreateRequireCallee {
   settings: ESMSpecifierData,
   range: DependencyRange,
-  ids: Vec<Atom>,
   asi_safe: bool,
   space_safe: bool,
   direct_import: bool,
-  ns_access: bool,
   branch_guard: Option<DependencyBranchGuard>,
 }
 
@@ -1066,32 +1064,26 @@ fn deferred_create_require_callee(
   call_span: Span,
 ) -> Option<DeferredCreateRequireCallee> {
   let ast = parser.ast.ast;
-  let (settings, range, ids, direct_import, ns_access) =
-    if let Some(ident) = callee.as_identifier_reference(ast) {
-      let settings = parser
-        .get_tag_data::<ESMSpecifierData>(ast.get_utf8(ident.name(ast)), ESM_SPECIFIER_TAG)?
-        .clone();
-      let ids = settings.ids.clone().into_vec();
-      (settings, ident.span(ast).into(), ids, true, false)
-    } else {
-      let member = callee.as_member_expression(ast)?;
-      let namespace = member.object(ast).as_identifier_reference(ast)?;
-      let settings = parser
-        .get_tag_data::<ESMSpecifierData>(ast.get_utf8(namespace.name(ast)), ESM_SPECIFIER_TAG)?
-        .clone();
-      let mut ids = settings.ids.clone().into_vec();
-      ids.push(static_member_name(ast, member)?);
-      let ns_access = settings.namespace_import && !ids.is_empty();
-      (settings, callee.span(ast).into(), ids, false, ns_access)
-    };
+  let (settings, range, direct_import) = if let Some(ident) = callee.as_identifier_reference(ast) {
+    let settings = parser
+      .get_tag_data::<ESMSpecifierData>(ast.get_utf8(ident.name(ast)), ESM_SPECIFIER_TAG)?
+      .clone();
+    (settings, ident.span(ast).into(), true)
+  } else {
+    let member = callee.as_member_expression(ast)?;
+    let namespace = member.object(ast).as_identifier_reference(ast)?;
+    let mut settings = parser
+      .get_tag_data::<ESMSpecifierData>(ast.get_utf8(namespace.name(ast)), ESM_SPECIFIER_TAG)?
+      .clone();
+    settings.ids.push(static_member_name(ast, member)?);
+    (settings, callee.span(ast).into(), false)
+  };
   Some(DeferredCreateRequireCallee {
     settings,
     range,
-    ids,
     asi_safe: !parser.is_asi_position(call_span.real_lo()),
     space_safe: !parser.needs_space_before(range.start),
     direct_import,
-    ns_access,
     branch_guard: parser.current_branch_guard.clone(),
   })
 }
@@ -1103,11 +1095,9 @@ fn add_deferred_create_require_callee_dependency(
   let DeferredCreateRequireCallee {
     settings,
     range,
-    ids,
     asi_safe,
     space_safe,
     direct_import,
-    ns_access,
     branch_guard,
   } = callee;
   let mut dep = ESMImportSpecifierDependency::new(
@@ -1118,10 +1108,10 @@ fn add_deferred_create_require_callee_dependency(
     asi_safe,
     space_safe,
     range,
-    ids,
+    settings.ids,
     true,
     direct_import,
-    ns_access,
+    !direct_import && settings.namespace_import,
     ESMImportSpecifierDependency::create_export_presence_mode(parser.javascript_options),
     None,
     settings.phase,

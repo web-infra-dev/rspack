@@ -129,7 +129,8 @@ impl EsmLibraryPlugin {
         &compilation.build_chunk_graph_artifact.chunk_graph,
       ) {
         logger.debug(format!(
-          "module {module_identifier} has bailout reason: {reason}",
+          "module {module_identifier} has bailout reason: {}",
+          reason.detail(*module_identifier, compilation),
         ));
         should_scope_hoisting = false;
       }

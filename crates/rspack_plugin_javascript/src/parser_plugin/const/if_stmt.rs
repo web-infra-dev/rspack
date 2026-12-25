@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use itertools::Itertools;
 use rspack_core::ConstDependency;
-use rspack_util::{SpanExt, swc::AstSubRangeExt};
+use rspack_util::{SpanExt, concat_string, swc::AstSubRangeExt};
 use rustc_hash::FxHashSet;
 use swc_next_ecma_ast::{
   Ast, BindingPattern, BindingPatternData, GetSpan, IfStatement, NodeKindData, Stmt, VariableKind,
@@ -169,7 +169,7 @@ pub fn statement_if<'p>(
     let replacement = if declarations.is_empty() {
       "{}".to_string()
     } else {
-      format!("{{ var {} }}", declarations.iter().join(", "))
+      concat_string!("{ var ", declarations.iter().join(", "), " }")
     };
 
     let span = branch_to_remove.span(ast);

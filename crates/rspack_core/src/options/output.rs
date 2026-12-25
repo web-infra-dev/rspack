@@ -12,6 +12,7 @@ pub use rspack_hash::{HashDigest, HashFunction, HashSalt};
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_macros::MergeFrom;
 use rspack_paths::Utf8PathBuf;
+use rspack_util::concat_string;
 
 use super::CleanOptions;
 use crate::{Chunk, ChunkGroupByUkey, ChunkKind, ChunkUkey, Compilation, Filename};
@@ -443,7 +444,7 @@ pub fn get_undo_path(filename: &str, output_path: String, enforce_relative: bool
   }
 
   if depth > 0 {
-    format!("{}{append}", "../".repeat(depth as usize))
+    concat_string!("../".repeat(depth as usize), append)
   } else if enforce_relative {
     format!("./{append}")
   } else {

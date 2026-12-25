@@ -1,15 +1,12 @@
-use std::{
-  borrow::Cow,
-  sync::{Arc, LazyLock, OnceLock},
-};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use regex::Regex;
 use rspack_core::{
   AsyncDependenciesBlock, BuildMetaExportsType, COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY,
-  ChunkGraph, CollectedTypeScriptInfo, Compilation, DependenciesBlock, Dependency, GenerateContext,
-  Module, ModuleArgument, ModuleCodeTemplate, ModuleGraph, ModuleType, ParseContext, ParseResult,
-  ParserAndGenerator, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable,
-  SideEffectsBailoutItem, SourceType, TemplateContext, TemplateReplaceSource,
+  ChunkGraph, CollectedTypeScriptInfo, Compilation, ConcatenationBailout, DependenciesBlock,
+  Dependency, GenerateContext, Module, ModuleArgument, ModuleCodeTemplate, ModuleGraph, ModuleType,
+  ParseContext, ParseResult, ParserAndGenerator, RuntimeGlobals, RuntimeGlobalsRenderMode,
+  RuntimeVariable, SideEffectsBailoutItem, SourceType, TemplateContext, TemplateReplaceSource,
   diagnostics::map_box_diagnostics_to_module_parse_diagnostics,
   remove_bom, render_init_fragments,
   rspack_sources::{BoxSource, ReplaceSource, Source, SourceExt},
@@ -154,7 +151,7 @@ impl JavaScriptParserAndGenerator {
     &self,
     module: &dyn rspack_core::Module,
     allow_empty_commonjs: bool,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     // https://github.com/webpack/webpack/blob/b9fb99c63ca433b24233e0bbc9ce336b47872c08/lib/javascript/JavascriptGenerator.js#L65-L74
     // Only ESM eligibility may be skipped for a validated empty CommonJS candidate.
     // All other bailouts stay on the ordinary concatenation path.
@@ -166,14 +163,14 @@ impl JavaScriptParserAndGenerator {
           .iter()
           .any(|dep| dep.as_any().is::<ESMCompatibilityDependency>()))
     {
-      return Some("Module is not an ECMAScript module".into());
+      return Some(ConcatenationBailout::NotEsModule);
     }
 
     module
       .build_info()
       .module_concatenation_bailout
-      .as_ref()
-      .map(|reason| reason.message(module.identifier()))
+      .clone()
+      .map(ConcatenationBailout::Build)
   }
 
   pub fn add_parser_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {
@@ -488,6 +485,11 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         self.source_block(compilation, block, &mut source, &mut context);
       }
       generate_context.concatenation_scope = context.concatenation_scope.take();
+      // Concatenated modules consume this intermediate source directly.
+      // Standalone modules need the ConcatSource wrapper for hashing.
+      if init_fragments.is_empty() && generate_context.concatenation_scope.is_some() {
+        return Ok(source.boxed());
+      }
       render_init_fragments(source.boxed(), init_fragments, generate_context)
     } else {
       panic!(
@@ -502,7 +504,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     module: &dyn rspack_core::Module,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     self.concatenation_bailout_reason(module, false)
   }
 }
@@ -559,7 +561,11 @@ impl<'view> AstScanner<'view> {
   }
 
   #[inline]
-  fn post_semi(&mut self, span: Span) {
+  fn post_semi(&mut self, span: Span, source: &[u8]) {
+    // An explicit semicolon ends the span, so no ASI check is needed.
+    if source.get(span.end.wrapping_sub(1) as usize) == Some(&b';') {
+      return;
+    }
     let Some(index) = self.next_token(span) else {
       return;
     };
@@ -591,7 +597,7 @@ impl<'view> AstScanner<'view> {
               property.key(ast).span(ast),
             ));
           }
-          self.post_semi(ast.span(node));
+          self.post_semi(ast.span(node), ast.source().as_bytes());
         }
         NodeKindData::UpdateExpression(_) => self.semi(ast.span(node)),
         NodeKindData::Directive(_)
@@ -606,7 +612,9 @@ impl<'view> AstScanner<'view> {
         | NodeKindData::ExportNamedDeclaration(_)
         | NodeKindData::ExportDefaultDeclaration(_)
         | NodeKindData::ExportAllDeclaration(_)
-        | NodeKindData::DebuggerStatement(_) => self.post_semi(ast.span(node)),
+        | NodeKindData::DebuggerStatement(_) => {
+          self.post_semi(ast.span(node), ast.source().as_bytes())
+        }
         _ => {}
       }
     }

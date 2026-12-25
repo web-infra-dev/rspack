@@ -56,16 +56,15 @@ where
   compilation
     .get_module_graph()
     .modules()
-    .map(|(_, module)| module)
-    .filter(|m| m.need_id())
-    .for_each(|module| {
-      let module_id = ChunkGraph::get_module_id(module_ids_artifact, module.identifier());
+    .filter(|(_, module)| module.need_id())
+    .for_each(|(&id, module)| {
+      let module_id = ChunkGraph::get_module_id(module_ids_artifact, id);
       if let Some(module_id) = module_id {
         used_ids.insert(T::from(module_id.as_str()));
-      } else if chunk_graph.get_number_of_module_chunks(module.identifier()) != 0
+      } else if chunk_graph.get_number_of_module_chunks(id) != 0
         || should_assign_module_id_without_chunk(module.as_ref())
       {
-        modules.push(module.identifier());
+        modules.push(id);
       }
     });
   (used_ids, modules)
@@ -400,8 +399,7 @@ pub fn shorten_long_string(string: String, delimiter: &str) -> String {
   if string.len() < 100 {
     string
   } else {
-    format!(
-      "{}{}{}",
+    concat_string!(
       &string[..(100 - 6 - delimiter.len())],
       delimiter,
       get_hash(&string, 6)

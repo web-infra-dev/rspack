@@ -19,12 +19,12 @@ use rspack_core::{
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_util::json_stringify_str;
+use rspack_util::{concat_string, json_stringify_str};
 use rustc_hash::FxHashSet;
 use smallvec::smallvec;
 
-use super::{
-  esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
+use super::esm_import_dependency::{
+  apply_active_esm_import, esm_import_dependency_get_linking_error,
 };
 use crate::{
   Atom, connection_active_inline_value_for_esm_import_specifier, connection_active_used_by_exports,
@@ -33,8 +33,36 @@ use crate::{
     DependencyBranchGuard, compose_dependency_condition, is_dependency_export_presence_guarded,
   },
   is_export_inlined,
-  visitors::DestructuringAssignmentProperties,
+  visitors::{AtomMembers, DestructuringAssignmentProperties},
 };
+
+#[cacheable]
+#[derive(Debug)]
+enum ImportIds {
+  Single(#[cacheable(with=AsPreset)] Atom),
+  Other(#[cacheable(with=AsVec<AsPreset>)] Box<[Atom]>),
+}
+
+impl ImportIds {
+  fn new(mut ids: AtomMembers) -> Self {
+    if ids.len() == 1 {
+      return Self::Single(ids.remove(0));
+    }
+    // Box a full inline pair directly. Going through Vec would allocate spare
+    // capacity and immediately shrink it again.
+    Self::Other(match ids.into_inner() {
+      Ok(pair) => Box::new(pair),
+      Err(ids) => ids.into_boxed_slice(),
+    })
+  }
+
+  fn as_slice(&self) -> &[Atom] {
+    match self {
+      Self::Single(id) => std::slice::from_ref(id),
+      Self::Other(ids) => ids,
+    }
+  }
+}
 
 /// Rare import metadata kept off the common dependency allocation.
 #[cacheable]
@@ -62,8 +90,7 @@ pub struct ESMImportSpecifierDependency {
   asi_safe: bool,
   space_safe: bool,
   range: DependencyRange,
-  #[cacheable(with=AsVec<AsPreset>)]
-  ids: Box<[Atom]>,
+  ids: ImportIds,
   call: bool,
   direct_import: bool,
   used_by_exports: Option<Arc<UsedByExports>>,
@@ -88,7 +115,7 @@ impl ESMImportSpecifierDependency {
     asi_safe: bool,
     space_safe: bool,
     range: DependencyRange,
-    ids: Vec<Atom>,
+    ids: impl Into<AtomMembers>,
     call: bool,
     direct_import: bool,
     ns_access: bool,
@@ -108,7 +135,7 @@ impl ESMImportSpecifierDependency {
       asi_safe,
       space_safe,
       range,
-      ids: ids.into_boxed_slice(),
+      ids: ImportIds::new(ids.into()),
       call,
       direct_import,
       export_presence_mode,
@@ -194,11 +221,11 @@ impl ESMImportSpecifierDependency {
 
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
     mg.get_dep_meta_if_existing(&self.id)
-      .map_or(self.ids.as_ref(), |meta| meta.ids.as_slice())
+      .map_or(self.ids.as_slice(), |meta| meta.ids.as_slice())
   }
 
   pub fn imported_name(&self) -> &Atom {
-    self.ids.first().unwrap_or(&self.name)
+    self.ids.as_slice().first().unwrap_or(&self.name)
   }
 
   fn destructuring_properties(&self) -> Option<&DestructuringAssignmentProperties> {
@@ -458,7 +485,7 @@ impl Dependency for ESMImportSpecifierDependency {
   }
 
   fn forward_id(&self) -> ForwardId {
-    match self.ids.as_ref() {
+    match self.ids.as_slice() {
       [] => ForwardId::All,
       [_] if self.call && self.namespace_object_as_context => ForwardId::All,
       [first, ..] => ForwardId::Id(first.clone()),
@@ -580,7 +607,8 @@ impl ESMImportSpecifierDependencyTemplate {
       }
     } else {
       let mg = code_generatable_context.compilation.get_module_graph();
-      let target_module = mg.get_module_by_dependency_id(&dep.id);
+      let target_module =
+        connection.and_then(|con| mg.module_by_identifier(con.module_identifier()));
       let import_var = code_generatable_context.compilation.get_import_var(
         code_generatable_context.module.identifier(),
         target_module,
@@ -589,13 +617,17 @@ impl ESMImportSpecifierDependencyTemplate {
         code_generatable_context.runtime,
       );
       let this_free = dep.is_this_free_call(ids, code_generatable_context.compilation);
-      esm_import_dependency_apply(
-        dep,
-        dep.source_order,
-        dep.phase,
-        Some(&import_var),
-        code_generatable_context,
-      );
+      if target_active {
+        apply_active_esm_import(
+          dep,
+          dep.source_order,
+          dep.phase,
+          Some(&import_var),
+          connection,
+          target_module,
+          code_generatable_context,
+        );
+      }
       let TemplateContext {
         compilation,
         module,
@@ -728,7 +760,7 @@ impl ESMImportSpecifierDependencyTemplate {
         source.replace(
           dep.range.start,
           dep.range.end,
-          format!("{} in {code}", json_stringify_str(used_name.as_str())),
+          concat_string!(json_stringify_str(used_name.as_str()), " in ", code),
           None,
         )
       }
@@ -799,7 +831,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
     );
 
     if dep.shorthand {
-      source.insert(dep.range.end, format!(": {export_expr}"), None);
+      source.insert(dep.range.end, concat_string!(": ", export_expr), None);
     } else {
       let export_expr = if dep.space_safe {
         export_expr

@@ -382,7 +382,7 @@ impl RuntimeTemplate {
     } else {
       "rspack/runtime/"
     };
-    Identifier::from(format!("{prefix}{custom}"))
+    Identifier::from(concat_string!(prefix, custom))
   }
 
   /// Creates the template used to render runtime globals referenced by ordinary modules.
@@ -573,9 +573,10 @@ fn dojang_basic_function(
     .environment
     .supports_arrow_function()
   {
-    Operand::Value(Value::from(format!(
-      r#"({}) =>"#,
-      join_to_cow(&args, ", ", runtime_globals)
+    Operand::Value(Value::from(concat_string!(
+      "(",
+      join_to_cow(&args, ", ", runtime_globals),
+      ") =>"
     )))
   } else {
     Operand::Value(Value::from(format!(
@@ -596,10 +597,12 @@ fn dojang_returning_function(
     .environment
     .supports_arrow_function()
   {
-    Operand::Value(Value::from(format!(
-      "({}) => ({})",
+    Operand::Value(Value::from(concat_string!(
+      "(",
       join_to_cow(&args, ", ", runtime_globals),
-      to_cow(&return_value, runtime_globals)
+      ") => (",
+      to_cow(&return_value, runtime_globals),
+      ")"
     )))
   } else {
     Operand::Value(Value::from(format!(
@@ -621,10 +624,12 @@ fn dojang_expression_function(
     .environment
     .supports_arrow_function()
   {
-    Operand::Value(Value::from(format!(
-      "({}) => ({})",
+    Operand::Value(Value::from(concat_string!(
+      "(",
       join_to_cow(&args, ", ", runtime_globals),
-      to_cow(&expression, runtime_globals)
+      ") => (",
+      to_cow(&expression, runtime_globals),
+      ")"
     )))
   } else {
     Operand::Value(Value::from(format!(
@@ -652,13 +657,13 @@ fn register_runtime_module_declaration_functions(dojang: &mut Dojang) {
   dojang.functions.insert(
     "var".into(),
     FunctionContainer::F1(Box::new(|name: Operand| {
-      Operand::Value(Value::from(format!("var {}", String::from(name))))
+      Operand::Value(Value::from(concat_string!("var ", String::from(name))))
     })),
   );
   dojang.functions.insert(
     "fn".into(),
     FunctionContainer::F1(Box::new(|name: Operand| {
-      Operand::Value(Value::from(format!("function {}", String::from(name))))
+      Operand::Value(Value::from(concat_string!("function ", String::from(name))))
     })),
   );
 }
@@ -670,10 +675,12 @@ fn dojang_array_destructure(
   compiler_options: &Arc<CompilerOptions>,
 ) -> Operand {
   if compiler_options.output.environment.supports_destructuring() {
-    Operand::Value(Value::from(format!(
-      "var [{}] = {};",
+    Operand::Value(Value::from(concat_string!(
+      "var [",
       join_to_cow(&items, ", ", runtime_globals),
-      to_cow(&value, runtime_globals)
+      "] = ",
+      to_cow(&value, runtime_globals),
+      ";"
     )))
   } else {
     let value_name = to_cow(&value, runtime_globals).into_owned();
@@ -1601,7 +1608,7 @@ impl ModuleCodeTemplate {
         exports_type,
         ExportsType::DefaultOnly | ExportsType::DefaultWithNamed
       ) {
-        let name = format!("var {import_var}_namespace_cache;\n");
+        let name = concat_string!("var ", import_var, "_namespace_cache;\n");
         init_fragments.push(
           NormalInitFragment::new(
             name.clone(),
@@ -1648,8 +1655,8 @@ impl ModuleCodeTemplate {
             !is_deferred,
             "can't inline the exports of defer imported module"
           );
-          let rendered = inlined.render(&to_normal_comment(&format!(
-            "inlined export {}",
+          let rendered = inlined.render(&to_normal_comment(&concat_string!(
+            "inlined export ",
             property_access(export_name, 0)
           )));
           return if asi_safe == Some(false) {
@@ -1872,7 +1879,7 @@ impl ModuleCodeTemplate {
           )
         );
       }
-      return format!("{promise}{appending}");
+      return concat_string!(promise, appending);
     }
 
     let mut fake_type = FakeNamespaceObjectMode::PROMISE_LIKE;
@@ -1884,10 +1891,8 @@ impl ModuleCodeTemplate {
             self.module_raw(compilation, dep_id, request, weak)
           )
         } else {
-          appending = format!(
-            ".then({})",
-            self.deferred_call(&RuntimeGlobals::REQUIRE, &module_id_expr)
-          );
+          let call = self.deferred_call(&RuntimeGlobals::REQUIRE, &module_id_expr);
+          appending = concat_string!(".then(", call, ")");
         }
       }
       _ => {
@@ -1946,19 +1951,20 @@ return {}
 }})"#
             );
           } else {
-            appending = format!(
-              ".then({})",
+            appending = concat_string!(
+              ".then(",
               self.deferred_call(
                 &RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT,
                 &format!("{module_id_expr}, {fake_type}"),
-              )
+              ),
+              ")"
             );
           }
         }
       }
     }
 
-    format!("{promise}{appending}")
+    concat_string!(promise, appending)
   }
 
   pub fn sync_module_factory(
@@ -2071,7 +2077,7 @@ impl RuntimeCodeTemplate {
 
   pub fn render_hmr_runtime_state_expression(&self, key: &str) -> String {
     let state_prefix = hmr_runtime_state_prefix(self.render_mode, self.runtime_globals);
-    format!("{state_prefix}_{key}")
+    concat_string!(state_prefix, "_", key)
   }
 
   pub fn render_runtime_variable(&self, runtime_variable: &RuntimeVariable) -> String {

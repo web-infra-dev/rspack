@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, rc::Rc};
 
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_intern::Atom;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -82,7 +82,7 @@ struct LazyDependencies {
 impl LazyDependencies {
   fn create(dependencies: &[DependencyRef], module_graph: &mut ModuleGraph) -> Option<Self> {
     let mut info: Option<Self> = None;
-    let mut local_ids = FxHashSet::default();
+    let mut local_ids = SsoHashSet::default();
 
     for dependency in dependencies {
       let Some(role) = dependency.lazy_role() else {
@@ -116,7 +116,7 @@ impl LazyDependencies {
     }
 
     let mut info = info?;
-    info.terminal_forward_ids = local_ids;
+    info.terminal_forward_ids = local_ids.into_hash_set();
     Some(info)
   }
 
@@ -370,9 +370,15 @@ impl ModuleToLazyMake {
       return;
     }
     match self.modules.get_mut(&module) {
-      Some(state) => {
-        merge_forwarded_ids(&mut state.forwarded_ids, &ids);
-      }
+      Some(state) => match (&mut state.forwarded_ids, ids) {
+        (ForwardedIdSet::IdSet(current), ForwardedIdSet::IdSet(ids)) => {
+          // Extending the set can reserve space for IDs that are already pending.
+          for id in ids {
+            current.insert(id);
+          }
+        }
+        (current, _) => *current = ForwardedIdSet::All,
+      },
       None => {
         self.modules.insert(
           module,

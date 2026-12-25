@@ -1,4 +1,4 @@
-use std::{any::Any, borrow::Cow, ops::Deref};
+use std::{any::Any, ops::Deref};
 
 use derive_more::with_trait::Debug;
 use rspack_cacheable::{
@@ -16,8 +16,8 @@ use smol_str::SmolStr;
 
 use crate::{
   AsyncDependenciesBlock, BoxDependency, BoxLoader, BuildInfo, BuildMeta, ChunkGraph,
-  CodeGenerationData, Compilation, CompilerOptions, ConcatenationScope, Context,
-  DependencyCodeGenerationRef, DependencyId, DependencyLocation, DependencyRange,
+  CodeGenerationData, Compilation, CompilerOptions, ConcatenationBailout, ConcatenationScope,
+  Context, DependencyCodeGenerationRef, DependencyId, DependencyLocation, DependencyRange,
   EvaluatedInlinableValue, FactoryMeta, GeneratorOptions, Module, ModuleCodeTemplate, ModuleGraph,
   ModuleIdentifier, ModuleLayer, ModuleType, NormalModule, ParserOptions, RuntimeSpec, SourceType,
   ValueCacheVersions,
@@ -180,7 +180,7 @@ pub trait ParserAndGenerator: Send + Sync + Debug + AsAny {
     _module: &dyn Module,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>>;
+  ) -> Option<ConcatenationBailout>;
 
   async fn get_runtime_hash(
     &self,

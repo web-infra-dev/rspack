@@ -786,19 +786,17 @@ impl Chunk {
     // SAFETY: module identifier is unique
     modules.sort_unstable_by_key(|m| m.as_str());
 
-    hasher.with_buffered_writer(|writer| {
-      for module_identifier in modules {
-        if let Some(hash) = compilation
-          .code_generation_results
-          .get_hash(&module_identifier, Some(&self.runtime))
-        {
-          writer.write(hash.encoded().as_bytes());
-          if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
-            writer.write(&module_id.precomputed_hash().to_le_bytes());
-          }
+    for module_identifier in modules {
+      if let Some(hash) = compilation
+        .code_generation_results
+        .get_hash(&module_identifier, Some(&self.runtime))
+      {
+        hasher.write(hash.encoded().as_bytes());
+        if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
+          hasher.write(&module_id.precomputed_hash().to_le_bytes());
         }
       }
-    });
+    }
 
     if !runtime_modules.is_empty() {
       for (runtime_module_identifier, _) in

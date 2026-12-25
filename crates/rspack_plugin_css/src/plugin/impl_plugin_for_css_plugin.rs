@@ -28,7 +28,7 @@ use crate::{
   parser_and_generator::{
     CodeGenerationDataUnusedLocalIdent, CssParserAndGenerator, CssSourceBuilder,
   },
-  plugin::{CssModulesPluginHooks, CssModulesRenderSource, CssPluginInner},
+  plugin::{CssModulesPluginHooks, CssModulesRenderSource},
   runtime::CssLoadingRuntimeModule,
   utils::{
     AUTO_PUBLIC_PATH_MATCHER, append_css_export_type_key, css_dependency_meta,

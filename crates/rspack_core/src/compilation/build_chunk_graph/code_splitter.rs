@@ -28,7 +28,7 @@ use crate::{
   dependencies_block::AsyncDependenciesToInitialChunkError,
   get_entry_runtime,
   incremental::{IncrementalPasses, Mutation},
-  merge_runtime,
+  merge_runtime, partition_by_source_order,
 };
 
 pub(crate) type DependenciesBlockIdentifierMap<V> =
@@ -141,51 +141,38 @@ fn prepare_module_connection_map(
     unordered_dependencies,
     group_index_by_key,
   } = scratch;
-  ordered_dependencies.clear();
-  unordered_dependencies.clear();
   group_index_by_key.clear();
 
-  let mut ordered_dependencies_sorted = true;
-  let mut last_source_order = None;
-  for dependency_id in all_dependencies {
-    let dependency = module_graph.dependency_by_id(dependency_id);
-    let module_dependency = dependency.as_module_dependency();
-    if module_dependency.is_none() && dependency.as_context_dependency().is_none() {
-      continue;
-    }
-    if module_graph.is_lazy_dependency(dependency_id)
-      || module_dependency.is_some_and(|dependency| dependency.weak())
-    {
-      continue;
-    }
-    let Some(connection) = module_graph.connection_by_dependency_id(dependency_id) else {
-      continue;
-    };
-
-    let block = module_graph.get_parent_block(dependency_id).map_or(
-      DependenciesBlockIdentifier::Module(module),
-      DependenciesBlockIdentifier::AsyncDependenciesBlock,
-    );
-    let connection = PreparedBlockConnectionBuilder {
-      block,
-      module: *connection.module_identifier(),
-      dependency: *dependency_id,
-    };
-    if let Some(source_order) = dependency.source_order() {
-      if let Some(previous) = last_source_order
-        && source_order < previous
-      {
-        ordered_dependencies_sorted = false;
+  partition_by_source_order(
+    all_dependencies.iter().filter_map(|dependency_id| {
+      let dependency = module_graph.dependency_by_id(dependency_id);
+      let module_dependency = dependency.as_module_dependency();
+      if module_dependency.is_none() && dependency.as_context_dependency().is_none() {
+        return None;
       }
-      last_source_order = Some(source_order);
-      ordered_dependencies.push((source_order, connection));
-    } else {
-      unordered_dependencies.push(connection);
-    }
-  }
-  if !ordered_dependencies_sorted {
-    ordered_dependencies.sort_by_key(|(source_order, _)| *source_order);
-  }
+      if module_graph.is_lazy_dependency(dependency_id)
+        || module_dependency.is_some_and(|dependency| dependency.weak())
+      {
+        return None;
+      }
+      let connection = module_graph.connection_by_dependency_id(dependency_id)?;
+
+      let block = module_graph.get_parent_block(dependency_id).map_or(
+        DependenciesBlockIdentifier::Module(module),
+        DependenciesBlockIdentifier::AsyncDependenciesBlock,
+      );
+      Some((
+        dependency.source_order(),
+        PreparedBlockConnectionBuilder {
+          block,
+          module: *connection.module_identifier(),
+          dependency: *dependency_id,
+        },
+      ))
+    }),
+    ordered_dependencies,
+    unordered_dependencies,
+  );
 
   let connection_count = ordered_dependencies.len() + unordered_dependencies.len();
   if connection_count == 0 {

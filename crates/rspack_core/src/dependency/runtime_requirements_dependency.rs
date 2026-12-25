@@ -2,6 +2,7 @@ use std::fmt::{Display, Formatter};
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_hash::{RspackHash, RspackHasher};
+use rspack_util::concat_string;
 
 use crate::{
   CodeGenerationDataItem, Compilation, DependencyCodeGeneration, DependencyRange,
@@ -313,7 +314,7 @@ impl DependencyTemplate for RuntimeRequirementsDependencyTemplate {
       .render_runtime_globals(&dep.runtime_requirements);
 
     if matches!(&dep.mode, RuntimeRequirementsDependencyMode::Call) {
-      content = format!("{content}()");
+      content = concat_string!(content, "()");
     }
 
     source.replace(dep.range.start, dep.range.end, content, None);
