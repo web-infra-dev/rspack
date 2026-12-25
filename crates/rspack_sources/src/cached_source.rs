@@ -9,7 +9,7 @@ use rustc_hash::FxHasher;
 
 use crate::{
   BoxSource, MapOptions, RawBufferSource, Source, SourceExt, SourceMap,
-  encoder::MappingSummary,
+  encoder::MappingEncoderState,
   helpers::{
     Chunks, GeneratedInfo, StreamChunks, TextSpan, stream_and_get_source_and_map,
     stream_chunks_of_raw_rope, stream_chunks_of_source_map,
@@ -23,24 +23,24 @@ struct CachedData {
   size: OnceLock<usize>,
   is_ascii: OnceLock<bool>,
   chunks: OnceLock<Box<[&'static str]>>,
-  columns_map: OnceLock<Option<Box<ColumnMap>>>,
+  columns_map: OnceLock<Option<Box<CachedColumnMap>>>,
   line_only_map: OnceLock<Option<SourceMap>>,
 }
 
-// Keep the summary with the exact map that won cache initialization.
+// Keep the encoder state with the exact map that won cache initialization.
 // Only our own streaming encoder can supply a canonical mapping sequence.
-struct ColumnMap {
+struct CachedColumnMap {
   map: SourceMap,
-  summary: Option<MappingSummary>,
-  end: OnceLock<GeneratedInfo>,
+  encoder_state: Option<MappingEncoderState>,
+  text_end: OnceLock<GeneratedInfo>,
 }
 
-impl ColumnMap {
-  fn new(map: SourceMap, summary: Option<MappingSummary>) -> Box<Self> {
+impl CachedColumnMap {
+  fn new(map: SourceMap, encoder_state: Option<MappingEncoderState>) -> Box<Self> {
     Box::new(Self {
       map,
-      summary,
-      end: OnceLock::new(),
+      encoder_state,
+      text_end: OnceLock::new(),
     })
   }
 }
@@ -131,21 +131,23 @@ impl CachedSource {
     })
   }
 
-  pub(crate) fn replay(
+  pub(crate) fn cached_mappings(
     &self,
     options: &MapOptions,
-  ) -> Option<(&SourceMap, &MappingSummary, &GeneratedInfo)> {
+  ) -> Option<(&SourceMap, &MappingEncoderState, &GeneratedInfo)> {
     let cached = self.cache.columns_map.get()?.as_ref()?;
-    let summary = cached.summary.as_ref()?;
+    let encoder_state = cached.encoder_state.as_ref()?;
     // Replay is bounded by the actual UTF-16 text end, not the final
     // mapping or the position reported by a previous transform.
     let end = cached
-      .end
+      .text_end
       .get_or_init(|| stream_chunks_of_raw_rope(self.inner.as_ref(), options, &mut |_, _| {}));
-    if (summary.line, summary.column) >= (end.generated_line, end.generated_column) {
+    if (encoder_state.generated_line, encoder_state.generated_column)
+      >= (end.generated_line, end.generated_column)
+    {
       return None;
     }
-    Some((&cached.map, summary, end))
+    Some((&cached.map, encoder_state, end))
   }
 }
 
@@ -211,7 +213,12 @@ impl Source for CachedSource {
       self
         .cache
         .columns_map
-        .get_or_init(|| self.inner.map(options).map(|map| ColumnMap::new(map, None)))
+        .get_or_init(|| {
+          self
+            .inner
+            .map(options)
+            .map(|map| CachedColumnMap::new(map, None))
+        })
         .as_ref()
         .map(|cached| cached.map.as_borrowed())
     } else {
@@ -284,7 +291,7 @@ impl<'source> Chunks<'source> for CachedSourceChunks<'source> {
       }
       Some(None) => stream_chunks_of_raw_rope(self.cache_source.inner.as_ref(), options, on_chunk),
       None => {
-        let (generated_info, map, summary) = stream_and_get_source_and_map(
+        let (generated_info, map, encoder_state) = stream_and_get_source_and_map(
           options,
           self.get_or_init_chunks(),
           on_chunk,
@@ -294,7 +301,7 @@ impl<'source> Chunks<'source> for CachedSourceChunks<'source> {
         if options.columns {
           cache
             .columns_map
-            .get_or_init(|| map.map(|map| ColumnMap::new(map, summary)));
+            .get_or_init(|| map.map(|map| CachedColumnMap::new(map, encoder_state)));
         } else {
           cache.line_only_map.get_or_init(|| map);
         }

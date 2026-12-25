@@ -85,10 +85,13 @@ impl<'a> MappingsDecoder<'a> {
     }
   }
 
-  // next() consumes the separator following the segment. Keep it when
-  // copying the undecoded suffix of a canonical, internally encoded map.
-  pub(crate) fn suffix_len(&self) -> usize {
-    self.bytes.len() + usize::from(!self.bytes.is_empty())
+  /// Decode just the first segment of a map emitted by FullMappingsEncoder.
+  /// The iterator consumes the delimiter, which belongs to the copied suffix.
+  pub(crate) fn first_segment(mut self) -> (Mapping, usize) {
+    let len = self.bytes.len();
+    let first = self.next().expect("cached mappings are non-empty");
+    let delimiter = usize::from(!self.bytes.is_empty());
+    (first, len - self.bytes.len() - delimiter)
   }
 
   #[inline(always)]
@@ -288,6 +291,16 @@ impl<'a> MappingsDecoder<'a> {
     self.generated_line = generated_line;
     result
   }
+}
+
+/// The first name is encoded relative to zero, even if earlier segments
+/// already changed the source and original position.
+pub(crate) fn decode_first_name(bytes: &[u8]) -> (u32, &[u8]) {
+  let mut end = 0;
+  let VlqStep::Value(index) = next_vlq(bytes, &mut end) else {
+    unreachable!("the encoder recorded a name field here")
+  };
+  (index, &bytes[end..])
 }
 
 /// Result of decoding one VLQ token or segment delimiter.

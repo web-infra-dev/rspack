@@ -11,6 +11,11 @@ it('relocates cached mappings and names after earlier code grows', async () => {
     for (const [i, value] of values.entries()) {
       const line = lines.findIndex(text => text.includes("module.exports = '" + value + "'")) + 1;
       expect(line).toBeGreaterThan(0);
+      expect(consumer.originalPositionFor({ line: line - 1, column: 0 })).toMatchObject({
+        line: 1,
+        column: 0,
+        name: i === 0 ? 'alpha' : null,
+      });
       for (const [j, column] of [0, 17].entries()) {
         expect(consumer.originalPositionFor({ line, column })).toMatchObject({
           source: expect.stringContaining(value + '.js'),

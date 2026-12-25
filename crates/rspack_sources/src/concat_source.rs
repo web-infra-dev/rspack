@@ -1,6 +1,6 @@
 use std::{
   borrow::Cow,
-  cell::RefCell,
+  cell::{OnceCell, RefCell},
   hash::{Hash, Hasher},
   sync::{Mutex, OnceLock},
 };
@@ -13,6 +13,7 @@ use crate::{
   encoder::MappingsEncoder,
   helpers::{Chunks, GeneratedInfo, OnChunk, OnName, OnSource, StreamChunks, TextSpan, build_map},
   linear_map::LinearMap,
+  raw_source::RawStringChunks,
   source_map::Mapping,
 };
 
@@ -219,7 +220,7 @@ impl Source for ConcatSource {
   fn map(&self, options: &MapOptions) -> Option<SourceMap> {
     let chunks = ConcatSourceChunks::new(self);
     build_map(options, |options, encoder, on_source, on_name| {
-      chunks.stream_into(options, Output::Map(encoder), on_source, on_name);
+      chunks.stream_into(options, ConcatOutput::Map(encoder), on_source, on_name)
     })
   }
 
@@ -247,12 +248,27 @@ impl PartialEq for ConcatSource {
 }
 impl Eq for ConcatSource {}
 
-enum Output<'a, 'chunk> {
+// Only clone a source or name when inserting it into the chunk table.
+fn intern_index(
+  table: &mut HashMap<BytesStr, u32>,
+  key: &BytesStr,
+  on_insert: impl FnOnce(u32),
+) -> u32 {
+  if let Some(&index) = table.get(key) {
+    return index;
+  }
+  let index = table.len() as u32;
+  table.insert(key.clone(), index);
+  on_insert(index);
+  index
+}
+
+enum ConcatOutput<'a, 'chunk> {
   Stream(OnChunk<'a, 'chunk>),
   Map(&'a mut MappingsEncoder),
 }
 
-impl<'chunk> Output<'_, 'chunk> {
+impl<'chunk> ConcatOutput<'_, 'chunk> {
   fn emit(&mut self, chunk: Option<TextSpan<'chunk>>, mapping: Mapping) {
     match self {
       Self::Stream(on_chunk) => on_chunk(chunk, mapping),
@@ -261,21 +277,50 @@ impl<'chunk> Output<'_, 'chunk> {
   }
 }
 
+// A final map can consume a cached child without constructing its Chunks
+// handle. Keep handles alive for transforms that borrow the emitted text.
+enum ChildChunks<'source> {
+  Raw(RawStringChunks<'source>),
+  Cached(
+    &'source CachedSource,
+    OnceCell<Box<dyn Chunks<'source> + 'source>>,
+  ),
+  Other(Box<dyn Chunks<'source> + 'source>),
+}
+
+impl<'source> ChildChunks<'source> {
+  fn new(source: &'source BoxSource) -> Self {
+    let child = source.as_ref().as_any();
+    if let Some(raw) = child.downcast_ref::<RawStringSource>() {
+      Self::Raw(RawStringChunks::new(raw))
+    } else if let Some(cached) = child.downcast_ref::<CachedSource>() {
+      Self::Cached(cached, OnceCell::new())
+    } else {
+      Self::Other(source.stream_chunks())
+    }
+  }
+
+  fn chunks(&self) -> &dyn Chunks<'source> {
+    match self {
+      Self::Raw(raw) => raw,
+      Self::Cached(source, chunks) => chunks.get_or_init(|| source.stream_chunks()).as_ref(),
+      Self::Other(chunks) => chunks.as_ref(),
+    }
+  }
+}
+
 struct ConcatSourceChunks<'source> {
-  children: &'source [BoxSource],
-  children_chunks: Vec<Box<dyn Chunks<'source> + 'source>>,
+  children: Vec<ChildChunks<'source>>,
 }
 
 impl<'source> ConcatSourceChunks<'source> {
   fn new(concat_source: &'source ConcatSource) -> Self {
-    let children = concat_source.optimized_children();
-    let children_chunks = children
-      .iter()
-      .map(|child| child.stream_chunks())
-      .collect::<Vec<_>>();
     Self {
-      children,
-      children_chunks,
+      children: concat_source
+        .optimized_children()
+        .iter()
+        .map(ChildChunks::new)
+        .collect(),
     }
   }
 }
@@ -284,11 +329,11 @@ impl<'source> Chunks<'source> for ConcatSourceChunks<'source> {
   fn stream<'chunk>(
     &'chunk self,
     options: &MapOptions,
-    on_chunk: crate::helpers::OnChunk<'_, 'chunk>,
-    on_source: crate::helpers::OnSource<'_>,
-    on_name: crate::helpers::OnName<'_>,
+    on_chunk: OnChunk<'_, 'chunk>,
+    on_source: OnSource<'_>,
+    on_name: OnName<'_>,
   ) -> GeneratedInfo {
-    self.stream_into(options, Output::Stream(on_chunk), on_source, on_name)
+    self.stream_into(options, ConcatOutput::Stream(on_chunk), on_source, on_name)
   }
 }
 
@@ -296,12 +341,12 @@ impl<'source> ConcatSourceChunks<'source> {
   fn stream_into<'chunk>(
     &'chunk self,
     options: &MapOptions,
-    mut output: Output<'_, 'chunk>,
+    mut output: ConcatOutput<'_, 'chunk>,
     on_source: OnSource<'_>,
     on_name: OnName<'_>,
   ) -> GeneratedInfo {
-    if self.children_chunks.len() == 1 {
-      return self.children_chunks[0].stream(
+    if let [child] = self.children.as_slice() {
+      return child.chunks().stream(
         options,
         &mut |chunk, mapping| output.emit(chunk, mapping),
         on_source,
@@ -310,49 +355,35 @@ impl<'source> ConcatSourceChunks<'source> {
     }
     let mut current_line_offset = 0;
     let mut current_column_offset = 0;
-    let mut source_mapping: HashMap<BytesStr, u32> = HashMap::default();
-    let mut name_mapping: HashMap<BytesStr, u32> = HashMap::default();
+    let mut sources: HashMap<BytesStr, u32> = HashMap::default();
+    let mut names: HashMap<BytesStr, u32> = HashMap::default();
     let mut need_to_close_mapping = false;
 
-    let source_index_mapping: RefCell<LinearMap<u32>> = RefCell::new(LinearMap::default());
-    let name_index_mapping: RefCell<LinearMap<u32>> = RefCell::new(LinearMap::default());
+    let source_indices: RefCell<LinearMap<u32>> = RefCell::new(LinearMap::default());
+    let name_indices: RefCell<LinearMap<u32>> = RefCell::new(LinearMap::default());
 
-    for (child, child_handle) in self.children.iter().zip(&self.children_chunks) {
-      source_index_mapping.borrow_mut().clear();
-      name_index_mapping.borrow_mut().clear();
+    for child in &self.children {
+      source_indices.borrow_mut().clear();
+      name_indices.borrow_mut().clear();
       let mut add_source = |i, source: &BytesStr, source_content: Option<&BytesStr>| {
-        let mut global_index = source_mapping.get(source).copied();
-        if global_index.is_none() {
-          let len = source_mapping.len() as u32;
-          source_mapping.insert(source.clone(), len);
-          on_source(len, source, source_content);
-          global_index = Some(len);
-        }
-        source_index_mapping
-          .borrow_mut()
-          .insert(i, global_index.unwrap());
+        let index = intern_index(&mut sources, source, |index| {
+          on_source(index, source, source_content)
+        });
+        source_indices.borrow_mut().insert(i, index);
       };
       let mut add_name = |i, name: &BytesStr| {
-        let mut global_index = name_mapping.get(name).copied();
-        if global_index.is_none() {
-          let len = name_mapping.len() as u32;
-          name_mapping.insert(name.clone(), len);
-          on_name(len, name);
-          global_index = Some(len);
-        }
-        name_index_mapping
-          .borrow_mut()
-          .insert(i, global_index.unwrap());
+        let index = intern_index(&mut names, name, |index| on_name(index, name));
+        name_indices.borrow_mut().insert(i, index);
       };
 
       // A transform or a same-line join needs the ordinary event stream.
       // Only the terminal encoder can consume a whole child at once.
       if current_column_offset == 0
         && !need_to_close_mapping
-        && let Output::Map(MappingsEncoder::Full(encoder)) = &mut output
+        && let ConcatOutput::Map(MappingsEncoder::Full(encoder)) = &mut output
         && encoder.starts_new_line(current_line_offset)
-        && let Some(cached) = child.as_ref().as_any().downcast_ref::<CachedSource>()
-        && let Some((map, summary, end)) = cached.replay(options)
+        && let ChildChunks::Cached(cached, _) = child
+        && let Some((map, encoder_state, text_end)) = cached.cached_mappings(options)
       {
         for (i, source) in map.sources().iter().enumerate() {
           add_source(i as u32, source, map.get_source_content(i));
@@ -360,23 +391,24 @@ impl<'source> ConcatSourceChunks<'source> {
         for (i, name) in map.names().iter().enumerate() {
           add_name(i as u32, name);
         }
-        encoder.append_mappings(
+        encoder.append_cached_mappings(
           map.mappings(),
-          summary,
+          encoder_state,
           current_line_offset,
-          source_index_mapping.borrow().as_slice(),
-          name_index_mapping.borrow().as_slice(),
+          source_indices.borrow().as_slice(),
+          name_indices.borrow().as_slice(),
         );
-        current_line_offset += end.generated_line - 1;
-        current_column_offset = end.generated_column;
-        need_to_close_mapping = summary.active_mapping && summary.line == end.generated_line;
+        current_line_offset += text_end.generated_line - 1;
+        current_column_offset = text_end.generated_column;
+        need_to_close_mapping =
+          encoder_state.active_mapping && encoder_state.generated_line == text_end.generated_line;
         continue;
       }
       let mut last_mapping_line = 0;
       let GeneratedInfo {
         generated_line,
         generated_column,
-      } = child_handle.stream(
+      } = child.chunks().stream(
         options,
         &mut |chunk, mapping| {
           let line = mapping.generated_line + current_line_offset;
@@ -399,10 +431,10 @@ impl<'source> ConcatSourceChunks<'source> {
             need_to_close_mapping = false;
           }
           let original = mapping.original.and_then(|mut original| {
-            original.source_index = *source_index_mapping.borrow().get(&original.source_index)?;
+            original.source_index = *source_indices.borrow().get(&original.source_index)?;
             original.name_index = original
               .name_index
-              .and_then(|index| name_index_mapping.borrow().get(&index).copied());
+              .and_then(|index| name_indices.borrow().get(&index).copied());
             Some(original)
           });
           last_mapping_line = if original.is_some() {

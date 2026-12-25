@@ -109,7 +109,7 @@ impl Hash for RawStringSource {
   }
 }
 
-struct RawStringChunks<'source>(&'source str);
+pub(crate) struct RawStringChunks<'source>(&'source str);
 
 impl<'source> RawStringChunks<'source> {
   pub fn new(source: &'source RawStringSource) -> Self {
