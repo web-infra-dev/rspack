@@ -33,12 +33,12 @@
 ## 二、核心并发前提：Make 与 Seal 共享的 `Segment(256)` 物理页范式
 
 `make` 阶段结束并无条件调用 `freeze_adjacency()` 后，底层具备 3 个天然利好并发的基础属性：
-1. **基图全段冻结只读**：`SegmentModuleStore`（`metas` / `normal_modules` / `other_modules`）与 `FrozenAdjacencyCsr` 在整个 Seal 期 Wait-Free 并发 `&T` 共享，零锁零原子；
+1. **基图全段冻结只读**：`SegmentModuleStore`（`metas` + `bodies`）与 `FrozenAdjacencyCsr` 在整个 Seal 期零锁并发 `&T` 共享，零原子零 `unsafe`；
 2. **统一稠密坐标 `ModuleIdx(0..N)`**：无需任何字符串哈希或分片换算，直接作为所有 per-module Artifact 数组下标；
 3. **跨表物理页对齐的 `Segment(256)` 粒度**：1 个 Segment = 256 个模块（`ModuleMeta` 恰好 16 KB = Apple Silicon 1 页 / x86 4 页），天然成为 Rayon 并行切分与结果原地写入的基本工作单元——**零伪共享、零 `rehash`、零单线程 `HashMap` 归并**。
 
 > **架构对称性**：
-> - **`make` 阶段**：每 Worker 独占空段 `Box<Segment>` `&mut` 写入 → 写满即冻结；
+> - **`make` 阶段**：`Arc<MakeArena>` 统一持有定址 `RawSegment` + Tokio OS 线程 TLS 轻量游标将 95%+ `NormalModule` 原地构造成 `OwnedNormalSlot`（外部工厂照旧走 `Arc<dyn Module>` 存 `ModuleBody::Other`） → `make` 末单次 `Arc::try_unwrap` 冻结归还 `StealCell<Box<Segment>>` 并单遍并行投影热表 `ModuleMeta`；
 > - **`seal` 阶段**：基图冻结只读 `&` + 各类 per-module 产出 Artifact 按同一 `Segment(256)` 切片并发 `&mut` 原地写。
 
 ---
@@ -66,7 +66,7 @@
 - **`SideEffectsFlagPlugin::finish_modules`**（`side_effects_flag_plugin.rs:271`）：
   - 当前全串行扫 `module_graph.modules()` 做 `deferred_pure_checks`；改造为按 `Segment(256)` `par_chunks_mut` 并发计算并原地写 `SideEffectsState` 段。
 - **`InferAsyncModulesPlugin`**（`infer_async_modules_plugin.rs:42-50`）：
-  - 初始种子直接扫描连续 16 KB `ModuleMeta::has_top_level_await` 段（无需解引用 `Arc<dyn Module>` 与 `build_meta()` 虚调用）；
+  - 初始种子直接扫描连续 16 KB `ModuleMeta::build_meta.has_top_level_await()` 段（无需解引用 `Arc<dyn Module>` 与 `build_meta()` 虚调用）；
   - 沿 `FrozenAdjacencyCsr` 入边做**层次同步并行 BFS**（每层按当前 frontier 并行查入边、通过 `AtomicModuleBitSet` 无锁去重生成下一层 frontier），确定性 100% 等价。
 
 #### 2.2 `BuildChunkGraph`（`CodeSplitter`）并发化
