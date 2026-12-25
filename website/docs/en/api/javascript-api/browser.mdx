@@ -47,7 +47,18 @@ rspack({ entry: '/src/index.js' }, (err, stats) => {
 });
 ```
 
+### Limiting the WASI worker pool
+
+By default, Rspack uses `navigator.hardwareConcurrency` (at least 2, or 4 if unavailable) to size the WASI worker pool. To limit startup costs on machines with many cores, set `globalThis.RSPACK_WORKER_POOL_SIZE` in the dedicated worker before importing `@rspack/browser`. Use an integer of at least 2. Invalid values fall back to the default. The runtime also starts four workers for asynchronous work.
+
+```js filename="rspack.worker.js"
+globalThis.RSPACK_WORKER_POOL_SIZE = 4;
+const { rspack, builtinMemFs } = await import('@rspack/browser');
+```
+
 ## Response header settings
+
+If you serve `wasi-worker-browser.mjs` from a different origin, configure the CDN to allow the application's origin via `Access-Control-Allow-Origin`. Rspack fetches this script once alongside the WebAssembly module.
 
 Note that `@rspack/browser` internally uses [SharedArrayBuffer](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/SharedArrayBuffer) to implement shared memory across multiple threads. Therefore, you need to set response headers for both your development server and production deployment environment.
 

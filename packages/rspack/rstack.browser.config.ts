@@ -175,8 +175,8 @@ define.lib({
  * It enables proper initialization of @rspack/browser workers in CORS-restricted environments,
  * for example, where users deploy their applications on a CDN (see: https://github.com/web-infra-dev/rspack/discussions/11716)
  * by performing the following:
- * 1. Wraps `new Worker("./wasi-worker-browser.mjs", import.meta.url)` inside `importScripts`.
- * 2. Retrieves the WebAssembly module URL from the global variable `window.RSPACK_WASM_URL`.
+ * 1. Fetches the worker bundle once and starts classic workers from a local Blob URL.
+ * 2. Allows the host to configure the WebAssembly URL and worker pool size.
  */
 function copyRspackBrowserRuntimePlugin(): RsbuildPlugin {
   return {
@@ -186,18 +186,45 @@ function copyRspackBrowserRuntimePlugin(): RsbuildPlugin {
         const runtimeCode = await fs.readFile(
           path.resolve(bindingDir, 'rspack.wasi-browser.js'),
         );
-        const workerUrl =
-          "${new URL('./wasi-worker-browser.mjs', import.meta.url)}";
+        const workerUrl = `new URL('./wasi-worker-browser.mjs', import.meta.url)`;
         const modifiedRuntimeCode = runtimeCode
           .toString()
-          .replaceAll(`type: 'module'`, `type: 'classic'`)
-          .replaceAll(
-            `new URL('./wasi-worker-browser.mjs', import.meta.url)`,
-            `URL.createObjectURL(new Blob([\`importScripts("${workerUrl}")\`], { type: 'text/javascript' }))`,
-          )
-          .replaceAll(
+          .replace(`type: 'module'`, `type: 'classic'`)
+          .replace(workerUrl, '__getWorkerUrl()')
+          .replace(
             'const __wasmUrl =',
             'const __wasmUrl = globalThis.RSPACK_WASM_URL ||',
+          )
+          .replace(
+            'const __wasmResponse = await globalThis.fetch(__wasmUrl)',
+            `async function __fetchWorker(url) {
+  const response = await globalThis.fetch(url)
+  if (!response.ok) {
+    throw new Error('Failed to fetch WASI worker ' + url + ': ' + response.status + ' ' + response.statusText)
+  }
+  return new Blob([await response.arrayBuffer()], { type: 'text/javascript' })
+}
+const [__wasmResponse, __workerBlob] = await Promise.all([
+  globalThis.fetch(__wasmUrl),
+  __fetchWorker(${workerUrl}),
+])
+let __workerUrl
+function __getWorkerUrl() {
+  if (!__workerUrl) {
+    __workerUrl = URL.createObjectURL(__workerBlob)
+    // Share the URL across synchronous pool creation. Later workers can reuse the Blob.
+    queueMicrotask(() => {
+      URL.revokeObjectURL(__workerUrl)
+      __workerUrl = undefined
+    })
+  }
+  return __workerUrl
+}`,
+          )
+          .replace(
+            'const __workerPoolSize =',
+            `const __poolSize = globalThis.RSPACK_WORKER_POOL_SIZE
+const __workerPoolSize = Number.isSafeInteger(__poolSize) && __poolSize >= 2 ? __poolSize :`,
           );
 
         await fs.writeFile(
