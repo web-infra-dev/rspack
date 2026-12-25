@@ -431,7 +431,7 @@ The following substitutions are available in template strings
 
 `[absolute-resource-path]` and `[relative-resource-path]` normalize regular filesystem paths using POSIX rules, including converting `\` to `/` on Windows. For modules backed by regular files, the absolute path comes from the resolved resource.
 
-Function templates receive the same fields in camel case on `info`, including the normalized `info.absoluteResourcePath` and `info.relativeResourcePath`.
+Function templates receive module information through the `info` parameter, including the normalized absolute path in `info.absoluteResourcePath`. Only string templates support `[relative-resource-path]`.
 
 ```js filename="rspack.config.mjs"
 export default {
