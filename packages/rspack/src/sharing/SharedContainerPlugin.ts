@@ -102,10 +102,11 @@ export class SharedContainerPlugin extends RspackBuiltinPlugin {
         compilation.hooks.processAssets.tap(
           {
             name: 'getShareContainerFile',
-            // The real content hash renames the file in `PROCESS_ASSETS_STAGE_OPTIMIZE_HASH`.
+            // Run after the real content hash renamed the file, and before plugins such as
+            // `compression-webpack-plugin` can delete it in `PROCESS_ASSETS_STAGE_OPTIMIZE_TRANSFER`.
             stage:
-              compiler.rspack.Compilation
-                .PROCESS_ASSETS_STAGE_OPTIMIZE_TRANSFER,
+              compiler.rspack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_HASH +
+              1,
           },
           () => {
             const remoteEntryPoint = compilation.entrypoints.get(shareName);
