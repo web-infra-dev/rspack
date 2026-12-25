@@ -152,7 +152,7 @@ impl RuntimeModule for ShareRuntimeModule {
     };
     let scope_to_data_init = init_per_scope
       .into_iter()
-      .sorted_unstable_by_key(|(scope, _)| scope.clone())
+      .sorted_unstable_by(|(a, _), (b, _)| a.cmp(b))
       .map(|(scope, stages)| {
         let stages: Vec<String> = stages
           .into_iter()

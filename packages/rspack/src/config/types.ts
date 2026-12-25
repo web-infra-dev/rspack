@@ -369,6 +369,8 @@ export interface ModuleFilenameTemplateContext {
   resourcePath: string;
   /** The absolute resource path of the module request */
   absoluteResourcePath: string;
+  /** The resource path relative to the source map directory, or the asset directory for inline source maps. */
+  relativeResourcePath?: string;
   /** The loaders of the module request */
   loaders: string;
   /** All loaders of the module request */
@@ -2852,8 +2854,8 @@ type SharedOptimizationSplitChunksCacheGroup = {
   /**
    * Minimum size, in bytes, for a chunk to be generated.
    *
-   * The value is `20000` in production mode.
-   * The value is `10000` in others mode.
+   * Defaults to `20000` in production and `10000` otherwise for `javascript`
+   * and `unknown`. CSS and other source types default to `0`.
    */
   minSize?: OptimizationSplitChunksSizes;
 

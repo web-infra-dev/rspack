@@ -252,7 +252,6 @@ impl DirNode {
     let replaced_on_disk = std::mem::take(&mut self.replaced_on_disk);
     self.exists = true;
     self.removal_reported = false;
-    self.listed = true;
 
     if initial
       && self.nested_watching

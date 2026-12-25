@@ -8,7 +8,7 @@
 - Bundle: async_js.chunk.CURRENT_HASH.js
 - Bundle: bundle.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 28
-- Update: main.LAST_HASH.hot-update.js, size: 33105
+- Update: main.LAST_HASH.hot-update.js, size: 33124
 
 ## Manifest
 
@@ -152,7 +152,7 @@ __webpack_require__.a = (module, body, hasAwait, useModuleExports) => {
 		outerResolve = resolve;
 	});
 	promise[rspackExports] = exports;
-	promise[rspackQueues] = (fn) => { queue && fn(queue), depQueues.forEach(fn), promise["catch"](x => {}); };
+	promise[rspackQueues] = (fn) => { queue && fn(queue), depQueues.forEach(fn), body || promise["catch"](x => {}); };
 	module.exports = promise;
 	var asyncModule = module;
 	if (useModuleExports) {
@@ -179,6 +179,7 @@ __webpack_require__.a = (module, body, hasAwait, useModuleExports) => {
 	};
 	var done = (err) => ((err ? reject(promise[rspackError] = err) : (useModuleExports && (exports = promise[rspackExports] = asyncModule.exports), outerResolve(exports))), resolveQueue(queue), promise[rspackDone] = true);
 	body(handle, done, asyncModule);
+	body = 0;
 	queue && queue.d < 0 && (queue.d = 0);
 };
 

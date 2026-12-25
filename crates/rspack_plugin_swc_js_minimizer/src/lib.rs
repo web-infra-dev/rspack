@@ -27,6 +27,7 @@ use rspack_plugin_javascript::{ExtractedCommentsInfo, JavascriptModulesChunkHash
 use rspack_regex::RspackRegex;
 use rspack_util::{
   asset_condition::AssetConditions,
+  concat_string,
   fx_hash::{FxHashMap, FxHashSet, FxHasher},
 };
 use swc_config::types::BoolOrDataConfig;
@@ -334,13 +335,13 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           ..Default::default()
         };
         let extract_comments_option = options.extract_comments.as_ref().map(|extract_comments| {
-          let comments_filename = format!("{filename}.LICENSE.txt");
+          let comments_filename = concat_string!(filename, ".LICENSE.txt");
           let banner = match &extract_comments.banner {
             OptionWrapper::Default => {
               let dir = Path::new(filename).parent().expect("should has parent");
               let raw = Path::new(&comments_filename).strip_prefix(dir).expect("should has common prefix").as_str();
               let relative = raw.cow_replace('\\', "/");
-              Some(format!("/*! LICENSE: {relative} */"))
+              Some(concat_string!("/*! LICENSE: ", relative, " */"))
             },
             OptionWrapper::Disabled => None,
             OptionWrapper::Custom(value) => Some(format!("/*! {value} */"))
@@ -367,7 +368,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
                       format!("//{}", c.text)
                     }
                     CommentKind::Block => {
-                      format!("/*{}*/", c.text)
+                      concat_string!("/*", c.text, "*/")
                     }
                   };
                   extracted_comments.insert(comment);
@@ -393,7 +394,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             // if not matched comments, we don't need to emit .License.txt file
             if !extracted_comments.is_empty() {
               let mut extracted_comments = extracted_comments.into_iter().collect::<Vec<_>>();
-              extracted_comments.sort();
+              extracted_comments.sort_unstable();
               all_extracted_comments
                 .lock()
                 .expect("all_extract_comments lock failed")

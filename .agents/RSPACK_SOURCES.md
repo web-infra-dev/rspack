@@ -259,7 +259,8 @@ representation optimizations.
 
 Important implementation details:
 
-- `OriginalSource` splits potential JavaScript tokens with `memchr`; it is not an AST tokenizer.
+- `OriginalSource` splits potential JavaScript tokens with a single-pass boundary scan (SSE2 on
+  SSE2-enabled `x86`/`x86_64` targets, 64-bit SWAR elsewhere); it is not an AST tokenizer.
 - `SourceMapSource` composition indexes inner mappings by line and binary-searches the closest
   preceding segment. Avoid rebuilding shared maps or eagerly splitting all `sourcesContent`.
 - `DevToolCodeSource` keeps the generated code and rendered URL/debugId comment
@@ -322,6 +323,7 @@ source graph in `CachedSource`. The relevant first-call paths are:
 CachedSource::source() first
   -> get_or_init_chunks()
        -> inner.rope() once; cache borrowed chunks
+  -> return a single chunk directly as borrowed text, if available
   -> CachedSource::size()
        -> sum cached chunk lengths; cache size
        -> does not call ReplaceSource::size()
@@ -332,9 +334,9 @@ CachedSource::size() first
   -> a later source() runs inner.rope() once and reuses the cached size
 ```
 
-Repeated `CachedSource::size()` calls are O(1). Repeated `source()` calls still copy output bytes,
-because `CachedSource` intentionally does not retain a second bundle-sized flat `String`, but they
-do not reevaluate the replacement list. If profiling finds repeated direct reads from a completed
+Repeated `CachedSource::size()` calls are O(1). For multiple chunks, each `source()` call copies
+the output bytes into a temporary `String` without reevaluating the replacement list or retaining
+a second flat copy. If profiling finds repeated direct reads from a completed
 `ReplaceSource`, first fix the caller to install the standard `CachedSource` boundary.
 
 The large replacement benchmarks deliberately measure uncached primitives in isolation. The

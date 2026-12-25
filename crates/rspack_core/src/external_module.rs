@@ -13,14 +13,15 @@ use crate::{
   BoxChunkInitFragment, BoxDependency, BoxModule, BuildContext, BuildMetaDefaultObject,
   BuildMetaExportsType, ChunkGraph, ChunkInitFragments, ChunkUkey,
   CodeGenerationDataChunkInitFragments, CodeGenerationDataUrl, CodeGenerationResultBuilder,
-  Compilation, ConcatenatedModule, ConcatenationScope, Context, CssLayer, CssModuleRenderCondition,
-  DependenciesBlockData, ExportProvided, ExternalType, FactoryMetaStore, ImportAttributes,
-  ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage, LibIdentOptions, Module,
-  ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleCodeTemplate,
-  ModuleGraph, ModuleType, NAMESPACE_OBJECT_EXPORT, NeedBuildContext, NormalInitFragment,
-  RuntimeGlobals, RuntimeSpec, SourceType, StaticExportsDependency, StaticExportsSpec, UsageState,
-  UsedExports, UsedNameItem, css_module_render_conditions_identifier, extract_url_and_global,
-  impl_module_state, module_update_hash, property_access,
+  Compilation, ConcatenatedModule, ConcatenationBailout, ConcatenationScope, Context, CssLayer,
+  CssModuleRenderCondition, DependenciesBlockData, ExportProvided, ExternalType, FactoryMetaStore,
+  ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage,
+  LibIdentOptions, Module, ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext,
+  ModuleCodeTemplate, ModuleGraph, ModuleType, NAMESPACE_OBJECT_EXPORT, NeedBuildContext,
+  NormalInitFragment, RuntimeGlobals, RuntimeSpec, SourceType, StaticExportsDependency,
+  StaticExportsSpec, UsageState, UsedExports, UsedNameItem,
+  css_module_render_conditions_identifier, extract_url_and_global, impl_module_state,
+  module_update_hash, property_access,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
   to_identifier,
 };
@@ -1171,12 +1172,14 @@ impl Module for ExternalModule {
     &self,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     match self.external_type.as_ref() {
-      "amd" | "umd" | "amd-require" | "umd2" | "system" | "jsonp" => {
-        // return `${this.externalType} externals can't be concatenated`;
-        Some(format!("{} externals can't be concatenated", self.external_type).into())
-      }
+      "amd" => Some(ConcatenationBailout::UnsupportedExternal("amd")),
+      "umd" => Some(ConcatenationBailout::UnsupportedExternal("umd")),
+      "amd-require" => Some(ConcatenationBailout::UnsupportedExternal("amd-require")),
+      "umd2" => Some(ConcatenationBailout::UnsupportedExternal("umd2")),
+      "system" => Some(ConcatenationBailout::UnsupportedExternal("system")),
+      "jsonp" => Some(ConcatenationBailout::UnsupportedExternal("jsonp")),
       _ => None,
     }
   }

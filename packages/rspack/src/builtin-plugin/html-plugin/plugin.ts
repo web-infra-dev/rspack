@@ -22,14 +22,6 @@ import {
 
 const require = createRequire(import.meta.url);
 
-type HtmlPluginTag = {
-  tagName: string;
-  attributes: Record<string, string>;
-  voidTag: boolean;
-  innerHTML?: string;
-  toString?: () => string;
-};
-
 let HTML_PLUGIN_UID = 0;
 
 const HtmlRspackPluginImpl = create(
@@ -83,10 +75,10 @@ const HtmlRspackPluginImpl = create(
       if (typeof c.templateParameters !== 'function') {
         json.compilation = compilation;
       }
-      const renderTag = function (this: HtmlPluginTag) {
+      const renderTag = function (this: JsHtmlPluginTag) {
         return htmlTagObjectToString(this);
       };
-      const renderTagList = function (this: HtmlPluginTag[]) {
+      const renderTagList = function (this: JsHtmlPluginTag[]) {
         return this.join('');
       };
       if (Array.isArray(json.htmlRspackPlugin?.tags?.headTags)) {
@@ -224,23 +216,10 @@ const HtmlRspackPluginImpl = create(
   },
 );
 
-function htmlTagObjectToString(tag: {
-  tagName: string;
-  attributes: Record<string, string>;
-  voidTag: boolean;
-  innerHTML?: string;
-}) {
-  const attributes = Object.keys(tag.attributes || {})
-    .filter(
-      (attributeName) =>
-        tag.attributes[attributeName] === '' || tag.attributes[attributeName],
-    )
-    .map((attributeName) => {
-      if (tag.attributes[attributeName] === 'true') {
-        return attributeName;
-      }
-      return `${attributeName}="${tag.attributes[attributeName]}"`;
-    });
+function htmlTagObjectToString(tag: JsHtmlPluginTag) {
+  const attributes = Object.entries(tag.attributes || {})
+    .filter(([, value]) => value != null && value !== false)
+    .map(([name, value]) => (value === true ? name : `${name}="${value}"`));
   const res = `<${[tag.tagName].concat(attributes).join(' ')}${tag.voidTag && !tag.innerHTML ? '/' : ''}>${tag.innerHTML || ''}${tag.voidTag && !tag.innerHTML ? '' : `</${tag.tagName}>`}`;
   return res;
 }

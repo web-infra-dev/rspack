@@ -8,10 +8,13 @@ use rspack_core::{
   RuntimeTemplate, SourceType, StringTemplatePlaceholder, impl_runtime_module,
   runtime_module_template,
 };
-use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
+use rspack_util::{
+  concat_string,
+  fx_hash::{FxIndexMap, FxIndexSet},
+};
 use rustc_hash::FxHashMap;
 
-use super::{stringify_dynamic_chunk_map, stringify_static_chunk_map};
+use super::{hoisted_map_param, stringify_dynamic_chunk_map, stringify_static_chunk_map};
 use crate::get_chunk_runtime_requirements;
 
 type GetChunkFilenameAllChunks = Box<dyn Fn(&RuntimeGlobals) -> bool + Sync + Send>;
@@ -141,7 +144,7 @@ impl GetChunkFilenameRuntimeModule {
     let (content_type, name) = kind;
     Self::with_name(
       runtime_template,
-      &format!("get {name} chunk filename"),
+      &concat_string!("get ", name, " chunk filename"),
       content_type,
       source_type,
       global,
@@ -347,6 +350,7 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
       hash.map(|hash| render_hash(placeholder, hash))
     };
 
+    let mut maps = Vec::new();
     let dynamic_url = if let Some(dynamic_filename) = &dynamic_filename {
       let chunks = chunk_filenames
         .iter()
@@ -373,14 +377,21 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
               |c| c.name_for_filename_template().map(str::to_owned),
               &chunks,
               &chunk_map,
+              &mut maps,
             ),
             PlaceholderKind::Runtime => stringify_dynamic_chunk_map(
               |c| Some(c.runtime().as_str().to_string()),
               &chunks,
               &chunk_map,
+              &mut maps,
             ),
             PlaceholderKind::ChunkHash | PlaceholderKind::ContentHash => {
-              stringify_dynamic_chunk_map(|c| chunk_hash(c, placeholder), &chunks, &chunk_map)
+              stringify_dynamic_chunk_map(
+                |c| chunk_hash(c, placeholder),
+                &chunks,
+                &chunk_map,
+                &mut maps,
+              )
             }
             _ => return None,
           })
@@ -470,7 +481,10 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
                         .map(|(filename, chunk_ids)| stringify_static_chunk_map(filename, chunk_ids))
                         .join("\n"),
       "_has_static_urls": !static_urls.is_empty(),
-      "_dynamic_url": dynamic_url
+      "_dynamic_url": dynamic_url,
+      "_map_params": (0..maps.len()).map(hoisted_map_param).join(", "),
+      "_maps": maps.join(", "),
+      "_has_maps": !maps.is_empty()
     })))?;
 
     Ok(source)

@@ -37,7 +37,7 @@ impl CircularModulesInfo {
       if collect_cycle_paths {
         self.cycle_paths = CollectState::Collected(Default::default());
       }
-      let graph = CycleGraph::build(compilation.get_module_graph());
+      let graph = CycleGraph::build(compilation.get_module_graph(), self.cycle_paths().is_some());
       let detector = CycleDetector::new(&graph, self);
       detector.find_circular_modules_info();
     }
@@ -106,12 +106,14 @@ struct CycleGraph {
 }
 
 impl CycleGraph {
-  fn build(module_graph: &ModuleGraph) -> Self {
+  fn build(module_graph: &ModuleGraph, sort_modules: bool) -> Self {
     let mut modules = module_graph
       .modules()
       .filter_map(|(&id, module)| module.build_result().source.is_some().then_some(id))
       .collect::<Vec<_>>();
-    modules.sort_unstable();
+    if sort_modules {
+      modules.sort_unstable();
+    }
 
     let mut indexes = IdentifierMap::default();
     indexes.reserve(modules.len());
@@ -296,7 +298,7 @@ impl<'a> CycleDetector<'a> {
     }
   }
 
-  fn record_circular_component(&mut self, mut component: Vec<ModuleIndex>) {
+  fn record_circular_component(&mut self, component: Vec<ModuleIndex>) {
     if let Some(modules) = self.circular_info.modules_mut() {
       for m in component.iter() {
         let module = self.graph.module(*m);
@@ -315,13 +317,15 @@ impl<'a> CycleDetector<'a> {
       return;
     }
 
-    component.sort_unstable();
     let mut in_component = vec![false; self.graph.modules.len()];
     for &module_index in &component {
       in_component[module_index.to_usize()] = true;
     }
 
-    let module_index = component[0];
+    let module_index = *component
+      .iter()
+      .min()
+      .expect("circular component should not be empty");
     if let Some(path) = find_cycle_path(self.graph, module_index, &in_component) {
       cycle_paths.push(path);
     }

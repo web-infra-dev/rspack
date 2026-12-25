@@ -87,6 +87,7 @@ impl Task<TaskContext> for BuildResultTask {
     let BuildResultTask { build_result } = *self;
     let module = match build_result {
       BuildTaskResult::Built(mut module) => {
+        context.artifact.built_modules.insert(module.identifier());
         context
           .plugin_driver()
           .compilation_hooks
@@ -116,21 +117,22 @@ impl Task<TaskContext> for BuildResultTask {
     };
 
     let build_info = module.build_info();
+    let module_identifier = module.identifier();
 
     if !module.diagnostics().is_empty() {
       context
         .artifact
         .make_failed_module
-        .insert(module.identifier());
+        .insert(module_identifier);
     }
 
-    tracing::trace!("Module built: {}", module.identifier());
+    tracing::trace!("Module built: {}", module_identifier);
     let build_bailouts = &build_info.optimization_bailouts;
     if !build_bailouts.is_empty() {
       let bailouts = context
         .artifact
         .module_graph
-        .get_optimization_bailout_mut(&module.identifier());
+        .get_optimization_bailout_mut(&module_identifier);
       // Leave room for a second bailout from module concatenation.
       bailouts.reserve_exact(build_bailouts.len().max(2));
       bailouts.extend_from_slice(build_bailouts);
@@ -138,19 +140,19 @@ impl Task<TaskContext> for BuildResultTask {
     context
       .artifact
       .file_dependencies
-      .add_module_files(module.identifier(), &build_info.dependencies.file);
+      .add_module_files(module_identifier, &build_info.dependencies.file);
     context
       .artifact
       .context_dependencies
-      .add_module_files(module.identifier(), &build_info.dependencies.context);
+      .add_module_files(module_identifier, build_info.dependencies.context());
     context
       .artifact
       .missing_dependencies
-      .add_module_files(module.identifier(), &build_info.dependencies.missing);
+      .add_module_files(module_identifier, build_info.dependencies.missing());
     context
       .artifact
       .build_dependencies
-      .add_module_files(module.identifier(), &build_info.dependencies.build);
+      .add_module_files(module_identifier, build_info.dependencies.build());
 
     let module_graph = &mut context.artifact.module_graph;
     let side_effect_free = module_declared_side_effect_free(module.as_ref()) == Some(true);
@@ -173,7 +175,7 @@ impl Task<TaskContext> for BuildResultTask {
             dependency_id,
             DependencyParents {
               block: current_block.map(|block| block.identifier().index()),
-              module: module.identifier(),
+              module: module_identifier,
               index_in_block: u32::try_from(index_in_block)
                 .expect("too many dependencies in one block"),
             },
@@ -181,7 +183,7 @@ impl Task<TaskContext> for BuildResultTask {
           module_graph.add_dependency_ref(dependency.clone());
         }
         if let Some(current_block) = current_block {
-          debug_assert_eq!(current_block.parent(), &module.identifier());
+          debug_assert_eq!(current_block.parent(), &module_identifier);
           module_graph.add_block(current_block.clone());
         }
       };
@@ -194,11 +196,9 @@ impl Task<TaskContext> for BuildResultTask {
     }
 
     {
-      let mgm = module_graph.module_graph_module_by_identifier_mut(&module.identifier());
+      let mgm = module_graph.module_graph_module_by_identifier_mut(&module_identifier);
       mgm.all_dependencies_mut().clone_from(&all_dependencies);
     }
-
-    let module_identifier = module.identifier();
     let has_lazy_dependencies = context.artifact.module_to_lazy_make.classify(
       module_graph,
       module_identifier,

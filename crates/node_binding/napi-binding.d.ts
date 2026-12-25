@@ -2931,6 +2931,7 @@ export interface RawModuleFilenameTemplateFnCtx {
   resource: string
   resourcePath: string
   absoluteResourcePath: string
+  relativeResourcePath?: string
   loaders: string
   allLoaders: string
   query: string
