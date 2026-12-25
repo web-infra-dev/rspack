@@ -177,17 +177,18 @@ fn blocking_threads() -> usize {
   std::env::var(ENV_BLOCKING_THREADS)
     .ok()
     .and_then(|v| v.parse::<usize>().ok())
-    .unwrap_or_else(default_blocking_threads)
+    .unwrap_or(default_blocking_threads())
 }
 
 fn default_blocking_threads() -> usize {
-  if cfg!(target_family = "wasm") {
+  #[cfg(target_family = "wasm")]
+  {
     1
-  } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-    // Module reads can queue behind four busy threads on Apple silicon.
-    // Cap concurrent opens to limit contention on the macOS IORWLock.
-    std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 16))
-  } else {
+  }
+
+  #[cfg(not(target_family = "wasm"))]
+  {
+    // Keep the original binding runtime default: macOS can hold IORWLock on each file open.
     4
   }
 }

@@ -92,9 +92,9 @@ Loader 的处理范围和转换方式都会影响构建性能。可以通过缩�
 
 Rspack 在内部使用一个专门的线程池来执行文件系统读写等阻塞操作，以避免阻塞主线程。
 
-在使用 Apple 芯片的 macOS 上，默认线程数上限取决于可用的 CPU 并行度，最少为 `4`，最多为 `16`。其他原生平台的默认上限为 `4`，WebAssembly 的默认上限为 `1`。
+默认情况下，这个线程池的大小是 `4`，与 Node.js 的 [libuv](https://docs.libuv.org/en/v1.x/threadpool.html) 保持一致，能在大多数开发与 CI 环境中提供稳定性能。
 
-可以通过环境变量 `RSPACK_BLOCKING_THREADS` 覆盖默认上限。下面的示例将上限设为 `8` 个线程。
+如果你的构建环境使用高速存储，可以通过设置 `RSPACK_BLOCKING_THREADS` 环境变量来修改线程数，以获得更高的并发度和潜在的性能提升，例如：
 
 ```bash
 # 需要安装 cross-env 包来设置环境变量
