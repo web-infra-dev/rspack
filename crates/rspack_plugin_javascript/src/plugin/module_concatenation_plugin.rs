@@ -1373,9 +1373,7 @@ impl ModuleConcatenationPlugin {
         RuntimeCondition::Spec(spec) => Some(spec),
       };
 
-      let mut current_configuration =
-        ConcatConfiguration::new(*current_root, active_runtime.clone());
-      let root_chunks = Arc::clone(root_chunks);
+      let mut current_configuration = ConcatConfiguration::new(*current_root, active_runtime);
 
       root_search_scratch.reset();
       let RootSearchScratch {
@@ -1397,7 +1395,7 @@ impl ModuleConcatenationPlugin {
           module_graph,
           &module_graph_artifacts,
           *current_root,
-          active_runtime.as_ref(),
+          current_configuration.runtime.as_ref(),
           &mut imports_cache,
           &modules_without_runtime_cache,
         )
@@ -1408,7 +1406,7 @@ impl ModuleConcatenationPlugin {
 
       let search_context = ConcatenationSearchContext {
         compilation,
-        root_chunks: &root_chunks,
+        root_chunks,
         runtime,
         possible_modules: &possible_inners,
         module_cache: &modules_without_runtime_cache,
