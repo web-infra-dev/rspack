@@ -1634,9 +1634,7 @@ impl ResolverInner {
 
     ctx.with_fully_specified(true);
     for extension in extensions {
-      let mut path_with_extension = path_without_extension.clone().into_string();
-      path_with_extension.reserve_exact(extension.len());
-      path_with_extension.push_str(extension);
+      let path_with_extension = [path_without_extension.as_str(), extension].concat();
       let cached_path = self.cache.value(Utf8Path::new(&path_with_extension));
       if let Some(path) = self.load_alias_or_file(&cached_path, ctx).await? {
         ctx.with_fully_specified(false);
