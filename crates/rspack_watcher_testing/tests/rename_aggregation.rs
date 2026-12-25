@@ -130,11 +130,11 @@ async fn test_file_rename_reports_source_as_removed() {
 }
 
 #[tokio::test]
-async fn test_editor_replacement_eventually_reports_change() {
+async fn replacing_a_watched_file_reports_change() {
   assert_rename_result("replace").await;
 }
 
 #[tokio::test]
-async fn test_rename_round_trip_with_unchanged_mtime_eventually_reports_change() {
+async fn restoring_a_removed_file_reports_change_even_with_unchanged_mtime() {
   assert_rename_result("round-trip").await;
 }
