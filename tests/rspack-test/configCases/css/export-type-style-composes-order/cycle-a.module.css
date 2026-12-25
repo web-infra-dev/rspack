@@ -1,0 +1,3 @@
+.cycleA {
+  color: var(--cycle-accent from "./cycle-b.module.css");
+}
