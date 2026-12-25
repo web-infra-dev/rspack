@@ -60,7 +60,10 @@ impl DirNode {
       now,
     } = opts;
     let norm = normalize_dir_path(entry);
-    if self.directories.contains_key(&norm) {
+    // A file-only scan observes the link itself without resolving its target.
+    if let Some(child) = self.directories.get(&norm)
+      && (self.nested_watching || !is_symlink || !child.is_known_symlink())
+    {
       self.remove_subdir_entry(&norm, initial, true, events, effects);
     }
 
@@ -126,28 +129,24 @@ impl DirNode {
     if norm == self.path {
       return SubdirSync::Skipped;
     }
+    if let Some(existing) = self.directories.get(&norm).cloned() {
+      if existing.is_known_symlink() {
+        self.clear_file(&norm, |rec| rec.time = None);
+      }
+      return self.sync_existing_subdir(existing, &norm, mtime, real_path, events, effects);
+    }
     if self.files.get(&norm).is_some_and(|r| r.time.is_some()) {
       self.remove_file_entry(&norm, initial, true, events, effects);
     }
 
-    if let Some(existing) = self.directories.get(&norm).cloned() {
-      return self.sync_existing_subdir(existing, &norm, mtime, real_path, events, effects);
-    }
-
     self.removed_times.remove(&norm);
-    self
-      .directories
-      .insert(norm.clone(), ChildDirState::KnownOnly);
-    if self.descends() {
-      let target_dir = real_path.clone().unwrap_or_else(|| norm.clone());
-      effects.push(DirEffect::AttachNestedChild {
-        parent: self.id,
-        entry_path: norm.clone(),
-        target_dir,
-        real_path,
-        appeared: !initial,
-      });
-    }
+    self.directories.insert(
+      norm.clone(),
+      ChildDirState::KnownOnly {
+        real_path: real_path.clone(),
+      },
+    );
+    self.queue_child_attach(&norm, real_path, !initial, effects);
 
     if let Some(m) = mtime {
       mtime_accuracy(m);
@@ -212,31 +211,37 @@ impl DirNode {
     effects: &mut Vec<DirEffect>,
   ) -> SubdirSync {
     match existing {
+      ChildDirState::KnownOnly {
+        real_path: previous,
+      } if previous == real_path => {
+        self.queue_child_attach(norm, real_path, false, effects);
+        SubdirSync::Existing
+      }
       ChildDirState::Nested {
-        sub,
-        followed_real_path,
-      } if followed_real_path != real_path => {
-        effects.push(DirEffect::CloseSub(sub));
-        if let (Some(scope), Some(old_real)) = (self.scope, followed_real_path) {
-          effects.push(DirEffect::ReleaseSymlinkScopeTarget {
-            scope,
-            real_path: old_real,
-            entry_path: norm.clone(),
-          });
+        followed_real_path, ..
+      } if followed_real_path == real_path => SubdirSync::Existing,
+      previous => {
+        if let ChildDirState::Nested {
+          sub,
+          followed_real_path,
+        } = previous
+        {
+          effects.push(DirEffect::CloseSub(sub));
+          if let (Some(scope), Some(old_real)) = (self.scope, followed_real_path) {
+            effects.push(DirEffect::ReleaseSymlinkScopeTarget {
+              scope,
+              real_path: old_real,
+              entry_path: norm.clone(),
+            });
+          }
         }
-        self
-          .directories
-          .insert(norm.clone(), ChildDirState::KnownOnly);
-        if self.descends() {
-          let target_dir = real_path.clone().unwrap_or_else(|| norm.clone());
-          effects.push(DirEffect::AttachNestedChild {
-            parent: self.id,
-            entry_path: norm.clone(),
-            target_dir,
-            real_path,
-            appeared: true,
-          });
-        }
+        self.directories.insert(
+          norm.clone(),
+          ChildDirState::KnownOnly {
+            real_path: real_path.clone(),
+          },
+        );
+        self.queue_child_attach(norm, real_path, true, effects);
         let now = current_time();
         self.directory_safe_times.insert(norm.clone(), now);
         if self.entry_subs.contains_key(norm) {
@@ -261,19 +266,6 @@ impl DirNode {
           kind: ChangeKind::Change,
         });
         SubdirSync::Retargeted
-      }
-      _ => {
-        if matches!(existing, ChildDirState::KnownOnly) && self.descends() {
-          let target_dir = real_path.clone().unwrap_or_else(|| norm.clone());
-          effects.push(DirEffect::AttachNestedChild {
-            parent: self.id,
-            entry_path: norm.clone(),
-            target_dir,
-            real_path,
-            appeared: false,
-          });
-        }
-        SubdirSync::Existing
       }
     }
   }
