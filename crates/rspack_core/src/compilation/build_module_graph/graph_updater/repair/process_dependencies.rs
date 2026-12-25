@@ -47,9 +47,9 @@ impl ProcessDependenciesTask {
     }
 
     let module_graph = &context.artifact.module_graph;
-    let side_effect_free = module_graph
-      .module_by_identifier(&original_module_identifier)
-      .is_some_and(|module| module_declared_side_effect_free(module.as_ref()) == Some(true));
+    let module = module_graph.module_by_identifier(&original_module_identifier);
+    let side_effect_free =
+      module.is_some_and(|module| module_declared_side_effect_free(module.as_ref()) == Some(true));
 
     for dependency_id in dependencies {
       let dependency = module_graph.dependency_ref_by_id(&dependency_id);
@@ -88,9 +88,7 @@ impl ProcessDependenciesTask {
       return Ok(Vec::new());
     }
 
-    let module = module_graph
-      .module_by_identifier(&original_module_identifier)
-      .expect("Module expected");
+    let module = module.expect("Module expected");
 
     let normal_module = module.downcast_ref::<NormalModule>();
     let resolve_options = module.get_resolve_options(&context.compiler_options().module);
@@ -115,7 +113,7 @@ impl ProcessDependenciesTask {
         module_build_registry: context.module_build_registry.clone(),
         build_context: context.build_context.clone(),
         module_factory,
-        original_module_identifier: Some(module.identifier()),
+        original_module_identifier: Some(original_module_identifier),
         original_module_context: module.get_context().cloned(),
         original_module_source,
         issuer: normal_module.and_then(|module| module.name_for_condition()),
