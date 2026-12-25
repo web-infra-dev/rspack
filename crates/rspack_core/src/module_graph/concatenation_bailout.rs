@@ -13,6 +13,7 @@ pub enum ConcatenationBailout {
   AsyncWasm,
   CssMissingExportConfig,
   ConditionalCssStyle,
+  CssStyleCycleCheck,
   NoJavaScriptSource,
   Async,
   NotStrict,
@@ -39,6 +40,9 @@ impl ConcatenationBailout {
         "CSS module is not configured with exportsOnly or exportType".into()
       }
       Self::ConditionalCssStyle => "Conditional CSS style exports cannot be concatenated".into(),
+      Self::CssStyleCycleCheck => {
+        "Its @import can be a cycle, which is checked when it runs".into()
+      }
       Self::NoJavaScriptSource => "Module has no JavaScript source".into(),
       Self::Async => "Module is async".into(),
       Self::NotStrict => "Module is not in strict mode".into(),

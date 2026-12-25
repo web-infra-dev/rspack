@@ -1,8 +1,7 @@
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
-  Chunk, ChunkGroupUkey, Compilation, CssExportType, CssLayer, DependenciesBlock, Dependency,
-  DependencyId, DependencyType, Module, ModuleGraph, ModuleIdentifier, ModuleType,
-  sort_by_source_order,
+  Chunk, ChunkGroupUkey, Compilation, CssLayer, DependenciesBlock, Dependency, DependencyId,
+  DependencyType, Module, ModuleGraph, ModuleIdentifier, ModuleType, sort_by_source_order,
 };
 use rspack_error::Result;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -28,13 +27,22 @@ pub(super) enum CssImportVisit<S> {
   /// Recurse into the imported module's dependencies in the current dedup scope
   /// (or a fresh isolated scope when the edge opens an anonymous `@layer`).
   Enter(S),
+  /// Recurse inside a conditionally executed runtime guard so dedup applies
+  /// within the guarded subtree and against outer scopes without leaking into
+  /// later unguarded siblings.
+  EnterGuarded(S),
+}
+
+struct VisitedImportScope {
+  visited: IdentifierSet,
+  isolated: bool,
 }
 
 pub(super) struct CssModuleGraphWalker<'g> {
   compilation: &'g Compilation,
   active_exports: HashSet<DependencyId>,
   active_imports: IdentifierSet,
-  visited_import_scopes: Vec<IdentifierSet>,
+  visited_import_scopes: Vec<VisitedImportScope>,
   skipped_import_cycles: Option<IdentifierMap<IdentifierSet>>,
 }
 
@@ -44,16 +52,24 @@ impl<'g> CssModuleGraphWalker<'g> {
       compilation,
       active_exports: Default::default(),
       active_imports: Default::default(),
-      visited_import_scopes: vec![IdentifierSet::default()],
+      visited_import_scopes: vec![VisitedImportScope {
+        visited: IdentifierSet::default(),
+        isolated: true,
+      }],
       skipped_import_cycles: None,
     }
   }
 
   fn is_import_visited(&self, id: &ModuleIdentifier) -> bool {
-    self
-      .visited_import_scopes
-      .last()
-      .is_some_and(|scope| scope.contains(id))
+    for scope in self.visited_import_scopes.iter().rev() {
+      if scope.visited.contains(id) {
+        return true;
+      }
+      if scope.isolated {
+        break;
+      }
+    }
+    false
   }
 
   fn mark_import_visited(&mut self, id: ModuleIdentifier) {
@@ -61,11 +77,15 @@ impl<'g> CssModuleGraphWalker<'g> {
       .visited_import_scopes
       .last_mut()
       .expect("walker should always have a root import scope")
+      .visited
       .insert(id);
   }
 
-  fn push_import_scope(&mut self) {
-    self.visited_import_scopes.push(IdentifierSet::default());
+  fn push_import_scope(&mut self, isolated: bool) {
+    self.visited_import_scopes.push(VisitedImportScope {
+      visited: IdentifierSet::default(),
+      isolated,
+    });
   }
 
   fn pop_import_scope(&mut self) {
@@ -227,17 +247,25 @@ impl<'g> CssModuleGraphWalker<'g> {
     });
     parent_has_conditions
       || dependency.render_conditions().next().is_some()
-      || crate::utils::css_module_export_type(module) != Some(CssExportType::Style)
+      || crate::utils::css_module_export_type(module) != Some(rspack_core::CssExportType::Style)
   }
 
   pub(super) fn is_active_import(&self, identifier: &ModuleIdentifier) -> bool {
     self.active_imports.contains(identifier)
   }
 
+  pub(super) fn in_guarded_import_scope(&self) -> bool {
+    self
+      .visited_import_scopes
+      .iter()
+      .any(|scope| !scope.isolated)
+  }
+
   /// Visit source imports in source order (respecting topological `composes`
   /// order when present). The walker handles cycle skipping and scoped import
-  /// deduplication (isolating anonymous `@layer` subtrees), while the sink
-  /// decides whether each import is skipped or entered.
+  /// deduplication (isolating anonymous `@layer` subtrees and scoping
+  /// runtime-guarded subtrees), while the sink decides whether each import is
+  /// skipped, entered, or entered under a runtime guard.
   pub(super) fn walk_css_imports<S: CssModuleGraphSink<'g>>(
     &mut self,
     sink: &mut S,
@@ -263,7 +291,7 @@ impl<'g> CssModuleGraphWalker<'g> {
     module: &dyn Module,
     include_import_sources: bool,
   ) -> Result<()> {
-    self.push_import_scope();
+    self.push_import_scope(true);
     let result = self.walk_css_imports(sink, module, include_import_sources);
     self.pop_import_scope();
     result
@@ -275,14 +303,24 @@ impl<'g> CssModuleGraphWalker<'g> {
     dependency: &'g CssImportDependency,
     module: &'g dyn Module,
     state: S::State,
+    guarded: bool,
     anonymous_layer: bool,
   ) -> Result<()> {
+    if guarded {
+      self.push_import_scope(false);
+      if !anonymous_layer {
+        self.mark_import_visited(module.identifier());
+      }
+    }
     if anonymous_layer {
-      self.push_import_scope();
+      self.push_import_scope(true);
       self.mark_import_visited(module.identifier());
     }
     let result = self.walk_css_import_dependencies(sink, module, true);
     if anonymous_layer {
+      self.pop_import_scope();
+    }
+    if guarded {
       self.pop_import_scope();
     }
     result?;
@@ -353,7 +391,10 @@ impl<'g> CssModuleGraphWalker<'g> {
               if !anonymous_layer {
                 self.mark_import_visited(identifier);
               }
-              self.walk_entered_import(sink, dependency, module, state, anonymous_layer)
+              self.walk_entered_import(sink, dependency, module, state, false, anonymous_layer)
+            }
+            Ok(CssImportVisit::EnterGuarded(state)) => {
+              self.walk_entered_import(sink, dependency, module, state, true, anonymous_layer)
             }
             Err(err) => Err(err),
           };
@@ -522,6 +563,14 @@ fn is_css_module_type(module: &dyn Module) -> bool {
   )
 }
 
+fn has_render_conditions(module: &dyn Module) -> bool {
+  module
+    .build_info()
+    .css
+    .as_deref()
+    .is_some_and(|css| css.has_render_conditions())
+}
+
 fn css_import_outgoing_targets<'g>(
   mg: &'g ModuleGraph,
   module: &'g dyn Module,
@@ -534,6 +583,22 @@ fn css_import_outgoing_targets<'g>(
     let target = mg.get_module_by_dependency_id(dep_id)?.as_ref();
     is_css_module_type(target).then_some(target)
   })
+}
+
+fn css_import_incoming_origins<'g>(
+  mg: &'g ModuleGraph,
+  module_id: &ModuleIdentifier,
+) -> impl Iterator<Item = &'g dyn Module> {
+  mg.get_incoming_connections(module_id)
+    .filter_map(move |conn| {
+      let origin_id = conn.original_module_identifier?;
+      let dep = mg.dependency_by_id(&conn.dependency_id);
+      if dep.dependency_type() != &DependencyType::CssImport {
+        return None;
+      }
+      let origin = mg.module_by_identifier(&origin_id)?.as_ref();
+      is_css_module_type(origin).then_some(origin)
+    })
 }
 
 fn has_base_cycle(root: &str, edges: &HashMap<SmolStr, HashSet<SmolStr>>) -> bool {
@@ -811,4 +876,87 @@ pub(crate) fn get_chunk_css_modules_only_in_cycles(
     .filter(|module_id| !reached.contains(module_id))
     .collect();
   (!left.is_empty()).then_some(left)
+}
+
+/// Returns the other copies of `imported` that lie on some CSS `@import` path
+/// into `importer`: an import of a conditional copy is a cycle on paths passing
+/// through any of those copies, which `exportType: "style"` checks at runtime.
+pub(super) fn get_copies_on_paths(
+  importer: &dyn Module,
+  imported: &dyn Module,
+  mg: &ModuleGraph,
+) -> Vec<ModuleIdentifier> {
+  if !has_render_conditions(imported) || !is_css_module_type(imported) {
+    return Vec::new();
+  }
+  let base = css_module_base_identifier(imported);
+  let imported_id = imported.identifier();
+  let mut copies: Vec<ModuleIdentifier> = Vec::new();
+  let mut visited: IdentifierSet = IdentifierSet::default();
+  let importer_id = importer.identifier();
+  visited.insert(importer_id);
+  let mut queue: Vec<ModuleIdentifier> = vec![importer_id];
+
+  let mut i = 0;
+  while i < queue.len() {
+    let current = queue[i];
+    i += 1;
+    for origin in css_import_incoming_origins(mg, &current) {
+      let origin_id = origin.identifier();
+      if !visited.insert(origin_id) {
+        continue;
+      }
+      if css_module_base_identifier(origin) == base {
+        if origin_id != imported_id {
+          copies.push(origin_id);
+        }
+      } else {
+        queue.push(origin_id);
+      }
+    }
+  }
+  copies.sort_unstable();
+  copies
+}
+
+/// Returns whether a `style` runtime cycle check reads or guards `module`
+/// (either as a checked conditional copy or as an ancestor copy on a path into
+/// such a check). Those modules must stay out of concatenation so
+/// `__webpack_require__.c[id]` remains observable at runtime.
+pub(super) fn is_in_runtime_cycle_check(module: &dyn Module, mg: &ModuleGraph) -> bool {
+  if !is_css_module_type(module) {
+    return false;
+  }
+  let module_id = module.identifier();
+  for origin in css_import_incoming_origins(mg, &module_id) {
+    if !get_copies_on_paths(origin, module, mg).is_empty() {
+      return true;
+    }
+  }
+
+  let base = css_module_base_identifier(module);
+  let mut visited: IdentifierSet = IdentifierSet::default();
+  visited.insert(module_id);
+  let mut queue: Vec<ModuleIdentifier> = vec![module_id];
+
+  let mut i = 0;
+  while i < queue.len() {
+    let current = queue[i];
+    i += 1;
+    let Some(current_module) = mg.module_by_identifier(&current) else {
+      continue;
+    };
+    for target in css_import_outgoing_targets(mg, current_module.as_ref()) {
+      let target_id = target.identifier();
+      if !visited.insert(target_id) {
+        continue;
+      }
+      if css_module_base_identifier(target) != base {
+        queue.push(target_id);
+      } else if has_render_conditions(target) {
+        return true;
+      }
+    }
+  }
+  false
 }

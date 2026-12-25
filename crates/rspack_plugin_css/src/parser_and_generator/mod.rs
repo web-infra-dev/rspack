@@ -318,13 +318,17 @@ impl ParserAndGenerator for CssParserAndGenerator {
       return Some(ConcatenationBailout::CssMissingExportConfig);
     }
 
-    if export_type == Some(CssExportType::Style)
-      && build_info
+    if export_type == Some(CssExportType::Style) {
+      if build_info
         .css
         .as_deref()
         .is_some_and(|css_build_info| css_build_info.has_render_conditions())
-    {
-      return Some(ConcatenationBailout::ConditionalCssStyle);
+      {
+        return Some(ConcatenationBailout::ConditionalCssStyle);
+      }
+      if walker::is_in_runtime_cycle_check(module, mg) {
+        return Some(ConcatenationBailout::CssStyleCycleCheck);
+      }
     }
 
     if !self

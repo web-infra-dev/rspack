@@ -3,7 +3,12 @@ import { rspack } from '@rspack/core';
 
 const configs = [];
 
-for (const exportType of ['link', 'text', 'css-style-sheet'] as const) {
+for (const exportType of [
+  'link',
+  'style',
+  'text',
+  'css-style-sheet',
+] as const) {
   for (const first of ['a', 'c'] as const) {
     const i = configs.length;
     const uniqueName = `${exportType}-${first}-first`;
@@ -57,6 +62,46 @@ for (const exportType of ['link', 'text', 'css-style-sheet'] as const) {
       }),
     );
   }
+}
+
+// Style export with concatenateModules: true (production mode)
+{
+  const i = configs.length;
+  const uniqueName = 'style-concatenated';
+  configs.push(
+    defineConfig({
+      target: 'web',
+      mode: 'production',
+      devtool: false,
+      entry: { main: './a-only-concat.js' },
+      output: {
+        uniqueName,
+        filename: `bundle${i}-[name].js`,
+      },
+      optimization: {
+        concatenateModules: true,
+        minimize: false,
+      },
+      module: {
+        rules: [
+          {
+            test: /\.css$/,
+            type: 'css',
+            parser: { exportType: 'style' },
+          },
+        ],
+      },
+      plugins: [
+        new rspack.DefinePlugin({
+          CASE: {
+            exportType: JSON.stringify('style'),
+            first: JSON.stringify('a'),
+            uniqueName: JSON.stringify(uniqueName),
+          },
+        }),
+      ],
+    }),
+  );
 }
 
 export default configs;

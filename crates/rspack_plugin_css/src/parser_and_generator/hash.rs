@@ -9,6 +9,7 @@ use crate::{
   dependency::{CssIcssImportDependency, CssImportDependency},
   parser_and_generator::walker::{
     CssExportRequirements, CssImportVisit, CssModuleGraphSink, CssModuleGraphWalker,
+    get_copies_on_paths,
   },
   utils::css_module_export_type,
 };
@@ -20,10 +21,13 @@ pub(crate) fn hash_css_modules(
   exports_only: bool,
   hasher: &mut RspackHasher,
 ) {
+  let is_style = css_module_export_type(module) == Some(CssExportType::Style);
   let mut sink = CssHashSink {
+    root_module: module,
     compilation,
     runtime,
     exports_only,
+    is_style,
     root: module.identifier(),
     hasher,
     visited: IdentifierSet::default(),
@@ -37,9 +41,11 @@ pub(crate) fn hash_css_modules(
 }
 
 struct CssHashSink<'a> {
+  root_module: &'a dyn Module,
   compilation: &'a Compilation,
   runtime: Option<&'a RuntimeSpec>,
   exports_only: bool,
+  is_style: bool,
   root: ModuleIdentifier,
   hasher: &'a mut RspackHasher,
   visited: IdentifierSet,
@@ -110,10 +116,22 @@ impl<'g> CssModuleGraphSink<'g> for CssHashSink<'_> {
     module: &'g dyn Module,
     _include_import_sources: bool,
   ) -> Result<CssImportVisit<Self::State>> {
-    Ok(if self.visit_module(module) {
-      CssImportVisit::Enter(())
-    } else {
-      CssImportVisit::Skip
-    })
+    if !self.visit_module(module) {
+      return Ok(CssImportVisit::Skip);
+    }
+    if self.is_style {
+      for ancestor in get_copies_on_paths(
+        self.root_module,
+        module,
+        self.compilation.get_module_graph(),
+      ) {
+        if let Some(id) = ChunkGraph::get_module_id(&self.compilation.module_ids_artifact, ancestor)
+        {
+          "copy".hash(self.hasher);
+          id.hash(self.hasher);
+        }
+      }
+    }
+    Ok(CssImportVisit::Enter(()))
   }
 }
