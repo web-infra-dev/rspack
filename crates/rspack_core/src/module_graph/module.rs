@@ -4,6 +4,7 @@ use rspack_cacheable::{
   cacheable,
   with::{AsPreset, Unsupported},
 };
+use rspack_util::concat_string;
 use rustc_hash::FxHashSet;
 use smol_str::SmolStr;
 
@@ -48,8 +49,8 @@ impl OptimizationBailoutItem {
   pub fn message(&self, graph: &ModuleGraph, compilation: &Compilation) -> Cow<'_, str> {
     match self {
       Self::Message(message) => Cow::Borrowed(message),
-      Self::Concatenation { module, reason } => Cow::Owned(format!(
-        "ModuleConcatenation bailout: {}",
+      Self::Concatenation { module, reason } => Cow::Owned(concat_string!(
+        "ModuleConcatenation bailout: ",
         reason.detail(*module, compilation)
       )),
       Self::Deferred { module, reason } => Cow::Owned(reason.message(*module, graph, compilation)),

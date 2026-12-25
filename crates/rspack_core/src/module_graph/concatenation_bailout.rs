@@ -1,4 +1,4 @@
-use std::fmt;
+use std::borrow::Cow;
 
 use crate::{Compilation, ExportInfo, ModuleConcatenationBailout, ModuleIdentifier, ModuleType};
 
@@ -24,53 +24,51 @@ pub enum ConcatenationBailout {
 }
 
 impl ConcatenationBailout {
-  pub fn detail(&self, module: ModuleIdentifier, compilation: &Compilation) -> impl fmt::Display {
-    fmt::from_fn(move |f| {
-      let exports = match self {
-        Self::Build(reason) => return f.write_str(&reason.message(module)),
-        Self::NotEsModule => return f.write_str("Module is not an ECMAScript module"),
-        Self::UnsupportedModule(ty) => {
-          return write!(f, "Module Concatenation is not implemented for {ty}");
-        }
-        Self::UnsupportedExternal(ty) => return write!(f, "{ty} externals can't be concatenated"),
-        Self::AsyncWasm => {
-          return f
-            .write_str("Module Concatenation is not implemented for AsyncWasmParserAndGenerator");
-        }
-        Self::CssMissingExportConfig => {
-          return f.write_str("CSS module is not configured with exportsOnly or exportType");
-        }
-        Self::ConditionalCssStyle => {
-          return f.write_str("Conditional CSS style exports cannot be concatenated");
-        }
-        Self::NoJavaScriptSource => return f.write_str("Module has no JavaScript source"),
-        Self::Async => return f.write_str("Module is async"),
-        Self::NotStrict => return f.write_str("Module is not in strict mode"),
-        Self::NoChunks => return f.write_str("Module is not in any chunk"),
-        Self::Entry => return f.write_str("Module is an entry point"),
-        Self::Deferred => return f.write_str("Module is deferred"),
-        Self::UnresolvedReexports(exports) => {
-          f.write_str("Reexports in this module do not have a static target (")?;
-          exports
-        }
-        Self::DynamicExports(exports) => {
-          f.write_str("List of module exports is dynamic (")?;
-          exports
-        }
-      };
-      for (index, export) in exports.iter().enumerate() {
-        if index != 0 {
-          f.write_str(", ")?;
-        }
-        let info = export.as_data(&compilation.exports_info_artifact);
-        let name = info.name().map_or("other exports", |name| name.as_str());
-        write!(f, "{name} : ")?;
-        if matches!(self, Self::DynamicExports(_)) {
-          write!(f, "{} and ", info.get_provided_info())?;
-        }
-        write!(f, "{}", info.get_used_info())?;
+  pub fn detail(&self, module: ModuleIdentifier, compilation: &Compilation) -> Cow<'static, str> {
+    match self {
+      Self::Build(reason) => reason.message(module),
+      Self::NotEsModule => "Module is not an ECMAScript module".into(),
+      Self::UnsupportedModule(ty) => {
+        format!("Module Concatenation is not implemented for {ty}").into()
       }
-      f.write_str(")")
-    })
+      Self::UnsupportedExternal(ty) => format!("{ty} externals can't be concatenated").into(),
+      Self::AsyncWasm => {
+        "Module Concatenation is not implemented for AsyncWasmParserAndGenerator".into()
+      }
+      Self::CssMissingExportConfig => {
+        "CSS module is not configured with exportsOnly or exportType".into()
+      }
+      Self::ConditionalCssStyle => "Conditional CSS style exports cannot be concatenated".into(),
+      Self::NoJavaScriptSource => "Module has no JavaScript source".into(),
+      Self::Async => "Module is async".into(),
+      Self::NotStrict => "Module is not in strict mode".into(),
+      Self::NoChunks => "Module is not in any chunk".into(),
+      Self::Entry => "Module is an entry point".into(),
+      Self::Deferred => "Module is deferred".into(),
+      Self::UnresolvedReexports(exports) | Self::DynamicExports(exports) => {
+        let dynamic = matches!(self, Self::DynamicExports(_));
+        let mut message = if dynamic {
+          "List of module exports is dynamic ("
+        } else {
+          "Reexports in this module do not have a static target ("
+        }
+        .to_owned();
+        for (index, export) in exports.iter().enumerate() {
+          if index != 0 {
+            message.push_str(", ");
+          }
+          let info = export.as_data(&compilation.exports_info_artifact);
+          message.push_str(info.name().map_or("other exports", |name| name.as_str()));
+          message.push_str(" : ");
+          if dynamic {
+            message.push_str(info.get_provided_info());
+            message.push_str(" and ");
+          }
+          message.push_str(&info.get_used_info());
+        }
+        message.push(')');
+        message.into()
+      }
+    }
   }
 }

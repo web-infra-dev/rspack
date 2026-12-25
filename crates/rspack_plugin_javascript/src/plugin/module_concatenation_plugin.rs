@@ -20,7 +20,7 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::{itoa, sort::SortExt};
+use rspack_util::{concat_string, itoa, sort::SortExt};
 use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 use triomphe::ThinArc;
@@ -562,39 +562,36 @@ impl OptimizationBailoutReason for Warning {
     module_graph: &ModuleGraph,
     compilation: &Compilation,
   ) -> String {
+    const PREFIX: &str = "ModuleConcatenation bailout: Cannot concat with ";
     match self {
       Warning::Problem { cause, detail } => {
         let detail = detail.get_or_init(|| cause.format(module_graph, compilation));
-        format!("ModuleConcatenation bailout: Cannot concat with {module}: {detail}")
+        concat_string!(PREFIX, module.as_str(), ": ", detail)
       }
       Warning::Id(id) => {
         // Importers report the last candidate reason, even when root warnings follow it.
-        let reason = module_graph
+        let detail = module_graph
           .get_optimization_bailout(id)
           .iter()
           .rev()
-          .find_map(|item| {
-            if let OptimizationBailoutItem::Concatenation { reason, .. } = item {
-              Some(reason)
-            } else {
-              None
+          .find_map(|item| match item {
+            OptimizationBailoutItem::Concatenation { reason, .. } => {
+              Some(reason.detail(*id, compilation))
             }
+            _ => None,
           });
-        match (id == &module, reason) {
-          (true, Some(reason)) => format!(
-            "ModuleConcatenation bailout: Cannot concat with {module}: {}",
-            reason.detail(*id, compilation)
-          ),
-          (true, None) => {
-            format!("ModuleConcatenation bailout: Cannot concat with {module}")
-          }
-          (false, Some(reason)) => format!(
-            "ModuleConcatenation bailout: Cannot concat with {module} because of {id}: {}",
-            reason.detail(*id, compilation)
-          ),
-          (false, None) => {
-            format!("ModuleConcatenation bailout: Cannot concat with {module} because of {id}")
-          }
+        let (separator, detail) = detail.as_deref().map_or(("", ""), |s| (": ", s));
+        if *id == module {
+          concat_string!(PREFIX, module.as_str(), separator, detail)
+        } else {
+          concat_string!(
+            PREFIX,
+            module.as_str(),
+            " because of ",
+            id.as_str(),
+            separator,
+            detail
+          )
         }
       }
     }
