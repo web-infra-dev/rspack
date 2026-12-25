@@ -12,6 +12,7 @@ use rspack_core::Compilation;
 use rspack_error::{
   IntoTWithDiagnosticArray, Result, TWithDiagnosticArray, ToStringResultToRspackResultExt,
 };
+use rspack_plugin_lightning_css_minimizer::{minify_stylesheet, print_stylesheet};
 use rspack_util::SpanExt;
 use swc_core::common::{
   DUMMY_SP, FileName, FilePathMapping, GLOBALS, SourceFile, SourceMap, sync::Lrc,
@@ -258,8 +259,8 @@ impl MinifyCss for LightningCssMinifier {
     match mode {
       CssMinificationMode::Stylesheet => {
         let mut stylesheet = StyleSheet::parse(&data, Default::default()).ok()?;
-        stylesheet.minify(Default::default()).ok()?;
-        let code = stylesheet.to_css(printer).ok()?.code;
+        minify_stylesheet(&mut stylesheet, Default::default()).ok()?;
+        let code = print_stylesheet(&stylesheet, printer).ok()?.code;
         // CSS serialization can turn an escaped string into an HTML end tag.
         if code.contains("</") && code.cow_to_ascii_lowercase().contains("</style") {
           return None;
