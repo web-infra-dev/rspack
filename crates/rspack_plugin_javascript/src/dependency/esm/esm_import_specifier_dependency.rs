@@ -33,8 +33,36 @@ use crate::{
     DependencyBranchGuard, compose_dependency_condition, is_dependency_export_presence_guarded,
   },
   is_export_inlined,
-  visitors::DestructuringAssignmentProperties,
+  visitors::{AtomMembers, DestructuringAssignmentProperties},
 };
+
+#[cacheable]
+#[derive(Debug)]
+enum ImportIds {
+  Single(#[cacheable(with=AsPreset)] Atom),
+  Other(#[cacheable(with=AsVec<AsPreset>)] Box<[Atom]>),
+}
+
+impl ImportIds {
+  fn new(mut ids: AtomMembers) -> Self {
+    if ids.len() == 1 {
+      return Self::Single(ids.remove(0));
+    }
+    // Box a full inline pair directly. Going through Vec would allocate spare
+    // capacity and immediately shrink it again.
+    Self::Other(match ids.into_inner() {
+      Ok(pair) => Box::new(pair),
+      Err(ids) => ids.into_boxed_slice(),
+    })
+  }
+
+  fn as_slice(&self) -> &[Atom] {
+    match self {
+      Self::Single(id) => std::slice::from_ref(id),
+      Self::Other(ids) => ids,
+    }
+  }
+}
 
 /// Rare import metadata kept off the common dependency allocation.
 #[cacheable]
@@ -62,8 +90,7 @@ pub struct ESMImportSpecifierDependency {
   asi_safe: bool,
   space_safe: bool,
   range: DependencyRange,
-  #[cacheable(with=AsVec<AsPreset>)]
-  ids: Box<[Atom]>,
+  ids: ImportIds,
   call: bool,
   direct_import: bool,
   used_by_exports: Option<Arc<UsedByExports>>,
@@ -88,7 +115,7 @@ impl ESMImportSpecifierDependency {
     asi_safe: bool,
     space_safe: bool,
     range: DependencyRange,
-    ids: Vec<Atom>,
+    ids: impl Into<AtomMembers>,
     call: bool,
     direct_import: bool,
     ns_access: bool,
@@ -108,7 +135,7 @@ impl ESMImportSpecifierDependency {
       asi_safe,
       space_safe,
       range,
-      ids: ids.into_boxed_slice(),
+      ids: ImportIds::new(ids.into()),
       call,
       direct_import,
       export_presence_mode,
@@ -194,11 +221,11 @@ impl ESMImportSpecifierDependency {
 
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
     mg.get_dep_meta_if_existing(&self.id)
-      .map_or(self.ids.as_ref(), |meta| meta.ids.as_slice())
+      .map_or(self.ids.as_slice(), |meta| meta.ids.as_slice())
   }
 
   pub fn imported_name(&self) -> &Atom {
-    self.ids.first().unwrap_or(&self.name)
+    self.ids.as_slice().first().unwrap_or(&self.name)
   }
 
   fn destructuring_properties(&self) -> Option<&DestructuringAssignmentProperties> {
@@ -458,7 +485,7 @@ impl Dependency for ESMImportSpecifierDependency {
   }
 
   fn forward_id(&self) -> ForwardId {
-    match self.ids.as_ref() {
+    match self.ids.as_slice() {
       [] => ForwardId::All,
       [_] if self.call && self.namespace_object_as_context => ForwardId::All,
       [first, ..] => ForwardId::Id(first.clone()),
