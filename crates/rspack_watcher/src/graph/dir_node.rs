@@ -5,9 +5,12 @@ use rspack_util::time::current_time;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
 
-use super::types::{
-  DirEffect, DirId, FileLink, LiveStatFlags, OsWatchId, RealChain, ScopeId, SubConsumer, SubId,
-  SubTarget, Subscription,
+use super::{
+  live_stat::ActiveStat,
+  types::{
+    DirEffect, DirId, FileLink, OsWatchId, RealChain, ScopeId, SubConsumer, SubId, SubTarget,
+    Subscription,
+  },
 };
 use crate::{
   paths::normalize_dir_path,
@@ -99,7 +102,7 @@ pub(crate) struct DirNode {
   pub(crate) real_chain: Option<RealChain>,
 
   pub(crate) scan: ScanState,
-  pub(crate) active_stats: InternedPathMap<(bool, LiveStatFlags)>,
+  pub(crate) active_stats: InternedPathMap<ActiveStat>,
 }
 
 impl DirNode {
