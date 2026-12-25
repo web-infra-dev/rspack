@@ -237,8 +237,16 @@ pub(crate) fn handle_runtime_msg(
     EngineMsg::EntryStatCompleted(completed) => {
       handle_entry_stat_completed(completed, engine, on_error);
     }
-    EngineMsg::DirSelfRemoved { dir_id } => {
-      if !engine.closed {
+    EngineMsg::DirSelfRemoved {
+      dir_id,
+      captured_watch,
+    } => {
+      if !engine.closed
+        && engine
+          .dirs
+          .get(dir_id)
+          .is_some_and(|dw| dw.os_watch == captured_watch)
+      {
         handle_dir_self_removed(dir_id, engine, on_error);
       }
     }
@@ -401,16 +409,7 @@ fn handle_os_event(
         };
         let dir_path = dw.path.clone();
         if kind == crate::FsEventKind::Remove {
-          if engine.ignored.is_async() {
-            let ignored = Arc::clone(&engine.ignored);
-            let tx = engine.engine_tx.clone();
-            super::spawn_detached(async move {
-              let _ = ignored.is_ignored(dir_path.as_str()).await;
-              tx.send(EngineMsg::DirSelfRemoved { dir_id });
-            });
-          } else {
-            handle_dir_self_removed(dir_id, engine, on_error);
-          }
+          dispatch_dir_self_removed(dir_id, engine, on_error);
         } else if kind == crate::FsEventKind::Change {
           let notify_dir = dw.exists && dw.nested_watching;
           if notify_dir {
@@ -439,6 +438,25 @@ fn handle_os_event(
         }
       }
     },
+    OsEvent::DirSelfRemoved {
+      dir_id,
+      event_path,
+      parent_explicit_remove,
+    } => {
+      let norm_event = crate::paths::normalize_dir_path(&event_path);
+      let coordinated_by_parent = parent_explicit_remove
+        && engine.dirs.get(dir_id).is_some_and(|dw| {
+          dw.path == norm_event || dw.path.as_path().starts_with(norm_event.as_path())
+        })
+        && crate::paths::owner_path(&norm_event)
+          .and_then(|parent_path| engine.dir_by_path.get(&parent_path).copied())
+          .and_then(|parent_id| engine.dirs.get(parent_id))
+          .is_some_and(|parent_dw| parent_dw.has_pending_explicit_remove(&norm_event));
+      if coordinated_by_parent {
+        return;
+      }
+      dispatch_dir_self_removed(dir_id, engine, on_error);
+    }
     OsEvent::DirError { dir_id, gone } => {
       if gone {
         let mut events = Vec::new();
@@ -467,6 +485,31 @@ fn handle_os_event(
         engine.schedule_scan(dir_id, ScanMode::Incremental);
       }
     }
+  }
+}
+
+fn dispatch_dir_self_removed(
+  dir_id: DirId,
+  engine: &mut WatcherEngine,
+  on_error: &mut dyn FnMut(rspack_error::Error),
+) {
+  let Some(dw) = engine.dirs.get(dir_id) else {
+    return;
+  };
+  let dir_path = dw.path.clone();
+  let captured_watch = dw.os_watch;
+  if engine.ignored.is_async() {
+    let ignored = Arc::clone(&engine.ignored);
+    let tx = engine.engine_tx.clone();
+    super::spawn_detached(async move {
+      let _ = ignored.is_ignored(dir_path.as_str()).await;
+      tx.send(EngineMsg::DirSelfRemoved {
+        dir_id,
+        captured_watch,
+      });
+    });
+  } else {
+    handle_dir_self_removed(dir_id, engine, on_error);
   }
 }
 
@@ -521,9 +564,11 @@ fn handle_entry_stat_completed(
       flush_and_dispatch(engine, on_error);
       return;
     };
-    dw.active_stats
+    let stat = dw
+      .active_stats
       .remove(&completed.entry_path)
-      .unwrap_or_default()
+      .unwrap_or_default();
+    (stat.recheck, stat.next_flags)
   };
   let mut events = Vec::new();
   let mut effects = Vec::new();
@@ -548,6 +593,13 @@ fn handle_entry_stat_completed(
     engine.apply_effects(std::mem::take(&mut effects));
     let resolved = engine.drain_dispatch();
     engine.emit_resolved_if_any(resolved);
+  } else if is_missing
+    && engine
+      .dirs
+      .values()
+      .any(|dw| dw.exists && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path())))
+  {
+    engine.sweep_missing_ancestors(&norm);
   }
   if let Some(dw) = engine.dirs.get_mut(dir_id) {
     dw.apply_live_stat(
@@ -568,15 +620,7 @@ fn handle_entry_stat_completed(
   if recheck {
     engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path.clone(), next_flags);
   }
-  if is_missing {
-    if engine
-      .dirs
-      .values()
-      .any(|dw| dw.exists && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path())))
-    {
-      engine.sweep_missing_ancestors(&norm);
-    }
-  } else if is_present_dir_or_symlink {
+  if !is_missing && is_present_dir_or_symlink {
     if completed.flags.explicit_remove
       && let Some(&replaced_dir_id) = engine.dir_by_path.get(&norm)
     {

@@ -293,6 +293,7 @@ pub(crate) fn route_notify_event(
       (parent_dirs, self_dirs)
     };
 
+    let parent_explicit_remove = kind == FsEventKind::Remove && !parent_dirs.is_empty();
     for dir_id in parent_dirs {
       sink(OsEvent::Entry {
         dir_id,
@@ -303,14 +304,13 @@ pub(crate) fn route_notify_event(
     }
     if is_remove_or_rename {
       if !self_dirs.is_empty() {
-        sink(OsEvent::PathInvalidated(path));
+        sink(OsEvent::PathInvalidated(path.clone()));
       }
       for dir_id in &self_dirs {
-        sink(OsEvent::Entry {
+        sink(OsEvent::DirSelfRemoved {
           dir_id: *dir_id,
-          filename: None,
-          kind: FsEventKind::Remove,
-          appeared: false,
+          event_path: path.clone(),
+          parent_explicit_remove,
         });
       }
     } else if matches!(

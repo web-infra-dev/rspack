@@ -56,6 +56,13 @@ pub(crate) struct SymlinkFileBinding {
   pub(crate) target_missing: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ActiveStat {
+  pub(crate) in_flight_explicit_remove: bool,
+  pub(crate) recheck: bool,
+  pub(crate) next_flags: LiveStatFlags,
+}
+
 /// Single-directory autonomous node in `WatcherEngine`'s graph.
 /// Owns only direct child records and edge IDs (never touches other `DirNode`s).
 pub(crate) struct DirNode {
@@ -92,7 +99,7 @@ pub(crate) struct DirNode {
   pub(crate) real_chain: Option<RealChain>,
 
   pub(crate) scan: ScanState,
-  pub(crate) active_stats: InternedPathMap<(bool, LiveStatFlags)>,
+  pub(crate) active_stats: InternedPathMap<ActiveStat>,
 }
 
 impl DirNode {
@@ -133,6 +140,17 @@ impl DirNode {
     path
       .parent()
       .map(|parent| normalize_dir_path(&InternedPath::from(parent)))
+  }
+
+  pub(crate) fn has_pending_explicit_remove(&self, norm_entry: &InternedPath) -> bool {
+    let is_pending = |stat: &ActiveStat| {
+      stat.in_flight_explicit_remove || (stat.recheck && stat.next_flags.explicit_remove)
+    };
+    self.active_stats.get(norm_entry).is_some_and(is_pending)
+      || self
+        .active_stats
+        .iter()
+        .any(|(k, stat)| normalize_dir_path(k) == *norm_entry && is_pending(stat))
   }
 
   pub(crate) fn descends(&self) -> bool {

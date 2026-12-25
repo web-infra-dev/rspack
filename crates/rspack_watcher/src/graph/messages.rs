@@ -174,6 +174,7 @@ pub(crate) enum EngineMsg {
   EntryStatCompleted(EntryStatCompleted),
   DirSelfRemoved {
     dir_id: DirId,
+    captured_watch: Option<super::OsWatchId>,
   },
   ScanCompleted(ScanCompleted),
   ParentChecked {

@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 
 use super::{
   dir_attach::{AttachEntryCheck, DirAttachScope},
-  dir_node::{ChildDirState, DirNode, FileLinkTarget},
+  dir_node::{ActiveStat, ChildDirState, DirNode, FileLinkTarget},
   injected::InjectedQueue,
   messages::{EngineMsg, WeakEngineTx},
   rebind::CachedHopState,
@@ -763,16 +763,22 @@ impl WatcherEngine {
     let Some(dw) = self.dirs.get_mut(dir_id) else {
       return;
     };
-    if let Some((pending_again, pending_flags)) = dw.active_stats.get_mut(&entry_path) {
-      *pending_again = true;
-      pending_flags.appeared |= flags.appeared;
-      pending_flags.explicit_remove |= flags.explicit_remove;
-      pending_flags.injected |= flags.injected;
-      pending_flags.suppress_dir_events &= flags.suppress_dir_events;
+    if let Some(pending) = dw.active_stats.get_mut(&entry_path) {
+      pending.recheck = true;
+      pending.next_flags.appeared |= flags.appeared;
+      pending.next_flags.explicit_remove |= flags.explicit_remove;
+      pending.next_flags.injected |= flags.injected;
+      pending.next_flags.suppress_dir_events &= flags.suppress_dir_events;
       return;
     }
-    dw.active_stats
-      .insert(entry_path.clone(), (false, LiveStatFlags::default()));
+    dw.active_stats.insert(
+      entry_path.clone(),
+      ActiveStat {
+        in_flight_explicit_remove: flags.explicit_remove,
+        recheck: false,
+        next_flags: LiveStatFlags::default(),
+      },
+    );
     let dir_path = dw.path.clone();
     let follow_target_mtime =
       !self.follow_symlinks && !self.event_source.is_polling() && dw.has_entry_sub(&entry_path);

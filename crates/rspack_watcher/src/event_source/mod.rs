@@ -40,6 +40,12 @@ pub(crate) enum OsEvent {
     kind: FsEventKind,
     appeared: bool,
   },
+  /// A watched directory, symlink logical path, or ancestor path was removed or renamed.
+  DirSelfRemoved {
+    dir_id: DirId,
+    event_path: InternedPath,
+    parent_explicit_remove: bool,
+  },
   /// Watch installation failed or directory became unreachable.
   DirError { dir_id: DirId, gone: bool },
   /// A watched directory or folded ancestor path was removed or renamed on disk
