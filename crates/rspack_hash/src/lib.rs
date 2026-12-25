@@ -114,132 +114,84 @@ impl MergeFrom for HashSalt {
 
 const BUFFERED_HASHER_CAPACITY: usize = 128;
 
-#[derive(Clone, Copy)]
-enum RspackHasherKind {
-  Xxhash64,
-  Xxh3,
-  MD4,
-  SHA256,
-}
-
-impl RspackHasherKind {
-  fn new_state(self) -> RspackHasherState {
-    match self {
-      Self::Xxhash64 => RspackHasherState::Xxhash64(Xxh64::new(0)),
-      Self::Xxh3 => RspackHasherState::Xxh3 {
-        hasher: Box::default(),
-        flushed: false,
-      },
-      Self::MD4 => RspackHasherState::MD4(Box::new(md4::Md4::new())),
-      Self::SHA256 => RspackHasherState::SHA256(Box::new(sha2::Sha256::new())),
-    }
-  }
-
-  fn digest_one_shot(self, bytes: &[u8], digest: &HashDigest) -> RspackHashDigest {
-    match self {
-      Self::Xxhash64 => {
-        let buf = xxh64(bytes, 0).to_be_bytes();
-        RspackHashDigest::new(&buf, digest)
-      }
-      Self::Xxh3 => {
-        let buf = xxh3_128(bytes).to_be_bytes();
-        RspackHashDigest::new(&buf, digest)
-      }
-      Self::MD4 => {
-        let buf = md4::Md4::digest(bytes);
-        RspackHashDigest::new(&buf, digest)
-      }
-      Self::SHA256 => {
-        let buf = sha2::Sha256::digest(bytes);
-        RspackHashDigest::new(&buf, digest)
-      }
-    }
-  }
-
-  fn finish_one_shot(self, bytes: &[u8]) -> u64 {
-    match self {
-      Self::Xxhash64 => xxh64(bytes, 0),
-      Self::Xxh3 => xxh3_64(bytes),
-      Self::MD4 => {
-        let hash = md4::Md4::digest(bytes);
-        u64::from_be_bytes(
-          hash[..8]
-            .try_into()
-            .expect("md4 digest length is at least 8"),
-        )
-      }
-      Self::SHA256 => {
-        let hash = sha2::Sha256::digest(bytes);
-        u64::from_be_bytes(
-          hash[..8]
-            .try_into()
-            .expect("sha256 digest length is at least 8"),
-        )
-      }
-    }
-  }
-}
-
 #[derive(Clone)]
-enum RspackHasherState {
-  Xxhash64(Xxh64),
+enum RspackHasherInner {
+  Xxhash64(Option<Xxh64>),
   Xxh3 {
-    hasher: Box<Xxh3Default>,
+    hasher: Option<Box<Xxh3Default>>,
     flushed: bool,
   },
-  MD4(Box<md4::Md4>),
-  SHA256(Box<sha2::Sha256>),
+  MD4(Option<Box<md4::Md4>>),
+  SHA256(Option<Box<sha2::Sha256>>),
 }
 
-impl RspackHasherState {
+impl RspackHasherInner {
   #[inline]
   fn write(&mut self, bytes: &[u8]) {
     match self {
-      Self::Xxhash64(hasher) => hasher.write(bytes),
+      Self::Xxhash64(hasher) => hasher.get_or_insert_with(|| Xxh64::new(0)).write(bytes),
       Self::Xxh3 { hasher, flushed } => {
         *flushed = true;
-        hasher.update(bytes);
+        hasher.get_or_insert_with(Box::default).update(bytes);
       }
-      Self::MD4(hasher) => hasher.update(bytes),
-      Self::SHA256(hasher) => hasher.update(bytes),
+      Self::MD4(hasher) => hasher
+        .get_or_insert_with(|| Box::new(md4::Md4::new()))
+        .update(bytes),
+      Self::SHA256(hasher) => hasher
+        .get_or_insert_with(|| Box::new(sha2::Sha256::new()))
+        .update(bytes),
     }
   }
 
-  fn digest_with_tail(self, tail: &[u8], digest: &HashDigest) -> RspackHashDigest {
+  fn digest_with_tail(&mut self, tail: &[u8], digest: &HashDigest) -> RspackHashDigest {
     match self {
-      Self::Xxhash64(mut hasher) => {
-        if !tail.is_empty() {
-          hasher.write(tail);
-        }
-        let buf = hasher.finish().to_be_bytes();
-        RspackHashDigest::new(&buf, digest)
-      }
-      Self::Xxh3 {
-        mut hasher,
-        flushed,
-      } => {
-        let buf = if !flushed {
-          xxh3_128(tail).to_be_bytes()
-        } else {
-          if !tail.is_empty() {
-            hasher.update(tail);
+      Self::Xxhash64(hasher) => {
+        let value = match hasher.take() {
+          None => xxh64(tail, 0),
+          Some(mut hasher) => {
+            if !tail.is_empty() {
+              hasher.write(tail);
+            }
+            hasher.finish()
           }
-          hasher.digest128().to_be_bytes()
+        };
+        RspackHashDigest::new(&value.to_be_bytes(), digest)
+      }
+      Self::Xxh3 { hasher, flushed } => {
+        let value = match hasher.take() {
+          Some(mut hasher) if *flushed => {
+            if !tail.is_empty() {
+              hasher.update(tail);
+            }
+            hasher.digest128()
+          }
+          _ => xxh3_128(tail),
+        };
+        *flushed = false;
+        RspackHashDigest::new(&value.to_be_bytes(), digest)
+      }
+      Self::MD4(hasher) => {
+        let buf = match hasher.take() {
+          None => md4::Md4::digest(tail),
+          Some(mut hasher) => {
+            if !tail.is_empty() {
+              hasher.update(tail);
+            }
+            hasher.finalize()
+          }
         };
         RspackHashDigest::new(&buf, digest)
       }
-      Self::MD4(mut hash) => {
-        if !tail.is_empty() {
-          hash.update(tail);
-        }
-        let buf = hash.finalize();
-        RspackHashDigest::new(&buf, digest)
-      }
-      Self::SHA256(mut hash) => {
-        if !tail.is_empty() {
-          hash.update(tail);
-        }
-        let buf = hash.finalize();
+      Self::SHA256(hasher) => {
+        let buf = match hasher.take() {
+          None => sha2::Sha256::digest(tail),
+          Some(mut hasher) => {
+            if !tail.is_empty() {
+              hasher.update(tail);
+            }
+            hasher.finalize()
+          }
+        };
         RspackHashDigest::new(&buf, digest)
       }
     }
@@ -247,7 +199,8 @@ impl RspackHasherState {
 
   fn finish_with_tail(&self, tail: &[u8]) -> u64 {
     match self {
-      Self::Xxhash64(hasher) => {
+      Self::Xxhash64(None) => xxh64(tail, 0),
+      Self::Xxhash64(Some(hasher)) => {
         if tail.is_empty() {
           hasher.finish()
         } else {
@@ -256,10 +209,11 @@ impl RspackHasherState {
           cloned.finish()
         }
       }
-      Self::Xxh3 { hasher, flushed } => {
-        if !*flushed {
-          xxh3_64(tail)
-        } else if tail.is_empty() {
+      Self::Xxh3 {
+        hasher: Some(hasher),
+        flushed: true,
+      } => {
+        if tail.is_empty() {
           hasher.digest()
         } else {
           let mut cloned = (**hasher).clone();
@@ -267,7 +221,16 @@ impl RspackHasherState {
           cloned.digest()
         }
       }
-      Self::MD4(hasher) => {
+      Self::Xxh3 { .. } => xxh3_64(tail),
+      Self::MD4(None) => {
+        let hash = md4::Md4::digest(tail);
+        u64::from_be_bytes(
+          hash[..8]
+            .try_into()
+            .expect("md4 digest length is at least 8"),
+        )
+      }
+      Self::MD4(Some(hasher)) => {
         let mut cloned = (**hasher).clone();
         if !tail.is_empty() {
           cloned.update(tail);
@@ -279,7 +242,15 @@ impl RspackHasherState {
             .expect("md4 digest length is at least 8"),
         )
       }
-      Self::SHA256(hasher) => {
+      Self::SHA256(None) => {
+        let hash = sha2::Sha256::digest(tail);
+        u64::from_be_bytes(
+          hash[..8]
+            .try_into()
+            .expect("sha256 digest length is at least 8"),
+        )
+      }
+      Self::SHA256(Some(hasher)) => {
         let mut cloned = (**hasher).clone();
         if !tail.is_empty() {
           cloned.update(tail);
@@ -310,36 +281,19 @@ impl RspackHasherState {
 /// any pending buffered bytes into the cloned streaming state so the clone
 /// starts with an empty buffer.
 pub struct RspackHasher {
-  state: Option<RspackHasherState>,
-  kind: RspackHasherKind,
+  inner: RspackHasherInner,
   len: usize,
   buf: [MaybeUninit<u8>; BUFFERED_HASHER_CAPACITY],
 }
 
 impl Clone for RspackHasher {
   fn clone(&self) -> Self {
+    let mut inner = self.inner.clone();
     let buffered = self.buffered_bytes();
-    let state = match &self.state {
-      None if buffered.is_empty() => None,
-      None => {
-        let mut state = self.kind.new_state();
-        state.write(buffered);
-        Some(state)
-      }
-      Some(state) => {
-        let mut cloned = state.clone();
-        if !buffered.is_empty() {
-          cloned.write(buffered);
-        }
-        Some(cloned)
-      }
-    };
-    Self {
-      state,
-      kind: self.kind,
-      len: 0,
-      buf: [MaybeUninit::uninit(); BUFFERED_HASHER_CAPACITY],
+    if !buffered.is_empty() {
+      inner.write(buffered);
     }
+    Self::from_inner(inner)
   }
 }
 
@@ -431,33 +385,32 @@ macro_rules! rspack_hash_update {
 
 impl fmt::Debug for RspackHasher {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match self.kind {
-      RspackHasherKind::Xxhash64 => write!(f, "RspackHasher(Xxhash64)"),
-      RspackHasherKind::Xxh3 => write!(f, "RspackHasher(Xxh3)"),
-      RspackHasherKind::MD4 => write!(f, "RspackHasher(MD4)"),
-      RspackHasherKind::SHA256 => write!(f, "RspackHasher(SHA256)"),
+    match &self.inner {
+      RspackHasherInner::Xxhash64(_) => write!(f, "RspackHasher(Xxhash64)"),
+      RspackHasherInner::Xxh3 { .. } => write!(f, "RspackHasher(Xxh3)"),
+      RspackHasherInner::MD4(_) => write!(f, "RspackHasher(MD4)"),
+      RspackHasherInner::SHA256(_) => write!(f, "RspackHasher(SHA256)"),
     }
   }
 }
 
 impl RspackHasher {
   #[inline]
-  fn from_kind(kind: RspackHasherKind) -> Self {
+  fn from_inner(inner: RspackHasherInner) -> Self {
     Self {
-      state: None,
-      kind,
+      inner,
       len: 0,
       buf: [MaybeUninit::uninit(); BUFFERED_HASHER_CAPACITY],
     }
   }
 
   pub fn new(function: &HashFunction) -> Self {
-    let kind = match function {
-      HashFunction::Xxhash64 => RspackHasherKind::Xxhash64,
-      HashFunction::MD4 => RspackHasherKind::MD4,
-      HashFunction::SHA256 => RspackHasherKind::SHA256,
+    let inner = match function {
+      HashFunction::Xxhash64 => RspackHasherInner::Xxhash64(None),
+      HashFunction::MD4 => RspackHasherInner::MD4(None),
+      HashFunction::SHA256 => RspackHasherInner::SHA256(None),
     };
-    Self::from_kind(kind)
+    Self::from_inner(inner)
   }
 
   pub fn with_salt(function: &HashFunction, salt: &HashSalt) -> Self {
@@ -480,8 +433,7 @@ impl RspackHasher {
       // SAFETY: `self.len <= BUFFERED_HASHER_CAPACITY` and `self.buf[..self.len]` is initialized.
       let initialized =
         unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), self.len) };
-      let state = self.state.get_or_insert_with(|| self.kind.new_state());
-      state.write(initialized);
+      self.inner.write(initialized);
       self.len = 0;
     }
   }
@@ -494,10 +446,7 @@ impl RspackHasher {
   fn digest_mut(&mut self, digest: &HashDigest) -> RspackHashDigest {
     // SAFETY: `self.len <= BUFFERED_HASHER_CAPACITY` and `self.buf[..self.len]` is initialized.
     let buffered = unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), self.len) };
-    match self.state.take() {
-      None => self.kind.digest_one_shot(buffered, digest),
-      Some(state) => state.digest_with_tail(buffered, digest),
-    }
+    self.inner.digest_with_tail(buffered, digest)
   }
 
   #[inline]
@@ -529,8 +478,7 @@ impl RspackHasher {
   fn write_slow(&mut self, bytes: &[u8]) {
     self.flush();
     if bytes.len() > self.buf.len() {
-      let state = self.state.get_or_insert_with(|| self.kind.new_state());
-      state.write(bytes);
+      self.inner.write(bytes);
     } else {
       self.buf[..bytes.len()].write_copy_of_slice(bytes);
       self.len = bytes.len();
@@ -538,50 +486,48 @@ impl RspackHasher {
   }
 
   pub(crate) fn new_xxh3() -> Self {
-    Self::from_kind(RspackHasherKind::Xxh3)
+    Self::from_inner(RspackHasherInner::Xxh3 {
+      hasher: None,
+      flushed: false,
+    })
   }
 
   pub(crate) fn reset_xxh3(&mut self) {
     self.len = 0;
-    if let Some(state) = &mut self.state {
-      match state {
-        RspackHasherState::Xxh3 { hasher, flushed } => {
-          if *flushed {
+    match &mut self.inner {
+      RspackHasherInner::Xxh3 { hasher, flushed } => {
+        if *flushed {
+          if let Some(hasher) = hasher {
             hasher.reset();
-            *flushed = false;
           }
-        }
-        _ => unreachable!("UnorderedHasher always uses Xxh3"),
-      }
-    }
-  }
-
-  pub(crate) fn finish_xxh3_128(&mut self) -> u128 {
-    // SAFETY: `self.len <= BUFFERED_HASHER_CAPACITY` and `self.buf[..self.len]` is initialized.
-    let buffered = unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), self.len) };
-    match &mut self.state {
-      None => xxh3_128(buffered),
-      Some(RspackHasherState::Xxh3 { hasher, flushed }) => {
-        if !*flushed {
-          xxh3_128(buffered)
-        } else {
-          if !buffered.is_empty() {
-            hasher.update(buffered);
-            self.len = 0;
-          }
-          hasher.digest128()
+          *flushed = false;
         }
       }
       _ => unreachable!("UnorderedHasher always uses Xxh3"),
     }
   }
 
-  pub fn finish(&self) -> u64 {
-    let buffered = self.buffered_bytes();
-    match &self.state {
-      None => self.kind.finish_one_shot(buffered),
-      Some(state) => state.finish_with_tail(buffered),
+  pub(crate) fn finish_xxh3_128(&mut self) -> u128 {
+    // SAFETY: `self.len <= BUFFERED_HASHER_CAPACITY` and `self.buf[..self.len]` is initialized.
+    let buffered = unsafe { std::slice::from_raw_parts(self.buf.as_ptr().cast::<u8>(), self.len) };
+    match &mut self.inner {
+      RspackHasherInner::Xxh3 {
+        hasher: Some(hasher),
+        flushed: true,
+      } => {
+        if !buffered.is_empty() {
+          hasher.update(buffered);
+          self.len = 0;
+        }
+        hasher.digest128()
+      }
+      RspackHasherInner::Xxh3 { .. } => xxh3_128(buffered),
+      _ => unreachable!("UnorderedHasher always uses Xxh3"),
     }
+  }
+
+  pub fn finish(&self) -> u64 {
+    self.inner.finish_with_tail(self.buffered_bytes())
   }
 }
 
