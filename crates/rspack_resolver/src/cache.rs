@@ -343,8 +343,11 @@ impl CachedPathImpl {
     if let Some(nm) = self.node_modules.get() {
       // Replay ctx tracking from the cold path: module_directory -> is_dir calls
       // ctx.add_missing_dependency when node_modules doesn't exist on disk.
-      if nm.is_none() {
-        ctx.add_missing_dependency(self.path.join("node_modules"));
+      if nm.is_none() && ctx.missing_dependencies.is_some() {
+        let mut path = Utf8PathBuf::with_capacity(self.path.as_str().len() + "/node_modules".len());
+        path.push(self.path.as_ref());
+        path.push("node_modules");
+        ctx.add_missing_dependency(path);
       }
       return nm.clone();
     }
