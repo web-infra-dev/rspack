@@ -2,21 +2,12 @@ import { basename } from 'node:path';
 
 export default function (source) {
   const file = basename(this.resourcePath);
-  const maps = {
-    // The first segment already has a name.
-    'mapped-a.js': { names: ['alpha', 'shared'], mappings: 'AAAAA;AACAA,iBAAiBC' },
-    // Skip two unnamed segments before the first name (index 16, VLQ "gB").
-    'mapped-b.js': {
-      names: [...Array.from({ length: 16 }, (_, i) => `unused${i}`), 'beta', 'gamma'],
-      mappings: 'AAAA,CAAC;AACDgB,iBAAiBC',
-    },
-    // Reusing names in reverse order requires per-segment remapping.
-    'mapped-c.js': { names: ['gamma', 'shared'], mappings: 'AAAA;AACAA,iBAAiBC' },
-  };
+  // The last module reuses the first two sources in reverse order.
+  const sources = file === 'mapped-c.js' ? ['mapped-b.js', 'mapped-a.js'] : [file];
   this.callback(null, source, {
     version: 3,
-    sources: [file],
-    sourcesContent: [source],
-    ...maps[file],
+    sources,
+    names: ['first', 'second'],
+    mappings: sources.length === 1 ? 'AAAAA;AACAA,iBAAiBC' : 'AAAAA;ACCAA,iBAAiBC',
   });
 }

@@ -8,7 +8,7 @@ const descending = 'abc();after();';
 const duplicate = 'abc; exact();';
 const original = [first, second, descending, duplicate].join('\n');
 
-async function checkSourceMap(code: string, mapJson: string) {
+async function checkSourceMap(code: string, mapJson: string, columns: boolean) {
   const [generatedLine] = code.split('\n', 1);
   const map = JSON.parse(mapJson);
   expect(map.ignoreList).toBeUndefined();
@@ -19,9 +19,21 @@ async function checkSourceMap(code: string, mapJson: string) {
       expect.stringMatching(/original\.js$/),
     ]);
     expect(map.sourcesContent).toEqual(['', original, original]);
-    expect(map.names.slice(0, 2)).toEqual(['inner', 'unusedName']);
     const [, source] = consumer.sources;
     expect(consumer.sourceContentFor(source)).toBe(original);
+    if (!columns) {
+      // The minifier emits a single line. Keep its first mapped location.
+      expect(map.names).toEqual([]);
+      expect(map.mappings).toBe('ACAA');
+      expect(consumer.originalPositionFor({ line: 1, column: 0 })).toEqual({
+        source,
+        line: 1,
+        column: 0,
+        name: null,
+      });
+      return;
+    }
+    expect(map.names.slice(0, 2)).toEqual(['inner', 'unusedName']);
 
     const position = (token: string) => {
       const column = generatedLine.indexOf(token);
@@ -107,6 +119,7 @@ export default defineConfig(
                   checkSourceMap(
                     assets[filename].source().toString(),
                     assets[filename + '.map'].source().toString(),
+                    devtool === 'source-map',
                   ),
               );
             },
