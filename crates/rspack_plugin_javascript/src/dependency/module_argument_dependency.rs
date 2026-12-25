@@ -3,7 +3,7 @@ use rspack_cacheable::{
   with::{AsOption, AsPreset},
 };
 use rspack_core::{
-  Compilation, DependencyCodeGeneration, DependencyLocation, DependencyRange, DependencyTemplate,
+  Compilation, DependencyCodeGeneration, DependencyRange, DependencyTemplate,
   DependencyTemplateType, RuntimeGlobals, RuntimeSpec, TemplateContext, TemplateReplaceSource,
 };
 use rspack_hash::{RspackHash, RspackHasher};
@@ -16,12 +16,11 @@ pub struct ModuleArgumentDependency {
   #[cacheable(with=AsOption<AsPreset>)]
   id: Option<SmolStr>,
   range: DependencyRange,
-  loc: Option<DependencyLocation>,
 }
 
 impl ModuleArgumentDependency {
-  pub fn new(id: Option<SmolStr>, range: DependencyRange, loc: Option<DependencyLocation>) -> Self {
-    Self { id, range, loc }
+  pub fn new(id: Option<SmolStr>, range: DependencyRange) -> Self {
+    Self { id, range }
   }
 }
 
