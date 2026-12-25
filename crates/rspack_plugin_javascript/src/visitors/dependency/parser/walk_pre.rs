@@ -10,6 +10,13 @@ use crate::{
   visitors::DestructuringAssignmentProperties,
 };
 
+fn is_literal_property_key(ast: &Ast<'_>, key: PropertyKey) -> bool {
+  match classify_property_key(ast, key) {
+    PropertyKeyValue::OtherExpr(expression) => is_literal_expression(ast, expression),
+    _ => true,
+  }
+}
+
 fn is_literal_expression(ast: &Ast<'_>, expression: Expr) -> bool {
   match ast.expr_data(expression) {
     ExprData::StringLiteral(_) | ExprData::NumericLiteral(_) | ExprData::BigIntLiteral(_) => true,
@@ -31,7 +38,7 @@ fn is_literal_expression(ast: &Ast<'_>, expression: Expr) -> bool {
 fn eval_property_key<'parser>(
   parser: &mut JavascriptParser<'parser>,
   key: PropertyKey,
-) -> Option<BasicEvaluatedExpression<'parser>> {
+) -> BasicEvaluatedExpression<'parser> {
   let ast = parser.ast.ast;
   let span = key.span(ast);
   let mut evaluated = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
@@ -51,14 +58,9 @@ fn eval_property_key<'parser>(
     PropertyKeyValue::PrivateIdentifier(identifier) => {
       evaluated.set_string(ast.get_utf8(identifier.name(ast)));
     }
-    // The key can be replaced with a mangled name. Anything but literals may have side effects or
-    // contain code that another plugin replaces too.
-    PropertyKeyValue::OtherExpr(expression) => {
-      return is_literal_expression(ast, expression)
-        .then(|| parser.evaluate_expression(expression));
-    }
+    PropertyKeyValue::OtherExpr(expression) => return parser.evaluate_expression(expression),
   }
-  Some(evaluated)
+  evaluated
 }
 
 impl JavascriptParser<'_> {
@@ -281,13 +283,14 @@ impl JavascriptParser<'_> {
     for property in ast.nodes(object.properties(ast)) {
       let key = property.key(ast);
       let value = property.value(ast);
-      let id = Atom::from(eval_property_key(self, key)?.as_string()?);
+      let id = Atom::from(eval_property_key(self, key).as_string()?);
 
       keys.insert(DestructuringAssignmentProperty {
         id,
         range: key.span(ast).into(),
         pattern: self.collect_destructuring_assignment_properties(value),
         shorthand: property.shorthand(ast),
+        can_mangle: is_literal_property_key(ast, key),
       });
     }
     Some(keys)
@@ -312,6 +315,7 @@ impl JavascriptParser<'_> {
         range: element.span(ast).into(),
         pattern: self.collect_destructuring_assignment_properties(element),
         shorthand: false,
+        can_mangle: true,
       });
     }
     Some(keys)

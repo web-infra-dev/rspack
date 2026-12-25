@@ -228,6 +228,7 @@ impl ESMImportSpecifierDependency {
         // Destructuring references cannot be inlined.
         refs.push(
           ReferencedExport::from(name)
+            .with_can_mangle(stack.iter().all(|p| p.can_mangle))
             .with_can_inline(false)
             .with_ns_access(self.ns_access),
         );
