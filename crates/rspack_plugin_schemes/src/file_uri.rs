@@ -50,8 +50,10 @@ async fn read_resource(
     && !resource_path.as_str().is_empty()
   {
     #[cfg(all(not(target_family = "wasm"), not(feature = "codspeed")))]
-    let result = {
-      // Avoid blocking the Tokio worker thread on native targets.
+    let result = if fs.supports_direct_module_read() {
+      fs.read_sync(resource_path)
+    } else {
+      // Keep custom filesystems off the Tokio worker thread.
       let path = resource_path.to_owned();
       let fs = fs.clone();
       spawn_blocking(move || fs.read_sync(path.as_path()))
