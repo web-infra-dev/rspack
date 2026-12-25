@@ -115,7 +115,6 @@ impl ModuleFilenameHelpers {
     compilation: &Compilation,
     output_options: &OutputOptions,
     namespace: &str,
-    unresolved_source_map_path: Option<&Utf8Path>,
   ) -> ModuleFilenameTemplateFnCtx {
     let Compilation { options, .. } = compilation;
     let context = &options.context;
@@ -154,19 +153,6 @@ impl ModuleFilenameHelpers {
           .next_back()
           .unwrap_or("")
           .to_string();
-        let relative_resource_path = resolve_relative_resource_path(
-          absolute_resource_path,
-          unresolved_source_map_path,
-          options.experiments.runtime_mode,
-          |base| {
-            if resolved_path.is_some() {
-              format_resource_path(absolute_resource_path, base)
-            } else {
-              Cow::Borrowed(resource.as_str())
-            }
-          },
-        )
-        .map(Cow::into_owned);
 
         let loaders = get_before(&resource_identifier, "!").to_string();
         let all_loaders = get_before(&identifier, "!").to_string();
@@ -188,7 +174,6 @@ impl ModuleFilenameHelpers {
           } else {
             absolute_resource_path.to_owned()
           },
-          relative_resource_path,
           hash,
           resource,
           loaders,
@@ -222,13 +207,6 @@ impl ModuleFilenameHelpers {
         };
 
         let absolute_resource_path = source.split('!').next_back().unwrap_or("");
-        let relative_resource_path = resolve_relative_resource_path(
-          absolute_resource_path,
-          unresolved_source_map_path,
-          options.experiments.runtime_mode,
-          |base| format_resource_request(absolute_resource_path, base),
-        )
-        .map(Cow::into_owned);
 
         ModuleFilenameTemplateFnCtx {
           short_identifier,
@@ -236,7 +214,6 @@ impl ModuleFilenameHelpers {
           module_id: String::new(),
           absolute_resource_path: format_resource_request(absolute_resource_path, None)
             .into_owned(),
-          relative_resource_path,
           hash,
           resource,
           loaders,
@@ -255,14 +232,12 @@ impl ModuleFilenameHelpers {
     module_filename_template: &ModuleFilenameTemplateFn,
     output_options: &OutputOptions,
     namespace: &str,
-    unresolved_source_map_path: Option<&Utf8Path>,
   ) -> Result<String> {
     let ctx = ModuleFilenameHelpers::create_module_filename_template_fn_ctx(
       source_reference,
       compilation,
       output_options,
       namespace,
-      unresolved_source_map_path,
     );
 
     module_filename_template(ctx).await

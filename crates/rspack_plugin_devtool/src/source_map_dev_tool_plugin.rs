@@ -617,7 +617,6 @@ impl SourceMapDevToolPlugin {
                   f,
                   &compilation.options.output,
                   &plugin.namespace,
-                  Some(unresolved_source_map_path.as_path()),
                 )
                 .await?;
                 source_name_entries.push((
@@ -738,7 +737,6 @@ impl SourceMapDevToolPlugin {
             f,
             output_options,
             self.namespace.as_str(),
-            Some(unresolved_source_map_path.as_path()),
           )
           .await?
         }

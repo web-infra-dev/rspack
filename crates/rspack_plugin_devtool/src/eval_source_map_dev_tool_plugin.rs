@@ -199,7 +199,6 @@ async fn render_module_content(
                 f,
                 output_options,
                 &namespace,
-                None,
               )
             });
             join_all(features)
