@@ -142,9 +142,9 @@ only mapping metadata is needed, and a mapping can have no original location.
 mutability. `get_map` sets it to `true`. `ReplaceSource` requests `false` because it must split
 actual spans.
 
-A bare `SourceMapSource` shares its supplied map for full-column output. For `columns: false`,
-it keeps the metadata, encodes only the first original location on each generated line and
-returns an empty `names` array. Never clear a name table while leaving name references in VLQ.
+A bare `SourceMapSource` without an inner map shares its supplied map and therefore does
+not normalize it for `columns: false`. Wrapping or combining it forces the specialized streaming
+paths.
 
 ### Retained memory and two-stage streaming
 

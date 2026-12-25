@@ -7,7 +7,6 @@ use bytes_str::BytesStr;
 
 use crate::{
   MapOptions, Source, SourceMap, SourceValue,
-  encoder::LinesOnlyMappingsEncoder,
   helpers::{
     Chunks, StreamChunks, TextSpan, get_map, stream_chunks_of_combined_source_map,
     stream_chunks_of_source_map,
@@ -163,18 +162,7 @@ impl Source for SourceMapSource {
 
   fn map(&self, options: &MapOptions) -> Option<SourceMap> {
     if self.inner_source_map.is_none() {
-      let mut map = self.source_map.as_borrowed();
-      if !options.columns {
-        // Preserve the supplied map's metadata, but remove name references
-        // along with the names table.
-        let mut encoder = LinesOnlyMappingsEncoder::new();
-        map
-          .decoded_mappings()
-          .for_each(|mapping| encoder.encode(&mapping));
-        map.mappings = encoder.drain().into();
-        map.names = None;
-      }
-      return Some(map);
+      return Some(self.source_map.as_borrowed());
     }
     let chunks = self.stream_chunks();
     get_map(chunks.as_ref(), options)
