@@ -1,10 +1,4 @@
-use std::{
-  borrow::Cow,
-  sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-  },
-};
+use std::{borrow::Cow, sync::Arc};
 
 use derive_more::Debug;
 use rspack_collections::{IdentifierMap, SsoHashSet};
@@ -12,7 +6,9 @@ use rspack_error::{Diagnosable, Diagnostic, Result, error};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
-use rspack_loader_runner::{Content, LoaderContext, LoaderMetadataList, ResourceData, run_loaders};
+use rspack_loader_runner::{
+  Content, LoaderContext, LoaderMetadataList, ResourceData, create_loader_items, run_loaders,
+};
 use rspack_sources::{
   BoxSource, CachedSource, OriginalSource, RawBufferSource, RawStringSource, SourceExt, SourceMap,
   SourceMapSource, WithoutOriginalOptions,
@@ -23,16 +19,17 @@ use tracing::{Instrument, info_span};
 
 use crate::{
   BoxLoader, BoxModule, BuildContext, ChunkGraph, CodeGenerationResultBuilder, Compilation,
-  ConnectionState, Context, DependenciesBlock, DependenciesBlockData, FactoryMetaStore,
-  GenerateContext, GeneratorOptions, ImportPhase, LibIdentOptions, Module, ModuleBuildResultState,
-  ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType, NeedBuildContext,
-  OptimizationBailoutItem, OutputOptions, ParseContext, ParseResult, ParserAndGenerator,
-  ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext, RuntimeGlobals, RuntimeSpec,
-  SideEffectsStateArtifact, SnapshotValidationResult, SourceType, ValueCacheVersions,
-  cache::FileSystemInfo, contextify, contextify_source_map, contextify_source_url,
-  diagnostics::ModuleBuildError, get_context, impl_module_state, module_analyzed_side_effect_free,
-  module_declared_side_effect_free, module_update_hash, utils::SourceSizeCache,
+  ConcatenationBailout, ConnectionState, Context, DependenciesBlock, DependenciesBlockData,
+  FactoryMetaStore, GenerateContext, GeneratorOptions, ImportPhase, LibIdentOptions, Module,
+  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType,
+  NeedBuildContext, OptimizationBailoutItem, OutputOptions, ParseContext, ParseResult,
+  ParserAndGenerator, ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext,
+  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SnapshotValidationResult, SourceType,
+  ValueCacheVersions, cache::FileSystemInfo, contextify, contextify_source_map,
+  contextify_source_url, diagnostics::ModuleBuildError, get_context, impl_module_state,
+  module_analyzed_side_effect_free, module_declared_side_effect_free, module_update_hash,
+  utils::SourceSizeCache,
 };
 
 #[derive(Debug, Clone)]
@@ -114,8 +111,6 @@ pub struct NormalModule {
   /// enable/disable extracting source map
   extract_source_map: Option<bool>,
 
-  #[allow(unused)]
-  debug_id: usize,
   cached_source_sizes: SourceSizeCache,
 
   factory_meta: FactoryMetaStore,
@@ -123,8 +118,6 @@ pub struct NormalModule {
   /// A seal-stage override, excluded from reusable build state.
   asset_filename_override: std::sync::RwLock<Option<crate::Filename>>,
 }
-
-static DEBUG_ID: AtomicUsize = AtomicUsize::new(1);
 
 impl NormalModule {
   fn create_id<'request>(
@@ -193,7 +186,6 @@ impl NormalModule {
       resource_data,
       loaders,
       loader_metadata,
-      debug_id: DEBUG_ID.fetch_add(1, Ordering::Relaxed),
       extract_source_map,
 
       cached_source_sizes: SourceSizeCache::default(),
@@ -459,8 +451,7 @@ impl Module for NormalModule {
 
     let fs = build_context.fs.clone();
     let (loader_result, err) = run_loaders(
-      self.loaders.clone(),
-      self.loader_metadata.clone(),
+      create_loader_items(&self.loaders, self.loader_metadata.as_ref()),
       self.resource_data.clone(),
       Some(plugin),
       RunnerContext {
@@ -506,8 +497,12 @@ impl Module for NormalModule {
       return Ok(BoxModule::new(self));
     }
 
-    let generator_options = self.get_generator_options(&build_context.compiler_options.module);
-    let is_binary = generator_options
+    let rule_options = build_context
+      .compiler_options
+      .module
+      .get_rule_options(&self.effect_indices, self.module_type);
+    let is_binary = rule_options
+      .generator
       .as_deref()
       .and_then(|g| match g {
         GeneratorOptions::Asset(g) => g.binary,
@@ -539,7 +534,6 @@ impl Module for NormalModule {
       return Ok(BoxModule::new(self));
     }
 
-    let parser_options = self.get_parser_options(&build_context.compiler_options.module);
     let factory_meta = self.factory_meta.get();
     let build_result = self.build_result.get_mut();
     let (
@@ -558,8 +552,8 @@ impl Module for NormalModule {
         source: source.clone(),
         module_context: &self.context,
         module_identifier: self.id,
-        module_parser_options: parser_options.as_deref(),
-        module_generator_options: generator_options.as_deref(),
+        module_parser_options: rule_options.parser.as_deref(),
+        module_generator_options: rule_options.generator.as_deref(),
         module_type: &self.module_type,
         module_layer: self.layer.as_ref(),
         module_user_request: self
@@ -671,8 +665,10 @@ impl Module for NormalModule {
     }
 
     let module_graph = compilation.get_module_graph();
-    let parser_options = self.get_parser_options(&compilation.options.module);
-    let generator_options = self.get_generator_options(&compilation.options.module);
+    let rule_options = compilation
+      .options
+      .module
+      .get_rule_options(&self.effect_indices, self.module_type);
     for source_type in self.source_types(module_graph) {
       let in_concatenation = concatenation_scope.is_some();
       let generation_result = self
@@ -685,8 +681,8 @@ impl Module for NormalModule {
             runtime_template,
             data: code_generation_result.data_mut(),
             requested_source_type: *source_type,
-            module_parser_options: parser_options.as_deref(),
-            module_generator_options: generator_options.as_deref(),
+            module_parser_options: rule_options.parser.as_deref(),
+            module_generator_options: rule_options.generator.as_deref(),
             runtime: *runtime,
             concatenation_scope: concatenation_scope.as_mut(),
           },
@@ -812,7 +808,7 @@ impl Module for NormalModule {
     &self,
     mg: &ModuleGraph,
     cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     self
       .parser_and_generator
       .get_concatenation_bailout_reason(self, mg, cg)

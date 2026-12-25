@@ -4,7 +4,7 @@ mod parser;
 mod source_builder;
 mod walker;
 
-use std::{borrow::Cow, sync::LazyLock};
+use std::sync::LazyLock;
 
 use regex::Regex;
 use rspack_cacheable::{
@@ -13,10 +13,10 @@ use rspack_cacheable::{
 };
 use rspack_core::{
   BuildInfo, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, CodeGenerationDataItem,
-  Compilation, CssAutoOrModuleParserOptions, CssBuildInfo, CssExportType, DependencyType,
-  ExportsInfoArtifact, GenerateContext, GeneratorOptions, Module, ModuleGraph, ModuleIdentifier,
-  NO_SOURCE_TYPE_LIST, NormalModule, ParseContext, ParseResult, ParserAndGenerator, ParserOptions,
-  RuntimeSpec, SourceType, UsageState,
+  Compilation, ConcatenationBailout, CssAutoOrModuleParserOptions, CssBuildInfo, CssExportType,
+  DependencyType, ExportsInfoArtifact, GenerateContext, GeneratorOptions, Module, ModuleGraph,
+  ModuleIdentifier, NO_SOURCE_TYPE_LIST, NormalModule, ParseContext, ParseResult,
+  ParserAndGenerator, ParserOptions, RuntimeSpec, SourceType, UsageState,
   rspack_sources::{BoxSource, Source},
 };
 use rspack_error::{Result, TWithDiagnosticArray};
@@ -292,15 +292,15 @@ impl ParserAndGenerator for CssParserAndGenerator {
     module: &dyn rspack_core::Module,
     mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     if !self.es_module {
-      return Some("Module is not an ECMAScript module".into());
+      return Some(ConcatenationBailout::NotEsModule);
     }
 
     let build_info = module.build_info();
     let export_type = self.effective_export_type(build_info);
     if !self.exports_only && export_type.is_none() {
-      return Some("CSS module is not configured with exportsOnly or exportType".into());
+      return Some(ConcatenationBailout::CssMissingExportConfig);
     }
 
     if export_type == Some(CssExportType::Style)
@@ -309,14 +309,14 @@ impl ParserAndGenerator for CssParserAndGenerator {
         .as_deref()
         .is_some_and(|css_build_info| css_build_info.has_render_conditions())
     {
-      return Some("Conditional CSS style exports cannot be concatenated".into());
+      return Some(ConcatenationBailout::ConditionalCssStyle);
     }
 
     if !self
       .source_types(module, mg)
       .contains(&SourceType::JavaScript)
     {
-      return Some("Module has no JavaScript source".into());
+      return Some(ConcatenationBailout::NoJavaScriptSource);
     }
 
     None

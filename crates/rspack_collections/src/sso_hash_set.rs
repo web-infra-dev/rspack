@@ -119,6 +119,14 @@ impl<T: Eq + Hash> SsoHashSet<T> {
     }
   }
 
+  /// Reuse the backing table if the set has already outgrown inline storage.
+  pub fn into_hash_set(self) -> FxHashSet<T> {
+    match self.0 {
+      Storage::Inline(values) => values.into_iter().collect(),
+      Storage::Heap(values) => values,
+    }
+  }
+
   pub fn is_subset(&self, other: &Self) -> bool {
     self.len() <= other.len() && self.iter().all(|value| other.contains(value))
   }

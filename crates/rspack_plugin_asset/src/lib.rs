@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use asset_exports_dependency::AssetExportsDependency;
 use rayon::prelude::*;
 use rspack_core::{
@@ -8,10 +6,10 @@ use rspack_core::{
   ChunkGraph, ChunkUkey, CodeGenerationDataAssetInfo, CodeGenerationDataFilename,
   CodeGenerationDataPreservedAssetImport, CodeGenerationDataUrl,
   CodeGenerationPublicPathAutoReplace, Compilation, CompilationRenderManifest, CompilerOptions,
-  DependencyType, Filename, GenerateContext, GeneratorOptions, JavascriptParserUrl,
-  ManifestAssetType, Module, ModuleArgument, ModuleGraph, NAMESPACE_OBJECT_EXPORT, NormalModule,
-  ParseContext, ParserAndGenerator, ParserOptions, PathData, Plugin, PublicPath,
-  RenderManifestEntry, ResourceData, RuntimeGlobals, RuntimeSpec, SourceType,
+  ConcatenationBailout, DependencyType, Filename, GenerateContext, GeneratorOptions,
+  JavascriptParserUrl, ManifestAssetType, Module, ModuleArgument, ModuleGraph,
+  NAMESPACE_OBJECT_EXPORT, NormalModule, ParseContext, ParserAndGenerator, ParserOptions, PathData,
+  Plugin, PublicPath, RenderManifestEntry, ResourceData, RuntimeGlobals, RuntimeSpec, SourceType,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, error};
@@ -625,12 +623,13 @@ impl ParserAndGenerator for AssetParserAndGenerator {
               original_filename
             )))
           } else {
-            Some(format!(
-              r#"{} + "{}""#,
+            Some(concat_string!(
               generate_context
                 .runtime_template
                 .render_runtime_globals(&RuntimeGlobals::PUBLIC_PATH),
-              original_filename
+              " + \"",
+              original_filename,
+              "\""
             ))
           };
 
@@ -731,8 +730,13 @@ impl ParserAndGenerator for AssetParserAndGenerator {
           let supports_const = compilation.options.output.environment.supports_const();
           let declaration_kind = if supports_const { "const" } else { "var" };
           Ok(
-            RawStringSource::from(format!(
-              r#"{declaration_kind} {NAMESPACE_OBJECT_EXPORT} = {exported_content};"#
+            RawStringSource::from(concat_string!(
+              declaration_kind,
+              " ",
+              NAMESPACE_OBJECT_EXPORT,
+              " = ",
+              exported_content,
+              ";"
             ))
             .boxed(),
           )
@@ -801,7 +805,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
     _module: &dyn rspack_core::Module,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     None
   }
 

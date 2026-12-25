@@ -4,18 +4,32 @@ use std::sync::Arc;
 use itertools::Itertools;
 use rspack_collections::{IdentifierIndexSet, IdentifierMap, IdentifierSet};
 use rspack_core::{
-  ChunkUkey, Compilation, DependenciesBlock, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
-  OptimizationBailoutItem, OptimizationBailoutReason, RuntimeSpec,
-  concatenated_module::is_esm_dep_like, get_cached_readable_identifier,
+  ChunkUkey, Compilation, ConcatenationBailout, DependenciesBlock, ModuleGraph,
+  ModuleGraphConnection, ModuleIdentifier, OptimizationBailoutItem, OptimizationBailoutReason,
+  RuntimeSpec, concatenated_module::is_esm_dep_like, get_cached_readable_identifier,
 };
 use rspack_util::sort::SortExt;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::{
-  ConcatConfiguration, InnerBailout, InnerBailouts, Node, filter_map_batches, for_each_batch,
-  module_runtime,
-};
+use super::{ConcatConfiguration, Node, filter_map_batches, for_each_batch, module_runtime};
+
+// Candidate reasons stay on the original module. A dynamic export surface
+// only blocks the root role. An entry or deferred reason can follow it.
+fn inner_bailout(graph: &ModuleGraph, id: ModuleIdentifier) -> Option<&ConcatenationBailout> {
+  graph
+    .get_optimization_bailout(&id)
+    .iter()
+    .rev()
+    .find_map(|item| match item {
+      OptimizationBailoutItem::Concatenation { reason, .. }
+        if !matches!(reason, ConcatenationBailout::DynamicExports(_)) =>
+      {
+        Some(reason)
+      }
+      _ => None,
+    })
+}
 
 struct UngroupedRootImports {
   root: ModuleIdentifier,
@@ -28,7 +42,6 @@ struct UngroupedRootImports {
 #[derive(Debug, Default)]
 struct ModuleBailoutInfo {
   chunks: SmallVec<[ChunkUkey; 1]>,
-  reason: Option<Arc<InnerBailout>>,
   incoming: Vec<IncomingReference>,
 }
 
@@ -57,19 +70,13 @@ struct RootBailout {
 pub(super) fn record_bailouts(
   compilation: &mut Compilation,
   nodes: &[Node],
-  reasons: &InnerBailouts,
   groups: &[ConcatConfiguration],
 ) {
   let roots = collect_ungrouped_root_imports(compilation, nodes);
   if roots.is_empty() {
     return;
   }
-  let snapshot = Arc::new(BailoutSnapshot::capture(
-    compilation,
-    &roots,
-    reasons,
-    groups,
-  ));
+  let snapshot = Arc::new(BailoutSnapshot::capture(compilation, &roots, groups));
   let mg = compilation.get_module_graph_mut();
   for UngroupedRootImports {
     root,
@@ -157,7 +164,6 @@ impl BailoutSnapshot {
   fn capture(
     compilation: &Compilation,
     roots: &[UngroupedRootImports],
-    reasons: &InnerBailouts,
     groups: &[ConcatConfiguration],
   ) -> Self {
     let artifact = &compilation.build_chunk_graph_artifact;
@@ -174,7 +180,7 @@ impl BailoutSnapshot {
         .collect();
       for_each_batch(&mut facts, 4, |_, rows| {
         for (id, info, origins) in rows {
-          *info = ModuleBailoutInfo::capture(compilation, *id, target, reasons, origins);
+          *info = ModuleBailoutInfo::capture(compilation, *id, target, origins);
         }
       });
       facts
@@ -233,16 +239,12 @@ impl ModuleBailoutInfo {
     compilation: &Compilation,
     id: ModuleIdentifier,
     target: bool,
-    reasons: &InnerBailouts,
     origins: &mut Vec<ModuleIdentifier>,
   ) -> Self {
     let mg = compilation.get_module_graph();
     let artifact = &compilation.build_chunk_graph_artifact;
     let cg = &artifact.chunk_graph;
-    let mut info = ModuleBailoutInfo {
-      reason: reasons.get(&id).map(Arc::clone),
-      ..Default::default()
-    };
+    let mut info = ModuleBailoutInfo::default();
     let Some(chunks) = cg
       .try_get_module_chunks(&id)
       .filter(|chunks| !chunks.is_empty())
@@ -250,7 +252,7 @@ impl ModuleBailoutInfo {
       return info;
     };
     info.chunks.extend(chunks.iter().copied());
-    if info.reason.is_some() {
+    if inner_bailout(mg, id).is_some() {
       return info;
     }
     let runtime = module_runtime(compilation, id);
@@ -270,7 +272,7 @@ impl ModuleBailoutInfo {
       let origin = edge.original_module_identifier;
       let dep = mg.dependency_by_id(&edge.dependency_id);
       let unsupported = (!is_esm_dep_like(dep)).then(|| dep.dependency_type().as_str());
-      if !target && unsupported.is_none() && !origin.is_some_and(|k| reasons.contains_key(&k)) {
+      if !target && unsupported.is_none() && origin.and_then(|k| inner_bailout(mg, k)).is_none() {
         return None;
       }
       if runtime.is_empty() || origin.is_some_and(|mid| cg.get_number_of_module_chunks(mid) == 0) {
@@ -398,8 +400,8 @@ impl OptimizationBailoutReason for RootBailout {
   ) -> String {
     let prefix = format!("ModuleConcatenation bailout: Cannot concat with {module}");
     let info = &self.snapshot.facts[&module];
-    if let Some(reason) = &info.reason {
-      return format!("{prefix}: {}", reason.message);
+    if let Some(reason) = inner_bailout(graph, module) {
+      return format!("{prefix}: {}", reason.detail(module, compilation));
     }
     let root = &self.snapshot.facts[&self.root];
     let readable = |id| {
@@ -488,7 +490,7 @@ impl OptimizationBailoutReason for RootBailout {
       );
     }
     self
-      .importer_reason(module, others, &prefix, readable)
+      .importer_reason(module, others, &prefix, readable, compilation)
       .unwrap_or(prefix)
   }
 }
@@ -499,7 +501,8 @@ impl RootBailout {
     module: ModuleIdentifier,
     others: IdentifierSet,
     prefix: &str,
-    readable: impl Fn(ModuleIdentifier) -> String,
+    readable: impl Fn(ModuleIdentifier) -> Arc<str>,
+    compilation: &Compilation,
   ) -> Option<String> {
     // Direct importers can themselves be ungrouped targets. Follow their
     // captured incoming edges as well, visiting a cycle only once.
@@ -511,10 +514,10 @@ impl RootBailout {
       next += 1;
       let id = self.snapshot.importer_roots.get(&id).copied().unwrap_or(id);
       let fact = &self.snapshot.facts[&id];
-      if let Some(reason) = &fact.reason {
+      if let Some(reason) = inner_bailout(compilation.get_module_graph(), id) {
         return Some(format!(
-          "{prefix} because of {}: {}",
-          reason.module, reason.message
+          "{prefix} because of {id}: {}",
+          reason.detail(id, compilation)
         ));
       }
       let mut syntax: IdentifierMap<Vec<&'static str>> = IdentifierMap::default();

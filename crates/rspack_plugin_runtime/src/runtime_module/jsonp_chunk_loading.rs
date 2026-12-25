@@ -7,6 +7,7 @@ use rspack_core::{
   runtime_module_template,
 };
 use rspack_plugin_javascript::impl_plugin_for_js_plugin::chunk_has_js;
+use rspack_util::concat_string;
 
 use super::utils::{get_initial_chunk_ids, javascript_hmr_runtime_data, stringify_chunks};
 use crate::{
@@ -262,7 +263,7 @@ impl RuntimeModule for JsonpChunkLoadingRuntimeModule {
         "_with_hmr_manifest": with_hmr_manifest,
         "_with_on_chunk_load": with_on_chunk_load,
         "_with_callback": with_callback,
-        "_chunk_loading_global_expr": format!(r#"{global_object}["{chunk_loading_global}"]"#),
+        "_chunk_loading_global_expr": concat_string!(global_object, "[\"", chunk_loading_global, "\"]"),
         "_global_object": global_object,
         "_hot_update_global": rspack_util::json_stringify_str(&output.hot_update_global),
       })),

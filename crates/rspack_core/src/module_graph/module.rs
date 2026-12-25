@@ -4,12 +4,13 @@ use rspack_cacheable::{
   cacheable,
   with::{AsPreset, Unsupported},
 };
+use rspack_util::concat_string;
 use rustc_hash::FxHashSet;
 use smol_str::SmolStr;
 
 use crate::{
-  Compilation, DependencyId, DependencyLocation, ModuleGraph, ModuleGraphConnectionId,
-  ModuleIdentifier, ModuleIssuer,
+  Compilation, ConcatenationBailout, DependencyId, DependencyLocation, ModuleGraph,
+  ModuleGraphConnectionId, ModuleIdentifier, ModuleIssuer,
 };
 
 /// A compilation-specific diagnostic produced during seal, outside the module build cache.
@@ -37,12 +38,21 @@ pub enum OptimizationBailoutItem {
     #[cacheable(with=Unsupported)]
     reason: Arc<dyn OptimizationBailoutReason>,
   },
+  Concatenation {
+    module: ModuleIdentifier,
+    #[cacheable(with=Unsupported)]
+    reason: ConcatenationBailout,
+  },
 }
 
 impl OptimizationBailoutItem {
   pub fn message(&self, graph: &ModuleGraph, compilation: &Compilation) -> Cow<'_, str> {
     match self {
       Self::Message(message) => Cow::Borrowed(message),
+      Self::Concatenation { module, reason } => Cow::Owned(concat_string!(
+        "ModuleConcatenation bailout: ",
+        reason.detail(*module, compilation)
+      )),
       Self::Deferred { module, reason } => Cow::Owned(reason.message(*module, graph, compilation)),
       Self::SideEffects {
         node_type,

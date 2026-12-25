@@ -5,19 +5,18 @@ mod apply;
 mod bailout;
 mod topological;
 
-use std::{borrow::Cow, sync::Arc};
+use std::borrow::Cow;
 
-use rspack_collections::{IdentifierIndexSet, IdentifierMap, IdentifierSet, SsoHashSet};
+use rspack_collections::{IdentifierIndexSet, IdentifierSet, SsoHashSet};
 use rspack_core::{
-  ChunkUkey, Compilation, CompilationOptimizeChunkModules, ConstDependency, Dependency,
-  DependencyId, DependencyType, ExportInfoData, ExportMode, ExportProvided, ExportsInfoArtifact,
-  GetTargetResult, ImportPhase, Logger, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  NormalModule, OptimizationBailoutItem, Plugin, RuntimeSpec, SideEffectsStateArtifact, get_target,
-  incremental::IncrementalPasses,
+  ChunkUkey, Compilation, CompilationOptimizeChunkModules, ConcatenationBailout, ConstDependency,
+  Dependency, DependencyId, DependencyType, ExportInfoData, ExportMode, ExportProvided,
+  ExportsInfoArtifact, GetTargetResult, ImportPhase, Logger, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleIdentifier, NormalModule, OptimizationBailoutItem, Plugin, RuntimeSpec,
+  SideEffectsStateArtifact, get_target, incremental::IncrementalPasses,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::concat_string;
 use rustc_hash::FxHashSet as HashSet;
 
 use crate::{
@@ -48,12 +47,7 @@ impl ModuleConcatenationPlugin {
     logger.time_end(start);
 
     let start = logger.time("record concatenation bailouts");
-    bailout::record_bailouts(
-      compilation,
-      &candidates.nodes,
-      &candidates.inner_bailouts,
-      &groups,
-    );
+    bailout::record_bailouts(compilation, &candidates.nodes, &groups);
     logger.time_end(start);
     drop(candidates);
 
@@ -203,18 +197,9 @@ fn module_runtime(compilation: &Compilation, id: ModuleIdentifier) -> Cow<'_, Ru
   Cow::Owned(RuntimeSpec::from_runtimes(runtimes()))
 }
 
-#[derive(Debug)]
-struct InnerBailout {
-  module: ModuleIdentifier,
-  message: Cow<'static, str>,
-}
-
-type InnerBailouts = IdentifierMap<Arc<InnerBailout>>;
-
 struct CandidateSelection {
   nodes: Vec<Node>,
   empty_star_exports: HashSet<DependencyId>,
-  inner_bailouts: InnerBailouts,
 }
 
 /// A root exposes the group's exports. An inner module gives up its own
@@ -235,7 +220,32 @@ struct Node {
 
 struct CandidateCheck {
   node: Node,
-  reasons: Vec<Cow<'static, str>>,
+  reason: Option<ConcatenationBailout>,
+  entry: bool,
+  deferred: bool,
+}
+
+impl CandidateCheck {
+  fn record_bailouts(self, graph: &mut ModuleGraph) {
+    let module = self.node.id;
+    let count =
+      usize::from(self.reason.is_some()) + usize::from(self.entry) + usize::from(self.deferred);
+    if count == 0 {
+      return;
+    }
+    let bailouts = graph.get_optimization_bailout_mut(&module);
+    bailouts.reserve_exact(count);
+    let mut add = |reason| bailouts.push(OptimizationBailoutItem::Concatenation { module, reason });
+    if let Some(reason) = self.reason {
+      add(reason);
+    }
+    if self.entry {
+      add(ConcatenationBailout::Entry);
+    }
+    if self.deferred {
+      add(ConcatenationBailout::Deferred);
+    }
+  }
 }
 
 fn select_candidates(compilation: &mut Compilation) -> CandidateSelection {
@@ -265,50 +275,22 @@ fn select_candidates(compilation: &mut Compilation) -> CandidateSelection {
     modules[range]
       .iter()
       .map(|&(id, pre_order_index)| {
-        let CandidateCheck { node, mut reasons } = check_eligibility(
+        let check = check_eligibility(
           compilation,
           id,
           safe_unknown_empty_commonjs_modules.contains(&id),
           &empty_star_exports,
         );
-        let messages = reasons
-          .iter()
-          .map(|r| {
-            OptimizationBailoutItem::Message(concat_string!("ModuleConcatenation bailout: ", r))
-          })
-          .collect::<Vec<_>>();
-        let reason = if node.can_be_inner {
-          None
-        } else {
-          reasons.pop().map(|message| {
-            Arc::new(InnerBailout {
-              module: id,
-              message,
-            })
-          })
-        };
-        (node, pre_order_index, messages, reason)
+        (check, pre_order_index)
       })
       .collect()
   });
 
-  // Build messages in parallel and transfer each vector into the graph only once.
   let module_graph = compilation.get_module_graph_mut();
   let mut candidates = Vec::with_capacity(modules.len());
-  let mut inner_bailouts =
-    InnerBailouts::with_capacity_and_hasher(modules.len() / 4, Default::default());
-  for (node, pre_order_index, messages, reason) in results.into_iter().flatten() {
-    if !messages.is_empty() {
-      let bailouts = module_graph.get_optimization_bailout_mut(&node.id);
-      if bailouts.is_empty() {
-        *bailouts = messages;
-      } else {
-        bailouts.extend(messages);
-      }
-      if let Some(reason) = reason {
-        inner_bailouts.insert(node.id, reason);
-      }
-    }
+  for (check, pre_order_index) in results.into_iter().flatten() {
+    let node = check.node;
+    check.record_bailouts(module_graph);
     if node.can_be_root || node.can_be_inner {
       candidates.push((node, pre_order_index));
     }
@@ -317,7 +299,6 @@ fn select_candidates(compilation: &mut Compilation) -> CandidateSelection {
   CandidateSelection {
     nodes: order_candidates(candidates),
     empty_star_exports,
-    inner_bailouts,
   }
 }
 
@@ -351,23 +332,17 @@ fn check_eligibility(
 ) -> CandidateCheck {
   let mut node = Node {
     id: module_identifier,
-    can_be_root: !empty_commonjs,
-    can_be_inner: true,
+    can_be_root: false,
+    can_be_inner: false,
     may_need_scopes: false,
     grouped: false,
     exports_known: false,
   };
-  let mut reasons = Vec::new();
   let reject = |reason| CandidateCheck {
-    node: Node {
-      id: module_identifier,
-      can_be_root: false,
-      can_be_inner: false,
-      may_need_scopes: false,
-      grouped: false,
-      exports_known: false,
-    },
-    reasons: vec![reason],
+    node,
+    reason: Some(reason),
+    entry: false,
+    deferred: false,
   };
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let module_graph = compilation.get_module_graph();
@@ -384,36 +359,56 @@ fn check_eligibility(
     }) {
     generator.concatenation_bailout_reason(module.as_ref(), true)
   } else {
-    module.get_concatenation_bailout_reason(
-      module_graph,
-      &compilation.build_chunk_graph_artifact.chunk_graph,
-    )
+    module.get_concatenation_bailout_reason(module_graph, chunk_graph)
   };
 
   if let Some(reason) = bailout {
     return reject(reason);
   }
   if ModuleGraph::is_async(&compilation.async_modules_artifact, &module_identifier) {
-    return reject("Module is async".into());
+    return reject(ConcatenationBailout::Async);
   }
   if !module.build_info().strict {
-    return reject("Module is not in strict mode".into());
+    return reject(ConcatenationBailout::NotStrict);
   }
   let Some(chunks) = chunk_graph
     .try_get_module_chunks(&module_identifier)
     .filter(|chunks| !chunks.is_empty())
   else {
-    return reject("Module is not in any chunk".into());
+    return reject(ConcatenationBailout::NoChunks);
   };
 
-  match check_exports(compilation, module_identifier, empty_star_exports) {
-    ExportSurface::Unresolved(reason) => return reject(reason.into()),
-    ExportSurface::Dynamic(reason) => {
-      node.can_be_root = false;
-      reasons.push(reason.into());
+  let exports_info = compilation
+    .exports_info_artifact
+    .get_exports_info_data(&module_identifier);
+  let mut unresolved = Vec::new();
+  let mut dynamic = Vec::new();
+  // A missing star export of a validated empty target is omitted by code generation.
+  for export_info in exports_info.get_relevant_exports(None) {
+    if export_info.is_reexport()
+      && !matches!(
+        get_target(
+          export_info,
+          module_graph,
+          &compilation.exports_info_artifact,
+          &|_| true,
+        ),
+        Some(GetTargetResult::Target(_))
+      )
+      && !is_export_info_from_dependencies(export_info, empty_star_exports)
+    {
+      unresolved.push(export_info.id());
+    } else if unresolved.is_empty()
+      && !matches!(export_info.provided(), Some(ExportProvided::Provided))
+      && !is_export_info_from_dependencies(export_info, empty_star_exports)
+    {
+      dynamic.push(export_info.id());
     }
-    ExportSurface::Static => {}
   }
+  if !unresolved.is_empty() {
+    return reject(ConcatenationBailout::UnresolvedReexports(unresolved));
+  }
+  node.can_be_root = !empty_commonjs && dynamic.is_empty();
   // Check for independent copies while the chunk set is already available.
   // If one chunk covers every runtime, all copies must agree on one owner.
   if chunks.len() > 1 {
@@ -429,102 +424,21 @@ fn check_eligibility(
     node.may_need_scopes = keys.any(|key| !runtime(key).is_subset(first));
   }
   node.exports_known = matches!(
-    compilation
-      .exports_info_artifact
-      .get_exports_info_data(&module_identifier)
-      .other_exports_info()
-      .provided(),
+    exports_info.other_exports_info().provided(),
     Some(ExportProvided::NotProvided)
   );
-  if chunk_graph.is_entry_module(&module_identifier) {
-    node.can_be_inner = false;
-    reasons.push("Module is an entry point".into());
-  }
-
-  if compilation.options.experiments.defer_import
+  let entry = chunk_graph.is_entry_module(&module_identifier);
+  let deferred = compilation.options.experiments.defer_import
     && module_graph.is_deferred(
       &compilation.imported_by_defer_modules_artifact,
       &module_identifier,
-    )
-  {
-    reasons.push("Module is deferred".into());
-    node.can_be_inner = false;
-  }
-
-  CandidateCheck { node, reasons }
-}
-
-// Dynamic exports prevent a module from being a root. An unresolved
-// re-export also prevents the module from becoming an inner member.
-enum ExportSurface {
-  Static,
-  Dynamic(String),
-  Unresolved(String),
-}
-
-fn check_exports(
-  compilation: &Compilation,
-  module_identifier: ModuleIdentifier,
-  empty_star_exports: &HashSet<DependencyId>,
-) -> ExportSurface {
-  let module_graph = compilation.get_module_graph();
-  let exports_info = compilation
-    .exports_info_artifact
-    .get_exports_info_data(&module_identifier);
-  let relevant_exports = exports_info.get_relevant_exports(None);
-  let mut unknown_exports = None;
-  let mut unknown_provided_exports = None;
-  for export_info in relevant_exports {
-    if export_info.is_reexport()
-      && !matches!(
-        get_target(
-          export_info,
-          module_graph,
-          &compilation.exports_info_artifact,
-          &|_| true,
-        ),
-        Some(GetTargetResult::Target(_))
-      )
-      && !is_export_info_from_dependencies(export_info, empty_star_exports)
-    {
-      unknown_exports.get_or_insert_with(Vec::new).push({
-        let name = export_info
-          .name()
-          .map_or_else(|| "other exports".to_string(), |name| name.to_string());
-        format!("{} : {}", name, export_info.get_used_info())
-      });
-    }
-    // Code generation omits missing star exports from the validated empty targets.
-    // Other unknown exports still need runtime checks and cannot provide a root surface.
-    if !matches!(export_info.provided(), Some(ExportProvided::Provided))
-      && !is_export_info_from_dependencies(export_info, empty_star_exports)
-    {
-      unknown_provided_exports.get_or_insert_with(Vec::new).push({
-        let name = export_info
-          .name()
-          .map_or_else(|| "other exports".to_string(), |name| name.to_string());
-        format!(
-          "{} : {} and {}",
-          name,
-          export_info.get_provided_info(),
-          export_info.get_used_info(),
-        )
-      });
-    }
-  }
-
-  if let Some(exports) = unknown_exports {
-    ExportSurface::Unresolved(format!(
-      "Reexports in this module do not have a static target ({})",
-      exports.join(", ")
-    ))
-  } else if let Some(exports) = unknown_provided_exports {
-    ExportSurface::Dynamic(format!(
-      "List of module exports is dynamic ({})",
-      exports.join(", ")
-    ))
-  } else {
-    ExportSurface::Static
+    );
+  node.can_be_inner = !entry && !deferred;
+  CandidateCheck {
+    node,
+    reason: (!dynamic.is_empty()).then_some(ConcatenationBailout::DynamicExports(dynamic)),
+    entry,
+    deferred,
   }
 }
 

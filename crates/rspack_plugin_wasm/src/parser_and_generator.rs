@@ -1,13 +1,11 @@
-use std::borrow::Cow;
-
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::IdentifierIndexMap;
 use rspack_core::{
   AssetInfo, BoxDependency, BuildMetaExportsType, ChunkGraph, CodeGenerationDataItem,
-  DependenciesBlock, Dependency, DependencyId, DependencyType, ExportsArgument, GenerateContext,
-  ImportPhase, Module, ModuleArgument, ModuleDependency, ModuleGraph, ModuleInitFragments,
-  ParseContext, ParseResult, ParserAndGenerator, PathData, RuntimeGlobals, SourceType,
-  StaticExportsDependency, StaticExportsSpec,
+  ConcatenationBailout, DependenciesBlock, Dependency, DependencyId, DependencyType,
+  ExportsArgument, GenerateContext, ImportPhase, Module, ModuleArgument, ModuleDependency,
+  ModuleGraph, ModuleInitFragments, ParseContext, ParseResult, ParserAndGenerator, PathData,
+  RuntimeGlobals, SourceType, StaticExportsDependency, StaticExportsSpec,
   rspack_sources::{BoxSource, RawStringSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, TWithDiagnosticArray};
@@ -383,7 +381,7 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
     _module: &dyn Module,
     _mg: &rspack_core::ModuleGraph,
     _cg: &rspack_core::ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
-    Some("Module Concatenation is not implemented for AsyncWasmParserAndGenerator".into())
+  ) -> Option<ConcatenationBailout> {
+    Some(ConcatenationBailout::AsyncWasm)
   }
 }

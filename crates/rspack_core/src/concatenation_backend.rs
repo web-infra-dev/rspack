@@ -472,7 +472,7 @@ impl ConcatenationNameAllocator {
     let Some(analysis) = &module_info.analysis else {
       return;
     };
-    for symbol in analysis.binding_to_ref.values() {
+    for symbol in analysis.symbol_groups() {
       let name = &symbol.name;
       let internal_name = if self.contains(name) {
         self.find_new_name(
@@ -706,18 +706,20 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
         shorthand: has_shorthand && shorthand.contains(&node),
       }));
     let references = start..analysis.references.len();
-    analysis
-      .binding_to_ref
-      .insert(entry.id, ConcatenatedModuleSymbol { name, references });
+    analysis.symbols.push(ConcatenatedModuleSymbol {
+      id: entry.id,
+      name,
+      references,
+    });
   }
   // SymbolId breaks ties in original insertion order without allocating cached sort keys.
   let references = &analysis.references;
-  analysis.binding_to_ref.sort_unstable_by_key(|&id, symbol| {
+  analysis.symbols.sort_unstable_by_key(|symbol| {
     (
       references[symbol.references.clone()]
         .first()
         .map(|ident| ident.span.start),
-      id,
+      symbol.id,
     )
   });
   for entry in semantic.iter_references() {
@@ -891,7 +893,7 @@ impl<'a> ConcatenationContext<'a> {
 
         if let ModuleInfo::Concatenated(info) = info {
           if let Some(analysis) = &info.analysis {
-            for symbol in analysis.binding_to_ref.values() {
+            for symbol in analysis.symbol_groups() {
               names
                 .escaped_names
                 .entry(symbol.name.clone())
@@ -948,7 +950,7 @@ impl<'a> ConcatenationContext<'a> {
     }
   }
 
-  pub fn readable_identifier(&self, module: &ModuleIdentifier) -> String {
+  pub fn readable_identifier(&self, module: &ModuleIdentifier) -> Arc<str> {
     get_cached_readable_identifier(
       module,
       self.module_graph,

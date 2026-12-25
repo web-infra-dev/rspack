@@ -11,9 +11,9 @@ use rspack_core::{
   DependencyTemplate, DependencyTemplateType, DependencyType, EmittedImport, ExportProvided,
   ExportsInfoArtifact, ExportsType, ForwardId, ImportAttributes, ImportPhase, InitFragmentExt,
   InitFragmentKey, InitFragmentStage, LazyRole, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleIdentifier, ProvidedExports, ReferencedExport,
-  ResourceIdentifier, RuntimeCondition, RuntimeSpec, SideEffectsStateArtifact, SourceType,
-  TemplateContext, TemplateReplaceSource, TypeReexportPresenceMode, filter_runtime,
+  ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleRef, ProvidedExports,
+  ReferencedExport, ResourceIdentifier, RuntimeCondition, RuntimeSpec, SideEffectsStateArtifact,
+  SourceType, TemplateContext, TemplateReplaceSource, TypeReexportPresenceMode, filter_runtime,
   merge_runtime_condition_non_false,
 };
 use rspack_error::{Diagnostic, Error, Severity};
@@ -78,6 +78,47 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
   import_var: Option<&str>,
   code_generatable_context: &mut TemplateContext,
 ) {
+  let compilation = code_generatable_context.compilation;
+  let module_graph = compilation.get_module_graph();
+  let module_graph_cache = &compilation.module_graph_cache_artifact;
+  let connection = module_graph.connection_by_dependency_id(module_dependency.id());
+  if let Some(con) = connection
+    && !con.is_target_active(
+      module_graph,
+      code_generatable_context.runtime,
+      module_graph_cache,
+      &compilation
+        .build_module_graph_artifact
+        .side_effects_state_artifact,
+      &compilation.exports_info_artifact,
+    )
+  {
+    return;
+  }
+
+  let target_module =
+    connection.and_then(|con| module_graph.module_by_identifier(con.module_identifier()));
+  apply_active_esm_import(
+    module_dependency,
+    source_order,
+    phase,
+    import_var,
+    connection,
+    target_module,
+    code_generatable_context,
+  );
+}
+
+/// Import specifiers already checked the connection while rendering the reference.
+pub(super) fn apply_active_esm_import<T: ModuleDependency>(
+  module_dependency: &T,
+  source_order: i32,
+  phase: ImportPhase,
+  import_var: Option<&str>,
+  connection: Option<&ModuleGraphConnection>,
+  target_module: Option<&ModuleRef>,
+  code_generatable_context: &mut TemplateContext,
+) {
   let TemplateContext {
     compilation,
     emitted_imports,
@@ -87,29 +128,8 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
     runtime_template,
     ..
   } = code_generatable_context;
-  // Only available when module factorization is successful.
   let module_graph = compilation.get_module_graph();
   let module_graph_cache = &compilation.module_graph_cache_artifact;
-  let connection = module_graph.connection_by_dependency_id(module_dependency.id());
-  let is_target_active = if let Some(con) = connection {
-    con.is_target_active(
-      module_graph,
-      *runtime,
-      module_graph_cache,
-      &compilation
-        .build_module_graph_artifact
-        .side_effects_state_artifact,
-      &compilation.exports_info_artifact,
-    )
-  } else {
-    true
-  };
-  // Bailout only if the module does exist and not active.
-  if !is_target_active {
-    return;
-  }
-
-  let target_module = module_graph.get_module_by_dependency_id(module_dependency.id());
   let weak = module_dependency.weak() || module_graph.is_lazy_dependency(module_dependency.id());
   if weak {
     // lazy
