@@ -379,7 +379,7 @@ impl CachedPathImpl {
     let mut cache_value = Some(cache_value);
     while let Some(cv) = cache_value {
       if let Some(package_json) = cv.package_json(fs, options, ctx).await? {
-        return Ok(Some(Arc::clone(&package_json)));
+        return Ok(Some(package_json));
       }
       cache_value = cv.parent.as_deref();
     }
