@@ -1396,8 +1396,8 @@ impl Module for ContextModule {
       .create_snapshot(
         Some(build_start_time),
         &build_info.dependencies.file,
-        &build_info.dependencies.context,
-        &build_info.dependencies.missing,
+        build_info.dependencies.context(),
+        build_info.dependencies.missing(),
         file_system_info.context_module_strategy(),
       )
       .await?;
@@ -1500,7 +1500,7 @@ impl Module for ContextModule {
     if !self.options.resource.as_str().is_empty() {
       let mut context_dependencies: InternedPathSet = Default::default();
       context_dependencies.insert(self.options.resource.as_path().into());
-      build_result.build_info_mut().dependencies.context = context_dependencies;
+      *build_result.build_info_mut().dependencies.context_mut() = context_dependencies;
     }
 
     Ok(BoxModule::new(self))

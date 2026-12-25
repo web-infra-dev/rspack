@@ -82,11 +82,13 @@ impl ModuleBuildCache {
     file_system_info: &FileSystemInfo,
     compiler_options: &CompilerOptions,
   ) -> Result<()> {
-    let pending = self
-      .pending
-      .iter()
-      .map(|entry| (*entry.key(), *entry.value()))
-      .collect::<Vec<_>>();
+    let mut pending = Vec::with_capacity(self.pending.len());
+    pending.extend(
+      self
+        .pending
+        .iter()
+        .map(|entry| (*entry.key(), *entry.value())),
+    );
     self.pending.clear();
 
     let module_graph = artifact.get_module_graph();

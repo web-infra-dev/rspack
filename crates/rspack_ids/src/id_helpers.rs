@@ -15,7 +15,8 @@ use rspack_core::{
   Chunk, ChunkByUkey, ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkKind,
   ChunkNamedIdArtifact, ChunkUkey, Compilation, CompilerId, DependencyLocation,
   ExportsInfoArtifact, ExternalModule, Module, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ModuleIdsArtifact, ModuleRef, SideEffectsStateArtifact, compare_runtime,
+  ModuleIdentifier, ModuleIdsArtifact, ModuleRef, SideEffectsStateArtifact,
+  chunk_graph_chunk::ChunkId, compare_runtime,
 };
 use rspack_error::{Result, error};
 use rspack_util::{
@@ -301,6 +302,46 @@ pub(crate) fn compare_by_pre_order_index_or_id(
     .then_with(|| compare_ids(a_id, b_id))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreOrderIndexOrIdKey {
+  pre_order_index: Option<u32>,
+  identifier: ModuleIdentifier,
+}
+
+impl PreOrderIndexOrIdKey {
+  pub(crate) fn new(module_graph: &ModuleGraph, identifier: &ModuleIdentifier) -> Self {
+    Self {
+      pre_order_index: module_graph.get_pre_order_index(identifier),
+      identifier: *identifier,
+    }
+  }
+}
+
+impl PartialEq for PreOrderIndexOrIdKey {
+  fn eq(&self, other: &Self) -> bool {
+    self.cmp(other).is_eq()
+  }
+}
+
+impl Eq for PreOrderIndexOrIdKey {}
+
+impl PartialOrd for PreOrderIndexOrIdKey {
+  fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Ord for PreOrderIndexOrIdKey {
+  fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    compare_by_pre_order_index_or_id(
+      self.pre_order_index,
+      self.identifier.as_str(),
+      other.pre_order_index,
+      other.identifier.as_str(),
+    )
+  }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn get_short_chunk_name(
   chunk: &Chunk,
@@ -312,7 +353,7 @@ pub fn get_short_chunk_name(
   side_effects_state_artifact: &SideEffectsStateArtifact,
   named_chunk_ids_artifact: &ChunkNamedIdArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> String {
+) -> ChunkId {
   if let Some(name) = named_chunk_ids_artifact
     .chunk_short_names
     .get(&chunk.ukey())
@@ -352,7 +393,7 @@ pub fn get_short_chunk_name(
     .filter(|id| !id.is_empty())
     .join(delimiter);
 
-  shorten_long_string(chunk_name, delimiter)
+  shorten_long_string(chunk_name, delimiter).into()
 }
 
 pub fn shorten_long_string(string: String, delimiter: &str) -> String {
@@ -379,7 +420,7 @@ pub fn get_long_chunk_name(
   side_effects_state_artifact: &SideEffectsStateArtifact,
   named_chunk_ids_artifact: &ChunkNamedIdArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> String {
+) -> ChunkId {
   if let Some(name) = named_chunk_ids_artifact.chunk_long_names.get(&chunk.ukey()) {
     return name.clone();
   }
@@ -418,7 +459,7 @@ pub fn get_long_chunk_name(
     id_name_hints.join(delimiter)
   };
 
-  shorten_long_string(chunk_name, delimiter)
+  shorten_long_string(chunk_name, delimiter).into()
 }
 
 #[allow(clippy::too_many_arguments)]

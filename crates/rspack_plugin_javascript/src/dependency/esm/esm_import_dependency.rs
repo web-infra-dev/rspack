@@ -4,8 +4,8 @@ use itertools::Itertools;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
-  AsContextDependency, AwaitDependenciesInitFragment, BuildMetaDefaultObject, ChunkGraph,
-  ConditionalInitFragment, ConnectionState, DefaultInteropInitFragment, Dependency,
+  AsContextDependency, AwaitDependenciesInitFragment, BuildMetaDefaultObject, BuildMetaExportsType,
+  ChunkGraph, ConditionalInitFragment, ConnectionState, DefaultInteropInitFragment, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
   DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, EmittedImport, ExportProvided,
@@ -18,7 +18,7 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_util::concat_string;
+use rspack_util::{concat_string, sort::SortExt};
 
 use crate::Atom;
 
@@ -260,6 +260,25 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
   if imported_module.first_error().is_some() {
     return None;
   }
+  // CommonJS wrappers like `react/jsx-runtime` only report named imports known to be missing.
+  // Fast path: skips `get_exports_type` so JSX imports don't contend on the same DashMap shard.
+  let imported_meta = imported_module.build_meta();
+  if matches!(
+    (imported_meta.exports_type(), imported_meta.default_object()),
+    (
+      BuildMetaExportsType::Dynamic,
+      BuildMetaDefaultObject::Redirect
+    )
+  ) && ids.first().is_some_and(|id| id != "default")
+    && !matches!(
+      exports_info_artifact
+        .get_exports_info_data(&imported_module.identifier())
+        .is_export_provided(exports_info_artifact, ids),
+      Some(ExportProvided::NotProvided)
+    )
+  {
+    return None;
+  }
   let parent_module_identifier = module_graph
     .get_parent_module(module_dependency.id())
     .expect("should have parent module for dependency");
@@ -377,7 +396,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
             && !names.iter().any(|name| name == "default")
           {
             names.push("default".into());
-            names.sort_unstable();
+            names.sort_introsort();
           }
           let more_info = if let ProvidedExports::ProvidedNames(exports) = &provided_exports {
             if exports.is_empty() {

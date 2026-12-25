@@ -325,8 +325,8 @@ impl RegisterJsTapsInner {
     &self,
     used_stages: &[i32],
   ) -> rspack_error::Result<RegisterFunctionOutput> {
+    debug_assert!(used_stages.is_sorted());
     let mut used_stages = used_stages.to_vec();
-    used_stages.sort_unstable();
     used_stages.dedup();
     self.register.call_with_sync(used_stages).await
   }

@@ -338,6 +338,123 @@ pub fn utf8_column_to_utf16_column(line: &str, utf8_column: usize) -> Option<usi
   line.get(..utf8_column).map(utf16_len)
 }
 
+// Borrow propagation may flag bytes following a match, but the lowest set byte is always
+// a genuine match. Only use this mask for first-match detection with little-endian input.
+#[inline(always)]
+fn swar_boundary_mask(word: u64) -> u64 {
+  const LO: u64 = 0x0101_0101_0101_0101;
+  const HI: u64 = 0x8080_8080_8080_8080;
+  const NL: u64 = 0x0A0A_0A0A_0A0A_0A0A;
+  // `;` (0x3B) and `{` (0x7B) differ only in bit 6 (0x40), so `(b | 0x40) == b'{'`
+  // matches `{b';', b'{'}` and no other byte value.
+  const BIT40: u64 = 0x4040_4040_4040_4040;
+  const LBRACE: u64 = 0x7B7B_7B7B_7B7B_7B7B;
+  const RBRACE: u64 = 0x7D7D_7D7D_7D7D_7D7D;
+
+  let x0 = word ^ NL;
+  let x1 = (word | BIT40) ^ LBRACE;
+  let x2 = word ^ RBRACE;
+  ((x0.wrapping_sub(LO) & !x0) | (x1.wrapping_sub(LO) & !x1) | (x2.wrapping_sub(LO) & !x2)) & HI
+}
+
+#[inline]
+fn find_potential_token_boundary_swar(bytes: &[u8]) -> Option<usize> {
+  let (chunks, remainder) = bytes.as_chunks::<8>();
+  for (chunk_idx, &chunk) in chunks.iter().enumerate() {
+    let mask = swar_boundary_mask(u64::from_le_bytes(chunk));
+    if mask != 0 {
+      return Some(chunk_idx * 8 + (mask.trailing_zeros() >> 3) as usize);
+    }
+  }
+  if !remainder.is_empty() {
+    if let Some(&tail) = bytes.last_chunk::<8>() {
+      let mask = swar_boundary_mask(u64::from_le_bytes(tail));
+      if mask != 0 {
+        return Some(bytes.len() - 8 + (mask.trailing_zeros() >> 3) as usize);
+      }
+      return None;
+    }
+    for (offset, &b) in remainder.iter().enumerate() {
+      if b == b'\n' || (b | 0x40) == b'{' || b == b'}' {
+        return Some(offset);
+      }
+    }
+  }
+  None
+}
+
+#[cfg(all(
+  any(target_arch = "x86", target_arch = "x86_64"),
+  target_feature = "sse2"
+))]
+#[inline]
+#[allow(unsafe_code)]
+fn find_potential_token_boundary_sse2(bytes: &[u8]) -> Option<usize> {
+  #[cfg(target_arch = "x86")]
+  use std::arch::x86::*;
+  #[cfg(target_arch = "x86_64")]
+  use std::arch::x86_64::*;
+
+  let len = bytes.len();
+  if len < 16 {
+    return find_potential_token_boundary_swar(bytes);
+  }
+
+  let ptr = bytes.as_ptr();
+  // SAFETY: `cfg(target_feature = "sse2")` guarantees SSE2 support at compile time,
+  // and every unaligned 16-byte load below stays within `0..len` (with `len >= 16`).
+  unsafe {
+    let nl = _mm_set1_epi8(b'\n' as i8);
+    let bit40 = _mm_set1_epi8(0x40);
+    let lbrace = _mm_set1_epi8(b'{' as i8);
+    let rbrace = _mm_set1_epi8(b'}' as i8);
+
+    let mut i = 0;
+    while i + 16 <= len {
+      let v = _mm_loadu_si128(ptr.add(i).cast::<__m128i>());
+      let m0 = _mm_cmpeq_epi8(v, nl);
+      let m1 = _mm_cmpeq_epi8(_mm_or_si128(v, bit40), lbrace);
+      let m2 = _mm_cmpeq_epi8(v, rbrace);
+      let mask = _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(m0, m1), m2)) as u32;
+      if mask != 0 {
+        return Some(i + mask.trailing_zeros() as usize);
+      }
+      i += 16;
+    }
+
+    if i < len {
+      let tail_start = len - 16;
+      let v = _mm_loadu_si128(ptr.add(tail_start).cast::<__m128i>());
+      let m0 = _mm_cmpeq_epi8(v, nl);
+      let m1 = _mm_cmpeq_epi8(_mm_or_si128(v, bit40), lbrace);
+      let m2 = _mm_cmpeq_epi8(v, rbrace);
+      let mask = _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(m0, m1), m2)) as u32;
+      if mask != 0 {
+        return Some(tail_start + mask.trailing_zeros() as usize);
+      }
+    }
+  }
+  None
+}
+
+#[inline]
+fn find_potential_token_boundary(bytes: &[u8]) -> Option<usize> {
+  #[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse2"
+  ))]
+  {
+    find_potential_token_boundary_sse2(bytes)
+  }
+  #[cfg(not(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse2"
+  )))]
+  {
+    find_potential_token_boundary_swar(bytes)
+  }
+}
+
 #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
 pub struct PotentialTokens<'a> {
   #[cfg_attr(allocative, allocative(skip))]
@@ -347,6 +464,7 @@ pub struct PotentialTokens<'a> {
 impl<'a> Iterator for PotentialTokens<'a> {
   type Item = &'a str;
 
+  #[inline]
   #[allow(unsafe_code)]
   fn next(&mut self) -> Option<Self::Item> {
     if self.text.is_empty() {
@@ -354,27 +472,29 @@ impl<'a> Iterator for PotentialTokens<'a> {
     }
 
     let bytes = self.text.as_bytes();
-    let mut split_idx = bytes.len();
-
-    let primary = memchr::memchr3(b'\n', b';', b'{', bytes);
-    let limit = primary.unwrap_or(bytes.len());
-    let closing_brace = memchr::memchr(b'}', &bytes[..limit]);
-
-    if let Some(boundary) = closing_brace.or(primary) {
-      split_idx = boundary;
-
-      for &b in &bytes[boundary..] {
-        match b {
-          b';' | b' ' | b'{' | b'}' | b'\r' | b'\t' => split_idx += 1,
-          b'\n' => {
-            split_idx += 1;
-            break;
+    let split_idx = match find_potential_token_boundary(bytes) {
+      Some(boundary) => {
+        let mut split_idx = boundary + 1;
+        if bytes[boundary] != b'\n' {
+          while split_idx < bytes.len() {
+            match bytes[split_idx] {
+              b'\n' => {
+                split_idx += 1;
+                break;
+              }
+              b';' | b' ' | b'{' | b'}' | b'\r' | b'\t' => split_idx += 1,
+              _ => break,
+            }
           }
-          _ => break,
         }
+        split_idx
       }
-    }
+      None => bytes.len(),
+    };
 
+    // SAFETY: `split_idx` is either `bytes.len()` or immediately after an ASCII delimiter
+    // byte (`\n`, `;`, `{`, `}`, ` `, `\r`, `\t`), so it is always a valid UTF-8 boundary
+    // within `0..=self.text.len()`.
     let text = unsafe { self.text.get_unchecked(..split_idx) };
     self.text = unsafe { self.text.get_unchecked(split_idx..) };
 

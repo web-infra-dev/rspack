@@ -48,7 +48,7 @@ fn assign_named_chunk_ids(
         named_chunk_ids_artifact,
         exports_info_artifact,
       );
-      (item, ChunkId::from(name))
+      (item, name)
     })
     .collect();
   named_chunk_ids_artifact.chunk_short_names.reserve(
@@ -72,7 +72,7 @@ fn assign_named_chunk_ids(
   for (item, name) in item_name_pair {
     named_chunk_ids_artifact
       .chunk_short_names
-      .insert(item, name.to_string());
+      .insert(item, name.clone());
 
     let items = name_to_items.entry(name.clone()).or_default();
     items.insert(item);
@@ -116,7 +116,7 @@ fn assign_named_chunk_ids(
         named_chunk_ids_artifact,
         exports_info_artifact,
       );
-      (item, ChunkId::from(long_name))
+      (item, long_name)
     })
     .collect();
 
@@ -129,7 +129,7 @@ fn assign_named_chunk_ids(
   for (item, name) in item_name_pair {
     named_chunk_ids_artifact
       .chunk_long_names
-      .insert(item, name.to_string());
+      .insert(item, name.clone());
 
     let items = name_to_items.entry(name.clone()).or_default();
     items.insert(item);

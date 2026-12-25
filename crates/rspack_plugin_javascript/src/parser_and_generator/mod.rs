@@ -169,10 +169,11 @@ impl JavaScriptParserAndGenerator {
       return Some("Module is not an ECMAScript module".into());
     }
 
-    if let Some(bailout) = module.build_info().module_concatenation_bailout.as_deref() {
-      return Some(format!("Module uses {bailout}").into());
-    }
-    None
+    module
+      .build_info()
+      .module_concatenation_bailout
+      .as_ref()
+      .map(|reason| reason.message(module.identifier()))
   }
 
   pub fn add_parser_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {
@@ -593,7 +594,8 @@ impl<'view> AstScanner<'view> {
           self.post_semi(ast.span(node));
         }
         NodeKindData::UpdateExpression(_) => self.semi(ast.span(node)),
-        NodeKindData::ExpressionStatement(_)
+        NodeKindData::Directive(_)
+        | NodeKindData::ExpressionStatement(_)
         | NodeKindData::VariableDeclaration(_)
         | NodeKindData::ContinueStatement(_)
         | NodeKindData::BreakStatement(_)

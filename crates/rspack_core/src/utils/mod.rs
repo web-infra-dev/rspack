@@ -2,7 +2,8 @@ use std::cmp::Ordering;
 
 use itertools::Itertools;
 use rspack_collections::Identifier;
-use rspack_util::comparators::compare_ids;
+use rspack_util::{comparators::compare_ids, sort::SortExt};
+use rustc_hash::FxHashMap;
 
 use crate::{
   ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkUkey, Compilation, ConcatenatedModule,
@@ -110,30 +111,133 @@ pub fn compare_chunk_group(
   ukey_b: &ChunkGroupUkey,
   compilation: &Compilation,
 ) -> Ordering {
-  let chunks_a = &compilation
-    .build_chunk_graph_artifact
-    .chunk_group_by_ukey
-    .expect_get(ukey_a)
-    .chunks;
-  let chunks_b = &compilation
-    .build_chunk_graph_artifact
-    .chunk_group_by_ukey
-    .expect_get(ukey_b)
-    .chunks;
-  match chunks_a.len().cmp(&chunks_b.len()) {
-    Ordering::Less => Ordering::Greater,
-    Ordering::Greater => Ordering::Less,
-    Ordering::Equal => compare_chunks_iterables(
-      &compilation.build_chunk_graph_artifact.chunk_graph,
-      compilation.get_module_graph(),
-      chunks_a,
-      chunks_b,
-    ),
+  compare_chunk_groups_by(
+    &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+    ukey_a,
+    ukey_b,
+    |a, b| {
+      compare_chunks_with_graph(
+        &compilation.build_chunk_graph_artifact.chunk_graph,
+        compilation.get_module_graph(),
+        a,
+        b,
+      )
+    },
+  )
+}
+
+fn compare_chunk_groups_by(
+  groups: &ChunkGroupByUkey,
+  a: &ChunkGroupUkey,
+  b: &ChunkGroupUkey,
+  mut compare_chunks: impl FnMut(&ChunkUkey, &ChunkUkey) -> Ordering,
+) -> Ordering {
+  if a == b {
+    return Ordering::Equal;
   }
+  let a = &groups.expect_get(a).chunks;
+  let b = &groups.expect_get(b).chunks;
+  b.len().cmp(&a.len()).then_with(|| {
+    for (a, b) in a.iter().zip(b) {
+      if a != b {
+        let order = compare_chunks(a, b);
+        if order != Ordering::Equal {
+          return order;
+        }
+      }
+    }
+    Ordering::Equal
+  })
 }
 
 pub fn compare_modules_by_identifier(a: &Identifier, b: &Identifier) -> std::cmp::Ordering {
   compare_ids(a, b)
+}
+
+/// Precomputed comparison key for [`compare_chunks_with_graph`].
+///
+/// Computing this once per chunk avoids repeatedly collecting and sorting the
+/// chunk's module identifiers inside the sort comparator.
+pub struct CachedChunkCompareKey {
+  len: usize,
+  modules: Vec<ModuleIdentifier>,
+}
+
+impl CachedChunkCompareKey {
+  pub fn new(chunk_graph: &ChunkGraph, module_graph: &ModuleGraph, chunk: &ChunkUkey) -> Self {
+    let mut modules = chunk_graph.get_ordered_chunk_modules_identifier(chunk);
+    let len = modules.len();
+    modules.retain(|module_id| module_graph.module_by_identifier(module_id).is_some());
+    Self { len, modules }
+  }
+}
+
+impl PartialEq for CachedChunkCompareKey {
+  fn eq(&self, other: &Self) -> bool {
+    self.cmp(other) == Ordering::Equal
+  }
+}
+
+impl Eq for CachedChunkCompareKey {}
+
+impl PartialOrd for CachedChunkCompareKey {
+  fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Ord for CachedChunkCompareKey {
+  fn cmp(&self, other: &Self) -> Ordering {
+    match self.len.cmp(&other.len) {
+      Ordering::Less => Ordering::Greater,
+      Ordering::Greater => Ordering::Less,
+      Ordering::Equal => compare_module_iterables(&self.modules, &other.modules),
+    }
+  }
+}
+
+fn compare_chunks_cached(
+  a: &ChunkUkey,
+  b: &ChunkUkey,
+  chunk_graph: &ChunkGraph,
+  module_graph: &ModuleGraph,
+  keys: &mut FxHashMap<ChunkUkey, CachedChunkCompareKey>,
+) -> Ordering {
+  if let (Some(a), Some(b)) = (keys.get(a), keys.get(b)) {
+    return a.cmp(b);
+  }
+  let a_len = chunk_graph.get_number_of_chunk_modules(a);
+  let order = chunk_graph.get_number_of_chunk_modules(b).cmp(&a_len);
+  if order != Ordering::Equal || a_len == 0 {
+    return order;
+  }
+  for &chunk in [a, b] {
+    keys
+      .entry(chunk)
+      .or_insert_with(|| CachedChunkCompareKey::new(chunk_graph, module_graph, &chunk));
+  }
+  keys[a].cmp(&keys[b])
+}
+
+/// Stable-sorts rows by descending order, breaking ties as in [`compare_chunk_group`].
+/// Only distinct chunks with equal module counts need sorted module lists.
+pub fn sort_chunk_groups_by_order<T>(
+  rows: &mut [T],
+  order_and_group: impl Fn(&T) -> (i32, ChunkGroupUkey),
+  chunk_group_by_ukey: &ChunkGroupByUkey,
+  chunk_graph: &ChunkGraph,
+  module_graph: &ModuleGraph,
+) {
+  let mut keys = FxHashMap::default();
+  rows.sort_stable_by(|a, b| {
+    let (a_order, a) = order_and_group(a);
+    let (b_order, b) = order_and_group(b);
+    b_order.cmp(&a_order).then_with(|| {
+      compare_chunk_groups_by(chunk_group_by_ukey, &a, &b, |a, b| {
+        compare_chunks_cached(a, b, chunk_graph, module_graph, &mut keys)
+      })
+    })
+  });
 }
 
 /// # Returns

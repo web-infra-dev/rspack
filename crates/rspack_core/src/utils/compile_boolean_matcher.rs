@@ -89,8 +89,7 @@ pub(crate) fn items_to_regexp(items_arr: Vec<String>) -> String {
 
   // Special case for only single char items
   if count_of_single_char_items == items_set.len() {
-    let mut items_arr = items_set.into_iter().collect::<Vec<_>>();
-    items_arr.sort_unstable();
+    let items_arr = items_set.into_iter().collect::<Vec<_>>();
     let single_char_items = items_arr.join("");
     return format!("[{}]", quote_meta(&single_char_items));
   }
