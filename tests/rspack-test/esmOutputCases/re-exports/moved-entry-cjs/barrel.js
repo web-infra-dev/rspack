@@ -1,3 +1,4 @@
 import * as other from "./other.cjs";
-export { other };
-export const readOther = () => other;
+import { value } from "./lib.cjs";
+export { other, value };
+export const readOther = () => ({ other, value });

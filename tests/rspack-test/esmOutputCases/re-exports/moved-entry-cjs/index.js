@@ -7,12 +7,13 @@ export * as other from "./other.cjs";
 local.default.value = 100;
 
 it("should forward CommonJS exports from the chunk containing the entry", async () => {
-  for (const file of ["./main.mjs", "./reversed.mjs"]) {
+  for (const file of ["./main.mjs", "./reversed.mjs", "./moved.mjs"]) {
     const mod = await import(/* webpackIgnore: true */ file);
-    expect(mod).toMatchObject({ value: 42, object: { value: 100 } });
+    const read = mod.readOther();
+    expect([mod.value, mod.object.value, read.value]).toEqual([42, 100, 100]);
     expect(mod.ns).toBe(local);
     expect(mod.ns.default).toBe(mod.object);
-    expect(mod.other).toBe(mod.readOther());
+    expect(mod.other).toBe(read.other);
   }
 
   const other = await import(/* webpackIgnore: true */ "./other.mjs");
@@ -27,6 +28,5 @@ it("should forward CommonJS exports from the chunk containing the entry", async 
   expect((await entry.load()).ns).toBe(local);
   const target = await import("./target.js");
   expect({ ...target }).toEqual({ flag: true, run: expect.any(Function) });
-  const guarded = import(/* webpackIgnore: true */ "./guarded.mjs");
-  await expect(guarded).rejects.toThrow("guarded entry only");
+  await expect(import(/* webpackIgnore: true */ "./guarded.mjs")).rejects.toThrow("guarded entry only");
 });

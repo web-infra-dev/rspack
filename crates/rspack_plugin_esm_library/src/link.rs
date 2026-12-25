@@ -66,8 +66,7 @@ pub(crate) struct ExportsContext {
   re_exports: FxIndexMap<ReExportFrom, FxHashMap<Atom, FxHashSet<Atom>>>,
 }
 
-type EntrySource = (ChunkUkey, Atom);
-type EntrySources = FxHashMap<(ModuleIdentifier, Atom), EntrySource>;
+type EntrySources = FxHashMap<(ModuleIdentifier, Atom), (ChunkUkey, Atom)>;
 
 struct DeconflictSymbolsContext<'a> {
   runtime_module_used_names: &'a FxHashSet<Atom>,
@@ -446,11 +445,9 @@ impl EsmLibraryPlugin {
       export_name
     } else {
       if strict_exports {
-        return exports_context
-          .re_exports
-          .get(&ReExportFrom::Chunk(ref_chunk))?
-          .get(&local_name)?
-          .get(&export_name);
+        let from = ReExportFrom::Chunk(ref_chunk);
+        let names = exports_context.re_exports.get(&from)?;
+        return names.get(&local_name)?.get(&export_name);
       }
       let mut idx = 0;
       let mut new_export = Atom::new(format!("{export_name}_{idx}"));
@@ -1930,6 +1927,7 @@ var {} = {{}};
           required,
         );
 
+        required_info.default_access(&mut chunk_link.name_allocator);
         let symbol = required_info.default_exported(&mut chunk_link.name_allocator);
         Self::add_entry_export(
           (current_chunk, "default".into()),
@@ -1945,7 +1943,7 @@ var {} = {{}};
   }
 
   fn add_entry_export(
-    (chunk, source): EntrySource,
+    (chunk, source): (ChunkUkey, Atom),
     entry: ChunkUkey,
     local: Atom,
     name: Atom,
@@ -2032,6 +2030,7 @@ var {} = {{}};
     re_export_star_cache: &mut IdentifierMap<FxIndexSet<Either<Atom, ModuleIdentifier>>>,
   ) -> (FxIndexSet<Atom>, IdentifierIndexSet) {
     let module_graph = binding_resolver.context.module_graph;
+
     let exports_info = binding_resolver
       .context
       .exports_info_artifact
@@ -2039,6 +2038,7 @@ var {} = {{}};
 
     // detect reexport star
     let mut star_re_exports_modules = IdentifierIndexSet::default();
+
     let mut entry_exports = exports_info
       .exports()
       .iter()
@@ -2129,10 +2129,8 @@ var {} = {{}};
         let allow_rename = allow_rename
           && (binding_resolver.module_to_info_map[&entry_module].is_external()
             || !exports[&entry_chunk].dynamic_names.contains(&name));
-        let (source_chunk, source_name) = sources
-          .get(&(entry_module, name.clone()))
-          .cloned()
-          .unwrap_or_else(|| (current_chunk, name.clone()));
+        let source = sources.get(&(entry_module, name.clone())).cloned();
+        let source_chunk = source.as_ref().map_or(current_chunk, |s| s.0);
         let required = required.entry(source_chunk).or_default();
         let chunk_link = link.get_mut_unwrap(&source_chunk);
         let Some(binding) = self.get_binding(
@@ -2178,7 +2176,7 @@ var {} = {{}};
                 };
 
                 let exported = Self::add_entry_export(
-                  (source_chunk, source_name),
+                  source.unwrap_or_else(|| (current_chunk, name.clone())),
                   entry_chunk,
                   export_name,
                   name.clone(),
@@ -2414,14 +2412,8 @@ var {} = {{}};
     let mut required = FxHashMap::<ChunkUkey, IdentifierIndexMap<ExternalInterop>>::default();
 
     let graph = &compilation.build_chunk_graph_artifact.chunk_graph;
-    let mut dynamic = FxHashMap::<_, Vec<_>>::default();
-    for &id in self.all_dyn_targets.borrow().iter() {
-      if let Ok(chunk) = Self::get_module_chunk(id, compilation) {
-        dynamic.entry(chunk).or_default().push(id);
-      }
-    }
-    let mut scanned_chunks = FxHashSet::default();
-    let mut references = FxHashSet::default();
+    let dynamic = self.all_dyn_targets.borrow();
+    let mut readers = IdentifierMap::default();
     // link entry direct exports
     for (entry_name, entrypoint_ukey) in compilation.build_chunk_graph_artifact.entrypoints.iter() {
       let entrypoint = compilation
@@ -2479,13 +2471,17 @@ var {} = {{}};
           entry_chunk_link.directives = directives;
         }
 
+        /*
+        entry module sometimes are splitted to whatever chunk user needs,
+        so the entry chunk maynot actually contains entry modules
+         */
         entries.insert((entry_module, entry_module_chunk));
       }
 
       // Only publishers can own eager reads. Prefer an existing namespace in
       // the facade, but take property snapshots before the facade executes.
       let mut sources = EntrySources::default();
-      let mut chunks = entries.iter().map(|e| e.1).collect::<SsoHashSet<_>>();
+      let mut chunks = entries.iter().map(|e| e.1).collect::<FxIndexSet<_>>();
       let cache = &mut re_export_star_cache;
       if chunks.len() > 1 {
         use ConcatenationBindingTarget as Target;
@@ -2496,34 +2492,27 @@ var {} = {{}};
           let m = module_graph.module_by_identifier(id).expect("known module");
           m.build_meta().strict_esm_module()
         };
-        let mut referenced = |chunk, target, reader| {
-          if scanned_chunks.insert(chunk) {
-            for m in &link[&chunk].hoisted_modules {
-              let strict = strict_esm(m);
-              let codegen = compilation.code_generation_results.get_one(m);
-              let scope = codegen
-                .data()
-                .get::<CodeGenerationDataConcatenationScopeOutput>()
-                .expect("should have scope output");
-              for (id, refs) in scope.refs() {
-                for r in refs.values() {
-                  let plan = binding_resolver.resolve(id, r.ids.clone(), strict);
-                  if binding_resolver.module_to_info_map[&plan.info_id].is_external() {
-                    references.insert((chunk, plan.info_id, None));
-                    if let Target::InteropNamespace(kind) = plan.target {
-                      let user = (*m, std::mem::discriminant(&kind));
-                      references.insert((chunk, plan.info_id, Some(user)));
-                    }
-                  }
-                }
+        // Visit static requests in render order. A dependency executes before its importer.
+        let mut seen = FxHashSet::default();
+        let mut order = FxIndexSet::default();
+        let mut stack: Vec<_> = chunks.iter().rev().map(|&c| (c, false)).collect();
+        stack.push((entry_chunk_ukey, false));
+        while let Some((chunk, exit)) = stack.pop() {
+          if exit {
+            order.insert(chunk);
+          } else if seen.insert(chunk) {
+            stack.push((chunk, true));
+            for src in link[&chunk].request_order.iter().rev() {
+              if let RawImportSource::Chunk(dep) = src {
+                stack.push((*dep, false));
               }
             }
           }
-          references.contains(&(chunk, target, reader))
-        };
+        }
         let artifact = binding_resolver.context.exports_info_artifact;
         for &(module, chunk) in &entries {
           let strict = strict_esm(&module);
+          let rank = order.get_index_of(&chunk).map(std::cmp::Reverse);
           let (names, _) =
             Self::collect_entry_exports(module, compilation, binding_resolver, false, cache);
           for name in &names {
@@ -2560,13 +2549,26 @@ var {} = {{}};
                 })
                 .find_map(|(m, id)| {
                   let chunk = *graph.try_get_module_chunks(&m)?.iter().next()?;
-                  referenced(chunk, plan.info_id, Some((m, kind))).then_some((chunk, id))
+                  let data = compilation.code_generation_results.get_one(&m).data();
+                  let scope = data.get::<CodeGenerationDataConcatenationScopeOutput>()?;
+                  let uses = readers.entry(m).or_insert_with(|| {
+                    let mut uses = FxHashSet::default();
+                    let strict = strict_esm(&m);
+                    for (target, refs) in scope.refs() {
+                      for r in refs.values() {
+                        let p = binding_resolver.resolve(target, r.ids.clone(), strict);
+                        if let Target::InteropNamespace(k) = p.target {
+                          uses.insert((p.info_id, std::mem::discriminant(&k)));
+                        }
+                      }
+                    }
+                    uses
+                  });
+                  uses.contains(&(plan.info_id, kind)).then_some((chunk, id))
                 })
               });
-              let observed = observer.is_some();
-              let used = referenced(chunk, plan.info_id, None);
-              let facade = chunk == entry_chunk_ukey;
-              let priority = (observed, used, if observed { facade } else { !facade });
+              let (observed, facade) = (observer.is_some(), chunk == entry_chunk_ukey);
+              let priority = (observed, observed == facade, rank);
               let source = (priority, observer.unwrap_or_else(|| (chunk, name.clone())));
               let slot = (plan.info_id, accessor);
               for alias in std::iter::once(None).chain(observed.then(|| Some(name.clone()))) {
@@ -2576,12 +2578,18 @@ var {} = {{}};
                   *owner = source.clone();
                 }
               }
-              requests.push((module, name.clone(), slot));
+              requests.push((module, chunk, name.clone(), slot));
             }
           }
         }
-        for (module, name, slot) in requests {
-          let owner = &owners[&(slot.clone(), None)];
+        let mut roots = entries.iter().map(|e| RawImportSource::Chunk(e.1));
+        for (module, chunk, name, slot) in requests {
+          let owner @ (_, (publisher, _)) = &owners[&(slot.clone(), None)];
+          // When forwarding turns a re-export into a bare import, keep the original entry order.
+          if slot.1.is_left() && chunk != entry_chunk_ukey && chunk != *publisher {
+            let facade = link.get_mut_unwrap(&entry_chunk_ukey);
+            facade.request_order.extend(&mut roots);
+          }
           let (_, source) = owners.get(&(slot, Some(name.clone()))).unwrap_or(owner);
           chunks.insert(source.0);
           sources.insert((module, name), source.clone());
@@ -2592,11 +2600,14 @@ var {} = {{}};
       for &chunk in chunks.iter().filter(|&&c| !self.strict_export_chunk(c)) {
         // Native import() invokes a callable "then" even for non-hoisted callers.
         let ctx = exports.get_mut_unwrap(&chunk);
-        ctx.dynamic_names.insert("then".into());
-        for id in dynamic.remove(&chunk).into_iter().flatten() {
+        if !ctx.dynamic_names.insert("then".into()) || dynamic.is_empty() {
+          continue;
+        }
+        let modules = &link[&chunk].hoisted_modules;
+        for &id in modules.iter().filter(|id| dynamic.contains(*id)) {
           if let Some(name) = self.dyn_import_ns_map.borrow().get(&id) {
             Self::add_chunk_export(chunk, name.clone(), name.clone(), &mut exports, false);
-          } else if !binding_resolver.module_to_info_map[&id].is_external() {
+          } else {
             let names = Self::collect_entry_exports(id, compilation, binding_resolver, true, cache);
             exports.get_mut_unwrap(&chunk).dynamic_names.extend(names.0);
           }
