@@ -2,6 +2,7 @@
 
 mod analyzer;
 mod analyzer_helpers;
+mod executor;
 mod reduce_plan;
 mod reduce_plan_probe;
 mod scan_harness;
@@ -12,6 +13,7 @@ use std::{
 };
 
 pub use analyzer::DirectoryAnalyzer;
+pub use executor::pending_executor_snapshots;
 pub use reduce_plan::{
   MacosFlushHarness, MacosOpFailure, WatchPlanTraceOp, WindowsPlanHarness,
   is_notify_permission_denied_path_gone, plan_macos_common_root_paths, reduce_plan_paths,
