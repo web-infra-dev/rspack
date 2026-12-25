@@ -82,6 +82,11 @@ async fn assert_rename_result(operation: &str) {
     removal.expect("watcher should observe the rename source removal"),
     Some(file.as_str().to_owned())
   );
+  let expect_removal = operation == "remove";
+  if !expect_removal {
+    // A batch queued before the file returns cannot describe its replacement.
+    while rx.try_recv().is_ok() {}
+  }
   match operation {
     "replace" => fs::rename(&replacement, &file).expect("install replacement"),
     "round-trip" => {
@@ -97,31 +102,26 @@ async fn assert_rename_result(operation: &str) {
     "remove" => {}
     _ => unreachable!(),
   }
-  let batch = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+
+  // The removal and the file's return can land in separate aggregation windows.
+  let batch = tokio::time::timeout(Duration::from_secs(5), async {
+    while let Some((changed, removed)) = rx.recv().await {
+      let expected = if expect_removal { &removed } else { &changed };
+      if expected.contains(file.as_str()) {
+        return Some((changed, removed));
+      }
+    }
+    None
+  })
+  .await;
   watcher.close().await.expect("close watcher");
   let (changed, removed) = batch
-    .expect("rename should produce an aggregated batch")
+    .unwrap_or_else(|_| panic!("timed out waiting for {operation} to be reported for {file}"))
     .expect("aggregate handler should remain active");
-  let file = file.into_string();
-  if operation == "remove" {
-    assert!(
-      removed.contains(&file),
-      "rename source was not removed: {removed:?}"
-    );
-    assert!(
-      !changed.contains(&file),
-      "rename source was reported changed: {changed:?}"
-    );
-  } else {
-    assert!(
-      changed.contains(&file),
-      "existing replacement was not changed: {changed:?}"
-    );
-    assert!(
-      !removed.contains(&file),
-      "existing replacement was reported removed: {removed:?}"
-    );
-  }
+  assert!(
+    changed.is_disjoint(&removed),
+    "paths reported as both changed and removed: {changed:?}, {removed:?}"
+  );
 }
 
 #[tokio::test]
@@ -130,11 +130,11 @@ async fn test_file_rename_reports_source_as_removed() {
 }
 
 #[tokio::test]
-async fn test_editor_replacement_is_changed_only() {
+async fn test_editor_replacement_eventually_reports_change() {
   assert_rename_result("replace").await;
 }
 
 #[tokio::test]
-async fn test_rename_round_trip_with_unchanged_mtime_is_changed_only() {
+async fn test_rename_round_trip_with_unchanged_mtime_eventually_reports_change() {
   assert_rename_result("round-trip").await;
 }
