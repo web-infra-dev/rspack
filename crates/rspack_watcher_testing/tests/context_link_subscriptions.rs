@@ -131,9 +131,11 @@ fn create_link(tmp: &tempfile::TempDir) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 async fn check_explicit_link(missing: bool) {
+  rspack_watcher::testing::setup_test_fs_accuracy();
+
   let tmp = tempfile::tempdir().expect("temporary project");
   let (ctx, link, target) = create_link(&tmp);
-  // The unchanged link timestamp must be older than the 2 s filesystem accuracy window.
+  // Let the unchanged link timestamp age past the filesystem accuracy window.
   tokio::time::sleep(Duration::from_millis(2100)).await;
 
   let mut sub = Subscription::new();
