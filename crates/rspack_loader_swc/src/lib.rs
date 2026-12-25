@@ -285,16 +285,22 @@ impl SwcLoader {
     // The sources paths in the source map are relative to the target module. We need to resolve these paths
     // to absolute paths using the resource path to avoid incorrect project path references.
     //
-    // Source maps from earlier loaders have no such guarantee: vue-loader@15 reports paths relative to the
-    // project. Keep their sources like swc-loader does, except for those which name the target module itself
-    // relative to its directory, such as the bare file name reported by svelte-loader.
+    // Source maps from earlier loaders usually follow the same convention, but vue-loader@15 reports the path
+    // of the target module relative to the project. Keep such a source like swc-loader does, otherwise its
+    // directory would be duplicated. This excludes modules outside of the project: their `../` path is also the
+    // final name of the other blocks of the same file, so keeping it would merge sources with different content.
     if let (Some(map), Some(resource_path)) = (map.as_mut(), loader_context.resource_path())
       && let Some(resource_dir) = resource_path.parent()
     {
+      let project_dir = loader_context.context.options().context.as_path();
+      let is_project_relative = |source_path: &Path| {
+        has_upstream_source_map
+          && resource_dir.join(source_path) != resource_path
+          && project_dir.join(source_path) == resource_path
+      };
       let should_resolve = |source: &str| {
         let source_path = Path::new(source);
-        source_path.is_relative()
-          && (!has_upstream_source_map || resource_dir.join(source_path) == resource_path)
+        source_path.is_relative() && !is_project_relative(source_path)
       };
       if map.sources().iter().any(|source| should_resolve(source)) {
         map.set_sources(
