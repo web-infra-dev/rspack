@@ -21,8 +21,11 @@ use crate::{
   FuncUseCtx, GeneratorOptions, MatchContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
   ModuleFactoryResult, ModuleIdentifier, ModuleOptions, ModuleRuleEffectIndices, ModuleRuleEnforce,
   ModuleRuleUse, ModuleRuleUseLoader, ModuleType, NormalModule, ParserAndGenerator, ParserOptions,
-  RawModule, ResolveArgs, ResolveResult, Resolver, ResolverFactory, ResourceData, RunnerContext,
-  RuntimeGlobals, SharedPluginDriver, diagnostics::EmptyDependency, module_rules_matcher, resolve,
+  RawModule, ResolveArgs, Resolver, ResolverFactory, ResourceData, RunnerContext, RuntimeGlobals,
+  SharedPluginDriver,
+  diagnostics::EmptyDependency,
+  module_rules_matcher,
+  resolver::{ResolveResultWithHint, resolve_with_hint},
 };
 
 define_hook!(NormalModuleFactoryBeforeResolve: SeriesBail(data: &mut ModuleFactoryCreateData) -> bool,tracing=false, intercept = true);
@@ -302,7 +305,8 @@ impl NormalModuleFactory {
           optional: dependency_optional,
         };
 
-        let (resource_data, resolve_dependencies) = resolve(resolve_args, plugin_driver).await;
+        let (resource_data, resolve_dependencies) =
+          resolve_with_hint(resolve_args, plugin_driver).await;
         merge_resolve_dependencies(
           &mut data.file_dependencies,
           resolve_dependencies.file_dependencies,
@@ -313,8 +317,10 @@ impl NormalModuleFactory {
         );
 
         match resource_data {
-          Ok(ResolveResult::Resource(resource)) => UniqueArc::new(resource.into()),
-          Ok(ResolveResult::Ignored) => {
+          Ok(ResolveResultWithHint::Resource(resource, size_hint)) => {
+            UniqueArc::new(resource.into_resource_data(size_hint))
+          }
+          Ok(ResolveResultWithHint::Ignored) => {
             let ident = format!("{}/{unresolved_resource}", data.context);
 
             let raw_module = if matches!(

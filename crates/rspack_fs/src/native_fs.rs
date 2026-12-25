@@ -245,9 +245,9 @@ impl ReadableFileSystem for NativeFileSystem {
     };
     let file = fs::File::open(path)?;
     let mut bytes = Vec::new();
-    bytes
-      .try_reserve_exact(size.get() as usize)
-      .map_err(io::Error::from)?;
+    // A stale hint can exceed the allocation limit even when the file is now small.
+    // Let read_to_end grow the buffer on demand if reservation fails.
+    let _ = bytes.try_reserve_exact(size.get() as usize);
     // Take uses the generic Read loop, avoiding File::read_to_end's second metadata
     // lookup. Read to EOF even if the file grew or shrank after resolution.
     file.take(u64::MAX).read_to_end(&mut bytes)?;
