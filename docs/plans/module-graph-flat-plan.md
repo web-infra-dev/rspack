@@ -3,7 +3,7 @@
 > 本文档为系列改造方案的**总入口、分步实施计划（Step 1–5）与 Benchmark 评测规范**。各子系统的详细架构与数据结构设计已拆分为 5 份独立文档，便于独立评审与演进：
 >
 > 1. **核心数据结构与内存布局**：[module-graph-data-structures.md](./module-graph-data-structures.md)
->    - `ModuleIdx(u32)`、`StealCell` 分段 `SegmentVec<T>`（`Box<[StealCell<Box<Segment<T>>>; 4096]>` + 严格整页 `#[repr(transparent)] Segment<T>([Option<T>; 256])` + `Vec<u32>` 空段表，冻结态 0 `unsafe`）、`Arc<MakeArena>`（`Box<[OnceLock<Box<RawSegment<ModuleBody>>>; 4096]>` + `seg_ids: Box<[AtomicU16; 4096]>` + `AtomicUsize`）+ Tokio OS 线程 `TlsCursor` + `OwnedNormalSlot` 收紧 `NormalModule` 热路径（0 `Box`/0 `Arc`，外部工厂零改动走 `ModuleBody::Other(ModuleRef)`）、`make` 末单遍并行投影 `ModuleMeta`、双态 N-API 安全 Guard（`Owned` / `ReadOnly`）、冻结态双向 CSR 与高频伴随 Artifact 扁平化。
+>    - 位打包 `ModuleIdx(NonZeroU32)`（高 12 位：`is_seal` 1b + `module_kind` 2b + `has_layer` 1b + `hot_type` 3b + `reserved` 5b 紧邻 `seg_id`，白嫖 `Option<ModuleIdx> == 4 B`；低 20 位：`seg_id` 12b + `offset` 8b）、`StealCell` 分段 `SegmentVec<T>`（`Box<[StealCell<Box<Segment<T>>>; 4096]>` + 严格整页 `#[repr(transparent)] Segment<T>([Option<T>; 256])` + `Vec<u32>` 空段表，冻结态 0 `unsafe`）、`Arc<MakeArena>`（`Box<[OnceLock<Box<RawSegment<ModuleBody>>>; 4096]>` + `seg_ids: Box<[AtomicU16; 4096]>` + `AtomicUsize`）+ Tokio OS 线程 `TlsCursor` + `OwnedNormalSlot` 收紧 `NormalModule` 热路径（0 `Box`/0 `Arc`，外部工厂零改动走 `ModuleBody::Other(ModuleRef)`）、`make` 末单遍并行投影 `ModuleMeta`、双态 N-API 安全 Guard（`Owned` / `ReadOnly`）、冻结态双向 CSR 与高频伴随 Artifact 扁平化。
 > 2. **Make 阶段并发架构**：[make-parallel-architecture.md](./make-parallel-architecture.md)
 >    - 彻底删除 `TaskLoop` 调度器、`module_factory` 统一 `tokio::spawn` 入队借 work-steal 在目标 OS 线程完成分配、按 Tokio OS 线程数的 TLS 游标 + `MakeArena` + `OwnedNormalSlot` 跨线程直读直写、`papaya::HashMap` + `FxBuildHasher` 无锁 `id_to_idx` + 前置 `create_id` 去重 + 双层限流、解耦 `ModuleExecutor`（`RepairObserver`）与 Watch `cutout` 闭环。
 > 3. **Seal 阶段并发架构（兼容 Webpack）**：[seal-parallel-architecture.md](./seal-parallel-architecture.md)
@@ -39,7 +39,7 @@
    - 出边遍历直调 `get_outgoing_connections_by_idx`，通过 `conn.module_idx` 跳转；
    - 模块属性读 `module_meta_by_idx`（零 vtable），`ExportsInfo` 走 `*_by_idx`，第 704 行改用 `alloc_exports_info()`。
 2. **`FlagDependencyUsagePlugin`**（`crates/rspack_plugin_javascript/src/plugin/flag_dependency_usage_plugin.rs`）：
-   - BFS 队列与去重表改用 `ModuleIdx` + `ModuleBitSet` / 按 `idx.0` 索引的 `Vec`；
+   - BFS 队列与去重表改用 `ModuleIdx` + `ModuleBitSet` / 按 `idx.slot_index()` 索引的 `Vec`；
    - 出边、`ModuleMeta`、`ExportsInfo` 读写全走 `*_by_idx`。
 3. **`BuildChunkGraph` / `CodeSplitter`**（`crates/rspack_core/src/compilation/build_chunk_graph/code_splitter.rs`、`crates/rspack_core/src/compilation/build_chunk_graph/mod.rs`）：
    - `assign_depths` 与模块顺序遍历（`pre_order_index` / `post_order_index` / `depth`）的内层 `visited` 与出边遍历改用 `ModuleIdx` + `ModuleBitSet` + CSR 切片。
@@ -55,8 +55,8 @@
 
 ### Step 1：`StealCell` 分段 `SegmentVec` 基础设施与缓存容量提示
 1. 扩展 `crates/rspack_core/src/utils/steal_cell.rs`（`StealCell::empty()`、`StealCell::restore()`），新增 `crates/rspack_core/src/module_graph/segment_vec.rs`（`SegmentAllocator`（`empty_segs: Mutex<Vec<u32>>` + `empty_seg_count: AtomicU32` + `seg_live: Box<[u16; 4096]>` / `partial_segs: Vec<u32>`）、`#[repr(transparent)] Segment<T>`（纯粹 `[Option<T>; 256]` 严守整页）、`#[repr(transparent)] RawSegment<T>`（纯粹 `[UnsafeCell<Option<T>>; 256]`）、单字段 `SegmentVec<T>`（`Box<[StealCell<Box<Segment<T>>>; 4096]>`，按需由 `mimalloc` 并发分配，无 `prealloc_pool`）、`SegmentOverlayTable<V>`、`ModuleBitSet`）。
-2. 新增 `crates/rspack_core/src/module_graph/module_index.rs`（`ModuleIdx`、`ModuleIndexTable`（`id_to_idx` 采用 `papaya::HashMap<ModuleIdentifier, ModuleIdx, rustc_hash::FxBuildHasher>`）、`SharedModuleIndexTable`）。
-3. 扩展 `PagedSlots` 与 `DenseIdOverlayMap` 缺失方法（`with_flat_capacity`、`live_len`、`iter`、`par_iter_mut` 等）。
+2. 新增 `crates/rspack_core/src/module_graph/module_index.rs`（`ModuleIdx(NonZeroU32)` 高 12 位标签打包 + `slot_index()`、`ModuleIndexTable`（`id_to_idx` 采用 `papaya::HashMap<ModuleIdentifier, ModuleIdx, rustc_hash::FxBuildHasher>`）、`SharedModuleIndexTable`）。
+3. 扩展 `PagedSlots` 与 `DenseIdOverlayMap` 缺失方法（键约束升级为 `DenseIndex { fn slot_index(&self) -> usize; }` 兼容带高 12 位标签的 `ModuleIdx`，补 `with_flat_capacity`、`live_len`、`iter`、`par_iter_mut` 等）。
 4. 接入主 `Compilation` 与 `ModuleExecutor` 各自的独立 `SharedModuleIndexTable`（确保 `IncrementalArtifacts::recover` 跨 rebuild 一致）。
 5. 扩展 `crates/rspack_core/src/compiler/mod.rs` 的 `Meta`，记录并读取（clamp）`last_module_count`、`last_connection_count`，用于预留 `id_to_idx` 与 `PagedSlots` 容量（避免连续结构 `rehash`/`realloc`）。
 - **验证**：`cargo check --workspace && pnpm run test:rs`。

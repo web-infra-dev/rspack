@@ -29,56 +29,145 @@
 
 ---
 
-## 二、`ModuleIdx(u32)`、`StealCell` 分段容器与 `MakeArena`
+## 二、`ModuleIdx(NonZeroU32)`、`StealCell` 分段容器与 `MakeArena`
 
 - **规划落点**：
   - `crates/rspack_core/src/module_graph/segment_vec.rs`（`SegmentAllocator`、`Segment<T>`、`RawSegment<T>`、`SegmentVec<T>`、`MakeArena`、`TlsCursor`、`OwnedNormalSlot`、`SegmentOverlayTable<V>`、`ModuleBitSet`）
   - `crates/rspack_core/src/module_graph/module_index.rs`（`ModuleIdx`、`ModuleIndexTable`、`SharedModuleIndexTable`）
   - 在 `crates/rspack_core/src/module_graph/mod.rs` 导出并 re-export。
 
-### 2.1 紧凑连续 `ModuleIdx(u32)` 与统一页长
+### 2.1 紧凑位打包 `ModuleIdx(NonZeroU32)` 与统一页长
+
+高 12 位（`bit 20..31`）仅存放**铸造 `ModuleIdx` 那一刻即确定、全生命周期永不再变**的热属性（绝不放 `build()` 之后才确定或钩子可变的字段，如 `has_top_level_await` / `esm` / `factory_meta`），同时借助 `module_type` 高频热分类 1-based 编码（`1..=7` 永不为 0）白嫖标准库 `NonZeroU32` niche，使 **`Option<ModuleIdx>` 恰好 4 B**：
+
+```text
+31        30..29         28         27..25             24..20       19..8         7..0
++---------+--------------+----------+------------------+------------+-------------+----------+
+| is_seal | module_kind  | has_layer| hot_type (1..=7) |  reserved  |   seg_id    |  offset  |
+|  1 bit  |    2 bit     |  1 bit   | 3 bit (永不为 0)  |   5 bit    |   12 bit    |  8 bit   |
++---------+--------------+----------+------------------+------------+-------------+----------+
+```
 
 ```rust
 pub const MODULE_SEG_SHIFT: u32 = 8;
 pub const MODULE_SEG_LEN: usize = 1 << MODULE_SEG_SHIFT; // 256
-pub const MODULE_SEG_MASK: usize = MODULE_SEG_LEN - 1;
+pub const MODULE_SEG_MASK: u32 = (MODULE_SEG_LEN as u32) - 1;
 /// 4096 段 * 256 = 1,048,576 个模块；固定外层 spine 仅 4096 * 8B = 32 KB
 pub const MODULE_MAX_SEGS: usize = 4096;
+pub const MODULE_SLOT_MASK: u32 = 0x000F_FFFF; // 低 20 位: (seg_id << 8) | offset（紧邻 bit 20..24 保留段，未来可无缝向上扩 seg_id）
+pub const MODULE_TYPE_SHIFT: u32 = 25;         // bit 25..27 (3 bit, 1..=7 永不为 0 -> NonZeroU32 niche)
+pub const MODULE_HAS_LAYER_BIT: u32 = 1 << 28; // bit 28 (1 bit, 创建后 0 处修改)
+pub const MODULE_KIND_SHIFT: u32 = 29;         // bit 29..30 (2 bit: Normal/External/Context/Other)
+pub const MODULE_IS_SEAL_BIT: u32 = 1 << 31;   // bit 31 (1 bit: 0 = make 持久化模块, 1 = seal 临时模块)
 const _: () = assert!(MODULE_SEG_LEN == 256);
 const _: () = assert!(MODULE_MAX_SEGS == 4096);
 
-/// 近似稠密的连续 u32 索引: idx = (seg_id << 8) | offset
-/// 可直接作为 CSR offsets、BitSet、DenseIdOverlayMap 下标，无需额外分片换算。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ModuleIdx(pub u32);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ModuleKindBits {
+  Normal = 0,
+  External = 1,
+  Context = 2,
+  Other = 3,
+}
+
+/// 3 bit 高频模块大类（1-based 编码 `1..=7` 永不为 0，Wasm / MF / Custom 等冷类型统一归 `Other(7)` 回落读 `ModuleMeta::module_type`）：
+/// `1..=3` 连续排列，使 `is_js_like()` 退化为单条无符号比较 `tag <= 3`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum HotModuleType {
+  JsAuto = 1,
+  JsEsm = 2,
+  JsDynamic = 3,
+  Css = 4,   // Css / CssModule / CssAuto / CssGlobal
+  Asset = 5, // Asset / AssetInline / AssetResource / AssetSource / AssetBytes
+  Json = 6,
+  Other = 7, // Wasm / Runtime / Remote / ProvideShared / Custom 等冷类型
+}
+
+/// 高 12 位打包不可变热标签、低 20 位为紧凑连续槽位坐标的 4 B 句柄：
+/// - 内部使用 `NonZeroU32`（因 `HotModuleType` 1..=7 永不为 0），`size_of::<Option<ModuleIdx>>() == 4 B`；
+/// - 严禁实现 `Deref<Target = u32>`，所有 CSR / BitSet / DenseIdOverlayMap 下标一律显式走 `slot_index()`（1 条 AND 指令）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModuleIdx(std::num::NonZeroU32);
 
 impl ModuleIdx {
   #[inline]
-  pub const fn from_parts(seg_id: u32, offset: u16) -> Self {
+  pub const fn from_parts(
+    seg_id: u32,
+    offset: u16,
+    hot_type: HotModuleType,
+    has_layer: bool,
+    kind: ModuleKindBits,
+    is_seal: bool,
+  ) -> Self {
     debug_assert!((seg_id as usize) < MODULE_MAX_SEGS);
     debug_assert!((offset as usize) < MODULE_SEG_LEN);
-    Self((seg_id << MODULE_SEG_SHIFT) | (offset as u32))
+    let raw = (seg_id << MODULE_SEG_SHIFT)
+      | (offset as u32)
+      | ((hot_type as u32) << MODULE_TYPE_SHIFT)
+      | if has_layer { MODULE_HAS_LAYER_BIT } else { 0 }
+      | ((kind as u32) << MODULE_KIND_SHIFT)
+      | if is_seal { MODULE_IS_SEAL_BIT } else { 0 };
+    // SAFETY: `HotModuleType` in `1..=7` guarantees bits 25..27 are non-zero.
+    Self(unsafe { std::num::NonZeroU32::new_unchecked(raw) })
+  }
+
+  /// 低 20 位紧凑槽位下标（0..1,048,576），用于 CSR offsets / ModuleBitSet / DenseIdOverlayMap
+  #[inline]
+  pub const fn slot_index(self) -> usize {
+    (self.0.get() & MODULE_SLOT_MASK) as usize
   }
 
   #[inline]
   pub const fn seg_id(self) -> usize {
-    (self.0 >> MODULE_SEG_SHIFT) as usize
+    ((self.0.get() >> MODULE_SEG_SHIFT) & 0xFFF) as usize
   }
 
   #[inline]
   pub const fn offset(self) -> usize {
-    (self.0 as usize) & MODULE_SEG_MASK
+    (self.0.get() & MODULE_SEG_MASK) as usize
   }
-}
 
-impl std::ops::Deref for ModuleIdx {
-  type Target = u32;
+  /// 1 条符号位指令判断是否为 Seal 临时模块（如 ConcatenatedModule），无需读 `make_end_seg`
   #[inline]
-  fn deref(&self) -> &Self::Target {
-    &self.0
+  pub const fn is_seal(self) -> bool {
+    (self.0.get() as i32) < 0
+  }
+
+  #[inline]
+  pub const fn has_layer(self) -> bool {
+    (self.0.get() & MODULE_HAS_LAYER_BIT) != 0
+  }
+
+  #[inline]
+  pub const fn kind_bits(self) -> u8 {
+    ((self.0.get() >> MODULE_KIND_SHIFT) & 0x3) as u8
+  }
+
+  #[inline]
+  pub const fn is_normal(self) -> bool {
+    self.kind_bits() == ModuleKindBits::Normal as u8
+  }
+
+  /// 1..=7 高频大类：`is_js_like()` 仅 `<= 3`，`is_js_esm()` / `is_css_like()` / `is_asset_like()` 均 0 访存直判
+  #[inline]
+  pub const fn hot_module_type(self) -> u8 {
+    ((self.0.get() >> MODULE_TYPE_SHIFT) & 0x7) as u8
+  }
+
+  #[inline]
+  pub const fn is_js_like(self) -> bool {
+    self.hot_module_type() <= HotModuleType::JsDynamic as u8
   }
 }
 ```
+
+- **高 12 位设计收益与边界**：
+  - **`is_seal`（bit 31）**：1 条指令识别 Seal 临时模块，CSR 与 `SegmentOverlayTable` 无需读 `make_end_seg` 即可瞬间分流（亦支持未来将 Seal 段切入独立小 `seal_spine`）；
+  - **`module_kind`（bit 30..29）+ `has_layer`（bit 28）+ `hot_module_type`（bit 27..25，仅 3 bit）**：全仓审计 `module_type` 与 `layer` 创建后均 **0 处修改**；高频的 `is_normal()` / `is_js_like()`（`<= 3`）/ `is_js_auto()` / `is_js_esm()` / `is_css_like()` / `is_asset_like()` / `has_layer()` 彻底 **0 内存访存**（连 `ModuleMeta` 热段都无需进 L1 Cache），Wasm / MF / Custom 等冷类型落入 `Other(7)` 再回读 `ModuleMeta::module_type`；
+  - **`reserved`（bit 24..20，紧邻 `seg_id`）**：足足保留 **5 bit**，未来既可向下无缝连续扩展 `seg_id`（突破 100 万模块上限，无需挪动任何高位标签），也可向上切分给新的不可变热标志；
+  - **`seg_gen` 不占 `ModuleIdx`**：N-API 侧由 `ReadOnlyModuleGuard` 持有完整 `seg_generation: u32` + `identifier` 彻底防 ABA（不会像 3–4 bit 那样快速回绕）。
 
 #### 统一 `SEG_LEN = 256` 下的跨表 OS 页对齐账本（2 万模块参考）
 
@@ -452,7 +541,7 @@ pub enum ModuleBindingGuard {
 | `ModuleGraphData::frozen_adjacency` | 无 | `Option<FrozenAdjacencyCsr>` | 在 `finish_module_graph_pass` 后**无条件**构建，`reset()` 时清空 |
 | `dependencies` / `connections` / `dependency_id_to_*` | 已有 `PagedSlots` / `DenseIdOverlayMap` | 保留不变，补 `with_flat_capacity` 预留容量 | 减少连续 `Vec` 扩容拷贝（由 `Meta` hint 驱动） |
 
-### 4.2 冻结态双向 CSR（直接按 `ModuleIdx` 索引，零换算）
+### 4.2 冻结态双向 CSR（按 `idx.slot_index()` 低 20 位直接索引）
 
 ```rust
 #[derive(Debug, Default)]
@@ -461,11 +550,11 @@ pub struct FrozenAdjacencyCsr {
   /// 精确覆盖全部活跃 make 节点，避免为 Watch 回收后的尾空段浪费 offsets 空间。
   pub node_count: usize,
   pub out_offsets: Vec<u32>,                    // len = node_count + 1
-  pub out_edges: Vec<ModuleGraphConnectionId>,  // 节点 idx 的出边: out_edges[out_offsets[idx]..out_offsets[idx + 1]]
+  pub out_edges: Vec<ModuleGraphConnectionId>,  // 节点 idx 的出边: out_edges[out_offsets[idx.slot_index()]..out_offsets[idx.slot_index() + 1]]
   pub in_offsets: Vec<u32>,                     // len = node_count + 1
-  pub in_edges: Vec<ModuleGraphConnectionId>,   // 节点 idx 的入边: in_edges[in_offsets[idx]..in_offsets[idx + 1]]
-  /// Seal 期发生过邻接表增删的少量节点（直接按 ModuleIdx 索引），读取时回退到 overlay；
-  /// Seal 期新增的 ConcatenatedModule（idx.0 >= make_end_seg * MODULE_SEG_LEN >= node_count）天然越界自动回退到 overlay。
+  pub in_edges: Vec<ModuleGraphConnectionId>,   // 节点 idx 的入边: in_edges[in_offsets[idx.slot_index()]..in_offsets[idx.slot_index() + 1]]
+  /// Seal 期发生过邻接表增删的少量节点（按 `idx.slot_index()` 索引），读取时回退到 overlay；
+  /// Seal 期新增的 ConcatenatedModule 凭 `idx.is_seal()`（bit 31 符号位 1 条指令）零访存直接走 overlay。
   pub modified_out: ModuleBitSet,
   pub modified_in: ModuleBitSet,
 }
@@ -488,7 +577,7 @@ pub struct FrozenAdjacencyCsr {
    - `batch_set_connections_original_module`（`module_graph/mod.rs:1206`）：同步更新 `original_module_idx`。
    - `batch_set_connections_module`（`module_graph/mod.rs:1218`）：同步更新 `module_idx`。
    - `batch_add_connections`（`module_graph/mod.rs:1230`）与 `batch_remove_connections`（`module_graph/mod.rs:1254`）：按非空 `outgoings`/`incomings` 标脏。
-   - `revoke_dependency` / `revoke_module`（`module_graph/mod.rs:369, 430`）：在 `cutout` 阶段将 `slots[off]` 置为 `None`（`live -= 1`）并同步清空伴随 Artifact 中对应 `idx` 的状态；若 `live == 0` 则整段释放并压回 `empty_segs`。
+   - `revoke_dependency` / `revoke_module`（`module_graph/mod.rs:369, 430`）：在 `cutout` 阶段将 `slots[off]` 置为 `None` 并递减 `allocator.seg_live[seg_id] -= 1`，同步清空伴随 Artifact 中对应 `idx` 的状态；若 `allocator.seg_live[seg_id] == 0` 则整段释放并压回 `empty_segs`。
 3. **对外兼容与内部高速接口**：
    - 保留全部 `&ModuleIdentifier` 公开方法（内部查一次 `module_idx(id)` 转发）；
    - 新增内部高速接口：`module_idx`、`module_id_by_idx`（直读 `ModuleMeta::identifier`）、`module_meta_by_idx`、`module_by_idx`、`module_graph_module_by_idx`、`outgoing_connection_ids_by_idx`（未标脏且 `idx < node_count` 直返 `&[ModuleGraphConnectionId]` CSR 切片）、`incoming_connection_ids_by_idx`、`get_outgoing_connections_by_idx`、`get_incoming_connections_by_idx`。
@@ -501,7 +590,7 @@ pub struct FrozenAdjacencyCsr {
 
 ### 5.1 `PagedSlots` / `DenseIdOverlayMap` 补齐
 - `crates/rspack_core/src/module_graph/rollback/paged_slots.rs`：新增 `with_flat_capacity(cap: usize)`（仅 `Vec::with_capacity`，保持 `len == 0` 防误触发 `demote_flat`）、`live_len()`、`iter_mut()`、`par_iter()`、`par_iter_mut()`。
-- `crates/rspack_core/src/module_graph/rollback/dense_id_overlay_map.rs`：新增 `with_flat_capacity(cap: usize)`、`len()`、`iter()`、`has_checkpoint()`、`par_iter_mut()`（若已 `checkpoint()`，先将未物化的 `base` 存活项物化进 `overlay` 后并行可变迭代，满足 `ExportsInfoArtifact::reset_all_exports_info_used()`）。
+- `crates/rspack_core/src/module_graph/rollback/dense_id_overlay_map.rs`：将键约束从 `Deref<Target = u32>` 升级为极简 `DenseIndex { fn slot_index(&self) -> usize; }`（兼容 `DependencyId` / `ModuleGraphConnectionId` / `ExportsInfo` 与带高 12 位标签的 `ModuleIdx`，防止误用裸 `u32` 下标），并新增 `with_flat_capacity(cap: usize)`、`len()`、`iter()`、`has_checkpoint()`、`par_iter_mut()`（若已 `checkpoint()`，先将未物化的 `base` 存活项物化进 `overlay` 后并行可变迭代，满足 `ExportsInfoArtifact::reset_all_exports_info_used()`）。
 
 ### 5.2 `ExportsInfoArtifact`（`crates/rspack_core/src/artifacts/exports_info_artifact.rs`）
 - **前置修复：`ExportsInfo(u32)` 改为 per-Artifact 0-based 分配**：
