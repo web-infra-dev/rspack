@@ -294,14 +294,17 @@ impl ESMImportSpecifierDependency {
   }
 
   /// `const { a } = await imported` reads `imported.then` before `a`, and a
-  /// callable `then` receives `imported` as its receiver. So, like a dynamic
-  /// import, the import is kept whole unless it is known not to be a thenable.
+  /// callable `then` receives `imported` as its receiver. So the import is also
+  /// referenced as a whole unless it is known not to be a thenable.
   fn get_referenced_exports_in_awaitable_destructuring(
     &self,
     module_graph: &ModuleGraph,
     exports_info_artifact: &ExportsInfoArtifact,
     ids: Option<&[Atom]>,
   ) -> Vec<ReferencedExport> {
+    // The whole import doesn't cover names that only a dynamic `export *` could
+    // provide, so the ones that are read stay referenced.
+    let mut exports = self.get_referenced_exports_in_destructuring(ids);
     if self.is_awaited()
       && let Some(module) = module_graph.module_identifier_by_dependency_id(&self.id)
       && could_be_thenable(
@@ -311,16 +314,13 @@ impl ESMImportSpecifierDependency {
         exports_info_artifact,
       )
     {
-      return match ids {
-        Some(ids) => vec![
-          ReferencedExport::from(ids)
-            .with_can_inline(false)
-            .with_ns_access(self.ns_access),
-        ],
-        None => create_exports_object_referenced(),
-      };
+      exports.push(
+        ReferencedExport::from(ids.unwrap_or_default())
+          .with_can_inline(false)
+          .with_ns_access(self.ns_access),
+      );
     }
-    self.get_referenced_exports_in_destructuring(ids)
+    exports
   }
 
   pub fn create_export_presence_mode(options: &JavascriptParserOptions) -> ExportPresenceMode {

@@ -1,5 +1,6 @@
 import { constant, helper, plain } from "./barrel";
 import * as data from "./data.json";
+import * as reexportedCommonJs from "./reexported-commonjs";
 import * as reexportedObject from "./reexported-object";
 import * as renamedConstant from "./renamed-constant";
 import * as thenAssignedLater from "./then-assigned-later";
@@ -40,4 +41,9 @@ it("should only keep the used exports when then is known not to be callable", as
 	const { used: usedFromJson } = await data;
 	expect(usedFromJson).toBe("used");
 	const {} = await import("./dynamic-constant");
+});
+
+it("should keep the used exports that only a CommonJS module could provide", async () => {
+	const { value } = await reexportedCommonJs;
+	expect(value).toBe("value");
 });
