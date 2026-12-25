@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use once_cell::sync::OnceCell;
 use rspack_core::{
-  BoxDependency, ConstDependency, CssAutoOrModuleParserOptions, CssExportType, CssExports,
-  CssExportsConvention, CssLayer, CssLocalNames, CssModuleGeneratorOptions,
-  CssModuleRenderCondition, CssParserImport, CssParserImportContext, Dependency,
-  DependencyCodeGenerationRef, DependencyId, DependencyRange, ModuleType, ParseContext,
+  BoxDependency, ConstDependency, CssAutoOrModuleParserOptions, CssConditionalImportAncestors,
+  CssExportType, CssExports, CssExportsConvention, CssLayer, CssLocalNames,
+  CssModuleGeneratorOptions, CssModuleRenderCondition, CssParserImport, CssParserImportContext,
+  Dependency, DependencyCodeGenerationRef, DependencyId, DependencyRange, ModuleType, ParseContext,
   ParseResult, ResourceData, StaticExportsDependency, StaticExportsSpec,
   diagnostics::map_box_diagnostics_to_module_parse_diagnostics, remove_bom, rspack_sources::Source,
   topological_sort,
@@ -90,6 +90,7 @@ pub(super) struct CssModuleParser<'context> {
   // checks can ignore `NotPure` warnings for selectors already localized here.
   scoped_view_transition_selector_ranges: Vec<css_module_lexer::Range>,
   local_ident_options: OnceCell<LocalIdentOptions<'context>>,
+  conditional_import_ancestors: Option<Arc<CssConditionalImportAncestors>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -320,6 +321,11 @@ impl<'context> CssModuleParser<'context> {
   ) -> Self {
     let source = remove_bom(parse_context.source.clone());
     let source_code: Arc<str> = source.source().into_string_lossy().into();
+    let conditional_import_ancestors = parse_context
+      .build_info
+      .css
+      .as_deref_mut()
+      .and_then(|css| css.conditional_import_ancestors.take());
 
     Self {
       parser_options,
@@ -347,6 +353,7 @@ impl<'context> CssModuleParser<'context> {
       composes_order: Default::default(),
       scoped_view_transition_selector_ranges: Vec::new(),
       local_ident_options: OnceCell::new(),
+      conditional_import_ancestors,
     }
   }
 
@@ -822,6 +829,7 @@ impl<'context> CssModuleParser<'context> {
       inherited_render_conditions,
       render_condition,
       Some(self.export_type().unwrap_or(CssExportType::Link)),
+      self.conditional_import_ancestors.clone(),
     );
     self.code_generation_dependencies.push(*dep.id());
     self.add_dependency(dep);

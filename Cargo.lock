@@ -4741,6 +4741,7 @@ dependencies = [
 name = "rspack_plugin_css"
 version = "0.104.0-rc.0"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "atomic_refcell",
  "css-module-lexer",
