@@ -8,7 +8,7 @@ use super::{
   engine::WatcherEngine,
   messages::{EngineMsg, WeakEngineTx},
   time_info::collect_time_info_draft,
-  types::{DirId, ScanOutcome},
+  types::{DirId, ScanOutcome, SubConsumer},
 };
 use crate::{
   FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
@@ -565,6 +565,9 @@ fn handle_entry_stat_completed(
   }
   engine.dispatch_queue.extend(events);
   engine.apply_effects(effects);
+  if recheck {
+    engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path.clone(), next_flags);
+  }
   if is_missing {
     if engine
       .dirs
@@ -581,11 +584,38 @@ fn handle_entry_stat_completed(
     }
     engine.recover_unreadable_under(&norm);
   }
-  if recheck {
-    engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
-  }
   engine.pump_next_injected();
   flush_and_dispatch(engine, on_error);
+  if !recheck
+    && let Some(guarded_children) = engine.dirs.get(dir_id).map(|dw| {
+      let mut children = Vec::new();
+      for sub_id in dw
+        .entry_subs
+        .get(&norm)
+        .into_iter()
+        .chain(
+          (completed.entry_path != norm)
+            .then(|| dw.entry_subs.get(&completed.entry_path))
+            .flatten(),
+        )
+        .flatten()
+      {
+        if let Some(sub) = engine.subs.get(*sub_id)
+          && sub.is_active()
+          && let SubConsumer::ParentGuard { child_dir } = sub.consumer
+        {
+          children.push(child_dir);
+        }
+      }
+      children
+    })
+    && !guarded_children.is_empty()
+  {
+    for child_dir in guarded_children {
+      engine.sync_parent_guard(child_dir);
+    }
+    flush_and_dispatch(engine, on_error);
+  }
 }
 
 pub(crate) fn handle_scan_completed(

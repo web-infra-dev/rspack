@@ -28,14 +28,24 @@ fn intern(path: impl AsRef<Path>) -> InternedPath {
   InternedPath::from(path.as_ref())
 }
 
+#[derive(Default)]
+struct RecorderState {
+  agg_changed: Vec<String>,
+  agg_deleted: Vec<String>,
+  raw_changed: Vec<String>,
+  raw_deleted: Vec<String>,
+}
+
 #[derive(Clone, Default)]
-struct BatchRecorder(Arc<Mutex<(Vec<String>, Vec<String>)>>);
+struct BatchRecorder(Arc<Mutex<RecorderState>>);
 
 impl BatchRecorder {
   fn clear(&self) {
     let mut guard = self.0.lock().expect("recorder lock poisoned");
-    guard.0.clear();
-    guard.1.clear();
+    guard.agg_changed.clear();
+    guard.agg_deleted.clear();
+    guard.raw_changed.clear();
+    guard.raw_deleted.clear();
   }
 
   fn has_changed(&self, path: &Path) -> bool {
@@ -43,7 +53,7 @@ impl BatchRecorder {
       .0
       .lock()
       .expect("recorder lock poisoned")
-      .0
+      .agg_changed
       .iter()
       .any(|entry| Path::new(entry) == path)
   }
@@ -53,7 +63,27 @@ impl BatchRecorder {
       .0
       .lock()
       .expect("recorder lock poisoned")
-      .1
+      .agg_deleted
+      .iter()
+      .any(|entry| Path::new(entry) == path)
+  }
+
+  fn has_raw_changed(&self, path: &Path) -> bool {
+    self
+      .0
+      .lock()
+      .expect("recorder lock poisoned")
+      .raw_changed
+      .iter()
+      .any(|entry| Path::new(entry) == path)
+  }
+
+  fn has_raw_deleted(&self, path: &Path) -> bool {
+    self
+      .0
+      .lock()
+      .expect("recorder lock poisoned")
+      .raw_deleted
       .iter()
       .any(|entry| Path::new(entry) == path)
   }
@@ -62,8 +92,8 @@ impl BatchRecorder {
 impl EventAggregateHandler for BatchRecorder {
   fn on_event_handle(&self, changed: FxHashSet<String>, deleted: FxHashSet<String>) {
     let mut guard = self.0.lock().expect("recorder lock poisoned");
-    guard.0.extend(changed);
-    guard.1.extend(deleted);
+    guard.agg_changed.extend(changed);
+    guard.agg_deleted.extend(deleted);
   }
 
   fn on_error(&self, error: rspack_error::Error) {
@@ -71,7 +101,27 @@ impl EventAggregateHandler for BatchRecorder {
   }
 }
 
-impl EventHandler for BatchRecorder {}
+impl EventHandler for BatchRecorder {
+  fn on_change(&self, path: String) -> rspack_error::Result<()> {
+    self
+      .0
+      .lock()
+      .expect("recorder lock poisoned")
+      .raw_changed
+      .push(path);
+    Ok(())
+  }
+
+  fn on_delete(&self, path: String) -> rspack_error::Result<()> {
+    self
+      .0
+      .lock()
+      .expect("recorder lock poisoned")
+      .raw_deleted
+      .push(path);
+    Ok(())
+  }
+}
 
 async fn wait_until(mut predicate: impl FnMut() -> bool, label: &str) {
   let deadline = Instant::now() + Duration::from_secs(5);
@@ -510,4 +560,132 @@ async fn parent_explicit_remove_recovers_dir_replaced_with_symlink() {
     snapshot_entry(&analyzer.collect_time_info_entries().1, &ctx),
     Some(TimeInfoEntry::Null)
   );
+}
+
+#[tokio::test]
+async fn empty_symlink_dir_replaced_with_empty_real_dir_notifies_and_advances_safe_time() {
+  setup_test_fs_accuracy();
+
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let root = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let parent = root.join("parent");
+  let ctx = parent.join("ctx");
+  let old = root.join("old");
+  let staged = root.join("staged");
+
+  fs::create_dir_all(&parent).expect("create parent");
+  fs::create_dir(&old).expect("create old");
+  fs::create_dir(&staged).expect("create staged");
+  for dir in [&old, &staged] {
+    fs::File::open(dir)
+      .expect("open dir")
+      .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(123))
+      .expect("set aged mtime");
+  }
+  symlink(&old, &ctx).expect("create symlink ctx");
+
+  let gate = Arc::new(RwLock::new(()));
+  let ignored = FsWatcherIgnored::Function(Arc::new({
+    let gate = Arc::clone(&gate);
+    move |_| {
+      let gate = Arc::clone(&gate);
+      Box::pin(async move {
+        let _read = gate.read().await;
+        false
+      })
+    }
+  }));
+
+  let watcher = FsWatcher::new(
+    FsWatcherOptions {
+      aggregate_timeout: Some(50),
+      follow_symlinks: false,
+      ..Default::default()
+    },
+    ignored,
+  );
+  let recorder = BatchRecorder::default();
+  watcher
+    .watch(
+      (empty(), empty()),
+      (once(intern(&ctx)), empty()),
+      (empty(), empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+
+  sleep(Duration::from_millis(300)).await;
+  let before_safe_time = match snapshot_entry(&watcher.collect_time_info_entries().1, &ctx) {
+    Some(TimeInfoEntry::OnlySafeTimeEntry { safe_time }) => safe_time,
+    other => panic!("expected OnlySafeTimeEntry before swap, got {other:?}"),
+  };
+  assert_eq!(
+    dir_symlink_guard_state(&watcher, &intern(&ctx)),
+    Some((true, true))
+  );
+  recorder.clear();
+
+  let held = gate.write().await;
+  fs::remove_file(&ctx).expect("unlink symlink ctx");
+  fs::rename(&staged, &ctx).expect("move empty real dir into ctx");
+  sleep(Duration::from_millis(100)).await;
+  drop(held);
+
+  wait_until(
+    || {
+      recorder.has_changed(&ctx)
+        && dir_symlink_guard_state(&watcher, &intern(&ctx)) == Some((false, false))
+    },
+    "empty symlink dir swap to notify ctx and release ParentGuard",
+  )
+  .await;
+
+  if cfg!(target_os = "linux") {
+    assert!(
+      recorder.has_raw_deleted(&ctx) && recorder.has_raw_changed(&ctx),
+      "expected raw remove + change for empty swap on Linux"
+    );
+  }
+  let after_safe_time = match snapshot_entry(&watcher.collect_time_info_entries().1, &ctx) {
+    Some(TimeInfoEntry::OnlySafeTimeEntry { safe_time }) => safe_time,
+    other => panic!("expected OnlySafeTimeEntry after swap, got {other:?}"),
+  };
+  assert!(
+    after_safe_time > before_safe_time,
+    "expected safe_time to advance on swap: before={before_safe_time}, after={after_safe_time}"
+  );
+
+  sleep(Duration::from_millis(250)).await;
+  recorder.clear();
+  fs::write(ctx.join("new.js"), "new").expect("write ctx/new.js");
+  wait_until(|| recorder.has_changed(&ctx), "edit in ctx/new.js").await;
+
+  sleep(Duration::from_millis(250)).await;
+  recorder.clear();
+  fs::write(old.join("former.js"), "old").expect("write old/former.js");
+  sleep(Duration::from_millis(350)).await;
+  assert!(
+    !recorder.has_changed(&ctx),
+    "former symlink target must stay quiet"
+  );
+
+  watcher
+    .watch(
+      (empty(), empty()),
+      (empty(), once(intern(&ctx))),
+      (empty(), empty()),
+      SystemTime::now(),
+      Box::new(recorder.clone()),
+      Box::new(recorder.clone()),
+    )
+    .await;
+  assert_eq!(watcher.index_sizes(), (0, 0));
+
+  watcher.close().await.expect("close watcher");
 }

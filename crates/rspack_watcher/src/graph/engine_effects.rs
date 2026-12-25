@@ -5,7 +5,7 @@ use super::{
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
   engine::WatcherEngine,
   messages::EngineMsg,
-  types::{ChangeKind, DirEffect, DirEvent, DirId, FileLink, SubConsumer, SubId},
+  types::{ChangeKind, DirEffect, DirEvent, DirId, FileLink, SubConsumer, SubId, SubTarget},
 };
 use crate::{
   paths::{normalize_dir_path, os_dir_path},
@@ -72,6 +72,19 @@ impl WatcherEngine {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     if !dw.has_any_external_sub(&self.subs) {
+      return;
+    }
+    // Keep the parent alive while it still has in-flight stat work for this child
+    // (for example an `explicit_remove` stat racing ahead of `DirSelfRemoved`).
+    if let Some(sub) = self.subs.get(guard_sub)
+      && let SubTarget::Entry(ref guarded_entry) = sub.target
+      && let Some(parent_dw) = self.dirs.get(sub.dir)
+      && (parent_dw.active_stats.contains_key(guarded_entry)
+        || parent_dw
+          .active_stats
+          .keys()
+          .any(|k| normalize_dir_path(k) == *guarded_entry))
+    {
       return;
     }
     if let Some(dw) = self.dirs.get_mut(child_id) {
