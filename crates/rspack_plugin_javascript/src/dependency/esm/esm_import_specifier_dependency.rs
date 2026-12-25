@@ -421,7 +421,7 @@ impl Dependency for ESMImportSpecifierDependency {
 
     if self.evaluated_in_operator && reads_exports_object(exports_type, ids) {
       // Only the object that is checked has to keep all its keys.
-      return vec![ReferencedExport::from(&ids[1..ids.len() - 1])];
+      return self.get_referenced_exports_in_destructuring(Some(&ids[1..ids.len() - 1]));
     }
 
     if is_default {
