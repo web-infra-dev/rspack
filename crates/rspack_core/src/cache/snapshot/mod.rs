@@ -31,6 +31,7 @@ pub struct FileSystemInfoEntry {
 pub enum FileHash {
   Digest(RspackHashDigest),
   Directory,
+  Special,
 }
 
 #[cacheable]
@@ -61,6 +62,16 @@ pub struct ContextTimestampAndHash {
   hash: RspackHashDigest,
 }
 
+/// A missing directory can be blocked by a file. Its contents are irrelevant,
+/// but replacing it with a directory can change resolution.
+#[cacheable]
+#[derive(Debug, Clone, PartialEq, Eq, RspackHash)]
+pub(super) enum PathKind {
+  Missing,
+  NonDirectory,
+  Directory,
+}
+
 /// Serializable filesystem state captured by [`FileSystemInfo`].
 ///
 /// The optional maps follow webpack's `Snapshot` layout: a snapshot allocates
@@ -84,7 +95,7 @@ pub struct Snapshot {
   #[cacheable(with=AsOption<AsInner>)]
   pub(super) context_hashes: Option<Box<InternedPathMap<Option<RspackHashDigest>>>>,
   pub(super) context_timestamp_hashes: Option<InternedPathMap<Option<ContextTimestampAndHash>>>,
-  pub(super) missing_existence: Option<InternedPathMap<bool>>,
+  pub(super) missing_path_kinds: Option<InternedPathMap<PathKind>>,
   pub(super) managed_item_info: Option<InternedPathMap<String>>,
   pub(super) managed_files: Option<InternedPathSet>,
   pub(super) managed_contexts: Option<InternedPathSet>,
@@ -117,7 +128,7 @@ impl Snapshot {
       &mut self.context_timestamp_hashes,
       other.context_timestamp_hashes,
     );
-    merge_maps(&mut self.missing_existence, other.missing_existence);
+    merge_maps(&mut self.missing_path_kinds, other.missing_path_kinds);
     merge_maps(&mut self.managed_item_info, other.managed_item_info);
     merge_sets(&mut self.managed_files, other.managed_files);
     merge_sets(&mut self.managed_contexts, other.managed_contexts);

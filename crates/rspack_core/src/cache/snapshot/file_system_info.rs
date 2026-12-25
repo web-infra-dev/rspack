@@ -12,8 +12,8 @@ use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathMap, InternedP
 use rspack_util::{node_path::NodePath, time::mtime_accuracy};
 
 use super::{
-  ContextFileSystemInfoEntry, ContextTimestampAndHash, FileHash, FileSystemInfoEntry, Snapshot,
-  TimestampAndHash,
+  ContextFileSystemInfoEntry, ContextTimestampAndHash, FileHash, FileSystemInfoEntry, PathKind,
+  Snapshot, TimestampAndHash,
 };
 use crate::{
   CompilationLogger, Context, InfrastructureLogger, LogType, Logger, SnapshotOptions,
@@ -528,20 +528,28 @@ impl FileSystemInfo {
     if paths.is_empty() {
       return Ok(());
     }
-    let map = snapshot.missing_existence.get_or_insert_default();
+    let map = snapshot.missing_path_kinds.get_or_insert_default();
     paths
       .into_iter()
       .map(|path| {
         let this = self.clone();
         async move {
-          let exists = this.metadata(&path).await?.is_some();
-          Ok::<_, rspack_error::Error>((path, exists))
+          let kind = this.path_kind(&path).await?;
+          Ok::<_, rspack_error::Error>((path, kind))
         }
       })
-      .try_fut_consume(|(path, exists)| {
-        map.insert(path, exists);
+      .try_fut_consume(|(path, kind)| {
+        map.insert(path, kind);
       })
       .await
+  }
+
+  async fn path_kind(&self, path: &InternedPath) -> Result<PathKind> {
+    Ok(match self.metadata(path).await? {
+      None => PathKind::Missing,
+      Some(metadata) if metadata.is_directory => PathKind::Directory,
+      Some(_) => PathKind::NonDirectory,
+    })
   }
 
   async fn metadata(&self, path: &InternedPath) -> Result<Option<FileMetadata>> {
@@ -595,6 +603,10 @@ impl FileSystemInfo {
     };
     let hash = if metadata.is_directory {
       FileHash::Directory
+    } else if !metadata.is_file {
+      // Reading a FIFO can block indefinitely. Keep its kind distinct from
+      // directories so a replacement invalidates the snapshot.
+      FileHash::Special
     } else {
       let content = match self.inner.fs.read(path).await {
         Ok(content) => content,
@@ -860,6 +872,8 @@ impl FileSystemInfo {
     let hash = hash.map(|hash| match hash {
       FileHash::Digest(hash) => hash,
       FileHash::Directory => self.digest(b"directory"),
+      // A non-hex marker cannot match a regular file's content digest.
+      FileHash::Special => "special".into(),
     });
     // Timestamp-based contexts include virtual content hashes with a distinct
     // tag, so file contents cannot match a real file's timestamp encoding.
@@ -1004,11 +1018,16 @@ impl FileSystemInfo {
       }
     }
 
-    if let Some(entries) = &snapshot.missing_existence {
+    if let Some(entries) = &snapshot.missing_path_kinds {
       for (path, expected) in entries {
-        let current = self.metadata(path).await?.is_some();
+        let current = self.path_kind(path).await?;
         if current != *expected {
-          record_invalid(path, current, modified_files, removed_files);
+          record_invalid(
+            path,
+            current != PathKind::Missing,
+            modified_files,
+            removed_files,
+          );
         }
       }
     }
