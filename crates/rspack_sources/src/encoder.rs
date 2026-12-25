@@ -2,7 +2,7 @@ use std::{mem::MaybeUninit, num::NonZeroUsize};
 
 use crate::{
   Mapping, SourceMap,
-  decoder::{MappingsDecoder, decode_first_name},
+  decoder::{MappingsDecoder, decode_first_name, visit_name_deltas},
 };
 
 const B64_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -141,8 +141,8 @@ impl FullMappingsEncoder {
     self.mappings.is_empty() || self.state.generated_line <= line_offset
   }
 
-  /// Only the first segment and the first name depend on the preceding
-  /// module. The first name may be thousands of segments into the map.
+  /// When both tables shift uniformly, only the first segment and first name
+  /// depend on the parent. The first name may be thousands of segments later.
   pub(crate) fn append_cached_columns(
     &mut self,
     mappings: &str,
@@ -153,11 +153,8 @@ impl FullMappingsEncoder {
   ) {
     debug_assert!(self.starts_new_line(line_offset));
     let decoder = MappingsDecoder::new(mappings);
-    let (Some(source_offset), Some(name_offset)) = (
-      uniform_index_offset(source_indices),
-      uniform_index_offset(name_indices),
-    ) else {
-      // Deduplication changed the deltas. Re-encode using the checked indices.
+    let Some(source_offset) = uniform_index_offset(source_indices) else {
+      // Source deduplication can make adjacent original positions identical.
       decoder.for_each(|mut mapping| {
         mapping.generated_line += line_offset;
         if let Some(original) = &mut mapping.original {
@@ -178,25 +175,35 @@ impl FullMappingsEncoder {
       .as_mut()
       .expect("full maps start with an original location");
     original.source_index += source_offset;
-    original.name_index = original.name_index.map(|index| index + name_offset);
+    let mut local_name = original.name_index.unwrap_or_default();
+    original.name_index = original
+      .name_index
+      .map(|index| name_indices[index as usize]);
     self.encode_segment(&first);
 
     let bytes = mappings.as_bytes();
     let mut suffix = &bytes[suffix_start..];
     if let Some(offset) = state.first_name_offset {
-      // A name in the first segment was already relocated by encode_segment.
-      if offset.get() >= suffix_start {
+      if uniform_index_offset(name_indices).is_none() {
+        // Only names moved non-uniformly. Copy positions and rewrite the fifth field.
+        let mut copied = 0;
+        visit_name_deltas(suffix, |start, end, delta| {
+          local_name = local_name.wrapping_add(delta);
+          self.mappings.extend_from_slice(&suffix[copied..start]);
+          self.encode_name(name_indices[local_name as usize]);
+          copied = end;
+        });
+        suffix = &suffix[copied..];
+      } else if offset.get() >= suffix_start {
+        // A name in the first segment was already relocated by encode_segment.
         self
           .mappings
           .extend_from_slice(&bytes[suffix_start..offset.get()]);
         let (index, rest) = decode_first_name(&bytes[offset.get()..]);
-        self.state.record_first_name(self.mappings.len());
-        encode_vlq(index + name_offset, self.state.name_index, |byte| {
-          self.mappings.push(byte)
-        });
+        self.encode_name(name_indices[index as usize]);
         suffix = rest;
       }
-      self.state.name_index = name_offset + state.name_index;
+      self.state.name_index = name_indices[state.name_index as usize];
     }
     self.mappings.extend_from_slice(suffix);
 
@@ -208,6 +215,15 @@ impl FullMappingsEncoder {
       name_index: self.state.name_index,
       ..*state
     };
+  }
+
+  #[inline(always)]
+  fn encode_name(&mut self, index: u32) {
+    self.state.record_first_name(self.mappings.len());
+    encode_vlq(index, self.state.name_index, |byte| {
+      self.mappings.push(byte)
+    });
+    self.state.name_index = index;
   }
 
   pub fn new() -> Self {

@@ -10,8 +10,10 @@ export default function (source) {
       names: [...Array.from({ length: 16 }, (_, i) => `unused${i}`), 'beta', 'gamma'],
       mappings: 'AAAA,CAAC;AACDgB,iBAAiBC',
     },
-    // Reusing names in reverse order requires per-segment remapping.
+    // The local name order differs from the chunk name order.
     'mapped-c.js': { names: ['gamma', 'shared'], mappings: 'AAAA;AACAA,iBAAiBC' },
+    // Same table, starting at index 1 and then moving backwards to index 0.
+    'mapped-d.js': { names: ['gamma', 'shared'], mappings: 'AAAAC;AACAD,iBAAiBC' },
   };
   this.callback(null, source, {
     version: 3,

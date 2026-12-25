@@ -303,6 +303,30 @@ pub(crate) fn decode_first_name(bytes: &[u8]) -> (u32, &[u8]) {
   (index, &bytes[end..])
 }
 
+/// Walk name fields of canonical full mappings. A completed VLQ has a final
+/// sextet below 32. Leave the four position fields encoded.
+pub(crate) fn visit_name_deltas(bytes: &[u8], mut visit: impl FnMut(usize, usize, u32)) {
+  let mut fields = 0;
+  let mut pos = 0;
+  while pos < bytes.len() {
+    let value = B64[bytes[pos] as usize];
+    if value < 0 {
+      fields = 0;
+    } else if fields == 4 {
+      let start = pos;
+      let VlqStep::Value(delta) = next_vlq(bytes, &mut pos) else {
+        unreachable!("expected a name after four location fields")
+      };
+      visit(start, pos, delta);
+      fields = 0;
+      continue;
+    } else if value < 32 {
+      fields += 1;
+    }
+    pos += 1;
+  }
+}
+
 /// Result of decoding one VLQ token or segment delimiter.
 enum VlqStep {
   Value(u32),
