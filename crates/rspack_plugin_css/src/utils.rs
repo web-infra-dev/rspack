@@ -7,9 +7,10 @@ use heck::{ToKebabCase, ToLowerCamelCase};
 use once_cell::sync::OnceCell;
 use rspack_core::{
   ChunkGraph, Compilation, CompiledStringTemplate, CompilerOptions, CssExportType,
-  CssExportsConvention, CssModuleGeneratorOptions, CssModuleRenderCondition, Dependency,
-  FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module, NormalModule,
-  ParseContext, PathData, PlaceholderKind, ResourceData,
+  CssExportsConvention, CssInheritedRenderCondition, CssModuleGeneratorOptions,
+  CssModuleRenderCondition, Dependency, FileReplacements, GeneratorOptions, ImportAttributes,
+  LocalIdentName, Module, ModuleType, NormalModule, ParseContext, PathData, PlaceholderKind,
+  ResourceData,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
@@ -102,6 +103,63 @@ pub(crate) fn css_module_resource(module: &dyn Module) -> Option<&str> {
     .map(|module| module.resource_resolved_data().resource())
 }
 
+pub(crate) fn strip_css_identifier_modifiers(id: &str) -> &str {
+  if id.ends_with(')') {
+    if let Some((base, _)) = id.rsplit_once("(css-render-conditions|") {
+      return base;
+    }
+    if let Some((base, _)) = id.rsplit_once("(css-export-type|") {
+      return base;
+    }
+  }
+  id
+}
+
+pub(crate) fn css_module_base_request<'a>(
+  module_identifier: &'a str,
+  module_type: &ModuleType,
+  module_layer: Option<&str>,
+) -> &'a str {
+  let id = strip_css_identifier_modifiers(module_identifier);
+  let request = id
+    .strip_prefix(module_type.as_str())
+    .and_then(|rest| rest.strip_prefix('|'))
+    .unwrap_or(id);
+  if let Some(layer) = module_layer {
+    request
+      .strip_suffix(']')
+      .and_then(|rest| rest.strip_suffix(layer))
+      .and_then(|rest| rest.strip_suffix('['))
+      .unwrap_or(request)
+  } else {
+    request
+  }
+}
+
+/// Resolves the effective inherited and own render conditions for a CSS `@import`
+/// target, folding conditional `@import` cycles back to the ancestor copy that
+/// introduced the repeated stylesheet in this condition chain.
+pub(crate) fn resolve_css_import_cycle_conditions(
+  import: &CssImportDependency,
+  target_base_request: &str,
+) -> (Vec<CssInheritedRenderCondition>, CssModuleRenderCondition) {
+  let inherited = import.inherited_render_conditions();
+  if import.importer_base() == target_base_request {
+    if let Some((last, rest)) = inherited.split_last()
+      && last.from.as_str() == import.importer_base()
+    {
+      return (rest.to_vec(), last.condition.clone());
+    }
+    return (inherited.to_vec(), CssModuleRenderCondition::default());
+  }
+  if let Some(idx) = inherited
+    .iter()
+    .rposition(|entry| entry.from.as_str() == target_base_request)
+  {
+    return (inherited[..idx].to_vec(), inherited[idx].condition.clone());
+  }
+  (inherited.to_vec(), import.render_condition().clone())
+}
 pub(crate) fn css_attribute_export_type(
   attributes: Option<&ImportAttributes>,
 ) -> Option<CssExportType> {

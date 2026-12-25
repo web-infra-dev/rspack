@@ -1,12 +1,14 @@
-use rspack_cacheable::{cacheable, cacheable_dyn};
+use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_core::{
-  AsContextDependency, Compilation, CssExportType, CssModuleRenderCondition, Dependency,
-  DependencyCategory, DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
-  DependencyTemplateType, DependencyType, ModuleDependency, ResourceIdentifier, RuntimeSpec,
-  TemplateContext, TemplateReplaceSource, css_module_render_conditions_identifier,
-  iter_css_module_render_conditions, push_css_module_identifier_part,
+  AsContextDependency, Compilation, CssExportType, CssInheritedRenderCondition,
+  CssModuleRenderCondition, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
+  DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ModuleDependency,
+  ResourceIdentifier, RuntimeSpec, TemplateContext, TemplateReplaceSource,
+  css_module_render_conditions_identifier, iter_css_module_render_conditions,
+  push_css_module_identifier_part,
 };
 use rspack_hash::{RspackHasher, rspack_hash_object};
+use smol_str::SmolStr;
 
 use crate::{merge_import_conditions::merge_css_import_conditions, utils::source_order_to_i32};
 
@@ -20,7 +22,9 @@ pub struct CssImportDependency {
   request: String,
   range: DependencyRange,
   source_order: i32,
-  inherited_render_conditions: Vec<CssModuleRenderCondition>,
+  #[cacheable(with=AsPreset)]
+  importer_base: SmolStr,
+  inherited_render_conditions: Vec<CssInheritedRenderCondition>,
   render_condition: CssModuleRenderCondition,
   export_type: Option<CssExportType>,
   resource_identifier: ResourceIdentifier,
@@ -30,7 +34,8 @@ impl CssImportDependency {
   pub fn new(
     request: String,
     range: DependencyRange,
-    inherited_render_conditions: Vec<CssModuleRenderCondition>,
+    importer_base: SmolStr,
+    inherited_render_conditions: Vec<CssInheritedRenderCondition>,
     render_condition: CssModuleRenderCondition,
     export_type: Option<CssExportType>,
   ) -> Self {
@@ -45,11 +50,20 @@ impl CssImportDependency {
       request,
       range,
       source_order: source_order_to_i32(range.start),
+      importer_base,
       inherited_render_conditions,
       render_condition,
       export_type,
       resource_identifier,
     }
+  }
+
+  pub fn importer_base(&self) -> &str {
+    self.importer_base.as_str()
+  }
+
+  pub fn inherited_render_conditions(&self) -> &[CssInheritedRenderCondition] {
+    &self.inherited_render_conditions
   }
 
   pub fn render_conditions(&self) -> impl Iterator<Item = &CssModuleRenderCondition> {
@@ -138,7 +152,7 @@ impl AsContextDependency for CssImportDependency {}
 
 fn create_resource_identifier(
   request: &str,
-  inherited_render_conditions: &[CssModuleRenderCondition],
+  inherited_render_conditions: &[CssInheritedRenderCondition],
   render_condition: &CssModuleRenderCondition,
   export_type: Option<CssExportType>,
 ) -> ResourceIdentifier {

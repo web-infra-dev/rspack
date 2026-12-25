@@ -3,9 +3,9 @@ use std::sync::Arc;
 use once_cell::sync::OnceCell;
 use rspack_core::{
   BoxDependency, ConstDependency, CssAutoOrModuleParserOptions, CssExportType, CssExports,
-  CssExportsConvention, CssLayer, CssLocalNames, CssModuleGeneratorOptions,
-  CssModuleRenderCondition, CssParserImport, CssParserImportContext, Dependency,
-  DependencyCodeGenerationRef, DependencyId, DependencyRange, ModuleType, ParseContext,
+  CssExportsConvention, CssInheritedRenderCondition, CssLayer, CssLocalNames,
+  CssModuleGeneratorOptions, CssModuleRenderCondition, CssParserImport, CssParserImportContext,
+  Dependency, DependencyCodeGenerationRef, DependencyId, DependencyRange, ModuleType, ParseContext,
   ParseResult, ResourceData, StaticExportsDependency, StaticExportsSpec,
   diagnostics::map_box_diagnostics_to_module_parse_diagnostics, remove_bom, rspack_sources::Source,
   topological_sort,
@@ -24,8 +24,8 @@ use crate::{
     CssIcssSymbolDependency, CssIcssSymbolKind, CssImportDependency, CssUrlDependency,
   },
   utils::{
-    LocalIdentOptions, css_parsing_traceable_error, export_locals_convention,
-    replace_module_request_prefix, source_order_to_i32,
+    LocalIdentOptions, css_module_base_request, css_parsing_traceable_error,
+    export_locals_convention, replace_module_request_prefix, source_order_to_i32,
   },
 };
 
@@ -810,7 +810,12 @@ impl<'context> CssModuleParser<'context> {
         CssLayer::Named(s.into())
       }
     });
-    let inherited_render_conditions = self.css_import_inherited_render_conditions();
+    let importer_base = SmolStr::new(css_module_base_request(
+      self.parse_context.module_identifier.as_str(),
+      self.parse_context.module_type,
+      self.parse_context.module_layer.map(String::as_str),
+    ));
+    let inherited_render_conditions = self.css_import_inherited_render_conditions(&importer_base);
     let render_condition = CssModuleRenderCondition::new(
       media.map(|media| media.trim().into()),
       supports.map(|supports| supports.trim().into()),
@@ -819,6 +824,7 @@ impl<'context> CssModuleParser<'context> {
     let dep = CssImportDependency::new(
       request,
       DependencyRange::new(range.start, range.end),
+      importer_base,
       inherited_render_conditions,
       render_condition,
       Some(self.export_type().unwrap_or(CssExportType::Link)),
@@ -828,7 +834,10 @@ impl<'context> CssModuleParser<'context> {
     Ok(())
   }
 
-  fn css_import_inherited_render_conditions(&self) -> Vec<CssModuleRenderCondition> {
+  fn css_import_inherited_render_conditions(
+    &self,
+    importer_base: &SmolStr,
+  ) -> Vec<CssInheritedRenderCondition> {
     let (mut inherited_render_conditions, render_condition) = self
       .parse_context
       .build_info
@@ -844,7 +853,10 @@ impl<'context> CssModuleParser<'context> {
     if render_condition.is_empty() {
       return inherited_render_conditions;
     }
-    inherited_render_conditions.push(render_condition);
+    inherited_render_conditions.push(CssInheritedRenderCondition {
+      condition: render_condition,
+      from: importer_base.clone(),
+    });
     inherited_render_conditions
   }
 

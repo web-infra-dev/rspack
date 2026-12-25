@@ -257,7 +257,7 @@ impl NormalModuleFactoryCreateModuleClass for JsonPlugin {
   fn run(
     &self,
     create_data: &mut Option<NormalModuleCreateData>,
-    _resolve_data: &ModuleFactoryCreateData,
+    _resolve_data: &mut ModuleFactoryCreateData,
   ) -> Result<Option<BoxModule>> {
     let Some(data) = create_data.take_if(|data| data.module_type == ModuleType::Json) else {
       return Ok(None);

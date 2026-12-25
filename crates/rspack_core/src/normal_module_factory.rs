@@ -34,7 +34,7 @@ define_hook!(NormalModuleFactoryResolveForScheme: SeriesBail(data: &mut ModuleFa
 define_hook!(NormalModuleFactoryResolveInScheme: SeriesBail(data: &mut ModuleFactoryCreateData, resource_data: &mut ResourceData, for_name: &Scheme) -> bool,tracing=false);
 define_hook!(NormalModuleFactoryAfterResolve: SeriesBail(data: &mut ModuleFactoryCreateData, create_data: &mut NormalModuleCreateData) -> bool,tracing=false, intercept = true);
 define_hook!(NormalModuleFactoryCreateModule: SeriesBail(data: &mut ModuleFactoryCreateData, create_data: &mut NormalModuleCreateData) -> BoxModule,tracing=false, intercept = true);
-define_hook!(NormalModuleFactoryCreateModuleClass: SyncBail(create_data: &mut Option<NormalModuleCreateData>, resolve_data: &ModuleFactoryCreateData) -> BoxModule,tracing=false);
+define_hook!(NormalModuleFactoryCreateModuleClass: SyncBail(create_data: &mut Option<NormalModuleCreateData>, resolve_data: &mut ModuleFactoryCreateData) -> BoxModule,tracing=false);
 define_hook!(NormalModuleFactoryModule: Series(data: &mut ModuleFactoryCreateData, module_data: &NormalModuleFactoryModuleData<'_>, module: &mut BoxModule),tracing=false);
 define_hook!(NormalModuleFactoryParser: Sync(module_type: &ModuleType, parser: &mut Box<dyn ParserAndGenerator>, parser_options: Option<&ParserOptions>),tracing=false);
 define_hook!(NormalModuleFactoryResolveLoader: SeriesBail(context: &Context, resolver: &Resolver, l: &ModuleRuleUseLoader, data: &mut ModuleFactoryCreateData) -> BoxLoader,tracing=false);

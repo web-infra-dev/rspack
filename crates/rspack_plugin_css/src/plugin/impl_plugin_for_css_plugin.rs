@@ -1,18 +1,19 @@
 #![allow(clippy::comparison_chain)]
 
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use atomic_refcell::AtomicRefCell;
-use rspack_collections::IdentifierMap;
+use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   AssetInfo, BoxModule, Chunk, ChunkGraph, ChunkKind, ChunkUkey, Compilation,
   CompilationContentHash, CompilationId, CompilationParams, CompilationRenderManifest,
   CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssExportType,
-  DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
-  ModuleRuleEffect, ModuleType, NormalModule, NormalModuleCreateData,
-  NormalModuleFactoryCreateModuleClass, ParserAndGenerator, PathData, Plugin, PublicPath,
-  RenderManifestEntry, RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
-  css_module_render_conditions_identifier, get_css_chunk_filename_template, is_source_equal,
+  CssInheritedRenderCondition, CssModuleRenderCondition, DependencyType, ManifestAssetType, Module,
+  ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleRuleEffect,
+  ModuleType, NormalModule, NormalModuleCreateData, NormalModuleFactoryCreateModuleClass,
+  ParserAndGenerator, PathData, Plugin, PublicPath, RenderManifestEntry, RuntimeGlobals,
+  RuntimeModule, RuntimeModuleExt, SourceType, css_module_render_conditions_identifier,
+  get_css_chunk_filename_template, is_source_equal, iter_css_module_render_conditions,
   rspack_sources::{BoxSource, CachedSource, ReplaceSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
@@ -33,8 +34,13 @@ use crate::{
   utils::{
     AUTO_PUBLIC_PATH_MATCHER, css_dependency_meta, css_module_has_charset,
     css_module_is_import_dependency, css_module_resource, css_render_conditions_from_module,
+    resolve_css_import_cycle_conditions,
   },
 };
+
+/// Most extra copies conditional `@import` chains may make of stylesheets in one
+/// compilation: a file importing the next twice doubles them with each file.
+const MAX_CSS_IMPORT_COPIES: isize = 1000;
 
 /// Safety with [atomic_refcell::AtomicRefCell]:
 ///
@@ -46,8 +52,43 @@ struct CssModuleRenderSources {
   rendered_source: BoxSource,
 }
 
+#[derive(Debug)]
+struct CssResolvedImportConditions {
+  inherited_render_conditions: Vec<CssInheritedRenderCondition>,
+  render_condition: CssModuleRenderCondition,
+  id: ModuleIdentifier,
+}
+
+type CssImportBaseKey = (
+  SmolStr,
+  ModuleType,
+  Option<ModuleLayer>,
+  Option<CssExportType>,
+);
+
+#[derive(Debug)]
+struct CssImportCopyLimiter {
+  first_copies: HashMap<CssImportBaseKey, CssResolvedImportConditions>,
+  identifiers: IdentifierSet,
+  left: isize,
+}
+
+impl Default for CssImportCopyLimiter {
+  fn default() -> Self {
+    Self {
+      first_copies: HashMap::default(),
+      identifiers: IdentifierSet::default(),
+      left: MAX_CSS_IMPORT_COPIES,
+    }
+  }
+}
+
 static COMPILATION_HOOKS_MAP: LazyLock<FxDashMap<CompilationId, ArcCssModulesPluginHooks>> =
   LazyLock::new(Default::default);
+
+static COMPILATION_IMPORT_COPIES_MAP: LazyLock<
+  FxDashMap<CompilationId, Mutex<CssImportCopyLimiter>>,
+> = LazyLock::new(Default::default);
 
 impl CssPlugin {
   pub fn get_compilation_hooks(id: CompilationId) -> ArcCssModulesPluginHooks {
@@ -300,7 +341,7 @@ const CSS_MODULE_TYPES: [ModuleType; 4] = [
 fn create_module_class(
   &self,
   create_data: &mut Option<NormalModuleCreateData>,
-  resolve_data: &ModuleFactoryCreateData,
+  resolve_data: &mut ModuleFactoryCreateData,
 ) -> Result<Option<BoxModule>> {
   use rspack_core::ModuleExt;
 
@@ -320,21 +361,87 @@ fn create_module_class(
   let export_type =
     export_type.filter(|&ty| ty != CssExportType::Link || configured_export_type.is_some());
   let effective_export_type = export_type.or(configured_export_type);
-  let conditions =
-    import.and_then(|dep| css_module_render_conditions_identifier(dep.render_conditions()));
-  let modifiers: &[&str] = match (conditions.as_deref(), effective_export_type) {
-    (None, None) => &[],
-    (Some(key), None) => &["css-render-conditions", key],
-    (None, Some(ty)) => &["css-export-type", ty.as_str()],
-    (Some(key), Some(ty)) => &["css-render-conditions", key, "css-export-type", ty.as_str()],
+
+  let (id, inherited_render_conditions, render_condition) = if let Some(import) = import {
+    let (inherited, own) = resolve_css_import_cycle_conditions(import, &data.request);
+    let conditions_key =
+      css_module_render_conditions_identifier(iter_css_module_render_conditions(&inherited, &own));
+    let modifiers: &[&str] = match (conditions_key.as_deref(), effective_export_type) {
+      (None, None) => &[],
+      (Some(key), None) => &["css-render-conditions", key],
+      (None, Some(ty)) => &["css-export-type", ty.as_str()],
+      (Some(key), Some(ty)) => &["css-render-conditions", key, "css-export-type", ty.as_str()],
+    };
+    let candidate_id = NormalModule::create_identifier(&data, modifiers);
+    let base_key = (
+      SmolStr::new(&data.request),
+      data.module_type,
+      data.layer.clone(),
+      effective_export_type,
+    );
+    let limiter_entry = COMPILATION_IMPORT_COPIES_MAP
+      .entry(resolve_data.compilation_id())
+      .or_default();
+    let mut limiter = limiter_entry
+      .lock()
+      .expect("CSS import copy limiter lock poisoned");
+    if let Some(first) = limiter.first_copies.get(&base_key) {
+      if limiter.identifiers.contains(&candidate_id) {
+        (candidate_id, inherited, own)
+      } else if limiter.left > 0 {
+        limiter.left -= 1;
+        limiter.identifiers.insert(candidate_id);
+        (candidate_id, inherited, own)
+      } else {
+        let fallback = (
+          first.id,
+          first.inherited_render_conditions.clone(),
+          first.render_condition.clone(),
+        );
+        if limiter.left == 0 {
+          limiter.left -= 1;
+          let mut diagnostic = Diagnostic::error(
+            "CSS @import error".into(),
+            format!(
+              "Conditional CSS @import rules reach stylesheets under more than {MAX_CSS_IMPORT_COPIES} extra chains of conditions; the remaining imports were merged into the first copy of their stylesheet"
+            ),
+          );
+          diagnostic.loc = dependency.loc();
+          diagnostic.module_identifier = resolve_data.issuer_identifier;
+          resolve_data.diagnostics.push(diagnostic);
+        }
+        fallback
+      }
+    } else {
+      limiter.first_copies.insert(
+        base_key,
+        CssResolvedImportConditions {
+          inherited_render_conditions: inherited.clone(),
+          render_condition: own.clone(),
+          id: candidate_id,
+        },
+      );
+      limiter.identifiers.insert(candidate_id);
+      (candidate_id, inherited, own)
+    }
+  } else {
+    let modifiers: &[&str] = match effective_export_type {
+      None => &[],
+      Some(ty) => &["css-export-type", ty.as_str()],
+    };
+    (
+      NormalModule::create_identifier(&data, modifiers),
+      Vec::new(),
+      CssModuleRenderCondition::default(),
+    )
   };
-  let id = NormalModule::create_identifier(&data, modifiers);
+
   let mut module = NormalModule::new(id, data);
 
   if import.is_some() || export_type.is_some() || dependency.is::<CssIcssImportDependency>() {
     module.build_result_mut().build_info_mut().css = Some(Box::new(CssBuildInfo {
-      inherited_render_conditions: import
-        .map_or_default(|dep| dep.render_conditions().cloned().collect()),
+      inherited_render_conditions,
+      render_condition,
       export_type,
       css_import_dependency: import.is_some(),
       ..Default::default()
@@ -648,5 +755,6 @@ impl Plugin for CssPlugin {
 
   fn clear_cache(&self, id: CompilationId) {
     COMPILATION_HOOKS_MAP.remove(&id);
+    COMPILATION_IMPORT_COPIES_MAP.remove(&id);
   }
 }
