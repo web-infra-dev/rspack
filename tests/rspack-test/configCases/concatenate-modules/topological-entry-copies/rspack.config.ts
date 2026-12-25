@@ -6,6 +6,7 @@ const cases = [
   ['direct', 'b'],
   ['direct', 'require'],
   ['require', 'partial'],
+  ['b', 'partial'],
   ['star', 'require'],
   ['diamond', 'separate'],
 ];
@@ -58,9 +59,15 @@ export default cases.map(([first, second]) =>
               } else if (first === 'star' && name === 'a') {
                 expect(groups).toContainEqual(['barrel.js']);
                 expect(groups).toContainEqual(['empty.js']);
+              } else if (first === 'b' && name === 'a') {
+                // Only the other runtime requires mid. This entry can still
+                // absorb the entire chain, including its own counter.
+                expect(groups).toEqual([
+                  ['b.js', 'counter.js', 'mid.js', 'step.js'],
+                ]);
               } else if (second === 'partial') {
-                // Both copies of mid must agree on whether to absorb counter.
-                // A direct consumer in either entry needs the original factory.
+                // All public copies of mid must agree on the boundary at
+                // counter, which partial also requires directly.
                 expect(groups).toHaveLength(3);
                 expect(groups).toContainEqual(['mid.js', 'step.js']);
                 expect(groups).toContainEqual(['counter.js']);

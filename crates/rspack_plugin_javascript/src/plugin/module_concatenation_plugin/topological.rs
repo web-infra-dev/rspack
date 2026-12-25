@@ -287,6 +287,12 @@ impl ImportGraph<'_> {
       }
     }
 
+    // Peeling stops at a runtime-specific dependency. A prefix above it
+    // can still be shared when its root must stay public in every scope.
+    if order.len() < common.len() {
+      self.share_prefixes(nodes, &common, &mut shared);
+    }
+
     // In forward order an entire diamond can inherit one representative.
     // A join with different representatives still needs per-scope resolution.
     for i in order.into_iter().rev() {
@@ -299,6 +305,54 @@ impl ImportGraph<'_> {
       }
     }
     shared
+  }
+
+  fn share_prefixes(
+    &self,
+    nodes: &[Node],
+    common: &FxHashMap<u32, (Edges, usize)>,
+    shared: &mut Shared,
+  ) {
+    // Only follow unpeeled rows with one proven importer in every scope.
+    // common_importers already checked placement, coverage and root eligibility.
+    let mut children = FxHashMap::<u32, Edges>::default();
+    for (&i, (parents, pending)) in common {
+      if *pending != 0
+        && let [p] = parents.as_slice()
+      {
+        children.entry(*p).or_default().push(i);
+      }
+    }
+
+    let mg = self.compilation.get_module_graph();
+    for (&root, first) in &children {
+      if common.contains_key(&root) {
+        continue;
+      }
+      // A failed common check alone doesn't pin a root. With no ESM
+      // imports, eligible_importers cannot produce a parent in any scope.
+      let node = nodes[root as usize];
+      if node.can_be_inner
+        && mg
+          .get_incoming_connections(&node.id)
+          .any(|edge| is_esm_dep_like(mg.dependency_by_id(&edge.dependency_id)))
+      {
+        continue;
+      }
+      // Each child has one parent, so no cycle is reachable from a root.
+      // Use the member list as the queue and keep joins explicit.
+      let members = shared.members.entry(root).or_default();
+      members.extend_from_slice(first);
+      let mut cursor = 0;
+      while cursor < members.len() {
+        let i = members[cursor];
+        cursor += 1;
+        shared.parent.insert(i, root);
+        if let Some(next) = children.get(&i) {
+          members.extend_from_slice(next);
+        }
+      }
+    }
   }
 
   // Classify the origins by runtime
