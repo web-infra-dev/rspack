@@ -1462,7 +1462,12 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
 
   let generated_info = chunks.stream(
     options,
-    &mut |chunk, mapping| {
+    &mut |chunk, mut mapping| {
+      if !options.columns
+        && let Some(original) = &mut mapping.original
+      {
+        original.name_index = None;
+      }
       mappings_encoder.encode(&mapping);
       on_chunk(chunk, mapping);
     },
