@@ -1,0 +1,25 @@
+.imported {
+  color: purple;
+}
+.leaf {
+  color: orange;
+}
+.x {
+  color: red;
+  background-image: url("assets/icon.svg");
+}
+.y {
+  color: blue;
+}
+:root {
+  --accent: rgb(1, 2, 3);
+}
+
+
+.first {
+  color: var(--accent);
+}
+
+.second {
+  color: green;
+}

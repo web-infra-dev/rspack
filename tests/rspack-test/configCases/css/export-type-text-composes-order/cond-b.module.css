@@ -1,0 +1,4 @@
+.condB {
+  composes: shared from "./cond-shared.module.css";
+  color: darkred;
+}
