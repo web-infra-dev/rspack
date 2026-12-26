@@ -109,14 +109,19 @@ pub(crate) struct LogicalSub {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExistingDirChange {
+  Observed,
+  Replaced,
+  Injected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChangeKind {
   Add,
   AddDir,
   Change,
   /// The directory remained present across observations.
-  ExistingDir {
-    injected: bool,
-  },
+  ExistingDir(ExistingDirChange),
   Unlink,
   UnlinkDir,
 }

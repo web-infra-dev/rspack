@@ -8,8 +8,9 @@ use super::{
   dir_node::{DirNode, FileLinkTarget},
   dir_snapshot::{FileTimeUpdate, SubdirSync},
   types::{
-    ChangeKind, DirEffect, DirEvent, EntryStatOutcome, IgnoredEntryState, LiveStatFlags,
-    PresentEntry, ScannedItem, ScannedItemKind, SubConsumer, SubId, Subscription, SymlinkTarget,
+    ChangeKind, DirEffect, DirEvent, EntryStatOutcome, ExistingDirChange, IgnoredEntryState,
+    LiveStatFlags, PresentEntry, ScannedItem, ScannedItemKind, SubConsumer, SubId, Subscription,
+    SymlinkTarget,
   },
 };
 use crate::{
@@ -158,7 +159,7 @@ impl DirNode {
           && !symlink_target_changed
           && !self.replaced_on_disk
           && let Some(m) = mtime
-          && (!injected || !explicit_remove)
+          && !(explicit_remove && (injected || is_dir))
           && self.is_aged_duplicate(
             entry_path,
             m,
@@ -205,7 +206,14 @@ impl DirNode {
             effects,
           );
           if sync == SubdirSync::Existing {
-            self.emit_existing_subdir_change(&norm, mtime, injected, events);
+            let change = if injected {
+              ExistingDirChange::Injected
+            } else if explicit_remove {
+              ExistingDirChange::Replaced
+            } else {
+              ExistingDirChange::Observed
+            };
+            self.emit_existing_subdir_change(&norm, mtime, change, events);
           } else if is_watched_entry && let Some(m) = mtime {
             self.record_reported_present(entry_path, m, true);
           }
@@ -311,7 +319,7 @@ impl DirNode {
             && sync == SubdirSync::Existing
             && self.has_entry_sub(&norm)
           {
-            self.emit_existing_subdir_change(&norm, mtime, false, events);
+            self.emit_existing_subdir_change(&norm, mtime, ExistingDirChange::Observed, events);
           }
         }
         ScannedItemKind::File {

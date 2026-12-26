@@ -5,7 +5,7 @@ use rspack_util::time::current_time;
 
 use super::{
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
-  types::{ChangeKind, DirEffect, DirEvent},
+  types::{ChangeKind, DirEffect, DirEvent, ExistingDirChange},
 };
 use crate::{
   paths::normalize_dir_path,
@@ -274,7 +274,7 @@ impl DirNode {
     &self,
     norm: &InternedPath,
     mtime: Option<SystemTime>,
-    injected: bool,
+    change: ExistingDirChange,
     events: &mut Vec<DirEvent>,
   ) {
     let now = current_time();
@@ -286,7 +286,7 @@ impl DirNode {
         mtime: now,
         raw_mtime: mtime,
         initial: false,
-        kind: ChangeKind::ExistingDir { injected },
+        kind: ChangeKind::ExistingDir(change),
         is_symlink: false,
       });
     }

@@ -5,7 +5,7 @@ use rspack_util::{fx_hash::FxHashSet, time::current_time};
 
 use super::{
   engine::WatcherEngine,
-  types::{ChangeKind, DirEvent, DirId, ExternalEntryKind, SubConsumer},
+  types::{ChangeKind, DirEvent, DirId, ExistingDirChange, ExternalEntryKind, SubConsumer},
 };
 use crate::{
   EventBatch, FsEvent, FsEventKind, RawEvent, RawEventKind, RawEventList, ResolvedEvents,
@@ -85,7 +85,7 @@ fn change_to_fs_kind(kind: ChangeKind, initial: bool) -> FsEventKind {
   }
   match kind {
     ChangeKind::Add | ChangeKind::AddDir => FsEventKind::Create,
-    ChangeKind::Change | ChangeKind::ExistingDir { .. } => FsEventKind::Change,
+    ChangeKind::Change | ChangeKind::ExistingDir(_) => FsEventKind::Change,
     ChangeKind::Unlink | ChangeKind::UnlinkDir => FsEventKind::Remove,
   }
 }
@@ -274,10 +274,28 @@ impl WatcherEngine {
               SubConsumer::ExternalEntry {
                 kind: ek, logical, ..
               } => {
-                if ek == ExternalEntryKind::Missing
-                  && matches!(kind, ChangeKind::ExistingDir { injected: false })
-                {
-                  continue;
+                if let ChangeKind::ExistingDir(change) = kind {
+                  if ek == ExternalEntryKind::Missing && change != ExistingDirChange::Injected {
+                    continue;
+                  }
+                  if ek == ExternalEntryKind::File
+                    && change == ExistingDirChange::Replaced
+                    && self.dir_by_path.contains_key(&entry)
+                  {
+                    // File subscribers observe the replacement even though the path stayed a directory.
+                    followups.push(DirEvent::LogicalEntry {
+                      path: logical.as_interned().clone(),
+                      kind: FsEventKind::Remove,
+                      initial: false,
+                    });
+                    followups.push(DirEvent::DirChanged {
+                      dir,
+                      item: entry.clone(),
+                      safe_time: mtime,
+                      initial: false,
+                      kind: ChangeKind::UnlinkDir,
+                    });
+                  }
                 }
                 if self.follow_symlinks
                   && is_symlink
@@ -293,7 +311,7 @@ impl WatcherEngine {
                   };
                 let p = logical.into_interned();
                 if !is_symlink && let Some(dw) = self.dirs.get_mut(dir) {
-                  if matches!(kind, ChangeKind::ExistingDir { .. }) {
+                  if matches!(kind, ChangeKind::ExistingDir(_)) {
                     dw.directory_safe_times.insert(entry.clone(), mtime);
                   }
                   if let Some(m) = raw_mtime
@@ -374,7 +392,9 @@ impl WatcherEngine {
                   dirty_affected_paths.push(entry.clone());
                 }
                 let mut effects = Vec::new();
-                if let Some(child_dw) = self.dirs.get_mut(child_dir) {
+                if let Some(child_dw) = self.dirs.get_mut(child_dir)
+                  && child_dw.exists
+                {
                   child_dw.on_directory_removed(true, &mut followups, &mut effects);
                 }
                 self.apply_effects(effects);
@@ -555,6 +575,8 @@ impl WatcherEngine {
             continue;
           }
           if !is_initial {
+            // A directly watched child reports its own removal and its parent's invalidation together.
+            let directly_watched = self.dirs[dir].has_external_sub(&self.subs);
             for &sub_id in &self_subs {
               let Some(sub) = self.subs.get(sub_id) else {
                 continue;
@@ -567,7 +589,9 @@ impl WatcherEngine {
                 entry_path,
                 ..
               } = &sub.consumer
-                && self.dirs.get(*parent_dir).is_some_and(|p| p.exists)
+                && self.dirs.get(*parent_dir).is_some_and(|p| {
+                  p.exists && (directly_watched || !p.active_stats.contains_key(entry_path))
+                })
               {
                 followups.push(DirEvent::DirChanged {
                   dir: *parent_dir,

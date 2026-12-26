@@ -724,10 +724,9 @@ impl WatcherEngine {
           .is_none_or(|sub| !recovered.contains(&sub.dir))
           || probe_entry_presence(&notice.item) == PathPresence::Missing
       }
-      ChangeKind::Change
-      | ChangeKind::ExistingDir { .. }
-      | ChangeKind::Add
-      | ChangeKind::AddDir => true,
+      ChangeKind::Change | ChangeKind::ExistingDir(_) | ChangeKind::Add | ChangeKind::AddDir => {
+        true
+      }
     });
   }
 }

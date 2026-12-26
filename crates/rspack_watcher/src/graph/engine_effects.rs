@@ -124,6 +124,33 @@ impl WatcherEngine {
     });
   }
 
+  pub(crate) fn restart_directory_watch(&mut self, dir_id: DirId) {
+    let Some(dw) = self.dirs.get_mut(dir_id) else {
+      return;
+    };
+    let dir_path = dw.path.clone();
+    if let Some(old_os_id) = dw.os_watch.take() {
+      self.event_source.release(old_os_id);
+    }
+    self.event_source.invalidate_watch_path(&dir_path);
+    let new_os_id = self.event_source.acquire(dir_id, dir_path);
+    dw.os_watch = Some(new_os_id);
+    for rec in dw.files.values_mut() {
+      rec.reported = crate::time::ReportedBaseline::Unknown;
+    }
+    dw.replaced_on_disk = true;
+    if dw.has_external_sub(&self.subs) {
+      self.dispatch_queue.push_back(DirEvent::DirChanged {
+        dir: dir_id,
+        item: dw.path.clone(),
+        safe_time: current_time(),
+        initial: false,
+        kind: ChangeKind::Change,
+      });
+    }
+    self.schedule_scan(dir_id, ScanMode::Incremental);
+  }
+
   pub(crate) fn enter_absent_state(&mut self, dir_id: DirId, gone: bool) {
     if let Some(dw) = self.dirs.get_mut(dir_id) {
       dw.exists = false;

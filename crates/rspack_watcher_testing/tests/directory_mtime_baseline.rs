@@ -211,3 +211,126 @@ async fn delayed_remove_and_create_stay_silent_if_the_directory_is_still_present
     [(marker, FsEventKind::Create)]
   );
 }
+
+#[tokio::test]
+async fn delayed_directory_removal_keeps_the_missing_entry_under_a_parent_context() {
+  let (_tmp, mut analyzer, dir, marker) = scanned_directory().await;
+  let parent = InternedPath::from(dir.parent().expect("parent"));
+  analyzer
+    .register_and_scan_context(parent.clone(), SystemTime::now() + Duration::from_secs(60))
+    .await
+    .expect("watch parent");
+
+  fs::remove_dir(dir.as_path()).expect("remove directory");
+  fs::create_dir(dir.as_path()).expect("recreate before delivering removal");
+  set_modified(&dir, old_mtime());
+  notify(&analyzer, &dir, EventKind::Remove(RemoveKind::Folder));
+  notify(&analyzer, &dir, EventKind::Create(CreateKind::Folder));
+  fs::write(marker.as_path(), "ready").expect("create marker");
+  notify(&analyzer, &marker, EventKind::Create(CreateKind::File));
+
+  let mut notified_parent = false;
+  loop {
+    let events = next_events(&mut analyzer).await;
+    assert!(!events.iter().any(|(path, _)| path == &dir), "{events:?}");
+    if events.iter().any(|(path, _)| path == &marker) {
+      break;
+    }
+    notified_parent |= events.contains(&(parent.clone(), FsEventKind::Change));
+  }
+  assert!(notified_parent);
+}
+
+#[tokio::test]
+async fn replaced_directory_rescans_its_files_without_invalidating_the_missing_entry() {
+  let (_tmp, mut analyzer, dir, marker) = scanned_directory().await;
+  let file = InternedPath::from(dir.join("leaf.js"));
+  fs::write(file.as_path(), "old").expect("write leaf");
+  set_modified(&file, old_mtime());
+  set_modified(&dir, old_mtime());
+  analyzer
+    .update(
+      (vec![file.clone()], vec![]),
+      Default::default(),
+      Default::default(),
+    )
+    .await
+    .expect("watch leaf");
+  analyzer.scan(SystemTime::now() + Duration::from_secs(60));
+  analyzer
+    .update(Default::default(), Default::default(), Default::default())
+    .await
+    .expect("finish leaf scan");
+
+  fs::remove_dir_all(dir.as_path()).expect("remove directory and leaf");
+  fs::create_dir(dir.as_path()).expect("replace with empty directory");
+  set_modified(&dir, old_mtime());
+  notify(&analyzer, &dir, EventKind::Remove(RemoveKind::Folder));
+  notify(&analyzer, &dir, EventKind::Create(CreateKind::Folder));
+  fs::write(marker.as_path(), "ready").expect("create marker");
+  notify(&analyzer, &marker, EventKind::Create(CreateKind::File));
+
+  let mut removed = false;
+  let mut reached_marker = false;
+  while !removed || !reached_marker {
+    let events = next_events(&mut analyzer).await;
+    assert!(!events.iter().any(|(path, _)| path == &dir), "{events:?}");
+    removed |= events.contains(&(file.clone(), FsEventKind::Remove));
+    reached_marker |= events.contains(&(marker.clone(), FsEventKind::Create));
+  }
+
+  fs::write(file.as_path(), "new").expect("recreate leaf");
+  set_modified(&file, old_mtime());
+  notify(&analyzer, &file, EventKind::Create(CreateKind::File));
+  assert_eq!(
+    next_events(&mut analyzer).await,
+    [(file, FsEventKind::Create)]
+  );
+}
+
+#[tokio::test]
+async fn observed_removal_notifies_missing_and_a_watched_leaf_recovers() {
+  let (_tmp, mut analyzer, dir, _marker) = scanned_directory().await;
+  let file = InternedPath::from(dir.join("leaf.js"));
+  let parent = InternedPath::from(dir.parent().expect("parent"));
+  analyzer
+    .update(
+      (vec![file.clone()], vec![]),
+      (vec![parent.clone()], vec![]),
+      Default::default(),
+    )
+    .await
+    .expect("watch parent and leaf");
+  analyzer.scan(SystemTime::now() + Duration::from_secs(60));
+  analyzer
+    .update(Default::default(), Default::default(), Default::default())
+    .await
+    .expect("finish scan");
+
+  fs::remove_dir(dir.as_path()).expect("remove directory");
+  notify(&analyzer, &dir, EventKind::Remove(RemoveKind::Folder));
+  let removed = next_events(&mut analyzer).await;
+  assert!(
+    removed.contains(&(dir.clone(), FsEventKind::Remove)),
+    "{removed:?}"
+  );
+  assert!(
+    removed.contains(&(parent, FsEventKind::Change)),
+    "{removed:?}"
+  );
+
+  fs::create_dir(dir.as_path()).expect("recreate directory");
+  set_modified(&dir, old_mtime());
+  notify(&analyzer, &dir, EventKind::Create(CreateKind::Folder));
+  let created = next_events(&mut analyzer).await;
+  assert!(
+    created.contains(&(dir.clone(), FsEventKind::Create)),
+    "{created:?}"
+  );
+
+  fs::write(file.as_path(), "new").expect("write leaf");
+  notify(&analyzer, &file, EventKind::Create(CreateKind::File));
+  let changed = next_events(&mut analyzer).await;
+  assert!(changed.iter().any(|(path, _)| path == &file), "{changed:?}");
+  assert!(!changed.iter().any(|(path, _)| path == &dir), "{changed:?}");
+}
