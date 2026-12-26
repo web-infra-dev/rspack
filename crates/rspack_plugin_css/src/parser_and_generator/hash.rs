@@ -63,7 +63,7 @@ impl<'g> CssModuleGraphSink<'g> for CssHashSink<'_> {
     }
     module.build_info().hash.hash(self.hasher);
     if module.build_meta().need_id_in_concatenation()
-      || css_module_export_type(module) == Some(CssExportType::Style)
+      || (!self.exports_only && css_module_export_type(module) == Some(CssExportType::Style))
     {
       self.hash_module_id(identifier);
     }
@@ -79,10 +79,7 @@ impl<'g> CssModuleGraphSink<'g> for CssHashSink<'_> {
     _follow_self_imports: bool,
   ) -> Result<Self::ExportValue> {
     let identifier = module.identifier();
-    if identifier != self.root
-      && (find_export(module, import.import_name()).is_none()
-        || (self.exports_only && css_module_export_type(module) == Some(CssExportType::Style)))
-    {
+    if identifier != self.root && find_export(module, import.import_name()).is_none() {
       self.hash_module_id(identifier);
       let export_name = css_export_name(module, import.import_name());
       if let Some(exports_info) = self

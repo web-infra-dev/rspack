@@ -26,12 +26,19 @@ it("should inject transitive exportType style dependencies while keeping class e
   }
 });
 
-it("should retain runtime require when an exportsOnly module composes an exportType style module", () => {
+it("should statically inline class exports without injecting styles when an exportsOnly module composes an exportType style module", () => {
   const classes = eo.split(" ");
   expect(classes).toHaveLength(2);
   expect(classes[0]).toContain("eo");
   expect(classes[1]).toContain("eoStyle");
 
   const eoStyles = getStyles().filter((css) => css.includes("color: teal"));
-  expect(eoStyles).toHaveLength(1);
+  expect(eoStyles).toHaveLength(0);
+
+  if (__STATS_I__ === 0) {
+    const eoFactory = String(
+      __webpack_modules__[require.resolveWeak("./exports-only.module.css")],
+    );
+    expect(eoFactory).not.toContain("./eo-style.module.css");
+  }
 });
