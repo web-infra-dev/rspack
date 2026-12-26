@@ -432,10 +432,12 @@ module.exports = "data:,";
             let resource_data_for_rules = match_resource_data.as_ref().unwrap_or(&resource_data);
             let context = FuncUseCtx {
               // align with webpack https://github.com/webpack/webpack/blob/899f06934391baede59da3dcd35b5ef51c675dbe/lib/NormalModuleFactory.js#L576
-              resource: resource_data_for_rules.path().map(|x| x.to_string()),
+              resource: resource_data_for_rules
+                .path()
+                .map(|path| path.as_str().to_owned()),
               resource_query: resource_data_for_rules.query().map(|q| q.to_owned()),
               resource_fragment: resource_data_for_rules.fragment().map(|f| f.to_owned()),
-              real_resource: resource_data.path().map(|p| p.to_string()),
+              real_resource: resource_data.path().map(|path| path.as_str().to_owned()),
               issuer: data.issuer.clone(),
               issuer_layer: data.issuer_layer.clone(),
             };
