@@ -198,10 +198,21 @@ impl DependencyTemplate for CommonJsFullRequireDependencyTemplate {
             property_access(used, 0)
           )
         }
-        UsedName::Inlined(inlined) => inlined.render(&to_normal_comment(&format!(
-          "inlined export {}",
-          property_access(&dep.names, 0)
-        ))),
+        // Keep the `require()` call, it evaluates the module. The property access stays outside
+        // of the sequence so that a call on it keeps its receiver.
+        UsedName::Inlined(inlined) => concat_string!(
+          "(",
+          runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE),
+          "(",
+          runtime_template.module_id(compilation, &dep.id, &dep.request, false),
+          "), ",
+          inlined.inlined_value().render(&to_normal_comment(&format!(
+            "inlined export {}",
+            property_access(&dep.names, 0)
+          ))),
+          ")",
+          property_access(inlined.suffix_ids(), 0)
+        ),
       };
       if dep.asi_safe {
         require_expr = concat_string!("(", require_expr, ")");
