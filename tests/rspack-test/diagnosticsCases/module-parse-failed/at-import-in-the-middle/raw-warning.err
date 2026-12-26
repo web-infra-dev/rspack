@@ -1,1 +1,17 @@
-Array []
+Array [
+  Object {
+    code: ModuleParseWarning,
+    moduleIdentifier: css/auto|<TEST_ROOT>/diagnosticsCases/module-parse-failed/at-import-in-the-middle/b.css,
+    moduleName: ./b.css,
+  },
+  Object {
+    code: ModuleParseWarning,
+    moduleIdentifier: css/auto|<TEST_ROOT>/diagnosticsCases/module-parse-failed/at-import-in-the-middle/c.css,
+    moduleName: ./c.css,
+  },
+  Object {
+    code: ModuleParseWarning,
+    moduleIdentifier: css/auto|<TEST_ROOT>/diagnosticsCases/module-parse-failed/at-import-in-the-middle/c.css,
+    moduleName: ./c.css,
+  },
+]

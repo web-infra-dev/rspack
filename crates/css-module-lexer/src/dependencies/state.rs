@@ -16,7 +16,7 @@ pub(super) enum Scope<'s> {
   TopLevel,
   InBlock,
   InAtImport(ImportData<'s>),
-  AtImportInvalid,
+  AtImportInvalid { in_block: bool },
   AtNamespaceInvalid,
 }
 

@@ -377,10 +377,166 @@ fn not_preceded_at_import() {
   let input = indoc! {r#"
         body {}
         @import url(./a.css);
+        .after { background: url(./b.png); }
     "#};
   let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
-  assert!(dependencies.is_empty());
+  assert_eq!(warnings.len(), 1);
   assert_warning(input, &warnings[0], "@import");
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./a.css",
+    None,
+    None,
+    None,
+    "@import url(./a.css);",
+  );
+  assert_url_dependency(
+    input,
+    &dependencies[1],
+    "./b.png",
+    UrlRangeKind::Function,
+    "url(./b.png)",
+  );
+  assert_eq!(dependencies.len(), 2);
+}
+
+#[test]
+fn not_preceded_at_import_in_block() {
+  let input = indoc! {r#"
+        .a {
+            @import url(./a.css);
+            background: url(./b.png);
+        }
+        .c { background: url(./c.png); }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert_eq!(warnings.len(), 1);
+  assert_warning(input, &warnings[0], "@import");
+  assert_url_dependency(
+    input,
+    &dependencies[0],
+    "./b.png",
+    UrlRangeKind::Function,
+    "url(./b.png)",
+  );
+  assert_url_dependency(
+    input,
+    &dependencies[1],
+    "./c.png",
+    UrlRangeKind::Function,
+    "url(./c.png)",
+  );
+  assert_eq!(dependencies.len(), 2);
+}
+
+#[test]
+fn not_preceded_at_import_in_grouping_at_rule_css_module() {
+  let input = indoc! {r#"
+        @media print {
+            .a {
+                color: red;
+            }
+            @import "./missing.css";
+            .b {
+                color: blue;
+            }
+        }
+        @import "./after.css";
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert_eq!(warnings.len(), 2);
+  assert_warning(input, &warnings[0], "@import");
+  assert_warning(input, &warnings[1], "@import");
+  assert_local_class_dependency(input, &dependencies[0], ".a", false);
+  assert_local_class_dependency(input, &dependencies[1], ".b", false);
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 2),
+    "./after.css",
+    None,
+    None,
+    None,
+    r#"@import "./after.css";"#,
+  );
+  assert_eq!(dependencies.len(), 3);
+}
+
+#[test]
+fn not_preceded_at_import_with_block_in_rule() {
+  let input = indoc! {r#"
+        .a {
+            @import "./ignored.css" {}
+            @import "./missing.css";
+        }
+        @import "./after.css";
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert_eq!(warnings.len(), 3);
+  assert_warning(input, &warnings[0], "@import");
+  assert_warning(input, &warnings[1], "@import");
+  assert_warning(input, &warnings[2], "@import");
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./after.css",
+    None,
+    None,
+    None,
+    r#"@import "./after.css";"#,
+  );
+  assert_eq!(dependencies.len(), 1);
+}
+
+#[test]
+fn not_preceded_at_import_with_nested_block_in_grouping_at_rule() {
+  let input = indoc! {r#"
+        @media print {
+            .a { color: red; }
+            @import "./ignored.css" { .nested { color: green; } }
+            @import "./missing.css";
+            .b { color: blue; }
+        }
+        @import "./after.css";
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert_eq!(warnings.len(), 3);
+  assert_warning(input, &warnings[0], "@import");
+  assert_warning(input, &warnings[1], "@import");
+  assert_warning(input, &warnings[2], "@import");
+  assert_local_class_dependency(input, &dependencies[0], ".a", false);
+  assert_local_class_dependency(input, &dependencies[1], ".b", false);
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 2),
+    "./after.css",
+    None,
+    None,
+    None,
+    r#"@import "./after.css";"#,
+  );
+  assert_eq!(dependencies.len(), 3);
+}
+
+#[test]
+fn not_preceded_at_import_with_semicolon_in_balanced_function() {
+  let input = indoc! {r#"
+        .a {
+            @import "./ignored.css" supports(f(; url(./missing.png)));
+            background: url(./ok.png);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert_eq!(warnings.len(), 1);
+  assert_warning(input, &warnings[0], "@import");
+  assert_url_dependency(
+    input,
+    &dependencies[0],
+    "./ok.png",
+    UrlRangeKind::Function,
+    "url(./ok.png)",
+  );
+  assert_eq!(dependencies.len(), 1);
 }
 
 #[test]

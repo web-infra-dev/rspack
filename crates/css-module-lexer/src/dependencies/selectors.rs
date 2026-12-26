@@ -206,6 +206,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     match self.scope {
       Scope::TopLevel => {
         self.allow_import_at_rule = false;
+        self.structural_block_depth += 1;
         self.scope = Scope::InBlock;
         if self.mode_data.is_none()
           || matches!(&self.mode_data, Some(mode_data) if !matches!(mode_data.composes_local_classes.is_single, SingleLocalClass::AtKeyword))
@@ -214,6 +215,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
       }
       Scope::InBlock => {
+        self.structural_block_depth += 1;
         let is_at_rule_block = matches!(
             &self.mode_data,
             Some(mode_data)
@@ -222,6 +224,27 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         if !is_at_rule_block {
           self.block_nesting_level += 1;
         }
+      }
+      Scope::AtImportInvalid { in_block } => {
+        let mut depth = 1u32;
+        while depth > 0 {
+          match stream.next(false).token.kind {
+            TokenKind::LeftCurlyBracket => depth += 1,
+            TokenKind::RightCurlyBracket => depth -= 1,
+            TokenKind::Eof => return None,
+            _ => {}
+          }
+        }
+        while self.balanced.pop(self.mode_data.as_mut()).is_some() {}
+        if in_block {
+          self.scope = Scope::InBlock;
+          self.set_scan_context(stream, ScanContext::BlockItem);
+        } else {
+          self.scope = Scope::TopLevel;
+          self.set_scan_context(stream, ScanContext::TopLevel);
+          self.is_next_rule_prelude = true;
+        }
+        return Some(());
       }
       _ => return Some(()),
     }
@@ -301,7 +324,16 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       mode_data.pure_block_depth -= 1;
       mode_data.pure_selector = PureSelectorState::Global(end);
     }
-    if matches!(self.scope, Scope::InBlock) {
+    self.structural_block_depth = self.structural_block_depth.saturating_sub(1);
+    if matches!(self.scope, Scope::AtImportInvalid { in_block: false }) {
+      self.scope = Scope::TopLevel;
+      self.set_scan_context(stream, ScanContext::TopLevel);
+      self.is_next_rule_prelude = true;
+    } else if matches!(
+      self.scope,
+      Scope::InBlock | Scope::AtImportInvalid { in_block: true }
+    ) {
+      self.scope = Scope::InBlock;
       self.finish_property_value(stream.lexer_mut(), end)?;
       if self.block_nesting_level > 0 {
         self.block_nesting_level -= 1;

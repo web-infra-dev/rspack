@@ -346,7 +346,14 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         );
         self.scope = Scope::TopLevel;
       }
-      Scope::AtImportInvalid | Scope::AtNamespaceInvalid => {
+      Scope::AtImportInvalid { in_block } => {
+        self.scope = if in_block {
+          Scope::InBlock
+        } else {
+          Scope::TopLevel
+        };
+      }
+      Scope::AtNamespaceInvalid => {
         self.scope = Scope::TopLevel;
       }
       Scope::InBlock => self.finish_property_value(lexer, end)?,
