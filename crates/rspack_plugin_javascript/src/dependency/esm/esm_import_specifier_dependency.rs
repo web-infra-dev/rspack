@@ -31,6 +31,7 @@ use crate::{
   define_plugin::VALUE_DEP_PREFIX,
   dependency::{
     DependencyBranchGuard, compose_dependency_condition, is_dependency_export_presence_guarded,
+    is_provided_by_exports_object,
   },
   is_export_inlined,
   visitors::{AtomMembers, DestructuringAssignmentProperties},
@@ -448,6 +449,16 @@ impl Dependency for ESMImportSpecifierDependency {
       strict,
     );
 
+    if self.evaluated_in_operator && reads_exports_object(exports_type, ids) {
+      // The key is looked up at runtime, so it keeps its name and no other export can get it.
+      return vec![
+        ReferencedExport::from(&ids[1..])
+          .with_can_mangle(false)
+          .with_can_inline(false)
+          .with_ns_access(true),
+      ];
+    }
+
     if is_default {
       match exports_type {
         ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
@@ -712,11 +723,7 @@ impl ESMImportSpecifierDependencyTemplate {
     let value = match exports_type {
       ExportsType::DefaultWithNamed => {
         if first == "default" {
-          if ids.len() == 1 {
-            Some(ExportProvided::Provided)
-          } else {
-            exports_info.is_export_provided(&compilation.exports_info_artifact, &ids[1..])
-          }
+          is_provided_by_exports_object(module, mg, &compilation.exports_info_artifact, &ids[1..])
         } else {
           exports_info.is_export_provided(&compilation.exports_info_artifact, ids)
         }
@@ -749,21 +756,18 @@ impl ESMImportSpecifierDependencyTemplate {
         source.replace_static(dep.range.start, dep.range.end, " false", None)
       }
       _ => {
-        let used_name_ids = if matches!(exports_type, ExportsType::DefaultWithNamed)
-          && first == "default"
-          && ids.len() > 1
-        {
-          &ids[1..]
+        // A key read off `module.exports` is neither renamed nor dropped.
+        let used_name = if reads_exports_object(exports_type, ids) {
+          ids.last().cloned()
         } else {
-          ids
+          exports_info
+            .get_used_name(&compilation.exports_info_artifact, *runtime, ids)
+            .and_then(|used_name| match used_name {
+              UsedName::Normal(names) => names.last().cloned(),
+              UsedName::Inlined(inlined) => inlined.suffix_ids().last().cloned(),
+            })
         };
-        let Some(used_name) = exports_info
-          .get_used_name(&compilation.exports_info_artifact, *runtime, used_name_ids)
-          .and_then(|used_name| match used_name {
-            UsedName::Normal(names) => names.last().cloned(),
-            UsedName::Inlined(inlined) => inlined.suffix_ids().last().cloned(),
-          })
-        else {
+        let Some(used_name) = used_name else {
           return;
         };
         let code = self.get_code_for_ids(
@@ -924,6 +928,17 @@ struct ESMImportSpecifierDependencyCondition;
 
 static ESM_IMPORT_SPECIFIER_DEPENDENCY_CONDITION: LazyLock<DependencyCondition> =
   LazyLock::new(|| DependencyCondition::new(ESMImportSpecifierDependencyCondition));
+
+/// Whether `"x" in` reads a key of a default import that is the module's own
+/// `module.exports`, which inherits `Object.prototype` and changes at runtime.
+fn reads_exports_object(exports_type: ExportsType, ids: &[Atom]) -> bool {
+  ids.len() > 1
+    && ids.first().is_some_and(|id| id == "default")
+    && matches!(
+      exports_type,
+      ExportsType::DefaultWithNamed | ExportsType::DefaultOnly
+    )
+}
 
 /// InnerGraph shares one UsedByExports per top-level symbol. Its uses tend to
 /// be adjacent, so only keep the last set evaluated in this read-only scan.
