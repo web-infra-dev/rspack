@@ -4,6 +4,13 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
+    inputs:
+      watcher_repeat:
+        type: boolean
+        default: false
+      repeats:
+        type: number
+        default: 5
   pull_request:
     types: [opened, synchronize]
   push:
@@ -28,7 +35,79 @@ permissions:
   pull-requests: write
 
 jobs:
+  watcher-reruns:
+    if: inputs.watcher_repeat == true
+    name: Watcher reruns ${{ matrix.os }} group ${{ matrix.group }}
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+        group: [1, 2, 3, 4]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
+      PUPPETEER_SKIP_DOWNLOAD: true
+      REPEATS: ${{ inputs.repeats }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - if: runner.os == 'Windows'
+        uses: ./.github/actions/windows-disable-cpu-hogs
+
+      - uses: actions/download-artifact@65a9edc5881444af0b9093a5e628f2fe47ea3b2e
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51995816052
+          name: bindings-${{ runner.os == 'Linux' && 'x86_64-unknown-linux-gnu' || runner.os == 'Windows' && 'x86_64-pc-windows-msvc' || 'aarch64-apple-darwin' }}
+          path: crates/node_binding/
+      - uses: ./.github/actions/pnpm/setup
+        with:
+          node-version: 22
+      - run: pnpm i
+      - run: pnpm run build:js
+        env:
+          NODE_OPTIONS: --max_old_space_size=8192 --stack-trace-limit=100
+
+      - name: Run independent watcher rounds
+        run: |
+          mkdir -p watcher-results
+          failures=0
+          check() {
+            suite=$1
+            shift
+            file="watcher-results/$round-$suite.log"
+            code=0
+            "$@" >"$file" 2>&1 || code=$?
+            echo "ROUND $round $suite exit=$code"
+            if [[ $code != 0 ]]; then
+              failures=$((failures+1))
+              grep -E 'FAILED|FAIL |panicked at|AssertionError|expected|Error:' "$file" | head -45 || true
+              tail -25 "$file"
+            fi
+            tail -8 "$file"
+          }
+          for ((round=1;round<=REPEATS;round++)); do
+            check integrations pnpm --dir tests/rspack-test run test NativeWatcher Watch.part Incremental-watch Compiler.test.mjs
+            check core pnpm --dir packages/rspack run test NativeWatchFileSystem.test.ts
+          done
+          echo "Failed suites: $failures"
+          test "$failures" = 0
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: watcher-${{ matrix.os }}-${{ matrix.group }}
+          path: watcher-results
+          retention-days: 5
+
   check-changed:
+    if: inputs.watcher_repeat != true
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     name: Check Source Changed
     outputs:
@@ -201,7 +280,7 @@ jobs:
         test-wasm,
         check-changed,
       ]
-    if: ${{ always() && !cancelled() }}
+    if: ${{ always() && !cancelled() && inputs.watcher_repeat != true }}
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Log
