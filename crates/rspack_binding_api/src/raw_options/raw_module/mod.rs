@@ -1022,6 +1022,8 @@ impl ToNapiValue for RawIssuer {
     env: napi::sys::napi_env,
     val: Self,
   ) -> napi::Result<napi::sys::napi_value> {
+    // SAFETY: The caller provides a valid N-API environment. N-API copies the
+    // borrowed string into a JS string before `val` is dropped.
     unsafe { ToNapiValue::to_napi_value(env, val.0.as_deref().unwrap_or_default()) }
   }
 }
