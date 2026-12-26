@@ -5,7 +5,7 @@ use rspack_paths::Utf8Path;
 use rspack_sources::SourceMap;
 use rspack_util::{
   concat_string,
-  identifier::{make_paths_relative, push_absolute_to_request},
+  identifier::{push_absolute_to_request, push_make_paths_relative},
 };
 use swc_core::ecma::utils::is_valid_prop_ident;
 
@@ -53,7 +53,10 @@ pub fn contextify_source_url(context: &str, source: &str) -> String {
 }
 
 fn to_context_relative_url(context: &str, path: &str) -> String {
-  concat_string!("webpack://", make_paths_relative(context, path))
+  let mut url = String::with_capacity("webpack://".len() + path.len());
+  url.push_str("webpack://");
+  push_make_paths_relative(context, path, &mut url);
+  url
 }
 
 /// Returns the decoded path of a `file://` URL with an empty host (`file:///abs/path`).
