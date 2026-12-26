@@ -796,18 +796,18 @@ impl Compilation {
       BindingCell<AssetInfo>,
     ) -> Result<(BoxSource, BindingCell<AssetInfo>)>,
   ) -> Result<()> {
-    let missing_asset = || {
-      rspack_error::error!(
-        "Called Compilation.updateAsset for not existing filename {}",
-        filename
-      )
-    };
+    #[cold]
+    #[inline(never)]
+    fn missing_asset(filename: &str) -> rspack_error::Error {
+      rspack_error::error!("Called Compilation.updateAsset for not existing filename {filename}")
+    }
+
     let Some(CompilationAsset {
       source: Some(source),
       info,
     }) = self.assets.get(filename)
     else {
-      return Err(missing_asset());
+      return Err(missing_asset(filename));
     };
 
     // Keep the original asset and its relations intact if the updater fails.
@@ -815,7 +815,7 @@ impl Compilation {
     let (name, old_asset) = self
       .assets
       .remove_entry(filename)
-      .ok_or_else(missing_asset)?;
+      .ok_or_else(|| missing_asset(filename))?;
     self.set_asset_info(filename, Some(&new_info), Some(&old_asset.info));
     self.assets.insert(
       name,
