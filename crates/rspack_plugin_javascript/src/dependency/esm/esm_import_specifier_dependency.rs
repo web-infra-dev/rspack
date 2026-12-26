@@ -9,7 +9,7 @@ use rspack_core::{
   AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyCondition, DependencyConditionFn, DependencyDiagnosticsContext, DependencyId,
   DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsType, ForwardId,
+  ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsInfoData, ExportsType, ForwardId,
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
   ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
@@ -200,20 +200,18 @@ impl ESMImportSpecifierDependency {
     })
   }
 
-  fn is_this_free_call(
+  fn is_this_free_call<'a>(
     &self,
     ids: &[Atom],
-    module: Option<&ModuleIdentifier>,
     compilation: &rspack_core::Compilation,
+    get_exports_info: impl FnOnce() -> Option<&'a ExportsInfoData>,
   ) -> bool {
     if compilation.hot || !self.call || !self.direct_import {
       return false;
     }
-    module.is_some_and(|module| {
+    get_exports_info().is_some_and(|exports_info| {
       is_this_free_export(
-        compilation
-          .exports_info_artifact
-          .get_exports_info_data(module),
+        exports_info,
         ids,
         compilation.get_module_graph(),
         &compilation.exports_info_artifact,
@@ -534,11 +532,10 @@ impl DependencyCodeGeneration for ESMImportSpecifierDependency {
     let Some(module) = module_graph.get_module_by_dependency_id(&self.id) else {
       return;
     };
-    let module_id = module.identifier();
     let exports_info = compilation
       .exports_info_artifact
-      .get_exports_info_data(&module_id);
-    if self.is_this_free_call(ids, Some(&module_id), compilation) {
+      .get_exports_info_data(&module.identifier());
+    if self.is_this_free_call(ids, compilation, || Some(exports_info)) {
       self.range.hash(hasher);
       ids.hash(hasher);
       true.hash(hasher);
@@ -588,6 +585,13 @@ impl ESMImportSpecifierDependencyTemplate {
       concatenation_scope,
       ..
     } = code_generatable_context;
+    let get_exports_info = || {
+      connection.map(|con| {
+        compilation
+          .exports_info_artifact
+          .get_exports_info_data(con.module_identifier())
+      })
+    };
     if let Some(scope) = concatenation_scope
       && let Some(con) = connection
       && scope.is_module_in_scope(con.module_identifier())
@@ -613,27 +617,23 @@ impl ESMImportSpecifierDependencyTemplate {
           ModuleReferenceFlags {
             call: dep.call,
             direct_import: dep.direct_import,
-            this_free: dep.is_this_free_call(ids, Some(con.module_identifier()), compilation),
+            this_free: dep.is_this_free_call(ids, compilation, get_exports_info),
             ..flags
           },
         )
       }
     } else {
-      let mg = code_generatable_context.compilation.get_module_graph();
+      let mg = compilation.get_module_graph();
       let target_module =
         connection.and_then(|con| mg.module_by_identifier(con.module_identifier()));
-      let import_var = code_generatable_context.compilation.get_import_var(
+      let import_var = compilation.get_import_var(
         code_generatable_context.module.identifier(),
         target_module,
         dep.user_request(),
         dep.phase,
         code_generatable_context.runtime,
       );
-      let this_free = dep.is_this_free_call(
-        ids,
-        connection.map(ModuleGraphConnection::module_identifier),
-        code_generatable_context.compilation,
-      );
+      let this_free = dep.is_this_free_call(ids, compilation, get_exports_info);
       if target_active {
         apply_active_esm_import(
           dep,
