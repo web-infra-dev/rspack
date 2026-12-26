@@ -233,6 +233,7 @@ impl WatcherEngine {
             explicit_remove,
             injected,
             suppress_dir_events,
+            skip_dir_sweep: false,
           },
         );
       } else if injected && !suppress_dir_events {

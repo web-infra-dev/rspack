@@ -247,6 +247,7 @@ pub(crate) struct LiveStatFlags {
   pub(crate) explicit_remove: bool,
   pub(crate) injected: bool,
   pub(crate) suppress_dir_events: bool,
+  pub(crate) skip_dir_sweep: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -292,10 +293,10 @@ impl EntryStatOutcome {
     )
   }
 
-  pub(crate) fn is_present_dir(&self) -> bool {
+  pub(crate) fn is_present_dir_or_symlink(&self) -> bool {
     matches!(
       self,
-      Self::Present(PresentEntry::Directory { .. })
+      Self::Present(PresentEntry::Directory { .. } | PresentEntry::Symlink { .. })
         | Self::Ignored(IgnoredEntryState::Present { is_dir: true })
     )
   }

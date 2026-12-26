@@ -9,16 +9,23 @@ use crate::scan::pipeline::EntryStatCompleted;
 
 pub(crate) struct ActiveStat {
   nested_watching: bool,
-  pub(super) pending: Option<LiveStatFlags>,
+  pub(crate) pending: Option<LiveStatFlags>,
 }
 
 impl LiveStatFlags {
   fn merge(mut self, other: Option<Self>) -> Self {
     if let Some(other) = other {
+      let need_sweep = (other.explicit_remove && !other.skip_dir_sweep)
+        || (self.explicit_remove && !self.skip_dir_sweep);
       self.appeared |= other.appeared;
       self.explicit_remove |= other.explicit_remove;
       self.injected |= other.injected;
       self.suppress_dir_events &= other.suppress_dir_events;
+      if self.explicit_remove {
+        self.skip_dir_sweep = !need_sweep;
+      } else {
+        self.skip_dir_sweep &= other.skip_dir_sweep;
+      }
     }
     self
   }

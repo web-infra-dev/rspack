@@ -520,4 +520,49 @@ impl DirNode {
       });
     }
   }
+
+  /// Tears down cached subdirectory state after this directory was replaced in-place on disk.
+  ///
+  /// Subdirectories that still exist are detached quietly so the following incremental scan
+  /// re-attaches them against the new directory tree without emitting a spurious removal;
+  /// subdirectories that disappeared are marked missing immediately.
+  pub(crate) fn detach_replaced_subdirs(
+    &mut self,
+    follow_symlinks: bool,
+    events: &mut Vec<DirEvent>,
+    effects: &mut Vec<DirEffect>,
+  ) {
+    let subdirs: Vec<_> = self.directories.keys().cloned().collect();
+    for subdir in subdirs {
+      let (is_dir, is_symlink, _) =
+        crate::time::probe_directory(crate::paths::os_dir_path(&subdir).as_ref());
+      if is_dir && (follow_symlinks || !is_symlink) {
+        if let Some(old) = self.directories.remove(&subdir)
+          && let ChildDirState::Nested {
+            sub,
+            followed_real_path,
+          } = old
+        {
+          effects.push(DirEffect::CloseSub(sub));
+          if let (Some(scope), Some(real_path)) = (self.scope, followed_real_path) {
+            effects.push(DirEffect::ReleaseSymlinkScopeTarget {
+              scope,
+              real_path,
+              entry_path: subdir.clone(),
+            });
+          }
+        }
+        self.directory_safe_times.remove(&subdir);
+      } else {
+        self.set_missing(&subdir, false, events, effects);
+      }
+    }
+    if let Some(scope) = self.scope {
+      effects.push(DirEffect::ForgetWaitingSymlink {
+        scope,
+        dir: self.id,
+        entry_path: None,
+      });
+    }
+  }
 }

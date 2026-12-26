@@ -80,6 +80,23 @@ impl WatcherEngine {
     self.close_sub(guard_sub);
   }
 
+  pub(crate) fn sync_parent_guard(&mut self, dir_id: DirId) {
+    let Some((exists, is_symlink_dir, has_guard)) = self
+      .dirs
+      .get(dir_id)
+      .map(|dw| (dw.exists, dw.is_symlink_dir, dw.parent_guard.is_some()))
+    else {
+      return;
+    };
+    if is_symlink_dir && !self.follow_symlinks {
+      if !has_guard {
+        self.attach_parent_guard(dir_id, !exists);
+      }
+    } else {
+      self.maybe_release_parent_guard(dir_id);
+    }
+  }
+
   pub(crate) fn spawn_check_parent_directory(&self, child_id: DirId) {
     let Some(child) = self.dirs.get(child_id) else {
       return;
@@ -184,9 +201,12 @@ impl WatcherEngine {
         continue;
       };
       let os_path = os_dir_path(&path);
-      let (is_dir, _, _) = probe_directory(os_path.as_ref());
+      let (is_dir, is_symlink_dir, _) = probe_directory(os_path.as_ref());
       if !is_dir || std::fs::read_dir(os_path.as_ref()).is_err() {
         continue;
+      }
+      if let Some(dw) = self.dirs.get_mut(dir_id) {
+        dw.is_symlink_dir = is_symlink_dir;
       }
       if !has_os_watch {
         let os_id = self.event_source.acquire(dir_id, path);
@@ -230,6 +250,9 @@ impl WatcherEngine {
     match std::fs::read_dir(os_path.as_ref()) {
       Ok(_) => {}
       Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+        if let Some(dw) = self.dirs.get_mut(dir_id) {
+          dw.is_symlink_dir = is_symlink;
+        }
         if self.dirs.contains_key(dir_id) {
           self.set_dir_unreadable(dir_id, true);
         }
@@ -252,10 +275,11 @@ impl WatcherEngine {
     dw.is_symlink_dir = is_symlink;
     dw.removal_reported = false;
     if dw.os_watch.is_none() {
+      self.event_source.invalidate_watch_path(&path);
       let os_id = self.event_source.acquire(dir_id, path.clone());
       dw.os_watch = Some(os_id);
     }
-    self.maybe_release_parent_guard(dir_id);
+    self.sync_parent_guard(dir_id);
     self.schedule_scan(dir_id, ScanMode::Incremental);
     events.push(DirEvent::DirChanged {
       dir: dir_id,
@@ -329,7 +353,7 @@ impl WatcherEngine {
     self.sweep_existing_subtree(&top_missing, true);
   }
 
-  pub(crate) fn sweep_existing_subtree(&mut self, root: &InternedPath, gone: bool) {
+  pub(crate) fn sweep_existing_subtree(&mut self, root: &InternedPath, gone: bool) -> Vec<DirId> {
     let mut targets: Vec<(usize, DirId)> = self
       .dirs
       .iter()
@@ -340,6 +364,7 @@ impl WatcherEngine {
       .collect();
     targets.sort_by_key(|a| std::cmp::Reverse(a.0));
 
+    let mut swept = Vec::with_capacity(targets.len());
     let mut close_stack = Vec::new();
     for (_, dir_id) in targets {
       let mut events = Vec::new();
@@ -348,6 +373,7 @@ impl WatcherEngine {
         && dw.exists
       {
         dw.on_directory_removed(gone, &mut events, &mut effects);
+        swept.push(dir_id);
       }
       self.dispatch_queue.extend(events);
       self.collect_effects_into_stack(effects, &mut close_stack);
@@ -355,6 +381,8 @@ impl WatcherEngine {
     while let Some(sub_id) = close_stack.pop() {
       self.close_sub(sub_id);
     }
+    swept.reverse();
+    swept
   }
 
   pub(crate) fn attach_nested_child(
@@ -468,5 +496,82 @@ impl WatcherEngine {
       effects.push(DirEffect::CloseSub(sub));
     }
     self.apply_effects(effects);
+  }
+
+  fn refresh_single_replaced_dir(&mut self, dir_id: DirId, is_symlink_dir: bool) {
+    let follow_symlinks = self.follow_symlinks;
+    let mut events = Vec::new();
+    let mut effects = Vec::new();
+    let Some(dir_path) = self.dirs.get(dir_id).map(|dw| dw.path.clone()) else {
+      return;
+    };
+    let old_os_id = self.dirs.get_mut(dir_id).and_then(|dw| dw.os_watch.take());
+    if let Some(old_os_id) = old_os_id {
+      self.event_source.release(old_os_id);
+    }
+    self.event_source.invalidate_watch_path(&dir_path);
+    let new_os_id = self.event_source.acquire(dir_id, dir_path.clone());
+    if let Some(dw) = self.dirs.get_mut(dir_id) {
+      dw.is_symlink_dir = is_symlink_dir;
+      dw.os_watch = Some(new_os_id);
+      for rec in dw.files.values_mut() {
+        rec.reported = crate::time::ReportedBaseline::Unknown;
+      }
+      dw.replaced_on_disk = true;
+      dw.detach_replaced_subdirs(follow_symlinks, &mut events, &mut effects);
+    } else {
+      self.event_source.release(new_os_id);
+      return;
+    }
+    self.dispatch_queue.extend(events);
+    self.apply_effects(effects);
+    self.sync_parent_guard(dir_id);
+    if follow_symlinks {
+      self.mark_dirty_rebinds_under(&dir_path);
+    }
+    self.schedule_scan(dir_id, ScanMode::Incremental);
+  }
+
+  pub(crate) fn refresh_replaced_dir_subtree(&mut self, root_id: DirId, root_is_symlink: bool) {
+    let Some(root_path) = self.dirs.get(root_id).map(|dw| dw.path.clone()) else {
+      return;
+    };
+    self.refresh_single_replaced_dir(root_id, root_is_symlink);
+
+    let mut descendants: Vec<(usize, DirId)> = self
+      .dirs
+      .iter()
+      .filter(|&(id, dw)| {
+        id != root_id && dw.path != root_path && dw.path.as_path().starts_with(root_path.as_path())
+      })
+      .map(|(id, dw)| (dw.path.as_str().len(), id))
+      .collect();
+    descendants.sort_by_key(|a| std::cmp::Reverse(a.0));
+
+    for (_, desc_id) in descendants {
+      let Some((desc_path, desc_exists)) = self
+        .dirs
+        .get(desc_id)
+        .map(|dw| (dw.path.clone(), dw.exists))
+      else {
+        continue;
+      };
+      let (is_dir, is_symlink_dir, _) = probe_directory(os_dir_path(&desc_path).as_ref());
+      if !is_dir {
+        if desc_exists {
+          let mut events = Vec::new();
+          let mut effects = Vec::new();
+          if let Some(dw) = self.dirs.get_mut(desc_id) {
+            dw.on_directory_removed(true, &mut events, &mut effects);
+          }
+          self.dispatch_queue.extend(events);
+          self.apply_effects(effects);
+        }
+      } else if desc_exists {
+        self.refresh_single_replaced_dir(desc_id, is_symlink_dir);
+      } else {
+        self.recover_directory(desc_id, current_time());
+      }
+    }
   }
 }

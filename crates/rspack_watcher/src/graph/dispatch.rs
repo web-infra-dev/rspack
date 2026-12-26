@@ -366,7 +366,9 @@ impl WatcherEngine {
                   dirty_affected_paths.push(entry.clone());
                 }
                 let mut effects = Vec::new();
-                if let Some(child_dw) = self.dirs.get_mut(child_dir) {
+                if let Some(child_dw) = self.dirs.get_mut(child_dir)
+                  && child_dw.exists
+                {
                   child_dw.on_directory_removed(true, &mut followups, &mut effects);
                 }
                 self.apply_effects(effects);
@@ -450,9 +452,18 @@ impl WatcherEngine {
                   self.forward_symlink_target_event(link_dir, &link_path, None, &mut followups);
                 }
               }
-              SubConsumer::ParentGuard { .. }
-              | SubConsumer::ExternalDir { .. }
-              | SubConsumer::NestedChild { .. } => {}
+              SubConsumer::ParentGuard { child_dir } => {
+                if self.dirs.get(child_dir).is_some_and(|dw| dw.exists)
+                  && !os_dir_path(&entry).is_dir()
+                {
+                  let mut effects = Vec::new();
+                  if let Some(child_dw) = self.dirs.get_mut(child_dir) {
+                    child_dw.on_directory_removed(true, &mut followups, &mut effects);
+                  }
+                  self.apply_effects(effects);
+                }
+              }
+              SubConsumer::ExternalDir { .. } | SubConsumer::NestedChild { .. } => {}
             }
           }
           if notify_dir_remove && self.dirs.get(dir).is_some_and(|dw| dw.exists) {
