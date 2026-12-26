@@ -47,3 +47,20 @@ async fn root_removal_includes_explicitly_watched_descendants() {
   assert!(batch.dependencies.contains(&(f.parent, Remove)));
   assert!(batch.dependencies.contains(&(f.dir, Remove)));
 }
+
+#[tokio::test]
+async fn overlapping_subscriptions_share_one_removal_despite_an_earlier_stat() {
+  let mut f = Fixture::new("d");
+  f.watch(&[&f.dir], &[&f.parent, &f.dir], &[]).await;
+
+  fs::remove_dir(&f.dir).expect("remove child");
+  f.analyzer.on_removal_during_directory_stat(&f.dir);
+  f.send_marker();
+
+  let batch = f.next_batch().await;
+  assert_eq!(batch.raw, [(f.dir.clone(), Remove)]);
+  assert_eq!(batch.context_removal.as_ref(), Some(&f.dir));
+  let next = f.next_batch().await;
+  assert_eq!(next.raw, [(f.marker, Create)]);
+  assert_eq!(next.context_removal, None);
+}

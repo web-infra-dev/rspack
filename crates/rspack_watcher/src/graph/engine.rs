@@ -761,18 +761,13 @@ impl WatcherEngine {
     );
   }
 
-  pub(crate) fn request_live_entry_stat_with_flags(
+  pub(super) fn spawn_live_stat(
     &mut self,
     dir_id: DirId,
     entry_path: InternedPath,
     flags: LiveStatFlags,
   ) {
-    let Some(dw) = self.dirs.get_mut(dir_id) else {
-      return;
-    };
-    if !dw.begin_live_stat(&entry_path, flags) {
-      return;
-    }
+    let dw = &self.dirs[dir_id];
     if flags.injected {
       self.injected.on_stat_started();
     }

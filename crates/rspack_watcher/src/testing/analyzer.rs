@@ -441,6 +441,35 @@ impl DirectoryAnalyzer {
     });
   }
 
+  /// Deliver both sides of a native removal before an earlier stat returns.
+  pub fn on_removal_during_directory_stat(&self, path: &InternedPath) {
+    use crate::graph::{DirNode, EntryStatOutcome, LiveStatFlags, PresentEntry};
+
+    let path = path.clone();
+    self.inspect_mut(move |engine| {
+      let parent = engine.dir_by_path[&DirNode::owner_path(&path).expect("parent")];
+      let flags = LiveStatFlags::default();
+      assert!(engine.dirs[parent].begin_live_stat(&path, flags));
+      let present = EntryStatOutcome::Present(PresentEntry::Directory {
+        mtime: Some(SystemTime::now()),
+        birthtime: SystemTime::UNIX_EPOCH,
+      });
+      let dir_id = engine.dir_by_path[&path];
+      engine.request_live_entry_stat_with_flags(
+        parent,
+        path.clone(),
+        LiveStatFlags {
+          explicit_remove: true,
+          ..Default::default()
+        },
+      );
+      let mut on_error = |err| panic!("watch error: {err}");
+      handle_runtime_msg(EngineMsg::DirSelfRemoved { dir_id }, engine, &mut on_error);
+      let stat = (parent, path, present, flags).into();
+      handle_runtime_msg(EngineMsg::EntryStatCompleted(stat), engine, &mut on_error);
+    });
+  }
+
   pub fn on_scanned_change(&self, path: &InternedPath) {
     let _ = self.engine_tx.send(EngineMsg::TriggerInjected {
       path: path.clone(),
