@@ -1,11 +1,11 @@
 <% if (_with_handlers) { %><%- define(ENSURE_CHUNK_HANDLERS) %> = <% if (_hot) { %><%- REQUIRE_SCOPE %>.f || <% } %>{};
 // This file contains only the entry chunk.
 // The chunk loading function for additional chunks
-<%- define(ENSURE_CHUNK) %> = <% _fetch_priority = ""; if (_with_fetch_priority) { _fetch_priority = ", fetchPriority"; } %><%- basicFunction("chunkId" + _fetch_priority) %> {
+<%- define(ENSURE_CHUNK) %> = <% _extra_args = ""; if (_with_css_anchor) { _extra_args = ", fetchPriority, beforeChunkId"; } else if (_with_fetch_priority) { _extra_args = ", fetchPriority"; } %><%- basicFunction("chunkId" + _extra_args) %> {
 <% if (_with_hmr) { %>	var promises =
 <% } else { %>	return Promise.all(
 <% } %>		Object.keys(<%- ENSURE_CHUNK_HANDLERS %>).reduce(<%- basicFunction("promises, key") %> {
-			<%- ENSURE_CHUNK_HANDLERS %>[key](chunkId, promises<%- _fetch_priority %>);
+			<%- ENSURE_CHUNK_HANDLERS %>[key](chunkId, promises<%- _extra_args %>);
 			return promises;
 		}, [])<% if (_with_hmr) { %>;
 	var versionError;

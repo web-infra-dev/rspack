@@ -46,6 +46,7 @@ pub struct ChunkGroup {
   origins: Vec<OriginRecord>,
   pub(crate) is_over_size_limit: Option<bool>,
   pub(crate) hmr_loading_chunk: Option<ChunkUkey>,
+  pub has_ordered_css_chunks: bool,
 }
 
 /// Chunk groups usually hold a handful of modules, so reserving a small amount of
@@ -90,6 +91,7 @@ impl ChunkGroup {
       origins: vec![],
       is_over_size_limit: None,
       hmr_loading_chunk: None,
+      has_ordered_css_chunks: false,
     }
   }
 
@@ -209,7 +211,7 @@ impl ChunkGroup {
     let mut representatives: FxHashMap<ChunkUkey, Option<&ChunkGroup>> = FxHashMap::default();
     let mut candidates = Vec::new();
     for group in chunk_group_by_ukey.values() {
-      if group.kind.get_normal_options().is_none() {
+      if group.kind.get_normal_options().is_none() || group.has_ordered_css_chunks {
         continue;
       }
       let Some(last) = group

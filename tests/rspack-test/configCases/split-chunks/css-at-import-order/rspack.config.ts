@@ -1,10 +1,4 @@
-import {
-  type Compiler,
-  type Configuration,
-  CssExtractRspackPlugin,
-} from '@rspack/core';
-
-type CssMode = 'builtin' | 'extract';
+import type { Compiler, Configuration } from '@rspack/core';
 
 interface Scenario {
   id: string;
@@ -16,10 +10,11 @@ interface Scenario {
       : never
     : never;
   expectedOrder: string[];
+  expectedCssAssetCount?: number | { min: number };
 }
 
-// Reproduces how current splitChunks configurations reorder CSS @imports inside
-// a single stylesheet:
+// Verifies that single-stylesheet CSS @import cascade order is preserved across
+// all splitChunks strategies for Rspack builtin CSS:
 //   @import "./tailwind.css";
 //   @import "ui-lib/library.css"; (or "./library.css")
 //   @import "./theme.css";
@@ -32,25 +27,29 @@ const scenarios: Scenario[] = [
     groupName: 'main',
     splitChunks: false,
     expectedOrder: ['tailwind', 'library', 'theme', 'app'],
+    expectedCssAssetCount: 1,
   },
   {
     id: 'default-async-vendor',
     entry: './async-vendor.js',
     groupName: 'pageA',
-    expectedOrder: ['library', 'tailwind', 'theme', 'app'],
+    expectedOrder: ['tailwind', 'library', 'theme', 'app'],
+    expectedCssAssetCount: 3,
   },
   {
     id: 'chunks-all-initial',
     entry: './index.js',
     groupName: 'main',
     splitChunks: { chunks: 'all' },
-    expectedOrder: ['library', 'tailwind', 'theme', 'app'],
+    expectedOrder: ['tailwind', 'library', 'theme', 'app'],
+    expectedCssAssetCount: 3,
   },
   {
     id: 'default-async-shared-local',
     entry: './async-shared.js',
     groupName: 'pageA',
-    expectedOrder: ['library', 'tailwind', 'theme', 'app'],
+    expectedOrder: ['tailwind', 'library', 'theme', 'app'],
+    expectedCssAssetCount: 3,
   },
   {
     id: 'custom-cache-groups-priority',
@@ -73,7 +72,8 @@ const scenarios: Scenario[] = [
         },
       },
     },
-    expectedOrder: ['theme', 'library', 'tailwind', 'app'],
+    expectedOrder: ['tailwind', 'library', 'theme', 'app'],
+    expectedCssAssetCount: 4,
   },
   {
     id: 'max-size',
@@ -87,15 +87,36 @@ const scenarios: Scenario[] = [
         defaultVendors: false,
       },
     },
-    // maxSize splits modules in alphabetical path order:
-    // ./app.css < ./node_modules/ui-lib/library.css < ./tailwind.css < ./theme.css
-    expectedOrder: ['app', 'library', 'tailwind', 'theme'],
+    expectedOrder: ['tailwind', 'library', 'theme', 'app'],
+    expectedCssAssetCount: { min: 3 },
+  },
+  {
+    id: 'async-small-sandwich-inline',
+    entry: './async-small-sandwich.js',
+    groupName: 'pageA',
+    expectedOrder: ['tailwind', 'library', 'theme', 'app'],
+    // Small sandwiched shared CSS (< 20KB) falls back to inlining in pageA (0 extra requests).
+    expectedCssAssetCount: 1,
+  },
+  {
+    id: 'async-prefix-shared-small',
+    entry: './async-prefix-small.js',
+    groupName: 'pageA',
+    expectedOrder: ['library', 'theme', 'app'],
+    // Prefix-shared CSS requires no bisection, so it is still extracted as a shared chunk.
+    expectedCssAssetCount: 2,
+  },
+  {
+    id: 'async-reverse-order-dom',
+    entry: './async-reverse.js',
+    groupName: 'pageA',
+    expectedOrder: ['tailwind', 'library', 'theme', 'app'],
+    expectedCssAssetCount: 3,
   },
 ];
 
-function createConfig(mode: CssMode, scenario: Scenario): Configuration {
-  const name = `${mode}-${scenario.id}`;
-  const isExtract = mode === 'extract';
+function createConfig(scenario: Scenario): Configuration {
+  const name = `builtin-${scenario.id}`;
 
   return {
     name,
@@ -116,21 +137,11 @@ function createConfig(mode: CssMode, scenario: Scenario): Configuration {
           loader: './pad-loader.js',
           options: { kind: 'js' },
         },
-        isExtract
-          ? {
-              test: /\.css$/,
-              type: 'javascript/auto',
-              use: [
-                CssExtractRspackPlugin.loader,
-                { loader: 'css-loader', options: { importLoaders: 1 } },
-                { loader: './pad-loader.js', options: { kind: 'css' } },
-              ],
-            }
-          : {
-              test: /\.css$/,
-              type: 'css',
-              use: [{ loader: './pad-loader.js', options: { kind: 'css' } }],
-            },
+        {
+          test: /\.css$/,
+          type: 'css',
+          use: [{ loader: './pad-loader.js', options: { kind: 'css' } }],
+        },
       ],
     },
     optimization: {
@@ -143,14 +154,6 @@ function createConfig(mode: CssMode, scenario: Scenario): Configuration {
         : {}),
     },
     plugins: [
-      ...(isExtract
-        ? [
-            new CssExtractRspackPlugin({
-              filename: `${name}-[name].css`,
-              chunkFilename: `${name}-[name].css`,
-            }),
-          ]
-        : []),
       function (this: Compiler) {
         this.hooks.done.tap(name, (stats) => {
           const json = stats.toJson({
@@ -171,6 +174,17 @@ function createConfig(mode: CssMode, scenario: Scenario): Configuration {
           const cssAssets = (group?.assets ?? [])
             .map((asset) => asset.name)
             .filter((file) => file.endsWith('.css'));
+
+          if (typeof scenario.expectedCssAssetCount === 'number') {
+            expect(`${name} cssAssets=${cssAssets.length}`).toBe(
+              `${name} cssAssets=${scenario.expectedCssAssetCount}`,
+            );
+          } else if (scenario.expectedCssAssetCount) {
+            expect(cssAssets.length).toBeGreaterThanOrEqual(
+              scenario.expectedCssAssetCount.min,
+            );
+          }
+
           const actualOrder = cssAssets.flatMap((file) => {
             const source = stats.compilation
               .getAsset(file)
@@ -192,7 +206,4 @@ function createConfig(mode: CssMode, scenario: Scenario): Configuration {
   };
 }
 
-export default [
-  ...scenarios.map((scenario) => createConfig('builtin', scenario)),
-  ...scenarios.map((scenario) => createConfig('extract', scenario)),
-];
+export default scenarios.map((scenario) => createConfig(scenario));

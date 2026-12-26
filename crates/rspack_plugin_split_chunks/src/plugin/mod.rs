@@ -1,5 +1,6 @@
 mod bitmap;
 mod chunk;
+mod css_import_order;
 mod intersections;
 mod max_request;
 pub mod max_size;
@@ -110,6 +111,8 @@ impl SplitChunksPlugin {
       .enumerate()
       .map(|(index, module)| (*module, index))
       .collect::<IdentifierMap<_>>();
+    let css_import_order =
+      css_import_order::CssImportOrderContext::collect(&all_modules, compilation);
     logger.time_end(start);
 
     let chunk_index_map: FxHashMap<ChunkUkey, u32> = {
@@ -391,6 +394,18 @@ impl SplitChunksPlugin {
           }
         }
 
+        css_import_order::filter_sandwiched_css_chunks(
+          &css_import_order,
+          &mut placed_module_chunks,
+          &used_chunks,
+          new_chunk,
+          is_reuse_existing_chunk,
+          enforce_size_exceeded,
+          cache_group,
+          &module_sizes,
+          compilation,
+        );
+
         let modules_without_placement = match &placed_module_chunks {
           ModuleChunkMap::Shared { modules, chunks }
             if module_group.uses_shared_module_chunks() =>
@@ -664,8 +679,12 @@ impl SplitChunksPlugin {
 
     let start = logger.time("ensure max size fit");
     self
-      .ensure_max_size_fit(compilation, &max_size_setting_map)
+      .ensure_max_size_fit(compilation, &max_size_setting_map, &css_import_order)
       .await?;
+    logger.time_end(start);
+
+    let start = logger.time("normalize css @import chunks");
+    css_import_order::normalize_css_import_chunks(compilation, &css_import_order).await?;
     logger.time_end(start);
 
     rayon::spawn(move || drop(combinator));

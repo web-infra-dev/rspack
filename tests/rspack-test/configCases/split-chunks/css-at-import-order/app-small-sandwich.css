@@ -1,0 +1,7 @@
+@import './tailwind.css';
+@import './library-small.css';
+@import './theme.css';
+
+.marker-app {
+  color: black;
+}

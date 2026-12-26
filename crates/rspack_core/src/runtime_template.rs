@@ -19,13 +19,13 @@ use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use serde_json::{Value, json};
 
 use crate::{
-  AsyncDependenciesBlock, AsyncDependenciesBlockId, ChunkGraph, Compilation, CompilerOptions,
-  DependenciesBlock, DependencyId, DependencyType, Environment, ExportsArgument,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, Chunk, ChunkGraph, Compilation,
+  CompilerOptions, DependenciesBlock, DependencyId, DependencyType, Environment, ExportsArgument,
   ExportsInfoArtifact, ExportsType, FakeNamespaceObjectMode, ImportPhase, InitFragment,
   InitFragmentExt, InitFragmentKey, InitFragmentStage, Module, ModuleArgument, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, NormalInitFragment, PathInfo,
-  RuntimeCondition, RuntimeGlobals, RuntimeSpec, UsedName, compile_boolean_matcher_from_lists,
-  contextify, escape_comment, property_access, render_comment,
+  RuntimeCondition, RuntimeGlobals, RuntimeSpec, SourceType, UsedName,
+  compile_boolean_matcher_from_lists, contextify, escape_comment, property_access, render_comment,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,
@@ -1225,12 +1225,91 @@ impl ModuleCodeTemplate {
         .insert(RuntimeGlobals::HAS_FETCH_PRIORITY);
     }
     let priority = fetch_priority.map_or_default(|x| concat_string!(", \"", x.as_str(), "\""));
-    let ensure_chunk = self.render_runtime_globals_str(&RuntimeGlobals::ENSURE_CHUNK);
     if chunks.len() == 1 {
+      let ensure_chunk = self.render_runtime_globals_str(&RuntimeGlobals::ENSURE_CHUNK);
       let chunk_id = simd_json::to_string(chunks[0].id().expect("should have chunk.id"))
         .expect("should able to json stringify");
       concat_string!(ensure_chunk, "(", comment, chunk_id, priority, ")")
+    } else if chunk_group.has_ordered_css_chunks {
+      let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+      let chunk_has_css = |c: &Chunk| {
+        let ukey = c.ukey();
+        chunk_graph.has_chunk_module_by_source_type(&ukey, SourceType::Css, mg)
+          || chunk_graph.has_chunk_module_by_source_type(&ukey, SourceType::CssImport, mg)
+      };
+
+      let mut next_css_chunk_id = None;
+      let mut rev_calls_data = Vec::with_capacity(chunks.len());
+      let mut has_any_anchor = false;
+      for c in chunks.iter().rev() {
+        let before = if chunk_has_css(c) {
+          let anchor = next_css_chunk_id;
+          next_css_chunk_id = c.id();
+          if anchor.is_some() {
+            has_any_anchor = true;
+          }
+          anchor
+        } else {
+          None
+        };
+        rev_calls_data.push((c, before));
+      }
+
+      if has_any_anchor {
+        self
+          .runtime_requirements
+          .insert(RuntimeGlobals::HAS_CSS_ANCHOR);
+        let ensure_chunk = self.render_runtime_globals_str(&RuntimeGlobals::ENSURE_CHUNK);
+        let calls = rev_calls_data
+          .into_iter()
+          .map(|(c, before)| {
+            let chunk_id = simd_json::to_string(c.id().expect("should have chunk.id"))
+              .expect("should able to json stringify");
+            if let Some(before_id) = before {
+              let before_id_str =
+                simd_json::to_string(before_id).expect("should able to json stringify");
+              if fetch_priority.is_some() {
+                concat_string!(
+                  ensure_chunk,
+                  "(",
+                  chunk_id,
+                  priority,
+                  ", ",
+                  before_id_str,
+                  ")"
+                )
+              } else {
+                concat_string!(
+                  ensure_chunk,
+                  "(",
+                  chunk_id,
+                  ", undefined, ",
+                  before_id_str,
+                  ")"
+                )
+              }
+            } else {
+              concat_string!(ensure_chunk, "(", chunk_id, priority, ")")
+            }
+          })
+          .collect::<Vec<_>>()
+          .join(", ");
+        concat_string!("Promise.all(", comment, "[", calls, "])")
+      } else {
+        let ensure_chunk = self.render_runtime_globals_str(&RuntimeGlobals::ENSURE_CHUNK);
+        let calls = chunks
+          .iter()
+          .map(|c| {
+            let chunk_id = simd_json::to_string(c.id().expect("should have chunk.id"))
+              .expect("should able to json stringify");
+            concat_string!(ensure_chunk, "(", chunk_id, priority, ")")
+          })
+          .collect::<Vec<_>>()
+          .join(", ");
+        concat_string!("Promise.all(", comment, "[", calls, "])")
+      }
     } else {
+      let ensure_chunk = self.render_runtime_globals_str(&RuntimeGlobals::ENSURE_CHUNK);
       let calls = chunks
         .iter()
         .map(|c| {

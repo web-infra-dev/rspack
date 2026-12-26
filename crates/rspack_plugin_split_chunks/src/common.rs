@@ -369,6 +369,35 @@ impl ModuleChunkMap {
     module_chunks.entry(module).or_default().insert(chunk);
   }
 
+  pub fn remove_chunk(&mut self, module: &ModuleIdentifier, chunk: &ChunkUkey) {
+    if let Self::Shared { modules, chunks } = self {
+      if !modules.contains(module) || !chunks.contains(chunk) {
+        return;
+      }
+      let mut module_chunks = modules
+        .iter()
+        .map(|m| (*m, chunks.clone()))
+        .collect::<IdentifierMap<_>>();
+      if let Some(set) = module_chunks.get_mut(module) {
+        set.remove(chunk);
+        if set.is_empty() {
+          module_chunks.remove(module);
+        }
+      }
+      *self = Self::ByModule(module_chunks);
+      return;
+    }
+    let Self::ByModule(module_chunks) = self else {
+      unreachable!();
+    };
+    if let Some(set) = module_chunks.get_mut(module) {
+      set.remove(chunk);
+      if set.is_empty() {
+        module_chunks.remove(module);
+      }
+    }
+  }
+
   pub fn retain_modules(&mut self, modules_to_keep: &IdentifierSet) {
     match self {
       Self::Shared { modules, .. } => modules.retain(|module| modules_to_keep.contains(module)),

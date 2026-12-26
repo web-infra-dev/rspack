@@ -37,6 +37,7 @@ impl RuntimeModule for EnsureChunkRuntimeModule {
       Some(serde_json::json!({
         "_with_handlers": runtime_requirements.contains(RuntimeGlobals::ENSURE_CHUNK_HANDLERS),
         "_with_fetch_priority": runtime_requirements.contains(RuntimeGlobals::HAS_FETCH_PRIORITY),
+        "_with_css_anchor": runtime_requirements.contains(RuntimeGlobals::HAS_CSS_ANCHOR),
         "_with_hmr": runtime_requirements.contains(RuntimeGlobals::HMR_DOWNLOAD_UPDATE_HANDLERS),
         "_hot": compilation.hot,
       })),

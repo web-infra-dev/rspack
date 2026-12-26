@@ -1,6 +1,25 @@
 <%- var("cssLoadingUniqueName") %> = "<%- _unique_name %>";
 <%- var("loadingAttribute") %> = "data-rspack-loading";
-<%- var("cssLoadStylesheet") %> = <% if (_with_hmr) { %><%- basicFunction("chunkId, url, done, hmr, fetchPriority") %><% } else { %><%- basicFunction("chunkId, url, done, fetchPriority") %><% } %> {
+<% if (_with_css_anchor) { %><%- var("cssFindStylesheet") %> = <%- basicFunction("chunkId, url") %> {
+	var key = "chunk-" + chunkId;
+	var links = document.getElementsByTagName("link");
+	for (var i = 0; i < links.length; i++) {
+		var l = links[i];
+		var href = l.getAttribute("href") || l.href;
+		if (href && !href.startsWith(<%- PUBLIC_PATH %>)) {
+			href =
+				<%- PUBLIC_PATH %> + (href.startsWith("/") ? href.slice(1) : href);
+		}
+		if (
+			l.rel == "stylesheet" &&
+			((href && href.startsWith(url)) ||
+				l.getAttribute("data-rspack") == cssLoadingUniqueName + ":" + key)
+		) {
+			return l;
+		}
+	}
+};
+<% } %><%- var("cssLoadStylesheet") %> = <% _anchor_params = ""; if (_with_css_anchor) { _anchor_params = ", beforeChunkId, anchorUrl"; } %><% if (_with_hmr) { %><%- basicFunction("chunkId, url, done, hmr, fetchPriority" + _anchor_params) %><% } else { %><%- basicFunction("chunkId, url, done, fetchPriority" + _anchor_params) %><% } %> {
 	var link,
 		needAttach,
 		key = "chunk-" + chunkId;
@@ -46,6 +65,8 @@
 		link.onerror = onLinkComplete.bind(null, link.onerror);
 		link.onload = onLinkComplete.bind(null, link.onload);
 	} else onLinkComplete(undefined, { type: "load", target: link });
-	<% if (_with_hmr) { %>hmr ? document.head.insertBefore(link, hmr) : <% } %>needAttach && document.head.appendChild(link);
-<% if (_with_hmr) { %>	return link;
+<% if (_with_css_anchor) { %>	var anchor = needAttach && anchorUrl ? cssFindStylesheet(beforeChunkId, anchorUrl) : undefined;
+	<% if (_with_hmr) { %>hmr ? document.head.insertBefore(link, hmr) : <% } %>needAttach && (anchor && anchor.parentNode ? anchor.parentNode.insertBefore(link, anchor) : document.head.appendChild(link));
+<% } else { %>	<% if (_with_hmr) { %>hmr ? document.head.insertBefore(link, hmr) : <% } %>needAttach && document.head.appendChild(link);
+<% } %><% if (_with_hmr) { %>	return link;
 <% } %>};

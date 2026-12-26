@@ -19,7 +19,10 @@ use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_util::identifier::make_paths_relative;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::MaxSizeSetting;
+use super::{
+  MaxSizeSetting,
+  css_import_order::{CssImportOrderContext, contiguous_split_indices},
+};
 use crate::{SplitChunkSizes, SplitChunksPlugin};
 
 static MAX_SIZE_KEY_REGEX: LazyLock<Regex> =
@@ -277,7 +280,23 @@ fn deterministic_grouping_for_modules(
   allow_max_size: &SplitChunkSizes,
   min_size: &SplitChunkSizes,
   delimiter: &str,
+  css_import_order: &CssImportOrderContext,
 ) -> Vec<Group> {
+  if !css_import_order.is_empty()
+    && items
+      .iter()
+      .any(|m| css_import_order.contains_module(&m.identifier()))
+  {
+    return order_preserving_grouping_for_modules(
+      compilation,
+      items,
+      allow_max_size,
+      min_size,
+      delimiter,
+      css_import_order,
+    );
+  }
+
   let nodes = items
     .iter()
     .map(|module| {
@@ -292,6 +311,90 @@ fn deterministic_grouping_for_modules(
     .collect::<Vec<_>>();
 
   deterministic_grouping(nodes, allow_max_size, min_size)
+}
+
+fn order_preserving_grouping_for_modules(
+  compilation: &Compilation,
+  items: &[&ModuleRef],
+  allow_max_size: &SplitChunkSizes,
+  min_size: &SplitChunkSizes,
+  delimiter: &str,
+  css_import_order: &CssImportOrderContext,
+) -> Vec<Group> {
+  let mut chain_items: Vec<GroupItem> = Vec::new();
+  let mut non_chain_items: Vec<GroupItem> = Vec::new();
+  let mut total_size = SplitChunkSizes::empty();
+
+  for module in items {
+    let module: &dyn Module = module.as_ref();
+    let size = get_size(module, compilation);
+    total_size.add_by(&size);
+    let item = GroupItem {
+      module: module.identifier(),
+      size,
+      key: get_key(module, delimiter, compilation),
+    };
+    if css_import_order.contains_module(&item.module) {
+      chain_items.push(item);
+    } else {
+      non_chain_items.push(item);
+    }
+  }
+
+  // Never split a chunk whose total size does not exceed `allow_max_size`.
+  if !total_size.bigger_than(allow_max_size) {
+    let mut all = chain_items;
+    all.extend(non_chain_items);
+    let key = all.first().map(|n| n.key.clone());
+    return vec![Group::new(all, key, vec![])];
+  }
+
+  // Sort chain items by key first for deterministic tie-breaking, then topologically by @import order.
+  chain_items.sort_by(|a, b| a.key.cmp(&b.key));
+  let chain_module_ids: Vec<ModuleIdentifier> = chain_items.iter().map(|i| i.module).collect();
+  let order = css_import_order.topological_order_subset(&chain_module_ids);
+  let mut chain_slots: Vec<Option<GroupItem>> = chain_items.into_iter().map(Some).collect();
+  let ordered_chain_items: Vec<GroupItem> = order
+    .into_iter()
+    .map(|i| chain_slots[i].take().expect("unique index"))
+    .collect();
+
+  let item_sizes: Vec<SplitChunkSizes> = ordered_chain_items
+    .iter()
+    .map(|item| item.size.clone())
+    .collect();
+  let ranges = contiguous_split_indices(&item_sizes, allow_max_size, min_size);
+
+  let mut ordered_iter = ordered_chain_items.into_iter();
+  let mut css_groups: Vec<Group> = Vec::with_capacity(ranges.len());
+  for (start, end) in ranges {
+    let nodes: Vec<GroupItem> = ordered_iter.by_ref().take(end - start).collect();
+    let key = nodes.first().map(|n| n.key.clone());
+    css_groups.push(Group::new(nodes, key, vec![]));
+  }
+
+  if non_chain_items.is_empty() {
+    return css_groups;
+  }
+
+  let js_groups = deterministic_grouping(non_chain_items, allow_max_size, min_size);
+
+  // If neither CSS chain nor non-chain items split individually, keep the chunk intact.
+  if css_groups.len() <= 1 && js_groups.len() <= 1 {
+    let mut merged = css_groups
+      .into_iter()
+      .flat_map(|g| g.nodes)
+      .collect::<Vec<_>>();
+    merged.extend(js_groups.into_iter().flat_map(|g| g.nodes));
+    let key = merged.first().map(|n| n.key.clone());
+    return vec![Group::new(merged, key, vec![])];
+  }
+
+  // Keep CSS chain groups in exact @import order ahead of non-chain groups so the
+  // original chunk (last entry) retains the last JS/entry group.
+  let mut results = css_groups;
+  results.extend(js_groups);
+  results
 }
 
 fn deterministic_grouping(
@@ -496,6 +599,7 @@ impl SplitChunksPlugin {
     &self,
     compilation: &mut Compilation,
     max_size_setting_map: &FxHashMap<ChunkUkey, MaxSizeSetting>,
+    css_import_order: &CssImportOrderContext,
   ) -> Result<()> {
     let fallback_cache_group = &self.fallback_cache_group;
     // With no maximum sizes, every chunk task would return `None`. Native
@@ -643,6 +747,7 @@ impl SplitChunksPlugin {
           allow_max_size,
           min_size,
           automatic_name_delimiter,
+          css_import_order,
         );
 
         if results.len() <= 1 {

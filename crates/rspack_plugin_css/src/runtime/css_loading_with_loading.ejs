@@ -1,4 +1,4 @@
-<%- ENSURE_CHUNK_HANDLERS %>.css = <%- basicFunction("chunkId, promises, fetchPriority") %> {
+<%- ENSURE_CHUNK_HANDLERS %>.css = <% _css_handler_params = "chunkId, promises, fetchPriority"; if (_with_css_anchor) { _css_handler_params = "chunkId, promises, fetchPriority, beforeChunkId"; } %><%- basicFunction(_css_handler_params) %> {
 	// css chunk loading
 	var installedChunkData = <%- HAS_OWN_PROPERTY %>(cssInstalledChunks, chunkId)
 		? cssInstalledChunks[chunkId]
@@ -47,8 +47,14 @@
 					}
 				};
 				if (typeof document !== 'undefined') {
-					cssLoadStylesheet(chunkId, url, loadingEnded, <% if (_with_hmr) { %>undefined, <% } %>fetchPriority);
-				} else { loadingEnded({ type: 'load' }); }
+<% if (_with_css_anchor) { %>					var anchorUrl;
+					if (typeof beforeChunkId === "string" || typeof beforeChunkId === "number") {
+						var anchorFilename = <%- GET_CHUNK_CSS_FILENAME %>(beforeChunkId);
+						if (anchorFilename) anchorUrl = <%- PUBLIC_PATH %> + anchorFilename;
+					}
+					cssLoadStylesheet(chunkId, url, loadingEnded, <% if (_with_hmr) { %>undefined, <% } %>fetchPriority, beforeChunkId, anchorUrl);
+<% } else { %>					cssLoadStylesheet(chunkId, url, loadingEnded, <% if (_with_hmr) { %>undefined, <% } %>fetchPriority);
+<% } %>				} else { loadingEnded({ type: 'load' }); }
 			} else cssInstalledChunks[chunkId] = 0;
 		}
 	}

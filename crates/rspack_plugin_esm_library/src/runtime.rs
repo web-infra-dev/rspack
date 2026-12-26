@@ -73,11 +73,20 @@ impl RuntimeModule for EsmEnsureChunkRuntimeModule {
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
   ) -> rspack_error::Result<String> {
+    let with_css_anchor = self.chunk().is_some_and(|chunk_ukey| {
+      rspack_plugin_runtime::get_chunk_runtime_requirements(context.compilation, &chunk_ukey)
+        .contains(RuntimeGlobals::HAS_CSS_ANCHOR)
+    });
+    let extra_args = if with_css_anchor {
+      ", fetchPriority, beforeChunkId"
+    } else {
+      ", fetchPriority"
+    };
     Ok(format!(
       r#"{ensure_chunk_handlers_definition} = {{}};
-{ensure_chunk_definition} = function(chunkId, fetchPriority) {{
+{ensure_chunk_definition} = function(chunkId{extra_args}) {{
 	return Promise.all(Object.keys({ensure_chunk_handlers}).reduce(function(promises, key) {{
-		{ensure_chunk_handlers}[key](chunkId, promises, fetchPriority);
+		{ensure_chunk_handlers}[key](chunkId, promises{extra_args});
 		return promises;
 	}}, []));
 }};

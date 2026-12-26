@@ -291,6 +291,8 @@ define_runtime_globals! {
 
   const HAS_FETCH_PRIORITY;
 
+  const HAS_CSS_ANCHOR;
+
   // amd module support
   const AMD_DEFINE;
   const AMD_OPTIONS;
@@ -339,6 +341,7 @@ pub static REQUIRE_SCOPE_GLOBALS: LazyLock<RuntimeGlobals> = LazyLock::new(|| {
       | RuntimeGlobals::THIS_AS_EXPORTS
       | RuntimeGlobals::HAS_CSS_MODULES
       | RuntimeGlobals::HAS_FETCH_PRIORITY
+      | RuntimeGlobals::HAS_CSS_ANCHOR
       | RuntimeGlobals::STARTUP_NO_DEFAULT
       | RuntimeGlobals::STARTUP_CHUNK_DEPENDENCIES
       | RuntimeGlobals::ENSURE_CHUNK_INCLUDE_ENTRIES
@@ -459,6 +462,7 @@ pub fn runtime_globals_property_name(runtime_globals: &RuntimeGlobals) -> Option
     RuntimeGlobals::CSS_STYLE_SHEET => "css",
     RuntimeGlobals::ASYNC_STARTUP => "asyncStartup",
     RuntimeGlobals::HAS_FETCH_PRIORITY => "has fetch priority",
+    RuntimeGlobals::HAS_CSS_ANCHOR => "has css anchor",
 
     RuntimeGlobals::RSC_MANIFEST => "rscM",
     RuntimeGlobals::TO_BINARY => "tb",

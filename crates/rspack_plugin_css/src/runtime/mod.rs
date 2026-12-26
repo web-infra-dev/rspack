@@ -176,6 +176,7 @@ impl RuntimeModule for CssLoadingRuntimeModule {
         && runtime_requirements.contains(RuntimeGlobals::ENSURE_CHUNK_HANDLERS)
         && has_css;
       let with_fetch_priority = runtime_requirements.contains(RuntimeGlobals::HAS_FETCH_PRIORITY);
+      let with_css_anchor = runtime_requirements.contains(RuntimeGlobals::HAS_CSS_ANCHOR);
 
       let initial_chunks =
         chunk.get_all_initial_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey);
@@ -339,6 +340,7 @@ impl RuntimeModule for CssLoadingRuntimeModule {
           "_create_link": create_link,
           "_chunk_load_timeout": compilation.options.output.chunk_load_timeout.to_string(),
           "_with_loading": with_loading,
+          "_with_css_anchor": with_css_anchor,
           "_css_matcher": has_css_matcher.render("chunkId"),
           "_is_neutral_platform": is_neutral_platform,
           "_with_prefetch": link_prefetch.is_some(),

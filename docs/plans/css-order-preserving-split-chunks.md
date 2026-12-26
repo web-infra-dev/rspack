@@ -221,3 +221,34 @@ create_graph → make_acyclic → linearize → split_into_chunks → assemble b
 | **重复策略**                    | 强约束零重复（每模块全站只进 1 个 chunk），允许对 CSS Modules **over-shipping** | **禁止 over-shipping**；小三明治共享样式宁可内联重复也不破坏顺序           |
 | **与 `SplitChunksPlugin` 关系** | Turbopack 独立管线，无 webpack `SplitChunks` 历史包袱                           | 原生融入 `SplitChunksPlugin`，复用现有参数体系，无双轨冲突                 |
 | **可借鉴点**                    | 用同字节量纲的 `request_cost` 量化「多 1 个请求 vs 字节成本」                   | 直接对应 `minSize` 决策「三明治内联重复字节 vs 切分多 1 个 `<link>` 请求」 |
+
+---
+
+## 5. 实现概要与验证结果（仅 Builtin CSS）
+
+### 5.1 改动清单
+
+仅处理 Rspack 原生 Builtin CSS（`type: "css*"` / `DependencyType::CssImport`），不修改 `CssExtractRspackPlugin`：
+
+1. **单 CSS 文件 `@import` 链提取与保序拆包（`crates/rspack_plugin_split_chunks/`）**：
+   - `src/plugin/css_import_order.rs`：
+     - `CssImportOrderContext::collect`：在 `SplitChunksPlugin` 入口收集所有原生 CSS 单文件 `@import` 链（`DependencyType::CssImport` DFS 后序）；无 `@import` 链时走零开销快路径。
+     - `filter_sandwiched_css_chunks`（策略 1 vs 策略 2 门控）：在提交拆包前识别三明治抽离；非 `enforce` / 未超 `enforceSizeThreshold` 时，同时校验额外 `pre_chunk` 的请求预算（`actual_requests + 1 < allowed_max_request`）及三明治有效体积阈值（优先取显式 `minSize[css_ty]`，若为 `0` 或缺省则回退到 `minSize[javascript]`）；不达标时仅拒绝该三明治 CSS 从宿主抽离（保留宿主内联、不阻塞同组 JS 拆包）。
+     - `normalize_css_import_chunks`（后处理）：
+       1. 不动点二分切分（`bisect_sandwiched_chunks`）：对被其他 chunk 割断的非连续 `@import` 链段，将前置段拆入纯 CSS `pre_chunk`（附带 `Mutation::ChunkAdd` / `Mutation::ChunkSplit`），末段与 JS 留在原 chunk；
+       2. 稳定 Kahn 拓扑重排（`reorder_chunk_groups_and_mark_async`）：按原顺序索引小根堆对含跨 chunk `@import` 约束的 `ChunkGroup.chunks` 做局部拓扑排序；
+       3. 对跨多个 CSS chunk 的异步 `ChunkGroup` 标记 `ChunkGroup::has_ordered_css_chunks = true`（并在 `ChunkGroup::assign_hmr_loading_chunks` 中保留显式有序加载列表）。
+   - `src/plugin/max_size.rs`：当 chunk 包含 `@import` 链模块时，将其与非链模块分离，沿 `@import` 拓扑序按 `allow_max_size` / `min_size` 做连续区间切分（`contiguous_split_indices`），不再按文件路径字母序重排。
+2. **运行时从右向左局部锚点 `insertBefore`（`rspack_core` / `rspack_plugin_runtime` / `rspack_plugin_css` / `rspack_plugin_esm_library`）**：
+   - 新增内部标志 `RuntimeGlobals::HAS_CSS_ANCHOR`（仅在异步 `ChunkGroup` 实际存在多 chunk Builtin CSS `@import` 约束时注入，对普通构建零运行时字节开销、零快照差异）。
+   - `RuntimeTemplate::block_promise`：对标记了 `has_ordered_css_chunks` 的异步加载点，从右向左发出 `Promise.all([__webpack_require__.e(last), __webpack_require__.e(mid, ..., last), __webpack_require__.e(pre, ..., mid)])`，并跳过纯 JS chunk 作为锚点。
+   - `ensure_chunk.ejs` 与 `rspack_plugin_css/src/runtime/css_loading*.ejs`：同步透传 `beforeChunkId` 并查找对应 `<link>` 锚点执行 `anchor.parentNode.insertBefore(link, anchor)`（找不到锚点时回退 `appendChild`），兼容先加载 `PageB` 后加载 `PageA`、SSR 已有 `<link>` 以及并发加载。
+
+### 5.2 验证结果
+
+- `tests/rspack-test/configCases/split-chunks/css-at-import-order/` 覆盖 Builtin CSS **9 组场景**：
+  - 原有 6 场景（`no-split-chunks`、`default-async-vendor`、`chunks-all-initial`、`default-async-shared-local`、`custom-cache-groups-priority`、`max-size`）：全部由乱序修复为严格的 `tailwind → library → theme → app` 且 `0 warning`；
+  - `async-small-sandwich-inline`：小于默认 20KB 门槛的三明治共享 CSS 走策略 1 退回宿主内联（`cssAssets = 1`，0 额外请求）；
+  - `async-prefix-shared-small`：位于前缀的小共享 CSS 仍正常拆成共享 chunk（`cssAssets = 2`，0 二分请求）；
+  - `async-reverse-order-dom`：在 JSDOM 中先 `await import(pageB)` 加载共享 `library.css`，再 `await import(pageA)` 加载三明治路由，验证 `<link>` DOM 顺序与真实 `window.getComputedStyle` 层叠结果均为 `tailwind → library → theme → app`。
+- 全量回归测试（`Config` + `RuntimeModeConfig` 下的 `split-chunks`、`css`、`css-extract`，以及 `HotWeb`、`HotSnapshot`、`Incremental-web`、`Cache`、`StatsOutput`、`Normal`、`Normal-prod` CSS 套件）全部通过，零回归。
