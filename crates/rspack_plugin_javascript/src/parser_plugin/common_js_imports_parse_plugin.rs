@@ -326,7 +326,7 @@ pub(crate) fn is_create_require_namespace_member(
           .is_some_and(|identifier| ast.get_utf8(identifier.name(ast)) == specifier);
       }
       if let PropertyKeyValue::StringLiteral(string) = classify_property_key(ast, property) {
-        return ast.get_wtf8(string.value(ast)).to_string_lossy() == specifier;
+        return ast.get_wtf8(string.value(ast)).as_str() == Some(specifier);
       }
       member_property_key_to_atom(ast, property).is_some_and(|member| member == specifier)
     })
