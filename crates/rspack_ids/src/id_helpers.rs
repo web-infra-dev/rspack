@@ -167,7 +167,7 @@ pub fn push_full_module_name(module: &ModuleRef, context: &str, out: &mut String
 }
 
 pub fn get_full_module_name(module: &ModuleRef, context: &str) -> String {
-  make_paths_relative(context, &module.identifier())
+  module.id_name(context)
 }
 
 pub fn get_hash(s: impl Hash, length: usize) -> String {
