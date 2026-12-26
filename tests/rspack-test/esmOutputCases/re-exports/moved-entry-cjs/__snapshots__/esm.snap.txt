@@ -1,0 +1,5 @@
+```mjs title=other.mjs
+
+export { answer, default, load } from "./shared.mjs";
+
+```
