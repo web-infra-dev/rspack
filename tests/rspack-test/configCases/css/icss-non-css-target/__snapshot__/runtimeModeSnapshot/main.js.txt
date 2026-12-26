@@ -42,7 +42,7 @@ __rspack_context.N(module.exports = exports);
 },
 "./import.module.css"(module, __unused_rspack_exports, __rspack_context) {
 var exports = {
-  "fromJs": "",
+  "fromJs": undefined,
 };
 
 __rspack_context.N(module.exports = exports);
@@ -51,7 +51,7 @@ __rspack_context.N(module.exports = exports);
 },
 "./value.module.css"(module, __unused_rspack_exports, __rspack_context) {
 var exports = {
-  "token": "",
+  "token": undefined,
   "local": "value.module_local",
 };
 

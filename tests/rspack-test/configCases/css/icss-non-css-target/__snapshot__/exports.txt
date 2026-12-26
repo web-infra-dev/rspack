@@ -3,11 +3,11 @@ Object {
     local: composes.module_local,
   },
   imported: Object {
-    fromJs: ,
+    fromJs: undefined,
   },
   jsEvaluated: undefined,
   valued: Object {
     local: value.module_local,
-    token: ,
+    token: undefined,
   },
 }

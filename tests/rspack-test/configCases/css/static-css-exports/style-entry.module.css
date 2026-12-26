@@ -1,0 +1,9 @@
+@import './nested-a.module.css';
+
+.active {
+  composes: used from './composed-used.module.css';
+}
+
+.unused {
+  composes: unused from './composed-unused.module.css';
+}

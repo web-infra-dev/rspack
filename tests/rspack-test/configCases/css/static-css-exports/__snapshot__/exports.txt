@@ -1,0 +1,28 @@
+Object {
+  active: style-entry.module_active composed-used.module_used,
+  cycle: Object {
+    cyclic: undefined,
+  },
+  styles: Array [
+    .nested-global {
+  display: block;
+},
+    ,
+    .composed-used\.module_used {
+  color: purple;
+},
+    .style-entry\.module_active {
+}
+
+.style-entry\.module_unused {
+},
+  ],
+  textReexport: Object {
+    default: .text-reexport\.module_wrapper {
+  color: green;
+},
+    fromMissing: undefined,
+    fromSheetDefault: undefined,
+    wrapper: text-reexport.module_wrapper,
+  },
+}

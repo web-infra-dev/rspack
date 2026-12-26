@@ -42,7 +42,7 @@ __webpack_require__.r(module.exports = exports);
 },
 "./import.module.css"(module, __unused_rspack_exports, __webpack_require__) {
 var exports = {
-  "fromJs": "",
+  "fromJs": undefined,
 };
 
 __webpack_require__.r(module.exports = exports);
@@ -51,7 +51,7 @@ __webpack_require__.r(module.exports = exports);
 },
 "./value.module.css"(module, __unused_rspack_exports, __webpack_require__) {
 var exports = {
-  "token": "",
+  "token": undefined,
   "local": "value.module_local",
 };
 

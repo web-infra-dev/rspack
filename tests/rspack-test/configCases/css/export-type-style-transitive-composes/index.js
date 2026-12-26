@@ -4,24 +4,29 @@ import { eo } from "./exports-only.module.css";
 const getStyles = () =>
   Array.from(document.getElementsByTagName("style")).map((s) => s.textContent);
 
-it("should inject transitive exportType style dependencies while keeping class exports inlined", () => {
+it("should inject only transitively composed exportType style dependencies while keeping class exports inlined", () => {
   const classes = a.split(" ");
-  expect(classes).toHaveLength(2);
+  expect(classes).toHaveLength(3);
   expect(classes[0]).toContain("a");
   expect(classes[1]).toContain("base");
+  expect(classes[2]).toContain("usedStyle");
 
-  const cStyles = getStyles().filter(
-    (css) => css.includes(".global-in-c") && css.includes("color: green"),
+  const usedStyles = getStyles().filter((css) => css.includes("color: orange"));
+  expect(usedStyles).toHaveLength(1);
+
+  const unreferencedStyles = getStyles().filter(
+    (css) => css.includes(".global-in-c") || css.includes("color: green"),
   );
-  expect(cStyles).toHaveLength(1);
+  expect(unreferencedStyles).toHaveLength(0);
 
   if (__STATS_I__ === 0) {
     const aFactory = String(
       __webpack_modules__[require.resolveWeak("./a.module.css")],
     );
     expect(aFactory).toMatch(
-      /(?:__webpack_require__|__rspack_context\.r)\("\.\/c\.module\.css"\)/,
+      /(?:__webpack_require__|__rspack_context\.r)\("\.\/used-style\.module\.css"\)/,
     );
+    expect(aFactory).not.toContain("./c.module.css");
     expect(aFactory).not.toContain("./b.module.css");
   }
 });
