@@ -1,0 +1,40 @@
+(() => {
+"use strict";
+var __rspack_context={};
+
+;// CONCATENATED MODULE: ./style.module.css
+var style_module_namespaceObject = {
+  button: "style.module_button",
+  "btn-primary": "style.module_btn-primary",
+};
+Object.defineProperty(style_module_namespaceObject, "__proto__", { enumerable: true, configurable: true, writable: true, value: "style.module___proto__" });
+
+;// CONCATENATED MODULE: ./partial.module.css
+var partial_module_namespaceObject = {
+  k: "partial.module_used",
+};
+
+;// CONCATENATED MODULE: ./empty.module.css
+var empty_module_namespaceObject = {};
+
+;// CONCATENATED MODULE: ./index.js
+
+
+
+
+it("should concatenate default-export CSS modules", () => {
+	expect({
+		styles: style_module_namespaceObject,
+		button: style_module_namespaceObject.button,
+		btnPrimary: style_module_namespaceObject["btn-primary"],
+		proto: style_module_namespaceObject.__proto__,
+		hasOwnProto: Object.prototype.hasOwnProperty.call(style_module_namespaceObject, "__proto__"),
+		missing: style_module_namespaceObject.missing,
+		partialUsed: partial_module_namespaceObject.k,
+		partialMissing: partial_module_namespaceObject.missing,
+		emptyStyles: empty_module_namespaceObject,
+	}).toMatchFileSnapshotSync(`${__SNAPSHOT__}/exports.txt`);
+});
+
+})()
+;
