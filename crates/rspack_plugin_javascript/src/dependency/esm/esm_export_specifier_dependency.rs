@@ -12,7 +12,18 @@ use rspack_core::{
   SideEffectsStateArtifact, TSEnumValue, TemplateContext, TemplateReplaceSource, UsedName,
 };
 
-use crate::{Atom, is_export_inlined};
+use crate::{Atom, dependency::commonjs::OBJECT_PROTOTYPE_METHODS, is_export_inlined};
+
+/// Names that are read from the enum object itself, so they can't be inlined: reverse
+/// mappings (`Enum[0]`) and members inherited from `Object.prototype`.
+fn enum_object_member_names(enum_value: &TSEnumValue) -> impl Iterator<Item = Atom> + '_ {
+  enum_value.reverse_mapping_names().chain(
+    OBJECT_PROTOTYPE_METHODS
+      .iter()
+      .map(|name| Atom::from(*name))
+      .filter(|name| !enum_value.contains_key(name)),
+  )
+}
 
 /// Most exports have neither an inline value nor TypeScript enum members.
 #[cacheable]
@@ -115,8 +126,7 @@ impl Dependency for ESMExportSpecifierDependency {
             enum_value
               .iter()
               .map(|(enum_name, enum_member)| (enum_name.clone(), enum_member.clone()))
-              // reverse mappings (`Enum[0]`) are not inlinable, they read the enum object
-              .chain(enum_value.reverse_mapping_names().map(|name| (name, None)))
+              .chain(enum_object_member_names(enum_value).map(|name| (name, None)))
               .map(|(name, inlinable)| {
                 ExportNameOrSpec::ExportSpec(ExportSpec {
                   name,
@@ -230,8 +240,7 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
       let exports_info = compilation
         .exports_info_artifact
         .get_exports_info_data(&module.identifier());
-      // the enum object is still needed when a reverse mapping is read from it
-      let reverse_mapping_used = enum_value.reverse_mapping_names().any(|name| {
+      let enum_object_used = enum_object_member_names(enum_value).any(|name| {
         exports_info
           .get_used_name(
             &compilation.exports_info_artifact,
@@ -240,7 +249,7 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
           )
           .is_some()
       });
-      if all_enum_member_inlined && !reverse_mapping_used {
+      if all_enum_member_inlined && !enum_object_used {
         return;
       }
     }

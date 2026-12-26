@@ -359,7 +359,6 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
       }
       let mut rest = ids;
       let mut is_fake_namespace = false;
-      let mut is_nested = false;
       let mut maybe_exports_info =
         Some(exports_info_artifact.get_exports_info_data(&imported_module_identifier));
       while let Some((id, tail)) = rest.split_first()
@@ -372,12 +371,15 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
         }
         let export_info = exports_info.get_read_only_export_info(id);
         if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
-          // Nested exports list the own properties of an object, such as a TypeScript enum,
-          // which still inherits the members of `Object.prototype`.
-          if is_nested && OBJECT_PROTOTYPE_METHODS.contains(&id.as_str()) {
-            return None;
-          }
           let mut provided_exports = exports_info.get_provided_exports();
+          // An enum provides every `Object.prototype` member, which are not useful suggestions.
+          if let ProvidedExports::ProvidedNames(names) = &mut provided_exports
+            && OBJECT_PROTOTYPE_METHODS
+              .iter()
+              .all(|method| names.iter().any(|name| name == method))
+          {
+            names.retain(|name| !OBJECT_PROTOTYPE_METHODS.contains(&name.as_str()));
+          }
           if is_fake_namespace
             && let ProvidedExports::ProvidedNames(names) = &mut provided_exports
             && !names.iter().any(|name| name == "default")
@@ -414,7 +416,6 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
           continue;
         };
         is_fake_namespace = export_info.default_points_to_self();
-        is_nested = true;
         maybe_exports_info = Some(nested_exports_info.as_data(exports_info_artifact));
       }
       let msg = format!(
