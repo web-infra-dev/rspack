@@ -1458,18 +1458,23 @@ impl ModuleCodeTemplate {
     &mut self,
     module: &dyn Module,
     compilation: &Compilation,
-    id: &DependencyId,
+    target_module: Option<&crate::ModuleRef>,
     import_var: &str,
     request: &str,
     phase: ImportPhase,
     update: bool, // whether a new variable should be created or the existing one updated
   ) -> (String, bool) {
     let mg = compilation.get_module_graph();
-    let Some(target_module) = mg.get_module_by_dependency_id(id) else {
+    let Some(target_module) = target_module else {
       return (self.missing_module_statement(request), false);
     };
 
-    let module_id_expr = self.module_id(compilation, id, request, false);
+    let module_id_expr =
+      ChunkGraph::get_module_id(&compilation.module_ids_artifact, target_module.identifier())
+        .map_or_else(
+          || self.missing_module(request),
+          |id| self.module_id_expr(request, id),
+        );
 
     let opt_declaration = if update { "" } else { "var " };
 

@@ -307,7 +307,7 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
             let (import_content, default_interop) = runtime_template.import_statement(
               module,
               compilation,
-              &dep_module.deps[0].0,
+              module_graph.get_module_by_dependency_id(&dep_module.deps[0].0),
               &dep_module.import_var,
               dep_module.request,
               ImportPhase::Evaluation,
