@@ -40,9 +40,10 @@ pub struct DependencyExtraMeta {
   pub explanation: Option<&'static str>,
 }
 
-// Only redirected dependencies need metadata. Store one-based indices so empty
-// slots cost four bytes and redirects of the same dependency reuse its entry.
-#[derive(Debug, Default)]
+/// Only redirected dependencies need metadata. Store one-based indices so empty
+/// slots cost four bytes and redirects of the same dependency reuse its entry.
+/// Snapshots copy both the index and its corresponding redirect metadata.
+#[derive(Debug, Default, Clone)]
 struct DependencyMetaMap {
   indices: rollback::DenseDependencyIdMap<NonZeroU32>,
   values: Vec<DependencyExtraMeta>,
@@ -125,7 +126,10 @@ impl<'a> IncomingConnectionsByOriginModule<'a> {
 /// 3. Data modified both during Seal Phase and Make Phase which need for clone or overlay to recover
 ///    3.1 only the contained modified in seal phase which can be reverted
 ///    3.2 the item is modified which can only use overlay or clone to recover
-#[derive(Debug, Default)]
+///
+/// A snapshot copies the mutable tables and rollback history while retaining shared
+/// references to the published modules, dependencies and dependency blocks.
+#[derive(Debug, Default, Clone)]
 pub(crate) struct ModuleGraphData {
   /****** only modified during Make Phase */
   /// Module indexed by `ModuleIdentifier`.
@@ -202,6 +206,14 @@ pub struct ModuleGraph {
 }
 
 impl ModuleGraph {
+  /// Copy the graph topology and its current checkpoint for an independent optimization
+  /// pass. Published modules, dependencies and blocks remain shared via their Arc handles.
+  pub fn snapshot(&self) -> Self {
+    Self {
+      inner: self.inner.clone(),
+    }
+  }
+
   // checkpoint
   pub fn checkpoint(&mut self) {
     self.inner.checkpoint()

@@ -25,6 +25,15 @@ impl ArtifactExt for ExportsInfoArtifact {
 }
 
 impl ExportsInfoArtifact {
+  /// Copy the export tables together with their checkpoint so a second pass can
+  /// reset usage without discarding the first pass's export names.
+  pub fn snapshot(&self) -> Self {
+    Self {
+      module_exports_info: self.module_exports_info.clone(),
+      exports_info_map: self.exports_info_map.clone(),
+    }
+  }
+
   #[allow(clippy::len_without_is_empty)]
   pub fn len(&self) -> usize {
     self.exports_info_map.len()

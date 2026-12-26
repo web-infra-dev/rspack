@@ -2,7 +2,8 @@ use std::{marker::PhantomData, ops::Deref};
 
 use super::{DenseStorageStats, OverlayValue, PagedSlots};
 
-#[derive(Debug)]
+/// Graph snapshots copy the current contents and any pending rollback state.
+#[derive(Debug, Clone)]
 pub struct DenseIdOverlayMap<K, V> {
   base: PagedSlots<V>,
   /// Allocated on the first write after a checkpoint, so maps that seal never

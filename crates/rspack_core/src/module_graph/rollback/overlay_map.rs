@@ -6,13 +6,15 @@ use std::{
 
 use rustc_hash::FxBuildHasher;
 
-#[derive(Debug)]
+/// Copies retain tombstones as well as replacements in the graph snapshot.
+#[derive(Debug, Clone)]
 pub enum OverlayValue<V> {
   Value(V),
   Tombstone,
 }
 
-#[derive(Debug)]
+/// Snapshots keep the base and overlay separate for independent rollback.
+#[derive(Debug, Clone)]
 pub struct OverlayMap<K, V, S = FxBuildHasher> {
   base: HashMap<K, V, S>,
   overlay: Option<HashMap<K, OverlayValue<V>, S>>,

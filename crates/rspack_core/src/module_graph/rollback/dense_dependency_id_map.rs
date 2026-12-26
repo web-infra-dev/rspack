@@ -1,7 +1,8 @@
 use super::{DenseStorageStats, PagedSlots};
 use crate::DependencyId;
 
-#[derive(Debug)]
+/// Cloning preserves the mapping from dependency IDs to slots in a graph snapshot.
+#[derive(Debug, Clone)]
 pub struct DenseDependencyIdMap<V> {
   values: PagedSlots<V>,
 }

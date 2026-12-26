@@ -10,13 +10,15 @@ use rayon::iter::{
 };
 use rustc_hash::FxBuildHasher;
 
-#[derive(Debug)]
+/// A snapshot needs the previous value to undo a write in its own table.
+#[derive(Debug, Clone)]
 pub enum Action<K, V> {
   Inserted { key: K, previous: Option<V> },
   Removed { key: K, value: V },
 }
 
-#[derive(Debug)]
+/// Cloning copies the map and its undo log so both graphs can reset independently.
+#[derive(Debug, Clone)]
 pub struct RollbackMap<K, V, S = FxBuildHasher> {
   map: HashMap<K, V, S>,
   undo_stack: Vec<Action<K, V>>,

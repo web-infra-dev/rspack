@@ -6,8 +6,8 @@ use std::{
 use rustc_hash::FxHashMap;
 
 pub type RollbackAtomMap<K, V> = RollbackAtom<FxHashMap<K, V>>;
-// A simple rollback atom that can checkpoint and recover its state.
-#[derive(Debug)]
+/// Cloning copies the current value and its backup so the two snapshots can reset independently.
+#[derive(Debug, Clone)]
 pub struct RollbackAtom<T: Debug> {
   current: T,
   backup: Option<T>,

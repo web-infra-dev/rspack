@@ -21,6 +21,8 @@ pub struct DenseStorageStats {
   pub bytes: usize,
 }
 
+/// Snapshot copies keep sparse pages independent of subsequent writes.
+#[derive(Clone)]
 struct Page<V> {
   live: usize,
   slots: Box<[Option<V>; 1024]>,
@@ -43,6 +45,8 @@ impl<V> Page<V> {
 ///
 /// Ids inserted densely before the first removal live in a flat prefix, which
 /// covers the initial build. Later ids go into pages that are freed once empty.
+/// Cloning copies the flat prefix and allocated pages for independent graph snapshots.
+#[derive(Clone)]
 pub struct PagedSlots<V> {
   /// Its length is a multiple of `PAGE_SIZE`.
   flat: Vec<Option<V>>,
