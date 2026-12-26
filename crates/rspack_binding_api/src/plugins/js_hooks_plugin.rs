@@ -71,6 +71,7 @@ pub struct JsHooksAdapterPlugin {
   register_real_content_hash_plugin_update_hash_taps: RegisterRealContentHashPluginUpdateHashTaps,
   register_rsdoctor_plugin_module_graph_taps: RegisterRsdoctorPluginModuleGraphTaps,
   register_rsdoctor_plugin_chunk_graph_taps: RegisterRsdoctorPluginChunkGraphTaps,
+  register_rsdoctor_plugin_optimization_trial_taps: RegisterRsdoctorPluginOptimizationTrialTaps,
   register_rsdoctor_plugin_assets_taps: RegisterRsdoctorPluginAssetsTaps,
   register_rsdoctor_plugin_module_ids_taps: RegisterRsdoctorPluginModuleIdsTaps,
   register_rsdoctor_plugin_module_sources_taps: RegisterRsdoctorPluginModuleSourcesTaps,
@@ -387,6 +388,9 @@ impl Plugin for JsHooksAdapterPlugin {
       .register_rsdoctor_plugin_module_graph_taps
       .clear_cache();
     self.register_rsdoctor_plugin_chunk_graph_taps.clear_cache();
+    self
+      .register_rsdoctor_plugin_optimization_trial_taps
+      .clear_cache();
     self.register_rsdoctor_plugin_assets_taps.clear_cache();
     self.register_rsdoctor_plugin_module_ids_taps.clear_cache();
     self
@@ -480,6 +484,11 @@ async fn rsdoctor_hooks_adapter_compilation(
   hooks
     .module_graph
     .intercept(self.register_rsdoctor_plugin_module_graph_taps.clone());
+  hooks.optimization_trial.intercept(
+    self
+      .register_rsdoctor_plugin_optimization_trial_taps
+      .clone(),
+  );
   hooks
     .chunk_graph
     .intercept(self.register_rsdoctor_plugin_chunk_graph_taps.clone());
@@ -739,6 +748,11 @@ impl JsHooksAdapterPlugin {
           register_js_taps.register_rsdoctor_plugin_chunk_graph_taps,
           non_skippable_registers.clone(),
         ),
+        register_rsdoctor_plugin_optimization_trial_taps:
+          RegisterRsdoctorPluginOptimizationTrialTaps::new(
+            register_js_taps.register_rsdoctor_plugin_optimization_trial_taps,
+            non_skippable_registers.clone(),
+          ),
         register_rsdoctor_plugin_assets_taps: RegisterRsdoctorPluginAssetsTaps::new(
           register_js_taps.register_rsdoctor_plugin_assets_taps,
           non_skippable_registers.clone(),

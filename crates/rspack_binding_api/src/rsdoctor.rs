@@ -1,4 +1,3 @@
-#[cfg(not(feature = "browser"))]
 pub(crate) mod optimization;
 
 use napi::Either;

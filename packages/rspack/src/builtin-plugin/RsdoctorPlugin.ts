@@ -22,7 +22,10 @@ import {
   type JsRsdoctorSourcePosition,
   type JsRsdoctorSourceRange,
   type JsRsdoctorStatement,
+  type JsRsdoctorTimings,
+  type JsRsdoctorTrial,
   type JsRsdoctorVariable,
+  type RawRsdoctorOptimization,
   type RawRsdoctorPluginOptions,
   RegisterJsTapKind,
 } from '@rspack/binding';
@@ -31,6 +34,7 @@ import { type Compilation, checkCompilation } from '../Compilation';
 import type { Compiler } from '../Compiler';
 import type { CreatePartialRegisters } from '../taps/types';
 import { create } from './base';
+import { toRawSplitChunksOptions } from './SplitChunksPlugin';
 
 // eslint-disable-next-line @typescript-eslint/no-namespace
 export declare namespace RsdoctorPluginData {
@@ -109,11 +113,68 @@ export type RsdoctorPluginHooks = {
   assets: liteTapable.AsyncSeriesBailHook<[JsRsdoctorAssetPatch], false | void>;
 };
 
+const RsdoctorOptimizationPlugin = create(
+  BuiltinPluginName.RsdoctorOptimizationPlugin,
+  function (this: Compiler): RawRsdoctorOptimization {
+    const options = this.options.optimization;
+    const splitChunks = toRawSplitChunksOptions(
+      options.splitChunks ?? false,
+      this,
+      true,
+    );
+    if (!splitChunks) {
+      throw new Error('Rsdoctor optimization requires splitChunks');
+    }
+    return {
+      splitChunks,
+      mergeDuplicates: !!options.mergeDuplicateChunks,
+      removeEmpty: !!options.removeEmptyChunks,
+    };
+  },
+  'thisCompilation',
+);
+
+function createTrialHook() {
+  return new liteTapable.AsyncSeriesBailHook<
+    [Compilation, JsRsdoctorTimings],
+    JsRsdoctorTrial | void
+  >(['compilation', 'timings']);
+}
+
+type RsdoctorCompilerHooks = {
+  /**
+   * Tap during plugin application. After emit, inspect the current trial graph
+   * only while the tap is active. Return the next complete set of overrides
+   * (absolute paths for pure) or undefined to finish with the emitted graph.
+   */
+  optimizationTrial: ReturnType<typeof createTrialHook>;
+};
+
+const compilerHooksMap = new WeakMap<Compiler, RsdoctorCompilerHooks>();
+const unusedTrialHook = createTrialHook();
+
 const compilationHooksMap: WeakMap<Compilation, RsdoctorPluginHooks> =
   new WeakMap();
 
 const RsdoctorPlugin = RsdoctorPluginImpl as typeof RsdoctorPluginImpl & {
   getCompilationHooks: (compilation: Compilation) => RsdoctorPluginHooks;
+  getCompilerHooks: (compiler: Compiler) => RsdoctorCompilerHooks;
+};
+
+RsdoctorPlugin.getCompilerHooks = (compiler) => {
+  let hooks = compilerHooksMap.get(compiler);
+  if (!hooks) {
+    const optimizationTrial = createTrialHook();
+    hooks = { optimizationTrial };
+    compilerHooksMap.set(compiler, hooks);
+    // Read defaults after user plugins. Report-only builds never install replay.
+    compiler.hooks.afterPlugins.tap('RsdoctorPlugin', () => {
+      if (optimizationTrial.isUsed()) {
+        new RsdoctorOptimizationPlugin().apply(compiler);
+      }
+    });
+  }
+  return hooks;
 };
 
 RsdoctorPlugin.getCompilationHooks = (compilation: Compilation) => {
@@ -152,6 +213,45 @@ export const createRsdoctorPluginHooksRegisters: CreatePartialRegisters<
   `RsdoctorPlugin`
 > = (getCompiler, createTap) => {
   return {
+    registerRsdoctorPluginOptimizationTrialTaps: createTap(
+      RegisterJsTapKind.RsdoctorPluginOptimizationTrial,
+      () =>
+        compilerHooksMap.get(getCompiler())?.optimizationTrial ??
+        unusedTrialHook,
+      (queried) => async (timings: JsRsdoctorTimings) => {
+        const next = await queried.promise(
+          getCompiler().__internal__get_compilation()!,
+          timings,
+        );
+        if (next === undefined) return;
+        if (
+          !next ||
+          typeof next !== 'object' ||
+          Array.isArray(next) ||
+          Object.keys(next).some(
+            (key) => key !== 'minSize' && key !== 'pure',
+          ) ||
+          (next.pure !== undefined &&
+            (!Array.isArray(next.pure) ||
+              next.pure.some((file) => typeof file !== 'string')))
+        ) {
+          throw new Error(
+            'Expected a Rsdoctor trial with only minSize and/or pure (an array of module paths)',
+          );
+        }
+        if (
+          next.minSize !== undefined &&
+          (!Number.isInteger(next.minSize) ||
+            next.minSize < 0 ||
+            next.minSize > 0xffffffff)
+        ) {
+          throw new Error(
+            'Rsdoctor trial minSize must be an unsigned 32-bit integer',
+          );
+        }
+        return next;
+      },
+    ),
     registerRsdoctorPluginModuleGraphTaps: createTap(
       RegisterJsTapKind.RsdoctorPluginModuleGraph,
       function () {

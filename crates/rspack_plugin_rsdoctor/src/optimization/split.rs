@@ -93,10 +93,9 @@ impl SplitTemplate {
   }
 }
 
-pub(super) fn restore(c: &mut Compilation, source: &BuildChunkGraphArtifact) {
+pub(super) fn restore(target: &mut BuildChunkGraphArtifact, source: &BuildChunkGraphArtifact) {
   // Retain the original artifact (including the code splitter) for the host.
   // A trial needs only the graph and its lookup tables.
-  let target = &mut c.build_chunk_graph_artifact;
   target.chunk_graph.clone_from(&source.chunk_graph);
   target.chunk_by_ukey.clone_from(&source.chunk_by_ukey);
   target

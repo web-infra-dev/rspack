@@ -69,7 +69,9 @@ use rspack_plugin_rsdoctor::{
   RsdoctorModuleSourcesPatch, RsdoctorPluginAssets, RsdoctorPluginAssetsHook,
   RsdoctorPluginChunkGraph, RsdoctorPluginChunkGraphHook, RsdoctorPluginModuleGraph,
   RsdoctorPluginModuleGraphHook, RsdoctorPluginModuleIds, RsdoctorPluginModuleIdsHook,
-  RsdoctorPluginModuleSources, RsdoctorPluginModuleSourcesHook,
+  RsdoctorPluginModuleSources, RsdoctorPluginModuleSourcesHook, RsdoctorPluginOptimizationTrial,
+  RsdoctorPluginOptimizationTrialHook,
+  optimization::{Timings, Trial},
 };
 use rspack_plugin_runtime::{
   CreateLinkData, CreateScriptData, LinkPrefetchData, LinkPreloadData, RuntimePluginCreateLink,
@@ -102,6 +104,7 @@ use crate::{
   rsdoctor::{
     JsRsdoctorAssetPatch, JsRsdoctorChunkGraph, JsRsdoctorModuleGraph, JsRsdoctorModuleIdsPatch,
     JsRsdoctorModuleSourcesPatch,
+    optimization::{JsRsdoctorTimings, JsRsdoctorTrial},
   },
   runtime::{
     JsAdditionalTreeRuntimeRequirementsArg, JsAdditionalTreeRuntimeRequirementsResult,
@@ -504,6 +507,7 @@ pub enum RegisterJsTapKind {
   RsdoctorPluginModuleIds,
   RsdoctorPluginModuleSources,
   RsdoctorPluginAssets,
+  RsdoctorPluginOptimizationTrial,
 }
 
 impl RegisterJsTapKind {
@@ -751,6 +755,10 @@ pub struct RegisterJsTaps {
     ts_type = "(stages: Array<number>) => Array<{ function: ((arg: JsRsdoctorAssetPatch) => Promise<boolean | undefined>); stage: number; }>"
   )]
   pub register_rsdoctor_plugin_assets_taps: RegisterFunction,
+  #[napi(
+    ts_type = "(stages: Array<number>) => Array<{ function: ((arg: JsRsdoctorTimings) => Promise<JsRsdoctorTrial | undefined>); stage: number; }>"
+  )]
+  pub register_rsdoctor_plugin_optimization_trial_taps: RegisterFunction,
 }
 
 /* Compiler Hooks */
@@ -1119,6 +1127,14 @@ define_register!(
 );
 
 /* Rsdoctor Plugin Hooks */
+define_register!(
+  RegisterRsdoctorPluginOptimizationTrialTaps,
+  tap = RsdoctorPluginOptimizationTrialTap<JsRsdoctorTimings, Promise<Option<JsRsdoctorTrial>>> @ RsdoctorPluginOptimizationTrialHook,
+  cache = true,
+  kind = RegisterJsTapKind::RsdoctorPluginOptimizationTrial,
+  skip = true,
+);
+
 define_register!(
   RegisterRsdoctorPluginModuleGraphTaps,
   tap = RsdoctorPluginModuleGraphTap<JsRsdoctorModuleGraph, Promise<Option<bool>>> @ RsdoctorPluginModuleGraphHook,
@@ -2165,6 +2181,34 @@ impl RsdoctorPluginModuleGraph for RsdoctorPluginModuleGraphTap {
       .call_with_promise(JsRsdoctorModuleGraph::from(data))
       .await?;
     Ok(bail)
+  }
+
+  fn stage(&self) -> i32 {
+    self.stage
+  }
+}
+
+#[async_trait]
+impl RsdoctorPluginOptimizationTrial for RsdoctorPluginOptimizationTrialTap {
+  async fn run(
+    &self,
+    _compilation: &Compilation,
+    timings: &Timings,
+  ) -> rspack_error::Result<Option<Trial>> {
+    let request = self
+      .function
+      .call_with_promise(JsRsdoctorTimings {
+        snapshot: timings.snapshot,
+        restore: timings.restore,
+        tree_shaking: timings.dependencies,
+        build_chunk_graph: timings.graph,
+        optimize_chunks: timings.chunks,
+      })
+      .await?;
+    Ok(request.map(|request| Trial {
+      min_size: request.min_size,
+      pure: request.pure.unwrap_or_default(),
+    }))
   }
 
   fn stage(&self) -> i32 {

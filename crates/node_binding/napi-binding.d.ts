@@ -596,6 +596,7 @@ export declare enum BuiltinPluginName {
   CssExtractRspackPlugin = 'CssExtractRspackPlugin',
   SubresourceIntegrityPlugin = 'SubresourceIntegrityPlugin',
   RsdoctorPlugin = 'RsdoctorPlugin',
+  RsdoctorOptimizationPlugin = 'RsdoctorOptimizationPlugin',
   RstestPlugin = 'RstestPlugin',
   RslibPlugin = 'RslibPlugin',
   CircularModulesInfoPlugin = 'CircularModulesInfoPlugin',
@@ -1326,6 +1327,19 @@ export interface JsRsdoctorStatement {
   module: number
   sourcePosition?: JsRsdoctorSourceRange
   transformedPosition: JsRsdoctorSourceRange
+}
+
+export interface JsRsdoctorTimings {
+  snapshot: number
+  restore: number
+  treeShaking: number
+  buildChunkGraph: number
+  optimizeChunks: number
+}
+
+export interface JsRsdoctorTrial {
+  minSize?: number
+  pure?: Array<string>
 }
 
 export interface JsRsdoctorVariable {
@@ -3241,6 +3255,12 @@ export interface RawResolveTsconfigOptions {
   references?: Array<string>
 }
 
+export interface RawRsdoctorOptimization {
+  splitChunks: RawSplitChunksOptions
+  mergeDuplicates: boolean
+  removeEmpty: boolean
+}
+
 export interface RawRsdoctorPluginOptions {
   moduleGraphFeatures: boolean | Array<'graph' | 'ids' | 'sources'>
   chunkGraphFeatures: boolean | Array<'graph' | 'assets'>
@@ -3558,6 +3578,7 @@ export declare enum RegisterJsTapKind {
   RsdoctorPluginModuleIds = 51,
   RsdoctorPluginModuleSources = 52,
   RsdoctorPluginAssets = 53,
+  RsdoctorPluginOptimizationTrial = 54,
 }
 
 export interface RegisterJsTaps {
@@ -3615,6 +3636,7 @@ export interface RegisterJsTaps {
   registerRsdoctorPluginModuleIdsTaps: (stages: Array<number>) => Array<{ function: ((arg: JsRsdoctorModuleIdsPatch) => Promise<boolean | undefined>); stage: number; }>
   registerRsdoctorPluginModuleSourcesTaps: (stages: Array<number>) => Array<{ function: ((arg: JsRsdoctorModuleSourcesPatch) => Promise<boolean | undefined>); stage: number; }>
   registerRsdoctorPluginAssetsTaps: (stages: Array<number>) => Array<{ function: ((arg: JsRsdoctorAssetPatch) => Promise<boolean | undefined>); stage: number; }>
+  registerRsdoctorPluginOptimizationTrialTaps: (stages: Array<number>) => Array<{ function: ((arg: JsRsdoctorTimings) => Promise<JsRsdoctorTrial | undefined>); stage: number; }>
 }
 
 export interface ResolveResult {

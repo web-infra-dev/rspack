@@ -249,6 +249,7 @@ pub enum BuiltinPluginName {
   CssExtractRspackPlugin,
   SubresourceIntegrityPlugin,
   RsdoctorPlugin,
+  RsdoctorOptimizationPlugin,
   RstestPlugin,
   RslibPlugin,
   CircularModulesInfoPlugin,
@@ -273,13 +274,7 @@ pub type CustomPluginBuilder =
   for<'a> fn(env: Env, options: Unknown<'a>) -> napi::Result<BoxPlugin>;
 
 thread_local! {
-  // Only initialized for createNativePlugin users. The regular Rsdoctor plugin
-  // has no dependency on replay options or callbacks.
-  static CUSTOMED_PLUGINS_CTOR: RefCell<HashMap<CustomPluginName, CustomPluginBuilder>> =
-    RefCell::new(HashMap::from_iter([
-      #[cfg(not(feature = "browser"))]
-      ("rspack:rsdoctor/optimization".into(), crate::rsdoctor::optimization::create as CustomPluginBuilder),
-    ]));
+  static CUSTOMED_PLUGINS_CTOR: RefCell<HashMap<CustomPluginName, CustomPluginBuilder>> = RefCell::new(HashMap::default());
 }
 
 #[doc(hidden)]
@@ -927,6 +922,20 @@ impl<'a> BuiltinPlugin<'a> {
           .map_err(|report| napi::Error::from_reason(report.to_string()))?;
         let options = raw_options.into();
         plugins.push(DllReferenceAgencyPlugin::new(options).boxed());
+      }
+      BuiltinPluginName::RsdoctorOptimizationPlugin => {
+        #[cfg(feature = "browser")]
+        return Err(napi::Error::from_reason(
+          "Rsdoctor optimization requires a Node build",
+        ));
+        #[cfg(not(feature = "browser"))]
+        {
+          use crate::rsdoctor::optimization::RawRsdoctorOptimization;
+
+          let raw = downcast_into::<RawRsdoctorOptimization>(self.options)
+            .map_err(|report| napi::Error::from_reason(report.to_string()))?;
+          plugins.push(raw.into_plugin()?.boxed());
+        }
       }
       BuiltinPluginName::RsdoctorPlugin => {
         #[cfg(not(feature = "browser"))]

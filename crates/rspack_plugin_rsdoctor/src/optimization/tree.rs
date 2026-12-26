@@ -2,10 +2,13 @@ use std::time::Instant;
 
 use rspack_collections::IdentifierMap;
 use rspack_core::{
-  Compilation, ConnectionState, ModuleIdentifier, SideEffectsStateArtifact,
-  build_chunk_graph::build_chunk_graph,
+  Compilation, ConnectionState, ModuleIdentifier, PluginDriver, PluginExt,
+  SideEffectsStateArtifact, build_chunk_graph::build_chunk_graph,
 };
 use rspack_error::{Result, error};
+use rspack_plugin_javascript::{
+  FlagDependencyUsagePlugin, InlineExportsPlugin, SideEffectsFlagPlugin,
+};
 
 use super::Timings;
 
@@ -55,17 +58,6 @@ impl Checkpoint {
     let start = Instant::now();
     c.module_graph_cache_artifact.unfreeze();
     c.build_chunk_graph_artifact = Default::default();
-    // Collection is enabled during make, which is not replayed. Preserve
-    // that choice so a rebuilt baseline can still emit direct ESM exports.
-    let collect_modules = c.circular_modules.modules_mut().is_some();
-    let collect_paths = c.circular_modules.cycle_paths().is_some();
-    *c.circular_modules = Default::default();
-    if collect_modules {
-      c.circular_modules.enable_collect_modules();
-    }
-    if collect_paths {
-      c.circular_modules.enable_collect_cycle_paths();
-    }
     *c.side_effects_optimize_artifact = Default::default();
     c.get_module_graph_mut().reset();
     c.exports_info_artifact.reset();
@@ -83,7 +75,20 @@ impl Checkpoint {
     if !pure.is_empty() {
       assume_pure(c, pure)?;
     }
-    let driver = c.plugin_driver.clone();
+    // Re-entering the host hooks here would run third-party plugins, report
+    // collectors and progress taps again, after the real build has emitted.
+    let opt = &c.options.optimization;
+    let mut plugins = Vec::new();
+    if opt.side_effects.is_enable() {
+      plugins.push(SideEffectsFlagPlugin::default().boxed());
+    }
+    if opt.used_exports.is_enable() {
+      plugins.push(FlagDependencyUsagePlugin::new(opt.used_exports.is_global()).boxed());
+    }
+    if opt.inline_exports {
+      plugins.push(InlineExportsPlugin::default().boxed());
+    }
+    let driver = PluginDriver::new(c.options.clone(), plugins, c.resolver_factory.clone());
     let hooks = &driver.compilation_hooks;
     let mut diagnostics = Vec::new();
     let mut redirects = c.side_effects_optimize_artifact.steal();
@@ -114,22 +119,6 @@ impl Checkpoint {
     let start = Instant::now();
     c.module_graph_cache_artifact.freeze();
     build_chunk_graph(c)?;
-    let mut diagnostics = Vec::new();
-    let mut circular = c.circular_modules.steal();
-    let result = loop {
-      match hooks
-        .optimize_modules
-        .call(c, &mut circular, &mut diagnostics)
-        .await
-      {
-        Ok(Some(true)) => {}
-        result => break result,
-      }
-    };
-    c.circular_modules = circular.into();
-    result?;
-    c.extend_diagnostics(diagnostics);
-    hooks.after_optimize_modules.call(c).await?;
     timings.graph = super::ms(start);
     Ok(())
   }
