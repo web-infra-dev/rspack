@@ -1,0 +1,11 @@
+:import("./sheet.module.css") {
+  sheet: default;
+}
+
+:export {
+  __proto__: sheet;
+}
+
+.wrapper {
+  color: green;
+}

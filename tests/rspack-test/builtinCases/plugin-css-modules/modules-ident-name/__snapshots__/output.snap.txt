@@ -3,6 +3,11 @@
     color: hotpink;
 }
 
+.\.\/_style\.module_\.\/___proto__--\/__20b4f8357240057a\<20b {
+    color: red;
+}
+
+
 ```
 
 ```js title=main.js
@@ -19,7 +24,8 @@ console.log(_style_module_css__rspack_import_0);
 },
 "./style.module.css"(module, __unused_rspack_exports, __webpack_require__) {
 var exports = {
-  "foo": "./_style.module_./_foo--/__20b4f8357240057a<20b",
+  foo: "./_style.module_./_foo--/__20b4f8357240057a<20b",
+  ["__proto__"]: "./_style.module_./___proto__--/__20b4f8357240057a<20b",
 };
 
 __webpack_require__.r(module.exports = exports);
