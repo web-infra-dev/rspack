@@ -2,16 +2,15 @@ import * as styles from "./styles.module.css";
 // Copied from webpack/test/configCases/css/reexport.
 import * as cyclical from "./cyclical.module.css";
 
-it("should preserve runtime exports while expanding same-file compositions", () => {
-  expect(globalThis.__cssSelfComposesEvaluations).toBe(1);
-  expect(styles.externalOnly).toBe("externalOnly js-token-1");
+it("should preserve static exports while expanding same-file compositions", () => {
+  expect(styles.externalOnly).toBe("externalOnly css-token");
   expect(cyclical["class-with-composes-nested"]).toBe("class-with-composes-nested");
   expect(cyclical.value).toBeUndefined();
-  expect(styles.selfFirst).toBe("selfFirst js-token-1");
-  expect(styles.externalFirst).toBe("externalFirst js-token-1");
-  expect(styles.indirect).toBe("indirect selfFirst js-token-1");
-  expect(styles.cycleA).toBe("cycleA cycleB js-other-1 js-token-1");
-  expect(styles.cycleB).toBe("cycleB cycleA js-token-1 js-other-1");
+  expect(styles.selfFirst).toBe("selfFirst css-token");
+  expect(styles.externalFirst).toBe("externalFirst css-token");
+  expect(styles.indirect).toBe("indirect selfFirst css-token");
+  expect(styles.cycleA).toBe("cycleA cycleB css-other css-token");
+  expect(styles.cycleB).toBe("cycleB cycleA css-token css-other");
   expect(styles.withCss).toBe("withCss externalCss");
 });
 

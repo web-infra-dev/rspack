@@ -341,7 +341,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     &self,
     module: &NormalModule,
     compilation: &Compilation,
-    runtime: Option<&RuntimeSpec>,
+    _runtime: Option<&RuntimeSpec>,
   ) -> Result<RspackHashDigest> {
     let mut hasher = RspackHasher::from(&compilation.options.output);
     self.es_module.hash(&mut hasher);
@@ -355,7 +355,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     ) {
       compilation.options.css_devtool().hash(&mut hasher);
     }
-    hash::hash_css_modules(module, compilation, runtime, self.exports_only, &mut hasher);
+    hash::hash_css_modules(module, compilation, self.exports_only, &mut hasher);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 

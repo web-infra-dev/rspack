@@ -1,26 +1,22 @@
 use rspack_collections::IdentifierSet;
-use rspack_core::{ChunkGraph, Compilation, CssExportType, Module, ModuleIdentifier, RuntimeSpec};
+use rspack_core::{ChunkGraph, Compilation, CssExportType, Module, ModuleIdentifier};
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_intern::Atom;
 
 use crate::{
-  css_exports::{css_export_name, find_export},
-  dependency::{CssIcssImportDependency, CssImportDependency},
-  parser_and_generator::walker::{CssExportRequirements, CssModuleGraphSink, CssModuleGraphWalker},
+  dependency::CssImportDependency,
+  parser_and_generator::walker::{CssModuleGraphSink, CssModuleGraphWalker},
   utils::css_module_export_type,
 };
 
 pub(crate) fn hash_css_modules(
   module: &dyn Module,
   compilation: &Compilation,
-  runtime: Option<&RuntimeSpec>,
   exports_only: bool,
   hasher: &mut RspackHasher,
 ) {
   let mut sink = CssHashSink {
     compilation,
-    runtime,
     exports_only,
     root: module.identifier(),
     hasher,
@@ -35,7 +31,6 @@ pub(crate) fn hash_css_modules(
 
 struct CssHashSink<'a> {
   compilation: &'a Compilation,
-  runtime: Option<&'a RuntimeSpec>,
   exports_only: bool,
   root: ModuleIdentifier,
   hasher: &'a mut RspackHasher,
@@ -63,41 +58,11 @@ impl<'g> CssModuleGraphSink<'g> for CssHashSink<'_> {
     }
     module.build_info().hash.hash(self.hasher);
     if module.build_meta().need_id_in_concatenation()
-      || css_module_export_type(module) == Some(CssExportType::Style)
+      || (!self.exports_only && css_module_export_type(module) == Some(CssExportType::Style))
     {
       self.hash_module_id(identifier);
     }
     true
-  }
-
-  fn visit_icss_import(
-    &mut self,
-    _walker: &mut CssModuleGraphWalker<'g>,
-    import: &'g CssIcssImportDependency,
-    module: &'g dyn Module,
-    _requirements: CssExportRequirements,
-    _follow_self_imports: bool,
-  ) -> Result<Self::ExportValue> {
-    let identifier = module.identifier();
-    if identifier != self.root
-      && (find_export(module, import.import_name()).is_none()
-        || (self.exports_only && css_module_export_type(module) == Some(CssExportType::Style)))
-    {
-      self.hash_module_id(identifier);
-      let export_name = css_export_name(module, import.import_name());
-      if let Some(exports_info) = self
-        .compilation
-        .exports_info_artifact
-        .get_exports_info_optional(&identifier)
-      {
-        exports_info
-          .as_data(&self.compilation.exports_info_artifact)
-          .get_read_only_export_info(&Atom::from(export_name.as_str()))
-          .get_used_name(None, self.runtime)
-          .hash(self.hasher);
-      }
-    }
-    Ok(())
   }
 
   fn enter_import(

@@ -39,9 +39,8 @@ impl<'g> CssModuleGraphWalker<'g> {
     sink: &mut S,
     id: DependencyId,
     requirements: CssExportRequirements,
-    follow_self_imports: bool,
   ) -> Result<S::ExportValue> {
-    self.visit_css_export_dependency_inner(sink, id, requirements, follow_self_imports, None)
+    self.visit_css_export_dependency_inner(sink, id, requirements, None)
   }
 
   fn visit_css_export_dependency_inner<S: CssModuleGraphSink<'g>>(
@@ -49,7 +48,6 @@ impl<'g> CssModuleGraphWalker<'g> {
     sink: &mut S,
     id: DependencyId,
     requirements: CssExportRequirements,
-    follow_self_imports: bool,
     suppress_import: Option<DependencyId>,
   ) -> Result<S::ExportValue> {
     if self.active_exports.contains(&id) || !sink.should_visit_export(id) {
@@ -58,16 +56,9 @@ impl<'g> CssModuleGraphWalker<'g> {
     self.active_exports.insert(id);
     let dependency = self.compilation.get_module_graph().dependency_by_id(&id);
     let result = if let Some(import) = dependency.downcast_ref::<CssIcssImportDependency>() {
-      self.visit_icss_import(sink, import, requirements, follow_self_imports)
+      self.visit_icss_import(sink, import, requirements)
     } else if let Some(export) = dependency.downcast_ref::<CssIcssExportDependency>() {
-      visit_definition(
-        self,
-        sink,
-        export,
-        requirements,
-        follow_self_imports,
-        suppress_import,
-      )
+      visit_definition(self, sink, export, requirements, suppress_import)
     } else {
       Ok(S::ExportValue::default())
     };
@@ -80,7 +71,6 @@ impl<'g> CssModuleGraphWalker<'g> {
     sink: &mut S,
     import: &'g CssIcssImportDependency,
     requirements: CssExportRequirements,
-    follow_self_imports: bool,
   ) -> Result<S::ExportValue> {
     let Some(module) = find_css_export_target(self.compilation, import.id()) else {
       return Ok(S::ExportValue::default());
@@ -88,7 +78,7 @@ impl<'g> CssModuleGraphWalker<'g> {
     if sink.visit_module(module) {
       self.walk_css_imports(sink, module, true)?;
     }
-    sink.visit_icss_import(self, import, module, requirements, follow_self_imports)
+    sink.visit_icss_import(self, import, module, requirements)
   }
 
   fn find_css_import(
@@ -99,7 +89,8 @@ impl<'g> CssModuleGraphWalker<'g> {
     let dependency = graph
       .dependency_by_id(id)
       .downcast_ref::<CssImportDependency>()?;
-    let module = graph.get_module_by_dependency_id(id)?;
+    let module_id = graph.get_resolved_module(id)?;
+    let module = graph.module_by_identifier(module_id)?;
     Some((dependency, module.as_ref()))
   }
 
@@ -174,7 +165,6 @@ impl<'g> CssModuleGraphWalker<'g> {
             sink,
             *dependency.id(),
             CssExportRequirements::default(),
-            true,
           )?;
         }
         DependencyType::CssUrl => {
@@ -248,7 +238,6 @@ pub(super) trait CssModuleGraphSink<'g>: Send {
     _import: &'g CssIcssImportDependency,
     _module: &'g dyn Module,
     _requirements: CssExportRequirements,
-    _follow_self_imports: bool,
   ) -> Result<Self::ExportValue> {
     Ok(Self::ExportValue::default())
   }
@@ -277,7 +266,6 @@ fn visit_definition<'g, S: CssModuleGraphSink<'g>>(
   sink: &mut S,
   export: &'g CssIcssExportDependency,
   requirements: CssExportRequirements,
-  follow_self_imports: bool,
   suppress_import: Option<DependencyId>,
 ) -> Result<S::ExportValue> {
   let mut resolved = match export.kind {
@@ -287,7 +275,7 @@ fn visit_definition<'g, S: CssModuleGraphSink<'g>>(
         if suppress_import == Some(import) {
           S::ExportValue::default()
         } else {
-          walker.visit_css_export_dependency(sink, import, requirements, follow_self_imports)?
+          walker.visit_css_export_dependency(sink, import, requirements)?
         }
       } else {
         sink.local(export, requirements)
@@ -298,19 +286,14 @@ fn visit_definition<'g, S: CssModuleGraphSink<'g>>(
       if resolve_imported_local_ident(walker.compilation, import).is_some() {
         for id in &export.composes {
           sink.compose(*export.id(), *id);
-          let value =
-            walker.visit_css_export_dependency(sink, *id, requirements, follow_self_imports)?;
+          let value = walker.visit_css_export_dependency(sink, *id, requirements)?;
           sink.append_compose(&mut resolved, value);
         }
       } else {
         for reference in &export.references {
           sink.reference(*export.id(), reference.dependency_id);
-          let value = walker.visit_css_export_dependency(
-            sink,
-            reference.dependency_id,
-            requirements,
-            follow_self_imports,
-          )?;
+          let value =
+            walker.visit_css_export_dependency(sink, reference.dependency_id, requirements)?;
           sink.append_reference(&mut resolved, value);
         }
       }
@@ -325,12 +308,8 @@ fn visit_definition<'g, S: CssModuleGraphSink<'g>>(
         if (requirements.css || requirements.js) && !text.is_empty() {
           sink.append_literal(&mut resolved, text, requirements);
         }
-        let value = walker.visit_css_export_dependency(
-          sink,
-          reference.dependency_id,
-          requirements,
-          follow_self_imports,
-        )?;
+        let value =
+          walker.visit_css_export_dependency(sink, reference.dependency_id, requirements)?;
         sink.append_reference(&mut resolved, value);
         cursor = reference.range.end as usize;
       }
@@ -348,13 +327,8 @@ fn visit_definition<'g, S: CssModuleGraphSink<'g>>(
   };
   for id in &export.composes {
     sink.compose(*export.id(), *id);
-    let value = walker.visit_css_export_dependency_inner(
-      sink,
-      *id,
-      requirements,
-      follow_self_imports,
-      compose_suppress,
-    )?;
+    let value =
+      walker.visit_css_export_dependency_inner(sink, *id, requirements, compose_suppress)?;
     sink.append_compose(&mut resolved, value);
   }
   Ok(resolved)
