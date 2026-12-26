@@ -220,6 +220,14 @@ async fn rewatch_preserves_known_directory_symlinks_without_reporting_changes() 
   let (_temp, ctx) = fixture();
   link_outside(&ctx, &["linked"]);
   let link = intern(ctx.join("linked"));
+  let deep = ctx.join("linked/deep");
+  let old = SystemTime::now() - Duration::from_secs(60);
+  for path in [link.as_path(), &deep] {
+    fs::File::open(path)
+      .expect("open link target")
+      .set_modified(old)
+      .expect("age link target before watching");
+  }
   let plain = ctx.join("plain");
   fs::create_dir(&plain).expect("create ordinary directory");
   for scan_while_pinned in [false, true] {
@@ -240,10 +248,13 @@ async fn rewatch_preserves_known_directory_symlinks_without_reporting_changes() 
       .await
       .expect("rewatch context");
     assert!(delta.dirs_to_scan.contains(&intern(&plain)));
-    assert!(!delta.dirs_to_scan.contains(&link));
+    assert!(delta.dirs_to_scan.contains(&link));
     let (events, _) = harness.scan_directory(&intern(&ctx), false).await;
     assert!(events.is_empty(), "unchanged directory link: {events:?}");
-    assert!(harness.directory_state(&link).is_none());
+    let (events, _) = harness.scan_directory(&link, true).await;
+    assert!(events.is_empty(), "unchanged link target: {events:?}");
+    let (files, _) = harness.collect_time_info_entries();
+    file_safe_time(&files, &deep);
   }
 }
 
@@ -256,16 +267,13 @@ async fn rewatch_reports_a_retargeted_link_and_descends_into_a_real_replacement(
   let replaced = ctx.join("replaced");
   let harness = pin_file_in_context(&ctx).await;
   let other = ctx.parent().expect("fixture root").join("other");
-  fs::create_dir(&other).expect("create new target");
+  let mtime = SystemTime::UNIX_EPOCH + Duration::from_secs(60);
+  write_with_mtime(&other.join("new-file"), "new target", mtime);
   fs::remove_file(&retargeted).expect("remove old link");
   symlink(&other, &retargeted).expect("retarget link");
   fs::remove_file(&replaced).expect("remove second link");
   fs::create_dir(&replaced).expect("replace link with directory");
-  write_with_mtime(
-    &replaced.join("file"),
-    "new",
-    SystemTime::UNIX_EPOCH + Duration::from_secs(60),
-  );
+  write_with_mtime(&replaced.join("file"), "new", mtime);
 
   harness
     .update(
@@ -279,9 +287,15 @@ async fn rewatch_reports_a_retargeted_link_and_descends_into_a_real_replacement(
   let (events, children) = harness.scan_directory(&intern(&ctx), false).await;
   assert!(events.contains(&(intern(&retargeted), FsEventKind::Change)));
   assert!(events.contains(&(intern(&replaced), FsEventKind::Change)));
-  assert_eq!(children, [intern(&replaced)]);
+  assert_eq!(children.len(), 2);
+  assert!(children.contains(&intern(&replaced)));
+  assert!(children.contains(&intern(&retargeted)));
   let events = harness.scan_directory_tree(children, true, None).await;
   assert!(events.contains(&(intern(replaced.join("file")), FsEventKind::Change)));
+  assert!(events.contains(&(intern(retargeted.join("new-file")), FsEventKind::Change)));
+  let (files, _) = harness.collect_time_info_entries();
+  file_safe_time(&files, &retargeted.join("new-file"));
+  assert_eq!(find_entry(&files, &retargeted.join("deep")), None);
 }
 
 #[cfg(unix)]
