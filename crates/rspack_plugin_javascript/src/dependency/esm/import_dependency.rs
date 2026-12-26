@@ -11,7 +11,6 @@ use rspack_core::{
   ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection,
   ReferencedSpecifier, ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
   TemplateReplaceSource, UsedByExports, UsedByExportsCondition,
-  create_dynamic_import_referenced_exports, create_exports_object_referenced,
 };
 
 use super::{ImportEagerDependency, create_resource_identifier_for_esm_dependency};
@@ -122,35 +121,14 @@ impl Dependency for ImportDependency {
     exports_info_artifact: &ExportsInfoArtifact,
     _runtime: Option<&rspack_core::RuntimeSpec>,
   ) -> Vec<rspack_core::ReferencedExport> {
-    if self.phase.is_source() {
-      return create_exports_object_referenced();
-    }
-    if let Some(referenced_specifiers) = &self.referenced_specifiers {
-      let module = module_graph
-        .get_module_by_dependency_id(&self.id)
-        .expect("should have module");
-      let parent_module = module_graph
-        .get_parent_module(&self.id)
-        .expect("should have parent module");
-      let strict = module_graph
-        .module_by_identifier(parent_module)
-        .expect("should have parent module")
-        .get_strict_esm_module();
-      let exports_type = module.get_exports_type(
-        module_graph,
-        module_graph_cache,
-        exports_info_artifact,
-        strict,
-      );
-      create_dynamic_import_referenced_exports(
-        referenced_specifiers,
-        exports_type,
-        exports_info_artifact,
-        exports_info_artifact.get_exports_info_data(&module.identifier()),
-      )
-    } else {
-      create_exports_object_referenced()
-    }
+    super::dynamic_import_referenced_exports(
+      &self.id,
+      self.phase,
+      self.referenced_specifiers.as_deref(),
+      module_graph,
+      module_graph_cache,
+      exports_info_artifact,
+    )
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
