@@ -7,14 +7,14 @@ use notify::{EventKind, event::RemoveKind};
 use rspack_watcher::FsEventKind::{Change, Create, Remove};
 
 #[tokio::test]
-async fn nested_removal_reaches_the_ancestor_once() {
+async fn ancestor_context_reports_each_nested_removal_once() {
   for relative in ["b", "a/b"] {
     for (file, missing) in [(false, false), (true, false), (false, true)] {
       let mut f = Fixture::new(relative);
       let entry = [&f.dir];
-      let files = if file { &entry[..] } else { &[] };
-      let missing = if missing { &entry[..] } else { &[] };
-      f.watch(files, &[&f.parent, &f.dir], missing).await;
+      let paths = |enabled| if enabled { entry.as_slice() } else { &[] };
+      f.watch(paths(file), &[&f.parent, &f.dir], paths(missing))
+        .await;
 
       fs::remove_dir(&f.dir).expect("remove child");
       f.notify(&f.dir, EventKind::Remove(RemoveKind::Folder));
@@ -35,7 +35,7 @@ async fn nested_removal_reaches_the_ancestor_once() {
 }
 
 #[tokio::test]
-async fn removing_the_root_reports_directly_watched_descendants() {
+async fn root_removal_includes_explicitly_watched_descendants() {
   let mut f = Fixture::new("a/b");
   f.watch(&[], &[&f.parent, &f.dir], &[]).await;
   fs::remove_dir_all(&f.parent).expect("remove tree");

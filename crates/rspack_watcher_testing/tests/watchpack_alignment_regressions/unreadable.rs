@@ -1,4 +1,7 @@
-use std::os::unix::fs::PermissionsExt;
+use std::{
+  iter::{empty, once},
+  os::unix::fs::PermissionsExt,
+};
 
 use super::*;
 
@@ -20,19 +23,19 @@ fn deny_listing(dir: &Path) -> RestoreAccess<'_> {
 }
 
 #[tokio::test]
-async fn polling_reports_only_entries_lost_when_a_child_becomes_unreadable() {
+async fn unreadable_directories_only_invalidate_known_children() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let src = tmp
     .path()
     .canonicalize()
     .expect("resolve src")
     .assert_utf8();
-  let empty = src.join("empty");
+  let empty_dir = src.join("empty");
   let child = src.join("child");
   let nested = child.join("nested");
   let file = child.join("index.js");
   let other = child.join("other.js");
-  fs::create_dir(&empty).expect("create empty directory");
+  fs::create_dir(&empty_dir).expect("create empty directory");
   fs::create_dir_all(&nested).expect("create nested directory");
   fs::write(&file, "one").expect("write index");
   fs::write(&other, "two").expect("write other");
@@ -48,9 +51,9 @@ async fn polling_reports_only_entries_lost_when_a_child_becomes_unreadable() {
   let recorder = RecordingHandler::default();
   watcher
     .watch(
-      (std::iter::empty(), std::iter::empty()),
-      (std::iter::once(intern(&src)), std::iter::empty()),
-      (std::iter::empty(), std::iter::empty()),
+      (empty(), empty()),
+      (once(intern(&src)), empty()),
+      (empty(), empty()),
       SystemTime::now() + Duration::from_secs(60),
       Box::new(recorder.clone()),
       Box::new(recorder.clone()),
@@ -64,19 +67,20 @@ async fn polling_reports_only_entries_lost_when_a_child_becomes_unreadable() {
       .iter()
       .any(|(p, _)| p == path.as_str())
   };
-  wait_until(|| tracked(&file) && tracked(&empty), "initial nested scan").await;
-  let locked = (deny_listing(&empty), deny_listing(&child));
+  let aggregated = || !recorder.snapshot_all().agg_changed.is_empty();
+  wait_until(
+    || tracked(&file) && tracked(&empty_dir),
+    "initial nested scan",
+  )
+  .await;
+  let locked = (deny_listing(&empty_dir), deny_listing(&child));
   if fs::read_dir(&child).is_ok() {
     // Privileged users can still list the directory.
     watcher.close().await.expect("close watcher");
     return;
   }
 
-  wait_until(
-    || !tracked(&file) && !recorder.snapshot_all().agg_changed.is_empty(),
-    "report lost entries",
-  )
-  .await;
+  wait_until(|| !tracked(&file) && aggregated(), "report lost entries").await;
   // Let subsequent polls run while both directories are still unreadable.
   sleep(Duration::from_millis(120)).await;
   let mut lost = recorder.snapshot_all();
@@ -92,23 +96,11 @@ async fn polling_reports_only_entries_lost_when_a_child_becomes_unreadable() {
 
   recorder.clear();
   drop(locked);
-  wait_until(
-    || tracked(&file) && !recorder.snapshot_all().agg_changed.is_empty(),
-    "rescan after recovery",
-  )
-  .await;
+  wait_until(|| tracked(&file) && aggregated(), "rescan after recovery").await;
   recorder.clear();
   fs::write(&file, "updated").expect("edit recovered file");
-  wait_until(
-    || {
-      recorder
-        .snapshot_all()
-        .raw_changes
-        .iter()
-        .any(|p| p == file.as_str())
-    },
-    "edit after recovery",
-  )
-  .await;
+  recorder
+    .wait_for_raw_sequence(&file, &[RecordedRawKind::Change])
+    .await;
   watcher.close().await.expect("close watcher");
 }
