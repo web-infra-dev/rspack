@@ -4350,14 +4350,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rspack_fs_testing"
-version = "0.104.0-rc.0"
-dependencies = [
- "rspack_fs",
- "rspack_paths",
-]
-
-[[package]]
 name = "rspack_hash"
 version = "0.104.0-rc.0"
 dependencies = [
