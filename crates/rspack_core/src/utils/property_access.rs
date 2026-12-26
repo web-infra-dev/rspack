@@ -10,11 +10,9 @@ fn render_property_access(result: &mut String, property: &str, optional: bool) {
     result.push_str(property);
   } else {
     let quoted = json_stringify_str(property);
-    if optional {
-      result.push_str("?.[");
-    } else {
-      result.push('[');
-    }
+    let prefix = if optional { "?.[" } else { "[" };
+    result.reserve(prefix.len() + quoted.len() + 1);
+    result.push_str(prefix);
     result.push_str(&quoted);
     result.push(']');
   }
