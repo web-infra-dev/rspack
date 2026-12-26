@@ -19,7 +19,7 @@
 3. **堆分配与虚派发开销**：每个阶段步骤都要装箱成 `Box<dyn Task<Ctx>>` 经由 channel 接力，每次 `finish()` 还要执行 `Arc::from(Box<dyn Module>)` 二次堆分配与拷贝，且为了并行 `Factorize` 去重额外维护了一张全量并发哈希表 `ModuleBuildRegistry::claimed_modules`（`factorize.rs:106`）；
 4. **N-API 构建期依赖散落裸指针**：`Box<NormalModule>` 在任务间反复 move，构建期 JS 回调依赖 10 处散落 `NonNull<dyn Module>` 裸指针桥接。
 
-当 [module-graph-data-structures.md](./module-graph-data-structures.md) 中的 **`Arc<MakeArena>`（`Box<[OnceLock<Box<RawSegment<ModuleBody>>>; 4096]>` + `AtomicUsize`）+ Tokio OS 线程 `TlsCursor` + `BoxModule::{Normal(OwnedNormalSlot), Other(Box<dyn Module>)}` + 并发 `id_to_idx` + `make` 末单次 `Arc::try_unwrap` 冻结与并行投影 `ModuleMeta`** 就位后，不再存在单写者 `Main` 协程与 `Background` 的割裂——**现有 `TaskLoop` 调度器不再有任何意义，可直接整文件删除**。
+当 [module-graph-data-structures.md](./module-graph-data-structures.md) 中的 **`Arc<MakeArena>`（`Box<[OnceLock<Box<RawSegment<NormalModule>>>; 4096]>` + `AtomicUsize`）+ Tokio OS 线程 `TlsCursor` + `BoxModule::{Normal(OwnedNormalSlot), Other(Box<dyn Module>)}` + 并发 `id_to_idx` + `make` 末单次 `Arc::try_unwrap` 冻结与并行投影 `16 B` `ModuleMeta`** 就位后，不再存在单写者 `Main` 协程与 `Background` 的割裂——**现有 `TaskLoop` 调度器不再有任何意义，可直接整文件删除**。
 
 ---
 
@@ -31,11 +31,11 @@
 MakeJob（Entry / DependencyGroup）
   │
   ├─ 1. factorize()（resolve + module_factory.create）
-  │     ├─ 95%+ NormalModule 热路径（normal_module_factory.rs:629 唯一构造点）：
-  │     │  先用 NormalModule::create_id() 查并发 id_to_idx / claimed 去重（无替换型插件且非纯副作用 EsmImport 边）：
+  │     ├─ 95%+ NormalModule 热路径（`create_module_class` -> `NormalModule::new_boxed` 统一构造入口）：
+  │     │  先用 NormalModule::create_identifier() 查并发 id_to_idx / claimed 去重（无替换型插件且非纯副作用 EsmImport 边）：
   │     │    ├─ 80–90% 重复依赖边直接早退（连 NormalModule 构造与 SideEffectsFlagPlugin::nmf_module 都省掉！）
   │     │    └─ 胜出者在当前 Tokio OS 线程同步访问 TlsCursor（~2 ns，绝不跨 .await）：
-  │     │       next_off += 1 原地占槽写入 `ModuleBody::Normal(normal)`，直接产出 `BoxModule::Normal(OwnedNormalSlot)`
+  │     │       next_off += 1 原地占槽写入 `Some(normal)`，直接产出 `BoxModule::Normal(OwnedNormalSlot)`
   │     │       （0 Box<NormalModule>、0 Arc；极少数 Delegated/LazyCompilation 替换或 Deferred 丢弃时 Drop 触发同线程 LIFO 尾槽回退）
   │     │       注：写满 256 槽时无需“放回全局 store”（建段时已定址在 MakeArena::segs[i]），直接领下一全空段覆写游标即可
   │     └─ <5% 外部工厂 / 插件模块：原封不动产出 `BoxModule::Other(Box<dyn Module>)`（不进 MakeArena，14 个插件 crate 0 改动）
@@ -53,8 +53,8 @@ MakeJob（Entry / DependencyGroup）
   ├─ 3. succeed_module / still_valid_module（各异步任务并发执行，不再串行卡单写者）
   │     ├─ JS 回调同样复用 Owned 作用域守卫
   │     └─ 完成 `module.finish()`（或 `ModuleBuildCache::restore` 缓存命中）与 errored `build_meta` 回填后：
-  │        ├─ Normal(slot)：`build_result` 完整留在 `ModuleBody`，直接 `slot.commit()` 就地冻结（0 次 `Arc::from(Box)` 分配，返回 `CommittedNormal(idx)`）
-  │        └─ Other(boxed)：照旧 `Arc::from(boxed)` 返回 `BuiltModule::Arc(ModuleRef)`，收尾写入 `ModuleBody::Other(module_ref)`
+  │        ├─ Normal(slot)：`build_result` 完整留在 `NormalModule`，直接 `slot.commit()` 就地冻结（0 次 `Arc::from(Box)` 分配，返回 `CommittedNormal(idx)`）
+  │        └─ Other(boxed)：照旧 `Arc::from(boxed)` 返回 `BuiltModule::Arc(ModuleRef)`，收尾按需写入稀疏表 `other_modules`
   │        注：`make` 期不维护 `ModuleMeta`
   │
   ├─ 4. 提取并分组依赖（依赖、边、FactorizeInfo、built_module_ids、FileCounter 增量写入线程/分片 staging 缓冲）
@@ -76,7 +76,7 @@ MakeJob（Entry / DependencyGroup）
 2. **为什么 TLS 只放轻量游标（`Weak<MakeArena>`），段所有权必须放在 `Arc<MakeArena>` 里**：
    - **单线程异步 `.await` 挂起即并发在途（与是否 work-steal 无关）**：同一条 Tokio OS 线程上 Task 1 拿了槽 0 并在 JS Loader / 文件 I/O 处 `.await` 挂起后，该线程立即切去跑 Task 2..256 把整段填满；此刻槽 0 仍在 `.await` 持有 `&mut` 指针，不能把段提前暴露进全局只读 `spine`（否则 Data Race），更不能按值 move `Box<Segment>`（Rust `Unique/noalias` retag 立刻导致在途裸指针 UB）；
    - **外部线程唤醒的跨线程迁移**：Rspack 中 JS Loader（Node 主线程 TSFN `wake()`）和磁盘 I/O（`spawn_blocking`）会经由 Tokio 全局注入队列唤醒到任意空闲 OS 线程，封装好的 `OwnedNormalSlot` 通过 `slot_ptr` + `Arc<MakeArena>` 天然免疫跨线程迁移与提前释放 UAF；
-   - **主线程自动收回所有 OS 线程的未满尾段**：Rust `thread_local!` 只能由该 OS 线程自己访问，`make` 结束时主线程无法跨线程去其他 15 个 Tokio 线程的 TLS 掏尾段；通过 `MakeArena::segs: Box<[OnceLock<Box<RawSegment<ModuleBody>>>; 4096]>` + `next_idx: AtomicUsize` 在建段时定址登记，主线程只需遍历 `0..next_idx` 即可一次收回全部满段与尾段；
+   - **主线程自动收回所有 OS 线程的未满尾段**：Rust `thread_local!` 只能由该 OS 线程自己访问，`make` 结束时主线程无法跨线程去其他 15 个 Tokio 线程的 TLS 掏尾段；通过 `MakeArena::segs: Box<[OnceLock<Box<RawSegment<NormalModule>>>; 4096]>` + `next_idx: AtomicUsize` 在建段时定址登记，主线程只需遍历 `0..next_idx` 即可一次收回全部满段与尾段；
    - **常驻线程零泄漏 & 多 Compiler 隔离**：Tokio 工作线程常驻不退出，TLS 仅持 `Weak<MakeArena>` + `session_id`，`make` 结束 `Arc::try_unwrap(arena)` 后旧 `Weak` 自动失效（零内存滞留），且多 `Compiler` / `ModuleExecutor` 并发互不串仓；
    - **定长 `OnceLock` 数组（64 KB）**：`Box<RawSegment>` 一旦通过 `OnceLock::set` 定址便永不搬迁、`UnsafeCell` 允许通过 `&RawSegment` 合法派生各槽 `slot_ptr`（100% 通过 Miri），且异常中断时由 Rust 自动 `Drop` 释放全部段，零手写 `Drop`（`ModuleExecutor` 小编译多占 64 KB 可接受）。
 
@@ -101,7 +101,7 @@ MakeJob（Entry / DependencyGroup）
 模块构建产生的边、依赖、外部模块与文件统计不再每次争抢全局结构，全部写入按分片/任务归集的无锁/低争用 staging 缓冲（如分片 `Mutex<StagingShard>` 或 `Box<StagingShard>` 池）：
 - `staged_edges: Vec<StagedEdge>`（源 `ModuleIdx`、依赖 ID、解析目标 `ModuleIdx`、连接元数据）
 - `staged_dependencies: Vec<BoxDependency>`
-- `staged_other_modules: Vec<(ModuleIdx, ModuleRef)>`（<5% 外部工厂模块，收尾时写入 `ModuleBody::Other`）
+- `staged_other_modules: Vec<(ModuleIdx, ModuleRef)>`（<5% 外部工厂模块，收尾时按需写入稀疏表 `other_modules`）
 - `factorize_infos: Vec<(ModuleIdx, FactorizeInfo)>`
 - `built_module_ids: Vec<ModuleIdx>`
 - `file_counter_delta`（文件 / 目录 / 缺失依赖增量）
@@ -110,7 +110,7 @@ MakeJob（Entry / DependencyGroup）
 - `ModuleIndexTable::id_to_idx` 直接采用 **`papaya::HashMap<ModuleIdentifier, ModuleIdx, rustc_hash::FxBuildHasher>`**：
   - `papaya` 全无锁并发读写与扩容，彻底消除 `DashMap` 分片锁竞争，在多核并发 `make` 中最大化查重与注册吞吐；
   - 配合 `rustc_hash::FxBuildHasher`（单周期乘法打散高低位，适配 `papaya` SwissTable 的 h1/h2 tag 分布），最大化查找速度与并行能力；
-- `NormalModuleFactory::create` 在构造 `NormalModule` 之前先用 `NormalModule::create_id(...)` 计算 `id`：
+- 在 `create_module_class`（最新 `main` PR #18255）构造 `NormalModule` 之前先用 `NormalModule::create_identifier(&data, modifiers)` 计算 `id`：
   - 在无替换型 `nmf.hooks.module` 插件（仅 `DelegatedPlugin` / `LazyCompilationPlugin` 会替换 `*module`）且非纯副作用 `EsmImport` 边时，先以 `try_claim` 查 `id_to_idx` 去重——80–90% 重复依赖边当场早退（连 `NormalModule` 构造与 `SideEffectsFlagPlugin::nmf_module` 都省掉），仅胜出者访问 `TlsCursor` 原地构造 `BoxModule::Normal(OwnedNormalSlot)`，**0 `Box`、0 段空洞**；
   - 极少数替换/延迟边若落槽后被替换或判定 `Deferred`，`OwnedNormalSlot::drop` 清槽并做同线程 LIFO 尾槽回退；
   - 同步彻底移除 `ModuleBuildRegistry::claimed_modules`。
@@ -119,10 +119,10 @@ MakeJob（Entry / DependencyGroup）
 当 `active_jobs` 归零、所有构建任务退出后，进入极薄收尾：
 1. **单次 `Arc::try_unwrap(arena)` 冻结归还 `spine`**：
    - `Arc::try_unwrap(arena)` 成功即运行时强证明全进程已零在途 `OwnedNormalSlot`；
-   - 遍历 `i in 0..arena.next_idx`：读取 `seg_id = *arena.seg_ids[i].get_mut() as usize`，对已分配的 `Some(raw_seg)`（写满段 + 已触碰的 Tokio OS 线程未满尾段）利用 `#[repr(transparent)]` 零拷贝转为 0-`unsafe` 的 `Box<Segment<ModuleBody>>` 插回 `bodies.spine[seg_id] = StealCell::new(seg)`（2 万模块仅 ~80 次指针写入，`< 1 µs`），同时记录 `allocator.seg_live[seg_id]` 并将未满段记入 `allocator.partial_segs`；未触碰的预留逻辑段号（`None`）零内存浪费，直接回收进 `empty_segs`（或回退尾部 `next_seg`）；同时将少量 `staged_other_modules` 以 `ModuleBody::Other(module_ref)` 写入对应槽位；
+   - 遍历 `i in 0..arena.next_idx`：读取 `seg_id = *arena.seg_ids[i].get_mut() as usize`，对已分配的 `Some(raw_seg)`（写满段 + 已触碰的 Tokio OS 线程未满尾段）利用 `#[repr(transparent)]` 零拷贝转为 0-`unsafe` 的 `Box<Segment<NormalModule>>` 插回 `normal_modules.spine[seg_id] = StealCell::new(seg)`（2 万模块仅 ~80 次指针写入，`< 1 µs`），同时记录 `allocator.seg_live[seg_id]` 并将未满段记入 `allocator.partial_segs`；未触碰的预留逻辑段号（`None`）零内存浪费，直接回收进 `empty_segs`（或回退尾部 `next_seg`）；同时将少量 `staged_other_modules` 按需写入稀疏表 `other_modules`（纯 `NormalModule` 段在 `other_modules` 中 0 分配）；
    - 此后直到下一次 `rebuild`（`cutout` / `reset`），整个模块本体存储只读冻结；
-2. **按本轮新增段单遍并行投影 `ModuleMeta`**：
-   - 遍历本轮新冻结的 `seg_id` 集合，Rayon 按段并行扫描 `bodies.spine[seg_id]`，从每个已冻结模块的 `build_result` 与本体单向投影构造 64 B `ModuleMeta` 写入 `metas.spine[seg_id]`（2 万模块 1.2 MB，多核 `< 0.2 ms`；增量 Watch 仅投影新增段，微秒级）；
+2. **按本轮新增段单遍并行投影精确 `16 B` `ModuleMeta`**：
+   - 遍历本轮新冻结的 `seg_id` 集合，Rayon 按段并行扫描 `normal_modules` / `other_modules`，从每个已冻结模块的 `build_result` 与本体单向投影构造 `16 B` `ModuleMeta`（`identifier` 8 B + `PackedBuildMeta` 4 B + `BuildInfoFlags` 2 B + `Option<FactoryMeta>` 1 B + `source_types_bits` 1 B）写入 `metas.spine[seg_id]`（2 万模块仅 316 KB，多核 `< 0.1 ms`；增量 Watch 仅投影新增段，微秒级）；
 3. **并行压平构图与构建 CSR**：直接消费各 staging 分片，按 `ModuleIdx` 并行压平写入 `connections` / `dependencies` 并一次性无条件构建 `FrozenAdjacencyCsr`（节点出/入边按 `ModuleGraphConnectionId` 排序，确保下游 100% 确定性）；
 4. **4 路并行归并 `FileCounter`**：直接合并各分片的 `file_counter_delta`，消除单线程更新文件监控表的开销；
 5. **切入 `seal_mode`**：`SegmentAllocator` 记录 `make_end_seg` 并置 `seal_mode = true`，随后无缝交棒给 [seal-parallel-architecture.md](./seal-parallel-architecture.md)。
@@ -132,7 +132,7 @@ MakeJob（Entry / DependencyGroup）
 ## 五、构建期 JS 回调安全与可见性边界
 
 1. **`Owned` 零拷贝作用域守卫**：
-   - 由于 `MakeArena::segs[i]` 中的 `Box<RawSegment<ModuleBody>>` 定址后终身不搬迁，进入 `buildModule` / JS Loader / Parallel Worker / `succeedModule` 前，仅需将指向当前模块的 `ScopedModulePtr(NonNull<dyn Module>)` 装入 `Arc<RwLock<Option<ScopedModulePtr>>>`，通过 `ModuleBindingGuard::Owned` 暴露给 N-API（零拷贝、零 `NormalModule` 搬运）；
+   - 由于 `MakeArena::segs[i]` 中的 `Box<RawSegment<NormalModule>>` 定址后终身不搬迁，进入 `buildModule` / JS Loader / Parallel Worker / `succeedModule` 前，仅需将指向当前模块的 `ScopedModulePtr(NonNull<dyn Module>)` 装入 `Arc<RwLock<Option<ScopedModulePtr>>>`，通过 `ModuleBindingGuard::Owned` 暴露给 N-API（零拷贝、零 `NormalModule` 搬运）；
    - `.await` 结束（或 unwind）时 RAII 获取写锁将其置为 `None`，既保证在途 JS 调用（含 Parallel Worker 线程）完成后 Rust 才恢复 `&mut`，又杜绝逃逸闭包/`setTimeout` 在回调外篡改模块；
    - 同时携带 `fallback: ReadOnlyModuleGuard`，使 JS 插件缓存的 `Module` 对象在 `make` 结束冻结后的 `seal` / `processAssets` / `stats` 阶段无缝降级为只读访问。
 2. **对外只读接口可见性**：

@@ -4,10 +4,13 @@
 >
 > 配套文档：
 > - 总执行方案与 Benchmark：[module-graph-flat-plan.md](./module-graph-flat-plan.md)
+> - `ResolvedModuleEffect` 规则级去重合并（可先行独立合入 `main`）：[normal-module-slim-plan.md](./normal-module-slim-plan.md)
+> - `NormalModule` `[AtomicU32; 2]` 体积缓存 + `OnceBox<NormalModuleExtra>` 扩展冷槽（可先行独立合入 `main`）：[normal-module-once-box-plan.md](./normal-module-once-box-plan.md)
 > - Make 阶段并发架构：[make-parallel-architecture.md](./make-parallel-architecture.md)
 > - Seal 阶段并发架构：[seal-parallel-architecture.md](./seal-parallel-architecture.md)
 > - 去 Webpack 硬隔离的流式流水线架构：[streaming-pipeline-architecture.md](./streaming-pipeline-architecture.md)
 > - 公开 API 裁撤清单与流式替代模型：[streaming-pipeline-api-removals.md](./streaming-pipeline-api-removals.md)
+> - 独立替代/终态方案（`build_results` 独立拆表 + 静态 `struct Module` + `enum ModuleKind` 内存布局对比）：[module-static-enum-build-result-table-plan.md](./module-static-enum-build-result-table-plan.md)
 
 ---
 
@@ -20,7 +23,7 @@
 4. N-API 模块绑定（`crates/rspack_binding_api/src/module.rs:277`）仍依赖 10 处 `NonNull<dyn Module>` 裸指针桥接构建期与子图访问，并与 `Arc<dyn Module>` 强耦合。
 
 **核心设计原则**（`parking_lot`、`smallvec`、`rustc-hash` 已在 `crates/rspack_core/Cargo.toml` 中，仅引入 `papaya` 提供无锁并发 `id_to_idx`）：
-- **单一 `Segment(256)` 物理页原语同时服务 Make 与 Seal**：`make` 期由全局唯一 `Arc<MakeArena>`（`Box<[OnceLock<Box<RawSegment<ModuleBody>>>; 4096]>` + `AtomicUsize`）承接所有 `NormalModule` 新段，每个 Tokio OS 工作线程通过 `thread_local!` 轻量游标同步占槽，将 95%+ 热路径 `NormalModule` 直接原地构造为跨线程有所有权的 `BoxModule::Normal(OwnedNormalSlot)`（0 `Box<NormalModule>`、0 `Arc<dyn Module>`）；<5% 外部工厂模块零改动沿用 `Box<dyn Module>` → `ModuleRef(Arc<dyn Module>)` 存入 `ModuleBody::Other(ModuleRef)`；`make` 结束单次 `Arc::try_unwrap(arena)` 零拷贝转回 0-`unsafe` 的 `StealCell<Box<Segment<ModuleBody>>>` 并单遍并行投影热表 `ModuleMeta`；`seal` 期基图冻结只读 `&`，各产出 Artifact 按同一 `ModuleIdx` / `Segment(256)` 切片并发 `&mut` 原地写；
+- **单一 `Segment(256)` 物理页原语同时服务 Make 与 Seal**：`make` 期由全局唯一 `Arc<MakeArena>`（`Box<[OnceLock<Box<RawSegment<NormalModule>>>; 4096]>` + `AtomicUsize`）承接所有 `NormalModule` 新段，每个 Tokio OS 工作线程通过 `thread_local!` 轻量游标同步占槽，将 95%+ 热路径 `NormalModule` 直接原地构造为跨线程有所有权的 `BoxModule::Normal(OwnedNormalSlot)`（0 `Box<NormalModule>`、0 `Arc<dyn Module>`、无 `enum` 包装）；<5% 外部工厂模块零改动沿用 `Box<dyn Module>` → `ModuleRef(Arc<dyn Module>)` 按需存入旁侧稀疏表 `other_modules: SegmentVec<ModuleRef>`（2 KB/段）；`make` 结束单次 `Arc::try_unwrap(arena)` 零拷贝转回 0-`unsafe` 的 `StealCell<Box<Segment<NormalModule>>>` 并单遍并行投影 `16 B` 热表 `ModuleMeta`（4 KB/段）；`seal` 期基图冻结只读 `&`，各产出 Artifact 按同一 `ModuleIdx` / `Segment(256)` 切片并发 `&mut` 原地写；
 - **零 `realloc`、零伪共享、整页卡死且冻结态 `SegmentVec` 0 `unsafe`**：`SegmentVec<T>` 外层目录直接采用 `Box<[StealCell<Box<Segment<T>>>; 4096]>`（借 `Option<Box<_>>` niche 优化恰好 32 KB），`Segment<T>` 为纯粹的 `#[repr(transparent)] struct Segment<T>(pub [Option<T>; 256])`（零额外元数据字段、严丝合缝对齐 16 KB / 64 KB 整页、避免 `mimalloc` +8 B 跨档浪费、Rust 原生自动 `Drop`、`#[derive(Allocative)]` 开箱即用）；全仓 `unsafe` 仅收敛在 `OwnedNormalSlot`（< 80 行，可 Miri 验证）与构建期 JS 回调的 `ModuleBindingGuard::Owned`；
 - **不破坏确定性与增量回滚**：`ModuleIdx` 永不持久化、严禁用于影响产物结果的排序或哈希；Seal 临时段与 `make` 段物理隔离，`reset()` 整段丢弃。
 
@@ -165,18 +168,19 @@ impl ModuleIdx {
 
 - **高 12 位设计收益与边界**：
   - **`is_seal`（bit 31）**：1 条指令识别 Seal 临时模块，CSR 与 `SegmentOverlayTable` 无需读 `make_end_seg` 即可瞬间分流（亦支持未来将 Seal 段切入独立小 `seal_spine`）；
-  - **`module_kind`（bit 30..29）+ `has_layer`（bit 28）+ `hot_module_type`（bit 27..25，仅 3 bit）**：全仓审计 `module_type` 与 `layer` 创建后均 **0 处修改**；高频的 `is_normal()` / `is_js_like()`（`<= 3`）/ `is_js_auto()` / `is_js_esm()` / `is_css_like()` / `is_asset_like()` / `has_layer()` 彻底 **0 内存访存**（连 `ModuleMeta` 热段都无需进 L1 Cache），Wasm / MF / Custom 等冷类型落入 `Other(7)` 再回读 `ModuleMeta::module_type`；
+  - **`module_kind`（bit 30..29）+ `has_layer`（bit 28）+ `hot_module_type`（bit 27..25，仅 3 bit）**：全仓审计 `module_type` 与 `layer` 创建后均 **0 处修改**；高频的 `is_normal()` / `is_js_like()`（`<= 3`）/ `is_js_auto()` / `is_js_esm()` / `is_css_like()` / `is_asset_like()` / `has_layer()` 彻底 **0 内存访存**（直接把 `kind`、`layer`、`module_type` 从 `ModuleMeta` 中剔除省下 25 B！），Wasm / MF / Custom 等极少数冷类型或显式开启 `layer` 时再按 `idx.is_normal()` 回落读 `normal_modules` / `other_modules`；
   - **`reserved`（bit 24..20，紧邻 `seg_id`）**：足足保留 **5 bit**，未来既可向下无缝连续扩展 `seg_id`（突破 100 万模块上限，无需挪动任何高位标签），也可向上切分给新的不可变热标志；
   - **`seg_gen` 不占 `ModuleIdx`**：N-API 侧由 `ReadOnlyModuleGuard` 持有完整 `seg_generation: u32` + `identifier` 彻底防 ABA（不会像 3–4 bit 那样快速回绕）。
 
-#### 统一 `SEG_LEN = 256` 下的跨表 OS 页对齐账本（2 万模块参考）
+#### 统一 `SEG_LEN = 256` 下的跨表 OS 页与 `mimalloc` 2 的幂次对齐账本（2 万模块参考）
 
-| 表 | 单元素目标大小 | 每段（256 个）字节数 | OS 页对齐（4K x86 / 16K Apple） | 2 万模块段数 |
-| --- | --- | --- | --- | --- |
-| `ModuleMeta`（热，`make` 末按段投影生成） | **64 B**（1 条 Cache Line） | **16 KB** | 4 页 / **1 页** | ~79 段 |
-| `ModuleBody`（冷：`Normal(NormalModule)` / `Other`） | 初期 ~320–360 B（后续冷字段瘦身至 `<= 248 B` 后恰好 256 B） | ~80–96 KB（瘦身后 **64 KB**） | 瘦身后 16 页 / **4 页** | ~79 段 |
-| `ModuleGraphModule`（CSR 后） | ~64–96 B | **16–24 KB** | 对齐页边界 | ~79 段 |
-| `ExportsInfo` 映射 | 4 B | **1 KB** | — | ~79 段 |
+| 表 | 单槽大小 (`Option<T>`) | 寻址指令 | 每段（256 个）字节数 | OS 页与 `mimalloc` 对齐（4K x86 / 16K Apple） | 2 万模块段数 |
+| --- | --- | --- | --- | --- | --- |
+| `metas: SegmentVec<ModuleMeta>`（热，`make` 末投影） | **`16 B`**（4 个/Cache Line） | `offset << 4` | **`4 KB`** | **1 页** / 1/4 页（`mimalloc` 4 KB 整档 0 碎片） | ~79 段（共 ~316 KB） |
+| `normal_modules: SegmentVec<NormalModule>`（95%+ 热本体） | **`128 B`**（2 条 Cache Line） | `offset << 7` | **`32 KB`** | **8 页** / **2 页**（`mimalloc` 32 KB 整档 0 碎片） | ~79 段（共 ~2.5 MB） |
+| `other_modules: SegmentVec<ModuleRef>`（<5% 冷/Seal 稀疏表） | **`8 B`**（8 个/Cache Line） | `offset << 3` | **`2 KB`** | `mimalloc` 2 KB 整档（纯 `Normal` 段不分配；Seal `Concatenated` 段仅占 2 KB） | 极稀疏（通常 1~10 段） |
+| `ModuleGraphModule`（CSR 后） | ~64–96 B | — | **16–24 KB** | 对齐页边界 | ~79 段 |
+| `ExportsInfo` 映射 | 4 B | `offset << 2` | **1 KB** | — | ~79 段 |
 
 ### 2.2 段级两态所有权：`SegmentAllocator`、`MakeArena` 与系统线程 TLS 游标
 
@@ -209,9 +213,9 @@ pub struct SegmentAllocator {
   seal_mode: bool,
 }
 
-/// 单次 `make` 期间唯一的新段所有权账本（全轮仅 1 个 `Arc<MakeArena>`）：
-/// - 采用固定定长不搬迁数组 `Box<[OnceLock<Box<RawSegment<ModuleBody>>>; 4096]>`（64 KB）
-///   + `seg_ids: Box<[AtomicU16; 4096]>`（8 KB，外置 `seg_id` 让 `RawSegment<T>` 保持纯粹的 256 槽整页大小）
+/// 单次 `make` 期间唯一的新段所有权账本（全轮仅 1 个 `Arc<MakeArena>`，直接承载纯强类型 `RawSegment<NormalModule>`，无 `enum` 包装）：
+/// - 采用固定定长不搬迁数组 `Box<[OnceLock<Box<RawSegment<NormalModule>>>; 4096]>`（64 KB）
+///   + `seg_ids: Box<[AtomicU16; 4096]>`（8 KB，外置 `seg_id` 让 `RawSegment<NormalModule>` 保持纯粹的 256 * 128 B = 32 KB 整页大小）
 ///   + `next_idx: AtomicUsize` 无锁自增索引；
 /// - **启动仅逻辑预留槽位、不预分配物理内存**：`make` 启动前单线程一次性预留前 `W` 个逻辑槽位（`reserved_seg_ids`，
 ///   `W = tokio_num_workers.clamp(1, 64)`，优先复用 Watch `empty_segs`，不足则一次性推进 `next_seg` 并将 `next_idx`
@@ -221,14 +225,14 @@ pub struct SegmentAllocator {
 ///   `Box<RawSegment>` 一旦定址永不搬迁、绝不触发 Stacked Borrows `Unique/noalias` retag，
 ///   异常中断时由 Rust 自动 `Drop` 释放全部段，零手写 `Drop`；
 /// - `make` 结束单次 `Arc::try_unwrap(arena)` 即可运行时证明全进程已无任何在途 `OwnedNormalSlot`，
-///   随后遍历 `0..next_idx`：已分配的 `Some(raw_seg)` 零拷贝转回 `Box<Segment>` 插回 `spine`，
+///   随后遍历 `0..next_idx`：已分配的 `Some(raw_seg)` 零拷贝转回 `Box<Segment<NormalModule>>` 插回 `normal_modules.spine`，
 ///   顺手记录 `seg_live[seg_id]` 并将未满段记入 `partial_segs`；
 ///   小项目未触碰的预留逻辑槽位（`None`）零内存浪费，直接把 `reserved_seg_ids[t]` 回收进 `empty_segs`（或回退尾部 `next_seg`）。
 pub struct MakeArena {
   pub session_id: u64,
   /// 启动前单线程逻辑预留的首段 `seg_id` 表（仅整数，0 字节物理段预分配；`ModuleExecutor` 可为空）
   reserved_seg_ids: smallvec::SmallVec<[u32; 64]>,
-  segs: Box<[std::sync::OnceLock<Box<RawSegment<ModuleBody>>>; 4096]>,
+  segs: Box<[std::sync::OnceLock<Box<RawSegment<NormalModule>>>; 4096]>,
   /// 外置记录 `segs[i]` 对应的 `seg_id`（4096 * 2B = 8 KB，仅 make 期间存在，避免污染 `RawSegment` 整页大小）
   seg_ids: Box<[std::sync::atomic::AtomicU16; 4096]>,
   /// 初始值为 `reserved_seg_ids.len()`；仅在线程写满首段换第 2 段（或 `thread_slot >= reserved.len()`）时才自增
@@ -246,7 +250,7 @@ struct TlsCursor {
   session_id: u64,
   arena: Weak<MakeArena>,
   seg_id: u32,
-  seg_ptr: NonNull<RawSegment<ModuleBody>>,
+  seg_ptr: NonNull<RawSegment<NormalModule>>,
   next_off: u16, // 0..=256，本 OS 线程单调递增（支持同线程未跨 await 的 LIFO 尾槽回退）
 }
 ```
@@ -260,15 +264,15 @@ struct TlsCursor {
    - **单线程小改动可选快路径**：若 Watch 改动极小（如 `< 64` 模块）走单线程 `&mut` rebuild，可直接持 `&mut spine` 对 `partial_segs` 调用 `try_write()` 原地回填 `None` 空槽（无需新开段）；
    - `Seal` 期（`seal_mode == true`）：不读 `empty_segs` / `partial_segs`，直接从 `next_seg`（`>= make_end_seg`）分配专属 Seal 段。
 2. **`NormalModule` 原地占槽与跨线程独占构建（`BoxModule::Normal(OwnedNormalSlot)`，0 `Box<NormalModule>`）**：
-   - 全仓 `NormalModule::new` 仅在 `normal_module_factory.rs:629` 这一处构造，直接收紧为 `pub(crate)` 并全量在 `MakeArena` 上分配：
-     - 常规路径先用 `NormalModule::create_id(...)` 查并发 `id_to_idx / claimed` 去重（80–90% 重复边当场早退，连 `NormalModule` 构造与 `SideEffectsFlagPlugin::nmf_module` 都不再重复跑），胜出者通过当前 OS 线程 `TlsCursor` 同步占槽写入 `ModuleBody::Normal(normal)`，直接返回 **`BoxModule::Normal(OwnedNormalSlot)`**；
+   - 最新 `main`（PR #18255）将 `NormalModule::new(id, data)` 收敛为由 5 个内置模块类型插件（JS / CSS / Asset / JSON / AsyncWasm）在 `create_module_class` 中调用 `NormalModule::create_identifier(&data, modifiers)` 后构造；提供统一的 `pub(crate) fn new_boxed(id, data) -> BoxModule` 在内部直接在 `MakeArena` 上占槽分配（5 个内置插件零感知）：
+     - 常规路径先用 `NormalModule::create_identifier(...)` 查并发 `id_to_idx / claimed` 去重（80–90% 重复边当场早退，连 `NormalModule` 构造与 `SideEffectsFlagPlugin::nmf_module` 都不再重复跑），胜出者通过当前 OS 线程 `TlsCursor` 同步占槽直接写入 `Some(normal)`，返回 **`BoxModule::Normal(OwnedNormalSlot)`**；
      - 极少数 `DelegatedPlugin` / `LazyCompilationPlugin` 在 `nmf.hooks.module` 中替换 `*module = Other(...)` 或纯副作用 `EsmImport` 判定 `Deferred` 导致 `OwnedNormalSlot::drop` 时：先 `*slot_ptr = None`，若仍在同一 OS 线程且恰好为当前 `TlsCursor` 尾槽（`tls.next_off == off + 1`），立即 `tls.next_off -= 1` **LIFO 回收尾槽**，0 空洞；
-   - 之后整个 `build()` / `run_loaders()`（`RunnerContext::module` 直接就是 `OwnedNormalSlot`）/ `succeed_module()` 全程只通过 `slot_ptr` 读写，**再也不碰 TLS**；外部工厂 / 14 个非 `NormalModule` 模块完全不进 `MakeArena`，原封不动走 `BoxModule::Other(Box<dyn Module>)` → `ModuleRef(Arc<dyn Module>)`；
+   - 之后整个 `build()` / `run_loaders()`（`RunnerContext::module` 直接就是 `OwnedNormalSlot`）/ `succeed_module()` 全程只通过 `slot_ptr` 读写，**再也不碰 TLS**；外部工厂 / 14 个非 `NormalModule` 模块完全不进 `MakeArena`，原封不动走 `BoxModule::Other(Box<dyn Module>)` → `ModuleRef(Arc<dyn Module>)` 按需存入 `other_modules`；
    - 取消/报错/panic unwind 时：`OwnedNormalSlot::drop` 见 `committed == false` 自动将 `*slot_ptr = None` 释放该模块，且持有 `Arc<MakeArena>` 兜底绝不 UAF。
-3. **`make` 结束单次 `Arc::try_unwrap` 冻结 + 并行投影 `ModuleMeta`**：
+3. **`make` 结束单次 `Arc::try_unwrap` 冻结 + 并行投影 `16 B` `ModuleMeta`**：
    - `make` 所有构建任务结束后，单线程 `&mut` 执行 **1 次 `Arc::try_unwrap(arena)`**（成功即运行时强证明全进程已无任何在途 `OwnedNormalSlot`）；
-   - 遍历 `i in 0..next_idx`：读取 `seg_id = *arena.seg_ids[i].get_mut() as usize`，对已分配的 `segs[i].into_inner() == Some(raw_seg)`（本轮所有写满段 + 已触碰过的 Tokio OS 线程未写满尾段），通过 `#[repr(transparent)]` 零拷贝转为 0-`unsafe` 的 `Box<Segment<ModuleBody>>` 直接插回 `bodies.spine[seg_id] = StealCell::new(seg)`（2 万模块仅 ~80 次指针写入，< 1 µs）；同步记录 `allocator.seg_live[seg_id]`（在单遍投影 `ModuleMeta` 时顺手统计），若 `0 < live < 256` 则登记进 `allocator.partial_segs` 记录空位；对小项目未用到的预留逻辑槽位（`i < reserved_seg_ids.len()` 且 `segs[i]` 为 `None`），零内存开销，直接将 `reserved_seg_ids[i]` 回收进 `empty_segs`（或回退连续尾部的 `next_seg`）；少量外部工厂模块（`BuiltModule::Arc(ModuleRef)`）直接以 `ModuleBody::Other(module_ref)` 写入空闲槽；
-   - 紧接着对本轮新增/变更的 `seg_id` 集合单遍并行扫描已冻结的 `bodies` 段，**一次性投影生成 `metas.spine[seg_id]`**（2 万模块拷贝 1.2 MB，多核 `< 0.2 ms`；增量 Watch 仅投影新增段，微秒级）——因为整个 `make` 期新构建模块的 `ModuleMeta` 基本用不到，彻底省去 `make` 期双段同步；
+   - 遍历 `i in 0..next_idx`：读取 `seg_id = *arena.seg_ids[i].get_mut() as usize`，对已分配的 `segs[i].into_inner() == Some(raw_seg)`（本轮所有写满段 + 已触碰过的 Tokio OS 线程未写满尾段），通过 `#[repr(transparent)]` 零拷贝转为 0-`unsafe` 的 `Box<Segment<NormalModule>>` 直接插回 `normal_modules.spine[seg_id] = StealCell::new(seg)`（2 万模块仅 ~80 次指针写入，< 1 µs）；同步记录 `allocator.seg_live[seg_id]`（在单遍投影 `ModuleMeta` 时顺手统计），若 `0 < live < 256` 则登记进 `allocator.partial_segs` 记录空位；对小项目未用到的预留逻辑槽位（`i < reserved_seg_ids.len()` 且 `segs[i]` 为 `None`），零内存开销，直接将 `reserved_seg_ids[i]` 回收进 `empty_segs`（或回退连续尾部的 `next_seg`）；少量外部工厂模块（`BuiltModule::Arc(ModuleRef)`）按需写入稀疏的 `other_modules`（纯 `NormalModule` 段在 `other_modules` 中完全不分配段内存）；
+   - 紧接着对本轮新增/变更的 `seg_id` 集合单遍并行扫描已冻结的 `normal_modules` / `other_modules` 段，**一次性投影生成 `metas.spine[seg_id]`**（`16 B/槽`，2 万模块仅拷贝 **316 KB**，多核 `< 0.1 ms`；增量 Watch 仅投影新增段，微秒级）——因为整个 `make` 期新构建模块的 `ModuleMeta` 基本用不到，彻底省去 `make` 期双段同步；
    - **冻结契约**：段一旦归还 `spine` 即进入 `Frozen` 只读态——**直到下一次 `rebuild`（`cutout` / `reset`）之前，绝不再取出 `&mut`**；外部与 Seal 阶段全程零锁零原子 `&T` 直读（`spine[seg_id].try_read()`），极少数冻结后仍需追加的字段（如 `build_result().extend_build_assets`、`cached_source_sizes`）严格通过字段自身的安全内部可变性（`OnceLock` / `DashMap` / `RwLock`）完成。
 4. **Watch `cutout` 空段回收与稀疏旧段整理**：
    - `cutout`（单线程，持有 `&mut`）将 `slots[off].take()` 置为 `None` 并递减 `allocator.seg_live[seg_id] -= 1`：
@@ -282,14 +286,14 @@ struct TlsCursor {
 
 ```rust
 /// 冻结态段（用于全局 `spine`，纯粹的 256 槽定长数组，0 `UnsafeCell`、0 `unsafe` 读取、`#[derive(Allocative)]` 开箱即用）：
-/// 不携带 `live: u16` / `seg_id: u16`，严丝合缝卡死整页大小（`ModuleMeta` 恰好 16,384 B = 16 KB，
-/// 瘦身后 `ModuleBody` 恰好 65,536 B = 64 KB），避免 +8 B 触发 `mimalloc` 上取整跨档浪费。
+/// 不携带 `live: u16` / `seg_id: u16`，全部卡死 2 的幂次整页/整档大小（`ModuleMeta` 恰好 4,096 B = 4 KB，
+/// 瘦身后 `NormalModule` 恰好 32,768 B = 32 KB，`other_modules` 的 `ModuleRef` 恰好 2,048 B = 2 KB），`mimalloc` 0 字节跨档浪费。
 #[repr(transparent)]
 #[derive(Debug)] // + #[derive(Allocative)] 开箱即用
 pub struct Segment<T> {
   /// 无需 MaybeUninit / 外部 seg_occupied 位图：
-  /// ModuleMeta、ModuleBody（1 B enum tag 剩余 2..=255 供 Option niche 复用）、Arc<dyn Module>、
-  /// ModuleGraphModule 放进 Option<T> 均不额外膨胀；
+  /// ModuleMeta（借 Ustr niche 16 B）、NormalModule（借 BuildResultState / FactoryMeta niche 128 B）、
+  /// ModuleRef（Arc<dyn Module> 8 B）、ModuleGraphModule 放进 Option<T> 均 0 字节额外膨胀；
   /// ExportsInfo(u32) 内部改用 NonMaxU32 同样保持 4 B 零膨胀；
   /// 使用 `[const { None }; 256]` 初始化，Drop 由 Rust 自动精确析构。
   pub slots: [Option<T>; 256],
@@ -371,64 +375,55 @@ pub type SharedModuleIndexTable = Arc<RwLock<ModuleIndexTable>>;
 
 对照 `crates/rspack_core/src/normal_module.rs:84-126` 与全仓约 15 个 `impl Module` 类型（`NormalModule` 占 95%+），将 `ModuleGraphData::modules` 改造为可由 `Arc<RwLock<SegmentModuleStore>>` 共享的 **`SegmentModuleStore`**。由于整个 `make` 阶段 `build_module_graph_artifact` 本身被 `StealCell` 独占（`crates/rspack_binding_api/src/compilation/mod.rs:64`），外部不可读 `ModuleGraph`，因此**彻底不需要每槽 `SlotState` 状态机**。
 
-### 3.1 `ModuleMeta`、`ModuleBody`、`OwnedNormalSlot` 封装 `BoxModule` 与所有权收口
+### 3.1 去 `enum` 三纯表：`16 B` `ModuleMeta` + `128 B` `NormalModule` + 稀疏 `other_modules`
+
+> **前置独立瘦身组合（均可独立提 PR 合入 `main`）**：
+> 1. **`ResolvedModuleEffect`（`-96 B`）**（[normal-module-slim-plan.md](./normal-module-slim-plan.md)）：将只读的 `module_type`（16 B）+ `effect_indices`（40 B）+ `loaders`（24 B）+ `loader_metadata`（16 B）+ `extract_source_map`（8 B）5 合 1 为规则级去重的 `Arc<ResolvedModuleEffect>`（8 B）；
+> 2. **`[AtomicU32; 2]` + `OnceBox<NormalModuleExtra>` + 删 `debug_id`（`-160 B`）**（[normal-module-once-box-plan.md](./normal-module-once-box-plan.md)）：用双槽 `cached_source_sizes: [AtomicU32; 2]`（8 B）替代 `SourceSizeCache`（128 B），用 `OnceBox<NormalModuleExtra>`（8 B）按需承载冷字段 `asset_filename_override`（40 B）；
+> 3. **8 B 瘦指针字符串（`-40 B`）**：`pub type ModuleLayer = Atom;`（`Option<Atom>` `24 B → 8 B`）+ `raw_request: Atom`（`16 B → 8 B` 短串内联/重复导入串去重）+ `request / user_request: Option<ThinStr>`（基于工作区现成 `triomphe::ThinArc<(), u8>`，`16 B → 8 B` 无锁非驻留随模块释放）；
+> 4. **静态 `Option<FactoryMeta>`**：将 `RstestPlugin::optimize_dependencies`（`crates/rspack_plugin_rstest/src/plugin.rs:187`）唯一一处 Seal 期越界写 `factory_meta` 迁入 `SideEffectsStateArtifact`，`FactoryMetaStore(AtomicU8)` 退化为纯静态 `Option<FactoryMeta>`（1 B `Copy`，提供 252 个 niche 位）。
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModuleKindTag {
-  Normal,
-  Other,
-}
+/// 无损位打包的 `BuildMeta`（`8 B -> 4 B`，6 个 Option<bool> 12b + default_object 2b + exports_type 3b = 仅 17 bit，余 15 bit 预留）
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PackedBuildMeta(pub u32);
 
 /// 构建完成（`module.finish()` 或 `ModuleBuildCache::restore`）后从 `BuildInfo` 单向投影的不可变 1-bit 标量标志（2 B）：
 /// 仅包含 `finish()` 后永不再变的纯布尔位（如 `STRICT`、`CACHEABLE`、`INLINE_EXPORTS`、`HAS_DIRECT_EVAL`、
-/// `NEED_CREATE_REQUIRE`、`MODULE`、`MODULE_EXPORTS_ACCESSED_FALSE` 等），绝不承载可变集合或堆对象。
+/// `NEED_CREATE_REQUIRE`、`MODULE`、`MODULE_EXPORTS_ACCESSED_FALSE`、`HAS_CONCATENATION_BAILOUT` 等），绝不承载可变集合或堆对象。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct BuildInfoFlags(pub u16);
 
-/// 紧凑热元数据（实测 60 B -> 8B 对齐恰好 64 B = 1 条 Cache Line；借 `ModuleKindTag` / `Ustr` niche
-/// `Option<ModuleMeta>` 仍恰好 64 B，单 16 KB 段严格容纳 256 个）：
-/// `make` 阶段新构建模块几乎不读取 `ModuleMeta`，因此 `make` 期完全不维护 `metas` 段，
-/// 统一在 `make` 结束冻结 `bodies` 时按新增段单遍并行投影生成（2 万模块 < 0.2 ms），专供 Seal 20 个 Pass 零 vtable 直读。
-#[derive(Debug)] // + #[derive(Allocative)]
+/// 极致紧凑热元数据（剔除已折叠进 `ModuleIdx` 高 12 位的 `kind` / `has_layer` / `hot_type`，冷 `module_type` / `layer` 回落读本体表；
+/// 实测 **精确 16 B = 1/4 条 Cache Line**，1 条 64 B Cache Line 容纳 4 个模块，寻址退化为 `offset << 4`；
+/// 借 `ModuleIdentifier(Ustr)` `NonNull` niche，`size_of::<Option<ModuleMeta>>() == 16 B`，单 4 KB 段严格容纳 256 个，5 万模块仅 800 KB 常驻 L2 Cache）：
+#[derive(Debug, Clone, Copy)] // + #[derive(Allocative)]
 pub struct ModuleMeta {
-  pub identifier: ModuleIdentifier,     // 8 B
-  pub layer: Option<ModuleLayer>,       // 24 B
-  pub module_type: ModuleType,          // 16 B
-  /// Copy (8 B)，从冻结后的 `build_result.build_meta` 单向投影；
-  /// 已内置 `has_top_level_await` / `side_effect_free` / `esm` / `strict_esm_module` / `exports_type` / `default_object`
-  pub build_meta: BuildMeta,            // 8 B
-  /// Copy (2 B)，从冻结后的 `build_result.build_info` 单向投影的不可变标量标志
-  pub build_info_flags: BuildInfoFlags, // 2 B
-  /// AtomicU8 (1 B)，已内置声明态 `side_effect_free`（对应 `module_declared_side_effect_free`）
-  pub factory_meta: FactoryMetaStore,   // 1 B
-  pub kind: ModuleKindTag,              // 1 B
+  pub identifier: ModuleIdentifier,         // 0..8   (8 B, Ustr NonNull niche，兼作唯一 idx -> id 反查表)
+  pub build_meta: PackedBuildMeta,          // 8..12  (4 B, 17-bit 无损打包全部 8 个 BuildMeta 属性)
+  pub build_info_flags: BuildInfoFlags,     // 12..14 (2 B)
+  pub factory_meta: Option<FactoryMeta>,    // 14..15 (1 B, 声明态 side_effect_free)
+  pub source_types_bits: u8,                // 15..16 (1 B, 静态 SourceType 位图)
 }
 
-/// 统一模块本体载体（采用 `enum` 而非 `union` + 手动维护，并合并原 `normal_modules` / `other_modules` 双表）：
-/// 1. 95%+ 热路径：保留 `impl Module for NormalModule` 并直接 inline 存入 `ModuleBody::Normal(NormalModule)`，
-///    全生命周期 0 `Box<NormalModule>`、0 `Arc<dyn Module>`（后续可按需将冷字段瘦身至 `<= 248 B` 对齐 64 KB 段）；
-/// 2. <5% 外部工厂 / 插件模块（含 Seal 期 `ConcatenatedModule`）：走 `Other(ModuleRef)`（即原 `Arc<dyn Module>`），
-///    14 个外部插件 crate 与 `trait Module::build(self: Box<Self>)` 零改动；
-/// 3. 外层 `Option<ModuleBody>` 复用 enum 剩余 tag 位做 niche（`size_of::<Option<enum>> == size_of::<Option<union>>`），
-///    完全保留冻结态 0 `unsafe`、自包含 `Drop` 与 `#[derive(Debug, Allocative)]`，省掉独立 `other_modules` 表；
-/// 4. 实现 `Deref<Target = dyn Module>` + `AsRef<dyn Module>` + `as_normal(&self) -> Option<&NormalModule>`：
-///    下游查询直接返回 8 B 瘦指针 `&ModuleBody`，零 `TypeId` 快速匹配 `NormalModule`。
-#[derive(Debug)] // + #[derive(Allocative)] 开箱即用
-pub enum ModuleBody {
-  Normal(NormalModule),
-  Other(ModuleRef),
-}
+/// 瘦身后的纯强类型 `NormalModule`（rustc 实测 `size_of::<NormalModule>() == size_of::<Option<NormalModule>>() == 128 B` = 整 2 条 Cache Line，
+/// 寻址 `offset << 7`，单段 256 槽 = 32 KB = x86 8 页 / Apple 2 页 / mimalloc 32 KB 整档 0 碎片；
+/// 所有必填字段保持非空强类型，不塞外部模块，无需任何冗余 enum ModuleBody 包装）：
+/// - Line 0 (0..64 B):  id(8) + context(8) + request:Option<ThinStr>(8) + user_request:Option<ThinStr>(8)
+///                      + raw_request:Atom(8) + layer:Option<Atom>(8) + resource_data:Arc<ResourceData>(8) + match_resource:Option<Box<ResourceData>>(8)
+/// - Line 1 (64..128 B): effect:Arc<ResolvedModuleEffect>(8) + extra:OnceBox<NormalModuleExtra>(8)
+///                       + parser_and_generator:Box<dyn ParserAndGenerator>(16) + build_result:ModuleBuildResultState(16)
+///                       + cached_source_sizes:[AtomicU32; 2](8) + factory_meta:Option<FactoryMeta>(1 + 7 tail padding)
 
 /// 强类型 `NormalModule` 槽位所有权句柄（24 B，`Send + 'static + DerefMut<Target = NormalModule>`，< 80 行 unsafe，可 Miri 验证）：
-/// - 全仓 `NormalModule::new` 仅在 `normal_module_factory.rs:629` 这一处构造，收紧为 `pub(crate)` 并 100% 直接分配在 `MakeArena` 上；
-/// - 直接作为 `RunnerContext::module`（彻底删除 `Box<NormalModule>` 与冗余枚举），构建期零 `downcast`、零 enum 分支、免改 `rspack_loader_runner`；
+/// - 最新 `main`（PR #18255）由 5 个内置模块类型插件在 `create_module_class` 调用 `NormalModule::new_boxed(id, data)` 直接分配在 `MakeArena` 上；
+/// - 直接作为 `RunnerContext::module`（彻底删除 `Box<NormalModule>` 与 `ModuleBody` 枚举），构建期零 `downcast`、零 enum 分支、免改 `rspack_loader_runner`；
 /// - 正常 `finish()` 调用 `commit()` 置 `committed = true` 就地冻结（0 次 `Arc::from(Box)` 分配）；
 /// - 中途出错 / 取消 / 被 `Delegated` 或 `LazyCompilation` 替换 / `Deferred` 时 `Drop` 自动 `*slot_ptr = None`，
 ///   若仍在同一 OS 线程且为 `TlsCursor` 尾槽（`tls.next_off == off + 1`）则顺手 `tls.next_off -= 1` LIFO 回收尾槽。
 pub struct OwnedNormalSlot {
   arena: Arc<MakeArena>,
-  slot_ptr: NonNull<Option<ModuleBody>>, // 强保证指向 ModuleBody::Normal(NormalModule)
+  slot_ptr: NonNull<Option<NormalModule>>,
   idx: ModuleIdx,
   committed: bool,
 }
@@ -448,44 +443,64 @@ pub enum BoxModule {
 pub enum BuiltModule {
   /// 95%+ `NormalModule`：`build_result_mut().finish()` + `slot.commit()` 就地冻结，仅回传 `ModuleIdx`（0 分配）
   CommittedNormal(ModuleIdx),
-  /// <5% 外部工厂模块：照旧 `Arc::from(boxed)`，入图时写入 `ModuleBody::Other(module_ref)`
+  /// <5% 外部工厂模块：照旧 `Arc::from(boxed)`，入图时按需写入稀疏表 `other_modules`
   Arc(ModuleRef),
 }
 
-/// 基于统一 ModuleIdx = (seg_id << 8 | off) 坐标的冻结态 SoA 模块仓库（极简双表）：
-/// 全仓审计确认 0 处代码 `.clone()` `ModuleRef` 长期持有，此仓库即为所有冻结模块的唯一静态所有者；
-/// 段一旦交还此仓库，直到下一次 rebuild（cutout / reset）均保持只读，仅允许字段级内部可变性。
+/// 零堆分配寄存器借用句柄（由 `SegmentModuleStore::get(idx)` 按 `idx.is_normal()` 0 访存路由返回，实现 `Deref<Target = dyn Module>` + `as_normal()`）：
+#[derive(Clone, Copy)]
+pub enum ModuleBorrowed<'a> {
+  Normal(&'a NormalModule),
+  Other(&'a ModuleRef),
+}
+
+/// 基于统一 ModuleIdx 坐标的冻结态无 `enum` 三纯表模块仓库：
+/// 段一旦交还此仓库，直到下一次 rebuild（cutout / reset）均保持只读，仅允许字段级安全内部可变性。
 pub struct SegmentModuleStore {
-  /// 1. 通用热元数据（每段 16 KB，`make` 结束冻结后单遍并行投影生成，专供 Seal 高频遍历）
+  /// 1. 通用热元数据表（16 B/槽，每段 4 KB = x86 1 页，`make` 结束冻结后单遍并行投影生成，专供 Seal 高频图遍历）
   pub metas: SegmentVec<ModuleMeta>,
 
   // --- Phase A（Step 2 ~ Step 4，零破坏外部插件，先拿 80% 遍历与缓存收益）---
   pub modules: SegmentVec<ModuleRef>,
 
-  // --- Phase B（Step 5，MakeArena + TLS 游标 + OwnedNormalSlot 封装 BoxModule，彻底消除 95%+ NormalModule 的 Box/Arc 与 N-API 裸指针）---
-  // /// 2. 统一本体表（含 95%+ inline `NormalModule` 与 <5% `Other(ModuleRef)`）
-  // pub bodies: SegmentVec<ModuleBody>,
+  // --- Phase B（Step 5，去 enum ModuleBody 三纯表：借助 idx.is_normal() 零访存直接分流）---
+  // /// 2. 95%+ 热本体表：纯粹强类型 NormalModule（128 B/槽，每段 32 KB = Apple 2 页 / x86 8 页）
+  // pub normal_modules: SegmentVec<NormalModule>,
+  // /// 3. <5% 冷/合成模块稀疏表：8 B/槽，每段仅 2 KB！纯 NormalModule 段不分配（0 B）；
+  // ///    Seal 期几千个临时 ConcatenatedModule 仅在此表分配 2 KB 段（normal_modules 段为 0 B，较混装省 16 倍内存）
+  // pub other_modules: SegmentVec<ModuleRef>,
 }
 ```
 
 - **Phase A → Phase B 平滑演进**：
-  - **Phase A**：维护 `metas: SegmentVec<ModuleMeta>`（`make` 末按新增段投影生成）+ `modules: SegmentVec<ModuleRef>`；热点 Seal Pass 直读 `module_meta_by_idx(idx)`，对外 `&ModuleRef` API 与全部外部插件 100% 兼容。
-  - **Phase B**：收紧 `NormalModuleFactory`（全仓唯一 `NormalModule::new` 构造点 `normal_module_factory.rs:629`），引入 `MakeArena` + Tokio OS 线程 `TlsCursor` + `OwnedNormalSlot`：
+  - **Phase A**：维护 `metas: SegmentVec<ModuleMeta>`（`16 B` 热表，4 KB/段）+ `modules: SegmentVec<ModuleRef>`；热点 Seal Pass 直读 `module_meta_by_idx(idx)`，对外 `&ModuleRef` API 与全部外部插件 100% 兼容。
+  - **Phase B**：通过 `NormalModule::new_boxed(id, data)` 收口 5 个内置模块类型插件的 `create_module_class`（PR #18255），引入 `MakeArena`（直接持 `RawSegment<NormalModule>`）+ Tokio OS 线程 `TlsCursor` + `OwnedNormalSlot`：
     - `BoxModule` 收缩为 `{ Normal(OwnedNormalSlot), Other(Box<dyn Module>) }`；`RunnerContext::module` 直接改为 `OwnedNormalSlot`；`NormalModule::build_owned(slot, ctx)` 零拷贝进出 `RunnerContext`（`rspack_loader_runner` 与 `js_loader/context.rs:565` 零改动）；
-    - **14 个外部工厂 / 插件模块 crate 与 `trait Module::build(self: Box<Self>)` 全部 0 行改动**，继续走 `BoxModule::Other(Box<dyn Module>)` → `ModuleBody::Other(ModuleRef)`；
-    - `SegmentModuleStore` 收敛为 `metas` + `bodies` 极简双表，成为全仓唯一静态所有者，下游查询直接返回 8 B 瘦指针 `&ModuleBody`（`Deref<Target = dyn Module>`），适配 `rspack_binding_api` 与 `rspack_stats`。
+    - **14 个非 `NormalModule` 类型与 `trait Module::build(self: Box<Self>)` 全部 0 行改动**，继续走 `BoxModule::Other(Box<dyn Module>)` → `other_modules: SegmentVec<ModuleRef>`；
+    - `SegmentModuleStore` 收敛为无 `enum` 三纯表 `metas` + `normal_modules` + `other_modules`：查 `NormalModule` 直接 `normal_modules.get(idx)`，通用查询按 `idx.is_normal()` 返回寄存器借用 `ModuleBorrowed<'a>`。
+- **进入 `other_modules` 的全量路径与 14 种模块清单（源码审计）**：
+  *(注：全仓 40+ 个 `RuntimeModule` 仅存于 `compilation.runtime_modules` 与 `ChunkGraph`，从不进入 `ModuleGraph`，JS 插件在 N-API `factorize`/`createModule` 中亦恒返 `Ok(None)` 无法注入自定义 JS `Module`。)*
+  1. **专用 `ModuleFactory` 分发（Make 期，不经 `NormalModuleFactory`，8 种）**：`ContextModule`（动态目录导入）、`SelfModule`（模块自引用）、`CssModule`（`CssExtractRspackPlugin` 虚拟提取模块）、`DllModule`、`ContainerEntryModule` / `FallbackModule` / `ProvideSharedModule`（MF）、`RscEntryModule`（RSC）；
+  2. **`NormalModuleFactory` 前置拦截（Make 期，建 `NormalModule` 前短路返回，不触碰 `MakeArena`，5 种）**：`ExternalModule`（`ExternalsPlugin` `factorize`）、`RawModule`（`ResolveResult::Ignored` / `IgnorePlugin`）、`RemoteModule` / `ConsumeSharedModule`（MF `factorize`/`create_module`）、`DelegatedModule`（无 `scope` 时 `factorize`）；
+  3. **`NormalModuleFactory` 后置替换（Make 期，`nmf.hooks.module` 中替换 `*module = Other(...)`，触发 `OwnedNormalSlot::drop` 同线程 LIFO 尾槽回退，仅 2 处）**：`LazyCompilationProxyModule`（Dev 懒编译代理）、`DelegatedModule`（带 `scope` 模式）；
+  4. **Seal 期临时合成（`seg_id >= make_end_seg`，Watch `reset()` 整段释放，仅 1 种）**：`ConcatenatedModule`（`ModuleConcatenationPlugin` Scope Hoisting，生产构建数量最多，但全部集中在专属 Seal 段的 `2 KB` `other_modules` 段中，`normal_modules` 对应段 0 分配）。
+  - **14 种模块与 `NormalModule` 的字段重合度审计（为何独立放 `other_modules` 而非混入 `NormalModule`）**：
+    - **14/14 全部重合的仅 3 个 `impl_module_state!` 底座字段**（`identifier` 8 B + `factory_meta` 1 B + `build_result` 16 B = `25 B`），其中 Seal 热标量（`identifier` / `factory_meta` / `build_meta` / `build_info_flags`）已统一抽入全图共有的 `16 B` `ModuleMeta`，遍历时无需追 `other_modules` 指针；
+    - **部分出现或同名异构字段**：`layer`（仅 6/14 有，`ModuleLayer = Atom` 后同步降至 8 B）、`context`（仅 5/14 有）、`request` / `readable_identifier` / `lib_ident`（`ExternalModule` 为 `ExternalRequest` 枚举，9 种模块直接存预拼好的死 `String`，与 `NormalModule` 动态 `contextify` 不同构）；
+    - **`NormalModule` 核心业务字段重合度为 `0/14`（0%）**：`resource_data`、`match_resource`、`effect`（`loaders` / `rule_options` / `effect_indices`）、`parser_and_generator`、`raw_request`、`extra` 在全部 14 种模块中均不存在，因此用稀疏 `8 B` `ModuleRef` 表隔离最干净；
+    - **附：`ConcatenatedModule` 顺手去 `SourceSizeCache`（`-120 B`）**：`ConcatenatedModule::size()`（`concatenated_module.rs:748-759`）对子模块 `size` 求和完全不依赖 `source_type`，改为构造期预存 `cached_size: f64`（8 B）后可整文件删除全仓不再使用的 `utils/source_size_cache.rs`。
 - **`ModuleMeta` 延迟投影策略（`make` 期几乎零使用）**：
   - 核对 `crates/rspack_core/src/compilation/build_module_graph/` 全部读点，本轮新建模块在 `make` 期全程直接通过手里的 `BoxModule` 访问本体，不会回查图上的 `ModuleMeta`（`make` 期唯一查 `module_by_identifier` 的是 `cutout` 后未改动旧父模块与少量 `lazy barrel`，前者早已冻结在 `spine`，后者可缓存必要字段）；
-  - 因此 `make` 期**只维护 `bodies` 一张表**，等 `make` 结束 `Arc::try_unwrap(arena)` 将 `bodies` 冻结进 `spine` 后，在 `freeze_adjacency()` 旁单遍并行扫描本轮新增段投影生成 `metas`（2 万模块拷贝 1.2 MB，多核 `< 0.2 ms`；增量 Watch 仅投影本轮新增段，微秒级），从根源上消除双段同步与 `succeed_module` / errored `build_meta` 回填漏刷风险。
+  - 因此 `make` 期**只维护 `normal_modules` / `other_modules`**，等 `make` 结束 `Arc::try_unwrap(arena)` 冻结进 `spine` 后，在 `freeze_adjacency()` 旁单遍并行扫描本轮新增段投影生成 `16 B` `metas`（2 万模块仅 316 KB，多核 `< 0.1 ms`；增量 Watch 仅投影本轮新增段，微秒级），从根源上消除双段同步与 `succeed_module` / errored `build_meta` 回填漏刷风险。
 - **`ModuleBuildResult` 缓存边界与 SSOT 约束（绝不把 `build_result` 放入 `ModuleMeta`）**：
-  - **缓存载体完整保留**：`#[cacheable] struct ModuleBuildResult`（`crates/rspack_core/src/module.rs:106-119`）是 `ModuleBuildCache`（`module_build_cache.rs:56,72,112,127`）实际存储与复用的完整单元——内存缓存直接通过 `Arc::clone` 与 `Module` 零拷贝共享 `Arc<ModuleBuildResult>`，持久化缓存直接整块序列化/反序列化，命中时 `restore_build_result(Arc<ModuleBuildResult>)` 整体注入。既不能将 `BuildMeta` / `BuildInfo` 从 `ModuleBuildResult` 中拆离，也不能将 `build_result: ModuleBuildResultState`（16 B 堆指针）提进 `ModuleMeta`（否则既破坏 15 个 `impl Module` / 独立插件 crate 的 `self.build_result` 契约，又会把 `ModuleMeta` 撑爆 64 B / 16 KB 热段且引入堆间接跳转）。
-  - **SSOT 留 `ModuleBody`，`ModuleMeta` 仅做冻结后单向标量投影**：`build_result: ModuleBuildResultState` 原封不动保留在 `ModuleBody`（`NormalModule` 与各 `Other` struct）中作为唯一真相源，缓存层零改动。全仓所有 `build_result_mut()` / `build_info_mut()` 写入均严格发生在 `module.finish()` 之前（含 `build_module`、`module.build()`、`succeed_module` 以及 `repair/build.rs:96-99` 的 errored `build_meta` 回填），`finish()` 或缓存命中 `restore_build_result()` 后 `Arc<ModuleBuildResult>` 进入不可变态（仅剩 `assets` / `snapshot` 内部可变性）；`make` 末单遍投影时从已冻结的 `build_result` 按值提取 `build_meta`（8 B）与 `build_info_flags`（2 B）写入 `ModuleMeta`，即可让 Seal 热循环零解引用直读。
+  - **缓存载体完整保留**：`#[cacheable] struct ModuleBuildResult`（`crates/rspack_core/src/module.rs:106-119`）是 `ModuleBuildCache`（`module_build_cache.rs:56,72,112,127`）实际存储与复用的完整单元——内存缓存直接通过 `Arc::clone` 与 `Module` 零拷贝共享 `Arc<ModuleBuildResult>`，持久化缓存直接整块序列化/反序列化，命中时 `restore_build_result(Arc<ModuleBuildResult>)` 整体注入。既不能将 `BuildMeta` / `BuildInfo` 从 `ModuleBuildResult` 中拆离，也不能将 `build_result: ModuleBuildResultState`（16 B 堆指针）提进 `ModuleMeta`（否则既破坏 15 个 `impl Module` / 独立插件 crate 的 `self.build_result` 契约，又会把 `ModuleMeta` 撑爆 16 B / 4 KB 热段且引入堆间接跳转）。
+  - **SSOT 留模块本体，`ModuleMeta` 仅做冻结后单向标量投影**：`build_result: ModuleBuildResultState` 原封不动保留在 `NormalModule` 与各 `Other` struct 中作为唯一真相源，缓存层零改动。全仓所有 `build_result_mut()` / `build_info_mut()` 写入均严格发生在 `module.finish()` 之前（含 `build_module`、`module.build()`、`succeed_module` 以及 `repair/build.rs:96-99` 的 errored `build_meta` 回填），`finish()` 或缓存命中 `restore_build_result()` 后 `Arc<ModuleBuildResult>` 进入不可变态（仅剩 `assets` / `snapshot` 内部可变性）；`make` 末单遍投影时从已冻结的 `build_result` 按值提取 `PackedBuildMeta`（4 B）与 `BuildInfoFlags`（2 B）写入 `ModuleMeta`，即可让 Seal 热循环零解引用直读。
 
 ### 3.2 双态 N-API 安全封装：`ModuleBindingGuard`
 
 ```rust
 /// 构建期 JS 回调（buildModule / JS Loader / succeedModule）作用域内指向构建中模块的内部裸指针：
-/// 对 `Normal(OwnedNormalSlot)`，`MakeArena::segs[i]` 中 `Box<RawSegment>` 定址永不搬迁，零拷贝直指槽内 `ModuleBody`；
+/// 对 `Normal(OwnedNormalSlot)`，`MakeArena::segs[i]` 中 `Box<RawSegment<NormalModule>>` 定址永不搬迁，零拷贝直指槽内 `NormalModule`；
 /// 对 `Other(Box<dyn Module>)`，在回调作用域内直指堆上 `dyn Module`，全部 unsafe 封装在 `Owned` 守卫内部。
 pub(crate) struct ScopedModulePtr(NonNull<dyn Module>);
 
@@ -569,7 +584,7 @@ pub struct FrozenAdjacencyCsr {
    - `ModuleGraph::reset()` 清空 `frozen_adjacency = None`、调用 `reset_seal_segments()` 整段丢弃 `>= make_end_seg` 的临时模块，并 reset 各 overlay。
 2. **必须同步 `ModuleIdx` 与 CSR 脏标记的全部图修改入口**：
    - `add_module_graph_module`（`module_graph/mod.rs:468`）：`make` 期由 `MakeArena` + OS 线程 `TlsCursor` 分配；`seal_mode == true` 时从 Seal 段分配。
-   - `add_module`（`module_graph/mod.rs:602`）：`make` 期 `NormalModule` 只需提交 `OwnedNormalSlot`（返回 `BuiltModule::CommittedNormal(idx)`），外部工厂模块以 `BuiltModule::Arc(module_ref)` 写入 `ModuleBody::Other(module_ref)`，`ModuleMeta` 统一在 `make` 末冻结时按新增段单遍并行投影；`seal_mode == true`（`ConcatenatedModule`）同步写入 Seal 段的 `bodies`（`ModuleBody::Other(module_ref)`）与 `metas`。
+   - `add_module`（`module_graph/mod.rs:602`）：`make` 期 `NormalModule` 只需提交 `OwnedNormalSlot`（返回 `BuiltModule::CommittedNormal(idx)`），外部工厂模块以 `BuiltModule::Arc(module_ref)` 按需写入稀疏表 `other_modules`，`16 B` `ModuleMeta` 统一在 `make` 末冻结时按新增段单遍并行投影；`seal_mode == true`（`ConcatenatedModule`）同步写入 Seal 段的 `other_modules`（2 KB/段）与 `metas`（4 KB/段）。
    - `set_resolved_module`（`module_graph/mod.rs:768`）：填充 `ModuleGraphConnection::{module_idx, original_module_idx}`；冻结态下标脏。
    - `do_update_module`（`module_graph/mod.rs:1128`，`SideEffectsFlagPlugin`）：更新 `connection.module_idx`，对旧/新目标节点标 `modified_in`。
    - `move_module_connections`（`module_graph/mod.rs:512`）：更新 `original_module_idx` / `module_idx`，对 `old_module`、`new_module` 标 `modified_out` / `modified_in`。
