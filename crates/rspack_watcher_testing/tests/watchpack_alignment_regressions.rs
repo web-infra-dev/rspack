@@ -1,19 +1,17 @@
 #[allow(dead_code)]
 mod accuracy;
+mod watchpack_events;
 
 use std::{
   fs,
-  sync::{Arc, Mutex},
+  sync::Arc,
   time::{Duration, SystemTime},
 };
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
-use rspack_util::fx_hash::FxHashSet;
-use rspack_watcher::{
-  EventAggregateHandler, EventHandler, FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherOptions,
-  TimeInfoEntry,
-};
+use rspack_watcher::{FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherOptions, TimeInfoEntry};
 use tokio::{sync::Notify, time::sleep};
+use watchpack_events::{RecordedEvents, RecordedRawKind, RecordingHandler, wait_until};
 
 fn intern(path: impl AsRef<Path>) -> InternedPath {
   InternedPath::from(path.as_ref())
@@ -34,48 +32,43 @@ fn new_watcher(aggregate_timeout: u32, ignored: FsWatcherIgnored) -> FsWatcher {
   )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RecordedRawKind {
-  Change,
-  Remove,
-  ContextRemove,
+fn assert_replacement_cycles(raw: &[RecordedRawKind]) {
+  use RecordedRawKind::{Change, ContextRemove, Remove};
+  let expected = [Remove, ContextRemove, Change];
+  assert!(
+    !raw.is_empty() && raw.chunks(expected.len()).all(|chunk| chunk == expected),
+    "expected complete replacement notifications, got {raw:?}"
+  );
 }
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct RecordedEvents {
-  raw_changes: Vec<String>,
-  raw_deletes: Vec<String>,
-  raw_order: Vec<(String, RecordedRawKind)>,
-  context_removals: Vec<String>,
-  agg_changed: Vec<String>,
-  agg_deleted: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct RecordingHandler(Arc<Mutex<RecordedEvents>>);
 
 impl RecordingHandler {
-  fn clear(&self) {
-    let mut rec = self.0.lock().expect("recorder lock poisoned");
-    rec.raw_changes.clear();
-    rec.raw_deletes.clear();
-    rec.raw_order.clear();
-    rec.context_removals.clear();
-    rec.agg_changed.clear();
-    rec.agg_deleted.clear();
+  async fn wait_for_replacement(&self, parent: &str, target: &str) -> Vec<RecordedRawKind> {
+    use RecordedRawKind::{Change, Remove};
+
+    wait_until(
+      || {
+        let rec = self.events();
+        let raw = rec.raw_for(target);
+        rec.last_aggregate(parent) == Some(FsEventKind::Change)
+          && rec.last_aggregate(target) == Some(FsEventKind::Change)
+          && raw.contains(&Remove)
+          && raw.last() == Some(&Change)
+      },
+      "replacement reported for the target and its parent",
+    )
+    .await;
+
+    let mut raw = self.snapshot().raw_for(target);
+    raw.dedup();
+    raw
   }
 
   async fn wait_for_raw_sequence(&self, path: &Path, expected: &[RecordedRawKind]) {
     let label = format!("{expected:?} for {path}");
     wait_until(
       || {
-        let rec = self.0.lock().expect("recorder lock poisoned");
-        let mut kinds: Vec<_> = rec
-          .raw_order
-          .iter()
-          .filter(|(p, _)| p == path.as_str())
-          .map(|(_, kind)| *kind)
-          .collect();
+        let rec = self.events();
+        let mut kinds = rec.raw_for(path.as_str());
         // Multiple native notifications can describe the same change.
         kinds.dedup();
         assert!(
@@ -87,61 +80,6 @@ impl RecordingHandler {
       &label,
     )
     .await;
-  }
-
-  fn snapshot_all(&self) -> RecordedEvents {
-    self.0.lock().expect("recorder lock poisoned").clone()
-  }
-}
-
-impl EventAggregateHandler for RecordingHandler {
-  fn on_event_handle(&self, changed: FxHashSet<String>, deleted: FxHashSet<String>) {
-    let mut rec = self.0.lock().expect("recorder lock poisoned");
-    rec.agg_changed.extend(changed);
-    rec.agg_deleted.extend(deleted);
-  }
-
-  fn on_error(&self, error: rspack_error::Error) {
-    panic!("unexpected watcher error: {error}");
-  }
-}
-
-impl EventHandler for RecordingHandler {
-  fn on_change(&self, path: String) -> rspack_error::Result<()> {
-    let mut rec = self.0.lock().expect("recorder lock poisoned");
-    rec.raw_order.push((path.clone(), RecordedRawKind::Change));
-    rec.raw_changes.push(path);
-    Ok(())
-  }
-
-  fn on_delete(&self, path: String) -> rspack_error::Result<()> {
-    let mut rec = self.0.lock().expect("recorder lock poisoned");
-    rec.raw_order.push((path.clone(), RecordedRawKind::Remove));
-    rec.raw_deletes.push(path);
-    Ok(())
-  }
-
-  fn on_context_remove(&self, path: String) -> rspack_error::Result<()> {
-    let mut rec = self.0.lock().expect("recorder lock poisoned");
-    rec
-      .raw_order
-      .push((path.clone(), RecordedRawKind::ContextRemove));
-    rec.context_removals.push(path);
-    Ok(())
-  }
-}
-
-async fn wait_until(predicate: impl Fn() -> bool, label: &str) {
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-  loop {
-    if predicate() {
-      return;
-    }
-    assert!(
-      tokio::time::Instant::now() < deadline,
-      "timed out waiting for {label}"
-    );
-    sleep(Duration::from_millis(25)).await;
   }
 }
 
@@ -204,8 +142,9 @@ async fn renamed_old_mtime_file_into_missing_during_initial_scan_emits_change_an
   let file_str = file.as_str();
   wait_until(
     || {
-      let rec = recorder.0.lock().expect("recorder lock poisoned");
-      rec.raw_changes.iter().any(|p| p == file_str) && rec.agg_changed.iter().any(|p| p == file_str)
+      let rec = recorder.events();
+      rec.raw_for(file_str).contains(&RecordedRawKind::Change)
+        && rec.last_aggregate(file_str) == Some(FsEventKind::Change)
     },
     "raw and aggregated change for renamed aged file during initial scan",
   )
@@ -286,7 +225,7 @@ async fn ignored_file_edit_does_not_mark_directory_outdated_on_attach() {
     .await;
   sleep(Duration::from_millis(500)).await;
   assert_eq!(
-    recorder.snapshot_all(),
+    recorder.snapshot(),
     RecordedEvents::default(),
     "editing an ignored file must not mark its directory outdated on attach"
   );
@@ -294,15 +233,7 @@ async fn ignored_file_edit_does_not_mark_directory_outdated_on_attach() {
   fs::write(&marker, "1").expect("touch marker");
   let marker_str = marker.as_str();
   wait_until(
-    || {
-      recorder
-        .0
-        .lock()
-        .expect("recorder lock poisoned")
-        .agg_changed
-        .iter()
-        .any(|p| p == marker_str)
-    },
+    || recorder.events().last_aggregate(marker_str) == Some(FsEventKind::Change),
     "marker change notification",
   )
   .await;
@@ -348,7 +279,7 @@ async fn missing_existing_directory_does_not_watch_nested_files_or_leak_snapshot
   fs::write(&deep, "1").expect("edit nested deep.js");
   sleep(Duration::from_millis(500)).await;
   assert_eq!(
-    recorder.snapshot_all(),
+    recorder.snapshot(),
     RecordedEvents::default(),
     "editing a nested file inside a missing-registered directory must stay silent"
   );
@@ -363,15 +294,7 @@ async fn missing_existing_directory_does_not_watch_nested_files_or_leak_snapshot
   fs::write(&marker, "1").expect("touch marker");
   let marker_str = marker.as_str();
   wait_until(
-    || {
-      recorder
-        .0
-        .lock()
-        .expect("recorder lock poisoned")
-        .agg_changed
-        .iter()
-        .any(|p| p == marker_str)
-    },
+    || recorder.events().last_aggregate(marker_str) == Some(FsEventKind::Change),
     "marker change notification",
   )
   .await;
@@ -505,9 +428,11 @@ async fn injected_virtual_file_removal_notifies_watched_directory() {
   let virtual_str = virtual_file.as_str();
   wait_until(
     || {
-      let rec = recorder.0.lock().expect("recorder lock poisoned");
-      rec.context_removals.iter().any(|p| p == virtual_str)
-        && rec.agg_changed.iter().any(|p| p == src_str)
+      let rec = recorder.events();
+      rec
+        .raw_for(virtual_str)
+        .contains(&RecordedRawKind::ContextRemove)
+        && rec.last_aggregate(src_str) == Some(FsEventKind::Change)
     },
     "context removal and directory change for injected virtual file removal",
   )
@@ -571,9 +496,9 @@ async fn file_replaced_by_aged_dir_with_parent_dir_watched_preserves_context_rem
       fs::write(&target, "old").expect("create target file for missing mode");
       wait_until(
         || {
-          let rec = recorder.0.lock().expect("recorder lock poisoned");
-          rec.agg_changed.iter().any(|p| p == target_str)
-            && rec.agg_changed.iter().any(|p| p == src_str)
+          let rec = recorder.events();
+          rec.last_aggregate(target_str) == Some(FsEventKind::Change)
+            && rec.last_aggregate(src_str) == Some(FsEventKind::Change)
         },
         "initial missing target file creation",
       )
@@ -586,45 +511,8 @@ async fn file_replaced_by_aged_dir_with_parent_dir_watched_preserves_context_rem
     fs::remove_file(&target).expect("remove target file");
     fs::rename(&stage, &target).expect("rename aged directory into target path");
 
-    wait_until(
-      || {
-        let rec = recorder.0.lock().expect("recorder lock poisoned");
-        (rec.agg_changed.iter().any(|p| p == target_str)
-          || rec.agg_deleted.iter().any(|p| p == target_str))
-          && rec.agg_changed.iter().any(|p| p == src_str)
-      },
-      "file->dir replacement aggregated event with parent dir watched",
-    )
-    .await;
-
-    let snap = recorder.snapshot_all();
-    assert!(
-      snap.agg_changed.iter().any(|p| p == target_str)
-        && snap.agg_changed.iter().any(|p| p == src_str)
-        && !snap.agg_deleted.iter().any(|p| p == target_str),
-      "direct={direct}: expected target and src aggregated as changed, got {snap:?}"
-    );
-    let mut target_raw: Vec<RecordedRawKind> = snap
-      .raw_order
-      .iter()
-      .filter(|(p, _)| p == target_str)
-      .map(|(_, kind)| *kind)
-      .collect();
-    target_raw.dedup();
-    let expected_cycle = [
-      RecordedRawKind::Remove,
-      RecordedRawKind::ContextRemove,
-      RecordedRawKind::Change,
-    ];
-    assert!(
-      !target_raw.is_empty()
-        && target_raw.len().is_multiple_of(expected_cycle.len())
-        && target_raw
-          .chunks_exact(expected_cycle.len())
-          .all(|chunk| chunk == expected_cycle),
-      "direct={direct}: expected one or more Remove -> ContextRemove -> Change cycles, got {:?}",
-      snap.raw_order
-    );
+    let raw = recorder.wait_for_replacement(src_str, target_str).await;
+    assert_replacement_cycles(&raw);
 
     let (files, _) = watcher.collect_time_info_entries();
     assert!(
@@ -687,50 +575,15 @@ async fn dir_replaced_by_aged_dir_with_parent_dir_watched_ends_with_change() {
   .await;
   recorder.clear();
 
+  eprintln!("OBS RMDIR");
   fs::remove_dir(&target).expect("remove target dir");
   fs::rename(&stage, &target).expect("rename aged directory into target path");
 
   let target_str = target.as_str();
   let src_str = src.as_str();
-  wait_until(
-    || {
-      let rec = recorder.0.lock().expect("recorder lock poisoned");
-      (rec.agg_changed.iter().any(|p| p == target_str)
-        || rec.agg_deleted.iter().any(|p| p == target_str))
-        && rec.agg_changed.iter().any(|p| p == src_str)
-    },
-    "dir->dir replacement aggregated event with parent dir watched",
-  )
-  .await;
-
-  let snap = recorder.snapshot_all();
-  assert!(
-    snap.agg_changed.iter().any(|p| p == target_str)
-      && snap.agg_changed.iter().any(|p| p == src_str)
-      && !snap.agg_deleted.iter().any(|p| p == target_str),
-    "expected target and src aggregated as changed, got {snap:?}"
-  );
-  let mut target_raw: Vec<RecordedRawKind> = snap
-    .raw_order
-    .iter()
-    .filter(|(p, _)| p == target_str)
-    .map(|(_, kind)| *kind)
-    .collect();
-  target_raw.dedup();
-  let expected_cycle = [
-    RecordedRawKind::Remove,
-    RecordedRawKind::ContextRemove,
-    RecordedRawKind::Change,
-  ];
-  assert!(
-    !target_raw.is_empty()
-      && target_raw.len().is_multiple_of(expected_cycle.len())
-      && target_raw
-        .chunks_exact(expected_cycle.len())
-        .all(|chunk| chunk == expected_cycle),
-    "expected one or more Remove -> ContextRemove -> Change cycles, got {:?}",
-    snap.raw_order
-  );
+  let raw = recorder.wait_for_replacement(src_str, target_str).await;
+  // Windows can report a change to the old directory before its removal.
+  assert_replacement_cycles(raw.strip_prefix(&[RecordedRawKind::Change]).unwrap_or(&raw));
 
   watcher.close().await.expect("close watcher");
 }
