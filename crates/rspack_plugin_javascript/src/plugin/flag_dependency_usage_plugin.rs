@@ -300,12 +300,18 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       if let Some(referenced_exports) = referenced_exports_result {
         // An active import() must evaluate its target even when no exports are
         // read and package metadata declares the target side-effect-free.
+        // The same goes for a namespace that is only read by an empty pattern,
+        // and for `exports.x = require("./m")`, which still requires `./m`
+        // when none of its exports is read.
         let force_evaluation = matches!(
           dep.dependency_type(),
           DependencyType::DynamicImport
             | DependencyType::DynamicImportEager
             | DependencyType::DynamicImportWeak
             | DependencyType::ContextElement(ContextTypePrefix::Import)
+            | DependencyType::EsmImportSpecifier
+            | DependencyType::EsmExportImportedSpecifier
+            | DependencyType::CjsExportRequire
         );
         match map.entry(module_id) {
           Entry::Occupied(mut occ) => {
@@ -334,7 +340,10 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
           .collect(),
         ProcessModuleReferencedExports::ExtendRef(extend_ref) => extend_ref,
       };
-      if exports.iter().any(|export| export.name.len() > 1) {
+      if exports
+        .iter()
+        .any(|export| export.name.len() > 1 || export.only_properties())
+      {
         nested.push((
           runtime.clone(),
           force_side_effects,
@@ -428,6 +437,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         let can_mangle = used_export_info.can_mangle();
         let can_inline = used_export_info.can_inline();
         let ns_access = used_export_info.ns_access();
+        let only_properties = used_export_info.only_properties();
         let used_exports = used_export_info.name;
         if used_exports.is_empty() {
           let flag = mgm_exports_info
@@ -474,8 +484,9 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
             //   [ns, default, x] -> next = 2, continue with `x`
             //   [ns, default]    -> next = 2 == len, `ns` is used as a whole
             // - for any other export `next` is `i + 1`.
+            // With `only_properties` the export at the end isn't used as a whole either.
             let next = len - export_info.strip_self_default(&used_exports[i + 1..]).len();
-            if next < len
+            if (next < len || only_properties)
               && let Some(nested_info) = export_info.exports_info()
             {
               let changed_flag = export_info.set_used_conditionally(

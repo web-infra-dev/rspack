@@ -50,7 +50,8 @@ pub use static_exports_dependency::{StaticExportsDependency, StaticExportsSpec};
 use crate::{
   ConnectionState, EvaluatedInlinableValue, ExportProvided, ExportsInfoArtifact, ExportsInfoData,
   ExportsType, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier,
-  ReferencedExport, RuntimeSpec, SideEffectsStateArtifact, create_exports_object_referenced,
+  ReferencedExport, RuntimeSpec, SideEffectsStateArtifact, could_be_thenable,
+  create_exports_object_referenced,
 };
 
 #[derive(Debug, Default)]
@@ -69,6 +70,8 @@ pub struct ExportSpec {
   /// exports object of that module itself.
   pub default_points_to_self: Option<bool>,
   pub this_free: Option<bool>,
+  /// The value of the export is known not to be callable.
+  pub non_callable: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -102,6 +105,7 @@ pub enum ExportsOfExportsSpec {
     name: Atom,
     inlinable: Option<EvaluatedInlinableValue>,
     this_free: bool,
+    non_callable: bool,
   },
 }
 
@@ -352,20 +356,16 @@ pub fn should_reference_call_receiver(
 /// A fulfilled import promise observes a namespace's `then` export, even when
 /// the import result is destructured into an empty pattern. A callable `then`
 /// also receives the namespace as its receiver, so keep it intact unless the
-/// export is known to be absent.
+/// export is known to be absent or not callable.
 pub fn create_dynamic_import_referenced_exports(
   referenced_specifiers: &[ReferencedSpecifier],
   exports_type: ExportsType,
+  module_graph: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
   exports_info: &ExportsInfoData,
 ) -> Vec<ReferencedExport> {
   if referenced_specifiers.is_empty()
-    && !matches!(
-      exports_info
-        .get_read_only_export_info(&Atom::from("then"))
-        .provided(),
-      Some(ExportProvided::NotProvided)
-    )
+    && could_be_thenable(exports_info, &[], module_graph, exports_info_artifact)
   {
     return create_exports_object_referenced();
   }

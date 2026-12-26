@@ -1,19 +1,20 @@
 use std::sync::{Arc, RwLock};
 
+use rspack_collections::IdentifierSet;
 use rspack_core::{
   ChunkUkey, Compilation, CompilationAdditionalTreeRuntimeRequirements,
   CompilationDependencyReferencedExports, CompilationOptimizeDependencies,
-  CompilationProcessAssets, Dependency, DependencyId, DependencyType, ExportsInfoArtifact, Module,
-  ModuleGraph, ModuleType, Plugin, ReferencedExport, RuntimeGlobals, RuntimeModule,
+  CompilationProcessAssets, DependencyId, DependencyType, ExportsInfoArtifact, Module, ModuleGraph,
+  ModuleType, Plugin, ProvidedExports, ReferencedExport, RuntimeGlobals, RuntimeModule,
   RuntimeModuleExt, RuntimeSpec, SideEffectsOptimizeArtifact,
   build_module_graph::BuildModuleGraphArtifact,
-  module_declared_side_effect_free,
+  is_exports_object_referenced, module_declared_side_effect_free,
   rspack_sources::{RawStringSource, SourceExt, SourceValue},
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
-use rspack_plugin_javascript::dependency::{ESMImportSpecifierDependency, ImportDependency};
+use rspack_plugin_javascript::dependency::ESMImportSpecifierDependency;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
@@ -168,6 +169,8 @@ pub struct SharedUsedExportsOptimizerPlugin {
   prefix_request_map: Vec<(RequestMatchKey, Vec<SharedIdentity>)>,
   expanded_shared_map: Arc<RwLock<FxHashMap<SharedIdentity, SharedEntryData>>>,
   shared_referenced_exports: Arc<RwLock<FxHashMap<SharedIdentity, FxHashSet<String>>>>,
+  /// Shared modules whose whole exports object is referenced somewhere.
+  fully_referenced_shared: Arc<RwLock<FxHashSet<SharedIdentity>>>,
   inject_tree_shaking_used_exports: bool,
   stats_file_name: Option<String>,
   manifest_file_name: Option<String>,
@@ -230,6 +233,7 @@ impl SharedUsedExportsOptimizerPlugin {
       prefix_request_map,
       Default::default(),
       shared_referenced_exports,
+      Default::default(),
       inject_tree_shaking_used_exports,
       options.stats_file_name,
       options.manifest_file_name,
@@ -267,6 +271,22 @@ async fn optimize_dependencies(
 ) -> Result<Option<bool>> {
   let module_graph = build_module_graph_artifact.get_module_graph();
   self.apply_custom_exports();
+  let fully_referenced_shared = self
+    .fully_referenced_shared
+    .read()
+    .expect("lock poisoned")
+    .clone();
+  // Another share key can provide the same module.
+  let fully_referenced_modules = module_graph
+    .modules()
+    .filter(|(_, module)| {
+      shared_identity_from_module(module.as_ref())
+        .is_some_and(|identity| fully_referenced_shared.contains(&identity))
+    })
+    .flat_map(|(_, module)| shared_dependency_ids(module.as_ref()))
+    .filter_map(|id| module_graph.module_identifier_by_dependency_id(id))
+    .copied()
+    .collect::<IdentifierSet>();
   let mut exports_info_reset = false;
   for (_, module) in module_graph.modules() {
     let Some(shared_identity) = shared_identity_from_module(module.as_ref()) else {
@@ -315,6 +335,26 @@ async fn optimize_dependencies(
         && let Some(set) = shared_referenced_exports.get_mut(&shared_identity)
       {
         set.clear();
+      }
+      continue;
+    }
+
+    // The names recorded next to a reference to the whole exports object don't
+    // narrow it: every export is used.
+    if fully_referenced_modules.contains(real_shared_identifier) {
+      if fully_referenced_shared.contains(&shared_identity)
+        && let Ok(mut shared_referenced_exports) = self.shared_referenced_exports.write()
+        && let Some(set) = shared_referenced_exports.get_mut(&shared_identity)
+      {
+        match exports_info_artifact
+          .get_exports_info_data(real_shared_identifier)
+          .get_provided_exports()
+        {
+          ProvidedExports::ProvidedNames(names) => {
+            set.extend(names.iter().map(|name| name.to_string()));
+          }
+          _ => set.clear(),
+        }
       }
       continue;
     }
@@ -486,47 +526,39 @@ fn dependency_referenced_exports(
     return Ok(());
   }
   let mut final_exports = exports.clone();
-
-  // If it's an import dependency and referenced exports indicate "exports object referenced",
-  // clear any recorded shared referenced exports for this share key and stop here.
-  let is_exports_object = matches!(final_exports.as_slice(), [export] if export.name.is_empty());
-  if dependency
-    .as_any()
-    .downcast_ref::<ImportDependency>()
-    .is_some()
-    && is_exports_object
-  {
-    let mut shared_referenced_exports = self
-      .shared_referenced_exports
-      .write()
-      .expect("lock poisoned");
-    for shared_identity in &shared_identities {
-      shared_referenced_exports.remove(shared_identity);
-    }
-    return Ok(());
-  }
-  if (final_exports.is_empty() || is_exports_object)
-    && dependency.dependency_type() == &DependencyType::EsmImportSpecifier
+  let mut fully_referenced = exports.iter().any(|export| export.name.is_empty());
+  if (exports.is_empty() || is_exports_object_referenced(exports))
     && let Some(esm_dep) = dependency
       .as_any()
       .downcast_ref::<ESMImportSpecifierDependency>()
   {
-    let ids: &[Atom] = esm_dep.get_ids(module_graph);
-    if ids.is_empty() {
-      return Ok(());
-    }
-    if let Some(first) = ids.first()
-      && *first == "default"
+    let ids = esm_dep.get_ids(module_graph);
+    final_exports = esm_dep.get_referenced_exports_in_destructuring(Some(ids));
+    // `default` can be the exports object of a CommonJS module, so `lib.a` only
+    // references `a`, and `const {} = lib` none of its exports.
+    if ids.first().is_some_and(|id| id == "default")
+      && !esm_dep.is_awaited()
+      && final_exports
+        .iter()
+        .all(|export| export.name.len() > 1 || export.only_properties())
     {
-      final_exports = esm_dep.get_referenced_exports_in_destructuring(Some(ids));
-    } else {
-      final_exports = esm_dep.get_referenced_exports(
-        module_graph,
-        &compilation.module_graph_cache_artifact,
-        &compilation.exports_info_artifact,
-        _runtime,
-      );
+      fully_referenced = false;
     }
+  }
+  // The modules that provide a shared module always reference all of it.
+  if fully_referenced
+    && !matches!(
+      dependency.dependency_type(),
+      DependencyType::ConsumeSharedFallback
+        | DependencyType::ProvideModuleForShared
+        | DependencyType::ShareContainerFallback
+    )
+  {
+    self
+      .fully_referenced_shared
+      .write()
+      .expect("lock poisoned")
+      .extend(shared_identities.iter().cloned());
   }
 
   let mut shared_referenced_exports = self

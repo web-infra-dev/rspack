@@ -924,7 +924,7 @@ impl EsmLibraryPlugin {
 
             if let Some(UsedNameItem::Str(used_name)) = export_info.get_used_name(None, None) {
               let Some(mut binding) = self.get_binding(
-                None,
+                Some(*module_info_id),
                 &mut binding_resolver,
                 module_info_id,
                 vec![export_info.name().cloned().unwrap_or("".into())],

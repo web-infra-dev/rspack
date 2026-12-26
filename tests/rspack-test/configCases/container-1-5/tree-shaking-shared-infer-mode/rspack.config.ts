@@ -70,6 +70,38 @@ export default defineConfig({
             mode: 'runtime-infer',
           },
         },
+        'ui-lib-cjs': {
+          requiredVersion: '*',
+          treeShaking: {
+            mode: 'runtime-infer',
+          },
+        },
+        'ui-lib-awaited-cjs': {
+          requiredVersion: '*',
+          treeShaking: {
+            mode: 'runtime-infer',
+          },
+        },
+        'ui-lib-awaited-namespace': {
+          requiredVersion: '*',
+          treeShaking: {
+            mode: 'runtime-infer',
+          },
+        },
+        'ui-lib-whole-namespace': {
+          requiredVersion: '*',
+          treeShaking: {
+            mode: 'runtime-infer',
+          },
+        },
+        'ui-lib-whole-namespace-alias': {
+          import: 'ui-lib-whole-namespace',
+          version: '1.0.0',
+          requiredVersion: '*',
+          treeShaking: {
+            mode: 'runtime-infer',
+          },
+        },
       },
     }),
   ],

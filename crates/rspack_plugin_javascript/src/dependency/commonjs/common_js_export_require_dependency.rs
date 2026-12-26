@@ -383,8 +383,8 @@ impl Dependency for CommonJsExportRequireDependency {
 
     referenced_exports
       .into_iter()
-      .map(|name| {
-        ReferencedExport::from(name)
+      .map(|export| {
+        export
           // `module.exports = require("./m")` can't be mangled
           .with_can_mangle(!self.is_all_exported_by_module_exports())
           .with_can_inline(false)

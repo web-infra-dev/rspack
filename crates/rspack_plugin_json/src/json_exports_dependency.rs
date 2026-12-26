@@ -95,6 +95,7 @@ fn get_exports_from_data(
           name: k.into(),
           can_mangle: Some(true),
           exports: get_exports_from_data(v, exports_depth, cur_depth + 1),
+          non_callable: Some(true),
           ..Default::default()
         })
       })
@@ -113,6 +114,7 @@ fn get_exports_from_data(
             name: i_str.into(),
             can_mangle: Some(true),
             exports: get_exports_from_data(item, exports_depth, cur_depth + 1),
+            non_callable: Some(true),
             ..Default::default()
           })
         })

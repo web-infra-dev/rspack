@@ -7,8 +7,8 @@ use rspack_core::{
 };
 use rspack_util::{SpanExt, concat_string, ryu_js, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
-  CommentKind, ExportDefaultDeclarationKind, ExportDefaultDeclarationKindData, ExprData, GetSpan,
-  Span,
+  CommentKind, DeclData, ExportDefaultDeclarationKind, ExportDefaultDeclarationKindData, ExprData,
+  GetSpan, Span, StmtData, VariableKind,
 };
 
 use super::{
@@ -50,6 +50,40 @@ fn to_inlinable_export(value: &EvaluatedConstValue) -> Option<EvaluatedInlinable
     EvaluatedConstValue::String(string) => (string.len() <= EvaluatedInlinableValue::SHORT_SIZE)
       .then(|| EvaluatedInlinableValue::new_string(Atom::from(string.as_ref()))),
   }
+}
+
+/// Whether `name` is a top-level `const` with a value that can't be called, such
+/// as a literal, an array or an object.
+fn is_non_callable_const(parser: &mut JavascriptParser, name: &Atom) -> bool {
+  let ast = parser.ast.ast;
+  let init = ast
+    .nodes(parser.ast.program.body(ast))
+    .filter_map(|statement| match ast.stmt_data(statement) {
+      StmtData::Declaration(declaration) => Some(declaration),
+      StmtData::ExportNamedDeclaration(export) => export.declaration(ast),
+      _ => None,
+    })
+    .filter_map(|declaration| match ast.decl_data(declaration) {
+      DeclData::VariableDeclaration(variable) if variable.kind(ast) == VariableKind::Const => {
+        Some(variable)
+      }
+      _ => None,
+    })
+    .flat_map(|variable| ast.nodes(variable.declarators(ast)))
+    .find(|declarator| {
+      declarator
+        .id(ast)
+        .as_binding_identifier(ast)
+        .is_some_and(|id| name == ast.get_utf8(id.name(ast)))
+    })
+    .and_then(|declarator| declarator.init(ast));
+  init.is_some_and(|init| {
+    init.as_object_expression(ast).is_some()
+      || parser
+        .evaluate_expression(init)
+        .is_primitive_type()
+        .is_some()
+  })
 }
 
 fn create_default_exported_namespace_dependency(
@@ -215,6 +249,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         .and_then(|info| info.exported_enums.get(local_id).cloned());
       let variable = CompatibilityPlugin::update_nested_binding_declaration(parser, local_id);
       let this_free = local_export_this_free(parser, local_id);
+      // Only an export named `then` is called implicitly.
+      let non_callable = export_name == "then" && is_non_callable_const(parser, local_id);
 
       let range = DependencyRange::from(statement_span);
       let loc = parser.to_dependency_location(range);
@@ -228,6 +264,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         inlinable,
         enum_value,
         this_free,
+        non_callable,
         loc,
       ))
     };

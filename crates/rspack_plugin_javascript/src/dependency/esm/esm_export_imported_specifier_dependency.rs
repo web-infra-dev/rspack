@@ -1528,9 +1528,6 @@ impl Dependency for ESMExportImportedSpecifierDependency {
           &mut Default::default(),
         );
         referenced_exports
-          .into_iter()
-          .map(ReferencedExport::from)
-          .collect::<Vec<_>>()
       }
       ExportMode::NormalReexport(mode) => {
         let mut referenced_exports = vec![];
@@ -1548,9 +1545,6 @@ impl Dependency for ESMExportImportedSpecifierDependency {
           );
         }
         referenced_exports
-          .into_iter()
-          .map(ReferencedExport::from)
-          .collect::<Vec<_>>()
       }
     }
   }
