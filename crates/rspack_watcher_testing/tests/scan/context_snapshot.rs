@@ -400,3 +400,75 @@ async fn rewatch_skips_cached_directory_replaced_by_an_ignored_symlink() {
     fs::remove_file(&child).expect("remove symlink");
   }
 }
+
+#[tokio::test]
+async fn replayed_child_attach_does_not_leave_a_subscription_after_unwatch() {
+  let (_temp, ctx) = fixture();
+  let child = ctx.join("child");
+  fs::create_dir(&child).expect("create child");
+  for follow_symlinks in [false, true] {
+    let harness = ScanHarness::new(FsWatcherIgnored::None, follow_symlinks);
+    for _ in 0..2 {
+      let delta = harness
+        .update(
+          Default::default(),
+          (vec![intern(&ctx)], vec![]),
+          Default::default(),
+          SystemTime::now(),
+        )
+        .await
+        .expect("watch context");
+      harness
+        .scan_directory_tree(delta.dirs_to_scan, true, None)
+        .await;
+      let state = harness
+        .directory_state(&intern(&child))
+        .expect("attached child");
+      assert_eq!(state.parent_context, Some(intern(&ctx)));
+      harness.replay_plain_child_attach(&intern(&child));
+      harness
+        .update(
+          Default::default(),
+          (vec![], vec![intern(&ctx)]),
+          Default::default(),
+          SystemTime::now(),
+        )
+        .await
+        .expect("unwatch context");
+      assert_eq!(harness.watcher_counts(), (0, (0, 0)));
+    }
+  }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stale_plain_child_attach_cannot_override_a_directory_symlink() {
+  let (_temp, ctx) = fixture();
+  let child = ctx.join("child");
+  fs::create_dir(&child).expect("create child");
+  let harness = ScanHarness::new(FsWatcherIgnored::None, true);
+  let delta = harness
+    .update(
+      Default::default(),
+      (vec![intern(&ctx)], vec![]),
+      Default::default(),
+      SystemTime::now(),
+    )
+    .await
+    .expect("watch context");
+  harness
+    .scan_directory_tree(delta.dirs_to_scan, true, None)
+    .await;
+
+  fs::remove_dir(&child).expect("remove child");
+  link_outside(&ctx, &["child"]);
+  harness.scan_directory(&intern(&ctx), false).await;
+  assert!(harness.directory_state(&intern(&child)).is_none());
+  harness.replay_plain_child_attach(&intern(&child));
+  assert!(harness.directory_state(&intern(&child)).is_none());
+
+  fs::remove_file(&child).expect("remove link");
+  fs::create_dir(&child).expect("restore directory");
+  let (_, children) = harness.scan_directory(&intern(&ctx), false).await;
+  assert_eq!(children, [intern(&child)]);
+}
