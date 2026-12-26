@@ -332,16 +332,37 @@ pub trait RuntimeModule:
     Ok(None)
   }
 
-  async fn generate_with_custom(
-    &self,
-    context: &RuntimeModuleGenerateContext<'_>,
-  ) -> rspack_error::Result<String> {
-    if let Some(custom_source) = self.get_custom_source() {
-      Ok(custom_source)
-    } else {
-      self.generate(context).await
+  // Match async_trait's lifetime bounds so existing overrides remain compatible.
+  fn generate_with_custom<'m: 'f, 'ctx: 'f, 'data: 'f, 'f>(
+    &'m self,
+    context: &'ctx RuntimeModuleGenerateContext<'data>,
+  ) -> BoxFuture<'f, Result<String>>
+  where
+    Self: 'f,
+  {
+    fn copy_source(source: &str) -> BoxFuture<'_, Result<String>> {
+      Box::pin(async move { Ok(source.to_owned()) })
     }
+
+    if let Some(common) = self.runtime_module_common() {
+      // The shared borrow keeps the override stable. Forward the already boxed
+      // generator, or defer copying the override until the first poll.
+      return match &common.custom_source {
+        Some(source) => copy_source(source),
+        None => self.generate(context),
+      };
+    }
+
+    // Handwritten implementations may compute the override in their getter.
+    Box::pin(async move {
+      if let Some(source) = self.get_custom_source() {
+        Ok(source)
+      } else {
+        self.generate(context).await
+      }
+    })
   }
+
   fn runtime_requirements(&self, _compilation: &Compilation) -> RuntimeModuleRuntimeRequirements {
     Default::default()
   }
@@ -368,6 +389,11 @@ pub trait NamedRuntimeModule {
 }
 
 pub trait CustomSourceRuntimeModule {
+  #[doc(hidden)]
+  fn runtime_module_common(&self) -> Option<&RuntimeModuleCommon> {
+    None
+  }
+
   fn set_custom_source(&mut self, source: String);
   fn get_custom_source(&self) -> Option<String>;
   fn get_constructor_name(&self) -> String;
