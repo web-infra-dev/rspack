@@ -1,0 +1,6 @@
+@import "./leaf.css" layer(theme) supports(display: grid) print;
+@import "./anon.css" layer;
+
+.entry {
+  color: black;
+}

@@ -1,0 +1,9 @@
+@import "./cond-a.module.css" print;
+@import "./cond-b.module.css" print;
+@import "./cond-a.module.css" layer(theme) supports(display: grid) screen;
+@import "./cond-a.module.css" layer;
+@import "./cond-b.module.css" layer;
+
+.conditional {
+  color: black;
+}

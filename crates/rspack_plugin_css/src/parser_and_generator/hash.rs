@@ -7,7 +7,9 @@ use rspack_intern::Atom;
 use crate::{
   css_exports::{css_export_name, find_export},
   dependency::{CssIcssImportDependency, CssImportDependency},
-  parser_and_generator::walker::{CssExportRequirements, CssModuleGraphSink, CssModuleGraphWalker},
+  parser_and_generator::walker::{
+    CssExportRequirements, CssModuleGraphSink, CssModuleGraphWalker, unwrap_concatenated_module,
+  },
   utils::css_module_export_type,
 };
 
@@ -57,6 +59,9 @@ impl<'g> CssModuleGraphSink<'g> for CssHashSink<'_> {
   type State = ();
 
   fn visit_module(&mut self, module: &dyn Module) -> bool {
+    let Some(module) = unwrap_concatenated_module(self.compilation, module) else {
+      return false;
+    };
     let identifier = module.identifier();
     if !self.visited.insert(identifier) {
       return false;

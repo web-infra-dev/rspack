@@ -1,0 +1,10 @@
+.leaf {
+  color: orange;
+}
+.x {
+  color: red;
+  background-image: url("assets/icon.svg");
+}
+.composedOnly {
+  color: teal;
+}

@@ -1,0 +1,5 @@
+.x {
+  composes: leaf from "./leaf.module.css";
+  color: red;
+  background-image: url("./icon.svg");
+}

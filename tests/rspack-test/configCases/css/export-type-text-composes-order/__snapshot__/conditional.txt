@@ -1,0 +1,78 @@
+@media print{
+@media (min-width: 600px){
+.leaf {
+  color: orange;
+}
+
+}
+
+.shared {
+  color: coral;
+}
+.condA {
+  color: crimson;
+}
+
+}@media print{
+.condB {
+  color: darkred;
+}
+
+}@media screen{
+@supports (display: grid) {
+@layer theme {
+@media (min-width: 600px){
+.leaf {
+  color: orange;
+}
+
+}
+
+.shared {
+  color: coral;
+}
+.condA {
+  color: crimson;
+}
+
+}
+}
+}@layer {
+@media (min-width: 600px){
+.leaf {
+  color: orange;
+}
+
+}
+
+.shared {
+  color: coral;
+}
+.condA {
+  color: crimson;
+}
+
+}@layer {
+@media (min-width: 600px){
+.leaf {
+  color: orange;
+}
+
+}
+
+.shared {
+  color: coral;
+}
+.condB {
+  color: darkred;
+}
+
+}
+
+
+
+
+
+.conditional {
+  color: black;
+}

@@ -1,7 +1,7 @@
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  Compilation, CssExportType, DependenciesBlock, Dependency, DependencyId, DependencyType, Module,
-  ModuleIdentifier, sort_by_source_order,
+  Compilation, ConcatenatedModule, CssExportType, DependenciesBlock, Dependency, DependencyId,
+  DependencyType, Module, ModuleIdentifier, sort_by_source_order,
 };
 use rspack_error::Result;
 use rustc_hash::FxHashSet;
@@ -12,6 +12,26 @@ use crate::{
     CssExportKind, CssIcssExportDependency, CssIcssImportDependency, CssImportDependency,
   },
 };
+
+pub(super) fn unwrap_concatenated_module<'g>(
+  compilation: &'g Compilation,
+  module: &'g dyn Module,
+) -> Option<&'g dyn Module> {
+  if let Some(concatenated) = module.downcast_ref::<ConcatenatedModule>() {
+    compilation
+      .get_module_graph()
+      .module_by_identifier(&concatenated.get_root())
+      .map(AsRef::as_ref)
+  } else {
+    Some(module)
+  }
+}
+
+fn canonical_module_identifier(module: &dyn Module) -> ModuleIdentifier {
+  module
+    .downcast_ref::<ConcatenatedModule>()
+    .map_or_else(|| module.identifier(), ConcatenatedModule::get_root)
+}
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct CssExportRequirements {
@@ -130,6 +150,12 @@ impl<'g> CssModuleGraphWalker<'g> {
     self.active_imports.contains(identifier)
   }
 
+  pub(super) fn unwrap_concatenated_module(
+    &self,
+    module: &'g dyn Module,
+  ) -> Option<&'g dyn Module> {
+    unwrap_concatenated_module(self.compilation, module)
+  }
   /// Visit source imports in source order (respecting topological `composes`
   /// order when present). The sink controls global dedup and whether an import
   /// is embedded; recursively embedded CSS includes its own source imports
@@ -140,7 +166,7 @@ impl<'g> CssModuleGraphWalker<'g> {
     module: &dyn Module,
     include_import_sources: bool,
   ) -> Result<()> {
-    let root = module.identifier();
+    let root = canonical_module_identifier(module);
     if !self.active_imports.insert(root) {
       return Ok(());
     }
@@ -155,6 +181,9 @@ impl<'g> CssModuleGraphWalker<'g> {
     module: &dyn Module,
     include_import_sources: bool,
   ) -> Result<()> {
+    let Some(module) = unwrap_concatenated_module(self.compilation, module) else {
+      return Ok(());
+    };
     let dependencies = sort_by_source_order(
       module
         .get_dependencies()
@@ -190,7 +219,7 @@ impl<'g> CssModuleGraphWalker<'g> {
           let Some((dependency, module)) = self.find_css_import(dependency.id()) else {
             continue;
           };
-          let identifier = module.identifier();
+          let identifier = canonical_module_identifier(module);
           if !self.active_imports.insert(identifier) {
             continue;
           }
