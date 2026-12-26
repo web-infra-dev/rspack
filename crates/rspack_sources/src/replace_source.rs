@@ -647,6 +647,18 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
     on_source: crate::helpers::OnSource<'_>,
     on_name: crate::helpers::OnName<'_>,
   ) -> crate::helpers::GeneratedInfo {
+    // Keep the non-final stream even without edits. It skips zero-length spans at
+    // duplicate generated positions, so CachedSource gets the same map in either read order.
+    let inner_options = MapOptions {
+      columns: options.columns,
+      final_source: false,
+    };
+    if self.replacements.is_empty() {
+      return self
+        .chunks
+        .stream(&inner_options, on_chunk, on_source, on_name);
+    }
+
     let on_name = RefCell::new(on_name);
     let repls = &self.replacements;
     let mut pos: u32 = 0;
@@ -708,10 +720,7 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
       };
 
     let result = self.chunks.stream(
-      &MapOptions {
-        columns: options.columns,
-        final_source: false,
-      },
+      &inner_options,
       &mut |chunk, mut mapping| {
         // SAFETY: final_source is false in ReplaceSource
         let chunk = chunk.unwrap();

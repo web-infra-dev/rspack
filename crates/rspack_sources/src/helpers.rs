@@ -729,40 +729,76 @@ fn stream_chunks_of_source_map_final<'chunk, 'source>(
   for (i, name) in source_map.names().iter().enumerate() {
     on_name(i as u32, name);
   }
+  let name_count = source_map.names().len();
   let mut mapping_active_line = 0;
-  let on_mapping = |mapping: Mapping| {
-    if mapping.generated_line >= result.generated_line
-      && (mapping.generated_column >= result.generated_column
-        || mapping.generated_line > result.generated_line)
-    {
-      return;
-    }
-    if let Some(original) = mapping.original {
-      on_chunk(
-        None,
-        Mapping {
-          generated_line: mapping.generated_line,
-          generated_column: mapping.generated_column,
-          original: Some(original),
-        },
-      );
-      mapping_active_line = mapping.generated_line;
-    } else if mapping_active_line == mapping.generated_line {
-      on_chunk(
-        None,
-        Mapping {
-          generated_line: mapping.generated_line,
-          generated_column: mapping.generated_column,
-          original: None,
-        },
-      );
-    }
-  };
-  source_map.decoded_mappings().for_each(on_mapping);
+  // Branch outside the decode loop so maps without names keep the hot loop free of name checks.
+  if name_count == 0 {
+    source_map.decoded_mappings().for_each(|mut mapping| {
+      if mapping.generated_line >= result.generated_line
+        && (mapping.generated_column >= result.generated_column
+          || mapping.generated_line > result.generated_line)
+      {
+        return;
+      }
+      if let Some(mut original) = mapping.original {
+        original.name_index = None;
+        on_chunk(
+          None,
+          Mapping {
+            generated_line: mapping.generated_line,
+            generated_column: mapping.generated_column,
+            original: Some(original),
+          },
+        );
+        mapping_active_line = mapping.generated_line;
+      } else if mapping_active_line == mapping.generated_line {
+        mapping.original = None;
+        on_chunk(None, mapping);
+      }
+    });
+  } else {
+    source_map.decoded_mappings().for_each(|mut mapping| {
+      if mapping.generated_line >= result.generated_line
+        && (mapping.generated_column >= result.generated_column
+          || mapping.generated_line > result.generated_line)
+      {
+        return;
+      }
+      if let Some(mut original) = mapping.original {
+        if let Some(idx) = original.name_index
+          && idx as usize >= name_count
+        {
+          original.name_index = None;
+        }
+        on_chunk(
+          None,
+          Mapping {
+            generated_line: mapping.generated_line,
+            generated_column: mapping.generated_column,
+            original: Some(original),
+          },
+        );
+        mapping_active_line = mapping.generated_line;
+      } else if mapping_active_line == mapping.generated_line {
+        mapping.original = None;
+        on_chunk(None, mapping);
+      }
+    });
+  }
   result
 }
 
 fn stream_chunks_of_source_map_full<'chunk>(
+  source: TextSpan<'chunk>,
+  source_map: &SourceMap,
+  on_chunk: OnChunk<'_, 'chunk>,
+  on_source: OnSource<'_>,
+  on_name: OnName<'_>,
+) -> GeneratedInfo {
+  stream_chunks_of_source_map_full_inner::<true>(source, source_map, on_chunk, on_source, on_name)
+}
+
+fn stream_chunks_of_source_map_full_inner<'chunk, const CLEAR_UNKNOWN_NAMES: bool>(
   source: TextSpan<'chunk>,
   source_map: &SourceMap,
   on_chunk: OnChunk<'_, 'chunk>,
@@ -838,14 +874,17 @@ fn stream_chunks_of_source_map_full<'chunk>(
     if mapping.generated_line > current_generated_line && current_generated_column > 0 {
       if let Some(line) = current_generated_index_line {
         let chunk = line.substring(current_generated_column as usize, usize::MAX);
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: current_generated_column,
-            original: None,
-          },
-        );
+        // The previous mapping can sit at or past the end of the line.
+        if !chunk.is_empty() {
+          on_chunk(
+            Some(source.subspan(chunk)),
+            Mapping {
+              generated_line: current_generated_line,
+              generated_column: current_generated_column,
+              original: None,
+            },
+          );
+        }
       }
       current_generated_line += 1;
       current_generated_index_line = lines.get((current_generated_line - 1) as usize);
@@ -872,14 +911,16 @@ fn stream_chunks_of_source_map_full<'chunk>(
           current_generated_column as usize,
           mapping.generated_column as usize,
         );
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: current_generated_column,
-            original: None,
-          },
-        )
+        if !chunk.is_empty() {
+          on_chunk(
+            Some(source.subspan(chunk)),
+            Mapping {
+              generated_line: current_generated_line,
+              generated_column: current_generated_column,
+              original: None,
+            },
+          )
+        }
       }
       current_generated_column = mapping.generated_column;
     }
@@ -892,7 +933,27 @@ fn stream_chunks_of_source_map_full<'chunk>(
     }
   };
 
-  source_map.decoded_mappings().for_each(&mut on_mapping);
+  let name_count = source_map.names().len();
+  if !CLEAR_UNKNOWN_NAMES {
+    source_map.decoded_mappings().for_each(&mut on_mapping);
+  } else if name_count == 0 {
+    source_map.decoded_mappings().for_each(|mut mapping| {
+      if let Some(original) = &mut mapping.original {
+        original.name_index = None;
+      }
+      on_mapping(mapping);
+    });
+  } else {
+    source_map.decoded_mappings().for_each(|mut mapping| {
+      if let Some(original) = &mut mapping.original
+        && let Some(idx) = original.name_index
+        && idx as usize >= name_count
+      {
+        original.name_index = None;
+      }
+      on_mapping(mapping);
+    });
+  }
   on_mapping(Mapping {
     generated_line: final_line,
     generated_column: final_column,
@@ -1403,30 +1464,46 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
         if !inner_lines.line_mapping_offsets.is_empty() {
           return;
         }
-        stream_chunks_of_source_map(
-          &MapOptions {
-            columns: options.columns,
-            final_source: false,
-          },
-          TextSpan::new(source_content.as_str()),
-          inner_source_map,
-          &mut |chunk, mapping| {
-            // Non-final streams emit the actual text slice for each mapping.
-            inner_lines.push(chunk.unwrap().as_str(), mapping);
-          },
-          &mut |i, source, _| {
-            inner_source_content_lines
-              .borrow_mut()
-              .insert(i, Default::default());
-            inner_source_index_mapping.borrow_mut().insert(i, -2);
-            inner_source_index_value_mapping
-              .borrow_mut()
-              .insert(i, source.clone());
-          },
-          &mut |i, _| {
-            inner_name_index_mapping.borrow_mut().insert(i, -2);
-          },
-        );
+        let inner_text = TextSpan::new(source_content.as_str());
+        let mut on_inner_chunk = |chunk: Option<TextSpan<'source>>, mapping: Mapping| {
+          // Non-final streams emit the actual text slice for each mapping.
+          inner_lines.push(chunk.unwrap().as_str(), mapping);
+        };
+        let mut on_inner_source = |i: u32, source: &BytesStr, _: Option<&BytesStr>| {
+          inner_source_content_lines
+            .borrow_mut()
+            .insert(i, Default::default());
+          inner_source_index_mapping.borrow_mut().insert(i, -2);
+          inner_source_index_value_mapping
+            .borrow_mut()
+            .insert(i, source.clone());
+        };
+        let mut on_inner_name = |i: u32, _: &BytesStr| {
+          inner_name_index_mapping.borrow_mut().insert(i, -2);
+        };
+        if options.columns {
+          // Keep unknown name indices: an inner mapping with a missing name must still
+          // prevent falling back to the outer name.
+          stream_chunks_of_source_map_full_inner::<false>(
+            inner_text,
+            inner_source_map,
+            &mut on_inner_chunk,
+            &mut on_inner_source,
+            &mut on_inner_name,
+          );
+        } else {
+          stream_chunks_of_source_map(
+            &MapOptions {
+              columns: false,
+              final_source: false,
+            },
+            inner_text,
+            inner_source_map,
+            &mut on_inner_chunk,
+            &mut on_inner_source,
+            &mut on_inner_name,
+          );
+        }
         inner_lines.finish_build();
       } else {
         let mut source_mapping = source_mapping.borrow_mut();
