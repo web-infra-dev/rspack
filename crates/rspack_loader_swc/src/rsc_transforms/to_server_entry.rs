@@ -1,85 +1,86 @@
-use indoc::formatdoc;
+use std::fmt::Write as _;
+
+use indoc::writedoc;
 use rspack_core::{Module as RspackCoreModule, NormalModule, RscModuleType};
 use rspack_error::Result;
 use rspack_util::json_stringify_str;
 use swc::atoms::Wtf8Atom;
 
-fn to_cjs_server_entry(resource: &str, server_refs: &[Wtf8Atom]) -> Result<String> {
-  let mut cjs_source =
-    "const { createServerEntry } = require(\"react-server-dom-rspack/server\");\n".to_string();
+fn render_server_entry(resource: &str, server_refs: &[Wtf8Atom], is_cjs: bool) -> String {
+  let header = if is_cjs {
+    "const { createServerEntry } = require(\"react-server-dom-rspack/server\");\n"
+  } else {
+    "import { createServerEntry } from \"react-server-dom-rspack/server\";\n"
+  };
 
-  for server_ref in server_refs {
-    match server_ref.as_str() {
-      Some("default") => {
-        cjs_source.push_str(&formatdoc! {
-          r#"
-            module.exports = createServerEntry(
-              require({request}),
-              {resource}
-            );
-          "#,
-          request = json_stringify_str(&format!("{resource}?rsc-server-entry-proxy=true")),
-          resource = json_stringify_str(resource)
-        });
-      }
-      Some(ident) => {
-        cjs_source.push_str(&formatdoc! {
-          r#"
-            exports.{ident} = createServerEntry(
-              require({request}).{ident},
-              {resource}
-            );
-          "#,
-          ident = ident,
-          request = json_stringify_str(&format!("{resource}?rsc-server-entry-proxy=true")),
-          resource = json_stringify_str(resource)
-        });
-      }
-      _ => {}
-    }
+  let mut refs = server_refs
+    .iter()
+    .filter_map(|name| name.as_str())
+    .peekable();
+  if refs.peek().is_none() {
+    return header.to_owned();
   }
 
-  Ok(cjs_source)
-}
-
-fn to_esm_server_entry(resource: &str, server_refs: &[Wtf8Atom]) -> Result<String> {
-  let mut esm_source =
-    "import { createServerEntry } from \"react-server-dom-rspack/server\";\n".to_string();
-
-  for server_ref in server_refs {
-    match server_ref.as_str() {
-      Some("default") => {
-        esm_source.push_str(&formatdoc! {
-          r#"
-            import _default from {request};
-            export default createServerEntry(
-              _default,
-              {resource}
-            );
-          "#,
-          request = json_stringify_str(&format!("{resource}?rsc-server-entry-proxy=true")),
-          resource = json_stringify_str(resource)
-        });
-      }
-      Some(ident) => {
-        esm_source.push_str(&formatdoc! {
-          r#"
-            import {{ {ident} as _original_{ident} }} from {request};
-            export const {ident} = createServerEntry(
-              _original_{ident},
-              {resource}
-            );
-          "#,
-          ident = ident,
-          request = json_stringify_str(&format!("{resource}?rsc-server-entry-proxy=true")),
-          resource = json_stringify_str(resource)
-        });
-      }
-      _ => {}
+  let request = json_stringify_str(&format!("{resource}?rsc-server-entry-proxy=true"));
+  let resource = json_stringify_str(resource);
+  // Each export repeats both paths. Allow space for the syntax and a typical identifier.
+  let bytes_per_export = request.len() + resource.len() + if is_cjs { 64 } else { 128 };
+  let mut source = String::with_capacity(header.len() + server_refs.len() * bytes_per_export);
+  source.push_str(header);
+  for ident in refs {
+    match (is_cjs, ident) {
+      (true, "default") => writedoc! {
+        source,
+        r#"
+          module.exports = createServerEntry(
+            require({request}),
+            {resource}
+          );
+        "#,
+        request = request,
+        resource = resource,
+      },
+      (true, ident) => writedoc! {
+        source,
+        r#"
+          exports.{ident} = createServerEntry(
+            require({request}).{ident},
+            {resource}
+          );
+        "#,
+        ident = ident,
+        request = request,
+        resource = resource,
+      },
+      (false, "default") => writedoc! {
+        source,
+        r#"
+          import _default from {request};
+          export default createServerEntry(
+            _default,
+            {resource}
+          );
+        "#,
+        request = request,
+        resource = resource,
+      },
+      (false, ident) => writedoc! {
+        source,
+        r#"
+          import {{ {ident} as _original_{ident} }} from {request};
+          export const {ident} = createServerEntry(
+            _original_{ident},
+            {resource}
+          );
+        "#,
+        ident = ident,
+        request = request,
+        resource = resource,
+      },
     }
+    .expect("writing to a String cannot fail");
   }
-
-  Ok(esm_source)
+  source
 }
 
 pub fn to_server_entry(module: &NormalModule) -> Result<Option<String>> {
@@ -107,11 +108,11 @@ pub fn to_server_entry(module: &NormalModule) -> Result<Option<String>> {
         ));
       }
 
-      Ok(Some(if rsc.is_cjs {
-        to_cjs_server_entry(module.resource_resolved_data().resource(), &rsc.server_refs)?
-      } else {
-        to_esm_server_entry(module.resource_resolved_data().resource(), &rsc.server_refs)?
-      }))
+      Ok(Some(render_server_entry(
+        module.resource_resolved_data().resource(),
+        &rsc.server_refs,
+        rsc.is_cjs,
+      )))
     }
     RscModuleType::Client => {
       if rsc
