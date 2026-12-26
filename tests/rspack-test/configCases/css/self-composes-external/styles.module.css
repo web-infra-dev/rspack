@@ -1,14 +1,14 @@
 .externalOnly {
-  composes: token from "./tokens.js";
+  composes: token from "./tokens.module.css";
 }
 
 .selfFirst {
   composes: selfFirst from "./styles.module.css";
-  composes: token from "./tokens.js";
+  composes: token from "./tokens.module.css";
 }
 
 .externalFirst {
-  composes: token from "./tokens.js";
+  composes: token from "./tokens.module.css";
   composes: externalFirst from "./styles.module.css";
 }
 
@@ -18,12 +18,12 @@
 
 .cycleA {
   composes: cycleB from "./styles.module.css";
-  composes: token from "./tokens.js";
+  composes: token from "./tokens.module.css";
 }
 
 .cycleB {
   composes: cycleA from "./styles.module.css";
-  composes: other from "./tokens.js";
+  composes: other from "./tokens.module.css";
 }
 
 .withCss {

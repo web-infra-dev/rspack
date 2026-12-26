@@ -1,9 +1,10 @@
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_core::{
   AsContextDependency, Compilation, Dependency, DependencyCategory, DependencyCodeGeneration,
-  DependencyId, DependencyRange, DependencyType, ExportsInfoArtifact, ModuleDependency,
-  ReferencedExport, RuntimeSpec,
+  DependencyDiagnosticsContext, DependencyId, DependencyRange, DependencyType, ExportsInfoArtifact,
+  ModuleDependency, ReferencedExport, RuntimeSpec,
 };
+use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_intern::Atom;
 use smol_str::SmolStr;
@@ -85,6 +86,48 @@ impl Dependency for CssIcssImportDependency {
     rspack_core::AffectType::Transitive
   }
 
+  fn get_diagnostics(
+    &self,
+    module_graph: &rspack_core::ModuleGraph,
+    _module_graph_cache: &rspack_core::ModuleGraphCacheArtifact,
+    _exports_info_artifact: &ExportsInfoArtifact,
+    diagnostics_context: &DependencyDiagnosticsContext,
+  ) -> Option<Vec<Diagnostic>> {
+    let target_id = module_graph.get_resolved_module(&self.id)?;
+    let target = module_graph.module_by_identifier(target_id)?;
+    if target.first_error().is_some() || crate::utils::is_css_target(target.as_ref()) {
+      return None;
+    }
+    let parent_module_identifier = module_graph.get_parent_module(&self.id)?;
+    let parent_module = module_graph.module_by_identifier(parent_module_identifier)?;
+    let message = format!(
+      "Cannot import CSS symbol '{}' from non-CSS module '{}' (module type: '{}')",
+      self.import_name,
+      self.request,
+      target.module_type()
+    );
+    let mut error = if self.range.start < self.range.end
+      && let Some(source) = diagnostics_context.module_source(parent_module.as_ref())
+    {
+      Error::from_shared_source(
+        Some(source),
+        self.range.start as usize,
+        self.range.end as usize,
+        "CSS ICSS import error".to_string(),
+        message,
+      )
+    } else {
+      let mut error = rspack_error::error!(message);
+      error.code = Some("CSS ICSS import error".into());
+      error
+    };
+    error.severity = Severity::Error;
+    error.hide_stack = Some(true);
+    let mut diagnostic = Diagnostic::from(error);
+    diagnostic.module_identifier = Some(*parent_module_identifier);
+    Some(vec![diagnostic])
+  }
+
   fn get_referenced_exports(
     &self,
     module_graph: &rspack_core::ModuleGraph,
@@ -92,12 +135,19 @@ impl Dependency for CssIcssImportDependency {
     _exports_info_artifact: &ExportsInfoArtifact,
     _runtime: Option<&RuntimeSpec>,
   ) -> Vec<ReferencedExport> {
-    let name = module_graph
-      .get_module_by_dependency_id(&self.id)
-      .map(|module| crate::css_exports::css_export_name(module.as_ref(), &self.import_name));
-    vec![ReferencedExport::from(Atom::from(
-      name.as_deref().unwrap_or(&self.import_name),
-    ))]
+    let Some(module) = module_graph
+      .get_resolved_module(&self.id)
+      .and_then(|id| module_graph.module_by_identifier(id))
+    else {
+      return vec![ReferencedExport::from(Atom::from(
+        self.import_name.as_str(),
+      ))];
+    };
+    if !crate::utils::is_css_target(module.as_ref()) {
+      return vec![];
+    }
+    let name = crate::css_exports::css_export_name(module.as_ref(), &self.import_name);
+    vec![ReferencedExport::from(Atom::from(name.as_str()))]
   }
 }
 

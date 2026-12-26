@@ -32,7 +32,7 @@ use crate::{
     CodeGenerationDataUnusedLocalIdent, CssExportsRef, CssSourceBuilder, get_used_exports,
   },
   utils::{
-    RUNTIME_PUBLIC_PATH_MATCHER, css_generator_options, css_module_export_type,
+    RUNTIME_PUBLIC_PATH_MATCHER, css_generator_options, css_module_export_type, is_css_target,
     prepared_css_module_id_for_local_ident, replace_css_module_id_placeholder,
   },
 };
@@ -1367,6 +1367,9 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
     requirements: CssExportRequirements,
     follow_self_imports: bool,
   ) -> Result<CssExportValue<'g>> {
+    if !is_css_target(target) {
+      return Ok(CssExportValue::default());
+    }
     let id = *import.id();
     let target_export = find_export(target, import.import_name());
     let is_self_import = target.identifier() == self.module.identifier();
