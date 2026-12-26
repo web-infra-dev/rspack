@@ -7,6 +7,7 @@ import { define } from 'rstack';
 import { pluginGoogleAnalytics } from 'rsbuild-plugin-google-analytics';
 import { pluginOpenGraph } from 'rsbuild-plugin-open-graph';
 import { pluginFontOpenSans } from 'rspress-plugin-font-open-sans';
+import { release24 } from './components/Release24/plugin';
 
 const PUBLISH_URL = 'https://rspack.rs';
 const description =
@@ -136,6 +137,7 @@ define.doc({
       module: true,
     },
     plugins: [
+      release24,
       pluginSass(),
       pluginTailwindcss(),
       pluginGoogleAnalytics({ id: 'G-XKKCNZZNJD' }),
