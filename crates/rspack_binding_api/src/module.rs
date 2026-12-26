@@ -364,6 +364,23 @@ impl ModuleHandle {
 
   #[cold]
   #[inline(never)]
+  pub(crate) fn module_not_writable_error(identifier: &ModuleIdentifier) -> napi::Error {
+    napi::Error::from_reason(format!(
+      "Unable to modify module with id = {identifier}. Currently, you can only modify the module in the loader in Rspack."
+    ))
+  }
+
+  #[cold]
+  #[inline(never)]
+  fn worker_compilation_error(&self) -> napi::Error {
+    napi::Error::from_reason(format!(
+      "Unable to access compilation for module with id = {} on a parallel loader worker thread.",
+      self.identifier
+    ))
+  }
+
+  #[cold]
+  #[inline(never)]
   fn compiler_gc_error(identifier: &ModuleIdentifier) -> napi::Error {
     COMPILER_REFERENCES.with(|references| {
       references.gc_error(&format_args!(
@@ -396,10 +413,7 @@ impl ModuleHandle {
     f: impl FnOnce(&Compilation) -> napi::Result<R>,
   ) -> napi::Result<R> {
     if self.worker {
-      return Err(napi::Error::from_reason(format!(
-        "Unable to access compilation for module with id = {} on a parallel loader worker thread.",
-        self.identifier
-      )));
+      return Err(self.worker_compilation_error());
     }
     COMPILER_REFERENCES
       .with(|references| {
@@ -480,10 +494,7 @@ impl ModuleHandle {
     f: impl FnOnce(&mut dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
     let Some(mut pointer) = self.pointer.get().filter(|pointer| pointer.writable) else {
-      return Err(napi::Error::from_reason(format!(
-        "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
-        self.identifier
-      )));
+      return Err(Self::module_not_writable_error(&self.identifier));
     };
     if self.worker {
       // SAFETY: The worker loader task grants exclusive mutable access for this
@@ -493,10 +504,7 @@ impl ModuleHandle {
     self.with_compilation(|compilation| {
       if compilation.module_by_identifier(&self.identifier).is_some() {
         self.pointer.set(None);
-        return Err(napi::Error::from_reason(format!(
-          "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
-          self.identifier
-        )));
+        return Err(Self::module_not_writable_error(&self.identifier));
       }
       // SAFETY: The caller grants mutable access for this invocation. The
       // reference is used synchronously without calling back into JS.

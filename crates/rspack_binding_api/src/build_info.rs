@@ -149,10 +149,7 @@ impl KnownBuildInfo {
     if let Some(module) = self.module.upgrade() {
       return module.with_mut(f);
     }
-    Err(napi::Error::from_reason(format!(
-      "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
-      self.identifier
-    )))
+    Err(ModuleHandle::module_not_writable_error(&self.identifier))
   }
 }
 
