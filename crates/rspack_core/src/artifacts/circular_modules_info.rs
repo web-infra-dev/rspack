@@ -282,7 +282,7 @@ impl<'a> CycleDetector<'a> {
 
   fn finish_connect(&mut self, module_index: ModuleIndex) {
     if self.state(module_index).low_link == self.state(module_index).index.expect("indexed") {
-      let mut component = Vec::new();
+      let mut component = SmallVec::<[ModuleIndex; 4]>::new();
       loop {
         let current = self.stack.pop().expect("root should be on the stack");
         self.state_mut(current).on_stack = false;
@@ -293,12 +293,12 @@ impl<'a> CycleDetector<'a> {
       }
 
       if component.len() > 1 || self.graph.has_self_loop(module_index) {
-        self.record_circular_component(component);
+        self.record_circular_component(&component);
       }
     }
   }
 
-  fn record_circular_component(&mut self, component: Vec<ModuleIndex>) {
+  fn record_circular_component(&mut self, component: &[ModuleIndex]) {
     if let Some(modules) = self.circular_info.modules_mut() {
       for m in component.iter() {
         let module = self.graph.module(*m);
@@ -318,7 +318,7 @@ impl<'a> CycleDetector<'a> {
     }
 
     let mut in_component = vec![false; self.graph.modules.len()];
-    for &module_index in &component {
+    for &module_index in component {
       in_component[module_index.to_usize()] = true;
     }
 
