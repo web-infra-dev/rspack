@@ -2,7 +2,6 @@
 
 .first {
   composes: y from "./y.module.css";
-  composes: token from "./tokens.js";
   color: var(--accent from "./vars.module.css");
 }
 

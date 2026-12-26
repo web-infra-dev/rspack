@@ -8,8 +8,8 @@ use once_cell::sync::OnceCell;
 use rspack_core::{
   ChunkGraph, Compilation, CompiledStringTemplate, CompilerOptions, CssExportType,
   CssExportsConvention, CssModuleGeneratorOptions, CssModuleRenderCondition, Dependency,
-  FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module, NormalModule,
-  ParseContext, PathData, PlaceholderKind, ResourceData,
+  FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module, ModuleType,
+  NormalModule, ParseContext, PathData, PlaceholderKind, ResourceData,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
@@ -55,6 +55,14 @@ pub(crate) fn css_generator_options(
 
 pub(crate) fn source_order_to_i32(source_order: u32) -> i32 {
   source_order.try_into().unwrap_or(i32::MAX)
+}
+
+pub(crate) fn is_css_target(module: &dyn Module) -> bool {
+  module.build_info().css.is_some()
+    || matches!(
+      module.module_type(),
+      ModuleType::Css | ModuleType::CssModule | ModuleType::CssAuto | ModuleType::CssGlobal
+    )
 }
 
 pub(crate) fn css_module_export_type(module: &dyn Module) -> Option<CssExportType> {

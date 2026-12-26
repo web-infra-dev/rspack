@@ -18,8 +18,6 @@ class ChangeLeafCssIdPlugin {
           for (const module of modules as unknown as Iterable<ModuleWithId>) {
             if (module.identifier.includes('c.module.css')) {
               module.id = currentStep === 0 ? 'cid-v1' : 'cid-v2';
-            } else if (module.identifier.includes('tokens.js')) {
-              module.id = currentStep === 0 ? 'tok-v1' : 'tok-v2';
             }
           }
         },

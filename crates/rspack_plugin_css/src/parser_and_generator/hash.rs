@@ -8,7 +8,7 @@ use crate::{
   css_exports::{css_export_name, find_export},
   dependency::{CssIcssImportDependency, CssImportDependency},
   parser_and_generator::walker::{CssExportRequirements, CssModuleGraphSink, CssModuleGraphWalker},
-  utils::css_module_export_type,
+  utils::{css_module_export_type, is_css_target},
 };
 
 pub(crate) fn hash_css_modules(
@@ -80,6 +80,7 @@ impl<'g> CssModuleGraphSink<'g> for CssHashSink<'_> {
   ) -> Result<Self::ExportValue> {
     let identifier = module.identifier();
     if identifier != self.root
+      && is_css_target(module)
       && (find_export(module, import.import_name()).is_none()
         || (self.exports_only && css_module_export_type(module) == Some(CssExportType::Style)))
     {
