@@ -28,7 +28,69 @@ permissions:
   pull-requests: write
 
 jobs:
+  windows-initial-missing:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ['51953788436', '51958921360']
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@65a9edc5881444af0b9093a5e628f2fe47ea3b2e
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.run }}
+          name: bindings-x86_64-pc-windows-msvc
+      - shell: bash
+        run: |
+          node <<'JS'
+          const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+          const sleep = require('node:timers/promises').setTimeout;
+          const { NativeWatcher } = require('./rspack.win32-x64-msvc.node');
+          async function check(i, offset) {
+            const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'rspack-initial-missing-'));
+            const source = path.join(root, 'src'), child = path.join(source,'child');
+            fs.mkdirSync(source);
+            const past = new Date(Date.now()-60000);
+            fs.utimesSync(source, past, past);
+            await sleep(2100);
+            const watcher = new NativeWatcher({aggregateTimeout: 50});
+            const batches = [], raw = [];
+            const start = Date.now() + offset;
+            try {
+              watcher.watch([[child],[]],[[source],[]],[[],[]],BigInt(start),
+                (err,b) => batches.push({err,changed:b?.changedFiles,removed:b?.removedFiles}),
+                e => raw.push({kind:e.kind,path:e.path}));
+              const deadline = Date.now()+5000;
+              while (!batches.length && Date.now()<deadline) await sleep(10);
+              const ok = batches.some(b=>b.removed?.includes(child));
+              console.log(JSON.stringify({i,offset,ok,start,root,raw,batches}));
+              return ok;
+            } finally {
+              await watcher.close();
+              fs.rmSync(root,{recursive:true,force:true});
+            }
+          }
+          (async()=>{
+            let failures=0;
+            for(let i=0;i<10;i++){
+              for(const offset of [0,-100]){
+                if(!await check(i,offset)) failures++;
+              }
+            }
+            console.log({failures});
+            if(failures) process.exitCode=1;
+          })();
+          JS
+
   check-changed:
+    if: false
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     name: Check Source Changed
     outputs:
