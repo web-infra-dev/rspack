@@ -16,6 +16,12 @@ pub(crate) fn require_module_graph(compilation: &Compilation) -> napi::Result<&M
   })
 }
 
+enum ConnectionKind {
+  Incoming,
+  Outgoing,
+  OrderedOutgoing,
+}
+
 #[napi]
 pub struct JsModuleGraph {
   compilation_id: CompilationId,
@@ -28,6 +34,39 @@ impl JsModuleGraph {
       compilation_id: compilation.id(),
       connection_vec_buffer: Vec::new(),
     }
+  }
+
+  // Keep the compilation lookup and JS array conversion shared across the three queries.
+  #[inline(never)]
+  fn get_connections<'a>(
+    &'a mut self,
+    env: &'a Env,
+    module: ModuleObjectRef,
+    kind: ConnectionKind,
+  ) -> napi::Result<Array<'a>> {
+    let connections = &mut self.connection_vec_buffer;
+    with_compilation(self.compilation_id, |compilation| {
+      let graph = require_module_graph(compilation)?;
+      let push = |connection: &rspack_core::ModuleGraphConnection| {
+        connections.push(ModuleGraphConnectionWrapper::new(connection, compilation));
+      };
+      match kind {
+        ConnectionKind::Incoming => graph
+          .get_incoming_connections(&module.identifier)
+          .for_each(push),
+        ConnectionKind::Outgoing => graph
+          .get_outgoing_connections(&module.identifier)
+          .for_each(push),
+        ConnectionKind::OrderedOutgoing => graph
+          .get_ordered_outgoing_connections(&module.identifier)
+          .for_each(push),
+      }
+      let mut array = env.create_array(connections.len() as u32)?;
+      for (i, connection) in connections.drain(..).enumerate() {
+        array.set(i as u32, connection)?;
+      }
+      Ok(array)
+    })
   }
 
   fn with_ref<R>(
@@ -189,19 +228,7 @@ impl JsModuleGraph {
     env: &'a Env,
     module: ModuleObjectRef,
   ) -> napi::Result<Array<'a>> {
-    let compilation_id = self.compilation_id;
-    let vec = &mut self.connection_vec_buffer;
-    with_compilation(compilation_id, |compilation| {
-      let module_graph = require_module_graph(compilation)?;
-      for connection in module_graph.get_outgoing_connections(&module.identifier) {
-        vec.push(ModuleGraphConnectionWrapper::new(connection, compilation));
-      }
-      let mut arr = env.create_array(vec.len() as u32)?;
-      for (i, v) in vec.drain(..).enumerate() {
-        arr.set(i as u32, v)?;
-      }
-      Ok(arr)
-    })
+    self.get_connections(env, module, ConnectionKind::Outgoing)
   }
 
   #[napi(
@@ -213,19 +240,7 @@ impl JsModuleGraph {
     env: &'a Env,
     module: ModuleObjectRef,
   ) -> napi::Result<Array<'a>> {
-    let compilation_id = self.compilation_id;
-    let vec = &mut self.connection_vec_buffer;
-    with_compilation(compilation_id, |compilation| {
-      let module_graph = require_module_graph(compilation)?;
-      for connection in module_graph.get_ordered_outgoing_connections(&module.identifier) {
-        vec.push(ModuleGraphConnectionWrapper::new(connection, compilation));
-      }
-      let mut arr = env.create_array(vec.len() as u32)?;
-      for (i, v) in vec.drain(..).enumerate() {
-        arr.set(i as u32, v)?;
-      }
-      Ok(arr)
-    })
+    self.get_connections(env, module, ConnectionKind::OrderedOutgoing)
   }
 
   #[napi(
@@ -237,19 +252,7 @@ impl JsModuleGraph {
     env: &'a Env,
     module: ModuleObjectRef,
   ) -> napi::Result<Array<'a>> {
-    let compilation_id = self.compilation_id;
-    let vec = &mut self.connection_vec_buffer;
-    with_compilation(compilation_id, |compilation| {
-      let module_graph = require_module_graph(compilation)?;
-      for connection in module_graph.get_incoming_connections(&module.identifier) {
-        vec.push(ModuleGraphConnectionWrapper::new(connection, compilation));
-      }
-      let mut arr = env.create_array(vec.len() as u32)?;
-      for (i, v) in vec.drain(..).enumerate() {
-        arr.set(i as u32, v)?;
-      }
-      Ok(arr)
-    })
+    self.get_connections(env, module, ConnectionKind::Incoming)
   }
 
   #[napi(
