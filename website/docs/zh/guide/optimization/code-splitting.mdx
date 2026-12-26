@@ -33,6 +33,8 @@ console.log('bar.js');
 
 此时我们执行构建，会得到 3 个 Chunk ，`src_bar_js.js`，`src_foo_js.js` 以及 `main.js`，如果我们查看他们，会发现 `src_bar_js.js` 和 `src_foo_js.js` 中有重复的部分：`shared.js`，我们后面会介绍为何存在重复模块，以及如何去除重复模块。
 
+为了消除这份重复，值得多发一个请求吗？[代码分割的取舍](/guide/optimization/code-splitting-tradeoffs) 用四个页面的例子，比较了 Rspack 和其他打包工具如何处理共享模块。
+
 :::tip
 
 1. 参考 [模块方法 - Dynamic import()](/api/runtime-api/module-methods#dynamic-import) 了解详细的 dynamic import API，以及如何在 dynamic import 中使用动态表达式和 magic comments。
