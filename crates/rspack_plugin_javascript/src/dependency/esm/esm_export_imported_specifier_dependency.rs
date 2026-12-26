@@ -26,9 +26,9 @@ use rspack_core::{
   ModuleIdentifier, NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier,
   RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo,
   TemplateContext, TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
-  create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_exports_type,
-  get_runtime_key, get_terminal_binding, property_access,
-  render_make_deferred_namespace_mode_from_exports_type, to_normal_comment,
+  create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_runtime_key,
+  get_terminal_binding, property_access, render_make_deferred_namespace_mode_from_exports_type,
+  to_normal_comment,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -180,13 +180,19 @@ impl ESMExportImportedSpecifierDependency {
         return ExportMode::Unused(ExportModeUnused { name: "*".into() });
       }
 
-      let imported_exports_type = get_exports_type(
-        module_graph,
-        module_graph_cache,
-        exports_info_artifact,
-        id,
-        parent_module,
-      );
+      let strict = module_graph
+        .module_by_identifier(parent_module)
+        .expect("should have mgm")
+        .get_strict_esm_module();
+      let imported_exports_type = module_graph
+        .module_by_identifier(imported_module_identifier)
+        .expect("should have module")
+        .get_exports_type(
+          module_graph,
+          module_graph_cache,
+          exports_info_artifact,
+          strict,
+        );
       let ids = self.get_ids(module_graph);
 
       // Special handling for reexporting the default export
