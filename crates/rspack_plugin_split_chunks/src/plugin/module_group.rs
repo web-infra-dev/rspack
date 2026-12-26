@@ -17,8 +17,7 @@ use itertools::{Either, Itertools};
 use rayon::prelude::*;
 use rspack_collections::SsoHashSet;
 use rspack_core::{
-  ChunkByUkey, ChunkUkey, Compilation, ExportsInfoArtifact, Module, ModuleIdentifier,
-  RuntimeKeyMap, UsageKey, get_runtime_key,
+  ChunkUkey, Compilation, Module, ModuleIdentifier, RuntimeKeyMap, UsageKey, get_runtime_key,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_util::{fx_hash::FxDashMap, tracing_preset::TRACING_BENCH_TARGET};
@@ -96,6 +95,11 @@ struct PreparedCombinations {
 }
 
 impl PreparedCombinations {
+  fn original(&self) -> &ChunkCombination {
+    // Both indexes append the original after its subsets, before any intersections.
+    &self.values[self.original_len - 1]
+  }
+
   fn get(&self, include_intersections: bool) -> &[ChunkCombination] {
     if include_intersections {
       &self.values
@@ -279,19 +283,6 @@ struct PendingNameRequest {
 const JS_CHUNK_NAME_BATCH_SIZE: usize = 128;
 const PARALLEL_MODULE_GROUP_THRESHOLD: usize = 1024;
 
-pub(super) fn cache_group_uses_intersections(
-  cache_group: &CacheGroup,
-  has_name_batch_getter: bool,
-) -> bool {
-  matches!(&cache_group.name, ChunkNameGetter::Disabled)
-    && !has_name_batch_getter
-    && (cache_group.min_size.iter().any(|(_, size)| *size > 0.0)
-      || cache_group
-        .min_size_reduction
-        .iter()
-        .any(|(_, size)| *size > 0.0))
-}
-
 async fn process_name_requests(
   mut receiver: mpsc::UnboundedReceiver<PendingNameRequest>,
   cache_groups: &[IndexedCacheGroup<'_>],
@@ -372,8 +363,16 @@ fn get_key<I: Iterator<Item = ChunkUkey>>(
   hasher.finish()
 }
 
+enum NamedUsage {
+  Original,
+  // An empty slice means usage split the module but no partition met minChunks.
+  Partitions(Box<[FxHashSet<ChunkUkey>]>),
+}
+
 #[derive(Default)]
 pub(crate) struct Combinator {
+  single_runtime: bool,
+  named_usage_snapshot: Vec<NamedUsage>,
   combinations: FxHashMap<ChunksKey, PreparedCombinations>,
   used_exports_combinations: FxHashMap<ChunksKey, PreparedCombinations>,
   non_used_exports_chunks_keys: Vec<Option<ChunksKey>>,
@@ -538,8 +537,7 @@ impl Combinator {
   fn group_chunks_by_exports(
     module_identifier: &ModuleIdentifier,
     module_chunks: &SsoHashSet<ChunkUkey>,
-    exports_info_artifact: &ExportsInfoArtifact,
-    chunk_by_ukey: &ChunkByUkey,
+    compilation: &Compilation,
     chunk_index_map: &FxHashMap<ChunkUkey, u32>,
     single_runtime: bool,
   ) -> Vec<ChunkCombination> {
@@ -560,7 +558,27 @@ impl Combinator {
       )];
     }
 
-    let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
+    Self::usage_partitions(module_identifier, module_chunks, compilation)
+      .into_values()
+      .map(|chunks| {
+        ChunkCombination::new(
+          get_key(chunks.iter().copied(), chunk_index_map),
+          chunks,
+          chunk_index_map,
+        )
+      })
+      .collect()
+  }
+
+  fn usage_partitions(
+    module_identifier: &ModuleIdentifier,
+    module_chunks: &SsoHashSet<ChunkUkey>,
+    compilation: &Compilation,
+  ) -> FxHashMap<UsageKey, FxHashSet<ChunkUkey>> {
+    let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
+    let exports_info = compilation
+      .exports_info_artifact
+      .get_exports_info_data(module_identifier);
     let mut grouped_by_used_exports: FxHashMap<UsageKey, FxHashSet<ChunkUkey>> = Default::default();
     let mut runtime_key_map = RuntimeKeyMap::default();
     for chunk_ukey in module_chunks.iter().copied() {
@@ -578,15 +596,6 @@ impl Combinator {
     }
 
     grouped_by_used_exports
-      .into_values()
-      .map(|chunks| {
-        ChunkCombination::new(
-          get_key(chunks.iter().copied(), chunk_index_map),
-          chunks,
-          chunk_index_map,
-        )
-      })
-      .collect()
   }
 
   fn get_combinations(
@@ -843,10 +852,10 @@ impl Combinator {
     module_chunks: &[SsoHashSet<ChunkUkey>],
     chunk_index_map: &FxHashMap<ChunkUkey, u32>,
     min_chunks: usize,
+    cache_groups: &[IndexedCacheGroup<'_>],
     intersection_preparation: IntersectionPreparation<'_>,
   ) {
     let compilation = intersection_preparation.compilation;
-    let exports_info_artifact = &compilation.exports_info_artifact;
     let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
     let intersection_min_chunks = intersection_preparation
       .settings
@@ -857,6 +866,36 @@ impl Combinator {
       .keys()
       .map(|chunk| get_runtime_key(chunk_by_ukey.expect_get(chunk).runtime()))
       .all_equal();
+    self.single_runtime = single_runtime;
+    let needs_subsets = cache_groups
+      .iter()
+      .any(|group| group.cache_group.used_exports && group.direct_name().is_none());
+    if !needs_subsets {
+      // Callbacks in any group at this priority can change exports info. Freeze
+      // just the partitions for fixed names, without building a subset index.
+      if !single_runtime && !SplitChunksPlugin::can_prepare_native_cache_groups(cache_groups) {
+        self.named_usage_snapshot = all_modules
+          .par_iter()
+          .zip(module_chunks)
+          .map(|(module, chunks)| {
+            if chunks.len() < min_chunks || chunks.len() <= 1 {
+              return NamedUsage::Original;
+            }
+            let partitions = Self::usage_partitions(module, chunks, compilation);
+            if partitions.len() == 1 {
+              return NamedUsage::Original;
+            }
+            NamedUsage::Partitions(
+              partitions
+                .into_values()
+                .filter(|chunks| chunks.len() >= min_chunks)
+                .collect(),
+            )
+          })
+          .collect();
+      }
+      return;
+    }
     let (grouped_by_exports, used_exports_chunks): (Vec<_>, Vec<_>) = all_modules
       .par_iter()
       .enumerate()
@@ -871,8 +910,7 @@ impl Combinator {
         let grouped_chunks = Self::group_chunks_by_exports(
           module,
           chunks,
-          exports_info_artifact,
-          chunk_by_ukey,
+          compilation,
           chunk_index_map,
           single_runtime,
         );
@@ -954,16 +992,10 @@ impl SplitChunksPlugin {
     module_group_map.swap_remove_index(best_entry_index)
   }
 
-  fn can_prepare_native_cache_groups(&self, cache_groups: &[IndexedCacheGroup<'_>]) -> bool {
-    cache_groups.iter().all(|indexed| {
-      let group = indexed.cache_group;
-      let has_name_batch_getter = self.name_batch_getters.as_deref().is_some_and(|getters| {
-        getters
-          .get(indexed.cache_group_index as usize)
-          .is_some_and(Option::is_some)
-      });
-      !has_name_batch_getter && is_native_cache_group(group)
-    })
+  fn can_prepare_native_cache_groups(cache_groups: &[IndexedCacheGroup<'_>]) -> bool {
+    cache_groups
+      .iter()
+      .all(|indexed| !indexed.has_name_batch_getter && is_native_cache_group(indexed.cache_group))
   }
 
   pub(crate) fn prepare_native_cache_group_matches(
@@ -975,7 +1007,7 @@ impl SplitChunksPlugin {
     let eligible = stages
       .iter()
       .map(|groups| {
-        self.can_prepare_native_cache_groups(groups)
+        Self::can_prepare_native_cache_groups(groups)
           && groups
             .iter()
             .all(|indexed| !matches!(indexed.cache_group.test, CacheGroupTest::Enabled))
@@ -1104,13 +1136,8 @@ impl SplitChunksPlugin {
       .iter()
       .map(|indexed| {
         let group = indexed.cache_group;
-        let has_name_batch_getter = name_batch_getters.is_some_and(|getters| {
-          getters
-            .get(indexed.cache_group_index as usize)
-            .is_some_and(Option::is_some)
-        });
         (combinator.candidates(group.used_exports).is_some()
-          && cache_group_uses_intersections(group, has_name_batch_getter)
+          && indexed.uses_intersections()
           && matches!(group.chunk_filter, ChunkFilter::All))
         .then(|| {
           (0..all_modules.len())
@@ -1119,13 +1146,7 @@ impl SplitChunksPlugin {
         })
       })
       .collect();
-    let has_name_batch_callback = name_batch_getters.is_some_and(|name_batch_getters| {
-      cache_groups.iter().any(|indexed_cache_group| {
-        name_batch_getters
-          .get(indexed_cache_group.cache_group_index as usize)
-          .is_some_and(Option::is_some)
-      })
-    });
+    let has_name_batch_callback = cache_groups.iter().any(|group| group.has_name_batch_getter);
     let (name_sender, name_receiver) = if has_name_batch_callback {
       let (sender, receiver) = mpsc::unbounded();
       (Some(sender), Some(receiver))
@@ -1135,7 +1156,7 @@ impl SplitChunksPlugin {
 
     // These filters cannot yield or invoke user callbacks. Run their CPU work
     // on Rayon instead of allocating and joining one Tokio task per module.
-    let use_native_preparation = self.can_prepare_native_cache_groups(&cache_groups);
+    let use_native_preparation = Self::can_prepare_native_cache_groups(&cache_groups);
     let process_module = async |module_index: usize,
                                 module_identifier: ModuleIdentifier,
                                 name_sender: Option<mpsc::UnboundedSender<PendingNameRequest>>|
@@ -1151,18 +1172,13 @@ impl SplitChunksPlugin {
         .module_by_identifier(&module_identifier)
         .expect("should have module")
         .as_ref();
+      let mut named_partitions = None;
       let mut used_exports_combinations = [None, None];
       let mut non_used_exports_combinations = [None, None];
 
       for (cache_group_position, indexed_cache_group) in cache_groups.iter().enumerate() {
         let cache_group = indexed_cache_group.cache_group;
-        let has_name_batch_getter = name_batch_getters.is_some_and(|getters| {
-          getters
-            .get(indexed_cache_group.cache_group_index as usize)
-            .is_some_and(Option::is_some)
-        });
-        let include_intersections = self.dedup_depth > 0
-          && cache_group_uses_intersections(cache_group, has_name_batch_getter);
+        let has_name_batch_getter = indexed_cache_group.has_name_batch_getter;
         let is_match = if let Some(matches) = &native_matches {
           matches[cache_group_position].contains(module_index)
         } else {
@@ -1205,6 +1221,51 @@ impl SplitChunksPlugin {
           matches[module_index].store(true, Ordering::Relaxed);
         }
 
+        // For a fixed name, every filtered subset is contained in the filtered
+        // original. It cannot qualify alone or contribute any additional chunks.
+        if let Some(name) = indexed_cache_group.direct_name() {
+          let add = |chunks| {
+            add_named_partition(
+              &module_group_map,
+              indexed_cache_group,
+              name,
+              module_identifier,
+              chunks,
+              compilation,
+            );
+          };
+          if !cache_group.used_exports || combinator.single_runtime || belong_to_chunks.len() == 1 {
+            add(Either::Left(belong_to_chunks.iter()));
+          } else if let Some(keys) = combinator.grouped_by_exports.get(module_index) {
+            // Reuse the partitions prepared before any callbacks ran.
+            for key in keys {
+              let original = combinator.used_exports_combinations[key].original();
+              add(Either::Right(original.iter()));
+            }
+          } else if let Some(usage) = combinator.named_usage_snapshot.get(module_index) {
+            match usage {
+              NamedUsage::Original => add(Either::Left(belong_to_chunks.iter())),
+              NamedUsage::Partitions(partitions) => {
+                for chunks in partitions {
+                  add(Either::Right(chunks.iter()));
+                }
+              }
+            }
+          } else {
+            // Only native groups run here. Compute partitions once per matched module.
+            debug_assert!(use_native_preparation);
+            let partitions = named_partitions.get_or_insert_with(|| {
+              Combinator::usage_partitions(&module_identifier, belong_to_chunks, compilation)
+            });
+            for chunks in partitions.values() {
+              add(Either::Right(chunks.iter()));
+            }
+          }
+          continue;
+        }
+
+        let include_intersections =
+          self.dedup_depth > 0 && indexed_cache_group.uses_intersections();
         let combinations = if cache_group.used_exports {
           let combinations = &mut used_exports_combinations[include_intersections as usize];
           if combinations.is_none() {
@@ -1611,6 +1672,41 @@ impl SplitChunksPlugin {
     other_module_group.set_selectable(true);
     false
   }
+}
+
+fn add_named_partition<'a>(
+  module_group_map: &FxDashMap<ModuleGroupKey, ModuleGroup>,
+  indexed: &IndexedCacheGroup<'_>,
+  name: &str,
+  module: ModuleIdentifier,
+  chunks: impl ExactSizeIterator<Item = &'a ChunkUkey>,
+  compilation: &Compilation,
+) {
+  let cache_group = indexed.cache_group;
+  let min_chunks = cache_group.min_chunks as usize;
+  if chunks.len() < min_chunks {
+    return;
+  }
+  let selected = if matches!(cache_group.chunk_filter, ChunkFilter::All) {
+    Either::Left(chunks.copied())
+  } else {
+    let filtered = chunks
+      .filter(|chunk| cache_group.chunk_filter.test_internal(chunk, compilation))
+      .copied()
+      .collect::<Vec<_>>();
+    if filtered.len() < min_chunks {
+      return;
+    }
+    Either::Right(filtered.into_iter())
+  };
+  let cache_group_index = indexed.cache_group_index;
+  module_group_map
+    .entry(ModuleGroupKey::Named {
+      cache_group_index,
+      chunk_name: name.to_owned(),
+    })
+    .or_insert_with(|| ModuleGroup::new(Some(name.to_owned()), cache_group_index, cache_group))
+    .add_module(module, selected);
 }
 
 fn merge_matched_item_into_module_group_map(

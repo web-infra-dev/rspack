@@ -1,9 +1,16 @@
 import { defineConfig, definePlugin } from '@rspack/cli';
-import type { Configuration } from '@rspack/core';
+import type {
+  Configuration,
+  OptimizationSplitChunksCacheGroupTestFn,
+} from '@rspack/core';
 
 type Variant =
   | 'normal'
   | 'callback'
+  | 'mixed'
+  | 'mutate-usage'
+  | 'mutate-usage-sibling'
+  | 'no-eligible-partitions'
   | 'pruned-bootstrap'
   | 'pruned-helper'
   | 'protected-bootstrap'
@@ -17,9 +24,30 @@ function createConfig(
 ): Configuration {
   const prunedHelper = variant === 'pruned-helper';
   const prunedBootstrap = variant === 'pruned-bootstrap';
+  const noEligiblePartitions = variant === 'no-eligible-partitions';
+  const mutateFromSibling =
+    variant === 'mutate-usage-sibling' || noEligiblePartitions;
   const protectedSamePriority = variant === 'protected-same-priority';
   const protectedBootstrap =
     variant === 'protected-bootstrap' || protectedSamePriority;
+  const helperCombinations: string[] = [];
+  const modules = /[\\/]modules[\\/]/;
+  let usageChanged = false;
+  const mutateUsage: OptimizationSplitChunksCacheGroupTestFn = (
+    module,
+    { moduleGraph },
+  ) => {
+    const file = module.nameForCondition();
+    if (!file || !modules.test(file)) return false;
+    if (file.endsWith('singleton.js')) {
+      // Only page1 and page2 have identical usage before this priority runs.
+      // Reading usage after this callback would leave no pair for minChunks: 2.
+      usageChanged = moduleGraph
+        .getExportsInfo(module)
+        .setUsedInUnknownWay('page1');
+    }
+    return variant === 'mutate-usage';
+  };
   return {
     mode: 'production',
     target: 'web',
@@ -64,12 +92,38 @@ function createConfig(
             minChunks: 1,
             priority: protectedSamePriority ? 0 : 50,
           },
+          // A callback in a different group can change the same module's usage
+          // even if it never matches and doesn't use export-based splitting.
+          sibling: mutateFromSibling && {
+            test: mutateUsage,
+            usedExports: false,
+          },
           common: {
-            test: /[\\/]modules[\\/]/,
+            test: variant === 'mutate-usage' ? mutateUsage : modules,
+            usedExports: true,
             chunks: protectedSamePriority ? /^(bootstrap|page)/ : 'all',
             name: variant === 'callback' ? () => 'common' : 'common',
-            minChunks: 2,
+            // At three, neither singleton partition (1 + 2) qualifies. The
+            // helper has one usage partition spanning all three entries.
+            minChunks: noEligiblePartitions ? 3 : 2,
             maxInitialRequests: prunedHelper || prunedBootstrap ? 2 : Infinity,
+          },
+          // At the same priority, the callback still needs both the helper's
+          // original and the subset from the singleton's page usage partition.
+          observe: variant === 'mixed' && {
+            test: /[\\/]helper\.js$/,
+            chunks: 'all',
+            minChunks: 2,
+            minSize: 1_000_000,
+            name(_module, chunks) {
+              helperCombinations.push(
+                chunks
+                  .map((chunk) => chunk.name)
+                  .sort()
+                  .join(','),
+              );
+              return 'observe';
+            },
           },
         },
       },
@@ -77,8 +131,19 @@ function createConfig(
     plugins: [
       definePlugin(function () {
         this.hooks.compilation.tap('CheckNamedSources', (compilation) => {
+          helperCombinations.length = 0;
+          usageChanged = false;
           // Check before concatenation so scope hoisting cannot hide a duplicate.
           compilation.hooks.optimizeTree.tap('CheckNamedSources', (chunks) => {
+            if (variant === 'mutate-usage' || mutateFromSibling) {
+              expect(usageChanged).toBe(true);
+            }
+            if (variant === 'mixed') {
+              expect(helperCombinations.sort()).toEqual([
+                'bootstrap,page1,page2',
+                'page1,page2',
+              ]);
+            }
             const placements = (file: string) =>
               Array.from(chunks)
                 .filter((chunk) =>
@@ -93,6 +158,15 @@ function createConfig(
                 )
                 .map((chunk) => chunk.name)
                 .sort();
+            if (noEligiblePartitions) {
+              expect(placements('singleton')).toEqual([
+                'bootstrap',
+                'page1',
+                'page2',
+              ]);
+              expect(placements('helper')).toEqual(['common']);
+              return;
+            }
             expect(placements('singleton')).toEqual(
               prunedHelper
                 ? ['bootstrap', 'common', 'extra1', 'extra2']
@@ -126,4 +200,8 @@ export default defineConfig([
   createConfig(6, 1, false, 'pruned-helper'),
   createConfig(7, 1, false, 'protected-bootstrap'),
   createConfig(8, 1, false, 'protected-same-priority'),
+  createConfig(9, 1, false, 'mixed'),
+  createConfig(10, 1, false, 'mutate-usage'),
+  createConfig(11, 1, false, 'mutate-usage-sibling'),
+  createConfig(12, 1, false, 'no-eligible-partitions'),
 ]);
