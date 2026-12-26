@@ -247,6 +247,28 @@ impl ExportsInfoData {
     key
   }
 
+  /// Resolve only inlined values for dependency hashing.
+  #[inline]
+  pub fn get_inlined_used_name(
+    &self,
+    exports_info_artifact: &ExportsInfoArtifact,
+    runtime: Option<&RuntimeSpec>,
+    names: &[Atom],
+  ) -> Option<InlinedUsedName> {
+    let (first, suffix) = names.split_first()?;
+    let root = self.get_read_only_export_info(first);
+    // Only nested exports can introduce an inline value below a non-inlined root.
+    if !matches!(root.used_name(), Some(UsedNameItem::Inlined(_)))
+      && (suffix.is_empty() || root.exports_info().is_none())
+    {
+      return None;
+    }
+    match root.get_used_name_for_path(exports_info_artifact, runtime, first, suffix)? {
+      UsedName::Inlined(inlined) => Some(inlined),
+      UsedName::Normal(_) => None,
+    }
+  }
+
   /// `Option<UsedName>` correspond to webpack `string | string[] | false`
   #[inline]
   pub fn get_used_name(

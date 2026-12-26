@@ -14,8 +14,8 @@ use rspack_core::{
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
   ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
   SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
-  UsedByExportsCondition, UsedName, UsedNameItem, create_exports_object_referenced,
-  is_this_free_export, property_access, should_reference_call_receiver, to_normal_comment,
+  UsedByExportsCondition, UsedName, create_exports_object_referenced, is_this_free_export,
+  property_access, should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -543,18 +543,8 @@ impl DependencyCodeGeneration for ESMImportSpecifierDependency {
       ids.hash(hasher);
       true.hash(hasher);
     }
-    let Some(first) = ids.first() else {
-      return;
-    };
-    let root = exports_info.get_read_only_export_info(first);
-    // Only nested exports can introduce an inline value below a non-inlined root.
-    if !matches!(root.used_name(), Some(UsedNameItem::Inlined(_)))
-      && (ids.len() == 1 || root.exports_info().is_none())
-    {
-      return;
-    }
-    if let Some(UsedName::Inlined(inlined)) =
-      exports_info.get_used_name(&compilation.exports_info_artifact, runtime, ids)
+    if let Some(inlined) =
+      exports_info.get_inlined_used_name(&compilation.exports_info_artifact, runtime, ids)
     {
       ids.hash(hasher);
       inlined.hash(hasher);
