@@ -114,12 +114,13 @@ impl DependencyTemplate for ESMCompatibilityDependencyTemplate {
     if concatenation_scope.is_some() {
       return;
     }
-    let name = Atom::from("__esModule");
+    static ES_MODULE: std::sync::LazyLock<Atom> =
+      std::sync::LazyLock::new(|| Atom::from("__esModule"));
     let exports_info = compilation
       .exports_info_artifact
       .get_exports_info_data(&module.identifier());
     let used = exports_info
-      .get_read_only_export_info(&name)
+      .get_read_only_export_info(&ES_MODULE)
       .get_used(*runtime);
     if !matches!(used, UsageState::Unused) {
       init_fragments.push(Box::new(NormalInitFragment::new(
