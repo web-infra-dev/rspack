@@ -9,7 +9,7 @@ use rspack_core::{
   DependencyTemplateType, DependencyType, ESMExportBinding, ESMExportInitFragment,
   EvaluatedInlinableValue, ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec,
   ExportsSpec, LazyRole, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  SideEffectsStateArtifact, TSEnumValue, TemplateContext, TemplateReplaceSource, UsedName,
+  SideEffectsStateArtifact, TSEnumValue, TemplateContext, TemplateReplaceSource, UsedNameItem,
 };
 
 use crate::{Atom, is_export_inlined};
@@ -245,19 +245,11 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
     let exports_info = compilation
       .exports_info_artifact
       .get_exports_info_data(&module.identifier());
-    let Some(used_name) = exports_info.get_used_name(
-      &compilation.exports_info_artifact,
-      *runtime,
-      std::slice::from_ref(&dep.name),
-    ) else {
+    let Some(UsedNameItem::Str(used_name)) = exports_info
+      .get_read_only_export_info(&dep.name)
+      .get_used_name(Some(&dep.name), *runtime)
+    else {
       return;
-    };
-    let used_name = match used_name {
-      UsedName::Normal(vec) => {
-        // only have one value for export specifier dependency
-        vec[0].clone()
-      }
-      UsedName::Inlined(_) => return,
     };
     let is_circular_module = compilation
       .circular_modules
