@@ -544,9 +544,7 @@ impl ESMExportImportedSpecifierDependency {
       ),
       ExportMode::ReexportDynamicDefault(ExportModeReexportDynamicDefault { name }) => {
         let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
-        let used_name =
-          exports_info.get_used_name(exports_info_artifact, runtime, std::slice::from_ref(&name));
-        let key = render_used_name(used_name.as_ref());
+        let key = render_used_name(exports_info, runtime, &name);
 
         let init_fragment = self
           .get_reexport_fragment(
@@ -561,12 +559,7 @@ impl ESMExportImportedSpecifierDependency {
       }
       ExportMode::ReexportNamedDefault(mode) => {
         let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
-        let used_name = exports_info.get_used_name(
-          exports_info_artifact,
-          runtime,
-          std::slice::from_ref(&mode.name),
-        );
-        let key = render_used_name(used_name.as_ref());
+        let key = render_used_name(exports_info, runtime, &mode.name);
         let init_fragment = self
           .get_reexport_fragment(
             ctxt,
@@ -580,12 +573,7 @@ impl ESMExportImportedSpecifierDependency {
       }
       ExportMode::ReexportNamespaceObject(mode) => {
         let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
-        let used_name = exports_info.get_used_name(
-          exports_info_artifact,
-          runtime,
-          std::slice::from_ref(&mode.name),
-        );
-        let key = render_used_name(used_name.as_ref());
+        let key = render_used_name(exports_info, runtime, &mode.name);
 
         if self.phase.is_defer()
           && let Some(target_module) = target_module
@@ -623,12 +611,7 @@ impl ESMExportImportedSpecifierDependency {
       }
       ExportMode::ReexportFakeNamespaceObject(mode) => {
         let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
-        let used_name = exports_info.get_used_name(
-          exports_info_artifact,
-          runtime,
-          std::slice::from_ref(&mode.name),
-        );
-        let key = render_used_name(used_name.as_ref());
+        let key = render_used_name(exports_info, runtime, &mode.name);
 
         if self.phase.is_defer()
           && let Some(target_module) = target_module
@@ -660,12 +643,7 @@ impl ESMExportImportedSpecifierDependency {
       }
       ExportMode::ReexportUndefined(mode) => {
         let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
-        let used_name = exports_info.get_used_name(
-          exports_info_artifact,
-          runtime,
-          std::slice::from_ref(&mode.name),
-        );
-        let key = render_used_name(used_name.as_ref());
+        let key = render_used_name(exports_info, runtime, &mode.name);
 
         let init_fragment = self
           .get_reexport_fragment(
@@ -696,9 +674,7 @@ impl ESMExportImportedSpecifierDependency {
             continue;
           }
 
-          let used_name =
-            exports_info.get_used_name(exports_info_artifact, runtime, std::slice::from_ref(&name));
-          let key = render_used_name(used_name.as_ref());
+          let key = render_used_name(exports_info, runtime, &name);
 
           if checked {
             let key = InitFragmentKey::ESMImport(format!("reexport (checked) {import_var} {name}"));
@@ -1720,10 +1696,17 @@ impl DependencyTemplate for ESMExportImportedSpecifierDependencyTemplate {
   }
 }
 
-fn render_used_name(used: Option<&UsedName>) -> Atom {
-  match used {
+fn render_used_name(
+  exports_info: &ExportsInfoData,
+  runtime: Option<&RuntimeSpec>,
+  name: &Atom,
+) -> Atom {
+  match exports_info
+    .get_read_only_export_info(name)
+    .get_used_name(Some(name), runtime)
+  {
     None => "/* unused export */ undefined".into(),
-    Some(UsedName::Normal(value_key)) if value_key.len() == 1 => value_key[0].clone(),
+    Some(rspack_core::UsedNameItem::Str(key)) => key,
     _ => unreachable!("export should only have one name"),
   }
 }

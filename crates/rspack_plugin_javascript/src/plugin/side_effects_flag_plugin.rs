@@ -73,13 +73,14 @@ fn get_side_effects_from_package_json(side_effects: &Value, relative_path: &Utf8
 }
 
 fn glob_match_with_normalized_pattern(pattern: &str, string: &str) -> bool {
-  let trim_start = pattern.trim_start_matches("./");
-  let normalized_glob = if trim_start.contains('/') {
-    trim_start.to_string()
+  let pattern = pattern.trim_start_matches("./");
+  let string = string.trim_start_matches("./");
+
+  if pattern.contains('/') {
+    fast_glob::glob_match(pattern, string)
   } else {
-    String::from("**/") + trim_start
-  };
-  fast_glob::glob_match(&normalized_glob, string.trim_start_matches("./"))
+    fast_glob::glob_match(&rspack_util::concat_string!("**/", pattern), string)
+  }
 }
 
 #[plugin]
@@ -228,8 +229,10 @@ async fn nmf_module<'a>(
     };
     (&owning.side_effects, owning.package_root.as_path())
   };
-  let relative_path = resource_path.relative(package_path);
-  let has_side_effects = get_side_effects_from_package_json(side_effects, relative_path.as_path());
+  let has_side_effects = side_effects.as_bool().unwrap_or_else(|| {
+    let relative_path = resource_path.relative(package_path);
+    get_side_effects_from_package_json(side_effects, relative_path.as_path())
+  });
 
   module.set_factory_meta(FactoryMeta {
     side_effect_free: Some(!has_side_effects),

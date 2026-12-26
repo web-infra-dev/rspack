@@ -246,6 +246,8 @@ pub struct FileResource {
   #[cacheable(with=As<PortablePath>)]
   path: InternedPath,
   #[cacheable(with=Skip)]
+  size_hint: Option<std::num::NonZeroU32>,
+  #[cacheable(with=Skip)]
   cached_resource: OnceCell<Option<Box<str>>>,
 }
 
@@ -255,12 +257,18 @@ impl FileResource {
     debug_assert!(!path.as_str().is_empty());
     Self {
       path,
+      size_hint: None,
       cached_resource: OnceCell::new(),
     }
   }
 
   pub fn path(&self) -> &InternedPath {
     &self.path
+  }
+
+  pub fn with_size_hint(mut self, size_hint: Option<std::num::NonZeroU32>) -> Self {
+    self.size_hint = size_hint;
+    self
   }
 }
 
@@ -493,6 +501,13 @@ impl ResourceData {
       ResourceKind::DataUri(data) => &data.uri,
       ResourceKind::HttpUri(http) => &http.url,
       ResourceKind::Raw(raw) => &raw.resource,
+    }
+  }
+
+  pub fn file_size_hint(&self) -> Option<std::num::NonZeroU32> {
+    match &self.kind {
+      ResourceKind::File(file) => file.size_hint,
+      _ => None,
     }
   }
 

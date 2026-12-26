@@ -356,8 +356,8 @@ catalogs:
       specifier: ^5.0.0
       version: 5.0.0
     core-js:
-      specifier: 3.51.0
-      version: 3.51.0
+      specifier: 3.52.0
+      version: 3.52.0
     cross-env:
       specifier: ^10.1.0
       version: 10.1.0
@@ -551,8 +551,8 @@ catalogs:
       specifier: ^0.10.2
       version: 0.10.2
     sass-loader:
-      specifier: ^17.1.1
-      version: 17.1.1
+      specifier: ^17.2.0
+      version: 17.2.0
     semver:
       specifier: ^7.8.6
       version: 7.8.6
@@ -649,7 +649,7 @@ importers:
         version: 2.0.6(prettier@3.10.2)
       rstack:
         specifier: 'catalog:'
-        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.51.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
+        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.52.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
       typescript:
         specifier: 'catalog:'
         version: 7.1.2
@@ -873,7 +873,7 @@ importers:
     devDependencies:
       rstack:
         specifier: 'catalog:'
-        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.51.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
+        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.52.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
       typescript:
         specifier: 'catalog:'
         version: 7.1.2
@@ -928,7 +928,7 @@ importers:
         version: 1.7.0(typescript@7.1.2)
       rstack:
         specifier: 'catalog:'
-        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.51.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
+        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.52.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
       tinypool:
         specifier: 'catalog:'
         version: 2.2.0(patch_hash=548080e713f33357aa1db59dbc9b75996510a09716c1f650ef4341711dbfa0d2)
@@ -1006,7 +1006,7 @@ importers:
         version: 1.0.1
       rstack:
         specifier: 'catalog:'
-        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.51.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
+        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.52.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
       typescript:
         specifier: 'catalog:'
         version: 7.1.2
@@ -1070,7 +1070,7 @@ importers:
         version: 30.0.0
       rstack:
         specifier: 'catalog:'
-        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.51.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
+        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.52.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
       typescript:
         specifier: 'catalog:'
         version: 7.1.2
@@ -1121,7 +1121,7 @@ importers:
         version: 2.0.4(@rspack/core@packages+rspack)(react-refresh@0.19.0)
       '@rstest/core':
         specifier: 'catalog:'
-        version: 0.12.6(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)(jsdom@31.3.0)
+        version: 0.12.6(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)(jsdom@31.3.0)
       '@rstest/playwright':
         specifier: 'catalog:'
         version: 0.12.6(@rstest/core@0.12.6)(playwright@1.66.1)
@@ -1136,7 +1136,7 @@ importers:
         version: 10.1.1(@babel/core@7.29.20)(@rspack/core@packages+rspack)
       core-js:
         specifier: 'catalog:'
-        version: 3.51.0
+        version: 3.52.0
       css-loader:
         specifier: 'catalog:'
         version: 7.1.5(@rspack/core@packages+rspack)
@@ -1166,7 +1166,7 @@ importers:
         version: 17.7.2(@rspack/core@packages+rspack)(@vue/compiler-sfc@3.5.47)(vue@3.5.47)
       rstack:
         specifier: 'catalog:'
-        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.51.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
+        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.52.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
       tailwindcss:
         specifier: catalog:tailwindcss3
         version: 3.4.19(yaml@2.9.1)
@@ -1187,7 +1187,7 @@ importers:
         version: link:../../packages/rspack-browser
       '@rstest/core':
         specifier: 'catalog:'
-        version: 0.12.6(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)(jsdom@31.3.0)
+        version: 0.12.6(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)(jsdom@31.3.0)
       '@rstest/playwright':
         specifier: 'catalog:'
         version: 0.12.6(@rstest/core@0.12.6)(playwright@1.66.1)
@@ -1196,7 +1196,7 @@ importers:
         version: 1.66.1
       rstack:
         specifier: 'catalog:'
-        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.51.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
+        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.52.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
       typescript:
         specifier: 'catalog:'
         version: 7.1.2
@@ -1292,7 +1292,7 @@ importers:
         version: 2.7.1
       core-js:
         specifier: 'catalog:'
-        version: 3.51.0
+        version: 3.52.0
       css-loader:
         specifier: 'catalog:'
         version: 7.1.5(@rspack/core@packages+rspack)
@@ -1382,10 +1382,10 @@ importers:
         version: 6.1.5
       rstack:
         specifier: 'catalog:'
-        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.51.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
+        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.52.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
       sass-loader:
         specifier: 'catalog:'
-        version: 17.1.1(@rspack/core@packages+rspack)(sass-embedded@1.108.2)(sass@1.108.2)
+        version: 17.2.0(@rspack/core@packages+rspack)(sass-embedded@1.108.2)(sass@1.108.2)
       source-map:
         specifier: 'catalog:'
         version: 0.8.0
@@ -1479,7 +1479,7 @@ importers:
         version: 2.0.5(@rsbuild/core@2.3.0)(@rspack/core@2.3.7)
       '@rspress/core':
         specifier: 'catalog:'
-        version: 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
+        version: 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.52.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
       '@rspress/plugin-algolia':
         specifier: 'catalog:'
         version: 2.2.0(@rspress/core@2.2.0)(@types/react@19.3.4)(react-dom@19.3.1)(react@19.3.1)
@@ -1515,7 +1515,7 @@ importers:
         version: 1.0.4(@rspress/core@2.2.0)
       rstack:
         specifier: 'catalog:'
-        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.51.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
+        version: 0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.52.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2)
       tailwindcss:
         specifier: 'catalog:'
         version: 4.3.5
@@ -4990,8 +4990,8 @@ packages:
   copy-to-clipboard@3.3.3:
     resolution: {integrity: sha512-2KV8NhB5JqC3ky0r9PMCAZKbUHSwtEo4CwCs0KXgruG43gX5PMqDEBbVU4OUzw2MuAWUfsuFmWvEKG5QRfSnJA==}
 
-  core-js@3.51.0:
-    resolution: {integrity: sha512-7bDKx/5jm5MxzsXxc93g6Z2+4ZsuT/MddrfRmTDJNAkWsYWHU8EVNEsBiIEWnMAMCHMmRfUEjkuo3jeNBOIHRw==}
+  core-js@3.52.0:
+    resolution: {integrity: sha512-mlIMGqd1XxzbdIJzEYnhj5V/z4ciyZ4V4xsw13z2ZINqviuET66XPGcqsUIWd4pcu7DIc9Ar/p9iwZV6PNDviA==}
 
   core-util-is@1.0.3:
     resolution: {integrity: sha512-ZQBvi1DcpJ4GDqanjucZ2Hj3wEO5pZDS89BWbkcrvdxksJorwUDDZamX9ldFkp9aw2lmBDLgkObEA4DWNJ9FYQ==}
@@ -7570,12 +7570,12 @@ packages:
     engines: {node: '>=20.19.0'}
     hasBin: true
 
-  sass-loader@17.1.1:
-    resolution: {integrity: sha512-/0DqgO+5tTsXYdbnErt5XzPbRQqD+49brZ8+vKnzOTIRbrgPlPJGghGVFq6xgAjv9pf2TLHvLdrgEYYPEKGtGQ==}
+  sass-loader@17.2.0:
+    resolution: {integrity: sha512-GEelx0yU36eZQtl4dUPnS7aDswkC3OMyCok6RG5XFJNpDr5Pvs2RPGauxHCXwosClo82yQ0Yb74Cjx5LQnU4iA==}
     engines: {node: '>= 22.11.0'}
     peerDependencies:
       '@rspack/core': 0.x || ^1.0.0 || ^2.0.0-0
-      sass: ^1.3.0
+      sass: ^1.3.0 || ^2.0.0
       sass-embedded: '*'
       webpack: ^5.0.0
     peerDependenciesMeta:
@@ -9709,30 +9709,30 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.68.8':
     optional: true
 
-  '@rsbuild/core@2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)':
+  '@rsbuild/core@2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)':
     dependencies:
       '@rspack/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(@swc/helpers@0.5.24)
       '@swc/helpers': 0.5.24
     optionalDependencies:
-      core-js: 3.51.0
+      core-js: 3.52.0
     transitivePeerDependencies:
       - '@module-federation/runtime-tools'
 
-  '@rsbuild/core@2.3.10(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)':
+  '@rsbuild/core@2.3.10(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)':
     dependencies:
       '@rspack/core': 2.3.7(@module-federation/runtime-tools@2.9.7)(@swc/helpers@0.5.24)
       '@swc/helpers': 0.5.24
     optionalDependencies:
-      core-js: 3.51.0
+      core-js: 3.52.0
     transitivePeerDependencies:
       - '@module-federation/runtime-tools'
 
-  '@rsbuild/core@2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)':
+  '@rsbuild/core@2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)':
     dependencies:
       '@rspack/core': 2.3.6(@module-federation/runtime-tools@2.9.7)(@swc/helpers@0.5.24)
       '@swc/helpers': 0.5.24
     optionalDependencies:
-      core-js: 3.51.0
+      core-js: 3.52.0
     transitivePeerDependencies:
       - '@module-federation/runtime-tools'
 
@@ -9762,14 +9762,14 @@ snapshots:
       util: 0.12.5
       vm-browserify: 1.1.2
     optionalDependencies:
-      '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
 
   '@rsbuild/plugin-react@2.1.1(@rsbuild/core@2.3.8)(@rspack/core@2.3.7)':
     dependencies:
       '@rspack/plugin-react-refresh': 2.0.4(@rspack/core@2.3.7)(react-refresh@0.19.0)
       react-refresh: 0.19.0
     optionalDependencies:
-      '@rsbuild/core': 2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
     transitivePeerDependencies:
       - '@rspack/core'
 
@@ -9778,7 +9778,7 @@ snapshots:
       '@rspack/plugin-react-refresh': 2.0.4(@rspack/core@packages+rspack)(react-refresh@0.19.0)
       react-refresh: 0.19.0
     optionalDependencies:
-      '@rsbuild/core': 2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
     transitivePeerDependencies:
       - '@rspack/core'
 
@@ -9790,20 +9790,20 @@ snapshots:
       reduce-configs: 2.0.1
       sass-embedded: 1.108.2
     optionalDependencies:
-      '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
 
   '@rsbuild/plugin-tailwindcss@2.0.5(@rsbuild/core@2.3.0)(@rspack/core@2.3.7)':
     dependencies:
       '@tailwindcss/webpack': 4.3.5(@rspack/core@2.3.7)
     optionalDependencies:
-      '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
     transitivePeerDependencies:
       - '@rspack/core'
       - webpack
 
-  '@rslib/core@1.1.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)(typescript@7.1.2)':
+  '@rslib/core@1.1.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)(typescript@7.1.2)':
     dependencies:
-      '@rsbuild/core': 2.3.10(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.10(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
       rsbuild-plugin-dts: 1.1.2(@microsoft/api-extractor@7.61.1)(@rsbuild/core@2.3.10)(typescript@7.1.2)
     optionalDependencies:
       '@microsoft/api-extractor': 7.61.1(@types/node@20.19.43)
@@ -10089,14 +10089,14 @@ snapshots:
     optionalDependencies:
       '@rspack/core': link:packages/rspack
 
-  '@rspress/core@2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)':
+  '@rspress/core@2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.52.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)':
     dependencies:
       '@fumari/image-size': 0.1.1
       '@mdx-js/mdx': 3.1.1(supports-color@8.1.1)
       '@mdx-js/react': 3.1.1(@types/react@19.3.4)(react@19.3.1)
-      '@rsbuild/core': 2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
       '@rsbuild/plugin-react': 2.1.1(@rsbuild/core@2.3.8)(@rspack/core@2.3.7)
-      '@rspress/shared': 2.2.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)(supports-color@8.1.1)
+      '@rspress/shared': 2.2.0(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)(supports-color@8.1.1)
       '@shikijs/rehype': 4.4.2
       '@shikijs/transformers': 4.5.0
       '@types/mdast': 4.0.4
@@ -10141,14 +10141,14 @@ snapshots:
       - micromark-util-types
       - supports-color
 
-  '@rspress/core@2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@packages+rspack)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)':
+  '@rspress/core@2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@packages+rspack)(core-js@3.52.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)':
     dependencies:
       '@fumari/image-size': 0.1.1
       '@mdx-js/mdx': 3.1.1(supports-color@8.1.1)
       '@mdx-js/react': 3.1.1(@types/react@19.3.4)(react@19.3.1)
-      '@rsbuild/core': 2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
       '@rsbuild/plugin-react': 2.1.1(@rsbuild/core@2.3.8)(@rspack/core@packages+rspack)
-      '@rspress/shared': 2.2.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)(supports-color@8.1.1)
+      '@rspress/shared': 2.2.0(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)(supports-color@8.1.1)
       '@shikijs/rehype': 4.4.2
       '@shikijs/transformers': 4.5.0
       '@types/mdast': 4.0.4
@@ -10197,7 +10197,7 @@ snapshots:
     dependencies:
       '@docsearch/css': 4.7.1
       '@docsearch/react': 4.7.1(@types/react@19.3.4)(react-dom@19.3.1)(react@19.3.1)
-      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
+      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.52.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
     transitivePeerDependencies:
@@ -10208,12 +10208,12 @@ snapshots:
 
   '@rspress/plugin-rss@2.2.0(@rspress/core@2.2.0)':
     dependencies:
-      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
+      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.52.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
       feed: 5.2.1
 
-  '@rspress/shared@2.2.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)(supports-color@8.1.1)':
+  '@rspress/shared@2.2.0(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)(supports-color@8.1.1)':
     dependencies:
-      '@rsbuild/core': 2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.8(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
       '@shikijs/rehype': 4.4.2
       '@types/react': 19.3.4
       mdast-util-mdx-jsx: 3.2.2(supports-color@8.1.1)
@@ -10266,7 +10266,7 @@ snapshots:
 
   '@rstackjs/doc-ui@1.15.1(@rspress/core@2.2.0)':
     optionalDependencies:
-      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
+      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.52.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
 
   '@rstackjs/load-config@1.0.2(jiti@2.7.0)':
     optionalDependencies:
@@ -10276,9 +10276,9 @@ snapshots:
 
   '@rstackjs/skills@1.0.1': {}
 
-  '@rstest/core@0.12.6(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)(jsdom@31.3.0)':
+  '@rstest/core@0.12.6(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)(jsdom@31.3.0)':
     dependencies:
-      '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
       '@types/chai': 5.2.3
       cjs-module-lexer: 2.3.0
     optionalDependencies:
@@ -10287,9 +10287,9 @@ snapshots:
       - '@module-federation/runtime-tools'
       - core-js
 
-  '@rstest/core@1.0.0-rc.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)(jsdom@31.3.0)':
+  '@rstest/core@1.0.0-rc.0(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)(jsdom@31.3.0)':
     dependencies:
-      '@rsbuild/core': 2.3.10(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.10(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
       '@types/chai': 5.2.3
       cjs-module-lexer: 2.3.0
     optionalDependencies:
@@ -10300,7 +10300,7 @@ snapshots:
 
   '@rstest/playwright@0.12.6(@rstest/core@0.12.6)(playwright@1.66.1)':
     dependencies:
-      '@rstest/core': 0.12.6(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)(jsdom@31.3.0)
+      '@rstest/core': 0.12.6(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)(jsdom@31.3.0)
       playwright: 1.66.1
 
   '@rushstack/node-core-library@5.25.5(@types/node@20.19.43)':
@@ -11436,7 +11436,7 @@ snapshots:
     dependencies:
       toggle-selection: 1.0.6
 
-  core-js@3.51.0: {}
+  core-js@3.52.0: {}
 
   core-util-is@1.0.3: {}
 
@@ -14293,7 +14293,7 @@ snapshots:
 
   rsbuild-plugin-dts@1.1.2(@microsoft/api-extractor@7.61.1)(@rsbuild/core@2.3.10)(typescript@7.1.2):
     dependencies:
-      '@rsbuild/core': 2.3.10(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.10(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
       '@swc-next/parser': 0.10.1
       '@swc-next/walker': 0.10.1
     optionalDependencies:
@@ -14304,11 +14304,11 @@ snapshots:
 
   rsbuild-plugin-google-analytics@1.1.0(@rsbuild/core@2.3.0):
     optionalDependencies:
-      '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
 
   rsbuild-plugin-open-graph@1.1.3(@rsbuild/core@2.3.0):
     optionalDependencies:
-      '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
+      '@rsbuild/core': 2.3.0(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
 
   rspack-merge@1.0.1: {}
 
@@ -14323,19 +14323,19 @@ snapshots:
 
   rspress-plugin-font-open-sans@1.0.4(@rspress/core@2.2.0):
     dependencies:
-      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
+      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.52.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
 
-  rstack@0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.51.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2):
+  rstack@0.10.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(@rspress/core@2.2.0)(core-js@3.52.0)(jiti@2.7.0)(jsdom@31.3.0)(typescript@7.1.2):
     dependencies:
-      '@rsbuild/core': 2.3.10(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)
-      '@rslib/core': 1.1.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)(typescript@7.1.2)
+      '@rsbuild/core': 2.3.10(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)
+      '@rslib/core': 1.1.2(@microsoft/api-extractor@7.61.1)(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)(typescript@7.1.2)
       '@rslint/core': 0.11.0(jiti@2.7.0)
-      '@rstest/core': 1.0.0-rc.0(@module-federation/runtime-tools@2.9.7)(core-js@3.51.0)(jsdom@31.3.0)
+      '@rstest/core': 1.0.0-rc.0(@module-federation/runtime-tools@2.9.7)(core-js@3.52.0)(jsdom@31.3.0)
       '@swc-next/parser': 0.10.1
       prettier: 3.10.2
       tinypool: 2.2.0(patch_hash=548080e713f33357aa1db59dbc9b75996510a09716c1f650ef4341711dbfa0d2)
     optionalDependencies:
-      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.51.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
+      '@rspress/core': 2.2.0(@module-federation/runtime-tools@2.9.7)(@rspack/core@2.3.7)(core-js@3.52.0)(micromark-util-types@2.0.2)(micromark@4.0.2)(supports-color@8.1.1)
       '@rstackjs/cli-darwin-arm64': 0.10.2
       '@rstackjs/cli-darwin-x64': 0.10.2
       '@rstackjs/cli-linux-arm64-gnu': 0.10.2
@@ -14470,7 +14470,7 @@ snapshots:
       sass-embedded-win32-arm64: 1.108.2
       sass-embedded-win32-x64: 1.108.2
 
-  sass-loader@17.1.1(@rspack/core@packages+rspack)(sass-embedded@1.108.2)(sass@1.108.2):
+  sass-loader@17.2.0(@rspack/core@packages+rspack)(sass-embedded@1.108.2)(sass@1.108.2):
     optionalDependencies:
       '@rspack/core': link:packages/rspack
       sass: 1.108.2

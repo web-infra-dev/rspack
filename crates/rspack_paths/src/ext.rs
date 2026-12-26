@@ -5,8 +5,11 @@ use sugar_path::SugarPath;
 
 use crate::AssertUtf8;
 
-/// UTF-8 path convenience operations backed by `sugar_path` at the boundary.
+/// Convenience operations for UTF-8 paths.
 pub trait Utf8PathExt {
+  /// Like [`Utf8Path::join`], but reserves space for the child name and separator up front.
+  fn join_child(&self, name: &str) -> Utf8PathBuf;
+
   fn relative<P: AsRef<Utf8Path>>(&self, base: P) -> Utf8PathBuf;
 
   fn absolutize(&self) -> Cow<'_, Utf8Path>;
@@ -19,6 +22,14 @@ pub trait Utf8PathExt {
 }
 
 impl Utf8PathExt for Utf8Path {
+  #[inline]
+  fn join_child(&self, name: &str) -> Utf8PathBuf {
+    let mut path = Utf8PathBuf::with_capacity(self.as_str().len() + 1 + name.len());
+    path.push(self);
+    path.push(name);
+    path
+  }
+
   #[inline]
   fn relative<P: AsRef<Utf8Path>>(&self, base: P) -> Utf8PathBuf {
     self

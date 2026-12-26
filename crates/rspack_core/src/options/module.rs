@@ -1661,7 +1661,7 @@ pub struct FuncUseCtx {
   pub real_resource: Option<String>,
   pub resource_query: Option<String>,
   pub resource_fragment: Option<String>,
-  pub issuer: Option<Box<str>>,
+  pub issuer: Option<Arc<str>>,
   pub issuer_layer: Option<String>,
 }
 
