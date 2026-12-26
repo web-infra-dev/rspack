@@ -298,11 +298,12 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       }
 
       if let Some(referenced_exports) = referenced_exports_result {
-        // An active import() must evaluate its target even when no exports are
-        // read and package metadata declares the target side-effect-free.
+        // Like an active import(), an unused CommonJS re-export still evaluates
+        // its target via require(). Track its dependencies even with sideEffects: false.
         let force_evaluation = matches!(
           dep.dependency_type(),
-          DependencyType::DynamicImport
+          DependencyType::CjsExportRequire
+            | DependencyType::DynamicImport
             | DependencyType::DynamicImportEager
             | DependencyType::DynamicImportWeak
             | DependencyType::ContextElement(ContextTypePrefix::Import)
