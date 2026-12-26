@@ -61,12 +61,18 @@ impl CancelSignal {
   }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ScanContext {
+  Explicit,
+  PlainChild,
+}
+
 pub(crate) struct ScanRequest {
   pub(crate) dir_id: DirId,
   pub(crate) dir_path: InternedPath,
   pub(crate) scan_id: u64,
   pub(crate) mode: ScanMode,
-  pub(crate) nested_watching: bool,
+  pub(crate) context: Option<ScanContext>,
   pub(crate) watched_entries: InternedPathSet,
   pub(crate) real_chain: Option<RealChain>,
 }
@@ -99,21 +105,21 @@ fn aborted_scan(dir_id: DirId, scan_id: u64, mode: ScanMode) -> ScanCompleted {
 }
 
 async fn read_dir_with_retry(
-  dir_path: InternedPath,
-  follow_symlinks: bool,
-  read_dir_mtime: bool,
-  ancestry: Vec<PathBuf>,
+  req: &ScanRequest,
+  follow_links_in: Option<ScanContext>,
   cancel: &CancelSignal,
 ) -> Option<DirPathsResult> {
+  let read_dir_mtime = req.mode.is_initial() && req.context.is_some();
+  let ancestry = chain_to_bufs(req.real_chain.as_ref());
   let mut attempt = 0u32;
   loop {
     if cancel.is_cancelled() {
       return None;
     }
-    let dir_arg = dir_path.clone();
+    let dir_arg = req.dir_path.clone();
     let ancestry_arg = ancestry.clone();
     let res = crate::graph::run_blocking(move || {
-      read_single_directory_paths(&dir_arg, follow_symlinks, read_dir_mtime, &ancestry_arg)
+      read_single_directory_paths(&dir_arg, follow_links_in, read_dir_mtime, &ancestry_arg)
     });
     let res = tokio::select! {
       _ = cancel.cancelled() => return None,
@@ -220,23 +226,13 @@ pub(crate) async fn run_directory_scan(
   if cancel.is_cancelled() {
     return aborted_scan(req.dir_id, req.scan_id, req.mode);
   }
-  let follow_links_here = follow_symlinks && req.nested_watching;
-  let read_dir_mtime = req.mode.is_initial() && req.nested_watching;
-  let ancestry = chain_to_bufs(req.real_chain.as_ref());
-
-  let Some(dir_paths) = read_dir_with_retry(
-    req.dir_path.clone(),
-    follow_links_here,
-    read_dir_mtime,
-    ancestry,
-    &cancel,
-  )
-  .await
-  else {
+  let follow_links_in = req.context.filter(|_| follow_symlinks);
+  let Some(dir_paths) = read_dir_with_retry(&req, follow_links_in, &cancel).await else {
     return aborted_scan(req.dir_id, req.scan_id, req.mode);
   };
 
   let (real_dir, dir_mtime, raw_paths) = match dir_paths {
+    DirPathsResult::ReplacedBySymlink => return aborted_scan(req.dir_id, req.scan_id, req.mode),
     DirPathsResult::Unreadable { gone } => {
       return ScanCompleted {
         dir_id: req.dir_id,
@@ -286,7 +282,7 @@ pub(crate) async fn run_directory_scan(
     entries
   };
 
-  if follow_links_here && !ignored.is_none() {
+  if follow_links_in.is_some() && !ignored.is_none() {
     for entry in &mut entries {
       if cancel.is_cancelled() {
         return aborted_scan(req.dir_id, req.scan_id, req.mode);

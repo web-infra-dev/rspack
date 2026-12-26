@@ -323,6 +323,137 @@ async fn file_only_scans_preserve_retained_symlink_hop_timestamp() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn queued_child_scan_skips_a_replacement_symlink_before_parent_rescan() {
+  let (_temp, ctx) = fixture();
+  let target = ctx.parent().expect("fixture root").join("outside");
+  let child = ctx.join("child");
+  let deep = child.join("deep.js");
+  let keep = ctx.join("keep.js");
+  write_with_mtime(&keep, "keep", SystemTime::now());
+  write_with_mtime(&target.join("deep.js"), "outside", SystemTime::now());
+
+  for parent_first in [false, true] {
+    for ignored in [
+      FsWatcherIgnored::Path(target.to_string()),
+      FsWatcherIgnored::Function(Arc::new({
+        let target = target.clone();
+        move |path| {
+          let ignored = Path::new(&path) == target;
+          Box::pin(async move { ignored })
+        }
+      })),
+    ] {
+      fs::create_dir(&child).expect("create child");
+      let harness = ScanHarness::new(ignored, true);
+      let delta = harness
+        .update(
+          (vec![intern(&keep)], vec![]),
+          (vec![intern(&ctx)], vec![]),
+          Default::default(),
+          SystemTime::now(),
+        )
+        .await
+        .expect("watch context and file");
+      harness
+        .scan_directory_tree(delta.dirs_to_scan, true, None)
+        .await;
+      harness
+        .update(
+          Default::default(),
+          (vec![], vec![intern(&ctx)]),
+          Default::default(),
+          SystemTime::now(),
+        )
+        .await
+        .expect("keep only the file watch");
+      let delta = harness
+        .update(
+          Default::default(),
+          (vec![intern(&ctx)], vec![]),
+          Default::default(),
+          SystemTime::now(),
+        )
+        .await
+        .expect("rewatch context");
+      assert!(delta.dirs_to_scan.contains(&intern(&ctx)));
+      assert!(delta.dirs_to_scan.contains(&intern(&child)));
+
+      fs::remove_dir(&child).expect("remove child");
+      symlink(&target, &child).expect("replace queued child");
+      let order = if parent_first {
+        [&ctx, &child]
+      } else {
+        [&child, &ctx]
+      };
+      for dir in order {
+        let (events, _) = harness.scan_directory(&intern(dir), dir == &child).await;
+        assert!(
+          !events.iter().any(|(path, _)| path == &intern(&deep)),
+          "{events:?}"
+        );
+        let (files, _) = harness.collect_time_info_entries();
+        assert_eq!(find_entry(&files, &deep), None);
+      }
+      let (files, dirs) = harness.collect_time_info_entries();
+      file_safe_time(&files, &child);
+      assert_eq!(find_entry(&dirs, &child), None);
+      harness
+        .update(
+          (vec![], vec![intern(&keep)]),
+          (vec![], vec![intern(&ctx)]),
+          Default::default(),
+          SystemTime::now(),
+        )
+        .await
+        .expect("unwatch");
+      assert_eq!(harness.watcher_counts(), (0, (0, 0)));
+      fs::remove_file(&child).expect("remove link");
+    }
+  }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn queued_child_rescan_preserves_the_snapshot_until_parent_reclassifies_it() {
+  let (_temp, ctx) = fixture();
+  let child = ctx.join("child");
+  let old = child.join("old.js");
+  let target = ctx.parent().expect("fixture root").join("outside");
+  write_with_mtime(&old, "old", SystemTime::now());
+  write_with_mtime(&target.join("new.js"), "outside", SystemTime::now());
+  let harness = ScanHarness::new(FsWatcherIgnored::Path(target.to_string()), true);
+  let delta = harness
+    .update(
+      Default::default(),
+      (vec![intern(&ctx)], vec![]),
+      Default::default(),
+      SystemTime::now(),
+    )
+    .await
+    .expect("watch context");
+  harness
+    .scan_directory_tree(delta.dirs_to_scan, true, None)
+    .await;
+  let (files, _) = harness.collect_time_info_entries();
+  let before = file_safe_time(&files, &old);
+
+  fs::remove_file(&old).expect("remove old file");
+  fs::remove_dir(&child).expect("remove child");
+  symlink(&target, &child).expect("replace child");
+  let (events, _) = harness.scan_directory(&intern(&child), false).await;
+  assert!(events.is_empty(), "{events:?}");
+  let (files, _) = harness.collect_time_info_entries();
+  assert_eq!(file_safe_time(&files, &old), before);
+  assert_eq!(find_entry(&files, &child.join("new.js")), None);
+
+  harness.scan_directory(&intern(&ctx), false).await;
+  let (files, _) = harness.collect_time_info_entries();
+  assert_eq!(find_entry(&files, &old), None);
+  file_safe_time(&files, &child);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn rewatch_skips_cached_directory_replaced_by_an_ignored_symlink() {
   let (_temp, ctx) = fixture();
   let target = ctx.parent().expect("fixture root").join("outside");

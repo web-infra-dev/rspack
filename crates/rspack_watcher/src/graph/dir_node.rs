@@ -14,7 +14,10 @@ use super::{
 };
 use crate::{
   paths::{normalize_dir_path, os_dir_path},
-  scan::{ScanMode, ScanState},
+  scan::{
+    ScanMode, ScanState,
+    pipeline::{ScanContext, ScanRequest},
+  },
   time::{FileRecord, FileTime, ReportedBaseline, mtime_to_millis},
 };
 
@@ -174,6 +177,29 @@ impl DirNode {
       safe = safe.max(removed_at);
     }
     safe
+  }
+
+  pub(crate) fn scan_request(
+    &self,
+    scan_id: u64,
+    mode: ScanMode,
+    subs: &SlotMap<SubId, Subscription>,
+  ) -> ScanRequest {
+    ScanRequest {
+      dir_id: self.id,
+      dir_path: self.path.clone(),
+      scan_id,
+      mode,
+      context: self.nested_watching.then(|| {
+        if self.has_external_sub(subs) {
+          ScanContext::Explicit
+        } else {
+          ScanContext::PlainChild
+        }
+      }),
+      watched_entries: self.watched_entry_paths(),
+      real_chain: self.real_chain.clone(),
+    }
   }
 
   pub(crate) fn watched_entry_paths(&self) -> InternedPathSet {

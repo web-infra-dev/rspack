@@ -2,6 +2,7 @@ use std::{io::ErrorKind, time::SystemTime};
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path, Utf8PathBuf as PathBuf};
 
+use super::pipeline::ScanContext;
 use crate::{
   graph::{FileLink, engine_effects::is_path_missing_error},
   paths::os_dir_path,
@@ -31,6 +32,7 @@ pub(super) struct ScannedEntry {
 }
 
 pub(super) enum DirPathsResult {
+  ReplacedBySymlink,
   Unreadable {
     gone: bool,
   },
@@ -176,20 +178,31 @@ fn is_gone_error(err: &std::io::Error, dir_os: &Path) -> bool {
 
 pub(super) fn read_single_directory_paths(
   dir: &InternedPath,
-  follow_symlinks: bool,
+  follow_links_in: Option<ScanContext>,
   read_dir_mtime: bool,
   ancestry: &[PathBuf],
 ) -> std::io::Result<DirPathsResult> {
   let dir_os = os_dir_path(dir);
-  let dir_mtime = read_dir_mtime
-    .then(|| {
-      std::fs::metadata(&*dir_os)
-        .ok()
-        .and_then(|meta| metadata_mtime(&meta))
-    })
-    .flatten();
+  let dir_mtime = if matches!(follow_links_in, Some(ScanContext::PlainChild)) {
+    match std::fs::symlink_metadata(&*dir_os) {
+      Ok(meta) if meta.is_symlink() => return Ok(DirPathsResult::ReplacedBySymlink),
+      Ok(meta) => read_dir_mtime.then(|| metadata_mtime(&meta)).flatten(),
+      Err(err) if is_retryable_ebusy(&err) => return Err(err),
+      Err(err) => {
+        return Ok(DirPathsResult::Unreadable {
+          gone: is_gone_error(&err, &dir_os),
+        });
+      }
+    }
+  } else if read_dir_mtime {
+    std::fs::metadata(&*dir_os)
+      .ok()
+      .and_then(|meta| metadata_mtime(&meta))
+  } else {
+    None
+  };
 
-  let real_dir = if follow_symlinks {
+  let real_dir = if follow_links_in.is_some() {
     match std::fs::canonicalize(&*dir_os) {
       Ok(real) => {
         let real = crate::link_resolver::strip_windows_verbatim(real.assert_utf8());

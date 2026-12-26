@@ -18,7 +18,7 @@ use crate::{
   ignored::IgnoredMatcher,
   scan::{
     ScanMode,
-    pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest},
+    pipeline::{EntryStatCompleted, ScanCompleted},
   },
 };
 
@@ -622,15 +622,7 @@ pub(crate) fn handle_scan_completed(
       .and_then(|dw| dw.scan.finish(completed.scan_id, !engine.closed));
     if let Some(restart) = restart {
       if let Some(dw) = engine.dirs.get(dir_id) {
-        let req = ScanRequest {
-          dir_id,
-          dir_path: dw.path.clone(),
-          scan_id: restart.scan_id,
-          mode: restart.mode,
-          nested_watching: dw.nested_watching,
-          watched_entries: dw.watched_entry_paths(),
-          real_chain: dw.real_chain.clone(),
-        };
+        let req = dw.scan_request(restart.scan_id, restart.mode, &engine.subs);
         engine.scan_scheduler.enqueue(req);
       }
     } else {
@@ -645,15 +637,7 @@ pub(crate) fn handle_scan_completed(
   {
     if let Some(dw) = engine.dirs.get_mut(dir_id) {
       let next_scan_id = dw.scan.begin();
-      let req = ScanRequest {
-        dir_id,
-        dir_path: dw.path.clone(),
-        scan_id: next_scan_id,
-        mode: restart_mode,
-        nested_watching: dw.nested_watching,
-        watched_entries: dw.watched_entry_paths(),
-        real_chain: dw.real_chain.clone(),
-      };
+      let req = dw.scan_request(next_scan_id, restart_mode, &engine.subs);
       engine.scan_scheduler.enqueue(req);
     }
     return;
@@ -726,15 +710,7 @@ pub(crate) fn handle_scan_completed(
     .and_then(|dw| dw.scan.finish(completed.scan_id, !engine.closed));
   if let Some(restart) = restart {
     if let Some(dw) = engine.dirs.get(dir_id) {
-      let req = ScanRequest {
-        dir_id,
-        dir_path: dw.path.clone(),
-        scan_id: restart.scan_id,
-        mode: restart.mode,
-        nested_watching: dw.nested_watching,
-        watched_entries: dw.watched_entry_paths(),
-        real_chain: dw.real_chain.clone(),
-      };
+      let req = dw.scan_request(restart.scan_id, restart.mode, &engine.subs);
       engine.scan_scheduler.enqueue(req);
     }
   } else {
