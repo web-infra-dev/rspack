@@ -1,11 +1,12 @@
 use std::{
-  mem::take,
+  fs::TryLockError,
+  mem::{replace, take},
   sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use rspack_error::Result;
-use rspack_paths::{InternedPathSet, Utf8PathBuf};
+use rspack_paths::{InternedPathSet, Utf8Path, Utf8PathBuf};
 use rspack_util::fx_hash::{FxDashMap, FxDashSet};
 use tokio::sync::Notify;
 
@@ -102,6 +103,16 @@ pub struct FileCacheStrategy {
   handle: Arc<FileCacheHandle>,
 }
 
+#[derive(Debug)]
+enum Session {
+  // Readers wait on the current attempt only, never on the process holding the lock.
+  Opening(Arc<OnceLock<()>>),
+  // Only writable loader caches can retry at the next build boundary.
+  Contended,
+  Ready(Box<State>),
+  Unavailable,
+}
+
 /// Shared by the compiler and the idle worker.
 #[derive(Debug)]
 pub struct FileCacheHandle {
@@ -110,8 +121,7 @@ pub struct FileCacheHandle {
   readonly: bool,
   max_age: Option<u64>,
   logger: Arc<InfrastructureLogger>,
-  // Unset: initializing; Some: available; None: unavailable.
-  state: OnceLock<RwLock<Option<State>>>,
+  session: RwLock<Session>,
   unavailable: Notify,
 }
 
@@ -136,7 +146,7 @@ impl FileCacheStrategy {
         readonly,
         max_age,
         logger,
-        state: OnceLock::new(),
+        session: RwLock::new(Session::Opening(Default::default())),
         unavailable: Notify::new(),
       }),
     }
@@ -150,7 +160,10 @@ impl FileCacheStrategy {
     let handle = &self.handle;
     let logger = handle.logger();
     let start = logger.time("open cache database");
-    let mut database = Database::new(base_path, path, handle.is_readonly());
+    // Lock contention must never trigger recovery of another session's database.
+    let Some(mut database) = handle.lock_database(base_path, &path) else {
+      return;
+    };
     if let Err(open_error) = database.open() {
       if handle.is_readonly() {
         handle.session_unavailable(Some(&open_error));
@@ -178,17 +191,13 @@ impl FileCacheStrategy {
     }
 
     self.access_history.restore(&database, &self.handle);
-    self
-      .handle
-      .state
-      .set(RwLock::new(Some(State {
-        database,
-        pending_entries: Default::default(),
-        new_build_dependencies: Default::default(),
-        accessed_key_hashes: matches!(self.access_history, AccessHistory::Enabled(_))
-          .then(FxDashSet::default),
-      })))
-      .expect("cache state should be initialized only once");
+    self.handle.replace_session(Session::Ready(Box::new(State {
+      database,
+      pending_entries: Default::default(),
+      new_build_dependencies: Default::default(),
+      accessed_key_hashes: matches!(self.access_history, AccessHistory::Enabled(_))
+        .then(FxDashSet::default),
+    })));
   }
 
   async fn db_validate(&mut self, database: &mut Database) -> Result<()> {
@@ -257,8 +266,8 @@ impl FileCacheStrategy {
       };
 
       let writes_len = {
-        let state = handle.read_state();
-        let Some(state) = state.as_ref() else {
+        let session = handle.read_session();
+        let Session::Ready(state) = &*session else {
           return Ok(());
         };
         let access_history =
@@ -277,8 +286,8 @@ impl FileCacheStrategy {
       logger.log(format!("Stored cache ({writes_len} items)"));
     }
 
-    let state = handle.read_state();
-    let Some(state) = state.as_ref() else {
+    let session = handle.read_session();
+    let Session::Ready(state) = &*session else {
       return Ok(());
     };
     let max_compaction_passes = match mode {
@@ -320,22 +329,20 @@ impl FileCacheStrategy {
   }
 
   pub fn has_pending_changes(&self) -> bool {
-    self
-      .handle
-      .read_state()
-      .as_ref()
-      .is_some_and(State::has_pending_changes)
+    matches!(&*self.handle.read_session(), Session::Ready(state) if state.has_pending_changes())
   }
 
   fn take_snapshot(&self) -> Option<FlushSnapshot> {
-    let mut state = self.handle.write_state();
-    let state = state.as_mut().filter(|state| {
-      state.has_pending_changes()
-        // A shared loader cache opened by a reader waits for an actual write.
-        || (self.handle.max_age().is_some()
-          && self.access_history.needs_update()
-          && !state.database.is_empty())
-    })?;
+    let mut session = self.handle.write_session();
+    let Session::Ready(state) = &mut *session else {
+      return None;
+    };
+    let update_history = self.handle.max_age().is_some()
+      && self.access_history.needs_update()
+      && !state.database.is_empty();
+    if !state.has_pending_changes() && !update_history {
+      return None;
+    }
 
     Some(FlushSnapshot {
       entries: take(&mut state.pending_entries),
@@ -382,36 +389,106 @@ impl FileCacheHandle {
     &self.logger
   }
 
-  fn read_state(&self) -> RwLockReadGuard<'_, Option<State>> {
+  fn is_loader_cache(&self) -> bool {
+    // Only the compiler database tracks build dependencies.
+    self.file_system_info.is_none()
+  }
+
+  fn lock_database(&self, base_path: Utf8PathBuf, path: &Utf8Path) -> Option<Database> {
+    match Database::new(base_path, path, self.readonly) {
+      Ok(database) => return Some(database),
+      Err(TryLockError::WouldBlock) if self.is_loader_cache() => {
+        // Independent named caches share this database. Avoid a second warning.
+        self
+          .logger
+          .log(format!("cache database is already in use: {path}"));
+        if self.readonly {
+          self.session_unavailable(None);
+        } else {
+          self.replace_session(Session::Contended);
+        }
+      }
+      Err(TryLockError::WouldBlock) => {
+        self.session_unavailable(Some(&rspack_error::error!(
+          "cache database is already in use: {path}"
+        )));
+      }
+      // A pre-warmed compiler cache may not include a shared loader cache.
+      Err(TryLockError::Error(error))
+        if self.readonly
+          && self.is_loader_cache()
+          && error.kind() == std::io::ErrorKind::NotFound =>
+      {
+        self.session_unavailable(None);
+      }
+      Err(TryLockError::Error(error)) => {
+        let error = rspack_error::Error::from(error)
+          .wrap_err(format!("Failed to lock cache database {path}"));
+        self.session_unavailable(Some(&error));
+      }
+    }
+    None
+  }
+
+  fn read_session(&self) -> RwLockReadGuard<'_, Session> {
     self
-      .state
-      .wait()
+      .session
       .read()
       .expect("cache state lock should not be poisoned")
   }
 
-  fn write_state(&self) -> RwLockWriteGuard<'_, Option<State>> {
+  fn write_session(&self) -> RwLockWriteGuard<'_, Session> {
     self
-      .state
-      .wait()
+      .session
       .write()
       .expect("cache state lock should not be poisoned")
   }
 
-  pub fn is_available(&self) -> bool {
-    // Uninitialized or initialized and not unavailable.
-    self.state.get().is_none() || self.read_state().is_some()
+  // Only cache consumers wait. The idle worker may still be processing commands
+  // queued before the build that requested a retry.
+  fn wait_for_session(&self) -> RwLockReadGuard<'_, Session> {
+    loop {
+      let session = self.read_session();
+      let Session::Opening(ready) = &*session else {
+        return session;
+      };
+      let ready = Arc::clone(ready);
+      drop(session);
+      ready.wait();
+    }
   }
 
-  fn session_unavailable(&self, error: Option<&rspack_error::Error>) {
-    let state = if self.state.get().is_some() {
-      let Some(state) = self.write_state().take() else {
-        return;
-      };
-      Some(state)
-    } else {
-      None
-    };
+  fn replace_session(&self, next: Session) -> Session {
+    let previous = replace(&mut *self.write_session(), next);
+    if let Session::Opening(ready) = &previous {
+      let _ = ready.set(());
+    }
+    previous
+  }
+
+  pub(super) fn prepare_retry(&self) -> bool {
+    // A healthy database can be compacting under a read lock. Don't wait for
+    // exclusive access on every build just to check whether we need a retry.
+    if !matches!(*self.read_session(), Session::Contended) {
+      return false;
+    }
+    let mut session = self.write_session();
+    if !matches!(*session, Session::Contended) {
+      return false;
+    }
+    *session = Session::Opening(Default::default());
+    true
+  }
+
+  pub fn is_available(&self) -> bool {
+    !matches!(*self.read_session(), Session::Unavailable)
+  }
+
+  pub(super) fn session_unavailable(&self, error: Option<&rspack_error::Error>) {
+    let previous = self.replace_session(Session::Unavailable);
+    if matches!(previous, Session::Unavailable) {
+      return;
+    }
 
     if let Some(error) = error {
       self.logger.warn(format!(
@@ -419,14 +496,9 @@ impl FileCacheHandle {
       ));
     }
 
-    if let Some(mut state) = state {
+    if let Session::Ready(mut state) = previous {
       drop(state.pending_entries);
       state.database.shutdown();
-    } else {
-      self
-        .state
-        .set(RwLock::new(None))
-        .expect("cache state should be initialized only once");
     }
     // Notify to exit background job
     self.unavailable.notify_one();
@@ -435,7 +507,7 @@ impl FileCacheHandle {
   pub fn touch(&self, key: &CacheKey) {
     // Untracked memory hits must not wait for the database to open.
     if self.max_age.is_some_and(|age| age != 0)
-      && let Some(state) = self.read_state().as_ref()
+      && let Session::Ready(state) = &*self.wait_for_session()
     {
       state.record_access(key);
     }
@@ -455,8 +527,8 @@ impl FileCacheHandle {
     if self.readonly {
       return;
     }
-    let state = self.read_state();
-    let Some(state) = state.as_ref() else {
+    let session = self.wait_for_session();
+    let Session::Ready(state) = &*session else {
       return;
     };
     // Keep the write and its access in the same snapshot so GC can't delete this key.
@@ -471,11 +543,11 @@ impl FileCacheHandle {
   }
 
   pub fn store_build_dependencies(&self, dependencies: InternedPathSet) {
-    if self.readonly || self.file_system_info.is_none() {
+    if self.readonly || self.is_loader_cache() {
       return;
     }
-    let state = self.read_state();
-    let Some(state) = state.as_ref() else {
+    let session = self.wait_for_session();
+    let Session::Ready(state) = &*session else {
       return;
     };
     state
@@ -500,8 +572,10 @@ impl FileCacheHandle {
     etag: Option<&Etag>,
     decoder: CacheValueDecoder,
   ) -> Option<ErasedCacheValue> {
-    let state_guard = self.read_state();
-    let state = state_guard.as_ref()?;
+    let session = self.wait_for_session();
+    let Session::Ready(state) = &*session else {
+      return None;
+    };
     if let Some(pending) = state.pending_entries.get(key) {
       return pending
         .entry
@@ -513,7 +587,7 @@ impl FileCacheHandle {
     let entry = match result {
       Ok(entry) => entry,
       Err(e) => {
-        drop(state_guard);
+        drop(session);
         self.session_unavailable(Some(&e));
         return None;
       }

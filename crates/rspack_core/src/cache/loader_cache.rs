@@ -141,10 +141,8 @@ pub(crate) fn create_loader_cache(
 
   let logger = logger();
   let file_cache = IdleFileCache::SUPPORTED.then(|| {
-    // Read-only policy is enforced by each compiler before storing loader results.
     let strategy = FileCacheStrategy::new(
-      false,
-      // Like memory generations, retention is fixed by the first compiler.
+      options.readonly,
       (!options.readonly).then_some(options.max_age),
       // Ignore top-level `cache.version`; per-rule `cache.version` is part of each entry's etag.
       String::new(),
@@ -164,14 +162,17 @@ pub(crate) fn create_loader_cache(
       Some(DEFAULT_IDLE_TIMEOUT),
     )
   });
-  let cache = LoaderCache::new(
-    Cache::new(
-      options.max_memory_generations.map(MemoryCache::new),
-      file_cache,
-      logger,
-    ),
-    Some(key),
+  let cache = Cache::new(
+    options.max_memory_generations.map(MemoryCache::new),
+    file_cache,
+    logger,
   );
+  // Readers can reuse an existing writer, but must not publish a read-only
+  // backend that would disable persistence for a later writer.
+  if options.readonly {
+    return Some(LoaderCache::new(cache, None));
+  }
+  let cache = LoaderCache::new(cache, Some(key));
   entry.insert(PersistentLoaderCacheEntry {
     cache: Arc::downgrade(&cache),
     closed: None,

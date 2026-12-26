@@ -77,6 +77,7 @@ export default defineConfig({
               .filter(
                 (name) =>
                   name !== 'loader' &&
+                  name !== '_locks' &&
                   name !== '_stale' &&
                   fs.statSync(path.join(storageDirectory, name)).isDirectory(),
               );

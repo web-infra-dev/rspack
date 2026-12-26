@@ -1,5 +1,6 @@
 use std::{
   fmt,
+  fs::{File, TryLockError},
   hash::Hasher,
   time::{SystemTime, UNIX_EPOCH},
 };
@@ -21,6 +22,7 @@ use crate::cache::{
   file_cache_strategy::WriteBatch,
 };
 
+const LOCK_DIRECTORY: &str = "_locks";
 const STALE_DIRECTORY: &str = "_stale";
 
 #[derive(Clone, Copy, Default)]
@@ -187,6 +189,8 @@ pub struct TurboDatabase {
   base_path: Utf8PathBuf,
   path: Utf8PathBuf,
   readonly: bool,
+  // Keep the lock across reset and release it only after the database is dropped.
+  _lock: File,
 }
 
 // The pinned nightly emits duplicate drop symbols when creating a reflection
@@ -204,6 +208,11 @@ impl rspack_allocative::Allocative for TurboDatabase {
     visitor.visit_field(rspack_allocative::ident_key!(base_path), &self.base_path);
     visitor.visit_field(rspack_allocative::ident_key!(path), &self.path);
     visitor.visit_field(rspack_allocative::ident_key!(readonly), &self.readonly);
+    visitor.visit_field_with(
+      rspack_allocative::ident_key!(_lock),
+      std::mem::size_of_val(&self._lock),
+      |visitor| visitor.visit_opaque(&self._lock),
+    );
     visitor.exit();
   }
 }
@@ -220,13 +229,31 @@ impl fmt::Debug for TurboDatabase {
 }
 
 impl TurboDatabase {
-  pub fn new(base_path: Utf8PathBuf, path: Utf8PathBuf, readonly: bool) -> Self {
-    Self {
+  pub fn new(
+    base_path: Utf8PathBuf,
+    path: &Utf8Path,
+    readonly: bool,
+  ) -> Result<Self, TryLockError> {
+    // Lock and reopen the same target even when reset moves it to _stale.
+    // Renaming the link itself would leave the new database unprotected.
+    let path = if path.is_symlink() {
+      path.canonicalize_utf8().map_err(TryLockError::Error)?
+    } else {
+      path.to_owned()
+    };
+    let lock = open_lock_file(&path, readonly).map_err(TryLockError::Error)?;
+    if readonly {
+      lock.try_lock_shared()?;
+    } else {
+      lock.try_lock()?;
+    }
+    Ok(Self {
       inner: None,
       base_path,
       path,
       readonly,
-    }
+      _lock: lock,
+    })
   }
 
   pub fn open(&mut self) -> Result<()> {
@@ -347,6 +374,32 @@ impl TurboDatabase {
       inner.shutdown();
     }
   }
+}
+
+fn open_lock_file(path: &Utf8Path, readonly: bool) -> std::io::Result<File> {
+  // Keep locks separate from database names and stable across moves to _stale.
+  // Never unlink a lock file: another process may already have it open.
+  let Some(name) = path
+    .file_name()
+    .filter(|name| !name.eq_ignore_ascii_case(LOCK_DIRECTORY))
+  else {
+    return Err(std::io::Error::new(
+      std::io::ErrorKind::InvalidInput,
+      format!("Invalid cache database location: {path}"),
+    ));
+  };
+  let lock_dir = path.with_file_name(LOCK_DIRECTORY);
+  let lock_path = lock_dir.join(name);
+  if readonly {
+    return File::open(lock_path);
+  }
+  std::fs::create_dir_all(lock_dir)?;
+  File::options()
+    .read(true)
+    .write(true)
+    .create(true)
+    .truncate(false)
+    .open(lock_path)
 }
 
 fn is_strict_subpath(base_path: &Utf8Path, path: &Utf8Path) -> bool {
