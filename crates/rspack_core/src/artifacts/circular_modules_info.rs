@@ -207,21 +207,22 @@ impl<'a> CycleDetector<'a> {
   }
 
   fn find_circular_modules_info(mut self) {
+    let mut visit_stack = Vec::new();
     for module_index in 0..self.graph.modules.len() {
       let module_index = ModuleIndex::from_usize(module_index);
       if self.state(module_index).index.is_none() {
-        self.connect(module_index);
+        self.connect(module_index, &mut visit_stack);
       }
     }
   }
 
-  fn connect(&mut self, module_index: ModuleIndex) {
+  fn connect(&mut self, module_index: ModuleIndex, visit_stack: &mut Vec<ConnectFrame>) {
     self.start_connect(module_index);
-    let mut visit_stack = vec![ConnectFrame {
+    visit_stack.push(ConnectFrame {
       module_index,
       next_edge_index: 0,
       parent_index: None,
-    }];
+    });
 
     while !visit_stack.is_empty() {
       let next_target = {
