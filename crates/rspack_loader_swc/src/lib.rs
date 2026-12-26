@@ -122,6 +122,7 @@ impl SwcLoader {
       swc_options.config.input_source_map = Some(InputSourceMap::Bool(false));
       None
     };
+    let has_upstream_source_map = upstream_source_map.is_some();
 
     let javascript_compiler = JavaScriptCompiler::new();
     let comments = Rc::new(SingleThreadedComments::default());
@@ -283,32 +284,43 @@ impl SwcLoader {
     // When compiling target modules, SWC retrieves the source map via sourceMapUrl.
     // The sources paths in the source map are relative to the target module. We need to resolve these paths
     // to absolute paths using the resource path to avoid incorrect project path references.
-    if let (Some(map), Some(resource_dir)) = (
-      map.as_mut(),
-      loader_context.resource_path().and_then(Path::parent),
-    ) && map
-      .sources()
-      .iter()
-      .any(|source| Path::new(source.as_str()).is_relative())
+    //
+    // Source maps from earlier loaders usually follow the same convention, but vue-loader@15 reports the path
+    // of the target module relative to the project. Keep such a source like swc-loader does, otherwise its
+    // directory would be duplicated. This excludes modules outside of the project: their `../` path is also the
+    // final name of the other blocks of the same file, so keeping it would merge sources with different content.
+    if let (Some(map), Some(resource_path)) = (map.as_mut(), loader_context.resource_path())
+      && let Some(resource_dir) = resource_path.parent()
     {
-      map.set_sources(
-        map
-          .sources()
-          .iter()
-          .map(|source| {
-            let source_path = Path::new(source.as_str());
-            if source_path.is_relative() {
-              source_path
-                .absolutize_with(resource_dir)
-                .into_owned()
-                .into_string()
-                .into()
-            } else {
-              source.clone()
-            }
-          })
-          .collect::<Vec<_>>(),
-      );
+      let project_dir = loader_context.context.options().context.as_path();
+      let is_project_relative = |source_path: &Path| {
+        has_upstream_source_map
+          && resource_dir.join(source_path) != resource_path
+          && project_dir.join(source_path) == resource_path
+      };
+      let should_resolve = |source: &str| {
+        let source_path = Path::new(source);
+        source_path.is_relative() && !is_project_relative(source_path)
+      };
+      if map.sources().iter().any(|source| should_resolve(source)) {
+        map.set_sources(
+          map
+            .sources()
+            .iter()
+            .map(|source| {
+              if should_resolve(source) {
+                Path::new(source.as_str())
+                  .absolutize_with(resource_dir)
+                  .into_owned()
+                  .into_string()
+                  .into()
+              } else {
+                source.clone()
+              }
+            })
+            .collect::<Vec<_>>(),
+        );
+      }
     }
 
     // Earlier loaders may collect metadata (for example, feature flags) for later loaders
