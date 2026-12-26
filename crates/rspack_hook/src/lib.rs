@@ -37,7 +37,16 @@ impl HookCommon {
     self.tap_stages.partition_point(|&current| current <= stage)
   }
 
+  // Keep stage lookup and insertion shared across the generated hook types.
+  #[inline(never)]
   pub fn register_tap(&mut self, stage: i32) -> usize {
+    // Equal stages run in registration order, so they can also be appended.
+    if self.tap_stages.last().is_none_or(|&last| last <= stage) {
+      let index = self.tap_stages.len();
+      self.tap_stages.push(stage);
+      return index;
+    }
+
     let index = self.tap_insert_position(stage);
     self.insert_tap_stage(index, stage);
     index
