@@ -67,6 +67,10 @@ impl Utf8PathExt for Utf8Path {
 
   #[inline]
   fn to_slash(&self) -> Cow<'_, str> {
+    if std::path::MAIN_SEPARATOR == '/' {
+      // Utf8Path already guarantees valid UTF-8, so skip Path::to_str's validation.
+      return Cow::Borrowed(self.as_str());
+    }
     self
       .as_std_path()
       .to_slash()
