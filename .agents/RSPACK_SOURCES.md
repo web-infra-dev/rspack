@@ -158,8 +158,10 @@ count from the rope positions the next child, including any unmapped trailing li
 first line is still available and source indices shift by a constant, only the first segment
 needs re-encoding. Otherwise the encoder processes each line individually.
 
-Other cached-map replays use the generated text to compute the final position and, for non-final
-streams, slice the text passed to `on_chunk`.
+When replaying a decoded map for final output, `CachedSource` computes the ending line and
+UTF-16 column once from the rendered rope and shares them across clones. A transform's reported
+end can differ from the rendered text's end. Non-final streams still use the text to supply
+slices to `on_chunk`.
 
 Unlike webpack-sources' direct `streamChunks(options, callbacks)`, Rspack first builds a `Chunks`
 calculation tree and then executes it:

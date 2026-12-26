@@ -305,7 +305,8 @@ pub fn stream_chunks_default<'chunk>(
 }
 
 /// `GeneratedSourceInfo` abstraction, see [webpack-sources GeneratedSourceInfo](https://github.com/webpack/webpack-sources/blob/9f98066311d53a153fdc7c633422a1d086528027/lib/helpers/getGeneratedSourceInfo.js)
-#[derive(Debug, PartialEq, Eq)]
+/// The position just past the generated text (1-based line, 0-based UTF-16 column).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GeneratedInfo {
   /// Generated line
   pub generated_line: u32,
@@ -614,20 +615,20 @@ impl<'source> Chunks<'source> for RawRopeChunks<'source> {
     _on_source: OnSource<'_>,
     _on_name: OnName<'_>,
   ) -> GeneratedInfo {
-    stream_chunks_of_raw_rope(self.0, options, on_chunk)
+    stream_chunks_of_raw_rope(self.0, (!options.final_source).then_some(on_chunk))
   }
 }
 
+/// Pass no callback to compute the end position without emitting text.
 pub(crate) fn stream_chunks_of_raw_rope<'a>(
   source: &'a dyn crate::Source,
-  options: &MapOptions,
-  on_chunk: OnChunk<'_, 'a>,
+  mut on_chunk: Option<OnChunk<'_, 'a>>,
 ) -> GeneratedInfo {
   let mut line = 1;
   let mut column = 0;
   source.rope(&mut |chunk| {
     for text in split_into_lines(chunk) {
-      if !options.final_source {
+      if let Some(on_chunk) = &mut on_chunk {
         on_chunk(
           Some(TextSpan::new(text)),
           Mapping {
@@ -659,27 +660,20 @@ pub fn stream_chunks_of_source_map<'chunk>(
   on_source: OnSource<'_>,
   on_name: OnName<'_>,
 ) -> GeneratedInfo {
-  match options {
-    MapOptions {
-      columns: true,
-      final_source: true,
-      ..
-    } => stream_chunks_of_source_map_final(source, source_map, on_chunk, on_source, on_name),
-    MapOptions {
-      columns: true,
-      final_source: false,
-      ..
-    } => stream_chunks_of_source_map_full(source, source_map, on_chunk, on_source, on_name),
-    MapOptions {
-      columns: false,
-      final_source: true,
-      ..
-    } => stream_chunks_of_source_map_lines_final(source, source_map, on_chunk, on_source, on_name),
-    MapOptions {
-      columns: false,
-      final_source: false,
-      ..
-    } => stream_chunks_of_source_map_lines_full(source, source_map, on_chunk, on_source, on_name),
+  if options.final_source {
+    return stream_final_mappings(
+      options.columns,
+      get_generated_source_info(source),
+      source_map,
+      on_chunk,
+      on_source,
+      on_name,
+    );
+  }
+  if options.columns {
+    stream_chunks_of_source_map_full(source, source_map, on_chunk, on_source, on_name)
+  } else {
+    stream_chunks_of_source_map_lines_full(source, source_map, on_chunk, on_source, on_name)
   }
 }
 
@@ -708,16 +702,17 @@ fn has_uri_scheme(source: &str) -> bool {
     && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
 }
 
-fn stream_chunks_of_source_map_final<'chunk, 'source>(
-  source: TextSpan<'chunk>,
-  source_map: &'source SourceMap,
+/// A final map needs only the generated end position. No text slices are emitted.
+pub(crate) fn stream_final_mappings(
+  columns: bool,
+  end: GeneratedInfo,
+  source_map: &SourceMap,
   on_chunk: OnChunk,
   on_source: OnSource<'_>,
   on_name: OnName<'_>,
 ) -> GeneratedInfo {
-  let result = get_generated_source_info(source);
-  if result.generated_line == 1 && result.generated_column == 0 {
-    return result;
+  if end.generated_line == 1 && end.generated_column == 0 {
+    return end;
   }
   for (i, source) in source_map.sources().iter().enumerate() {
     on_source(
@@ -726,40 +721,40 @@ fn stream_chunks_of_source_map_final<'chunk, 'source>(
       source_map.get_source_content(i),
     )
   }
-  for (i, name) in source_map.names().iter().enumerate() {
-    on_name(i as u32, name);
+  if columns {
+    for (i, name) in source_map.names().iter().enumerate() {
+      on_name(i as u32, name);
+    }
+    let mut mapping_active_line = 0;
+    source_map.decoded_mappings().for_each(|mapping| {
+      if (mapping.generated_line, mapping.generated_column)
+        >= (end.generated_line, end.generated_column)
+      {
+        return;
+      }
+      if mapping.original.is_some() {
+        mapping_active_line = mapping.generated_line;
+      } else if mapping_active_line != mapping.generated_line {
+        return;
+      }
+      on_chunk(None, mapping);
+    });
+  } else {
+    // A trailing newline leaves the cursor on an empty line with no text to map.
+    let last_line = end.generated_line - u32::from(end.generated_column == 0);
+    let mut next_line = 1;
+    source_map.decoded_mappings().for_each(|mut mapping| {
+      if let Some(original) = &mut mapping.original
+        && (next_line..=last_line).contains(&mapping.generated_line)
+      {
+        mapping.generated_column = 0;
+        original.name_index = None;
+        next_line = mapping.generated_line + 1;
+        on_chunk(None, mapping);
+      }
+    });
   }
-  let mut mapping_active_line = 0;
-  let on_mapping = |mapping: Mapping| {
-    if mapping.generated_line >= result.generated_line
-      && (mapping.generated_column >= result.generated_column
-        || mapping.generated_line > result.generated_line)
-    {
-      return;
-    }
-    if let Some(original) = mapping.original {
-      on_chunk(
-        None,
-        Mapping {
-          generated_line: mapping.generated_line,
-          generated_column: mapping.generated_column,
-          original: Some(original),
-        },
-      );
-      mapping_active_line = mapping.generated_line;
-    } else if mapping_active_line == mapping.generated_line {
-      on_chunk(
-        None,
-        Mapping {
-          generated_line: mapping.generated_line,
-          generated_column: mapping.generated_column,
-          original: None,
-        },
-      );
-    }
-  };
-  source_map.decoded_mappings().for_each(on_mapping);
-  result
+  end
 }
 
 fn stream_chunks_of_source_map_full<'chunk>(
@@ -902,48 +897,6 @@ fn stream_chunks_of_source_map_full<'chunk>(
     generated_line: final_line,
     generated_column: final_column,
   }
-}
-
-fn stream_chunks_of_source_map_lines_final<'chunk, 'source>(
-  source: TextSpan<'chunk>,
-  source_map: &'source SourceMap,
-  on_chunk: OnChunk,
-  on_source: OnSource<'_>,
-  _on_name: OnName,
-) -> GeneratedInfo {
-  let result = get_generated_source_info(source);
-  if result.generated_line == 1 && result.generated_column == 0 {
-    return GeneratedInfo {
-      generated_line: 1,
-      generated_column: 0,
-    };
-  }
-  for (i, source) in source_map.sources().iter().enumerate() {
-    on_source(
-      i as u32,
-      get_source(source_map, source).as_ref(),
-      source_map.get_source_content(i),
-    )
-  }
-  let final_line = if result.generated_column == 0 {
-    result.generated_line - 1
-  } else {
-    result.generated_line
-  };
-  let mut current_generated_line = 1;
-
-  let on_mapping = |mut mapping: Mapping| {
-    if let Some(original) = mapping.original.as_mut().filter(|_| {
-      current_generated_line <= mapping.generated_line && mapping.generated_line <= final_line
-    }) {
-      mapping.generated_column = 0;
-      original.name_index = None;
-      current_generated_line = mapping.generated_line + 1;
-      on_chunk(None, mapping);
-    }
-  };
-  source_map.decoded_mappings().for_each(on_mapping);
-  result
 }
 
 fn stream_chunks_of_source_map_lines_full<'chunk>(
@@ -1529,9 +1482,8 @@ mod tests {
   use std::sync::LazyLock;
 
   use super::{
-    GeneratedInfo, TextSpan, split_into_potential_tokens, stream_chunks_of_source_map_final,
-    stream_chunks_of_source_map_full, stream_chunks_of_source_map_lines_final,
-    stream_chunks_of_source_map_lines_full,
+    GeneratedInfo, TextSpan, split_into_potential_tokens, stream_chunks_of_source_map,
+    stream_chunks_of_source_map_full, stream_chunks_of_source_map_lines_full,
   };
   use crate::{Mapping, OriginalLocation, SourceMap};
 
@@ -1797,7 +1749,11 @@ mod tests {
     let source = UTF16_SOURCE;
     let source_map = &*UTF16_SOURCE_MAP;
 
-    let generated_info = stream_chunks_of_source_map_final(
+    let generated_info = stream_chunks_of_source_map(
+      &crate::MapOptions {
+        columns: true,
+        final_source: true,
+      },
       TextSpan::new(source),
       source_map,
       &mut |_chunk, _mapping| {},
@@ -1819,7 +1775,11 @@ mod tests {
     let source = UTF16_SOURCE;
     let source_map = &*UTF16_SOURCE_MAP;
 
-    let generated_info = stream_chunks_of_source_map_lines_final(
+    let generated_info = stream_chunks_of_source_map(
+      &crate::MapOptions {
+        columns: false,
+        final_source: true,
+      },
       TextSpan::new(source),
       source_map,
       &mut |_chunk, _mapping| {},
