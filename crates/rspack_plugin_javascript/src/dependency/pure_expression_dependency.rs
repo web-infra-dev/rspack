@@ -9,7 +9,7 @@ use rspack_core::{
   RuntimeCondition, RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource,
   UsedByExports,
 };
-use rspack_hash::{RspackHash, RspackHasher};
+use rspack_hash::RspackHasher;
 
 use crate::runtime_condition_used_by_exports;
 
@@ -100,7 +100,7 @@ impl DependencyCodeGeneration for PureExpressionDependency {
     runtime: Option<&RuntimeSpec>,
   ) {
     let runtime_condition = self.get_runtime_condition(compilation, runtime);
-    runtime_condition.hash(hasher);
+    runtime_condition.update_hash(&compilation.runtime_names, hasher);
   }
 }
 
@@ -138,10 +138,7 @@ impl DependencyTemplate for PureExpressionDependencyTemplate {
         code_generatable_context
           .runtime_template
           .runtime_condition_expression(
-            &code_generatable_context
-              .compilation
-              .build_chunk_graph_artifact
-              .chunk_graph,
+            code_generatable_context.compilation,
             Some(&runtime_condition),
             code_generatable_context.runtime,
           ),

@@ -8,8 +8,8 @@ use rspack_core::{
   AsContextDependency, Compilation, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
   ExportsInfoArtifact, JavascriptParserWorkerUrl, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ReferencedExport, RuntimeGlobals, RuntimeSpec, TemplateContext,
-  TemplateReplaceSource, URLStaticMode,
+  ModuleGraphCacheArtifact, ReferencedExport, RuntimeGlobals, RuntimeSpec, RuntimeSpecRef,
+  TemplateContext, TemplateReplaceSource, URLStaticMode,
 };
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_util::concat_string;
@@ -102,7 +102,7 @@ impl Dependency for WorkerDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     vec![]
   }

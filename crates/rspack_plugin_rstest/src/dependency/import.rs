@@ -58,7 +58,7 @@ impl Dependency for RstestImportDependency {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-    runtime: Option<&rspack_core::RuntimeSpec>,
+    runtime: Option<rspack_core::RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     self.inner.get_referenced_exports(
       module_graph,

@@ -79,7 +79,7 @@ impl RuntimeModule for GetChunkUpdateFilenameRuntimeModule {
               .as_str(),
             )
             .id("' + chunkId + '")
-            .runtime(chunk.runtime().as_str()),
+            .runtime(chunk.runtime().as_str(&compilation.runtime_names)),
         )
         .await?;
 

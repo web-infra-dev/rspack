@@ -750,35 +750,6 @@ struct CommentOptions<'a> {
   message: Option<&'a str>,
 }
 
-fn subtract_runtime(a: Option<&RuntimeSpec>, b: Option<&RuntimeSpec>) -> Option<RuntimeSpec> {
-  match (a, b) {
-    (Some(a), None) => Some(a.clone()),
-    (None, None) => None,
-    (None, Some(b)) => Some(b.clone()),
-    (Some(a), Some(b)) => Some(a.subtract(b)),
-  }
-}
-
-pub fn for_each_runtime<F>(runtime: Option<&RuntimeSpec>, mut f: F, deterministic_order: bool)
-where
-  F: FnMut(Option<&ustr::Ustr>),
-{
-  match runtime {
-    None => f(None),
-    Some(runtime) => {
-      if deterministic_order {
-        for r in runtime.iter().sorted() {
-          f(Some(r));
-        }
-      } else {
-        for r in runtime.iter() {
-          f(Some(r));
-        }
-      }
-    }
-  }
-}
-
 pub fn render_make_deferred_namespace_mode_from_exports_type(exports_type: ExportsType) -> String {
   match exports_type {
     ExportsType::Namespace => "8".to_string(),
@@ -1098,7 +1069,7 @@ impl ModuleCodeTemplate {
 
   pub fn runtime_condition_expression(
     &mut self,
-    chunk_graph: &ChunkGraph,
+    compilation: &Compilation,
     runtime_condition: Option<&RuntimeCondition>,
     runtime: Option<&RuntimeSpec>,
   ) -> String {
@@ -1110,36 +1081,20 @@ impl ModuleCodeTemplate {
       RuntimeCondition::Boolean(v) => return v.to_string(),
       RuntimeCondition::Spec(spec) => spec,
     };
-
-    let mut positive_runtime_ids = HashSet::default();
-    for_each_runtime(
-      Some(runtime_condition),
-      |runtime| {
-        if let Some(runtime_id) =
-          runtime.and_then(|runtime| chunk_graph.get_runtime_id(runtime.as_str()))
-        {
-          positive_runtime_ids.insert(runtime_id);
-        }
-      },
-      false,
-    );
-
-    let mut negative_runtime_ids = HashSet::default();
-    for_each_runtime(
-      subtract_runtime(runtime, Some(runtime_condition)).as_ref(),
-      |runtime| {
-        if let Some(runtime_id) =
-          runtime.and_then(|runtime| chunk_graph.get_runtime_id(runtime.as_str()))
-        {
-          negative_runtime_ids.insert(runtime_id);
-        }
-      },
-      false,
-    );
+    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+    let runtime_ids = |spec: &RuntimeSpec| {
+      spec
+        .iter(&compilation.runtime_names)
+        .filter_map(|name| chunk_graph.get_runtime_id(&name))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect()
+    };
+    let negative_runtime = runtime.map(|spec| spec.difference(runtime_condition));
 
     compile_boolean_matcher_from_lists(
-      positive_runtime_ids.into_iter().collect::<Vec<_>>(),
-      negative_runtime_ids.into_iter().collect::<Vec<_>>(),
+      runtime_ids(runtime_condition),
+      runtime_ids(negative_runtime.as_ref().unwrap_or(runtime_condition)),
     )
     .render(
       self

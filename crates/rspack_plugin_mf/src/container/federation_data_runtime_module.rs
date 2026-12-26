@@ -106,7 +106,7 @@ chunkMatcher: function(chunkId) {{
             &SourceType::JavaScript,
             compilation.options.output.hash_digest_length,
           ))
-          .runtime(chunk.runtime().as_str()),
+          .runtime(chunk.runtime().as_str(&compilation.runtime_names)),
       )
       .await
       .expect("failed to get output path");

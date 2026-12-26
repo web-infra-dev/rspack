@@ -3,8 +3,8 @@ use rspack_core::{
   AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
   DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
   ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, NormalInitFragment,
-  ReferencedExport, RuntimeGlobals, RuntimeSpec, TemplateContext, TemplateReplaceSource,
-  create_exports_object_referenced,
+  ReferencedExport, RuntimeGlobals, RuntimeSpec, RuntimeSpecRef, TemplateContext,
+  TemplateReplaceSource, create_exports_object_referenced,
 };
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_util::json_stringify_str;
@@ -73,7 +73,7 @@ impl Dependency for ImportMetaRscDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     create_exports_object_referenced()
   }

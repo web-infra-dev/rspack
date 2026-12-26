@@ -33,7 +33,7 @@ use crate::{
   ExportProvided, ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase,
   LoaderCache, ModuleCodeTemplate, ModuleExecutorHandle, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleLayer, ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory,
-  RuntimeSpec, SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType,
+  RuntimeNames, RuntimeSpec, SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType,
   TypeReexportPresenceMode, cache::Etag, dependencies_block::dependencies_block_update_hash,
   get_target, value_cache_versions::ValueCacheVersions,
 };
@@ -54,6 +54,7 @@ pub struct BuildContext {
   pub runtime_template: ModuleCodeTemplate,
   pub plugin_driver: SharedPluginDriver,
   pub fs: Arc<dyn ReadableFileSystem>,
+  pub runtime_names: Arc<RuntimeNames>,
 }
 
 impl BuildContext {

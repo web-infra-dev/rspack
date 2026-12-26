@@ -12,9 +12,9 @@ use rspack_core::{
   ExportsInfoArtifact, ExportsType, ForwardId, ImportAttributes, ImportPhase, InitFragmentExt,
   InitFragmentKey, InitFragmentStage, LazyRole, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleRef, ProvidedExports,
-  ReferencedExport, ResourceIdentifier, RuntimeCondition, RuntimeSpec, SideEffectsStateArtifact,
-  SourceType, TemplateContext, TemplateReplaceSource, TypeReexportPresenceMode, filter_runtime,
-  merge_runtime_condition_non_false,
+  ReferencedExport, ResourceIdentifier, RuntimeCondition, RuntimeSpec, RuntimeSpecRef,
+  SideEffectsStateArtifact, SourceType, TemplateContext, TemplateReplaceSource,
+  TypeReexportPresenceMode, filter_runtime, merge_runtime_condition_non_false,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -225,7 +225,7 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
     source_order,
     InitFragmentKey::ESMImport(key),
     None,
-    runtime_condition.clone(),
+    runtime_condition.by_name(&compilation.runtime_names),
   )));
   if is_async_module {
     init_fragments.push(AwaitDependenciesInitFragment::new_single(import_var.to_string()).boxed());
@@ -240,7 +240,7 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
           InitFragmentStage::StageESMImports
         },
         source_order,
-        runtime_condition,
+        runtime_condition.by_name(&compilation.runtime_names),
       )
       .boxed(),
     );
@@ -607,7 +607,7 @@ impl Dependency for ESMImportSideEffectDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     vec![]
   }

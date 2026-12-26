@@ -40,6 +40,7 @@ async fn chunk_ids(
     .map(|chunk| chunk as &Chunk)
     .sorted_unstable_by(|a, b| {
       compare_chunks_natural(
+        &compilation.runtime_names,
         chunk_graph,
         &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
         module_ids,

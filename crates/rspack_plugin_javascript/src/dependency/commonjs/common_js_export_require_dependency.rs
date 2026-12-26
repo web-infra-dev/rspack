@@ -8,9 +8,9 @@ use rspack_core::{
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportNameOrSpec,
   ExportProvided, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ExportsType,
   ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Nullable,
-  ReferencedExport, RuntimeSpec, TemplateContext, TemplateReplaceSource, UsageState, UsedName,
-  collect_referenced_export_items, create_exports_object_referenced, create_no_exports_referenced,
-  property_access, to_normal_comment,
+  ReferencedExport, RuntimeSpec, RuntimeSpecRef, TemplateContext, TemplateReplaceSource,
+  UsageState, UsedName, collect_referenced_export_items, create_exports_object_referenced,
+  create_no_exports_referenced, property_access, to_normal_comment,
 };
 use rspack_hash::RspackHasher;
 use rspack_util::concat_string;
@@ -312,7 +312,7 @@ impl Dependency for CommonJsExportRequireDependency {
     mg: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-    runtime: Option<&RuntimeSpec>,
+    runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     let ids = self.get_ids(mg);
     let get_full_result = || {
@@ -336,6 +336,7 @@ impl Dependency for CommonJsExportRequireDependency {
     if self.base.is_this() && is_worker_entry_module(mg, *parent_module, runtime) {
       return get_full_result();
     }
+    let runtime = runtime.map(|r| r.spec);
     let mut exports_info = exports_info_artifact.get_exports_info_data(parent_module);
 
     for name in &self.names {

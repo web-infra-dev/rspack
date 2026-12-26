@@ -222,7 +222,11 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
         .get(&runtime_chunk)
         .map(|chunk| (chunk.runtime().clone(), runtime_chunk))
     })
-    .flat_map(|(runtime, runtime_chunk)| runtime.into_iter().map(move |r| (r, runtime_chunk)))
+    .flat_map(|(runtime, runtime_chunk)| {
+      runtime
+        .iter(&compilation.runtime_names)
+        .map(move |r| (r, runtime_chunk))
+    })
     .collect::<FxHashMap<_, _>>();
   for module in &all_modules_to_hoist {
     let runtime_chunks = compilation
@@ -232,8 +236,8 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
         *module,
         &compilation.build_chunk_graph_artifact.chunk_by_ukey,
       )
-      .flat_map(|runtime| runtime.iter())
-      .filter_map(|runtime| runtime_chunk_by_runtime.get(runtime).copied())
+      .flat_map(|runtime| runtime.iter(&compilation.runtime_names))
+      .filter_map(|runtime| runtime_chunk_by_runtime.get(&runtime).copied())
       .collect::<Vec<_>>();
     for runtime_chunk in runtime_chunks {
       if !compilation

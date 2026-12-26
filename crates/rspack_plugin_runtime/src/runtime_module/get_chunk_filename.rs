@@ -380,7 +380,7 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
               &mut maps,
             ),
             PlaceholderKind::Runtime => stringify_dynamic_chunk_map(
-              |c| Some(c.runtime().as_str().to_string()),
+              |c| Some(c.runtime().as_str(&compilation.runtime_names).to_string()),
               &chunks,
               &chunk_map,
               &mut maps,
@@ -438,9 +438,9 @@ impl RuntimeModule for GetChunkFilenameRuntimeModule {
             |placeholder| match placeholder.kind() {
               PlaceholderKind::Id => chunk.id().map(|id| chunk_id_or_literal(id.as_str())),
               PlaceholderKind::Name => chunk.name_for_filename_template().map(chunk_id_or_literal),
-              PlaceholderKind::Runtime => {
-                Some(ConcatenationPart::Literal(chunk.runtime().as_str().into()))
-              }
+              PlaceholderKind::Runtime => Some(ConcatenationPart::Literal(
+                chunk.runtime().as_str(&compilation.runtime_names).into(),
+              )),
               PlaceholderKind::ChunkHash | PlaceholderKind::ContentHash => {
                 chunk_hash(chunk, placeholder).map(|hash| ConcatenationPart::Literal(hash.into()))
               }

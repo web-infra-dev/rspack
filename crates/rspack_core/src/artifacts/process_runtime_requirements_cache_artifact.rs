@@ -5,7 +5,7 @@ use rspack_util::concat_string;
 
 use crate::{
   ArtifactExt, CacheOptions, ChunkGraph, Compilation, CompilerOptions, MemoryCacheGenerations,
-  MemoryGCStorage, ModuleIdentifier, RuntimeGlobals, RuntimeSpec, get_runtime_key,
+  MemoryGCStorage, ModuleIdentifier, RuntimeGlobals, RuntimeSpec,
   incremental::{Incremental, IncrementalPasses},
 };
 
@@ -66,7 +66,7 @@ impl ProcessRuntimeRequirementsCacheArtifact {
       "|",
       hash.encoded(),
       "|",
-      get_runtime_key(runtime)
+      runtime.identity_key(&compilation.runtime_names)
     ));
 
     if let Some(value) = storage.get(&cache_key) {

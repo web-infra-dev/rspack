@@ -324,8 +324,11 @@ impl ConcatenationProblem {
               format!(
                 "{} (expected runtime {}, module is only referenced in {})",
                 readable_identifier,
-                expected_runtime,
-                runtime_condition.as_spec().expect("should be spec")
+                expected_runtime.with_names(&compilation.runtime_names),
+                runtime_condition
+                  .as_spec()
+                  .expect("should be spec")
+                  .with_names(&compilation.runtime_names)
               )
             })
             .collect::<Vec<_>>()

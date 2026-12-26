@@ -19,8 +19,8 @@ use rspack_util::ext::IntoAny;
 use rustc_hash::FxHasher;
 
 use crate::{
-  ExportsArgument, GenerateContext, ModuleCodeTemplate, RuntimeCondition, RuntimeGlobals,
-  merge_runtime,
+  ExportsArgument, GenerateContext, ModuleCodeTemplate, NamedRuntimeCondition, RuntimeCondition,
+  RuntimeGlobals, RuntimeSpec,
 };
 
 pub struct InitFragmentContents {
@@ -227,7 +227,7 @@ fn first(fragments: Vec<BoxInitFragment>) -> BoxInitFragment {
 }
 
 pub trait InitFragmentRenderContext {
-  fn runtime_condition_expression(&mut self, runtime_condition: &RuntimeCondition) -> String;
+  fn runtime_condition_expression(&mut self, runtime_condition: &NamedRuntimeCondition) -> String;
   fn runtime_template(&mut self) -> &mut ModuleCodeTemplate;
 }
 
@@ -354,10 +354,15 @@ pub type ModuleInitFragments = Vec<BoxModuleInitFragment>;
 pub type ChunkInitFragments = Vec<BoxChunkInitFragment>;
 
 impl InitFragmentRenderContext for GenerateContext<'_> {
-  fn runtime_condition_expression(&mut self, runtime_condition: &RuntimeCondition) -> String {
+  fn runtime_condition_expression(&mut self, runtime_condition: &NamedRuntimeCondition) -> String {
     self.runtime_template.runtime_condition_expression(
-      &self.compilation.build_chunk_graph_artifact.chunk_graph,
-      Some(runtime_condition),
+      self.compilation,
+      Some(&runtime_condition.map_spec(|names| {
+        RuntimeSpec::from_names(
+          &self.compilation.runtime_names,
+          names.iter().map(String::as_str),
+        )
+      })),
       self.runtime,
     )
   }
@@ -370,7 +375,7 @@ impl InitFragmentRenderContext for GenerateContext<'_> {
 pub struct ChunkRenderContext;
 
 impl InitFragmentRenderContext for ChunkRenderContext {
-  fn runtime_condition_expression(&mut self, _runtime_condition: &RuntimeCondition) -> String {
+  fn runtime_condition_expression(&mut self, _runtime_condition: &NamedRuntimeCondition) -> String {
     unreachable!("should not call runtime condition expression in chunk render context")
   }
 
@@ -670,7 +675,7 @@ pub struct ConditionalInitFragment {
   position: i32,
   key: InitFragmentKey,
   end_content: Option<String>,
-  runtime_condition: RuntimeCondition,
+  runtime_condition: NamedRuntimeCondition,
 }
 
 impl ConditionalInitFragment {
@@ -680,7 +685,7 @@ impl ConditionalInitFragment {
     position: i32,
     key: InitFragmentKey,
     end_content: Option<String>,
-    runtime_condition: RuntimeCondition,
+    runtime_condition: NamedRuntimeCondition,
   ) -> Self {
     ConditionalInitFragment {
       content,
@@ -696,13 +701,15 @@ impl ConditionalInitFragment {
     &self.content
   }
 
-  pub fn merge(&mut self, other: Self) {
-    match (&self.runtime_condition, &other.runtime_condition) {
+  pub fn merge(&mut self, mut other: Self) {
+    match (&mut self.runtime_condition, &mut other.runtime_condition) {
       (RuntimeCondition::Boolean(true), _) => {}
       (_, RuntimeCondition::Boolean(true)) | (RuntimeCondition::Boolean(false), _) => *self = other,
       (_, RuntimeCondition::Boolean(false)) => {}
       (RuntimeCondition::Spec(a), RuntimeCondition::Spec(b)) => {
-        self.runtime_condition = RuntimeCondition::Spec(merge_runtime(a, b));
+        a.append(b);
+        a.sort_unstable();
+        a.dedup();
       }
     }
   }
@@ -773,7 +780,7 @@ impl DefaultInteropInitFragment {
     import_var: String,
     stage: InitFragmentStage,
     position: i32,
-    runtime_condition: RuntimeCondition,
+    runtime_condition: NamedRuntimeCondition,
   ) -> Self {
     let key = InitFragmentKey::ESMDefaultInterop(import_var.clone());
     Self {

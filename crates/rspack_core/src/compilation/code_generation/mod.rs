@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use super::*;
 use crate::{
   CacheValue, CodeGenerationJob, ConcatenatedModule, Etag, ModuleCodeGenerationContext,
-  MultiItemCache, cache::namespace, compilation::pass::PassExt, get_runtime_key, logger::Logger,
+  MultiItemCache, cache::namespace, compilation::pass::PassExt, logger::Logger,
 };
 
 pub struct CodeGenerationPass;
@@ -56,7 +56,8 @@ async fn code_generation_pass_impl(compilation: &mut Compilation) -> Result<()> 
     ));
     modules.into_iter().collect()
   } else {
-    *compilation.code_generation_results = Default::default();
+    *compilation.code_generation_results =
+      CodeGenerationResults::new(compilation.runtime_names.clone());
     compilation
       .get_module_graph()
       .modules_keys()
@@ -132,7 +133,7 @@ async fn code_generation_modules(
       module,
       hash: first_hash.clone(),
       runtime: first_runtime,
-      runtimes: vec![first_runtime.clone()],
+      additional_runtimes: Vec::new(),
       scope: if has_scope_taps {
         scope_hook.call(compilation, module).await?.map(Box::new)
       } else {
@@ -146,9 +147,11 @@ async fn code_generation_modules(
 
     let mut map = HashMap::default();
     map.insert(first_hash.clone(), first_job);
-    // Deduplicate runtimes per module, reusing the set's allocation across modules.
+    // Deduplicate runtimes per module by their bitmap, not by the joined display
+    // key: `{a, b}` and `{a_b}` share the display key but are different runtimes.
+    // The set's allocation is reused across modules.
     seen_runtimes.clear();
-    seen_runtimes.insert(get_runtime_key(first_runtime));
+    seen_runtimes.insert(first_runtime.bits());
     for runtime in runtimes {
       // Taps can have side effects or fail even when the job is shared.
       let scope = if has_scope_taps {
@@ -156,13 +159,13 @@ async fn code_generation_modules(
       } else {
         None
       };
-      if !seen_runtimes.insert(get_runtime_key(runtime)) {
+      if !seen_runtimes.insert(runtime.bits()) {
         continue;
       }
       let hash = ChunkGraph::get_module_hash(compilation, module, runtime)
         .expect("should have cgm.hash in code generation");
       if let Some(job) = map.get_mut(hash) {
-        job.runtimes.push(runtime.clone());
+        job.additional_runtimes.push(runtime);
       } else {
         map.insert(
           hash.clone(),
@@ -170,7 +173,7 @@ async fn code_generation_modules(
             module,
             hash: hash.clone(),
             runtime,
-            runtimes: vec![runtime.clone()],
+            additional_runtimes: Vec::new(),
             scope: scope.map(Box::new),
           },
         );
@@ -235,12 +238,13 @@ async fn code_generation_modules(
           Ok(codegen_result_builder.build())
         };
         let mut code_generated = true;
+        let runtimes = std::iter::once(job.runtime).chain(job.additional_runtimes.iter().copied());
         let codegen_res: Result<CodeGenerationResult> = if let Some(cache) = cache {
           let etag = Etag::from(job.hash.encoded());
-          let items = MultiItemCache::new(job.runtimes.iter().map(|runtime| {
+          let items = MultiItemCache::new(runtimes.clone().map(|runtime| {
             cache.get_item_cache_with_suffix(
               job.module.as_str(),
-              get_runtime_key(runtime).as_str(),
+              runtime.identity_key(&this.runtime_names),
               Some(etag.clone()),
             )
           }));
@@ -257,7 +261,12 @@ async fn code_generation_modules(
           generator.await
         };
 
-        (job.module, job.runtimes, codegen_res, code_generated)
+        (
+          job.module,
+          runtimes.cloned().collect::<Vec<_>>(),
+          codegen_res,
+          code_generated,
+        )
       })
     })
   })

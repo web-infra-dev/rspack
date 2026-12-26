@@ -15,7 +15,8 @@ use rspack_core::{
   CompilationAdditionalTreeRuntimeRequirements, CompilationFinishModules, CompilationId,
   CompilationOptimizeChunks, CompilationParams, CompilerCompilation, CompilerFinishMake,
   Dependency, DependencyId, DependencyType, EntryOptions, ExportsInfoArtifact, ModuleIdentifier,
-  NormalModule, Plugin, RuntimeGlobals, RuntimeModule, SideEffectsStateArtifact, SourceType,
+  NormalModule, Plugin, RuntimeGlobals, RuntimeModule, RuntimeSpec, SideEffectsStateArtifact,
+  SourceType,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -229,7 +230,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
   provider_modules.dedup();
 
   let artifact = &compilation.build_chunk_graph_artifact;
-  let mut required_runtimes = FxHashSet::default();
+  let mut required_runtimes = RuntimeSpec::default();
 
   match self.options.remove_unused_runtime.as_ref() {
     BundlerRuntimeExclusion::Disabled => return Ok(None),
@@ -240,7 +241,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
       //    or a singleton ConsumeSharedModule in a non-Web-Worker runtime,
       // 3. A direct business-code import of an MF runtime package.
       let all_worker_runtimes = compilation.platform.webworker.unwrap_or(false);
-      let mut non_worker_runtimes: Option<FxHashSet<_>> = None;
+      let mut non_worker_runtimes = None;
       let mut seen_full_chunks = FxHashSet::default();
       let mut seen_non_worker_chunks = FxHashSet::default();
       let mut mf_runtime_modules = Vec::new();
@@ -256,42 +257,25 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
           if !consume_shared.has_fallback() {
             for chunk in artifact.chunk_graph.get_module_chunks(*mid) {
               if seen_full_chunks.insert(*chunk) {
-                required_runtimes.extend(
-                  artifact
-                    .chunk_by_ukey
-                    .expect_get(chunk)
-                    .runtime()
-                    .iter()
-                    .copied(),
-                );
+                required_runtimes.extend(artifact.chunk_by_ukey.expect_get(chunk).runtime());
               }
             }
           } else if consume_shared.is_singleton() && !all_worker_runtimes {
             let non_worker = non_worker_runtimes.get_or_insert_with(|| {
-              let mut runtimes = FxHashSet::default();
+              let mut runtimes = RuntimeSpec::default();
               for group_ukey in artifact.entrypoints.values() {
                 let entry_chunk = artifact
                   .chunk_group_by_ukey
                   .expect_get(group_ukey)
                   .get_entrypoint_chunk();
-                runtimes.extend(
-                  artifact
-                    .chunk_by_ukey
-                    .expect_get(&entry_chunk)
-                    .runtime()
-                    .iter()
-                    .copied(),
-                );
+                runtimes.extend(artifact.chunk_by_ukey.expect_get(&entry_chunk).runtime());
               }
               runtimes
             });
             for chunk in artifact.chunk_graph.get_module_chunks(*mid) {
               if !seen_full_chunks.contains(chunk) && seen_non_worker_chunks.insert(*chunk) {
-                for runtime in artifact.chunk_by_ukey.expect_get(chunk).runtime().iter() {
-                  if non_worker.contains(runtime) {
-                    required_runtimes.insert(*runtime);
-                  }
-                }
+                let runtime = artifact.chunk_by_ukey.expect_get(chunk).runtime();
+                required_runtimes.extend(&runtime.intersect(non_worker));
               }
             }
           }
@@ -306,14 +290,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
         }
         for chunk in artifact.chunk_graph.get_module_chunks(*mid) {
           if seen_full_chunks.insert(*chunk) {
-            required_runtimes.extend(
-              artifact
-                .chunk_by_ukey
-                .expect_get(chunk)
-                .runtime()
-                .iter()
-                .copied(),
-            );
+            required_runtimes.extend(artifact.chunk_by_ukey.expect_get(chunk).runtime());
           }
         }
       }
@@ -344,14 +321,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
           if !bootstrap_modules.contains(&mid) {
             for chunk in artifact.chunk_graph.get_module_chunks(mid) {
               if seen_full_chunks.insert(*chunk) {
-                required_runtimes.extend(
-                  artifact
-                    .chunk_by_ukey
-                    .expect_get(chunk)
-                    .runtime()
-                    .iter()
-                    .copied(),
-                );
+                required_runtimes.extend(artifact.chunk_by_ukey.expect_get(chunk).runtime());
               }
             }
           } else if rev_visited.insert(mid) {
@@ -368,14 +338,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
               if !bootstrap_modules.contains(&orig) {
                 for chunk in artifact.chunk_graph.get_module_chunks(orig) {
                   if seen_full_chunks.insert(*chunk) {
-                    required_runtimes.extend(
-                      artifact
-                        .chunk_by_ukey
-                        .expect_get(chunk)
-                        .runtime()
-                        .iter()
-                        .copied(),
-                    );
+                    required_runtimes.extend(artifact.chunk_by_ukey.expect_get(chunk).runtime());
                   }
                 }
               } else if rev_visited.insert(orig) {
@@ -406,14 +369,8 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
                   .contains_key(&curr)
                   && seen_full_chunks.insert(entry_chunk)
                 {
-                  required_runtimes.extend(
-                    artifact
-                      .chunk_by_ukey
-                      .expect_get(&entry_chunk)
-                      .runtime()
-                      .iter()
-                      .copied(),
-                  );
+                  required_runtimes
+                    .extend(artifact.chunk_by_ukey.expect_get(&entry_chunk).runtime());
                 }
               }
             }
@@ -446,14 +403,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
             .chunk_group_by_ukey
             .expect_get(group_ukey)
             .get_entrypoint_chunk();
-          required_runtimes.extend(
-            artifact
-              .chunk_by_ukey
-              .expect_get(&entry_chunk)
-              .runtime()
-              .iter()
-              .copied(),
-          );
+          required_runtimes.extend(artifact.chunk_by_ukey.expect_get(&entry_chunk).runtime());
         }
       }
     }
@@ -467,10 +417,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
         continue;
       }
       let chunk_runtime = artifact.chunk_by_ukey.expect_get(chunk_ukey).runtime();
-      if !chunk_runtime
-        .iter()
-        .any(|runtime| required_runtimes.contains(runtime))
-      {
+      if chunk_runtime.is_disjoint(&required_runtimes) {
         target_chunks.insert(*chunk_ukey);
       }
     }
@@ -556,12 +503,8 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
             .iter()
             .any(|orig_chunk| {
               *orig_chunk == chunk_ukey
-                || artifact
-                  .chunk_by_ukey
-                  .expect_get(orig_chunk)
-                  .runtime()
-                  .iter()
-                  .any(|r| chunk_runtime.contains(r))
+                || !chunk_runtime
+                  .is_disjoint(artifact.chunk_by_ukey.expect_get(orig_chunk).runtime())
             })
         } else {
           if conn.dependency_id == runtime_dep_id {

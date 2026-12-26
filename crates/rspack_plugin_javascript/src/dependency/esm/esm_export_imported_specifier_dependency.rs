@@ -24,10 +24,10 @@ use rspack_core::{
   ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions,
   LazyRole, ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleIdentifier, NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier,
-  RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo,
-  TemplateContext, TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
-  create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_exports_type,
-  get_runtime_key, get_terminal_binding, property_access,
+  RuntimeCondition, RuntimeGlobals, RuntimeSpec, RuntimeSpecRef, SideEffectsStateArtifact,
+  StarReexportsInfo, TemplateContext, TemplateReplaceSource, UsageState, UsedName,
+  collect_referenced_export_items, create_exports_object_referenced, create_no_exports_referenced,
+  filter_runtime, get_exports_type, get_terminal_binding, property_access,
   render_make_deferred_namespace_mode_from_exports_type, to_normal_comment,
 };
 use rspack_error::{Diagnostic, Error, Severity};
@@ -135,7 +135,7 @@ impl ESMExportImportedSpecifierDependency {
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> ExportMode {
-    let key = (self.id, runtime.map(|r| get_runtime_key(r).clone()));
+    let key = (self.id, runtime.map(|r| r.bits().clone()));
     module_graph_cache.cached_get_mode(key, || {
       self.get_mode_inner(
         module_graph,
@@ -741,7 +741,7 @@ impl ESMExportImportedSpecifierDependency {
                 self.source_order,
                 key,
                 None,
-                runtime_condition,
+                runtime_condition.by_name(&compilation.runtime_names),
               )));
           } else {
             let exports_info = exports_info_artifact.get_exports_info_data(imported_module);
@@ -1489,8 +1489,9 @@ impl Dependency for ESMExportImportedSpecifierDependency {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-    runtime: Option<&RuntimeSpec>,
+    runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
+    let runtime = runtime.map(|r| r.spec);
     let mode = self.get_mode(
       module_graph,
       runtime,

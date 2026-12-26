@@ -140,10 +140,10 @@ impl Chunk {
 
   #[napi(getter, js_name = "_runtime", ts_return_type = "Array<string>")]
   pub fn runtime<'a>(&self, env: &'a Env) -> napi::Result<Array<'a>> {
-    self.with_ref(|_, chunk| {
+    self.with_ref(|compilation, chunk| {
       let runtime = chunk.runtime();
       let mut array = env.create_array(runtime.len() as u32)?;
-      for (i, runtime) in runtime.iter().enumerate() {
+      for (i, runtime) in runtime.iter(&compilation.runtime_names).enumerate() {
         array.set(i as u32, runtime.as_str())?;
       }
       Ok(array)
