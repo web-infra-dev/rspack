@@ -1,0 +1,15 @@
+Object {
+  btnPrimary: style.module_btn-primary,
+  button: style.module_button,
+  emptyStyles: Object {},
+  hasOwnProto: true,
+  missing: undefined,
+  partialMissing: undefined,
+  partialUsed: partial.module_used,
+  proto: style.module___proto__,
+  styles: Object {
+    __proto__: style.module___proto__,
+    btn-primary: style.module_btn-primary,
+    button: style.module_button,
+  },
+}
