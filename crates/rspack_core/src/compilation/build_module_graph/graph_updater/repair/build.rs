@@ -169,7 +169,7 @@ impl Task<TaskContext> for BuildResultTask {
     let mut handle_block =
       |dependencies: &[DependencyRef], current_block: Option<&AsyncDependenciesBlockRef>| {
         for (index_in_block, dependency) in dependencies.iter().enumerate() {
-          let dependency_id = *dependency.id();
+          let dependency_id = module_graph.add_dependency_ref(dependency.clone());
           all_dependencies.push(dependency_id);
           module_graph.set_parents(
             dependency_id,
@@ -180,7 +180,6 @@ impl Task<TaskContext> for BuildResultTask {
                 .expect("too many dependencies in one block"),
             },
           );
-          module_graph.add_dependency_ref(dependency.clone());
         }
         if let Some(current_block) = current_block {
           debug_assert_eq!(current_block.parent(), &module_identifier);
