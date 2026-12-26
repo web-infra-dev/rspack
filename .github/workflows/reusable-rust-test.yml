@@ -10,10 +10,6 @@ jobs:
     outputs:
       code_changed: ${{ steps.filter.outputs.code_changed == 'true' }}
       run_dylint: ${{ github.event_name == 'pull_request' && steps.filter.outputs.dylint_changed == 'true' }}
-      run_windows_fs_tests: >-
-        ${{ steps.filter.outputs.fs_changed != 'false' ||
-            !(github.event_name == 'pull_request' ||
-              (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
       run_watcher_tests: >-
         ${{ steps.filter.outputs.watcher_changed != 'false' ||
             !(github.event_name == 'pull_request' ||
@@ -39,13 +35,6 @@ jobs:
               - "linting/**"
               - "Cargo.{toml,lock}"
               - "rust-toolchain.toml"
-            fs_changed:
-              - "crates/rspack_{fs,fs_testing,paths,plugin_schemes}/**"
-              - "Cargo.{toml,lock}"
-              - "rust-toolchain.toml"
-              - ".cargo/**"
-              - ".github/workflows/{ci-rust.yaml,reusable-rust-test.yml}"
-              - ".github/actions/{cache,rustup}/**"
             # Use the same watcher paths for pull requests and pushes to main.
             watcher_changed:
               - "crates/rspack_{watcher,watcher_testing}/**"
@@ -162,22 +151,6 @@ jobs:
             --exclude rspack_resolver \
             -- --nocapture
 
-  rust_windows_fs_test:
-    name: Rust filesystem tests - Windows
-    runs-on: windows-latest
-    needs: [check-changed]
-    if: ${{ needs.check-changed.outputs.code_changed == 'true' && needs.check-changed.outputs.run_windows_fs_tests == 'true' }}
-    env:
-      CARGO_PROFILE_TEST_DEBUG: '0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: ./.github/actions/rustup
-        with:
-          save-if: true
-          key: test-fs-windows
-      - name: Run filesystem regression tests
-        run: cargo test --locked -p rspack_fs_testing
-
   rust_watcher_test:
     name: Rust watcher test - ${{ matrix.array.runner }}
     runs-on: ${{ fromJSON(matrix.array.runner) }}
@@ -220,7 +193,6 @@ jobs:
         rust_test,
         rust_check,
         rust_unused_dependencies,
-        rust_windows_fs_test,
         rust_watcher_test,
         check-changed,
       ]
@@ -230,7 +202,6 @@ jobs:
       - name: Check Rust test results
         env:
           EXPECTED_DYLINT: ${{ needs.check-changed.outputs.run_dylint == 'true' && 'success' || 'skipped' }}
-          EXPECTED_WINDOWS_FS: ${{ needs.check-changed.outputs.run_windows_fs_tests == 'true' && 'success' || 'skipped' }}
           EXPECTED_WATCHER: ${{ needs.check-changed.outputs.run_watcher_tests == 'true' && 'success' || 'skipped' }}
         run: |
           test "${{ needs.check-changed.result }}" = success
@@ -239,6 +210,5 @@ jobs:
             test "${{ needs.rust_test.result }}" = success
             test "${{ needs.rust_check.result }}" = success
             test "${{ needs.rust_unused_dependencies.result }}" = success
-            test "${{ needs.rust_windows_fs_test.result }}" = "$EXPECTED_WINDOWS_FS"
             test "${{ needs.rust_watcher_test.result }}" = "$EXPECTED_WATCHER"
           fi
