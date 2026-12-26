@@ -168,7 +168,11 @@ impl ConcatSource {
       };
       children.extend(other_children.iter().cloned());
     } else {
-      // Regular source - box it and add to children
+      // Skip the first growth from four to eight slots for module wrappers.
+      // Keep empty concatenations allocation-free.
+      if children.capacity() == 0 {
+        children.reserve(8);
+      }
       children.push(source.boxed());
     }
   }
