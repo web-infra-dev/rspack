@@ -16,6 +16,24 @@ const MAX_FULL_SEGMENT_BYTES: usize = 1 + 5 * MAX_VLQ_BYTES;
 // Up to 2 fixed 'A' bytes + 2 VLQ fields per line-only segment.
 const MAX_LINES_ONLY_SEGMENT_BYTES: usize = 2 + 2 * MAX_VLQ_BYTES;
 
+// Adjacent segments often share the same source and original line.
+// Emit a zero delta without writing the unchanged value back to the encoder.
+#[inline(always)]
+fn encode_original_field(
+  buf: &mut [MaybeUninit<u8>],
+  pos: usize,
+  value: u32,
+  previous: &mut u32,
+) -> usize {
+  if value == *previous {
+    buf[pos].write(b'A');
+    return pos + 1;
+  }
+  let end = encode_vlq_into(buf, pos, value, *previous);
+  *previous = value;
+  end
+}
+
 #[inline(always)]
 fn encode_vlq_into(buf: &mut [MaybeUninit<u8>], mut pos: usize, a: u32, b: u32) -> usize {
   encode_vlq(a, b, |digit| {
@@ -316,12 +334,14 @@ impl FullMappingsEncoder {
 
     if let Some(original) = &mapping.original {
       state.active_mapping = true;
-      pos = encode_vlq_into(spare, pos, original.source_index, state.source_index);
-      pos = encode_vlq_into(spare, pos, original.original_line, state.original_line);
-      pos = encode_vlq_into(spare, pos, original.original_column, state.original_column);
-      state.source_index = original.source_index;
-      state.original_line = original.original_line;
-      state.original_column = original.original_column;
+      pos = encode_original_field(spare, pos, original.source_index, &mut state.source_index);
+      pos = encode_original_field(spare, pos, original.original_line, &mut state.original_line);
+      pos = encode_original_field(
+        spare,
+        pos,
+        original.original_column,
+        &mut state.original_column,
+      );
       if let Some(name_index) = original.name_index {
         state.record_first_name(base_len + pos);
         pos = encode_vlq_into(spare, pos, name_index, state.name_index);
