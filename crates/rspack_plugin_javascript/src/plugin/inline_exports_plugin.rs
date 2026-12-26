@@ -139,7 +139,8 @@ async fn optimize_dependencies(
 
         let exports = exports_info_data.exports();
         let mut export_list = None;
-        for export_info_data in exports.values() {
+        // Inlining and nested export discovery are independent of name order.
+        for export_info_data in exports.values_unordered() {
           let do_inline = !export_info_data.has_used_name()
             && export_info_data.can_inline() == Some(true)
             && matches!(export_info_data.provided(), Some(ExportProvided::Provided));
