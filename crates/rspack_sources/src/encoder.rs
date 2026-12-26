@@ -1,6 +1,9 @@
-use std::mem::MaybeUninit;
+use std::{mem::MaybeUninit, num::NonZeroUsize};
 
-use crate::{Mapping, SourceMap};
+use crate::{
+  Mapping, SourceMap,
+  decoder::{MappingsDecoder, decode_first_name_index, visit_name_indices},
+};
 
 const B64_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 // Covers common short mappings while keeping empty/no-map encoders cheap.
@@ -13,26 +16,53 @@ const MAX_FULL_SEGMENT_BYTES: usize = 1 + 5 * MAX_VLQ_BYTES;
 // Up to 2 fixed 'A' bytes + 2 VLQ fields per line-only segment.
 const MAX_LINES_ONLY_SEGMENT_BYTES: usize = 2 + 2 * MAX_VLQ_BYTES;
 
+// Adjacent segments often share the same source and original line.
+// Emit a zero delta without writing the unchanged value back to the encoder.
 #[inline(always)]
-fn encode_vlq_into(buf: &mut [MaybeUninit<u8>], mut pos: usize, a: u32, b: u32) -> usize {
-  if a == b {
+fn encode_original_field(
+  buf: &mut [MaybeUninit<u8>],
+  pos: usize,
+  value: u32,
+  previous: &mut u32,
+) -> usize {
+  if value == *previous {
     buf[pos].write(b'A');
     return pos + 1;
+  }
+  let end = encode_vlq_into(buf, pos, value, *previous);
+  *previous = value;
+  end
+}
+
+#[inline(always)]
+fn encode_vlq_into(buf: &mut [MaybeUninit<u8>], mut pos: usize, a: u32, b: u32) -> usize {
+  encode_vlq(a, b, |digit| {
+    buf[pos].write(digit);
+    pos += 1;
+  });
+  pos
+}
+
+#[inline(always)]
+fn encode_vlq(a: u32, b: u32, mut push: impl FnMut(u8)) {
+  if a == b {
+    push(b'A');
+    return;
   }
 
   // A delta between two u32 columns needs one more bit for its sign.
   let mut num = (u64::from(a.abs_diff(b)) << 1) | u64::from(a < b);
 
   if num < 0b100000 {
-    buf[pos].write(B64_CHARS[num as usize]);
-    return pos + 1;
+    push(B64_CHARS[num as usize]);
+    return;
   }
 
   if num < (1 << 10) {
     // Fast path for 2-byte VLQ values (deltas up to +-511).
-    buf[pos].write(B64_CHARS[((num & 0b11111) | (1 << 5)) as usize]);
-    buf[pos + 1].write(B64_CHARS[(num >> 5) as usize]);
-    return pos + 2;
+    push(B64_CHARS[((num & 0b11111) | (1 << 5)) as usize]);
+    push(B64_CHARS[(num >> 5) as usize]);
+    return;
   }
 
   loop {
@@ -41,13 +71,11 @@ fn encode_vlq_into(buf: &mut [MaybeUninit<u8>], mut pos: usize, a: u32, b: u32) 
     if num > 0 {
       digit |= 1 << 5;
     }
-    buf[pos].write(B64_CHARS[digit as usize]);
-    pos += 1;
+    push(B64_CHARS[digit as usize]);
     if num == 0 {
       break;
     }
   }
-  pos
 }
 
 pub(crate) enum MappingsEncoder {
@@ -84,51 +112,183 @@ pub fn create_encoder(columns: bool) -> MappingsEncoder {
 }
 
 pub(crate) struct FullMappingsEncoder {
-  current_line: u32,
-  current_column: u32,
-  current_original_line: u32,
-  current_original_column: u32,
-  current_source_index: u32,
-  current_name_index: u32,
-  active_mapping: bool,
-  active_name: bool,
-  initial: bool,
+  state: FullEncoderState,
   mappings: Vec<u8>,
 }
 
-impl FullMappingsEncoder {
-  pub fn new() -> Self {
-    Self {
-      current_line: 1,
-      current_column: 0,
-      current_original_line: 1,
-      current_original_column: 0,
-      current_source_index: 0,
-      current_name_index: 0,
-      active_mapping: false,
-      active_name: false,
-      initial: true,
-      mappings: Vec::with_capacity(INITIAL_MAPPINGS_CAPACITY),
+/// The encoder must resume at the last encoded position, which may be
+/// earlier than the end of the generated text.
+#[derive(Clone, Copy)]
+pub(crate) struct FullEncoderState {
+  pub(crate) generated_line: u32,
+  pub(crate) generated_column: u32,
+  original_line: u32,
+  original_column: u32,
+  source_index: u32,
+  name_index: u32,
+  first_name_offset: Option<NonZeroUsize>,
+  pub(crate) active_mapping: bool,
+  active_name: bool,
+}
+
+impl FullEncoderState {
+  fn record_first_name(&mut self, offset: usize) {
+    if self.first_name_offset.is_none() {
+      // A name always follows the four location fields.
+      self.first_name_offset = NonZeroUsize::new(offset);
     }
   }
 }
 
+// A constant offset preserves every delta within the child.
+fn uniform_index_offset(indices: &[u32]) -> Option<u32> {
+  let base = indices.first().copied().unwrap_or_default();
+  indices
+    .iter()
+    .enumerate()
+    .all(|(i, &index)| index.checked_sub(base) == Some(i as u32))
+    .then_some(base)
+}
+
 impl FullMappingsEncoder {
+  pub(crate) fn into_state(self) -> FullEncoderState {
+    self.state
+  }
+
+  pub(crate) fn can_append_at_line_offset(&self, line_offset: u32) -> bool {
+    self.mappings.is_empty() || self.state.generated_line <= line_offset
+  }
+
+  /// A constant source offset preserves all position deltas after the first
+  /// segment. Names have their own delta base, independent of positions.
+  pub(crate) fn append_cached_columns(
+    &mut self,
+    map: &SourceMap,
+    child: &FullEncoderState,
+    line_offset: u32,
+    source_remap: &[u32],
+    name_remap: &[u32],
+  ) {
+    debug_assert!(self.can_append_at_line_offset(line_offset));
+    let mappings = map.mappings();
+    let decoder = MappingsDecoder::new(mappings);
+    let Some(source_offset) = uniform_index_offset(source_remap) else {
+      // Source deduplication can make adjacent original positions identical.
+      decoder.for_each(|mut mapping| {
+        mapping.generated_line += line_offset;
+        if let Some(original) = &mut mapping.original {
+          original.source_index = source_remap[original.source_index as usize];
+          if let Some(index) = &mut original.name_index {
+            *index = name_remap[*index as usize];
+          }
+        }
+        self.encode(&mapping);
+      });
+      return;
+    };
+
+    let (mut first, suffix_start) = decoder.decode_first_segment();
+    first.generated_line += line_offset;
+    let original = first
+      .original
+      .as_mut()
+      .expect("full maps start with an original location");
+    original.source_index += source_offset;
+    let local_name_index = original.name_index;
+    original.name_index = local_name_index.map(|index| name_remap[index as usize]);
+    self.encode_segment(&first);
+
+    let bytes = mappings.as_bytes();
+    let suffix = &bytes[suffix_start..];
+    match child.first_name_offset {
+      Some(_) if uniform_index_offset(name_remap).is_none() => {
+        self.append_with_remapped_names(suffix, local_name_index.unwrap_or_default(), name_remap);
+      }
+      Some(offset) if offset.get() >= suffix_start => {
+        // The first name can occur long after the first segment.
+        self
+          .mappings
+          .extend_from_slice(&bytes[suffix_start..offset.get()]);
+        let (index, rest) = decode_first_name_index(&bytes[offset.get()..]);
+        self.encode_name(name_remap[index as usize]);
+        self.mappings.extend_from_slice(rest);
+      }
+      // No names, or the first name was already relocated by encode_segment.
+      _ => self.mappings.extend_from_slice(suffix),
+    }
+
+    self.state = FullEncoderState {
+      generated_line: line_offset + child.generated_line,
+      source_index: source_offset + child.source_index,
+      first_name_offset: self.state.first_name_offset,
+      // Unnamed children leave the parent's name delta base unchanged.
+      name_index: if child.first_name_offset.is_some() {
+        name_remap[child.name_index as usize]
+      } else {
+        self.state.name_index
+      },
+      ..*child
+    };
+  }
+
+  fn append_with_remapped_names(
+    &mut self,
+    suffix: &[u8],
+    initial_name_index: u32,
+    name_remap: &[u32],
+  ) {
+    let mut copy_from = 0;
+    visit_name_indices(suffix, initial_name_index, |field, index| {
+      self
+        .mappings
+        .extend_from_slice(&suffix[copy_from..field.start]);
+      self.encode_name(name_remap[index as usize]);
+      copy_from = field.end;
+    });
+    self.mappings.extend_from_slice(&suffix[copy_from..]);
+  }
+
+  #[inline(always)]
+  fn encode_name(&mut self, index: u32) {
+    self.state.record_first_name(self.mappings.len());
+    encode_vlq(index, self.state.name_index, |byte| {
+      self.mappings.push(byte)
+    });
+    self.state.name_index = index;
+  }
+
+  pub fn new() -> Self {
+    Self {
+      state: FullEncoderState {
+        generated_line: 1,
+        generated_column: 0,
+        original_line: 1,
+        original_column: 0,
+        source_index: 0,
+        name_index: 0,
+        active_mapping: false,
+        active_name: false,
+        first_name_offset: None,
+      },
+      mappings: Vec::with_capacity(INITIAL_MAPPINGS_CAPACITY),
+    }
+  }
+
   #[inline(always)]
   fn encode(&mut self, mapping: &Mapping) {
-    if self.active_mapping && self.current_line == mapping.generated_line {
+    if self.state.active_mapping && self.state.generated_line == mapping.generated_line {
       // A mapping is still active
       if mapping.original.as_ref().is_some_and(|original| {
-        original.source_index == self.current_source_index
-          && original.original_line == self.current_original_line
-          && original.original_column == self.current_original_column
-          && !self.active_name
+        original.source_index == self.state.source_index
+          && original.original_line == self.state.original_line
+          && original.original_column == self.state.original_column
+          && !self.state.active_name
           && original.name_index.is_none()
       }) {
         // avoid repeating the same original mapping
         return;
       }
-      if mapping.original.is_none() && mapping.generated_column == self.current_column {
+      if mapping.original.is_none() && mapping.generated_column == self.state.generated_column {
         // avoid shadowing the active mapping with a generated-only mapping
         // at the same position, consumers would resolve it to nothing
         return;
@@ -148,19 +308,16 @@ impl FullMappingsEncoder {
   #[inline(always)]
   #[allow(unsafe_code)]
   pub(crate) fn encode_segment(&mut self, mapping: &Mapping) {
-    let write_comma = if self.current_line < mapping.generated_line {
-      let count = (mapping.generated_line - self.current_line) as usize;
+    let state = &mut self.state;
+    let write_comma = if state.generated_line < mapping.generated_line {
+      let count = (mapping.generated_line - state.generated_line) as usize;
       let new_len = self.mappings.len() + count;
       self.mappings.resize(new_len, b';');
-      self.current_line = mapping.generated_line;
-      self.current_column = 0;
-      self.initial = false;
-      false
-    } else if self.initial {
-      self.initial = false;
+      state.generated_line = mapping.generated_line;
+      state.generated_column = 0;
       false
     } else {
-      true
+      !self.mappings.is_empty()
     };
 
     self.mappings.reserve(MAX_FULL_SEGMENT_BYTES);
@@ -172,51 +329,29 @@ impl FullMappingsEncoder {
       pos += 1;
     }
 
-    pos = encode_vlq_into(spare, pos, mapping.generated_column, self.current_column);
-    self.current_column = mapping.generated_column;
+    pos = encode_vlq_into(spare, pos, mapping.generated_column, state.generated_column);
+    state.generated_column = mapping.generated_column;
 
     if let Some(original) = &mapping.original {
-      self.active_mapping = true;
-      if original.source_index == self.current_source_index {
-        spare[pos].write(b'A');
-        pos += 1;
-      } else {
-        pos = encode_vlq_into(spare, pos, original.source_index, self.current_source_index);
-        self.current_source_index = original.source_index;
-      }
-      if original.original_line == self.current_original_line {
-        spare[pos].write(b'A');
-        pos += 1;
-      } else {
-        pos = encode_vlq_into(
-          spare,
-          pos,
-          original.original_line,
-          self.current_original_line,
-        );
-        self.current_original_line = original.original_line;
-      }
-      if original.original_column == self.current_original_column {
-        spare[pos].write(b'A');
-        pos += 1;
-      } else {
-        pos = encode_vlq_into(
-          spare,
-          pos,
-          original.original_column,
-          self.current_original_column,
-        );
-        self.current_original_column = original.original_column;
-      }
+      state.active_mapping = true;
+      pos = encode_original_field(spare, pos, original.source_index, &mut state.source_index);
+      pos = encode_original_field(spare, pos, original.original_line, &mut state.original_line);
+      pos = encode_original_field(
+        spare,
+        pos,
+        original.original_column,
+        &mut state.original_column,
+      );
       if let Some(name_index) = original.name_index {
-        pos = encode_vlq_into(spare, pos, name_index, self.current_name_index);
-        self.current_name_index = name_index;
-        self.active_name = true;
+        state.record_first_name(base_len + pos);
+        pos = encode_vlq_into(spare, pos, name_index, state.name_index);
+        state.name_index = name_index;
+        state.active_name = true;
       } else {
-        self.active_name = false;
+        state.active_name = false;
       }
     } else {
-      self.active_mapping = false;
+      state.active_mapping = false;
     }
 
     // SAFETY: `spare[..pos]` was initialized above via `MaybeUninit::write` and
@@ -282,16 +417,11 @@ impl LinesOnlyMappingsEncoder {
     line_offset: u32,
     source_indices: &[u32],
   ) {
-    let base = source_indices[0];
     let mut mappings = map.decoded_mappings();
-    // A shared line may already have a mapping. Deduplication can also
-    // change source deltas. In either case apply the usual per-line rules.
-    if self.last_written_line > line_offset
-      || !source_indices
-        .iter()
-        .enumerate()
-        .all(|(i, &index)| index.checked_sub(base) == Some(i as u32))
-    {
+    // A shared line or non-uniform source offsets need the usual per-line rules.
+    let Some(base) =
+      uniform_index_offset(source_indices).filter(|_| self.last_written_line <= line_offset)
+    else {
       for mut mapping in mappings {
         mapping.generated_line += line_offset;
         if let Some(original) = &mut mapping.original {
@@ -300,7 +430,7 @@ impl LinesOnlyMappingsEncoder {
         self.encode(&mapping);
       }
       return;
-    }
+    };
 
     // Only the first segment depends on the preceding child's delta bases.
     // Lines-only maps have no name field and at most one segment per line.

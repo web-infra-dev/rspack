@@ -97,6 +97,25 @@ fn benchmark_concat_generate_string_with_cache(b: &mut Bencher) {
   })
 }
 
+fn benchmark_concat_cached_child_maps(b: &mut Bencher) {
+  let fixture = REPETITIVE_1K_REACT_COMPONENTS_SOURCE
+    .as_ref()
+    .as_any()
+    .downcast_ref::<ConcatSource>()
+    .unwrap();
+  let chunk = ConcatSource::new(fixture.children().iter().map(|child| {
+    if child.mapped() {
+      CachedSource::new(child.clone()).boxed()
+    } else {
+      child.clone()
+    }
+  }));
+  // Rebuild the chunk map on each iteration, reusing only the module maps.
+  let options = MapOptions::default();
+  chunk.map(&options).unwrap();
+  b.iter(|| std::hint::black_box(chunk.map(&options).unwrap()));
+}
+
 fn benchmark_cached_source_hash(b: &mut Bencher) {
   let cached = CachedSource::new(concat_map_fixture()).boxed();
 
@@ -153,6 +172,10 @@ fn bench_rspack_sources(criterion: &mut Criterion) {
   );
 
   group.bench_function("sources@cached_source_hash", benchmark_cached_source_hash);
+  group.bench_function(
+    "sources@concat_cached_child_maps",
+    benchmark_concat_cached_child_maps,
+  );
 
   group.bench_function(
     "sources@concat_source_add_many",

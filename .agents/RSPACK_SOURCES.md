@@ -158,6 +158,18 @@ count from the rope positions the next child, including any unmapped trailing li
 first line is still available and source indices shift by a constant, only the first segment
 needs re-encoding. Otherwise the encoder processes each line individually.
 
+For a final full-column map, `ConcatSource::map` can reuse a child that starts on a fresh line.
+`CachedSource` saves the encoder state only for ordered, in-range mappings produced by the
+streaming encoder. On first replay it computes the actual UTF-16 text end from the rope. This can
+differ from the last encoded position. Every mapping must precede the text end.
+
+If both index tables translate by constant offsets, the parent rewrites the first segment and
+the first name delta. The encoder records the byte offset of that name so even a long unnamed
+prefix can be copied directly. If only the names change order, the parent rewrites the name
+fields and copies the positions. Reordered or merged source indices require re-encoding each
+segment. Identical name tables can reuse the previous translation within the same concatenation.
+`ConcatSource` creates the cached child's `Chunks` handle only when it needs the event stream.
+
 Other cached-map replays use the generated text to compute the final position and, for non-final
 streams, slice the text passed to `on_chunk`.
 

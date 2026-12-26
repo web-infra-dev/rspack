@@ -8,10 +8,10 @@ use std::{
 use rustc_hash::FxHasher;
 
 use crate::{
-  BoxSource, MapOptions, RawBufferSource, Source, SourceExt, SourceMap,
-  encoder::LineMappingEnd,
+  BoxSource, MapOptions, Mapping, RawBufferSource, Source, SourceExt, SourceMap,
+  encoder::{FullEncoderState, LineMappingEnd, MappingsEncoder, create_encoder},
   helpers::{
-    Chunks, GeneratedInfo, StreamChunks, TextSpan, stream_and_get_source_and_map,
+    Chunks, GeneratedInfo, OnChunk, OnName, OnSource, StreamChunks, TextSpan, collect_source_map,
     stream_chunks_of_raw_rope, stream_chunks_of_source_map,
   },
   source::SourceValue,
@@ -23,23 +23,26 @@ struct CachedData {
   size: OnceLock<usize>,
   is_ascii: OnceLock<bool>,
   chunks: OnceLock<Box<[&'static str]>>,
-  columns_map: OnceLock<Option<SourceMap>>,
-  line_only_map: OnceLock<Option<Box<CachedLineMap>>>,
+  column_map: MapCache<FullEncoderState, GeneratedInfo>,
+  line_only_map: MapCache<LineMappingEnd, Option<u32>>,
 }
 
-struct CachedLineMap {
+// An initialized cache can contain None for an unmapped source. The encoder
+// state is optional because direct Source::map results were not encoded here.
+type MapCache<State, TextEnd> = OnceLock<Option<Box<CachedMap<State, TextEnd>>>>;
+
+struct CachedMap<State, TextEnd> {
   map: SourceMap,
-  // Only maps produced by our streaming encoder are safe to splice.
-  mapping_end: Option<LineMappingEnd>,
-  newline_count: OnceLock<Option<u32>>,
+  encoder_state: Option<State>,
+  text_end: OnceLock<TextEnd>,
 }
 
-impl CachedLineMap {
-  fn new(map: SourceMap, mapping_end: Option<LineMappingEnd>) -> Box<Self> {
+impl<State, TextEnd> CachedMap<State, TextEnd> {
+  fn new(map: SourceMap, encoder_state: Option<State>) -> Box<Self> {
     Box::new(Self {
       map,
-      mapping_end,
-      newline_count: OnceLock::new(),
+      encoder_state,
+      text_end: OnceLock::new(),
     })
   }
 }
@@ -130,12 +133,31 @@ impl CachedSource {
     })
   }
 
-  pub(crate) fn cached_line_map(&self) -> Option<(&SourceMap, &LineMappingEnd, u32)> {
+  pub(crate) fn column_map_for_concat(
+    &self,
+    options: &MapOptions,
+  ) -> Option<(&SourceMap, &FullEncoderState, &GeneratedInfo)> {
+    let cached = self.cache.column_map.get()?.as_ref()?;
+    let encoder_state = cached.encoder_state.as_ref()?;
+    // Replay is bounded by the actual UTF-16 text end, not the final
+    // mapping or the position reported by a previous transform.
+    let text_end = cached
+      .text_end
+      .get_or_init(|| stream_chunks_of_raw_rope(self.inner.as_ref(), options, &mut |_, _| {}));
+    if (encoder_state.generated_line, encoder_state.generated_column)
+      >= (text_end.generated_line, text_end.generated_column)
+    {
+      return None;
+    }
+    Some((&cached.map, encoder_state, text_end))
+  }
+
+  pub(crate) fn line_map_for_concat(&self) -> Option<(&SourceMap, &LineMappingEnd, u32)> {
     let cached = self.cache.line_only_map.get()?.as_ref()?;
-    let end = cached.mapping_end.as_ref()?;
+    let end = cached.encoder_state.as_ref()?;
     // Transforms may report an end different from the actual text. Count
     // newlines once and enforce the same last-line bound as normal replay.
-    let newlines = (*cached.newline_count.get_or_init(|| {
+    let newlines = (*cached.text_end.get_or_init(|| {
       let mut count = 0;
       let mut has_tail = false;
       self.inner.rope(&mut |chunk| {
@@ -208,25 +230,21 @@ impl Source for CachedSource {
   }
 
   fn map(&self, options: &MapOptions) -> Option<SourceMap> {
-    if options.columns {
-      self
-        .cache
-        .columns_map
-        .get_or_init(|| self.inner.map(options))
-        .as_ref()
-        .map(SourceMap::as_borrowed)
-    } else {
-      self
-        .cache
-        .line_only_map
-        .get_or_init(|| {
-          self
-            .inner
-            .map(options)
-            .map(|map| CachedLineMap::new(map, None))
-        })
+    fn get_or_init_map<State, TextEnd>(
+      cache: &MapCache<State, TextEnd>,
+      source: &dyn Source,
+      options: &MapOptions,
+    ) -> Option<SourceMap> {
+      cache
+        .get_or_init(|| source.map(options).map(|map| CachedMap::new(map, None)))
         .as_ref()
         .map(|cached| cached.map.as_borrowed())
+    }
+
+    if options.columns {
+      get_or_init_map(&self.cache.column_map, self.inner.as_ref(), options)
+    } else {
+      get_or_init_map(&self.cache.line_only_map, self.inner.as_ref(), options)
     }
   }
 
@@ -264,19 +282,78 @@ impl<'source> CachedSourceChunks<'source> {
     let is_ascii = self.cache_source.is_ascii();
     TextSpan::with_known(source.as_ref(), is_ascii)
   }
+
+  fn stream_and_cache<'chunk>(
+    &'chunk self,
+    options: &MapOptions,
+    on_chunk: OnChunk<'_, 'chunk>,
+    on_source: OnSource<'_>,
+    on_name: OnName<'_>,
+  ) -> GeneratedInfo {
+    let cache = &self.cache_source.cache;
+    let mut bounds = MappingBounds::default();
+    let mut encoder = create_encoder(options.columns);
+    let (generated_info, map) =
+      collect_source_map(&mut encoder, |encoder, record_source, record_name| {
+        self.get_or_init_chunks().stream(
+          options,
+          &mut |chunk, mut mapping| {
+            if options.columns {
+              bounds.record(&mapping);
+            } else if let Some(original) = &mut mapping.original {
+              original.name_index = None;
+            }
+            encoder.encode(&mapping);
+            on_chunk(chunk, mapping);
+          },
+          &mut |index, source, content| {
+            record_source(index, source, content);
+            on_source(index, source, content);
+          },
+          &mut |index, name| {
+            if options.columns {
+              record_name(index, name);
+              on_name(index, name);
+            }
+          },
+        )
+      });
+    match encoder {
+      MappingsEncoder::Full(encoder) => {
+        cache.column_map.get_or_init(|| {
+          map.map(|map| {
+            let state = bounds.can_splice(&map).then(|| encoder.into_state());
+            CachedMap::new(map, state)
+          })
+        });
+      }
+      MappingsEncoder::LinesOnly(encoder) => {
+        cache.line_only_map.get_or_init(|| {
+          map.map(|map| {
+            let state = encoder.mapping_end(map.sources().len());
+            CachedMap::new(map, state)
+          })
+        });
+      }
+    }
+    generated_info
+  }
 }
 
 impl<'source> Chunks<'source> for CachedSourceChunks<'source> {
   fn stream<'chunk>(
     &'chunk self,
     options: &MapOptions,
-    on_chunk: crate::helpers::OnChunk<'_, 'chunk>,
-    on_source: crate::helpers::OnSource<'_>,
-    on_name: crate::helpers::OnName<'_>,
+    on_chunk: OnChunk<'_, 'chunk>,
+    on_source: OnSource<'_>,
+    on_name: OnName<'_>,
   ) -> GeneratedInfo {
     let cache = &self.cache_source.cache;
     let cached = if options.columns {
-      cache.columns_map.get().map(Option::as_ref)
+      cache
+        .column_map
+        .get()
+        .map(|value| value.as_ref().map(|cached| &cached.map))
     } else {
       cache
         .line_only_map
@@ -289,24 +366,40 @@ impl<'source> Chunks<'source> for CachedSourceChunks<'source> {
         stream_chunks_of_source_map(options, source, map, on_chunk, on_source, on_name)
       }
       Some(None) => stream_chunks_of_raw_rope(self.cache_source.inner.as_ref(), options, on_chunk),
-      None => {
-        let (generated_info, map, mapping_end) = stream_and_get_source_and_map(
-          options,
-          self.get_or_init_chunks(),
-          on_chunk,
-          on_source,
-          on_name,
-        );
-        if options.columns {
-          cache.columns_map.get_or_init(|| map);
-        } else {
-          cache
-            .line_only_map
-            .get_or_init(|| map.map(|map| CachedLineMap::new(map, mapping_end)));
-        }
-        generated_info
+      None => self.stream_and_cache(options, on_chunk, on_source, on_name),
+    }
+  }
+}
+
+// Only ordered, in-range segments can bypass the replay filters. Check the
+// actual text end separately, since transforms may report a different end.
+#[derive(Default)]
+struct MappingBounds {
+  last_position: (u32, u32),
+  invalid_position: bool,
+  max_source_index: u32,
+  max_name_index: Option<u32>,
+}
+
+impl MappingBounds {
+  fn record(&mut self, mapping: &Mapping) {
+    let position = (mapping.generated_line, mapping.generated_column);
+    self.invalid_position |= mapping.generated_line == 0 || position < self.last_position;
+    self.last_position = position;
+    if let Some(original) = mapping.original {
+      self.max_source_index = self.max_source_index.max(original.source_index);
+      if let Some(index) = original.name_index {
+        self.max_name_index = self.max_name_index.max(Some(index));
       }
     }
+  }
+
+  fn can_splice(&self, map: &SourceMap) -> bool {
+    !self.invalid_position
+      && (self.max_source_index as usize) < map.sources().len()
+      && self
+        .max_name_index
+        .is_none_or(|index| (index as usize) < map.names().len())
   }
 }
 
@@ -403,12 +496,12 @@ mod tests {
 
     let cached_map = clone
       .cache
-      .columns_map
+      .column_map
       .get()
       .and_then(Option::as_ref)
       .unwrap();
     let map = source.map(&map_options).unwrap();
-    assert_eq!(cached_map, &map);
+    assert_eq!(cached_map.map, map);
   }
 
   #[test]
