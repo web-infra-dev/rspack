@@ -736,10 +736,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         .any(|item| !item.kind.is_mode_class())
       || stream.value_is_nested();
     let import_semicolon = token.kind == TokenKind::Semicolon
-      && matches!(
-        self.scope,
-        Scope::InAtImport(_) | Scope::AtImportInvalid { .. } | Scope::AtNamespaceInvalid
-      );
+      && matches!(self.scope, Scope::InAtImport(_) | Scope::AtNamespaceInvalid);
     match RecoveryBoundary::at(token.kind, nested && !import_semicolon) {
       Some(RecoveryBoundary::Eof) => {
         if self.scan_context.scans_selectors()

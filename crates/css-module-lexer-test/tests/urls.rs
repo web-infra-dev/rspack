@@ -519,6 +519,27 @@ fn not_preceded_at_import_with_nested_block_in_grouping_at_rule() {
 }
 
 #[test]
+fn not_preceded_at_import_with_semicolon_in_balanced_function() {
+  let input = indoc! {r#"
+        .a {
+            @import "./ignored.css" supports(f(; url(./missing.png)));
+            background: url(./ok.png);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert_eq!(warnings.len(), 1);
+  assert_warning(input, &warnings[0], "@import");
+  assert_url_dependency(
+    input,
+    &dependencies[0],
+    "./ok.png",
+    UrlRangeKind::Function,
+    "url(./ok.png)",
+  );
+  assert_eq!(dependencies.len(), 1);
+}
+
+#[test]
 fn url_string() {
   let input = indoc! {r#"
         body {

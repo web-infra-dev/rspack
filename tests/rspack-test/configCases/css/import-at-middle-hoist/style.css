@@ -25,6 +25,7 @@
 .malformed {
 	@import "./ignored-block.css" {}
 	@import "./missing-after-block.css";
+	@import "./ignored-fn.css" supports(f(; url(./missing.png)));
 }
 
 @import "./after-malformed.css";

@@ -30,6 +30,9 @@ it("should hoist top-level @import rules after other rules like css-loader", () 
 	expect(nestedStyles.b).toBeTruthy();
 	expect(css).toContain('@import "./missing.css";');
 	expect(css).toContain('@import "./missing-after-block.css";');
+	expect(css).toContain(
+		'@import "./ignored-fn.css" supports(f(; url(./missing.png)));'
+	);
 
 	const afterMalformedIdx = css.indexOf(".hoisted-after-malformed");
 	expect(afterMalformedIdx).toBeGreaterThan(localIdx);
