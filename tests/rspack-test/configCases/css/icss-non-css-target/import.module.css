@@ -1,0 +1,7 @@
+:import("./tokens.js") {
+  importedToken: token;
+}
+
+:export {
+  fromJs: importedToken;
+}

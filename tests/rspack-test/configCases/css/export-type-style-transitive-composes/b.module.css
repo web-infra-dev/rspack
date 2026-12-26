@@ -1,4 +1,5 @@
 .base {
+  composes: usedStyle from "./used-style.module.css";
   color: red;
 }
 

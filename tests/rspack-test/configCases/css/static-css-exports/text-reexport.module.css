@@ -1,0 +1,13 @@
+:import("./sheet.module.css") {
+  sheetDefault: default;
+  missingExport: nonexistent;
+}
+
+:export {
+  fromSheetDefault: sheetDefault;
+  fromMissing: missingExport;
+}
+
+.wrapper {
+  color: green;
+}

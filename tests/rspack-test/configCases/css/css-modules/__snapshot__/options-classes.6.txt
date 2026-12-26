@@ -28,7 +28,7 @@ Object {
   class-in-container: my-app-style_module_css-class-in-container,
   class-local-scope: my-app-style_module_css-class-local-scope,
   class-name-after-broken-keyframes: my-app-style_module_css-class-name-after-broken-keyframes,
-  class-with-composes: my-app-style_module_css-class-with-composes my-app-style_module_css-local-class global-class global-class-other undefined,
+  class-with-composes: my-app-style_module_css-class-with-composes my-app-style_module_css-local-class global-class global-class-other,
   className: my-app-style_module_css-className,
   classNameLocal: my-app-style_module_css-classNameLocal,
   classNameLocalOther: my-app-style_module_css-classNameLocalOther,

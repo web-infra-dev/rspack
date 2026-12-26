@@ -1,0 +1,7 @@
+:import("./cycle.module.css") {
+  loop: cyclic;
+}
+
+:export {
+  cyclic: loop;
+}

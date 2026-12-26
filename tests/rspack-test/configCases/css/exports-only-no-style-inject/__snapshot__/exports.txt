@@ -1,0 +1,9 @@
+Object {
+  direct: Object {
+    direct: direct-style-exports-only.module_direct,
+  },
+  exportsOnly: Object {
+    eo: exports-only.module_eo style.module_base,
+  },
+  styleCount: 0,
+}

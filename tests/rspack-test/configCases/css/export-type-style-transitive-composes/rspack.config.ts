@@ -12,7 +12,7 @@ const createConfig = (prod: boolean) =>
     module: {
       rules: [
         {
-          test: /(?:^|[\\/])(?:c|eo-style)\.module\.css$/,
+          test: /(?:^|[\\/])(?:c|used-style|eo-style)\.module\.css$/,
           type: 'css/module',
           parser: { exportType: 'style' },
         },

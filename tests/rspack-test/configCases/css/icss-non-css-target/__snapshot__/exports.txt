@@ -1,0 +1,13 @@
+Object {
+  composed: Object {
+    local: composes.module_local,
+  },
+  imported: Object {
+    fromJs: undefined,
+  },
+  jsEvaluated: undefined,
+  valued: Object {
+    local: value.module_local,
+    token: undefined,
+  },
+}

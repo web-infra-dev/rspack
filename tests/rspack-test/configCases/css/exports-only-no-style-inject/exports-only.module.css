@@ -1,0 +1,3 @@
+.eo {
+  composes: base from './style.module.css';
+}
