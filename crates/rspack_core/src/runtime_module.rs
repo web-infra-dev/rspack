@@ -21,6 +21,9 @@ use crate::{
   RuntimeCodeTemplate, RuntimeGlobals, RuntimeTemplate, SourceType, runtime_mode::RuntimeMode,
 };
 
+#[doc(hidden)]
+pub type RuntimeModuleFuture<'a, T> = BoxFuture<'a, Result<T>>;
+
 pub struct RuntimeModuleGenerateContext<'a> {
   pub compilation: &'a Compilation,
   pub runtime_template: &'a RuntimeCodeTemplate,

@@ -144,19 +144,27 @@ pub fn impl_runtime_module(
         unreachable!()
       }
 
-      async fn code_generation(
-        &self,
-        code_generation_context: &mut ::rspack_core::ModuleCodeGenerationContext,
-      ) -> rspack_error::Result<::rspack_core::CodeGenerationResultBuilder> {
-        ::rspack_core::runtime_module_code_generation(self, &self.common, code_generation_context).await
+      // Match async_trait's signature but box the shared future directly. An async
+      // forwarding method would generate a separate state machine for each module.
+      fn code_generation<'m: 'f, 'ctx: 'f, 'f>(
+        &'m self,
+        code_generation_context: &'ctx mut ::rspack_core::ModuleCodeGenerationContext,
+      ) -> ::rspack_core::RuntimeModuleFuture<'f, ::rspack_core::CodeGenerationResultBuilder>
+      where
+        Self: 'f,
+      {
+        Box::pin(::rspack_core::runtime_module_code_generation(self, &self.common, code_generation_context))
       }
 
-      async fn get_runtime_hash(
-        &self,
-        compilation: &::rspack_core::Compilation,
-        _runtime: Option<&::rspack_core::RuntimeSpec>,
-      ) -> rspack_error::Result<::rspack_hash::RspackHashDigest> {
-        ::rspack_core::runtime_module_get_runtime_hash(self, &self.common, compilation).await
+      fn get_runtime_hash<'m: 'f, 'c: 'f, 'r: 'f, 'f>(
+        &'m self,
+        compilation: &'c ::rspack_core::Compilation,
+        _runtime: Option<&'r ::rspack_core::RuntimeSpec>,
+      ) -> ::rspack_core::RuntimeModuleFuture<'f, ::rspack_hash::RspackHashDigest>
+      where
+        Self: 'f,
+      {
+        Box::pin(::rspack_core::runtime_module_get_runtime_hash(self, &self.common, compilation))
       }
 
       async fn build(
