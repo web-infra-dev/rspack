@@ -530,15 +530,10 @@ fn handle_entry_stat_completed(
     return;
   }
   let dir_id = completed.dir_id;
-  let (recheck, next_flags) = {
-    let Some(dw) = engine.dirs.get_mut(dir_id) else {
-      engine.pump_next_injected();
-      flush_and_dispatch(engine, on_error);
-      return;
-    };
-    dw.active_stats
-      .remove(&completed.entry_path)
-      .unwrap_or_default()
+  let Some(active) = engine.finish_live_stat(&completed) else {
+    engine.pump_next_injected();
+    flush_and_dispatch(engine, on_error);
+    return;
   };
   let mut events = Vec::new();
   let mut effects = Vec::new();
@@ -596,7 +591,7 @@ fn handle_entry_stat_completed(
       engine.recover_directory(replaced_dir_id, current_time());
     }
   }
-  if recheck {
+  if let Some(next_flags) = active.pending {
     engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
   }
   engine.pump_next_injected();

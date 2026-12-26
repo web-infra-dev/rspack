@@ -5,12 +5,15 @@ use rspack_util::time::current_time;
 use slotmap::SlotMap;
 use smallvec::SmallVec;
 
-use super::types::{
-  DirEffect, DirId, FileLink, LiveStatFlags, OsWatchId, RealChain, ScopeId, SubConsumer, SubId,
-  SubTarget, Subscription,
+use super::{
+  live_stat::ActiveStat,
+  types::{
+    DirEffect, DirId, FileLink, OsWatchId, RealChain, ScopeId, SubConsumer, SubId, SubTarget,
+    Subscription,
+  },
 };
 use crate::{
-  paths::normalize_dir_path,
+  paths::{normalize_dir_path, os_dir_path},
   scan::{ScanMode, ScanState},
   time::{FileRecord, FileTime, ReportedBaseline, mtime_to_millis},
 };
@@ -20,11 +23,19 @@ pub(crate) const REMOVED_RETENTION_MS: u64 = 600_000;
 
 #[derive(Debug, Clone)]
 pub(crate) enum ChildDirState {
-  KnownOnly,
+  KnownOnly {
+    real_path: Option<InternedPath>,
+  },
   Nested {
     sub: SubId,
     followed_real_path: Option<InternedPath>,
   },
+}
+
+impl ChildDirState {
+  pub(super) fn is_known_symlink(&self) -> bool {
+    matches!(self, Self::KnownOnly { real_path: Some(_) })
+  }
 }
 
 #[derive(Debug, Clone)]
@@ -91,7 +102,7 @@ pub(crate) struct DirNode {
   pub(crate) real_chain: Option<RealChain>,
 
   pub(crate) scan: ScanState,
-  pub(crate) active_stats: InternedPathMap<(bool, LiveStatFlags)>,
+  pub(crate) active_stats: InternedPathMap<ActiveStat>,
 }
 
 impl DirNode {
@@ -401,7 +412,7 @@ impl DirNode {
     } else if !self.nested_watching {
       self.nested_watching = true;
       if self.descends() {
-        self.start_descending(&mut effects);
+        self.start_descending(follow_symlinks, &mut effects);
         if (follow_symlinks || self.has_parent_guard_sub(subs))
           && !self.scan.is_initial()
           && !self.scan.is_scanning()
@@ -415,7 +426,7 @@ impl DirNode {
     } else if next_depth == 0 {
       self.stop_descending(&mut effects);
     } else if !was_descending && self.descends() {
-      self.start_descending(&mut effects);
+      self.start_descending(follow_symlinks, &mut effects);
       if (follow_symlinks || self.has_parent_guard_sub(subs))
         && !self.scan.is_initial()
         && !self.scan.is_scanning()
@@ -430,40 +441,59 @@ impl DirNode {
     effects
   }
 
-  fn start_descending(&mut self, effects: &mut Vec<DirEffect>) {
-    let known: Vec<InternedPath> = self
-      .directories
-      .iter()
-      .filter(|&(_, state)| matches!(state, ChildDirState::KnownOnly))
-      .map(|(path, _)| path.clone())
-      .collect();
-    for entry_path in known {
+  pub(super) fn queue_child_attach(
+    &self,
+    entry_path: &InternedPath,
+    real_path: Option<InternedPath>,
+    appeared: bool,
+    effects: &mut Vec<DirEffect>,
+  ) {
+    if self.descends() {
       effects.push(DirEffect::AttachNestedChild {
         parent: self.id,
         entry_path: entry_path.clone(),
-        target_dir: entry_path,
-        real_path: None,
-        appeared: false,
+        target_dir: real_path.as_ref().unwrap_or(entry_path).clone(),
+        real_path,
+        appeared,
       });
+    }
+  }
+
+  fn start_descending(&self, follow_symlinks: bool, effects: &mut Vec<DirEffect>) {
+    for (entry_path, state) in &self.directories {
+      let ChildDirState::KnownOnly { real_path } = state else {
+        continue;
+      };
+      // While only files were watched, a directory may have become a symlink.
+      // Let the parent rescan resolve its target and apply ignored rules first.
+      if follow_symlinks
+        && real_path.is_none()
+        && !std::fs::symlink_metadata(os_dir_path(entry_path).as_ref()).is_ok_and(|m| m.is_dir())
+      {
+        continue;
+      }
+      self.queue_child_attach(entry_path, real_path.clone(), false, effects);
     }
   }
 
   pub(crate) fn stop_descending(&mut self, effects: &mut Vec<DirEffect>) {
     for (entry_path, state) in &mut self.directories {
-      let prev = std::mem::replace(state, ChildDirState::KnownOnly);
       if let ChildDirState::Nested {
         sub,
         followed_real_path,
-      } = prev
+      } = state
       {
-        effects.push(DirEffect::CloseSub(sub));
-        if let (Some(scope), Some(real_path)) = (self.scope, followed_real_path) {
+        effects.push(DirEffect::CloseSub(*sub));
+        if let (Some(scope), Some(real_path)) = (self.scope, followed_real_path.as_ref()) {
           effects.push(DirEffect::ReleaseSymlinkScopeTarget {
             scope,
-            real_path,
+            real_path: real_path.clone(),
             entry_path: entry_path.clone(),
           });
         }
+        *state = ChildDirState::KnownOnly {
+          real_path: followed_real_path.take(),
+        };
       }
     }
     if let Some(scope) = self.scope {
