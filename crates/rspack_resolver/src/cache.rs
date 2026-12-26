@@ -194,11 +194,16 @@ impl CacheKey for CachedPath {
   }
 }
 
+struct CachedMetadata {
+  metadata: FileMetadata,
+  size_hint: Option<std::num::NonZeroU32>,
+}
+
 pub struct CachedPathImpl {
   hash: u64,
   path: Box<Utf8Path>,
   parent: Option<CachedPath>,
-  meta: OnceLock<Option<FileMetadata>>,
+  meta: OnceLock<Option<CachedMetadata>>,
   canonicalized: OnceLock<Option<Utf8PathBuf>>,
   node_modules: OnceLock<Option<CachedPath>>,
   package_json: OnceLock<Option<Arc<PackageJson>>>,
@@ -252,25 +257,37 @@ impl CachedPathImpl {
     self.parent.as_ref()
   }
 
+  pub(crate) fn file_size_hint(&self) -> Option<std::num::NonZeroU32> {
+    self.meta.get()?.as_ref()?.size_hint
+  }
+
   async fn meta(&self, fs: &(dyn FileSystem + Send + Sync)) -> Option<FileMetadata> {
     // Skip the Future state-machine + poll on cache hit. `tokio::sync::OnceCell::get`
     // is sync and bypasses constructing the `get_or_init` future entirely.
     if let Some(m) = self.meta.get() {
-      return *m;
+      return m.as_ref().map(|m| m.metadata);
     }
-    *self
+    self
       .meta
       .get_or_init(|| async {
-        let symlink_meta = fs.symlink_metadata(&self.path).await.ok()?;
+        let (symlink_meta, size_hint) = fs.symlink_metadata_with_size(&self.path).await.ok()?;
         if symlink_meta.is_symlink {
           let mut target_meta = fs.metadata(&self.path).await.ok()?;
           target_meta.is_symlink = true;
-          Some(target_meta)
+          Some(CachedMetadata {
+            metadata: target_meta,
+            size_hint: None,
+          })
         } else {
-          Some(symlink_meta)
+          Some(CachedMetadata {
+            metadata: symlink_meta,
+            size_hint,
+          })
         }
       })
       .await
+      .as_ref()
+      .map(|m| m.metadata)
   }
 
   pub async fn is_file(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
