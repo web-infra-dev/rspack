@@ -8,6 +8,7 @@ use rayon::prelude::*;
 use rspack_collections::{IdentifierHasher, IdentifierMap};
 use rspack_error::Result;
 use rspack_intern::Atom;
+use rspack_util::identifier::make_paths_relative;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 
 use crate::{
@@ -816,6 +817,15 @@ impl ModuleGraph {
   /// Uniquely identify a module by its identifier and return the aliased reference
   pub fn module_by_identifier(&self, identifier: &ModuleIdentifier) -> Option<&ModuleRef> {
     self.inner.modules.get(identifier)
+  }
+
+  /// Returns the context-relative form of `identifier`, using
+  /// [`Module::push_relative_identifier`] when the module is present in the graph.
+  pub fn relative_module_identifier(&self, identifier: &ModuleIdentifier, context: &str) -> String {
+    match self.module_by_identifier(identifier) {
+      Some(module) => module.relative_identifier(context),
+      None => make_paths_relative(context, identifier),
+    }
   }
 
   /// Uniquely identify a module graph module by its module's identifier and return the aliased reference

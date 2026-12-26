@@ -22,7 +22,10 @@ use super::{
 };
 use crate::{
   ConsumeVersion, ShareScope,
-  utils::{json_stringify, runtime_require_scope_name, runtime_require_scope_requirement},
+  utils::{
+    get_sorted_chunk_modules_by_source_type, json_stringify, runtime_require_scope_name,
+    runtime_require_scope_requirement,
+  },
 };
 
 static INITIALIZE_SHARING_TEMPLATE: &str = include_str!("./initializeSharing.ejs");
@@ -96,11 +99,12 @@ impl RuntimeModule for ShareRuntimeModule {
         .build_chunk_graph_artifact
         .chunk_by_ukey
         .expect_get(&c);
-      let mut modules = compilation
-        .build_chunk_graph_artifact
-        .chunk_graph
-        .get_chunk_modules_identifier_by_source_type(&c, SourceType::ShareInit, module_graph);
-      modules.sort_unstable();
+      let modules = get_sorted_chunk_modules_by_source_type(
+        compilation,
+        &c,
+        SourceType::ShareInit,
+        module_graph,
+      );
       for mid in modules {
         let code_gen = compilation
           .code_generation_results
