@@ -440,6 +440,7 @@ pub struct CssBuildInfo {
   pub export_type: Option<CssExportType>,
   pub exports_convention: CssExportsConvention,
   pub has_charset: bool,
+  pub has_local_ident_id: bool,
   pub css_import_dependency: bool,
   #[cacheable(with=AsMap<AsPreset>)]
   pub exports: CssExports,

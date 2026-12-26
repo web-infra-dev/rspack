@@ -33,7 +33,8 @@ use crate::{
   },
   utils::{
     RUNTIME_PUBLIC_PATH_MATCHER, css_generator_options, css_module_export_type,
-    prepared_css_module_id_for_local_ident, replace_css_module_id_placeholder,
+    is_css_runtime_only_export, prepared_css_module_id_for_local_ident,
+    replace_css_module_id_placeholder,
   },
 };
 
@@ -1371,12 +1372,12 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
     let target_export = find_export(target, import.import_name());
     let is_self_import = target.identifier() == self.module.identifier();
     // `exportType: "style"` targets are required at module evaluation time via
-    // `render_style_imports`, so their class exports can be statically inlined
-    // unless the importer skips style injection (`exportsOnly: true`).
-    let can_inline_js = target_export.is_some()
-      && (is_self_import
-        || !self.exports_only
-        || css_module_export_type(target) != Some(CssExportType::Style));
+    // `render_style_imports`, while `exportsOnly: true` modules never inject
+    // styles, so resolved CSS exports can always be statically inlined.
+    let can_inline_js = target_export.is_some();
+    let skip_css_runtime_fallback = self.exports_only
+      && target.build_info().css.is_some()
+      && (can_inline_js || !is_css_runtime_only_export(target, import.import_name()));
     let mut value = if let Some(target_export) = target_export {
       let nested_requirements = CssExportRequirements {
         css: requirements.css,
@@ -1404,7 +1405,7 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
       CssExportValue::default()
     };
 
-    if requirements.js && (!can_inline_js || !follow_self_imports) {
+    if requirements.js && !skip_css_runtime_fallback && (!can_inline_js || !follow_self_imports) {
       value.js = Some(vec![Cow::Owned(self.render_css_import_expression(
         walker,
         id,

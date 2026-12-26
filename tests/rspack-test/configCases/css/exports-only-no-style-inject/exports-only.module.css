@@ -1,0 +1,20 @@
+:import("./style-cycle.module.css") {
+  cyclicFromStyle: cyclic;
+  missingFromStyle: nonexistent;
+}
+
+:import("./mid-link.module.css") {
+  transitiveCycleFromStyle: cyclic;
+  transitiveMissingFromStyle: nonexistent;
+}
+
+:export {
+  fromCycle: cyclicFromStyle;
+  fromMissing: missingFromStyle;
+  fromTransitiveCycle: transitiveCycleFromStyle;
+  fromTransitiveMissing: transitiveMissingFromStyle;
+}
+
+.eo {
+  composes: base from './style.module.css';
+}

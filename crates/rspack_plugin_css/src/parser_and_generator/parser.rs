@@ -384,11 +384,11 @@ impl<'context> CssModuleParser<'context> {
       ));
     }
 
-    if self
+    let has_local_ident_id = self
       .local_ident_options
       .get()
-      .is_some_and(LocalIdentOptions::has_id_placeholder)
-    {
+      .is_some_and(LocalIdentOptions::has_id_placeholder);
+    if has_local_ident_id {
       self
         .parse_context
         .build_meta
@@ -403,6 +403,7 @@ impl<'context> CssModuleParser<'context> {
     css_build_info.exports = self.css_exports;
     css_build_info.local_names = self.css_local_names;
     css_build_info.has_charset = self.has_charset;
+    css_build_info.has_local_ident_id = has_local_ident_id;
 
     Ok(
       ParseResult {
