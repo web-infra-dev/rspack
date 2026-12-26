@@ -10,20 +10,21 @@ repository.workspace    = true
 version.workspace       = true
 
 [dependencies]
-rspack_cacheable           = { workspace = true }
-rspack_collections         = { workspace = true }
-rspack_core                = { workspace = true }
-rspack_error               = { workspace = true }
-rspack_hash                = { workspace = true }
-rspack_hook                = { workspace = true }
-rspack_intern              = { workspace = true, features = ["atom"] }
-rspack_parallel            = { workspace = true }
-rspack_paths               = { workspace = true }
-rspack_plugin_javascript   = { workspace = true }
-rspack_plugin_rslib        = { workspace = true }
-rspack_plugin_runtime      = { workspace = true }
-rspack_plugin_split_chunks = { workspace = true }
-rspack_util                = { workspace = true }
+rspack_cacheable                = { workspace = true }
+rspack_collections              = { workspace = true }
+rspack_core                     = { workspace = true }
+rspack_error                    = { workspace = true }
+rspack_hash                     = { workspace = true }
+rspack_hook                     = { workspace = true }
+rspack_intern                   = { workspace = true, features = ["atom"] }
+rspack_parallel                 = { workspace = true }
+rspack_paths                    = { workspace = true }
+rspack_plugin_javascript        = { workspace = true }
+rspack_plugin_real_content_hash = { workspace = true }
+rspack_plugin_rslib             = { workspace = true }
+rspack_plugin_runtime           = { workspace = true }
+rspack_plugin_split_chunks      = { workspace = true }
+rspack_util                     = { workspace = true }
 
 async-trait    = { workspace = true }
 atomic_refcell = { workspace = true }
