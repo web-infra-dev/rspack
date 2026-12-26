@@ -438,9 +438,11 @@ macro_rules! define_register {
       ) -> rspack_error::Result<Vec<<$tap_hook as Hook>::Tap>> {
         let js_taps = self.inner.call_register(hook.tap_stages()).await?;
         let mut taps = Vec::with_capacity(js_taps.len());
-        for tap in js_taps {
-          taps.push(Box::new($tap_name::new(tap)) as <$tap_hook as Hook>::Tap);
-        }
+        taps.extend(
+          js_taps
+            .into_iter()
+            .map(|tap| Box::new($tap_name::new(tap)) as <$tap_hook as Hook>::Tap),
+        );
         Ok(taps)
       }
     }
