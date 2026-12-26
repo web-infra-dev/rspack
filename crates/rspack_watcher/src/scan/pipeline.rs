@@ -61,7 +61,7 @@ impl CancelSignal {
   }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScanContext {
   Explicit,
   PlainChild,
@@ -81,6 +81,7 @@ pub(crate) struct ScanCompleted {
   pub(crate) dir_id: DirId,
   pub(crate) scan_id: u64,
   pub(crate) mode: ScanMode,
+  pub(crate) context: Option<ScanContext>,
   pub(crate) outcome: ScanOutcome,
 }
 
@@ -93,15 +94,6 @@ pub(crate) struct EntryStatCompleted {
 
 fn chain_to_bufs(chain: Option<&RealChain>) -> Vec<PathBuf> {
   chain.map_or_default(|items| items.iter().map(|p| p.as_path().to_path_buf()).collect())
-}
-
-fn aborted_scan(dir_id: DirId, scan_id: u64, mode: ScanMode) -> ScanCompleted {
-  ScanCompleted {
-    dir_id,
-    scan_id,
-    mode,
-    outcome: ScanOutcome::Aborted,
-  }
 }
 
 async fn read_dir_with_retry(
@@ -223,23 +215,25 @@ pub(crate) async fn run_directory_scan(
   is_polling: bool,
   cancel: CancelSignal,
 ) -> ScanCompleted {
+  let complete = |outcome| ScanCompleted {
+    dir_id: req.dir_id,
+    scan_id: req.scan_id,
+    mode: req.mode,
+    context: req.context,
+    outcome,
+  };
   if cancel.is_cancelled() {
-    return aborted_scan(req.dir_id, req.scan_id, req.mode);
+    return complete(ScanOutcome::Aborted);
   }
   let follow_links_in = req.context.filter(|_| follow_symlinks);
   let Some(dir_paths) = read_dir_with_retry(&req, follow_links_in, &cancel).await else {
-    return aborted_scan(req.dir_id, req.scan_id, req.mode);
+    return complete(ScanOutcome::Aborted);
   };
 
   let (real_dir, dir_mtime, raw_paths) = match dir_paths {
-    DirPathsResult::ReplacedBySymlink => return aborted_scan(req.dir_id, req.scan_id, req.mode),
+    DirPathsResult::ReplacedBySymlink => return complete(ScanOutcome::Aborted),
     DirPathsResult::Unreadable { gone } => {
-      return ScanCompleted {
-        dir_id: req.dir_id,
-        scan_id: req.scan_id,
-        mode: req.mode,
-        outcome: ScanOutcome::Unreadable { gone },
-      };
+      return complete(ScanOutcome::Unreadable { gone });
     }
     DirPathsResult::Paths {
       real_dir,
@@ -251,11 +245,11 @@ pub(crate) async fn run_directory_scan(
   let Some(accepted_paths) =
     filter_ignored_paths(raw_paths, &req.watched_entries, &ignored, &cancel).await
   else {
-    return aborted_scan(req.dir_id, req.scan_id, req.mode);
+    return complete(ScanOutcome::Aborted);
   };
 
   if cancel.is_cancelled() {
-    return aborted_scan(req.dir_id, req.scan_id, req.mode);
+    return complete(ScanOutcome::Aborted);
   }
 
   let mut entries = if accepted_paths.is_empty() {
@@ -273,11 +267,11 @@ pub(crate) async fn run_directory_scan(
       )
     });
     let res = tokio::select! {
-      _ = cancel.cancelled() => return aborted_scan(req.dir_id, req.scan_id, req.mode),
+      _ = cancel.cancelled() => return complete(ScanOutcome::Aborted),
       res = stat_task => res,
     };
     let Some(entries) = res else {
-      return aborted_scan(req.dir_id, req.scan_id, req.mode);
+      return complete(ScanOutcome::Aborted);
     };
     entries
   };
@@ -285,11 +279,11 @@ pub(crate) async fn run_directory_scan(
   if follow_links_in.is_some() && !ignored.is_none() {
     for entry in &mut entries {
       if cancel.is_cancelled() {
-        return aborted_scan(req.dir_id, req.scan_id, req.mode);
+        return complete(ScanOutcome::Aborted);
       }
       if let Some(FileLink::Resolved(target)) = &entry.link_target {
         let is_ignored = tokio::select! {
-          _ = cancel.cancelled() => return aborted_scan(req.dir_id, req.scan_id, req.mode),
+          _ = cancel.cancelled() => return complete(ScanOutcome::Aborted),
           is_ignored = ignored.is_ignored(target.as_str()) => is_ignored,
         };
         if is_ignored {
@@ -298,7 +292,7 @@ pub(crate) async fn run_directory_scan(
       }
       if let Some(dir_real) = &entry.dir_link_real_path {
         let is_ignored = tokio::select! {
-          _ = cancel.cancelled() => return aborted_scan(req.dir_id, req.scan_id, req.mode),
+          _ = cancel.cancelled() => return complete(ScanOutcome::Aborted),
           is_ignored = ignored.is_ignored(dir_real.as_str()) => is_ignored,
         };
         if is_ignored {
@@ -336,15 +330,10 @@ pub(crate) async fn run_directory_scan(
     })
     .collect();
 
-  ScanCompleted {
-    dir_id: req.dir_id,
-    scan_id: req.scan_id,
-    mode: req.mode,
-    outcome: ScanOutcome::Entries {
-      dir_mtime,
-      entries: items,
-    },
-  }
+  complete(ScanOutcome::Entries {
+    dir_mtime,
+    entries: items,
+  })
 }
 
 #[allow(clippy::too_many_arguments)]

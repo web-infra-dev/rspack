@@ -179,6 +179,16 @@ impl DirNode {
     safe
   }
 
+  pub(super) fn scan_context(&self, subs: &SlotMap<SubId, Subscription>) -> Option<ScanContext> {
+    self.nested_watching.then(|| {
+      if self.has_external_sub(subs) {
+        ScanContext::Explicit
+      } else {
+        ScanContext::PlainChild
+      }
+    })
+  }
+
   pub(crate) fn scan_request(
     &self,
     scan_id: u64,
@@ -190,13 +200,7 @@ impl DirNode {
       dir_path: self.path.clone(),
       scan_id,
       mode,
-      context: self.nested_watching.then(|| {
-        if self.has_external_sub(subs) {
-          ScanContext::Explicit
-        } else {
-          ScanContext::PlainChild
-        }
-      }),
+      context: self.scan_context(subs),
       watched_entries: self.watched_entry_paths(),
       real_chain: self.real_chain.clone(),
     }

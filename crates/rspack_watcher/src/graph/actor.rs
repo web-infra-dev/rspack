@@ -608,38 +608,31 @@ pub(crate) fn handle_scan_completed(
     return;
   }
   let dir_id = completed.dir_id;
-  if !engine
-    .dirs
-    .get(dir_id)
-    .is_some_and(|dw| dw.scan.matches_id(completed.scan_id))
-  {
+  let Some(dw) = engine.dirs.get_mut(dir_id) else {
+    return;
+  };
+  if !dw.scan.matches_id(completed.scan_id) {
     return;
   }
+  if engine.follow_symlinks
+    && !dw.scan.has_scan_again()
+    && completed.context != dw.scan_context(&engine.subs)
+  {
+    dw.scan.request_again(completed.mode);
+  }
   if matches!(completed.outcome, ScanOutcome::Aborted) {
-    let restart = engine
-      .dirs
-      .get_mut(dir_id)
-      .and_then(|dw| dw.scan.finish(completed.scan_id, !engine.closed));
-    if let Some(restart) = restart {
-      if let Some(dw) = engine.dirs.get(dir_id) {
-        let req = dw.scan_request(restart.scan_id, restart.mode, &engine.subs);
-        engine.scan_scheduler.enqueue(req);
-      }
+    if let Some(restart) = dw.scan.finish(completed.scan_id, !engine.closed) {
+      let req = dw.scan_request(restart.scan_id, restart.mode, &engine.subs);
+      engine.scan_scheduler.enqueue(req);
     } else {
       engine.event_source.on_scan_finished(dir_id);
     }
     return;
   }
-  if let Some(restart_mode) = engine
-    .dirs
-    .get(dir_id)
-    .and_then(|dw| dw.scan.restart_mode(completed.mode))
-  {
-    if let Some(dw) = engine.dirs.get_mut(dir_id) {
-      let next_scan_id = dw.scan.begin();
-      let req = dw.scan_request(next_scan_id, restart_mode, &engine.subs);
-      engine.scan_scheduler.enqueue(req);
-    }
+  if let Some(restart_mode) = dw.scan.restart_mode(completed.mode) {
+    let next_scan_id = dw.scan.begin();
+    let req = dw.scan_request(next_scan_id, restart_mode, &engine.subs);
+    engine.scan_scheduler.enqueue(req);
     return;
   }
   let mut events = Vec::new();

@@ -531,3 +531,107 @@ async fn rewatch_skips_cached_directory_replaced_by_an_ignored_symlink() {
     fs::remove_file(&child).expect("remove symlink");
   }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn queued_scan_drops_explicit_results_after_child_demotion() {
+  let (_temp, ctx) = fixture();
+  let child = ctx.join("child");
+  let outside = ctx.parent().expect("fixture root").join("outside");
+  let deep = child.join("deep");
+  fs::create_dir(&child).expect("create child");
+  let harness = ScanHarness::new(FsWatcherIgnored::Path(outside.to_string()), true);
+  let delta = harness
+    .update(
+      Default::default(),
+      (vec![intern(&ctx), intern(&child)], vec![]),
+      Default::default(),
+      SystemTime::now(),
+    )
+    .await
+    .expect("watch both contexts");
+  assert!(delta.dirs_to_scan.contains(&intern(&child)));
+  harness.scan_directory(&intern(&ctx), true).await;
+  let initial = harness.directory_state(&intern(&child)).expect("child");
+  assert!(initial.scanning && initial.has_explicit_directory_sub);
+  assert_eq!(initial.parent_context, Some(intern(&ctx)));
+
+  harness
+    .update(
+      Default::default(),
+      (vec![], vec![intern(&child)]),
+      Default::default(),
+      SystemTime::now(),
+    )
+    .await
+    .expect("keep only parent");
+  fs::remove_dir(&child).expect("remove child");
+  link_outside(&ctx, &["child"]);
+
+  // Run the original queued request before the parent can reclassify the link.
+  let events = harness
+    .scan_directory_tree(vec![intern(&child)], true, None)
+    .await;
+  assert!(
+    !events.iter().any(|(path, _)| path == &intern(&deep)),
+    "{events:?}"
+  );
+  let (files, _) = harness.collect_time_info_entries();
+  assert_eq!(find_entry(&files, &deep), None);
+  let state = harness
+    .directory_state(&intern(&child))
+    .expect("nested child");
+  assert!(!state.scanning && !state.has_explicit_directory_sub);
+  assert_ne!(state.scan_id, initial.scan_id);
+  harness.scan_directory(&intern(&ctx), false).await;
+  assert!(harness.directory_state(&intern(&child)).is_none());
+}
+
+#[tokio::test]
+async fn queued_scan_restarts_after_child_promotion_with_or_without_demotion() {
+  let (_temp, ctx) = fixture();
+  let child = ctx.join("child");
+  let deep = child.join("deep");
+  fs::create_dir(&child).expect("create child");
+  for demote in [false, true] {
+    let harness = ScanHarness::new(FsWatcherIgnored::None, true);
+    let update = |add, remove| {
+      harness.update(
+        Default::default(),
+        (add, remove),
+        Default::default(),
+        SystemTime::now(),
+      )
+    };
+    update(vec![intern(&ctx)], vec![])
+      .await
+      .expect("watch parent");
+    let (_, children) = harness.scan_directory(&intern(&ctx), true).await;
+    assert_eq!(children, [intern(&child)]);
+    let initial = harness
+      .directory_state(&intern(&child))
+      .expect("nested child");
+    assert!(initial.scanning && !initial.has_explicit_directory_sub);
+    update(vec![intern(&child)], vec![])
+      .await
+      .expect("promote child");
+    if demote {
+      update(vec![], vec![intern(&child)])
+        .await
+        .expect("demote child");
+    }
+    write_with_mtime(&deep, "new file", SystemTime::now());
+    let events = harness.scan_directory_tree(children, true, None).await;
+    let state = harness.directory_state(&intern(&child)).expect("child");
+    assert_ne!(state.scan_id, initial.scan_id);
+    assert!(!state.scanning && !state.scan_again);
+    assert_eq!(state.has_explicit_directory_sub, !demote);
+    assert_eq!(state.parent_context, Some(intern(&ctx)));
+    assert!(
+      events.contains(&(intern(&deep), FsEventKind::Change)),
+      "{events:?}"
+    );
+    file_safe_time(&harness.collect_time_info_entries().0, &deep);
+    fs::remove_file(&deep).expect("remove file");
+  }
+}
