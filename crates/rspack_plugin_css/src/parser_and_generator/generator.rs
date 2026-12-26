@@ -3,12 +3,12 @@ use std::borrow::Cow;
 use once_cell::sync::OnceCell;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
-  ChunkGraph, Compilation, Context, CssBuildInfo, CssExportType, CssLayer,
+  BuildMetaExportsType, ChunkGraph, Compilation, Context, CssBuildInfo, CssExportType, CssLayer,
   CssModuleRenderCondition, DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyId,
   DependencyType, ExportsInfoData, ExternalModule, GenerateContext, Module, ModuleArgument,
-  ModuleId, ModuleIdentifier, ModuleInitFragments, RESERVED_IDENTIFIER, RuntimeGlobals, SourceType,
-  TemplateContext, UsageState, UsedNameItem, css_module_render_conditions_identifier,
-  property_name,
+  ModuleId, ModuleIdentifier, ModuleInitFragments, NAMESPACE_OBJECT_EXPORT, RESERVED_IDENTIFIER,
+  RuntimeGlobals, SourceType, TemplateContext, UsageState, UsedNameItem,
+  css_module_render_conditions_identifier, property_name,
   rspack_sources::{BoxSource, OriginalSource, RawStringSource, ReplaceSource, Source, SourceExt},
   to_identifier,
 };
@@ -329,12 +329,22 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     let used_exports = self.take_used_css_exports();
     self.prepare_outputs(false, &used_exports)?;
     if self.generate_context.concatenation_scope.is_some() {
+      if self.module.build_meta().exports_type == BuildMetaExportsType::Default {
+        if let Some(scope) = self.generate_context.concatenation_scope.as_mut() {
+          scope.register_namespace_export(NAMESPACE_OBJECT_EXPORT);
+        }
+        return Ok(concat_string!(
+          self.stringified_exports(used_exports, NAMESPACE_OBJECT_EXPORT),
+          "\n"
+        ));
+      }
       return self.concat_css_exports_inner(None, used_exports);
     }
 
     let (ns_obj, left, right) = self.render_namespace_object_parts();
     let exports_str = if !used_exports.is_empty() {
-      let (decl_name, exports_string) = self.stringified_exports(used_exports);
+      let decl_name = "exports";
+      let exports_string = self.stringified_exports(used_exports, decl_name);
       let hmr_code = self.render_exports_hmr(decl_name);
       let module_argument = self.module_argument();
       concat_string!(
@@ -956,7 +966,8 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     let (used_exports, had_default_export) = self.take_used_css_exports_with_default_flag();
 
     if !used_exports.is_empty() {
-      let (decl_name, exports_string) = self.stringified_exports(used_exports);
+      let decl_name = "exports";
+      let exports_string = self.stringified_exports(used_exports, decl_name);
       concat_string!(
         prelude,
         exports_string,
@@ -1252,7 +1263,12 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
   fn stringified_exports<'b>(
     &mut self,
     exports: FxIndexMap<&'b str, &'b CssIcssExportDependency>,
-  ) -> (&'static str, String) {
+    decl_name: &str,
+  ) -> String {
+    if exports.is_empty() {
+      return concat_string!("var ", decl_name, " = {};");
+    }
+
     let module = self.module;
     let compilation = self.generate_context.compilation;
     let runtime = self.generate_context.runtime;
@@ -1300,13 +1316,12 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       }
     }
 
-    let decl_name = "exports";
     let object = if stringified_exports.is_empty() {
       "{}".to_string()
     } else {
       concat_string!("{\n", stringified_exports, "}")
     };
-    let exports_source = match proto_value {
+    match proto_value {
       Some(value) => concat_string!(
         "var ",
         decl_name,
@@ -1316,8 +1331,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
         render_define_proto_property(decl_name, &value)
       ),
       None => concat_string!("var ", decl_name, " = ", object, ";"),
-    };
-    (decl_name, exports_source)
+    }
   }
 
   fn render_exports_hmr<'b>(&mut self, decl_name: &str) -> Cow<'b, str> {
