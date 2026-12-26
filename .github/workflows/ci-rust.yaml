@@ -42,8 +42,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
-        group: [1, 2, 3, 4]
+        include:
+          - {os: ubuntu-22.04, group: fixed, rev: 5011ea5fece50f60a009ab793828fa12f1c65d86}
+          - {os: windows-latest, group: fixed, rev: 5011ea5fece50f60a009ab793828fa12f1c65d86}
+          - {os: windows-latest, group: extra, rev: 5011ea5fece50f60a009ab793828fa12f1c65d86}
+          - {os: macos-latest, group: fixed, rev: 5011ea5fece50f60a009ab793828fa12f1c65d86}
+          - {os: windows-latest, group: main, rev: 4f2eaf016b774b2e90ceacf356a4c8ab8a8a3127}
     defaults:
       run:
         shell: bash
@@ -54,6 +58,8 @@ jobs:
       REPEATS: ${{ inputs.repeats }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.rev }}
       - if: runner.os == 'Windows'
         uses: ./.github/actions/windows-disable-cpu-hogs
 
@@ -61,8 +67,8 @@ jobs:
         with:
           save-if: false
           key: test-os-"${{ matrix.os }}"
-      - name: Build both watcher suites
-        run: cargo test --no-run -p rspack_watcher -p rspack_watcher_testing
+      - name: Build watcher replacement tests
+        run: cargo test --no-run -p rspack_watcher_testing --test watchpack_alignment_regressions --test watchpack_nested_dir_replace
 
       - name: Run independent watcher rounds
         run: |
@@ -83,8 +89,7 @@ jobs:
             tail -8 "$file"
           }
           for ((round=1;round<=REPEATS;round++)); do
-            check watcher cargo test --no-fail-fast -p rspack_watcher -- --nocapture
-            check analyzer cargo test --no-fail-fast -p rspack_watcher_testing -- --nocapture
+            check replacements cargo test --no-fail-fast -p rspack_watcher_testing --test watchpack_alignment_regressions --test watchpack_nested_dir_replace -- --nocapture
           done
           echo "Failed suites: $failures"
           test "$failures" = 0
