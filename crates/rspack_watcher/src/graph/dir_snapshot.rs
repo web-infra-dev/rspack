@@ -5,7 +5,7 @@ use rspack_util::time::current_time;
 
 use super::{
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
-  types::{ChangeKind, DirEffect, DirEvent},
+  types::{ChangeKind, DirEffect, DirEvent, ExistingDirChange},
 };
 use crate::{
   paths::normalize_dir_path,
@@ -40,6 +40,12 @@ pub(crate) struct FileTimeUpdate {
   pub(crate) appeared: bool,
   pub(crate) is_symlink: bool,
   pub(crate) now: u64,
+}
+
+enum EntryCleanup {
+  InitialScan,
+  DirectoryRemoved,
+  DirectoryUnreadable,
 }
 
 impl DirNode {
@@ -271,32 +277,26 @@ impl DirNode {
   }
 
   pub(crate) fn emit_existing_subdir_change(
-    &mut self,
+    &self,
     norm: &InternedPath,
     mtime: Option<SystemTime>,
-    is_watched_entry: bool,
+    change: ExistingDirChange,
     events: &mut Vec<DirEvent>,
   ) {
     let now = current_time();
+    let is_watched_entry = self.has_entry_sub(norm);
     if is_watched_entry {
-      self.directory_safe_times.insert(norm.clone(), now);
       events.push(DirEvent::EntryChanged {
         dir: self.id,
         entry: norm.clone(),
         mtime: now,
         raw_mtime: mtime,
         initial: false,
-        kind: ChangeKind::Change,
+        kind: ChangeKind::ExistingDir(change),
         is_symlink: false,
       });
-      events.push(DirEvent::DirChanged {
-        dir: self.id,
-        item: norm.clone(),
-        safe_time: now,
-        initial: false,
-        kind: ChangeKind::Change,
-      });
-    } else if self.nested_watching {
+    }
+    if is_watched_entry || self.nested_watching {
       events.push(DirEvent::DirChanged {
         dir: self.id,
         item: norm.clone(),
@@ -413,6 +413,10 @@ impl DirNode {
     if !initial {
       self.record_removal_timestamp(path.clone());
     }
+    // A scan can observe the removal before the pending parent stat completes.
+    if let Some(stat) = self.active_stats.get_mut(path) {
+      events.extend(stat.take_child_removal());
+    }
     events.push(DirEvent::EntryRemoved {
       dir: self.id,
       entry: path.clone(),
@@ -428,22 +432,41 @@ impl DirNode {
     }
   }
 
+  pub(super) fn take_removal_notice(&mut self) -> Option<DirEvent> {
+    if self.removal_reported {
+      return None;
+    }
+    self.removal_reported = true;
+    Some(DirEvent::DirRemoved { dir: self.id })
+  }
+
   pub(crate) fn on_directory_removed(
     &mut self,
     gone: bool,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) {
+    if let Some(notice) = self.detach_directory(gone, events, effects) {
+      events.push(notice);
+    }
+  }
+
+  pub(super) fn detach_directory(
+    &mut self,
+    gone: bool,
+    events: &mut Vec<DirEvent>,
+    effects: &mut Vec<DirEffect>,
+  ) -> Option<DirEvent> {
     self.exists = false;
     self.removals += 1;
     self.scan.cancel();
     self.scan.clear_initial_removed();
-    self.clear_entries_on_removal(false, events, effects);
-    if (!self.scan.is_initial() || !self.scan.is_scanning()) && !self.removal_reported {
-      self.removal_reported = true;
-      events.push(DirEvent::DirRemoved { dir: self.id });
-    }
+    self.clear_entries(EntryCleanup::DirectoryRemoved, events, effects);
     effects.push(DirEffect::EnterAbsentState { dir: self.id, gone });
+    if self.scan.is_initial() && self.scan.is_scanning() {
+      return None;
+    }
+    self.take_removal_notice()
   }
 
   pub(crate) fn on_scan_unreadable(
@@ -455,7 +478,12 @@ impl DirNode {
   ) {
     self.exists = false;
     self.removals += 1;
-    self.clear_entries_on_removal(mode.is_initial(), events, effects);
+    let cleanup = match (mode, gone) {
+      (ScanMode::Initial, _) => EntryCleanup::InitialScan,
+      (ScanMode::Incremental, true) => EntryCleanup::DirectoryRemoved,
+      (ScanMode::Incremental, false) => EntryCleanup::DirectoryUnreadable,
+    };
+    self.clear_entries(cleanup, events, effects);
     self.scan.mark_scan_finished();
     if mode.is_initial() {
       self.scan.clear_pending_missing_checks();
@@ -480,10 +508,7 @@ impl DirNode {
           }
         }
       }
-      if !self.removal_reported {
-        self.removal_reported = true;
-        events.push(DirEvent::DirRemoved { dir: self.id });
-      }
+      events.extend(self.take_removal_notice());
     }
     effects.push(DirEffect::EnterAbsentState { dir: self.id, gone });
     if gone {
@@ -493,19 +518,22 @@ impl DirNode {
     }
   }
 
-  fn clear_entries_on_removal(
+  fn clear_entries(
     &mut self,
-    initial: bool,
+    cleanup: EntryCleanup,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) {
+    let initial = matches!(cleanup, EntryCleanup::InitialScan);
+    // The parent still sees an unreadable directory, so only its lost entries invalidate the context.
+    let notify_context = matches!(cleanup, EntryCleanup::DirectoryUnreadable);
     let dirs: Vec<_> = self.directories.keys().cloned().collect();
     for dir in dirs {
-      self.remove_subdir_entry(&dir, initial, false, events, effects);
+      self.remove_subdir_entry(&dir, initial, notify_context, events, effects);
     }
     let files: Vec<_> = self.files.keys().cloned().collect();
     for file in files {
-      self.remove_file_entry(&file, initial, false, events, effects);
+      self.remove_file_entry(&file, initial, notify_context, events, effects);
     }
     for (_, binding) in self.symlink_file_targets.drain() {
       if let FileLinkTarget::Watched { sub, .. } = binding.target {

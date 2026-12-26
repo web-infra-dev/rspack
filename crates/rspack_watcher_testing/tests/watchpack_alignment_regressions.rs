@@ -734,3 +734,7 @@ async fn dir_replaced_by_aged_dir_with_parent_dir_watched_ends_with_change() {
 
   watcher.close().await.expect("close watcher");
 }
+
+#[cfg(unix)]
+#[path = "watchpack_alignment_regressions/unreadable.rs"]
+mod unreadable;

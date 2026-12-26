@@ -5,7 +5,7 @@ use rspack_util::{fx_hash::FxHashSet, time::current_time};
 
 use super::{
   engine::WatcherEngine,
-  types::{ChangeKind, DirEvent, DirId, ExternalEntryKind, SubConsumer},
+  types::{ChangeKind, DirEvent, DirId, ExistingDirChange, ExternalEntryKind, SubConsumer},
 };
 use crate::{
   EventBatch, FsEvent, FsEventKind, RawEvent, RawEventKind, RawEventList, ResolvedEvents,
@@ -85,7 +85,7 @@ fn change_to_fs_kind(kind: ChangeKind, initial: bool) -> FsEventKind {
   }
   match kind {
     ChangeKind::Add | ChangeKind::AddDir => FsEventKind::Create,
-    ChangeKind::Change => FsEventKind::Change,
+    ChangeKind::Change | ChangeKind::ExistingDir(_) => FsEventKind::Change,
     ChangeKind::Unlink | ChangeKind::UnlinkDir => FsEventKind::Remove,
   }
 }
@@ -274,6 +274,29 @@ impl WatcherEngine {
               SubConsumer::ExternalEntry {
                 kind: ek, logical, ..
               } => {
+                if let ChangeKind::ExistingDir(change) = kind {
+                  if ek == ExternalEntryKind::Missing && change != ExistingDirChange::Injected {
+                    continue;
+                  }
+                  if ek == ExternalEntryKind::File
+                    && change == ExistingDirChange::Replaced
+                    && self.dir_by_path.contains_key(&entry)
+                  {
+                    // File subscribers observe the replacement even though the path stayed a directory.
+                    followups.push(DirEvent::LogicalEntry {
+                      path: logical.as_interned().clone(),
+                      kind: FsEventKind::Remove,
+                      initial: false,
+                    });
+                    followups.push(DirEvent::DirChanged {
+                      dir,
+                      item: entry.clone(),
+                      safe_time: mtime,
+                      initial: false,
+                      kind: ChangeKind::UnlinkDir,
+                    });
+                  }
+                }
                 if self.follow_symlinks
                   && is_symlink
                   && matches!(ek, ExternalEntryKind::File | ExternalEntryKind::Missing)
@@ -287,12 +310,15 @@ impl WatcherEngine {
                     change_to_fs_kind(kind, initial)
                   };
                 let p = logical.into_interned();
-                if !is_symlink
-                  && let Some(m) = raw_mtime
-                  && let Some(dw) = self.dirs.get_mut(dir)
-                  && dw.directories.contains_key(&normalize_dir_path(&entry))
-                {
-                  dw.record_reported_present(&entry, m, true);
+                if !is_symlink && let Some(dw) = self.dirs.get_mut(dir) {
+                  if matches!(kind, ChangeKind::ExistingDir(_)) {
+                    dw.directory_safe_times.insert(entry.clone(), mtime);
+                  }
+                  if let Some(m) = raw_mtime
+                    && dw.directories.contains_key(&normalize_dir_path(&entry))
+                  {
+                    dw.record_reported_present(&entry, m, true);
+                  }
                 }
                 followups.push(DirEvent::LogicalEntry {
                   path: p,
@@ -366,7 +392,9 @@ impl WatcherEngine {
                   dirty_affected_paths.push(entry.clone());
                 }
                 let mut effects = Vec::new();
-                if let Some(child_dw) = self.dirs.get_mut(child_dir) {
+                if let Some(child_dw) = self.dirs.get_mut(child_dir)
+                  && child_dw.exists
+                {
                   child_dw.on_directory_removed(true, &mut followups, &mut effects);
                 }
                 self.apply_effects(effects);
@@ -545,31 +573,6 @@ impl WatcherEngine {
           };
           if is_initial && exists {
             continue;
-          }
-          if !is_initial {
-            for &sub_id in &self_subs {
-              let Some(sub) = self.subs.get(sub_id) else {
-                continue;
-              };
-              if !sub.is_active() {
-                continue;
-              }
-              if let SubConsumer::NestedChild {
-                parent_dir,
-                entry_path,
-                ..
-              } = &sub.consumer
-                && self.dirs.get(*parent_dir).is_some_and(|p| p.exists)
-              {
-                followups.push(DirEvent::DirChanged {
-                  dir: *parent_dir,
-                  item: entry_path.clone(),
-                  safe_time: current_time(),
-                  initial: false,
-                  kind: ChangeKind::UnlinkDir,
-                });
-              }
-            }
           }
           let mut emitted_initial_missing = false;
           for sub_id in self_subs {

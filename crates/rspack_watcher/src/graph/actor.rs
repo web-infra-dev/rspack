@@ -489,33 +489,19 @@ fn handle_dir_self_removed(
   if !crate::paths::os_dir_path(&dir_path).is_dir() {
     let mut events = Vec::new();
     let mut effects = Vec::new();
-    if dw.exists {
-      dw.on_directory_removed(true, &mut events, &mut effects);
-    }
-    if let Some(parent_path) = crate::paths::owner_path(&dir_path)
-      && let Some(&parent_id) = engine.dir_by_path.get(&parent_path)
-      && let Some(parent_dw) = engine.dirs.get_mut(parent_id)
+    if dw.exists
+      && let Some(notice) = dw.detach_directory(true, &mut events, &mut effects)
+      && !engine.defer_child_removal(&dir_path, dir_id)
     {
-      parent_dw.set_missing(&dir_path, false, &mut events, &mut effects);
+      events.push(notice);
     }
     effects.push(super::types::DirEffect::SweepMissingAncestors { start: dir_path });
     engine.dispatch_queue.extend(events);
     engine.apply_effects(effects);
-    flush_and_dispatch(engine, on_error);
   } else {
-    if let Some(old_os_id) = dw.os_watch.take() {
-      engine.event_source.release(old_os_id);
-    }
-    engine.event_source.invalidate_watch_path(&dir_path);
-    let new_os_id = engine.event_source.acquire(dir_id, dir_path);
-    dw.os_watch = Some(new_os_id);
-    for rec in dw.files.values_mut() {
-      rec.reported = crate::time::ReportedBaseline::Unknown;
-    }
-    dw.replaced_on_disk = true;
-    engine.schedule_scan(dir_id, ScanMode::Incremental);
-    flush_and_dispatch(engine, on_error);
+    engine.restart_directory_watch(dir_id);
   }
+  flush_and_dispatch(engine, on_error);
 }
 
 fn handle_entry_stat_completed(
@@ -540,7 +526,9 @@ fn handle_entry_stat_completed(
   let norm = crate::paths::normalize_dir_path(&completed.entry_path);
   let is_missing = completed.outcome.is_missing();
   let is_present_dir = completed.outcome.is_present_dir();
-  if completed.flags.explicit_remove
+  // Injected removals bypass the native router and have no directory self-event.
+  let injected_remove = completed.flags.injected && completed.flags.explicit_remove;
+  if injected_remove
     && !is_missing
     && engine
       .dirs
@@ -576,18 +564,17 @@ fn handle_entry_stat_completed(
   engine.dispatch_queue.extend(events);
   engine.apply_effects(effects);
   if is_missing {
-    if engine
-      .dirs
-      .values()
-      .any(|dw| dw.exists && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path())))
+    if (!completed.flags.explicit_remove || completed.flags.injected)
+      && engine
+        .dirs
+        .values()
+        .any(|dw| dw.exists && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path())))
     {
       engine.sweep_missing_ancestors(&norm);
     }
   } else if is_present_dir {
     engine.recover_unreadable_under(&norm);
-    if completed.flags.explicit_remove
-      && let Some(&replaced_dir_id) = engine.dir_by_path.get(&norm)
-    {
+    if injected_remove && let Some(&replaced_dir_id) = engine.dir_by_path.get(&norm) {
       engine.recover_directory(replaced_dir_id, current_time());
     }
   }
