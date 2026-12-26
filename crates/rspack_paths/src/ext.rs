@@ -12,6 +12,11 @@ pub trait Utf8PathExt {
 
   fn relative<P: AsRef<Utf8Path>>(&self, base: P) -> Utf8PathBuf;
 
+  /// Like [`Self::relative`], borrowing a descendant path when possible.
+  fn relative_cow<P: AsRef<Utf8Path>>(&self, base: P) -> Cow<'_, Utf8Path> {
+    Cow::Owned(self.relative(base))
+  }
+
   fn absolutize(&self) -> Cow<'_, Utf8Path>;
 
   fn absolutize_with<P: AsRef<Utf8Path>>(&self, base: P) -> Cow<'_, Utf8Path>;
@@ -36,6 +41,24 @@ impl Utf8PathExt for Utf8Path {
       .as_std_path()
       .relative(base.as_ref().as_std_path())
       .assert_utf8()
+  }
+
+  #[cfg(unix)]
+  #[inline]
+  fn relative_cow<P: AsRef<Utf8Path>>(&self, base: P) -> Cow<'_, Utf8Path> {
+    let base = base.as_ref();
+    // Only borrow a complete, clean suffix. Leave normalization and other roots to relative().
+    if base.is_absolute()
+      && let Some(suffix) = self.as_str().strip_prefix(base.as_str())
+      && let Some(suffix) = suffix.strip_prefix('/')
+      && suffix
+        .as_bytes()
+        .split(|&b| b == b'/')
+        .all(|part| !matches!(part, b"" | b"." | b".."))
+    {
+      return Cow::Borrowed(Utf8Path::new(suffix));
+    }
+    Cow::Owned(self.relative(base))
   }
 
   #[inline]
