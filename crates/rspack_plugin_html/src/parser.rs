@@ -1,10 +1,18 @@
 use std::sync::Arc;
 
 use cow_utils::CowUtils;
+use cssparser::{Parser, ParserInput};
+use lightningcss::{
+  media_query::MediaList,
+  stylesheet::{PrinterOptions, StyleAttribute, StyleSheet},
+  targets::{Features, Targets},
+  traits::ToCss,
+};
 use rspack_core::Compilation;
 use rspack_error::{
   IntoTWithDiagnosticArray, Result, TWithDiagnosticArray, ToStringResultToRspackResultExt,
 };
+use rspack_plugin_lightning_css_minimizer::{minify_stylesheet, print_stylesheet};
 use rspack_util::SpanExt;
 use swc_core::common::{
   DUMMY_SP, FileName, FilePathMapping, GLOBALS, SourceFile, SourceMap, sync::Lrc,
@@ -21,8 +29,9 @@ use swc_html::{
   visit::{VisitMut, VisitMutWith},
 };
 use swc_html_minifier::{
-  MinifyCss, minify_document_fragment_with_custom_css_minifier,
-  minify_document_with_custom_css_minifier, option::MinifyOptions,
+  CssMinificationMode, MinifyCss, minify_document_fragment_with_custom_css_minifier,
+  minify_document_with_custom_css_minifier,
+  option::{MinifyCssOption, MinifyOptions},
 };
 
 use crate::config::HtmlRspackPluginOptions;
@@ -153,7 +162,7 @@ impl<'a> HtmlCompiler<'a> {
           minify_document_with_custom_css_minifier(
             ast,
             &MinifyOptions::<()>::default(),
-            &NoopCssMinifier,
+            &LightningCssMinifier,
           )
         }
         CompiledDocument::DocumentFragment(ast) => {
@@ -162,7 +171,7 @@ impl<'a> HtmlCompiler<'a> {
             ast,
             &context_element,
             &MinifyOptions::<()>::default(),
-            &NoopCssMinifier,
+            &LightningCssMinifier,
           )
         }
       })
@@ -226,17 +235,52 @@ pub fn html_parse_error_to_traceable_error(error: Error, fm: &SourceFile) -> rsp
   )
 }
 
-struct NoopCssMinifier;
+struct LightningCssMinifier;
 
-impl MinifyCss for NoopCssMinifier {
+impl MinifyCss for LightningCssMinifier {
   type Options = ();
 
   fn minify_css(
     &self,
-    _options: &swc_html_minifier::option::MinifyCssOption<Self::Options>,
+    _options: &MinifyCssOption<Self::Options>,
     data: String,
-    _mode: swc_html_minifier::CssMinificationMode,
+    mode: CssMinificationMode,
   ) -> Option<String> {
-    Some(data)
+    let printer = PrinterOptions {
+      minify: true,
+      // Don't upgrade min-/max-width queries to range syntax in inline CSS.
+      targets: Targets {
+        include: Features::MediaRangeSyntax,
+        ..Default::default()
+      },
+      ..Default::default()
+    };
+    // Returning None tells SWC to keep the original CSS.
+    match mode {
+      CssMinificationMode::Stylesheet => {
+        let mut stylesheet = StyleSheet::parse(&data, Default::default()).ok()?;
+        minify_stylesheet(&mut stylesheet, Default::default()).ok()?;
+        let code = print_stylesheet(&stylesheet, printer).ok()?.code;
+        // CSS serialization can turn an escaped string into an HTML end tag.
+        if code.contains("</") && code.cow_to_ascii_lowercase().contains("</style") {
+          return None;
+        }
+        Some(code)
+      }
+      CssMinificationMode::ListOfDeclarations => {
+        let mut style = StyleAttribute::parse(&data, Default::default()).ok()?;
+        style.minify(Default::default());
+        Some(style.to_css(printer).ok()?.code)
+      }
+      CssMinificationMode::MediaQueryList => {
+        let mut input = ParserInput::new(&data);
+        let media = MediaList::parse(&mut Parser::new(&mut input), &Default::default()).ok()?;
+        // Lightning CSS prints an empty list as "not all".
+        if media.media_queries.is_empty() {
+          return None;
+        }
+        media.to_css_string(printer).ok()
+      }
+    }
   }
 }

@@ -13,8 +13,10 @@ default = []
 anyhow            = { workspace = true }
 atomic_refcell    = { workspace = true }
 cow-utils         = { workspace = true }
+cssparser         = { workspace = true }
 futures           = { workspace = true }
 itertools         = { workspace = true }
+lightningcss      = { workspace = true }
 path-clean        = { workspace = true }
 rayon             = { workspace = true }
 rspack_core       = { workspace = true }
@@ -33,6 +35,8 @@ swc_html          = { workspace = true }
 swc_html_minifier = { workspace = true, features = ["custom-css-minifier"] }
 url               = { workspace = true }
 urlencoding       = { workspace = true }
+
+rspack_plugin_lightning_css_minimizer = { workspace = true }
 
 swc_next_allocator   = { workspace = true }
 swc_next_ecma_ast    = { workspace = true }
