@@ -150,7 +150,8 @@ impl RuntimeSpec {
         );
       }
       _ => {
-        let mut ordered = self.inner.iter().map(|s| s.as_str()).collect::<Vec<_>>();
+        let mut ordered = smallvec::SmallVec::<[&str; 4]>::with_capacity(self.inner.len());
+        ordered.extend(self.inner.iter().map(|s| s.as_str()));
         ordered.sort_unstable();
 
         let mut key = SmolStrBuilder::new();
