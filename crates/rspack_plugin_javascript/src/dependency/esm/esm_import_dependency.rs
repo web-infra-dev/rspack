@@ -20,7 +20,7 @@ use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_util::{concat_string, sort::SortExt};
 
-use crate::Atom;
+use crate::{Atom, dependency::commonjs::OBJECT_PROTOTYPE_METHODS};
 
 // ESMImportDependency is merged ESMImportSideEffectDependency.
 #[cacheable]
@@ -411,6 +411,14 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
         let export_info = exports_info.get_read_only_export_info(id);
         if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
           let mut provided_exports = exports_info.get_provided_exports();
+          // An enum provides every `Object.prototype` member, which are not useful suggestions.
+          if let ProvidedExports::ProvidedNames(names) = &mut provided_exports
+            && OBJECT_PROTOTYPE_METHODS
+              .iter()
+              .all(|method| names.iter().any(|name| name == method))
+          {
+            names.retain(|name| !OBJECT_PROTOTYPE_METHODS.contains(&name.as_str()));
+          }
           if is_fake_namespace
             && let ProvidedExports::ProvidedNames(names) = &mut provided_exports
             && !names.iter().any(|name| name == "default")
