@@ -151,19 +151,7 @@ impl<'g> CssModuleGraphWalker<'g> {
     module: &dyn Module,
     include_import_sources: bool,
   ) -> Result<()> {
-    let dependencies = sort_by_source_order(
-      module
-        .get_dependencies()
-        .iter()
-        .filter(|dependency| {
-          matches!(
-            dependency.dependency_type(),
-            DependencyType::CssImport | DependencyType::CssIcssImport | DependencyType::CssUrl
-          )
-        })
-        .map(|dependency| (dependency.source_order(), dependency.as_ref())),
-    );
-    for dependency in dependencies {
+    for dependency in ordered_css_import_dependencies(module) {
       match dependency.dependency_type() {
         DependencyType::CssIcssImport => {
           self.visit_css_export_dependency(
@@ -206,6 +194,22 @@ impl<'g> CssModuleGraphWalker<'g> {
     }
     Ok(())
   }
+}
+
+// Sorting is independent of the sink used to walk the module graph.
+fn ordered_css_import_dependencies(module: &dyn Module) -> impl Iterator<Item = &dyn Dependency> {
+  sort_by_source_order(
+    module
+      .get_dependencies()
+      .iter()
+      .filter(|dependency| {
+        matches!(
+          dependency.dependency_type(),
+          DependencyType::CssImport | DependencyType::CssIcssImport | DependencyType::CssUrl
+        )
+      })
+      .map(|dependency| (dependency.source_order(), dependency.as_ref())),
+  )
 }
 
 pub(super) trait CssModuleGraphSink<'g>: Send {
