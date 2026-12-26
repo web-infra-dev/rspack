@@ -379,6 +379,7 @@ impl ResolverInner {
       debug_assert!(path.starts_with(package_json.directory()));
     }
     Ok(Resolution {
+      size_hint: cached_path.file_size_hint(),
       path,
       query: ctx.query.take(),
       fragment: ctx.fragment.take(),

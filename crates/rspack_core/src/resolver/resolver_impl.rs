@@ -14,7 +14,7 @@ use rspack_paths::{InternedPathSet, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_util::location::byte_line_column_to_offset;
 use rustc_hash::FxHasher;
 
-use super::{ResolveResult, Resource, boxfs::BoxFS};
+use super::{ResolveResult, ResolveResultWithHint, Resource, boxfs::BoxFS};
 use crate::{
   Alias, AliasMap, DependencyCategory, PackageMap, Resolve, ResolveArgs,
   ResolveOptionsWithDependencyType, ResolverCache,
@@ -191,18 +191,8 @@ impl Resolver {
     path: &Path,
     request: &str,
   ) -> Result<ResolveResult, ResolveInnerError> {
-    match self.resolver.resolve(path, request).await {
-      Ok(r) => Ok(ResolveResult::Resource(Resource {
-        query: r.query().unwrap_or_default().to_string(),
-        fragment: r.fragment().unwrap_or_default().to_string(),
-        description_data: r
-          .package_json()
-          .map(|d| DescriptionData::from_package_json(d)),
-        path: r.into_path_buf(),
-      })),
-      Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResult::Ignored),
-      Err(error) => Err(ResolveInnerError::RspackResolver(error)),
-    }
+    map_resolution(self.resolver.resolve(path, request).await)
+      .map(ResolveResultWithHint::into_result)
   }
 
   async fn resolve_with_context_impl(
@@ -210,7 +200,7 @@ impl Resolver {
     path: &Path,
     request: &str,
   ) -> (
-    Result<ResolveResult, ResolveInnerError>,
+    Result<ResolveResultWithHint, ResolveInnerError>,
     ResolveDependencies,
   ) {
     let resolver = &self.resolver;
@@ -222,19 +212,7 @@ impl Resolver {
       file_dependencies: context.file_dependencies,
       missing_dependencies: context.missing_dependencies,
     };
-    let result = match result {
-      Ok(r) => Ok(ResolveResult::Resource(Resource {
-        query: r.query().unwrap_or_default().to_string(),
-        fragment: r.fragment().unwrap_or_default().to_string(),
-        description_data: r
-          .package_json()
-          .map(|d| DescriptionData::from_package_json(d)),
-        path: r.into_path_buf(),
-      })),
-      Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResult::Ignored),
-      Err(error) => Err(ResolveInnerError::RspackResolver(error)),
-    };
-    (result, dependencies)
+    (map_resolution(result), dependencies)
   }
 
   /// Resolve a specifier to a given path.
@@ -250,22 +228,55 @@ impl Resolver {
     ),
   > {
     Box::pin(async move {
-      let cache = self.cache.read().clone();
-      match cache {
-        Some(cache) => {
-          cache
-            .use_cache(self.options_key, path, request, || {
-              self.resolve_with_context_impl(path, request)
-            })
-            .await
-        }
-        None => self.resolve_with_context_impl(path, request).await,
-      }
+      let (result, dependencies) = self.resolve_with_context_and_hint(path, request).await;
+      (result.map(ResolveResultWithHint::into_result), dependencies)
     })
+  }
+
+  pub(crate) async fn resolve_with_context_and_hint(
+    &self,
+    path: &Path,
+    request: &str,
+  ) -> (
+    Result<ResolveResultWithHint, ResolveInnerError>,
+    ResolveDependencies,
+  ) {
+    let cache = self.cache.read().clone();
+    match cache {
+      Some(cache) => {
+        cache
+          .use_cache(self.options_key, path, request, || {
+            self.resolve_with_context_impl(path, request)
+          })
+          .await
+      }
+      None => self.resolve_with_context_impl(path, request).await,
+    }
   }
 
   pub fn inner_fs(&self) -> Arc<dyn ReadableFileSystem> {
     self.inner_fs.clone()
+  }
+}
+
+fn map_resolution(
+  result: Result<rspack_resolver::Resolution, rspack_resolver::ResolveError>,
+) -> Result<ResolveResultWithHint, ResolveInnerError> {
+  match result {
+    Ok(r) => {
+      let size_hint = r.file_size_hint();
+      let resource = Resource {
+        query: r.query().unwrap_or_default().to_string(),
+        fragment: r.fragment().unwrap_or_default().to_string(),
+        description_data: r
+          .package_json()
+          .map(|d| DescriptionData::from_package_json(d)),
+        path: r.into_path_buf(),
+      };
+      Ok(ResolveResultWithHint::Resource(resource, size_hint))
+    }
+    Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResultWithHint::Ignored),
+    Err(error) => Err(ResolveInnerError::RspackResolver(error)),
   }
 }
 
