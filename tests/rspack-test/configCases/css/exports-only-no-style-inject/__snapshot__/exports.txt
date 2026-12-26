@@ -4,6 +4,10 @@ Object {
   },
   exportsOnly: Object {
     eo: exports-only.module_eo style.module_base,
+    fromCycle: ,
+    fromMissing: ,
+    fromTransitiveCycle: ,
+    fromTransitiveMissing: ,
   },
   styleCount: 0,
 }

@@ -28,7 +28,34 @@ __webpack_require__.r(module.exports = exports);
 },
 "./exports-only.module.css"(module, __unused_rspack_exports, __webpack_require__) {
 var exports = {
+  "fromCycle": "",
+  "fromMissing": "",
+  "fromTransitiveCycle": "",
+  "fromTransitiveMissing": "",
   "eo": "exports-only.module_eo" + " " + "style.module_base",
+};
+
+__webpack_require__.r(module.exports = exports);
+
+
+},
+"./mid-link.module.css"(module, __unused_rspack_exports, __webpack_require__) {
+__webpack_require__("./style-cycle.module.css");
+__webpack_require__("./style.module.css");
+var exports = {
+  "cyclic": __webpack_require__("./style-cycle.module.css")["cyclic"],
+  "mid": "mid-link.module_mid" + " " + "style.module_base",
+};
+
+__webpack_require__.r(module.exports = exports);
+
+
+},
+"./style-cycle.module.css"(module, __unused_rspack_exports, __webpack_require__) {
+__webpack_require__.is("./style-cycle.module.css", "\n\n.style-cycle\\.module_neverInjected {\n  color: magenta;\n}\n");
+var exports = {
+  "cyclic": __webpack_require__("./style-cycle.module.css")["cyclic"],
+  "neverInjected": "style-cycle.module_neverInjected",
 };
 
 __webpack_require__.r(module.exports = exports);

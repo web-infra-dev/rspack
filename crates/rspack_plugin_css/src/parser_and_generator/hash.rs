@@ -8,7 +8,7 @@ use crate::{
   css_exports::{css_export_name, find_export},
   dependency::{CssIcssImportDependency, CssImportDependency},
   parser_and_generator::walker::{CssExportRequirements, CssModuleGraphSink, CssModuleGraphWalker},
-  utils::css_module_export_type,
+  utils::{css_module_export_type, is_css_runtime_only_export},
 };
 
 pub(crate) fn hash_css_modules(
@@ -62,7 +62,12 @@ impl<'g> CssModuleGraphSink<'g> for CssHashSink<'_> {
       return false;
     }
     module.build_info().hash.hash(self.hasher);
-    if module.build_meta().need_id_in_concatenation()
+    let needs_local_ident_id = module
+      .build_info()
+      .css
+      .as_deref()
+      .is_some_and(|css| css.has_local_ident_id);
+    if needs_local_ident_id
       || (!self.exports_only && css_module_export_type(module) == Some(CssExportType::Style))
     {
       self.hash_module_id(identifier);
@@ -79,7 +84,13 @@ impl<'g> CssModuleGraphSink<'g> for CssHashSink<'_> {
     _follow_self_imports: bool,
   ) -> Result<Self::ExportValue> {
     let identifier = module.identifier();
-    if identifier != self.root && find_export(module, import.import_name()).is_none() {
+    let skip_css_runtime_fallback = self.exports_only
+      && module.build_info().css.is_some()
+      && !is_css_runtime_only_export(module, import.import_name());
+    if identifier != self.root
+      && find_export(module, import.import_name()).is_none()
+      && !skip_css_runtime_fallback
+    {
       self.hash_module_id(identifier);
       let export_name = css_export_name(module, import.import_name());
       if let Some(exports_info) = self

@@ -15,11 +15,18 @@ export default defineConfig({
   module: {
     rules: [
       {
-        test: /(?:^|[\\/])style\.module\.css$/,
+        test: /(?:^|[\\/])(?:style|style-cycle)\.module\.css$/,
         type: 'css/module',
         parser: {
           exportType: 'style',
         },
+        generator: {
+          localIdentName: '[name]_[local]',
+        },
+      },
+      {
+        test: /mid-link\.module\.css$/,
+        type: 'css/module',
         generator: {
           localIdentName: '[name]_[local]',
         },

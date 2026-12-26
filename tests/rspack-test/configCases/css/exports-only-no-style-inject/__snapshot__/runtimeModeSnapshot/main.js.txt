@@ -28,7 +28,34 @@ __rspack_context.N(module.exports = exports);
 },
 "./exports-only.module.css"(module, __unused_rspack_exports, __rspack_context) {
 var exports = {
+  "fromCycle": "",
+  "fromMissing": "",
+  "fromTransitiveCycle": "",
+  "fromTransitiveMissing": "",
   "eo": "exports-only.module_eo" + " " + "style.module_base",
+};
+
+__rspack_context.N(module.exports = exports);
+
+
+},
+"./mid-link.module.css"(module, __unused_rspack_exports, __rspack_context) {
+__rspack_context.r("./style-cycle.module.css");
+__rspack_context.r("./style.module.css");
+var exports = {
+  "cyclic": __rspack_context.r("./style-cycle.module.css")["cyclic"],
+  "mid": "mid-link.module_mid" + " " + "style.module_base",
+};
+
+__rspack_context.N(module.exports = exports);
+
+
+},
+"./style-cycle.module.css"(module, __unused_rspack_exports, __rspack_context) {
+__rspack_context.is("./style-cycle.module.css", "\n\n.style-cycle\\.module_neverInjected {\n  color: magenta;\n}\n");
+var exports = {
+  "cyclic": __rspack_context.r("./style-cycle.module.css")["cyclic"],
+  "neverInjected": "style-cycle.module_neverInjected",
 };
 
 __rspack_context.N(module.exports = exports);
