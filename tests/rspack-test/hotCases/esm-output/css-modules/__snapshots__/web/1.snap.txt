@@ -9,7 +9,7 @@
 - Bundle: style2_module_css.chunk.mjs
 - Manifest: main.LAST_HASH.hot-update.json.mjs, size: 161
 - Update: main.LAST_HASH.hot-update.mjs, size: 914
-- Update: style2_module_css.LAST_HASH.hot-update.mjs, size: 607
+- Update: style2_module_css.LAST_HASH.hot-update.mjs, size: 605
 
 ## Manifest
 
@@ -86,7 +86,7 @@ export const __rspack_esm_ids = ["style2_module_css"];
 export const __webpack_modules__ = {
 "./style2.module.css"(module, __unused_rspack_exports, __webpack_require__) {
 var exports = {
-  "bar": "style2_module_css-bar",
+  bar: "style2_module_css-bar",
 };
 // only invalidate when locals change
 var stringified_exports = JSON.stringify(exports);

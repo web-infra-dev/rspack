@@ -8,6 +8,7 @@ use rspack_core::{
   DependencyType, ExportsInfoData, ExternalModule, GenerateContext, Module, ModuleArgument,
   ModuleId, ModuleIdentifier, ModuleInitFragments, RESERVED_IDENTIFIER, RuntimeGlobals, SourceType,
   TemplateContext, UsageState, UsedNameItem, css_module_render_conditions_identifier,
+  property_name,
   rspack_sources::{BoxSource, OriginalSource, RawStringSource, ReplaceSource, Source, SourceExt},
   to_identifier,
 };
@@ -40,6 +41,16 @@ use crate::{
 fn css_javascript_source_map_module_name(module: &dyn Module, context: &Context) -> String {
   let identifier = module.readable_identifier(context);
   concat_string!("css ", identifier)
+}
+
+fn render_define_proto_property(target: &str, value: &str) -> String {
+  concat_string!(
+    "Object.defineProperty(",
+    target,
+    ", \"__proto__\", { enumerable: true, configurable: true, writable: true, value: ",
+    value,
+    " });"
+  )
 }
 
 fn get_prepared_module_id<'id>(
@@ -953,9 +964,8 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
         ns_obj,
         left,
         module_argument,
-        ".exports = Object.assign({}, ",
+        ".exports = ",
         decl_name,
-        ")",
         right,
         ";\n",
         module_argument,
@@ -1246,12 +1256,18 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     let module = self.module;
     let compilation = self.generate_context.compilation;
     let runtime = self.generate_context.runtime;
+    let supports_computed_property = compilation
+      .options
+      .output
+      .environment
+      .supports_computed_property();
     let exports_info = compilation
       .exports_info_artifact
       .get_exports_info_data(&module.identifier());
     let lookup_used_names = should_lookup_used_export_names(exports_info, exports.len());
     // Typical `  "foo": "app-style_css-foo",\n` entry is ~30–50 bytes.
     let mut stringified_exports = String::with_capacity(exports.len().saturating_mul(48));
+    let mut proto_value = None;
 
     for (key, dependency) in exports {
       let used_name: Cow<'_, str> = if lookup_used_names {
@@ -1264,16 +1280,43 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
         Cow::Borrowed(key)
       };
 
-      stringified_exports.push_str("  ");
-      stringified_exports.push_str(&json_stringify_str(&used_name));
-      stringified_exports.push_str(": ");
-      stringified_exports.push_str(&self.render_css_export_content(dependency));
+      let content = self.render_css_export_content(dependency);
 
-      stringified_exports.push_str(",\n");
+      if used_name == "__proto__" {
+        if supports_computed_property {
+          stringified_exports.push_str("  [\"__proto__\"]: ");
+          stringified_exports.push_str(&content);
+          stringified_exports.push_str(",\n");
+        } else {
+          proto_value = Some(content.into_owned());
+        }
+      } else {
+        let key = property_name(&used_name).expect("should format css export property name");
+        stringified_exports.push_str("  ");
+        stringified_exports.push_str(&key);
+        stringified_exports.push_str(": ");
+        stringified_exports.push_str(&content);
+        stringified_exports.push_str(",\n");
+      }
     }
 
     let decl_name = "exports";
-    let exports_source = concat_string!("var ", decl_name, " = {\n", stringified_exports, "};");
+    let object = if stringified_exports.is_empty() {
+      "{}".to_string()
+    } else {
+      concat_string!("{\n", stringified_exports, "}")
+    };
+    let exports_source = match proto_value {
+      Some(value) => concat_string!(
+        "var ",
+        decl_name,
+        " = ",
+        object,
+        ";\n",
+        render_define_proto_property(decl_name, &value)
+      ),
+      None => concat_string!("var ", decl_name, " = ", object, ";"),
+    };
     (decl_name, exports_source)
   }
 
