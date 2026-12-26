@@ -443,12 +443,17 @@ impl DirectoryAnalyzer {
 
   pub async fn poll_directory(&self, path: &InternedPath) {
     let path = path.clone();
-    let dir_id = self.inspect(move |engine| engine.dir_by_path[&path]);
+    let dir_id = self.inspect_mut(move |engine| {
+      engine.scan_scheduler.set_auto_pump(true);
+      engine.dir_by_path[&path]
+    });
     self
       .engine_tx
       .send(EngineMsg::PollTick { dir_id })
       .expect("send poll tick");
-    wait_existing_scans(self).await;
+    tokio::time::timeout(Duration::from_secs(5), wait_existing_scans(self))
+      .await
+      .expect("finish poll");
   }
 
   pub fn on_scanned_change(&self, path: &InternedPath) {

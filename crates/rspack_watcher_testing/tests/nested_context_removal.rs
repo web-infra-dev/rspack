@@ -167,3 +167,29 @@ async fn the_parent_reports_each_gap_even_if_the_child_misses_it() {
     assert!(added.dependencies.contains(&(child.clone(), Create)));
   }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_child_notifies_the_parent_of_lost_entries() {
+  use std::os::unix::fs::PermissionsExt;
+
+  let (_temp, parent, child) = fixture();
+  let file = InternedPath::from(child.join("file.js"));
+  fs::create_dir(&child).expect("create child");
+  fs::write(&file, "").expect("create file");
+  let mut analyzer = DirectoryAnalyzer::default();
+  analyzer
+    .register_and_scan_context(parent.clone(), SystemTime::now())
+    .await
+    .expect("watch parent");
+  let original = fs::metadata(&child).expect("stat child").permissions();
+  fs::set_permissions(&child, fs::Permissions::from_mode(0o111)).expect("deny listing");
+  let denied = fs::read_dir(&child).is_err();
+  if denied {
+    analyzer.poll_directory(&child).await;
+  }
+  fs::set_permissions(&child, original).expect("restore access");
+  if denied {
+    assert_removal(&mut analyzer, &file, &[&parent], false).await;
+  }
+}
