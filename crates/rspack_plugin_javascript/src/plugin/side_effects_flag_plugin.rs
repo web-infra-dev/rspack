@@ -9,8 +9,8 @@ use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   AsyncModulesArtifact, BoxModule, Compilation, CompilationFinishModules,
   CompilationOptimizeDependencies, ConnectionState, DependencyExtraMeta, DependencyId,
-  ExportInfoData, ExportProvided, ExportsInfoArtifact, FactoryMeta, GetTargetResult, Logger,
-  Module, ModuleFactoryCreateData, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
+  ExportProvided, ExportsInfoArtifact, FactoryMeta, GetTargetResult, Logger, Module,
+  ModuleFactoryCreateData, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
   NormalModuleCreateData, NormalModuleFactoryModule, OptimizationBailoutItem, Plugin,
   ResolvedExportInfoTarget, SideEffectsDoOptimize, SideEffectsDoOptimizeMoveTarget,
   SideEffectsOptimizeArtifact, SideEffectsState, SideEffectsStateArtifact,
@@ -602,7 +602,7 @@ fn can_optimize_connection(
 
   // An ESM import can wrap a require() value in a namespace or hide properties
   // of a default-only module. Keep the module that performs the assignment.
-  let is_commonjs_reexport = |export_info: &ExportInfoData| {
+  let is_commonjs_reexport = |export_info: &rspack_core::ExportInfoData| {
     export_info.get_max_target().values().any(|target| {
       target.dependency.is_some_and(|id| {
         module_graph
