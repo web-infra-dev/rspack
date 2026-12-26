@@ -15,7 +15,7 @@
   "devDependencies": {
     "@rspack/cli": "workspace:*",
     "@rspack/core": "workspace:*",
-    "@rspack/dev-server": "^2.2.3",
+    "@rspack/dev-server": "^2.2.5",
     "@rspack/plugin-react-refresh": "^2.0.4",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
