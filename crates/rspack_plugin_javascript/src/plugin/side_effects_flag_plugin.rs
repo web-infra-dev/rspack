@@ -9,8 +9,8 @@ use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   AsyncModulesArtifact, BoxModule, Compilation, CompilationFinishModules,
   CompilationOptimizeDependencies, ConnectionState, DependencyExtraMeta, DependencyId,
-  ExportProvided, ExportsInfoArtifact, FactoryMeta, GetTargetResult, Logger, Module,
-  ModuleFactoryCreateData, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
+  ExportInfoData, ExportProvided, ExportsInfoArtifact, FactoryMeta, GetTargetResult, Logger,
+  Module, ModuleFactoryCreateData, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
   NormalModuleCreateData, NormalModuleFactoryModule, OptimizationBailoutItem, Plugin,
   ResolvedExportInfoTarget, SideEffectsDoOptimize, SideEffectsDoOptimizeMoveTarget,
   SideEffectsOptimizeArtifact, SideEffectsState, SideEffectsStateArtifact,
@@ -600,20 +600,28 @@ fn can_optimize_connection(
     });
   }
 
-  // An ESM import of the target can wrap a require() value in a namespace
-  // or hide properties of a default-only module. Stop at that edge and
-  // reject it as a final target too, since get_target returns the stopped edge.
-  let is_commonjs_reexport = |target: &ResolvedExportInfoTarget| {
-    module_graph
-      .dependency_by_id(&target.dependency)
-      .is::<CommonJsExportRequireDependency>()
+  // An ESM import can wrap a require() value in a namespace or hide properties
+  // of a default-only module. Keep the module that performs the assignment.
+  let is_commonjs_reexport = |export_info: &ExportInfoData| {
+    export_info.get_max_target().values().any(|target| {
+      target.dependency.is_some_and(|id| {
+        module_graph
+          .dependency_by_id(&id)
+          .is::<CommonJsExportRequireDependency>()
+      })
+    })
   };
   let resolve_filter = |target: &ResolvedExportInfoTarget| {
-    side_effects_state_map[&target.module] == ConnectionState::Active(false)
-      && !is_commonjs_reexport(target)
-  };
-  let can_redirect = |target: &ResolvedExportInfoTarget| {
-    module_graph.can_update_module(&dependency_id, &target.module) && !is_commonjs_reexport(target)
+    if side_effects_state_map[&target.module] != ConnectionState::Active(false) {
+      return false;
+    }
+    // get_target returns the edge where it stops. Check the next edge so
+    // we can still skip any ESM re-exports leading up to the wrapper.
+    let Some([name, ..]) = target.export.as_deref() else {
+      return true;
+    };
+    let exports_info = exports_info_artifact.get_exports_info_data(&target.module);
+    !is_commonjs_reexport(exports_info.get_read_only_export_info(name))
   };
 
   if let Some(dep) = dep.downcast_ref::<ESMExportImportedSpecifierDependency>()
@@ -621,13 +629,16 @@ fn can_optimize_connection(
   {
     let exports_info = exports_info_artifact.get_exports_info_data(&original_module);
     let export_info = exports_info.get_export_info_without_mut_module_graph(name);
+    if is_commonjs_reexport(&export_info) {
+      return None;
+    }
     let target = can_move_target(
       &export_info,
       module_graph,
       exports_info_artifact,
       &resolve_filter,
     )?;
-    if !can_redirect(&target) {
+    if !module_graph.can_update_module(&dependency_id, &target.module) {
       return None;
     }
 
@@ -662,6 +673,9 @@ fn can_optimize_connection(
   {
     let exports_info = exports_info_artifact.get_exports_info_data(connection.module_identifier());
     let export_info = exports_info.get_export_info_without_mut_module_graph(&ids[0]);
+    if is_commonjs_reexport(&export_info) {
+      return None;
+    }
 
     let Some(GetTargetResult::Target(target)) = get_target(
       &export_info,
@@ -672,7 +686,7 @@ fn can_optimize_connection(
       return None;
     };
 
-    if !can_redirect(&target) {
+    if !module_graph.can_update_module(&dependency_id, &target.module) {
       return None;
     }
 
