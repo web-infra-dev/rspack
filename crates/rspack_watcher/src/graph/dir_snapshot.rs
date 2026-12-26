@@ -416,6 +416,7 @@ impl DirNode {
     events.push(DirEvent::EntryRemoved {
       dir: self.id,
       entry: path.clone(),
+      is_dir: kind == ChangeKind::UnlinkDir,
     });
     if !initial && emit_dir_changed {
       events.push(DirEvent::DirChanged {
@@ -425,6 +426,13 @@ impl DirNode {
         initial,
         kind,
       });
+    }
+  }
+
+  pub(super) fn report_removal(&mut self, events: &mut Vec<DirEvent>) {
+    if !self.removal_reported {
+      self.removal_reported = true;
+      events.push(DirEvent::DirRemoved { dir: self.id });
     }
   }
 
@@ -439,9 +447,8 @@ impl DirNode {
     self.scan.cancel();
     self.scan.clear_initial_removed();
     self.clear_entries_on_removal(false, events, effects);
-    if (!self.scan.is_initial() || !self.scan.is_scanning()) && !self.removal_reported {
-      self.removal_reported = true;
-      events.push(DirEvent::DirRemoved { dir: self.id });
+    if !self.scan.is_initial() || !self.scan.is_scanning() {
+      self.report_removal(events);
     }
     effects.push(DirEffect::EnterAbsentState { dir: self.id, gone });
   }
@@ -480,10 +487,7 @@ impl DirNode {
           }
         }
       }
-      if !self.removal_reported {
-        self.removal_reported = true;
-        events.push(DirEvent::DirRemoved { dir: self.id });
-      }
+      self.report_removal(events);
     }
     effects.push(DirEffect::EnterAbsentState { dir: self.id, gone });
     if gone {

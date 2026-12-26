@@ -132,6 +132,7 @@ pub(crate) enum DirEvent {
   EntryRemoved {
     dir: DirId,
     entry: InternedPath,
+    is_dir: bool,
   },
   LogicalEntry {
     path: InternedPath,

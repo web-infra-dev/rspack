@@ -95,6 +95,7 @@ impl DirNode {
             events.push(DirEvent::EntryRemoved {
               dir: self.id,
               entry: entry_path.clone(),
+              is_dir: false,
             });
           }
         }

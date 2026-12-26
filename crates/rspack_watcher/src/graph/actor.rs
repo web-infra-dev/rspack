@@ -492,12 +492,6 @@ fn handle_dir_self_removed(
     if dw.exists {
       dw.on_directory_removed(true, &mut events, &mut effects);
     }
-    if let Some(parent_path) = crate::paths::owner_path(&dir_path)
-      && let Some(&parent_id) = engine.dir_by_path.get(&parent_path)
-      && let Some(parent_dw) = engine.dirs.get_mut(parent_id)
-    {
-      parent_dw.set_missing(&dir_path, false, &mut events, &mut effects);
-    }
     effects.push(super::types::DirEffect::SweepMissingAncestors { start: dir_path });
     engine.dispatch_queue.extend(events);
     engine.apply_effects(effects);
