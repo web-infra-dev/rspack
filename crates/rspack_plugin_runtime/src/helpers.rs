@@ -34,6 +34,35 @@ pub fn should_export_webpack_require_for_module_chunk_loading(
       )
 }
 
+// Keep a single hashing path for both CommonJS and ESM chunk format hooks.
+#[inline(never)]
+pub(crate) fn hash_chunk_format(
+  plugin_name: &str,
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  hasher: &mut RspackHasher,
+) {
+  let chunk = compilation
+    .build_chunk_graph_artifact
+    .chunk_by_ukey
+    .expect_get(chunk_ukey);
+  if chunk.has_runtime(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey) {
+    return;
+  }
+
+  plugin_name.hash(hasher);
+
+  update_hash_for_entry_startup(
+    hasher,
+    compilation,
+    compilation
+      .build_chunk_graph_artifact
+      .chunk_graph
+      .get_chunk_entry_modules_with_chunk_group_iterable(chunk_ukey),
+    chunk_ukey,
+  );
+}
+
 pub fn update_hash_for_entry_startup(
   hasher: &mut RspackHasher,
   compilation: &Compilation,

@@ -17,7 +17,11 @@ mod provide_dependency;
 use std::fmt::Write as _;
 
 use arrayvec::ArrayString;
-use rspack_core::{DependencyCategory, ImportAttributes, ImportPhase, ResourceIdentifier};
+use rspack_core::{
+  DependencyCategory, DependencyId, ExportsInfoArtifact, ImportAttributes, ImportPhase,
+  ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport, ReferencedSpecifier, ResourceIdentifier,
+  create_dynamic_import_referenced_exports, create_exports_object_referenced,
+};
 use rspack_util::sort::SortExt;
 
 pub(crate) use self::esm_import_specifier_dependency::import_specifier_conditions;
@@ -56,6 +60,41 @@ pub use self::{
   import_weak_dependency::{ImportWeakDependency, ImportWeakDependencyTemplate},
   provide_dependency::{ProvideDependency, ProvideDependencyTemplate},
 };
+
+fn dynamic_import_referenced_exports(
+  id: &DependencyId,
+  phase: ImportPhase,
+  specifiers: Option<&[ReferencedSpecifier]>,
+  module_graph: &ModuleGraph,
+  module_graph_cache: &ModuleGraphCacheArtifact,
+  exports_info_artifact: &ExportsInfoArtifact,
+) -> Vec<ReferencedExport> {
+  let Some(specifiers) = specifiers.filter(|_| !phase.is_source()) else {
+    return create_exports_object_referenced();
+  };
+  let module = module_graph
+    .get_module_by_dependency_id(id)
+    .expect("should have module");
+  let parent_module = module_graph
+    .get_parent_module(id)
+    .expect("should have parent module");
+  let strict = module_graph
+    .module_by_identifier(parent_module)
+    .expect("should have parent module")
+    .get_strict_esm_module();
+  let exports_type = module.get_exports_type(
+    module_graph,
+    module_graph_cache,
+    exports_info_artifact,
+    strict,
+  );
+  create_dynamic_import_referenced_exports(
+    specifiers,
+    exports_type,
+    exports_info_artifact,
+    exports_info_artifact.get_exports_info_data(&module.identifier()),
+  )
+}
 
 pub fn create_resource_identifier_for_esm_dependency(
   request: &str,

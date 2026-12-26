@@ -5,7 +5,7 @@ use rspack_core::{
   rspack_sources::{ConcatSource, RawStringSource, SourceExt},
 };
 use rspack_error::Result;
-use rspack_hash::{RspackHash, RspackHasher};
+use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_plugin_javascript::{
   JavascriptModulesChunkHash, JavascriptModulesRenderChunk, JsPlugin, RenderSource,
@@ -15,7 +15,7 @@ use rspack_util::json_stringify_str;
 
 use crate::{
   generate_entry_startup, get_chunk_output_name, get_relative_path, get_runtime_chunk_output_name,
-  runtime_chunk_has_hash, update_hash_for_entry_startup,
+  hash_chunk_format, runtime_chunk_has_hash,
 };
 
 const PLUGIN_NAME: &str = "rspack.CommonJsChunkFormatPlugin";
@@ -75,26 +75,7 @@ async fn js_chunk_hash(
   chunk_ukey: &ChunkUkey,
   hasher: &mut RspackHasher,
 ) -> Result<()> {
-  let chunk = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .expect_get(chunk_ukey);
-  if chunk.has_runtime(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey) {
-    return Ok(());
-  }
-
-  PLUGIN_NAME.hash(hasher);
-
-  update_hash_for_entry_startup(
-    hasher,
-    compilation,
-    compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_chunk_entry_modules_with_chunk_group_iterable(chunk_ukey),
-    chunk_ukey,
-  );
-
+  hash_chunk_format(PLUGIN_NAME, compilation, chunk_ukey, hasher);
   Ok(())
 }
 
