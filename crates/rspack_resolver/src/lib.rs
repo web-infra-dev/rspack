@@ -1056,7 +1056,9 @@ impl ResolverInner {
       // `normalize_with` requires a relative operand; subpaths begin with `/`.
       // A package location is a directory unless the map points to a single file.
       ModuleDir::Package(package_path) => (
-        package_path.path().normalize_with([".", subpath].concat()),
+        package_path
+          .path()
+          .normalize_with(Self::dotted_subpath(subpath).as_ref()),
         subpath.is_empty(),
       ),
     };
@@ -1339,10 +1341,14 @@ impl ResolverInner {
     // 4. If "exports" is null or undefined, return.
     // 5. let MATCH = PACKAGE_EXPORTS_RESOLVE(pathToFileURL(DIR/NAME), "." + SUBPATH,
     //    `package.json` "exports", ["node", "require"]) defined in the ESM resolver.
-    // Note: The subpath is not prepended with a dot on purpose
     for exports in package_json.exports_fields(&self.options.exports_fields) {
       if let Some(path) = self
-        .package_exports_resolve(cached_path.path(), &[".", subpath].concat(), exports, ctx)
+        .package_exports_resolve(
+          cached_path.path(),
+          &Self::dotted_subpath(subpath),
+          exports,
+          ctx,
+        )
         .await?
       {
         // 6. RESOLVE_ESM_MATCH(MATCH)
@@ -1378,11 +1384,9 @@ impl ResolverInner {
       // "." + X.slice("name".length), `package.json` "exports", ["node", "require"])
       // defined in the ESM resolver.
       let package_url = package_json.directory();
-      // Note: The subpath is not prepended with a dot on purpose
-      // because `package_exports_resolve` matches subpath without the leading dot.
       for exports in package_json.exports_fields(&self.options.exports_fields) {
         if let Some(cached_path) = self
-          .package_exports_resolve(package_url, &[".", subpath].concat(), exports, ctx)
+          .package_exports_resolve(package_url, &Self::dotted_subpath(subpath), exports, ctx)
           .await?
         {
           // 6. RESOLVE_ESM_MATCH(MATCH)
@@ -2036,7 +2040,12 @@ impl ResolverInner {
     {
       for exports in package_json.exports_fields(&self.options.exports_fields) {
         if let Some(path) = self
-          .package_exports_resolve(cached_path.path(), &[".", subpath].concat(), exports, ctx)
+          .package_exports_resolve(
+            cached_path.path(),
+            &Self::dotted_subpath(subpath),
+            exports,
+            ctx,
+          )
           .await?
         {
           return Ok(Some(path));
@@ -2054,7 +2063,7 @@ impl ResolverInner {
         }
       }
     }
-    let subpath = [".", subpath].concat();
+    let subpath = Self::dotted_subpath(subpath);
     ctx.with_fully_specified(false);
     self.require(&cached_path, &subpath, ctx).await.map(Some)
   }
@@ -2077,7 +2086,6 @@ impl ResolverInner {
         ));
       }
       // 2. If subpath is equal to ".", then
-      // Note: subpath is not prepended with a dot when passed in.
       if subpath == "." {
         // enhanced-resolve appends query and fragment when resolving exports field
         // https://github.com/webpack/enhanced-resolve/blob/a998c7d218b7a9ec2461fc4fddd1ad5dd7687485/lib/ExportsFieldPlugin.js#L57-L62
@@ -2446,6 +2454,14 @@ impl ResolverInner {
       // 5. Otherwise throw an Invalid Package Target error.
     };
     Box::pin(fut)
+  }
+
+  fn dotted_subpath(subpath: &str) -> Cow<'static, str> {
+    if subpath.is_empty() {
+      Cow::Borrowed(".")
+    } else {
+      Cow::Owned([".", subpath].concat())
+    }
   }
 
   // Returns (module, subpath)
