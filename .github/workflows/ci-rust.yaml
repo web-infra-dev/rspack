@@ -42,8 +42,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
-        group: [trace]
+        os: [windows-latest]
+        group: [concurrent]
     defaults:
       run:
         shell: bash
@@ -61,15 +61,15 @@ jobs:
         with:
           save-if: false
           key: test-os-"${{ matrix.os }}"
-      - name: Compile and trace directory swaps
+      - name: Compile and check concurrent directory swaps
         run: |
           mkdir watcher-results
           exe=$(cargo test -p rspack_watcher_testing --test watchpack_alignment_regressions --no-run --message-format=json | python -c "import json,sys;print(next(x['executable'] for x in map(json.loads,sys.stdin) if x.get('executable')))" | tr -d '\r')
           if [[ "$RUNNER_OS" == Windows ]]; then exe=$(cygpath -u "$exe"); fi
           failures=0
           for ((round=1;round<=REPEATS;round++)); do
-            log="watcher-results/$round-trace.log"
-            "$exe" --exact dir_replaced_by_aged_dir_with_parent_dir_watched_ends_with_change --nocapture >"$log" 2>&1 || { failures=$((failures+1)); cat "$log"; }
+            log="watcher-results/$round-concurrent.log"
+            "$exe" --nocapture >"$log" 2>&1 || { failures=$((failures+1)); cat "$log"; }
           done
           echo "Failed suites: $failures"
           test "$failures" = 0

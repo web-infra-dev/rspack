@@ -45,9 +45,11 @@ impl RecordingHandler {
   async fn wait_for_replacement(&self, parent: &str, target: &str) -> Vec<RecordedRawKind> {
     use RecordedRawKind::{Change, Remove};
 
+    let started = tokio::time::Instant::now();
     wait_until(
       || {
         let rec = self.events();
+        assert!(started.elapsed() < Duration::from_millis(4900), "incomplete replacement {target}: {rec:?}");
         let raw = rec.raw_for(target);
         rec.last_aggregate(parent) == Some(FsEventKind::Change)
           && rec.last_aggregate(target) == Some(FsEventKind::Change)
@@ -575,7 +577,6 @@ async fn dir_replaced_by_aged_dir_with_parent_dir_watched_ends_with_change() {
   .await;
   recorder.clear();
 
-  eprintln!("OBS RMDIR");
   fs::remove_dir(&target).expect("remove target dir");
   fs::rename(&stage, &target).expect("rename aged directory into target path");
 

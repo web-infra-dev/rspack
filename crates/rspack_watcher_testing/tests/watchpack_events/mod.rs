@@ -60,14 +60,12 @@ impl RecordingHandler {
   }
 
   fn record(&self, path: String, kind: RecordedRawKind) {
-    eprintln!("OBS RAW {path} {kind:?}");
     self.events().raw_order.push((path, kind));
   }
 }
 
 impl EventAggregateHandler for RecordingHandler {
   fn on_event_handle(&self, changed: FxHashSet<String>, deleted: FxHashSet<String>) {
-    eprintln!("OBS AGG {changed:?} {deleted:?}");
     assert!(changed.is_disjoint(&deleted));
     let mut rec = self.events();
     rec
