@@ -44,9 +44,9 @@ fn is_empty(resolve: &Resolve) -> bool {
 }
 
 #[derive(Default, Debug)]
-struct Entry<T: Default + std::fmt::Debug> {
+struct Entry<T> {
   base: Option<T>,
-  by_values: Option<FxLinkedHashMap<DependencyCategoryStr, Option<T>>>,
+  by_values: Option<ByValues<T>>,
 }
 
 #[derive(Debug)]
@@ -111,60 +111,78 @@ fn parse_resolve(resolve: Resolve) -> ResolveWithEntry {
   };
   let mut by_dependency = by_dependency;
 
+  // All fields use the same category order. Only the default entry needs the full list.
+  let keys: Vec<_> = by_dependency.0.keys().cloned().collect();
   macro_rules! update_by_value {
-    ($ident: ident, $should_insert_by_value_key: expr) => {
-      let mut $ident = FxLinkedHashMap::default();
-      let by_values_key: Vec<_> = by_dependency.0.keys().cloned().collect();
-      for by_value_key in &by_values_key {
-        let obj = by_dependency.0.get_mut(by_value_key).expect("");
-        let should_insert_by_value_key = $should_insert_by_value_key(obj.$ident.as_ref());
-        if should_insert_by_value_key {
-          $ident.insert(by_value_key.clone(), std::mem::take(&mut obj.$ident));
+    ($ident:ident) => {
+      update_by_value!($ident, |value: Option<&_>| value.is_some());
+    };
+    ($ident:ident, $include:expr) => {
+      res.$ident.by_values = collect_by_values(&mut by_dependency, &keys, |resolve| {
+        let value = &mut resolve.$ident;
+        if $include(value.as_ref()) {
+          value.take()
+        } else {
+          None
         }
-        if by_value_key == "default" {
-          for other_by_value_key in &by_values_key {
-            if !$ident.contains_key(other_by_value_key) {
-              $ident.insert(other_by_value_key.clone(), None);
-            }
-          }
-        }
-      }
-      if $ident.len() > 0 {
-        res.$ident.by_values = Some($ident);
-      }
+      });
     };
   }
-  update_by_value!(extensions, |i: Option<&_>| i.is_some());
+  update_by_value!(extensions);
   update_by_value!(
     alias,
     |i: Option<&Alias>| matches!(i, Some(Alias::MergeAlias(i)) if !i.is_empty())
   );
-  update_by_value!(prefer_relative, |i: Option<&_>| i.is_some());
-  update_by_value!(prefer_absolute, |i: Option<&_>| i.is_some());
-  update_by_value!(symlinks, |i: Option<&_>| i.is_some());
-  update_by_value!(main_files, |i: Option<&_>| i.is_some());
-  update_by_value!(main_fields, |i: Option<&_>| i.is_some());
-  update_by_value!(condition_names, |i: Option<&_>| i.is_some());
-  update_by_value!(modules, |i: Option<&_>| i.is_some());
+  update_by_value!(prefer_relative);
+  update_by_value!(prefer_absolute);
+  update_by_value!(symlinks);
+  update_by_value!(main_files);
+  update_by_value!(main_fields);
+  update_by_value!(condition_names);
+  update_by_value!(modules);
   update_by_value!(
     fallback,
     |i: Option<&Alias>| matches!(i, Some(Alias::MergeAlias(i)) if !i.is_empty())
   );
-  update_by_value!(fully_specified, |i: Option<&_>| i.is_some());
-  update_by_value!(exports_fields, |i: Option<&_>| i.is_some());
-  update_by_value!(imports_fields, |i: Option<&_>| i.is_some());
-  update_by_value!(description_files, |i: Option<&_>| i.is_some());
-  update_by_value!(enforce_extension, |i: Option<&_>| i.is_some());
+  update_by_value!(fully_specified);
+  update_by_value!(exports_fields);
+  update_by_value!(imports_fields);
+  update_by_value!(description_files);
+  update_by_value!(enforce_extension);
   update_by_value!(
     extension_alias,
     |i: Option<&ExtensionAlias>| matches!(i, Some(i) if !i.is_empty())
   );
-  update_by_value!(alias_fields, |i: Option<&_>| i.is_some());
-  update_by_value!(restrictions, |i: Option<&_>| i.is_some());
-  update_by_value!(roots, |i: Option<&_>| i.is_some());
-  update_by_value!(tsconfig, |i: Option<&_>| i.is_some());
+  update_by_value!(alias_fields);
+  update_by_value!(restrictions);
+  update_by_value!(roots);
+  update_by_value!(tsconfig);
 
   res
+}
+
+type ByValues<T> = FxLinkedHashMap<DependencyCategoryStr, Option<T>>;
+
+// Keep the field projection small and share the map-building loop across fields of the same type.
+fn collect_by_values<T>(
+  by_dependency: &mut ByDependency,
+  keys: &[DependencyCategoryStr],
+  take: fn(&mut Resolve) -> Option<T>,
+) -> Option<ByValues<T>> {
+  let mut values = FxLinkedHashMap::default();
+  for (key, resolve) in by_dependency.0.iter_mut() {
+    if let Some(value) = take(resolve) {
+      values.insert(key.clone(), Some(value));
+    }
+    if key == "default" {
+      for other in keys {
+        if !values.contains_key(other) {
+          values.insert(other.clone(), None);
+        }
+      }
+    }
+  }
+  (!values.is_empty()).then_some(values)
 }
 
 fn overwrite<T, F>(a: Option<T>, b: Option<T>, f: F) -> Option<T>
@@ -179,17 +197,113 @@ where
   }
 }
 
-fn get_from_by_values<T: Default + Clone>(
-  by_values: &FxLinkedHashMap<DependencyCategoryStr, T>,
-  key: &str,
-) -> Option<T> {
-  let value = if key != "default" && by_values.contains_key(key) {
-    by_values.get(key)
-  } else {
-    by_values.get("default")
+fn get_from_by_values<T: Clone>(values: &ByValues<T>, key: &str) -> Option<Option<T>> {
+  // An explicit None still overrides the default.
+  values.get(key).or_else(|| values.get("default")).cloned()
+}
+
+fn merge_by_values<T: Clone>(
+  mut values: ByValues<T>,
+  overrides: ByValues<T>,
+  merge: impl Fn(T, T) -> T + Copy,
+) -> ByValues<T> {
+  for (key, value) in overrides {
+    let previous = get_from_by_values(&values, &key).unwrap_or_default();
+    values.insert(key, overwrite(previous, value, merge));
+  }
+  values
+}
+
+fn merge_entry<T: Clone>(
+  first: Entry<T>,
+  second: Entry<T>,
+  value_type: ValueType,
+  merge_base: impl FnOnce(&ByValues<T>) -> bool,
+  merge: impl Fn(T, T) -> T + Copy,
+) -> Entry<T> {
+  if second.base.is_none() {
+    let by_values = match (first.by_values, second.by_values) {
+      (Some(values), Some(overrides)) => Some(merge_by_values(values, overrides, merge)),
+      (values, overrides) => values.or(overrides),
+    };
+    return Entry {
+      base: first.base,
+      by_values,
+    };
+  }
+  if matches!(value_type, ValueType::Atom) {
+    return Entry {
+      base: second.base,
+      by_values: None,
+    };
+  }
+  let Some(mut values) = first.by_values else {
+    return Entry {
+      base: overwrite(first.base, second.base, merge),
+      by_values: second.by_values,
+    };
   };
-  // FIXME: not use clone
-  value.cloned()
+  let needs_base = merge_base(&values);
+  for value in values.values_mut() {
+    *value = overwrite(value.take(), second.base.clone(), merge);
+  }
+  let base = if needs_base {
+    overwrite(first.base, second.base, merge)
+  } else {
+    if !values.contains_key("default") {
+      values.insert("default".into(), second.base);
+    }
+    first.base
+  };
+  if let Some(overrides) = second.by_values {
+    values = merge_by_values(values, overrides, merge);
+  }
+  Entry {
+    base,
+    by_values: Some(values),
+  }
+}
+
+fn merge_strings(first: Entry<Vec<String>>, second: Entry<Vec<String>>) -> Entry<Vec<String>> {
+  let value_type = second.base.get_value_type();
+  merge_entry(
+    first,
+    second,
+    value_type,
+    |values| {
+      values
+        .values()
+        .all(|value| !matches!(value.get_value_type(), ValueType::Extend))
+    },
+    normalize_string_array,
+  )
+}
+
+fn merge_flag(first: Entry<bool>, second: Entry<bool>) -> Entry<bool> {
+  let value_type = second.base.get_value_type();
+  merge_entry(first, second, value_type, |_| true, |_, b| b)
+}
+
+fn merge_alias(first: Entry<Alias>, second: Entry<Alias>) -> Entry<Alias> {
+  let value_type = second.base.get_value_type();
+  merge_entry(first, second, value_type, |_| false, extend_alias)
+}
+
+fn merge_other<T: Clone>(first: Entry<T>, second: Entry<T>) -> Entry<T> {
+  merge_entry(first, second, ValueType::Other, |_| false, |_, b| b)
+}
+
+// Shared by all fields. An occupied hashlink entry must keep its position.
+#[inline(never)]
+fn ensure_category(
+  by_dependency: &mut FxLinkedHashMap<DependencyCategoryStr, Resolve>,
+  key: &DependencyCategoryStr,
+) {
+  if let hashlink::linked_hash_map::RawEntryMut::Vacant(entry) =
+    by_dependency.raw_entry_mut().from_key(key)
+  {
+    entry.insert(key.clone(), Resolve::default());
+  }
 }
 
 fn _merge_resolve(mut first: Resolve, mut second: Resolve) -> Resolve {
@@ -198,173 +312,34 @@ fn _merge_resolve(mut first: Resolve, mut second: Resolve) -> Resolve {
   let first = parse_resolve(first);
   let second = parse_resolve(second);
 
-  macro_rules! merge {
-    ($ident: ident, $second_value_type: expr, $need_merge_base: expr, $deal_merge: expr) => {{
-      if second.$ident.base.is_none() {
-        if let Some(by_values) = first.$ident.by_values {
-          let mut new_by_values = by_values;
-          for (key, value) in second.$ident.by_values.unwrap_or_default() {
-            let first_value = get_from_by_values(&new_by_values, key.as_ref()).unwrap_or_default();
-            new_by_values.insert(key, overwrite(first_value, value, $deal_merge));
-          }
-          Entry {
-            base: first.$ident.base,
-            by_values: Some(new_by_values),
-          }
-        } else {
-          // this arm same as `!firstEntry.byProperty``
-          Entry {
-            base: first.$ident.base,
-            by_values: second.$ident.by_values,
-          }
-        }
-      } else if matches!($second_value_type, ValueType::Atom) {
-        Entry {
-          base: second.$ident.base,
-          by_values: None,
-        }
-      } else if let Some(intermediate_by_values) = first.$ident.by_values {
-        #[allow(clippy::redundant_closure_call)]
-        let need_merge_base = $need_merge_base(&intermediate_by_values);
-        let mut intermediate_by_values: FxLinkedHashMap<_, _> = intermediate_by_values
-          .into_iter()
-          .map(|(key, value)| {
-            let value = overwrite(value, second.$ident.base.clone(), $deal_merge);
-            (key, value)
-          })
-          .collect();
-        let new_base = if need_merge_base {
-          overwrite(first.$ident.base, second.$ident.base, $deal_merge)
-        } else {
-          if !intermediate_by_values.contains_key("default") {
-            intermediate_by_values.insert("default".into(), second.$ident.base);
-          }
-          first.$ident.base
-        };
-
-        let new_by_values = if let Some(by_values) = second.$ident.by_values {
-          let mut new_by_values = intermediate_by_values;
-          for (key, value) in by_values {
-            let first_value =
-              get_from_by_values(&mut new_by_values, key.as_ref()).unwrap_or_default();
-            new_by_values.insert(key, overwrite(first_value, value, $deal_merge));
-          }
-          new_by_values
-        } else {
-          intermediate_by_values
-        };
-
-        Entry {
-          base: new_base,
-          by_values: Some(new_by_values),
-        }
-      } else {
-        Entry {
-          base: overwrite(first.$ident.base, second.$ident.base, $deal_merge),
-          by_values: second.$ident.by_values,
-        }
-      }
-    }};
-  }
-
-  let need_merge_base =
-    |by_values: &FxLinkedHashMap<DependencyCategoryStr, Option<Vec<String>>>| {
-      by_values.values().all(|value| {
-        let value_type = value.get_value_type();
-        assert!(!matches!(value_type, ValueType::Other));
-        !matches!(value_type, ValueType::Extend)
-      })
-    };
-
   let result_entry = ResolveWithEntry {
-    pnp: merge!(pnp, second.pnp.base.get_value_type(), |_| true, |_, b| b),
-    extensions: merge!(
-      extensions,
-      second.extensions.base.get_value_type(),
-      need_merge_base,
-      normalize_string_array
-    ),
-    prefer_relative: merge!(
-      prefer_relative,
-      second.prefer_relative.base.get_value_type(),
-      |_| true,
-      |_, b| b
-    ),
-    prefer_absolute: merge!(
-      prefer_absolute,
-      second.prefer_absolute.base.get_value_type(),
-      |_| true,
-      |_, b| b
-    ),
-    symlinks: merge!(
-      symlinks,
-      second.symlinks.base.get_value_type(),
-      |_| true,
-      |_, b| b
-    ),
-    main_files: merge!(
-      main_files,
-      second.main_files.base.get_value_type(),
-      need_merge_base,
-      normalize_string_array
-    ),
-    main_fields: merge!(
-      main_fields,
-      second.main_fields.base.get_value_type(),
-      need_merge_base,
-      normalize_string_array
-    ),
-    condition_names: merge!(
-      condition_names,
-      second.condition_names.base.get_value_type(),
-      need_merge_base,
-      normalize_string_array
-    ),
-    modules: merge!(
-      modules,
-      second.modules.base.get_value_type(),
-      need_merge_base,
-      normalize_string_array
-    ),
-    fully_specified: merge!(
-      fully_specified,
-      second.fully_specified.base.get_value_type(),
-      |_| true,
-      |_, b| b
-    ),
-    fallback: merge!(
-      fallback,
-      second.fallback.base.get_value_type(),
+    pnp: merge_flag(first.pnp, second.pnp),
+    prefer_relative: merge_flag(first.prefer_relative, second.prefer_relative),
+    prefer_absolute: merge_flag(first.prefer_absolute, second.prefer_absolute),
+    symlinks: merge_flag(first.symlinks, second.symlinks),
+    fully_specified: merge_flag(first.fully_specified, second.fully_specified),
+    enforce_extension: merge_flag(first.enforce_extension, second.enforce_extension),
+    extensions: merge_strings(first.extensions, second.extensions),
+    main_files: merge_strings(first.main_files, second.main_files),
+    main_fields: merge_strings(first.main_fields, second.main_fields),
+    condition_names: merge_strings(first.condition_names, second.condition_names),
+    modules: merge_strings(first.modules, second.modules),
+    description_files: merge_strings(first.description_files, second.description_files),
+    fallback: merge_alias(first.fallback, second.fallback),
+    alias: merge_alias(first.alias, second.alias),
+    exports_fields: merge_other(first.exports_fields, second.exports_fields),
+    imports_fields: merge_other(first.imports_fields, second.imports_fields),
+    tsconfig: merge_other(first.tsconfig, second.tsconfig),
+    alias_fields: merge_other(first.alias_fields, second.alias_fields),
+    restrictions: merge_other(first.restrictions, second.restrictions),
+    roots: merge_other(first.roots, second.roots),
+    extension_alias: merge_entry(
+      first.extension_alias,
+      second.extension_alias,
+      ValueType::Other,
       |_| false,
-      extend_alias
+      extend_extension_alias,
     ),
-    alias: merge!(
-      alias,
-      second.alias.base.get_value_type(),
-      |_| false,
-      extend_alias
-    ),
-    exports_fields: merge!(exports_fields, ValueType::Other, |_| false, |_, b| b),
-    imports_fields: merge!(imports_fields, ValueType::Other, |_| false, |_, b| b),
-    description_files: merge!(
-      description_files,
-      second.description_files.base.get_value_type(),
-      need_merge_base,
-      normalize_string_array
-    ),
-    enforce_extension: merge!(
-      enforce_extension,
-      second.enforce_extension.base.get_value_type(),
-      |_| true,
-      |_, b| b
-    ),
-    tsconfig: merge!(tsconfig, ValueType::Other, |_| false, |_, b| b),
-    extension_alias: merge!(extension_alias, ValueType::Other, |_| false, |a, b| {
-      extend_extension_alias(a, b)
-    }),
-    alias_fields: merge!(alias_fields, ValueType::Other, |_| false, |_, b| b),
-    restrictions: merge!(restrictions, ValueType::Other, |_| false, |_, b| b),
-    roots: merge!(roots, ValueType::Other, |_| false, |_, b| b),
   };
 
   let mut by_dependency: FxLinkedHashMap<DependencyCategoryStr, Resolve> =
@@ -374,9 +349,7 @@ fn _merge_resolve(mut first: Resolve, mut second: Resolve) -> Resolve {
     ($ident: ident) => {
       if let Some(by_values) = &result_entry.$ident.by_values {
         for key in by_values.keys() {
-          if !by_dependency.contains_key(key) {
-            by_dependency.insert(key.clone(), Resolve::default());
-          }
+          ensure_category(&mut by_dependency, key);
         }
       }
     };
