@@ -813,7 +813,10 @@ impl Clone for ParseOption {
 
 impl MergeFrom for ParseOption {
   fn merge_from(self, other: &Self) -> Self {
-    other.clone()
+    match other {
+      Self::None => self,
+      Self::Func(_) => other.clone(),
+    }
   }
 }
 
