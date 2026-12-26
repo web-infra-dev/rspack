@@ -1,0 +1,5 @@
+{
+  "name": "Ann",
+  "nested": { "age": 42, "unused": "unused-marker" },
+  "unused": "unused-marker"
+}

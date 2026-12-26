@@ -10,6 +10,31 @@ use crate::{
   visitors::DestructuringAssignmentProperties,
 };
 
+fn is_literal_property_key(ast: &Ast<'_>, key: PropertyKey) -> bool {
+  match classify_property_key(ast, key) {
+    PropertyKeyValue::OtherExpr(expression) => is_literal_expression(ast, expression),
+    _ => true,
+  }
+}
+
+fn is_literal_expression(ast: &Ast<'_>, expression: Expr) -> bool {
+  match ast.expr_data(expression) {
+    ExprData::StringLiteral(_) | ExprData::NumericLiteral(_) | ExprData::BigIntLiteral(_) => true,
+    ExprData::TemplateLiteral(template) => ast
+      .nodes(template.expressions(ast))
+      .all(|expression| is_literal_expression(ast, expression)),
+    ExprData::ParenthesizedExpression(parenthesized) => {
+      is_literal_expression(ast, parenthesized.expression(ast))
+    }
+    ExprData::BinaryExpression(binary) => {
+      binary.operator(ast) == BinaryOperator::Add
+        && is_literal_expression(ast, binary.left(ast))
+        && is_literal_expression(ast, binary.right(ast))
+    }
+    _ => false,
+  }
+}
+
 fn eval_property_key<'parser>(
   parser: &mut JavascriptParser<'parser>,
   key: PropertyKey,
@@ -267,6 +292,7 @@ impl JavascriptParser<'_> {
         range: key.span(ast).into(),
         pattern: self.collect_destructuring_assignment_properties(value),
         shorthand: property.shorthand(ast),
+        can_mangle: is_literal_property_key(ast, key),
       });
     }
     Some(keys)
@@ -291,6 +317,7 @@ impl JavascriptParser<'_> {
         range: element.span(ast).into(),
         pattern: self.collect_destructuring_assignment_properties(element),
         shorthand: false,
+        can_mangle: true,
       });
     }
     Some(keys)

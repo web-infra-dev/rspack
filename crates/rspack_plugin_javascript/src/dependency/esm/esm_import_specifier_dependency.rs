@@ -257,6 +257,7 @@ impl ESMImportSpecifierDependency {
         // Destructuring references cannot be inlined.
         refs.push(
           ReferencedExport::from(name)
+            .with_can_mangle(stack.iter().all(|p| p.can_mangle))
             .with_can_inline(false)
             .with_ns_access(self.ns_access),
         );
@@ -273,6 +274,49 @@ impl ESMImportSpecifierDependency {
       ]
     } else {
       create_exports_object_referenced()
+    }
+  }
+
+  /// The referenced exports when `default` is destructured from a namespace and,
+  /// like `ns.default`, is the whole `module.exports`.
+  fn get_referenced_exports_in_default_destructuring(
+    &self,
+    module_graph: &ModuleGraph,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+  ) -> Option<Vec<ReferencedExport>> {
+    let properties = self.destructuring_properties()?;
+    if !properties.iter().any(|property| property.id == "default") {
+      return None;
+    }
+    let module = module_graph.get_module_by_dependency_id(&self.id)?;
+    let strict = module_graph
+      .get_parent_module(&self.id)
+      .and_then(|parent| module_graph.module_by_identifier(parent))
+      .is_some_and(|parent| parent.get_strict_esm_module());
+    match module.get_exports_type(
+      module_graph,
+      module_graph_cache,
+      exports_info_artifact,
+      strict,
+    ) {
+      ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
+        let mut refs = self.get_referenced_exports_in_destructuring(None);
+        for reference in &mut refs {
+          if let Some((first, rest)) = reference.name.split_first()
+            && first == "default"
+          {
+            reference.name = rest.into();
+          }
+        }
+        if refs.iter().any(|reference| reference.name.is_empty()) {
+          return Some(create_exports_object_referenced());
+        }
+        Some(refs)
+      }
+      // What `default` is in a deferred namespace is only known at runtime.
+      ExportsType::Dynamic if self.phase.is_defer() => Some(create_exports_object_referenced()),
+      _ => None,
     }
   }
 
@@ -422,7 +466,13 @@ impl Dependency for ESMImportSpecifierDependency {
             .with_ns_access(true),
         ];
       }
-      return self.get_referenced_exports_in_destructuring(None);
+      return self
+        .get_referenced_exports_in_default_destructuring(
+          module_graph,
+          module_graph_cache,
+          exports_info_artifact,
+        )
+        .unwrap_or_else(|| self.get_referenced_exports_in_destructuring(None));
     }
 
     // Only default imports and calls with a receiver depend on the target's exports type.
@@ -859,14 +909,12 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
     }
 
     if let Some(referenced_properties) = dep.destructuring_properties() {
-      let mut prefixed_ids = ids.to_vec();
-
       let Some(module) = module_graph.get_module_by_dependency_id(&dep.id) else {
         return;
       };
 
-      if ids.first().is_some_and(|id| id == "default") {
-        let exports_type = module.get_exports_type(
+      let default_is_exports_object = matches!(
+        module.get_exports_type(
           module_graph,
           &compilation.module_graph_cache_artifact,
           &compilation.exports_info_artifact,
@@ -874,23 +922,23 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
             .module
             .build_meta()
             .strict_esm_module(),
-        );
-        if matches!(
-          exports_type,
-          ExportsType::DefaultOnly | ExportsType::DefaultWithNamed
-        ) && !ids.is_empty()
-        {
-          prefixed_ids = ids[1..].to_vec();
-        }
-      }
+        ),
+        ExportsType::DefaultOnly | ExportsType::DefaultWithNamed
+      );
 
       let exports_info = compilation
         .exports_info_artifact
         .get_exports_info_data(&module.identifier());
       referenced_properties.traverse_on_enter(&mut |stack| {
         let prop = stack.last().expect("should have last");
-        let mut concated_ids = prefixed_ids.clone();
+        let mut concated_ids = ids.to_vec();
         concated_ids.extend(stack.iter().map(|p| p.id.clone()));
+        if default_is_exports_object && concated_ids[0] == "default" {
+          concated_ids.remove(0);
+          if concated_ids.is_empty() {
+            return;
+          }
+        }
         let Some(new_name) = exports_info
           .get_used_name(&compilation.exports_info_artifact, runtime, &concated_ids)
           .and_then(|used| match used {

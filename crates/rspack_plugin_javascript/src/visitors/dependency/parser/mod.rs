@@ -385,6 +385,9 @@ pub struct DestructuringAssignmentProperty {
   #[cacheable(omit_bounds, with=AsOption<AsCacheable>)]
   pub pattern: Option<DestructuringAssignmentProperties>,
   pub shorthand: bool,
+  /// Whether the key can be replaced with a mangled name. A computed key that is more than
+  /// literals has to stay, it may have side effects or be replaced by another plugin.
+  pub can_mangle: bool,
 }
 
 #[cacheable]
@@ -457,16 +460,25 @@ impl DestructuringAssignmentProperties {
 
 #[derive(Debug, Default)]
 pub struct DestructuringAssignmentPropertiesMap {
-  inner: FxHashMap<Span, DestructuringAssignmentProperties>,
+  /// `None` if a pattern in the assignment chain can read any property.
+  inner: FxHashMap<Span, Option<DestructuringAssignmentProperties>>,
 }
 
 impl DestructuringAssignmentPropertiesMap {
-  pub fn add(&mut self, span: Span, props: DestructuringAssignmentProperties) {
-    self.inner.entry(span).or_default().extend(props)
+  pub fn add(&mut self, span: Span, props: Option<DestructuringAssignmentProperties>) {
+    let entry = self
+      .inner
+      .entry(span)
+      .or_insert_with(|| Some(Default::default()));
+    if let (Some(known), Some(props)) = (entry.as_mut(), props) {
+      known.extend(props);
+    } else {
+      *entry = None;
+    }
   }
 
   pub fn get(&self, span: &Span) -> Option<&DestructuringAssignmentProperties> {
-    self.inner.get(span)
+    self.inner.get(span)?.as_ref()
   }
 }
 
@@ -1667,10 +1679,8 @@ impl<'parser> JavascriptParser<'parser> {
       can_collect.then_some(expr)
     };
     let destructuring_span = destructuring.map(|destructuring| destructuring.span(ast));
-    if let Some(destructuring_span) = destructuring_span
-      && let Some(keys) =
-        self.collect_destructuring_assignment_properties_from_object_pattern(pattern)
-    {
+    if let Some(destructuring_span) = destructuring_span {
+      let keys = self.collect_destructuring_assignment_properties_from_object_pattern(pattern);
       self
         .destructuring_assignment_properties
         .add(destructuring_span, keys);

@@ -111,7 +111,10 @@ fn get_exports_from_data(
           let i_str = i_buffer.format(i);
           ExportNameOrSpec::ExportSpec(ExportSpec {
             name: i_str.into(),
-            can_mangle: Some(true),
+            // Arrays are emitted by position, so an index must keep its name. Single characters
+            // are never renamed, and if no index were mangleable, the objects in the array would
+            // not be mangled either.
+            can_mangle: Some(i < 10),
             exports: get_exports_from_data(item, exports_depth, cur_depth + 1),
             ..Default::default()
           })
