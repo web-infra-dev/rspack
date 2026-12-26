@@ -574,35 +574,6 @@ impl WatcherEngine {
           if is_initial && exists {
             continue;
           }
-          if !is_initial {
-            // A directly watched child reports its own removal and its parent's invalidation together.
-            let directly_watched = self.dirs[dir].has_external_sub(&self.subs);
-            for &sub_id in &self_subs {
-              let Some(sub) = self.subs.get(sub_id) else {
-                continue;
-              };
-              if !sub.is_active() {
-                continue;
-              }
-              if let SubConsumer::NestedChild {
-                parent_dir,
-                entry_path,
-                ..
-              } = &sub.consumer
-                && self.dirs.get(*parent_dir).is_some_and(|p| {
-                  p.exists && (directly_watched || !p.active_stats.contains_key(entry_path))
-                })
-              {
-                followups.push(DirEvent::DirChanged {
-                  dir: *parent_dir,
-                  item: entry_path.clone(),
-                  safe_time: current_time(),
-                  initial: false,
-                  kind: ChangeKind::UnlinkDir,
-                });
-              }
-            }
-          }
           let mut emitted_initial_missing = false;
           for sub_id in self_subs {
             let Some(sub) = self.subs.get(sub_id).cloned() else {

@@ -489,8 +489,11 @@ fn handle_dir_self_removed(
   if !crate::paths::os_dir_path(&dir_path).is_dir() {
     let mut events = Vec::new();
     let mut effects = Vec::new();
-    if dw.exists {
-      dw.on_directory_removed(true, &mut events, &mut effects);
+    if dw.exists
+      && let Some(notice) = dw.detach_directory(true, &mut events, &mut effects)
+      && !engine.defer_child_removal(&dir_path, dir_id)
+    {
+      events.push(notice);
     }
     effects.push(super::types::DirEffect::SweepMissingAncestors { start: dir_path });
     engine.dispatch_queue.extend(events);

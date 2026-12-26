@@ -3,13 +3,24 @@ use rspack_paths::InternedPath;
 use super::{
   dir_node::DirNode,
   engine::WatcherEngine,
-  types::{EntryStatOutcome, LiveStatFlags, PresentEntry},
+  types::{DirEvent, DirId, EntryStatOutcome, LiveStatFlags, PresentEntry},
 };
 use crate::scan::pipeline::EntryStatCompleted;
 
 pub(crate) struct ActiveStat {
   nested_watching: bool,
   pub(super) pending: Option<LiveStatFlags>,
+  // Keep the direct context removal in the same batch as its parent's entry removal.
+  child_removal: Option<DirId>,
+}
+
+impl ActiveStat {
+  pub(super) fn take_child_removal(&mut self) -> Option<DirEvent> {
+    self
+      .child_removal
+      .take()
+      .map(|dir| DirEvent::DirRemoved { dir })
+  }
 }
 
 impl LiveStatFlags {
@@ -35,6 +46,7 @@ impl DirNode {
       ActiveStat {
         nested_watching: self.nested_watching,
         pending: None,
+        child_removal: None,
       },
     );
     true
@@ -42,13 +54,49 @@ impl DirNode {
 }
 
 impl WatcherEngine {
+  pub(super) fn defer_child_removal(&mut self, path: &InternedPath, child: DirId) -> bool {
+    let Some(stat) = DirNode::owner_path(path)
+      .and_then(|owner| self.dir_by_path.get(&owner))
+      .and_then(|id| self.dirs.get_mut(*id))
+      .and_then(|parent| parent.active_stats.get_mut(path))
+    else {
+      return false;
+    };
+    stat.child_removal = Some(child);
+    true
+  }
+
+  fn claim_child_removal(&mut self, completed: &EntryStatCompleted) -> Option<DirEvent> {
+    if !completed.flags.explicit_remove
+      || completed.flags.injected
+      || !matches!(completed.outcome, EntryStatOutcome::Missing { .. })
+    {
+      return None;
+    }
+    // The parent may finish before the child's self-event, e.g. with async ignored.
+    let id = *self.dir_by_path.get(&completed.entry_path)?;
+    let child = self.dirs.get_mut(id)?;
+    if child.exists && child.has_external_sub(&self.subs) {
+      child.take_removal_notice()
+    } else {
+      None
+    }
+  }
+
   pub(super) fn finish_live_stat(&mut self, completed: &EntryStatCompleted) -> Option<ActiveStat> {
     let dw = self.dirs.get_mut(completed.dir_id)?;
-    let active = dw.active_stats.remove(&completed.entry_path)?;
+    let mut active = dw.active_stats.remove(&completed.entry_path)?;
+    let nesting_changed = active.nested_watching != dw.nested_watching;
+    if let Some(notice) = active
+      .take_child_removal()
+      .or_else(|| self.claim_child_removal(completed))
+    {
+      self.dispatch_queue.push_back(notice);
+    }
     // Only a context stat resolves symlink targets. A mode switch invalidates
     // that observation before it can mark the entry as updated during a scan.
     if self.follow_symlinks
-      && active.nested_watching != dw.nested_watching
+      && nesting_changed
       && matches!(
         completed.outcome,
         EntryStatOutcome::Present(PresentEntry::Symlink { .. })

@@ -407,6 +407,10 @@ impl DirNode {
     if !initial {
       self.record_removal_timestamp(path.clone());
     }
+    // A scan can observe the removal before the pending parent stat completes.
+    if let Some(stat) = self.active_stats.get_mut(path) {
+      events.extend(stat.take_child_removal());
+    }
     events.push(DirEvent::EntryRemoved {
       dir: self.id,
       entry: path.clone(),
@@ -422,22 +426,41 @@ impl DirNode {
     }
   }
 
+  pub(super) fn take_removal_notice(&mut self) -> Option<DirEvent> {
+    if self.removal_reported {
+      return None;
+    }
+    self.removal_reported = true;
+    Some(DirEvent::DirRemoved { dir: self.id })
+  }
+
   pub(crate) fn on_directory_removed(
     &mut self,
     gone: bool,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) {
+    if let Some(notice) = self.detach_directory(gone, events, effects) {
+      events.push(notice);
+    }
+  }
+
+  pub(super) fn detach_directory(
+    &mut self,
+    gone: bool,
+    events: &mut Vec<DirEvent>,
+    effects: &mut Vec<DirEffect>,
+  ) -> Option<DirEvent> {
     self.exists = false;
     self.removals += 1;
     self.scan.cancel();
     self.scan.clear_initial_removed();
     self.clear_entries_on_removal(false, events, effects);
-    if (!self.scan.is_initial() || !self.scan.is_scanning()) && !self.removal_reported {
-      self.removal_reported = true;
-      events.push(DirEvent::DirRemoved { dir: self.id });
-    }
     effects.push(DirEffect::EnterAbsentState { dir: self.id, gone });
+    if self.scan.is_initial() && self.scan.is_scanning() {
+      return None;
+    }
+    self.take_removal_notice()
   }
 
   pub(crate) fn on_scan_unreadable(
@@ -474,10 +497,7 @@ impl DirNode {
           }
         }
       }
-      if !self.removal_reported {
-        self.removal_reported = true;
-        events.push(DirEvent::DirRemoved { dir: self.id });
-      }
+      events.extend(self.take_removal_notice());
     }
     effects.push(DirEffect::EnterAbsentState { dir: self.id, gone });
     if gone {
