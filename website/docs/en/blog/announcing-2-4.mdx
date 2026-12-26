@@ -1,0 +1,463 @@
+---
+description: 'Rspack 2.4 speeds up builds with lazy barrels, improves tree shaking for ESM namespaces, and reduces bundle size with compact-hashed IDs and smaller function calls.'
+date:
+sidebar: false
+authors:
+  - name: Yu Feng
+    avatar: 'https://github.com/JSerFeng.png'
+    github: 'JSerFeng'
+  - name: LingyuCoder
+    avatar: 'https://github.com/LingyuCoder.png'
+    github: 'LingyuCoder'
+  - name: Gengkun He
+    avatar: 'https://github.com/ahabhgk.png'
+    github: 'ahabhgk'
+  - name: hai-x
+    avatar: 'https://github.com/hai-x.png'
+    github: 'hai-x'
+  - name: Zhixin Jin
+    avatar: 'https://github.com/intellild.png'
+    github: 'intellild'
+  - name: Congcong Pan
+    avatar: 'https://github.com/SyMind.png'
+    github: 'SyMind'
+  - name: Jiahan Chen
+    avatar: 'https://github.com/chenjiahan.png'
+    github: 'chenjiahan'
+  - name: Pengfei Shu
+    avatar: 'https://github.com/stormslowly.png'
+    github: 'stormslowly'
+  - name: Chenwei Dai
+    avatar: 'https://github.com/Timeless0911.png'
+    github: 'Timeless0911'
+---
+
+import { BlogAuthors } from '@rstackjs/doc-ui/blog-authors';
+import { Tabs, Tab } from '@theme';
+
+# Announcing Rspack 2.4
+
+_December , 2026_
+
+<BlogAuthors />
+
+{/* TODO: Replace with final v2.4 banner image */}
+![Rspack 2.4 banner](https://assets.rspack.rs/rspack/rspack-banner-v2.4.png)
+
+Rspack 2.4 is now available! With lazy barrels, Rspack can skip building unused icons even when an icon library re-exports them through multiple layers of `export *`. Tree shaking now identifies which exports you use when you access an ESM namespace with a constant key. Compact-hashed IDs are now the default, and together with leaner function calls, they reduce bundle size.
+
+This release also enables the new cache backend by default and improves parallel loader scheduling and HMR reliability. You can use `module.rules[].as` to rewrite paths for rule matching and configure `devtool` separately for JavaScript and CSS.
+
+---
+
+Notable changes include:
+
+- [Performance and bundle size](#performance)
+  - [Faster builds with lazy barrels](#lazy-barrel)
+  - [More tree shaking improvements](#tree-shaking)
+  - [Compact-hashed IDs by default](#compact-hashed-ids)
+  - [Smaller output for function calls](#smaller-function-calls)
+  - [New cache backend by default](#new-cache-backend)
+  - [Native filesystem for default disk output](#native-fs-emit)
+  - [Direct dispatch for parallel loaders](#parallel-loaders)
+- [New features](#new-features)
+  - [Rewrite matching paths with `module.rules[].as`](#rules-as)
+  - [Per-asset `devtool` arrays](#devtool-arrays)
+- [Improved HMR reliability](#improved-hmr-reliability)
+- [Ecosystem](#ecosystem)
+  - [Rsbuild](#rsbuild)
+  - [Rslib](#rslib)
+  - [Rsdoctor](#rsdoctor)
+  - [Rstest](#rstest)
+  - [Rspress](#rspress)
+
+## Performance and bundle size \{#performance}
+
+{/* TODO: Add overall 2.3 -> 2.4 build speed / memory / bundle size benchmark summary if available */}
+
+### Faster builds with lazy barrels \{#lazy-barrel}
+
+@hai-x
+
+{/* TODO @hai-x Please add a lazy barrel benchmark with nested export * statements. Compare build times and the number of modules built in Rspack 2.3 and 2.4. */}
+
+Previously, when a side-effect-free barrel file re-exported another barrel with `export *`, importing a single symbol caused Rspack to request all exports from the nested barrel—building every re-exported module even when most were unused.
+
+Rspack 2.4 now propagates only the requested export names through `export *` chains in lazy barrel mode ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)). Unused modules behind nested barrels (such as icon packs or component libraries) stay lazy and skip parsing and analysis altogether:
+
+```js
+// index.js
+import { Bolt } from './icons';
+render(Bolt);
+
+// icons/index.js (sideEffects: false)
+export * from './all';
+
+// icons/all.js (sideEffects: false)
+export { default as Bolt } from './Bolt'; // built
+export { default as Camera } from './Camera'; // skipped (stays lazy)
+```
+
+### More tree shaking improvements \{#tree-shaking}
+
+@JSerFeng
+
+Consider the same icon library, this time with a namespace import. Rspack 2.4 can trace the local constant `key` to `'Bolt'` and mark only `Bolt` as used. If nothing else uses `Camera`, Rspack can remove it from the bundle ([#17027](https://github.com/web-infra-dev/rspack/pull/17027)).
+
+```js
+import * as Icons from './icons';
+
+const key = 'Bolt';
+render(Icons[key]);
+```
+
+### Compact-hashed IDs by default \{#compact-hashed-ids}
+
+@LingyuCoder
+
+In production builds (including builds where `mode` is omitted), [`optimization.chunkIds`](/config/optimization#optimizationchunkids) and [`optimization.moduleIds`](/config/optimization#optimizationmoduleids) now default to `'compact-hashed'` instead of `'deterministic'` ([#17194](https://github.com/web-infra-dev/rspack/pull/17194)).
+
+`compact-hashed` selects the shortest available prefix from a stable hash, keeping module and chunk IDs deterministic for long-term caching while taking up less space in emitted bundles:
+
+```js
+// Before (deterministic)
+var __webpack_modules__ = {
+  353(module, exports, __webpack_require__) {
+    var style = __webpack_require__(711);
+    var dep = __webpack_require__(784);
+  },
+};
+
+// After (compact-hashed, default in 2.4)
+var __webpack_modules__ = {
+  i(module, exports, __webpack_require__) {
+    var style = __webpack_require__('E');
+    var dep = __webpack_require__('x');
+  },
+};
+```
+
+Because generated IDs and filenames containing `[id]` may change, you can opt back into the previous production ID algorithm explicitly if your build relies on numeric IDs:
+
+```js filename="rspack.config.mjs"
+export default {
+  optimization: {
+    chunkIds: 'deterministic',
+    moduleIds: 'deterministic',
+  },
+};
+```
+
+### Smaller output for function calls \{#smaller-function-calls}
+
+@hai-x
+
+Calls to imported functions are normally wrapped in `(0, mod.fn)()` so `this` does not refer to the module exports object. Most helper functions, React hooks, and `jsx()` calls never read `this`, so this wrapper adds bytes at every call site and is hard for minifiers to remove safely.
+
+Rspack now analyzes both ESM and CommonJS exports and drops the `(0, ...)` wrapper whenever the called function is `this`-free ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)):
+
+```js
+// Input
+import { format } from './utils'; // ESM
+import { useState } from 'react'; // CommonJS
+
+format(1);
+useState(0);
+
+// Before
+(0, _utils__rspack_import_0.format)(1);
+(0, react.useState)(0);
+
+// After
+_utils__rspack_import_0.format(1);
+react.useState(0);
+```
+
+### New cache backend by default \{#new-cache-backend}
+
+@ahabhgk
+
+The new cache backend introduced experimentally in [Rspack 2.3](/blog/announcing-2-3#cache-improvements) is now the default for both memory and persistent caching via the top-level [`cache`](/config/cache) option, and the legacy cache backend has been removed ([#17385](https://github.com/web-infra-dev/rspack/pull/17385)).
+
+`experiments.newCache` is now deprecated and emits a warning when configured. Use `cache: false` to disable caching, or configure `cache: { type: 'persistent' }` directly without the experimental flag:
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+  },
+};
+```
+
+Alongside this switch, loader caching (`module.rules[].use.cache`) has been improved ([#16842](https://github.com/web-infra-dev/rspack/pull/16842)):
+
+- **Per-loader cache invalidation**: `cache` now accepts `{ version?: string }` so individual loaders can invalidate their own cache entries independently of the top-level `cache.version`.
+- **Resource-based cache keys**: Entries are now keyed by resource data and resolved loader identity rather than `module_identifier`, allowing cached loader results to be reused across different rule indices and client/SSR builds.
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+  },
+  module: {
+    rules: [
+      {
+        test: /\.less$/,
+        use: [
+          {
+            loader: 'less-loader',
+            cache: {
+              version: process.env.THEME_VERSION,
+            },
+          },
+        ],
+      },
+    ],
+  },
+};
+```
+
+For example, a client build and an SSR build may both compile `theme.less`. If they share a cache and the inputs, loader options and dependencies match, the second build can reuse the CSS from the first. Changing `THEME_VERSION` invalidates the `less-loader` entries without clearing other loaders' caches.
+
+### Native filesystem for default disk output \{#native-fs-emit}
+
+@LingyuCoder
+
+On native platforms, Rspack now writes assets directly from Rust when using the default output filesystem ([#17278](https://github.com/web-infra-dev/rspack/pull/17278)). For example, when building a client and server together, one compiler can write `main.js` while the other runs a synchronous JavaScript loader on the Node.js main thread.
+
+> [!NOTE]
+> Native writes bypass `node:fs` patches installed before Rspack loads or during the `emit` hook. If your build or plugin intercepts asset writes, assign a custom `compiler.outputFileSystem` before calling `run()` or `watch()`.
+
+### Direct dispatch for parallel loaders \{#parallel-loaders}
+
+@intellild
+
+Previously, Rust sent loader tasks to worker threads through the Node.js main thread. When the main thread was busy, idle workers had to wait for it to forward the next task.
+
+On native platforms, Rspack 2.4 uses [Parallel Loaders v2](/guide/features/loader#parallel-loader) by default for loaders with parallel execution enabled. Rust dispatches tasks directly to workers and receives their results, reducing the work on the main thread ([#17371](https://github.com/web-infra-dev/rspack/pull/17371)).
+
+Loaders that already use `parallel: true` need no changes. To run the earlier `less-loader` example in parallel, update its entry in the `use` array as shown below. Pass `options: {}` even if the loader needs no additional options.
+
+```diff
+  {
+    loader: 'less-loader',
++   parallel: true,
++   options: {},
+    cache: { version: process.env.THEME_VERSION },
+  },
+```
+
+## New features
+
+### Rewrite matching paths with `module.rules[].as` \{#rules-as}
+
+@intellild
+
+Module rules now support `as`, a path template option using the `[resource-path]` placeholder ([#15917](https://github.com/web-infra-dev/rspack/pull/15917), [#16551](https://github.com/web-infra-dev/rspack/pull/16551)).
+
+When a rule with `as` matches, Rspack rewrites the matching path for subsequent and nested rules while keeping the original resource intact for file reading and loaders. This makes it straightforward to chain rules across virtual extensions without modifying the underlying file:
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /\.svg$/,
+        type: 'asset/source',
+        as: '[resource-path].txt',
+      },
+      {
+        test: /\.txt$/,
+        use: './text-loader.js',
+        as: '[resource-path].processed',
+      },
+      { test: /\.processed$/, use: './processed-loader.js' },
+    ],
+  },
+};
+```
+
+In this example, `bolt.svg` matches the first rule, then matches as `bolt.svg.txt`, and finally as `bolt.svg.txt.processed`, while both loaders still operate on the original `bolt.svg` file.
+
+### Per-asset `devtool` arrays \{#devtool-arrays}
+
+@SyMind
+
+[`devtool`](/config/devtool) now accepts an array of `{ type, use }` entries (`'javascript'`, `'css'`, or `'all'`), allowing JavaScript and built-in CSS assets to use different source map modes independently ([#17090](https://github.com/web-infra-dev/rspack/pull/17090)):
+
+```js filename="rspack.config.mjs"
+export default {
+  devtool: [
+    { type: 'javascript', use: 'source-map' },
+    { type: 'css', use: 'cheap-module-source-map' },
+  ],
+};
+```
+
+To emit source maps only for JavaScript while skipping CSS source maps, pass a single `{ type: 'javascript', use: 'source-map' }` entry.
+
+## Improved HMR reliability
+
+@JSerFeng
+
+Suppose a page has already loaded an icon library with `import('./icons')`. You add theme support to the icons, and Rspack splits the theme code into a new `theme.js` chunk. The browser already has `icons.js`, but it still needs the new dependency.
+
+Recent HMR improvements help apply edits like this without reloading the page, so you can keep your form inputs and selections.
+
+- **Keep the update local.** When the last loadable chunk uniquely identifies all chunks in a group, Rspack emits only that chunk's ID at the `import()` call site. Adding `theme.js` can then update the runtime mapping while leaving the importer unchanged ([#16328](https://github.com/web-infra-dev/rspack/pull/16328)).
+- **Load new dependencies first.** HMR fetches the new `theme.js` dependency of the already loaded `icons.js` before running the `accept` callback, so the updated icons can access the theme module.
+- **Keep chunk versions consistent.** If another `import()` overlaps with a hot update, the runtime checks the content hash of the JavaScript chunk before installing it. On a mismatch, it tries to catch up with the latest build and reload the chunk ([#16585](https://github.com/web-infra-dev/rspack/pull/16585)).
+
+We also fixed hot updates after switching from `import` to `require`. Previously, editing `./dep` again could trigger a `ReferenceError` when the generated code tried to refresh an ESM binding that no longer existed. Rspack now refreshes only the import bindings emitted for the current module ([#17331](https://github.com/web-infra-dev/rspack/pull/17331)).
+
+```js
+render(require('./dep').value);
+
+if (import.meta.webpackHot) {
+  import.meta.webpackHot.accept('./dep', () => {
+    render(require('./dep').value);
+  });
+}
+```
+
+In addition, when persistent caching and `lazyCompilation` are enabled together, previously activated lazy modules are persisted and restored across dev server restarts, avoiding an extra rebuild and reload on first visit:
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+  },
+  lazyCompilation: true,
+};
+```
+
+## Ecosystem
+
+Alongside Rspack 2.4, there are updates across the Rstack ecosystem, including Rsbuild, Rslib, Rsdoctor, Rstest, and Rspress.
+
+### Rsbuild
+
+@chenjiahan
+
+{/* TODO: Add Rsbuild updates before 2.4.0 stable release */}
+
+### Rslib
+
+#### Generate package exports \{#generate-exports}
+
+Rslib 1.1 can automatically generate the `exports` field in `package.json`, keeping package exports in sync with the build output.
+
+Set `exports: true` to enable this feature. The example below builds both ESM and CommonJS for a TypeScript library with two entry points.
+
+```ts filename="rslib.config.ts"
+import { defineConfig } from '@rslib/core';
+
+const dts = { autoExtension: true };
+
+export default defineConfig({
+  lib: [
+    { format: 'esm', dts },
+    { format: 'cjs', dts },
+  ],
+  source: {
+    entry: {
+      index: './src/index.ts',
+      date: './src/date.ts',
+    },
+  },
+  exports: true,
+});
+```
+
+After the build, Rslib writes the following `exports` field to `package.json`.
+
+```json filename="package.json"
+{
+  "name": "@example/lib",
+  "type": "module",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./date": {
+      "import": "./dist/date.js",
+      "require": "./dist/date.cjs"
+    }
+  }
+}
+```
+
+> See the [exports configuration](https://rslib.rs/config/lib/exports) for more examples.
+
+#### New runtime mode \{#new-runtime-mode}
+
+Rslib 1.1 defaults to Rspack's new [runtime mode](/config/experiments#experimentsruntimemode). In the original mode (`runtimeMode: 'webpack'`), the runtime exports a single `__webpack_require__` function with several helpers attached to it. In the new mode (`runtimeMode: 'rspack'`), the runtime exposes the module loader, module factories, and helpers as named ESM exports. Each output chunk imports only the bindings it uses, making it easier for downstream bundlers to statically analyze the runtime and remove unused code through tree shaking.
+
+The simplified code below shows how each mode organizes the generated runtime and the chunk that uses it.
+
+<Tabs>
+  <Tab label="runtimeMode: 'webpack'">
+
+```js
+// runtime.js
+var __webpack_modules__ = {};
+function __webpack_require__(moduleId) {
+  /* ... */
+}
+__webpack_require__.m = __webpack_modules__;
+__webpack_require__.n = (module) => {
+  /* ... */
+};
+
+export { __webpack_require__ };
+
+// main.js
+import { __webpack_require__ } from './runtime.js';
+
+const value = __webpack_require__(moduleId);
+const getDefault = __webpack_require__.n(value);
+```
+
+  </Tab>
+  <Tab label="runtimeMode: 'rspack'">
+
+```js
+// runtime.js
+var moduleFactories = {};
+function rspackRequire(moduleId) {
+  /* ... */
+}
+var compatGetDefaultExport = (module) => {
+  /* ... */
+};
+
+export { rspackRequire, moduleFactories, compatGetDefaultExport };
+
+// main.js
+import { rspackRequire, compatGetDefaultExport } from './runtime.js';
+
+const value = rspackRequire(moduleId);
+const getDefault = compatGetDefaultExport(value);
+```
+
+  </Tab>
+</Tabs>
+
+### Rsdoctor
+
+@yifancong
+
+{/* TODO: Add Rsdoctor updates before 2.4.0 stable release */}
+
+### Rstest
+
+@9aoy
+
+{/* TODO: Add Rstest updates before 2.4.0 stable release */}
+
+### Rspress
+
+@SoonIter
+
+{/* TODO: Add Rspress updates before 2.4.0 stable release */}

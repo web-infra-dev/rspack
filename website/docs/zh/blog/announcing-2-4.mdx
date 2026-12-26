@@ -1,0 +1,463 @@
+---
+description: 'Rspack 2.4 提升了 lazy barrel 的构建性能，改进了 ESM 命名空间的 tree shaking，并通过默认启用 compact-hashed ID 和精简函数调用代码减小产物体积。'
+date:
+sidebar: false
+authors:
+  - name: Yu Feng
+    avatar: 'https://github.com/JSerFeng.png'
+    github: 'JSerFeng'
+  - name: LingyuCoder
+    avatar: 'https://github.com/LingyuCoder.png'
+    github: 'LingyuCoder'
+  - name: Gengkun He
+    avatar: 'https://github.com/ahabhgk.png'
+    github: 'ahabhgk'
+  - name: hai-x
+    avatar: 'https://github.com/hai-x.png'
+    github: 'hai-x'
+  - name: Zhixin Jin
+    avatar: 'https://github.com/intellild.png'
+    github: 'intellild'
+  - name: Congcong Pan
+    avatar: 'https://github.com/SyMind.png'
+    github: 'SyMind'
+  - name: Jiahan Chen
+    avatar: 'https://github.com/chenjiahan.png'
+    github: 'chenjiahan'
+  - name: Pengfei Shu
+    avatar: 'https://github.com/stormslowly.png'
+    github: 'stormslowly'
+  - name: Chenwei Dai
+    avatar: 'https://github.com/Timeless0911.png'
+    github: 'Timeless0911'
+---
+
+import { BlogAuthors } from '@rstackjs/doc-ui/blog-authors';
+import { Tabs, Tab } from '@theme';
+
+# Rspack 2.4 发布公告
+
+_2026 年 12 月 日_
+
+<BlogAuthors />
+
+{/* TODO: 替换为 2.4 正式版 Banner 图 */}
+![](https://assets.rspack.rs/rspack/rspack-banner-v2.4.png)
+
+Rspack 2.4 现已发布！使用 lazy barrel 时，即使图标库通过多层 `export *` 转发导出，Rspack 也能跳过未使用的图标模块，加快构建。对于通过常量键访问的 ESM 命名空间，Rspack 现在能更精准地识别用到的导出。默认启用的 compact-hashed ID 和更精简的函数调用代码也进一步减小了产物体积。
+
+本次更新还默认启用了新版缓存后端，改进了并行 loader 的任务调度和 HMR 的稳定性。你还可以用 `module.rules[].as` 改写规则匹配路径，分别为 JavaScript 和 CSS 配置 `devtool`。
+
+---
+
+值得关注的变更如下：
+
+- [性能与产物体积优化](#performance)
+  - [提升 lazy barrel 构建性能](#lazy-barrel)
+  - [更多 tree shaking 优化](#tree-shaking)
+  - [默认启用 compact-hashed ID](#compact-hashed-ids)
+  - [更精简的函数调用输出](#smaller-function-calls)
+  - [默认启用新版缓存后端](#new-cache-backend)
+  - [默认磁盘输出改用原生文件系统](#native-fs-emit)
+  - [直接向 worker 分发 loader 任务](#parallel-loaders)
+- [新特性](#new-features)
+  - [使用 `module.rules[].as` 改写匹配路径](#rules-as)
+  - [按资源类型配置 `devtool` 数组](#devtool-arrays)
+- [提升 HMR 稳定性](#improved-hmr-reliability)
+- [生态](#ecosystem)
+  - [Rsbuild](#rsbuild)
+  - [Rslib](#rslib)
+  - [Rsdoctor](#rsdoctor)
+  - [Rstest](#rstest)
+  - [Rspress](#rspress)
+
+## 性能与产物体积优化 \{#performance}
+
+{/* TODO: 如后续有 2.3 -> 2.4 的整体构建耗时 / 内存 / 产物体积基准数据，可在此补充 */}
+
+### 提升 lazy barrel 构建性能 \{#lazy-barrel}
+
+@hai-x
+
+{/* TODO @hai-x 请补充一个多层 export * 的 lazy barrel benchmark 用例，对比 Rspack 2.3 和 2.4 的构建耗时及实际构建的模块数。 */}
+
+此前，当一个无副作用（`sideEffects: false`）的 barrel 文件通过 `export *` 再次导出另一个 barrel 时，即使入口只导入了一个符号，Rspack 也会向内层 barrel 请求全部导出，导致大量未使用的模块被构建。
+
+Rspack 2.4 现支持在 lazy barrel 模式下将实际请求的导出名称沿 `export *` 链路向内传播（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）。对于图标库、组件库等存在多层 barrel 重导出的场景，未用到的模块将保持延迟状态，跳过解析与分析：
+
+```js
+// index.js
+import { Bolt } from './icons';
+render(Bolt);
+
+// icons/index.js (sideEffects: false)
+export * from './all';
+
+// icons/all.js (sideEffects: false)
+export { default as Bolt } from './Bolt'; // 正常构建
+export { default as Camera } from './Camera'; // 跳过解析与分析
+```
+
+### 更多 tree shaking 优化 \{#tree-shaking}
+
+@JSerFeng
+
+继续使用上面的图标库。如果改用命名空间导入，并通过局部常量 `key` 选择图标，Rspack 2.4 能追踪到 `key` 的值是 `'Bolt'`，因此只将 `Bolt` 标记为已使用。只要其他地方没有用到 `Camera`，它就可以从产物中移除（[#17027](https://github.com/web-infra-dev/rspack/pull/17027)）。
+
+```js
+import * as Icons from './icons';
+
+const key = 'Bolt';
+render(Icons[key]);
+```
+
+### 默认启用 compact-hashed ID \{#compact-hashed-ids}
+
+@LingyuCoder
+
+在生产模式构建（包括未显式指定 `mode` 的构建）中，[`optimization.chunkIds`](/zh/config/optimization#optimizationchunkids) 和 [`optimization.moduleIds`](/zh/config/optimization#optimizationmoduleids) 现默认设为 `'compact-hashed'`，替代原有的 `'deterministic'`（[#17194](https://github.com/web-infra-dev/rspack/pull/17194)）。
+
+`compact-hashed` 通过从稳定哈希中选取最短可用前缀作为 ID，在保持模块与 chunk ID 确定性、利于长期缓存的同时，占用更小的产物体积：
+
+```js
+// 优化前（deterministic）
+var __webpack_modules__ = {
+  353(module, exports, __webpack_require__) {
+    var style = __webpack_require__(711);
+    var dep = __webpack_require__(784);
+  },
+};
+
+// 优化后（compact-hashed，2.4 默认）
+var __webpack_modules__ = {
+  i(module, exports, __webpack_require__) {
+    var style = __webpack_require__('E');
+    var dep = __webpack_require__('x');
+  },
+};
+```
+
+由于生成的 ID 以及包含 `[id]` 的文件名可能发生变化，如果你的构建依赖原先的数字 ID，可以显式切回 `'deterministic'`：
+
+```js filename="rspack.config.mjs"
+export default {
+  optimization: {
+    chunkIds: 'deterministic',
+    moduleIds: 'deterministic',
+  },
+};
+```
+
+### 更精简的函数调用输出 \{#smaller-function-calls}
+
+@hai-x
+
+调用从外部模块导入的函数时，打包产物通常会生成 `(0, mod.fn)()` 包裹，以确保被调函数的 `this` 不指向模块导出对象。但大多数工具函数、React hooks 以及 `jsx()` 等并不依赖 `this`，这层包裹不仅增加了每个调用点的体积，也让压缩器难以进一步优化。
+
+Rspack 现对 ESM 与 CommonJS 导出函数进行 `this` 引用分析，对不依赖 `this` 的导入函数调用直接移除 `(0, ...)` 包裹（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）：
+
+```js
+// 输入
+import { format } from './utils'; // ESM
+import { useState } from 'react'; // CommonJS
+
+format(1);
+useState(0);
+
+// 优化前
+(0, _utils__rspack_import_0.format)(1);
+(0, react.useState)(0);
+
+// 优化后
+_utils__rspack_import_0.format(1);
+react.useState(0);
+```
+
+### 默认启用新版缓存后端 \{#new-cache-backend}
+
+@ahabhgk
+
+[Rspack 2.3](/zh/blog/announcing-2-3#cache-improvements) 中以实验特性推出的新版缓存后端现已成为顶层 [`cache`](/zh/config/cache) 配置下内存缓存与持久化缓存的默认实现，旧版缓存后端已移除（[#17385](https://github.com/web-infra-dev/rspack/pull/17385)）。
+
+`experiments.newCache` 现已标记为废弃，继续配置时会输出警告。如需关闭缓存请使用 `cache: false`，如需开启持久化缓存直接配置 `cache: { type: 'persistent' }` 即可：
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+  },
+};
+```
+
+同时，loader 级缓存（`module.rules[].use.cache`）也迎来了两项实用改进（[#16842](https://github.com/web-infra-dev/rspack/pull/16842)）：
+
+- **独立的 loader 缓存版本**：`cache` 现支持 `{ version?: string }` 对象写法，可在不影响顶层 `cache.version` 的前提下单独控制某个 loader 的缓存失效。
+- **基于资源的缓存键**：缓存键改为基于资源信息与解析后的 loader 标识，不再绑定 `module_identifier`，从而支持在不同规则顺序以及客户端 / SSR 构建之间复用缓存结果。
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+  },
+  module: {
+    rules: [
+      {
+        test: /\.less$/,
+        use: [
+          {
+            loader: 'less-loader',
+            cache: {
+              version: process.env.THEME_VERSION,
+            },
+          },
+        ],
+      },
+    ],
+  },
+};
+```
+
+例如，客户端和 SSR 构建都需要编译 `theme.less`。如果两次构建共享缓存，且输入、loader 配置和依赖相同，第二次构建就可以直接复用第一次生成的 CSS。修改 `THEME_VERSION` 后，`less-loader` 会重新编译，无需清空其他 loader 的缓存。
+
+### 默认磁盘输出改用原生文件系统 \{#native-fs-emit}
+
+@LingyuCoder
+
+在原生平台上，Rspack 现在默认由 Rust 直接将构建产物写入磁盘（[#17278](https://github.com/web-infra-dev/rspack/pull/17278)）。例如，同时构建客户端和服务端时，即使一个编译器的同步 JavaScript loader 占用了 Node.js 主线程，另一个编译器也能继续写入 `main.js`。
+
+> [!NOTE]
+> 原生写盘会绕过在 Rspack 加载前或 `emit` 阶段对 `node:fs` 的 monkey patch。如果你的构建或插件需要拦截产物写入，请在调用 `run()` 或 `watch()` 之前设置自定义的 `compiler.outputFileSystem`。
+
+### 直接向 worker 分发 loader 任务 \{#parallel-loaders}
+
+@intellild
+
+以前，Rust 需要通过 Node.js 主线程向 worker 线程分发 loader 任务。如果主线程正忙，即使有空闲的 worker，也得等待主线程转发下一个任务。
+
+在原生平台上，已启用并行执行的 loader 现在默认使用 [Parallel Loaders v2](/zh/guide/features/loader#parallel-loader)。Rust 直接向 worker 分发任务并接收结果，省去了主线程转发任务和结果的开销（[#17371](https://github.com/web-infra-dev/rspack/pull/17371)）。
+
+已配置 `parallel: true` 的 loader 无需修改。要为前面的 `less-loader` 开启并行执行，可以将 `use` 数组中的条目改为下面的写法。即使没有额外选项，也需要传入 `options: {}`。
+
+```diff
+  {
+    loader: 'less-loader',
++   parallel: true,
++   options: {},
+    cache: { version: process.env.THEME_VERSION },
+  },
+```
+
+## 新特性 \{#new-features}
+
+### 使用 `module.rules[].as` 改写匹配路径 \{#rules-as}
+
+@intellild
+
+模块规则现支持 `as` 路径模板配置（支持 `[resource-path]` 占位符）（[#15917](https://github.com/web-infra-dev/rspack/pull/15917)、[#16551](https://github.com/web-infra-dev/rspack/pull/16551)）。
+
+当带有 `as` 的规则命中后，Rspack 会为后续规则及嵌套规则改写匹配路径，同时保持文件读取与 loader 处理所使用的原始资源不变，便于按虚拟后缀串联多条规则：
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /\.svg$/,
+        type: 'asset/source',
+        as: '[resource-path].txt',
+      },
+      {
+        test: /\.txt$/,
+        use: './text-loader.js',
+        as: '[resource-path].processed',
+      },
+      { test: /\.processed$/, use: './processed-loader.js' },
+    ],
+  },
+};
+```
+
+以上配置中，`bolt.svg` 会先匹配第一条规则，接着按 `bolt.svg.txt` 匹配第二条规则，最后按 `bolt.svg.txt.processed` 匹配第三条规则，而两个 loader 实际处理的仍是原始的 `bolt.svg` 文件。
+
+### 按资源类型配置 `devtool` 数组 \{#devtool-arrays}
+
+@SyMind
+
+[`devtool`](/zh/config/devtool) 现支持数组写法，通过 `{ type, use }` 条目（`type` 支持 `'javascript'`、`'css'` 或 `'all'`）为 JavaScript 和内置 CSS 资源分别指定不同的 source map 模式（[#17090](https://github.com/web-infra-dev/rspack/pull/17090)）：
+
+```js filename="rspack.config.mjs"
+export default {
+  devtool: [
+    { type: 'javascript', use: 'source-map' },
+    { type: 'css', use: 'cheap-module-source-map' },
+  ],
+};
+```
+
+如果只需要为 JavaScript 生成 source map 而跳过 CSS，只需配置单条 `{ type: 'javascript', use: 'source-map' }` 即可。
+
+## 提升 HMR 稳定性 \{#improved-hmr-reliability}
+
+@JSerFeng
+
+假设页面通过 `import('./icons')` 加载了图标库。开发时，你给图标加上主题支持，Rspack 把主题代码拆到了新的 `theme.js` 中。此时浏览器已经加载了 `icons.js`，却还没有它现在依赖的 `theme.js`。
+
+近期我们改进了 HMR 处理这类变更的方式，减少了整页刷新，让你能保留已填写的表单和选中的图标。
+
+- **缩小更新范围。** 当最后一个可加载的 chunk 能唯一确定整组依赖时，Rspack 只在 `import()` 的调用处生成对这个 chunk ID 的引用。新增 `theme.js` 时，只需更新运行时的依赖映射，调用方的代码可以保持不变（[#16328](https://github.com/web-infra-dev/rspack/pull/16328)）。
+- **先加载新增依赖。** 对于已加载的 `icons.js`，HMR 会在执行 `accept` 回调前加载新增的 `theme.js`，确保更新后的图标代码能访问主题模块。
+- **避免混用不同版本的代码。** 如果另一次 `import()` 恰好与热更新同时发生，运行时会在安装 JavaScript chunk 前校验其内容哈希。版本不匹配时，运行时会尝试同步到最新构建并重新加载该 chunk（[#16585](https://github.com/web-infra-dev/rspack/pull/16585)）。
+
+我们还修复了将 `import` 改为 `require` 后的热更新问题。以前，再次修改 `./dep` 时，生成的代码可能尝试刷新已经不存在的 ESM 绑定，导致 `ReferenceError`。现在，Rspack 只会刷新当前模块实际生成的导入绑定（[#17331](https://github.com/web-infra-dev/rspack/pull/17331)）。
+
+```js
+render(require('./dep').value);
+
+if (import.meta.webpackHot) {
+  import.meta.webpackHot.accept('./dep', () => {
+    render(require('./dep').value);
+  });
+}
+```
+
+此外，在同时开启持久化缓存与 `lazyCompilation` 时，已激活的按需编译模块状态会随缓存持久化并在重启开发服务器后自动恢复，避免首次访问页面时再次触发额外的重建与刷新：
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+  },
+  lazyCompilation: true,
+};
+```
+
+## 生态 \{#ecosystem}
+
+伴随 Rspack 2.4 的发布，Rstack 生态中的 Rsbuild、Rslib、Rsdoctor、Rstest 和 Rspress 也带来了以下更新。
+
+### Rsbuild
+
+@chenjiahan
+
+{/* TODO: 2.4.0 正式发布前补充 Rsbuild 更新 */}
+
+### Rslib
+
+#### 自动生成包导出 \{#generate-exports}
+
+Rslib 1.1 支持自动生成 `package.json` 的 `exports` 字段，帮助你保持包导出与构建产物一致。
+
+设置 `exports: true` 即可启用，下面以同时构建 ESM 和 CommonJS 的双入口 TypeScript 库为例。
+
+```ts filename="rslib.config.ts"
+import { defineConfig } from '@rslib/core';
+
+const dts = { autoExtension: true };
+
+export default defineConfig({
+  lib: [
+    { format: 'esm', dts },
+    { format: 'cjs', dts },
+  ],
+  source: {
+    entry: {
+      index: './src/index.ts',
+      date: './src/date.ts',
+    },
+  },
+  exports: true,
+});
+```
+
+构建完成后，Rslib 会在 `package.json` 中写入以下导出项。
+
+```json filename="package.json"
+{
+  "name": "@example/lib",
+  "type": "module",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./date": {
+      "import": "./dist/date.js",
+      "require": "./dist/date.cjs"
+    }
+  }
+}
+```
+
+> 更多用法请参考 [exports 配置](https://rslib.rs/zh/config/lib/exports)。
+
+#### 新的运行时产物格式 \{#new-runtime-mode}
+
+Rslib 1.1 默认采用 Rspack 新的[运行时产物格式](/config/experiments#experimentsruntimemode)。在原有的产物格式（`runtimeMode: 'webpack'`）中，运行时导出的是一个挂载了多个辅助函数的 `__webpack_require__`。在新的产物格式（`runtimeMode: 'rspack'`）下，加载函数、模块工厂和辅助函数分别作为具名 ESM 绑定导出，每个产物 chunk 只需导入用到的绑定，便于下游打包工具进行静态分析和 tree shaking，移除未使用的运行时代码。
+
+下面展示了两种模式下生成的运行时代码及使用它的 chunk 的组织方式（代码经过简化）。
+
+<Tabs>
+  <Tab label="runtimeMode: 'webpack'">
+
+```js
+// runtime.js
+var __webpack_modules__ = {};
+function __webpack_require__(moduleId) {
+  /* ... */
+}
+__webpack_require__.m = __webpack_modules__;
+__webpack_require__.n = (module) => {
+  /* ... */
+};
+
+export { __webpack_require__ };
+
+// main.js
+import { __webpack_require__ } from './runtime.js';
+
+const value = __webpack_require__(moduleId);
+const getDefault = __webpack_require__.n(value);
+```
+
+  </Tab>
+  <Tab label="runtimeMode: 'rspack'">
+
+```js
+// runtime.js
+var moduleFactories = {};
+function rspackRequire(moduleId) {
+  /* ... */
+}
+var compatGetDefaultExport = (module) => {
+  /* ... */
+};
+
+export { rspackRequire, moduleFactories, compatGetDefaultExport };
+
+// main.js
+import { rspackRequire, compatGetDefaultExport } from './runtime.js';
+
+const value = rspackRequire(moduleId);
+const getDefault = compatGetDefaultExport(value);
+```
+
+  </Tab>
+</Tabs>
+
+### Rsdoctor
+
+@yifancong
+
+{/* TODO: 2.4.0 正式发布前补充 Rsdoctor 更新 */}
+
+### Rstest
+
+@9aoy
+
+{/* TODO: 2.4.0 正式发布前补充 Rstest 更新 */}
+
+### Rspress
+
+@SoonIter
+
+{/* TODO: 2.4.0 正式发布前补充 Rspress 更新 */}
