@@ -1,21 +1,20 @@
 #[allow(dead_code)]
 mod accuracy;
+mod watchpack_events;
 
 use std::{
   fs,
   sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
   },
   time::{Duration, SystemTime},
 };
 
 use rspack_paths::{AssertUtf8, InternedPath, Utf8Path as Path};
-use rspack_util::fx_hash::FxHashSet;
-use rspack_watcher::{
-  EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions, TimeInfoEntry,
-};
+use rspack_watcher::{FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherOptions, TimeInfoEntry};
 use tokio::{sync::Notify, time::sleep};
+use watchpack_events::{RecordedRawKind, RecordingHandler, wait_until};
 
 fn intern(path: impl AsRef<Path>) -> InternedPath {
   InternedPath::from(path.as_ref())
@@ -23,94 +22,6 @@ fn intern(path: impl AsRef<Path>) -> InternedPath {
 
 fn set_aged(path: &Path) {
   accuracy::set_modified(&intern(path), SystemTime::now() - Duration::from_secs(60));
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RecordedRawKind {
-  Change,
-  Remove,
-  ContextRemove,
-}
-
-#[derive(Debug, Clone, Default)]
-struct RecordedEvents {
-  raw_order: Vec<(String, RecordedRawKind)>,
-  agg_changed: Vec<String>,
-  agg_deleted: Vec<String>,
-}
-
-#[derive(Clone, Default)]
-struct RecordingHandler(Arc<Mutex<RecordedEvents>>);
-
-impl RecordingHandler {
-  fn clear(&self) {
-    let mut rec = self.0.lock().expect("recorder lock poisoned");
-    rec.raw_order.clear();
-    rec.agg_changed.clear();
-    rec.agg_deleted.clear();
-  }
-
-  fn snapshot(&self) -> RecordedEvents {
-    self.0.lock().expect("recorder lock poisoned").clone()
-  }
-}
-
-impl EventAggregateHandler for RecordingHandler {
-  fn on_event_handle(&self, changed: FxHashSet<String>, deleted: FxHashSet<String>) {
-    let mut rec = self.0.lock().expect("recorder lock poisoned");
-    rec.agg_changed.extend(changed);
-    rec.agg_deleted.extend(deleted);
-  }
-
-  fn on_error(&self, error: rspack_error::Error) {
-    panic!("unexpected watcher error: {error}");
-  }
-}
-
-impl EventHandler for RecordingHandler {
-  fn on_change(&self, path: String) -> rspack_error::Result<()> {
-    self
-      .0
-      .lock()
-      .expect("recorder lock poisoned")
-      .raw_order
-      .push((path, RecordedRawKind::Change));
-    Ok(())
-  }
-
-  fn on_delete(&self, path: String) -> rspack_error::Result<()> {
-    self
-      .0
-      .lock()
-      .expect("recorder lock poisoned")
-      .raw_order
-      .push((path, RecordedRawKind::Remove));
-    Ok(())
-  }
-
-  fn on_context_remove(&self, path: String) -> rspack_error::Result<()> {
-    self
-      .0
-      .lock()
-      .expect("recorder lock poisoned")
-      .raw_order
-      .push((path, RecordedRawKind::ContextRemove));
-    Ok(())
-  }
-}
-
-async fn wait_until(predicate: impl Fn() -> bool, label: &str) {
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-  loop {
-    if predicate() {
-      return;
-    }
-    assert!(
-      tokio::time::Instant::now() < deadline,
-      "timed out waiting for {label}"
-    );
-    sleep(Duration::from_millis(25)).await;
-  }
 }
 
 #[tokio::test]
@@ -187,38 +98,30 @@ async fn replacing_nested_dir_kept_alive_by_subscription_never_ends_with_stale_c
     let leaf_str = leaf.as_str();
     wait_until(
       || {
-        let rec = recorder.0.lock().expect("recorder lock poisoned");
-        let saw_src = rec.agg_changed.iter().any(|p| p == src_str);
-        let saw_target = !watch_child_dir
-          || rec.agg_changed.iter().any(|p| p == target_str)
-          || rec.agg_deleted.iter().any(|p| p == target_str);
-        saw_src && saw_target
+        let rec = recorder.events();
+        let last = rec.raw_for(target_str).last().copied();
+        rec.last_aggregate(src_str) == Some(FsEventKind::Change)
+          && (!watch_child_dir || rec.last_aggregate(target_str) == Some(FsEventKind::Change))
+          && last.is_none_or(|kind| kind == RecordedRawKind::Change)
       },
       "nested dir replacement aggregated event",
     )
     .await;
-    // Wait briefly for any trailing callbacks from the same replacement burst.
+    // Check that no stale removal follows the replacement.
     sleep(Duration::from_millis(250)).await;
 
     let snap = recorder.snapshot();
-    assert!(
-      snap.agg_changed.iter().any(|p| p == src_str)
-        && !snap.agg_deleted.iter().any(|p| p == target_str),
-      "watch_child_dir={watch_child_dir}: expected src changed and target not deleted, got {snap:?}"
+    assert_eq!(
+      snap.last_aggregate(src_str),
+      Some(FsEventKind::Change),
+      "{snap:?}"
     );
-    if watch_child_dir {
-      assert!(
-        snap.agg_changed.iter().any(|p| p == target_str),
-        "watch_child_dir=true: expected target aggregated as changed, got {snap:?}"
-      );
-    }
-
-    let target_raw: Vec<RecordedRawKind> = snap
-      .raw_order
-      .iter()
-      .filter(|(p, _)| p == target_str)
-      .map(|(_, kind)| *kind)
-      .collect();
+    assert_eq!(
+      snap.last_aggregate(target_str),
+      watch_child_dir.then_some(FsEventKind::Change),
+      "{snap:?}"
+    );
+    let target_raw = snap.raw_for(target_str);
     assert!(
       target_raw.is_empty() || target_raw.last() == Some(&RecordedRawKind::Change),
       "watch_child_dir={watch_child_dir}: replacement must not end with stale remove/context-remove, got {target_raw:?}"
@@ -253,9 +156,9 @@ async fn replacing_nested_dir_kept_alive_by_subscription_never_ends_with_stale_c
     fs::write(&leaf, "edit").expect("create leaf inside replaced dir");
     wait_until(
       || {
-        let rec = recorder.0.lock().expect("recorder lock poisoned");
-        rec.agg_changed.iter().any(|p| p == src_str)
-          && (watch_child_dir || rec.agg_changed.iter().any(|p| p == leaf_str))
+        let rec = recorder.events();
+        rec.last_aggregate(src_str) == Some(FsEventKind::Change)
+          && (watch_child_dir || rec.last_aggregate(leaf_str) == Some(FsEventKind::Change))
       },
       "child file creation inside replaced dir",
     )
@@ -344,7 +247,7 @@ async fn moving_directory_with_aged_files_into_watched_dir_reports_nested_files_
 
     wait_until(
       || {
-        let rec = recorder.0.lock().expect("recorder lock poisoned");
+        let rec = recorder.events();
         let saw_leaf = rec
           .raw_order
           .iter()
@@ -353,7 +256,7 @@ async fn moving_directory_with_aged_files_into_watched_dir_reports_nested_files_
           .raw_order
           .iter()
           .any(|(p, k)| p == deep_str && *k == RecordedRawKind::Change);
-        saw_leaf && saw_deep && rec.agg_changed.iter().any(|p| p == src_str)
+        saw_leaf && saw_deep && rec.last_aggregate(src_str) == Some(FsEventKind::Change)
       },
       "raw change events for aged files inside moved-in directory",
     )
@@ -362,8 +265,10 @@ async fn moving_directory_with_aged_files_into_watched_dir_reports_nested_files_
 
     let snap = recorder.snapshot();
     assert!(
-      snap.agg_changed.iter().any(|p| p == src_str)
-        && !snap.agg_deleted.iter().any(|p| p == src_str),
+      snap.last_aggregate(src_str) == Some(FsEventKind::Change)
+        && !snap
+          .aggregates_for(src_str)
+          .any(|kind| kind == FsEventKind::Remove),
       "replace_existing={replace_existing}: expected src changed, got {snap:?}"
     );
     if !replace_existing {
@@ -407,12 +312,12 @@ async fn moving_directory_with_aged_files_into_watched_dir_reports_nested_files_
     fs::write(&leaf, "export default 3").expect("edit moved-in leaf.js");
     wait_until(
       || {
-        let rec = recorder.0.lock().expect("recorder lock poisoned");
+        let rec = recorder.events();
         rec
           .raw_order
           .iter()
           .any(|(p, k)| p == leaf_str && *k == RecordedRawKind::Change)
-          && rec.agg_changed.iter().any(|p| p == src_str)
+          && rec.last_aggregate(src_str) == Some(FsEventKind::Change)
       },
       "subsequent edit of moved-in leaf.js",
     )
@@ -516,7 +421,7 @@ async fn moving_directory_pre_scanned_by_file_watch_reports_files_and_subdirs() 
   let deep_str = deep.as_str();
   wait_until(
     || {
-      let rec = recorder.0.lock().expect("recorder lock poisoned");
+      let rec = recorder.events();
       let has = |target: &str| {
         rec
           .raw_order
@@ -527,7 +432,7 @@ async fn moving_directory_pre_scanned_by_file_watch_reports_files_and_subdirs() 
         && has(leaf_str)
         && has(sub_str)
         && has(deep_str)
-        && rec.agg_changed.iter().any(|p| p == src_str)
+        && rec.last_aggregate(src_str) == Some(FsEventKind::Change)
     },
     "raw change notifications for config, leaf.js, sub, and sub/deep.js",
   )
