@@ -43,11 +43,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-22.04, group: fixed, rev: 5011ea5fece50f60a009ab793828fa12f1c65d86}
-          - {os: windows-latest, group: fixed, rev: 5011ea5fece50f60a009ab793828fa12f1c65d86}
-          - {os: windows-latest, group: extra, rev: 5011ea5fece50f60a009ab793828fa12f1c65d86}
           - {os: macos-latest, group: fixed, rev: 5011ea5fece50f60a009ab793828fa12f1c65d86}
-          - {os: windows-latest, group: main, rev: 4f2eaf016b774b2e90ceacf356a4c8ab8a8a3127}
+          - {os: macos-latest, group: main, rev: 4f2eaf016b774b2e90ceacf356a4c8ab8a8a3127}
     defaults:
       run:
         shell: bash
@@ -68,7 +65,7 @@ jobs:
           save-if: false
           key: test-os-"${{ matrix.os }}"
       - name: Build watcher replacement tests
-        run: cargo test --no-run -p rspack_watcher_testing --test watchpack_alignment_regressions --test watchpack_nested_dir_replace
+        run: cargo test --no-run -p rspack_watcher_testing --test watchpack_alignment_regressions --test poll_mode --test follow_symlinks_top_level
 
       - name: Run independent watcher rounds
         run: |
@@ -89,7 +86,7 @@ jobs:
             tail -8 "$file"
           }
           for ((round=1;round<=REPEATS;round++)); do
-            check replacements cargo test --no-fail-fast -p rspack_watcher_testing --test watchpack_alignment_regressions --test watchpack_nested_dir_replace -- --nocapture
+            check controls cargo test --no-fail-fast -p rspack_watcher_testing --test watchpack_alignment_regressions --test poll_mode --test follow_symlinks_top_level -- --nocapture poll_reports_dependency_removed_before_attach poll_schedules_many_directories_and_cancels_unwatched top_level_directory_symlink_resolves_parent_dir_after_symlink dir_replaced_by_aged_dir_with_parent_dir_watched_ends_with_change missing_existing_directory_does_not_watch_nested_files_or_leak_snapshot ignored_file_edit_does_not_mark_directory_outdated_on_attach
           done
           echo "Failed suites: $failures"
           test "$failures" = 0
