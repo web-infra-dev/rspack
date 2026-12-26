@@ -8,26 +8,28 @@ use super::{ExportInfoData, ExportInfoTargetValue, ExportProvided, UsageState, U
 use crate::{CanInlineUse, DependencyId, RuntimeSpec};
 
 impl ExportInfoData {
+  /// Check whether `get_used_name` can return a name for this runtime.
+  pub fn is_used_name_visible(&self, runtime: Option<&RuntimeSpec>) -> bool {
+    if !self.has_use_in_runtime_info() {
+      return true;
+    }
+    if let Some(usage) = self.global_used() {
+      return usage != UsageState::Unused;
+    }
+    let Some(used_in_runtime) = self.used_in_runtime() else {
+      return false;
+    };
+    // Unlike `is_used`, name lookup without a runtime accepts an existing empty map.
+    runtime.is_none_or(|runtime| runtime.iter().any(|r| used_in_runtime.contains_key(r)))
+  }
+
   pub fn get_used_name(
     &self,
     fallback_name: Option<&Atom>,
     runtime: Option<&RuntimeSpec>,
   ) -> Option<UsedNameItem> {
-    if self.has_use_in_runtime_info() {
-      if let Some(usage) = self.global_used() {
-        if matches!(usage, UsageState::Unused) {
-          return None;
-        }
-      } else {
-        let used_in_runtime = self.used_in_runtime()?;
-        if let Some(runtime) = runtime
-          && runtime
-            .iter()
-            .all(|item| !used_in_runtime.contains_key(item))
-        {
-          return None;
-        }
-      }
+    if !self.is_used_name_visible(runtime) {
+      return None;
     }
     if let Some(used_name) = self.used_name() {
       return Some(used_name.clone());
