@@ -1,3 +1,7 @@
 .foo {
     color: hotpink;
 }
+
+.__proto__ {
+    color: red;
+}

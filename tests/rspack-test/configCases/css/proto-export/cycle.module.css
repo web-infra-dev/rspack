@@ -1,0 +1,7 @@
+:import("./cycle.module.css") {
+  loop: __proto__;
+}
+
+:export {
+  __proto__: loop;
+}
