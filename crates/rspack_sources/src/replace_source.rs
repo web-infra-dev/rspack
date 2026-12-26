@@ -823,8 +823,9 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
           let mut replacement_name_index = mapping
             .original
             .as_ref()
-            .and_then(|original| original.name_index);
-          if mapping.original.is_some() {
+            .and_then(|original| original.name_index)
+            .and_then(|name_index| name_index_mapping.borrow().get(&name_index).copied());
+          if options.columns && mapping.original.is_some() {
             if let Some(name) = repl.name.as_deref() {
               let mut name_mapping = name_mapping.borrow_mut();
               let mut global_index = name_mapping.get(name).copied();

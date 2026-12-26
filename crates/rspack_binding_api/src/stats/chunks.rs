@@ -10,6 +10,7 @@ use rspack_core::{
   BoxRuntimeModule, Chunk, ChunkByUkey, ChunkGraph, ChunkGroupByUkey, ChunkGroupOrderKey,
   ModuleGraph, OriginRecord, SourceType, rspack_sources::BoxSource,
 };
+use rspack_util::sort::SortExt;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{
@@ -87,10 +88,10 @@ impl<'a> JsStatsChunk<'a> {
       .iter()
       .map(|r| r.as_ref())
       .collect::<Vec<_>>();
-    runtime.sort_unstable();
+    runtime.sort_introsort();
 
     let mut sizes: Vec<_> = stats.sizes.into_iter().collect();
-    sizes.sort_unstable_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
+    sizes.sort_by_dyn(&|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
 
     Ok(Self {
       r#type: "chunk",
@@ -154,9 +155,9 @@ impl<'a> ModuleCollector<'_, 'a> {
       .into_par_iter()
       .map(|c| {
         let mut files: Vec<_> = c.files().iter().map(String::as_str).collect();
-        files.sort_unstable();
+        files.sort_introsort();
         let mut auxiliary_files: Vec<_> = c.auxiliary_files().iter().map(String::as_str).collect();
-        auxiliary_files.sort_unstable();
+        auxiliary_files.sort_introsort();
 
         let chunk_modules = if options.chunk_modules {
           let root_modules = chunk_graph
@@ -210,7 +211,7 @@ impl<'a> ModuleCollector<'_, 'a> {
 
         let origins = options.chunk_origins.unwrap_or(false).then(|| {
           let mut groups = c.groups().iter().collect::<Vec<_>>();
-          groups.sort_unstable();
+          groups.sort_introsort();
           groups
             .into_iter()
             .flat_map(|key| chunk_group_by_ukey.expect_get(key).origins())
@@ -222,7 +223,7 @@ impl<'a> ModuleCollector<'_, 'a> {
           .iter()
           .map(|s| s.as_str())
           .collect::<Vec<_>>();
-        id_hints.sort_unstable();
+        id_hints.sort_introsort();
 
         let (size, sizes) = chunk_sizes(
           &c.ukey(),
@@ -256,7 +257,7 @@ impl<'a> ModuleCollector<'_, 'a> {
       .collect();
 
     // make result deterministic
-    chunks.sort_unstable_by(|a, b| match (a.id, b.id) {
+    chunks.sort_by_dyn(&|a, b| match (a.id, b.id) {
       (Some(a), Some(b)) => a.cmp(b),
       (Some(_), None) => std::cmp::Ordering::Less,
       (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -316,9 +317,9 @@ fn get_chunk_relations<'a>(
   let mut children = Vec::from_iter(children);
   let mut siblings = Vec::from_iter(siblings);
 
-  parents.sort_unstable();
-  children.sort_unstable();
-  siblings.sort_unstable();
+  parents.sort_introsort();
+  children.sort_introsort();
+  siblings.sort_introsort();
 
   (parents, children, siblings)
 }

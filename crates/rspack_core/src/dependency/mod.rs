@@ -173,6 +173,10 @@ impl DependencyCondition {
     Self(Arc::new(f))
   }
 
+  pub fn ptr_eq(&self, other: &Self) -> bool {
+    Arc::ptr_eq(&self.0, &other.0)
+  }
+
   pub fn get_connection_state(
     &self,
     connection: &ModuleGraphConnection,

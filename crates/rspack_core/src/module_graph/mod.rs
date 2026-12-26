@@ -16,6 +16,8 @@ use crate::{
   DependenciesBlock, Dependency, ExportInfo, ImportedByDeferModulesArtifact,
   ModuleGraphCacheArtifact, RuntimeSpec, SideEffectsStateArtifact, UsedNameItem,
 };
+mod concatenation_bailout;
+pub use concatenation_bailout::*;
 mod module;
 pub use module::*;
 mod connection;
@@ -111,6 +113,10 @@ impl<'a> IncomingConnectionsByOriginModule<'a> {
         .or_default()
         .push(connection);
     }
+  }
+
+  pub(crate) fn into_modules(self) -> IdentifierMap<Vec<&'a ModuleGraphConnection>> {
+    self.modules
   }
 
   pub fn modules(&self) -> &IdentifierMap<Vec<&'a ModuleGraphConnection>> {
@@ -672,8 +678,10 @@ impl ModuleGraph {
     self.add_dependency_ref(dependency.shareable());
   }
 
-  pub(crate) fn add_dependency_ref(&mut self, dependency: DependencyRef) {
-    self.inner.dependencies.insert(*dependency.id(), dependency);
+  pub(crate) fn add_dependency_ref(&mut self, dependency: DependencyRef) -> DependencyId {
+    let id = *dependency.id();
+    self.inner.dependencies.insert(id, dependency);
+    id
   }
 
   #[inline]
@@ -769,14 +777,13 @@ impl ModuleGraph {
       return Ok(());
     }
     let dependency = self.dependency_by_id(&dependency_id);
-    let is_module_dependency =
-      dependency.as_module_dependency().is_some() || dependency.as_context_dependency().is_some();
-    let condition = dependency
-      .as_module_dependency()
-      .and_then(|dep| dep.get_condition());
-    if !is_module_dependency {
+    let condition = if let Some(module_dependency) = dependency.as_module_dependency() {
+      module_dependency.get_condition()
+    } else if dependency.as_context_dependency().is_some() {
+      None
+    } else {
       return Ok(());
-    }
+    };
 
     let conditional = condition.is_some();
     let new_connection = ModuleGraphConnection::new(
@@ -842,13 +849,9 @@ impl ModuleGraph {
   ) -> impl Iterator<Item = &ModuleGraphConnection> {
     self
       .module_graph_module_by_identifier(module_identifier)
-      .map(|m| {
-        m.all_dependencies()
-          .iter()
-          .filter_map(|dep_id| self.connection_by_dependency_id(dep_id))
-      })
-      .into_iter()
-      .flatten()
+      .map_or_default(ModuleGraphModule::all_dependencies)
+      .iter()
+      .filter_map(|dep_id| self.connection_by_dependency_id(dep_id))
   }
 
   pub fn get_outgoing_deps_in_order(
@@ -857,13 +860,9 @@ impl ModuleGraph {
   ) -> impl Iterator<Item = &DependencyId> {
     self
       .module_graph_module_by_identifier(module_identifier)
-      .map(|m| {
-        m.all_dependencies()
-          .iter()
-          .filter(|dep_id| self.connection_by_dependency_id(dep_id).is_some())
-      })
-      .into_iter()
-      .flatten()
+      .map_or_default(ModuleGraphModule::all_dependencies)
+      .iter()
+      .filter(|dep_id| self.connection_by_dependency_id(dep_id).is_some())
   }
 
   #[inline(always)]
@@ -963,6 +962,82 @@ impl ModuleGraph {
       origin_mgm.add_outgoing_connection(ModuleGraphConnectionId::from(id));
     }
   }
+
+  /// Copy external edges in group order. Each copy keeps its own connection ID,
+  /// even when several groups share the same dependency.
+  pub fn copy_connections_for_groups(
+    &mut self,
+    copies: Vec<(ModuleIdentifier, Vec<ModuleGraphConnectionId>)>,
+  ) {
+    let len = copies.iter().map(|(_, ids)| ids.len()).sum::<usize>();
+    // Avoid building a separate target list when there is little work to split.
+    if len < 4096 || rayon::current_num_threads() == 1 {
+      for (origin, ids) in copies {
+        self.batch_copy_connections(origin, ids);
+      }
+      return;
+    }
+    let start_id = *self.next_connection_id();
+    let end_id = start_id
+      .checked_add(u32::try_from(len).expect("too many connections to copy"))
+      .expect("too many module graph connections");
+    // The root moves have finished. Resolve the final targets before writing
+    // so the connection store and the adjacency sets can be updated independently.
+    let inner = &mut self.inner;
+    let targets: Vec<_> = copies
+      .par_iter()
+      .flat_map_iter(|(_, ids)| {
+        ids.iter().map(|id| {
+          *inner
+            .connections
+            .get(id)
+            .expect("should have connection")
+            .module_identifier()
+        })
+      })
+      .collect();
+    rayon::join(
+      || {
+        // Assign IDs in the same group and edge order as the target list.
+        let mut ids = (start_id..end_id).map(ModuleGraphConnectionId::from);
+        for (origin, keys) in &copies {
+          for (key, id) in keys.iter().zip(ids.by_ref()) {
+            let mut edge = inner
+              .connections
+              .get(key)
+              .expect("should have connection")
+              .clone();
+            edge.id = id;
+            edge.original_module_identifier = Some(*origin);
+            inner.connections.insert(id, edge);
+          }
+        }
+      },
+      || {
+        let mut first = start_id;
+        for (origin, keys) in &copies {
+          let module = inner
+            .module_graph_modules
+            .get_mut(origin)
+            .expect("should have mgm");
+          module.reserve_outgoing_connections(keys.len());
+          let end = first + keys.len() as u32;
+          for id in first..end {
+            module.add_outgoing_connection(ModuleGraphConnectionId::from(id));
+          }
+          first = end;
+        }
+        for (id, target) in (start_id..end_id).zip(targets) {
+          inner
+            .module_graph_modules
+            .get_mut(&target)
+            .expect("should have mgm")
+            .add_incoming_connection(ModuleGraphConnectionId::from(id));
+        }
+      },
+    );
+  }
+
   #[inline(always)]
   pub fn get_resolved_module(&self, dependency_id: &DependencyId) -> Option<&ModuleIdentifier> {
     match self.connection_by_dependency_id(dependency_id) {
@@ -1151,6 +1226,15 @@ impl ModuleGraph {
     &mgm.optimization_bailout
   }
 
+  #[inline]
+  fn dependency_condition(&self, id: &DependencyId) -> &DependencyCondition {
+    self
+      .inner
+      .connection_to_condition
+      .get(id)
+      .expect("should have condition")
+  }
+
   pub fn get_condition_state(
     &self,
     connection: &ModuleGraphConnection,
@@ -1159,11 +1243,7 @@ impl ModuleGraph {
     side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> ConnectionState {
-    let condition = self
-      .inner
-      .connection_to_condition
-      .get(&connection.dependency_id)
-      .expect("should have condition");
+    let condition = self.dependency_condition(&connection.dependency_id);
     condition.get_connection_state(
       connection,
       runtime,
@@ -1182,11 +1262,7 @@ impl ModuleGraph {
     side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> bool {
-    let condition = self
-      .inner
-      .connection_to_condition
-      .get(&connection.dependency_id)
-      .expect("should have condition");
+    let condition = self.dependency_condition(&connection.dependency_id);
     condition.is_connection_active(
       connection,
       runtime,
@@ -1199,7 +1275,7 @@ impl ModuleGraph {
 
   pub fn batch_set_connections_original_module(
     &mut self,
-    tasks: Vec<(ModuleGraphConnectionId, ModuleIdentifier)>,
+    tasks: impl IntoIterator<Item = (ModuleGraphConnectionId, ModuleIdentifier)>,
   ) {
     for (connection_id, original_module_identifier) in tasks {
       self
@@ -1211,7 +1287,7 @@ impl ModuleGraph {
 
   pub fn batch_set_connections_module(
     &mut self,
-    tasks: Vec<(ModuleGraphConnectionId, ModuleIdentifier)>,
+    tasks: impl IntoIterator<Item = (ModuleGraphConnectionId, ModuleIdentifier)>,
   ) {
     for (connection_id, module_identifier) in tasks {
       self
@@ -1221,49 +1297,44 @@ impl ModuleGraph {
     }
   }
 
-  pub fn batch_add_connections(
+  /// Moves connection IDs between module adjacency sets.
+  /// Each task is `(from, to, outgoings, incomings)`.
+  /// Callers must first set `to` as the source of each outgoing connection
+  /// and the target of each incoming connection.
+  pub fn batch_move_connections<T: AsRef<[ModuleGraphConnectionId]>>(
     &mut self,
-    tasks: Vec<(
-      ModuleIdentifier,
-      Vec<ModuleGraphConnectionId>,
-      Vec<ModuleGraphConnectionId>,
-    )>,
+    tasks: impl IntoIterator<Item = (ModuleIdentifier, ModuleIdentifier, T, T)>,
   ) {
-    for (mid, outgoings, incomings) in tasks {
-      let mgm = self
+    for (from, to, outgoings, incomings) in tasks {
+      if from == to {
+        continue;
+      }
+
+      let outgoings = outgoings.as_ref();
+      let incomings = incomings.as_ref();
+      let target = self
         .inner
         .module_graph_modules
-        .get_mut(&mid)
+        .get_mut(&to)
         .expect("should have mgm");
-      mgm.reserve_outgoing_connections(outgoings.len());
+      target.reserve_outgoing_connections(outgoings.len());
+      for &outgoing in outgoings {
+        target.add_outgoing_connection(outgoing);
+      }
+      for &incoming in incomings {
+        target.add_incoming_connection(incoming);
+      }
+
+      let source = self
+        .inner
+        .module_graph_modules
+        .get_mut(&from)
+        .expect("should have mgm");
       for outgoing in outgoings {
-        mgm.add_outgoing_connection(outgoing);
+        source.remove_outgoing_connection(outgoing);
       }
       for incoming in incomings {
-        mgm.add_incoming_connection(incoming);
-      }
-    }
-  }
-
-  pub fn batch_remove_connections(
-    &mut self,
-    tasks: Vec<(
-      ModuleIdentifier,
-      Vec<ModuleGraphConnectionId>,
-      Vec<ModuleGraphConnectionId>,
-    )>,
-  ) {
-    for (mid, outgoings, incomings) in tasks {
-      let mgm = self
-        .inner
-        .module_graph_modules
-        .get_mut(&mid)
-        .expect("should have mgm");
-      for outgoing in outgoings.iter() {
-        mgm.remove_outgoing_connection(outgoing);
-      }
-      for incoming in incomings.iter() {
-        mgm.remove_incoming_connection(incoming);
+        source.remove_incoming_connection(incoming);
       }
     }
   }

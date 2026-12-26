@@ -14,7 +14,7 @@ pub struct DependencyOptions {
   pub request: String,
   pub phase: ImportPhase,
   pub attributes: Option<ImportAttributes>,
-  pub issuer: Option<Box<str>>,
+  pub issuer: Option<Arc<str>>,
   pub issuer_layer: Option<ModuleLayer>,
   pub resolve_options: Option<Arc<Resolve>>,
 

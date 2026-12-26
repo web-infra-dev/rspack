@@ -1,3 +1,4 @@
+use rspack_core::ModuleConcatenationBailout;
 use rspack_util::swc::AstSubRangeExt;
 use swc_next_ecma_ast::{Ast, CallExpression, DeclData, Program, StmtData, VariableKind};
 
@@ -27,7 +28,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for JavascriptMetaInfoPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, program: Program) -> Option<bool> {
     if has_top_level_using_declaration(parser.ast.ast, program) {
       // Concatenation would defer disposal to the end of the enclosing scope.
-      parser.build_info.module_concatenation_bailout = Some("a top-level using declaration".into());
+      parser.build_info.module_concatenation_bailout =
+        Some(ModuleConcatenationBailout::TopLevelUsing);
     }
     None
   }
@@ -39,7 +41,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for JavascriptMetaInfoPlugin {
     for_name: &str,
   ) -> Option<bool> {
     if for_name == "eval" {
-      parser.build_info.module_concatenation_bailout = Some("eval()".into());
+      parser.build_info.module_concatenation_bailout = Some(ModuleConcatenationBailout::Eval);
       parser.build_info.has_direct_eval = true;
       if let Some(top_level_symbol) = parser.inner_graph.get_top_level_symbol() {
         parser.inner_graph.add_usage(

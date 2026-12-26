@@ -217,12 +217,11 @@ impl<'ast> ScopeInfoDB<'ast> {
       Some(id),
       "only the innermost active scope can be exited"
     );
-    let scope = self.expect_get_mut_scope(id);
-    let defined = std::mem::take(&mut scope.defined);
+    let scope = &self.map[id.index()];
     let overrides_start = scope.overrides_start;
     let activations_start = scope.activations_start;
     self.current = scope.parent;
-    for key in &defined {
+    for key in &scope.defined {
       if let Some(stack) = self.bindings.get_mut(key)
         && let Some(top) = stack.last()
         && top.scope == id
@@ -230,7 +229,6 @@ impl<'ast> ScopeInfoDB<'ast> {
         stack.pop();
       }
     }
-    self.expect_get_mut_scope(id).defined = defined;
     while self.overrides.len() > overrides_start {
       let (symbol, previous, _) = self.overrides.pop().expect("valid scope override range");
       self.symbols[symbol.index()] = previous;

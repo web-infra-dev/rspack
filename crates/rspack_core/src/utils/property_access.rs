@@ -4,11 +4,9 @@ use super::property_name::{RESERVED_IDENTIFIER, is_safe_identifier};
 
 fn render_property_access(result: &mut String, property: &str, optional: bool) {
   if is_safe_identifier(property) && !RESERVED_IDENTIFIER.contains(property) {
-    if optional {
-      result.push_str("?.");
-    } else {
-      result.push('.');
-    }
+    let prefix = if optional { "?." } else { "." };
+    result.reserve(prefix.len() + property.len());
+    result.push_str(prefix);
     result.push_str(property);
   } else {
     let quoted = json_stringify_str(property);

@@ -764,7 +764,7 @@ impl RspackHash for CssExportType {
 }
 
 impl CssExportType {
-  fn as_str(&self) -> &'static str {
+  pub fn as_str(&self) -> &'static str {
     match self {
       CssExportType::Link => "link",
       CssExportType::Text => "text",
@@ -1661,7 +1661,7 @@ pub struct FuncUseCtx {
   pub real_resource: Option<String>,
   pub resource_query: Option<String>,
   pub resource_fragment: Option<String>,
-  pub issuer: Option<Box<str>>,
+  pub issuer: Option<Arc<str>>,
   pub issuer_layer: Option<String>,
 }
 

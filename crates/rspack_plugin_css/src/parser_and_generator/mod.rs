@@ -4,7 +4,7 @@ mod parser;
 mod source_builder;
 mod walker;
 
-use std::{borrow::Cow, sync::LazyLock};
+use std::sync::LazyLock;
 
 use regex::Regex;
 use rspack_cacheable::{
@@ -13,10 +13,10 @@ use rspack_cacheable::{
 };
 use rspack_core::{
   BuildInfo, BuildMetaDefaultObject, BuildMetaExportsType, ChunkGraph, CodeGenerationDataItem,
-  Compilation, CssAutoOrModuleParserOptions, CssBuildInfo, CssExportType, DependencyType,
-  ExportsInfoArtifact, GenerateContext, GeneratorOptions, Module, ModuleGraph, ModuleIdentifier,
-  NO_SOURCE_TYPE_LIST, NormalModule, ParseContext, ParseResult, ParserAndGenerator, ParserOptions,
-  RuntimeSpec, SourceType, UsageState,
+  Compilation, ConcatenationBailout, CssAutoOrModuleParserOptions, CssBuildInfo, CssExportType,
+  DependencyType, ExportsInfoArtifact, GenerateContext, GeneratorOptions, Module, ModuleGraph,
+  ModuleIdentifier, NO_SOURCE_TYPE_LIST, NormalModule, ParseContext, ParseResult,
+  ParserAndGenerator, ParserOptions, RuntimeSpec, SourceType, UsageState,
   rspack_sources::{BoxSource, Source},
 };
 use rspack_error::{Result, TWithDiagnosticArray};
@@ -116,6 +116,21 @@ pub fn get_used_exports<'a>(
   let exports_info = exports_info_artifact
     .get_exports_info_optional(&identifier)
     .map(|info| info.as_data(exports_info_artifact));
+
+  let all_used = exports_info.as_ref().is_none_or(|info| {
+    info.other_exports_info().get_used(runtime) != UsageState::Unused
+      && info
+        .exports()
+        .values_unordered()
+        .all(|e| e.get_used(runtime) != UsageState::Unused)
+  });
+  if all_used {
+    let mut used = FxIndexMap::with_capacity_and_hasher(exports.len(), Default::default());
+    for (name, id) in exports.iter() {
+      used.insert(name.as_str(), css_export_dependency(module_graph, id));
+    }
+    return Some(used);
+  }
 
   Some(
     exports
@@ -292,15 +307,15 @@ impl ParserAndGenerator for CssParserAndGenerator {
     module: &dyn rspack_core::Module,
     mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     if !self.es_module {
-      return Some("Module is not an ECMAScript module".into());
+      return Some(ConcatenationBailout::NotEsModule);
     }
 
     let build_info = module.build_info();
     let export_type = self.effective_export_type(build_info);
     if !self.exports_only && export_type.is_none() {
-      return Some("CSS module is not configured with exportsOnly or exportType".into());
+      return Some(ConcatenationBailout::CssMissingExportConfig);
     }
 
     if export_type == Some(CssExportType::Style)
@@ -309,14 +324,14 @@ impl ParserAndGenerator for CssParserAndGenerator {
         .as_deref()
         .is_some_and(|css_build_info| css_build_info.has_render_conditions())
     {
-      return Some("Conditional CSS style exports cannot be concatenated".into());
+      return Some(ConcatenationBailout::ConditionalCssStyle);
     }
 
     if !self
       .source_types(module, mg)
       .contains(&SourceType::JavaScript)
     {
-      return Some("Module has no JavaScript source".into());
+      return Some(ConcatenationBailout::NoJavaScriptSource);
     }
 
     None
@@ -326,7 +341,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     &self,
     module: &NormalModule,
     compilation: &Compilation,
-    _runtime: Option<&RuntimeSpec>,
+    runtime: Option<&RuntimeSpec>,
   ) -> Result<RspackHashDigest> {
     let mut hasher = RspackHasher::from(&compilation.options.output);
     self.es_module.hash(&mut hasher);
@@ -340,7 +355,7 @@ impl ParserAndGenerator for CssParserAndGenerator {
     ) {
       compilation.options.css_devtool().hash(&mut hasher);
     }
-    hash::hash_css_modules(module, compilation, &mut hasher);
+    hash::hash_css_modules(module, compilation, runtime, self.exports_only, &mut hasher);
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 

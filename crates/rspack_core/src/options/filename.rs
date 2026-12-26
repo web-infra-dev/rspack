@@ -17,7 +17,7 @@ use rspack_error::ToStringResultToRspackResultExt;
 use rspack_hash::{HashDigest, RspackHasher};
 use rspack_macros::StringEnum;
 use rspack_paths::Utf8PathBuf;
-use rspack_util::{MergeFrom, base64};
+use rspack_util::{MergeFrom, base64, concat_string};
 use ustr::{IdentityHasher, Ustr};
 
 use crate::{AssetInfo, PathData, ResourceParsedData, parse_resource};
@@ -654,7 +654,7 @@ impl FileReplacements {
 
     let ext = file
       .extension()
-      .map_or_default(|extension| format!(".{extension}"));
+      .map_or_default(|extension| concat_string!(".", extension));
     let base = file.file_name().map(ToOwned::to_owned);
     let name = file.file_stem().map(ToOwned::to_owned);
     let path = file

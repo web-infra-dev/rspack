@@ -1234,9 +1234,9 @@ dependencies = [
 
 [[package]]
 name = "data-encoding"
-version = "2.9.0"
+version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a2330da5de22e8a3cb63252ce2abb30116bf5265e89c0e01bc17015ce30a476"
+checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "data-url"
@@ -3935,6 +3935,7 @@ version = "0.104.0-rc.0"
 dependencies = [
  "proc-macro2",
  "quote",
+ "rspack_sort",
  "rustc-hash",
  "syn 2.0.119",
 ]
@@ -4244,7 +4245,6 @@ dependencies = [
  "futures",
  "hashlink",
  "heck",
- "hex",
  "indexmap",
  "indoc",
  "inventory",
@@ -4327,6 +4327,7 @@ dependencies = [
  "rspack_collections",
  "rspack_location",
  "rspack_paths",
+ "rspack_sort",
  "serde_json",
  "termcolor",
  "textwrap",
@@ -4377,6 +4378,7 @@ dependencies = [
  "async-trait",
  "rspack_error",
  "rspack_macros",
+ "rspack_sort",
  "rspack_tracing",
 ]
 
@@ -4456,6 +4458,7 @@ dependencies = [
  "rspack_error",
  "rspack_hook",
  "rspack_loader_runner",
+ "rspack_plugin_lightning_css_minimizer",
  "rspack_tracing",
  "serde",
  "serde_json",
@@ -4575,6 +4578,7 @@ dependencies = [
  "heck",
  "proc-macro2",
  "quote",
+ "rspack_sort",
  "syn 2.0.119",
 ]
 
@@ -4690,6 +4694,7 @@ dependencies = [
  "rspack_core",
  "rspack_error",
  "rspack_hook",
+ "rspack_util",
  "rustc-hash",
 ]
 
@@ -4707,6 +4712,7 @@ dependencies = [
  "rspack_hook",
  "rspack_paths",
  "rspack_regex",
+ "rspack_util",
  "rustc-hash",
 ]
 
@@ -4735,6 +4741,7 @@ dependencies = [
 name = "rspack_plugin_css"
 version = "0.104.0-rc.0"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "atomic_refcell",
  "css-module-lexer",
@@ -5021,6 +5028,7 @@ dependencies = [
  "async-trait",
  "cow-utils",
  "json",
+ "memchr",
  "rspack_cacheable",
  "rspack_core",
  "rspack_error",
@@ -5151,6 +5159,7 @@ dependencies = [
  "rspack_hook",
  "rspack_plugin_css",
  "rspack_plugin_javascript",
+ "rspack_util",
  "rustc-hash",
 ]
 
@@ -5269,7 +5278,6 @@ name = "rspack_plugin_rsdoctor"
 version = "0.104.0-rc.0"
 dependencies = [
  "atomic_refcell",
- "json",
  "rayon",
  "rspack_collections",
  "rspack_core",
@@ -5517,6 +5525,7 @@ dependencies = [
  "rspack-allocative",
  "rspack_cacheable",
  "rspack_error",
+ "rspack_sort",
  "swc_core",
 ]
 
@@ -5540,6 +5549,7 @@ dependencies = [
  "regex",
  "rspack-allocative",
  "rspack_paths",
+ "rspack_sort",
  "rspack_tracing",
  "rustc-hash",
  "serde",
@@ -5550,6 +5560,10 @@ dependencies = [
  "tokio",
  "vfs",
 ]
+
+[[package]]
+name = "rspack_sort"
+version = "0.104.0-rc.0"
 
 [[package]]
 name = "rspack_sources"
@@ -5608,6 +5622,7 @@ version = "0.104.0-rc.0"
 dependencies = [
  "pin-project-lite",
  "rspack_macros",
+ "rspack_sort",
  "rustc-hash",
  "serde_json",
  "tracing",
@@ -5648,6 +5663,7 @@ dependencies = [
  "rspack_intern",
  "rspack_paths",
  "rspack_regex",
+ "rspack_sort",
  "rustc-hash",
  "ryu-js",
  "serde",

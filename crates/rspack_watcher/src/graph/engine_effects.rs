@@ -304,23 +304,11 @@ impl WatcherEngine {
         DirEffect::AttachNestedChild {
           parent,
           entry_path,
-          mut real_path,
+          real_path,
           appeared,
-          probe_symlink,
         } => {
           if !close_stack.is_empty() && self.dir_by_path.contains_key(&entry_path) {
             self.close_subs(std::mem::take(close_stack));
-          }
-          if probe_symlink && self.follow_symlinks && real_path.is_none() {
-            let entry_os = os_dir_path(&entry_path);
-            if std::fs::symlink_metadata(entry_os.as_ref())
-              .is_ok_and(|meta| meta.file_type().is_symlink())
-            {
-              match self.resolve_unignored_context_dir_symlink(parent, &entry_path) {
-                Some(target) => real_path = Some(target),
-                None => continue,
-              }
-            }
           }
           self.attach_nested_child(parent, entry_path, real_path, appeared);
         }

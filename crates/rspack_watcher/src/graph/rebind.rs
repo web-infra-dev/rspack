@@ -508,7 +508,7 @@ impl WatcherEngine {
   fn hops_match_existing(&self, hops: &[InternedPath], existing_hops: &[SubId]) -> bool {
     let mut matched = 0usize;
     for hop in hops {
-      if DirNode::owner_path(hop).is_none() {
+      if hop.parent().is_none() {
         continue;
       }
       let Some(&sub_id) = existing_hops.get(matched) else {
@@ -541,7 +541,7 @@ impl WatcherEngine {
     let target_for_sub = resolved
       .target
       .as_ref()
-      .filter(|p| kind == LogicalKind::Directory || DirNode::owner_path(p).is_some());
+      .filter(|p| kind == LogicalKind::Directory || p.parent().is_some());
     let target_matches = match (target_for_sub, existing.target_sub) {
       (None, None) => true,
       (Some(new_target), Some(sub_id)) => self.subs.get(sub_id).is_some_and(|sub| {

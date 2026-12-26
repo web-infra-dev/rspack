@@ -11,7 +11,7 @@ use rspack_core::{
   CompilationOptimizeDependencies, ConnectionState, DependencyExtraMeta, DependencyId,
   ExportProvided, ExportsInfoArtifact, FactoryMeta, GetTargetResult, Logger, Module,
   ModuleFactoryCreateData, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
-  NormalModuleCreateData, NormalModuleFactoryModule, OptimizationBailoutItem, Plugin,
+  NormalModuleFactoryModule, NormalModuleFactoryModuleData, OptimizationBailoutItem, Plugin,
   ResolvedExportInfoTarget, SideEffectsDoOptimize, SideEffectsDoOptimizeMoveTarget,
   SideEffectsOptimizeArtifact, SideEffectsState, SideEffectsStateArtifact,
   build_module_graph::BuildModuleGraphArtifact,
@@ -73,13 +73,14 @@ fn get_side_effects_from_package_json(side_effects: &Value, relative_path: &Utf8
 }
 
 fn glob_match_with_normalized_pattern(pattern: &str, string: &str) -> bool {
-  let trim_start = pattern.trim_start_matches("./");
-  let normalized_glob = if trim_start.contains('/') {
-    trim_start.to_string()
+  let pattern = pattern.trim_start_matches("./");
+  let string = string.trim_start_matches("./");
+
+  if pattern.contains('/') {
+    fast_glob::glob_match(pattern, string)
   } else {
-    String::from("**/") + trim_start
-  };
-  fast_glob::glob_match(&normalized_glob, string.trim_start_matches("./"))
+    fast_glob::glob_match(&rspack_util::concat_string!("**/", pattern), string)
+  }
 }
 
 #[plugin]
@@ -173,20 +174,20 @@ impl SideEffectsFlagPlugin {
 }
 
 #[plugin_hook(NormalModuleFactoryModule for SideEffectsFlagPlugin,tracing=false)]
-async fn nmf_module(
+async fn nmf_module<'a>(
   &self,
   data: &mut ModuleFactoryCreateData,
-  create_data: &NormalModuleCreateData,
+  module_data: &NormalModuleFactoryModuleData<'a>,
   module: &mut BoxModule,
 ) -> Result<()> {
-  if let Some(has_side_effects) = create_data.side_effects {
+  if let Some(has_side_effects) = module_data.side_effects {
     module.set_factory_meta(FactoryMeta {
       side_effect_free: Some(!has_side_effects),
     });
     return Ok(());
   }
 
-  let resource_data = create_data.resource_resolve_data();
+  let resource_data = module_data.resource_data;
   let Some(resource_path) = resource_data.path() else {
     return Ok(());
   };
@@ -228,8 +229,10 @@ async fn nmf_module(
     };
     (&owning.side_effects, owning.package_root.as_path())
   };
-  let relative_path = resource_path.relative(package_path);
-  let has_side_effects = get_side_effects_from_package_json(side_effects, relative_path.as_path());
+  let has_side_effects = side_effects.as_bool().unwrap_or_else(|| {
+    let relative_path = resource_path.relative(package_path);
+    get_side_effects_from_package_json(side_effects, relative_path.as_path())
+  });
 
   module.set_factory_meta(FactoryMeta {
     side_effect_free: Some(!has_side_effects),
@@ -454,6 +457,8 @@ async fn optimize_dependencies(
         ),
       )
     })
+    // A full refresh starts with an empty artifact, so misses need no removal.
+    .filter(|(_, result)| !self.analyze_side_effects_free || result.is_some())
     .collect::<Vec<_>>();
   for (dep_id, can_optimize) in optimized_connections {
     if let Some(do_optimize) = can_optimize {

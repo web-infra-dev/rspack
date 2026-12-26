@@ -18,7 +18,9 @@ use std::fmt::Write as _;
 
 use arrayvec::ArrayString;
 use rspack_core::{DependencyCategory, ImportAttributes, ImportPhase, ResourceIdentifier};
+use rspack_util::sort::SortExt;
 
+pub(crate) use self::esm_import_specifier_dependency::import_specifier_conditions;
 pub use self::{
   esm_compatibility_dependency::{ESMCompatibilityDependency, ESMCompatibilityDependencyTemplate},
   esm_export_expression_dependency::{
@@ -98,7 +100,7 @@ pub fn create_resource_identifier_for_esm_dependency(
   attrs.push(first);
   attrs.push(second);
   attrs.extend(iter);
-  attrs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+  attrs.sort_insertion_by(|a, b| a.0.cmp(b.0));
   let len = attrs.len();
   push_esm_resource_identifier_attributes(&mut ident, attrs.into_iter(), len);
   ident.into()

@@ -1,21 +1,21 @@
 use itertools::Itertools;
 use rayon::prelude::*;
 use rspack_core::{
-  Compilation, CompilationOptimizeDependencies, Dependency, DependencyId, ExportMode,
-  ExportProvided, ExportsInfo, ExportsInfoArtifact, ModuleGraph, ModuleGraphConnection,
-  ModuleIdentifier, Plugin, RuntimeSpec, SideEffectsOptimizeArtifact, UsageState, UsedName,
-  UsedNameItem, build_module_graph::BuildModuleGraphArtifact, incremental::IncrementalPasses,
+  Compilation, CompilationOptimizeDependencies, ExportMode, ExportProvided, ExportsInfo,
+  ExportsInfoArtifact, ModuleGraph, ModuleGraphConnection, ModuleIdentifier, Plugin, RuntimeSpec,
+  SideEffectsOptimizeArtifact, UsageState, UsedName, UsedNameItem,
+  build_module_graph::BuildModuleGraphArtifact, incremental::IncrementalPasses,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::dependency::{ESMExportImportedSpecifierDependency, ESMImportSpecifierDependency};
+use crate::dependency::ESMImportSpecifierDependency;
 
-fn inline_enabled(dependency_id: &DependencyId, mg: &ModuleGraph) -> bool {
+fn inline_enabled(connection: &ModuleGraphConnection, mg: &ModuleGraph) -> bool {
   let module = mg
-    .get_module_by_dependency_id(dependency_id)
+    .module_by_identifier(connection.module_identifier())
     .expect("should have target module");
   module.build_info().inline_exports
 }
@@ -26,25 +26,20 @@ pub fn is_export_inlined(
   ids: &[Atom],
   runtime: Option<&RuntimeSpec>,
 ) -> bool {
-  if ids.is_empty() {
+  let Some((export_name, suffix)) = ids.split_first() else {
     return false;
-  }
-
-  if ids.len() == 1 {
-    let export_name = &ids[0];
-    let exports_info = exports_info_artifact.get_exports_info_data(module);
-    let export_info = exports_info
-      .named_exports(export_name)
-      .unwrap_or_else(|| exports_info.other_exports_info());
-    return matches!(export_info.used_name(), Some(UsedNameItem::Inlined(_)))
-      && matches!(
-        export_info.get_used_name(Some(export_name), runtime),
-        Some(UsedNameItem::Inlined(_))
-      );
-  }
+  };
 
   let exports_info = exports_info_artifact.get_exports_info_data(module);
-  let used_name = exports_info.get_used_name(exports_info_artifact, runtime, ids);
+  let export_info = exports_info.get_read_only_export_info(export_name);
+  // Without nested exports a property suffix cannot change whether the root is inlined.
+  if suffix.is_empty() || export_info.exports_info().is_none() {
+    return matches!(export_info.used_name(), Some(UsedNameItem::Inlined(_)))
+      && export_info.is_used_name_visible(runtime);
+  }
+
+  let used_name =
+    export_info.get_used_name_for_path(exports_info_artifact, runtime, export_name, suffix);
   matches!(used_name, Some(UsedName::Inlined(_)))
 }
 
@@ -59,7 +54,7 @@ pub fn connection_active_inline_value_for_esm_import_specifier(
   if ids.is_empty() {
     return true;
   }
-  if !inline_enabled(dependency.id(), mg) {
+  if !inline_enabled(connection, mg) {
     return true;
   }
   let module = connection.module_identifier();
@@ -67,14 +62,13 @@ pub fn connection_active_inline_value_for_esm_import_specifier(
 }
 
 pub fn connection_active_inline_value_for_esm_export_imported_specifier(
-  dependency: &ESMExportImportedSpecifierDependency,
   mode: &ExportMode,
   connection: &ModuleGraphConnection,
   runtime: Option<&RuntimeSpec>,
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> bool {
-  if !inline_enabled(dependency.id(), mg) {
+  if !inline_enabled(connection, mg) {
     return true;
   }
   let ExportMode::NormalReexport(mode) = mode else {

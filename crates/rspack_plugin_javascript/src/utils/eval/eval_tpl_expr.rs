@@ -78,7 +78,7 @@ pub fn eval_tagged_tpl_expression<'parser>(
 ) -> Option<BasicEvaluatedExpression<'parser>> {
   let ast = parser.ast.ast;
   let tag = parser.evaluate_expression(tagged.tag(ast));
-  if !tag.is_identifier() || tag.identifier() != "String.raw" {
+  if parser.in_with || !tag.is_identifier() || tag.identifier() != "String.raw" {
     return None;
   }
   let kind = TemplateStringKind::Raw;

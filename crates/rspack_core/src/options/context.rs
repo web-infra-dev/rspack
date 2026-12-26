@@ -89,10 +89,11 @@ impl Context {
 }
 
 fn dirname(path: &str) -> &str {
-  let Some((index, separator)) = path.rmatch_indices(['/', '\\']).next() else {
+  let bytes = path.as_bytes();
+  let Some(index) = memchr::memrchr2(b'/', b'\\', bytes) else {
     return path;
   };
-  if path[..index].contains(separator) {
+  if bytes[..index].contains(&bytes[index]) {
     &path[..index]
   } else {
     &path[..index + 1]

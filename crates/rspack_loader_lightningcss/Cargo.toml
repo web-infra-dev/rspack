@@ -23,6 +23,8 @@ serde_json           = { workspace = true }
 tokio                = { workspace = true }
 tracing              = { workspace = true }
 
+rspack_plugin_lightning_css_minimizer = { workspace = true }
+
 [lints]
 workspace = true
 

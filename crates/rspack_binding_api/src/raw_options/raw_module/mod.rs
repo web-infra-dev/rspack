@@ -3,7 +3,7 @@ use std::sync::Arc;
 use derive_more::Debug;
 use napi::{
   Either,
-  bindgen_prelude::{Buffer, Either3, FnArgs},
+  bindgen_prelude::{Buffer, Either3, FnArgs, ToNapiValue},
 };
 use napi_derive::napi;
 use rspack_core::{
@@ -1015,13 +1015,28 @@ pub struct RawModuleOptions {
 }
 
 #[derive(Debug, Clone)]
-#[napi(object)]
+pub struct RawIssuer(Option<Arc<str>>);
+
+impl ToNapiValue for RawIssuer {
+  unsafe fn to_napi_value(
+    env: napi::sys::napi_env,
+    val: Self,
+  ) -> napi::Result<napi::sys::napi_value> {
+    // SAFETY: The caller provides a valid N-API environment. N-API copies the
+    // borrowed string into a JS string before `val` is dropped.
+    unsafe { ToNapiValue::to_napi_value(env, val.0.as_deref().unwrap_or_default()) }
+  }
+}
+
+#[derive(Debug, Clone)]
+#[napi(object, object_from_js = false)]
 pub struct RawFuncUseCtx {
   pub resource: Option<String>,
   pub real_resource: Option<String>,
   pub resource_query: String,
   pub resource_fragment: String,
-  pub issuer: String,
+  #[napi(ts_type = "string")]
+  pub issuer: RawIssuer,
   pub issuer_layer: String,
 }
 
@@ -1032,7 +1047,7 @@ impl From<FuncUseCtx> for RawFuncUseCtx {
       real_resource: value.real_resource,
       resource_query: value.resource_query.unwrap_or_default(),
       resource_fragment: value.resource_fragment.unwrap_or_default(),
-      issuer: value.issuer.map_or_default(|s| s.to_string()),
+      issuer: RawIssuer(value.issuer),
       issuer_layer: value.issuer_layer.unwrap_or_default(),
     }
   }

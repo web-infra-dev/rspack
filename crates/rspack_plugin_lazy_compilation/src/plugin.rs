@@ -10,13 +10,13 @@ use rspack_core::{
   BoxModule, CacheValue, Compilation, CompilationId, CompilationParams, CompilerCompilation,
   CompilerDone, CompilerId, CompilerMake, DependencyId, DependencyType, EntryDependency,
   LibIdentOptions, Module, ModuleExt, ModuleFactory, ModuleFactoryCreateData, ModuleGraph,
-  ModuleIdentifier, ModuleLayer, ModuleRuleEffect, NormalModuleCreateData,
-  NormalModuleFactoryModule, Plugin,
+  ModuleIdentifier, ModuleLayer, ModuleRuleEffect, NormalModuleFactoryModule,
+  NormalModuleFactoryModuleData, Plugin, ResourceData,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_regex::RspackRegex;
-use rspack_util::fx_hash::FxHashSet;
+use rspack_util::{concat_string, fx_hash::FxHashSet};
 use tokio::sync::{Mutex, OnceCell, RwLock};
 
 use crate::{
@@ -190,10 +190,10 @@ async fn compilation(
 }
 
 #[plugin_hook(NormalModuleFactoryModule for LazyCompilationPlugin<T: Backend, F: LazyCompilationTestCheck>)]
-async fn normal_module_factory_module(
+async fn normal_module_factory_module<'a>(
   &self,
   module_factory_create_data: &mut ModuleFactoryCreateData,
-  create_data: &NormalModuleCreateData,
+  module_data: &NormalModuleFactoryModuleData<'a>,
   module: &mut BoxModule,
 ) -> Result<()> {
   let dep_type = module_factory_create_data.dependencies[0].dependency_type();
@@ -249,7 +249,12 @@ async fn normal_module_factory_module(
   }
 
   // Only eligible entries and imports need space for the proxy creation future.
-  Box::pin(self.create_proxy_module(module_factory_create_data, create_data, module)).await
+  Box::pin(self.create_proxy_module(
+    module_factory_create_data,
+    module_data.resource_data,
+    module,
+  ))
+  .await
 }
 
 impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
@@ -260,12 +265,12 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
   fn create_proxy_module(
     &self,
     module_factory_create_data: &mut ModuleFactoryCreateData,
-    create_data: &NormalModuleCreateData,
+    resource_data: &ResourceData,
     module: &mut BoxModule,
   ) -> impl Future<Output = Result<()>> + Send {
     #[inline(never)]
     async move {
-      if DEV_SERVER_CLIENT_RE.test(create_data.resource_resolve_data().resource())
+      if DEV_SERVER_CLIENT_RE.test(resource_data.resource())
         || !self
           .check_test(
             module_factory_create_data.compiler_id(),
@@ -278,9 +283,9 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
       }
 
       let module_identifier: ModuleIdentifier =
-        format!("lazy-compilation-proxy|{}", module.identifier()).into();
-      let readable_identifier = format!(
-        "lazy-compilation-proxy|{}",
+        concat_string!("lazy-compilation-proxy|", module.identifier().as_str()).into();
+      let readable_identifier = concat_string!(
+        "lazy-compilation-proxy|",
         module_factory_create_data
           .context
           .shorten(&module.identifier())
@@ -351,7 +356,7 @@ impl<T: Backend, F: LazyCompilationTestCheck> LazyCompilationPlugin<T, F> {
         readable_identifier,
         lib_ident.map(|ident| ident.into_owned()),
         module_factory_create_data,
-        create_data.resource_resolve_data().resource().to_owned(),
+        resource_data.resource().to_owned(),
         active,
         self.client.clone(),
         layer,

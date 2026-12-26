@@ -2,7 +2,10 @@ use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use smallvec::SmallVec;
 
-use crate::{Compilation, ContextTypePrefix, DependencyType, ModuleGraph, ModuleIdentifier};
+use crate::{
+  Compilation, ContextMode, ContextModule, ContextTypePrefix, DependencyType, ModuleGraph,
+  ModuleIdentifier,
+};
 
 #[derive(Debug, Default)]
 enum CollectState<T> {
@@ -37,7 +40,11 @@ impl CircularModulesInfo {
       if collect_cycle_paths {
         self.cycle_paths = CollectState::Collected(Default::default());
       }
-      let graph = CycleGraph::build(compilation.get_module_graph());
+      let graph = CycleGraph::build(
+        compilation.get_module_graph(),
+        collect_modules,
+        collect_cycle_paths,
+      );
       let detector = CycleDetector::new(&graph, self);
       detector.find_circular_modules_info();
     }
@@ -106,12 +113,27 @@ struct CycleGraph {
 }
 
 impl CycleGraph {
-  fn build(module_graph: &ModuleGraph) -> Self {
+  fn build(module_graph: &ModuleGraph, collect_modules: bool, collect_cycle_paths: bool) -> Self {
     let mut modules = module_graph
       .modules()
-      .filter_map(|(&id, module)| module.build_result().source.is_some().then_some(id))
+      .filter_map(|(&id, module)| {
+        if module.build_result().source.is_some() {
+          return Some(id);
+        }
+        if !collect_modules {
+          return None;
+        }
+        let context = module.downcast_ref::<ContextModule>()?;
+        matches!(
+          context.get_context_options().mode,
+          ContextMode::Sync | ContextMode::Weak
+        )
+        .then_some(id)
+      })
       .collect::<Vec<_>>();
-    modules.sort_unstable();
+    if collect_cycle_paths {
+      modules.sort_unstable();
+    }
 
     let mut indexes = IdentifierMap::default();
     indexes.reserve(modules.len());
@@ -205,21 +227,22 @@ impl<'a> CycleDetector<'a> {
   }
 
   fn find_circular_modules_info(mut self) {
+    let mut visit_stack = Vec::new();
     for module_index in 0..self.graph.modules.len() {
       let module_index = ModuleIndex::from_usize(module_index);
       if self.state(module_index).index.is_none() {
-        self.connect(module_index);
+        self.connect(module_index, &mut visit_stack);
       }
     }
   }
 
-  fn connect(&mut self, module_index: ModuleIndex) {
+  fn connect(&mut self, module_index: ModuleIndex, visit_stack: &mut Vec<ConnectFrame>) {
     self.start_connect(module_index);
-    let mut visit_stack = vec![ConnectFrame {
+    visit_stack.push(ConnectFrame {
       module_index,
       next_edge_index: 0,
       parent_index: None,
-    }];
+    });
 
     while !visit_stack.is_empty() {
       let next_target = {
@@ -280,7 +303,7 @@ impl<'a> CycleDetector<'a> {
 
   fn finish_connect(&mut self, module_index: ModuleIndex) {
     if self.state(module_index).low_link == self.state(module_index).index.expect("indexed") {
-      let mut component = Vec::new();
+      let mut component = SmallVec::<[ModuleIndex; 4]>::new();
       loop {
         let current = self.stack.pop().expect("root should be on the stack");
         self.state_mut(current).on_stack = false;
@@ -291,12 +314,12 @@ impl<'a> CycleDetector<'a> {
       }
 
       if component.len() > 1 || self.graph.has_self_loop(module_index) {
-        self.record_circular_component(component);
+        self.record_circular_component(&component);
       }
     }
   }
 
-  fn record_circular_component(&mut self, mut component: Vec<ModuleIndex>) {
+  fn record_circular_component(&mut self, component: &[ModuleIndex]) {
     if let Some(modules) = self.circular_info.modules_mut() {
       for m in component.iter() {
         let module = self.graph.module(*m);
@@ -315,13 +338,15 @@ impl<'a> CycleDetector<'a> {
       return;
     }
 
-    component.sort_unstable();
     let mut in_component = vec![false; self.graph.modules.len()];
-    for &module_index in &component {
+    for &module_index in component {
       in_component[module_index.to_usize()] = true;
     }
 
-    let module_index = component[0];
+    let module_index = *component
+      .iter()
+      .min()
+      .expect("circular component should not be empty");
     if let Some(path) = find_cycle_path(self.graph, module_index, &in_component) {
       cycle_paths.push(path);
     }

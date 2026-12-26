@@ -494,6 +494,23 @@ impl DirectoryAnalyzer {
     guard.extend(active_subs);
   }
 
+  /// Process all entries in one dispatch, without filesystem or timer callbacks.
+  pub fn dispatch_logical_entries(
+    &self,
+    entries: Vec<(InternedPath, FsEventKind)>,
+  ) -> Option<AnalyzedEvents> {
+    self.inspect_mut(move |engine| {
+      for (path, kind) in entries {
+        engine.dispatch_queue.push_back(DirEvent::LogicalEntry {
+          path,
+          kind,
+          initial: false,
+        });
+      }
+      engine.drain_dispatch().map(AnalyzedEvents::from)
+    })
+  }
+
   pub async fn next_events(&mut self) -> Vec<(InternedPath, FsEventKind)> {
     self.next_event_batch().await.dependencies
   }
@@ -505,6 +522,12 @@ impl DirectoryAnalyzer {
       .recv()
       .await
       .expect("event processor should remain active");
+    events.into()
+  }
+}
+
+impl From<ResolvedEvents> for AnalyzedEvents {
+  fn from(events: ResolvedEvents) -> Self {
     let into_pair = |event: crate::FsEvent| (event.path, event.kind);
     let mut context_removal = None;
     let mut raw = Vec::with_capacity(events.raw.len() + events.recovered.len());

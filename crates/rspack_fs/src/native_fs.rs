@@ -233,6 +233,27 @@ impl ReadableFileSystem for NativeFileSystem {
     fs::read(path).to_fs_result()
   }
   #[instrument(skip(self), level = "debug")]
+  fn read_sync_with_size_hint(
+    &self,
+    path: &Utf8Path,
+    size_hint: Option<std::num::NonZeroUsize>,
+  ) -> Result<Vec<u8>> {
+    use std::io::Read;
+
+    let Some(size) = size_hint.filter(|_| !self.options.pnp) else {
+      return self.read_sync(path);
+    };
+    let file = fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    // A stale hint can exceed the allocation limit even when the file is now small.
+    // Let read_to_end grow the buffer on demand if reservation fails.
+    let _ = bytes.try_reserve_exact(size.get());
+    // Take uses the generic Read loop, avoiding File::read_to_end's second metadata
+    // lookup. Read to EOF even if the file grew or shrank after resolution.
+    file.take(u64::MAX).read_to_end(&mut bytes)?;
+    Ok(bytes)
+  }
+  #[instrument(skip(self), level = "debug")]
   async fn metadata(&self, path: &Utf8Path) -> Result<FileMetadata> {
     self.metadata_sync(path)
   }

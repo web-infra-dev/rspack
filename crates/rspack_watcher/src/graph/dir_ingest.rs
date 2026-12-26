@@ -268,7 +268,6 @@ impl DirNode {
     let promoting_symlinks = std::mem::take(&mut self.promoting_nested_symlinks);
     self.exists = true;
     self.removal_reported = false;
-    self.listed = true;
 
     if initial
       && self.nested_watching

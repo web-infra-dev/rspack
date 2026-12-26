@@ -7,6 +7,7 @@ use rspack_core::{
   get_js_chunk_filename_template, get_undo_path,
 };
 use rspack_util::{
+  concat_string,
   fx_hash::{FxIndexMap, FxIndexSet},
   test::is_hot_test,
 };
@@ -157,10 +158,17 @@ pub fn is_enabled_for_chunk(
   chunk_loading == expected
 }
 
+pub fn hoisted_map_param(index: usize) -> String {
+  format!("m{index}")
+}
+
+/// Maps with several entries are pushed to `maps` and referenced as `hoisted_map_param(i)`,
+/// so the caller can bind them once outside the filename function instead of on every call.
 pub fn stringify_dynamic_chunk_map<F>(
   f: F,
   chunks: &FxIndexSet<ChunkUkey>,
   chunk_map: &FxIndexMap<ChunkUkey, &Chunk>,
+  maps: &mut Vec<String>,
 ) -> ConcatenationPart<'static>
 where
   F: Fn(&Chunk) -> Option<String>,
@@ -198,11 +206,12 @@ where
       for (_, value) in entries.iter_mut() {
         *value = rspack_util::json_stringify_str(value);
       }
-      let map = stringify_map(entries);
+      let map = hoisted_map_param(maps.len());
+      maps.push(stringify_map(entries));
       if use_id {
         format!("({map}[chunkId] || chunkId)")
       } else {
-        format!("{map}[chunkId]")
+        concat_string!(map, "[chunkId]")
       }
     }
   };
@@ -266,9 +275,9 @@ pub(super) fn javascript_hmr_runtime_data(
   serde_json::json!({
     "state": render_hmr_runtime_state_expression(runtime_template, method),
     "loading_method": method,
-    "installed_chunks": format!("{method}InstalledChunks"),
+    "installed_chunks": concat_string!(method, "InstalledChunks"),
     "loaded_chunk_state": if matches!(method, "require" | "importScripts") { 1 } else { 0 },
-    "load_update_chunk": format!("{method}LoadUpdateChunk"),
+    "load_update_chunk": concat_string!(method, "LoadUpdateChunk"),
     "install_full_chunks": match method {
       "jsonp" => "__rspack_jsonp(0, [fullChunkIds, {}])".to_string(),
       "importScripts" => "importScriptsInstallChunk([fullChunkIds, {}])".to_string(),

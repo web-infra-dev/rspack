@@ -399,7 +399,11 @@ export default {
 			      maxInitialRequests: Infinity,
 			      minChunks: 1,
 			      minRemainingSize: undefined,
-			      minSize: 10000,
+			      minSize: Object {
+			        css: 0,
+			        javascript: 10000,
+			        unknown: 10000,
+			      },
 			      usedExports: false,
 			    },
 			    usedExports: false,

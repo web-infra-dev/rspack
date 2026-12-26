@@ -42,7 +42,7 @@ criterion = { package = "codspeed-criterion-compat", default-features = false, v
 
 cssparser           = { version = "0.37.0", default-features = false }
 dashmap             = { version = "6.2.1", default-features = false }
-data-encoding       = { version = "2.9.0", default-features = false, features = ["alloc"] }
+data-encoding       = { version = "2.11.1", default-features = false, features = ["alloc"] }
 derive_more         = { version = "2.1.1", default-features = false }
 document-features   = { version = "0.2.12", default-features = false, features = ["default"] }
 dunce               = { version = "1.0.5", default-features = false }
@@ -253,6 +253,7 @@ rspack_plugin_wasm                     = { version = "=0.104.0-rc.0", path = "cr
 rspack_plugin_worker                   = { version = "=0.104.0-rc.0", path = "crates/rspack_plugin_worker", default-features = false }
 rspack_regex                           = { version = "=0.104.0-rc.0", path = "crates/rspack_regex", default-features = false }
 rspack_resolver                        = { version = "=0.104.0-rc.0", path = "crates/rspack_resolver", default-features = false, features = ["package_json_raw_json_api", "yarn_pnp"] }
+rspack_sort                            = { version = "=0.104.0-rc.0", path = "crates/rspack_sort", default-features = false }
 rspack_sources                         = { version = "=0.104.0-rc.0", path = "crates/rspack_sources", default-features = false, features = ["rspack_cacheable"] }
 rspack_swc_plugin_import               = { version = "=0.104.0-rc.0", path = "crates/swc_plugin_import", default-features = false }
 rspack_swc_plugin_ts_collector         = { version = "=0.104.0-rc.0", path = "crates/swc_plugin_ts_collector", default-features = false }
@@ -574,7 +575,7 @@ unused_lifetimes                       = "warn"
 unused_macro_rules                     = "warn"
 
 [workspace.lints.rust.unexpected_cfgs]
-check-cfg = ['cfg(allocative)', 'cfg(codspeed)', 'cfg(dylint_lib, values("rspack_collection_hasher"))']
+check-cfg = ['cfg(allocative)', 'cfg(codspeed)', 'cfg(dylint_lib, values("rspack_collection_hasher", "rspack_json_stringify_str"))']
 level     = "warn"
 
 [workspace.lints.clippy]

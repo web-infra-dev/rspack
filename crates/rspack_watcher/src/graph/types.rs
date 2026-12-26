@@ -169,7 +169,6 @@ pub(crate) enum DirEffect {
     entry_path: InternedPath,
     real_path: Option<InternedPath>,
     appeared: bool,
-    probe_symlink: bool,
   },
   FollowKnownSymlinks {
     dir: DirId,

@@ -1,6 +1,7 @@
 use std::sync::{Arc, LazyLock};
 
 use anymap::CloneAny;
+use data_encoding::HEXLOWER_PERMISSIVE;
 use rspack_cacheable::{
   cacheable,
   with::{AsCacheable, AsMap, AsOption, AsPreset, AsVec},
@@ -218,8 +219,27 @@ impl ConcatenationScope {
 
     let mut index_buffer = itoa::Buffer::new();
     let index_str = index_buffer.format(info.index());
-    let mut module_ref = String::with_capacity(index_str.len() + export_len + 64);
-    module_ref.push_str("__rspack_module_ref");
+    let suffix = [
+      if call { "_call" } else { "" },
+      if direct_import { "_directImport" } else { "" },
+      if this_free { "_thisFree" } else { "" },
+      if deferred_import {
+        "_deferredImport"
+      } else {
+        ""
+      },
+      match asi_safe {
+        Some(true) => "_asiSafe1",
+        Some(false) => "_asiSafe0",
+        None => "",
+      },
+      "__._",
+    ];
+    let suffix_len = suffix.iter().map(|s| s.len()).sum::<usize>();
+    let mut module_ref = String::with_capacity(
+      MODULE_REFERENCE_PREFIX.len() + index_str.len() + 1 + export_len + suffix_len,
+    );
+    module_ref.push_str(MODULE_REFERENCE_PREFIX);
     module_ref.push_str(index_str);
     module_ref.push('_');
     if let Some(json) = export_data {
@@ -227,22 +247,9 @@ impl ConcatenationScope {
     } else {
       module_ref.push_str("ns");
     }
-    if call {
-      module_ref.push_str("_call");
+    for part in suffix {
+      module_ref.push_str(part);
     }
-    if direct_import {
-      module_ref.push_str("_directImport");
-    }
-    if this_free {
-      module_ref.push_str("_thisFree");
-    }
-    if deferred_import {
-      module_ref.push_str("_deferredImport");
-    }
-    if let Some(asi_safe) = asi_safe {
-      module_ref.push_str(if asi_safe { "_asiSafe1" } else { "_asiSafe0" });
-    }
-    module_ref.push_str("__._");
     // Regular concatenation decodes references from the generated identifiers.
     // Only the ESM library linker needs the reference map.
     if self.collect_codegen_data {
@@ -273,18 +280,21 @@ impl ConcatenationScope {
     let (index, encoded) = encoded.split_once('_')?;
     let index = index.parse().ok()?;
 
-    let export_data_len = encoded.find('_').unwrap_or(encoded.len());
+    let export_data_len = memchr::memchr(b'_', encoded.as_bytes()).unwrap_or(encoded.len());
     let (export_data, mut flags) = encoded.split_at(export_data_len);
     let ids = if export_data == "ns" {
       vec![]
     } else {
       // Most export paths are short, so decode them on the stack to avoid a temporary allocation.
       let mut buffer = [0; 64];
-      if let Some(bytes) = buffer.get_mut(..export_data.len() / 2) {
-        hex::decode_to_slice(export_data, bytes).ok()?;
+      let len = HEXLOWER_PERMISSIVE.decode_len(export_data.len()).ok()?;
+      if let Some(bytes) = buffer.get_mut(..len) {
+        HEXLOWER_PERMISSIVE
+          .decode_mut(export_data.as_bytes(), bytes)
+          .ok()?;
         serde_json::from_slice(bytes).ok()?
       } else {
-        serde_json::from_slice(&hex::decode(export_data).ok()?).ok()?
+        serde_json::from_slice(&HEXLOWER_PERMISSIVE.decode(export_data.as_bytes()).ok()?).ok()?
       }
     };
 

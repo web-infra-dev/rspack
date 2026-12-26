@@ -17,7 +17,7 @@ use rspack_regex::RspackRegex;
 use rspack_sources::{BoxSource, OriginalSource, RawStringSource, SourceExt};
 use rspack_util::{
   concat_string, fx_hash::FxIndexMap, identifier::make_paths_relative, itoa, json_stringify,
-  json_stringify_pretty,
+  json_stringify_pretty, json_stringify_str,
 };
 use rustc_hash::FxHashMap as HashMap;
 
@@ -553,7 +553,7 @@ impl ContextModule {
       entries.push_str(",\n");
     }
     entries.push_str("\n  ");
-    entries.push_str(&json_stringify(user_request));
+    entries.push_str(&json_stringify_str(user_request));
     entries.push_str(": ");
     entries.push_str(value);
   }
@@ -666,14 +666,14 @@ impl ContextModule {
           let module_id_expr = if let Some(id) = module_id {
             let mut module_expr = format!(
               "function() {{ var id = {}; return {return_module_object}; }}()",
-              json_stringify(id)
+              json_stringify_str(id)
             );
             if let Some(access) = &glob_import_access {
               module_expr.push_str(access);
             }
             module_expr
           } else {
-            let request = json_stringify(user_request);
+            let request = json_stringify_str(user_request);
             concat_string!("undefined /* ", request, " */")
           };
           Self::append_glob_map_entry(&mut entries, i, user_request, &module_id_expr);
@@ -1396,8 +1396,8 @@ impl Module for ContextModule {
       .create_snapshot(
         Some(build_start_time),
         &build_info.dependencies.file,
-        &build_info.dependencies.context,
-        &build_info.dependencies.missing,
+        build_info.dependencies.context(),
+        build_info.dependencies.missing(),
         file_system_info.context_module_strategy(),
       )
       .await?;
@@ -1500,7 +1500,7 @@ impl Module for ContextModule {
     if !self.options.resource.as_str().is_empty() {
       let mut context_dependencies: InternedPathSet = Default::default();
       context_dependencies.insert(self.options.resource.as_path().into());
-      build_result.build_info_mut().dependencies.context = context_dependencies;
+      *build_result.build_info_mut().dependencies.context_mut() = context_dependencies;
     }
 
     Ok(BoxModule::new(self))

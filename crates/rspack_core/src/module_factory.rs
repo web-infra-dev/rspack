@@ -16,7 +16,7 @@ pub struct ModuleFactoryCreateData {
   pub request: String,
   pub context: Context,
   pub dependencies: Vec<DependencyRef>,
-  pub issuer: Option<Box<str>>,
+  pub issuer: Option<Arc<str>>,
   pub issuer_identifier: Option<ModuleIdentifier>,
   pub issuer_layer: Option<ModuleLayer>,
 
@@ -33,7 +33,7 @@ impl ModuleFactoryCreateData {
     resolve_options: Option<Arc<Resolve>>,
     original_module_context: Option<&Context>,
     dependencies: Vec<DependencyRef>,
-    issuer: Option<Box<str>>,
+    issuer: Option<Arc<str>>,
     issuer_identifier: Option<ModuleIdentifier>,
     issuer_layer: Option<ModuleLayer>,
   ) -> Self {
