@@ -75,11 +75,11 @@ fn get_side_effects_from_package_json(side_effects: &Value, relative_path: &Utf8
 fn glob_match_with_normalized_pattern(pattern: &str, string: &str) -> bool {
   let trim_start = pattern.trim_start_matches("./");
   let normalized_glob = if trim_start.contains('/') {
-    trim_start.to_string()
+    Cow::Borrowed(trim_start)
   } else {
-    String::from("**/") + trim_start
+    Cow::Owned(rspack_util::concat_string!("**/", trim_start))
   };
-  fast_glob::glob_match(&normalized_glob, string.trim_start_matches("./"))
+  fast_glob::glob_match(normalized_glob.as_ref(), string.trim_start_matches("./"))
 }
 
 #[plugin]
