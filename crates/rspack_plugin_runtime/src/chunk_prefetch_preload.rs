@@ -38,8 +38,11 @@ fn additional_chunk_runtime_requirements(
   if let Some(startup_child_chunks) =
     chunk.get_children_of_type_in_order(&ChunkGroupOrderKey::Prefetch, compilation, false)
   {
+    let has_runtime =
+      chunk.has_runtime(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey);
     runtime_modules.push(Box::new(ChunkPrefetchStartupRuntimeModule::new(
       &compilation.runtime_template,
+      chunk.id().filter(|_| !has_runtime),
       startup_child_chunks,
     )));
   }
