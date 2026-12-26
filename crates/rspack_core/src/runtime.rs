@@ -240,8 +240,11 @@ pub fn filter_runtime(
       let mut every = true;
       let mut result = UstrSet::default();
 
+      let mut cur = RuntimeSpec::default();
       for &r in runtime.iter() {
-        let cur = RuntimeSpec::from_iter([r]);
+        cur.inner.clear();
+        cur.inner.insert(r);
+        cur.update_key();
         let v = filter(Some(&cur));
         if v {
           some = true;
