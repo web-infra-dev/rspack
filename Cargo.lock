@@ -4982,6 +4982,7 @@ dependencies = [
  "arrayvec",
  "async-trait",
  "bitflags 2.13.2",
+ "compact_str",
  "cow-utils",
  "either",
  "fast-glob",
