@@ -2,6 +2,7 @@ import * as constExports from "./const-export";
 import * as constDefaultExports from "./const-default-export";
 import * as cyclicExports from "./cycle-a";
 import * as cyclicDefaultExports from "./cycle-default-a";
+import * as contextCycle from "./context-cycle-source";
 import * as literalDefaultExports from "./literal-default-export";
 import * as functionExports from "./function-export";
 import * as letExports from "./let-export";
@@ -105,6 +106,11 @@ it("should keep const exports in circular modules as getters", () => {
 it("should keep const default exports in circular modules as getters", () => {
 	expectGetterDescriptor(cyclicDefaultExports, "default");
 	expect(cyclicDefaultExports.readFromDefaultCycle()).toBe("cyclic-default");
+});
+
+it("should expose initialized exports during synchronous context cycles", () => {
+	expect(contextCycle.result).toBe("initialized");
+	expectGetterDescriptor(contextCycle, "value");
 });
 
 it("should keep defer-target exports as getters when concatenateModules is disabled", () => {

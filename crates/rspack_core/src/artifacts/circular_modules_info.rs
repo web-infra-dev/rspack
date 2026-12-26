@@ -2,7 +2,10 @@ use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use smallvec::SmallVec;
 
-use crate::{Compilation, ContextTypePrefix, DependencyType, ModuleGraph, ModuleIdentifier};
+use crate::{
+  Compilation, ContextMode, ContextModule, ContextTypePrefix, DependencyType, ModuleGraph,
+  ModuleIdentifier,
+};
 
 #[derive(Debug, Default)]
 enum CollectState<T> {
@@ -37,7 +40,11 @@ impl CircularModulesInfo {
       if collect_cycle_paths {
         self.cycle_paths = CollectState::Collected(Default::default());
       }
-      let graph = CycleGraph::build(compilation.get_module_graph(), self.cycle_paths().is_some());
+      let graph = CycleGraph::build(
+        compilation.get_module_graph(),
+        collect_modules,
+        collect_cycle_paths,
+      );
       let detector = CycleDetector::new(&graph, self);
       detector.find_circular_modules_info();
     }
@@ -106,12 +113,25 @@ struct CycleGraph {
 }
 
 impl CycleGraph {
-  fn build(module_graph: &ModuleGraph, sort_modules: bool) -> Self {
+  fn build(module_graph: &ModuleGraph, collect_modules: bool, collect_cycle_paths: bool) -> Self {
     let mut modules = module_graph
       .modules()
-      .filter_map(|(&id, module)| module.build_result().source.is_some().then_some(id))
+      .filter_map(|(&id, module)| {
+        if module.build_result().source.is_some() {
+          return Some(id);
+        }
+        if !collect_modules {
+          return None;
+        }
+        let context = module.downcast_ref::<ContextModule>()?;
+        matches!(
+          context.get_context_options().mode,
+          ContextMode::Sync | ContextMode::Weak
+        )
+        .then_some(id)
+      })
       .collect::<Vec<_>>();
-    if sort_modules {
+    if collect_cycle_paths {
       modules.sort_unstable();
     }
 
