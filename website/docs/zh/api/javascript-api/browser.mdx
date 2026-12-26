@@ -47,7 +47,18 @@ rspack({ entry: '/src/index.js' }, () => {
 });
 ```
 
+### 限制 WASI 工作线程池大小
+
+默认情况下，Rspack 根据 `navigator.hardwareConcurrency` 设置 WASI 工作线程池大小（最少为 2，无法获取时为 4）。要降低多核设备上的启动开销，请在专用 Worker 中导入 `@rspack/browser` 之前设置 `globalThis.RSPACK_WORKER_POOL_SIZE`。该值应为不小于 2 的整数，无效值会回退到默认值。运行时还会额外启动 4 个工作线程处理异步任务。
+
+```js filename="rspack.worker.js"
+globalThis.RSPACK_WORKER_POOL_SIZE = 4;
+const { rspack, builtinMemFs } = await import('@rspack/browser');
+```
+
 ## 响应头设置
+
+如果从其他源加载 `wasi-worker-browser.mjs`，请在 CDN 上通过 `Access-Control-Allow-Origin` 允许应用所在的源访问该文件。Rspack 会在加载 WebAssembly 模块时并行获取此脚本，且只请求一次。
 
 `@rspack/browser` 内部使用了 [SharedArrayBuffer](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/SharedArrayBuffer) 来实现多线程的共享内存，因此你需要为开发服务器或线上部署环境设置响应头。
 
