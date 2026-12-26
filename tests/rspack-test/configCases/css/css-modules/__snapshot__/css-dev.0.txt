@@ -1345,9 +1345,9 @@ ul {
 }
 
 @counter-style my-app-style_module_css-extend-thumbs {
-	fallback: thumbs;
-	system: extends thumbs;
-	speak-as: thumbs;
+	fallback: my-app-style_module_css-thumbs;
+	system: extends my-app-style_module_css-thumbs;
+	speak-as: my-app-style_module_css-thumbs;
 }
 
 div {
@@ -2621,9 +2621,9 @@ p:not(#my-app-style_module_css-main-paragraph) {
 	list-style-type: my-app-style_module_css-extend-thumbs !important;
 	list-style: my-app-style_module_css-extend-thumbs !important;
 
-	fallback: thumbs !important;
-	system: extends thumbs !important;
-	speak-as: thumbs !important;
+	fallback: my-app-style_module_css-thumbs !important;
+	system: extends my-app-style_module_css-thumbs !important;
+	speak-as: my-app-style_module_css-thumbs !important;
 }
 
 .my-app-style_module_my-css-myCssClass {

@@ -21,6 +21,9 @@ pub(crate) enum PropertyKind {
   Animation,
   ListStyle,
   ListStyleType,
+  CounterStyleFallback,
+  CounterStyleSystem,
+  CounterStyleSpeakAs,
   FontPalette,
   Container,
   GridGeneric,
@@ -204,8 +207,32 @@ pub(super) fn is_css_wide_keyword(ident: &str) -> bool {
   )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum CounterStyleKind {
+  #[default]
+  ListStyle,
+  ListStyleType,
+  Fallback,
+  System,
+  SpeakAs,
+}
+
+impl CounterStyleKind {
+  fn from_property(property: PropertyKind) -> Self {
+    match property {
+      PropertyKind::ListStyle => Self::ListStyle,
+      PropertyKind::ListStyleType => Self::ListStyleType,
+      PropertyKind::CounterStyleFallback => Self::Fallback,
+      PropertyKind::CounterStyleSystem => Self::System,
+      PropertyKind::CounterStyleSpeakAs => Self::SpeakAs,
+      _ => Self::ListStyleType,
+    }
+  }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct ListStyleReserved {
+  pub(super) kind: CounterStyleKind,
   pub(super) position_available: bool,
 }
 
@@ -230,6 +257,7 @@ impl ReservedValues for ListStyleReserved {
       | "cambodian"
       | "khmer"
       | "cjk-decimal"
+      | "cjk-ideographic"
       | "devanagari"
       | "georgian"
       | "gujarati"
@@ -282,7 +310,15 @@ impl ReservedValues for ListStyleReserved {
       | "none" => false,
       // The first position keyword in the shorthand fills the position
       // slot. A later one can be a custom counter style name.
-      "inside" | "outside" => !std::mem::take(&mut self.position_available),
+      "inside" | "outside" => {
+        self.kind != CounterStyleKind::ListStyle || !std::mem::take(&mut self.position_available)
+      }
+      "additive" | "alphabetic" | "cyclic" | "extends" | "fixed" | "numeric" | "symbolic" => {
+        self.kind != CounterStyleKind::System
+      }
+      "auto" | "bullets" | "numbers" | "words" | "spell-out" => {
+        self.kind != CounterStyleKind::SpeakAs
+      }
       _ => true,
     }
   }
@@ -340,10 +376,16 @@ pub(crate) fn special_value_is_candidate(
     return true;
   }
   match property {
-    PropertyKind::ListStyle | PropertyKind::ListStyleType => {
+    PropertyKind::ListStyle
+    | PropertyKind::ListStyleType
+    | PropertyKind::CounterStyleFallback
+    | PropertyKind::CounterStyleSystem
+    | PropertyKind::CounterStyleSpeakAs => ListStyleReserved {
+      kind: CounterStyleKind::from_property(property),
       // Keep position keywords so the shorthand parser can track their order.
-      ListStyleReserved::default().check(ident, TokenFlags::ascii())
+      position_available: false,
     }
+    .check(ident, TokenFlags::ascii()),
     PropertyKind::FontPalette => ident.starts_with("--"),
     PropertyKind::Container => !is_reserved_container_ident(ident, TokenFlags::ascii()),
     PropertyKind::GridGeneric
@@ -423,8 +465,13 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         self.declaration.phase =
           DeclarationPhase::Animation(InProperty::new(AnimationReserved::default()));
       }
-      PropertyKind::ListStyle | PropertyKind::ListStyleType => {
+      PropertyKind::ListStyle
+      | PropertyKind::ListStyleType
+      | PropertyKind::CounterStyleFallback
+      | PropertyKind::CounterStyleSystem
+      | PropertyKind::CounterStyleSpeakAs => {
         self.declaration.phase = DeclarationPhase::ListStyle(InProperty::new(ListStyleReserved {
+          kind: CounterStyleKind::from_property(self.declaration.kind),
           position_available: self.declaration.kind == PropertyKind::ListStyle,
         }));
       }
@@ -474,6 +521,9 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       "animation" | "animation-name" => PropertyKind::Animation,
       "list-style" => PropertyKind::ListStyle,
       "list-style-type" => PropertyKind::ListStyleType,
+      "fallback" => PropertyKind::CounterStyleFallback,
+      "system" => PropertyKind::CounterStyleSystem,
+      "speak-as" => PropertyKind::CounterStyleSpeakAs,
       "font-palette" => PropertyKind::FontPalette,
       "container" | "container-name" => PropertyKind::Container,
       "grid-area" | "grid-column" | "grid-column-end" | "grid-column-start" | "grid-row"
