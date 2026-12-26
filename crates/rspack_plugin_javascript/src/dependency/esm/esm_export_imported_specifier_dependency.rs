@@ -1193,8 +1193,8 @@ impl DependencyCodeGeneration for ESMExportImportedSpecifierDependency {
       if item.hidden || item.checked {
         continue;
       }
-      if let Some(UsedName::Inlined(inlined)) =
-        exports_info.get_used_name(&compilation.exports_info_artifact, runtime, &item.ids)
+      if let Some(inlined) =
+        exports_info.get_inlined_used_name(&compilation.exports_info_artifact, runtime, &item.ids)
       {
         item.name.hash(hasher);
         item.ids.hash(hasher);
