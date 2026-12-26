@@ -1,0 +1,20 @@
+@media print{
+@supports (display: grid) {
+@layer theme {
+.leaf {
+  color: red;
+}
+
+}
+}
+}@layer {
+.anon {
+  color: blue;
+}
+
+}
+
+
+.entry {
+  color: black;
+}
