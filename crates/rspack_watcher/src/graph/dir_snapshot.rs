@@ -42,6 +42,12 @@ pub(crate) struct FileTimeUpdate {
   pub(crate) now: u64,
 }
 
+enum EntryCleanup {
+  InitialScan,
+  DirectoryRemoved,
+  DirectoryUnreadable,
+}
+
 impl DirNode {
   pub(crate) fn set_file_time(
     &mut self,
@@ -455,7 +461,7 @@ impl DirNode {
     self.removals += 1;
     self.scan.cancel();
     self.scan.clear_initial_removed();
-    self.clear_entries_on_removal(false, events, effects);
+    self.clear_entries(EntryCleanup::DirectoryRemoved, events, effects);
     effects.push(DirEffect::EnterAbsentState { dir: self.id, gone });
     if self.scan.is_initial() && self.scan.is_scanning() {
       return None;
@@ -472,7 +478,12 @@ impl DirNode {
   ) {
     self.exists = false;
     self.removals += 1;
-    self.clear_entries_on_removal(mode.is_initial(), events, effects);
+    let cleanup = match (mode, gone) {
+      (ScanMode::Initial, _) => EntryCleanup::InitialScan,
+      (ScanMode::Incremental, true) => EntryCleanup::DirectoryRemoved,
+      (ScanMode::Incremental, false) => EntryCleanup::DirectoryUnreadable,
+    };
+    self.clear_entries(cleanup, events, effects);
     self.scan.mark_scan_finished();
     if mode.is_initial() {
       self.scan.clear_pending_missing_checks();
@@ -507,19 +518,22 @@ impl DirNode {
     }
   }
 
-  fn clear_entries_on_removal(
+  fn clear_entries(
     &mut self,
-    initial: bool,
+    cleanup: EntryCleanup,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) {
+    let initial = matches!(cleanup, EntryCleanup::InitialScan);
+    // The parent still sees an unreadable directory, so only its lost entries invalidate the context.
+    let notify_context = matches!(cleanup, EntryCleanup::DirectoryUnreadable);
     let dirs: Vec<_> = self.directories.keys().cloned().collect();
     for dir in dirs {
-      self.remove_subdir_entry(&dir, initial, false, events, effects);
+      self.remove_subdir_entry(&dir, initial, notify_context, events, effects);
     }
     let files: Vec<_> = self.files.keys().cloned().collect();
     for file in files {
-      self.remove_file_entry(&file, initial, false, events, effects);
+      self.remove_file_entry(&file, initial, notify_context, events, effects);
     }
     for (_, binding) in self.symlink_file_targets.drain() {
       if let FileLinkTarget::Watched { sub, .. } = binding.target {
