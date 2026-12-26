@@ -11,6 +11,7 @@ anymap                 = { workspace = true }
 arrayvec               = { workspace = true }
 async-trait            = { workspace = true }
 bitflags               = { workspace = true }
+compact_str            = { workspace = true }
 cow-utils              = { workspace = true }
 either                 = { workspace = true }
 fast-glob              = { workspace = true }

@@ -55,7 +55,7 @@ pub fn eval_member_expression_with_info<'parser>(
       .or_else(|| {
         let mut evaluated = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
         evaluated.set_identifier(
-          info.name.into(),
+          info.name.as_str().into(),
           info.root_info,
           Some((info.members, info.members_optionals, info.member_ranges)),
         );
