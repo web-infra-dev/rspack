@@ -4603,6 +4603,7 @@ dependencies = [
 name = "rspack_napi"
 version = "0.104.0-rc.0"
 dependencies = [
+ "futures",
  "napi",
  "oneshot",
  "rspack-allocative",
