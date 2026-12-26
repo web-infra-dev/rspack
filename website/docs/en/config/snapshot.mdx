@@ -1,0 +1,84 @@
+---
+description: 'Configure which files Rspack skips and which dependencies it checks by package name and version when validating snapshots.'
+---
+
+import { ApiMeta } from '@components/ApiMeta';
+
+# Snapshot
+
+<ApiMeta addedVersion="2.4.0" />
+
+- **Type:** `SnapshotOptions`
+- **Default:** `{ immutablePaths: [], managedPaths: [/[\\/]node_modules[\\/][^.]/], unmanagedPaths: [] }`
+
+The top-level `snapshot` option controls how Rspack detects file changes in different paths.
+
+Rspack commonly uses snapshots to validate the [persistent cache](/config/cache#persistent-cache). Before reusing cached results, Rspack checks whether dependencies have changed since it took the snapshot.
+
+If you edit files in `node_modules/my-linked-package`, add the package path to `unmanagedPaths`. Rspack can then detect your edits even if the package version stays the same.
+
+```js filename="rspack.config.mjs"
+export default {
+  cache: {
+    type: 'persistent',
+  },
+  snapshot: {
+    unmanagedPaths: [/[\\/]node_modules[\\/]my-linked-package[\\/]/],
+  },
+};
+```
+
+## snapshot.immutablePaths
+
+- **Type:** `(RegExp | string)[]`
+- **Default:** `[]`
+
+Rspack skips files that match these paths when it validates a snapshot. Use this option only for files that never change once written.
+
+If Yarn gives each archive a new filename when its contents change, you can add the local cache directory `.yarn/cache` to `immutablePaths`.
+
+```js filename="rspack.config.mjs"
+import { join } from 'node:path';
+
+export default {
+  snapshot: {
+    immutablePaths: [join(import.meta.dirname, '.yarn/cache/')],
+  },
+};
+```
+
+## snapshot.managedPaths
+
+- **Type:** `(RegExp | string)[]`
+- **Default:** `[/[\\/]node_modules[\\/][^.]/]`
+
+Use `managedPaths` for packages you update only through a package manager.
+
+For example, Rspack reads `node_modules/lodash/package.json`. If the package name and version match the snapshot, Rspack treats `lodash` as unchanged and skips individual file checks.
+
+The default pattern uses `[^.]` to exclude directories under `node_modules` whose names start with a dot, such as `.bin` and `.cache`. The pattern below excludes only files under `.cache` and still matches files under `.bin`.
+
+```js filename="rspack.config.mjs"
+export default {
+  snapshot: {
+    managedPaths: [/[\\/]node_modules[\\/](?!\.cache[\\/])/],
+  },
+};
+```
+
+## snapshot.unmanagedPaths
+
+- **Type:** `(RegExp | string)[]`
+- **Default:** `[]`
+
+Use `unmanagedPaths` to exclude paths from [`snapshot.managedPaths`](#snapshotmanagedpaths). Depending on the snapshot strategy, Rspack checks file timestamps, content hashes, or both.
+
+If you patch `lodash` with your package manager, the package version may stay the same. Add `node_modules/lodash` to `unmanagedPaths` so Rspack detects changes to the patched files.
+
+```js filename="rspack.config.mjs"
+export default {
+  snapshot: {
+    unmanagedPaths: [/[\\/]node_modules[\\/]lodash[\\/]/],
+  },
+};
+```

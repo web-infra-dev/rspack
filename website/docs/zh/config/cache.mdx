@@ -34,6 +34,7 @@ type CacheOptions =
       maxVersions?: number;
       portable?: boolean;
       readonly?: boolean;
+      /** @deprecated 请改用顶层的 snapshot 配置。 */
       snapshot?: SnapshotOptions;
       storage?: {
         type: 'filesystem';
@@ -252,75 +253,11 @@ export default {
 
 ### snapshot
 
+<ApiMeta stability={Stability.Deprecated} />
+
 - **类型：** `SnapshotOptions`
-- **默认值：** `{ immutablePaths: [], managedPaths: [/[\\/]node_modules[\\/][^.]/], unmanagedPaths: [] }`
 
-配置持久化缓存的快照策略，用于判断自上次构建以来哪些依赖发生了变化。
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      managedPaths: [/[\\/]node_modules[\\/]/],
-    },
-  },
-};
-```
-
-#### snapshot.immutablePaths
-
-- **类型：** `(RegExp | string)[]`
-- **默认值：** `[]`
-
-不可变路径数组。从持久化缓存恢复时，Rspack 会将匹配的路径视为未变化，并且不会重新检查其内容。适用于写入后保证不再变化的内容寻址路径。
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      immutablePaths: [/[\\/]\.yarn[\\/]cache[\\/]/],
-    },
-  },
-};
-```
-
-#### snapshot.managedPaths
-
-- **类型：** `(RegExp | string)[]`
-- **默认值：** `[/[\\/]node_modules[\\/][^.]/]`
-
-包管理器管理的路径数组。从持久化缓存恢复时，Rspack 会通过对应 `package.json` 中的 `version` 字段判断包是否发生变化，而不是对文件内容进行哈希。这可以加速对仅通过包管理器更新的依赖包的缓存校验。
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      managedPaths: [/[\\/]node_modules[\\/]/],
-    },
-  },
-};
-```
-
-#### snapshot.unmanagedPaths
-
-- **类型：** `(RegExp | string)[]`
-- **默认值：** `[]`
-
-指定 [`cache.snapshot.managedPaths`](#snapshotmanagedpaths) 中不应被视为包管理器管理的路径。这些路径下的文件会回退到基于内容哈希的缓存校验。
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      unmanagedPaths: [/[\\/]node_modules[\\/]my-linked-package[\\/]/],
-    },
-  },
-};
-```
+请将 `cache.snapshot` 移至顶层 [`snapshot`](/config/snapshot)。如果两处都配置了同一字段，顶层配置优先。
 
 ### storage
 
