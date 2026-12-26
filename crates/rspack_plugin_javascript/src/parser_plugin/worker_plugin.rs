@@ -8,7 +8,11 @@ use rspack_core::{
 use rspack_error::Severity;
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_macros::AstObject;
-use rspack_util::{SpanExt, identifier::make_paths_relative, swc::AstSubRangeExt};
+use rspack_util::{
+  SpanExt,
+  identifier::{push_absolute_to_request, split_resource},
+  swc::AstSubRangeExt,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use swc_next_ecma_ast::{
   Argument, ArgumentData, CallExpression, GetSpan, NewExpression, Span, SubRange,
@@ -128,6 +132,31 @@ fn parse_new_worker_options_from_comments(
   }
 }
 
+/// Makes the file path of each identifier segment relative to the context.
+/// A query or a fragment is not a path, so it is kept as written.
+fn make_file_paths_relative(context: &str, identifier: &str) -> String {
+  let mut result = String::with_capacity(identifier.len());
+  for segment in identifier.split_inclusive(['|', '!']) {
+    let (segment, delimiter) = match segment.strip_suffix(['|', '!']) {
+      Some(rest) => (rest, &segment[rest.len()..]),
+      None => (segment, ""),
+    };
+    let (path, query, fragment) = split_resource(segment);
+    push_absolute_to_request(context, path, &mut result);
+    result.push_str(query.unwrap_or_default());
+    result.push_str(fragment.unwrap_or_default());
+    result.push_str(delimiter);
+  }
+  result
+}
+
+/// Writes a field with its byte length first, so two fields that sit side by
+/// side cannot be read as one.
+fn hash_field(hasher: &mut RspackHasher, bytes: &[u8]) {
+  hasher.write(&(bytes.len() as u64).to_le_bytes());
+  hasher.write(bytes);
+}
+
 fn add_dependencies(
   parser: &mut JavascriptParser,
   span: Span,
@@ -147,8 +176,10 @@ fn add_dependencies(
   let identifier = layer
     .and_then(|layer| identifier.strip_suffix(layer.as_str())?.strip_suffix('|'))
     .unwrap_or(identifier);
-  make_paths_relative(parser.compiler_options.context.as_str(), identifier).hash(&mut hasher);
-  layer.hash(&mut hasher);
+  let identifier = make_file_paths_relative(parser.compiler_options.context.as_str(), identifier);
+  hash_field(&mut hasher, identifier.as_bytes());
+  hasher.write(&[u8::from(layer.is_some())]);
+  hash_field(&mut hasher, layer.map_or(&[], |layer| layer.as_bytes()));
   parser.worker_index.hash(&mut hasher);
   parser.worker_index += 1;
   let digest = hasher.digest(&output_options.hash_digest);
