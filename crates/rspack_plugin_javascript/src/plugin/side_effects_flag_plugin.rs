@@ -228,8 +228,10 @@ async fn nmf_module<'a>(
     };
     (&owning.side_effects, owning.package_root.as_path())
   };
-  let relative_path = resource_path.relative(package_path);
-  let has_side_effects = get_side_effects_from_package_json(side_effects, relative_path.as_path());
+  let has_side_effects = side_effects.as_bool().unwrap_or_else(|| {
+    let relative_path = resource_path.relative(package_path);
+    get_side_effects_from_package_json(side_effects, relative_path.as_path())
+  });
 
   module.set_factory_meta(FactoryMeta {
     side_effect_free: Some(!has_side_effects),
