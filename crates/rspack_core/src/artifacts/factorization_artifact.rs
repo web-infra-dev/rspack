@@ -27,11 +27,16 @@ impl FactorizeInfo {
       !related_dep_ids.is_empty(),
       "factorization should contain at least one dependency"
     );
+    let collect = |paths: InternedPathSet| {
+      let mut items = Vec::with_capacity(paths.len());
+      items.extend(paths);
+      InternedPathList::from_vec(items)
+    };
     Self {
       related_dep_ids,
-      file_dependencies: file_dependencies.into_iter().collect(),
-      context_dependencies: context_dependencies.into_iter().collect(),
-      missing_dependencies: missing_dependencies.into_iter().collect(),
+      file_dependencies: collect(file_dependencies),
+      context_dependencies: collect(context_dependencies),
+      missing_dependencies: collect(missing_dependencies),
       diagnostics,
     }
   }
