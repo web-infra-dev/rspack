@@ -88,7 +88,7 @@ impl DependencyTemplate for ESMAcceptDependencyTemplate {
         let (mut stmts, default_interop) = runtime_template.import_statement(
           *module,
           compilation,
-          id,
+          module_graph.get_module_by_dependency_id(id),
           &binding.import_var,
           module_dependency.request(),
           binding.phase,

@@ -179,7 +179,7 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
   let (import_content, default_interop) = runtime_template.import_statement(
     *module,
     compilation,
-    module_dependency.id(),
+    target_module,
     &import_var,
     module_dependency.request(),
     phase,
