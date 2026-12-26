@@ -293,6 +293,19 @@ fn merge_other<T: Clone>(first: Entry<T>, second: Entry<T>) -> Entry<T> {
   merge_entry(first, second, ValueType::Other, |_| false, |_, b| b)
 }
 
+// Shared by all fields. An occupied hashlink entry must keep its position.
+#[inline(never)]
+fn ensure_category(
+  by_dependency: &mut FxLinkedHashMap<DependencyCategoryStr, Resolve>,
+  key: &DependencyCategoryStr,
+) {
+  if let hashlink::linked_hash_map::RawEntryMut::Vacant(entry) =
+    by_dependency.raw_entry_mut().from_key(key)
+  {
+    entry.insert(key.clone(), Resolve::default());
+  }
+}
+
 fn _merge_resolve(mut first: Resolve, mut second: Resolve) -> Resolve {
   // The package map is not merged by dependency category, like `pnp`.
   let package_map = second.package_map.take().or(first.package_map.take());
@@ -336,9 +349,7 @@ fn _merge_resolve(mut first: Resolve, mut second: Resolve) -> Resolve {
     ($ident: ident) => {
       if let Some(by_values) = &result_entry.$ident.by_values {
         for key in by_values.keys() {
-          if !by_dependency.contains_key(key) {
-            by_dependency.insert(key.clone(), Resolve::default());
-          }
+          ensure_category(&mut by_dependency, key);
         }
       }
     };
