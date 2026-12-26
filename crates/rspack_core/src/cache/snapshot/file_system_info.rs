@@ -8,7 +8,9 @@ use rspack_error::Result;
 use rspack_fs::{Error as FsError, FileMetadata, ReadableFileSystem};
 use rspack_hash::{HashDigest, HashFunction, RspackHashDigest, RspackHasher};
 use rspack_parallel::TryFutureConsumer;
-use rspack_paths::{InternedPath, InternedPathDashMap, InternedPathMap, InternedPathSet};
+use rspack_paths::{
+  InternedPath, InternedPathDashMap, InternedPathMap, InternedPathSet, Utf8PathExt,
+};
 use rspack_util::{node_path::NodePath, time::mtime_accuracy};
 
 use super::{
@@ -794,7 +796,7 @@ impl FileSystemInfo {
 
     let mut safe_time = 0;
     for child in children {
-      let child_path = InternedPath::from(path.join(child));
+      let child_path = InternedPath::from(path.join_child(&child));
       let child_value = match self.check_managed(&child_path) {
         PathClassification::Immutable => None,
         PathClassification::Managed => {
