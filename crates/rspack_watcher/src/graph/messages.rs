@@ -8,16 +8,13 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{
   rebind::CachedHopState,
-  types::{DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets, ScanOutcome},
+  types::{DirId, EntryStatOutcome, LiveStatFlags, LogicalKind, ResolvedTargets},
 };
 use crate::{
   EventAggregateHandler, EventHandler, FsEventKind, TimeInfoEntries,
   event_source::OsEvent,
   paths::LogicalPath,
-  scan::{
-    ScanMode,
-    pipeline::{EntryStatCompleted, ScanCompleted},
-  },
+  scan::pipeline::{EntryStatCompleted, ScanCompleted},
 };
 
 #[derive(Clone)]
@@ -198,17 +195,6 @@ impl From<(DirId, InternedPath, EntryStatOutcome, LiveStatFlags)> for EntryStatC
       entry_path: value.1,
       flags: value.3,
       outcome: value.2,
-    }
-  }
-}
-
-impl From<(DirId, u64, ScanMode, ScanOutcome)> for ScanCompleted {
-  fn from(value: (DirId, u64, ScanMode, ScanOutcome)) -> Self {
-    Self {
-      dir_id: value.0,
-      scan_id: value.1,
-      mode: value.2,
-      outcome: value.3,
     }
   }
 }

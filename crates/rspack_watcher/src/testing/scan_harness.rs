@@ -258,40 +258,19 @@ impl ScanHarness {
       let Some(&dir_id) = guard.engine.dir_by_path.get(&norm) else {
         return (Vec::new(), Vec::new());
       };
-      let req = if let Some(pos) = guard
+      if let Some(pos) = guard
         .pending_scans
         .iter()
         .position(|item| item.dir_id == dir_id)
       {
-        let mut req = guard
-          .pending_scans
-          .remove(pos)
-          .expect("validated queue index");
-        let dw = &mut guard.engine.dirs[dir_id];
-        dw.scan.cancel();
-        req.scan_id = dw.scan.begin();
-        req.mode = mode;
-        req.nested_watching = dw.nested_watching;
-        req.watched_entries = dw.watched_entry_paths();
-        req.real_chain = dw.real_chain.clone();
-        req
-      } else {
-        let dw = &mut guard.engine.dirs[dir_id];
-        if dw.scan.is_scanning() {
-          dw.scan.request_again(mode);
-          return (Vec::new(), Vec::new());
-        }
-        let scan_id = dw.scan.begin();
-        ScanRequest {
-          dir_id,
-          dir_path: dw.path.clone(),
-          scan_id,
-          mode,
-          nested_watching: dw.nested_watching,
-          watched_entries: dw.watched_entry_paths(),
-          real_chain: dw.real_chain.clone(),
-        }
-      };
+        guard.pending_scans.remove(pos);
+        guard.engine.dirs[dir_id].scan.cancel();
+      } else if guard.engine.dirs[dir_id].scan.is_scanning() {
+        guard.engine.dirs[dir_id].scan.request_again(mode);
+        return (Vec::new(), Vec::new());
+      }
+      let scan_id = guard.engine.dirs[dir_id].scan.begin();
+      let req = guard.engine.dirs[dir_id].scan_request(scan_id, mode, &guard.engine.subs);
       (
         req,
         Arc::clone(&guard.engine.ignored),
@@ -390,15 +369,11 @@ impl ScanHarness {
         } else {
           let dw = &mut guard.engine.dirs[dir_id];
           let scan_id = dw.scan.begin();
-          work_queue.push_back(ScanRequest {
-            dir_id,
-            dir_path: dw.path.clone(),
+          work_queue.push_back(guard.engine.dirs[dir_id].scan_request(
             scan_id,
-            mode: ScanMode::from_initial(initial),
-            nested_watching: dw.nested_watching,
-            watched_entries: dw.watched_entry_paths(),
-            real_chain: dw.real_chain.clone(),
-          });
+            ScanMode::from_initial(initial),
+            &guard.engine.subs,
+          ));
         }
       }
       (
