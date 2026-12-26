@@ -498,12 +498,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
         PropertyKeyValue::IdentifierName(identifier) => {
           !Self::preserve_property(import_meta, Some(ast.get_utf8(identifier.name(ast))))
         }
-        PropertyKeyValue::StringLiteral(string) if member_expr.computed(ast) => {
-          !Self::preserve_property(
-            import_meta,
-            Some(ast.get_wtf8(string.value(ast)).to_string_lossy().as_ref()),
-          )
-        }
+        PropertyKeyValue::StringLiteral(string) if member_expr.computed(ast) => ast
+          .get_wtf8(string.value(ast))
+          .as_str()
+          .is_some_and(|property| !Self::preserve_property(import_meta, Some(property))),
         _ if member_expr.computed(ast) => {
           member_property_key_to_atom(ast, member_expr.property(ast))
             .is_some_and(|property| !Self::preserve_property(import_meta, Some(property.as_ref())))

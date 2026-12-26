@@ -19,7 +19,9 @@ fn eval_property_key<'parser>(
   let mut evaluated = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
   match classify_property_key(ast, key) {
     PropertyKeyValue::StringLiteral(string) => {
-      evaluated.set_string(ast.get_wtf8(string.value(ast)).to_string_lossy());
+      if let Some(value) = ast.get_wtf8(string.value(ast)).as_str() {
+        evaluated.set_string(value);
+      }
     }
     PropertyKeyValue::NumericLiteral(number) => evaluated.set_number(number.value(ast)),
     PropertyKeyValue::BigIntLiteral(bigint) => {

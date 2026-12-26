@@ -72,13 +72,14 @@ pub trait TagInfoData: Clone + Sized + 'static {
   fn downcast_mut(any: &mut dyn anymap::CloneAny) -> &mut Self;
 }
 
-fn atom_from_wtf8(value: &swc_next_allocator::wtf8::Wtf8) -> Atom {
-  Atom::from(value.to_string_lossy().as_ref())
+fn atom_from_wtf8(value: &swc_next_allocator::wtf8::Wtf8) -> Option<Atom> {
+  // Leave lone surrogates to JavaScript: a UTF-8 Atom cannot represent them.
+  value.as_str().map(Atom::from)
 }
 
 pub(crate) fn member_property_to_atom(ast: &Ast<'_>, expr: Expr) -> Option<Atom> {
   Some(match ast.expr_data(expr) {
-    ExprData::StringLiteral(node) => atom_from_wtf8(ast.get_wtf8(node.value(ast))),
+    ExprData::StringLiteral(node) => atom_from_wtf8(ast.get_wtf8(node.value(ast)))?,
     ExprData::BooleanLiteral(node) => Atom::from(if node.value(ast) { "true" } else { "false" }),
     ExprData::NullLiteral(_) => Atom::from("null"),
     ExprData::NumericLiteral(node) => {
@@ -103,7 +104,7 @@ pub(crate) fn member_property_to_atom(ast: &Ast<'_>, expr: Expr) -> Option<Atom>
       if quasi.is_cooked_undefined(ast) {
         Atom::from(ast.get_utf8(quasi.raw(ast)))
       } else {
-        atom_from_wtf8(ast.get_wtf8(quasi.cooked(ast)))
+        atom_from_wtf8(ast.get_wtf8(quasi.cooked(ast)))?
       }
     }
     _ => return None,
@@ -128,14 +129,18 @@ fn member_property_key_data_to_atom(ast: &Ast<'_>, key: PropertyKeyData) -> Opti
 fn member_property_key_data_can_be_atom(ast: &Ast<'_>, key: PropertyKeyData) -> bool {
   match key {
     PropertyKeyData::Expr(expr) => match ast.expr_data(expr) {
-      ExprData::StringLiteral(_)
-      | ExprData::BooleanLiteral(_)
+      ExprData::StringLiteral(node) => ast.get_wtf8(node.value(ast)).as_str().is_some(),
+      ExprData::BooleanLiteral(_)
       | ExprData::NullLiteral(_)
       | ExprData::NumericLiteral(_)
       | ExprData::BigIntLiteral(_)
       | ExprData::RegExpLiteral(_) => true,
       ExprData::TemplateLiteral(template) => {
-        template.expressions(ast).is_empty() && template.quasis(ast).len() == 1
+        template.expressions(ast).is_empty()
+          && template.quasis(ast).len() == 1
+          && ast.first(template.quasis(ast)).is_some_and(|quasi| {
+            quasi.is_cooked_undefined(ast) || ast.get_wtf8(quasi.cooked(ast)).as_str().is_some()
+          })
       }
       _ => false,
     },
