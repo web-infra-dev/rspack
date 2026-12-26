@@ -413,3 +413,70 @@ async fn rewatch_skips_cached_directory_replaced_by_an_ignored_symlink() {
     fs::remove_file(&child).expect("remove symlink");
   }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn late_context_scan_preserves_waiting_link_timestamp_after_unwatch() {
+  let (_temp, ctx) = fixture();
+  link_outside(&ctx, &["a", "b"]);
+  let keep = ctx.join("keep.js");
+  write_with_mtime(&keep, "keep", SystemTime::now());
+  let marker = ctx.join("pause");
+  let (ignored, entered, gate) = pause_once_on(marker.clone());
+  let harness = ScanHarness::new(ignored, true);
+  let context = intern(&ctx);
+  let delta = harness
+    .update(
+      (vec![intern(&keep)], vec![]),
+      (vec![context.clone()], vec![]),
+      Default::default(),
+      SystemTime::now(),
+    )
+    .await
+    .expect("watch context and file");
+  harness
+    .scan_directory_tree(delta.dirs_to_scan, true, None)
+    .await;
+  let (files, dirs) = harness.collect_time_info_entries();
+  let a = ctx.join("a");
+  let b = ctx.join("b");
+  let (owner, waiter) = if find_entry(&dirs, &a).is_some() {
+    (&a, &b)
+  } else {
+    (&b, &a)
+  };
+  let Some(TimeInfoEntry::Entry { timestamp, .. }) = find_entry(&files, waiter) else {
+    panic!("missing waiting link timestamp: {files:?}");
+  };
+
+  write_with_mtime(&marker, "", SystemTime::now());
+  let unwatch = async {
+    tokio::time::timeout(Duration::from_secs(5), entered.wait())
+      .await
+      .expect("rescan reached marker");
+    harness
+      .update(
+        Default::default(),
+        (vec![], vec![context.clone()]),
+        Default::default(),
+        SystemTime::now(),
+      )
+      .await
+      .expect("retain only the file watch");
+    gate.release();
+  };
+  tokio::join!(harness.scan_directory(&context, false), unwatch);
+
+  let (files, _) = harness.collect_time_info_entries();
+  assert!(
+    matches!(
+      find_entry(&files, waiter),
+      Some(TimeInfoEntry::Entry { timestamp: after, .. }) if after == timestamp
+    ),
+    "{files:?}"
+  );
+  assert_eq!(
+    find_entry(&files, owner),
+    Some(&TimeInfoEntry::ExistenceOnlyTimeEntry)
+  );
+}

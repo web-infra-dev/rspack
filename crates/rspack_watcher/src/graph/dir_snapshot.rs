@@ -130,9 +130,6 @@ impl DirNode {
       return SubdirSync::Skipped;
     }
     if let Some(existing) = self.directories.get(&norm).cloned() {
-      if existing.is_known_symlink() {
-        self.clear_file(&norm, |rec| rec.time = None);
-      }
       return self.sync_existing_subdir(existing, &norm, mtime, real_path, events, effects);
     }
     if self.files.get(&norm).is_some_and(|r| r.time.is_some()) {
@@ -234,14 +231,15 @@ impl DirNode {
               entry_path: norm.clone(),
             });
           }
-        } else if previous.is_known_symlink()
-          && let Some(scope) = self.scope
-        {
-          effects.push(DirEffect::ForgetWaitingSymlink {
-            scope,
-            dir: self.id,
-            entry_path: Some(norm.clone()),
-          });
+        } else if previous.is_known_symlink() {
+          self.clear_file(norm, |rec| rec.time = None);
+          if let Some(scope) = self.scope {
+            effects.push(DirEffect::ForgetWaitingSymlink {
+              scope,
+              dir: self.id,
+              entry_path: Some(norm.clone()),
+            });
+          }
         }
         self.directories.insert(
           norm.clone(),
