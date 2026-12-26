@@ -1516,14 +1516,14 @@ impl ModuleCodeTemplate {
     request: &str,
     import_var: &str,
     export_name: &[Atom],
-    id: &DependencyId,
+    target_module: Option<&crate::ModuleRef>,
     is_call: bool,
     call_context: bool,
     asi_safe: Option<bool>,
     phase: ImportPhase,
   ) -> String {
     let mg = compilation.get_module_graph();
-    let Some(target_module) = mg.get_module_by_dependency_id(id) else {
+    let Some(target_module) = target_module else {
       return self.missing_module(request);
     };
 
