@@ -107,10 +107,12 @@ struct CycleGraph {
 
 impl CycleGraph {
   fn build(module_graph: &ModuleGraph, sort_modules: bool) -> Self {
-    let mut modules = module_graph
-      .modules()
-      .filter_map(|(&id, module)| module.build_result().source.is_some().then_some(id))
-      .collect::<Vec<_>>();
+    let mut modules = Vec::with_capacity(module_graph.modules_len());
+    modules.extend(
+      module_graph
+        .modules()
+        .filter_map(|(&id, module)| module.build_result().source.is_some().then_some(id)),
+    );
     if sort_modules {
       modules.sort_unstable();
     }
