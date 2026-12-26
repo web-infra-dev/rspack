@@ -71,9 +71,7 @@ impl Assets {
       },
       AssetsBackend::Worker { module, identifier } => {
         let Some(module) = module.upgrade() else {
-          return Err(napi::Error::from_reason(format!(
-            "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
-          )));
+          return Err(ModuleHandle::module_removed_error(identifier));
         };
         module.with_local_ref(|module| {
           let assets = module.build_info().assets.read();
@@ -139,10 +137,7 @@ impl KnownBuildInfo {
       return module.with_local_ref(f);
     }
     if self.worker {
-      return Err(napi::Error::from_reason(format!(
-        "Unable to access module with id = {} now. The module have been removed on the Rust side.",
-        self.identifier
-      )));
+      return Err(ModuleHandle::module_removed_error(&self.identifier));
     }
     ModuleHandle::with_module_by_id(self.compiler_id, &self.identifier, |_, module| f(module))
   }
@@ -300,10 +295,9 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
           let _borrow_scope = unsafe { napi::bindgen_prelude::NativeBorrowScope::new() };
           let wrapped_value = unsafe { KnownBuildInfo::from_napi_mut_ref(env.raw(), this.raw())? };
           if wrapped_value.worker {
-            return Err(napi::Error::from_reason(format!(
-              "Unable to access module with id = {} now. The module have been removed on the Rust side.",
-              wrapped_value.identifier
-            )));
+            return Err(ModuleHandle::module_removed_error(
+              &wrapped_value.identifier,
+            ));
           }
           wrapped_value.with_ref(|module| Ok(module.build_info().assets.reflector()))?
         };

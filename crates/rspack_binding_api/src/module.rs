@@ -354,10 +354,11 @@ impl ModuleHandle {
     unsafe { module_bridge::unwrap(env, value) }
   }
 
-  fn module_removed_error(&self) -> napi::Error {
+  #[cold]
+  #[inline(never)]
+  pub(crate) fn module_removed_error(identifier: &ModuleIdentifier) -> napi::Error {
     napi::Error::from_reason(format!(
-      "Unable to access module with id = {} now. The module have been removed on the Rust side.",
-      self.identifier
+      "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
     ))
   }
 
@@ -383,9 +384,7 @@ impl ModuleHandle {
           if let Some(module) = compilation.module_by_identifier(identifier) {
             f(compilation, module.as_ref())
           } else {
-            Err(napi::Error::from_reason(format!(
-              "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
-            )))
+            Err(Self::module_removed_error(identifier))
           }
         })
       })
@@ -423,7 +422,7 @@ impl ModuleHandle {
         // SAFETY: The caller keeps the module alive until the JS invocation has finished.
         f(compilation, unsafe { pointer.ptr.as_ref() })
       } else {
-        Err(self.module_removed_error())
+        Err(Self::module_removed_error(&self.identifier))
       }
     })
   }
@@ -434,7 +433,7 @@ impl ModuleHandle {
   ) -> napi::Result<R> {
     if self.worker {
       let Some(pointer) = self.pointer.get() else {
-        return Err(self.module_removed_error());
+        return Err(Self::module_removed_error(&self.identifier));
       };
       // SAFETY: The worker loader task owns the module exclusively until it
       // finishes and revokes direct access.

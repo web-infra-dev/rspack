@@ -23,6 +23,15 @@ pub struct Chunk {
 }
 
 impl Chunk {
+  #[cold]
+  #[inline(never)]
+  fn removed_error(&self) -> napi::Error {
+    napi::Error::from_reason(format!(
+      "Unable to access chunk with id = {:?} now. The chunk have been removed on the Rust side.",
+      self.chunk_ukey
+    ))
+  }
+
   fn with_compilation<R>(
     &self,
     f: impl FnOnce(&Compilation) -> napi::Result<R>,
@@ -42,10 +51,7 @@ impl Chunk {
       {
         f(compilation, chunk)
       } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access chunk with id = {:?} now. The chunk have been removed on the Rust side.",
-          self.chunk_ukey
-        )))
+        Err(self.removed_error())
       }
     })
   }
