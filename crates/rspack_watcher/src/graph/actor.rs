@@ -9,7 +9,7 @@ use super::{
   engine::WatcherEngine,
   messages::{EngineMsg, WeakEngineTx},
   time_info::collect_time_info_draft,
-  types::{DirId, ScanOutcome},
+  types::{DirId, EntryStatOutcome, ScanOutcome},
 };
 use crate::{
   FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
@@ -528,13 +528,9 @@ fn handle_entry_stat_completed(
   let is_missing = completed.outcome.is_missing();
   let is_present_dir = completed.outcome.is_present_dir();
   if completed.flags.explicit_remove
-    && !is_missing
-    && engine
-      .dirs
-      .values()
-      .any(|dw| dw.exists && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path())))
+    && matches!(completed.outcome, EntryStatOutcome::Present(_))
+    && engine.prepare_directory_replacement(dir_id, &norm)
   {
-    engine.sweep_existing_subtree(&norm, false);
     if let Some(dw) = engine.dirs.get_mut(dir_id) {
       dw.set_missing(&completed.entry_path, false, &mut events, &mut effects);
     }

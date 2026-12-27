@@ -596,3 +596,112 @@ async fn dir_replaced_by_aged_dir_with_parent_dir_watched_ends_with_change() {
 
   watcher.close().await.expect("close watcher");
 }
+
+#[tokio::test]
+async fn a_replacement_keeps_the_removal_seen_before_the_parent_stat() {
+  use std::sync::atomic::{AtomicBool, Ordering};
+
+  use notify::{
+    Event, EventKind,
+    event::{CreateKind, DataChange, ModifyKind, RemoveKind},
+  };
+  use rspack_watcher::{
+    FsEventKind::{Change, Create, Remove},
+    testing::DirectoryAnalyzer,
+  };
+
+  let temp = tempfile::tempdir().expect("create fixture");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("resolve fixture")
+    .assert_utf8();
+  let parent = intern(root.join("parent"));
+  let child = intern(parent.join("child"));
+  let stage = intern(root.join("stage"));
+  fs::create_dir_all(&child).expect("create child");
+  fs::create_dir(&stage).expect("create replacement");
+  let old = SystemTime::now() - Duration::from_secs(60);
+  accuracy::set_modified(&stage, old);
+
+  let armed = Arc::new(AtomicBool::new(false));
+  let release = Arc::new(Notify::new());
+  let ignored = FsWatcherIgnored::Function(Arc::new({
+    let armed = Arc::clone(&armed);
+    let release = Arc::clone(&release);
+    let child = child.clone();
+    move |path| {
+      let pause = path == child.as_str() && armed.swap(false, Ordering::SeqCst);
+      let release = Arc::clone(&release);
+      Box::pin(async move {
+        if pause {
+          release.notified().await;
+        }
+        false
+      })
+    }
+  }));
+  let mut analyzer = DirectoryAnalyzer::with_options(ignored, false);
+  analyzer
+    .register_and_scan_context(parent.clone(), SystemTime::now())
+    .await
+    .expect("scan parent");
+  analyzer
+    .update(
+      (vec![child.clone()], vec![]),
+      Default::default(),
+      Default::default(),
+    )
+    .await
+    .expect("watch child as an entry");
+  let event = |kind| Event::new(kind).add_path(child.as_std_path().to_owned());
+  let watching_child = |a: &DirectoryAnalyzer| a.analyze().iter().any(|(path, _)| path == &child);
+  assert!(watching_child(&analyzer));
+
+  // Establish a reported mtime before replacing the directory with the same mtime.
+  accuracy::set_modified(&child, old);
+  analyzer.on_native_event(event(EventKind::Modify(ModifyKind::Data(DataChange::Any))));
+  let initial = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("report child mtime");
+  assert!(initial.dependencies.contains(&(child.clone(), Change)));
+
+  armed.store(true, Ordering::SeqCst);
+  fs::remove_dir(&child).expect("remove child");
+  analyzer.on_native_event(event(EventKind::Remove(RemoveKind::Folder)));
+  wait_until(
+    || !watching_child(&analyzer),
+    "child observes removal while the parent is checking it",
+  )
+  .await;
+  fs::rename(&stage, &child).expect("replace child before parent stat");
+  release.notify_one();
+
+  // The analyzer processes the marker after the outstanding entry stat.
+  let marker = parent.join("marker.js");
+  fs::write(&marker, "").expect("write marker");
+  analyzer.on_native_event(
+    Event::new(EventKind::Create(CreateKind::File)).add_path(marker.as_std_path().to_owned()),
+  );
+  let mut raw = Vec::new();
+  let mut dependencies = Vec::new();
+  let mut context_removals = Vec::new();
+  tokio::time::timeout(Duration::from_secs(5), async {
+    loop {
+      let batch = analyzer.next_event_batch().await;
+      if batch.raw == [(intern(&marker), Create)] {
+        break;
+      }
+      raw.extend(batch.raw);
+      context_removals.extend(batch.context_removal);
+      dependencies.extend(batch.dependencies);
+    }
+  })
+  .await
+  .expect("receive marker after replacement");
+  assert_eq!(raw, [(child.clone(), Remove), (child.clone(), Create)]);
+  assert_eq!(context_removals, std::slice::from_ref(&child));
+  assert!(dependencies.contains(&(child.clone(), Create)));
+  assert!(dependencies.contains(&(parent, Change)));
+  assert!(watching_child(&analyzer));
+}

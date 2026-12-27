@@ -332,7 +332,26 @@ impl WatcherEngine {
     self.sweep_existing_subtree(&top_missing, true);
   }
 
-  pub(crate) fn sweep_existing_subtree(&mut self, root: &InternedPath, gone: bool) {
+  pub(super) fn prepare_directory_replacement(
+    &mut self,
+    parent: DirId,
+    path: &InternedPath,
+  ) -> bool {
+    if self.sweep_existing_subtree(path, false) {
+      return true;
+    }
+    // The child saw the gap before the parent's stat finished. A context change
+    // alone cannot invalidate a separate subscription to the old entry.
+    let owner = &self.dirs[parent];
+    owner.directories.contains_key(path)
+      && owner.has_entry_removal_sub(path, &self.subs)
+      && self
+        .dir_by_path
+        .get(path)
+        .is_some_and(|&child| self.parent_to_recheck(child) == Some(parent))
+  }
+
+  fn sweep_existing_subtree(&mut self, root: &InternedPath, gone: bool) -> bool {
     let mut targets: Vec<(usize, DirId)> = self
       .dirs
       .iter()
@@ -341,6 +360,9 @@ impl WatcherEngine {
       })
       .map(|(id, dw)| (dw.path.as_str().len(), id))
       .collect();
+    if targets.is_empty() {
+      return false;
+    }
     targets.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     let mut close_stack = Vec::new();
@@ -358,6 +380,7 @@ impl WatcherEngine {
     while let Some(sub_id) = close_stack.pop() {
       self.close_sub(sub_id);
     }
+    true
   }
 
   pub(crate) fn attach_nested_child(
