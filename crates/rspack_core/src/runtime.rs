@@ -343,7 +343,7 @@ pub struct RuntimeSpecMap<T> {
   pub mode: RuntimeMode,
   pub map: RuntimeKeyMap<T>,
 
-  pub single_runtime: Option<RuntimeSpec>,
+  pub single_runtime: Option<RuntimeKey>,
   pub single_value: Option<T>,
 }
 
@@ -368,7 +368,7 @@ impl<T> RuntimeSpecMap<T> {
       RuntimeMode::Empty => None,
       RuntimeMode::SingleEntry => {
         if let Some(single_runtime) = self.single_runtime.as_ref()
-          && is_runtime_equal(single_runtime, runtime)
+          && single_runtime == get_runtime_key(runtime)
         {
           self.single_value.as_ref()
         } else {
@@ -384,7 +384,7 @@ impl<T> RuntimeSpecMap<T> {
       RuntimeMode::Empty => None,
       RuntimeMode::SingleEntry => {
         if let Some(single_runtime) = self.single_runtime.as_ref()
-          && is_runtime_equal(single_runtime, runtime)
+          && single_runtime == get_runtime_key(runtime)
         {
           self.single_value.as_mut()
         } else {
@@ -395,7 +395,7 @@ impl<T> RuntimeSpecMap<T> {
     }
   }
 
-  pub fn set(&mut self, runtime: RuntimeSpec, value: T) {
+  pub fn set(&mut self, runtime: RuntimeKey, value: T) {
     match self.mode {
       RuntimeMode::Empty => {
         self.mode = RuntimeMode::SingleEntry;
@@ -404,7 +404,7 @@ impl<T> RuntimeSpecMap<T> {
       }
       RuntimeMode::SingleEntry => {
         if let Some(single_runtime) = self.single_runtime.as_ref()
-          && is_runtime_equal(single_runtime, &runtime)
+          && single_runtime == &runtime
         {
           self.single_value = Some(value);
         } else {
@@ -419,14 +419,12 @@ impl<T> RuntimeSpecMap<T> {
             .take()
             .expect("Expected single value exists");
 
-          self
-            .map
-            .insert(get_runtime_key(&single_runtime).clone(), single_value);
-          self.map.insert(get_runtime_key(&runtime).clone(), value);
+          self.map.insert(single_runtime, single_value);
+          self.map.insert(runtime, value);
         }
       }
       RuntimeMode::Map => {
-        self.map.insert(get_runtime_key(&runtime).clone(), value);
+        self.map.insert(runtime, value);
       }
     }
   }

@@ -537,7 +537,9 @@ impl<T> RuntimeIdentifierCache<T> {
         let capacity = std::mem::take(&mut self.first_runtime_capacity);
         let mut map = IdentifierMap::with_capacity_and_hasher(capacity, Default::default());
         map.insert(module, value);
-        self.runtime_map.set(runtime.clone(), map);
+        self
+          .runtime_map
+          .set(rspack_core::get_runtime_key(runtime).clone(), map);
       }
     } else {
       self.no_runtime_map.insert(module, value);
