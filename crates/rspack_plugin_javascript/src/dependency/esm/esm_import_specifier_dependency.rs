@@ -379,6 +379,7 @@ impl Dependency for ESMImportSpecifierDependency {
 
     if let Some(diagnostic) = esm_import_dependency_get_linking_error(
       self,
+      module,
       self.get_ids(module_graph),
       module_graph,
       module_graph_cache,
