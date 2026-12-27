@@ -122,7 +122,9 @@ impl InnerGraphParserPlugin {
       .enumerate()
       .filter_map(|(index, symbol)| symbol.graph.is_some().then_some(index))
       .collect::<smallvec::SmallVec<[_; 8]>>();
-    let mut processed = vec![HashSet::default(); state.symbols.len()];
+    let mut processed = std::iter::repeat_with(HashSet::default)
+      .take(state.symbols.len())
+      .collect::<Vec<_>>();
     // Reuse a drained source set as the next propagation buffer.
     let mut new_set = HashSet::default();
 
