@@ -729,32 +729,23 @@ impl ModuleConcatenationPlugin {
       Some(importer) => Some(Arc::clone(&importer.chunks)),
       None => Some(Arc::new(chunk_graph.get_module_chunks(origin).clone())),
     };
+    let intersects_runtime = |origin, cache: Option<&NoRuntimeModuleCache>| match cache {
+      Some(importer) => !runtime.is_disjoint(&importer.runtime),
+      None => chunk_graph
+        .try_get_module_chunks(&origin)
+        .is_some_and(|chunks| {
+          chunks
+            .iter()
+            .any(|chunk| !runtime.is_disjoint(chunk_by_ukey.expect_get(chunk).runtime()))
+        }),
+    };
     let needs_runtime_condition = runtime.len() > 1;
     // Keep the common single-runtime path free of the per-origin connection vectors that the
     // multi-runtime condition analysis needs.
     if !needs_runtime_condition {
       for (origin_module, connections) in &cached.incomings.from_modules {
         let origin_cache = module_cache.get(origin_module);
-        let number_of_chunks = origin_cache.map_or_else(
-          || chunk_graph.get_number_of_module_chunks(*origin_module),
-          |module| module.number_of_chunks,
-        );
-
-        if number_of_chunks == 0 {
-          continue;
-        }
-
-        let is_intersect = if let Some(origin_runtime) = origin_cache.map(|module| &module.runtime)
-        {
-          !runtime.is_disjoint(origin_runtime)
-        } else {
-          let origin_runtime = RuntimeSpec::from_runtimes(
-            chunk_graph.get_module_runtimes_iter(*origin_module, chunk_by_ukey),
-          );
-          !runtime.is_disjoint(&origin_runtime)
-        };
-
-        if !is_intersect {
+        if !intersects_runtime(*origin_module, origin_cache) {
           continue;
         }
 
@@ -780,26 +771,7 @@ impl ModuleConcatenationPlugin {
         Vec::with_capacity(cached.incomings.from_modules.len());
       for (origin_module, connections) in &cached.incomings.from_modules {
         let origin_cache = module_cache.get(origin_module);
-        let number_of_chunks = origin_cache.map_or_else(
-          || chunk_graph.get_number_of_module_chunks(*origin_module),
-          |module| module.number_of_chunks,
-        );
-
-        if number_of_chunks == 0 {
-          continue;
-        }
-
-        let is_intersect = if let Some(origin_runtime) = origin_cache.map(|module| &module.runtime)
-        {
-          !runtime.is_disjoint(origin_runtime)
-        } else {
-          let origin_runtime = RuntimeSpec::from_runtimes(
-            chunk_graph.get_module_runtimes_iter(*origin_module, chunk_by_ukey),
-          );
-          !runtime.is_disjoint(&origin_runtime)
-        };
-
-        if !is_intersect {
+        if !intersects_runtime(*origin_module, origin_cache) {
           continue;
         }
 
@@ -1325,7 +1297,6 @@ impl ModuleConcatenationPlugin {
             incomings.from_non_modules.push(connection);
           }
         }
-        let number_of_chunks = chunks.len();
         (
           module_id,
           NoRuntimeModuleCache {
@@ -1334,7 +1305,6 @@ impl ModuleConcatenationPlugin {
             named_chunks: OnceLock::new(),
             connections,
             incomings,
-            number_of_chunks,
           },
         )
       })
@@ -1769,7 +1739,6 @@ pub struct NoRuntimeModuleCache {
   named_chunks: OnceLock<Arc<NamedChunks>>,
   connections: Vec<CachedOutgoingConnection>,
   incomings: IncomingConnections,
-  number_of_chunks: usize,
 }
 
 impl NoRuntimeModuleCache {
