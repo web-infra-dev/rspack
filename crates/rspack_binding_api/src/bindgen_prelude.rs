@@ -106,3 +106,19 @@ macro_rules! read_field {
 
 read_field!(from_raw_optional_field, Option<T>);
 read_field!(from_raw_required_field, T);
+
+// Keep the scope lookup and its error path together with registration. Each
+// generated class callback otherwise repeats the lookup before the same call.
+#[inline(never)]
+pub(crate) unsafe fn register_native_borrow_with_value<T>(
+  env: napi_rs::sys::napi_env,
+  object: napi_rs::sys::napi_value,
+  value: *mut T,
+  mutable: bool,
+) -> napi_rs::Result<()> {
+  // SAFETY: Forward the original callback's object and unwrapped pointer with
+  // the exact same borrow mode while the generated borrow scope is active.
+  unsafe {
+    napi_rs::bindgen_prelude::register_native_borrow_with_value(env, object, value, mutable)
+  }
+}
