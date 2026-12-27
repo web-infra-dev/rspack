@@ -82,7 +82,11 @@ impl Utf8PathExt for Utf8Path {
 
   #[inline]
   fn normalize(&self) -> Cow<'_, Utf8Path> {
-    match self.as_std_path().normalize() {
+    let path = self.as_std_path();
+    match path.normalize() {
+      // A clean path is already valid UTF-8. Other borrowed results (e.g. "." for
+      // an empty path) still need to be converted.
+      Cow::Borrowed(p) if std::ptr::eq(p, path) => Cow::Borrowed(self),
       Cow::Borrowed(p) => Cow::Borrowed(p.assert_utf8()),
       Cow::Owned(p) => Cow::Owned(p.assert_utf8()),
     }
