@@ -330,7 +330,11 @@ pub fn render_init_fragments(
   let mut concat_source = ConcatSource::default();
 
   for (key, fragments) in keyed_fragments {
-    let f = key.merge_fragments(fragments);
+    let f = if fragments.len() == 1 {
+      first(fragments)
+    } else {
+      key.merge_fragments(fragments)
+    };
     let contents = f.contents(context)?;
     concat_source.add(RawStringSource::from(contents.start));
     if let Some(end_content) = contents.end {
