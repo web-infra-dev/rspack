@@ -47,7 +47,7 @@ use rspack_intern::AtomSet;
 #[cfg(allocative)]
 use rspack_util::rspack_allocative;
 pub use side_effects_flag_plugin::*;
-use tokio::sync::RwLock;
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 
 use crate::{
   Atom,
@@ -127,6 +127,15 @@ impl JsPlugin {
       .entry(id)
       .or_default()
       .clone()
+  }
+
+  // Let the guard own the existing Arc so plugins can share the lock acquisition
+  // without a separate allocation or a callback per registration.
+  #[inline(never)]
+  pub async fn write_compilation_hooks(
+    id: CompilationId,
+  ) -> OwnedRwLockWriteGuard<JavascriptModulesPluginHooks> {
+    Self::get_compilation_hooks_mut(id).write_owned().await
   }
 
   pub fn render_require<'me>(

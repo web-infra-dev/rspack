@@ -304,8 +304,7 @@ async fn compilation(
     ExternalBindingBailout::template_type(),
     Arc::new(ExternalBindingBailout),
   );
-  let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-  let mut hooks = hooks.write().await;
+  let mut hooks = JsPlugin::write_compilation_hooks(compilation.id()).await;
   hooks
     .render_chunk_content
     .tap(render_chunk_content::new(self));

@@ -67,8 +67,7 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-  let mut hooks = hooks.write().await;
+  let mut hooks = JsPlugin::write_compilation_hooks(compilation.id()).await;
   hooks
     .render_module_content
     .tap(render_module_content::new(self));
