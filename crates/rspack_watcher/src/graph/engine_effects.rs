@@ -155,14 +155,17 @@ impl WatcherEngine {
     path: &InternedPath,
     suppress_dir_events: bool,
   ) -> bool {
-    // The child may already have torn down its watch while the parent still
-    // lists the old directory, including during the parent's initial scan.
-    let listed = self.dirs[parent].directories.contains_key(path);
-    let swept = self.sweep_existing_subtree(path, false);
-    if listed || swept {
-      self.remove_parent_entry(parent, path, suppress_dir_events);
+    // The parent may already list the new directory when a file removal arrives.
+    let child_observed_removal = self
+      .dir_by_path
+      .get(path)
+      .and_then(|&child| self.guarded_parent(child))
+      .is_some_and(|owner| owner.id == parent && owner.directories.contains_key(path));
+    if !self.sweep_existing_subtree(path, false) && !child_observed_removal {
+      return false;
     }
-    listed || swept
+    self.remove_parent_entry(parent, path, suppress_dir_events);
+    true
   }
 
   fn remove_parent_entry(&mut self, parent: DirId, path: &InternedPath, suppress_dir_events: bool) {

@@ -548,3 +548,62 @@ async fn stale_metadata_before_directory_removal_does_not_report_a_change() {
   assert_eq!(batch.raw, vec![(intern(&child), FsEventKind::Remove)]);
   assert_eq!(batch.context_removal, Some(intern(&child)));
 }
+
+#[tokio::test]
+async fn a_late_file_removal_does_not_remove_its_replacement_directory() {
+  use FsEventKind::{Change, Create, Remove};
+
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let parent = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let target = parent.join("target");
+  let marker = parent.join("marker");
+  let mut analyzer = DirectoryAnalyzer::default();
+  analyzer
+    .update(
+      (vec![intern(&marker)], vec![]),
+      Default::default(),
+      (vec![intern(&target)], vec![]),
+    )
+    .await
+    .expect("watch missing target");
+  analyzer.scan(SystemTime::now() + Duration::from_secs(60));
+  analyzer
+    .update(Default::default(), Default::default(), Default::default())
+    .await
+    .expect("finish initial scan");
+
+  let notify = |path: &Path, kind| Event::new(kind).add_path(path.as_std_path().to_owned());
+  fs::write(&target, "old").expect("create file");
+  analyzer.on_native_event(notify(&target, EventKind::Create(CreateKind::File)));
+  let created = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("observe file");
+  assert_eq!(created.raw, [(intern(&target), Create)]);
+
+  fs::remove_file(&target).expect("remove file");
+  fs::create_dir(&target).expect("replace file with directory");
+  analyzer.on_native_event(notify(&target, EventKind::Create(CreateKind::Any)));
+  analyzer.on_native_event(notify(&target, EventKind::Remove(RemoveKind::File)));
+  fs::write(&marker, "").expect("create marker");
+  analyzer.on_native_event(notify(&marker, EventKind::Create(CreateKind::File)));
+
+  let mut raw = Vec::new();
+  loop {
+    let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+      .await
+      .expect("observe replacement or marker");
+    if batch.raw == [(intern(&marker), Create)] {
+      break;
+    }
+    for (path, kind) in batch.raw {
+      assert_eq!(path, intern(&target));
+      raw.push(if kind == Create { Change } else { kind });
+    }
+  }
+  raw.dedup();
+  assert_eq!(raw, [Remove, Change]);
+}
