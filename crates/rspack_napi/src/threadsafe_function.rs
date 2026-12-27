@@ -21,6 +21,7 @@ use rspack_error::{Error, Result};
 use crate::{JsCallback, NapiErrorToRspackErrorExt};
 
 type ErrorResolver = dyn FnOnce(Env);
+type PromiseReceiver<R> = promise_channel::Receiver<napi::Result<R>>;
 type PromiseHandler = dyn Fn(napi::Result<Unknown<'_>>) -> napi::Result<()>;
 type RawDynTsFn =
   RawThreadsafeFunction<DynJsArgs, Unknown<'static>, DynJsArgs, Status, false, true>;
@@ -198,16 +199,22 @@ impl ThreadsafeFunctionInner {
     R: 'static + FromNapiValue,
   {
     let rx = self.call_with_return(DynJsArgs(Box::new(value)), receive_promise::<R>)?;
+    self.await_promise(rx).await
+  }
+
+  // The arguments were already sent. Share both receiver waits and rejection
+  // handling across all argument types with the same return type.
+  #[inline(never)]
+  async fn await_promise<R>(&self, rx: Receiver<Result<PromiseReceiver<R>>>) -> Result<R> {
     let promise = await_tsfn_receiver(rx).await?;
-    match promise.await {
-      Ok(Ok(value)) => Ok(value),
-      Ok(Err(error)) => Err(self.resolve_error(error).await),
-      Err(error) => Err(
-        self
-          .resolve_error(napi::Error::new(Status::GenericFailure, error.to_string()))
-          .await,
-      ),
-    }
+    // Rejection and cancellation both resolve on the JS thread. Keep one
+    // await point for the resolver in each typed promise future.
+    let error = match promise.await {
+      Ok(Ok(value)) => return Ok(value),
+      Ok(Err(error)) => error,
+      Err(error) => napi::Error::new(Status::GenericFailure, error.to_string()),
+    };
+    Err(self.resolve_error(error).await)
   }
 }
 
@@ -215,7 +222,7 @@ impl ThreadsafeFunctionInner {
 // crosses the channel. Both handlers share a single sender, even for thenables.
 fn receive_promise<R: 'static + FromNapiValue>(
   value: Unknown<'_>,
-) -> napi::Result<promise_channel::Receiver<napi::Result<R>>> {
+) -> napi::Result<PromiseReceiver<R>> {
   let promise = PromiseRaw::from_unknown(value)?;
   let (tx, rx) = promise_channel::channel();
   let sender = Cell::new(Some(tx));
