@@ -1,26 +1,13 @@
-use compact_str::CompactString;
 use rspack_intern::Atom;
 use rspack_util::json_stringify_str;
 
 use super::property_name::{is_reserved_identifier, is_safe_identifier};
 
-pub(crate) fn property_access_comment(ids: &[Atom]) -> CompactString {
-  // A dot followed by a safe identifier cannot contain a comment terminator.
-  if let [name] = ids
-    && is_safe_identifier(name)
-    && !is_reserved_identifier(name)
-  {
-    let mut comment = CompactString::with_capacity("/* . */".len() + name.len());
-    comment.push_str("/* .");
-    comment.push_str(name);
-    comment.push_str(" */");
-    return comment;
-  }
-
-  CompactString::from_string_buffer(super::to_normal_comment(&property_access(ids, 0)))
-}
-
-fn render_property_access(result: &mut String, property: &str, optional: bool) {
+fn render_property_access<const IN_COMMENT: bool>(
+  result: &mut String,
+  property: &str,
+  optional: bool,
+) {
   if is_safe_identifier(property) && !is_reserved_identifier(property) {
     let prefix = if optional { "?." } else { "." };
     result.reserve(prefix.len() + property.len());
@@ -31,7 +18,11 @@ fn render_property_access(result: &mut String, property: &str, optional: bool) {
     let prefix = if optional { "?.[" } else { "[" };
     result.reserve(prefix.len() + quoted.len() + 1);
     result.push_str(prefix);
-    result.push_str(&quoted);
+    if IN_COMMENT {
+      result.push_str(&super::escape_comment(&quoted));
+    } else {
+      result.push_str(&quoted);
+    }
     result.push(']');
   }
 }
@@ -47,8 +38,27 @@ pub(crate) fn append_property_access<S: AsRef<str>>(
   properties: impl IntoIterator<Item = S>,
 ) {
   for property in properties {
-    render_property_access(result, property.as_ref(), false);
+    render_property_access::<false>(result, property.as_ref(), false);
   }
+}
+
+// Estimate dot access. Quoted names and comment escapes may need more space.
+pub(crate) fn property_access_comment_len(ids: &[Atom]) -> usize {
+  if ids.is_empty() {
+    return 0;
+  }
+  "/*  */".len() + ids.iter().map(|id| id.len() + 1).sum::<usize>()
+}
+
+pub(crate) fn append_property_access_comment(result: &mut String, ids: &[Atom]) {
+  if ids.is_empty() {
+    return;
+  }
+  result.push_str("/* ");
+  for id in ids {
+    render_property_access::<true>(result, id, false);
+  }
+  result.push_str(" */");
 }
 
 pub fn property_access_with_optional<S: AsRef<str>>(
@@ -62,7 +72,7 @@ pub fn property_access_with_optional<S: AsRef<str>>(
     .enumerate()
     .fold(String::default(), |mut s, (i, p)| {
       let optional = optionals.get(i + start).copied().unwrap_or(false);
-      render_property_access(&mut s, p.as_ref(), optional);
+      render_property_access::<false>(&mut s, p.as_ref(), optional);
       s
     })
 }

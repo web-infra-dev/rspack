@@ -2803,21 +2803,26 @@ impl ConcatenatedModule {
         let info = info.as_external();
         let binding = match used_name {
           Some(UsedName::Normal(used_name)) => {
-            let comment = if used_name.as_slice() == export_name {
-              Default::default()
+            let comment = if used_name.as_slice() != export_name {
+              export_name.as_slice()
             } else {
-              crate::property_access_comment(&export_name)
+              &[]
             };
-            let raw_name = if is_deferred {
-              let name = info.deferred_name.as_ref().expect("should have name");
-              concat_string!(name, ".a", comment).into()
+            let (name, suffix) = if is_deferred {
+              (info.deferred_name.as_ref().expect("should have name"), ".a")
             } else {
-              let name = info.name.as_ref().expect("should have name");
-              if comment.is_empty() {
-                name.clone()
-              } else {
-                concat_string!(name, comment).into()
-              }
+              (info.name.as_ref().expect("should have name"), "")
+            };
+            let raw_name = if suffix.is_empty() && comment.is_empty() {
+              name.clone()
+            } else {
+              let mut raw_name = String::with_capacity(
+                name.len() + suffix.len() + crate::property_access_comment_len(comment),
+              );
+              raw_name.push_str(name);
+              raw_name.push_str(suffix);
+              crate::append_property_access_comment(&mut raw_name, comment);
+              raw_name.into()
             };
             Binding::Raw(RawBinding {
               raw_name,
