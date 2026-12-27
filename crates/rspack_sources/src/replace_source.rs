@@ -5,6 +5,7 @@ use std::{
 };
 
 use bytes_str::BytesStr;
+use compact_str::CompactString;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
@@ -64,7 +65,7 @@ pub enum ReplacementEnforce {
 pub struct Replacement {
   start: u32,
   end: u32,
-  content: Cow<'static, str>,
+  content: CompactString,
   name: Option<Box<BytesStr>>,
   enforce: ReplacementEnforce,
   insertion_order: u32,
@@ -177,14 +178,8 @@ impl ReplaceSource {
 
   /// Insert a static string content at start.
   ///
-  /// This method is optimized for `&'static str` inputs, avoiding unnecessary
-  /// heap allocations by using `Cow::Borrowed` internally. Use this when you
-  /// have string literals or other static strings that don't need to be owned.
-  ///
-  /// # Performance
-  ///
   /// Prefer this over `insert()` when working with string literals, as it
-  /// avoids cloning the string content.
+  /// avoids allocating a string buffer.
   ///
   /// # Example
   ///
@@ -211,14 +206,8 @@ impl ReplaceSource {
 
   /// Insert a static string content at start, with ReplacementEnforce.
   ///
-  /// This method is optimized for `&'static str` inputs, avoiding unnecessary
-  /// heap allocations by using `Cow::Borrowed` internally. Use this when you
-  /// have string literals or other static strings that don't need to be owned.
-  ///
-  /// # Performance
-  ///
   /// Prefer this over `insert_with_enforce()` when working with string literals,
-  /// as it avoids cloning the string content.
+  /// as it avoids allocating a string buffer.
   ///
   /// # Example
   ///
@@ -243,16 +232,15 @@ impl ReplaceSource {
     self.replace_with_enforce(start, end, content, name, ReplacementEnforce::Normal);
   }
 
+  /// Replace a range with compact text, keeping short replacements inline.
+  pub fn replace_compact(&mut self, start: u32, end: u32, content: CompactString) {
+    self.add_replacement(start, end, content, None, ReplacementEnforce::Normal);
+  }
+
   /// Create a replacement with static string content at `[start, end)`.
   ///
-  /// This method is optimized for `&'static str` inputs, avoiding unnecessary
-  /// heap allocations by using `Cow::Borrowed` internally. Use this when you
-  /// have string literals or other static strings that don't need to be owned.
-  ///
-  /// # Performance
-  ///
   /// Prefer this over `replace()` when working with string literals, as it
-  /// avoids cloning the string content.
+  /// avoids allocating a string buffer.
   ///
   /// # Example
   ///
@@ -281,26 +269,19 @@ impl ReplaceSource {
     name: Option<String>,
     enforce: ReplacementEnforce,
   ) {
-    self.add_replacement(Replacement {
+    self.add_replacement(
       start,
       end,
-      content: content.into(),
-      name: name.map(|name| Box::new(name.into())),
+      CompactString::from_string_buffer(content),
+      name.map(|name| Box::new(name.into())),
       enforce,
-      insertion_order: self.replacements.len() as u32,
-    });
+    );
   }
 
   /// Create a replacement with static string content at `[start, end)`, with ReplacementEnforce.
   ///
-  /// This method is optimized for `&'static str` inputs, avoiding unnecessary
-  /// heap allocations by using `Cow::Borrowed` internally. Use this when you
-  /// have string literals or other static strings that don't need to be owned.
-  ///
-  /// # Performance
-  ///
   /// Prefer this over `replace_with_enforce()` when working with string literals,
-  /// as it avoids cloning the string content.
+  /// as it avoids allocating a string buffer.
   ///
   /// # Example
   ///
@@ -318,14 +299,13 @@ impl ReplaceSource {
     name: Option<&'static str>,
     enforce: ReplacementEnforce,
   ) {
-    self.add_replacement(Replacement {
+    self.add_replacement(
       start,
       end,
-      content: Cow::Borrowed(content),
-      name: name.map(|name| Box::new(BytesStr::from_static(name))),
+      CompactString::const_new(content),
+      name.map(|name| Box::new(BytesStr::from_static(name))),
       enforce,
-      insertion_order: self.replacements.len() as u32,
-    });
+    );
   }
 
   /// Internal helper method to add a replacement to the sorted list.
@@ -335,7 +315,22 @@ impl ReplaceSource {
   /// when needed, or appends to the end if the replacement comes after all
   /// existing ones.
   #[inline]
-  fn add_replacement(&mut self, replacement: Replacement) {
+  fn add_replacement(
+    &mut self,
+    start: u32,
+    end: u32,
+    content: CompactString,
+    name: Option<Box<BytesStr>>,
+    enforce: ReplacementEnforce,
+  ) {
+    let replacement = Replacement {
+      start,
+      end,
+      content,
+      name,
+      enforce,
+      insertion_order: self.replacements.len() as u32,
+    };
     if let Some(last) = self.replacements.last() {
       let cmp = replacement.cmp(last);
       if cmp == std::cmp::Ordering::Greater || cmp == std::cmp::Ordering::Equal {
@@ -838,7 +833,7 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
               replacement_name_index = global_index;
             }
           }
-          let content = repl.content.as_ref();
+          let content = repl.content.as_str();
           let content_is_ascii = content.is_ascii();
           for_each_line(content, |content_line, ends_with_newline| {
             let content_chunk = TextSpan::with_ascii(content_line, content_is_ascii);
@@ -1018,7 +1013,7 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
     // Handle remaining replacements one by one
     let mut line = result.generated_line as i64 + generated_line_offset;
     while i < repls.len() {
-      let content = repls[i].content.as_ref();
+      let content = repls[i].content.as_str();
       let content_is_ascii = content.is_ascii();
 
       for_each_line(content, |content_line, ends_with_newline| {
