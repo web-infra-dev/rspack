@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use rspack_util::concat_string;
 use rustc_hash::FxHashMap as HashMap;
@@ -97,7 +97,9 @@ impl ProcessDependenciesTask {
     let resolve_options = module.get_resolve_options(&context.compiler_options().module);
     let mut tasks: Vec<Box<dyn Task<TaskContext>>> =
       Vec::with_capacity(dependencies_by_resource.len());
-    for dependencies in dependencies_by_resource.into_values() {
+    let mut issuer = normal_module.map(|m| Arc::<str>::from(m.name_for_condition_str()));
+    let mut groups = dependencies_by_resource.into_values();
+    while let Some(dependencies) = groups.next() {
       let dependency = &dependencies[0];
       let dependency_type = dependency.dependency_type();
       let module_factory = context
@@ -118,7 +120,11 @@ impl ProcessDependenciesTask {
         original_module_identifier: Some(original_module_identifier),
         original_module_context: original_module_context.cloned(),
         original_module_source: original_module_source.cloned(),
-        issuer: normal_module.and_then(|module| module.name_for_condition()),
+        issuer: if groups.len() == 0 {
+          issuer.take()
+        } else {
+          issuer.clone()
+        },
         issuer_layer: issuer_layer.cloned(),
         dependencies,
         resolve_options: resolve_options.clone(),

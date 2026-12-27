@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use rspack_fs::ReadableFileSystem;
-use rspack_paths::{InternedPath, InternedPathDashMap};
+use rspack_paths::{InternedPath, InternedPathDashMap, Utf8PathExt};
 use rspack_util::concat_string;
 use simd_json::prelude::{ValueAsScalar, ValueObjectAccess};
 
@@ -33,7 +33,7 @@ impl PackageHelper {
     }
 
     let mut res = None;
-    if let Ok(mut content) = self.fs.read(&path.join("package.json")).await
+    if let Ok(mut content) = self.fs.read(&path.join_child("package.json")).await
       && let Ok(package_json) = simd_json::to_borrowed_value(&mut content)
       && let Some(name) = package_json.get("name").and_then(|v| v.as_str())
       && !name.is_empty()

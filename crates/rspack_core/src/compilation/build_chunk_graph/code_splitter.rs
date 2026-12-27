@@ -3064,7 +3064,11 @@ fn extract_block_modules(
     let root_cached = map.contains_key(&block);
     let async_block = first.map(|block| block.identifier().into());
     let async_cached = async_block.is_some_and(|block| map.contains_key(&block));
-    let root_count = connections.iter().filter(|c| c.block == block).count();
+    let root_count = if first.is_none() {
+      connections.len()
+    } else {
+      connections.iter().filter(|c| c.block == block).count()
+    };
     let mut root_modules = Vec::with_capacity(if root_cached { 0 } else { root_count });
     let mut async_modules = Vec::with_capacity(if async_cached {
       0

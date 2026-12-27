@@ -486,6 +486,13 @@ fn additional_chunk_runtime_requirements(
     runtime_requirements.insert(RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
   }
 
+  if let Some(link) = self.links.borrow().get(chunk_ukey) {
+    let mut interops = link.required.values();
+    if interops.any(|i| i.namespace_object.is_some() || i.namespace_object2.is_some()) {
+      runtime_requirements.insert(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+    }
+  }
+
   // Add REQUIRE_SCOPE only when runtime_requirements actually contain globals
   // that live on the __rspack_require object (same check the runtime plugin
   // uses in handle_scope_globals). This avoids pulling in an empty

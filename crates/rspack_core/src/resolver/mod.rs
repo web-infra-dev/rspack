@@ -8,7 +8,10 @@ use std::{
 };
 
 use regex::Regex;
-use rspack_cacheable::{cacheable, with::AsPreset};
+use rspack_cacheable::{
+  cacheable,
+  with::{AsPreset, Skip},
+};
 use rspack_error::{Error, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
 use rspack_loader_runner::{DescriptionData, FileResource, ResourceData};
@@ -53,6 +56,27 @@ pub enum ResolveResult {
   Ignored,
 }
 
+/// Internal results keep the allocation hint in memory only. Cache hits clone
+/// the resource so each caller can independently consume its path and query.
+#[cacheable]
+#[derive(Debug, Clone)]
+pub(crate) enum ResolveResultWithHint {
+  Resource(
+    Resource,
+    #[cacheable(with=Skip)] Option<std::num::NonZeroU32>,
+  ),
+  Ignored,
+}
+
+impl ResolveResultWithHint {
+  fn into_result(self) -> ResolveResult {
+    match self {
+      Self::Resource(resource, _) => ResolveResult::Resource(resource),
+      Self::Ignored => ResolveResult::Ignored,
+    }
+  }
+}
+
 /// A successful path resolution.
 ///
 /// Contains the raw `package.json` value if there is one.
@@ -84,15 +108,20 @@ impl Resource {
   pub fn full_path(&self) -> String {
     format_resolved_resource(self.path.as_str(), &self.query, &self.fragment)
   }
+
+  pub(crate) fn into_resource_data(self, size_hint: Option<std::num::NonZeroU32>) -> ResourceData {
+    let file = FileResource::new(self.path).with_size_hint(size_hint);
+    let mut resource_data = ResourceData::new(file);
+    resource_data.set_query(Some(self.query));
+    resource_data.set_fragment(Some(self.fragment));
+    resource_data.set_description(self.description_data);
+    resource_data
+  }
 }
 
 impl From<Resource> for ResourceData {
   fn from(resource: Resource) -> Self {
-    let mut resource_data = Self::new(FileResource::new(resource.path));
-    resource_data.set_query(Some(resource.query));
-    resource_data.set_fragment(Some(resource.fragment));
-    resource_data.set_description(resource.description_data);
-    resource_data
+    resource.into_resource_data(None)
   }
 }
 
@@ -300,6 +329,14 @@ pub async fn resolve(
   args: ResolveArgs<'_>,
   plugin_driver: &SharedPluginDriver,
 ) -> (Result<ResolveResult, Error>, ResolveDependencies) {
+  let (result, dependencies) = resolve_with_hint(args, plugin_driver).await;
+  (result.map(ResolveResultWithHint::into_result), dependencies)
+}
+
+pub(crate) async fn resolve_with_hint(
+  args: ResolveArgs<'_>,
+  plugin_driver: &SharedPluginDriver,
+) -> (Result<ResolveResultWithHint, Error>, ResolveDependencies) {
   let dep = ResolveOptionsWithDependencyType {
     resolve_options: args
       .resolve_options

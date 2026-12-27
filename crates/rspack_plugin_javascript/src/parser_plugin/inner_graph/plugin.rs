@@ -278,52 +278,38 @@ impl InnerGraphParserPlugin {
       .any(|symbol_data| !symbol_data.depend_on_pure.is_empty())
     {
       deferred_pure_checks_by_symbol.resize_with(state.symbols.len(), Vec::new);
-      let mut dep_by_span: HashMap<(u32, u32), (DependencyId, Atom)> = dependencies
+      let mut dep_by_span: HashMap<(u32, u32), (DependencyId, &Atom)> = dependencies
         .iter()
         .filter_map(|dep| {
           let specifier_dep = dep.downcast_ref::<ESMImportSpecifierDependency>()?;
           let range = specifier_dep.range()?;
           Some((
             (range.start, range.end),
-            (*dep.id(), specifier_dep.imported_name().clone()),
+            (*dep.id(), specifier_dep.imported_name()),
           ))
         })
         .collect();
 
-      let mut always_used_symbols = Vec::new();
-
-      for (symbol, symbol_data) in state.symbols.iter().enumerate() {
+      for (symbol, symbol_data) in state.symbols.iter_mut().enumerate() {
         // A single UsedByExports edge cannot safely describe a pure
         // expression whose purity depends on multiple imported callees. Keep
         // the expression conservative until the dependency model can encode
         // the combined condition.
         if symbol_data.depend_on_pure.len() > 1 {
-          always_used_symbols.push(symbol);
+          symbol_data.graph = Some(InnerGraphMapValue::True);
           continue;
         }
-        let mut deferred_pure_checks = Vec::new();
-        for (_name, span) in &symbol_data.depend_on_pure {
+        if let Some((_, span)) = symbol_data.depend_on_pure.iter().next() {
           if let Some((dep_id, import_name)) = dep_by_span.remove(&(span.real_lo(), span.real_hi()))
           {
-            deferred_pure_checks.push(UsedByExportsDeferredPureCheck {
+            deferred_pure_checks_by_symbol[symbol] = vec![UsedByExportsDeferredPureCheck {
               dep_id,
-              atom: import_name,
-            });
+              atom: import_name.clone(),
+            }];
           } else {
-            always_used_symbols.push(symbol);
-            deferred_pure_checks.clear();
-            break;
+            symbol_data.graph = Some(InnerGraphMapValue::True);
           }
         }
-
-        if !deferred_pure_checks.is_empty() {
-          deferred_pure_checks_by_symbol[symbol] = deferred_pure_checks;
-        }
-      }
-
-      for symbol in always_used_symbols {
-        state.symbols[symbol].graph = Some(InnerGraphMapValue::True);
-        deferred_pure_checks_by_symbol[symbol].clear();
       }
     }
 

@@ -6,10 +6,7 @@ use simd_utf16_len::utf16_len;
 /// in increasing source order (common for import statements).
 #[derive(Debug, Default)]
 pub struct DependencyLocationAdvancer {
-  last_range: Option<DependencyRange>,
-  last_location: Option<DependencyLocation>,
-  last_start_pos: Option<SourcePosition>,
-  last_end_pos: Option<SourcePosition>,
+  last: Option<(DependencyRange, SourcePosition, SourcePosition)>,
 }
 
 impl DependencyLocationAdvancer {
@@ -61,46 +58,25 @@ impl DependencyLocationAdvancer {
     let start = range.start as usize;
     let end = range.end as usize;
 
-    // Fast path: same range as last time
-    if Some(range) == self.last_range {
-      return self.last_location.clone();
-    }
-
-    // Determine the closest cached base point at or before `start`
-    let (base_offset, base_pos) = if let (Some(last_range), Some(last_end_pos)) =
-      (self.last_range, self.last_end_pos)
-      && start >= last_range.end as usize
-    {
-      (last_range.end as usize, last_end_pos)
-    } else if let (Some(last_range), Some(last_start_pos)) = (self.last_range, self.last_start_pos)
-      && start >= last_range.start as usize
-    {
-      (last_range.start as usize, last_start_pos)
-    } else {
-      // Fallback path: Start calculating from the beginning of the file (1-based)
-      (0, SourcePosition { line: 1, column: 1 })
+    let (start_pos, end_pos) = match self.last {
+      Some((last, start_pos, end_pos)) if last == range => (start_pos, end_pos),
+      _ => {
+        // Start at the closest cached position at or before the new range.
+        let (offset, pos) = match self.last {
+          Some((last, _, pos)) if range.start >= last.end => (last.end as usize, pos),
+          Some((last, pos, _)) if range.start >= last.start => (last.start as usize, pos),
+          _ => (0, SourcePosition { line: 1, column: 1 }),
+        };
+        let start_pos = Self::advance_pos(source, offset, pos, start)?;
+        let end_pos = Self::advance_pos(source, start, start_pos, end)?;
+        self.last = Some((range, start_pos, end_pos));
+        (start_pos, end_pos)
+      }
     };
-
-    // Uniformly use advance_pos for both incremental and fallback calculations
-    let (start_pos, end_pos) = {
-      let start_pos = Self::advance_pos(source, base_offset, base_pos, start)?;
-      let end_pos = Self::advance_pos(source, start, start_pos, end)?;
-      (start_pos, end_pos)
-    };
-
-    let loc = if start_pos.line == end_pos.line && start_pos.column == end_pos.column {
-      DependencyLocation::Real(RealDependencyLocation::new(start_pos, None))
-    } else {
-      DependencyLocation::Real(RealDependencyLocation::new(start_pos, Some(end_pos)))
-    };
-
-    // Update cache
-    self.last_range = Some(range);
-    self.last_location = Some(loc.clone());
-    self.last_start_pos = Some(start_pos);
-    self.last_end_pos = Some(end_pos);
-
-    Some(loc)
+    let end = (start_pos != end_pos).then_some(end_pos);
+    Some(DependencyLocation::Real(RealDependencyLocation::new(
+      start_pos, end,
+    )))
   }
 }
 
