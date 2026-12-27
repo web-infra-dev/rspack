@@ -1,23 +1,34 @@
 use quote::quote;
 use syn::{ItemStruct, parse::Parser, parse_macro_input};
 
+syn::custom_keyword!(no_variables);
+
 pub fn impl_runtime_module(
   args: proc_macro::TokenStream,
   tokens: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
-  parse_macro_input!(args as syn::parse::Nothing);
+  let skip_variables = parse_macro_input!(args as Option<no_variables>).is_some();
   let mut input = parse_macro_input!(tokens as ItemStruct);
   let name = &input.ident;
   let generics = &input.generics;
   let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
   let origin_fields = input.fields.clone();
-  let runtime_module_variable_provider = generics.params.is_empty().then(|| {
-    quote! {
-      ::rspack_core::inventory::submit! {
-        ::rspack_core::RuntimeModuleVariableProvider {
-          variables: <#name as ::rspack_core::RuntimeModule>::runtime_module_variables,
+  let runtime_module_variable_provider =
+    (generics.params.is_empty() && !skip_variables).then(|| {
+      quote! {
+        ::rspack_core::inventory::submit! {
+          ::rspack_core::RuntimeModuleVariableProvider {
+            variables: <#name as ::rspack_core::RuntimeModule>::runtime_module_variables,
+          }
         }
       }
+    });
+  let check_variables = skip_variables.then(|| {
+    quote! {
+      debug_assert!(
+        <Self as ::rspack_core::RuntimeModule>::runtime_module_variables().is_empty(),
+        "remove no_variables to register runtime module variables"
+      );
     }
   });
 
@@ -37,6 +48,7 @@ pub fn impl_runtime_module(
   let with_default = quote! {
     #[allow(clippy::too_many_arguments)]
     fn with_default(runtime_template: &::rspack_core::RuntimeTemplate, #(#field_names: #field_tys,)*) -> Self {
+      #check_variables
       Self {
         common: ::rspack_core::RuntimeModuleCommon::with_default(runtime_template, stringify!(#name)),
         #(#field_names,)*
@@ -47,6 +59,7 @@ pub fn impl_runtime_module(
   let with_name = quote! {
     #[allow(clippy::too_many_arguments)]
     fn with_name(runtime_template: &::rspack_core::RuntimeTemplate, name: &str, #(#field_names: #field_tys,)*) -> Self {
+      #check_variables
       Self {
         common: ::rspack_core::RuntimeModuleCommon::with_name(runtime_template, name),
         #(#field_names,)*

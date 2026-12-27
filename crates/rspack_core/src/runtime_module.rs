@@ -347,10 +347,14 @@ pub trait RuntimeModule:
   ///
   /// Runtime modules backed by EJS templates should derive these names from top-level `var()` and
   /// `fn()` declarations. `#[impl_runtime_module]` registers the provider so the names can be
-  /// reserved before runtime module instances are created.
+  /// reserved before runtime module instances are created. Use `#[impl_runtime_module(no_variables)]`
+  /// for modules that never declare any names to skip registering an empty provider.
   fn runtime_module_variables() -> &'static [&'static str]
   where
-    Self: Sized;
+    Self: Sized,
+  {
+    &[]
+  }
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
