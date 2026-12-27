@@ -44,9 +44,9 @@ _2026 年 12 月 日_
 {/* TODO: 替换为 2.4 正式版 Banner 图 */}
 ![](https://assets.rspack.rs/rspack/rspack-banner-v2.4.png)
 
-Rspack 2.4 现已发布！使用 lazy barrel 时，即使图标库通过多层 `export *` 转发导出，Rspack 也能跳过未使用的图标模块，加快构建。对于通过常量键访问的 ESM 命名空间，Rspack 现在能更精准地识别用到的导出。默认启用的 compact-hashed ID 和更精简的函数调用代码也进一步减小了产物体积。
+Rspack 2.4 现已发布！改进了 lazy barrel 后，即使导出通过多层 `export *` 转发，Rspack 也能跳过未使用的模块，提高构建性能。对于通过常量键访问的 ESM 命名空间，Rspack 现在能更精准地识别用到的导出。默认启用的 compact-hashed ID 和更精简的函数调用代码进一步减小了产物体积。
 
-本次更新还默认启用了新版缓存后端，改进了并行 loader 的任务调度和 HMR 的稳定性。你还可以用 `module.rules[].as` 改写规则匹配路径，分别为 JavaScript 和 CSS 配置 `devtool`。
+本次更新还默认启用了新版缓存实现，改进了并行 loader 的任务调度和 HMR 的稳定性。你还可以用 `module.rules[].as` 改写规则匹配路径，分别为 JavaScript 和 CSS 配置 `devtool`。
 
 ---
 
@@ -100,9 +100,7 @@ export { default as Camera } from './Camera'; // 跳过解析与分析
 
 ### 更多 tree shaking 优化 \{#tree-shaking}
 
-@JSerFeng
-
-继续使用上面的图标库。如果改用命名空间导入，并通过局部常量 `key` 选择图标，Rspack 2.4 能追踪到 `key` 的值是 `'Bolt'`，因此只将 `Bolt` 标记为已使用。只要其他地方没有用到 `Camera`，它就可以从产物中移除（[#17027](https://github.com/web-infra-dev/rspack/pull/17027)）。
+继续使用上面的图标库为例。如果改用命名空间导入，并通过局部常量 `key` 选择图标，Rspack 2.4 能追踪到 `key` 的值是 `'Bolt'`，因此只将 `Bolt` 标记为已使用。只要其他地方没有用到 `Camera`，它就可以从产物中移除（[#17027](https://github.com/web-infra-dev/rspack/pull/17027)）。
 
 ```js
 import * as Icons from './icons';
@@ -300,36 +298,11 @@ export default {
 
 @JSerFeng
 
-假设页面通过 `import('./icons')` 加载了图标库。开发时，你给图标加上主题支持，Rspack 把主题代码拆到了新的 `theme.js` 中。此时浏览器已经加载了 `icons.js`，却还没有它现在依赖的 `theme.js`。
+近期我们改进了 HMR，减少了整页刷新，尽可能保留页面的状态，这也让 `lazy compilation` 更加可用。
 
-近期我们改进了 HMR 处理这类变更的方式，减少了整页刷新，让你能保留已填写的表单和选中的图标。
-
-- **缩小更新范围。** 当最后一个可加载的 chunk 能唯一确定整组依赖时，Rspack 只在 `import()` 的调用处生成对这个 chunk ID 的引用。新增 `theme.js` 时，只需更新运行时的依赖映射，调用方的代码可以保持不变（[#16328](https://github.com/web-infra-dev/rspack/pull/16328)）。
-- **先加载新增依赖。** 对于已加载的 `icons.js`，HMR 会在执行 `accept` 回调前加载新增的 `theme.js`，确保更新后的图标代码能访问主题模块。
+- **缩小更新范围。** 当最后一个可加载的 chunk 能唯一确定整组依赖时，Rspack 只在 `import()` 的调用处生成对这个 chunk ID 的引用。新增 `theme.js` 时，只需更新运行时的依赖映射，调用方的代码可以保持不变，从而减少不必要的 HMR 传播（[#16328](https://github.com/web-infra-dev/rspack/pull/16328)）。
+- **先加载新增依赖。** 对于已加载的产物，HMR 会在执行 `accept` 回调前加载新增的依赖 Chunk，确保更新后的代码能访问他所需要的所有依赖模块。
 - **避免混用不同版本的代码。** 如果另一次 `import()` 恰好与热更新同时发生，运行时会在安装 JavaScript chunk 前校验其内容哈希。版本不匹配时，运行时会尝试同步到最新构建并重新加载该 chunk（[#16585](https://github.com/web-infra-dev/rspack/pull/16585)）。
-
-我们还修复了将 `import` 改为 `require` 后的热更新问题。以前，再次修改 `./dep` 时，生成的代码可能尝试刷新已经不存在的 ESM 绑定，导致 `ReferenceError`。现在，Rspack 只会刷新当前模块实际生成的导入绑定（[#17331](https://github.com/web-infra-dev/rspack/pull/17331)）。
-
-```js
-render(require('./dep').value);
-
-if (import.meta.webpackHot) {
-  import.meta.webpackHot.accept('./dep', () => {
-    render(require('./dep').value);
-  });
-}
-```
-
-此外，在同时开启持久化缓存与 `lazyCompilation` 时，已激活的按需编译模块状态会随缓存持久化并在重启开发服务器后自动恢复，避免首次访问页面时再次触发额外的重建与刷新：
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-  },
-  lazyCompilation: true,
-};
-```
 
 ## 生态 \{#ecosystem}
 

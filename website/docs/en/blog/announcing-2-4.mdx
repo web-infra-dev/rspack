@@ -44,9 +44,9 @@ _December , 2026_
 {/* TODO: Replace with final v2.4 banner image */}
 ![Rspack 2.4 banner](https://assets.rspack.rs/rspack/rspack-banner-v2.4.png)
 
-Rspack 2.4 is now available! With lazy barrels, Rspack can skip building unused icons even when an icon library re-exports them through multiple layers of `export *`. Tree shaking now identifies which exports you use when you access an ESM namespace with a constant key. Compact-hashed IDs are now the default, and together with leaner function calls, they reduce bundle size.
+Rspack 2.4 is now available! Improvements to lazy barrels speed up builds by letting Rspack skip unused modules even when their exports pass through multiple layers of `export *`. When you access an ESM namespace with a constant key, Rspack can now identify the exports you use more precisely. Compact-hashed IDs are now the default, and together with leaner function calls, they reduce bundle size.
 
-This release also enables the new cache backend by default and improves parallel loader scheduling and HMR reliability. You can use `module.rules[].as` to rewrite paths for rule matching and configure `devtool` separately for JavaScript and CSS.
+This release also uses the new cache implementation by default and improves parallel loader scheduling and HMR reliability. You can use `module.rules[].as` to rewrite paths for rule matching and configure `devtool` separately for JavaScript and CSS.
 
 ---
 
@@ -99,8 +99,6 @@ export { default as Camera } from './Camera'; // skipped (stays lazy)
 ```
 
 ### More tree shaking improvements \{#tree-shaking}
-
-@JSerFeng
 
 Consider the same icon library, this time with a namespace import. Rspack 2.4 can trace the local constant `key` to `'Bolt'` and mark only `Bolt` as used. If nothing else uses `Camera`, Rspack can remove it from the bundle ([#17027](https://github.com/web-infra-dev/rspack/pull/17027)).
 
@@ -300,36 +298,11 @@ To emit source maps only for JavaScript while skipping CSS source maps, pass a s
 
 @JSerFeng
 
-Suppose a page has already loaded an icon library with `import('./icons')`. You add theme support to the icons, and Rspack splits the theme code into a new `theme.js` chunk. The browser already has `icons.js`, but it still needs the new dependency.
+Recent HMR improvements reduce full page reloads and help preserve page state during development. They also make lazy compilation more reliable.
 
-Recent HMR improvements help apply edits like this without reloading the page, so you can keep your form inputs and selections.
-
-- **Keep the update local.** When the last loadable chunk uniquely identifies all chunks in a group, Rspack emits only that chunk's ID at the `import()` call site. Adding `theme.js` can then update the runtime mapping while leaving the importer unchanged ([#16328](https://github.com/web-infra-dev/rspack/pull/16328)).
-- **Load new dependencies first.** HMR fetches the new `theme.js` dependency of the already loaded `icons.js` before running the `accept` callback, so the updated icons can access the theme module.
-- **Keep chunk versions consistent.** If another `import()` overlaps with a hot update, the runtime checks the content hash of the JavaScript chunk before installing it. On a mismatch, it tries to catch up with the latest build and reload the chunk ([#16585](https://github.com/web-infra-dev/rspack/pull/16585)).
-
-We also fixed hot updates after switching from `import` to `require`. Previously, editing `./dep` again could trigger a `ReferenceError` when the generated code tried to refresh an ESM binding that no longer existed. Rspack now refreshes only the import bindings emitted for the current module ([#17331](https://github.com/web-infra-dev/rspack/pull/17331)).
-
-```js
-render(require('./dep').value);
-
-if (import.meta.webpackHot) {
-  import.meta.webpackHot.accept('./dep', () => {
-    render(require('./dep').value);
-  });
-}
-```
-
-In addition, when persistent caching and `lazyCompilation` are enabled together, previously activated lazy modules are persisted and restored across dev server restarts, avoiding an extra rebuild and reload on first visit:
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-  },
-  lazyCompilation: true,
-};
-```
+- **Keep updates local.** When the last loadable chunk uniquely identifies the entire group, Rspack emits only that chunk's ID at the `import()` call site. If the group gains a dependency such as `theme.js`, Rspack can update the runtime mapping without changing the importer. This prevents the update from propagating unnecessarily ([#16328](https://github.com/web-infra-dev/rspack/pull/16328)).
+- **Load new dependencies first.** When an already loaded chunk gains new dependencies, HMR loads the additional chunks before running the `accept` callback so the updated code can access all the modules it needs.
+- **Keep chunk versions consistent.** If an `import()` call overlaps with a hot update, the runtime checks the content hash of the JavaScript chunk before installing it. On a mismatch, it tries to catch up with the latest build and reload the chunk ([#16585](https://github.com/web-infra-dev/rspack/pull/16585)).
 
 ## Ecosystem
 
