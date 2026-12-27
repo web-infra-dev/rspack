@@ -19,7 +19,6 @@ pub static DEFAULT_EXPORT_ATOM: LazyLock<Atom> = LazyLock::new(|| "__rspack_defa
 pub const NAMESPACE_OBJECT_EXPORT: &str = "__rspack_ns_object";
 pub const DEFAULT_EXPORT: &str = "__rspack_default_export";
 const MODULE_REFERENCE_PREFIX: &str = "__rspack_module_ref";
-const MODULE_REFERENCE_PROPERTY_ACCESS_SUFFIX: &str = "._";
 
 /// Flags used when encoding a borrowed export path.
 #[derive(Default, Debug, Clone, Copy)]
@@ -271,12 +270,10 @@ impl ConcatenationScope {
   }
 
   pub fn match_module_reference(name: &str) -> Option<ModuleReferenceOptions> {
-    let name = name
-      .strip_suffix(MODULE_REFERENCE_PROPERTY_ACCESS_SUFFIX)
-      .unwrap_or(name);
+    let name = name.strip_prefix(MODULE_REFERENCE_PREFIX)?;
     let encoded = name
-      .strip_prefix(MODULE_REFERENCE_PREFIX)?
-      .strip_suffix("__")?;
+      .strip_suffix("__")
+      .or_else(|| name.strip_suffix("__._"))?;
     let (index, encoded) = encoded.split_once('_')?;
     let index = index.parse().ok()?;
 
