@@ -6,8 +6,8 @@ use rspack_core::{
   ChunkGraph, Compilation, Context, CssBuildInfo, CssExportType, CssLayer,
   CssModuleRenderCondition, DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyId,
   DependencyType, ExportsInfoData, ExternalModule, GenerateContext, Module, ModuleArgument,
-  ModuleId, ModuleIdentifier, ModuleInitFragments, RESERVED_IDENTIFIER, RuntimeGlobals, SourceType,
-  TemplateContext, UsageState, UsedNameItem, css_module_render_conditions_identifier,
+  ModuleId, ModuleIdentifier, ModuleInitFragments, RuntimeGlobals, SourceType, TemplateContext,
+  UsageState, UsedNameItem, css_module_render_conditions_identifier, is_reserved_identifier,
   rspack_sources::{BoxSource, OriginalSource, RawStringSource, ReplaceSource, Source, SourceExt},
   to_identifier,
 };
@@ -1048,7 +1048,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     used_identifiers: &mut HashSet<SmolStr>,
   ) -> String {
     let mut identifier = to_identifier(used_name).into_owned();
-    if identifier.is_empty() || RESERVED_IDENTIFIER.contains(identifier.as_str()) {
+    if identifier.is_empty() || is_reserved_identifier(identifier.as_str()) {
       identifier = concat_string!("_", identifier);
     }
     let base_identifier = identifier.clone();
