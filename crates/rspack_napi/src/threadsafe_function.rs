@@ -170,11 +170,7 @@ impl ThreadsafeFunctionInner {
       args,
       ThreadsafeFunctionCallMode::NonBlocking,
       move |r: napi::Result<Unknown>, env| {
-        let r = match r {
-          Err(err) => Err(err.to_rspack_error(&env)),
-          Ok(value) => convert(value).map_err(|e| pretty_type_error(value, e)),
-        };
-        let _ = tx.send(r);
+        let _ = tx.send(convert_return(r, &env, convert));
         Ok(())
       },
     );
@@ -215,6 +211,20 @@ impl ThreadsafeFunctionInner {
       Err(error) => napi::Error::new(Status::GenericFailure, error.to_string()),
     };
     Err(self.resolve_error(error).await)
+  }
+}
+
+// Keep conversion separate from the type-specific channel send and drop
+// paths so callbacks returning values of the same layout can share it.
+#[inline(never)]
+fn convert_return<D>(
+  result: napi::Result<Unknown<'_>>,
+  env: &Env,
+  convert: fn(Unknown<'_>) -> napi::Result<D>,
+) -> Result<D> {
+  match result {
+    Err(err) => Err(err.to_rspack_error(env)),
+    Ok(value) => convert(value).map_err(|err| pretty_type_error(value, err)),
   }
 }
 
