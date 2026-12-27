@@ -23,9 +23,9 @@ use crate::{
   DependenciesBlock, DependencyId, DependencyType, Environment, ExportsArgument,
   ExportsInfoArtifact, ExportsType, FakeNamespaceObjectMode, ImportPhase, InitFragment,
   InitFragmentExt, InitFragmentKey, InitFragmentStage, Module, ModuleArgument, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, NormalInitFragment, PathInfo,
-  RuntimeCondition, RuntimeGlobals, RuntimeSpec, UsedName, compile_boolean_matcher_from_lists,
-  contextify, escape_comment, property_access, render_comment,
+  ModuleGraphCacheArtifact, ModuleId, NormalInitFragment, PathInfo, RuntimeCondition,
+  RuntimeGlobals, RuntimeSpec, UsedName, compile_boolean_matcher_from_lists, contextify,
+  escape_comment, property_access, render_comment,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,
@@ -786,26 +786,6 @@ pub fn render_make_deferred_namespace_mode_from_exports_type(exports_type: Expor
     ExportsType::DefaultWithNamed => "2".to_string(),
     ExportsType::Dynamic => "6".to_string(),
   }
-}
-
-pub fn get_exports_type(
-  module_graph: &ModuleGraph,
-  module_graph_cache: &ModuleGraphCacheArtifact,
-  exports_info_artifact: &ExportsInfoArtifact,
-  id: &DependencyId,
-  parent_module: &ModuleIdentifier,
-) -> ExportsType {
-  let strict = module_graph
-    .module_by_identifier(parent_module)
-    .expect("should have mgm")
-    .get_strict_esm_module();
-  get_exports_type_with_strict(
-    module_graph,
-    module_graph_cache,
-    exports_info_artifact,
-    id,
-    strict,
-  )
 }
 
 pub fn get_exports_type_with_strict(
