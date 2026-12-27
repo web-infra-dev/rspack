@@ -1,0 +1,19 @@
+```mjs title=main.mjs
+import { __webpack_require__ } from "./runtime.mjs";
+import "./shared.mjs";
+
+// ./helper.js
+const lib = __webpack_require__("./lib.cjs");
+var lib_namespace = /*#__PURE__*/__webpack_require__.t(lib, 2);
+
+
+const read = () => lib_namespace;
+const other = 7;
+
+// ./alias.js
+
+
+var index_value = (/* inlined export .value */8);
+export { index_value as value, lib_namespace as ns, other, read };
+
+```

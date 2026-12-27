@@ -15,20 +15,20 @@ use rspack_core::{
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
   DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, DetermineExportAssignmentsValue,
-  ESMExportBinding, ESMExportInitFragment, ExportMode, ExportModeDynamicReexport,
+  ESMExportBinding, ESMExportInitFragment, ExportInfoData, ExportMode, ExportModeDynamicReexport,
   ExportModeEmptyStar, ExportModeFakeNamespaceObject, ExportModeNormalReexport,
   ExportModeReexportDynamicDefault, ExportModeReexportNamedDefault,
   ExportModeReexportNamespaceObject, ExportModeReexportUndefined, ExportModeUnused,
   ExportNameOrSpec, ExportPresenceMode, ExportProvided, ExportSpec, ExportsInfoArtifact,
-  ExportsInfoData, ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, ImportAttributes,
-  ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions,
-  LazyRole, ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier,
-  RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo,
-  TemplateContext, TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
-  create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_runtime_key,
-  get_terminal_binding, property_access, render_make_deferred_namespace_mode_from_exports_type,
-  to_normal_comment,
+  ExportsInfoData, ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, GetTargetResult,
+  ImportAttributes, ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage,
+  JavascriptParserOptions, LazyRole, ModuleCodeTemplate, ModuleDependency, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleIdentifier, NormalInitFragment, NormalReexportItem,
+  ReferencedExport, ResolvedExportInfoTarget, ResourceIdentifier, RuntimeCondition, RuntimeGlobals,
+  RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo, TemplateContext, TemplateReplaceSource,
+  UsageState, UsedName, collect_referenced_export_items, create_exports_object_referenced,
+  create_no_exports_referenced, filter_runtime, get_runtime_key, get_target, get_terminal_binding,
+  property_access, render_make_deferred_namespace_mode_from_exports_type, to_normal_comment,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -372,10 +372,17 @@ impl ESMExportImportedSpecifierDependency {
       e
     };
 
-    let is_hidden = |name: &Atom| {
+    let parent = self
+      .all_star_exports(module_graph)
+      .filter(|(_, stars)| stars.len() > 1)
+      .map(|(id, _)| id);
+    let is_hidden = |name: &Atom, info: &ExportInfoData| {
       previous
         .as_ref()
         .is_some_and(|stars| stars.name_index(name).is_some())
+        || parent.is_some_and(|parent| {
+          is_circular_star_target(module_graph, exports_info_artifact, parent, info, name)
+        })
     };
 
     if !no_extra_exports && !no_extra_imports {
@@ -398,7 +405,7 @@ impl ESMExportImportedSpecifierDependency {
 
     let mut exports = HashSet::default();
     let mut checked = HashSet::default();
-    let mut hidden = previous.as_ref().map(|_| HashSet::default());
+    let mut hidden = parent.map(|_| HashSet::default());
 
     // When both sides are known, scan the smaller set. A wide barrel can have
     // thousands of names while each star contributes just one.
@@ -421,7 +428,7 @@ impl ESMExportImportedSpecifierDependency {
         }
 
         if let Some(hidden) = hidden.as_mut()
-          && is_hidden(export_name)
+          && is_hidden(export_name, imported_export_info)
         {
           hidden.insert(export_name.clone());
           continue;
@@ -457,7 +464,7 @@ impl ESMExportImportedSpecifierDependency {
           continue;
         }
         if let Some(hidden) = hidden.as_mut()
-          && is_hidden(imported_export_info_name)
+          && is_hidden(imported_export_info_name, imported_export_info)
         {
           hidden.insert(imported_export_info_name.clone());
           continue;
@@ -497,7 +504,7 @@ impl ESMExportImportedSpecifierDependency {
     let (parent, dependencies) = self.all_star_exports(module_graph)?;
     debug_assert_eq!(dependencies[index], self.id);
     let compute =
-      || determine_export_assignments(module_graph, exports_info_artifact, dependencies);
+      || determine_export_assignments(module_graph, exports_info_artifact, parent, dependencies);
     let assignments = match shared_star_assignments {
       Some(assignments) => assignments.get_or_init(compute).clone(),
       None => module_graph_cache.cached_determine_export_assignments(parent, compute),
@@ -1598,10 +1605,88 @@ impl From<Option<UsedName>> for ValueKey {
 
 impl AsContextDependency for ESMExportImportedSpecifierDependency {}
 
+// A star that only forwards this exact binding back to the barrel cannot
+// provide it or hide a later star. Stop resolution at the back edge, even
+// if another star already provides a valid target in the current snapshot.
+fn is_circular_star_target(
+  graph: &ModuleGraph,
+  artifact: &ExportsInfoArtifact,
+  parent: ModuleIdentifier,
+  info: &ExportInfoData,
+  name: &Atom,
+) -> bool {
+  if !info.is_reexport() {
+    return false;
+  }
+  // Only follow unambiguous forwarding edges. An export chosen from several
+  // stars can change while export information is still being populated.
+  let fixed = |t: &ResolvedExportInfoTarget| {
+    let Some(dep) = graph
+      .dependency_by_id(&t.dependency)
+      .downcast_ref::<ESMExportImportedSpecifierDependency>()
+    else {
+      return false;
+    };
+    dep.name.is_some()
+      || dep
+        .all_star_exports(graph)
+        .is_some_and(|(_, stars)| stars.len() == 1)
+  };
+  let returns_to_parent = |t: &ResolvedExportInfoTarget| {
+    t.module == parent && matches!(t.export.as_deref(), Some([id]) if id == name)
+  };
+  let target = get_target(info, graph, artifact, &|t| {
+    fixed(t) && !returns_to_parent(t)
+  });
+  let Some(GetTargetResult::Target(target)) = target else {
+    return false;
+  };
+  if fixed(&target) {
+    return returns_to_parent(&target);
+  }
+  // For mutually importing barrels, the chosen star is not stable. A star
+  // adds no provider if it only points back here or repeats a direct source.
+  let Some(star) = graph
+    .dependency_by_id(&target.dependency)
+    .downcast_ref::<ESMExportImportedSpecifierDependency>()
+  else {
+    return false;
+  };
+  let Some((via, stars)) = star.all_star_exports(graph) else {
+    return false;
+  };
+  if !matches!(target.export.as_deref(), Some([id]) if id == name)
+    || !stars
+      .iter()
+      .any(|id| graph.module_identifier_by_dependency_id(id) == Some(&parent))
+  {
+    return false;
+  }
+  if via == parent {
+    return true;
+  }
+  let direct = &graph
+    .module_by_identifier(&parent)
+    .expect("star export parent")
+    .build_info()
+    .all_star_exports;
+  stars.iter().all(|id| {
+    graph
+      .module_identifier_by_dependency_id(id)
+      .is_some_and(|source| {
+        *source == parent
+          || direct
+            .iter()
+            .any(|dep| graph.module_identifier_by_dependency_id(dep) == Some(source))
+      })
+  })
+}
+
 /// return (names, dependency_indices)
 fn determine_export_assignments(
   module_graph: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
+  parent: ModuleIdentifier,
   dependencies: &[DependencyId],
 ) -> StarExportAssignments {
   // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/dependencies/HarmonyExportImportedSpecifierDependency.js#L109
@@ -1630,6 +1715,13 @@ fn determine_export_assignments(
         let export_info_name = export_info.name().expect("export name is empty");
         if matches!(export_info.provided(), Some(ExportProvided::Provided))
           && export_info_name != "default"
+          && !is_circular_star_target(
+            module_graph,
+            exports_info_artifact,
+            parent,
+            export_info,
+            export_info_name,
+          )
         {
           names.insert(export_info_name.clone());
         }
