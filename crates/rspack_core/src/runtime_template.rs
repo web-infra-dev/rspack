@@ -1660,14 +1660,17 @@ impl ModuleCodeTemplate {
         }
       };
       let comment = if used_name.as_slice() != export_name {
-        to_normal_comment(&property_access(export_name, 0))
+        export_name
       } else {
-        String::new()
+        &[]
       };
       let suffix = if is_deferred { ".a" } else { "" };
       // Size for dot access. Quoted properties can grow the buffer as needed.
       let property_len = used_name.iter().map(|name| name.len() + 1).sum::<usize>();
-      let capacity = import_var.len() + suffix.len() + comment.len() + property_len;
+      let capacity = import_var.len()
+        + suffix.len()
+        + crate::property_access_comment_len(comment)
+        + property_len;
       let wrap = is_call && !call_context;
       let mut access = if wrap {
         let prefix = match asi_safe {
@@ -1683,7 +1686,7 @@ impl ModuleCodeTemplate {
       };
       access.push_str(import_var);
       access.push_str(suffix);
-      access.push_str(&comment);
+      crate::append_property_access_comment(&mut access, comment);
       crate::append_property_access(&mut access, &used_name);
       if wrap {
         access.push(')');
