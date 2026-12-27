@@ -18,14 +18,14 @@ use rspack_core::{
   ESMExportBinding, ESMExportInitFragment, ExportMode, ExportModeDynamicReexport,
   ExportModeEmptyStar, ExportModeFakeNamespaceObject, ExportModeNormalReexport,
   ExportModeReexportDynamicDefault, ExportModeReexportNamedDefault,
-  ExportModeReexportNamespaceObject, ExportModeReexportUndefined, ExportModeUnused,
-  ExportNameOrSpec, ExportPresenceMode, ExportProvided, ExportSpec, ExportsInfoArtifact,
-  ExportsInfoData, ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, ImportAttributes,
-  ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions,
-  LazyRole, ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier,
-  RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo,
-  TemplateContext, TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
+  ExportModeReexportNamespaceObject, ExportModeReexportUndefined, ExportNameOrSpec,
+  ExportPresenceMode, ExportProvided, ExportSpec, ExportsInfoArtifact, ExportsInfoData,
+  ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, ImportAttributes, ImportPhase,
+  InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions, LazyRole,
+  ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
+  NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier, RuntimeCondition,
+  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo, TemplateContext,
+  TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
   create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_runtime_key,
   get_terminal_binding, property_access, render_make_deferred_namespace_mode_from_exports_type,
   to_normal_comment,
@@ -176,7 +176,7 @@ impl ESMExportImportedSpecifierDependency {
       let exports_info = exports_info_artifact.get_exports_info_data(parent_module);
       let export_info = exports_info.get_read_only_export_info(name);
       if !export_info.is_used(runtime) {
-        return ExportMode::Unused(ExportModeUnused { name: "*".into() });
+        return ExportMode::Unused;
       }
 
       let name = name.clone();
@@ -258,7 +258,7 @@ impl ESMExportImportedSpecifierDependency {
 
     let exports_info = exports_info_artifact.get_exports_info_data(parent_module);
     if !exports_info.is_used(runtime) {
-      return ExportMode::Unused(ExportModeUnused { name: "*".into() });
+      return ExportMode::Unused;
     }
 
     // export * from
@@ -538,9 +538,9 @@ impl ESMExportImportedSpecifierDependency {
           .boxed(),
         );
       }
-      ExportMode::Unused(ExportModeUnused { name }) => ctxt.init_fragments.push(
+      ExportMode::Unused => ctxt.init_fragments.push(
         NormalInitFragment::new(
-          to_normal_comment(&format!("unused reexport {name}")),
+          to_normal_comment("unused reexport *"),
           InitFragmentStage::StageESMExports,
           1,
           InitFragmentKey::ESMUnusedReexport(import_var),
@@ -1235,7 +1235,7 @@ impl ESMExportImportedSpecifierDependency {
   fn get_exports_from_mode(&self, mg: &ModuleGraph, mode: ExportMode) -> Option<ExportsSpec> {
     match mode {
       ExportMode::Missing | ExportMode::LazyMake => None,
-      ExportMode::Unused(_) => {
+      ExportMode::Unused => {
         // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/dependencies/HarmonyExportImportedSpecifierDependency.js#L630-L742
         unreachable!()
       }
@@ -1487,7 +1487,7 @@ impl Dependency for ESMExportImportedSpecifierDependency {
     match mode {
       ExportMode::Missing
       | ExportMode::LazyMake
-      | ExportMode::Unused(_)
+      | ExportMode::Unused
       | ExportMode::EmptyStar(_)
       | ExportMode::ReexportUndefined(_) => create_no_exports_referenced(),
       ExportMode::ReexportDynamicDefault(_) | ExportMode::DynamicReexport(_) => {
@@ -1693,7 +1693,7 @@ impl DependencyTemplate for ESMExportImportedSpecifierDependencyTemplate {
 
     if !matches!(
       mode,
-      ExportMode::LazyMake | ExportMode::Unused(_) | ExportMode::EmptyStar(_)
+      ExportMode::LazyMake | ExportMode::Unused | ExportMode::EmptyStar(_)
     ) {
       esm_import_dependency_apply(
         dep,
@@ -1782,7 +1782,7 @@ impl DependencyConditionFn for ESMExportImportedSpecifierDependencyCondition {
       module_graph_cache,
       exports_info_artifact,
     );
-    let used = !matches!(mode, ExportMode::Unused(_) | ExportMode::EmptyStar(_));
+    let used = !matches!(mode, ExportMode::Unused | ExportMode::EmptyStar(_));
     ConnectionState::Active(
       used
         && connection_active_inline_value_for_esm_export_imported_specifier(
