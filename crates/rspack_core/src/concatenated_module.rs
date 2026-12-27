@@ -2472,10 +2472,7 @@ impl ConcatenatedModule {
     let binding_info_id = final_binding_result.get_info_id();
     let FinalBindingResult {
       binding,
-      interop_namespace_object_used,
-      interop_namespace_object2_used,
-      interop_default_access_used,
-      deferred_namespace_object_used,
+      interop,
       needed_namespace_object,
     } = final_binding_result;
 
@@ -2533,10 +2530,7 @@ impl ConcatenatedModule {
     FinalNameResult {
       name: reference,
       info_id: binding_info_id,
-      interop_namespace_object_used,
-      interop_namespace_object2_used,
-      interop_default_access_used,
-      deferred_namespace_object_used,
+      interop,
       needed_namespace_object,
     }
   }
@@ -2574,29 +2568,30 @@ impl ConcatenatedModule {
     match target {
       ConcatenationBindingTarget::InteropNamespace(kind) => {
         let needed_namespace_object = info.try_as_concatenated().map(|info| info.module);
-        let (raw_name, interop_namespace_object_used, interop_namespace_object2_used) =
-          if is_deferred {
-            (info.get_deferred_namespace_object_name(), None, None)
-          } else {
-            match kind {
-              ConcatenationInterop::Namespace => {
-                (info.get_interop_namespace_object_name(), Some(true), None)
-              }
-              ConcatenationInterop::Namespace2 => {
-                (info.get_interop_namespace_object2_name(), None, Some(true))
-              }
-            }
-          };
+        let (raw_name, usage) = if is_deferred {
+          (
+            info.get_deferred_namespace_object_name(),
+            InteropUsage::DeferredNamespace,
+          )
+        } else {
+          match kind {
+            ConcatenationInterop::Namespace => (
+              info.get_interop_namespace_object_name(),
+              InteropUsage::Namespace,
+            ),
+            ConcatenationInterop::Namespace2 => (
+              info.get_interop_namespace_object2_name(),
+              InteropUsage::Namespace2,
+            ),
+          }
+        };
         FinalBindingResult {
           binding: Binding::Raw(RawBinding {
             info_id,
             raw_name: raw_name.cloned().expect("should have raw name"),
             ids: export_name.into(),
           }),
-          interop_namespace_object_used,
-          interop_namespace_object2_used,
-          interop_default_access_used: None,
-          deferred_namespace_object_used: is_deferred.then_some(true),
+          interop: Some(usage),
           needed_namespace_object,
         }
       }
@@ -2641,10 +2636,7 @@ impl ConcatenatedModule {
             ids: export_name.into(),
             info_id,
           }),
-          interop_default_access_used: Some(true),
-          interop_namespace_object_used: None,
-          interop_namespace_object2_used: None,
-          deferred_namespace_object_used: None,
+          interop: Some(InteropUsage::DefaultAccess),
           needed_namespace_object: None,
         }
       }
@@ -2673,10 +2665,7 @@ impl ConcatenatedModule {
             info_id: info.module,
           }),
           needed_namespace_object: Some(info.module),
-          interop_namespace_object_used: None,
-          interop_namespace_object2_used: None,
-          interop_default_access_used: None,
-          deferred_namespace_object_used: None,
+          interop: None,
         },
         ModuleInfo::External(info) => {
           if is_deferred {
@@ -2689,10 +2678,7 @@ impl ConcatenatedModule {
                 ids: export_name.into(),
                 info_id: info.module,
               }),
-              interop_namespace_object_used: None,
-              interop_namespace_object2_used: None,
-              interop_default_access_used: None,
-              deferred_namespace_object_used: Some(true),
+              interop: Some(InteropUsage::DeferredNamespace),
               needed_namespace_object: None,
             };
           }
@@ -2871,13 +2857,18 @@ pub fn is_esm_dep_like(dep: &dyn Dependency) -> bool {
   )
 }
 
+#[derive(Debug, Clone, Copy)]
+enum InteropUsage {
+  Namespace,
+  Namespace2,
+  DefaultAccess,
+  DeferredNamespace,
+}
+
 #[derive(Debug)]
 struct FinalBindingResult {
   binding: Binding,
-  interop_namespace_object_used: Option<bool>,
-  interop_namespace_object2_used: Option<bool>,
-  interop_default_access_used: Option<bool>,
-  deferred_namespace_object_used: Option<bool>,
+  interop: Option<InteropUsage>,
   needed_namespace_object: Option<ModuleIdentifier>,
 }
 
@@ -2885,10 +2876,7 @@ impl FinalBindingResult {
   pub fn from_binding(binding: Binding) -> Self {
     Self {
       binding,
-      interop_namespace_object_used: None,
-      interop_namespace_object2_used: None,
-      interop_default_access_used: None,
-      deferred_namespace_object_used: None,
+      interop: None,
       needed_namespace_object: None,
     }
   }
@@ -2907,10 +2895,7 @@ impl FinalBindingResult {
 struct FinalNameResult {
   name: String,
   info_id: Identifier,
-  interop_namespace_object_used: Option<bool>,
-  interop_namespace_object2_used: Option<bool>,
-  interop_default_access_used: Option<bool>,
-  deferred_namespace_object_used: Option<bool>,
+  interop: Option<InteropUsage>,
   needed_namespace_object: Option<ModuleIdentifier>,
 }
 
@@ -2921,20 +2906,16 @@ impl FinalNameResult {
     needed_namespace_objects: &mut IdentifierIndexSet,
     needed_namespace_objects_queue: &mut VecDeque<ModuleIdentifier>,
   ) {
-    let info = module_to_info_map
-      .get_mut(&self.info_id)
-      .expect("should have concatenate module info");
-    if let Some(value) = self.interop_namespace_object_used {
-      info.set_interop_namespace_object_used(value);
-    }
-    if let Some(value) = self.interop_namespace_object2_used {
-      info.set_interop_namespace_object2_used(value);
-    }
-    if let Some(value) = self.interop_default_access_used {
-      info.set_interop_default_access_used(value);
-    }
-    if let Some(value) = self.deferred_namespace_object_used {
-      info.set_deferred_namespace_object_used(value);
+    if let Some(usage) = self.interop {
+      let info = module_to_info_map
+        .get_mut(&self.info_id)
+        .expect("should have concatenate module info");
+      match usage {
+        InteropUsage::Namespace => info.set_interop_namespace_object_used(true),
+        InteropUsage::Namespace2 => info.set_interop_namespace_object2_used(true),
+        InteropUsage::DefaultAccess => info.set_interop_default_access_used(true),
+        InteropUsage::DeferredNamespace => info.set_deferred_namespace_object_used(true),
+      }
     }
     if let Some(value) = self.needed_namespace_object
       && needed_namespace_objects.insert(value)
