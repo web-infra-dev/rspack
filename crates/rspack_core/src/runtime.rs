@@ -245,7 +245,7 @@ pub fn filter_runtime(
       for &r in runtime.iter() {
         cur.inner.clear();
         cur.inner.insert(r);
-        cur.update_key();
+        cur.key = SmolStr::new(r.as_str());
         let v = filter(Some(&cur));
         if v {
           some = true;
