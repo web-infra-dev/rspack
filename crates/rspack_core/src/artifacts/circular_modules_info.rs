@@ -114,23 +114,21 @@ struct CycleGraph {
 
 impl CycleGraph {
   fn build(module_graph: &ModuleGraph, collect_modules: bool, collect_cycle_paths: bool) -> Self {
-    let mut modules = module_graph
-      .modules()
-      .filter_map(|(&id, module)| {
-        if module.build_result().source.is_some() {
-          return Some(id);
-        }
-        if !collect_modules {
-          return None;
-        }
-        let context = module.downcast_ref::<ContextModule>()?;
-        matches!(
-          context.get_context_options().mode,
-          ContextMode::Sync | ContextMode::Weak
-        )
-        .then_some(id)
-      })
-      .collect::<Vec<_>>();
+    let mut modules = Vec::with_capacity(module_graph.modules_len());
+    modules.extend(module_graph.modules().filter_map(|(&id, module)| {
+      if module.build_result().source.is_some() {
+        return Some(id);
+      }
+      if !collect_modules {
+        return None;
+      }
+      let context = module.downcast_ref::<ContextModule>()?;
+      matches!(
+        context.get_context_options().mode,
+        ContextMode::Sync | ContextMode::Weak
+      )
+      .then_some(id)
+    }));
     if collect_cycle_paths {
       modules.sort_unstable();
     }
