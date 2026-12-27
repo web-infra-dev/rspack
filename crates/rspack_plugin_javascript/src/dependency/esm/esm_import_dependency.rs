@@ -267,6 +267,7 @@ fn format_possible_exports(exports: &[Atom], missing: &Atom) -> String {
 #[allow(clippy::too_many_arguments)]
 pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
   module_dependency: &T,
+  parent_module: &ModuleRef,
   ids: &[Atom],
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
@@ -299,12 +300,6 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
   {
     return None;
   }
-  let parent_module_identifier = module_graph
-    .get_parent_module(module_dependency.id())
-    .expect("should have parent module for dependency");
-  let parent_module = module_graph
-    .module_by_identifier(parent_module_identifier)
-    .expect("should have module");
   let exports_type = imported_module.get_exports_type(
     module_graph,
     module_graph_cache,
@@ -342,7 +337,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
     error.severity = severity;
     error.hide_stack = Some(true);
     let mut diagnostic = Diagnostic::from(error);
-    diagnostic.module_identifier = Some(*parent_module_identifier);
+    diagnostic.module_identifier = Some(parent_module.identifier());
     diagnostic
   };
   if matches!(
@@ -376,7 +371,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
         && ids.len() == 1
         && matches!(
           exports_info_artifact
-            .get_exports_info_data(parent_module_identifier)
+            .get_exports_info_data(&parent_module.identifier())
             .is_export_provided(exports_info_artifact, std::slice::from_ref(name)),
           Some(ExportProvided::Provided)
         )

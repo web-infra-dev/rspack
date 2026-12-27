@@ -1439,6 +1439,7 @@ impl Dependency for ESMExportImportedSpecifierDependency {
       if let Some(name) = &self.name
         && let Some(error) = esm_import_dependency_get_linking_error(
           self,
+          module,
           ids,
           module_graph,
           module_graph_cache,
