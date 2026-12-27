@@ -265,7 +265,7 @@ impl ESMExportImportedSpecifierDependency {
     let StarReexportsInfo {
       exports,
       checked,
-      ignored_exports,
+      dynamic_ignored_exports,
       hidden,
     } = self.get_star_reexports_with_assignments(
       module_graph,
@@ -283,7 +283,7 @@ impl ESMExportImportedSpecifierDependency {
 
     let Some(exports) = exports else {
       return ExportMode::DynamicReexport(Box::new(ExportModeDynamicReexport {
-        ignored: ignored_exports,
+        ignored: dynamic_ignored_exports,
         hidden,
       }));
     };
@@ -366,12 +366,7 @@ impl ESMExportImportedSpecifierDependency {
       UsageState::Unused
     );
 
-    let ignored_exports: HashSet<Atom> = {
-      let mut e = self.active_exports(module_graph).clone();
-      e.insert(JS_DEFAULT_KEYWORD.clone());
-      e
-    };
-
+    let active_exports = self.active_exports(module_graph);
     let is_hidden = |name: &Atom| {
       previous
         .as_ref()
@@ -379,6 +374,8 @@ impl ESMExportImportedSpecifierDependency {
     };
 
     if !no_extra_exports && !no_extra_imports {
+      let mut ignored_exports = active_exports.clone();
+      ignored_exports.insert(JS_DEFAULT_KEYWORD.clone());
       let hidden_exports = previous.as_ref().map(|stars| {
         stars
           .assignments
@@ -390,12 +387,13 @@ impl ESMExportImportedSpecifierDependency {
           .collect::<HashSet<_>>()
       });
       return StarReexportsInfo {
-        ignored_exports,
+        dynamic_ignored_exports: ignored_exports,
         hidden: hidden_exports,
         ..Default::default()
       };
     }
 
+    let is_ignored = |name: &Atom| name == &*JS_DEFAULT_KEYWORD || active_exports.contains(name);
     let mut exports = HashSet::default();
     let mut checked = HashSet::default();
     let mut hidden = previous.as_ref().map(|_| HashSet::default());
@@ -408,7 +406,7 @@ impl ESMExportImportedSpecifierDependency {
     {
       for export_info in exports_info.exports().values() {
         let export_name = export_info.name().expect("should have export name");
-        if ignored_exports.contains(export_name) || !export_info.is_used(runtime) {
+        if is_ignored(export_name) || !export_info.is_used(runtime) {
           continue;
         }
 
@@ -442,7 +440,7 @@ impl ESMExportImportedSpecifierDependency {
         let imported_export_info_name = imported_export_info
           .name()
           .expect("should have export name");
-        if ignored_exports.contains(imported_export_info_name)
+        if is_ignored(imported_export_info_name)
           || matches!(
             imported_export_info.provided(),
             Some(ExportProvided::NotProvided)
@@ -475,7 +473,7 @@ impl ESMExportImportedSpecifierDependency {
     }
 
     StarReexportsInfo {
-      ignored_exports,
+      dynamic_ignored_exports: HashSet::default(),
       exports: Some(exports),
       checked: Some(checked),
       hidden,
