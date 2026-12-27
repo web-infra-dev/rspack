@@ -193,3 +193,36 @@ async fn an_unreadable_child_notifies_the_parent_of_lost_entries() {
     assert_removal(&mut analyzer, &file, &[&parent], false).await;
   }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recreating_a_removed_unreadable_directory_reports_creation() {
+  use std::os::unix::fs::PermissionsExt;
+
+  let (_temp, parent, child) = fixture();
+  fs::create_dir(&child).expect("create child");
+  let mut analyzer = DirectoryAnalyzer::default();
+  analyzer
+    .register_and_scan_context(child.clone(), SystemTime::now())
+    .await
+    .expect("watch child");
+
+  fs::set_permissions(&child, fs::Permissions::from_mode(0o111)).expect("deny listing");
+  if fs::read_dir(&child).is_ok() {
+    return;
+  }
+  analyzer.poll_directory(&child).await;
+  let removed = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("report loss of access");
+  assert_eq!(removed.raw, [(child.clone(), Remove)]);
+
+  fs::remove_dir(&child).expect("remove unreadable directory");
+  analyzer.poll_directory(&parent).await;
+  fs::create_dir(&child).expect("recreate directory");
+  analyzer.poll_directory(&parent).await;
+  let recreated = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("report recreation");
+  assert_eq!(recreated.raw, [(child, Create)]);
+}

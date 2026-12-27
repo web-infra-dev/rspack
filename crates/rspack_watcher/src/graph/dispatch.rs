@@ -381,13 +381,15 @@ impl WatcherEngine {
                 if self.follow_symlinks {
                   dirty_affected_paths.push(entry.clone());
                 }
-                let mut effects = Vec::new();
                 if let Some(child_dw) = self.dirs.get_mut(child_dir)
                   && child_dw.exists
                 {
+                  let mut effects = Vec::new();
                   child_dw.on_directory_removed(true, &mut followups, &mut effects);
+                  self.apply_effects(effects);
+                } else {
+                  self.set_dir_unreadable(child_dir, false);
                 }
-                self.apply_effects(effects);
               }
               SubConsumer::SymlinkFileTarget {
                 link_dir,
