@@ -132,7 +132,7 @@ async fn code_generation_modules(
       module,
       hash: first_hash.clone(),
       runtime: first_runtime,
-      runtimes: vec![first_runtime.clone()],
+      runtimes: vec![get_runtime_key(first_runtime).clone()],
       scope: if has_scope_taps {
         scope_hook.call(compilation, module).await?.map(Box::new)
       } else {
@@ -162,7 +162,7 @@ async fn code_generation_modules(
       let hash = ChunkGraph::get_module_hash(compilation, module, runtime)
         .expect("should have cgm.hash in code generation");
       if let Some(job) = map.get_mut(hash) {
-        job.runtimes.push(runtime.clone());
+        job.runtimes.push(get_runtime_key(runtime).clone());
       } else {
         map.insert(
           hash.clone(),
@@ -170,7 +170,7 @@ async fn code_generation_modules(
             module,
             hash: hash.clone(),
             runtime,
-            runtimes: vec![runtime.clone()],
+            runtimes: vec![get_runtime_key(runtime).clone()],
             scope: scope.map(Box::new),
           },
         );
@@ -240,7 +240,7 @@ async fn code_generation_modules(
           let items = MultiItemCache::new(job.runtimes.iter().map(|runtime| {
             cache.get_item_cache_with_suffix(
               job.module.as_str(),
-              get_runtime_key(runtime).as_str(),
+              runtime.as_str(),
               Some(etag.clone()),
             )
           }));
