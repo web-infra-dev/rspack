@@ -138,6 +138,19 @@ impl JsPlugin {
     Self::get_compilation_hooks_mut(id).write_owned().await
   }
 
+  // Share both the lock future and guard cleanup across plugins. Registration
+  // runs once per plugin during compilation setup and cannot suspend with
+  // the lock held. Pass a function pointer to avoid a vtable per plugin.
+  #[inline(never)]
+  pub async fn register_compilation_hooks<P: Sync>(
+    id: CompilationId,
+    plugin: &P,
+    register: fn(&P, &mut JavascriptModulesPluginHooks),
+  ) {
+    let mut hooks = Self::write_compilation_hooks(id).await;
+    register(plugin, &mut hooks);
+  }
+
   pub fn render_require<'me>(
     chunk_ukey: &ChunkUkey,
     compilation: &'me Compilation,

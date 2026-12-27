@@ -304,11 +304,12 @@ async fn compilation(
     ExternalBindingBailout::template_type(),
     Arc::new(ExternalBindingBailout),
   );
-  let mut hooks = JsPlugin::write_compilation_hooks(compilation.id()).await;
-  hooks
-    .render_chunk_content
-    .tap(render_chunk_content::new(self));
-  drop(hooks);
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks
+      .render_chunk_content
+      .tap(render_chunk_content::new(plugin));
+  })
+  .await;
 
   compilation.set_dependency_template(
     ImportDependencyTemplate::template_type(),

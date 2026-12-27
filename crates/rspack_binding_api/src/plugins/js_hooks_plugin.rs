@@ -401,10 +401,12 @@ async fn js_hooks_adapter_compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> rspack_error::Result<()> {
-  let mut hooks = JsPlugin::write_compilation_hooks(compilation.id()).await;
-  hooks
-    .chunk_hash
-    .intercept(self.register_javascript_modules_chunk_hash_taps.clone());
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks
+      .chunk_hash
+      .intercept(plugin.register_javascript_modules_chunk_hash_taps.clone());
+  })
+  .await;
 
   Ok(())
 }
