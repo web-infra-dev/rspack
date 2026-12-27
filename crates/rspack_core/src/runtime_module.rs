@@ -277,6 +277,12 @@ pub async fn runtime_module_get_runtime_hash(
   Ok(hasher.digest(&compilation.options.output.hash_digest))
 }
 
+#[doc(hidden)]
+#[inline(never)]
+pub fn runtime_module_single_template(id: &Identifier, source: &str) -> Vec<(String, String)> {
+  vec![(id.to_string(), source.to_owned())]
+}
+
 /// Registers the runtime module's templates and, for a template set, extracts its variables.
 #[doc(hidden)]
 #[macro_export]
@@ -285,7 +291,9 @@ macro_rules! runtime_module_template {
     $crate::runtime_module_template!(source = include_str!($path));
   };
   (source = $source:expr) => {
-    $crate::runtime_module_template!(self, source = ($source).to_string());
+    fn template(&self) -> Vec<(String, String)> {
+      $crate::runtime_module_single_template(self.id(), ($source).as_ref())
+    }
   };
   ($this:ident, source = $source:expr) => {
     fn template(&$this) -> Vec<(String, String)> {
