@@ -285,7 +285,7 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
                   dep_module.request,
                   &dep_module.import_var,
                   std::slice::from_ref(export_name),
-                  dep_id,
+                  module_graph.get_module_by_dependency_id(dep_id),
                   false,
                   false,
                   Some(true),

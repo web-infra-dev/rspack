@@ -662,7 +662,7 @@ impl ESMImportSpecifierDependencyTemplate {
         &dep.request,
         &import_var,
         ids,
-        &dep.id,
+        target_module,
         dep.call,
         !dep.direct_import || this_free,
         Some(dep.shorthand || asi_safe),
