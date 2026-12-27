@@ -71,8 +71,7 @@ impl ExportsInfoData {
       .values()
       .chain(std::iter::once(self.other_exports_info()))
       .filter(move |info| {
-        info.get_used(runtime) != UsageState::Unused
-          && !matches!(info.provided(), Some(ExportProvided::NotProvided))
+        info.is_used(runtime) && !matches!(info.provided(), Some(ExportProvided::NotProvided))
       })
   }
 
