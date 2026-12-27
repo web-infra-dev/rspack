@@ -18,6 +18,6 @@ var index_rightOther = (/* inlined export .other */12);
 var index_rightValue = (/* inlined export .value */8);
 var index_value = (/* inlined export .value */8);
 export { index_leftOther as leftOther, index_leftValue as leftValue, index_rightOther as rightOther, index_rightValue as rightValue, index_value as value, lib_namespace as ns, other, read };
-export { dynamicValue } from "./shared.mjs";
+export { copied, dynamicValue, renamed } from "./shared.mjs";
 
 ```

@@ -1,5 +1,7 @@
 export * as ns from "./lib.cjs";
 export { value } from "./left.js";
+export { x as renamed } from "./rename.js";
+export * as copied from "./copied.js";
 export { value as dynamicValue } from "./dynamic.js";
 export { value as leftValue, other as leftOther } from "./asymmetric-left.js";
 export { value as rightValue, other as rightOther } from "./asymmetric-right.js";
@@ -17,4 +19,10 @@ it("should resolve each name through the side of the cycle that provides it", as
   const entry = await import(/* webpackIgnore: true */ "./main.mjs");
   expect([entry.leftValue, entry.rightValue]).toEqual([8, 8]);
   expect([entry.leftOther, entry.rightOther]).toEqual([12, 12]);
+});
+
+it("should preserve renamed bindings and initialized CommonJS values", async () => {
+  const entry = await import(/* webpackIgnore: true */ "./main.mjs");
+  expect(entry.renamed).toBe(1);
+  expect(entry.copied.x).toBe(1);
 });

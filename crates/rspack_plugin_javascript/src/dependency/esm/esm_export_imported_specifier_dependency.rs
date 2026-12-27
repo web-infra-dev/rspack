@@ -1645,38 +1645,30 @@ fn is_circular_star_target(
   graph: &ModuleGraph,
   artifact: &ExportsInfoArtifact,
   parent: ModuleIdentifier,
-  dependency: DependencyId,
   info: &ExportInfoData,
   name: &Atom,
-  incoming: &OnceCell<IdentifierSet>,
 ) -> bool {
   if !info.is_reexport() {
     return false;
   }
-  // A path through the same module with a different name can be valid.
+  // Only ESM forwarding preserves a binding. A CommonJS require can copy
+  // a value from a partially initialized module, even in a dependency cycle.
+  let is_esm = |t: &ResolvedExportInfoTarget| {
+    matches!(
+      graph.dependency_by_id(&t.dependency).dependency_type(),
+      DependencyType::EsmExportImportedSpecifier
+    )
+  };
   let returns_to_parent = |t: &ResolvedExportInfoTarget| {
     t.module == parent && matches!(t.export.as_deref(), Some([id]) if id == name)
   };
-  match get_target(info, graph, artifact, &|t| !returns_to_parent(t)) {
-    Some(GetTargetResult::Circular) => return true,
-    Some(GetTargetResult::Target(t)) if returns_to_parent(&t) => return true,
-    _ => {}
+  match get_target(info, graph, artifact, &|t| {
+    is_esm(t) && !returns_to_parent(t)
+  }) {
+    Some(GetTargetResult::Circular) => true,
+    Some(GetTargetResult::Target(t)) => is_esm(&t) && returns_to_parent(&t),
+    None => false,
   }
-  // Mutually importing barrels read the same snapshot during export
-  // discovery. They must not both switch from existing providers to each
-  // other in the same round. Leave acyclic first-provider order unchanged.
-  let current = artifact
-    .get_exports_info_data(&parent)
-    .get_read_only_export_info(name);
-  current.target().len() == 1
-    && !current.target().contains_key(&Some(dependency))
-    && graph
-      .module_identifier_by_dependency_id(&dependency)
-      .is_some_and(|source| {
-        incoming
-          .get_or_init(|| reexporters(graph, parent))
-          .contains(source)
-      })
 }
 
 /// Record the first declaration for diagnostics and any redirects for emission.
@@ -1705,6 +1697,7 @@ fn determine_export_assignments(
 
   let mut redirects = rustc_hash::FxHashMap::default();
   let incoming = OnceCell::new();
+  let parent_exports = exports_info_artifact.get_exports_info_data(&parent);
   for (index, dependency) in dependencies.iter().enumerate() {
     if let Some(module_identifier) = module_graph.module_identifier_by_dependency_id(dependency) {
       let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
@@ -1717,18 +1710,41 @@ fn determine_export_assignments(
         {
           let first = names.insert(export_info_name.clone());
           if !first && !matches!(redirects.get(export_info_name), Some(None)) {
-            continue;
+            // Two barrels can simultaneously switch from established sources
+            // to each other while reading the same export discovery snapshot.
+            // Only break ties between actual providers of this exact name.
+            let Some(current) = parent_exports.named_exports(export_info_name) else {
+              continue;
+            };
+            if current.target().len() != 1 || !current.target().contains_key(&Some(*dependency)) {
+              continue;
+            }
+            let position = names
+              .get_index_of(export_info_name)
+              .expect("duplicate name");
+            let first_index = dependency_indices.partition_point(|&end| end <= position);
+            let Some(source) =
+              module_graph.module_identifier_by_dependency_id(&dependencies[first_index])
+            else {
+              continue;
+            };
+            if !incoming
+              .get_or_init(|| reexporters(module_graph, parent))
+              .contains(source)
+            {
+              continue;
+            }
           }
           if is_circular_star_target(
             module_graph,
             exports_info_artifact,
             parent,
-            *dependency,
             export_info,
             export_info_name,
-            &incoming,
           ) {
-            redirects.insert(export_info_name.clone(), None);
+            if first {
+              redirects.insert(export_info_name.clone(), None);
+            }
           } else if !first {
             redirects.insert(export_info_name.clone(), Some(index));
           }
