@@ -2087,6 +2087,7 @@ var {} = {{}};
     link: &mut FxHashMap<ChunkUkey, ChunkLinkContext>,
     needed_namespace_objects: &mut IdentifierIndexSet,
     sources: &EntrySources,
+    accessors: &FxHashSet<(ModuleIdentifier, Atom)>,
     exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
     allow_rename: bool,
     filter: bool,
@@ -2132,7 +2133,7 @@ var {} = {{}};
             || !exports[&entry_chunk].dynamic_names.contains(&name));
         let source = sources.get(&(entry_module, name.clone())).cloned();
         let source_chunk = source.as_ref().map_or(current_chunk, |s| s.0);
-        let required = required.entry(source_chunk).or_default();
+        let source_required = required.entry(source_chunk).or_default();
         let chunk_link = link.get_mut_unwrap(&source_chunk);
         let Some(binding) = self.get_binding(
           None,
@@ -2144,7 +2145,7 @@ var {} = {{}};
           false,
           module.build_meta().strict_esm_module(),
           None,
-          required,
+          source_required,
           &mut chunk_link.name_allocator,
         ) else {
           continue;
@@ -2162,9 +2163,29 @@ var {} = {{}};
             let ref_info = &mut binding_resolver.module_to_info_map[&symbol_binding.module];
 
             match ref_info {
-              ModuleInfo::External(_) => {
-                // The chunk rendering the require already imports the module factory.
-                let required_info = &mut required[&symbol_binding.module];
+              ModuleInfo::External(info) => {
+                // Keep the original require for module evaluation. Only the
+                // public entry should perform a potentially observable read.
+                let (chunk_link, required_info, source) = if source_chunk != entry_chunk
+                  && let Some(id) = symbol_binding.ids.first()
+                  && accessors.contains(&(symbol_binding.module, id.clone()))
+                {
+                  let facade = link.get_mut_unwrap(&entry_chunk);
+                  let interop = Self::add_require(
+                    symbol_binding.module,
+                    None,
+                    info.name.clone(),
+                    &mut facade.name_allocator,
+                    required.entry(entry_chunk).or_default(),
+                  );
+                  (facade, interop, Some((entry_chunk, name.clone())))
+                } else {
+                  (
+                    chunk_link,
+                    &mut source_required[&symbol_binding.module],
+                    source,
+                  )
+                };
 
                 let export_name = if let Some(id) = symbol_binding.ids.first() {
                   required_info.property_access(id, &mut chunk_link.name_allocator)
@@ -2614,6 +2635,11 @@ var {} = {{}};
           }
         }
       }
+      let accessors = entries
+        .iter()
+        .filter(|(_, chunk)| *chunk != entry_chunk_ukey)
+        .flat_map(|(module, _)| crate::optimize_chunks::entry_accessors(compilation, *module))
+        .collect();
       for (entry_module, entry_module_chunk) in entries {
         errors.extend(self.link_entry_module_exports(
           entry_module,
@@ -2625,6 +2651,7 @@ var {} = {{}};
           link,
           needed_namespace,
           &sources,
+          &accessors,
           &mut exports,
           false,
           false,
@@ -2772,6 +2799,7 @@ var {} = {{}};
           link,
           needed_namespace,
           &EntrySources::default(),
+          &FxHashSet::default(),
           &mut exports,
           false,
           false,
@@ -2874,6 +2902,7 @@ var {} = {{}};
             link,
             needed_namespace,
             &EntrySources::default(),
+            &FxHashSet::default(),
             &mut exports,
             allow_rename,
             true,

@@ -93,6 +93,7 @@ pub struct CommonJsExportsDependency {
   /// The assigned value is a function that never observes its `this` value,
   /// so importers may call it without the `(0, fn)()` wrapper.
   this_free: bool,
+  pub(crate) may_have_getter: bool,
 }
 
 impl CommonJsExportsDependency {
@@ -109,7 +110,12 @@ impl CommonJsExportsDependency {
       base,
       names,
       this_free: false,
+      may_have_getter: false,
     }
+  }
+
+  pub fn accessor_name(&self) -> Option<&Atom> {
+    self.may_have_getter.then(|| &self.names[0])
   }
 
   pub(crate) fn set_this_free(&mut self) {

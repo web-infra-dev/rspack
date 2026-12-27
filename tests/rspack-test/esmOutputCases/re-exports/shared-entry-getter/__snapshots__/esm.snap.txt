@@ -1,0 +1,13 @@
+```mjs title=library.mjs
+import { __webpack_require__ } from "./runtime.mjs";
+
+// ./alias.js
+
+
+const lib = __webpack_require__("./lib.cjs");
+var N = lib.N;
+
+export { N as alias };
+export { safe } from "./shared.mjs";
+
+```
