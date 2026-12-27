@@ -117,8 +117,10 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
           }
 
           return Ok(match &group.name {
-            ChunkNameGetter::String(name) => Some((Either::Left(name.clone()), module_identifier)),
-            ChunkNameGetter::Disabled => Some((Either::Right(index), module_identifier)),
+            ChunkNameGetter::String(name) => {
+              Some((Either::Left(name.clone()), index, module_identifier))
+            }
+            ChunkNameGetter::Disabled => Some((Either::Right(index), index, module_identifier)),
             ChunkNameGetter::Fn(func) => {
               let name_res = func(ChunkNameGetterFnCtx {
                 module,
@@ -135,8 +137,8 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
               .await;
 
               match name_res {
-                Ok(Some(name)) => Some((Either::Left(name), module_identifier)),
-                Ok(None) => Some((Either::Right(index), module_identifier)),
+                Ok(Some(name)) => Some((Either::Left(name), index, module_identifier)),
+                Ok(None) => Some((Either::Right(index), index, module_identifier)),
                 Err(err) => return Err(err),
               }
             }
@@ -155,23 +157,22 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
     HashMap::with_capacity_and_hasher(results.len(), Default::default());
 
   for item in results {
-    let Some((index_or_name, module_identifier)) = item.to_rspack_result()?? else {
+    let Some((index_or_name, cache_group_index, module_identifier)) = item.to_rspack_result()??
+    else {
       continue;
     };
     modules_in_group.insert(module_identifier);
 
-    let cache_group = match &index_or_name {
-      Either::Left(_) => None,
-      Either::Right(index) => Some(&groups[*index]),
-    };
+    let cache_group = &groups[cache_group_index];
+    let unnamed = matches!(&index_or_name, Either::Right(_));
 
     let group = group_modules.entry(index_or_name).or_default();
 
     group.add_module(module_identifier);
-    if let Some(cache_group) = &cache_group {
+    if unnamed {
       group.name_hint = Some(cache_group.key.clone());
-      group.filename_template = cache_group.filename.clone();
     }
+    group.filename_template = cache_group.filename.clone();
   }
 
   // module is guaranteed to be exist in only one group
