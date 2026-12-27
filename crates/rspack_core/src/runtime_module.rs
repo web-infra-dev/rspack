@@ -204,7 +204,10 @@ pub fn runtime_module_get_generated_code<'a>(
   })
 }
 
+// Keep the allocation and future vtable in one place across all generated
+// RuntimeModule implementations, even with LTO.
 #[doc(hidden)]
+#[inline(never)]
 pub fn runtime_module_build(
   module: BoxModule,
   build_context: Arc<BuildContext>,
@@ -216,6 +219,16 @@ pub fn runtime_module_build(
   Box::pin(build(module, build_context))
 }
 
+#[doc(hidden)]
+#[inline(never)]
+pub fn runtime_module_code_generation_boxed<'a>(
+  module: &'a dyn RuntimeModule,
+  common: &'a RuntimeModuleCommon,
+  ctx: &'a mut ModuleCodeGenerationContext<'_>,
+) -> RuntimeModuleFuture<'a, CodeGenerationResultBuilder> {
+  Box::pin(runtime_module_code_generation(module, common, ctx))
+}
+
 pub async fn runtime_module_code_generation(
   module: &dyn RuntimeModule,
   common: &RuntimeModuleCommon,
@@ -225,6 +238,16 @@ pub async fn runtime_module_code_generation(
   let source = runtime_module_get_generated_code(module, common, ctx.compilation).await?;
   result.add(SourceType::Runtime, source);
   Ok(result)
+}
+
+#[doc(hidden)]
+#[inline(never)]
+pub fn runtime_module_get_runtime_hash_boxed<'a>(
+  module: &'a dyn RuntimeModule,
+  common: &'a RuntimeModuleCommon,
+  compilation: &'a Compilation,
+) -> RuntimeModuleFuture<'a, RspackHashDigest> {
+  Box::pin(runtime_module_get_runtime_hash(module, common, compilation))
 }
 
 pub async fn runtime_module_get_runtime_hash(

@@ -147,8 +147,7 @@ pub fn impl_runtime_module(
         unreachable!()
       }
 
-      // Match async_trait's signature but box the shared future directly. An async
-      // forwarding method would generate a separate state machine for each module.
+      // Match async_trait's signature and forward the already boxed futures.
       fn code_generation<'m: 'f, 'ctx: 'f, 'f>(
         &'m self,
         code_generation_context: &'ctx mut ::rspack_core::ModuleCodeGenerationContext,
@@ -156,7 +155,7 @@ pub fn impl_runtime_module(
       where
         Self: 'f,
       {
-        Box::pin(::rspack_core::runtime_module_code_generation(self, &self.common, code_generation_context))
+        ::rspack_core::runtime_module_code_generation_boxed(self, &self.common, code_generation_context)
       }
 
       fn get_runtime_hash<'m: 'f, 'c: 'f, 'r: 'f, 'f>(
@@ -167,7 +166,7 @@ pub fn impl_runtime_module(
       where
         Self: 'f,
       {
-        Box::pin(::rspack_core::runtime_module_get_runtime_hash(self, &self.common, compilation))
+        ::rspack_core::runtime_module_get_runtime_hash_boxed(self, &self.common, compilation)
       }
 
       fn build<'c: 'f, 'f>(
