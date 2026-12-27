@@ -6,13 +6,14 @@ use rspack_core::{
   ChunkGraph, Compilation, Context, CssBuildInfo, CssExportType, CssLayer,
   CssModuleRenderCondition, DependenciesBlock, Dependency, DependencyCodeGeneration, DependencyId,
   DependencyType, ExportsInfoData, ExternalModule, GenerateContext, Module, ModuleArgument,
-  ModuleId, ModuleIdentifier, ModuleInitFragments, RESERVED_IDENTIFIER, RuntimeGlobals, SourceType,
-  TemplateContext, UsageState, UsedNameItem, css_module_render_conditions_identifier,
+  ModuleId, ModuleIdentifier, ModuleInitFragments, RuntimeGlobals, SourceType, TemplateContext,
+  UsageState, UsedNameItem, css_module_render_conditions_identifier, is_reserved_identifier,
   rspack_sources::{BoxSource, OriginalSource, RawStringSource, ReplaceSource, Source, SourceExt},
   to_identifier,
 };
 use rspack_error::Result;
 use rspack_intern::Atom;
+use rspack_plugin_javascript::JS_DEFAULT_KEYWORD;
 use rspack_util::{concat_string, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smol_str::SmolStr;
@@ -1004,7 +1005,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     let mut source = String::new();
 
     if let Some(default_expr) = default_expr {
-      let export_info = exports_info.get_read_only_export_info(&Atom::from("default"));
+      let export_info = exports_info.get_read_only_export_info(&JS_DEFAULT_KEYWORD);
       if let Some(UsedNameItem::Str(used_name)) = export_info.get_used_name(None, runtime) {
         source.push_str(&self.register_concat_export(
           "default",
@@ -1048,7 +1049,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     used_identifiers: &mut HashSet<SmolStr>,
   ) -> String {
     let mut identifier = to_identifier(used_name).into_owned();
-    if identifier.is_empty() || RESERVED_IDENTIFIER.contains(identifier.as_str()) {
+    if identifier.is_empty() || is_reserved_identifier(identifier.as_str()) {
       identifier = concat_string!("_", identifier);
     }
     let base_identifier = identifier.clone();

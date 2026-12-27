@@ -831,11 +831,7 @@ impl InitFragment for DefaultInteropInitFragment {
 }
 
 fn wrap_in_condition(condition: &str, source: &str) -> String {
-  format!(
-    r#"if ({condition}) {{
-  {source}
-}}"#
-  )
+  rspack_util::concat_string!("if (", condition, ") {\n  ", source, "\n}")
 }
 
 #[cacheable]

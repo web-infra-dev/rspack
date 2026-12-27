@@ -12,11 +12,11 @@ pub(crate) fn set_build_info(
   references: Vec<String>,
 ) {
   // BuildInfo is persisted in cache, so avoid storing checkout-specific absolute paths.
-  let relative_resource_path = resource_path.relative(compiler_context);
+  let relative_resource_path = resource_path.relative_cow(compiler_context);
   let resource_path = if relative_resource_path.is_relative() {
     relative_resource_path
   } else {
-    resource_path.normalize().into_owned()
+    resource_path.normalize()
   }
   .to_slash()
   .into_owned();

@@ -33,7 +33,7 @@ use super::{
   side_effects_analysis::{SideEffectsContext, may_have_side_effects, pure_global_call_arguments},
 };
 use crate::{
-  Atom, JavascriptParserPlugin,
+  Atom, JS_DEFAULT_KEYWORD, JavascriptParserPlugin,
   dependency::ESMImportSideEffectDependency,
   parser_plugin::esm_import_dependency_parser_plugin::{ESM_SPECIFIER_TAG, ESMSpecifierData},
   visitors::{JavascriptParser, TagInfoData, formal_parameters_are_simple_identifiers},
@@ -155,7 +155,7 @@ fn collect_defined_configured_side_effects_free(
           _ => false,
         };
         if is_function {
-          defined.insert(Atom::from("default"));
+          defined.insert(JS_DEFAULT_KEYWORD.clone());
         }
       }
       _ => {}
@@ -244,7 +244,6 @@ fn collect_pure_annotations(
         }
       }
       StmtData::ExportDefaultDeclaration(export) => {
-        let default_name = Atom::from("default");
         match ast.export_default_declaration_kind_data(export.declaration(ast)) {
           ExportDefaultDeclarationKindData::Function(function)
             if has_no_side_effects_notation(comments, export.span(ast))
@@ -253,7 +252,7 @@ fn collect_pure_annotations(
             if let Some(identifier) = function.id(ast) {
               side_effects_free.insert(atom_from_binding(ast, identifier));
             }
-            side_effects_free.insert(default_name);
+            side_effects_free.insert(JS_DEFAULT_KEYWORD.clone());
           }
           ExportDefaultDeclarationKindData::Expr(expression) => match ast.expr_data(expression) {
             ExprData::Function(function)
@@ -263,13 +262,13 @@ fn collect_pure_annotations(
               if let Some(identifier) = function.id(ast) {
                 side_effects_free.insert(atom_from_binding(ast, identifier));
               }
-              side_effects_free.insert(default_name);
+              side_effects_free.insert(JS_DEFAULT_KEYWORD.clone());
             }
             ExprData::ArrowFunctionExpression(arrow)
               if has_no_side_effects_notation(comments, export.span(ast))
                 || has_no_side_effects_notation(comments, arrow.span(ast)) =>
             {
-              side_effects_free.insert(default_name);
+              side_effects_free.insert(JS_DEFAULT_KEYWORD.clone());
             }
             _ => {}
           },

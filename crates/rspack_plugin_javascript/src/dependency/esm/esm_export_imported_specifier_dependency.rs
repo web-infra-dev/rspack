@@ -26,9 +26,9 @@ use rspack_core::{
   ModuleIdentifier, NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier,
   RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, StarReexportsInfo,
   TemplateContext, TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
-  create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_exports_type,
-  get_runtime_key, get_terminal_binding, property_access,
-  render_make_deferred_namespace_mode_from_exports_type, to_normal_comment,
+  create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_runtime_key,
+  get_terminal_binding, property_access, render_make_deferred_namespace_mode_from_exports_type,
+  to_normal_comment,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -39,7 +39,9 @@ use rustc_hash::{FxHashSet as HashSet, FxHasher};
 use super::{
   esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
 };
-use crate::{Atom, connection_active_inline_value_for_esm_export_imported_specifier};
+use crate::{
+  Atom, JS_DEFAULT_KEYWORD, connection_active_inline_value_for_esm_export_imported_specifier,
+};
 
 const DYNAMIC_REEXPORT_RUNTIME_THRESHOLD: usize = 16;
 const DYNAMIC_REEXPORT_INLINE_COMPARISON_THRESHOLD: usize = 3;
@@ -156,7 +158,6 @@ impl ESMExportImportedSpecifierDependency {
     shared_star_assignments: Option<&OnceCell<StarExportAssignments>>,
   ) -> ExportMode {
     let id = &self.id;
-    let name = self.name.clone();
     let Some(imported_module_identifier) = module_graph.module_identifier_by_dependency_id(id)
     else {
       // if it's not exists in module graph and has the lazy mark, then it's never picked up to make the module
@@ -171,22 +172,27 @@ impl ESMExportImportedSpecifierDependency {
       .get_parent_module(id)
       .expect("should have parent module");
 
-    if let Some(name) = name {
+    if let Some(name) = &self.name {
       let exports_info = exports_info_artifact.get_exports_info_data(parent_module);
-      if !exports_info
-        .get_read_only_export_info(&name)
-        .is_used(runtime)
-      {
+      let export_info = exports_info.get_read_only_export_info(name);
+      if !export_info.is_used(runtime) {
         return ExportMode::Unused(ExportModeUnused { name: "*".into() });
       }
 
-      let imported_exports_type = get_exports_type(
-        module_graph,
-        module_graph_cache,
-        exports_info_artifact,
-        id,
-        parent_module,
-      );
+      let name = name.clone();
+      let strict = module_graph
+        .module_by_identifier(parent_module)
+        .expect("should have mgm")
+        .get_strict_esm_module();
+      let imported_exports_type = module_graph
+        .module_by_identifier(imported_module_identifier)
+        .expect("should have module")
+        .get_exports_type(
+          module_graph,
+          module_graph_cache,
+          exports_info_artifact,
+          strict,
+        );
       let ids = self.get_ids(module_graph);
 
       // Special handling for reexporting the default export
@@ -198,7 +204,7 @@ impl ESMExportImportedSpecifierDependency {
           }
           ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
             return ExportMode::ReexportNamedDefault(ExportModeReexportNamedDefault {
-              partial_namespace_export_info: exports_info.get_read_only_export_info(&name).id(),
+              partial_namespace_export_info: export_info.id(),
               name,
             });
           }
@@ -207,7 +213,7 @@ impl ESMExportImportedSpecifierDependency {
       }
 
       // reexporting with a fixed name
-      let export_info = exports_info.get_read_only_export_info(&name).id();
+      let export_info = export_info.id();
       let res = if ids.is_empty() {
         // export * as name
         match imported_exports_type {
@@ -362,7 +368,7 @@ impl ESMExportImportedSpecifierDependency {
 
     let ignored_exports: HashSet<Atom> = {
       let mut e = self.active_exports(module_graph).clone();
-      e.insert("default".into());
+      e.insert(JS_DEFAULT_KEYWORD.clone());
       e
     };
 
@@ -1193,8 +1199,8 @@ impl DependencyCodeGeneration for ESMExportImportedSpecifierDependency {
       if item.hidden || item.checked {
         continue;
       }
-      if let Some(UsedName::Inlined(inlined)) =
-        exports_info.get_used_name(&compilation.exports_info_artifact, runtime, &item.ids)
+      if let Some(inlined) =
+        exports_info.get_inlined_used_name(&compilation.exports_info_artifact, runtime, &item.ids)
       {
         item.name.hash(hasher);
         item.ids.hash(hasher);
@@ -1248,7 +1254,9 @@ impl ESMExportImportedSpecifierDependency {
         Some(ExportsSpec {
           exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
             name: mode.name,
-            export: Some(rspack_core::Nullable::Value(vec![Atom::from("default")])),
+            export: Some(rspack_core::Nullable::Value(vec![
+              JS_DEFAULT_KEYWORD.clone(),
+            ])),
             from: from.cloned(),
             ..Default::default()
           })]),
@@ -1262,7 +1270,9 @@ impl ESMExportImportedSpecifierDependency {
         Some(ExportsSpec {
           exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
             name: mode.name,
-            export: Some(rspack_core::Nullable::Value(vec![Atom::from("default")])),
+            export: Some(rspack_core::Nullable::Value(vec![
+              JS_DEFAULT_KEYWORD.clone(),
+            ])),
             from: from.cloned(),
             ..Default::default()
           })]),
@@ -1433,6 +1443,7 @@ impl Dependency for ESMExportImportedSpecifierDependency {
       if let Some(name) = &self.name
         && let Some(error) = esm_import_dependency_get_linking_error(
           self,
+          module,
           ids,
           module_graph,
           module_graph_cache,

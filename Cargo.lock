@@ -4234,6 +4234,7 @@ dependencies = [
  "async-recursion",
  "async-trait",
  "bitflags 2.13.2",
+ "compact_str",
  "cow-utils",
  "dashmap",
  "data-encoding",
@@ -4982,6 +4983,7 @@ dependencies = [
  "arrayvec",
  "async-trait",
  "bitflags 2.13.2",
+ "compact_str",
  "cow-utils",
  "either",
  "fast-glob",
@@ -5571,6 +5573,7 @@ version = "0.104.0-rc.0"
 dependencies = [
  "bytes",
  "bytes-str",
+ "compact_str",
  "memchr",
  "rayon",
  "regex",

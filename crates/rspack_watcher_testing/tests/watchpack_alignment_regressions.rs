@@ -312,6 +312,9 @@ async fn ignored_file_edit_does_not_mark_directory_outdated_on_attach() {
 
 #[tokio::test]
 async fn missing_existing_directory_does_not_watch_nested_files_or_leak_snapshot() {
+  use notify::{Event, EventKind, RecursiveMode, event::ModifyKind};
+  use rspack_watcher::testing::DirectoryAnalyzer;
+
   let tmp = tempfile::tempdir().expect("create tempdir");
   let root = tmp
     .path()
@@ -330,53 +333,52 @@ async fn missing_existing_directory_does_not_watch_nested_files_or_leak_snapshot
   set_aged(&dir);
   set_aged(&marker);
 
-  let recorder = RecordingHandler::default();
-  let watcher = new_watcher(30, FsWatcherIgnored::None);
-  watcher
-    .watch(
-      (std::iter::once(intern(&marker)), std::iter::empty()),
-      (std::iter::empty(), std::iter::empty()),
-      (std::iter::once(intern(&dir)), std::iter::empty()),
-      SystemTime::now(),
-      Box::new(recorder.clone()),
-      Box::new(recorder.clone()),
+  let mut analyzer = DirectoryAnalyzer::default();
+  analyzer
+    .update(
+      (vec![intern(&marker)], vec![]),
+      Default::default(),
+      (vec![intern(&dir)], vec![]),
     )
-    .await;
-
-  sleep(Duration::from_millis(200)).await;
-  recorder.clear();
-  fs::write(&deep, "1").expect("edit nested deep.js");
-  sleep(Duration::from_millis(500)).await;
+    .await
+    .expect("register existing directory as missing");
+  analyzer.scan(SystemTime::now());
+  analyzer
+    .update(Default::default(), Default::default(), Default::default())
+    .await
+    .expect("finish initial scan");
   assert_eq!(
-    recorder.snapshot_all(),
-    RecordedEvents::default(),
-    "editing a nested file inside a missing-registered directory must stay silent"
+    analyzer.analyze(),
+    [(intern(&root), RecursiveMode::NonRecursive)]
   );
 
-  let (files, _) = watcher.collect_time_info_entries();
+  // The analyzer processes entry stats in order. Only the marker may produce an event.
+  for path in [&deep, &marker] {
+    fs::write(path, "1").expect("edit fixture");
+    analyzer.on_native_event(
+      Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path.as_std_path().to_path_buf()),
+    );
+  }
+  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("marker change notification");
+  let expected = [(intern(&marker), FsEventKind::Change)];
+  assert_eq!(batch.raw, expected);
+  assert_eq!(batch.dependencies, expected);
+  assert_eq!(batch.context_removal, None);
+
+  let (files, _) = analyzer.collect_time_info_entries();
+  assert!(
+    files
+      .iter()
+      .any(|(p, entry)| p == dir.as_str() && *entry == TimeInfoEntry::ExistenceOnlyTimeEntry),
+    "the missing subscription should only track the existence of {dir}: {files:?}"
+  );
   let deep_str = deep.as_str();
   assert!(
     !files.iter().any(|(p, _)| p == deep_str),
     "snapshot must not leak nested file {deep_str} for missing-registered directory"
   );
-
-  fs::write(&marker, "1").expect("touch marker");
-  let marker_str = marker.as_str();
-  wait_until(
-    || {
-      recorder
-        .0
-        .lock()
-        .expect("recorder lock poisoned")
-        .agg_changed
-        .iter()
-        .any(|p| p == marker_str)
-    },
-    "marker change notification",
-  )
-  .await;
-
-  watcher.close().await.expect("close watcher");
 }
 
 #[tokio::test]

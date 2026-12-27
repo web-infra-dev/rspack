@@ -170,7 +170,7 @@ impl<'ast> ScopeInfoDB<'ast> {
     let info = ScopeInfo {
       is_strict,
       parent,
-      defined: Vec::new(),
+      defined: SmallVec::new(),
       overrides_start: self.overrides.len(),
       activations_start: self.scope_activations.len(),
     };
@@ -598,7 +598,7 @@ impl VariableInfo<'_> {
 pub struct ScopeInfo {
   parent: Option<ScopeInfoId>,
   /// Names bound in this scope, in definition order.
-  defined: Vec<Atom>,
+  defined: SmallVec<[Atom; 2]>,
   overrides_start: usize,
   activations_start: usize,
   pub is_strict: bool,
