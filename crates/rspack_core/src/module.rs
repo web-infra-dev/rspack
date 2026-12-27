@@ -7,6 +7,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures::future::BoxFuture;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable,
@@ -1223,18 +1224,29 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     BuildCachePolicy::Enabled(None)
   }
 
+  // Match async_trait's lifetime bounds for overrides, but keep the default
+  // futures independent of Self so every module can share their vtables.
   /// Returns whether this factory-created module must rebuild given the cached `context.build_result`.
-  async fn need_build(&self, _context: &NeedBuildContext<'_>) -> Result<bool> {
-    Ok(true)
+  fn need_build<'m: 'f, 'ctx: 'f, 'data: 'f, 'f>(
+    &'m self,
+    _context: &'ctx NeedBuildContext<'data>,
+  ) -> BoxFuture<'f, Result<bool>>
+  where
+    Self: 'f,
+  {
+    Box::pin(std::future::ready(Ok(true)))
   }
 
   /// Prepare module-specific validity data after `succeed_module` and module publication.
-  async fn prepare_build_cache(
-    &self,
-    _file_system_info: &FileSystemInfo,
+  fn prepare_build_cache<'m: 'f, 'fs: 'f, 'f>(
+    &'m self,
+    _file_system_info: &'fs FileSystemInfo,
     _build_start_time: u64,
-  ) -> Result<()> {
-    Ok(())
+  ) -> BoxFuture<'f, Result<()>>
+  where
+    Self: 'f,
+  {
+    Box::pin(std::future::ready(Ok(())))
   }
 
   /// Performs the synchronous rebuild decision used by incremental make.

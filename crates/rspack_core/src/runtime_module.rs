@@ -324,12 +324,19 @@ pub trait RuntimeModule:
   /// `None` uses the ordinary full source; `Some("")` explicitly emits no update code.
   /// This source uses the same scope and runtime requirements as `generate`, but
   /// must never replace the full source in codegen caches or runtime hashes.
-  async fn generate_update(
-    &self,
-    _context: &RuntimeModuleGenerateContext<'_>,
-    _previous: &dyn RuntimeModuleUpdateData,
-  ) -> rspack_error::Result<Option<String>> {
-    Ok(None)
+  fn generate_update<'m: 'f, 'ctx: 'f, 'data: 'f, 'prev: 'f, 'f>(
+    &'m self,
+    _context: &'ctx RuntimeModuleGenerateContext<'data>,
+    _previous: &'prev dyn RuntimeModuleUpdateData,
+  ) -> BoxFuture<'f, Result<Option<String>>>
+  where
+    Self: 'f,
+  {
+    // Share one future without storing an Option<String> in every allocation.
+    async fn no_update() -> Result<Option<String>> {
+      Ok(None)
+    }
+    Box::pin(no_update())
   }
 
   // Match async_trait's lifetime bounds so existing overrides remain compatible.
