@@ -218,6 +218,7 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
     }
   }
 
+  let interop_condition = default_interop.then(|| runtime_condition.clone());
   let is_async_module = matches!(target_module, Some(target_module) if ModuleGraph::is_async(&compilation.async_modules_artifact, &target_module.identifier()));
   init_fragments.push(Box::new(ConditionalInitFragment::new(
     import_content,
@@ -225,12 +226,12 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
     source_order,
     InitFragmentKey::ESMImport(key),
     None,
-    runtime_condition.clone(),
+    runtime_condition,
   )));
   if is_async_module {
     init_fragments.push(AwaitDependenciesInitFragment::new_single(import_var.to_string()).boxed());
   }
-  if default_interop {
+  if let Some(runtime_condition) = interop_condition {
     init_fragments.push(
       DefaultInteropInitFragment::new(
         import_var.into_owned(),
