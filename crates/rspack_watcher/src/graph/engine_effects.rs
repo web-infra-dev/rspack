@@ -80,25 +80,28 @@ impl WatcherEngine {
     self.close_sub(guard_sub);
   }
 
-  pub(crate) fn spawn_check_parent_directory(&self, child_id: DirId) {
-    let Some(child) = self.dirs.get(child_id) else {
-      return;
-    };
-    let Some(guard_sub) = child.parent_guard else {
-      return;
-    };
-    let Some(parent_id) = self.subs.get(guard_sub).map(|s| s.dir) else {
-      return;
-    };
-    let Some(parent) = self.dirs.get(parent_id) else {
-      return;
-    };
-    if parent.scan.is_initial()
-      || (!parent.directories.contains_key(&child.path) && !parent.files.contains_key(&child.path))
-    {
+  pub(super) fn parent_to_recheck(&self, child_id: DirId) -> Option<DirId> {
+    let child = self.dirs.get(child_id)?;
+    let guard = self.subs.get(child.parent_guard?)?;
+    if child.exists || !guard.is_active() || self.unreadable_dirs.contains(&child_id) {
+      return None;
+    }
+    let parent = self.dirs.get(guard.dir)?;
+    let path = &child.path;
+    if !parent.exists || parent.scan.is_initial() || parent.active_stats.contains_key(path) {
+      return None;
+    }
+    // A removed entry may still have a file record for deduplication.
+    (parent.directories.contains_key(path)
+      || parent.files.get(path).is_some_and(|r| r.time.is_some()))
+    .then_some(guard.dir)
+  }
+
+  pub(super) fn spawn_check_parent_directory(&self, child_id: DirId) {
+    if self.parent_to_recheck(child_id).is_none() {
       return;
     }
-    let child_path = child.path.clone();
+    let child_path = self.dirs[child_id].path.clone();
     let tx = self.engine_tx.clone();
     super::spawn_detached(async move {
       let (is_dir, is_missing) = super::run_blocking(move || {

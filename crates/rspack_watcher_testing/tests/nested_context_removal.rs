@@ -226,3 +226,81 @@ async fn recreating_a_removed_unreadable_directory_reports_creation() {
     .expect("report recreation");
   assert_eq!(recreated.raw, [(child, Create)]);
 }
+
+#[tokio::test]
+async fn a_late_parent_check_does_not_rescan_an_already_removed_entry() {
+  let (_temp, parent, child) = fixture();
+  fs::create_dir(&child).expect("create child");
+  let mut analyzer = watch_overlapping_contexts(&parent, &child).await;
+  fs::remove_dir(&child).expect("remove child");
+  analyzer.on_native_event(removal(&child, RemoveKind::Folder));
+  assert_removal(&mut analyzer, &child, &[&parent], true).await;
+
+  assert!(!analyzer.replay_missing_parent_check(&child));
+}
+
+#[tokio::test]
+async fn an_ignored_stat_defers_but_does_not_lose_the_parent_check() {
+  use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  };
+
+  use notify::event::{DataChange, ModifyKind};
+  use rspack_watcher::FsWatcherIgnored;
+  use tokio::sync::Notify;
+
+  let (_temp, parent, child) = fixture();
+  fs::create_dir(&child).expect("create child");
+  let armed = Arc::new(AtomicBool::new(false));
+  let entered = Arc::new(Notify::new());
+  let release = Arc::new(Notify::new());
+  let ignored = FsWatcherIgnored::Function(Arc::new({
+    let armed = Arc::clone(&armed);
+    let entered = Arc::clone(&entered);
+    let release = Arc::clone(&release);
+    let child = child.clone();
+    move |path| {
+      let hold = path == child.as_str() && armed.swap(false, Ordering::SeqCst);
+      let entered = Arc::clone(&entered);
+      let release = Arc::clone(&release);
+      Box::pin(async move {
+        if hold {
+          entered.notify_one();
+          release.notified().await;
+        }
+        hold
+      })
+    }
+  }));
+  let mut analyzer = DirectoryAnalyzer::with_options(ignored, false);
+  for dir in [&parent, &child] {
+    analyzer
+      .register_and_scan_context(dir.clone(), SystemTime::now())
+      .await
+      .expect("scan context");
+  }
+
+  armed.store(true, Ordering::SeqCst);
+  analyzer.on_native_event(
+    Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+      .add_path(child.as_std_path().to_owned()),
+  );
+  tokio::time::timeout(Duration::from_secs(5), entered.notified())
+    .await
+    .expect("hold parent stat");
+  fs::remove_dir(&child).expect("remove child");
+  analyzer.poll_directory(&child).await;
+  let removed = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("child removal before parent stat");
+  assert_eq!(removed.raw, [(child.clone(), Remove)]);
+  assert!(!analyzer.replay_missing_parent_check(&child));
+
+  release.notify_one();
+  let changed = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("reconcile the entry missed by the parent");
+  assert_eq!(changed.context_removal, Some(child));
+  assert_eq!(changed.dependencies, [(parent, Change)]);
+}

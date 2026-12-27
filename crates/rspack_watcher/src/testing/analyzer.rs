@@ -456,6 +456,28 @@ impl DirectoryAnalyzer {
       .expect("finish poll");
   }
 
+  /// Deliver a missing result and check for a parent scan in the same actor turn.
+  pub fn replay_missing_parent_check(&self, path: &InternedPath) -> bool {
+    let path = path.clone();
+    self.inspect_mut(move |engine| {
+      let child_id = engine.dir_by_path[&path];
+      let guard = engine.dirs[child_id]
+        .parent_guard
+        .expect("active parent guard");
+      let parent = engine.subs[guard].dir;
+      handle_runtime_msg(
+        EngineMsg::ParentChecked {
+          child_id,
+          is_dir: false,
+          is_missing: true,
+        },
+        engine,
+        &mut |err| panic!("watch error: {err}"),
+      );
+      engine.dirs[parent].scan.is_scanning()
+    })
+  }
+
   pub fn on_scanned_change(&self, path: &InternedPath) {
     let _ = self.engine_tx.send(EngineMsg::TriggerInjected {
       path: path.clone(),

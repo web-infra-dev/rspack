@@ -255,14 +255,7 @@ pub(crate) fn handle_runtime_msg(
         if is_dir {
           engine.recover_directory(child_id, current_time());
           flush_and_dispatch(engine, on_error);
-        } else if is_missing
-          && let Some(parent_id) = engine
-            .dirs
-            .get(child_id)
-            .and_then(|d| d.parent_guard)
-            .and_then(|sub_id| engine.subs.get(sub_id))
-            .map(|sub| sub.dir)
-        {
+        } else if is_missing && let Some(parent_id) = engine.parent_to_recheck(child_id) {
           engine.schedule_scan(parent_id, ScanMode::Incremental);
         }
       }
@@ -587,6 +580,9 @@ fn handle_entry_stat_completed(
   }
   if let Some(next_flags) = active.pending {
     engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
+  } else if let Some(&child_id) = engine.dir_by_path.get(&norm) {
+    // A guard attached during the stat still needs a check if the parent missed the removal.
+    engine.spawn_check_parent_directory(child_id);
   }
   engine.pump_next_injected();
   flush_and_dispatch(engine, on_error);
