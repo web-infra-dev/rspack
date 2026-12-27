@@ -39,7 +39,9 @@ use rustc_hash::{FxHashSet as HashSet, FxHasher};
 use super::{
   esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
 };
-use crate::{Atom, connection_active_inline_value_for_esm_export_imported_specifier};
+use crate::{
+  Atom, JS_DEFAULT_KEYWORD, connection_active_inline_value_for_esm_export_imported_specifier,
+};
 
 const DYNAMIC_REEXPORT_RUNTIME_THRESHOLD: usize = 16;
 const DYNAMIC_REEXPORT_INLINE_COMPARISON_THRESHOLD: usize = 3;
@@ -366,7 +368,7 @@ impl ESMExportImportedSpecifierDependency {
 
     let ignored_exports: HashSet<Atom> = {
       let mut e = self.active_exports(module_graph).clone();
-      e.insert("default".into());
+      e.insert(JS_DEFAULT_KEYWORD.clone());
       e
     };
 
