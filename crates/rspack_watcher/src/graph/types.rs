@@ -242,12 +242,21 @@ pub(crate) enum ScanOutcome {
   },
 }
 
+// A merged stat must retain the strongest notification requested by its callers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DirNotifications {
+  Suppressed,
+  TransitionsOnly,
+  #[default]
+  All,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct LiveStatFlags {
   pub(crate) appeared: bool,
   pub(crate) explicit_remove: bool,
   pub(crate) injected: bool,
-  pub(crate) suppress_dir_events: bool,
+  pub(crate) dir_notifications: DirNotifications,
 }
 
 #[derive(Debug, Clone)]

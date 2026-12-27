@@ -18,7 +18,7 @@ impl LiveStatFlags {
       self.appeared |= other.appeared;
       self.explicit_remove |= other.explicit_remove;
       self.injected |= other.injected;
-      self.suppress_dir_events &= other.suppress_dir_events;
+      self.dir_notifications = self.dir_notifications.max(other.dir_notifications);
     }
     self
   }
@@ -44,7 +44,7 @@ impl DirNode {
 impl WatcherEngine {
   pub(super) fn finish_live_stat(&mut self, completed: &EntryStatCompleted) -> Option<ActiveStat> {
     let dw = self.dirs.get_mut(completed.dir_id)?;
-    let active = dw.active_stats.remove(&completed.entry_path)?;
+    let mut active = dw.active_stats.remove(&completed.entry_path)?;
     // Only a context stat resolves symlink targets. A mode switch invalidates
     // that observation before it can mark the entry as updated during a scan.
     if self.follow_symlinks
@@ -60,6 +60,16 @@ impl WatcherEngine {
         completed.flags.merge(active.pending),
       );
       return None;
+    }
+    // Native parent and self events can describe one removal. Recheck the
+    // path, but don't apply that removal again to the newly observed entry.
+    if completed.flags.explicit_remove
+      && !completed.flags.injected
+      && !matches!(completed.outcome, EntryStatOutcome::Ignored(_))
+      && let Some(next) = &mut active.pending
+      && !next.injected
+    {
+      next.explicit_remove = false;
     }
     Some(active)
   }

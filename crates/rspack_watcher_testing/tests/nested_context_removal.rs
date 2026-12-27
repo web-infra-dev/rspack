@@ -443,3 +443,151 @@ async fn replace_during_initial_scan(duplicate: bool) {
     }
   }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn removing_a_directory_during_recovery_invalidates_its_watch_and_scan() {
+  use std::{os::unix::fs::PermissionsExt, sync::Arc};
+
+  use notify::event::{MetadataKind, ModifyKind};
+  use rspack_watcher::{FsWatcherIgnored, TimeInfoEntry};
+  use tokio::sync::Notify;
+
+  let (_temp, parent, child) = fixture();
+  let file = child.join("old.js");
+  fs::create_dir(&child).expect("create child");
+  fs::write(&file, "old").expect("create old file");
+  fs::set_permissions(&child, fs::Permissions::from_mode(0o111)).expect("deny listing");
+  if fs::read_dir(&child).is_ok() {
+    fs::set_permissions(&child, fs::Permissions::from_mode(0o755)).expect("restore access");
+    return;
+  }
+  let entered = Arc::new(Notify::new());
+  let release = Arc::new(Notify::new());
+  let ignored = FsWatcherIgnored::Function(Arc::new({
+    let entered = Arc::clone(&entered);
+    let release = Arc::clone(&release);
+    move |path| {
+      let hold = file.as_str() == path;
+      let entered = Arc::clone(&entered);
+      let release = Arc::clone(&release);
+      Box::pin(async move {
+        if hold {
+          entered.notify_one();
+          release.notified().await;
+        }
+        false
+      })
+    }
+  }));
+  let mut analyzer = DirectoryAnalyzer::with_options(ignored, false);
+  analyzer
+    .register_and_scan_context(child.clone(), SystemTime::now())
+    .await
+    .expect("watch child");
+  let event = |kind| Event::new(kind).add_path(child.as_std_path().to_owned());
+  let watching = |a: &DirectoryAnalyzer| a.analyze().iter().any(|(p, _)| p == &child);
+  assert!(!watching(&analyzer));
+  fs::set_permissions(&child, fs::Permissions::from_mode(0o755)).expect("allow listing");
+  analyzer.on_native_event(event(EventKind::Modify(ModifyKind::Metadata(
+    MetadataKind::Any,
+  ))));
+  tokio::time::timeout(Duration::from_secs(5), entered.notified())
+    .await
+    .expect("pause recovery");
+  assert!(watching(&analyzer));
+
+  fs::remove_dir_all(&child).expect("remove child during recovery");
+  analyzer.on_native_event(removal(&child, RemoveKind::Folder));
+  let removed = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("observe removal before the old scan returns");
+  assert_eq!(removed.raw, [(child.clone(), Remove)]);
+  assert!(!watching(&analyzer));
+  release.notify_one();
+  analyzer.poll_directory(&parent).await;
+  assert!(!watching(&analyzer));
+
+  fs::create_dir(&child).expect("recreate child");
+  let new_file = InternedPath::from(child.join("new.js"));
+  fs::write(&new_file, "new").expect("write new file");
+  analyzer.poll_directory(&parent).await;
+  assert!(watching(&analyzer));
+  assert!(
+    analyzer.collect_time_info_entries().0.iter().any(
+      |(path, entry)| path == new_file.as_str() && matches!(entry, TimeInfoEntry::Entry { .. })
+    )
+  );
+}
+
+#[tokio::test]
+async fn a_context_observes_replacement_without_an_entry_subscription() {
+  use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  };
+
+  use rspack_watcher::FsWatcherIgnored;
+  use tokio::sync::Notify;
+
+  let (_temp, parent, child) = fixture();
+  fs::create_dir(&child).expect("create child");
+  let armed = Arc::new(AtomicBool::new(false));
+  let release = Arc::new(Notify::new());
+  let ignored = FsWatcherIgnored::Function(Arc::new({
+    let armed = Arc::clone(&armed);
+    let release = Arc::clone(&release);
+    let child = child.clone();
+    move |path| {
+      let hold = path == child.as_str() && armed.swap(false, Ordering::SeqCst);
+      let release = Arc::clone(&release);
+      Box::pin(async move {
+        if hold {
+          release.notified().await;
+        }
+        false
+      })
+    }
+  }));
+  let mut analyzer = DirectoryAnalyzer::with_options(ignored, false);
+  analyzer
+    .register_and_scan_context(parent.clone(), SystemTime::now())
+    .await
+    .expect("watch parent only");
+  armed.store(true, Ordering::SeqCst);
+  fs::remove_dir(&child).expect("remove child");
+  analyzer.on_native_event(removal(&child, RemoveKind::Folder));
+  tokio::time::timeout(Duration::from_secs(5), async {
+    while analyzer.analyze().iter().any(|(p, _)| p == &child) {
+      tokio::task::yield_now().await;
+    }
+  })
+  .await
+  .expect("child saw the removal before the parent stat returned");
+
+  fs::create_dir(&child).expect("replace child");
+  release.notify_one();
+  let marker = InternedPath::from(parent.join("marker"));
+  fs::write(&marker, "").expect("create marker");
+  analyzer.on_native_event(
+    Event::new(EventKind::Create(CreateKind::File)).add_path(marker.as_std_path().to_owned()),
+  );
+  let mut removals = Vec::new();
+  let mut raw = Vec::new();
+  loop {
+    let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+      .await
+      .expect("receive replacement or marker");
+    if batch.raw == [(marker.clone(), Create)] {
+      break;
+    }
+    assert_eq!(batch.dependencies, [(parent.clone(), Change)]);
+    if batch.context_removal.is_some() {
+      assert!(raw.is_empty(), "removal must precede recreation");
+    }
+    removals.extend(batch.context_removal);
+    raw.extend(batch.raw);
+  }
+  assert_eq!(removals, std::slice::from_ref(&child));
+  assert_eq!(raw, [(child, Create)]);
+}

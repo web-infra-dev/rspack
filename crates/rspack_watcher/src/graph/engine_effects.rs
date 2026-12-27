@@ -5,7 +5,10 @@ use super::{
   dir_node::{ChildDirState, DirNode, FileLinkTarget},
   engine::WatcherEngine,
   messages::EngineMsg,
-  types::{ChangeKind, DirEffect, DirEvent, DirId, FileLink, SubConsumer, SubId},
+  types::{
+    ChangeKind, DirEffect, DirEvent, DirId, DirNotifications, FileLink, LiveStatFlags, SubConsumer,
+    SubId,
+  },
 };
 use crate::{
   paths::{normalize_dir_path, os_dir_path},
@@ -80,7 +83,7 @@ impl WatcherEngine {
     self.close_sub(guard_sub);
   }
 
-  fn parent_of_missing_child(&self, child_id: DirId) -> Option<&DirNode> {
+  fn guarded_parent(&self, child_id: DirId) -> Option<&DirNode> {
     let child = self.dirs.get(child_id)?;
     let guard = self.subs.get(child.parent_guard?)?;
     if child.exists || !guard.is_active() || self.unreadable_dirs.contains(&child_id) {
@@ -89,23 +92,15 @@ impl WatcherEngine {
     self.dirs.get(guard.dir).filter(|parent| parent.exists)
   }
 
-  pub(super) fn parent_to_recheck(&self, child_id: DirId) -> Option<DirId> {
-    let parent = self.parent_of_missing_child(child_id)?;
+  fn spawn_check_parent_directory(&self, child_id: DirId) {
+    let Some(parent) = self.guarded_parent(child_id) else {
+      return;
+    };
     let path = &self.dirs[child_id].path;
-    if parent.scan.is_initial() || parent.active_stats.contains_key(path) {
-      return None;
-    }
-    // A removed entry may still have a file record for deduplication.
-    (parent.directories.contains_key(path)
-      || parent.files.get(path).is_some_and(|r| r.time.is_some()))
-    .then_some(parent.id)
-  }
-
-  pub(super) fn spawn_check_parent_directory(&self, child_id: DirId) {
-    if self.parent_to_recheck(child_id).is_none() {
+    if parent.scan.is_initial() || !parent.lists_entry(path) {
       return;
     }
-    let child_path = self.dirs[child_id].path.clone();
+    let child_path = path.clone();
     let tx = self.engine_tx.clone();
     super::spawn_detached(async move {
       let (is_dir, is_missing) = super::run_blocking(move || {
@@ -129,6 +124,60 @@ impl WatcherEngine {
         is_missing,
       });
     });
+  }
+
+  pub(super) fn apply_parent_check(&mut self, child_id: DirId, is_dir: bool, is_missing: bool) {
+    let Some(parent) = self.guarded_parent(child_id) else {
+      return;
+    };
+    let parent_id = parent.id;
+    let path = self.dirs[child_id].path.clone();
+    if (is_missing || is_dir) && parent.lists_entry(&path) {
+      self.remove_parent_entry(parent_id, &path, false);
+    }
+    if is_dir {
+      // Let the parent attach the replacement through the new entry.
+      self.request_live_entry_stat_with_flags(
+        parent_id,
+        path,
+        LiveStatFlags {
+          appeared: true,
+          dir_notifications: DirNotifications::TransitionsOnly,
+          ..Default::default()
+        },
+      );
+    }
+  }
+
+  pub(super) fn retire_replaced_directory(
+    &mut self,
+    parent: DirId,
+    path: &InternedPath,
+    suppress_dir_events: bool,
+  ) -> bool {
+    // The child may already have torn down its watch while the parent still
+    // lists the old directory, including during the parent's initial scan.
+    let listed = self.dirs[parent].directories.contains_key(path);
+    let swept = self.sweep_existing_subtree(path, false);
+    if listed || swept {
+      self.remove_parent_entry(parent, path, suppress_dir_events);
+    }
+    listed || swept
+  }
+
+  fn remove_parent_entry(&mut self, parent: DirId, path: &InternedPath, suppress_dir_events: bool) {
+    let Some(owner) = self.dirs.get_mut(parent) else {
+      return;
+    };
+    let mut events = Vec::new();
+    let mut effects = Vec::new();
+    owner.scan.record_live_update(path);
+    owner.set_missing(path, false, &mut events, &mut effects);
+    if suppress_dir_events {
+      events.retain(|ev| !matches!(ev, DirEvent::DirChanged { .. }));
+    }
+    self.dispatch_queue.extend(events);
+    self.apply_effects(effects);
   }
 
   pub(crate) fn enter_absent_state(&mut self, dir_id: DirId, gone: bool) {
@@ -336,33 +385,13 @@ impl WatcherEngine {
     self.sweep_existing_subtree(&top_missing, true);
   }
 
-  pub(super) fn prepare_directory_replacement(
-    &mut self,
-    parent: DirId,
-    path: &InternedPath,
-  ) -> bool {
-    if self.sweep_existing_subtree(path, false) {
-      return true;
-    }
-    // Live events can establish an entry before the parent's initial scan finishes.
-    // Consume its removal even when the parent needs no additional I/O.
-    self
-      .dir_by_path
-      .get(path)
-      .and_then(|&child| self.parent_of_missing_child(child))
-      .is_some_and(|owner| {
-        owner.id == parent
-          && owner.directories.contains_key(path)
-          && owner.has_entry_removal_sub(path, &self.subs)
-      })
-  }
-
   fn sweep_existing_subtree(&mut self, root: &InternedPath, gone: bool) -> bool {
     let mut targets: Vec<(usize, DirId)> = self
       .dirs
       .iter()
       .filter(|(_, dw)| {
-        dw.exists && (dw.path == *root || dw.path.as_path().starts_with(root.as_path()))
+        dw.has_live_directory()
+          && (dw.path == *root || dw.path.as_path().starts_with(root.as_path()))
       })
       .map(|(id, dw)| (dw.path.as_str().len(), id))
       .collect();
@@ -376,7 +405,7 @@ impl WatcherEngine {
       let mut events = Vec::new();
       let mut effects = Vec::new();
       if let Some(dw) = self.dirs.get_mut(dir_id)
-        && dw.exists
+        && dw.has_live_directory()
       {
         dw.on_directory_removed(gone, &mut events, &mut effects);
       }

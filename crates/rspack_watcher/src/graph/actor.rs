@@ -9,7 +9,7 @@ use super::{
   engine::WatcherEngine,
   messages::{EngineMsg, WeakEngineTx},
   time_info::collect_time_info_draft,
-  types::{DirId, EntryStatOutcome, ScanOutcome},
+  types::{DirId, DirNotifications, EntryStatOutcome, ScanOutcome},
 };
 use crate::{
   FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
@@ -252,12 +252,8 @@ pub(crate) fn handle_runtime_msg(
       is_missing,
     } => {
       if !engine.closed {
-        if is_dir {
-          engine.recover_directory(child_id, current_time());
-          flush_and_dispatch(engine, on_error);
-        } else if is_missing && let Some(parent_id) = engine.parent_to_recheck(child_id) {
-          engine.schedule_scan(parent_id, ScanMode::Incremental);
-        }
+        engine.apply_parent_check(child_id, is_dir, is_missing);
+        flush_and_dispatch(engine, on_error);
       }
     }
     EngineMsg::PollTick { dir_id } => {
@@ -385,7 +381,7 @@ fn handle_os_event(
             appeared,
             explicit_remove,
             injected: false,
-            suppress_dir_events: false,
+            dir_notifications: DirNotifications::All,
           },
         );
       }
@@ -482,9 +478,7 @@ fn handle_dir_self_removed(
   if !crate::paths::os_dir_path(&dir_path).is_dir() {
     let mut events = Vec::new();
     let mut effects = Vec::new();
-    if dw.exists {
-      dw.on_directory_removed(true, &mut events, &mut effects);
-    }
+    dw.on_directory_removed(true, &mut events, &mut effects);
     effects.push(super::types::DirEffect::SweepMissingAncestors { start: dir_path });
     engine.dispatch_queue.extend(events);
     engine.apply_effects(effects);
@@ -527,21 +521,11 @@ fn handle_entry_stat_completed(
   let norm = crate::paths::normalize_dir_path(&completed.entry_path);
   let is_missing = completed.outcome.is_missing();
   let is_present_dir = completed.outcome.is_present_dir();
-  let replaced = completed.flags.explicit_remove
+  let suppress_dir_events = completed.flags.dir_notifications == DirNotifications::Suppressed;
+  if completed.flags.explicit_remove
     && matches!(completed.outcome, EntryStatOutcome::Present(_))
-    && engine.prepare_directory_replacement(dir_id, &norm);
-  let consumed_native_remove = completed.flags.explicit_remove
-    && !completed.flags.injected
-    && (replaced || matches!(completed.outcome, EntryStatOutcome::Missing { .. }));
-  if replaced {
-    if let Some(dw) = engine.dirs.get_mut(dir_id) {
-      dw.set_missing(&completed.entry_path, false, &mut events, &mut effects);
-    }
-    if completed.flags.suppress_dir_events {
-      events.retain(|ev| !matches!(ev, super::types::DirEvent::DirChanged { .. }));
-    }
-    engine.dispatch_queue.extend(std::mem::take(&mut events));
-    engine.apply_effects(std::mem::take(&mut effects));
+    && engine.retire_replaced_directory(dir_id, &norm, suppress_dir_events)
+  {
     let resolved = engine.drain_dispatch();
     engine.emit_resolved_if_any(resolved);
   }
@@ -556,17 +540,15 @@ fn handle_entry_stat_completed(
       &mut effects,
     );
   }
-  if completed.flags.suppress_dir_events {
+  if suppress_dir_events {
     events.retain(|ev| !matches!(ev, super::types::DirEvent::DirChanged { .. }));
   }
   engine.dispatch_queue.extend(events);
   engine.apply_effects(effects);
   if is_missing {
-    if engine
-      .dirs
-      .values()
-      .any(|dw| dw.exists && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path())))
-    {
+    if engine.dirs.values().any(|dw| {
+      dw.has_live_directory() && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path()))
+    }) {
       engine.sweep_missing_ancestors(&norm);
     }
   } else if is_present_dir {
@@ -577,16 +559,8 @@ fn handle_entry_stat_completed(
       engine.recover_directory(replaced_dir_id, current_time());
     }
   }
-  if let Some(mut next_flags) = active.pending {
-    // Parent and self events can report one removal twice. Still stat the path
-    // again, but don't replay a removal already handled by this observation.
-    if consumed_native_remove && !next_flags.injected {
-      next_flags.explicit_remove = false;
-    }
+  if let Some(next_flags) = active.pending {
     engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
-  } else if let Some(&child_id) = engine.dir_by_path.get(&norm) {
-    // A guard attached during the stat still needs a check if the parent missed the removal.
-    engine.spawn_check_parent_directory(child_id);
   }
   engine.pump_next_injected();
   flush_and_dispatch(engine, on_error);
