@@ -613,6 +613,10 @@ impl LocalIdentNameRenderOptions<'_> {
           PlaceholderKind::UniqueName => Some(Cow::Borrowed(self.unique_name)),
           PlaceholderKind::Local => Some(Cow::Borrowed(self.local)),
           PlaceholderKind::Folder => Some(Cow::Borrowed(self.folder)),
+          PlaceholderKind::FilePrefix => self
+            .path_data
+            .chunk_name
+            .map(|name| Cow::Borrowed(name.strip_suffix(".module").unwrap_or(name))),
           _ => None,
         },
       )

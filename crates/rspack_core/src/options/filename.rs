@@ -51,6 +51,8 @@ pub enum PlaceholderKind {
   UniqueName,
   Local,
   Folder,
+  #[string_enum(rename = "fileprefix")]
+  FilePrefix,
   Hash,
   #[string_enum(rename = "fullhash")]
   FullHash,
@@ -728,7 +730,8 @@ fn render_placeholder(
     PlaceholderKind::ResourcePath
     | PlaceholderKind::UniqueName
     | PlaceholderKind::Local
-    | PlaceholderKind::Folder => false,
+    | PlaceholderKind::Folder
+    | PlaceholderKind::FilePrefix => false,
     PlaceholderKind::Hash => try_render_hash(
       options.hash,
       kind,
