@@ -1254,7 +1254,9 @@ impl ESMExportImportedSpecifierDependency {
         Some(ExportsSpec {
           exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
             name: mode.name,
-            export: Some(rspack_core::Nullable::Value(vec![Atom::from("default")])),
+            export: Some(rspack_core::Nullable::Value(vec![
+              JS_DEFAULT_KEYWORD.clone(),
+            ])),
             from: from.cloned(),
             ..Default::default()
           })]),
@@ -1268,7 +1270,9 @@ impl ESMExportImportedSpecifierDependency {
         Some(ExportsSpec {
           exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
             name: mode.name,
-            export: Some(rspack_core::Nullable::Value(vec![Atom::from("default")])),
+            export: Some(rspack_core::Nullable::Value(vec![
+              JS_DEFAULT_KEYWORD.clone(),
+            ])),
             from: from.cloned(),
             ..Default::default()
           })]),
