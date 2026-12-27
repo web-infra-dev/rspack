@@ -2,8 +2,8 @@ use itertools::Itertools;
 use rayon::prelude::*;
 use rspack_core::{
   Compilation, CompilationOptimizeDependencies, ExportMode, ExportProvided, ExportsInfo,
-  ExportsInfoArtifact, ModuleGraph, ModuleGraphConnection, ModuleIdentifier, Plugin, RuntimeSpec,
-  SideEffectsOptimizeArtifact, UsageState, UsedName, UsedNameItem,
+  ExportsInfoArtifact, ExportsInfoData, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
+  Plugin, RuntimeSpec, SideEffectsOptimizeArtifact, UsageState, UsedName, UsedNameItem,
   build_module_graph::BuildModuleGraphArtifact, incremental::IncrementalPasses,
 };
 use rspack_error::{Diagnostic, Result};
@@ -26,11 +26,25 @@ pub fn is_export_inlined(
   ids: &[Atom],
   runtime: Option<&RuntimeSpec>,
 ) -> bool {
+  !ids.is_empty()
+    && is_path_inlined(
+      exports_info_artifact,
+      exports_info_artifact.get_exports_info_data(module),
+      ids,
+      runtime,
+    )
+}
+
+fn is_path_inlined(
+  exports_info_artifact: &ExportsInfoArtifact,
+  exports_info: &ExportsInfoData,
+  ids: &[Atom],
+  runtime: Option<&RuntimeSpec>,
+) -> bool {
   let Some((export_name, suffix)) = ids.split_first() else {
     return false;
   };
 
-  let exports_info = exports_info_artifact.get_exports_info_data(module);
   let export_info = exports_info.get_read_only_export_info(export_name);
   // Without nested exports a property suffix cannot change whether the root is inlined.
   if suffix.is_empty() || export_info.exports_info().is_none() {
@@ -83,7 +97,7 @@ pub fn connection_active_inline_value_for_esm_export_imported_specifier(
     if item.hidden || item.checked {
       return true;
     }
-    if !is_export_inlined(exports_info_artifact, module, &item.ids, runtime) {
+    if !is_path_inlined(exports_info_artifact, exports_info, &item.ids, runtime) {
       return true;
     }
   }
