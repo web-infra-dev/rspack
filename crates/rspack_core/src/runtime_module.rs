@@ -17,8 +17,9 @@ use rspack_util::{
 use tokio::sync::OnceCell;
 
 use crate::{
-  ChunkUkey, CodeGenerationResultBuilder, Compilation, Module, ModuleCodeGenerationContext,
-  RuntimeCodeTemplate, RuntimeGlobals, RuntimeTemplate, SourceType, runtime_mode::RuntimeMode,
+  BoxModule, BuildContext, ChunkUkey, CodeGenerationResultBuilder, Compilation, Module,
+  ModuleCodeGenerationContext, RuntimeCodeTemplate, RuntimeGlobals, RuntimeTemplate, SourceType,
+  runtime_mode::RuntimeMode,
 };
 
 #[doc(hidden)]
@@ -201,6 +202,18 @@ pub fn runtime_module_get_generated_code<'a>(
     let source = result?.clone();
     Ok(source)
   })
+}
+
+#[doc(hidden)]
+pub fn runtime_module_build(
+  module: BoxModule,
+  build_context: Arc<BuildContext>,
+) -> RuntimeModuleFuture<'static, BoxModule> {
+  // Keep the context alive until the future is polled or dropped.
+  async fn build(module: BoxModule, _build_context: Arc<BuildContext>) -> Result<BoxModule> {
+    Ok(module)
+  }
+  Box::pin(build(module, build_context))
 }
 
 pub async fn runtime_module_code_generation(

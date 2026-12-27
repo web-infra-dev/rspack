@@ -170,12 +170,15 @@ pub fn impl_runtime_module(
         Box::pin(::rspack_core::runtime_module_get_runtime_hash(self, &self.common, compilation))
       }
 
-      async fn build(
+      fn build<'c: 'f, 'f>(
         self: Box<Self>,
-        _build_context: ::std::sync::Arc<::rspack_core::BuildContext>,
-        _compilation: Option<&::rspack_core::Compilation>,
-      ) -> ::rspack_error::Result<::rspack_core::BoxModule> {
-        Ok(::rspack_core::BoxModule::new(self))
+        build_context: ::std::sync::Arc<::rspack_core::BuildContext>,
+        _compilation: Option<&'c ::rspack_core::Compilation>,
+      ) -> ::rspack_core::RuntimeModuleFuture<'f, ::rspack_core::BoxModule>
+      where
+        Self: 'f,
+      {
+        ::rspack_core::runtime_module_build(::rspack_core::BoxModule::new(self), build_context)
       }
     }
 
