@@ -1,9 +1,9 @@
 use rspack_util::json_stringify_str;
 
-use super::property_name::{RESERVED_IDENTIFIER, is_safe_identifier};
+use super::property_name::{is_reserved_identifier, is_safe_identifier};
 
 fn render_property_access(result: &mut String, property: &str, optional: bool) {
-  if is_safe_identifier(property) && !RESERVED_IDENTIFIER.contains(property) {
+  if is_safe_identifier(property) && !is_reserved_identifier(property) {
     let prefix = if optional { "?." } else { "." };
     result.reserve(prefix.len() + property.len());
     result.push_str(prefix);
