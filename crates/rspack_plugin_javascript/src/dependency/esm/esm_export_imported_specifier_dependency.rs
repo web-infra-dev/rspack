@@ -156,7 +156,6 @@ impl ESMExportImportedSpecifierDependency {
     shared_star_assignments: Option<&OnceCell<StarExportAssignments>>,
   ) -> ExportMode {
     let id = &self.id;
-    let name = self.name.clone();
     let Some(imported_module_identifier) = module_graph.module_identifier_by_dependency_id(id)
     else {
       // if it's not exists in module graph and has the lazy mark, then it's never picked up to make the module
@@ -171,13 +170,14 @@ impl ESMExportImportedSpecifierDependency {
       .get_parent_module(id)
       .expect("should have parent module");
 
-    if let Some(name) = name {
+    if let Some(name) = &self.name {
       let exports_info = exports_info_artifact.get_exports_info_data(parent_module);
-      let export_info = exports_info.get_read_only_export_info(&name);
+      let export_info = exports_info.get_read_only_export_info(name);
       if !export_info.is_used(runtime) {
         return ExportMode::Unused(ExportModeUnused { name: "*".into() });
       }
 
+      let name = name.clone();
       let strict = module_graph
         .module_by_identifier(parent_module)
         .expect("should have mgm")
