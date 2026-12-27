@@ -173,10 +173,8 @@ impl ESMExportImportedSpecifierDependency {
 
     if let Some(name) = name {
       let exports_info = exports_info_artifact.get_exports_info_data(parent_module);
-      if !exports_info
-        .get_read_only_export_info(&name)
-        .is_used(runtime)
-      {
+      let export_info = exports_info.get_read_only_export_info(&name);
+      if !export_info.is_used(runtime) {
         return ExportMode::Unused(ExportModeUnused { name: "*".into() });
       }
 
@@ -198,7 +196,7 @@ impl ESMExportImportedSpecifierDependency {
           }
           ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
             return ExportMode::ReexportNamedDefault(ExportModeReexportNamedDefault {
-              partial_namespace_export_info: exports_info.get_read_only_export_info(&name).id(),
+              partial_namespace_export_info: export_info.id(),
               name,
             });
           }
@@ -207,7 +205,7 @@ impl ESMExportImportedSpecifierDependency {
       }
 
       // reexporting with a fixed name
-      let export_info = exports_info.get_read_only_export_info(&name).id();
+      let export_info = export_info.id();
       let res = if ids.is_empty() {
         // export * as name
         match imported_exports_type {
