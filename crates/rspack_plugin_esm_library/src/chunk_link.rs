@@ -74,6 +74,7 @@ pub struct ExternalInterop {
   pub default_exported: Option<Atom>,
   pub namespace_object: Option<Atom>,
   pub namespace_object2: Option<Atom>,
+  pub shared_namespace: bool,
   pub property_access: IndexAtomMap<Atom>,
 }
 
@@ -192,21 +193,20 @@ impl ExternalInterop {
         module_id_expr
       )));
 
-      if let Some(namespace_object) = &self.namespace_object {
+      for (namespace, mode) in [(&self.namespace_object, 2), (&self.namespace_object2, 0)] {
+        let Some(namespace) = namespace else { continue };
+        let create =
+          runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+        let call = if self.shared_namespace {
+          let key = rspack_util::json_stringify_str(&format!("{mode}:{}", module_id.as_str()));
+          format!("{create}.cached({name}, {mode}, {key})")
+        } else if mode == 0 {
+          format!("{create}({name})")
+        } else {
+          format!("{create}({name}, {mode})")
+        };
         source.add(RawStringSource::from(format!(
-          "var {} = /*#__PURE__*/{}({}, 2);\n",
-          namespace_object,
-          runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-          name
-        )));
-      }
-
-      if let Some(namespace_object) = &self.namespace_object2 {
-        source.add(RawStringSource::from(format!(
-          "var {} = /*#__PURE__*/{}({});\n",
-          namespace_object,
-          runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-          name
+          "var {namespace} = /*#__PURE__*/{call};\n"
         )));
       }
 

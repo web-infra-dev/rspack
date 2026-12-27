@@ -65,6 +65,7 @@ use crate::{
   preserve_modules::preserve_modules,
   runtime::{
     EsmChunkLoadingRuntimeModule, EsmEnsureChunkRuntimeModule, EsmRegisterModuleRuntimeModule,
+    EsmSharedNamespaceRuntimeModule,
   },
 };
 
@@ -564,10 +565,29 @@ async fn runtime_requirements_in_tree(
 async fn additional_tree_runtime_requirements(
   &self,
   compilation: &Compilation,
-  _chunk_ukey: &ChunkUkey,
+  chunk_ukey: &ChunkUkey,
   runtime_requirements: &mut RuntimeGlobals,
   runtime_modules: &mut Vec<Box<dyn RuntimeModule>>,
 ) -> Result<()> {
+  if runtime_requirements.contains(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT) {
+    let graph = &compilation.build_chunk_graph_artifact;
+    let links = self.links.borrow();
+    if graph
+      .chunk_by_ukey
+      .expect_get(chunk_ukey)
+      .get_all_referenced_chunks(&graph.chunk_group_by_ukey)
+      .iter()
+      .any(|chunk| {
+        links
+          .get(chunk)
+          .is_some_and(|link| link.required.values().any(|i| i.shared_namespace))
+      })
+    {
+      runtime_modules.push(Box::new(EsmSharedNamespaceRuntimeModule::new(
+        &compilation.runtime_template,
+      )));
+    }
+  }
   if runtime_requirements.contains(RuntimeGlobals::ENSURE_CHUNK) {
     runtime_requirements.remove(RuntimeGlobals::ENSURE_CHUNK);
     runtime_modules.push(Box::new(EsmEnsureChunkRuntimeModule::new(

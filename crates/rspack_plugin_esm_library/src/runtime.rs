@@ -9,6 +9,53 @@ const ESM_CHUNK_LOADING_RUNTIME_MODULE_VARIABLES: &[&str] = &["esmInstalledChunk
 
 #[impl_runtime_module(no_variables)]
 #[derive(Debug)]
+pub(crate) struct EsmSharedNamespaceRuntimeModule {}
+
+impl EsmSharedNamespaceRuntimeModule {
+  pub(crate) fn new(runtime_template: &RuntimeTemplate) -> Self {
+    Self::with_default(runtime_template)
+  }
+}
+
+#[async_trait::async_trait]
+impl RuntimeModule for EsmSharedNamespaceRuntimeModule {
+  fn stage(&self) -> RuntimeModuleStage {
+    RuntimeModuleStage::Attach
+  }
+
+  fn runtime_requirements(
+    &self,
+    _compilation: &Compilation,
+  ) -> rspack_core::RuntimeModuleRuntimeRequirements {
+    rspack_core::RuntimeModuleRuntimeRequirements {
+      dependencies: RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT,
+      ..Default::default()
+    }
+  }
+
+  async fn generate(
+    &self,
+    context: &RuntimeModuleGenerateContext<'_>,
+  ) -> rspack_error::Result<String> {
+    let create = context
+      .runtime_template
+      .render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+    Ok(format!(
+      r#"{create}.cached = (function() {{
+	var cache = Object.create(null);
+	return function(value, mode, key) {{
+		var ns = cache[key];
+		if(ns && Object.is(ns.default, value)) return ns;
+		return cache[key] = {create}(value, mode);
+	}};
+}})();
+"#
+    ))
+  }
+}
+
+#[impl_runtime_module(no_variables)]
+#[derive(Debug)]
 pub(crate) struct EsmRegisterModuleRuntimeModule {}
 
 impl EsmRegisterModuleRuntimeModule {

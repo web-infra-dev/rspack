@@ -1168,6 +1168,24 @@ var {} = {{}};
       chunk_link.namespace_object_sources.insert(module, source);
     }
 
+    // Include namespaces requested while rendering import() targets as well as
+    // static imports. Only repeated interop requests need a runtime cache.
+    let mut first = IdentifierMap::<&mut bool>::default();
+    for interop in link
+      .values_mut()
+      .flat_map(|chunk| chunk.required.values_mut())
+    {
+      if interop.namespace_object.is_some() || interop.namespace_object2.is_some() {
+        let shared = &mut interop.shared_namespace;
+        if let Some(previous) = first.get_mut(&interop.module) {
+          **previous = true;
+          *shared = true;
+        } else {
+          first.insert(interop.module, shared);
+        }
+      }
+    }
+
     let mut links = self.links.borrow_mut();
     *links = link;
     Ok(())
@@ -1735,6 +1753,7 @@ var {} = {{}};
       default_exported: None,
       namespace_object: None,
       namespace_object2: None,
+      shared_namespace: false,
       property_access: Default::default(),
     });
 
@@ -2414,9 +2433,7 @@ var {} = {{}};
     // const symbol = __rspack_require(module);
     let mut required = FxHashMap::<ChunkUkey, IdentifierIndexMap<ExternalInterop>>::default();
 
-    let graph = &compilation.build_chunk_graph_artifact.chunk_graph;
     let dynamic = self.all_dyn_targets.borrow();
-    let mut readers = IdentifierMap::default();
     // link entry direct exports
     for (entry_name, entrypoint_ukey) in compilation.build_chunk_graph_artifact.entrypoints.iter() {
       let entrypoint = compilation
@@ -2484,7 +2501,7 @@ var {} = {{}};
       // Only publishers can own eager reads. Prefer an existing namespace in
       // the facade, but take property snapshots before the facade executes.
       let mut sources = EntrySources::default();
-      let mut chunks = entries.iter().map(|e| e.1).collect::<FxIndexSet<_>>();
+      let chunks = entries.iter().map(|e| e.1).collect::<FxIndexSet<_>>();
       let cache = &mut re_export_star_cache;
       if chunks.len() > 1 {
         use ConcatenationBindingTarget as Target;
@@ -2512,7 +2529,6 @@ var {} = {{}};
             }
           }
         }
-        let artifact = binding_resolver.context.exports_info_artifact;
         for &(module, chunk) in &entries {
           let strict = strict_esm(&module);
           let rank = order.get_index_of(&chunk).map(std::cmp::Reverse);
@@ -2532,54 +2548,13 @@ var {} = {{}};
                 Target::Namespace => Namespace(None),
                 _ => continue,
               };
-              let kind = accessor.as_ref().right().copied().flatten();
-              let observer = kind.and_then(|kind| {
-                // Side-effect pruning can bypass the module that actually reads the namespace.
-                let mut seen = SsoHashSet::default();
-                std::iter::successors(Some((module, name.clone())), |(m, id)| {
-                  let exports = artifact.get_exports_info_data(m);
-                  let info = exports.get_export_info_without_mut_module_graph(id);
-                  if *m == plan.info_id || !seen.insert(info.id()) {
-                    return None;
-                  }
-                  let dep = info.get_max_target().values().next()?.dependency?;
-                  let next = *module_graph.get_resolved_module(&dep)?;
-                  let key = match module_graph.dependency_by_id(&dep).forward_id() {
-                    rspack_core::ForwardId::Id(id) => id,
-                    _ => id.clone(),
-                  };
-                  Some((next, key))
-                })
-                .find_map(|(m, id)| {
-                  let chunk = *graph.try_get_module_chunks(&m)?.iter().next()?;
-                  let data = compilation.code_generation_results.get_one(&m).data();
-                  let scope = data.get::<CodeGenerationDataConcatenationScopeOutput>()?;
-                  let uses = readers.entry(m).or_insert_with(|| {
-                    let mut uses = FxHashSet::default();
-                    let strict = strict_esm(&m);
-                    for (target, refs) in scope.refs() {
-                      for r in refs.values() {
-                        let p = binding_resolver.resolve(target, r.ids.clone().into(), strict);
-                        if let Target::InteropNamespace(k) = p.target {
-                          uses.insert((p.info_id, std::mem::discriminant(&k)));
-                        }
-                      }
-                    }
-                    uses
-                  });
-                  uses.contains(&(plan.info_id, kind)).then_some((chunk, id))
-                })
-              });
-              let (observed, facade) = (observer.is_some(), chunk == entry_chunk_ukey);
-              let priority = (observed, observed == facade, rank);
-              let source = (priority, observer.unwrap_or_else(|| (chunk, name.clone())));
               let slot = (plan.info_id, accessor);
-              for alias in std::iter::once(None).chain(observed.then(|| Some(name.clone()))) {
-                let key = (slot.clone(), alias);
-                let owner = owners.entry(key).or_insert_with(|| source.clone());
-                if priority > owner.0 {
-                  *owner = source.clone();
-                }
+              let facade = chunk == entry_chunk_ukey;
+              let priority = (if slot.1.is_right() { facade } else { !facade }, rank);
+              let source = (priority, (chunk, name.clone()));
+              let owner = owners.entry(slot.clone()).or_insert_with(|| source.clone());
+              if priority > owner.0 {
+                *owner = source;
               }
               requests.push((module, chunk, name.clone(), slot));
             }
@@ -2587,14 +2562,12 @@ var {} = {{}};
         }
         let mut roots = entries.iter().map(|e| RawImportSource::Chunk(e.1));
         for (module, chunk, name, slot) in requests {
-          let owner @ (_, (publisher, _)) = &owners[&(slot.clone(), None)];
+          let (_, source) = &owners[&slot];
           // When forwarding turns a re-export into a bare import, keep the original entry order.
-          if slot.1.is_left() && chunk != entry_chunk_ukey && chunk != *publisher {
+          if slot.1.is_left() && chunk != entry_chunk_ukey && chunk != source.0 {
             let facade = link.get_mut_unwrap(&entry_chunk_ukey);
             facade.request_order.extend(&mut roots);
           }
-          let (_, source) = owners.get(&(slot, Some(name.clone()))).unwrap_or(owner);
-          chunks.insert(source.0);
           sources.insert((module, name), source.clone());
         }
       }

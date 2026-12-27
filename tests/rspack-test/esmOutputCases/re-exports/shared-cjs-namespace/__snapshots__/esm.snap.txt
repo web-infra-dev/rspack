@@ -1,0 +1,30 @@
+```mjs title=main.mjs
+import { __webpack_require__ } from "./runtime.mjs";
+
+// ./index.mjs
+const lib = __webpack_require__("./lib.cjs");
+var lib_namespace = /*#__PURE__*/__webpack_require__.t.cached(lib, 2, "2:./lib.cjs");
+const number = __webpack_require__("./number.cjs");
+var number_namespace = /*#__PURE__*/__webpack_require__.t.cached(number, 2, "2:./number.cjs");
+const numberother = __webpack_require__("./number.cjs?other");
+var numberother_namespace = /*#__PURE__*/__webpack_require__.t.cached(numberother, 2, "2:./number.cjs?other");
+
+
+
+
+
+it("should share CommonJS namespaces with a split import() target", async () => {
+  const entry = await import(/* webpackIgnore: true */ "./main.mjs");
+  const loaded = await import("./shared.mjs").then(m => m.publisher_namespaceObject);
+  expect(lib_namespace).toBe(entry.ns);
+  expect(lib_namespace).toBe(loaded.ns);
+  expect(number).toBeNaN();
+  expect(number_namespace).toBe(loaded.number);
+  expect(numberother_namespace).toBe(loaded.other);
+  expect(loaded.other).not.toBe(number_namespace);
+});
+
+export { lib_namespace as ns, number_namespace as number };
+export { other } from "./shared.mjs";
+
+```
