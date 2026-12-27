@@ -527,10 +527,13 @@ fn handle_entry_stat_completed(
   let norm = crate::paths::normalize_dir_path(&completed.entry_path);
   let is_missing = completed.outcome.is_missing();
   let is_present_dir = completed.outcome.is_present_dir();
-  if completed.flags.explicit_remove
+  let replaced = completed.flags.explicit_remove
     && matches!(completed.outcome, EntryStatOutcome::Present(_))
-    && engine.prepare_directory_replacement(dir_id, &norm)
-  {
+    && engine.prepare_directory_replacement(dir_id, &norm);
+  let consumed_native_remove = completed.flags.explicit_remove
+    && !completed.flags.injected
+    && (replaced || matches!(completed.outcome, EntryStatOutcome::Missing { .. }));
+  if replaced {
     if let Some(dw) = engine.dirs.get_mut(dir_id) {
       dw.set_missing(&completed.entry_path, false, &mut events, &mut effects);
     }
@@ -574,7 +577,12 @@ fn handle_entry_stat_completed(
       engine.recover_directory(replaced_dir_id, current_time());
     }
   }
-  if let Some(next_flags) = active.pending {
+  if let Some(mut next_flags) = active.pending {
+    // Parent and self events can report one removal twice. Still stat the path
+    // again, but don't replay a removal already handled by this observation.
+    if consumed_native_remove && !next_flags.injected {
+      next_flags.explicit_remove = false;
+    }
     engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
   } else if let Some(&child_id) = engine.dir_by_path.get(&norm) {
     // A guard attached during the stat still needs a check if the parent missed the removal.

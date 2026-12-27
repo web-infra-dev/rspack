@@ -80,21 +80,25 @@ impl WatcherEngine {
     self.close_sub(guard_sub);
   }
 
-  pub(super) fn parent_to_recheck(&self, child_id: DirId) -> Option<DirId> {
+  fn parent_of_missing_child(&self, child_id: DirId) -> Option<&DirNode> {
     let child = self.dirs.get(child_id)?;
     let guard = self.subs.get(child.parent_guard?)?;
     if child.exists || !guard.is_active() || self.unreadable_dirs.contains(&child_id) {
       return None;
     }
-    let parent = self.dirs.get(guard.dir)?;
-    let path = &child.path;
-    if !parent.exists || parent.scan.is_initial() || parent.active_stats.contains_key(path) {
+    self.dirs.get(guard.dir).filter(|parent| parent.exists)
+  }
+
+  pub(super) fn parent_to_recheck(&self, child_id: DirId) -> Option<DirId> {
+    let parent = self.parent_of_missing_child(child_id)?;
+    let path = &self.dirs[child_id].path;
+    if parent.scan.is_initial() || parent.active_stats.contains_key(path) {
       return None;
     }
     // A removed entry may still have a file record for deduplication.
     (parent.directories.contains_key(path)
       || parent.files.get(path).is_some_and(|r| r.time.is_some()))
-    .then_some(guard.dir)
+    .then_some(parent.id)
   }
 
   pub(super) fn spawn_check_parent_directory(&self, child_id: DirId) {
@@ -340,15 +344,17 @@ impl WatcherEngine {
     if self.sweep_existing_subtree(path, false) {
       return true;
     }
-    // The child saw the gap before the parent's stat finished. A context change
-    // alone cannot invalidate a separate subscription to the old entry.
-    let owner = &self.dirs[parent];
-    owner.directories.contains_key(path)
-      && owner.has_entry_removal_sub(path, &self.subs)
-      && self
-        .dir_by_path
-        .get(path)
-        .is_some_and(|&child| self.parent_to_recheck(child) == Some(parent))
+    // Live events can establish an entry before the parent's initial scan finishes.
+    // Consume its removal even when the parent needs no additional I/O.
+    self
+      .dir_by_path
+      .get(path)
+      .and_then(|&child| self.parent_of_missing_child(child))
+      .is_some_and(|owner| {
+        owner.id == parent
+          && owner.directories.contains_key(path)
+          && owner.has_entry_removal_sub(path, &self.subs)
+      })
   }
 
   fn sweep_existing_subtree(&mut self, root: &InternedPath, gone: bool) -> bool {

@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+mod accuracy;
+
 use std::{
   fs,
   time::{Duration, SystemTime},
@@ -303,4 +306,140 @@ async fn an_ignored_stat_defers_but_does_not_lose_the_parent_check() {
     .expect("reconcile the entry missed by the parent");
   assert_eq!(changed.context_removal, Some(child));
   assert_eq!(changed.dependencies, [(parent, Change)]);
+}
+
+#[tokio::test]
+async fn a_live_directory_replacement_survives_an_unfinished_initial_scan() {
+  for duplicate in [false, true] {
+    tokio::time::timeout(
+      Duration::from_secs(5),
+      replace_during_initial_scan(duplicate),
+    )
+    .await
+    .expect("initial scan and live replacement");
+  }
+}
+
+async fn replace_during_initial_scan(duplicate: bool) {
+  use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  };
+
+  use notify::event::{DataChange, ModifyKind};
+  use rspack_watcher::FsWatcherIgnored;
+  use tokio::sync::{Notify, Semaphore};
+
+  struct Gates {
+    scan_started: Notify,
+    release_scan: Semaphore,
+    pause_stat: AtomicBool,
+    release_stat: Notify,
+  }
+  let gates = Arc::new(Gates {
+    scan_started: Notify::new(),
+    release_scan: Semaphore::new(0),
+    pause_stat: AtomicBool::new(false),
+    release_stat: Notify::new(),
+  });
+  let (_temp, parent, child) = fixture();
+  let gate = InternedPath::from(parent.join("gate"));
+  fs::create_dir(&child).expect("create child");
+  fs::write(&gate, "").expect("create scan gate");
+  let ignored = FsWatcherIgnored::Function(Arc::new({
+    let gates = Arc::clone(&gates);
+    let child = child.clone();
+    let gate = gate.clone();
+    move |path| {
+      let at_gate = path == gate.as_str();
+      let hold = path == child.as_str() && gates.pause_stat.swap(false, Ordering::SeqCst);
+      let gates = Arc::clone(&gates);
+      Box::pin(async move {
+        if at_gate {
+          gates.scan_started.notify_one();
+          let _permit = gates.release_scan.acquire().await.expect("release scan");
+        }
+        if hold {
+          gates.release_stat.notified().await;
+        }
+        false
+      })
+    }
+  }));
+  let mut analyzer = DirectoryAnalyzer::with_options(ignored, false);
+  analyzer
+    .update(
+      (vec![child.clone()], vec![]),
+      (vec![parent.clone()], vec![]),
+      Default::default(),
+    )
+    .await
+    .expect("watch parent and child entry");
+  analyzer.scan(SystemTime::now() - Duration::from_secs(120));
+  gates.scan_started.notified().await;
+
+  // Only the live event can establish the old entry while the scan is blocked.
+  let stage = InternedPath::from(parent.join("stage"));
+  fs::create_dir(&stage).expect("stage replacement");
+  let old = SystemTime::now() - Duration::from_secs(60);
+  accuracy::set_modified(&child, old);
+  accuracy::set_modified(&stage, old);
+  analyzer.on_native_event(
+    Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+      .add_path(child.as_std_path().to_owned()),
+  );
+  let live = analyzer.next_event_batch().await;
+  assert!(
+    live.dependencies.contains(&(child.clone(), Create)),
+    "{:?}",
+    live.dependencies
+  );
+  let watching_child = |a: &DirectoryAnalyzer| a.analyze().iter().any(|(p, _)| p == &child);
+  assert!(watching_child(&analyzer));
+
+  gates.pause_stat.store(true, Ordering::SeqCst);
+  fs::remove_dir(&child).expect("remove child");
+  analyzer.on_native_event(removal(&child, RemoveKind::Folder));
+  while watching_child(&analyzer) {
+    tokio::task::yield_now().await;
+  }
+  if duplicate {
+    analyzer.repeat_pending_removal(&child);
+  }
+  fs::rename(&stage, &child).expect("replace child");
+  gates.release_stat.notify_one();
+
+  // The marker follows the queued stats. The gate arrives with the initial scan.
+  let marker = InternedPath::from(parent.join("marker"));
+  fs::write(&marker, "").expect("write marker");
+  analyzer.on_native_event(
+    Event::new(EventKind::Create(CreateKind::File)).add_path(marker.as_std_path().to_owned()),
+  );
+  let mut raw = Vec::new();
+  let mut contexts = Vec::new();
+  let mut dependencies = Vec::new();
+  loop {
+    let batch = analyzer.next_event_batch().await;
+    if batch.raw == [(marker.clone(), Create)] {
+      break;
+    }
+    raw.extend(batch.raw);
+    contexts.extend(batch.context_removal);
+    dependencies.extend(batch.dependencies);
+  }
+  assert_eq!(raw, [(child.clone(), Remove), (child.clone(), Create)]);
+  assert_eq!(contexts, std::slice::from_ref(&child));
+  assert!(dependencies.contains(&(child.clone(), Create)));
+  assert!(dependencies.contains(&(parent, Change)));
+
+  gates.release_scan.add_permits(1);
+  loop {
+    let batch = analyzer.next_event_batch().await;
+    assert!(!batch.raw.iter().any(|(p, _)| p == &child));
+    assert_eq!(batch.context_removal, None);
+    assert!(!batch.dependencies.iter().any(|(p, _)| p == &child));
+    if batch.raw.iter().any(|(p, _)| p == &gate) {
+      break;
+    }
+  }
 }

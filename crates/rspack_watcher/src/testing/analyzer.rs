@@ -456,6 +456,23 @@ impl DirectoryAnalyzer {
       .expect("finish poll");
   }
 
+  /// Queue a second native removal without the analyzer's usual wait for earlier stats.
+  pub fn repeat_pending_removal(&self, path: &InternedPath) {
+    let path = path.clone();
+    self.inspect_mut(move |engine| {
+      let parent = engine.dir_by_path[&crate::paths::owner_path(&path).expect("parent")];
+      assert!(engine.dirs[parent].active_stats.contains_key(&path));
+      engine.request_live_entry_stat_with_flags(
+        parent,
+        path,
+        crate::graph::LiveStatFlags {
+          explicit_remove: true,
+          ..Default::default()
+        },
+      );
+    });
+  }
+
   /// Deliver a missing result and check for a parent scan in the same actor turn.
   pub fn replay_missing_parent_check(&self, path: &InternedPath) -> bool {
     let path = path.clone();
