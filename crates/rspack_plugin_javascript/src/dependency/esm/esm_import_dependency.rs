@@ -71,6 +71,21 @@ impl ESMImportSideEffectDependency {
   }
 }
 
+fn is_import_active(connection: Option<&ModuleGraphConnection>, ctxt: &TemplateContext) -> bool {
+  let compilation = ctxt.compilation;
+  connection.is_none_or(|con| {
+    con.is_target_active(
+      compilation.get_module_graph(),
+      ctxt.runtime,
+      &compilation.module_graph_cache_artifact,
+      &compilation
+        .build_module_graph_artifact
+        .side_effects_state_artifact,
+      &compilation.exports_info_artifact,
+    )
+  })
+}
+
 pub fn esm_import_dependency_apply<T: ModuleDependency>(
   module_dependency: &T,
   source_order: i32,
@@ -80,19 +95,8 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
 ) {
   let compilation = code_generatable_context.compilation;
   let module_graph = compilation.get_module_graph();
-  let module_graph_cache = &compilation.module_graph_cache_artifact;
   let connection = module_graph.connection_by_dependency_id(module_dependency.id());
-  if let Some(con) = connection
-    && !con.is_target_active(
-      module_graph,
-      code_generatable_context.runtime,
-      module_graph_cache,
-      &compilation
-        .build_module_graph_artifact
-        .side_effects_state_artifact,
-      &compilation.exports_info_artifact,
-    )
-  {
+  if !is_import_active(connection, code_generatable_context) {
     return;
   }
 
@@ -721,7 +725,9 @@ impl DependencyTemplate for ESMImportSideEffectDependencyTemplate {
     } = code_generatable_context;
     let module_graph = compilation.get_module_graph();
 
-    let module = module_graph.get_module_by_dependency_id(&dep.id);
+    let connection = module_graph.connection_by_dependency_id(&dep.id);
+    let module =
+      connection.and_then(|con| module_graph.module_by_identifier(con.module_identifier()));
 
     if module.is_none() && !dep.missing_module_active(module_graph) {
       return;
@@ -742,12 +748,16 @@ impl DependencyTemplate for ESMImportSideEffectDependencyTemplate {
     {
       return;
     }
-    esm_import_dependency_apply(
-      dep,
-      dep.source_order,
-      dep.phase,
-      None,
-      code_generatable_context,
-    );
+    if is_import_active(connection, code_generatable_context) {
+      apply_active_esm_import(
+        dep,
+        dep.source_order,
+        dep.phase,
+        None,
+        connection,
+        module,
+        code_generatable_context,
+      );
+    }
   }
 }
