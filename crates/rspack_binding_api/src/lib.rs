@@ -49,10 +49,17 @@
 extern crate napi_derive;
 extern crate rspack_allocator;
 
+// napi-derive constructs every class property through napi::bindgen_prelude.
+// Keep the registration adapter private to this binding.
+extern crate napi as napi_rs;
+extern crate self as napi;
+use napi_rs::{ctor, *};
+
 mod allocator;
 mod asset;
 mod asset_condition;
 mod async_dependency_block;
+mod bindgen_prelude;
 mod browserslist;
 mod build_info;
 mod cache;
@@ -116,7 +123,7 @@ use std::{
   sync::{Arc, RwLock},
 };
 
-use napi::{CallContext, bindgen_prelude::*};
+use napi_rs::bindgen_prelude::*;
 pub use raw_options::{CustomPluginBuilder, register_custom_plugin};
 use rspack_core::{
   Compilation, CompilationId, CompilerId, CompilerPlatform, DependencyRef, ModuleIdentifier,
