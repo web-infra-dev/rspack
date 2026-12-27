@@ -21,12 +21,13 @@ impl ExportsInfoData {
     exports_info_artifact: &'a ExportsInfoArtifact,
     names: &[Atom],
   ) -> Option<&'a ExportInfoData> {
-    if names.is_empty() {
-      return None;
-    }
-
-    let export_info = self.get_read_only_export_info(&names[0]);
-    let names = export_info.strip_self_default(&names[1..]);
+    let (first, suffix) = match names {
+      [] => return None,
+      [name] => return Some(self.get_read_only_export_info(name)),
+      [first, suffix @ ..] => (first, suffix),
+    };
+    let export_info = self.get_read_only_export_info(first);
+    let names = export_info.strip_self_default(suffix);
     if names.is_empty() {
       return Some(export_info);
     }
