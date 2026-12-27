@@ -381,7 +381,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
           &export_info,
           module_graph,
           exports_info_artifact,
-          Arc::new(|module: &ModuleIdentifier| module_to_info_map.contains_key(module)),
+          &|module| module_to_info_map.contains_key(module),
           &mut Default::default(),
         ) {
           FindTargetResult::NoTarget => {}
