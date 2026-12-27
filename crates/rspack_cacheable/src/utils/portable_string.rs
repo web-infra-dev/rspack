@@ -90,20 +90,16 @@ impl PortableString {
       // Convert to portable format with <project_root> placeholder
       // sugar_path 2.x relative() fast path may preserve trailing slash (e.g. "src/"),
       // so trim it before appending "/" to avoid double slashes like "<project_root>/src//"
-      let relative_path = path_match
-        .as_str()
-        .relative(project_root.as_std_path())
-        .to_slash()
-        .expect("expected UTF-8 path")
-        .trim_end_matches('/')
-        .to_string();
+      let relative_path = path_match.as_str().relative(project_root.as_std_path());
+      let relative_path = relative_path.to_slash().expect("expected UTF-8 path");
+      let relative_path = relative_path.trim_end_matches('/');
 
-      let portable_path = if relative_path.is_empty() || relative_path == "." {
-        format!("{PROJECT_ROOT_PLACEHOLDER}/")
-      } else {
-        format!("{PROJECT_ROOT_PLACEHOLDER}/{relative_path}/")
-      };
-      result.push_str(&portable_path);
+      result.push_str(PROJECT_ROOT_PLACEHOLDER);
+      result.push('/');
+      if !relative_path.is_empty() && relative_path != "." {
+        result.push_str(relative_path);
+        result.push('/');
+      }
 
       last_end = path_match.end();
     }
