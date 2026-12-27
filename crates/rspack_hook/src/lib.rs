@@ -222,6 +222,33 @@ pub mod __macro_helper {
   pub use rspack_error::Result;
   pub use tracing;
 
+  // Hooks in the same plugin and source module can share these constants.
+  pub struct PluginSpanSite {
+    pub plugin: &'static str,
+    pub target: &'static str,
+    pub file: &'static str,
+  }
+
+  impl PluginSpanSite {
+    // Keep field construction out of each hook, including its async state machine.
+    #[inline(never)]
+    pub fn span(&'static self, name: &'static str, line: u32) -> tracing::Span {
+      let metadata =
+        tracing::Metadata::new(name, self.target, tracing::Level::INFO, self.file, line);
+      tracing::__private::new_span_after_level_check(
+        &metadata,
+        &mut |visitor| {
+          tracing::__rspack_tracing_fields!(
+            perfetto.track_name = self.plugin,
+            perfetto.process_name = "Plugin Analysis"
+          )
+          .record(visitor)
+        },
+        None,
+      )
+    }
+  }
+
   // Keep these loops out of each hook's async state machine so identical
   // implementations for boxed taps can be merged across hooks.
   #[inline(never)]
