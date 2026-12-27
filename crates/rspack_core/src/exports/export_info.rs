@@ -161,8 +161,8 @@ impl ExportInfoData {
   }
 
   pub fn target(&self) -> &HashMap<Option<DependencyId>, ExportInfoTargetValue> {
-    static EMPTY: std::sync::LazyLock<HashMap<Option<DependencyId>, ExportInfoTargetValue>> =
-      std::sync::LazyLock::new(HashMap::default);
+    static EMPTY: HashMap<Option<DependencyId>, ExportInfoTargetValue> =
+      HashMap::with_hasher(rustc_hash::FxBuildHasher);
     self.target.as_deref().unwrap_or(&EMPTY)
   }
 
