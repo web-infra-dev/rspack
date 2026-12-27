@@ -69,7 +69,12 @@ pub(crate) struct ExportsContext {
   re_exports: FxIndexMap<ReExportFrom, FxHashMap<Atom, FxHashSet<Atom>>>,
 }
 
-type EntrySources = FxHashMap<(ModuleIdentifier, Atom), (ChunkUkey, Atom)>;
+enum EntrySource {
+  Forward(ChunkUkey, Atom),
+  AlreadyPublished,
+}
+
+type EntrySources = FxHashMap<(ModuleIdentifier, Atom), EntrySource>;
 
 struct DeconflictSymbolsContext<'a> {
   runtime_module_used_names: &'a FxHashSet<Atom>,
@@ -2058,6 +2063,45 @@ var {} = {{}};
     None
   }
 
+  // Resolve a direct namespace re-export for planning only. The actual binding
+  // stays a property of the factory, which may have captured an earlier value.
+  fn wrapped_namespace_target(
+    resolver: &ConcatenationBindingResolver,
+    module: ModuleIdentifier,
+    name: &Atom,
+  ) -> Option<ModuleIdentifier> {
+    if !resolver.module_to_info_map[&module].is_external() {
+      return None;
+    }
+    let ctx = resolver.context;
+    let graph = ctx.module_graph;
+    let info = ctx
+      .exports_info_artifact
+      .get_exports_info_data(&module)
+      .exports()
+      .get(name)?;
+    let targets = info.get_max_target();
+    let target = targets.values().next()?;
+    if targets.len() != 1 || target.export.is_some() {
+      return None;
+    }
+    let id = target.dependency?;
+    let dep = graph.dependency_by_id(&id);
+    let export = dep.downcast_ref::<ESMExportImportedSpecifierDependency>()?;
+    if dep.get_phase().is_defer()
+      || export.name.as_ref() != Some(name)
+      || !export.get_ids(graph).is_empty()
+    {
+      return None;
+    }
+    let target = graph.module_identifier_by_dependency_id(&id)?;
+    resolver
+      .module_to_info_map
+      .get(target)?
+      .is_external()
+      .then_some(*target)
+  }
+
   fn collect_entry_exports(
     entry_module: ModuleIdentifier,
     compilation: &Compilation,
@@ -2165,7 +2209,11 @@ var {} = {{}};
         let allow_rename = allow_rename
           && (binding_resolver.module_to_info_map[&entry_module].is_external()
             || !exports[&entry_chunk].dynamic_names.contains(&name));
-        let source = sources.get(&(entry_module, name.clone())).cloned();
+        let source = match sources.get(&(entry_module, name.clone())) {
+          Some(EntrySource::AlreadyPublished) => continue,
+          Some(EntrySource::Forward(chunk, name)) => Some((*chunk, name.clone())),
+          None => None,
+        };
         let source_chunk = source.as_ref().map_or(current_chunk, |s| s.0);
         let required = required.entry(source_chunk).or_default();
         let chunk_link = link.get_mut_unwrap(&source_chunk);
@@ -2519,9 +2567,23 @@ var {} = {{}};
       let mut sources = EntrySources::default();
       let mut chunks = entries.iter().map(|e| e.1).collect::<FxIndexSet<_>>();
       let cache = &mut re_export_star_cache;
-      if chunks.len() > 1 {
+      let cross_chunk = chunks.len() > 1;
+      if cross_chunk
+        || entries.len() > 1
+          && entries
+            .iter()
+            .any(|(m, _)| binding_resolver.module_to_info_map[m].is_external())
+      {
         use ConcatenationBindingTarget as Target;
         use Either::{Left as Value, Right as Namespace};
+        // Use the same slots for publishers and local reads, including raw namespaces.
+        let interop_slot = |target| match target {
+          Target::External(Some(UsedName::Normal(ids))) => Some(Value(ids.first().cloned())),
+          Target::InteropDefault => Some(Value(None)),
+          Target::InteropNamespace(k) => Some(Namespace(Some(std::mem::discriminant(&k)))),
+          Target::Namespace => Some(Namespace(None)),
+          _ => None,
+        };
         let mut requests = Vec::new();
         let mut owners = FxHashMap::default();
         let strict_esm = |id: &ModuleIdentifier| {
@@ -2555,17 +2617,18 @@ var {} = {{}};
             if self.skip_entry_export(name, chunk, entry_chunk_ukey) {
               continue;
             }
-            let plan = binding_resolver.resolve(&module, vec![name.clone()].into(), strict);
+            let wrapped = Self::wrapped_namespace_target(binding_resolver, module, name);
+            let factory = wrapped.is_some();
+            let plan = if let Some(target) = wrapped {
+              binding_resolver.resolve(&target, vec![].into(), strict)
+            } else {
+              binding_resolver.resolve(&module, vec![name.clone()].into(), strict)
+            };
             if binding_resolver.module_to_info_map[&plan.info_id].is_external() {
-              // Only plan actual ExternalInterop slots. Inline values have no accessor.
-              let accessor = match plan.target {
-                Target::External(Some(UsedName::Normal(ids))) => Value(ids.first().cloned()),
-                Target::InteropDefault => Value(None),
-                Target::InteropNamespace(k) => Namespace(Some(std::mem::discriminant(&k))),
-                Target::Namespace => Namespace(None),
-                _ => continue,
+              let Some(accessor) = interop_slot(plan.target) else {
+                continue;
               };
-              let kind = accessor.as_ref().right().copied().flatten();
+              let kind = accessor.as_ref().right().copied();
               let observer = kind.and_then(|kind| {
                 // Side-effect pruning can bypass the module that actually reads the namespace.
                 let mut seen = SsoHashSet::default();
@@ -2593,8 +2656,8 @@ var {} = {{}};
                     for (target, refs) in scope.refs() {
                       for r in refs.values() {
                         let p = binding_resolver.resolve(target, r.ids.clone().into(), strict);
-                        if let Target::InteropNamespace(k) = p.target {
-                          uses.insert((p.info_id, std::mem::discriminant(&k)));
+                        if let Some(Namespace(kind)) = interop_slot(p.target) {
+                          uses.insert((p.info_id, kind));
                         }
                       }
                     }
@@ -2603,32 +2666,62 @@ var {} = {{}};
                   uses.contains(&(plan.info_id, kind)).then_some((chunk, id))
                 })
               });
-              let (observed, facade) = (observer.is_some(), chunk == entry_chunk_ukey);
-              let priority = (observed, observed == facade, rank);
-              let source = (priority, observer.unwrap_or_else(|| (chunk, name.clone())));
+              // A wrapped re-export captures its import when the factory runs.
+              // An existing hoisted reader in the facade already has a local binding.
+              let observed = factory || observer.is_some();
+              let priority = (
+                observed,
+                !factory && observed == (chunk == entry_chunk_ukey),
+                rank,
+              );
+              let source = (
+                priority,
+                observer.unwrap_or_else(|| (chunk, name.clone())),
+                factory.then_some(module),
+              );
               let slot = (plan.info_id, accessor);
-              for alias in std::iter::once(None).chain(observed.then(|| Some(name.clone()))) {
+              // A factory can publish its own property, never a different alias.
+              for alias in (!factory)
+                .then_some(None)
+                .into_iter()
+                .chain(observed.then(|| Some(name.clone())))
+              {
                 let key = (slot.clone(), alias);
                 let owner = owners.entry(key).or_insert_with(|| source.clone());
                 if priority > owner.0 {
                   *owner = source.clone();
                 }
               }
-              requests.push((module, chunk, name.clone(), slot));
+              requests.push((module, chunk, name.clone(), slot, factory));
             }
           }
         }
         let mut roots = entries.iter().map(|e| RawImportSource::Chunk(e.1));
-        for (module, chunk, name, slot) in requests {
-          let owner @ (_, (publisher, _)) = &owners[&(slot.clone(), None)];
+        for (module, chunk, name, slot, factory) in requests {
+          let alias = owners.get(&(slot.clone(), Some(name.clone())));
+          let publisher = alias.and_then(|owner| owner.2);
+          if factory || publisher.is_some() {
+            if publisher != Some(module) {
+              sources.insert((module, name), EntrySource::AlreadyPublished);
+            }
+            continue;
+          }
+          if !cross_chunk {
+            continue;
+          }
+          let property = slot.1.is_left();
+          let owner @ (_, (publisher, _), _) = &owners[&(slot, None)];
           // When forwarding turns a re-export into a bare import, keep the original entry order.
-          if slot.1.is_left() && chunk != entry_chunk_ukey && chunk != *publisher {
+          if property && chunk != entry_chunk_ukey && chunk != *publisher {
             let facade = link.get_mut_unwrap(&entry_chunk_ukey);
             facade.request_order.extend(&mut roots);
           }
-          let (_, source) = owners.get(&(slot, Some(name.clone()))).unwrap_or(owner);
+          let (_, source, _) = alias.unwrap_or(owner);
           chunks.insert(source.0);
-          sources.insert((module, name), source.clone());
+          sources.insert(
+            (module, name),
+            EntrySource::Forward(source.0, source.1.clone()),
+          );
         }
       }
 
