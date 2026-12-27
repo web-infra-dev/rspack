@@ -9,7 +9,7 @@ use super::{
   engine_effects::is_path_missing_error,
   messages::EngineMsg,
   rebind::spawn_resolve_link,
-  types::{ChangeKind, DirEvent, LiveStatFlags},
+  types::{ChangeKind, DirEvent, DirNotifications, LiveStatFlags},
 };
 use crate::{
   FsEvent, FsEventKind, RawEvent, RawEventKind, ResolvedEvents,
@@ -232,7 +232,11 @@ impl WatcherEngine {
             appeared,
             explicit_remove,
             injected,
-            suppress_dir_events,
+            dir_notifications: if suppress_dir_events {
+              DirNotifications::Suppressed
+            } else {
+              DirNotifications::All
+            },
           },
         );
       } else if injected && !suppress_dir_events {

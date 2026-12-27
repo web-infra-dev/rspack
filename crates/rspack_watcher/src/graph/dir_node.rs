@@ -176,6 +176,19 @@ impl DirNode {
     safe
   }
 
+  pub(super) fn has_live_directory(&self) -> bool {
+    // A recovery scan can own a watch before its first successful listing.
+    self.exists || self.os_watch.is_some()
+  }
+
+  pub(super) fn lists_entry(&self, path: &InternedPath) -> bool {
+    self.directories.contains_key(path)
+      || self
+        .files
+        .get(path)
+        .is_some_and(|record| record.time.is_some())
+  }
+
   pub(crate) fn watched_entry_paths(&self) -> InternedPathSet {
     self.entry_subs.keys().cloned().collect()
   }

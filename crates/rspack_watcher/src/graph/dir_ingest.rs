@@ -8,8 +8,9 @@ use super::{
   dir_node::{DirNode, FileLinkTarget},
   dir_snapshot::{FileTimeUpdate, SubdirSync},
   types::{
-    ChangeKind, DirEffect, DirEvent, EntryStatOutcome, IgnoredEntryState, LiveStatFlags,
-    PresentEntry, ScannedItem, ScannedItemKind, SubConsumer, SubId, Subscription, SymlinkTarget,
+    ChangeKind, DirEffect, DirEvent, DirNotifications, EntryStatOutcome, IgnoredEntryState,
+    LiveStatFlags, PresentEntry, ScannedItem, ScannedItemKind, SubConsumer, SubId, Subscription,
+    SymlinkTarget,
   },
 };
 use crate::{
@@ -41,7 +42,7 @@ impl DirNode {
     if let EntryStatOutcome::Ignored(state) = outcome {
       match state {
         IgnoredEntryState::Missing { dir_missing } => {
-          if dir_missing && self.exists {
+          if dir_missing && self.has_live_directory() {
             self.on_directory_removed(true, events, effects);
             effects.push(DirEffect::SweepMissingAncestors {
               start: self.path.clone(),
@@ -69,13 +70,15 @@ impl DirNode {
 
     self.scan.record_live_update(entry_path);
     self.scan.record_live_update(&norm);
-    if !flags.suppress_dir_events {
+    if flags.dir_notifications == DirNotifications::All {
       self.mark_watch_event(current_time());
     }
 
     match outcome {
       EntryStatOutcome::Ignored(_) => unreachable!(),
       EntryStatOutcome::Missing { dir_missing } => {
+        let first_initial_remove =
+          self.scan.is_initial() && !self.scan.was_removed_during_initial(&norm);
         let already_absent = self
           .files
           .get(entry_path)
@@ -95,6 +98,7 @@ impl DirNode {
             events.push(DirEvent::EntryRemoved {
               dir: self.id,
               entry: entry_path.clone(),
+              is_dir: false,
             });
           }
         }
@@ -102,7 +106,7 @@ impl DirNode {
           && !dir_missing
           && self.exists
           && self.nested_watching
-          && (injected || (explicit_remove && self.scan.is_initial()))
+          && (injected || (explicit_remove && first_initial_remove))
         {
           events.push(DirEvent::DirChanged {
             dir: self.id,
@@ -112,7 +116,7 @@ impl DirNode {
             kind: ChangeKind::Unlink,
           });
         }
-        if dir_missing && self.exists {
+        if dir_missing && self.has_live_directory() {
           self.on_directory_removed(true, events, effects);
           effects.push(DirEffect::SweepMissingAncestors {
             start: self.path.clone(),
@@ -204,7 +208,9 @@ impl DirNode {
             events,
             effects,
           );
-          if sync == SubdirSync::Existing {
+          if sync == SubdirSync::Existing
+            && flags.dir_notifications != DirNotifications::TransitionsOnly
+          {
             self.emit_existing_subdir_change(&norm, mtime, is_watched_entry, events);
           }
           if is_watched_entry && let Some(m) = mtime {

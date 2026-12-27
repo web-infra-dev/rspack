@@ -91,6 +91,12 @@ fn change_to_fs_kind(kind: ChangeKind, initial: bool) -> FsEventKind {
 }
 
 impl WatcherEngine {
+  fn overlapping_directory(&self, logical: &LogicalPath, entry: &InternedPath) -> Option<DirId> {
+    let target = self.logical_dirs.get(logical)?.target_sub?;
+    let sub = self.subs.get(target)?;
+    (sub.is_active() && self.dirs[sub.dir].path == *entry).then_some(sub.dir)
+  }
+
   fn has_existing_ancestor_external_dir(&self, start_dir: DirId) -> bool {
     let mut queue = VecDeque::new();
     let mut visited = FxHashSet::default();
@@ -286,6 +292,11 @@ impl WatcherEngine {
                   } else {
                     change_to_fs_kind(kind, initial)
                   };
+                if kind == ChangeKind::Add
+                  && let Some(child) = self.overlapping_directory(&logical, &entry)
+                {
+                  self.dirs[child].removal_reported = false;
+                }
                 let p = logical.into_interned();
                 if !is_symlink
                   && let Some(m) = raw_mtime
@@ -337,7 +348,7 @@ impl WatcherEngine {
           }
         }
 
-        DirEvent::EntryRemoved { dir, entry } => {
+        DirEvent::EntryRemoved { dir, entry, is_dir } => {
           let Some(sub_ids) = self
             .dirs
             .get(dir)
@@ -355,6 +366,11 @@ impl WatcherEngine {
             }
             match sub.consumer {
               SubConsumer::ExternalEntry { logical, .. } => {
+                // The entry and directory can observe the same removal on different polls.
+                if is_dir && let Some(child) = self.overlapping_directory(&logical, &entry) {
+                  self.dirs[child].report_removal(&mut followups);
+                  continue;
+                }
                 followups.push(DirEvent::LogicalEntry {
                   path: logical.into_interned(),
                   kind: FsEventKind::Remove,
@@ -365,11 +381,11 @@ impl WatcherEngine {
                 if self.follow_symlinks {
                   dirty_affected_paths.push(entry.clone());
                 }
-                let mut effects = Vec::new();
                 if let Some(child_dw) = self.dirs.get_mut(child_dir) {
+                  let mut effects = Vec::new();
                   child_dw.on_directory_removed(true, &mut followups, &mut effects);
+                  self.apply_effects(effects);
                 }
-                self.apply_effects(effects);
               }
               SubConsumer::SymlinkFileTarget {
                 link_dir,
@@ -545,31 +561,6 @@ impl WatcherEngine {
           };
           if is_initial && exists {
             continue;
-          }
-          if !is_initial {
-            for &sub_id in &self_subs {
-              let Some(sub) = self.subs.get(sub_id) else {
-                continue;
-              };
-              if !sub.is_active() {
-                continue;
-              }
-              if let SubConsumer::NestedChild {
-                parent_dir,
-                entry_path,
-                ..
-              } = &sub.consumer
-                && self.dirs.get(*parent_dir).is_some_and(|p| p.exists)
-              {
-                followups.push(DirEvent::DirChanged {
-                  dir: *parent_dir,
-                  item: entry_path.clone(),
-                  safe_time: current_time(),
-                  initial: false,
-                  kind: ChangeKind::UnlinkDir,
-                });
-              }
-            }
           }
           let mut emitted_initial_missing = false;
           for sub_id in self_subs {

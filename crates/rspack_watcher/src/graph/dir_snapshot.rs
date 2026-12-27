@@ -416,6 +416,7 @@ impl DirNode {
     events.push(DirEvent::EntryRemoved {
       dir: self.id,
       entry: path.clone(),
+      is_dir: kind == ChangeKind::UnlinkDir,
     });
     if !initial && emit_dir_changed {
       events.push(DirEvent::DirChanged {
@@ -425,6 +426,13 @@ impl DirNode {
         initial,
         kind,
       });
+    }
+  }
+
+  pub(super) fn report_removal(&mut self, events: &mut Vec<DirEvent>) {
+    if !self.removal_reported {
+      self.removal_reported = true;
+      events.push(DirEvent::DirRemoved { dir: self.id });
     }
   }
 
@@ -438,10 +446,9 @@ impl DirNode {
     self.removals += 1;
     self.scan.cancel();
     self.scan.clear_initial_removed();
-    self.clear_entries_on_removal(false, events, effects);
-    if (!self.scan.is_initial() || !self.scan.is_scanning()) && !self.removal_reported {
-      self.removal_reported = true;
-      events.push(DirEvent::DirRemoved { dir: self.id });
+    self.clear_entries(false, false, events, effects);
+    if !self.scan.is_initial() || !self.scan.is_scanning() {
+      self.report_removal(events);
     }
     effects.push(DirEffect::EnterAbsentState { dir: self.id, gone });
   }
@@ -455,7 +462,8 @@ impl DirNode {
   ) {
     self.exists = false;
     self.removals += 1;
-    self.clear_entries_on_removal(mode.is_initial(), events, effects);
+    // The parent still lists an unreadable directory. Only the lost entries change its context.
+    self.clear_entries(mode.is_initial(), !gone, events, effects);
     self.scan.mark_scan_finished();
     if mode.is_initial() {
       self.scan.clear_pending_missing_checks();
@@ -480,10 +488,7 @@ impl DirNode {
           }
         }
       }
-      if !self.removal_reported {
-        self.removal_reported = true;
-        events.push(DirEvent::DirRemoved { dir: self.id });
-      }
+      self.report_removal(events);
     }
     effects.push(DirEffect::EnterAbsentState { dir: self.id, gone });
     if gone {
@@ -493,19 +498,20 @@ impl DirNode {
     }
   }
 
-  fn clear_entries_on_removal(
+  fn clear_entries(
     &mut self,
     initial: bool,
+    notify_context: bool,
     events: &mut Vec<DirEvent>,
     effects: &mut Vec<DirEffect>,
   ) {
     let dirs: Vec<_> = self.directories.keys().cloned().collect();
     for dir in dirs {
-      self.remove_subdir_entry(&dir, initial, false, events, effects);
+      self.remove_subdir_entry(&dir, initial, notify_context, events, effects);
     }
     let files: Vec<_> = self.files.keys().cloned().collect();
     for file in files {
-      self.remove_file_entry(&file, initial, false, events, effects);
+      self.remove_file_entry(&file, initial, notify_context, events, effects);
     }
     for (_, binding) in self.symlink_file_targets.drain() {
       if let FileLinkTarget::Watched { sub, .. } = binding.target {

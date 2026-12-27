@@ -441,6 +441,60 @@ impl DirectoryAnalyzer {
     });
   }
 
+  pub async fn poll_directory(&self, path: &InternedPath) {
+    let path = path.clone();
+    let dir_id = self.inspect_mut(move |engine| {
+      engine.scan_scheduler.set_auto_pump(true);
+      engine.dir_by_path[&path]
+    });
+    self
+      .engine_tx
+      .send(EngineMsg::PollTick { dir_id })
+      .expect("send poll tick");
+    tokio::time::timeout(Duration::from_secs(5), wait_existing_scans(self))
+      .await
+      .expect("finish poll");
+  }
+
+  /// Queue a second native removal without the analyzer's usual wait for earlier stats.
+  pub fn repeat_pending_removal(&self, path: &InternedPath) {
+    let path = path.clone();
+    self.inspect_mut(move |engine| {
+      let parent = engine.dir_by_path[&crate::paths::owner_path(&path).expect("parent")];
+      assert!(engine.dirs[parent].active_stats.contains_key(&path));
+      engine.request_live_entry_stat_with_flags(
+        parent,
+        path,
+        crate::graph::LiveStatFlags {
+          explicit_remove: true,
+          ..Default::default()
+        },
+      );
+    });
+  }
+
+  /// Deliver a missing result and check for a parent scan in the same actor turn.
+  pub fn replay_missing_parent_check(&self, path: &InternedPath) -> bool {
+    let path = path.clone();
+    self.inspect_mut(move |engine| {
+      let child_id = engine.dir_by_path[&path];
+      let guard = engine.dirs[child_id]
+        .parent_guard
+        .expect("active parent guard");
+      let parent = engine.subs[guard].dir;
+      handle_runtime_msg(
+        EngineMsg::ParentChecked {
+          child_id,
+          is_dir: false,
+          is_missing: true,
+        },
+        engine,
+        &mut |err| panic!("watch error: {err}"),
+      );
+      engine.dirs[parent].scan.is_scanning()
+    })
+  }
+
   pub fn on_scanned_change(&self, path: &InternedPath) {
     let _ = self.engine_tx.send(EngineMsg::TriggerInjected {
       path: path.clone(),
