@@ -155,10 +155,10 @@ pub async fn preserve_modules(
     }
 
     // Compute the path relative to the `preserveModules` root.
-    let file_path = abs_path.relative(root);
+    let file_path = abs_path.relative_cow(root);
     // Normalise to forward slashes so chunk names (and the asset paths
     // derived from them) stay consistent across platforms.
-    let file_path_str = file_path.to_slash().into_owned();
+    let file_path_str = file_path.to_slash();
 
     // Asset modules (images, fonts, …) don't go through the chunk-level
     // filename template — their filename is computed by the asset plugin
@@ -168,7 +168,7 @@ pub async fn preserve_modules(
     // emits at the right location AND any JS / CSS references to it pick
     // up the new path during code generation.
     if is_asset {
-      let filename = Filename::from(file_path_str);
+      let filename = Filename::from(file_path_str.into_owned());
       let module_graph = compilation.get_module_graph();
       if let Some(module) = module_graph.module_by_identifier(&module_id)
         && let Some(normal_module) = module.downcast_ref::<NormalModule>()
@@ -194,14 +194,14 @@ pub async fn preserve_modules(
     // JS, `output.cssFilename` → `[name].css` for CSS, etc.), so we always
     // strip the source extension regardless of module type. This keeps
     // preserve_modules type-agnostic for naming.
-    let base_name: String = if let Some(extension) = file_path.extension() {
-      let suffix = format!(".{extension}");
+    let base_name = if let Some(extension) = file_path.extension() {
       file_path_str
-        .strip_suffix(&suffix)
+        .strip_suffix(extension)
+        .and_then(|stem| stem.strip_suffix('.'))
         .unwrap_or(&file_path_str)
-        .to_string()
+        .to_owned()
     } else {
-      file_path_str
+      file_path_str.into_owned()
     };
 
     // Additionally, for chunks that will emit a JS file, pin a literal
