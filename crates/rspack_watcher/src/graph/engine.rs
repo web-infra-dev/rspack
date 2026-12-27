@@ -21,11 +21,7 @@ use crate::{
   event_source::WatchEventSource,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, LogicalPathMap, normalize_dir_path, os_dir_path},
-  scan::{
-    ScanMode,
-    pipeline::{ScanRequest, spawn_entry_stat_job},
-    scheduler::ScanScheduler,
-  },
+  scan::{ScanMode, pipeline::spawn_entry_stat_job, scheduler::ScanScheduler},
   time::probe_directory,
 };
 
@@ -733,15 +729,7 @@ impl WatcherEngine {
       return;
     }
     let scan_id = dw.scan.begin();
-    let req = ScanRequest {
-      dir_id,
-      dir_path: dw.path.clone(),
-      scan_id,
-      mode,
-      nested_watching: dw.nested_watching,
-      watched_entries: dw.watched_entry_paths(),
-      real_chain: dw.real_chain.clone(),
-    };
+    let req = dw.scan_request(scan_id, mode, &self.subs);
     self.scan_scheduler.enqueue(req);
   }
 

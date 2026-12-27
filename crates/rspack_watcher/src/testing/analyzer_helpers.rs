@@ -15,10 +15,7 @@ use crate::{
   },
   link_resolver::LinkResolver,
   paths::os_dir_path,
-  scan::{
-    ScanMode,
-    pipeline::{ScanRequest, run_directory_scan},
-  },
+  scan::{ScanMode, pipeline::run_directory_scan},
   time::{disk_mtime, probe_directory},
 };
 
@@ -46,15 +43,7 @@ pub(super) fn trigger_folder_create_scan(
     handled = true;
     let dw = &mut engine.dirs[dir_id];
     let scan_id = dw.scan.begin();
-    let req = ScanRequest {
-      dir_id,
-      dir_path: dw.path.clone(),
-      scan_id,
-      mode: ScanMode::Incremental,
-      nested_watching: dw.nested_watching,
-      watched_entries: dw.watched_entry_paths(),
-      real_chain: dw.real_chain.clone(),
-    };
+    let req = dw.scan_request(scan_id, ScanMode::Incremental, &engine.subs);
     let ignored = std::sync::Arc::clone(&engine.ignored);
     let follow_symlinks = engine.follow_symlinks;
     let cancel = engine.scan_scheduler.cancel_signal();
