@@ -8,24 +8,29 @@ use rspack_core::{
 // Remove `export` label.
 // Before: `export const a = 1`
 // After: `const a = 1`
+// A statement without a declaration is removed as a whole, and leaves the `;` that ASI
+// inserted before it.
 #[cacheable]
 #[derive(Debug)]
 pub struct ESMExportHeaderDependency {
   id: DependencyId,
   range: DependencyRange,
-  range_decl: DependencyRange,
+  range_decl: Option<DependencyRange>,
+  keep_semicolon: bool,
   loc: Option<DependencyLocation>,
 }
 
 impl ESMExportHeaderDependency {
   pub fn new(
     range: DependencyRange,
-    range_decl: DependencyRange,
+    range_decl: Option<DependencyRange>,
+    keep_semicolon: bool,
     loc: Option<DependencyLocation>,
   ) -> Self {
     Self {
       range,
       range_decl,
+      keep_semicolon,
       loc,
       id: DependencyId::default(),
     }
@@ -83,6 +88,15 @@ impl DependencyTemplate for ESMExportHeaderDependencyTemplate {
       .expect(
         "ESMExportHeaderDependencyTemplate should only be used for ESMExportHeaderDependency",
       );
-    source.replace_static(dep.range.start, dep.range_decl.start, "", None);
+    source.replace_static(
+      dep.range.start,
+      if let Some(range) = &dep.range_decl {
+        range.start
+      } else {
+        dep.range.end
+      },
+      if dep.keep_semicolon { ";" } else { "" },
+      None,
+    );
   }
 }

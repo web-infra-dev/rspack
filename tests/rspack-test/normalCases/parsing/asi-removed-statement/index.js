@@ -31,3 +31,7 @@ it("should keep an expression separate when the empty export after it is removed
 it("should keep an expression separate when several statements after it are removed", () => {
 	expect(require("./consecutive").result).toBe("ran");
 });
+
+it("should keep a function directive separate when the export before the function is removed", () => {
+	expect(require("./function-directive").run()).toBe("ran");
+});
