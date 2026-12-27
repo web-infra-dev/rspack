@@ -27,7 +27,7 @@ use rspack_core::{
 use rspack_error::{Diagnostic, Result};
 use rspack_intern::{Atom, AtomMap, IndexAtomSet};
 use rspack_plugin_javascript::{
-  JsPlugin, RenderSource, dependency::ESMExportImportedSpecifierDependency,
+  JS_DEFAULT_KEYWORD, JsPlugin, RenderSource, dependency::ESMExportImportedSpecifierDependency,
 };
 use rspack_plugin_runtime::should_export_webpack_require_for_module_chunk_loading;
 use rspack_util::{
@@ -1887,7 +1887,7 @@ var {} = {{}};
             .namespace_object_name
             .clone()
             .expect("should have namespace name"),
-          "default".to_string().into(),
+          JS_DEFAULT_KEYWORD.clone(),
           exports,
           !allow_rename && (entry_chunk == current_chunk || strict_current_chunk),
         );
@@ -1899,7 +1899,7 @@ var {} = {{}};
             entry_chunk,
             current_chunk,
             exported,
-            "default".to_string().into(),
+            JS_DEFAULT_KEYWORD.clone(),
             exports,
             !allow_rename,
           );
@@ -1922,7 +1922,7 @@ var {} = {{}};
         Self::add_chunk_export(
           entry_chunk,
           symbol,
-          "default".to_string().into(),
+          JS_DEFAULT_KEYWORD.clone(),
           exports,
           !allow_rename,
         );
@@ -3051,8 +3051,7 @@ var {} = {{}};
             specifiers
               .default_import
               .as_ref()
-              .map(|atom| vec![(atom.clone(), "default".into())])
-              .unwrap_or(vec![]),
+              .map(|atom| (atom.clone(), JS_DEFAULT_KEYWORD.clone())),
           )
           .collect::<Vec<_>>();
 

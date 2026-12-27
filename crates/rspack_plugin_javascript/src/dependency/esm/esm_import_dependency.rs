@@ -20,7 +20,7 @@ use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_util::{concat_string, sort::SortExt};
 
-use crate::Atom;
+use crate::{Atom, JS_DEFAULT_KEYWORD};
 
 // ESMImportDependency is merged ESMImportSideEffectDependency.
 #[cacheable]
@@ -415,7 +415,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
             && let ProvidedExports::ProvidedNames(names) = &mut provided_exports
             && !names.iter().any(|name| name == "default")
           {
-            names.push("default".into());
+            names.push(JS_DEFAULT_KEYWORD.clone());
             names.sort_introsort();
           }
           let more_info = if let ProvidedExports::ProvidedNames(exports) = &provided_exports {

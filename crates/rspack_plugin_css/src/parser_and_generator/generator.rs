@@ -13,6 +13,7 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_intern::Atom;
+use rspack_plugin_javascript::JS_DEFAULT_KEYWORD;
 use rspack_util::{concat_string, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smol_str::SmolStr;
@@ -1004,7 +1005,7 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     let mut source = String::new();
 
     if let Some(default_expr) = default_expr {
-      let export_info = exports_info.get_read_only_export_info(&Atom::from("default"));
+      let export_info = exports_info.get_read_only_export_info(&JS_DEFAULT_KEYWORD);
       if let Some(UsedNameItem::Str(used_name)) = export_info.get_used_name(None, runtime) {
         source.push_str(&self.register_concat_export(
           "default",
