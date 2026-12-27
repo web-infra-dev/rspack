@@ -165,18 +165,133 @@ pub(crate) fn extract_tla_shared_modules(compilation: &mut Compilation) -> bool 
     }
   }
 
+  extract_shared_modules(
+    compilation,
+    modules_to_extract,
+    "extracted to break TLA circular dependency",
+  )
+}
+
+pub(crate) fn extract_cyclic_factories(compilation: &mut Compilation, hoisted: &IdentifierSet) {
+  let graph = compilation.get_module_graph();
+  let chunks = &compilation.build_chunk_graph_artifact.chunk_graph;
+  // In a cycle, a mixed chunk can run hoisted code before a peer has
+  // registered its factories. Pure factory chunks only register, never execute.
+  let mut mixed = FxHashSet::default();
+  for key in compilation.build_chunk_graph_artifact.chunk_by_ukey.keys() {
+    let modules = chunks.get_chunk_modules_identifier(key);
+    if modules.iter().any(|m| !hoisted.contains(m)) && modules.iter().any(|m| hoisted.contains(m)) {
+      mixed.insert(*key);
+    }
+  }
+  if mixed.is_empty() {
+    return;
+  }
+
+  let chunk_of = |id: &ModuleIdentifier| {
+    let owners = chunks.try_get_module_chunks(id)?;
+    owners.iter().next().copied().filter(|_| owners.len() == 1)
+  };
+  let is_factory = |id: &ModuleIdentifier| {
+    !hoisted.contains(id)
+      && graph.module_by_identifier(id).is_some_and(|m| {
+        m.source_types(graph)
+          .contains(&rspack_core::SourceType::JavaScript)
+      })
+  };
+  let mut imports = FxHashMap::<ChunkUkey, Vec<ChunkUkey>>::default();
+  let mut factories = Vec::new();
+  for (id, module) in graph.modules() {
+    let Some(from) = chunk_of(id) else {
+      continue;
+    };
+    // Match the linker's static imports, including those needed to register
+    // a wrapped module's require() targets. Exclude dependencies in async blocks.
+    for dep_id in module.get_dependency_ids() {
+      let Some(conn) = graph.connection_by_dependency_id(dep_id) else {
+        continue;
+      };
+      let target = *conn.module_identifier();
+      let Some(to) = chunk_of(&target) else {
+        continue;
+      };
+      if from == to
+        || !conn.is_target_active(
+          graph,
+          None,
+          &compilation.module_graph_cache_artifact,
+          &compilation
+            .build_module_graph_artifact
+            .side_effects_state_artifact,
+          &compilation.exports_info_artifact,
+        )
+      {
+        continue;
+      }
+      imports.entry(from).or_default().push(to);
+      if mixed.contains(&to) && is_factory(&target) {
+        factories.push((from, to, target));
+      }
+    }
+  }
+  if factories.is_empty() {
+    return;
+  }
+  let nodes = imports.keys().copied().collect::<Vec<_>>();
+  let mut component = FxHashMap::default();
+  for (index, group) in rspack_core::ChunkGraph::strongly_connected_components(&nodes, &imports)
+    .into_iter()
+    .enumerate()
+  {
+    for chunk in group {
+      component.insert(chunk, index);
+    }
+  }
+  let mut extracted = IdentifierMap::<FxHashSet<ChunkUkey>>::default();
+  let mut pending = factories
+    .into_iter()
+    .filter_map(|(from, to, id)| (component[&from] == component[&to]).then_some((to, id)))
+    .collect::<Vec<_>>();
+  while let Some((owner, id)) = pending.pop() {
+    if !extracted.entry(id).or_default().insert(owner) {
+      continue;
+    }
+    // Keep synchronous factory dependencies together so the new chunk
+    // cannot import the same mixed chunk for another registration.
+    let module = graph.module_by_identifier(&id).expect("factory module");
+    for dep in module.get_dependencies() {
+      if let Some(&target) = graph.module_identifier_by_dependency_id(dep.id())
+        && chunk_of(&target) == Some(owner)
+        && is_factory(&target)
+      {
+        pending.push((owner, target));
+      }
+    }
+  }
+  extract_shared_modules(
+    compilation,
+    extracted,
+    "extracted to register factories before use",
+  );
+}
+
+fn extract_shared_modules(
+  compilation: &mut Compilation,
+  modules_to_extract: IdentifierMap<FxHashSet<ChunkUkey>>,
+  reason: &'static str,
+) -> bool {
   if modules_to_extract.is_empty() {
     return false;
   }
 
-  // Phase 4: Group modules by their exact source-chunk set (modules that live
+  // Group modules by their exact source-chunk set (modules that live
   // in the same set of chunks go into one new chunk — mirrors
   // `RemoveDuplicateModulesPlugin`). Then create new chunks and relocate.
   let mut chunk_group_map: FxHashMap<Vec<ChunkUkey>, Vec<ModuleIdentifier>> = FxHashMap::default();
-  for (module_id, source_chunks) in &modules_to_extract {
-    let mut sorted: Vec<ChunkUkey> = source_chunks.iter().copied().collect();
+  for (module_id, source_chunks) in modules_to_extract {
+    let mut sorted: Vec<ChunkUkey> = source_chunks.into_iter().collect();
     sorted.sort_unstable();
-    chunk_group_map.entry(sorted).or_default().push(*module_id);
+    chunk_group_map.entry(sorted).or_default().push(module_id);
   }
 
   for (source_chunks, modules) in chunk_group_map {
@@ -192,7 +307,7 @@ pub(crate) fn extract_tla_shared_modules(compilation: &mut Compilation) -> bool 
         .build_chunk_graph_artifact
         .chunk_by_ukey
         .expect_get_mut(&new_chunk_ukey);
-      *new_chunk.chunk_reason_mut() = Some("extracted to break TLA circular dependency".into());
+      *new_chunk.chunk_reason_mut() = Some(reason.into());
     }
     compilation
       .build_chunk_graph_artifact

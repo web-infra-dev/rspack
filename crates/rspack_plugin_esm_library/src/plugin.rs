@@ -705,6 +705,10 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
     .collect::<IdentifierSet>();
   drop(concate_modules_map);
 
+  if self.preserve_modules.is_none() && self.split_chunks.is_some() {
+    crate::optimize_chunks::extract_cyclic_factories(compilation, &concatenated_modules);
+  }
+
   let (strict_chunks, all_dyn_targets, namespace_targets) =
     analyze_dyn_import_targets(compilation, &concatenated_modules, &self.dyn_import_ns_map);
   *self.strict_export_chunks.borrow_mut() = strict_chunks;
