@@ -69,6 +69,9 @@ pub struct Replacement {
   name: Option<Box<BytesStr>>,
   enforce: ReplacementEnforce,
   insertion_order: u32,
+  // Cache the change in byte length in otherwise unused padding.
+  // Very large or reversed ranges still use the full calculation.
+  size_delta: i16,
 }
 
 impl Replacement {
@@ -228,11 +231,13 @@ impl ReplaceSource {
   }
 
   /// Create a replacement with content at `[start, end)`.
+  #[inline]
   pub fn replace(&mut self, start: u32, end: u32, content: String, name: Option<String>) {
     self.replace_with_enforce(start, end, content, name, ReplacementEnforce::Normal);
   }
 
   /// Replace a range with compact text, keeping short replacements inline.
+  #[inline]
   pub fn replace_compact(&mut self, start: u32, end: u32, content: CompactString) {
     self.add_replacement(start, end, content, None, ReplacementEnforce::Normal);
   }
@@ -250,6 +255,7 @@ impl ReplaceSource {
   /// let mut source = ReplaceSource::new(OriginalSource::new("hello world", "file.txt"));
   /// source.replace_static(0, 5, "hi", None);
   /// ```
+  #[inline]
   pub fn replace_static(
     &mut self,
     start: u32,
@@ -261,6 +267,7 @@ impl ReplaceSource {
   }
 
   /// Create a replacement with content at `[start, end)`, with ReplacementEnforce.
+  #[inline]
   pub fn replace_with_enforce(
     &mut self,
     start: u32,
@@ -291,6 +298,7 @@ impl ReplaceSource {
   /// let mut source = ReplaceSource::new(OriginalSource::new("hello world", "file.txt"));
   /// source.replace_static_with_enforce(0, 5, "hi", None, ReplacementEnforce::Pre);
   /// ```
+  #[inline]
   pub fn replace_static_with_enforce(
     &mut self,
     start: u32,
@@ -323,7 +331,12 @@ impl ReplaceSource {
     name: Option<Box<BytesStr>>,
     enforce: ReplacementEnforce,
   ) {
+    let size_delta = end
+      .checked_sub(start)
+      .and_then(|width| i16::try_from(content.len() as i64 - i64::from(width)).ok())
+      .unwrap_or(i16::MIN);
     let replacement = Replacement {
+      size_delta,
       start,
       end,
       content,
@@ -372,89 +385,41 @@ impl Source for ReplaceSource {
     }
 
     let mut pos: usize = 0;
-    let mut replacement_idx: usize = 0;
-    let mut replacement_end: Option<usize> = None;
-    let mut next_replacement: Option<usize> = self
-      .replacements
-      .get(replacement_idx)
-      .map(|repl| repl.start as usize);
+    let mut remaining = self.replacements.as_slice();
+    let mut skip_until = 0;
 
     self.inner.rope(&mut |chunk| {
-      let mut chunk_pos = 0;
-      let end_pos = pos + chunk.len();
-
-      // Skip over when it has been replaced
-      if let Some(replacement_end) =
-        replacement_end.filter(|replacement_end| *replacement_end > pos)
-      {
-        // Skip over the whole chunk
-        if replacement_end >= end_pos {
-          pos = end_pos;
+      let base = pos;
+      pos += chunk.len();
+      if skip_until >= pos {
+        return;
+      }
+      let mut cursor = base.max(skip_until);
+      while let Some((edit, rest)) = remaining.split_first() {
+        let start = edit.start as usize;
+        if start >= pos {
+          break;
+        }
+        if start > cursor {
+          // SAFETY: cursor and start are ordered UTF-8 boundaries in this chunk.
+          on_chunk(unsafe { chunk.get_unchecked(cursor - base..start - base) });
+          cursor = start;
+        }
+        on_chunk(edit.content());
+        remaining = rest;
+        skip_until = skip_until.max(edit.end as usize);
+        if skip_until >= pos {
           return;
         }
-        // Partially skip over chunk
-        chunk_pos = replacement_end - pos;
-        pos += chunk_pos;
+        cursor = cursor.max(skip_until);
       }
-
-      // Is a replacement in the chunk?
-      while let Some(next_replacement_pos) =
-        next_replacement.filter(|next_replacement_pos| *next_replacement_pos < end_pos)
-      {
-        if next_replacement_pos > pos {
-          // Emit chunk until replacement
-          let offset = next_replacement_pos - pos;
-          let chunk_slice = unsafe { chunk.get_unchecked(chunk_pos..(chunk_pos + offset)) };
-          on_chunk(chunk_slice);
-          chunk_pos += offset;
-          pos = next_replacement_pos;
-        }
-        // Insert replacement content split into chunks by lines
-        let replacement = unsafe { self.replacements.get_unchecked(replacement_idx) };
-        on_chunk(&replacement.content);
-
-        // Remove replaced content by settings this variable
-        replacement_end = if let Some(replacement_end) = replacement_end {
-          Some(replacement_end.max(replacement.end as usize))
-        } else {
-          Some(replacement.end as usize)
-        };
-
-        // Move to next replacement
-        replacement_idx += 1;
-        next_replacement = self
-          .replacements
-          .get(replacement_idx)
-          .map(|repl| repl.start as usize);
-
-        // Skip over when it has been replaced
-        let offset =
-          chunk.len() as i64 - end_pos as i64 + replacement_end.unwrap() as i64 - chunk_pos as i64;
-        if offset > 0 {
-          // Skip over whole chunk
-          if replacement_end.is_some_and(|replacement_end| replacement_end >= end_pos) {
-            pos = end_pos;
-            return;
-          }
-
-          // Partially skip over chunk
-          chunk_pos += offset as usize;
-          pos += offset as usize;
-        }
+      if cursor < pos {
+        // SAFETY: cursor is within this chunk and lies on a UTF-8 boundary.
+        on_chunk(unsafe { chunk.get_unchecked(cursor - base..) });
       }
-
-      // Emit remaining chunk
-      if chunk_pos < chunk.len() {
-        on_chunk(unsafe { chunk.get_unchecked(chunk_pos..) });
-      }
-      pos = end_pos;
     });
-
-    // Handle remaining replacements one by one
-    while replacement_idx < self.replacements.len() {
-      let replacement = unsafe { self.replacements.get_unchecked(replacement_idx) };
-      on_chunk(&replacement.content);
-      replacement_idx += 1;
+    for edit in remaining {
+      on_chunk(edit.content());
     }
   }
 
@@ -472,15 +437,24 @@ impl Source for ReplaceSource {
       return inner_source_size;
     }
 
-    // Simulate the replacement process to calculate accurate size
     let mut size = inner_source_size;
     let mut inner_pos = 0u32;
 
-    for replacement in self.replacements.iter() {
-      // Add original content before replacement
-      if inner_pos < replacement.start {
-        // This content is already counted in inner_source_size, so no change needed
+    for replacement in &self.replacements {
+      // Disjoint in-bounds edits consume their whole range. Use its precomputed
+      // change when possible and retain the general calculation for overlaps.
+      if replacement.start >= inner_pos
+        && replacement.end as usize <= inner_source_size
+        && replacement.size_delta != i16::MIN
+        && size <= usize::MAX - i16::MAX as usize
+      {
+        // The remaining input contains the whole range, so a negative delta
+        // cannot underflow. The guard above leaves room for any positive delta.
+        size = size.wrapping_add_signed(replacement.size_delta as isize);
+        inner_pos = replacement.end;
+        continue;
       }
+      std::hint::cold_path();
       if replacement.start as usize >= inner_source_size {
         size += replacement.content.len();
         continue;
