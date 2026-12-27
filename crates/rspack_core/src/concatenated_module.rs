@@ -7,6 +7,7 @@ use std::{
   sync::{Arc, LazyLock},
 };
 
+use compact_str::CompactString;
 use rayon::prelude::*;
 use regex::Regex;
 use rspack_cacheable::{
@@ -1268,7 +1269,7 @@ impl Module for ConcatenatedModule {
       let source = info.source.as_mut().expect("should have source");
       source.reserve_replacements(module_changes.len());
       for (name_result, (low, high)) in mem::take(module_changes) {
-        source.replace(low, high, name_result.name, None);
+        source.replace_compact(low, high, name_result.name);
       }
     }
 
@@ -2504,31 +2505,39 @@ impl ConcatenatedModule {
         (name, &binding.ids, binding.ids.len() > 1)
       }
     };
-    // Size for dot access. Quoted properties can grow the buffer as needed.
-    let property_len = ids.iter().map(|id| id.len() + 1).sum::<usize>();
-    let capacity = name.len() + property_len;
-    let wrap = is_property_access && as_call && !call_context;
-    let mut reference = if wrap {
-      let prefix = match asi_safe {
-        Some(true) => "(0,",
-        Some(false) => ";(0,",
-        None => "/*#__PURE__*/Object(",
-      };
-      let mut result = String::with_capacity(capacity + prefix.len() + 1);
-      result.push_str(prefix);
-      result
+    // A bare identifier needs no assembly. Keep short names inline through
+    // cache hits and the final write to ReplaceSource.
+    let reference = if ids.is_empty() && !(asi_safe == Some(false) && name.starts_with('(')) {
+      CompactString::new(name.as_str())
     } else {
-      String::with_capacity(capacity)
-    };
-    reference.push_str(name);
-    crate::append_property_access(&mut reference, ids);
+      // Size for dot access. Quoted properties can grow the buffer as needed.
+      let property_len = ids.iter().map(|id| id.len() + 1).sum::<usize>();
+      let capacity = name.len() + property_len;
+      let wrap = is_property_access && as_call && !call_context;
+      let mut reference = if wrap {
+        let prefix = match asi_safe {
+          Some(true) => "(0,",
+          Some(false) => ";(0,",
+          None => "/*#__PURE__*/Object(",
+        };
+        let mut result = String::with_capacity(capacity + prefix.len() + 1);
+        result.push_str(prefix);
+        result
+      } else {
+        String::with_capacity(capacity)
+      };
+      reference.push_str(name);
+      crate::append_property_access(&mut reference, ids);
 
-    if wrap {
-      reference.push(')');
-    }
-    if asi_safe == Some(false) && reference.starts_with('(') {
-      reference.insert(0, ';');
-    }
+      if wrap {
+        reference.push(')');
+      }
+      if asi_safe == Some(false) && reference.starts_with('(') {
+        reference.insert(0, ';');
+      }
+
+      CompactString::from_string_buffer(reference)
+    };
 
     FinalNameResult {
       name: reference,
@@ -2905,7 +2914,7 @@ impl FinalBindingResult {
 /// name and usage flags while keeping their own source range.
 #[derive(Debug, Clone)]
 struct FinalNameResult {
-  name: String,
+  name: CompactString,
   info_id: Identifier,
   interop_namespace_object_used: Option<bool>,
   interop_namespace_object2_used: Option<bool>,
