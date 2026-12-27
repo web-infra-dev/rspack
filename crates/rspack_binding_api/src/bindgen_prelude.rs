@@ -67,3 +67,42 @@ impl NamedProperty {
   property_callback!(with_setter);
   property_callback!(with_ctor);
 }
+
+// napi-derive's gen_raw_field_getter always follows get_named_property_raw
+// immediately with one of the two conversions below. Pass the lookup to that
+// conversion so each field only needs one Result check in the generated code.
+pub(crate) struct FieldLookup {
+  object: napi_rs::sys::napi_value,
+  key: *const std::ffi::c_char,
+}
+
+#[inline(always)]
+pub(crate) fn get_named_property_raw(
+  _env: napi_rs::sys::napi_env,
+  object: napi_rs::sys::napi_value,
+  key: *const std::ffi::c_char,
+) -> napi_rs::Result<FieldLookup> {
+  Ok(FieldLookup { object, key })
+}
+
+macro_rules! read_field {
+  ($name:ident, $result:ty) => {
+    #[inline(never)]
+    pub(crate) unsafe fn $name<T: FromNapiValue>(
+      env: napi_rs::sys::napi_env,
+      lookup: FieldLookup,
+      struct_name: &str,
+      field: &str,
+    ) -> napi_rs::Result<$result> {
+      // SAFETY: The generated call uses the same env, live object and static
+      // NUL-terminated key. No other JS operation intervenes before this read.
+      unsafe {
+        let raw = napi_rs::bindgen_prelude::get_named_property_raw(env, lookup.object, lookup.key)?;
+        napi_rs::bindgen_prelude::$name::<T>(env, raw, struct_name, field)
+      }
+    }
+  };
+}
+
+read_field!(from_raw_optional_field, Option<T>);
+read_field!(from_raw_required_field, T);
