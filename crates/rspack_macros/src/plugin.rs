@@ -222,18 +222,11 @@ pub fn expand_fn(args: HookArgs, input: syn::ItemFn) -> proc_macro::TokenStream 
     let tracing_name = syn::LitStr::new(&format!("{name}:{fn_ident}"), name.span());
     let plugin_name = syn::LitStr::new(&format!("{name}"), name.span());
     let span = quote! {
-      let __rspack_tracing_span = {
-        use ::rspack_hook::__macro_helper::{PluginSpanSite, tracing};
-        if tracing::__private::active(tracing::Level::INFO) {
-          PluginSpanSite {
-            plugin: #plugin_name,
-            target: module_path!(),
-            file: file!(),
-          }.span(#tracing_name, line!())
-        } else {
-          tracing::Span::none()
-        }
-      };
+      let __rspack_tracing_span = ::rspack_hook::__macro_helper::PluginSpanSite {
+        plugin: #plugin_name,
+        target: module_path!(),
+        file: file!(),
+      }.span(#tracing_name, line!());
     };
     if is_async {
       quote! {

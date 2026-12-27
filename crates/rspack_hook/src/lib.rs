@@ -233,6 +233,9 @@ pub mod __macro_helper {
     // Keep field construction out of each hook, including its async state machine.
     #[inline(never)]
     pub fn span(&'static self, name: &'static str, line: u32) -> tracing::Span {
+      if !tracing::__private::active(tracing::Level::INFO) {
+        return tracing::Span::none();
+      }
       let metadata =
         tracing::Metadata::new(name, self.target, tracing::Level::INFO, self.file, line);
       tracing::__private::new_span_after_level_check(
