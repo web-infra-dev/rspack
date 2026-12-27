@@ -236,6 +236,13 @@ impl ReplaceSource {
     self.replace_with_enforce(start, end, content, name, ReplacementEnforce::Normal);
   }
 
+  /// Copy borrowed text into a replacement at `[start, end)`, storing short text inline.
+  /// For string literals, prefer [`Self::replace_static`].
+  #[inline]
+  pub fn replace_str(&mut self, start: u32, end: u32, content: &str) {
+    self.replace_compact(start, end, CompactString::new(content));
+  }
+
   /// Replace a range with compact text, keeping short replacements inline.
   #[inline]
   pub fn replace_compact(&mut self, start: u32, end: u32, content: CompactString) {
