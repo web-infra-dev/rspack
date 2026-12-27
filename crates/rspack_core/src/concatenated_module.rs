@@ -2804,9 +2804,9 @@ impl ConcatenatedModule {
         let binding = match used_name {
           Some(UsedName::Normal(used_name)) => {
             let comment = if used_name.as_slice() == export_name {
-              String::new()
+              Default::default()
             } else {
-              to_normal_comment(&property_access(&export_name, 0))
+              crate::property_access_comment(&export_name)
             };
             let raw_name = if is_deferred {
               let name = info.deferred_name.as_ref().expect("should have name");

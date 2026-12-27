@@ -1675,9 +1675,9 @@ impl ModuleCodeTemplate {
         }
       };
       let comment = if used_name.as_slice() != export_name {
-        to_normal_comment(&property_access(export_name, 0))
+        crate::property_access_comment(export_name)
       } else {
-        String::new()
+        Default::default()
       };
       let suffix = if is_deferred { ".a" } else { "" };
       // Size for dot access. Quoted properties can grow the buffer as needed.

@@ -4234,6 +4234,7 @@ dependencies = [
  "async-recursion",
  "async-trait",
  "bitflags 2.13.2",
+ "compact_str",
  "cow-utils",
  "dashmap",
  "data-encoding",

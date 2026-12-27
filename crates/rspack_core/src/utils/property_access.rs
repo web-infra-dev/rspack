@@ -1,6 +1,24 @@
+use compact_str::CompactString;
+use rspack_intern::Atom;
 use rspack_util::json_stringify_str;
 
 use super::property_name::{is_reserved_identifier, is_safe_identifier};
+
+pub(crate) fn property_access_comment(ids: &[Atom]) -> CompactString {
+  // A dot followed by a safe identifier cannot contain a comment terminator.
+  if let [name] = ids
+    && is_safe_identifier(name)
+    && !is_reserved_identifier(name)
+  {
+    let mut comment = CompactString::with_capacity("/* . */".len() + name.len());
+    comment.push_str("/* .");
+    comment.push_str(name);
+    comment.push_str(" */");
+    return comment;
+  }
+
+  CompactString::from_string_buffer(super::to_normal_comment(&property_access(ids, 0)))
+}
 
 fn render_property_access(result: &mut String, property: &str, optional: bool) {
   if is_safe_identifier(property) && !is_reserved_identifier(property) {
