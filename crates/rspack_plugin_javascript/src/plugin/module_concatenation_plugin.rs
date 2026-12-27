@@ -732,8 +732,12 @@ impl ModuleConcatenationPlugin {
     let intersects_runtime = |origin, cache: Option<&NoRuntimeModuleCache>| match cache {
       Some(importer) => !runtime.is_disjoint(&importer.runtime),
       None => chunk_graph
-        .get_module_runtimes_iter(origin, chunk_by_ukey)
-        .any(|other| !runtime.is_disjoint(other)),
+        .try_get_module_chunks(&origin)
+        .is_some_and(|chunks| {
+          chunks
+            .iter()
+            .any(|chunk| !runtime.is_disjoint(chunk_by_ukey.expect_get(chunk).runtime()))
+        }),
     };
     let needs_runtime_condition = runtime.len() > 1;
     // Keep the common single-runtime path free of the per-origin connection vectors that the
