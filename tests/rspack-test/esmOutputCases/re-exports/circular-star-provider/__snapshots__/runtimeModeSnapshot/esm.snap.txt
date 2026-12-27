@@ -1,6 +1,5 @@
 ```mjs title=main.mjs
 import { rspackRequire, createFakeNamespaceObject } from "./runtime.mjs";
-import "./shared.mjs";
 
 // ./helper.js
 const lib = rspackRequire("./lib.cjs");
@@ -13,7 +12,12 @@ const other = 7;
 // ./alias.js
 
 
+var index_leftOther = (/* inlined export .other */12);
+var index_leftValue = (/* inlined export .value */8);
+var index_rightOther = (/* inlined export .other */12);
+var index_rightValue = (/* inlined export .value */8);
 var index_value = (/* inlined export .value */8);
-export { index_value as value, lib_namespace as ns, other, read };
+export { index_leftOther as leftOther, index_leftValue as leftValue, index_rightOther as rightOther, index_rightValue as rightValue, index_value as value, lib_namespace as ns, other, read };
+export { dynamicValue } from "./shared.mjs";
 
 ```
