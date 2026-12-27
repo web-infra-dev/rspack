@@ -390,6 +390,10 @@ impl ArtifactExt for CodeGenerationResults {
 }
 
 impl CodeGenerationResults {
+  pub(crate) fn reserve(&mut self, additional: usize) {
+    self.map.reserve(additional);
+  }
+
   pub fn is_empty(&self) -> bool {
     self.map.is_empty()
   }

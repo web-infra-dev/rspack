@@ -304,8 +304,14 @@ impl ScanHarness {
     let mut child_dirs = Vec::new();
     loop {
       let dir_id = req.dir_id;
-      let completed =
-        run_directory_scan(req, Arc::clone(&ignored), follow_symlinks, cancel.clone()).await;
+      let completed = run_directory_scan(
+        req,
+        Arc::clone(&ignored),
+        follow_symlinks,
+        false,
+        cancel.clone(),
+      )
+      .await;
       let mut guard = self.inner.lock().expect("scan harness poisoned");
       guard.drain_async_msgs();
       let mut on_err = |_| {};
@@ -418,10 +424,9 @@ impl ScanHarness {
       {
         let ignored = Arc::clone(&ignored);
         let cancel = cancel.clone();
-        let handle =
-          tokio::spawn(
-            async move { run_directory_scan(req, ignored, follow_symlinks, cancel).await },
-          );
+        let handle = tokio::spawn(async move {
+          run_directory_scan(req, ignored, follow_symlinks, false, cancel).await
+        });
         handles.push(handle.abort_handle());
         in_flight.push(handle);
       }
@@ -481,8 +486,11 @@ impl ScanHarness {
       .engine
       .dir_by_path
       .get(&norm)
-      .and_then(|&id| guard.engine.dirs.get(id))
-      .is_some_and(|dw| !dw.exists && !dw.unreadable)
+      .copied()
+      .is_some_and(|id| {
+        !guard.engine.unreadable_dirs.contains(&id)
+          && guard.engine.dirs.get(id).is_some_and(|dw| !dw.exists)
+      })
   }
 
   pub fn close(&self) {
@@ -518,15 +526,17 @@ impl ScanHarness {
       if !initial {
         parent_dw.scan.record_live_update(&norm);
       }
-      parent_dw.set_directory(
-        &norm,
-        birthtime,
-        mtime,
-        None,
-        initial,
-        &mut events,
-        &mut effects,
-      )
+      parent_dw
+        .sync_subdirectory(
+          &norm,
+          birthtime,
+          mtime,
+          None,
+          initial,
+          &mut events,
+          &mut effects,
+        )
+        .has_transition()
     } else {
       false
     };

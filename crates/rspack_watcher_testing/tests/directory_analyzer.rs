@@ -2,6 +2,7 @@ use std::{collections::HashSet, fs, time::Duration};
 
 use notify::{Event, EventKind, RecursiveMode, event::Flag};
 use rspack_paths::{AssertUtf8, InternedPath};
+use rspack_util::sort::SortExt;
 use rspack_watcher::{FsEventKind, testing::DirectoryAnalyzer};
 use tempfile::TempDir;
 
@@ -709,9 +710,9 @@ async fn assert_context_removal(
       .map(|&dir| (dir.clone(), FsEventKind::Change)),
   );
   let mut dependencies = batch.dependencies;
-  dependencies.sort_by(|a, b| a.0.cmp(&b.0));
+  dependencies.sort_insertion_by(|a, b| a.0.cmp(&b.0));
   dependencies.dedup();
-  expected_dependencies.sort_by(|a, b| a.0.cmp(&b.0));
+  expected_dependencies.sort_insertion_by(|a, b| a.0.cmp(&b.0));
   assert_eq!(dependencies, expected_dependencies);
 }
 

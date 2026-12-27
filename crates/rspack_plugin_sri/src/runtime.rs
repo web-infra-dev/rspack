@@ -14,7 +14,6 @@ use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
   IntegrityHashLoading, SubresourceIntegrityHashFunction, SubresourceIntegrityPlugin,
-  SubresourceIntegrityPluginInner,
   util::{find_chunks, get_hash_variable, make_placeholder},
 };
 
@@ -388,7 +387,7 @@ impl RuntimeModule for SRILazyHashesRuntimeModule {
     if chunk_ids.is_empty() {
       return Ok(String::new());
     }
-    chunk_ids.sort();
+    chunk_ids.sort_unstable();
 
     let hashes = get_hash_variable(
       // The module renders inside a chunk, where require is reached through the

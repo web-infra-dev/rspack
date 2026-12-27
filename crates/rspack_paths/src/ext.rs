@@ -5,9 +5,17 @@ use sugar_path::SugarPath;
 
 use crate::AssertUtf8;
 
-/// UTF-8 path convenience operations backed by `sugar_path` at the boundary.
+/// Convenience operations for UTF-8 paths.
 pub trait Utf8PathExt {
+  /// Like [`Utf8Path::join`], but reserves space for the child name and separator up front.
+  fn join_child(&self, name: &str) -> Utf8PathBuf;
+
   fn relative<P: AsRef<Utf8Path>>(&self, base: P) -> Utf8PathBuf;
+
+  /// Like [`Self::relative`], borrowing a descendant path when possible.
+  fn relative_cow<P: AsRef<Utf8Path>>(&self, base: P) -> Cow<'_, Utf8Path> {
+    Cow::Owned(self.relative(base))
+  }
 
   fn absolutize(&self) -> Cow<'_, Utf8Path>;
 
@@ -20,11 +28,37 @@ pub trait Utf8PathExt {
 
 impl Utf8PathExt for Utf8Path {
   #[inline]
+  fn join_child(&self, name: &str) -> Utf8PathBuf {
+    let mut path = Utf8PathBuf::with_capacity(self.as_str().len() + 1 + name.len());
+    path.push(self);
+    path.push(name);
+    path
+  }
+
+  #[inline]
   fn relative<P: AsRef<Utf8Path>>(&self, base: P) -> Utf8PathBuf {
     self
       .as_std_path()
       .relative(base.as_ref().as_std_path())
       .assert_utf8()
+  }
+
+  #[cfg(unix)]
+  #[inline]
+  fn relative_cow<P: AsRef<Utf8Path>>(&self, base: P) -> Cow<'_, Utf8Path> {
+    let base = base.as_ref();
+    // Only borrow a complete, clean suffix. Leave normalization and other roots to relative().
+    if base.is_absolute()
+      && let Some(suffix) = self.as_str().strip_prefix(base.as_str())
+      && let Some(suffix) = suffix.strip_prefix('/')
+      && suffix
+        .as_bytes()
+        .split(|&b| b == b'/')
+        .all(|part| !matches!(part, b"" | b"." | b".."))
+    {
+      return Cow::Borrowed(Utf8Path::new(suffix));
+    }
+    Cow::Owned(self.relative(base))
   }
 
   #[inline]
@@ -56,6 +90,10 @@ impl Utf8PathExt for Utf8Path {
 
   #[inline]
   fn to_slash(&self) -> Cow<'_, str> {
+    if std::path::MAIN_SEPARATOR == '/' {
+      // Utf8Path already guarantees valid UTF-8, so skip Path::to_str's validation.
+      return Cow::Borrowed(self.as_str());
+    }
     self
       .as_std_path()
       .to_slash()

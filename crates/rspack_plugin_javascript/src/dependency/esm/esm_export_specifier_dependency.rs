@@ -1,29 +1,39 @@
-use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
+use rspack_cacheable::{
+  cacheable, cacheable_dyn,
+  with::{AsInner, AsOption, AsPreset},
+};
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AsContextDependency, AsModuleDependency, Dependency, DependencyCategory,
-  DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
+  DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyTemplate,
   DependencyTemplateType, DependencyType, ESMExportBinding, ESMExportInitFragment,
   EvaluatedInlinableValue, ExportNameOrSpec, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec,
   ExportsSpec, LazyRole, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  SideEffectsStateArtifact, TSEnumValue, TemplateContext, TemplateReplaceSource, UsedName,
+  SideEffectsStateArtifact, TSEnumValue, TemplateContext, TemplateReplaceSource, UsedNameItem,
 };
 
 use crate::{Atom, is_export_inlined};
+
+/// Most exports have neither an inline value nor TypeScript enum members.
+#[cacheable]
+#[derive(Debug)]
+struct ExportSpecifierExtras {
+  inlinable: Option<EvaluatedInlinableValue>,
+  enum_value: Option<TSEnumValue>,
+}
 
 // Create __rspack_context.d(__rspack_exports, {}) for each export.
 #[cacheable]
 #[derive(Debug)]
 pub struct ESMExportSpecifierDependency {
   id: DependencyId,
-  range: DependencyRange,
   loc: Option<DependencyLocation>,
   #[cacheable(with=AsPreset)]
   name: Atom,
   #[cacheable(with=AsPreset)]
   value: Atom, // id
-  inlinable: Option<EvaluatedInlinableValue>,
-  enum_value: Option<TSEnumValue>,
+  #[cacheable(with=AsOption<AsInner>)]
+  extras: Option<Box<ExportSpecifierExtras>>,
   this_free: bool,
 }
 
@@ -34,19 +44,25 @@ impl ESMExportSpecifierDependency {
     inlinable: Option<EvaluatedInlinableValue>,
     enum_value: Option<TSEnumValue>,
     this_free: bool,
-    range: DependencyRange,
     loc: Option<DependencyLocation>,
   ) -> Self {
     Self {
       name,
       value,
-      inlinable,
-      enum_value,
+      extras: (inlinable.is_some() || enum_value.is_some()).then(|| {
+        Box::new(ExportSpecifierExtras {
+          inlinable,
+          enum_value,
+        })
+      }),
       this_free,
-      range,
       loc,
       id: DependencyId::new(),
     }
+  }
+
+  fn enum_value(&self) -> Option<&TSEnumValue> {
+    self.extras.as_ref()?.enum_value.as_ref()
   }
 
   pub(crate) fn clear_this_free(&mut self) {
@@ -78,29 +94,43 @@ impl Dependency for ESMExportSpecifierDependency {
     _mg_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
   ) -> Option<ExportsSpec> {
-    Some(ExportsSpec {
-      exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
+    let inlinable = self
+      .extras
+      .as_ref()
+      .and_then(|extras| extras.inlinable.clone());
+    let exports = match self.enum_value() {
+      None => ExportsOfExportsSpec::Single {
         name: self.name.clone(),
-        inlinable: self.inlinable.clone(),
-        exports: self.enum_value.as_ref().map(|enum_value| {
-          enum_value
-            .iter()
-            .map(|(enum_name, enum_member)| (enum_name.clone(), enum_member.clone()))
-            // reverse mappings (`Enum[0]`) are not inlinable, they read the enum object
-            .chain(enum_value.reverse_mapping_names().map(|name| (name, None)))
-            .map(|(name, inlinable)| {
-              ExportNameOrSpec::ExportSpec(ExportSpec {
-                name,
-                inlinable,
-                can_mangle: Some(false),
-                ..Default::default()
+        inlinable,
+        this_free: self.this_free,
+      },
+      Some(enum_value) => {
+        ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
+          name: self.name.clone(),
+          inlinable,
+          exports: Some(
+            enum_value
+              .iter()
+              .map(|(enum_name, enum_member)| (enum_name.clone(), enum_member.clone()))
+              // reverse mappings (`Enum[0]`) are not inlinable, they read the enum object
+              .chain(enum_value.reverse_mapping_names().map(|name| (name, None)))
+              .map(|(name, inlinable)| {
+                ExportNameOrSpec::ExportSpec(ExportSpec {
+                  name,
+                  inlinable,
+                  can_mangle: Some(false),
+                  ..Default::default()
+                })
               })
-            })
-            .collect()
-        }),
-        this_free: self.this_free.then_some(true),
-        ..Default::default()
-      })]),
+              .collect(),
+          ),
+          this_free: self.this_free.then_some(true),
+          ..Default::default()
+        })])
+      }
+    };
+    Some(ExportsSpec {
+      exports,
       priority: Some(1),
       can_mangle: None,
       terminal_binding: Some(true),
@@ -180,7 +210,7 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
       return;
     }
     // remove the enum decl export if all the enum members are inlined
-    if let Some(enum_value) = &dep.enum_value {
+    if let Some(enum_value) = dep.enum_value() {
       let all_enum_member_inlined = enum_value.iter().all(|(enum_key, enum_member)| {
         // if there are enum member need to keep origin/non-inlineable, then we need to keep the enum decl
         if enum_member.is_none() {
@@ -215,19 +245,11 @@ impl DependencyTemplate for ESMExportSpecifierDependencyTemplate {
     let exports_info = compilation
       .exports_info_artifact
       .get_exports_info_data(&module.identifier());
-    let Some(used_name) = exports_info.get_used_name(
-      &compilation.exports_info_artifact,
-      *runtime,
-      std::slice::from_ref(&dep.name),
-    ) else {
+    let Some(UsedNameItem::Str(used_name)) = exports_info
+      .get_read_only_export_info(&dep.name)
+      .get_used_name(Some(&dep.name), *runtime)
+    else {
       return;
-    };
-    let used_name = match used_name {
-      UsedName::Normal(vec) => {
-        // only have one value for export specifier dependency
-        vec[0].clone()
-      }
-      UsedName::Inlined(_) => return,
     };
     let is_circular_module = compilation
       .circular_modules

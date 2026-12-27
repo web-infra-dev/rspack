@@ -24,7 +24,7 @@ use rspack_fs::FsResultToIoResultExt;
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_paths::{MAIN_SEPARATOR, Utf8Path, Utf8PathBuf, Utf8PathExt};
-use rspack_util::fx_hash::FxDashSet;
+use rspack_util::{fx_hash::FxDashSet, sort::SortExt};
 
 mod pattern_cache;
 
@@ -162,7 +162,7 @@ fn order_pattern_results<T>(
     .into_iter()
     .enumerate()
     .collect::<Vec<_>>();
-  ordered_patterns.sort_unstable_by_key(|(index, _)| (priority(*index), *index));
+  ordered_patterns.sort_insertion_by_key(|(index, _)| (priority(*index), *index));
   ordered_patterns.into_iter().flat_map(|(index, results)| {
     results
       .into_iter()
@@ -659,7 +659,6 @@ impl CopyRspackPlugin {
             return Ok(None);
           }
 
-          // TODO err handler
           diagnostics
             .lock()
             .expect("failed to obtain lock of `diagnostics`")

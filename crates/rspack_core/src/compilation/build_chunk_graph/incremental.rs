@@ -1,15 +1,15 @@
-use std::sync::Arc;
+use std::{cmp::Reverse, collections::BinaryHeap, sync::Arc};
 
 use fixedbitset::FixedBitSet;
 use rspack_collections::{IdentifierIndexSet, IdentifierMap, IdentifierSet};
 use rspack_error::Result;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::instrument;
 
 use super::code_splitter::{CgiUkey, CodeSplitter, DependenciesBlockIdentifier};
 use crate::{
-  AsyncDependenciesBlockIdentifier, AsyncDependenciesBlockIdentifierSet, ChunkGroupKind,
-  ChunkGroupUkey, ChunkUkey, Compilation, GroupOptions, ModuleIdentifier, RuntimeSpec,
+  AsyncDependenciesBlockId, AsyncDependenciesBlockIdSet, ChunkGroupKind, ChunkGroupUkey, ChunkUkey,
+  Compilation, GroupOptions, ModuleIdentifier, RuntimeSpec,
   incremental::{IncrementalPasses, Mutation},
   is_runtime_equal,
 };
@@ -25,7 +25,7 @@ pub enum ChunkReCreation {
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct NormalChunkRecreation {
-  pub block: AsyncDependenciesBlockIdentifier,
+  pub block: AsyncDependenciesBlockId,
   module: ModuleIdentifier,
   pub cgi: CgiUkey,
   chunk: ChunkUkey,
@@ -55,6 +55,109 @@ impl ChunkReCreation {
       }
     }
   }
+}
+
+fn order_entry_recreations(edges: Vec<ChunkReCreation>) -> Vec<ChunkReCreation> {
+  let mut entry_count = 0usize;
+  let mut has_dependencies = false;
+  for edge in &edges {
+    if let ChunkReCreation::Entry { depend_on, .. } = edge {
+      entry_count += 1;
+      has_dependencies |= depend_on.as_ref().is_some_and(|deps| !deps.is_empty());
+    }
+  }
+  if entry_count < 2 || !has_dependencies {
+    return edges;
+  }
+
+  let entry_slots: Vec<usize> = edges
+    .iter()
+    .enumerate()
+    .filter_map(|(index, edge)| matches!(edge, ChunkReCreation::Entry { .. }).then_some(index))
+    .collect();
+
+  let mut edges: Vec<Option<ChunkReCreation>> = edges.into_iter().map(Some).collect();
+  let mut entry_edges: Vec<ChunkReCreation> = Vec::with_capacity(entry_slots.len());
+  for &slot in &entry_slots {
+    entry_edges.push(edges[slot].take().expect("entry slot should exist"));
+  }
+
+  let (adjacency, mut indegree) = {
+    let names: Vec<&str> = entry_edges
+      .iter()
+      .map(|edge| match edge {
+        ChunkReCreation::Entry { name, .. } => name.as_str(),
+        ChunkReCreation::Normal(_) => unreachable!("entry edges only contain Entry"),
+      })
+      .collect();
+    let depends_on: Vec<Vec<&str>> = entry_edges
+      .iter()
+      .map(|edge| match edge {
+        ChunkReCreation::Entry { depend_on, .. } => depend_on
+          .as_deref()
+          .map_or_else(Vec::new, |deps| deps.iter().map(String::as_str).collect()),
+        ChunkReCreation::Normal(_) => unreachable!("entry edges only contain Entry"),
+      })
+      .collect();
+    let mut name_to_slots: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+    for (slot, &name) in names.iter().enumerate() {
+      name_to_slots.entry(name).or_default().push(slot);
+    }
+
+    let len = entry_slots.len();
+    let mut adjacency = vec![Vec::new(); len];
+    let mut indegree = vec![0usize; len];
+    let mut seen = FxHashSet::default();
+    for (slot, deps) in depends_on.iter().enumerate() {
+      for dep_name in deps {
+        if let Some(dep_slots) = name_to_slots.get(dep_name) {
+          for &dep_slot in dep_slots {
+            if dep_slot != slot && seen.insert((dep_slot, slot)) {
+              adjacency[dep_slot].push(slot);
+              indegree[slot] += 1;
+            }
+          }
+        }
+      }
+    }
+    (adjacency, indegree)
+  };
+
+  let len = entry_slots.len();
+  let mut ready: BinaryHeap<Reverse<usize>> = (0..len)
+    .filter(|&slot| indegree[slot] == 0)
+    .map(Reverse)
+    .collect();
+  let mut order = Vec::with_capacity(len);
+  while let Some(Reverse(slot)) = ready.pop() {
+    order.push(slot);
+    for &next in &adjacency[slot] {
+      indegree[next] -= 1;
+      if indegree[next] == 0 {
+        ready.push(Reverse(next));
+      }
+    }
+  }
+  if order.len() != len {
+    // `dependOn` cycles are invalid configuration; keep remaining entries in input order.
+    let mut ordered = vec![false; len];
+    for &slot in &order {
+      ordered[slot] = true;
+    }
+    let mut remaining = (0..len).filter(|slot| !ordered[*slot]).collect::<Vec<_>>();
+    remaining.sort_unstable();
+    order.extend(remaining);
+  }
+
+  let mut ordered_entry_edges: Vec<Option<ChunkReCreation>> =
+    entry_edges.into_iter().map(Some).collect();
+  for (slot, edge_index) in entry_slots.into_iter().zip(order) {
+    edges[slot] = ordered_entry_edges[edge_index].take();
+  }
+  edges
+    .into_iter()
+    .map(|edge| edge.expect("all edge slots should be restored"))
+    .collect()
 }
 
 impl CodeSplitter {
@@ -323,10 +426,10 @@ impl CodeSplitter {
     &self,
     compilation: &Compilation,
     modules: impl Iterator<Item = ModuleIdentifier>,
-  ) -> AsyncDependenciesBlockIdentifierSet {
+  ) -> AsyncDependenciesBlockIdSet {
     let chunk_graph: &crate::ChunkGraph = &compilation.build_chunk_graph_artifact.chunk_graph;
     let mut chunk_groups = FxHashSet::default();
-    let mut removed = AsyncDependenciesBlockIdentifierSet::default();
+    let mut removed = AsyncDependenciesBlockIdSet::default();
     for m in modules {
       let Some(cgm) = chunk_graph.chunk_graph_module_by_module_identifier.get(&m) else {
         continue;
@@ -360,7 +463,7 @@ impl CodeSplitter {
   }
 
   #[instrument(skip_all)]
-  pub(crate) fn remove_orphan(&mut self, compilation: &mut Compilation) -> Result<()> {
+  pub(crate) fn remove_orphan(&mut self, compilation: &mut Compilation) -> Result<bool> {
     let mut removed = vec![];
     for chunk_group in compilation
       .build_chunk_graph_artifact
@@ -381,7 +484,7 @@ impl CodeSplitter {
       self.remove_orphan(compilation)?;
     }
 
-    Ok(())
+    Ok(!removed.is_empty())
   }
 
   pub fn recover_from_cache(&mut self, cgi_ukey: CgiUkey, compilation: &mut Compilation) -> bool {
@@ -681,37 +784,7 @@ impl CodeSplitter {
 
     // For entries with dependencies (`dependOn`), we must ensure that the dependency
     // is processed before the entry that depends on it. This is a topological sort.
-    edges.sort_unstable_by(|a, b| {
-      let (a_name, a_depend_on) = if let ChunkReCreation::Entry { name, depend_on } = a {
-        (name, depend_on)
-      } else {
-        return std::cmp::Ordering::Equal;
-      };
-
-      let (b_name, b_depend_on) = if let ChunkReCreation::Entry { name, depend_on } = b {
-        (name, depend_on)
-      } else {
-        return std::cmp::Ordering::Equal;
-      };
-
-      let a_depends_on_b = a_depend_on
-        .as_deref()
-        .is_some_and(|deps| deps.contains(b_name));
-      let b_depends_on_a = b_depend_on
-        .as_deref()
-        .is_some_and(|deps| deps.contains(a_name));
-
-      // If a depends on b, b must come first (a > b).
-      // If b depends on a, a must come first (a < b).
-      // If there's no direct dependency, their relative order doesn't matter.
-      if a_depends_on_b {
-        std::cmp::Ordering::Greater
-      } else if b_depends_on_a {
-        std::cmp::Ordering::Less
-      } else {
-        std::cmp::Ordering::Equal
-      }
-    });
+    let edges = order_entry_recreations(edges);
     for edge in edges {
       edge.rebuild(self, compilation)?;
     }
@@ -847,7 +920,7 @@ struct CacheResult {
   pub pre_order_indices: IdentifierMap<u32>,
   pub post_order_indices: IdentifierMap<u32>,
   pub skipped_modules: IdentifierIndexSet,
-  pub outgoings: AsyncDependenciesBlockIdentifierSet,
+  pub outgoings: AsyncDependenciesBlockIdSet,
 }
 
 #[derive(Debug, Clone)]

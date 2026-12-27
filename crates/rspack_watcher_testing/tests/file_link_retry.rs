@@ -26,7 +26,6 @@ impl EventAggregateHandler for Events {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn same_target_link_event_retries_failed_watch_and_initial_scan() {
   let tmp = tempfile::tempdir().unwrap();
   let root = tmp.path().canonicalize().unwrap().assert_utf8();
@@ -50,19 +49,20 @@ async fn same_target_link_event_retries_failed_watch_and_initial_scan() {
     Default::default(),
   );
   let (tx, mut rx) = mpsc::unbounded_channel();
-  watcher
-    .watch(
+  let watch_call = |added: Option<&rspack_paths::Utf8Path>, start: std::time::SystemTime| {
+    watcher.watch(
       (
-        std::iter::once(InternedPath::from(entry.as_path())),
+        added.map(InternedPath::from).into_iter(),
         std::iter::empty(),
       ),
       (std::iter::empty(), std::iter::empty()),
       (std::iter::empty(), std::iter::empty()),
-      UNIX_EPOCH,
+      start,
       Box::new(Events(tx.clone())),
-      Box::new(Events(tx)),
+      Box::new(Events(tx.clone())),
     )
-    .await;
+  };
+  watch_call(Some(entry.as_path()), UNIX_EPOCH).await;
   let mut next = async || {
     timeout(Duration::from_secs(5), rx.recv())
       .await
@@ -79,16 +79,18 @@ async fn same_target_link_event_retries_failed_watch_and_initial_scan() {
   fs::set_permissions(&pkg, fs::Permissions::from_mode(0o111)).unwrap();
   let can_read = fs::read_dir(&pkg).is_ok();
   replace();
-  let mut first = next().await;
-  let failed = first.is_err();
-  while first.is_err() {
-    first = next().await;
-  }
+  assert!(next().await.unwrap().contains(entry.as_str()));
+  watch_call(None, std::time::SystemTime::now()).await;
+  let failed = if !can_read {
+    next().await.is_err()
+  } else {
+    false
+  };
   fs::set_permissions(&pkg, fs::Permissions::from_mode(0o700)).unwrap();
   assert_eq!(failed, !can_read);
-  assert!(first.unwrap().contains(entry.as_str()));
   replace();
   assert!(next().await.unwrap().contains(entry.as_str()));
+  watch_call(None, std::time::SystemTime::now()).await;
   assert!(
     !rspack_watcher::testing::directory_watcher_has_no_files(&watcher, &pkg.into()),
     "new target was not scanned"

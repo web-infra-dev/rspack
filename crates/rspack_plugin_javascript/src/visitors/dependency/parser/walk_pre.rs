@@ -128,7 +128,9 @@ impl JavascriptParser<'_> {
   }
 
   fn pre_walk_with_statement(&mut self, stmt: WithStatement) {
+    let old_in_with = std::mem::replace(&mut self.in_with, true);
     self.pre_walk_statement(stmt.body(self.ast.ast));
+    self.in_with = old_in_with;
   }
 
   fn pre_walk_while_statement(&mut self, stmt: WhileStatement) {

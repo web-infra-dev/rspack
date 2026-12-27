@@ -14,7 +14,6 @@ use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_watcher::{FsEventKind, testing::DirectoryAnalyzer};
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn a_broken_context_link_cannot_keep_a_lexically_matching_target() {
   let temp = tempfile::tempdir().expect("create fixture");
   let root = temp
@@ -55,13 +54,11 @@ async fn a_broken_context_link_cannot_keep_a_lexically_matching_target() {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn a_rescan_reports_target_loss_before_detaching_the_link() {
   check_rescan(false).await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn a_rescan_detaches_the_link_without_repeating_a_reported_target_loss() {
   check_rescan(true).await;
 }
@@ -137,13 +134,11 @@ async fn check_rescan(report_removal: bool) {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn rename_reports_a_regular_file_replacing_a_dangling_link_with_the_same_mtime() {
   check_link_replacement(false).await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn rescan_reports_a_regular_file_replacing_a_dangling_link_with_the_same_mtime() {
   check_link_replacement(true).await;
 }
@@ -224,4 +219,81 @@ async fn check_link_replacement(rescan: bool) {
       .context_link_aliases(&InternedPath::from(target))
       .is_empty()
   );
+}
+
+#[tokio::test]
+async fn rewatch_resolves_a_symlink_stat_started_while_only_a_file_was_watched() {
+  use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  };
+
+  use rspack_watcher::FsWatcherIgnored;
+  use tokio::sync::Notify;
+
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let root = tmp.path().canonicalize().expect("root").assert_utf8();
+  let ctx = root.join("ctx");
+  let target = root.join("target");
+  let link = ctx.join("linked");
+  let keep = ctx.join("keep.js");
+  fs::create_dir(&ctx).expect("create context");
+  fs::create_dir(&target).expect("create target");
+  fs::write(&keep, "keep").expect("write file");
+  symlink(&target, &link).expect("link directory");
+
+  let pause = Arc::new(AtomicBool::new(false));
+  let entered = Arc::new(Notify::new());
+  let release = Arc::new(Notify::new());
+  let ignored = FsWatcherIgnored::Function(Arc::new({
+    let pause = Arc::clone(&pause);
+    let entered = Arc::clone(&entered);
+    let release = Arc::clone(&release);
+    let path = link.to_string();
+    move |candidate| {
+      let block = candidate == path && pause.swap(false, Ordering::SeqCst);
+      let entered = Arc::clone(&entered);
+      let release = Arc::clone(&release);
+      Box::pin(async move {
+        if block {
+          entered.notify_one();
+          release.notified().await;
+        }
+        false
+      })
+    }
+  }));
+  let mut analyzer = DirectoryAnalyzer::with_options(ignored, true);
+  let ctx = InternedPath::from(ctx);
+  analyzer
+    .register_and_scan_context(ctx.clone(), SystemTime::now())
+    .await
+    .expect("scan context");
+  analyzer
+    .update(
+      (vec![InternedPath::from(keep)], vec![]),
+      (vec![], vec![ctx.clone()]),
+      Default::default(),
+    )
+    .await
+    .expect("keep only the file watch");
+
+  pause.store(true, Ordering::SeqCst);
+  analyzer.on_native_event(
+    Event::new(EventKind::Modify(ModifyKind::Any)).add_path(link.clone().into_std_path_buf()),
+  );
+  let timeout = Duration::from_secs(5);
+  tokio::time::timeout(timeout, entered.notified())
+    .await
+    .expect("file-only stat started");
+  analyzer
+    .register_and_scan_context(ctx, SystemTime::now())
+    .await
+    .expect("rewatch context");
+  release.notify_one();
+  let batch = tokio::time::timeout(timeout, analyzer.next_event_batch())
+    .await
+    .expect("link change");
+  assert_eq!(batch.context_removal, None);
+  assert_eq!(batch.raw, [(InternedPath::from(link), FsEventKind::Change)]);
 }

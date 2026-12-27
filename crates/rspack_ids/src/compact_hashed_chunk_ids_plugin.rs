@@ -123,7 +123,8 @@ async fn chunk_ids(
 
   let mut chunk_key_to_id =
     FxHashMap::with_capacity_and_hasher(chunks_with_hashes.len(), FxBuildHasher::default());
-  let mut id_assigner = CompactHashedIdAssigner::new(self.min_length, used_ids);
+  let mut id_assigner =
+    CompactHashedIdAssigner::new(self.min_length, used_ids, chunks_with_hashes.len());
   for (chunk, hash, name) in chunks_with_hashes {
     let Some(chunk_id) = id_assigner.assign::<ChunkId>(&name, hash, hash_name) else {
       return Err(error!(

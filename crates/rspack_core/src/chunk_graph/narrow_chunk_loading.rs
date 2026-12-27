@@ -5,9 +5,9 @@ use rspack_util::fx_hash::FxIndexMap;
 use rustc_hash::FxHashMap;
 
 use crate::{
-  AsyncDependenciesBlockIdentifier, AsyncDependenciesBlockIdentifierMap, ChunkGraph, ChunkUkey,
-  Compilation, ConnectionState, DependenciesBlock, DependencyType, Mode, ModuleGraph,
-  ModuleIdentifier, SourceType,
+  AsyncDependenciesBlockId, AsyncDependenciesBlockIdMap, ChunkGraph, ChunkUkey, Compilation,
+  ConnectionState, DependenciesBlock, DependencyType, Mode, ModuleGraph, ModuleIdentifier,
+  SourceType,
 };
 
 impl Compilation {
@@ -17,8 +17,8 @@ impl Compilation {
     graph.chunk_graph.block_loading_chunks = plans;
   }
 
-  fn collect_block_loading_chunks(&self) -> AsyncDependenciesBlockIdentifierMap<Vec<ChunkUkey>> {
-    let mut plans = AsyncDependenciesBlockIdentifierMap::default();
+  fn collect_block_loading_chunks(&self) -> AsyncDependenciesBlockIdMap<Vec<ChunkUkey>> {
+    let mut plans = AsyncDependenciesBlockIdMap::default();
     let output = &self.options.output;
     // HMR and incremental rebuilds rely on group-wide loading plans. With native
     // module output, loading a chunk can also evaluate its static imports.
@@ -137,11 +137,11 @@ type SyncEdges = IdentifierMap<Option<Vec<(ModuleIdentifier, ConnectionState)>>>
 // shared dependency so that long shared paths are traversed together.
 fn collect(
   compilation: &Compilation,
-  imports: &[(AsyncDependenciesBlockIdentifier, ModuleIdentifier)],
+  imports: &[(AsyncDependenciesBlockId, ModuleIdentifier)],
   shared_roots: &[ModuleIdentifier],
   mut chunks: FxIndexMap<ChunkUkey, u64>,
   edges: &mut SyncEdges,
-  plans: &mut AsyncDependenciesBlockIdentifierMap<Vec<ChunkUkey>>,
+  plans: &mut AsyncDependenciesBlockIdMap<Vec<ChunkUkey>>,
 ) {
   let cg = &compilation.build_chunk_graph_artifact.chunk_graph;
   let mut walk = Walk::default();

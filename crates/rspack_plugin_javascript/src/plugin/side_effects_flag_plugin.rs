@@ -11,7 +11,7 @@ use rspack_core::{
   CompilationOptimizeDependencies, ConnectionState, DependencyExtraMeta, DependencyId,
   ExportProvided, ExportsInfoArtifact, FactoryMeta, GetTargetResult, Logger, Module,
   ModuleFactoryCreateData, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
-  NormalModuleCreateData, NormalModuleFactoryModule, OptimizationBailoutItem, Plugin,
+  NormalModuleFactoryModule, NormalModuleFactoryModuleData, OptimizationBailoutItem, Plugin,
   ResolvedExportInfoTarget, SideEffectsDoOptimize, SideEffectsDoOptimizeMoveTarget,
   SideEffectsOptimizeArtifact, SideEffectsState, SideEffectsStateArtifact,
   build_module_graph::BuildModuleGraphArtifact,
@@ -23,6 +23,7 @@ use rspack_fs::FsResultToIoResultExt;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf, Utf8PathExt};
 use rustc_hash::FxHashMap;
+use serde_json::Value;
 
 use crate::{
   FLAG_DEPENDENCY_EXPORTS_STAGE, JS_DEFAULT_KEYWORD, deferred_pure_check_is_impure,
@@ -33,15 +34,8 @@ pub static SIDE_EFFECTS_FLAG_PLUGIN_STAGE: i32 = FLAG_DEPENDENCY_EXPORTS_STAGE +
 const CALL_WITH_SIDE_EFFECTS_BAILOUT: &str = "Call with side effects";
 
 #[derive(Debug)]
-enum SideEffects {
-  Bool(bool),
-  String(String),
-  Array(Vec<String>),
-}
-
-#[derive(Debug)]
 struct OwningSideEffects {
-  side_effects: SideEffects,
+  side_effects: Value,
   package_root: Utf8PathBuf,
 }
 
@@ -59,52 +53,34 @@ impl OwningSideEffectsResult {
   }
 }
 
-impl SideEffects {
-  pub fn from_description(description: &serde_json::Value) -> Option<Self> {
-    description.get("sideEffects").and_then(Self::from_value)
-  }
-
-  fn from_value(value: &serde_json::Value) -> Option<Self> {
-    if let Some(b) = value.as_bool() {
-      Some(SideEffects::Bool(b))
-    } else if let Some(s) = value.as_str() {
-      Some(SideEffects::String(s.to_owned()))
-    } else if let Some(vec) = value.as_array() {
-      let mut side_effects = vec![];
-      for value in vec {
-        {
-          let str = value.as_str()?;
-          side_effects.push(str.to_string());
-        }
-      }
-      Some(SideEffects::Array(side_effects))
-    } else {
-      None
-    }
+fn is_valid_side_effects(value: &Value) -> bool {
+  match value {
+    Value::Bool(_) | Value::String(_) => true,
+    // Validate the entire array before matching can short-circuit.
+    Value::Array(patterns) => patterns.iter().all(Value::is_string),
+    _ => false,
   }
 }
 
-fn get_side_effects_from_package_json(
-  side_effects: &SideEffects,
-  relative_path: &Utf8Path,
-) -> bool {
+fn get_side_effects_from_package_json(side_effects: &Value, relative_path: &Utf8Path) -> bool {
+  let matches = |pattern: &str| glob_match_with_normalized_pattern(pattern, relative_path.as_str());
   match side_effects {
-    SideEffects::Bool(s) => *s,
-    SideEffects::String(s) => glob_match_with_normalized_pattern(s, relative_path.as_str()),
-    SideEffects::Array(patterns) => patterns
-      .iter()
-      .any(|pattern| glob_match_with_normalized_pattern(pattern, relative_path.as_str())),
+    Value::Bool(b) => *b,
+    Value::String(pattern) => matches(pattern),
+    Value::Array(patterns) => patterns.iter().filter_map(Value::as_str).any(matches),
+    _ => unreachable!("sideEffects must be validated before matching"),
   }
 }
 
 fn glob_match_with_normalized_pattern(pattern: &str, string: &str) -> bool {
-  let trim_start = pattern.trim_start_matches("./");
-  let normalized_glob = if trim_start.contains('/') {
-    trim_start.to_string()
+  let pattern = pattern.trim_start_matches("./");
+  let string = string.trim_start_matches("./");
+
+  if pattern.contains('/') {
+    fast_glob::glob_match(pattern, string)
   } else {
-    String::from("**/") + trim_start
-  };
-  fast_glob::glob_match(&normalized_glob, string.trim_start_matches("./"))
+    fast_glob::glob_match(&rspack_util::concat_string!("**/", pattern), string)
+  }
 }
 
 #[plugin]
@@ -152,12 +128,15 @@ impl SideEffectsFlagPlugin {
             .file_dependencies
             .push(description_file.as_path().into());
           // An unreadable manifest cannot be overridden by an outer declaration.
-          let Ok(description) = serde_json::from_slice::<serde_json::Value>(&content) else {
+          let Ok(mut description) = serde_json::from_slice::<Value>(&content) else {
             break;
           };
-          if let Some(side_effects) = SideEffects::from_description(&description) {
+          if let Some(side_effects) = description
+            .get_mut("sideEffects")
+            .filter(|value| is_valid_side_effects(value))
+          {
             result.owning = Some(OwningSideEffects {
-              side_effects,
+              side_effects: side_effects.take(),
               package_root: current.to_path_buf(),
             });
             break;
@@ -195,20 +174,20 @@ impl SideEffectsFlagPlugin {
 }
 
 #[plugin_hook(NormalModuleFactoryModule for SideEffectsFlagPlugin,tracing=false)]
-async fn nmf_module(
+async fn nmf_module<'a>(
   &self,
   data: &mut ModuleFactoryCreateData,
-  create_data: &NormalModuleCreateData,
+  module_data: &NormalModuleFactoryModuleData<'a>,
   module: &mut BoxModule,
 ) -> Result<()> {
-  if let Some(has_side_effects) = create_data.side_effects {
+  if let Some(has_side_effects) = module_data.side_effects {
     module.set_factory_meta(FactoryMeta {
       side_effect_free: Some(!has_side_effects),
     });
     return Ok(());
   }
 
-  let resource_data = create_data.resource_resolve_data();
+  let resource_data = module_data.resource_data;
   let Some(resource_path) = resource_data.path() else {
     return Ok(());
   };
@@ -219,9 +198,9 @@ async fn nmf_module(
   let side_effects_value = description.get(["sideEffects"]);
   let direct = side_effects_value
     .as_deref()
-    .and_then(SideEffects::from_value);
+    .filter(|value| is_valid_side_effects(value));
   let inherited;
-  let (side_effects, package_path) = if let Some(side_effects) = &direct {
+  let (side_effects, package_path) = if let Some(side_effects) = direct {
     (side_effects, package_path)
   } else {
     // A named package owns its metadata boundary even when it omits sideEffects.
@@ -250,8 +229,10 @@ async fn nmf_module(
     };
     (&owning.side_effects, owning.package_root.as_path())
   };
-  let relative_path = resource_path.relative(package_path);
-  let has_side_effects = get_side_effects_from_package_json(side_effects, relative_path.as_path());
+  let has_side_effects = side_effects.as_bool().unwrap_or_else(|| {
+    let relative_path = resource_path.relative_cow(package_path);
+    get_side_effects_from_package_json(side_effects, &relative_path)
+  });
 
   module.set_factory_meta(FactoryMeta {
     side_effect_free: Some(!has_side_effects),
@@ -476,6 +457,8 @@ async fn optimize_dependencies(
         ),
       )
     })
+    // A full refresh starts with an empty artifact, so misses need no removal.
+    .filter(|(_, result)| !self.analyze_side_effects_free || result.is_some())
     .collect::<Vec<_>>();
   for (dep_id, can_optimize) in optimized_connections {
     if let Some(do_optimize) = can_optimize {
@@ -745,15 +728,11 @@ mod test_side_effects {
     assert!(!side_effects_config.is_empty());
     let relative_path = Utf8Path::new(relative_path);
     let side_effects = if side_effects_config.len() > 1 {
-      SideEffects::Array(
-        side_effects_config
-          .into_iter()
-          .map(String::from)
-          .collect::<Vec<_>>(),
-      )
+      Value::from(side_effects_config)
     } else {
-      SideEffects::String((&side_effects_config[0]).to_string())
+      Value::from(side_effects_config[0])
     };
+    assert!(is_valid_side_effects(&side_effects));
 
     get_side_effects_from_package_json(&side_effects, relative_path)
   }

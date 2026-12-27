@@ -325,8 +325,8 @@ impl RegisterJsTapsInner {
     &self,
     used_stages: &[i32],
   ) -> rspack_error::Result<RegisterFunctionOutput> {
+    debug_assert!(used_stages.is_sorted());
     let mut used_stages = used_stages.to_vec();
-    used_stages.sort_unstable();
     used_stages.dedup();
     self.register.call_with_sync(used_stages).await
   }
@@ -1855,7 +1855,10 @@ impl NormalModuleFactoryCreateModule for NormalModuleFactoryCreateModuleTap {
           data.compiler_id(),
         ),
         context: data.context.to_string(),
-        match_resource: create_data.match_resource.clone(),
+        match_resource: create_data
+          .match_resource
+          .as_deref()
+          .map(|r| r.resource().to_owned()),
       })
       .await?;
     Ok(None)

@@ -79,6 +79,14 @@ impl Watch {
   }
 
   async fn update(&self, added: &[&Path], removed: &[&Path]) {
+    self.update_at(added, removed, UNIX_EPOCH).await;
+  }
+
+  async fn refresh(&self) {
+    self.update_at(&[], &[], std::time::SystemTime::now()).await;
+  }
+
+  async fn update_at(&self, added: &[&Path], removed: &[&Path], start: std::time::SystemTime) {
     self
       .watcher
       .watch(
@@ -88,7 +96,7 @@ impl Watch {
         ),
         (std::iter::empty(), std::iter::empty()),
         (std::iter::empty(), std::iter::empty()),
-        UNIX_EPOCH,
+        start,
         Box::new(Recorder(self.tx.clone())),
         Box::new(Recorder(self.tx.clone())),
       )
@@ -116,7 +124,6 @@ impl Watch {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn retarget_follows_creation_and_edits_in_an_unwatched_directory() {
   let f = Fixture::new();
   let files = [f.entry.as_path()];
@@ -124,6 +131,7 @@ async fn retarget_follows_creation_and_edits_in_an_unwatched_directory() {
   watch.expect("initial scan", &files, &[]).await;
   f.retarget(&f.v2);
   watch.expect("retarget", &files, &[]).await;
+  watch.refresh().await;
   fs::write(&f.v2, "two").expect("create v2");
   watch.expect("create v2", &files, &[]).await;
   fs::write(&f.v2, "edited").expect("edit v2");
@@ -134,7 +142,6 @@ async fn retarget_follows_creation_and_edits_in_an_unwatched_directory() {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn retarget_through_a_missing_directory_does_not_follow_the_normalized_path() {
   let f = Fixture::new();
   let files = [f.entry.as_path(), f.v2.as_path()];
@@ -143,6 +150,7 @@ async fn retarget_through_a_missing_directory_does_not_follow_the_normalized_pat
 
   f.retarget(Path::new("../pkg-v2/missing/../index.js"));
   watch.expect("retarget", &[&f.entry], &[]).await;
+  watch.refresh().await;
 
   fs::write(&f.v2, "two").expect("create v2");
   assert!(!f.entry.try_exists().expect("check dangling link"));
@@ -153,7 +161,6 @@ async fn retarget_through_a_missing_directory_does_not_follow_the_normalized_pat
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn directory_only_link_does_not_follow_a_new_regular_file() {
   for destination in ["../pkg-v2/index.js/", "../pkg-v2/index.js/."] {
     let f = Fixture::new();
@@ -162,6 +169,7 @@ async fn directory_only_link_does_not_follow_a_new_regular_file() {
     watch.expect("initial scan", &[&f.entry], &[&f.v2]).await;
     f.retarget(Path::new(destination));
     watch.expect("retarget", &[&f.entry], &[]).await;
+    watch.refresh().await;
 
     fs::write(&f.v2, "two").expect("create v2");
     assert_eq!(
@@ -178,7 +186,63 @@ async fn directory_only_link_does_not_follow_a_new_regular_file() {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
+async fn multi_hop_directory_only_file_link_does_not_follow_regular_file() {
+  for suffix in ["/", "/."] {
+    let f = Fixture::new();
+    let intermediate = f.entry.with_file_name("intermediate");
+    let raw_target = format!("{}{suffix}", f.v2);
+    symlink(&raw_target, &intermediate).expect("intermediate -> v2 with trailing dir component");
+
+    let files = [f.entry.as_path(), f.v2.as_path()];
+    let mut watch = Watch::start(&files, FsWatcherIgnored::None).await;
+    watch.expect("initial scan", &[&f.entry], &[&f.v2]).await;
+
+    f.retarget(&intermediate);
+    watch
+      .expect("retarget to multi-hop", &[&f.entry], &[])
+      .await;
+    watch.refresh().await;
+
+    fs::write(&f.v2, "two").expect("create regular file at v2");
+    assert_eq!(
+      fs::metadata(&f.entry)
+        .expect_err("multi-hop link requires a directory")
+        .kind(),
+      std::io::ErrorKind::NotADirectory
+    );
+    watch.expect("create v2", &[&f.v2], &[]).await;
+    fs::write(&f.v2, "edited").expect("edit v2");
+    watch.expect("edit v2", &[&f.v2], &[]).await;
+    watch.finish(&files).await;
+  }
+}
+
+#[tokio::test]
+async fn file_through_trailing_slash_directory_symlink_hop_still_follows_regular_file() {
+  let f = Fixture::new();
+  let pkg_v2 = f.v2.parent().expect("pkg-v2 dir");
+  let dir_link = f.entry.with_file_name("dir-link");
+  symlink(format!("{pkg_v2}/"), &dir_link).expect("dir-link -> pkg-v2/");
+
+  // Case 1: entry.js -> dir-link/index.js (intermediate directory hop has trailing slash).
+  let files = [f.entry.as_path(), f.v2.as_path()];
+  let mut watch = Watch::start(&files, FsWatcherIgnored::None).await;
+  watch.expect("initial scan", &[&f.entry], &[&f.v2]).await;
+
+  f.retarget(&dir_link.join("index.js"));
+  watch
+    .expect("retarget via dir-link", &[&f.entry], &[])
+    .await;
+  watch.refresh().await;
+
+  fs::write(&f.v2, "two").expect("create v2");
+  watch.expect("create v2", &[&f.entry, &f.v2], &[]).await;
+  fs::write(&f.v2, "edited").expect("edit v2");
+  watch.expect("edit v2", &[&f.entry, &f.v2], &[]).await;
+  watch.finish(&files).await;
+}
+
+#[tokio::test]
 async fn directory_only_link_detaches_the_old_file_and_can_be_retargeted_again() {
   let f = Fixture::new();
   fs::write(&f.v2, "two").expect("create v2");
@@ -187,17 +251,18 @@ async fn directory_only_link_detaches_the_old_file_and_can_be_retargeted_again()
   watch.expect("initial scan", &files, &[]).await;
   f.retarget(Path::new("../pkg-v2/index.js/"));
   watch.expect("retarget", &[&f.entry], &[]).await;
+  watch.refresh().await;
   fs::write(&f.v1, "old").expect("edit v1");
   watch.expect("edit v1", &[&f.v1], &[]).await;
   f.retarget(&f.v2);
   watch.expect("retarget to file", &[&f.entry], &[]).await;
+  watch.refresh().await;
   fs::write(&f.v2, "edited").expect("edit v2");
   watch.expect("edit v2", &[&f.entry], &[]).await;
   watch.finish(&files).await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn retarget_stops_v1_notifications_and_can_be_unsubscribed_before_creation() {
   let f = Fixture::new();
   let files = [f.entry.as_path()];
@@ -205,6 +270,7 @@ async fn retarget_stops_v1_notifications_and_can_be_unsubscribed_before_creation
   watch.expect("initial scan", &files, &[]).await;
   f.retarget(&f.v2);
   watch.expect("retarget", &files, &[]).await;
+  watch.refresh().await;
   fs::write(&f.v1, "old").expect("edit v1");
   watch.expect_quiet("edit v1").await;
   watch.update(&[], &files).await;
@@ -215,7 +281,6 @@ async fn retarget_stops_v1_notifications_and_can_be_unsubscribed_before_creation
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn retarget_preserves_shared_alias_and_direct_subscriptions() {
   let f = Fixture::new();
   let alias = f.entry.with_file_name("alias.js");
@@ -226,6 +291,7 @@ async fn retarget_preserves_shared_alias_and_direct_subscriptions() {
     .await;
   f.retarget(&f.v2);
   watch.expect("retarget", &[&f.entry], &[]).await;
+  watch.refresh().await;
   fs::write(&f.v1, "old").expect("edit v1");
   watch.expect("edit v1", &[&alias, &f.v1], &[]).await;
   fs::write(&f.v2, "two").expect("create v2");
@@ -237,7 +303,6 @@ async fn retarget_preserves_shared_alias_and_direct_subscriptions() {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn ignored_dangling_target_detaches_the_old_file_but_keeps_the_link() {
   let f = Fixture::new();
   let files = [f.entry.as_path()];
@@ -245,18 +310,19 @@ async fn ignored_dangling_target_detaches_the_old_file_but_keeps_the_link() {
   watch.expect("initial scan", &files, &[]).await;
   f.retarget(&f.v2);
   watch.expect("retarget", &files, &[]).await;
+  watch.refresh().await;
   fs::write(&f.v1, "old").expect("edit v1");
   fs::write(&f.v2, "two").expect("create v2");
   watch.expect_quiet("old and ignored targets").await;
   f.retarget(&f.v1);
   watch.expect("retarget back", &files, &[]).await;
+  watch.refresh().await;
   fs::write(&f.v1, "edited").expect("edit v1");
   watch.expect("edit v1 again", &files, &[]).await;
   watch.finish(&files).await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn retarget_to_absent_file_does_not_change_its_parent() {
   let f = Fixture::new();
   let parent = f.v2.parent().expect("target parent");
@@ -279,16 +345,106 @@ async fn retarget_to_absent_file_does_not_change_its_parent() {
   watch.expect("watch parent", &[parent], &[]).await;
   f.retarget(&f.v2);
   watch.expect("retarget", &[&f.entry], &[]).await;
+  watch.refresh().await;
   fs::write(&f.v2, "two").expect("create target");
-  watch
-    .expect("create target", &[&f.entry, parent], &[])
-    .await;
+  watch.expect("create target", &[&f.entry], &[]).await;
   watch.watcher.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn intermediate_regular_file_under_symlink_recovers_when_replaced_by_directory() {
+  for (as_missing, nested_sub) in [(true, false), (false, true)] {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("root").assert_utf8();
+    let app = root.join("app");
+    let ext_pkg = root.join("external/pkg");
+    fs::create_dir(&app).expect("mkdir app");
+    fs::create_dir_all(&ext_pkg).expect("mkdir external/pkg");
+
+    let dist = ext_pkg.join("dist");
+    fs::write(&dist, "blocking regular file").expect("write blocking file");
+
+    let pkg_link = app.join("pkg");
+    symlink(&ext_pkg, &pkg_link).expect("symlink app/pkg -> external/pkg");
+    let watched_logical = if nested_sub {
+      pkg_link.join("dist/sub/index.js")
+    } else {
+      pkg_link.join("dist/index.js")
+    };
+    let target_file = if nested_sub {
+      dist.join("sub/index.js")
+    } else {
+      dist.join("index.js")
+    };
+    #[cfg(target_os = "macos")]
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let watcher = FsWatcher::new(
+      FsWatcherOptions {
+        follow_symlinks: true,
+        aggregate_timeout: Some(50),
+        ..Default::default()
+      },
+      FsWatcherIgnored::None,
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (files, missing) = if as_missing {
+      (vec![], vec![InternedPath::from(&watched_logical)])
+    } else {
+      (vec![InternedPath::from(&watched_logical)], vec![])
+    };
+    watcher
+      .watch(
+        (files.into_iter(), std::iter::empty()),
+        (std::iter::empty(), std::iter::empty()),
+        (missing.into_iter(), std::iter::empty()),
+        std::time::SystemTime::now() + Duration::from_secs(60),
+        Box::new(Recorder(tx.clone())),
+        Box::new(Recorder(tx.clone())),
+      )
+      .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while rx.try_recv().is_ok() {}
+
+    let mut watch = Watch { watcher, tx, rx };
+
+    // Editing the blocking regular file must stay silent.
+    fs::write(&dist, "still a regular file").expect("edit blocking file");
+    watch
+      .expect_quiet("editing blocking regular file stays silent")
+      .await;
+
+    // Replace the blocking regular file with a directory and create the target file.
+    fs::remove_file(&dist).expect("remove blocking file");
+    if nested_sub {
+      fs::create_dir_all(dist.join("sub")).expect("mkdir dist/sub");
+    } else {
+      fs::create_dir(&dist).expect("mkdir dist");
+    }
+    fs::write(&target_file, "v1").expect("create target file");
+    watch
+      .expect(
+        &format!("replacing regular file with dir recovers watch (missing={as_missing}, nested={nested_sub})"),
+        &[&watched_logical],
+        &[],
+      )
+      .await;
+
+    fs::write(&target_file, "v2").expect("edit target file");
+    watch
+      .expect(
+        "subsequent edit notifies recovered watch",
+        &[&watched_logical],
+        &[],
+      )
+      .await;
+
+    watch.watcher.close().await.expect("close");
+  }
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn retry_on_watch_preserves_initial_removal_only_for_direct_subscriber() {
   let f = Fixture::new();
   let mut watch = Watch::start(&[&f.entry], FsWatcherIgnored::None).await;
@@ -303,7 +459,6 @@ async fn retry_on_watch_preserves_initial_removal_only_for_direct_subscriber() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn retry_on_another_retarget_preserves_both_links_to_the_same_absent_file() {
   let f = Fixture::new();
   let alias = f.entry.with_file_name("alias.js");
@@ -316,6 +471,7 @@ async fn retry_on_another_retarget_preserves_both_links_to_the_same_absent_file(
   symlink(&f.v2, &staged).expect("stage alias");
   fs::rename(staged, &alias).expect("retarget alias");
   watch.expect("retarget alias", &[&alias], &[]).await;
+  watch.refresh().await;
   fs::write(&f.v2, "two").expect("create target");
   watch.expect("create target", &files, &[]).await;
   watch.finish(&files).await;
@@ -332,6 +488,7 @@ async fn retarget_without_read_access(f: &Fixture, watch: &mut Watch) {
   let can_read = fs::read_dir(parent).is_ok();
   f.retarget(&f.v2);
   watch.expect("retarget", &[&f.entry], &[]).await;
+  watch.refresh().await;
   fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).expect("restore access");
   if !can_read {
     assert!(rspack_watcher::testing::directory_watcher_has_no_files(

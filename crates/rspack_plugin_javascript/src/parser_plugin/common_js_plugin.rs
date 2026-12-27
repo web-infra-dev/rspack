@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use rspack_core::{
-  ConstDependency, JavascriptParserCommonjsExportsOption, OverrideStrict, RuntimeGlobals,
-  RuntimeRequirementsDependency,
+  ConstDependency, JavascriptParserCommonjsExportsOption, ModuleConcatenationBailout,
+  OverrideStrict, RuntimeGlobals, RuntimeRequirementsDependency,
 };
 use swc_next_ecma_ast::{
   AssignmentExpression, CallExpression, GetSpan, MemberExpression, NewExpression, Program, Span,
@@ -103,7 +103,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
     // Statement walking starts after scope pre-walking, so shadowed bindings are already known.
     Self::tag_require_access(parser);
     if statement.is_return_statement(parser.ast.ast) && parser.is_top_level_scope() {
-      parser.build_info.module_concatenation_bailout = Some("top-level return".into());
+      parser.build_info.module_concatenation_bailout =
+        Some(ModuleConcatenationBailout::TopLevelReturn);
     }
     None
   }
@@ -176,7 +177,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
       parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::add_only(
         RuntimeGlobals::MODULE_ID,
       )));
-      parser.build_info.module_concatenation_bailout = Some(for_name.to_string());
+      parser.build_info.module_concatenation_bailout = Some(ModuleConcatenationBailout::ModuleId);
       return Some(true);
     }
 
@@ -184,7 +185,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
       parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::add_only(
         RuntimeGlobals::MODULE_LOADED,
       )));
-      parser.build_info.module_concatenation_bailout = Some(for_name.to_string());
+      parser.build_info.module_concatenation_bailout =
+        Some(ModuleConcatenationBailout::ModuleLoaded);
       return Some(true);
     }
 

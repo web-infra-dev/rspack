@@ -16,6 +16,7 @@ pub(crate) struct ScanScheduler {
   auto_pump: bool,
   ignored: Arc<IgnoredMatcher>,
   follow_symlinks: bool,
+  is_polling: bool,
   on_complete: Arc<dyn Fn(ScanCompleted) + Send + Sync>,
   cancel: CancelSignal,
 }
@@ -24,6 +25,7 @@ impl ScanScheduler {
   pub(crate) fn new(
     ignored: Arc<IgnoredMatcher>,
     follow_symlinks: bool,
+    is_polling: bool,
     on_complete: Arc<dyn Fn(ScanCompleted) + Send + Sync>,
   ) -> Self {
     Self {
@@ -34,6 +36,7 @@ impl ScanScheduler {
       auto_pump: true,
       ignored,
       follow_symlinks,
+      is_polling,
       on_complete,
       cancel: CancelSignal::new(),
     }
@@ -105,10 +108,11 @@ impl ScanScheduler {
     {
       let ignored = Arc::clone(&self.ignored);
       let follow_symlinks = self.follow_symlinks;
+      let is_polling = self.is_polling;
       let on_complete = Arc::clone(&self.on_complete);
       let cancel = self.cancel.clone();
       self.in_flight.push(tokio::spawn(async move {
-        let completed = run_directory_scan(req, ignored, follow_symlinks, cancel).await;
+        let completed = run_directory_scan(req, ignored, follow_symlinks, is_polling, cancel).await;
         on_complete(completed);
       }));
     }

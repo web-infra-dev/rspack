@@ -21,10 +21,15 @@ pub struct BuildModuleGraphArtifact {
   ///
   /// Added and updated modules are present in the module graph.
   pub affected_modules: IncrementalInfo<ModuleIdentifier, BuildHasherDefault<IdentifierHasher>>,
+  /// Modules built in this compilation.
+  ///
+  /// Unlike `affected_modules`, modules restored from the build cache are excluded.
+  pub(crate) built_modules: IdentifierSet,
   /// BuildModuleGraph stage affected dependencies.
   ///
-  /// This field will contain added dependencies, updated dependencies, removed dependencies.
-  pub affected_dependencies: IncrementalInfo<DependencyId>,
+  /// Dependency additions are tracked only when mutations are writable.
+  /// Removals are always tracked.
+  pub(crate) affected_dependencies: IncrementalInfo<DependencyId>,
   /// Main-graph cache session for the current build; never recovered or persisted.
   pub(crate) module_build_cache: Option<ModuleBuildCache>,
 
@@ -58,6 +63,7 @@ impl BuildModuleGraphArtifact {
   pub fn new() -> Self {
     Self {
       affected_modules: Default::default(),
+      built_modules: Default::default(),
       affected_dependencies: Default::default(),
       module_build_cache: None,
       module_graph: Default::default(),
@@ -149,13 +155,13 @@ impl BuildModuleGraphArtifact {
       .remove_module_files(*module_identifier, &build_info.dependencies.file);
     self
       .context_dependencies
-      .remove_module_files(*module_identifier, &build_info.dependencies.context);
+      .remove_module_files(*module_identifier, build_info.dependencies.context());
     self
       .missing_dependencies
-      .remove_module_files(*module_identifier, &build_info.dependencies.missing);
+      .remove_module_files(*module_identifier, build_info.dependencies.missing());
     self
       .build_dependencies
-      .remove_module_files(*module_identifier, &build_info.dependencies.build);
+      .remove_module_files(*module_identifier, build_info.dependencies.build());
     self.make_failed_module.remove(module_identifier);
 
     // clean incoming & all_dependencies(outgoing) factorize info
@@ -181,6 +187,7 @@ impl BuildModuleGraphArtifact {
     }
 
     self.affected_modules.mark_as_remove(module_identifier);
+    self.built_modules.remove(module_identifier);
     self.module_to_lazy_make.revoke_module(module_identifier);
     self.module_graph.revoke_module(module_identifier)
   }
@@ -243,6 +250,7 @@ impl BuildModuleGraphArtifact {
 
   pub fn reset_temporary_data(&mut self) {
     self.affected_modules.reset();
+    self.built_modules = Default::default();
     self.affected_dependencies.reset();
     self.side_effects_state_artifact = Default::default();
 
@@ -252,12 +260,8 @@ impl BuildModuleGraphArtifact {
     self.build_dependencies.reset_incremental_info();
   }
 
-  pub fn built_modules(&self) -> impl Iterator<Item = &ModuleIdentifier> {
-    self.affected_modules.active()
-  }
-
-  pub fn built_modules_len(&self) -> usize {
-    self.affected_modules.added().len() + self.affected_modules.updated().len()
+  pub fn built_modules(&self) -> &IdentifierSet {
+    &self.built_modules
   }
 
   pub fn revoked_modules(&self) -> impl Iterator<Item = &ModuleIdentifier> {
@@ -273,6 +277,7 @@ impl ArtifactExt for BuildModuleGraphArtifact {
       new.module_build_cache = None;
       // Make hooks can read built modules before reset_temporary_data runs.
       new.affected_modules.reset();
+      new.built_modules = Default::default();
       new.get_module_graph_mut().reset();
       new.side_effects_state_artifact = Default::default();
     }

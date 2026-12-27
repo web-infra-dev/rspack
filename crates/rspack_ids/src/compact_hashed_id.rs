@@ -74,11 +74,12 @@ pub(crate) struct CompactHashedIdAssigner<const N: usize> {
 }
 
 impl<const N: usize> CompactHashedIdAssigner<N> {
-  pub(crate) fn new(min_length: usize, used_ids: FxHashSet<SmolStr>) -> Self {
+  pub(crate) fn new(min_length: usize, mut used_ids: FxHashSet<SmolStr>, count: usize) -> Self {
+    used_ids.reserve(count);
     Self {
       min_length,
       used_ids,
-      used_hashes: FxHashSet::default(),
+      used_hashes: FxHashSet::with_capacity_and_hasher(count, Default::default()),
     }
   }
 

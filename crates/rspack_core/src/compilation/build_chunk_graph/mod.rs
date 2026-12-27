@@ -42,26 +42,40 @@ pub fn build_chunk_graph(compilation: &mut Compilation) -> rspack_error::Result<
       .add_module(*module_identifier);
   }
 
-  splitter.prepare(&all_modules, compilation)?;
+  let (prepared, entry_depths) = {
+    let compilation = &*compilation;
+    rayon::join(
+      || splitter.prepare(&all_modules, compilation),
+      || {
+        (!enable_incremental)
+          .then(|| code_splitter::collect_entry_depths(&all_modules, compilation))
+      },
+    )
+  };
+  prepared?;
 
   splitter.update_with_compilation(compilation)?;
 
   if !enable_incremental || splitter.chunk_group_infos.is_empty() {
-    let inputs = splitter.prepare_input_entrypoints_and_modules(&all_modules, compilation)?;
+    let entry_depths = entry_depths
+      .unwrap_or_else(|| code_splitter::collect_entry_depths(&all_modules, compilation));
+    let inputs = splitter.prepare_input_entrypoints_and_modules(entry_depths, compilation)?;
     splitter.prepare_entries(inputs, compilation)?;
   }
 
   splitter.split(compilation)?;
 
   // remove empty chunk groups
-  splitter.remove_orphan(compilation)?;
+  let removed = splitter.remove_orphan(compilation)?;
 
-  // Orphan cleanup may remove the CGM of a module that remains in the module graph.
-  for module_identifier in all_modules {
-    compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .add_module(module_identifier);
+  // Orphan cleanup and incremental invalidation can remove a CGM for a live module.
+  if removed || enable_incremental {
+    for module_identifier in all_modules {
+      compilation
+        .build_chunk_graph_artifact
+        .chunk_graph
+        .add_module(module_identifier);
+    }
   }
 
   compilation

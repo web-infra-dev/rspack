@@ -586,7 +586,7 @@ impl ModuleHandle {
       return self.with_local_ref(|module| {
         Ok(
           module
-            .get_block_refs()
+            .get_blocks()
             .iter()
             .map(|block| AsyncDependenciesBlockWrapper::new(block.clone(), None))
             .collect(),
@@ -596,7 +596,7 @@ impl ModuleHandle {
     self.with_ref(|compilation, module| {
       Ok(
         module
-          .get_block_refs()
+          .get_blocks()
           .iter()
           .map(|block| AsyncDependenciesBlockWrapper::new(block.clone(), Some(compilation.id())))
           .collect(),

@@ -1,22 +1,12 @@
 name: CI-Dylint
 
 on:
-  pull_request:
-    types: [opened, synchronize]
-    paths:
-      - '.github/workflows/ci-dylint.yaml'
-      - '.github/actions/rustup/**'
-      - 'crates/**'
-      - 'linting/**'
-      - 'Cargo.lock'
-      - 'Cargo.toml'
-      - 'rust-toolchain.toml'
+  workflow_call:
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
   push:
     branches:
-      - main
       - v1.x
     paths:
       - '.github/workflows/ci-dylint.yaml'
@@ -30,7 +20,8 @@ on:
       - '**'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  # A reusable workflow inherits the caller's github.workflow name.
+  group: CI-Dylint-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

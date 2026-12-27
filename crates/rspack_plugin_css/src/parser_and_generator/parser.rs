@@ -2,17 +2,17 @@ use std::sync::Arc;
 
 use once_cell::sync::OnceCell;
 use rspack_core::{
-  BoxDependency, ConstDependency, CssAutoOrModuleParserOptions, CssExportType, CssExports,
-  CssExportsConvention, CssLayer, CssLocalNames, CssModuleGeneratorOptions,
-  CssModuleRenderCondition, CssParserImport, CssParserImportContext, Dependency,
-  DependencyCodeGenerationRef, DependencyId, DependencyRange, ModuleType, ParseContext,
+  BoxDependency, ConstDependency, CssAutoOrModuleParserOptions, CssConditionalImportAncestors,
+  CssExportType, CssExports, CssExportsConvention, CssLayer, CssLocalNames,
+  CssModuleGeneratorOptions, CssModuleRenderCondition, CssParserImport, CssParserImportContext,
+  Dependency, DependencyCodeGenerationRef, DependencyId, DependencyRange, ModuleType, ParseContext,
   ParseResult, ResourceData, StaticExportsDependency, StaticExportsSpec,
   diagnostics::map_box_diagnostics_to_module_parse_diagnostics, remove_bom, rspack_sources::Source,
   topological_sort,
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, Severity, TWithDiagnosticArray};
 use rspack_plugin_javascript::{RawMagicComment, try_extract_magic_comment_from_comments};
-use rspack_util::fx_hash::FxIndexMap;
+use rspack_util::{concat_string, fx_hash::FxIndexMap, sort::SortExt};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
@@ -28,6 +28,18 @@ use crate::{
     replace_module_request_prefix, source_order_to_i32,
   },
 };
+
+#[derive(Clone, Copy)]
+struct LocalIdentDefinitionState {
+  id: DependencyId,
+  /// Whether this definition has been marked as a declared export (`can_mangle = Some(true)`).
+  declared: bool,
+  /// Whether `css_local_names[name]` currently points to this definition; cleared if an
+  /// alternating ordinary/dashed declaration with the same raw name overwrites it.
+  indexed: bool,
+  is_local_ident: bool,
+  exports_gen: u64,
+}
 
 pub(super) struct CssModuleParser<'context> {
   parser_options: &'context CssAutoOrModuleParserOptions,
@@ -45,12 +57,16 @@ pub(super) struct CssModuleParser<'context> {
   // Public JS export names after exportsConvention; colliding aliases may
   // point to a combined definition containing several local identifiers.
   css_exports: CssExports,
+  // Incremented whenever any non-local write (`@value`, `:export`, `:import`, or imported
+  // selector) mutates `css_exports`; any future non-local write must bump this counter so
+  // cached local definitions re-run their alias walk.
+  non_local_exports_gen: u64,
   // Raw local names encountered in declarations or references. Composes uses
   // these bindings to resolve a class independently of public export aliases.
-  local_ident_definitions: FxHashMap<SmolStr, DependencyId>,
+  local_ident_definitions: FxHashMap<SmolStr, LocalIdentDefinitionState>,
   // Raw dashed local names (such as custom properties), kept separate from
   // ordinary identifiers because they require a different generated name.
-  local_dashed_ident_definitions: FxHashMap<SmolStr, DependencyId>,
+  local_dashed_ident_definitions: FxHashMap<SmolStr, LocalIdentDefinitionState>,
   // Declared locals only, persisted in CssBuildInfo so codegen can report
   // unused generated identifiers to the CSS minimizer.
   css_local_names: CssLocalNames,
@@ -74,6 +90,7 @@ pub(super) struct CssModuleParser<'context> {
   // checks can ignore `NotPure` warnings for selectors already localized here.
   scoped_view_transition_selector_ranges: Vec<css_module_lexer::Range>,
   local_ident_options: OnceCell<LocalIdentOptions<'context>>,
+  conditional_import_ancestors: Option<Arc<CssConditionalImportAncestors>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -172,7 +189,7 @@ impl ComposesOrderState {
 
   fn source_order(&self) -> Vec<(DependencyId, i32)> {
     let mut dependencies_in_source_order = self.dependencies_in_source_order.clone();
-    dependencies_in_source_order.sort_by_key(|(_, source_order)| *source_order);
+    dependencies_in_source_order.sort_insertion_by_key(|(_, source_order)| *source_order);
     let base_source_order = dependencies_in_source_order
       .first()
       .map_or_default(|(_, source_order)| *source_order);
@@ -304,6 +321,11 @@ impl<'context> CssModuleParser<'context> {
   ) -> Self {
     let source = remove_bom(parse_context.source.clone());
     let source_code: Arc<str> = source.source().into_string_lossy().into();
+    let conditional_import_ancestors = parse_context
+      .build_info
+      .css
+      .as_deref_mut()
+      .and_then(|css| css.conditional_import_ancestors.take());
 
     Self {
       parser_options,
@@ -318,6 +340,7 @@ impl<'context> CssModuleParser<'context> {
       presentational_dependencies: vec![],
       code_generation_dependencies: vec![],
       css_exports: Default::default(),
+      non_local_exports_gen: 0,
       local_ident_definitions: Default::default(),
       local_dashed_ident_definitions: Default::default(),
       css_local_names: Default::default(),
@@ -330,6 +353,7 @@ impl<'context> CssModuleParser<'context> {
       composes_order: Default::default(),
       scoped_view_transition_selector_ranges: Vec::new(),
       local_ident_options: OnceCell::new(),
+      conditional_import_ancestors,
     }
   }
 
@@ -804,7 +828,8 @@ impl<'context> CssModuleParser<'context> {
       DependencyRange::new(range.start, range.end),
       inherited_render_conditions,
       render_condition,
-      self.export_type(),
+      Some(self.export_type().unwrap_or(CssExportType::Link)),
+      self.conditional_import_ancestors.clone(),
     );
     self.code_generation_dependencies.push(*dep.id());
     self.add_dependency(dep);
@@ -1268,14 +1293,19 @@ impl<'context> CssModuleParser<'context> {
   }
 
   fn index_definition(&mut self, name: &str, id: DependencyId) {
+    let mut updated = false;
     for alias in export_locals_convention(name, self.convention()) {
       self.css_exports.insert(alias.into(), id);
+      updated = true;
+    }
+    if updated {
+      self.non_local_exports_gen = self.non_local_exports_gen.wrapping_add(1);
     }
   }
 
   fn local_ident_definition(&self, name: &str) -> Option<DependencyId> {
     // CSS compositions use raw local names; convention aliases are JS exports.
-    self.local_ident_definitions.get(name).copied()
+    self.local_ident_definitions.get(name).map(|state| state.id)
   }
 
   fn contains_local_definition(&self, mut export: DependencyId, local: DependencyId) -> bool {
@@ -1336,6 +1366,20 @@ impl<'context> CssModuleParser<'context> {
     }
   }
 
+  fn index_declared_local(&mut self, name: &str, kind: LocalCssIdentKind, id: DependencyId) {
+    // A class and a dashed ident can share the same raw name. Preserve
+    // last-declaration-wins if declarations alternate between both kinds.
+    if self.css_local_names.insert(name.into(), id).is_some() {
+      let other = match kind {
+        LocalCssIdentKind::Ident => self.local_dashed_ident_definitions.get_mut(name),
+        LocalCssIdentKind::DashedIdent => self.local_ident_definitions.get_mut(name),
+      };
+      if let Some(other) = other {
+        other.indexed = false;
+      }
+    }
+  }
+
   fn ensure_local_definition(
     &mut self,
     name: &str,
@@ -1345,23 +1389,34 @@ impl<'context> CssModuleParser<'context> {
     let existing = match kind {
       LocalCssIdentKind::Ident => self
         .local_ident_definitions
-        .get(name)
-        .copied()
-        .filter(|id| {
-          self
-            .definition(*id)
-            .is_some_and(|dep| dep.kind == CssExportKind::LocalIdent)
-        }),
-      LocalCssIdentKind::DashedIdent => self.local_dashed_ident_definitions.get(name).copied(),
+        .get_mut(name)
+        .filter(|state| state.is_local_ident),
+      LocalCssIdentKind::DashedIdent => self.local_dashed_ident_definitions.get_mut(name),
     };
-    let id = if let Some(id) = existing {
+    let id = if let Some(state) = existing {
+      let id = state.id;
+      let current = state.exports_gen == self.non_local_exports_gen;
+      state.exports_gen = self.non_local_exports_gen;
+      if declared && !state.indexed {
+        state.indexed = true;
+        if !state.declared {
+          state.declared = true;
+          self.definition_mut(id).can_mangle = Some(true);
+        }
+        self.index_declared_local(name, kind, id);
+      }
+      // Other locals only extend alias chains. Only a non-local write can
+      // displace an existing binding and require a fresh alias walk.
+      if current {
+        return id;
+      }
       id
     } else {
       let ident = self.get_local_ident_options().get_local_ident(name);
       let ident = match kind {
         LocalCssIdentKind::Ident => ident,
         LocalCssIdentKind::DashedIdent => {
-          format!("--{}", ident.strip_prefix("_--").unwrap_or(&ident))
+          concat_string!("--", ident.strip_prefix("_--").unwrap_or(&ident))
         }
       };
       let export_kind = match kind {
@@ -1373,23 +1428,32 @@ impl<'context> CssModuleParser<'context> {
         ident.into(),
         vec![],
         export_kind,
-        None,
+        declared.then_some(true),
       ));
-      match kind {
-        LocalCssIdentKind::Ident => self.local_ident_definitions.insert(name.into(), id),
-        LocalCssIdentKind::DashedIdent => {
-          self.local_dashed_ident_definitions.insert(name.into(), id)
-        }
+      let state = LocalIdentDefinitionState {
+        id,
+        declared,
+        indexed: declared,
+        is_local_ident: true,
+        exports_gen: self.non_local_exports_gen,
       };
+      match kind {
+        LocalCssIdentKind::Ident => self.local_ident_definitions.insert(name.into(), state),
+        LocalCssIdentKind::DashedIdent => self
+          .local_dashed_ident_definitions
+          .insert(name.into(), state),
+      };
+      if declared {
+        self.index_declared_local(name, kind, id);
+      }
       id
     };
-    if declared {
-      self.definition_mut(id).can_mangle = Some(true);
-      self.css_local_names.insert(name.into(), id);
-    }
-    let mut appended = FxHashMap::default();
+    let mut appended = None;
     for alias in export_locals_convention(name, self.convention()) {
       let export = if let Some(previous) = self.css_exports.get(alias.as_str()).copied() {
+        if previous == id {
+          continue;
+        }
         let previous_is_custom = self.is_custom_property_export(previous);
         if (kind == LocalCssIdentKind::Ident && previous_is_custom)
           || (kind == LocalCssIdentKind::DashedIdent && !previous_is_custom)
@@ -1402,6 +1466,7 @@ impl<'context> CssModuleParser<'context> {
         let previous_definition = self
           .definition(previous)
           .expect("CSS export definition should exist");
+        let appended = appended.get_or_insert_with(FxHashMap::default);
         if let Some(export) = appended.get(&previous) {
           *export
         } else {
@@ -1522,12 +1587,22 @@ impl<'context> CssModuleParser<'context> {
         CssExportKind::ImportedSelector { import },
         Some(true),
       ));
-      self.local_ident_definitions.insert(name.into(), id);
+      self.local_ident_definitions.insert(
+        name.into(),
+        LocalIdentDefinitionState {
+          id,
+          declared: true,
+          indexed: false,
+          is_local_ident: false,
+          exports_gen: self.non_local_exports_gen,
+        },
+      );
       self.css_local_names.entry(name.into()).or_insert(id);
       id
     };
 
     let mut appended = FxHashMap::default();
+    let mut updated = false;
     for alias in export_locals_convention(name, self.convention()) {
       let export = if let Some(previous) = self.css_exports.get(alias.as_str()).copied() {
         if self.is_custom_property_export(previous)
@@ -1565,6 +1640,10 @@ impl<'context> CssModuleParser<'context> {
         selector_id
       };
       self.css_exports.insert(alias.into(), export);
+      updated = true;
+    }
+    if updated {
+      self.non_local_exports_gen = self.non_local_exports_gen.wrapping_add(1);
     }
 
     selector_id

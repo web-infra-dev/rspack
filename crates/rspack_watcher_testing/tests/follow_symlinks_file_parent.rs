@@ -33,19 +33,16 @@ enum Restore {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn create_file_after_recreating_empty_parent() {
   check_recovery(Restore::Empty).await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn move_parent_with_aged_file_into_place() {
   check_recovery(Restore::Populated).await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn replace_parent_before_processing_removal() {
   check_recovery(Restore::BeforeProcessingRemoval).await;
 }

@@ -43,6 +43,7 @@ wasi-common       = { workspace = true, optional = true, features = ["sync", "wa
 wasmtime          = { workspace = true, optional = true, features = ["runtime", "cranelift", "parallel-compilation"] }
 
 rspack_regex = { workspace = true }
+rspack_sort  = { workspace = true }
 signal-hook  = { workspace = true, optional = true }
 
 [features]

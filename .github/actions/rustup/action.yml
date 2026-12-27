@@ -10,16 +10,13 @@ description: Install Rust with cache
 inputs:
   key:
     required: true
-    type: string
   save-if:
     default: false
     required: false
-    type: boolean
   use-cache:
     description: 'Set to false to disable cache entirely (no restore and no save), e.g. for release builds that must build from scratch'
     default: true
     required: false
-    type: boolean
 
 runs:
   using: composite
@@ -54,7 +51,7 @@ runs:
       uses: ./.github/actions/cache/restore
       with:
         path: ~/.rustup/toolchains
-        key: rustup-cache-v4-${{ runner.os }}-${{ steps.get-toolchain.outputs.toolchain }}
+        key: rustup-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.get-toolchain.outputs.toolchain }}
 
     # install components for nightly toolchain
     - name: Install
@@ -65,6 +62,7 @@ runs:
           -c rustc \
           -c cargo \
           -c rust-std \
+          -c rust-src \
           -c clippy \
           -c rustfmt
 
@@ -73,7 +71,7 @@ runs:
       if: ${{ inputs.use-cache == 'true' && inputs.save-if == 'true' && steps.restore.outputs.cache-hit != 'true' && runner.os != 'Windows' }}
       with:
         path: ~/.rustup/toolchains
-        key: rustup-cache-v4-${{ runner.os }}-${{ steps.get-toolchain.outputs.toolchain }}
+        key: rustup-cache-v5-${{ runner.os }}-${{ runner.arch }}-${{ steps.get-toolchain.outputs.toolchain }}
 
     - name: Cargo cache
       if: ${{ inputs.use-cache == 'true' }}

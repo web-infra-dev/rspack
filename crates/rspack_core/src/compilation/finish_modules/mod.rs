@@ -214,9 +214,9 @@ fn collect_dependencies_diagnostics(
     .into();
   dependencies_diagnostics_artifact.extend(dependencies_diagnostics);
   dependencies_diagnostics_artifact
-    .clone()
-    .into_values()
+    .values()
     .flatten()
+    .cloned()
     .collect()
 }
 

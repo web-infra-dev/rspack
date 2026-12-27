@@ -1,18 +1,18 @@
 use std::{borrow::Cow, sync::Arc};
 
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext, ChunkGraph,
-  CodeGenerationResultBuilder, Compilation, CompilerOptions, Context, DependenciesBlock,
-  DependenciesBlockData, DependencyRange, FactoryMetaStore, ImportPhase, LibIdentOptions, Module,
-  ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleFactoryCreateData,
-  ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType, OutputOptions, RuntimeGlobals,
-  RuntimeSpec, SourceType, ValueCacheVersions, impl_module_state, module_update_hash,
-  rspack_sources::RawStringSource,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, BoxDependency, BoxModule, BuildCachePolicy,
+  BuildContext, ChunkGraph, CodeGenerationResultBuilder, Compilation, CompilerOptions, Context,
+  DependenciesBlock, DependenciesBlockData, DependencyRange, FactoryMetaStore, ImportPhase,
+  LibIdentOptions, Module, ModuleArgument, ModuleBuildResultState, ModuleCodeGenerationContext,
+  ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType, OutputOptions,
+  RuntimeGlobals, RuntimeSpec, SourceType, ValueCacheVersions, impl_module_state,
+  module_update_hash, rspack_sources::RawStringSource,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_plugin_javascript::dependency::CommonJsRequireDependency;
-use rspack_util::json_stringify;
+use rspack_util::{concat_string, json_stringify};
 
 use crate::{
   dependency::{DependencyOptions, LazyCompilationDependency, ReservedExternalDependency},
@@ -81,7 +81,7 @@ impl LazyCompilationProxyModule {
     reserved_externals: Arc<[String]>,
     reserved_layer_externals: Arc<[ReservedLayerExternals]>,
   ) -> Self {
-    let lib_ident = lib_ident.map(|s| format!("{s}!lazy-compilation-proxy"));
+    let lib_ident = lib_ident.map(|s| concat_string!(s, "!lazy-compilation-proxy"));
 
     let original_dependency = &create_data.dependencies[0];
     let dep_options = DependencyOptions {
@@ -211,8 +211,7 @@ impl Module for LazyCompilationProxyModule {
       let dep = LazyCompilationDependency::new(self.dep_options.clone());
 
       blocks.push(Box::new(AsyncDependenciesBlock::new(
-        self.identifier,
-        None,
+        AsyncDependenciesBlockId::next(self.identifier, &blocks),
         None,
         vec![BoxDependency::new(dep)],
         None,
@@ -266,12 +265,16 @@ impl Module for LazyCompilationProxyModule {
 
     let block = self.get_blocks().first();
 
-    let client = format!(
-      "var client = {}(\"{}\");\nvar data = {};",
+    let client = concat_string!(
+      "var client = ",
       runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE),
+      "(\"",
       ChunkGraph::get_module_id(&compilation.module_ids_artifact, *client_module)
-        .expect("should have module id"),
-      simd_json::to_string(&self.identifier).expect("should serialize identifier")
+        .expect("should have module id")
+        .as_str(),
+      "\");\nvar data = ",
+      simd_json::to_string(&self.identifier).expect("should serialize identifier"),
+      ";"
     );
 
     let module_argument = runtime_template.render_module_argument(ModuleArgument::Module);
@@ -281,11 +284,7 @@ impl Module for LazyCompilationProxyModule {
       block.is_some()
     );
 
-    let source = if let Some(block_id) = block {
-      let block = module_graph
-        .block_by_id(block_id)
-        .expect("should have block");
-
+    let source = if let Some(block) = block {
       let dep_id = block
         .get_dependency_ids()
         .next()
@@ -316,7 +315,7 @@ impl Module for LazyCompilationProxyModule {
           compilation,
           *module,
           dep_id,
-          Some(block_id),
+          Some(&block.identifier()),
           &self.resource,
           "import()",
           false,

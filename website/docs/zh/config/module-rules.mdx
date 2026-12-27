@@ -283,6 +283,7 @@ export default {
       {
         test: /\.js$/,
         issuerLayer: 'modern',
+        loader: 'builtin:swc-loader',
         options: {
           env: { targets: ['chrome >= 100'] },
         },
@@ -290,6 +291,7 @@ export default {
       {
         test: /\.js$/,
         issuerLayer: 'legacy',
+        loader: 'builtin:swc-loader',
         options: {
           env: { targets: ['ie >= 11'] },
         },

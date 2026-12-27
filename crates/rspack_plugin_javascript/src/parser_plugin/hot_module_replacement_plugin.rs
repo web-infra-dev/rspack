@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use rspack_core::{BoxDependency, DependencyRange, ImportMetaKnownProperties};
+use rspack_core::{
+  BoxDependency, DependencyRange, ImportMetaKnownProperties, ModuleConcatenationBailout,
+};
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{ArgumentData, CallExpression, GetSpan, Span};
 
@@ -47,13 +49,11 @@ fn extract_deps(
 
 impl JavascriptParser<'_> {
   fn create_hmr_expression_handler(&mut self, span: Span) {
-    self.build_info.module_concatenation_bailout = Some(String::from("Hot Module Replacement"));
-    let range = DependencyRange::from(span);
-    let loc = self.to_dependency_location(range);
+    self.build_info.module_concatenation_bailout =
+      Some(ModuleConcatenationBailout::HotModuleReplacement);
     self.add_presentational_dependency(Arc::new(ModuleArgumentDependency::new(
       Some("hot".into()),
       span.into(),
-      loc,
     )));
   }
 
@@ -63,14 +63,12 @@ impl JavascriptParser<'_> {
     create_dependency: CreateDependency,
   ) -> Option<bool> {
     let ast = self.ast.ast;
-    self.build_info.module_concatenation_bailout = Some(String::from("Hot Module Replacement"));
+    self.build_info.module_concatenation_bailout =
+      Some(ModuleConcatenationBailout::HotModuleReplacement);
     let callee_span = call_expr.callee(ast).span(ast);
-    let callee_range = DependencyRange::from(callee_span);
-    let loc = self.to_dependency_location(callee_range);
     self.add_presentational_dependency(Arc::new(ModuleArgumentDependency::new(
       Some("hot.accept".into()),
       callee_span.into(),
-      loc,
     )));
     let dependencies = extract_deps(self, call_expr, create_dependency);
     if !dependencies.is_empty() {
@@ -81,13 +79,10 @@ impl JavascriptParser<'_> {
       } else {
         DependencyRange::new(call_expr.span(ast).real_hi() - 1, 0)
       };
-      let call_range = DependencyRange::from(call_expr.span(ast));
-      let loc = self.to_dependency_location(call_range);
       self.add_presentational_dependency(Arc::new(ESMAcceptDependency::new(
         range,
         callback_arg.is_some(),
         dependency_ids,
-        loc,
       )));
       self.add_dependencies(dependencies);
       self.walk_arguments(ast.nodes(call_expr.arguments(ast)).skip(1));
@@ -103,14 +98,12 @@ impl JavascriptParser<'_> {
     create_dependency: CreateDependency,
   ) -> Option<bool> {
     let ast = self.ast.ast;
-    self.build_info.module_concatenation_bailout = Some(String::from("Hot Module Replacement"));
+    self.build_info.module_concatenation_bailout =
+      Some(ModuleConcatenationBailout::HotModuleReplacement);
     let callee_span = call_expr.callee(ast).span(ast);
-    let callee_range = DependencyRange::from(callee_span);
-    let loc = self.to_dependency_location(callee_range);
     self.add_presentational_dependency(Arc::new(ModuleArgumentDependency::new(
       Some("hot.decline".into()),
       callee_span.into(),
-      loc,
     )));
     let dependencies = extract_deps(self, call_expr, create_dependency);
     self.add_dependencies(dependencies);

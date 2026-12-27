@@ -6,6 +6,13 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 pub struct DependencyId(u32);
 
+// Fit inline IDs in two pointer-sized slots. Use literal array lengths to avoid
+// duplicate drop-glue symbols when allocative reflects unevaluated constants.
+#[cfg(target_pointer_width = "64")]
+pub(crate) type DependencyIdList = smallvec::SmallVec<[DependencyId; 4]>;
+#[cfg(not(target_pointer_width = "64"))]
+pub(crate) type DependencyIdList = smallvec::SmallVec<[DependencyId; 2]>;
+
 impl DependencyId {
   pub fn new() -> Self {
     let id = fetch_new_dependency_id();

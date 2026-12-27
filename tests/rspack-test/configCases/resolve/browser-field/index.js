@@ -34,10 +34,3 @@ it("should use empty modules for ignored modules", function () {
 		require("ignoring-module").file
 	);
 });
-
-// TODO: missing module
-
-// if (Math.random() < 0) require("recursive-file/a");
-// if (Math.random() < 0) require("recursive-file/b");
-// if (Math.random() < 0) require("recursive-file/c");
-// if (Math.random() < 0) require("recursive-file/d");

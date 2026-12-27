@@ -33,6 +33,8 @@
 //! Chunks and edges are visited in chunk id order, so the components, and the
 //! manifests that depend on the order within a component, are the same every build.
 
+use std::cmp::Ordering;
+
 use rspack_collections::IdentifierMap;
 use rspack_core::{
   ChunkGroup, ChunkGroupByUkey, ChunkGroupUkey, ChunkUkey, Compilation, DependenciesBlock,
@@ -103,15 +105,13 @@ fn module_call_site_groups(
   let Some(module) = module_graph.module_by_identifier(module) else {
     return vec![];
   };
-  let mut blocks = module.get_blocks().to_vec();
+  let mut blocks = module.get_blocks().iter().collect::<Vec<_>>();
   let mut groups = vec![];
-  while let Some(block_id) = blocks.pop() {
-    if let Some(block) = module_graph.block_by_id(&block_id) {
-      blocks.extend(block.get_blocks().iter().copied());
-    }
+  while let Some(block) = blocks.pop() {
+    blocks.extend(block.get_blocks());
     // An entrypoint, such as a worker's, is loaded by URL with its own runtime, not
     // through this runtime's chunk loading.
-    if let Some(group) = chunk_graph.get_block_chunk_group(&block_id, chunk_group_by_ukey)
+    if let Some(group) = chunk_graph.get_block_chunk_group(&block.identifier(), chunk_group_by_ukey)
       && !group.kind.is_entrypoint()
     {
       groups.push(group.ukey);
@@ -172,9 +172,15 @@ impl ChunkManifest {
     let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
     let module_graph = compilation.get_module_graph();
 
-    let by_id = |a: &ChunkUkey, b: &ChunkUkey| {
-      let id = |chunk| chunk_by_ukey.expect_get(chunk).id();
-      id(a).cmp(&id(b)).then(a.cmp(b))
+    let sort_chunks_by_id = |chunks: &mut Vec<ChunkUkey>| {
+      let mut keyed = chunks
+        .drain(..)
+        .map(|chunk| (chunk_by_ukey.expect_get(&chunk).id(), chunk))
+        .collect::<Vec<_>>();
+      keyed.sort_unstable_by(|(a_id, a_ukey), (b_id, b_ukey)| {
+        a_id.cmp(b_id).then_with(|| a_ukey.cmp(b_ukey))
+      });
+      chunks.extend(keyed.into_iter().map(|(_, chunk)| chunk));
     };
 
     let available = available_chunks(chunk_group_by_ukey);
@@ -191,7 +197,7 @@ impl ChunkManifest {
     };
 
     let mut chunks = chunk_by_ukey.keys().copied().collect::<Vec<_>>();
-    chunks.sort_by(by_id);
+    sort_chunks_by_id(&mut chunks);
 
     // The chunks that the calls in each chunk's modules request.
     let mut groups_by_module: IdentifierMap<Vec<ChunkGroupUkey>> = IdentifierMap::default();
@@ -304,7 +310,7 @@ impl ChunkManifest {
         .extend(extra);
     }
     for children in edges.values_mut() {
-      children.sort_by(by_id);
+      sort_chunks_by_id(children);
       children.dedup();
     }
 
@@ -424,7 +430,7 @@ impl ChunkManifest {
       .iter()
       .map(|chunk| {
         let mut held = manifest[chunk].iter().copied().collect::<Vec<_>>();
-        held.sort_by(by_id);
+        sort_chunks_by_id(&mut held);
         (*chunk, held)
       })
       .collect();
@@ -448,7 +454,9 @@ impl ChunkManifest {
           }
         }
       }
-      let after = chunks
+      let held = holds.get_mut(runtime).expect("every chunk holds a list");
+      let held_len = held.len();
+      let mut right = chunks
         .iter()
         .copied()
         .filter(|chunk| !depends_on_runtime.contains(chunk))
@@ -459,11 +467,38 @@ impl ChunkManifest {
             .expect_get(chunk)
             .has_runtime(chunk_group_by_ukey)
         })
-        .collect::<Vec<_>>();
-      let held = holds.get_mut(runtime).expect("every chunk holds a list");
-      held.extend(after);
-      held.sort_by(by_id);
-      held.dedup();
+        .peekable();
+      if held_len == 0 {
+        *held = right.collect();
+        held.dedup();
+        continue;
+      }
+      if right.peek().is_none() {
+        held.dedup();
+        continue;
+      }
+      let mut merged = Vec::with_capacity(held_len);
+      {
+        let mut left = held.drain(..).peekable();
+        loop {
+          match (left.peek().copied(), right.peek().copied()) {
+            (Some(a), Some(b)) => {
+              let a_id = chunk_by_ukey.expect_get(&a).id();
+              let b_id = chunk_by_ukey.expect_get(&b).id();
+              if a_id.cmp(&b_id).then_with(|| a.cmp(&b)) != Ordering::Greater {
+                merged.push(left.next().expect("peeked"));
+              } else {
+                merged.push(right.next().expect("peeked"));
+              }
+            }
+            (Some(_), None) => merged.push(left.next().expect("peeked")),
+            (None, Some(_)) => merged.push(right.next().expect("peeked")),
+            (None, None) => break,
+          }
+        }
+      }
+      merged.dedup();
+      *held = merged;
     }
 
     Self {

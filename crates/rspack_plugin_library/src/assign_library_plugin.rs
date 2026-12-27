@@ -19,6 +19,7 @@ use rspack_plugin_javascript::{
   JavascriptModulesChunkHash, JavascriptModulesEmbedInRuntimeBailout, JavascriptModulesRender,
   JavascriptModulesRenderStartup, JavascriptModulesStrictRuntimeBailout, JsPlugin, RenderSource,
 };
+use rspack_util::concat_string;
 
 use crate::utils::{COMMON_LIBRARY_NAME_MESSAGE, get_options_for_chunk};
 
@@ -232,7 +233,7 @@ async fn render(
       ));
     }
     let mut source = ConcatSource::default();
-    source.add(RawStringSource::from(format!("var {base};\n")));
+    source.add(RawStringSource::from(concat_string!("var ", base, ";\n")));
     source.add(render_source.source.clone());
     render_source.source = source.boxed();
     return Ok(());
@@ -338,9 +339,12 @@ async fn render_startup(
       "if({exports}.__esModule) Object.defineProperty({exports_assign}, '__esModule', {{ value: true }});\n"
     )));
   } else {
-    source.add(RawStringSource::from(format!(
-      "{} = {exports_name}{export_access};\n",
-      access_with_init(&full_name_resolved, self.options.prefix.len(), false)
+    source.add(RawStringSource::from(concat_string!(
+      access_with_init(&full_name_resolved, self.options.prefix.len(), false),
+      " = ",
+      exports_name,
+      export_access,
+      ";\n"
     )));
   }
   render_source.source = source.boxed();

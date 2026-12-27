@@ -175,7 +175,7 @@ impl ExternalInterop {
     let is_async = ModuleGraph::is_async(&compilation.async_modules_artifact, &self.module);
     let module_id = ChunkGraph::get_module_id(&compilation.module_ids_artifact, self.module)
       .unwrap_or_else(|| panic!("should set module id for {:?}", self.module));
-    let mut module_id_expr = rspack_util::json_stringify(module_id.as_str());
+    let mut module_id_expr = rspack_util::json_stringify_str(module_id.as_str());
     if self.set_entry_module_id {
       module_id_expr = format!(
         "{} = {module_id_expr}",

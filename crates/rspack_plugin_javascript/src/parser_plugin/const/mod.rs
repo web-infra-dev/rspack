@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rspack_util::SpanExt;
+use rspack_util::{SpanExt, concat_string, sort::SortExt};
 mod if_stmt;
 mod logic_expr;
 mod switch_stmt;
@@ -42,7 +42,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
       if !param.could_have_side_effects() {
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
           param.range().into(),
-          format!(" {bool}").into(),
+          (if bool { " true" } else { " false" }).into(),
         )));
       } else {
         parser.walk_expression(expression.test(ast));
@@ -143,8 +143,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
       "{}".to_string()
     } else {
       let mut names: Vec<&str> = declarations.iter().copied().collect();
-      names.sort_unstable();
-      format!("{{ var {} }}", names.join(", "))
+      names.sort_insertion();
+      concat_string!("{ var ", names.join(", "), " }")
     };
 
     // Prepend the same comment as webpack for easier debugging.

@@ -118,7 +118,7 @@ pub async fn replace_static_url_placeholders(
           .build_chunk_graph_artifact
           .chunk_graph
           .get_block_chunk_group(
-            block,
+            &block,
             &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
           )
       })

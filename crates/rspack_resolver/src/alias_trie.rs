@@ -5,6 +5,8 @@
 //! aliases along the way, and yield them in the order they were originally
 //! declared.
 
+use rspack_sort::SortExt;
+
 use crate::Alias;
 
 /// A successful alias-key match against a specifier.
@@ -100,7 +102,7 @@ impl AliasTrie {
     // Trie walk yields matches by key length; callers expect declared order so
     // they can try AliasValue lists in the order the user wrote them.
     if out.len() > 1 {
-      out.sort_unstable_by_key(|m| m.index);
+      out.sort_insertion_by_key(|m| m.index);
     }
     out
   }

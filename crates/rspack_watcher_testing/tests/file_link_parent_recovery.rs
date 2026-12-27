@@ -27,7 +27,6 @@ impl EventAggregateHandler for Events {
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn ignore_only_the_target_directory() {
   let temp = tempfile::tempdir().unwrap();
   let root = temp.path().canonicalize().unwrap().assert_utf8();

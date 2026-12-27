@@ -46,8 +46,6 @@ pub struct ChunkModules<'a> {
   chunks_iter: Option<std::slice::Iter<'a, ChunkUkey>>,
   modules_iter: Option<std::collections::hash_set::Iter<'a, ModuleIdentifier>>,
   concatenated_modules_iter: Option<std::slice::Iter<'a, ConcatenatedInnerModule>>,
-  current_chunk: Option<ChunkUkey>,
-  current_chunk_group: Option<&'a ChunkGroup>,
 }
 
 impl<'a> ChunkModules<'a> {
@@ -65,8 +63,6 @@ impl<'a> ChunkModules<'a> {
       chunks_iter: None,
       modules_iter: None,
       concatenated_modules_iter: None,
-      current_chunk: None,
-      current_chunk_group: None,
     }
   }
 }
@@ -120,8 +116,6 @@ impl<'a> Iterator for ChunkModules<'a> {
 
       if let Some(ref mut chunks_iter) = self.chunks_iter {
         if let Some(chunk_ukey) = chunks_iter.next() {
-          self.current_chunk = Some(*chunk_ukey);
-
           let chunk_modules = self
             .compilation
             .build_chunk_graph_artifact
@@ -135,13 +129,10 @@ impl<'a> Iterator for ChunkModules<'a> {
           continue;
         } else {
           self.chunks_iter = None;
-          self.current_chunk = None;
-          self.current_chunk_group = None;
         }
       }
 
       if let Some((_, chunk_group)) = self.chunk_groups_iter.next() {
-        self.current_chunk_group = Some(chunk_group);
         if !chunk_group.chunks.is_empty() {
           self.chunks_iter = Some(chunk_group.chunks.iter());
           continue;
@@ -160,7 +151,8 @@ impl<'a> Iterator for ChunkModules<'a> {
 /// - input:  `{"a":1}`
 /// - output: "\"{\\\"a\\\":1}\""
 pub fn to_json_string_literal<T: ?Sized + Serialize>(value: &T) -> Result<String> {
-  simd_json::to_string(&simd_json::to_string(value).to_rspack_result()?).to_rspack_result()
+  let json = simd_json::to_string(value).to_rspack_result()?;
+  Ok(rspack_util::json_stringify_str(&json))
 }
 
 pub fn encode_uri_path(file: &str) -> String {

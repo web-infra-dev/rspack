@@ -11,7 +11,7 @@ use rspack_loader_runner::DescriptionData;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathExt};
 use rspack_util::{concat_string, identifier::split_at_query_mark};
 
-use super::{JsLoaderRspackPlugin, JsLoaderRspackPluginInner};
+use super::JsLoaderRspackPlugin;
 
 #[derive(Debug)]
 pub struct JsLoader {

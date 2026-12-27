@@ -98,7 +98,7 @@ impl DependencyTemplate for AMDRequireDependencyTemplate {
     let block = module_graph.get_parent_block(&dep.id);
 
     let promise = code_generatable_context.runtime_template.block_promise(
-      block,
+      block.as_ref(),
       code_generatable_context.compilation,
       "AMD require",
     );

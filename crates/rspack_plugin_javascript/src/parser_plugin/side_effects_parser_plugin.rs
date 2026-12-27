@@ -533,14 +533,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for SideEffectsParserPlugin {
     }
     let mut not_defined = Vec::new();
     if let Some(configured) = &parser.javascript_options.side_effects_free {
-      let mut configured = configured.iter().collect::<Vec<_>>();
-      configured.sort();
       let defined = parser.build_info.side_effects_free.as_ref();
       for name in configured {
         if !defined.is_some_and(|defined| defined.contains(name)) {
           not_defined.push(name.as_str());
         }
       }
+      not_defined.sort_unstable();
     }
     if !not_defined.is_empty() {
       if let Some(side_effects_free) = parser.build_info.side_effects_free.as_mut() {

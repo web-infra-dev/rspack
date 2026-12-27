@@ -27,7 +27,7 @@ enum AbsentDirProbe {
   Absent,
 }
 
-fn is_guard_only_dir(dw: &DirNode, subs: &SlotMap<SubId, Subscription>) -> bool {
+fn is_internal_only_dir(dw: &DirNode, subs: &SlotMap<SubId, Subscription>) -> bool {
   if dw
     .self_subs
     .iter()
@@ -38,7 +38,7 @@ fn is_guard_only_dir(dw: &DirNode, subs: &SlotMap<SubId, Subscription>) -> bool 
   dw.entry_subs.values().flatten().all(|&sub_id| {
     subs
       .get(sub_id)
-      .is_some_and(|s| !s.is_active() || matches!(s.consumer, SubConsumer::ParentGuard { .. }))
+      .is_some_and(|s| !s.is_active() || s.consumer.is_internal())
   })
 }
 
@@ -109,7 +109,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
   let mut missing_dir_entries = Vec::new();
 
   for (dir_id, dw) in &engine.dirs {
-    if is_guard_only_dir(dw, &engine.subs) {
+    if is_internal_only_dir(dw, &engine.subs) {
       for (entry_path, sub_ids) in &dw.entry_subs {
         let is_non_followed_symlink_child = sub_ids.iter().any(|&id| {
           engine.subs.get(id).is_some_and(|s| {
@@ -143,23 +143,29 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
 
     let my_idx = if dw.nested_watching {
       let idx = dir_summaries.len();
-      let mut logical_dirs: Vec<LogicalPath> = dw
+      let mut logical_dirs = Vec::new();
+      let mut include_resolved_path = false;
+      for sub in dw
         .self_subs
         .iter()
         .filter_map(|&id| engine.subs.get(id))
         .filter(|s| s.is_active())
-        .filter_map(|s| match &s.consumer {
-          SubConsumer::ExternalDir { logical, .. } => Some(logical.clone()),
-          _ => None,
-        })
-        .collect();
-      let has_nested_parent = dw.self_subs.iter().any(|&id| {
-        engine
-          .subs
-          .get(id)
-          .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::NestedChild { .. }))
-      });
-      if (has_nested_parent || logical_dirs.is_empty())
+      {
+        match &sub.consumer {
+          SubConsumer::ExternalDir { logical, .. }
+            if !engine.follow_symlinks || logical.normalized_dir() == dw.path =>
+          {
+            logical_dirs.push(logical.clone());
+          }
+          SubConsumer::ExternalDir { .. } | SubConsumer::NestedChild { .. } => {
+            include_resolved_path = true;
+          }
+          SubConsumer::ExternalEntry { .. }
+          | SubConsumer::ParentGuard { .. }
+          | SubConsumer::SymlinkFileTarget { .. } => {}
+        }
+      }
+      if (include_resolved_path || logical_dirs.is_empty())
         && !logical_dirs.iter().any(|l| l.as_interned() == &dw.path)
       {
         logical_dirs.push(LogicalPath::new(dw.path.clone()));
@@ -179,7 +185,12 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       }
       idx
     } else {
-      non_nested_subdirs.extend(dw.directories.keys().cloned());
+      non_nested_subdirs.extend(
+        dw.directories
+          .keys()
+          .filter(|path| !exported.contains(*path))
+          .cloned(),
+      );
       usize::MAX
     };
 
@@ -201,10 +212,11 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
             kind: ExternalEntryKind::Missing,
             ..
           } => has_missing = true,
-          SubConsumer::ExternalEntry { .. } | SubConsumer::SymlinkFileTarget { .. } => {
+          SubConsumer::ExternalEntry { .. } => {
             has_file = true;
           }
           SubConsumer::ParentGuard { .. }
+          | SubConsumer::SymlinkFileTarget { .. }
           | SubConsumer::ExternalDir { .. }
           | SubConsumer::NestedChild { .. } => {}
         }

@@ -1,8 +1,7 @@
-use std::borrow::Cow;
-
 use rspack_core::{
-  ChunkGraph, Compilation, GenerateContext, Module, ModuleGraph, NormalModule, ParseContext,
-  ParseResult, ParserAndGenerator, RuntimeSpec, SourceType, rspack_sources::BoxSource,
+  ChunkGraph, Compilation, ConcatenationBailout, GenerateContext, Module, ModuleGraph,
+  NormalModule, ParseContext, ParseResult, ParserAndGenerator, RuntimeSpec, SourceType,
+  rspack_sources::BoxSource,
 };
 use rspack_error::{Result, TWithDiagnosticArray};
 use rspack_hash::RspackHashDigest;
@@ -66,7 +65,7 @@ impl ParserAndGenerator for RslibAssetParserAndGenerator {
     module: &dyn Module,
     mg: &ModuleGraph,
     cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     self.0.get_concatenation_bailout_reason(module, mg, cg)
   }
 

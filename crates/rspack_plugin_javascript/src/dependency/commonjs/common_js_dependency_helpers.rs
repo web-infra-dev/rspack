@@ -26,7 +26,7 @@ pub(super) fn is_worker_entry_module(
     let Some(block_id) = mg.get_parent_block(&conn.dependency_id) else {
       continue;
     };
-    let Some(block) = mg.block_by_id(block_id) else {
+    let Some(block) = mg.block_by_id(&block_id) else {
       continue;
     };
     let Some(GroupOptions::Entrypoint(options)) = block.get_group_options() else {

@@ -9,7 +9,6 @@ use rspack_watcher::{
 };
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn scan_keeps_the_link_but_skips_the_ignored_file_target() {
   let tmp = tempfile::tempdir().unwrap();
   let root = tmp.path().canonicalize().unwrap().assert_utf8();
@@ -53,7 +52,6 @@ async fn scan_keeps_the_link_but_skips_the_ignored_file_target() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn retargeting_to_an_ignored_search_only_directory_preserves_the_next_watch() {
   use std::{os::unix::fs::PermissionsExt, time::Duration};
 
@@ -132,13 +130,11 @@ async fn retargeting_to_an_ignored_search_only_directory_preserves_the_next_watc
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn retargeting_to_an_ignored_file_removes_the_old_alias_without_indexing_the_new_one() {
   check_retarget_to_ignored_file(false).await;
 }
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn retargeting_between_ignored_files_notifies_the_context_without_indexing_either() {
   check_retarget_to_ignored_file(true).await;
 }

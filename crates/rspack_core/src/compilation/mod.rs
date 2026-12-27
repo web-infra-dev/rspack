@@ -52,7 +52,9 @@ use rspack_hook::define_hook;
 use rspack_paths::{InternedPath, InternedPathIndexSet, InternedPathSet};
 use rspack_sources::BoxSource;
 use rspack_tasks::CompilerContext;
-use rspack_util::{concat_string, fx_hash::FxIndexMap, itoa, tracing_preset::TRACING_BENCH_TARGET};
+use rspack_util::{
+  concat_string, fx_hash::FxIndexMap, itoa, sort::SortExt, tracing_preset::TRACING_BENCH_TARGET,
+};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet, FxHasher};
 use smol_str::SmolStr;
 use tracing::instrument;
@@ -286,7 +288,6 @@ pub struct Compilation {
 
   pub circular_modules: StealCell<CircularModulesInfo>,
   pub code_generated_modules: IdentifierSet,
-  pub build_time_executed_modules: IdentifierSet,
   pub build_chunk_graph_artifact: BuildChunkGraphArtifact,
   pub incremental: Incremental,
 
@@ -426,7 +427,6 @@ impl Compilation {
       process_runtime_requirements_cache_artifact: StealCell::new(
         ProcessRuntimeRequirementsCacheArtifact::new(&options),
       ),
-      build_time_executed_modules: Default::default(),
       incremental,
       build_chunk_graph_artifact: Default::default(),
 
@@ -844,7 +844,7 @@ impl Compilation {
           asset.info.source_filename.as_deref(),
         ]
         .map(|source| source.filter(|name| !name.is_empty()));
-        sources.sort_unstable();
+        sources.sort_insertion();
         let source_info = match sources {
           [Some(a), Some(b)] if a != b => format!(" (from {a:?} and {b:?})"),
           [_, Some(source)] => format!(" (known source: {source:?})"),
@@ -1222,10 +1222,10 @@ impl Compilation {
       .build_chunk_graph_artifact
       .chunk_by_ukey
       .expect_get(chunk_ukey);
-    let runtime_module_identifier = ModuleIdentifier::from(format!(
-      "{}/{}",
+    let runtime_module_identifier = ModuleIdentifier::from(concat_string!(
       get_runtime_key(chunk.runtime()),
-      module.identifier()
+      "/",
+      module.identifier().as_str()
     ));
     module.attach(*chunk_ukey);
 

@@ -7,12 +7,10 @@ on:
         type: boolean
         description: 'DryRun release'
         required: true
-        default: false
       push_tags:
         type: boolean
         description: 'Push tags to repository'
         required: true
-        default: true
 
 jobs:
   rust_tests:

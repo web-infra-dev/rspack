@@ -1,22 +1,18 @@
 use rspack_util::json_stringify_str;
 
-use super::property_name::{RESERVED_IDENTIFIER, is_safe_identifier};
+use super::property_name::{is_reserved_identifier, is_safe_identifier};
 
 fn render_property_access(result: &mut String, property: &str, optional: bool) {
-  if is_safe_identifier(property) && !RESERVED_IDENTIFIER.contains(property) {
-    if optional {
-      result.push_str("?.");
-    } else {
-      result.push('.');
-    }
+  if is_safe_identifier(property) && !is_reserved_identifier(property) {
+    let prefix = if optional { "?." } else { "." };
+    result.reserve(prefix.len() + property.len());
+    result.push_str(prefix);
     result.push_str(property);
   } else {
     let quoted = json_stringify_str(property);
-    if optional {
-      result.push_str("?.[");
-    } else {
-      result.push('[');
-    }
+    let prefix = if optional { "?.[" } else { "[" };
+    result.reserve(prefix.len() + quoted.len() + 1);
+    result.push_str(prefix);
     result.push_str(&quoted);
     result.push(']');
   }

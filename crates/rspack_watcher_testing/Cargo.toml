@@ -13,6 +13,7 @@ test    = false
 notify         = { workspace = true }
 rspack_error   = { workspace = true }
 rspack_paths   = { workspace = true }
+rspack_regex   = { workspace = true }
 rspack_util    = { workspace = true }
 rspack_watcher = { workspace = true, features = ["testing"] }
 tempfile       = { workspace = true }

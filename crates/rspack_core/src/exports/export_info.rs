@@ -20,6 +20,17 @@ pub struct ExportInfo {
 }
 
 impl ExportInfo {
+  pub(super) fn named(exports_info: ExportsInfo, name: &Atom) -> Self {
+    Self {
+      exports_info,
+      export_name: if name == ExportInfoData::SIDE_EFFECTS_ONLY_NAME {
+        ExportName::SideEffects
+      } else {
+        ExportName::Named(name.clone())
+      },
+    }
+  }
+
   pub fn as_data<'a>(&self, exports_info_artifact: &'a ExportsInfoArtifact) -> &'a ExportInfoData {
     self
       .exports_info
@@ -70,6 +81,8 @@ pub struct ExportInfoData {
 }
 
 impl ExportInfoData {
+  pub const SIDE_EFFECTS_ONLY_NAME: &str = "*side effects only*";
+
   pub fn new(
     belongs_to: ExportsInfo,
     name: Option<Atom>,
@@ -148,8 +161,8 @@ impl ExportInfoData {
   }
 
   pub fn target(&self) -> &HashMap<Option<DependencyId>, ExportInfoTargetValue> {
-    static EMPTY: std::sync::LazyLock<HashMap<Option<DependencyId>, ExportInfoTargetValue>> =
-      std::sync::LazyLock::new(HashMap::default);
+    static EMPTY: HashMap<Option<DependencyId>, ExportInfoTargetValue> =
+      HashMap::with_hasher(rustc_hash::FxBuildHasher);
     self.target.as_deref().unwrap_or(&EMPTY)
   }
 
@@ -199,16 +212,11 @@ impl ExportInfoData {
   }
 
   pub fn id(&self) -> ExportInfo {
-    ExportInfo {
-      exports_info: self.belongs_to,
-      export_name: if let Some(name) = &self.name {
-        if name == "*side effects only*" {
-          ExportName::SideEffects
-        } else {
-          ExportName::Named(name.clone())
-        }
-      } else {
-        ExportName::Other
+    match &self.name {
+      Some(name) => ExportInfo::named(self.belongs_to, name),
+      None => ExportInfo {
+        exports_info: self.belongs_to,
+        export_name: ExportName::Other,
       },
     }
   }
@@ -253,7 +261,7 @@ impl ExportInfoData {
     self.used_in_runtime.as_deref()
   }
 
-  pub fn used_in_runtime_mut(&mut self) -> &mut ustr::UstrMap<UsageState> {
+  pub(super) fn used_in_runtime_mut(&mut self) -> &mut ustr::UstrMap<UsageState> {
     self
       .used_in_runtime
       .get_or_insert_with(|| Box::new(ustr::UstrMap::default()))
@@ -315,7 +323,7 @@ impl ExportInfoData {
     self.global_used = value;
   }
 
-  pub fn set_used_in_runtime(&mut self, value: Option<ustr::UstrMap<UsageState>>) {
+  pub(super) fn set_used_in_runtime(&mut self, value: Option<ustr::UstrMap<UsageState>>) {
     self.used_in_runtime = value.map(Box::new);
   }
 

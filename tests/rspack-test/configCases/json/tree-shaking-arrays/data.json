@@ -1,0 +1,8 @@
+{
+  "rows": [
+    { "name": "unused-first" },
+    { "name": "kept", "extra": "unused-property" },
+    { "name": "unused-last" }
+  ],
+  "codes": ["unused-code", "ok", "unused-tail"]
+}

@@ -1,13 +1,11 @@
-use std::borrow::Cow;
-
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::IdentifierIndexMap;
 use rspack_core::{
   AssetInfo, BoxDependency, BuildMetaExportsType, ChunkGraph, CodeGenerationDataItem,
-  DependenciesBlock, Dependency, DependencyId, DependencyType, ExportsArgument, GenerateContext,
-  ImportPhase, Module, ModuleArgument, ModuleDependency, ModuleGraph, ModuleInitFragments,
-  ParseContext, ParseResult, ParserAndGenerator, PathData, RuntimeGlobals, SourceType,
-  StaticExportsDependency, StaticExportsSpec,
+  ConcatenationBailout, DependenciesBlock, Dependency, DependencyId, DependencyType,
+  ExportsArgument, GenerateContext, ImportPhase, Module, ModuleArgument, ModuleDependency,
+  ModuleGraph, ModuleInitFragments, ParseContext, ParseResult, ParserAndGenerator, PathData,
+  RuntimeGlobals, SourceType, StaticExportsDependency, StaticExportsSpec,
   rspack_sources::{BoxSource, RawStringSource, Source, SourceExt},
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, TWithDiagnosticArray};
@@ -287,7 +285,7 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
                   dep_module.request,
                   &dep_module.import_var,
                   std::slice::from_ref(export_name),
-                  dep_id,
+                  module_graph.get_module_by_dependency_id(dep_id),
                   false,
                   false,
                   Some(true),
@@ -309,7 +307,7 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
             let (import_content, default_interop) = runtime_template.import_statement(
               module,
               compilation,
-              &dep_module.deps[0].0,
+              module_graph.get_module_by_dependency_id(&dep_module.deps[0].0),
               &dep_module.import_var,
               dep_module.request,
               ImportPhase::Evaluation,
@@ -383,7 +381,7 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
     _module: &dyn Module,
     _mg: &rspack_core::ModuleGraph,
     _cg: &rspack_core::ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
-    Some("Module Concatenation is not implemented for AsyncWasmParserAndGenerator".into())
+  ) -> Option<ConcatenationBailout> {
+    Some(ConcatenationBailout::AsyncWasm)
   }
 }

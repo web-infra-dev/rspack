@@ -9,7 +9,7 @@ use napi::{
 };
 use napi_derive::napi;
 use rspack_intern::Atom;
-use rspack_util::numeric_id_value;
+use rspack_util::{numeric_id_value, sort::SortExt};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{compilation::JsCompilation, logging::JsLog};
@@ -203,7 +203,7 @@ impl JsStats {
           .map(|log| JsLog::from((name.clone(), log.clone()))),
       );
     }
-    logs.sort_by(|a, b| a.name.cmp(&b.name));
+    logs.sort_by_dyn(&|a, b| a.name.cmp(&b.name));
     Ok(logs)
   }
 }

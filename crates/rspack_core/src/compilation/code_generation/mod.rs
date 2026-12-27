@@ -54,7 +54,7 @@ async fn code_generation_pass_impl(compilation: &mut Compilation) -> Result<()> 
       modules.len(),
       compilation.get_module_graph().modules_len()
     ));
-    modules
+    modules.into_iter().collect()
   } else {
     *compilation.code_generation_results = Default::default();
     compilation
@@ -80,24 +80,21 @@ async fn code_generation_pass_impl(compilation: &mut Compilation) -> Result<()> 
 }
 
 #[instrument("Compilation:code_generation",target=TRACING_BENCH_TARGET, skip_all)]
-pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierSet) -> Result<()> {
+pub async fn code_generation(
+  compilation: &mut Compilation,
+  mut no_codegen_dependencies_modules: Vec<ModuleIdentifier>,
+) -> Result<()> {
   let module_graph = compilation.get_module_graph();
-  let mut no_codegen_dependencies_modules = IdentifierSet::default();
-  let mut has_codegen_dependencies_modules = IdentifierSet::default();
-  for module_identifier in modules {
-    let module = module_graph
-      .module_by_identifier(&module_identifier)
-      .expect("should have module");
-    if module
-      .build_result()
-      .code_generation_dependencies
-      .is_empty()
-    {
-      no_codegen_dependencies_modules.insert(module_identifier);
-    } else {
-      has_codegen_dependencies_modules.insert(module_identifier);
-    }
-  }
+  let has_codegen_dependencies_modules = no_codegen_dependencies_modules
+    .extract_if(.., |id| {
+      !module_graph
+        .module_by_identifier(id)
+        .expect("should have module")
+        .build_result()
+        .code_generation_dependencies
+        .is_empty()
+    })
+    .collect();
 
   code_generation_modules(compilation, no_codegen_dependencies_modules).await?;
   code_generation_modules(compilation, has_codegen_dependencies_modules).await
@@ -105,11 +102,12 @@ pub async fn code_generation(compilation: &mut Compilation, modules: IdentifierS
 
 async fn code_generation_modules(
   compilation: &mut Compilation,
-  modules: IdentifierSet,
+  modules: Vec<ModuleIdentifier>,
 ) -> Result<()> {
   let cache = compilation.get_cache(namespace::CODE_GENERATION);
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let module_graph = compilation.get_module_graph();
+  let mut module_count = 0;
   let mut jobs = Vec::new();
   let scope_hook = &compilation
     .plugin_driver
@@ -127,6 +125,7 @@ async fn code_generation_modules(
     let Some(first_runtime) = runtimes.next() else {
       continue;
     };
+    module_count += 1;
     let first_hash = ChunkGraph::get_module_hash(compilation, module, first_runtime)
       .expect("should have cgm.hash in code generation");
     let first_job = CodeGenerationJob {
@@ -235,6 +234,7 @@ async fn code_generation_modules(
           }
           Ok(codegen_result_builder.build())
         };
+        let mut code_generated = true;
         let codegen_res: Result<CodeGenerationResult> = if let Some(cache) = cache {
           let etag = Etag::from(job.hash.encoded());
           let items = MultiItemCache::new(job.runtimes.iter().map(|runtime| {
@@ -246,6 +246,7 @@ async fn code_generation_modules(
           }));
           if let Some(cached) = items.get::<CodeGenerationResult>() {
             cache.record_reuse();
+            code_generated = false;
             Ok((*cached).clone())
           } else {
             generator
@@ -256,7 +257,7 @@ async fn code_generation_modules(
           generator.await
         };
 
-        (job.module, job.runtimes, codegen_res)
+        (job.module, job.runtimes, codegen_res, code_generated)
       })
     })
   })
@@ -266,7 +267,14 @@ async fn code_generation_modules(
     .map(|res| res.to_rspack_result())
     .collect::<Result<Vec<_>>>()?;
 
-  for (module, runtimes, codegen_res) in results {
+  compilation.code_generation_results.reserve(module_count);
+  compilation.code_generated_modules.reserve(
+    results
+      .iter()
+      .filter(|(_, _, _, code_generated)| *code_generated)
+      .count(),
+  );
+  for (module, runtimes, codegen_res, code_generated) in results {
     let codegen_res = match codegen_res {
       Ok(codegen_res) => codegen_res,
       Err(err) => {
@@ -285,7 +293,9 @@ async fn code_generation_modules(
     compilation
       .code_generation_results
       .insert(module, codegen_res, runtimes);
-    compilation.code_generated_modules.insert(module);
+    if code_generated {
+      compilation.code_generated_modules.insert(module);
+    }
   }
   Ok(())
 }

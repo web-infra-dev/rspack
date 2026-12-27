@@ -4,14 +4,15 @@ use async_trait::async_trait;
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildInfo, BuildMeta,
-  BuildMetaExportsType, ChunkGroupOptions, CodeGenerationDataItem, CodeGenerationResultBuilder,
-  CodeGenerationRuntimeRequirementsWrite, Compilation, Context, DependenciesBlock,
-  DependenciesBlockData, Dependency, DependencyType, ExportsArgument, FactoryMetaStore,
-  GroupOptions, LibIdentOptions, Module, ModuleBuildResult, ModuleBuildResultState,
-  ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleIdentifier,
-  ModuleType, NeedBuildContext, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeSpec, SourceType,
-  StaticExportsDependency, StaticExportsSpec, impl_module_state, module_update_hash,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, BoxDependency, BoxModule, BuildContext,
+  BuildInfo, BuildMeta, BuildMetaExportsType, ChunkGroupOptions, CodeGenerationDataItem,
+  CodeGenerationResultBuilder, CodeGenerationRuntimeRequirementsWrite, Compilation, Context,
+  DependenciesBlock, DependenciesBlockData, Dependency, DependencyType, ExportsArgument,
+  FactoryMetaStore, GroupOptions, LibIdentOptions, Module, ModuleBuildResult,
+  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleCodeTemplate, ModuleDependency,
+  ModuleGraph, ModuleIdentifier, ModuleType, NeedBuildContext, RuntimeGlobals,
+  RuntimeGlobalsRenderMode, RuntimeSpec, SourceType, StaticExportsDependency, StaticExportsSpec,
+  impl_module_state, module_update_hash,
   rspack_sources::{RawStringSource, SourceExt},
   runtime_mode::RuntimeMode,
 };
@@ -203,9 +204,8 @@ impl Module for ContainerEntryModule {
       // Container logic
       for (name, options) in &self.exposes {
         let mut block = AsyncDependenciesBlock::new(
-          self.identifier,
+          AsyncDependenciesBlockId::next(self.identifier, &blocks),
           None,
-          Some(name),
           options
             .import
             .iter()
@@ -470,10 +470,7 @@ impl ExposeModuleMap {
   ) -> Self {
     let mut module_map = vec![];
     let module_graph = compilation.get_module_graph();
-    for block_id in container_entry_module.get_blocks() {
-      let block = module_graph
-        .block_by_id(block_id)
-        .expect("should have block");
+    for block in container_entry_module.get_blocks() {
       let modules_iter = block.get_dependencies().iter().map(|dep| {
         let dep = dep
           .downcast_ref::<ContainerExposedDependency>()
@@ -495,7 +492,8 @@ impl ExposeModuleMap {
             .join(", "),
         )
       } else {
-        let block_promise = runtime_template.block_promise(Some(block_id), compilation, "");
+        let block_promise =
+          runtime_template.block_promise(Some(&block.identifier()), compilation, "");
         let modules = modules_iter
           .map(|(_, _, request, dependency_id)| {
             runtime_template.module_raw(compilation, dependency_id, request, false)

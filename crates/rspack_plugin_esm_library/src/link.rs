@@ -30,7 +30,10 @@ use rspack_plugin_javascript::{
   JsPlugin, RenderSource, dependency::ESMExportImportedSpecifierDependency,
 };
 use rspack_plugin_runtime::should_export_webpack_require_for_module_chunk_loading;
-use rspack_util::fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet};
+use rspack_util::{
+  fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet},
+  sort::SortOwnedExt,
+};
 
 use crate::{
   EsmLibraryPlugin,
@@ -96,7 +99,7 @@ impl EsmLibraryPlugin {
       }
     }
 
-    ordered_fragments.sort_by(|a, b| {
+    ordered_fragments.sort_unstable_by(|a, b| {
       let stage = a.0.cmp(&b.0);
       if !stage.is_eq() {
         return stage;
@@ -184,7 +187,7 @@ impl EsmLibraryPlugin {
       }
     }
 
-    ordered_fragments.sort_by(|a, b| {
+    ordered_fragments.sort_unstable_by(|a, b| {
       let stage = a.0.cmp(&b.0);
       if !stage.is_eq() {
         return stage;
@@ -607,7 +610,7 @@ impl EsmLibraryPlugin {
     // Walk non-external modules in this chunk in DFS dependency source order starting from
     // pre-order roots so an importer's earlier requests stay ahead of a descendant module's
     // requests (and earlier local subtrees stay ahead of later requests in the importer).
-    let mut chunk_modules: IdentifierIndexSet = chunk_link
+    let chunk_modules: IdentifierIndexSet = chunk_link
       .hoisted_modules
       .iter()
       .chain(&chunk_link.decl_modules)
@@ -617,13 +620,12 @@ impl EsmLibraryPlugin {
           .module_by_identifier(module_id)
           .is_some_and(|module| !module.is::<ExternalModule>())
       })
+      .sort_by_key_owned(|module_id| {
+        module_graph
+          .get_pre_order_index(module_id)
+          .unwrap_or(u32::MAX)
+      })
       .collect();
-    chunk_modules.sort_by(|a, b| {
-      module_graph
-        .get_pre_order_index(a)
-        .unwrap_or(u32::MAX)
-        .cmp(&module_graph.get_pre_order_index(b).unwrap_or(u32::MAX))
-    });
 
     let mut visited = IdentifierSet::default();
     let mut stack = Vec::new();
@@ -786,11 +788,10 @@ impl EsmLibraryPlugin {
         decl_modules.sort_unstable();
 
         // sort scope-hoisted modules based on the post order index
-        hoisted_modules.sort_by(|m1, m2| {
-          let m1_index = module_graph.get_post_order_index(m1);
-          let m2_index = module_graph.get_post_order_index(m2);
-          m1_index.cmp(&m2_index)
-        });
+        let hoisted_modules: IdentifierIndexSet = hoisted_modules
+          .into_iter()
+          .sort_by_key_owned(|module_id| module_graph.get_post_order_index(module_id))
+          .collect();
 
         let chunk_link = ChunkLinkContext::new(*ukey, hoisted_modules, decl_modules);
 
@@ -1456,9 +1457,9 @@ var {} = {{}};
     // Build a targeted set for external module name deconfliction:
     // Start from chunk_link.name_allocator (cross-chunk accumulated names) and add
     // names that will actually be emitted at the chunk top level. We intentionally
-    // avoid using the full name allocator directly because it also contains transient
-    // binding_to_ref keys (e.g. `cjs`, `foo`) that are rewritten during rendering
-    // and should not block external module names.
+    // avoid using the full name allocator because it also contains original binding
+    // names (e.g. `cjs`, `foo`) that are rewritten during rendering and should
+    // not block external module names.
     let mut emitted_external_name_allocator = chunk_link.name_allocator.clone();
     for module in chunk_link
       .hoisted_modules
@@ -2613,7 +2614,7 @@ var {} = {{}};
       let dyn_targets = {
         let all_dyn_targets = self.all_dyn_targets.borrow();
         let mut targets = all_dyn_targets.iter().copied().collect::<Vec<_>>();
-        targets.sort();
+        targets.sort_unstable();
         targets
       };
 
@@ -3309,9 +3310,13 @@ var {} = {{}};
             .unwrap_or_else(|| panic!("should set internal name for {symbol:?}"));
           Some(export_ref(symbol, Some(local), &used_name[1..]))
         }
-        Some(UsedName::Inlined(inlined)) => Some(Ref::Inline(inlined.render(&to_normal_comment(
-          &format!("inlined export {}", property_access(&export_name, 0)),
-        )))),
+        Some(UsedName::Inlined(inlined)) => Some(render_inlined(
+          inlined.render(&to_normal_comment(&format!(
+            "inlined export {}",
+            property_access(&export_name, 0)
+          ))),
+          asi_safe,
+        )),
         None => Some(Ref::Inline("/* unused export */ undefined".into())),
       },
       // Import deconfliction has already assigned the final name here.
@@ -3320,26 +3325,30 @@ var {} = {{}};
         let UsedName::Inlined(inlined) = used_name else {
           unreachable!("inlined binding plan should contain an inlined used name")
         };
-        Some(Ref::Inline(inlined.inlined_value().render(
-          &to_normal_comment(&format!(
+        Some(render_inlined(
+          inlined.inlined_value().render(&to_normal_comment(&format!(
             "inlined export {}",
             property_access(&export_name, 0)
-          )),
-        )))
+          ))),
+          asi_safe,
+        ))
       }
       ConcatenationBindingTarget::NamespaceExport(used_name) => {
         let info = module_to_info_map[&info_id].as_concatenated();
         Some(match used_name {
           UsedName::Normal(used_name) => namespace_ref(info, used_name),
-          UsedName::Inlined(inlined) => Ref::Inline(inlined.render("")),
+          UsedName::Inlined(inlined) => render_inlined(inlined.render(""), asi_safe),
         })
       }
       ConcatenationBindingTarget::Missing(used_name) => {
         if let Some(UsedName::Inlined(inlined)) = used_name {
-          Some(Ref::Inline(inlined.render(&to_normal_comment(&format!(
-            "inlined export {}",
-            property_access(&export_name, 0)
-          )))))
+          Some(render_inlined(
+            inlined.render(&to_normal_comment(&format!(
+              "inlined export {}",
+              property_access(&export_name, 0)
+            ))),
+            asi_safe,
+          ))
         } else {
           None
         }
@@ -3362,13 +3371,25 @@ var {} = {{}};
             used_name,
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )),
-          Some(UsedName::Inlined(inlined)) => Ref::Inline(inlined.render(&to_normal_comment(
-            &format!("inlined export {}", property_access(&export_name, 0)),
-          ))),
+          Some(UsedName::Inlined(inlined)) => render_inlined(
+            inlined.render(&to_normal_comment(&format!(
+              "inlined export {}",
+              property_access(&export_name, 0)
+            ))),
+            asi_safe,
+          ),
           None => Ref::Inline("/* unused export */ undefined".into()),
         })
       }
     }
+  }
+}
+
+fn render_inlined(rendered: String, asi_safe: Option<bool>) -> Ref {
+  if asi_safe == Some(false) && rendered.starts_with('(') {
+    Ref::Inline(format!(";{rendered}"))
+  } else {
+    Ref::Inline(rendered)
   }
 }
 

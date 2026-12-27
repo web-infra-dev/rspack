@@ -389,7 +389,6 @@ export class RspackOptionsApply {
     if (!enableLibSplitChunks && options.optimization.splitChunks) {
       new SplitChunksPlugin(options.optimization.splitChunks).apply(compiler);
     }
-    // TODO: inconsistent: the plugin need to be placed after SplitChunksPlugin
     if (options.optimization.removeEmptyChunks) {
       new RemoveEmptyChunksPlugin().apply(compiler);
     }

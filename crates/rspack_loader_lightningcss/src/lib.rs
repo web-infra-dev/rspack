@@ -26,6 +26,7 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
 use rspack_loader_runner::Identifier;
+use rspack_plugin_lightning_css_minimizer::{minify_stylesheet, print_stylesheet};
 use tokio::sync::Mutex;
 
 pub mod config;
@@ -195,7 +196,7 @@ impl LightningCssLoader {
         .collect(),
     };
 
-    match stylesheet.minify(minify_options()) {
+    match minify_stylesheet(&mut stylesheet, minify_options()) {
       // The name may be defined in another file, so leave custom media as written, like webpack.
       Err(error) if matches!(error.kind, MinifyErrorKind::CustomMediaNotDefined { .. }) => {
         // Minify stops at the first error, so define each undefined name to still reach
@@ -232,7 +233,7 @@ impl LightningCssLoader {
               })
             }),
           );
-          match probe.minify(minify_options()) {
+          match minify_stylesheet(&mut probe, minify_options()) {
             Err(error) if matches!(error.kind, MinifyErrorKind::CustomMediaNotDefined { .. }) => {
               undefined = Some(error);
             }
@@ -240,7 +241,7 @@ impl LightningCssLoader {
           }
         }
         stylesheet = self.parse(&content_str, option, true).await?;
-        stylesheet.minify(minify_options()).to_rspack_result()?;
+        minify_stylesheet(&mut stylesheet, minify_options()).to_rspack_result()?;
       }
       result => result.to_rspack_result()?,
     }
@@ -254,8 +255,9 @@ impl LightningCssLoader {
       None
     };
 
-    let content = stylesheet
-      .to_css(PrinterOptions {
+    let content = print_stylesheet(
+      &stylesheet,
+      PrinterOptions {
         minify: self.config.minify.unwrap_or(false),
         source_map: parcel_source_map.as_mut(),
         project_root: None,
@@ -272,8 +274,9 @@ impl LightningCssLoader {
             focus_visible: pseudo_classes.focus_visible.as_deref(),
             focus_within: pseudo_classes.focus_within.as_deref(),
           }),
-      })
-      .to_rspack_result_with_message(|e| format!("failed to generate css: {e}"))?;
+      },
+    )
+    .to_rspack_result_with_message(|e| format!("failed to generate css: {e}"))?;
 
     if let Some(parcel_source_map) = parcel_source_map {
       let mappings = encode_mappings(parcel_source_map.get_mappings().iter().map(|mapping| {

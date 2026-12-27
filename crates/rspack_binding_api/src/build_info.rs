@@ -352,7 +352,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
           module
             .build_info()
             .dependencies
-            .context
+            .context()
             .iter()
             .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
@@ -377,7 +377,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
           module
             .build_info()
             .dependencies
-            .missing
+            .missing()
             .iter()
             .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()
@@ -402,7 +402,7 @@ fn create_known_private_properties(env: &Env, properties: &mut Vec<Property>) ->
           module
             .build_info()
             .dependencies
-            .build
+            .build()
             .iter()
             .map(|dependency| env_ref.create_string(dependency.as_str()))
             .collect::<napi::Result<Vec<JsString>>>()

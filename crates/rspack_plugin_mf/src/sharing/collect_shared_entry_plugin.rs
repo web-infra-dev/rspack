@@ -3,16 +3,18 @@ use std::sync::Arc;
 use camino::{Utf8Path as Path, Utf8PathBuf as PathBuf};
 use regex::Regex;
 use rspack_core::{
-  Compilation, CompilationAsset, CompilerFinishMake, DependenciesBlock, NormalModule, Plugin,
+  Compilation, CompilationAsset, CompilerFinishMake, NormalModule, Plugin,
   rspack_sources::{RawStringSource, SourceExt},
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
+use rspack_util::sort::SortExt;
 use rustc_hash::FxHashMap;
 use serde::{Serialize, Serializer, ser::SerializeMap};
 
 use super::{
-  consume_shared_plugin::EnhancedConsumeOptions, provide_shared_dependency::ProvideSharedDependency,
+  consume_shared_plugin::EnhancedConsumeOptions,
+  provide_shared_dependency::ProvideSharedDependency, shared_dependency_ids,
 };
 use crate::{ShareScope, SharedIdentity};
 
@@ -162,7 +164,7 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
     });
   for (id, module) in providers.into_iter().chain(consumers) {
     let module_type = module.module_type();
-    let share_info = match module_type {
+    let (identity, provided_version, mut original_requests) = match module_type {
       rspack_core::ModuleType::ConsumeShared => {
         let Some(consume) = module
           .as_any()
@@ -170,13 +172,7 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
         else {
           continue;
         };
-        (
-          consume.shared_identity(),
-          consume.get_dependency_ids(),
-          consume.get_blocks(),
-          None,
-          Vec::new(),
-        )
+        (consume.shared_identity(), None, Vec::new())
       }
       rspack_core::ModuleType::ProvideShared => {
         let Some(provide) = module
@@ -187,8 +183,6 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
         };
         (
           provide.shared_identity(),
-          provide.get_dependency_ids(),
-          provide.get_blocks(),
           Some(provide.manifest_version().to_string()),
           module_graph
             .get_incoming_connections(id)
@@ -209,29 +203,20 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
       _ => continue,
     };
 
-    let (identity, dependencies, blocks, provided_version, mut original_requests) = share_info;
     if identity.share_key.is_empty() || identity.share_scope.is_empty() {
       continue;
     }
 
-    // Collect target modules from dependencies and async blocks.
-    let mut dependency_ids: Vec<_> = dependencies.copied().collect();
-    for block_id in blocks {
-      if let Some(block) = module_graph.block_by_id(block_id) {
-        dependency_ids.extend(block.get_dependency_ids().copied());
-      }
-    }
     let mut target_modules = Vec::new();
-    for dep_id in dependency_ids {
-      if let Some(target_id) = module_graph.module_identifier_by_dependency_id(&dep_id) {
-        target_modules.push(*target_id);
-        if matches!(module_type, rspack_core::ModuleType::ConsumeShared)
-          && let Some(dependency) = module_graph
-            .dependency_by_id(&dep_id)
-            .as_module_dependency()
-        {
-          original_requests.push((dependency.request().to_string(), true));
-        }
+    for dep_id in shared_dependency_ids(module.as_ref()) {
+      let Some(target_id) = module_graph.module_identifier_by_dependency_id(dep_id) else {
+        continue;
+      };
+      target_modules.push(*target_id);
+      if matches!(module_type, rspack_core::ModuleType::ConsumeShared)
+        && let Some(dependency) = module_graph.dependency_by_id(dep_id).as_module_dependency()
+      {
+        original_requests.push((dependency.request().to_string(), true));
       }
     }
 
@@ -304,13 +289,12 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
   let mut shared = shared_variants
     .iter_mut()
     .filter_map(|(share_key, variants)| {
-      variants.sort_unstable_by(|a, b| {
-        a.layer.cmp(&b.layer).then_with(|| {
-          a.share_scope
-            .identifier_key()
-            .cmp(&b.share_scope.identifier_key())
-        })
-      });
+      variants.sort_by_dyn(&|a, b| a.layer.cmp(&b.layer));
+      for run in variants.chunk_by_mut(|a, b| a.layer == b.layer) {
+        if run.len() > 1 {
+          run.sort_by_cached_key(|variant| variant.share_scope.identifier_key());
+        }
+      }
       let preferred = variants
         .iter()
         .find(|entry| entry.layer.is_none())
@@ -329,7 +313,7 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
       ))
     })
     .collect::<Vec<_>>();
-  shared.sort_unstable_by(|a, b| a.0.cmp(b.0));
+  shared.sort_by_dyn(&|a, b| a.0.cmp(b.0));
 
   let json = serde_json::to_string_pretty(&CollectSharedEntries(&shared))
     .expect("CollectSharedEntryPlugin: failed to serialize share entries");

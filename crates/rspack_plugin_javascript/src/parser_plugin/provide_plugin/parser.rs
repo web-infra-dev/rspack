@@ -77,7 +77,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ProvideParserPlugin {
   ) -> Option<bool> {
     let ast = parser.ast.ast;
     if self.add_provide_dep(for_name, expr.callee(ast).span(ast), parser) {
-      // FIXME: webpack use `walk_expression` here
       parser.walk_arguments(ast.nodes(expr.arguments(ast)));
       return Some(true);
     }

@@ -33,11 +33,7 @@ jobs:
           name: bindings-${{ inputs.target }}
           path: crates/node_binding/
 
-      # The @rspack/browser e2e needs rspack.browser.wasm. The wasi (node)
-      # artifact only ships rspack.wasm32-wasi.wasm, so reuse it under the
-      # browser name — the e2e runs against the wasi build, same as CI. The real
-      # browser variant is built and published by the separate -browser build
-      # job; it is intentionally not e2e-tested here.
+      # Test the WASI build in the browser. Releases build the slim variant separately.
       - name: Provide browser wasm for e2e
         if: ${{ inputs.target == 'wasm32-wasip1-threads' }}
         run: cp -f crates/node_binding/rspack.wasm32-wasi.wasm crates/node_binding/rspack.browser.wasm
@@ -97,6 +93,11 @@ jobs:
         with:
           name: bindings-${{ inputs.target }}
           path: crates/node_binding/
+
+      # test:ci also builds @rspack/browser from the downloaded WASI binding.
+      - name: Provide browser wasm for Node tests
+        if: ${{ inputs.target == 'wasm32-wasip1-threads' }}
+        run: cp -f crates/node_binding/rspack.wasm32-wasi.wasm crates/node_binding/rspack.browser.wasm
 
       - name: Show restored binding
         run: ls -lah crates/node_binding/

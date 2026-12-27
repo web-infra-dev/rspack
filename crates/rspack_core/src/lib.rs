@@ -35,9 +35,9 @@ pub use concatenation_backend::*;
 pub mod diagnostics;
 pub mod incremental;
 pub use dependencies_block::{
-  AsyncDependenciesBlock, AsyncDependenciesBlockIdentifier, AsyncDependenciesBlockIdentifierMap,
-  AsyncDependenciesBlockIdentifierSet, AsyncDependenciesBlockRef, DependenciesBlock,
-  DependenciesBlockData, DependencyIds,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, AsyncDependenciesBlockIdMap,
+  AsyncDependenciesBlockIdSet, AsyncDependenciesBlockIds, AsyncDependenciesBlockIndex,
+  AsyncDependenciesBlockRef, DependenciesBlock, DependenciesBlockData, DependencyIds,
 };
 mod fake_namespace_object;
 pub use fake_namespace_object::*;

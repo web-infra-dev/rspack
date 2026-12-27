@@ -65,6 +65,30 @@ impl RecordingHandler {
     rec.agg_deleted.clear();
   }
 
+  async fn wait_for_raw_sequence(&self, path: &Path, expected: &[RecordedRawKind]) {
+    let label = format!("{expected:?} for {path}");
+    wait_until(
+      || {
+        let rec = self.0.lock().expect("recorder lock poisoned");
+        let mut kinds: Vec<_> = rec
+          .raw_order
+          .iter()
+          .filter(|(p, _)| p == path.as_str())
+          .map(|(_, kind)| *kind)
+          .collect();
+        // Multiple native notifications can describe the same change.
+        kinds.dedup();
+        assert!(
+          expected.starts_with(&kinds),
+          "expected {label}, got {kinds:?}"
+        );
+        kinds == expected
+      },
+      &label,
+    )
+    .await;
+  }
+
   fn snapshot_all(&self) -> RecordedEvents {
     self.0.lock().expect("recorder lock poisoned").clone()
   }
@@ -356,7 +380,10 @@ async fn missing_existing_directory_does_not_watch_nested_files_or_leak_snapshot
 }
 
 #[tokio::test]
-async fn missing_path_swapping_between_dir_and_file_reports_remove_change_and_aggregates_changed() {
+async fn missing_path_type_changes_emit_remove_then_change() {
+  use RecordedRawKind::{Change, Remove};
+
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let tmp = tempfile::tempdir().expect("create tempdir");
   let root = tmp
     .path()
@@ -376,7 +403,7 @@ async fn missing_path_swapping_between_dir_and_file_reports_remove_change_and_ag
   set_aged(&src);
 
   let recorder = RecordingHandler::default();
-  let watcher = new_watcher(150, FsWatcherIgnored::None);
+  let watcher = FsWatcher::new(Default::default(), FsWatcherIgnored::None);
   watcher
     .watch(
       (std::iter::once(intern(&marker)), std::iter::empty()),
@@ -393,52 +420,22 @@ async fn missing_path_swapping_between_dir_and_file_reports_remove_change_and_ag
 
   // 1. Directory -> aged renamed file.
   fs::create_dir(&config_dir_to_file).expect("create config dir");
-  let d2f_str = config_dir_to_file.as_str();
-  wait_until(
-    || {
-      recorder
-        .0
-        .lock()
-        .expect("recorder lock poisoned")
-        .agg_changed
-        .iter()
-        .any(|p| p == d2f_str)
-    },
-    "initial dir creation for missing target",
-  )
-  .await;
-  recorder.clear();
+  recorder
+    .wait_for_raw_sequence(&config_dir_to_file, &[Change])
+    .await;
 
   fs::remove_dir(&config_dir_to_file).expect("remove config dir");
   fs::rename(&staged, &config_dir_to_file).expect("rename aged file into config path");
-  wait_until(
-    || {
-      let rec = recorder.0.lock().expect("recorder lock poisoned");
-      rec.agg_changed.iter().any(|p| p == d2f_str) || rec.agg_deleted.iter().any(|p| p == d2f_str)
-    },
-    "dir->file swap aggregated event",
-  )
-  .await;
-  let snap = recorder.snapshot_all();
-  assert!(
-    snap.agg_changed.iter().any(|p| p == d2f_str) && !snap.agg_deleted.iter().any(|p| p == d2f_str),
-    "dir->file swap must aggregate as changed, got {snap:?}"
-  );
-  let d2f_raw: Vec<RecordedRawKind> = snap
-    .raw_order
-    .iter()
-    .filter(|(p, _)| p == d2f_str)
-    .map(|(_, kind)| *kind)
-    .collect();
-  assert!(
-    d2f_raw.first() == Some(&RecordedRawKind::Remove)
-      && d2f_raw.last() == Some(&RecordedRawKind::Change),
-    "dir->file swap raw events must start with remove and end with change, got {d2f_raw:?}"
-  );
+  recorder
+    .wait_for_raw_sequence(&config_dir_to_file, &[Change, Remove, Change])
+    .await;
   let (files, _) = watcher.collect_time_info_entries();
   assert!(
     matches!(
-      files.iter().find(|(p, _)| p == d2f_str).map(|(_, e)| e),
+      files
+        .iter()
+        .find(|(p, _)| p == config_dir_to_file.as_str())
+        .map(|(_, e)| e),
       Some(TimeInfoEntry::Entry { .. })
     ),
     "dir->file swap snapshot must record file Entry, got {files:?}"
@@ -446,52 +443,22 @@ async fn missing_path_swapping_between_dir_and_file_reports_remove_change_and_ag
 
   // 2. File -> directory.
   fs::write(&config_file_to_dir, "0").expect("create config file");
-  let f2d_str = config_file_to_dir.as_str();
-  wait_until(
-    || {
-      recorder
-        .0
-        .lock()
-        .expect("recorder lock poisoned")
-        .agg_changed
-        .iter()
-        .any(|p| p == f2d_str)
-    },
-    "initial file creation for missing target",
-  )
-  .await;
-  recorder.clear();
+  recorder
+    .wait_for_raw_sequence(&config_file_to_dir, &[Change])
+    .await;
 
   fs::remove_file(&config_file_to_dir).expect("remove config file");
   fs::create_dir(&config_file_to_dir).expect("create config dir");
-  wait_until(
-    || {
-      let rec = recorder.0.lock().expect("recorder lock poisoned");
-      rec.agg_changed.iter().any(|p| p == f2d_str) || rec.agg_deleted.iter().any(|p| p == f2d_str)
-    },
-    "file->dir swap aggregated event",
-  )
-  .await;
-  let snap = recorder.snapshot_all();
-  assert!(
-    snap.agg_changed.iter().any(|p| p == f2d_str) && !snap.agg_deleted.iter().any(|p| p == f2d_str),
-    "file->dir swap must aggregate as changed, got {snap:?}"
-  );
-  let f2d_raw: Vec<RecordedRawKind> = snap
-    .raw_order
-    .iter()
-    .filter(|(p, _)| p == f2d_str)
-    .map(|(_, kind)| *kind)
-    .collect();
-  assert!(
-    f2d_raw.first() == Some(&RecordedRawKind::Remove)
-      && f2d_raw.last() == Some(&RecordedRawKind::Change),
-    "file->dir swap raw events must start with remove and end with change, got {f2d_raw:?}"
-  );
+  recorder
+    .wait_for_raw_sequence(&config_file_to_dir, &[Change, Remove, Change])
+    .await;
   let (files, _) = watcher.collect_time_info_entries();
   assert!(
     matches!(
-      files.iter().find(|(p, _)| p == f2d_str).map(|(_, e)| e),
+      files
+        .iter()
+        .find(|(p, _)| p == config_file_to_dir.as_str())
+        .map(|(_, e)| e),
       Some(TimeInfoEntry::ExistenceOnlyTimeEntry)
     ),
     "file->dir swap snapshot must record ExistenceOnlyTimeEntry, got {files:?}"

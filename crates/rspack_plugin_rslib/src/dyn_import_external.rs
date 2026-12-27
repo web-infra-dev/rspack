@@ -114,6 +114,7 @@ pub fn cutout_star_re_export_externals(
           rspack_core::ExportsOfExportsSpec::UnknownExports => true,
           rspack_core::ExportsOfExportsSpec::NoExports => false,
           rspack_core::ExportsOfExportsSpec::Names(_) => false,
+          rspack_core::ExportsOfExportsSpec::Single { .. } => false,
         }
       });
 
@@ -135,12 +136,9 @@ pub fn cutout_dyn_import_externals(
   let mg = build_module_graph_artifact.get_module_graph();
   let mut connections_to_disable = Vec::new();
   for (_, module) in mg.modules() {
-    let mut blocks = module.get_blocks().to_vec();
-    while let Some(block_id) = blocks.pop() {
-      let Some(block) = mg.block_by_id(&block_id) else {
-        continue;
-      };
-      blocks.extend_from_slice(block.get_blocks());
+    let mut blocks = module.get_blocks().iter().collect::<Vec<_>>();
+    while let Some(block) = blocks.pop() {
+      blocks.extend(block.get_blocks());
       for block_dep in block.get_dependencies() {
         let block_dep_id = block_dep.id();
         if !block_dep.as_any().is::<ImportDependency>() {

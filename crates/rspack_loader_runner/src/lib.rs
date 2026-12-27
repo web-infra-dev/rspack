@@ -21,7 +21,7 @@ pub use loader::{
 pub use metadata::{LoaderCacheMetadata, LoaderMetadata, LoaderMetadataList};
 pub use plugin::LoaderRunnerPlugin;
 pub use rspack_collections::Identifier;
-pub use runner::{LoaderResult, run_loaders};
+pub use runner::{LoaderResult, create_loader_items, run_loaders};
 pub use scheme::{Scheme, get_scheme};
 
 pub const BUILTIN_LOADER_PREFIX: &str = "builtin:";

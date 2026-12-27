@@ -1,12 +1,11 @@
 use std::sync::{Arc, RwLock};
 
 use rspack_core::{
-  AsyncDependenciesBlockIdentifier, ChunkUkey, Compilation,
-  CompilationAdditionalTreeRuntimeRequirements, CompilationDependencyReferencedExports,
-  CompilationOptimizeDependencies, CompilationProcessAssets, DependenciesBlock, Dependency,
-  DependencyId, DependencyType, ExportsInfoArtifact, ModuleGraph, ModuleIdentifier, Plugin,
-  ReferencedExport, RuntimeGlobals, RuntimeModule, RuntimeModuleExt, RuntimeSpec,
-  SideEffectsOptimizeArtifact,
+  ChunkUkey, Compilation, CompilationAdditionalTreeRuntimeRequirements,
+  CompilationDependencyReferencedExports, CompilationOptimizeDependencies,
+  CompilationProcessAssets, Dependency, DependencyId, DependencyType, ExportsInfoArtifact, Module,
+  ModuleGraph, ModuleType, Plugin, ReferencedExport, RuntimeGlobals, RuntimeModule,
+  RuntimeModuleExt, RuntimeSpec, SideEffectsOptimizeArtifact,
   build_module_graph::BuildModuleGraphArtifact,
   module_declared_side_effect_free,
   rspack_sources::{RawStringSource, SourceExt, SourceValue},
@@ -20,10 +19,25 @@ use serde_json::Value;
 
 use super::{
   RequestMatchKey, consume_shared_module::ConsumeSharedModule, find_exact_match, find_prefix_match,
-  provide_shared_module::ProvideSharedModule,
+  provide_shared_module::ProvideSharedModule, shared_dependency_ids,
   shared_used_exports_optimizer_runtime_module::SharedUsedExportsOptimizerRuntimeModule,
 };
 use crate::{ShareScope, SharedIdentity, container::container_entry_module::ContainerEntryModule};
+
+fn shared_identity_from_module(module: &dyn Module) -> Option<SharedIdentity> {
+  match module.module_type() {
+    ModuleType::ConsumeShared => module
+      .downcast_ref::<ConsumeSharedModule>()
+      .map(ConsumeSharedModule::shared_identity),
+    ModuleType::ProvideShared => module
+      .downcast_ref::<ProvideSharedModule>()
+      .map(ProvideSharedModule::shared_identity),
+    ModuleType::ShareContainerShared => module
+      .downcast_ref::<ContainerEntryModule>()?
+      .shared_identity(),
+    _ => None,
+  }
+}
 
 fn shared_identity_from_output(
   share_key: &str,
@@ -239,29 +253,6 @@ impl SharedUsedExportsOptimizerPlugin {
   }
 }
 
-fn collect_processed_modules<'a>(
-  module_graph: &ModuleGraph,
-  module_blocks: &[AsyncDependenciesBlockIdentifier],
-  module_deps: impl IntoIterator<Item = &'a DependencyId>,
-  out: &mut Vec<ModuleIdentifier>,
-) {
-  for dep_id in module_deps {
-    if let Some(target_id) = module_graph.module_identifier_by_dependency_id(dep_id) {
-      out.push(*target_id);
-    }
-  }
-
-  for block_id in module_blocks {
-    if let Some(block) = module_graph.block_by_id(block_id) {
-      for dep_id in block.get_dependency_ids() {
-        if let Some(target_id) = module_graph.module_identifier_by_dependency_id(dep_id) {
-          out.push(*target_id);
-        }
-      }
-    }
-  }
-}
-
 #[plugin_hook(
   CompilationOptimizeDependencies for SharedUsedExportsOptimizerPlugin,
   stage = 1
@@ -274,68 +265,12 @@ async fn optimize_dependencies(
   exports_info_artifact: &mut ExportsInfoArtifact,
   _diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Option<bool>> {
-  let module_ids: Vec<_> = {
-    let module_graph = build_module_graph_artifact.get_module_graph();
-    module_graph.modules_keys().copied().collect()
-  };
+  let module_graph = build_module_graph_artifact.get_module_graph();
   self.apply_custom_exports();
   let mut exports_info_reset = false;
-  for module_id in module_ids {
-    let module_graph = build_module_graph_artifact.get_module_graph();
-    let share_info = {
-      let module = module_graph.module_by_identifier(&module_id);
-      module.and_then(|module| {
-        let module_type = module.module_type();
-        if !matches!(
-          module_type,
-          rspack_core::ModuleType::ConsumeShared
-            | rspack_core::ModuleType::ProvideShared
-            | rspack_core::ModuleType::ShareContainerShared
-        ) {
-          return None;
-        }
-        let mut modules_to_process = Vec::new();
-        let shared_identity = match module_type {
-          rspack_core::ModuleType::ConsumeShared => {
-            let consume_shared_module = module.as_any().downcast_ref::<ConsumeSharedModule>()?;
-            collect_processed_modules(
-              module_graph,
-              consume_shared_module.get_blocks(),
-              consume_shared_module.get_dependency_ids(),
-              &mut modules_to_process,
-            );
-            consume_shared_module.shared_identity()
-          }
-          rspack_core::ModuleType::ProvideShared => {
-            let provide_shared_module = module.as_any().downcast_ref::<ProvideSharedModule>()?;
-            collect_processed_modules(
-              module_graph,
-              provide_shared_module.get_blocks(),
-              provide_shared_module.get_dependency_ids(),
-              &mut modules_to_process,
-            );
-            provide_shared_module.shared_identity()
-          }
-          rspack_core::ModuleType::ShareContainerShared => {
-            let share_container_entry_module =
-              module.as_any().downcast_ref::<ContainerEntryModule>()?;
-            collect_processed_modules(
-              module_graph,
-              share_container_entry_module.get_blocks(),
-              share_container_entry_module.get_dependency_ids(),
-              &mut modules_to_process,
-            );
-            share_container_entry_module.shared_identity()?
-          }
-          _ => return None,
-        };
-        Some((shared_identity, modules_to_process))
-      })
-    };
-
-    let (shared_identity, modules_to_process) = match share_info {
-      Some(result) => result,
-      None => continue,
+  for (_, module) in module_graph.modules() {
+    let Some(shared_identity) = shared_identity_from_module(module.as_ref()) else {
+      continue;
     };
 
     if shared_identity.share_key.is_empty() {
@@ -365,11 +300,14 @@ async fn optimize_dependencies(
     if runtime_reference_exports.is_empty() {
       continue;
     }
-    let Some(real_shared_identifier) = modules_to_process.first().copied() else {
+    let mut modules_to_process = shared_dependency_ids(module.as_ref())
+      .filter_map(|id| module_graph.module_identifier_by_dependency_id(id))
+      .peekable();
+    let Some(&real_shared_identifier) = modules_to_process.peek() else {
       continue;
     };
     let is_side_effect_free = module_graph
-      .module_by_identifier(&real_shared_identifier)
+      .module_by_identifier(real_shared_identifier)
       .and_then(|module| module_declared_side_effect_free(module.as_ref()))
       .unwrap_or(false);
     if !is_side_effect_free {
@@ -385,7 +323,7 @@ async fn optimize_dependencies(
       exports_info_artifact.reset_all_exports_info_used();
       exports_info_reset = true;
     }
-    for module_id in &modules_to_process {
+    for module_id in modules_to_process {
       let exports_info_data = exports_info_artifact.get_exports_info_data_mut(module_id);
 
       for export_name in &runtime_reference_exports {
@@ -396,8 +334,7 @@ async fn optimize_dependencies(
       }
     }
 
-    let exports_info_data =
-      exports_info_artifact.get_exports_info_data_mut(&real_shared_identifier);
+    let exports_info_data = exports_info_artifact.get_exports_info_data_mut(real_shared_identifier);
     let exports_view = exports_info_data.exports();
     let can_update_module_used_stage = !exports_view.is_empty()
       && exports_view.iter().all(|(name, export_info)| {

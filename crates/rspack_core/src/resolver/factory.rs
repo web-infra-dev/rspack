@@ -44,6 +44,14 @@ impl ResolverFactory {
     }
   }
 
+  pub(crate) fn get_loader_resolver(&self) -> Arc<Resolver> {
+    self.get(ResolveOptionsWithDependencyType {
+      resolve_options: None,
+      resolve_to_context: false,
+      dependency_category: DependencyCategory::CommonJS,
+    })
+  }
+
   pub fn get(&self, options: ResolveOptionsWithDependencyType) -> Arc<Resolver> {
     if let Some(r) = self.resolvers.get(&options) {
       return r.clone();

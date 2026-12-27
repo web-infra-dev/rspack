@@ -9,6 +9,7 @@ use rspack_cacheable::{
   with::{AsString, AsStringConverter},
 };
 use rspack_error::Error;
+use rspack_sort::SortExt;
 use swc_core::ecma::ast::Regex as SwcRegex;
 
 use self::algo::Algo;
@@ -95,7 +96,7 @@ impl RspackRegex {
 
   pub fn with_flags(expr: &str, flags: &str) -> Result<Self, Error> {
     let mut chars = flags.chars().collect::<Vec<char>>();
-    chars.sort_unstable();
+    chars.sort_insertion();
     Ok(Self {
       flags: chars.into_iter().collect::<String>(),
       source: expr.to_string(),
@@ -105,7 +106,7 @@ impl RspackRegex {
 
   pub fn new_rust_regex(expr: &str, flags: &str) -> Result<Self, Error> {
     let mut chars = flags.chars().collect::<Vec<char>>();
-    chars.sort_unstable();
+    chars.sort_insertion();
     Ok(Self {
       flags: chars.into_iter().collect::<String>(),
       source: expr.to_string(),

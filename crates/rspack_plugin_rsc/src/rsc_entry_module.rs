@@ -4,12 +4,12 @@ use async_trait::async_trait;
 use cow_utils::CowUtils;
 use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildContext, BuildMeta, BuildMetaExportsType,
-  CodeGenerationResultBuilder, Compilation, Context, DependenciesBlockData, DependencyRange,
-  FactoryMetaStore, ImportPhase, LibIdentOptions, Module, ModuleBuildResultState,
-  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType,
-  NeedBuildContext, ReferencedSpecifier, RuntimeSpec, SourceType, contextify, impl_module_state,
-  module_update_hash,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, BoxDependency, BoxModule, BuildContext,
+  BuildMeta, BuildMetaExportsType, CodeGenerationResultBuilder, Compilation, Context,
+  DependenciesBlockData, DependencyRange, FactoryMetaStore, ImportPhase, LibIdentOptions, Module,
+  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer,
+  ModuleType, NeedBuildContext, ReferencedSpecifier, RuntimeSpec, SourceType, contextify,
+  impl_module_state, module_update_hash,
   rspack_sources::{RawStringSource, SourceExt},
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
@@ -250,7 +250,6 @@ impl Module for RscEntryModule {
             BoxDependency::new(ClientReferenceDependency::new(
               request.clone(),
               Default::default(),
-              self.is_server_side_rendering,
             ))
           }));
         }
@@ -260,7 +259,6 @@ impl Module for RscEntryModule {
             BoxDependency::new(ClientReferenceDependency::new(
               client_module.request.clone(),
               client_module.ids.clone(),
-              self.is_server_side_rendering,
             ))
           }));
         }
@@ -269,11 +267,9 @@ impl Module for RscEntryModule {
           continue;
         }
 
-        let block_modifier = format!("server-entry={server_entry}");
         let block = AsyncDependenciesBlock::new(
-          self.identifier,
+          AsyncDependenciesBlockId::next(self.identifier, &blocks),
           None,
-          Some(&block_modifier),
           block_dependencies,
           Some(server_entry.clone()),
         );
@@ -288,14 +284,12 @@ impl Module for RscEntryModule {
             BoxDependency::new(ClientReferenceDependency::new(
               client_module.request.clone(),
               client_module.ids.clone(),
-              self.is_server_side_rendering,
             ))
           })
           .collect::<Vec<_>>();
 
         let block = AsyncDependenciesBlock::new(
-          self.identifier,
-          None,
+          AsyncDependenciesBlockId::next(self.identifier, &blocks),
           None,
           dependencies,
           Some(format!("{}#root-client", self.name)),
@@ -304,14 +298,10 @@ impl Module for RscEntryModule {
       }
 
       for client_module in &self.client_modules {
-        let dep = ClientReferenceDependency::new(
-          client_module.request.clone(),
-          client_module.ids.clone(),
-          self.is_server_side_rendering,
-        );
+        let dep =
+          ClientReferenceDependency::new(client_module.request.clone(), client_module.ids.clone());
         let block = AsyncDependenciesBlock::new(
-          self.identifier,
-          None,
+          AsyncDependenciesBlockId::next(self.identifier, &blocks),
           None,
           vec![BoxDependency::new(dep)],
           Some(client_module.request.clone()),

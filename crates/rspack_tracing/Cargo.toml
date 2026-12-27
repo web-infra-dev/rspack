@@ -28,6 +28,7 @@ std                     = []
 pin-project-lite   = { workspace = true }
 real-tracing       = { workspace = true }
 rspack_macros      = { workspace = true }
+rspack_sort        = { workspace = true }
 rustc-hash         = { workspace = true, features = ["std"] }
 serde_json         = { workspace = true }
 tracing-subscriber = { workspace = true }

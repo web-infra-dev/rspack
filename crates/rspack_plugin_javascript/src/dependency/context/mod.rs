@@ -141,6 +141,7 @@ fn context_dependency_template_as_require_call(
       source.replace(*start, *end, content.clone(), None);
     }
     source.replace_static(value_range.end, range.end, ")", None);
+    expr.reserve_exact(1);
     expr.push('(');
     source.replace(range.start, value_range.start, expr, None);
     return;

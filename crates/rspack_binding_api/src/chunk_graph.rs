@@ -220,6 +220,9 @@ impl ChunkGraph {
     js_block: &AsyncDependenciesBlock,
   ) -> napi::Result<Option<ChunkGroupWrapper>> {
     self.with_compilation(|compilation| {
+      if !js_block.is_current(compilation) {
+        return Ok(None);
+      }
       Ok(
         compilation
           .build_chunk_graph_artifact

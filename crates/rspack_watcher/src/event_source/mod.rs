@@ -1,14 +1,26 @@
-pub(crate) mod native;
+pub(crate) mod common;
+pub(crate) mod linux;
+pub(crate) mod macos;
+pub(crate) mod poll;
+pub(crate) mod reduce_plan;
+pub(crate) mod watch_plan;
+pub(crate) mod windows;
 
 use std::sync::Arc;
 #[cfg(feature = "testing")]
 use std::sync::Mutex;
 
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub(crate) use linux::LinuxEventSource as NativeEventSource;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::MacosEventSource as NativeEventSource;
 use rspack_paths::InternedPath;
 #[cfg(feature = "testing")]
 use rspack_paths::InternedPathMap;
 #[cfg(feature = "testing")]
 use slotmap::SlotMap;
+#[cfg(target_os = "windows")]
+pub(crate) use windows::WindowsEventSource as NativeEventSource;
 
 #[cfg(feature = "testing")]
 use crate::paths::normalize_dir_path;
@@ -17,7 +29,7 @@ use crate::{
   graph::{DirId, OsWatchId},
 };
 
-/// Raw OS-level notification routed to a specific [`DirId`].
+/// Raw OS-level or poll-level notification routed to a specific [`DirId`].
 #[derive(Debug, Clone)]
 pub(crate) enum OsEvent {
   /// Event for a child entry inside `dir_id`, or `filename: None` when the
@@ -30,6 +42,12 @@ pub(crate) enum OsEvent {
   },
   /// Watch installation failed or directory became unreachable.
   DirError { dir_id: DirId, gone: bool },
+  /// A watched directory or folded ancestor path was removed or renamed on disk
+  /// so any active OS watch rooted at or below it must be reinstalled if kept.
+  PathInvalidated(InternedPath),
+  /// Incremental rescan requested for directories whose OS watch coverage
+  /// transitioned (e.g. folded into or unfolded from a recursive root).
+  RescanDirs(Vec<DirId>),
   /// Event stream restarted or overflowed; active directories should rescan.
   RescanAll,
 }
@@ -37,10 +55,16 @@ pub(crate) enum OsEvent {
 pub(crate) trait WatchEventSource: Send {
   fn acquire(&mut self, dir_id: DirId, dir_path: InternedPath) -> OsWatchId;
   fn release(&mut self, id: OsWatchId);
+  /// Marks `dir_path` as replaced on disk so the next flush re-registers its OS
+  /// watch even when the target path and mode appear unchanged.
+  fn invalidate_watch_path(&mut self, _dir_path: &InternedPath) {}
   #[cfg(feature = "testing")]
   #[allow(dead_code)]
   fn is_covered_by_recursive(&self, id: OsWatchId) -> bool;
   fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>>;
+  fn is_polling(&self) -> bool {
+    false
+  }
   fn on_scan_finished(&mut self, _dir_id: DirId) {}
   fn close(&mut self);
   #[cfg(feature = "testing")]
@@ -57,7 +81,7 @@ pub(crate) trait WatchEventSource: Send {
 pub(crate) struct FakeEventSource {
   entries: SlotMap<OsWatchId, (DirId, InternedPath, InternedPath)>,
   by_path: InternedPathMap<Vec<DirId>>,
-  router: Mutex<native::RouterState>,
+  router: Mutex<common::RouterState>,
   acquire_log: Option<Arc<Mutex<Vec<InternedPath>>>>,
 }
 
@@ -65,7 +89,7 @@ pub(crate) struct FakeEventSource {
 impl WatchEventSource for FakeEventSource {
   fn acquire(&mut self, dir_id: DirId, dir_path: InternedPath) -> OsWatchId {
     let logical = normalize_dir_path(&dir_path);
-    let canonical = native::NativeEventSource::canonical_dir_key(&logical);
+    let canonical = common::canonical_dir_key(&logical);
     let id = self
       .entries
       .insert((dir_id, logical.clone(), canonical.clone()));
@@ -118,7 +142,6 @@ impl WatchEventSource for FakeEventSource {
       .router
       .lock()
       .expect("fake router lock poisoned")
-      .canonical_to_dirs
       .clear();
   }
 
@@ -134,7 +157,7 @@ impl WatchEventSource for FakeEventSource {
 
   #[cfg(feature = "testing")]
   fn route_test_notify(&self, event: notify::Event, sink: &(dyn Fn(OsEvent) + Send + Sync)) {
-    native::route_notify_event(event, &self.router, sink);
+    common::route_notify_event(event, &self.router, sink);
   }
 }
 

@@ -245,12 +245,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
         TokenKind::WhiteSpace => {}
         TokenKind::QuotedString | TokenKind::BadString => {
-          result = self.handle_string(
-            stream.lexer_mut(),
-            token.range.start,
-            token.range.end,
-            token.flags,
-          );
+          result = self.handle_string(stream.lexer_mut(), token.range.start, token.range.end);
         }
         TokenKind::Url => {
           result = self.handle_url(
@@ -259,7 +254,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             token.range.end,
             token.value_range.start,
             token.value_range.end,
-            token.flags,
           );
         }
         TokenKind::Function => {

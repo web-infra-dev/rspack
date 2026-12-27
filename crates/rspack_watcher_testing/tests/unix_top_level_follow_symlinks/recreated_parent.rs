@@ -1,7 +1,6 @@
 use super::*;
 
 #[tokio::test]
-#[ignore = "Milestone 2: follow_symlinks"]
 async fn rewatch_after_replacing_symlink_target_parent() {
   let (_temp, root) = setup_fixture();
   let parent = root.join("external");

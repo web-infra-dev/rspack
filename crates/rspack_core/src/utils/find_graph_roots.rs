@@ -250,6 +250,8 @@ pub fn find_graph_roots<
 
 #[cfg(test)]
 mod tests {
+  use rspack_util::sort::SortExt;
+
   use super::find_graph_roots;
 
   fn collect_roots(
@@ -261,7 +263,7 @@ mod tests {
         add_dependency(*dependency);
       }
     });
-    roots.sort_unstable();
+    roots.sort_insertion();
     roots
   }
 

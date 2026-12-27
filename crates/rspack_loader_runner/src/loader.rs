@@ -3,7 +3,7 @@ use std::{
   fmt::Display,
   ops::Deref,
   sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
   },
 };
@@ -57,21 +57,10 @@ pub struct LoaderItem<Context: Send> {
   loader: Arc<dyn Loader<Context>>,
   /// Loader request
   request: String,
-  /// An absolute path or a virtual path for represent the loader.
-  /// The absolute path is used to represent a loader stayed on the JS side.
-  /// `$` split chain may be used to represent a composed loader chain from the JS side.
-  /// Virtual path with a builtin protocol to represent a loader from the native side. e.g "builtin:".
-  #[allow(dead_code)]
-  path: Utf8PathBuf,
-  /// Query of a loader, starts with `?`
-  #[allow(dead_code)]
-  query: Option<String>,
-  /// Fragment of a loader, starts with `#`.
-  #[allow(dead_code)]
-  fragment: Option<String>,
+  parsed: OnceLock<ResourceParsedData>,
   /// Data shared between pitching and normal
   data: serde_json::Value,
-  r#type: String,
+  r#type: Box<str>,
   metadata: Option<Arc<LoaderMetadata>>,
   execution_kind: LoaderExecutionKind,
   pitch_executed: AtomicBool,
@@ -102,14 +91,18 @@ impl<C: Send> LoaderItem<C> {
     &self.request
   }
 
+  fn parsed(&self) -> &ResourceParsedData {
+    self.parsed.get_or_init(|| parse_resource(&self.request))
+  }
+
   #[inline]
   pub fn path(&self) -> &Utf8Path {
-    &self.path
+    &self.parsed().path
   }
 
   #[inline]
   pub fn query(&self) -> Option<&str> {
-    self.query.as_deref()
+    self.parsed().query.as_deref()
   }
 
   #[inline]
@@ -354,18 +347,11 @@ impl<C: Send> LoaderItem<C> {
   pub(crate) fn new(loader: Arc<dyn Loader<C>>, metadata: Option<Arc<LoaderMetadata>>) -> Self {
     let request = loader.request().into_owned();
     let execution_kind = loader.execution_kind().resolve(metadata.as_deref());
-    let ResourceParsedData {
-      path,
-      query,
-      fragment,
-    } = parse_resource(&request);
-    let r#type = loader.r#type().map_or_default(str::to_owned);
+    let r#type = loader.r#type().unwrap_or_default().into();
     Self {
       loader,
       request,
-      path,
-      query,
-      fragment,
+      parsed: OnceLock::new(),
       data: serde_json::Value::Null,
       r#type,
       metadata,
@@ -453,17 +439,17 @@ pub(crate) mod test {
   fn should_handle_posix_non_len_blank_unicode_correctly() {
     let c1 = Arc::new(PosixNonLenBlankUnicode) as Arc<dyn Loader<()>>;
     let l: LoaderItem<()> = c1.into();
-    assert_eq!(l.path, Utf8PathBuf::from("/a/b/c.js"));
-    assert_eq!(l.query, Some("?{\"c\": \"#foo\"}".into()));
-    assert_eq!(l.fragment, None);
+    assert_eq!(l.path(), Utf8PathBuf::from("/a/b/c.js"));
+    assert_eq!(l.query(), Some("?{\"c\": \"#foo\"}"));
+    assert_eq!(l.parsed().fragment, None);
   }
 
   #[test]
   fn should_handle_win_non_len_blank_unicode_correctly() {
     let c1 = Arc::new(WinNonLenBlankUnicode) as Arc<dyn Loader<()>>;
     let l: LoaderItem<()> = c1.into();
-    assert_eq!(l.path, Utf8PathBuf::from(r#"\a\b\c.js"#));
-    assert_eq!(l.query, Some("?{\"c\": \"#foo\"}".into()));
-    assert_eq!(l.fragment, None);
+    assert_eq!(l.path(), Utf8PathBuf::from(r#"\a\b\c.js"#));
+    assert_eq!(l.query(), Some("?{\"c\": \"#foo\"}"));
+    assert_eq!(l.parsed().fragment, None);
   }
 }
