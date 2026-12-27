@@ -521,7 +521,7 @@ impl CodeGenerationResults {
 #[derive(Debug)]
 pub struct CodeGenerationJob<'a> {
   pub module: ModuleIdentifier,
-  pub hash: RspackHashDigest,
+  pub hash: &'a RspackHashDigest,
   pub runtime: &'a RuntimeSpec,
   pub runtimes: Vec<RuntimeSpec>,
   // Most jobs have no scope. Keep it out of the queue's inline storage.
