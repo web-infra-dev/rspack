@@ -6,7 +6,7 @@ use swc_next_ecma_ast::{
   JsxMemberExpressionObject, JsxMemberExpressionObjectData, PropertyDefinition, PropertyKind,
   StaticBlock, Stmt, StmtData, SubRange, SymbolId, ThisExpression, UnaryOperator, Visit, VisitWith,
 };
-use swc_next_ecma_semantic::{NameResolution, scope::ScopeKind};
+use swc_next_ecma_semantic::scope::ScopeKind;
 
 use super::JavascriptParser;
 use crate::{Atom, visitors::dependency::ParsedJavaScriptAst};
@@ -270,7 +270,7 @@ impl JavascriptParser<'_> {
       return false;
     };
     let reference = semantic.reference(reference);
-    let NameResolution::Resolved(symbol) = reference.resolution() else {
+    let Some(symbol) = reference.symbol else {
       return false;
     };
     // In a `with` body, the name can resolve to a property of the object.
