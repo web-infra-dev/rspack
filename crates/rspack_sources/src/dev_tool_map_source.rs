@@ -63,6 +63,46 @@ impl DevToolMapSource {
     Self(Arc::new(data))
   }
 
+  /// Visit raw JSON and unescaped strings, caching the serialized size on success.
+  /// Call the supplied offset mapper in nondecreasing byte order within each fragment.
+  /// Discard partial matches on None. Backspace, form feed and Unicode escapes
+  /// can introduce hex digits that are absent from the unescaped strings.
+  pub fn try_visit_json_fragments(
+    &self,
+    mut visit: impl FnMut(&str, &mut dyn FnMut(usize) -> usize),
+  ) -> Option<()> {
+    let mut offset = 0;
+    let mut valid = true;
+    self.0.visit_json(|part| {
+      if !valid {
+        return;
+      }
+      match part {
+        Fragment::Raw(s) => {
+          visit(s, &mut |i| offset + i);
+          offset += s.len();
+        }
+        Fragment::String(s) => {
+          offset += 1; // opening quote
+          // Only count escapes between successive offsets, including the tail.
+          let mut last = 0;
+          let mut position = |i| {
+            offset += count_escapes(&s.as_bytes()[last..i], &mut valid);
+            last = i;
+            offset + i
+          };
+          visit(s, &mut position);
+          offset = position(s.len()) + 1; // closing quote
+        }
+      }
+    });
+    if !valid {
+      return None;
+    }
+    let _ = self.0.size.set(offset);
+    Some(())
+  }
+
   pub(crate) fn original_map(&self) -> &SourceMap {
     &self.0.map
   }
@@ -98,7 +138,42 @@ enum Part<'a> {
   SourcesContent(&'a [Option<BytesStr>]),
 }
 
+enum Fragment<'a> {
+  Raw(&'a str),
+  String(&'a str),
+}
+
 impl MapData {
+  fn visit_json<'a>(&'a self, mut visit: impl FnMut(Fragment<'a>)) {
+    use Fragment::{Raw, String};
+
+    fn array<'a>(
+      items: impl Iterator<Item = Option<&'a str>>,
+      visit: &mut impl FnMut(Fragment<'a>),
+    ) {
+      visit(Raw("["));
+      for (i, item) in items.enumerate() {
+        if i != 0 {
+          visit(Raw(","));
+        }
+        match item {
+          Some(s) => visit(String(s)),
+          None => visit(Raw("null")),
+        }
+      }
+      visit(Raw("]"));
+    }
+
+    for part in self.json_parts() {
+      match part {
+        Part::Raw(s) => visit(Raw(s)),
+        Part::String(value) => visit(String(value)),
+        Part::Strings(values) => array(values.iter().map(|s| Some(s.as_str())), &mut visit),
+        Part::SourcesContent(values) => array(values.iter().map(Option::as_deref), &mut visit),
+      }
+    }
+  }
+
   fn json_bytes(self: &Arc<Self>) -> Vec<u8> {
     // RealContentHash may have already counted the exact bytes while scanning.
     let content_bytes = self.map.sources_content_len();
@@ -357,7 +432,7 @@ fn write_sources_content(out: &mut Vec<u8>, data: &Arc<MapData>, bytes: usize) {
 }
 
 fn needs_escape(b: u8) -> bool {
-  b < 32 || b == b'"' || b == b'\\'
+  (b < 32) | (b == b'"') | (b == b'\\')
 }
 
 // Return the high bit of each matching byte, with byte 0 in the lowest lane.
@@ -372,6 +447,29 @@ fn escape_mask(word: u64) -> u64 {
     & !LOW
 }
 
+fn count_escapes(bytes: &[u8], valid: &mut bool) -> usize {
+  // Count at most 64 bytes at a time so both reductions can vectorize.
+  fn count(block: &[u8], valid: &mut bool) -> usize {
+    let mut total = 0u8;
+    let mut special = false;
+    for &b in block {
+      total += u8::from(needs_escape(b));
+      special |= (b < 32) & (b != b'\t') & (b != b'\n') & (b != b'\r');
+    }
+    *valid &= !special;
+    usize::from(total)
+  }
+
+  let (blocks, tail) = bytes.as_chunks::<64>();
+  let full = blocks
+    .iter()
+    .map(|block| count(block, valid))
+    .sum::<usize>();
+  full + count(tail, valid)
+}
+
+// Keep the escape loop out of the per-fragment visitor so the raw path stays small.
+#[inline(never)]
 fn quoted_json<'a>(value: &'a str, on_chunk: &mut dyn FnMut(&'a str)) {
   // Match simd_json's compact spelling while borrowing all unescaped text.
   const CONTROLS: [&str; 32] = [
@@ -439,28 +537,10 @@ impl Source for DevToolMapSource {
   }
 
   fn rope<'a>(&'a self, on_chunk: &mut dyn FnMut(&'a str)) {
-    fn array<'a>(items: impl Iterator<Item = Option<&'a str>>, on_chunk: &mut dyn FnMut(&'a str)) {
-      on_chunk("[");
-      for (i, item) in items.enumerate() {
-        if i != 0 {
-          on_chunk(",");
-        }
-        match item {
-          Some(s) => quoted_json(s, on_chunk),
-          None => on_chunk("null"),
-        }
-      }
-      on_chunk("]");
-    }
-
-    for part in self.0.json_parts() {
-      match part {
-        Part::Raw(s) => on_chunk(s),
-        Part::String(value) => quoted_json(value, on_chunk),
-        Part::Strings(values) => array(values.iter().map(|s| Some(s.as_str())), on_chunk),
-        Part::SourcesContent(values) => array(values.iter().map(Option::as_deref), on_chunk),
-      }
-    }
+    self.0.visit_json(|part| match part {
+      Fragment::Raw(s) => on_chunk(s),
+      Fragment::String(s) => quoted_json(s, on_chunk),
+    });
   }
 
   fn buffer(&self) -> Cow<'_, [u8]> {

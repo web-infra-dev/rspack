@@ -284,14 +284,19 @@ Important implementation details:
   `buffer()` uses that length for preallocation when available, including after an RCH scan.
   Large external maps can serialize independent `sourcesContent` entries in parallel.
   The output must match the serial writer byte for byte because RCH uses its byte offsets.
-  Rope APIs expose borrowed JSON fragments. Hashing and scanning bare maps use the SIMD writer.
+  Rope APIs expose borrowed JSON fragments. Hashing bare maps uses the SIMD writer.
+  For lowercase hex hashes of at least eight bytes, RCH can scan unescaped fields and
+  raw JSON fragments directly. DevToolMapSource shares the rope traversal, maps offsets
+  in increasing order to serialized positions and caches the exact JSON size. Escapes
+  that can introduce hex digits require discarding partial matches and scanning the
+  serialized stream instead.
   Persistent cache stores fields directly, including empty arrays. For external `noSources` maps,
   detach remaining metadata so it cannot keep removed source contents alive.
-- RCH scans the two devtool outputs (also behind ReplaceSource/CachedSource) with the bounded
-  streaming matcher. Unchanged assets keep their source graph. Changed code, comments and map
-  JSON are wrapped in ordinary ReplaceSource; both the hash input without own hashes and the
-  final output are derived from the original scanned source. ReplaceSource uses u32 offsets;
-  edits outside that range retain the flat-string fallback instead of truncating offsets.
+- RCH uses the bounded streaming matcher for other devtool outputs, including edited
+  maps. CachedSource wrappers are transparent. Unchanged assets keep their source graph.
+  RCH wraps changed code, comments and map JSON in ReplaceSource. Both the hash input
+  without own hashes and the final output derive from the original scanned source.
+  ReplaceSource uses u32 offsets. Edits outside that range retain the flat-string fallback.
   Content hashing writes raw strings and buffers directly to the hasher and buffers small writes
   from other sources; bare maps retain SIMD writing.
   Content equality streams one source through `to_writer()` and compares each write against the

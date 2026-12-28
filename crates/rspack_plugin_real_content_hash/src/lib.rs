@@ -367,24 +367,28 @@ impl<'a> AssetData<'a> {
     }
     if inner.as_any().is::<DevToolCodeSource>() || inner.as_any().is::<DevToolMapSource>() {
       let scan_source = edited.unwrap_or(inner);
-      let mut matches = Vec::new();
-      let mut stream = StreamingMatcher::with_match_finder(matcher, |found| {
-        record_hash(found);
-        matches.push(found);
-      });
-      if scan_source.as_any().is::<DevToolMapSource>() {
-        scan_source
-          .to_writer(&mut stream)
-          .expect("scan devtool map");
+      let map = scan_source.as_any().downcast_ref::<DevToolMapSource>();
+      let matches = if let Some(matches) = map.and_then(|map| matcher.scan_map(map)) {
+        matches
       } else {
-        // ReplaceSource applies these byte offsets to rope chunks.
-        scan_source.rope(&mut |chunk| {
-          stream
-            .write_all(chunk.as_bytes())
-            .expect("scan devtool text");
-        });
-      }
-      stream.finish();
+        let mut matches = Vec::new();
+        let mut stream = StreamingMatcher::with_match_finder(matcher, |found| matches.push(found));
+        if map.is_some() {
+          scan_source
+            .to_writer(&mut stream)
+            .expect("scan devtool map");
+        } else {
+          // ReplaceSource applies these byte offsets to rope chunks.
+          scan_source.rope(&mut |chunk| {
+            stream
+              .write_all(chunk.as_bytes())
+              .expect("scan devtool text");
+          });
+        }
+        stream.finish();
+        matches
+      };
+      matches.iter().copied().for_each(record_hash);
       return Self {
         own_hashes,
         referenced_hashes,

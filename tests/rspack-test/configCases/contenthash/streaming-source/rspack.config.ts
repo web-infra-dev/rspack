@@ -11,6 +11,8 @@ const original =
   '"😀\\' +
   String.fromCharCode(...Array.from({ length: 32 }, (_, i) => i)) +
   oldHash;
+// Simple escapes shift both hash offsets in the serialized source map.
+const quoted = '😀"\\\n'.repeat(16) + oldHash + '\r\t' + oldHash;
 const binary = Buffer.concat([Buffer.from([0xff, 0]), Buffer.from(oldHash)]);
 
 function digest(compiler: Compiler, value: string | Buffer) {
@@ -85,6 +87,13 @@ class TestPlugin {
               sourcesContent,
             }),
           );
+          compilation.emitAsset(
+            'quoted.js',
+            new SourceMapSource('0;', 'quoted.js', {
+              ...sourceMap,
+              sourcesContent: [quoted],
+            }),
+          );
           compilation.emitAsset('binary.deadbeef.bin', new RawSource(binary), {
             contenthash: 'deadbeef',
           });
@@ -114,6 +123,15 @@ class TestPlugin {
           expect(binaryAsset.source.buffer()).toEqual(binary);
           if (this.overrideHash) expect(hookCalls).toBe(1);
           if (compiler.options.devtool) {
+            const asset = compilation
+              .getAssets()
+              .find((asset) => asset.name.startsWith('quoted.js.'))!;
+            const size = asset.source.size();
+            const bytes = asset.source.buffer();
+            expect(size).toBe(bytes.length);
+            expect(JSON.parse(bytes.toString()).sourcesContent).toEqual([
+              quoted.replaceAll(oldHash, hash),
+            ]);
             const map = compilation
               .getAssets()
               .find((asset) => asset.name.startsWith('escaped.js.'));

@@ -4,6 +4,7 @@ use aho_corasick::{
   dfa::DFA,
   nfa::{contiguous, noncontiguous},
 };
+use rspack_core::rspack_sources::DevToolMapSource;
 use rspack_util::streaming_matcher::MatchFinder;
 
 use crate::hex_prefix;
@@ -22,6 +23,7 @@ pub(super) struct HashMatcher<'a> {
   engine: Box<Engine>,
   max_len: usize,
   hex_prefix_len: Option<usize>,
+  long_hex_patterns: bool,
   pub(super) has_empty_pattern: bool,
 }
 
@@ -34,14 +36,14 @@ impl<'a> HashMatcher<'a> {
       .build(&patterns)
       .expect("failed to build the content hash matcher");
     let max_len = trie.max_pattern_len();
-    let has_empty_pattern = trie.min_pattern_len() == 0;
-    let hex_prefix_len = (trie.prefilter().is_none()
-      && trie.min_pattern_len() >= 6
+    let min_len = trie.min_pattern_len();
+    let has_empty_pattern = min_len == 0;
+    let hex_patterns = min_len >= 6
       && patterns
         .iter()
-        .all(|p| p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))))
-    .then_some(trie.min_pattern_len());
-
+        .all(|p| p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    let hex_prefix_len = (trie.prefilter().is_none() && hex_patterns).then_some(min_len);
+    let long_hex_patterns = min_len >= 8 && hex_patterns;
     // Keep the original trie if the compact representation exceeds its size limit.
     let bytes: usize = patterns.iter().map(|p| p.len()).sum();
     let engine = if bytes <= DFA_PATTERN_BYTES_CAP
@@ -56,6 +58,7 @@ impl<'a> HashMatcher<'a> {
     Self {
       engine: Box::new(engine),
       hex_prefix_len,
+      long_hex_patterns,
       has_empty_pattern,
       max_len,
       patterns,
@@ -64,6 +67,26 @@ impl<'a> HashMatcher<'a> {
 
   pub(super) fn pattern(&self, found: Match) -> &'a str {
     self.patterns[found.pattern().as_usize()]
+  }
+
+  // A run of eight lowercase hex bytes cannot cross a JSON delimiter or
+  // occur in a source map key. Numeric ignoreList entries are visited as-is.
+  pub(super) fn scan_map(&self, map: &DevToolMapSource) -> Option<Vec<Match>> {
+    if !self.long_hex_patterns {
+      return None;
+    }
+    let mut matches = Vec::new();
+    map.try_visit_json_fragments(|s, position| {
+      if s.len() >= 8 {
+        self.scan_content(s, |m| {
+          matches.push(Match::new(
+            m.pattern(),
+            position(m.start())..position(m.end()),
+          ));
+        });
+      }
+    })?;
+    Some(matches)
   }
 
   pub(super) fn scan_content(&self, text: &str, on_match: impl FnMut(Match)) {
