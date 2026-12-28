@@ -4,8 +4,8 @@ use aho_corasick::{
   dfa::DFA,
   nfa::{contiguous, noncontiguous},
 };
-use rspack_core::rspack_sources::DevToolMapSource;
-use rspack_util::streaming_matcher::MatchFinder;
+use rspack_core::rspack_sources::{DevToolMapSource, MapJsonFragment};
+use rspack_util::streaming_matcher::{MatchFinder, StreamingMatcher};
 
 use crate::hex_prefix;
 
@@ -74,15 +74,28 @@ impl<'a> HashMatcher<'a> {
   pub(super) fn scan_map(&self, map: &DevToolMapSource) -> Option<Vec<Match>> {
     let min_len = self.map_min_len?;
     let mut matches = Vec::new();
-    map.try_visit_json_fragments(|s, position| {
-      if s.len() >= min_len {
-        self.scan_map_field(s.as_bytes(), |m| {
-          // Hex digits never expand during JSON serialization.
-          let start = position(m.start());
-          matches.push(Match::new(m.pattern(), start..start + m.len()));
-        });
+    map.visit_json_fragments(|fragment| match fragment {
+      MapJsonFragment::Direct { text, position } => {
+        if text.len() >= min_len {
+          self.scan_map_field(text.as_bytes(), |m| {
+            // Hex digits never expand during JSON serialization.
+            let start = position(m.start());
+            matches.push(Match::new(m.pattern(), start..start + m.len()));
+          });
+        }
       }
-    })?;
+      MapJsonFragment::Escaped { offset, write } => {
+        // JSON delimiters isolate this field, so all earlier matches remain valid.
+        let mut stream = StreamingMatcher::with_match_finder(self, |m| {
+          matches.push(Match::new(
+            m.pattern(),
+            offset + m.start()..offset + m.end(),
+          ));
+        });
+        write(&mut stream).expect("scan escaped source map field");
+        stream.finish();
+      }
+    });
     Some(matches)
   }
 

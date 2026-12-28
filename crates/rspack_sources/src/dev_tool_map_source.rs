@@ -47,6 +47,20 @@ impl Hash for MapData {
 #[cfg_attr(feature = "allocative", derive(rspack_allocative::Allocative))]
 pub struct DevToolMapSource(Arc<MapData>);
 
+/// One independent search region for lowercase hex hashes of at least eight bytes.
+pub enum MapJsonFragment<'a> {
+  /// Translate match offsets in nondecreasing byte order.
+  Direct {
+    text: &'a str,
+    position: &'a mut dyn FnMut(usize) -> usize,
+  },
+  /// An escape may extend a hex run. Search this string in its serialized form.
+  Escaped {
+    offset: usize,
+    write: &'a dyn Fn(&mut dyn Write) -> io::Result<()>,
+  },
+}
+
 impl DevToolMapSource {
   /// Create a JSON source map asset.
   pub fn new(map: SourceMap) -> Self {
@@ -63,57 +77,69 @@ impl DevToolMapSource {
     Self(Arc::new(data))
   }
 
-  /// Visit raw JSON and unescaped strings, caching the serialized size on success.
-  /// Call the supplied offset mapper in nondecreasing byte order within each fragment.
-  /// This is for lowercase hex patterns of at least eight bytes. Discard partial
-  /// matches on None, when an escape could introduce a new matching run.
-  pub fn try_visit_json_fragments(
-    &self,
-    mut visit: impl FnMut(&str, &mut dyn FnMut(usize) -> usize),
-  ) -> Option<()> {
+  /// Visit JSON fields in output order, caching the exact serialized size.
+  pub fn visit_json_fragments(&self, mut visit: impl FnMut(MapJsonFragment<'_>)) {
+    use MapJsonFragment::{Direct, Escaped};
+
     let mut offset = 0;
-    let mut valid = true;
     self.0.visit_json(|part| {
-      if !valid {
-        return;
-      }
       match part {
         Fragment::Raw(s) => {
-          visit(s, &mut |i| offset + i);
+          visit(Direct {
+            text: s,
+            position: &mut |i| offset + i,
+          });
           offset += s.len();
         }
         Fragment::String(s) => {
-          // Validate before searching. A special escape at the end of a
-          // large field must not force us to search the field twice.
           let bytes = s.as_bytes();
-          let (prefix, extra) = count_escapes(bytes, &mut valid);
-          if !valid {
-            return;
-          }
+          let mut direct = true;
+          let (prefix, extra) = count_escapes(bytes, &mut direct);
           offset += 1; // opening quote
-          if extra == 0 {
-            visit(s, &mut |i| offset + i);
+          if !direct {
+            // The first escape starts with a backslash, so a hex match
+            // cannot cross it. Keep a long clean prefix out of the stream.
+            let split = prefix
+              + bytes[prefix..]
+                .iter()
+                .position(|&b| needs_escape(b))
+                .expect("a control escape requires escaping");
+            let (clean, rest) = s.split_at(split);
+            if !clean.is_empty() {
+              visit(Direct {
+                text: clean,
+                position: &mut |i| offset + i,
+              });
+            }
+            visit(Escaped {
+              offset: offset + split,
+              write: &|mut out| WriterGenerator::new(&mut out).write_string_content(rest),
+            });
+          } else if extra == 0 {
+            visit(Direct {
+              text: s,
+              position: &mut |i| offset + i,
+            });
           } else {
             // No need to revisit the escape-free prefix, even for dense matches.
             let mut last = prefix;
             let mut escaped = 0;
-            visit(s, &mut |i| {
-              if i > last && escaped < extra {
-                escaped += count_escapes(&bytes[last..i], &mut valid).1;
-                last = i;
-              }
-              offset + i + escaped
+            visit(Direct {
+              text: s,
+              position: &mut |i| {
+                if i > last && escaped < extra {
+                  escaped += count_escapes(&bytes[last..i], &mut direct).1;
+                  last = i;
+                }
+                offset + i + escaped
+              },
             });
           }
           offset += s.len() + extra + 1; // closing quote
         }
       }
     });
-    if !valid {
-      return None;
-    }
     let _ = self.0.size.set(offset);
-    Some(())
   }
 
   pub(crate) fn original_map(&self) -> &SourceMap {
@@ -473,7 +499,7 @@ fn needs_escape_in_block(block: &[u8; 64]) -> bool {
 
 // Return the length of the leading escape-free blocks and the total number
 // of extra JSON bytes. Only matches after that prefix need a second count.
-fn count_escapes(bytes: &[u8], valid: &mut bool) -> (usize, usize) {
+fn count_escapes(bytes: &[u8], direct: &mut bool) -> (usize, usize) {
   // Count at most 64 bytes at a time so both reductions can vectorize.
   #[expect(
     clippy::needless_bitwise_bool,
@@ -500,15 +526,12 @@ fn count_escapes(bytes: &[u8], valid: &mut bool) -> (usize, usize) {
     let (n, special) = count(block);
     extra += n;
     if special {
-      extra += control_expansion(&bytes[i * 64..], valid);
-      if !*valid {
-        return (0, 0);
-      }
+      extra += control_expansion(&bytes[i * 64..], direct);
     }
   }
   let (n, special) = count(tail);
   if special {
-    extra += control_expansion(tail, valid);
+    extra += control_expansion(tail, direct);
   }
   (prefix, extra + n)
 }
@@ -517,7 +540,7 @@ fn count_escapes(bytes: &[u8], valid: &mut bool) -> (usize, usize) {
 // at least four more could create a new eight-digit match. Look past the
 // block boundary, but charge the expansion only to this block.
 #[cold]
-fn control_expansion(bytes: &[u8], valid: &mut bool) -> usize {
+fn control_expansion(bytes: &[u8], direct: &mut bool) -> usize {
   let mut extra = 0;
   for (i, &b) in bytes.iter().take(64).enumerate() {
     if b >= 32 || matches!(b, b'\t' | b'\n' | b'\r') {
@@ -527,8 +550,7 @@ fn control_expansion(bytes: &[u8], valid: &mut bool) -> usize {
       .get(i + 1..i + 5)
       .is_some_and(|next| next.iter().all(u8::is_ascii_hexdigit))
     {
-      *valid = false;
-      break;
+      *direct = false;
     }
     // Backspace and form feed use two bytes, other controls use six.
     if !matches!(b, 8 | 12) {

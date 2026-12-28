@@ -291,7 +291,7 @@ Important implementation details:
   does not defeat filtering for the rest of the field. DevToolMapSource validates
   each string before searching, maps increasing offsets to serialized positions
   and caches the exact JSON size. A control escape followed by four hex digits
-  can create a match. Discard partial results and scan the serialized stream then.
+  can create a match. Stream only that field in its serialized form and retain prior matches.
   Persistent cache stores fields directly, including empty arrays. For external `noSources` maps,
   detach remaining metadata so it cannot keep removed source contents alive.
 - RCH uses the bounded streaming matcher for other devtool outputs, including edited

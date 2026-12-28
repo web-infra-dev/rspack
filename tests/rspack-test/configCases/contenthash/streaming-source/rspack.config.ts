@@ -46,7 +46,8 @@ class TestPlugin {
     // escapes to 16 bytes, filling the worker's 2x buffer before the hash.
     const sourcesContent = this.overrideHash
       ? [
-          'x'.repeat(128 * 1024 - 1) + '\u0000abcd',
+          // Keep the direct match immediately before the escape-only match.
+          'x'.repeat(128 * 1024 - 1 - oldHash.length) + oldHash + '\u0000abcd',
           '\u0000\u0000😀'.repeat(24 * 1024) + original,
         ]
       : [original];
