@@ -13,7 +13,7 @@ use crate::{
   utils::{runtime_require_scope_name, runtime_require_scope_requirement},
 };
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct SharedUsedExportsOptimizerRuntimeModule {
   used_exports_json: Option<String>,
@@ -57,10 +57,6 @@ impl SharedUsedExportsOptimizerRuntimeModule {
 
 #[async_trait]
 impl RuntimeModule for SharedUsedExportsOptimizerRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn stage(&self) -> RuntimeModuleStage {
     RuntimeModuleStage::Attach
   }

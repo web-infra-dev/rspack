@@ -22,7 +22,7 @@ static REMOTES_LOADING_RUNTIME_REQUIREMENTS: LazyLock<RuntimeModuleRuntimeRequir
     ..extract_runtime_globals_from_ejs(REMOTES_LOADING_TEMPLATE)
   });
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct RemoteRuntimeModule {
   enhanced: bool,
@@ -36,10 +36,6 @@ impl RemoteRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for RemoteRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     compilation: &Compilation,

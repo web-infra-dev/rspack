@@ -8,7 +8,7 @@ use crate::get_chunk_runtime_requirements;
 static MAKE_DEFERRED_NAMESPACE_OBJECT_TEMPLATE: &str =
   include_str!("runtime/make_deferred_namespace_object.ejs");
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct MakeDeferredNamespaceObjectRuntimeModule {
   chunk_ukey: ChunkUkey,
@@ -22,10 +22,6 @@ impl MakeDeferredNamespaceObjectRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for MakeDeferredNamespaceObjectRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   runtime_module_template!(source = MAKE_DEFERRED_NAMESPACE_OBJECT_TEMPLATE);
 
   async fn generate(
