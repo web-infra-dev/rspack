@@ -87,7 +87,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     content_end: Pos,
   ) -> Option<()> {
     match self.scope {
-      Scope::InBlock => {
+      Scope::InBlock if !self.suppress_prelude_urls => {
         let value = lexer.slice(content_start, content_end)?;
         let magic_comments = Self::magic_comments_before(lexer, start);
         self.dependency_context.push_dependency(Dependency::Url {
@@ -97,7 +97,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           magic_comments,
         });
       }
-      Scope::TopLevel => {}
+      Scope::InBlock | Scope::TopLevel => {}
     }
     Some(())
   }
@@ -110,6 +110,9 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   ) -> Option<()> {
     match self.scope {
       Scope::InBlock => {
+        if self.suppress_prelude_urls {
+          return Some(());
+        }
         if self.balanced.is_empty()
           && let Some(mode_data) = &self.mode_data
           && mode_data.is_property_local_mode()

@@ -587,6 +587,76 @@ fn at_import_outside_rule_boundary_is_ignored() {
     r#"@import "./after-semi.css";"#,
   );
   assert_eq!(dependencies.len(), 2);
+
+  let nested_url_input = indoc! {r#"
+        @media screen {
+            .broken @import url(./missing.css) {
+                background: url(./ok.png);
+            }
+            .broken2 @import url("./missing2.css") {
+                background: url("./ok2.png");
+            }
+            .outer {
+                div @import url(./missing3.css) {
+                    background: url(./ok3.png);
+                }
+            }
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(nested_url_input, Mode::Css);
+  assert!(warnings.is_empty());
+  assert_url_dependency(
+    nested_url_input,
+    &dependencies[0],
+    "./ok.png",
+    UrlRangeKind::Function,
+    "url(./ok.png)",
+  );
+  assert_url_dependency(
+    nested_url_input,
+    &dependencies[1],
+    "./ok2.png",
+    UrlRangeKind::String,
+    r#""./ok2.png""#,
+  );
+  assert_url_dependency(
+    nested_url_input,
+    &dependencies[2],
+    "./ok3.png",
+    UrlRangeKind::Function,
+    "url(./ok3.png)",
+  );
+  assert_eq!(dependencies.len(), 3);
+
+  let cdo_cdc_input = indoc! {r#"
+        <!--
+        @import "./cdo.css";
+        -->
+        @import "./cdc.css";
+    "#};
+  for mode in [Mode::Css, Mode::Pure] {
+    let (dependencies, warnings) = collect_dependencies(cdo_cdc_input, mode);
+    assert!(warnings.is_empty());
+    assert_import_dependency(
+      cdo_cdc_input,
+      import_dependency(&dependencies, 0),
+      "./cdo.css",
+      None,
+      None,
+      None,
+      r#"@import "./cdo.css";"#,
+    );
+    assert_import_dependency(
+      cdo_cdc_input,
+      import_dependency(&dependencies, 1),
+      "./cdc.css",
+      None,
+      None,
+      None,
+      r#"@import "./cdc.css";"#,
+    );
+    assert_eq!(dependencies.len(), 2);
+  }
 }
 
 #[test]

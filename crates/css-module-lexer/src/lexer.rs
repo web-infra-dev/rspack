@@ -135,6 +135,8 @@ pub enum TokenKind {
   PrefixMatch,
   SuffixMatch,
   SubstringMatch,
+  Cdo,
+  Cdc,
 }
 
 impl TokenKind {
@@ -1213,6 +1215,14 @@ impl<'s> Lexer<'s> {
       C_HYPHEN_MINUS => {
         if self.starts_number_at(start) {
           self.scan_numeric(start)
+        } else if self.value[start..].starts_with(b"-->") {
+          (
+            TokenKind::Cdc,
+            start + 3,
+            start,
+            start + 3,
+            TokenFlags::ascii(),
+          )
         } else if self.starts_ident_at(start) {
           self.scan_ident_like(start)
         } else {
@@ -1280,6 +1290,13 @@ impl<'s> Lexer<'s> {
         }
       }
       b'0'..=b'9' => self.scan_numeric(start),
+      b'<' if self.value[start..].starts_with(b"<!--") => (
+        TokenKind::Cdo,
+        start + 4,
+        start,
+        start + 4,
+        TokenFlags::ascii(),
+      ),
       b'$' if self.value[start..].starts_with(b"$=") => (
         TokenKind::SuffixMatch,
         start + 2,

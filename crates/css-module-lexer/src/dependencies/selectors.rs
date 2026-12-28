@@ -181,6 +181,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       );
       return Some(());
     }
+    self.suppress_prelude_urls = false;
     match self.scope {
       Scope::TopLevel => {
         self.allow_import_at_rule = false;
@@ -274,6 +275,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     _: Pos,
     end: Pos,
   ) -> Option<()> {
+    self.suppress_prelude_urls = false;
     if let Some(mode_data) = &mut self.mode_data
       && mode_data.pure_block_depth > 0
     {

@@ -65,6 +65,28 @@ fn streaming_tokenizer_reports_eof_tokens_after_unterminated_inputs() {
 }
 
 #[test]
+fn streaming_tokenizer_recognizes_cdo_and_cdc_tokens() {
+  let input = "<!-- --> --foo <";
+  let mut lexer = Lexer::new(input);
+  let cdo = lexer.next_token();
+  assert_eq!(cdo.kind, TokenKind::Cdo);
+  assert_eq!(token_text(input, cdo), "<!--");
+  assert_eq!(lexer.next_token().kind, TokenKind::WhiteSpace);
+  let cdc = lexer.next_token();
+  assert_eq!(cdc.kind, TokenKind::Cdc);
+  assert_eq!(token_text(input, cdc), "-->");
+  assert_eq!(lexer.next_token().kind, TokenKind::WhiteSpace);
+  let ident = lexer.next_token();
+  assert_eq!(ident.kind, TokenKind::Ident);
+  assert_eq!(token_text(input, ident), "--foo");
+  assert_eq!(lexer.next_token().kind, TokenKind::WhiteSpace);
+  let delim = lexer.next_token();
+  assert_eq!(delim.kind, TokenKind::Delim);
+  assert_eq!(token_text(input, delim), "<");
+  assert_eq!(lexer.next_token().kind, TokenKind::Eof);
+}
+
+#[test]
 fn streaming_tokenizer_does_not_treat_string_comments_as_trivia() {
   let input = r#""/* not a comment */""#;
   let mut lexer = Lexer::new(input);

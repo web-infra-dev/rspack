@@ -1077,6 +1077,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           ScanContext::TopLevel | ScanContext::BlockItem
         ))
     {
+      self.suppress_prelude_urls = true;
       return Some(());
     }
     if kind == AtRuleKind::Namespace {
