@@ -384,6 +384,182 @@ fn not_preceded_at_import() {
 }
 
 #[test]
+fn at_import_inside_parens_or_brackets_is_not_an_at_rule() {
+  let input = indoc! {r#"
+        .a:is(@import "./missing.css") { color: red; }
+        @media (@import "./missing2.css") {
+            .b { color: blue; }
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_class_dependency(input, &dependencies[0], ".a", false);
+  assert_local_class_dependency(input, &dependencies[1], ".b", false);
+  assert_eq!(dependencies.len(), 2);
+}
+
+#[test]
+fn not_preceded_at_import_with_semicolon_in_balanced_function() {
+  let input = indoc! {r#"
+        .a {
+            @import "./ignored.css" supports(f(; url(./missing.png)));
+            background: url(./ok.png);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert_eq!(warnings.len(), 1);
+  assert_warning(input, &warnings[0], "@import");
+  assert_url_dependency(
+    input,
+    &dependencies[0],
+    "./ok.png",
+    UrlRangeKind::Function,
+    "url(./ok.png)",
+  );
+  assert_eq!(dependencies.len(), 1);
+}
+
+#[test]
+fn not_preceded_at_import_with_brace_in_balanced_function() {
+  let input = indoc! {r#"
+        .a {
+            @import "./ignored.css" supports(f({} url(./missing.png)));
+            background: url(./ok.png);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert_eq!(warnings.len(), 1);
+  assert_warning(input, &warnings[0], "@import");
+  assert_url_dependency(
+    input,
+    &dependencies[0],
+    "./ok.png",
+    UrlRangeKind::Function,
+    "url(./ok.png)",
+  );
+  assert_eq!(dependencies.len(), 1);
+}
+
+#[test]
+fn not_preceded_at_import_with_nested_at_rules_in_block() {
+  let input = indoc! {r#"
+        .a {
+            @import "./ignored.css" @keyframes foo {};
+            @import "./ignored.css" @namespace bar url("http://example.com");
+            @import "./ignored.css" @scope (.b) {};
+            @import "./ignored.css" @charset "utf-8";
+            background: url(./ok.png);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert_eq!(warnings.len(), 4);
+  for warning in &warnings {
+    assert_warning(input, warning, "@import");
+  }
+  assert_local_class_dependency(input, &dependencies[0], ".a", false);
+  assert_url_dependency(
+    input,
+    &dependencies[1],
+    "./ok.png",
+    UrlRangeKind::Function,
+    "url(./ok.png)",
+  );
+  assert_eq!(dependencies.len(), 2);
+}
+
+#[test]
+fn not_preceded_at_import_without_semicolon_before_closing_brace() {
+  let input = indoc! {r#"
+        @media print {
+            .a { color: red; }
+            @import "./ignored.css"
+        }
+        .b { background: url(./ok.png); }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert_eq!(warnings.len(), 1);
+  assert_warning(input, &warnings[0], "@import");
+  assert_local_class_dependency(input, &dependencies[0], ".a", false);
+  assert_local_class_dependency(input, &dependencies[1], ".b", false);
+  assert_url_dependency(
+    input,
+    &dependencies[2],
+    "./ok.png",
+    UrlRangeKind::Function,
+    "url(./ok.png)",
+  );
+  assert_eq!(dependencies.len(), 3);
+}
+
+#[test]
+fn not_preceded_at_import_with_stray_closing_brace_at_top_level() {
+  let input = indoc! {r#"
+        .before {}
+        @import "./ignored.css" }
+        .discarded { background: url(./missing.png); }
+        .kept { background: url(./ok.png); }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert_eq!(warnings.len(), 1);
+  assert_warning(input, &warnings[0], "@import");
+  assert_url_dependency(
+    input,
+    &dependencies[0],
+    "./ok.png",
+    UrlRangeKind::Function,
+    "url(./ok.png)",
+  );
+  assert_eq!(dependencies.len(), 1);
+}
+
+#[test]
+fn not_preceded_at_import_after_nameless_at_rule_in_grouping_at_rule() {
+  let input = indoc! {r#"
+        @media print {
+            @keyframes {}
+            @property {}
+            @counter-style {}
+            @import "./ignored.css"
+        }
+        .kept { background: url(./ok.png); }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert_eq!(warnings.len(), 4);
+  assert_warning(input, &warnings[3], "@import");
+  assert_local_class_dependency(input, &dependencies[0], ".kept", false);
+  assert_url_dependency(
+    input,
+    &dependencies[1],
+    "./ok.png",
+    UrlRangeKind::Function,
+    "url(./ok.png)",
+  );
+  assert_eq!(dependencies.len(), 2);
+}
+
+#[test]
+fn malformed_charset_skips_trailing_tokens_without_leaking_at_rules() {
+  let input = indoc! {r#"
+        @charset "utf-8" @import "./missing.css";
+        @charset "utf-8" foo @import "./missing2.css";
+        @charset @import "./missing3.css";
+        @import "./after.css";
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert!(warnings.is_empty());
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./after.css",
+    None,
+    None,
+    None,
+    r#"@import "./after.css";"#,
+  );
+  assert_eq!(dependencies.len(), 1);
+}
+
+#[test]
 fn url_string() {
   let input = indoc! {r#"
         body {

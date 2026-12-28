@@ -16,8 +16,6 @@ pub(super) enum Scope<'s> {
   TopLevel,
   InBlock,
   InAtImport(ImportData<'s>),
-  AtImportInvalid,
-  AtNamespaceInvalid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

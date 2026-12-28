@@ -189,10 +189,10 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     start: Pos,
     end: Pos,
   ) -> Option<()> {
-    if matches!(self.scope, Scope::InBlock)
-      && (self.selector_square_depth != 0
-        || self.balanced.last_component().is_some()
-        || matches!(
+    if self.selector_square_depth != 0
+      || self.balanced.last_component().is_some()
+      || (matches!(self.scope, Scope::InBlock)
+        && matches!(
           self.scan_context,
           ScanContext::GenericValue | ScanContext::SpecialValue(_)
         ))
@@ -206,6 +206,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     match self.scope {
       Scope::TopLevel => {
         self.allow_import_at_rule = false;
+        self.structural_block_depth += 1;
         self.scope = Scope::InBlock;
         if self.mode_data.is_none()
           || matches!(&self.mode_data, Some(mode_data) if !matches!(mode_data.composes_local_classes.is_single, SingleLocalClass::AtKeyword))
@@ -214,6 +215,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
       }
       Scope::InBlock => {
+        self.structural_block_depth += 1;
         let is_at_rule_block = matches!(
             &self.mode_data,
             Some(mode_data)
@@ -301,6 +303,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       mode_data.pure_block_depth -= 1;
       mode_data.pure_selector = PureSelectorState::Global(end);
     }
+    self.structural_block_depth = self.structural_block_depth.saturating_sub(1);
     if matches!(self.scope, Scope::InBlock) {
       self.finish_property_value(stream.lexer_mut(), end)?;
       if self.block_nesting_level > 0 {
@@ -320,6 +323,9 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       } else {
         self.set_scan_context(stream, ScanContext::BlockItem);
       }
+    } else if matches!(self.scope, Scope::TopLevel) {
+      self.set_scan_context(stream, ScanContext::TopLevel);
+      self.is_next_rule_prelude = true;
     }
     Some(())
   }

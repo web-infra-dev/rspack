@@ -12,6 +12,7 @@ use crate::{
   },
   dependency_types::{Dependency, LocalIdentKind, Range, Warning, WarningKind},
   lexer::{Token, TokenFlags, TokenKind, TokenStream},
+  parser::ComponentValues,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -183,21 +184,40 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(media)
   }
 
-  fn lex_charset_at_rule(&mut self, stream: &mut TokenStream<'_, 's>, start: Pos) -> Option<()> {
-    let string = stream.next_parser_token().token;
-    if string.kind != TokenKind::QuotedString {
-      return Some(());
+  /// Consume the next parser token unless it is a structural delimiter (`{`, `}`, `;`, `Eof`),
+  /// which must remain in the stream for the main loop to track block depth and recovery.
+  fn next_non_structural_token(stream: &mut TokenStream<'_, 's>) -> Token {
+    let token = stream.peek_significant_skipping_comments(true).token;
+    if !matches!(
+      token.kind,
+      TokenKind::LeftCurlyBracket
+        | TokenKind::RightCurlyBracket
+        | TokenKind::Semicolon
+        | TokenKind::Eof
+    ) {
+      stream.next_parser_token();
     }
+    token
+  }
 
-    let next = stream.next_parser_token().token;
-    if next.kind == TokenKind::Semicolon {
-      self
-        .dependency_context
-        .push_dependency(Dependency::Charset {
-          value: stream.slice(string.value_range.start, string.value_range.end)?,
-          range: Range::new(start, next.range.end),
-        });
+  fn lex_charset_at_rule(&mut self, stream: &mut TokenStream<'_, 's>, start: Pos) -> Option<()> {
+    let string = stream.peek_significant_skipping_comments(true).token;
+    if string.kind != TokenKind::QuotedString {
+      return Self::skip_at_rule(stream, self.structural_block_depth > 0);
     }
+    stream.next_parser_token();
+
+    let next = stream.peek_significant_skipping_comments(true).token;
+    if next.kind != TokenKind::Semicolon {
+      return Self::skip_at_rule(stream, self.structural_block_depth > 0);
+    }
+    stream.next_parser_token();
+    self
+      .dependency_context
+      .push_dependency(Dependency::Charset {
+        value: stream.slice(string.value_range.start, string.value_range.end)?,
+        range: Range::new(start, next.range.end),
+      });
     Some(())
   }
 
@@ -225,7 +245,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     pure_global_message: &'static str,
     expected_pseudo_message: &'static str,
   ) -> Option<AtRuleModeWrapper> {
-    let first = stream.next_parser_token().token;
+    let first = Self::next_non_structural_token(stream);
     if first.kind != TokenKind::Colon {
       return Some(AtRuleModeWrapper::Name {
         token: first,
@@ -233,7 +253,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       });
     }
     let pseudo_start = first.range.start;
-    let pseudo_name = stream.next_parser_token().token;
+    let pseudo_name = Self::next_non_structural_token(stream);
     let pseudo_end = if matches!(pseudo_name.kind, TokenKind::Ident | TokenKind::Function) {
       pseudo_name.range.end
     } else {
@@ -273,7 +293,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       return Some(AtRuleModeWrapper::Invalid);
     }
     Some(AtRuleModeWrapper::Name {
-      token: stream.next_parser_token().token,
+      token: Self::next_non_structural_token(stream),
       is_function,
     })
   }
@@ -420,7 +440,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   }
 
   fn lex_local_counter_style_decl(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
-    let name_token = stream.next_parser_token().token;
+    let name_token = Self::next_non_structural_token(stream);
     let start = name_token.range.start;
     if name_token.kind != TokenKind::Ident {
       self.warn_unexpected(
@@ -543,6 +563,60 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(())
   }
 
+  /// Consume an ignored at-rule prelude and optional `{ ... }` block per CSS Syntax Level 3.
+  /// Only leaves an outer closing `}` in the stream when inside an enclosing CSS block;
+  /// at stylesheet top level a stray `}` remains part of the prelude.
+  fn skip_at_rule(stream: &mut TokenStream<'_, 's>, in_block: bool) -> Option<()> {
+    let mut components = ComponentValues::default();
+    loop {
+      let kind = stream.peek(false).token.kind;
+      match kind {
+        TokenKind::Eof => return None,
+        TokenKind::Semicolon if !components.is_nested() => {
+          stream.next(false);
+          return Some(());
+        }
+        TokenKind::RightCurlyBracket if in_block && !components.is_nested() => {
+          return Some(());
+        }
+        TokenKind::LeftCurlyBracket if !components.is_nested() => {
+          stream.next(false);
+          return Self::skip_curly_block(stream);
+        }
+        _ => {
+          stream.next(false);
+          components.consume(kind);
+        }
+      }
+    }
+  }
+
+  /// Consume the remainder of a `{ ... }` block after its opening `{` has been consumed.
+  pub(super) fn skip_curly_block(stream: &mut TokenStream<'_, 's>) -> Option<()> {
+    let mut components = ComponentValues::default();
+    components.consume(TokenKind::LeftCurlyBracket);
+    while components.is_nested() {
+      match stream.next(false).token.kind {
+        TokenKind::Eof => return None,
+        kind => components.consume(kind),
+      }
+    }
+    Some(())
+  }
+
+  fn restore_scan_context_for_scope(&mut self, stream: &mut TokenStream<'_, 's>) {
+    match self.scope {
+      Scope::TopLevel => {
+        self.set_scan_context(stream, ScanContext::TopLevel);
+        self.is_next_rule_prelude = true;
+      }
+      Scope::InBlock => {
+        self.set_scan_context(stream, ScanContext::BlockItem);
+      }
+      Scope::InAtImport(_) => {}
+    }
+  }
+
   pub(super) fn handle_at_keyword(
     &mut self,
     stream: &mut TokenStream<'_, 's>,
@@ -552,27 +626,38 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   ) -> Option<()> {
     let name = stream.slice_trusted(start, end);
     let kind = Self::classify_at_rule(name, flags);
-    self.set_scan_context(stream, ScanContext::AtRule(kind));
+    if matches!(kind, AtRuleKind::Import | AtRuleKind::Namespace)
+      && (self.selector_square_depth != 0 || self.balanced.last_component().is_some())
+    {
+      return Some(());
+    }
     if kind == AtRuleKind::Namespace {
-      self.scope = Scope::AtNamespaceInvalid;
       self.handle_warning.handle_warning(Warning {
         range: Range::new(start, end),
         kind: WarningKind::NamespaceNotSupportedInBundledCss,
       });
-    } else if kind == AtRuleKind::Import {
+      Self::skip_at_rule(stream, self.structural_block_depth > 0)?;
+      self.restore_scan_context_for_scope(stream);
+      return Some(());
+    }
+    if kind == AtRuleKind::Import {
       if !self.allow_import_at_rule {
-        self.scope = Scope::AtImportInvalid;
         self.handle_warning.handle_warning(Warning {
           range: Range::new(start, end),
           kind: WarningKind::NotPrecededAtImport,
         });
+        Self::skip_at_rule(stream, self.structural_block_depth > 0)?;
+        self.restore_scan_context_for_scope(stream);
         return Some(());
       }
+      self.set_scan_context(stream, ScanContext::AtRule(kind));
       self.scope = Scope::InAtImport(ImportData::new(start));
-    } else if kind == AtRuleKind::Charset {
+      return Some(());
+    }
+    self.set_scan_context(stream, ScanContext::AtRule(kind));
+    if kind == AtRuleKind::Charset {
       self.lex_charset_at_rule(stream, start)?;
-      self.set_scan_context(stream, ScanContext::TopLevel);
-      self.is_next_rule_prelude = true;
+      self.restore_scan_context_for_scope(stream);
     } else if self.mode_data.is_some() {
       let mut can_contain_rules = true;
       if kind == AtRuleKind::Value {
