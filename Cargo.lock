@@ -4502,6 +4502,7 @@ dependencies = [
  "rspack_error",
  "rspack_fs",
  "rspack_hash",
+ "rspack_intern",
  "rspack_paths",
  "rspack_regex",
  "rspack_resolver",
