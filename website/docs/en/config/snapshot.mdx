@@ -1,5 +1,5 @@
 ---
-description: 'Configure which files Rspack skips and which dependencies it checks by package name and version when validating snapshots.'
+description: 'Configure how Rspack detects changes to dependencies using path rules, timestamps, and content hashes.'
 ---
 
 import { ApiMeta } from '@components/ApiMeta';
@@ -9,9 +9,8 @@ import { ApiMeta } from '@components/ApiMeta';
 <ApiMeta addedVersion="2.4.0" />
 
 - **Type:** `SnapshotOptions`
-- **Default:** `{ immutablePaths: [], managedPaths: [/[\\/]node_modules[\\/][^.]/], unmanagedPaths: [] }`
 
-The top-level `snapshot` option controls how Rspack detects file changes in different paths.
+The top-level `snapshot` option controls how Rspack detects changes to files and directories. [Path rules](#path-rules) specify which files Rspack skips and which packages it checks by name and version. For other files and directories, [snapshot strategies](#snapshot-strategies) determine whether Rspack checks timestamps, content hashes, or both.
 
 Rspack commonly uses snapshots to validate the [persistent cache](/config/cache#persistent-cache). Before reusing cached results, Rspack checks whether dependencies have changed since it took the snapshot.
 
@@ -28,7 +27,9 @@ export default {
 };
 ```
 
-## snapshot.immutablePaths
+## Path rules
+
+### snapshot.immutablePaths
 
 - **Type:** `(RegExp | string)[]`
 - **Default:** `[]`
@@ -47,7 +48,7 @@ export default {
 };
 ```
 
-## snapshot.managedPaths
+### snapshot.managedPaths
 
 - **Type:** `(RegExp | string)[]`
 - **Default:** `[/[\\/]node_modules[\\/][^.]/]`
@@ -66,7 +67,7 @@ export default {
 };
 ```
 
-## snapshot.unmanagedPaths
+### snapshot.unmanagedPaths
 
 - **Type:** `(RegExp | string)[]`
 - **Default:** `[]`
@@ -82,3 +83,51 @@ export default {
   },
 };
 ```
+
+## Snapshot strategies
+
+Rspack sets a default snapshot strategy for each type of dependency. Most projects can keep these defaults.
+
+To customize a strategy, pass a `SnapshotStrategyOptions` object. Its two optional boolean fields, `timestamp` and `hash`, default to `false` if omitted.
+
+| Strategy                          | How Rspack validates the snapshot                                                                 |
+| --------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `{ timestamp: true }`             | Rspack compares timestamps only.                                                                  |
+| `{ timestamp: true, hash: true }` | Rspack checks timestamps first. If they differ or are unreliable, Rspack compares content hashes. |
+| `{ hash: true }`                  | Rspack compares content hashes only.                                                              |
+
+If you pass an empty object `{}` or set both fields to `false`, Rspack still checks timestamps.
+
+If local development and CI share a configuration, you can enable both `timestamp` and `hash`. A fresh checkout in CI may change file timestamps. Rspack still treats a file as unchanged if its content hash matches. Computing hashes adds work to the initial build.
+
+### snapshot.module
+
+- **Default:** `{ timestamp: true, hash: true }` in `production` mode, `{ timestamp: true }` in `development` and `none` modes
+
+Rspack checks the module's source file for changes to decide whether to rebuild the module.
+
+Suppose `src/index.js` contains `import { add } from './math.js'`. When you edit the `add` function, Rspack rebuilds `src/math.js`.
+
+### snapshot.contextModule
+
+- **Default:** `{ timestamp: true }`
+
+When validating a directory snapshot, Rspack compares timestamps or content hashes for existing files. Adding or removing a file also invalidates the snapshot.
+
+For the [dynamic import](/api/runtime-api/module-methods#dynamic-import) ``import(`./locales/${lang}.json`)``, Rspack takes a snapshot of `./locales`. By default, Rspack checks the timestamp of `en.json` to detect edits to its translations. If you add `fr.json`, Rspack includes it in the next build.
+
+### snapshot.resolve
+
+- **Default:** `{ timestamp: true, hash: true }` in `production` mode, `{ timestamp: true }` in `development` and `none` modes
+
+Rspack checks files such as `package.json` for changes to decide whether to resolve an import again.
+
+For example, the `main` field in `./lib/package.json` determines which file `import './lib'` loads. If you change `main` from `a.js` to `b.js`, the same import loads `./lib/b.js`.
+
+### snapshot.buildDependencies
+
+- **Default:** `{ timestamp: true, hash: true }`
+
+[`cache.buildDependencies`](/config/cache#builddependencies) specifies which files and directories to track, and `snapshot.buildDependencies` controls how Rspack checks them for changes.
+
+When you enable persistent caching, Rspack CLI tracks `rspack.config.mjs` and its dependencies. For example, if `rspack.config.mjs` imports plugin settings from `./plugins.mjs`, editing `plugins.mjs` alone invalidates the persistent cache.
