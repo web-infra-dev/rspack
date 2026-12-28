@@ -40,6 +40,7 @@ pub type BuildDependency = (
 pub struct DependencyExtraMeta {
   pub ids: Vec<Atom>,
   pub explanation: Option<&'static str>,
+  pub source_orders: Vec<i32>,
 }
 
 // Only redirected dependencies need metadata. Store one-based indices so empty

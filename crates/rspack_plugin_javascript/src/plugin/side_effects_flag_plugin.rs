@@ -9,14 +9,15 @@ use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   AsyncModulesArtifact, BoxModule, Compilation, CompilationFinishModules,
   CompilationOptimizeDependencies, ConnectionState, DependencyExtraMeta, DependencyId,
-  ExportProvided, ExportsInfoArtifact, FactoryMeta, GetTargetResult, Logger, Module,
-  ModuleFactoryCreateData, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
+  ExportProvided, ExportsInfoArtifact, FactoryMeta, GetTargetWithSourceOrdersResult, Logger,
+  Module, ModuleFactoryCreateData, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
   NormalModuleFactoryModule, NormalModuleFactoryModuleData, OptimizationBailoutItem, Plugin,
   ResolvedExportInfoTarget, SideEffectsDoOptimize, SideEffectsDoOptimizeMoveTarget,
   SideEffectsOptimizeArtifact, SideEffectsState, SideEffectsStateArtifact,
   build_module_graph::BuildModuleGraphArtifact,
-  can_move_target, get_target,
+  can_move_target_with_source_orders, get_target_with_source_orders,
   incremental::{self, IncrementalPasses, Mutation},
+  push_dependency_source_orders,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_fs::FsResultToIoResultExt;
@@ -533,13 +534,19 @@ fn do_optimize_connection(
     ids,
     target_module,
     need_move_target,
+    source_orders,
   } = do_optimize;
+  let mut merged_source_orders = module_graph
+    .get_dep_meta_if_existing(&dependency)
+    .map_or_default(|meta| meta.source_orders.clone());
+  merged_source_orders.extend_from_slice(&source_orders);
   module_graph.do_update_module(&dependency, &target_module);
   module_graph.set_dependency_extra_meta(
     dependency,
     DependencyExtraMeta {
       ids,
       explanation: Some("(skipped side-effect-free modules)"),
+      source_orders: merged_source_orders,
     },
   );
   if let Some(SideEffectsDoOptimizeMoveTarget {
@@ -583,10 +590,17 @@ fn can_optimize_connection(
     // so they follow the connection once it is updated and need no move.
     let mut target_module = *connection.module_identifier();
     let mut hops = 0;
+    let mut source_orders = Vec::new();
     while let Some(next) = star_passthrough_targets.get(&target_module) {
       if hops == star_passthrough_targets.len() {
         return None;
       }
+      let star_dep_id = module_graph
+        .module_by_identifier(&target_module)
+        .expect("should have star passthrough module")
+        .build_info()
+        .all_star_exports[0];
+      push_dependency_source_orders(module_graph, &star_dep_id, &mut source_orders);
       target_module = *next;
       hops += 1;
     }
@@ -597,6 +611,7 @@ fn can_optimize_connection(
       ids: dep.get_ids(module_graph).to_vec(),
       target_module,
       need_move_target: None,
+      source_orders,
     });
   }
 
@@ -609,7 +624,7 @@ fn can_optimize_connection(
     let resolve_filter = |target: &ResolvedExportInfoTarget| {
       side_effects_state_map[&target.module] == ConnectionState::Active(false)
     };
-    let target = can_move_target(
+    let (target, source_orders) = can_move_target_with_source_orders(
       &export_info,
       module_graph,
       exports_info_artifact,
@@ -640,6 +655,7 @@ fn can_optimize_connection(
       ids: processed_ids,
       target_module: target.module,
       need_move_target,
+      source_orders,
     });
   }
 
@@ -654,12 +670,14 @@ fn can_optimize_connection(
     let resolve_filter = |target: &ResolvedExportInfoTarget| {
       side_effects_state_map[&target.module] == ConnectionState::Active(false)
     };
-    let Some(GetTargetResult::Target(target)) = get_target(
-      &export_info,
-      module_graph,
-      exports_info_artifact,
-      &resolve_filter,
-    ) else {
+    let Some(GetTargetWithSourceOrdersResult::Target(target, source_orders)) =
+      get_target_with_source_orders(
+        &export_info,
+        module_graph,
+        exports_info_artifact,
+        &resolve_filter,
+      )
+    else {
       return None;
     };
 
@@ -679,6 +697,7 @@ fn can_optimize_connection(
       ids: processed_ids,
       target_module: target.module,
       need_move_target: None,
+      source_orders,
     });
   }
 

@@ -224,14 +224,23 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
 
   let interop_condition = default_interop.then(|| runtime_condition.clone());
   let is_async_module = matches!(target_module, Some(target_module) if ModuleGraph::is_async(&compilation.async_modules_artifact, &target_module.identifier()));
-  init_fragments.push(Box::new(ConditionalInitFragment::new(
-    import_content,
-    InitFragmentStage::StageESMImports,
-    source_order,
-    InitFragmentKey::ESMImport(key),
-    None,
-    runtime_condition,
-  )));
+  let secondary_position = module_graph
+    .get_dep_meta_if_existing(module_dependency.id())
+    .map_or_default(|meta| meta.source_orders.clone());
+  let interop_secondary_position = interop_condition
+    .is_some()
+    .then(|| secondary_position.clone());
+  init_fragments.push(Box::new(
+    ConditionalInitFragment::new(
+      import_content,
+      InitFragmentStage::StageESMImports,
+      source_order,
+      InitFragmentKey::ESMImport(key),
+      None,
+      runtime_condition,
+    )
+    .with_secondary_position(secondary_position),
+  ));
   if is_async_module {
     init_fragments.push(AwaitDependenciesInitFragment::new_single(import_var.to_string()).boxed());
   }
@@ -247,6 +256,7 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
         source_order,
         runtime_condition,
       )
+      .with_secondary_position(interop_secondary_position.unwrap_or_default())
       .boxed(),
     );
   }

@@ -2132,6 +2132,7 @@ impl ConcatenatedModule {
     struct ConcatenatedModuleImportInfo<'a> {
       connection: &'a ModuleGraphConnection,
       source_order: i32,
+      redirected_source_orders: &'a [i32],
       range_start: Option<u32>,
       defer: bool,
     }
@@ -2140,7 +2141,7 @@ impl ConcatenatedModule {
       connection: &'a ModuleGraphConnection,
       module_id: &ModuleIdentifier,
       self_runtime: Option<&RuntimeSpec>,
-      mg: &ModuleGraph,
+      mg: &'a ModuleGraph,
       artifacts: &ConcatenationArtifacts,
     ) -> Option<ConcatenatedModuleImportInfo<'a>> {
       if connection.resolved_original_module_identifier != Some(*module_id) {
@@ -2177,11 +2178,15 @@ impl ConcatenatedModule {
 
       // now the dep should be one of `ESMExportImportedSpecifierDependency`, `ESMImportSideEffectDependency`, `ESMImportSpecifierDependency`,
       // the expect is safe now
+      let redirected_source_orders = mg
+        .get_dep_meta_if_existing(&connection.dependency_id)
+        .map_or(&[][..], |meta| meta.source_orders.as_slice());
       Some(ConcatenatedModuleImportInfo {
         connection,
         source_order: dep
           .source_order()
           .expect("source order should not be empty"),
+        redirected_source_orders,
         range_start: dep.range().map(|range| range.start),
         defer: dep.get_phase().is_defer(),
       })
@@ -2203,15 +2208,15 @@ impl ConcatenatedModule {
     }
 
     references.sort_by(|a, b| {
-      if a.source_order != b.source_order {
-        return a.source_order.cmp(&b.source_order);
-      }
-      match (a.range_start, b.range_start) {
-        (None, None) => std::cmp::Ordering::Equal,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (Some(a), Some(b)) => a.cmp(&b),
-      }
+      a.source_order
+        .cmp(&b.source_order)
+        .then_with(|| a.redirected_source_orders.cmp(b.redirected_source_orders))
+        .then_with(|| match (a.range_start, b.range_start) {
+          (None, None) => std::cmp::Ordering::Equal,
+          (None, Some(_)) => std::cmp::Ordering::Greater,
+          (Some(_), None) => std::cmp::Ordering::Less,
+          (Some(a), Some(b)) => a.cmp(&b),
+        })
     });
 
     let mut references_map: IdentifierIndexMap<ConcatenatedImport<'mg>> =

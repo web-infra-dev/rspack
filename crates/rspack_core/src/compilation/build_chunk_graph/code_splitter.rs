@@ -176,6 +176,7 @@ fn prepare_module_connection_map(
   } = scratch;
   group_index_by_key.clear();
 
+  let mut has_redirected_orders = false;
   partition_by_source_order(
     all_dependencies.iter().filter_map(|dependency_id| {
       let dependency = module_graph.dependency_by_id(dependency_id);
@@ -194,8 +195,16 @@ fn prepare_module_connection_map(
         DependenciesBlockIdentifier::Module(module),
         DependenciesBlockIdentifier::AsyncDependenciesBlock,
       );
+      let source_order = dependency.source_order();
+      if source_order.is_some()
+        && module_graph
+          .get_dep_meta_if_existing(dependency_id)
+          .is_some_and(|meta| !meta.source_orders.is_empty())
+      {
+        has_redirected_orders = true;
+      }
       Some((
-        dependency.source_order(),
+        source_order,
         PreparedBlockConnectionBuilder {
           block,
           module: *connection.module_identifier(),
@@ -206,6 +215,19 @@ fn prepare_module_connection_map(
     ordered_dependencies,
     unordered_dependencies,
   );
+  if has_redirected_orders {
+    ordered_dependencies.sort_by(|(a_order, a), (b_order, b)| {
+      a_order.cmp(b_order).then_with(|| {
+        let a_sub = module_graph
+          .get_dep_meta_if_existing(&a.dependency)
+          .map_or(&[][..], |meta| meta.source_orders.as_slice());
+        let b_sub = module_graph
+          .get_dep_meta_if_existing(&b.dependency)
+          .map_or(&[][..], |meta| meta.source_orders.as_slice());
+        a_sub.cmp(b_sub)
+      })
+    });
+  }
 
   let connection_count = ordered_dependencies.len() + unordered_dependencies.len();
   if connection_count == 0 {

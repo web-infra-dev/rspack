@@ -27,6 +27,12 @@ pub enum GetTargetResult {
   Circular,
 }
 
+#[derive(Debug)]
+pub enum GetTargetWithSourceOrdersResult {
+  Target(ResolvedExportInfoTarget, Vec<i32>),
+  Circular,
+}
+
 #[derive(Clone, Debug, Eq)]
 pub struct ResolvedExportInfoTarget {
   pub module: ModuleIdentifier,
@@ -166,13 +172,17 @@ pub fn get_target(
   exports_info_artifact: &ExportsInfoArtifact,
   resolve_filter: &ResolveFilterFnTy<'_>,
 ) -> Option<GetTargetResult> {
-  get_target_impl(
+  match get_target_impl::<false>(
     export_info,
     mg,
     exports_info_artifact,
     resolve_filter,
     &mut SsoHashSet::new(),
-  )
+    false,
+  )? {
+    GetTargetWithSourceOrdersResult::Target(target, _) => Some(GetTargetResult::Target(target)),
+    GetTargetWithSourceOrdersResult::Circular => Some(GetTargetResult::Circular),
+  }
 }
 
 /// Resolve the module and nested exports info without materializing the path
@@ -229,9 +239,14 @@ pub fn get_target_exports_info(
   }
 
   let has_prefix = !visited.is_empty();
-  let Some(GetTargetResult::Target(target)) =
-    get_target_impl(current, mg, exports_info_artifact, &|_| true, &mut visited)
-  else {
+  let Some(GetTargetWithSourceOrdersResult::Target(target, _)) = get_target_impl::<false>(
+    current,
+    mg,
+    exports_info_artifact,
+    &|_| true,
+    &mut visited,
+    false,
+  ) else {
     return (None, None);
   };
   let exports = exports_info_artifact.get_exports_info_data(&target.module);
@@ -249,18 +264,44 @@ pub fn get_target_exports_info(
   (nested, Some(target.module))
 }
 
-fn get_target_impl(
+pub fn push_dependency_source_orders(mg: &ModuleGraph, dep_id: &DependencyId, out: &mut Vec<i32>) {
+  if let Some(order) = mg.dependency_by_id(dep_id).source_order() {
+    out.push(order);
+  }
+  if let Some(meta) = mg.get_dep_meta_if_existing(dep_id) {
+    out.extend_from_slice(&meta.source_orders);
+  }
+}
+
+pub fn get_target_with_source_orders(
+  export_info: &ExportInfoData,
+  mg: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+  resolve_filter: &ResolveFilterFnTy<'_>,
+) -> Option<GetTargetWithSourceOrdersResult> {
+  get_target_impl::<true>(
+    export_info,
+    mg,
+    exports_info_artifact,
+    resolve_filter,
+    &mut SsoHashSet::new(),
+    true,
+  )
+}
+
+fn get_target_impl<const TRACK_ORDERS: bool>(
   export_info: &ExportInfoData,
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
   resolve_filter: &ResolveFilterFnTy<'_>,
   already_visited: &mut SsoHashSet<ExportInfo>,
-) -> Option<GetTargetResult> {
+  include_initial_order: bool,
+) -> Option<GetTargetWithSourceOrdersResult> {
   if !export_info.target_is_set() || export_info.target().is_empty() {
     return None;
   }
   if !already_visited.insert(export_info.id()) {
-    return Some(GetTargetResult::Circular);
+    return Some(GetTargetWithSourceOrdersResult::Circular);
   }
 
   let max_target = export_info.get_max_target();
@@ -268,28 +309,35 @@ fn get_target_impl(
     dependency: item.dependency,
     export: item.export.clone(),
   });
-  let target = resolve_target(
+  let mut target = resolve_target::<TRACK_ORDERS>(
     values.next()?,
     already_visited,
     resolve_filter,
     mg,
     exports_info_artifact,
+    include_initial_order,
   );
 
-  if let Some(GetTargetResult::Target(target)) = &target {
+  if let Some(GetTargetWithSourceOrdersResult::Target(target, orders)) = &mut target {
     for val in values {
-      let resolved_target = resolve_target(
+      let resolved_target = resolve_target::<TRACK_ORDERS>(
         val,
         already_visited,
         resolve_filter,
         mg,
         exports_info_artifact,
+        include_initial_order,
       );
-      let Some(GetTargetResult::Target(resolved_target)) = &resolved_target else {
+      let Some(GetTargetWithSourceOrdersResult::Target(resolved_target, resolved_orders)) =
+        resolved_target
+      else {
         return resolved_target;
       };
-      if resolved_target != target {
+      if &resolved_target != target {
         return None;
+      }
+      if TRACK_ORDERS && resolved_orders < *orders {
+        *orders = resolved_orders;
       }
     }
   }
@@ -297,13 +345,14 @@ fn get_target_impl(
   target
 }
 
-fn resolve_target(
+fn resolve_target<const TRACK_ORDERS: bool>(
   input_target: UnResolvedExportInfoTarget,
   already_visited: &mut SsoHashSet<ExportInfo>,
   resolve_filter: &ResolveFilterFnTy<'_>,
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> Option<GetTargetResult> {
+  include_initial_order: bool,
+) -> Option<GetTargetWithSourceOrdersResult> {
   let mut target = ResolvedExportInfoTarget {
     module: *input_target
       .dependency
@@ -313,43 +362,62 @@ fn resolve_target(
     export: input_target.export,
     dependency: input_target.dependency.expect("should have dependency"),
   };
-  if target.export.is_none() {
-    return Some(GetTargetResult::Target(target));
+  let mut source_orders = Vec::new();
+  if TRACK_ORDERS && include_initial_order {
+    push_dependency_source_orders(mg, &target.dependency, &mut source_orders);
   }
-  if !resolve_filter(&target) {
-    return Some(GetTargetResult::Target(target));
+  if target.export.is_none() || !resolve_filter(&target) {
+    return Some(GetTargetWithSourceOrdersResult::Target(
+      target,
+      source_orders,
+    ));
   }
   loop {
     let Some(name) = target.export.as_ref().and_then(|exports| exports.first()) else {
-      return Some(GetTargetResult::Target(target));
+      return Some(GetTargetWithSourceOrdersResult::Target(
+        target,
+        source_orders,
+      ));
     };
 
     let exports_info = exports_info_artifact.get_exports_info_data(&target.module);
     let maybe_export_info = exports_info.get_export_info_without_mut_module_graph(name);
     let maybe_export_info_id = maybe_export_info.id();
     if already_visited.contains(&maybe_export_info_id) {
-      return Some(GetTargetResult::Circular);
+      return Some(GetTargetWithSourceOrdersResult::Circular);
     }
-    let new_target = get_target_impl(
+    let new_target = get_target_impl::<TRACK_ORDERS>(
       &maybe_export_info,
       mg,
       exports_info_artifact,
       resolve_filter,
       already_visited,
+      true,
     );
 
     match new_target {
-      Some(GetTargetResult::Circular) => {
-        return Some(GetTargetResult::Circular);
+      Some(GetTargetWithSourceOrdersResult::Circular) => {
+        return Some(GetTargetWithSourceOrdersResult::Circular);
       }
-      None => return Some(GetTargetResult::Target(target)),
-      Some(GetTargetResult::Target(t)) => {
+      None => {
+        return Some(GetTargetWithSourceOrdersResult::Target(
+          target,
+          source_orders,
+        ));
+      }
+      Some(GetTargetWithSourceOrdersResult::Target(t, t_orders)) => {
+        if TRACK_ORDERS {
+          source_orders.extend_from_slice(&t_orders);
+        }
         // SAFETY: if the target.exports is None, program will not reach here
         let target_exports = target.export.as_ref().expect("should have exports");
         if target_exports.len() == 1 {
           target = t;
           if target.export.is_none() {
-            return Some(GetTargetResult::Target(target));
+            return Some(GetTargetWithSourceOrdersResult::Target(
+              target,
+              source_orders,
+            ));
           }
         } else {
           target.module = t.module;
@@ -364,7 +432,10 @@ fn resolve_target(
       }
     }
     if !resolve_filter(&target) {
-      return Some(GetTargetResult::Target(target));
+      return Some(GetTargetWithSourceOrdersResult::Target(
+        target,
+        source_orders,
+      ));
     }
     already_visited.insert(maybe_export_info_id);
   }
@@ -376,8 +447,34 @@ pub fn can_move_target(
   exports_info_artifact: &ExportsInfoArtifact,
   resolve_filter: &ResolveFilterFnTy<'_>,
 ) -> Option<ResolvedExportInfoTarget> {
-  let Some(GetTargetResult::Target(target)) =
-    get_target(export_info, mg, exports_info_artifact, resolve_filter)
+  can_move_target_impl::<false>(export_info, mg, exports_info_artifact, resolve_filter)
+    .map(|(target, _)| target)
+}
+
+pub fn can_move_target_with_source_orders(
+  export_info: &ExportInfoData,
+  mg: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+  resolve_filter: &ResolveFilterFnTy<'_>,
+) -> Option<(ResolvedExportInfoTarget, Vec<i32>)> {
+  can_move_target_impl::<true>(export_info, mg, exports_info_artifact, resolve_filter)
+}
+
+fn can_move_target_impl<const TRACK_ORDERS: bool>(
+  export_info: &ExportInfoData,
+  mg: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+  resolve_filter: &ResolveFilterFnTy<'_>,
+) -> Option<(ResolvedExportInfoTarget, Vec<i32>)> {
+  let Some(GetTargetWithSourceOrdersResult::Target(target, source_orders)) =
+    get_target_impl::<TRACK_ORDERS>(
+      export_info,
+      mg,
+      exports_info_artifact,
+      resolve_filter,
+      &mut SsoHashSet::new(),
+      false,
+    )
   else {
     return None;
   };
@@ -391,5 +488,5 @@ pub fn can_move_target(
   {
     return None;
   }
-  Some(target)
+  Some((target, source_orders))
 }

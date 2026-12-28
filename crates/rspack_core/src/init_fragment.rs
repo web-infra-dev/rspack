@@ -257,6 +257,10 @@ pub trait InitFragment: IntoAny + RspackHash + DynClone + Debug + Sync + Send {
 
   fn position(&self) -> i32;
 
+  fn secondary_position(&self) -> &[i32] {
+    &[]
+  }
+
   fn key(&self) -> &InitFragmentKey;
 
   fn top_level_decl_symbols(&self) -> &[Atom] {
@@ -311,11 +315,10 @@ pub fn render_init_fragments(
 ) -> Result<BoxSource> {
   // here use sort_by_key because need keep order equal stage fragments
   fragments.sort_by(|a, b| {
-    let stage = a.stage().cmp(&b.stage());
-    if !stage.is_eq() {
-      return stage;
-    }
-    a.position().cmp(&b.position())
+    a.stage()
+      .cmp(&b.stage())
+      .then_with(|| a.position().cmp(&b.position()))
+      .then_with(|| a.secondary_position().cmp(b.secondary_position()))
   });
 
   let mut keyed_fragments: IndexMap<
@@ -395,6 +398,7 @@ pub struct NormalInitFragment {
   content: String,
   stage: InitFragmentStage,
   position: i32,
+  secondary_position: Vec<i32>,
   key: InitFragmentKey,
   end_content: Option<String>,
   #[cacheable(with=AsVec<AsPreset>)]
@@ -413,10 +417,16 @@ impl NormalInitFragment {
       content,
       stage,
       position,
+      secondary_position: Vec::new(),
       key,
       end_content,
       top_level_decl_symbols: Vec::new(),
     }
+  }
+
+  pub fn with_secondary_position(mut self, secondary_position: Vec<i32>) -> Self {
+    self.secondary_position = secondary_position;
+    self
   }
 
   pub fn with_top_level_decl_symbols(mut self, top_level_decl_symbols: Vec<Atom>) -> Self {
@@ -443,6 +453,10 @@ impl InitFragment for NormalInitFragment {
 
   fn position(&self) -> i32 {
     self.position
+  }
+
+  fn secondary_position(&self) -> &[i32] {
+    &self.secondary_position
   }
 
   fn key(&self) -> &InitFragmentKey {
@@ -678,6 +692,7 @@ pub struct ConditionalInitFragment {
   content: String,
   stage: InitFragmentStage,
   position: i32,
+  secondary_position: Vec<i32>,
   key: InitFragmentKey,
   end_content: Option<String>,
   runtime_condition: RuntimeCondition,
@@ -696,10 +711,16 @@ impl ConditionalInitFragment {
       content,
       stage,
       position,
+      secondary_position: Vec::new(),
       key,
       end_content,
       runtime_condition,
     }
+  }
+
+  pub fn with_secondary_position(mut self, secondary_position: Vec<i32>) -> Self {
+    self.secondary_position = secondary_position;
+    self
   }
 
   pub fn content(&self) -> &str {
@@ -766,6 +787,10 @@ impl InitFragment for ConditionalInitFragment {
     self.position
   }
 
+  fn secondary_position(&self) -> &[i32] {
+    &self.secondary_position
+  }
+
   fn key(&self) -> &InitFragmentKey {
     &self.key
   }
@@ -797,6 +822,11 @@ impl DefaultInteropInitFragment {
         runtime_condition,
       ),
     }
+  }
+
+  pub fn with_secondary_position(mut self, secondary_position: Vec<i32>) -> Self {
+    self.fragment = self.fragment.with_secondary_position(secondary_position);
+    self
   }
 
   pub fn import_var(&self) -> &str {
@@ -833,6 +863,10 @@ impl InitFragment for DefaultInteropInitFragment {
 
   fn position(&self) -> i32 {
     self.fragment.position
+  }
+
+  fn secondary_position(&self) -> &[i32] {
+    self.fragment.secondary_position()
   }
 
   fn key(&self) -> &InitFragmentKey {

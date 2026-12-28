@@ -219,6 +219,10 @@ impl ESMImportSpecifierDependency {
     })
   }
 
+  pub fn own_ids(&self) -> &[Atom] {
+    self.ids.as_slice()
+  }
+
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
     mg.get_dep_meta_if_existing(&self.id)
       .map_or(self.ids.as_slice(), |meta| meta.ids.as_slice())

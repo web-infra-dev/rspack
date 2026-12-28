@@ -710,9 +710,11 @@ impl ESMExportImportedSpecifierDependency {
             );
             let is_async =
               ModuleGraph::is_async(&compilation.async_modules_artifact, &module_identifier);
-            ctxt
-              .init_fragments
-              .push(Box::new(ConditionalInitFragment::new(
+            let secondary_position = mg
+              .get_dep_meta_if_existing(&self.id)
+              .map_or_default(|meta| meta.source_orders.clone());
+            ctxt.init_fragments.push(Box::new(
+              ConditionalInitFragment::new(
                 stmt,
                 if is_async {
                   InitFragmentStage::StageAsyncESMImports
@@ -723,7 +725,9 @@ impl ESMExportImportedSpecifierDependency {
                 key,
                 None,
                 runtime_condition,
-              )));
+              )
+              .with_secondary_position(secondary_position),
+            ));
           } else {
             let exports_info = exports_info_artifact.get_exports_info_data(imported_module);
             let used_name = exports_info.get_used_name(exports_info_artifact, runtime, &ids);
@@ -791,6 +795,9 @@ impl ESMExportImportedSpecifierDependency {
           );
           content
         };
+        let secondary_position = mg
+          .get_dep_meta_if_existing(&self.id)
+          .map_or_default(|meta| meta.source_orders.clone());
         ctxt.init_fragments.push(
           NormalInitFragment::new(
             content,
@@ -803,6 +810,7 @@ impl ESMExportImportedSpecifierDependency {
             InitFragmentKey::ESMDynamicReexport(import_var),
             None,
           )
+          .with_secondary_position(secondary_position)
           .boxed(),
         );
       }

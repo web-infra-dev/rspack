@@ -5,6 +5,12 @@
     "./reexport-chain-config.js",
     "./side-effect-reexport.js",
     "./side-effect-intermediate.js",
-    "./unused-config.js"
+    "./unused-config.js",
+    "./order-a.js",
+    "./order-b.js",
+    "./order-cjs.js",
+    "./inlined-order-a.js",
+    "./inlined-order-b.js",
+    "./direct-side-effect.js"
   ]
 }

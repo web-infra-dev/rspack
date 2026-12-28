@@ -79,7 +79,8 @@ pub fn connection_active_inline_value_for_esm_import_specifier(
   side_effects_state_artifact: &SideEffectsStateArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> ConnectionState {
-  let ids = dependency.get_ids(mg);
+  let dep_meta = mg.get_dep_meta_if_existing(&connection.dependency_id);
+  let ids = dep_meta.map_or_else(|| dependency.own_ids(), |meta| meta.ids.as_slice());
   if ids.is_empty() {
     return ConnectionState::Active(true);
   }
@@ -91,6 +92,12 @@ pub fn connection_active_inline_value_for_esm_import_specifier(
     return ConnectionState::Active(true);
   }
   if is_export_inlined(exports_info_artifact, module_id, ids, runtime) {
+    // Direct imports already have an active ESMImportSideEffectDependency to the target module.
+    // Only connections redirected across a skipped side-effect-free barrel need to stay active
+    // to preserve target side effects.
+    if dep_meta.is_none() {
+      return ConnectionState::Active(false);
+    }
     return target_side_effects_connection_state(
       module_id,
       module.as_ref(),
@@ -132,6 +139,12 @@ pub fn connection_active_inline_value_for_esm_export_imported_specifier(
     if !is_path_inlined(exports_info_artifact, exports_info, &item.ids, runtime) {
       return ConnectionState::Active(true);
     }
+  }
+  if mg
+    .get_dep_meta_if_existing(&connection.dependency_id)
+    .is_none()
+  {
+    return ConnectionState::Active(false);
   }
   target_side_effects_connection_state(
     module_id,

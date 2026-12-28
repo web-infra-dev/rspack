@@ -13,6 +13,7 @@ pub struct SideEffectsDoOptimize {
   pub ids: Vec<Atom>,
   pub target_module: ModuleIdentifier,
   pub need_move_target: Option<SideEffectsDoOptimizeMoveTarget>,
+  pub source_orders: Vec<i32>,
 }
 
 #[derive(Debug, Clone)]
