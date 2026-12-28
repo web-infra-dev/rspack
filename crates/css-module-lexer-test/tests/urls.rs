@@ -601,6 +601,21 @@ fn at_import_outside_rule_boundary_is_ignored() {
                     background: url(./ok3.png);
                 }
             }
+            @media print @import url(./missing4.css) {
+                .a {
+                    background: url(./ok4.png);
+                }
+            }
+            @media print @import url("./missing5.css") {
+                .b {
+                    background: url("./ok5.png");
+                }
+            }
+            @scope (.c) @import url(./missing6.css) {
+                .d {
+                    background: url(./ok6.png);
+                }
+            }
         }
     "#};
   let (dependencies, warnings) = collect_dependencies(nested_url_input, Mode::Css);
@@ -626,7 +641,28 @@ fn at_import_outside_rule_boundary_is_ignored() {
     UrlRangeKind::Function,
     "url(./ok3.png)",
   );
-  assert_eq!(dependencies.len(), 3);
+  assert_url_dependency(
+    nested_url_input,
+    &dependencies[3],
+    "./ok4.png",
+    UrlRangeKind::Function,
+    "url(./ok4.png)",
+  );
+  assert_url_dependency(
+    nested_url_input,
+    &dependencies[4],
+    "./ok5.png",
+    UrlRangeKind::String,
+    r#""./ok5.png""#,
+  );
+  assert_url_dependency(
+    nested_url_input,
+    &dependencies[5],
+    "./ok6.png",
+    UrlRangeKind::Function,
+    "url(./ok6.png)",
+  );
+  assert_eq!(dependencies.len(), 6);
 
   let cdo_cdc_input = indoc! {r#"
         <!--
