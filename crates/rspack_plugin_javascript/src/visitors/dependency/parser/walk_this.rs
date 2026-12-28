@@ -20,7 +20,6 @@ enum TopLevelFunction {
 #[derive(Debug, Default)]
 pub(super) struct ThisFreeState {
   top_level_functions: Option<FxHashMap<Atom, TopLevelFunction>>,
-  pending: Vec<usize>,
   common_js: CommonJsThisFreeState,
 }
 
@@ -360,19 +359,5 @@ impl JavascriptParser<'_> {
         Some(_) => true,
       }
     })
-  }
-
-  pub(crate) fn record_next_this_free_dependency(&mut self) {
-    let index = self.next_dependency_idx();
-    self.this_free.pending.push(index);
-  }
-
-  pub(crate) fn take_this_free_dependencies_under_direct_eval(&mut self) -> Vec<usize> {
-    let pending = std::mem::take(&mut self.this_free.pending);
-    if self.build_info.has_direct_eval {
-      pending
-    } else {
-      Vec::new()
-    }
   }
 }

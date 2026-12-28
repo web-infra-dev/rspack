@@ -11,13 +11,13 @@ use rspack_cacheable::{
 };
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
-  AsContextDependency, ChunkGraph, ConditionalInitFragment, ConnectionState, Dependency,
-  DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
-  DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
-  DependencyTemplate, DependencyTemplateType, DependencyType, DetermineExportAssignmentsValue,
-  ESMExportBinding, ESMExportInitFragment, ExportMode, ExportModeDynamicReexport,
-  ExportModeEmptyStar, ExportModeFakeNamespaceObject, ExportModeNormalReexport,
-  ExportModeReexportDynamicDefault, ExportModeReexportNamedDefault,
+  AsContextDependency, ChunkGraph, Compilation, ConcatenatedModule, ConditionalInitFragment,
+  ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyCondition,
+  DependencyConditionFn, DependencyDiagnosticsContext, DependencyId, DependencyLocation,
+  DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
+  DetermineExportAssignmentsValue, ESMExportBinding, ESMExportInitFragment, ExportMode,
+  ExportModeDynamicReexport, ExportModeEmptyStar, ExportModeFakeNamespaceObject,
+  ExportModeNormalReexport, ExportModeReexportDynamicDefault, ExportModeReexportNamedDefault,
   ExportModeReexportNamespaceObject, ExportModeReexportUndefined, ExportModeUnused,
   ExportNameOrSpec, ExportPresenceMode, ExportProvided, ExportSpec, ExportsInfoArtifact,
   ExportsInfoData, ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, ImportAttributes,
@@ -559,6 +559,7 @@ impl ESMExportImportedSpecifierDependency {
             key,
             &import_var,
             ValueKey::Null,
+            ESMExportBinding::Getter,
           )
           .boxed();
         ctxt.init_fragments.push(init_fragment);
@@ -573,6 +574,7 @@ impl ESMExportImportedSpecifierDependency {
             key,
             &import_var,
             ValueKey::Name,
+            ESMExportBinding::Getter,
           )
           .boxed();
         ctxt.init_fragments.push(init_fragment);
@@ -611,6 +613,7 @@ impl ESMExportImportedSpecifierDependency {
             key,
             &import_var,
             ValueKey::Name,
+            ESMExportBinding::Getter,
           )
           .boxed();
         ctxt.init_fragments.push(init_fragment);
@@ -658,6 +661,7 @@ impl ESMExportImportedSpecifierDependency {
             key,
             "undefined",
             ValueKey::Name,
+            ESMExportBinding::Getter,
           )
           .boxed();
         ctxt.init_fragments.push(init_fragment);
@@ -667,6 +671,7 @@ impl ESMExportImportedSpecifierDependency {
           .module_identifier_by_dependency_id(&self.id)
           .expect("should have imported module identifier");
         let exports_info = exports_info_artifact.get_exports_info_data(&module_identifier);
+        let can_use_value_binding = self.can_use_value_binding(compilation, runtime);
         for item in mode.items {
           let NormalReexportItem {
             name,
@@ -684,24 +689,7 @@ impl ESMExportImportedSpecifierDependency {
 
           if checked {
             let key = InitFragmentKey::ESMImport(format!("reexport (checked) {import_var} {name}"));
-            let runtime_condition = if mg.is_lazy_dependency(&self.id) {
-              RuntimeCondition::Boolean(false)
-            } else if let Some(connection) = mg.connection_by_dependency_id(self.id()) {
-              filter_runtime(ctxt.runtime, |r| {
-                connection.is_target_active(
-                  mg,
-                  r,
-                  mg_cache,
-                  &ctxt
-                    .compilation
-                    .build_module_graph_artifact
-                    .side_effects_state_artifact,
-                  exports_info_artifact,
-                )
-              })
-            } else {
-              RuntimeCondition::Boolean(true)
-            };
+            let runtime_condition = self.get_runtime_condition(compilation, runtime);
             let stmt = self.get_conditional_reexport_statement(
               ctxt,
               name,
@@ -728,8 +716,21 @@ impl ESMExportImportedSpecifierDependency {
           } else {
             let exports_info = exports_info_artifact.get_exports_info_data(imported_module);
             let used_name = exports_info.get_used_name(exports_info_artifact, runtime, &ids);
+            let binding =
+              if can_use_value_binding && self.is_constant_reexport(compilation, runtime, &ids) {
+                ESMExportBinding::Value
+              } else {
+                ESMExportBinding::Getter
+              };
             let init_fragment = self
-              .get_reexport_fragment(ctxt, "reexport safe", key, &import_var, used_name.into())
+              .get_reexport_fragment(
+                ctxt,
+                "reexport safe",
+                key,
+                &import_var,
+                used_name.into(),
+                binding,
+              )
               .boxed();
             ctxt.init_fragments.push(init_fragment);
           }
@@ -887,6 +888,117 @@ impl ESMExportImportedSpecifierDependency {
     )
   }
 
+  fn get_runtime_condition(
+    &self,
+    compilation: &Compilation,
+    runtime: Option<&RuntimeSpec>,
+  ) -> RuntimeCondition {
+    let mg = compilation.get_module_graph();
+    if mg.is_lazy_dependency(&self.id) {
+      return RuntimeCondition::Boolean(false);
+    }
+    let Some(connection) = mg.connection_by_dependency_id(&self.id) else {
+      return RuntimeCondition::Boolean(true);
+    };
+    filter_runtime(runtime, |r| {
+      connection.is_target_active(
+        mg,
+        r,
+        &compilation.module_graph_cache_artifact,
+        &compilation
+          .build_module_graph_artifact
+          .side_effects_state_artifact,
+        &compilation.exports_info_artifact,
+      )
+    })
+  }
+
+  fn can_use_value_binding(
+    &self,
+    compilation: &Compilation,
+    runtime: Option<&RuntimeSpec>,
+  ) -> bool {
+    let mg = compilation.get_module_graph();
+    !compilation.hot
+      && self.phase == ImportPhase::Evaluation
+      && mg
+        .get_parent_module(&self.id)
+        .is_some_and(|id| Self::module_allows_value_binding(compilation, id))
+      && if runtime.is_some_and(|runtime| runtime.len() != 1) {
+        matches!(
+          self.get_runtime_condition(compilation, runtime),
+          RuntimeCondition::Boolean(true)
+        )
+      } else {
+        !mg.is_lazy_dependency(&self.id)
+      }
+  }
+
+  fn module_allows_value_binding(compilation: &Compilation, id: &ModuleIdentifier) -> bool {
+    compilation.circular_modules.is_circular_module(id) == Some(false)
+      && !compilation
+        .get_module_graph()
+        .is_deferred(&compilation.imported_by_defer_modules_artifact, id)
+  }
+
+  fn is_constant_reexport(
+    &self,
+    compilation: &Compilation,
+    runtime: Option<&RuntimeSpec>,
+    ids: &[Atom],
+  ) -> bool {
+    let [name] = ids else {
+      return false;
+    };
+    let mg = compilation.get_module_graph();
+    let mut name = name;
+    let mut dependency = self.id;
+    let mut visited = SsoHashSet::new();
+    while let Some(module) = mg.get_module_by_dependency_id(&dependency) {
+      let id = module.identifier();
+      let root = module
+        .downcast_ref::<ConcatenatedModule>()
+        .map_or(id, ConcatenatedModule::get_root);
+      if !module.build_meta().esm() || !Self::module_allows_value_binding(compilation, &root) {
+        return false;
+      }
+      let Some(info) = compilation
+        .exports_info_artifact
+        .get_exports_info_data(&id)
+        .named_exports(name)
+      else {
+        return false;
+      };
+      if dependency == self.id && !info.is_used_name_visible(runtime) {
+        return false;
+      }
+      if !matches!(info.provided(), Some(ExportProvided::Provided)) {
+        return false;
+      }
+      if info.terminal_binding() {
+        return info.constant();
+      }
+      if info.target().len() != 1 || !visited.insert(dependency) {
+        return false;
+      }
+      let Some(target) = info.target().values().next() else {
+        return false;
+      };
+      let (Some(next), Some([next_name])) = (target.dependency, target.export.as_deref()) else {
+        return false;
+      };
+      let Some(dep) = mg.dependency_by_id(&next).downcast_ref::<Self>() else {
+        return false;
+      };
+      if !dep.can_use_value_binding(compilation, runtime) {
+        return false;
+      }
+      dependency = next;
+      name = next_name;
+    }
+    false
+  }
+
   fn get_reexport_fragment(
     &self,
     ctxt: &mut TemplateContext,
@@ -894,6 +1006,7 @@ impl ESMExportImportedSpecifierDependency {
     key: Atom,
     name: &str,
     value_key: ValueKey,
+    binding: fn(Atom) -> ESMExportBinding,
   ) -> ESMExportInitFragment {
     let return_value = Self::get_return_value(ctxt.runtime_template, name, value_key);
     let is_circular_module = ctxt
@@ -902,7 +1015,7 @@ impl ESMExportImportedSpecifierDependency {
       .is_circular_module(&ctxt.module.identifier());
     let export_map = vec![(
       key,
-      ESMExportBinding::Getter(concat_string!("/* ", comment, " */ ", return_value).into()),
+      binding(concat_string!("/* ", comment, " */ ", return_value).into()),
     )];
     ESMExportInitFragment::new(
       ctxt.module.get_exports_argument(),
@@ -1195,16 +1308,22 @@ impl DependencyCodeGeneration for ESMExportImportedSpecifierDependency {
       .exports_info_artifact
       .get_exports_info_data(imported_module);
 
+    let can_use_value_binding = self.can_use_value_binding(compilation, runtime);
     for item in mode.items {
       if item.hidden || item.checked {
         continue;
       }
-      if let Some(inlined) =
-        exports_info.get_inlined_used_name(&compilation.exports_info_artifact, runtime, &item.ids)
-      {
+      let inlined =
+        exports_info.get_inlined_used_name(&compilation.exports_info_artifact, runtime, &item.ids);
+      let as_value =
+        can_use_value_binding && self.is_constant_reexport(compilation, runtime, &item.ids);
+      if as_value || inlined.is_some() {
         item.name.hash(hasher);
         item.ids.hash(hasher);
-        inlined.hash(hasher);
+        as_value.hash(hasher);
+        if let Some(inlined) = inlined {
+          inlined.hash(hasher);
+        }
       }
     }
   }
