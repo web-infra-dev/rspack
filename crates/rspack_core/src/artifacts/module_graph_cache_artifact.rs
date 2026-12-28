@@ -349,7 +349,7 @@ pub struct NormalReexportItem {
 pub enum ExportMode {
   Missing,
   LazyMake,
-  Unused(ExportModeUnused),
+  Unused,
   EmptyStar(ExportModeEmptyStar),
   ReexportDynamicDefault(ExportModeReexportDynamicDefault),
   ReexportNamedDefault(ExportModeReexportNamedDefault),
@@ -358,11 +358,6 @@ pub enum ExportMode {
   ReexportUndefined(ExportModeReexportUndefined),
   NormalReexport(ExportModeNormalReexport),
   DynamicReexport(Box<ExportModeDynamicReexport>),
-}
-
-#[derive(Debug, Clone)]
-pub struct ExportModeUnused {
-  pub name: Atom,
 }
 
 #[derive(Debug, Clone)]
