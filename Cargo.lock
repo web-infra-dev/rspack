@@ -7497,7 +7497,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_allocator"
-version = "0.12.0"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84bc76f6acc0cda4db3f4a3a81f411d78a3e111106dfe16674547b2b8e845bc7"
 dependencies = [
  "allocator-api2",
  "bumpalo",
@@ -7508,7 +7510,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_ast_macros"
-version = "0.12.0"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "304dbbcf4e8d94e791060b1911bdfc4c1f7fa5d4bdbe83a1660212a5f55ea80a"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7517,7 +7521,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_ecma_ast"
-version = "0.12.0"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f5132f9e7f66fe777b82d5feb2d031b8a3d1c71eb12b7588e2154d7a2567d9d"
 dependencies = [
  "cow-utils",
  "memchr",
@@ -7529,7 +7535,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_ecma_parser"
-version = "0.12.0"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "020c9308d6d1e01ae5412d0cb8b5cc2b49649ec8a4e11b807094078f0c6363c5"
 dependencies = [
  "bitflags 2.13.2",
  "indexmap",
@@ -7543,7 +7551,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_ecma_semantic"
-version = "0.12.0"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d8ede7dd8274165ea21350cd60199087f2fa043784b42f4148b63bbd9b3cf9a"
 dependencies = [
  "bitflags 2.13.2",
  "chumsky",
@@ -7557,7 +7567,9 @@ dependencies = [
 
 [[package]]
 name = "swc_next_simd"
-version = "0.12.0"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bc3ecf228f742be940481623c22644927f2f32b9d227c453dfd75f241af957a"
 
 [[package]]
 name = "swc_node_comments"
