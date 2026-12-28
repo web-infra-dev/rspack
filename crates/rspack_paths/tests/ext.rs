@@ -31,3 +31,27 @@ fn relative_cow_borrows_clean_descendants() {
     ));
   }
 }
+
+#[cfg(windows)]
+#[test]
+fn relative_cow_handles_windows_drive_paths() {
+  let base = r"C:\foo";
+  let native = Utf8Path::new(r"C:\foo\src\a.js").relative_cow(base);
+  assert_eq!(native.as_str(), r"src\a.js");
+  assert!(matches!(native, std::borrow::Cow::Borrowed(_)));
+
+  for (target, expected) in [
+    (r"C:\foo/src/a.js", r"src\a.js"),
+    (r"C:\foo\src/a.js", r"src\a.js"),
+    (r"C:\FOO\a.js", "a.js"),
+    (r"C:\foobar\a.js", r"..\foobar\a.js"),
+    (r"C:\foo\..\a.js", r"..\a.js"),
+    (r"D:\foo\a.js", r"D:\foo\a.js"),
+  ] {
+    assert_eq!(
+      Utf8Path::new(target).relative_cow(base).as_str(),
+      expected,
+      "{target} relative to {base}"
+    );
+  }
+}
