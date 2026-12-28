@@ -72,10 +72,22 @@ impl PortablePath {
     if self.transformed
       && let Some(portable_project_root) = portable_project_root
     {
-      return self
-        .path
-        .absolutize_with(portable_project_root.as_std_path())
-        .into_owned()
+      let absolute =
+        if cfg!(unix) && portable_project_root.is_absolute() && Path::new(&self.path).is_relative()
+        {
+          let joined = [portable_project_root.as_str(), "/", &self.path].concat();
+          match joined.normalize() {
+            // A borrowed absolute path is already normalized.
+            std::borrow::Cow::Borrowed(_) => return joined,
+            std::borrow::Cow::Owned(path) => path,
+          }
+        } else {
+          self
+            .path
+            .absolutize_with(portable_project_root.as_std_path())
+            .into_owned()
+        };
+      return absolute
         .into_os_string()
         .into_string()
         .expect("expected UTF-8 path");
