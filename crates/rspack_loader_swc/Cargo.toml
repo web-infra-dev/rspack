@@ -10,10 +10,22 @@ version.workspace = true
 allocative = ["rspack_swc_plugin_import/allocative"]
 default = []
 plugin = [
+  "dep:anyhow",
+  "dep:blake3",
+  "dep:getrandom",
+  "dep:rustix",
+  "dep:swc_next_allocator",
+  "dep:swc_next_ecma_ast",
+  "dep:swc_next_ecma_codegen",
+  "dep:swc_next_ecma_parser",
+  "dep:swc_next_plugin_runtime",
+  "dep:tempfile",
+  "dep:wasmtime-52",
   "rspack_util/plugin",
   # plugin_transform_host_native cannot be enabled directly to avoid wasmer dependency
   "swc_core/__plugin_transform_host",
   "swc_core/__plugin_transform_host_schema_v1",
+  "swc_core/ecma_loader_node",
   "swc_core/plugin_transform_host_native_filesystem_cache",
 ]
 
@@ -48,6 +60,21 @@ tracing                        = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 stacker = { workspace = true }
+
+[target.'cfg(all(not(target_family = "wasm"), target_endian = "little"))'.dependencies]
+anyhow                  = { workspace = true, optional = true }
+swc_next_allocator      = { version = "0.13.0", path = "../../../swc-next/crates/swc_allocator", default-features = false, optional = true }
+swc_next_ecma_ast       = { version = "0.13.0", path = "../../../swc-next/crates/swc_ecma_ast", default-features = false, optional = true }
+swc_next_ecma_codegen   = { version = "0.13.0", path = "../../../swc-next/crates/swc_ecma_codegen", default-features = false, optional = true }
+swc_next_ecma_parser    = { version = "0.13.0", path = "../../../swc-next/crates/swc_ecma_parser", default-features = false, optional = true }
+swc_next_plugin_runtime = { version = "0.13.0", path = "../../../swc-next/crates/swc_plugin_runtime", default-features = false, optional = true }
+wasmtime-52             = { package = "wasmtime", version = "52.0.0", default-features = false, optional = true, features = ["anyhow", "cranelift", "runtime", "std"] }
+
+[target.'cfg(all(unix, target_endian = "little"))'.dependencies]
+blake3    = { version = "1.5.5", optional = true }
+getrandom = { version = "0.4.3", optional = true }
+rustix    = { version = "1.1.7", default-features = false, features = ["fs", "process"], optional = true }
+tempfile  = { workspace = true, optional = true }
 
 [dev-dependencies]
 swc_core = { workspace = true, features = ["testing_transform"] }

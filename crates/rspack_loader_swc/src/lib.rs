@@ -2,6 +2,12 @@
 
 mod collect_ts_info;
 mod isolated_dts;
+#[cfg(all(
+  feature = "plugin",
+  not(target_family = "wasm"),
+  target_endian = "little"
+))]
+mod next;
 mod options;
 mod plugin;
 mod rsc_transforms;
@@ -10,10 +16,19 @@ mod transformer;
 use std::{cell::RefCell, default::Default, rc::Rc, sync::Arc};
 
 use isolated_dts::{handle_isolated_dts_diagnostics, set_build_info};
+#[cfg(all(
+  feature = "plugin",
+  not(target_family = "wasm"),
+  target_endian = "little"
+))]
+pub use next::SwcNextLoader;
 use options::SwcCompilerOptionsWithAdditional;
 pub use options::SwcLoaderJsOptions;
 pub use plugin::SwcLoaderPlugin;
-use rspack_core::{COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY, Mode, Module, RscMeta, RunnerContext};
+use rspack_core::{
+  COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY, Mode, Module, RscMeta, RunnerContext,
+  rspack_sources::SourceMap,
+};
 use rspack_error::{Diagnostic, Error, Result, SerdeResultToRspackResultExt};
 use rspack_hash::RspackHasher;
 use rspack_javascript_compiler::{JavaScriptCompiler, TransformOutput};
@@ -22,7 +37,7 @@ use rspack_paths::{Utf8Path as Path, Utf8PathExt};
 pub use rspack_workspace::rspack_swc_core_version;
 use swc_config::{merge::Merge, types::MergingOption};
 use swc_core::{
-  base::config::{InputSourceMap, TransformConfig},
+  base::config::{InputSourceMap, Options as SwcOptions, TransformConfig},
   common::{FileName, SyntaxContext, comments::SingleThreadedComments},
   ecma::ast::{EsVersion, noop_pass},
 };
@@ -38,6 +53,13 @@ pub struct SwcLoader {
   options_with_additional: Arc<SwcCompilerOptionsWithAdditional>,
 }
 
+struct SwcInput {
+  filename: Arc<FileName>,
+  options: SwcOptions,
+  source: String,
+  source_map: Option<SourceMap>,
+}
+
 impl SwcLoader {
   pub fn new(request: &str, raw_options: &str) -> Result<Self, serde_json::Error> {
     Ok(Self {
@@ -46,7 +68,10 @@ impl SwcLoader {
     })
   }
 
-  fn loader_impl(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
+  fn prepare_input(
+    &self,
+    loader_context: &mut LoaderContext<RunnerContext>,
+  ) -> Result<Option<SwcInput>> {
     loader_context
       .context
       .module
@@ -54,7 +79,7 @@ impl SwcLoader {
       .build_info_mut()
       .isolated_dts = None;
     let Some(content) = loader_context.take_content() else {
-      return Ok(());
+      return Ok(None);
     };
     let resource_path = loader_context.resource_path().unwrap_or(Path::new(""));
     let filename = Arc::new(FileName::Real(resource_path.as_std_path().to_owned()));
@@ -115,10 +140,27 @@ impl SwcLoader {
       None
     };
 
+    Ok(Some(SwcInput {
+      filename,
+      options: swc_options,
+      source: content.into_string_lossy(),
+      source_map: upstream_source_map,
+    }))
+  }
+
+  fn transform_input(
+    &self,
+    loader_context: &mut LoaderContext<RunnerContext>,
+    SwcInput {
+      filename,
+      options: swc_options,
+      source,
+      source_map: upstream_source_map,
+    }: SwcInput,
+  ) -> Result<()> {
+    let source_map_kind = loader_context.context.source_map_kind;
     let javascript_compiler = JavaScriptCompiler::new();
     let comments = Rc::new(SingleThreadedComments::default());
-
-    let source = content.into_string_lossy();
     let is_typescript =
       matches!(swc_options.config.jsc.syntax, Some(syntax) if syntax.typescript());
     let isolated_dts_context = (is_typescript
@@ -313,9 +355,33 @@ impl SwcLoader {
 
     Ok(())
   }
+
+  fn run_with(
+    &self,
+    loader_context: &mut LoaderContext<RunnerContext>,
+    prepare: impl FnOnce(&mut LoaderContext<RunnerContext>, SwcInput) -> Result<SwcInput>,
+  ) -> Result<()> {
+    on_swc_stack(|| {
+      let Some(input) = self.prepare_input(loader_context)? else {
+        return Ok(());
+      };
+      let input = prepare(loader_context, input)?;
+      self.transform_input(loader_context, input)
+    })
+  }
 }
 
 pub const SWC_LOADER_REQUEST: &str = "builtin:swc-loader";
+pub const SWC_NEXT_LOADER_REQUEST: &str = "builtin:swc-next-loader";
+
+fn on_swc_stack<T>(run: impl FnOnce() -> T) -> T {
+  #[cfg(all(debug_assertions, not(target_family = "wasm")))]
+  {
+    stacker::maybe_grow(2 * 1024 * 1024, 4 * 1024 * 1024, run)
+  }
+  #[cfg(any(not(debug_assertions), target_family = "wasm"))]
+  run()
+}
 
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for SwcLoader {
@@ -335,18 +401,6 @@ impl Loader<RunnerContext> for SwcLoader {
     resource =loader_context.resource(),
   ))]
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
-    #[allow(unused_mut)]
-    let mut inner = || self.loader_impl(loader_context);
-    #[cfg(all(debug_assertions, not(target_family = "wasm")))]
-    {
-      // Adjust stack to avoid stack overflow.
-      stacker::maybe_grow(
-        2 * 1024 * 1024, /* 2mb */
-        4 * 1024 * 1024, /* 4mb */
-        inner,
-      )
-    }
-    #[cfg(any(not(debug_assertions), target_family = "wasm"))]
-    inner()
+    self.run_with(loader_context, |_, input| Ok(input))
   }
 }
