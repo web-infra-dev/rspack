@@ -112,7 +112,16 @@ impl RspackHash for InitFragmentKey {
 }
 
 impl InitFragmentKey {
+  #[inline(always)]
   pub fn merge_fragments(&self, fragments: Vec<BoxInitFragment>) -> BoxInitFragment {
+    if fragments.len() == 1 {
+      first(fragments)
+    } else {
+      self.merge_multiple_fragments(fragments)
+    }
+  }
+
+  fn merge_multiple_fragments(&self, fragments: Vec<BoxInitFragment>) -> BoxInitFragment {
     match self {
       InitFragmentKey::ESMImport(_) => {
         let mut iter = fragments.into_iter();
@@ -219,6 +228,7 @@ impl InitFragmentKey {
   }
 }
 
+#[inline]
 fn first(fragments: Vec<BoxInitFragment>) -> BoxInitFragment {
   fragments
     .into_iter()
@@ -330,11 +340,7 @@ pub fn render_init_fragments(
   let mut concat_source = ConcatSource::default();
 
   for (key, fragments) in keyed_fragments {
-    let f = if fragments.len() == 1 {
-      first(fragments)
-    } else {
-      key.merge_fragments(fragments)
-    };
+    let f = key.merge_fragments(fragments);
     let contents = f.contents(context)?;
     concat_source.add(RawStringSource::from(contents.start));
     if let Some(end_content) = contents.end {
