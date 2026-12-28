@@ -1,6 +1,7 @@
 use std::{
   hash::{Hash, Hasher},
   ops::Deref,
+  rc::Rc,
   sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -561,7 +562,7 @@ impl Combinator {
     }
 
     let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
-    let mut grouped_by_used_exports: FxHashMap<Arc<UsageKey>, FxHashSet<ChunkUkey>> =
+    let mut grouped_by_used_exports: FxHashMap<Rc<UsageKey>, FxHashSet<ChunkUkey>> =
       Default::default();
     let mut runtime_key_map = FxHashMap::default();
     for chunk_ukey in module_chunks.iter().copied() {
@@ -569,7 +570,7 @@ impl Combinator {
       let runtime = chunk.runtime();
       let usage_key = runtime_key_map
         .entry(get_runtime_key(runtime))
-        .or_insert_with(|| Arc::new(exports_info.get_usage_key(Some(runtime))))
+        .or_insert_with(|| Rc::new(exports_info.get_usage_key(Some(runtime))))
         .clone();
 
       grouped_by_used_exports
