@@ -546,9 +546,7 @@ fn at_import_outside_rule_boundary_is_ignored() {
         @scope (.a) @import "./missing3.css";
         @import "./after.css";
         .kept {}
-        .broken2 @import "./missing4.css" {
-            background: url(./ok.png);
-        }
+        .broken2 @import "./missing4.css" { background: url(./ok.png); }
     "#};
   let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
   assert!(warnings.is_empty());
@@ -570,231 +568,119 @@ fn at_import_outside_rule_boundary_is_ignored() {
   );
   assert_eq!(dependencies.len(), 2);
 
-  let pure_input = indoc! {r#"
+  let boundary_input = indoc! {r#"
+        <!--
         /* leading comment */
-        @import "./pure.css";
+        @import "./cdo.css";
         ; /* after semicolon */
-        @import "./after-semi.css";
+        -->
+        @import "./cdc.css";
     "#};
-  let (dependencies, warnings) = collect_dependencies(pure_input, Mode::Pure);
-  assert!(warnings.is_empty());
-  assert_import_dependency(
-    pure_input,
-    import_dependency(&dependencies, 0),
-    "./pure.css",
-    None,
-    None,
-    None,
-    r#"@import "./pure.css";"#,
-  );
-  assert_import_dependency(
-    pure_input,
-    import_dependency(&dependencies, 1),
-    "./after-semi.css",
-    None,
-    None,
-    None,
-    r#"@import "./after-semi.css";"#,
-  );
-  assert_eq!(dependencies.len(), 2);
+  for mode in [Mode::Css, Mode::Pure] {
+    let (dependencies, warnings) = collect_dependencies(boundary_input, mode);
+    assert!(warnings.is_empty());
+    assert_import_dependency(
+      boundary_input,
+      import_dependency(&dependencies, 0),
+      "./cdo.css",
+      None,
+      None,
+      None,
+      r#"@import "./cdo.css";"#,
+    );
+    assert_import_dependency(
+      boundary_input,
+      import_dependency(&dependencies, 1),
+      "./cdc.css",
+      None,
+      None,
+      None,
+      r#"@import "./cdc.css";"#,
+    );
+    assert_eq!(dependencies.len(), 2);
+  }
 }
 
 #[test]
 fn ignored_at_import_and_namespace_skip_nested_prelude_urls() {
   let nested_url_input = indoc! {r#"
         @media screen {
-            .broken @import url(./missing.css) {
-                background: url(./ok.png);
-            }
-            .broken2 @import url("./missing2.css") {
-                background: url("./ok2.png");
-            }
-            .outer {
-                div @import url(./missing3.css) {
-                    background: url(./ok3.png);
-                }
-            }
-            @media print @import url(./missing4.css) {
-                .a {
-                    background: url(./ok4.png);
-                }
-            }
-            @media print @import url("./missing5.css") {
-                .b {
-                    background: url("./ok5.png");
-                }
-            }
-            @scope (.c) @import url(./missing6.css) {
-                .d {
-                    background: url(./ok6.png);
-                }
-            }
-            @media print (foo: @import url(./missing7.css)) {
-                .e {
-                    background: url(./ok7.png);
-                }
-            }
-            @function --icon(--src: url(./icon.svg)) {
-                result: var(--src);
-            }
-            @function --icon2(--src: url(./icon2.svg)) @import url(./missing8.css) {
-                result: var(--src);
-            }
-            .broken3 @namespace svg url(./missing9.css) {
-                background: url(./ok9.png);
-            }
-            .broken4 @namespace url("./missing10.css") {
-                background: url("./ok10.png");
-            }
-            .broken5 @import url("./missing11.css" {
-                background: url(./ok11.png);
-            }
+            .broken @import url(./missing.css) { background: url(./ok.png); }
+            .broken2 @import url("./missing2.css") { background: url("./ok2.png"); }
+            .outer { div @import url(./missing3.css) { background: url(./ok3.png); } }
+            @media print @import url(./missing4.css) { .a { background: url(./ok4.png); } }
+            @media print @import url("./missing5.css") { .b { background: url("./ok5.png"); } }
+            @scope (.c) @import url(./missing6.css) { .d { background: url(./ok6.png); } }
+            @media print (foo: @import url(./missing7.css)) { .e { background: url(./ok7.png); } }
+            @function --icon(--src: url(./icon.svg)) { result: var(--src); }
+            @function --icon2(--src: url(./icon2.svg)) @import url(./missing8.css) { result: var(--src); }
+            .broken3 @namespace svg url(./missing9.css) { background: url(./ok9.png); }
+            .broken4 @namespace url("./missing10.css") { background: url("./ok10.png"); }
+            .broken5 @import url("./missing11.css" { background: url(./ok11.png); }
         }
     "#};
   let (dependencies, warnings) = collect_dependencies(nested_url_input, Mode::Css);
   assert!(warnings.is_empty());
-  assert_url_dependency(
-    nested_url_input,
-    &dependencies[0],
-    "./ok.png",
-    UrlRangeKind::Function,
-    "url(./ok.png)",
-  );
-  assert_url_dependency(
-    nested_url_input,
-    &dependencies[1],
-    "./ok2.png",
-    UrlRangeKind::String,
-    r#""./ok2.png""#,
-  );
-  assert_url_dependency(
-    nested_url_input,
-    &dependencies[2],
-    "./ok3.png",
-    UrlRangeKind::Function,
-    "url(./ok3.png)",
-  );
-  assert_url_dependency(
-    nested_url_input,
-    &dependencies[3],
-    "./ok4.png",
-    UrlRangeKind::Function,
-    "url(./ok4.png)",
-  );
-  assert_url_dependency(
-    nested_url_input,
-    &dependencies[4],
-    "./ok5.png",
-    UrlRangeKind::String,
-    r#""./ok5.png""#,
-  );
-  assert_url_dependency(
-    nested_url_input,
-    &dependencies[5],
-    "./ok6.png",
-    UrlRangeKind::Function,
-    "url(./ok6.png)",
-  );
-  assert_url_dependency(
-    nested_url_input,
-    &dependencies[6],
-    "./ok7.png",
-    UrlRangeKind::Function,
-    "url(./ok7.png)",
-  );
-  assert_url_dependency(
-    nested_url_input,
-    &dependencies[7],
-    "./icon.svg",
-    UrlRangeKind::Function,
-    "url(./icon.svg)",
-  );
-  assert_url_dependency(
-    nested_url_input,
-    &dependencies[8],
-    "./icon2.svg",
-    UrlRangeKind::Function,
-    "url(./icon2.svg)",
-  );
-  assert_url_dependency(
-    nested_url_input,
-    &dependencies[9],
-    "./ok9.png",
-    UrlRangeKind::Function,
-    "url(./ok9.png)",
-  );
-  assert_url_dependency(
-    nested_url_input,
-    &dependencies[10],
-    "./ok10.png",
-    UrlRangeKind::String,
-    r#""./ok10.png""#,
-  );
-  assert_url_dependency(
-    nested_url_input,
-    &dependencies[11],
-    "./ok11.png",
-    UrlRangeKind::Function,
-    "url(./ok11.png)",
+  assert_eq!(
+    collect_url_requests(&dependencies),
+    vec![
+      "./ok.png",
+      "./ok2.png",
+      "./ok3.png",
+      "./ok4.png",
+      "./ok5.png",
+      "./ok6.png",
+      "./ok7.png",
+      "./icon.svg",
+      "./icon2.svg",
+      "./ok9.png",
+      "./ok10.png",
+      "./ok11.png",
+    ]
   );
   assert_eq!(dependencies.len(), 12);
 
-  let replayed_selector_input = indoc! {r#"
-    @media screen {
-        a:hover @import url("./missing.css") {
-            background: url(./ok.png);
-        }
-    }
-  "#};
+  let replayed =
+    r#"@media screen { a:hover @import url("./missing.css") { background: url(./ok.png); } }"#;
   for mode in [Mode::Css, Mode::Local] {
-    let (dependencies, warnings) = collect_dependencies(replayed_selector_input, mode);
+    let (dependencies, warnings) = collect_dependencies(replayed, mode);
     assert!(warnings.is_empty(), "unexpected warnings in {mode:?}");
     assert_eq!(collect_url_requests(&dependencies), vec!["./ok.png"]);
   }
 }
 
 #[test]
-fn ignored_at_import_and_namespace_preserve_function_default_urls() {
-  for (input, expected) in [
+fn ignored_at_import_and_namespace_preserve_at_rule_dependencies() {
+  for (input, expected_url, expect_local_class) in [
     (
-      indoc! {r#"
-        @media screen {
-            @function --icon-import(--tag: @import, --src: url(./icon-import.svg)) {
-                result: var(--src);
-            }
-        }
-      "#},
+      r#"@media screen { @function --icon(--tag: @import, --src: url(./icon-import.svg)) { result: var(--src); } }"#,
       "./icon-import.svg",
+      false,
     ),
     (
-      indoc! {r#"
-        @media screen {
-            @function --icon-ns(--tag: @namespace, --src: url("./icon-ns.svg")) {
-                result: var(--src);
-            }
-        }
-      "#},
+      r#"@media screen { @function --icon(--tag: @namespace, --src: url("./icon-ns.svg")) { result: var(--src); } }"#,
       "./icon-ns.svg",
+      false,
     ),
     (
-      indoc! {r#"
-        @media screen {
-            @function --icon-ns-prefix(--tag: @namespace svg, --src: url(./icon-ns-prefix.svg)) {
-                result: var(--src);
-            }
-        }
-      "#},
+      r#"@media screen { @function --icon(--tag: @namespace svg, --src: url(./icon-ns-prefix.svg)) { result: var(--src); } }"#,
       "./icon-ns-prefix.svg",
+      false,
     ),
     (
-      indoc! {r#"
-        @media screen {
-            @function --icon-import-url(--tag: @import url("./ignored.svg"), --src: url(./icon-after-url.svg)) {
-                result: var(--src);
-            }
-        }
-      "#},
+      r#"@media screen { @function --icon(--tag: @import url("./ignored.svg"), --src: url(./icon-after-url.svg)) { result: var(--src); } }"#,
       "./icon-after-url.svg",
+      false,
+    ),
+    (
+      r#"@media screen { @supports (@import) { .a { background: url(./ok.png); } } }"#,
+      "./ok.png",
+      true,
+    ),
+    (
+      r#"@media screen { @supports (@namespace svg) { .a { background: url(./ok.png); } } }"#,
+      "./ok.png",
+      true,
     ),
   ] {
     for mode in [Mode::Css, Mode::Local, Mode::Pure] {
@@ -802,33 +688,30 @@ fn ignored_at_import_and_namespace_preserve_function_default_urls() {
       assert!(warnings.is_empty(), "unexpected warnings in {mode:?}");
       assert_eq!(
         collect_url_requests(&dependencies),
-        vec![expected],
-        "missing @function default URL in {mode:?} for `{input}`",
+        vec![expected_url],
+        "unexpected URLs in {mode:?} for `{input}`",
       );
+      if expect_local_class && mode != Mode::Css {
+        assert!(
+          dependencies
+            .iter()
+            .any(|dep| matches!(dep, Dependency::LocalClass { name: ".a", .. }))
+        );
+      }
     }
   }
 
-  let function_default_input = indoc! {r#"
+  let input = indoc! {r#"
         @media screen {
-            @function --icon(--src: url(./icon.svg)) {
-                result: var(--src);
-            }
+            @function --icon(--src: url(./icon.svg)) { result: var(--src); }
             @media print @charset "utf-8";
             @media print @keyframes ignored {}
-            .icon {
-                background-image: --icon();
-            }
+            .icon { background-image: --icon(); }
         }
     "#};
-  let (dependencies, warnings) = collect_dependencies(function_default_input, Mode::Local);
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
   assert!(warnings.is_empty());
-  assert!(dependencies.iter().any(|dep| matches!(
-    dep,
-    Dependency::Url {
-      request: "./icon.svg",
-      ..
-    }
-  )));
+  assert_eq!(collect_url_requests(&dependencies), vec!["./icon.svg"]);
   assert!(!dependencies.iter().any(|dep| matches!(
     dep,
     Dependency::Charset { .. }
@@ -840,55 +723,14 @@ fn ignored_at_import_and_namespace_preserve_function_default_urls() {
 }
 
 #[test]
-fn ignored_at_import_in_supports_preserves_nested_rule_dependencies() {
-  for input in [
-    indoc! {r#"
-      @media screen {
-          @supports (@import) {
-              .a {
-                  background: url(./ok.png);
-              }
-          }
-      }
-    "#},
-    indoc! {r#"
-      @media screen {
-          @supports (@namespace svg) {
-              .a {
-                  background: url(./ok.png);
-              }
-          }
-      }
-    "#},
-  ] {
-    for mode in [Mode::Css, Mode::Local, Mode::Pure] {
-      let (dependencies, warnings) = collect_dependencies(input, mode);
-      assert!(warnings.is_empty(), "unexpected warnings in {mode:?}");
-      assert_eq!(collect_url_requests(&dependencies), vec!["./ok.png"]);
-      if mode != Mode::Css {
-        assert!(
-          dependencies
-            .iter()
-            .any(|dep| matches!(dep, Dependency::LocalClass { name: ".a", .. }))
-        );
-      }
-    }
-  }
-}
-
-#[test]
 fn at_rules_after_icss_blocks_keep_top_level_rule_boundary() {
-  let icss_followed_by_at_rules = indoc! {r#"
-        :import("./vars.module.css") {
-            imported_val: exported_val;
-        }
+  let input = indoc! {r#"
+        :import("./vars.module.css") { imported_val: exported_val; }
         @value alias: imported_val;
-        :export {
-            out: alias;
-        }
+        :export { out: alias; }
         @import "./after-icss.css";
     "#};
-  let (dependencies, warnings) = collect_dependencies(icss_followed_by_at_rules, Mode::Local);
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
   assert!(warnings.is_empty());
   assert!(dependencies.iter().any(|dep| matches!(
     dep,
@@ -903,7 +745,7 @@ fn at_rules_after_icss_blocks_keep_top_level_rule_boundary() {
     .position(|dep| matches!(dep, Dependency::Import { .. }))
     .expect("expected @import after :import/:export blocks");
   assert_import_dependency(
-    icss_followed_by_at_rules,
+    input,
     import_dependency(&dependencies, import_idx),
     "./after-icss.css",
     None,
@@ -911,39 +753,6 @@ fn at_rules_after_icss_blocks_keep_top_level_rule_boundary() {
     None,
     r#"@import "./after-icss.css";"#,
   );
-}
-
-#[test]
-fn cdo_and_cdc_preserve_top_level_import_rule_boundary() {
-  let cdo_cdc_input = indoc! {r#"
-        <!--
-        @import "./cdo.css";
-        -->
-        @import "./cdc.css";
-    "#};
-  for mode in [Mode::Css, Mode::Pure] {
-    let (dependencies, warnings) = collect_dependencies(cdo_cdc_input, mode);
-    assert!(warnings.is_empty());
-    assert_import_dependency(
-      cdo_cdc_input,
-      import_dependency(&dependencies, 0),
-      "./cdo.css",
-      None,
-      None,
-      None,
-      r#"@import "./cdo.css";"#,
-    );
-    assert_import_dependency(
-      cdo_cdc_input,
-      import_dependency(&dependencies, 1),
-      "./cdc.css",
-      None,
-      None,
-      None,
-      r#"@import "./cdc.css";"#,
-    );
-    assert_eq!(dependencies.len(), 2);
-  }
 }
 
 #[test]

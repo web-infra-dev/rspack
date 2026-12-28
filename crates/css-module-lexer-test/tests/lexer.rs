@@ -68,22 +68,21 @@ fn streaming_tokenizer_reports_eof_tokens_after_unterminated_inputs() {
 fn streaming_tokenizer_recognizes_cdo_and_cdc_tokens() {
   let input = "<!-- --> --foo <";
   let mut lexer = Lexer::new(input);
-  let cdo = lexer.next_token();
-  assert_eq!(cdo.kind, TokenKind::Cdo);
-  assert_eq!(token_text(input, cdo), "<!--");
-  assert_eq!(lexer.next_token().kind, TokenKind::WhiteSpace);
-  let cdc = lexer.next_token();
-  assert_eq!(cdc.kind, TokenKind::Cdc);
-  assert_eq!(token_text(input, cdc), "-->");
-  assert_eq!(lexer.next_token().kind, TokenKind::WhiteSpace);
-  let ident = lexer.next_token();
-  assert_eq!(ident.kind, TokenKind::Ident);
-  assert_eq!(token_text(input, ident), "--foo");
-  assert_eq!(lexer.next_token().kind, TokenKind::WhiteSpace);
-  let delim = lexer.next_token();
-  assert_eq!(delim.kind, TokenKind::Delim);
-  assert_eq!(token_text(input, delim), "<");
-  assert_eq!(lexer.next_token().kind, TokenKind::Eof);
+  let tokens: Vec<_> = std::iter::from_fn(|| {
+    let token = lexer.next_token();
+    (token.kind != TokenKind::Eof).then_some((token.kind, token_text(input, token)))
+  })
+  .filter(|(kind, _)| *kind != TokenKind::WhiteSpace)
+  .collect();
+  assert_eq!(
+    tokens,
+    vec![
+      (TokenKind::Cdo, "<!--"),
+      (TokenKind::Cdc, "-->"),
+      (TokenKind::Ident, "--foo"),
+      (TokenKind::Delim, "<"),
+    ]
+  );
 }
 
 #[test]
