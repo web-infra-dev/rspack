@@ -94,11 +94,8 @@ fn byte_eq_mask(value: u64, pattern: u64) -> u64 {
     & 0x8080_8080_8080_8080
 }
 
-#[inline]
-fn relative_to_context_fast_with_query<'a>(
-  context: &str,
-  path: &'a str,
-) -> Option<(&'a str, Option<&'a str>)> {
+#[inline(always)]
+fn relative_to_context_fast_with_query<'a>(context: &str, path: &'a str) -> Option<&'a str> {
   // On Windows a leading slash can be root-relative and '\\' is a separator.
   if !cfg!(unix) {
     return None;
@@ -123,8 +120,8 @@ fn relative_to_context_fast_with_query<'a>(
     return None;
   }
   match rest {
-    [] => return Some(("", None)),
-    [b'?', ..] => return Some(("", Some(&path[context_len..]))),
+    [] => return Some(""),
+    [b'?', ..] => return Some(&path[context_len..]),
     [b'/', ..] => {}
     _ => return None,
   }
@@ -144,14 +141,11 @@ fn relative_to_context_fast_with_query<'a>(
         let offset = (mask.trailing_zeros() / 8) as usize;
         let delimiter = index + offset;
         let segment = &path_bytes[segment_start..delimiter];
-        if segment.is_empty()
-          || (segment.len() == 1 && segment[0] == b'.')
-          || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
-        {
+        if matches!(segment, b"" | b"." | b"..") {
           return None;
         }
         if path_bytes[delimiter] == b'?' {
-          return Some((&path[relative_start..delimiter], Some(&path[delimiter..])));
+          return Some(&path[relative_start..]);
         }
         segment_start = delimiter + 1;
         mask &= mask - 1;
@@ -161,14 +155,11 @@ fn relative_to_context_fast_with_query<'a>(
       let byte = path_bytes[index];
       if byte == b'/' || byte == b'?' {
         let segment = &path_bytes[segment_start..index];
-        if segment.is_empty()
-          || (segment.len() == 1 && segment[0] == b'.')
-          || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
-        {
+        if matches!(segment, b"" | b"." | b"..") {
           return None;
         }
         if byte == b'?' {
-          return Some((&path[relative_start..index], Some(&path[index..])));
+          return Some(&path[relative_start..]);
         }
         segment_start = index + 1;
       }
@@ -176,14 +167,34 @@ fn relative_to_context_fast_with_query<'a>(
     }
   }
   let segment = &path_bytes[segment_start..];
-  if segment.is_empty()
-    || (segment.len() == 1 && segment[0] == b'.')
-    || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
-  {
+  if matches!(segment, b"" | b"." | b"..") {
     return None;
   }
-  Some((&path[relative_start..], None))
+  Some(&path[relative_start..])
 }
+
+// Reuse suffix validation at the shared directory and keep the query in the borrowed slice.
+#[cfg(unix)]
+fn sibling_request<'a>(mut context: &str, path: &'a str) -> Option<(usize, &'a str)> {
+  let mut parents = 0;
+  while !path.starts_with(context) {
+    let (base, name) = context.rsplit_once('/')?;
+    if matches!(name, "" | "." | "..") {
+      return None;
+    }
+    context = base;
+    parents += 1;
+  }
+  if parents == 0 || context.ends_with('/') || context.split('/').any(|s| matches!(s, "." | "..")) {
+    return None;
+  }
+  let suffix = relative_to_context_fast_with_query(context, path)?;
+  if suffix.is_empty() || suffix.starts_with('?') {
+    return None;
+  }
+  Some((parents, suffix))
+}
+
 #[inline]
 fn push_relative_path_to_request(rel: &str, out: &mut String) {
   let bytes = rel.as_bytes();
@@ -217,13 +228,24 @@ pub fn push_absolute_to_request(context: &str, maybe_absolute_path: &str, out: &
       return;
     }
 
-    if let Some((relative_resource, query_part)) =
+    if let Some(relative_resource) =
       relative_to_context_fast_with_query(context, maybe_absolute_path)
     {
-      push_relative_path_to_request(relative_resource, out);
-      if let Some(query_part) = query_part {
-        out.push_str(query_part);
+      out.push_str("./");
+      if relative_resource.is_empty() || relative_resource.starts_with('?') {
+        out.push('.');
       }
+      out.push_str(relative_resource);
+      return;
+    }
+
+    #[cfg(unix)]
+    if let Some((parents, suffix)) = sibling_request(context, maybe_absolute_path) {
+      out.reserve(parents * 3 + suffix.len());
+      for _ in 0..parents {
+        out.push_str("../");
+      }
+      out.push_str(suffix);
       return;
     }
 
