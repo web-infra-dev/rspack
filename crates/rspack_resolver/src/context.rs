@@ -9,6 +9,7 @@ pub struct ResolveContext(ResolveContextImpl);
 
 #[derive(Debug, Default, Clone)]
 pub struct ResolveContextImpl {
+  pub package_dir: std::sync::Weak<crate::cache::CachedPathImpl>,
   pub fully_specified: bool,
 
   pub query: Option<String>,

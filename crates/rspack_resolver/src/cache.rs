@@ -423,7 +423,9 @@ impl CachedPathImpl {
       }
     }
   }
+}
 
+impl CachedPath {
   /// Find package.json of a path by traversing parent directories.
   ///
   /// # Errors
@@ -440,21 +442,33 @@ impl CachedPathImpl {
     // Go up directories when the querying path is not a directory
     while !cache_value.is_dir(fs, ctx).await {
       if let Some(cv) = &cache_value.parent {
-        cache_value = cv.as_ref();
+        cache_value = cv;
       } else {
         break;
       }
     }
-    let mut cache_value = Some(cache_value);
-    while let Some(cv) = cache_value {
-      if let Some(package_json) = cv.package_json(fs, options, ctx).await? {
-        return Ok(Some(package_json));
+    // Sibling extension probes already recorded the missing manifests on
+    // this chain. A weak reference identifies the same cache entry.
+    let tracked = std::ptr::eq(ctx.package_dir.as_ptr(), cache_value.as_ref());
+    let mut current = Some(cache_value);
+    let mut package = None;
+    while let Some(dir) = current {
+      if !tracked || !matches!(dir.package_json.get(), Some(None)) {
+        package = dir.package_json(fs, options, ctx).await?;
+        if package.is_some() {
+          break;
+        }
       }
-      cache_value = cv.parent.as_deref();
+      current = dir.parent();
     }
-    Ok(None)
+    if !tracked {
+      ctx.package_dir = Arc::downgrade(&cache_value.0);
+    }
+    Ok(package)
   }
+}
 
+impl CachedPathImpl {
   /// Get package.json of the given path.
   ///
   /// # Errors
