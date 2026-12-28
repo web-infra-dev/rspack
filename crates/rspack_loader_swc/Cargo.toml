@@ -63,11 +63,11 @@ stacker = { workspace = true }
 
 [target.'cfg(all(not(target_family = "wasm"), target_endian = "little"))'.dependencies]
 anyhow                  = { workspace = true, optional = true }
-swc_next_allocator      = { version = "0.13.0", path = "../../../swc-next/crates/swc_allocator", default-features = false, optional = true }
-swc_next_ecma_ast       = { version = "0.13.0", path = "../../../swc-next/crates/swc_ecma_ast", default-features = false, optional = true }
-swc_next_ecma_codegen   = { version = "0.13.0", path = "../../../swc-next/crates/swc_ecma_codegen", default-features = false, optional = true }
-swc_next_ecma_parser    = { version = "0.13.0", path = "../../../swc-next/crates/swc_ecma_parser", default-features = false, optional = true }
-swc_next_plugin_runtime = { version = "0.13.0", path = "../../../swc-next/crates/swc_plugin_runtime", default-features = false, optional = true }
+swc_next_allocator      = { workspace = true, optional = true }
+swc_next_ecma_ast       = { workspace = true, optional = true }
+swc_next_ecma_codegen   = { workspace = true, optional = true }
+swc_next_ecma_parser    = { workspace = true, optional = true }
+swc_next_plugin_runtime = { workspace = true, optional = true }
 wasmtime                = { workspace = true, optional = true }
 
 [target.'cfg(all(unix, target_endian = "little"))'.dependencies]

@@ -1,11 +1,18 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+  fmt, fs,
+  sync::{Arc, LazyLock},
+};
 
 use anyhow::{Context, Result, bail, ensure};
+use once_cell::sync::OnceCell;
+use swc_core::base::config::PluginConfig;
 use swc_next_plugin_runtime::{
-  BaseInstance, FunctionIndex, Instance, PLUGIN_OPTIONS_IMPORT_MODULE, PLUGIN_OPTIONS_IMPORT_NAME,
-  TrustedInstance, Value, compose::LinkedModule, instantiation,
+  InstantiatedWasmPlugin, PLUGIN_OPTIONS_IMPORT_MODULE, PLUGIN_OPTIONS_IMPORT_NAME, Runtime, Value,
+  WasmPlugin, WasmPluginInstance, WasmPluginRuntime, compose::Prepared,
 };
 use wasmtime::{Caller, Engine, Extern, Func, Linker, Memory, Module, Store, Val, ValType};
+
+use super::plugins::PluginFile;
 
 type PluginOptions = Arc<[String]>;
 
@@ -30,7 +37,7 @@ fn plugin_options(mut caller: Caller<'_, PluginOptions>, index: u32) -> Result<u
     .as_bytes();
   let len = u32::try_from(bytes.len()).context("Wasm plugin options exceed ABI limits")?;
   ensure!(
-    len <= i32::MAX as u32,
+    i32::try_from(len).is_ok(),
     "Wasm plugin options exceed ABI limits"
   );
 
@@ -49,78 +56,126 @@ fn plugin_options(mut caller: Caller<'_, PluginOptions>, index: u32) -> Result<u
   Ok(u64::from(pointer) | (u64::from(len) << 32))
 }
 
-#[derive(Debug)]
+type Guest = WasmPluginInstance<WasmtimeRuntime>;
+type Transform = InstantiatedWasmPlugin<WasmtimeRuntime>;
+
 pub(super) struct CompiledModule {
-  module: Module,
-  plugin_exports: Vec<String>,
-  options: PluginOptions,
+  runtime: WasmPluginRuntime<WasmtimeRuntime>,
+  plugins: Vec<WasmPlugin>,
+  options: Vec<String>,
 }
 
-fn linker() -> Result<&'static Linker<PluginOptions>> {
-  LINKER
-    .as_ref()
-    .map_err(|error| anyhow::anyhow!("{error:#}"))
+impl fmt::Debug for CompiledModule {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("CompiledModule")
+      .field("plugin_count", &self.plugins.len())
+      .finish_non_exhaustive()
+  }
 }
 
 impl CompiledModule {
   pub(super) fn new(
-    linked: LinkedModule,
-    options: Vec<String>,
+    files: &[PluginFile],
+    configs: &[PluginConfig],
     #[cfg_attr(not(unix), allow(unused_variables))] cache_root: Option<&str>,
   ) -> Result<Self> {
-    let engine = linker()?.engine();
-    #[cfg(unix)]
-    let module = super::cache::load_or_compile(engine, &linked.wasm, cache_root)?;
-    #[cfg(not(unix))]
-    let module = Module::from_binary(engine, &linked.wasm)?;
+    let runtime = WasmPluginRuntime::new(WasmtimeRuntime {
+      module: OnceCell::new(),
+      #[cfg(unix)]
+      cache_root: cache_root.map(str::to_owned),
+    })?;
+    let mut plugins = Vec::with_capacity(configs.len());
+    let mut options = Vec::with_capacity(configs.len());
+    for (file, PluginConfig(name, config)) in files.iter().zip(configs) {
+      let bytes =
+        fs::read(&file.path).with_context(|| format!("reading SWC Next Wasm plugin {name}"))?;
+      // SAFETY: Configured plugins are trusted build dependencies chosen by
+      // the caller. The SWC Next SDK requires guests to preserve AST invariants.
+      let plugin = unsafe { runtime.compile(&bytes) }
+        .with_context(|| format!("loading SWC Next Wasm plugin {name}"))?;
+      plugins.push(plugin);
+      options.push(serde_json::to_string(config)?);
+    }
     Ok(Self {
-      module,
-      plugin_exports: linked.plugin_exports,
-      options: options.into(),
+      runtime,
+      plugins,
+      options,
     })
   }
 
-  pub(super) fn instantiate(&self) -> Result<Instance<WasmtimeInstance>> {
-    let mut store = Store::new(self.module.engine(), Arc::clone(&self.options));
-    let instance = linker()?.instantiate(&mut store, &self.module)?;
-    let memory = instance
-      .get_memory(&mut store, "memory")
-      .context("missing Wasm plugin memory")?;
-    let mut base = WasmtimeInstance {
-      instance,
-      store,
-      memory,
-      functions: Vec::new(),
-      plugin_count: self.plugin_exports.len(),
-    };
-    for export in &self.plugin_exports {
-      base.function(export)?;
-    }
-    // SAFETY: This fresh instance comes from the runtime's relinker and uses
-    // its options import, export order, and bounds-checked Wasmtime memory.
-    instantiation(unsafe { TrustedInstance::new(base) })
+  pub(super) fn with_instance(
+    &self,
+    transform: impl FnOnce(&Guest, &[Transform]) -> rspack_error::Result<()>,
+  ) -> rspack_error::Result<()> {
+    let (guest, transforms) = self
+      .runtime
+      .instantiation(&self.plugins, self.options.clone())
+      .context("instantiating SWC Next Wasm plugins")?;
+    transform(&guest, &transforms)
   }
+}
+
+pub(super) struct WasmtimeRuntime {
+  module: OnceCell<Module>,
+  #[cfg(unix)]
+  cache_root: Option<String>,
 }
 
 pub(super) struct WasmtimeInstance {
   instance: wasmtime::Instance,
   store: Store<PluginOptions>,
   memory: Memory,
-  functions: Vec<(Func, Option<Val>)>,
-  plugin_count: usize,
+  id: Arc<()>,
 }
 
-impl BaseInstance for WasmtimeInstance {
-  fn plugins(&self) -> Vec<FunctionIndex> {
-    (0..self.plugin_count).map(FunctionIndex::new).collect()
+// SAFETY: CompiledModule only instantiates its own immutable plugin chain.
+// Each store has one instance with the fixed options import. Function handles
+// are checked against that instance and Wasmtime bounds-checks memory accesses.
+unsafe impl Runtime for WasmtimeRuntime {
+  type Instance = WasmtimeInstance;
+  type Function = (Arc<()>, Func, Option<Val>);
+
+  fn load_plugins(
+    &self,
+    provider: Arc<Prepared>,
+    plugins: &[WasmPlugin],
+    datas: Vec<String>,
+  ) -> Result<Self::Instance> {
+    let linker = LINKER
+      .as_ref()
+      .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let module = self.module.get_or_try_init(|| -> Result<Module> {
+      #[cfg(unix)]
+      return super::cache::load_or_compile(
+        linker.engine(),
+        &provider.relink(plugins)?,
+        self.cache_root.as_deref(),
+      );
+      #[cfg(not(unix))]
+      Ok(Module::from_binary(
+        linker.engine(),
+        &provider.relink(plugins)?,
+      )?)
+    })?;
+    let mut store = Store::new(linker.engine(), datas.into());
+    let instance = linker.instantiate(&mut store, module)?;
+    let memory = instance
+      .get_memory(&mut store, "memory")
+      .context("missing Wasm plugin memory")?;
+    Ok(WasmtimeInstance {
+      instance,
+      store,
+      memory,
+      id: Arc::new(()),
+    })
   }
 
-  fn function(&mut self, name: &str) -> Result<FunctionIndex> {
-    let function = self
+  fn function(&self, instance: &mut Self::Instance, name: &str) -> Result<Self::Function> {
+    let function = instance
       .instance
-      .get_func(&mut self.store, name)
+      .get_func(&mut instance.store, name)
       .with_context(|| format!("missing Wasm function export: {name}"))?;
-    let ty = function.ty(&self.store);
+    let ty = function.ty(&instance.store);
     let mut results = ty.results();
     let result = match results.next() {
       None => None,
@@ -132,25 +187,46 @@ impl BaseInstance for WasmtimeInstance {
       results.next().is_none(),
       "multiple Wasm ABI results for {name}"
     );
-    let index = FunctionIndex::new(self.functions.len());
-    self.functions.push((function, result));
-    Ok(index)
+    Ok((Arc::clone(&instance.id), function, result))
   }
 
-  fn read_memory_buffer(&self, offset: u32, buf: &mut [u8]) -> Result<()> {
-    Ok(self.memory.read(&self.store, offset as usize, buf)?)
+  fn read_memory_buffer(
+    &self,
+    instance: &Self::Instance,
+    offset: u32,
+    buf: &mut [u8],
+  ) -> Result<()> {
+    Ok(
+      instance
+        .memory
+        .read(&instance.store, offset as usize, buf)?,
+    )
   }
 
-  fn write_memory_buffer(&mut self, offset: u32, bytes: &[u8]) -> Result<()> {
-    Ok(self.memory.write(&mut self.store, offset as usize, bytes)?)
+  fn write_memory_buffer(
+    &self,
+    instance: &mut Self::Instance,
+    offset: u32,
+    bytes: &[u8],
+  ) -> Result<()> {
+    Ok(
+      instance
+        .memory
+        .write(&mut instance.store, offset as usize, bytes)?,
+    )
   }
 
-  fn call_function(&mut self, index: FunctionIndex, args: &[Value]) -> Result<Option<Value>> {
-    let (function, mut result) = self
-      .functions
-      .get(index.index())
-      .copied()
-      .context("unknown Wasm function index")?;
+  fn call_function(
+    &self,
+    instance: &mut Self::Instance,
+    (id, function, result): &Self::Function,
+    args: &[Value],
+  ) -> Result<Option<Value>> {
+    ensure!(
+      Arc::ptr_eq(id, &instance.id),
+      "Wasm function belongs to another instance"
+    );
+    let mut result = *result;
     let args = args
       .iter()
       .map(|arg| match *arg {
@@ -158,7 +234,7 @@ impl BaseInstance for WasmtimeInstance {
         Value::I64(value) => Val::I64(value as i64),
       })
       .collect::<Vec<_>>();
-    function.call(&mut self.store, &args, result.as_mut_slice())?;
+    function.call(&mut instance.store, &args, result.as_mut_slice())?;
     match result {
       None => Ok(None),
       Some(Val::I32(value)) => Ok(Some(Value::I32(value as u32))),

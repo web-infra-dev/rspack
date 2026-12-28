@@ -1,6 +1,5 @@
 use std::{
   fs,
-  path::PathBuf,
   sync::{Arc, LazyLock, Mutex},
   time::SystemTime,
 };
@@ -10,7 +9,7 @@ use rspack_core::{RunnerContext, rspack_sources::SourceMap};
 use rspack_error::{Diagnostic, Error, Label};
 use rspack_javascript_compiler::JavaScriptCompiler;
 use rspack_loader_runner::LoaderContext;
-use rspack_paths::Utf8Path;
+use rspack_paths::{Utf8Path, Utf8PathBuf};
 use swc_config::is_module::IsModule;
 use swc_core::{
   base::config::{Config, Options as SwcOptions, PluginConfig, SourceMapsConfig},
@@ -28,12 +27,10 @@ use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{Lang, Severity, SourceType};
 use swc_next_ecma_codegen::{Options as CodegenOptions, generate};
 use swc_next_ecma_parser::{NoTokenParserConfig, Options as ParserOptions, Parser};
-use swc_next_plugin_runtime::compose::Prepared;
 
 use super::runtime::CompiledModule;
 use crate::SWC_NEXT_LOADER_REQUEST;
 
-static PROVIDER: LazyLock<Result<Prepared>> = LazyLock::new(Prepared::new);
 static RESOLVER: LazyLock<CachingResolver<NodeModulesResolver>> = LazyLock::new(|| {
   CachingResolver::new(
     40,
@@ -42,8 +39,8 @@ static RESOLVER: LazyLock<CachingResolver<NodeModulesResolver>> = LazyLock::new(
 });
 
 #[derive(Debug, PartialEq, Eq)]
-struct PluginFile {
-  path: PathBuf,
+pub(super) struct PluginFile {
+  pub(super) path: Utf8PathBuf,
   revision: Option<(SystemTime, u64)>,
 }
 
@@ -76,9 +73,10 @@ impl PluginLoader {
         let FileName::Real(path) = resolved.filename else {
           bail!("SWC Next Wasm plugin {name} must resolve to a file");
         };
-        if let Some(dependency) = Utf8Path::from_path(&path) {
-          context.add_file_dependency(dependency);
-        }
+        let path = Utf8PathBuf::from_path_buf(path).map_err(|_| {
+          anyhow::anyhow!("SWC Next Wasm plugin {name} must resolve to a UTF-8 path")
+        })?;
+        context.add_file_dependency(&path);
         let revision = fs::metadata(&path)
           .ok()
           .and_then(|metadata| Some((metadata.modified().ok()?, metadata.len())));
@@ -94,24 +92,9 @@ impl PluginLoader {
       return Ok(Arc::clone(plugins));
     }
 
-    let provider = PROVIDER
-      .as_ref()
-      .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    let mut plugins = Vec::with_capacity(configs.len());
-    let mut options = Vec::with_capacity(configs.len());
-    for (file, PluginConfig(name, config)) in files.iter().zip(configs) {
-      let bytes =
-        fs::read(&file.path).with_context(|| format!("reading SWC Next Wasm plugin {name}"))?;
-      // SAFETY: Configured plugins are trusted build dependencies chosen by
-      // the caller. The SWC Next SDK requires guests to preserve AST invariants.
-      let plugin = unsafe { provider.compile(&bytes) }
-        .with_context(|| format!("loading SWC Next Wasm plugin {name}"))?;
-      plugins.push(plugin);
-      options.push(serde_json::to_string(config)?);
-    }
     let plugins = Arc::new(LoadedPlugins {
+      module: CompiledModule::new(&files, configs, cache_root)?,
       files,
-      module: CompiledModule::new(provider.relink(&plugins)?, options, cache_root)?,
     });
     *loaded = Some(Arc::clone(&plugins));
     Ok(plugins)
@@ -176,19 +159,18 @@ impl PluginLoader {
     } = parser.parse();
     emit_diagnostics(context, &source, diagnostics, "SWC Next parse error")?;
 
-    let guest = plugins
-      .module
-      .instantiate()
-      .context("instantiating SWC Next Wasm plugins")?;
-    let mut handle = guest.import_ast(&ast, &options.filename)?;
-    // The Next chain shares one guest AST. Each plugin sees the previous plugin's edits.
-    for (index, PluginConfig(name, _)) in configs.iter().enumerate() {
-      let diagnostics = guest
-        .transform(index as u32, &mut handle)
-        .with_context(|| format!("running SWC Next Wasm plugin {name}"))?;
-      emit_diagnostics(context, &source, diagnostics, "SWC Next Wasm plugin")?;
-    }
-    guest.export_ast(&mut ast, &handle)?;
+    plugins.module.with_instance(|guest, transforms| {
+      let handle = guest.import_ast(&ast, &options.filename)?;
+      // The Next chain shares one guest AST. Each plugin sees the previous plugin's edits.
+      for (plugin, PluginConfig(name, _)) in transforms.iter().zip(&configs) {
+        let diagnostics = guest
+          .transform(plugin, &handle)
+          .with_context(|| format!("running SWC Next Wasm plugin {name}"))?;
+        emit_diagnostics(context, &source, diagnostics, "SWC Next Wasm plugin")?;
+      }
+      guest.export_ast(&mut ast, &handle)?;
+      Ok(())
+    })?;
 
     let output = generate(
       &ast,
