@@ -54,6 +54,17 @@ impl SwcLoader {
     self
   }
 
+  /// The number of loaders that run before this one.
+  fn earlier_loader_count(&self, context: &RunnerContext) -> usize {
+    context
+      .module
+      .loaders()
+      .iter()
+      .rev()
+      .take_while(|loader| loader.request() != self.request.as_str())
+      .count()
+  }
+
   fn loader_impl(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
     loader_context
       .context
@@ -281,46 +292,74 @@ impl SwcLoader {
       );
     }
 
+    let resource_query = loader_context.resource_query().unwrap_or_default();
+    let earlier_loader_count = self.earlier_loader_count(&loader_context.context);
+
+    // Without a source map, the output of earlier loaders is a source of its own. Keep the query in its name,
+    // so that the compiled `App.vue?vue&type=template` does not replace the original `App.vue`.
+    if !has_upstream_source_map
+      && earlier_loader_count > 0
+      && !resource_query.is_empty()
+      && let (Some(map), Some(resource_path)) = (map.as_mut(), loader_context.resource_path())
+    {
+      map.set_sources(
+        map
+          .sources()
+          .iter()
+          .map(|source| {
+            if source.as_str() == resource_path {
+              format!("{resource_path}{resource_query}").into()
+            } else {
+              source.clone()
+            }
+          })
+          .collect::<Vec<_>>(),
+      );
+    }
+
     // When compiling target modules, SWC retrieves the source map via sourceMapUrl.
     // The sources paths in the source map are relative to the target module. We need to resolve these paths
     // to absolute paths using the resource path to avoid incorrect project path references.
     //
     // Source maps from earlier loaders usually follow the same convention, but vue-loader@15 reports the path
-    // of the target module relative to the project. Keep such a source like swc-loader does, otherwise its
-    // directory would be duplicated. This excludes modules outside of the project: their `../` path is also the
-    // final name of the other blocks of the same file, so keeping it would merge sources with different content.
+    // of the target module relative to the project.
     if let (Some(map), Some(resource_path)) = (map.as_mut(), loader_context.resource_path())
       && let Some(resource_dir) = resource_path.parent()
+      && map
+        .sources()
+        .iter()
+        .any(|source| Path::new(source.as_str()).is_relative())
     {
       let project_dir = loader_context.context.options().context.as_path();
-      let is_project_relative = |source_path: &Path| {
-        has_upstream_source_map
-          && resource_dir.join(source_path) != resource_path
-          && project_dir.join(source_path) == resource_path
+      // A source that names the target module is the original file. With vue-loader alone, the compiled template
+      // keeps the query (see above), so the original file has the plain path. A second loader, such as
+      // babel-loader, can name the compiled template by the plain path. The original file keeps the query then.
+      let target_module = if earlier_loader_count > 1 {
+        format!("{resource_path}{resource_query}")
+      } else {
+        resource_path.to_string()
       };
-      let should_resolve = |source: &str| {
-        let source_path = Path::new(source);
-        source_path.is_relative() && !is_project_relative(source_path)
-      };
-      if map.sources().iter().any(|source| should_resolve(source)) {
-        map.set_sources(
-          map
-            .sources()
-            .iter()
-            .map(|source| {
-              if should_resolve(source) {
-                Path::new(source.as_str())
-                  .absolutize_with(resource_dir)
-                  .into_owned()
-                  .into_string()
-                  .into()
-              } else {
-                source.clone()
-              }
-            })
-            .collect::<Vec<_>>(),
-        );
-      }
+      map.set_sources(
+        map
+          .sources()
+          .iter()
+          .map(|source| {
+            let source_path = Path::new(source.as_str());
+            if source_path.is_absolute() {
+              return source.clone();
+            }
+            let resolved = source_path.absolutize_with(resource_dir);
+            if has_upstream_source_map
+              && (resolved == resource_path
+                || source_path.absolutize_with(project_dir) == resource_path)
+            {
+              target_module.clone().into()
+            } else {
+              resolved.into_owned().into_string().into()
+            }
+          })
+          .collect::<Vec<_>>(),
+      );
     }
 
     // Earlier loaders may collect metadata (for example, feature flags) for later loaders

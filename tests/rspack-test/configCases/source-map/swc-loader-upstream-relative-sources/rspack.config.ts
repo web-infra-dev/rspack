@@ -24,6 +24,11 @@ export default defineConfig({
         test: /file-name\.js$/,
         use: ['builtin:swc-loader', { loader: './loader.mjs' }],
       },
+      {
+        // Without an earlier loader, all queries of a file share one source.
+        test: /plain\.js$/,
+        use: ['builtin:swc-loader'],
+      },
     ],
   },
 });
