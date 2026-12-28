@@ -2,9 +2,7 @@ use std::hash::BuildHasherDefault;
 
 use rayon::{iter::Either, prelude::*};
 use rspack_collections::{IdentifierIndexSet, IdentifierSet};
-use rspack_core::{
-  Compilation, DependenciesBlock, Filename, Module, ModuleGraph, ModuleIdentifier,
-};
+use rspack_core::{Compilation, DependenciesBlock, Module, ModuleGraph, ModuleIdentifier};
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_plugin_split_chunks::{
   CacheGroup, CacheGroupTest, CacheGroupTestFnCtx, ChunkNameGetter, ChunkNameGetterFnCtx,
@@ -19,7 +17,7 @@ struct MatchGroup {
   modules: IdentifierSet,
   added: Vec<ModuleIdentifier>,
   name_hint: Option<String>,
-  filename_template: Option<Filename>,
+  filename_group_index: Option<usize>,
 }
 
 impl MatchGroup {
@@ -172,7 +170,15 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
     if unnamed {
       group.name_hint = Some(cache_group.key.clone());
     }
-    group.filename_template = cache_group.filename.clone();
+    // Several cache groups can share a chunk name. Keep the first matching
+    // group with a filename in priority order, not in module traversal order.
+    if cache_group.filename.is_some()
+      && group
+        .filename_group_index
+        .is_none_or(|index| cache_group_index < index)
+    {
+      group.filename_group_index = Some(cache_group_index);
+    }
   }
 
   // module is guaranteed to be exist in only one group
@@ -266,8 +272,8 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
       .build_chunk_graph_artifact
       .chunk_by_ukey
       .expect_get_mut(&chunk_ukey);
-    if let Some(filename_template) = match_group.filename_template {
-      chunk.set_filename_template(Some(filename_template));
+    if let Some(index) = match_group.filename_group_index {
+      chunk.set_filename_template(groups[index].filename.clone());
     }
 
     if let Some(name_hint) = match_group.name_hint {
