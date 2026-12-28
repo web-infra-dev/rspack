@@ -53,11 +53,19 @@ impl Cache {
   }
 
   pub fn value(&self, path: &Utf8Path) -> CachedPath {
+    self.value_with_parent(path, None)
+  }
+
+  pub fn value_with_parent(&self, path: &Utf8Path, parent_hint: Option<&CachedPath>) -> CachedPath {
     let hash = hash_path(path);
     if let Some(cache_entry) = self.paths.get((hash, path).borrow() as &dyn CacheKey) {
       return cache_entry.key().clone();
     }
-    let parent = path.parent().map(|p| self.value(p));
+    // Extensions can contain separators, so verify the parent before reusing it.
+    let parent = path.parent().map(|p| match parent_hint {
+      Some(dir) if path_eq(p, dir.path()) => dir.clone(),
+      _ => self.value(p),
+    });
     let data = CachedPath(Arc::new(CachedPathImpl::new(
       hash,
       path.to_path_buf().into_boxed_path(),

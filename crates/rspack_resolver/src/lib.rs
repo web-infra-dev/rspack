@@ -814,16 +814,18 @@ impl ResolverInner {
     if ctx.fully_specified {
       return Ok(None);
     }
-    let path = path.path().as_str();
+    let base = path.path().as_str();
     // 8 is wild guess for max extension length
-    let mut path_with_extension_buffer = String::with_capacity(path.len() + 8);
-    path_with_extension_buffer.push_str(path);
+    let mut path_with_extension_buffer = String::with_capacity(base.len() + 8);
+    path_with_extension_buffer.push_str(base);
     let base_len = path_with_extension_buffer.len();
 
     for extension in extensions {
       path_with_extension_buffer.truncate(base_len);
       path_with_extension_buffer.push_str(extension);
-      let cached_path = self.cache.value(Utf8Path::new(&path_with_extension_buffer));
+      let cached_path = self
+        .cache
+        .value_with_parent(Utf8Path::new(&path_with_extension_buffer), path.parent());
       if let Some(path) = self.load_alias_or_file(&cached_path, ctx).await? {
         return Ok(Some(path));
       }
