@@ -76,9 +76,9 @@ Notable changes include:
 
 ### Faster builds with lazy barrels \{#lazy-barrel}
 
-Many libraries re-export nested, side-effect-free barrel files with `export *`. Previously, traversing `export *` caused Rspack to build every module in the nested barrel.
+[Lazy barrel](/guide/advanced/lazy-barrel) skips unused modules in side-effect-free barrel files. Many libraries, however, chain multiple layers of re-exports with `export *`, which previously caused Rspack to build every module in the inner files.
 
-In Rspack 2.4, [lazy barrel](/guide/advanced/lazy-barrel#nested-barrel-files) forwards only the needed export names across `export *`, so nested barrels still skip unused modules ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)):
+Rspack 2.4 now forwards the imported names across `export *` and continues skipping unused modules ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)):
 
 ```js
 // index.js
@@ -93,16 +93,14 @@ export { default as Bolt } from './Bolt'; // built
 export { default as Camera } from './Camera'; // skipped
 ```
 
-When using two exports from each package, the number of modules built drops as follows:
+The following cold-build benchmark imports two exports from each package:
 
-| Package             |         Modules built |
-| ------------------- | --------------------: |
-| `@ant-design/icons` | 1,719 → 15 (**-99%**) |
-| `@mui/material`     |  853 → 524 (**-39%**) |
-| `motion/react`      |  460 → 299 (**-35%**) |
-| `echarts/charts`    |  412 → 165 (**-60%**) |
-| `@sentry/react`     |   141 → 44 (**-69%**) |
-| `zod`               |    96 → 25 (**-74%**) |
+| Package             |     Modules built | Module graph time |
+| ------------------- | ----------------: | ----------------: |
+| `@ant-design/icons` | 1,719 → 15 (-99%) |        **-92.8%** |
+| `@mui/material`     |  853 → 524 (-39%) |        **-38.3%** |
+| `motion/react`      |  460 → 299 (-35%) |        **-25.8%** |
+| `echarts/charts`    |  412 → 165 (-60%) |        **-45.8%** |
 
 ### More tree shaking improvements \{#tree-shaking}
 

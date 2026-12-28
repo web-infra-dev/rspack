@@ -76,9 +76,9 @@ Rspack 2.4 现已发布！改进了 lazy barrel 后，即使导出通过多层 `
 
 ### 提升 lazy barrel 构建性能 \{#lazy-barrel}
 
-许多库常通过 `export *` 重导出内层的无副作用（`sideEffects: false`）barrel 文件。此前，一旦经过 `export *`，Rspack 就会构建内层 barrel 重导出的所有模块。
+[Lazy barrel](/zh/guide/advanced/lazy-barrel) 会跳过无副作用 barrel 文件中未使用的模块。但许多库会通过 `export *` 串联多层重导出；此前一旦经过 `export *`，内层的所有模块仍会被构建。
 
-在 Rspack 2.4 中，[lazy barrel](/zh/guide/advanced/lazy-barrel#嵌套的-barrel-文件) 只会沿 `export *` 传递实际需要的导出名，继续跳过未使用的模块（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）：
+Rspack 2.4 支持沿 `export *` 传递实际导入的名称，继续跳过未使用的模块（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）：
 
 ```js
 // index.js
@@ -93,16 +93,14 @@ export { default as Bolt } from './Bolt'; // 构建
 export { default as Camera } from './Camera'; // 跳过
 ```
 
-只使用单个包中的两个导出时，优化前后构建的模块数对比如下：
+以下是冷构建中从各包导入两个导出时的对比：
 
-| 依赖包              |            构建模块数 |
-| ------------------- | --------------------: |
-| `@ant-design/icons` | 1,719 → 15 (**-99%**) |
-| `@mui/material`     |  853 → 524 (**-39%**) |
-| `motion/react`      |  460 → 299 (**-35%**) |
-| `echarts/charts`    |  412 → 165 (**-60%**) |
-| `@sentry/react`     |   141 → 44 (**-69%**) |
-| `zod`               |    96 → 25 (**-74%**) |
+| 依赖包              |        构建模块数 | 模块图构建耗时 |
+| ------------------- | ----------------: | -------------: |
+| `@ant-design/icons` | 1,719 → 15 (-99%) |     **-92.8%** |
+| `@mui/material`     |  853 → 524 (-39%) |     **-38.3%** |
+| `motion/react`      |  460 → 299 (-35%) |     **-25.8%** |
+| `echarts/charts`    |  412 → 165 (-60%) |     **-45.8%** |
 
 ### 更多 tree shaking 优化 \{#tree-shaking}
 
