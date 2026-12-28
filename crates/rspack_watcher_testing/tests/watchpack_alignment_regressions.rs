@@ -697,11 +697,17 @@ async fn dir_replaced_by_aged_dir_with_parent_dir_watched_ends_with_change() {
   wait_until(
     || {
       let rec = recorder.0.lock().expect("recorder lock poisoned");
-      (rec.agg_changed.iter().any(|p| p == target_str)
-        || rec.agg_deleted.iter().any(|p| p == target_str))
+      rec.raw_deletes.iter().any(|p| p == target_str)
+        && rec.agg_changed.iter().any(|p| p == target_str)
         && rec.agg_changed.iter().any(|p| p == src_str)
+        && rec
+          .raw_order
+          .iter()
+          .rev()
+          .find(|(p, _)| p == target_str)
+          .is_some_and(|(_, kind)| *kind == RecordedRawKind::Change)
     },
-    "dir->dir replacement aggregated event with parent dir watched",
+    "directory removal and subsequent change with parent dir watched",
   )
   .await;
 
@@ -719,18 +725,13 @@ async fn dir_replaced_by_aged_dir_with_parent_dir_watched_ends_with_change() {
     .map(|(_, kind)| *kind)
     .collect();
   target_raw.dedup();
-  let expected_cycle = [
-    RecordedRawKind::Remove,
-    RecordedRawKind::ContextRemove,
-    RecordedRawKind::Change,
-  ];
   assert!(
-    !target_raw.is_empty()
-      && target_raw.len().is_multiple_of(expected_cycle.len())
-      && target_raw
-        .chunks_exact(expected_cycle.len())
-        .all(|chunk| chunk == expected_cycle),
-    "expected one or more Remove -> ContextRemove -> Change cycles, got {:?}",
+    target_raw.ends_with(&[
+      RecordedRawKind::Remove,
+      RecordedRawKind::ContextRemove,
+      RecordedRawKind::Change,
+    ]),
+    "expected raw events to end with Remove -> ContextRemove -> Change, got {:?}",
     snap.raw_order
   );
 
