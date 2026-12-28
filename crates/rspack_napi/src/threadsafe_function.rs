@@ -8,7 +8,7 @@ use std::{
 
 use futures::channel::oneshot as promise_channel;
 use napi::{
-  Env, Status, Unknown, ValueType,
+  Env, JsValue, Status, Unknown, ValueType,
   bindgen_prelude::{
     FromNapiValue, Function, JsValuesTupleIntoVec, Promise, PromiseRaw, TypeName, ValidateNapiValue,
   },
@@ -185,7 +185,7 @@ impl ThreadsafeFunctionInner {
     T: 'static + JsValuesTupleIntoVec,
     R: 'static + FromNapiValue,
   {
-    let rx = self.call_with_return(DynJsArgs(Box::new(value)), R::from_unknown)?;
+    let rx = self.call_with_return(DynJsArgs(Box::new(value)), convert_callback_value::<R>)?;
     await_tsfn_receiver(rx).await
   }
 
@@ -212,6 +212,12 @@ impl ThreadsafeFunctionInner {
     };
     Err(self.resolve_error(error).await)
   }
+}
+
+fn convert_callback_value<R: FromNapiValue>(value: Unknown<'_>) -> napi::Result<R> {
+  let raw = value.value();
+  // SAFETY: Both callback paths give us a live value in its originating JS env.
+  unsafe { R::from_napi_value(raw.env, raw.value) }
 }
 
 // Keep conversion separate from the type-specific channel send and drop
@@ -241,7 +247,7 @@ fn receive_promise<R: 'static + FromNapiValue>(
     Rc::new(move |result| {
       // Conversion failures must reject the chained promise so catch sees them.
       let result = match result {
-        Ok(value) => Ok(R::from_unknown(value)?),
+        Ok(value) => Ok(convert_callback_value::<R>(value)?),
         Err(error) => Err(error),
       };
       if let Some(tx) = sender.take() {
