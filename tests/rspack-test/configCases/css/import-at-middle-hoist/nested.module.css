@@ -1,0 +1,9 @@
+@media print {
+	.a {
+		color: red;
+	}
+	@import "./missing.css";
+	.b {
+		color: blue;
+	}
+}
