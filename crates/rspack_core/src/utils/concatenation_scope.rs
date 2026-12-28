@@ -213,8 +213,23 @@ impl ConcatenationScope {
       .get(module)
       .expect("should have module info");
 
-    let export_data = (!ids.is_empty()).then(|| json_stringify_str_array(ids));
-    let export_len = export_data.as_ref().map_or(2, |json| json.len() * 2);
+    let plain = match ids {
+      [id]
+        if !id
+          .as_bytes()
+          .iter()
+          .any(|&b| matches!(b, 0..=31 | b'"' | b'\\')) =>
+      {
+        Some(id.as_str())
+      }
+      _ => None,
+    };
+    let export_data = (!ids.is_empty() && plain.is_none()).then(|| json_stringify_str_array(ids));
+    let export_len = export_data
+      .as_ref()
+      .map_or(plain.map_or(2, |id| (id.len() + 4) * 2), |json| {
+        json.len() * 2
+      });
 
     let mut index_buffer = itoa::Buffer::new();
     let index_str = index_buffer.format(info.index());
@@ -241,7 +256,12 @@ impl ConcatenationScope {
     module_ref.push_str(MODULE_REFERENCE_PREFIX);
     module_ref.push_str(index_str);
     module_ref.push('_');
-    if let Some(json) = export_data {
+    if let Some(id) = plain {
+      // Hex for the JSON array delimiters `["` and `"]`.
+      module_ref.push_str("5b22");
+      data_encoding::HEXLOWER.encode_append(id.as_bytes(), &mut module_ref);
+      module_ref.push_str("225d");
+    } else if let Some(json) = export_data {
       data_encoding::HEXLOWER.encode_append(json.as_bytes(), &mut module_ref);
     } else {
       module_ref.push_str("ns");
