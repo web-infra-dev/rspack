@@ -341,7 +341,7 @@ export default {
 // cache.storage.location defaults to '/project/.rspack-cache/client'.
 ```
 
-Set `storage.location` explicitly to override the derived path:
+If you set `cache.storage.location`, changing `cache.name` has no effect on the cache path.
 
 ```js filename="rspack.config.mjs"
 export default {
@@ -354,6 +354,15 @@ export default {
   },
 };
 ```
+
+### Cache configuration for parallel builds
+
+Only one build can write to a persistent cache at a time. If the cache is in use, Rspack issues a warning and skips that cache for the rest of the session. The build continues and uses the memory cache if enabled.
+
+- With the default path, give each compiler a unique [`cache.name`](#name), such as `client` or `server`.
+- For custom paths, set [`cache.storage.location`](#storagelocation) to a different directory for each compiler, such as `.custom-cache/client` or `.custom-cache/server`.
+
+Compilers in the same process can share the loader cache at `<storage.directory>/loader`. To keep loader caches separate, give each process its own [`cache.storage.directory`](#storagedirectory). If you omit `cache.storage.location`, each process also gets its own compiler cache.
 
 ### Inspect persistent cache logs
 

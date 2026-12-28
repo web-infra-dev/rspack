@@ -15,13 +15,11 @@ use turbo_persistence::{
   TurboPersistence, shard::ShardBits, static_sorted_file::StaticSortedFileIter,
 };
 
-use crate::cache::{
-  CacheKey,
-  db::{CompactionMode, DatabaseFamily, DatabaseValue, DatabaseWrite},
-  file_cache_strategy::WriteBatch,
+use super::{
+  CompactionMode, DatabaseFamily, DatabaseValue, DatabaseWrite, OpenResult, STALE_DIRECTORY,
+  file_lock::FileLock,
 };
-
-const STALE_DIRECTORY: &str = "_stale";
+use crate::cache::{CacheKey, file_cache_strategy::WriteBatch};
 
 #[derive(Clone, Copy, Default)]
 struct RayonParallelScheduler;
@@ -186,7 +184,7 @@ pub struct TurboDatabase {
   inner: Option<Inner>,
   base_path: Utf8PathBuf,
   path: Utf8PathBuf,
-  readonly: bool,
+  lock: Option<FileLock>,
 }
 
 // The pinned nightly emits duplicate drop symbols when creating a reflection
@@ -203,7 +201,7 @@ impl rspack_allocative::Allocative for TurboDatabase {
     );
     visitor.visit_field(rspack_allocative::ident_key!(base_path), &self.base_path);
     visitor.visit_field(rspack_allocative::ident_key!(path), &self.path);
-    visitor.visit_field(rspack_allocative::ident_key!(readonly), &self.readonly);
+    visitor.visit_field(rspack_allocative::ident_key!(lock), &self.lock);
     visitor.exit();
   }
 }
@@ -214,31 +212,53 @@ impl fmt::Debug for TurboDatabase {
       .debug_struct("TurboDatabase")
       .field("base_path", &self.base_path)
       .field("path", &self.path)
-      .field("readonly", &self.readonly)
+      .field("lock", &self.lock)
       .finish_non_exhaustive()
   }
 }
 
 impl TurboDatabase {
-  pub fn new(base_path: Utf8PathBuf, path: Utf8PathBuf, readonly: bool) -> Self {
-    Self {
+  pub fn open(base_path: Utf8PathBuf, mut path: Utf8PathBuf, readonly: bool) -> Result<OpenResult> {
+    // Lock errors must never trigger recovery of another session's database.
+    let lock = if readonly {
+      None
+    } else {
+      Some(FileLock::try_acquire(&mut path)?)
+    };
+    let mut database = Self {
       inner: None,
       base_path,
       path,
-      readonly,
+      lock,
+    };
+    let Err(open_error) = database.open_inner() else {
+      return Ok(OpenResult::Opened(database));
+    };
+    if database.is_readonly() {
+      return Err(open_error);
+    }
+    match database.reset() {
+      Ok(()) => Ok(OpenResult::Recovered(database, open_error)),
+      Err(reset_error) => {
+        Err(open_error.wrap_err(format!("Failed to reset cache database: {reset_error:#}")))
+      }
     }
   }
 
-  pub fn open(&mut self) -> Result<()> {
+  fn is_readonly(&self) -> bool {
+    self.lock.is_none()
+  }
+
+  fn open_inner(&mut self) -> Result<()> {
     let config = database_config();
-    let path = self.path.as_std_path().to_path_buf();
-    let inner = if self.readonly {
-      Inner::open_read_only_with_config(path, config)
+    let path = self.path.as_path();
+    let inner = if self.is_readonly() {
+      Inner::open_read_only_with_config(path.into(), config)
     } else {
-      Inner::open_with_config(path, config)
+      Inner::open_with_config(path.into(), config)
     }
     .map_err(|error| {
-      Error::from(error).wrap_err(format!("Open cache database from {} failed", self.path))
+      Error::from(error).wrap_err(format!("Open cache database from {path} failed"))
     })?;
     self.inner = Some(inner);
     Ok(())
@@ -292,7 +312,7 @@ impl TurboDatabase {
     let Some(inner) = &self.inner else {
       return Ok(false);
     };
-    if self.readonly || inner.is_empty() {
+    if self.is_readonly() || inner.is_empty() {
       return Ok(false);
     }
     Ok(inner.compact(&compact_config(mode))?.is_some())
@@ -306,28 +326,24 @@ impl TurboDatabase {
   }
 
   pub fn reset(&mut self) -> Result<()> {
-    if self.inner.is_some() {
-      self.shutdown();
-      if self.readonly {
-        return Ok(());
-      }
-    } else if self.readonly {
-      error_bail!("cannot reset cache database in readonly mode");
+    self.shutdown();
+    if self.is_readonly() {
+      return Ok(());
     }
 
-    if !self.path.is_dir() {
-      error_bail!("cache path {} is not a directory", self.path);
+    let path = self.path.as_path();
+    if !path.is_dir() {
+      error_bail!("cache path {path} is not a directory");
     }
-    if !is_strict_subpath(&self.base_path, &self.path) {
+    if !is_strict_subpath(&self.base_path, path) {
       error_bail!(
-        "cache path {} is outside storage directory {}",
-        self.path,
+        "cache path {path} is outside storage directory {}",
         self.base_path
       );
     }
 
-    move_to_stale(&self.base_path, &self.path)?;
-    self.open()
+    move_to_stale(&self.base_path, path)?;
+    self.open_inner()
   }
 
   pub fn cleanup_stale(&self) -> Result<()> {
