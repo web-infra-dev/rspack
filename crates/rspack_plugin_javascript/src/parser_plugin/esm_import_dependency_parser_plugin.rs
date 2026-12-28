@@ -175,9 +175,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     declarator: VariableDeclarator,
     declaration: VariableDeclaration,
   ) -> Option<bool> {
-    let Some(semantic) = parser.active_semantic() else {
-      return None;
-    };
+    let semantic = parser.active_semantic()?;
     let ast = parser.ast();
     // Symbol IDs are local to the original AST. Never evaluate an initializer
     // just to infer a property name.

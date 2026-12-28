@@ -115,7 +115,7 @@ impl<'a> RspackComments<'a> {
     }
   }
 
-  fn to_comment(&self, comment: &NextComment) -> RspackComment<'a> {
+  fn to_comment(self, comment: &NextComment) -> RspackComment<'a> {
     RspackComment {
       span: comment.span,
       kind: comment.kind,
