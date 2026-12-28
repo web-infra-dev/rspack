@@ -29,18 +29,18 @@ enum AtRuleModeWrapper {
 }
 
 #[derive(Debug)]
-pub(super) struct ImportData<'s> {
-  pub(super) start: Pos,
-  pub(super) magic_comments: Option<&'s str>,
-  pub(super) prelude: ImportPrelude<'s>,
-  pub(super) url: Option<&'s str>,
-  pub(super) url_range: Option<Range>,
-  pub(super) supports: ImportDataSupports<'s>,
-  pub(super) layer: ImportDataLayer<'s>,
+struct ImportData<'s> {
+  start: Pos,
+  magic_comments: Option<&'s str>,
+  prelude: ImportPrelude<'s>,
+  url: Option<&'s str>,
+  url_range: Option<Range>,
+  supports: ImportDataSupports<'s>,
+  layer: ImportDataLayer<'s>,
 }
 
 impl ImportData<'_> {
-  pub(super) fn new(start: Pos) -> Self {
+  fn new(start: Pos) -> Self {
     Self {
       start,
       magic_comments: None,
@@ -52,18 +52,18 @@ impl ImportData<'_> {
     }
   }
 
-  pub(super) fn in_supports(&self) -> bool {
-    matches!(self.supports, ImportDataSupports::InSupports { .. })
+  fn in_supports(&self) -> bool {
+    matches!(self.supports, ImportDataSupports::InSupports)
   }
 
-  pub(super) fn layer_range(&self) -> Option<&Range> {
+  fn layer_range(&self) -> Option<&Range> {
     let ImportDataLayer::EndLayer { range, .. } = &self.layer else {
       return None;
     };
     Some(range)
   }
 
-  pub(super) fn supports_range(&self) -> Option<&Range> {
+  fn supports_range(&self) -> Option<&Range> {
     let ImportDataSupports::EndSupports { range, .. } = &self.supports else {
       return None;
     };
@@ -80,25 +80,25 @@ impl ImportData<'_> {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct ImportPrelude<'s>(SmallVec<[ImportPreludeNode<'s>; 2]>);
+struct ImportPrelude<'s>(SmallVec<[ImportPreludeNode<'s>; 2]>);
 
 impl<'s> ImportPrelude<'s> {
-  pub(super) fn push(&mut self, node: ImportPreludeNode<'s>) {
+  fn push(&mut self, node: ImportPreludeNode<'s>) {
     self.0.push(node);
   }
 
-  pub(super) fn is_empty(&self) -> bool {
+  fn is_empty(&self) -> bool {
     self.0.is_empty()
   }
 
-  pub(super) fn icss_import_url(&self) -> Option<(&'s str, &Range)> {
+  fn icss_import_url(&self) -> Option<(&'s str, &Range)> {
     let [ImportPreludeNode::IcssUrlCandidate { name, range }] = self.0.as_slice() else {
       return None;
     };
     Some((name, range))
   }
 
-  pub(super) fn first_non_url_before(&self, url_range: &Range) -> Option<&Range> {
+  fn first_non_url_before(&self, url_range: &Range) -> Option<&Range> {
     self.0.iter().find_map(|node| {
       let range = node.range();
       if range.start >= url_range.start || matches!(node, ImportPreludeNode::Url { .. }) {
@@ -111,7 +111,7 @@ impl<'s> ImportPrelude<'s> {
 }
 
 #[derive(Debug)]
-pub(super) enum ImportPreludeNode<'s> {
+enum ImportPreludeNode<'s> {
   IcssUrlCandidate { name: &'s str, range: Range },
   Url { range: Range },
   Layer { range: Range },
@@ -132,14 +132,14 @@ impl ImportPreludeNode<'_> {
 }
 
 #[derive(Debug)]
-pub(super) enum ImportDataSupports<'s> {
+enum ImportDataSupports<'s> {
   None,
   InSupports,
   EndSupports { value: &'s str, range: Range },
 }
 
 #[derive(Debug)]
-pub(super) enum ImportDataLayer<'s> {
+enum ImportDataLayer<'s> {
   None,
   EndLayer { value: &'s str, range: Range },
 }
@@ -643,7 +643,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     }
   }
 
-  pub(super) fn handle_import_url(
+  fn handle_import_url(
     handle_warning: &mut WarningHandler<'s, W>,
     import_data: &mut ImportData<'s>,
     lexer: &Lexer<'s>,
@@ -675,7 +675,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(())
   }
 
-  pub(super) fn handle_import_string(
+  fn handle_import_string(
     handle_warning: &mut WarningHandler<'s, W>,
     import_data: &mut ImportData<'s>,
     lexer: &Lexer<'s>,
@@ -722,7 +722,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(())
   }
 
-  pub(super) fn handle_import_function(
+  fn handle_import_function(
     import_data: &mut ImportData<'s>,
     stream: &mut TokenStream<'_, 's>,
     function: FunctionKind,
@@ -774,7 +774,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(false)
   }
 
-  pub(super) fn handle_import_ident(
+  fn handle_import_ident(
     import_data: &mut ImportData<'s>,
     stream: &TokenStream<'_, 's>,
     start: Pos,
@@ -807,7 +807,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     }
   }
 
-  pub(super) fn finish_import_at_rule(
+  fn finish_import_at_rule(
     &mut self,
     lexer: &Lexer<'s>,
     import_data: &ImportData<'s>,
