@@ -5,11 +5,11 @@ use std::{
   hash::{BuildHasherDefault, Hash, Hasher},
   io,
   ops::Deref,
-  sync::Arc,
+  sync::{Arc, Weak},
 };
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
-use dashmap::{DashMap, DashSet};
+use dashmap::{DashMap, Entry};
 use futures::future::BoxFuture;
 use rspack_paths::{InternedPath, Utf8PathExt, hash_path};
 use rustc_hash::FxHasher;
@@ -30,7 +30,7 @@ struct CachedTsConfig {
 
 pub struct Cache {
   pub(crate) fs: Box<dyn FileSystem + Send + Sync>,
-  paths: DashSet<CachedPath, BuildHasherDefault<IdentityHasher>>,
+  paths: DashMap<CachedPath, (), BuildHasherDefault<IdentityHasher>>,
   tsconfigs: DashMap<Utf8PathBuf, CachedTsConfig, BuildHasherDefault<FxHasher>>,
   /// Lazily loaded package maps of [ResolveOptions::package_map].
   pub(crate) package_map: PackageMapCache,
@@ -40,7 +40,7 @@ impl Cache {
   pub fn new(fs: Box<dyn FileSystem + Send + Sync>) -> Self {
     Self {
       fs,
-      paths: DashSet::default(),
+      paths: DashMap::default(),
       tsconfigs: DashMap::default(),
       package_map: PackageMapCache::default(),
     }
@@ -55,7 +55,7 @@ impl Cache {
   pub fn value(&self, path: &Utf8Path) -> CachedPath {
     let hash = hash_path(path);
     if let Some(cache_entry) = self.paths.get((hash, path).borrow() as &dyn CacheKey) {
-      return cache_entry.clone();
+      return cache_entry.key().clone();
     }
     let parent = path.parent().map(|p| self.value(p));
     let data = CachedPath(Arc::new(CachedPathImpl::new(
@@ -63,8 +63,14 @@ impl Cache {
       path.to_path_buf().into_boxed_path(),
       parent,
     )));
-    self.paths.insert(data.clone());
-    data
+    match self.paths.entry(data) {
+      Entry::Occupied(entry) => entry.key().clone(),
+      Entry::Vacant(entry) => {
+        let cached = entry.key().clone();
+        entry.insert(());
+        cached
+      }
+    }
   }
 
   pub async fn tsconfig<'a, F, Fut>(
@@ -176,6 +182,13 @@ impl Deref for CachedPath {
   }
 }
 
+#[cfg(test)]
+impl CachedPath {
+  pub(crate) fn downgrade(&self) -> Weak<CachedPathImpl> {
+    Arc::downgrade(&self.0)
+  }
+}
+
 impl<'a> Borrow<dyn CacheKey + 'a> for CachedPath {
   fn borrow(&self) -> &(dyn CacheKey + 'a) {
     self
@@ -205,7 +218,8 @@ pub struct CachedPathImpl {
   parent: Option<CachedPath>,
   meta: OnceLock<Option<CachedMetadata>>,
   canonicalized: OnceLock<Option<Utf8PathBuf>>,
-  node_modules: OnceLock<Option<CachedPath>>,
+  // Weak breaks the parent <-> node_modules Arc reference cycle while Cache owns the entry.
+  node_modules: OnceLock<Option<Weak<CachedPathImpl>>>,
   package_json: OnceLock<Option<Arc<PackageJson>>>,
   /// Memoized `<self.path>/package.json` `InternedPath` for the
   /// `missing_dependencies` push that fires on every `package_json` cache-hit
@@ -373,19 +387,41 @@ impl CachedPathImpl {
   }
 
   pub async fn cached_node_modules(&self, cache: &Cache, ctx: &mut Ctx) -> Option<CachedPath> {
-    if let Some(nm) = self.node_modules.get() {
-      // Replay ctx tracking from the cold path: module_directory -> is_dir calls
-      // ctx.add_missing_dependency when node_modules doesn't exist on disk.
-      if nm.is_none() && ctx.missing_dependencies.is_some() {
-        ctx.add_missing_dependency(self.path.join_child("node_modules"));
+    let nm = if let Some(nm) = self.node_modules.get() {
+      nm
+    } else {
+      let mut initialized = false;
+      let mut resolved = None;
+      let nm = self
+        .node_modules
+        .get_or_init(|| async {
+          initialized = true;
+          let dir = self.module_directory("node_modules", cache, ctx).await;
+          let weak = dir.as_ref().map(|p| Arc::downgrade(&p.0));
+          resolved = dir;
+          weak
+        })
+        .await;
+      if initialized {
+        return resolved;
       }
-      return nm.clone();
+      nm
+    };
+
+    match nm {
+      Some(weak) => match weak.upgrade() {
+        Some(arc) => Some(CachedPath(arc)),
+        None => self.module_directory("node_modules", cache, ctx).await,
+      },
+      None => {
+        // Replay ctx tracking from the cold path: module_directory -> is_dir calls
+        // ctx.add_missing_dependency when node_modules doesn't exist on disk.
+        if ctx.missing_dependencies.is_some() {
+          ctx.add_missing_dependency(self.path.join_child("node_modules"));
+        }
+        None
+      }
     }
-    self
-      .node_modules
-      .get_or_init(|| self.module_directory("node_modules", cache, ctx))
-      .await
-      .clone()
   }
 
   /// Find package.json of a path by traversing parent directories.
