@@ -171,7 +171,7 @@ impl JavaScriptCompiler {
         } else {
           return None;
         };
-        let name = source_map_config.name_for_bytepos(pos);
+        let name = source_map_config.names.get(&pos);
         // The standalone SWC map encoder coalesces adjacent unnamed mappings
         // to the same input position on a generated line.
         let unnamed = name.is_none().then_some((dst.line, line, column));
@@ -192,7 +192,7 @@ impl JavaScriptCompiler {
       }));
       Some(map.compose(
         mappings.into_iter(),
-        names.into_iter().map(BytesStr::from_str_slice),
+        names.into_iter().map(|name| BytesStr::from_str_slice(name)),
       ))
     } else {
       build_rspack_source_map(
