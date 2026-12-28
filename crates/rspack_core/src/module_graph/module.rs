@@ -31,7 +31,7 @@ pub enum OptimizationBailoutItem {
     #[cacheable(with=AsPreset)]
     node_type: SmolStr,
     loc: DependencyLocation,
-    short_id: Box<str>,
+    module: ModuleIdentifier,
   },
   Deferred {
     module: ModuleIdentifier,
@@ -57,19 +57,23 @@ impl OptimizationBailoutItem {
       Self::SideEffects {
         node_type,
         loc,
-        short_id,
+        module,
       } => {
         const REASON: &str = " with side_effects in source code at ";
         // Locations took 6–12 bytes in the React Dashboard benchmark.
         // Reserve a few extra bytes for longer ranges.
         const LOCATION_HINT: usize = 16;
 
+        let short_id = graph.module_by_identifier(module).map_or_else(
+          || Cow::Owned(compilation.options.context.shorten(module.as_str())),
+          |module| module.readable_identifier(&compilation.options.context),
+        );
         let mut message = String::with_capacity(
           node_type.len() + REASON.len() + short_id.len() + 1 + LOCATION_HINT,
         );
         message.push_str(node_type);
         message.push_str(REASON);
-        message.push_str(short_id);
+        message.push_str(&short_id);
         message.push(':');
         write!(message, "{loc}").expect("infallible write to String");
         Cow::Owned(message)

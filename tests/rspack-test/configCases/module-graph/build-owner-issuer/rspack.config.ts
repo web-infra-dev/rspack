@@ -24,8 +24,9 @@ export default defineConfig({
             name,
             async ({ request, createData, contextInfo }) => {
               if (!request.startsWith('./shared.js?') || !createData) return;
-              // Tag each factory result with its parent without changing the module ID.
-              createData.userRequest = `${contextInfo.issuer}!${createData.resource}`;
+              // Tag each factory result with its parent without changing the module ID
+              // or relying on NormalModule.userRequest (which is canonically reconciled).
+              createData.context = contextInfo.issuer;
 
               // Release both factories together without assuming which one wins.
               const release = pending.get(request);
@@ -52,9 +53,7 @@ export default defineConfig({
               }
               const issuer = graph.getIssuer(module) as NormalModule;
               expect(issuer).toBeInstanceOf(NormalModule);
-              expect(module.userRequest).toBe(
-                `${issuer.resource}!${module.resource}`,
-              );
+              expect(module.context).toBe(issuer.resource);
               checked++;
             }
             expect(checked).toBe(requests.length);

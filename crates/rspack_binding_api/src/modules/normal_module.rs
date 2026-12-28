@@ -39,7 +39,7 @@ pub fn normal_module_get_user_request<'env>(
   module: Object<'env>,
 ) -> Result<JsString<'env>> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.with_normal(|module| env.create_string(module.user_request()))
+  module.with_normal(|module| env.create_string(module.user_request().as_ref()))
 }
 
 #[napi(ts_args_type = "module: Module")]

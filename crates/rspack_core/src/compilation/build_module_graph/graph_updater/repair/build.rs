@@ -89,6 +89,9 @@ impl Task<TaskContext> for BuildResultTask {
       BuildTaskResult::Built(mut module) => {
         context.artifact.built_modules.insert(module.identifier());
         context
+          .artifact
+          .reconcile_normal_module_ref(module.as_ref(), false);
+        context
           .plugin_driver()
           .compilation_hooks
           .succeed_module
@@ -102,6 +105,9 @@ impl Task<TaskContext> for BuildResultTask {
         module.finish()
       }
       BuildTaskResult::Cached(module) => {
+        context
+          .artifact
+          .reconcile_normal_module_ref(module.as_ref(), false);
         context
           .plugin_driver()
           .compilation_hooks

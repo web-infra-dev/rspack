@@ -5,7 +5,11 @@ use rspack_error::Diagnostic;
 use rspack_sources::BoxSource;
 use smallvec::SmallVec;
 
-use super::{TaskContext, add::ModuleBuild, build::BuildTask};
+use super::{
+  TaskContext,
+  add::{ModuleBuild, NormalModuleUserRequest},
+  build::BuildTask,
+};
 use crate::{
   BoxModule, BuildContext, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
   ModuleFactoryCreateData, ModuleIdentifier, ModuleLayer, NormalModule, Resolve, SelfModule,
@@ -147,8 +151,12 @@ impl FactorizationOutcome {
 
     // All factory hooks have run. Only the build is scheduled once per ID.
     let id = module.identifier();
+    let user_request = NormalModuleUserRequest::from_module(module.as_ref());
     if !registry.try_claim(id) {
-      return (Self::Resolved(ModuleBuild::ClaimedByOther(id)), None);
+      return (
+        Self::Resolved(ModuleBuild::ClaimedByOther { id, user_request }),
+        None,
+      );
     }
     let build = BuildTask {
       build_context: data.build_context.clone(),
@@ -156,7 +164,10 @@ impl FactorizationOutcome {
       module_build_cache: registry.module_build_cache.clone(),
       force_build: false,
     };
-    (Self::Resolved(ModuleBuild::BuildOwner(id)), Some(build))
+    (
+      Self::Resolved(ModuleBuild::BuildOwner { id, user_request }),
+      Some(build),
+    )
   }
 }
 

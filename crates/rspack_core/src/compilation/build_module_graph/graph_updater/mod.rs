@@ -132,6 +132,7 @@ pub async fn update_module_graph(
   .await;
   if result.is_ok() {
     let revoked_modules = cutout.fix_artifact(&mut artifact);
+    artifact.reconcile_dirty_normal_module_user_requests();
     if !revoked_modules.is_empty() {
       result = revoked_modules_hook
         .call(compilation, &revoked_modules)

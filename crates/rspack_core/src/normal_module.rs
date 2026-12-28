@@ -87,7 +87,8 @@ pub struct NormalModule {
   request: Option<Box<str>>,
   /// Request intended by user (without loaders from config)
   /// Omitted when identical to the resolved resource.
-  user_request: Option<Box<str>>,
+  /// Updated during module graph repair when multiple factorizations resolve to this module.
+  user_request: std::sync::RwLock<Option<Box<str>>>,
   /// Request without resolving
   raw_request: Box<str>,
   /// The resolved module type of a module
@@ -168,8 +169,9 @@ impl NormalModule {
       id,
       context: data.context.unwrap_or_else(|| get_context(&resource_data)),
       request: (data.request != id.as_str()).then(|| data.request.into_boxed_str()),
-      user_request: (data.user_request != resource_data.resource())
-        .then(|| data.user_request.into_boxed_str()),
+      user_request: std::sync::RwLock::new(
+        (data.user_request != resource_data.resource()).then(|| data.user_request.into_boxed_str()),
+      ),
       raw_request: data.raw_request.into_boxed_str(),
       module_type: data.module_type,
       layer: data.layer,
@@ -216,11 +218,35 @@ impl NormalModule {
     self.request.as_deref().unwrap_or_else(|| self.id.as_str())
   }
 
-  pub fn user_request(&self) -> &str {
+  pub fn user_request(&self) -> Cow<'_, str> {
+    let guard = self
+      .user_request
+      .read()
+      .expect("user request lock poisoned");
+    match guard.as_deref() {
+      Some(user_request) => Cow::Owned(user_request.to_owned()),
+      None => Cow::Borrowed(self.resource_data.resource()),
+    }
+  }
+
+  pub(crate) fn user_request_override(&self) -> Option<Box<str>> {
     self
       .user_request
-      .as_deref()
-      .unwrap_or_else(|| self.resource_data.resource())
+      .read()
+      .expect("user request lock poisoned")
+      .clone()
+  }
+
+  pub(crate) fn set_user_request_override(&self, user_request: Option<Box<str>>) -> bool {
+    let mut guard = self
+      .user_request
+      .write()
+      .expect("user request lock poisoned");
+    if *guard == user_request {
+      return false;
+    }
+    *guard = user_request;
+    true
   }
 
   pub fn raw_request(&self) -> &str {
@@ -322,7 +348,7 @@ impl Module for NormalModule {
   }
 
   fn readable_identifier(&self, context: &Context) -> Cow<'_, str> {
-    Cow::Owned(context.shorten(self.user_request()))
+    Cow::Owned(context.shorten(&self.user_request()))
   }
 
   fn size(&self, source_type: Option<&SourceType>) -> f64 {
@@ -586,9 +612,6 @@ impl Module for NormalModule {
     }
 
     if let Some(side_effects_bailout) = side_effects_bailout {
-      let short_id = self
-        .readable_identifier(&build_context.compiler_options.context)
-        .into();
       let bailouts = &mut self
         .build_result
         .get_mut()
@@ -599,7 +622,7 @@ impl Module for NormalModule {
       bailouts.push(OptimizationBailoutItem::SideEffects {
         node_type: side_effects_bailout.ty,
         loc: side_effects_bailout.loc,
-        short_id,
+        module: self.id,
       });
     }
     // Only side effects used in code_generate can stay here
@@ -717,7 +740,7 @@ impl Module for NormalModule {
   }
 
   fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {
-    let request = contextify(options.context, self.user_request());
+    let request = contextify(options.context, &self.user_request());
     let ident = match &self.layer {
       Some(layer) => ["(", layer, ")/", &request].concat(),
       None => request,

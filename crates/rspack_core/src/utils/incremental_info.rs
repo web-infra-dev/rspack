@@ -60,6 +60,15 @@ where
     self.added.insert(data.clone());
   }
 
+  /// Mark an existing item as updated without turning a newly added item into an update.
+  pub fn mark_as_update(&mut self, data: &T) {
+    if self.added.contains(data) {
+      return;
+    }
+    self.removed.remove(data);
+    self.updated.insert(data.clone());
+  }
+
   /// Mark a data as removed.
   pub fn mark_as_remove(&mut self, data: &T) {
     if self.added.remove(data) {

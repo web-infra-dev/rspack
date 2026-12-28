@@ -133,7 +133,7 @@ impl ModuleFilenameHelpers {
         let identifier = contextify(context, module_identifier);
         // Readable identifiers may contain display-only prefixes such as `css `.
         let resource_identifier = match module.downcast_ref::<NormalModule>() {
-          Some(normal_module) => contextify(context, normal_module.user_request()),
+          Some(normal_module) => contextify(context, &normal_module.user_request()),
           None => short_identifier.clone(),
         };
         let module_id =
@@ -511,7 +511,7 @@ impl<'a> ModuleFilenameTemplateStringCtx<'a> {
               panic!("failed to find a module for the given identifier '{module_identifier}'")
             });
           match module.downcast_ref::<NormalModule>() {
-            Some(normal_module) => Cow::Owned(contextify(context, normal_module.user_request())),
+            Some(normal_module) => Cow::Owned(contextify(context, &normal_module.user_request())),
             None => module.readable_identifier(context),
           }
         }

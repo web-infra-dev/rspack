@@ -96,8 +96,12 @@ impl FactorizationArtifact {
     entry.insert_entry(info);
   }
 
+  pub(crate) fn owner_dep_id<'a>(&'a self, dep_id: &'a DependencyId) -> &'a DependencyId {
+    self.dependency_owners.get(dep_id).unwrap_or(dep_id)
+  }
+
   pub(crate) fn get(&self, dep_id: &DependencyId) -> Option<&FactorizeInfo> {
-    let owner_dep_id = self.dependency_owners.get(dep_id).unwrap_or(dep_id);
+    let owner_dep_id = self.owner_dep_id(dep_id);
     self.infos.get(owner_dep_id)
   }
 

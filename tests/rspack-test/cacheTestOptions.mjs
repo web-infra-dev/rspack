@@ -1,18 +1,8 @@
 import path from "node:path";
 
 const excludes = {
-	normal: [
-		// Concurrent factorization with and without inline coffee-loader makes
-		// NormalModule.user_request (and named module ids) non-deterministic;
-		// see #17105.
-		/^loaders\/coffee-loader$/
-	],
+	normal: [],
 	config: [
-		// Concurrent factorization with inline/matchResource requests makes
-		// NormalModule.user_request (and named module ids) non-deterministic;
-		// see #17105.
-		/^asset\/inline-module-type$/,
-
 		// Existing bundle/compiler assertions fail in the compatibility suite.
 		/^loader\/context-module$/
 	]

@@ -4,20 +4,41 @@ use rspack_error::Result;
 
 use super::{TaskContext, build::BuildTask, lazy::process_unlazy_dependencies};
 use crate::{
-  BoxModule, BuildContext, DependencyRef, ModuleIdentifier, SelfModule,
+  BoxModule, BuildContext, DependencyRef, Module, ModuleIdentifier, NormalModule, SelfModule,
   module_graph::{ModuleGraph, ModuleGraphModule},
   utils::task_loop::TaskResult,
 };
+
+#[derive(Debug)]
+pub(super) enum NormalModuleUserRequest {
+  NotNormal,
+  Normal(Option<Box<str>>),
+}
+
+impl NormalModuleUserRequest {
+  pub(super) fn from_module(module: &dyn Module) -> Self {
+    match module.downcast_ref::<NormalModule>() {
+      Some(normal_module) => Self::Normal(normal_module.user_request_override()),
+      None => Self::NotNormal,
+    }
+  }
+}
 
 /// How the graph writer handles the build claim for a resolved dependency edge.
 #[derive(Debug)]
 pub(super) enum ModuleBuild {
   /// This edge won the claim. Its factory result goes to the build task, and
   /// its parent determines the issuer even if another edge arrives first.
-  BuildOwner(ModuleIdentifier),
+  BuildOwner {
+    id: ModuleIdentifier,
+    user_request: NormalModuleUserRequest,
+  },
   /// Another edge claimed this module ID. The graph writer connects this edge
   /// without setting the issuer or scheduling a second build.
-  ClaimedByOther(ModuleIdentifier),
+  ClaimedByOther {
+    id: ModuleIdentifier,
+    user_request: NormalModuleUserRequest,
+  },
   /// The worker bypassed the registry. The graph writer decides whether to
   /// schedule a build and resolves `SelfModule` directly to its issuer.
   Unclaimed(BoxModule),
@@ -26,7 +47,7 @@ pub(super) enum ModuleBuild {
 impl ModuleBuild {
   pub(super) fn identifier(&self) -> ModuleIdentifier {
     match self {
-      Self::BuildOwner(id) | Self::ClaimedByOther(id) => *id,
+      Self::BuildOwner { id, .. } | Self::ClaimedByOther { id, .. } => *id,
       Self::Unclaimed(module) => module.identifier(),
     }
   }
@@ -40,11 +61,15 @@ impl ModuleBuild {
     from_unlazy: bool,
   ) -> TaskResult<TaskContext> {
     let module_identifier = self.identifier();
+    let owner_dep_id = *dependencies[0].id();
     tracing::trace!("Module created: {module_identifier}");
 
     // Reuse the issuer for a self reference.
     if matches!(&self, Self::Unclaimed(module) if module.is::<SelfModule>()) {
       let issuer = original_module_identifier.expect("self module should have issuer");
+      context
+        .artifact
+        .record_non_normal_factorization(owner_dep_id);
 
       set_resolved_module(
         &mut context.artifact.module_graph,
@@ -56,6 +81,40 @@ impl ModuleBuild {
       return Ok(vec![]);
     }
 
+    let (is_build_owner, is_claimed_by_other, user_request, unclaimed_module) = match self {
+      Self::BuildOwner { user_request, .. } => (true, false, user_request, None),
+      Self::ClaimedByOther { user_request, .. } => (false, true, user_request, None),
+      Self::Unclaimed(module) => {
+        let user_request = NormalModuleUserRequest::from_module(module.as_ref());
+        (false, false, user_request, Some(module))
+      }
+    };
+
+    match user_request {
+      NormalModuleUserRequest::Normal(user_request) => {
+        context.artifact.record_normal_module_user_request(
+          owner_dep_id,
+          module_identifier,
+          user_request,
+        );
+      }
+      NormalModuleUserRequest::NotNormal => {
+        if context
+          .artifact
+          .has_normal_module_user_request_override(&module_identifier)
+          || context
+            .artifact
+            .module_graph
+            .module_by_identifier(&module_identifier)
+            .is_some_and(|module| module.is::<NormalModule>())
+        {
+          context
+            .artifact
+            .record_non_normal_factorization(owner_dep_id);
+        }
+      }
+    }
+
     // Another dependency may already have added this module.
     if context
       .artifact
@@ -64,7 +123,7 @@ impl ModuleBuild {
       .is_some()
     {
       // Another edge can reach the writer before the build owner.
-      if matches!(self, Self::BuildOwner(_)) {
+      if is_build_owner {
         context
           .artifact
           .module_graph
@@ -105,6 +164,12 @@ impl ModuleBuild {
         module_identifier,
       )?;
 
+      if built {
+        context
+          .artifact
+          .reconcile_normal_module(&module_identifier, true);
+      }
+
       let tasks = requested_ids.map_or_else(Vec::new, |forwarded_ids| {
         process_unlazy_dependencies(
           &mut context.artifact.module_to_lazy_make,
@@ -126,7 +191,7 @@ impl ModuleBuild {
 
     let mut module_graph_module = ModuleGraphModule::new(module_identifier);
     // Keep the issuer unset until the edge whose factory result is used arrives.
-    if !matches!(self, Self::ClaimedByOther(_)) {
+    if !is_claimed_by_other {
       module_graph_module.set_issuer_if_unset(original_module_identifier);
     }
     context
@@ -156,7 +221,7 @@ impl ModuleBuild {
 
     tracing::trace!("Module added: {module_identifier}");
 
-    let Self::Unclaimed(module) = self else {
+    let Some(module) = unclaimed_module else {
       return Ok(vec![]);
     };
     Ok(vec![Box::new(BuildTask {

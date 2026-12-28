@@ -264,16 +264,14 @@ fn optimization_bailout_item_eq(
       OptimizationBailoutItem::SideEffects {
         node_type: left_node_type,
         loc: left_loc,
-        short_id: left_short_id,
+        module: left_module,
       },
       OptimizationBailoutItem::SideEffects {
         node_type: right_node_type,
         loc: right_loc,
-        short_id: right_short_id,
+        module: right_module,
       },
-    ) => {
-      left_node_type == right_node_type && left_loc == right_loc && left_short_id == right_short_id
-    }
+    ) => left_node_type == right_node_type && left_loc == right_loc && left_module == right_module,
     _ => false,
   }
 }
