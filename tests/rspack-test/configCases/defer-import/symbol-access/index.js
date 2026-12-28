@@ -1,5 +1,8 @@
 import defer * as cjsNs from './cjs.cjs';
+import defer * as cjsSymbolNs from './cjs-symbol.cjs';
+import defer * as esmDefinePropertyNs from './esm-define-property.mjs';
 import defer * as esmNs from './esm.mjs';
+import defer * as esmOptimizedNs from './esm-optimized.mjs';
 import defer * as flaggedCjsNs from './flagged-cjs.js';
 import { evaluations } from './state.js';
 
@@ -62,4 +65,67 @@ it('should not evaluate deferred modules on Symbol access', () => {
   expect(evaluations).toEqual(['esm', 'cjs', 'flagged-cjs']);
   expect(flaggedCjsNs[customSymbol]).toBeUndefined();
   expect([].concat(flaggedCjsNs)[0]).toBe(flaggedCjsNs);
+});
+
+it('should preserve target descriptors after direct optimized evaluation', () => {
+  const saved = [esmOptimizedNs][0];
+  expect(Object.hasOwn(saved, '__esModule')).toBe(true);
+  expect(evaluations).not.toContain('esm-optimized');
+
+  expect(esmOptimizedNs.value).toBe(42);
+  expect(evaluations).toContain('esm-optimized');
+
+  expect(Object.hasOwn(saved, '__esModule')).toBe(true);
+  expect(Object.getOwnPropertyDescriptor(saved, '__esModule')).toEqual({
+    value: true,
+    writable: false,
+    enumerable: false,
+    configurable: false,
+  });
+  expect(Object.hasOwn(saved, Symbol.toStringTag)).toBe(true);
+  expect(Object.getOwnPropertyDescriptor(saved, Symbol.toStringTag)).toEqual({
+    value: 'Module',
+    writable: false,
+    enumerable: false,
+    configurable: false,
+  });
+  expect(Object.prototype.toString.call(saved)).toBe('[object Module]');
+});
+
+it('should read non-configurable target symbols without throwing after optimized evaluation', () => {
+  const saved = [cjsSymbolNs][0];
+  const preConcat = [].concat(saved);
+  expect(preConcat.length).toBe(1);
+  expect(preConcat[0]).toBe(saved);
+  expect(Symbol.isConcatSpreadable in saved).toBe(false);
+  expect(
+    Object.getOwnPropertyDescriptor(saved, Symbol.isConcatSpreadable),
+  ).toBeUndefined();
+  expect(evaluations).not.toContain('cjs-symbol');
+
+  expect(cjsSymbolNs.value).toBe(123);
+  expect(evaluations).toContain('cjs-symbol');
+
+  const postConcat = [].concat(saved);
+  expect(postConcat.length).toBe(1);
+  expect(postConcat[0]).toBe(saved);
+  expect(saved[Symbol.isConcatSpreadable]).toBe(false);
+  expect(Symbol.isConcatSpreadable in saved).toBe(true);
+  expect(
+    Object.getOwnPropertyDescriptor(saved, Symbol.isConcatSpreadable),
+  ).toEqual({
+    value: false,
+    writable: false,
+    enumerable: false,
+    configurable: false,
+  });
+});
+
+it('should evaluate deferred module on Reflect.defineProperty for __esModule', () => {
+  expect(evaluations).not.toContain('esm-define-property');
+  expect(
+    Reflect.defineProperty(esmDefinePropertyNs, '__esModule', { value: true }),
+  ).toBe(false);
+  expect(evaluations).toContain('esm-define-property');
+  expect(esmDefinePropertyNs.value).toBe(55);
 });

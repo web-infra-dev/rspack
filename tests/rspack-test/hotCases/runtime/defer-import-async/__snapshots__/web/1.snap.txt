@@ -7,7 +7,7 @@
 - Bundle: bundle.js
 - Bundle: consumer_js.chunk.CURRENT_HASH.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 28
-- Update: main.LAST_HASH.hot-update.js, size: 33438
+- Update: main.LAST_HASH.hot-update.js, size: 33559
 
 ## Manifest
 
@@ -266,10 +266,10 @@ __webpack_require__.z = (moduleId, mode) => {
     get: (_, name) => {
       switch (name) {
         case "__esModule": return true;
-        case Symbol.toStringTag: return "Deferred Module";
+        case Symbol.toStringTag: return name in _ ? _[name] : "Deferred Module";
         case "then": return undefined;
       }
-      if (typeof name === "symbol") return undefined;
+      if (typeof name === "symbol") return _[name];
       if (init) init();
       return ns[name];
     },
@@ -279,7 +279,7 @@ __webpack_require__.z = (moduleId, mode) => {
     		case Symbol.toStringTag: return true;
     		case "then": return false;
     	}
-    	if (typeof name === "symbol") return false;
+    	if (typeof name === "symbol") return name in _;
     	if (init) init();
     	return name in ns;
     },
@@ -290,11 +290,11 @@ __webpack_require__.z = (moduleId, mode) => {
     },
     getOwnPropertyDescriptor: (_, name) => {
     	switch (name) {
-    		case "__esModule": return { value: true, configurable: true };
-    		case Symbol.toStringTag: return { value: "Deferred Module", configurable: true };
+    		case "__esModule": return Reflect.getOwnPropertyDescriptor(_, name) || { value: true, configurable: true };
+    		case Symbol.toStringTag: return Reflect.getOwnPropertyDescriptor(_, name) || { value: "Deferred Module", configurable: true };
     		case "then": return undefined;
     	}
-    	if (typeof name === "symbol") return undefined;
+    	if (typeof name === "symbol") return Reflect.getOwnPropertyDescriptor(_, name);
     	if (init) init();
     	var desc = Reflect.getOwnPropertyDescriptor(ns, name);
     	if (mode & 2 && name == "default" && !desc) {
@@ -306,7 +306,7 @@ __webpack_require__.z = (moduleId, mode) => {
     	return desc;
     },
     defineProperty: (_, name) => {
-    	if (typeof name === "symbol" || name === "then" || name === "__esModule") return false;
+    	if (typeof name === "symbol" || name === "then") return false;
     	if (init) init();
     	return false;
     },

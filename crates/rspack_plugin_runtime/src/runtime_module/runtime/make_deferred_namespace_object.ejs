@@ -32,10 +32,10 @@
     get: <%- basicFunction("_, name") %> {
       switch (name) {
         case "__esModule": return true;
-        case Symbol.toStringTag: return "Deferred Module";
+        case Symbol.toStringTag: return name in _ ? _[name] : "Deferred Module";
         case "then": return undefined;
       }
-      if (typeof name === "symbol") return undefined;
+      if (typeof name === "symbol") return _[name];
       if (init) init();
       return ns[name];
     },
@@ -45,7 +45,7 @@
     		case Symbol.toStringTag: return true;
     		case "then": return false;
     	}
-    	if (typeof name === "symbol") return false;
+    	if (typeof name === "symbol") return name in _;
     	if (init) init();
     	return name in ns;
     },
@@ -56,11 +56,11 @@
     },
     getOwnPropertyDescriptor: <%- basicFunction("_, name") %> {
     	switch (name) {
-    		case "__esModule": return { value: true, configurable: true };
-    		case Symbol.toStringTag: return { value: "Deferred Module", configurable: true };
+    		case "__esModule": return Reflect.getOwnPropertyDescriptor(_, name) || { value: true, configurable: true };
+    		case Symbol.toStringTag: return Reflect.getOwnPropertyDescriptor(_, name) || { value: "Deferred Module", configurable: true };
     		case "then": return undefined;
     	}
-    	if (typeof name === "symbol") return undefined;
+    	if (typeof name === "symbol") return Reflect.getOwnPropertyDescriptor(_, name);
     	if (init) init();
     	var desc = Reflect.getOwnPropertyDescriptor(ns, name);
     	if (mode & 2 && name == "default" && !desc) {
@@ -72,7 +72,7 @@
     	return desc;
     },
     defineProperty: <%- basicFunction("_, name") %> {
-    	if (typeof name === "symbol" || name === "then" || name === "__esModule") return false;
+    	if (typeof name === "symbol" || name === "then") return false;
     	if (init) init();
     	return false;
     },
