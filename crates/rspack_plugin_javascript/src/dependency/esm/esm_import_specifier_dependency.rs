@@ -533,12 +533,15 @@ impl DependencyCodeGeneration for ESMImportSpecifierDependency {
     // when the target const value changes.
     let module_graph = compilation.get_module_graph();
     let ids = self.get_ids(module_graph);
-    let Some(module) = module_graph.get_module_by_dependency_id(&self.id) else {
+    let Some(module_id) = module_graph
+      .module_identifier_by_dependency_id(&self.id)
+      .filter(|id| module_graph.module_by_identifier(id).is_some())
+    else {
       return;
     };
     let exports_info = compilation
       .exports_info_artifact
-      .get_exports_info_data(&module.identifier());
+      .get_exports_info_data(module_id);
     if self.is_this_free_call(ids, compilation, || Some(exports_info)) {
       self.range.hash(hasher);
       ids.hash(hasher);
