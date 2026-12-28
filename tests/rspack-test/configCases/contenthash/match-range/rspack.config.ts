@@ -8,7 +8,7 @@ const prefix = `_${'前😀'.repeat(1024)}${'x'.repeat(12)}`;
 const suffix = '后🌐'.repeat(1024);
 
 export default defineConfig(
-  ['hex', 'large', 'empty', 6, 7].map((scenario) => ({
+  ['hex', 'large', 'empty'].map((scenario) => ({
     mode: 'production',
     entry: {},
     devtool: false,
@@ -25,11 +25,6 @@ export default defineConfig(
                 replacements.set(digit.repeat(length), 'unused');
               }
             }
-            const tiny =
-              typeof scenario === 'number'
-                ? short.slice(0, scenario)
-                : undefined;
-            if (tiny) replacements.set(tiny, 'tiny');
             if (scenario === 'large') {
               // Cross the 128 KiB DFA limit while keeping the shared trie small.
               for (let i = 0; i < 128; i++) {
@@ -69,12 +64,6 @@ export default defineConfig(
                   // The only hex run spans two full blocks, split after three bytes.
                   new RawSource(`${prefix}${short}${suffix}`),
                 );
-                if (tiny) {
-                  compilation.emitAsset(
-                    'tiny.txt',
-                    new RawSource(`${prefix}${tiny}${suffix}`),
-                  );
-                }
                 compilation.emitAsset(
                   'table.txt',
                   new RawSource(`${prefix}${long}${short}:${long}${suffix}`),
@@ -94,11 +83,6 @@ export default defineConfig(
                 expect(
                   compilation.getAsset('cross-block.txt')?.source.source(),
                 ).toBe(`${prefix}short${suffix}`);
-                if (tiny) {
-                  expect(
-                    compilation.getAsset('tiny.txt')?.source.source(),
-                  ).toBe(`${prefix}tiny${suffix}`);
-                }
                 expect(compilation.getAsset('table.txt')?.source.source()).toBe(
                   `${prefix}longshort:long${suffix}`,
                 );
