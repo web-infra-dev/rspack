@@ -18,6 +18,7 @@ const clientPaths = {
     'src/clients/PageOneDynamicClient.js',
   ),
   pageTwo: path.join(import.meta.dirname, 'src/clients/PageTwoClient.js'),
+  eagerRoot: path.join(import.meta.dirname, 'src/clients/EagerRoot.js'),
   rootA: path.join(import.meta.dirname, 'src/clients/RootOnlyA.js'),
   rootB: path.join(import.meta.dirname, 'src/clients/RootOnlyB.js'),
   sharedAcrossPages: path.join(
@@ -157,6 +158,10 @@ export default defineConfig([
           expectDifferentChunks(pageOneA, sharedServerChild);
           expectDifferentChunks(pageOneA, pageTwo);
 
+          const eagerRoot = getClient(clientPaths.eagerRoot);
+          expect(eagerRoot.cssFiles).toEqual(['/main.css']);
+          expect(eagerRoot.chunks).toEqual([]);
+          expect(rootA.cssFiles).not.toContain('/main.css');
           expectSameChunks(rootA, rootB);
           expectDifferentChunks(rootA, pageOneA);
 
@@ -207,6 +212,9 @@ export default defineConfig([
   {
     mode: 'development',
     target: 'web',
+    output: {
+      cssFilename: '[name].css',
+    },
     entry: {
       main: {
         import: './src/framework/entry.client.js',
@@ -258,6 +266,7 @@ export default defineConfig([
           expect(pageTwoCss).not.toContain('page-one-client-a-css');
           expect(pageTwoCss).not.toContain('shared-across-pages-client-css');
 
+          expect(findCssAsset(compilation, 'eager-root-css')).toBe('main.css');
           const rootCssFile = findCssAsset(compilation, 'root-client-a-css');
           const rootCss = readAsset(compilation, rootCssFile);
           expect(rootCssFile).not.toBe(pageOneCssFile);

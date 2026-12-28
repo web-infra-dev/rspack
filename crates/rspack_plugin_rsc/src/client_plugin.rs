@@ -84,14 +84,14 @@ fn prefixed_asset_path(prefix: &str, file: &str) -> String {
 }
 
 fn record_module(
-  dependency_id: &DependencyId,
+  module_identifier: &ModuleIdentifier,
   css_files: &[String],
   compilation: &Compilation,
   required_chunks: &[String],
   entry_state: &mut EntryState,
 ) {
   let module_graph = compilation.get_module_graph();
-  let Some(module) = module_graph.get_module_by_dependency_id(dependency_id) else {
+  let Some(module) = module_graph.module_by_identifier(module_identifier) else {
     return;
   };
   let Some(module_id) =
@@ -180,6 +180,8 @@ fn record_entry_blocks(
 ) {
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let chunk_group_by_ukey = &compilation.build_chunk_graph_artifact.chunk_group_by_ukey;
+  let module_graph = compilation.get_module_graph();
+  let initial_css = collect_css_files_from_chunk_group(module_loading, entrypoint, compilation);
   let mut required_chunks = Vec::new();
   for block in rsc_entry_module.get_blocks() {
     // SplitChunks can put references from different routes in the same JS chunk.
@@ -189,20 +191,25 @@ fn record_entry_blocks(
     if let Some(group) = chunk_group {
       extend_required_chunks(group, compilation, &mut required_chunks);
     }
-    // Inlined blocks load with the entrypoint and require no additional JS.
-    let css_files = collect_css_files_from_chunk_group(
-      module_loading,
-      chunk_group.unwrap_or(entrypoint),
-      compilation,
-    );
+    let css_files = chunk_group
+      .map(|group| collect_css_files_from_chunk_group(module_loading, group, compilation));
     for dependency_id in block.get_dependency_ids() {
-      record_module(
-        dependency_id,
-        &css_files,
-        compilation,
-        &required_chunks,
-        entry_state,
-      );
+      let Some(module_identifier) = module_graph.module_identifier_by_dependency_id(dependency_id)
+      else {
+        continue;
+      };
+      // A static import can make just one reference in an async block initial.
+      // Its siblings still need the block's chunks, but this reference does not.
+      let is_initial = entrypoint
+        .chunks
+        .iter()
+        .any(|chunk| chunk_graph.is_module_in_chunk(module_identifier, *chunk));
+      let (css, chunks): (&[String], &[String]) = match css_files.as_deref() {
+        Some(css) if !is_initial => (css, &required_chunks),
+        // Inlined blocks also load with the entrypoint.
+        _ => (&initial_css, &[]),
+      };
+      record_module(module_identifier, css, compilation, chunks, entry_state);
     }
 
     let Some(server_entry) = block.request().as_deref() else {
@@ -226,7 +233,7 @@ fn record_entry_blocks(
       continue;
     }
 
-    let css_files = if chunk_group.is_some() {
+    let css_files = if let Some(css_files) = css_files {
       css_files
     } else {
       // Async CSS blocks can be inlined when async chunks or chunk loading are
