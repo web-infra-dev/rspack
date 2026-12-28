@@ -526,6 +526,7 @@ async fn stale_plain_child_attach_cannot_override_a_directory_symlink() {
   let (_temp, ctx) = fixture();
   let child = ctx.join("child");
   fs::create_dir(&child).expect("create child");
+  link_outside(&ctx, &["owner"]);
   let harness = ScanHarness::new(FsWatcherIgnored::None, true);
   let delta = harness
     .update(
