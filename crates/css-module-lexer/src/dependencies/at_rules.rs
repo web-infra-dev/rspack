@@ -203,20 +203,21 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   fn lex_charset_at_rule(&mut self, stream: &mut TokenStream<'_, 's>, start: Pos) -> Option<()> {
     let string = stream.peek_significant_skipping_comments(true).token;
     if string.kind != TokenKind::QuotedString {
-      return Some(());
+      return Self::skip_at_rule(stream, self.structural_block_depth > 0);
     }
     stream.next_parser_token();
 
     let next = stream.peek_significant_skipping_comments(true).token;
-    if next.kind == TokenKind::Semicolon {
-      stream.next_parser_token();
-      self
-        .dependency_context
-        .push_dependency(Dependency::Charset {
-          value: stream.slice(string.value_range.start, string.value_range.end)?,
-          range: Range::new(start, next.range.end),
-        });
+    if next.kind != TokenKind::Semicolon {
+      return Self::skip_at_rule(stream, self.structural_block_depth > 0);
     }
+    stream.next_parser_token();
+    self
+      .dependency_context
+      .push_dependency(Dependency::Charset {
+        value: stream.slice(string.value_range.start, string.value_range.end)?,
+        range: Range::new(start, next.range.end),
+      });
     Some(())
   }
 
@@ -656,8 +657,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     self.set_scan_context(stream, ScanContext::AtRule(kind));
     if kind == AtRuleKind::Charset {
       self.lex_charset_at_rule(stream, start)?;
-      self.set_scan_context(stream, ScanContext::TopLevel);
-      self.is_next_rule_prelude = true;
+      self.restore_scan_context_for_scope(stream);
     } else if self.mode_data.is_some() {
       let mut can_contain_rules = true;
       if kind == AtRuleKind::Value {

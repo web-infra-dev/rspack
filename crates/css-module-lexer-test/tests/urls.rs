@@ -538,6 +538,28 @@ fn not_preceded_at_import_after_nameless_at_rule_in_grouping_at_rule() {
 }
 
 #[test]
+fn malformed_charset_skips_trailing_tokens_without_leaking_at_rules() {
+  let input = indoc! {r#"
+        @charset "utf-8" @import "./missing.css";
+        @charset "utf-8" foo @import "./missing2.css";
+        @charset @import "./missing3.css";
+        @import "./after.css";
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert!(warnings.is_empty());
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./after.css",
+    None,
+    None,
+    None,
+    r#"@import "./after.css";"#,
+  );
+  assert_eq!(dependencies.len(), 1);
+}
+
+#[test]
 fn url_string() {
   let input = indoc! {r#"
         body {
