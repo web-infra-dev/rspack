@@ -1394,7 +1394,6 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     for outdated in outdated_order_index_chunk_groups {
       let cgi = self.chunk_group_info(&outdated);
       let chunk_group_ukey = cgi.chunk_group;
-      let runtime = cgi.runtime.clone();
       let chunk_group = compilation
         .build_chunk_graph_artifact
         .chunk_group_by_ukey
@@ -1438,7 +1437,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
 
       let mut ctx = (0, 0, Default::default());
       for root in roots {
-        self.calculate_order_index(root, &runtime, &mut ctx, compilation);
+        self.calculate_order_index(root, outdated, &mut ctx, compilation);
 
         let chunk_group = compilation
           .build_chunk_graph_artifact
@@ -1528,7 +1527,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
   fn calculate_order_index(
     &mut self,
     module_identifier: ModuleIdentifier,
-    runtime: &Arc<RuntimeSpec>,
+    group: CgiUkey,
     ctx: &mut (u32, u32, IdentifierIndexMap<(u32, u32)>),
     compilation: &Compilation,
   ) {
@@ -1541,14 +1540,13 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     entry.insert((ctx.0, 0));
     ctx.0 += 1;
 
-    let block_modules =
-      self.get_block_modules(module_identifier.into(), runtime.clone(), compilation);
+    let block_modules = self.get_block_modules(module_identifier.into(), group, compilation);
     for (module, state, _) in block_modules.iter() {
       if state.is_false() {
         continue;
       }
 
-      self.calculate_order_index(*module, runtime, ctx, compilation);
+      self.calculate_order_index(*module, group, ctx, compilation);
     }
 
     ctx.2[index].1 = ctx.1;
@@ -1843,13 +1841,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       }
     }
 
-    let chunk_group_info = self.chunk_group_info(&item.chunk_group_info);
-
-    let modules = self.get_block_modules(
-      item.block.into(),
-      chunk_group_info.runtime.clone(),
-      compilation,
-    );
+    let modules = self.get_block_modules(item.block.into(), item.chunk_group_info, compilation);
 
     for (module, active_state, _) in modules.iter() {
       if active_state.is_true() {
@@ -1911,8 +1903,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       }
     }
 
-    let block_modules =
-      self.get_block_modules(item.block, chunk_group_info.runtime.clone(), compilation);
+    let block_modules = self.get_block_modules(item.block, item.chunk_group_info, compilation);
 
     Self::enqueue_block_modules(
       item,
@@ -2349,25 +2340,34 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
   fn get_block_modules(
     &mut self,
     module: DependenciesBlockIdentifier,
-    runtime: Arc<RuntimeSpec>,
+    group: CgiUkey,
     compilation: &Compilation,
   ) -> Arc<BlockModules> {
     if self.is_leaf_block(module) {
       return EMPTY_BLOCK_MODULES.clone();
     }
 
-    let runtime_map = self
+    let runtime = &mut self
+      .chunk_group_infos
+      .get_mut(&group)
+      .expect("should have cgi")
+      .runtime;
+    let entry = self
       .block_modules_runtime_map
-      .entry(BlockRuntime(runtime.clone()))
-      .or_default();
+      .entry(BlockRuntime(runtime.clone()));
+    // Independently merged groups can have identical runtime sets. Reuse the
+    // cache key's Arc so subsequent blocks only need a pointer comparison.
+    if !Arc::ptr_eq(runtime, &entry.key().0) {
+      *runtime = entry.key().0.clone();
+    }
 
     get_or_extract_block_modules(
       module,
-      &runtime,
+      runtime,
       compilation,
       &self.prepared_blocks_map,
       &self.prepared_connection_map,
-      runtime_map,
+      entry.or_default(),
     )
   }
 
@@ -2441,18 +2441,13 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
             self.chunk_groups_with_pending_additions.insert(target_ukey);
           }
 
-          // get mutable reference to runtime
-          // if the runtime has been referenced, clone and create a new Arc
-          let target_runtime = if let Some(target_runtime) = Arc::get_mut(&mut target_cgi.runtime) {
-            target_runtime
-          } else {
-            target_cgi.runtime = Arc::new(target_cgi.runtime.as_ref().clone());
-            Arc::get_mut(&mut target_cgi.runtime).expect("should have runtime")
-          };
-
-          let runtime_len = target_runtime.len();
-          target_runtime.extend(&runtime);
-          (target_group, target_runtime.len() != runtime_len)
+          // A new child already shares its first parent's runtime.
+          let updated =
+            !Arc::ptr_eq(&target_cgi.runtime, &runtime) && !runtime.is_subset(&target_cgi.runtime);
+          if updated {
+            Arc::make_mut(&mut target_cgi.runtime).extend(&runtime);
+          }
+          (target_group, updated)
         };
         target_groups.push(target_group);
 
