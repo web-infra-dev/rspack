@@ -932,7 +932,10 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         TokenKind::Semicolon => {
           return self.finish_import_at_rule(stream.lexer(), &import_data, tok_start, tok_end);
         }
-        TokenKind::LeftCurlyBracket if !stack.is_empty() => {
+        TokenKind::LeftCurlyBracket => {
+          if stack.is_empty() {
+            return Self::skip_curly_block(stream);
+          }
           stack.push(ImportStackItem::Curly);
         }
         TokenKind::RightCurlyBracket if matches!(stack.last(), Some(ImportStackItem::Curly)) => {
