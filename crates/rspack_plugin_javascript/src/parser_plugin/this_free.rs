@@ -21,7 +21,7 @@ pub(super) fn default_export_this_free(
   parser: &mut JavascriptParser,
   expr_data: ExportDefaultDeclarationKindData,
 ) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let this_free = match expr_data {
     ExportDefaultDeclarationKindData::Function(function) => is_this_free_function(ast, function),
     ExportDefaultDeclarationKindData::Expr(expression) => match ast.expr_data(expression) {

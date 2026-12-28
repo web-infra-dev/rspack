@@ -1,6 +1,6 @@
 use rspack_util::{
   SpanExt,
-  swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key},
+  swc::{PropertyKeyValue, classify_property_key},
 };
 use swc_next_ecma_ast::*;
 use swc_next_ecma_semantic::scope::ScopeFlags;
@@ -15,7 +15,7 @@ fn eval_property_key<'parser>(
   parser: &mut JavascriptParser<'parser>,
   key: PropertyKey,
 ) -> BasicEvaluatedExpression<'parser> {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let span = key.span(ast);
   let mut evaluated = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
   match classify_property_key(ast, key) {
@@ -41,21 +41,15 @@ fn eval_property_key<'parser>(
 
 impl JavascriptParser<'_> {
   pub fn pre_walk_module_items(&mut self, statements: SubRange<Stmt>) {
-    let ast = self.ast.ast;
-    for statement in ast.nodes(statements) {
-      self.pre_walk_module_item(statement);
-    }
+    self.for_each_node(statements, Self::pre_walk_module_item);
   }
 
   pub fn pre_walk_statements(&mut self, statements: SubRange<Stmt>) {
-    let ast = self.ast.ast;
-    for statement in ast.nodes(statements) {
-      self.pre_walk_statement(statement);
-    }
+    self.for_each_node(statements, Self::pre_walk_statement);
   }
 
   fn pre_walk_module_item(&mut self, statement: Stmt) {
-    match self.ast.ast.stmt_data(statement) {
+    match self.ast.stmt_data(statement) {
       StmtData::ImportDeclaration(_)
       | StmtData::ExportNamedDeclaration(_)
       | StmtData::ExportDefaultDeclaration(_)
@@ -67,19 +61,19 @@ impl JavascriptParser<'_> {
   pub fn pre_walk_statement(&mut self, statement: Stmt) {
     let drive = self.plugin_drive();
     self.enter_statement(
-      statement.span(self.ast.ast),
+      self.span(statement),
       statement,
       |parser, node| {
         // Lexical block functions belong to the block pass. Hoisting hooks
         // would otherwise register them in the enclosing scope.
-        if let NodeKindData::Function(function) = parser.ast.ast.kind_data(node.node_id())
+        if let NodeKindData::Function(function) = parser.ast.kind_data(node.node_id())
           && parser.is_block_scoped_function(function)
         {
           return true;
         }
         drive.pre_statement(parser, node).unwrap_or_default()
       },
-      |parser, node| match parser.ast.ast.kind_data(node.node_id()) {
+      |parser, node| match parser.ast.kind_data(node.node_id()) {
         NodeKindData::BlockStatement(stmt) => parser.pre_walk_block_statement(stmt),
         NodeKindData::DoWhileStatement(stmt) => parser.pre_walk_do_while_statement(stmt),
         NodeKindData::ForInStatement(stmt) => parser.pre_walk_for_in_statement(stmt),
@@ -98,7 +92,7 @@ impl JavascriptParser<'_> {
   }
 
   pub(crate) fn is_block_scoped_function(&self, function: Function) -> bool {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let Some(identifier) = function.id(ast) else {
       return false;
     };
@@ -133,116 +127,137 @@ impl JavascriptParser<'_> {
 
   fn pre_walk_with_statement(&mut self, stmt: WithStatement) {
     let old_in_with = std::mem::replace(&mut self.in_with, true);
-    self.pre_walk_statement(stmt.body(self.ast.ast));
+    let body = stmt.body(&self.ast);
+    self.pre_walk_statement(body);
     self.in_with = old_in_with;
   }
 
   fn pre_walk_while_statement(&mut self, stmt: WhileStatement) {
-    self.pre_walk_statement(stmt.body(self.ast.ast));
+    let body = stmt.body(&self.ast);
+    self.pre_walk_statement(body);
   }
 
   fn pre_walk_catch_clause(&mut self, clause: CatchClause) {
-    self.pre_walk_statement(Stmt::BlockStatement(clause.body(self.ast.ast)));
+    let body = clause.body(&self.ast);
+    self.pre_walk_statement(Stmt::BlockStatement(body));
   }
 
   fn pre_walk_try_statement(&mut self, stmt: TryStatement) {
-    let ast = self.ast.ast;
-    self.pre_walk_statement(Stmt::BlockStatement(stmt.block(ast)));
-    if let Some(handler) = stmt.handler(ast) {
+    let ast = self.ast();
+    let block = stmt.block(ast);
+    let handler = stmt.handler(ast);
+    let finalizer = stmt.finalizer(ast);
+    self.pre_walk_statement(Stmt::BlockStatement(block));
+    if let Some(handler) = handler {
       self.pre_walk_catch_clause(handler);
     }
-    if let Some(finalizer) = stmt.finalizer(ast) {
+    if let Some(finalizer) = finalizer {
       self.pre_walk_statement(Stmt::BlockStatement(finalizer));
     }
   }
 
   fn pre_walk_switch_statement(&mut self, stmt: SwitchStatement) {
-    let ast = self.ast.ast;
-    for case in ast.nodes(stmt.cases(ast)) {
-      self.pre_walk_statements(case.consequent(ast));
-    }
+    let cases = stmt.cases(&self.ast);
+    self.for_each_node(cases, |this, case| {
+      let consequent = case.consequent(&this.ast);
+      this.pre_walk_statements(consequent);
+    });
   }
 
   fn pre_walk_labeled_statement(&mut self, stmt: LabeledStatement) {
-    self.pre_walk_statement(stmt.body(self.ast.ast));
+    let body = stmt.body(&self.ast);
+    self.pre_walk_statement(body);
   }
 
   fn pre_walk_if_statement(&mut self, stmt: IfStatement) {
-    let ast = self.ast.ast;
-    self.pre_walk_statement(stmt.consequent(ast));
-    if let Some(alternate) = stmt.alternate(ast) {
+    let ast = self.ast();
+    let consequent = stmt.consequent(ast);
+    let alternate = stmt.alternate(ast);
+    self.pre_walk_statement(consequent);
+    if let Some(alternate) = alternate {
       self.pre_walk_statement(alternate);
     }
   }
 
   fn pre_walk_for_statement(&mut self, stmt: ForStatement) {
-    let ast = self.ast.ast;
-    if let Some(init) = stmt.init(ast)
-      && let ForStatementInitData::VariableDeclaration(declaration) =
-        ast.for_statement_init_data(init)
-    {
+    let ast = self.ast();
+    let init_decl = stmt
+      .init(ast)
+      .and_then(|init| match ast.for_statement_init_data(init) {
+        ForStatementInitData::VariableDeclaration(declaration) => Some(declaration),
+        _ => None,
+      });
+    let body = stmt.body(ast);
+    if let Some(declaration) = init_decl {
       self.pre_walk_statement(Stmt::Declaration(Decl::VariableDeclaration(declaration)));
     }
-    self.pre_walk_statement(stmt.body(ast));
+    self.pre_walk_statement(body);
   }
 
   fn pre_walk_for_head(&mut self, head: ForStatementLeft) {
     if let ForStatementLeftData::VariableDeclaration(declaration) =
-      self.ast.ast.for_statement_left_data(head)
+      self.ast.for_statement_left_data(head)
     {
       self.pre_walk_variable_declaration(declaration);
     }
   }
 
   fn pre_walk_for_of_statement(&mut self, stmt: ForOfStatement) {
-    let ast = self.ast.ast;
-    if stmt.r#await(ast) && self.is_top_level_scope() {
+    let ast = self.ast();
+    let is_await = stmt.r#await(ast);
+    let left = stmt.left(ast);
+    let body = stmt.body(ast);
+    if is_await && self.is_top_level_scope() {
       self.plugin_drive().top_level_for_of_await_stmt(self, stmt);
     }
-    self.pre_walk_for_head(stmt.left(ast));
-    self.pre_walk_statement(stmt.body(ast));
+    self.pre_walk_for_head(left);
+    self.pre_walk_statement(body);
   }
 
   pub(super) fn pre_walk_block_statement(&mut self, stmt: BlockStatement) {
-    let ast = self.ast.ast;
-    self.pre_walk_statements(stmt.body(ast));
+    let body = stmt.body(&self.ast);
+    self.pre_walk_statements(body);
   }
 
   fn pre_walk_do_while_statement(&mut self, stmt: DoWhileStatement) {
-    self.pre_walk_statement(stmt.body(self.ast.ast));
+    let body = stmt.body(&self.ast);
+    self.pre_walk_statement(body);
   }
 
   fn pre_walk_for_in_statement(&mut self, stmt: ForInStatement) {
-    let ast = self.ast.ast;
-    self.pre_walk_for_head(stmt.left(ast));
-    self.pre_walk_statement(stmt.body(ast));
+    let ast = self.ast();
+    let left = stmt.left(ast);
+    let body = stmt.body(ast);
+    self.pre_walk_for_head(left);
+    self.pre_walk_statement(body);
   }
 
   fn pre_walk_variable_declaration(&mut self, decl: VariableDeclaration) {
-    if decl.kind(self.ast.ast) == VariableKind::Var {
+    if decl.kind(&self.ast) == VariableKind::Var {
       self._pre_walk_variable_declaration(decl);
     }
   }
 
   pub(super) fn _pre_walk_variable_declaration(&mut self, decl: VariableDeclaration) {
     let drive = self.plugin_drive();
-    let ast = self.ast.ast;
-    for declarator in ast.nodes(decl.declarators(ast)) {
-      self.pre_walk_variable_declarator(declarator);
+    let declarators = decl.declarators(&self.ast);
+    self.for_each_node(declarators, |this, declarator| {
+      this.pre_walk_variable_declarator(declarator);
       if !drive
-        .pre_declarator(self, declarator, decl)
+        .pre_declarator(this, declarator, decl)
         .unwrap_or_default()
       {
-        self.enter_pattern(PatRef::Borrowed(declarator.id(ast)), |_, _, _| {});
+        let id = declarator.id(&this.ast);
+        this.enter_pattern(PatRef::Borrowed(id), |_, _, _| {});
       }
-    }
+    });
   }
 
   pub(crate) fn collect_destructuring_assignment_properties(
     &mut self,
     pattern: BindingPattern,
   ) -> Option<DestructuringAssignmentProperties> {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     if let Some(object) = pattern.as_object_pattern(ast) {
       return self.collect_destructuring_assignment_properties_from_object_pattern(object);
     }
@@ -256,21 +271,26 @@ impl JavascriptParser<'_> {
     &mut self,
     object: ObjectPattern,
   ) -> Option<DestructuringAssignmentProperties> {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     if object.rest(ast).is_some() {
       return None;
     }
+    let properties = object.properties(ast);
     let mut keys = DestructuringAssignmentProperties::default();
-    for property in ast.nodes(object.properties(ast)) {
+    for id in properties.iter() {
+      let ast = self.ast();
+      let property = ast.get_node_in_sub_range(id);
       let key = property.key(ast);
       let value = property.value(ast);
+      let range = key.span(ast).into();
+      let shorthand = property.shorthand(ast);
       let id = Atom::from(eval_property_key(self, key).as_string()?);
 
       keys.insert(DestructuringAssignmentProperty {
         id,
-        range: key.span(ast).into(),
+        range,
         pattern: self.collect_destructuring_assignment_properties(value),
-        shorthand: property.shorthand(ast),
+        shorthand,
       });
     }
     Some(keys)
@@ -280,19 +300,22 @@ impl JavascriptParser<'_> {
     &mut self,
     array: ArrayPattern,
   ) -> Option<DestructuringAssignmentProperties> {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     if array.rest(ast).is_some() {
       return None;
     }
+    let elements = array.elements(ast);
     let mut keys = DestructuringAssignmentProperties::default();
     let mut buffer = rspack_util::itoa::Buffer::new();
-    for (index, element) in ast.optional_nodes(array.elements(ast)).enumerate() {
-      let Some(element) = element else {
+    for (index, id) in elements.iter().enumerate() {
+      let ast = self.ast();
+      let Some(element) = ast.get_node_in_sub_range(id) else {
         continue;
       };
+      let range = element.span(ast).into();
       keys.insert(DestructuringAssignmentProperty {
         id: buffer.format(index).into(),
-        range: element.span(ast).into(),
+        range,
         pattern: self.collect_destructuring_assignment_properties(element),
         shorthand: false,
       });
@@ -301,7 +324,7 @@ impl JavascriptParser<'_> {
   }
 
   fn pre_walk_variable_declarator(&mut self, declarator: VariableDeclarator) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let Some(init) = declarator.init(ast) else {
       return;
     };
@@ -312,9 +335,10 @@ impl JavascriptParser<'_> {
   }
 
   pub(crate) fn pre_walk_assignment_expression(&mut self, assign: AssignmentExpression) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     if let Some(object) = assign.left(ast).as_object_assignment_target(ast) {
-      self.enter_destructuring_assignment(object, assign.right(ast));
+      let right = assign.right(ast);
+      self.enter_destructuring_assignment(object, right);
     }
   }
 }

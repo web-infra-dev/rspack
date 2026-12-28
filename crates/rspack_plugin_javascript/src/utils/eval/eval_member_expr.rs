@@ -1,5 +1,5 @@
 use rspack_util::SpanExt;
-use swc_next_ecma_ast::{Expr, GetSpan, MemberExpression};
+use swc_next_ecma_ast::{Expr, MemberExpression};
 
 use super::BasicEvaluatedExpression;
 use crate::{
@@ -32,7 +32,7 @@ pub fn eval_member_expression_with_info<'parser>(
   info: Option<ExpressionExpressionInfo>,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
   let result = if let Some(info) = info {
-    let span = member.span(parser.ast.ast);
+    let span = parser.span(member);
     let drive = parser.plugin_drive();
     let is_created_require_member = parser.javascript_options.is_create_require_enabled()
       && matches!(

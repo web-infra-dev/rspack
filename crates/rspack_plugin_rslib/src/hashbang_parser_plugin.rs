@@ -9,8 +9,9 @@ pub struct HashbangParserPlugin;
 #[rspack_plugin_javascript::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for HashbangParserPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, program: Program) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let hashbang = program.hashbang(ast)?;
+    let hashbang_span = hashbang.span(ast);
     let hashbang_value = ast.get_utf8(hashbang.value(ast));
 
     // SWC Next stores the hashbang value without the leading "#!".
@@ -24,7 +25,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for HashbangParserPlugin {
       .expect("hashbang string should serialize to JSON");
 
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-      hashbang.span(ast).into(),
+      hashbang_span.into(),
       "".into(),
     )));
 

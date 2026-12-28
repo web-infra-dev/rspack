@@ -8,7 +8,6 @@ use rspack_core::{
   ParserOptions, ResourceData, SideEffectsBailoutItemWithSpan, ValueCacheVersions,
 };
 use rspack_error::Diagnostic;
-use rspack_util::swc::RspackComments;
 use rustc_hash::FxHashSet;
 use swc_next_ecma_ast::Ast;
 use swc_next_ecma_semantic::Semantic;
@@ -37,15 +36,10 @@ pub struct ScanDependenciesResult {
   pub side_effects_item: Option<SideEffectsBailoutItemWithSpan>,
 }
 
-pub struct ParsedJavaScriptAst<'ast> {
-  pub ast: &'ast Ast<'ast>,
-  pub comments: &'ast RspackComments<'ast>,
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn scan_dependencies<'ast>(
   source: &str,
-  ast: &ParsedJavaScriptAst<'ast>,
+  ast: Ast<'ast>,
   semantic: &'ast Semantic<'ast>,
   resource_data: &ResourceData,
   compiler_options: &CompilerOptions,
@@ -95,6 +89,7 @@ pub fn scan_dependencies<'ast>(
     parser_runtime_requirements,
   );
 
-  parser.walk_program(ast.ast.root_program());
+  let root_program = parser.ast.root_program();
+  parser.walk_program(root_program);
   parser.into_results()
 }

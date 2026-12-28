@@ -95,7 +95,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
         return None;
       }
       self.add_value_dependency(parser, for_name);
-      let span = expr.span(parser.ast.ast);
+      let span = expr.span(parser.ast());
       let evaluated = on_evaluate_typeof(record, parser, span.real_lo(), span.real_hi());
       self.recurse_typeof.store(false, Ordering::Release);
       return evaluated;
@@ -104,8 +104,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
       self.add_value_dependency(parser, for_name);
       return Some(evaluate_to_string(
         "object",
-        expr.span(parser.ast.ast).real_lo(),
-        expr.span(parser.ast.ast).real_hi(),
+        expr.span(parser.ast()).real_lo(),
+        expr.span(parser.ast()).real_hi(),
       ));
     }
     None
@@ -147,7 +147,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
       && let Some(on_typeof) = &record.on_typeof
     {
       self.add_value_dependency(parser, for_name);
-      let span = expr.span(parser.ast.ast);
+      let span = expr.span(parser.ast());
       return on_typeof(record, parser, span.real_lo(), span.real_hi());
     } else if self.walk_data.object_define_record.contains_key(for_name) {
       self.add_value_dependency(parser, for_name);
@@ -156,8 +156,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
         parser,
         Cow::Borrowed(r#""object""#),
         for_name,
-        expr.span(parser.ast.ast).real_lo(),
-        expr.span(parser.ast.ast).real_hi(),
+        expr.span(parser.ast()).real_lo(),
+        expr.span(parser.ast()).real_hi(),
       );
 
       return Some(true);
@@ -196,7 +196,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
       && let Some(on_expression) = &record.on_expression
     {
       self.add_value_dependency(parser, for_name);
-      let span = expr.span(parser.ast.ast);
+      let span = expr.span(parser.ast());
       return on_expression(
         record,
         parser,
@@ -209,7 +209,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
       && let Some(on_expression) = &record.on_expression
     {
       self.add_value_dependency(parser, for_name);
-      let span = expr.span(parser.ast.ast);
+      let span = expr.span(parser.ast());
       return on_expression(
         record,
         parser,

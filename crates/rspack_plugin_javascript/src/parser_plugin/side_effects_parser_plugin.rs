@@ -56,11 +56,10 @@ impl SideEffectsParserPlugin {
     }
   }
 
-  fn module_eval_checker<'a>(&'a self, comments: &'a RspackComments<'a>) -> PureChecker<'a> {
+  fn module_eval_checker(&self) -> PureChecker<'_> {
     PureChecker::module_eval(
       self.analyze_side_effects_free,
       &self.cjs_module_exports_plain_object,
-      comments,
     )
   }
 }
@@ -89,14 +88,14 @@ fn expr_ctx<'a, 'parser>(
   is_unresolved_ref_safe: bool,
 ) -> SideEffectsContext<'a, 'parser> {
   SideEffectsContext::new(
-    parser.ast.ast,
+    parser.ast(),
     parser.active_semantic(),
     is_unresolved_ref_safe,
-    parser.active_synthetic_ast.is_none(),
+    !parser.is_in_fragment(),
   )
 }
 
-fn has_pure_comment(comments: &RspackComments<'_>, pos: u32) -> bool {
+fn has_pure_comment(comments: RspackComments<'_>, pos: u32) -> bool {
   comments
     .attached_to(pos)
     .any(|comment| comment.kind == CommentKind::Block && PURE_COMMENTS.is_match(comment.text))
@@ -309,22 +308,24 @@ fn try_mark_auto_side_effects_free_variable(
   variable: AstVariableDeclaration,
   export_name: Option<&str>,
 ) {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   if variable.kind(ast) != VariableKind::Const {
     return;
   }
-  for declarator in ast.nodes(variable.declarators(ast)) {
+  let declarators = variable.declarators(ast);
+  parser.for_each_node(declarators, |parser, declarator| {
+    let ast = parser.ast();
     let BindingPatternData::BindingIdentifier(identifier) =
       ast.binding_pattern_data(declarator.id(ast))
     else {
-      continue;
+      return;
     };
     let name = ast.get_utf8(identifier.name(ast));
     if already_marked_or_duplicate(parser, name, identifier) {
-      continue;
+      return;
     }
     let Some(initializer) = declarator.init(ast) else {
-      continue;
+      return;
     };
     let is_side_effects_free = match ast.expr_data(initializer) {
       ExprData::Function(function) => {
@@ -338,7 +339,7 @@ fn try_mark_auto_side_effects_free_variable(
     if is_side_effects_free {
       mark_side_effects_free(parser, name, export_name);
     }
-  }
+  });
 }
 
 fn try_mark_auto_side_effects_free_decl(
@@ -347,7 +348,7 @@ fn try_mark_auto_side_effects_free_decl(
   declaration: Decl,
   export_name: Option<&str>,
 ) {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   match ast.decl_data(declaration) {
     DeclData::Function(function) => {
       let Some(identifier) = function.id(ast) else {
@@ -375,8 +376,9 @@ fn mark_auto_side_effects_free_program(
   analyze_side_effects_free: bool,
   program: Program,
 ) {
-  let ast = parser.ast.ast;
-  for statement in ast.nodes(program.body(ast)) {
+  let body = program.body(parser.ast());
+  parser.for_each_node(body, |parser, statement| {
+    let ast = parser.ast();
     match ast.stmt_data(statement) {
       StmtData::Declaration(declaration) => {
         try_mark_auto_side_effects_free_decl(parser, analyze_side_effects_free, declaration, None)
@@ -395,7 +397,7 @@ fn mark_auto_side_effects_free_program(
         match ast.export_default_declaration_kind_data(export.declaration(ast)) {
           ExportDefaultDeclarationKindData::Function(function) => {
             let Some(identifier) = function.id(ast) else {
-              continue;
+              return;
             };
             let name = ast.get_utf8(identifier.name(ast));
             if !already_marked_or_duplicate(parser, name, identifier)
@@ -421,7 +423,7 @@ fn mark_auto_side_effects_free_program(
       }
       _ => {}
     }
-  }
+  });
 }
 
 #[rspack_macros::implemented_javascript_parser_hooks(builtin)]
@@ -431,8 +433,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for SideEffectsParserPlugin {
     parser.build_info.deferred_pure_checks.clear();
 
     if self.analyze_side_effects_free {
-      let ast = parser.ast.ast;
-      let detected = collect_pure_annotations(ast, parser.ast.comments, program);
+      let ast = parser.ast();
+      let comments = parser.comments();
+      let detected = collect_pure_annotations(ast, &comments, program);
       if !detected.is_empty() {
         parser
           .build_info
@@ -445,7 +448,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for SideEffectsParserPlugin {
         && let Some(semantic) = parser.active_semantic()
       {
         let defined =
-          collect_defined_configured_side_effects_free(ast, program, configured, semantic);
+          collect_defined_configured_side_effects_free(parser.ast(), program, configured, semantic);
         if !defined.is_empty() {
           parser
             .build_info
@@ -476,19 +479,19 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for SideEffectsParserPlugin {
   }
 
   fn module_declaration(&self, parser: &mut JavascriptParser<'p>, statement: Stmt) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     match ast.stmt_data(statement) {
       StmtData::ExportDefaultDeclaration(export) => {
         if let ExportDefaultDeclarationKindData::Expr(expression) =
           ast.export_default_declaration_kind_data(export.declaration(ast))
         {
+          let export_span = export.span(ast);
           let mut callees = Vec::new();
-          if !self.module_eval_checker(parser.ast.comments).is_pure_expr(
-            parser,
-            expression,
-            Some(&mut callees),
-          ) {
-            set_side_effects_bailout(parser, export.span(ast), "ExportDefaultExpr");
+          if !self
+            .module_eval_checker()
+            .is_pure_expr(parser, expression, Some(&mut callees))
+          {
+            set_side_effects_bailout(parser, export_span, "ExportDefaultExpr");
           } else {
             process_deferred_callees(parser, callees, "ExportDefaultExpr");
           }
@@ -496,13 +499,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for SideEffectsParserPlugin {
       }
       StmtData::ExportNamedDeclaration(export) => {
         if let Some(declaration) = export.declaration(ast) {
+          let decl_span = declaration.span(ast);
           let mut callees = Vec::new();
-          if !self.module_eval_checker(parser.ast.comments).is_pure_decl(
-            parser,
-            declaration,
-            Some(&mut callees),
-          ) {
-            set_side_effects_bailout(parser, declaration.span(ast), "Decl");
+          if !self
+            .module_eval_checker()
+            .is_pure_decl(parser, declaration, Some(&mut callees))
+          {
+            set_side_effects_bailout(parser, decl_span, "Decl");
           }
           if parser.side_effects_item.is_none() {
             process_deferred_callees(parser, callees, "Decl");
@@ -624,7 +627,7 @@ fn resolve_explicit_side_effects_free_callee(
       Some(reference) if reference.symbol.is_some() => {
         if reference
           .symbol
-          .is_some_and(|symbol| semantic.scope_of_symbol(symbol) == top_level_scope(parser.ast.ast))
+          .is_some_and(|symbol| semantic.scope_of_symbol(symbol) == top_level_scope(parser.ast()))
         {
           ExplicitSideEffectsFreeCallee::Direct
         } else {
@@ -717,15 +720,13 @@ enum ExportsWriteScope {
 
 struct PureChecker<'a> {
   analyze_side_effects_free: bool,
-  comments: &'a RspackComments<'a>,
   mode: PureCheckMode<'a>,
 }
 
 impl<'a> PureChecker<'a> {
-  fn strict(analyze_side_effects_free: bool, comments: &'a RspackComments<'a>) -> Self {
+  fn strict(analyze_side_effects_free: bool) -> Self {
     Self {
       analyze_side_effects_free,
-      comments,
       mode: PureCheckMode::Strict,
     }
   }
@@ -733,11 +734,9 @@ impl<'a> PureChecker<'a> {
   fn module_eval(
     analyze_side_effects_free: bool,
     module_exports_plain_object: &'a AtomicBool,
-    comments: &'a RspackComments<'a>,
   ) -> Self {
     Self {
       analyze_side_effects_free,
-      comments,
       mode: PureCheckMode::ModuleEval {
         module_exports_plain_object,
       },
@@ -757,19 +756,31 @@ impl<'a> PureChecker<'a> {
       return None;
     }
     let semantic = parser.active_semantic()?;
-    pure_global_call_arguments(parser.ast.ast, semantic, expression)
+    pure_global_call_arguments(parser.ast(), semantic, expression)
   }
 
   fn arguments_are_pure(
     &self,
     parser: &mut JavascriptParser,
-    arguments: impl IntoIterator<Item = Argument>,
+    arguments: SubRange<Argument>,
     mut callees: Option<&mut Vec<(Atom, Span)>>,
   ) -> bool {
-    let ast = parser.ast.ast;
-    arguments.into_iter().all(|argument| {
+    parser.all_nodes(arguments, |parser, argument| {
       argument
-        .as_expr(ast)
+        .as_expr(parser.ast())
+        .is_some_and(|expression| self.is_pure_expr(parser, expression, callees.as_deref_mut()))
+    })
+  }
+
+  fn optional_arguments_are_pure(
+    &self,
+    parser: &mut JavascriptParser,
+    arguments: SubRange<Option<Argument>>,
+    mut callees: Option<&mut Vec<(Atom, Span)>>,
+  ) -> bool {
+    parser.all_some_nodes(arguments, |parser, argument| {
+      argument
+        .as_expr(parser.ast())
         .is_some_and(|expression| self.is_pure_expr(parser, expression, callees.as_deref_mut()))
     })
   }
@@ -781,16 +792,18 @@ impl<'a> PureChecker<'a> {
     call: CallExpression,
     callees: Option<&mut Vec<(Atom, Span)>>,
   ) -> bool {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let callee = call.callee(ast);
-    if has_pure_comment(self.comments, expression.span(ast).start)
-      || has_pure_comment(self.comments, callee.span(ast).start)
-    {
-      return self.arguments_are_pure(parser, ast.nodes(call.arguments(ast)), callees);
+    let arguments = call.arguments(ast);
+    let expr_start = expression.span(ast).start;
+    let callee_span = callee.span(ast);
+    let comments = parser.comments();
+    if has_pure_comment(comments, expr_start) || has_pure_comment(comments, callee_span.start) {
+      return self.arguments_are_pure(parser, arguments, callees);
     }
 
     if let Some(arguments) = self.pure_global_call_arguments(parser, expression) {
-      return self.arguments_are_pure(parser, ast.nodes(arguments), callees);
+      return self.arguments_are_pure(parser, arguments, callees);
     }
 
     if self.analyze_side_effects_free
@@ -801,26 +814,26 @@ impl<'a> PureChecker<'a> {
         parser,
         identifier,
         name,
-        callee.span(ast),
+        callee_span,
         callees.is_none(),
       ) {
         ExplicitSideEffectsFreeCallee::Direct => {
-          return self.arguments_are_pure(parser, ast.nodes(call.arguments(ast)), callees);
+          return self.arguments_are_pure(parser, arguments, callees);
         }
         ExplicitSideEffectsFreeCallee::Deferred => {
           let Some(callees) = callees else {
             return false;
           };
-          callees.push((Atom::from(name), callee.span(ast)));
-          return self.arguments_are_pure(parser, ast.nodes(call.arguments(ast)), Some(callees));
+          callees.push((Atom::from(name), callee_span));
+          return self.arguments_are_pure(parser, arguments, Some(callees));
         }
         ExplicitSideEffectsFreeCallee::Invalid => return false,
         ExplicitSideEffectsFreeCallee::NotMarked => {}
       }
 
       if let Some(callees) = callees {
-        callees.push((Atom::from(name), callee.span(ast)));
-        return self.arguments_are_pure(parser, ast.nodes(call.arguments(ast)), Some(callees));
+        callees.push((Atom::from(name), callee_span));
+        return self.arguments_are_pure(parser, arguments, Some(callees));
       }
     }
 
@@ -833,7 +846,7 @@ impl<'a> PureChecker<'a> {
     key: PropertyKey,
     callees: Option<&mut Vec<(Atom, Span)>>,
   ) -> bool {
-    match parser.ast.ast.property_key_data(key) {
+    match parser.ast().property_key_data(key) {
       PropertyKeyData::Expr(expression) => self.is_pure_expr(parser, expression, callees),
       _ => true,
     }
@@ -869,7 +882,7 @@ impl<'a> PureChecker<'a> {
         let ExportsEffect::Assign { value, .. } = effect else {
           return false;
         };
-        if !is_plain_object_literal(parser.ast.ast, *value) {
+        if !is_plain_object_literal(parser.ast(), *value) {
           module_exports_plain_object.store(false, Ordering::Relaxed);
         }
         true
@@ -888,38 +901,43 @@ impl<'a> PureChecker<'a> {
       return self.is_pure_expr(parser, expression, callees);
     }
 
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     match ast.expr_data(expression) {
       ExprData::SequenceExpression(sequence) => {
-        return ast.nodes(sequence.expressions(ast)).all(|expression| {
+        let expressions = sequence.expressions(ast);
+        return parser.all_nodes(expressions, |parser, expression| {
           self.is_pure_expr_with_exports(parser, expression, scope, callees.as_deref_mut())
         });
       }
       ExprData::ParenthesizedExpression(parenthesized) => {
-        return self.is_pure_expr_with_exports(
-          parser,
-          parenthesized.expression(ast),
-          scope,
-          callees,
-        );
+        let inner = parenthesized.expression(ast);
+        return self.is_pure_expr_with_exports(parser, inner, scope, callees);
       }
       _ => {}
     }
 
-    if let Some(effect) = exports_effect(ast, expression)
+    let effect = exports_effect(ast, expression);
+    if let Some(effect) = effect
       && self.is_own_exports_effect(parser, &effect, scope)
     {
-      return effect.all_operands(ast, |operand| match effect {
-        ExportsEffect::Assign { .. } => self.is_pure_expr_with_exports(
+      return match effect {
+        ExportsEffect::Assign { value, .. } => self.is_pure_expr_with_exports(
           parser,
-          operand,
+          value,
           ExportsWriteScope::Initializer,
           callees.as_deref_mut(),
         ),
-        ExportsEffect::DefineProperty { .. } => {
-          self.is_pure_expr(parser, operand, callees.as_deref_mut())
+        ExportsEffect::DefineProperty { descriptor, .. } => {
+          let properties = descriptor.properties(parser.ast());
+          parser.all_nodes(properties, |parser, property| {
+            let ast = parser.ast();
+            property
+              .as_object_property(ast)
+              .map(|property| property.value(ast))
+              .is_some_and(|operand| self.is_pure_expr(parser, operand, callees.as_deref_mut()))
+          })
         }
-      });
+      };
     }
 
     self.is_pure_expr(parser, expression, callees)
@@ -936,49 +954,68 @@ impl<'a> PureChecker<'a> {
       return result;
     }
 
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     match ast.expr_data(expression) {
-      ExprData::ArrayExpression(array) => self.arguments_are_pure(
-        parser,
-        ast.optional_nodes(array.elements(ast)).flatten(),
-        callees,
-      ),
+      ExprData::ArrayExpression(array) => {
+        let elements = array.elements(ast);
+        self.optional_arguments_are_pure(parser, elements, callees)
+      }
       ExprData::CallExpression(call) => {
         self.is_pure_call_expression(parser, expression, call, callees)
       }
       ExprData::NewExpression(new_expression) => {
-        if has_pure_comment(self.comments, expression.span(ast).start) {
-          self.arguments_are_pure(parser, ast.nodes(new_expression.arguments(ast)), callees)
+        let arguments = new_expression.arguments(ast);
+        if has_pure_comment(parser.comments(), expression.span(ast).start) {
+          self.arguments_are_pure(parser, arguments, callees)
         } else if let Some(arguments) = self.pure_global_call_arguments(parser, expression) {
-          self.arguments_are_pure(parser, ast.nodes(arguments), callees)
+          self.arguments_are_pure(parser, arguments, callees)
         } else {
           !may_have_side_effects(expression, expr_ctx(parser, false))
         }
       }
       ExprData::ChainExpression(_) => {
         if let Some(arguments) = self.pure_global_call_arguments(parser, expression) {
-          self.arguments_are_pure(parser, ast.nodes(arguments), callees)
+          self.arguments_are_pure(parser, arguments, callees)
         } else {
           !may_have_side_effects(expression, expr_ctx(parser, true))
             || evaluated_expression_is_pure(parser, expression)
         }
       }
       ExprData::ParenthesizedExpression(parenthesized) => {
-        self.is_pure_expr(parser, parenthesized.expression(ast), callees)
+        let inner = parenthesized.expression(ast);
+        self.is_pure_expr(parser, inner, callees)
       }
-      ExprData::SequenceExpression(sequence) => ast
-        .nodes(sequence.expressions(ast))
-        .all(|expr| self.is_pure_expr(parser, expr, callees.as_deref_mut())),
-      ExprData::TsAsExpression(ts) => self.is_pure_expr(parser, ts.expression(ast), callees),
-      ExprData::TsSatisfiesExpression(ts) => self.is_pure_expr(parser, ts.expression(ast), callees),
-      ExprData::TsTypeAssertion(ts) => self.is_pure_expr(parser, ts.expression(ast), callees),
-      ExprData::TsNonNullExpression(ts) => self.is_pure_expr(parser, ts.expression(ast), callees),
+      ExprData::SequenceExpression(sequence) => {
+        let expressions = sequence.expressions(ast);
+        parser.all_nodes(expressions, |parser, expr| {
+          self.is_pure_expr(parser, expr, callees.as_deref_mut())
+        })
+      }
+      ExprData::TsAsExpression(ts) => {
+        let inner = ts.expression(ast);
+        self.is_pure_expr(parser, inner, callees)
+      }
+      ExprData::TsSatisfiesExpression(ts) => {
+        let inner = ts.expression(ast);
+        self.is_pure_expr(parser, inner, callees)
+      }
+      ExprData::TsTypeAssertion(ts) => {
+        let inner = ts.expression(ast);
+        self.is_pure_expr(parser, inner, callees)
+      }
+      ExprData::TsNonNullExpression(ts) => {
+        let inner = ts.expression(ast);
+        self.is_pure_expr(parser, inner, callees)
+      }
       ExprData::TsInstantiationExpression(ts) => {
-        self.is_pure_expr(parser, ts.expression(ast), callees)
+        let inner = ts.expression(ast);
+        self.is_pure_expr(parser, inner, callees)
       }
       ExprData::Class(class) if self.is_module_eval() => self.is_pure_class(parser, class, callees),
       ExprData::ObjectExpression(object) if self.is_module_eval() => {
-        ast.nodes(object.properties(ast)).all(|property| {
+        let properties = object.properties(ast);
+        parser.all_nodes(properties, |parser, property| {
+          let ast = parser.ast();
           let ObjectPropertyKindData::ObjectProperty(property) =
             ast.object_property_kind_data(property)
           else {
@@ -987,29 +1024,41 @@ impl<'a> PureChecker<'a> {
           if property.shorthand(ast) {
             return true;
           }
-          let key_is_pure = !property.computed(ast)
-            || self.is_pure_property_key(parser, property.key(ast), callees.as_deref_mut());
+          let computed = property.computed(ast);
+          let key = property.key(ast);
+          let kind = property.kind(ast);
+          let method = property.method(ast);
+          let value = property.value(ast);
+          let key_is_pure =
+            !computed || self.is_pure_property_key(parser, key, callees.as_deref_mut());
           key_is_pure
-            && (property.kind(ast) != PropertyKind::Init
-              || property.method(ast)
-              || self.is_pure_expr(parser, property.value(ast), callees.as_deref_mut()))
+            && (kind != PropertyKind::Init
+              || method
+              || self.is_pure_expr(parser, value, callees.as_deref_mut()))
         })
       }
-      ExprData::UnaryExpression(unary) if self.is_module_eval() => match unary.operator(ast) {
-        UnaryOperator::Delete => false,
-        UnaryOperator::Typeof => {
-          evaluated_expression_is_pure(parser, expression)
-            || self.is_pure_expr(parser, unary.argument(ast), callees)
+      ExprData::UnaryExpression(unary) if self.is_module_eval() => {
+        let op = unary.operator(ast);
+        let argument = unary.argument(ast);
+        match op {
+          UnaryOperator::Delete => false,
+          UnaryOperator::Typeof => {
+            evaluated_expression_is_pure(parser, expression)
+              || self.is_pure_expr(parser, argument, callees)
+          }
+          _ => self.is_pure_expr(parser, argument, callees),
         }
-        _ => self.is_pure_expr(parser, unary.argument(ast), callees),
-      },
+      }
       ExprData::BinaryExpression(_) if self.is_module_eval() => {
         let mut current = expression;
-        while let Some(binary) = current.as_binary_expression(ast) {
-          if !self.is_pure_expr(parser, binary.right(ast), callees.as_deref_mut()) {
+        while let Some(binary) = current.as_binary_expression(parser.ast()) {
+          let ast = parser.ast();
+          let right = binary.right(ast);
+          let left = binary.left(ast);
+          if !self.is_pure_expr(parser, right, callees.as_deref_mut()) {
             return false;
           }
-          current = binary.left(ast);
+          current = left;
         }
         self.is_pure_expr(parser, current, callees)
       }
@@ -1018,27 +1067,29 @@ impl<'a> PureChecker<'a> {
           return true;
         }
         let mut current = expression;
-        while let Some(logical) = current.as_logical_expression(ast) {
-          if !self.is_pure_expr(parser, logical.right(ast), callees.as_deref_mut()) {
+        while let Some(logical) = current.as_logical_expression(parser.ast()) {
+          let ast = parser.ast();
+          let right = logical.right(ast);
+          let left = logical.left(ast);
+          if !self.is_pure_expr(parser, right, callees.as_deref_mut()) {
             return false;
           }
-          current = logical.left(ast);
+          current = left;
         }
         self.is_pure_expr(parser, current, callees)
       }
       ExprData::ConditionalExpression(mut conditional) if self.is_module_eval() => loop {
+        let ast = parser.ast();
         let test = conditional.test(ast);
+        let consequent = conditional.consequent(ast);
+        let alternate = conditional.alternate(ast);
         let eval_test = parser.evaluate_expression(test);
         if !eval_test.could_have_side_effects()
           && !eval_test.is_conditional()
           && let Some(branch) = eval_test.as_bool()
         {
-          let chosen = if branch {
-            conditional.consequent(ast)
-          } else {
-            conditional.alternate(ast)
-          };
-          if let ExprData::ConditionalExpression(next) = ast.expr_data(chosen) {
+          let chosen = if branch { consequent } else { alternate };
+          if let ExprData::ConditionalExpression(next) = parser.ast().expr_data(chosen) {
             conditional = next;
             continue;
           }
@@ -1049,11 +1100,10 @@ impl<'a> PureChecker<'a> {
         {
           return false;
         }
-        if !self.is_pure_expr(parser, conditional.consequent(ast), callees.as_deref_mut()) {
+        if !self.is_pure_expr(parser, consequent, callees.as_deref_mut()) {
           return false;
         }
-        let alternate = conditional.alternate(ast);
-        if let ExprData::ConditionalExpression(next) = ast.expr_data(alternate) {
+        if let ExprData::ConditionalExpression(next) = parser.ast().expr_data(alternate) {
           conditional = next;
           continue;
         }
@@ -1072,22 +1122,24 @@ impl<'a> PureChecker<'a> {
     member: ClassElement,
     mut callees: Option<&mut Vec<(Atom, Span)>>,
   ) -> bool {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     match ast.class_element_data(member) {
       ClassElementData::MethodDefinition(method) => {
-        self.is_pure_property_key(parser, method.key(ast), callees)
+        let key = method.key(ast);
+        self.is_pure_property_key(parser, key, callees)
       }
       ClassElementData::TsMethodDefinition(method) => {
-        self.is_pure_property_key(parser, method.key(ast), callees)
+        let key = method.key(ast);
+        self.is_pure_property_key(parser, key, callees)
       }
       ClassElementData::PropertyDefinition(property) => {
-        if !self.is_pure_property_key(parser, property.key(ast), callees.as_deref_mut()) {
+        let key = property.key(ast);
+        let is_static = property.r#static(ast);
+        let value = property.value(ast);
+        if !self.is_pure_property_key(parser, key, callees.as_deref_mut()) {
           return false;
         }
-        !property.r#static(ast)
-          || property
-            .value(ast)
-            .is_none_or(|value| self.is_pure_expr(parser, value, callees))
+        !is_static || value.is_none_or(|value| self.is_pure_expr(parser, value, callees))
       }
       ClassElementData::StaticBlock(_) => false,
       ClassElementData::TsIndexSignature(_) => true,
@@ -1100,16 +1152,18 @@ impl<'a> PureChecker<'a> {
     class: Class,
     mut callees: Option<&mut Vec<(Atom, Span)>>,
   ) -> bool {
-    let ast = parser.ast.ast;
-    if let Some(super_class) = class.super_class(ast)
+    let ast = parser.ast();
+    let super_class = class.super_class(ast);
+    let body = class.body(ast).body(ast);
+    if let Some(super_class) = super_class
       && !self.is_pure_expr(parser, super_class, callees.as_deref_mut())
     {
       return false;
     }
 
-    ast
-      .nodes(class.body(ast).body(ast))
-      .all(|member| self.is_pure_class_member(parser, member, callees.as_deref_mut()))
+    parser.all_nodes(body, |parser, member| {
+      self.is_pure_class_member(parser, member, callees.as_deref_mut())
+    })
   }
 
   fn is_pure_decl(
@@ -1118,7 +1172,7 @@ impl<'a> PureChecker<'a> {
     declaration: Decl,
     callees: Option<&mut Vec<(Atom, Span)>>,
   ) -> bool {
-    match parser.ast.ast.decl_data(declaration) {
+    match parser.ast().decl_data(declaration) {
       DeclData::Class(class) => self.is_pure_class(parser, class, callees),
       DeclData::Function(_) => true,
       DeclData::VariableDeclaration(variable) => self.is_pure_var_decl(parser, variable, callees),
@@ -1136,14 +1190,16 @@ impl<'a> PureChecker<'a> {
     variable: AstVariableDeclaration,
     mut callees: Option<&mut Vec<(Atom, Span)>>,
   ) -> bool {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if matches!(
       variable.kind(ast),
       VariableKind::Using | VariableKind::AwaitUsing
     ) {
       return false;
     }
-    ast.nodes(variable.declarators(ast)).all(|declarator| {
+    let declarators = variable.declarators(ast);
+    parser.all_nodes(declarators, |parser, declarator| {
+      let ast = parser.ast();
       let init = declarator.init(ast);
       let pure_binding = match ast.binding_pattern_data(declarator.id(ast)) {
         BindingPatternData::BindingIdentifier(_) => true,
@@ -1184,20 +1240,18 @@ pub fn is_pure_expression(
   parser: &mut JavascriptParser,
   analyze_side_effects_free: bool,
   expression: Expr,
-  comments: &RspackComments<'_>,
   callees: Option<&mut Vec<(Atom, Span)>>,
 ) -> bool {
-  PureChecker::strict(analyze_side_effects_free, comments).is_pure_expr(parser, expression, callees)
+  PureChecker::strict(analyze_side_effects_free).is_pure_expr(parser, expression, callees)
 }
 
-pub fn is_pure_pat(parser: &mut JavascriptParser, pattern: BindingPattern) -> bool {
-  let ast = parser.ast.ast;
+pub fn is_pure_pat(ast: &Ast<'_>, pattern: BindingPattern) -> bool {
   match ast.binding_pattern_data(pattern) {
     BindingPatternData::BindingIdentifier(_) | BindingPatternData::BindingRestElement(_) => true,
     BindingPatternData::ArrayPattern(array) => ast
       .optional_nodes(array.elements(ast))
       .flatten()
-      .all(|element| is_pure_pat(parser, element)),
+      .all(|element| is_pure_pat(ast, element)),
     BindingPatternData::SimpleAssignmentTarget(target) => {
       target.as_identifier_reference(ast).is_some()
     }
@@ -1205,8 +1259,8 @@ pub fn is_pure_pat(parser: &mut JavascriptParser, pattern: BindingPattern) -> bo
   }
 }
 
-pub fn is_pure_function(parser: &mut JavascriptParser, function: Function) -> bool {
-  let ast = parser.ast.ast;
+pub fn is_pure_function(parser: &JavascriptParser, function: Function) -> bool {
+  let ast = parser.ast();
   let parameters = function.params(ast);
   for item in ast.nodes(parameters.items(ast)) {
     let FormalParameterItemData::FormalParameter(parameter) = ast.formal_parameter_item_data(item)
@@ -1223,7 +1277,7 @@ pub fn is_pure_function(parser: &mut JavascriptParser, function: Function) -> bo
       FormalParameterPatternData::ArrayPattern(node) => BindingPattern::ArrayPattern(node),
       FormalParameterPatternData::ObjectPattern(node) => BindingPattern::ObjectPattern(node),
     };
-    if !is_pure_pat(parser, pattern) {
+    if !is_pure_pat(ast, pattern) {
       return false;
     }
   }
@@ -1234,39 +1288,31 @@ pub fn is_pure_class_member(
   parser: &mut JavascriptParser,
   analyze_side_effects_free: bool,
   member: ClassElement,
-  comments: &RspackComments<'_>,
   callees: Option<&mut Vec<(Atom, Span)>>,
 ) -> bool {
-  PureChecker::strict(analyze_side_effects_free, comments)
-    .is_pure_class_member(parser, member, callees)
+  PureChecker::strict(analyze_side_effects_free).is_pure_class_member(parser, member, callees)
 }
 
 pub fn is_pure_class(
   parser: &mut JavascriptParser,
   analyze_side_effects_free: bool,
   class: Class,
-  comments: &RspackComments<'_>,
   callees: Option<&mut Vec<(Atom, Span)>>,
 ) -> bool {
-  PureChecker::strict(analyze_side_effects_free, comments).is_pure_class(parser, class, callees)
+  PureChecker::strict(analyze_side_effects_free).is_pure_class(parser, class, callees)
 }
 
 pub fn is_pure_decl(
   parser: &mut JavascriptParser,
   analyze_side_effects_free: bool,
   declaration: Decl,
-  comments: &RspackComments<'_>,
   callees: Option<&mut Vec<(Atom, Span)>>,
 ) -> bool {
-  PureChecker::strict(analyze_side_effects_free, comments).is_pure_decl(
-    parser,
-    declaration,
-    callees,
-  )
+  PureChecker::strict(analyze_side_effects_free).is_pure_decl(parser, declaration, callees)
 }
 
 fn stmt_may_have_side_effects(parser: &JavascriptParser, statement: Stmt) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let expr_ctx = expr_ctx(parser, true);
   match ast.stmt_data(statement) {
     StmtData::EmptyStatement(_) => false,
@@ -1308,26 +1354,22 @@ fn is_side_effects_free_stmt(
     return true;
   }
 
-  let ast = parser.ast.ast;
-  let comments = parser.ast.comments;
+  let ast = parser.ast();
   match ast.stmt_data(statement) {
     StmtData::EmptyStatement(_) => true,
-    StmtData::ExpressionStatement(expression) => is_pure_expression(
-      parser,
-      analyze_side_effects_free,
-      expression.expression(ast),
-      comments,
-      None,
-    ),
+    StmtData::ExpressionStatement(expression) => {
+      let expr = expression.expression(ast);
+      is_pure_expression(parser, analyze_side_effects_free, expr, None)
+    }
     StmtData::ReturnStatement(return_statement) => {
-      return_statement.argument(ast).is_none_or(|argument| {
-        is_pure_expression(parser, analyze_side_effects_free, argument, comments, None)
+      let argument = return_statement.argument(ast);
+      argument.is_none_or(|argument| {
+        is_pure_expression(parser, analyze_side_effects_free, argument, None)
       })
     }
     StmtData::Declaration(declaration) => match ast.decl_data(declaration) {
       DeclData::VariableDeclaration(variable) => {
-        PureChecker::strict(analyze_side_effects_free, comments)
-          .is_pure_var_decl(parser, variable, None)
+        PureChecker::strict(analyze_side_effects_free).is_pure_var_decl(parser, variable, None)
       }
       _ => false,
     },
@@ -1340,13 +1382,14 @@ fn is_side_effects_free_function_body(
   analyze_side_effects_free: bool,
   function: Function,
 ) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   if !formal_parameters_are_simple_identifiers(ast, function.params(ast)) {
     return false;
   }
-  ast
-    .nodes(function.body(ast).body(ast))
-    .all(|statement| is_side_effects_free_stmt(parser, analyze_side_effects_free, statement))
+  let body = function.body(ast).body(ast);
+  parser.all_nodes(body, |parser, statement| {
+    is_side_effects_free_stmt(parser, analyze_side_effects_free, statement)
+  })
 }
 
 fn is_side_effects_free_arrow_body(
@@ -1354,21 +1397,20 @@ fn is_side_effects_free_arrow_body(
   analyze_side_effects_free: bool,
   arrow: ArrowFunctionExpression,
 ) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   if !formal_parameters_are_simple_identifiers(ast, arrow.params(ast)) {
     return false;
   }
   match ast.arrow_function_body_data(arrow.body(ast)) {
-    ArrowFunctionBodyData::FunctionBody(body) => ast
-      .nodes(body.body(ast))
-      .all(|statement| is_side_effects_free_stmt(parser, analyze_side_effects_free, statement)),
-    ArrowFunctionBodyData::Expr(expression) => is_pure_expression(
-      parser,
-      analyze_side_effects_free,
-      expression,
-      parser.ast.comments,
-      None,
-    ),
+    ArrowFunctionBodyData::FunctionBody(body) => {
+      let statements = body.body(ast);
+      parser.all_nodes(statements, |parser, statement| {
+        is_side_effects_free_stmt(parser, analyze_side_effects_free, statement)
+      })
+    }
+    ArrowFunctionBodyData::Expr(expression) => {
+      is_pure_expression(parser, analyze_side_effects_free, expression, None)
+    }
   }
 }
 
@@ -1377,50 +1419,57 @@ impl SideEffectsParserPlugin {
     if parser.side_effects_item.is_some() {
       return;
     }
-    let ast = parser.ast.ast;
-    let checker = self.module_eval_checker(parser.ast.comments);
+    let ast = parser.ast();
+    let stmt_span = statement.span(ast);
+    let checker = self.module_eval_checker();
     let mut callees = Vec::new();
     let pure = match ast.kind_data(statement.node_id()) {
       NodeKindData::IfStatement(statement) => {
-        checker.is_pure_expr(parser, statement.test(ast), Some(&mut callees))
+        let test = statement.test(ast);
+        checker.is_pure_expr(parser, test, Some(&mut callees))
       }
       NodeKindData::WhileStatement(statement) => {
-        checker.is_pure_expr(parser, statement.test(ast), Some(&mut callees))
+        let test = statement.test(ast);
+        checker.is_pure_expr(parser, test, Some(&mut callees))
       }
       NodeKindData::DoWhileStatement(statement) => {
-        checker.is_pure_expr(parser, statement.test(ast), Some(&mut callees))
+        let test = statement.test(ast);
+        checker.is_pure_expr(parser, test, Some(&mut callees))
       }
       NodeKindData::ForStatement(statement) => {
-        let init_pure =
-          statement
-            .init(ast)
-            .is_none_or(|init| match ast.for_statement_init_data(init) {
-              ForStatementInitData::VariableDeclaration(variable) => {
-                checker.is_pure_var_decl(parser, variable, Some(&mut callees))
-              }
-              ForStatementInitData::Expr(expression) => {
-                checker.is_pure_expr(parser, expression, Some(&mut callees))
-              }
-            });
+        let init = statement
+          .init(ast)
+          .map(|init| ast.for_statement_init_data(init));
+        let test = statement.test(ast);
+        let update = statement.update(ast);
+        let init_pure = init.is_none_or(|init| match init {
+          ForStatementInitData::VariableDeclaration(variable) => {
+            checker.is_pure_var_decl(parser, variable, Some(&mut callees))
+          }
+          ForStatementInitData::Expr(expression) => {
+            checker.is_pure_expr(parser, expression, Some(&mut callees))
+          }
+        });
         init_pure
-          && statement
-            .test(ast)
-            .is_none_or(|test| checker.is_pure_expr(parser, test, Some(&mut callees)))
-          && statement
-            .update(ast)
-            .is_none_or(|update| checker.is_pure_expr(parser, update, Some(&mut callees)))
+          && test.is_none_or(|test| checker.is_pure_expr(parser, test, Some(&mut callees)))
+          && update.is_none_or(|update| checker.is_pure_expr(parser, update, Some(&mut callees)))
       }
-      NodeKindData::ExpressionStatement(statement) => checker.is_pure_expr_with_exports(
-        parser,
-        statement.expression(ast),
-        ExportsWriteScope::Statement,
-        Some(&mut callees),
-      ),
+      NodeKindData::ExpressionStatement(statement) => {
+        let expr = statement.expression(ast);
+        checker.is_pure_expr_with_exports(
+          parser,
+          expr,
+          ExportsWriteScope::Statement,
+          Some(&mut callees),
+        )
+      }
       NodeKindData::SwitchStatement(statement) => {
-        checker.is_pure_expr(parser, statement.discriminant(ast), Some(&mut callees))
-          && ast.nodes(statement.cases(ast)).all(|case| {
+        let discriminant = statement.discriminant(ast);
+        let cases = statement.cases(ast);
+        checker.is_pure_expr(parser, discriminant, Some(&mut callees))
+          && parser.all_nodes(cases, |parser, case| {
             case
-              .test(ast)
+              .test(parser.ast())
               .is_none_or(|test| checker.is_pure_expr(parser, test, Some(&mut callees)))
           })
       }
@@ -1437,7 +1486,7 @@ impl SideEffectsParserPlugin {
       _ => false,
     };
     if !pure {
-      set_side_effects_bailout(parser, statement.span(ast), "Statement");
+      set_side_effects_bailout(parser, stmt_span, "Statement");
     } else {
       process_deferred_callees(parser, callees, "Statement");
     }

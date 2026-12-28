@@ -4,7 +4,7 @@ use swc_next_ecma_ast::{Ast, Expr, ExprData, GetSpan};
 use super::BasicEvaluatedExpression;
 
 #[inline]
-pub fn eval_lit_expr<'a>(ast: &'a Ast<'_>, expr: Expr) -> Option<BasicEvaluatedExpression<'a>> {
+pub fn eval_lit_expr<'a>(ast: &Ast<'a>, expr: Expr) -> Option<BasicEvaluatedExpression<'a>> {
   let span = expr.span(ast);
   let mut result = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
   match ast.expr_data(expr) {

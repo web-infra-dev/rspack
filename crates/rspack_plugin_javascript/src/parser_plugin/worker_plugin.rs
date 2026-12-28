@@ -74,10 +74,18 @@ fn parse_new_worker_options(
   arg: Argument,
   is_shared_worker: bool,
 ) -> ParsedNewWorkerOptions {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
+  let span = arg.span(ast);
   let expression = arg.as_expr(ast);
   let obj = expression.and_then(|expression| expression.as_object_expression(ast));
   let string = expression.and_then(|expression| expression.as_string_literal(ast));
+  let kind = if obj.is_some() || !is_shared_worker {
+    ParsedNewWorkerOptionsKind::Object
+  } else if string.is_some() {
+    ParsedNewWorkerOptionsKind::SharedWorkerString
+  } else {
+    ParsedNewWorkerOptionsKind::SharedWorkerUnknown
+  };
   let name = if let Some(obj) = obj {
     let (options, diagnostics) = NewWorkerOptions::from_ast_object_with_diagnostics(ast, obj);
     for mut diagnostic in diagnostics {
@@ -97,14 +105,6 @@ fn parse_new_worker_options(
   } else {
     None
   };
-  let kind = if obj.is_some() || !is_shared_worker {
-    ParsedNewWorkerOptionsKind::Object
-  } else if string.is_some() {
-    ParsedNewWorkerOptionsKind::SharedWorkerString
-  } else {
-    ParsedNewWorkerOptionsKind::SharedWorkerUnknown
-  };
-  let span = arg.span(ast);
   ParsedNewWorkerOptions {
     range: Some((span.real_lo(), span.real_hi())),
     name,
@@ -137,7 +137,7 @@ fn add_dependencies(
   need_new_url: bool,
   settings: WorkerDependencySettings,
 ) {
-  let ast = parser.ast.ast;
+  let first_arg_span = first_arg.span(parser.ast());
   let output_options = &parser.compiler_options.output;
   let mut hasher = RspackHasher::from(output_options);
   parser.module_identifier.hash(&mut hasher);
@@ -185,7 +185,7 @@ fn add_dependencies(
   if parser.compiler_options.output.trusted_types.is_some() {
     parser.add_dependency(BoxDependency::new(CreateScriptUrlDependency::new(
       span.into(),
-      first_arg.span(ast).into(),
+      first_arg_span.into(),
     )));
   }
 
@@ -234,7 +234,7 @@ fn add_dependencies(
       suffix.into(),
     )));
   } else if options_range.is_none() && output_module {
-    let insert_position = first_arg.span(ast).real_hi();
+    let insert_position = first_arg_span.real_hi();
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
       (insert_position, insert_position).into(),
       ", { type: \"module\" }".into(),
@@ -261,14 +261,25 @@ fn handle_worker(
   Argument,
   bool,
 )> {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   if let Some(argument) = ast.first(args)
     && let ArgumentData::Expr(expression) = ast.argument_data(argument)
   {
+    let new_url_expr = expression.as_new_expression(ast);
+    let member_expr = expression.as_member_expression(ast);
+    let second_arg = ast.second(args);
+    let new_url_comment_spans = new_url_expr.and_then(|new_url_expr| {
+      ast
+        .first(new_url_expr.arguments(ast))
+        .map(|arg| (arg.span(ast), new_url_expr.span(ast)))
+    });
+    let argument_span = argument.span(ast);
+
     let mut need_new_url = false;
-    let path = if let Some(new_url_expr) = expression.as_new_expression(ast)
+    let path = if let Some(new_url_expr) = new_url_expr
       && let Some((request, start, end)) = get_url_request(parser, new_url_expr)
     {
+      let ast = parser.ast();
       let new_url_arguments = new_url_expr.arguments(ast);
       let range_request = ast.second(new_url_arguments).and_then(|_| {
         ast
@@ -280,11 +291,11 @@ fn handle_worker(
         range_request,
         value: request,
       }
-    } else if let Some(member_expr) = expression.as_member_expression(ast)
+    } else if let Some(member_expr) = member_expr
       && is_meta_url(parser, member_expr)
     {
       need_new_url = true;
-      let span = member_expr.span(ast);
+      let span = member_expr.span(parser.ast());
       ParsedNewWorkerPath {
         range: (span.real_lo(), span.real_hi()),
         range_request: None,
@@ -295,22 +306,18 @@ fn handle_worker(
     } else {
       return None;
     };
-    let mut options = ast
-      .second(args)
+    let mut options = second_arg
       // new Worker(new URL("worker.js"), options)
       .map(|arg| parse_new_worker_options(parser, arg, is_shared_worker));
 
-    let import_options = expression
-      .as_new_expression(ast)
-      .and_then(|new_url_expr| {
-        ast.first(new_url_expr.arguments(ast)).and_then(|argument| {
-          // new Worker(new URL(/* options */ "worker.js"))
-          parse_new_worker_options_from_comments(parser, argument.span(ast), new_url_expr.span(ast))
-        })
+    let import_options = new_url_comment_spans
+      .and_then(|(arg_span, new_url_span)| {
+        // new Worker(new URL(/* options */ "worker.js"))
+        parse_new_worker_options_from_comments(parser, arg_span, new_url_span)
       })
       .or_else(|| {
         // new Worker(/* options */ new URL("worker.js"))
-        parse_new_worker_options_from_comments(parser, argument.span(ast), span)
+        parse_new_worker_options_from_comments(parser, argument_span, span)
       });
 
     if import_options
@@ -469,7 +476,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for WorkerPlugin {
     decl: VariableDeclarator,
     _statement: VariableDeclaration,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if let Some(ident) = decl.id(ast).as_binding_identifier(ast)
       && self
         .inner
@@ -494,7 +501,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for WorkerPlugin {
     for_name: &str,
   ) -> Option<bool> {
     if self.inner.pattern_syntax.contains_key(for_name) {
-      let key = Atom::from(ident.name(parser.ast.ast));
+      let key = Atom::from(ident.name(parser.ast()));
       parser.tag_variable(
         key.clone(),
         WORKER_SPECIFIER_TAG,
@@ -526,9 +533,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for WorkerPlugin {
     if let Some(value) = self.inner.pattern_syntax.get(data.key.as_str())
       && value.contains(&members)
     {
-      let ast = parser.ast.ast;
+      let ast = parser.ast();
       let span = call_expr.span(ast);
+      let callee = call_expr.callee(ast);
       let arguments = call_expr.arguments(ast);
+      let second_arg = ast.second(arguments);
       return handle_worker(parser, arguments, span, false).map(
         |(parsed_path, parsed_options, first_arg, need_new_url)| {
           add_dependencies(
@@ -544,9 +553,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for WorkerPlugin {
               url_mode: self.url_mode,
             },
           );
-          parser.walk_expression(call_expr.callee(ast));
-          if let Some(argument) = ast.second(arguments) {
-            parser.walk_arguments(std::iter::once(argument));
+          parser.walk_expression(callee);
+          if let Some(argument) = second_arg {
+            parser.walk_argument(argument);
           }
           true
         },
@@ -573,9 +582,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for WorkerPlugin {
         .from_call_syntax
         .contains(&(ids, settings.source.to_string()))
       {
-        let ast = parser.ast.ast;
+        let ast = parser.ast();
         let span = call_expr.span(ast);
+        let callee = call_expr.callee(ast);
         let arguments = call_expr.arguments(ast);
+        let second_arg = ast.second(arguments);
         return handle_worker(parser, arguments, span, false).map(
           |(parsed_path, parsed_options, first_arg, need_new_url)| {
             add_dependencies(
@@ -591,9 +602,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for WorkerPlugin {
                 url_mode: self.url_mode,
               },
             );
-            parser.walk_expression(call_expr.callee(ast));
-            if let Some(argument) = ast.second(arguments) {
-              parser.walk_arguments(std::iter::once(argument));
+            parser.walk_expression(callee);
+            if let Some(argument) = second_arg {
+              parser.walk_argument(argument);
             }
             true
           },
@@ -604,9 +615,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for WorkerPlugin {
     if !self.inner.call_syntax.contains(for_name) {
       return None;
     }
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let span = call_expr.span(ast);
+    let callee = call_expr.callee(ast);
     let arguments = call_expr.arguments(ast);
+    let second_arg = ast.second(arguments);
     handle_worker(parser, arguments, span, false).map(
       |(parsed_path, parsed_options, first_arg, need_new_url)| {
         add_dependencies(
@@ -622,9 +635,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for WorkerPlugin {
             url_mode: self.url_mode,
           },
         );
-        parser.walk_expression(call_expr.callee(ast));
-        if let Some(argument) = ast.second(arguments) {
-          parser.walk_arguments(std::iter::once(argument));
+        parser.walk_expression(callee);
+        if let Some(argument) = second_arg {
+          parser.walk_argument(argument);
         }
         true
       },
@@ -637,9 +650,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for WorkerPlugin {
     new_expr: NewExpression,
     for_name: &str,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let span = new_expr.span(ast);
+    let callee = new_expr.callee(ast);
     let arguments = new_expr.arguments(ast);
+    let second_arg = ast.second(arguments);
     if for_name == ESM_SPECIFIER_TAG {
       let tag_info = parser
         .definitions_db
@@ -666,9 +681,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for WorkerPlugin {
                 url_mode: self.url_mode,
               },
             );
-            parser.walk_expression(new_expr.callee(ast));
-            if let Some(argument) = ast.second(arguments) {
-              parser.walk_arguments(std::iter::once(argument));
+            parser.walk_expression(callee);
+            if let Some(argument) = second_arg {
+              parser.walk_argument(argument);
             }
             true
           },
@@ -694,9 +709,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for WorkerPlugin {
             url_mode: self.url_mode,
           },
         );
-        parser.walk_expression(new_expr.callee(ast));
-        if let Some(argument) = ast.second(arguments) {
-          parser.walk_arguments(std::iter::once(argument));
+        parser.walk_expression(callee);
+        if let Some(argument) = second_arg {
+          parser.walk_argument(argument);
         }
         true
       },

@@ -289,7 +289,7 @@ pub fn try_extract_magic_comment(
 ) -> RspackCommentMap {
   let mut result = RspackCommentMap::new();
   let mut warning_diagnostics = Vec::new();
-  let comments: Vec<_> = parser.ast.comments.in_range(error_span).collect();
+  let comments: Vec<_> = parser.comments().in_range(error_span).collect();
   if !comments.is_empty() {
     analyze_comments(
       parser.source,

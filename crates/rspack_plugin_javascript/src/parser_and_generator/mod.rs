@@ -15,7 +15,6 @@ use rspack_error::{
   Diagnostic, Error, IntoTWithDiagnosticArray, Result, Severity as RspackSeverity,
   TWithDiagnosticArray,
 };
-use rspack_util::swc::RspackComments;
 use rustc_hash::FxHashSet;
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
@@ -30,7 +29,7 @@ use swc_next_ecma_semantic::{AnalyzeOptions, SemanticReturn, SyntaxChecks, analy
 use crate::{
   BoxJavascriptParserPlugin,
   dependency::{ESMAcceptDependency, ESMCompatibilityDependency},
-  visitors::{ParsedJavaScriptAst, ScanDependenciesResult, scan_dependencies},
+  visitors::{ScanDependenciesResult, scan_dependencies},
 };
 
 #[derive(Debug)]
@@ -359,13 +358,8 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     }
 
     let (ast, semantic) = semantic.into_parts();
-    // SAFETY: The dependency scan keeps handles with their owning AST and does not mutate it.
-    let ast = unsafe { ast.ast() };
-    let comments = RspackComments::from_ast(ast);
-    let parsed_ast = ParsedJavaScriptAst {
-      ast,
-      comments: &comments,
-    };
+    // SAFETY: The dependency scan owns this AST while keeping all handles within it.
+    let ast = unsafe { ast.into_ast() };
 
     let ScanDependenciesResult {
       dependencies,
@@ -375,7 +369,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       mut side_effects_item,
     } = match scan_dependencies(
       &source_string,
-      &parsed_ast,
+      ast,
       &semantic,
       resource_data,
       compiler_options,

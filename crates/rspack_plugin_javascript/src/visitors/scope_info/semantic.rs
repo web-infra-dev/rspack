@@ -43,7 +43,7 @@ pub(crate) enum IdentifierResolution {
 
 impl<'ast> ScopeInfoDB<'ast> {
   /// Creates the module scope and initializes bindings from the module's semantic data.
-  pub fn new(ast: &'ast Ast<'ast>, semantic: &'ast Semantic<'ast>) -> Self {
+  pub fn new(ast: &Ast<'_>, semantic: &'ast Semantic<'ast>) -> Self {
     let semantic_scope = semantic
       .scope_of(ast.root_program().node_id())
       .expect("program has a semantic scope");
@@ -63,7 +63,6 @@ impl<'ast> ScopeInfoDB<'ast> {
       current: None,
       variable_metadata: Vec::new(),
       tag_info_db: TagInfoDB::new(),
-      module_ast: ast,
       module_semantic: semantic,
       semantic_scope,
       symbols: vec![None; symbol_count],
@@ -270,7 +269,11 @@ impl<'ast> ScopeInfoDB<'ast> {
   }
 
   /// Visits current-scope variables from the name overlay and semantic bindings.
-  pub(crate) fn for_each_current_variable(&self, mut visit: impl FnMut(Atom, BindingState)) {
+  pub(crate) fn for_each_current_variable(
+    &self,
+    ast: &Ast<'_>,
+    mut visit: impl FnMut(Atom, BindingState),
+  ) {
     let scope = self.current_scope();
     for (name, _, visible) in self.scope_variable_bindings(scope) {
       if let Some(state) = visible.defined() {
@@ -295,7 +298,7 @@ impl<'ast> ScopeInfoDB<'ast> {
         continue;
       }
       let name = semantic.symbol_name(symbol);
-      let name = self.module_ast.get_wtf8(name).to_string_lossy();
+      let name = ast.get_wtf8(name).to_string_lossy();
       // The overlay has already supplied visible metadata for names it owns,
       // including tombstones and persistent ancestor writes.
       if self.get_raw(scope, name.as_ref()).is_none() {

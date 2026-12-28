@@ -51,7 +51,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireEnsureDependenciesBlockPa
     for_name: &str,
   ) -> Option<BasicEvaluatedExpression<'p>> {
     (for_name == "require.ensure").then(|| {
-      let span = expr.span(_parser.ast.ast);
+      let span = expr.span(_parser.ast());
       eval::evaluate_to_string("function", span.real_lo(), span.real_hi())
     })
   }
@@ -64,7 +64,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireEnsureDependenciesBlockPa
   ) -> Option<bool> {
     (for_name == "require.ensure").then(|| {
       parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-        expr.span(parser.ast.ast).into(),
+        expr.span(parser.ast()).into(),
         "'function'".into(),
       )));
       true
@@ -81,9 +81,30 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireEnsureDependenciesBlockPa
       return None;
     }
 
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let arguments = expr.arguments(ast);
+    let expr_span = expr.span(ast);
     let dependencies_arg = ast.first(arguments)?.as_expr(ast)?;
+    let success_argument = ast.second(arguments)?;
+    let success_arg = success_argument.as_expr(ast)?;
+    let success_arg_span = success_arg.span(ast);
+    let success_expr = success_arg.get_function_expr(ast);
+    let error_arg = arguments.get_node(ast, 2);
+    let error_arg_span = error_arg.map(|arg| arg.span(ast));
+    let error_expr = error_arg
+      .and_then(|arg| arg.as_expr(ast))
+      .and_then(|expr| expr.get_function_expr(ast));
+    let chunk_name_arg = match arguments.get_node(ast, 3).or_else(|| {
+      if error_expr.is_some() {
+        None
+      } else {
+        arguments.get_node(ast, 2)
+      }
+    }) {
+      Some(arg) => Some(arg.as_expr(ast)?),
+      None => None,
+    };
+
     let dependencies_expr = parser.evaluate_expression(dependencies_arg);
     let dependencies_items = if dependencies_expr.is_array() {
       Either::Left(dependencies_expr.items().iter())
@@ -91,25 +112,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireEnsureDependenciesBlockPa
       Either::Right(std::iter::once(&dependencies_expr))
     };
 
-    let success_argument = ast.second(arguments)?;
-    let success_arg = success_argument.as_expr(ast)?;
-    let success_expr = success_arg.get_function_expr(ast);
-    let error_arg = arguments.get_node(ast, 2);
-    let error_expr = error_arg
-      .and_then(|arg| arg.as_expr(ast))
-      .and_then(|expr| expr.get_function_expr(ast));
-
-    let chunk_name = match expr
-      .arguments(ast)
-      .get_node(ast, 3)
-      .or_else(|| if error_expr.is_some() { None } else { arguments.get_node(ast, 2) }) // !errorExpression
-    {
-      Some(arg) => {
-          let chunk_name = arg
-        .as_expr(ast)
-        .and_then(|expr| parser.evaluate_expression(expr).as_string())?;
-          Some(chunk_name)
-      },
+    let chunk_name = match chunk_name_arg {
+      Some(expr) => Some(parser.evaluate_expression(expr).as_string()?),
       None => None,
     };
 
@@ -123,10 +127,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireEnsureDependenciesBlockPa
     let error_callback_exists =
       arguments.len() == 4 || (arguments.len() == 3 && chunk_name.is_none());
     let mut deps: Vec<BoxDependency> = vec![BoxDependency::new(RequireEnsureDependency::new(
-      expr.span(ast).into(),
-      success_arg.span(ast).into(),
+      expr_span.into(),
+      success_arg_span.into(),
       if error_callback_exists {
-        error_arg.map(|arg| arg.span(ast).into())
+        error_arg_span.map(Into::into)
       } else {
         None
       },
@@ -137,7 +141,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireEnsureDependenciesBlockPa
         if let Some(item) = item.as_string() {
           deps.push(BoxDependency::new(RequireEnsureItemDependency::new(
             item.as_str().into(),
-            expr.span(ast).into(),
+            expr_span.into(),
           )));
         } else {
           failed = true;
@@ -147,7 +151,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireEnsureDependenciesBlockPa
     if failed {
       return None;
     }
-    let range = DependencyRange::from(expr.span(ast));
+    let range = DependencyRange::from(expr_span);
     let loc = parser.to_dependency_location(range);
     let mut block = AsyncDependenciesBlock::new(parser.next_block_id(), loc, vec![], None);
     block.set_group_options(GroupOptions::ChunkGroup(
@@ -166,7 +170,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireEnsureDependenciesBlockPa
     match error_expr {
       Some(error_expr) => walk_require_ensure_callback(parser, error_expr),
       None => {
-        error_arg.inspect(|error_arg| parser.walk_arguments(std::iter::once(*error_arg)));
+        error_arg.inspect(|error_arg| parser.walk_argument(*error_arg));
       }
     }
 

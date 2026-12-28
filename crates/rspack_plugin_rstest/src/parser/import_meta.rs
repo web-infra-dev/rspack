@@ -5,7 +5,7 @@ use rspack_plugin_javascript::{
   utils::eval,
   visitors::{DestructuringAssignmentProperty, HookMemberExpression, JavascriptParser, expr_name},
 };
-use rspack_util::{SpanExt, json_stringify_str, swc::AstSubRangeExt};
+use rspack_util::{SpanExt, json_stringify_str};
 use swc_next_ecma_ast::{
   CallExpression, ChainExpression, ExprData, GetSpan, PropertyKeyData, UnaryExpression,
 };
@@ -72,12 +72,14 @@ impl RstestParserPlugin {
     if for_name == expr_name::IMPORT_META_RESOLVE
       && let Some(expression) = self.import_meta_resolve_expression(parser)
     {
-      let ast = parser.ast.ast;
+      let ast = parser.ast();
+      let callee_span = call_expr.callee(ast).span(ast);
+      let arguments = call_expr.arguments(ast);
       parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-        call_expr.callee(ast).span(ast).into(),
+        callee_span.into(),
         expression.into(),
       )));
-      parser.walk_arguments(ast.nodes(call_expr.arguments(ast)));
+      parser.walk_arguments(arguments);
       return Some(true);
     }
     None
@@ -90,7 +92,7 @@ impl RstestParserPlugin {
     for_name: &str,
   ) -> Option<eval::BasicEvaluatedExpression<'p>> {
     let prop = for_name.strip_prefix(IMPORT_META_PREFIX)?;
-    let span = expr.span(parser.ast.ast);
+    let span = expr.span(parser.ast());
     match prop {
       "resolve" if self.has_import_meta_resolve(parser) => Some(
         eval::BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi()),
@@ -152,7 +154,7 @@ impl RstestParserPlugin {
       _ => return None,
     };
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-      unary_expr.span(parser.ast.ast).into(),
+      unary_expr.span(parser.ast()).into(),
       replacement.into(),
     )));
     Some(true)
@@ -179,7 +181,7 @@ impl RstestParserPlugin {
       _ => return None,
     };
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-      member_expr.span(parser.ast.ast).into(),
+      member_expr.span(parser.ast()).into(),
       replacement.into(),
     )));
     Some(true)
@@ -218,7 +220,7 @@ impl RstestParserPlugin {
       return None;
     }
 
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let member = match ast.expr_data(expr.expression(ast)) {
       ExprData::CallExpression(call) if call.optional(ast) => {
         let ExprData::MemberExpression(member) = ast.expr_data(call.callee(ast)) else {

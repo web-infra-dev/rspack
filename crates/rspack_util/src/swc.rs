@@ -101,14 +101,14 @@ pub struct RspackComment<'a> {
   pub text: &'a str,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct RspackComments<'a> {
   source: &'a str,
   comments: &'a [NextComment],
 }
 
 impl<'a> RspackComments<'a> {
-  pub fn from_ast(ast: &'a Ast<'a>) -> Self {
+  pub fn from_ast(ast: &'a Ast<'_>) -> Self {
     Self {
       source: ast.source(),
       comments: ast.comments(),

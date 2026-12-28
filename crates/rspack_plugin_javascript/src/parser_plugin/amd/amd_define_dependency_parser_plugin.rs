@@ -1,6 +1,5 @@
 use std::{borrow::Cow, sync::Arc};
 
-use either::Either;
 use rspack_core::{
   BoxDependency, BuildMetaDefaultObject, ContextDependency, ContextMode, ContextOptions,
   Dependency, DependencyCategory, DependencyCodeGenerationRef, RuntimeGlobals,
@@ -230,7 +229,7 @@ impl AMDDefineDependencyParserPlugin {
     call_expr: CallExpression,
     param: &BasicEvaluatedExpression,
   ) -> Option<bool> {
-    let call_span = call_expr.span(parser.ast.ast);
+    let call_span = call_expr.span(parser.ast());
     let param_range = param.range();
 
     let result = create_context_dependency(param, parser);
@@ -258,7 +257,7 @@ impl AMDDefineDependencyParserPlugin {
     parser: &mut JavascriptParser,
     call_expr: CallExpression,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let args = call_expr.arguments(ast);
     let mut array: Option<Expr> = None;
     let mut func: Option<Expr> = None;
@@ -364,6 +363,7 @@ impl AMDDefineDependencyParserPlugin {
       parser.parser_exports_state = Some(false);
     }
 
+    let ast = parser.ast();
     let bound_call = func
       .filter(|func| is_bound_function_expression(ast, *func))
       .and_then(|func| func.as_call_expression(ast));
@@ -400,6 +400,7 @@ impl AMDDefineDependencyParserPlugin {
       if !result.is_some_and(|b| b) {
         return None;
       }
+      let ast = parser.ast();
       if let Some(fn_params) = &mut fn_params {
         let mut i = 0usize;
         fn_params.retain(|param| {
@@ -416,6 +417,7 @@ impl AMDDefineDependencyParserPlugin {
         });
       }
     } else if let Some(fn_params) = &mut fn_params {
+      let ast = parser.ast();
       let mut i = 0usize;
       fn_params.retain(|param| {
         if i < fn_params_offset {
@@ -432,6 +434,7 @@ impl AMDDefineDependencyParserPlugin {
     }
 
     if bound_call.is_some() {
+      let ast = parser.ast();
       // Bound factories historically exclude these runtime names from local parameters.
       // Install their aliases explicitly because semantic initializes every parameter.
       for (parameter, initializer) in
@@ -458,23 +461,23 @@ impl AMDDefineDependencyParserPlugin {
     if let Some(callback) = callback {
       let in_try = parser.in_try;
       let callback_params = if bound_call.is_some() {
-        Either::Left(
-          formal_parameter_patterns_with_defaults(ast, params.expect("callback parameters"))
-            .filter(|(parameter, initializer)| {
-              initializer.is_none()
-                && parameter
-                  .as_binding_identifier(ast)
-                  .is_some_and(|identifier| {
-                    !RESERVED_NAMES.contains(&ast.get_utf8(identifier.name(ast)))
-                  })
-            })
-            .map(|(parameter, _)| PatRef::Borrowed(parameter)),
-        )
+        let ast = parser.ast();
+        formal_parameter_patterns_with_defaults(ast, params.expect("callback parameters"))
+          .filter(|(parameter, initializer)| {
+            initializer.is_none()
+              && parameter
+                .as_binding_identifier(ast)
+                .is_some_and(|identifier| {
+                  !RESERVED_NAMES.contains(&ast.get_utf8(identifier.name(ast)))
+                })
+          })
+          .map(|(parameter, _)| PatRef::Borrowed(parameter))
+          .collect::<Vec<_>>()
       } else {
-        Either::Right(fn_params.expect("callback parameters").into_iter())
+        fn_params.expect("callback parameters")
       };
       parser.in_semantic_scope(callback.node_id(), |parser| {
-        parser.in_function_scope(true, callback_params, |parser| {
+        parser.in_function_scope(true, callback_params.into_iter(), |parser| {
           for (name, variable) in fn_renames {
             parser.set_variable(name, variable);
           }
@@ -483,7 +486,8 @@ impl AMDDefineDependencyParserPlugin {
         });
       });
       if let Some(call) = bound_call {
-        parser.walk_arguments(ast.nodes(call.arguments(ast)));
+        let arguments = call.arguments(parser.ast());
+        parser.walk_arguments(arguments);
       }
     } else if let Some(expr) = func {
       parser.walk_expression(expr);
@@ -496,6 +500,7 @@ impl AMDDefineDependencyParserPlugin {
       parser.add_local_module(name, dep_idx);
     }
 
+    let ast = parser.ast();
     let dep = Arc::new(AMDDefineDependency::new(
       call_expr.span(ast).into(),
       array.map(|expr| expr.span(ast).into()),

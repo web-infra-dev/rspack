@@ -23,7 +23,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for EsmLibParserPlugin {
           | DependencyType::CjsFullRequire
           | DependencyType::CjsExportRequire
       )
-    }) && program_has_ident_with_prefix(parser.ast.ast, "__rspack_")
+    }) && program_has_ident_with_prefix(parser.ast(), "__rspack_")
     {
       parser.add_presentational_dependency(Arc::new(ExternalBindingBailout));
     }

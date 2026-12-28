@@ -22,7 +22,7 @@ pub enum PatternIdentifier {
 }
 
 impl PatternIdentifier {
-  pub fn name<'a>(self, ast: &'a Ast<'_>) -> &'a str {
+  pub fn name<'a>(self, ast: &Ast<'a>) -> &'a str {
     ast.get_utf8(match self {
       Self::Binding(identifier) => identifier.name(ast),
       Self::Reference(identifier) => identifier.name(ast),

@@ -4,7 +4,7 @@ use cow_utils::CowUtils;
 use itertools::Itertools;
 use rspack_core::{BoxDependency, DependencyRange};
 use rspack_intern::Atom;
-use rspack_util::{concat_string, swc::AstSubRangeExt};
+use rspack_util::concat_string;
 use rustc_hash::FxHashSet as HashSet;
 use swc_next_ecma_ast::{CallExpression, GetSpan, Span};
 
@@ -75,9 +75,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ProvideParserPlugin {
     expr: CallExpression,
     for_name: &str,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
-    if self.add_provide_dep(for_name, expr.callee(ast).span(ast), parser) {
-      parser.walk_arguments(ast.nodes(expr.arguments(ast)));
+    let ast = parser.ast();
+    let callee_span = expr.callee(ast).span(ast);
+    let arguments = expr.arguments(ast);
+    if self.add_provide_dep(for_name, callee_span, parser) {
+      parser.walk_arguments(arguments);
       return Some(true);
     }
     None
@@ -90,7 +92,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ProvideParserPlugin {
     for_name: &str,
   ) -> Option<bool> {
     self
-      .add_provide_dep(for_name, expr.span(parser.ast.ast), parser)
+      .add_provide_dep(for_name, expr.span(parser.ast()), parser)
       .then_some(true)
   }
 

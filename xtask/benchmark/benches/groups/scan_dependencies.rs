@@ -13,15 +13,12 @@ use rspack_paths::{AssertUtf8, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_plugin_javascript::{
   BoxJavascriptParserPlugin,
   parser_and_generator::{AstScanner, ParserRuntimeRequirementsData},
-  visitors::{
-    ParsedJavaScriptAst, ScanDependenciesResult, scan_dependencies as run_scan_dependencies,
-  },
+  visitors::{ScanDependenciesResult, scan_dependencies as run_scan_dependencies},
 };
 use rspack_tasks::within_compiler_context_for_testing_sync;
-use rspack_util::swc::RspackComments;
 use rustc_hash::FxHashSet;
 use swc_next_allocator::Allocator;
-use swc_next_ecma_ast::{Lang, SourceType as SwcSourceType};
+use swc_next_ecma_ast::{Ast, Lang, SourceType as SwcSourceType};
 use swc_next_ecma_parser::{CommentMode, Options, Parser, TokenParserConfig};
 use swc_next_ecma_semantic::{AnalyzeOptions, Semantic, SyntaxChecks, analyze};
 
@@ -39,12 +36,10 @@ struct ScanDependenciesBenchmarkCaseSpec {
 
 struct PreparedScanDependenciesBenchmarkCase<'a> {
   benchmark_id: &'static str,
-  source_text: String,
+  source_text: &'static str,
+  resource_path: &'static str,
   compiler_options: &'a CompilerOptions,
-  initial_semicolons: FxHashSet<u32>,
   parser_options: &'a ParserOptions,
-  parsed_ast: ParsedJavaScriptAst<'static>,
-  semantic: Semantic<'static>,
   module_identifier: ModuleIdentifier,
   module_type: ModuleType,
   resource_data: ResourceData,
@@ -52,13 +47,26 @@ struct PreparedScanDependenciesBenchmarkCase<'a> {
 }
 
 struct PreparedScanDependenciesProgram {
-  parsed_ast: ParsedJavaScriptAst<'static>,
-  semantic: Semantic<'static>,
+  ast: Option<Ast<'static>>,
+  semantic: Option<Semantic<'static>>,
   semicolons: FxHashSet<u32>,
+  allocator: *mut Allocator,
 }
 
-#[derive(Default)]
+impl Drop for PreparedScanDependenciesProgram {
+  fn drop(&mut self) {
+    // Drop AST and semantic before freeing the arena they borrow from.
+    self.ast.take();
+    self.semantic.take();
+    // SAFETY: `allocator` was created with `Box::into_raw` and is no longer borrowed.
+    unsafe {
+      drop(Box::from_raw(self.allocator));
+    }
+  }
+}
+
 struct ScanDependenciesIterationState {
+  program: PreparedScanDependenciesProgram,
   build_meta: BuildMeta,
   build_info: BuildInfo,
   semicolons: FxHashSet<u32>,
@@ -90,13 +98,13 @@ fn register_scan_dependencies_benchmark_case(
   benchmark_case: &PreparedScanDependenciesBenchmarkCase<'_>,
 ) {
   c.bench_function(benchmark_case.benchmark_id, |b| {
-    b.iter_batched_ref(
+    b.iter_batched(
       || benchmark_case.build_iteration_state(),
-      |iteration_state| {
-        let result = benchmark_case.execute_scan_dependencies(iteration_state);
+      |mut iteration_state| {
+        let result = benchmark_case.execute_scan_dependencies(&mut iteration_state);
         black_box(result);
       },
-      BatchSize::SmallInput,
+      BatchSize::PerIteration,
     );
   });
 }
@@ -136,11 +144,7 @@ fn prepare_scan_dependencies_benchmark_case(
     resource_path,
     module_type,
   } = case_spec;
-  let PreparedScanDependenciesProgram {
-    parsed_ast,
-    semantic,
-    semicolons,
-  } = parse_benchmark_program(resource_path, &source_text, &module_type);
+  let source_text: &'static str = Box::leak(source_text.into_boxed_str());
   let parser_options = compiler
     .options
     .module
@@ -155,11 +159,9 @@ fn prepare_scan_dependencies_benchmark_case(
   PreparedScanDependenciesBenchmarkCase {
     benchmark_id,
     source_text,
+    resource_path,
     compiler_options: &compiler.options,
-    initial_semicolons: semicolons,
     parser_options,
-    parsed_ast,
-    semantic,
     module_identifier: resource_path.into(),
     module_type,
     resource_data: ResourceData::parse(resource_path.to_owned()),
@@ -169,11 +171,13 @@ fn prepare_scan_dependencies_benchmark_case(
 
 fn parse_benchmark_program(
   resource_path: &str,
-  source_text: &str,
+  source_text: &'static str,
   module_type: &ModuleType,
 ) -> PreparedScanDependenciesProgram {
-  let source_text = Box::leak(source_text.to_string().into_boxed_str());
-  let allocator = Box::leak(Box::new(Allocator::default()));
+  let allocator_ptr = Box::into_raw(Box::new(Allocator::default()));
+  // SAFETY: `allocator_ptr` stays alive until `PreparedScanDependenciesProgram::drop`
+  // after `ast` and `semantic` have been dropped.
+  let allocator: &'static Allocator = unsafe { &*allocator_ptr };
   let parse_return = Parser::init(
     allocator,
     source_text,
@@ -213,30 +217,35 @@ fn parse_benchmark_program(
     semantic_return.diagnostics
   );
   let (ast, semantic) = semantic_return.semantic.into_parts();
-  let ast = Box::leak(Box::new(ast));
-  // SAFETY: Benchmark iterations only read handles from this retained AST and never mutate it.
-  let ast = unsafe { ast.ast() };
-  let comments = Box::leak(Box::new(RspackComments::from_ast(ast)));
+  // SAFETY: Benchmark iterations own this AST and keep all handles within it.
+  let ast = unsafe { ast.into_ast() };
 
   let mut semicolons = FxHashSet::default();
-  let scan_diagnostics = AstScanner::new(&mut semicolons, &tokens).scan(ast);
+  let scan_diagnostics = AstScanner::new(&mut semicolons, &tokens).scan(&ast);
   assert!(
     scan_diagnostics.is_empty(),
     "scan_dependencies benchmark source should pass AST scanning: {scan_diagnostics:#?}"
   );
 
   PreparedScanDependenciesProgram {
-    parsed_ast: ParsedJavaScriptAst { ast, comments },
-    semantic,
+    ast: Some(ast),
+    semantic: Some(semantic),
     semicolons,
+    allocator: allocator_ptr,
   }
 }
 
 impl PreparedScanDependenciesBenchmarkCase<'_> {
   fn build_iteration_state(&self) -> ScanDependenciesIterationState {
+    let program = parse_benchmark_program(self.resource_path, self.source_text, &self.module_type);
+    let semicolons = program.semicolons.clone();
     ScanDependenciesIterationState {
-      semicolons: self.initial_semicolons.clone(),
-      ..Default::default()
+      program,
+      semicolons,
+      build_meta: BuildMeta::default(),
+      build_info: BuildInfo::default(),
+      parser_plugins: Vec::new(),
+      parse_meta: ParseMeta::default(),
     }
   }
 
@@ -244,10 +253,20 @@ impl PreparedScanDependenciesBenchmarkCase<'_> {
     &self,
     iteration_state: &mut ScanDependenciesIterationState,
   ) -> ScanDependenciesResult {
+    let ast = iteration_state
+      .program
+      .ast
+      .take()
+      .expect("iteration state should contain parsed AST");
+    let semantic = iteration_state
+      .program
+      .semantic
+      .as_ref()
+      .expect("iteration state should contain semantic model");
     run_scan_dependencies(
-      &self.source_text,
-      &self.parsed_ast,
-      &self.semantic,
+      self.source_text,
+      ast,
+      semantic,
       &self.resource_data,
       self.compiler_options,
       &Default::default(),

@@ -161,15 +161,16 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RstestParserPlugin {
       return None;
     }
 
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let expr_stmt = stmt.as_expression_statement(ast)?;
     let ExprData::CallExpression(call_expr) = ast.expr_data(expr_stmt.expression(ast)) else {
       return None;
     };
     let (obj_ident, prop_ident) = call_member_identifiers(ast, call_expr)?;
+    let call_span = call_expr.span(ast);
     let result = self.handle_rstest_method_call(parser, call_expr, obj_ident, prop_ident);
     if result == Some(false) {
-      self.mark_handled_statement_call(call_expr.span(ast));
+      self.mark_handled_statement_call(call_span);
     }
     result
   }

@@ -150,13 +150,15 @@ fn tag_commonjs_api(
   declaration: VariableDeclaration,
   local: BindingIdentifier,
 ) {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let name = ast.get_utf8(local.name(ast));
   if !is_api_name(name) {
     return;
   }
   if declaration.kind(ast) != VariableKind::Const {
-    let semantic = parser.ast.semantic;
+    let Some(semantic) = parser.active_semantic() else {
+      return;
+    };
     let Some(symbol) = semantic.symbol_of(local.node_id()) else {
       return;
     };
@@ -251,7 +253,7 @@ impl RstestParserPlugin {
     parser: &mut JavascriptParser<'_>,
     import_expr: ImportExpression,
   ) -> bool {
-    let import_span = import_expr.span(parser.ast.ast);
+    let import_span = import_expr.span(parser.ast());
     parser
       .get_tag_data::<bool>(
         &compose_rstest_import_call_key(import_span),
@@ -265,7 +267,7 @@ impl RstestParserPlugin {
     parser: &mut JavascriptParser,
     call_expr: CallExpression,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let args = call_expr.arguments(ast);
     if args.len() != 1 {
       add_invalid_call_error(
@@ -281,17 +283,18 @@ impl RstestParserPlugin {
     let value = string_literal_value(ast, first_arg_expr)?;
 
     let first_arg_range: DependencyRange = first_arg.span(ast).into();
+    let call_span = call_expr.span(ast);
+    let callee_range = call_expr.callee(ast).span(ast).into();
     let loc = parser.to_dependency_location(first_arg_range);
     let dep = CommonJsRequireDependency::new(
       value,
       first_arg_range,
-      Some(call_expr.span(ast).into()),
+      Some(call_span.into()),
       parser.in_try,
       loc,
     );
     parser.add_dependency(BoxDependency::new(dep));
 
-    let callee_range = call_expr.callee(ast).span(ast).into();
     let loc = parser.to_dependency_location(callee_range);
     parser.add_presentational_dependency(Arc::new(RequireHeaderDependency::new(callee_range, loc)));
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
@@ -307,7 +310,7 @@ impl RstestParserPlugin {
     parser: &mut JavascriptParser,
     call_expr: CallExpression,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let args = call_expr.arguments(ast);
     if args.len() != 1 {
       add_invalid_call_error(
@@ -323,14 +326,16 @@ impl RstestParserPlugin {
     let value = string_literal_value(ast, first_arg_expr)?;
 
     let attrs = make_rstest_import_attrs(RSTEST_ATTR_IMPORT_ACTUAL);
-    let range = call_expr.span(ast).into();
+    let call_span = call_expr.span(ast);
+    let range = call_span.into();
+    let comments = parser.comments();
     let dep = BoxDependency::new(ImportDependency::new(
       Atom::from(value.as_str()),
       range,
       Some(attrs),
       ImportPhase::Evaluation,
       parser.in_try,
-      get_swc_next_comments(parser.ast.comments, call_expr.span(ast)),
+      get_swc_next_comments(&comments, call_span),
     ));
 
     let loc = parser.to_dependency_location(range);
@@ -345,17 +350,19 @@ impl RstestParserPlugin {
     parser: &mut JavascriptParser,
     mock_call_expr: CallExpression,
   ) -> Option<String> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let first_arg = ast.first(mock_call_expr.arguments(ast))?;
     let first_arg_expr = first_arg.as_expr(ast)?;
 
     if let ExprData::ImportExpression(import_call) = ast.expr_data(first_arg_expr) {
+      let import_span = import_call.span(ast);
+      let value = string_literal_value(ast, import_call.source(ast));
       parser.tag_variable::<bool>(
-        compose_rstest_import_call_key(import_call.span(ast)).into(),
+        compose_rstest_import_call_key(import_span).into(),
         RSTEST_MOCK_FIRST_ARG_TAG,
         Some(true),
       );
-      string_literal_value(ast, import_call.source(ast))
+      value
     } else {
       string_literal_value(ast, first_arg_expr)
     }
@@ -476,7 +483,7 @@ impl RstestParserPlugin {
     let Some(method) = spec.hoisted_method else {
       return true;
     };
-    let call_span = call_expr.span(parser.ast.ast);
+    let call_span = call_expr.span(parser.ast());
     self.check_and_record_hoist(parser, call_span, call_span, method)
   }
 
@@ -487,11 +494,14 @@ impl RstestParserPlugin {
     spec: MockCallSpec,
     test_api_import_source_order: Option<i32>,
   ) {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let args = call_expr.arguments(ast);
+    let call_span = call_expr.span(ast);
+    let callee_span = call_expr.callee(ast).span(ast);
     match args.len() {
       1 => {
         let first_arg = ast.first(args).expect("argument count checked");
+        let first_arg_span = first_arg.span(ast);
         let Some(lit_str) = self.handle_mock_first_arg(parser, call_expr) else {
           return;
         };
@@ -502,7 +512,7 @@ impl RstestParserPlugin {
 
         let dep = MockModuleIdDependency::new(
           lit_str.clone(),
-          first_arg.span(ast).into(),
+          first_arg_span.into(),
           spec.category,
           spec.has_manual_mock_target.then(|| ", ".to_string()),
         );
@@ -510,8 +520,8 @@ impl RstestParserPlugin {
 
         parser.add_presentational_dependency(Arc::new(
           MockMethodDependency::new(
-            call_expr.span(ast).into(),
-            call_expr.callee(ast).span(ast).into(),
+            call_span.into(),
+            callee_span.into(),
             lit_str.clone(),
             spec.hoisted_method.is_some(),
             spec.method,
@@ -519,14 +529,11 @@ impl RstestParserPlugin {
           // For 1-arg `rs.unmock('X')` (no manual mock target): append request after the id.
           // For 1-arg auto-mock: request rides the synthetic-target suffix below instead —
           // skip here to avoid a same-offset collision.
-          .with_request_arg_end(
-            (!spec.has_manual_mock_target).then(|| first_arg.span(ast).real_hi()),
-          )
+          .with_request_arg_end((!spec.has_manual_mock_target).then(|| first_arg_span.real_hi()))
           .with_test_api_import_source_order(test_api_import_source_order),
         ));
 
         if spec.has_manual_mock_target {
-          let first_arg_span = first_arg.span(ast);
           let second_arg = Span::new(first_arg_span.end, first_arg_span.end);
           parser.add_dependency(BoxDependency::new(
             MockModuleIdDependency::new(
@@ -553,12 +560,14 @@ impl RstestParserPlugin {
         if first_arg.is_spread_element(ast) || second_arg.is_spread_element(ast) {
           return;
         }
+        let first_arg_span = first_arg.span(ast);
+        let second_arg_end = second_arg.span(ast).real_hi();
 
         let Some(lit_str) = self.handle_mock_first_arg(parser, call_expr) else {
           add_invalid_call_error(
             parser,
             "`rs.mock` function expects a string literal as the first argument",
-            call_expr.span(ast),
+            call_span,
           );
           return;
         };
@@ -567,23 +576,19 @@ impl RstestParserPlugin {
           return;
         }
 
-        let module_dep = MockModuleIdDependency::new(
-          lit_str.clone(),
-          first_arg.span(ast).into(),
-          spec.category,
-          None,
-        );
+        let module_dep =
+          MockModuleIdDependency::new(lit_str.clone(), first_arg_span.into(), spec.category, None);
 
         parser.add_presentational_dependency(Arc::new(
           MockMethodDependency::new(
-            call_expr.span(ast).into(),
-            call_expr.callee(ast).span(ast).into(),
+            call_span.into(),
+            callee_span.into(),
             lit_str,
             spec.hoisted_method.is_some(),
             spec.method,
           )
           // 2-arg `rs.mock('X', factory)`: append request after the factory.
-          .with_request_arg_end(Some(second_arg.span(ast).real_hi()))
+          .with_request_arg_end(Some(second_arg_end))
           .with_test_api_import_source_order(test_api_import_source_order),
         ));
         parser.add_dependency(BoxDependency::new(module_dep));
@@ -592,7 +597,7 @@ impl RstestParserPlugin {
         add_invalid_call_error(
           parser,
           "`rs.mock` function expects 1 or 2 arguments",
-          call_expr.span(ast),
+          call_span,
         );
       }
     }
@@ -605,7 +610,7 @@ impl RstestParserPlugin {
     hoist_target: HoistTarget,
     test_api_import_source_order: Option<i32>,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if !is_valid_hoisted_call(ast, call_expr) {
       add_invalid_call_error(
         parser,
@@ -616,6 +621,7 @@ impl RstestParserPlugin {
     }
 
     let call_span = call_expr.span(ast);
+    let callee_span = call_expr.callee(ast).span(ast);
     let can_emit = match hoist_target {
       HoistTarget::Statement(stmt_span) => {
         self.check_and_record_hoist(parser, stmt_span, call_span, "hoisted")
@@ -629,7 +635,6 @@ impl RstestParserPlugin {
       return Some(false);
     }
 
-    let callee_span = call_expr.callee(ast).span(ast);
     let request = call_span.real_lo().to_string();
     let dep = match hoist_target {
       HoistTarget::Statement(stmt_span) => MockMethodDependency::new_with_statement_range(
@@ -659,7 +664,7 @@ impl RstestParserPlugin {
     parser: &mut JavascriptParser,
     call_expr: CallExpression,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if !call_expr.arguments(ast).is_empty() {
       add_invalid_call_error(
         parser,
@@ -686,7 +691,7 @@ impl RstestParserPlugin {
     call_expr: CallExpression,
     is_esm: bool,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let args = call_expr.arguments(ast);
     if args.len() != 1 {
       add_invalid_call_error(
@@ -704,16 +709,17 @@ impl RstestParserPlugin {
       let mocked_target = calc_default_mocked_target(&value, &self.config.manual_mock_root);
       let mocked_target = mocked_target.as_str();
       if is_esm {
-        let imported_span = first_arg.span(ast);
         let attrs = make_rstest_import_attrs(RSTEST_ATTR_IMPORT_MOCK);
-        let range = call_expr.span(ast).into();
+        let call_span = call_expr.span(ast);
+        let range = call_span.into();
+        let comments = parser.comments();
         let import_dep = ImportDependency::new(
           Atom::from(mocked_target),
           range,
           Some(attrs),
           ImportPhase::Evaluation,
           parser.in_try,
-          get_swc_next_comments(parser.ast.comments, call_expr.span(ast)),
+          get_swc_next_comments(&comments, call_span),
         );
         let dep = BoxDependency::new(RstestImportDependency::new(import_dep, value));
 
@@ -729,6 +735,8 @@ impl RstestParserPlugin {
       }
 
       let first_arg_range = first_arg.span(ast).into();
+      let call_span = call_expr.span(ast);
+      let callee_range: DependencyRange = call_expr.callee(ast).span(ast).into();
       if self.config.update_require_mock_api {
         let resource_path = parser.resource_data.path()?;
         let suffix = format!(
@@ -746,7 +754,7 @@ impl RstestParserPlugin {
         .with_missing_module_fallback("null".to_string());
         parser.add_dependency(BoxDependency::new(dep));
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-          call_expr.callee(ast).span(ast).into(),
+          callee_range,
           format!(
             "{}.rstest_require_mock",
             parser.parser_runtime_requirements.require
@@ -760,12 +768,11 @@ impl RstestParserPlugin {
       let dep = CommonJsRequireDependency::new(
         mocked_target.to_string(),
         first_arg_range,
-        Some(call_expr.span(ast).into()),
+        Some(call_span.into()),
         parser.in_try,
         loc,
       );
 
-      let callee_range = call_expr.callee(ast).span(ast).into();
       let loc = parser.to_dependency_location(callee_range);
       parser
         .add_presentational_dependency(Arc::new(RequireHeaderDependency::new(callee_range, loc)));
@@ -792,7 +799,7 @@ impl RstestParserPlugin {
           is_esm,
         ),
       ));
-      parser.walk_arguments(ast.nodes(args));
+      parser.walk_arguments(args);
       return Some(true);
     }
 
@@ -806,7 +813,7 @@ impl RstestParserPlugin {
     ident: IdentifierReference,
     prop: IdentifierName,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let ident_name_str = ast.get_utf8(ident.name(ast));
     let property_name = ast.get_utf8(prop.name(ast));
     let test_api_import_source_order = self.api_binding(parser, ident_name_str)?.esm_source_order();
@@ -913,7 +920,7 @@ impl RstestParserPlugin {
     declarator: VariableDeclarator,
     declaration: VariableDeclaration,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if !matches!(
       parser.module_type,
       ModuleType::JsAuto | ModuleType::JsDynamic
@@ -936,23 +943,21 @@ impl RstestParserPlugin {
       return None;
     }
     let request = ast.first(args)?.as_expr(ast)?.as_string_literal(ast)?;
-    if !ast
+    let is_rstest = ast
       .get_wtf8(request.value(ast))
       .as_str()
-      .is_some_and(is_rstest_package)
-      || parser.is_variable_defined(expr_name::REQUIRE)
-    {
+      .is_some_and(is_rstest_package);
+    let binding_id = declarator.id(ast).as_binding_identifier(ast);
+    let object_pattern = declarator.id(ast).as_object_pattern(ast);
+    if !is_rstest || parser.is_variable_defined(expr_name::REQUIRE) {
       return None;
     }
     if member {
-      tag_commonjs_api(
-        parser,
-        declaration,
-        declarator.id(ast).as_binding_identifier(ast)?,
-      );
+      tag_commonjs_api(parser, declaration, binding_id?);
     } else {
-      let pattern = declarator.id(ast).as_object_pattern(ast)?;
-      for property in ast.nodes(pattern.properties(ast)) {
+      let properties = object_pattern?.properties(parser.ast());
+      parser.for_each_node(properties, |parser, property| {
+        let ast = parser.ast();
         if !property.computed(ast)
           && let Some(key) = property.key(ast).as_identifier_name(ast)
           && is_api_name(ast.get_utf8(key.name(ast)))
@@ -960,7 +965,7 @@ impl RstestParserPlugin {
         {
           tag_commonjs_api(parser, declaration, local);
         }
-      }
+      });
     }
     None
   }
@@ -992,7 +997,7 @@ impl RstestParserPlugin {
     parser: &mut JavascriptParser<'_>,
     decl: VariableDeclarator,
   ) -> Option<(CallExpression, Option<i32>)> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let init = decl.init(ast)?;
     let call_expr = match ast.expr_data(init) {
       ExprData::CallExpression(call) => call,
@@ -1024,21 +1029,30 @@ impl RstestParserPlugin {
     }
 
     let (call_expr, test_api_import_source_order) = self.declarator_hoisted_call(parser, expr)?;
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let expr_start = expr.span(ast).start;
+    let declarators = stmt.declarators(ast);
+    let stmt_span = stmt.span(ast);
+    let call_span = call_expr.span(ast);
     // In multi-declarator statements like `const a = rs.hoisted(...), b = rs.hoisted(...)`,
     // wrap the enclosing statement only once on the first `rs.hoisted` declarator so we do not
     // emit duplicate hoist markers or duplicate the declaration.
-    let has_prior_hoisted = stmt.declarators(ast).len() > 1
-      && ast
-        .nodes(stmt.declarators(ast))
-        .take_while(|decl| decl.span(ast).start < expr_start)
-        .any(|decl| {
-          self
-            .declarator_hoisted_call(parser, decl)
-            .is_some_and(|(call, _)| is_valid_hoisted_call(ast, call))
-        });
-    let stmt_span = stmt.span(ast);
+    let mut has_prior_hoisted = false;
+    if declarators.len() > 1 {
+      for id in declarators.iter() {
+        let decl = parser.ast().get_node_in_sub_range(id);
+        if decl.span(parser.ast()).start >= expr_start {
+          break;
+        }
+        if self
+          .declarator_hoisted_call(parser, decl)
+          .is_some_and(|(call, _)| is_valid_hoisted_call(parser.ast(), call))
+        {
+          has_prior_hoisted = true;
+          break;
+        }
+      }
+    }
     let hoist_target = if has_prior_hoisted {
       HoistTarget::SecondaryInStatement(stmt_span)
     } else {
@@ -1052,7 +1066,7 @@ impl RstestParserPlugin {
       test_api_import_source_order,
     );
     if result == Some(false) {
-      self.mark_handled_statement_call(call_expr.span(ast));
+      self.mark_handled_statement_call(call_span);
     }
     result
   }
@@ -1084,8 +1098,8 @@ impl RstestParserPlugin {
       return None;
     }
 
-    let (ident, prop_ident) = call_member_identifiers(parser.ast.ast, call_expr)?;
-    let name = parser.ast.ast.get_utf8(ident.name(parser.ast.ast));
+    let (ident, prop_ident) = call_member_identifiers(parser.ast(), call_expr)?;
+    let name = parser.ast().get_utf8(ident.name(parser.ast()));
     let binding = self.api_binding(parser, name)?;
     let should_handle = match binding {
       // An ESM import can be consumed before dispatch reaches RSTEST_API_TAG.
@@ -1107,14 +1121,14 @@ impl RstestParserPlugin {
       // `void 0, rs.doMock('./foo', factory)`.
       // Statement-level calls are already handled by the `statement` hook.
       prop if self.config.hoist_mock_module && is_non_hoisted_mock_api(prop) => {
-        if self.is_handled_statement_call(call_expr.span(parser.ast.ast)) {
+        if self.is_handled_statement_call(call_expr.span(parser.ast())) {
           return None;
         }
         self.handle_rstest_method_call(parser, call_expr, ident, prop_ident)
       }
       prop if self.config.hoist_mock_module && binding.is_verified_for_diagnostics() => {
         let message = expression_hoist_error_message(prop)?;
-        let call_span = call_expr.span(parser.ast.ast);
+        let call_span = call_expr.span(parser.ast());
         if self.is_handled_statement_call(call_span) {
           return None;
         }

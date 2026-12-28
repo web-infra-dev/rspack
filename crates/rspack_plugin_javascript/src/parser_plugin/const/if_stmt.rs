@@ -5,13 +5,13 @@ use rspack_core::ConstDependency;
 use rspack_util::{SpanExt, concat_string, swc::AstSubRangeExt};
 use rustc_hash::FxHashSet;
 use swc_next_ecma_ast::{
-  Ast, BindingPattern, BindingPatternData, GetSpan, IfStatement, NodeKindData, Stmt, VariableKind,
+  Ast, BindingPattern, BindingPatternData, IfStatement, NodeKindData, Stmt, VariableKind,
 };
 
 use crate::visitors::JavascriptParser;
 
 fn collect_declaration_from_pattern<'a>(
-  ast: &'a Ast<'_>,
+  ast: &Ast<'a>,
   pattern: BindingPattern,
   declarations: &mut FxHashSet<&'a str>,
 ) {
@@ -45,7 +45,7 @@ fn collect_declaration_from_pattern<'a>(
 }
 
 fn collect_variable_declaration<'a>(
-  ast: &'a Ast<'_>,
+  ast: &Ast<'a>,
   declaration: swc_next_ecma_ast::VariableDeclaration,
   declarations: &mut FxHashSet<&'a str>,
 ) {
@@ -61,7 +61,7 @@ pub fn get_hoisted_declarations<'a>(
   parser: &JavascriptParser<'a>,
   stmt: Stmt,
 ) -> FxHashSet<&'a str> {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let mut declarations = FxHashSet::default();
   let mut stmt_stack = vec![stmt];
 
@@ -146,8 +146,11 @@ pub fn statement_if<'p>(
   scanner: &mut JavascriptParser<'p>,
   statement: IfStatement,
 ) -> Option<bool> {
-  let ast = scanner.ast.ast;
-  let param = scanner.evaluate_expression(statement.test(ast));
+  let ast = scanner.ast();
+  let test = statement.test(ast);
+  let consequent = statement.consequent(ast);
+  let alternate = statement.alternate(ast);
+  let param = scanner.evaluate_expression(test);
   let boolean = param.as_bool()?;
   if !param.could_have_side_effects() {
     scanner.add_presentational_dependency(Arc::new(ConstDependency::new(
@@ -155,14 +158,10 @@ pub fn statement_if<'p>(
       boolean.to_string().into_boxed_str(),
     )));
   } else {
-    scanner.walk_expression(statement.test(ast));
+    scanner.walk_expression(test);
   }
 
-  let branch_to_remove = if boolean {
-    statement.alternate(ast)
-  } else {
-    Some(statement.consequent(ast))
-  };
+  let branch_to_remove = if boolean { alternate } else { Some(consequent) };
 
   if let Some(branch_to_remove) = branch_to_remove {
     let declarations = get_hoisted_declarations(scanner, branch_to_remove);
@@ -172,7 +171,7 @@ pub fn statement_if<'p>(
       concat_string!("{ var ", declarations.iter().join(", "), " }")
     };
 
-    let span = branch_to_remove.span(ast);
+    let span = scanner.span(branch_to_remove);
     scanner.add_presentational_dependency(Arc::new(ConstDependency::new(
       (span.real_lo(), span.real_hi()).into(),
       replacement.into_boxed_str(),

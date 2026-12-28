@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use bitflags::bitflags;
 use rspack_intern::{AtomMap, AtomRef};
 use smallvec::SmallVec;
-use swc_next_ecma_ast::{Ast, ScopeId};
+use swc_next_ecma_ast::ScopeId;
 use swc_next_ecma_semantic::Semantic;
 
 use crate::Atom;
@@ -127,8 +127,6 @@ pub struct ScopeInfoDB<'ast> {
   variable_metadata: Vec<VariableMetadata>,
   /// Plugin tag payloads and linked tag chains indexed by `TagInfoId`.
   tag_info_db: TagInfoDB,
-  /// The original module AST, used to read names from its semantic data.
-  module_ast: &'ast Ast<'ast>,
   /// The original module's semantic data, also used for name lookup from eval fragments.
   module_semantic: &'ast Semantic<'ast>,
   /// Current semantic scope in the module, independent of the current Rspack scope.

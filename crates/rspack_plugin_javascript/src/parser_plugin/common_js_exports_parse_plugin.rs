@@ -120,7 +120,7 @@ impl JavascriptParser<'_> {
       return;
     }
     if let Some(value_expr) = value_expr
-      && is_truthy_literal(self.ast.ast, value_expr)
+      && is_truthy_literal(self.ast(), value_expr)
       && top_level
     {
       self.set_flagged();
@@ -135,8 +135,8 @@ fn parse_require_call<'p: 'a, 'a>(
   mut expr: Expr,
 ) -> Option<(BasicEvaluatedExpression<'p>, Vec<Atom>)> {
   let mut ids = Vec::new();
-  while let Some(member) = expr.as_member_expression(parser.ast.ast) {
-    let ast = parser.ast.ast;
+  while let Some(member) = expr.as_member_expression(parser.ast()) {
+    let ast = parser.ast();
     let property = member.property(ast);
     match ast.property_key_data(property) {
       PropertyKeyData::IdentifierName(property) if !member.computed(ast) => {
@@ -151,12 +151,12 @@ fn parse_require_call<'p: 'a, 'a>(
       }
       _ => return None,
     }
-    expr = member.object(parser.ast.ast);
+    expr = member.object(parser.ast());
   }
-  if let Some(call) = expr.as_call_expression(parser.ast.ast)
+  if let Some(call) = expr.as_call_expression(parser.ast())
     && is_require_call_expr(parser, call)
   {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let arg = ast.first(call.arguments(ast))?.as_expr(ast)?;
     let arg = parser.evaluate_expression(arg);
     ids.reverse();
@@ -177,9 +177,9 @@ fn handle_assign_export(
   if remaining.first().is_some_and(|name| name == "__proto__") || parser.is_detached_code() {
     parser.disable_common_js_exports_this_free();
   }
-  let assign_span = assign_expr.span(parser.ast.ast);
+  let assign_span = assign_expr.span(parser.ast());
   if (remaining.is_empty() || remaining.first().is_some_and(|i| i != "__esModule"))
-    && let Some((arg, ids)) = parse_require_call(parser, assign_expr.right(parser.ast.ast))
+    && let Some((arg, ids)) = parse_require_call(parser, assign_expr.right(parser.ast()))
     && arg.is_string()
   {
     parser.enable();
@@ -226,21 +226,21 @@ fn handle_assign_export(
       // const flagIt = () => { exports.__esModule = true }; => stmt_level = 2, last_stmt_is_expr_stmt = true
       // (exports.__esModule = true); => stmt_level = 1, last_stmt_is_expr_stmt = true
       parser.statement_path.len() == 1 && parser.is_statement_level_expression(assign_span),
-      Some(assign_expr.right(parser.ast.ast)),
+      Some(assign_expr.right(parser.ast())),
     );
   }
   // exports.a = 1;
   // module.exports.a = 1;
   // this.a = 1;
   let dependency = CommonJsExportsDependency::new(
-    assign_expr.left(parser.ast.ast).span(parser.ast.ast).into(),
+    assign_expr.left(parser.ast()).span(parser.ast()).into(),
     None,
     base,
     remaining.to_owned(),
   );
   track_export_value(parser, assign_expr, remaining, base);
   parser.add_dependency(BoxDependency::new(dependency));
-  parser.walk_expression(assign_expr.right(parser.ast.ast));
+  parser.walk_expression(assign_expr.right(parser.ast()));
   Some(true)
 }
 
@@ -275,8 +275,8 @@ fn track_export_value(
   remaining: &[Atom],
   base: ExportsBase,
 ) {
-  let value = assign_expr.right(parser.ast.ast);
-  let is_plain_assign = assign_expr.operator(parser.ast.ast) == AssignmentOperator::Assign;
+  let value = assign_expr.right(parser.ast());
+  let is_plain_assign = assign_expr.operator(parser.ast()) == AssignmentOperator::Assign;
   if is_plain_assign && parser.is_undefined_value(value) {
     return;
   }
@@ -316,8 +316,7 @@ fn handle_access_export(
     call_args.is_some(),
   )));
   if let Some(call_args) = call_args {
-    let ast = parser.ast.ast;
-    parser.walk_arguments(ast.nodes(call_args));
+    parser.walk_arguments(call_args);
   }
   Some(true)
 }
@@ -398,7 +397,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
     if parser.is_esm {
       return None;
     }
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let call_span = call_expr.span(ast);
     let args = call_expr.arguments(ast);
     if for_name == "Object.defineProperty"
@@ -434,14 +433,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
       if &property == "__esModule" {
         parser.check_namespace(
           parser.statement_path.len() == 1,
-          get_value_of_property_description(parser.ast.ast, arg2),
+          get_value_of_property_description(parser.ast(), arg2),
         );
       }
       let names = vec![Atom::from(property)];
       parser.record_common_js_export_write(&names);
       parser.add_dependency(BoxDependency::new(CommonJsExportsDependency::new(
         call_span.into(),
-        Some(arg2.span(parser.ast.ast).into()),
+        Some(arg2.span(parser.ast()).into()),
         base,
         names,
       )));
@@ -499,7 +498,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
       // this
       return handle_access_export(
         parser,
-        expr.span(parser.ast.ast),
+        expr.span(parser.ast()),
         &[],
         &[],
         ExportsBase::This,
@@ -523,7 +522,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
       // module.exports
       return handle_access_export(
         parser,
-        expr.span(parser.ast.ast),
+        expr.span(parser.ast()),
         &[],
         &[],
         ExportsBase::ModuleExports,
@@ -550,7 +549,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
       // exports.a.b.c
       return handle_access_export(
         parser,
-        expr.span(parser.ast.ast),
+        expr.span(parser.ast()),
         members,
         members_optionals,
         ExportsBase::Exports,
@@ -562,7 +561,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
       // module.exports.a.b.c
       return handle_access_export(
         parser,
-        expr.span(parser.ast.ast),
+        expr.span(parser.ast()),
         &members[1..],
         &members_optionals[1..],
         ExportsBase::ModuleExports,
@@ -574,7 +573,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
       // this.a.b.c
       return handle_access_export(
         parser,
-        expr.span(parser.ast.ast),
+        expr.span(parser.ast()),
         members,
         members_optionals,
         ExportsBase::This,
@@ -597,7 +596,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
     if self.should_skip_handler(parser) {
       return None;
     }
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let callee_span = expr.callee(ast).span(ast);
     let arguments = || expr.arguments(ast);
 
@@ -657,7 +656,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
       return None;
     }
 
-    let span = expr.span(parser.ast.ast);
+    let span = expr.span(parser.ast());
     (for_name == "module" || (for_name == "exports" && !parser.in_with))
       .then(|| eval::evaluate_to_string("object", span.real_lo(), span.real_hi()))
   }

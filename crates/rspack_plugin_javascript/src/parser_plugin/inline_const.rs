@@ -77,22 +77,24 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstValuePlugin {
     if !self.inline || !parser.is_top_level_scope() {
       return None;
     }
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if !matches!(declaration.kind(ast), VariableKind::Const) {
       return None;
     }
-    let name = declarator.id(ast).as_binding_identifier(ast)?;
+    let name = ast.get_utf8(declarator.id(ast).as_binding_identifier(ast)?.name(ast));
     let init = declarator.init(ast)?;
-    let value = if let Some(ident) = init.as_identifier_reference(ast)
-      && let Some(data) =
-        parser.get_tag_data::<ConstValueData>(ast.get_utf8(ident.name(ast)), INLINABLE_CONST_TAG)
+    let init_ident = init
+      .as_identifier_reference(ast)
+      .map(|ident| ast.get_utf8(ident.name(ast)));
+    let value = if let Some(ident_name) = init_ident
+      && let Some(data) = parser.get_tag_data::<ConstValueData>(ident_name, INLINABLE_CONST_TAG)
     {
       data.value.clone()
     } else {
       to_evaluated_const_value(&parser.evaluate_expression(init))?
     };
     parser.tag_variable_with_flags(
-      Atom::from(ast.get_utf8(name.name(ast))),
+      Atom::from(name),
       INLINABLE_CONST_TAG,
       Some(ConstValueData { value }),
       VariableInfoFlags::NORMAL,

@@ -28,17 +28,34 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireContextDependencyParserPl
     if for_name != "require.context" {
       return None;
     }
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let arguments = expr.arguments(ast);
-
+    let expr_span = expr.span(ast);
     let arg = ast.first(arguments)?.as_expr(ast)?;
+    let mode_arg = if arguments.len() == 4 {
+      let mode_arg = arguments.get_node(ast, 3)?.as_expr(ast)?;
+      Some((mode_arg, mode_arg.span(ast)))
+    } else {
+      None
+    };
+    let reg_exp_arg = if arguments.len() >= 3 {
+      let argument = arguments.get_node(ast, 2)?.as_expr(ast)?;
+      Some((argument, argument.span(ast)))
+    } else {
+      None
+    };
+    let recursive_arg = if arguments.len() >= 2 {
+      Some(ast.second(arguments)?.as_expr(ast)?)
+    } else {
+      None
+    };
+
     let request_expr = parser.evaluate_expression(arg);
     if !request_expr.is_string() {
       return None;
     }
 
-    let mode = if arguments.len() == 4 {
-      let mode_arg = arguments.get_node(ast, 3)?.as_expr(ast)?;
+    let mode = if let Some((mode_arg, mode_arg_span)) = mode_arg {
       let mode_expr = parser.evaluate_expression(mode_arg);
       if !mode_expr.is_string() {
         // FIXME: return `None` in webpack
@@ -55,7 +72,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireContextDependencyParserPl
             mode_expr.string()
           ),
           parser.source.to_string(),
-          mode_arg.span(ast).into(),
+          mode_arg_span.into(),
         );
         error.hide_stack = Some(true);
         parser.add_error(error.into());
@@ -65,8 +82,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireContextDependencyParserPl
       ContextMode::Sync
     };
 
-    let (reg_exp, reg_exp_span) = if arguments.len() >= 3 {
-      let argument = arguments.get_node(ast, 2)?.as_expr(ast)?;
+    let (reg_exp, reg_exp_span) = if let Some((argument, argument_span)) = reg_exp_arg {
       let reg_exp_expr = parser.evaluate_expression(argument);
       let reg_exp = if !reg_exp_expr.is_regexp() {
         // FIXME: return `None` in webpack
@@ -75,13 +91,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireContextDependencyParserPl
         let (expr, flags) = reg_exp_expr.regexp();
         RspackRegex::with_flags(expr.as_str(), flags.as_str()).expect("reg should success")
       };
-      (reg_exp, Some(argument.span(ast).into()))
+      (reg_exp, Some(argument_span.into()))
     } else {
       (default_context_reg_exp(), None)
     };
 
-    let recursive = if arguments.len() >= 2 {
-      let recursive_expr = parser.evaluate_expression(ast.second(arguments)?.as_expr(ast)?);
+    let recursive = if let Some(recursive_arg) = recursive_arg {
+      let recursive_expr = parser.evaluate_expression(recursive_arg);
       if !recursive_expr.is_bool() {
         // FIXME: return `None` in webpack
         true
@@ -100,11 +116,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for RequireContextDependencyParserPl
         pattern: reg_exp.into(),
         category: DependencyCategory::CommonJS,
         request: request_expr.string().to_owned(),
-        start: expr.span(ast).real_lo(),
-        end: expr.span(ast).real_hi(),
+        start: expr_span.real_lo(),
+        end: expr_span.real_hi(),
         ..Default::default()
       },
-      expr.span(ast).into(),
+      expr_span.into(),
       parser.in_try,
     )));
     Some(true)

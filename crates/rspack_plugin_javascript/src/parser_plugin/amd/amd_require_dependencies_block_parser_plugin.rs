@@ -162,7 +162,7 @@ impl AMDRequireDependenciesBlockParserPlugin {
     call_expr: CallExpression,
     param: &BasicEvaluatedExpression,
   ) -> Option<bool> {
-    let call_span = call_expr.span(parser.ast.ast);
+    let call_span = call_expr.span(parser.ast());
     let param_range = param.range();
 
     let result = create_context_dependency(param, parser);
@@ -216,9 +216,9 @@ impl AMDRequireDependenciesBlockParserPlugin {
 
   fn process_function_argument(&self, parser: &mut JavascriptParser, func_arg: Argument) -> bool {
     let mut bind_this = true;
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let Some(func_arg_expr) = func_arg.as_expr(ast) else {
-      parser.walk_arguments(iter::once(func_arg));
+      parser.walk_argument(func_arg);
       return bind_this;
     };
 
@@ -227,37 +227,40 @@ impl AMDRequireDependenciesBlockParserPlugin {
         Either::Left(function) => (function.node_id(), function.params(ast)),
         Either::Right(arrow) => (arrow.node_id(), arrow.params(ast)),
       };
-      let reserved = formal_parameter_patterns_with_defaults(ast, params)
+      let reserved_names: Vec<Atom> = formal_parameter_patterns_with_defaults(ast, params)
         .filter(|(param, initializer)| initializer.is_none() && is_reserved_param(ast, *param))
         .map(|(param, _)| {
           let identifier = param
             .as_binding_identifier(ast)
             .expect("reserved parameter");
-          let name = Atom::from(ast.get_utf8(identifier.name(ast)));
+          Atom::from(ast.get_utf8(identifier.name(ast)))
+        })
+        .collect();
+      let non_reserved: Vec<PatRef> = formal_parameter_patterns_with_defaults(ast, params)
+        .filter(|(param, initializer)| initializer.is_some() || !is_reserved_param(ast, *param))
+        .map(|(param, _)| PatRef::Borrowed(param))
+        .collect();
+      let reserved: Vec<_> = reserved_names
+        .into_iter()
+        .map(|name| {
           let variable = parser.get_variable_info(&name).map_or_else(
             || ExportedVariableInfo::Name(name.clone()),
             |info| ExportedVariableInfo::VariableInfo(info.binding_state()),
           );
           (name, variable)
         })
-        .collect::<Vec<_>>();
+        .collect();
       parser.in_semantic_scope(node, |parser| {
-        parser.in_function_scope(
-          true,
-          formal_parameter_patterns_with_defaults(ast, params)
-            .filter(|(param, initializer)| initializer.is_some() || !is_reserved_param(ast, *param))
-            .map(|(param, _)| PatRef::Borrowed(param)),
-          |parser| {
-            for (name, variable) in reserved {
-              parser.set_variable(name, variable);
-            }
-            parser.walk_function_expression_body(
-              func_expr
-                .func
-                .either(Expr::Function, Expr::ArrowFunctionExpression),
-            );
-          },
-        );
+        parser.in_function_scope(true, non_reserved.into_iter(), |parser| {
+          for (name, variable) in reserved {
+            parser.set_variable(name, variable);
+          }
+          parser.walk_function_expression_body(
+            func_expr
+              .func
+              .either(Expr::Function, Expr::ArrowFunctionExpression),
+          );
+        });
       });
 
       if let Some(bind_expr) = func_expr.expressions {
@@ -279,7 +282,7 @@ impl AMDRequireDependenciesBlockParserPlugin {
     parser: &mut JavascriptParser,
     call_expr: CallExpression,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let args = call_expr.arguments(ast);
     if args.is_empty() {
       return None;
@@ -292,19 +295,22 @@ impl AMDRequireDependenciesBlockParserPlugin {
     let callback_arg = ast.second(args);
     let error_callback_arg = args.get_node(ast, 2);
     let first_arg_expr = first_arg.as_expr(ast)?;
+    let call_span = call_expr.span(ast);
+    let first_arg_span = first_arg_expr.span(ast);
+    let callback_span = callback_arg
+      .and_then(|arg| arg.as_expr(ast))
+      .map(|expr| expr.span(ast));
+    let error_callback_span = error_callback_arg
+      .and_then(|arg| arg.as_expr(ast))
+      .map(|expr| expr.span(ast));
 
     let param = parser.evaluate_expression(first_arg_expr);
-    let call_span = call_expr.span(ast);
 
     let mut dep = AMDRequireDependency::new(
       call_span.into(),
-      Some(first_arg_expr.span(ast).into()),
-      callback_arg
-        .and_then(|arg| arg.as_expr(ast))
-        .map(|expr| expr.span(ast).into()),
-      error_callback_arg
-        .and_then(|arg| arg.as_expr(ast))
-        .map(|expr| expr.span(ast).into()),
+      Some(first_arg_span.into()),
+      callback_span.map(Into::into),
+      error_callback_span.map(Into::into),
     );
 
     let range = DependencyRange::from(call_span);

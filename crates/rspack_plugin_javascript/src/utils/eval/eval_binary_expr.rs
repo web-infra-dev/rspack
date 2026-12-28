@@ -81,14 +81,15 @@ fn handle_strict_equality_comparison<'parser>(
   expr: BinaryExpression,
   scanner: &mut JavascriptParser<'parser>,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
-  let ast = scanner.ast.ast;
+  let ast = scanner.ast();
   assert!(matches!(
     expr.operator(ast),
     BinaryOperator::StrictEqual | BinaryOperator::StrictNotEqual
   ));
-  let right = scanner.evaluate_expression(expr.right(ast));
-  let mut res =
-    BasicEvaluatedExpression::with_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+  let right_expr = expr.right(ast);
+  let span = expr.span(ast);
+  let right = scanner.evaluate_expression(right_expr);
+  let mut res = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
   let left_const = left.is_compile_time_value();
   let right_const = right.is_compile_time_value();
 
@@ -131,14 +132,15 @@ fn handle_abstract_equality_comparison<'parser>(
   expr: BinaryExpression,
   scanner: &mut JavascriptParser<'parser>,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
-  let ast = scanner.ast.ast;
+  let ast = scanner.ast();
   assert!(matches!(
     expr.operator(ast),
     BinaryOperator::Equal | BinaryOperator::NotEqual
   ));
-  let right = scanner.evaluate_expression(expr.right(ast));
-  let mut res =
-    BasicEvaluatedExpression::with_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+  let right_expr = expr.right(ast);
+  let span = expr.span(ast);
+  let right = scanner.evaluate_expression(right_expr);
+  let mut res = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
 
   let left_const = left.is_compile_time_value();
   let right_const = right.is_compile_time_value();
@@ -173,20 +175,22 @@ fn handle_nullish_coalescing<'parser>(
   expr: LogicalExpression,
   scanner: &mut JavascriptParser<'parser>,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
-  let ast = scanner.ast.ast;
+  let ast = scanner.ast();
+  let right_expr = expr.right(ast);
+  let span = expr.span(ast);
   let left_nullish = left.as_nullish();
   match left_nullish {
     Some(true) => {
-      let mut right = scanner.evaluate_expression(expr.right(ast));
+      let mut right = scanner.evaluate_expression(right_expr);
       if left.could_have_side_effects() {
         right.set_side_effects(true)
       }
-      right.set_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+      right.set_range(span.real_lo(), span.real_hi());
       Some(right)
     }
     Some(false) => {
       let mut res = left;
-      res.set_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+      res.set_range(span.real_lo(), span.real_hi());
       Some(res)
     }
     _ => None,
@@ -199,39 +203,37 @@ fn handle_logical_or<'parser>(
   expr: LogicalExpression,
   scanner: &mut JavascriptParser<'parser>,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
-  let ast = scanner.ast.ast;
+  let ast = scanner.ast();
+  let right_expr = expr.right(ast);
+  let span = expr.span(ast);
   let left_bool = left.as_bool();
   match left_bool {
     Some(true) => {
       let mut res = left;
-      res.set_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+      res.set_range(span.real_lo(), span.real_hi());
       Some(res)
     }
     Some(false) => {
-      let mut right = scanner.evaluate_expression(expr.right(ast));
+      let mut right = scanner.evaluate_expression(right_expr);
       if left.could_have_side_effects() {
         right.set_side_effects(true)
       }
-      right.set_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+      right.set_range(span.real_lo(), span.real_hi());
       Some(right)
     }
     None => {
-      let right = scanner.evaluate_expression(expr.right(ast));
+      let right = scanner.evaluate_expression(right_expr);
       let right_bool = right.as_bool();
       if right_bool == Some(true) {
-        let mut res =
-          BasicEvaluatedExpression::with_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+        let mut res = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
         res.set_truthy();
         Some(res)
       } else if left.is_dependency() {
         if right_bool == Some(false) {
-          left.set_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+          left.set_range(span.real_lo(), span.real_hi());
           Some(left)
         } else if right.is_dependency() {
-          let mut res = BasicEvaluatedExpression::with_range(
-            expr.span(ast).real_lo(),
-            expr.span(ast).real_hi(),
-          );
+          let mut res = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
           res.set_dependency(left.into_dependency().or(right.into_dependency()));
           Some(res)
         } else {
@@ -250,39 +252,37 @@ fn handle_logical_and<'parser>(
   expr: LogicalExpression,
   scanner: &mut JavascriptParser<'parser>,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
-  let ast = scanner.ast.ast;
+  let ast = scanner.ast();
+  let right_expr = expr.right(ast);
+  let span = expr.span(ast);
   let left_bool = left.as_bool();
   match left_bool {
     Some(true) => {
-      let mut right = scanner.evaluate_expression(expr.right(ast));
+      let mut right = scanner.evaluate_expression(right_expr);
       if left.could_have_side_effects() {
         right.set_side_effects(true)
       }
-      right.set_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+      right.set_range(span.real_lo(), span.real_hi());
       Some(right)
     }
     Some(false) => {
       let mut res = left;
-      res.set_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+      res.set_range(span.real_lo(), span.real_hi());
       Some(res)
     }
     None => {
-      let right = scanner.evaluate_expression(expr.right(ast));
+      let right = scanner.evaluate_expression(right_expr);
       let right_bool = right.as_bool();
       if right_bool == Some(false) {
-        let mut res =
-          BasicEvaluatedExpression::with_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+        let mut res = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
         res.set_falsy();
         Some(res)
       } else if left.is_dependency() {
         if right_bool == Some(true) {
-          left.set_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+          left.set_range(span.real_lo(), span.real_hi());
           Some(left)
         } else if right.is_dependency() {
-          let mut res = BasicEvaluatedExpression::with_range(
-            expr.span(ast).real_lo(),
-            expr.span(ast).real_hi(),
-          );
+          let mut res = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
           res.set_dependency(left.into_dependency().and(right.into_dependency()));
           Some(res)
         } else {
@@ -301,11 +301,12 @@ fn handle_add<'parser>(
   expr: BinaryExpression,
   scanner: &mut JavascriptParser<'parser>,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
-  let ast = scanner.ast.ast;
+  let ast = scanner.ast();
   assert_eq!(expr.operator(ast), BinaryOperator::Add);
-  let right = scanner.evaluate_expression(expr.right(ast));
-  let mut res =
-    BasicEvaluatedExpression::with_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+  let right_expr = expr.right(ast);
+  let span = expr.span(ast);
+  let right = scanner.evaluate_expression(right_expr);
+  let mut res = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
   let had_side_effects = left.could_have_side_effects() || right.could_have_side_effects();
   if left.is_string() {
     if right.is_string() {
@@ -472,20 +473,22 @@ pub fn handle_const_operation<'parser>(
   expr: BinaryExpression,
   scanner: &mut JavascriptParser<'parser>,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
-  let ast = scanner.ast.ast;
   if !left.is_compile_time_value() {
     return None;
   }
-  let right = scanner.evaluate_expression(expr.right(ast));
+  let ast = scanner.ast();
+  let right_expr = expr.right(ast);
+  let span = expr.span(ast);
+  let operator = expr.operator(ast);
+  let right = scanner.evaluate_expression(right_expr);
   if !right.is_compile_time_value() {
     return None;
   }
 
   let had_side_effects = left.could_have_side_effects() || right.could_have_side_effects();
-  let mut res =
-    BasicEvaluatedExpression::with_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+  let mut res = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
 
-  match expr.operator(ast) {
+  match operator {
     BinaryOperator::Subtract
     | BinaryOperator::Multiply
     | BinaryOperator::Divide
@@ -494,7 +497,7 @@ pub fn handle_const_operation<'parser>(
       if let Some(left_number) = left.as_number()
         && let Some(right_number) = right.as_number()
       {
-        res.set_number(match expr.operator(ast) {
+        res.set_number(match operator {
           BinaryOperator::Subtract => left_number - right_number,
           BinaryOperator::Multiply => left_number * right_number,
           BinaryOperator::Divide => left_number / right_number,
@@ -514,7 +517,7 @@ pub fn handle_const_operation<'parser>(
       if let Some(left_int) = left.as_int() {
         let right_int = right.as_int()?;
         let shift_bits = (right_int as u32) & 31;
-        let result = match expr.operator(ast) {
+        let result = match operator {
           BinaryOperator::LeftShift => (left_int << shift_bits) as f64,
           BinaryOperator::RightShift => (left_int >> shift_bits) as f64,
           BinaryOperator::UnsignedRightShift => (left_int as u32).wrapping_shr(shift_bits) as f64,
@@ -533,7 +536,7 @@ pub fn handle_const_operation<'parser>(
       if let Some(left_number) = left.as_int()
         && let Some(right_number) = right.as_int()
       {
-        res.set_number(match expr.operator(ast) {
+        res.set_number(match operator {
           BinaryOperator::BitwiseAnd => left_number & right_number,
           BinaryOperator::BitwiseXor => left_number ^ right_number,
           BinaryOperator::BitwiseOr => left_number | right_number,
@@ -556,7 +559,7 @@ pub fn handle_const_operation<'parser>(
           .string()
           .encode_utf16()
           .cmp(right.string().encode_utf16());
-        res.set_bool(match expr.operator(ast) {
+        res.set_bool(match operator {
           BinaryOperator::LessThan => ord.is_lt(),
           BinaryOperator::LessThanOrEqual => ord.is_le(),
           BinaryOperator::GreaterThan => ord.is_gt(),
@@ -570,7 +573,7 @@ pub fn handle_const_operation<'parser>(
       } else if let Some(left_number) = left.as_number()
         && let Some(right_number) = right.as_number()
       {
-        res.set_bool(match expr.operator(ast) {
+        res.set_bool(match operator {
           BinaryOperator::LessThan => left_number < right_number,
           BinaryOperator::LessThanOrEqual => left_number <= right_number,
           BinaryOperator::GreaterThan => left_number > right_number,
@@ -593,7 +596,7 @@ pub fn eval_binary_expression<'parser>(
   scanner: &mut JavascriptParser<'parser>,
   expr: BinaryExpression,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
-  let ast = scanner.ast.ast;
+  let ast = scanner.ast();
   let mut stack: SmallVec<[_; 4]> = smallvec![expr];
   let mut left_expression = expr.left(ast);
   while let Some(bin) = left_expression.as_binary_expression(ast) {
@@ -602,11 +605,15 @@ pub fn eval_binary_expression<'parser>(
   }
   let mut evaluated = None;
   while let Some(expr) = stack.pop() {
-    let left = evaluated.unwrap_or_else(|| scanner.evaluate_expression(expr.left(ast)));
+    let ast = scanner.ast();
+    let left_expr = expr.left(ast);
+    let operator = expr.operator(ast);
+    let span = expr.span(ast);
+    let left = evaluated.unwrap_or_else(|| scanner.evaluate_expression(left_expr));
     let drive = scanner.plugin_drive();
     evaluated = drive
       .evaluate_binary_expression(scanner, expr, &left)
-      .or_else(|| match expr.operator(ast) {
+      .or_else(|| match operator {
         BinaryOperator::Equal => handle_abstract_equality_comparison(true, left, expr, scanner),
         BinaryOperator::NotEqual => handle_abstract_equality_comparison(false, left, expr, scanner),
         BinaryOperator::StrictEqual => handle_strict_equality_comparison(true, left, expr, scanner),
@@ -618,8 +625,8 @@ pub fn eval_binary_expression<'parser>(
       })
       .or_else(|| {
         Some(BasicEvaluatedExpression::with_range(
-          expr.span(ast).real_lo(),
-          expr.span(ast).real_hi(),
+          span.real_lo(),
+          span.real_hi(),
         ))
       });
   }
@@ -630,7 +637,7 @@ pub fn eval_logical_expression<'parser>(
   scanner: &mut JavascriptParser<'parser>,
   expr: LogicalExpression,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
-  let ast = scanner.ast.ast;
+  let ast = scanner.ast();
   let mut stack: SmallVec<[_; 4]> = smallvec![expr];
   let mut left_expression = expr.left(ast);
   while let Some(logical) = left_expression.as_logical_expression(ast) {
@@ -639,16 +646,20 @@ pub fn eval_logical_expression<'parser>(
   }
   let mut evaluated = None;
   while let Some(expr) = stack.pop() {
-    let left = evaluated.unwrap_or_else(|| scanner.evaluate_expression(expr.left(ast)));
-    evaluated = match expr.operator(ast) {
+    let ast = scanner.ast();
+    let left_expr = expr.left(ast);
+    let operator = expr.operator(ast);
+    let span = expr.span(ast);
+    let left = evaluated.unwrap_or_else(|| scanner.evaluate_expression(left_expr));
+    evaluated = match operator {
       LogicalOperator::And => handle_logical_and(left, expr, scanner),
       LogicalOperator::Or => handle_logical_or(left, expr, scanner),
       LogicalOperator::NullishCoalescing => handle_nullish_coalescing(left, expr, scanner),
     }
     .or_else(|| {
       Some(BasicEvaluatedExpression::with_range(
-        expr.span(ast).real_lo(),
-        expr.span(ast).real_hi(),
+        span.real_lo(),
+        span.real_hi(),
       ))
     });
   }

@@ -242,7 +242,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for NodeStuffPlugin {
       )
     {
       parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::new(
-        expr.span(parser.ast.ast).into(),
+        expr.span(parser.ast()).into(),
         RuntimeGlobals::GLOBAL,
       )));
       return Some(false);
@@ -293,7 +293,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for NodeStuffPlugin {
     }
 
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-      unary_expr.span(parser.ast.ast).into(),
+      unary_expr.span(parser.ast()).into(),
       "'string'".into(),
     )));
     Some(true)

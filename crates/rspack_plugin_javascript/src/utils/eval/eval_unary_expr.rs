@@ -11,12 +11,14 @@ fn eval_typeof<'parser>(
   parser: &mut JavascriptParser<'parser>,
   expression: UnaryExpression,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   debug_assert_eq!(expression.operator(ast), UnaryOperator::Typeof);
   let argument = expression.argument(ast);
+  let span = expression.span(ast);
   let hook_result = match ast.expr_data(argument) {
     ExprData::IdentifierReference(identifier) => {
-      parser.call_hooks_name(ast.get_utf8(identifier.name(ast)), |parser, name| {
+      let name = ast.get_utf8(identifier.name(ast));
+      parser.call_hooks_name(name, |parser, name| {
         parser
           .plugin_drive()
           .evaluate_typeof(parser, expression, name)
@@ -44,13 +46,13 @@ fn eval_typeof<'parser>(
   if hook_result.is_some() {
     return hook_result;
   }
-  let span = expression.span(ast);
-  if argument.is_function(ast) {
+  if argument.is_function(parser.ast()) {
     let mut result = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
     result.set_string("function");
     return Some(result);
   }
   let argument_eval = parser.evaluate_expression(argument);
+  let ast = parser.ast();
   let type_name = if argument_eval.is_unknown() {
     match ast.expr_data(argument) {
       ExprData::Function(_) | ExprData::Class(_) => Some("function"),
@@ -92,10 +94,11 @@ pub fn eval_unary_expression<'parser>(
   parser: &mut JavascriptParser<'parser>,
   expression: UnaryExpression,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let span = expression.span(ast);
   let argument = expression.argument(ast);
-  match expression.operator(ast) {
+  let operator = expression.operator(ast);
+  match operator {
     UnaryOperator::Typeof => eval_typeof(parser, expression),
     UnaryOperator::LogicalNot => {
       let argument = parser.evaluate_expression(argument);
@@ -123,7 +126,7 @@ pub fn eval_unary_expression<'parser>(
     UnaryOperator::Negate | UnaryOperator::Positive => {
       let argument = parser.evaluate_expression(argument);
       let value = argument.as_number()?;
-      let value = if expression.operator(ast) == UnaryOperator::Negate {
+      let value = if operator == UnaryOperator::Negate {
         -value
       } else {
         value

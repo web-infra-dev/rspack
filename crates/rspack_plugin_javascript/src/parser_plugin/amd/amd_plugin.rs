@@ -26,7 +26,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for AMDParserPlugin {
     for_name: &str,
   ) -> Option<bool> {
     if for_name == "require.config" || for_name == "requirejs.config" {
-      let ast = parser.ast.ast;
+      let ast = parser.ast();
       parser.add_presentational_dependency(Arc::new(ConstDependency::new(
         call_expr.span(ast).into(),
         "undefined".into(),
@@ -42,7 +42,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for AMDParserPlugin {
     expr: HookMemberExpression,
     for_name: &str,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if for_name == "require.version" {
       parser.add_presentational_dependency(Arc::new(ConstDependency::new(
         expr.span(ast).into(),
@@ -80,7 +80,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for AMDParserPlugin {
     expr: UnaryExpression,
     for_name: &str,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if for_name == DEFINE || for_name == REQUIRE {
       parser.add_presentational_dependency(Arc::new(ConstDependency::new(
         expr.span(ast).into(),
@@ -106,7 +106,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for AMDParserPlugin {
     expr: UnaryExpression,
     for_name: &str,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    let span = expr.span(parser.ast.ast);
+    let span = expr.span(parser.ast());
     if for_name == DEFINE || for_name == REQUIRE {
       return Some(evaluate_to_string(
         "function",
@@ -179,7 +179,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for AMDParserPlugin {
 
   fn rename(&self, parser: &mut JavascriptParser<'p>, expr: Expr, for_name: &str) -> Option<bool> {
     if for_name == DEFINE {
-      let span = expr.span(parser.ast.ast);
+      let span = expr.span(parser.ast());
       parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::new(
         span.into(),
         RuntimeGlobals::AMD_DEFINE,

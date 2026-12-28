@@ -34,8 +34,7 @@ use crate::{
     ContextModuleScanResult, DestructuringAssignmentProperties, HookMemberExpression,
     JavascriptParser, PatRef, SymbolBinding, TagInfoData, TopLevelScope, VariableInfoFlags,
     context_reg_exp, create_context_dependency, create_traceable_error, formal_parameter_pattern,
-    formal_parameter_patterns, formal_parameter_patterns_with_defaults, get_non_optional_part,
-    parse_order_string,
+    get_non_optional_part, parse_order_string,
   },
 };
 
@@ -55,7 +54,7 @@ fn tag_dynamic_import_binding(
   binding: BindingIdentifier,
   export_path: Vec<Atom>,
 ) {
-  let import_span = import_call.span(parser.ast.ast);
+  let import_span = import_call.span(parser.ast());
   parser.dynamic_import_references.add_import(import_span);
   let resolution = parser.resolve_binding(binding);
   // A binding already renamed by CompatibilityPlugin must keep using its
@@ -76,7 +75,7 @@ fn tag_dynamic_import_binding(
     .dynamic_import_references
     .get_import_mut_expect(&import_span);
   references.bindings.push((symbol, export_path.clone()));
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   parser.tag_variable_resolved(
     Atom::from(ast.get_utf8(binding.name(ast))),
     DYNAMIC_IMPORT_TAG,
@@ -109,7 +108,7 @@ fn track_destructuring_import_bindings(
   else {
     return;
   };
-  let import_span = import_call.span(parser.ast.ast);
+  let import_span = import_call.span(parser.ast());
   parser.dynamic_import_references.add_import(import_span);
   track_collected_import_bindings(parser, import_call, pattern, &properties, &mut Vec::new());
 }
@@ -121,17 +120,18 @@ fn track_collected_import_bindings(
   properties: &DestructuringAssignmentProperties,
   path: &mut Vec<Atom>,
 ) {
-  let import_span = import_call.span(parser.ast.ast);
-  let ast = parser.ast.ast;
+  let import_span = parser.span(import_call);
+  let pattern_props = pattern.properties(parser.ast());
   if properties.iter().next().is_none() && !path.is_empty() {
     parser
       .dynamic_import_references
       .get_import_mut_expect(&import_span)
       .add_reference(path.clone());
   }
-  for (property, key) in ast.nodes(pattern.properties(ast)).zip(properties.iter()) {
+  for (id, key) in pattern_props.iter().zip(properties.iter()) {
     path.push(key.id.clone());
-    let value = property.value(ast);
+    let ast = parser.ast();
+    let value = ast.get_node_in_sub_range(id).value(ast);
     match (ast.binding_pattern_data(value), &key.pattern) {
       (BindingPatternData::BindingIdentifier(binding), _) => {
         tag_dynamic_import_binding(parser, import_call, binding, path.clone());
@@ -152,7 +152,7 @@ fn track_collected_import_bindings(
 }
 
 fn is_unbound_promise_all(parser: &mut JavascriptParser, call: CallExpression) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let Some(member) = call.callee(ast).as_member_expression(ast) else {
     return false;
   };
@@ -172,7 +172,7 @@ fn track_dynamic_import_pattern(
   import_call: ImportExpression,
   pattern: BindingPattern,
 ) {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   if get_import_phase(parser, import_call.phase(ast)).is_source() {
     return;
   }
@@ -194,7 +194,7 @@ fn track_dynamic_imports_in_promise_all(
   parser: &mut JavascriptParser,
   declarator: VariableDeclarator,
 ) {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let Some(pattern) = declarator.id(ast).as_array_pattern(ast) else {
     return;
   };
@@ -210,6 +210,7 @@ fn track_dynamic_imports_in_promise_all(
   if !is_unbound_promise_all(parser, promise_all) {
     return;
   }
+  let ast = parser.ast();
   let arguments = promise_all.arguments(ast);
   if arguments.len() != 1 {
     return;
@@ -223,18 +224,21 @@ fn track_dynamic_imports_in_promise_all(
   else {
     return;
   };
+  let import_elements = imports.elements(ast);
+  let pattern_elements = pattern.elements(ast);
   if ast
-    .optional_nodes(imports.elements(ast))
+    .optional_nodes(import_elements)
     .any(|element| element.is_some_and(|argument| argument.is_spread_element(ast)))
   {
     return;
   }
 
-  for (pattern, import) in ast
-    .optional_nodes(pattern.elements(ast))
-    .zip(ast.optional_nodes(imports.elements(ast)))
-  {
-    let (Some(pattern), Some(import)) = (pattern, import) else {
+  for (pattern_id, import_id) in pattern_elements.iter().zip(import_elements.iter()) {
+    let ast = parser.ast();
+    let (Some(pattern), Some(import)) = (
+      ast.get_node_in_sub_range(pattern_id),
+      ast.get_node_in_sub_range(import_id),
+    ) else {
       continue;
     };
     let Some(import_call) = import
@@ -399,7 +403,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
     parser: &mut JavascriptParser<'p>,
     expr: Expr,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if let Some(import_expr) = expr.as_import_expression(ast) {
       return if get_import_phase(parser, import_expr.phase(ast)).is_source() {
         None
@@ -426,7 +430,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
     declarator: VariableDeclarator,
     declaration: VariableDeclaration,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if declaration.kind(ast) != VariableKind::Var {
       if let Some(init) = declarator.init(ast)
         && let Some(expr) = init.as_await_expression(ast)
@@ -506,8 +510,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       .expect_get_tag_info(parser.current_tag_info?);
     let data = ImportTagData::downcast(tag_info.data.clone()?);
     add_import_member_reference(parser, &data, members, members_optionals, true);
-    let ast = parser.ast.ast;
-    parser.walk_arguments(ast.nodes(expr.arguments(ast)));
+    let ast = parser.ast();
+    parser.walk_arguments(expr.arguments(ast));
     Some(true)
   }
 
@@ -525,7 +529,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       return Some(true);
     }
 
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let dyn_imported = node.source(ast);
     let import_call_span = node.span(ast);
     let dyn_imported_span = dyn_imported.span(ast);
@@ -567,7 +571,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       .or(dynamic_import_fetch_priority);
     let include = magic_comment_options.get_include();
     let exclude = magic_comment_options.get_exclude();
-    let phase = get_import_phase(parser, node.phase(parser.ast.ast));
+    let phase = get_import_phase(parser, node.phase(parser.ast()));
     if phase.is_defer() && !parser.compiler_options.experiments.defer_import {
       parser.add_error(rspack_error::error!("deferImport is still an experimental feature. To continue using it, please enable 'experiments.deferImport'.").into());
     }
@@ -599,9 +603,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
         parser
           .dynamic_import_references
           .get_import(&import_call_span),
-        import_then.and_then(|import_then| {
-          get_fulfilled_callback_namespace_obj(parser.ast.ast, import_then)
-        }),
+        import_then
+          .and_then(|import_then| get_fulfilled_callback_namespace_obj(parser.ast(), import_then)),
         referenced_in_members,
       )
     };
@@ -645,7 +648,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       parser.add_warning(error.into());
     }
 
-    let attributes = get_attributes_from_import_expr(parser.ast.ast, node);
+    let attributes = get_attributes_from_import_expr(parser.ast(), node);
     let param = parser.evaluate_expression(dyn_imported);
 
     let dep_locator = if param.is_string() {
@@ -696,7 +699,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
           attributes,
           phase,
           parser.in_try,
-          { get_swc_next_comments(parser.ast.comments, import_call_span) },
+          { get_swc_next_comments(&parser.comments(), import_call_span) },
         );
         if let Some(export) = exports {
           dep.set_referenced_specifiers(export);
@@ -806,17 +809,17 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
 
     if let Some(import_then) = import_then {
       if let Some(ns_obj) = referenced_fulfilled_ns_obj {
-        let ast = parser.ast.ast;
+        let ast = parser.ast();
         let arguments = import_then.arguments(ast);
         let fulfilled_callback = ast
           .first(arguments)
           .and_then(|argument| argument.as_expr(ast))
           .expect("fulfilled callback should be an expression");
         walk_import_then_fulfilled_callback(parser, node, fulfilled_callback, ns_obj);
-        parser.walk_arguments(ast.nodes(arguments).skip(1));
+        parser.walk_arguments_skip(arguments, 1);
       } else {
-        let ast = parser.ast.ast;
-        parser.walk_arguments(ast.nodes(import_then.arguments(ast)));
+        let ast = parser.ast();
+        parser.walk_arguments(import_then.arguments(ast));
       }
     }
 
@@ -994,20 +997,15 @@ fn walk_import_then_fulfilled_callback(
   fulfilled_callback: Expr,
   namespace_obj_arg: BindingPattern,
 ) {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let (params, function_id, is_function) = match ast.expr_data(fulfilled_callback) {
     ExprData::Function(function) => (function.params(ast), function.id(ast), true),
     ExprData::ArrowFunctionExpression(function) => (function.params(ast), None, false),
     _ => unreachable!(),
   };
-  let scope_params = formal_parameter_patterns(ast, params)
-    .map(PatRef::Borrowed)
-    // Add the function name to the scope for recursive calls.
-    .chain(
-      function_id
-        .map(BindingPattern::BindingIdentifier)
-        .map(PatRef::Owned),
-    );
+  let extra = function_id
+    .map(BindingPattern::BindingIdentifier)
+    .map(PatRef::Owned);
 
   let was_top_level_scope = parser.top_level_scope;
   parser.top_level_scope = if !matches!(was_top_level_scope, TopLevelScope::False) && !is_function {
@@ -1017,8 +1015,8 @@ fn walk_import_then_fulfilled_callback(
   };
 
   parser.in_semantic_scope(fulfilled_callback.node_id(), |parser| {
-    parser.in_function_scope(is_function, scope_params, |parser| {
-      let ast = parser.ast.ast;
+    parser.in_function_scope_params(is_function, params, extra, |parser| {
+      let ast = parser.ast();
       if let Some(ns_obj) = namespace_obj_arg.as_binding_identifier(ast) {
         tag_dynamic_import_referenced(parser, import_call, ns_obj);
       } else if let Some(ns_obj) = namespace_obj_arg.as_object_pattern(ast) {
@@ -1026,13 +1024,12 @@ fn walk_import_then_fulfilled_callback(
       } else {
         unreachable!()
       }
-      for (pattern, initializer) in formal_parameter_patterns_with_defaults(parser.ast.ast, params)
-      {
+      parser.for_each_formal_parameter(params, |parser, pattern, initializer| {
         if let Some(initializer) = initializer {
           parser.walk_expression(initializer);
         }
         parser.walk_pattern(pattern);
-      }
+      });
       parser.walk_function_expression_body(fulfilled_callback);
     });
   });
