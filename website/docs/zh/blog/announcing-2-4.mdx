@@ -325,6 +325,27 @@ export default {
 };
 ```
 
+#### Solid 2 支持 \{#solid-2}
+
+随着 Solid 2.0 发布，我们也发布了 [`@rsbuild/plugin-solid`](https://github.com/rstackjs/rsbuild-plugin-solid) 2.0 版本，默认使用 Solid 的 Rust 编译器，JSX 编译速度相比 Babel 实现提升了 **10–20 倍**。
+
+使用 Solid 2 的项目也不再需要配置 Babel 插件：
+
+```diff filename="rsbuild.config.ts"
+  import { defineConfig } from '@rsbuild/core';
+- import { pluginBabel } from '@rsbuild/plugin-babel';
+  import { pluginSolid } from '@rsbuild/plugin-solid';
+
+  export default defineConfig({
+    plugins: [
+-     pluginBabel({ include: /\.(?:jsx|tsx)$/ }),
+      pluginSolid(),
+    ],
+  });
+```
+
+我们还发布了独立的 [`solid-loader`](https://www.npmjs.com/package/solid-loader)，它是 `@rsbuild/plugin-solid` 的底层实现。如果你直接使用 Rspack 构建项目，也可以通过 `solid-loader` 接入 Solid 2。
+
 ### Rslib
 
 #### 自动生成包导出 \{#generate-exports}
