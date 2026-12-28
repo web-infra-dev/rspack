@@ -219,7 +219,8 @@ pub struct CachedPathImpl {
   meta: OnceLock<Option<CachedMetadata>>,
   canonicalized: OnceLock<Option<Utf8PathBuf>>,
   // Weak breaks the parent <-> node_modules Arc reference cycle while Cache owns the entry.
-  node_modules: OnceLock<Option<Weak<CachedPathImpl>>>,
+  node_modules: std::sync::OnceLock<Option<Weak<CachedPathImpl>>>,
+  node_modules_dep_path: std::sync::OnceLock<InternedPath>,
   package_json: OnceLock<Option<Arc<PackageJson>>>,
   /// Memoized `<self.path>/package.json` `InternedPath` for the
   /// `missing_dependencies` push that fires on every `package_json` cache-hit
@@ -244,7 +245,8 @@ impl CachedPathImpl {
       parent,
       meta: OnceLock::new(),
       canonicalized: OnceLock::new(),
-      node_modules: OnceLock::new(),
+      node_modules: std::sync::OnceLock::new(),
+      node_modules_dep_path: std::sync::OnceLock::new(),
       package_json: OnceLock::new(),
       package_json_dep_path: std::sync::OnceLock::new(),
     }
@@ -387,27 +389,14 @@ impl CachedPathImpl {
   }
 
   pub async fn cached_node_modules(&self, cache: &Cache, ctx: &mut Ctx) -> Option<CachedPath> {
-    let nm = if let Some(nm) = self.node_modules.get() {
-      nm
-    } else {
-      let mut initialized = false;
-      let mut resolved = None;
-      let nm = self
+    // The child path already serializes metadata reads, including concurrent misses.
+    let Some(nm) = self.node_modules.get() else {
+      let dir = self.module_directory("node_modules", cache, ctx).await;
+      let _ = self
         .node_modules
-        .get_or_init(|| async {
-          initialized = true;
-          let dir = self.module_directory("node_modules", cache, ctx).await;
-          let weak = dir.as_ref().map(|p| Arc::downgrade(&p.0));
-          resolved = dir;
-          weak
-        })
-        .await;
-      if initialized {
-        return resolved;
-      }
-      nm
+        .set(dir.as_ref().map(|p| Arc::downgrade(&p.0)));
+      return dir;
     };
-
     match nm {
       Some(weak) => match weak.upgrade() {
         Some(arc) => Some(CachedPath(arc)),
@@ -417,7 +406,10 @@ impl CachedPathImpl {
         // Replay ctx tracking from the cold path: module_directory -> is_dir calls
         // ctx.add_missing_dependency when node_modules doesn't exist on disk.
         if ctx.missing_dependencies.is_some() {
-          ctx.add_missing_dependency(self.path.join_child("node_modules"));
+          let path = self
+            .node_modules_dep_path
+            .get_or_init(|| self.path.join_child("node_modules").into());
+          ctx.add_missing_dependency(path);
         }
         None
       }
