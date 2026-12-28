@@ -393,37 +393,39 @@ impl CachedPathImpl {
   }
 
   pub async fn cached_node_modules(&self, cache: &Cache, ctx: &mut Ctx) -> Option<CachedPath> {
-    // The child path already serializes metadata reads, including concurrent misses.
-    let Some(nm) = self.node_modules.get() else {
-      let child = cache.value(&self.path.join_child("node_modules"));
-      let (entry, dir) = match child.meta(cache.fs.as_ref()).await {
-        Some(meta) if meta.is_dir => (
-          CachedNodeModules::Directory(Arc::downgrade(&child.0)),
-          Some(child),
-        ),
-        Some(_) => (CachedNodeModules::NotDirectory, None),
-        None => {
-          ctx.add_missing_dependency(child.as_ref());
-          (CachedNodeModules::Missing(Default::default()), None)
-        }
-      };
-      let _ = self.node_modules.set(entry);
-      return dir;
-    };
-    match nm {
-      CachedNodeModules::Directory(weak) => match weak.upgrade() {
+    match self.node_modules.get() {
+      Some(CachedNodeModules::Directory(weak)) => match weak.upgrade() {
         Some(arc) => Some(CachedPath(arc)),
         None => self.module_directory("node_modules", cache, ctx).await,
       },
-      CachedNodeModules::NotDirectory => None,
-      CachedNodeModules::Missing(dep_path) => {
+      Some(CachedNodeModules::Missing(dep_path)) => {
         if ctx.missing_dependencies.is_some() {
           let path = dep_path.get_or_init(|| self.path.join_child("node_modules").into());
           ctx.add_missing_dependency(path);
         }
         None
       }
+      Some(CachedNodeModules::NotDirectory) => None,
+      None => self.lookup_node_modules(cache, ctx).await,
     }
+  }
+
+  async fn lookup_node_modules(&self, cache: &Cache, ctx: &mut Ctx) -> Option<CachedPath> {
+    // The child path already serializes metadata reads, including concurrent misses.
+    let child = cache.value(&self.path.join_child("node_modules"));
+    let (entry, dir) = match child.meta(cache.fs.as_ref()).await {
+      Some(meta) if meta.is_dir => (
+        CachedNodeModules::Directory(Arc::downgrade(&child.0)),
+        Some(child),
+      ),
+      Some(_) => (CachedNodeModules::NotDirectory, None),
+      None => {
+        ctx.add_missing_dependency(child.as_ref());
+        (CachedNodeModules::Missing(Default::default()), None)
+      }
+    };
+    let _ = self.node_modules.set(entry);
+    dir
   }
 
   /// Find package.json of a path by traversing parent directories.
