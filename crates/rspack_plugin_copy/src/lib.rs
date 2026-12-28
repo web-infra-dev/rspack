@@ -23,7 +23,7 @@ use rspack_error::{Diagnostic, Error, Result, ToStringResultToRspackResultExt};
 use rspack_fs::FsResultToIoResultExt;
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_paths::{MAIN_SEPARATOR, Utf8Path, Utf8PathBuf, Utf8PathExt};
+use rspack_paths::{MAIN_SEPARATOR, Utf8Path, Utf8PathBuf, Utf8PathExt, is_separator};
 use rspack_util::{fx_hash::FxDashSet, sort::SortExt};
 
 mod pattern_cache;
@@ -225,8 +225,8 @@ impl CopyRspackPlugin {
       context.join(&from)
     };
 
-    let to = if let Some(to) = pattern.to.as_ref() {
-      let to = match to {
+    let (to, has_trailing_separator) = if let Some(to_option) = pattern.to.as_ref() {
+      let to = match to_option {
         ToOption::String(s) => s.to_owned(),
         ToOption::Fn(r) => {
           let result = r(ToFnCtx {
@@ -251,16 +251,23 @@ impl CopyRspackPlugin {
         }
       };
 
-      Utf8Path::new(&to).normalize().into_owned().into_string()
+      // Check before normalize() strips the separator. copy-webpack-plugin normalizes
+      // string targets to native separators but checks callback results as returned.
+      let has_trailing_separator = match to_option {
+        ToOption::String(_) => to.ends_with(is_separator),
+        ToOption::Fn(_) => to.ends_with(MAIN_SEPARATOR),
+      };
+      let to = Utf8Path::new(&to).normalize().into_owned().into_string();
+      (to, has_trailing_separator)
     } else {
-      String::new()
+      (String::new(), false)
     };
 
     let to_type = if let Some(to_type) = pattern.to_type.as_ref() {
       to_type.clone()
     } else if TEMPLATE_RE.is_match(&to) {
       ToType::Template
-    } else if Utf8Path::new(&to).extension().is_none() || to.ends_with(MAIN_SEPARATOR) {
+    } else if has_trailing_separator || Utf8Path::new(&to).extension().is_none() {
       ToType::Dir
     } else {
       ToType::File

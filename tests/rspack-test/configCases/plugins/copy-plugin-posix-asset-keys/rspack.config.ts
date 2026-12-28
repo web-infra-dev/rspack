@@ -8,6 +8,10 @@ export default defineConfig({
     new CopyRspackPlugin({
       patterns: [
         {
+          from: 'assets',
+          to: 'assets.v1/',
+        },
+        {
           from: 'assets/glob/*/*.txt',
           to: 'copied',
           toType: 'dir',

@@ -5,6 +5,9 @@ it("should emit copied assets with POSIX keys", () => {
 	const assetNames = __STATS__.assets.map(({ name }) => name);
 	expect(assetNames).toEqual(
 		expect.arrayContaining([
+			"assets.v1/glob/nested/one.txt",
+			"assets.v1/simple-template/simple.txt",
+			"assets.v1/template/deep/two.txt",
 			"copied/assets/glob/nested/one.txt",
 			"template/simple.txt",
 			"template/deep/two.txt"
