@@ -2,12 +2,30 @@ mod container;
 mod manifest;
 mod sharing;
 
+use std::borrow::Cow;
+
 use rspack_hash::{RspackHash, RspackHasher};
 
 pub(crate) fn push_identifier_component(key: &mut String, value: &str) {
   key.push_str(rspack_util::itoa::Buffer::new().format(value.len()));
   key.push(':');
   key.push_str(value);
+}
+
+pub(crate) fn contextify_request<'a>(context: &str, request: &'a str) -> Cow<'a, str> {
+  if context.is_empty() {
+    return Cow::Borrowed(request);
+  }
+  if request.contains('!') {
+    let contextified = rspack_core::contextify(context, request);
+    if contextified == request {
+      Cow::Borrowed(request)
+    } else {
+      Cow::Owned(contextified)
+    }
+  } else {
+    rspack_util::identifier::absolute_to_request(context, request)
+  }
 }
 
 #[rspack_cacheable::cacheable(hashable)]
@@ -69,6 +87,33 @@ impl ShareScope {
   }
 }
 
+pub(crate) fn push_shared_identity_key(
+  key: &mut String,
+  share_scope: &ShareScope,
+  share_key: &str,
+  layer: Option<&str>,
+) {
+  push_identifier_component(key, &share_scope.identifier_key());
+  match layer {
+    Some(layer) => {
+      key.push('l');
+      push_identifier_component(key, layer);
+    }
+    None => key.push('n'),
+  }
+  push_identifier_component(key, share_key);
+}
+
+pub(crate) fn shared_identity_key(
+  share_scope: &ShareScope,
+  share_key: &str,
+  layer: Option<&str>,
+) -> String {
+  let mut key = String::new();
+  push_shared_identity_key(&mut key, share_scope, share_key, layer);
+  key
+}
+
 /// Cloned to key independent provider, consumer, and export-usage maps with the same identity.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct SharedIdentity {
@@ -87,17 +132,7 @@ impl SharedIdentity {
   }
 
   pub(crate) fn identifier_key(&self) -> String {
-    let mut key = String::new();
-    push_identifier_component(&mut key, &self.share_scope.identifier_key());
-    match &self.layer {
-      Some(layer) => {
-        key.push('l');
-        push_identifier_component(&mut key, layer);
-      }
-      None => key.push('n'),
-    }
-    push_identifier_component(&mut key, &self.share_key);
-    key
+    shared_identity_key(&self.share_scope, &self.share_key, self.layer.as_deref())
   }
 }
 
@@ -160,10 +195,26 @@ pub use sharing::{
 
 mod utils {
   use rspack_core::{
-    ChunkUkey, Compilation, DependencyType, ModuleCodeTemplate, RuntimeCodeTemplate,
-    RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable, runtime_mode::RuntimeMode,
+    ChunkUkey, Compilation, DependencyType, ModuleCodeTemplate, ModuleGraph, ModuleIdentifier,
+    RuntimeCodeTemplate, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable, SourceType,
+    runtime_mode::RuntimeMode,
   };
   pub use rspack_util::json_stringify;
+
+  pub fn get_sorted_chunk_modules_by_source_type(
+    compilation: &Compilation,
+    chunk: &ChunkUkey,
+    source_type: SourceType,
+    module_graph: &ModuleGraph,
+  ) -> Vec<ModuleIdentifier> {
+    let mut modules = compilation
+      .build_chunk_graph_artifact
+      .chunk_graph
+      .get_chunk_modules_identifier_by_source_type(chunk, source_type, module_graph);
+    let context = compilation.options.context.as_str();
+    modules.sort_by_cached_key(|mid| module_graph.relative_module_identifier(mid, context));
+    modules
+  }
 
   #[inline]
   pub fn has_federation_runtime(compilation: &Compilation, chunk: &ChunkUkey) -> bool {

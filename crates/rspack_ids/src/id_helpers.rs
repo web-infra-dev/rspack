@@ -22,7 +22,7 @@ use rspack_error::{Result, error};
 use rspack_util::{
   comparators::{compare_ids, compare_numbers},
   concat_string,
-  identifier::{make_paths_relative, push_make_paths_relative},
+  identifier::make_paths_relative,
   number_hash::get_number_hash_combined,
 };
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -163,11 +163,11 @@ pub fn get_long_module_name(short_name: &str, module: &ModuleRef, context: &str)
 }
 
 pub fn push_full_module_name(module: &ModuleRef, context: &str, out: &mut String) {
-  push_make_paths_relative(context, &module.identifier(), out);
+  module.push_relative_identifier(context, out);
 }
 
 pub fn get_full_module_name(module: &ModuleRef, context: &str) -> String {
-  make_paths_relative(context, &module.identifier())
+  module.relative_identifier(context)
 }
 
 pub fn get_hash(s: impl Hash, length: usize) -> String {
@@ -507,7 +507,7 @@ pub fn get_full_chunk_name(
         (
           origin
             .module
-            .map(|module| make_paths_relative(context, module.as_str())),
+            .map(|module| module_graph.relative_module_identifier(&module, context)),
           origin.loc.as_ref().map(|location| match location {
             DependencyLocation::Real(location) => format!("real:{location}"),
             DependencyLocation::Synthetic(location) => format!("synthetic:{location}"),

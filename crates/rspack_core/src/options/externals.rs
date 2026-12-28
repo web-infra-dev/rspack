@@ -5,7 +5,7 @@ use rspack_error::Result;
 use rspack_regex::RspackRegex;
 use rustc_hash::FxHashMap as HashMap;
 
-use crate::{ResolveOptionsWithDependencyType, ResolverFactory};
+use crate::{Context, ResolveOptionsWithDependencyType, ResolverFactory};
 
 #[derive(Debug)]
 pub enum ExternalItemValue {
@@ -25,6 +25,7 @@ pub struct ContextInfo {
 pub struct ExternalItemFnCtx {
   pub request: String,
   pub context: String,
+  pub compiler_context: Context,
   pub dependency_type: String,
   pub context_info: ContextInfo,
   pub resolve_options_with_dependency_type: ResolveOptionsWithDependencyType,

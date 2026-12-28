@@ -9,7 +9,7 @@ import {
 import type { Logger } from '../logging/Logger';
 import type { Stats } from '../Stats';
 import { createHash } from '../util/createHash';
-import { absoluteToRequest } from '../util/identifier';
+import { absoluteToRequest, contextify } from '../util/identifier';
 import {
   CollectSharedEntryPlugin,
   type ShareRequestsMap,
@@ -228,6 +228,12 @@ const createArtifactIdentity = (
   buildSettings?: ReturnType<typeof getBuildSettings>,
 ) => {
   const hash = createHash('xxhash64');
+  // Keep absolute and relative requests distinct when both resolve to the
+  // same file, without hashing the checkout path.
+  const requestIdentity = (value: string) => {
+    const normalized = contextify(context, value, undefined);
+    return normalized === value ? value : { absolute: normalized };
+  };
   const resourceIdentity = relative(context, request.request).replaceAll(
     '\\',
     '/',
@@ -238,13 +244,13 @@ const createArtifactIdentity = (
   hash.update(
     Buffer.from(
       JSON.stringify([
-        request.configKey,
+        requestIdentity(request.configKey),
         request.shareKey,
         toShareScopes(request.shareScope),
         request.layer ?? null,
         request.issuerLayer ?? null,
-        request.configuredRequest,
-        request.fallbackImport,
+        requestIdentity(request.configuredRequest),
+        requestIdentity(request.fallbackImport),
         resourceIdentity,
         request.version,
       ]),
@@ -397,6 +403,7 @@ export class IndependentSharedPlugin {
         const builds = this.prepareFallbackBuilds(
           buildRequests,
           compiler.context,
+          compiler.root,
         );
         const logger = compiler.getInfrastructureLogger(this.name);
         logger.log('Start building shared fallback resources ...');
@@ -611,6 +618,7 @@ export class IndependentSharedPlugin {
   private prepareFallbackBuilds(
     buildRequests: SharedBuildRequest[],
     context: string,
+    associatedObjectForCache?: object,
   ) {
     const { outputDir } = this;
     const buildAssets: ShareFallback = {};
@@ -640,7 +648,13 @@ export class IndependentSharedPlugin {
         globalName,
         shareScope: request.shareScope,
         layer: request.layer,
-        import: request.fallbackImport,
+        import: request.fallbackImport
+          ? contextify(
+              context,
+              request.fallbackImport,
+              associatedObjectForCache,
+            )
+          : request.fallbackImport,
         resource: absoluteToRequest(context, request.request),
       });
       buildAssetRecords.push({ ...request, entry, globalName });
