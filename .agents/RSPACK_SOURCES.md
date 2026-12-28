@@ -286,10 +286,12 @@ Important implementation details:
   The output must match the serial writer byte for byte because RCH uses its byte offsets.
   Rope APIs expose borrowed JSON fragments. Hashing bare maps uses the SIMD writer.
   For lowercase hex hashes of at least eight bytes, RCH can scan unescaped fields and
-  raw JSON fragments directly. DevToolMapSource shares the rope traversal, maps offsets
-  in increasing order to serialized positions and caches the exact JSON size. Escapes
-  that can introduce hex digits require discarding partial matches and scanning the
-  serialized stream instead.
+  raw JSON fragments directly. Map paths use a shorter SIMD cutoff than code. Long
+  fields restart the prefix filter in overlapping windows so a single candidate
+  does not defeat filtering for the rest of the field. DevToolMapSource validates
+  each string before searching, maps increasing offsets to serialized positions
+  and caches the exact JSON size. A control escape followed by four hex digits
+  can create a match. Discard partial results and scan the serialized stream then.
   Persistent cache stores fields directly, including empty arrays. For external `noSources` maps,
   detach remaining metadata so it cannot keep removed source contents alive.
 - RCH uses the bounded streaming matcher for other devtool outputs, including edited

@@ -65,8 +65,8 @@ impl DevToolMapSource {
 
   /// Visit raw JSON and unescaped strings, caching the serialized size on success.
   /// Call the supplied offset mapper in nondecreasing byte order within each fragment.
-  /// Discard partial matches on None. Backspace, form feed and Unicode escapes
-  /// can introduce hex digits that are absent from the unescaped strings.
+  /// This is for lowercase hex patterns of at least eight bytes. Discard partial
+  /// matches on None, when an escape could introduce a new matching run.
   pub fn try_visit_json_fragments(
     &self,
     mut visit: impl FnMut(&str, &mut dyn FnMut(usize) -> usize),
@@ -83,16 +83,29 @@ impl DevToolMapSource {
           offset += s.len();
         }
         Fragment::String(s) => {
+          // Validate before searching. A special escape at the end of a
+          // large field must not force us to search the field twice.
+          let bytes = s.as_bytes();
+          let (prefix, extra) = count_escapes(bytes, &mut valid);
+          if !valid {
+            return;
+          }
           offset += 1; // opening quote
-          // Only count escapes between successive offsets, including the tail.
-          let mut last = 0;
-          let mut position = |i| {
-            offset += count_escapes(&s.as_bytes()[last..i], &mut valid);
-            last = i;
-            offset + i
-          };
-          visit(s, &mut position);
-          offset = position(s.len()) + 1; // closing quote
+          if extra == 0 {
+            visit(s, &mut |i| offset + i);
+          } else {
+            // No need to revisit the escape-free prefix, even for dense matches.
+            let mut last = prefix;
+            let mut escaped = 0;
+            visit(s, &mut |i| {
+              if i > last && escaped < extra {
+                escaped += count_escapes(&bytes[last..i], &mut valid).1;
+                last = i;
+              }
+              offset + i + escaped
+            });
+          }
+          offset += s.len() + extra + 1; // closing quote
         }
       }
     });
@@ -451,29 +464,78 @@ fn escape_mask(word: u64) -> u64 {
     & !LOW
 }
 
-fn count_escapes(bytes: &[u8], valid: &mut bool) -> usize {
+fn needs_escape_in_block(block: &[u8; 64]) -> bool {
+  block
+    .iter()
+    .fold(0u8, |mask, &b| mask | u8::from(needs_escape(b)))
+    != 0
+}
+
+// Return the length of the leading escape-free blocks and the total number
+// of extra JSON bytes. Only matches after that prefix need a second count.
+fn count_escapes(bytes: &[u8], valid: &mut bool) -> (usize, usize) {
   // Count at most 64 bytes at a time so both reductions can vectorize.
   #[expect(
     clippy::needless_bitwise_bool,
     reason = "Keep comparisons eager for vectorization"
   )]
-  fn count(block: &[u8], valid: &mut bool) -> usize {
+  fn count(block: &[u8]) -> (usize, bool) {
     let mut total = 0u8;
     let mut special = false;
     for &b in block {
       total += u8::from(needs_escape(b));
       special |= (b < 32) & (b != b'\t') & (b != b'\n') & (b != b'\r');
     }
-    *valid &= !special;
-    usize::from(total)
+    (usize::from(total), special)
   }
 
   let (blocks, tail) = bytes.as_chunks::<64>();
-  let full = blocks
-    .iter()
-    .map(|block| count(block, valid))
-    .sum::<usize>();
-  full + count(tail, valid)
+  let mut prefix = blocks.len() * 64;
+  let mut extra = 0;
+  for (i, block) in blocks.iter().enumerate() {
+    if !needs_escape_in_block(block) {
+      continue;
+    }
+    prefix = prefix.min(i * 64);
+    let (n, special) = count(block);
+    extra += n;
+    if special {
+      extra += control_expansion(&bytes[i * 64..], valid);
+      if !*valid {
+        return (0, 0);
+      }
+    }
+  }
+  let (n, special) = count(tail);
+  if special {
+    extra += control_expansion(tail, valid);
+  }
+  (prefix, extra + n)
+}
+
+// A JSON escape ends in at most four hex digits. Only a following run of
+// at least four more could create a new eight-digit match. Look past the
+// block boundary, but charge the expansion only to this block.
+#[cold]
+fn control_expansion(bytes: &[u8], valid: &mut bool) -> usize {
+  let mut extra = 0;
+  for (i, &b) in bytes.iter().take(64).enumerate() {
+    if b >= 32 || matches!(b, b'\t' | b'\n' | b'\r') {
+      continue;
+    }
+    if bytes
+      .get(i + 1..i + 5)
+      .is_some_and(|next| next.iter().all(u8::is_ascii_hexdigit))
+    {
+      *valid = false;
+      break;
+    }
+    // Backspace and form feed use two bytes, other controls use six.
+    if !matches!(b, 8 | 12) {
+      extra += 4;
+    }
+  }
+  extra
 }
 
 // Keep the escape loop out of the per-fragment visitor so the raw path stays small.
@@ -504,10 +566,7 @@ fn quoted_json<'a>(value: &'a str, on_chunk: &mut dyn FnMut(&'a str)) {
     // A fixed-width reduction vectorizes. Most mappings and long spans of code
     // have no escapes; leave these spans borrowed, even across block boundaries.
     if let Ok(block) = <&[u8; 64]>::try_from(chunk)
-      && block
-        .iter()
-        .fold(0u8, |mask, &b| mask | u8::from(needs_escape(b)))
-        == 0
+      && !needs_escape_in_block(block)
     {
       continue;
     }

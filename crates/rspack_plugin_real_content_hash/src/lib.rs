@@ -388,7 +388,10 @@ impl<'a> AssetData<'a> {
         stream.finish();
         matches
       };
-      matches.iter().copied().for_each(record_hash);
+      // Keep every edit range, but repeated references need only one set lookup.
+      for run in matches.chunk_by(|a, b| a.pattern() == b.pattern()) {
+        record_hash(run[0]);
+      }
       return Self {
         own_hashes,
         referenced_hashes,

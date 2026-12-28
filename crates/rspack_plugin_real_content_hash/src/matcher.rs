@@ -23,7 +23,7 @@ pub(super) struct HashMatcher<'a> {
   engine: Box<Engine>,
   max_len: usize,
   hex_prefix_len: Option<usize>,
-  long_hex_patterns: bool,
+  map_min_len: Option<usize>,
   pub(super) has_empty_pattern: bool,
 }
 
@@ -43,7 +43,7 @@ impl<'a> HashMatcher<'a> {
         .iter()
         .all(|p| p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     let hex_prefix_len = (trie.prefilter().is_none() && hex_patterns).then_some(min_len);
-    let long_hex_patterns = min_len >= 8 && hex_patterns;
+    let map_min_len = (min_len >= 8 && hex_patterns).then_some(min_len);
     // Keep the original trie if the compact representation exceeds its size limit.
     let bytes: usize = patterns.iter().map(|p| p.len()).sum();
     let engine = if bytes <= DFA_PATTERN_BYTES_CAP
@@ -58,7 +58,7 @@ impl<'a> HashMatcher<'a> {
     Self {
       engine: Box::new(engine),
       hex_prefix_len,
-      long_hex_patterns,
+      map_min_len,
       has_empty_pattern,
       max_len,
       patterns,
@@ -72,21 +72,65 @@ impl<'a> HashMatcher<'a> {
   // A run of eight lowercase hex bytes cannot cross a JSON delimiter or
   // occur in a source map key. Numeric ignoreList entries are visited as-is.
   pub(super) fn scan_map(&self, map: &DevToolMapSource) -> Option<Vec<Match>> {
-    if !self.long_hex_patterns {
-      return None;
-    }
+    let min_len = self.map_min_len?;
     let mut matches = Vec::new();
     map.try_visit_json_fragments(|s, position| {
-      if s.len() >= 8 {
-        self.scan_content(s, |m| {
-          matches.push(Match::new(
-            m.pattern(),
-            position(m.start())..position(m.end()),
-          ));
+      if s.len() >= min_len {
+        self.scan_map_field(s.as_bytes(), |m| {
+          // Hex digits never expand during JSON serialization.
+          let start = position(m.start());
+          matches.push(Match::new(m.pattern(), start..start + m.len()));
         });
       }
     })?;
     Some(matches)
+  }
+
+  fn scan_map_field(&self, bytes: &[u8], mut on_match: impl FnMut(Match)) {
+    const WINDOW: usize = 16 * 1024;
+    if self.hex_prefix_len.is_none() {
+      return self.search(Input::new(bytes), usize::MAX, on_match);
+    }
+
+    // Restart the prefix filter after a candidate instead of sending the
+    // entire remaining sourcesContent entry through the automaton.
+    let window = WINDOW.max(self.max_len.saturating_mul(2));
+    let mut start = 0;
+    while start < bytes.len() {
+      start += hex_prefix::skip_map(&bytes[start..]);
+      if start == bytes.len() {
+        break;
+      }
+      let end = start.saturating_add(window).min(bytes.len());
+      let input = Input::new(bytes).span(start..end);
+      if end == bytes.len() {
+        return self.search(input, usize::MAX, on_match);
+      }
+      // Defer starts in the overlap so the longest match is visible. Never
+      // search inside a match already emitted by this window.
+      let limit = end - self.max_len;
+      start = limit;
+      self.search(input, limit, |m| {
+        start = start.max(m.end());
+        on_match(m);
+      });
+    }
+  }
+
+  fn search(&self, input: Input<'_>, limit: usize, on_match: impl FnMut(Match)) {
+    fn scan(m: &impl Automaton, input: Input<'_>, limit: usize, on_match: impl FnMut(Match)) {
+      m.try_find_iter(input)
+        .expect("unanchored search is supported")
+        .take_while(|m| m.start() < limit)
+        .for_each(on_match);
+    }
+
+    // Dispatch once per input so the inner search loop uses a concrete automaton.
+    match self.engine.as_ref() {
+      Engine::Dfa(m) => scan(m, input, limit, on_match),
+      Engine::Compact(m) => scan(m, input, limit, on_match),
+      Engine::Sparse(m) => scan(m, input, limit, on_match),
+    }
   }
 
   pub(super) fn scan_content(&self, text: &str, on_match: impl FnMut(Match)) {
@@ -114,13 +158,6 @@ impl MatchFinder for HashMatcher<'_> {
   }
 
   fn for_each_match(&self, input: Input<'_>, limit: usize, on_match: impl FnMut(Match)) {
-    fn scan(m: &impl Automaton, input: Input<'_>, limit: usize, on_match: impl FnMut(Match)) {
-      m.try_find_iter(input)
-        .expect("unanchored search is supported")
-        .take_while(|m| m.start() < limit)
-        .for_each(on_match);
-    }
-
     let input = if let Some(len) = self.hex_prefix_len {
       let start = input.start();
       let end = input.end();
@@ -129,11 +166,6 @@ impl MatchFinder for HashMatcher<'_> {
     } else {
       input
     };
-    // Dispatch once per input so the inner search loop uses a concrete automaton.
-    match self.engine.as_ref() {
-      Engine::Dfa(m) => scan(m, input, limit, on_match),
-      Engine::Compact(m) => scan(m, input, limit, on_match),
-      Engine::Sparse(m) => scan(m, input, limit, on_match),
-    }
+    self.search(input, limit, on_match);
   }
 }

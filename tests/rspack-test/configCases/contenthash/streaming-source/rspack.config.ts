@@ -11,8 +11,19 @@ const original =
   '"😀\\' +
   String.fromCharCode(...Array.from({ length: 32 }, (_, i) => i)) +
   oldHash;
-// Simple escapes shift both hash offsets in the serialized source map.
-const quoted = '😀"\\\n'.repeat(16) + oldHash + '\r\t' + oldHash;
+// Start the first search window at byte zero. The second hash straddles
+// its 16 KiB boundary. The control at byte 63 expands without creating a hash.
+const quoted =
+  oldHash +
+  'x'.repeat(55) +
+  '\u0003' +
+  'x'.repeat(16 * 1024 - 64 - 4) +
+  oldHash +
+  '😀"\\\n'.repeat(16) +
+  oldHash +
+  '\r\t' +
+  oldHash;
+const tail = 'x'.repeat(25) + oldHash;
 const binary = Buffer.concat([Buffer.from([0xff, 0]), Buffer.from(oldHash)]);
 
 function digest(compiler: Compiler, value: string | Buffer) {
@@ -34,7 +45,10 @@ class TestPlugin {
     // Cross the 256 KiB threshold. Each 6-byte group in the second entry
     // escapes to 16 bytes, filling the worker's 2x buffer before the hash.
     const sourcesContent = this.overrideHash
-      ? ['x'.repeat(128 * 1024), '\u0000\u0000😀'.repeat(24 * 1024) + original]
+      ? [
+          'x'.repeat(128 * 1024 - 1) + '\u0000abcd',
+          '\u0000\u0000😀'.repeat(24 * 1024) + original,
+        ]
       : [original];
     compiler.hooks.thisCompilation.tap('Test', (compilation) => {
       const { RawSource, SourceMapSource } = compiler.webpack.sources;
@@ -43,6 +57,8 @@ class TestPlugin {
         rspack.optimize.RealContentHashPlugin.getCompilationHooks(
           compilation,
         ).updateHash.tap('Test', (assets, hash) => {
+          // This match exists only in the serialized JSON (\u0000abcd).
+          if (hash === '0000abcd') return '0001abcd';
           if (hash !== oldHash) return;
           hookCalls++;
           expect(assets).toHaveLength(1);
@@ -87,11 +103,18 @@ class TestPlugin {
               sourcesContent,
             }),
           );
+          // Exercise the hex prefix filter with a multi-pattern dictionary.
+          const hashes = [...'0123456789abcdef'].map((c) => c.repeat(8));
+          if (this.overrideHash) hashes.push('0000abcd');
+          compilation.emitAsset('hashes.txt', new RawSource(''), {
+            contenthash: hashes,
+          });
           compilation.emitAsset(
             'quoted.js',
             new SourceMapSource('0;', 'quoted.js', {
               ...sourceMap,
-              sourcesContent: [quoted],
+              sources: ['quoted.js', 'tail.js'],
+              sourcesContent: [quoted, tail],
             }),
           );
           compilation.emitAsset('binary.deadbeef.bin', new RawSource(binary), {
@@ -131,13 +154,16 @@ class TestPlugin {
             expect(size).toBe(bytes.length);
             expect(JSON.parse(bytes.toString()).sourcesContent).toEqual([
               quoted.replaceAll(oldHash, hash),
+              tail.replace(oldHash, hash),
             ]);
             const map = compilation
               .getAssets()
               .find((asset) => asset.name.startsWith('escaped.js.'));
             expect(map!.source.buffer().toString()).toContain(
               JSON.stringify(
-                sourcesContent.map((s) => s.replace(oldHash, hash)),
+                sourcesContent.map((s) =>
+                  s.replace(oldHash, hash).replace('\u0000abcd', '\u0001abcd'),
+                ),
               ),
             );
           }
