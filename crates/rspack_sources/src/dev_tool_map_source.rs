@@ -431,6 +431,10 @@ fn write_sources_content(out: &mut Vec<u8>, data: &Arc<MapData>, bytes: usize) {
   out.push(b']');
 }
 
+#[expect(
+  clippy::needless_bitwise_bool,
+  reason = "Keep comparisons eager for vectorization"
+)]
 fn needs_escape(b: u8) -> bool {
   (b < 32) | (b == b'"') | (b == b'\\')
 }
@@ -449,6 +453,10 @@ fn escape_mask(word: u64) -> u64 {
 
 fn count_escapes(bytes: &[u8], valid: &mut bool) -> usize {
   // Count at most 64 bytes at a time so both reductions can vectorize.
+  #[expect(
+    clippy::needless_bitwise_bool,
+    reason = "Keep comparisons eager for vectorization"
+  )]
   fn count(block: &[u8], valid: &mut bool) -> usize {
     let mut total = 0u8;
     let mut special = false;
