@@ -1,9 +1,12 @@
+mod context_removal;
+
 use std::{
   collections::HashSet,
   fs,
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use context_removal::assert_context_removal;
 use notify::{
   Event, EventKind,
   event::{CreateKind, RemoveKind},
@@ -85,11 +88,14 @@ async fn directory_watched_as_an_entry_and_through_its_parent_reports_removal_on
     Event::new(EventKind::Create(CreateKind::File)).add_path(marker.as_std_path().to_path_buf()),
   );
 
-  let removal = tokio::time::timeout(Duration::from_secs(2), analyzer.next_event_batch())
-    .await
-    .expect("receive directory removal");
-  assert_eq!(removal.raw, vec![(intern(&config), FsEventKind::Remove)]);
-  assert_eq!(removal.context_removal, Some(intern(&config)));
+  assert_context_removal(
+    &mut analyzer,
+    &intern(&config),
+    &[&intern(&src)],
+    true,
+    Duration::from_secs(2),
+  )
+  .await;
 
   let next = tokio::time::timeout(Duration::from_secs(2), analyzer.next_event_batch())
     .await
@@ -542,9 +548,12 @@ async fn stale_metadata_before_directory_removal_does_not_report_a_change() {
     analyzer.on_native_event(Event::new(kind).add_path(child.as_std_path().to_path_buf()));
   }
 
-  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
-    .await
-    .expect("receive directory removal");
-  assert_eq!(batch.raw, vec![(intern(&child), FsEventKind::Remove)]);
-  assert_eq!(batch.context_removal, Some(intern(&child)));
+  assert_context_removal(
+    &mut analyzer,
+    &intern(&child),
+    &[&intern(&parent)],
+    true,
+    Duration::from_secs(5),
+  )
+  .await;
 }
