@@ -531,7 +531,7 @@ impl ESMExportImportedSpecifierDependency {
             "/* empty/unused ESM star reexport */\n".to_string(),
             InitFragmentStage::StageESMExports,
             1,
-            InitFragmentKey::ESMEmptyReexport(import_var),
+            InitFragmentKey::ESMEmptyReexport(import_var.to_string()),
             None,
           )
           .boxed(),
@@ -542,7 +542,7 @@ impl ESMExportImportedSpecifierDependency {
           to_normal_comment("unused reexport *"),
           InitFragmentStage::StageESMExports,
           1,
-          InitFragmentKey::ESMUnusedReexport(import_var),
+          InitFragmentKey::ESMUnusedReexport(import_var.to_string()),
           None,
         )
         .boxed(),
@@ -800,7 +800,7 @@ impl ESMExportImportedSpecifierDependency {
               InitFragmentStage::StageESMImports
             },
             self.source_order,
-            InitFragmentKey::ESMDynamicReexport(import_var),
+            InitFragmentKey::ESMDynamicReexport(import_var.to_string()),
             None,
           )
           .boxed(),

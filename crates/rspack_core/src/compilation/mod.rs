@@ -44,7 +44,7 @@ use rspack_cacheable::{
   cacheable,
   with::{AsOption, AsPreset, AsVec},
 };
-use rspack_collections::{Identifier, IdentifierDashMap, IdentifierMap, IdentifierSet};
+use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnostic, Result, Severity, ToStringResultToRspackResultExt};
 use rspack_fs::{ReadableFileSystem, WritableFileSystem};
 use rspack_hash::{RspackHashDigest, RspackHasher};
@@ -53,7 +53,11 @@ use rspack_paths::{InternedPath, InternedPathIndexSet, InternedPathSet};
 use rspack_sources::BoxSource;
 use rspack_tasks::CompilerContext;
 use rspack_util::{
-  concat_string, fx_hash::FxIndexMap, itoa, sort::SortExt, tracing_preset::TRACING_BENCH_TARGET,
+  concat_string,
+  fx_hash::{FxDashMap, FxIndexMap},
+  itoa,
+  sort::SortExt,
+  tracing_preset::TRACING_BENCH_TARGET,
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet, FxHasher};
 use smol_str::SmolStr;
@@ -82,7 +86,7 @@ use crate::{
   ImportVarMap, ImportedByDeferModulesArtifact, LoaderBuildDependenciesCache, ModuleFactory,
   ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleStaticCache,
   PathData, ProcessRuntimeRequirementsCacheArtifact, ReferencedExport, ResolverFactory,
-  RuntimeGlobals, RuntimeKeyMap, RuntimeMode, RuntimeModule, RuntimeProxyMetadataArtifact,
+  RuntimeGlobals, RuntimeKey, RuntimeMode, RuntimeModule, RuntimeProxyMetadataArtifact,
   RuntimeSpec, RuntimeSpecMap, RuntimeTemplate, SharedPluginDriver, SideEffectsOptimizeArtifact,
   SideEffectsStateArtifact, SourceType, StealCell, ValueCacheVersions,
   cache::{CacheFacade, CompilerCache, LoaderCache, namespace},
@@ -300,7 +304,7 @@ pub struct Compilation {
 
   pub value_cache_versions: ValueCacheVersions,
 
-  import_var_map: IdentifierDashMap<RuntimeKeyMap<ImportVarMap>>,
+  import_var_map: FxDashMap<(ModuleIdentifier, RuntimeKey), ImportVarMap>,
 
   // TODO move to MakeArtifact
   pub module_executor: Option<ModuleExecutor>,
@@ -439,7 +443,7 @@ impl Compilation {
 
       value_cache_versions: ValueCacheVersions::default(),
 
-      import_var_map: IdentifierDashMap::default(),
+      import_var_map: FxDashMap::default(),
 
       module_executor,
       in_finish_make: AtomicBool::new(false),
@@ -627,11 +631,12 @@ impl Compilation {
     user_request: &str,
     phase: ImportPhase,
     runtime: Option<&RuntimeSpec>,
-  ) -> String {
-    let mut runtime_map = self.import_var_map.entry(module).or_default();
-    let import_var_map_of_module = runtime_map
-      .entry(runtime.map_or_default(|r| get_runtime_key(r).clone()))
-      .or_default();
+  ) -> Arc<str> {
+    let key = (
+      module,
+      runtime.map_or_default(|r| get_runtime_key(r).clone()),
+    );
+    let mut import_var_map_of_module = self.import_var_map.entry(key).or_default();
     let len = import_var_map_of_module.len();
     let is_deferred = phase.is_defer()
       && !target_module
@@ -642,13 +647,22 @@ impl Compilation {
       hash_map::Entry::Occupied(occ) => occ.get().clone(),
       hash_map::Entry::Vacant(vac) => {
         let mut b = itoa::Buffer::new();
-        let import_var = concat_string!(
-          to_identifier(user_request),
-          "__rspack_",
-          if phase.is_defer() { "DEFERRED_" } else { "" },
-          "import_",
-          b.format(len)
-        );
+        let name = to_identifier(user_request);
+        let suffix = if phase.is_defer() {
+          "__rspack_DEFERRED_import_"
+        } else {
+          "__rspack_import_"
+        };
+        let index = b.format(len);
+        let mut buf = arrayvec::ArrayString::<128>::new();
+        let import_var: Arc<str> = if name.len() + suffix.len() + index.len() <= buf.capacity() {
+          buf.push_str(&name);
+          buf.push_str(suffix);
+          buf.push_str(index);
+          Arc::from(buf.as_str())
+        } else {
+          concat_string!(name, suffix, index).into()
+        };
         vac.insert(import_var.clone());
         import_var
       }
