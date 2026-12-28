@@ -129,7 +129,12 @@ fn track_collected_import_bindings(
       .get_import_mut_expect(&import_span)
       .add_reference(path.clone());
   }
-  for (property, key) in ast.nodes(pattern.properties(ast)).zip(properties.iter()) {
+  let mut keys = properties.iter().peekable();
+  for property in ast.nodes(pattern.properties(ast)) {
+    let range = DependencyRange::from(property.key(ast).span(ast));
+    let Some(key) = keys.next_if(|key| key.range == range) else {
+      continue;
+    };
     path.push(key.id.clone());
     let value = property.value(ast);
     match (ast.binding_pattern_data(value), &key.pattern) {
@@ -453,11 +458,19 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
       .expect_get_tag_info(parser.current_tag_info?);
     let data = ImportTagData::downcast(tag_info.data.clone()?);
     if let Some(keys) = parser.destructuring_assignment_properties.get(&span) {
-      for ids in collect_destructuring_references(keys) {
+      let references = collect_destructuring_references(keys);
+      if references.is_empty() && !data.export_path.is_empty() {
         parser
           .dynamic_import_references
           .get_import_mut_expect(&data.import_span)
-          .add_reference(data.export_path.iter().cloned().chain(ids).collect());
+          .add_reference(data.export_path);
+      } else {
+        for ids in references {
+          parser
+            .dynamic_import_references
+            .get_import_mut_expect(&data.import_span)
+            .add_reference(data.export_path.iter().cloned().chain(ids).collect());
+        }
       }
     } else {
       parser

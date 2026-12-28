@@ -1,3 +1,5 @@
+export const keep = "correct";
+
 export const simple = { "\uD800": "high" };
 
 export const table = {

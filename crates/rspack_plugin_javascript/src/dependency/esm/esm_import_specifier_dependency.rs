@@ -259,6 +259,13 @@ impl ESMImportSpecifierDependency {
             .with_ns_access(self.ns_access),
         );
       });
+      if refs.is_empty() && !prefix.is_empty() {
+        refs.push(
+          ReferencedExport::from(prefix)
+            .with_can_inline(false)
+            .with_ns_access(self.ns_access),
+        );
+      }
       refs
     } else if let Some(v) = ids {
       // A namespace write must retain the property used by the generated access.

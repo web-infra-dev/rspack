@@ -129,18 +129,14 @@ fn member_property_key_data_to_atom(ast: &Ast<'_>, key: PropertyKeyData) -> Opti
 fn member_property_key_data_can_be_atom(ast: &Ast<'_>, key: PropertyKeyData) -> bool {
   match key {
     PropertyKeyData::Expr(expr) => match ast.expr_data(expr) {
-      ExprData::StringLiteral(node) => ast.get_wtf8(node.value(ast)).as_str().is_some(),
-      ExprData::BooleanLiteral(_)
+      ExprData::StringLiteral(_)
+      | ExprData::BooleanLiteral(_)
       | ExprData::NullLiteral(_)
       | ExprData::NumericLiteral(_)
       | ExprData::BigIntLiteral(_)
       | ExprData::RegExpLiteral(_) => true,
       ExprData::TemplateLiteral(template) => {
-        template.expressions(ast).is_empty()
-          && template.quasis(ast).len() == 1
-          && ast.first(template.quasis(ast)).is_some_and(|quasi| {
-            quasi.is_cooked_undefined(ast) || ast.get_wtf8(quasi.cooked(ast)).as_str().is_some()
-          })
+        template.expressions(ast).is_empty() && template.quasis(ast).len() == 1
       }
       _ => false,
     },
@@ -191,11 +187,12 @@ struct RawMember {
 }
 
 impl RawMember {
-  fn atom(&self, ast: &Ast<'_>) -> Atom {
+  fn try_atom(&self, ast: &Ast<'_>) -> Option<Atom> {
     match ast.property_key_data(self.node.property(ast)) {
-      PropertyKeyData::IdentifierName(identifier) => Atom::from(ast.get_utf8(identifier.name(ast))),
-      property => member_property_key_data_to_atom(ast, property)
-        .expect("validated computed member property should convert to an atom"),
+      PropertyKeyData::IdentifierName(identifier) => {
+        Some(Atom::from(ast.get_utf8(identifier.name(ast))))
+      }
+      property => member_property_key_data_to_atom(ast, property),
     }
   }
 }
@@ -206,19 +203,21 @@ struct RawExtractedMemberExpressionChainData {
 }
 
 /// Preserve extraction order (outermost first) for consumers that reverse it.
-fn materialize_members(
+/// Returns `None` if any computed member property cannot be represented as a
+/// UTF-8 `Atom` (for example, a string literal containing a lone surrogate).
+fn try_materialize_members(
   ast: &Ast<'_>,
   members: &[RawMember],
-) -> (AtomMembers, OptionalMembers, MemberRanges) {
+) -> Option<(AtomMembers, OptionalMembers, MemberRanges)> {
   let mut atoms = AtomMembers::with_capacity(members.len());
   let mut optionals = OptionalMembers::with_capacity(members.len());
   let mut ranges = MemberRanges::with_capacity(members.len());
   for member in members {
-    atoms.push(member.atom(ast));
+    atoms.push(member.try_atom(ast)?);
     optionals.push(member.optional);
     ranges.push(member.node.object(ast).span(ast));
   }
-  (atoms, optionals, ranges)
+  Some((atoms, optionals, ranges))
 }
 
 #[derive(Debug)]
@@ -463,6 +462,7 @@ impl DestructuringAssignmentProperties {
 #[derive(Debug, Default)]
 pub struct DestructuringAssignmentPropertiesMap {
   inner: FxHashMap<Span, DestructuringAssignmentProperties>,
+  lone_surrogates: FxHashMap<Span, FxIndexSet<String>>,
 }
 
 impl DestructuringAssignmentPropertiesMap {
@@ -470,8 +470,21 @@ impl DestructuringAssignmentPropertiesMap {
     self.inner.entry(span).or_default().extend(props)
   }
 
+  pub fn add_lone_surrogates(&mut self, span: Span, keys: Vec<String>) {
+    self.lone_surrogates.entry(span).or_default().extend(keys);
+  }
+
+  pub fn remove(&mut self, span: &Span) {
+    self.inner.remove(span);
+    self.lone_surrogates.remove(span);
+  }
+
   pub fn get(&self, span: &Span) -> Option<&DestructuringAssignmentProperties> {
     self.inner.get(span)
+  }
+
+  pub fn get_lone_surrogates(&self, span: &Span) -> Option<&FxIndexSet<String>> {
+    self.lone_surrogates.get(span)
   }
 }
 
@@ -1360,10 +1373,10 @@ impl<'parser> JavascriptParser<'parser> {
         let root_members = root_members
           .iter()
           .rev()
-          .map(|member| member.atom(ast))
-          .collect();
+          .map(|member| member.try_atom(ast))
+          .collect::<Option<AtomMembers>>()?;
         let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, &members);
+          try_materialize_members(ast, &members)?;
         members.reverse();
         members_optionals.reverse();
         member_ranges.reverse();
@@ -1391,7 +1404,7 @@ impl<'parser> JavascriptParser<'parser> {
         } = self.get_name_info_from_root(object)?;
 
         let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, &members);
+          try_materialize_members(ast, &members)?;
         let name = object_and_members_to_name(resolved_root, &members);
         members.reverse();
         members_optionals.reverse();
@@ -1435,9 +1448,23 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   pub fn extract_member_expression_chain(&self, expr: Expr) -> ExtractedMemberExpressionChainData {
-    let RawExtractedMemberExpressionChainData { object, members } =
-      self.extract_member_expression_chain_raw(expr);
-    let (members, members_optionals, member_ranges) = materialize_members(self.ast.ast, &members);
+    let ast = self.ast.ast;
+    let RawExtractedMemberExpressionChainData {
+      mut object,
+      members: raw_members,
+    } = self.extract_member_expression_chain_raw(expr);
+    let mut members = AtomMembers::with_capacity(raw_members.len());
+    let mut members_optionals = OptionalMembers::with_capacity(raw_members.len());
+    let mut member_ranges = MemberRanges::with_capacity(raw_members.len());
+    for member in &raw_members {
+      let Some(atom) = member.try_atom(ast) else {
+        object = Expr::MemberExpression(member.node);
+        break;
+      };
+      members.push(atom);
+      members_optionals.push(member.optional);
+      member_ranges.push(member.node.object(ast).span(ast));
+    }
     ExtractedMemberExpressionChainData {
       object,
       members,
@@ -1672,13 +1699,26 @@ impl<'parser> JavascriptParser<'parser> {
       can_collect.then_some(expr)
     };
     let destructuring_span = destructuring.map(|destructuring| destructuring.span(ast));
-    if let Some(destructuring_span) = destructuring_span
-      && let Some(keys) =
-        self.collect_destructuring_assignment_properties_from_object_pattern(pattern)
-    {
-      self
-        .destructuring_assignment_properties
-        .add(destructuring_span, keys);
+    if let Some(destructuring_span) = destructuring_span {
+      let mut lone_surrogates = Vec::new();
+      if let Some(keys) = self.collect_destructuring_assignment_properties_from_object_pattern_impl(
+        pattern,
+        Some(&mut lone_surrogates),
+      ) {
+        self
+          .destructuring_assignment_properties
+          .add(destructuring_span, keys);
+        if !lone_surrogates.is_empty() {
+          self
+            .destructuring_assignment_properties
+            .add_lone_surrogates(destructuring_span, lone_surrogates);
+        }
+      } else {
+        self
+          .destructuring_assignment_properties
+          .remove(&destructuring_span);
+        return None;
+      }
     }
     destructuring
   }

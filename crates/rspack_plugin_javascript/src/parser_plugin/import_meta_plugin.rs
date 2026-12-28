@@ -444,6 +444,17 @@ fn get_rspack_rsc_importer(parser: &JavascriptParser) -> String {
   )
 }
 
+fn is_lone_surrogate_template_literal(ast: &swc_next_ecma_ast::Ast<'_>, expr: Expr) -> bool {
+  let Some(template) = expr.as_template_literal(ast) else {
+    return false;
+  };
+  template.expressions(ast).is_empty()
+    && template.quasis(ast).len() == 1
+    && ast.first(template.quasis(ast)).is_some_and(|quasi| {
+      !quasi.is_cooked_undefined(ast) && ast.get_wtf8(quasi.cooked(ast)).as_str().is_none()
+    })
+}
+
 fn is_rsc_layer(parser: &JavascriptParser) -> bool {
   parser
     .get_module_layer()
@@ -498,10 +509,18 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
         PropertyKeyValue::IdentifierName(identifier) => {
           !Self::preserve_property(import_meta, Some(ast.get_utf8(identifier.name(ast))))
         }
-        PropertyKeyValue::StringLiteral(string) if member_expr.computed(ast) => ast
-          .get_wtf8(string.value(ast))
-          .as_str()
-          .is_some_and(|property| !Self::preserve_property(import_meta, Some(property))),
+        PropertyKeyValue::StringLiteral(string) if member_expr.computed(ast) => {
+          !Self::preserve_property(import_meta, ast.get_wtf8(string.value(ast)).as_str())
+        }
+        PropertyKeyValue::OtherExpr(expr) if member_expr.computed(ast) => {
+          if let Some(property) = member_property_key_to_atom(ast, member_expr.property(ast)) {
+            !Self::preserve_property(import_meta, Some(property.as_ref()))
+          } else if is_lone_surrogate_template_literal(ast, expr) {
+            !Self::preserve_property(import_meta, None)
+          } else {
+            false
+          }
+        }
         _ if member_expr.computed(ast) => {
           member_property_key_to_atom(ast, member_expr.property(ast))
             .is_some_and(|property| !Self::preserve_property(import_meta, Some(property.as_ref())))
@@ -558,20 +577,31 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
         let span = member.span(ast);
         return Some(eval::evaluate_to_undefined(span.real_lo(), span.real_hi()));
       }
-      if member.computed(ast)
-        && let Some(property) = member_property_key_to_atom(ast, member.property(ast))
-      {
-        // Check for computed properties like import.meta["dirname"] and import.meta[`dirname`]
-        if ImportMetaBuiltinProperty::from_property(property.as_ref())
-          .is_some_and(|property| property.skip_undefined_evaluation(parser))
-          || import_meta_runtime_api_from_property(property.as_ref())
-            .is_some_and(|api| import_meta.is_known_property_enabled(api.property))
-          || Self::preserve_property(import_meta, Some(property.as_ref()))
-        {
-          return None;
+      if member.computed(ast) {
+        if let Some(property) = member_property_key_to_atom(ast, member.property(ast)) {
+          // Check for computed properties like import.meta["dirname"] and import.meta[`dirname`]
+          if ImportMetaBuiltinProperty::from_property(property.as_ref())
+            .is_some_and(|property| property.skip_undefined_evaluation(parser))
+            || import_meta_runtime_api_from_property(property.as_ref())
+              .is_some_and(|api| import_meta.is_known_property_enabled(api.property))
+            || Self::preserve_property(import_meta, Some(property.as_ref()))
+          {
+            return None;
+          }
+          let span = member.span(ast);
+          return Some(eval::evaluate_to_undefined(span.real_lo(), span.real_hi()));
         }
-        let span = member.span(ast);
-        return Some(eval::evaluate_to_undefined(span.real_lo(), span.real_hi()));
+        let is_lone_surrogate = match classify_property_key(ast, member.property(ast)) {
+          PropertyKeyValue::StringLiteral(string) => {
+            ast.get_wtf8(string.value(ast)).as_str().is_none()
+          }
+          PropertyKeyValue::OtherExpr(expr) => is_lone_surrogate_template_literal(ast, expr),
+          _ => false,
+        };
+        if is_lone_surrogate && !Self::preserve_property(import_meta, None) {
+          let span = member.span(ast);
+          return Some(eval::evaluate_to_undefined(span.real_lo(), span.real_hi()));
+        }
       }
     }
     None
@@ -632,13 +662,19 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
         .destructuring_assignment_properties
         .get(&span)
         .cloned();
+      let lone_surrogates = parser
+        .destructuring_assignment_properties
+        .get_lone_surrogates(&span)
+        .cloned();
 
       if let Some(referenced_properties_in_destructuring) = destructuring_assignment_properties {
         let mut content = String::from("({");
-        for (index, prop) in referenced_properties_in_destructuring.iter().enumerate() {
-          if index > 0 {
+        let mut has_property = false;
+        for prop in referenced_properties_in_destructuring.iter() {
+          if has_property {
             content.push(',');
           }
+          has_property = true;
           let rendered = parser
             .plugin_drive()
             .import_meta_property_in_destructuring(parser, prop)
@@ -663,6 +699,21 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
               import_meta,
               std::slice::from_ref(&prop.id),
             ));
+          }
+        }
+        if let Some(lone_surrogates) = lone_surrogates
+          && Self::preserve_property(import_meta, None)
+        {
+          for key in &lone_surrogates {
+            if has_property {
+              content.push(',');
+            }
+            has_property = true;
+            content.push('[');
+            content.push_str(key);
+            content.push_str("]: import.meta[");
+            content.push_str(key);
+            content.push(']');
           }
         }
         content.push_str("})");

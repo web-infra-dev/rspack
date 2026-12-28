@@ -1859,13 +1859,20 @@ impl<'parser> JavascriptParser<'parser> {
     if let ExprData::AwaitExpression(await_expr) = ast.expr_data(object)
       && let Some(call) = await_expr.argument(ast).as_import_expression(ast)
     {
-      let members = members
-        .iter()
-        .rev()
-        .take_while(|member| !member.optional)
-        .map(|member| member.atom(ast))
-        .collect();
-      return (None, Some((call, members, await_expr)));
+      let mut atom_members = AtomMembers::with_capacity(members.len());
+      let mut stopped_at_optional = false;
+      for member in members.iter().rev() {
+        let Some(atom) = member.try_atom(ast) else {
+          return (None, None);
+        };
+        if member.optional {
+          stopped_at_optional = true;
+        }
+        if !stopped_at_optional {
+          atom_members.push(atom);
+        }
+      }
+      return (None, Some((call, atom_members, await_expr)));
     }
     (
       self._get_member_expression_info(object, members, AllowedMemberTypes::all()),

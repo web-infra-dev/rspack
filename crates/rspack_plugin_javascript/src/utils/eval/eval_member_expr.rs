@@ -62,7 +62,7 @@ pub fn eval_member_expression_with_info<'parser>(
         Some(evaluated)
       })
   } else {
-    None
+    parser.plugin_drive().evaluate(parser, expression)
   };
   parser.member_expr_in_optional_chain = false;
   result

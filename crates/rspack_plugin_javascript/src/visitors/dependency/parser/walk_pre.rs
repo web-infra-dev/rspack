@@ -10,17 +10,53 @@ use crate::{
   visitors::DestructuringAssignmentProperties,
 };
 
+fn js_stringify_wtf8(value: &swc_next_allocator::wtf8::Wtf8) -> String {
+  use std::fmt::Write;
+  let mut out = String::with_capacity(value.len() + 2);
+  out.push('"');
+  for cp in value.code_points() {
+    match cp.to_char() {
+      Some('"') => out.push_str("\\\""),
+      Some('\\') => out.push_str("\\\\"),
+      Some('\n') => out.push_str("\\n"),
+      Some('\r') => out.push_str("\\r"),
+      Some('\t') => out.push_str("\\t"),
+      Some('\u{0008}') => out.push_str("\\b"),
+      Some('\u{000C}') => out.push_str("\\f"),
+      Some('\u{2028}') => out.push_str("\\u2028"),
+      Some('\u{2029}') => out.push_str("\\u2029"),
+      Some(c) if (c as u32) < 0x20 => {
+        let _ = write!(out, "\\u{:04x}", c as u32);
+      }
+      Some(c) => out.push(c),
+      None => {
+        let _ = write!(out, "\\u{:04x}", cp.to_u32());
+      }
+    }
+  }
+  out.push('"');
+  out
+}
+
+enum EvaluatedPropertyKey<'parser> {
+  Evaluated(BasicEvaluatedExpression<'parser>),
+  LoneSurrogate(String),
+}
+
 fn eval_property_key<'parser>(
   parser: &mut JavascriptParser<'parser>,
   key: PropertyKey,
-) -> BasicEvaluatedExpression<'parser> {
+) -> EvaluatedPropertyKey<'parser> {
   let ast = parser.ast.ast;
   let span = key.span(ast);
   let mut evaluated = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
   match classify_property_key(ast, key) {
     PropertyKeyValue::StringLiteral(string) => {
-      if let Some(value) = ast.get_wtf8(string.value(ast)).as_str() {
+      let value = ast.get_wtf8(string.value(ast));
+      if let Some(value) = value.as_str() {
         evaluated.set_string(value);
+      } else {
+        return EvaluatedPropertyKey::LoneSurrogate(js_stringify_wtf8(value));
       }
     }
     PropertyKeyValue::NumericLiteral(number) => evaluated.set_number(number.value(ast)),
@@ -35,9 +71,22 @@ fn eval_property_key<'parser>(
     PropertyKeyValue::PrivateIdentifier(identifier) => {
       evaluated.set_string(ast.get_utf8(identifier.name(ast)));
     }
-    PropertyKeyValue::OtherExpr(expression) => return parser.evaluate_expression(expression),
+    PropertyKeyValue::OtherExpr(expression) => {
+      if let ExprData::TemplateLiteral(template) = ast.expr_data(expression)
+        && template.expressions(ast).is_empty()
+        && template.quasis(ast).len() == 1
+        && let Some(quasi) = ast.first(template.quasis(ast))
+        && !quasi.is_cooked_undefined(ast)
+      {
+        let cooked = ast.get_wtf8(quasi.cooked(ast));
+        if cooked.as_str().is_none() {
+          return EvaluatedPropertyKey::LoneSurrogate(js_stringify_wtf8(cooked));
+        }
+      }
+      return EvaluatedPropertyKey::Evaluated(parser.evaluate_expression(expression));
+    }
   }
-  evaluated
+  EvaluatedPropertyKey::Evaluated(evaluated)
 }
 
 impl JavascriptParser<'_> {
@@ -254,6 +303,14 @@ impl JavascriptParser<'_> {
     &mut self,
     object: ObjectPattern,
   ) -> Option<DestructuringAssignmentProperties> {
+    self.collect_destructuring_assignment_properties_from_object_pattern_impl(object, None)
+  }
+
+  pub(super) fn collect_destructuring_assignment_properties_from_object_pattern_impl(
+    &mut self,
+    object: ObjectPattern,
+    mut lone_surrogates: Option<&mut Vec<String>>,
+  ) -> Option<DestructuringAssignmentProperties> {
     let ast = self.ast.ast;
     if object.rest(ast).is_some() {
       return None;
@@ -262,7 +319,15 @@ impl JavascriptParser<'_> {
     for property in ast.nodes(object.properties(ast)) {
       let key = property.key(ast);
       let value = property.value(ast);
-      let id = Atom::from(eval_property_key(self, key).as_string()?);
+      let id = match eval_property_key(self, key) {
+        EvaluatedPropertyKey::Evaluated(evaluated) => Atom::from(evaluated.as_string()?),
+        EvaluatedPropertyKey::LoneSurrogate(escaped) => {
+          if let Some(lone_surrogates) = lone_surrogates.as_deref_mut() {
+            lone_surrogates.push(escaped);
+          }
+          continue;
+        }
+      };
 
       keys.insert(DestructuringAssignmentProperty {
         id,
