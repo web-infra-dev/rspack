@@ -12,7 +12,12 @@ fn walk_evaluated_expression(evaluated: &BasicEvaluatedExpression, parser: &mut 
   let Some(expression) = evaluated.expression() else {
     return;
   };
-  parser.walk_expression(expression);
+  let is_fragment = parser.is_fragment_node(expression.node_id());
+  if is_fragment != parser.is_in_fragment() {
+    parser.with_fragment(is_fragment, |parser| parser.walk_expression(expression));
+  } else {
+    parser.walk_expression(expression);
+  }
 }
 
 // Match webpack by walking only the dynamic parts retained by evaluation.

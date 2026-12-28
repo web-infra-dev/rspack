@@ -726,10 +726,11 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   pub fn walk_expression(&mut self, expr: Expr) {
-    let is_fragment = self.is_fragment_node(expr.node_id());
-    if is_fragment != self.in_fragment {
-      return self.with_fragment(is_fragment, |this| this.walk_expression(expr));
-    }
+    debug_assert_eq!(
+      self.is_fragment_node(expr.node_id()),
+      self.in_fragment,
+      "in_fragment state must match expression ownership"
+    );
     match self.ast.expr_data(expr) {
       ExprData::ArrayExpression(expr) => self.walk_array_expression(expr),
       ExprData::ArrowFunctionExpression(expr) => self.in_semantic_scope(expr.node_id(), |this| {

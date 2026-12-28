@@ -73,6 +73,8 @@ pub(crate) fn eval_source_with_warning<'parser>(
       parser.add_warning(error.into());
       None
     }
-    Ok(expression) => Some(parser.evaluate_expression(expression)),
+    Ok(expression) => {
+      Some(parser.with_fragment(true, |parser| parser.evaluate_expression(expression)))
+    }
   }
 }

@@ -1960,10 +1960,11 @@ impl<'parser> JavascriptParser<'parser> {
 
 impl<'parser> JavascriptParser<'parser> {
   pub fn evaluate_expression(&mut self, expr: Expr) -> BasicEvaluatedExpression<'parser> {
-    let is_fragment = self.is_fragment_node(expr.node_id());
-    if is_fragment != self.in_fragment {
-      return self.with_fragment(is_fragment, |this| this.evaluate_expression(expr));
-    }
+    debug_assert_eq!(
+      self.is_fragment_node(expr.node_id()),
+      self.in_fragment,
+      "in_fragment state must match expression ownership"
+    );
     let span = expr.span(&self.ast);
     match self.evaluating(expr) {
       Some(evaluated) => evaluated.with_expression(Some(expr)),
