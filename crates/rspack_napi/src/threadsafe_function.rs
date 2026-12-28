@@ -147,7 +147,15 @@ impl ThreadsafeFunctionInner {
     })
   }
 
-  async fn resolve_error(&self, err: napi::Error) -> Error {
+  // Keep cancellation formatting and JS error resolution out of every typed
+  // promise receiver. The success path never needs to construct an error.
+  #[cold]
+  #[inline(never)]
+  async fn resolve_promise_error(
+    &self,
+    error: std::result::Result<napi::Error, promise_channel::Canceled>,
+  ) -> Error {
+    let err = error.unwrap_or_else(|e| napi::Error::new(Status::GenericFailure, e.to_string()));
     let fallback = err.to_string();
     let (tx, rx) = tokio::sync::oneshot::channel::<rspack_error::Error>();
     if !self.error_resolver.try_call(Box::new(move |env| {
@@ -207,10 +215,10 @@ impl ThreadsafeFunctionInner {
     // await point for the resolver in each typed promise future.
     let error = match promise.await {
       Ok(Ok(value)) => return Ok(value),
-      Ok(Err(error)) => error,
-      Err(error) => napi::Error::new(Status::GenericFailure, error.to_string()),
+      Ok(Err(error)) => Ok(error),
+      Err(canceled) => Err(canceled),
     };
-    Err(self.resolve_error(error).await)
+    Err(self.resolve_promise_error(error).await)
   }
 }
 
