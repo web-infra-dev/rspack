@@ -1075,7 +1075,12 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     let name = stream.slice_trusted(start, end);
     let kind = Self::classify_at_rule(name, flags);
     if matches!(kind, AtRuleKind::Import | AtRuleKind::Namespace)
-      && (self.selector_square_depth != 0 || self.balanced.last_component().is_some())
+      && (self.selector_square_depth != 0
+        || self.balanced.last_component().is_some()
+        || !matches!(
+          self.scan_context,
+          ScanContext::TopLevel | ScanContext::BlockItem
+        ))
     {
       return Some(());
     }

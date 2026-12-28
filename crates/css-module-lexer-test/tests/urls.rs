@@ -586,6 +586,67 @@ fn at_import_inside_parens_or_brackets_is_not_an_at_rule() {
 }
 
 #[test]
+fn at_import_outside_rule_boundary_is_ignored() {
+  let input = indoc! {r#"
+        .broken @import "./missing.css";
+        @media screen @import "./missing2.css";
+        @scope (.a) @import "./missing3.css";
+        @import "./after.css";
+        .kept {}
+        .broken2 @import "./missing4.css" {
+            background: url(./ok.png);
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert!(warnings.is_empty());
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./after.css",
+    None,
+    None,
+    None,
+    r#"@import "./after.css";"#,
+  );
+  assert_url_dependency(
+    input,
+    &dependencies[1],
+    "./ok.png",
+    UrlRangeKind::Function,
+    "url(./ok.png)",
+  );
+  assert_eq!(dependencies.len(), 2);
+
+  let pure_input = indoc! {r#"
+        /* leading comment */
+        @import "./pure.css";
+        ; /* after semicolon */
+        @import "./after-semi.css";
+    "#};
+  let (dependencies, warnings) = collect_dependencies(pure_input, Mode::Pure);
+  assert!(warnings.is_empty());
+  assert_import_dependency(
+    pure_input,
+    import_dependency(&dependencies, 0),
+    "./pure.css",
+    None,
+    None,
+    None,
+    r#"@import "./pure.css";"#,
+  );
+  assert_import_dependency(
+    pure_input,
+    import_dependency(&dependencies, 1),
+    "./after-semi.css",
+    None,
+    None,
+    None,
+    r#"@import "./after-semi.css";"#,
+  );
+  assert_eq!(dependencies.len(), 2);
+}
+
+#[test]
 fn not_preceded_at_import_with_semicolon_in_balanced_function() {
   let input = indoc! {r#"
         .a {
