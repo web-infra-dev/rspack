@@ -15,7 +15,7 @@ use super::{
   cache_value::{
     CacheEntry, CacheValueData, CacheValueDecoder, CacheValueEncoder, ErasedCacheValue,
   },
-  db::{CompactionMode, Database, DatabaseFamily, DatabaseWrite, hash_key},
+  db::{CompactionMode, Database, DatabaseFamily, DatabaseWrite, OpenResult, hash_key},
   snapshot::FileSystemInfo,
   validator::{CacheValidator, CacheValidatorResult},
 };
@@ -150,21 +150,23 @@ impl FileCacheStrategy {
     let handle = &self.handle;
     let logger = handle.logger();
     let start = logger.time("open cache database");
-    let mut database = Database::new(base_path, path, handle.is_readonly());
-    if let Err(open_error) = database.open() {
-      if handle.is_readonly() {
-        handle.session_unavailable(Some(&open_error));
+    let mut database = match Database::open(base_path, path, handle.is_readonly()) {
+      Ok(OpenResult::Opened(database)) => database,
+      Ok(OpenResult::Recovered(database, open_error)) => {
+        logger.warn(format!(
+          "Resetting persistent cache because the existing cache database could not be opened: {open_error:#}"
+        ));
+        database
+      }
+      Ok(OpenResult::MissingLockFile) => {
+        handle.session_unavailable(None);
         return;
       }
-      if let Err(reset_error) = database.reset() {
-        let error = open_error.wrap_err(format!("Failed to reset cache database: {reset_error}"));
+      Err(error) => {
         handle.session_unavailable(Some(&error));
         return;
       }
-      logger.warn(format!(
-        "Resetting persistent cache because the existing cache database could not be opened: {open_error:#}"
-      ));
-    }
+    };
     logger.time_end(start);
 
     if !database.is_empty() {
