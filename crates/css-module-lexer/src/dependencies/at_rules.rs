@@ -907,7 +907,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       .or_else(|| import_data.layer_range())
       .unwrap_or(url_range)
       .end;
-    let media = self.get_media(lexer, last_end, start);
+    let media = self.get_media(lexer, last_end, start.max(last_end));
     self.dependency_context.push_import(
       url,
       Range::new(import_data.start, end),
@@ -924,11 +924,22 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     let mut stack: SmallVec<[ImportStackItem; 4]> = SmallVec::new();
 
     loop {
-      let token = stream.next(false).token;
+      let item = stream.next(false);
+      let token = item.token;
       let tok_start = token.range.start;
       let tok_end = token.range.end;
       match token.kind {
-        TokenKind::Eof => return None,
+        TokenKind::Eof => {
+          if stack.is_empty() {
+            self.finish_import_at_rule(
+              stream.lexer(),
+              &import_data,
+              item.leading.range.start,
+              tok_end,
+            );
+          }
+          return None;
+        }
         TokenKind::Semicolon => {
           return self.finish_import_at_rule(stream.lexer(), &import_data, tok_start, tok_end);
         }
@@ -1034,7 +1045,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             token.value_range.end,
           )?;
         }
-        TokenKind::QuotedString | TokenKind::BadString => {
+        TokenKind::QuotedString => {
           let (inside_url, url_magic_comments) = match stack.last() {
             Some(ImportStackItem::Url { magic_comments, .. }) => (true, *magic_comments),
             None => (false, None),

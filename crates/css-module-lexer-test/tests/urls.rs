@@ -432,6 +432,110 @@ fn not_preceded_at_import() {
 }
 
 #[test]
+fn at_import_at_eof_without_semicolon() {
+  let input = r#"@import "./theme.css""#;
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert!(warnings.is_empty());
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./theme.css",
+    None,
+    None,
+    None,
+    input,
+  );
+  assert_eq!(dependencies.len(), 1);
+
+  let input = r#"@import url("./theme.css") layer(base) supports(display: flex) screen and (min-width: 600px)"#;
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert!(warnings.is_empty());
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./theme.css",
+    Some("base"),
+    Some("display: flex"),
+    Some(" screen and (min-width: 600px)"),
+    input,
+  );
+  assert_eq!(dependencies.len(), 1);
+
+  let input = "@import importPath";
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert!(warnings.is_empty());
+  assert_icss_import_url_dependency(input, &dependencies[0], "importPath", input, "importPath");
+  assert_eq!(dependencies.len(), 1);
+}
+
+#[test]
+fn at_import_at_eof_excludes_trailing_unterminated_comment_from_media() {
+  for mode in [Mode::Css, Mode::Pure] {
+    let input = r#"@import "./theme.css" /* unfinished"#;
+    let (dependencies, warnings) = collect_dependencies(input, mode);
+    assert!(warnings.is_empty());
+    assert_import_dependency(
+      input,
+      import_dependency(&dependencies, 0),
+      "./theme.css",
+      None,
+      None,
+      None,
+      input,
+    );
+    assert_eq!(dependencies.len(), 1);
+
+    let input = r#"@import "./theme.css" screen /* unfinished"#;
+    let (dependencies, warnings) = collect_dependencies(input, mode);
+    assert!(warnings.is_empty());
+    assert_import_dependency(
+      input,
+      import_dependency(&dependencies, 0),
+      "./theme.css",
+      None,
+      None,
+      Some(" screen"),
+      input,
+    );
+    assert_eq!(dependencies.len(), 1);
+  }
+
+  let input = r#"@import url("./theme.css") layer(base) /* unfinished"#;
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert!(warnings.is_empty());
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./theme.css",
+    Some("base"),
+    None,
+    None,
+    input,
+  );
+  assert_eq!(dependencies.len(), 1);
+}
+
+#[test]
+fn incomplete_at_import_at_eof_is_not_finalized() {
+  for input in [
+    r#"@import url("./theme.css""#,
+    r#"@import "./theme.css" supports(display: flex"#,
+    r#"@import "./theme.css" layer(base"#,
+    r#"@import "./theme.css" (min-width: 600px"#,
+  ] {
+    let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+    assert!(dependencies.is_empty(), "unexpected deps for `{input}`");
+    assert!(warnings.is_empty(), "unexpected warnings for `{input}`");
+  }
+
+  let input = r#"@import "./unterminated.css"#;
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert!(dependencies.is_empty());
+  assert_eq!(warnings.len(), 1);
+  assert_warning(input, &warnings[0], input);
+}
+
+#[test]
 fn at_import_with_rule_body_at_top_level() {
   let input = indoc! {r#"
         @import "./missing.css" { color: red; }
