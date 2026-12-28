@@ -234,20 +234,19 @@ export default {
 
 @intellild
 
-以前，Rust 需要通过 Node.js 主线程向 worker 线程分发 loader 任务。如果主线程正忙，即使有空闲的 worker，也得等待主线程转发下一个任务。
+并行执行的 loader 现在默认使用 [Parallel Loaders v2](/zh/guide/features/loader#parallel-loader)（[#17371](https://github.com/web-infra-dev/rspack/pull/17371)）。
+在一个包含 6 万个文件的真实项目中，该优化带来了超过 15 秒的构建性能提升。
+Rspack 主要通过以下两方面绕过了 Node.js 主线程瓶颈：
 
-在原生平台上，已启用并行执行的 loader 现在默认使用 [Parallel Loaders v2](/zh/guide/features/loader#parallel-loader)。Rust 直接向 worker 分发任务并接收结果，省去了主线程转发任务和结果的开销（[#17371](https://github.com/web-infra-dev/rspack/pull/17371)）。
+1. **直接分发任务，减少内存复制**：Rust 直接向 worker 下发任务并接收结果，不再经由 Node.js 主线程中转和额外复制数据；即使主线程被同步 JS 插件占用，worker 也能持续执行。
 
-已配置 `parallel: true` 的 loader 无需修改。要为前面的 `less-loader` 开启并行执行，可以将 `use` 数组中的条目改为下面的写法。即使没有额外选项，也需要传入 `options: {}`。
+![Parallel Loaders v1 与 v2 任务分发与内存复制对比](/parallel-loaders-dispatch.svg)
 
-```diff
-  {
-    loader: 'less-loader',
-+   parallel: true,
-+   options: {},
-    cache: { version: process.env.THEME_VERSION },
-  },
-```
+2. **Worker 直接访问 Rust module 实例**：loader 在 worker 中可直接访问对应的 Rust module 实例，不再像之前那样绕道 Node.js 主线程转发请求。
+
+![Worker 直接访问 Rust module 实例对比](/parallel-loaders-rust-access.svg)
+
+详情及配置方式请参考 [并行 Loader](/zh/guide/features/loader#parallel-loader)。
 
 ## 新特性 \{#new-features}
 

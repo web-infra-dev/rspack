@@ -234,20 +234,17 @@ On native platforms, Rspack now writes assets directly from Rust when using the 
 
 @intellild
 
-Previously, Rust sent loader tasks to worker threads through the Node.js main thread. When the main thread was busy, idle workers had to wait for it to forward the next task.
+Rspack 2.4 enables [Parallel Loaders v2](/guide/features/loader#parallel-loader) by default for loaders with parallel execution enabled ([#17371](https://github.com/web-infra-dev/rspack/pull/17371)). In a real-world project with 60,000 files, this delivered a build-time improvement of over 15 seconds by removing the Node.js main-thread bottleneck in two ways:
 
-On native platforms, Rspack 2.4 uses [Parallel Loaders v2](/guide/features/loader#parallel-loader) by default for loaders with parallel execution enabled. Rust dispatches tasks directly to workers and receives their results, reducing the work on the main thread ([#17371](https://github.com/web-infra-dev/rspack/pull/17371)).
+1. **Direct task dispatch without extra memory copies**: Rust sends tasks to workers and receives results directly without relaying or copying data through the Node.js main thread, so workers keep running even when the main thread is busy.
 
-Loaders that already use `parallel: true` need no changes. To run the earlier `less-loader` example in parallel, update its entry in the `use` array as shown below. Pass `options: {}` even if the loader needs no additional options.
+![Parallel Loaders v1 vs v2 task dispatch and memory copy comparison](/parallel-loaders-dispatch.svg)
 
-```diff
-  {
-    loader: 'less-loader',
-+   parallel: true,
-+   options: {},
-    cache: { version: process.env.THEME_VERSION },
-  },
-```
+2. **Direct worker access to Rust module instances**: Workers now access the underlying Rust module instance directly instead of detouring through the Node.js main thread.
+
+![Worker direct access to Rust module instance comparison](/parallel-loaders-rust-access.svg)
+
+See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
 
 ## New features
 
