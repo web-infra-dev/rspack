@@ -928,7 +928,12 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       let tok_start = token.range.start;
       let tok_end = token.range.end;
       match token.kind {
-        TokenKind::Eof => return None,
+        TokenKind::Eof => {
+          if stack.is_empty() {
+            self.finish_import_at_rule(stream.lexer(), &import_data, tok_start, tok_end);
+          }
+          return None;
+        }
         TokenKind::Semicolon => {
           return self.finish_import_at_rule(stream.lexer(), &import_data, tok_start, tok_end);
         }
@@ -1034,7 +1039,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             token.value_range.end,
           )?;
         }
-        TokenKind::QuotedString | TokenKind::BadString => {
+        TokenKind::QuotedString => {
           let (inside_url, url_magic_comments) = match stack.last() {
             Some(ImportStackItem::Url { magic_comments, .. }) => (true, *magic_comments),
             None => (false, None),
