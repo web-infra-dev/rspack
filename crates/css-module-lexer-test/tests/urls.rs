@@ -528,6 +528,16 @@ fn at_import_inside_parens_or_brackets_is_not_an_at_rule() {
   assert_eq!(dependencies.len(), 2);
 }
 
+fn collect_url_requests<'a>(dependencies: &DependencyContext<'a>) -> Vec<&'a str> {
+  dependencies
+    .iter()
+    .filter_map(|dep| match dep {
+      Dependency::Url { request, .. } => Some(*request),
+      _ => None,
+    })
+    .collect()
+}
+
 #[test]
 fn at_import_outside_rule_boundary_is_ignored() {
   let input = indoc! {r#"
@@ -587,7 +597,10 @@ fn at_import_outside_rule_boundary_is_ignored() {
     r#"@import "./after-semi.css";"#,
   );
   assert_eq!(dependencies.len(), 2);
+}
 
+#[test]
+fn ignored_at_import_and_namespace_skip_nested_prelude_urls() {
   let nested_url_input = indoc! {r#"
         @media screen {
             .broken @import url(./missing.css) {
@@ -726,6 +739,22 @@ fn at_import_outside_rule_boundary_is_ignored() {
   );
   assert_eq!(dependencies.len(), 12);
 
+  let replayed_selector_input = indoc! {r#"
+    @media screen {
+        a:hover @import url("./missing.css") {
+            background: url(./ok.png);
+        }
+    }
+  "#};
+  for mode in [Mode::Css, Mode::Local] {
+    let (dependencies, warnings) = collect_dependencies(replayed_selector_input, mode);
+    assert!(warnings.is_empty(), "unexpected warnings in {mode:?}");
+    assert_eq!(collect_url_requests(&dependencies), vec!["./ok.png"]);
+  }
+}
+
+#[test]
+fn ignored_at_import_and_namespace_preserve_function_default_urls() {
   for (input, expected) in [
     (
       indoc! {r#"
@@ -771,80 +800,12 @@ fn at_import_outside_rule_boundary_is_ignored() {
     for mode in [Mode::Css, Mode::Local, Mode::Pure] {
       let (dependencies, warnings) = collect_dependencies(input, mode);
       assert!(warnings.is_empty(), "unexpected warnings in {mode:?}");
-      let url_requests: Vec<&str> = dependencies
-        .iter()
-        .filter_map(|dep| match dep {
-          Dependency::Url { request, .. } => Some(*request),
-          _ => None,
-        })
-        .collect();
       assert_eq!(
-        url_requests,
+        collect_url_requests(&dependencies),
         vec![expected],
         "missing @function default URL in {mode:?} for `{input}`",
       );
     }
-  }
-
-  for input in [
-    indoc! {r#"
-      @media screen {
-          @supports (@import) {
-              .a {
-                  background: url(./ok.png);
-              }
-          }
-      }
-    "#},
-    indoc! {r#"
-      @media screen {
-          @supports (@namespace svg) {
-              .a {
-                  background: url(./ok.png);
-              }
-          }
-      }
-    "#},
-  ] {
-    for mode in [Mode::Css, Mode::Local, Mode::Pure] {
-      let (dependencies, warnings) = collect_dependencies(input, mode);
-      assert!(warnings.is_empty(), "unexpected warnings in {mode:?}");
-      let url_requests: Vec<&str> = dependencies
-        .iter()
-        .filter_map(|dep| match dep {
-          Dependency::Url { request, .. } => Some(*request),
-          _ => None,
-        })
-        .collect();
-      assert_eq!(url_requests, vec!["./ok.png"]);
-      if mode != Mode::Css {
-        assert!(
-          dependencies
-            .iter()
-            .any(|dep| matches!(dep, Dependency::LocalClass { name: ".a", .. }))
-        );
-      }
-    }
-  }
-
-  let replayed_selector_input = indoc! {r#"
-    @media screen {
-        a:hover @import url("./missing.css") {
-            background: url(./ok.png);
-        }
-    }
-  "#};
-  for mode in [Mode::Css, Mode::Local] {
-    let (dependencies, warnings) = collect_dependencies(replayed_selector_input, mode);
-    assert!(warnings.is_empty(), "unexpected warnings in {mode:?}");
-    let url_requests: Vec<&str> = dependencies
-      .iter()
-      .filter_map(|dep| match dep {
-        Dependency::Url { request, .. } => Some(*request),
-        _ => None,
-      })
-      .collect();
-    assert_eq!(url_requests, vec!["./ok.png"]);
   }
 
   let function_default_input = indoc! {r#"
@@ -876,7 +837,47 @@ fn at_import_outside_rule_boundary_is_ignored() {
         ..
       }
   )));
+}
 
+#[test]
+fn ignored_at_import_in_supports_preserves_nested_rule_dependencies() {
+  for input in [
+    indoc! {r#"
+      @media screen {
+          @supports (@import) {
+              .a {
+                  background: url(./ok.png);
+              }
+          }
+      }
+    "#},
+    indoc! {r#"
+      @media screen {
+          @supports (@namespace svg) {
+              .a {
+                  background: url(./ok.png);
+              }
+          }
+      }
+    "#},
+  ] {
+    for mode in [Mode::Css, Mode::Local, Mode::Pure] {
+      let (dependencies, warnings) = collect_dependencies(input, mode);
+      assert!(warnings.is_empty(), "unexpected warnings in {mode:?}");
+      assert_eq!(collect_url_requests(&dependencies), vec!["./ok.png"]);
+      if mode != Mode::Css {
+        assert!(
+          dependencies
+            .iter()
+            .any(|dep| matches!(dep, Dependency::LocalClass { name: ".a", .. }))
+        );
+      }
+    }
+  }
+}
+
+#[test]
+fn at_rules_after_icss_blocks_keep_top_level_rule_boundary() {
   let icss_followed_by_at_rules = indoc! {r#"
         :import("./vars.module.css") {
             imported_val: exported_val;
@@ -910,7 +911,10 @@ fn at_import_outside_rule_boundary_is_ignored() {
     None,
     r#"@import "./after-icss.css";"#,
   );
+}
 
+#[test]
+fn cdo_and_cdc_preserve_top_level_import_rule_boundary() {
   let cdo_cdc_input = indoc! {r#"
         <!--
         @import "./cdo.css";

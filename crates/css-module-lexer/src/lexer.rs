@@ -2430,17 +2430,17 @@ impl<'a, 's> TokenStream<'a, 's> {
     }
   }
 
-  /// Inspect the next token kind that `next(keep_comments)` would return
-  /// without mutating the stream buffer or lexer scan position.
-  pub(crate) fn peek_next_kind(&self, keep_comments: bool) -> TokenKind {
-    if let Some(front) = self.buffered.front() {
-      return front.token.kind;
-    }
-    let mut probe = Lexer {
+  #[inline]
+  fn probe_lexer(&self) -> Lexer<'s> {
+    Lexer {
       value: self.lexer.value,
       scan_pos: self.lexer.scan_pos,
       function_kind: self.lexer.function_kind,
-    };
+    }
+  }
+
+  #[inline]
+  fn next_probe_token(probe: &mut Lexer<'s>, keep_comments: bool) -> (Token, FunctionKind) {
     loop {
       let token = probe.next_token();
       if token.kind == TokenKind::WhiteSpace {
@@ -2449,8 +2449,18 @@ impl<'a, 's> TokenStream<'a, 's> {
       if !keep_comments && matches!(token.kind, TokenKind::Comment | TokenKind::BadComment) {
         continue;
       }
-      return token.kind;
+      return (token, probe.function_kind);
     }
+  }
+
+  /// Inspect the next token kind that `next(keep_comments)` would return
+  /// without mutating the stream buffer or lexer scan position.
+  pub(crate) fn peek_next_kind(&self, keep_comments: bool) -> TokenKind {
+    if let Some(front) = self.buffered.front() {
+      return front.token.kind;
+    }
+    let mut probe = self.probe_lexer();
+    Self::next_probe_token(&mut probe, keep_comments).0.kind
   }
 
   /// Inspect the `nth` non-comment significant token without mutating the
@@ -2466,21 +2476,11 @@ impl<'a, 's> TokenStream<'a, 's> {
         seen += 1;
       }
     }
-    let mut probe = Lexer {
-      value: self.lexer.value,
-      scan_pos: self.lexer.scan_pos,
-      function_kind: self.lexer.function_kind,
-    };
+    let mut probe = self.probe_lexer();
     loop {
-      let token = probe.next_token();
-      if matches!(
-        token.kind,
-        TokenKind::WhiteSpace | TokenKind::Comment | TokenKind::BadComment
-      ) {
-        continue;
-      }
+      let (token, function) = Self::next_probe_token(&mut probe, false);
       if seen == nth || token.kind == TokenKind::Eof {
-        return (token, probe.function_kind);
+        return (token, function);
       }
       seen += 1;
     }
