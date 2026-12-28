@@ -20,6 +20,15 @@ pub struct ChunkGroup {
 }
 
 impl ChunkGroup {
+  #[cold]
+  #[inline(never)]
+  fn removed_error(&self) -> napi::Error {
+    napi::Error::from_reason(format!(
+      "Unable to access chunk_group with id = {:?} now. The chunk group has been removed on the Rust side.",
+      self.chunk_group_ukey
+    ))
+  }
+
   fn with_ref<R>(
     &self,
     f: impl FnOnce(&Compilation, &rspack_core::ChunkGroup) -> napi::Result<R>,
@@ -32,10 +41,7 @@ impl ChunkGroup {
       {
         f(compilation, chunk_group)
       } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access chunk_group with id = {:?} now. The chunk group has been removed on the Rust side.",
-          self.chunk_group_ukey
-        )))
+        Err(self.removed_error())
       }
     })
   }

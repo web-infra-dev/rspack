@@ -6,9 +6,7 @@ use rspack_core::{
 use rspack_error::Diagnostic;
 use rspack_hook::{plugin, plugin_hook};
 
-use crate::id_helpers::{
-  NaturalChunkCompareCache, assign_ascending_chunk_ids, compare_chunks_natural,
-};
+use crate::id_helpers::{assign_ascending_chunk_ids, natural_chunk_comparator};
 
 #[plugin]
 #[derive(Debug, Default)]
@@ -31,23 +29,10 @@ async fn chunk_ids(
     diagnostics.push(diagnostic);
   }
 
-  let module_ids = &compilation.module_ids_artifact;
-  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
-  let mut chunk_compare_cache = NaturalChunkCompareCache::default();
-
   let chunks = chunk_by_ukey
     .values()
     .map(|chunk| chunk as &Chunk)
-    .sorted_unstable_by(|a, b| {
-      compare_chunks_natural(
-        chunk_graph,
-        &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
-        module_ids,
-        a,
-        b,
-        &mut chunk_compare_cache,
-      )
-    })
+    .sorted_unstable_by(natural_chunk_comparator(compilation))
     .map(|chunk| chunk.ukey())
     .collect::<Vec<_>>();
 

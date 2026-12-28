@@ -335,6 +335,20 @@ impl<'a> ConcatenationBindingResolver<'a> {
       };
     }
 
+    let used_name = || {
+      // Implicit exports use the fallback entry for name resolution.
+      let root = match &export_info {
+        std::borrow::Cow::Borrowed(info) => *info,
+        std::borrow::Cow::Owned(_) => exports_info.other_exports_info(),
+      };
+      root.get_used_name_for_path(
+        exports_info_artifact,
+        runtime,
+        &export_name[0],
+        &export_name[1..],
+      )
+    };
+
     match info {
       ModuleInfo::Concatenated(info) => {
         if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
@@ -347,7 +361,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
         }
 
         let export_id = export_name.first();
-        let used_name = exports_info.get_used_name(exports_info_artifact, runtime, &export_name);
+        let used_name = used_name();
 
         if let Some(export_id) = export_id
           && let Some(direct_export) = info.export_map.as_ref().and_then(|map| map.get(export_id))
@@ -381,7 +395,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
           &export_info,
           module_graph,
           exports_info_artifact,
-          Arc::new(|module: &ModuleIdentifier| module_to_info_map.contains_key(module)),
+          &|module| module_to_info_map.contains_key(module),
           &mut Default::default(),
         ) {
           FindTargetResult::NoTarget => {}
@@ -444,7 +458,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
         }
       }
       ModuleInfo::External(info) => {
-        let used_name = exports_info.get_used_name(exports_info_artifact, runtime, &export_name);
+        let used_name = used_name();
         ConcatenationBindingPlan {
           info_id: info.module,
           export_name,
@@ -581,10 +595,11 @@ pub fn analyze_program_identifiers(
 /// Collect only unresolved names when no binding renaming or source positions are needed.
 pub fn analyze_program_unresolved_names(source: &str, jsx: bool) -> Result<FxHashSet<Atom>> {
   analyze_identifiers(source, jsx, SwcSourceType::Unambiguous, |ast, semantic| {
+    let reference_names = semantic.reference_names();
     semantic
       .iter_references()
       .filter(|entry| entry.reference.symbol.is_none())
-      .map(|entry| Atom::from(ast.get_utf8(entry.reference.name)))
+      .map(|entry| Atom::from(ast.get_utf8(reference_names[entry.id])))
       .collect()
   })
 }
@@ -649,22 +664,22 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
   }
   let has_shorthand = !shorthand.is_empty();
   let mut analysis = ConcatenatedModuleAnalysis::default();
-  let mut collected = FixedBitSet::with_capacity(semantic.iter_symbols().count());
+  let mut collected = FixedBitSet::with_capacity(semantic.symbol_count());
   // Reuse storage across top-level rename groups, including declarations shared by linked symbols.
   let mut nodes = Vec::new();
   let mut non_top_level_seen = SsoHashSet::default();
   let top_level_scope = ScopeId::program(ast.source_type());
-  for entry in semantic.iter_symbols() {
-    if collected.contains(entry.id.index()) {
+  for id in semantic.symbol_ids() {
+    if collected.contains(id.index()) {
       continue;
     }
     let mut top_level = false;
-    for symbol in semantic.linked_symbols(entry.id) {
+    for symbol in semantic.linked_symbols(id) {
       collected.insert(symbol.index());
       top_level |= semantic.scope_of_symbol(symbol) == top_level_scope;
     }
     let name_str = ast
-      .get_wtf8(entry.symbol.name)
+      .get_wtf8(semantic.symbol_name(id))
       .as_str()
       .expect("JavaScript identifier is UTF-8");
     // Only top-level symbols are ever renamed during scope hoisting; non-top-level
@@ -677,7 +692,7 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
     }
     let name = Atom::from(name_str);
     nodes.clear();
-    for symbol in semantic.linked_symbols(entry.id) {
+    for symbol in semantic.linked_symbols(id) {
       nodes.extend(
         semantic
           .declarations(symbol)
@@ -701,7 +716,7 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
       }));
     let references = start..analysis.references.len();
     analysis.symbols.push(ConcatenatedModuleSymbol {
-      id: entry.id,
+      id,
       name,
       references,
     });
@@ -716,10 +731,11 @@ fn collect_ident(ast: &Ast<'_>, semantic: &Semantic<'_>) -> ConcatenatedModuleAn
       symbol.id,
     )
   });
+  let reference_names = semantic.reference_names();
   for entry in semantic.iter_references() {
     if entry.reference.symbol.is_none() {
       analysis.global_scope_ident.push(ConcatenatedModuleIdent {
-        name: Atom::from(ast.get_utf8(entry.reference.name)),
+        name: Atom::from(ast.get_utf8(reference_names[entry.id])),
         span: ast.span(entry.reference.node),
         shorthand: has_shorthand && shorthand.contains(&entry.reference.node),
       });

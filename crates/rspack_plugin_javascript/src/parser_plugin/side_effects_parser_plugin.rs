@@ -670,7 +670,7 @@ fn try_extract_deferred_check<'key>(
   if tag_info.tag != ESM_SPECIFIER_TAG {
     return None;
   }
-  let data = ESMSpecifierData::downcast(tag_info.data.clone()?);
+  let data = ESMSpecifierData::downcast_ref(tag_info.data.as_deref()?);
   parser
     .get_dependencies()
     .iter()

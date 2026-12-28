@@ -43,6 +43,14 @@ impl RuntimeModuleTemplate {
     )
   }
 
+  #[inline(never)]
+  pub fn registrations(id: &str, templates: &[&Self]) -> Vec<(String, String)> {
+    templates
+      .iter()
+      .map(|template| template.registration(id))
+      .collect()
+  }
+
   pub fn requirements(&self) -> RuntimeModuleRuntimeRequirements {
     *self
       .requirements
@@ -74,7 +82,7 @@ macro_rules! define_runtime_module_templates {
 
     impl RuntimeModuleTemplates {
       fn registrations(&self, id: &str) -> Vec<(String, String)> {
-        vec![self.entry.registration(id), $(self.$fragment.registration(id),)+]
+        $crate::RuntimeModuleTemplate::registrations(id, &[&self.entry, $(&self.$fragment,)+])
       }
 
       fn variables(&self) -> &[&'static str] {

@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 use swc_core::{
   common::{
     BytePos, FileName, LineCol, SourceFile, SourceMap as SwcSourceMap,
-    comments::Comments,
+    comments::{Comments, SingleThreadedComments},
     source_map::{MultiByteChar, SmallPos},
     sync::Lrc,
   },
@@ -81,7 +81,7 @@ pub struct PrintOptions<'a> {
   /// The SWC file that contains all source-backed spans in the program, if known.
   pub single_source_file: Option<&'a SourceFile>,
   pub minify: bool,
-  pub comments: Option<&'a dyn Comments>,
+  pub comments: &'a SingleThreadedComments,
   pub preamble: &'a str,
   pub ascii_only: bool,
   pub inline_script: bool,
@@ -118,6 +118,11 @@ impl JavaScriptCompiler {
       source_map_config.names = v.names;
     }
 
+    let comments = {
+      let (leading, trailing) = comments.borrow_all();
+      (!leading.is_empty() || !trailing.is_empty()).then_some(comments as &dyn Comments)
+    };
+
     let src = {
       let mut buf = Vec::with_capacity(source_len as usize);
       {
@@ -129,11 +134,11 @@ impl JavaScriptCompiler {
         );
 
         w.preamble(preamble)?;
-        let mut wr = Box::new(w) as Box<dyn WriteJs>;
-
-        if minify {
-          wr = Box::new(text_writer::omit_trailing_semi(wr));
-        }
+        let wr: Box<dyn WriteJs> = if minify {
+          Box::new(text_writer::omit_trailing_semi(w))
+        } else {
+          Box::new(w)
+        };
 
         let mut emitter = Emitter {
           cfg: codegen::Config::default()
@@ -160,7 +165,7 @@ impl JavaScriptCompiler {
       let mut previous_unnamed = None;
       let mut names = FxIndexSet::default();
       let mut mappings = Vec::with_capacity(src_map_buf.len());
-      mappings.extend(src_map_buf.into_iter().filter_map(|(pos, dst)| {
+      let mapped = src_map_buf.into_iter().filter_map(|(pos, dst)| {
         if pos.is_reserved_for_comments() || (pos.is_dummy() && dst.line == 0 && dst.col == 0) {
           return None;
         }
@@ -171,7 +176,7 @@ impl JavaScriptCompiler {
         } else {
           return None;
         };
-        let name = source_map_config.name_for_bytepos(pos);
+        let name = source_map_config.names.get(&pos);
         // The standalone SWC map encoder coalesces adjacent unnamed mappings
         // to the same input position on a generated line.
         let unnamed = name.is_none().then_some((dst.line, line, column));
@@ -189,10 +194,11 @@ impl JavaScriptCompiler {
             name_index: name.map(|name| names.insert_full(name).0 as u32),
           }),
         })
-      }));
+      });
+      mapped.for_each(|mapping| mappings.push(mapping));
       Some(map.compose(
         mappings.into_iter(),
-        names.into_iter().map(BytesStr::from_str_slice),
+        names.into_iter().map(|name| BytesStr::from_str_slice(name)),
       ))
     } else {
       build_rspack_source_map(

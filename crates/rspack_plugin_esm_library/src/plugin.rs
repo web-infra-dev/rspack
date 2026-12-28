@@ -37,6 +37,7 @@ use rspack_plugin_rslib::{
 };
 use rspack_plugin_split_chunks::CacheGroup;
 use rspack_util::{
+  concat_string,
   fx_hash::{FxHashMap, FxHashSet},
   placeholder::PlaceholderFinder,
 };
@@ -303,12 +304,12 @@ async fn compilation(
     ExternalBindingBailout::template_type(),
     Arc::new(ExternalBindingBailout),
   );
-  let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-  let mut hooks = hooks.write().await;
-  hooks
-    .render_chunk_content
-    .tap(render_chunk_content::new(self));
-  drop(hooks);
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks
+      .render_chunk_content
+      .tap(render_chunk_content::new(plugin));
+  })
+  .await;
 
   compilation.set_dependency_template(
     ImportDependencyTemplate::template_type(),
@@ -638,15 +639,15 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             chunk_id
           ));
         }
-        let chunk_path = output_path.join(js_files.first().expect("have at least one file"));
-        let relative = chunk_path.relative(self_path.as_path());
+        let chunk_path = output_path.join_child(js_files.first().expect("have at least one file"));
+        let relative = chunk_path.relative_cow(self_path.as_path());
         let relative = relative.to_slash();
 
         // change relative path to unix style
         let import_str = if relative.starts_with("./") || relative.starts_with("../") {
           relative
         } else {
-          std::borrow::Cow::Owned(format!("./{relative}"))
+          std::borrow::Cow::Owned(concat_string!("./", relative))
         };
         replace_source.replace(start, end, import_str.into_owned(), None);
       }

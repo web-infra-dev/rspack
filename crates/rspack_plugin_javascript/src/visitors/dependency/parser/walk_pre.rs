@@ -3,6 +3,7 @@ use rspack_util::{
   swc::{AstSubRangeExt, PropertyKeyValue, classify_property_key},
 };
 use swc_next_ecma_ast::*;
+use swc_next_ecma_semantic::scope::ScopeFlags;
 
 use super::{DestructuringAssignmentProperty, JavascriptParser, PatRef};
 use crate::{
@@ -107,12 +108,13 @@ impl JavascriptParser<'_> {
     };
     let scope_id = semantic.scope_of_symbol(symbol);
     let scope = semantic.scope(scope_id);
-    let hoist_target = scope.hoist_target;
+    let hoist_target = semantic.scope_hoist_target(scope_id);
     if scope_id == hoist_target {
       return false;
     }
     // These functions cannot have an Annex B companion binding.
-    if scope.flags.strict || function.r#async(ast) || function.generator(ast) {
+    if scope.flags.contains(ScopeFlags::STRICT) || function.r#async(ast) || function.generator(ast)
+    {
       return true;
     }
     // SWC records an eligible Annex B function's companion var declaration

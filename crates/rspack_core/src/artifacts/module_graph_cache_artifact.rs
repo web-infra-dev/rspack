@@ -349,7 +349,7 @@ pub struct NormalReexportItem {
 pub enum ExportMode {
   Missing,
   LazyMake,
-  Unused(ExportModeUnused),
+  Unused,
   EmptyStar(ExportModeEmptyStar),
   ReexportDynamicDefault(ExportModeReexportDynamicDefault),
   ReexportNamedDefault(ExportModeReexportNamedDefault),
@@ -358,11 +358,6 @@ pub enum ExportMode {
   ReexportUndefined(ExportModeReexportUndefined),
   NormalReexport(ExportModeNormalReexport),
   DynamicReexport(Box<ExportModeDynamicReexport>),
-}
-
-#[derive(Debug, Clone)]
-pub struct ExportModeUnused {
-  pub name: Atom,
 }
 
 #[derive(Debug, Clone)]
@@ -414,6 +409,7 @@ pub struct ExportModeDynamicReexport {
 pub struct StarReexportsInfo {
   pub exports: Option<HashSet<Atom>>,
   pub checked: Option<HashSet<Atom>>,
-  pub ignored_exports: HashSet<Atom>,
+  /// Names excluded at runtime when the set of exports is unknown.
+  pub dynamic_ignored_exports: HashSet<Atom>,
   pub hidden: Option<HashSet<Atom>>,
 }

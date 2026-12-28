@@ -30,7 +30,7 @@ fn add_attribute(
   )
 }
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 struct SRIHashVariableRuntimeModule {
   hash_funcs: Vec<SubresourceIntegrityHashFunction>,
@@ -74,10 +74,6 @@ fn chunk_has_code(chunk: &ChunkUkey, compilation: &Compilation) -> bool {
 
 #[async_trait::async_trait]
 impl RuntimeModule for SRIHashVariableRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   async fn generate(&self, context: &RuntimeModuleGenerateContext<'_>) -> Result<String> {
     let compilation = context.compilation;
     let Some(chunk) = self
@@ -332,7 +328,7 @@ pub async fn handle_runtime(
 
 /// Adds the hashes of the chunks that a chunk's `import()` calls load when the chunk
 /// loads, for `hashLoading: "lazy"`.
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 struct SRILazyHashesRuntimeModule {
   hash_funcs: Vec<SubresourceIntegrityHashFunction>,
@@ -359,10 +355,6 @@ impl SRILazyHashesRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for SRILazyHashesRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   async fn generate(&self, context: &RuntimeModuleGenerateContext<'_>) -> Result<String> {
     let compilation = context.compilation;
     let module_graph = compilation.get_module_graph();
