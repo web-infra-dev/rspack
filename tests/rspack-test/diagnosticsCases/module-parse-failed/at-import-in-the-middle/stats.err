@@ -1,6 +1,6 @@
-ERROR in ./b.css
-  × Module parse failed:
-  ╰─▶   × CSS parse error: Any '@import' rules must precede all other rules
+WARNING in ./b.css
+  ⚠ Module parse warning:
+  ╰─▶   ⚠ CSS parse warning: Any '@import' rules must precede all other rules
          ╭─[5:0]
        3 │ }
        4 │
@@ -9,13 +9,10 @@ ERROR in ./b.css
        6 │
        7 │ .b {
          ╰────
-      
-  help: 
-        You may need an appropriate loader to handle this file type.
 
-ERROR in ./c.css
-  × Module parse failed:
-  ╰─▶   × CSS parse error: Any '@import' rules must precede all other rules
+WARNING in ./c.css
+  ⚠ Module parse warning:
+  ╰─▶   ⚠ CSS parse warning: Any '@import' rules must precede all other rules
          ╭─[4:0]
        2 │   background: red;
        3 │ }
@@ -24,13 +21,10 @@ ERROR in ./c.css
        5 │ @import url("https://some/other/external/css");
        6 │
          ╰────
-      
-  help: 
-        You may need an appropriate loader to handle this file type.
 
-ERROR in ./c.css
-  × Module parse failed:
-  ╰─▶   × CSS parse error: Any '@import' rules must precede all other rules
+WARNING in ./c.css
+  ⚠ Module parse warning:
+  ╰─▶   ⚠ CSS parse warning: Any '@import' rules must precede all other rules
          ╭─[5:0]
        3 │ }
        4 │ @import "./a.css";
@@ -39,6 +33,3 @@ ERROR in ./c.css
        6 │
        7 │ .c {
          ╰────
-      
-  help: 
-        You may need an appropriate loader to handle this file type.

@@ -1,0 +1,35 @@
+@layer theme, base, utilities;
+@layer theme {
+	:root {
+		--color: red;
+	}
+}
+@layer utilities {
+	.flex {
+		display: flex;
+	}
+}
+@import url("https://fonts.googleapis.com/css2?family=Inter");
+@import "./local.css";
+@import /* webpackIgnore: true */ url("./ignored.css");
+
+.nested {
+	@import url("./nested.css");
+	color: green;
+}
+
+.after {
+	color: blue;
+}
+
+.malformed {
+	@import "./ignored-block.css" {}
+	@import "./missing-after-block.css";
+	@import "./ignored-fn.css" supports(f(; url(./missing.png)));
+	@import "./ignored-brace-fn.css" supports(f({} url(./missing.png)));
+}
+
+@import "./missing-with-body.css" { color: red; }
+.broken @import "./missing-in-selector.css";
+@import "./after-malformed.css";
+@import "./eof-theme.css"

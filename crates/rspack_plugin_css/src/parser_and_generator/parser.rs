@@ -2023,8 +2023,7 @@ impl<'context> CssModuleParser<'context> {
         warning.to_string(),
         if matches!(
           warning.kind(),
-          css_module_lexer::WarningKind::NotPrecededAtImport
-            | css_module_lexer::WarningKind::NotPure { .. }
+          css_module_lexer::WarningKind::NotPure { .. }
             | css_module_lexer::WarningKind::InvalidSelector { .. }
         ) {
           Severity::Error
