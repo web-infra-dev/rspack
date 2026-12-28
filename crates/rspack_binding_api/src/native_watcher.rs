@@ -5,7 +5,7 @@ use std::{
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use napi::{Either, Property, bindgen_prelude::*};
+use napi::{Either, bindgen_prelude::*};
 use napi_derive::*;
 use rspack_napi::threadsafe_function::ThreadsafeFunction;
 use rspack_paths::InternedPath;

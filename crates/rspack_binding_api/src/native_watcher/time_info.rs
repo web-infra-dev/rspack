@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use napi::{Env, bindgen_prelude::*};
+use napi::{Env, Property, bindgen_prelude::*};
 use rspack_watcher::{TimeInfoEntries, TimeInfoEntry};
 use rustc_hash::FxHashSet;
 
