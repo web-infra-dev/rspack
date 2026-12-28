@@ -31,11 +31,10 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  JsPlugin::get_compilation_hooks_mut(compilation.id())
-    .write()
-    .await
-    .use_source_map
-    .tap(use_source_map::new(self));
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks.use_source_map.tap(use_source_map::new(plugin));
+  })
+  .await;
   Ok(())
 }
 
