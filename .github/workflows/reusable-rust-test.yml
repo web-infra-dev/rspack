@@ -179,15 +179,15 @@ jobs:
           save-if: true
           key: test-os-${{ matrix.array.runner }}
 
-      - name: Run watcher tests
-        run: cargo test -p rspack_watcher -- --nocapture
+      # Run both packages together on Windows so Cargo can reuse shared dependencies.
+      - name: Run watcher tests (plus rspack_paths on Windows)
+        run: >-
+          cargo test -p rspack_watcher
+          ${{ runner.os == 'Windows' && '-p rspack_paths' || '' }}
+          -- --nocapture
 
       - name: Run directory analyzer regression tests
         run: cargo test -p rspack_watcher_testing -- --nocapture
-
-      - name: Run rspack_paths tests
-        if: runner.os == 'Windows'
-        run: cargo test -p rspack_paths -- --nocapture
 
   test_required_check:
     name: Rust Test Required Check
