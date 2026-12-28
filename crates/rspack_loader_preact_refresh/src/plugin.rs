@@ -50,9 +50,9 @@ pub(crate) async fn resolve_loader(
   let loader_request = &l.loader;
 
   if loader_request.starts_with(PREACT_REFRESH_LOADER_REQUEST) {
-    return Ok(Some(Arc::new(
-      crate::PreactRefreshLoader::default().with_request(loader_request.as_str().into()),
-    )));
+    return Ok(Some(Arc::new(crate::PreactRefreshLoader::new(
+      loader_request,
+    ))));
   }
 
   Ok(None)

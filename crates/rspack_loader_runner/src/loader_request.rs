@@ -41,11 +41,23 @@ impl LoaderRequest {
     }
   }
 
+  pub fn formatted_len(&self) -> usize {
+    self.specifier().len() + self.query().map_or(0, str::len)
+  }
+
   pub fn write_to(&self, out: &mut String) {
     out.push_str(self.specifier());
     if let Some(query) = self.query() {
       out.push_str(query);
     }
+  }
+}
+
+impl From<&LoaderRequest> for String {
+  fn from(request: &LoaderRequest) -> Self {
+    let mut output = String::with_capacity(request.formatted_len());
+    request.write_to(&mut output);
+    output
   }
 }
 

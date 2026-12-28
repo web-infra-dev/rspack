@@ -49,7 +49,7 @@ pub(crate) async fn resolve_loader(
 ) -> Result<Option<BoxLoader>> {
   let loader_request = &l.loader;
   if loader_request.starts_with(ACTION_ENTRY_LOADER_REQUEST) {
-    let loader = Arc::new(ActionEntryLoader::new().with_request(loader_request.clone()));
+    let loader = Arc::new(ActionEntryLoader::new(loader_request));
     return Ok(Some(loader));
   }
   Ok(None)

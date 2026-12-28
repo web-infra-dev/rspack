@@ -343,14 +343,31 @@ impl<Context: Send> LoaderResult<Context> {
 
 #[cfg(test)]
 mod test {
-  use std::{borrow::Cow, cell::RefCell, sync::Arc};
+  use std::{
+    cell::RefCell,
+    sync::{Arc, LazyLock},
+  };
 
   use rspack_error::{Diagnostic, Result};
   use rspack_fs::{NativeFileSystem, ReadableFileSystem};
   use rspack_sources::SourceMap;
 
   use super::{Loader, LoaderContext, ResourceData, create_loader_items, run_loaders};
-  use crate::{AdditionalData, LoaderDependencies, content::Content, plugin::LoaderRunnerPlugin};
+  use crate::{
+    AdditionalData, LoaderDependencies, LoaderRequest, content::Content, plugin::LoaderRunnerPlugin,
+  };
+
+  macro_rules! file_request {
+    ($path:literal) => {
+      fn request(&self) -> &LoaderRequest {
+        static REQUEST: LazyLock<LoaderRequest> = LazyLock::new(|| LoaderRequest::File {
+          path: $path.into(),
+          query: None,
+        });
+        &REQUEST
+      }
+    };
+  }
 
   struct TestContentPlugin;
 
@@ -383,9 +400,7 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Pitching {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/pitching-loader1".into()
-      }
+      file_request!("/rspack/pitching-loader1");
 
       async fn pitch(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
         IDENTS.with(|i| i.borrow_mut().push("pitch1".to_string()));
@@ -397,9 +412,7 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Pitching2 {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/pitching-loader2".into()
-      }
+      file_request!("/rspack/pitching-loader2");
 
       async fn pitch(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
         IDENTS.with(|i| i.borrow_mut().push("pitch2".to_string()));
@@ -411,9 +424,7 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/normal-loader1".into()
-      }
+      file_request!("/rspack/normal-loader1");
 
       async fn run(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
         IDENTS.with(|i| i.borrow_mut().push("normal1".to_string()));
@@ -425,9 +436,7 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/normal-loader2".into()
-      }
+      file_request!("/rspack/normal-loader2");
 
       async fn run(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
         IDENTS.with(|i| i.borrow_mut().push("normal2".to_string()));
@@ -439,9 +448,7 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormalBase {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/pitch-normal-base-loader".into()
-      }
+      file_request!("/rspack/pitch-normal-base-loader");
 
       async fn run(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
         IDENTS.with(|i| i.borrow_mut().push("pitch-normal-base-normal".to_string()));
@@ -458,9 +465,7 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/pitch-normal-loader".into()
-      }
+      file_request!("/rspack/pitch-normal-loader");
 
       async fn run(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
         IDENTS.with(|i| i.borrow_mut().push("pitch-normal-normal".to_string()));
@@ -478,9 +483,7 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal2 {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/pitch-normal-2-loader".into()
-      }
+      file_request!("/rspack/pitch-normal-2-loader");
 
       async fn run(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
         IDENTS.with(|i| i.borrow_mut().push("pitch-normal-normal-2".to_string()));
@@ -556,9 +559,7 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/normal-loader1".into()
-      }
+      file_request!("/rspack/normal-loader1");
 
       async fn run(&self, loader_context: &mut LoaderContext<()>) -> Result<()> {
         let data = loader_context
@@ -577,9 +578,7 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/normal-loader2".into()
-      }
+      file_request!("/rspack/normal-loader2");
 
       async fn run(&self, loader_context: &mut LoaderContext<()>) -> Result<()> {
         let mut additional_data: AdditionalData = Default::default();
@@ -616,9 +615,7 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/normal-loader1".into()
-      }
+      file_request!("/rspack/normal-loader1");
 
       async fn run(&self, loader_context: &mut LoaderContext<()>) -> Result<()> {
         assert!(loader_context.content.is_some());
@@ -635,9 +632,7 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/normal-loader2".into()
-      }
+      file_request!("/rspack/normal-loader2");
 
       async fn run(&self, loader_context: &mut LoaderContext<()>) -> Result<()> {
         let (content, source_map, additional_data) = loader_context.take_all();

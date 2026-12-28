@@ -1,8 +1,8 @@
 use std::{borrow::Cow, sync::Arc};
 
 use rspack_core::{
-  BoxLoader, Context, Loader, LoaderExecutionKind, ModuleFactoryCreateData, ModuleRuleUseLoader,
-  NormalModuleFactoryResolveLoader, ResolveResult, Resolver, RunnerContext,
+  BoxLoader, Context, Loader, LoaderExecutionKind, LoaderRequest, ModuleFactoryCreateData,
+  ModuleRuleUseLoader, NormalModuleFactoryResolveLoader, ResolveResult, Resolver, RunnerContext,
   cache::is_node_package_path,
 };
 use rspack_error::Result;
@@ -15,19 +15,15 @@ use super::JsLoaderRspackPlugin;
 
 #[derive(Debug)]
 pub struct JsLoader {
-  path: InternedPath,
-  query: Option<Box<str>>,
+  request: LoaderRequest,
   cache_name: Option<Box<str>>,
   r#type: Option<Cow<'static, str>>,
   build_dependencies: Vec<InternedPath>,
 }
 
 impl Loader<RunnerContext> for JsLoader {
-  fn request(&self) -> Cow<'_, str> {
-    match self.query.as_deref() {
-      Some(query) => Cow::Owned(concat_string!(self.path.as_str(), query)),
-      None => Cow::Borrowed(self.path.as_str()),
-    }
+  fn request(&self) -> &LoaderRequest {
+    &self.request
   }
 
   fn r#type(&self) -> Option<&str> {
@@ -144,11 +140,11 @@ pub(crate) async fn resolve_loader(
   let query = if let Some(query) = explicit_query {
     Some(query.into())
   } else if !resource.query.is_empty() {
-    Some(resource.query.into_boxed_str())
+    Some(resource.query.into())
   } else {
     l.ident
       .as_ref()
-      .map(|ident| concat_string!("??", ident).into_boxed_str())
+      .map(|ident| concat_string!("??", ident).into())
   };
 
   // Node's module loader can misread a namespaced drive path as just the drive.
@@ -159,8 +155,7 @@ pub(crate) async fn resolve_loader(
     InternedPath::from(rspack_paths::strip_dos_device_path_prefix(path.as_str()).as_ref())
   };
   Ok(Some(Arc::new(JsLoader {
-    path,
-    query,
+    request: LoaderRequest::File { path, query },
     cache_name,
     r#type,
     build_dependencies,
