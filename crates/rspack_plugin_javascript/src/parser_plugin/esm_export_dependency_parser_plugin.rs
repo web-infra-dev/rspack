@@ -332,18 +332,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     let comment = parser
       .ast
       .comments
-      .leading
-      .get(&expr_span.start)
-      .map_or_default(|c| {
-        c.iter()
-          .dedup()
-          .map(|c| match c.kind {
-            CommentKind::Block => concat_string!("/*", c.text, "*/"),
-            CommentKind::Line => format!("//{}\n", c.text),
-          })
-          .collect_vec()
-          .join("")
-      });
+      .attached_to(expr_span.start)
+      .dedup()
+      .map(|c| match c.kind {
+        CommentKind::Block => concat_string!("/*", c.text, "*/"),
+        CommentKind::Line => format!("//{}\n", c.text),
+      })
+      .collect_vec()
+      .join("");
     let declaration = match expr_data {
       ExportDefaultDeclarationKindData::Function(f) => {
         let start = f.span(ast).real_lo();

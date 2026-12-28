@@ -97,11 +97,9 @@ fn expr_ctx<'a, 'parser>(
 }
 
 fn has_pure_comment(comments: &RspackComments<'_>, pos: u32) -> bool {
-  comments.leading.get(&pos).is_some_and(|comment_list| {
-    comment_list
-      .iter()
-      .any(|comment| comment.kind == CommentKind::Block && PURE_COMMENTS.is_match(comment.text))
-  })
+  comments
+    .attached_to(pos)
+    .any(|comment| comment.kind == CommentKind::Block && PURE_COMMENTS.is_match(comment.text))
 }
 
 fn top_level_scope(ast: &Ast<'_>) -> ScopeId {
@@ -755,10 +753,11 @@ impl<'a> PureChecker<'a> {
     parser: &JavascriptParser,
     expression: Expr,
   ) -> Option<SubRange<Argument>> {
-    if !self.is_module_eval() || parser.active_synthetic_ast.is_some() {
+    if !self.is_module_eval() {
       return None;
     }
-    pure_global_call_arguments(parser.ast.ast, parser.ast.semantic, expression)
+    let semantic = parser.active_semantic()?;
+    pure_global_call_arguments(parser.ast.ast, semantic, expression)
   }
 
   fn arguments_are_pure(

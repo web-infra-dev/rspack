@@ -285,23 +285,15 @@ fn push_magic_comment_parse_warning(
 pub fn try_extract_magic_comment(
   parser: &mut JavascriptParser,
   error_span: Span,
-  span: Span,
+  _span: Span,
 ) -> RspackCommentMap {
   let mut result = RspackCommentMap::new();
   let mut warning_diagnostics = Vec::new();
-  if let Some(comments) = parser.ast.comments.leading.get(&span.start) {
+  let comments: Vec<_> = parser.ast.comments.in_range(error_span).collect();
+  if !comments.is_empty() {
     analyze_comments(
       parser.source,
-      comments,
-      error_span,
-      &mut warning_diagnostics,
-      &mut result,
-    );
-  }
-  if let Some(comments) = parser.ast.comments.trailing.get(&span.end) {
-    analyze_comments(
-      parser.source,
-      comments,
+      &comments,
       error_span,
       &mut warning_diagnostics,
       &mut result,

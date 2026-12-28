@@ -173,11 +173,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     declarator: VariableDeclarator,
     declaration: VariableDeclaration,
   ) -> Option<bool> {
-    let keys = parser.namespace_keys.as_mut()?;
+    let Some(semantic) = parser.active_semantic() else {
+      return None;
+    };
     let ast = parser.ast.ast;
     // Symbol IDs are local to the original AST. Never evaluate an initializer
     // just to infer a property name.
-    if parser.active_synthetic_ast.is_none() && declaration.kind(ast) == VariableKind::Const {
+    if declaration.kind(ast) == VariableKind::Const {
       let literal = declarator.init(ast)?.as_string_literal(ast)?;
       let name = ast.get_wtf8(literal.value(ast)).as_str()?;
       // Each access serializes the key in its own dependency.
@@ -185,8 +187,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
         return None;
       }
       let binding = declarator.id(ast).as_binding_identifier(ast)?;
-      let symbol = parser.ast.semantic.symbol_of(binding.node_id())?;
-      keys.insert(symbol, name);
+      let symbol = semantic.symbol_of(binding.node_id())?;
+      if let Some(keys) = parser.namespace_keys.as_mut() {
+        keys.insert(symbol, name);
+      }
     }
     None
   }
@@ -358,13 +362,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     );
     if settings.namespace_import
       && settings.phase == ImportPhase::Evaluation
-      && parser.active_synthetic_ast.is_none()
+      && let Some(semantic) = parser.active_semantic()
       && !parser.in_tagged_template_tag
       && let Some((key, is_call)) = parser.computed_member
       && !(is_call && parser.javascript_options.strict_this_context_on_imports == Some(true))
       && let Some(keys) = &parser.namespace_keys
-      && let Some(reference) = parser.ast.semantic.reference_of(key.node_id())
-      && let Some(symbol) = parser.ast.semantic.reference(reference).symbol
+      && let Some(reference) = semantic.reference_of(key.node_id())
+      && let Some(symbol) = semantic.reference(reference).symbol
       && let Some(&name) = keys.get(&symbol)
     {
       dep.set_computed_export(Atom::from(name));
@@ -588,22 +592,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     }
 
     let ident = member.object(ast).as_identifier_reference(ast)?;
-    if parser.active_synthetic_ast.is_none() {
-      let symbol = parser
-        .ast
-        .semantic
+    if let Some(semantic) = parser.active_semantic() {
+      let symbol = semantic
         .reference_of(ident.node_id())
-        .and_then(|reference| parser.ast.semantic.reference(reference).symbol)?;
-      if parser.ast.semantic.scope_of_symbol(symbol) != ScopeId::MODULE {
+        .and_then(|reference| semantic.reference(reference).symbol)?;
+      if semantic.scope_of_symbol(symbol) != ScopeId::MODULE {
         return None;
       }
-    } else if parser
-      .ast
-      .semantic
-      .reference_of(ident.node_id())
-      .is_some_and(|reference| parser.ast.semantic.reference(reference).symbol.is_some())
-    {
-      return None;
     }
 
     let binding_state = parser

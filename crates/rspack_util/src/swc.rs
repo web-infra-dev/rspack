@@ -2,10 +2,9 @@
 pub mod runtime;
 
 use rspack_intern::Atom;
-use rustc_hash::{FxHashMap, FxHashSet};
 use swc_next_ecma_ast::{
-  Ast, AstNode, BigIntLiteral, CommentKind as NextCommentKind, CommentPosition, Expr, ExprData,
-  IdentifierName, NumericLiteral, PrivateIdentifier, PropertyKey, PropertyKeyData,
+  Ast, AstNode, BigIntLiteral, Comment as NextComment, CommentKind as NextCommentKind, Expr,
+  ExprData, IdentifierName, NumericLiteral, PrivateIdentifier, PropertyKey, PropertyKeyData,
   Span as NextAstSpan, StringLiteral, SubRange,
 };
 
@@ -104,35 +103,40 @@ pub struct RspackComment<'a> {
 
 #[derive(Debug, Default)]
 pub struct RspackComments<'a> {
-  pub leading: FxHashMap<u32, Vec<RspackComment<'a>>>,
-  pub trailing: FxHashMap<u32, Vec<RspackComment<'a>>>,
+  source: &'a str,
+  comments: &'a [NextComment],
 }
 
 impl<'a> RspackComments<'a> {
   pub fn from_ast(ast: &'a Ast<'a>) -> Self {
-    let source = ast.source();
-    let mut comments = Self::default();
-    for comment in ast.comments() {
-      let value = ast.get_utf8(comment.value(source.as_bytes()));
-      let item = RspackComment {
-        span: comment.span,
-        kind: comment.kind,
-        text: value,
-      };
-      match comment.position {
-        CommentPosition::Leading => comments
-          .leading
-          .entry(comment.attached_to)
-          .or_default()
-          .push(item),
-        CommentPosition::Trailing => comments
-          .trailing
-          .entry(comment.attached_to)
-          .or_default()
-          .push(item),
-      }
+    Self {
+      source: ast.source(),
+      comments: ast.comments(),
     }
-    comments
+  }
+
+  fn to_comment(&self, comment: &NextComment) -> RspackComment<'a> {
+    RspackComment {
+      span: comment.span,
+      kind: comment.kind,
+      text: comment.text(self.source).unwrap_or(""),
+    }
+  }
+
+  /// Comments attached to the token starting at `pos` (in source order).
+  pub fn attached_to(&self, pos: u32) -> impl Iterator<Item = RspackComment<'a>> + '_ {
+    let start = self.comments.partition_point(|c| c.attached_to < pos);
+    let end = self.comments.partition_point(|c| c.attached_to <= pos);
+    self.comments[start..end].iter().map(|c| self.to_comment(c))
+  }
+
+  /// Comments whose spans lie within `span` (in source order).
+  pub fn in_range(&self, span: NextAstSpan) -> impl Iterator<Item = RspackComment<'a>> + '_ {
+    let start = self.comments.partition_point(|c| c.span.start < span.start);
+    let end = self.comments.partition_point(|c| c.span.end <= span.end);
+    self.comments[start..end.max(start)]
+      .iter()
+      .map(|c| self.to_comment(c))
   }
 
   pub fn has_flag(&self, pos: u32, flag: &str) -> bool {
@@ -142,42 +146,29 @@ impl<'a> RspackComments<'a> {
         && line.ends_with("__")
         && flag == &line[3..line.len() - 2]
     };
-    self.leading.get(&pos).is_some_and(|comment_list| {
-      comment_list.iter().any(|comment| match comment.kind {
-        NextCommentKind::Block => comment
-          .text
-          .lines()
-          .any(|line| matches_flag(line.trim_start_matches(['*', ' ']).trim())),
-        NextCommentKind::Line => matches_flag(comment.text.trim()),
-      })
+    self.attached_to(pos).any(|comment| match comment.kind {
+      NextCommentKind::Block => comment
+        .text
+        .lines()
+        .any(|line| matches_flag(line.trim_start_matches(['*', ' ']).trim())),
+      NextCommentKind::Line => matches_flag(comment.text.trim()),
     })
   }
 }
 
 pub fn get_swc_next_comments(
   comments: &RspackComments<'_>,
-  lo: u32,
-  hi: u32,
+  range: NextAstSpan,
 ) -> Vec<(bool, String)> {
-  let mut result = vec![];
-  let mut visited = FxHashSet::<NextAstSpan>::default();
-
-  for comment in comments
-    .leading
-    .get(&lo)
-    .into_iter()
-    .chain(comments.trailing.get(&hi))
-    .flatten()
-  {
-    if visited.insert(comment.span) {
-      result.push((
+  comments
+    .in_range(range)
+    .map(|comment| {
+      (
         matches!(comment.kind, NextCommentKind::Line),
         comment.text.to_owned(),
-      ));
-    }
-  }
-
-  result
+      )
+    })
+    .collect()
 }
 
 pub fn normalize_custom_filename(source: &str) -> &str {

@@ -9,7 +9,7 @@ use swc_next_ecma_ast::{
 use swc_next_ecma_semantic::scope::ScopeKind;
 
 use super::JavascriptParser;
-use crate::{Atom, visitors::dependency::ParsedJavaScriptAst};
+use crate::Atom;
 
 #[derive(Debug, Clone, Copy)]
 enum TopLevelFunction {
@@ -174,9 +174,12 @@ fn collect_top_level_functions(
 /// This rejects `var` redeclarations, Annex B block functions that share the
 /// name, and every assignment form (`=`, compound assignments, `++`,
 /// destructuring, and `for-in` or `for-of` heads).
-fn unwritten_top_level_symbol(parsed: &ParsedJavaScriptAst, name: &str) -> Option<SymbolId> {
-  let semantic = parsed.semantic;
-  let root = semantic.scope_of(parsed.program.node_id())?;
+fn unwritten_top_level_symbol(
+  semantic: &swc_next_ecma_semantic::Semantic<'_>,
+  program: swc_next_ecma_ast::Program,
+  name: &str,
+) -> Option<SymbolId> {
+  let root = semantic.scope_of(program.node_id())?;
   let symbol = semantic.binding(root, name.as_bytes())?;
   if semantic.declarations(symbol).len() != 1 || semantic.linked_symbols(symbol).nth(1).is_some() {
     return None;
@@ -221,15 +224,13 @@ impl JavascriptParser<'_> {
   /// The symbol of the top-level binding `name` when its value is always a
   /// function that does not use `this`.
   fn this_free_top_level_symbol(&mut self, name: &Atom) -> Option<SymbolId> {
-    if self.active_synthetic_ast.is_some() {
-      return None;
-    }
-    let parsed = self.ast;
-    let ast = parsed.ast;
+    let semantic = self.active_semantic()?;
+    let ast = self.ast.ast;
+    let program = ast.root_program();
     let functions = self
       .this_free
       .top_level_functions
-      .get_or_insert_with(|| collect_top_level_functions(ast, parsed.program.body(ast)));
+      .get_or_insert_with(|| collect_top_level_functions(ast, program.body(ast)));
     let this_free = match functions.get(name) {
       Some(TopLevelFunction::Arrow) => true,
       Some(TopLevelFunction::Function(function)) => is_this_free_function(ast, *function),
@@ -238,7 +239,7 @@ impl JavascriptParser<'_> {
     if !this_free {
       return None;
     }
-    unwritten_top_level_symbol(parsed, name)
+    unwritten_top_level_symbol(semantic, program, name)
   }
 
   pub(crate) fn is_undefined_value(&self, expr: Expr) -> bool {
@@ -262,10 +263,9 @@ impl JavascriptParser<'_> {
   }
 
   fn is_this_free_reference(&mut self, identifier: IdentifierReference) -> bool {
-    if self.active_synthetic_ast.is_some() {
+    let Some(semantic) = self.active_semantic() else {
       return false;
-    }
-    let semantic = self.ast.semantic;
+    };
     let Some(reference) = semantic.reference_of(identifier.node_id()) else {
       return false;
     };

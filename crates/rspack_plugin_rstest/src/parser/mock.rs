@@ -323,7 +323,6 @@ impl RstestParserPlugin {
     let value = string_literal_value(ast, first_arg_expr)?;
 
     let attrs = make_rstest_import_attrs(RSTEST_ATTR_IMPORT_ACTUAL);
-    let imported_span = first_arg.span(ast);
     let range = call_expr.span(ast).into();
     let dep = BoxDependency::new(ImportDependency::new(
       Atom::from(value.as_str()),
@@ -331,7 +330,7 @@ impl RstestParserPlugin {
       Some(attrs),
       ImportPhase::Evaluation,
       parser.in_try,
-      get_swc_next_comments(parser.ast.comments, imported_span.start, imported_span.end),
+      get_swc_next_comments(parser.ast.comments, call_expr.span(ast)),
     ));
 
     let loc = parser.to_dependency_location(range);
@@ -714,7 +713,7 @@ impl RstestParserPlugin {
           Some(attrs),
           ImportPhase::Evaluation,
           parser.in_try,
-          get_swc_next_comments(parser.ast.comments, imported_span.start, imported_span.end),
+          get_swc_next_comments(parser.ast.comments, call_expr.span(ast)),
         );
         let dep = BoxDependency::new(RstestImportDependency::new(import_dep, value));
 

@@ -696,13 +696,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportParserPlugin {
           attributes,
           phase,
           parser.in_try,
-          {
-            get_swc_next_comments(
-              parser.ast.comments,
-              dyn_imported_span.start,
-              dyn_imported_span.end,
-            )
-          },
+          { get_swc_next_comments(parser.ast.comments, import_call_span) },
         );
         if let Some(export) = exports {
           dep.set_referenced_specifiers(export);
