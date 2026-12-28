@@ -1,13 +1,13 @@
 use std::simd::{Simd, cmp::SimdPartialOrd};
 
-/// Look for a run of lowercase hex digits as long as the shortest hash, capped at eight.
+/// Every match needs at least eight consecutive lowercase hex bytes.
 /// Stop at the first candidate and let Aho-Corasick handle the rest.
-pub(super) fn skip(bytes: &[u8], min_len: usize) -> usize {
+pub(super) fn skip(bytes: &[u8]) -> usize {
   // Short inputs leave little room to amortize the extra check.
   if bytes.len() < 256 {
     return 0;
   }
-  skip_blocks(bytes, min_len, false)
+  skip_blocks(bytes, false)
 }
 
 // Map paths are often much shorter than the usual cutoff. A complete scan
@@ -21,11 +21,11 @@ pub(super) fn skip_map(bytes: &[u8]) -> usize {
       bytes.len()
     };
   }
-  skip_blocks(bytes, 8, true)
+  skip_blocks(bytes, true)
 }
 
 #[inline]
-fn skip_blocks(bytes: &[u8], min_len: usize, check_tail: bool) -> usize {
+fn skip_blocks(bytes: &[u8], check_tail: bool) -> usize {
   fn hex_mask(block: &[u8]) -> u32 {
     let lanes = Simd::<u8, 16>::from_slice(block);
     let digits = (lanes - Simd::splat(b'0')).simd_le(Simd::splat(9));
@@ -33,12 +33,10 @@ fn skip_blocks(bytes: &[u8], min_len: usize, check_tail: bool) -> usize {
     ((digits | letters).to_bitmask() as u32) << 16
   }
 
-  // Overlap two runs of four by two, one or zero bytes.
-  let shift = min_len.min(8) - 4;
   let has_run = |mask: u32| {
     let pairs = mask & (mask >> 1);
     let fours = pairs & (pairs >> 2);
-    fours & (fours >> shift) != 0
+    fours & (fours >> 4) != 0
   };
   let (blocks, tail) = bytes.as_chunks::<16>();
   let mut mask = 0u32;

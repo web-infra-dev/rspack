@@ -43,7 +43,7 @@ pub use snapshot::{FileSystemInfo, Snapshot, SnapshotValidationResult};
 pub use statistics::{CacheCounters, CacheInfo, CacheRecord};
 pub use storage::{Cache, CompilerCache};
 
-use crate::{CompilerOptions, InfrastructureLogSink, InfrastructureLogger};
+use crate::{CompilerOptions, InfrastructureLogSink, InfrastructureLogger, Logger};
 
 /// Creates cache storage independently of a compiler's namespace.
 pub fn create_cache(
@@ -70,6 +70,17 @@ pub fn create_cache(
     return Cache::new(memory_cache, None, logger);
   }
 
+  let crate::StorageOptions::FileSystem {
+    directory,
+    location,
+  } = &options.storage;
+  if location == directory || location == &directory.join("loader") {
+    logger.warn(format!(
+      "Cannot use {location} as a compiler cache: it overlaps the shared loader cache"
+    ));
+    return Cache::new(memory_cache, None, logger);
+  }
+
   let file_system_info = FileSystemInfo::new(
     input_filesystem,
     logger.get_child("rspack.FileSystemInfo"),
@@ -77,12 +88,6 @@ pub fn create_cache(
     compiler_options.context.clone(),
     compiler_options.output.hash_function,
   );
-  let (base_path, database_path) = match &options.storage {
-    crate::StorageOptions::FileSystem {
-      directory,
-      location,
-    } => (directory.clone(), location.clone()),
-  };
   let strategy = FileCacheStrategy::new(
     options.readonly,
     (!options.readonly).then_some(options.max_age),
@@ -97,7 +102,7 @@ pub fn create_cache(
     logger.clone(),
   );
   let idle_file_cache = IdleFileCache::new(
-    (base_path, database_path),
+    (directory.clone(), location.clone()),
     strategy,
     logger.clone(),
     None,

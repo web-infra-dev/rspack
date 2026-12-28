@@ -22,7 +22,7 @@ pub(super) struct HashMatcher<'a> {
   patterns: Vec<&'a str>,
   engine: Box<Engine>,
   max_len: usize,
-  hex_prefix_len: Option<usize>,
+  skip_hex_free_prefix: bool,
   map_min_len: Option<usize>,
   pub(super) has_empty_pattern: bool,
 }
@@ -38,12 +38,12 @@ impl<'a> HashMatcher<'a> {
     let max_len = trie.max_pattern_len();
     let min_len = trie.min_pattern_len();
     let has_empty_pattern = min_len == 0;
-    let hex_patterns = min_len >= 6
+    let hex_patterns = min_len >= 8
       && patterns
         .iter()
         .all(|p| p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
-    let hex_prefix_len = (trie.prefilter().is_none() && hex_patterns).then_some(min_len);
-    let map_min_len = (min_len >= 8 && hex_patterns).then_some(min_len);
+    let skip_hex_free_prefix = trie.prefilter().is_none() && hex_patterns;
+    let map_min_len = hex_patterns.then_some(min_len);
     // Keep the original trie if the compact representation exceeds its size limit.
     let bytes: usize = patterns.iter().map(|p| p.len()).sum();
     let engine = if bytes <= DFA_PATTERN_BYTES_CAP
@@ -57,7 +57,7 @@ impl<'a> HashMatcher<'a> {
     };
     Self {
       engine: Box::new(engine),
-      hex_prefix_len,
+      skip_hex_free_prefix,
       map_min_len,
       has_empty_pattern,
       max_len,
@@ -88,7 +88,7 @@ impl<'a> HashMatcher<'a> {
 
   fn scan_map_field(&self, bytes: &[u8], mut on_match: impl FnMut(Match)) {
     const WINDOW: usize = 16 * 1024;
-    if self.hex_prefix_len.is_none() {
+    if !self.skip_hex_free_prefix {
       return self.search(Input::new(bytes), usize::MAX, on_match);
     }
 
@@ -158,10 +158,10 @@ impl MatchFinder for HashMatcher<'_> {
   }
 
   fn for_each_match(&self, input: Input<'_>, limit: usize, on_match: impl FnMut(Match)) {
-    let input = if let Some(len) = self.hex_prefix_len {
+    let input = if self.skip_hex_free_prefix {
       let start = input.start();
       let end = input.end();
-      let skip = hex_prefix::skip(&input.haystack()[start..end], len);
+      let skip = hex_prefix::skip(&input.haystack()[start..end]);
       input.span(start + skip..end)
     } else {
       input
