@@ -2,15 +2,16 @@ use std::sync::Arc;
 
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
-  BuildModuleGraphArtifact, CommonJsExternalRequireKind, Compilation, DependenciesBlock,
-  Dependency, DependencyId, DependencyTemplate, ExportsInfoArtifact, ExternalModule, ImportPhase,
-  InitFragmentExt, InitFragmentKey, InitFragmentStage, ModuleGraph, ModuleIdentifier,
-  NormalInitFragment,
+  BuildModuleGraphArtifact, ChunkUkey, CommonJsExternalRequireKind, Compilation,
+  ConcatenatedModule, DependenciesBlock, Dependency, DependencyId, DependencyTemplate,
+  ExportsInfoArtifact, ExternalModule, ImportPhase, InitFragmentExt, InitFragmentKey,
+  InitFragmentStage, ModuleGraph, ModuleIdentifier, NormalInitFragment, RuntimeSpec,
 };
 use rspack_plugin_javascript::dependency::{
   ESMExportImportedSpecifierDependency, ESMImportSideEffectDependency,
   ESMImportSpecifierDependency, ImportDependency,
 };
+use rspack_util::fx_hash::FxIndexSet;
 use rustc_hash::FxHashSet;
 
 fn is_star_reexport_needed_by_consumers(
@@ -368,4 +369,125 @@ impl DependencyTemplate for ExportImportedDependencyTemplate {
       template.render(dep, source, code_generatable_context);
     }
   }
+}
+
+fn visit_active_external_star_reexports(
+  module_id: ModuleIdentifier,
+  compilation: &Compilation,
+  runtime: Option<&RuntimeSpec>,
+  visited: &mut IdentifierSet,
+  active_sources: &mut FxIndexSet<String>,
+  cutout_sources: &mut FxHashSet<String>,
+) {
+  if !visited.insert(module_id) {
+    return;
+  }
+  let module_graph = compilation.get_module_graph();
+  let Some(module) = module_graph.module_by_identifier(&module_id) else {
+    return;
+  };
+  let target_module =
+    if let Some(concat_module) = module.as_any().downcast_ref::<ConcatenatedModule>() {
+      let root_id = concat_module.get_root();
+      if !visited.insert(root_id) {
+        return;
+      }
+      let Some(root) = module_graph.module_by_identifier(&root_id) else {
+        return;
+      };
+      root
+    } else {
+      module
+    };
+  let is_entry = compilation
+    .entry_modules()
+    .contains(&target_module.identifier());
+
+  for dep in target_module.get_dependencies() {
+    let Some(export_dep) = dep
+      .as_any()
+      .downcast_ref::<ESMExportImportedSpecifierDependency>()
+    else {
+      continue;
+    };
+    if export_dep.star_export_index.is_none() {
+      continue;
+    }
+    let Some(conn) = module_graph.connection_by_dependency_id(dep.id()) else {
+      continue;
+    };
+    let is_active = conn.is_active(
+      module_graph,
+      runtime,
+      &compilation.module_graph_cache_artifact,
+      &compilation
+        .build_module_graph_artifact
+        .side_effects_state_artifact,
+      &compilation.exports_info_artifact,
+    );
+    // `cutout_star_re_export_externals` calls `force_inactive()` (setting `conditional = false`).
+    // When it leaves the edge intact (e.g. another entry imports `* as ns`), `library.type: "module"`
+    // still marks `other_exports_info` unused in this entry's runtime, so `is_active` can be false
+    // while `conn.conditional` remains true.
+    let not_cutout = conn.conditional || is_active;
+    let ref_id = *conn.module_identifier();
+    if let Some(external) = module_graph
+      .module_by_identifier(&ref_id)
+      .and_then(|m| m.downcast_ref::<ExternalModule>())
+    {
+      if external.resolve_external_type() != "module" {
+        continue;
+      }
+      let request = external.get_request().primary().to_string();
+      if not_cutout {
+        active_sources.insert(request);
+      } else if is_entry {
+        // Already emitted by `ExportImportedDependencyTemplate`.
+        cutout_sources.insert(request);
+      }
+    } else if not_cutout {
+      visit_active_external_star_reexports(
+        ref_id,
+        compilation,
+        runtime,
+        visited,
+        active_sources,
+        cutout_sources,
+      );
+    }
+  }
+}
+
+pub(crate) fn collect_active_external_star_reexports(
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  entry_modules: &[ModuleIdentifier],
+) -> Vec<String> {
+  if !compilation.options.output.module {
+    return Vec::new();
+  }
+  let chunk = compilation
+    .build_chunk_graph_artifact
+    .chunk_by_ukey
+    .expect_get(chunk_ukey);
+  let runtime = Some(chunk.runtime());
+  let mut visited = IdentifierSet::default();
+  let mut active_sources = FxIndexSet::default();
+  let mut cutout_sources = FxHashSet::default();
+
+  for &entry_module_id in entry_modules {
+    visit_active_external_star_reexports(
+      entry_module_id,
+      compilation,
+      runtime,
+      &mut visited,
+      &mut active_sources,
+      &mut cutout_sources,
+    );
+  }
+
+  active_sources
+    .into_iter()
+    .filter(|source| !cutout_sources.contains(source))
+    .collect()
 }

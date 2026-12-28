@@ -27,7 +27,8 @@ use rspack_util::node_path::NodePath;
 use crate::{
   asset::RslibAssetParserAndGenerator,
   dyn_import_external::{
-    ExportImportedDependencyTemplate, ImportDependencyTemplate, cutout_dyn_import_externals,
+    ExportImportedDependencyTemplate, ImportDependencyTemplate,
+    collect_active_external_star_reexports, cutout_dyn_import_externals,
     cutout_star_re_export_externals,
   },
   hashbang_parser_plugin::HashbangParserPlugin,
@@ -318,6 +319,20 @@ async fn render(
 
     render_source.source = new_source.boxed();
     break;
+  }
+
+  let active_star_reexports =
+    collect_active_external_star_reexports(compilation, chunk_ukey, &entry_modules);
+  if !active_star_reexports.is_empty() {
+    let mut new_source = ConcatSource::default();
+    new_source.add(render_source.source.clone());
+    for request in active_star_reexports {
+      new_source.add(RawStringSource::from(format!(
+        "export * from {};\n",
+        rspack_util::json_stringify_str(&request)
+      )));
+    }
+    render_source.source = new_source.boxed();
   }
 
   Ok(())

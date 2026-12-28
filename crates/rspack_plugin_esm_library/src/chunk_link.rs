@@ -313,6 +313,9 @@ pub struct ChunkLinkContext {
   /// should remain on this chunk instead of being transferred to an entry facade.
   pub inline_rslib_star_reexport_modules: IdentifierSet,
 
+  /// Sources already emitted by inline Rslib `export *` init fragments on this chunk.
+  pub inline_rslib_star_reexport_sources: FxHashSet<String>,
+
   pub hashbang: Option<String>,
 
   pub directives: Vec<String>,
@@ -357,6 +360,7 @@ impl ChunkLinkContext {
       namespace_object_sources: Default::default(),
       init_fragments: Default::default(),
       inline_rslib_star_reexport_modules: Default::default(),
+      inline_rslib_star_reexport_sources: Default::default(),
       hashbang: None,
       directives: Default::default(),
       refs: Default::default(),

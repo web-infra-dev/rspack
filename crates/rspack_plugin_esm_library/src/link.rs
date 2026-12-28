@@ -160,6 +160,12 @@ impl EsmLibraryPlugin {
     else {
       return Vec::new();
     };
+    if !fragments
+      .iter()
+      .any(|fragment| Self::is_rslib_star_reexport_fragment(fragment.key()))
+    {
+      return Vec::new();
+    }
     Self::collect_module_external_fragments_in_render_order([fragments])
       .into_iter()
       .filter(|fragment| Self::is_rslib_star_reexport_fragment(fragment.key()))
@@ -186,7 +192,7 @@ impl EsmLibraryPlugin {
       .map(|source| RawImportSource::Source((source, None)))
   }
 
-  fn module_external_fragment_content(
+  pub(super) fn module_external_fragment_content(
     init_fragment: Box<dyn rspack_core::InitFragment>,
   ) -> Option<String> {
     if !Self::is_external_request_fragment(init_fragment.key()) {
@@ -2115,6 +2121,105 @@ var {} = {{}};
     (entry_exports, star_re_exports_modules)
   }
 
+  fn star_re_export_external_modules(
+    star_re_exports_modules: &IdentifierIndexSet,
+    module_graph: &ModuleGraph,
+  ) -> IdentifierSet {
+    star_re_exports_modules
+      .iter()
+      .copied()
+      .filter(|id| {
+        module_graph
+          .module_by_identifier(id)
+          .and_then(|m| m.downcast_ref::<ExternalModule>())
+          .is_some_and(|ext| {
+            ext.resolve_external_type() == "module" && !ext.get_request().has_rest()
+          })
+      })
+      .collect()
+  }
+
+  /// Returns `true` when `name` is only exported via active `export *` chains to
+  /// `module`-type externals already emitted as `export * from "..."` on the chunk.
+  /// Emitting a named `var name = ns.name; export { name };` snapshot would shadow
+  /// the live re-export.
+  fn is_live_external_star_reexport(
+    entry_module: &ModuleIdentifier,
+    name: &Atom,
+    star_re_export_external_modules: &IdentifierSet,
+    compilation: &Compilation,
+    binding_resolver: &ConcatenationBindingResolver,
+  ) -> bool {
+    if name == "default" || star_re_export_external_modules.is_empty() {
+      return false;
+    }
+
+    let module_graph = binding_resolver.context.module_graph;
+    let exports_info_artifact = binding_resolver.context.exports_info_artifact;
+    let mut visited = IdentifierSet::default();
+    let mut stack = vec![*entry_module];
+    let mut found_star_external = false;
+
+    while let Some(cur_module) = stack.pop() {
+      if !visited.insert(cur_module) {
+        continue;
+      }
+
+      let exports_info = exports_info_artifact.get_exports_info_data(&cur_module);
+      let export_info = exports_info.get_export_info_without_mut_module_graph(name);
+      if matches!(export_info.provided(), Some(ExportProvided::Provided)) {
+        return false;
+      }
+
+      let max_targets = export_info.get_max_target();
+      if max_targets.is_empty() {
+        return false;
+      }
+
+      for target in max_targets.values() {
+        let Some(dep_id) = target.dependency else {
+          return false;
+        };
+        if !module_graph
+          .dependency_by_id(&dep_id)
+          .downcast_ref::<ESMExportImportedSpecifierDependency>()
+          .is_some_and(|dep| dep.name.is_none())
+        {
+          return false;
+        }
+        if target
+          .export
+          .as_ref()
+          .is_some_and(|export| export.len() != 1 || export[0] != *name)
+        {
+          return false;
+        }
+        let Some(conn) = module_graph.connection_by_dependency_id(&dep_id) else {
+          return false;
+        };
+        if !conn.is_active(
+          module_graph,
+          None,
+          binding_resolver.context.module_graph_cache,
+          &compilation
+            .build_module_graph_artifact
+            .side_effects_state_artifact,
+          exports_info_artifact,
+        ) {
+          return false;
+        }
+        let target_module = *conn.module_identifier();
+        if star_re_export_external_modules.contains(&target_module) {
+          found_star_external = true;
+        } else {
+          stack.push(target_module);
+        }
+      }
+    }
+
+    found_star_external
+  }
+
   #[allow(clippy::too_many_arguments)]
   fn link_entry_module_exports(
     &self,
@@ -2138,6 +2243,8 @@ var {} = {{}};
 
     let (entry_exports, star_re_exports_modules) =
       Self::collect_entry_exports(entry_module, compilation, binding_resolver, filter, cache);
+    let star_re_export_external_modules =
+      Self::star_re_export_external_modules(&star_re_exports_modules, module_graph);
     let module = module_graph
       .module_by_identifier(&entry_module)
       .expect("should have module");
@@ -2165,6 +2272,17 @@ var {} = {{}};
       for name in entry_exports {
         if !allow_rename && self.skip_entry_export(&name, current_chunk, entry_chunk) {
           // no need to keep __esModule for esm output
+          continue;
+        }
+        if (!allow_rename || !exports[&entry_chunk].exported_symbols.contains(&name))
+          && Self::is_live_external_star_reexport(
+            &entry_module,
+            &name,
+            &star_re_export_external_modules,
+            compilation,
+            binding_resolver,
+          )
+        {
           continue;
         }
 
@@ -2391,17 +2509,6 @@ var {} = {{}};
     );
 
     let entry_chunk_link = link.get_mut_unwrap(&entry_chunk);
-    let mut emitted_star_sources: FxHashSet<String> = entry_chunk_link
-      .inline_rslib_star_reexport_modules
-      .iter()
-      .flat_map(|module_id| {
-        Self::collect_rslib_star_reexport_sources(
-          module_id,
-          binding_resolver.module_to_info_map,
-          external_module_init_fragments,
-        )
-      })
-      .collect();
 
     if current_chunk == entry_chunk {
       if !rslib_star_reexports.is_empty() {
@@ -2415,7 +2522,9 @@ var {} = {{}};
               entry_chunk_link.raw_star_exports.shift_remove(&source);
             }
           }
-          emitted_star_sources.insert(source);
+          entry_chunk_link
+            .inline_rslib_star_reexport_sources
+            .insert(source);
         }
       }
     } else if !rslib_star_reexports.is_empty() {
@@ -2464,7 +2573,10 @@ var {} = {{}};
         }
       }
       for source in rslib_star_reexports {
-        if !emitted_star_sources.contains(&source) {
+        if !entry_chunk_link
+          .inline_rslib_star_reexport_sources
+          .contains(&source)
+        {
           entry_chunk_link
             .raw_star_exports
             .entry(source)
@@ -2484,7 +2596,10 @@ var {} = {{}};
         continue;
       }
       let request = external_module.get_request().primary();
-      if emitted_star_sources.contains(request) {
+      if entry_chunk_link
+        .inline_rslib_star_reexport_sources
+        .contains(request)
+      {
         continue;
       }
       entry_chunk_link
@@ -2648,10 +2763,20 @@ var {} = {{}};
         for &(module, chunk) in &entries {
           let strict = strict_esm(&module);
           let rank = order.get_index_of(&chunk).map(std::cmp::Reverse);
-          let (names, _) =
+          let (names, star_re_exports_modules) =
             Self::collect_entry_exports(module, compilation, binding_resolver, false, cache);
+          let star_re_export_external_modules =
+            Self::star_re_export_external_modules(&star_re_exports_modules, module_graph);
           for name in &names {
-            if self.skip_entry_export(name, chunk, entry_chunk_ukey) {
+            if self.skip_entry_export(name, chunk, entry_chunk_ukey)
+              || Self::is_live_external_star_reexport(
+                &module,
+                name,
+                &star_re_export_external_modules,
+                compilation,
+                binding_resolver,
+              )
+            {
               continue;
             }
             let plan = binding_resolver.resolve(&module, vec![name.clone()], strict);

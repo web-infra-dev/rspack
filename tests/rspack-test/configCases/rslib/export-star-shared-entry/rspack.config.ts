@@ -2,6 +2,7 @@ import { defineConfig } from '@rspack/cli';
 import { type Configuration, rspack } from '@rspack/core';
 
 const {
+  CopyRspackPlugin,
   experiments: { RslibPlugin },
 } = rspack;
 
@@ -9,10 +10,11 @@ const createModernModuleConfig = (
   dir: string,
   entry: Configuration['entry'],
   concatenateModules = false,
+  externals: Configuration['externals'] = [/^external-pkg(?:-2)?$/],
 ): Configuration => ({
   mode: 'production',
   entry,
-  externals: [/^external-pkg(?:-2)?$/],
+  externals,
   externalsType: 'modern-module',
   output: {
     filename: `${dir}/[name].mjs`,
@@ -41,6 +43,15 @@ const createModernModuleConfig = (
   },
   plugins: [new RslibPlugin({ interceptApiPlugin: true })],
 });
+
+const sideEffectExternals = {
+  'other-pkg': '../fixtures/other-pkg.mjs',
+  'side-effect-pkg': '../fixtures/side-effect-pkg.mjs',
+};
+
+const liveExternals = {
+  'live-pkg': '../fixtures/live-pkg.mjs',
+};
 
 export default defineConfig([
   // 0: Extracted shared entry (#18430 repro) with concatenateModules: false
@@ -82,7 +93,71 @@ export default defineConfig([
     dupA: './src/index.js',
     dupB: './src/index.js',
   }),
-  // 6: Verification entry
+  // 6: Side-effectful export * with `import "other"` before it (concatenateModules: false)
+  createModernModuleConfig(
+    'side-effect-false',
+    {
+      index: './src/side-effect-index.js',
+      b: './src/side-effect-b.js',
+      c: './src/side-effect-c.js',
+    },
+    false,
+    sideEffectExternals,
+  ),
+  // 7: Side-effectful export * with `import "other"` before it (concatenateModules: true)
+  createModernModuleConfig(
+    'side-effect-true',
+    {
+      index: './src/side-effect-index.js',
+      b: './src/side-effect-b.js',
+      c: './src/side-effect-c.js',
+    },
+    true,
+    sideEffectExternals,
+  ),
+  // 8: library.type: "module" + externalsType: "module" with consumer doing `import * as ns`
+  {
+    mode: 'production',
+    entry: {
+      a: './src/module-lib-a.js',
+      b: './src/module-lib-b.js',
+    },
+    externals: liveExternals,
+    externalsType: 'module',
+    output: {
+      filename: 'module-lib/[name].mjs',
+      chunkFilename: 'module-lib/[name].mjs',
+      module: true,
+      library: {
+        type: 'module',
+      },
+    },
+    optimization: {
+      minimize: false,
+    },
+    plugins: [new RslibPlugin({ interceptApiPlugin: true })],
+  },
+  // 9: modern-module live bindings with consumer importing named export (concatenateModules: false)
+  createModernModuleConfig(
+    'live-false',
+    {
+      a: './src/live-a.js',
+      b: './src/live-b.js',
+    },
+    false,
+    liveExternals,
+  ),
+  // 10: modern-module live bindings with consumer importing named export (concatenateModules: true)
+  createModernModuleConfig(
+    'live-true',
+    {
+      a: './src/live-a.js',
+      b: './src/live-b.js',
+    },
+    true,
+    liveExternals,
+  ),
+  // 11: Verification entry
   {
     entry: './verify.js',
     target: 'node',
@@ -90,5 +165,10 @@ export default defineConfig([
       __filename: false,
       __dirname: false,
     },
+    plugins: [
+      new CopyRspackPlugin({
+        patterns: [{ from: 'fixtures', to: 'fixtures' }],
+      }),
+    ],
   },
 ]);

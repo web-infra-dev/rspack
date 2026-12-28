@@ -151,6 +151,7 @@ impl EsmLibraryPlugin {
 
     let mut chunk_init_fragments: Vec<Box<dyn InitFragment + 'static>> =
       chunk_link.init_fragments.clone();
+    let mut filtered_rslib_star_reexport_sources = FxIndexSet::<RawImportSource>::default();
 
     let mut replace_auto_public_path = false;
     let mut replace_static_url = false;
@@ -262,11 +263,17 @@ impl EsmLibraryPlugin {
         if chunk_link.inline_rslib_star_reexport_modules.contains(m) {
           chunk_init_fragments.extend(init_fragments);
         } else {
-          chunk_init_fragments.extend(
-            init_fragments
-              .into_iter()
-              .filter(|fragment| !Self::is_rslib_star_reexport_fragment(fragment.key())),
-          );
+          for fragment in init_fragments {
+            if Self::is_rslib_star_reexport_fragment(fragment.key()) {
+              if let Some(source) = Self::module_external_fragment_content(fragment)
+                .and_then(|content| Self::parse_external_request(&content))
+              {
+                filtered_rslib_star_reexport_sources.insert(source);
+              }
+            } else {
+              chunk_init_fragments.push(fragment);
+            }
+          }
         }
         decl_inner.add(module_source.clone());
       }
@@ -441,13 +448,17 @@ var {} = {{}};
       if chunk_link.inline_rslib_star_reexport_modules.contains(m) {
         chunk_init_fragments.extend(info.chunk_init_fragments.clone());
       } else {
-        chunk_init_fragments.extend(
-          info
-            .chunk_init_fragments
-            .iter()
-            .filter(|fragment| !Self::is_rslib_star_reexport_fragment(fragment.key()))
-            .cloned(),
-        );
+        for fragment in &info.chunk_init_fragments {
+          if Self::is_rslib_star_reexport_fragment(fragment.key()) {
+            if let Some(source) = Self::module_external_fragment_content(fragment.clone())
+              .and_then(|content| Self::parse_external_request(&content))
+            {
+              filtered_rslib_star_reexport_sources.insert(source);
+            }
+          } else {
+            chunk_init_fragments.push(fragment.clone());
+          }
+        }
       }
 
       if info.interop_namespace_object_used {
@@ -642,6 +653,26 @@ var {} = {{}};
       moved_fragment_keys.insert(fragment.key().clone());
     }
     chunk_init_fragments.retain(|fragment| !moved_fragment_keys.contains(fragment.key()));
+
+    // Keep a bare side-effect import in the original request slot for Rslib star
+    // re-exports stripped from extracted/shared chunks so module evaluation order
+    // is preserved regardless of which entry loads this chunk.
+    for source in filtered_rslib_star_reexport_sources {
+      let RawImportSource::Source((request, attr)) = &source else {
+        continue;
+      };
+      if chunk_link.raw_star_exports.contains_key(request) {
+        continue;
+      }
+      let slot = request_slots.entry(source.clone()).or_default();
+      if slot.imports.size() == 0 {
+        let request = rspack_util::json_stringify_str(request);
+        let attr = attr.as_deref().unwrap_or("");
+        slot
+          .imports
+          .add(RawStringSource::from(format!("import {request}{attr};\n")));
+      }
+    }
 
     // Re-export-only slots after the last import, as well as re-exports whose source is already
     // requested by an import at its slot, can retain the existing footer layout without changing
