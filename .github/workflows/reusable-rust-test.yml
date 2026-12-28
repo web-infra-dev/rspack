@@ -185,6 +185,10 @@ jobs:
       - name: Run directory analyzer regression tests
         run: cargo test -p rspack_watcher_testing -- --nocapture
 
+      - name: Run rspack_paths tests
+        if: runner.os == 'Windows'
+        run: cargo test -p rspack_paths -- --nocapture
+
   test_required_check:
     name: Rust Test Required Check
     needs:
