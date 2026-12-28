@@ -25,7 +25,9 @@ use rspack_sources::{
   CachedSource, ConcatSource, RawStringSource, ReplaceSource, Source, SourceExt,
 };
 use rspack_util::{
-  SpanExt, concat_string, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str,
+  SpanExt, concat_string,
+  fx_hash::{FxIndexMap, FxIndexSet},
+  itoa, json_stringify, json_stringify_str,
   swc::join_atom,
 };
 use rustc_hash::{FxBuildHasher, FxHashMap as HashMap, FxHashSet as HashSet};
@@ -43,13 +45,13 @@ use crate::{
   ImportedByDeferModulesArtifact, InitFragment, InitFragmentStage, LibIdentOptions, Module,
   ModuleBuildResult, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleLayer, ModuleOptions,
-  ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule, Resolve, RuntimeCondition,
-  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState,
-  UsedName, UsedNameItem, UsedNamePath, analyze_module_scope_inner, escape_identifier, fast_set,
-  filter_runtime, get_runtime_key, merge_runtime_condition, merge_runtime_condition_non_false,
-  module_update_hash, property_access, render_make_deferred_namespace_mode_from_exports_type,
-  reserved_names::RESERVED_NAMES_ATOM_SET, subtract_runtime_condition, to_normal_comment,
-  utils::SourceSizeCache,
+  ModuleReferenceOptions, ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule,
+  Resolve, RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType,
+  URLStaticMode, UsageState, UsedName, UsedNameItem, UsedNamePath, analyze_module_scope_inner,
+  escape_identifier, fast_set, filter_runtime, get_runtime_key, merge_runtime_condition,
+  merge_runtime_condition_non_false, module_update_hash, property_access,
+  render_make_deferred_namespace_mode_from_exports_type, reserved_names::RESERVED_NAMES_ATOM_SET,
+  subtract_runtime_condition, to_normal_comment, utils::SourceSizeCache,
 };
 
 /// Queries share a fixed module graph and concatenation membership during code generation.
@@ -218,6 +220,8 @@ pub struct ConcatenatedModuleInfo {
   pub export_map: Option<AtomMap<ConcatenatedExport>>,
   pub raw_export_map: Option<AtomMap<ConcatenatedExport>>,
   pub import_map: ConcatenatedImportMap,
+  /// Module-local slots used by temporary identifiers during concatenation.
+  pub module_references: FxIndexSet<ModuleReferenceOptions>,
   pub namespace_object_name: Option<Atom>,
   pub interop_namespace_object_used: bool,
   pub interop_namespace_object_name: Option<Atom>,
@@ -920,6 +924,13 @@ impl Module for ConcatenatedModule {
       ..
     } = code_generation_context;
 
+    // Look up the codegen job's hash before narrowing its runtime. The temporary
+    // names remain in the inner ReplaceSource and must be stable across rebuilds.
+    let module_hash = runtime
+      .and_then(|runtime| ChunkGraph::get_module_hash(compilation, self.id, runtime))
+      .expect("concatenated module should have a hash for its code generation runtime");
+    let reference_prefix = ConcatenationScope::module_reference_prefix(module_hash);
+
     let runtime = if let Some(self_runtime) = &self.runtime
       && let Some(runtime) = runtime
     {
@@ -961,12 +972,18 @@ impl Module for ConcatenatedModule {
           continue;
         };
         // SAFETY: all tasks are awaited before leaving the scope.
-        let s = unsafe { token.used((*compilation, runtime, &arc_map, info)) };
+        let s = unsafe { token.used((*compilation, runtime, &arc_map, info, &reference_prefix)) };
         s.spawn(
-          move |(compilation, runtime, modules_map, info)| async move {
-            let analyzed =
-              Self::analyze_module(compilation, runtime, concat_module_id, modules_map, info)
-                .await?;
+          move |(compilation, runtime, modules_map, info, reference_prefix)| async move {
+            let analyzed = Self::analyze_module(
+              compilation,
+              runtime,
+              concat_module_id,
+              modules_map,
+              info,
+              reference_prefix,
+            )
+            .await?;
             Ok((position, analyzed))
           },
         );
@@ -1222,7 +1239,10 @@ impl Module for ConcatenatedModule {
           {
             changes[pos].0.clone()
           } else {
-            let Some(match_info) = ConcatenationScope::match_module_reference(name.as_str()) else {
+            let Some(match_info) =
+              ConcatenationScope::module_reference_slot(name.as_str(), &reference_prefix)
+                .and_then(|index| info.module_references.get_index(index))
+            else {
               continue;
             };
             *slot = Some((name, changes.len()));
@@ -1230,7 +1250,7 @@ impl Module for ConcatenatedModule {
             self.get_final_name(
               &binding_resolver,
               referenced_info_id,
-              match_info.ids,
+              match_info.ids.clone(),
               match_info.deferred_import,
               match_info.call,
               !match_info.direct_import || match_info.this_free,
@@ -2273,6 +2293,7 @@ impl ConcatenatedModule {
     concat_module_id: ModuleIdentifier,
     modules_map: &Arc<IdentifierIndexMap<ModuleInfo>>,
     info: &ConcatenatedModuleInfo,
+    reference_prefix: &Arc<str>,
   ) -> Result<Box<ConcatenatedModuleInfo>> {
     let module_id = info.module;
     let concatenation_scope = ConcatenationScope::new(
@@ -2283,7 +2304,8 @@ impl ConcatenatedModule {
         module: module_id,
         ..Default::default()
       },
-    );
+    )
+    .with_module_reference_prefix(reference_prefix);
     let module_graph = compilation.get_module_graph();
     let module = module_graph
       .module_by_identifier(&module_id)
