@@ -63,6 +63,27 @@ impl PathUtil for Utf8Path {
   fn normalize_with<B: AsRef<Self>>(&self, subpath: B) -> Utf8PathBuf {
     let subpath = subpath.as_ref();
 
+    #[cfg(unix)]
+    {
+      use rspack_paths::Utf8PathExt;
+      let mut base = self;
+      let mut name = subpath
+        .as_str()
+        .strip_prefix("./")
+        .unwrap_or(subpath.as_str());
+      while let Some(rest) = name.strip_prefix("../") {
+        base = base.parent().unwrap_or(base);
+        name = rest;
+      }
+      if name
+        .as_bytes()
+        .split(|&b| b == b'/')
+        .all(|part| !matches!(part, b"" | b"." | b".."))
+      {
+        return base.join_child(name);
+      }
+    }
+
     let mut components = subpath.components();
 
     let Some(head) = components.next() else {
