@@ -77,9 +77,9 @@ Notable changes include:
 
 ### Faster builds with lazy barrels \{#lazy-barrel}
 
-Previously, when a side-effect-free barrel file re-exported another barrel with `export *`, importing a single symbol caused Rspack to request all exports from the nested barrel—building every re-exported module even when most were unused.
+Icon and component libraries often re-export nested, side-effect-free barrel files with `export *`. Previously, traversing `export *` caused Rspack to build every module in the nested barrel.
 
-Rspack 2.4 now propagates only the requested export names through `export *` chains in lazy barrel mode ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)). Unused modules behind nested barrels (such as icon packs or component libraries) stay lazy and skip parsing and analysis altogether:
+In Rspack 2.4, [lazy barrel](/guide/advanced/lazy-barrel#nested-barrel-files) forwards only the needed export names across `export *`, so nested barrels still skip unused modules ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)):
 
 ```js
 // index.js
@@ -91,18 +91,18 @@ export * from './all';
 
 // icons/all.js (sideEffects: false)
 export { default as Bolt } from './Bolt'; // built
-export { default as Camera } from './Camera'; // skipped (stays lazy)
+export { default as Camera } from './Camera'; // skipped
 ```
 
-We compared module graph build times before and after [PR #17069](https://github.com/web-infra-dev/rspack/pull/17069).
+The table below compares module counts and module graph build times before and after this change:
 
-| Scenario                                                                                                                                                                 |        Modules built | Build module graph (ms) |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------: | ----------------------: |
-| `@ant-design/icons` (2 icons) — `SearchOutlined`, `PlusOutlined`                                                                                                         |  1,719 → 15 (-99.1%) |   30.79 → 2.12 (-93.1%) |
-| `antd` (5 components) + `@ant-design/icons` (4 icons) — `Button`, `Input`, `Select`, `Table`, `Form`, `SearchOutlined`, `PlusOutlined`, `EditOutlined`, `DeleteOutlined` | 2,415 → 774 (-68.0%) |  45.13 → 18.17 (-59.7%) |
-| `motion/react` (`motion`, `AnimatePresence`)                                                                                                                             |   460 → 299 (-35.0%) |    9.60 → 7.12 (-25.8%) |
-| `zod` (`import * as z`) — `z.object`, `z.string`, `z.number`                                                                                                             |     96 → 25 (-74.0%) |    4.24 → 3.52 (-16.9%) |
-| `@sentry/react` — `Sentry.init`, `Sentry.captureException`                                                                                                               |    141 → 44 (-68.8%) |     7.49 → 6.98 (-6.8%) |
+| Scenario                                              |            Modules built |          Module graph build time |
+| ----------------------------------------------------- | -----------------------: | -------------------------------: |
+| `@ant-design/icons` (2 icons)                         |  1,719 → 15 (**-99.1%**) |  30.79 ms → 2.12 ms (**-93.1%**) |
+| `antd` (5 components) + `@ant-design/icons` (4 icons) | 2,415 → 774 (**-68.0%**) | 45.13 ms → 18.17 ms (**-59.7%**) |
+| `motion/react` (`motion`, `AnimatePresence`)          |   460 → 299 (**-35.0%**) |   9.60 ms → 7.12 ms (**-25.8%**) |
+| `zod` (`import * as z`, 3 APIs)                       |     96 → 25 (**-74.0%**) |   4.24 ms → 3.52 ms (**-16.9%**) |
+| `@sentry/react` (2 APIs)                              |    141 → 44 (**-68.8%**) |    7.49 ms → 6.98 ms (**-6.8%**) |
 
 ### More tree shaking improvements \{#tree-shaking}
 
@@ -154,11 +154,9 @@ export default {
 
 ### Smaller output for function calls \{#smaller-function-calls}
 
-@hai-x
+Bundlers normally compile imported function calls as `(0, mod.fn)()` so `mod` is not passed as `this`. Because minifiers cannot tell across modules whether `fn` uses `this`, this wrapper stays at every call site, including React hooks, `jsx()`, and utility functions.
 
-Calls to imported functions are normally wrapped in `(0, mod.fn)()` so `this` does not refer to the module exports object. Most helper functions, React hooks, and `jsx()` calls never read `this`, so this wrapper adds bytes at every call site and is hard for minifiers to remove safely.
-
-Rspack now analyzes both ESM and CommonJS exports and drops the `(0, ...)` wrapper whenever the called function is `this`-free ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)):
+Rspack 2.4 analyzes exported ESM and CommonJS functions and emits direct `mod.fn()` calls whenever a function does not use `this` ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)):
 
 ```js
 // Input
@@ -169,11 +167,11 @@ format(1);
 useState(0);
 
 // Before
-(0, _utils__rspack_import_0.format)(1);
+(0, utils.format)(1);
 (0, react.useState)(0);
 
 // After
-_utils__rspack_import_0.format(1);
+utils.format(1);
 react.useState(0);
 ```
 

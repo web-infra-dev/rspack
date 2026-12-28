@@ -56,7 +56,7 @@ Rspack 2.4 现已发布！改进了 lazy barrel 后，即使导出通过多层 `
   - [提升 lazy barrel 构建性能](#lazy-barrel)
   - [更多 tree shaking 优化](#tree-shaking)
   - [默认启用 compact-hashed ID](#compact-hashed-ids)
-  - [更精简的函数调用输出](#smaller-function-calls)
+  - [更精简的函数调用代码](#smaller-function-calls)
   - [默认启用新版缓存后端](#new-cache-backend)
   - [默认磁盘输出改用原生文件系统](#native-fs-emit)
   - [直接向 worker 分发 loader 任务](#parallel-loaders)
@@ -77,9 +77,9 @@ Rspack 2.4 现已发布！改进了 lazy barrel 后，即使导出通过多层 `
 
 ### 提升 lazy barrel 构建性能 \{#lazy-barrel}
 
-此前，当一个无副作用（`sideEffects: false`）的 barrel 文件通过 `export *` 再次导出另一个 barrel 时，即使入口只导入了一个符号，Rspack 也会向内层 barrel 请求全部导出，导致大量未使用的模块被构建。
+图标库和组件库常通过 `export *` 重导出内层的无副作用（`sideEffects: false`）barrel 文件。此前，一旦经过 `export *`，Rspack 就会构建内层 barrel 重导出的所有模块。
 
-Rspack 2.4 现支持在 lazy barrel 模式下将实际请求的导出名称沿 `export *` 链路向内传播（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）。对于图标库、组件库等存在多层 barrel 重导出的场景，未用到的模块将保持延迟状态，跳过解析与分析：
+在 Rspack 2.4 中，[lazy barrel](/zh/guide/advanced/lazy-barrel#嵌套的-barrel-文件) 只会沿 `export *` 传递实际需要的导出名，让内层 barrel 继续跳过未使用的模块（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）：
 
 ```js
 // index.js
@@ -90,19 +90,19 @@ render(Bolt);
 export * from './all';
 
 // icons/all.js (sideEffects: false)
-export { default as Bolt } from './Bolt'; // 正常构建
-export { default as Camera } from './Camera'; // 跳过解析与分析
+export { default as Bolt } from './Bolt'; // 构建
+export { default as Camera } from './Camera'; // 跳过
 ```
 
-我们对比了 [PR #17069](https://github.com/web-infra-dev/rspack/pull/17069) 合并前后的模块图构建耗时。
+下表对比了该优化前后的构建模块数与模块图构建耗时：
 
-| 场景                                                                                                                                                                   |     实际构建的模块数 |    构建模块图耗时 (ms) |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------: | ---------------------: |
-| `@ant-design/icons`（2 个图标） — `SearchOutlined`、`PlusOutlined`                                                                                                     |  1,719 → 15 (-99.1%) |  30.79 → 2.12 (-93.1%) |
-| `antd`（5 个组件）+ `@ant-design/icons`（4 个图标） — `Button`、`Input`、`Select`、`Table`、`Form`、`SearchOutlined`、`PlusOutlined`、`EditOutlined`、`DeleteOutlined` | 2,415 → 774 (-68.0%) | 45.13 → 18.17 (-59.7%) |
-| `motion/react`（`motion`、`AnimatePresence`）                                                                                                                          |   460 → 299 (-35.0%) |   9.60 → 7.12 (-25.8%) |
-| `zod`（`import * as z`） — `z.object`、`z.string`、`z.number`                                                                                                          |     96 → 25 (-74.0%) |   4.24 → 3.52 (-16.9%) |
-| `@sentry/react` — `Sentry.init`、`Sentry.captureException`                                                                                                             |    141 → 44 (-68.8%) |    7.49 → 6.98 (-6.8%) |
+| 场景                                                |               构建模块数 |                   模块图构建耗时 |
+| --------------------------------------------------- | -----------------------: | -------------------------------: |
+| `@ant-design/icons`（2 个图标）                     |  1,719 → 15 (**-99.1%**) |  30.79 ms → 2.12 ms (**-93.1%**) |
+| `antd`（5 个组件）+ `@ant-design/icons`（4 个图标） | 2,415 → 774 (**-68.0%**) | 45.13 ms → 18.17 ms (**-59.7%**) |
+| `motion/react`（`motion`、`AnimatePresence`）       |   460 → 299 (**-35.0%**) |   9.60 ms → 7.12 ms (**-25.8%**) |
+| `zod`（`import * as z`，访问 3 个 API）             |     96 → 25 (**-74.0%**) |   4.24 ms → 3.52 ms (**-16.9%**) |
+| `@sentry/react`（访问 2 个 API）                    |    141 → 44 (**-68.8%**) |    7.49 ms → 6.98 ms (**-6.8%**) |
 
 ### 更多 tree shaking 优化 \{#tree-shaking}
 
@@ -152,13 +152,11 @@ export default {
 };
 ```
 
-### 更精简的函数调用输出 \{#smaller-function-calls}
+### 更精简的函数调用代码 \{#smaller-function-calls}
 
-@hai-x
+调用导入的函数时，如果直接输出 `mod.fn()`，`mod` 会作为 `this` 传入，因此打包工具通常会将其编译为 `(0, mod.fn)()`。由于压缩器难以跨模块确认函数是否用到了 `this`，这层包裹会保留在每一个调用点（如 React Hook、`jsx()` 和常用工具函数）。
 
-调用从外部模块导入的函数时，打包产物通常会生成 `(0, mod.fn)()` 包裹，以确保被调函数的 `this` 不指向模块导出对象。但大多数工具函数、React hooks 以及 `jsx()` 等并不依赖 `this`，这层包裹不仅增加了每个调用点的体积，也让压缩器难以进一步优化。
-
-Rspack 现对 ESM 与 CommonJS 导出函数进行 `this` 引用分析，对不依赖 `this` 的导入函数调用直接移除 `(0, ...)` 包裹（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）：
+Rspack 2.4 会分析 ESM 和 CommonJS 导出的函数，在函数未使用 `this` 时直接输出 `mod.fn()`（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）：
 
 ```js
 // 输入
@@ -169,11 +167,11 @@ format(1);
 useState(0);
 
 // 优化前
-(0, _utils__rspack_import_0.format)(1);
+(0, utils.format)(1);
 (0, react.useState)(0);
 
 // 优化后
-_utils__rspack_import_0.format(1);
+utils.format(1);
 react.useState(0);
 ```
 
