@@ -78,6 +78,10 @@ impl Utf8PathExt for Utf8Path {
     {
       // relative() always emits native separators on Windows.
       if suffix.contains('/') {
+        #[expect(
+          clippy::disallowed_methods,
+          reason = "The separator is present, so use str::replace's single-byte ASCII fast path."
+        )]
         return Cow::Owned(Utf8PathBuf::from(suffix.replace('/', "\\")));
       }
       return Cow::Borrowed(Utf8Path::new(suffix));
