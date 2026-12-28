@@ -469,6 +469,53 @@ fn at_import_at_eof_without_semicolon() {
 }
 
 #[test]
+fn at_import_at_eof_excludes_trailing_unterminated_comment_from_media() {
+  for mode in [Mode::Css, Mode::Pure] {
+    let input = r#"@import "./theme.css" /* unfinished"#;
+    let (dependencies, warnings) = collect_dependencies(input, mode);
+    assert!(warnings.is_empty());
+    assert_import_dependency(
+      input,
+      import_dependency(&dependencies, 0),
+      "./theme.css",
+      None,
+      None,
+      None,
+      input,
+    );
+    assert_eq!(dependencies.len(), 1);
+
+    let input = r#"@import "./theme.css" screen /* unfinished"#;
+    let (dependencies, warnings) = collect_dependencies(input, mode);
+    assert!(warnings.is_empty());
+    assert_import_dependency(
+      input,
+      import_dependency(&dependencies, 0),
+      "./theme.css",
+      None,
+      None,
+      Some(" screen"),
+      input,
+    );
+    assert_eq!(dependencies.len(), 1);
+  }
+
+  let input = r#"@import url("./theme.css") layer(base) /* unfinished"#;
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert!(warnings.is_empty());
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./theme.css",
+    Some("base"),
+    None,
+    None,
+    input,
+  );
+  assert_eq!(dependencies.len(), 1);
+}
+
+#[test]
 fn incomplete_at_import_at_eof_is_not_finalized() {
   for input in [
     r#"@import url("./theme.css""#,
