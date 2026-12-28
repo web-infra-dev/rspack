@@ -259,7 +259,15 @@ impl EsmLibraryPlugin {
           module_source
         };
 
-        chunk_init_fragments.extend(init_fragments);
+        if chunk_link.inline_rslib_star_reexport_modules.contains(m) {
+          chunk_init_fragments.extend(init_fragments);
+        } else {
+          chunk_init_fragments.extend(
+            init_fragments
+              .into_iter()
+              .filter(|fragment| !Self::is_rslib_star_reexport_fragment(fragment.key())),
+          );
+        }
         decl_inner.add(module_source.clone());
       }
 
@@ -430,7 +438,17 @@ var {} = {{}};
       render_source.add(source);
       render_source.add(RawStringSource::from_static("\n"));
 
-      chunk_init_fragments.extend(info.chunk_init_fragments.clone());
+      if chunk_link.inline_rslib_star_reexport_modules.contains(m) {
+        chunk_init_fragments.extend(info.chunk_init_fragments.clone());
+      } else {
+        chunk_init_fragments.extend(
+          info
+            .chunk_init_fragments
+            .iter()
+            .filter(|fragment| !Self::is_rslib_star_reexport_fragment(fragment.key()))
+            .cloned(),
+        );
+      }
 
       if info.interop_namespace_object_used {
         render_source.add(RawStringSource::from(format!(

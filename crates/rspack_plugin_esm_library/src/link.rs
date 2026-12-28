@@ -128,10 +128,49 @@ impl EsmLibraryPlugin {
       .collect()
   }
 
+  pub(super) fn is_rslib_star_reexport_fragment(key: &InitFragmentKey) -> bool {
+    matches!(key, InitFragmentKey::Const(key) if key.starts_with("esm_module_reexport_star_"))
+  }
+
   fn is_external_request_fragment(key: &InitFragmentKey) -> bool {
     matches!(key, InitFragmentKey::ModuleExternal(_))
       // Rslib preserves entry `export *` declarations as constant init fragments.
-      || matches!(key, InitFragmentKey::Const(key) if key.starts_with("esm_module_reexport_star_"))
+      || Self::is_rslib_star_reexport_fragment(key)
+  }
+
+  fn module_init_fragments<'a>(
+    module_id: &ModuleIdentifier,
+    module_infos: &'a IdentifierIndexMap<ModuleInfo>,
+    external_module_init_fragments: &'a IdentifierMap<ChunkInitFragments>,
+  ) -> Option<&'a ChunkInitFragments> {
+    match module_infos.get(module_id) {
+      Some(ModuleInfo::Concatenated(info)) => Some(&info.chunk_init_fragments),
+      Some(ModuleInfo::External(_)) => external_module_init_fragments.get(module_id),
+      None => None,
+    }
+  }
+
+  fn collect_rslib_star_reexport_sources(
+    module_id: &ModuleIdentifier,
+    module_infos: &IdentifierIndexMap<ModuleInfo>,
+    external_module_init_fragments: &IdentifierMap<ChunkInitFragments>,
+  ) -> Vec<String> {
+    let Some(fragments) =
+      Self::module_init_fragments(module_id, module_infos, external_module_init_fragments)
+    else {
+      return Vec::new();
+    };
+    Self::collect_module_external_fragments_in_render_order([fragments])
+      .into_iter()
+      .filter(|fragment| Self::is_rslib_star_reexport_fragment(fragment.key()))
+      .filter_map(|fragment| {
+        let content = Self::module_external_fragment_content(fragment)?;
+        let RawImportSource::Source((source, _)) = Self::parse_external_request(&content)? else {
+          return None;
+        };
+        Some(source)
+      })
+      .collect()
   }
 
   pub(super) fn parse_external_request(content: &str) -> Option<RawImportSource> {
@@ -578,24 +617,18 @@ impl EsmLibraryPlugin {
   fn request_order_frame(
     module_graph: &ModuleGraph,
     module_infos: &IdentifierIndexMap<ModuleInfo>,
+    external_module_init_fragments: &IdentifierMap<ChunkInitFragments>,
     module_id: &ModuleIdentifier,
   ) -> (std::vec::IntoIter<DependencyId>, FxHashSet<RawImportSource>) {
-    let preserved_requests = module_infos
-      .get(module_id)
-      .and_then(|info| {
-        if let ModuleInfo::Concatenated(info) = info {
-          Some(&info.chunk_init_fragments)
-        } else {
-          None
-        }
-      })
-      .into_iter()
-      .flatten()
-      .filter_map(|fragment| {
-        Self::module_external_fragment_content(fragment.clone())
-          .and_then(|content| Self::parse_external_request(&content))
-      })
-      .collect::<FxHashSet<_>>();
+    let preserved_requests =
+      Self::module_init_fragments(module_id, module_infos, external_module_init_fragments)
+        .into_iter()
+        .flatten()
+        .filter_map(|fragment| {
+          Self::module_external_fragment_content(fragment.clone())
+            .and_then(|content| Self::parse_external_request(&content))
+        })
+        .collect::<FxHashSet<_>>();
     let mut dependencies = module_graph
       .get_outgoing_deps_in_order(module_id)
       .filter_map(|id| {
@@ -644,7 +677,12 @@ impl EsmLibraryPlugin {
       if !visited.insert(*root) {
         continue;
       }
-      stack.push(Self::request_order_frame(module_graph, module_infos, root));
+      stack.push(Self::request_order_frame(
+        module_graph,
+        module_infos,
+        external_module_init_fragments,
+        root,
+      ));
       while let Some((dependencies, preserved_requests)) = stack.last_mut() {
         let Some(dependency_id) = dependencies.next() else {
           stack.pop();
@@ -732,6 +770,7 @@ impl EsmLibraryPlugin {
           stack.push(Self::request_order_frame(
             module_graph,
             module_infos,
+            external_module_init_fragments,
             target,
           ));
         }
@@ -869,6 +908,7 @@ impl EsmLibraryPlugin {
     diagnostics.extend(self.link_imports_and_exports(
       compilation,
       &mut binding_resolver,
+      &external_module_init_fragments,
       &mut link,
       &runtime_chunks_exporting_require_via_runtime_module,
       &mut needed_namespace_objects_by_ukey,
@@ -2083,6 +2123,7 @@ var {} = {{}};
     entry_chunk: ChunkUkey,
     compilation: &Compilation,
     binding_resolver: &mut ConcatenationBindingResolver,
+    external_module_init_fragments: &IdentifierMap<ChunkInitFragments>,
     required: &mut FxHashMap<ChunkUkey, IdentifierIndexMap<ExternalInterop>>,
     link: &mut FxHashMap<ChunkUkey, ChunkLinkContext>,
     needed_namespace_objects: &mut IdentifierIndexSet,
@@ -2343,7 +2384,95 @@ var {} = {{}};
       }
     }
 
+    let rslib_star_reexports = Self::collect_rslib_star_reexport_sources(
+      &entry_module,
+      binding_resolver.module_to_info_map,
+      external_module_init_fragments,
+    );
+
     let entry_chunk_link = link.get_mut_unwrap(&entry_chunk);
+    let mut emitted_star_sources: FxHashSet<String> = entry_chunk_link
+      .inline_rslib_star_reexport_modules
+      .iter()
+      .flat_map(|module_id| {
+        Self::collect_rslib_star_reexport_sources(
+          module_id,
+          binding_resolver.module_to_info_map,
+          external_module_init_fragments,
+        )
+      })
+      .collect();
+
+    if current_chunk == entry_chunk {
+      if !rslib_star_reexports.is_empty() {
+        entry_chunk_link
+          .inline_rslib_star_reexport_modules
+          .insert(entry_module);
+        for source in rslib_star_reexports {
+          if let Some(names) = entry_chunk_link.raw_star_exports.get_mut(&source) {
+            names.shift_remove(&*START_EXPORTS);
+            if names.is_empty() {
+              entry_chunk_link.raw_star_exports.shift_remove(&source);
+            }
+          }
+          emitted_star_sources.insert(source);
+        }
+      }
+    } else if !rslib_star_reexports.is_empty() {
+      // Entry module was extracted into another chunk: emit its preserved `export *`
+      // on the entry chunk itself and keep its relative request order against the chunk.
+      let star_sources: FxHashSet<&str> = rslib_star_reexports.iter().map(String::as_str).collect();
+      let mut ordered_deps = module_graph
+        .get_outgoing_deps_in_order(&entry_module)
+        .filter_map(|id| Some((module_graph.dependency_by_id(id).source_order()?, *id)))
+        .collect::<Vec<_>>();
+      ordered_deps.sort_by_key(|(order, _)| *order);
+      for (_, dep_id) in ordered_deps {
+        let Some(conn) = module_graph.connection_by_dependency_id(&dep_id) else {
+          continue;
+        };
+        let dep = module_graph.dependency_by_id(&dep_id);
+        let target = conn.module_identifier();
+        if dep
+          .downcast_ref::<ESMExportImportedSpecifierDependency>()
+          .is_some_and(|dep| dep.star_export_index.is_some())
+          && let Some(external) = module_graph
+            .module_by_identifier(target)
+            .and_then(|m| m.downcast_ref::<ExternalModule>())
+          && star_sources.contains(external.get_request().primary())
+        {
+          entry_chunk_link
+            .request_order
+            .insert(RawImportSource::Source((
+              external.get_request().primary().to_string(),
+              None,
+            )));
+          continue;
+        }
+        if conn.is_target_active(
+          module_graph,
+          None,
+          binding_resolver.context.module_graph_cache,
+          &compilation
+            .build_module_graph_artifact
+            .side_effects_state_artifact,
+          binding_resolver.context.exports_info_artifact,
+        ) {
+          entry_chunk_link
+            .request_order
+            .insert(RawImportSource::Chunk(current_chunk));
+        }
+      }
+      for source in rslib_star_reexports {
+        if !emitted_star_sources.contains(&source) {
+          entry_chunk_link
+            .raw_star_exports
+            .entry(source)
+            .or_default()
+            .insert(START_EXPORTS.clone());
+        }
+      }
+    }
 
     for id in star_re_exports_modules {
       let external_module = module_graph
@@ -2354,9 +2483,13 @@ var {} = {{}};
       if external_module.resolve_external_type() != "module" {
         continue;
       }
+      let request = external_module.get_request().primary();
+      if emitted_star_sources.contains(request) {
+        continue;
+      }
       entry_chunk_link
         .raw_star_exports
-        .entry(external_module.get_request().primary().into())
+        .entry(request.into())
         .or_default()
         .insert(START_EXPORTS.clone());
     }
@@ -2380,6 +2513,7 @@ var {} = {{}};
     &self,
     compilation: &Compilation,
     binding_resolver: &mut ConcatenationBindingResolver,
+    external_module_init_fragments: &IdentifierMap<ChunkInitFragments>,
     link: &mut FxHashMap<ChunkUkey, ChunkLinkContext>,
     runtime_chunks_exporting_require_via_runtime_module: &FxHashSet<ChunkUkey>,
     needed_namespace_objects_by_ukey: &mut FxHashMap<ChunkUkey, IdentifierIndexSet>,
@@ -2621,6 +2755,7 @@ var {} = {{}};
           entry_chunk_ukey,
           compilation,
           binding_resolver,
+          external_module_init_fragments,
           &mut required,
           link,
           needed_namespace,
@@ -2768,6 +2903,7 @@ var {} = {{}};
           module_chunk,
           compilation,
           binding_resolver,
+          external_module_init_fragments,
           &mut required,
           link,
           needed_namespace,
@@ -2870,6 +3006,7 @@ var {} = {{}};
             target_chunk,
             compilation,
             binding_resolver,
+            external_module_init_fragments,
             &mut required,
             link,
             needed_namespace,

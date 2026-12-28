@@ -4,12 +4,58 @@ use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   BuildModuleGraphArtifact, CommonJsExternalRequireKind, Compilation, DependenciesBlock,
   Dependency, DependencyId, DependencyTemplate, ExportsInfoArtifact, ExternalModule, ImportPhase,
-  InitFragmentExt, InitFragmentKey, InitFragmentStage, NormalInitFragment,
+  InitFragmentExt, InitFragmentKey, InitFragmentStage, ModuleGraph, ModuleIdentifier,
+  NormalInitFragment,
 };
 use rspack_plugin_javascript::dependency::{
-  ESMExportImportedSpecifierDependency, ESMImportSideEffectDependency, ImportDependency,
+  ESMExportImportedSpecifierDependency, ESMImportSideEffectDependency,
+  ESMImportSpecifierDependency, ImportDependency,
 };
 use rustc_hash::FxHashSet;
+
+fn is_star_reexport_needed_by_consumers(
+  module_id: &ModuleIdentifier,
+  mg: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+) -> bool {
+  let exports_info = exports_info_artifact.get_exports_info_data(module_id);
+  mg.get_incoming_connections(module_id).any(|conn| {
+    // Entry dependencies have no originating module.
+    if conn.original_module_identifier.is_none() {
+      return false;
+    }
+    let dep = mg.dependency_by_id(&conn.dependency_id);
+    if dep.as_any().is::<ESMImportSideEffectDependency>() {
+      return false;
+    }
+    if let Some(import_dep) = dep.as_any().downcast_ref::<ESMImportSpecifierDependency>() {
+      let ids = import_dep.get_ids(mg);
+      return ids.first().is_none_or(|id| {
+        !matches!(
+          exports_info.get_read_only_export_info(id).provided(),
+          Some(rspack_core::ExportProvided::Provided)
+        )
+      });
+    }
+    if let Some(export_dep) = dep
+      .as_any()
+      .downcast_ref::<ESMExportImportedSpecifierDependency>()
+    {
+      if export_dep.name.is_none() {
+        return true;
+      }
+      let ids = export_dep.get_ids(mg);
+      return ids.first().is_none_or(|id| {
+        !matches!(
+          exports_info.get_read_only_export_info(id).provided(),
+          Some(rspack_core::ExportProvided::Provided)
+        )
+      });
+    }
+    // Dynamic imports, CommonJS requires, etc. may access star-re-exported properties.
+    true
+  })
+}
 
 pub fn cutout_star_re_export_externals(
   compilation: &Compilation,
@@ -18,6 +64,7 @@ pub fn cutout_star_re_export_externals(
 ) {
   let mg = build_module_graph_artifact.get_module_graph();
   let mut connections_to_disable = FxHashSet::default();
+  let mut cutout_entry_modules = IdentifierSet::default();
 
   let entry_modules = build_module_graph_artifact
     .entry_dependencies
@@ -27,6 +74,9 @@ pub fn cutout_star_re_export_externals(
     .collect::<IdentifierSet>();
 
   for module_id in &entry_modules {
+    if is_star_reexport_needed_by_consumers(module_id, mg, exports_info_artifact) {
+      continue;
+    }
     let module = mg
       .module_by_identifier(module_id)
       .expect("should have entry module");
@@ -61,6 +111,7 @@ pub fn cutout_star_re_export_externals(
           .or_insert(0) += 1;
 
         connections_to_disable.insert(*dep_id);
+        cutout_entry_modules.insert(*module_id);
       }
     }
 
@@ -81,7 +132,7 @@ pub fn cutout_star_re_export_externals(
   }
 
   // correct exports info
-  for module_id in entry_modules {
+  for module_id in cutout_entry_modules {
     let module = mg
       .module_by_identifier(&module_id)
       .expect("should have entry module");
@@ -265,11 +316,26 @@ impl DependencyTemplate for ExportImportedDependencyTemplate {
       .downcast_ref::<ESMExportImportedSpecifierDependency>()
       .expect("should be export imported dependency");
     let mg = code_generatable_context.compilation.get_module_graph();
-    let module = mg.module_identifier_by_dependency_id(&dep.id);
 
     if dep.star_export_index.is_some()
-      && let Some(module) = module
-        .and_then(|mid| mg.module_by_identifier(mid))
+      && let Some(conn) = mg.connection_by_dependency_id(&dep.id)
+      // Only emit the preserved star re-export when `cutout_star_re_export_externals`
+      // actually disabled this connection.
+      && !conn.conditional
+      && !conn.is_active(
+        mg,
+        code_generatable_context.runtime,
+        &code_generatable_context
+          .compilation
+          .module_graph_cache_artifact,
+        &code_generatable_context
+          .compilation
+          .build_module_graph_artifact
+          .side_effects_state_artifact,
+        &code_generatable_context.compilation.exports_info_artifact,
+      )
+      && let Some(module) = mg
+        .module_by_identifier(conn.module_identifier())
         .and_then(|m| {
           m.downcast_ref::<ExternalModule>()
             .filter(|&m| m.resolve_external_type() == "module")

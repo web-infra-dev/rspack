@@ -309,6 +309,10 @@ pub struct ChunkLinkContext {
 
   pub init_fragments: Vec<BoxChunkInitFragment>,
 
+  /// Entry modules residing in this chunk whose Rslib `export *` init fragments
+  /// should remain on this chunk instead of being transferred to an entry facade.
+  pub inline_rslib_star_reexport_modules: IdentifierSet,
+
   pub hashbang: Option<String>,
 
   pub directives: Vec<String>,
@@ -352,6 +356,7 @@ impl ChunkLinkContext {
       required: Default::default(),
       namespace_object_sources: Default::default(),
       init_fragments: Default::default(),
+      inline_rslib_star_reexport_modules: Default::default(),
       hashbang: None,
       directives: Default::default(),
       refs: Default::default(),
