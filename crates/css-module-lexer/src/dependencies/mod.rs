@@ -41,7 +41,6 @@ pub struct LexDependencies<'s, W> {
   block_nesting_level: u32,
   structural_block_depth: u32,
   allow_import_at_rule: bool,
-  suppress_prelude_urls: bool,
   balanced: BalancedStack,
   is_next_rule_prelude: bool,
   scan_context: ScanContext,
@@ -73,7 +72,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       block_nesting_level: 0,
       structural_block_depth: 0,
       allow_import_at_rule: true,
-      suppress_prelude_urls: false,
       balanced: Default::default(),
       is_next_rule_prelude: true,
       scan_context: ScanContext::TopLevel,
@@ -349,7 +347,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             stream.next(keep_comments);
           }
         }
-        TokenKind::Delim if scans_selectors => {
+        TokenKind::Delim | TokenKind::Cdo | TokenKind::Cdc if scans_selectors => {
           if self.block_nesting_level == 0
             && let Some(mode_data) = &mut self.mode_data
           {
@@ -495,7 +493,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
       }
       self.declaration.reset();
-      self.suppress_prelude_urls = false;
       if selected == BlockItemKind::Rule
         && self.block_nesting_level == 0
         && let Some(mode) = &mut self.mode_data
@@ -753,7 +750,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       }
       Some(RecoveryBoundary::Semicolon) => {
         stream.reset_value_scan_states();
-        self.suppress_prelude_urls = false;
         self.handle_semicolon(stream.lexer_mut(), token.range.end)?;
         match self.scope {
           Scope::TopLevel => {

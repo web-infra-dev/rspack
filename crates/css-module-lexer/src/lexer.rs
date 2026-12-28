@@ -2430,6 +2430,62 @@ impl<'a, 's> TokenStream<'a, 's> {
     }
   }
 
+  /// Inspect the next token kind that `next(keep_comments)` would return
+  /// without mutating the stream buffer or lexer scan position.
+  pub(crate) fn peek_next_kind(&self, keep_comments: bool) -> TokenKind {
+    if let Some(front) = self.buffered.front() {
+      return front.token.kind;
+    }
+    let mut probe = Lexer {
+      value: self.lexer.value,
+      scan_pos: self.lexer.scan_pos,
+      function_kind: self.lexer.function_kind,
+    };
+    loop {
+      let token = probe.next_token();
+      if token.kind == TokenKind::WhiteSpace {
+        continue;
+      }
+      if !keep_comments && matches!(token.kind, TokenKind::Comment | TokenKind::BadComment) {
+        continue;
+      }
+      return token.kind;
+    }
+  }
+
+  /// Inspect the `nth` non-comment significant token without mutating the
+  /// stream buffer or lexer scan position, so callers that choose not to
+  /// consume the token do not interfere with fast-forward scanning.
+  pub(crate) fn peek_nth_significant_skipping_comments(&self, nth: usize) -> (Token, FunctionKind) {
+    let mut seen = 0;
+    for item in &self.buffered {
+      if !matches!(item.token.kind, TokenKind::Comment | TokenKind::BadComment) {
+        if seen == nth || item.token.kind == TokenKind::Eof {
+          return (item.token, item.function);
+        }
+        seen += 1;
+      }
+    }
+    let mut probe = Lexer {
+      value: self.lexer.value,
+      scan_pos: self.lexer.scan_pos,
+      function_kind: self.lexer.function_kind,
+    };
+    loop {
+      let token = probe.next_token();
+      if matches!(
+        token.kind,
+        TokenKind::WhiteSpace | TokenKind::Comment | TokenKind::BadComment
+      ) {
+        continue;
+      }
+      if seen == nth || token.kind == TokenKind::Eof {
+        return (token, probe.function_kind);
+      }
+      seen += 1;
+    }
+  }
+
   /// The position of the next yet-untokenized source byte. The buffer may
   /// still hold tokens; callers must drain `next` before fast-forwarding.
   #[inline]

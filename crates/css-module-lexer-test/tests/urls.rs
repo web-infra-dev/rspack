@@ -627,6 +627,15 @@ fn at_import_outside_rule_boundary_is_ignored() {
             @function --icon2(--src: url(./icon2.svg)) @import url(./missing8.css) {
                 result: var(--src);
             }
+            .broken3 @namespace svg url(./missing9.css) {
+                background: url(./ok9.png);
+            }
+            .broken4 @namespace url("./missing10.css") {
+                background: url("./ok10.png");
+            }
+            .broken5 @import url("./missing11.css" {
+                background: url(./ok11.png);
+            }
         }
     "#};
   let (dependencies, warnings) = collect_dependencies(nested_url_input, Mode::Css);
@@ -694,7 +703,149 @@ fn at_import_outside_rule_boundary_is_ignored() {
     UrlRangeKind::Function,
     "url(./icon2.svg)",
   );
-  assert_eq!(dependencies.len(), 9);
+  assert_url_dependency(
+    nested_url_input,
+    &dependencies[9],
+    "./ok9.png",
+    UrlRangeKind::Function,
+    "url(./ok9.png)",
+  );
+  assert_url_dependency(
+    nested_url_input,
+    &dependencies[10],
+    "./ok10.png",
+    UrlRangeKind::String,
+    r#""./ok10.png""#,
+  );
+  assert_url_dependency(
+    nested_url_input,
+    &dependencies[11],
+    "./ok11.png",
+    UrlRangeKind::Function,
+    "url(./ok11.png)",
+  );
+  assert_eq!(dependencies.len(), 12);
+
+  for (input, expected) in [
+    (
+      indoc! {r#"
+        @media screen {
+            @function --icon-import(--tag: @import, --src: url(./icon-import.svg)) {
+                result: var(--src);
+            }
+        }
+      "#},
+      "./icon-import.svg",
+    ),
+    (
+      indoc! {r#"
+        @media screen {
+            @function --icon-ns(--tag: @namespace, --src: url("./icon-ns.svg")) {
+                result: var(--src);
+            }
+        }
+      "#},
+      "./icon-ns.svg",
+    ),
+    (
+      indoc! {r#"
+        @media screen {
+            @function --icon-ns-prefix(--tag: @namespace svg, --src: url(./icon-ns-prefix.svg)) {
+                result: var(--src);
+            }
+        }
+      "#},
+      "./icon-ns-prefix.svg",
+    ),
+    (
+      indoc! {r#"
+        @media screen {
+            @function --icon-import-url(--tag: @import url("./ignored.svg"), --src: url(./icon-after-url.svg)) {
+                result: var(--src);
+            }
+        }
+      "#},
+      "./icon-after-url.svg",
+    ),
+  ] {
+    for mode in [Mode::Css, Mode::Local, Mode::Pure] {
+      let (dependencies, warnings) = collect_dependencies(input, mode);
+      assert!(warnings.is_empty(), "unexpected warnings in {mode:?}");
+      let url_requests: Vec<&str> = dependencies
+        .iter()
+        .filter_map(|dep| match dep {
+          Dependency::Url { request, .. } => Some(*request),
+          _ => None,
+        })
+        .collect();
+      assert_eq!(
+        url_requests,
+        vec![expected],
+        "missing @function default URL in {mode:?} for `{input}`",
+      );
+    }
+  }
+
+  for input in [
+    indoc! {r#"
+      @media screen {
+          @supports (@import) {
+              .a {
+                  background: url(./ok.png);
+              }
+          }
+      }
+    "#},
+    indoc! {r#"
+      @media screen {
+          @supports (@namespace svg) {
+              .a {
+                  background: url(./ok.png);
+              }
+          }
+      }
+    "#},
+  ] {
+    for mode in [Mode::Css, Mode::Local, Mode::Pure] {
+      let (dependencies, warnings) = collect_dependencies(input, mode);
+      assert!(warnings.is_empty(), "unexpected warnings in {mode:?}");
+      let url_requests: Vec<&str> = dependencies
+        .iter()
+        .filter_map(|dep| match dep {
+          Dependency::Url { request, .. } => Some(*request),
+          _ => None,
+        })
+        .collect();
+      assert_eq!(url_requests, vec!["./ok.png"]);
+      if mode != Mode::Css {
+        assert!(
+          dependencies
+            .iter()
+            .any(|dep| matches!(dep, Dependency::LocalClass { name: ".a", .. }))
+        );
+      }
+    }
+  }
+
+  let replayed_selector_input = indoc! {r#"
+    @media screen {
+        a:hover @import url("./missing.css") {
+            background: url(./ok.png);
+        }
+    }
+  "#};
+  for mode in [Mode::Css, Mode::Local] {
+    let (dependencies, warnings) = collect_dependencies(replayed_selector_input, mode);
+    assert!(warnings.is_empty(), "unexpected warnings in {mode:?}");
+    let url_requests: Vec<&str> = dependencies
+      .iter()
+      .filter_map(|dep| match dep {
+        Dependency::Url { request, .. } => Some(*request),
+        _ => None,
+      })
+      .collect();
+    assert_eq!(url_requests, vec!["./ok.png"]);
+  }
 
   let function_default_input = indoc! {r#"
         @media screen {
