@@ -1,10 +1,13 @@
 use std::any::TypeId;
 
-use rkyv::{bytecheck::CheckBytes, ptr_meta::DynMetadata};
+use rkyv::{
+  bytecheck::CheckBytes,
+  ptr_meta::{self, DynMetadata, Pointee},
+};
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{DynEntry, VTablePtr};
-use crate::{Result, Validator};
+use crate::{Error, Result, Validator};
 
 pub(super) type CheckBytesDyn = unsafe fn(*const u8, &mut Validator<'_>) -> Result<()>;
 
@@ -70,3 +73,34 @@ pub static CHECK_BYTES_REGISTRY: std::sync::LazyLock<HashMap<(VTablePtr, TypeId)
     result.shrink_to_fit();
     result
   });
+
+/// # Safety
+///
+/// `value` must be a valid pointer to the archived concrete type identified by its vtable when
+/// that vtable is registered in `CHECK_BYTES_REGISTRY`.
+#[doc(hidden)]
+#[inline]
+pub unsafe fn check_bytes_dyn<T>(
+  value: *const T,
+  context: &mut Validator<'_>,
+  unregistered: DynMetadata<T>,
+  mismatched: DynMetadata<T>,
+) -> Result<()>
+where
+  T: Pointee<Metadata = DynMetadata<T>> + ?Sized + 'static,
+{
+  let vtable = VTablePtr::new(ptr_meta::metadata(value));
+  if let Some(check_bytes_dyn) = CHECK_BYTES_REGISTRY.get(&(vtable, TypeId::of::<T>())) {
+    unsafe { check_bytes_dyn(value.cast(), context) }
+  } else if vtable == VTablePtr::new(unregistered) {
+    Err(Error::MessageError(
+      "attempted to get vtable for an unregistered impl",
+    ))
+  } else if vtable == VTablePtr::new(mismatched) {
+    Err(Error::MessageError(
+      "mismatched trait object type for cacheable_dyn metadata",
+    ))
+  } else {
+    Err(Error::DynCheckBytesNotRegister)
+  }
+}

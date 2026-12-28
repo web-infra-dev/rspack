@@ -1,4 +1,10 @@
-use rspack_cacheable::{enable_cacheable as cacheable, enable_cacheable_dyn as cacheable_dyn};
+use rspack_cacheable::{
+  enable_cacheable as cacheable, enable_cacheable_dyn as cacheable_dyn,
+  rkyv::{
+    niche::niching::Null,
+    with::{Niche, NicheInto},
+  },
+};
 
 #[cacheable_dyn]
 trait TraitA {
@@ -82,11 +88,28 @@ impl GenericTrait<String> for GenericString {
   }
 }
 
+#[cacheable]
+struct NichedOptionBox {
+  #[cacheable(with = Niche)]
+  item: Option<Box<dyn TraitA>>,
+}
+
+#[cacheable]
+struct NicheIntoNullBox {
+  #[cacheable(with = NicheInto<Null>)]
+  item: Option<Box<dyn TraitA>>,
+}
+
 #[forbid(unsafe_code)]
 mod safe_tests {
+  use std::sync::{Arc, Weak};
+
   use rspack_cacheable::{r#dyn::ArchivedDynMetadata, from_bytes, rkyv::ArchiveUnsized, to_bytes};
 
-  use super::{DualImpl, GenericString, GenericTrait, GenericU32, ImplA, ImplB, TraitA, TraitB};
+  use super::{
+    DualImpl, GenericString, GenericTrait, GenericU32, ImplA, ImplB, NicheIntoNullBox,
+    NichedOptionBox, TraitA, TraitB,
+  };
 
   #[test]
   #[cfg_attr(miri, ignore)]
@@ -214,6 +237,141 @@ mod safe_tests {
         .get(),
       "hello"
     );
+  }
+
+  #[test]
+  #[cfg_attr(miri, ignore)]
+  fn test_niched_option_box_roundtrip_and_corruption() {
+    let none = NichedOptionBox { item: None };
+    let bytes = to_bytes(&none, &()).unwrap();
+    let roundtripped = from_bytes::<NichedOptionBox, ()>(&bytes, &()).unwrap();
+    assert!(roundtripped.item.is_none());
+
+    let some = NichedOptionBox {
+      item: Some(Box::new(ImplA { value: 42 })),
+    };
+    let dyn_id_bytes = some.item.as_deref().unwrap().__dyn_id().to_le_bytes();
+    let bytes = to_bytes(&some, &()).unwrap();
+    let roundtripped = from_bytes::<NichedOptionBox, ()>(&bytes, &()).unwrap();
+    assert_eq!(roundtripped.item.as_deref().unwrap().read_a(), 42);
+
+    let offset = bytes
+      .windows(dyn_id_bytes.len())
+      .rposition(|window| window == dyn_id_bytes)
+      .expect("serialized bytes should contain dyn_id");
+
+    let mut zeroed = bytes.clone();
+    zeroed[offset..offset + 8].fill(0);
+    let err = from_bytes::<NichedOptionBox, ()>(&zeroed, &())
+      .err()
+      .expect("corrupted Some with zeroed dyn_id should fail");
+    assert!(
+      err.to_string().contains("unregistered impl"),
+      "unexpected error: {err}"
+    );
+
+    let b = ImplB { value: 1 };
+    let mut swapped = bytes;
+    swapped[offset..offset + 8].copy_from_slice(&TraitB::__dyn_id(&b).to_le_bytes());
+    let err = from_bytes::<NichedOptionBox, ()>(&swapped, &())
+      .err()
+      .expect("corrupted Some with mismatched trait dyn_id should fail");
+    assert!(
+      err.to_string().contains("mismatched trait object type"),
+      "unexpected error: {err}"
+    );
+
+    let null_none = NicheIntoNullBox { item: None };
+    let bytes = to_bytes(&null_none, &()).unwrap();
+    assert!(
+      from_bytes::<NicheIntoNullBox, ()>(&bytes, &())
+        .unwrap()
+        .item
+        .is_none()
+    );
+
+    let null_some = NicheIntoNullBox {
+      item: Some(Box::new(ImplA { value: 77 })),
+    };
+    let bytes = to_bytes(&null_some, &()).unwrap();
+    assert_eq!(
+      from_bytes::<NicheIntoNullBox, ()>(&bytes, &())
+        .unwrap()
+        .item
+        .as_deref()
+        .unwrap()
+        .read_a(),
+      77
+    );
+    let offset = bytes
+      .windows(dyn_id_bytes.len())
+      .rposition(|window| window == dyn_id_bytes)
+      .expect("serialized bytes should contain dyn_id");
+    let mut zeroed_null = bytes;
+    zeroed_null[offset..offset + 8].fill(0);
+    let err = from_bytes::<NicheIntoNullBox, ()>(&zeroed_null, &())
+      .err()
+      .expect("corrupted NicheInto<Null> Some with zeroed dyn_id should fail");
+    assert!(
+      err.to_string().contains("unregistered impl"),
+      "unexpected error: {err}"
+    );
+  }
+
+  #[test]
+  #[cfg_attr(miri, ignore)]
+  fn test_arc_and_weak_dyn_validation() {
+    let dangling: Weak<dyn TraitA> = {
+      let a: Arc<dyn TraitA> = Arc::new(ImplA { value: 5 });
+      Arc::downgrade(&a)
+    };
+    let bytes = to_bytes(&dangling, &()).unwrap();
+    let archived = rspack_cacheable::rkyv::access::<
+      rspack_cacheable::rkyv::Archived<Weak<dyn TraitA>>,
+      rspack_cacheable::Error,
+    >(&bytes)
+    .unwrap();
+    assert!(archived.upgrade().is_none());
+
+    let arc_a: Arc<dyn TraitA> = Arc::new(ImplA { value: 123 });
+    let dyn_id_bytes = arc_a.__dyn_id().to_le_bytes();
+    let bytes = to_bytes(&arc_a, &()).unwrap();
+    assert_eq!(
+      from_bytes::<Arc<dyn TraitA>, ()>(&bytes, &())
+        .unwrap()
+        .read_a(),
+      123
+    );
+
+    let err = from_bytes::<Arc<dyn TraitB>, ()>(&bytes, &())
+      .err()
+      .expect("cross-trait Arc deserialization should fail");
+    assert!(
+      err.to_string().contains("mismatched trait object type"),
+      "unexpected error: {err}"
+    );
+
+    let offset = bytes
+      .windows(dyn_id_bytes.len())
+      .rposition(|window| window == dyn_id_bytes)
+      .expect("serialized bytes should contain dyn_id");
+    let mut zeroed = bytes;
+    zeroed[offset..offset + 8].fill(0);
+    let err = from_bytes::<Arc<dyn TraitA>, ()>(&zeroed, &())
+      .err()
+      .expect("zeroed Arc dyn_id should fail");
+    assert!(
+      err.to_string().contains("unregistered impl"),
+      "unexpected error: {err}"
+    );
+  }
+
+  #[test]
+  #[cfg_attr(miri, ignore)]
+  #[should_panic(expected = "unregistered impl")]
+  fn test_lookup_metadata_zero_dyn_id_panics() {
+    let zero_meta = ArchivedDynMetadata::<<dyn TraitA as ArchiveUnsized>::Archived>::default();
+    let _ = zero_meta.lookup_metadata();
   }
 
   #[test]

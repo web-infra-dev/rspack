@@ -9,7 +9,7 @@ use rkyv::{
   Archived, Portable, SerializeUnsized,
   bytecheck::{CheckBytes, StructCheckContext},
   ptr_meta::{DynMetadata, Pointee},
-  rancor::{Fallible, Source, Trace},
+  rancor::{Fallible, Trace},
   traits::NoUndef,
 };
 
@@ -19,7 +19,7 @@ mod vtable_ptr;
 use rustc_hash::FxHashMap;
 pub use vtable_ptr::VTablePtr;
 
-use crate::{Deserializer, Error, Result, Serializer};
+use crate::{Deserializer, Result, Serializer};
 
 /// A trait object that can be archived.
 pub trait SerializeDyn {
@@ -99,10 +99,10 @@ unsafe impl<T: ?Sized> Sync for ArchivedDynMetadata<T> {}
 unsafe impl<T: ?Sized> Send for ArchivedDynMetadata<T> {}
 unsafe impl<T: ?Sized> NoUndef for ArchivedDynMetadata<T> {}
 unsafe impl<T: ?Sized> Portable for ArchivedDynMetadata<T> {}
-unsafe impl<T: ?Sized + 'static, C> CheckBytes<C> for ArchivedDynMetadata<T>
+unsafe impl<T: ?Sized, C> CheckBytes<C> for ArchivedDynMetadata<T>
 where
   C: Fallible + ?Sized,
-  C::Error: Trace + Source,
+  C::Error: Trace,
   Archived<u64>: CheckBytes<C>,
   PhantomData<T>: CheckBytes<C>,
 {
@@ -132,30 +132,53 @@ where
         )
       })?;
     }
-    let dyn_id = unsafe { (*value).dyn_id.to_native() };
-    let Some(entry) = DYN_REGISTRY.get(&dyn_id) else {
-      return Err(C::Error::trace(
-        C::Error::new(Error::MessageError(
-          "attempted to get vtable for an unregistered impl",
-        )),
-        StructCheckContext {
-          struct_name: "ArchivedDynMetadata",
-          field_name: "dyn_id",
-        },
-      ));
-    };
-    if entry.trait_type_id != TypeId::of::<T>() {
-      return Err(C::Error::trace(
-        C::Error::new(Error::MessageError(
-          "mismatched trait object type for cacheable_dyn metadata",
-        )),
-        StructCheckContext {
-          struct_name: "ArchivedDynMetadata",
-          field_name: "dyn_id",
-        },
-      ));
-    }
     Ok(())
+  }
+}
+
+#[derive(Clone, Copy)]
+enum LookupMetadataError {
+  Unregistered,
+  MismatchedTrait,
+}
+
+#[doc(hidden)]
+#[repr(C)]
+pub struct UnregisteredDyn;
+
+unsafe impl Portable for UnregisteredDyn {}
+
+impl<T: Pointee + ?Sized> DeserializeDyn<T> for UnregisteredDyn {
+  #[cold]
+  #[inline(never)]
+  fn deserialize_dyn(&self, _deserializer: &mut Deserializer, _out: *mut T) -> Result<()> {
+    panic!("attempted to get vtable for an unregistered impl")
+  }
+
+  #[cold]
+  #[inline(never)]
+  fn deserialized_pointer_metadata(&self) -> DynMetadata<T> {
+    panic!("attempted to get vtable for an unregistered impl")
+  }
+}
+
+#[doc(hidden)]
+#[repr(C)]
+pub struct MismatchedDyn;
+
+unsafe impl Portable for MismatchedDyn {}
+
+impl<T: Pointee + ?Sized> DeserializeDyn<T> for MismatchedDyn {
+  #[cold]
+  #[inline(never)]
+  fn deserialize_dyn(&self, _deserializer: &mut Deserializer, _out: *mut T) -> Result<()> {
+    panic!("mismatched trait object type for cacheable_dyn metadata")
+  }
+
+  #[cold]
+  #[inline(never)]
+  fn deserialized_pointer_metadata(&self) -> DynMetadata<T> {
+    panic!("mismatched trait object type for cacheable_dyn metadata")
   }
 }
 
@@ -167,22 +190,57 @@ impl<T: ?Sized> ArchivedDynMetadata<T> {
     }
   }
 
+  #[inline]
+  fn try_lookup_metadata(&self) -> core::result::Result<DynMetadata<T>, LookupMetadataError>
+  where
+    T: 'static,
+  {
+    let Some(entry) = DYN_REGISTRY.get(&self.dyn_id.to_native()) else {
+      return Err(LookupMetadataError::Unregistered);
+    };
+    if entry.trait_type_id != TypeId::of::<T>() {
+      return Err(LookupMetadataError::MismatchedTrait);
+    }
+    // SAFETY: `DynEntry::new` pairs `vtable` with `TypeId::of::<T>()` for the exact same `T`,
+    // and we just verified `entry.trait_type_id == TypeId::of::<T>()`.
+    Ok(unsafe { entry.vtable.cast() })
+  }
+
+  /// Resolves pointer metadata or returns a sentinel vtable so non-null pointer verification
+  /// reports an error via `check_bytes_dyn` without looking up `DYN_REGISTRY` twice or
+  /// rejecting niched `None` values whose `RelPtr` metadata is `0`.
+  #[doc(hidden)]
+  #[inline]
+  pub fn lookup_metadata_or(
+    &self,
+    unregistered: DynMetadata<T>,
+    mismatched: DynMetadata<T>,
+  ) -> DynMetadata<T>
+  where
+    T: 'static,
+  {
+    match self.try_lookup_metadata() {
+      Ok(metadata) => metadata,
+      Err(LookupMetadataError::Unregistered) => unregistered,
+      Err(LookupMetadataError::MismatchedTrait) => mismatched,
+    }
+  }
+
   /// Returns the pointer metadata for the trait object this metadata refers to.
+  #[inline]
   pub fn lookup_metadata(&self) -> DynMetadata<T>
   where
     T: 'static,
   {
-    let entry = DYN_REGISTRY
-      .get(&self.dyn_id.to_native())
-      .expect("attempted to get vtable for an unregistered impl");
-    assert_eq!(
-      entry.trait_type_id,
-      TypeId::of::<T>(),
-      "mismatched trait object type for cacheable_dyn metadata"
-    );
-    // SAFETY: `DynEntry::new` pairs `vtable` with `TypeId::of::<T>()` for the exact same `T`,
-    // and we just verified `entry.trait_type_id == TypeId::of::<T>()`.
-    unsafe { entry.vtable.cast() }
+    match self.try_lookup_metadata() {
+      Ok(metadata) => metadata,
+      Err(LookupMetadataError::Unregistered) => {
+        panic!("attempted to get vtable for an unregistered impl")
+      }
+      Err(LookupMetadataError::MismatchedTrait) => {
+        panic!("mismatched trait object type for cacheable_dyn metadata")
+      }
+    }
   }
 }
 

@@ -69,7 +69,10 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
                 ArchiveUnsized, ArchivedMetadata, DeserializeUnsized, Portable, SerializeUnsized,
             };
             use #crate_path::{
-                r#dyn::{validation::CHECK_BYTES_REGISTRY, ArchivedDynMetadata, DeserializeDyn, VTablePtr},
+                r#dyn::{
+                    validation::check_bytes_dyn, ArchivedDynMetadata, DeserializeDyn,
+                    MismatchedDyn, UnregisteredDyn,
+                },
                 Error, Deserializer, Serializer, Validator,
             };
 
@@ -112,10 +115,14 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
             impl #impl_generics ArchivePointee for dyn #deserialize_trait_ident #ty_generics #static_where_clause {
                 type ArchivedMetadata = ArchivedDynMetadata<Self>;
 
+                #[inline]
                 fn pointer_metadata(
                     archived: &Self::ArchivedMetadata,
                 ) -> <Self as ptr_meta::Pointee>::Metadata {
-                    archived.lookup_metadata()
+                    archived.lookup_metadata_or(
+                        ptr_meta::metadata(core::ptr::null::<UnregisteredDyn>() as *const Self),
+                        ptr_meta::metadata(core::ptr::null::<MismatchedDyn>() as *const Self),
+                    )
                 }
             }
 
@@ -149,12 +156,13 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
                     value: *const Self,
                     context: &mut Validator,
                 ) -> Result<(), Error> {
-                    let vtable = VTablePtr::new(ptr_meta::metadata(value));
-                    if let Some(check_bytes_dyn) = CHECK_BYTES_REGISTRY.get(&(vtable, ::core::any::TypeId::of::<Self>())) {
-                        unsafe { check_bytes_dyn(value.cast(), context)? };
-                        Ok(())
-                    } else {
-                        Err(Error::DynCheckBytesNotRegister)
+                    unsafe {
+                        check_bytes_dyn(
+                            value,
+                            context,
+                            ptr_meta::metadata(core::ptr::null::<UnregisteredDyn>() as *const Self),
+                            ptr_meta::metadata(core::ptr::null::<MismatchedDyn>() as *const Self),
+                        )
                     }
                 }
             }
