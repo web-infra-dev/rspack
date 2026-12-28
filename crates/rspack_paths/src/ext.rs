@@ -94,13 +94,14 @@ impl Utf8PathExt for Utf8Path {
 
   #[inline]
   fn to_slash(&self) -> Cow<'_, str> {
-    if std::path::MAIN_SEPARATOR == '/' {
-      // Utf8Path already guarantees valid UTF-8, so skip Path::to_str's validation.
-      return Cow::Borrowed(self.as_str());
+    let path = self.as_str();
+    if std::path::MAIN_SEPARATOR == '/' || !path.contains(std::path::MAIN_SEPARATOR) {
+      return Cow::Borrowed(path);
     }
-    self
-      .as_std_path()
-      .to_slash()
-      .expect("Utf8Path is guaranteed to be valid UTF-8")
+    #[expect(
+      clippy::disallowed_methods,
+      reason = "The separator is present, so use str::replace's single-byte ASCII fast path."
+    )]
+    Cow::Owned(path.replace(std::path::MAIN_SEPARATOR, "/"))
   }
 }
