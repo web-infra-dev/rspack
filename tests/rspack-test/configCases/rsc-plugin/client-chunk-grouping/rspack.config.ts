@@ -166,11 +166,14 @@ export default defineConfig([
             ),
           ).toHaveLength(1);
 
-          expect(pageOneA.cssFiles).toBeDefined();
+          // SplitChunks extracts the shared stylesheet before each page's own CSS.
+          expect(pageOneA.cssFiles).toHaveLength(2);
+          expect(pageTwo.cssFiles).toHaveLength(2);
+          expect(pageOneA.cssFiles?.[0]).toBe(pageTwo.cssFiles?.[0]);
+          expect(pageOneA.cssFiles?.[1]).not.toBe(pageTwo.cssFiles?.[1]);
           expect(pageOneB.cssFiles).toBeDefined();
           expect(pageOneDynamic.cssFiles).toBeDefined();
           expect(sharedServerChild.cssFiles).toBeDefined();
-          expect(pageTwo.cssFiles).toBeDefined();
           expect(mainEntry.entryCssFiles[pageOnePath]).toBeDefined();
           expect(mainEntry.entryCssFiles[pageTwoPath]).toBeDefined();
 

@@ -83,12 +83,10 @@ fn prefixed_asset_path(prefix: &str, file: &str) -> String {
   format!("{prefix}{}", encode_uri_path(file))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn record_module(
-  module_loading: &ModuleLoading,
   module_id: &ModuleId,
   module_identifier: &ModuleIdentifier,
-  chunk_ukey: &ChunkUkey,
+  css_files: &[String],
   compilation: &Compilation,
   required_chunks: &[String],
   entry_state: &mut EntryState,
@@ -107,26 +105,13 @@ fn record_module(
   }
 
   let is_async = ModuleGraph::is_async(&compilation.async_modules_artifact, module_identifier);
-  let css_files: Vec<String> = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .get(chunk_ukey)
-    .map_or_default(|chunk| {
-      let prefix = &module_loading.prefix;
-      chunk
-        .files()
-        .iter()
-        .filter(|file| file.ends_with(".css"))
-        .map(|file| prefixed_asset_path(prefix, file))
-        .collect()
-    });
   entry_state.client_modules.insert(
     resource.to_string(),
     ManifestExport {
       id: module_id.to_string(),
       name: "*".to_string(),
       chunks: required_chunks.to_vec(),
-      css_files,
+      css_files: css_files.to_vec(),
       r#async: Some(is_async),
     },
   );
@@ -147,11 +132,12 @@ fn collect_css_files_from_chunks<'a>(
 ) -> Vec<String> {
   let prefix = &module_loading.prefix;
   let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
+  let mut seen = FxHashSet::default();
   chunk_ukeys
     .into_iter()
     .filter_map(|chunk_ukey| chunk_by_ukey.get(chunk_ukey))
     .flat_map(|chunk| chunk.files().iter())
-    .filter(|file| file.ends_with(".css"))
+    .filter(|file| file.ends_with(".css") && seen.insert(file.as_str()))
     .map(|file| prefixed_asset_path(prefix, file))
     .collect()
 }
@@ -262,6 +248,10 @@ fn record_chunk_group(
 
   let module_graph = compilation.get_module_graph();
 
+  // SplitChunks can move CSS into sibling chunks. All client references in
+  // this group need the same ordered stylesheets, even if their JS chunk has none.
+  let mut css_files = None;
+
   // Only apply following logic to client module requests from client entry,
   // or if the module is marked as client module. That's because other
   // client modules don't need to be in the manifest at all as they're
@@ -291,27 +281,20 @@ fn record_chunk_group(
         continue;
       };
 
-      if let Some(concatenated_module) = module.downcast_ref::<ConcatenatedModule>() {
-        record_module(
-          module_loading,
-          module_id,
-          &concatenated_module.get_root(),
-          chunk_ukey,
-          compilation,
-          required_chunks,
-          entry_state,
-        );
-      } else {
-        record_module(
-          module_loading,
-          module_id,
-          module_identifier,
-          chunk_ukey,
-          compilation,
-          required_chunks,
-          entry_state,
-        );
-      }
+      let resource_identifier = module
+        .downcast_ref::<ConcatenatedModule>()
+        .map_or(*module_identifier, |module| module.get_root());
+      let css_files = css_files.get_or_insert_with(|| {
+        collect_css_files_from_chunk_group(module_loading, chunk_group, compilation)
+      });
+      record_module(
+        module_id,
+        &resource_identifier,
+        css_files,
+        compilation,
+        required_chunks,
+        entry_state,
+      );
     }
   }
 
