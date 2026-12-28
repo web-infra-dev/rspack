@@ -66,7 +66,7 @@ impl CompilerContext {
 }
 
 pub fn fetch_new_dependency_id() -> u32 {
-  CURRENT_COMPILER_CONTEXT.get().fetch_new_dependency_id()
+  CURRENT_COMPILER_CONTEXT.with(|ctx| ctx.fetch_new_dependency_id())
 }
 
 pub fn within_compiler_context<F>(
