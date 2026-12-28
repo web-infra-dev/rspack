@@ -1760,11 +1760,11 @@ impl NoRuntimeModuleCache {
 
 fn create_concatenated_module(
   compilation: &Compilation,
-  config: &ConcatConfiguration,
+  config: &mut ConcatConfiguration,
 ) -> BoxModule {
   let module_graph = compilation.get_module_graph();
   let root_module_id = config.root_module;
-  let modules_set = config.get_modules();
+  let modules_set = &config.modules;
 
   let root_module = module_graph
     .module_by_identifier(&root_module_id)
@@ -1802,7 +1802,7 @@ fn create_concatenated_module(
     root_module_ctxt,
     modules_set,
     Some(rspack_hash::HashFunction::Xxhash64),
-    config.runtime.clone(),
+    config.runtime.take(),
     compilation,
   )
 }
@@ -1828,8 +1828,8 @@ struct ChunkUpdate {
   non_js: IdentifierMap<HashSet<SourceType>>,
 }
 
-fn prepare_group(compilation: &Compilation, config: ConcatConfiguration) -> PreparedGroup {
-  let module = create_concatenated_module(compilation, &config);
+fn prepare_group(compilation: &Compilation, mut config: ConcatConfiguration) -> PreparedGroup {
+  let module = create_concatenated_module(compilation, &mut config);
   let graph = compilation.get_module_graph();
   let replacement = module.identifier();
   let inner_outgoing = inner_connections_to_copy(graph, &config);
