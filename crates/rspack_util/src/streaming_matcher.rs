@@ -97,17 +97,20 @@ impl<'a, F: FnMut(Match), M: MatchFinder> StreamingMatcher<'a, F, M> {
 }
 
 impl<F: FnMut(Match), M: MatchFinder> Write for StreamingMatcher<'_, F, M> {
-  fn write(&mut self, mut bytes: &[u8]) -> io::Result<usize> {
-    let len = bytes.len();
-    while !bytes.is_empty() {
-      let count = bytes.len().min(self.capacity - self.buffer.len());
-      self.buffer.extend_from_slice(&bytes[..count]);
-      bytes = &bytes[count..];
-      if self.buffer.len() == self.capacity {
-        self.scan(false);
-      }
+  fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+    self.write_all(bytes)?;
+    Ok(bytes.len())
+  }
+
+  fn write_all(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+    while bytes.len() >= self.capacity - self.buffer.len() {
+      let (chunk, rest) = bytes.split_at(self.capacity - self.buffer.len());
+      self.buffer.extend_from_slice(chunk);
+      self.scan(false);
+      bytes = rest;
     }
-    Ok(len)
+    self.buffer.extend_from_slice(bytes);
+    Ok(())
   }
 
   fn flush(&mut self) -> io::Result<()> {
