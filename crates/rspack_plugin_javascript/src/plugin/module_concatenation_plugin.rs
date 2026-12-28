@@ -1213,13 +1213,22 @@ impl ModuleConcatenationPlugin {
             .get_module_chunks(module_id)
             .clone(),
         );
-        let runtime = RuntimeSpec::from_runtimes(chunks.iter().map(|chunk| {
+        let runtimes = chunks.iter().map(|chunk| {
           compilation
             .build_chunk_graph_artifact
             .chunk_by_ukey
             .expect_get(chunk)
             .runtime()
-        }));
+        });
+        // A single runtime has no iteration order to reconstruct.
+        let runtime = if chunks.len() == 1
+          && let Some(runtime) = runtimes.clone().next()
+          && runtime.len() == 1
+        {
+          runtime.clone()
+        } else {
+          RuntimeSpec::from_runtimes(runtimes)
+        };
 
         let connections = module
           .get_dependencies()
