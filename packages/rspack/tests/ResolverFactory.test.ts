@@ -47,6 +47,38 @@ describe('Resolver.withOptions', () => {
 });
 
 describe('Resolver.resolve', () => {
+  it('only tracks absent node_modules paths as missing across concurrent and cached lookups', async () => {
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'rspack-node-modules-')),
+    );
+    try {
+      const dir = path.join(root, 'src', 'nested');
+      const file = path.join(root, 'src', 'node_modules');
+      const target = path.join(root, 'node_modules', 'pkg.js');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, '');
+      fs.mkdirSync(path.dirname(target));
+      fs.writeFileSync(target, '');
+
+      const resolver = factory.get('normal');
+      const resolve = promisify(resolver.resolve.bind(resolver));
+      const check = async () => {
+        const missingDependencies = new Set<string>();
+        const result = await resolve({}, dir, 'pkg', { missingDependencies });
+        expect(result).toBe(target);
+        expect(missingDependencies.has(path.join(dir, 'node_modules'))).toBe(
+          true,
+        );
+        expect(missingDependencies.has(file)).toBe(false);
+      };
+
+      await Promise.all([check(), check()]);
+      await check();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('preserves file and missing dependencies across error, ignored, and success results', async () => {
     const tempDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'rspack-resolver-deps-')),
