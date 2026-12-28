@@ -97,7 +97,6 @@ fn compute_dfs_safe_times(
     safe
   }
 
-  scratch.safe_times.clear();
   debug_assert!(scratch.visiting.is_empty());
   for dir_id in dirs.keys() {
     visit(
@@ -133,6 +132,12 @@ fn collect_with_scratch(engine: &WatcherEngine, scratch: &mut TimeInfoScratch) -
   let mut missing_dir_entries = Vec::new();
 
   for (dir_id, dw) in &engine.dirs {
+    // Consume every live slot, even for skipped directories. Clearing the
+    // whole map would also scan vacant slots left by earlier watch sets.
+    let safe_time = scratch
+      .safe_times
+      .remove(dir_id)
+      .expect("DFS computes a safe time for every live directory");
     if is_internal_only_dir(dw, &engine.subs) {
       for (entry_path, sub_ids) in &dw.entry_subs {
         let is_non_followed_symlink_child = sub_ids.iter().any(|&id| {
@@ -193,11 +198,6 @@ fn collect_with_scratch(engine: &WatcherEngine, scratch: &mut TimeInfoScratch) -
       {
         logical_dirs.push(LogicalPath::new(dw.path.clone()));
       }
-      let safe_time = scratch
-        .safe_times
-        .get(dir_id)
-        .copied()
-        .unwrap_or_else(|| dw.local_safe_time_with(accuracy));
       dir_summaries.push(DirTimeSummary {
         logical_dirs,
         exists: dw.exists,
@@ -258,6 +258,7 @@ fn collect_with_scratch(engine: &WatcherEngine, scratch: &mut TimeInfoScratch) -
     }
   }
 
+  debug_assert!(scratch.safe_times.is_empty());
   TimeInfoDraft {
     file_timestamps,
     dir_summaries,
