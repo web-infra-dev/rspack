@@ -90,7 +90,7 @@ fn sorted_mode_list(map: &InternedPathMap<RecursiveMode>) -> Vec<(InternedPath, 
     .iter()
     .map(|(p, m)| (p.clone(), *m == RecursiveMode::Recursive))
     .collect();
-  out.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+  out.sort_by(|a, b| a.0.as_path().cmp(b.0.as_path()));
   out
 }
 

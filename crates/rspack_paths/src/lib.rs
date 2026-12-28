@@ -185,12 +185,15 @@ fn path_from_bytes(bytes: &[u8]) -> &Utf8Path {
   Utf8Path::new(unsafe { std::str::from_utf8_unchecked(bytes) })
 }
 
-/// An interned UTF-8 path. Identical spellings share storage. Equality and
-/// the precomputed hash follow [`Utf8Path`] component semantics.
+/// Identical spellings share storage. Equality and hashing use raw bytes on
+/// Unix, where `file` and `file/.` can have different stat results, and
+/// [`Utf8Path`] components elsewhere.
 #[cfg_attr(feature = "cacheable", cacheable(with=cacheable::AsInternedPath))]
+#[cfg_attr(unix, derive(PartialEq))]
 #[derive(Clone, Eq)]
 pub struct InternedPath(InternedSlice<PreHashedPath>);
 
+#[cfg(not(unix))]
 impl PartialEq for InternedPath {
   #[inline]
   fn eq(&self, other: &Self) -> bool {
@@ -237,7 +240,7 @@ impl InternedPath {
     path_from_bytes(self.0.items())
   }
 
-  /// The precomputed `FxHash` of the path components.
+  /// The precomputed [`hash_path`] value.
   #[inline]
   pub fn precomputed_hash(&self) -> u64 {
     *self.0.header()
@@ -254,6 +257,9 @@ pub fn hash_path(path: &Utf8Path) -> u64 {
 #[inline]
 fn hash_path_bytes(bytes: &[u8]) -> u64 {
   let mut hasher = FxHasher::default();
+  #[cfg(unix)]
+  hasher.write(bytes);
+  #[cfg(not(unix))]
   path_from_bytes(bytes).hash(&mut hasher);
   hasher.finish()
 }

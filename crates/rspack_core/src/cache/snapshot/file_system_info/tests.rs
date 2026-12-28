@@ -1181,6 +1181,14 @@ mod cached_getters {
   async fn serve_resolved_values_from_the_cache() {
     let fs = create_fs();
     let fs_info = create_fs_info(fs.clone());
+    #[cfg(unix)]
+    {
+      // The mock strips `/.`, so inject ENOTDIR before the snapshot reads file.txt.
+      let path = "/path/file.txt/.";
+      fs.fail(Operation::Stat, path, ErrorKind::NotADirectory, 1);
+      let entry = fs_info.file_timestamp(&path.into()).await.expect("stat");
+      assert!(entry.is_none());
+    }
     for mode in [
       SnapshotStrategyOptions::timestamp(),
       SnapshotStrategyOptions::hash(),
