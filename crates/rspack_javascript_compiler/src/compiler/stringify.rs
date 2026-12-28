@@ -18,10 +18,7 @@ use swc_core::{
   ecma::{
     ast::{EsVersion, Ident, Program as SwcProgram},
     atoms::Atom,
-    codegen::{
-      self, Emitter, Node,
-      text_writer::{self, WriteJs},
-    },
+    codegen::{self, Emitter, Node, text_writer},
     visit::{Visit, VisitWith, noop_visit_type},
   },
 };
@@ -134,23 +131,27 @@ impl JavaScriptCompiler {
         );
 
         w.preamble(preamble)?;
-        let wr: Box<dyn WriteJs> = if minify {
-          Box::new(text_writer::omit_trailing_semi(w))
+        let cfg = codegen::Config::default()
+          .with_minify(minify)
+          .with_target(target)
+          .with_ascii_only(ascii_only)
+          .with_inline_script(inline_script);
+        let cm = source_map.clone();
+        if minify {
+          node.emit_with(&mut Emitter {
+            cfg,
+            comments,
+            cm,
+            wr: text_writer::omit_trailing_semi(w),
+          })?;
         } else {
-          Box::new(w)
-        };
-
-        let mut emitter = Emitter {
-          cfg: codegen::Config::default()
-            .with_minify(minify)
-            .with_target(target)
-            .with_ascii_only(ascii_only)
-            .with_inline_script(inline_script),
-          comments,
-          cm: source_map.clone(),
-          wr,
-        };
-        node.emit_with(&mut emitter)?;
+          node.emit_with(&mut Emitter {
+            cfg,
+            comments,
+            cm,
+            wr: w,
+          })?;
+        }
       }
       // SAFETY: SWC will emit valid utf8 for sure
       unsafe { String::from_utf8_unchecked(buf) }
