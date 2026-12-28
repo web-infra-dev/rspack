@@ -234,117 +234,12 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     end: Pos,
   ) -> Option<()> {
     match self.scope {
-      Scope::InAtImport(ref import_data) => {
-        let Some(url) = import_data.url else {
-          if let Some((name, name_range)) = import_data.prelude.icss_import_url() {
-            self
-              .dependency_context
-              .push_dependency(Dependency::ICSSImportUrl {
-                name,
-                range: Range::new(import_data.start, end),
-                name_range: *name_range,
-              });
-            self.scope = Scope::TopLevel;
-            return Some(());
-          }
-          self.handle_warning.handle_warning(Warning {
-            range: Range::new(import_data.start, end),
-            kind: WarningKind::ExpectedUrl {
-              when: lexer.slice(import_data.start, end)?,
-            },
-          });
-          self.scope = Scope::TopLevel;
-          return Some(());
+      Scope::InAtImport(_) => {
+        let Scope::InAtImport(import_data) = std::mem::replace(&mut self.scope, Scope::TopLevel)
+        else {
+          unreachable!();
         };
-        let Some(url_range) = &import_data.url_range else {
-          self.handle_warning.handle_warning(Warning {
-            range: Range::new(start, end),
-            kind: WarningKind::Unexpected {
-              message: "Unexpected ';' during parsing of '@import url()'",
-            },
-          });
-          self.scope = Scope::TopLevel;
-          return Some(());
-        };
-        if let Some(range) = import_data.prelude.first_non_url_before(url_range) {
-          self.handle_warning.handle_warning(Warning {
-            range: *url_range,
-            kind: WarningKind::ExpectedUrlBefore {
-              when: lexer.slice(range.start, url_range.end)?,
-            },
-          });
-          self.scope = Scope::TopLevel;
-          return Some(());
-        }
-        let layer = match &import_data.layer {
-          ImportDataLayer::None => None,
-          ImportDataLayer::EndLayer { value, range } => {
-            if url_range.start > range.start {
-              self.handle_warning.handle_warning(Warning {
-                range: *url_range,
-                kind: WarningKind::ExpectedUrlBefore {
-                  when: lexer.slice(range.start, url_range.end)?,
-                },
-              });
-              self.scope = Scope::TopLevel;
-              return Some(());
-            }
-            Some(*value)
-          }
-        };
-        let supports = match &import_data.supports {
-          ImportDataSupports::None => None,
-          ImportDataSupports::InSupports => {
-            self.handle_warning.handle_warning(Warning {
-              range: Range::new(start, end),
-              kind: WarningKind::Unexpected {
-                message: "Unexpected ';' during parsing of 'supports()'",
-              },
-            });
-            None
-          }
-          ImportDataSupports::EndSupports { value, range } => {
-            if url_range.start > range.start {
-              self.handle_warning.handle_warning(Warning {
-                range: *url_range,
-                kind: WarningKind::ExpectedUrlBefore {
-                  when: lexer.slice(range.start, url_range.end)?,
-                },
-              });
-              self.scope = Scope::TopLevel;
-              return Some(());
-            }
-            Some(*value)
-          }
-        };
-        if let Some(layer_range) = import_data.layer_range()
-          && let Some(supports_range) = import_data.supports_range()
-          && layer_range.start > supports_range.start
-        {
-          self.handle_warning.handle_warning(Warning {
-            range: *layer_range,
-            kind: WarningKind::ExpectedLayerBefore {
-              when: lexer.slice(supports_range.start, layer_range.end)?,
-            },
-          });
-          self.scope = Scope::TopLevel;
-          return Some(());
-        }
-        let last_end = import_data
-          .supports_range()
-          .or_else(|| import_data.layer_range())
-          .unwrap_or(url_range)
-          .end;
-        let media = self.get_media(lexer, last_end, start);
-        self.dependency_context.push_import(
-          url,
-          Range::new(import_data.start, end),
-          layer,
-          supports,
-          media,
-          import_data.magic_comments,
-        );
-        self.scope = Scope::TopLevel;
+        return self.finish_import_at_rule(lexer, &import_data, start, end);
       }
       Scope::InBlock => self.finish_property_value(lexer, end)?,
       Scope::TopLevel => {
