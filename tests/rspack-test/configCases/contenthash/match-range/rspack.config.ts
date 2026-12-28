@@ -59,6 +59,14 @@ export default defineConfig(
                 compilation.emitAsset('hashes.txt', new RawSource(''), {
                   contenthash: [...replacements.keys()],
                 });
+                // A false candidate at byte zero, then a longer match across
+                // the first search boundary and another after a long gap.
+                compilation.emitAsset(
+                  'regions.txt',
+                  new RawSource(
+                    `12345678${'x'.repeat(244)}${long}${prefix}${short}`,
+                  ),
+                );
                 compilation.emitAsset(
                   'single.txt',
                   // The last five bytes of the match are in the partial tail.
@@ -88,6 +96,9 @@ export default defineConfig(
                 stage: rspack.Compilation.PROCESS_ASSETS_STAGE_REPORT,
               },
               () => {
+                expect(
+                  compilation.getAsset('regions.txt')?.source.source(),
+                ).toBe(`12345678${'x'.repeat(244)}long${prefix}short`);
                 expect(
                   compilation.getAsset('single.txt')?.source.source(),
                 ).toBe(`${prefix}short`);

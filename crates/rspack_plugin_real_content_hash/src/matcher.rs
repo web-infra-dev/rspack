@@ -83,14 +83,10 @@ impl<'a> HashMatcher<'a> {
     }
     .expect("unanchored search is supported")
   }
-}
 
-impl MatchFinder for HashMatcher<'_> {
-  fn max_pattern_len(&self) -> usize {
-    self.max_len
-  }
-
-  fn for_each_match(&self, input: Input<'_>, limit: usize, on_match: impl FnMut(Match)) {
+  // Keep the direct search in the caller when filtering is disabled.
+  #[inline(always)]
+  fn search(&self, input: Input<'_>, limit: usize, on_match: impl FnMut(Match)) {
     fn scan(m: &impl Automaton, input: Input<'_>, limit: usize, on_match: impl FnMut(Match)) {
       m.try_find_iter(input)
         .expect("unanchored search is supported")
@@ -98,19 +94,59 @@ impl MatchFinder for HashMatcher<'_> {
         .for_each(on_match);
     }
 
-    let input = if let Some(len) = self.hex_prefix_len {
-      let start = input.start();
-      let end = input.end();
-      let skip = hex_prefix::skip(&input.haystack()[start..end], len);
-      input.span(start + skip..end)
-    } else {
-      input
-    };
-    // Dispatch once per input so the inner search loop uses a concrete automaton.
+    // Dispatch once per region so the inner search loop uses a concrete automaton.
     match self.engine.as_ref() {
       Engine::Dfa(m) => scan(m, input, limit, on_match),
       Engine::Compact(m) => scan(m, input, limit, on_match),
       Engine::Sparse(m) => scan(m, input, limit, on_match),
+    }
+  }
+}
+
+impl MatchFinder for HashMatcher<'_> {
+  fn max_pattern_len(&self) -> usize {
+    self.max_len
+  }
+
+  fn for_each_match(&self, input: Input<'_>, limit: usize, mut on_match: impl FnMut(Match)) {
+    // Short inputs cannot amortize a separate prefix scan.
+    let Some(len) = self
+      .hex_prefix_len
+      .filter(|_| input.get_span().len() >= 256)
+    else {
+      return self.search(input, limit, on_match);
+    };
+
+    // An ordinary number can look like a hash. Resume filtering after a
+    // small search, growing the region when candidates are close together.
+    const REGION: usize = 256;
+    let mut width = REGION;
+    let mut start = input.start();
+    let end = input.end();
+    while start < end.min(limit) {
+      let skip = hex_prefix::skip(&input.haystack()[start..end], len);
+      start += skip;
+      if start >= end.min(limit) {
+        break;
+      }
+      width = if skip < 64 && start != input.start() {
+        width * 4
+      } else {
+        REGION
+      };
+
+      // Include enough lookahead for the longest match starting before the
+      // cut. For dense candidates or long patterns, search the rest at once.
+      let cut = start + width;
+      if width >= 16 * 1024 || self.max_len > REGION || cut >= limit || cut + self.max_len >= end {
+        return self.search(input.span(start..end), limit, on_match);
+      }
+      let region = input.clone().span(start..cut + self.max_len - 1);
+      start = cut;
+      self.search(region, cut, |m| {
+        start = start.max(m.end());
+        on_match(m);
+      });
     }
   }
 }
