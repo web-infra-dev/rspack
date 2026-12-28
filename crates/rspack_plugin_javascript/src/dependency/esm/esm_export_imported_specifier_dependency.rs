@@ -525,6 +525,7 @@ impl ESMExportImportedSpecifierDependency {
       self.phase,
       runtime,
     );
+    esm_import_dependency_apply(self, self.source_order, self.phase, Some(&import_var), ctxt);
     match mode {
       ExportMode::Missing | ExportMode::LazyMake | ExportMode::EmptyStar(_) => {
         ctxt.init_fragments.push(
@@ -1695,13 +1696,6 @@ impl DependencyTemplate for ESMExportImportedSpecifierDependencyTemplate {
       mode,
       ExportMode::LazyMake | ExportMode::Unused | ExportMode::EmptyStar(_)
     ) {
-      esm_import_dependency_apply(
-        dep,
-        dep.source_order,
-        dep.phase,
-        None,
-        code_generatable_context,
-      );
       dep.add_export_fragments(code_generatable_context, mode);
     }
   }
