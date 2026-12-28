@@ -318,6 +318,33 @@ fn create_execute_task(
   crate::spawn_boxed(Box::pin(future))
 }
 
+async fn wait_for_aggregate_deadline(deadline: Instant) {
+  // Tokio rounds deadlines up to a millisecond tick. Keep long waits on
+  // the timer wheel and use only a bounded tail on the blocking pool.
+  #[cfg(not(target_family = "wasm"))]
+  {
+    const TAIL: Duration = Duration::from_millis(2);
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining > TAIL {
+      tokio::time::sleep_until(deadline - TAIL).await;
+    }
+    if Instant::now() < deadline {
+      // The original timer still wins if all scan workers are busy.
+      tokio::select! {
+        _ = tokio::time::sleep_until(deadline) => {}
+        Some(()) = crate::graph::run_blocking(move || {
+          let remaining = deadline.saturating_duration_since(Instant::now());
+          if !remaining.is_zero() {
+            std::thread::sleep(remaining);
+          }
+        }) => {}
+      }
+    }
+  }
+  #[cfg(target_family = "wasm")]
+  tokio::time::sleep_until(deadline).await;
+}
+
 fn create_execute_aggregate_task(
   exec_tx: UnboundedSender<ExecEvent>,
   exec_aggregate_rx: ThreadSafetyReceiver<ExecAggregateEvent>,
@@ -345,7 +372,11 @@ fn create_execute_aggregate_task(
         // events received while unpaused.
         let mut deadline = Instant::now() + timeout;
         let files = loop {
-          tokio::time::sleep_until(deadline).await;
+          if timeout.is_zero() {
+            tokio::time::sleep_until(deadline).await;
+          } else {
+            wait_for_aggregate_deadline(deadline).await;
+          }
 
           // Check the timestamp and take the batch under the same lock used
           // when recording events, so a new change cannot slip between them.
