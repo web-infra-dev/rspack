@@ -67,7 +67,6 @@ Notable changes include:
 - [Ecosystem](#ecosystem)
   - [Rsbuild](#rsbuild)
   - [Rslib](#rslib)
-  - [Rsdoctor](#rsdoctor)
   - [Rstest](#rstest)
   - [Rspress](#rspress)
 
@@ -77,7 +76,7 @@ Notable changes include:
 
 ### Faster builds with lazy barrels \{#lazy-barrel}
 
-Icon and component libraries often re-export nested, side-effect-free barrel files with `export *`. Previously, traversing `export *` caused Rspack to build every module in the nested barrel.
+Many libraries re-export nested, side-effect-free barrel files with `export *`. Previously, traversing `export *` caused Rspack to build every module in the nested barrel.
 
 In Rspack 2.4, [lazy barrel](/guide/advanced/lazy-barrel#nested-barrel-files) forwards only the needed export names across `export *`, so nested barrels still skip unused modules ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)):
 
@@ -94,15 +93,16 @@ export { default as Bolt } from './Bolt'; // built
 export { default as Camera } from './Camera'; // skipped
 ```
 
-The table below compares module counts and module graph build times before and after this change:
+When using two exports from each package, the number of modules built drops as follows:
 
-| Scenario                                              |            Modules built |          Module graph build time |
-| ----------------------------------------------------- | -----------------------: | -------------------------------: |
-| `@ant-design/icons` (2 icons)                         |  1,719 → 15 (**-99.1%**) |  30.79 ms → 2.12 ms (**-93.1%**) |
-| `antd` (5 components) + `@ant-design/icons` (4 icons) | 2,415 → 774 (**-68.0%**) | 45.13 ms → 18.17 ms (**-59.7%**) |
-| `motion/react` (`motion`, `AnimatePresence`)          |   460 → 299 (**-35.0%**) |   9.60 ms → 7.12 ms (**-25.8%**) |
-| `zod` (`import * as z`, 3 APIs)                       |     96 → 25 (**-74.0%**) |   4.24 ms → 3.52 ms (**-16.9%**) |
-| `@sentry/react` (2 APIs)                              |    141 → 44 (**-68.8%**) |    7.49 ms → 6.98 ms (**-6.8%**) |
+| Package             |         Modules built |
+| ------------------- | --------------------: |
+| `@ant-design/icons` | 1,719 → 15 (**-99%**) |
+| `@mui/material`     |  853 → 524 (**-39%**) |
+| `motion/react`      |  460 → 299 (**-35%**) |
+| `echarts/charts`    |  412 → 165 (**-60%**) |
+| `@sentry/react`     |   141 → 44 (**-69%**) |
+| `zod`               |    96 → 25 (**-74%**) |
 
 ### More tree shaking improvements \{#tree-shaking}
 
@@ -307,7 +307,7 @@ Recent HMR improvements reduce full page reloads and help preserve page state du
 
 ## Ecosystem
 
-Alongside Rspack 2.4, there are updates across the Rstack ecosystem, including Rsbuild, Rslib, Rsdoctor, Rstest, and Rspress.
+Alongside Rspack 2.4, there are updates across the Rstack ecosystem, including Rsbuild, Rslib, Rstest, and Rspress.
 
 ### Rsbuild
 
@@ -417,12 +417,6 @@ const getDefault = compatGetDefaultExport(value);
 
   </Tab>
 </Tabs>
-
-### Rsdoctor
-
-@yifancong
-
-{/* TODO: Add Rsdoctor updates before 2.4.0 stable release */}
 
 ### Rstest
 
