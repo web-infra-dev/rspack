@@ -4637,6 +4637,7 @@ dependencies = [
 name = "rspack_parallel"
 version = "0.104.0-rc.0"
 dependencies = [
+ "futures",
  "rayon",
  "rspack_tasks",
  "tokio",

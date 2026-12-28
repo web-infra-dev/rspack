@@ -90,6 +90,12 @@ impl From<SnapshotStrategyOptions> for SnapshotMode {
 }
 
 #[derive(Clone, Copy)]
+enum CapturedPath {
+  File(SnapshotMode),
+  Directory(SnapshotMode),
+}
+
+#[derive(Clone, Copy)]
 enum PathClassification {
   Unmanaged,
   Immutable,
@@ -209,10 +215,10 @@ impl FileSystemInfo {
       .await;
 
     self
-      .process_captured_files(&mut snapshot, files, mode)
+      .process_captured_paths(&mut snapshot, files, CapturedPath::File(mode))
       .await?;
     self
-      .process_captured_directories(&mut snapshot, contexts, mode)
+      .process_captured_paths(&mut snapshot, contexts, CapturedPath::Directory(mode))
       .await?;
     self
       .process_captured_missing(&mut snapshot, missing)
@@ -394,22 +400,26 @@ impl FileSystemInfo {
     captured_items
   }
 
-  /// Corresponds to `processCapturedFiles` inside webpack's `FileSystemInfo.createSnapshot`.
-  /// https://github.com/webpack/webpack/blob/fc90789fdf089a5de71671f8d10155fcd32dc027/lib/FileSystemInfo.js#L2706
-  async fn process_captured_files(
+  /// Share the task type for webpack's `processCapturedFiles` and
+  /// `processCapturedDirectories`, keeping their batches and error boundaries
+  /// separate. Missing paths only need a metadata lookup and a boolean result.
+  async fn process_captured_paths(
     &self,
     snapshot: &mut Snapshot,
     paths: Vec<InternedPath>,
-    mode: SnapshotMode,
+    kind: CapturedPath,
   ) -> Result<()> {
     if paths.is_empty() {
       return Ok(());
     }
 
-    enum FileSnapshot {
-      Timestamp(Option<FileSystemInfoEntry>),
-      Hash(Option<FileHash>),
-      TimestampAndHash(Option<TimestampAndHash>),
+    enum CapturedValue {
+      FileTimestamp(Option<FileSystemInfoEntry>),
+      FileHash(Option<FileHash>),
+      FileTimestampAndHash(Option<TimestampAndHash>),
+      DirectoryTimestamp(Option<ContextFileSystemInfoEntry>),
+      DirectoryHash(Option<RspackHashDigest>),
+      DirectoryTimestampAndHash(Option<ContextTimestampAndHash>),
     }
 
     paths
@@ -418,93 +428,69 @@ impl FileSystemInfo {
         let this = self.clone();
         async move {
           // Force content validation: virtual timestamps change with each compiler.
-          let mode = if this.inner.fs.is_virtual(&path) {
-            SnapshotMode::Hash
-          } else {
-            mode
+          let kind = match kind {
+            CapturedPath::File(_) if this.inner.fs.is_virtual(&path) => {
+              CapturedPath::File(SnapshotMode::Hash)
+            }
+            other => other,
           };
-          let value = match mode {
-            SnapshotMode::Timestamp => FileSnapshot::Timestamp(this.file_timestamp(&path).await?),
-            SnapshotMode::Hash => FileSnapshot::Hash(this.file_hash(&path).await?),
-            SnapshotMode::TimestampAndHash => {
-              FileSnapshot::TimestampAndHash(this.file_timestamp_and_hash(&path).await?)
+          let value = match kind {
+            CapturedPath::File(SnapshotMode::Timestamp) => {
+              CapturedValue::FileTimestamp(this.file_timestamp(&path).await?)
+            }
+            CapturedPath::File(SnapshotMode::Hash) => {
+              CapturedValue::FileHash(this.file_hash(&path).await?)
+            }
+            CapturedPath::File(SnapshotMode::TimestampAndHash) => {
+              CapturedValue::FileTimestampAndHash(this.file_timestamp_and_hash(&path).await?)
+            }
+            CapturedPath::Directory(SnapshotMode::Timestamp) => {
+              CapturedValue::DirectoryTimestamp(this.context_timestamp(&path).await?)
+            }
+            CapturedPath::Directory(SnapshotMode::Hash) => {
+              CapturedValue::DirectoryHash(this.context_hash(&path).await?)
+            }
+            CapturedPath::Directory(SnapshotMode::TimestampAndHash) => {
+              CapturedValue::DirectoryTimestampAndHash(
+                this.context_timestamp_and_hash(&path).await?,
+              )
             }
           };
           Ok::<_, rspack_error::Error>((path, value))
         }
       })
       .try_fut_consume(|(path, value)| match value {
-        FileSnapshot::Timestamp(value) => {
+        CapturedValue::FileTimestamp(value) => {
           snapshot
             .file_timestamps
             .get_or_insert_default()
             .insert(path, value);
         }
-        FileSnapshot::Hash(value) => {
+        CapturedValue::FileHash(value) => {
           snapshot
             .file_hashes
             .get_or_insert_default()
             .insert(path, value);
         }
-        FileSnapshot::TimestampAndHash(value) => {
+        CapturedValue::FileTimestampAndHash(value) => {
           snapshot
             .file_timestamp_hashes
             .get_or_insert_default()
             .insert(path, value);
         }
-      })
-      .await
-  }
-
-  /// Corresponds to `processCapturedDirectories` inside webpack's `FileSystemInfo.createSnapshot`.
-  /// https://github.com/webpack/webpack/blob/fc90789fdf089a5de71671f8d10155fcd32dc027/lib/FileSystemInfo.js#L2813
-  async fn process_captured_directories(
-    &self,
-    snapshot: &mut Snapshot,
-    paths: Vec<InternedPath>,
-    mode: SnapshotMode,
-  ) -> Result<()> {
-    if paths.is_empty() {
-      return Ok(());
-    }
-    enum DirectorySnapshot {
-      Timestamp(Option<ContextFileSystemInfoEntry>),
-      Hash(Option<RspackHashDigest>),
-      TimestampAndHash(Option<ContextTimestampAndHash>),
-    }
-
-    // Use one task type for all strategies, as in process_captured_files.
-    paths
-      .into_iter()
-      .map(|path| {
-        let this = self.clone();
-        async move {
-          let value = match mode {
-            SnapshotMode::Timestamp => {
-              DirectorySnapshot::Timestamp(this.context_timestamp(&path).await?)
-            }
-            SnapshotMode::Hash => DirectorySnapshot::Hash(this.context_hash(&path).await?),
-            SnapshotMode::TimestampAndHash => {
-              DirectorySnapshot::TimestampAndHash(this.context_timestamp_and_hash(&path).await?)
-            }
-          };
-          Ok::<_, rspack_error::Error>((path, value))
-        }
-      })
-      .try_fut_consume(|(path, value)| match value {
-        DirectorySnapshot::Timestamp(value) => {
+        CapturedValue::DirectoryTimestamp(value) => {
           snapshot
             .context_timestamps
             .get_or_insert_default()
             .insert(path, value);
         }
-        DirectorySnapshot::Hash(value) => {
+        CapturedValue::DirectoryHash(value) => {
           snapshot
             .context_hashes
             .get_or_insert_default()
             .insert(path, value);
         }
-        DirectorySnapshot::TimestampAndHash(value) => {
+        CapturedValue::DirectoryTimestampAndHash(value) => {
           snapshot
             .context_timestamp_hashes
             .get_or_insert_default()
