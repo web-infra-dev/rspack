@@ -71,10 +71,20 @@ impl Utf8PathExt for Utf8Path {
 
   #[inline]
   fn absolutize_with<P: AsRef<Utf8Path>>(&self, base: P) -> Cow<'_, Utf8Path> {
-    match self
-      .as_std_path()
-      .absolutize_with(base.as_ref().as_std_path())
-    {
+    if self.is_absolute() {
+      return self.normalize();
+    }
+    let base = base.as_ref();
+    #[cfg(unix)]
+    if base.is_absolute() {
+      let joined = base.join_child(self.as_str());
+      // Keep the preallocated buffer when normalization returns the original path.
+      return Cow::Owned(match joined.normalize() {
+        Cow::Borrowed(path) if std::ptr::eq(path, joined.as_path()) => joined,
+        normalized => normalized.into_owned(),
+      });
+    }
+    match self.as_std_path().absolutize_with(base.as_std_path()) {
       Cow::Borrowed(p) => Cow::Borrowed(p.assert_utf8()),
       Cow::Owned(p) => Cow::Owned(p.assert_utf8()),
     }
