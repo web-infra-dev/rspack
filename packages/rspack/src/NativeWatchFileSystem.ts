@@ -66,11 +66,10 @@ const toJsWatcherIgnored = (
 const EXISTENCE_ONLY_TIME_ENTRY: ExistenceOnlyTimeEntry = Object.freeze({});
 
 /** Rebuild watchpack's `TimeInfoEntries` from the flattened native rows. */
-const toTimeInfoEntries = ({
-  entries: rows,
-  missing,
-}: binding.NativeTimeInfoTable): TimeInfoEntries => {
-  const entries: TimeInfoEntries = new Map();
+const toTimeInfoEntries = (
+  { entries: rows, missing }: binding.NativeTimeInfoTable,
+  entries: TimeInfoEntries = new Map(),
+): TimeInfoEntries => {
   for (const row of rows) {
     if (row.existenceOnly) {
       entries.set(row.path, EXISTENCE_ONLY_TIME_ENTRY);
@@ -90,6 +89,27 @@ const toTimeInfoEntries = ({
   }
   return entries;
 };
+
+function mergeTimeInfoEntries(
+  table: binding.NativeTimeInfoTable,
+  target: TimeInfoEntries,
+  isContext: boolean,
+): void {
+  if (target.size === 0) {
+    toTimeInfoEntries(table, target);
+    return;
+  }
+  // Collapse duplicate rows before applying watchpack's precedence rules
+  // to a caller's existing entries, including a shared file/context Map.
+  for (const [path, entry] of toTimeInfoEntries(table)) {
+    if (
+      (entry !== null && (!isContext || entry !== EXISTENCE_ONLY_TIME_ENTRY)) ||
+      !target.has(path)
+    ) {
+      target.set(path, entry);
+    }
+  }
+}
 
 const memoizeTimeInfoEntries = (
   snapshot: binding.NativeTimeInfoEntries,
@@ -414,24 +434,13 @@ export default class NativeWatchFileSystem implements WatchFileSystem {
     if (!this.#inner) {
       return;
     }
-    const { fileTimeInfoEntries, contextTimeInfoEntries } = this.#fetchTimeInfo(
-      this.#inner,
+    const snapshot = this.#inner.collectTimeInfoEntries();
+    mergeTimeInfoEntries(snapshot.fileTimestamps, fileTimestamps, false);
+    mergeTimeInfoEntries(
+      snapshot.directoryTimestamps,
+      directoryTimestamps,
+      true,
     );
-    // Like watchpack, an entry that only says a path is absent, or a context
-    // only that it exists, never replaces what the caller already has.
-    for (const [path, entry] of fileTimeInfoEntries) {
-      if (entry !== null || !fileTimestamps.has(path)) {
-        fileTimestamps.set(path, entry);
-      }
-    }
-    for (const [path, entry] of contextTimeInfoEntries) {
-      if (
-        (entry !== null && entry !== EXISTENCE_ONLY_TIME_ENTRY) ||
-        !directoryTimestamps.has(path)
-      ) {
-        directoryTimestamps.set(path, entry);
-      }
-    }
   }
 
   getNativeWatcher(options: WatchOptions): binding.NativeWatcher {
