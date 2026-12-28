@@ -3,7 +3,7 @@ use smallvec::SmallVec;
 use super::{
   LexDependencies,
   properties::{is_reserved_container_query_ident, normalize_keyword},
-  state::{AtRuleKind, PureSelectorState, ScanContext, Scope},
+  state::{AtRuleKind, PureSelectorState, ScanContext, Scope, WarningHandler},
 };
 use crate::{
   HandleWarning, Lexer, Pos,
@@ -11,7 +11,7 @@ use crate::{
     MAX_CSS_KEYWORD_LEN, dashed_ident_name, dashed_ident_name_start, strip_vendor_prefix,
   },
   dependency_types::{Dependency, LocalIdentKind, Range, Warning, WarningKind},
-  lexer::{Token, TokenFlags, TokenKind, TokenStream},
+  lexer::{FunctionKind, Token, TokenFlags, TokenKind, TokenStream},
   parser::ComponentValues,
 };
 
@@ -614,6 +614,172 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         self.set_scan_context(stream, ScanContext::BlockItem);
       }
       Scope::InAtImport(_) => {}
+    }
+  }
+
+  pub(super) fn handle_import_url(
+    handle_warning: &mut WarningHandler<'s, W>,
+    import_data: &mut ImportData<'s>,
+    lexer: &Lexer<'s>,
+    start: Pos,
+    end: Pos,
+    content_start: Pos,
+    content_end: Pos,
+  ) -> Option<()> {
+    if import_data.in_supports() {
+      return Some(());
+    }
+    if import_data.url.is_some() {
+      handle_warning.handle_warning(Warning {
+        range: Range::new(import_data.start, end),
+        kind: WarningKind::DuplicateUrl {
+          when: lexer.slice(import_data.start, end)?,
+        },
+      });
+      return Some(());
+    }
+    let value = lexer.slice(content_start, content_end)?;
+    let magic_comments = Self::magic_comments_before(lexer, start);
+    import_data.prelude.push(ImportPreludeNode::Url {
+      range: Range::new(start, end),
+    });
+    import_data.url = Some(value);
+    import_data.url_range = Some(Range::new(start, end));
+    import_data.magic_comments = magic_comments;
+    Some(())
+  }
+
+  pub(super) fn handle_import_string(
+    handle_warning: &mut WarningHandler<'s, W>,
+    import_data: &mut ImportData<'s>,
+    lexer: &Lexer<'s>,
+    start: Pos,
+    end: Pos,
+    inside_url: bool,
+    url_magic_comments: Option<Range>,
+  ) -> Option<()> {
+    // Do not parse URLs in `supports(...)`.
+    if import_data.in_supports() {
+      return Some(());
+    }
+    // Do not parse other strings if we already have a URL.
+    if !inside_url && import_data.url.is_some() {
+      return Some(());
+    }
+    if inside_url && import_data.url.is_some() {
+      handle_warning.handle_warning(Warning {
+        range: Range::new(import_data.start, end),
+        kind: WarningKind::DuplicateUrl {
+          when: lexer.slice(import_data.start, end)?,
+        },
+      });
+      return Some(());
+    }
+
+    let mut magic_comments = Self::magic_comments_before(lexer, start);
+    if magic_comments.is_none()
+      && let Some(range) = url_magic_comments
+    {
+      magic_comments = lexer.slice(range.start, range.end);
+    }
+
+    let value = lexer.slice(start + 1, end.saturating_sub(1))?;
+    import_data.url = Some(value);
+    import_data.magic_comments = magic_comments;
+    // For url("inside_url") url_range will be determined in right_parenthesis
+    if !inside_url {
+      import_data.prelude.push(ImportPreludeNode::Url {
+        range: Range::new(start, end),
+      });
+      import_data.url_range = Some(Range::new(start, end));
+    }
+    Some(())
+  }
+
+  pub(super) fn handle_import_function(
+    import_data: &mut ImportData<'s>,
+    stream: &mut TokenStream<'_, 's>,
+    function: FunctionKind,
+    at_import_top_level: bool,
+    start: Pos,
+    end: Pos,
+    magic_comments: Option<Range>,
+  ) -> Option<bool> {
+    if at_import_top_level && function == FunctionKind::Url {
+      import_data.prelude.push(ImportPreludeNode::Url {
+        range: Range::new(start, end),
+      });
+      import_data.magic_comments =
+        magic_comments.map(|range| stream.slice_trusted(range.start, range.end));
+    } else if at_import_top_level && function == FunctionKind::Layer {
+      import_data.prelude.push(ImportPreludeNode::Layer {
+        range: Range::new(start, end),
+      });
+    } else if at_import_top_level && function == FunctionKind::Supports {
+      import_data.prelude.push(ImportPreludeNode::Supports {
+        range: Range::new(start, end),
+      });
+      import_data.supports = ImportDataSupports::InSupports;
+    } else if at_import_top_level {
+      import_data.prelude.push(ImportPreludeNode::Other {
+        range: Range::new(start, end),
+      });
+    } else if function == FunctionKind::Supports {
+      import_data.supports = ImportDataSupports::InSupports;
+    }
+
+    let layer_end = at_import_top_level && function == FunctionKind::Layer;
+    let supports_end = function == FunctionKind::Supports;
+    if layer_end || supports_end {
+      let Some(close) = stream.fast_forward(TokenKind::RightParenthesis) else {
+        return Some(false);
+      };
+      if layer_end {
+        import_data.layer = ImportDataLayer::EndLayer {
+          value: stream.slice(end, close.end.saturating_sub(1))?,
+          range: Range::new(start, close.end),
+        };
+      } else {
+        import_data.supports = ImportDataSupports::EndSupports {
+          value: stream.slice(end, close.end.saturating_sub(1))?,
+          range: Range::new(start, close.end),
+        };
+      }
+      return Some(true);
+    }
+    Some(false)
+  }
+
+  pub(super) fn handle_import_ident(
+    import_data: &mut ImportData<'s>,
+    stream: &TokenStream<'_, 's>,
+    start: Pos,
+    end: Pos,
+  ) {
+    if import_data.in_supports() {
+      return;
+    }
+
+    let ident = stream.slice_trusted(start, end);
+    if ident.eq_ignore_ascii_case("layer") {
+      import_data.prelude.push(ImportPreludeNode::Layer {
+        range: Range::new(start, end),
+      });
+      import_data.layer = ImportDataLayer::EndLayer {
+        value: "",
+        range: Range::new(start, end),
+      };
+    } else if import_data.url.is_none() && import_data.prelude.is_empty() {
+      import_data
+        .prelude
+        .push(ImportPreludeNode::IcssUrlCandidate {
+          name: ident,
+          range: Range::new(start, end),
+        });
+    } else if import_data.url.is_none() {
+      import_data.prelude.push(ImportPreludeNode::Other {
+        range: Range::new(start, end),
+      });
     }
   }
 
