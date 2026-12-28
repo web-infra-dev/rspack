@@ -435,7 +435,7 @@ impl CachedPathImpl {
     fs: &(dyn FileSystem + Send + Sync),
     options: &ResolveOptions,
     ctx: &mut Ctx,
-  ) -> Result<Option<Arc<PackageJson>>, ResolveError> {
+  ) -> Result<Option<&Arc<PackageJson>>, ResolveError> {
     let mut cache_value = self;
     // Go up directories when the querying path is not a directory
     while !cache_value.is_dir(fs, ctx).await {
@@ -466,7 +466,7 @@ impl CachedPathImpl {
     fs: &(dyn FileSystem + Send + Sync),
     options: &ResolveOptions,
     ctx: &mut Ctx,
-  ) -> Result<Option<Arc<PackageJson>>, ResolveError> {
+  ) -> Result<Option<&Arc<PackageJson>>, ResolveError> {
     if let Some(pkg) = self.package_json.get() {
       // Preserve ctx dependency tracking on cache hit.
       match pkg {
@@ -477,7 +477,7 @@ impl CachedPathImpl {
           }
         }
       }
-      return Ok(pkg.clone());
+      return Ok(pkg.as_ref());
     }
     // Change to `std::sync::OnceLock::get_or_try_init` when it is stable.
     let result = self
@@ -525,7 +525,7 @@ impl CachedPathImpl {
         }
       })
       .await
-      .cloned();
+      .map(Option::as_ref);
 
     // https://github.com/webpack/enhanced-resolve/blob/58464fc7cb56673c9aa849e68e6300239601e615/lib/DescriptionFileUtils.js#L68-L82
     match &result {
