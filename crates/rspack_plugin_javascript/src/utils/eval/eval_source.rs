@@ -1,11 +1,11 @@
 use std::borrow::Cow;
 
 use rspack_error::{Error, Severity};
-use rspack_util::swc::RspackComments;
+use rspack_util::swc::{RspackComments, analyze_swc_next};
 use serde_json::json;
 use swc_next_ecma_ast::{Directive, GetSpan, Stmt};
 use swc_next_ecma_parser::{FragmentContext, NoTokenParserConfig, Options, Parser};
-use swc_next_ecma_semantic::{AnalyzeOptions, SemanticReturn, analyze};
+use swc_next_ecma_semantic::{AnalyzeOptions, SemanticReturn};
 
 use super::BasicEvaluatedExpression;
 use crate::visitors::{JavascriptParser, ParsedJavaScriptAst};
@@ -82,12 +82,12 @@ pub(crate) fn eval_source_with_warning<'parser>(
       let SemanticReturn {
         semantic,
         diagnostics: _,
-      } = analyze(ast, AnalyzeOptions::default());
+      } = analyze_swc_next(ast, AnalyzeOptions::default());
       let (ast, semantic) = semantic.into_parts();
       let ast = &*allocator.alloc(ast);
       // SAFETY: Fragment evaluation retains its owning AST and never mutates it.
       let ast = unsafe { ast.ast() };
-      let comments = &*allocator.alloc(RspackComments::from_ast(ast));
+      let comments = &*allocator.alloc(RspackComments::from_ast(ast, &[]));
       let semantic = &*allocator.alloc(semantic);
       let fragment_ast = &*allocator.alloc(ParsedJavaScriptAst {
         ast,
