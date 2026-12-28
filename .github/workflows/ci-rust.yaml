@@ -24,7 +24,68 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  directory_replacement:
+    if: github.event_name == 'workflow_dispatch'
+    name: Directory replacement on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-latest
+          - ${{ vars.MAC_SELF_HOSTED_RUNNER_LABELS && fromJSON(vars.MAC_SELF_HOSTED_RUNNER_LABELS) || 'macos-latest' }}
+          - ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/rustup
+        with:
+          key: test-os-${{ matrix.os }}
+      - name: Measure both notify versions
+        shell: bash
+        run: |
+          python3 -u - <<'PY'
+          import json, subprocess, platform, sys, random
+          print(platform.platform(), platform.machine())
+          name = "dir_replaced_by_aged_dir_with_parent_dir_watched_ends_with_change"
+          executables = {}
+          for version in ["9.0.0", "9.0.1"]:
+              if version == "9.0.1":
+                  subprocess.run(["cargo","update","-p","notify","--precise",version], check=True)
+              p = subprocess.run(["cargo","test","--locked","-p","rspack_watcher_testing","--test","watchpack_alignment_regressions","--no-run","--message-format=json-render-diagnostics"], stdout=subprocess.PIPE, text=True, check=True)
+              items = [json.loads(s) for s in p.stdout.splitlines()]
+              assert any("notify@" + version in item.get("package_id","") for item in items)
+              executables[version] = next(item["executable"] for item in items if item.get("executable") and item["target"]["name"] == "watchpack_alignment_regressions")
+          rng = random.Random(18285)
+          totals = {}
+          for i in range(1,31):
+              modes = ["single"] + (["suite"] if i % 3 == 2 else [])
+              rng.shuffle(modes)
+              for mode in modes:
+                  versions = list(executables)
+                  rng.shuffle(versions)
+                  for version in versions:
+                      args = [executables[version],"--nocapture"]
+                      if mode == "single":
+                          args += ["--exact",name]
+                      result = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+                      passed = "test "+name+" ... ok" in result.stdout
+                      counts = totals.setdefault((version,mode),[0,0])
+                      counts[0] += int(passed)
+                      counts[1] += 1
+                      print("trial",i,version,mode,passed,"exit",result.returncode)
+                      if result.returncode or not passed:
+                          print(result.stdout)
+          for key,(passed,n) in sorted(totals.items()):
+              print("RESULT",*key, f"{passed}/{n}")
+          sys.exit(any(passed != n for passed,n in totals.values()))
+          PY
+
   rust_tests:
+    if: github.event_name != 'workflow_dispatch'
     name: Run Rust Tests
     uses: ./.github/workflows/reusable-rust-test.yml
 
@@ -34,7 +95,7 @@ jobs:
     # When *only* doc changed, it will run as success directly
     name: Rust Test Required Check
     needs: [rust_tests]
-    if: ${{ always() && !cancelled() }}
+    if: github.event_name != 'workflow_dispatch' && always() && !cancelled()
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Log
