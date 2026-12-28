@@ -18,7 +18,10 @@ use swc_core::{
   ecma::{
     ast::{EsVersion, Ident, Program as SwcProgram},
     atoms::Atom,
-    codegen::{self, Emitter, Node, text_writer},
+    codegen::{
+      self, Emitter, Node,
+      text_writer::{self, WriteJs},
+    },
     visit::{Visit, VisitWith, noop_visit_type},
   },
 };
@@ -142,14 +145,14 @@ impl JavaScriptCompiler {
             cfg,
             comments,
             cm,
-            wr: text_writer::omit_trailing_semi(w),
+            wr: Box::new(text_writer::omit_trailing_semi(w)) as Box<dyn WriteJs>,
           })?;
         } else {
           node.emit_with(&mut Emitter {
             cfg,
             comments,
             cm,
-            wr: w,
+            wr: Box::new(w),
           })?;
         }
       }
