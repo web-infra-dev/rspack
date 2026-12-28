@@ -384,6 +384,8 @@ impl Loader<RunnerContext> for SwcLoader {
 
   fn etag(&self, context: &RunnerContext, hasher: &mut RspackHasher) {
     rspack_hash::rspack_hash_object!(hasher, {
+      "context" => context.options().context.as_str(),
+      "earlier_loader_count" => self.earlier_loader_count(context),
       "source_map_kind" => context.source_map_kind.bits(),
     });
   }
