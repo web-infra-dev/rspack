@@ -76,9 +76,9 @@ Notable changes include:
 
 ### Faster builds with lazy barrels \{#lazy-barrel}
 
-[Lazy barrel](/guide/advanced/lazy-barrel) skips unused modules in side-effect-free barrel files. Many libraries, however, chain multiple layers of re-exports with `export *`, which previously caused Rspack to build every module in the inner files.
+[Lazy barrel](/guide/advanced/lazy-barrel) optimization speeds up builds by skipping unused re-exports in side-effect-free barrel files. Previously, this optimization stopped at `export *`, causing all nested barrels to build every module they re-exported.
 
-Rspack 2.4 now forwards the imported names across `export *` and continues skipping unused modules ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)):
+In Rspack 2.4, lazy barrel works across multiple layers of `export *`, so nested barrels still build only the modules that are needed ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)):
 
 ```js
 // index.js

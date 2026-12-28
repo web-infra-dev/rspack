@@ -76,9 +76,9 @@ Rspack 2.4 现已发布！改进了 lazy barrel 后，即使导出通过多层 `
 
 ### 提升 lazy barrel 构建性能 \{#lazy-barrel}
 
-[Lazy barrel](/zh/guide/advanced/lazy-barrel) 会跳过无副作用 barrel 文件中未使用的模块。但许多库会通过 `export *` 串联多层重导出；此前一旦经过 `export *`，内层的所有模块仍会被构建。
+[Lazy barrel](/zh/guide/advanced/lazy-barrel) 优化在构建时会跳过无副作用 barrel 文件中未使用的重导出模块。但此前这项优化一旦遇到 `export *` 就会中断，导致所有深层 barrel 重导出的模块仍被全部构建。
 
-Rspack 2.4 支持沿 `export *` 传递实际导入的名称，继续跳过未使用的模块（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）：
+在 Rspack 2.4 中，lazy barrel 可以穿透多层 `export *`，让深层 barrel 同样只构建实际需要的模块（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）：
 
 ```js
 // index.js
