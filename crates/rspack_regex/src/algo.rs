@@ -189,7 +189,15 @@ impl Algo {
             .iter()
             .any(|pat| ends_with_ascii_case_insensitive(str, pat))
         } else {
-          pats.iter().any(|pat| str.ends_with(pat))
+          if let [pat] = pats.as_slice() {
+            return str.ends_with(pat);
+          }
+          pats.iter().any(|pat| {
+            let Some(tail) = str.as_bytes().get(str.len().wrapping_sub(pat.len())..) else {
+              return false;
+            };
+            tail.first() == pat.as_bytes().first() && tail == pat.as_bytes()
+          })
         }
       }
     }
