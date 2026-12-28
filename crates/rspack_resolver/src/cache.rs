@@ -304,6 +304,10 @@ impl CachedPathImpl {
       .map(|m| m.metadata)
   }
 
+  pub fn is_missing(&self) -> bool {
+    matches!(self.meta.get(), Some(None))
+  }
+
   pub async fn is_file(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
     if let Some(meta) = self.meta(fs).await {
       ctx.add_file_dependency(self);

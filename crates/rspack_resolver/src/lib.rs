@@ -929,6 +929,10 @@ impl ResolverInner {
     {
       return Ok(Some(path));
     }
+    // The package lookup has already recorded an absent path.
+    if !self.options.alias_fields.is_empty() && cached_path.is_missing() {
+      return Ok(None);
+    }
     if cached_path.is_file(self.cache.fs.as_ref(), ctx).await
       && self.check_restrictions(cached_path.path())
     {
