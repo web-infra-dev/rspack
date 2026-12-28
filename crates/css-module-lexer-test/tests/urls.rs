@@ -513,6 +513,31 @@ fn not_preceded_at_import_with_stray_closing_brace_at_top_level() {
 }
 
 #[test]
+fn not_preceded_at_import_after_nameless_at_rule_in_grouping_at_rule() {
+  let input = indoc! {r#"
+        @media print {
+            @keyframes {}
+            @property {}
+            @counter-style {}
+            @import "./ignored.css"
+        }
+        .kept { background: url(./ok.png); }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert_eq!(warnings.len(), 4);
+  assert_warning(input, &warnings[3], "@import");
+  assert_local_class_dependency(input, &dependencies[0], ".kept", false);
+  assert_url_dependency(
+    input,
+    &dependencies[1],
+    "./ok.png",
+    UrlRangeKind::Function,
+    "url(./ok.png)",
+  );
+  assert_eq!(dependencies.len(), 2);
+}
+
+#[test]
 fn url_string() {
   let input = indoc! {r#"
         body {

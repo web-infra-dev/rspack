@@ -184,14 +184,32 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(media)
   }
 
+  /// Consume the next parser token unless it is a structural delimiter (`{`, `}`, `;`, `Eof`),
+  /// which must remain in the stream for the main loop to track block depth and recovery.
+  fn next_non_structural_token(stream: &mut TokenStream<'_, 's>) -> Token {
+    let token = stream.peek_significant_skipping_comments(true).token;
+    if !matches!(
+      token.kind,
+      TokenKind::LeftCurlyBracket
+        | TokenKind::RightCurlyBracket
+        | TokenKind::Semicolon
+        | TokenKind::Eof
+    ) {
+      stream.next_parser_token();
+    }
+    token
+  }
+
   fn lex_charset_at_rule(&mut self, stream: &mut TokenStream<'_, 's>, start: Pos) -> Option<()> {
-    let string = stream.next_parser_token().token;
+    let string = stream.peek_significant_skipping_comments(true).token;
     if string.kind != TokenKind::QuotedString {
       return Some(());
     }
+    stream.next_parser_token();
 
-    let next = stream.next_parser_token().token;
+    let next = stream.peek_significant_skipping_comments(true).token;
     if next.kind == TokenKind::Semicolon {
+      stream.next_parser_token();
       self
         .dependency_context
         .push_dependency(Dependency::Charset {
@@ -226,7 +244,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     pure_global_message: &'static str,
     expected_pseudo_message: &'static str,
   ) -> Option<AtRuleModeWrapper> {
-    let first = stream.next_parser_token().token;
+    let first = Self::next_non_structural_token(stream);
     if first.kind != TokenKind::Colon {
       return Some(AtRuleModeWrapper::Name {
         token: first,
@@ -234,7 +252,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       });
     }
     let pseudo_start = first.range.start;
-    let pseudo_name = stream.next_parser_token().token;
+    let pseudo_name = Self::next_non_structural_token(stream);
     let pseudo_end = if matches!(pseudo_name.kind, TokenKind::Ident | TokenKind::Function) {
       pseudo_name.range.end
     } else {
@@ -274,7 +292,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       return Some(AtRuleModeWrapper::Invalid);
     }
     Some(AtRuleModeWrapper::Name {
-      token: stream.next_parser_token().token,
+      token: Self::next_non_structural_token(stream),
       is_function,
     })
   }
@@ -421,7 +439,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   }
 
   fn lex_local_counter_style_decl(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
-    let name_token = stream.next_parser_token().token;
+    let name_token = Self::next_non_structural_token(stream);
     let start = name_token.range.start;
     if name_token.kind != TokenKind::Ident {
       self.warn_unexpected(
