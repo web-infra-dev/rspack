@@ -337,6 +337,54 @@ fn invalid_icss_import_url_value_before_string_url() {
 }
 
 #[test]
+fn invalid_icss_import_url_value_with_parens_or_brackets() {
+  let input = indoc! {r#"
+        @import importPath ("ignored.css");
+        @import importPath ["ignored.css"];
+        @import importPath ();
+        @import importPath [];
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert!(dependencies.is_empty());
+  assert_eq!(warnings.len(), 4);
+  assert_warning(
+    input,
+    &warnings[0],
+    r#"@import importPath ("ignored.css");"#,
+  );
+  assert_warning(
+    input,
+    &warnings[1],
+    r#"@import importPath ["ignored.css"];"#,
+  );
+  assert_warning(input, &warnings[2], "@import importPath ();");
+  assert_warning(input, &warnings[3], "@import importPath [];");
+}
+
+#[test]
+fn expected_before_with_parens_or_brackets_before_url() {
+  let input = indoc! {r#"
+        @import ("ignored.css") "./a.css";
+        @import [foo] "./b.css";
+        @import "./ok.css" (min-width: 600px);
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert_eq!(warnings.len(), 2);
+  assert_warning(input, &warnings[0], r#""./a.css""#);
+  assert_warning(input, &warnings[1], r#""./b.css""#);
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./ok.css",
+    None,
+    None,
+    Some(" (min-width: 600px)"),
+    r#"@import "./ok.css" (min-width: 600px);"#,
+  );
+  assert_eq!(dependencies.len(), 1);
+}
+
+#[test]
 fn import_url_function_is_not_icss_import_url_value() {
   let input = "@import url(./style.css);";
   let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
@@ -381,6 +429,27 @@ fn not_preceded_at_import() {
   let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
   assert!(dependencies.is_empty());
   assert_warning(input, &warnings[0], "@import");
+}
+
+#[test]
+fn at_import_with_at_keyword_in_top_level_prelude() {
+  let input = indoc! {r#"
+        @import @charset "utf-8";
+        @import "./after.css";
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert_eq!(warnings.len(), 1);
+  assert_warning(input, &warnings[0], r#""utf-8""#);
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./after.css",
+    None,
+    None,
+    None,
+    r#"@import "./after.css";"#,
+  );
+  assert_eq!(dependencies.len(), 1);
 }
 
 #[test]
