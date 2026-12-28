@@ -335,6 +335,20 @@ impl<'a> ConcatenationBindingResolver<'a> {
       };
     }
 
+    let used_name = || {
+      // Implicit exports use the fallback entry for name resolution.
+      let root = match &export_info {
+        std::borrow::Cow::Borrowed(info) => *info,
+        std::borrow::Cow::Owned(_) => exports_info.other_exports_info(),
+      };
+      root.get_used_name_for_path(
+        exports_info_artifact,
+        runtime,
+        &export_name[0],
+        &export_name[1..],
+      )
+    };
+
     match info {
       ModuleInfo::Concatenated(info) => {
         if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
@@ -347,7 +361,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
         }
 
         let export_id = export_name.first();
-        let used_name = exports_info.get_used_name(exports_info_artifact, runtime, &export_name);
+        let used_name = used_name();
 
         if let Some(export_id) = export_id
           && let Some(direct_export) = info.export_map.as_ref().and_then(|map| map.get(export_id))
@@ -444,7 +458,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
         }
       }
       ModuleInfo::External(info) => {
-        let used_name = exports_info.get_used_name(exports_info_artifact, runtime, &export_name);
+        let used_name = used_name();
         ConcatenationBindingPlan {
           info_id: info.module,
           export_name,
