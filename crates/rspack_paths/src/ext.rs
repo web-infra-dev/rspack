@@ -61,6 +61,34 @@ impl Utf8PathExt for Utf8Path {
     Cow::Owned(self.relative(base))
   }
 
+  #[cfg(windows)]
+  #[inline]
+  fn relative_cow<P: AsRef<Utf8Path>>(&self, base: P) -> Cow<'_, Utf8Path> {
+    let base = base.as_ref();
+    // Only handle ordinary drive paths with an exact base prefix. Keep UNC,
+    // device paths, case folding and normalization in relative().
+    if let Some(suffix) = self.as_str().strip_prefix(base.as_str())
+      && let Some(suffix) = suffix.strip_prefix(['/', '\\'])
+      && base.as_str().as_bytes().get(1) == Some(&b':')
+      && base.is_absolute()
+      && suffix
+        .as_bytes()
+        .split(|&b| b == b'/' || b == b'\\')
+        .all(|part| !matches!(part, b"" | b"." | b".."))
+    {
+      // relative() always emits native separators on Windows.
+      if suffix.contains('/') {
+        #[expect(
+          clippy::disallowed_methods,
+          reason = "The separator is present, so use str::replace's single-byte ASCII fast path."
+        )]
+        return Cow::Owned(Utf8PathBuf::from(suffix.replace('/', "\\")));
+      }
+      return Cow::Borrowed(Utf8Path::new(suffix));
+    }
+    Cow::Owned(self.relative(base))
+  }
+
   #[inline]
   fn absolutize(&self) -> Cow<'_, Utf8Path> {
     match self.as_std_path().absolutize() {
