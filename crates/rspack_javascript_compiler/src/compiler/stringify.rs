@@ -341,6 +341,7 @@ impl SourceMapPositionConverter {
   /// Converts SWC UTF-8 byte positions to source-map positions. The source map
   /// specification requires columns to use zero-based UTF-16 code units.
   fn convert(&mut self, file: &SourceFile, pos: BytePos) -> Option<(u32, u32)> {
+    let analysis = file.analyze();
     let (line, line_start, line_end) = match &self.state {
       Some(state)
         if state.file_start == file.start_pos
@@ -349,9 +350,21 @@ impl SourceMapPositionConverter {
       {
         (state.line, state.line_start, state.line_end)
       }
+      Some(state)
+        if state.file_start == file.start_pos
+          && pos >= state.line_end
+          && let Some(&end) = analysis.lines.get(state.line as usize + 2)
+          && pos < end =>
+      {
+        (state.line + 1, state.line_end, end)
+      }
       _ => {
-        let line = file.lookup_line(pos)?;
-        let (line_start, line_end) = file.line_bounds(line);
+        let lines = &analysis.lines;
+        let line = lines
+          .partition_point(|&start| start <= pos)
+          .checked_sub(1)?;
+        let line_start = lines[line];
+        let line_end = lines.get(line + 1).copied().unwrap_or(file.end_pos);
         debug_assert!(
           u32::try_from(line).is_ok(),
           "{}: line index {line} exceeds u32::MAX",
@@ -375,7 +388,7 @@ impl SourceMapPositionConverter {
       return None;
     }
 
-    let multibyte_chars = &file.analyze().multibyte_chars;
+    let multibyte_chars = &analysis.multibyte_chars;
     let (mut state_pos, mut utf8_to_utf16_diff, mut multibyte_index) = match &self.state {
       Some(state) if state.file_start == file.start_pos => {
         (state.pos, state.utf8_to_utf16_diff, state.multibyte_index)
