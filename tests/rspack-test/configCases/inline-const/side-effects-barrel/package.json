@@ -1,0 +1,10 @@
+{
+  "sideEffects": [
+    "./named-config.js",
+    "./star-config.js",
+    "./reexport-chain-config.js",
+    "./side-effect-reexport.js",
+    "./side-effect-intermediate.js",
+    "./unused-config.js"
+  ]
+}

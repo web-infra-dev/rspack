@@ -1761,7 +1761,7 @@ impl DependencyConditionFn for ESMExportImportedSpecifierDependencyCondition {
     runtime: Option<&RuntimeSpec>,
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
-    _side_effects_state_artifact: &SideEffectsStateArtifact,
+    side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> ConnectionState {
     let dependency = module_graph.dependency_by_id(&connection.dependency_id);
@@ -1774,16 +1774,17 @@ impl DependencyConditionFn for ESMExportImportedSpecifierDependencyCondition {
       module_graph_cache,
       exports_info_artifact,
     );
-    let used = !matches!(mode, ExportMode::Unused | ExportMode::EmptyStar(_));
-    ConnectionState::Active(
-      used
-        && connection_active_inline_value_for_esm_export_imported_specifier(
-          &mode,
-          connection,
-          runtime,
-          module_graph,
-          exports_info_artifact,
-        ),
+    if matches!(mode, ExportMode::Unused | ExportMode::EmptyStar(_)) {
+      return ConnectionState::Active(false);
+    }
+    connection_active_inline_value_for_esm_export_imported_specifier(
+      &mode,
+      connection,
+      runtime,
+      module_graph,
+      module_graph_cache,
+      side_effects_state_artifact,
+      exports_info_artifact,
     )
   }
 }

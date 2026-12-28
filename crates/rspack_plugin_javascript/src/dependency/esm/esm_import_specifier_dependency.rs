@@ -933,6 +933,8 @@ struct ImportSpecifierConditions<'a> {
 pub(crate) fn import_specifier_conditions<'a>(
   runtime: Option<&'a RuntimeSpec>,
   module_graph: &'a ModuleGraph,
+  module_graph_cache: &'a ModuleGraphCacheArtifact,
+  side_effects_state_artifact: &'a SideEffectsStateArtifact,
   exports_info_artifact: &'a ExportsInfoArtifact,
 ) -> impl FnMut(&ModuleGraphConnection, &DependencyCondition) -> Option<ConnectionState> + 'a {
   let mut conditions = ImportSpecifierConditions::default();
@@ -942,109 +944,98 @@ pub(crate) fn import_specifier_conditions<'a>(
     if !condition.ptr_eq(import_condition) {
       return None;
     }
-    Some(ConnectionState::Active(
-      connection_active_for_esm_import_specifier(
-        connection,
-        runtime,
-        module_graph,
-        exports_info_artifact,
-        Some(&mut conditions),
-      ),
+    Some(connection_state_for_esm_import_specifier(
+      connection,
+      runtime,
+      module_graph,
+      module_graph_cache,
+      side_effects_state_artifact,
+      exports_info_artifact,
+      Some(&mut conditions),
     ))
   }
 }
 
-fn connection_active_for_esm_import_specifier<'a>(
+fn connection_state_for_esm_import_specifier<'a>(
   connection: &ModuleGraphConnection,
   runtime: Option<&RuntimeSpec>,
   module_graph: &'a ModuleGraph,
+  module_graph_cache: &ModuleGraphCacheArtifact,
+  side_effects_state_artifact: &SideEffectsStateArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
   conditions: Option<&mut ImportSpecifierConditions<'a>>,
-) -> bool {
+) -> ConnectionState {
   let dependency = module_graph
     .dependency_by_id(&connection.dependency_id)
     .downcast_ref::<ESMImportSpecifierDependency>()
     .expect("should be ESMImportSpecifierDependency");
+  if let Some(usage) = dependency.used_by_exports.as_deref() {
+    let used = if let Some(conditions) = conditions
+      && !usage.has_deferred_pure_checks()
+      && let UsedByExportsCondition::Set(names) = usage.condition()
+    {
+      let parent = *module_graph
+        .get_parent_module(&connection.dependency_id)
+        .expect("should have parent module");
+      if let Some((prev, owner, active)) = conditions.last
+        && std::ptr::eq(prev, usage)
+        && owner == parent
+      {
+        active
+      } else {
+        let active = crate::parser_plugin::inner_graph::any_export_used(
+          exports_info_artifact,
+          &parent,
+          runtime,
+          names,
+        );
+        conditions.last = Some((usage, parent, active));
+        active
+      }
+    } else {
+      connection_active_used_by_exports(
+        connection,
+        runtime,
+        module_graph,
+        exports_info_artifact,
+        Some(usage),
+      )
+    };
+    if !used {
+      return ConnectionState::Active(false);
+    }
+  }
+
   // Only the source-side condition is shared. Inlining is per import.
-  if !connection_active_inline_value_for_esm_import_specifier(
+  connection_active_inline_value_for_esm_import_specifier(
     dependency,
     connection,
     runtime,
     module_graph,
+    module_graph_cache,
+    side_effects_state_artifact,
     exports_info_artifact,
-  ) {
-    return false;
-  }
-
-  let Some(usage) = dependency.used_by_exports.as_deref() else {
-    return true;
-  };
-  if let Some(conditions) = conditions
-    && !usage.has_deferred_pure_checks()
-    && let UsedByExportsCondition::Set(names) = usage.condition()
-  {
-    let parent = *module_graph
-      .get_parent_module(&connection.dependency_id)
-      .expect("should have parent module");
-    if let Some((prev, owner, active)) = conditions.last
-      && std::ptr::eq(prev, usage)
-      && owner == parent
-    {
-      return active;
-    }
-    let active = crate::parser_plugin::inner_graph::any_export_used(
-      exports_info_artifact,
-      &parent,
-      runtime,
-      names,
-    );
-    conditions.last = Some((usage, parent, active));
-    return active;
-  }
-  connection_active_used_by_exports(
-    connection,
-    runtime,
-    module_graph,
-    exports_info_artifact,
-    Some(usage),
   )
 }
 
 impl DependencyConditionFn for ESMImportSpecifierDependencyCondition {
-  fn is_connection_active(
-    &self,
-    connection: &ModuleGraphConnection,
-    runtime: Option<&RuntimeSpec>,
-    module_graph: &ModuleGraph,
-    _module_graph_cache: &ModuleGraphCacheArtifact,
-    _side_effects_state_artifact: &SideEffectsStateArtifact,
-    exports_info_artifact: &ExportsInfoArtifact,
-  ) -> bool {
-    connection_active_for_esm_import_specifier(
-      connection,
-      runtime,
-      module_graph,
-      exports_info_artifact,
-      None,
-    )
-  }
-
   fn get_connection_state(
     &self,
     connection: &ModuleGraphConnection,
     runtime: Option<&RuntimeSpec>,
     module_graph: &ModuleGraph,
-    _module_graph_cache: &ModuleGraphCacheArtifact,
-    _side_effects_state_artifact: &SideEffectsStateArtifact,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> ConnectionState {
-    ConnectionState::Active(self.is_connection_active(
+    connection_state_for_esm_import_specifier(
       connection,
       runtime,
       module_graph,
-      _module_graph_cache,
-      _side_effects_state_artifact,
+      module_graph_cache,
+      side_effects_state_artifact,
       exports_info_artifact,
-    ))
+      None,
+    )
   }
 }

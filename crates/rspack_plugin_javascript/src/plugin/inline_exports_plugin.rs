@@ -1,9 +1,10 @@
 use itertools::Itertools;
 use rayon::prelude::*;
 use rspack_core::{
-  Compilation, CompilationOptimizeDependencies, ExportMode, ExportProvided, ExportsInfo,
-  ExportsInfoArtifact, ExportsInfoData, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
-  Plugin, RuntimeSpec, SideEffectsOptimizeArtifact, UsageState, UsedName, UsedNameItem,
+  Compilation, CompilationOptimizeDependencies, ConnectionState, ExportMode, ExportProvided,
+  ExportsInfo, ExportsInfoArtifact, ExportsInfoData, Module, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleGraphConnection, ModuleIdentifier, Plugin, RuntimeSpec, SideEffectsOptimizeArtifact,
+  SideEffectsStateArtifact, UsageState, UsedName, UsedNameItem,
   build_module_graph::BuildModuleGraphArtifact, incremental::IncrementalPasses,
 };
 use rspack_error::{Diagnostic, Result};
@@ -13,11 +14,23 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::dependency::ESMImportSpecifierDependency;
 
-fn inline_enabled(connection: &ModuleGraphConnection, mg: &ModuleGraph) -> bool {
-  let module = mg
-    .module_by_identifier(connection.module_identifier())
-    .expect("should have target module");
-  module.build_info().inline_exports
+fn target_side_effects_connection_state(
+  module_id: &ModuleIdentifier,
+  module: &dyn Module,
+  mg: &ModuleGraph,
+  module_graph_cache: &ModuleGraphCacheArtifact,
+  side_effects_state_artifact: &SideEffectsStateArtifact,
+) -> ConnectionState {
+  if let Some(state) = side_effects_state_artifact.module_evaluation_side_effects_state(module_id) {
+    return state;
+  }
+  module.get_side_effects_connection_state(
+    mg,
+    module_graph_cache,
+    side_effects_state_artifact,
+    &mut Default::default(),
+    &mut Default::default(),
+  )
 }
 
 pub fn is_export_inlined(
@@ -62,17 +75,31 @@ pub fn connection_active_inline_value_for_esm_import_specifier(
   connection: &ModuleGraphConnection,
   runtime: Option<&RuntimeSpec>,
   mg: &ModuleGraph,
+  module_graph_cache: &ModuleGraphCacheArtifact,
+  side_effects_state_artifact: &SideEffectsStateArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> bool {
+) -> ConnectionState {
   let ids = dependency.get_ids(mg);
   if ids.is_empty() {
-    return true;
+    return ConnectionState::Active(true);
   }
-  if !inline_enabled(connection, mg) {
-    return true;
+  let module_id = connection.module_identifier();
+  let module = mg
+    .module_by_identifier(module_id)
+    .expect("should have target module");
+  if !module.build_info().inline_exports {
+    return ConnectionState::Active(true);
   }
-  let module = connection.module_identifier();
-  !is_export_inlined(exports_info_artifact, module, ids, runtime)
+  if is_export_inlined(exports_info_artifact, module_id, ids, runtime) {
+    return target_side_effects_connection_state(
+      module_id,
+      module.as_ref(),
+      mg,
+      module_graph_cache,
+      side_effects_state_artifact,
+    );
+  }
+  ConnectionState::Active(true)
 }
 
 pub fn connection_active_inline_value_for_esm_export_imported_specifier(
@@ -80,28 +107,39 @@ pub fn connection_active_inline_value_for_esm_export_imported_specifier(
   connection: &ModuleGraphConnection,
   runtime: Option<&RuntimeSpec>,
   mg: &ModuleGraph,
+  module_graph_cache: &ModuleGraphCacheArtifact,
+  side_effects_state_artifact: &SideEffectsStateArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-) -> bool {
-  if !inline_enabled(connection, mg) {
-    return true;
-  }
+) -> ConnectionState {
   let ExportMode::NormalReexport(mode) = mode else {
-    return true;
+    return ConnectionState::Active(true);
   };
-  let module = connection.module_identifier();
-  let exports_info = exports_info_artifact.get_exports_info_data(module);
+  let module_id = connection.module_identifier();
+  let module = mg
+    .module_by_identifier(module_id)
+    .expect("should have target module");
+  if !module.build_info().inline_exports {
+    return ConnectionState::Active(true);
+  }
+  let exports_info = exports_info_artifact.get_exports_info_data(module_id);
   if exports_info.other_exports_info().get_used(runtime) != UsageState::Unused {
-    return true;
+    return ConnectionState::Active(true);
   }
   for item in &mode.items {
     if item.hidden || item.checked {
-      return true;
+      return ConnectionState::Active(true);
     }
     if !is_path_inlined(exports_info_artifact, exports_info, &item.ids, runtime) {
-      return true;
+      return ConnectionState::Active(true);
     }
   }
-  false
+  target_side_effects_connection_state(
+    module_id,
+    module.as_ref(),
+    mg,
+    module_graph_cache,
+    side_effects_state_artifact,
+  )
 }
 
 #[plugin]
