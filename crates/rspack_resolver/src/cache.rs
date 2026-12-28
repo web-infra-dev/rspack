@@ -474,7 +474,14 @@ impl CachedPathImpl {
     if let Some(pkg) = self.package_json.get() {
       // Preserve ctx dependency tracking on cache hit.
       match pkg {
-        Some(package_json) => ctx.add_file_dependency(&package_json.path),
+        Some(package_json) => {
+          // Consecutive probes often visit the same package. Dependencies end up in a set.
+          if let Some(files) = &mut ctx.file_dependencies {
+            if files.last() != Some(&package_json.path) {
+              files.push(package_json.path.clone());
+            }
+          }
+        }
         None => {
           if ctx.missing_dependencies.is_some() {
             ctx.add_missing_dependency(self.package_json_dep_path());
