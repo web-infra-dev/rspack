@@ -346,9 +346,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         );
         self.scope = Scope::TopLevel;
       }
-      Scope::AtImportInvalid | Scope::AtNamespaceInvalid => {
-        self.scope = Scope::TopLevel;
-      }
       Scope::InBlock => self.finish_property_value(lexer, end)?,
       Scope::TopLevel => {
         self.is_next_rule_prelude = true;
@@ -691,7 +688,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
         mode_data.composes_local_classes.invalidate();
       }
-      _ => {}
     }
     Some(())
   }

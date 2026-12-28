@@ -12,6 +12,7 @@ use crate::{
   },
   dependency_types::{Dependency, LocalIdentKind, Range, Warning, WarningKind},
   lexer::{Token, TokenFlags, TokenKind, TokenStream},
+  parser::ComponentValues,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -543,6 +544,60 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(())
   }
 
+  /// Consume an ignored at-rule prelude and optional `{ ... }` block per CSS Syntax Level 3.
+  /// Only leaves an outer closing `}` in the stream when inside an enclosing CSS block;
+  /// at stylesheet top level a stray `}` remains part of the prelude.
+  fn skip_at_rule(stream: &mut TokenStream<'_, 's>, in_block: bool) -> Option<()> {
+    let mut components = ComponentValues::default();
+    loop {
+      let kind = stream.peek(false).token.kind;
+      match kind {
+        TokenKind::Eof => return None,
+        TokenKind::Semicolon if !components.is_nested() => {
+          stream.next(false);
+          return Some(());
+        }
+        TokenKind::RightCurlyBracket if in_block && !components.is_nested() => {
+          return Some(());
+        }
+        TokenKind::LeftCurlyBracket if !components.is_nested() => {
+          stream.next(false);
+          return Self::skip_curly_block(stream);
+        }
+        _ => {
+          stream.next(false);
+          components.consume(kind);
+        }
+      }
+    }
+  }
+
+  /// Consume the remainder of a `{ ... }` block after its opening `{` has been consumed.
+  pub(super) fn skip_curly_block(stream: &mut TokenStream<'_, 's>) -> Option<()> {
+    let mut components = ComponentValues::default();
+    components.consume(TokenKind::LeftCurlyBracket);
+    while components.is_nested() {
+      match stream.next(false).token.kind {
+        TokenKind::Eof => return None,
+        kind => components.consume(kind),
+      }
+    }
+    Some(())
+  }
+
+  fn restore_scan_context_for_scope(&mut self, stream: &mut TokenStream<'_, 's>) {
+    match self.scope {
+      Scope::TopLevel => {
+        self.set_scan_context(stream, ScanContext::TopLevel);
+        self.is_next_rule_prelude = true;
+      }
+      Scope::InBlock => {
+        self.set_scan_context(stream, ScanContext::BlockItem);
+      }
+      Scope::InAtImport(_) => {}
+    }
+  }
+
   pub(super) fn handle_at_keyword(
     &mut self,
     stream: &mut TokenStream<'_, 's>,
@@ -552,24 +607,36 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   ) -> Option<()> {
     let name = stream.slice_trusted(start, end);
     let kind = Self::classify_at_rule(name, flags);
-    self.set_scan_context(stream, ScanContext::AtRule(kind));
+    if matches!(kind, AtRuleKind::Import | AtRuleKind::Namespace)
+      && (self.selector_square_depth != 0 || self.balanced.last_component().is_some())
+    {
+      return Some(());
+    }
     if kind == AtRuleKind::Namespace {
-      self.scope = Scope::AtNamespaceInvalid;
       self.handle_warning.handle_warning(Warning {
         range: Range::new(start, end),
         kind: WarningKind::NamespaceNotSupportedInBundledCss,
       });
-    } else if kind == AtRuleKind::Import {
+      Self::skip_at_rule(stream, self.structural_block_depth > 0)?;
+      self.restore_scan_context_for_scope(stream);
+      return Some(());
+    }
+    if kind == AtRuleKind::Import {
       if !self.allow_import_at_rule {
-        self.scope = Scope::AtImportInvalid;
         self.handle_warning.handle_warning(Warning {
           range: Range::new(start, end),
           kind: WarningKind::NotPrecededAtImport,
         });
+        Self::skip_at_rule(stream, self.structural_block_depth > 0)?;
+        self.restore_scan_context_for_scope(stream);
         return Some(());
       }
+      self.set_scan_context(stream, ScanContext::AtRule(kind));
       self.scope = Scope::InAtImport(ImportData::new(start));
-    } else if kind == AtRuleKind::Charset {
+      return Some(());
+    }
+    self.set_scan_context(stream, ScanContext::AtRule(kind));
+    if kind == AtRuleKind::Charset {
       self.lex_charset_at_rule(stream, start)?;
       self.set_scan_context(stream, ScanContext::TopLevel);
       self.is_next_rule_prelude = true;
