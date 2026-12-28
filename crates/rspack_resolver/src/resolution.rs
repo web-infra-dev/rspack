@@ -8,6 +8,7 @@ use crate::package_json::PackageJson;
 #[derive(Clone)]
 pub struct Resolution {
   pub(crate) path: PathBuf,
+  pub(crate) size_hint: Option<std::num::NonZeroU32>,
 
   /// path query `?query`, contains `?`.
   pub(crate) query: Option<String>,
@@ -37,6 +38,11 @@ impl PartialEq for Resolution {
 impl Eq for Resolution {}
 
 impl Resolution {
+  /// A previously observed size for sizing reads, never a limit on the file contents.
+  pub fn file_size_hint(&self) -> Option<std::num::NonZeroU32> {
+    self.size_hint
+  }
+
   /// Returns the path without query and fragment
   pub fn path(&self) -> &Path {
     &self.path
@@ -78,6 +84,7 @@ impl Resolution {
 #[tokio::test]
 async fn test() {
   let resolution = Resolution {
+    size_hint: None,
     path: "foo".into(),
     query: Some("?query".to_string()),
     fragment: Some("#fragment".to_string()),

@@ -280,7 +280,7 @@ impl ConcatenationScope {
     let (index, encoded) = encoded.split_once('_')?;
     let index = index.parse().ok()?;
 
-    let export_data_len = encoded.find('_').unwrap_or(encoded.len());
+    let export_data_len = memchr::memchr(b'_', encoded.as_bytes()).unwrap_or(encoded.len());
     let (export_data, mut flags) = encoded.split_at(export_data_len);
     let ids = if export_data == "ns" {
       vec![]

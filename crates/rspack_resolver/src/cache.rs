@@ -11,7 +11,7 @@ use std::{
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use dashmap::{DashMap, DashSet};
 use futures::future::BoxFuture;
-use rspack_paths::{InternedPath, hash_path};
+use rspack_paths::{InternedPath, Utf8PathExt, hash_path};
 use rustc_hash::FxHasher;
 use tokio::sync::OnceCell as OnceLock;
 
@@ -194,11 +194,16 @@ impl CacheKey for CachedPath {
   }
 }
 
+struct CachedMetadata {
+  metadata: FileMetadata,
+  size_hint: Option<std::num::NonZeroU32>,
+}
+
 pub struct CachedPathImpl {
   hash: u64,
   path: Box<Utf8Path>,
   parent: Option<CachedPath>,
-  meta: OnceLock<Option<FileMetadata>>,
+  meta: OnceLock<Option<CachedMetadata>>,
   canonicalized: OnceLock<Option<Utf8PathBuf>>,
   node_modules: OnceLock<Option<CachedPath>>,
   package_json: OnceLock<Option<Arc<PackageJson>>>,
@@ -236,7 +241,7 @@ impl CachedPathImpl {
   fn package_json_dep_path(&self) -> InternedPath {
     self
       .package_json_dep_path
-      .get_or_init(|| self.path.join("package.json").into())
+      .get_or_init(|| self.path.join_child("package.json").into())
       .clone()
   }
 
@@ -252,25 +257,37 @@ impl CachedPathImpl {
     self.parent.as_ref()
   }
 
+  pub(crate) fn file_size_hint(&self) -> Option<std::num::NonZeroU32> {
+    self.meta.get()?.as_ref()?.size_hint
+  }
+
   async fn meta(&self, fs: &(dyn FileSystem + Send + Sync)) -> Option<FileMetadata> {
     // Skip the Future state-machine + poll on cache hit. `tokio::sync::OnceCell::get`
     // is sync and bypasses constructing the `get_or_init` future entirely.
     if let Some(m) = self.meta.get() {
-      return *m;
+      return m.as_ref().map(|m| m.metadata);
     }
-    *self
+    self
       .meta
       .get_or_init(|| async {
-        let symlink_meta = fs.symlink_metadata(&self.path).await.ok()?;
+        let (symlink_meta, size_hint) = fs.symlink_metadata_with_size(&self.path).await.ok()?;
         if symlink_meta.is_symlink {
           let mut target_meta = fs.metadata(&self.path).await.ok()?;
           target_meta.is_symlink = true;
-          Some(target_meta)
+          Some(CachedMetadata {
+            metadata: target_meta,
+            size_hint: None,
+          })
         } else {
-          Some(symlink_meta)
+          Some(CachedMetadata {
+            metadata: symlink_meta,
+            size_hint,
+          })
         }
       })
       .await
+      .as_ref()
+      .map(|m| m.metadata)
   }
 
   pub async fn is_file(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
@@ -348,7 +365,7 @@ impl CachedPathImpl {
     cache: &Cache,
     ctx: &mut Ctx,
   ) -> Option<CachedPath> {
-    let cached_path = cache.value(&self.path.join(module_name));
+    let cached_path = cache.value(&self.path.join_child(module_name));
     cached_path
       .is_dir(cache.fs.as_ref(), ctx)
       .await
@@ -360,10 +377,7 @@ impl CachedPathImpl {
       // Replay ctx tracking from the cold path: module_directory -> is_dir calls
       // ctx.add_missing_dependency when node_modules doesn't exist on disk.
       if nm.is_none() && ctx.missing_dependencies.is_some() {
-        let mut path = Utf8PathBuf::with_capacity(self.path.as_str().len() + "/node_modules".len());
-        path.push(self.path.as_ref());
-        path.push("node_modules");
-        ctx.add_missing_dependency(path);
+        ctx.add_missing_dependency(self.path.join_child("node_modules"));
       }
       return nm.clone();
     }
@@ -433,7 +447,7 @@ impl CachedPathImpl {
     let result = self
       .package_json
       .get_or_try_init(|| async {
-        let package_json_path = self.path.join("package.json");
+        let package_json_path = self.path.join_child("package.json");
         let Ok(package_json_string) = fs.read(&package_json_path).await else {
           return Ok(None);
         };
@@ -445,7 +459,7 @@ impl CachedPathImpl {
         match PackageJson::parse(package_json_path, real_path, package_json_string) {
           Ok(v) => Ok(Some(Arc::new(v))),
           Err(parse_err) => {
-            let package_json_path = self.path.join("package.json");
+            let package_json_path = self.path.join_child("package.json");
             let package_json_string = match fs.read_to_string(&package_json_path).await {
               Ok(c) => c,
               Err(io_err) => {
@@ -490,7 +504,7 @@ impl CachedPathImpl {
       }
       Err(_) => {
         if ctx.file_dependencies.is_some() {
-          ctx.add_file_dependency(self.path.join("package.json"));
+          ctx.add_file_dependency(self.path.join_child("package.json"));
         }
       }
     }

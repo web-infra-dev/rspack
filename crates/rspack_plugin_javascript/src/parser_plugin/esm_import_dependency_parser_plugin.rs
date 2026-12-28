@@ -40,7 +40,7 @@ pub struct ESMImportDependencyParserPlugin;
 pub const ESM_SPECIFIER_TAG: &str = "_identifier__esm_specifier_tag__";
 
 fn is_esm_specifier_reference(
-  parser: &mut JavascriptParser,
+  parser: &JavascriptParser,
   for_name: &str,
   member_expr_info: Option<&ExpressionExpressionInfo>,
 ) -> bool {
@@ -550,9 +550,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     start: u32,
     end: u32,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    if is_esm_specifier_reference(parser, for_name, member_expr_info)
-      && let Some(deps_in_guard) = &parser.dependencies_in_branch_guard
+    if let Some(deps_in_guard) = &parser.dependencies_in_branch_guard
       && let Some(dep) = deps_in_guard.get(&DependencyRange::new(start, end))
+      && is_esm_specifier_reference(parser, for_name, member_expr_info)
     {
       let mut res = BasicEvaluatedExpression::with_range(start, end);
       res.set_dependency(DependencyData::Dependency(*dep));

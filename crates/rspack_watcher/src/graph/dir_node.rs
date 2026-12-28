@@ -33,6 +33,15 @@ pub(crate) enum ChildDirState {
 }
 
 impl ChildDirState {
+  pub(crate) fn real_path(&self) -> Option<&InternedPath> {
+    match self {
+      Self::KnownOnly { real_path } => real_path.as_ref(),
+      Self::Nested {
+        followed_real_path, ..
+      } => followed_real_path.as_ref(),
+    }
+  }
+
   pub(super) fn is_known_symlink(&self) -> bool {
     matches!(self, Self::KnownOnly { real_path: Some(_) })
   }
@@ -100,6 +109,7 @@ pub(crate) struct DirNode {
 
   pub(crate) scope: Option<ScopeId>,
   pub(crate) real_chain: Option<RealChain>,
+  pub(crate) promoting_nested_symlinks: InternedPathSet,
 
   pub(crate) scan: ScanState,
   pub(crate) active_stats: InternedPathMap<ActiveStat>,
@@ -133,6 +143,7 @@ impl DirNode {
       symlink_file_targets: InternedPathMap::default(),
       scope: None,
       real_chain: None,
+      promoting_nested_symlinks: InternedPathSet::default(),
       scan: ScanState::new(),
       active_stats: InternedPathMap::default(),
     }
@@ -472,6 +483,9 @@ impl DirNode {
         continue;
       }
       self.queue_child_attach(entry_path, real_path.clone(), false, effects);
+    }
+    if follow_symlinks && !self.scan.is_initial() {
+      effects.push(DirEffect::FollowKnownSymlinks { dir: self.id });
     }
   }
 

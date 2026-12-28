@@ -6,7 +6,7 @@ use cow_utils::CowUtils;
 use fast_glob::glob_match;
 use rspack_error::Result;
 use rspack_fs::ReadableFileSystem;
-use rspack_paths::{Utf8Path, Utf8PathBuf};
+use rspack_paths::{Utf8Path, Utf8PathBuf, Utf8PathExt};
 
 #[derive(Debug)]
 pub struct GlobMatchOptions {
@@ -211,7 +211,7 @@ pub(crate) async fn walk_dir(
     return Ok(());
   }
   for filename in fs.read_dir(root).await? {
-    let path = root.join(&filename);
+    let path = root.join_child(&filename);
     if fs.metadata(&path).await.is_ok_and(|m| m.is_directory) {
       if recursive && should_enter_dir(&path, &filename) {
         walk_dir(

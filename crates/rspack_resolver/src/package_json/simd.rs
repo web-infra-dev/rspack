@@ -430,7 +430,7 @@ impl PackageJson {
           .parent()
           .expect("package.json path must have a parent");
         for (key, value) in object {
-          let joined = dir.normalize_with(key.to_string());
+          let joined = dir.normalize_with(key.as_ref());
           if joined == path {
             return Self::alias_value(path, value);
           }

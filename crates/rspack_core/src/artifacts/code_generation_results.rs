@@ -14,7 +14,7 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::{
   ArchivedCodeGenerationDataConcatenationScopeOutput, ArtifactExt, AssetInfo, BindingCell,
   ChunkInitFragments, CodeGenerationDataConcatenationScopeOutput, ConcatenationScope,
-  ModuleIdentifier, RuntimeGlobals, RuntimeSpec, RuntimeSpecMap, SourceType,
+  ModuleIdentifier, RuntimeGlobals, RuntimeKey, RuntimeSpec, RuntimeSpecMap, SourceType,
   incremental::IncrementalPasses,
 };
 
@@ -402,7 +402,7 @@ impl CodeGenerationResults {
     &mut self,
     module_identifier: ModuleIdentifier,
     codegen_res: CodeGenerationResult,
-    runtimes: impl IntoIterator<Item = RuntimeSpec>,
+    runtimes: impl IntoIterator<Item = RuntimeKey>,
   ) {
     for runtime in runtimes {
       self.add(
@@ -480,7 +480,7 @@ impl CodeGenerationResults {
   fn add(
     &mut self,
     module_identifier: ModuleIdentifier,
-    runtime: RuntimeSpec,
+    runtime: RuntimeKey,
     result: BindingCell<CodeGenerationResult>,
   ) {
     match self.map.entry(module_identifier) {
@@ -521,9 +521,9 @@ impl CodeGenerationResults {
 #[derive(Debug)]
 pub struct CodeGenerationJob<'a> {
   pub module: ModuleIdentifier,
-  pub hash: RspackHashDigest,
+  pub hash: &'a RspackHashDigest,
   pub runtime: &'a RuntimeSpec,
-  pub runtimes: Vec<RuntimeSpec>,
+  pub runtimes: Vec<RuntimeKey>,
   // Most jobs have no scope. Keep it out of the queue's inline storage.
   pub scope: Option<Box<ConcatenationScope>>,
 }

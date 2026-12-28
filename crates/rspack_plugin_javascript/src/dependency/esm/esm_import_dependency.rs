@@ -20,7 +20,7 @@ use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_util::{concat_string, sort::SortExt};
 
-use crate::Atom;
+use crate::{Atom, JS_DEFAULT_KEYWORD};
 
 // ESMImportDependency is merged ESMImportSideEffectDependency.
 #[cacheable]
@@ -179,7 +179,7 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
   let (import_content, default_interop) = runtime_template.import_statement(
     *module,
     compilation,
-    module_dependency.id(),
+    target_module,
     &import_var,
     module_dependency.request(),
     phase,
@@ -218,6 +218,7 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
     }
   }
 
+  let interop_condition = default_interop.then(|| runtime_condition.clone());
   let is_async_module = matches!(target_module, Some(target_module) if ModuleGraph::is_async(&compilation.async_modules_artifact, &target_module.identifier()));
   init_fragments.push(Box::new(ConditionalInitFragment::new(
     import_content,
@@ -225,12 +226,12 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
     source_order,
     InitFragmentKey::ESMImport(key),
     None,
-    runtime_condition.clone(),
+    runtime_condition,
   )));
   if is_async_module {
     init_fragments.push(AwaitDependenciesInitFragment::new_single(import_var.to_string()).boxed());
   }
-  if default_interop {
+  if let Some(runtime_condition) = interop_condition {
     init_fragments.push(
       DefaultInteropInitFragment::new(
         import_var.into_owned(),
@@ -267,6 +268,7 @@ fn format_possible_exports(exports: &[Atom], missing: &Atom) -> String {
 #[allow(clippy::too_many_arguments)]
 pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
   module_dependency: &T,
+  parent_module: &ModuleRef,
   ids: &[Atom],
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
@@ -299,12 +301,6 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
   {
     return None;
   }
-  let parent_module_identifier = module_graph
-    .get_parent_module(module_dependency.id())
-    .expect("should have parent module for dependency");
-  let parent_module = module_graph
-    .module_by_identifier(parent_module_identifier)
-    .expect("should have module");
   let exports_type = imported_module.get_exports_type(
     module_graph,
     module_graph_cache,
@@ -342,7 +338,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
     error.severity = severity;
     error.hide_stack = Some(true);
     let mut diagnostic = Diagnostic::from(error);
-    diagnostic.module_identifier = Some(*parent_module_identifier);
+    diagnostic.module_identifier = Some(parent_module.identifier());
     diagnostic
   };
   if matches!(
@@ -376,7 +372,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
         && ids.len() == 1
         && matches!(
           exports_info_artifact
-            .get_exports_info_data(parent_module_identifier)
+            .get_exports_info_data(&parent_module.identifier())
             .is_export_provided(exports_info_artifact, std::slice::from_ref(name)),
           Some(ExportProvided::Provided)
         )
@@ -415,7 +411,7 @@ pub fn esm_import_dependency_get_linking_error<T: ModuleDependency>(
             && let ProvidedExports::ProvidedNames(names) = &mut provided_exports
             && !names.iter().any(|name| name == "default")
           {
-            names.push("default".into());
+            names.push(JS_DEFAULT_KEYWORD.clone());
             names.sort_introsort();
           }
           let more_info = if let ProvidedExports::ProvidedNames(exports) = &provided_exports {

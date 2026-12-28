@@ -22,9 +22,11 @@ use crate::{
   FuncUseCtx, ImportPhase, MatchContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
   ModuleFactoryResult, ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices,
   ModuleRuleEnforce, ModuleRuleOptions, ModuleRuleUse, ModuleRuleUseLoader, ModuleType,
-  ParserAndGenerator, ParserOptions, RawModule, ResolveArgs, ResolveResult, Resolver,
-  ResolverFactory, ResourceData, RunnerContext, RuntimeGlobals, SharedPluginDriver,
-  diagnostics::EmptyDependency, module_rules_matcher, resolve,
+  ParserAndGenerator, ParserOptions, RawModule, ResolveArgs, Resolver, ResolverFactory,
+  ResourceData, RunnerContext, RuntimeGlobals, SharedPluginDriver,
+  diagnostics::EmptyDependency,
+  module_rules_matcher,
+  resolver::{ResolveResultWithHint, resolve_with_hint},
 };
 
 define_hook!(NormalModuleFactoryBeforeResolve: SeriesBail(data: &mut ModuleFactoryCreateData) -> bool,tracing=false, intercept = true);
@@ -314,7 +316,8 @@ impl NormalModuleFactory {
           optional: dependency_optional,
         };
 
-        let (resource_data, resolve_dependencies) = resolve(resolve_args, plugin_driver).await;
+        let (resource_data, resolve_dependencies) =
+          resolve_with_hint(resolve_args, plugin_driver).await;
         merge_resolve_dependencies(
           &mut data.file_dependencies,
           resolve_dependencies.file_dependencies,
@@ -325,8 +328,10 @@ impl NormalModuleFactory {
         );
 
         match resource_data {
-          Ok(ResolveResult::Resource(resource)) => UniqueArc::new(resource.into()),
-          Ok(ResolveResult::Ignored) => {
+          Ok(ResolveResultWithHint::Resource(resource, size_hint)) => {
+            UniqueArc::new(resource.into_resource_data(size_hint))
+          }
+          Ok(ResolveResultWithHint::Ignored) => {
             let ident = format!("{}/{unresolved_resource}", data.context);
 
             let raw_module = if matches!(
@@ -432,10 +437,12 @@ module.exports = "data:,";
             let resource_data_for_rules = match_resource_data.as_ref().unwrap_or(&resource_data);
             let context = FuncUseCtx {
               // align with webpack https://github.com/webpack/webpack/blob/899f06934391baede59da3dcd35b5ef51c675dbe/lib/NormalModuleFactory.js#L576
-              resource: resource_data_for_rules.path().map(|x| x.to_string()),
+              resource: resource_data_for_rules
+                .path()
+                .map(|path| path.as_str().to_owned()),
               resource_query: resource_data_for_rules.query().map(|q| q.to_owned()),
               resource_fragment: resource_data_for_rules.fragment().map(|f| f.to_owned()),
-              real_resource: resource_data.path().map(|p| p.to_string()),
+              real_resource: resource_data.path().map(|path| path.as_str().to_owned()),
               issuer: data.issuer.clone(),
               issuer_layer: data.issuer_layer.clone(),
             };
