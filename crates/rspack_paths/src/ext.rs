@@ -98,6 +98,10 @@ impl Utf8PathExt for Utf8Path {
     if std::path::MAIN_SEPARATOR == '/' || !path.contains(std::path::MAIN_SEPARATOR) {
       return Cow::Borrowed(path);
     }
+    #[expect(
+      clippy::disallowed_methods,
+      reason = "The separator is present, so use str::replace's single-byte ASCII fast path."
+    )]
     Cow::Owned(path.replace(std::path::MAIN_SEPARATOR, "/"))
   }
 }
