@@ -44,6 +44,10 @@ pub(crate) struct NormalModuleUserRequests {
   /// Modules in `modules_with_overrides` whose incoming edges were revoked and need
   /// reconciliation once graph repair finishes.
   dirty_modules: IdentifierSet,
+  /// Modules whose `user_request` changed in-place during this build without being
+  /// revoked, so incremental passes can refresh derived metadata without treating
+  /// the module as revoked.
+  updated_modules: IdentifierSet,
 }
 
 impl NormalModuleUserRequests {
@@ -52,23 +56,24 @@ impl NormalModuleUserRequests {
     owner_dep_id: DependencyId,
     module_identifier: ModuleIdentifier,
     user_request: Box<str>,
-  ) {
+  ) -> bool {
     self.overrides_by_owner.insert(owner_dep_id, user_request);
-    self.modules_with_overrides.insert(module_identifier);
+    self.modules_with_overrides.insert(module_identifier)
   }
 
   fn record_non_normal(&mut self, owner_dep_id: DependencyId) {
     self.non_normal_owners.insert(owner_dep_id);
   }
 
-  fn remove_owner(&mut self, owner_dep_id: &DependencyId) {
-    self.overrides_by_owner.remove(owner_dep_id);
+  fn remove_owner(&mut self, owner_dep_id: &DependencyId) -> bool {
     self.non_normal_owners.remove(owner_dep_id);
+    self.overrides_by_owner.remove(owner_dep_id).is_some()
   }
 
   fn remove_module(&mut self, module_identifier: &ModuleIdentifier) {
     self.modules_with_overrides.remove(module_identifier);
     self.dirty_modules.remove(module_identifier);
+    self.updated_modules.remove(module_identifier);
   }
 
   fn mark_dirty_if_tracked(&mut self, module_identifier: &ModuleIdentifier) {
@@ -218,13 +223,14 @@ impl BuildModuleGraphArtifact {
     owner_dep_id: DependencyId,
     module_identifier: ModuleIdentifier,
     user_request: Option<Box<str>>,
-  ) {
-    if let Some(user_request) = user_request {
-      self.normal_module_user_requests.record_override(
+  ) -> bool {
+    match user_request {
+      Some(user_request) => self.normal_module_user_requests.record_override(
         owner_dep_id,
         module_identifier,
         user_request,
-      );
+      ),
+      None => false,
     }
   }
 
@@ -244,7 +250,11 @@ impl BuildModuleGraphArtifact {
       .contains(module_identifier)
   }
 
-  pub(crate) fn reconcile_normal_module_ref(&mut self, module: &dyn Module, mark_affected: bool) {
+  pub(crate) fn user_request_updated_modules(&self) -> &IdentifierSet {
+    &self.normal_module_user_requests.updated_modules
+  }
+
+  pub(crate) fn reconcile_built_normal_module(&mut self, module: &dyn Module) {
     let module_identifier = module.identifier();
     if !self
       .normal_module_user_requests
@@ -256,44 +266,85 @@ impl BuildModuleGraphArtifact {
     let Some(normal_module) = module.downcast_ref::<NormalModule>() else {
       return;
     };
-    let Some((canonical, has_override)) = self.normal_module_user_requests.compute_canonical(
+    if !normal_module.has_user_request_override() {
+      return;
+    }
+    let Some((canonical, _)) = self.normal_module_user_requests.compute_canonical(
       &self.module_graph,
       &self.factorization_artifact,
       &module_identifier,
     ) else {
       return;
     };
-    if !has_override {
-      self
-        .normal_module_user_requests
-        .modules_with_overrides
-        .remove(&module_identifier);
-    }
-    if normal_module.set_user_request_override(canonical) && mark_affected {
-      self.affected_modules.mark_as_update(&module_identifier);
-    }
+    normal_module.update_user_request_override_if_smaller(
+      canonical.as_deref(),
+      compare_normal_module_user_request,
+    );
   }
 
-  pub(crate) fn reconcile_normal_module(
+  pub(crate) fn reconcile_normal_module_on_add(
     &mut self,
     module_identifier: &ModuleIdentifier,
-    mark_affected: bool,
+    owner_dep_id: &DependencyId,
+    is_override: bool,
+    first_override_for_module: bool,
   ) {
-    if !self
-      .normal_module_user_requests
-      .modules_with_overrides
-      .contains(module_identifier)
-    {
+    if !is_override {
+      if !self
+        .normal_module_user_requests
+        .modules_with_overrides
+        .contains(module_identifier)
+      {
+        return;
+      }
+      let Some(normal_module) = self
+        .module_graph
+        .module_by_identifier(module_identifier)
+        .and_then(|module| module.downcast_ref::<NormalModule>())
+      else {
+        return;
+      };
+      if normal_module
+        .update_user_request_override_if_smaller(None, compare_normal_module_user_request)
+      {
+        self
+          .normal_module_user_requests
+          .updated_modules
+          .insert(*module_identifier);
+      }
       return;
     }
-    let Some(module) = self
-      .module_graph
-      .module_by_identifier(module_identifier)
-      .cloned()
+
+    let Some(candidate) = self
+      .normal_module_user_requests
+      .overrides_by_owner
+      .get(owner_dep_id)
+      .map(Box::as_ref)
     else {
       return;
     };
-    self.reconcile_normal_module_ref(module.as_ref(), mark_affected);
+    let Some(normal_module) = self
+      .module_graph
+      .module_by_identifier(module_identifier)
+      .and_then(|module| module.downcast_ref::<NormalModule>())
+    else {
+      return;
+    };
+    if normal_module
+      .update_user_request_override_if_smaller(Some(candidate), compare_normal_module_user_request)
+    {
+      self
+        .normal_module_user_requests
+        .updated_modules
+        .insert(*module_identifier);
+    } else if first_override_for_module {
+      // A previously plain-only module was not tracked when a plain incoming edge
+      // was revoked earlier in this rebuild; rescan once after repair finishes.
+      self
+        .normal_module_user_requests
+        .dirty_modules
+        .insert(*module_identifier);
+    }
   }
 
   pub(crate) fn reconcile_dirty_normal_module_user_requests(&mut self) {
@@ -302,13 +353,56 @@ impl BuildModuleGraphArtifact {
     }
     let dirty_modules = std::mem::take(&mut self.normal_module_user_requests.dirty_modules);
     for module_identifier in dirty_modules {
-      self.reconcile_normal_module(&module_identifier, true);
+      if !self
+        .normal_module_user_requests
+        .modules_with_overrides
+        .contains(&module_identifier)
+      {
+        continue;
+      }
+      let Some(module) = self
+        .module_graph
+        .module_by_identifier(&module_identifier)
+        .cloned()
+      else {
+        continue;
+      };
+      let Some(normal_module) = module.downcast_ref::<NormalModule>() else {
+        continue;
+      };
+      let Some((canonical, has_override)) = self.normal_module_user_requests.compute_canonical(
+        &self.module_graph,
+        &self.factorization_artifact,
+        &module_identifier,
+      ) else {
+        continue;
+      };
+      if !has_override {
+        self
+          .normal_module_user_requests
+          .modules_with_overrides
+          .remove(&module_identifier);
+      }
+      if normal_module.set_user_request_override(canonical) {
+        self
+          .normal_module_user_requests
+          .updated_modules
+          .insert(module_identifier);
+      }
     }
   }
 
   fn revoke_factorization(&mut self, dep_id: &DependencyId) -> Option<FactorizeInfo> {
     let (owner_dep_id, factorize_info) = self.factorization_artifact.revoke(dep_id)?;
-    self.normal_module_user_requests.remove_owner(&owner_dep_id);
+    if self.normal_module_user_requests.remove_owner(&owner_dep_id)
+      && let Some(target) = self
+        .module_graph
+        .module_identifier_by_dependency_id(&owner_dep_id)
+    {
+      self
+        .normal_module_user_requests
+        .mark_dirty_if_tracked(target);
+    }
     self.make_failed_dependencies.remove(&owner_dep_id);
 
     self
@@ -475,6 +569,7 @@ impl BuildModuleGraphArtifact {
     self.built_modules = Default::default();
     self.affected_dependencies.reset();
     self.normal_module_user_requests.dirty_modules.clear();
+    self.normal_module_user_requests.updated_modules.clear();
     self.side_effects_state_artifact = Default::default();
 
     self.file_dependencies.reset_incremental_info();
@@ -502,6 +597,7 @@ impl ArtifactExt for BuildModuleGraphArtifact {
       new.affected_modules.reset();
       new.built_modules = Default::default();
       new.normal_module_user_requests.dirty_modules.clear();
+      new.normal_module_user_requests.updated_modules.clear();
       new.get_module_graph_mut().reset();
       new.side_effects_state_artifact = Default::default();
     }

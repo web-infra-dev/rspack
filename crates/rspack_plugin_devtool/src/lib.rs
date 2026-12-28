@@ -6,13 +6,17 @@ mod module_filename_helpers;
 mod source_map_dev_tool_module_options_plugin;
 mod source_map_dev_tool_plugin;
 
-use std::sync::{Arc, LazyLock};
+use std::{
+  borrow::Cow,
+  sync::{Arc, LazyLock},
+};
 
 pub use eval_dev_tool_module_plugin::*;
 pub use eval_source_map_dev_tool_plugin::*;
 use futures::future::BoxFuture;
 use rspack_core::{
-  Compilation, ModuleIdentifier, RuntimeCodeTemplate, RuntimeGlobals, runtime_mode::RuntimeMode,
+  Compilation, Context, Module, ModuleIdentifier, NormalModule, RuntimeCodeTemplate,
+  RuntimeGlobals, runtime_mode::RuntimeMode,
 };
 use rspack_error::Result;
 use rspack_util::{concat_string, identifier::make_paths_absolute};
@@ -95,6 +99,16 @@ pub struct ModuleFilenameTemplateFnCtx {
 enum SourceReference {
   Source(Arc<str>),
   Module(ModuleIdentifier),
+}
+
+pub(crate) fn module_filename_cache_token<'a>(
+  module: &'a dyn Module,
+  context: &Context,
+) -> Cow<'a, str> {
+  match module.downcast_ref::<NormalModule>() {
+    Some(normal_module) => normal_module.user_request(),
+    None => module.readable_identifier(context),
+  }
 }
 
 fn resolve_source_reference(compilation: &Compilation, source: &str) -> SourceReference {

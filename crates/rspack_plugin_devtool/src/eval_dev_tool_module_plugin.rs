@@ -5,9 +5,10 @@ use std::borrow::Cow;
 use cow_utils::CowUtils;
 use derive_more::Debug;
 use rspack_core::{
-  ChunkInitFragments, ChunkUkey, Compilation, CompilationAdditionalModuleRuntimeRequirements,
-  CompilationParams, CompilerCompilation, ExternalModule, Filename, Module, ModuleIdentifier,
-  PathData, Plugin, RuntimeCodeTemplate, RuntimeGlobals,
+  ChunkGraph, ChunkInitFragments, ChunkUkey, Compilation,
+  CompilationAdditionalModuleRuntimeRequirements, CompilationParams, CompilerCompilation,
+  ExternalModule, Filename, Module, ModuleId, ModuleIdentifier, PathData, Plugin,
+  RuntimeCodeTemplate, RuntimeGlobals,
   rspack_sources::{BoxSource, RawStringSource, Source, SourceExt},
 };
 use rspack_error::Result;
@@ -21,7 +22,7 @@ use rspack_util::{concat_string, fx_hash::FxDashMap, json_stringify_str};
 
 use crate::{
   ModuleFilenameTemplate, SourceReference, default_eval_module_filename_template,
-  module_filename_helpers::ModuleFilenameHelpers,
+  module_filename_cache_token, module_filename_helpers::ModuleFilenameHelpers,
 };
 
 #[derive(Clone, Debug)]
@@ -34,6 +35,13 @@ pub struct EvalDevToolModulePluginOptions {
 
 const EVAL_DEV_TOOL_MODULE_PLUGIN_NAME: &str = "rspack.EvalDevToolModulePlugin";
 
+#[derive(Debug)]
+struct EvalDevToolModuleCacheEntry {
+  module_token: Box<str>,
+  module_id: Option<ModuleId>,
+  source: BoxSource,
+}
+
 #[plugin]
 #[derive(Debug)]
 pub struct EvalDevToolModulePlugin {
@@ -41,7 +49,7 @@ pub struct EvalDevToolModulePlugin {
   source_url_comment: String,
   #[debug(skip)]
   module_filename_template: Option<ModuleFilenameTemplate>,
-  cache: FxDashMap<(ModuleIdentifier, BoxSource), BoxSource>,
+  cache: FxDashMap<(ModuleIdentifier, BoxSource), EvalDevToolModuleCacheEntry>,
 }
 
 impl EvalDevToolModulePlugin {
@@ -94,12 +102,19 @@ async fn render_module_content(
   if compilation.options.output.trusted_types.is_some() {
     runtime_requirements.insert(RuntimeGlobals::CREATE_SCRIPT);
   }
+  if module.is::<ExternalModule>() {
+    return Ok(());
+  }
   let origin_source = render_source.source.clone();
   let cache_key = (module.identifier(), origin_source.clone());
-  if let Some(cached_source) = self.cache.get(&cache_key) {
-    render_source.source = cached_source.value().clone();
-    return Ok(());
-  } else if module.is::<ExternalModule>() {
+  let module_token = module_filename_cache_token(module, &compilation.options.context);
+  let module_id = ChunkGraph::get_module_id(&compilation.module_ids_artifact, module.identifier());
+  if let Some(cached_source) = self.cache.get(&cache_key).and_then(|cached| {
+    (cached.module_token.as_ref() == module_token.as_ref()
+      && cached.module_id.as_ref() == module_id)
+      .then(|| cached.source.clone())
+  }) {
+    render_source.source = cached_source;
     return Ok(());
   }
 
@@ -178,7 +193,14 @@ async fn render_module_content(
     .boxed()
   };
 
-  self.cache.insert(cache_key, source.clone());
+  self.cache.insert(
+    cache_key,
+    EvalDevToolModuleCacheEntry {
+      module_token: module_token.into_owned().into_boxed_str(),
+      module_id: module_id.cloned(),
+      source: source.clone(),
+    },
+  );
   render_source.source = source;
   Ok(())
 }

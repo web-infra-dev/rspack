@@ -90,13 +90,15 @@ impl ModuleBuild {
       }
     };
 
-    match user_request {
+    let added_normal_request = match user_request {
       NormalModuleUserRequest::Normal(user_request) => {
-        context.artifact.record_normal_module_user_request(
+        let is_override = user_request.is_some();
+        let first_override_for_module = context.artifact.record_normal_module_user_request(
           owner_dep_id,
           module_identifier,
           user_request,
         );
+        Some((is_override, first_override_for_module))
       }
       NormalModuleUserRequest::NotNormal => {
         if context
@@ -112,8 +114,9 @@ impl ModuleBuild {
             .artifact
             .record_non_normal_factorization(owner_dep_id);
         }
+        None
       }
-    }
+    };
 
     // Another dependency may already have added this module.
     if context
@@ -164,10 +167,13 @@ impl ModuleBuild {
         module_identifier,
       )?;
 
-      if built {
-        context
-          .artifact
-          .reconcile_normal_module(&module_identifier, true);
+      if built && let Some((is_override, first_override_for_module)) = added_normal_request {
+        context.artifact.reconcile_normal_module_on_add(
+          &module_identifier,
+          &owner_dep_id,
+          is_override,
+          first_override_for_module,
+        );
       }
 
       let tasks = requested_ids.map_or_else(Vec::new, |forwarded_ids| {

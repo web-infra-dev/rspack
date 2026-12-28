@@ -31,11 +31,18 @@ use crate::{
   default_eval_module_filename_template,
   generate_debug_id::generate_debug_id,
   inline_source_map::{append_source_map_data_url, source_map_data_url_size_hint},
+  module_filename_cache_token,
   module_filename_helpers::ModuleFilenameHelpers,
   resolve_source_reference,
 };
 
 const EVAL_SOURCE_MAP_DEV_TOOL_PLUGIN_NAME: &str = "rspack.EvalSourceMapDevToolPlugin";
+
+#[derive(Debug)]
+struct EvalSourceMapCacheEntry {
+  module_token: Box<str>,
+  source: BoxSource,
+}
 
 #[plugin]
 #[derive(Debug)]
@@ -54,7 +61,7 @@ pub struct EvalSourceMapDevToolPlugin {
   include: Option<AssetConditions>,
   exclude: Option<AssetConditions>,
   // TODO: memory leak if not clear across multiple compilations
-  cache: FxDashMap<RspackHashDigest, BoxSource>,
+  cache: FxDashMap<RspackHashDigest, EvalSourceMapCacheEntry>,
 }
 
 impl EvalSourceMapDevToolPlugin {
@@ -147,8 +154,11 @@ async fn render_module_content(
   }
 
   let origin_source = render_source.source.clone();
-  if let Some(cached_source) = self.cache.get(module_hash) {
-    render_source.source = cached_source.value().clone();
+  let module_token = module_filename_cache_token(module, &compilation.options.context);
+  if let Some(cached_source) = self.cache.get(module_hash).and_then(|cached| {
+    (cached.module_token.as_ref() == module_token.as_ref()).then(|| cached.source.clone())
+  }) {
+    render_source.source = cached_source;
     return Ok(());
   } else if let Some(mut map) = origin_source.clone().map(&MapOptions::new(self.columns)) {
     let source = {
@@ -282,7 +292,13 @@ async fn render_module_content(
       ))
       .boxed()
     };
-    self.cache.insert(module_hash.clone(), source.clone());
+    self.cache.insert(
+      module_hash.clone(),
+      EvalSourceMapCacheEntry {
+        module_token: module_token.into_owned().into_boxed_str(),
+        source: source.clone(),
+      },
+    );
     render_source.source = source;
     return Ok(());
   }

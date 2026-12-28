@@ -93,6 +93,25 @@ pub async fn finish_modules_inner(
         .affected_modules
         .updated()
         .iter()
+        .chain(
+          build_module_graph_artifact
+            .user_request_updated_modules()
+            .iter()
+            .filter(|module| {
+              !build_module_graph_artifact
+                .affected_modules
+                .added()
+                .contains(*module)
+                && !build_module_graph_artifact
+                  .affected_modules
+                  .updated()
+                  .contains(*module)
+                && !build_module_graph_artifact
+                  .affected_modules
+                  .removed()
+                  .contains(*module)
+            }),
+        )
         .map(|&module| Mutation::ModuleUpdate { module }),
     );
     mutations.extend(

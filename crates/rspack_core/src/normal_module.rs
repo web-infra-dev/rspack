@@ -237,6 +237,14 @@ impl NormalModule {
       .clone()
   }
 
+  pub(crate) fn has_user_request_override(&self) -> bool {
+    self
+      .user_request
+      .read()
+      .expect("user request lock poisoned")
+      .is_some()
+  }
+
   pub(crate) fn set_user_request_override(&self, user_request: Option<Box<str>>) -> bool {
     let mut guard = self
       .user_request
@@ -246,6 +254,31 @@ impl NormalModule {
       return false;
     }
     *guard = user_request;
+    true
+  }
+
+  pub(crate) fn update_user_request_override_if_smaller(
+    &self,
+    candidate: Option<&str>,
+    compare: impl Fn(Option<&str>, Option<&str>) -> std::cmp::Ordering,
+  ) -> bool {
+    {
+      let guard = self
+        .user_request
+        .read()
+        .expect("user request lock poisoned");
+      if !compare(candidate, guard.as_deref()).is_lt() {
+        return false;
+      }
+    }
+    let mut guard = self
+      .user_request
+      .write()
+      .expect("user request lock poisoned");
+    if !compare(candidate, guard.as_deref()).is_lt() {
+      return false;
+    }
+    *guard = candidate.map(Box::from);
     true
   }
 
