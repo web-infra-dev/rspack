@@ -114,9 +114,10 @@ pub struct ModuleFederationRuntimeExperimentsOptions {
 }
 
 #[plugin]
-#[derive(Debug)]
+#[derive(rspack_core::RspackDebug)]
 pub struct ModuleFederationRuntimePlugin {
   options: ModuleFederationRuntimePluginOptions,
+  #[debug_field(&self.latest_runtime_dep as &Mutex<dyn std::fmt::Debug>)]
   latest_runtime_dep: Mutex<Option<(CompilationId, DependencyId)>>,
 }
 

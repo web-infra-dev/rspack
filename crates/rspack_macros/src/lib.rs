@@ -1,4 +1,5 @@
 mod ast_object;
+mod debug;
 mod hook;
 mod instrument;
 mod javascript_parser_plugin_hooks;
@@ -119,4 +120,14 @@ pub fn ast_object_derive(input: proc_macro::TokenStream) -> proc_macro::TokenStr
     syn::Result::Err(err) => err.to_compile_error(),
   }
   .into()
+}
+
+/// Derive Debug for named structs with field adapters that preserve the
+/// caller's formatter, including alternate and nested formatting.
+#[proc_macro_derive(RspackDebug, attributes(debug_field))]
+pub fn derive_rspack_debug(tokens: proc_macro::TokenStream) -> proc_macro::TokenStream {
+  let input = syn::parse_macro_input!(tokens as syn::ItemStruct);
+  debug::expand(input)
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
 }

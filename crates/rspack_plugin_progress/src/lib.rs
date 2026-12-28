@@ -80,15 +80,19 @@ pub struct ProgressPluginStateInfo {
 }
 
 #[plugin]
-#[derive(Debug)]
+#[derive(rspack_core::RspackDebug)]
 pub struct ProgressPlugin {
   pub options: ProgressPluginOptions,
   pub progress_bar: Option<ProgressBar>,
   pub modules_count: Arc<AtomicU32>,
   pub modules_done: Arc<AtomicU32>,
+  #[debug_field(self.active_modules.as_ref() as &Mutex<dyn std::fmt::Debug>)]
   pub active_modules: Arc<Mutex<IdentifierMap<Instant>>>,
+  #[debug_field(self.last_modules_count.as_ref() as &Mutex<dyn std::fmt::Debug>)]
   pub last_modules_count: Arc<Mutex<Option<u32>>>,
+  #[debug_field(self.last_active_module.as_ref() as &Mutex<dyn std::fmt::Debug>)]
   pub last_active_module: Arc<Mutex<Option<ModuleIdentifier>>>,
+  #[debug_field(self.last_state_info.as_ref() as &Mutex<dyn std::fmt::Debug>)]
   pub last_state_info: Arc<Mutex<Vec<ProgressPluginStateInfo>>>,
   pub last_updated: Arc<AtomicU32>,
 }

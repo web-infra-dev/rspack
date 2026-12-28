@@ -161,12 +161,14 @@ struct SharedEntryData {
 }
 
 #[plugin]
-#[derive(Debug, Clone)]
+#[derive(rspack_core::RspackDebug, Clone)]
 pub struct SharedUsedExportsOptimizerPlugin {
   shared_map: FxHashMap<SharedIdentity, SharedEntryData>,
   request_map: FxHashMap<RequestMatchKey, Vec<SharedIdentity>>,
   prefix_request_map: Vec<(RequestMatchKey, Vec<SharedIdentity>)>,
+  #[debug_field(self.expanded_shared_map.as_ref() as &RwLock<dyn std::fmt::Debug>)]
   expanded_shared_map: Arc<RwLock<FxHashMap<SharedIdentity, SharedEntryData>>>,
+  #[debug_field(self.shared_referenced_exports.as_ref() as &RwLock<dyn std::fmt::Debug>)]
   shared_referenced_exports: Arc<RwLock<FxHashMap<SharedIdentity, FxHashSet<String>>>>,
   inject_tree_shaking_used_exports: bool,
   stats_file_name: Option<String>,
