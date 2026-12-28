@@ -157,12 +157,13 @@ fn parse_import_meta_glob_case_sensitive(
   glob_options: Option<ObjectExpression>,
   parser: &mut JavascriptParser,
 ) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let Some(value) =
     glob_options.and_then(|object| get_from_object(ast, object, &["caseSensitive"]))
   else {
     return true;
   };
+  let value_span = value.span(ast);
 
   let evaluated = parser.evaluate_expression(value);
   if evaluated.is_bool() {
@@ -173,7 +174,7 @@ fn parse_import_meta_glob_case_sensitive(
     "Invalid import.meta.glob option".into(),
     "import.meta.glob() 'caseSensitive' option must be a constant boolean (true or false), defaulting to true".into(),
     parser.source.to_string(),
-    value.span(ast).into(),
+    value_span.into(),
   );
   error.severity = Severity::Warning;
   error.hide_stack = Some(true);
@@ -307,7 +308,7 @@ fn create_import_meta_context_dependency(
   node: CallExpression,
   parser: &mut JavascriptParser,
 ) -> Option<ImportMetaContextDependency> {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let dyn_imported = ast.first(node.arguments(ast))?.as_expr(ast)?;
   // TODO: should've used expression evaluation to handle cases like `abc${"efg"}`, etc.
   let request = static_string_from_expr(ast, dyn_imported)?;
@@ -315,27 +316,25 @@ fn create_import_meta_context_dependency(
     .second(node.arguments(ast))
     .and_then(|arg| arg.as_expr(ast))
     .and_then(|expr| expr.as_object_expression(ast));
-  let options = match raw_options {
+  let (options, diagnostics) = match raw_options {
     Some(raw_options) => {
-      let (options, diagnostics) =
-        ImportMetaWebpackContextOptions::from_ast_object_with_diagnostics(ast, raw_options);
-      for diagnostic in diagnostics {
-        add_ast_object_warning(parser, diagnostic);
-      }
-      options
+      ImportMetaWebpackContextOptions::from_ast_object_with_diagnostics(ast, raw_options)
     }
-    None => ImportMetaWebpackContextOptions::default(),
+    None => (ImportMetaWebpackContextOptions::default(), Vec::new()),
   };
   let regexp_span = options.reg_exp.as_ref().and_then(|_| {
     raw_options
       .and_then(|options| get_from_object(ast, options, &["regExp"]))
       .map(|regexp| regexp.span(ast).into())
   });
+  let span = node.span(ast);
+  for diagnostic in diagnostics {
+    add_ast_object_warning(parser, diagnostic);
+  }
   let regexp = options
     .reg_exp
     .clone()
     .unwrap_or_else(default_context_reg_exp);
-  let span = node.span(ast);
   let context_options = ContextOptions {
     pattern: clean_regexp_in_context_module(regexp, regexp_span, parser).into(),
     category: DependencyCategory::Esm,
@@ -355,7 +354,7 @@ fn create_import_meta_glob_dependency(
   node: CallExpression,
   parser: &mut JavascriptParser,
 ) -> Option<ImportMetaContextDependency> {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let dyn_imported = ast.first(node.arguments(ast))?.as_expr(ast)?;
   let raw_glob_patterns = static_glob_patterns_from_expr(ast, dyn_imported)?;
   let importer_context = get_context(parser.resource_data);
@@ -363,17 +362,14 @@ fn create_import_meta_glob_dependency(
     .second(node.arguments(ast))
     .and_then(|arg| arg.as_expr(ast))
     .and_then(|expr| expr.as_object_expression(ast));
-  let options = match glob_options {
-    Some(raw_options) => {
-      let (options, diagnostics) =
-        ImportMetaGlobOptions::from_ast_object_with_diagnostics(ast, raw_options);
-      for diagnostic in diagnostics {
-        add_ast_object_warning(parser, diagnostic);
-      }
-      options
-    }
-    None => ImportMetaGlobOptions::default(),
+  let (options, diagnostics) = match glob_options {
+    Some(raw_options) => ImportMetaGlobOptions::from_ast_object_with_diagnostics(ast, raw_options),
+    None => (ImportMetaGlobOptions::default(), Vec::new()),
   };
+  let node_span = node.span(ast);
+  for diagnostic in diagnostics {
+    add_ast_object_warning(parser, diagnostic);
+  }
   let glob_query = options
     .query
     .as_ref()
@@ -411,7 +407,7 @@ fn create_import_meta_glob_dependency(
     ContextNameSpaceObject::Bool(true)
   };
 
-  let span = node.span(ast);
+  let span = node_span;
   let context_options = ContextOptions {
     pattern: ContextModulePattern::Glob(glob_patterns),
     recursive: compiled.recursive,
@@ -470,7 +466,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaContextDependencyParse
     expr: CallExpression,
     for_name: &str,
   ) -> Option<bool> {
-    let arguments = expr.arguments(parser.ast.ast);
+    let arguments = expr.arguments(parser.ast());
     if arguments.is_empty() || arguments.len() > 2 {
       return None;
     }

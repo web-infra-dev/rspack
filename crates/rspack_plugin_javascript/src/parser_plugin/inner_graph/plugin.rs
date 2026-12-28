@@ -35,7 +35,7 @@ use crate::{
 };
 
 fn class_member_is_static(parser: &JavascriptParser, member: ClassElement) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   match ast.class_element_data(member) {
     ClassElementData::MethodDefinition(method) => method.r#static(ast),
     ClassElementData::PropertyDefinition(property) => property.r#static(ast),
@@ -80,19 +80,14 @@ impl InnerGraphParserPlugin {
   }
 
   pub fn for_each_statement(parser: &mut JavascriptParser, node: NodeId) {
-    if let Some(v) = parser
+    if let Some(&v) = parser
       .inner_graph
       .statement_with_top_level_symbol
-      .get(parser.active_synthetic_ast, node)
+      .get(&node)
     {
-      parser.inner_graph.set_top_level_symbol(Some(*v));
+      parser.inner_graph.set_top_level_symbol(Some(v));
 
-      if let Some(pure_part) = parser
-        .inner_graph
-        .statement_pure_part
-        .get(parser.active_synthetic_ast, node)
-      {
-        let pure_part: &Span = pure_part;
+      if let Some(&pure_part) = parser.inner_graph.statement_pure_part.get(&node) {
         let pure_part_start = pure_part.real_lo();
         let pure_part_end = pure_part.real_hi();
         let dep = PureExpressionDependency::new(
@@ -410,9 +405,7 @@ impl InnerGraphParserPlugin {
   ) -> TopLevelSymbol {
     let name = name.into();
     let resolution = if let Some(identifier) = identifier {
-      parser
-        .definitions_db
-        .resolve_binding(parser.ast, identifier)
+      parser.resolve_binding(identifier)
     } else {
       parser.definitions_db.resolve_with_symbol(name)
     };
@@ -463,9 +456,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
     }
 
     if parser.is_top_level_scope()
-      && let NodeKindData::Function(fn_decl) = parser.ast.ast.kind_data(stmt.node_id())
+      && let NodeKindData::Function(fn_decl) = parser.ast().kind_data(stmt.node_id())
     {
-      let ast = parser.ast.ast;
+      let ast = parser.ast();
       let identifier = fn_decl.id(ast);
       let name = identifier.map_or_else(
         || DEFAULT_STAR_JS_WORD.as_str(),
@@ -473,11 +466,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       );
       let fn_variable = Self::tag_top_level_symbol(parser, name, identifier);
 
-      parser.inner_graph.statement_with_top_level_symbol.insert(
-        parser.active_synthetic_ast,
-        stmt.node_id(),
-        fn_variable,
-      );
+      parser
+        .inner_graph
+        .statement_with_top_level_symbol
+        .insert(stmt.node_id(), fn_variable);
 
       return Some(true);
     }
@@ -494,27 +486,20 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       return None;
     }
 
-    if let NodeKindData::Class(class_decl) = parser.ast.ast.kind_data(stmt.node_id())
-      && is_pure_class(
-        parser,
-        self.analyze_pure_annotation,
-        class_decl,
-        parser.ast.comments,
-        None,
-      )
+    if let NodeKindData::Class(class_decl) = parser.ast().kind_data(stmt.node_id())
+      && is_pure_class(parser, self.analyze_pure_annotation, class_decl, None)
     {
-      let ast = parser.ast.ast;
+      let ast = parser.ast();
       let identifier = class_decl.id(ast);
       let name = identifier.map_or_else(
         || DEFAULT_STAR_JS_WORD.as_str(),
         |ident| ast.get_utf8(ident.name(ast)),
       );
       let class_variable = Self::tag_top_level_symbol(parser, name, identifier);
-      parser.inner_graph.class_with_top_level_symbol.insert(
-        parser.active_synthetic_ast,
-        class_decl.node_id(),
-        class_variable,
-      );
+      parser
+        .inner_graph
+        .class_with_top_level_symbol
+        .insert(class_decl.node_id(), class_variable);
       return Some(true);
     }
 
@@ -530,76 +515,67 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       return None;
     }
 
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if let StmtData::ExportDefaultDeclaration(export_default) = ast.stmt_data(export_decl) {
-      let declaration = export_default.declaration(ast);
+      let declaration = ast.export_default_declaration_kind_data(export_default.declaration(ast));
 
-      if let ExportDefaultDeclarationKindData::Class(class) =
-        ast.export_default_declaration_kind_data(declaration)
-        && is_pure_class(
-          parser,
-          self.analyze_pure_annotation,
-          class,
-          parser.ast.comments,
-          None,
-        )
-      {
-        let variable = Self::tag_top_level_symbol(parser, &*DEFAULT_STAR_JS_WORD, None);
-        parser.inner_graph.class_with_top_level_symbol.insert(
-          parser.active_synthetic_ast,
-          class.node_id(),
-          variable,
-        );
-      } else if let ExportDefaultDeclarationKindData::Function(function) =
-        ast.export_default_declaration_kind_data(declaration)
-        && is_pure_function(parser, function)
-      {
-        let variable = Self::tag_top_level_symbol(parser, &*DEFAULT_STAR_JS_WORD, None);
-        parser.inner_graph.statement_with_top_level_symbol.insert(
-          parser.active_synthetic_ast,
-          export_decl.node_id(),
-          variable,
-        );
-      }
-      if let ExportDefaultDeclarationKindData::Expr(export_part) =
-        ast.export_default_declaration_kind_data(declaration)
-      {
-        let mut callees = vec![];
-        if is_pure_expression(
-          parser,
-          self.analyze_pure_annotation,
-          export_part,
-          parser.ast.comments,
-          Some(&mut callees),
-        ) {
-          let variable = Self::tag_top_level_symbol(parser, &*DEFAULT_STAR_JS_WORD, None);
-          for (name, span) in callees {
-            variable.add_depend_on(&mut parser.inner_graph, name, span);
-          }
-          let export_node = export_decl.node_id();
-          parser.inner_graph.statement_with_top_level_symbol.insert(
-            parser.active_synthetic_ast,
-            export_node,
-            variable,
-          );
-          if !matches!(
-            ast.expr_data(export_part),
-            ExprData::Function(_)
-              | ExprData::ArrowFunctionExpression(_)
-              | ExprData::StringLiteral(_)
-              | ExprData::NumericLiteral(_)
-              | ExprData::BigIntLiteral(_)
-              | ExprData::BooleanLiteral(_)
-              | ExprData::NullLiteral(_)
-              | ExprData::RegExpLiteral(_)
-          ) {
-            parser.inner_graph.statement_pure_part.insert(
-              parser.active_synthetic_ast,
-              export_node,
-              export_part.span(ast),
-            );
+      match declaration {
+        ExportDefaultDeclarationKindData::Class(class) => {
+          if is_pure_class(parser, self.analyze_pure_annotation, class, None) {
+            let variable = Self::tag_top_level_symbol(parser, &*DEFAULT_STAR_JS_WORD, None);
+            parser
+              .inner_graph
+              .class_with_top_level_symbol
+              .insert(class.node_id(), variable);
           }
         }
+        ExportDefaultDeclarationKindData::Function(function) => {
+          if is_pure_function(parser, function) {
+            let variable = Self::tag_top_level_symbol(parser, &*DEFAULT_STAR_JS_WORD, None);
+            parser
+              .inner_graph
+              .statement_with_top_level_symbol
+              .insert(export_decl.node_id(), variable);
+          }
+        }
+        ExportDefaultDeclarationKindData::Expr(export_part) => {
+          let mut callees = vec![];
+          if is_pure_expression(
+            parser,
+            self.analyze_pure_annotation,
+            export_part,
+            Some(&mut callees),
+          ) {
+            let variable = Self::tag_top_level_symbol(parser, &*DEFAULT_STAR_JS_WORD, None);
+            for (name, span) in callees {
+              variable.add_depend_on(&mut parser.inner_graph, name, span);
+            }
+            let export_node = export_decl.node_id();
+            parser
+              .inner_graph
+              .statement_with_top_level_symbol
+              .insert(export_node, variable);
+            let ast = parser.ast();
+            if !matches!(
+              ast.expr_data(export_part),
+              ExprData::Function(_)
+                | ExprData::ArrowFunctionExpression(_)
+                | ExprData::StringLiteral(_)
+                | ExprData::NumericLiteral(_)
+                | ExprData::BigIntLiteral(_)
+                | ExprData::BooleanLiteral(_)
+                | ExprData::NullLiteral(_)
+                | ExprData::RegExpLiteral(_)
+            ) {
+              let span = export_part.span(ast);
+              parser
+                .inner_graph
+                .statement_pure_part
+                .insert(export_node, span);
+            }
+          }
+        }
+        _ => {}
       }
     }
 
@@ -616,7 +592,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       return None;
     }
 
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if matches!(
       stmt.kind(ast),
       VariableKind::Using | VariableKind::AwaitUsing
@@ -630,41 +606,30 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       let name = ast.get_utf8(identifier.name(ast));
       let mut callees = vec![];
 
-      if let Some(class) = init.as_class(ast)
-        && is_pure_class(
-          parser,
-          self.analyze_pure_annotation,
-          class,
-          parser.ast.comments,
-          None,
-        )
-      {
-        let v = Self::tag_top_level_symbol(parser, name, Some(identifier));
+      if let Some(class) = init.as_class(ast) {
+        if is_pure_class(parser, self.analyze_pure_annotation, class, None) {
+          let v = Self::tag_top_level_symbol(parser, name, Some(identifier));
 
-        parser.inner_graph.class_with_top_level_symbol.insert(
-          parser.active_synthetic_ast,
-          class.node_id(),
-          v,
-        );
-      } else if !init.is_class(ast)
-        && is_pure_expression(
-          parser,
-          self.analyze_pure_annotation,
-          init,
-          parser.ast.comments,
-          Some(&mut callees),
-        )
-      {
+          parser
+            .inner_graph
+            .class_with_top_level_symbol
+            .insert(class.node_id(), v);
+        }
+      } else if is_pure_expression(
+        parser,
+        self.analyze_pure_annotation,
+        init,
+        Some(&mut callees),
+      ) {
         let v = Self::tag_top_level_symbol(parser, name, Some(identifier));
         for (symbol, span) in callees {
           v.add_depend_on(&mut parser.inner_graph, symbol, span);
         }
 
-        parser.inner_graph.decl_with_top_level_symbol.insert(
-          parser.active_synthetic_ast,
-          decl.node_id(),
-          v,
-        );
+        parser
+          .inner_graph
+          .decl_with_top_level_symbol
+          .insert(decl.node_id(), v);
       }
     }
 
@@ -689,22 +654,16 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
     }
 
     parser.inner_graph.set_top_level_symbol(None);
-    let ast = parser.ast.ast;
     let stmt_node = stmt.node_id();
 
-    if let Some(v) = parser
+    if let Some(&v) = parser
       .inner_graph
       .statement_with_top_level_symbol
-      .get(parser.active_synthetic_ast, stmt_node)
+      .get(&stmt_node)
     {
-      parser.inner_graph.set_top_level_symbol(Some(*v));
+      parser.inner_graph.set_top_level_symbol(Some(v));
 
-      if let Some(pure_part) = parser
-        .inner_graph
-        .statement_pure_part
-        .get(parser.active_synthetic_ast, stmt_node)
-      {
-        let pure_part: &Span = pure_part;
+      if let Some(&pure_part) = parser.inner_graph.statement_pure_part.get(&stmt_node) {
         let pure_part_start = pure_part.real_lo();
         let pure_part_end = pure_part.real_hi();
         let dep = PureExpressionDependency::new(
@@ -717,6 +676,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       }
     }
 
+    let ast = parser.ast();
     if let StmtData::ExportDefaultDeclaration(default_decl) = ast.stmt_data(stmt) {
       match ast.export_default_declaration_kind_data(default_decl.declaration(ast)) {
         ExportDefaultDeclarationKindData::Class(class) => {
@@ -742,23 +702,18 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       return None;
     }
 
-    let is_pure_super_class = is_pure_expression(
-      parser,
-      self.analyze_pure_annotation,
-      super_class,
-      parser.ast.comments,
-      None,
-    );
+    let is_pure_super_class =
+      is_pure_expression(parser, self.analyze_pure_annotation, super_class, None);
 
-    if let Some(v) = parser
+    if let Some(&v) = parser
       .inner_graph
       .class_with_top_level_symbol
-      .get(parser.active_synthetic_ast, class.node_id())
+      .get(&class.node_id())
       && is_pure_super_class
     {
-      parser.inner_graph.set_top_level_symbol(Some(*v));
+      parser.inner_graph.set_top_level_symbol(Some(v));
 
-      let expr_span = super_class.span(parser.ast.ast);
+      let expr_span = super_class.span(parser.ast());
 
       let dep = PureExpressionDependency::new_super_class(
         DependencyRange::new(expr_span.real_lo(), expr_span.real_hi()),
@@ -784,7 +739,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
     if let Some(top_level_symbol) = parser
       .inner_graph
       .class_with_top_level_symbol
-      .get(parser.active_synthetic_ast, class.node_id())
+      .get(&class.node_id())
     {
       let top_level_symbol_variable_name = parser
         .inner_graph
@@ -806,16 +761,16 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
        * any other place.
        */
       if matches!(
-        parser.ast.ast.class_element_data(element),
+        parser.ast().class_element_data(element),
         ClassElementData::StaticBlock(_)
       ) {
         let class_var = parser
           .get_variable_info(&top_level_symbol_variable_name)
           .map(|info| ExportedVariableInfo::VariableInfo(info.binding_state()))
           .unwrap_or(ExportedVariableInfo::Name(top_level_symbol_variable_name));
-        if let Some(class_ident) = class.id(parser.ast.ast) {
+        if let Some(class_ident) = class.id(parser.ast()) {
           parser.set_variable(
-            Atom::from(parser.ast.ast.get_utf8(class_ident.name(parser.ast.ast))),
+            Atom::from(parser.ast().get_utf8(class_ident.name(parser.ast()))),
             class_var.clone(),
           );
         }
@@ -836,22 +791,16 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
     if !parser.inner_graph.is_enabled() || !parser.is_top_level_scope() {
       return None;
     }
-    let pure_member = is_pure_class_member(
-      parser,
-      self.analyze_pure_annotation,
-      element,
-      parser.ast.comments,
-      None,
-    );
-    if let Some(v) = parser
+    let pure_member = is_pure_class_member(parser, self.analyze_pure_annotation, element, None);
+    if let Some(&v) = parser
       .inner_graph
       .class_with_top_level_symbol
-      .get(parser.active_synthetic_ast, class.node_id())
+      .get(&class.node_id())
     {
       if !class_member_is_static(parser, element) || pure_member {
-        parser.inner_graph.set_top_level_symbol(Some(*v));
+        parser.inner_graph.set_top_level_symbol(Some(v));
         if !matches!(
-          parser.ast.ast.class_element_data(element),
+          parser.ast().class_element_data(element),
           ClassElementData::MethodDefinition(_) | ClassElementData::TsMethodDefinition(_)
         ) && class_member_is_static(parser, element)
         {
@@ -881,14 +830,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       return None;
     }
 
-    if let Some(v) = parser
+    if let Some(&v) = parser
       .inner_graph
       .decl_with_top_level_symbol
-      .get(parser.active_synthetic_ast, decl.node_id())
+      .get(&decl.node_id())
     {
-      parser.inner_graph.set_top_level_symbol(Some(*v));
+      parser.inner_graph.set_top_level_symbol(Some(v));
 
-      let ast = parser.ast.ast;
+      let ast = parser.ast();
       // Class initializers are tracked separately in class_with_top_level_symbol.
       let init = decl
         .init(ast)
@@ -917,16 +866,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
       parser.walk_expression(init);
       parser.inner_graph.set_top_level_symbol(None);
       return Some(true);
-    } else if decl
-      .id(parser.ast.ast)
-      .is_binding_identifier(parser.ast.ast)
-      && let Some(init) = decl.init(parser.ast.ast)
-      && init.is_class(parser.ast.ast)
+    } else if decl.id(parser.ast()).is_binding_identifier(parser.ast())
+      && let Some(init) = decl.init(parser.ast())
+      && init.is_class(parser.ast())
       && parser
         .inner_graph
         .class_with_top_level_symbol
-        .get(parser.active_synthetic_ast, init.node_id())
-        .is_some()
+        .contains_key(&init.node_id())
     {
       parser.walk_expression(init);
       parser.inner_graph.set_top_level_symbol(None);
@@ -956,7 +902,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InnerGraphParserPlugin {
     if !parser.inner_graph.is_enabled() || for_name != TOP_LEVEL_SYMBOL {
       return None;
     }
-    if expr.operator(parser.ast.ast) == AssignmentOperator::Assign {
+    if expr.operator(parser.ast()) == AssignmentOperator::Assign {
       return Some(true);
     }
     None

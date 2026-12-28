@@ -71,7 +71,7 @@ pub fn resolve_call_trailing_comma_range(
   parser: &JavascriptParser,
   call_expr: CallExpression,
 ) -> Option<DependencyRange> {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let argument = ast.nodes(call_expr.arguments(ast)).next_back()?;
   let start = argument.span(ast).real_hi();
   let end = call_expr.span(ast).real_hi();

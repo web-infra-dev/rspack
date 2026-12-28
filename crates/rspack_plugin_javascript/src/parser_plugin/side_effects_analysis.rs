@@ -20,7 +20,7 @@ use crate::visitors::formal_parameters_are_simple_identifiers;
 #[derive(Clone, Copy)]
 pub(super) struct SideEffectsContext<'a, 'ast> {
   ast: &'a Ast<'ast>,
-  semantic: &'a Semantic<'ast>,
+  semantic: Option<&'a Semantic<'ast>>,
   is_unresolved_ref_safe: bool,
   /// Whether `semantic` covers the enclosing module scope (false for separately parsed
   /// synthetic replacement ASTs, where unresolved names may still be shadowed at the call site).
@@ -32,7 +32,7 @@ pub(super) struct SideEffectsContext<'a, 'ast> {
 impl<'a, 'ast> SideEffectsContext<'a, 'ast> {
   pub(super) fn new(
     ast: &'a Ast<'ast>,
-    semantic: &'a Semantic<'ast>,
+    semantic: Option<&'a Semantic<'ast>>,
     is_unresolved_ref_safe: bool,
     has_module_semantic: bool,
   ) -> Self {
@@ -74,7 +74,11 @@ pub(super) fn may_have_side_effects(expression: Expr, ctx: SideEffectsContext<'_
         return false;
       }
 
-      if is_unresolved_reference(ctx.semantic, identifier) {
+      let Some(semantic) = ctx.semantic else {
+        return true;
+      };
+
+      if is_unresolved_reference(semantic, identifier) {
         !matches!(
           ast.get_utf8(identifier.name(ast)),
           "Infinity"
@@ -285,7 +289,10 @@ fn global_name<'a>(ast: &'a Ast<'_>, semantic: &Semantic<'_>, expression: Expr) 
 }
 
 fn is_global_ref_to(expression: Expr, ctx: SideEffectsContext<'_, '_>, id: &str) -> bool {
-  ctx.has_module_semantic && global_name(ctx.ast, ctx.semantic, expression) == Some(id)
+  ctx.has_module_semantic
+    && ctx
+      .semantic
+      .is_some_and(|semantic| global_name(ctx.ast, semantic, expression) == Some(id))
 }
 
 fn arguments_may_have_side_effects(

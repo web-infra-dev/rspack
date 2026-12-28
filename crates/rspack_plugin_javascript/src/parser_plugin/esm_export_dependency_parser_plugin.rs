@@ -57,7 +57,7 @@ fn create_default_exported_namespace_dependency(
   statement: ExportDefaultDeclaration,
   state: Option<BindingState>,
 ) -> Option<ESMExportImportedSpecifierDependency> {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let settings = parser
     .get_variable_tag_data::<ESMSpecifierData>(state?, ESM_SPECIFIER_TAG)
     .filter(|settings| settings.namespace_import && settings.ids.is_empty())?
@@ -82,15 +82,12 @@ fn create_default_exported_namespace_dependency(
 #[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin {
   fn export(&self, parser: &mut JavascriptParser<'p>, statement: ExportLocal) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let statement_span = statement.span(ast);
+    let declaration_span = statement.declaration_span(ast).map(Into::into);
     let range = DependencyRange::from(statement_span);
     let loc = parser.to_dependency_location(range);
-    let dep = ESMExportHeaderDependency::new(
-      statement_span.into(),
-      statement.declaration_span(ast).map(|span| span.into()),
-      loc,
-    );
+    let dep = ESMExportHeaderDependency::new(statement_span.into(), declaration_span, loc);
     parser.add_presentational_dependency(Arc::new(dep));
     Some(true)
   }
@@ -101,14 +98,15 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     statement: ExportImport,
     source: &Atom,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let statement_span = statement.span(ast);
+    let attributes = get_import_attributes(ast, statement.attributes(ast));
+    let is_star_export = statement.is_star_export(ast);
     parser.last_esm_import_order += 1;
     let clean_dep = ConstDependency::new(statement_span.into(), "".into());
     parser.add_presentational_dependency(Arc::new(clean_dep));
     let range = DependencyRange::from(statement_span);
     let loc = parser.to_dependency_location(range);
-    let attributes = get_import_attributes(ast, statement.attributes(ast));
     let resource_identifier = create_resource_identifier_for_esm_dependency(
       source,
       ImportPhase::Evaluation,
@@ -123,7 +121,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       attributes,
       resource_identifier,
       loc,
-      statement.is_star_export(ast),
+      is_star_export,
     );
     parser.add_dependency(BoxDependency::new(side_effect_dep));
     Some(true)
@@ -137,7 +135,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     export_name: &Atom,
     export_name_span: Span,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let statement_span = statement.span(ast);
     if let Some(binding) = parser.definitions_db.resolve_with_symbol(local_id).1 {
       parser
@@ -248,8 +246,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     export_name: Option<&Atom>,
     export_name_span: Option<Span>,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let statement_span = statement.span(ast);
+    let attributes = get_import_attributes(ast, statement.attributes(ast));
     let star_export_index = if let Some(export_name) = export_name {
       if !parser
         .build_info
@@ -270,7 +269,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     } else {
       Some(parser.build_info.all_star_exports.len())
     };
-    let attributes = get_import_attributes(ast, statement.attributes(ast));
     let resource_identifier = create_resource_identifier_for_esm_dependency(
       source,
       ImportPhase::Evaluation,
@@ -306,7 +304,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     statement: ExportDefaultDeclaration,
     expr: ExportDefaultDeclarationKind,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let expr_data = ast.export_default_declaration_kind_data(expr);
     let expr_span = expr.span(ast);
     let statement_span = statement.span(ast);
@@ -314,13 +312,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     let identifier_state = if let ExportDefaultDeclarationKindData::Expr(expression) = expr_data
       && let ExprData::IdentifierReference(identifier) = ast.expr_data(expression)
     {
-      let resolution = parser
-        .definitions_db
-        .semantic_context
-        .identifier_resolution(parser.ast, identifier);
-      parser
-        .definitions_db
-        .resolve_identifier(parser.ast, identifier, resolution)
+      parser.resolve_identifier(identifier)
     } else {
       None
     };
@@ -336,20 +328,16 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     }
 
     let comment = parser
-      .ast
-      .comments
-      .leading
-      .get(&expr_span.start)
-      .map_or_default(|c| {
-        c.iter()
-          .dedup()
-          .map(|c| match c.kind {
-            CommentKind::Block => concat_string!("/*", c.text, "*/"),
-            CommentKind::Line => format!("//{}\n", c.text),
-          })
-          .collect_vec()
-          .join("")
-      });
+      .comments()
+      .attached_to(expr_span.start)
+      .dedup()
+      .map(|c| match c.kind {
+        CommentKind::Block => concat_string!("/*", c.text, "*/"),
+        CommentKind::Line => format!("//{}\n", c.text),
+      })
+      .collect_vec()
+      .join("");
+    let ast = parser.ast();
     let declaration = match expr_data {
       ExportDefaultDeclarationKindData::Function(f) => {
         let start = f.span(ast).real_lo();
@@ -384,10 +372,24 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         .map(|identifier| DeclarationId::Id(ast.get_utf8(identifier.name(ast)).to_string())),
       _ => None,
     };
+    let is_ident_expr = matches!(
+      expr_data,
+      ExportDefaultDeclarationKindData::Expr(expression)
+        if matches!(ast.expr_data(expression), ExprData::IdentifierReference(_))
+    );
+    let name = match expr_data {
+      ExportDefaultDeclarationKindData::Function(function) => function.id(ast),
+      ExportDefaultDeclarationKindData::Class(class) => class.id(ast),
+      _ => None,
+    }
+    .map_or_else(
+      || DEFAULT_STAR_JS_WORD.clone(),
+      |identifier| Atom::from(ast.get_utf8(identifier.name(ast))),
+    );
     let inline_exports = parser.compiler_options.optimization.inline_exports;
     let inlinable = match expr_data {
       ExportDefaultDeclarationKindData::Expr(expression) if inline_exports => {
-        if let ExprData::IdentifierReference(_) = ast.expr_data(expression) {
+        if is_ident_expr {
           identifier_state
             .and_then(|state| {
               parser.get_variable_tag_data::<ConstValueData>(state, INLINABLE_CONST_TAG)
@@ -412,15 +414,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       parser.to_dependency_location(DependencyRange::from(expr_span)),
     );
     parser.add_dependency(BoxDependency::new(dep));
-    let name = match expr_data {
-      ExportDefaultDeclarationKindData::Function(function) => function.id(ast),
-      ExportDefaultDeclarationKindData::Class(class) => class.id(ast),
-      _ => None,
-    }
-    .map_or_else(
-      || DEFAULT_STAR_JS_WORD.clone(),
-      |identifier| Atom::from(ast.get_utf8(identifier.name(ast))),
-    );
     InnerGraphParserPlugin::add_variable_usage(
       parser,
       &name,

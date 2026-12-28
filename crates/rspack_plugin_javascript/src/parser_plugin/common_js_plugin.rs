@@ -102,7 +102,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
   fn statement(&self, parser: &mut JavascriptParser<'p>, statement: Stmt) -> Option<bool> {
     // Statement walking starts after scope pre-walking, so shadowed bindings are already known.
     Self::tag_require_access(parser);
-    if statement.is_return_statement(parser.ast.ast) && parser.is_top_level_scope() {
+    if statement.is_return_statement(parser.ast()) && parser.is_top_level_scope() {
       parser.build_info.module_concatenation_bailout =
         Some(ModuleConcatenationBailout::TopLevelReturn);
     }
@@ -156,7 +156,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsPlugin {
 
     if for_name == expr_name::MODULE {
       parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-        expr.span(parser.ast.ast).into(),
+        expr.span(parser.ast()).into(),
         "'object'".into(),
       )));
       Some(true)

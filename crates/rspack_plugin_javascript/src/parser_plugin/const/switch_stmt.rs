@@ -1,4 +1,3 @@
-use rspack_util::swc::AstSubRangeExt;
 use swc_next_ecma_ast::SwitchStatement;
 
 use crate::{
@@ -13,9 +12,11 @@ pub fn statement_switch<'p>(
   if !discriminant.is_compile_time_value() {
     return None;
   }
-  let ast = parser.ast.ast;
+  let cases = statement.cases(parser.ast());
   let mut default_case = None;
-  for (index, case) in ast.nodes(statement.cases(ast)).enumerate() {
+  for (index, id) in cases.iter().enumerate() {
+    let ast = parser.ast();
+    let case = ast.get_node_in_sub_range(id);
     let Some(test) = case.test(ast) else {
       default_case = Some(index);
       continue;

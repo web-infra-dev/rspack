@@ -39,19 +39,6 @@ impl ExportsEffect {
       Self::Assign { target, .. } | Self::DefineProperty { target, .. } => target,
     }
   }
-
-  pub(super) fn all_operands(&self, ast: &Ast<'_>, mut is_pure: impl FnMut(Expr) -> bool) -> bool {
-    match self {
-      Self::Assign { value, .. } => is_pure(*value),
-      Self::DefineProperty { descriptor, .. } => {
-        ast.nodes(descriptor.properties(ast)).all(|property| {
-          property
-            .as_object_property(ast)
-            .is_some_and(|property| is_pure(property.value(ast)))
-        })
-      }
-    }
-  }
 }
 
 pub(super) fn exports_effect(ast: &Ast<'_>, expression: Expr) -> Option<ExportsEffect> {

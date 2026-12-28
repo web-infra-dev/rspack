@@ -26,7 +26,7 @@ pub struct JavascriptMetaInfoPlugin;
 #[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for JavascriptMetaInfoPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, program: Program) -> Option<bool> {
-    if has_top_level_using_declaration(parser.ast.ast, program) {
+    if has_top_level_using_declaration(parser.ast(), program) {
       // Concatenation would defer disposal to the end of the enclosing scope.
       parser.build_info.module_concatenation_bailout =
         Some(ModuleConcatenationBailout::TopLevelUsing);
@@ -63,8 +63,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for JavascriptMetaInfoPlugin {
       .get_or_insert_default();
     let has_direct_eval = parser.build_info.has_direct_eval;
     let mut mutated = Vec::new();
+    let ast = &parser.ast;
     let definitions = &parser.definitions_db;
-    definitions.for_each_current_variable(|name, info| {
+    definitions.for_each_current_variable(ast, |name, info| {
       if !definitions.expect_get_variable(info).is_free() {
         // Direct eval can reach any top-level binding through a FREE alias.
         if has_direct_eval {

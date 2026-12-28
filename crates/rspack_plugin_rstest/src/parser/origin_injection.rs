@@ -30,31 +30,33 @@ impl RstestParserPlugin {
     parser: &mut JavascriptParser,
     call_expr: CallExpression,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let (require_ident, _) = call_member_identifiers(ast, call_expr)?;
-
-    if parser
-      .get_variable_info(ast.get_utf8(require_ident.name(ast)))
-      .is_some()
-    {
-      return None;
-    }
-
+    let require_name = ast.get_utf8(require_ident.name(ast));
     let args = call_expr.arguments(ast);
     if !(1..=2).contains(&args.len()) {
       return None;
     }
-
     let first_arg = ast.first(args)?;
     if first_arg.is_spread_element(ast)
-      || self.has_ignore_comment(parser, call_expr.span(ast), first_arg.span(ast))
+      || ast
+        .second(args)
+        .is_some_and(|arg| arg.is_spread_element(ast))
     {
       return None;
     }
+    let call_span = call_expr.span(ast);
+    let first_arg_span = first_arg.span(ast);
+    let callee_span = call_expr.callee(ast).span(ast);
+    let last_arg_end = ast
+      .nodes(args)
+      .next_back()
+      .expect("args has at least one element")
+      .span(ast)
+      .real_hi();
 
-    if ast
-      .second(args)
-      .is_some_and(|arg| arg.is_spread_element(ast))
+    if parser.get_variable_info(require_name).is_some()
+      || self.has_ignore_comment(parser, call_span, first_arg_span)
     {
       return None;
     }
@@ -62,19 +64,15 @@ impl RstestParserPlugin {
     let resource_path = parser.resource_data.path()?;
     let origin_path = resource_path.as_str().to_string();
 
-    let last_arg = ast
-      .nodes(args)
-      .next_back()
-      .expect("args has at least one element");
     parser.add_presentational_dependency(Arc::new(RstestRequireResolveOriginDependency::new(
-      call_expr.callee(ast).span(ast).into(),
-      last_arg.span(ast).real_hi(),
+      callee_span.into(),
+      last_arg_end,
       origin_path,
     )));
 
     // Returning `Some(true)` short-circuits the default walker for this call,
     // so preserve dependency collection for nested expressions in arguments.
-    parser.walk_arguments(ast.nodes(args));
+    parser.walk_arguments(args);
     Some(true)
   }
 
@@ -86,7 +84,7 @@ impl RstestParserPlugin {
   ) -> Option<bool> {
     self.config.dynamic_import_origin_callee.as_ref()?;
 
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let import_span = import_expr.span(ast);
 
     // Only handle the regular evaluation phase. `import.defer(...)` and
@@ -108,6 +106,10 @@ impl RstestParserPlugin {
     // Mirror `ImportParserPlugin.import_call`'s `/* webpackIgnore: true */`
     // bailout before evaluating arbitrary expressions.
     let source_span = source.span(ast);
+    let options = import_expr.options(ast);
+    let args_end = options.unwrap_or(source).span(ast).real_hi();
+    let has_attributes = options.is_some();
+    let import_then_args = import_then.map(|call| call.arguments(ast));
     let magic = try_extract_magic_comment(parser, import_span, source_span);
     if magic.get_ignore().unwrap_or_default() {
       return None;
@@ -121,9 +123,6 @@ impl RstestParserPlugin {
     let resource_path = parser.resource_data.path()?;
     let origin_path = resource_path.as_str().to_string();
 
-    let options = import_expr.options(ast);
-    let args_end = options.unwrap_or(source).span(ast).real_hi();
-    let has_attributes = options.is_some();
     let import_keyword_span = Span::new(import_span.start, import_span.start + 6);
 
     parser.add_presentational_dependency(Arc::new(RstestDynamicImportOriginDependency::new(
@@ -141,8 +140,8 @@ impl RstestParserPlugin {
     if let Some(options) = options {
       parser.walk_expression(options);
     }
-    if let Some(import_then) = import_then {
-      parser.walk_arguments(ast.nodes(import_then.arguments(ast)));
+    if let Some(import_then_args) = import_then_args {
+      parser.walk_arguments(import_then_args);
     }
 
     Some(true)

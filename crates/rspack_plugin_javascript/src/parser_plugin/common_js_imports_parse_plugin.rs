@@ -303,15 +303,15 @@ pub(crate) fn is_create_require_namespace_member(
   parser: &mut JavascriptParser,
   expr: Expr,
 ) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let Some(member_expr) = expr.as_member_expression(ast) else {
     return false;
   };
   let Some(namespace) = member_expr.object(ast).as_identifier_reference(ast) else {
     return false;
   };
-  let Some(settings) =
-    parser.get_tag_data::<ESMSpecifierData>(ast.get_utf8(namespace.name(ast)), ESM_SPECIFIER_TAG)
+  let namespace_name = ast.get_utf8(namespace.name(ast));
+  let Some(settings) = parser.get_tag_data::<ESMSpecifierData>(namespace_name, ESM_SPECIFIER_TAG)
   else {
     return false;
   };
@@ -319,6 +319,7 @@ pub(crate) fn is_create_require_namespace_member(
   let module_object_import = is_create_require_module_object_import(settings);
   module_object_import
     && create_require_import_specifier(parser, &source).is_some_and(|specifier| {
+      let ast = parser.ast();
       let property = member_expr.property(ast);
       if !member_expr.computed(ast) {
         return property
@@ -483,7 +484,7 @@ fn evaluate_create_require_argument(parser: &mut JavascriptParser, arg: Expr) ->
     return Some(value);
   }
 
-  if let Some(member) = arg.as_member_expression(parser.ast.ast)
+  if let Some(member) = arg.as_member_expression(parser.ast())
     && is_meta_url(parser, member)
   {
     return Url::from_file_path(parser.resource_data.resource())
@@ -491,19 +492,20 @@ fn evaluate_create_require_argument(parser: &mut JavascriptParser, arg: Expr) ->
       .map(|url| url.to_string());
   }
 
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let new_expr = arg.as_new_expression(ast)?;
-  if ast.get_utf8(new_expr.callee(ast).as_identifier_reference(ast)?.name(ast)) != "URL"
-    || parser.get_variable_info("URL").is_some()
-  {
+  let is_url = ast.get_utf8(new_expr.callee(ast).as_identifier_reference(ast)?.name(ast)) == "URL";
+  let args = new_expr.arguments(ast);
+  let first_arg = ast.first(args).and_then(|arg| arg.as_expr(ast));
+  let second_arg = ast.second(args);
+  if !is_url || parser.get_variable_info("URL").is_some() {
     return None;
   }
-  let args = new_expr.arguments(ast);
-  if let Some(first_arg) = ast.first(args).and_then(|arg| arg.as_expr(ast))
+  if let Some(first_arg) = first_arg
     && let Some(value) = parser.evaluate_expression(first_arg).as_string()
     && value.starts_with("file:/")
   {
-    if let Some(base) = ast.second(args)
+    if let Some(base) = second_arg
       && !is_valid_ignored_url_base_arg(parser, base)
     {
       return None;
@@ -548,9 +550,10 @@ fn ignored_url_args_are_side_effect_free_from(
   args: SubRange<Argument>,
   start: usize,
 ) -> bool {
-  let ast = parser.ast.ast;
-  ast.nodes(args).skip(start).all(|arg| {
-    arg
+  args.iter().skip(start).all(|id| {
+    let ast = parser.ast();
+    ast
+      .get_node_in_sub_range(id)
       .as_expr(ast)
       .is_some_and(|expr| is_side_effect_free_ignored_url_arg(parser, expr))
   })
@@ -559,7 +562,7 @@ fn ignored_url_args_are_side_effect_free_from(
 #[cold]
 #[inline(never)]
 fn is_side_effect_free_ignored_url_arg(parser: &mut JavascriptParser, expr: Expr) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   match ast.expr_data(expr) {
     ExprData::StringLiteral(_)
     | ExprData::NumericLiteral(_)
@@ -585,7 +588,7 @@ fn parse_create_require_argument(
   call_expr: CallExpression,
   emit_warning: bool,
 ) -> Option<CreateRequireArgument> {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let args = call_expr.arguments(ast);
   parse_create_require_argument_from_args(parser, args, call_expr.span(ast), emit_warning)
 }
@@ -605,7 +608,7 @@ fn parse_create_require_argument_from_args(
     return None;
   }
 
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let first_arg = ast
     .first(args)
     .expect("argument index should be within range");
@@ -625,7 +628,7 @@ fn parse_create_require_argument_from_args(
       add_create_require_warning(
         parser,
         "module.createRequire failed parsing argument.",
-        arg.span(parser.ast.ast),
+        arg.span(parser.ast()),
       );
     }
     return None;
@@ -635,7 +638,7 @@ fn parse_create_require_argument_from_args(
     add_create_require_warning(
       parser,
       "module.createRequire supports only file URLs and absolute paths.",
-      arg.span(parser.ast.ast),
+      arg.span(parser.ast()),
     );
   }
   Some(CreateRequireArgument {
@@ -652,14 +655,14 @@ fn parse_create_require_new_argument(
   new_expr: NewExpression,
   emit_warning: bool,
 ) -> Option<CreateRequireArgument> {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let args = new_expr.arguments(ast);
   parse_create_require_argument_from_args(parser, args, new_expr.span(ast), emit_warning)
 }
 
 #[inline(never)]
 fn should_replace_create_require_argument(parser: &mut JavascriptParser, arg: Expr) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   if let Some(member) = arg.as_member_expression(ast)
     && is_meta_url(parser, member)
   {
@@ -668,20 +671,21 @@ fn should_replace_create_require_argument(parser: &mut JavascriptParser, arg: Ex
       .import_meta()
       .is_known_property_enabled(ImportMetaKnownProperties::URL);
   }
+  let ast = parser.ast();
   let Some(new_expr) = arg.as_new_expression(ast) else {
     return true;
   };
-  if new_expr
+  let is_url = new_expr
     .callee(ast)
     .as_identifier_reference(ast)
-    .is_some_and(|ident| ast.get_utf8(ident.name(ast)) == "URL")
-    && parser.get_variable_info("URL").is_none()
-  {
+    .is_some_and(|ident| ast.get_utf8(ident.name(ast)) == "URL");
+  let args = new_expr.arguments(ast);
+  let second_arg = ast.second(args);
+  if is_url && parser.get_variable_info("URL").is_none() {
     let is_absolute_file_url = is_absolute_file_url_constructor_arg(parser, arg);
     let start = if is_absolute_file_url { 1 } else { 2 };
-    let args = new_expr.arguments(ast);
     if is_absolute_file_url
-      && let Some(base) = ast.second(args)
+      && let Some(base) = second_arg
       && !is_valid_ignored_url_base_arg(parser, base)
     {
       return false;
@@ -694,7 +698,7 @@ fn should_replace_create_require_argument(parser: &mut JavascriptParser, arg: Ex
 
 #[inline(never)]
 fn can_defer_create_require_call(parser: &mut JavascriptParser, args: SubRange<Argument>) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   args.len() == 1
     && ast
       .first(args)
@@ -723,16 +727,17 @@ fn clear_create_require_call(parser: &mut JavascriptParser, span: Span) {
 
 #[inline(never)]
 fn is_valid_ignored_url_base_arg(parser: &mut JavascriptParser, base: Argument) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let Some(base) = base.as_expr(ast) else {
     return false;
   };
-  if let Some(ident) = base.as_identifier_reference(ast)
-    && ast.get_utf8(ident.name(ast)) == "undefined"
-    && parser.get_variable_info("undefined").is_none()
-  {
+  let is_undefined_ident = base
+    .as_identifier_reference(ast)
+    .is_some_and(|ident| ast.get_utf8(ident.name(ast)) == "undefined");
+  if is_undefined_ident && parser.get_variable_info("undefined").is_none() {
     return true;
   }
+  let ast = parser.ast();
   if let Some(unary) = base.as_unary_expression(ast)
     && unary.operator(ast) == UnaryOperator::Void
     && is_side_effect_free_ignored_url_arg(parser, unary.argument(ast))
@@ -747,59 +752,59 @@ fn is_valid_ignored_url_base_arg(parser: &mut JavascriptParser, base: Argument) 
 
 #[inline(never)]
 fn is_absolute_file_url_constructor_arg(parser: &mut JavascriptParser, arg: Expr) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let Some(new_expr) = arg.as_new_expression(ast) else {
     return false;
   };
-  if new_expr
+  let is_url = new_expr
     .callee(ast)
     .as_identifier_reference(ast)
-    .is_none_or(|ident| ast.get_utf8(ident.name(ast)) != "URL")
-    || parser.get_variable_info("URL").is_some()
-  {
+    .is_some_and(|ident| ast.get_utf8(ident.name(ast)) == "URL");
+  let first_arg = ast
+    .first(new_expr.arguments(ast))
+    .and_then(|arg| arg.as_expr(ast));
+  if !is_url || parser.get_variable_info("URL").is_some() {
     return false;
   };
-  let args = new_expr.arguments(ast);
-  ast
-    .first(args)
-    .and_then(|arg| arg.as_expr(ast))
+  first_arg
     .and_then(|arg| parser.evaluate_expression(arg).as_string())
     .is_some_and(|value| value.starts_with("file:/"))
 }
 
 #[inline(never)]
 fn walk_create_require_callee(parser: &mut JavascriptParser, call_expr: CallExpression) {
-  parser.walk_expression(call_expr.callee(parser.ast.ast));
+  parser.walk_expression(call_expr.callee(parser.ast()));
 }
 
 fn walk_create_require_ignored_args(parser: &mut JavascriptParser, call_expr: CallExpression) {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let args = call_expr.arguments(ast);
   if args.len() > 1 {
-    parser.walk_arguments(ast.nodes(args).skip(1));
+    parser.walk_arguments_skip(args, 1);
   }
 }
 
 #[inline(never)]
 fn is_unbound_url_constructor(parser: &mut JavascriptParser, callee: Expr) -> bool {
   callee
-    .as_identifier_reference(parser.ast.ast)
-    .is_some_and(|ident| parser.ast.ast.get_utf8(ident.name(parser.ast.ast)) == "URL")
+    .as_identifier_reference(parser.ast())
+    .is_some_and(|ident| parser.ast().get_utf8(ident.name(parser.ast())) == "URL")
     && parser.get_variable_info("URL").is_none()
 }
 
 #[inline(never)]
 fn walk_create_require_argument_side_effects(parser: &mut JavascriptParser, arg: Expr) {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let Some(new_expr) = arg.as_new_expression(ast) else {
     return;
   };
-  if !is_unbound_url_constructor(parser, new_expr.callee(ast)) {
+  let callee = new_expr.callee(ast);
+  let args = new_expr.arguments(ast);
+  if !is_unbound_url_constructor(parser, callee) {
     return;
   };
-  let args = new_expr.arguments(ast);
   if args.len() > 1 {
-    parser.walk_arguments(ast.nodes(args).skip(1));
+    parser.walk_arguments_skip(args, 1);
   }
 }
 
@@ -841,31 +846,35 @@ fn side_effects_with_suffix(side_effects: &str, suffix: &str) -> Box<str> {
 
 #[inline(never)]
 fn create_require_url_arg_side_effects(parser: &mut JavascriptParser, arg: Expr) -> String {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let Some(new_expr) = arg.as_new_expression(ast) else {
     return String::new();
   };
-  if !is_unbound_url_constructor(parser, new_expr.callee(ast)) {
+  let callee = new_expr.callee(ast);
+  let args = new_expr.arguments(ast);
+  if !is_unbound_url_constructor(parser, callee) {
     return String::new();
   };
-  let args = new_expr.arguments(ast);
   let start = if is_absolute_file_url_constructor_arg(parser, arg) {
     1
   } else {
     2
   };
   let mut side_effects = String::new();
-  for argument in ast.nodes(args).skip(start) {
+  for id in args.iter().skip(start) {
+    let ast = parser.ast();
+    let argument = ast.get_node_in_sub_range(id);
     let expression = argument_expression(ast, argument);
-    let Some(source) = source_for_span(parser, expression.span(ast)) else {
+    let is_spread = argument.as_expr(ast).is_none();
+    let expr_span = expression.span(ast);
+    let member = expression.as_member_expression(ast);
+    let Some(source) = source_for_span(parser, expr_span) else {
       continue;
     };
-    if argument.as_expr(ast).is_none() {
+    if is_spread {
       push_spread_side_effect(&mut side_effects, &source);
     } else if !is_side_effect_free_ignored_url_arg(parser, expression)
-      && !expression
-        .as_member_expression(ast)
-        .is_some_and(|expr| is_meta_url(parser, expr))
+      && !member.is_some_and(|expr| is_meta_url(parser, expr))
     {
       push_side_effect(&mut side_effects, &source);
     }
@@ -902,7 +911,7 @@ fn create_require_extra_arg_side_effects(
   parser: &JavascriptParser,
   args: SubRange<Argument>,
 ) -> String {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let mut side_effects = String::new();
   for argument in ast.nodes(args).skip(1) {
     let expression = argument_expression(ast, argument);
@@ -927,7 +936,7 @@ fn create_require_args_side_effects(
   let mut side_effects = if argument.replace_argument {
     String::new()
   } else {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     create_require_url_arg_side_effects(
       parser,
       argument_expression(
@@ -987,7 +996,7 @@ pub(crate) fn evaluate_create_require_new_expression<'p>(
     return None;
   }
   let argument = parse_create_require_new_argument(parser, expr, false)?;
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let args = expr.arguments(ast);
   Some(evaluate_created_require(
     parser,
@@ -1003,7 +1012,7 @@ fn evaluate_create_require_call_expression<'p>(
   expr: CallExpression,
 ) -> Option<BasicEvaluatedExpression<'p>> {
   let argument = parse_create_require_argument(parser, expr, false)?;
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let args = expr.arguments(ast);
   Some(evaluate_created_require(
     parser,
@@ -1063,20 +1072,25 @@ fn deferred_create_require_callee(
   callee: Expr,
   call_span: Span,
 ) -> Option<DeferredCreateRequireCallee> {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let (settings, range, direct_import) = if let Some(ident) = callee.as_identifier_reference(ast) {
+    let name = ast.get_utf8(ident.name(ast));
+    let span = ident.span(ast);
     let settings = parser
-      .get_tag_data::<ESMSpecifierData>(ast.get_utf8(ident.name(ast)), ESM_SPECIFIER_TAG)?
+      .get_tag_data::<ESMSpecifierData>(name, ESM_SPECIFIER_TAG)?
       .clone();
-    (settings, ident.span(ast).into(), true)
+    (settings, span.into(), true)
   } else {
     let member = callee.as_member_expression(ast)?;
     let namespace = member.object(ast).as_identifier_reference(ast)?;
+    let namespace_name = ast.get_utf8(namespace.name(ast));
+    let member_name = static_member_name(ast, member)?;
+    let callee_span = callee.span(ast);
     let mut settings = parser
-      .get_tag_data::<ESMSpecifierData>(ast.get_utf8(namespace.name(ast)), ESM_SPECIFIER_TAG)?
+      .get_tag_data::<ESMSpecifierData>(namespace_name, ESM_SPECIFIER_TAG)?
       .clone();
-    settings.ids.push(static_member_name(ast, member)?);
-    (settings, callee.span(ast).into(), false)
+    settings.ids.push(member_name);
+    (settings, callee_span.into(), false)
   };
   Some(DeferredCreateRequireCallee {
     settings,
@@ -1154,7 +1168,7 @@ fn pre_tag_created_require_declarator(
   declaration: VariableDeclaration,
 ) {
   // Register metadata only; the normal declarator walk still creates or clears dependencies.
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   if declaration.kind(ast) != VariableKind::Const {
     return;
   }
@@ -1168,18 +1182,22 @@ fn pre_tag_created_require_declarator(
     return;
   };
   let callee = call.callee(ast);
-  let is_create_require_callee = callee
+  let callee_ident_name = callee
     .as_identifier_reference(ast)
-    .is_some_and(|ident| is_create_require_specifier(parser, ast.get_utf8(ident.name(ast))))
-    || is_create_require_namespace_member(parser, callee);
+    .map(|ident| ast.get_utf8(ident.name(ast)));
   let args = call.arguments(ast);
+  let call_span = call.span(ast);
+  let name = Atom::from(ast.get_utf8(binding.name(ast)));
+  let first_arg_expr = ast.first(args).map(|arg| argument_expression(ast, arg));
+  let is_create_require_callee = callee_ident_name
+    .is_some_and(|ident| is_create_require_specifier(parser, ident))
+    || is_create_require_namespace_member(parser, callee);
   if !is_create_require_callee || !can_defer_create_require_call(parser, args) {
     return;
   }
   let Some(argument) = parse_create_require_argument(parser, call, false) else {
     return;
   };
-  let call_span = call.span(ast);
   let Some(deferred_callee) = deferred_create_require_callee(parser, callee, call_span) else {
     return;
   };
@@ -1188,7 +1206,6 @@ fn pre_tag_created_require_declarator(
     context,
     replace_argument: _,
   } = argument;
-  let name = Atom::from(ast.get_utf8(binding.name(ast)));
   parser.tag_variable(
     name,
     CREATED_REQUIRE_IDENTIFIER_TAG,
@@ -1204,12 +1221,7 @@ fn pre_tag_created_require_declarator(
   parser.created_require_references.add_pending(
     call_span,
     deferred_callee,
-    argument_expression(
-      ast,
-      ast
-        .first(args)
-        .expect("argument index should be within range"),
-    ),
+    first_arg_expr.expect("argument index should be within range"),
     statement_path,
     prev_statement,
   );
@@ -1226,14 +1238,21 @@ fn tag_created_require_declarator(
   deferred_callee: Option<DeferredCreateRequireCallee>,
   argument: CreateRequireArgument,
 ) {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
+  let binding_name = Atom::from(ast.get_utf8(binding.name(ast)));
+  let first_arg_expr = argument_expression(
+    ast,
+    ast
+      .first(args)
+      .expect("argument index should be within range"),
+  );
+  let first_arg_span = first_arg_expr.span(ast);
   let CreateRequireArgument {
     value,
     context,
     replace_argument,
   } = argument;
   let deferred = deferred_callee.is_some();
-  let binding_name = Atom::from(parser.ast.ast.get_utf8(binding.name(parser.ast.ast)));
   parser.definitions_db.define(binding_name.clone());
   parser.tag_variable(
     binding_name,
@@ -1251,32 +1270,21 @@ fn tag_created_require_declarator(
     parser.created_require_references.add_pending(
       call_span,
       callee,
-      argument_expression(
-        ast,
-        ast
-          .first(args)
-          .expect("argument index should be within range"),
-      ),
+      first_arg_expr,
       statement_path,
       prev_statement,
     );
   } else if clear_call {
     clear_create_require_call(parser, call_span);
   } else if replace_argument {
-    let first_arg = ast
-      .first(args)
-      .expect("argument index should be within range");
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-      argument_expression(ast, first_arg).span(ast).into(),
+      first_arg_span.into(),
       json_stringify_str(&value).into(),
     )));
   } else {
-    let first_arg = ast
-      .first(args)
-      .expect("argument index should be within range");
-    walk_create_require_argument_side_effects(parser, argument_expression(ast, first_arg));
+    walk_create_require_argument_side_effects(parser, first_arg_expr);
   }
-  parser.walk_arguments(ast.nodes(args).skip(1));
+  parser.walk_arguments_skip(args, 1);
 }
 
 fn clear_create_require_tag<'key>(parser: &mut JavascriptParser, name: impl Into<AtomRef<'key>>) {
@@ -1385,7 +1393,7 @@ fn walk_unsupported_create_require_resolve(
   call_expr: CallExpression,
 ) {
   walk_create_require_callee(parser, inner_call_expr);
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let inner_args = inner_call_expr.arguments(ast);
   if inner_args.len() == 1
     && let Some(arg) = ast
@@ -1395,31 +1403,30 @@ fn walk_unsupported_create_require_resolve(
     if let Some(value) = evaluate_create_require_argument(parser, arg) {
       if should_replace_create_require_argument(parser, arg) {
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-          arg.span(parser.ast.ast).into(),
+          arg.span(parser.ast()).into(),
           json_stringify_str(&value).into(),
         )));
       } else {
         walk_create_require_argument_side_effects(parser, arg);
       }
-    } else if let Some(new_expr) = arg.as_new_expression(parser.ast.ast)
-      && is_unbound_url_constructor(parser, new_expr.callee(parser.ast.ast))
-      && let args = new_expr.arguments(parser.ast.ast)
+    } else if let Some(new_expr) = arg.as_new_expression(parser.ast())
+      && is_unbound_url_constructor(parser, new_expr.callee(parser.ast()))
+      && let args = new_expr.arguments(parser.ast())
       && args.len() > 2
     {
-      let ast = parser.ast.ast;
       if get_url_request(parser, new_expr).is_some() {
-        parser.walk_arguments(ast.nodes(args).skip(2));
+        parser.walk_arguments_skip(args, 2);
       } else {
-        parser.walk_arguments(ast.nodes(args));
+        parser.walk_arguments(args);
       }
     } else {
       parser.walk_expression(arg);
     }
   } else {
-    parser.walk_arguments(ast.nodes(inner_args));
+    parser.walk_arguments(inner_args);
   }
-  let ast = parser.ast.ast;
-  parser.walk_arguments(ast.nodes(call_expr.arguments(ast)));
+  let ast = parser.ast();
+  parser.walk_arguments(call_expr.arguments(ast));
 }
 
 fn tag_commonjs_require_referenced(
@@ -1427,7 +1434,7 @@ fn tag_commonjs_require_referenced(
   require_call: CallExpression,
   variable_name: Atom,
 ) {
-  let require_span = require_call.span(parser.ast.ast);
+  let require_span = require_call.span(parser.ast());
   parser
     .common_js_require_references
     .add_require(require_span);
@@ -1453,7 +1460,7 @@ fn create_commonjs_require_context_dependency(
   let result = create_context_dependency(param, parser);
   let request = result.request();
 
-  let span = call_expr.span(parser.ast.ast);
+  let span = call_expr.span(parser.ast());
   let options = ContextOptions {
     mode: ContextMode::Sync,
     recursive: true,
@@ -1473,7 +1480,7 @@ fn create_commonjs_require_context_dependency(
     options,
     loc,
     range,
-    Some(arg_expr.span(parser.ast.ast).into()),
+    Some(arg_expr.span(parser.ast()).into()),
     parser.in_try,
     request_context,
   );
@@ -1520,7 +1527,7 @@ pub(crate) fn is_require_call_expr(parser: &mut JavascriptParser, call: CallExpr
     return false;
   }
 
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   if call.arguments(ast).len() != 1 {
     return false;
   }
@@ -1534,7 +1541,7 @@ pub(crate) fn is_require_call_expr(parser: &mut JavascriptParser, call: CallExpr
       .unwrap_or_default();
   }
 
-  if let Some(member) = callee.as_member_expression(parser.ast.ast) {
+  if let Some(member) = callee.as_member_expression(parser.ast()) {
     return member
       .call_hooks_name(parser, |_, for_name| {
         (for_name == expr_name::MODULE_REQUIRE).then_some(true)
@@ -1599,7 +1606,7 @@ impl CommonJsImportsParserPlugin {
   }
 
   fn should_process_resolve(parser: &mut JavascriptParser, call_expr: CallExpression) -> bool {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let Some(member_expr) = call_expr.callee(ast).as_member_expression(ast) else {
       return false;
     };
@@ -1626,7 +1633,7 @@ impl CommonJsImportsParserPlugin {
     weak: bool,
     request_context: Option<Context>,
   ) {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let args = call_expr.arguments(ast);
     if args.len() != 1 {
       return;
@@ -1635,15 +1642,16 @@ impl CommonJsImportsParserPlugin {
     let argument = ast
       .first(args)
       .expect("argument index should be within range");
+    let call_span = call_expr.span(ast);
+    let argument_expr = argument_expression(ast, argument);
     if let Some(argument_expr) = argument.as_expr(ast)
-      && Self::has_ignore_comment(parser, call_expr.span(ast), argument_expr.span(ast))
+      && Self::has_ignore_comment(parser, call_span, argument_expr.span(ast))
     {
       return;
     }
 
-    let argument_expr = argument_expression(ast, argument);
     let param = parser.evaluate_expression(argument_expr);
-    let range = call_expr.callee(parser.ast.ast).span(parser.ast.ast).into();
+    let range = call_expr.callee(parser.ast()).span(parser.ast()).into();
     let loc = parser.to_dependency_location(range);
     let require_resolve_header_dependency =
       BoxDependency::new(RequireResolveHeaderDependency::new(range, loc));
@@ -1672,7 +1680,7 @@ impl CommonJsImportsParserPlugin {
     parser: &mut JavascriptParser,
     expr: CallExpression,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let args = expr.arguments(ast);
     if args.len() != 1
       || ast
@@ -1682,12 +1690,12 @@ impl CommonJsImportsParserPlugin {
         .is_none()
     {
       preserve_unhandled_created_require(parser);
-      parser.walk_arguments(ast.nodes(args));
+      parser.walk_arguments(args);
       return Some(true);
     }
     if matches!(parser.javascript_options.require_resolve, Some(false)) {
       preserve_unhandled_created_require(parser);
-      parser.walk_arguments(ast.nodes(args));
+      parser.walk_arguments(args);
       return Some(true);
     }
     self.process_resolve(parser, expr, false, current_created_require_context(parser));
@@ -1753,7 +1761,7 @@ impl CommonJsImportsParserPlugin {
     members: &[Atom],
     is_call: bool,
   ) -> Option<CommonJsFullRequireDependency> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let args = call_expr.arguments(ast);
     if args.len() != 1 {
       return None;
@@ -1761,13 +1769,15 @@ impl CommonJsImportsParserPlugin {
     let arg = ast
       .first(args)
       .expect("argument index should be within range");
+    let call_span = call_expr.span(ast);
+    let arg_expr = argument_expression(ast, arg);
     if let Some(argument_expr) = arg.as_expr(ast)
-      && Self::has_ignore_comment(parser, call_expr.span(ast), argument_expr.span(ast))
+      && Self::has_ignore_comment(parser, call_span, argument_expr.span(ast))
     {
       return None;
     }
-    let param = parser.evaluate_expression(argument_expression(ast, arg));
-    let member_span = member_expr.span(parser.ast.ast);
+    let param = parser.evaluate_expression(arg_expr);
+    let member_span = member_expr.span(parser.ast());
     let range = DependencyRange::from(member_span);
     let loc = parser.to_dependency_location(range);
     param.is_string().then(|| {
@@ -1852,7 +1862,7 @@ impl CommonJsImportsParserPlugin {
     param: &BasicEvaluatedExpression,
     request_context: Option<Context>,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let Some(argument_expr) = ast.first(call_expr.arguments(ast)) else {
       unreachable!("ensure require includes arguments")
     };
@@ -1898,7 +1908,7 @@ impl CommonJsImportsParserPlugin {
     expr: CallOrNewExpression,
     request_context: Option<Context>,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let callee = expr.callee(ast);
     let args = expr.args(ast);
     let expr_span = expr.span(ast);
@@ -1935,7 +1945,7 @@ impl CommonJsImportsParserPlugin {
         }
       }
       if !is_expression {
-        let range: DependencyRange = callee.span(parser.ast.ast).into();
+        let range: DependencyRange = callee.span(parser.ast()).into();
         let loc = parser.to_dependency_location(range);
         parser.add_presentational_dependency(Arc::new(RequireHeaderDependency::new(range, loc)));
         return Some(true);
@@ -1966,7 +1976,7 @@ impl CommonJsImportsParserPlugin {
     {
       self.process_require_context(parser, call_expr, &param, request_context);
     } else {
-      let range: DependencyRange = callee.span(parser.ast.ast).into();
+      let range: DependencyRange = callee.span(parser.ast()).into();
       let loc = parser.to_dependency_location(range);
       parser.add_presentational_dependency(Arc::new(RequireHeaderDependency::new(range, loc)));
     }
@@ -2038,11 +2048,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       return None;
     }
 
-    let ast = parser.ast.ast;
-    if let Some(call) = expr.as_call_expression(ast)
-      && is_require_call_expr(parser, call)
-    {
-      return Some(true);
+    let ast = parser.ast();
+    if let Some(call) = expr.as_call_expression(ast) {
+      if is_require_call_expr(parser, call) {
+        return Some(true);
+      }
+      return None;
     }
     if let Some(ident) = expr.as_identifier_reference(ast)
       && let Some(name_info) = parser.get_name_info_from_variable(ast.get_utf8(ident.name(ast)))
@@ -2071,15 +2082,16 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       return None;
     }
 
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if declaration.kind(ast) != VariableKind::Var
       && let Some(init) = declarator.init(ast)
       && let Some(call) = init.as_call_expression(ast)
       && let Some(binding) = declarator.id(ast).as_binding_identifier(ast)
-      && is_require_call_expr(parser, call)
     {
       let name = Atom::from(ast.get_utf8(binding.name(ast)));
-      tag_commonjs_require_referenced(parser, call, name);
+      if is_require_call_expr(parser, call) {
+        tag_commonjs_require_referenced(parser, call, name);
+      }
     }
     None
   }
@@ -2094,57 +2106,49 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       return None;
     }
 
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let init = declarator.init(ast)?;
-    if let Some(init) = init.as_identifier_reference(ast)
-      && let Some(data) = parser
-        .get_tag_data::<CreatedRequireTagData>(
-          ast.get_utf8(init.name(ast)),
-          CREATED_REQUIRE_IDENTIFIER_TAG,
-        )
-        .cloned()
-      && let Some(binding) = declarator.id(ast).as_binding_identifier(ast)
-    {
-      let name = Atom::from(ast.get_utf8(binding.name(ast)));
-      parser.definitions_db.define(name.clone());
-      parser.tag_variable(
-        name,
-        CREATED_REQUIRE_IDENTIFIER_TAG,
-        Some(CreatedRequireTagData {
-          side_effects: String::new(),
-          ..data
-        }),
-      );
-      return Some(true);
-    }
-
-    if let Some(init) = init.as_identifier_reference(ast)
-      && is_create_require_specifier(parser, ast.get_utf8(init.name(ast)))
-      && let Some(binding) = declarator.id(ast).as_binding_identifier(ast)
-    {
-      let name = Atom::from(ast.get_utf8(binding.name(ast)));
-      parser.definitions_db.define(name.clone());
-      tag_create_require(parser, name);
-    }
-
     let binding = declarator.id(ast).as_binding_identifier(ast)?;
+    let binding_name = Atom::from(ast.get_utf8(binding.name(ast)));
+    if let Some(init) = init.as_identifier_reference(ast) {
+      let init_name = ast.get_utf8(init.name(ast));
+      if let Some(data) = parser
+        .get_tag_data::<CreatedRequireTagData>(init_name, CREATED_REQUIRE_IDENTIFIER_TAG)
+        .cloned()
+      {
+        parser.definitions_db.define(binding_name.clone());
+        parser.tag_variable(
+          binding_name,
+          CREATED_REQUIRE_IDENTIFIER_TAG,
+          Some(CreatedRequireTagData {
+            side_effects: String::new(),
+            ..data
+          }),
+        );
+        return Some(true);
+      }
+      if is_create_require_specifier(parser, init_name) {
+        parser.definitions_db.define(binding_name.clone());
+        tag_create_require(parser, binding_name.clone());
+      }
+    }
 
     if is_create_require_namespace_member(parser, init) {
-      let name = Atom::from(ast.get_utf8(binding.name(ast)));
-      parser.definitions_db.define(name.clone());
-      tag_create_require(parser, name);
+      parser.definitions_db.define(binding_name.clone());
+      tag_create_require(parser, binding_name);
     }
 
+    let ast = parser.ast();
     if let Some(call) = init.as_call_expression(ast)
       && let callee = call.callee(ast)
       && (is_evaluated_create_require(parser, callee)
         || is_create_require_namespace_member(parser, callee))
       && let Some(argument) = parse_create_require_argument(parser, call, false)
     {
-      let args = call.arguments(parser.ast.ast);
-      let call_span = call.span(parser.ast.ast);
+      let args = call.arguments(parser.ast());
+      let call_span = call.span(parser.ast());
       let clear_call = should_clear_create_require_call(parser, args);
-      let deferred_callee = (declaration.kind(parser.ast.ast) == VariableKind::Const
+      let deferred_callee = (declaration.kind(parser.ast()) == VariableKind::Const
         && can_defer_create_require_call(parser, args))
       .then(|| deferred_create_require_callee(parser, callee, call_span))
       .flatten();
@@ -2164,27 +2168,27 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       return Some(true);
     }
 
-    if let Some(init) = init.as_new_expression(parser.ast.ast)
-      && (is_evaluated_create_require(parser, init.callee(parser.ast.ast))
-        || is_create_require_namespace_member(parser, init.callee(parser.ast.ast)))
+    if let Some(init) = init.as_new_expression(parser.ast())
+      && (is_evaluated_create_require(parser, init.callee(parser.ast()))
+        || is_create_require_namespace_member(parser, init.callee(parser.ast())))
       && let Some(argument) = parse_create_require_new_argument(parser, init, false)
     {
-      let ast = parser.ast.ast;
+      let ast = parser.ast();
       let args = init.arguments(ast);
       tag_created_require_declarator(parser, binding, init.span(ast), false, args, None, argument);
-      parser.walk_expression(init.callee(parser.ast.ast));
+      parser.walk_expression(init.callee(parser.ast()));
       return Some(true);
     }
 
     if parser
       .get_tag_data::<CreatedRequireTagData>(
-        parser.ast.ast.get_utf8(binding.name(parser.ast.ast)),
+        parser.ast().get_utf8(binding.name(parser.ast())),
         CREATED_REQUIRE_IDENTIFIER_TAG,
       )
       .is_some()
     {
       parser.definitions_db.define(Atom::from(
-        parser.ast.ast.get_utf8(binding.name(parser.ast.ast)),
+        parser.ast().get_utf8(binding.name(parser.ast())),
       ));
       parser.walk_expression(init);
       return Some(true);
@@ -2255,13 +2259,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       {
         add_require_cache_dependency(
           parser,
-          require_cache_range(parser.ast.ast, _expr, member_ranges, members).into(),
+          require_cache_range(parser.ast(), _expr, member_ranges, members).into(),
         );
       } else if !preserve_unhandled_created_require(parser) {
         handle_created_require_member(
           parser,
-          _expr.span(parser.ast.ast),
-          require_cache_range(parser.ast.ast, _expr, member_ranges, members),
+          _expr.span(parser.ast()),
+          require_cache_range(parser.ast(), _expr, member_ranges, members),
           members,
           "undefined".into(),
         );
@@ -2296,7 +2300,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
     if for_name == CREATED_REQUIRE_IDENTIFIER_TAG {
       let ids = get_non_optional_part(members, members_optionals);
       if members.is_empty() {
-        wrap_created_require_with_side_effects(parser, expr.span(parser.ast.ast));
+        wrap_created_require_with_side_effects(parser, expr.span(parser.ast()));
         return self.require_handler(
           parser,
           CallOrNewExpression::Call(expr),
@@ -2311,13 +2315,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
         .is_some_and(|member| member.as_ref() != "cache")
         && preserve_unhandled_created_require(parser)
       {
-        let ast = parser.ast.ast;
-        parser.walk_arguments(ast.nodes(expr.arguments(ast)));
+        let ast = parser.ast();
+        parser.walk_arguments(expr.arguments(ast));
         return Some(true);
       }
       if ids.len() != members.len() {
-        let ast = parser.ast.ast;
-        parser.walk_arguments(ast.nodes(expr.arguments(ast)));
+        let ast = parser.ast();
+        parser.walk_arguments(expr.arguments(ast));
         return Some(true);
       }
       return None;
@@ -2343,8 +2347,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
           .unwrap_or(false)
           && !direct_import,
       );
-    let ast = parser.ast.ast;
-    parser.walk_arguments(ast.nodes(expr.arguments(ast)));
+    let ast = parser.ast();
+    parser.walk_arguments(expr.arguments(ast));
     Some(true)
   }
 
@@ -2361,17 +2365,17 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
   fn rename(&self, parser: &mut JavascriptParser<'p>, expr: Expr, for_name: &str) -> Option<bool> {
     if for_name == CREATED_REQUIRE_IDENTIFIER_TAG {
       if !preserve_unhandled_created_require(parser)
-        && let Some(ident) = expr.as_identifier_reference(parser.ast.ast)
+        && let Some(ident) = expr.as_identifier_reference(parser.ast())
       {
         let context = current_created_require_context(parser);
-        self.require_as_expression_handler(parser, ident.span(parser.ast.ast), context)?;
+        self.require_as_expression_handler(parser, ident.span(parser.ast()), context)?;
       }
       parser.walk_expression(expr);
       Some(false)
     } else if for_name == expr_name::REQUIRE && should_parse_commonjs_require(parser) {
       if parser.javascript_options.require_alias.unwrap_or_default() {
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-          expr.span(parser.ast.ast).into(),
+          expr.span(parser.ast()).into(),
           "undefined".into(),
         )));
         Some(false)
@@ -2393,7 +2397,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
     expr: UnaryExpression,
     for_name: &str,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    let span = expr.span(parser.ast.ast);
+    let span = expr.span(parser.ast());
     ((should_parse_commonjs_require(parser)
       && (for_name == expr_name::REQUIRE
         || for_name == expr_name::REQUIRE_RESOLVE
@@ -2465,7 +2469,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
     for_name: &str,
     expr: CallExpression,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    if !should_handle_create_require_call(parser, for_name, Some(expr.callee(parser.ast.ast))) {
+    if !should_handle_create_require_call(parser, for_name, Some(expr.callee(parser.ast()))) {
       return None;
     }
     evaluate_create_require_call_expression(parser, expr)
@@ -2499,7 +2503,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       || for_name == CREATED_REQUIRE_IDENTIFIER_TAG
     {
       parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-        expr.span(parser.ast.ast).into(),
+        expr.span(parser.ast()).into(),
         "'function'".into(),
       )));
       Some(true)
@@ -2521,29 +2525,26 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
     } else if should_handle_create_require_call(
       parser,
       for_name,
-      Some(call_expr.callee(parser.ast.ast)),
+      Some(call_expr.callee(parser.ast())),
     ) {
       if let Some(argument) = parse_create_require_argument(parser, call_expr, true) {
-        let ast = parser.ast.ast;
+        let ast = parser.ast();
         let args = call_expr.arguments(ast);
         let call_span = call_expr.span(ast);
+        let first_arg = ast
+          .first(args)
+          .expect("argument index should be within range");
+        let argument_expr = argument_expression(ast, first_arg);
         let clear_call = should_clear_create_require_call(parser, args);
         if clear_call {
           clear_create_require_call(parser, call_span);
         } else if argument.replace_argument {
-          let first_arg = ast
-            .first(args)
-            .expect("argument index should be within range");
-          let argument_expr = argument_expression(ast, first_arg);
           parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-            argument_expr.span(parser.ast.ast).into(),
+            argument_expr.span(parser.ast()).into(),
             json_stringify_str(&argument.value).into(),
           )));
         } else {
-          let first_arg = ast
-            .first(args)
-            .expect("argument index should be within range");
-          walk_create_require_argument_side_effects(parser, argument_expression(ast, first_arg));
+          walk_create_require_argument_side_effects(parser, argument_expr);
         }
         if !clear_call {
           walk_create_require_callee(parser, call_expr);
@@ -2570,7 +2571,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       self.process_resolve(parser, call_expr, true, None);
       Some(true)
     } else if for_name == CREATED_REQUIRE_IDENTIFIER_TAG {
-      wrap_created_require_with_side_effects(parser, call_expr.span(parser.ast.ast));
+      wrap_created_require_with_side_effects(parser, call_expr.span(parser.ast()));
       self.require_handler(
         parser,
         CallOrNewExpression::Call(call_expr),
@@ -2592,7 +2593,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
     {
       self.require_handler(parser, CallOrNewExpression::New(new_expr), None)
     } else if for_name == CREATED_REQUIRE_IDENTIFIER_TAG {
-      wrap_created_require_with_side_effects(parser, new_expr.span(parser.ast.ast));
+      wrap_created_require_with_side_effects(parser, new_expr.span(parser.ast()));
       self.require_handler(
         parser,
         CallOrNewExpression::New(new_expr),
@@ -2617,7 +2618,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       && should_handle_create_require_specifier(parser, for_name)
       && let Some(argument) = parse_create_require_argument(parser, call_expr, false)
     {
-      let ast = parser.ast.ast;
+      let ast = parser.ast();
       let args = call_expr.arguments(ast);
       let member_span = member_expr.span(ast);
       let side_effects = create_require_args_side_effects(parser, args, &argument);
@@ -2625,7 +2626,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       handle_created_require_member(
         parser,
         member_span,
-        require_cache_range(parser.ast.ast, member_expr.into(), member_ranges, members),
+        require_cache_range(parser.ast(), member_expr.into(), member_ranges, members),
         members,
         unsupported_replacement,
       );
@@ -2665,7 +2666,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       && members.len() == 1
       && members[0].as_ref() == "resolve"
     {
-      let ast = parser.ast.ast;
+      let ast = parser.ast();
       let call_args = call_expr.arguments(ast);
       if matches!(parser.javascript_options.require_resolve, Some(false))
         || call_args.len() != 1
@@ -2679,10 +2680,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
         return Some(true);
       }
       let argument = parse_create_require_argument(parser, inner_call_expr, false)?;
-      let ast = parser.ast.ast;
+      let ast = parser.ast();
       let inner_args = inner_call_expr.arguments(ast);
       let side_effects = create_require_args_side_effects(parser, inner_args, &argument);
-      wrap_span_with_side_effects(parser, call_expr.span(parser.ast.ast), &side_effects);
+      wrap_span_with_side_effects(parser, call_expr.span(parser.ast()), &side_effects);
       let context = argument.context;
       walk_create_require_ignored_args(parser, inner_call_expr);
       self.process_resolve(parser, call_expr, false, Some(context));
@@ -2693,18 +2694,18 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       && should_handle_create_require_specifier(parser, for_name)
       && let Some(argument) = parse_create_require_argument(parser, inner_call_expr, false)
     {
-      let ast = parser.ast.ast;
+      let ast = parser.ast();
       let inner_args = inner_call_expr.arguments(ast);
-      let side_effects = create_require_args_side_effects(parser, inner_args, &argument);
-      let unsupported_replacement = create_require_unsupported_member_replacement(&side_effects);
       let callee = call_expr.callee(ast);
       let member_span = callee.span(ast);
+      let side_effects = create_require_args_side_effects(parser, inner_args, &argument);
+      let unsupported_replacement = create_require_unsupported_member_replacement(&side_effects);
       handle_created_require_member(
         parser,
         member_span,
         require_cache_range(
-          parser.ast.ast,
-          callee.as_member_expression(parser.ast.ast)?.into(),
+          parser.ast(),
+          callee.as_member_expression(parser.ast())?.into(),
           member_ranges,
           members,
         ),
@@ -2718,8 +2719,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
         wrap_span_with_side_effects(parser, member_span, &side_effects);
       }
       walk_create_require_ignored_args(parser, inner_call_expr);
-      let ast = parser.ast.ast;
-      parser.walk_arguments(ast.nodes(call_expr.arguments(ast)));
+      let ast = parser.ast();
+      parser.walk_arguments(call_expr.arguments(ast));
       return Some(true);
     }
 
@@ -2727,13 +2728,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       && (for_name == expr_name::REQUIRE || for_name == expr_name::MODULE_REQUIRE)
       && should_parse_commonjs_require(parser)
       && let Some(member) = call_expr
-        .callee(parser.ast.ast)
-        .as_member_expression(parser.ast.ast)
+        .callee(parser.ast())
+        .as_member_expression(parser.ast())
       && let Some(dep) = self.chain_handler(parser, member, inner_call_expr, members, true)
     {
       parser.add_dependency(BoxDependency::new(dep));
-      let ast = parser.ast.ast;
-      parser.walk_arguments(ast.nodes(call_expr.arguments(ast)));
+      let ast = parser.ast();
+      parser.walk_arguments(call_expr.arguments(ast));
       return Some(true);
     }
     None
@@ -2759,7 +2760,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       || for_name == CREATE_REQUIRE_EVALUATED_TAG
     {
       if matches!(
-        expr.operator(parser.ast.ast),
+        expr.operator(parser.ast()),
         AssignmentOperator::LogicalOrAssign | AssignmentOperator::NullishAssign
       ) {
         return Some(true);

@@ -10,7 +10,7 @@ pub struct UseStrictPlugin;
 #[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for UseStrictPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, program: Program) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if let Some(first) = ast.first(program.directives(ast))
       && ast.get_utf8(first.value(ast)) == "use strict"
     {

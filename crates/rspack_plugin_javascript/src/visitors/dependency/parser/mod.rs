@@ -1,5 +1,9 @@
 use rspack_intern::AtomRef;
-use rspack_util::{SpanExt, sort::SortExt, swc::AstSubRangeExt};
+use rspack_util::{
+  SpanExt,
+  sort::SortExt,
+  swc::{AstSubRangeExt, RspackComments},
+};
 mod call_hooks_name;
 pub mod estree;
 mod location_advancer;
@@ -34,13 +38,15 @@ use rspack_error::{Diagnostic, Result};
 use rspack_util::fx_hash::FxIndexSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
+use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
-  ArrayPattern, AssignmentPattern, Ast, BindingIdentifier, BindingPattern, BindingPatternData,
-  BindingRestElement, CallExpression, Decl, DeclData, Expr, ExprData, GetSpan, IdentifierReference,
-  MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
-  SourceType, Span, SymbolId, ThisExpression,
+  ArrayPattern, AssignmentPattern, Ast, AstNode, BindingIdentifier, BindingPattern,
+  BindingPatternData, BindingRestElement, CallExpression, Decl, DeclData, Expr, ExprData,
+  FormalParameters, GetSpan, IdentifierReference, MemberExpression, MetaProperty, NodeId,
+  ObjectPattern, Program, PropertyKey, PropertyKeyData, SourceType, Span, SubRange, SymbolId,
+  ThisExpression,
 };
-use swc_next_ecma_semantic::scope::ScopeFlags;
+use swc_next_ecma_semantic::{Semantic, scope::ScopeFlags};
 use walk_this::ThisFreeState;
 pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
@@ -55,11 +61,11 @@ use crate::{
   },
   utils::eval::{self, BasicEvaluatedExpression},
   visitors::{
-    ParsedJavaScriptAst, PatternIdentifier, ScanDependenciesResult,
+    PatternIdentifier, ScanDependenciesResult,
     dependency::parser::location_advancer::DependencyLocationAdvancer,
     scope_info::{
-      BindingState, ScopeInfoDB, ScopeInfoId, SymbolBinding, TagInfo, TagInfoId, VariableInfo,
-      VariableInfoFlags,
+      BindingState, IdentifierResolution, ScopeInfoDB, ScopeInfoId, SymbolBinding, TagInfo,
+      TagInfoId, VariableInfo, VariableInfoFlags,
     },
   },
 };
@@ -284,13 +290,13 @@ fn object_and_members_to_name(object: &str, members_reversed: &[impl AsRef<str>]
 }
 
 pub trait RootName {
-  fn get_root_name<'ast>(&self, _ast: &'ast Ast<'_>) -> Option<&'ast str> {
+  fn get_root_name<'ast>(&self, _ast: &Ast<'ast>) -> Option<&'ast str> {
     None
   }
 }
 
 impl RootName for Expr {
-  fn get_root_name<'ast>(&self, ast: &'ast Ast<'_>) -> Option<&'ast str> {
+  fn get_root_name<'ast>(&self, ast: &Ast<'ast>) -> Option<&'ast str> {
     match ast.expr_data(*self) {
       ExprData::IdentifierReference(ident) => ident.get_root_name(ast),
       ExprData::ThisExpression(this) => this.get_root_name(ast),
@@ -301,19 +307,19 @@ impl RootName for Expr {
 }
 
 impl RootName for ThisExpression {
-  fn get_root_name<'ast>(&self, _ast: &'ast Ast<'_>) -> Option<&'ast str> {
+  fn get_root_name<'ast>(&self, _ast: &Ast<'ast>) -> Option<&'ast str> {
     Some("this")
   }
 }
 
 impl RootName for IdentifierReference {
-  fn get_root_name<'ast>(&self, ast: &'ast Ast<'_>) -> Option<&'ast str> {
+  fn get_root_name<'ast>(&self, ast: &Ast<'ast>) -> Option<&'ast str> {
     Some(ast.get_utf8(self.name(ast)))
   }
 }
 
 impl RootName for MetaProperty {
-  fn get_root_name<'ast>(&self, ast: &'ast Ast<'_>) -> Option<&'ast str> {
+  fn get_root_name<'ast>(&self, ast: &Ast<'ast>) -> Option<&'ast str> {
     match (
       ast.get_utf8(self.meta(ast).name(ast)),
       ast.get_utf8(self.property(ast).name(ast)),
@@ -486,10 +492,13 @@ pub struct JavascriptParser<'parser> {
   block_parents: Vec<(usize, usize)>,
   // ===== inputs =======
   pub(crate) source: &'parser str,
-  pub ast: &'parser ParsedJavaScriptAst<'parser>,
-  synthetic_asts: Vec<(&'parser ParsedJavaScriptAst<'parser>, usize)>,
-  /// Active replacement AST index; `None` means the original module AST.
-  pub(crate) active_synthetic_ast: Option<usize>,
+  pub(crate) ast: Ast<'parser>,
+  /// Reusable scratch allocator for parsing eval fragments before cloning into `ast`.
+  pub(crate) eval_allocator: Allocator,
+  /// Number of nodes in the original module AST; nodes at or above this index belong to eval fragments.
+  module_node_count: usize,
+  /// Whether the parser is currently evaluating or walking a fragment cloned into `ast`.
+  in_fragment: bool,
   pub parse_meta: ParseMeta,
   pub factory_meta: Option<&'parser FactoryMeta>,
   pub build_meta: &'parser mut BuildMeta,
@@ -666,7 +675,8 @@ impl<'parser> JavascriptParser<'parser> {
   #[allow(clippy::too_many_arguments)]
   pub fn new(
     source: &'parser str,
-    ast: &'parser ParsedJavaScriptAst<'parser>,
+    ast: Ast<'parser>,
+    semantic: &'parser Semantic<'parser>,
     compiler_options: &'parser CompilerOptions,
     value_cache_versions: &'parser ValueCacheVersions,
     javascript_options: &'parser JavascriptParserOptions,
@@ -691,15 +701,17 @@ impl<'parser> JavascriptParser<'parser> {
     let blocks = Vec::new();
     let presentational_dependencies = Vec::with_capacity(8);
     let parser_exports_state: Option<bool> = None;
-    let definitions_db = ScopeInfoDB::with_semantic(ast);
+    let module_node_count = ast.node_count();
+    let definitions_db = ScopeInfoDB::new(&ast, semantic);
     let top_level_definitions = definitions_db.current_scope();
 
     Self {
       last_esm_import_order: 0,
       last_import_resource_identifier: None,
       ast,
-      synthetic_asts: Vec::new(),
-      active_synthetic_ast: None,
+      eval_allocator: Allocator::new(),
+      module_node_count,
+      in_fragment: false,
       javascript_options,
       source,
       errors,
@@ -867,7 +879,7 @@ impl<'parser> JavascriptParser<'parser> {
     if !self.in_short_hand {
       return;
     }
-    let key = &self.ast.ast.source()[ident_span.start as usize..ident_span.end as usize];
+    let key = &self.ast.source()[ident_span.start as usize..ident_span.end as usize];
     let start = ident_span.real_lo();
     self.add_presentational_dependency(Arc::new(ConstDependency::new(
       (start, start).into(),
@@ -1163,18 +1175,11 @@ impl<'parser> JavascriptParser<'parser> {
 
   /// Resolves a member-chain root for alias- and tag-aware hook dispatch.
   fn get_name_info_from_root(&mut self, root: Expr) -> Option<NameInfo<'_>> {
-    let ExprData::IdentifierReference(identifier) = self.ast.ast.expr_data(root) else {
-      return self.get_name_info_from_variable(root.get_root_name(self.ast.ast)?);
+    let ExprData::IdentifierReference(identifier) = self.ast.expr_data(root) else {
+      return self.get_name_info_from_variable(root.get_root_name(&self.ast)?);
     };
-    let resolution = self
-      .definitions_db
-      .semantic_context
-      .identifier_resolution(self.ast, identifier);
-    let Some(state) = self
-      .definitions_db
-      .resolve_identifier(self.ast, identifier, resolution)
-    else {
-      let ast = self.ast.ast;
+    let Some(state) = self.resolve_identifier(identifier) else {
+      let ast = self.ast();
       return Some(NameInfo {
         name: ast.get_utf8(identifier.name(ast)),
         info: None,
@@ -1336,12 +1341,12 @@ impl<'parser> JavascriptParser<'parser> {
     members: RawMembers,
     allowed_types: AllowedMemberTypes,
   ) -> Option<MemberExpressionInfo> {
-    let ast = self.ast.ast;
-    match ast.expr_data(object) {
+    match self.ast.expr_data(object) {
       ExprData::CallExpression(expr) => {
         if !allowed_types.contains(AllowedMemberTypes::CallExpression) {
           return None;
         }
+        let ast = self.ast();
         let callee = expr.callee(ast);
         let (root, root_members) = if let Some(member) = callee.as_member_expression(ast) {
           let extracted = self.extract_member_expression_chain_raw(Expr::MemberExpression(member));
@@ -1353,7 +1358,12 @@ impl<'parser> JavascriptParser<'parser> {
           name: resolved_root,
           info: root_info,
         } = self.get_name_info_from_root(root)?;
+        let root_info = root_info.map_or_else(
+          || ExportedVariableInfo::Name(Atom::from(resolved_root)),
+          |i| ExportedVariableInfo::VariableInfo(i.binding_state()),
+        );
 
+        let ast = self.ast();
         let root_members = root_members
           .iter()
           .rev()
@@ -1366,10 +1376,7 @@ impl<'parser> JavascriptParser<'parser> {
         member_ranges.reverse();
         Some(MemberExpressionInfo::Call(CallExpressionInfo {
           call: expr,
-          root_info: root_info.map_or_else(
-            || ExportedVariableInfo::Name(Atom::from(resolved_root)),
-            |i| ExportedVariableInfo::VariableInfo(i.binding_state()),
-          ),
+          root_info,
           callee_members: root_members,
           members,
           members_optionals,
@@ -1386,19 +1393,22 @@ impl<'parser> JavascriptParser<'parser> {
           name: resolved_root,
           info: root_info,
         } = self.get_name_info_from_root(object)?;
+        let resolved_root_atom = Atom::from(resolved_root);
+        let root_info = root_info.map_or_else(
+          || ExportedVariableInfo::Name(resolved_root_atom.clone()),
+          |i| ExportedVariableInfo::VariableInfo(i.binding_state()),
+        );
 
+        let ast = self.ast();
         let (mut members, mut members_optionals, mut member_ranges) =
           materialize_members(ast, &members);
-        let name = object_and_members_to_name(resolved_root, &members);
+        let name = object_and_members_to_name(resolved_root_atom.as_str(), &members);
         members.reverse();
         members_optionals.reverse();
         member_ranges.reverse();
         Some(MemberExpressionInfo::Expression(ExpressionExpressionInfo {
           name,
-          root_info: root_info.map_or_else(
-            || ExportedVariableInfo::Name(Atom::from(resolved_root)),
-            |i| ExportedVariableInfo::VariableInfo(i.binding_state()),
-          ),
+          root_info,
           members,
           members_optionals,
           member_ranges,
@@ -1413,7 +1423,7 @@ impl<'parser> JavascriptParser<'parser> {
     expr: Expr,
     allowed_types: AllowedMemberTypes,
   ) -> Option<MemberExpressionInfo> {
-    match self.ast.ast.expr_data(expr) {
+    match self.ast.expr_data(expr) {
       ExprData::MemberExpression(_) | ExprData::ChainExpression(_) => {
         self.get_member_expression_info(expr, allowed_types)
       }
@@ -1434,7 +1444,7 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn extract_member_expression_chain(&self, expr: Expr) -> ExtractedMemberExpressionChainData {
     let RawExtractedMemberExpressionChainData { object, members } =
       self.extract_member_expression_chain_raw(expr);
-    let (members, members_optionals, member_ranges) = materialize_members(self.ast.ast, &members);
+    let (members, members_optionals, member_ranges) = materialize_members(&self.ast, &members);
     ExtractedMemberExpressionChainData {
       object,
       members,
@@ -1447,7 +1457,7 @@ impl<'parser> JavascriptParser<'parser> {
     &self,
     expr: Expr,
   ) -> RawExtractedMemberExpressionChainData {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let mut object = expr;
     let mut members = RawMembers::new();
     let mut in_optional_chain = self.member_expr_in_optional_chain;
@@ -1490,8 +1500,7 @@ impl<'parser> JavascriptParser<'parser> {
   where
     F: FnOnce(&mut Self, BindingIdentifier, &str),
   {
-    let ast = self.ast.ast;
-    let name = ast.get_utf8(ident.name(ast));
+    let name = self.ast.get_utf8(ident.name(&self.ast));
     if self.in_assignment_pattern {
       self.mark_mutated_binding(Atom::from(name));
     }
@@ -1510,11 +1519,12 @@ impl<'parser> JavascriptParser<'parser> {
   where
     F: FnOnce(&mut Self, BindingIdentifier, &str) + Copy,
   {
-    let ast = self.ast.ast;
-    for element in ast.optional_nodes(array_pat.elements(ast)).flatten() {
-      self.enter_pattern(PatRef::Borrowed(element), on_ident);
-    }
-    if let Some(rest) = array_pat.rest(ast) {
+    let elements = array_pat.elements(&self.ast);
+    let rest = array_pat.rest(&self.ast);
+    self.for_each_some_node(elements, |this, element| {
+      this.enter_pattern(PatRef::Borrowed(element), on_ident);
+    });
+    if let Some(rest) = rest {
       self.enter_rest_pattern(rest, on_ident);
     }
   }
@@ -1523,24 +1533,27 @@ impl<'parser> JavascriptParser<'parser> {
   where
     F: FnOnce(&mut Self, BindingIdentifier, &str) + Copy,
   {
-    self.enter_pattern(PatRef::Borrowed(assign.left(self.ast.ast)), on_ident);
+    let left = assign.left(&self.ast);
+    self.enter_pattern(PatRef::Borrowed(left), on_ident);
   }
 
   fn enter_object_pattern<F>(&mut self, object: ObjectPattern, on_ident: F)
   where
     F: FnOnce(&mut Self, BindingIdentifier, &str) + Copy,
   {
-    let ast = self.ast.ast;
-    for property in ast.nodes(object.properties(ast)) {
-      let value = property.value(ast);
-      let old = self.in_short_hand;
-      if property.shorthand(ast) {
-        self.in_short_hand = true;
+    let properties = object.properties(&self.ast);
+    let rest = object.rest(&self.ast);
+    self.for_each_node(properties, |this, property| {
+      let value = property.value(&this.ast);
+      let shorthand = property.shorthand(&this.ast);
+      let old = this.in_short_hand;
+      if shorthand {
+        this.in_short_hand = true;
       }
-      self.enter_pattern(PatRef::Borrowed(value), on_ident);
-      self.in_short_hand = old;
-    }
-    if let Some(rest) = object.rest(ast) {
+      this.enter_pattern(PatRef::Borrowed(value), on_ident);
+      this.in_short_hand = old;
+    });
+    if let Some(rest) = rest {
       self.enter_rest_pattern(rest, on_ident);
     }
   }
@@ -1549,14 +1562,15 @@ impl<'parser> JavascriptParser<'parser> {
   where
     F: FnOnce(&mut Self, BindingIdentifier, &str) + Copy,
   {
-    self.enter_pattern(PatRef::Borrowed(rest.argument(self.ast.ast)), on_ident)
+    let arg = rest.argument(&self.ast);
+    self.enter_pattern(PatRef::Borrowed(arg), on_ident)
   }
 
   pub(crate) fn enter_pattern<F>(&mut self, pattern: PatRef, on_ident: F)
   where
     F: FnOnce(&mut Self, BindingIdentifier, &str) + Copy,
   {
-    match self.ast.ast.binding_pattern_data(pattern.as_pat()) {
+    match self.ast.binding_pattern_data(pattern.as_pat()) {
       BindingPatternData::BindingIdentifier(ident) => self.enter_ident(ident, on_ident),
       BindingPatternData::ArrayPattern(array) => self.enter_array_pattern(array, on_ident),
       BindingPatternData::AssignmentPattern(assign) => {
@@ -1589,7 +1603,7 @@ impl<'parser> JavascriptParser<'parser> {
     M: FnOnce(&mut Self, MemberExpression) -> R,
   {
     let member_expr_in_optional_chain = self.member_expr_in_optional_chain;
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let expression = expr.expression(ast);
     let ret = if let Some(call) = expression.as_call_expression(ast) {
       if call.callee(ast).is_member_expression(ast) {
@@ -1610,7 +1624,7 @@ impl<'parser> JavascriptParser<'parser> {
   where
     F: FnOnce(&mut Self, BindingIdentifier, &str) + Copy,
   {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     match ast.decl_data(decl) {
       DeclData::Class(class) => {
         if let Some(id) = class.id(ast) {
@@ -1623,9 +1637,11 @@ impl<'parser> JavascriptParser<'parser> {
         }
       }
       DeclData::VariableDeclaration(variable) => {
-        for declarator in ast.nodes(variable.declarators(ast)) {
-          self.enter_pattern(PatRef::Borrowed(declarator.id(ast)), on_ident);
-        }
+        let declarators = variable.declarators(ast);
+        self.for_each_node(declarators, |this, declarator| {
+          let id = declarator.id(&this.ast);
+          this.enter_pattern(PatRef::Borrowed(id), on_ident);
+        });
       }
       _ => (),
     }
@@ -1651,7 +1667,7 @@ impl<'parser> JavascriptParser<'parser> {
     pattern: ObjectPattern,
     expr: Expr,
   ) -> Option<Expr> {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let drive = self.plugin_drive();
     let expr = if let Some(await_expr) = expr.as_await_expression(ast) {
       await_expr.argument(ast)
@@ -1661,14 +1677,15 @@ impl<'parser> JavascriptParser<'parser> {
     let destructuring = if let Some(assign) = expr.as_assignment_expression(ast)
       && let Some(obj_pat) = assign.left(ast).as_object_assignment_target(ast)
     {
-      self.enter_destructuring_assignment(obj_pat, assign.right(ast))
+      let right = assign.right(ast);
+      self.enter_destructuring_assignment(obj_pat, right)
     } else {
       let can_collect = drive
         .can_collect_destructuring_assignment_properties(self, expr)
         .unwrap_or_default();
       can_collect.then_some(expr)
     };
-    let destructuring_span = destructuring.map(|destructuring| destructuring.span(ast));
+    let destructuring_span = destructuring.map(|destructuring| destructuring.span(&self.ast));
     if let Some(destructuring_span) = destructuring_span
       && let Some(keys) =
         self.collect_destructuring_assignment_properties_from_object_pattern(pattern)
@@ -1683,7 +1700,7 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn walk_program(&mut self, program: Program) {
     let drive = self.plugin_drive();
     if drive.program(self, program).is_none() {
-      let ast = self.ast.ast;
+      let ast = self.ast();
       let body = program.body(ast);
       // A directive is not in `body`, but it precedes the first statement.
       let directive = ast.nodes(program.directives(ast)).last();
@@ -1715,21 +1732,21 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn detect_mode(&mut self, program: Program) {
     // Semantic can rule out strict directives; module classification still follows Rspack.
     if self.is_strict()
-      || !self
-        .ast
-        .semantic
-        .scope(self.definitions_db.semantic_context.scope)
-        .flags
-        .contains(ScopeFlags::STRICT)
+      || self.active_semantic().is_some_and(|semantic| {
+        !semantic
+          .scope(self.definitions_db.semantic_scope)
+          .flags
+          .contains(ScopeFlags::STRICT)
+      })
     {
       return;
     }
-    let ast = self.ast.ast;
-    for directive in ast.nodes(program.directives(ast)) {
-      if ast.get_utf8(directive.value(ast)) == "use strict" {
-        self.set_strict(true);
-        return;
-      }
+    let ast = self.ast();
+    let has_use_strict = ast
+      .nodes(program.directives(ast))
+      .any(|directive| ast.get_utf8(directive.value(ast)) == "use strict");
+    if has_use_strict {
+      self.set_strict(true);
     }
   }
 
@@ -1746,55 +1763,214 @@ impl<'parser> JavascriptParser<'parser> {
     };
     !info.is_free()
   }
+
+  /// Borrows the current AST.
+  #[inline]
+  pub fn ast(&self) -> &Ast<'parser> {
+    &self.ast
+  }
+
+  /// Returns the span of `node` in the current AST.
+  #[inline]
+  pub fn span(&self, node: impl GetSpan) -> Span {
+    node.span(&self.ast)
+  }
+
+  /// Comments attached to the module AST. Evaluated fragments have no comments.
+  #[inline]
+  pub fn comments(&self) -> RspackComments<'_> {
+    if self.in_fragment {
+      RspackComments::default()
+    } else {
+      RspackComments::from_ast(&self.ast)
+    }
+  }
+
+  /// Whether the parser is currently visiting an evaluated fragment cloned into `ast`.
+  #[inline]
+  pub fn is_in_fragment(&self) -> bool {
+    self.in_fragment
+  }
+
+  /// Visits each node in a `SubRange` without holding a borrow of `self.ast` across iterations.
+  #[inline]
+  pub fn for_each_node<T: AstNode>(&mut self, range: SubRange<T>, mut f: impl FnMut(&mut Self, T)) {
+    for id in range.iter() {
+      let node = self.ast.get_node_in_sub_range(id);
+      f(self, node);
+    }
+  }
+
+  /// Visits each present node in a `SubRange<Option<T>>` without holding a borrow of `self.ast`.
+  #[inline]
+  pub fn for_each_some_node<T: AstNode>(
+    &mut self,
+    range: SubRange<Option<T>>,
+    mut f: impl FnMut(&mut Self, T),
+  ) {
+    for id in range.iter() {
+      if let Some(node) = self.ast.get_node_in_sub_range(id) {
+        f(self, node);
+      }
+    }
+  }
+
+  /// Returns whether `f` returns `true` for any node in `range`.
+  #[inline]
+  pub fn any_node<T: AstNode>(
+    &mut self,
+    range: SubRange<T>,
+    mut f: impl FnMut(&mut Self, T) -> bool,
+  ) -> bool {
+    for id in range.iter() {
+      let node = self.ast.get_node_in_sub_range(id);
+      if f(self, node) {
+        return true;
+      }
+    }
+    false
+  }
+
+  /// Returns whether `f` returns `true` for all nodes in `range`.
+  #[inline]
+  pub fn all_nodes<T: AstNode>(
+    &mut self,
+    range: SubRange<T>,
+    mut f: impl FnMut(&mut Self, T) -> bool,
+  ) -> bool {
+    for id in range.iter() {
+      let node = self.ast.get_node_in_sub_range(id);
+      if !f(self, node) {
+        return false;
+      }
+    }
+    true
+  }
+
+  /// Returns whether `f` returns `true` for all present nodes in `range`.
+  #[inline]
+  pub fn all_some_nodes<T: AstNode>(
+    &mut self,
+    range: SubRange<Option<T>>,
+    mut f: impl FnMut(&mut Self, T) -> bool,
+  ) -> bool {
+    for id in range.iter() {
+      if let Some(node) = self.ast.get_node_in_sub_range(id)
+        && !f(self, node)
+      {
+        return false;
+      }
+    }
+    true
+  }
+
+  /// Visits each formal parameter pattern and its optional default initializer.
+  pub(crate) fn for_each_formal_parameter(
+    &mut self,
+    params: FormalParameters,
+    mut f: impl FnMut(&mut Self, BindingPattern, Option<Expr>),
+  ) {
+    let items = params.items(&self.ast);
+    let rest = params.rest(&self.ast);
+    for id in items.iter() {
+      let item = self.ast.get_node_in_sub_range(id);
+      let Some(parameter) = item.as_formal_parameter(&self.ast) else {
+        continue;
+      };
+      let pattern = estree::formal_parameter_pattern(&self.ast, parameter.pattern(&self.ast));
+      let initializer = parameter.initializer(&self.ast);
+      f(self, pattern, initializer);
+    }
+    if let Some(rest) = rest {
+      let pattern = estree::formal_parameter_pattern(&self.ast, rest.argument(&self.ast));
+      f(self, pattern, None);
+    }
+  }
+
+  /// Only the module AST has semantic data. Fragment node IDs must not index it.
+  #[inline]
+  pub fn active_semantic(&self) -> Option<&'parser Semantic<'parser>> {
+    (!self.in_fragment).then(|| self.definitions_db.module_semantic())
+  }
+
+  #[inline]
+  pub(crate) fn is_fragment_node(&self, node: NodeId) -> bool {
+    node.index() >= self.module_node_count
+  }
+
+  #[inline]
+  pub(crate) fn with_fragment<T>(
+    &mut self,
+    is_fragment: bool,
+    f: impl FnOnce(&mut Self) -> T,
+  ) -> T {
+    let previous = std::mem::replace(&mut self.in_fragment, is_fragment);
+    let result = f(self);
+    self.in_fragment = previous;
+    result
+  }
+
+  /// Fragment identifiers fall back to name lookup in the caller's scope.
+  #[inline]
+  fn identifier_resolution(&self, identifier: IdentifierReference) -> IdentifierResolution {
+    let Some(semantic) = self.active_semantic() else {
+      return IdentifierResolution::Name;
+    };
+    let Some(reference) = semantic.reference_of(identifier.node_id()) else {
+      return IdentifierResolution::Name;
+    };
+    match semantic.reference(reference).symbol {
+      Some(symbol) => IdentifierResolution::Symbol(symbol),
+      None => IdentifierResolution::Unresolved,
+    }
+  }
+
+  #[inline]
+  pub(crate) fn resolve_identifier(
+    &mut self,
+    identifier: IdentifierReference,
+  ) -> Option<BindingState> {
+    let resolution = self.identifier_resolution(identifier);
+    self.resolve_identifier_with_resolution(identifier, resolution)
+  }
+
+  #[inline]
+  fn resolve_identifier_with_resolution(
+    &mut self,
+    identifier: IdentifierReference,
+    resolution: IdentifierResolution,
+  ) -> Option<BindingState> {
+    self
+      .definitions_db
+      .resolve_identifier(&self.ast, identifier, resolution)
+  }
+
+  pub(crate) fn resolve_binding(
+    &mut self,
+    identifier: BindingIdentifier,
+  ) -> (Option<BindingState>, Option<SymbolBinding>) {
+    let symbol = self
+      .active_semantic()
+      .and_then(|semantic| semantic.symbol_of(identifier.node_id()));
+    self
+      .definitions_db
+      .resolve_binding(&self.ast, identifier, symbol)
+  }
 }
 
 impl<'parser> JavascriptParser<'parser> {
   pub fn evaluate_expression(&mut self, expr: Expr) -> BasicEvaluatedExpression<'parser> {
-    let span = expr.span(self.ast.ast);
+    debug_assert_eq!(
+      self.is_fragment_node(expr.node_id()),
+      self.in_fragment,
+      "in_fragment state must match expression ownership"
+    );
+    let span = expr.span(&self.ast);
     match self.evaluating(expr) {
-      Some(evaluated) => evaluated.with_expression_ast(Some(expr), self.active_synthetic_ast),
+      Some(evaluated) => evaluated.with_expression(Some(expr)),
       None => BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi())
-        .with_expression_ast(Some(expr), self.active_synthetic_ast),
+        .with_expression(Some(expr)),
     }
-  }
-
-  fn add_synthetic_ast(&mut self, ast: &'parser ParsedJavaScriptAst<'parser>) -> usize {
-    let index = self.synthetic_asts.len();
-    let semantic = self.definitions_db.register_ast(ast);
-    self.synthetic_asts.push((ast, semantic));
-    index
-  }
-
-  pub(crate) fn evaluate_expression_in_ast(
-    &mut self,
-    expression: Expr,
-    ast: &'parser ParsedJavaScriptAst<'parser>,
-  ) -> BasicEvaluatedExpression<'parser> {
-    let ast = self.add_synthetic_ast(ast);
-    let (synthetic_ast, semantic) = self.synthetic_asts[ast];
-    let previous_ast = std::mem::replace(&mut self.ast, synthetic_ast);
-    let previous_synthetic_ast = self.active_synthetic_ast.replace(ast);
-    self.definitions_db.enter_ast(semantic);
-    let evaluated = self.evaluate_expression(expression);
-    self.definitions_db.leave_ast();
-    self.active_synthetic_ast = previous_synthetic_ast;
-    self.ast = previous_ast;
-    evaluated
-  }
-
-  pub(crate) fn walk_expression_in_ast(&mut self, expression: Expr, ast: Option<usize>) {
-    let Some(ast) = ast else {
-      self.walk_expression(expression);
-      return;
-    };
-    let (synthetic_ast, semantic) = self.synthetic_asts[ast];
-    let previous_ast = std::mem::replace(&mut self.ast, synthetic_ast);
-    let previous_synthetic_ast = self.active_synthetic_ast.replace(ast);
-    self.definitions_db.enter_ast(semantic);
-    self.walk_expression(expression);
-    self.definitions_db.leave_ast();
-    self.active_synthetic_ast = previous_synthetic_ast;
-    self.ast = previous_ast;
   }
 
   pub fn evaluate<T: Display>(
@@ -1808,7 +1984,7 @@ impl<'parser> JavascriptParser<'parser> {
   // same as `JavascriptParser._initializeEvaluating` in webpack
   // FIXME: should mv it to plugin(for example `parse.hooks.evaluate for`)
   fn evaluating(&mut self, expr: Expr) -> Option<BasicEvaluatedExpression<'parser>> {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     match ast.expr_data(expr) {
       ExprData::TemplateLiteral(tpl) => eval::eval_tpl_expression(self, tpl),
       ExprData::TaggedTemplateExpression(tagged_tpl) => {
@@ -1840,17 +2016,12 @@ impl<'parser> JavascriptParser<'parser> {
         let span = ident.span(ast);
         let name = ast.get_utf8(ident.name(ast));
         let drive = self.plugin_drive();
-        let resolution = self
-          .definitions_db
-          .semantic_context
-          .identifier_resolution(self.ast, ident);
+        let resolution = self.identifier_resolution(ident);
         let evaluate = |parser: &mut Self, name: &str| {
           drive.evaluate_identifier(parser, name, None, span.real_lo(), span.real_hi())
         };
-        let result = if let Some(state) = self
-          .definitions_db
-          .resolve_identifier(self.ast, ident, resolution)
-        {
+        let state = self.resolve_identifier_with_resolution(ident, resolution);
+        let result = if let Some(state) = state {
           call_hooks_name::call_hooks_info(state, self, evaluate)
         } else if name == "undefined" {
           (!self.in_with).then(|| eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
@@ -1859,9 +2030,7 @@ impl<'parser> JavascriptParser<'parser> {
         };
         result.or_else(|| {
           // Hooks can change binding state, but not this AST's resolution.
-          let state = self
-            .definitions_db
-            .resolve_identifier(self.ast, ident, resolution);
+          let state = self.resolve_identifier_with_resolution(ident, resolution);
           if matches!(state, Some(BindingState::Normal(_))) {
             return None;
           }

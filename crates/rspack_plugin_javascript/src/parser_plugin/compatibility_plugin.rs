@@ -44,7 +44,7 @@ impl CompatibilityPlugin {
     ident_span: Span,
     in_short_hand: bool,
   ) -> Option<bool> {
-    let ident_name = &parser.ast.ast.source()[ident_span.start as usize..ident_span.end as usize];
+    let ident_name = &parser.ast().source()[ident_span.start as usize..ident_span.end as usize];
     let tag_info = parser
       .definitions_db
       .expect_get_mut_tag_info(parser.current_tag_info?)
@@ -84,7 +84,7 @@ impl CompatibilityPlugin {
     parser: &mut JavascriptParser,
     expr: CallExpression,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let arguments = expr.arguments(ast);
     if arguments.len() != 2 {
       return None;
@@ -92,11 +92,12 @@ impl CompatibilityPlugin {
     let ArgumentData::Expr(second) = ast.argument_data(ast.second(arguments)?) else {
       return None;
     };
+    let callee_span = expr.callee(ast).span(ast);
     let second = parser.evaluate_expression(second);
     if !second.is_bool() || !matches!(second.as_bool(), Some(true)) {
       return None;
     }
-    let dep = ConstDependency::new(expr.callee(ast).span(ast).into(), "require".into());
+    let dep = ConstDependency::new(callee_span.into(), "require".into());
     if let Some(last) = parser.pop_dependency() {
       if let Some(last) = last.downcast_ref::<CommonJsRequireContextDependency>()
         && let options = last.options()
@@ -164,7 +165,7 @@ impl CompatibilityPlugin {
 #[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CompatibilityPlugin {
   fn program(&self, parser: &mut JavascriptParser<'p>, ast: Program) -> Option<bool> {
-    if ast.hashbang(parser.ast.ast).is_some() {
+    if ast.hashbang(parser.ast()).is_some() {
       parser
         .add_presentational_dependency(Arc::new(ConstDependency::new((0, 0).into(), "//".into())));
     }
@@ -178,7 +179,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CompatibilityPlugin {
     decl: VariableDeclarator,
     _statement: VariableDeclaration,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let BindingPatternData::BindingIdentifier(ident) = ast.binding_pattern_data(decl.id(ast))
     else {
       // Register nested bindings before other pre-declarator hooks define them.
@@ -234,7 +235,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CompatibilityPlugin {
     ident: PatternIdentifier,
     for_name: &str,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     // Keep the declaration tag and rewrite the target before another assignment
     // hook can bail out, including targets inside destructuring assignments.
     if for_name == NESTED_IDENTIFIER_TAG && parser.in_assignment_pattern {
@@ -296,7 +297,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CompatibilityPlugin {
   }
 
   fn pre_statement(&self, parser: &mut JavascriptParser<'p>, stmt: Stmt) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let NodeKindData::Function(fn_decl) = ast.kind_data(stmt.node_id()) else {
       return None;
     };
@@ -327,7 +328,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CompatibilityPlugin {
     declarator: VariableDeclarator,
     _stmt: VariableDeclaration,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if let BindingPatternData::BindingIdentifier(ident) =
       ast.binding_pattern_data(declarator.id(ast))
       && let name = ast.get_utf8(ident.name(ast))
@@ -369,7 +370,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CompatibilityPlugin {
     // plugin claims the expression (e.g. ESM detection for exports), so the
     // reference must be rewritten here to stay consistent with the renamed
     // binding.
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let ident = expr.argument(ast).as_identifier_reference(ast)?;
     self.rewrite_nested_identifier(parser, ident.span(ast), false)
   }

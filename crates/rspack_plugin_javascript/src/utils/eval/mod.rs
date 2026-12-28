@@ -9,7 +9,7 @@ mod eval_source;
 mod eval_tpl_expr;
 mod eval_unary_expr;
 
-use std::{borrow::Cow, fmt};
+use std::borrow::Cow;
 
 use bitflags::bitflags;
 use num_bigint::BigInt;
@@ -119,23 +119,6 @@ enum Payload<'a> {
   Unknown,
 }
 
-#[derive(Clone, Copy)]
-struct EvaluatedExpression {
-  expression: Expr,
-  /// Synthetic expressions are handles into a separately parsed flat AST.
-  /// Ordinary expressions use the parser's current AST and leave this empty.
-  ast: Option<usize>,
-}
-
-impl fmt::Debug for EvaluatedExpression {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_struct("EvaluatedExpression")
-      .field("expression", &self.expression)
-      .field("has_synthetic_ast", &self.ast.is_some())
-      .finish()
-  }
-}
-
 fn js_number_to_int32(n: f64) -> i32 {
   if !n.is_finite() {
     return 0;
@@ -146,7 +129,7 @@ fn js_number_to_int32(n: f64) -> i32 {
 #[derive(Debug, Clone)]
 pub struct BasicEvaluatedExpression<'a> {
   // The handle is meaningful only with the parser-owned AST used for this evaluation.
-  expression: Option<EvaluatedExpression>,
+  expression: Option<Expr>,
   payload: Payload<'a>,
   range: Option<DependencyRange>,
   falsy: bool,
@@ -747,7 +730,7 @@ impl<'a> BasicEvaluatedExpression<'a> {
   }
 
   pub fn set_expression(&mut self, expression: Option<Expr>) {
-    self.set_expression_with_ast(expression, None);
+    self.expression = expression;
   }
 
   pub fn with_expression(mut self, expression: Option<Expr>) -> Self {
@@ -756,24 +739,7 @@ impl<'a> BasicEvaluatedExpression<'a> {
   }
 
   pub fn expression(&self) -> Option<Expr> {
-    self.expression.map(|expression| expression.expression)
-  }
-
-  pub(crate) fn expression_ast(&self) -> Option<usize> {
-    self.expression.and_then(|expression| expression.ast)
-  }
-
-  pub(crate) fn with_expression_ast(
-    mut self,
-    expression: Option<Expr>,
-    ast: Option<usize>,
-  ) -> Self {
-    self.set_expression_with_ast(expression, ast);
-    self
-  }
-
-  fn set_expression_with_ast(&mut self, expression: Option<Expr>, ast: Option<usize>) {
-    self.expression = expression.map(|expression| EvaluatedExpression { expression, ast });
+    self.expression
   }
 }
 

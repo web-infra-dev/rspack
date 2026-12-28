@@ -1,5 +1,4 @@
 use rspack_intern::Atom;
-use rspack_util::swc::AstSubRangeExt;
 use swc_next_ecma_ast::{
   GetSpan, ImportDeclaration, ImportDeclarationSpecifierData, Stmt, StmtData, SubRange,
 };
@@ -14,34 +13,35 @@ use crate::{
 
 impl JavascriptParser<'_> {
   pub fn module_pre_walk_module_items(&mut self, statements: SubRange<Stmt>) {
-    let ast = self.ast.ast;
-    for statement in ast.nodes(statements) {
-      self.statement_path.push(statement.span(ast).into());
-      match ast.stmt_data(statement) {
+    self.for_each_node(statements, |this, statement| {
+      this.statement_path.push(this.span(statement).into());
+      match this.ast.stmt_data(statement) {
         StmtData::ImportDeclaration(declaration) => {
-          self.module_pre_walk_import_declaration(declaration);
+          this.module_pre_walk_import_declaration(declaration);
         }
         StmtData::ExportAllDeclaration(declaration) => {
-          self.module_pre_walk_export_all_declaration(ExportAllDeclaration(declaration));
+          this.module_pre_walk_export_all_declaration(ExportAllDeclaration(declaration));
         }
         StmtData::ExportNamedDeclaration(declaration) => {
-          self.module_pre_walk_export_named_declaration(ExportNamedDeclaration(declaration));
+          this.module_pre_walk_export_named_declaration(ExportNamedDeclaration(declaration));
         }
         _ => {}
       }
-      self.prev_statement = self.statement_path.pop();
-    }
+      this.prev_statement = this.statement_path.pop();
+    });
   }
 
   pub fn module_pre_walk_import_declaration(&mut self, declaration: ImportDeclaration) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let drive = self.plugin_drive();
     let source = ast
       .get_wtf8(declaration.source(ast).value(ast))
       .to_string_lossy();
     let source = Atom::from(source.as_ref());
+    let specifiers = declaration.specifiers(ast);
     drive.import(self, declaration, &source);
-    for specifier in ast.nodes(declaration.specifiers(ast)) {
+    self.for_each_node(specifiers, |this, specifier| {
+      let ast = this.ast();
       match ast.import_declaration_specifier_data(specifier) {
         ImportDeclarationSpecifierData::ImportSpecifier(named) => {
           let local = named.local(ast);
@@ -52,47 +52,42 @@ impl JavascriptParser<'_> {
             .as_identifier_name(ast)
             .is_some_and(|id| id.name(ast) == local_name)
           {
-            &identifier_name
+            identifier_name.clone()
           } else {
-            &module_export_name_to_atom(ast, imported)
+            module_export_name_to_atom(ast, imported)
           };
           drive.import_specifier(
-            self,
+            this,
             declaration,
             &source,
-            Some(export_name),
+            Some(&export_name),
             &identifier_name,
             local,
           );
         }
         ImportDeclarationSpecifierData::ImportDefaultSpecifier(default) => {
-          let identifier_name = Atom::from(ast.get_utf8(default.local(ast).name(ast)));
+          let local = default.local(ast);
+          let identifier_name = Atom::from(ast.get_utf8(local.name(ast)));
           drive.import_specifier(
-            self,
+            this,
             declaration,
             &source,
             Some(&JS_DEFAULT_KEYWORD),
             &identifier_name,
-            default.local(ast),
+            local,
           );
         }
         ImportDeclarationSpecifierData::ImportNamespaceSpecifier(namespace) => {
-          let identifier_name = Atom::from(ast.get_utf8(namespace.local(ast).name(ast)));
-          drive.import_specifier(
-            self,
-            declaration,
-            &source,
-            None,
-            &identifier_name,
-            namespace.local(ast),
-          );
+          let local = namespace.local(ast);
+          let identifier_name = Atom::from(ast.get_utf8(local.name(ast)));
+          drive.import_specifier(this, declaration, &source, None, &identifier_name, local);
         }
       }
-    }
+    });
   }
 
   pub fn module_pre_walk_export_all_declaration(&mut self, declaration: ExportAllDeclaration) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let drive = self.plugin_drive();
     let exported_name = declaration.exported_name(ast);
     let exported_name_span = declaration.exported_name_span(ast);
@@ -110,21 +105,27 @@ impl JavascriptParser<'_> {
   }
 
   pub fn module_pre_walk_export_named_declaration(&mut self, export: ExportNamedDeclaration) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let Some(source) = export.source(ast) else {
       return;
     };
+    let specifiers = export.0.specifiers(ast);
     let drive = self.plugin_drive();
     drive.export_import(self, ExportImport::Named(export), &source);
-    for (local, exported, span) in export.named_export_specifiers(ast) {
+    self.for_each_node(specifiers, |this, specifier| {
+      let ast = this.ast();
+      let local = module_export_name_to_atom(ast, specifier.local(ast));
+      let exported_node = specifier.exported(ast);
+      let exported = module_export_name_to_atom(ast, exported_node);
+      let span = exported_node.span(ast);
       drive.export_import_specifier(
-        self,
+        this,
         ExportImport::Named(export),
         &source,
         Some(&local),
         Some(&exported),
         Some(span),
       );
-    }
+    });
   }
 }

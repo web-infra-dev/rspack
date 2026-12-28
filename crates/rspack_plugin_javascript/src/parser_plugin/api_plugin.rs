@@ -448,12 +448,14 @@ pub(crate) fn import_meta_runtime_api_call(
   if api.type_of != "function" {
     return None;
   }
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
+  let callee_span = call_expr.callee(ast).span(ast);
+  let arguments = call_expr.arguments(ast);
   parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::new(
-    call_expr.callee(ast).span(ast).into(),
+    callee_span.into(),
     api.runtime_global,
   )));
-  parser.walk_arguments(ast.nodes(call_expr.arguments(ast)));
+  parser.walk_arguments(arguments);
   Some(true)
 }
 
@@ -579,7 +581,7 @@ fn static_require_member_chain(
         expr_span
       };
       let dep = if let Some(expr) = assignment {
-        let ast = parser.ast.ast;
+        let ast = parser.ast();
         if members.len() == 1 {
           if parser.parser_runtime_requirements.render_mode
             == RuntimeGlobalsRenderMode::RspackExport
@@ -642,7 +644,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
     for_name: &str,
   ) -> Option<bool> {
     (for_name == API_IS_INCLUDED).then(|| {
-      let span = expr.span(parser.ast.ast);
+      let span = expr.span(parser.ast());
       parser.add_presentational_dependency(Arc::new(ConstDependency::new(
         (span.real_lo(), span.real_hi()).into(),
         "'function'".into(),
@@ -657,7 +659,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
     expr: UnaryExpression,
     for_name: &str,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    let span = expr.span(parser.ast.ast);
+    let span = expr.span(parser.ast());
     if for_name == API_LAYER {
       let value = if parser.module_layer.is_none() {
         "object"
@@ -713,7 +715,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
     member_expr: HookMemberExpression,
     for_name: &str,
   ) -> Option<bool> {
-    let span = member_expr.span(parser.ast.ast);
+    let span = member_expr.span(parser.ast());
     if for_name == "require.extensions"
       || for_name == "require.config"
       || for_name == "require.version"
@@ -761,7 +763,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
     _members_optionals: &[bool],
     member_ranges: &[Span],
   ) -> Option<bool> {
-    let span = member_expr.span(parser.ast.ast);
+    let span = member_expr.span(parser.ast());
     let len = members.len();
     if len >= 1 && for_name == API_EXPORTS_INFO {
       let prop = members[len - 1].clone();
@@ -800,33 +802,35 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
         && members.first().and_then(|property| {
           RuntimeGlobals::from_rspack_context_property_name(property.as_ref())
         }) == Some(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
-    let ast = parser.ast.ast;
-    let callee = expr.callee(ast);
+    let ast = parser.ast();
+    let callee_span = expr.callee(ast).span(ast);
+    let arguments = expr.arguments(ast);
+    let first_arg_span = ast.first(arguments).map(|arg| arg.span(ast));
     let handled = static_require_member_chain(
       parser,
       for_name,
       members,
       Some(member_ranges),
-      callee.span(ast),
+      callee_span,
       None,
     );
     if handled.is_some() {
-      if preserve_require_receiver && let Some(first_arg) = ast.first(expr.arguments(ast)) {
+      if preserve_require_receiver && let Some(first_arg_span) = first_arg_span {
         parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::add_only(
           RuntimeGlobals::REQUIRE,
         )));
-        let callee_end = callee.span(ast).real_hi();
+        let callee_end = callee_span.real_hi();
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
           (callee_end, callee_end).into(),
           ".call".into(),
         )));
-        let first_arg_start = first_arg.span(ast).real_lo();
+        let first_arg_start = first_arg_span.real_lo();
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
           (first_arg_start, first_arg_start).into(),
           format!("{}, ", parser.parser_runtime_requirements.require).into(),
         )));
       }
-      parser.walk_arguments(ast.nodes(expr.arguments(ast)));
+      parser.walk_arguments(arguments);
     }
     handled
   }
@@ -842,17 +846,19 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
     if parser.compiler_options.experiments.runtime_mode != ExperimentRuntimeMode::Rspack {
       return None;
     }
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
+    let left_span = expr.left(ast).span(ast);
+    let right = expr.right(ast);
     let handled = static_require_member_chain(
       parser,
       for_name,
       members,
       Some(member_ranges),
-      expr.left(ast).span(ast),
+      left_span,
       Some(expr),
     );
     if handled.is_some() {
-      parser.walk_expression(expr.right(ast));
+      parser.walk_expression(right);
     }
     handled
   }
@@ -864,7 +870,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
     span: Span,
     for_name: &str,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if let Some(runtime_global) = runtime_api_from_name(for_name).and_then(|api| api.runtime_global)
       && (parser.parser_runtime_requirements.render_mode != RuntimeGlobalsRenderMode::RspackExport
         || is_writable_string_runtime_global(runtime_global))
@@ -891,14 +897,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
     _declaration: VariableDeclaration,
   ) -> Option<bool> {
     // Check if we're at top level scope and the declarator is a simple identifier named "module"
-    if parser.is_top_level_scope()
-      && let BindingPatternData::BindingIdentifier(ident) = parser
-        .ast
-        .ast
-        .binding_pattern_data(declarator.id(parser.ast.ast))
-      && parser.ast.ast.get_utf8(ident.name(parser.ast.ast)) == "module"
-    {
-      parser.build_info.module_argument = ModuleArgument::RspackModule;
+    if parser.is_top_level_scope() {
+      let ast = parser.ast();
+      if let BindingPatternData::BindingIdentifier(ident) =
+        ast.binding_pattern_data(declarator.id(ast))
+        && ast.get_utf8(ident.name(ast)) == "module"
+      {
+        parser.build_info.module_argument = ModuleArgument::RspackModule;
+      }
     }
     None
   }
@@ -906,7 +912,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
   fn pre_statement(&self, parser: &mut JavascriptParser<'p>, stmt: Stmt) -> Option<bool> {
     // Check if we're at top level scope
     if parser.is_top_level_scope() {
-      let ast = parser.ast.ast;
+      let ast = parser.ast();
       match ast.kind_data(stmt.node_id()) {
         NodeKindData::Function(fn_decl) => {
           // Check for function declaration named "module"
@@ -936,7 +942,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
     call_expr: CallExpression,
     for_name: &str,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
+    let span = call_expr.span(ast);
     let arguments = call_expr.arguments(ast);
     if for_name == API_IS_INCLUDED
       && arguments.len() == 1
@@ -945,7 +952,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
     {
       let request = parser.evaluate_expression(argument);
       if request.is_string() {
-        let span = call_expr.span(ast);
         parser.add_dependency(BoxDependency::new(IsIncludeDependency::new(
           (span.real_lo(), span.real_hi()).into(),
           request.string().to_owned(),
@@ -969,8 +975,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
       || for_name == "require.main.require"
       || for_name == "module.parent.require"
     {
-      let (warning, dep) =
-        expression_not_supported(parser.source, for_name, true, call_expr.span(ast));
+      let (warning, dep) = expression_not_supported(parser.source, for_name, true, span);
       parser.add_warning(warning.into());
       parser.add_presentational_dependency(dep);
       return Some(true);

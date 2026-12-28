@@ -416,7 +416,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     expr: UnaryExpression,
     for_name: &str,
   ) -> Option<bool> {
-    assert!(expr.operator(parser.ast.ast) == UnaryOperator::Typeof);
+    assert!(expr.operator(parser.ast()) == UnaryOperator::Typeof);
     dispatch!(self, bail, Typeof, r#typeof, (parser, expr, for_name));
     None
   }

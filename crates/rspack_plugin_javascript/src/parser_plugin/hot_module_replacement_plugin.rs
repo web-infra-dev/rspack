@@ -25,7 +25,7 @@ fn extract_deps(
   create_dependency: CreateDependency,
 ) -> Vec<BoxDependency> {
   let mut dependencies: Vec<BoxDependency> = vec![];
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
 
   if let Some(first_arg) = ast.first(call_expr.arguments(ast))
     && let ArgumentData::Expr(first_arg) = ast.argument_data(first_arg)
@@ -62,22 +62,28 @@ impl JavascriptParser<'_> {
     call_expr: CallExpression,
     create_dependency: CreateDependency,
   ) -> Option<bool> {
-    let ast = self.ast.ast;
+    let callee_span = {
+      let ast = self.ast();
+      call_expr.callee(ast).span(ast)
+    };
     self.build_info.module_concatenation_bailout =
       Some(ModuleConcatenationBailout::HotModuleReplacement);
-    let callee_span = call_expr.callee(ast).span(ast);
     self.add_presentational_dependency(Arc::new(ModuleArgumentDependency::new(
       Some("hot.accept".into()),
       callee_span.into(),
     )));
+    let ast = self.ast();
+    let arguments = call_expr.arguments(ast);
+    let callback_arg = ast.second(arguments);
+    let callback_span = callback_arg.map(|callback| callback.span(ast));
+    let call_span = call_expr.span(ast);
     let dependencies = extract_deps(self, call_expr, create_dependency);
     if !dependencies.is_empty() {
       let dependency_ids = dependencies.iter().map(|dep| *dep.id()).collect::<Vec<_>>();
-      let callback_arg = ast.second(call_expr.arguments(ast));
-      let range = if let Some(callback) = callback_arg {
-        Into::<DependencyRange>::into(callback.span(ast))
+      let range = if let Some(callback_span) = callback_span {
+        Into::<DependencyRange>::into(callback_span)
       } else {
-        DependencyRange::new(call_expr.span(ast).real_hi() - 1, 0)
+        DependencyRange::new(call_span.real_hi() - 1, 0)
       };
       self.add_presentational_dependency(Arc::new(ESMAcceptDependency::new(
         range,
@@ -85,10 +91,10 @@ impl JavascriptParser<'_> {
         dependency_ids,
       )));
       self.add_dependencies(dependencies);
-      self.walk_arguments(ast.nodes(call_expr.arguments(ast)).skip(1));
+      self.walk_arguments_skip(arguments, 1);
       return Some(true);
     }
-    self.walk_arguments(ast.nodes(call_expr.arguments(ast)));
+    self.walk_arguments(arguments);
     Some(true)
   }
 
@@ -97,10 +103,12 @@ impl JavascriptParser<'_> {
     call_expr: CallExpression,
     create_dependency: CreateDependency,
   ) -> Option<bool> {
-    let ast = self.ast.ast;
+    let callee_span = {
+      let ast = self.ast();
+      call_expr.callee(ast).span(ast)
+    };
     self.build_info.module_concatenation_bailout =
       Some(ModuleConcatenationBailout::HotModuleReplacement);
-    let callee_span = call_expr.callee(ast).span(ast);
     self.add_presentational_dependency(Arc::new(ModuleArgumentDependency::new(
       Some("hot.decline".into()),
       callee_span.into(),
@@ -143,7 +151,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ModuleHotReplacementParserPlugin
     for_name: &str,
   ) -> Option<bool> {
     if for_name == expr_name::MODULE_HOT {
-      parser.create_hmr_expression_handler(expr.span(parser.ast.ast));
+      parser.create_hmr_expression_handler(expr.span(parser.ast()));
       Some(true)
     } else {
       None
@@ -212,7 +220,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaHotReplacementParserPl
         .import_meta()
         .is_known_property_enabled(ImportMetaKnownProperties::WEBPACK_HOT)
     {
-      parser.create_hmr_expression_handler(expr.span(parser.ast.ast));
+      parser.create_hmr_expression_handler(expr.span(parser.ast()));
       Some(true)
     } else {
       None

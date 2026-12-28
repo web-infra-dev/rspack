@@ -12,11 +12,15 @@ fn walk_evaluated_expression(evaluated: &BasicEvaluatedExpression, parser: &mut 
   let Some(expression) = evaluated.expression() else {
     return;
   };
-  parser.walk_expression_in_ast(expression, evaluated.expression_ast());
+  let is_fragment = parser.is_fragment_node(expression.node_id());
+  if is_fragment != parser.is_in_fragment() {
+    parser.with_fragment(is_fragment, |parser| parser.walk_expression(expression));
+  } else {
+    parser.walk_expression(expression);
+  }
 }
 
-// Match webpack by walking only the dynamic parts retained by evaluation. SWC
-// Next expression handles carry their owning flat AST through `BasicEvaluatedExpression`.
+// Match webpack by walking only the dynamic parts retained by evaluation.
 pub fn create_context_dependency(
   param: &BasicEvaluatedExpression,
   parser: &mut JavascriptParser,

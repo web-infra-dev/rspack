@@ -44,7 +44,10 @@ impl CallHooksName for PatternIdentifier {
   {
     match self {
       Self::Reference(identifier) => identifier.call_hooks_name(parser, hook_call),
-      Self::Binding(_) => parser.call_hooks_name(self.name(parser.ast.ast), hook_call),
+      Self::Binding(_) => {
+        let name = self.name(parser.ast());
+        parser.call_hooks_name(name, hook_call)
+      }
     }
   }
 }
@@ -59,18 +62,12 @@ impl<'parser> JavascriptParser<'parser> {
   where
     F: Fn(&mut Self, &str) -> Option<T>,
   {
-    let resolution = self
-      .definitions_db
-      .semantic_context
-      .identifier_resolution(self.ast, identifier);
-    if let Some(state) = self
-      .definitions_db
-      .resolve_identifier(self.ast, identifier, resolution)
-    {
+    if let Some(state) = self.resolve_identifier(identifier) {
       call_hooks_info_with_flags(state, self, name_flags, hook_call)
     } else {
-      let ast = self.ast.ast;
-      hook_call(self, ast.get_utf8(identifier.name(ast)))
+      let ast = self.ast();
+      let name = ast.get_utf8(identifier.name(ast));
+      hook_call(self, name)
     }
   }
 

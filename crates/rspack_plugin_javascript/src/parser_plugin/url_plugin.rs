@@ -40,7 +40,7 @@ impl<'a> Visit<'a> for NestedNewUrlVisitor<'a> {
 }
 
 pub fn is_meta_url(parser: &mut JavascriptParser, expr: MemberExpression) -> bool {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let chain = parser.extract_member_expression_chain(Expr::MemberExpression(expr));
   if let ExprData::MetaProperty(meta) = ast.expr_data(chain.object) {
     return meta
@@ -56,24 +56,26 @@ pub fn get_url_request(
   parser: &mut JavascriptParser,
   expr: NewExpression,
 ) -> Option<(String, u32, u32)> {
-  let ast = parser.ast.ast;
+  let ast = parser.ast();
   let arguments = expr.arguments(ast);
   let ArgumentData::Expr(arg1) = ast.argument_data(ast.first(arguments)?) else {
     return None;
   };
   let arg2 = ast.second(arguments);
 
+  let arg1_span = arg1.span(ast);
   if let Some(arg2) = arg2 {
     // new URL(xx, import.meta.url)
     let ArgumentData::Expr(arg2) = ast.argument_data(arg2) else {
       return None;
     };
     let arg2 = arg2.as_member_expression(ast)?;
+    let arg2_span = arg2.span(ast);
     if is_meta_url(parser, arg2) {
       return parser
         .evaluate_expression(arg1)
         .as_string()
-        .map(|req| (req, arg1.span(ast).real_lo(), arg2.span(ast).real_hi()));
+        .map(|req| (req, arg1_span.real_lo(), arg2_span.real_hi()));
     }
   } else {
     // new URL(import.meta.url)
@@ -83,8 +85,8 @@ pub fn get_url_request(
         Url::from_file_path(parser.resource_data.resource())
           .expect("should be a path")
           .to_string(),
-        arg1.span(ast).real_lo(),
-        arg1.span(ast).real_hi(),
+        arg1_span.real_lo(),
+        arg1_span.real_hi(),
       ));
     }
   }
@@ -113,25 +115,32 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
       return None;
     }
 
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let arguments = expr.arguments(ast);
+    let expr_span = expr.span(ast);
 
     let arg = ast.first(arguments)?;
-    let magic_comment_options = try_extract_magic_comment(parser, expr.span(ast), arg.span(ast));
+    let arg_span = arg.span(ast);
+    let magic_comment_options = try_extract_magic_comment(parser, expr_span, arg_span);
     match magic_comment_options.get_ignore_value() {
       Some(MagicCommentValue::Bool(true)) => {
         if arguments.len() != 2 || !self.import_meta_url_enabled {
           return None;
         }
+        let ast = parser.ast();
         let arg2 = ast.second(arguments)?;
-        if let ArgumentData::Expr(arg2_expr) = ast.argument_data(arg2)
-          && let Some(arg2) = arg2_expr.as_member_expression(ast)
-          && !is_meta_url(parser, arg2)
+        let arg2_span = arg2.span(ast);
+        let arg2_member = match ast.argument_data(arg2) {
+          ArgumentData::Expr(arg2_expr) => arg2_expr.as_member_expression(ast),
+          _ => None,
+        };
+        if let Some(arg2_member) = arg2_member
+          && !is_meta_url(parser, arg2_member)
         {
           return None;
         }
         parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::new(
-          arg2.span(ast).into(),
+          arg2_span.into(),
           RuntimeGlobals::BASE_URI,
         )));
         return Some(true);
@@ -141,12 +150,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
     }
 
     // should not parse new URL(import.meta.url)
+    let ast = parser.ast();
     if arguments.len() == 1
-      && ast
+      && let Some(member) = ast
         .first(arguments)
         .and_then(|argument| argument.as_expr(ast))
         .and_then(|expression| expression.as_member_expression(ast))
-        .is_some_and(|member| is_meta_url(parser, member))
+      && is_meta_url(parser, member)
     {
       return None;
     }
@@ -154,14 +164,15 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
     if let Some((request, start, end)) = get_url_request(parser, expr) {
       if request.starts_with("//") {
         if arguments.len() == 2 {
-          parser.walk_arguments(std::iter::once(ast.second(arguments)?));
+          let second = parser.ast().second(arguments)?;
+          parser.walk_argument(second);
           return Some(true);
         }
         return None;
       }
       let dep = URLDependency::new(
         request.into(),
-        expr.span(ast).into(),
+        expr_span.into(),
         (start, end).into(),
         self.mode,
       );
@@ -175,6 +186,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
       return None;
     }
 
+    let ast = parser.ast();
     let ArgumentData::Expr(arg_expression) = ast.argument_data(arg) else {
       return None;
     };
@@ -187,12 +199,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
       return None;
     }
 
-    let arg2 = ast.second(arguments)?;
-    if !arg2
+    let arg2_member = ast
+      .second(arguments)?
       .as_expr(ast)
-      .and_then(|expression| expression.as_member_expression(ast))
-      .is_some_and(|member| is_meta_url(parser, member))
-    {
+      .and_then(|expression| expression.as_member_expression(ast));
+    if !arg2_member.is_some_and(|member| is_meta_url(parser, member)) {
       return None;
     }
 
@@ -208,14 +219,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
       category: DependencyCategory::Url,
       request,
       replaces: result.replaces,
-      start: expr.span(ast).real_lo(),
-      end: expr.span(ast).real_hi(),
+      start: expr_span.real_lo(),
+      end: expr_span.real_hi(),
       ..Default::default()
     };
 
     let dep = URLContextDependency::new(
       options,
-      expr.span(ast).into(),
+      expr_span.into(),
       param.range().into(),
       parser.in_try,
     );
@@ -226,14 +237,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
   }
 
   fn is_pure(&self, parser: &mut JavascriptParser<'p>, expr: Expr) -> Option<bool> {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let expr = expr.as_new_expression(ast)?;
     let callee = expr.callee(ast).as_identifier_reference(ast)?;
-    if parser
-      .get_free_info_from_variable(ast.get_utf8(callee.name(ast)))
-      .is_none()
-      || ast.get_utf8(callee.name(ast)) != "URL"
-    {
+    let callee_name = ast.get_utf8(callee.name(ast));
+    if callee_name != "URL" || parser.get_free_info_from_variable(callee_name).is_none() {
       return None;
     }
     get_url_request(parser, expr)?;

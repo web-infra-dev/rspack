@@ -11,8 +11,8 @@ use super::{
   AllowedMemberTypes, CallHooksName, ExpressionExpressionInfo, JavascriptParser,
   MemberExpressionInfo, PatRef, RootName, StatementPath, TopLevelScope,
   estree::{
-    ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
-    formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
+    ExportDefaultDeclaration, formal_parameter_patterns, formal_parameters_are_simple_identifiers,
+    simple_assignment_target_identifier,
   },
   object_and_members_to_name,
 };
@@ -38,14 +38,22 @@ fn is_create_require_tag(tag: &str, include_create_require_fn: bool) -> bool {
 impl<'parser> JavascriptParser<'parser> {
   /// Runs a walker operation in a node's semantic scope, then restores the previous scope.
   pub(crate) fn in_semantic_scope<T>(&mut self, node: NodeId, f: impl FnOnce(&mut Self) -> T) -> T {
-    let db = &mut self.definitions_db;
-    let previous = db.semantic_context.scope;
-    if let Some(scope) = self.ast.semantic.scope_of(node) {
-      db.semantic_context.scope = scope;
-    }
+    let Some(scope) = self
+      .active_semantic()
+      .and_then(|semantic| semantic.scope_of(node))
+    else {
+      return f(self);
+    };
+    let previous = std::mem::replace(&mut self.definitions_db.semantic_scope, scope);
     let result = f(self);
-    self.definitions_db.semantic_context.scope = previous;
+    self.definitions_db.semantic_scope = previous;
     result
+  }
+
+  fn initialize_scope_bindings(&mut self) {
+    if self.active_semantic().is_some() {
+      self.definitions_db.initialize_scope_bindings();
+    }
   }
 
   fn in_block_scope<F>(&mut self, in_executed_path: bool, f: F)
@@ -93,7 +101,7 @@ impl<'parser> JavascriptParser<'parser> {
       .definitions_db
       .create_child(self.definitions_db.current_scope());
 
-    self.definitions_db.initialize_scope_bindings();
+    self.initialize_scope_bindings();
     if has_this {
       self.undefined_variable(&"this".into());
     }
@@ -121,7 +129,7 @@ impl<'parser> JavascriptParser<'parser> {
     let definitions = self
       .definitions_db
       .create_child(self.definitions_db.current_scope());
-    self.definitions_db.initialize_scope_bindings();
+    self.initialize_scope_bindings();
     self.in_tagged_template_tag = false;
     self.terminated = false;
     if has_this {
@@ -136,15 +144,46 @@ impl<'parser> JavascriptParser<'parser> {
     self.terminated = old_terminated;
   }
 
-  pub fn walk_module_items(&mut self, statements: SubRange<Stmt>) {
-    let ast = self.ast.ast;
-    for statement in ast.nodes(statements) {
-      self.walk_module_item(statement);
+  pub(crate) fn in_function_scope_params(
+    &mut self,
+    has_this: bool,
+    params: FormalParameters,
+    extra: Option<PatRef>,
+    f: impl FnOnce(&mut Self),
+  ) {
+    let old_top_level_scope = self.top_level_scope;
+    let old_in_tagged_template_tag = self.in_tagged_template_tag;
+    let old_terminated = self.terminated;
+
+    let definitions = self
+      .definitions_db
+      .create_child(self.definitions_db.current_scope());
+    self.initialize_scope_bindings();
+    self.in_tagged_template_tag = false;
+    self.terminated = false;
+    if has_this {
+      self.undefined_variable(&"this".into());
     }
+    self.for_each_formal_parameter(params, |this, pattern, _| {
+      this.enter_pattern(PatRef::Borrowed(pattern), |_, _, _| {});
+    });
+    if let Some(extra) = extra {
+      self.enter_pattern(extra, |_, _, _| {});
+    }
+    f(self);
+
+    self.definitions_db.exit_scope(definitions);
+    self.top_level_scope = old_top_level_scope;
+    self.in_tagged_template_tag = old_in_tagged_template_tag;
+    self.terminated = old_terminated;
+  }
+
+  pub fn walk_module_items(&mut self, statements: SubRange<Stmt>) {
+    self.for_each_node(statements, Self::walk_module_item);
   }
 
   fn walk_module_item(&mut self, statement: Stmt) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     match ast.stmt_data(statement) {
       StmtData::ImportDeclaration(_)
       | StmtData::ExportNamedDeclaration(_)
@@ -152,17 +191,18 @@ impl<'parser> JavascriptParser<'parser> {
       | StmtData::ExportAllDeclaration(_)
       | StmtData::TsExportAssignment(_)
       | StmtData::TsNamespaceExportDeclaration(_) => {
+        let span = statement.span(ast);
         let drive = self.plugin_drive();
         self.enter_statement(
-          statement.span(ast),
+          span,
           statement,
           |parser, node| drive.module_declaration(parser, node).unwrap_or_default(),
-          |parser, node| match parser.ast.ast.stmt_data(node) {
+          |parser, node| match parser.ast.stmt_data(node) {
             StmtData::ExportDefaultDeclaration(declaration) => {
               parser.walk_export_default_declaration(ExportDefaultDeclaration(declaration))
             }
             StmtData::ExportNamedDeclaration(declaration) => {
-              if let Some(declaration) = declaration.declaration(parser.ast.ast) {
+              if let Some(declaration) = declaration.declaration(&parser.ast) {
                 parser.walk_statement(Stmt::Declaration(declaration));
               }
             }
@@ -175,7 +215,7 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_export_default_declaration(&mut self, declaration: ExportDefaultDeclaration) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     match ast.export_default_declaration_kind_data(declaration.0.declaration(ast)) {
       ExportDefaultDeclarationKindData::Class(class) => {
         self.walk_statement(Stmt::Declaration(Decl::Class(class)))
@@ -190,7 +230,7 @@ impl<'parser> JavascriptParser<'parser> {
 
   fn try_skip_unused_statement(&mut self, statement: Stmt) -> bool {
     !matches!(
-      self.ast.ast.kind_data(statement.node_id()),
+      self.ast.kind_data(statement.node_id()),
       NodeKindData::Function(_)
     ) && self
       .plugin_drive()
@@ -199,41 +239,39 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   pub fn walk_statements(&mut self, statements: SubRange<Stmt>) {
-    let ast = self.ast.ast;
     // A nested statement list can be part of an expression (e.g. a function
     // on the right of an assignment). Its last statement is only local to it.
     let prev = self.prev_statement;
     let mut only_function_declaration = false;
-    for statement in ast.nodes(statements) {
-      if only_function_declaration && self.try_skip_unused_statement(statement) {
-        continue;
+    self.for_each_node(statements, |this, statement| {
+      if only_function_declaration && this.try_skip_unused_statement(statement) {
+        return;
       }
-      self.walk_statement(statement);
-      if self.terminated {
+      this.walk_statement(statement);
+      if this.terminated {
         only_function_declaration = true;
       }
-    }
+    });
     self.prev_statement = prev;
   }
 
   fn walk_unreachable_statements(&mut self, statements: SubRange<Stmt>) {
-    let ast = self.ast.ast;
     let prev = self.prev_statement;
-    for statement in ast.nodes(statements) {
-      if !self.try_skip_unused_statement(statement) {
-        self.walk_statement(statement);
+    self.for_each_node(statements, |this, statement| {
+      if !this.try_skip_unused_statement(statement) {
+        this.walk_statement(statement);
       }
-    }
+    });
     self.prev_statement = prev;
   }
 
   pub(crate) fn walk_statement(&mut self, statement: Stmt) {
     let drive = self.plugin_drive();
     self.enter_statement(
-      statement.span(self.ast.ast),
+      self.span(statement),
       statement,
       |parser, _| drive.statement(parser, statement).unwrap_or_default(),
-      |parser, _| match parser.ast.ast.kind_data(statement.node_id()) {
+      |parser, _| match parser.ast.kind_data(statement.node_id()) {
         NodeKindData::BlockStatement(stmt) => parser.in_semantic_scope(stmt.node_id(), |parser| {
           parser.walk_block_statement(stmt);
         }),
@@ -247,8 +285,9 @@ impl<'parser> JavascriptParser<'parser> {
           // This is a bit different with webpack, so we can easily implement is_statement_level_expression
           // we didn't use pre_statement here like usual, this is referenced from walk_sequence_expression, which did the similar
           let old = parser.statement_path.pop().expect("should in statement");
+          let expr_span = stmt.expression(&parser.ast).span(&parser.ast);
           parser.statement_path.push(StatementPath {
-            span: stmt.expression(parser.ast.ast).span(parser.ast.ast),
+            span: expr_span,
             start: old.start,
           });
           parser.walk_expression_statement(stmt);
@@ -282,10 +321,12 @@ impl<'parser> JavascriptParser<'parser> {
 
   fn walk_with_statement(&mut self, stmt: WithStatement) {
     self.in_block_scope(true, |this| {
-      this.walk_expression(stmt.object(this.ast.ast));
+      let object = stmt.object(&this.ast);
+      this.walk_expression(object);
       let old_in_with = std::mem::replace(&mut this.in_with, true);
       this.in_semantic_scope(stmt.node_id(), |this| {
-        this.walk_nested_statement(stmt.body(this.ast.ast));
+        let body = stmt.body(&this.ast);
+        this.walk_nested_statement(body);
       });
       this.in_with = old_in_with;
     });
@@ -293,14 +334,18 @@ impl<'parser> JavascriptParser<'parser> {
 
   fn walk_while_statement(&mut self, stmt: WhileStatement) {
     self.in_block_scope(false, |this| {
-      this.walk_expression(stmt.test(this.ast.ast));
-      this.walk_nested_statement(stmt.body(this.ast.ast));
+      let test = stmt.test(&this.ast);
+      let body = stmt.body(&this.ast);
+      this.walk_expression(test);
+      this.walk_nested_statement(body);
     });
   }
 
   fn walk_try_statement(&mut self, stmt: TryStatement) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let block = stmt.block(ast);
+    let handler = stmt.handler(ast);
+    let finalizer = stmt.finalizer(ast);
     let was_in_try = self.in_try;
     if self.in_try {
       self.walk_statement(Stmt::BlockStatement(block));
@@ -314,41 +359,41 @@ impl<'parser> JavascriptParser<'parser> {
     self.terminated = false;
 
     let mut handler_terminated = false;
-    if let Some(handler) = stmt.handler(ast) {
+    if let Some(handler) = handler {
       self.in_semantic_scope(handler.node_id(), |this| this.walk_catch_clause(handler));
       handler_terminated = self.terminated;
       self.terminated = false;
     }
 
     let mut finalizer_terminated = false;
-    if let Some(finalizer) = stmt.finalizer(ast) {
+    if let Some(finalizer) = finalizer {
       self.walk_statement(Stmt::BlockStatement(finalizer));
       finalizer_terminated = self.terminated;
       self.terminated = false;
     }
 
-    self.terminated = finalizer_terminated
-      || (try_terminated && (stmt.handler(ast).is_none() || handler_terminated));
+    self.terminated =
+      finalizer_terminated || (try_terminated && (handler.is_none() || handler_terminated));
 
     self.in_try = was_in_try;
   }
 
   fn walk_catch_clause(&mut self, catch_clause: CatchClause) {
     self.in_block_scope(true, |this| {
-      this.definitions_db.initialize_scope_bindings();
-      let ast = this.ast.ast;
-      if let Some(param) = catch_clause.param(ast) {
+      this.initialize_scope_bindings();
+      let ast = this.ast();
+      let param = catch_clause.param(ast);
+      let body = catch_clause.body(ast);
+      if let Some(param) = param {
         this.enter_pattern(PatRef::Borrowed(param), |_, _, _| {});
         this.walk_pattern(param)
       }
-      let body = catch_clause.body(ast);
       this.walk_statement(Stmt::BlockStatement(body));
     })
   }
 
   fn walk_switch_statement(&mut self, stmt: SwitchStatement) {
-    let ast = self.ast.ast;
-    let discriminant = stmt.discriminant(ast);
+    let discriminant = stmt.discriminant(&self.ast);
     self.walk_expression(discriminant);
     let discriminant = self.evaluate_expression(discriminant);
     self.in_semantic_scope(stmt.node_id(), |this| {
@@ -362,25 +407,28 @@ impl<'parser> JavascriptParser<'parser> {
     discriminant: &BasicEvaluatedExpression<'parser>,
   ) {
     self.in_block_scope(false, |this| {
-      this.definitions_db.initialize_scope_bindings();
-      let ast = this.ast.ast;
-      let cases = stmt.cases(ast);
-      for case in ast.nodes(cases) {
-        let consequent = case.consequent(ast);
+      this.initialize_scope_bindings();
+      let cases = stmt.cases(&this.ast);
+      this.for_each_node(cases, |this, case| {
+        let consequent = case.consequent(&this.ast);
         if !consequent.is_empty() {
           let prev = this.prev_statement;
           this.block_pre_walk_statements(consequent);
           this.prev_statement = prev;
         }
-      }
+      });
       let entry = this
         .plugin_drive()
         .statement_switch(this, stmt, discriminant);
       let mut reachable = false;
-      for (index, case) in ast.nodes(cases).enumerate() {
+      for (index, id) in cases.iter().enumerate() {
+        let ast = this.ast();
+        let case = ast.get_node_in_sub_range(id);
+        let test = case.test(ast);
+        let consequent = case.consequent(ast);
         let falls_through = reachable && !this.terminated;
         this.terminated = false;
-        if let Some(test) = case.test(ast) {
+        if let Some(test) = test {
           this.walk_expression(test);
         }
         let is_entry = match entry {
@@ -390,16 +438,16 @@ impl<'parser> JavascriptParser<'parser> {
         };
         reachable = falls_through || is_entry;
         if reachable {
-          this.walk_statements(case.consequent(ast));
+          this.walk_statements(consequent);
         } else {
-          this.walk_unreachable_statements(case.consequent(ast));
+          this.walk_unreachable_statements(consequent);
         }
       }
     })
   }
 
   fn walk_return_statement(&mut self, stmt: ReturnStatement) {
-    if let Some(arg) = stmt.argument(self.ast.ast) {
+    if let Some(arg) = stmt.argument(&self.ast) {
       self.walk_expression(arg);
     }
     if self.is_top_level_scope() {
@@ -412,7 +460,8 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_throw_stmt(&mut self, stmt: ThrowStatement) {
-    self.walk_expression(stmt.argument(self.ast.ast));
+    let arg = stmt.argument(&self.ast);
+    self.walk_expression(arg);
     if self.is_top_level_scope() {
       return;
     }
@@ -423,27 +472,32 @@ impl<'parser> JavascriptParser<'parser> {
   fn walk_labeled_statement(&mut self, stmt: LabeledStatement) {
     // TODO: self.hooks.label.get
     self.in_block_scope(false, |this| {
-      this.walk_nested_statement(stmt.body(this.ast.ast));
+      let body = stmt.body(&this.ast);
+      this.walk_nested_statement(body);
     });
   }
 
   fn walk_if_statement(&mut self, stmt: IfStatement) {
+    let ast = self.ast();
+    let test = stmt.test(ast);
+    let consequent = stmt.consequent(ast);
+    let alternate = stmt.alternate(ast);
     if let Some(result) = self.plugin_drive().statement_if(self, stmt) {
       if result {
-        self.walk_nested_statement(stmt.consequent(self.ast.ast));
-      } else if let Some(alt) = stmt.alternate(self.ast.ast) {
+        self.walk_nested_statement(consequent);
+      } else if let Some(alt) = alternate {
         self.walk_nested_statement(alt);
       }
     } else {
       // Unknown or non-constant condition – walk the test for side effects and
       // both branches, only keeping termination when *both* are terminated.
       let guard = self.collect_dependencies_in_branch_guard(|parser| {
-        parser.walk_expression(stmt.test(parser.ast.ast));
+        parser.walk_expression(test);
         let deps_in_guard = parser.dependencies_in_branch_guard.as_ref()?;
         if deps_in_guard.is_empty() {
           return None;
         }
-        let evaluated = parser.evaluate_expression(stmt.test(parser.ast.ast));
+        let evaluated = parser.evaluate_expression(test);
         if evaluated.is_dependency() {
           return Some(evaluated.into_dependency());
         }
@@ -452,14 +506,14 @@ impl<'parser> JavascriptParser<'parser> {
 
       if let Some(guard) = &guard {
         self.with_branch_guard(DependencyBranchGuard::new(guard.clone()), |this| {
-          this.walk_nested_statement(stmt.consequent(this.ast.ast))
+          this.walk_nested_statement(consequent)
         });
       } else {
-        self.walk_nested_statement(stmt.consequent(self.ast.ast));
+        self.walk_nested_statement(consequent);
       }
       let consequent_terminated = self.terminated;
       self.terminated = false;
-      if let Some(alt) = stmt.alternate(self.ast.ast) {
+      if let Some(alt) = alternate {
         if let Some(guard) = guard {
           self.with_branch_guard(DependencyBranchGuard::new(guard.not()), |this| {
             this.walk_nested_statement(alt)
@@ -475,10 +529,14 @@ impl<'parser> JavascriptParser<'parser> {
 
   fn walk_for_statement(&mut self, stmt: ForStatement) {
     self.in_block_scope(false, |this| {
-      this.definitions_db.initialize_scope_bindings();
-      let ast = this.ast.ast;
-      if let Some(init) = stmt.init(ast) {
-        match ast.for_statement_init_data(init) {
+      this.initialize_scope_bindings();
+      let ast = this.ast();
+      let init = stmt.init(ast).map(|init| ast.for_statement_init_data(init));
+      let test = stmt.test(ast);
+      let update = stmt.update(ast);
+      let body = stmt.body(ast);
+      if let Some(init) = init {
+        match init {
           ForStatementInitData::VariableDeclaration(decl) => {
             this.block_pre_walk_variable_declaration(decl);
             this.prev_statement = None;
@@ -487,52 +545,56 @@ impl<'parser> JavascriptParser<'parser> {
           ForStatementInitData::Expr(expr) => this.walk_expression(expr),
         }
       }
-      if let Some(test) = stmt.test(ast) {
+      if let Some(test) = test {
         this.walk_expression(test)
       }
-      if let Some(update) = stmt.update(ast) {
+      if let Some(update) = update {
         this.walk_expression(update)
       }
-      this.walk_loop_body(stmt.body(ast));
+      this.walk_loop_body(body);
     });
   }
 
   fn walk_for_of_statement(&mut self, stmt: ForOfStatement) {
     self.in_block_scope(false, |this| {
-      this.definitions_db.initialize_scope_bindings();
-      let ast = this.ast.ast;
+      this.initialize_scope_bindings();
+      let ast = this.ast();
       let left = stmt.left(ast);
+      let right = stmt.right(ast);
+      let body = stmt.body(ast);
       this.walk_for_head(left);
-      this.walk_expression(stmt.right(ast));
+      this.walk_expression(right);
       if this.javascript_options.is_create_require_enabled() {
         this.clear_created_require_tags_in_for_head(left);
       }
-      this.walk_loop_body(stmt.body(ast));
+      this.walk_loop_body(body);
     });
   }
 
   fn walk_for_in_statement(&mut self, stmt: ForInStatement) {
     self.in_block_scope(false, |this| {
-      this.definitions_db.initialize_scope_bindings();
-      let ast = this.ast.ast;
+      this.initialize_scope_bindings();
+      let ast = this.ast();
       let left = stmt.left(ast);
+      let right = stmt.right(ast);
+      let body = stmt.body(ast);
       this.walk_for_head(left);
-      this.walk_expression(stmt.right(ast));
+      this.walk_expression(right);
       if this.javascript_options.is_create_require_enabled() {
         this.clear_created_require_tags_in_for_head(left);
       }
-      this.walk_loop_body(stmt.body(ast));
+      this.walk_loop_body(body);
     });
   }
 
   /// Walks a loop body, initializing block bindings without creating another Rspack scope.
   #[inline]
   fn walk_loop_body(&mut self, body: Stmt) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     if let Some(body) = body.as_block_statement(ast) {
       let statements = body.body(ast);
       self.in_semantic_scope(body.node_id(), |this| {
-        this.definitions_db.initialize_scope_bindings();
+        this.initialize_scope_bindings();
         let prev = this.prev_statement;
         this.block_pre_walk_statements(statements);
         this.prev_statement = prev;
@@ -544,7 +606,7 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_for_head(&mut self, for_head: ForStatementLeft) {
-    match self.ast.ast.for_statement_left_data(for_head) {
+    match self.ast.for_statement_left_data(for_head) {
       ForStatementLeftData::VariableDeclaration(decl) => {
         self.block_pre_walk_variable_declaration(decl);
         self.walk_variable_declaration(decl);
@@ -559,7 +621,7 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn clear_created_require_tags_in_for_head(&mut self, for_head: ForStatementLeft) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let ForStatementLeftData::AssignmentTarget(target) = ast.for_statement_left_data(for_head)
     else {
       return;
@@ -569,7 +631,8 @@ impl<'parser> JavascriptParser<'parser> {
         if let SimpleAssignmentTargetData::IdentifierReference(identifier) =
           ast.simple_assignment_target_data(target)
         {
-          self.clear_create_require_tag(ast.get_utf8(identifier.name(ast)));
+          let name = ast.get_utf8(identifier.name(ast));
+          self.clear_create_require_tag(name);
         }
       }
       AssignmentTargetData::ArrayAssignmentTarget(array) => {
@@ -583,11 +646,12 @@ impl<'parser> JavascriptParser<'parser> {
 
   fn walk_variable_declaration(&mut self, decl: VariableDeclaration) {
     let drive = self.plugin_drive();
-    let ast = self.ast.ast;
-    for declarator in ast.nodes(decl.declarators(ast)) {
+    let declarators = decl.declarators(&self.ast);
+    self.for_each_node(declarators, |this, declarator| {
+      let ast = this.ast();
       let init = declarator.init(ast);
       let id = declarator.id(ast);
-      if self.javascript_options.is_create_require_enabled()
+      if this.javascript_options.is_create_require_enabled()
         && let Some(init) = init
         && let Some(assign) = init.as_assignment_expression(ast)
         && assign.operator(ast) == AssignmentOperator::Assign
@@ -596,71 +660,78 @@ impl<'parser> JavascriptParser<'parser> {
         && let SimpleAssignmentTargetData::IdentifierReference(target) =
           ast.simple_assignment_target_data(simple)
         && let BindingPatternData::BindingIdentifier(binding) = ast.binding_pattern_data(id)
-        && self
+      {
+        let binding_name = ast.get_utf8(binding.name(ast));
+        let target_name = ast.get_utf8(target.name(ast));
+        if this
           .try_walk_created_require_assignment(assign, target)
           .unwrap_or_default()
-      {
-        self.copy_create_require_assignment_result(
-          ast.get_utf8(binding.name(ast)),
-          ast.get_utf8(target.name(ast)),
-        );
-        continue;
+        {
+          this.copy_create_require_assignment_result(binding_name, target_name);
+          return;
+        }
       }
       if let Some(init) = init
-        && let Some(renamed_identifier) = self.get_rename_identifier(init)
-        && let BindingPatternData::BindingIdentifier(ident) = ast.binding_pattern_data(id)
+        && let BindingPatternData::BindingIdentifier(ident) = this.ast.binding_pattern_data(id)
       {
-        if self.javascript_options.is_create_require_enabled()
-          && renamed_identifier == CREATE_REQUIRE_EVALUATED_TAG
-          && !matches!(
-            ast.expr_data(init),
-            ExprData::CallExpression(_) | ExprData::NewExpression(_)
-          )
-        {
-          self.set_variable(
-            Atom::from(ast.get_utf8(ident.name(ast))),
-            ExportedVariableInfo::Name(renamed_identifier),
-          );
-          self.walk_expression(init);
-          continue;
-        }
-        if !(self.javascript_options.is_create_require_enabled()
-          && renamed_identifier == CREATE_REQUIRE_EVALUATED_TAG
-          && matches!(
-            ast.expr_data(init),
-            ExprData::CallExpression(_) | ExprData::NewExpression(_)
-          ))
-          && drive
-            .can_rename(self, &renamed_identifier)
-            .unwrap_or_default()
-        {
-          if !drive
-            .rename(self, init, &renamed_identifier)
-            .unwrap_or_default()
+        let ident_name = this.ast.get_utf8(ident.name(&this.ast));
+        let is_call_or_new = matches!(
+          this.ast.expr_data(init),
+          ExprData::CallExpression(_) | ExprData::NewExpression(_)
+        );
+        if let Some(renamed_identifier) = this.get_rename_identifier(init) {
+          if this.javascript_options.is_create_require_enabled()
+            && renamed_identifier == CREATE_REQUIRE_EVALUATED_TAG
+            && !is_call_or_new
           {
-            self.set_variable(
-              Atom::from(ast.get_utf8(ident.name(ast))),
-              ExportedVariableInfo::Name(renamed_identifier.clone()),
+            this.set_variable(
+              Atom::from(ident_name),
+              ExportedVariableInfo::Name(renamed_identifier),
             );
+            this.walk_expression(init);
+            return;
           }
-          continue;
+          if !(this.javascript_options.is_create_require_enabled()
+            && renamed_identifier == CREATE_REQUIRE_EVALUATED_TAG
+            && is_call_or_new)
+            && drive
+              .can_rename(this, &renamed_identifier)
+              .unwrap_or_default()
+          {
+            if !drive
+              .rename(this, init, &renamed_identifier)
+              .unwrap_or_default()
+            {
+              this.set_variable(
+                Atom::from(ident_name),
+                ExportedVariableInfo::Name(renamed_identifier.clone()),
+              );
+            }
+            return;
+          }
         }
       }
-      if !drive.declarator(self, declarator, decl).unwrap_or_default() {
-        self.walk_pattern(id);
+      if !drive.declarator(this, declarator, decl).unwrap_or_default() {
+        this.walk_pattern(id);
         if let Some(init) = init {
-          self.walk_expression(init);
+          this.walk_expression(init);
         }
       }
-    }
+    });
   }
 
   fn walk_expression_statement(&mut self, stmt: ExpressionStatement) {
-    self.walk_expression(stmt.expression(self.ast.ast));
+    let expr = stmt.expression(&self.ast);
+    self.walk_expression(expr);
   }
 
   pub fn walk_expression(&mut self, expr: Expr) {
-    match self.ast.ast.expr_data(expr) {
+    debug_assert_eq!(
+      self.is_fragment_node(expr.node_id()),
+      self.in_fragment,
+      "in_fragment state must match expression ownership"
+    );
+    match self.ast.expr_data(expr) {
       ExprData::ArrayExpression(expr) => self.walk_array_expression(expr),
       ExprData::ArrowFunctionExpression(expr) => self.in_semantic_scope(expr.node_id(), |this| {
         this.walk_arrow_function_expression(expr);
@@ -703,13 +774,13 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_yield_expression(&mut self, expr: YieldExpression) {
-    if let Some(argument) = expr.argument(self.ast.ast) {
+    if let Some(argument) = expr.argument(&self.ast) {
       self.walk_expression(argument);
     }
   }
 
   fn walk_update_expression(&mut self, expr: UpdateExpression) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let argument = expr.argument(ast);
     let updated_ident =
       simple_assignment_target_identifier(ast, argument).map(|ident| ast.get_utf8(ident.name(ast)));
@@ -792,38 +863,45 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn clear_created_require_tags_in_pattern(&mut self, pattern: BindingPattern) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     match ast.binding_pattern_data(pattern) {
       BindingPatternData::BindingIdentifier(identifier) => {
-        self.clear_create_require_tag(ast.get_utf8(identifier.name(ast)))
+        let name = ast.get_utf8(identifier.name(ast));
+        self.clear_create_require_tag(name)
       }
       BindingPatternData::SimpleAssignmentTarget(target) => {
         if let SimpleAssignmentTargetData::IdentifierReference(identifier) =
           ast.simple_assignment_target_data(target)
         {
-          self.clear_create_require_tag(ast.get_utf8(identifier.name(ast)));
+          let name = ast.get_utf8(identifier.name(ast));
+          self.clear_create_require_tag(name);
         }
       }
       BindingPatternData::AssignmentPattern(pattern) => {
-        self.clear_created_require_tags_in_pattern(pattern.left(ast));
+        let left = pattern.left(ast);
+        self.clear_created_require_tags_in_pattern(left);
       }
       BindingPatternData::BindingRestElement(rest) => {
-        self.clear_created_require_tags_in_pattern(rest.argument(ast));
+        let arg = rest.argument(ast);
+        self.clear_created_require_tags_in_pattern(arg);
       }
       BindingPatternData::ArrayPattern(array) => {
-        for element in ast.optional_nodes(array.elements(ast)).flatten() {
-          self.clear_created_require_tags_in_pattern(element);
-        }
-        if let Some(rest) = array.rest(ast) {
-          self.clear_created_require_tags_in_pattern(rest.argument(ast));
+        let elements = array.elements(ast);
+        let rest = array.rest(ast).map(|rest| rest.argument(ast));
+        self.for_each_some_node(elements, Self::clear_created_require_tags_in_pattern);
+        if let Some(rest) = rest {
+          self.clear_created_require_tags_in_pattern(rest);
         }
       }
       BindingPatternData::ObjectPattern(object) => {
-        for property in ast.nodes(object.properties(ast)) {
-          self.clear_created_require_tags_in_pattern(property.value(ast));
-        }
-        if let Some(rest) = object.rest(ast) {
-          self.clear_created_require_tags_in_pattern(rest.argument(ast));
+        let properties = object.properties(ast);
+        let rest = object.rest(ast).map(|rest| rest.argument(ast));
+        self.for_each_node(properties, |this, property| {
+          let value = property.value(&this.ast);
+          this.clear_created_require_tags_in_pattern(value);
+        });
+        if let Some(rest) = rest {
+          self.clear_created_require_tags_in_pattern(rest);
         }
       }
     }
@@ -836,21 +914,26 @@ impl<'parser> JavascriptParser<'parser> {
     expr: AssignmentExpression,
     ident: IdentifierReference,
   ) -> Option<bool> {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let ident_name = ast.get_utf8(ident.name(ast));
+    let operator = expr.operator(ast);
     if matches!(
-      expr.operator(ast),
+      operator,
       AssignmentOperator::LogicalOrAssign | AssignmentOperator::NullishAssign
     ) && self.has_create_require_tag(ident_name, true)
     {
       return Some(true);
     }
-    if expr.operator(ast) != AssignmentOperator::Assign {
+    if operator != AssignmentOperator::Assign {
       return None;
     }
+    let ast = self.ast();
     let right = expr.right(ast);
-    if let Some(variable) = right.as_identifier_reference(ast).and_then(|rhs| {
-      let rhs_name = ast.get_utf8(rhs.name(ast));
+    let rhs_name = right
+      .as_identifier_reference(ast)
+      .map(|rhs| ast.get_utf8(rhs.name(ast)));
+    let right_is_ident = rhs_name.is_some();
+    if let Some(variable) = rhs_name.and_then(|rhs_name| {
       self
         .has_create_require_tag(rhs_name, false)
         .then(|| {
@@ -879,7 +962,7 @@ impl<'parser> JavascriptParser<'parser> {
           ..data
         }),
       );
-      if !right.is_identifier_reference(ast) {
+      if !right_is_ident {
         self.walk_expression(right);
       }
       return Some(true);
@@ -936,15 +1019,16 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_unary_expression(&mut self, expr: UnaryExpression) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let argument = expr.argument(ast);
-    if expr.operator(ast) == UnaryOperator::Delete
+    let operator = expr.operator(ast);
+    if operator == UnaryOperator::Delete
       && let Some(member) = argument.as_member_expression(ast)
     {
       return self.walk_member_write_target(member);
     }
     let drive = self.plugin_drive();
-    if expr.operator(ast) == UnaryOperator::Typeof
+    if operator == UnaryOperator::Typeof
       && let Some(expr_info) =
         self.get_member_expression_info_from_expr(argument, AllowedMemberTypes::Expression)
     {
@@ -973,39 +1057,43 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   pub(crate) fn walk_template_expression(&mut self, expr: TemplateLiteral) {
-    let ast = self.ast.ast;
-    self.walk_expressions(ast.nodes(expr.expressions(ast)));
+    let expressions = expr.expressions(&self.ast);
+    self.walk_expressions(expressions);
   }
 
   fn walk_tagged_template_expression(&mut self, expr: TaggedTemplateExpression) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
+    let tag = expr.tag(ast);
+    let quasi = expr.quasi(ast);
     self.in_tagged_template_tag = true;
-    self.walk_expression(expr.tag(ast));
+    self.walk_expression(tag);
     self.in_tagged_template_tag = false;
 
-    self.walk_template_expression(expr.quasi(ast));
+    self.walk_template_expression(quasi);
   }
 
   fn walk_sequence_expression(&mut self, expr: SequenceExpression) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let expressions = expr.expressions(ast);
-    if self.is_statement_level_expression(expr.span(ast))
+    let span = expr.span(ast);
+    if self.is_statement_level_expression(span)
       && let Some(old) = self.statement_path.pop()
     {
       let prev = self.prev_statement;
-      for expression in ast.nodes(expressions) {
+      self.for_each_node(expressions, |this, expression| {
         // Only the first expression can be at the start of the statement.
-        self.statement_path.push(StatementPath {
-          span: expression.span(ast),
+        let expr_span = this.span(expression);
+        this.statement_path.push(StatementPath {
+          span: expr_span,
           start: old.start,
         });
-        self.walk_expression(expression);
-        self.prev_statement = self.statement_path.pop();
-      }
+        this.walk_expression(expression);
+        this.prev_statement = this.statement_path.pop();
+      });
       self.prev_statement = prev;
       self.statement_path.push(old);
     } else {
-      self.walk_expressions(ast.nodes(expressions));
+      self.walk_expressions(expressions);
     }
   }
 
@@ -1016,40 +1104,43 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_jsx_element(&mut self, element: JsxElement) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let opening = element.opening_element(ast);
-    self.walk_jsx_element_name(opening.name(ast));
-    for attribute in ast.nodes(opening.attributes(ast)) {
-      self.walk_jsx_attr_or_spread(attribute);
-    }
-    for child in ast.nodes(element.children(ast)) {
-      self.walk_jsx_child(child);
-    }
-    if let Some(closing) = element.closing_element(ast) {
-      self.walk_jsx_element_name(closing.name(ast));
+    let opening_name = opening.name(ast);
+    let attributes = opening.attributes(ast);
+    let children = element.children(ast);
+    let closing_name = element
+      .closing_element(ast)
+      .map(|closing| closing.name(ast));
+    self.walk_jsx_element_name(opening_name);
+    self.for_each_node(attributes, Self::walk_jsx_attr_or_spread);
+    self.for_each_node(children, Self::walk_jsx_child);
+    if let Some(closing_name) = closing_name {
+      self.walk_jsx_element_name(closing_name);
     }
   }
 
   fn walk_jsx_fragment(&mut self, fragment: JsxFragment) {
-    let ast = self.ast.ast;
-    for child in ast.nodes(fragment.children(ast)) {
-      self.walk_jsx_child(child);
-    }
+    let children = fragment.children(&self.ast);
+    self.for_each_node(children, Self::walk_jsx_child);
   }
 
   fn walk_jsx_child(&mut self, child: JsxChild) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     match ast.jsx_child_data(child) {
       JsxChildData::JsxElement(element) => self.walk_jsx_element(element),
       JsxChildData::JsxFragment(fragment) => self.walk_jsx_fragment(fragment),
       JsxChildData::JsxExpressionContainer(container) => self.walk_jsx_expr_container(container),
-      JsxChildData::JsxSpreadChild(spread) => self.walk_expression(spread.expression(ast)),
+      JsxChildData::JsxSpreadChild(spread) => {
+        let expr = spread.expression(ast);
+        self.walk_expression(expr);
+      }
       JsxChildData::JsxText(_) => (),
     }
   }
 
   fn walk_jsx_expr_container(&mut self, container: JsxExpressionContainer) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     match ast.jsx_expression_data(container.expression(ast)) {
       JsxExpressionData::Expr(expression) => self.walk_expression(expression),
       JsxExpressionData::JsxEmptyExpression(_) => (),
@@ -1057,23 +1148,24 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_jsx_attr_or_spread(&mut self, attribute: JsxAttributeItem) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     match ast.jsx_attribute_item_data(attribute) {
       JsxAttributeItemData::JsxAttribute(attribute) => self.walk_jsx_attr(attribute),
       JsxAttributeItemData::JsxSpreadAttribute(spread) => {
-        self.walk_expression(spread.argument(ast));
+        let arg = spread.argument(ast);
+        self.walk_expression(arg);
       }
     }
   }
 
   fn walk_jsx_attr(&mut self, attribute: JsxAttribute) {
-    if let Some(value) = attribute.value(self.ast.ast) {
+    if let Some(value) = attribute.value(&self.ast) {
       self.walk_jsx_attr_value(value);
     }
   }
 
   fn walk_jsx_attr_value(&mut self, value: JsxAttributeValue) {
-    match self.ast.ast.jsx_attribute_value_data(value) {
+    match self.ast.jsx_attribute_value_data(value) {
       JsxAttributeValueData::StringLiteral(_) => (),
       JsxAttributeValueData::JsxExpressionContainer(container) => {
         self.walk_jsx_expr_container(container);
@@ -1084,7 +1176,7 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_jsx_element_name(&mut self, name: JsxElementName) {
-    match self.ast.ast.jsx_element_name_data(name) {
+    match self.ast.jsx_element_name_data(name) {
       JsxElementNameData::JsxIdentifier(identifier) => self.walk_jsx_identifier(identifier),
       JsxElementNameData::JsxMemberExpression(member) => self.walk_jsx_member_expr(member),
       JsxElementNameData::JsxNamespacedName(namespaced) => {
@@ -1094,7 +1186,7 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_jsx_member_expr(&mut self, member: JsxMemberExpression) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let mut current = member;
     let mut member_nodes = SmallVec::<[JsxMemberExpression; 2]>::new();
     let root = loop {
@@ -1107,20 +1199,22 @@ impl<'parser> JavascriptParser<'parser> {
     };
 
     let root_name = ast.get_utf8(root.name(ast));
+    let root_span = root.span(ast);
     let Some(name_info) = self.get_name_info_from_variable(root_name) else {
-      self.walk_identifier_name(root_name, root.span(ast));
+      self.walk_identifier_name(root_name, root_span);
       return;
     };
-    let resolved_root = name_info.name;
+    let resolved_root = Atom::from(name_info.name);
     let root_info = name_info.info.map_or_else(
       || ExportedVariableInfo::Name(root_name.into()),
       |info| ExportedVariableInfo::VariableInfo(info.binding_state()),
     );
+    let ast = self.ast();
     let mut members: AtomMembers = member_nodes
       .iter()
       .map(|member| Atom::from(ast.get_utf8(member.property(ast).name(ast))))
       .collect();
-    let name = object_and_members_to_name(resolved_root, &members);
+    let name = object_and_members_to_name(resolved_root.as_str(), &members);
     members.reverse();
     member_nodes.reverse();
     let members_optionals = std::iter::repeat_n(false, member_nodes.len()).collect();
@@ -1176,63 +1270,72 @@ impl<'parser> JavascriptParser<'parser> {
       .unhandled_expression_member_chain(self, &expression_info.root_info, member.into())
       .unwrap_or_default()
     {
-      self.walk_identifier_name(root_name, root.span(ast));
+      self.walk_identifier_name(root_name, root_span);
     }
   }
 
   fn walk_jsx_namespaced_name(&mut self, name: JsxNamespacedName) {
-    let ast = self.ast.ast;
-    self.walk_jsx_identifier(name.namespace(ast));
-    self.walk_jsx_identifier(name.name(ast));
+    let ast = self.ast();
+    let ns = name.namespace(ast);
+    let ident = name.name(ast);
+    self.walk_jsx_identifier(ns);
+    self.walk_jsx_identifier(ident);
   }
 
   fn walk_jsx_identifier(&mut self, identifier: JsxIdentifier) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let name = ast.get_utf8(identifier.name(ast));
     // Intrinsic JSX names are not variable references.
     if name.as_bytes().first().is_some_and(u8::is_ascii_lowercase) {
       return;
     }
-    self.walk_identifier_name(name, identifier.span(ast));
+    let span = identifier.span(ast);
+    self.walk_identifier_name(name, span);
   }
 
   fn walk_object_expression(&mut self, expr: ObjectExpression) {
-    let ast = self.ast.ast;
-    for property in ast.nodes(expr.properties(ast)) {
+    let properties = expr.properties(&self.ast);
+    self.for_each_node(properties, |this, property| {
+      let ast = this.ast();
       match ast.object_property_kind_data(property) {
         ObjectPropertyKindData::SpreadElement(spread) => {
-          self.walk_expression(spread.argument(ast));
+          let arg = spread.argument(ast);
+          this.walk_expression(arg);
         }
         ObjectPropertyKindData::ObjectProperty(property) => {
-          self.walk_object_property(property);
+          this.walk_object_property(property);
         }
       }
-    }
+    });
   }
 
   fn walk_object_property(&mut self, property: ObjectProperty) {
-    let ast = self.ast.ast;
-    if property.computed(ast) {
-      self.walk_property_key(property.key(ast));
+    let ast = self.ast();
+    let computed_key = property.computed(ast).then(|| property.key(ast));
+    let shorthand = property.shorthand(ast);
+    let value = property.value(ast);
+    if let Some(key) = computed_key {
+      self.walk_property_key(key);
     }
-    if property.shorthand(ast) {
+    if shorthand {
       self.in_short_hand = true;
-      self.walk_expression(property.value(ast));
+      self.walk_expression(value);
       self.in_short_hand = false;
     } else {
-      self.walk_expression(property.value(ast));
+      self.walk_expression(value);
     }
   }
 
   fn walk_property_key(&mut self, key: PropertyKey) {
-    if let PropertyKeyData::Expr(expression) = self.ast.ast.property_key_data(key) {
+    if let PropertyKeyData::Expr(expression) = self.ast.property_key_data(key) {
       self.walk_expression(expression);
     }
   }
 
   fn walk_new_expression(&mut self, expr: NewExpression) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let callee = expr.callee(ast);
+    let arguments = expr.arguments(ast);
     if let Some(MemberExpressionInfo::Expression(info)) =
       self.get_member_expression_info_from_expr(callee, AllowedMemberTypes::Expression)
     {
@@ -1248,21 +1351,20 @@ impl<'parser> JavascriptParser<'parser> {
       }
     }
     self.walk_expression(callee);
-    self.walk_arguments(ast.nodes(expr.arguments(ast)));
+    self.walk_arguments(arguments);
   }
 
   fn walk_meta_property(&mut self, expr: MetaProperty) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let Some(root_name) = expr.get_root_name(ast) else {
       unreachable!()
     };
-    self
-      .plugin_drive()
-      .meta_property(self, root_name, expr.span(ast));
+    let span = expr.span(ast);
+    self.plugin_drive().meta_property(self, root_name, span);
   }
 
   fn walk_conditional_expression(&mut self, expr: ConditionalExpression) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let test = expr.test(ast);
     let consequent = expr.consequent(ast);
     let alternate = expr.alternate(ast);
@@ -1323,13 +1425,12 @@ impl<'parser> JavascriptParser<'parser> {
 
   fn walk_member_write_target(&mut self, member: MemberExpression) {
     // The object and computed key may contain other member reads.
-    let previous = self.member_write_target.replace(member.span(self.ast.ast));
+    let previous = self.member_write_target.replace(self.span(member));
     self.walk_member_expression(member);
     self.member_write_target = previous;
   }
 
   fn walk_member_expression(&mut self, expr: MemberExpression) {
-    let ast = self.ast.ast;
     let drive = self.plugin_drive();
     let (expr_info, await_import_member) = self.get_member_expression_info_and_await_import(expr);
     if let Some(expr_info) = expr_info {
@@ -1391,18 +1492,24 @@ impl<'parser> JavascriptParser<'parser> {
       }
     }
 
+    let ast = self.ast();
     let object = expr.object(ast);
     if object.is_meta_property(ast)
       && let Some(root_name) = object.get_root_name(ast)
     {
+      let computed_property =
+        expr
+          .computed(ast)
+          .then(|| match ast.property_key_data(expr.property(ast)) {
+            PropertyKeyData::Expr(property) => Some(property),
+            _ => None,
+          });
       let root_info = ExportedVariableInfo::Name(Atom::from(root_name));
       if drive
         .unhandled_expression_member_chain(self, &root_info, expr.into())
         .unwrap_or_default()
       {
-        if expr.computed(ast)
-          && let PropertyKeyData::Expr(property) = ast.property_key_data(expr.property(ast))
-        {
+        if let Some(Some(property)) = computed_property {
           self.walk_expression(property);
         }
         return;
@@ -1429,7 +1536,7 @@ impl<'parser> JavascriptParser<'parser> {
 
   #[inline]
   fn walk_member_parts(&mut self, member: MemberExpression, call: Option<CallExpression>) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let object = member.object(ast);
     if member.computed(ast)
       && let PropertyKeyData::Expr(property) = ast.property_key_data(member.property(ast))
@@ -1461,7 +1568,7 @@ impl<'parser> JavascriptParser<'parser> {
   ) where
     F: FnOnce(&mut Self) -> Option<bool>,
   {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let drive = self.plugin_drive();
     let object = expr.object(ast);
     let member = match ast.expr_data(object) {
@@ -1469,6 +1576,13 @@ impl<'parser> JavascriptParser<'parser> {
       ExprData::ChainExpression(chain) => chain.expression(ast).as_member_expression(ast),
       _ => None,
     };
+    let computed_property = expr
+      .computed(ast)
+      .then(|| match ast.property_key_data(expr.property(ast)) {
+        PropertyKeyData::Expr(property) => Some(property),
+        _ => None,
+      })
+      .flatten();
     if let Some(member) = member
       && let Some(property) = members.last()
     {
@@ -1496,14 +1610,12 @@ impl<'parser> JavascriptParser<'parser> {
       self.walk_expression(object);
     }
 
-    if expr.computed(ast)
-      && let PropertyKeyData::Expr(property) = ast.property_key_data(expr.property(ast))
-    {
+    if let Some(property) = computed_property {
       self.walk_expression(property)
     }
   }
 
-  fn property_key_name<'a>(ast: &'a Ast<'_>, key: PropertyKey) -> Option<&'a str> {
+  fn property_key_name<'a>(ast: &Ast<'a>, key: PropertyKey) -> Option<&'a str> {
     match classify_property_key(ast, key) {
       PropertyKeyValue::IdentifierName(identifier) => Some(ast.get_utf8(identifier.name(ast))),
       PropertyKeyValue::StringLiteral(literal) => ast.get_wtf8(literal.value(ast)).as_str(),
@@ -1521,9 +1633,12 @@ impl<'parser> JavascriptParser<'parser> {
   /// Walk only the body; the caller owns parameter handling and scope setup.
   #[inline]
   pub(crate) fn walk_function_expression_body(&mut self, function: Expr) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     match ast.expr_data(function) {
-      ExprData::Function(function) => self.walk_function_body(function.body(ast)),
+      ExprData::Function(function) => {
+        let body = function.body(ast);
+        self.walk_function_body(body);
+      }
       ExprData::ArrowFunctionExpression(arrow) => {
         match ast.arrow_function_body_data(arrow.body(ast)) {
           ArrowFunctionBodyData::FunctionBody(body) => self.walk_function_body(body),
@@ -1538,35 +1653,41 @@ impl<'parser> JavascriptParser<'parser> {
   pub(crate) fn walk_function_body(&mut self, body: FunctionBody) {
     self.in_semantic_scope(body.node_id(), |this| {
       // Only parameter expressions create a separate function-body environment.
-      let db = &mut this.definitions_db;
-      if this.ast.semantic.scope_of(body.node_id()).is_some() {
-        db.initialize_scope_bindings();
+      if this
+        .active_semantic()
+        .is_some_and(|semantic| semantic.scope_of(body.node_id()).is_some())
+      {
+        this.initialize_scope_bindings();
       }
-      let ast = this.ast.ast;
       // Only scan explicit directives when inherited strictness may differ from Semantic.
       if !this.is_strict()
-        && this
-          .ast
-          .semantic
-          .scope(this.definitions_db.semantic_context.scope)
-          .flags
-          .contains(ScopeFlags::STRICT)
+        && this.active_semantic().is_none_or(|semantic| {
+          semantic
+            .scope(this.definitions_db.semantic_scope)
+            .flags
+            .contains(ScopeFlags::STRICT)
+        })
       {
-        for directive in ast.nodes(body.directives(ast)) {
-          if ast.get_utf8(directive.value(ast)) == "use strict" {
-            this.set_strict(true);
-            break;
-          }
+        let ast = this.ast();
+        let has_use_strict = ast
+          .nodes(body.directives(ast))
+          .any(|directive| ast.get_utf8(directive.value(ast)) == "use strict");
+        if has_use_strict {
+          this.set_strict(true);
         }
       }
+      let ast = this.ast();
       let statements = body.body(ast);
+      let directive_prev = ast
+        .nodes(body.directives(ast))
+        .last()
+        .map(|it| it.span(ast).into());
       let prev = this.prev_statement;
       this.pre_walk_statements(statements);
       this.prev_statement = prev;
       this.block_pre_walk_statements(statements);
       // A directive is not in `statements`, but it precedes the first one.
-      let directive = ast.nodes(body.directives(ast)).last();
-      this.prev_statement = directive.map(|it| it.span(ast).into()).or(prev);
+      this.prev_statement = directive_prev.or(prev);
       this.walk_statements(statements);
       this.prev_statement = prev;
     });
@@ -1580,9 +1701,11 @@ impl<'parser> JavascriptParser<'parser> {
     {
       return;
     }
-    let ast = self.ast.ast;
-    self.walk_expression(expr.source(ast));
-    if let Some(options) = expr.options(ast) {
+    let ast = self.ast();
+    let source = expr.source(ast);
+    let options = expr.options(ast);
+    self.walk_expression(source);
+    if let Some(options) = options {
       self.walk_expression(options);
     }
   }
@@ -1594,7 +1717,8 @@ impl<'parser> JavascriptParser<'parser> {
   fn _walk_iife(
     &mut self,
     expr: Expr,
-    args: impl Iterator<Item = Argument>,
+    args: SubRange<Argument>,
+    skip: usize,
     current_this: Option<Argument>,
   ) {
     fn get_var_name(parser: &mut JavascriptParser, expr: Expr) -> Option<ExportedVariableInfo> {
@@ -1626,7 +1750,7 @@ impl<'parser> JavascriptParser<'parser> {
       argument: Argument,
       can_map_parameter: &mut bool,
     ) -> Option<ExportedVariableInfo> {
-      let ast = parser.ast.ast;
+      let ast = parser.ast();
       match ast.argument_data(argument) {
         ArgumentData::Expr(expression) if *can_map_parameter => get_var_name(parser, expression),
         ArgumentData::Expr(expression) => {
@@ -1634,7 +1758,8 @@ impl<'parser> JavascriptParser<'parser> {
           None
         }
         ArgumentData::SpreadElement(spread) => {
-          parser.walk_expression(spread.argument(ast));
+          let arg = spread.argument(ast);
+          parser.walk_expression(arg);
           // A spread contributes an unknown number of arguments. Positional
           // argument-to-parameter renaming is no longer sound after it.
           *can_map_parameter = false;
@@ -1646,21 +1771,28 @@ impl<'parser> JavascriptParser<'parser> {
     let mut can_map_parameter = true;
     let rename_this =
       current_this.and_then(|this| get_argument_var_name(self, this, &mut can_map_parameter));
-    let variable_info_for_args = args
-      .map(|argument| get_argument_var_name(self, argument, &mut can_map_parameter))
-      .collect::<Vec<_>>();
+    let mut variable_info_for_args = Vec::with_capacity(args.len().saturating_sub(skip));
+    for id in args.iter().skip(skip) {
+      let argument = self.ast.get_node_in_sub_range(id);
+      variable_info_for_args.push(get_argument_var_name(
+        self,
+        argument,
+        &mut can_map_parameter,
+      ));
+    }
 
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let mut scope_params = Vec::new();
     let formal_params = match ast.expr_data(expr) {
       ExprData::Function(function) => function.params(ast),
       ExprData::ArrowFunctionExpression(arrow) => arrow.params(ast),
       _ => unreachable!("IIFE must be a function or arrow function"),
     };
-    for (i, identifier) in Self::parameter_identifiers(ast, formal_params)
-      .map(|identifier| identifier.expect("IIFE parameters must be binding identifiers"))
-      .enumerate()
-    {
+    let param_idents: SmallVec<[BindingIdentifier; 8]> =
+      Self::parameter_identifiers(ast, formal_params)
+        .map(|identifier| identifier.expect("IIFE parameters must be binding identifiers"))
+        .collect();
+    for (i, &identifier) in param_idents.iter().enumerate() {
       if variable_info_for_args
         .get(i)
         .and_then(|info| info.as_ref())
@@ -1679,10 +1811,9 @@ impl<'parser> JavascriptParser<'parser> {
       scope_params.push(PatRef::Owned(BindingPattern::BindingIdentifier(identifier)));
     }
 
+    let is_arrow = expr.is_arrow_function_expression(ast);
     let was_top_level_scope = self.top_level_scope;
-    self.top_level_scope = if !matches!(was_top_level_scope, TopLevelScope::False)
-      && expr.is_arrow_function_expression(ast)
-    {
+    self.top_level_scope = if !matches!(was_top_level_scope, TopLevelScope::False) && is_arrow {
       TopLevelScope::ArrowFunction
     } else {
       TopLevelScope::False
@@ -1691,20 +1822,14 @@ impl<'parser> JavascriptParser<'parser> {
     self.in_semantic_scope(expr.node_id(), |this| {
       this.in_function_scope(true, scope_params.into_iter(), |parser| {
         if let Some(this) = rename_this
-          && !expr.is_arrow_function_expression(parser.ast.ast)
+          && !is_arrow
         {
           parser.set_variable("this".into(), this)
         }
-        for (var_info, param) in variable_info_for_args
-          .into_iter()
-          .zip(Self::parameter_identifiers(ast, formal_params))
-        {
+        for (var_info, param) in variable_info_for_args.into_iter().zip(param_idents) {
           if let Some(var_info) = var_info {
-            let param = param.expect("IIFE parameters must be binding identifiers");
-            parser.set_variable(
-              Atom::from(parser.ast.ast.get_utf8(param.name(parser.ast.ast))),
-              var_info,
-            );
+            let name = Atom::from(parser.ast.get_utf8(param.name(&parser.ast)));
+            parser.set_variable(name, var_info);
           }
         }
 
@@ -1715,7 +1840,7 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_call_expression(&mut self, expr: CallExpression) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let callee = expr.callee(ast);
     let callee_data = ast.expr_data(callee);
     let callee_member = match callee_data {
@@ -1728,12 +1853,11 @@ impl<'parser> JavascriptParser<'parser> {
       && let Some(function) = member.object(ast).as_function(ast)
       && Self::property_key_name(ast, member.property(ast))
         .is_some_and(|name| name == "call" || name == "bind")
-      && !arguments.is_empty()
+      && let Some(current_this) = ast.first(arguments)
       && formal_parameters_are_simple_identifiers(ast, function.params(ast))
     {
-      let mut args = ast.nodes(arguments);
-      let current_this = args.next();
-      self._walk_iife(member.object(ast), args, current_this);
+      let object = member.object(ast);
+      self._walk_iife(object, arguments, 1, Some(current_this));
       return;
     }
 
@@ -1743,7 +1867,7 @@ impl<'parser> JavascriptParser<'parser> {
       _ => None,
     };
     if direct_params.is_some_and(|params| formal_parameters_are_simple_identifiers(ast, params)) {
-      self._walk_iife(callee, ast.nodes(arguments), None);
+      self._walk_iife(callee, arguments, 0, None);
       return;
     }
 
@@ -1774,6 +1898,7 @@ impl<'parser> JavascriptParser<'parser> {
         _ => {}
       }
       // import(...).then(...)
+      let ast = self.ast();
       if let Some(import) = member.object(ast).as_import_expression(ast)
         && Self::property_key_name(ast, member.property(ast)) == Some("then")
         && self
@@ -1793,7 +1918,7 @@ impl<'parser> JavascriptParser<'parser> {
           .import_call(self, call, None, Some((&members, true)))
           .unwrap_or_default()
         {
-          self.walk_arguments(ast.nodes(arguments));
+          self.walk_arguments(arguments);
           return;
         }
       }
@@ -1801,10 +1926,10 @@ impl<'parser> JavascriptParser<'parser> {
     let evaluated_callee = if let Some(member) = callee_member {
       eval_member_expression_with_info(self, member, callee, callee_expression_info)
         .unwrap_or_else(|| {
-          let span = callee.span(ast);
+          let span = self.span(callee);
           BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi())
         })
-        .with_expression_ast(Some(callee), self.active_synthetic_ast)
+        .with_expression(Some(callee))
     } else {
       self.evaluate_expression(callee)
     };
@@ -1844,7 +1969,7 @@ impl<'parser> JavascriptParser<'parser> {
     } else {
       self.walk_expression(callee);
     }
-    self.walk_arguments(ast.nodes(arguments));
+    self.walk_arguments(arguments);
   }
 
   fn get_member_expression_info_and_await_import(
@@ -1854,9 +1979,9 @@ impl<'parser> JavascriptParser<'parser> {
     Option<MemberExpressionInfo>,
     Option<(ImportExpression, AtomMembers, AwaitExpression)>,
   ) {
-    let ast = self.ast.ast;
     let super::RawExtractedMemberExpressionChainData { object, members } =
       self.extract_member_expression_chain_raw(Expr::MemberExpression(expr));
+    let ast = self.ast();
     if let ExprData::AwaitExpression(await_expr) = ast.expr_data(object)
       && let Some(call) = await_expr.argument(ast).as_import_expression(ast)
     {
@@ -1874,16 +1999,25 @@ impl<'parser> JavascriptParser<'parser> {
     )
   }
 
-  pub fn walk_arguments<I>(&mut self, arguments: I)
-  where
-    I: Iterator<Item = Argument>,
-  {
-    let ast = self.ast.ast;
-    for argument in arguments {
-      match ast.argument_data(argument) {
-        ArgumentData::Expr(expression) => self.walk_expression(expression),
-        ArgumentData::SpreadElement(spread) => self.walk_expression(spread.argument(ast)),
+  pub fn walk_argument(&mut self, argument: Argument) {
+    let ast = self.ast();
+    match ast.argument_data(argument) {
+      ArgumentData::Expr(expression) => self.walk_expression(expression),
+      ArgumentData::SpreadElement(spread) => {
+        let arg = spread.argument(ast);
+        self.walk_expression(arg);
       }
+    }
+  }
+
+  pub fn walk_arguments(&mut self, arguments: SubRange<Argument>) {
+    self.walk_arguments_skip(arguments, 0);
+  }
+
+  pub fn walk_arguments_skip(&mut self, arguments: SubRange<Argument>, skip: usize) {
+    for id in arguments.iter().skip(skip) {
+      let argument = self.ast.get_node_in_sub_range(id);
+      self.walk_argument(argument);
     }
   }
 
@@ -1894,30 +2028,33 @@ impl<'parser> JavascriptParser<'parser> {
 
   fn walk_binary_expression(&mut self, expr: BinaryExpression) {
     if self.plugin_drive().binary_expression(self, expr).is_none() {
-      let ast = self.ast.ast;
-      self.walk_left_right_expression(expr.left(ast), expr.right(ast));
+      let ast = self.ast();
+      let left = expr.left(ast);
+      let right = expr.right(ast);
+      self.walk_left_right_expression(left, right);
     }
   }
 
   fn walk_logical_expression(&mut self, expr: LogicalExpression) {
-    let ast = self.ast.ast;
     if let Some(keep_right) = self.plugin_drive().expression_logical_operator(self, expr) {
       if keep_right {
-        self.walk_expression(expr.right(ast));
+        let right = expr.right(&self.ast);
+        self.walk_expression(right);
       }
       return;
     }
 
+    let ast = self.ast();
+    let left = expr.left(ast);
+    let right = expr.right(ast);
     let left_must_be_truthy = match expr.operator(ast) {
       LogicalOperator::And => true,
       LogicalOperator::Or => false,
       LogicalOperator::NullishCoalescing => {
-        self.walk_left_right_expression(expr.left(ast), expr.right(ast));
+        self.walk_left_right_expression(left, right);
         return;
       }
     };
-    let left = expr.left(ast);
-    let right = expr.right(ast);
     let guard = self.collect_dependencies_in_branch_guard(|parser| {
       parser.walk_expression(left);
       if parser
@@ -1944,17 +2081,19 @@ impl<'parser> JavascriptParser<'parser> {
     expression: Expr,
     truthy: bool,
   ) -> Option<DependencyData> {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     if let Some(logical) = expression.as_logical_expression(ast)
       && matches!(
         (logical.operator(ast), truthy),
         (LogicalOperator::And, true) | (LogicalOperator::Or, false)
       )
     {
+      let left_expr = logical.left(ast);
+      let right_expr = logical.right(ast);
       // Both operands must have the requested truthiness. Either condition can
       // rule out the branch even when the other operand is unknown.
-      let left = self.necessary_truthiness_dependency(logical.left(ast), truthy);
-      let right = self.necessary_truthiness_dependency(logical.right(ast), truthy);
+      let left = self.necessary_truthiness_dependency(left_expr, truthy);
+      let right = self.necessary_truthiness_dependency(right_expr, truthy);
       return match (left, right) {
         (Some(left), Some(right)) => Some(left.and(right)),
         (left, right) => left.or(right),
@@ -1973,14 +2112,15 @@ impl<'parser> JavascriptParser<'parser> {
     if self.is_top_level_scope() {
       self.plugin_drive().top_level_await_expr(self, expr);
     }
-    self.walk_expression(expr.argument(self.ast.ast));
+    let arg = expr.argument(&self.ast);
+    self.walk_expression(arg);
   }
 
   fn walk_identifier(&mut self, identifier: IdentifierReference) {
-    let ast = self.ast.ast;
+    let span = self.span(identifier);
     let drive = self.plugin_drive();
     identifier.call_hooks_name(self, |this, for_name| {
-      drive.identifier(this, identifier.span(ast), for_name)
+      drive.identifier(this, span, for_name)
     });
   }
 
@@ -2002,7 +2142,7 @@ impl<'parser> JavascriptParser<'parser> {
   {
     let old = self.in_assignment_pattern;
     self.in_assignment_pattern = true;
-    let pattern = match self.ast.ast.assignment_target_data(target) {
+    let pattern = match self.ast.assignment_target_data(target) {
       AssignmentTargetData::SimpleAssignmentTarget(target) => {
         BindingPattern::SimpleAssignmentTarget(target)
       }
@@ -2017,7 +2157,7 @@ impl<'parser> JavascriptParser<'parser> {
   where
     F: FnOnce(&mut Self, PatternIdentifier) + Copy,
   {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let identifier = match ast.binding_pattern_data(pattern) {
       BindingPatternData::BindingIdentifier(identifier) => {
         Some(PatternIdentifier::Binding(identifier))
@@ -2026,40 +2166,49 @@ impl<'parser> JavascriptParser<'parser> {
         simple_assignment_target_identifier(ast, target).map(PatternIdentifier::Reference)
       }
       BindingPatternData::ArrayPattern(array) => {
-        for element in ast.optional_nodes(array.elements(ast)).flatten() {
-          self.enter_assignment_target_pattern(element, on_ident);
-        }
-        if let Some(rest) = array.rest(ast) {
-          self.enter_assignment_target_pattern(rest.argument(ast), on_ident);
+        let elements = array.elements(ast);
+        let rest = array.rest(ast).map(|rest| rest.argument(ast));
+        self.for_each_some_node(elements, |this, element| {
+          this.enter_assignment_target_pattern(element, on_ident);
+        });
+        if let Some(rest) = rest {
+          self.enter_assignment_target_pattern(rest, on_ident);
         }
         None
       }
       BindingPatternData::ObjectPattern(object) => {
-        for property in ast.nodes(object.properties(ast)) {
-          let old = self.in_short_hand;
-          if property.shorthand(ast) {
-            self.in_short_hand = true;
+        let properties = object.properties(ast);
+        let rest = object.rest(ast).map(|rest| rest.argument(ast));
+        self.for_each_node(properties, |this, property| {
+          let shorthand = property.shorthand(&this.ast);
+          let value = property.value(&this.ast);
+          let old = this.in_short_hand;
+          if shorthand {
+            this.in_short_hand = true;
           }
-          self.enter_assignment_target_pattern(property.value(ast), on_ident);
-          self.in_short_hand = old;
-        }
-        if let Some(rest) = object.rest(ast) {
-          self.enter_assignment_target_pattern(rest.argument(ast), on_ident);
+          this.enter_assignment_target_pattern(value, on_ident);
+          this.in_short_hand = old;
+        });
+        if let Some(rest) = rest {
+          self.enter_assignment_target_pattern(rest, on_ident);
         }
         None
       }
       BindingPatternData::AssignmentPattern(assign) => {
-        self.enter_assignment_target_pattern(assign.left(ast), on_ident);
+        let left = assign.left(ast);
+        self.enter_assignment_target_pattern(left, on_ident);
         None
       }
       BindingPatternData::BindingRestElement(rest) => {
-        self.enter_assignment_target_pattern(rest.argument(ast), on_ident);
+        let arg = rest.argument(ast);
+        self.enter_assignment_target_pattern(arg, on_ident);
         None
       }
     };
     if let Some(identifier) = identifier {
       if self.in_assignment_pattern {
-        self.mark_mutated_binding(Atom::from(identifier.name(ast)));
+        let name = identifier.name(&self.ast);
+        self.mark_mutated_binding(Atom::from(name));
       }
       let drive = self.plugin_drive();
       if !identifier
@@ -2074,13 +2223,18 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_assignment_expression(&mut self, expr: AssignmentExpression) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     let left = expr.left(ast);
     let right = expr.right(ast);
+    let operator = expr.operator(ast);
     let drive = self.plugin_drive();
     if let Some(simple) = left.as_simple_assignment_target(ast)
       && let Some(ident) = simple_assignment_target_identifier(ast, simple)
     {
+      let ident_name = ast.get_utf8(ident.name(ast));
+      let rhs_name = right
+        .as_identifier_reference(ast)
+        .map(|rhs| ast.get_utf8(rhs.name(ast)));
       if self.javascript_options.is_create_require_enabled()
         && self
           .try_walk_created_require_assignment(expr, ident)
@@ -2088,7 +2242,7 @@ impl<'parser> JavascriptParser<'parser> {
       {
         return;
       }
-      if expr.operator(ast) == AssignmentOperator::Assign
+      if operator == AssignmentOperator::Assign
         && let Some(rename_identifier) = self.get_rename_identifier(right)
         && self
           .call_hooks_name(&rename_identifier, |this, for_name| {
@@ -2098,7 +2252,7 @@ impl<'parser> JavascriptParser<'parser> {
       {
         // Rename fast-path still assigns the left-hand local; record mutation
         // before set_variable replaces the binding with a FREE alias.
-        self.mark_mutated_binding(Atom::from(ast.get_utf8(ident.name(ast))));
+        self.mark_mutated_binding(Atom::from(ident_name));
         if !self
           .call_hooks_name(&rename_identifier, |this, for_name| {
             drive.rename(this, right, for_name)
@@ -2106,28 +2260,26 @@ impl<'parser> JavascriptParser<'parser> {
           .unwrap_or_default()
         {
           let variable = self.get_variable_alias(rename_identifier);
-          self.set_variable(Atom::from(ast.get_utf8(ident.name(ast))), variable);
+          self.set_variable(Atom::from(ident_name), variable);
         }
         return;
       }
       if !self.javascript_options.is_create_require_enabled()
-        || !right
-          .as_identifier_reference(ast)
-          .is_some_and(|rhs| self.has_create_require_tag(ast.get_utf8(rhs.name(ast)), false))
+        || !rhs_name.is_some_and(|rhs_name| self.has_create_require_tag(rhs_name, false))
       {
         self.walk_expression(right);
       }
-      let name = ast.get_utf8(ident.name(ast));
       if self.javascript_options.is_create_require_enabled() {
         // The assignment target already gives us the canonical identifier
         // name. Clear any createRequire-derived tag here instead of trying to
         // reconstruct the name from a hook-facing span.
-        self.clear_create_require_tag(name);
+        self.clear_create_require_tag(ident_name);
       }
       self.enter_assignment_target(left, |this, identifier| {
+        let span = identifier.span(&this.ast);
         if !ident
           .call_hooks_name(this, |this, for_name| {
-            drive.assign(this, expr, identifier.span(ast), for_name)
+            drive.assign(this, expr, span, for_name)
           })
           .unwrap_or_default()
         {
@@ -2140,11 +2292,12 @@ impl<'parser> JavascriptParser<'parser> {
         self.clear_created_require_tags_in_pattern(BindingPattern::ArrayPattern(array));
       }
       self.enter_assignment_target(left, |this, ident| {
-        let ast = this.ast.ast;
+        let ast = this.ast();
         let name = ident.name(ast);
+        let span = ident.span(ast);
         if !this
           .call_hooks_name(name, |this, for_name| {
-            drive.assign(this, expr, ident.span(ast), for_name)
+            drive.assign(this, expr, span, for_name)
           })
           .unwrap_or_default()
         {
@@ -2159,11 +2312,12 @@ impl<'parser> JavascriptParser<'parser> {
         self.clear_created_require_tags_in_pattern(BindingPattern::ObjectPattern(object));
       }
       self.enter_assignment_target(left, |this, ident| {
-        let ast = this.ast.ast;
+        let ast = this.ast();
         let name = ident.name(ast);
+        let span = ident.span(ast);
         if !this
           .call_hooks_name(name, |this, for_name| {
-            drive.assign(this, expr, ident.span(ast), for_name)
+            drive.assign(this, expr, span, for_name)
           })
           .unwrap_or_default()
         {
@@ -2202,47 +2356,33 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_arrow_function_expression(&mut self, expr: ArrowFunctionExpression) {
-    let ast = self.ast.ast;
-    let params = expr.params(ast);
+    let params = expr.params(&self.ast);
     let was_top_level_scope = self.top_level_scope;
     if !matches!(was_top_level_scope, TopLevelScope::False) {
       self.top_level_scope = TopLevelScope::ArrowFunction;
     }
-    self.in_function_scope(
-      false,
-      formal_parameter_patterns(ast, params).map(PatRef::Borrowed),
-      |this| {
-        for (pattern, initializer) in formal_parameter_patterns_with_defaults(ast, params) {
-          if let Some(initializer) = initializer {
-            this.walk_expression(initializer);
-          }
-          this.walk_pattern(pattern);
+    self.in_function_scope_params(false, params, None, |this| {
+      this.for_each_formal_parameter(params, |this, pattern, initializer| {
+        if let Some(initializer) = initializer {
+          this.walk_expression(initializer);
         }
-        match this
-          .ast
-          .ast
-          .arrow_function_body_data(expr.body(this.ast.ast))
-        {
-          ArrowFunctionBodyData::FunctionBody(body) => this.walk_function_body(body),
-          ArrowFunctionBodyData::Expr(expression) => this.walk_expression(expression),
-        }
-      },
-    );
+        this.walk_pattern(pattern);
+      });
+      match this.ast.arrow_function_body_data(expr.body(&this.ast)) {
+        ArrowFunctionBodyData::FunctionBody(body) => this.walk_function_body(body),
+        ArrowFunctionBodyData::Expr(expression) => this.walk_expression(expression),
+      }
+    });
     self.top_level_scope = was_top_level_scope;
   }
 
-  fn walk_expressions<I>(&mut self, expressions: I)
-  where
-    I: Iterator<Item = Expr>,
-  {
-    for expr in expressions {
-      self.walk_expression(expr)
-    }
+  fn walk_expressions(&mut self, expressions: SubRange<Expr>) {
+    self.for_each_node(expressions, Self::walk_expression);
   }
 
   fn walk_array_expression(&mut self, expr: ArrayExpression) {
-    let ast = self.ast.ast;
-    self.walk_arguments(ast.optional_nodes(expr.elements(ast)).flatten());
+    let elements = expr.elements(&self.ast);
+    self.for_each_some_node(elements, Self::walk_argument);
   }
 
   fn walk_nested_statement(&mut self, stmt: Stmt) {
@@ -2251,19 +2391,19 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_do_while_statement(&mut self, stmt: DoWhileStatement) {
-    let ast = self.ast.ast;
     self.in_block_scope(false, |this| {
-      this.walk_nested_statement(stmt.body(ast));
+      let body = stmt.body(&this.ast);
+      let test = stmt.test(&this.ast);
+      this.walk_nested_statement(body);
       this.terminated = false;
-      this.walk_expression(stmt.test(ast));
+      this.walk_expression(test);
     });
   }
 
   fn walk_block_statement(&mut self, stmt: BlockStatement) {
-    let ast = self.ast.ast;
-    let statements = stmt.body(ast);
+    let statements = stmt.body(&self.ast);
     self.in_block_scope(true, |this| {
-      this.definitions_db.initialize_scope_bindings();
+      this.initialize_scope_bindings();
       let prev = this.prev_statement;
       this.block_pre_walk_statements(statements);
       this.prev_statement = prev;
@@ -2274,40 +2414,36 @@ impl<'parser> JavascriptParser<'parser> {
   fn walk_function_declaration(&mut self, function: Function) {
     let was_top_level = self.top_level_scope;
     self.top_level_scope = TopLevelScope::False;
-    let ast = self.ast.ast;
-    let patterns = formal_parameter_patterns(ast, function.params(ast));
-    self.in_function_scope(true, patterns.map(PatRef::Borrowed), |this| {
+    let params = function.params(&self.ast);
+    self.in_function_scope_params(true, params, None, |this| {
       this.walk_function(function);
     });
     self.top_level_scope = was_top_level;
   }
 
   fn walk_function(&mut self, function: Function) {
-    let ast = self.ast.ast;
-    for (pattern, initializer) in formal_parameter_patterns_with_defaults(ast, function.params(ast))
-    {
+    let params = function.params(&self.ast);
+    let body = function.body(&self.ast);
+    self.for_each_formal_parameter(params, |this, pattern, initializer| {
       if let Some(initializer) = initializer {
-        self.walk_expression(initializer);
+        this.walk_expression(initializer);
       }
-      self.walk_pattern(pattern);
-    }
-    self.walk_function_body(function.body(ast));
+      this.walk_pattern(pattern);
+    });
+    self.walk_function_body(body);
   }
 
   fn walk_function_expression(&mut self, expr: Function) {
-    let ast = self.ast.ast;
     let was_top_level = self.top_level_scope;
     self.top_level_scope = TopLevelScope::False;
-    let scope_params = formal_parameter_patterns(ast, expr.params(ast))
-      .map(PatRef::Borrowed)
-      .chain(
-        expr
-          .id(ast)
-          .map(BindingPattern::BindingIdentifier)
-          .map(PatRef::Owned),
-      );
+    let ast = self.ast();
+    let params = expr.params(ast);
+    let extra = expr
+      .id(ast)
+      .map(BindingPattern::BindingIdentifier)
+      .map(PatRef::Owned);
 
-    self.in_function_scope(true, scope_params, |this| {
+    self.in_function_scope_params(true, params, extra, |this| {
       this.walk_function(expr);
     });
     self.top_level_scope = was_top_level;
@@ -2318,7 +2454,7 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_pattern_with_identifiers(&mut self, pattern: BindingPattern, walk_identifiers: bool) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     match ast.binding_pattern_data(pattern) {
       BindingPatternData::ArrayPattern(array) => self.walk_array_pattern(array, walk_identifiers),
       BindingPatternData::AssignmentPattern(assignment) => {
@@ -2340,29 +2476,33 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_simple_assign_target(&mut self, target: SimpleAssignmentTarget) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     match ast.simple_assignment_target_data(target) {
       SimpleAssignmentTargetData::IdentifierReference(identifier) => {
         self.walk_identifier(identifier);
       }
       SimpleAssignmentTargetData::MemberExpression(member) => self.walk_member_write_target(member),
       SimpleAssignmentTargetData::TsAsExpression(expression) => {
-        self.walk_expression(expression.expression(ast));
+        let inner = expression.expression(ast);
+        self.walk_expression(inner);
       }
       SimpleAssignmentTargetData::TsSatisfiesExpression(expression) => {
-        self.walk_expression(expression.expression(ast));
+        let inner = expression.expression(ast);
+        self.walk_expression(inner);
       }
       SimpleAssignmentTargetData::TsTypeAssertion(expression) => {
-        self.walk_expression(expression.expression(ast));
+        let inner = expression.expression(ast);
+        self.walk_expression(inner);
       }
       SimpleAssignmentTargetData::TsNonNullExpression(expression) => {
-        self.walk_expression(expression.expression(ast));
+        let inner = expression.expression(ast);
+        self.walk_expression(inner);
       }
     }
   }
 
   fn walk_assignment_target(&mut self, target: AssignmentTarget) {
-    match self.ast.ast.assignment_target_data(target) {
+    match self.ast.assignment_target_data(target) {
       AssignmentTargetData::SimpleAssignmentTarget(target) => {
         self.walk_simple_assign_target(target);
       }
@@ -2374,34 +2514,44 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_rest_element(&mut self, rest: BindingRestElement, walk_identifiers: bool) {
-    self.walk_pattern_with_identifiers(rest.argument(self.ast.ast), walk_identifiers);
+    let arg = rest.argument(&self.ast);
+    self.walk_pattern_with_identifiers(arg, walk_identifiers);
   }
 
   fn walk_object_pattern(&mut self, object: ObjectPattern, walk_identifiers: bool) {
-    let ast = self.ast.ast;
-    for property in ast.nodes(object.properties(ast)) {
-      if property.computed(ast) {
-        self.walk_property_key(property.key(ast));
+    let ast = self.ast();
+    let properties = object.properties(ast);
+    let rest = object.rest(ast);
+    self.for_each_node(properties, |this, property| {
+      let ast = this.ast();
+      let computed_key = property.computed(ast).then(|| property.key(ast));
+      let value = property.value(ast);
+      if let Some(key) = computed_key {
+        this.walk_property_key(key);
       }
-      self.walk_pattern_with_identifiers(property.value(ast), walk_identifiers);
-    }
-    if let Some(rest) = object.rest(ast) {
+      this.walk_pattern_with_identifiers(value, walk_identifiers);
+    });
+    if let Some(rest) = rest {
       self.walk_rest_element(rest, walk_identifiers);
     }
   }
 
   fn walk_assignment_pattern(&mut self, pattern: AssignmentPattern, walk_identifiers: bool) {
-    let ast = self.ast.ast;
-    self.walk_expression(pattern.right(ast));
-    self.walk_pattern_with_identifiers(pattern.left(ast), walk_identifiers);
+    let ast = self.ast();
+    let right = pattern.right(ast);
+    let left = pattern.left(ast);
+    self.walk_expression(right);
+    self.walk_pattern_with_identifiers(left, walk_identifiers);
   }
 
   fn walk_array_pattern(&mut self, pattern: ArrayPattern, walk_identifiers: bool) {
-    let ast = self.ast.ast;
-    for element in ast.optional_nodes(pattern.elements(ast)).flatten() {
-      self.walk_pattern_with_identifiers(element, walk_identifiers);
-    }
-    if let Some(rest) = pattern.rest(ast) {
+    let ast = self.ast();
+    let elements = pattern.elements(ast);
+    let rest = pattern.rest(ast);
+    self.for_each_some_node(elements, |this, element| {
+      this.walk_pattern_with_identifiers(element, walk_identifiers);
+    });
+    if let Some(rest) = rest {
       self.walk_rest_element(rest, walk_identifiers);
     }
   }
@@ -2411,7 +2561,7 @@ impl<'parser> JavascriptParser<'parser> {
   }
 
   fn walk_class(&mut self, class: Class) {
-    let ast = self.ast.ast;
+    let ast = self.ast();
     if let Some(super_class) = class.super_class(ast)
       && !self
         .plugin_drive()
@@ -2422,6 +2572,7 @@ impl<'parser> JavascriptParser<'parser> {
     }
 
     // TODO: define variable for class expression in block pre walk
+    let ast = self.ast();
     let scope_param = match class.class_type(ast) {
       ClassType::ClassExpression => class
         .id(ast)
@@ -2433,48 +2584,52 @@ impl<'parser> JavascriptParser<'parser> {
     let elements = class.body(ast).body(ast);
     self.in_semantic_scope(class.node_id(), |this| {
       this.in_class_scope(true, scope_param.into_iter(), |this| {
-        for class_element in ast.nodes(elements) {
+        this.for_each_node(elements, |this, class_element| {
           if this
             .plugin_drive()
             .class_body_element(this, class_element, class)
             .unwrap_or_default()
           {
-            continue;
+            return;
           }
 
-          match this.ast.ast.class_element_data(class_element) {
+          match this.ast.class_element_data(class_element) {
             ClassElementData::MethodDefinition(method) => {
-              let ast = this.ast.ast;
-              if method.computed(ast) {
-                this.walk_property_key(method.key(ast));
+              let ast = this.ast();
+              let computed_key = method.computed(ast).then(|| method.key(ast));
+              let method_span = method.span(ast);
+              let function = method.value(ast);
+              let params = function.params(ast);
+              if let Some(key) = computed_key {
+                this.walk_property_key(key);
               }
               if this
                 .plugin_drive()
-                .class_body_value(this, class_element, method.span(ast), class)
+                .class_body_value(this, class_element, method_span, class)
                 .unwrap_or_default()
               {
-                continue;
+                return;
               }
               let was_top_level = this.top_level_scope;
               this.top_level_scope = TopLevelScope::False;
-              let function = method.value(ast);
-              let patterns = formal_parameter_patterns(ast, function.params(ast));
               this.in_semantic_scope(function.node_id(), |this| {
-                this.in_function_scope(true, patterns.map(PatRef::Borrowed), |this| {
+                this.in_function_scope_params(true, params, None, |this| {
                   this.walk_function(function)
                 });
               });
               this.top_level_scope = was_top_level;
             }
             ClassElementData::PropertyDefinition(property) => {
-              let ast = this.ast.ast;
-              if property.computed(ast) {
-                this.walk_property_key(property.key(ast));
+              let ast = this.ast();
+              let computed_key = property.computed(ast).then(|| property.key(ast));
+              let value = property.value(ast).map(|value| (value, value.span(ast)));
+              if let Some(key) = computed_key {
+                this.walk_property_key(key);
               }
-              if let Some(value) = property.value(ast)
+              if let Some((value, value_span)) = value
                 && !this
                   .plugin_drive()
-                  .class_body_value(this, class_element, value.span(ast), class)
+                  .class_body_value(this, class_element, value_span, class)
                   .unwrap_or_default()
               {
                 let was_top_level = this.top_level_scope;
@@ -2486,11 +2641,10 @@ impl<'parser> JavascriptParser<'parser> {
             ClassElementData::StaticBlock(block) => {
               let was_top_level = this.top_level_scope;
               this.top_level_scope = TopLevelScope::False;
-              let ast = this.ast.ast;
-              let statements = block.body(ast);
+              let statements = block.body(&this.ast);
               this.in_semantic_scope(block.node_id(), |this| {
                 this.in_block_scope(true, |this| {
-                  this.definitions_db.initialize_scope_bindings();
+                  this.initialize_scope_bindings();
                   let prev = this.prev_statement;
                   this.block_pre_walk_statements(statements);
                   this.prev_statement = prev;
@@ -2500,13 +2654,14 @@ impl<'parser> JavascriptParser<'parser> {
               this.top_level_scope = was_top_level;
             }
             ClassElementData::TsMethodDefinition(method) => {
-              if method.computed(this.ast.ast) {
-                this.walk_property_key(method.key(this.ast.ast));
+              if method.computed(&this.ast) {
+                let key = method.key(&this.ast);
+                this.walk_property_key(key);
               }
             }
             ClassElementData::TsIndexSignature(_) => {}
           };
-        }
+        });
       });
     });
   }

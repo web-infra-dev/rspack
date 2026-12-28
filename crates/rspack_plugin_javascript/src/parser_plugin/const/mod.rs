@@ -36,8 +36,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
     parser: &mut JavascriptParser<'p>,
     expression: ConditionalExpression,
   ) -> Option<bool> {
-    let ast = parser.ast.ast;
-    let param = parser.evaluate_expression(expression.test(ast));
+    let ast = parser.ast();
+    let test = expression.test(ast);
+    let alternate_span = expression.alternate(ast).span(ast);
+    let consequent_span = expression.consequent(ast).span(ast);
+    let param = parser.evaluate_expression(test);
     if let Some(bool) = param.as_bool() {
       if !param.could_have_side_effects() {
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
@@ -45,16 +48,16 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
           (if bool { " true" } else { " false" }).into(),
         )));
       } else {
-        parser.walk_expression(expression.test(ast));
+        parser.walk_expression(test);
       }
       if bool {
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-          expression.alternate(ast).span(ast).into(),
+          alternate_span.into(),
           "0".into(),
         )));
       } else {
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-          expression.consequent(ast).span(ast).into(),
+          consequent_span.into(),
           "0".into(),
         )));
       }
@@ -151,7 +154,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ConstPlugin {
     let mut replacement = String::from("// removed by dead control flow\n");
     replacement.push_str(&replacement_body);
 
-    let span = stmt.span(parser.ast.ast);
+    let span = stmt.span(parser.ast());
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
       (span.real_lo(), span.real_hi()).into(),
       replacement.into_boxed_str(),

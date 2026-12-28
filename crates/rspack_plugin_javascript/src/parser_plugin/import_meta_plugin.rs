@@ -209,7 +209,7 @@ impl ImportMetaBuiltinProperty {
   ) -> Option<bool> {
     let type_of = self.evaluate_typeof(parser)?;
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-      unary_expr.span(parser.ast.ast).into(),
+      unary_expr.span(parser.ast()).into(),
       concat_string!("'", type_of, "'").into(),
     )));
     Some(true)
@@ -273,7 +273,7 @@ impl ImportMetaBuiltinProperty {
     };
 
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-      member_expr.span(parser.ast.ast).into(),
+      member_expr.span(parser.ast()).into(),
       replacement.into(),
     )));
     Some(true)
@@ -352,7 +352,7 @@ impl ImportMetaPlugin {
   }
 
   fn process_import_meta_resolve(&self, parser: &mut JavascriptParser, call_expr: CallExpression) {
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let arguments = call_expr.arguments(ast);
     if arguments.len() != 1 {
       return;
@@ -361,8 +361,8 @@ impl ImportMetaPlugin {
     let Some(argument_expr) = ast.first(arguments).and_then(|arg| arg.as_expr(ast)) else {
       return;
     };
-    let param = parser.evaluate_expression(argument_expr);
     let callee_span = call_expr.callee(ast).span(ast);
+    let param = parser.evaluate_expression(argument_expr);
     let range = DependencyRange::from(callee_span);
     let loc = parser.to_dependency_location(range);
     let import_meta_resolve_header_dependency = BoxDependency::new(
@@ -415,7 +415,7 @@ impl ImportMetaPlugin {
     let importer = get_rspack_rsc_importer(parser);
     mark_import_meta_rsc_used(parser);
 
-    let range = member_expr.span(parser.ast.ast).into();
+    let range = member_expr.span(parser.ast()).into();
     let loc = parser.to_dependency_location(range);
     parser.add_dependency(BoxDependency::new(ImportMetaRscDependency::new(
       importer, range, loc,
@@ -477,7 +477,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
     for_name: &str,
   ) -> Option<eval::BasicEvaluatedExpression<'p>> {
     let import_meta = parser.javascript_options.import_meta();
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let mut evaluated = None;
     if for_name == expr_name::IMPORT_META {
       evaluated = Some("object".to_string());
@@ -535,7 +535,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
     expr: Expr,
   ) -> Option<eval::BasicEvaluatedExpression<'p>> {
     let import_meta = parser.javascript_options.import_meta();
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     if let Some(member) = expr.as_member_expression(ast)
       && let Some(meta_prop) = member.object(ast).as_meta_property(ast)
       && meta_prop
@@ -589,7 +589,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
     match for_name {
       expr_name::IMPORT_META => {
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-          unary_expr.span(parser.ast.ast).into(),
+          unary_expr.span(parser.ast()).into(),
           "'object'".into(),
         )));
         Some(true)
@@ -603,7 +603,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
           return None;
         }
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-          unary_expr.span(parser.ast.ast).into(),
+          unary_expr.span(parser.ast()).into(),
           format!("'{}'", api.type_of).into(),
         )));
         Some(true)
@@ -616,7 +616,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
     parser: &mut JavascriptParser<'p>,
     expr: Expr,
   ) -> Option<bool> {
-    if expr.is_meta_property(parser.ast.ast) {
+    if expr.is_meta_property(parser.ast()) {
       return Some(true);
     }
     None
@@ -715,7 +715,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
     } else if let Some(api) = import_meta_runtime_api_from_name(for_name)
       && import_meta.is_known_property_enabled(api.property)
     {
-      import_meta_runtime_api_member(parser, member_expr.span(parser.ast.ast), api)
+      import_meta_runtime_api_member(parser, member_expr.span(parser.ast()), api)
     } else {
       None
     }
@@ -762,7 +762,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
       return None;
     }
     let full_assignment = members.len() == 1;
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
+    let right = expr.right(ast);
+    let right_span = right.span(ast);
+    let expr_span = expr.span(ast);
+    let operator = expr.operator(ast);
     let span = if full_assignment {
       expr.left(ast).span(ast)
     } else {
@@ -774,14 +778,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
     let handled = import_meta_runtime_api_assign(
       parser,
       span,
-      expr.right(ast).span(ast),
-      expr.span(ast),
+      right_span,
+      expr_span,
       api,
       full_assignment,
-      expr.operator(ast),
+      operator,
     );
     if handled.is_some() {
-      parser.walk_expression(expr.right(ast));
+      parser.walk_expression(right);
     }
     handled
   }
@@ -792,12 +796,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
     expr: ChainExpression,
   ) -> Option<bool> {
     let import_meta = parser.javascript_options.import_meta();
-    let ast = parser.ast.ast;
+    let ast = parser.ast();
     let call_expr = expr.expression(ast).as_call_expression(ast)?;
-    let info = parser.get_member_expression_info_from_expr(
-      call_expr.callee(ast),
-      AllowedMemberTypes::Expression,
-    )?;
+    let callee = call_expr.callee(ast);
+    let expr_span = expr.span(ast);
+    let info =
+      parser.get_member_expression_info_from_expr(callee, AllowedMemberTypes::Expression)?;
     let MemberExpressionInfo::Expression(info) = info else {
       return None;
     };
@@ -822,8 +826,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
     }
 
     let first_property_expr = get_non_optional_member_chain_from_expr(
-      ast,
-      call_expr.callee(ast),
+      parser.ast(),
+      callee,
       (info.members.len() - 1) as i32,
     );
     if !parser
@@ -834,7 +838,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
     }
 
     parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-      expr.span(ast).into(),
+      expr_span.into(),
       "undefined".into(),
     )));
     Some(true)
@@ -869,7 +873,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
               return Some(true);
             }
             parser.add_presentational_dependency(Arc::new(ConstDependency::new(
-              expr.object(parser.ast.ast).span(parser.ast.ast).into(),
+              expr.object(parser.ast()).span(parser.ast()).into(),
               "({})".into(),
             )));
             return Some(true);
@@ -884,10 +888,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
               .get(1)
               .is_some_and(|optional| *optional)
           {
-            ConstDependency::new(expr.span(parser.ast.ast).into(), "undefined".into())
+            ConstDependency::new(expr.span(parser.ast()).into(), "undefined".into())
           } else {
             ConstDependency::new(
-              expr.span(parser.ast.ast).into(),
+              expr.span(parser.ast()).into(),
               Self::import_meta_unknown_property(import_meta, unknown_members).into(),
             )
           };
