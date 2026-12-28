@@ -129,11 +129,11 @@ impl JavaScriptCompiler {
         );
 
         w.preamble(preamble)?;
-        let mut wr = Box::new(w) as Box<dyn WriteJs>;
-
-        if minify {
-          wr = Box::new(text_writer::omit_trailing_semi(wr));
-        }
+        let wr: Box<dyn WriteJs> = if minify {
+          Box::new(text_writer::omit_trailing_semi(w))
+        } else {
+          Box::new(w)
+        };
 
         let mut emitter = Emitter {
           cfg: codegen::Config::default()
