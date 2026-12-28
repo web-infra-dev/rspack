@@ -167,9 +167,9 @@ swc_next_ecma_ast      = { version = "0.12.0", default-features = false }
 swc_next_ecma_parser   = { version = "0.12.0", default-features = false }
 swc_next_ecma_semantic = { version = "0.12.0", default-features = false }
 
-tracy-client = { version = "=0.18.4", default-features = false, features = ["enable", "sampling", "demangle", "system-tracing"] }
-wasi-common  = { version = "36.0.25", default-features = false }
-wasmtime     = { version = "36.0.25", default-features = false }
+tracy-client  = { version = "=0.18.4", default-features = false, features = ["enable", "sampling", "demangle", "system-tracing"] }
+wasmtime      = { version = "52.0.0", default-features = false, features = ["anyhow", "cranelift", "runtime", "std"] }
+wasmtime-wasi = { version = "52.0.0", default-features = false, features = ["p0", "p1"] }
 
 
 # all rspack workspace dependencies
@@ -464,7 +464,7 @@ opt-level = "s"
 [profile.release.package.wasmtime]
 opt-level = "s"
 
-[profile.release.package."wasi-common"]
+[profile.release.package."wasmtime-wasi"]
 opt-level = "s"
 
 [profile.release.package."cranelift-assembler-x64"]
@@ -522,9 +522,6 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.regalloc2]
-opt-level = "s"
-
-[profile.release.package."cap-primitives"]
 opt-level = "s"
 
 [profile.release.package."target-lexicon"]

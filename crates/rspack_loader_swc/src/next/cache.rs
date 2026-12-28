@@ -13,7 +13,7 @@ use rustix::{
   fs::{Mode, OFlags, open},
   process::geteuid,
 };
-use wasmtime_52::{Engine, Module};
+use wasmtime::{Engine, Module};
 
 static CACHE_KEY: LazyLock<Option<[u8; KEY_LEN]>> = LazyLock::new(|| {
   let result = load_or_create_key();

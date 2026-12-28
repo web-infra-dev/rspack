@@ -20,7 +20,7 @@ plugin = [
   "dep:swc_next_ecma_parser",
   "dep:swc_next_plugin_runtime",
   "dep:tempfile",
-  "dep:wasmtime-52",
+  "dep:wasmtime",
   "rspack_util/plugin",
   # plugin_transform_host_native cannot be enabled directly to avoid wasmer dependency
   "swc_core/__plugin_transform_host",
@@ -68,7 +68,7 @@ swc_next_ecma_ast       = { version = "0.13.0", path = "../../../swc-next/crates
 swc_next_ecma_codegen   = { version = "0.13.0", path = "../../../swc-next/crates/swc_ecma_codegen", default-features = false, optional = true }
 swc_next_ecma_parser    = { version = "0.13.0", path = "../../../swc-next/crates/swc_ecma_parser", default-features = false, optional = true }
 swc_next_plugin_runtime = { version = "0.13.0", path = "../../../swc-next/crates/swc_plugin_runtime", default-features = false, optional = true }
-wasmtime-52             = { package = "wasmtime", version = "52.0.0", default-features = false, optional = true, features = ["anyhow", "cranelift", "runtime", "std"] }
+wasmtime                = { workspace = true, optional = true }
 
 [target.'cfg(all(unix, target_endian = "little"))'.dependencies]
 blake3    = { version = "1.5.5", optional = true }

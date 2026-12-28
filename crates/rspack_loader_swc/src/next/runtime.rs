@@ -5,18 +5,18 @@ use swc_next_plugin_runtime::{
   BaseInstance, FunctionIndex, Instance, PLUGIN_OPTIONS_IMPORT_MODULE, PLUGIN_OPTIONS_IMPORT_NAME,
   TrustedInstance, Value, compose::LinkedModule, instantiation,
 };
-use wasmtime_52::{Caller, Engine, Extern, Func, Linker, Memory, Module, Store, Val, ValType};
+use wasmtime::{Caller, Engine, Extern, Func, Linker, Memory, Module, Store, Val, ValType};
 
 type PluginOptions = Arc<[String]>;
 
 static LINKER: LazyLock<Result<Linker<PluginOptions>>> = LazyLock::new(|| {
-  let engine = Engine::new(&wasmtime_52::Config::new())?;
+  let engine = Engine::new(&wasmtime::Config::new())?;
   let mut linker = Linker::new(&engine);
   linker.func_wrap(
     PLUGIN_OPTIONS_IMPORT_MODULE,
     PLUGIN_OPTIONS_IMPORT_NAME,
     |caller: Caller<'_, PluginOptions>, index: u32| {
-      plugin_options(caller, index).map_err(wasmtime_52::Error::from_anyhow)
+      plugin_options(caller, index).map_err(wasmtime::Error::from_anyhow)
     },
   )?;
   Ok(linker)
@@ -103,7 +103,7 @@ impl CompiledModule {
 }
 
 pub(super) struct WasmtimeInstance {
-  instance: wasmtime_52::Instance,
+  instance: wasmtime::Instance,
   store: Store<PluginOptions>,
   memory: Memory,
   functions: Vec<(Func, Option<Val>)>,
