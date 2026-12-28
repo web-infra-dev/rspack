@@ -95,12 +95,12 @@ export { default as Camera } from './Camera'; // skipped
 
 The following cold-build benchmark imports two exports from each package:
 
-| Package             |     Modules built | Module graph time |
-| ------------------- | ----------------: | ----------------: |
-| `@ant-design/icons` | 1,719 → 15 (-99%) |        **-92.8%** |
-| `@mui/material`     |  853 → 524 (-39%) |        **-38.3%** |
-| `motion/react`      |  460 → 299 (-35%) |        **-25.8%** |
-| `echarts/charts`    |  412 → 165 (-60%) |        **-45.8%** |
+| Package             |     Modules built | Module graph build time |
+| ------------------- | ----------------: | ----------------------: |
+| `@ant-design/icons` | 1,719 → 15 (-99%) |              **-92.8%** |
+| `@mui/material`     |  853 → 524 (-39%) |              **-38.3%** |
+| `motion/react`      |  460 → 299 (-35%) |              **-25.8%** |
+| `echarts/charts`    |  412 → 165 (-60%) |              **-45.8%** |
 
 ### More tree shaking improvements \{#tree-shaking}
 
