@@ -125,7 +125,18 @@ impl PortableString {
       .as_std_path()
       .to_slash()
       .expect("expected UTF-8 path");
-    let mut result = String::with_capacity(content.len());
+    // A clean absolute Unix root and normal directory components can be
+    // written directly. Keep the normalizer for other roots and parent paths.
+    let clean_root = cfg!(unix)
+      && project_root.is_absolute()
+      && project_root_str
+        .split('/')
+        .skip(1)
+        .all(|part| !matches!(part, "" | "." | ".."));
+    let extra = project_root_str
+      .len()
+      .saturating_sub(PROJECT_ROOT_PLACEHOLDER.len());
+    let mut result = String::with_capacity(content.len() + extra);
     let mut last_end = 0;
 
     for cap in PROJECT_ROOT_PATH_REGEX.captures_iter(content) {
@@ -139,14 +150,25 @@ impl PortableString {
       // Add content before this match including the prefix
       result.push_str(&content[last_end..full_match.start()]);
 
-      // Convert to absolute path
-      let abs_path_str = format!("{project_root_str}/{}", relative_match.as_str());
-      let abs_path = abs_path_str.normalize();
-      let abs_path = abs_path.to_str().expect("expected UTF-8 path");
+      let relative = relative_match.as_str();
+      // The regex captures zero or more non-empty components ending in '/'.
+      if clean_root
+        && relative
+          .split_terminator('/')
+          .all(|part| !matches!(part, "." | ".."))
+      {
+        result.push_str(&project_root_str);
+        result.push('/');
+        result.push_str(relative);
+      } else {
+        let abs_path_str = [project_root_str.as_ref(), "/", relative].concat();
+        let abs_path = abs_path_str.normalize();
+        let abs_path = abs_path.to_str().expect("expected UTF-8 path");
 
-      result.push_str(abs_path);
-      if !abs_path.ends_with(std::path::MAIN_SEPARATOR_STR) {
-        result.push(std::path::MAIN_SEPARATOR);
+        result.push_str(abs_path);
+        if !abs_path.ends_with(std::path::MAIN_SEPARATOR_STR) {
+          result.push(std::path::MAIN_SEPARATOR);
+        }
       }
       last_end = full_match.end();
     }
