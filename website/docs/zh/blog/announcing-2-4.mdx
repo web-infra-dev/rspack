@@ -346,6 +346,23 @@ export default {
 
 我们还发布了独立的 [`solid-loader`](https://www.npmjs.com/package/solid-loader)，它是 `@rsbuild/plugin-solid` 的底层实现。如果你直接使用 Rspack 构建项目，也可以通过 `solid-loader` 接入 Solid 2。
 
+#### 全栈应用部署 \{#full-stack-deployment}
+
+[Nitro](https://nitro.build/docs/rsbuild) 现已支持 Rsbuild。Nitro 是一个 JavaScript 服务端框架，提供了 API 路由、服务端渲染（SSR）和 WebSocket 等能力。
+
+通过 `nitro/rsbuild` 插件，你可以在同一个 Rsbuild 项目中开发和构建前后端代码，也可以在已有的 [TanStack Start 应用中集成 Nitro](https://nitro.build/examples/rsbuild-ssr-tss-react)。借助 Nitro 内置的[部署预设](https://nitro.build/deploy)，你可以将应用部署到 Node.js、Cloudflare Workers、Vercel 和 Netlify 等平台。
+
+```ts filename="rsbuild.config.ts"
+import { defineConfig } from '@rsbuild/core';
+import { nitro } from 'nitro/rsbuild';
+
+export default defineConfig({
+  plugins: [nitro()],
+});
+```
+
+如果你使用 Cloudflare Workers，也可以尝试社区提供的 [rsbuild-plugin-cloudflare](https://github.com/james-elicx/rsbuild-plugin-cloudflare) 插件。它支持在本地开发和预览时使用 Cloudflare Workers 的运行时 `workerd`，并生成可直接部署到 Cloudflare 的构建产物。
+
 ### Rslib
 
 #### 自动生成包导出 \{#generate-exports}
