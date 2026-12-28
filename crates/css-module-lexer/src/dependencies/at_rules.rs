@@ -631,7 +631,8 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(())
   }
 
-  fn restore_scan_context_for_scope(&mut self, stream: &mut TokenStream<'_, 's>) {
+  pub(super) fn restore_scan_context_for_scope(&mut self, stream: &mut TokenStream<'_, 's>) {
+    self.suppress_prelude_urls = false;
     match self.scope {
       Scope::TopLevel => {
         self.set_scan_context(stream, ScanContext::TopLevel);
@@ -1069,15 +1070,16 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   ) -> Option<()> {
     let name = stream.slice_trusted(start, end);
     let kind = Self::classify_at_rule(name, flags);
-    if matches!(kind, AtRuleKind::Import | AtRuleKind::Namespace)
-      && (self.selector_square_depth != 0
-        || self.balanced.last_component().is_some()
-        || !matches!(
-          self.scan_context,
-          ScanContext::TopLevel | ScanContext::BlockItem
-        ))
+    if self.selector_square_depth != 0
+      || self.balanced.last_component().is_some()
+      || !matches!(
+        self.scan_context,
+        ScanContext::TopLevel | ScanContext::BlockItem
+      )
     {
-      self.suppress_prelude_urls = true;
+      if matches!(kind, AtRuleKind::Import | AtRuleKind::Namespace) {
+        self.suppress_prelude_urls = true;
+      }
       return Some(());
     }
     if kind == AtRuleKind::Namespace {

@@ -616,6 +616,17 @@ fn at_import_outside_rule_boundary_is_ignored() {
                     background: url(./ok6.png);
                 }
             }
+            @media print (foo: @import url(./missing7.css)) {
+                .e {
+                    background: url(./ok7.png);
+                }
+            }
+            @function --icon(--src: url(./icon.svg)) {
+                result: var(--src);
+            }
+            @function --icon2(--src: url(./icon2.svg)) @import url(./missing8.css) {
+                result: var(--src);
+            }
         }
     "#};
   let (dependencies, warnings) = collect_dependencies(nested_url_input, Mode::Css);
@@ -662,7 +673,92 @@ fn at_import_outside_rule_boundary_is_ignored() {
     UrlRangeKind::Function,
     "url(./ok6.png)",
   );
-  assert_eq!(dependencies.len(), 6);
+  assert_url_dependency(
+    nested_url_input,
+    &dependencies[6],
+    "./ok7.png",
+    UrlRangeKind::Function,
+    "url(./ok7.png)",
+  );
+  assert_url_dependency(
+    nested_url_input,
+    &dependencies[7],
+    "./icon.svg",
+    UrlRangeKind::Function,
+    "url(./icon.svg)",
+  );
+  assert_url_dependency(
+    nested_url_input,
+    &dependencies[8],
+    "./icon2.svg",
+    UrlRangeKind::Function,
+    "url(./icon2.svg)",
+  );
+  assert_eq!(dependencies.len(), 9);
+
+  let function_default_input = indoc! {r#"
+        @media screen {
+            @function --icon(--src: url(./icon.svg)) {
+                result: var(--src);
+            }
+            @media print @charset "utf-8";
+            @media print @keyframes ignored {}
+            .icon {
+                background-image: --icon();
+            }
+        }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(function_default_input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert!(dependencies.iter().any(|dep| matches!(
+    dep,
+    Dependency::Url {
+      request: "./icon.svg",
+      ..
+    }
+  )));
+  assert!(!dependencies.iter().any(|dep| matches!(
+    dep,
+    Dependency::Charset { .. }
+      | Dependency::LocalIdentDecl {
+        kind: LocalIdentKind::Keyframes,
+        ..
+      }
+  )));
+
+  let icss_followed_by_at_rules = indoc! {r#"
+        :import("./vars.module.css") {
+            imported_val: exported_val;
+        }
+        @value alias: imported_val;
+        :export {
+            out: alias;
+        }
+        @import "./after-icss.css";
+    "#};
+  let (dependencies, warnings) = collect_dependencies(icss_followed_by_at_rules, Mode::Local);
+  assert!(warnings.is_empty());
+  assert!(dependencies.iter().any(|dep| matches!(
+    dep,
+    Dependency::ICSSExportValue {
+      prop: "alias",
+      is_at_value: true,
+      ..
+    }
+  )));
+  let import_idx = dependencies
+    .iter()
+    .position(|dep| matches!(dep, Dependency::Import { .. }))
+    .expect("expected @import after :import/:export blocks");
+  assert_import_dependency(
+    icss_followed_by_at_rules,
+    import_dependency(&dependencies, import_idx),
+    "./after-icss.css",
+    None,
+    None,
+    None,
+    r#"@import "./after-icss.css";"#,
+  );
 
   let cdo_cdc_input = indoc! {r#"
         <!--

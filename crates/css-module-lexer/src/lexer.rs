@@ -705,6 +705,9 @@ impl<'s> Lexer<'s> {
           }
           position += 1;
         }
+        C_AT_SIGN if options.stop_at_top_level_left_curly => {
+          break;
+        }
         C_LEFT_CURLY
           if options.stop_at_top_level_left_curly && !value_is_nested(state, &block_item) =>
         {

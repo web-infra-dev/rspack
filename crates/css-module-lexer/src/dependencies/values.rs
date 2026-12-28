@@ -78,15 +78,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(())
   }
 
-  #[inline]
-  fn suppresses_url_dependencies(&self) -> bool {
-    self.suppress_prelude_urls
-      || matches!(
-        self.scan_context,
-        ScanContext::AtRule(_) | ScanContext::ScopePrelude
-      )
-  }
-
   pub(super) fn handle_url(
     &mut self,
     lexer: &mut Lexer<'s>,
@@ -96,7 +87,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     content_end: Pos,
   ) -> Option<()> {
     match self.scope {
-      Scope::InBlock if !self.suppresses_url_dependencies() => {
+      Scope::InBlock if !self.suppress_prelude_urls => {
         let value = lexer.slice(content_start, content_end)?;
         let magic_comments = Self::magic_comments_before(lexer, start);
         self.dependency_context.push_dependency(Dependency::Url {
@@ -119,7 +110,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   ) -> Option<()> {
     match self.scope {
       Scope::InBlock => {
-        if self.suppresses_url_dependencies() {
+        if self.suppress_prelude_urls {
           return Some(());
         }
         if self.balanced.is_empty()
