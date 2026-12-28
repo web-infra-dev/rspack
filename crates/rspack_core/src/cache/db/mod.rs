@@ -12,7 +12,6 @@ const STALE_DIRECTORY: &str = "_stale";
 pub enum OpenResult {
   Opened(Database),
   Recovered(Database, Error),
-  MissingLockFile,
 }
 
 pub enum DatabaseWrite {

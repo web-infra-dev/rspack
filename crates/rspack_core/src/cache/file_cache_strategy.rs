@@ -158,10 +158,6 @@ impl FileCacheStrategy {
         ));
         database
       }
-      Ok(OpenResult::MissingLockFile) => {
-        handle.session_unavailable(None);
-        return;
-      }
       Err(error) => {
         handle.session_unavailable(Some(&error));
         return;

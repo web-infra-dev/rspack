@@ -183,8 +183,8 @@ impl StoreKey for CacheKey {
 pub struct TurboDatabase {
   inner: Option<Inner>,
   base_path: Utf8PathBuf,
-  readonly: bool,
-  lock: FileLock,
+  path: Utf8PathBuf,
+  lock: Option<FileLock>,
 }
 
 // The pinned nightly emits duplicate drop symbols when creating a reflection
@@ -200,7 +200,7 @@ impl rspack_allocative::Allocative for TurboDatabase {
       |visitor| visitor.visit_opaque(&self.inner),
     );
     visitor.visit_field(rspack_allocative::ident_key!(base_path), &self.base_path);
-    visitor.visit_field(rspack_allocative::ident_key!(readonly), &self.readonly);
+    visitor.visit_field(rspack_allocative::ident_key!(path), &self.path);
     visitor.visit_field(rspack_allocative::ident_key!(lock), &self.lock);
     visitor.exit();
   }
@@ -211,28 +211,30 @@ impl fmt::Debug for TurboDatabase {
     formatter
       .debug_struct("TurboDatabase")
       .field("base_path", &self.base_path)
-      .field("readonly", &self.readonly)
+      .field("path", &self.path)
       .field("lock", &self.lock)
       .finish_non_exhaustive()
   }
 }
 
 impl TurboDatabase {
-  pub fn open(base_path: Utf8PathBuf, path: Utf8PathBuf, readonly: bool) -> Result<OpenResult> {
+  pub fn open(base_path: Utf8PathBuf, mut path: Utf8PathBuf, readonly: bool) -> Result<OpenResult> {
     // Lock errors must never trigger recovery of another session's database.
-    let Some(lock) = FileLock::try_acquire(path, readonly)? else {
-      return Ok(OpenResult::MissingLockFile);
+    let lock = if readonly {
+      None
+    } else {
+      Some(FileLock::try_acquire(&mut path)?)
     };
     let mut database = Self {
       inner: None,
       base_path,
-      readonly,
+      path,
       lock,
     };
     let Err(open_error) = database.open_inner() else {
       return Ok(OpenResult::Opened(database));
     };
-    if readonly {
+    if database.is_readonly() {
       return Err(open_error);
     }
     match database.reset() {
@@ -243,10 +245,14 @@ impl TurboDatabase {
     }
   }
 
+  fn is_readonly(&self) -> bool {
+    self.lock.is_none()
+  }
+
   fn open_inner(&mut self) -> Result<()> {
     let config = database_config();
-    let path = self.lock.database_path();
-    let inner = if self.readonly {
+    let path = self.path.as_path();
+    let inner = if self.is_readonly() {
       Inner::open_read_only_with_config(path.into(), config)
     } else {
       Inner::open_with_config(path.into(), config)
@@ -271,7 +277,7 @@ impl TurboDatabase {
 
   pub fn cache_keys(&self) -> Result<CacheKeys<'_>> {
     let metas = self.inner.as_ref().expect("database is open").meta_info()?;
-    Ok(CacheKeys::new(self.lock.database_path(), metas))
+    Ok(CacheKeys::new(&self.path, metas))
   }
 
   pub fn write_batch(&self, entries: WriteBatch<'_>) -> Result<usize> {
@@ -306,7 +312,7 @@ impl TurboDatabase {
     let Some(inner) = &self.inner else {
       return Ok(false);
     };
-    if self.readonly || inner.is_empty() {
+    if self.is_readonly() || inner.is_empty() {
       return Ok(false);
     }
     Ok(inner.compact(&compact_config(mode))?.is_some())
@@ -320,16 +326,12 @@ impl TurboDatabase {
   }
 
   pub fn reset(&mut self) -> Result<()> {
-    if self.inner.is_some() {
-      self.shutdown();
-      if self.readonly {
-        return Ok(());
-      }
-    } else if self.readonly {
-      error_bail!("cannot reset cache database in readonly mode");
+    self.shutdown();
+    if self.is_readonly() {
+      return Ok(());
     }
 
-    let path = self.lock.database_path();
+    let path = self.path.as_path();
     if !path.is_dir() {
       error_bail!("cache path {path} is not a directory");
     }
