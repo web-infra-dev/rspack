@@ -613,16 +613,20 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
           }
         };
         if let Some(value) = value {
-          let mut value = value.to_owned();
-          match symbol.kind {
-            CssIcssSymbolKind::LocalGridStart => value.push_str("-start"),
-            CssIcssSymbolKind::LocalGridEnd => value.push_str("-end"),
-            _ => {}
-          }
           let range = symbol
             .range()
             .expect("CSS symbol should have a source range");
-          self.css_output.replace(range.start, range.end, value, None);
+          let suffix = match symbol.kind {
+            CssIcssSymbolKind::LocalGridStart => "-start",
+            CssIcssSymbolKind::LocalGridEnd => "-end",
+            _ => {
+              self.css_output.replace_str(range.start, range.end, value);
+              continue;
+            }
+          };
+          self
+            .css_output
+            .replace(range.start, range.end, concat_string!(value, suffix), None);
         }
       } else if dependency.dependency_type() != &DependencyType::CssIcssExport
         && let Some(dependency) = dependency.as_dependency_code_generation()
