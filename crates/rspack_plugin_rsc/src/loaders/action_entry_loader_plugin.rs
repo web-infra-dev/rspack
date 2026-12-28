@@ -48,9 +48,8 @@ pub(crate) async fn resolve_loader(
   _data: &mut ModuleFactoryCreateData,
 ) -> Result<Option<BoxLoader>> {
   let loader_request = &l.loader;
-  if loader_request.starts_with(ACTION_ENTRY_LOADER_REQUEST) {
-    let loader = Arc::new(ActionEntryLoader::new(loader_request));
-    return Ok(Some(loader));
+  if !loader_request.starts_with(ACTION_ENTRY_LOADER_REQUEST) {
+    return Ok(None);
   }
-  Ok(None)
+  Ok(Some(Arc::new(ActionEntryLoader::new(loader_request))))
 }

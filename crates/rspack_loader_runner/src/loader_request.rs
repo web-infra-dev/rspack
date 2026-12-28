@@ -4,8 +4,7 @@ use rspack_intern::Atom;
 use rspack_paths::InternedPath;
 use rspack_util::identifier::split_at_query_mark;
 
-/// A resolved loader's identity. Clones share the interned path, name and query.
-/// The query includes its leading `?` or `??` and preserves the spelling passed to JS.
+/// A resolved loader request, with the original `?` or `??` prefix on the query.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LoaderRequest {
   File {
@@ -19,7 +18,6 @@ pub enum LoaderRequest {
 }
 
 impl LoaderRequest {
-  /// Split a builtin request once when constructing the loader.
   pub fn builtin(request: &str) -> Self {
     let (name, query) = split_at_query_mark(request);
     Self::Builtin {
@@ -41,23 +39,13 @@ impl LoaderRequest {
     }
   }
 
-  pub fn formatted_len(&self) -> usize {
+  /// Length of the full request in bytes, including the query.
+  pub fn len(&self) -> usize {
     self.specifier().len() + self.query().map_or(0, str::len)
   }
 
-  pub fn write_to(&self, out: &mut String) {
-    out.push_str(self.specifier());
-    if let Some(query) = self.query() {
-      out.push_str(query);
-    }
-  }
-}
-
-impl From<&LoaderRequest> for String {
-  fn from(request: &LoaderRequest) -> Self {
-    let mut output = String::with_capacity(request.formatted_len());
-    request.write_to(&mut output);
-    output
+  pub fn is_empty(&self) -> bool {
+    self.len() == 0
   }
 }
 

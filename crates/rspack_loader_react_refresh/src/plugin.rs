@@ -7,7 +7,7 @@ use rspack_core::{
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 
-use crate::REACT_REFRESH_LOADER_REQUEST;
+use crate::{REACT_REFRESH_LOADER_REQUEST, ReactRefreshLoader};
 
 #[plugin]
 #[derive(Debug)]
@@ -48,12 +48,8 @@ pub(crate) async fn resolve_loader(
   _data: &mut ModuleFactoryCreateData,
 ) -> Result<Option<BoxLoader>> {
   let loader_request = &l.loader;
-
-  if loader_request.starts_with(REACT_REFRESH_LOADER_REQUEST) {
-    return Ok(Some(Arc::new(crate::ReactRefreshLoader::new(
-      loader_request,
-    ))));
+  if !loader_request.starts_with(REACT_REFRESH_LOADER_REQUEST) {
+    return Ok(None);
   }
-
-  Ok(None)
+  Ok(Some(Arc::new(ReactRefreshLoader::new(loader_request))))
 }

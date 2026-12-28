@@ -1,5 +1,6 @@
 use std::{
   borrow::Cow,
+  fmt::Write,
   sync::{Arc, LazyLock, UniqueArc},
 };
 
@@ -395,10 +396,11 @@ module.exports = "data:,";
       );
     }
 
+    let resource = resource_data.resource();
     let user_request = stringify_resolved_loaders_and_resource(
+      match_resource_data.as_ref().map(ResourceData::resource),
       &resolved_inline_loaders,
-      resource_data.resource(),
-      match_resource_data.as_ref(),
+      resource,
     );
 
     let resolved_loaders: Vec<ResolvedLoader> = {
@@ -516,8 +518,7 @@ module.exports = "data:,";
       all_loaders
     };
 
-    let request =
-      stringify_resolved_loaders_and_resource(&resolved_loaders, resource_data.resource(), None);
+    let request = stringify_resolved_loaders_and_resource(None, &resolved_loaders, resource);
     let has_metadata = resolved_loaders
       .iter()
       .any(|resolved| resolved.metadata.is_some());
@@ -707,28 +708,26 @@ struct ResolvedLoader {
 }
 
 fn stringify_resolved_loaders_and_resource(
+  match_resource: Option<&str>,
   loaders: &[ResolvedLoader],
   resource: &str,
-  match_resource: Option<&ResourceData>,
 ) -> String {
   if loaders.is_empty() && match_resource.is_none() {
     return resource.to_owned();
   }
-  let prefix = match_resource.map(ResourceData::resource);
-  let size = prefix.map_or(0, |s| s.len() + "!=!".len())
+  let size = match_resource.map_or(0, |s| s.len() + "!=!".len())
     + loaders
       .iter()
-      .map(|l| l.loader.request().formatted_len() + 1)
+      .map(|resolved| resolved.loader.request().len() + 1)
       .sum::<usize>()
     + resource.len();
   let mut request = String::with_capacity(size);
-  if let Some(prefix) = prefix {
-    request.push_str(prefix);
+  if let Some(match_resource) = match_resource {
+    request.push_str(match_resource);
     request.push_str("!=!");
   }
-  for loader in loaders {
-    loader.loader.request().write_to(&mut request);
-    request.push('!');
+  for resolved in loaders {
+    write!(request, "{}!", resolved.loader.request()).expect("infallible write to String");
   }
   request.push_str(resource);
   request

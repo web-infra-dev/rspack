@@ -95,8 +95,7 @@ impl<C: Send> LoaderItem<C> {
     Utf8Path::new(self.request().specifier())
   }
 
-  /// Loader options may contain a literal '#'. Only unescape the encoded
-  /// delimiter here, keeping the original request intact for JavaScript.
+  /// Decode escaped `#` without changing the request passed to JavaScript.
   #[inline]
   pub fn query(&self) -> Option<Cow<'_, str>> {
     self
@@ -264,11 +263,12 @@ impl<Context: Send> Default for LoaderItemList<'_, Context> {
 
 pub trait DisplayWithSuffix: Display {
   fn display_with_suffix(&self, suffix: &str) -> String {
-    let s = self.to_string();
-    if s.is_empty() {
-      return suffix.to_string();
+    let mut request = self.to_string();
+    if !request.is_empty() {
+      request.push('!');
     }
-    s + "!" + suffix
+    request.push_str(suffix);
+    request
   }
 }
 
@@ -276,12 +276,11 @@ impl<Context: Send> DisplayWithSuffix for LoaderItemList<'_, Context> {}
 impl<Context: Send> DisplayWithSuffix for LoaderItem<Context> {}
 impl<Context: Send> Display for LoaderItemList<'_, Context> {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    if let Some((first, rest)) = self.0.split_first() {
-      first.fmt(f)?;
-      for loader in rest {
+    for (index, loader) in self.0.iter().enumerate() {
+      if index != 0 {
         f.write_str("!")?;
-        loader.fmt(f)?;
       }
+      loader.fmt(f)?;
     }
     Ok(())
   }
@@ -292,7 +291,6 @@ pub trait Loader<Context = ()>: Send + Sync
 where
   Context: Send,
 {
-  /// The resolved request that identifies this loader, including its query.
   fn request(&self) -> &LoaderRequest;
 
   async fn run(&self, loader_context: &mut LoaderContext<Context>) -> Result<()> {

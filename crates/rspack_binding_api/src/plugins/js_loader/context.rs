@@ -55,7 +55,7 @@ fn into_js_code_filter(value: &CodeFilter) -> Either<String, rspack_regex::Rspac
 impl From<&rspack_loader_runner::LoaderItem<RunnerContext>> for JsLoaderDescriptor {
   fn from(value: &rspack_loader_runner::LoaderItem<RunnerContext>) -> Self {
     Self {
-      loader: value.request().into(),
+      loader: value.request().to_string(),
       r#type: value.r#type().to_string(),
       cache: value.cache(),
       code_filter: value
@@ -83,7 +83,7 @@ where
 {
   fn from(loader: &Arc<dyn rspack_core::Loader<C>>) -> Self {
     Self {
-      loader: loader.request().into(),
+      loader: loader.request().to_string(),
       r#type: String::default(),
       cache: false,
       code_filter: None,
