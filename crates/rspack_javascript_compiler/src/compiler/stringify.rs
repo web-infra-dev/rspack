@@ -160,7 +160,7 @@ impl JavaScriptCompiler {
       let mut previous_unnamed = None;
       let mut names = FxIndexSet::default();
       let mut mappings = Vec::with_capacity(src_map_buf.len());
-      mappings.extend(src_map_buf.into_iter().filter_map(|(pos, dst)| {
+      let mapped = src_map_buf.into_iter().filter_map(|(pos, dst)| {
         if pos.is_reserved_for_comments() || (pos.is_dummy() && dst.line == 0 && dst.col == 0) {
           return None;
         }
@@ -189,7 +189,8 @@ impl JavaScriptCompiler {
             name_index: name.map(|name| names.insert_full(name).0 as u32),
           }),
         })
-      }));
+      });
+      mapped.for_each(|mapping| mappings.push(mapping));
       Some(map.compose(
         mappings.into_iter(),
         names.into_iter().map(BytesStr::from_str_slice),
