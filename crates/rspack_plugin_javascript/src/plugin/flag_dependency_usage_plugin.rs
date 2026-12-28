@@ -605,6 +605,13 @@ fn merge_referenced_exports(
   }
 
   if let ProcessModuleReferencedExports::ExtendRef(items) = old {
+    if let ([current], [next]) = (items.as_mut_slice(), referenced_exports.as_slice())
+      && current.name == next.name
+    {
+      current.flags.merge(next.flags);
+      return;
+    }
+
     *old = ProcessModuleReferencedExports::Map(
       std::mem::take(items)
         .into_iter()
