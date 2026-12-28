@@ -264,10 +264,13 @@ impl ESMImportSpecifierDependency {
       // A namespace write must retain the property used by the generated access.
       let namespace_write = self.namespace_object_as_context && !self.call;
       vec![
-        ReferencedExport::from(v)
-          .with_can_mangle(!namespace_write)
-          .with_can_inline(!self.phase.is_defer() && !namespace_write)
-          .with_ns_access(self.ns_access),
+        match v {
+          [name] => ReferencedExport::from(name),
+          _ => ReferencedExport::from(v),
+        }
+        .with_can_mangle(!namespace_write)
+        .with_can_inline(!self.phase.is_defer() && !namespace_write)
+        .with_ns_access(self.ns_access),
       ]
     } else {
       create_exports_object_referenced()
