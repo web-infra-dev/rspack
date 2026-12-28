@@ -1342,9 +1342,8 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
 
       if delayed {
         self.process_delayed_queue(compilation);
-      } else {
-        self.process_queue(compilation);
       }
+      self.process_queue(compilation, 0);
 
       if !self.chunk_groups_for_combining.is_empty() {
         self.process_chunk_groups_for_combining(compilation);
@@ -1556,9 +1555,12 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     ctx.1 += 1;
   }
 
-  pub(crate) fn process_queue(&mut self, compilation: &mut Compilation) {
+  // Finish the selected roots and anything they enqueue, leaving earlier
+  // stack entries for the next batch.
+  fn process_queue(&mut self, compilation: &mut Compilation, stop: usize) {
     tracing::trace!("process_queue");
-    while let Some(action) = self.queue.pop() {
+    while self.queue.len() > stop {
+      let action = self.queue.pop().expect("queue is nonempty");
       self.stat_processed_queue_items += 1;
 
       match action {
@@ -2359,23 +2361,14 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .entry(BlockRuntime(runtime.clone()))
       .or_default();
 
-    if let Some(modules) = runtime_map.get(&module) {
-      return modules.clone();
-    }
-
-    extract_block_modules(
-      module.get_root_block(),
+    get_or_extract_block_modules(
+      module,
       &runtime,
       compilation,
       &self.prepared_blocks_map,
       &self.prepared_connection_map,
       runtime_map,
-    );
-
-    runtime_map
-      .get(&module)
-      .expect("should have block modules")
-      .clone()
+    )
   }
 
   fn process_connect_queue(&mut self, compilation: &mut Compilation) {
@@ -3020,7 +3013,8 @@ pub(crate) struct EnterModule {
   chunk: ChunkUkey,
 }
 
-#[derive(Debug, Hash, PartialEq, Eq)]
+/// The parallel DFS copies the root IDs onto its stack and keeps them for ordered replay.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub(crate) struct ProcessBlock {
   pub(crate) module: ModuleIdentifier,
   pub(crate) block: DependenciesBlockIdentifier,
@@ -3077,23 +3071,24 @@ pub(crate) struct LeaveModule {
   chunk_group_info: CgiUkey,
 }
 
-fn extract_block_modules(
-  module: ModuleIdentifier,
+fn get_or_extract_block_modules(
+  requested: DependenciesBlockIdentifier,
   runtime: &RuntimeSpec,
   compilation: &Compilation,
   prepared_blocks_map: &DependenciesBlockIdentifierMap<Vec<AsyncDependenciesBlockRef>>,
   prepared_connection_map: &IdentifierMap<PreparedBlockConnectionMap>,
   map: &mut BlockConnectionMap,
-) {
+) -> Arc<BlockModules> {
+  if let Some(modules) = map.get(&requested) {
+    return modules.clone();
+  }
+
+  let module = requested.get_root_block();
   let block = module.into();
   let blocks = prepared_blocks_map
     .get(&block)
     .map_or_default(Vec::as_slice);
   let connection_map = prepared_connection_map.get(&module);
-
-  if blocks.is_empty() && connection_map.is_none() {
-    return;
-  }
 
   let resolve_connection = |connection: &PreparedBlockConnection| {
     let active_state = get_active_state_of_connections(
@@ -3152,7 +3147,7 @@ fn extract_block_modules(
     if let Some(block) = async_block {
       map.insert(block, Arc::new(async_modules));
     }
-    return;
+    return map[&requested].clone();
   }
 
   let mut module_map: DependenciesBlockIdentifierMap<BlockModules> =
@@ -3178,4 +3173,5 @@ fn extract_block_modules(
   for (block, modules) in module_map {
     map.insert(block, Arc::new(modules));
   }
+  map[&requested].clone()
 }

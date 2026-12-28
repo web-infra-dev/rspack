@@ -4,15 +4,15 @@
 
 use std::sync::Arc;
 
+use arrayvec::ArrayVec;
 use parking_lot::Mutex;
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
-use rustc_hash::FxHashSet;
-use smallvec::SmallVec;
 
 use super::{
   BlockConnectionMap, BlockModules, BlockRuntime, ChunkGroupInfo, CodeSplitter,
-  DependenciesBlockIdentifier, LeaveModule, ProcessBlock, QueueAction, extract_block_modules,
+  DependenciesBlockIdentifier, LeaveModule, ProcessBlock, QueueAction,
+  get_or_extract_block_modules,
 };
 use crate::{AsyncDependenciesBlockId, ChunkGraph, ChunkUkey, Compilation, ModuleIdentifier};
 
@@ -41,25 +41,20 @@ impl BatchModules<'_> {
     if let Some(modules) = self.cached.and_then(|cache| cache.get(&block)) {
       return modules.clone();
     }
-    let root = block.get_root_block();
-    let mut shard = self.missing[root.precomputed_hash() as usize % self.missing.len()].lock();
-    if let Some(modules) = shard.get(&block) {
-      return modules.clone();
-    }
-    extract_block_modules(
-      root,
+    let hash = block.get_root_block().precomputed_hash() as usize;
+    get_or_extract_block_modules(
+      block,
       &self.runtime.0,
       compilation,
       &splitter.prepared_blocks_map,
       &splitter.prepared_connection_map,
-      &mut shard,
-    );
-    shard[&block].clone()
+      &mut self.missing[hash % self.missing.len()].lock(),
+    )
   }
 }
 
 struct Traversal {
-  chunk: ChunkUkey,
+  root: ProcessBlock,
   info: ChunkGroupInfo,
   modules: IdentifierSet,
   pre_indices: IdentifierMap<u32>,
@@ -74,13 +69,12 @@ struct Traversal {
 impl Traversal {
   fn walk(
     &mut self,
-    root: ProcessBlock,
     splitter: &CodeSplitter,
     compilation: &Compilation,
     cache: &BatchModules,
     stack: &mut Vec<QueueAction>,
   ) {
-    stack.push(QueueAction::ProcessBlock(root));
+    stack.push(QueueAction::ProcessBlock(self.root));
     while let Some(action) = stack.pop() {
       self.processed += 1;
       let item = match action {
@@ -150,7 +144,8 @@ impl CodeSplitter {
         .min_available_modules
         .contains(self.ordinal_by_module[id] as usize)
     };
-    let mut seen = SmallVec::<[ModuleIdentifier; PROBE_LIMIT]>::new();
+    // Every push consumes at least one of the bounded probe steps.
+    let mut seen = ArrayVec::<_, PROBE_LIMIT>::new();
     for (module, state, _) in modules {
       if !state.is_false() && !available(module) {
         seen.push(*module);
@@ -182,12 +177,12 @@ impl CodeSplitter {
 
   // Only take a contiguous run of first visits. A repeated group (including
   // non-adjacent named imports) must observe all earlier visits in queue order.
-  fn plan_batch(&self, pending: &[QueueAction], compilation: &Compilation) -> (usize, bool) {
+  fn plan_batch(&self, compilation: &Compilation) -> (usize, bool) {
     let artifact = &compilation.build_chunk_graph_artifact;
-    let mut chunks = FxHashSet::default();
+    let mut chunks = ArrayVec::<ChunkUkey, MAX_BATCH>::new();
     let mut batch = None;
     let mut substantial = 0;
-    for action in pending.iter().rev().take(MAX_BATCH) {
+    for action in self.queue.iter().rev().take(MAX_BATCH) {
       let QueueAction::ProcessBlock(item) = action else {
         break;
       };
@@ -218,10 +213,11 @@ impl CodeSplitter {
           != 0
         || !group.module_pre_order_indices.is_empty()
         || !group.module_post_order_indices.is_empty()
-        || !chunks.insert(item.chunk)
+        || chunks.contains(&item.chunk)
       {
         break;
       }
+      chunks.push(item.chunk);
       if substantial < MIN_BATCH
         && cached
           .and_then(|cache| cache.get(&item.block))
@@ -235,21 +231,17 @@ impl CodeSplitter {
 
   pub(super) fn process_delayed_queue(&mut self, compilation: &mut Compilation) {
     if self.queue.len() < MIN_BATCH || rayon::current_num_threads() == 1 {
-      return self.process_queue(compilation);
+      return;
     }
-    let mut pending = std::mem::take(&mut self.queue);
-    while pending.len() >= MIN_BATCH {
-      let (len, parallel) = self.plan_batch(&pending, compilation);
+    while self.queue.len() >= MIN_BATCH {
+      let (len, parallel) = self.plan_batch(compilation);
+      let stop = self.queue.len() - len.max(1);
       if !parallel {
-        // Drain each root's full DFS before looking past a scheduling barrier.
-        self
-          .queue
-          .extend(pending.drain(pending.len() - len.max(1)..));
-        self.process_queue(compilation);
+        self.process_queue(compilation, stop);
         continue;
       }
       let mut jobs = Vec::with_capacity(len);
-      for action in pending.drain(pending.len() - len..).rev() {
+      for action in self.queue.drain(stop..).rev() {
         let QueueAction::ProcessBlock(root) = action else {
           unreachable!()
         };
@@ -261,8 +253,8 @@ impl CodeSplitter {
           .build_chunk_graph_artifact
           .chunk_group_by_ukey
           .expect_get_mut(&info.chunk_group);
-        let traversal = Traversal {
-          chunk: root.chunk,
+        jobs.push(Traversal {
+          root,
           info,
           modules: Default::default(),
           pre_indices: std::mem::take(&mut group.module_pre_order_indices),
@@ -272,11 +264,10 @@ impl CodeSplitter {
           blocks: Vec::new(),
           processed: 0,
           processed_blocks: 0,
-        };
-        jobs.push((root, traversal));
+        });
       }
 
-      let runtime = BlockRuntime(jobs[0].1.info.runtime.clone());
+      let runtime = BlockRuntime(jobs[0].info.runtime.clone());
       let cache = BatchModules {
         cached: self.block_modules_runtime_map.get(&runtime),
         runtime,
@@ -284,24 +275,19 @@ impl CodeSplitter {
       };
       // Nothing can propagate runtime or availability, create a group or
       // change chunk membership until every independent walk has joined.
-      let results = jobs
-        .into_par_iter()
-        .map_init(Vec::new, |stack, (root, mut traversal)| {
-          traversal.walk(root, self, compilation, &cache, stack);
-          traversal
-        })
-        .collect::<Vec<_>>();
+      jobs.par_iter_mut().for_each_init(Vec::new, |stack, job| {
+        job.walk(self, compilation, &cache, stack);
+      });
 
-      let missing = cache.missing;
-      let runtime_map = self
-        .block_modules_runtime_map
-        .entry(cache.runtime)
-        .or_default();
-      runtime_map.extend(missing.into_iter().flat_map(Mutex::into_inner));
-      self.commit_batch(results, compilation);
+      let BatchModules {
+        runtime, missing, ..
+      } = cache;
+      let runtime_map = self.block_modules_runtime_map.entry(runtime).or_default();
+      for shard in missing {
+        runtime_map.extend(shard.into_inner());
+      }
+      self.commit_batch(jobs, compilation);
     }
-    self.queue = pending;
-    self.process_queue(compilation);
   }
 
   fn commit_membership(&self, results: &mut [Traversal], graph: &mut ChunkGraph) {
@@ -317,7 +303,7 @@ impl CodeSplitter {
           owners[self.ordinal_by_module[module] as usize] |= 1 << index;
         }
       }
-      let chunks: Vec<_> = results.iter().map(|r| r.chunk).collect();
+      let chunks: Vec<_> = results.iter().map(|r| r.root.chunk).collect();
       let mask = |id: &ModuleIdentifier| owners[self.ordinal_by_module[id] as usize];
       rayon::join(
         || {
@@ -349,13 +335,13 @@ impl CodeSplitter {
           graph
             .expect_chunk_graph_module_mut(module)
             .chunks
-            .insert(result.chunk);
+            .insert(result.root.chunk);
         }
       }
     }
     for result in results {
       graph
-        .expect_chunk_graph_chunk_mut(result.chunk)
+        .expect_chunk_graph_chunk_mut(result.root.chunk)
         .set_initial_modules(std::mem::take(&mut result.modules));
     }
   }
@@ -365,8 +351,7 @@ impl CodeSplitter {
       &mut results,
       &mut compilation.build_chunk_graph_artifact.chunk_graph,
     );
-    // Indexed parallel collection preserves root order. Global DFS indices
-    // belong to the first root to enter/leave a module, even for shared modules.
+    // Replay in queue order, regardless of the order in which workers finished.
     let mut events = Vec::new();
     for result in results {
       let id = result.info.ukey;
@@ -397,7 +382,7 @@ impl CodeSplitter {
         );
       }
       if !result.blocks.is_empty() {
-        events.push((id, result.chunk, result.blocks));
+        events.push((id, result.root.chunk, result.blocks));
       }
     }
 
