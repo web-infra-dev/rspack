@@ -383,7 +383,7 @@ impl ResolverInner {
       path,
       query: ctx.query.take(),
       fragment: ctx.fragment.take(),
-      package_json,
+      package_json: package_json.cloned(),
     })
   }
 
@@ -704,7 +704,7 @@ impl ResolverInner {
     // 3. If the SCOPE/package.json "imports" is null or undefined, return.
     // 4. let MATCH = PACKAGE_IMPORTS_RESOLVE(X, pathToFileURL(SCOPE), ["node", "require"]) defined in the ESM resolver.
     if let Some(path) = self
-      .package_imports_resolve(specifier, &package_json, ctx)
+      .package_imports_resolve(specifier, package_json, ctx)
       .await?
     {
       // 5. RESOLVE_ESM_MATCH(MATCH).
@@ -908,7 +908,7 @@ impl ResolverInner {
         .await?
       {
         if let Some(path) = self
-          .load_browser_field(cached_path, None, &package_json, ctx)
+          .load_browser_field(cached_path, None, package_json, ctx)
           .await?
         {
           return Ok(Some(path));
@@ -1396,7 +1396,7 @@ impl ResolverInner {
       }
     }
     self
-      .load_browser_field(cached_path, Some(specifier), &package_json, ctx)
+      .load_browser_field(cached_path, Some(specifier), package_json, ctx)
       .await
   }
 
