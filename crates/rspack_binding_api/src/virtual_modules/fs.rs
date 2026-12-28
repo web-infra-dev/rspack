@@ -23,6 +23,40 @@ impl VirtualFileSystem {
       virtual_file_store,
     }
   }
+
+  // Share the locked lookup between synchronous and asynchronous reads.
+  // Return owned values so no lock is held during a real file system call.
+  #[inline(never)]
+  fn virtual_content(&self, path: &Utf8Path) -> Option<Vec<u8>> {
+    self
+      .virtual_file_store
+      .read()
+      .ok()?
+      .get_file_content(path)
+      .cloned()
+  }
+
+  #[inline(never)]
+  fn virtual_metadata(&self, path: &Utf8Path) -> Option<FileMetadata> {
+    self.virtual_file_store.read().ok()?.get_file_metadata(path)
+  }
+
+  #[inline(never)]
+  fn virtual_entries(&self, dir: &Utf8Path) -> Option<Vec<String>> {
+    self.virtual_file_store.read().ok()?.read_dir(dir)
+  }
+}
+
+fn merge_entries(
+  real: Result<Vec<String>>,
+  virtual_entries: Option<Vec<String>>,
+) -> Result<Vec<String>> {
+  let Some(mut entries) = virtual_entries else {
+    return real;
+  };
+  let mut list = real.unwrap_or_default();
+  list.append(&mut entries);
+  Ok(list)
 }
 
 impl Debug for VirtualFileSystem {
@@ -37,20 +71,16 @@ impl Debug for VirtualFileSystem {
 #[async_trait::async_trait]
 impl ReadableFileSystem for VirtualFileSystem {
   async fn read(&self, path: &Utf8Path) -> Result<Vec<u8>> {
-    if let Ok(store) = self.virtual_file_store.read()
-      && let Some(content) = store.get_file_content(path)
-    {
-      return Ok(content.clone());
+    if let Some(content) = self.virtual_content(path) {
+      return Ok(content);
     }
 
     self.real_fs.read(path).await
   }
 
   fn read_sync(&self, path: &Utf8Path) -> Result<Vec<u8>> {
-    if let Ok(store) = self.virtual_file_store.read()
-      && let Some(content) = store.get_file_content(path)
-    {
-      return Ok(content.clone());
+    if let Some(content) = self.virtual_content(path) {
+      return Ok(content);
     }
 
     self.real_fs.read_sync(path)
@@ -65,9 +95,7 @@ impl ReadableFileSystem for VirtualFileSystem {
   }
 
   async fn metadata(&self, path: &Utf8Path) -> Result<FileMetadata> {
-    if let Ok(store) = self.virtual_file_store.read()
-      && let Some(metadata) = store.get_file_metadata(path)
-    {
+    if let Some(metadata) = self.virtual_metadata(path) {
       return Ok(metadata);
     }
 
@@ -75,9 +103,7 @@ impl ReadableFileSystem for VirtualFileSystem {
   }
 
   fn metadata_sync(&self, path: &Utf8Path) -> Result<FileMetadata> {
-    if let Ok(store) = self.virtual_file_store.read()
-      && let Some(metadata) = store.get_file_metadata(path)
-    {
+    if let Some(metadata) = self.virtual_metadata(path) {
       return Ok(metadata);
     }
 
@@ -85,9 +111,7 @@ impl ReadableFileSystem for VirtualFileSystem {
   }
 
   async fn symlink_metadata(&self, path: &Utf8Path) -> Result<FileMetadata> {
-    if let Ok(store) = self.virtual_file_store.read()
-      && let Some(metadata) = store.get_file_metadata(path)
-    {
+    if let Some(metadata) = self.virtual_metadata(path) {
       return Ok(metadata);
     }
 
@@ -118,33 +142,13 @@ impl ReadableFileSystem for VirtualFileSystem {
   }
 
   async fn read_dir(&self, dir: &Utf8Path) -> Result<Vec<String>> {
-    if let Some(mut vlist) = self
-      .virtual_file_store
-      .read()
-      .ok()
-      .and_then(|store| store.read_dir(dir))
-    {
-      let mut list = self.real_fs.read_dir(dir).await.unwrap_or_default();
-      list.append(&mut vlist);
-      Ok(list)
-    } else {
-      self.real_fs.read_dir(dir).await
-    }
+    let entries = self.virtual_entries(dir);
+    merge_entries(self.real_fs.read_dir(dir).await, entries)
   }
 
   fn read_dir_sync(&self, dir: &Utf8Path) -> Result<Vec<String>> {
-    if let Some(mut vlist) = self
-      .virtual_file_store
-      .read()
-      .ok()
-      .and_then(|store| store.read_dir(dir))
-    {
-      let mut list = self.real_fs.read_dir_sync(dir).unwrap_or_default();
-      list.append(&mut vlist);
-      Ok(list)
-    } else {
-      self.real_fs.read_dir_sync(dir)
-    }
+    let entries = self.virtual_entries(dir);
+    merge_entries(self.real_fs.read_dir_sync(dir), entries)
   }
 
   async fn permissions(&self, path: &Utf8Path) -> Result<Option<FilePermissions>> {

@@ -1,11 +1,15 @@
 use std::borrow::Cow;
 
 use async_trait::async_trait;
-use napi::{Either, bindgen_prelude::Either3};
+use napi::{
+  Either,
+  bindgen_prelude::{Buffer, Either3, FromNapiValue, Promise},
+};
 use rspack_fs::{
   Error, FileMetadata, FilePermissions, ReadableFileSystem, Result, RspackResultToFsResultExt,
   WritableFileSystem,
 };
+use rspack_napi::threadsafe_function::ThreadsafeFunction;
 use rspack_paths::{Utf8Path, Utf8PathBuf};
 use tracing::instrument;
 
@@ -19,9 +23,40 @@ impl std::fmt::Debug for NodeFileSystem {
   }
 }
 
+// Share the JS call and its missing-value check for operations returning the
+// same type. Input and output file systems have distinct error messages.
+#[inline(never)]
+async fn call_required<T: 'static>(
+  method: &ThreadsafeFunction<String, Promise<Either<T, ()>>>,
+  path: &Utf8Path,
+  missing: &'static str,
+) -> Result<T>
+where
+  Either<T, ()>: FromNapiValue,
+{
+  match method
+    .call_with_promise(path.as_str().to_string())
+    .await
+    .to_fs_result()?
+  {
+    Either::A(value) => Ok(value),
+    Either::B(()) => Err(Error::new(std::io::ErrorKind::Other, missing)),
+  }
+}
+
 impl NodeFileSystem {
   pub fn new(tsfs: ThreadsafeNodeFS) -> Self {
     Self(tsfs)
+  }
+
+  #[inline(never)]
+  async fn read_file_data(&self, path: &Utf8Path) -> Result<Either3<Buffer, String, ()>> {
+    self
+      .0
+      .read_file
+      .call_with_promise(path.as_str().to_string())
+      .await
+      .to_fs_result()
   }
 
   async fn write_file(&self, file: &Utf8Path, data: Vec<u8>) -> Result<()> {
@@ -79,33 +114,17 @@ impl WritableFileSystem for NodeFileSystem {
 
   // TODO: support read_dir options
   async fn read_dir(&self, dir: &Utf8Path) -> Result<Vec<String>> {
-    let dir = dir.as_str().to_string();
-    let res = self
-      .0
-      .read_dir
-      .call_with_promise(dir)
-      .await
-      .to_fs_result()?;
-    match res {
-      Either::A(files) => Ok(files),
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "output file system call read dir failed:",
-      )),
-    }
+    call_required(
+      &self.0.read_dir,
+      dir,
+      "output file system call read dir failed:",
+    )
+    .await
   }
 
   // TODO: support read_file options
   async fn read_file(&self, file: &Utf8Path) -> Result<Vec<u8>> {
-    let file = file.as_str().to_string();
-    let res = self
-      .0
-      .read_file
-      .call_with_promise(file)
-      .await
-      .to_fs_result()?;
-
-    match res {
+    match self.read_file_data(file).await? {
       Either3::A(data) => Ok(data.to_vec()),
       Either3::B(str) => Ok(str.into_bytes()),
       Either3::C(_) => Err(Error::new(
@@ -116,15 +135,9 @@ impl WritableFileSystem for NodeFileSystem {
   }
 
   async fn stat(&self, file: &Utf8Path) -> Result<FileMetadata> {
-    let file = file.as_str().to_string();
-    let res = self.0.stat.call_with_promise(file).await.to_fs_result()?;
-    match res {
-      Either::A(stat) => Ok(FileMetadata::from(stat)),
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "output file system call stat failed:",
-      )),
-    }
+    call_required(&self.0.stat, file, "output file system call stat failed:")
+      .await
+      .map(FileMetadata::from)
   }
 
   async fn lstat(&self, file: &Utf8Path) -> Result<FileMetadata> {
@@ -167,11 +180,8 @@ impl ReadableFileSystem for NodeFileSystem {
   #[instrument(skip(self), level = "debug")]
   async fn read(&self, path: &Utf8Path) -> Result<Vec<u8>> {
     self
-      .0
-      .read_file
-      .call_with_promise(path.as_str().to_string())
+      .read_file_data(path)
       .await
-      .to_fs_result()
       // TODO: simplify the return value?
       .map(|result| match result {
         Either3::A(buf) => buf.into(),
@@ -187,19 +197,9 @@ impl ReadableFileSystem for NodeFileSystem {
 
   #[instrument(skip(self), level = "debug")]
   async fn metadata(&self, path: &Utf8Path) -> Result<FileMetadata> {
-    let res = self
-      .0
-      .stat
-      .call_with_promise(path.as_str().to_string())
+    call_required(&self.0.stat, path, "input file system call stat failed")
       .await
-      .to_fs_result()?;
-    match res {
-      Either::A(stats) => Ok(stats.into()),
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "input file system call stat failed",
-      )),
-    }
+      .map(FileMetadata::from)
   }
 
   #[instrument(skip(self), level = "debug")]
@@ -210,70 +210,41 @@ impl ReadableFileSystem for NodeFileSystem {
 
   #[instrument(skip(self), level = "debug")]
   async fn symlink_metadata(&self, path: &Utf8Path) -> Result<FileMetadata> {
-    let res = self
-      .0
-      .lstat
-      .call_with_promise(path.as_str().to_string())
+    call_required(&self.0.lstat, path, "input file system call lstat failed")
       .await
-      .to_fs_result()?;
-    match res {
-      Either::A(stats) => Ok(stats.into()),
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "input file system call lstat failed",
-      )),
-    }
+      .map(FileMetadata::from)
   }
 
   #[instrument(skip(self), level = "debug")]
   async fn read_link(&self, path: &Utf8Path) -> Result<Utf8PathBuf> {
-    let res = self
-      .0
-      .readlink
-      .call_with_promise(path.as_str().to_string())
-      .await
-      .to_fs_result()?;
-    match res {
-      Either::A(target) => Ok(Utf8PathBuf::from(target)),
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "input file system call readlink failed",
-      )),
-    }
+    call_required(
+      &self.0.readlink,
+      path,
+      "input file system call readlink failed",
+    )
+    .await
+    .map(Utf8PathBuf::from)
   }
 
   #[instrument(skip(self), level = "debug")]
   async fn canonicalize(&self, path: &Utf8Path) -> Result<Utf8PathBuf> {
-    let res = self
-      .0
-      .realpath
-      .call_with_promise(path.as_str().to_string())
-      .await
-      .to_fs_result()?;
-    match res {
-      Either::A(str) => Ok(Utf8PathBuf::from(str)),
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "input file system call realpath failed",
-      )),
-    }
+    call_required(
+      &self.0.realpath,
+      path,
+      "input file system call realpath failed",
+    )
+    .await
+    .map(Utf8PathBuf::from)
   }
 
   #[instrument(skip(self), level = "debug")]
   async fn read_dir(&self, dir: &Utf8Path) -> Result<Vec<String>> {
-    let res = self
-      .0
-      .read_dir
-      .call_with_promise(dir.as_str().to_string())
-      .await
-      .to_fs_result()?;
-    match res {
-      Either::A(list) => Ok(list),
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "input file system call read_dir failed",
-      )),
-    }
+    call_required(
+      &self.0.read_dir,
+      dir,
+      "input file system call read_dir failed",
+    )
+    .await
   }
   #[instrument(skip(self), level = "debug")]
   fn read_dir_sync(&self, dir: &Utf8Path) -> Result<Vec<String>> {
@@ -282,18 +253,8 @@ impl ReadableFileSystem for NodeFileSystem {
   }
   #[instrument(skip(self), level = "debug")]
   async fn permissions(&self, path: &Utf8Path) -> Result<Option<FilePermissions>> {
-    let res = self
-      .0
-      .stat
-      .call_with_promise(path.as_str().to_string())
+    call_required(&self.0.stat, path, "input file system call stat failed")
       .await
-      .to_fs_result()?;
-    match res {
-      Either::A(stats) => Ok(Some(FilePermissions::from_mode(stats.mode))),
-      Either::B(_) => Err(Error::new(
-        std::io::ErrorKind::Other,
-        "input file system call stat failed",
-      )),
-    }
+      .map(|stats| Some(FilePermissions::from_mode(stats.mode)))
   }
 }
