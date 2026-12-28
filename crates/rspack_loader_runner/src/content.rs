@@ -6,7 +6,7 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   rkyv::string::ArchivedString,
   utils::PortablePath,
-  with::{As, AsInterned, AsInternedConverter, AsPreset, Skip},
+  with::{As, AsInner, AsInnerConverter, AsInterned, AsInternedConverter, AsPreset, Skip},
 };
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -587,12 +587,34 @@ impl ResourceData {
 #[derive(Debug, Clone)]
 pub struct DescriptionData {
   /// Path to package.json
-  #[cacheable(with=As<PortablePath>)]
-  path: Utf8PathBuf,
+  #[cacheable(with=AsInner<As<PortablePath>>)]
+  path: DescriptionPath,
 
   /// Raw package.json
   #[cacheable(with=AsInterned<AsPreset>)]
   json: DescriptionJson,
+}
+
+// Cache reads and callers with an owned path need no extra shared allocation.
+#[derive(Debug, Clone)]
+enum DescriptionPath {
+  Package(Arc<Utf8PathBuf>),
+  Owned(Utf8PathBuf),
+}
+
+impl AsInnerConverter for DescriptionPath {
+  type Inner = Utf8PathBuf;
+
+  fn to_inner(&self) -> &Utf8PathBuf {
+    match self {
+      Self::Package(path) => path,
+      Self::Owned(path) => path,
+    }
+  }
+
+  fn from_inner(path: Utf8PathBuf) -> Self {
+    Self::Owned(path)
+  }
 }
 
 /// Compact metadata outlives the resolver without retaining its original input.
@@ -621,20 +643,20 @@ impl AsInternedConverter for DescriptionJson {
 impl DescriptionData {
   pub fn new(path: Utf8PathBuf, json: Arc<serde_json::Value>) -> Self {
     Self {
-      path,
+      path: DescriptionPath::Owned(path),
       json: DescriptionJson::Owned(json),
     }
   }
 
   pub fn from_package_json(package: &PackageJson) -> Self {
     Self {
-      path: package.directory().to_path_buf(),
+      path: DescriptionPath::Package(Arc::clone(package.description_directory())),
       json: DescriptionJson::Package(Arc::clone(package.description_data())),
     }
   }
 
   pub fn path(&self) -> &Utf8Path {
-    &self.path
+    self.path.to_inner()
   }
 
   pub fn json(&self) -> &serde_json::Value {
@@ -678,7 +700,11 @@ impl DescriptionData {
       DescriptionJson::Package(package) => Arc::clone(package.json()),
       DescriptionJson::Owned(json) => json,
     };
-    (self.path, json)
+    let path = match self.path {
+      DescriptionPath::Package(path) => Arc::unwrap_or_clone(path),
+      DescriptionPath::Owned(path) => path,
+    };
+    (path, json)
   }
 }
 
