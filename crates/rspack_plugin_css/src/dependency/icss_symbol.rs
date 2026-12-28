@@ -12,7 +12,8 @@ pub enum CssIcssSymbolKind {
   LocalDeclaration,
   /// A local reference also keeps its definition alive, such as `animation: spin`.
   LocalReference,
-  /// An ICSS value is substituted into the source without identifier escaping.
+  /// An ICSS value is substituted into the source; local identifiers resolved
+  /// through it are CSS-escaped while literal `@value` text is emitted verbatim.
   IcssReference,
   /// An ICSS value substituted into a global class selector identifier position.
   /// Imported `LocalIdent` targets are rendered via `render_local_ident` (escaped

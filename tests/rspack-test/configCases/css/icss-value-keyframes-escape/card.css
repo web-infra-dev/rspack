@@ -1,0 +1,59 @@
+@value fade from "./keyframes.css";
+@value fade as myFade from "./keyframes.css";
+@value fade as chainedFade from "./reexport.css";
+@value slide\.in as slideIn from "./keyframes.css";
+@value primary, spacing, borderStyle, fontStack, rgbColor from "./vars.css";
+@value composedAnim: fade 1.5s ease-in-out infinite;
+
+:import("./keyframes.css") {
+	importedFade: fade;
+}
+
+@keyframes pulse {
+	from {
+		opacity: 1;
+	}
+	to {
+		opacity: 0.5;
+	}
+}
+
+.local {
+	animation: pulse 1s infinite;
+}
+
+.imported {
+	animation: fade 1s infinite;
+}
+
+.imported-name {
+	animation-name: fade;
+}
+
+.aliased {
+	animation: myFade 2s linear;
+}
+
+.chained {
+	animation: chainedFade 3s ease;
+}
+
+.icss-import {
+	animation: importedFade 4s ease-out;
+}
+
+.escaped {
+	animation-name: slideIn;
+}
+
+.composed {
+	animation: composedAnim;
+}
+
+.plain-values {
+	color: primary;
+	margin: spacing;
+	border: borderStyle;
+	font-family: fontStack;
+	background: rgbColor;
+}
