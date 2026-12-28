@@ -397,7 +397,7 @@ impl<'a> JavaScriptTransformer<'a> {
       input_source_map,
       single_source_file: None,
       minify,
-      comments: Some(&self.comments as &dyn Comments),
+      comments: &self.comments,
       preamble: &built_input.output.preamble,
       ascii_only,
       inline_script: built_input.codegen_inline_script,
