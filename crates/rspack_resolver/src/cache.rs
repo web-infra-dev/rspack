@@ -425,6 +425,13 @@ impl CachedPathImpl {
   }
 }
 
+/// The most recent completed package lookup in one resolution.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct PackageLookup {
+  directory: Weak<CachedPathImpl>,
+  package: Option<Arc<PackageJson>>,
+}
+
 impl CachedPath {
   /// Find package.json of a path by traversing parent directories.
   ///
@@ -447,22 +454,29 @@ impl CachedPath {
         break;
       }
     }
-    // Sibling extension probes already recorded the missing manifests on
-    // this chain. A weak reference identifies the same cache entry.
-    let tracked = std::ptr::eq(ctx.package_dir.as_ptr(), cache_value.as_ref());
+    // The same starting directory has the same parent chain. The previous
+    // lookup already recorded both found and missing manifests in this context.
+    if std::ptr::eq(ctx.last_package.directory.as_ptr(), cache_value.as_ref()) {
+      return Ok(ctx.last_package.package.clone());
+    }
+
     let mut current = Some(cache_value);
     let mut package = None;
     while let Some(dir) = current {
-      if !tracked || !matches!(dir.package_json.get(), Some(None)) {
-        package = dir.package_json(fs, options, ctx).await?;
-        if package.is_some() {
-          break;
-        }
+      package = dir.package_json(fs, options, ctx).await?;
+      if package.is_some() {
+        break;
       }
       current = dir.parent();
     }
-    if !tracked {
-      ctx.package_dir = Arc::downgrade(&cache_value.0);
+
+    // Sibling probes check alias fields on each extension. Without dependency
+    // tracking, retaining the result costs more than repeating the cached walk.
+    if ctx.missing_dependencies.is_some() && !options.alias_fields.is_empty() {
+      ctx.last_package = PackageLookup {
+        directory: Arc::downgrade(&cache_value.0),
+        package: package.clone(),
+      };
     }
     Ok(package)
   }
