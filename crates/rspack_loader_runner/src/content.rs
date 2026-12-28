@@ -335,7 +335,6 @@ fn classify_file_or_raw(
 #[derive(Debug, Clone)]
 pub struct ResourceData {
   kind: ResourceKind,
-  // The formatted file request depends on the path, query and fragment together.
   #[cacheable(with=Skip)]
   cached_resource: OnceCell<Option<Box<str>>>,
   // HTTP resources omit the leading `?` and `#` from these two fields.

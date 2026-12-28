@@ -53,8 +53,7 @@ pub enum ResolveResult {
   Ignored,
 }
 
-/// A resolved file, its request suffix and package metadata. Equality uses
-/// the path, query and fragment, excluding metadata and the read size hint.
+/// Only the path, query and fragment participate in equality.
 #[cacheable]
 #[derive(Clone)]
 pub struct ResolvedFile {
