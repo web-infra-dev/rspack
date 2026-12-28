@@ -152,10 +152,19 @@ impl Hash for CachedPath {
   }
 }
 
-/// Compare the same bytes that [`hash_path`] hashes.
+/// Mirrors [`hash_path`]'s per-platform semantics while avoiding `Utf8Path::eq`'s unconditional
+/// component walk on identical strings: byte-wise on Unix, `memcmp` fast path + component equality
+/// on Windows so `pack1/foo` and `pack1\foo` stay the same entry.
 #[inline]
 fn path_eq(a: &Utf8Path, b: &Utf8Path) -> bool {
-  a.as_str() == b.as_str()
+  #[cfg(unix)]
+  {
+    a.as_str() == b.as_str()
+  }
+  #[cfg(not(unix))]
+  {
+    a.as_str() == b.as_str() || a == b
+  }
 }
 
 impl PartialEq for CachedPath {

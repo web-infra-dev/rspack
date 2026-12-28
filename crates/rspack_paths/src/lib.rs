@@ -167,9 +167,20 @@ impl SliceInternable for PreHashedPath {
     *header
   }
 
-  // Equivalent paths can have different spellings. Only identical bytes can share storage.
+  /// Mirrors [`hash_path`]'s per-platform scheme, so that two paths which hash the same are
+  /// deduplicated exactly when they compare equal: raw UTF-8 bytes on Unix (matching the
+  /// bulk-byte hash), component-normalized [`Utf8Path::eq`] elsewhere (matching `Utf8Path::hash`).
   fn eq(a: &[u8], b: &[u8]) -> bool {
-    a == b
+    #[cfg(unix)]
+    {
+      a == b
+    }
+    #[cfg(not(unix))]
+    {
+      // Identical bytes are identical paths, and that is what nearly every probe sees. Only
+      // spellings that differ but normalize to the same components pay for `Utf8Path::components`.
+      a == b || path_from_bytes(a) == path_from_bytes(b)
+    }
   }
 
   fn storage() -> &'static InternSliceStorage<Self> {
@@ -185,8 +196,9 @@ fn path_from_bytes(bytes: &[u8]) -> &Utf8Path {
   Utf8Path::new(unsafe { std::str::from_utf8_unchecked(bytes) })
 }
 
-/// Identical spellings share storage. Equality and hashing use the original
-/// bytes because `file` and `file/.` can have different stat results.
+/// An interned UTF-8 path: equal paths share one allocation process-wide, so equality is a pointer
+/// comparison and each path is stored once as a compact UTF-8 byte slice. Hashing still uses the
+/// precomputed content hash (see [`Hash`] below).
 #[cfg_attr(feature = "cacheable", cacheable(with=cacheable::AsInternedPath))]
 #[derive(Clone, PartialEq, Eq)]
 pub struct InternedPath(InternedSlice<PreHashedPath>);
@@ -229,13 +241,16 @@ impl InternedPath {
     path_from_bytes(self.0.items())
   }
 
-  /// The precomputed [`hash_path`] value.
+  /// The `FxHash` of the path bytes, computed once when the path was first interned.
   #[inline]
   pub fn precomputed_hash(&self) -> u64 {
     *self.0.header()
   }
 }
 
+/// Hash a UTF-8 path with `FxHasher`, hashing the raw UTF-8 bytes on Unix rather than walking
+/// components as `Utf8Path::hash` does — materially cheaper on the resolver's hot path.
+///
 /// `rspack_resolver` computes this once per cached path, which lets [`InternedPath::from_parts`]
 /// intern a resolved dependency without rehashing it.
 #[inline]
@@ -246,7 +261,10 @@ pub fn hash_path(path: &Utf8Path) -> u64 {
 #[inline]
 fn hash_path_bytes(bytes: &[u8]) -> u64 {
   let mut hasher = FxHasher::default();
+  #[cfg(unix)]
   hasher.write(bytes);
+  #[cfg(not(unix))]
+  path_from_bytes(bytes).hash(&mut hasher);
   hasher.finish()
 }
 

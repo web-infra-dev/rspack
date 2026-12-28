@@ -71,7 +71,7 @@ impl fmt::Debug for ResolvedFile {
 
 impl PartialEq for ResolvedFile {
   fn eq(&self, other: &Self) -> bool {
-    self.file.path().as_path() == other.file.path().as_path()
+    self.file.path() == other.file.path()
       && self.query == other.query
       && self.fragment == other.fragment
   }
