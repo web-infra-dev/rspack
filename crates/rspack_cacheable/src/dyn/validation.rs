@@ -1,4 +1,6 @@
-use rkyv::bytecheck::CheckBytes;
+use std::any::TypeId;
+
+use rkyv::{bytecheck::CheckBytes, ptr_meta::DynMetadata};
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{DynEntry, VTablePtr};
@@ -21,14 +23,23 @@ where
 
 pub struct CheckBytesEntry {
   vtable: VTablePtr,
+  trait_type_id: fn() -> TypeId,
   check_bytes_dyn: CheckBytesDyn,
 }
 
 impl CheckBytesEntry {
+  /// # Safety
+  ///
+  /// `vtable` must be the vtable for the concrete archived type validated by `check_bytes_dyn`
+  /// when cast to `T`.
   #[doc(hidden)]
-  pub const fn new(vtable: VTablePtr, check_bytes_dyn: CheckBytesDyn) -> Self {
+  pub const unsafe fn new<T: ?Sized + 'static>(
+    vtable: DynMetadata<T>,
+    check_bytes_dyn: CheckBytesDyn,
+  ) -> Self {
     Self {
-      vtable,
+      vtable: VTablePtr::new(vtable),
+      trait_type_id: TypeId::of::<T>,
       check_bytes_dyn,
     }
   }
@@ -36,11 +47,11 @@ impl CheckBytesEntry {
 
 inventory::collect!(CheckBytesEntry);
 
-pub static CHECK_BYTES_REGISTRY: std::sync::LazyLock<HashMap<VTablePtr, CheckBytesDyn>> =
+pub static CHECK_BYTES_REGISTRY: std::sync::LazyLock<HashMap<(VTablePtr, TypeId), CheckBytesDyn>> =
   std::sync::LazyLock::new(|| {
     let mut result = HashMap::default();
-    let mut register = |vtable, check_bytes_dyn| {
-      let old_value = result.insert(vtable, check_bytes_dyn);
+    let mut register = |vtable, trait_type_id, check_bytes_dyn| {
+      let old_value = result.insert((vtable, trait_type_id), check_bytes_dyn);
       if old_value.is_some() {
         panic!(
           "vtable conflict, a trait implementation was likely added twice (but it's possible there was a hash collision)"
@@ -49,12 +60,12 @@ pub static CHECK_BYTES_REGISTRY: std::sync::LazyLock<HashMap<VTablePtr, CheckByt
     };
     for entry in inventory::iter::<DynEntry> {
       if let Some(check_bytes_dyn) = entry.check_bytes_dyn {
-        register(entry.vtable, check_bytes_dyn);
+        register(entry.vtable, (entry.trait_type_id)(), check_bytes_dyn);
       }
     }
     // Manual implementations can submit their validator separately.
     for entry in inventory::iter::<CheckBytesEntry> {
-      register(entry.vtable, entry.check_bytes_dyn);
+      register(entry.vtable, (entry.trait_type_id)(), entry.check_bytes_dyn);
     }
     result.shrink_to_fit();
     result

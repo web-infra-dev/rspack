@@ -1,12 +1,15 @@
 use core::marker::PhantomData;
-use std::hash::{Hash, Hasher};
+use std::{
+  any::TypeId,
+  hash::{Hash, Hasher},
+};
 
 use inventory;
 use rkyv::{
   Archived, Portable, SerializeUnsized,
   bytecheck::{CheckBytes, StructCheckContext},
   ptr_meta::{DynMetadata, Pointee},
-  rancor::{Fallible, Trace},
+  rancor::{Fallible, Source, Trace},
   traits::NoUndef,
 };
 
@@ -16,7 +19,7 @@ mod vtable_ptr;
 use rustc_hash::FxHashMap;
 pub use vtable_ptr::VTablePtr;
 
-use crate::{Deserializer, Result, Serializer};
+use crate::{Deserializer, Error, Result, Serializer};
 
 /// A trait object that can be archived.
 pub trait SerializeDyn {
@@ -45,6 +48,7 @@ pub trait DeserializeDyn<T: Pointee + ?Sized> {
 }
 
 /// The archived version of `DynMetadata`.
+#[repr(transparent)]
 pub struct ArchivedDynMetadata<T: ?Sized> {
   dyn_id: Archived<u64>,
   phantom: PhantomData<T>,
@@ -95,10 +99,10 @@ unsafe impl<T: ?Sized> Sync for ArchivedDynMetadata<T> {}
 unsafe impl<T: ?Sized> Send for ArchivedDynMetadata<T> {}
 unsafe impl<T: ?Sized> NoUndef for ArchivedDynMetadata<T> {}
 unsafe impl<T: ?Sized> Portable for ArchivedDynMetadata<T> {}
-unsafe impl<T: ?Sized, C> CheckBytes<C> for ArchivedDynMetadata<T>
+unsafe impl<T: ?Sized + 'static, C> CheckBytes<C> for ArchivedDynMetadata<T>
 where
   C: Fallible + ?Sized,
-  C::Error: Trace,
+  C::Error: Trace + Source,
   Archived<u64>: CheckBytes<C>,
   PhantomData<T>: CheckBytes<C>,
 {
@@ -128,6 +132,29 @@ where
         )
       })?;
     }
+    let dyn_id = unsafe { (*value).dyn_id.to_native() };
+    let Some(entry) = DYN_REGISTRY.get(&dyn_id) else {
+      return Err(C::Error::trace(
+        C::Error::new(Error::MessageError(
+          "attempted to get vtable for an unregistered impl",
+        )),
+        StructCheckContext {
+          struct_name: "ArchivedDynMetadata",
+          field_name: "dyn_id",
+        },
+      ));
+    };
+    if entry.trait_type_id != TypeId::of::<T>() {
+      return Err(C::Error::trace(
+        C::Error::new(Error::MessageError(
+          "mismatched trait object type for cacheable_dyn metadata",
+        )),
+        StructCheckContext {
+          struct_name: "ArchivedDynMetadata",
+          field_name: "dyn_id",
+        },
+      ));
+    }
     Ok(())
   }
 }
@@ -141,34 +168,57 @@ impl<T: ?Sized> ArchivedDynMetadata<T> {
   }
 
   /// Returns the pointer metadata for the trait object this metadata refers to.
-  pub fn lookup_metadata(&self) -> DynMetadata<T> {
-    unsafe {
-      DYN_REGISTRY
-        .get(&self.dyn_id.to_native())
-        .expect("attempted to get vtable for an unregistered impl")
-        .cast()
-    }
+  pub fn lookup_metadata(&self) -> DynMetadata<T>
+  where
+    T: 'static,
+  {
+    let entry = DYN_REGISTRY
+      .get(&self.dyn_id.to_native())
+      .expect("attempted to get vtable for an unregistered impl");
+    assert_eq!(
+      entry.trait_type_id,
+      TypeId::of::<T>(),
+      "mismatched trait object type for cacheable_dyn metadata"
+    );
+    // SAFETY: `DynEntry::new` pairs `vtable` with `TypeId::of::<T>()` for the exact same `T`,
+    // and we just verified `entry.trait_type_id == TypeId::of::<T>()`.
+    unsafe { entry.vtable.cast() }
   }
+}
+
+struct RegisteredDyn {
+  vtable: VTablePtr,
+  trait_type_id: TypeId,
 }
 
 pub struct DynEntry {
   dyn_id: u64,
   vtable: VTablePtr,
+  trait_type_id: fn() -> TypeId,
   check_bytes_dyn: Option<validation::CheckBytesDyn>,
 }
 
 impl DynEntry {
-  pub const fn new(dyn_id: u64, vtable: VTablePtr) -> Self {
+  pub const fn new<T: ?Sized + 'static>(dyn_id: u64, vtable: DynMetadata<T>) -> Self {
     Self {
       dyn_id,
-      vtable,
+      vtable: VTablePtr::new(vtable),
+      trait_type_id: TypeId::of::<T>,
       check_bytes_dyn: None,
     }
   }
 
   /// Register the validator with the same vtable in a single inventory entry.
+  ///
+  /// # Safety
+  ///
+  /// `check_bytes_dyn` must validate the concrete archived type whose vtable was passed to
+  /// `DynEntry::new`.
   #[doc(hidden)]
-  pub const fn with_check_bytes(mut self, check_bytes_dyn: validation::CheckBytesDyn) -> Self {
+  pub const unsafe fn with_check_bytes(
+    mut self,
+    check_bytes_dyn: validation::CheckBytesDyn,
+  ) -> Self {
     self.check_bytes_dyn = Some(check_bytes_dyn);
     self
   }
@@ -176,11 +226,17 @@ impl DynEntry {
 
 inventory::collect!(DynEntry);
 
-static DYN_REGISTRY: std::sync::LazyLock<FxHashMap<u64, VTablePtr>> =
+static DYN_REGISTRY: std::sync::LazyLock<FxHashMap<u64, RegisteredDyn>> =
   std::sync::LazyLock::new(|| {
     let mut result = FxHashMap::default();
     for entry in inventory::iter::<DynEntry> {
-      let old_value = result.insert(entry.dyn_id, entry.vtable);
+      let old_value = result.insert(
+        entry.dyn_id,
+        RegisteredDyn {
+          vtable: entry.vtable,
+          trait_type_id: (entry.trait_type_id)(),
+        },
+      );
       if old_value.is_some() {
         panic!("cacheable_dyn init global REGISTRY error, duplicate implementation.")
       }

@@ -36,7 +36,7 @@ const _: () = {
     type Metadata = ptr_meta::DynMetadata<Self>;
   }
 
-  impl<T> ArchiveUnsized for dyn Animal<T> {
+  impl<T: 'static> ArchiveUnsized for dyn Animal<T> {
     type Archived = dyn DeserializeAnimal<T>;
 
     fn archived_metadata(&self) -> ArchivedMetadata<Self> {
@@ -50,7 +50,7 @@ const _: () = {
     }
   }
 
-  impl<T> SerializeUnsized<Serializer<'_>> for dyn Animal<T> {
+  impl<T: 'static> SerializeUnsized<Serializer<'_>> for dyn Animal<T> {
     fn serialize_unsized(&self, serializer: &mut Serializer) -> Result<usize, Error> {
       self.serialize_dyn(serializer)
     }
@@ -63,7 +63,7 @@ const _: () = {
 
   impl<T, O: DeserializeDyn<dyn Animal<T>> + Portable> DeserializeAnimal<T> for O {}
 
-  impl<T> ArchivePointee for dyn DeserializeAnimal<T> {
+  impl<T: 'static> ArchivePointee for dyn DeserializeAnimal<T> {
     type ArchivedMetadata = ArchivedDynMetadata<Self>;
 
     fn pointer_metadata(
@@ -73,7 +73,7 @@ const _: () = {
     }
   }
 
-  impl<T> DeserializeUnsized<dyn Animal<T>, Deserializer> for dyn DeserializeAnimal<T> {
+  impl<T: 'static> DeserializeUnsized<dyn Animal<T>, Deserializer> for dyn DeserializeAnimal<T> {
     unsafe fn deserialize_unsized(
       &self,
       deserializer: &mut Deserializer,
@@ -94,11 +94,13 @@ const _: () = {
   }
 
   // CheckBytes
-  unsafe impl<T> CheckBytes<Validator<'_>> for dyn DeserializeAnimal<T> {
+  unsafe impl<T: 'static> CheckBytes<Validator<'_>> for dyn DeserializeAnimal<T> {
     #[inline]
     unsafe fn check_bytes(value: *const Self, context: &mut Validator) -> Result<(), Error> {
       let vtable = VTablePtr::new(ptr_meta::metadata(value));
-      if let Some(check_bytes_dyn) = CHECK_BYTES_REGISTRY.get(&vtable) {
+      if let Some(check_bytes_dyn) =
+        CHECK_BYTES_REGISTRY.get(&(vtable, ::core::any::TypeId::of::<Self>()))
+      {
         unsafe { check_bytes_dyn(value.cast(), context)? };
         Ok(())
       } else {
@@ -141,12 +143,13 @@ const _: () = {
     },
   };
 
-  const fn get_vtable() -> VTablePtr {
-    VTablePtr::new(ptr_meta::metadata(core::ptr::null::<Archived<Dog>>()
-      as *const <dyn Animal<&'static str> as ArchiveUnsized>::Archived))
+  const fn get_vtable()
+  -> ptr_meta::DynMetadata<<dyn Animal<&'static str> as ArchiveUnsized>::Archived> {
+    ptr_meta::metadata(core::ptr::null::<Archived<Dog>>()
+      as *const <dyn Animal<&'static str> as ArchiveUnsized>::Archived)
   }
   inventory::submit! { DynEntry::new(__DYN_ID_DOG_ANIMAL, get_vtable()) }
-  inventory::submit! { CheckBytesEntry::new(get_vtable(), default_check_bytes_dyn::<Archived<Dog>>) }
+  inventory::submit! { unsafe { CheckBytesEntry::new(get_vtable(), default_check_bytes_dyn::<Archived<Dog>>) } }
 
   impl DeserializeDyn<dyn Animal<&'static str>> for Archived<Dog>
   where
@@ -201,13 +204,13 @@ const _: () = {
     },
   };
 
-  const fn get_vtable() -> VTablePtr {
-    VTablePtr::new(ptr_meta::metadata(
+  const fn get_vtable() -> ptr_meta::DynMetadata<<dyn Animal<String> as ArchiveUnsized>::Archived> {
+    ptr_meta::metadata(
       core::ptr::null::<Archived<Cat>>() as *const <dyn Animal<String> as ArchiveUnsized>::Archived
-    ))
+    )
   }
   inventory::submit! { DynEntry::new(__DYN_ID_CAT_ANIMAL, get_vtable()) }
-  inventory::submit! { CheckBytesEntry::new(get_vtable(), default_check_bytes_dyn::<Archived<Cat>>)}
+  inventory::submit! { unsafe { CheckBytesEntry::new(get_vtable(), default_check_bytes_dyn::<Archived<Cat>>) } }
 
   impl DeserializeDyn<dyn Animal<String>> for Archived<Cat>
   where

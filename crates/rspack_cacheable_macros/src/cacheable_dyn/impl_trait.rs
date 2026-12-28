@@ -22,6 +22,30 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
   let deserialize_trait_ident =
     Ident::new(&format!("Deserialize{trait_ident}"), trait_ident.span());
   let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+  let mut static_generics = input.generics.clone();
+  let static_predicates: Vec<syn::WherePredicate> = input
+    .generics
+    .params
+    .iter()
+    .filter_map(|p| match p {
+      GenericParam::Type(ty) => {
+        let ident = &ty.ident;
+        Some(parse_quote! { #ident: 'static })
+      }
+      GenericParam::Lifetime(lt) => {
+        let lifetime = &lt.lifetime;
+        Some(parse_quote! { #lifetime: 'static })
+      }
+      GenericParam::Const(_) => None,
+    })
+    .collect();
+  if !static_predicates.is_empty() {
+    static_generics
+      .make_where_clause()
+      .predicates
+      .extend(static_predicates);
+  }
+  let (_, _, static_where_clause) = static_generics.split_for_impl();
 
   input
     .supertraits
@@ -53,7 +77,7 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
                 type Metadata = ptr_meta::DynMetadata<Self>;
             }
 
-            impl #ty_generics ArchiveUnsized for dyn #trait_ident #ty_generics #where_clause {
+            impl #impl_generics ArchiveUnsized for dyn #trait_ident #ty_generics #static_where_clause {
                 type Archived = dyn #deserialize_trait_ident #ty_generics;
 
                 fn archived_metadata(&self) -> ArchivedMetadata<Self> {
@@ -61,7 +85,7 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
                 }
             }
 
-            impl #ty_generics LayoutRaw for dyn #trait_ident #ty_generics #where_clause {
+            impl #impl_generics LayoutRaw for dyn #trait_ident #ty_generics #where_clause {
                 fn layout_raw(
                     metadata: <Self as ptr_meta::Pointee>::Metadata,
                 ) -> Result<Layout, LayoutError> {
@@ -69,7 +93,7 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
                 }
             }
 
-            impl #ty_generics SerializeUnsized<Serializer<'_>> for dyn #trait_ident #ty_generics #where_clause {
+            impl #impl_generics SerializeUnsized<Serializer<'_>> for dyn #trait_ident #ty_generics #static_where_clause {
                 fn serialize_unsized(
                     &self,
                     serializer: &mut Serializer
@@ -78,14 +102,14 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
                 }
             }
 
-            #trait_vis trait #deserialize_trait_ident #ty_generics: DeserializeDyn<dyn #trait_ident #ty_generics> + Portable #where_clause {}
-            unsafe impl #ty_generics ptr_meta::Pointee for dyn #deserialize_trait_ident #ty_generics #where_clause {
+            #trait_vis trait #deserialize_trait_ident #impl_generics: DeserializeDyn<dyn #trait_ident #ty_generics> + Portable #where_clause {}
+            unsafe impl #impl_generics ptr_meta::Pointee for dyn #deserialize_trait_ident #ty_generics #where_clause {
                 type Metadata = ptr_meta::DynMetadata<Self>;
             }
 
             impl<__T: DeserializeDyn<dyn #trait_ident #ty_generics> + Portable, #generic_params> #deserialize_trait_ident #ty_generics for __T #where_clause {}
 
-            impl #ty_generics ArchivePointee for dyn #deserialize_trait_ident #ty_generics #where_clause {
+            impl #impl_generics ArchivePointee for dyn #deserialize_trait_ident #ty_generics #static_where_clause {
                 type ArchivedMetadata = ArchivedDynMetadata<Self>;
 
                 fn pointer_metadata(
@@ -96,7 +120,7 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
             }
 
 
-            impl #ty_generics DeserializeUnsized<dyn #trait_ident #ty_generics, Deserializer> for dyn #deserialize_trait_ident #ty_generics #where_clause {
+            impl #impl_generics DeserializeUnsized<dyn #trait_ident #ty_generics, Deserializer> for dyn #deserialize_trait_ident #ty_generics #static_where_clause {
                 unsafe fn deserialize_unsized(
                     &self,
                     deserializer: &mut Deserializer,
@@ -110,7 +134,7 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
                 }
             }
 
-            impl #ty_generics LayoutRaw for dyn #deserialize_trait_ident #ty_generics #where_clause {
+            impl #impl_generics LayoutRaw for dyn #deserialize_trait_ident #ty_generics #where_clause {
                 fn layout_raw(
                     metadata: <Self as ptr_meta::Pointee>::Metadata,
                 ) -> Result<Layout, LayoutError> {
@@ -119,15 +143,15 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
             }
 
             // CheckBytes
-            unsafe impl #ty_generics CheckBytes<Validator<'_>> for dyn #deserialize_trait_ident #ty_generics #where_clause {
+            unsafe impl #impl_generics CheckBytes<Validator<'_>> for dyn #deserialize_trait_ident #ty_generics #static_where_clause {
                 #[inline]
                 unsafe fn check_bytes(
                     value: *const Self,
                     context: &mut Validator,
                 ) -> Result<(), Error> {
                     let vtable = VTablePtr::new(ptr_meta::metadata(value));
-                    if let Some(check_bytes_dyn) = CHECK_BYTES_REGISTRY.get(&vtable) {
-                        check_bytes_dyn(value.cast(), context)?;
+                    if let Some(check_bytes_dyn) = CHECK_BYTES_REGISTRY.get(&(vtable, ::core::any::TypeId::of::<Self>())) {
+                        unsafe { check_bytes_dyn(value.cast(), context)? };
                         Ok(())
                     } else {
                         Err(Error::DynCheckBytesNotRegister)

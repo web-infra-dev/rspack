@@ -67,19 +67,21 @@ pub fn impl_impl(mut input: ItemImpl, args: DynArgs) -> TokenStream {
           use #crate_path::{
               r#dyn::{
                   validation::default_check_bytes_dyn,
-                  DeserializeDyn, DynEntry, VTablePtr,
+                  DeserializeDyn, DynEntry,
               },
               Error, Deserializer,
           };
 
-          const fn get_vtable() -> VTablePtr {
-              VTablePtr::new(ptr_meta::metadata(
+          const fn get_vtable() -> ptr_meta::DynMetadata<<dyn #trait_ident as ArchiveUnsized>::Archived> {
+              ptr_meta::metadata(
                   core::ptr::null::<Archived<#target_ident>>() as *const <dyn #trait_ident as ArchiveUnsized>::Archived
-              ))
+              )
           }
           inventory::submit! {
-              DynEntry::new(#dyn_id_ident, get_vtable())
-                  .with_check_bytes(default_check_bytes_dyn::<Archived<#target_ident>>)
+              unsafe {
+                  DynEntry::new(#dyn_id_ident, get_vtable())
+                      .with_check_bytes(default_check_bytes_dyn::<Archived<#target_ident>>)
+              }
           }
 
           impl DeserializeDyn<dyn #trait_ident> for #archived_target_ident
