@@ -21,7 +21,7 @@ pub(super) struct HashMatcher<'a> {
   patterns: Vec<&'a str>,
   engine: Box<Engine>,
   max_len: usize,
-  skip_hex_free_prefix: bool,
+  hex_prefix_len: Option<usize>,
   pub(super) has_empty_pattern: bool,
 }
 
@@ -35,11 +35,12 @@ impl<'a> HashMatcher<'a> {
       .expect("failed to build the content hash matcher");
     let max_len = trie.max_pattern_len();
     let has_empty_pattern = trie.min_pattern_len() == 0;
-    let skip_hex_free_prefix = trie.prefilter().is_none()
-      && trie.min_pattern_len() >= 8
+    let hex_prefix_len = (trie.prefilter().is_none()
+      && trie.min_pattern_len() >= 6
       && patterns
         .iter()
-        .all(|p| p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        .all(|p| p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))))
+    .then_some(trie.min_pattern_len());
 
     // Keep the original trie if the compact representation exceeds its size limit.
     let bytes: usize = patterns.iter().map(|p| p.len()).sum();
@@ -54,7 +55,7 @@ impl<'a> HashMatcher<'a> {
     };
     Self {
       engine: Box::new(engine),
-      skip_hex_free_prefix,
+      hex_prefix_len,
       has_empty_pattern,
       max_len,
       patterns,
@@ -97,10 +98,10 @@ impl MatchFinder for HashMatcher<'_> {
         .for_each(on_match);
     }
 
-    let input = if self.skip_hex_free_prefix {
+    let input = if let Some(len) = self.hex_prefix_len {
       let start = input.start();
       let end = input.end();
-      let skip = hex_prefix::skip(&input.haystack()[start..end]);
+      let skip = hex_prefix::skip(&input.haystack()[start..end], len);
       input.span(start + skip..end)
     } else {
       input
