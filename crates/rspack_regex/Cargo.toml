@@ -13,6 +13,7 @@ allocative = ["dep:rspack-allocative"]
 
 [dependencies]
 cow-utils         = { workspace = true }
+memchr            = { workspace = true }
 napi              = { workspace = true }
 regex             = { workspace = true }
 regex-syntax      = { workspace = true }

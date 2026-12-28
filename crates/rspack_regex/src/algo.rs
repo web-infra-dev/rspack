@@ -111,12 +111,24 @@ pub enum Algo {
     pats: Vec<String>,
     ignore_case: bool,
   },
+  Segment(String),
   RustRegex(HashRustRegex),
   Regress(HashRegressRegex),
 }
 
 impl Algo {
   pub(crate) fn new(expr: &str, flags: &str) -> Result<Algo, Error> {
+    // A literal path component between two separator classes.
+    if flags.is_empty()
+      && let Some(segment) = expr
+        .strip_prefix(r"[\\/]")
+        .and_then(|p| p.strip_suffix(r"[\\/]"))
+      && !segment.is_empty()
+      && !segment.contains('/')
+      && !segment.chars().any(regex_syntax::is_meta_character)
+    {
+      return Ok(Self::Segment(segment.to_owned()));
+    }
     if let Some(algo) = Self::try_compile_to_end_with_fast_path(expr, flags) {
       Ok(algo)
     } else {
@@ -181,6 +193,7 @@ impl Algo {
 
   pub(crate) fn test(&self, str: &str) -> bool {
     match self {
+      Algo::Segment(segment) => find_segment(str, segment).is_some(),
       Algo::RustRegex(regex) => regex.regex.is_match(str),
       Algo::Regress(regex) => regex.find(str).is_some(),
       Algo::EndWith { pats, ignore_case } => {
@@ -194,6 +207,18 @@ impl Algo {
       }
     }
   }
+}
+
+pub(super) fn find_segment(text: &str, segment: &str) -> Option<std::ops::Range<usize>> {
+  // A valid match cannot overlap an earlier occurrence of the literal,
+  // since its leading separator cannot occur inside that literal.
+  let bytes = text.as_bytes();
+  memchr::memmem::find_iter(bytes, segment.as_bytes())
+    .find(|&i| {
+      matches!(bytes.get(i.wrapping_sub(1)), Some(b'/' | b'\\'))
+        && matches!(bytes.get(i + segment.len()), Some(b'/' | b'\\'))
+    })
+    .map(|i| i - 1..i + segment.len() + 1)
 }
 
 fn is_ends_with_regex(hir: &Hir) -> bool {
@@ -234,7 +259,7 @@ mod test_algo {
     fn end_with_pats(&self) -> std::collections::HashSet<&str> {
       match self {
         Algo::EndWith { pats, .. } => pats.iter().map(|s| s.as_str()).collect(),
-        Algo::Regress(_) | Algo::RustRegex(_) => panic!("expect EndWith"),
+        Algo::Regress(_) | Algo::RustRegex(_) | Algo::Segment(_) => panic!("expect EndWith"),
       }
     }
 

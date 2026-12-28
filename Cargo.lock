@@ -5521,6 +5521,7 @@ name = "rspack_regex"
 version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
+ "memchr",
  "napi",
  "regex",
  "regex-syntax",
