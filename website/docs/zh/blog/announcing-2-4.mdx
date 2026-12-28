@@ -113,9 +113,9 @@ render(Icons[key]);
 
 @LingyuCoder
 
-在生产模式构建（包括未显式指定 `mode` 的构建）中，[`optimization.chunkIds`](/zh/config/optimization#optimizationchunkids) 和 [`optimization.moduleIds`](/zh/config/optimization#optimizationmoduleids) 现默认设为 `'compact-hashed'`，替代原有的 `'deterministic'`（[#17194](https://github.com/web-infra-dev/rspack/pull/17194)）。
+从 Rspack 2.4 起，生产模式下的 [`optimization.chunkIds`](/zh/config/optimization#optimizationchunkids) 和 [`optimization.moduleIds`](/zh/config/optimization#optimizationmoduleids) 默认使用 `compact-hashed`，未设置 `mode` 时也一样。
 
-`compact-hashed` 通过从稳定哈希中选取最短可用前缀作为 ID，在保持模块与 chunk ID 确定性、利于长期缓存的同时，占用更小的产物体积：
+`compact-hashed` 取稳定哈希值的最短可用前缀作为 ID，既能减小产物体积，也有利于长期缓存。
 
 ```js
 // 优化前（deterministic）
@@ -135,7 +135,7 @@ var __webpack_modules__ = {
 };
 ```
 
-由于生成的 ID 以及包含 `[id]` 的文件名可能发生变化，如果你的构建依赖原先的数字 ID，可以显式切回 `'deterministic'`：
+升级后，ID 和包含 `[id]` 的文件名可能会变。如果项目依赖数字 ID，可以切回 `deterministic`。
 
 ```js filename="rspack.config.mjs"
 export default {

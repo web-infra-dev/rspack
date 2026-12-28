@@ -113,9 +113,9 @@ render(Icons[key]);
 
 @LingyuCoder
 
-In production builds (including builds where `mode` is omitted), [`optimization.chunkIds`](/config/optimization#optimizationchunkids) and [`optimization.moduleIds`](/config/optimization#optimizationmoduleids) now default to `'compact-hashed'` instead of `'deterministic'` ([#17194](https://github.com/web-infra-dev/rspack/pull/17194)).
+Starting in Rspack 2.4, [`optimization.chunkIds`](/config/optimization#optimizationchunkids) and [`optimization.moduleIds`](/config/optimization#optimizationmoduleids) default to `compact-hashed` in production builds, including when you omit `mode`.
 
-`compact-hashed` selects the shortest available prefix from a stable hash, keeping module and chunk IDs deterministic for long-term caching while taking up less space in emitted bundles:
+`compact-hashed` uses the shortest available prefix of a stable hash as the ID, reducing bundle size while supporting long-term caching.
 
 ```js
 // Before (deterministic)
@@ -135,7 +135,7 @@ var __webpack_modules__ = {
 };
 ```
 
-Because generated IDs and filenames containing `[id]` may change, you can opt back into the previous production ID algorithm explicitly if your build relies on numeric IDs:
+Upgrading may change IDs and filenames that use `[id]`. If your project relies on numeric IDs, you can switch back to `deterministic`.
 
 ```js filename="rspack.config.mjs"
 export default {
