@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 use swc_core::{
   common::{
     BytePos, FileName, LineCol, SourceFile, SourceMap as SwcSourceMap,
-    comments::Comments,
+    comments::{Comments, SingleThreadedComments},
     source_map::{MultiByteChar, SmallPos},
     sync::Lrc,
   },
@@ -81,7 +81,7 @@ pub struct PrintOptions<'a> {
   /// The SWC file that contains all source-backed spans in the program, if known.
   pub single_source_file: Option<&'a SourceFile>,
   pub minify: bool,
-  pub comments: Option<&'a dyn Comments>,
+  pub comments: &'a SingleThreadedComments,
   pub preamble: &'a str,
   pub ascii_only: bool,
   pub inline_script: bool,
@@ -117,6 +117,11 @@ impl JavaScriptCompiler {
       }
       source_map_config.names = v.names;
     }
+
+    let comments = {
+      let (leading, trailing) = comments.borrow_all();
+      (!leading.is_empty() || !trailing.is_empty()).then_some(comments as &dyn Comments)
+    };
 
     let src = {
       let mut buf = Vec::with_capacity(source_len as usize);
