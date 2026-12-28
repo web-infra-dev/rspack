@@ -142,6 +142,16 @@ export default defineConfig([
           const sharedRootAndPage = getClient(clientPaths.sharedRootAndPage);
           const sharedServerChild = getClient(clientPaths.sharedServerChild);
 
+          // Both references share a JS chunk but belong to different route blocks.
+          expect(pageOneA.chunks).toContain('page-clients');
+          expect(pageTwo.chunks).toContain('page-clients');
+          expect(pageOneA.cssFiles).toEqual(
+            mainEntry.entryCssFiles[pageOnePath],
+          );
+          expect(pageTwo.cssFiles).toEqual(
+            mainEntry.entryCssFiles[pageTwoPath],
+          );
+
           expectSameChunks(pageOneA, pageOneB);
           expectDifferentChunks(pageOneA, pageOneDynamic);
           expectDifferentChunks(pageOneA, sharedServerChild);
@@ -178,9 +188,6 @@ export default defineConfig([
           expect(mainEntry.entryCssFiles[pageTwoPath]).toBeDefined();
 
           expect(mainEntry.entryCssFiles[pageOnePath]).toEqual(
-            pageOneA.cssFiles,
-          );
-          expect(mainEntry.entryCssFiles[pageOnePath]).toEqual(
             pageOneB.cssFiles,
           );
           expect(mainEntry.entryCssFiles[pageOnePath]).not.toEqual(
@@ -188,9 +195,6 @@ export default defineConfig([
           );
           expect(mainEntry.entryCssFiles[pageOnePath]).not.toEqual(
             sharedServerChild.cssFiles,
-          );
-          expect(mainEntry.entryCssFiles[pageTwoPath]).toEqual(
-            pageTwo.cssFiles,
           );
         },
       }),
@@ -280,6 +284,15 @@ export default defineConfig([
     optimization: {
       moduleIds: 'named',
       chunkIds: 'named',
+      splitChunks: {
+        cacheGroups: {
+          pageClients: {
+            test: /[\\/]Page(?:OneClientA|TwoClient)\.js$/,
+            name: 'page-clients',
+            enforce: true,
+          },
+        },
+      },
     },
   },
 ]);
