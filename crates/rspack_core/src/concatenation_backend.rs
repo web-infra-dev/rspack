@@ -335,12 +335,12 @@ impl<'a> ConcatenationBindingResolver<'a> {
       };
     }
 
-    // Implicit exports use the fallback entry for name resolution.
-    let root = match &export_info {
-      std::borrow::Cow::Borrowed(info) => *info,
-      std::borrow::Cow::Owned(_) => exports_info.other_exports_info(),
-    };
     let used_name = || {
+      // Implicit exports use the fallback entry for name resolution.
+      let root = match &export_info {
+        std::borrow::Cow::Borrowed(info) => *info,
+        std::borrow::Cow::Owned(_) => exports_info.other_exports_info(),
+      };
       root.get_used_name_for_path(
         exports_info_artifact,
         runtime,
