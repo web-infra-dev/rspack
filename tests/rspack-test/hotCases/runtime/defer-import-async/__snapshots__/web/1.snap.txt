@@ -7,7 +7,7 @@
 - Bundle: bundle.js
 - Bundle: consumer_js.chunk.CURRENT_HASH.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 28
-- Update: main.LAST_HASH.hot-update.js, size: 33113
+- Update: main.LAST_HASH.hot-update.js, size: 33438
 
 ## Manifest
 
@@ -269,6 +269,7 @@ __webpack_require__.z = (moduleId, mode) => {
         case Symbol.toStringTag: return "Deferred Module";
         case "then": return undefined;
       }
+      if (typeof name === "symbol") return undefined;
       if (init) init();
       return ns[name];
     },
@@ -278,6 +279,7 @@ __webpack_require__.z = (moduleId, mode) => {
     		case Symbol.toStringTag: return true;
     		case "then": return false;
     	}
+    	if (typeof name === "symbol") return false;
     	if (init) init();
     	return name in ns;
     },
@@ -288,18 +290,23 @@ __webpack_require__.z = (moduleId, mode) => {
     },
     getOwnPropertyDescriptor: (_, name) => {
     	switch (name) {
-    		case "__esModule": return { value: true, configurable: !(mode & 8) };
-    		case Symbol.toStringTag: return { value: "Deferred Module", configurable: !(mode & 8) };
+    		case "__esModule": return { value: true, configurable: true };
+    		case Symbol.toStringTag: return { value: "Deferred Module", configurable: true };
     		case "then": return undefined;
     	}
+    	if (typeof name === "symbol") return undefined;
     	if (init) init();
     	var desc = Reflect.getOwnPropertyDescriptor(ns, name);
     	if (mode & 2 && name == "default" && !desc) {
     		desc = { value: ns, configurable: true };
     	}
+    	if (desc && ns !== _ && !desc.configurable) {
+    		desc.configurable = true;
+    	}
     	return desc;
     },
     defineProperty: (_, name) => {
+    	if (typeof name === "symbol" || name === "then" || name === "__esModule") return false;
     	if (init) init();
     	return false;
     },
