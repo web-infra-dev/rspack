@@ -37,7 +37,7 @@ use crate::{
 pub struct LexDependencies<'s, W> {
   dependency_context: DependencyContext<'s>,
   mode_data: Option<ModeData<'s>>,
-  scope: Scope<'s>,
+  scope: Scope,
   block_nesting_level: u32,
   structural_block_depth: u32,
   allow_import_at_rule: bool,
@@ -423,7 +423,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         ScanContext::Selector | ScanContext::ScopePrelude if selector_fast_forward_enabled => {
           self.fast_forward_selector(stream, keep_comments, has_mode);
         }
-        ScanContext::AtRule(_) if !matches!(self.scope, Scope::InAtImport(_)) => {
+        ScanContext::AtRule(_) => {
           self.fast_forward_at_rule(stream, keep_comments);
         }
         ScanContext::SpecialValue(property) => {
@@ -710,8 +710,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   }
 
   /// Synchronize statement and block state in one place. Inner component
-  /// delimiters cannot end a declaration; @import retains its legacy recovery
-  /// at a semicolon even inside malformed url()/supports() functions.
+  /// delimiters cannot end a declaration or close an enclosing block.
   fn handle_recovery_boundary(
     &mut self,
     stream: &mut TokenStream<'_, 's>,
@@ -724,9 +723,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         .iter()
         .any(|item| !item.kind.is_mode_class())
       || stream.value_is_nested();
-    let import_semicolon =
-      token.kind == TokenKind::Semicolon && matches!(self.scope, Scope::InAtImport(_));
-    match RecoveryBoundary::at(token.kind, nested && !import_semicolon) {
+    match RecoveryBoundary::at(token.kind, nested) {
       Some(RecoveryBoundary::Eof) => {
         if self.scan_context.scans_selectors()
           && let Some(unclosed) = self.balanced.last_component()
@@ -742,19 +739,13 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       }
       Some(RecoveryBoundary::Semicolon) => {
         stream.reset_value_scan_states();
-        self.handle_semicolon(stream.lexer_mut(), token.range.start, token.range.end)?;
-        if import_semicolon {
-          // A recovered import must not leave an unfinished function/mode
-          // stack attached to the next top-level rule.
-          while self.balanced.pop(self.mode_data.as_mut()).is_some() {}
-        }
+        self.handle_semicolon(stream.lexer_mut(), token.range.end)?;
         match self.scope {
           Scope::TopLevel => {
             self.set_scan_context(stream, ScanContext::TopLevel);
             self.is_next_rule_prelude = true;
           }
           Scope::InBlock => self.set_scan_context(stream, ScanContext::BlockItem),
-          _ => {}
         }
         Some(())
       }

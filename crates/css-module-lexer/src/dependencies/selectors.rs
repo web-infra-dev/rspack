@@ -1,6 +1,5 @@
 use super::{
   LexDependencies,
-  at_rules::{ImportDataLayer, ImportDataSupports},
   state::{
     AtRuleKind, BalancedItem, BalancedItemKind, PureSelectorState, ScanContext, Scope,
     SelectorIdentKind, SingleLocalClass,
@@ -76,27 +75,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           );
         }
         self.push_empty_replace(Range::new(replacement_start, end));
-      }
-    }
-    if let Scope::InAtImport(ref mut import_data) = self.scope {
-      let not_in_supports = !import_data.in_supports();
-      if matches!(last.kind, BalancedItemKind::Function(FunctionKind::Url)) && not_in_supports {
-        import_data.url_range = Some(Range::new(last.range.start, end));
-      } else if matches!(last.kind, BalancedItemKind::Function(FunctionKind::Layer))
-        && not_in_supports
-      {
-        import_data.layer = ImportDataLayer::EndLayer {
-          value: lexer.slice(last.range.end, end - 1)?,
-          range: Range::new(last.range.start, end),
-        };
-      } else if matches!(
-        last.kind,
-        BalancedItemKind::Function(FunctionKind::Supports)
-      ) {
-        import_data.supports = ImportDataSupports::EndSupports {
-          value: lexer.slice(last.range.end, end - 1)?,
-          range: Range::new(last.range.start, end),
-        }
       }
     }
     Some(())
@@ -225,7 +203,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           self.block_nesting_level += 1;
         }
       }
-      _ => return Some(()),
     }
     if self.mode_data.is_none() {
       self.set_scan_context(stream, ScanContext::BlockItem);
@@ -323,7 +300,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       } else {
         self.set_scan_context(stream, ScanContext::BlockItem);
       }
-    } else if matches!(self.scope, Scope::TopLevel) {
+    } else {
       self.set_scan_context(stream, ScanContext::TopLevel);
       self.is_next_rule_prelude = true;
     }
