@@ -140,6 +140,8 @@ impl JavaScriptCompiler {
           .with_ascii_only(ascii_only)
           .with_inline_script(inline_script);
         let cm = source_map.clone();
+        // Reuse the existing Box<JsWriter> specialization for faster emission.
+        // Keep dynamic dispatch for minified output to avoid increasing binary size.
         if minify {
           node.emit_with(&mut Emitter {
             cfg,
