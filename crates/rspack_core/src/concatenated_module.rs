@@ -2577,11 +2577,11 @@ impl ConcatenatedModule {
           match kind {
             ConcatenationInterop::Namespace => (
               info.get_interop_namespace_object_name(),
-              InteropUsage::Namespace,
+              InteropUsage::NamespaceWithNamed,
             ),
             ConcatenationInterop::Namespace2 => (
               info.get_interop_namespace_object2_name(),
-              InteropUsage::Namespace2,
+              InteropUsage::NamespaceDefaultOnly,
             ),
           }
         };
@@ -2859,8 +2859,8 @@ pub fn is_esm_dep_like(dep: &dyn Dependency) -> bool {
 
 #[derive(Debug, Clone, Copy)]
 enum InteropUsage {
-  Namespace,
-  Namespace2,
+  NamespaceWithNamed,
+  NamespaceDefaultOnly,
   DefaultAccess,
   DeferredNamespace,
 }
@@ -2911,8 +2911,8 @@ impl FinalNameResult {
         .get_mut(&self.info_id)
         .expect("should have concatenate module info");
       match usage {
-        InteropUsage::Namespace => info.set_interop_namespace_object_used(true),
-        InteropUsage::Namespace2 => info.set_interop_namespace_object2_used(true),
+        InteropUsage::NamespaceWithNamed => info.set_interop_namespace_object_used(true),
+        InteropUsage::NamespaceDefaultOnly => info.set_interop_namespace_object2_used(true),
         InteropUsage::DefaultAccess => info.set_interop_default_access_used(true),
         InteropUsage::DeferredNamespace => info.set_deferred_namespace_object_used(true),
       }
