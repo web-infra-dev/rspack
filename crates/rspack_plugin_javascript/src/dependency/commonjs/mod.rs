@@ -38,7 +38,43 @@ pub use require_resolve_dependency::{RequireResolveDependency, RequireResolveDep
 pub use require_resolve_header_dependency::{
   RequireResolveHeaderDependency, RequireResolveHeaderDependencyTemplate,
 };
-use rspack_core::Context;
+use rspack_core::{
+  ConnectionState, Context, DependencyCondition, DependencyConditionFn, ExportsInfoArtifact,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, RuntimeSpec,
+  SideEffectsStateArtifact, UsageState,
+};
+
+use crate::Atom;
+
+// A require in the body of a directly exported function only runs if the
+// function can be reached. Self references also count as uses of the export.
+struct CommonJsExportCondition(Atom);
+
+impl CommonJsExportCondition {
+  fn for_export(name: &Atom) -> DependencyCondition {
+    DependencyCondition::new(Self(name.clone()))
+  }
+}
+
+impl DependencyConditionFn for CommonJsExportCondition {
+  fn get_connection_state(
+    &self,
+    connection: &ModuleGraphConnection,
+    runtime: Option<&RuntimeSpec>,
+    module_graph: &ModuleGraph,
+    _module_graph_cache: &ModuleGraphCacheArtifact,
+    _side_effects_state_artifact: &SideEffectsStateArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+  ) -> ConnectionState {
+    let parent = module_graph
+      .get_parent_module(&connection.dependency_id)
+      .expect("a CommonJS require should have a parent module");
+    let export = exports_info_artifact
+      .get_exports_info_data(parent)
+      .get_read_only_export_info(&self.0);
+    ConnectionState::Active(export.get_used(runtime) != UsageState::Unused)
+  }
+}
 
 pub(super) fn create_resource_identifier_for_contextual_commonjs_dependency(
   dep_type: &str,

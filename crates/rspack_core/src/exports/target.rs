@@ -168,11 +168,25 @@ pub fn get_target(
   exports_info_artifact: &ExportsInfoArtifact,
   resolve_filter: &ResolveFilterFnTy<'_>,
 ) -> Option<GetTargetResult> {
+  get_target_with_filter(export_info, mg, exports_info_artifact, resolve_filter, None)
+}
+
+/// Like `get_target`, but reject individual re-export edges before following them.
+/// A rejected edge leaves the preceding module as the target, whereas returning
+/// false from `resolve_filter` keeps the target of the edge itself.
+pub fn get_target_with_filter(
+  export_info: &ExportInfoData,
+  mg: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+  resolve_filter: &ResolveFilterFnTy<'_>,
+  can_follow: Option<&dyn Fn(&DependencyId) -> bool>,
+) -> Option<GetTargetResult> {
   get_target_impl(
     export_info,
     mg,
     exports_info_artifact,
     resolve_filter,
+    can_follow,
     &mut SsoHashSet::new(),
   )
 }
@@ -231,9 +245,14 @@ pub fn get_target_exports_info(
   }
 
   let has_prefix = !visited.is_empty();
-  let Some(GetTargetResult::Target(target)) =
-    get_target_impl(current, mg, exports_info_artifact, &|_| true, &mut visited)
-  else {
+  let Some(GetTargetResult::Target(target)) = get_target_impl(
+    current,
+    mg,
+    exports_info_artifact,
+    &|_| true,
+    None,
+    &mut visited,
+  ) else {
     return (None, None);
   };
   let exports = exports_info_artifact.get_exports_info_data(&target.module);
@@ -256,16 +275,26 @@ fn get_target_impl(
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
   resolve_filter: &ResolveFilterFnTy<'_>,
+  can_follow: Option<&dyn Fn(&DependencyId) -> bool>,
   already_visited: &mut SsoHashSet<ExportInfo>,
 ) -> Option<GetTargetResult> {
   if !export_info.target_is_set() || export_info.target().is_empty() {
+    return None;
+  }
+  let max_target = export_info.get_max_target();
+  // An export at the boundary may be encountered again when unwinding a
+  // re-export chain. It has not been traversed, so leave it out of the cycle guard.
+  if let Some(can_follow) = can_follow
+    && max_target
+      .values()
+      .any(|target| target.dependency.as_ref().is_some_and(|id| !can_follow(id)))
+  {
     return None;
   }
   if !already_visited.insert(export_info.id()) {
     return Some(GetTargetResult::Circular);
   }
 
-  let max_target = export_info.get_max_target();
   let mut values = max_target.values().map(|item| UnResolvedExportInfoTarget {
     dependency: item.dependency,
     export: item.export.clone(),
@@ -274,6 +303,7 @@ fn get_target_impl(
     values.next()?,
     already_visited,
     resolve_filter,
+    can_follow,
     mg,
     exports_info_artifact,
   );
@@ -284,6 +314,7 @@ fn get_target_impl(
         val,
         already_visited,
         resolve_filter,
+        can_follow,
         mg,
         exports_info_artifact,
       );
@@ -303,6 +334,7 @@ fn resolve_target(
   input_target: UnResolvedExportInfoTarget,
   already_visited: &mut SsoHashSet<ExportInfo>,
   resolve_filter: &ResolveFilterFnTy<'_>,
+  can_follow: Option<&dyn Fn(&DependencyId) -> bool>,
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> Option<GetTargetResult> {
@@ -337,6 +369,7 @@ fn resolve_target(
       mg,
       exports_info_artifact,
       resolve_filter,
+      can_follow,
       already_visited,
     );
 
@@ -378,9 +411,24 @@ pub fn can_move_target(
   exports_info_artifact: &ExportsInfoArtifact,
   resolve_filter: &ResolveFilterFnTy<'_>,
 ) -> Option<ResolvedExportInfoTarget> {
-  let Some(GetTargetResult::Target(target)) =
-    get_target(export_info, mg, exports_info_artifact, resolve_filter)
-  else {
+  can_move_target_with_filter(export_info, mg, exports_info_artifact, resolve_filter, None)
+}
+
+/// Apply the same dependency boundary as `get_target_with_filter` when moving a re-export.
+pub fn can_move_target_with_filter(
+  export_info: &ExportInfoData,
+  mg: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+  resolve_filter: &ResolveFilterFnTy<'_>,
+  can_follow: Option<&dyn Fn(&DependencyId) -> bool>,
+) -> Option<ResolvedExportInfoTarget> {
+  let Some(GetTargetResult::Target(target)) = get_target_with_filter(
+    export_info,
+    mg,
+    exports_info_artifact,
+    resolve_filter,
+    can_follow,
+  ) else {
     return None;
   };
   let max_target = export_info.get_max_target();

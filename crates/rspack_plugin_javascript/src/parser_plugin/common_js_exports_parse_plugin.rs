@@ -11,8 +11,9 @@ use super::{JavascriptParserPlugin, this_free::finish_this_free_common_js_export
 use crate::{
   Atom,
   dependency::{
-    CommonJsExportRequireDependency, CommonJsExportsDependency, CommonJsSelfReferenceDependency,
-    ExportsBase, ModuleDecoratorDependency,
+    CommonJsExportRequireDependency, CommonJsExportsDependency, CommonJsFullRequireDependency,
+    CommonJsRequireDependency, CommonJsSelfReferenceDependency, ExportsBase,
+    ModuleDecoratorDependency,
   },
   parser_plugin::common_js_imports_parse_plugin::is_require_call_expr,
   utils::{
@@ -240,7 +241,34 @@ fn handle_assign_export(
   );
   track_export_value(parser, assign_expr, remaining, base);
   parser.add_dependency(BoxDependency::new(dependency));
-  parser.walk_expression(assign_expr.right(parser.ast.ast));
+  let value = assign_expr.right(parser.ast.ast);
+  let start = parser.next_dependency_idx();
+  parser.walk_expression(value);
+  // Only a standalone assignment ties the function exclusively to this export.
+  // In `const f = exports.f = () => ...`, the local binding can still call it.
+  if let [name] = remaining
+    && name != "__proto__"
+    && name != "__esModule"
+    && (base.is_exports() || base.is_module_exports())
+    && parser.is_top_level_scope()
+    && parser.is_statement_level_expression(assign_span)
+    && assign_expr.operator(parser.ast.ast) == AssignmentOperator::Assign
+    && matches!(
+      parser.ast.ast.expr_data(value),
+      ExprData::Function(_) | ExprData::ArrowFunctionExpression(_)
+    )
+  {
+    for idx in start..parser.next_dependency_idx() {
+      let dep = parser
+        .get_dependency_mut(idx)
+        .expect("dependency just added");
+      if let Some(dep) = dep.downcast_mut::<CommonJsFullRequireDependency>() {
+        dep.enclosing_export = Some(name.clone());
+      } else if let Some(dep) = dep.downcast_mut::<CommonJsRequireDependency>() {
+        dep.enclosing_export = Some(name.clone());
+      }
+    }
+  }
   Some(true)
 }
 

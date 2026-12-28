@@ -1,6 +1,6 @@
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsPreset, AsVec},
+  with::{AsOption, AsPreset, AsVec},
 };
 use rspack_core::{
   AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
@@ -25,6 +25,8 @@ pub struct CommonJsFullRequireDependency {
   optional: bool,
   asi_safe: bool,
   loc: Option<DependencyLocation>,
+  #[cacheable(with=AsOption<AsPreset>)]
+  pub(crate) enclosing_export: Option<Atom>,
 }
 
 impl CommonJsFullRequireDependency {
@@ -50,6 +52,7 @@ impl CommonJsFullRequireDependency {
       optional,
       asi_safe,
       loc,
+      enclosing_export: None,
     }
   }
 
@@ -137,6 +140,13 @@ impl ModuleDependency for CommonJsFullRequireDependency {
 
   fn get_optional(&self) -> bool {
     self.optional
+  }
+
+  fn get_condition(&self) -> Option<rspack_core::DependencyCondition> {
+    self
+      .enclosing_export
+      .as_ref()
+      .map(super::CommonJsExportCondition::for_export)
   }
 }
 

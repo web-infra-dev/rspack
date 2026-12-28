@@ -15,7 +15,7 @@ use rspack_core::{
   ResolvedExportInfoTarget, SideEffectsDoOptimize, SideEffectsDoOptimizeMoveTarget,
   SideEffectsOptimizeArtifact, SideEffectsState, SideEffectsStateArtifact,
   build_module_graph::BuildModuleGraphArtifact,
-  can_move_target, get_target,
+  can_move_target_with_filter, get_target_with_filter,
   incremental::{self, IncrementalPasses, Mutation},
 };
 use rspack_error::{Diagnostic, Result};
@@ -602,26 +602,13 @@ fn can_optimize_connection(
 
   // An ESM import can wrap a require() value in a namespace or hide properties
   // of a default-only module. Keep the module that performs the assignment.
-  let is_commonjs_reexport = |export_info: &rspack_core::ExportInfoData| {
-    export_info.get_max_target().values().any(|target| {
-      target.dependency.is_some_and(|id| {
-        module_graph
-          .dependency_by_id(&id)
-          .is::<CommonJsExportRequireDependency>()
-      })
-    })
+  let can_follow = |id: &DependencyId| {
+    !module_graph
+      .dependency_by_id(id)
+      .is::<CommonJsExportRequireDependency>()
   };
   let resolve_filter = |target: &ResolvedExportInfoTarget| {
-    if side_effects_state_map[&target.module] != ConnectionState::Active(false) {
-      return false;
-    }
-    // get_target returns the edge where it stops. Check the next edge so
-    // we can still skip any ESM re-exports leading up to the wrapper.
-    let Some([name, ..]) = target.export.as_deref() else {
-      return true;
-    };
-    let exports_info = exports_info_artifact.get_exports_info_data(&target.module);
-    !is_commonjs_reexport(exports_info.get_read_only_export_info(name))
+    side_effects_state_map[&target.module] == ConnectionState::Active(false)
   };
 
   if let Some(dep) = dep.downcast_ref::<ESMExportImportedSpecifierDependency>()
@@ -629,14 +616,12 @@ fn can_optimize_connection(
   {
     let exports_info = exports_info_artifact.get_exports_info_data(&original_module);
     let export_info = exports_info.get_export_info_without_mut_module_graph(name);
-    if is_commonjs_reexport(&export_info) {
-      return None;
-    }
-    let target = can_move_target(
+    let target = can_move_target_with_filter(
       &export_info,
       module_graph,
       exports_info_artifact,
       &resolve_filter,
+      Some(&can_follow),
     )?;
     if !module_graph.can_update_module(&dependency_id, &target.module) {
       return None;
@@ -673,15 +658,12 @@ fn can_optimize_connection(
   {
     let exports_info = exports_info_artifact.get_exports_info_data(connection.module_identifier());
     let export_info = exports_info.get_export_info_without_mut_module_graph(&ids[0]);
-    if is_commonjs_reexport(&export_info) {
-      return None;
-    }
-
-    let Some(GetTargetResult::Target(target)) = get_target(
+    let Some(GetTargetResult::Target(target)) = get_target_with_filter(
       &export_info,
       module_graph,
       exports_info_artifact,
       &resolve_filter,
+      Some(&can_follow),
     ) else {
       return None;
     };

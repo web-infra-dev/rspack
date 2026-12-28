@@ -99,13 +99,76 @@ pub(crate) fn flag_dependency_exports_benchmark(c: &mut Criterion, rt: &Runtime)
 pub(crate) fn flag_dependency_usage_benchmark(c: &mut Criterion, rt: &Runtime) {
   let fs = Arc::new(MemoryFileSystem::default());
   let random_table = load_random_table();
-  let mut compiler = create_general_stage_compiler(fs.clone());
+  let compiler = create_general_stage_compiler(fs.clone());
 
   rt.block_on(async {
     fs.create_dir_all("/src".into())
       .await
       .expect("should not fail to create dir");
     prepare_large_code_splitting_case(GENERAL_STAGE_NUM_MODULES, &random_table, &fs).await;
+  });
+  bench_optimize_dependencies(c, rt, "rust@flag_dependency_usage", compiler);
+
+  // Exercise SideEffectsFlagPlugin's target lookup on wide, deep ESM re-export chains.
+  const DEPTH: usize = 20;
+  let fs = Arc::new(MemoryFileSystem::default());
+  let compiler = Compiler::builder()
+    .context("/")
+    .mode(Mode::Production)
+    .cache(CacheOptions::Disabled)
+    .entry("main", "/src/index.js")
+    .input_filesystem(fs.clone())
+    .output_filesystem(fs.clone())
+    .optimization(
+      Optimization::builder()
+        .minimize(false)
+        .concatenate_modules(false),
+    )
+    .incremental(IncrementalOptions::empty_passes())
+    .build()
+    .unwrap();
+  rt.block_on(async {
+    fs.create_dir_all("/src".into()).await.unwrap();
+    fs.write(
+      "/src/package.json".into(),
+      br#"{"type":"module","sideEffects":false}"#,
+    )
+    .await
+    .unwrap();
+    let names = (0..400).map(|i| format!("v{i}")).collect::<Vec<_>>();
+    let declarations = names
+      .iter()
+      .enumerate()
+      .map(|(i, name)| format!("export const {name} = {i};"))
+      .collect::<String>();
+    let names = names.join(",");
+    let entry = format!("import {{ {names} }} from './0.js'; globalThis.val = [{names}];");
+    fs.write("/src/index.js".into(), entry.as_bytes())
+      .await
+      .unwrap();
+    for i in 0..DEPTH {
+      let source = format!("export {{ {names} }} from './{}.js';", i + 1);
+      fs.write(format!("/src/{i}.js").as_str().into(), source.as_bytes())
+        .await
+        .unwrap();
+    }
+    fs.write(
+      format!("/src/{DEPTH}.js").as_str().into(),
+      declarations.as_bytes(),
+    )
+    .await
+    .unwrap();
+  });
+  bench_optimize_dependencies(c, rt, "rust@named_reexports", compiler);
+}
+
+fn bench_optimize_dependencies(
+  c: &mut Criterion,
+  rt: &Runtime,
+  name: &str,
+  mut compiler: Compiler,
+) {
+  rt.block_on(async {
     prepare_build_module_graph_phase(&mut compiler)
       .await
       .unwrap();
@@ -114,10 +177,10 @@ pub(crate) fn flag_dependency_usage_benchmark(c: &mut Criterion, rt: &Runtime) {
       .unwrap();
   });
 
-  assert_no_compilation_errors(&compiler.compilation, "flag_dependency_usage setup");
+  assert_no_compilation_errors(&compiler.compilation, name);
   let compiler = RefCell::new(compiler);
   let should_reset = Cell::new(false);
-  c.bench_function("rust@flag_dependency_usage", |b| {
+  c.bench_function(name, |b| {
     b.iter_batched_ref(
       || {
         let mut compiler = compiler.borrow_mut();

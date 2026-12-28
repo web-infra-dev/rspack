@@ -1,6 +1,6 @@
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsCacheable, AsOption, AsVec},
+  with::{AsCacheable, AsOption, AsPreset, AsVec},
 };
 use rspack_core::{
   AsContextDependency, Context, Dependency, DependencyCategory, DependencyCodeGeneration,
@@ -11,8 +11,13 @@ use rspack_core::{
   create_referenced_exports_by_referenced_specifiers,
 };
 
-use super::create_resource_identifier_for_contextual_commonjs_dependency;
-use crate::dependency::{DependencyBranchGuard, compose_dependency_condition};
+use super::{
+  CommonJsExportCondition, create_resource_identifier_for_contextual_commonjs_dependency,
+};
+use crate::{
+  Atom,
+  dependency::{DependencyBranchGuard, compose_dependency_condition},
+};
 
 #[cacheable]
 #[derive(Debug)]
@@ -27,6 +32,8 @@ pub struct CommonJsRequireDependency {
   referenced_specifiers: Option<Vec<ReferencedSpecifier>>,
   #[cacheable(with=AsOption<AsCacheable>)]
   branch_guard: Option<DependencyBranchGuard>,
+  #[cacheable(with=AsOption<AsPreset>)]
+  pub(crate) enclosing_export: Option<Atom>,
   context: Option<Context>,
   resource_identifier: ResourceIdentifier,
 }
@@ -48,6 +55,7 @@ impl CommonJsRequireDependency {
       loc,
       referenced_specifiers: None,
       branch_guard: None,
+      enclosing_export: None,
       context: None,
       resource_identifier: Default::default(),
     }
@@ -177,7 +185,11 @@ impl ModuleDependency for CommonJsRequireDependency {
   }
 
   fn get_condition(&self) -> Option<DependencyCondition> {
-    compose_dependency_condition(None, self.branch_guard.as_ref())
+    let base = self
+      .enclosing_export
+      .as_ref()
+      .map(CommonJsExportCondition::for_export);
+    compose_dependency_condition(base, self.branch_guard.as_ref())
   }
 }
 

@@ -1,1 +1,1 @@
-export { format, version } from "./lib.cjs";
+export { format, version, count as total } from "./bridge.js";
