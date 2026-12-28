@@ -979,6 +979,18 @@ impl Compilation {
     self.diagnostics.iter().filter(|d| d.is_error())
   }
 
+  fn compare_diagnostics(a: &&Diagnostic, b: &&Diagnostic) -> std::cmp::Ordering {
+    let offset = |d: &Diagnostic| {
+      d.labels
+        .as_ref()
+        .and_then(|labels| labels.first())
+        .map_or_default(|label| label.offset)
+    };
+    a.module_identifier
+      .cmp(&b.module_identifier)
+      .then_with(|| offset(a).cmp(&offset(b)))
+  }
+
   /// Get sorted errors based on the factors as follows in order:
   /// - module identifier
   /// - error offset
@@ -986,18 +998,7 @@ impl Compilation {
   ///   However, when it comes to the case that there are multiple errors with the same offset,
   ///   the order of these errors will not be guaranteed.
   pub fn get_errors_sorted(&self) -> impl Iterator<Item = &Diagnostic> {
-    let get_offset = |d: &Diagnostic| {
-      d.labels
-        .as_ref()
-        .and_then(|l| l.first())
-        .map_or_default(|l| l.offset)
-    };
-    self
-      .get_errors()
-      .sorted_by(|a, b| match a.module_identifier.cmp(&b.module_identifier) {
-        std::cmp::Ordering::Equal => get_offset(a).cmp(&get_offset(b)),
-        other => other,
-      })
+    self.get_errors().sorted_by(Self::compare_diagnostics)
   }
 
   pub fn get_warnings(&self) -> impl Iterator<Item = &Diagnostic> {
@@ -1011,18 +1012,7 @@ impl Compilation {
   ///   However, when it comes to the case that there are multiple errors with the same offset,
   ///   the order of these errors will not be guaranteed.
   pub fn get_warnings_sorted(&self) -> impl Iterator<Item = &Diagnostic> {
-    let get_offset = |d: &Diagnostic| {
-      d.labels
-        .as_ref()
-        .and_then(|l| l.first())
-        .map_or_default(|l| l.offset)
-    };
-    self
-      .get_warnings()
-      .sorted_by(|a, b| match a.module_identifier.cmp(&b.module_identifier) {
-        std::cmp::Ordering::Equal => get_offset(a).cmp(&get_offset(b)),
-        other => other,
-      })
+    self.get_warnings().sorted_by(Self::compare_diagnostics)
   }
 
   pub fn get_logging(&self) -> &CompilationLogging {
