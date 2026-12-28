@@ -2573,11 +2573,13 @@ impl ConcatenatedModule {
     let info = module_to_info_map
       .get(&info_id)
       .expect("should have module info");
-    let module = module_graph
-      .module_by_identifier(&info.id())
-      .expect("should have module");
+    let module = || {
+      module_graph
+        .module_by_identifier(&info.id())
+        .expect("should have module")
+    };
     let is_module_deferred = matches!(info, ModuleInfo::External(info) if info.deferred)
-      && !module.build_meta().has_top_level_await();
+      && !module().build_meta().has_top_level_await();
     let is_deferred = reexport_deferred.unwrap_or(dep_deferred) && is_module_deferred;
 
     match target {
@@ -2792,6 +2794,7 @@ impl ConcatenatedModule {
         })
       }
       ConcatenationBindingTarget::Missing(_) => {
+        let module = module();
         // A non-ESM module can join a concatenation only through the validated empty CommonJS
         // path. Missing properties are readable, but export-star getters must be omitted above.
         if !module.build_meta().esm() && module.build_info().module_exports_accessed == Some(false)
