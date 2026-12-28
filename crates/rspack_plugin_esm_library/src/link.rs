@@ -2001,7 +2001,7 @@ var {} = {{}};
       &export_info,
       module_graph,
       exports_info_artifact,
-      Arc::new(|module: &ModuleIdentifier| chunk_link.hoisted_modules.contains(module)),
+      &|module| chunk_link.hoisted_modules.contains(module),
       already_visited,
     );
 
