@@ -1801,7 +1801,7 @@ impl NormalModuleFactoryResolveForScheme for NormalModuleFactoryResolveForScheme
       .await?;
     resource_data.update(
       new_resource_data.resource,
-      new_resource_data.path,
+      new_resource_data.path.map(Into::into),
       new_resource_data.query,
       new_resource_data.fragment,
     );

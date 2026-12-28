@@ -22,11 +22,9 @@ use crate::{
   FuncUseCtx, ImportPhase, MatchContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
   ModuleFactoryResult, ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices,
   ModuleRuleEnforce, ModuleRuleOptions, ModuleRuleUse, ModuleRuleUseLoader, ModuleType,
-  ParserAndGenerator, ParserOptions, RawModule, ResolveArgs, Resolver, ResolverFactory,
-  ResourceData, RunnerContext, RuntimeGlobals, SharedPluginDriver,
-  diagnostics::EmptyDependency,
-  module_rules_matcher,
-  resolver::{ResolveResultWithHint, resolve_with_hint},
+  ParserAndGenerator, ParserOptions, RawModule, ResolveArgs, ResolveResult, Resolver,
+  ResolverFactory, ResourceData, RunnerContext, RuntimeGlobals, SharedPluginDriver,
+  diagnostics::EmptyDependency, module_rules_matcher, resolve,
 };
 
 define_hook!(NormalModuleFactoryBeforeResolve: SeriesBail(data: &mut ModuleFactoryCreateData) -> bool,tracing=false, intercept = true);
@@ -316,8 +314,7 @@ impl NormalModuleFactory {
           optional: dependency_optional,
         };
 
-        let (resource_data, resolve_dependencies) =
-          resolve_with_hint(resolve_args, plugin_driver).await;
+        let (resource_data, resolve_dependencies) = resolve(resolve_args, plugin_driver).await;
         merge_resolve_dependencies(
           &mut data.file_dependencies,
           resolve_dependencies.file_dependencies,
@@ -328,10 +325,8 @@ impl NormalModuleFactory {
         );
 
         match resource_data {
-          Ok(ResolveResultWithHint::Resource(resource, size_hint)) => {
-            UniqueArc::new(resource.into_resource_data(size_hint))
-          }
-          Ok(ResolveResultWithHint::Ignored) => {
+          Ok(ResolveResult::Resource(resource)) => UniqueArc::new(resource.into()),
+          Ok(ResolveResult::Ignored) => {
             let ident = format!("{}/{unresolved_resource}", data.context);
 
             let raw_module = if matches!(
@@ -629,7 +624,6 @@ module.exports = "data:,";
     }
 
     let created_module = hooks.create_module.call(data, &mut create_data).await?;
-    // Keep the resource unique until the hooks that update it have finished.
     let resource_data = Arc::clone(&create_data.resource_resolve_data);
     let module_data = NormalModuleFactoryModuleData {
       resource_data: &resource_data,
@@ -878,17 +872,16 @@ impl NormalModuleCreateData {
   }
 
   pub fn update_resource_data(&mut self, new_resource: String) {
-    let resource_data = Arc::get_mut(&mut self.resource_resolve_data)
-      .expect("shared resource resolve data cannot be mutated after module creation");
-    if resource_data.resource() != new_resource {
-      let parsed = parse_resource(&new_resource);
-      resource_data.update(
-        new_resource,
-        Some(parsed.path.into_string()),
-        parsed.query,
-        parsed.fragment,
-      );
+    if self.resource_resolve_data.resource() == new_resource {
+      return;
     }
+    let parsed = parse_resource(&new_resource);
+    Arc::make_mut(&mut self.resource_resolve_data).update(
+      new_resource,
+      Some(parsed.path),
+      parsed.query,
+      parsed.fragment,
+    );
   }
 }
 

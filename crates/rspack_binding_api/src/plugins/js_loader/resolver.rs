@@ -2,7 +2,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use rspack_core::{
   BoxLoader, Context, Loader, LoaderExecutionKind, ModuleFactoryCreateData, ModuleRuleUseLoader,
-  NormalModuleFactoryResolveLoader, ResolveResult, Resolver, Resource, RunnerContext,
+  NormalModuleFactoryResolveLoader, ResolveResult, Resolver, RunnerContext,
   cache::is_node_package_path,
 };
 use rspack_error::Result;
@@ -15,7 +15,7 @@ use super::JsLoaderRspackPlugin;
 
 #[derive(Debug)]
 pub struct JsLoader {
-  path: String,
+  path: InternedPath,
   query: Option<Box<str>>,
   cache_name: Option<Box<str>>,
   r#type: Option<Cow<'static, str>>,
@@ -25,8 +25,8 @@ pub struct JsLoader {
 impl Loader<RunnerContext> for JsLoader {
   fn request(&self) -> Cow<'_, str> {
     match self.query.as_deref() {
-      Some(query) => Cow::Owned(concat_string!(&self.path, query)),
-      None => Cow::Borrowed(&self.path),
+      Some(query) => Cow::Owned(concat_string!(self.path.as_str(), query)),
+      None => Cow::Borrowed(self.path.as_str()),
     }
   }
 
@@ -119,14 +119,11 @@ pub(crate) async fn resolve_loader(
 
   match resolve_result {
     ResolveResult::Resource(resource) => {
-      let Resource {
-        path,
-        query,
-        description_data,
-        ..
-      } = resource;
+      let path = resource.file.into_path();
+      let query = resource.query;
+      let description_data = resource.description_data;
       let build_dependencies = if l.cache() {
-        vec![InternedPath::from(path.as_path())]
+        vec![path.clone()]
       } else {
         Vec::new()
       };
@@ -136,10 +133,9 @@ pub(crate) async fn resolve_loader(
         None
       };
 
-      let path = path.into_string();
-      let r#type = if path.ends_with(".mjs") {
+      let r#type = if path.as_str().ends_with(".mjs") {
         Some(Cow::Borrowed("module"))
-      } else if path.ends_with(".cjs") {
+      } else if path.as_str().ends_with(".cjs") {
         Some(Cow::Borrowed("commonjs"))
       } else {
         description_data.as_ref().and_then(|data| {
@@ -148,14 +144,6 @@ pub(crate) async fn resolve_loader(
             .and_then(|t| t.as_str().map(|t| Cow::Owned(t.to_owned())))
         })
       };
-      // Node's module loader can misread a namespaced drive path as just the drive.
-      #[cfg(windows)]
-      let path = if rspack_paths::dos_device_path_prefix_len(&path) == 0 {
-        path
-      } else {
-        rspack_paths::strip_dos_device_path_prefix(&path).into_owned()
-      };
-
       // Favor an explicit loader query over an aliased query (webpack issue-3320).
       let query = if let Some(query) = explicit_query {
         Some(query.into())
@@ -165,6 +153,13 @@ pub(crate) async fn resolve_loader(
         l.ident
           .as_ref()
           .map(|ident| concat_string!("??", ident).into_boxed_str())
+      };
+      // Node's module loader can misread a namespaced drive path as just the drive.
+      #[cfg(windows)]
+      let path = if rspack_paths::dos_device_path_prefix_len(path.as_str()) == 0 {
+        path
+      } else {
+        InternedPath::from(rspack_paths::strip_dos_device_path_prefix(path.as_str()).as_ref())
       };
       Ok(Some(Arc::new(JsLoader {
         path,

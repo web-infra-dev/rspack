@@ -246,15 +246,8 @@ impl ContextModuleFactory {
           .trim_end_matches('!')
           .cow_replace("!!", "!");
 
-        let loaders = if loaders_request.is_empty() {
-          vec![]
-        } else {
-          loaders_request.split('!').collect()
-        };
         let resource = request[idx + 1..].to_string();
-
-        let mut loader_result = Vec::with_capacity(loaders.len());
-        for loader_request in loaders {
+        for loader_request in loaders_request.split_terminator('!') {
           let (result, dependencies) = self
             .loader_resolver
             .resolve_with_context(data.context.as_ref(), loader_request)
@@ -273,8 +266,8 @@ impl ContextModuleFactory {
           })?;
           match resolve_result {
             ResolveResult::Resource(resource) => {
-              let resource = resource.full_path();
-              loader_result.push(resource);
+              loaders_prefix.push_str(&resource.full_path());
+              loaders_prefix.push('!');
             }
             ResolveResult::Ignored => {
               let context = data.context.to_string();
@@ -284,13 +277,7 @@ impl ContextModuleFactory {
             }
           }
         }
-        let request = format!(
-          "{}{}{}",
-          loaders_prefix,
-          loader_result.join("!"),
-          if loader_result.is_empty() { "" } else { "!" }
-        );
-        (request, resource)
+        (loaders_prefix, resource)
       }
       None => (String::new(), request),
     };
@@ -348,7 +335,7 @@ impl ContextModuleFactory {
             ContextModulePattern::Glob(resolve_context_module_glob_alias(
               patterns,
               request.path.as_str(),
-              resource.path.as_str(),
+              resource.file.path().as_str(),
               glob.context.as_str(),
               glob.compiler_context.as_str(),
             ));
@@ -356,7 +343,7 @@ impl ContextModuleFactory {
 
         let options = ContextModuleOptions {
           addon: loader_request.clone(),
-          resource: resource.path,
+          resource: resource.file.path().to_path_buf(),
           resource_query: resource.query,
           resource_fragment: resource.fragment,
           layer: data.issuer_layer.clone(),

@@ -10,12 +10,12 @@ use rspack_util::{fx_hash::FxDashMap, time::current_time};
 use rustc_hash::FxHasher;
 use tokio::sync::Mutex;
 
-use super::{ResolveDependencies, ResolveInnerError, ResolveResultWithHint};
+use super::{ResolveDependencies, ResolveInnerError, ResolveResult};
 use crate::cache::{CacheFacade, CacheValue, FileSystemInfo, Snapshot, SnapshotValidationResult};
 
 #[cacheable]
 enum CachedResolutionResult {
-  Resolved(ResolveResultWithHint),
+  Resolved(ResolveResult),
   NotFound(String),
 }
 
@@ -58,14 +58,14 @@ impl ResolverCache {
     request: &str,
     generator: G,
   ) -> (
-    Result<ResolveResultWithHint, ResolveInnerError>,
+    Result<ResolveResult, ResolveInnerError>,
     ResolveDependencies,
   )
   where
     G: FnOnce() -> F,
     F: Future<
       Output = (
-        Result<ResolveResultWithHint, ResolveInnerError>,
+        Result<ResolveResult, ResolveInnerError>,
         ResolveDependencies,
       ),
     >,
