@@ -432,9 +432,70 @@ fn not_preceded_at_import() {
 }
 
 #[test]
+fn at_import_with_rule_body_at_top_level() {
+  let input = indoc! {r#"
+        @import "./missing.css" { color: red; }
+        @import "./after.css";
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert!(warnings.is_empty());
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./after.css",
+    None,
+    None,
+    None,
+    r#"@import "./after.css";"#,
+  );
+  assert_eq!(dependencies.len(), 1);
+}
+
+#[test]
+fn at_import_with_mismatched_brace_in_rule_body_function() {
+  let input = indoc! {r#"
+        @import "./missing.css" { f(}) color: red; }
+        @import "./after.css";
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Css);
+  assert!(warnings.is_empty());
+  assert_import_dependency(
+    input,
+    import_dependency(&dependencies, 0),
+    "./after.css",
+    None,
+    None,
+    None,
+    r#"@import "./after.css";"#,
+  );
+  assert_eq!(dependencies.len(), 1);
+}
+
+#[test]
+fn at_import_with_stray_closing_brace_at_top_level() {
+  let input = indoc! {r#"
+        @import "./missing.css" }
+        .discarded { background: url(./missing.png); }
+        .kept { background: url(./ok.png); }
+    "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_local_class_dependency(input, &dependencies[0], ".kept", false);
+  assert_url_dependency(
+    input,
+    &dependencies[1],
+    "./ok.png",
+    UrlRangeKind::Function,
+    "url(./ok.png)",
+  );
+  assert_eq!(dependencies.len(), 2);
+}
+
+#[test]
 fn at_import_with_at_keyword_in_top_level_prelude() {
   let input = indoc! {r#"
         @import @charset "utf-8";
+        @import "./missing.css" @keyframes foo {};
         @import "./after.css";
     "#};
   let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
