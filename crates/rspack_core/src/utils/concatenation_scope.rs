@@ -7,12 +7,14 @@ use rspack_cacheable::{
   with::{AsCacheable, AsMap, AsOption, AsPreset, AsVec},
 };
 use rspack_collections::IdentifierIndexMap;
+use rspack_hash::RspackHashDigest;
 use rspack_intern::{Atom, AtomMap};
-use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify_str_array};
+use rspack_util::{concat_string, fx_hash::FxIndexMap, itoa, json_stringify_str_array};
 
 use crate::{
   ConcatenatedExport, ModuleIdentifier,
   concatenated_module::{ConcatenatedImportMap, ConcatenatedModuleInfo, ModuleInfo},
+  escape_identifier,
 };
 
 pub static DEFAULT_EXPORT_ATOM: LazyLock<Atom> = LazyLock::new(|| "__rspack_default_export".into());
@@ -30,9 +32,9 @@ pub struct ModuleReferenceFlags {
   pub asi_safe: Option<bool>,
 }
 
-/// Owned reference data decoded from an identifier or retained for ESM library linking.
+/// A reference is identified by its target, export path and call-site semantics.
 #[cacheable]
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ModuleReferenceOptions {
   #[cacheable(with=AsVec<AsPreset>)]
   pub ids: Vec<Atom>,
@@ -86,6 +88,7 @@ pub struct ConcatenationScope {
   pub modules_map: Arc<IdentifierIndexMap<ModuleInfo>>,
   pub data: anymap::Map<dyn CloneAny + Send + Sync>,
   pub refs: IdentifierIndexMap<FxIndexMap<String, ModuleReferenceOptions>>,
+  module_reference_prefix: Option<Arc<str>>,
   collect_codegen_data: bool,
 }
 
@@ -102,8 +105,22 @@ impl ConcatenationScope {
       modules_map,
       data: Default::default(),
       refs: IdentifierIndexMap::default(),
+      module_reference_prefix: None,
       collect_codegen_data: false,
     }
+  }
+
+  pub(crate) fn module_reference_prefix(hash: &RspackHashDigest) -> Arc<str> {
+    // The configured digest can contain characters such as '+' and '/' in base64.
+    let hash = escape_identifier(hash.encoded());
+    Arc::from(format!("{MODULE_REFERENCE_PREFIX}_{hash}_"))
+  }
+
+  /// Only ordinary concatenation can resolve module-local slots. The ESM library
+  /// linker merges reference keys across modules and needs the full encoding.
+  pub(crate) fn with_module_reference_prefix(mut self, prefix: &Arc<str>) -> Self {
+    self.module_reference_prefix = Some(Arc::clone(prefix));
+    self
   }
 
   /// Persist the codegen mutations that are consumed after module code
@@ -213,6 +230,25 @@ impl ConcatenationScope {
       .get(module)
       .expect("should have module info");
 
+    if let Some(prefix) = &self.module_reference_prefix
+      && !self.collect_codegen_data
+    {
+      // Repeated references share a slot only if their call-site semantics match.
+      let (slot, _) = self
+        .current_module
+        .module_references
+        .insert_full(ModuleReferenceOptions {
+          ids: ids.to_vec(),
+          call,
+          direct_import,
+          this_free,
+          deferred_import,
+          asi_safe,
+          index: info.index(),
+        });
+      return concat_string!(prefix.as_ref(), itoa::Buffer::new().format(slot), "__._");
+    }
+
     let export_data = (!ids.is_empty()).then(|| json_stringify_str_array(ids));
     let export_len = export_data.as_ref().map_or(2, |json| json.len() * 2);
 
@@ -249,8 +285,6 @@ impl ConcatenationScope {
     for part in suffix {
       module_ref.push_str(part);
     }
-    // Regular concatenation decodes references from the generated identifiers.
-    // Only the ESM library linker needs the reference map.
     if self.collect_codegen_data {
       self.refs.entry(*module).or_default().insert(
         module_ref.clone(),
@@ -269,6 +303,15 @@ impl ConcatenationScope {
     module_ref
   }
 
+  pub(crate) fn module_reference_slot(name: &str, prefix: &str) -> Option<usize> {
+    let slot = name.strip_prefix(prefix)?.strip_suffix("__")?;
+    if slot.len() > 1 && slot.starts_with('0') {
+      return None;
+    }
+    slot.parse().ok()
+  }
+
+  /// Decode a self-contained reference created without a module hash prefix.
   pub fn match_module_reference(name: &str) -> Option<ModuleReferenceOptions> {
     let name = name.strip_prefix(MODULE_REFERENCE_PREFIX)?;
     let encoded = name
@@ -382,7 +425,7 @@ mod tests {
 
   #[test]
   fn create_module_reference_round_trips_through_matcher() {
-    let (mut scope, referenced_module_id) = create_test_scope(7);
+    let (scope, referenced_module_id) = create_test_scope(7);
     let ids = [Atom::from("default"), Atom::from("named")];
     let flags = ModuleReferenceFlags {
       call: true,
@@ -392,20 +435,39 @@ mod tests {
       asi_safe: Some(false),
     };
 
+    let prefix = ConcatenationScope::module_reference_prefix(&"0123456789abcdef".into());
+    let mut scope = scope.with_module_reference_prefix(&prefix);
     let module_ref = scope.create_module_reference(&referenced_module_id, &ids, flags);
     assert!(scope.refs.is_empty());
+    let identifier = module_ref.strip_suffix("._").expect("property access");
+    assert_eq!(identifier, "__rspack_module_ref_0123456789abcdef_0__");
+    let slot = ConcatenationScope::module_reference_slot(identifier, &prefix).expect("slot");
+    assert_eq!(
+      ConcatenationScope::module_reference_slot(
+        identifier,
+        "__rspack_module_ref_fedcba9876543210_"
+      ),
+      None
+    );
+    let repeated = scope.create_module_reference(&referenced_module_id, &ids, flags);
+    assert_eq!(module_ref, repeated);
 
     scope.enable_codegen_data_collection();
-    scope.create_module_reference(&referenced_module_id, &ids, flags);
+    let library_ref = scope.create_module_reference(&referenced_module_id, &ids, flags);
     let output = scope.take_codegen_data_output();
     let stored = output
       .refs()
       .get(&referenced_module_id)
-      .and_then(|refs| refs.get(&module_ref))
+      .and_then(|refs| refs.get(&library_ref))
       .expect("should store created module reference");
-    let parsed = ConcatenationScope::match_module_reference(&module_ref)
-      .expect("should parse full module reference");
-    for reference in [stored, &parsed] {
+    let indexed = scope
+      .current_module
+      .module_references
+      .get_index(slot)
+      .expect("indexed reference");
+    let parsed =
+      ConcatenationScope::match_module_reference(&library_ref).expect("library reference");
+    for reference in [stored, indexed, &parsed] {
       assert_eq!(reference.ids, ids);
       assert_eq!(reference.call, flags.call);
       assert_eq!(reference.direct_import, flags.direct_import);
@@ -414,26 +476,46 @@ mod tests {
       assert_eq!(reference.asi_safe, flags.asi_safe);
     }
     assert_eq!(stored.index, 0);
+    assert_eq!(indexed.index, 7);
     assert_eq!(parsed.index, 7);
   }
 
   #[test]
-  fn match_module_reference_accepts_identifier_without_property_access_suffix() {
-    let parsed = ConcatenationScope::match_module_reference(
-      "__rspack_module_ref3_ns_call_directImport_deferredImport_asiSafe1__",
-    )
-    .expect("should parse identifier-only module reference");
-
-    assert!(parsed.ids.is_empty());
-    assert!(parsed.call);
-    assert!(parsed.direct_import);
-    assert!(parsed.deferred_import);
-    assert_eq!(parsed.asi_safe, Some(true));
-    assert_eq!(parsed.index, 3);
+  fn module_reference_distinguishes_call_sites_and_namespace() {
+    let (scope, target) = create_test_scope(3);
+    let mut scope =
+      scope.with_module_reference_prefix(&Arc::from("__rspack_module_ref_0123456789abcdef_"));
+    let ids = [Atom::from("named")];
+    let flags = ModuleReferenceFlags {
+      call: true,
+      asi_safe: Some(true),
+      ..Default::default()
+    };
+    let call = scope.create_module_reference(&target, &ids, flags);
+    let value = scope.create_module_reference(
+      &target,
+      &ids,
+      ModuleReferenceFlags {
+        call: false,
+        ..flags
+      },
+    );
+    let namespace = scope.create_module_reference(&target, &[], flags);
+    assert_ne!(call, value);
+    assert_ne!(call, namespace);
+    assert_eq!(scope.current_module.module_references.len(), 3);
   }
 
   #[test]
   fn match_module_reference_rejects_invalid_suffix() {
+    let prefix = "__rspack_module_ref_0123456789abcdef_";
+    for name in [
+      "__rspack_module_ref0__",
+      "__rspack_module_ref_0123456789abcdef_00__",
+      "__rspack_module_ref_0123456789abcdef_0_bad__",
+    ] {
+      assert!(ConcatenationScope::module_reference_slot(name, prefix).is_none());
+    }
     assert!(
       ConcatenationScope::match_module_reference("__rspack_module_ref1_ns_asiSafe2__").is_none()
     );
