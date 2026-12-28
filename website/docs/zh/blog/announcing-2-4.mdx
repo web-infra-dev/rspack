@@ -313,9 +313,17 @@ export default {
 
 ### Rsbuild
 
-@chenjiahan
+#### 内置 CSS 支持 \{#rsbuild-builtin-css}
 
-{/* TODO: 2.4.0 正式发布前补充 Rsbuild 更新 */}
+Rsbuild 2.4 新增了 [内置 CSS 支持](https://rsbuild.rs/zh/config/css)。
+
+过去，Rsbuild 默认使用 JavaScript 实现的 `css-loader` 来处理 CSS 文件。现在，你可以通过一行配置启用 Rspack 内置的 Rust CSS 实现，减少 CSS 解析和转换的开销：
+
+```ts filename="rsbuild.config.ts"
+export default {
+  css: true,
+};
+```
 
 ### Rslib
 
