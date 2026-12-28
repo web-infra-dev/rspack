@@ -1,6 +1,6 @@
 use std::{
   boxed::Box,
-  rc::Rc,
+  rc::{Rc, Weak},
   sync::{Arc, Mutex},
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -104,11 +104,16 @@ pub struct NativeTimeInfoTable {
   pub missing: Vec<String>,
 }
 
+#[derive(Default)]
+struct TimeInfoCache {
+  files: PathCache,
+  directories: PathCache,
+}
+
 /// Owns the timestamp snapshot so either table can be converted after the watcher closes.
 #[napi]
 pub struct NativeTimeInfoEntries {
-  file_paths: Rc<PathCache>,
-  directory_paths: Rc<PathCache>,
+  cache: Weak<TimeInfoCache>,
   file_timestamps: TimeInfoEntries,
   directory_timestamps: TimeInfoEntries,
 }
@@ -121,12 +126,13 @@ impl NativeTimeInfoEntries {
     env: &'env Env,
     this: This<'env>,
   ) -> napi::Result<Object<'env>> {
+    let cache = self.cache.upgrade();
     cache_time_info_table(
       env,
       this,
       "fileTimestamps",
       std::mem::take(&mut self.file_timestamps),
-      &self.file_paths,
+      cache.as_ref().map(|cache| &cache.files),
     )
   }
 
@@ -136,12 +142,13 @@ impl NativeTimeInfoEntries {
     env: &'env Env,
     this: This<'env>,
   ) -> napi::Result<Object<'env>> {
+    let cache = self.cache.upgrade();
     cache_time_info_table(
       env,
       this,
       "directoryTimestamps",
       std::mem::take(&mut self.directory_timestamps),
-      &self.directory_paths,
+      cache.as_ref().map(|cache| &cache.directories),
     )
   }
 }
@@ -156,13 +163,16 @@ pub struct NativeWatchUndelayedEvent {
   pub mtime: Option<Null>,
 }
 
+#[derive(Default)]
+struct ActiveWatcher {
+  time_info_cache: Rc<TimeInfoCache>,
+  delivery: Option<Arc<JsDeliveryStream>>,
+}
+
 #[napi]
 pub struct NativeWatcher {
   watcher: FsWatcher,
-  file_paths: Rc<PathCache>,
-  directory_paths: Rc<PathCache>,
-  closed: bool,
-  delivery: Option<Arc<JsDeliveryStream>>,
+  active: Option<ActiveWatcher>,
 }
 
 fn timestamp_to_system_time(millis: u64) -> SystemTime {
@@ -184,10 +194,7 @@ impl NativeWatcher {
 
     Self {
       watcher,
-      file_paths: Default::default(),
-      directory_paths: Default::default(),
-      closed: false,
-      delivery: None,
+      active: Some(ActiveWatcher::default()),
     }
   }
 
@@ -206,17 +213,17 @@ impl NativeWatcher {
     #[napi(ts_arg_type = "(event: NativeWatchUndelayedEvent) => void")]
     callback_undelayed: Function<'static>,
   ) -> napi::Result<()> {
-    if self.closed {
+    let Some(active) = &mut self.active else {
       return Err(napi::Error::from_reason(
         "The native watcher has been closed, cannot watch again.",
       ));
-    }
+    };
 
-    let delivery = match &self.delivery {
+    let delivery = match &active.delivery {
       Some(delivery) => Arc::clone(delivery),
       None => {
         let delivery = Arc::new(JsDeliveryStream::new(&env)?);
-        self.delivery = Some(Arc::clone(&delivery));
+        active.delivery = Some(Arc::clone(&delivery));
         delivery
       }
     };
@@ -266,12 +273,9 @@ impl NativeWatcher {
 
   #[napi(ts_return_type = "Promise<void>")]
   pub fn close<'env>(&mut self, env: &'env Env) -> napi::Result<PromiseRaw<'env, ()>> {
-    self.closed = true;
-    self.file_paths.clear();
-    self.directory_paths.clear();
     // Handler references keep the stream alive until the ordered close aborts
     // both executor tasks. Already queued messages retain their own callbacks.
-    self.delivery.take();
+    self.active = None;
 
     // Call outside the async block: the synchronous enqueue keeps close
     // ordered behind preceding `watch` calls.
@@ -312,8 +316,10 @@ impl NativeWatcher {
   pub fn collect_time_info_entries(&self) -> NativeTimeInfoEntries {
     let (file_timestamps, directory_timestamps) = self.watcher.collect_time_info_entries();
     NativeTimeInfoEntries {
-      file_paths: Rc::clone(&self.file_paths),
-      directory_paths: Rc::clone(&self.directory_paths),
+      cache: self
+        .active
+        .as_ref()
+        .map_or_else(Weak::new, |active| Rc::downgrade(&active.time_info_cache)),
       file_timestamps,
       directory_timestamps,
     }

@@ -61,7 +61,7 @@ impl PathColumn {
 }
 
 impl PathCache {
-  pub(super) fn clear(&self) {
+  fn clear(&self) {
     self.0.take();
   }
 
@@ -82,17 +82,22 @@ pub(super) fn cache_time_info_table<'env>(
   mut this: This<'env>,
   name: &str,
   rows: TimeInfoEntries,
-  cache: &PathCache,
+  cache: Option<&PathCache>,
 ) -> napi::Result<Object<'env>> {
   let value = if rows.is_empty() {
-    cache.clear();
+    if let Some(cache) = cache {
+      cache.clear();
+    }
     let mut table = Object::new(env)?;
     table.set_named_property("entries", env.create_array(0)?)?;
     table.set_named_property("missing", env.create_array(0)?)?;
     table
   } else {
     let times = pack_times(&rows);
-    let column = cache.intern(env, rows)?;
+    let column = match cache {
+      Some(cache) => cache.intern(env, rows)?,
+      None => Rc::new(PathColumn::new(env, rows)?),
+    };
     column
       .materialize
       .borrow_back(env)?
