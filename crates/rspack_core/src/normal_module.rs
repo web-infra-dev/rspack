@@ -1,22 +1,14 @@
-use std::{
-  borrow::Cow,
-  sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-  },
-};
+use std::{borrow::Cow, sync::Arc};
 
 use derive_more::Debug;
-use rspack_cacheable::{
-  cacheable, cacheable_dyn,
-  with::{As, Skip},
-};
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_error::{Diagnosable, Diagnostic, Result, error};
 use rspack_fs::ReadableFileSystem;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
-use rspack_loader_runner::{Content, LoaderContext, LoaderMetadataList, ResourceData, run_loaders};
+use rspack_loader_runner::{
+  Content, LoaderContext, LoaderMetadataList, ResourceData, create_loader_items, run_loaders,
+};
 use rspack_sources::{
   BoxSource, CachedSource, OriginalSource, RawBufferSource, RawStringSource, SourceExt, SourceMap,
   SourceMapSource, WithoutOriginalOptions,
@@ -26,19 +18,17 @@ use tracing::{Instrument, info_span};
 
 use crate::{
   BoxLoader, BoxModule, BuildContext, ChunkGraph, CodeGenerationResultBuilder, Compilation,
-  ConnectionState, Context, DependenciesBlock, DependenciesBlockData, FactoryMetaStore,
-  GenerateContext, GeneratorOptions, ImportPhase, LibIdentOptions, Module, ModuleBuildResultState,
-  ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType, NeedBuildContext,
-  OptimizationBailoutItem, OutputOptions, ParseContext, ParseResult, ParserAndGenerator,
-  ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext, RuntimeGlobals, RuntimeSpec,
-  SideEffectsStateArtifact, SnapshotValidationResult, SourceType, ValueCacheVersions,
-  cache::FileSystemInfo,
-  contextify, contextify_source_map, contextify_source_url,
-  diagnostics::ModuleBuildError,
-  get_context, impl_module_state, module_analyzed_side_effect_free,
-  module_declared_side_effect_free, module_update_hash,
-  utils::{SourceSizeCache, SourceSizeCacheSerde},
+  ConcatenationBailout, ConnectionState, Context, DependenciesBlock, DependenciesBlockData,
+  FactoryMetaStore, GenerateContext, GeneratorOptions, LibIdentOptions, Module,
+  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType,
+  NeedBuildContext, NormalModuleCreateData, OptimizationBailoutItem, OutputOptions, ParseContext,
+  ParseResult, ParserAndGenerator, ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext,
+  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SnapshotValidationResult, SourceType,
+  ValueCacheVersions, cache::FileSystemInfo, contextify, contextify_source_map,
+  contextify_source_url, diagnostics::ModuleBuildError, get_context, impl_module_state,
+  module_analyzed_side_effect_free, module_declared_side_effect_free, module_update_hash,
+  utils::SourceSizeCache,
 };
 
 #[derive(Debug, Clone)]
@@ -75,7 +65,7 @@ impl ModuleIssuer {
 }
 
 define_hook!(NormalModuleReadResource: SeriesBail(resource_data: &ResourceData, fs: &Arc<dyn ReadableFileSystem>) -> Content,tracing=false);
-define_hook!(NormalModuleLoader: Series(loader_context: &mut LoaderContext<RunnerContext>),tracing=false);
+define_hook!(NormalModuleLoader: Sync(loader_context: &mut LoaderContext<RunnerContext>),tracing=false);
 define_hook!(NormalModuleLoaderStartYielding: Series(loader_context: &mut LoaderContext<RunnerContext>),tracing=false);
 define_hook!(NormalModuleBeforeLoaders: Series(module: &mut NormalModule),tracing=false);
 
@@ -87,7 +77,6 @@ pub struct NormalModuleHooks {
   pub before_loaders: NormalModuleBeforeLoadersHook,
 }
 
-#[cacheable]
 #[derive(Debug)]
 pub struct NormalModule {
   id: ModuleIdentifier,
@@ -114,7 +103,6 @@ pub struct NormalModule {
   /// Loaders for the module
   #[debug(skip)]
   loaders: Vec<BoxLoader>,
-  #[cacheable(with=Skip)]
   loader_metadata: Option<LoaderMetadataList>,
 
   /// Matched rule effects used to resolve parser, generator, and resolve options.
@@ -122,86 +110,76 @@ pub struct NormalModule {
   /// enable/disable extracting source map
   extract_source_map: Option<bool>,
 
-  #[allow(unused)]
-  debug_id: usize,
-  #[cacheable(with=As<SourceSizeCacheSerde>)]
   cached_source_sizes: SourceSizeCache,
 
   factory_meta: FactoryMetaStore,
   build_result: ModuleBuildResultState,
   /// A seal-stage override, excluded from reusable build state.
-  #[cacheable(with=Skip)]
   asset_filename_override: std::sync::RwLock<Option<crate::Filename>>,
 }
 
-static DEBUG_ID: AtomicUsize = AtomicUsize::new(1);
-
 impl NormalModule {
-  fn create_id<'request>(
-    module_type: &ModuleType,
-    layer: Option<&ModuleLayer>,
-    request: &'request str,
-    phase: ImportPhase,
-  ) -> Cow<'request, str> {
-    if matches!(module_type, ModuleType::WasmAsync) {
-      let mut id = format!("{module_type}|{request}|{}", phase.as_str());
-      if let Some(layer) = layer {
-        id.push('|');
-        id.push_str(layer);
-      }
-      id.into()
-    } else if let Some(layer) = layer {
-      format!("{module_type}|{request}|{layer}").into()
-    } else if *module_type == ModuleType::JsAuto {
-      request.into()
-    } else {
-      format!("{module_type}|{request}").into()
+  pub fn create_identifier(data: &NormalModuleCreateData, modifiers: &[&str]) -> ModuleIdentifier {
+    let module_type =
+      (!data.module_type.is_js_auto() || data.layer.is_some()).then_some(data.module_type.as_str());
+    if module_type.is_none() && modifiers.is_empty() {
+      return data.request.as_str().into();
     }
+
+    let layer = data.layer.as_deref();
+    let modifiers_len = if modifiers.is_empty() {
+      0
+    } else {
+      modifiers.iter().map(|part| part.len()).sum::<usize>() + modifiers.len() + 1
+    };
+    let mut id = String::with_capacity(
+      module_type.map_or(0, |ty| ty.len() + 1)
+        + data.request.len()
+        + layer.map_or(0, |layer| layer.len() + 2)
+        + modifiers_len,
+    );
+    if let Some(ty) = module_type {
+      id.push_str(ty);
+      id.push('|');
+    }
+    id.push_str(&data.request);
+    if let Some(layer) = layer {
+      id.push('[');
+      id.push_str(layer);
+      id.push(']');
+    }
+    if let Some((first, rest)) = modifiers.split_first() {
+      id.push('(');
+      id.push_str(first);
+      for part in rest {
+        id.push('|');
+        id.push_str(part);
+      }
+      id.push(')');
+    }
+    id.into()
   }
 
-  #[allow(clippy::too_many_arguments)]
-  pub fn new(
-    request: String,
-    user_request: String,
-    raw_request: String,
-    module_type: impl Into<ModuleType>,
-    layer: Option<ModuleLayer>,
-    parser_and_generator: Box<dyn ParserAndGenerator>,
-    effect_indices: ModuleRuleEffectIndices,
-    match_resource: Option<ResourceData>,
-    resource_data: Arc<ResourceData>,
-    loaders: Vec<BoxLoader>,
-    loader_metadata: Option<LoaderMetadataList>,
-    context: Option<Context>,
-    extract_source_map: Option<bool>,
-    import_phase: ImportPhase,
-  ) -> Self {
-    let module_type = module_type.into();
-    let id = ModuleIdentifier::from(
-      Self::create_id(&module_type, layer.as_ref(), &request, import_phase).as_ref(),
-    );
-    let request = (request != id.as_str()).then(|| request.into_boxed_str());
-    let user_request =
-      (user_request != resource_data.resource()).then(|| user_request.into_boxed_str());
+  pub fn new(id: ModuleIdentifier, data: NormalModuleCreateData) -> Self {
+    let resource_data = data.resource_resolve_data;
     let mut build_result = ModuleBuildResultState::default();
-    build_result.get_mut().build_info_mut().import_phase = import_phase;
+    build_result.get_mut().build_info_mut().import_phase = data.import_phase;
     Self {
       id,
-      context: context.unwrap_or_else(|| get_context(&resource_data)),
-      request,
-      user_request,
-      raw_request: raw_request.into_boxed_str(),
-      module_type,
-      layer,
-      parser_and_generator,
-      effect_indices,
-      match_resource: match_resource.map(Box::new),
+      context: data.context.unwrap_or_else(|| get_context(&resource_data)),
+      request: (data.request != id.as_str()).then(|| data.request.into_boxed_str()),
+      user_request: (data.user_request != resource_data.resource())
+        .then(|| data.user_request.into_boxed_str()),
+      raw_request: data.raw_request.into_boxed_str(),
+      module_type: data.module_type,
+      layer: data.layer,
+      parser_and_generator: data.parser_and_generator,
+      effect_indices: data.effect_indices,
+      match_resource: data.match_resource,
       resource_data,
-      loaders,
-      loader_metadata,
-      debug_id: DEBUG_ID.fetch_add(1, Ordering::Relaxed),
-      extract_source_map,
-
+      loaders: data.loaders,
+      loader_metadata: data.loader_metadata,
+      extract_source_map: data.extract_source_map,
       cached_source_sizes: SourceSizeCache::default(),
       factory_meta: Default::default(),
       build_result,
@@ -211,6 +189,15 @@ impl NormalModule {
 
   pub fn id(&self) -> ModuleIdentifier {
     self.id
+  }
+
+  pub(crate) fn name_for_condition_str(&self) -> &str {
+    // Align with https://github.com/webpack/webpack/blob/8241da7f1e75c5581ba535d127fa66aeb9eb2ac8/lib/NormalModule.js#L375
+    let resource = self
+      .match_resource()
+      .unwrap_or_else(|| &self.resource_data)
+      .resource();
+    rspack_util::identifier::split_at_query_mark(resource).0
   }
 
   pub fn match_resource(&self) -> Option<&ResourceData> {
@@ -317,7 +304,6 @@ impl NormalModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Module for NormalModule {
   impl_module_state!();
@@ -410,8 +396,8 @@ impl Module for NormalModule {
       .create_snapshot(
         Some(build_start_time),
         &build_info.dependencies.file,
-        &build_info.dependencies.context,
-        &build_info.dependencies.missing,
+        build_info.dependencies.context(),
+        build_info.dependencies.missing(),
         file_system_info.module_strategy(),
       )
       .await?;
@@ -460,33 +446,17 @@ impl Module for NormalModule {
       .await?;
 
     let plugin = Arc::new(RspackLoaderRunnerPlugin {
-      plugin_driver: build_context.plugin_driver.clone(),
+      build_context: build_context.clone(),
       extract_source_map: self.extract_source_map,
     });
 
-    let compiler_id = build_context.compiler_id;
-    let compilation_id = build_context.compilation_id;
-    let compiler_options = build_context.compiler_options.clone();
-    let resolver_factory = build_context.resolver_factory.clone();
-    let module_executor = build_context.module_executor.clone();
     let fs = build_context.fs.clone();
-    let loader_cache = build_context.loader_cache.upgrade();
     let (loader_result, err) = run_loaders(
-      self.loaders.clone(),
-      self.loader_metadata.clone(),
+      create_loader_items(&self.loaders, self.loader_metadata.as_ref()),
       self.resource_data.clone(),
-      Some(plugin.clone()),
+      Some(plugin),
       RunnerContext {
-        compiler_id,
-        compilation_id,
-        options: compiler_options,
-        fs: fs.clone(),
-        loader_cache,
-        loader_build_dependencies_cache: build_context.loader_build_dependencies_cache.clone(),
-        loader_cache_counters: build_context.loader_cache_counters.clone(),
-        file_system_info: build_context.file_system_info.clone(),
-        resolver_factory,
-        module_executor,
+        build_context,
         source_map_kind: self.build_result.get().source_map_kind,
         module: self,
       },
@@ -494,14 +464,19 @@ impl Module for NormalModule {
     )
     .instrument(info_span!("NormalModule:run_loaders",))
     .await;
-    self = loader_result.context.module;
+    let RunnerContext {
+      build_context,
+      module,
+      ..
+    } = loader_result.context;
+    self = module;
 
     let build_result = self.build_result.get_mut();
     build_result.diagnostics.extend(loader_result.diagnostics);
 
     let build_info = build_result.build_info_mut();
     build_info.cacheable = loader_result.cacheable;
-    build_info.dependencies = loader_result.dependencies;
+    build_info.dependencies = loader_result.dependencies.into();
 
     if let Some(err) = err {
       build_result.source = None;
@@ -523,8 +498,12 @@ impl Module for NormalModule {
       return Ok(BoxModule::new(self));
     }
 
-    let generator_options = self.get_generator_options(&build_context.compiler_options.module);
-    let is_binary = generator_options
+    let rule_options = build_context
+      .compiler_options
+      .module
+      .get_rule_options(&self.effect_indices, self.module_type);
+    let is_binary = rule_options
+      .generator
       .as_deref()
       .and_then(|g| match g {
         GeneratorOptions::Asset(g) => g.binary,
@@ -556,7 +535,6 @@ impl Module for NormalModule {
       return Ok(BoxModule::new(self));
     }
 
-    let parser_options = self.get_parser_options(&build_context.compiler_options.module);
     let factory_meta = self.factory_meta.get();
     let build_result = self.build_result.get_mut();
     let (
@@ -573,16 +551,11 @@ impl Module for NormalModule {
       .parser_and_generator
       .parse(ParseContext {
         source: source.clone(),
-        module_context: &self.context,
         module_identifier: self.id,
-        module_parser_options: parser_options.as_deref(),
-        module_generator_options: generator_options.as_deref(),
+        module_parser_options: rule_options.parser.as_deref(),
+        module_generator_options: rule_options.generator.as_deref(),
         module_type: &self.module_type,
         module_layer: self.layer.as_ref(),
-        module_user_request: self
-          .user_request
-          .as_deref()
-          .unwrap_or_else(|| self.resource_data.resource()),
         module_match_resource: self.match_resource.as_deref(),
         module_source_map_kind: build_result.source_map_kind,
         loaders: &self.loaders,
@@ -615,17 +588,19 @@ impl Module for NormalModule {
     if let Some(side_effects_bailout) = side_effects_bailout {
       let short_id = self
         .readable_identifier(&build_context.compiler_options.context)
-        .to_string();
-      self
+        .into();
+      let bailouts = &mut self
         .build_result
         .get_mut()
         .build_info_mut()
-        .optimization_bailouts
-        .push(OptimizationBailoutItem::SideEffects {
-          node_type: side_effects_bailout.ty,
-          loc: side_effects_bailout.msg,
-          short_id,
-        });
+        .optimization_bailouts;
+      // The parser produces at most one side effects bailout per module.
+      bailouts.reserve_exact(1);
+      bailouts.push(OptimizationBailoutItem::SideEffects {
+        node_type: side_effects_bailout.ty,
+        loc: side_effects_bailout.loc,
+        short_id,
+      });
     }
     // Only side effects used in code_generate can stay here
     // Other side effects should be set outside use_cache
@@ -686,8 +661,10 @@ impl Module for NormalModule {
     }
 
     let module_graph = compilation.get_module_graph();
-    let parser_options = self.get_parser_options(&compilation.options.module);
-    let generator_options = self.get_generator_options(&compilation.options.module);
+    let rule_options = compilation
+      .options
+      .module
+      .get_rule_options(&self.effect_indices, self.module_type);
     for source_type in self.source_types(module_graph) {
       let in_concatenation = concatenation_scope.is_some();
       let generation_result = self
@@ -700,8 +677,8 @@ impl Module for NormalModule {
             runtime_template,
             data: code_generation_result.data_mut(),
             requested_source_type: *source_type,
-            module_parser_options: parser_options.as_deref(),
-            module_generator_options: generator_options.as_deref(),
+            module_parser_options: rule_options.parser.as_deref(),
+            module_generator_options: rule_options.generator.as_deref(),
             runtime: *runtime,
             concatenation_scope: concatenation_scope.as_mut(),
           },
@@ -736,26 +713,15 @@ impl Module for NormalModule {
   }
 
   fn name_for_condition(&self) -> Option<Box<str>> {
-    // Align with https://github.com/webpack/webpack/blob/8241da7f1e75c5581ba535d127fa66aeb9eb2ac8/lib/NormalModule.js#L375
-    let resource = self
-      .match_resource()
-      .unwrap_or_else(|| &self.resource_data)
-      .resource();
-    Some(
-      rspack_util::identifier::split_at_query_mark(resource)
-        .0
-        .into(),
-    )
+    Some(self.name_for_condition_str().into())
   }
 
   fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {
-    let mut ident = String::new();
-    if let Some(layer) = &self.layer {
-      ident += "(";
-      ident += layer;
-      ident += ")/";
-    }
-    ident += &contextify(options.context, self.user_request());
+    let request = contextify(options.context, self.user_request());
+    let ident = match &self.layer {
+      Some(layer) => ["(", layer, ")/", &request].concat(),
+      None => request,
+    };
     Some(Cow::Owned(ident))
   }
 
@@ -780,7 +746,7 @@ impl Module for NormalModule {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     side_effects_state_artifact: &SideEffectsStateArtifact,
-    module_chain: &mut IdentifierSet,
+    module_chain: &mut SsoHashSet<ModuleIdentifier>,
     connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     module_graph_cache.cached_get_side_effects_connection_state(self.id(), || {
@@ -793,11 +759,9 @@ impl Module for NormalModule {
       }
 
       if module_analyzed_side_effect_free(self, side_effects_state_artifact) == Some(true) {
-        // use module chain instead of is_evaluating_side_effects to mut module graph
-        if module_chain.contains(&self.identifier()) {
+        if !module_chain.insert(self.id) {
           return ConnectionState::CircularConnection;
         }
-        module_chain.insert(self.identifier());
         let mut current = ConnectionState::Active(false);
         for dependency in self.get_dependencies() {
           let state = dependency.get_module_evaluation_side_effects_state(
@@ -808,15 +772,18 @@ impl Module for NormalModule {
             connection_state_cache,
           );
           if matches!(state, ConnectionState::Active(true)) {
-            // TODO add optimization bailout
-            module_chain.remove(&self.identifier());
-            connection_state_cache.insert(self.id, ConnectionState::Active(true));
-            return ConnectionState::Active(true);
-          } else if !matches!(state, ConnectionState::CircularConnection) {
+            current = state;
+            break;
+          }
+          if !matches!(state, ConnectionState::CircularConnection) {
             current = current + state;
           }
         }
-        module_chain.remove(&self.identifier());
+        // Each pending module will cache its result as this path unwinds.
+        if connection_state_cache.is_empty() {
+          connection_state_cache.reserve(module_chain.len());
+        }
+        module_chain.remove(&self.id);
         connection_state_cache.insert(self.id, current);
         return current;
       }
@@ -828,7 +795,7 @@ impl Module for NormalModule {
     &self,
     mg: &ModuleGraph,
     cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     self
       .parser_and_generator
       .get_concatenation_bailout_reason(self, mg, cg)

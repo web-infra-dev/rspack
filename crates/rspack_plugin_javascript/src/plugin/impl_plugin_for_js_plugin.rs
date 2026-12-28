@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
 use rspack_core::{
-  AssetInfo, CachedConstDependencyTemplate, Chunk, ChunkGraph, ChunkKind, ChunkUkey, Compilation,
-  CompilationAdditionalTreeRuntimeRequirements, CompilationChunkHash, CompilationContentHash,
-  CompilationId, CompilationParams, CompilationRenderManifest, CompilerCompilation,
-  ConstDependencyTemplate, DependencyType, IgnoreErrorModuleFactory, ManifestAssetType,
-  ModuleGraph, ModuleIdentifier, ModuleType, PathData, Plugin, RenderManifestEntry, RuntimeGlobals,
-  RuntimeModule, RuntimeRequirementsDependencyTemplate, SelfModuleFactory, SourceType,
-  get_js_chunk_filename_template,
+  AssetInfo, BoxModule, CachedConstDependencyTemplate, Chunk, ChunkGraph, ChunkKind, ChunkUkey,
+  Compilation, CompilationAdditionalTreeRuntimeRequirements, CompilationChunkHash,
+  CompilationContentHash, CompilationId, CompilationParams, CompilationRenderManifest,
+  CompilerCompilation, ConstDependencyTemplate, DependencyType, IgnoreErrorModuleFactory,
+  ManifestAssetType, ModuleExt, ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleType,
+  NormalModule, NormalModuleCreateData, NormalModuleFactoryCreateModuleClass, PathData, Plugin,
+  RenderManifestEntry, RuntimeGlobals, RuntimeModule, RuntimeRequirementsDependencyTemplate,
+  SelfModuleFactory, SourceType, get_js_chunk_filename_template,
   rspack_sources::{BoxSource, CachedSource, SourceExt},
 };
 use rspack_error::{Diagnostic, Result};
@@ -16,7 +17,7 @@ use rspack_hook::plugin_hook;
 use rustc_hash::FxHashMap;
 
 use crate::{
-  JsPlugin, JsPluginInner,
+  JsPlugin,
   dependency::{
     AMDRequireContextDependencyTemplate, CommonJsExportRequireDependencyTemplate,
     CommonJsExportsDependencyTemplate, CommonJsFullRequireDependencyTemplate,
@@ -446,6 +447,12 @@ async fn compilation(
   Ok(())
 }
 
+#[plugin_hook(rspack_core::CompilationAfterOptimizeChunkModules for JsPlugin)]
+async fn after_optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<()> {
+  compilation.narrow_chunk_loading();
+  Ok(())
+}
+
 #[plugin_hook(CompilationAdditionalTreeRuntimeRequirements for JsPlugin)]
 async fn additional_tree_runtime_requirements(
   &self,
@@ -496,7 +503,7 @@ async fn chunk_hash(
 }
 
 #[plugin_hook(CompilationContentHash for JsPlugin)]
-async fn content_hash(
+fn content_hash(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
@@ -670,12 +677,33 @@ async fn render_manifest(
   Ok(())
 }
 
+#[plugin_hook(NormalModuleFactoryCreateModuleClass for JsPlugin)]
+fn create_module_class(
+  &self,
+  create_data: &mut Option<NormalModuleCreateData>,
+  _resolve_data: &ModuleFactoryCreateData,
+) -> Result<Option<BoxModule>> {
+  let Some(data) = create_data.take_if(|data| data.module_type.is_js_like()) else {
+    return Ok(None);
+  };
+  let id = NormalModule::create_identifier(&data, &[]);
+  Ok(Some(NormalModule::new(id, data).boxed()))
+}
+
 impl Plugin for JsPlugin {
   fn name(&self) -> &'static str {
     "javascript"
   }
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
+    ctx
+      .normal_module_factory_hooks
+      .create_module_class
+      .tap(create_module_class::new(self));
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
+    ctx
+      .compilation_hooks
+      .after_optimize_chunk_modules
+      .tap(after_optimize_chunk_modules::new(self));
     ctx
       .compilation_hooks
       .additional_tree_runtime_requirements

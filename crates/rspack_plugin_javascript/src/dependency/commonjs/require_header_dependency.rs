@@ -52,7 +52,6 @@ impl DependencyCodeGeneration for RequireHeaderDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct RequireHeaderDependencyTemplate;
 

@@ -118,7 +118,7 @@ The Watching object provides the following methods:
   - **Usage**: Exits watch-only mode and starts a compilation with the recorded file changes.
 - `close`:
   - **Type**: `(callback: () => void): void`
-  - **Usage**: Stops the watcher.
+  - **Usage**: Stops the watcher. If called before the first build starts, that build is skipped and the `watch` handler isn't called for it.
 
 <Collapse>
   <CollapsePanel
@@ -141,7 +141,7 @@ The Watching object provides the following methods:
 
 ### close
 
-Closes the compiler and handles low-priority tasks like caching.
+Closes the compiler and handles low-priority tasks like caching. If the compiler is watching and its first build hasn't started yet, that build is skipped.
 
 ```ts
 function close(

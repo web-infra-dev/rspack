@@ -39,6 +39,10 @@ impl PassExt for BuildModuleGraphPhasePass {
     compilation.build_module_graph_artifact.module_build_cache = compilation
       .get_cache(namespace::MODULES)
       .map(|cache| ModuleBuildCache::new(cache, !compilation.is_rebuild));
+    let _resolve_guard = compilation
+      .resolver_cache
+      .is_none()
+      .then(|| compilation.resolver_factory.transient_cache.begin_build());
     let _loader_cache_guard = compilation
       .loader_cache()
       .upgrade()

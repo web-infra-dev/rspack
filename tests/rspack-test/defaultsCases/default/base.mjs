@@ -200,12 +200,14 @@ export default {
 			        },
 			      },
 			      Object {
+			        as: [resource-path].text,
 			        type: asset/source,
 			        with: Object {
 			          type: text,
 			        },
 			      },
 			      Object {
+			        as: [resource-path].bytes,
 			        type: asset/bytes,
 			        with: Object {
 			          type: bytes,
@@ -397,7 +399,11 @@ export default {
 			      maxInitialRequests: Infinity,
 			      minChunks: 1,
 			      minRemainingSize: undefined,
-			      minSize: 10000,
+			      minSize: Object {
+			        css: 0,
+			        javascript: 10000,
+			        unknown: 10000,
+			      },
 			      usedExports: false,
 			    },
 			    usedExports: false,

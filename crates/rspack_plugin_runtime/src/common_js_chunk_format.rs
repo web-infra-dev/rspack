@@ -38,7 +38,7 @@ async fn compilation(
 }
 
 #[plugin_hook(CompilationAdditionalChunkRuntimeRequirements for CommonJsChunkFormatPlugin)]
-async fn additional_chunk_runtime_requirements(
+fn additional_chunk_runtime_requirements(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,

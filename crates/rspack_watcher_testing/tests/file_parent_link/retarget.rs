@@ -15,6 +15,7 @@ async fn shared_parent_keeps_direct_subscribers_and_filters_ignored_targets() {
 
   f.switch("current", "B");
   watch.changed(&[file, shared, ignored], "retarget").await;
+  watch.refresh().await;
   let (times, _) = watch.watcher.collect_time_info_entries();
   assert!(!times.iter().any(|(p, _)| p == target.as_str()));
 
@@ -42,14 +43,18 @@ async fn add_and_remove_a_shared_hop_without_changing_the_file() {
   let mut watch = f.watch(&[current, stable]).await;
   f.switch("current", "stable");
   watch.changed(&[current], "add hop").await;
+  watch.refresh().await;
   f.switch("stable", "B");
   watch
     .changed(&[current, stable], "both follow stable")
     .await;
+  watch.refresh().await;
   f.switch("current", "B");
   watch.changed(&[current], "drop hop").await;
+  watch.refresh().await;
   f.switch("stable", "A");
   watch.changed(&[stable], "only stable follows A").await;
+  watch.refresh().await;
   f.write("B/dist/generated.js", "edited");
   watch.changed(&[current], "current stays on B").await;
   watch.close().await;

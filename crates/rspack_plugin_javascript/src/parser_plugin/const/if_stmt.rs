@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use itertools::Itertools;
 use rspack_core::ConstDependency;
-use rspack_util::{SpanExt, swc::AstSubRangeExt};
+use rspack_util::{SpanExt, concat_string, swc::AstSubRangeExt};
 use rustc_hash::FxHashSet;
 use swc_next_ecma_ast::{
   Ast, BindingPattern, BindingPatternData, GetSpan, IfStatement, NodeKindData, Stmt, VariableKind,
@@ -58,10 +58,10 @@ fn collect_variable_declaration<'a>(
 
 /// Collects hoisted `var` and (in non-strict mode) function declaration identifiers.
 pub fn get_hoisted_declarations<'a>(
-  ast: &'a Ast<'_>,
+  parser: &JavascriptParser<'a>,
   stmt: Stmt,
-  include_function_declarations: bool,
 ) -> FxHashSet<&'a str> {
+  let ast = parser.ast.ast;
   let mut declarations = FxHashSet::default();
   let mut stmt_stack = vec![stmt];
 
@@ -106,6 +106,9 @@ pub fn get_hoisted_declarations<'a>(
       NodeKindData::LabeledStatement(statement) => {
         stmt_stack.push(statement.body(ast));
       }
+      NodeKindData::WithStatement(statement) => {
+        stmt_stack.push(statement.body(ast));
+      }
       NodeKindData::SwitchStatement(statement) => {
         for case in ast.nodes(statement.cases(ast)) {
           stmt_stack.extend(ast.nodes(case.consequent(ast)));
@@ -120,7 +123,7 @@ pub fn get_hoisted_declarations<'a>(
           stmt_stack.extend(ast.nodes(finalizer.body(ast)));
         }
       }
-      NodeKindData::Function(function) if include_function_declarations => {
+      NodeKindData::Function(function) if !parser.is_block_scoped_function(function) => {
         if let Some(identifier) = function.id(ast) {
           declarations.insert(ast.get_utf8(identifier.name(ast)));
         }
@@ -162,11 +165,11 @@ pub fn statement_if<'p>(
   };
 
   if let Some(branch_to_remove) = branch_to_remove {
-    let declarations = get_hoisted_declarations(ast, branch_to_remove, !scanner.is_strict());
+    let declarations = get_hoisted_declarations(scanner, branch_to_remove);
     let replacement = if declarations.is_empty() {
       "{}".to_string()
     } else {
-      format!("{{ var {} }}", declarations.iter().join(", "))
+      concat_string!("{ var ", declarations.iter().join(", "), " }")
     };
 
     let span = branch_to_remove.span(ast);

@@ -467,15 +467,16 @@ impl<'ast> ScopeInfoDB<'ast> {
     }
   }
 
-  /// Collects current-scope variables from the name overlay and semantic bindings.
-  pub fn current_variables(&self) -> Vec<(Atom, BindingState)> {
+  /// Visits current-scope variables from the name overlay and semantic bindings.
+  pub(crate) fn for_each_current_variable(&self, mut visit: impl FnMut(Atom, BindingState)) {
     let scope = self.current_scope();
-    let mut variables = self
-      .scope_variable_bindings(scope)
-      .filter_map(|(name, _, visible)| visible.defined().map(|state| (name.clone(), state)))
-      .collect::<Vec<_>>();
+    for (name, _, visible) in self.scope_variable_bindings(scope) {
+      if let Some(state) = visible.defined() {
+        visit(name.clone(), state);
+      }
+    }
     let Some(info) = self.semantic.asts.get(self.semantic_context.active_ast) else {
-      return variables;
+      return;
     };
     let parsed = info.ast;
     for symbol in parsed.semantic.bindings(self.semantic_context.scope) {
@@ -506,9 +507,8 @@ impl<'ast> ScopeInfoDB<'ast> {
       // The overlay has already supplied visible metadata for names it owns,
       // including tombstones and persistent ancestor writes.
       if self.get_raw(scope, name.as_ref()).is_none() {
-        variables.push((Atom::from(name.as_ref()), state));
+        visit(Atom::from(name.as_ref()), state);
       }
     }
-    variables
   }
 }

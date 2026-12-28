@@ -1,15 +1,14 @@
 use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext,
-  CodeGenerationResultBuilder, Compilation, CompilerOptions, Context, DependenciesBlock,
-  DependenciesBlockData, Etag, FactoryMetaStore, LibIdentOptions, Module, ModuleBuildResultState,
-  ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer, ModuleType,
-  NeedBuildContext, RuntimeGlobals, RuntimeSpec, SourceType, impl_module_state, module_update_hash,
-  runtime_mode::RuntimeMode,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, BoxDependency, BoxModule, BuildCachePolicy,
+  BuildContext, CodeGenerationResultBuilder, Compilation, CompilerOptions, Context,
+  DependenciesBlock, DependenciesBlockData, Etag, FactoryMetaStore, LibIdentOptions, Module,
+  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer,
+  ModuleType, NeedBuildContext, RuntimeGlobals, RuntimeSpec, SourceType, impl_module_state,
+  module_update_hash, runtime_mode::RuntimeMode,
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
@@ -24,7 +23,6 @@ use super::{
 };
 use crate::{ConsumeVersion, ShareScope, SharedIdentity, utils::module_identifier_namespace};
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ProvideSharedModule {
   identifier: ModuleIdentifier,
@@ -163,7 +161,6 @@ impl ProvideSharedModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for ProvideSharedModule {
   impl_module_state!();
@@ -215,7 +212,12 @@ impl Module for ProvideSharedModule {
     if self.eager {
       dependencies.push(dep);
     } else {
-      let block = AsyncDependenciesBlock::new(self.identifier, None, None, vec![dep], None);
+      let block = AsyncDependenciesBlock::new(
+        AsyncDependenciesBlockId::next(self.identifier, &blocks),
+        None,
+        vec![dep],
+        None,
+      );
       blocks.push(Box::new(block));
     }
 
@@ -249,7 +251,11 @@ impl Module for ProvideSharedModule {
         compilation,
       )
     } else {
-      runtime_template.async_module_factory(&self.get_blocks()[0], &self.request, compilation)
+      runtime_template.async_module_factory(
+        self.get_blocks().first().expect("expected async block"),
+        &self.request,
+        compilation,
+      )
     };
     code_generation_result
       .data_mut()

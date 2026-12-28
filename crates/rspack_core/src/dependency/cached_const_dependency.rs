@@ -1,5 +1,6 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_hash::{RspackHash, RspackHasher};
+use rspack_util::concat_string;
 
 use super::DependencyRange;
 use crate::{
@@ -103,7 +104,6 @@ impl DependencyCodeGeneration for CachedConstDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Default)]
 pub struct CachedConstDependencyTemplate;
 
@@ -129,7 +129,7 @@ impl DependencyTemplate for CachedConstDependencyTemplate {
       CachedConstDependencyPlace::Module => {
         code_generatable_context.init_fragments.push(
           NormalInitFragment::new(
-            format!("var {} = {};\n", dep.identifier, dep.content),
+            concat_string!("var ", dep.identifier, " = ", dep.content, ";\n"),
             InitFragmentStage::StageConstants,
             dep.place.order(),
             InitFragmentKey::Const(dep.identifier.to_string()),

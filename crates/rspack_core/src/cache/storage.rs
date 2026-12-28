@@ -1,6 +1,7 @@
 use std::{ops::Deref, sync::Arc, time::Duration};
 
 use rspack_paths::InternedPathSet;
+use rspack_util::concat_string;
 use rustc_hash::FxHashMap;
 
 use super::{
@@ -60,7 +61,12 @@ impl Cache {
     let storage = &self.storage;
     if let Some(memory_cache) = &storage.memory_cache {
       match memory_cache.get(&key, etag.as_ref()) {
-        MemoryCacheGetResult::Hit(value) => return Some(value),
+        MemoryCacheGetResult::Hit(value) => {
+          if let Some(file_cache) = &storage.idle_file_cache {
+            file_cache.touch(&key);
+          }
+          return Some(value);
+        }
         MemoryCacheGetResult::Miss => return None,
         MemoryCacheGetResult::NotCached => {}
       }
@@ -113,7 +119,7 @@ impl Cache {
     self.storage.idle_file_cache.is_some()
   }
 
-  pub(super) fn shutdown_blocking(&mut self) {
+  pub fn shutdown_blocking(&mut self) {
     if let Some(file_cache) = self.storage.idle_file_cache.take() {
       file_cache.shutdown_blocking();
     }
@@ -180,7 +186,7 @@ impl CompilerCache {
     self
       .cache
       .statistics()
-      .register(format!("{}|{name}", self.compiler_path).into())
+      .register(concat_string!(self.compiler_path, "|", name).into())
   }
 
   fn is_namespace_enabled(&self, name: &str) -> bool {

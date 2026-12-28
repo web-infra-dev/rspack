@@ -29,6 +29,7 @@ export default ["files", "missing"].map((dependency) => ({
 		const names = ["a.js", "nested/b.js"];
 		const children = names.map((name) => path.join(destination, name));
 		const ignored = path.join(destination, "ignored.js");
+		const unregistered = path.join(destination, "unregistered.js");
 		const past = new Date(Date.now() - 10_000);
 		fs.mkdirSync(watched);
 		fs.mkdirSync(path.join(staging, "nested"), { recursive: true });
@@ -89,14 +90,23 @@ export default ["files", "missing"].map((dependency) => ({
 					batches.some((batch) => batch.changes.includes(child)),
 				),
 			);
-			expect(
-				[...new Set(batches.flatMap((batch) => batch.changes))].sort(),
-			).toEqual([...children].sort());
+			// A late ready.js notification can share the moved files' batch.
+			const expectMovedFiles = (paths) => {
+				const actual = new Set(paths);
+				actual.delete(ready);
+				expect(actual).toEqual(new Set(children));
+			};
+			expectMovedFiles(batches.flatMap((batch) => batch.changes));
+			expectMovedFiles(changes(events));
 			expect(batches.flatMap((batch) => batch.removals)).toEqual([]);
-			expect([...changes(events)].sort()).toEqual([...children].sort());
+			for (const event of events) {
+				expect(event.path).not.toBe(ignored);
+				expect(event.path).not.toBe(unregistered);
+			}
 			for (const batch of batches) {
-				for (const child of batch.changes) {
-					expect(batch.raw.has(child)).toBe(true);
+				for (const child of children) {
+					if (batch.changes.includes(child))
+						expect(batch.raw.has(child)).toBe(true);
 				}
 			}
 		} finally {

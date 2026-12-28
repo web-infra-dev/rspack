@@ -68,12 +68,6 @@ impl CompilerContext {
 pub fn fetch_new_dependency_id() -> u32 {
   CURRENT_COMPILER_CONTEXT.get().fetch_new_dependency_id()
 }
-pub fn get_current_dependency_id() -> u32 {
-  CURRENT_COMPILER_CONTEXT.get().dependency_id()
-}
-pub fn set_current_dependency_id(id: u32) {
-  CURRENT_COMPILER_CONTEXT.get().set_dependency_id(id);
-}
 
 pub fn within_compiler_context<F>(
   compiler_context: Arc<CompilerContext>,

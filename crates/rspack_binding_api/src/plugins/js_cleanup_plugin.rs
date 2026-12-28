@@ -1,10 +1,7 @@
-use async_trait::async_trait;
 use derive_more::Debug;
 use napi::{Status, bindgen_prelude::External, threadsafe_function::ThreadsafeFunction};
 use rspack_collections::IdentifierSet;
-use rspack_core::{
-  ApplyContext, CompilationRevokedModules, CompilerId, CompilerOptions, ModuleIdentifier, Plugin,
-};
+use rspack_core::{CompilationRevokedModules, CompilerId, ModuleIdentifier, Plugin};
 use rspack_error::ToStringResultToRspackResultExt;
 use rspack_hook::{plugin, plugin_hook};
 

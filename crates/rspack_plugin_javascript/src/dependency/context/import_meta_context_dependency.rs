@@ -168,7 +168,6 @@ impl DependencyCodeGeneration for ImportMetaContextDependency {
 
 impl AsModuleDependency for ImportMetaContextDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ImportMetaContextDependencyTemplate;
 

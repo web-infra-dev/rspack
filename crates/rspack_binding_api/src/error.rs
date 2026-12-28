@@ -1,4 +1,4 @@
-use std::{fmt::Display, ops::Deref, ptr};
+use std::{ops::Deref, ptr};
 
 use napi::{
   Env, JsValue, Property, PropertyAttributes, Status, Unknown, ValueType,

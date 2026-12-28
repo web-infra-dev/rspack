@@ -54,7 +54,7 @@ impl ChunkRenderCacheArtifact {
     F: Future<Output = Result<(BoxSource, Vec<Diagnostic>)>>,
   {
     let Some(storage) = &self.storage else {
-      panic!("ChunkRenderCacheArtifact storage is not set");
+      return generator().await;
     };
     let Some(content_hash) =
       chunk.content_hash_by_source_type(&compilation.chunk_hashes_artifact, source_type)

@@ -131,7 +131,6 @@ impl AsModuleDependency for AMDRequireArrayDependency {}
 
 impl AsContextDependency for AMDRequireArrayDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct AMDRequireArrayDependencyTemplate;
 

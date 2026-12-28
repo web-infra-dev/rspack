@@ -8,6 +8,11 @@ it("should preserve member order across inline and spilled chains", () => {
 	expect(typeof ns.tree.a.b.value).toBe("number");
 });
 
+it("should preserve computed keys and optional calls beyond four members", () => {
+	expect(ns.tree.a["b"].value.toString?.(16)).toBe("2a");
+	expect(ns.missing?.a.b.value.toString()).toBeUndefined();
+});
+
 it("should stop at dynamic keys and preserve optional member boundaries", () => {
 	let calls = 0;
 	const key = () => {

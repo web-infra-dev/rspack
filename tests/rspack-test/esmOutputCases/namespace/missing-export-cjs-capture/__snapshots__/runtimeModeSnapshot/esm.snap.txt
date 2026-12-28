@@ -71,7 +71,7 @@ var createFakeNamespaceObject = function(value, mode) {
 	}
 	var ns = Object.create(null);
   makeNamespaceObject(ns);
-	var def = {};
+	var def = Object.create(null);
 	leafPrototypes = leafPrototypes || [null, getProto({}), getProto([]), getProto(getProto)];
 	for(var current = mode & 2 && value; (typeof current == 'object' || typeof current == 'function') && !~leafPrototypes.indexOf(current); current = getProto(current)) {
 		Object.getOwnPropertyNames(current).forEach((key) => { def[key] = () => (value[key]) });

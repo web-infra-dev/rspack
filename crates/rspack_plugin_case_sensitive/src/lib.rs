@@ -8,6 +8,7 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
+use rspack_util::sort::SortExt;
 use rustc_hash::{FxBuildHasher, FxHashMap as HashMap, FxHashSet as HashSet};
 
 #[plugin]
@@ -89,11 +90,11 @@ async fn seal(&self, compilation: &Compilation, diagnostics: &mut Vec<Diagnostic
 
   // sort by module identifier, guarantee the warning order
   let mut case_map_vec = conflict.into_iter().collect::<Vec<_>>();
-  case_map_vec.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+  case_map_vec.sort_by_dyn(&|a, b| a.0.cmp(&b.0));
 
   for (_, set) in case_map_vec {
     let mut case_modules = set.iter().copied().collect::<Vec<_>>();
-    case_modules.sort_unstable();
+    case_modules.sort_insertion();
     diagnostics.push(Diagnostic::warn(
       "Sensitive Warn".to_string(),
       self.create_sensitive_modules_warning(case_modules, compilation.get_module_graph()),

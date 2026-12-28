@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use either::Either;
 use rspack_intern::Atom;
+use smallvec::smallvec;
 
 use super::{ExportInfoData, ExportProvided, ExportsInfoData, UsageState, UsedName, UsedNameItem};
 use crate::{
@@ -61,28 +62,17 @@ impl ExportsInfoData {
     Some(self)
   }
 
-  pub fn get_relevant_exports(&self, runtime: Option<&RuntimeSpec>) -> Vec<&ExportInfoData> {
-    let mut list = Vec::with_capacity(self.exports().len() + 1);
-    for export_info in self.exports().values() {
-      let used = export_info.get_used(runtime);
-      if matches!(used, UsageState::Unused) {
-        continue;
-      }
-      if matches!(export_info.provided(), Some(ExportProvided::NotProvided)) {
-        continue;
-      }
-      list.push(export_info);
-    }
-
-    let other_export_info = self.other_exports_info();
-    if !matches!(
-      other_export_info.provided(),
-      Some(ExportProvided::NotProvided)
-    ) && other_export_info.get_used(runtime) != UsageState::Unused
-    {
-      list.push(other_export_info);
-    }
-    list
+  pub fn get_relevant_exports<'a>(
+    &'a self,
+    runtime: Option<&'a RuntimeSpec>,
+  ) -> impl Iterator<Item = &'a ExportInfoData> {
+    self
+      .exports()
+      .values()
+      .chain(std::iter::once(self.other_exports_info()))
+      .filter(move |info| {
+        info.is_used(runtime) && !matches!(info.provided(), Some(ExportProvided::NotProvided))
+      })
   }
 
   pub fn get_used_exports(&self, runtime: Option<&RuntimeSpec>) -> UsedExports {
@@ -174,7 +164,7 @@ impl ExportsInfoData {
 
     self
       .exports()
-      .values()
+      .values_unordered()
       .any(|export_info| export_info.is_used(runtime))
   }
 
@@ -256,36 +246,73 @@ impl ExportsInfoData {
     key
   }
 
+  /// Resolve only inlined values for dependency hashing.
+  #[inline]
+  pub fn get_inlined_used_name(
+    &self,
+    exports_info_artifact: &ExportsInfoArtifact,
+    runtime: Option<&RuntimeSpec>,
+    names: &[Atom],
+  ) -> Option<InlinedUsedName> {
+    let (first, suffix) = names.split_first()?;
+    let root = self.get_read_only_export_info(first);
+    // Only nested exports can introduce an inline value below a non-inlined root.
+    if !matches!(root.used_name(), Some(UsedNameItem::Inlined(_)))
+      && (suffix.is_empty() || root.exports_info().is_none())
+    {
+      return None;
+    }
+    match root.get_used_name_for_path(exports_info_artifact, runtime, first, suffix)? {
+      UsedName::Inlined(inlined) => Some(inlined),
+      UsedName::Normal(_) => None,
+    }
+  }
+
   /// `Option<UsedName>` correspond to webpack `string | string[] | false`
+  #[inline]
   pub fn get_used_name(
     &self,
     exports_info_artifact: &ExportsInfoArtifact,
     runtime: Option<&RuntimeSpec>,
     names: &[Atom],
   ) -> Option<UsedName> {
-    if names.is_empty() {
-      if !self.is_used(runtime) {
-        return None;
-      }
-      return Some(UsedName::Normal(vec![]));
-    }
+    let Some((name, suffix)) = names.split_first() else {
+      return self.is_used(runtime).then(|| UsedName::Normal(smallvec![]));
+    };
 
-    let export_info = self.get_read_only_export_info(&names[0]);
-    let first = export_info.get_used_name(Some(&names[0]), runtime)?;
+    self.get_read_only_export_info(name).get_used_name_for_path(
+      exports_info_artifact,
+      runtime,
+      name,
+      suffix,
+    )
+  }
+}
+
+impl ExportInfoData {
+  /// Resolve a path starting at this export. The name is the fallback for unnamed exports.
+  pub fn get_used_name_for_path(
+    &self,
+    exports_info_artifact: &ExportsInfoArtifact,
+    runtime: Option<&RuntimeSpec>,
+    name: &Atom,
+    suffix: &[Atom],
+  ) -> Option<UsedName> {
+    let first = self.get_used_name(Some(name), runtime)?;
     let mut arr = match first {
-      UsedNameItem::Str(first) => UsedName::Normal(vec![first]),
+      UsedNameItem::Str(first) => UsedName::Normal(smallvec![first]),
       UsedNameItem::Inlined(inlined) => UsedName::Inlined(InlinedUsedName::new(inlined)),
     };
-    if names.len() == 1 {
+    if suffix.is_empty() {
       return Some(arr);
     }
 
-    if let Some(nested_exports_info) = export_info.exports_info()
-      && export_info.get_used(runtime) == UsageState::OnlyPropertiesUsed
+    if let Some(nested_exports_info) = self.exports_info()
+      && self.get_used(runtime) == UsageState::OnlyPropertiesUsed
     {
-      let nested_names = export_info.strip_self_default(&names[1..]);
-      if nested_names.len() + 1 < names.len() {
-        arr.append([names[1].clone()]);
+      let nested_names = self.strip_self_default(suffix);
+      if nested_names.len() < suffix.len() {
+        arr.append([suffix[0].clone()]);
       }
       if nested_names.is_empty() {
         return Some(arr);
@@ -301,7 +328,7 @@ impl ExportsInfoData {
       return Some(arr);
     }
 
-    arr.append(names.iter().skip(1).cloned());
+    arr.append(suffix.iter().cloned());
     Some(arr)
   }
 }

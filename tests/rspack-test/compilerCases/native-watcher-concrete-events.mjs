@@ -67,6 +67,7 @@ export default scenarios.map((scenario) => ({
 		const events = [];
 		const changes = new Set();
 		const removals = new Set();
+		let concreteAtBatch = new Set();
 		watcher.watch(
 			[watchedFiles, []],
 			[watchedDirectories, []],
@@ -76,6 +77,11 @@ export default scenarios.map((scenario) => ({
 				expect(error).toBe(null);
 				for (const file of batch.changedFiles) changes.add(file);
 				for (const file of batch.removedFiles) removals.add(file);
+				concreteAtBatch = new Set(
+					events
+						.filter((event) => event.kind === "change")
+						.map((event) => event.path),
+				);
 			},
 			(event) => events.push(event),
 		);
@@ -87,6 +93,7 @@ export default scenarios.map((scenario) => ({
 			events.length = 0;
 			changes.clear();
 			removals.clear();
+			concreteAtBatch.clear();
 			if (scenario.filtered) {
 				fs.mkdirSync(ignored);
 				for (const file of [
@@ -111,23 +118,15 @@ export default scenarios.map((scenario) => ({
 			const expectedChanges = scenario.registered
 				? children
 				: [source, ...(scenario.edit ? [existing] : [])];
-			await waitFor(() =>
-				expectedChanges.every((file) => changes.has(file)),
+			// A directory-only FSEvent can produce a batch before its children arrive.
+			await waitFor(
+				() =>
+					expectedChanges.every((file) => changes.has(file)) &&
+					children.every((file) => concreteAtBatch.has(file)) &&
+					(!scenario.edit || concreteAtBatch.has(existing)),
 			);
 			expect([...changes].sort()).toEqual([...expectedChanges].sort());
 			expect([...removals]).toEqual([]);
-			const concrete = new Set(
-				events
-					.filter((event) => event.kind === "change")
-					.map((event) => event.path),
-			);
-			for (const file of children) expect(concrete.has(file)).toBe(true);
-			if (scenario.edit)
-				expect(
-					events.some(
-						(event) => event.path === existing && event.kind === "change",
-					),
-				).toBe(true);
 			if (scenario.filtered) {
 				// macOS FSEvents can report the watched directory itself after
 				// the initial aggregate. Only it and the edited file may change.

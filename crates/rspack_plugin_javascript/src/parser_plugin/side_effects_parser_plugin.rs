@@ -33,7 +33,7 @@ use super::{
   side_effects_analysis::{SideEffectsContext, may_have_side_effects, pure_global_call_arguments},
 };
 use crate::{
-  Atom, JavascriptParserPlugin,
+  Atom, JS_DEFAULT_KEYWORD, JavascriptParserPlugin,
   dependency::ESMImportSideEffectDependency,
   parser_plugin::esm_import_dependency_parser_plugin::{ESM_SPECIFIER_TAG, ESMSpecifierData},
   visitors::{JavascriptParser, TagInfoData, formal_parameters_are_simple_identifiers},
@@ -155,7 +155,7 @@ fn collect_defined_configured_side_effects_free(
           _ => false,
         };
         if is_function {
-          defined.insert(Atom::from("default"));
+          defined.insert(JS_DEFAULT_KEYWORD.clone());
         }
       }
       _ => {}
@@ -244,7 +244,6 @@ fn collect_pure_annotations(
         }
       }
       StmtData::ExportDefaultDeclaration(export) => {
-        let default_name = Atom::from("default");
         match ast.export_default_declaration_kind_data(export.declaration(ast)) {
           ExportDefaultDeclarationKindData::Function(function)
             if has_no_side_effects_notation(comments, export.span(ast))
@@ -253,7 +252,7 @@ fn collect_pure_annotations(
             if let Some(identifier) = function.id(ast) {
               side_effects_free.insert(atom_from_binding(ast, identifier));
             }
-            side_effects_free.insert(default_name);
+            side_effects_free.insert(JS_DEFAULT_KEYWORD.clone());
           }
           ExportDefaultDeclarationKindData::Expr(expression) => match ast.expr_data(expression) {
             ExprData::Function(function)
@@ -263,13 +262,13 @@ fn collect_pure_annotations(
               if let Some(identifier) = function.id(ast) {
                 side_effects_free.insert(atom_from_binding(ast, identifier));
               }
-              side_effects_free.insert(default_name);
+              side_effects_free.insert(JS_DEFAULT_KEYWORD.clone());
             }
             ExprData::ArrowFunctionExpression(arrow)
               if has_no_side_effects_notation(comments, export.span(ast))
                 || has_no_side_effects_notation(comments, arrow.span(ast)) =>
             {
-              side_effects_free.insert(default_name);
+              side_effects_free.insert(JS_DEFAULT_KEYWORD.clone());
             }
             _ => {}
           },
@@ -533,14 +532,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for SideEffectsParserPlugin {
     }
     let mut not_defined = Vec::new();
     if let Some(configured) = &parser.javascript_options.side_effects_free {
-      let mut configured = configured.iter().collect::<Vec<_>>();
-      configured.sort();
       let defined = parser.build_info.side_effects_free.as_ref();
       for name in configured {
         if !defined.is_some_and(|defined| defined.contains(name)) {
           not_defined.push(name.as_str());
         }
       }
+      not_defined.sort_unstable();
     }
     if !not_defined.is_empty() {
       if let Some(side_effects_free) = parser.build_info.side_effects_free.as_mut() {
@@ -571,7 +569,7 @@ fn set_side_effects_bailout(parser: &mut JavascriptParser, span: Span, kind: &st
   parser.side_effects_item = Some(SideEffectsBailoutItemWithSpan::new(
     range,
     location,
-    kind.to_string(),
+    kind.into(),
   ));
 }
 

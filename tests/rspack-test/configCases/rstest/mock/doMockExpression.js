@@ -20,3 +20,15 @@ it('non-hoisted mock APIs should work in expression position', async () => {
 	const { foo: actual } = await import('./src/barrel');
 	expect(actual).toBe('foo');
 });
+
+it('non-hoisted mock APIs should work in sequence expressions', async () => {
+	void 0, rs.doMock('./src/foo', () => ({ value: 'mockedFooSeq' }));
+	void 0, rs.resetModules();
+	const { foo: mocked } = await import('./src/barrel');
+	expect(mocked).toBe('mockedFooSeq');
+
+	void 0, rs.doUnmock('./src/foo');
+	void 0, rs.resetModules();
+	const { foo: actual } = await import('./src/barrel');
+	expect(actual).toBe('foo');
+});

@@ -1,4 +1,6 @@
 exports.requireActual = () => 'local';
+exports.mock = () => 'local mock';
+exports.hoisted = (fn) => fn();
 exports.rs = exports.rstest = {
   requireActual: exports.requireActual,
   requireMock: () => 'local mock',

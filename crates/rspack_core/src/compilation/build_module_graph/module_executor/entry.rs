@@ -1,7 +1,7 @@
 use std::collections::hash_map::Entry;
 
 use super::{
-  super::graph_updater::repair::{context::TaskContext, factorize::FactorizeTask},
+  super::graph_updater::repair::factorize::FactorizeTask,
   context::{ExecutorTaskContext, ImportModuleMeta},
   execute::ExecuteTask,
   overwrite::overwrite_tasks,
@@ -53,10 +53,11 @@ impl Task<ExecutorTaskContext> for EntryTask {
         let dep_id = *dep.id();
         origin_context.artifact.entry_dependencies.insert(dep_id);
 
-        let mg = TaskContext::get_module_graph_mut(&mut origin_context.artifact);
+        let mg = origin_context.artifact.get_module_graph_mut();
         mg.add_dependency_ref(dep.clone());
 
         res.extend(overwrite_tasks(vec![Box::new(FactorizeTask {
+          module_build_registry: None,
           build_context: origin_context.build_context.clone(),
           module_factory: origin_context
             .dependency_factories

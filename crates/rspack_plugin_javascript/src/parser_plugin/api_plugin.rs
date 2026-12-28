@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use concat_string::concat_string;
 use rspack_core::{
   BoxDependency, ConstDependency, DependencyCodeGenerationRef, ImportMetaKnownProperties,
   ModuleArgument, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeRequirementsDependency,
@@ -8,7 +7,7 @@ use rspack_core::{
   runtime_mode::RuntimeMode as ExperimentRuntimeMode,
 };
 use rspack_error::{Error, Severity};
-use rspack_util::{SpanExt, json_stringify_str, swc::AstSubRangeExt};
+use rspack_util::{SpanExt, concat_string, json_stringify_str, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
   ArgumentData, AssignmentExpression, AssignmentOperator, BindingPatternData, CallExpression,
   GetSpan, NodeKindData, Span, Stmt, UnaryExpression, VariableDeclaration, VariableDeclarator,
@@ -286,10 +285,8 @@ impl APIPlugin {
     }
 
     if for_name == API_MODULE {
-      let range = span.into();
-      let loc = parser.to_dependency_location(range);
       parser
-        .add_presentational_dependency(Arc::new(ModuleArgumentDependency::new(None, range, loc)));
+        .add_presentational_dependency(Arc::new(ModuleArgumentDependency::new(None, span.into())));
       return Some(true);
     }
 
@@ -478,14 +475,8 @@ pub(crate) fn import_meta_runtime_api_assign(
         parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::add_only(
           api.runtime_global,
         )));
-        concat_string!(
-          "({ ",
-          property,
-          ": ",
-          render_import_meta_runtime_api(parser, api)?,
-          " }).",
-          property
-        )
+        let value = render_import_meta_runtime_api(parser, api)?;
+        concat_string!("({ ", property, ": ", value, " }).", property)
       }
     } else {
       "({})".to_string()
@@ -751,12 +742,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for APIPlugin {
     }
 
     if for_name == "__webpack_module__.id" {
-      let range = span.into();
-      let loc = parser.to_dependency_location(range);
       parser.add_presentational_dependency(Arc::new(ModuleArgumentDependency::new(
         Some("id".into()),
-        range,
-        loc,
+        span.into(),
       )));
       return Some(true);
     }

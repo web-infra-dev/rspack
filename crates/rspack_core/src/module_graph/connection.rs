@@ -1,14 +1,12 @@
-use rspack_cacheable::cacheable;
 use rspack_hash::RspackHasher;
 
 use crate::{
-  DependencyId, ExportsInfoArtifact, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  RuntimeSpec, SideEffectsStateArtifact,
+  DependencyCondition, DependencyId, ExportsInfoArtifact, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleIdentifier, RuntimeSpec, SideEffectsStateArtifact,
 };
 
 /// A copyable connection identity allocated by its owning module graph.
 /// Multiple connections may share a dependency while retaining distinct IDs.
-#[cacheable(hashable)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModuleGraphConnectionId(u32);
 
@@ -28,7 +26,6 @@ impl std::ops::Deref for ModuleGraphConnectionId {
 
 /// Connections are cloned when concatenation copies an inner module's external
 /// references to a new root, preserving the dependency while changing the origin.
-#[cacheable]
 #[derive(Debug, Clone, Eq)]
 pub struct ModuleGraphConnection {
   pub id: ModuleGraphConnectionId,
@@ -82,6 +79,7 @@ impl ModuleGraphConnection {
     self.conditional = false;
   }
 
+  #[inline]
   pub fn is_active(
     &self,
     module_graph: &ModuleGraph,
@@ -104,6 +102,7 @@ impl ModuleGraphConnection {
       .is_not_false()
   }
 
+  #[inline]
   pub fn is_target_active(
     &self,
     module_graph: &ModuleGraph,
@@ -132,30 +131,57 @@ impl ModuleGraphConnection {
     side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> ConnectionState {
-    if !self.conditional {
-      return ConnectionState::Active(self.active);
-    }
-
-    module_graph.get_condition_state(
-      self,
+    self.active_state_with(
+      module_graph,
       runtime,
       module_graph_cache,
       side_effects_state_artifact,
       exports_info_artifact,
+      |_, _| None,
     )
   }
 
+  /// Let a scan specialize a known condition. On a miss, evaluate the same
+  /// condition normally without looking it up again.
+  #[inline]
+  pub fn active_state_with(
+    &self,
+    module_graph: &ModuleGraph,
+    runtime: Option<&RuntimeSpec>,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    side_effects_state_artifact: &SideEffectsStateArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+    specialize: impl FnOnce(&Self, &DependencyCondition) -> Option<ConnectionState>,
+  ) -> ConnectionState {
+    if !self.conditional {
+      return ConnectionState::Active(self.active);
+    }
+
+    let condition = module_graph.dependency_condition(&self.dependency_id);
+    specialize(self, condition).unwrap_or_else(|| {
+      condition.get_connection_state(
+        self,
+        runtime,
+        module_graph,
+        module_graph_cache,
+        side_effects_state_artifact,
+        exports_info_artifact,
+      )
+    })
+  }
+
+  #[inline]
   pub fn module_identifier(&self) -> &ModuleIdentifier {
     &self.module_identifier
   }
 
   /// used for set module identifier after clone the [ModuleGraphConnection]
+  #[inline]
   pub fn set_module_identifier(&mut self, mi: ModuleIdentifier) {
     self.module_identifier = mi;
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConnectionState {
   Active(bool),

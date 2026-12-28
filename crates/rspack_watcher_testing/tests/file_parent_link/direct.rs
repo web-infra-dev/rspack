@@ -12,6 +12,7 @@ async fn last_link_becomes_a_directory_before_the_file_is_generated() {
   fs::remove_file(f.root.join("current")).expect("unlink current");
   watch.removed(LOGICAL).await;
   fs::create_dir(f.root.join("current")).expect("restore current");
+  watch.refresh().await;
   watch.quiet().await;
   fs::create_dir(f.root.join("current/pkg")).expect("create pkg");
   for edit in ["generated", "edited"] {
@@ -30,6 +31,7 @@ async fn only_the_direct_subscriber_stays_on_the_old_target() {
   fs::remove_file(f.root.join("current")).expect("unlink current");
   watch.removed(LOGICAL).await;
   fs::create_dir_all(f.root.join("current/pkg")).expect("restore empty package");
+  watch.refresh().await;
   watch.quiet().await;
   f.write(OLD, "still watched directly");
   watch.changed(&[OLD], "edit A").await;

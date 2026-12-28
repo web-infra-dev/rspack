@@ -6,10 +6,6 @@ export function useParallelLoaderV2(): boolean {
   return false;
 }
 
-export function getCompilerThreadId(): number {
-  return 0;
-}
-
 export function markParallelCompiler(_compiler: Compiler): boolean {
   return false;
 }

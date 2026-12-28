@@ -432,6 +432,7 @@ const getNormalizedEntryStatic = (entry: EntryStatic) => {
         publicPath: value.publicPath,
         baseUri: value.baseUri,
         chunkLoading: value.chunkLoading,
+        wasmLoading: value.wasmLoading,
         asyncChunks: value.asyncChunks,
         filename: value.filename,
         library: value.library,

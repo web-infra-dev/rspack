@@ -22,10 +22,10 @@ export default defineConfig({
       path.join(import.meta.dirname, 'other.config.js'),
       path.join(import.meta.dirname, 'build-input.ts'),
     ],
-    snapshot: {
-      immutablePaths: [path.join(import.meta.dirname, 'immutable')],
-      unmanagedPaths: [path.join(import.meta.dirname, 'node_modules/lib')],
-    },
+  },
+  snapshot: {
+    immutablePaths: [path.join(import.meta.dirname, 'immutable')],
+    unmanagedPaths: [path.join(import.meta.dirname, 'node_modules/lib')],
   },
   plugins: [
     definePlugin({

@@ -15,6 +15,7 @@ export default {
     '@swc/types',
     {
       name: 'webpack-sources',
+      minify: true,
       copyDts: true,
       afterBundle(task) {
         // Avoid resolving the public types.d.ts entry as types/index.d.ts.

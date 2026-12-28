@@ -54,8 +54,7 @@ pub fn cutout_star_re_export_externals(
       } else if let Some(esm_export_dep) = dep
         .as_any()
         .downcast_ref::<ESMExportImportedSpecifierDependency>()
-        && esm_export_dep.name.is_none()
-        && esm_export_dep.other_star_exports.is_some()
+        && esm_export_dep.star_export_index.is_some()
       {
         *star_export_deps_by_module
           .entry(external_module.id)
@@ -115,6 +114,7 @@ pub fn cutout_star_re_export_externals(
           rspack_core::ExportsOfExportsSpec::UnknownExports => true,
           rspack_core::ExportsOfExportsSpec::NoExports => false,
           rspack_core::ExportsOfExportsSpec::Names(_) => false,
+          rspack_core::ExportsOfExportsSpec::Single { .. } => false,
         }
       });
 
@@ -136,12 +136,9 @@ pub fn cutout_dyn_import_externals(
   let mg = build_module_graph_artifact.get_module_graph();
   let mut connections_to_disable = Vec::new();
   for (_, module) in mg.modules() {
-    let mut blocks = module.get_blocks().to_vec();
-    while let Some(block_id) = blocks.pop() {
-      let Some(block) = mg.block_by_id(&block_id) else {
-        continue;
-      };
-      blocks.extend_from_slice(block.get_blocks());
+    let mut blocks = module.get_blocks().iter().collect::<Vec<_>>();
+    while let Some(block) = blocks.pop() {
+      blocks.extend(block.get_blocks());
       for block_dep in block.get_dependencies() {
         let block_dep_id = block_dep.id();
         if !block_dep.as_any().is::<ImportDependency>() {
@@ -270,8 +267,7 @@ impl DependencyTemplate for ExportImportedDependencyTemplate {
     let mg = code_generatable_context.compilation.get_module_graph();
     let module = mg.module_identifier_by_dependency_id(&dep.id);
 
-    if dep.name.is_none()
-      && dep.other_star_exports.is_some()
+    if dep.star_export_index.is_some()
       && let Some(module) = module
         .and_then(|mid| mg.module_by_identifier(mid))
         .and_then(|m| {

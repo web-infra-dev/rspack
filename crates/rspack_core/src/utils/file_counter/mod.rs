@@ -1,6 +1,6 @@
 use std::{collections::hash_map::Entry, hash::BuildHasherDefault};
 
-use rspack_collections::IdentifierSet;
+use rspack_collections::{IdentifierSet, SsoHashSet};
 use rspack_paths::{InternedPath, InternedPathList, InternedPathMap};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -18,7 +18,7 @@ struct PathResourceIds {
 /// The dependency lists that mention one path.
 #[derive(Debug)]
 enum GroupRefs {
-  Small(SmallVec<[InternedPathList; 1]>),
+  Small(SmallVec<[InternedPathList; 2]>),
   /// Paths that belong to very many distinct lists - resolver candidates are
   /// probed from many different factorize results - switch to a set: removing
   /// a reference from a dense vector scans every entry, so dissolving one of
@@ -40,10 +40,11 @@ impl GroupRefs {
   fn push(&mut self, list: InternedPathList) {
     match self {
       GroupRefs::Small(lists) => {
-        lists.push(list);
-        if lists.len() > Self::HOT_THRESHOLD {
+        if lists.len() < Self::HOT_THRESHOLD {
+          lists.push(list);
+        } else {
           let lists = std::mem::take(lists);
-          *self = GroupRefs::Hot(Box::new(lists.into_iter().collect()));
+          *self = GroupRefs::Hot(Box::new(lists.into_iter().chain([list]).collect()));
         }
       }
       GroupRefs::Hot(lists) => {
@@ -102,7 +103,7 @@ impl PathResourceIds {
 }
 
 /// The dependencies recorded with one exact interned path list.
-type DependencyGroups = FxHashMap<InternedPathList, FxHashSet<DependencyId>>;
+type DependencyGroups = FxHashMap<InternedPathList, SsoHashSet<DependencyId>>;
 
 /// The resources that reference one path.
 pub struct RelatedResourceIds<'a> {
@@ -136,7 +137,7 @@ impl<'a> RelatedResourceIds<'a> {
 pub struct DependencyIdsIter<'a> {
   refs: GroupRefsIter<'a>,
   groups: &'a DependencyGroups,
-  current: Option<std::collections::hash_set::Iter<'a, DependencyId>>,
+  current: Option<<&'a SsoHashSet<DependencyId> as IntoIterator>::IntoIter>,
 }
 
 impl Iterator for DependencyIdsIter<'_> {

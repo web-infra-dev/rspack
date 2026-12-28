@@ -1,50 +1,43 @@
 use std::{borrow::Cow, sync::Arc};
 
 use itertools::Itertools as _;
-use rspack_core::{
-  ConstDependency, DependencyCodeGenerationRef, RuntimeGlobals, RuntimeRequirementsDependency,
-};
+use rspack_core::{ConstDependency, RuntimeGlobals, RuntimeRequirementsDependency};
 use serde_json::{Value, json};
 
 use crate::visitors::{DestructuringAssignmentProperties, JavascriptParser};
 
-pub fn gen_const_dep(
-  parser: &JavascriptParser,
+pub fn add_const_dependency(
+  parser: &mut JavascriptParser,
   code: Cow<str>,
   for_name: &str,
   start: u32,
   end: u32,
-) -> Vec<DependencyCodeGenerationRef> {
+) {
   let code = if parser.in_short_hand {
     format!("{for_name}: {code}")
   } else {
     code.into_owned()
   };
 
-  let to_const_dep = |requirements: Option<RuntimeGlobals>| {
-    let mut res: Vec<DependencyCodeGenerationRef> = vec![];
-    res.push(Arc::new(ConstDependency::new(
-      (start, end).into(),
-      code.clone().into_boxed_str(),
-    )));
-    if let Some(requirements) = requirements {
-      res.push(Arc::new(RuntimeRequirementsDependency::add_only(
-        requirements,
-      )));
-    }
-    res
-  };
-
-  if parser
+  let requirements = if parser
     .parser_runtime_requirements
     .require_regex
     .is_match(&code)
   {
-    to_const_dep(Some(RuntimeGlobals::REQUIRE))
+    Some(RuntimeGlobals::REQUIRE)
   } else if code.contains(parser.parser_runtime_requirements.require.as_ref()) {
-    to_const_dep(Some(RuntimeGlobals::REQUIRE_SCOPE))
+    Some(RuntimeGlobals::REQUIRE_SCOPE)
   } else {
-    to_const_dep(None)
+    None
+  };
+  parser.add_presentational_dependency(Arc::new(ConstDependency::new(
+    (start, end).into(),
+    code.into_boxed_str(),
+  )));
+  if let Some(requirements) = requirements {
+    parser.add_presentational_dependency(Arc::new(RuntimeRequirementsDependency::add_only(
+      requirements,
+    )));
   }
 }
 

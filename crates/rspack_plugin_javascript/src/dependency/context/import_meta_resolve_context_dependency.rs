@@ -109,7 +109,6 @@ impl DependencyCodeGeneration for ImportMetaResolveContextDependency {
 
 impl AsModuleDependency for ImportMetaResolveContextDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ImportMetaResolveContextDependencyTemplate;
 

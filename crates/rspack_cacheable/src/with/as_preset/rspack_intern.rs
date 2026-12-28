@@ -53,7 +53,7 @@ macro_rules! impl_atom_set_converter {
         std::ops::Deref::deref(self).len()
       }
 
-      fn iter(&self) -> impl Iterator<Item = &Self::Item> {
+      fn iter(&self) -> impl ExactSizeIterator<Item = &Self::Item> + Clone {
         std::ops::Deref::deref(self).iter()
       }
 

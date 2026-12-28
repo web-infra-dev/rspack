@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 
 use super::JsTask;
 
-/// Node `worker_threads` thread id used to route loader tasks to their owner.
+/// Node `worker_threads` thread id used to route JS tasks to their owner.
 pub(crate) type WorkerThreadId = u32;
 
 static DISPATCHERS_BY_OWNER: LazyLock<Mutex<FxHashMap<WorkerThreadId, Arc<JsTaskDispatcher>>>> =
@@ -134,7 +134,7 @@ impl JsTaskDispatcher {
     let mut state = self.state.lock().expect("JS task queue lock poisoned");
     state.active_workers = state.active_workers.saturating_sub(1);
     if state.active_workers == 0 {
-      self.fail_queued_tasks("No parallel loader workers are available");
+      self.fail_queued_tasks("No JS task workers are available");
     }
   }
 
@@ -152,7 +152,7 @@ impl JsTaskDispatcher {
       return;
     }
     if state.had_worker && state.active_workers == 0 {
-      task.fail("No parallel loader workers are available");
+      task.fail("No JS task workers are available");
       return;
     }
     if let Err(error) = self.sender.try_send(task) {

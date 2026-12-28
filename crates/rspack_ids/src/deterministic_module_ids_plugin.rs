@@ -10,9 +10,9 @@ use rspack_util::number_hash::{get_number_hash_combined_from_state, get_number_h
 use rustc_hash::FxHashSet;
 
 use crate::id_helpers::{
-  ModuleFilterFn, assign_deterministic_ids_with_hash, compare_by_pre_order_index_or_id,
-  get_deterministic_id_range, get_full_module_name, get_used_module_ids_and_modules_with_artifact,
-  get_used_module_ids_and_modules_with_async_filter,
+  ModuleFilterFn, assign_deterministic_ids_with_hash, collect_used_module_ids_and_modules,
+  compare_by_pre_order_index_or_id, get_deterministic_id_range,
+  get_used_module_ids_and_modules_with_async_filter, push_full_module_name,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -85,7 +85,7 @@ async fn module_ids(
     get_used_module_ids_and_modules_with_async_filter(compilation, module_ids, self.test.as_ref())
       .await?
   } else {
-    get_used_module_ids_and_modules_with_artifact(compilation, module_ids, None)
+    collect_used_module_ids_and_modules(compilation, module_ids)
   };
 
   let mut module_ids_map = std::mem::take(module_ids);
@@ -119,14 +119,20 @@ async fn module_ids(
 
   let modules_with_hashes = modules
     .into_par_iter()
-    .map(|(identifier, module, pre_order_index)| {
-      let full_name = get_full_module_name(module, context);
-      (
-        identifier,
-        pre_order_index,
-        get_number_hash_state(&full_name, range),
-      )
-    })
+    // Keep enough modules in each Rayon job to amortize growing its path buffer.
+    .with_min_len(16)
+    .map_init(
+      String::new,
+      |full_name, (identifier, module, pre_order_index)| {
+        full_name.clear();
+        push_full_module_name(module, context, full_name);
+        (
+          identifier,
+          pre_order_index,
+          get_number_hash_state(full_name, range),
+        )
+      },
+    )
     .collect::<Vec<_>>();
 
   let mut used_module_ids = FxHashSet::with_capacity_and_hasher(

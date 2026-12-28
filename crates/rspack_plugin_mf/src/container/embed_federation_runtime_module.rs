@@ -4,7 +4,6 @@
 //! execute before other modules. Generates a "prevStartup wrapper" pattern with defensive
 //! checks that intercepts and modifies the startup execution order.
 
-use rspack_cacheable::cacheable;
 use rspack_core::{
   Compilation, DependencyId, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
   RuntimeModuleStage, RuntimeTemplate, impl_runtime_module, runtime_module_template,
@@ -23,7 +22,6 @@ define_runtime_module_templates! {
   extra_variables: [],
 }
 
-#[cacheable]
 #[derive(Debug, Default, Clone, Hash, PartialEq, Eq)]
 pub struct EmbedFederationRuntimeModuleOptions {
   pub collected_dependency_ids: Vec<DependencyId>,

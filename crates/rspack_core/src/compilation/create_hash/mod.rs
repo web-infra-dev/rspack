@@ -543,11 +543,11 @@ async fn process_chunk_hash(
   let chunk_hash = hasher.digest(&compilation.options.output.hash_digest);
 
   let mut content_hashes: HashMap<SourceType, RspackHasher> = HashMap::default();
-  plugin_driver
-    .compilation_hooks
-    .content_hash
-    .call(compilation, &chunk_ukey, &mut content_hashes)
-    .await?;
+  plugin_driver.compilation_hooks.content_hash.call(
+    compilation,
+    &chunk_ukey,
+    &mut content_hashes,
+  )?;
 
   let content_hashes = content_hashes
     .into_iter()

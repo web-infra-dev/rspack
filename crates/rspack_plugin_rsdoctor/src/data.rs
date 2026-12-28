@@ -1,5 +1,5 @@
 use rspack_collections::Identifier;
-use rspack_core::{BuildMetaExportsType, DependencyId, DependencyType};
+use rspack_core::{BuildMetaExportsType, DependencyId, DependencyType, ReferencedExportPath};
 use rustc_hash::FxHashSet as HashSet;
 
 pub type ConnectionUkey = i32;
@@ -77,8 +77,8 @@ pub struct RsdoctorExportUsageDependency {
   pub dependency_id: DependencyId,
   pub origin_module_identifier: Identifier,
   pub target_module_identifier: Identifier,
-  pub origin_export: Option<Vec<String>>,
-  pub target_export: Option<Vec<String>>,
+  pub origin_export: Option<ReferencedExportPath>,
+  pub target_export: Option<ReferencedExportPath>,
   pub loc: Option<String>,
 }
 

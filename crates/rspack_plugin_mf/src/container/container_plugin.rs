@@ -17,7 +17,6 @@ use super::{
 };
 use crate::ShareScope;
 
-#[rspack_cacheable::cacheable]
 #[derive(Debug, Clone, Serialize)]
 pub struct ExposeOptions {
   pub name: Option<String>,

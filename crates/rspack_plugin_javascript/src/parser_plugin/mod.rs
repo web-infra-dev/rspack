@@ -74,7 +74,7 @@ pub use self::{
   inner_graph::{deferred_pure_check_is_impure, has_impure_deferred_pure_checks},
   r#trait::{
     BoxJavascriptParserPlugin, JavascriptParserPlugin, JavascriptParserPluginHook,
-    JavascriptParserPluginHooks,
+    JavascriptParserPluginHooks, SwitchMatch,
   },
 };
 use crate::Atom;

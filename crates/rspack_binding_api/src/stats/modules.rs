@@ -5,10 +5,11 @@ use rspack_collections::{IdentifierDashMap, IdentifierMap, IdentifierSet};
 use rspack_core::{
   BoxRuntimeModule, BuildModuleGraphArtifact, ChunkGraph, ConcatenatedModule, ExportsInfoArtifact,
   ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, ModuleIdsArtifact, ModuleRef, ModuleType,
-  OptimizationBailoutItem, ProvidedExports, SideEffectsStateArtifact, SourceType, UsedExports,
+  ProvidedExports, SideEffectsStateArtifact, SourceType, UsedExports,
   build_module_graph::ExecutedRuntimeModule, rspack_sources::BoxSource,
 };
 use rspack_intern::Atom;
+use rspack_util::sort::SortExt;
 
 use super::{JsStatsOptions, Stats, diagnostics::DiagnosticCounts};
 
@@ -193,7 +194,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
           .map(|id| id.as_str())
       })
       .collect::<Vec<_>>();
-    chunks.sort_unstable();
+    chunks.sort_introsort();
     chunks
   }
 
@@ -212,8 +213,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
       .module_graph_module_by_identifier(&identifier)
       .unwrap_or_else(|| panic!("Could not find ModuleGraphModule by identifier: {identifier:?}"));
 
-    let affected = &self.build.affected_modules;
-    let built = affected.added().contains(&identifier) || affected.updated().contains(&identifier);
+    let built = self.build.built_modules().contains(&identifier);
     let code_generated = compilation.code_generated_modules.contains(&identifier);
     let sizes = module
       .source_types(module_graph)
@@ -246,7 +246,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
       let counts = self.counts.get(&identifier);
       stats.identifier = Some(identifier);
       stats.name = Some(module.readable_identifier(&compilation.options.context));
-      stats.name_for_condition = module.name_for_condition().map(|n| n.to_string());
+      stats.name_for_condition = module.name_for_condition().map(String::from);
       stats.pre_order_index = module_graph.get_pre_order_index(&identifier);
       stats.post_order_index = mgm.post_order_index;
       stats.cacheable = Some(module.build_info().cacheable);
@@ -267,7 +267,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     }
     if options.module_assets && !executed {
       let mut assets: Vec<_> = module.build_info().assets.read().keys().cloned().collect();
-      assets.sort_unstable();
+      assets.sort_introsort();
       stats.assets = Some(assets);
     }
 
@@ -298,10 +298,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
         mgm
           .optimization_bailout
           .iter()
-          .map(|b| match b {
-            OptimizationBailoutItem::Message(msg) => Cow::Borrowed(msg.as_str()),
-            b => Cow::Owned(b.to_string()),
-          })
+          .map(|b| b.message(module_graph, compilation))
           .collect(),
       );
     }
@@ -399,7 +396,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     if stats.code_generated || self.options.cached_modules {
       stats.identifier = Some(module.identifier());
       stats.name = Some(module.readable_identifier(&compilation.options.context));
-      stats.name_for_condition = module.name_for_condition().map(|n| n.to_string());
+      stats.name_for_condition = module.name_for_condition().map(String::from);
       stats.cacheable = Some(!(module.full_hash() || module.dependent_hash()));
       stats.orphan = Some(
         self
@@ -460,7 +457,7 @@ impl StatsModule<'_> {
 }
 
 pub(super) fn sort_modules(modules: &mut [StatsModule]) {
-  modules.sort_unstable_by(|a, b| {
+  modules.sort_by_dyn(&|a, b| {
     // align with MODULES_SORTER
     // https://github.com/webpack/webpack/blob/ab3e93b19ead869727592d09d36f94e649eb9d83/lib/stats/DefaultStatsFactoryPlugin.js#L1546
     if a.depth != b.depth {

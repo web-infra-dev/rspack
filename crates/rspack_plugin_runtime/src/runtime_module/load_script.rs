@@ -2,6 +2,7 @@ use rspack_core::{
   ChunkUkey, Compilation, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
   RuntimeTemplate, impl_runtime_module, runtime_module_template,
 };
+use rspack_util::concat_string;
 
 use crate::{
   CreateScriptData, RuntimeModuleChunkWrapper, RuntimePlugin, define_runtime_module_templates,
@@ -77,9 +78,10 @@ impl RuntimeModule for LoadScriptRuntimeModule {
     let unique_prefix = if self.unique_name.is_empty() {
       None
     } else {
-      Some(format!(
-        r#"var uniqueName = {};"#,
-        rspack_util::json_stringify_str(&format!("{}:", self.unique_name))
+      Some(concat_string!(
+        "var uniqueName = ",
+        rspack_util::json_stringify_str(&format!("{}:", self.unique_name)),
+        ";"
       ))
     };
 

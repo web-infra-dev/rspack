@@ -1,34 +1,78 @@
-use std::fmt;
+use std::{borrow::Cow, fmt::Write as _, sync::Arc};
 
-use rspack_cacheable::cacheable;
+use rspack_cacheable::{
+  cacheable,
+  with::{AsPreset, Unsupported},
+};
+use rspack_util::concat_string;
 use rustc_hash::FxHashSet;
+use smol_str::SmolStr;
 
-use crate::{DependencyId, ModuleGraphConnectionId, ModuleIdentifier, ModuleIssuer};
+use crate::{
+  Compilation, ConcatenationBailout, DependencyId, DependencyLocation, ModuleGraph,
+  ModuleGraphConnectionId, ModuleIdentifier, ModuleIssuer,
+};
+
+/// A compilation-specific diagnostic produced during seal, outside the module build cache.
+pub trait OptimizationBailoutReason: std::fmt::Debug + Send + Sync {
+  fn message(
+    &self,
+    module: ModuleIdentifier,
+    graph: &ModuleGraph,
+    compilation: &Compilation,
+  ) -> String;
+}
 
 #[cacheable]
 #[derive(Debug, Clone)]
 pub enum OptimizationBailoutItem {
   Message(String),
   SideEffects {
-    node_type: String,
-    loc: String,
-    short_id: String,
+    #[cacheable(with=AsPreset)]
+    node_type: SmolStr,
+    loc: DependencyLocation,
+    short_id: Box<str>,
+  },
+  Deferred {
+    module: ModuleIdentifier,
+    #[cacheable(with=Unsupported)]
+    reason: Arc<dyn OptimizationBailoutReason>,
+  },
+  Concatenation {
+    module: ModuleIdentifier,
+    #[cacheable(with=Unsupported)]
+    reason: ConcatenationBailout,
   },
 }
 
-impl fmt::Display for OptimizationBailoutItem {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl OptimizationBailoutItem {
+  pub fn message(&self, graph: &ModuleGraph, compilation: &Compilation) -> Cow<'_, str> {
     match self {
-      Self::Message(msg) => write!(f, "{msg}"),
+      Self::Message(message) => Cow::Borrowed(message),
+      Self::Concatenation { module, reason } => Cow::Owned(concat_string!(
+        "ModuleConcatenation bailout: ",
+        reason.detail(*module, compilation)
+      )),
+      Self::Deferred { module, reason } => Cow::Owned(reason.message(*module, graph, compilation)),
       Self::SideEffects {
         node_type,
         loc,
         short_id,
       } => {
-        write!(
-          f,
-          "{node_type} with side_effects in source code at {short_id}:{loc}"
-        )
+        const REASON: &str = " with side_effects in source code at ";
+        // Locations took 6–12 bytes in the React Dashboard benchmark.
+        // Reserve a few extra bytes for longer ranges.
+        const LOCATION_HINT: usize = 16;
+
+        let mut message = String::with_capacity(
+          node_type.len() + REASON.len() + short_id.len() + 1 + LOCATION_HINT,
+        );
+        message.push_str(node_type);
+        message.push_str(REASON);
+        message.push_str(short_id);
+        message.push(':');
+        write!(message, "{loc}").expect("infallible write to String");
+        Cow::Owned(message)
       }
     }
   }
@@ -69,6 +113,7 @@ impl ModuleGraphModule {
     }
   }
 
+  #[inline]
   pub fn add_incoming_connection(&mut self, connection_id: ModuleGraphConnectionId) {
     self.incoming_connections.insert(connection_id);
   }
@@ -77,8 +122,14 @@ impl ModuleGraphModule {
     self.incoming_connections.remove(connection_id);
   }
 
+  #[inline]
   pub fn add_outgoing_connection(&mut self, connection_id: ModuleGraphConnectionId) {
     self.outgoing_connections.insert(connection_id);
+  }
+
+  #[inline]
+  pub fn reserve_outgoing_connections(&mut self, additional: usize) {
+    self.outgoing_connections.reserve(additional);
   }
 
   pub fn remove_outgoing_connection(&mut self, connection_id: &ModuleGraphConnectionId) {

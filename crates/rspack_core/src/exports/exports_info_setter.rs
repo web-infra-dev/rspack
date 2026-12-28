@@ -3,7 +3,7 @@ use rustc_hash::FxHashSet;
 
 use crate::{
   CanInlineUse, DependencyId, ExportInfo, ExportInfoData, ExportProvided, ExportsInfoData,
-  Nullable, RuntimeSpec, UsageState,
+  RuntimeSpec, UsageState,
 };
 
 impl ExportsInfoData {
@@ -68,10 +68,13 @@ impl ExportsInfoData {
         changed = true;
       }
       if let Some(target_key) = target_key {
-        let name = export_info
-          .name()
-          .map(|name| Nullable::Value(vec![name.clone()]));
-        export_info.set_target(Some(target_key), target_module, name.as_ref(), priority);
+        let name = export_info.name().cloned();
+        export_info.set_target(
+          Some(target_key),
+          target_module,
+          name.as_ref().map(std::slice::from_ref),
+          priority,
+        );
       }
     }
 

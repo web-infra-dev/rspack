@@ -1,10 +1,12 @@
 import binding from '@rspack/binding';
 import * as liteTapable from '@rspack/lite-tapable';
 import { describe, expect, it } from 'rstack/test';
+import { hydrateBuildInfo } from '../src/BuildInfo';
 import type { Compiler } from '../src/Compiler';
 import { markParallelCompiler } from '../src/loader-runner/parallel';
 import type { Module } from '../src/Module';
 import { createCompilationHooksRegisters } from '../src/taps/compilation';
+import { encodeExtras } from '../src/util/extrasSerializer';
 import {
   COMMIT_CUSTOM_FIELDS_SYMBOL,
   MODULE_BUILD_INFO_SYMBOL,
@@ -103,5 +105,73 @@ describe('registerCompilationBuildModuleTaps buildInfo sync', () => {
 
     tapFn(module, true);
     expect(commits).toBe(0);
+  });
+});
+
+describe('hydrateBuildInfo', () => {
+  it('hydrates JSON and v8-serialized buffer extras onto target without prototype pollution', () => {
+    const circular: Record<string, unknown> = { name: 'loop' };
+    circular.self = circular;
+    const loneSurrogate = '😀'.slice(0, 1);
+    const encoded = encodeExtras({
+      largeNumber: 2 ** 53,
+      set: new Set(['a', 'b']),
+      exactFloat: 1.5777777777770001,
+      big: 9007199254740993n,
+      loneSurrogate,
+      circular,
+    });
+    expect(encoded?.keys).toEqual([
+      'largeNumber',
+      'set',
+      'exactFloat',
+      'big',
+      'loneSurrogate',
+      'circular',
+    ]);
+    expect(encoded?.jsonValues).toEqual([
+      String(2 ** 53),
+      '{}',
+      '1.5777777777770001',
+      '',
+      JSON.stringify(loneSurrogate),
+      '',
+    ]);
+    expect(encoded?.bufferValues?.map((v) => v !== undefined)).toEqual([
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+    ]);
+
+    const target = {} as Record<string, unknown>;
+    hydrateBuildInfo(
+      target as binding.BuildInfo,
+      encoded!.keys!,
+      encoded!.keys!.map(
+        (_, i) => encoded!.bufferValues?.[i] ?? encoded!.jsonValues![i],
+      ),
+    );
+
+    expect(Object.keys(target)).toEqual([
+      'largeNumber',
+      'set',
+      'exactFloat',
+      'big',
+      'loneSurrogate',
+      'circular',
+    ]);
+
+    expect(typeof target.largeNumber).toBe('number');
+    expect(target.largeNumber).toBe(2 ** 53);
+    expect(target.exactFloat).toBe(1.5777777777770001);
+    expect(target.loneSurrogate).toBe(loneSurrogate);
+    expect(target.set).toEqual(new Set(['a', 'b']));
+    expect(target.big).toBe(9007199254740993n);
+    expect((target.circular as Record<string, unknown>).self).toBe(
+      target.circular,
+    );
   });
 });

@@ -40,7 +40,7 @@ pub struct ESMImportDependencyParserPlugin;
 pub const ESM_SPECIFIER_TAG: &str = "_identifier__esm_specifier_tag__";
 
 fn is_esm_specifier_reference(
-  parser: &mut JavascriptParser,
+  parser: &JavascriptParser,
   for_name: &str,
   member_expr_info: Option<&ExpressionExpressionInfo>,
 ) -> bool {
@@ -87,7 +87,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     &self,
     parser: &mut JavascriptParser<'p>,
     import_decl: ImportDeclaration,
-    source: &str,
+    source: &Atom,
   ) -> Option<bool> {
     let ast = parser.ast.ast;
     parser.last_esm_import_order += 1;
@@ -98,7 +98,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let resource_identifier =
       create_resource_identifier_for_esm_dependency(source, phase, attributes.as_ref());
     let dependency = ESMImportSideEffectDependency::new(
-      source.into(),
+      source.clone(),
       parser.last_esm_import_order,
       import_span.into(),
       DependencyType::EsmImport,
@@ -242,8 +242,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       source_order,
       parser.in_short_hand,
       !parser.is_asi_position(expr_span.real_lo()),
+      !parser.needs_space_before(range.start),
       range,
-      ids.into_vec(),
+      ids,
       parser.in_tagged_template_tag,
       direct_import,
       namespace_import,
@@ -331,7 +332,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let tag_info = parser
       .definitions_db
       .expect_get_tag_info(parser.current_tag_info?);
-    let settings = ESMSpecifierData::downcast(tag_info.data.clone()?);
+    let settings = ESMSpecifierData::downcast_ref(tag_info.data.as_deref()?).clone();
     let referenced_properties_in_destructuring = parser
       .destructuring_assignment_properties
       .get(&span)
@@ -344,8 +345,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.source_order,
       parser.in_short_hand,
       !parser.is_asi_position(span.real_lo()),
+      !parser.needs_space_before(range.start),
       range,
-      settings.ids.into_vec(),
+      settings.ids,
       parser.in_tagged_template_tag,
       true,
       settings.namespace_import && referenced_properties_in_destructuring.is_some(),
@@ -367,7 +369,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       && let Some(symbol) = parser.ast.semantic.reference(reference).symbol
       && let Some(&name) = keys.get(&symbol)
     {
-      dep.computed_export = Some(Atom::from(name));
+      dep.set_computed_export(Atom::from(name));
       dep.namespace_object_as_context = is_call;
     }
     let dep_id = *dep.id();
@@ -403,7 +405,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let tag_info = parser
       .definitions_db
       .expect_get_tag_info(parser.current_tag_info?);
-    let settings = ESMSpecifierData::downcast(tag_info.data.clone()?);
+    let settings = ESMSpecifierData::downcast_ref(tag_info.data.as_deref()?).clone();
 
     let non_optional_members = get_non_optional_part(members, members_optionals);
     let span = if members.len() > non_optional_members.len() {
@@ -426,9 +428,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.name,
       settings.source_order,
       false,
-      !parser.is_asi_position(call_expr.span(ast).real_lo()),
+      !parser.is_asi_position(range.start),
+      !parser.needs_space_before(range.start),
       range,
-      ids.into_vec(),
+      ids,
       true,
       direct_import,
       ns_access,
@@ -480,7 +483,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let tag_info = parser
       .definitions_db
       .expect_get_tag_info(parser.current_tag_info?);
-    let settings = ESMSpecifierData::downcast(tag_info.data.clone()?);
+    let settings = ESMSpecifierData::downcast_ref(tag_info.data.as_deref()?).clone();
 
     let non_optional_members = get_non_optional_part(members, members_optionals);
     let span = if members.len() > non_optional_members.len() {
@@ -501,14 +504,15 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .destructuring_assignment_properties
       .get(&member_expr.span(ast))
       .cloned();
-    let dep = ESMImportSpecifierDependency::new(
+    let mut dep = ESMImportSpecifierDependency::new(
       settings.source,
       settings.name,
       settings.source_order,
       false,
-      !parser.is_asi_position(member_expr.span(ast).real_lo()),
+      !parser.is_asi_position(range.start),
+      !parser.needs_space_before(range.start),
       range,
-      ids.into_vec(),
+      ids,
       false,
       false, // x.xx()
       ns_access,
@@ -519,6 +523,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.resource_identifier,
       parser.to_dependency_location(range),
     );
+    // Keep `ns.x` as a namespace property, but leave `ns.obj.x` alone.
+    dep.namespace_object_as_context =
+      ns_access && members.len() == 1 && parser.member_write_target == Some(span);
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));
@@ -543,9 +550,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     start: u32,
     end: u32,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    if is_esm_specifier_reference(parser, for_name, member_expr_info)
-      && let Some(deps_in_guard) = &parser.dependencies_in_branch_guard
+    if let Some(deps_in_guard) = &parser.dependencies_in_branch_guard
       && let Some(dep) = deps_in_guard.get(&DependencyRange::new(start, end))
+      && is_esm_specifier_reference(parser, for_name, member_expr_info)
     {
       let mut res = BasicEvaluatedExpression::with_range(start, end);
       res.set_dependency(DependencyData::Dependency(*dep));

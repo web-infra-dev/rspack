@@ -1,9 +1,10 @@
 use std::fmt::Debug;
 
 use rspack_core::{
-  ChunkUkey, Compilation, CompilationParams, CompilationRenderManifest, CompilerCompilation,
-  DependencyType, ManifestAssetType, ModuleType, ParserAndGenerator, Plugin, RenderManifestEntry,
-  SourceType,
+  BoxModule, ChunkUkey, Compilation, CompilationParams, CompilationRenderManifest,
+  CompilerCompilation, DependencyType, ManifestAssetType, ModuleExt, ModuleFactoryCreateData,
+  ModuleType, NormalModule, NormalModuleCreateData, NormalModuleFactoryCreateModuleClass,
+  ParserAndGenerator, Plugin, RenderManifestEntry, SourceType,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -43,14 +44,14 @@ async fn render_manifest(
     .build_chunk_graph_artifact
     .chunk_by_ukey
     .expect_get(chunk_ukey);
-  let module_graph = &compilation.get_module_graph();
+  let module_graph = compilation.get_module_graph();
 
-  let ordered_modules = compilation
+  let modules = compilation
     .build_chunk_graph_artifact
     .chunk_graph
-    .get_chunk_modules(chunk_ukey, module_graph);
+    .collect_chunk_modules(chunk_ukey, module_graph);
 
-  for m in ordered_modules {
+  for m in modules {
     if m.module_type() != &ModuleType::WasmAsync {
       continue;
     }
@@ -84,12 +85,29 @@ async fn render_manifest(
   Ok(())
 }
 
+#[plugin_hook(NormalModuleFactoryCreateModuleClass for AsyncWasmPlugin)]
+fn create_module_class(
+  &self,
+  create_data: &mut Option<NormalModuleCreateData>,
+  _resolve_data: &ModuleFactoryCreateData,
+) -> Result<Option<BoxModule>> {
+  let Some(data) = create_data.take_if(|data| data.module_type == ModuleType::WasmAsync) else {
+    return Ok(None);
+  };
+  let id = NormalModule::create_identifier(&data, &[data.import_phase.as_str()]);
+  Ok(Some(NormalModule::new(id, data).boxed()))
+}
+
 impl Plugin for AsyncWasmPlugin {
   fn name(&self) -> &'static str {
     "rspack.AsyncWebAssemblyModulesPlugin"
   }
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
+    ctx
+      .normal_module_factory_hooks
+      .create_module_class
+      .tap(create_module_class::new(self));
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx
       .compilation_hooks

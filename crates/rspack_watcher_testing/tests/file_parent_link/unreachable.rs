@@ -21,6 +21,7 @@ async fn check_unreachable(f: Fixture, name: &str, destination: &str) {
   watch.removed(&file).await;
   f.switch("current", "B");
   watch.changed(&[&file], "switch to B").await;
+  watch.refresh().await;
   f.write(&b, "active");
   watch.changed(&[&file], "edit B").await;
 
@@ -29,6 +30,7 @@ async fn check_unreachable(f: Fixture, name: &str, destination: &str) {
   }
   f.switch("current", destination);
   watch.changed(&[&file], "switch back").await;
+  watch.refresh().await;
   for content in ["generated", "edited"] {
     f.write("A/generated.js", content);
     assert!(!f.root.join(&file).try_exists().expect("check path"));

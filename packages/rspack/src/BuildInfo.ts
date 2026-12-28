@@ -2,6 +2,11 @@ import util from 'node:util';
 import binding from '@rspack/binding';
 import type { Source } from 'webpack-sources';
 import {
+  type EncodeExtrasOptions,
+  decodeExtra,
+  encodeExtras,
+} from './util/extrasSerializer';
+import {
   BUILD_INFO_ASSETS_SYMBOL,
   BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL,
   BUILD_INFO_CONTEXT_DEPENDENCIES_SYMBOL,
@@ -23,7 +28,7 @@ declare module '@rspack/binding' {
     [BUILD_INFO_CONTEXT_DEPENDENCIES_SYMBOL]: string[];
     [BUILD_INFO_MISSING_DEPENDENCIES_SYMBOL]: string[];
     [BUILD_INFO_BUILD_DEPENDENCIES_SYMBOL]: string[];
-    [COMMIT_CUSTOM_FIELDS_SYMBOL](): void;
+    [COMMIT_CUSTOM_FIELDS_SYMBOL](includeBuffers?: boolean): void;
     assets: Record<string, Source>;
     fileDependencies: Set<string>;
     contextDependencies: Set<string>;
@@ -116,11 +121,62 @@ const knownBuildInfoFields: Set<string> = new Set([
   'buildDependencies',
 ]);
 
-export const commitCustomFieldsToRust = (buildInfo: binding.BuildInfo) => {
-  // Sync custom buildInfo fields to the Rust side for later persistent caching by Rust.
-  if (Object.keys(buildInfo).some((key) => !knownBuildInfoFields.has(key))) {
-    buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL]();
+const buildInfoWorkerEncodeOptions: EncodeExtrasOptions = {
+  skipKeys: knownBuildInfoFields,
+  includeBuffers: true,
+};
+
+const buildInfoCacheEncodeOptions: EncodeExtrasOptions = {
+  skipKeys: knownBuildInfoFields,
+  includeBuffers: false,
+};
+
+export const hydrateBuildInfo = (
+  target: binding.BuildInfo,
+  keys: string[],
+  values: Array<string | Buffer>,
+): binding.BuildInfo => {
+  for (let i = 0; i < keys.length; i++) {
+    Object.defineProperty(target, keys[i], {
+      value: decodeExtra(values[i]),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
   }
+  return target;
+};
+
+Object.defineProperty(
+  binding.KnownBuildInfo.prototype,
+  COMMIT_CUSTOM_FIELDS_SYMBOL,
+  {
+    enumerable: false,
+    configurable: true,
+    value(this: binding.BuildInfo, includeBuffers = true) {
+      const encoded = encodeExtras(
+        this,
+        includeBuffers
+          ? buildInfoWorkerEncodeOptions
+          : buildInfoCacheEncodeOptions,
+      );
+      binding.buildInfoCommitExtras(
+        this,
+        encoded?.keys,
+        encoded?.jsonValues,
+        encoded?.bufferValues,
+      );
+    },
+  },
+);
+
+export const commitCustomFieldsToRust = (
+  buildInfo: binding.BuildInfo,
+  includeBuffers = true,
+) => {
+  // Sync custom buildInfo fields to the Rust side.
+  // Worker sync includes ephemeral V8 buffers for non-JSON values; persistent cache only stores JSON.
+  buildInfo[COMMIT_CUSTOM_FIELDS_SYMBOL](includeBuffers);
 };
 
 export const pickCustomBuildInfoFields = (

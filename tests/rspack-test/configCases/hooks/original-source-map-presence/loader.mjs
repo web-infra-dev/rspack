@@ -15,7 +15,8 @@ export default function loader() {
     this.resourceQuery === '?mapped'
       ? {
           version: 3,
-          sources: ['original.js'],
+          // Leave a duplicate separator where the source meets the context.
+          sources: [`${this.rootContext}//original.js`],
           sourcesContent: [content],
           names: [],
           mappings: '',

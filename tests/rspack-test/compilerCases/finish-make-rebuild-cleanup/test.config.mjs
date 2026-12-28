@@ -21,6 +21,7 @@ export default ['make', 'rebuild', 'executor-late', 'executor-pending'].map(
       nestedStarted: deferred(),
       failureObserved: deferred(),
       bFinished: false,
+      bSucceeded: false,
       payloadFinished: false,
       imported: undefined,
       importError: undefined,
@@ -59,10 +60,10 @@ export default ['make', 'rebuild', 'executor-late', 'executor-pending'].map(
             },
           );
           compilation.hooks.succeedModule.tap('Test', (module) => {
-            if (
-              state.failing &&
-              path.basename(module.resource || '') === 'a.js'
-            ) {
+            if (!state.failing) return;
+            const name = path.basename(module.resource || '');
+            if (name === 'b.js') state.bSucceeded = true;
+            if (name === 'a.js') {
               state.failureObserved.resolve();
               throw new Error('pending loader failure');
             }
@@ -92,7 +93,9 @@ export default ['make', 'rebuild', 'executor-late', 'executor-pending'].map(
         const error = await new Promise((resolve) => compiler.run(resolve));
         expect(error.message).toContain('pending loader failure');
         // The error callback is also the boundary for starting another build.
+        // Draining the pending loader must not publish a late success hook.
         expect(state.bFinished).toBe(true);
+        expect(state.bSucceeded).toBe(false);
         if (executor) {
           expect(state.importError.message).toContain(
             'Module executor stopped',

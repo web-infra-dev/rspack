@@ -1,5 +1,5 @@
-use rustc_hash::FxHashMap as HashMap;
 use serde_json::Value;
+use smallvec::SmallVec;
 
 use crate::expr::*;
 
@@ -24,138 +24,278 @@ pub struct Function {
   pub is_accessor: bool,
 }
 
-impl Eval {
-  pub fn new(mut expr: Tokens) -> Result<Eval, String> {
-    let mut operands: Vec<Vec<Expr>> = Vec::new();
-    let mut operators = Vec::new();
+enum Node {
+  Leaf(Expr),
+  Unary { op: Op, operand: usize },
+  Binary { op: Op, left: usize, right: usize },
+  Concat { left: usize, right: usize },
+}
 
-    // Wrap the expression with ().
-    expr.ops.push(Op::ParenClose);
-    expr.ops.insert(0, Op::ParenOpen);
+// Bound recursive descent through groups, assignments, calls and subscripts.
+// Flat operator chains and for-loop headers don't consume additional depth.
+const MAX_EXPR_DEPTH: u8 = 64;
 
-    // Convert function calls into Operand::Function.
-    // The corresponding Expr::Function object will be stored at the map.
-    let mut function_name_to_function = HashMap::default();
-    Eval::handle_functions(&mut expr, &mut function_name_to_function)?;
+struct EvalParser {
+  ops: std::iter::Peekable<std::vec::IntoIter<Op>>,
+  nodes: SmallVec<[Option<Node>; 8]>,
+  stack: SmallVec<[usize; 16]>,
+}
 
-    // We have to scan from the back.
-    expr.ops.reverse();
-    while let Some(op) = expr.ops.pop() {
-      match op {
-        Op::Operand(operand) => match operand {
-          Operand::Function(function_name) => {
-            let function = function_name_to_function.remove(&function_name);
-            if function.is_none() {
-              return Err(format!(
-                "Function {function_name:?} does not have matching entry"
-              ));
-            }
-
-            operands.push(vec![Expr::Function(function.unwrap())]);
-          }
-          _ => {
-            operands.push(vec![Expr::Op(Op::Operand(operand))]);
-          }
-        },
-        optr => {
-          if optr == Op::ParenOpen {
-            operators.push(optr);
-            continue;
-          }
-
-          if operators.is_empty() {
-            operators.push(optr);
-            continue;
-          }
-
-          loop {
-            let last_op = operators.last().unwrap();
-            if is_second_priority_higher(last_op, &optr) {
-              operators.push(optr);
-              break;
-            } else if last_op == &Op::ParenOpen && optr == Op::ParenClose {
-              operators.pop();
-              break;
-            } else if (optr == Op::Not || optr == Op::Assign)
-              && is_second_priority_higher_or_equal(last_op, &optr)
-            {
-              operators.push(optr);
-              break;
-            }
-
-            let top_optr = operators.pop().unwrap();
-
-            let mut popped_operands: Vec<Vec<Expr>> = Vec::new();
-            for _ in 0..operator_num_operands(&top_optr) {
-              match operands.pop() {
-                Some(operand) => {
-                  popped_operands.push(operand);
-                }
-                _ => {
-                  break;
-                }
-              }
-            }
-
-            popped_operands.push(vec![Expr::Op(top_optr)]);
-            popped_operands.reverse();
-
-            operands.push(popped_operands.into_iter().flatten().collect());
-          }
-        }
-      }
+impl EvalParser {
+  fn new(ops: std::vec::IntoIter<Op>) -> Self {
+    Self {
+      ops: ops.peekable(),
+      nodes: SmallVec::new(),
+      stack: SmallVec::new(),
     }
-
-    Ok(Eval {
-      expr: operands.into_iter().flatten().collect(),
-    })
   }
 
-  fn handle_functions(
-    expr: &mut Tokens,
-    function_name_to_function: &mut HashMap<String, Function>,
-  ) -> Result<(), String> {
-    let mut inst_index = 0;
-    while inst_index < expr.ops.len() {
-      if let Op::Operand(operand) = &expr.ops[inst_index]
-        && let Operand::Object(_) = operand
-      {
-        match expr.ops.get(inst_index + 1) {
-          Some(Op::ParenOpen) => {
-            // Then this is the start of the function.
-            let function_tokens = get_tokens_belong_to_function(&mut expr.ops, inst_index)?;
-            let function = handle_function_tokens(function_tokens)?;
+  fn push(&mut self, node: Node) -> usize {
+    let index = self.nodes.len();
+    self.nodes.push(Some(node));
+    index
+  }
 
-            // Now insert the Operand::Function as a placeholder.
-            expr.ops.insert(
-              inst_index,
-              Op::Operand(Operand::Function(function.name.clone())),
-            );
-
-            // Finally, register this function. Operator::Function will be later
-            // replaced by the Expr::Function.
-            function_name_to_function.insert(function.name.clone(), function);
-          }
-          Some(Op::BracketOpen | Op::Dot) => {
-            // Then this is the start of the property accessor ([] or .)
-            let accessor_tokens = get_tokens_belong_to_accessor(&mut expr.ops, inst_index)?;
-            let accessor = handle_accessor_tokens(accessor_tokens)?;
-
-            // Now insert the Operand::Function as a placeholder.
-            expr.ops.insert(
-              inst_index,
-              Op::Operand(Operand::Function(accessor.name.clone())),
-            );
-
-            function_name_to_function.insert(accessor.name.clone(), accessor);
-          }
-          _ => {}
+  fn parse_expr(&mut self, min_bp: u8, depth: u8) -> Result<usize, String> {
+    if depth == MAX_EXPR_DEPTH {
+      return Err("Expression nesting limit exceeded".to_string());
+    }
+    let mut left = self.parse_prefix(depth)?;
+    while let Some(op) = self.ops.peek() {
+      let Some(bp) = binary_binding_power(op) else {
+        // The expression language allows adjacent operands such as `for a in b`,
+        // which the legacy stack evaluator flattened in source order. Grouped
+        // expressions such as `for a in (b)` are adjacent operands too.
+        if min_bp == 0 && matches!(op, Op::Operand(_) | Op::ParenOpen | Op::Not) {
+          let right = self.parse_expr(1, depth + 1)?;
+          left = self.push(Node::Concat { left, right });
+          continue;
         }
+        break;
+      };
+      if bp < min_bp {
+        break;
       }
 
-      inst_index += 1;
+      let op = self.ops.next().unwrap();
+      let right_min_bp = if matches!(op, Op::Assign) { bp } else { bp + 1 };
+      let right = self.parse_expr(right_min_bp, depth + 1)?;
+      left = self.push(Node::Binary { op, left, right });
     }
-    Ok(())
+    Ok(left)
+  }
+
+  fn parse_prefix(&mut self, depth: u8) -> Result<usize, String> {
+    let mut negations = 0;
+    while matches!(self.ops.peek(), Some(Op::Not)) {
+      self.ops.next();
+      negations += 1;
+    }
+    let mut operand = self.parse_primary(depth)?;
+    for _ in 0..negations {
+      operand = self.push(Node::Unary {
+        op: Op::Not,
+        operand,
+      });
+    }
+    Ok(operand)
+  }
+
+  fn parse_primary(&mut self, depth: u8) -> Result<usize, String> {
+    let op = self
+      .ops
+      .next()
+      .ok_or_else(|| "Unexpected end of expression".to_string())?;
+    match op {
+      Op::ParenOpen => {
+        let inner = self.parse_expr(0, depth + 1)?;
+        match self.ops.next() {
+          Some(Op::ParenClose) => Ok(inner),
+          _ => Err("Expression does not have closing ')'".to_string()),
+        }
+      }
+      Op::Operand(Operand::Object(object)) => match self.ops.peek() {
+        Some(Op::ParenOpen) => {
+          self.ops.next();
+          self.parse_function_call(object.name, depth)
+        }
+        Some(Op::BracketOpen | Op::Dot) => self.parse_accessor(object.name, depth),
+        _ => Ok(self.push(Node::Leaf(Expr::Op(Op::Operand(Operand::Object(object)))))),
+      },
+      Op::Operand(operand) => Ok(self.push(Node::Leaf(Expr::Op(Op::Operand(operand))))),
+      other => Err(format!("Unexpected operator {other:?}")),
+    }
+  }
+
+  fn parse_function_call(&mut self, name: String, depth: u8) -> Result<usize, String> {
+    let mut params = Vec::new();
+    if matches!(self.ops.peek(), Some(Op::ParenClose)) {
+      self.ops.next();
+    } else {
+      loop {
+        if matches!(self.ops.peek(), Some(Op::Comma)) {
+          params.push(Eval { expr: Vec::new() });
+          self.ops.next();
+          if matches!(self.ops.peek(), Some(Op::ParenClose)) {
+            self.ops.next();
+            break;
+          }
+          continue;
+        }
+
+        let node = self.parse_expr(0, depth + 1)?;
+        let expr = self.flatten(node);
+        params.push(Eval { expr });
+
+        match self.ops.next() {
+          Some(Op::Comma) => {
+            if matches!(self.ops.peek(), Some(Op::ParenClose)) {
+              self.ops.next();
+              break;
+            }
+          }
+          Some(Op::ParenClose) => break,
+          _ => return Err(format!("Function does not have closing ')'. {name}")),
+        }
+      }
+    }
+
+    Ok(self.push(Node::Leaf(Expr::Function(Function {
+      name,
+      params,
+      is_accessor: false,
+    }))))
+  }
+
+  fn parse_accessor(&mut self, name: String, depth: u8) -> Result<usize, String> {
+    let mut params = Vec::new();
+    loop {
+      match self.ops.peek() {
+        Some(Op::Dot) => {
+          self.ops.next();
+          match self.ops.next() {
+            Some(Op::Operand(Operand::Object(object))) => {
+              params.push(Eval {
+                expr: vec![Expr::Op(Op::Operand(Operand::Value(Value::from(
+                  object.name,
+                ))))],
+              });
+            }
+            other => {
+              return Err(format!(
+                "Only raw string should come after dot, you gave : {other:?}"
+              ));
+            }
+          }
+        }
+        Some(Op::BracketOpen) => {
+          self.ops.next();
+          if matches!(self.ops.peek(), Some(Op::BracketClose)) {
+            self.ops.next();
+            params.push(Eval { expr: Vec::new() });
+            continue;
+          }
+
+          let node = self.parse_expr(0, depth + 1)?;
+          let expr = self.flatten(node);
+          params.push(Eval { expr });
+
+          match self.ops.next() {
+            Some(Op::BracketClose) => {}
+            _ => return Err(format!("Function does not have closing ']'. {name}")),
+          }
+        }
+        _ => break,
+      }
+    }
+
+    Ok(self.push(Node::Leaf(Expr::Function(Function {
+      name,
+      params,
+      is_accessor: true,
+    }))))
+  }
+
+  fn flatten(&mut self, root: usize) -> Vec<Expr> {
+    let mut result = Vec::new();
+    self.stack.clear();
+    self.stack.push(root);
+    while let Some(index) = self.stack.pop() {
+      match self.nodes[index].take().unwrap() {
+        Node::Leaf(expr) => result.push(expr),
+        Node::Unary { op, operand } => {
+          result.push(Expr::Op(op));
+          self.stack.push(operand);
+        }
+        Node::Binary { op, left, right } => {
+          result.push(Expr::Op(op));
+          self.stack.push(right);
+          self.stack.push(left);
+        }
+        Node::Concat { left, right } => {
+          self.stack.push(right);
+          self.stack.push(left);
+        }
+      }
+    }
+    result
+  }
+}
+
+fn binary_binding_power(op: &Op) -> Option<u8> {
+  match op {
+    Op::Assign => Some(1),
+    Op::Or => Some(2),
+    Op::And => Some(3),
+    Op::Equal | Op::NotEqual => Some(4),
+    Op::Less | Op::LessEq | Op::Greater | Op::GreaterEq => Some(5),
+    Op::Plus | Op::Minus => Some(6),
+    Op::Multiply | Op::Divide => Some(7),
+    _ => None,
+  }
+}
+
+impl Eval {
+  fn single(expr: Expr) -> Self {
+    Self { expr: vec![expr] }
+  }
+
+  pub fn new(expr: Tokens) -> Result<Eval, String> {
+    let mut ops = expr.ops.into_iter();
+    // Most runtime interpolations are a name or a helper call with one
+    // literal or variable argument. Neither needs a precedence tree.
+    match ops.as_slice() {
+      [] => return Ok(Self { expr: Vec::new() }),
+      [Op::Operand(_)] => return Ok(Self::single(Expr::Op(ops.next().unwrap()))),
+      [
+        Op::Operand(Operand::Object(_)),
+        Op::ParenOpen,
+        Op::Operand(_),
+        Op::ParenClose,
+      ] => {
+        let Some(Op::Operand(Operand::Object(object))) = ops.next() else {
+          unreachable!();
+        };
+        let param = Self::single(Expr::Op(ops.nth(1).unwrap()));
+        return Ok(Self::single(Expr::Function(Function {
+          name: object.name,
+          params: vec![param],
+          is_accessor: false,
+        })));
+      }
+      _ => {}
+    }
+
+    let mut parser = EvalParser::new(ops);
+    let root = parser.parse_expr(0, 0)?;
+    if parser.ops.peek().is_some() {
+      return Err(format!(
+        "Unexpected token after expression: {:?}",
+        parser.ops.peek()
+      ));
+    }
+    let expr = parser.flatten(root);
+    Ok(Eval { expr })
   }
 
   pub fn is_empty(&self) -> bool {
@@ -172,246 +312,6 @@ impl Eval {
       _ => None,
     }
   }
-}
-
-fn get_tokens_belong_to_function(
-  ops: &mut Vec<Op>,
-  mut inst_index: usize,
-) -> Result<Vec<Op>, String> {
-  let function_start = inst_index;
-
-  inst_index += 2;
-
-  let mut opened_paren = 1;
-
-  while inst_index < ops.len() {
-    match &ops[inst_index] {
-      Op::ParenOpen => {
-        opened_paren += 1;
-      }
-      Op::ParenClose => {
-        opened_paren -= 1;
-        if opened_paren == 0 {
-          break;
-        }
-      }
-      _ => {}
-    }
-
-    inst_index += 1;
-  }
-
-  if opened_paren != 0 {
-    return Err(format!("Function does not have closing ')'. {ops:?}"));
-  }
-
-  Ok(ops.drain(function_start..inst_index + 1).collect())
-}
-
-fn get_tokens_belong_to_accessor(
-  ops: &mut Vec<Op>,
-  mut inst_index: usize,
-) -> Result<Vec<Op>, String> {
-  let function_start = inst_index;
-
-  inst_index += 1;
-
-  let mut opened_paren = 0;
-  'single_property: loop {
-    while inst_index < ops.len() {
-      match &ops[inst_index] {
-        Op::BracketOpen => {
-          opened_paren += 1;
-        }
-        Op::BracketClose => {
-          opened_paren -= 1;
-          if opened_paren == 0 {
-            break;
-          }
-        }
-        Op::Dot => {
-          if opened_paren == 0 {
-            match ops.get(inst_index + 1) {
-              Some(Op::Operand(Operand::Object(_))) => {
-                inst_index += 2;
-                continue;
-              }
-              _ => {
-                return Err(format!(
-                  "Only raw string should come after dot, you gave : {:?}",
-                  ops.get(inst_index + 1)
-                ));
-              }
-            }
-          }
-        }
-        _ => {
-          if opened_paren == 0 {
-            break 'single_property;
-          }
-        }
-      }
-
-      inst_index += 1;
-    }
-
-    // Property accessor can be chained.
-    // (e.g obj[...][...][...])
-    // In this case, entire [...][...][...] will be included.
-    match ops.get(inst_index + 1) {
-      Some(Op::BracketOpen | Op::Dot) => {
-        inst_index += 1;
-      }
-      _ => {
-        inst_index += 1;
-        break;
-      }
-    }
-  }
-
-  if opened_paren != 0 {
-    return Err(format!("Function does not have closing ']'. {ops:?}"));
-  }
-
-  Ok(ops.drain(function_start..inst_index).collect())
-}
-
-fn handle_function_tokens(mut ops: Vec<Op>) -> Result<Function, String> {
-  // Should be at least function_name, (, ).
-  assert!(ops.len() >= 3);
-
-  let function_name = match ops.first().unwrap() {
-    Op::Operand(operand) => match operand {
-      Operand::Object(object) => object.name.clone(),
-      _ => panic!("Function name is not object."),
-    },
-    _ => panic!("Function name is not proper operator."),
-  };
-
-  let mut inst_index = 0;
-  let mut opened_paren = 0;
-  let mut params = Vec::new();
-
-  // Remove function name and first (.
-  ops.drain(0..2);
-
-  while inst_index < ops.len() {
-    match &ops[inst_index] {
-      Op::ParenOpen => {
-        opened_paren += 1;
-      }
-      Op::ParenClose => {
-        opened_paren -= 1;
-      }
-      Op::Comma if opened_paren == 0 => {
-        let tokens = Tokens {
-          ops: ops.drain(0..inst_index).collect(),
-        };
-
-        params.push(Eval::new(tokens)?);
-        inst_index = 0;
-
-        // Remove comma.
-        ops.drain(0..1);
-
-        continue;
-      }
-      _ => {}
-    }
-
-    inst_index += 1;
-  }
-
-  let last_param: Vec<Op> = ops.drain(0..ops.len() - 1).collect();
-  if !last_param.is_empty() {
-    let tokens = Tokens { ops: last_param };
-
-    params.push(Eval::new(tokens)?);
-  }
-
-  Ok(Function {
-    name: function_name,
-    params,
-    is_accessor: false,
-  })
-}
-
-fn handle_accessor_tokens(mut ops: Vec<Op>) -> Result<Function, String> {
-  // Should be at least accessor_name, [, ].
-  assert!(ops.len() >= 3);
-
-  let accessor_name = match ops.first().unwrap() {
-    Op::Operand(operand) => match operand {
-      Operand::Object(object) => object.name.clone(),
-      _ => panic!("Accessor name is not object."),
-    },
-    _ => panic!("Accessor name is not proper operator."),
-  };
-
-  let mut inst_index = 0;
-  let mut opened_paren = 0;
-  let mut accessors = Vec::new();
-
-  // Remove function name.
-  ops.drain(0..1);
-
-  while inst_index < ops.len() {
-    match &ops[inst_index] {
-      Op::BracketOpen => {
-        opened_paren += 1;
-      }
-      Op::BracketClose => {
-        opened_paren -= 1;
-
-        if opened_paren == 0 {
-          let tokens = Tokens {
-            ops: ops.drain(1..inst_index).collect(),
-          };
-
-          accessors.push(Eval::new(tokens)?);
-          inst_index = 0;
-
-          // Remove '[' and ']'.
-          ops.drain(0..2);
-
-          continue;
-        }
-      }
-      Op::Dot if opened_paren == 0 => {
-        if let Op::Operand(Operand::Object(object)) = &ops[inst_index + 1] {
-          accessors.push(Eval {
-            expr: vec![Expr::Op(Op::Operand(Operand::Value(Value::from(
-              object.name.clone(),
-            ))))],
-          })
-        }
-
-        ops.drain(inst_index..inst_index + 2);
-        continue;
-      }
-      _ => {}
-    }
-
-    inst_index += 1;
-  }
-
-  if !ops.is_empty() {
-    return Err(format!("Accessor parsing error {ops:?}"));
-  }
-
-  Ok(Function {
-    name: accessor_name,
-    params: accessors,
-    is_accessor: true,
-  })
-}
-
-fn is_second_priority_higher(op1: &Op, op2: &Op) -> bool {
-  operator_priority(op1) > operator_priority(op2)
-}
-
-fn is_second_priority_higher_or_equal(op1: &Op, op2: &Op) -> bool {
-  operator_priority(op1) >= operator_priority(op2)
 }
 
 #[test]
@@ -883,7 +783,7 @@ fn bracket_expr() {
 
 #[test]
 fn get_tokens_belong_to_accessor_test() {
-  let mut tokens = vec![
+  let tokens = vec![
     Op::Operand(Operand::Object(Object {
       name: "a".to_string(),
     })),
@@ -902,25 +802,21 @@ fn get_tokens_belong_to_accessor_test() {
     Op::Operand(Operand::Value(Value::from(123))),
   ];
 
-  let expected = vec![
-    Op::Operand(Operand::Object(Object {
-      name: "a".to_string(),
-    })),
-    Op::Dot,
-    Op::Operand(Operand::Object(Object {
-      name: "b".to_string(),
-    })),
-    Op::BracketOpen,
-    Op::Operand(Operand::Value(Value::from(123))),
-    Op::BracketClose,
-    Op::Dot,
-    Op::Operand(Operand::Object(Object {
-      name: "c".to_string(),
-    })),
-  ];
-
+  let eval = Eval::new(Tokens { ops: tokens }).unwrap();
+  let [
+    Expr::Op(Op::Plus),
+    Expr::Function(accessor),
+    Expr::Op(Op::Operand(Operand::Value(rhs))),
+  ] = eval.expr.as_slice()
+  else {
+    panic!("Expected a.b[123].c + 123, got {eval:?}");
+  };
+  assert!(accessor.is_accessor);
+  assert_eq!(accessor.name, "a");
   assert_eq!(
-    get_tokens_belong_to_accessor(&mut tokens, 0).unwrap(),
-    expected
+    accessor.params,
+    [Value::from("b"), Value::from(123), Value::from("c")]
+      .map(|value| Eval::single(Expr::Op(Op::Operand(Operand::Value(value)))))
   );
+  assert_eq!(rhs, &Value::from(123));
 }

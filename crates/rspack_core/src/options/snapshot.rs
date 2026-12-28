@@ -1,11 +1,9 @@
-use rspack_cacheable::{cacheable, utils::PortablePath, with::As};
 use rspack_regex::RspackRegex;
 
 /// Use string or regex to match path
-#[cacheable]
 #[derive(Debug, Clone, Hash)]
 pub enum PathMatcher {
-  String(#[cacheable(with=As<PortablePath>)] String),
+  String(String),
   Regexp(RspackRegex),
 }
 
@@ -19,7 +17,6 @@ impl PathMatcher {
 }
 
 /// Snapshot options
-#[cacheable]
 #[derive(Debug, Clone, Hash)]
 pub struct SnapshotOptions {
   /// immutable paths, snapshot will ignore them
@@ -36,7 +33,6 @@ pub struct SnapshotOptions {
   pub context_module: SnapshotStrategyOptions,
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Copy, Hash)]
 pub struct SnapshotStrategyOptions {
   pub hash: bool,
@@ -63,34 +59,25 @@ impl SnapshotStrategyOptions {
 
 impl SnapshotOptions {
   pub fn is_immutable_path(&self, path_str: &str) -> bool {
-    for item in &self.immutable_paths {
-      if item.try_match(path_str) {
-        return true;
-      }
-    }
-    false
+    self
+      .immutable_paths
+      .iter()
+      .any(|item| item.try_match(path_str))
   }
 
   pub fn is_unmanaged_path(&self, path_str: &str) -> bool {
-    for item in &self.unmanaged_paths {
-      if item.try_match(path_str) {
-        return true;
-      }
-    }
-    false
+    self
+      .unmanaged_paths
+      .iter()
+      .any(|item| item.try_match(path_str))
   }
 
+  /// Matches only `managedPaths`. Callers handle `unmanagedPaths` overrides.
   pub fn is_managed_path(&self, path_str: &str) -> bool {
-    if self.is_unmanaged_path(path_str) {
-      return false;
-    }
-
-    for item in &self.managed_paths {
-      if item.try_match(path_str) {
-        return true;
-      }
-    }
-    false
+    self
+      .managed_paths
+      .iter()
+      .any(|item| item.try_match(path_str))
   }
 }
 
@@ -145,10 +132,22 @@ mod tests {
     assert!(options.is_immutable_path("/root/project/global/Name.js"));
     assert!(!options.is_immutable_path("/root/project/global/var.js"));
 
-    assert!(options.is_managed_path("/root/project/node_modules/var.js"));
-    assert!(!options.is_managed_path("/root/project/node_modules/test1/var.js"));
+    for path in [
+      "/root/project/node_modules/var.js",
+      "/root/project/test_modules/var.js",
+    ] {
+      assert!(options.is_managed_path(path));
+      assert!(!options.is_unmanaged_path(path));
+    }
 
-    assert!(options.is_managed_path("/root/project/test_modules/var.js"));
-    assert!(!options.is_managed_path("/root/project/test_modules/test1/var.js"));
+    for path in [
+      "/root/project/node_modules/test1/var.js",
+      "/root/project/test_modules/test1/var.js",
+    ] {
+      assert!(options.is_managed_path(path));
+      assert!(options.is_unmanaged_path(path));
+    }
+
+    assert!(!options.is_managed_path("/root/project/src/var.js"));
   }
 }

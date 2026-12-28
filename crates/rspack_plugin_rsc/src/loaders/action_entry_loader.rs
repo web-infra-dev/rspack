@@ -1,6 +1,5 @@
 use std::{borrow::Cow, sync::Arc};
 
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::RunnerContext;
 use rspack_error::{Result, ToStringResultToRspackResultExt};
@@ -17,7 +16,6 @@ pub struct ActionEntry {
 
 pub const ACTION_ENTRY_LOADER_REQUEST: &str = "builtin:rsc-action-entry-loader";
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ActionEntryLoader {
   request: Identifier,
@@ -72,7 +70,6 @@ pub fn parse_action_entries(v: String) -> Result<Option<Vec<ActionEntry>>> {
   Ok(Some(action_entries))
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for ActionEntryLoader {
   fn request(&self) -> Cow<'_, str> {

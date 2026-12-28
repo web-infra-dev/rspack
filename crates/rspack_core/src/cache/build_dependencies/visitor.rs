@@ -58,6 +58,7 @@ impl Visit for DependencyVisitor {
 #[cfg(test)]
 mod test {
   use rspack_javascript_compiler::JavaScriptCompiler;
+  use rspack_util::sort::SortExt;
   use swc_core::{
     base::config::IsModule,
     common::FileName,
@@ -97,7 +98,7 @@ export { h as default } from "./h";
     ast.visit(|program, _| {
       program.visit_with(&mut visitor);
     });
-    visitor.requests.sort();
+    visitor.requests.sort_insertion();
     assert_eq!(
       visitor.requests,
       vec![

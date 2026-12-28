@@ -2,7 +2,7 @@ use std::{fmt::Debug, sync::Arc};
 
 use napi::{
   Either, Env,
-  bindgen_prelude::{Either4, Function, FunctionCallContext, Object, Promise, ToNapiValue},
+  bindgen_prelude::{Either4, Function, FunctionCallContext, Promise},
 };
 use napi_derive::napi;
 use rspack_core::{

@@ -162,7 +162,7 @@ fn render_runtime_context_accessors(
     let lexical_name = runtime_template.render_runtime_globals(&runtime_global);
     source.push_str(&format!(
       "Object.defineProperty({runtime_context}, {}, {{ configurable: true, get: function() {{ return {lexical_name}; }}, set: function(value) {{ {lexical_name} = value; }} }});\n",
-      rspack_util::json_stringify(key),
+      rspack_util::json_stringify_str(key),
     ));
   }
   source
@@ -249,8 +249,8 @@ fn write_runtime_bridge_fields(
     } else {
       lexical.to_owned()
     };
-    let context_key = rspack_util::json_stringify(native_key);
-    let webpack_key = rspack_util::json_stringify(key);
+    let context_key = rspack_util::json_stringify_str(native_key);
+    let webpack_key = rspack_util::json_stringify_str(key);
     let context_field = format!("{context}{}", property_access([native_key], 0));
     // The loader reads the context accessor that the current hot update installed.
     writeln!(
@@ -580,7 +580,7 @@ fn render_runtime_chunk_runtime_modules_sync(
         wrapped_sources.add(RawStringSource::from(format!(
           "Object.defineProperty({}, {}, {{ configurable: true, get: function() {{ return {}; }}, set: function(value) {{ {} = value; }} }});\n",
           runtime_context,
-          rspack_util::json_stringify(key),
+          rspack_util::json_stringify_str(key),
           lexical_name,
           lexical_name
         )));
@@ -689,7 +689,7 @@ pub async fn render_chunk_runtime_modules(
         sources.add(RawStringSource::from(format!(
           "Object.defineProperty({}, {}, {{ configurable: true, get: function() {{ return {}; }}, set: function(value) {{ {} = value; }} }});\n",
           runtime_context,
-          rspack_util::json_stringify(key),
+          rspack_util::json_stringify_str(key),
           lexical_name,
           lexical_name
         )));
@@ -813,7 +813,7 @@ pub async fn render_hot_update_chunk_runtime_modules(
       ) else {
         continue;
       };
-      let json_key = rspack_util::json_stringify(key);
+      let json_key = rspack_util::json_stringify_str(key);
       let context_property = property_access([key], 0);
       // The module source may end with a line comment; a leading newline keeps
       // the injected IIFE out of it.

@@ -38,7 +38,6 @@ use std::{
 };
 
 use dashmap::DashSet;
-use futures::future::BoxFuture;
 use itertools::Itertools;
 use rayon::prelude::*;
 use rspack_cacheable::{
@@ -47,13 +46,15 @@ use rspack_cacheable::{
 };
 use rspack_collections::{Identifier, IdentifierDashMap, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnostic, Result, Severity, ToStringResultToRspackResultExt};
-use rspack_fs::{IntermediateFileSystem, ReadableFileSystem, WritableFileSystem};
+use rspack_fs::{ReadableFileSystem, WritableFileSystem};
 use rspack_hash::{RspackHashDigest, RspackHasher};
 use rspack_hook::define_hook;
 use rspack_paths::{InternedPath, InternedPathIndexSet, InternedPathSet};
 use rspack_sources::BoxSource;
 use rspack_tasks::CompilerContext;
-use rspack_util::{fx_hash::FxIndexMap, itoa, tracing_preset::TRACING_BENCH_TARGET};
+use rspack_util::{
+  concat_string, fx_hash::FxIndexMap, itoa, sort::SortExt, tracing_preset::TRACING_BENCH_TARGET,
+};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet, FxHasher};
 use smol_str::SmolStr;
 use tracing::instrument;
@@ -72,7 +73,7 @@ use crate::{
   CgcRuntimeRequirementsArtifact, CgmHashArtifact, CgmRuntimeRequirementsArtifact, Chunk,
   ChunkByUkey, ChunkContentHash, ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkHashesArtifact,
   ChunkKind, ChunkNamedIdArtifact, ChunkRenderArtifact, ChunkRenderCacheArtifact,
-  ChunkRenderResult, ChunkUkey, CircularModulesInfo, CodeGenerationJob, CodeGenerationResult,
+  ChunkRenderResult, ChunkUkey, CircularModulesInfo, CodeGenerationResult,
   CodeGenerationResultBuilder, CodeGenerationResults, CompilationLogger, CompilationLogging,
   CompilerOptions, CompilerPlatform, ConcatenationScope, DependenciesDiagnosticsArtifact,
   Dependency, DependencyId, DependencyRef, DependencyTemplate, DependencyTemplateType,
@@ -119,6 +120,7 @@ define_hook!(CompilationAfterOptimizeModules: Series(compilation: &Compilation),
 define_hook!(CompilationOptimizeChunks: SeriesBail(compilation: &mut Compilation) -> bool);
 define_hook!(CompilationOptimizeTree: Series(compilation: &Compilation), intercept = true);
 define_hook!(CompilationOptimizeChunkModules: SeriesBail(compilation: &mut Compilation) -> bool, intercept = true);
+define_hook!(CompilationAfterOptimizeChunkModules: Series(compilation: &mut Compilation));
 define_hook!(CompilationReviveModules: Series(compilation: &Compilation, modules: &IdentifierSet, preserved_module_ids: &mut ModuleIdsArtifact));
 define_hook!(CompilationBeforeModuleIds: Series(compilation: &Compilation, modules: &IdentifierSet, preserved_module_ids: &mut ModuleIdsArtifact), intercept = true);
 define_hook!(CompilationModuleIds: Series(compilation: &Compilation, module_ids: &mut ModuleIdsArtifact, preserved_module_ids: &ModuleIdsArtifact, diagnostics: &mut Vec<Diagnostic>));
@@ -126,15 +128,15 @@ define_hook!(CompilationRecordModules: Series(compilation: &Compilation, module_
 define_hook!(CompilationChunkIds: Series(compilation: &Compilation, chunk_by_ukey: &mut ChunkByUkey, named_chunk_ids_artifact: &mut ChunkNamedIdArtifact, diagnostics: &mut Vec<Diagnostic>));
 define_hook!(CompilationRuntimeModule: Series(compilation: &Compilation, module: &ModuleIdentifier, chunk: &ChunkUkey, runtime_modules: &mut IdentifierMap<Box<dyn RuntimeModule>>), intercept = true);
 define_hook!(CompilationAdditionalModuleRuntimeRequirements: Series(compilation: &Compilation, module_identifier: &ModuleIdentifier, runtime_requirements: &mut RuntimeGlobals),tracing=false);
-define_hook!(CompilationRuntimeRequirementInModule: SeriesBail(compilation: &Compilation, module_identifier: &ModuleIdentifier, all_runtime_requirements: &RuntimeGlobals, runtime_requirements: &RuntimeGlobals, runtime_requirements_mut: &mut RuntimeGlobals),tracing=false);
-define_hook!(CompilationAdditionalChunkRuntimeRequirements: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, runtime_requirements: &mut RuntimeGlobals, runtime_modules: &mut Vec<Box<dyn RuntimeModule>>));
+define_hook!(CompilationRuntimeRequirementInModule: SyncBail(compilation: &Compilation, module_identifier: &ModuleIdentifier, all_runtime_requirements: &RuntimeGlobals, runtime_requirements: &RuntimeGlobals, runtime_requirements_mut: &mut RuntimeGlobals),tracing=false);
+define_hook!(CompilationAdditionalChunkRuntimeRequirements: Sync(compilation: &Compilation, chunk_ukey: &ChunkUkey, runtime_requirements: &mut RuntimeGlobals, runtime_modules: &mut Vec<Box<dyn RuntimeModule>>));
 define_hook!(CompilationRuntimeRequirementInChunk: SeriesBail(compilation: &Compilation, chunk_ukey: &ChunkUkey, all_runtime_requirements: &RuntimeGlobals, runtime_requirements: &RuntimeGlobals, runtime_requirements_mut: &mut RuntimeGlobals, runtime_modules_to_add: &mut Vec<Box<dyn RuntimeModule>>));
 define_hook!(CompilationAdditionalTreeRuntimeRequirements: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, runtime_requirements: &mut RuntimeGlobals, runtime_modules: &mut Vec<Box<dyn RuntimeModule>>), intercept = true);
 define_hook!(CompilationRuntimeRequirementInTree: SeriesBail(compilation: &Compilation, chunk_ukey: &ChunkUkey, all_runtime_requirements: &RuntimeGlobals, runtime_requirements: &RuntimeGlobals, runtime_requirements_mut: &mut RuntimeGlobals, runtime_modules_to_add: &mut Vec<(ChunkUkey, Box<dyn RuntimeModule>)>), intercept = true);
 define_hook!(CompilationOptimizeCodeGeneration: Series(compilation: &Compilation, build_module_graph_artifact: &mut BuildModuleGraphArtifact, exports_info_artifact: &mut ExportsInfoArtifact, diagnostics: &mut Vec<Diagnostic>));
 define_hook!(CompilationAfterCodeGeneration: Series(compilation: &Compilation, diagnostics: &mut Vec<Diagnostic>));
 define_hook!(CompilationChunkHash: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, hasher: &mut RspackHasher),tracing=false, intercept = true);
-define_hook!(CompilationContentHash: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, hashes: &mut HashMap<SourceType, RspackHasher>));
+define_hook!(CompilationContentHash: Sync(compilation: &Compilation, chunk_ukey: &ChunkUkey, hashes: &mut HashMap<SourceType, RspackHasher>));
 define_hook!(CompilationDependentFullHash: Sync(compilation: &Compilation, chunk_ukey: &ChunkUkey, dependent_full_hash: &mut bool));
 define_hook!(CompilationRenderManifest: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, manifest: &mut Vec<RenderManifestEntry>, diagnostics: &mut Vec<Diagnostic>),tracing=false);
 define_hook!(CompilationChunkAsset: Series(compilation: &Compilation, chunk_ukey: &ChunkUkey, filename: &str), intercept = true);
@@ -161,6 +163,7 @@ pub struct CompilationHooks {
   pub optimize_chunks: CompilationOptimizeChunksHook,
   pub optimize_tree: CompilationOptimizeTreeHook,
   pub optimize_chunk_modules: CompilationOptimizeChunkModulesHook,
+  pub after_optimize_chunk_modules: CompilationAfterOptimizeChunkModulesHook,
   pub revive_modules: CompilationReviveModulesHook,
   pub before_module_ids: CompilationBeforeModuleIdsHook,
   pub module_ids: CompilationModuleIdsHook,
@@ -285,7 +288,6 @@ pub struct Compilation {
 
   pub circular_modules: StealCell<CircularModulesInfo>,
   pub code_generated_modules: IdentifierSet,
-  pub build_time_executed_modules: IdentifierSet,
   pub build_chunk_graph_artifact: BuildChunkGraphArtifact,
   pub incremental: Incremental,
 
@@ -310,7 +312,7 @@ pub struct Compilation {
   pub build_module_graph_artifact: StealCell<BuildModuleGraphArtifact>,
   pub input_filesystem: Arc<dyn ReadableFileSystem>,
 
-  pub intermediate_filesystem: Arc<dyn IntermediateFileSystem>,
+  pub intermediate_filesystem: Arc<dyn WritableFileSystem>,
   pub output_filesystem: Arc<dyn WritableFileSystem>,
 
   /// A flag indicating whether the current compilation is being rebuilt.
@@ -350,7 +352,7 @@ impl Compilation {
     modified_files: InternedPathSet,
     removed_files: InternedPathSet,
     input_filesystem: Arc<dyn ReadableFileSystem>,
-    intermediate_filesystem: Arc<dyn IntermediateFileSystem>,
+    intermediate_filesystem: Arc<dyn WritableFileSystem>,
     output_filesystem: Arc<dyn WritableFileSystem>,
     is_rebuild: bool,
     compiler_context: Arc<CompilerContext>,
@@ -418,16 +420,13 @@ impl Compilation {
       module_graph_cache_artifact: StealCell::new(Default::default()),
       module_static_cache: Default::default(),
       code_generated_modules: Default::default(),
-      chunk_render_cache_artifact: StealCell::new(ChunkRenderCacheArtifact::new(
-        match &options.cache {
-          CacheOptions::Disabled => 0, // FIXME: this should be removed in future
-          _ => 1,
-        },
-      )),
+      chunk_render_cache_artifact: StealCell::new(match &options.cache {
+        CacheOptions::Disabled => ChunkRenderCacheArtifact::default(),
+        _ => ChunkRenderCacheArtifact::new(1),
+      }),
       process_runtime_requirements_cache_artifact: StealCell::new(
         ProcessRuntimeRequirementsCacheArtifact::new(&options),
       ),
-      build_time_executed_modules: Default::default(),
       incremental,
       build_chunk_graph_artifact: Default::default(),
 
@@ -643,14 +642,11 @@ impl Compilation {
       hash_map::Entry::Occupied(occ) => occ.get().clone(),
       hash_map::Entry::Vacant(vac) => {
         let mut b = itoa::Buffer::new();
-        let import_var = format!(
-          "{}__rspack_{}import_{}",
+        let import_var = concat_string!(
           to_identifier(user_request),
-          match phase {
-            ImportPhase::Evaluation => "",
-            ImportPhase::Source => "",
-            ImportPhase::Defer => "DEFERRED_",
-          },
+          "__rspack_",
+          if phase.is_defer() { "DEFERRED_" } else { "" },
+          "import_",
           b.format(len)
         );
         vac.insert(import_var.clone());
@@ -800,26 +796,29 @@ impl Compilation {
       BindingCell<AssetInfo>,
     ) -> Result<(BoxSource, BindingCell<AssetInfo>)>,
   ) -> Result<()> {
-    let assets = &mut self.assets;
-
-    let (old_info, new_source, new_info) = match assets.remove(filename) {
-      Some(CompilationAsset {
-        source: Some(source),
-        info: old_info,
-      }) => {
-        let (new_source, new_info) = updater(source, old_info.clone())?;
-        (old_info, new_source, new_info)
-      }
-      _ => {
-        return Err(rspack_error::error!(
-          "Called Compilation.updateAsset for not existing filename {}",
-          filename
-        ));
-      }
+    let missing_asset = || {
+      rspack_error::error!(
+        "Called Compilation.updateAsset for not existing filename {}",
+        filename
+      )
     };
-    self.set_asset_info(filename, Some(&new_info), Some(&old_info));
+    let Some(CompilationAsset {
+      source: Some(source),
+      info,
+    }) = self.assets.get(filename)
+    else {
+      return Err(missing_asset());
+    };
+
+    // Keep the original asset and its relations intact if the updater fails.
+    let (new_source, new_info) = updater(source.clone(), info.clone())?;
+    let (name, old_asset) = self
+      .assets
+      .remove_entry(filename)
+      .ok_or_else(missing_asset)?;
+    self.set_asset_info(filename, Some(&new_info), Some(&old_asset.info));
     self.assets.insert(
-      filename.to_owned(),
+      name,
       CompilationAsset {
         source: Some(new_source),
         info: new_info,
@@ -845,7 +844,7 @@ impl Compilation {
           asset.info.source_filename.as_deref(),
         ]
         .map(|source| source.filter(|name| !name.is_empty()));
-        sources.sort_unstable();
+        sources.sort_insertion();
         let source_info = match sources {
           [Some(a), Some(b)] if a != b => format!(" (from {a:?} and {b:?})"),
           [_, Some(source)] => format!(" (known source: {source:?})"),
@@ -1223,10 +1222,10 @@ impl Compilation {
       .build_chunk_graph_artifact
       .chunk_by_ukey
       .expect_get(chunk_ukey);
-    let runtime_module_identifier = ModuleIdentifier::from(format!(
-      "{}/{}",
+    let runtime_module_identifier = ModuleIdentifier::from(concat_string!(
       get_runtime_key(chunk.runtime()),
-      module.identifier()
+      "/",
+      module.identifier().as_str()
     ));
     module.attach(*chunk_ukey);
 
@@ -1351,6 +1350,17 @@ pub struct CompilationAsset {
   pub info: BindingCell<AssetInfo>,
 }
 
+/// Source file attributes applied when emitting a copied asset.
+#[cacheable]
+#[derive(Debug, Clone)]
+pub struct AssetFileAttributes {
+  pub mode: Option<u16>,
+  /// Whether a permission error fails the build.
+  pub permissions_required: bool,
+  /// Access and modification times in milliseconds since the Unix epoch.
+  pub timestamps: Option<(u64, u64)>,
+}
+
 impl From<BoxSource> for CompilationAsset {
   fn from(value: BoxSource) -> Self {
     Self::new(Some(value), Default::default())
@@ -1421,6 +1431,7 @@ pub struct AssetInfo {
   pub is_over_size_limit: Option<bool>,
   /// the plugin that created the asset
   pub asset_type: ManifestAssetType,
+  pub file_attributes: Option<Box<AssetFileAttributes>>,
 
   /// Webpack: AssetInfo = KnownAssetInfo & Record<string, any>
   /// This is a hack to store the additional fields in the rust struct.
@@ -1547,18 +1558,18 @@ pub fn assign_depths<'a>(
   let (module_count_lower_bound, module_count_upper_bound) = modules.size_hint();
   let module_count = module_count_upper_bound.unwrap_or(module_count_lower_bound);
   let mut q = VecDeque::with_capacity(initial_queue_capacity.max(module_count));
+  // Breadth-first traversal discovers the minimum depth first. Mark modules
+  // when queued so shared dependencies only occupy one queue slot.
+  let mut enqueue = |q: &mut VecDeque<_>, id, depth| {
+    if let hash_map::Entry::Vacant(entry) = assign_map.entry(id) {
+      entry.insert(depth);
+      q.push_back((id, depth));
+    }
+  };
   for item in modules {
-    q.push_back((*item, 0));
+    enqueue(&mut q, *item, 0);
   }
   while let Some((id, depth)) = q.pop_front() {
-    match assign_map.entry(id) {
-      hash_map::Entry::Occupied(_) => {
-        continue;
-      }
-      hash_map::Entry::Vacant(vac) => {
-        vac.insert(depth);
-      }
-    };
     // Resolve outgoing connections while walking instead of materializing a
     // graph-wide map: the walk only ever reads the modules it visits.
     let Some(module_graph_module) = module_graph.module_graph_module_by_identifier(&id) else {
@@ -1566,7 +1577,7 @@ pub fn assign_depths<'a>(
     };
     for connection_id in module_graph_module.outgoing_connections() {
       if let Some(connection) = module_graph.connection_by_id(connection_id) {
-        q.push_back((*connection.module_identifier(), depth + 1));
+        enqueue(&mut q, *connection.module_identifier(), depth + 1);
       }
     }
   }

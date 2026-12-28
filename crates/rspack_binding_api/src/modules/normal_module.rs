@@ -1,6 +1,5 @@
 use napi::{Env, JsString, Result, bindgen_prelude::*};
 use rspack_core::{NormalModule, ResourceData};
-use rspack_error::Diagnosable;
 
 use crate::{
   error::RspackError, module::ModuleHandle, plugins::JsLoaderDescriptor,

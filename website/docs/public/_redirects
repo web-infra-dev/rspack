@@ -7,6 +7,10 @@
 /guide/features/module-federation/ /guide/advanced/module-federation 301
 /guide/features/layer /guide/advanced/layer 301
 /guide/features/layer/ /guide/advanced/layer 301
+/guide/integrations/next /guide/start/ecosystem 301
+/guide/integrations/next/ /guide/start/ecosystem 301
+/guide/tech/next /guide/start/ecosystem 301
+/guide/tech/next/ /guide/start/ecosystem 301
 /guide/tech/typescript /guide/languages/typescript 301
 /guide/tech/typescript/ /guide/languages/typescript 301
 /guide/tech/css /guide/languages/css 301
@@ -39,6 +43,10 @@
 /zh/guide/features/module-federation/ /zh/guide/advanced/module-federation 301
 /zh/guide/features/layer /zh/guide/advanced/layer 301
 /zh/guide/features/layer/ /zh/guide/advanced/layer 301
+/zh/guide/integrations/next /zh/guide/start/ecosystem 301
+/zh/guide/integrations/next/ /zh/guide/start/ecosystem 301
+/zh/guide/tech/next /zh/guide/start/ecosystem 301
+/zh/guide/tech/next/ /zh/guide/start/ecosystem 301
 /zh/guide/tech/typescript /zh/guide/languages/typescript 301
 /zh/guide/tech/typescript/ /zh/guide/languages/typescript 301
 /zh/guide/tech/css /zh/guide/languages/css 301

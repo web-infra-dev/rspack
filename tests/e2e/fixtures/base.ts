@@ -5,6 +5,7 @@ export { expect } from '@rstest/playwright';
 
 export const test = base.extend({
   playwright: {
+    launchOptions: { channel: process.env.RSPACK_E2E_BROWSER_CHANNEL },
     contextOptions: devices['Desktop Chrome'],
     trace: 'on-first-retry',
   } satisfies PlaywrightOptions,

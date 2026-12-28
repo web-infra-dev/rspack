@@ -4,11 +4,13 @@ use swc_next_ecma_ast::{
   AssignmentExpression, AwaitExpression, BinaryExpression, CallExpression, ChainExpression, Class,
   ClassElement, ConditionalExpression, ExportDefaultDeclarationKind, Expr, ForOfStatement,
   IfStatement, ImportDeclaration, ImportExpression, LogicalExpression, MemberExpression,
-  NewExpression, Program, Span, Stmt, ThisExpression, UnaryExpression, UnaryOperator,
-  VariableDeclaration, VariableDeclarator,
+  NewExpression, Program, Span, Stmt, SwitchStatement, ThisExpression, UnaryExpression,
+  UnaryOperator, VariableDeclaration, VariableDeclarator,
 };
 
-use super::{BoxJavascriptParserPlugin, JavascriptParserPlugin, JavascriptParserPluginHook};
+use super::{
+  BoxJavascriptParserPlugin, JavascriptParserPlugin, JavascriptParserPluginHook, SwitchMatch,
+};
 use crate::{
   Atom,
   utils::eval::BasicEvaluatedExpression,
@@ -79,6 +81,14 @@ macro_rules! bail {
   ($plugin:ident, $method:ident, $args:tt) => {
     if let Some(result) = $plugin.$method $args {
       return Some(result);
+    }
+  };
+}
+
+macro_rules! bail_evaluated {
+  ($plugin:ident, $method:ident, ($parser:ident $(, $arg:expr)*)) => {
+    if let Some(result) = $plugin.$method($parser $(, $arg)*) {
+      return (!$parser.in_with || result.is_identifier()).then_some(result);
     }
   };
 }
@@ -462,6 +472,22 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     None
   }
 
+  fn statement_switch(
+    &self,
+    parser: &mut JavascriptParser<'p>,
+    stmt: SwitchStatement,
+    discriminant: &BasicEvaluatedExpression<'p>,
+  ) -> Option<SwitchMatch> {
+    dispatch!(
+      self,
+      bail,
+      StatementSwitch,
+      statement_switch,
+      (parser, stmt, discriminant)
+    );
+    None
+  }
+
   fn declarator(
     &self,
     parser: &mut JavascriptParser<'p>,
@@ -562,7 +588,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     parser: &mut JavascriptParser<'p>,
     expr: Expr,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    dispatch!(self, bail, Evaluate, evaluate, (parser, expr));
+    dispatch!(self, bail_evaluated, Evaluate, evaluate, (parser, expr));
     None
   }
 
@@ -606,7 +632,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
   ) -> Option<BasicEvaluatedExpression<'p>> {
     dispatch!(
       self,
-      bail,
+      bail_evaluated,
       EvaluateCallExpression,
       evaluate_call_expression,
       (parser, name, expr)
@@ -641,7 +667,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
   ) -> Option<BasicEvaluatedExpression<'p>> {
     dispatch!(
       self,
-      bail,
+      bail_evaluated,
       EvaluateIdentifier,
       evaluate_identifier,
       (parser, for_name, member_expr_info, start, end)
@@ -769,7 +795,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     &self,
     parser: &mut JavascriptParser<'p>,
     statement: ImportDeclaration,
-    source: &str,
+    source: &Atom,
   ) -> Option<bool> {
     dispatch!(self, bail, Import, import, (parser, statement, source));
     None

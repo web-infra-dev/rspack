@@ -15,7 +15,6 @@ export * from './CompactHashedChunkIdsPlugin';
 export * from './CompactHashedModuleIdsPlugin';
 export * from './ContextReplacementPlugin';
 export * from './CopyRspackPlugin';
-export * from './CssChunkingPlugin';
 export * from './CssHttpExternalsRspackPlugin';
 export * from './CssModulesPlugin';
 export * from './css-extract/index';

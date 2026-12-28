@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use rspack_error::Result;
+use rspack_sort::SortExt;
 
 pub struct HookMetadata {
   pub name: &'static str,
@@ -65,14 +66,13 @@ impl HookCommon {
 pub fn sort_indices_by_stage(stages: &[i32]) -> Vec<u16> {
   debug_assert!(stages.len() <= HookTapIndex::INDEX_LIMIT);
   let mut indices: Vec<_> = (0..stages.len()).map(|index| index as u16).collect();
-  indices.sort_by_key(|&index| {
+  indices.sort_insertion_by_key(|&index| {
     let index = index as usize;
     (stages[index], index)
   });
-  debug_assert!(indices.windows(2).all(|indices| {
-    let prev = indices[0] as usize;
-    let next = indices[1] as usize;
-    (stages[prev], prev) <= (stages[next], next)
+  debug_assert!(indices.is_sorted_by_key(|&index| {
+    let index = index as usize;
+    (stages[index], index)
   }));
   indices
 }
@@ -118,7 +118,7 @@ pub fn merged_tap_indices_by_stage<'a>(
 ) -> MergedTapIndicesByStage<'a> {
   debug_assert!(base_stages.len() <= HookTapIndex::INDEX_LIMIT);
   debug_assert!(additional_stages.len() <= HookTapIndex::INDEX_LIMIT);
-  debug_assert!(base_stages.windows(2).all(|stages| stages[0] <= stages[1]));
+  debug_assert!(base_stages.is_sorted());
   let additional_order = sort_indices_by_stage(additional_stages);
   debug_assert_eq!(additional_order.len(), additional_stages.len());
   debug_assert!(
@@ -177,6 +177,11 @@ impl Iterator for MergedTapIndicesByStage<'_> {
 
 #[async_trait]
 pub trait Interceptor<H: Hook> {
+  /// Checked on each invocation, before an async interceptor allocates its future.
+  fn is_enabled(&self) -> bool {
+    true
+  }
+
   async fn call(&self, _hook: &H) -> Result<Vec<<H as Hook>::Tap>> {
     unreachable!("Interceptor::call should only used in async hook")
   }

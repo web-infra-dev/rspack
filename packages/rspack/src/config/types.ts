@@ -369,6 +369,8 @@ export interface ModuleFilenameTemplateContext {
   resourcePath: string;
   /** The absolute resource path of the module request */
   absoluteResourcePath: string;
+  /** The resource path relative to the source map directory, or the asset directory for inline source maps. */
+  relativeResourcePath?: string;
   /** The loaders of the module request */
   loaders: string;
   /** All loaders of the module request */
@@ -863,6 +865,13 @@ export type ResolveOptions = {
   byDependency?: Record<string, ResolveOptions>;
   /** enable Yarn PnP */
   pnp?: boolean;
+
+  /**
+   * Path to a [Node.js package map](https://nodejs.org/api/packages.html#package-maps), which is used to locate packages instead of the `node_modules` hierarchy.
+   * Set to `false` to ignore the package map that Node.js was started with.
+   * @default the path passed to Node.js through `--experimental-package-map`
+   */
+  packageMap?: string | false;
 };
 
 /** Used to configure the Rspack module resolution */
@@ -2103,12 +2112,13 @@ export type DevToolValue =
   | 'eval'
   | `${DevToolPosition}${DevToolNoSources}${DevToolCheap}source-map${DevToolDebugIds}`;
 
-export interface DevToolEntry {
-  /** The output asset type that uses this devtool value. */
-  type: 'all' | 'javascript' | 'css';
-  /** The devtool value for the selected asset type. */
-  use: DevToolValue;
-}
+/** CSS source maps do not support eval-based devtools. */
+export type CssDevToolValue = Exclude<DevToolValue, `eval${string}`>;
+
+/** The devtool value to use for the selected output asset type. */
+export type DevToolEntry =
+  | { type: 'all' | 'javascript'; use: DevToolValue }
+  | { type: 'css'; use: CssDevToolValue };
 
 /** Controls how source maps are generated. */
 export type DevTool = DevToolValue | DevToolEntry[];
@@ -2246,8 +2256,8 @@ export type PersistentCacheOptions = {
    */
   version?: string;
   /**
-   * Maximum age of unused filesystem cache entries in seconds, or Infinity.
-   * Accepted for compatibility. Age-based eviction is not implemented yet.
+   * Minimum time in seconds to keep a persistent cache entry after its last
+   * hit or write. Time windows may delay cleanup. Set to `Infinity` to disable it.
    * @default 7 * 24 * 60 * 60
    */
   maxAge?: number;
@@ -2844,8 +2854,8 @@ type SharedOptimizationSplitChunksCacheGroup = {
   /**
    * Minimum size, in bytes, for a chunk to be generated.
    *
-   * The value is `20000` in production mode.
-   * The value is `10000` in others mode.
+   * Defaults to `20000` in production and `10000` otherwise for `javascript`
+   * and `unknown`. CSS and other source types default to `0`.
    */
   minSize?: OptimizationSplitChunksSizes;
 

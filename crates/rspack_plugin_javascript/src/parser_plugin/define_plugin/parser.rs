@@ -6,10 +6,10 @@ use std::{
   },
 };
 
-use rspack_util::SpanExt;
+use rspack_util::{SpanExt, concat_string};
 use swc_next_ecma_ast::{Expr, GetSpan, Program, Span, UnaryExpression};
 
-use super::{VALUE_DEP_MAIN, VALUE_DEP_PREFIX, utils::gen_const_dep, walk_data::WalkData};
+use super::{VALUE_DEP_MAIN, VALUE_DEP_PREFIX, utils::add_const_dependency, walk_data::WalkData};
 use crate::{
   JavascriptParserPlugin,
   define_plugin::walk_data::DefineRecord,
@@ -34,11 +34,11 @@ impl DefineParserPlugin {
 
   fn add_value_dependency(&self, parser: &mut JavascriptParser, key: &str) {
     if let Some(value) = self.walk_data.tiling_definitions.get(key) {
-      let cache_key = format!("{VALUE_DEP_PREFIX}{key}");
+      let cache_key = concat_string!(VALUE_DEP_PREFIX, key);
       parser
         .build_info
         .value_dependencies
-        .insert(cache_key, value.clone());
+        .insert(cache_key.into_boxed_str(), value.as_str().into());
     }
   }
 
@@ -58,12 +58,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
     let value = parser
       .value_cache_versions
       .get(VALUE_DEP_MAIN)
-      .expect("DefinePlugin should register its key hash");
-    if parser.build_info.value_dependencies.get(VALUE_DEP_MAIN) != Some(value) {
-      parser
-        .build_info
-        .value_dependencies
-        .insert(VALUE_DEP_MAIN.to_string(), value.clone());
+      .expect("DefinePlugin should register its key hash")
+      .as_str();
+    let dependencies = &mut parser.build_info.value_dependencies;
+    if dependencies.get(VALUE_DEP_MAIN).map(Box::as_ref) != Some(value) {
+      dependencies.insert(VALUE_DEP_MAIN.into(), value.into());
     }
     None
   }
@@ -153,15 +152,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for DefineParserPlugin {
     } else if self.walk_data.object_define_record.contains_key(for_name) {
       self.add_value_dependency(parser, for_name);
       debug_assert!(!parser.in_short_hand);
-      for dep in gen_const_dep(
+      add_const_dependency(
         parser,
         Cow::Borrowed(r#""object""#),
         for_name,
         expr.span(parser.ast.ast).real_lo(),
         expr.span(parser.ast.ast).real_hi(),
-      ) {
-        parser.add_presentational_dependency(dep);
-      }
+      );
 
       return Some(true);
     }

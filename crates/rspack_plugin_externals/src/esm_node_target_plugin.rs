@@ -30,7 +30,7 @@ impl EsmNodeTargetPlugin {
 /// stage = -10 ensures this runs BEFORE EsmLibraryPlugin's after_factorize (stage 0)
 /// which calls set_id based on the external type.
 #[plugin_hook(NormalModuleFactoryAfterFactorize for EsmNodeTargetPlugin, stage = -10)]
-async fn after_factorize(
+fn after_factorize(
   &self,
   data: &mut ModuleFactoryCreateData,
   module: &mut BoxModule,

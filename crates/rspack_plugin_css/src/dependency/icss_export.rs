@@ -126,7 +126,6 @@ impl Dependency for CssIcssExportDependency {
     let build_info = module.build_info();
     let css = build_info.css.as_deref()?;
     let exports = export_locals_convention(&self.name, css.exports_convention)
-      .into_iter()
       .filter(|name| css.exports.get(name.as_str()) == Some(&self.id))
       .map(|name| {
         ExportNameOrSpec::ExportSpec(ExportSpec {

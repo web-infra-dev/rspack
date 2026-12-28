@@ -1,9 +1,10 @@
 use rspack_cacheable::{cacheable, cacheable_dyn};
-use rspack_collections::{IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
   AffectType, AsContextDependency, AsDependencyCodeGeneration, ConnectionState, Dependency,
   DependencyCategory, DependencyId, DependencyRange, DependencyType, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleLayer, ResourceIdentifier, SideEffectsStateArtifact,
+  ModuleGraphCacheArtifact, ModuleIdentifier, ModuleLayer, ResourceIdentifier,
+  SideEffectsStateArtifact,
 };
 
 #[cacheable]
@@ -85,7 +86,7 @@ impl Dependency for CssDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _side_effects_state_artifact: &SideEffectsStateArtifact,
-    _module_chain: &mut IdentifierSet,
+    _module_chain: &mut SsoHashSet<ModuleIdentifier>,
     _connection_state_cache: &mut IdentifierMap<ConnectionState>,
   ) -> ConnectionState {
     ConnectionState::TransitiveOnly

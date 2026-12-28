@@ -22,6 +22,7 @@ use rspack_core::{
   OptimizeCodeGenerationPass, OutputOptions, ProcessAssetsPass, RuntimeRequirementsPass,
   SideEffectsOptimizeArtifact, SourceType, UsedExportsOption, build_chunk_graph,
   build_module_graph::pass::BuildModuleGraphPhasePass,
+  get_runtime_key,
   incremental::IncrementalOptions,
   pass::PassExt,
   rspack_sources::{RawStringSource, SourceExt},
@@ -812,6 +813,11 @@ pub(crate) fn create_chunk_assets_benchmark(c: &mut Criterion, rt: &Runtime) {
       || {
         let mut compiler = compiler.borrow_mut();
         restore_chunk_asset_state(&mut compiler.compilation, &initial_state);
+        // Discard chunks rendered during setup or the previous iteration.
+        compiler
+          .compilation
+          .chunk_render_cache_artifact
+          .start_next_generation();
       },
       |_| {
         let mut compiler = compiler.borrow_mut();
@@ -1836,8 +1842,7 @@ async fn process_chunk_hash(
     .clone()
     .compilation_hooks
     .content_hash
-    .call(compilation, &chunk_ukey, &mut content_hashes)
-    .await?;
+    .call(compilation, &chunk_ukey, &mut content_hashes)?;
 
   let content_hashes = content_hashes
     .into_iter()
@@ -1863,11 +1868,10 @@ async fn compute_concatenated_module_codegen(
   let mut jobs = Vec::new();
 
   for &module_identifier in concatenated_modules {
-    let mut grouped_jobs = HashMap::<rspack_hash::RspackHashDigest, CodeGenerationJob>::new();
+    let mut grouped_jobs = HashMap::<&rspack_hash::RspackHashDigest, CodeGenerationJob>::new();
     for runtime in chunk_graph.get_module_runtimes_iter(module_identifier, chunk_by_ukey) {
       let hash = ChunkGraph::get_module_hash(compilation, module_identifier, runtime)
-        .expect("concatenated module should have a module hash")
-        .clone();
+        .expect("concatenated module should have a module hash");
       let scope = compilation
         .plugin_driver
         .clone()
@@ -1877,16 +1881,16 @@ async fn compute_concatenated_module_codegen(
         .await?;
 
       if let Some(job) = grouped_jobs.get_mut(&hash) {
-        job.runtimes.push(runtime.clone());
+        job.runtimes.push(get_runtime_key(runtime).clone());
       } else {
         grouped_jobs.insert(
-          hash.clone(),
+          hash,
           CodeGenerationJob {
             module: module_identifier,
             hash,
-            runtime: runtime.clone(),
-            runtimes: vec![runtime.clone()],
-            scope,
+            runtime,
+            runtimes: vec![get_runtime_key(runtime).clone()],
+            scope: scope.map(Box::new),
           },
         );
       }
@@ -1902,8 +1906,8 @@ async fn compute_concatenated_module_codegen(
     let mut runtime_template = compilation.runtime_template.create_module_code_template();
     let mut code_generation_context = ModuleCodeGenerationContext {
       compilation,
-      runtime: Some(&job.runtime),
-      concatenation_scope: job.scope.clone(),
+      runtime: Some(job.runtime),
+      concatenation_scope: job.scope.map(|scope| *scope),
       runtime_template: &mut runtime_template,
     };
     let mut code_generation_result = module.code_generation(&mut code_generation_context).await?;
@@ -1911,7 +1915,7 @@ async fn compute_concatenated_module_codegen(
       .runtime_requirements_mut()
       .extend(*runtime_template.runtime_requirements());
     code_generation_result.set_hash_for_concatenated_module(
-      &job.hash,
+      job.hash,
       &compilation.options.output.hash_function,
       &compilation.options.output.hash_digest,
       &compilation.options.output.hash_salt,

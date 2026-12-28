@@ -1,20 +1,16 @@
-use std::borrow::Cow;
-
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  ChunkGraph, Compilation, GenerateContext, Module, ModuleGraph, NormalModule, ParseContext,
-  ParseResult, ParserAndGenerator, RuntimeSpec, SourceType, rspack_sources::BoxSource,
+  ChunkGraph, Compilation, ConcatenationBailout, GenerateContext, Module, ModuleGraph,
+  NormalModule, ParseContext, ParseResult, ParserAndGenerator, RuntimeSpec, SourceType,
+  rspack_sources::BoxSource,
 };
 use rspack_error::{Result, TWithDiagnosticArray};
 use rspack_hash::RspackHashDigest;
 use rspack_plugin_asset::AssetParserAndGenerator;
 use rustc_hash::FxHashSet;
 
-#[cacheable]
 #[derive(Debug)]
 pub(crate) struct RslibAssetParserAndGenerator(pub AssetParserAndGenerator);
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for RslibAssetParserAndGenerator {
   fn source_types(&self, module: &dyn Module, module_graph: &ModuleGraph) -> &[SourceType] {
@@ -69,7 +65,7 @@ impl ParserAndGenerator for RslibAssetParserAndGenerator {
     module: &dyn Module,
     mg: &ModuleGraph,
     cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     self.0.get_concatenation_bailout_reason(module, mg, cg)
   }
 

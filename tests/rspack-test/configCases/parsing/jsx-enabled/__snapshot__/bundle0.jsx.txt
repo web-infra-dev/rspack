@@ -90,4 +90,4 @@ function Root() {
     </>;
 }
 
-export default Root;
+export { Root as default };

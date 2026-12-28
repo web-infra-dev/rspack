@@ -165,8 +165,4 @@ it("should builtins define works", () => {
 		error_count += 1;
 	} catch (err) {}
 	expect(error_count).toBe(8);
-
-	// TODO: recursive
-	// assert.equal(wurst).toBe(unde);
-	// assert.equal(suppe).toBe(wurst);
 });

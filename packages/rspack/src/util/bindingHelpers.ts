@@ -1,4 +1,5 @@
 import type { JsHelpers } from '@rspack/binding';
+import { hydrateBuildInfo } from '../BuildInfo';
 import { createDescriptionFileData } from './createDescriptionFileData';
 import { createModule } from './createModule';
 
@@ -44,4 +45,5 @@ export const bindingHelpers = {
   createDescriptionFileData,
   applyIndexedArrayUpdates,
   swapRemoveArrayElements,
+  hydrateBuildInfo,
 } satisfies JsHelpers;

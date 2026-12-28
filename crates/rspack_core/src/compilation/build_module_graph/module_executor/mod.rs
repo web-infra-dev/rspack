@@ -156,6 +156,7 @@ impl ModuleExecutor {
     rspack_tasks::spawn_in_compiler_context(task::unconstrained(async move {
       let result = run_task_loop(
         &mut ctx,
+        Vec::new(),
         vec![Box::new(CtrlTask { event_receiver })],
         |ctx| {
           // Pending imports must reject before draining their loaders. Wake the

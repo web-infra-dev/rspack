@@ -8,7 +8,7 @@ use napi::{
   sys,
 };
 use napi_derive::napi;
-use rspack_core::{Compilation, CompilationId, chunk_graph_chunk::ChunkId};
+use rspack_core::{Compilation, CompilationId};
 use rspack_napi::OneShotRef;
 use rustc_hash::FxHashMap;
 

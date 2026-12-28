@@ -21,8 +21,14 @@ async fn missing_ancestor_returns_as_a_link() {
 
 async fn restore_package(file: &str) {
   let name = format!("pkg/{file}");
-  let f = Fixture::new(&[&name]);
-  fs::rename(f.root.join("A/pkg"), f.root.join("src")).expect("move package");
+  // A setup rename can trigger a delayed FSEvents rescan after the scan marker.
+  let f = Fixture::new(&[]);
+  fs::create_dir(f.root.join("A")).expect("mkdir A");
+  for (dir, content) in [("src", "A"), ("B/pkg", "B")] {
+    let entry = f.root.join(dir).join(file);
+    fs::create_dir_all(entry.parent().expect("parent")).expect("mkdir package");
+    fs::write(entry, content).expect("initial file");
+  }
   check_restore(&f, &name, "pkg", "src").await;
 }
 
@@ -38,9 +44,11 @@ async fn check_restore(f: &Fixture, file: &str, link: &str, target: &str) {
   for dir in ["B", "A"] {
     f.switch("current", dir);
     watch.changed(&[&logical], dir).await;
+    watch.refresh().await;
   }
   symlink(destination, f.root.join(entry)).expect("restore link");
   watch.changed(&[&logical], "restore link").await;
+  watch.refresh().await;
   for content in ["first edit", "second edit"] {
     fs::write(&source, content).expect("edit source");
     watch.changed(&[&logical], content).await;

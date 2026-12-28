@@ -1,12 +1,10 @@
-use std::borrow::Cow;
-
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::IdentifierIndexMap;
 use rspack_core::{
   AssetInfo, BoxDependency, BuildMetaExportsType, ChunkGraph, CodeGenerationDataItem,
-  DependenciesBlock, Dependency, DependencyId, DependencyType, ExportsArgument, GenerateContext,
+  ConcatenationBailout, DependenciesBlock, DependencyType, ExportsArgument, GenerateContext,
   ImportPhase, Module, ModuleArgument, ModuleDependency, ModuleGraph, ModuleInitFragments,
-  ParseContext, ParseResult, ParserAndGenerator, PathData, RuntimeGlobals, SourceType,
+  ModuleRef, ParseContext, ParseResult, ParserAndGenerator, PathData, RuntimeGlobals, SourceType,
   StaticExportsDependency, StaticExportsSpec,
   rspack_sources::{BoxSource, RawStringSource, Source, SourceExt},
 };
@@ -17,7 +15,6 @@ use wasmparser::{Import, Parser, Payload};
 
 use crate::dependency::WasmImportDependency;
 
-#[cacheable]
 #[derive(Debug)]
 pub struct AsyncWasmParserAndGenerator;
 
@@ -38,10 +35,10 @@ const WASM_MAGIC_HEADER: &[u8; 4] = b"\0asm";
 struct DepModule<'a> {
   request: &'a str,
   import_var: String,
-  deps: Vec<(DependencyId, Atom)>,
+  target_module: Option<&'a ModuleRef>,
+  export_names: Vec<Atom>,
 }
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for AsyncWasmParserAndGenerator {
   fn source_types(&self, _module: &dyn Module, _module_graph: &ModuleGraph) -> &[SourceType] {
@@ -266,10 +263,11 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
                 DepModule {
                   request,
                   import_var,
-                  deps: vec![],
+                  target_module: module_graph.module_by_identifier(&mgm.module_identifier),
+                  export_names: vec![],
                 }
               });
-              dep_module.deps.push((*dep.id(), dep.name().clone()));
+              dep_module.export_names.push(dep.name().clone());
             }
           });
 
@@ -277,9 +275,9 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
           .values()
           .map(|dep_module| {
             let deps = dep_module
-              .deps
+              .export_names
               .iter()
-              .map(|(dep_id, export_name)| {
+              .map(|export_name| {
                 let export = runtime_template.export_from_import(
                   compilation,
                   &mut ModuleInitFragments::default(),
@@ -289,7 +287,7 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
                   dep_module.request,
                   &dep_module.import_var,
                   std::slice::from_ref(export_name),
-                  dep_id,
+                  dep_module.target_module,
                   false,
                   false,
                   Some(true),
@@ -311,7 +309,7 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
             let (import_content, default_interop) = runtime_template.import_statement(
               module,
               compilation,
-              &dep_module.deps[0].0,
+              dep_module.target_module,
               &dep_module.import_var,
               dep_module.request,
               ImportPhase::Evaluation,
@@ -385,7 +383,7 @@ impl ParserAndGenerator for AsyncWasmParserAndGenerator {
     _module: &dyn Module,
     _mg: &rspack_core::ModuleGraph,
     _cg: &rspack_core::ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
-    Some("Module Concatenation is not implemented for AsyncWasmParserAndGenerator".into())
+  ) -> Option<ConcatenationBailout> {
+    Some(ConcatenationBailout::AsyncWasm)
   }
 }

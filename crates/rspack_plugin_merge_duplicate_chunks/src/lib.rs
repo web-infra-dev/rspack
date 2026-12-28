@@ -22,7 +22,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
     .copied()
     .collect::<Vec<_>>();
 
-  chunk_ukeys.sort_by_key(|ukey| {
+  chunk_ukeys.sort_by_cached_key(|ukey| {
     compilation
       .build_chunk_graph_artifact
       .chunk_by_ukey

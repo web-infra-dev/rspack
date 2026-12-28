@@ -16,17 +16,17 @@ Rspack uses the [import()](https://developer.mozilla.org/en-US/docs/Web/JavaScri
 
 In `index.js`, we dynamically import two modules through `import()`, separating them into a new chunk.
 
-```js title=index.js
+```js filename="index.js"
 import('./foo.js');
 import('./bar.js');
 ```
 
-```js title=foo.js
+```js filename="foo.js"
 import './shared.js';
 console.log('foo.js');
 ```
 
-```js title=bar.js
+```js filename="bar.js"
 import './shared.js';
 console.log('bar.js');
 ```
@@ -64,12 +64,12 @@ export default {
 };
 ```
 
-```js title=index.js
+```js filename="index.js"
 import './shared';
 console.log('index.js');
 ```
 
-```js title=another-module.js
+```js filename="another-module.js"
 import './shared';
 console.log('another-module');
 ```
@@ -176,7 +176,7 @@ Adding these inline directives to your imports allows Rspack to output resource 
 
 An example of this is having a `HomePage` component, which renders a `LoginButton` component which then on demand loads a `LoginModal` component after being clicked.
 
-```js title=LoginButton.js
+```js filename="LoginButton.js"
 //...
 import(/* webpackPrefetch: true */ './path/to/LoginModal.js');
 ```
@@ -198,7 +198,7 @@ An example of this can be having a `Component` which always depends on a big lib
 
 Let's imagine a component `ChartComponent` which needs a huge `ChartingLibrary`. It displays a `LoadingIndicator` when rendered and instantly does an on demand import of `ChartingLibrary`:
 
-```js title=ChartComponent.js
+```js filename="ChartComponent.js"
 //...
 import(/* webpackPreload: true */ 'ChartingLibrary');
 ```

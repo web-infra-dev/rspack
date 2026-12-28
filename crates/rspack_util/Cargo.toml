@@ -12,7 +12,6 @@ version.workspace = true
 aho-corasick      = { workspace = true }
 base64-simd       = { workspace = true }
 bitflags          = { workspace = true }
-concat-string     = { workspace = true }
 cow-utils         = { workspace = true }
 dashmap           = { workspace = true }
 hashlink          = { workspace = true }
@@ -44,6 +43,7 @@ wasi-common       = { workspace = true, optional = true, features = ["sync", "wa
 wasmtime          = { workspace = true, optional = true, features = ["runtime", "cranelift", "parallel-compilation"] }
 
 rspack_regex = { workspace = true }
+rspack_sort  = { workspace = true }
 signal-hook  = { workspace = true, optional = true }
 
 [features]

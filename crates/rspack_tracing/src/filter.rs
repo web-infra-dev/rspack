@@ -1,5 +1,7 @@
 use std::fmt;
 
+use rspack_sort::SortExt;
+
 use crate::{Level, LevelFilter, level::level_to_u8};
 
 /// Numeric value above every [`Level`], used for "disabled" directives.
@@ -100,7 +102,7 @@ impl Filter {
     let mut directives = deduped;
 
     // Most specific target first; the global directive (if any) sorts last.
-    directives.sort_by(|a, b| {
+    directives.sort_insertion_by(|a, b| {
       b.target
         .as_ref()
         .map_or(0, String::len)

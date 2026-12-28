@@ -1,6 +1,11 @@
-use std::{any::Any, collections::VecDeque, fmt::Debug};
+use std::{
+  any::Any,
+  fmt::Debug,
+  sync::{Arc, OnceLock},
+};
 
-use rspack_error::Result;
+use rspack_error::{Error, Result};
+use smallvec::SmallVec;
 use tokio::{
   sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
   task,
@@ -36,7 +41,8 @@ pub trait Task<Ctx>: Debug + Send + Any {
     unreachable!();
   }
 
-  /// can be running in background thread
+  /// Main tasks are queued in order. Background tasks run independently of
+  /// the writer, and the last one may continue on this worker.
   async fn background_run(self: Box<Self>) -> TaskResult<Ctx> {
     unreachable!();
   }
@@ -48,139 +54,200 @@ impl<Ctx: 'static> dyn Task<Ctx> {
   }
 }
 
+enum WorkerMessage<Ctx> {
+  /// The worker continues its own chain and may start additional chains.
+  TasksReady {
+    main_tasks: Vec<Box<dyn Task<Ctx>>>,
+    additional_chains: usize,
+  },
+  /// Each chain reports completion once while the loop is alive, even on failure.
+  ChainFinished(Vec<Box<dyn Task<Ctx>>>),
+}
+
+struct WorkerState<Ctx> {
+  sender: UnboundedSender<WorkerMessage<Ctx>>,
+  /// Publish the first failure independently of the queue of successful tasks.
+  /// Its presence also tells workers to stop starting new tasks.
+  first_error: OnceLock<Error>,
+}
+
 struct TaskLoop<Ctx> {
-  /// Main tasks run sequentially in the queue
-  main_task_queue: VecDeque<Box<dyn Task<Ctx>>>,
-  /// The count of the running background tasks which run immediately in tokio thread workers when they are returned
-  background_task_count: u32,
-  /// Used for sending async task results in background tasks
-  task_result_sender: UnboundedSender<TaskResult<Ctx>>,
-  /// Used for receiving async task results
-  task_result_receiver: UnboundedReceiver<TaskResult<Ctx>>,
+  worker_state: Arc<WorkerState<Ctx>>,
+  receiver: UnboundedReceiver<WorkerMessage<Ctx>>,
+  pending_chains: usize,
 }
 
 impl<Ctx: 'static> TaskLoop<Ctx> {
-  fn new(init_main_tasks: Vec<Box<dyn Task<Ctx>>>) -> Self {
-    let (tx, rx) = mpsc::unbounded_channel::<TaskResult<Ctx>>();
+  fn new() -> Self {
+    let (sender, receiver) = mpsc::unbounded_channel();
     Self {
-      main_task_queue: VecDeque::from(init_main_tasks),
-      background_task_count: 0,
-      task_result_sender: tx,
-      task_result_receiver: rx,
+      worker_state: Arc::new(WorkerState {
+        sender,
+        first_error: OnceLock::new(),
+      }),
+      receiver,
+      pending_chains: 0,
     }
   }
 
-  async fn run_task_loop(
+  async fn receive(&mut self) -> Vec<Box<dyn Task<Ctx>>> {
+    // A ready result should not consume Tokio's cooperative budget. Yielding
+    // here can leave the only graph writer queued behind its own producers.
+    let message = match self.receiver.try_recv() {
+      Ok(message) => message,
+      Err(_) => self.receiver.recv().await.expect("task loop owns a sender"),
+    };
+    match message {
+      WorkerMessage::TasksReady {
+        main_tasks,
+        additional_chains,
+      } => {
+        self.pending_chains += additional_chains;
+        main_tasks
+      }
+      WorkerMessage::ChainFinished(tasks) => {
+        self.pending_chains -= 1;
+        tasks
+      }
+    }
+  }
+
+  async fn run(
     &mut self,
     ctx: &mut Ctx,
-    init_background_tasks: Vec<Box<dyn Task<Ctx>>>,
+    mut main_tasks: Vec<Box<dyn Task<Ctx>>>,
+    background_tasks: Vec<Box<dyn Task<Ctx>>>,
   ) -> Result<()> {
-    for background_task in init_background_tasks {
-      self.spawn_background(background_task);
+    for task in background_tasks {
+      debug_assert!(matches!(task.get_task_type(), TaskType::Background));
+      if self.worker_state.first_error.get().is_some() {
+        break;
+      }
+      self.spawn(task);
     }
 
+    // Reuse the initial queue as a stack, preserving the caller's task order.
+    main_tasks.reverse();
+    let mut ready = Vec::new();
     loop {
-      // Drain all currently available background results to populate the queue.
-      // Batch processing reduces loop overhead and ensures the main thread has a more complete view of pending work.
-      while let Ok(res) = self.task_result_receiver.try_recv() {
-        self.background_task_count -= 1;
-        self.handle_task_result(res, false)?;
+      let next = self.schedule(ready, &mut main_tasks);
+      // A worker can fail while the writer awaits a hook or dispatches a batch.
+      // Check before running any local follow-up or previously queued success.
+      if let Some(error) = self.worker_state.first_error.get() {
+        return Err(error.clone());
       }
-
-      let task = self.main_task_queue.pop_front();
-
-      // If there are no main tasks and no background tasks, we are finished.
-      if task.is_none() {
-        if self.background_task_count == 0 {
-          return Ok(());
-        }
-
-        // Wait for at least one background task to finish.
-        let res = self
-          .task_result_receiver
-          .recv()
-          .await
-          .expect("should recv success");
-        self.background_task_count -= 1;
-        self.handle_task_result(res, false)?;
-        continue;
-      }
-
-      if let Some(task) = task {
+      ready = if let Some(task) = next {
         debug_assert!(matches!(task.get_task_type(), TaskType::Main));
-        // Use LIFO/DFS (to_front = true) for tasks generated by a Main task.
-        // This ensures a specific module's build chain (Factorize -> Add -> Build) is completed as fast as possible,
-        // saturating background worker threads sooner and reducing overall latency.
-        self.handle_task_result(task.main_run(ctx).await, true)?;
-      }
+        task.main_run(ctx).await?
+      } else if self.pending_chains > 0 {
+        self.receive().await
+      } else {
+        return Ok(());
+      };
     }
   }
 
-  /// Merge task result
-  ///
-  /// `to_front` determines if Main tasks are pushed to the front (LIFO/DFS) or back (FIFO/BFS) of the queue.
-  fn handle_task_result(&mut self, result: TaskResult<Ctx>, to_front: bool) -> Result<()> {
-    match result {
-      Ok(tasks) => {
-        if to_front {
-          // Iterate in reverse to preserve original order when using push_front
-          for task in tasks.into_iter().rev() {
-            match task.get_task_type() {
-              TaskType::Main => self.main_task_queue.push_front(task),
-              TaskType::Background => self.spawn_background(task),
-            }
-          }
-        } else {
-          for task in tasks {
-            match task.get_task_type() {
-              TaskType::Main => self.main_task_queue.push_back(task),
-              TaskType::Background => self.spawn_background(task),
-            }
-          }
-        }
-        Ok(())
-      }
-      Err(e) => Err(e),
+  /// Dispatch background work and return the next task for the graph writer.
+  fn schedule(
+    &mut self,
+    mut tasks: Vec<Box<dyn Task<Ctx>>>,
+    main_tasks: &mut Vec<Box<dyn Task<Ctx>>>,
+  ) -> Option<Box<dyn Task<Ctx>>> {
+    // Most worker messages contain a single graph update.
+    if tasks.len() == 1
+      && let Some(task) = tasks.pop_if(|t| matches!(t.get_task_type(), TaskType::Main))
+    {
+      return Some(task);
     }
+
+    for task in tasks.into_iter().rev() {
+      match task.get_task_type() {
+        TaskType::Main => main_tasks.push(task),
+        TaskType::Background if self.worker_state.first_error.get().is_some() => break,
+        TaskType::Background => self.spawn(task),
+      }
+    }
+    main_tasks.pop()
   }
 
-  fn spawn_background(&mut self, task: Box<dyn Task<Ctx>>) {
-    let tx = self.task_result_sender.clone();
-    self.background_task_count += 1;
-    rspack_tasks::spawn_in_compiler_context(task::unconstrained(
-      async move {
-        let r = task.background_run().await;
-        // Error cleanup still receives every running task's completion. The
-        // receiver can be gone only if the task loop itself was cancelled.
-        let _ = tx.send(r);
-      }
-      .in_current_span(),
-    ));
+  fn spawn(&mut self, task: Box<dyn Task<Ctx>>) {
+    self.pending_chains += 1;
+    self.worker_state.spawn(task);
   }
 }
 
+impl<Ctx: 'static> WorkerState<Ctx> {
+  fn spawn(self: &Arc<Self>, task: Box<dyn Task<Ctx>>) {
+    rspack_tasks::spawn_in_compiler_context(task::unconstrained(
+      self.clone().run_chain(task).in_current_span(),
+    ));
+  }
+
+  async fn run_chain(self: Arc<Self>, mut task: Box<dyn Task<Ctx>>) {
+    let tasks = loop {
+      // A dropped task loop closes the receiver without publishing an error.
+      // A chain of single background tasks may never send a ready message.
+      if self.sender.is_closed() {
+        return;
+      }
+      if self.first_error.get().is_some() {
+        break Vec::new();
+      }
+      let mut tasks = match task.background_run().await {
+        Ok(tasks) => tasks,
+        Err(error) => {
+          let _ = self.first_error.set(error);
+          break Vec::new();
+        }
+      };
+      // The writer may be waiting on any of these background tasks. Keep the
+      // usual Factorize -> Build continuation inline without allocating.
+      let mut background = tasks
+        .extract_if(.., |t| matches!(t.get_task_type(), TaskType::Background))
+        .collect::<SmallVec<[_; 1]>>();
+      let Some(next) = background.pop() else {
+        break tasks;
+      };
+      if !tasks.is_empty() || !background.is_empty() {
+        // Publish graph updates and account for sibling chains before any
+        // of them can send a result, including during error cleanup.
+        let message = WorkerMessage::TasksReady {
+          main_tasks: tasks,
+          additional_chains: background.len(),
+        };
+        if self.sender.send(message).is_err() {
+          return;
+        }
+        for sibling in background {
+          self.spawn(sibling);
+        }
+      }
+      task = next;
+    };
+    let _ = self.sender.send(WorkerMessage::ChainFinished(tasks));
+  }
+}
+
+/// Run initial tasks grouped by their respective `TaskType`.
 pub async fn run_task_loop<Ctx: 'static>(
   ctx: &mut Ctx,
-  init_tasks: Vec<Box<dyn Task<Ctx>>>,
+  main_tasks: Vec<Box<dyn Task<Ctx>>>,
+  background_tasks: Vec<Box<dyn Task<Ctx>>>,
   on_error: impl FnOnce(&mut Ctx),
 ) -> Result<()> {
-  let (background_tasks, main_tasks) = init_tasks
-    .into_iter()
-    .partition(|task| matches!(task.get_task_type(), TaskType::Background));
-  let mut task_loop = TaskLoop::new(main_tasks);
-  let result = task_loop.run_task_loop(ctx, background_tasks).await;
-  if result.is_err() {
+  let mut task_loop = TaskLoop::new();
+  let result = task_loop.run(ctx, main_tasks, background_tasks).await;
+  if let Err(error) = &result {
+    // A failure in the writer must stop worker chains too.
+    task_loop
+      .worker_state
+      .first_error
+      .get_or_init(|| error.clone());
     // Release tasks waiting on the failed graph before waiting for loaders.
     // Do not schedule any further graph work from their completion results.
-    task_loop.main_task_queue.clear();
     on_error(ctx);
-    while task_loop.background_task_count > 0 {
-      let _ = task_loop
-        .task_result_receiver
-        .recv()
-        .await
-        .expect("should receive running task result during cleanup");
-      task_loop.background_task_count -= 1;
+    while task_loop.pending_chains > 0 {
+      task_loop.receive().await;
     }
   }
   result
@@ -255,6 +322,7 @@ mod test {
       };
       let res = run_task_loop(
         &mut context,
+        Vec::new(),
         vec![Box::new(AsyncTask {
           async_return_error: false,
         })],
@@ -272,6 +340,7 @@ mod test {
       };
       let res = run_task_loop(
         &mut context,
+        Vec::new(),
         vec![Box::new(AsyncTask {
           async_return_error: false,
         })],
@@ -292,6 +361,7 @@ mod test {
       };
       let res = run_task_loop(
         &mut context,
+        Vec::new(),
         vec![Box::new(AsyncTask {
           async_return_error: false,
         })],

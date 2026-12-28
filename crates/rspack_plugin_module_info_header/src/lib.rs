@@ -1,11 +1,10 @@
-use std::borrow::Cow;
-
+use cow_utils::CowUtils;
 use rspack_cacheable::with::AsVecConverter;
 use rspack_core::{
   BuildMetaExportsType, ChunkGraph, ChunkInitFragments, ChunkUkey, Compilation, CompilationParams,
   CompilerCompilation, ExportInfo, ExportProvided, ExportsInfoArtifact, ExportsInfoData,
-  GetTargetResult, Module, ModuleGraph, ModuleIdentifier, OptimizationBailoutItem, Plugin,
-  RuntimeCodeTemplate, UsageState, get_target,
+  GetTargetResult, Module, ModuleGraph, ModuleIdentifier, Plugin, RuntimeCodeTemplate, UsageState,
+  get_target,
   rspack_sources::{ConcatSource, RawStringSource, SourceExt},
   to_comment_with_nl,
 };
@@ -19,6 +18,7 @@ use rspack_plugin_css::{
 use rspack_plugin_javascript::{
   JavascriptModulesChunkHash, JavascriptModulesRenderModulePackage, JsPlugin, RenderSource,
 };
+use rspack_util::sort::SortExt;
 use rustc_hash::FxHashSet;
 
 #[plugin]
@@ -46,36 +46,26 @@ fn print_exports_info_to_source<F>(
 
   for export_info in exports_info.exports().values() {
     let export_info_id = export_info.id();
-    if !already_printed.contains(&export_info_id) {
-      already_printed.insert(export_info_id);
+    if already_printed.insert(export_info_id) {
       printed_exports.push(export_info);
     } else {
       already_printed_exports += 1;
     }
   }
-  let mut show_other_exports = false;
-  let other_exports_info_id = other_exports_info.id();
-  if !already_printed.contains(&other_exports_info_id) {
-    already_printed.insert(other_exports_info_id);
-    show_other_exports = true;
-  } else {
+  let show_other_exports = already_printed.insert(other_exports_info.id());
+  if !show_other_exports {
     already_printed_exports += 1;
   }
 
   // print the exports
   for export_info in &printed_exports {
-    let export_name: String = export_info.name().map_or("null".into(), |n| n.to_string());
+    let export_name = export_info.name().map_or("null", |n| n.as_str());
     let provide_info = export_info.get_provided_info();
     let usage_info = export_info.get_used_info();
     let rename_info = export_info.get_rename_info();
 
-    let target_desc = match get_target(
-      export_info,
-      module_graph,
-      exports_info_artifact,
-      &|_| true,
-      &mut Default::default(),
-    ) {
+    let target_desc = match get_target(export_info, module_graph, exports_info_artifact, &|_| true)
+    {
       Some(GetTargetResult::Target(resolve_target)) => {
         let target_module = request_shortener(&resolve_target.module);
         match resolve_target.export {
@@ -120,7 +110,6 @@ fn print_exports_info_to_source<F>(
       module_graph,
       exports_info_artifact,
       &|_| true,
-      &mut Default::default(),
     );
     if matches!(target, Some(GetTargetResult::Target(_)))
       || !matches!(
@@ -159,7 +148,7 @@ impl ModuleInfoHeaderPlugin {
 
   pub fn generate_header(module: &dyn Module, compilation: &Compilation) -> String {
     let req = module.readable_identifier(&compilation.options.context);
-    let req = req.split("*/").collect::<Vec<_>>().join("*_/");
+    let req = req.cow_replace("*/", "*_/");
 
     let req_stars_str = "*".repeat(req.len());
 
@@ -265,7 +254,7 @@ async fn render_js_module_package(
           .module_by_identifier(id)
           .expect("target module should exists")
           .readable_identifier(&compilation.options.context)
-          .to_string()
+          .into_owned()
       };
 
       print_exports_info_to_source(
@@ -293,7 +282,7 @@ async fn render_js_module_package(
           .iter()
           .map(|v| runtime_template.render_runtime_globals(&v))
           .collect::<Vec<_>>();
-        rr.sort_by(|a, b| b.cmp(a));
+        rr.sort_insertion_by(|a, b| b.cmp(a));
         rr.join(", ")
       };
 
@@ -303,10 +292,7 @@ async fn render_js_module_package(
     }
 
     for b in module_graph.get_optimization_bailout(&module.identifier()) {
-      let s = match b {
-        OptimizationBailoutItem::Message(msg) => Cow::Borrowed(msg.as_str()),
-        b => Cow::Owned(b.to_string()),
-      };
+      let s = b.message(module_graph, compilation);
       new_source.add(RawStringSource::from(to_comment_with_nl(&s)));
     }
   }

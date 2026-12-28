@@ -2,6 +2,7 @@ use std::sync::OnceLock;
 
 use cow_utils::CowUtils;
 use rspack_core::RuntimeModuleRuntimeRequirements;
+use rspack_util::concat_string;
 
 use crate::extract_runtime_globals_from_ejs;
 
@@ -30,7 +31,7 @@ impl RuntimeModuleTemplate {
     if self.name.is_empty() {
       id.to_string()
     } else {
-      format!("{id}_{}", self.name)
+      concat_string!(id, "_", self.name)
     }
   }
 

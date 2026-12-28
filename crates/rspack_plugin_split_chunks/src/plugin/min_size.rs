@@ -98,16 +98,7 @@ pub(crate) fn remove_min_size_violating_modules<T: std::fmt::Display>(
     return true;
   }
 
-  // Remove modules having violating SourceType
-  let violating_modules =
-    module_group.get_source_types_modules(&violating_source_types, module_sizes);
-
-  // question: After removing violating modules, the size of other `SourceType`s of this `ModuleGroup`
-  // may not fit again. But Webpack seems ignore this case. Not sure if it is on purpose.
-  for violating_module in violating_modules {
-    module_group.remove_module(violating_module);
-  }
-
+  module_group.remove_source_types(&violating_source_types, module_sizes);
   module_group.modules.is_empty()
 }
 

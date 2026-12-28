@@ -21,7 +21,7 @@ const INFRASTRUCTURE_LOG_BATCH_SIZE: usize = 8;
 const INFRASTRUCTURE_LOG_QUEUE_CAPACITY: usize = 32;
 
 type InfrastructureLogCallback = CompilerScopedTsFnHandle<Vec<JsLog>, ()>;
-type ShutdownRequest = Option<oneshot::Sender<()>>;
+type FlushRequest = Option<oneshot::Sender<()>>;
 
 #[napi(object, object_from_js = false)]
 pub struct JsLog {
@@ -128,14 +128,14 @@ fn log_critical_fallback(event: InfrastructureLogEvent) {
 }
 
 pub struct InfrastructureLogDispatcher {
-  shutdown_sender: mpsc::UnboundedSender<ShutdownRequest>,
+  flush_sender: mpsc::UnboundedSender<FlushRequest>,
   closed: Arc<AtomicBool>,
 }
 
 impl InfrastructureLogDispatcher {
   pub fn new(callback: InfrastructureLogCallback) -> (Arc<dyn InfrastructureLogSink>, Arc<Self>) {
     let (sender, receiver) = mpsc::channel(INFRASTRUCTURE_LOG_QUEUE_CAPACITY);
-    let (shutdown_sender, shutdown_receiver) = mpsc::unbounded_channel();
+    let (flush_sender, flush_receiver) = mpsc::unbounded_channel();
     let closed = Arc::new(AtomicBool::new(false));
     let dropped = Arc::new(AtomicUsize::new(0));
     let sink = Arc::new(BatchedInfrastructureLogSink {
@@ -145,50 +145,60 @@ impl InfrastructureLogDispatcher {
     });
     rspack_napi::runtime::spawn(run_dispatcher(
       receiver,
-      shutdown_receiver,
+      flush_receiver,
       callback,
+      closed.clone(),
       dropped,
     ));
     (
       sink,
       Arc::new(Self {
-        shutdown_sender,
+        flush_sender,
         closed,
       }),
     )
+  }
+
+  pub async fn flush(&self) {
+    let (sender, receiver) = oneshot::channel();
+    if self.flush_sender.send(Some(sender)).is_ok() {
+      let _ = receiver.await;
+    }
   }
 
   pub async fn shutdown(&self) {
     if self.closed.swap(true, Ordering::AcqRel) {
       return;
     }
-    let (sender, receiver) = oneshot::channel();
-    if self.shutdown_sender.send(Some(sender)).is_ok() {
-      let _ = receiver.await;
-    }
+    self.flush().await;
   }
 }
 
 impl Drop for InfrastructureLogDispatcher {
   fn drop(&mut self) {
     if !self.closed.swap(true, Ordering::AcqRel) {
-      let _ = self.shutdown_sender.send(None);
+      let _ = self.flush_sender.send(None);
     }
   }
 }
 
 async fn run_dispatcher(
   mut receiver: mpsc::Receiver<InfrastructureLogEvent>,
-  mut shutdown_receiver: mpsc::UnboundedReceiver<ShutdownRequest>,
+  mut flush_receiver: mpsc::UnboundedReceiver<FlushRequest>,
   callback: InfrastructureLogCallback,
+  closed: Arc<AtomicBool>,
   dropped: Arc<AtomicUsize>,
 ) {
   loop {
     let first = tokio::select! {
       biased;
-      shutdown = shutdown_receiver.recv() => {
-        flush_and_shutdown(&mut receiver, &callback, &dropped, shutdown.flatten()).await;
-        return;
+      flush = flush_receiver.recv() => {
+        let close = flush.is_none() || closed.load(Ordering::Acquire);
+        flush_pending(&mut receiver, &callback, &dropped, flush.flatten(), close).await;
+        if close {
+          return;
+        }
+        continue;
       }
       event = receiver.recv() => {
         let Some(event) = event else {
@@ -202,13 +212,13 @@ async fn run_dispatcher(
     batch.push(first);
     let delay = sleep(INFRASTRUCTURE_LOG_BATCH_INTERVAL);
     tokio::pin!(delay);
-    let mut shutdown = None;
+    let mut flush = None;
 
     while batch.len() < INFRASTRUCTURE_LOG_BATCH_SIZE {
       tokio::select! {
         biased;
-        request = shutdown_receiver.recv() => {
-          shutdown = Some(request.flatten());
+        request = flush_receiver.recv() => {
+          flush = Some(request);
           break;
         }
         event = receiver.recv() => {
@@ -222,31 +232,45 @@ async fn run_dispatcher(
     }
 
     dispatch_batch(&callback, &dropped, batch).await;
-    if let Some(shutdown) = shutdown {
-      flush_and_shutdown(&mut receiver, &callback, &dropped, shutdown).await;
-      return;
+    if let Some(flush) = flush {
+      let close = flush.is_none() || closed.load(Ordering::Acquire);
+      flush_pending(&mut receiver, &callback, &dropped, flush.flatten(), close).await;
+      if close {
+        return;
+      }
     }
   }
 }
 
-async fn flush_and_shutdown(
+async fn flush_pending(
   receiver: &mut mpsc::Receiver<InfrastructureLogEvent>,
   callback: &InfrastructureLogCallback,
   dropped: &AtomicUsize,
-  shutdown: ShutdownRequest,
+  ack: FlushRequest,
+  close: bool,
 ) {
-  // Prevent a producer that raced with `closed` from enqueueing after the final drain.
-  receiver.close();
+  if close {
+    // Prevent a producer that raced with `closed` from enqueueing after the final drain.
+    receiver.close();
+  }
   let mut batch = Vec::with_capacity(INFRASTRUCTURE_LOG_BATCH_SIZE);
-  while let Some(event) = receiver.recv().await {
+  loop {
+    let event = if close {
+      receiver.recv().await
+    } else {
+      receiver.try_recv().ok()
+    };
+    let Some(event) = event else {
+      break;
+    };
     batch.push(event);
     if batch.len() == INFRASTRUCTURE_LOG_BATCH_SIZE {
       dispatch_batch(callback, dropped, std::mem::take(&mut batch)).await;
     }
   }
   dispatch_batch(callback, dropped, batch).await;
-  if let Some(shutdown) = shutdown {
-    let _ = shutdown.send(());
+  if let Some(ack) = ack {
+    let _ = ack.send(());
   }
 }
 

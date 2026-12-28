@@ -17,7 +17,7 @@ import {
   warnWorkerCompilerOptionsFallback,
 } from '../loader-runner/parallel';
 import { registerParallelLoader } from '../loader-runner/parallel-v2/service';
-import { setMaxWorkers } from '../loader-runner/service';
+import { setMaxWorkers } from '../worker/pool';
 import type { Logger } from '../logging/Logger';
 import type { Module } from '../Module';
 import type { ResolveRequest } from '../Resolver';

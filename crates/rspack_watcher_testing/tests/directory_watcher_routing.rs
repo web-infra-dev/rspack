@@ -98,8 +98,8 @@ async fn wait_until(mut predicate: impl FnMut() -> bool) {
   }
 }
 
-#[test]
-fn normalize_dir_path_and_watcher_manager_subscriptions() {
+#[tokio::test]
+async fn normalize_dir_path_and_watcher_manager_subscriptions() {
   let pairs = if cfg!(unix) {
     "/=/ ///=/ /\\=/\\ /a/b=/a/b /a/b/=/a/b /a/b///=/a/b /a/b\\=/a/b\\"
   } else {
@@ -116,64 +116,95 @@ fn normalize_dir_path_and_watcher_manager_subscriptions() {
     );
   }
 
-  let manager = WatcherManager::default();
-  let file_kind = WatcherSubKind::File;
-  let (parent, child, child_slash) = (intern("/s"), intern("/s/a"), intern("/s/a/"));
-  assert!(manager.watch_file(&intern("/"), file_kind, 1).is_none());
-  assert_eq!(
-    manager.watch_file(&child, file_kind, 1),
-    Some(parent.clone())
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let base = tmp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let harness = ScanHarness::new(Default::default(), false);
+  let (parent, child, child_slash) = (
+    intern(base.join("s")),
+    intern(base.join("s/a")),
+    intern(format!("{}/", base.join("s/a"))),
   );
-  assert!(!manager.get(&parent).expect("parent").nested_watching);
-  assert_eq!(manager.watch_directory(&child_slash, 2), child);
-  assert!(manager.get(&child).expect("child").nested_watching);
-  assert_eq!(
-    manager.logical_directories(&child),
-    std::slice::from_ref(&child_slash)
+  fs::create_dir(&parent).expect("create parent");
+  harness
+    .update(
+      (vec![intern("/"), child.clone()], vec![]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      UNIX_EPOCH + Duration::from_secs(1),
+    )
+    .await
+    .expect("watch files");
+  assert!(
+    !harness
+      .directory_state(&parent)
+      .expect("parent")
+      .nested_watching
+  );
+  harness
+    .update(
+      (vec![], vec![]),
+      (vec![child_slash.clone()], vec![]),
+      (vec![], vec![]),
+      UNIX_EPOCH + Duration::from_secs(2),
+    )
+    .await
+    .expect("watch child dir");
+  assert!(
+    harness
+      .directory_state(&child)
+      .expect("child")
+      .nested_watching
   );
   if child_slash != child {
-    manager.watch_directory(&child, 3);
-    assert_eq!(manager.logical_directories(&child).len(), 2);
-    manager.unwatch_directory(&child);
+    harness
+      .update(
+        (vec![], vec![]),
+        (vec![child.clone()], vec![]),
+        (vec![], vec![]),
+        UNIX_EPOCH + Duration::from_secs(3),
+      )
+      .await
+      .expect("watch child alias");
+    harness
+      .update(
+        (vec![], vec![]),
+        (vec![], vec![child.clone()]),
+        (vec![], vec![]),
+        UNIX_EPOCH + Duration::from_secs(3),
+      )
+      .await
+      .expect("unwatch child alias");
   }
-  manager.unwatch_directory(&child_slash);
-  assert!(manager.get(&child).is_none());
-  assert_eq!(manager.directories.len(), 1);
-  manager.unwatch_file(&child, file_kind);
-  assert_eq!(manager.directories.len(), 0);
+  harness
+    .update(
+      (vec![], vec![]),
+      (vec![], vec![child_slash]),
+      (vec![], vec![]),
+      UNIX_EPOCH + Duration::from_secs(4),
+    )
+    .await
+    .expect("unwatch child_slash");
+  assert!(harness.directory_state(&child).is_none());
+  assert_eq!(harness.watcher_counts().0, 1);
+  harness
+    .update(
+      (vec![], vec![child]),
+      (vec![], vec![]),
+      (vec![], vec![]),
+      UNIX_EPOCH + Duration::from_secs(5),
+    )
+    .await
+    .expect("unwatch file");
+  assert_eq!(harness.watcher_counts().0, 0);
 }
 
 #[test]
 fn directory_watcher_time_records_and_removed_times_cap() {
-  let now = SystemTime::now();
-  let earlier = now - Duration::from_secs(3600);
-  let mut dw = DirectoryWatcher::new(intern("/r"));
-  let (child_file, subdir_slash, subdir_norm) = (intern("/r/c"), intern("/r/d/"), intern("/r/d"));
-
-  assert!(dw.set_file_time(&child_file, earlier, true, false));
-  assert!(dw.context_files.insert(child_file.clone()));
-  assert!(!dw.set_file_time(&child_file, earlier, false, false));
-  assert!(dw.set_directory(&subdir_slash, earlier, Some(earlier), true));
-  assert!(!dw.set_directory(&intern("/r"), earlier, None, true));
-  assert!(dw.set_missing(&child_file, false));
-  assert!(dw.removed_times.contains_key(&child_file));
-  assert!(dw.set_file_time(&child_file, now, false, false));
-  assert!(!dw.removed_times.contains_key(&child_file));
-  assert!(dw.directory_safe_times.contains_key(&subdir_norm));
-  assert_eq!(dw.on_directory_removed(), [subdir_norm]);
-  assert!(!dw.exists_on_disk);
-
-  dw.removed_times.insert(intern("/r/old"), 0);
-  for index in 0..1025 {
-    let path = intern(format!("/r/f{index}"));
-    assert!(dw.set_file_time(&path, now, false, false));
-    assert!(dw.set_missing(&path, false));
-    if index == 1023 {
-      assert_eq!(dw.removed_times.len(), 1024);
-    }
-  }
-  assert_eq!(dw.removed_times.len(), 1);
-  assert!(!dw.removed_times.contains_key(&intern("/r/old")));
+  verify_dir_node_removed_times_cap();
 }
 
 #[tokio::test]

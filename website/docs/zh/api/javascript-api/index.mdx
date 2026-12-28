@@ -95,13 +95,13 @@ interface WorkerPoolOptions {
   /**
    * 共享 JavaScript worker pool 使用的最大 worker 线程数。
    * 必须为正整数。
-   * 默认值：Math.max(os.cpus().length - 1, 1)
+   * 默认值：Math.max(os.availableParallelism() - 1, 1)
    */
   maxWorkers?: number;
 }
 ```
 
-- `workerPool.maxWorkers`：设置共享 JavaScript worker pool 使用的最大 worker 线程数，必须为正整数。默认值为 `Math.max(os.cpus().length - 1, 1)`。该配置优先于 `RSPACK_LOADER_WORKER_THREADS` 环境变量以及已废弃的 [`rules[].use.parallel.maxWorkers`](/config/module-rules#rulesuseparallelmaxworkers) 选项。
+- `workerPool.maxWorkers`：设置共享 JavaScript worker pool 使用的最大 worker 线程数，必须为正整数。该配置优先于 `RSPACK_LOADER_WORKER_THREADS` 环境变量以及已废弃的 [`rules[].use.parallel.maxWorkers`](/config/module-rules#rulesuseparallelmaxworkers) 选项。未指定 worker 数量时，并行 loader 默认使用 `Math.max(os.availableParallelism() - 1, 1)` 个 worker。
 
 :::tip 提示
 共享 JavaScript worker pool 会在首次运行并行 loader 时延迟初始化，因此请在启动编译之前调用 `rspack.setGlobalOptions()`。如果在 worker pool 初始化之后再修改 `workerPool.maxWorkers`，不会影响已创建的 worker pool。
@@ -142,7 +142,7 @@ rspack.setGlobalOptions({
 
 ## compiler.run
 
-使用 `run` 方法启动所有编译工作。完成之后，执行传入的的 `callback` 函数。最终记录下来的概括信息（stats）和错误（errors），都应在这个 callback 函数中获取。
+使用 `run` 方法启动所有编译工作。完成之后，执行传入的 `callback` 函数。最终记录下来的概括信息（stats）和错误（errors），都应在这个 callback 函数中获取。
 
 ```js
 import { rspack } from '@rspack/core';
@@ -230,7 +230,7 @@ const watching = compiler.watch(
 
 ## MultiCompiler
 
-`MultiCompiler` 模块可以让 Rspack 同时执行多个配置。如果传给 Rspack 的 JavaScript API 的 `options` 参数，该参数由是由多个配置对象构成的数组，Rspack 会相应地创建多个 compiler 实例，并且在所有 compiler 执行完毕后调用 `callback` 方法。
+`MultiCompiler` 模块可以让 Rspack 同时执行多个配置。如果传给 Rspack 的 JavaScript API 的 `options` 参数，该参数是由多个配置对象构成的数组，Rspack 会相应地创建多个 compiler 实例，并且在所有 compiler 执行完毕后调用 `callback` 方法。
 
 ```js
 import { rspack } from '@rspack/core';

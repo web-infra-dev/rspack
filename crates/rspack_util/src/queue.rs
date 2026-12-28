@@ -32,6 +32,12 @@ impl<T: Hash + PartialEq + Eq + Clone> Queue<T> {
     self.q.is_empty()
   }
 
+  /// Remove all queued items in insertion order.
+  pub fn drain(&mut self) -> impl Iterator<Item = T> + '_ {
+    self.set.clear();
+    self.q.drain(..)
+  }
+
   pub fn dequeue(&mut self) -> Option<T> {
     if let Some(item) = self.q.pop_front() {
       self.set.remove(&item);

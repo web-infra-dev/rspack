@@ -87,7 +87,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     end: Pos,
     content_start: Pos,
     content_end: Pos,
-    flags: TokenFlags,
   ) -> Option<()> {
     let value = lexer.slice(content_start, content_end)?;
     let can_be_dependency = match &self.scope {
@@ -116,7 +115,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           range: Range::new(start, end),
         });
         import_data.url = Some(value);
-        import_data.url_flags = flags;
         import_data.url_range = Some(Range::new(start, end));
         import_data.magic_comments = magic_comments;
       }
@@ -138,7 +136,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     lexer: &mut Lexer<'s>,
     start: Pos,
     end: Pos,
-    flags: TokenFlags,
   ) -> Option<()> {
     let inside_url = matches!(
       self.balanced.last(),
@@ -185,7 +182,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
         let value = lexer.slice(start + 1, end - 1)?;
         import_data.url = Some(value);
-        import_data.url_flags = flags;
         import_data.magic_comments = magic_comments;
         // For url("inside_url") url_range will determined in right_parenthesis
         if !inside_url {

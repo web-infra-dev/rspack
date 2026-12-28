@@ -1,13 +1,8 @@
 use lightningcss::targets::Browsers;
 use rspack_browserslist::browserslist_to_lightningcss_targets;
-use rspack_cacheable::{
-  cacheable,
-  with::{AsOption, AsPreset},
-};
 use rspack_error::ToStringResultToRspackResultExt;
 use serde::Deserialize;
 
-#[cacheable]
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Draft {
@@ -15,14 +10,12 @@ pub struct Draft {
   pub scroll_navigation_controls: bool,
 }
 
-#[cacheable]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NonStandard {
   pub deep_selector_combinator: bool,
 }
 
-#[cacheable]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PseudoClasses {
@@ -33,12 +26,10 @@ pub struct PseudoClasses {
   pub focus_within: Option<String>,
 }
 
-#[cacheable]
 #[derive(Debug, Default)]
 pub struct Config {
   pub minify: Option<bool>,
   pub error_recovery: Option<bool>,
-  #[cacheable(with=AsOption<AsPreset>)]
   pub targets: Option<Browsers>,
   pub include: Option<u32>,
   pub exclude: Option<u32>,

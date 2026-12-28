@@ -61,7 +61,6 @@ impl DependencyCodeGeneration for ESMExportHeaderDependency {
 impl AsModuleDependency for ESMExportHeaderDependency {}
 impl AsContextDependency for ESMExportHeaderDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMExportHeaderDependencyTemplate;
 

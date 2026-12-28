@@ -2,8 +2,6 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::needless_lifetimes)]
 
-/// THIS FILE IS ORIGINALLY FROM THE MIETTE PROJECT:
-/// https://github.com/zkat/miette/blob/55bfc4201638e412dd2732d394389e22a7398822/src/handlers/graphical.rs
 use std::fmt::{self, Write};
 
 use miette::{
@@ -11,6 +9,9 @@ use miette::{
   SourceSpan, SpanContents,
 };
 use owo_colors::{OwoColorize, Style};
+/// THIS FILE IS ORIGINALLY FROM THE MIETTE PROJECT:
+/// https://github.com/zkat/miette/blob/55bfc4201638e412dd2732d394389e22a7398822/src/handlers/graphical.rs
+use rspack_sort::SortExt;
 use unicode_width::UnicodeWidthChar;
 
 /**
@@ -291,7 +292,7 @@ impl GraphicalReportHandler {
       && let Some(labels) = diagnostic.labels()
     {
       let mut labels = labels.collect::<Vec<_>>();
-      labels.sort_unstable_by_key(|l| l.inner().offset());
+      labels.sort_insertion_by_key(|l| l.inner().offset());
       if !labels.is_empty() {
         let contents = labels
           .iter()

@@ -8,7 +8,6 @@
  * https://github.com/webpack/webpack/blob/main/LICENSE
  */
 import fs from 'node:fs';
-import nodeProcess from 'node:process';
 import binding from '@rspack/binding';
 // @ts-expect-error we directly import from enhanced-resolve inner js file to improve performance
 import CachedInputFileSystem from 'enhanced-resolve/lib/CachedInputFileSystem';
@@ -35,7 +34,7 @@ export function getOutputFileSystemForBinding(
   const isWasi =
     '__napiBindingTarget' in binding &&
     binding.__napiBindingTarget === 'wasm32-wasi';
-  if (isWasi || nodeProcess.permission) {
+  if (isWasi || process.permission) {
     return ThreadsafeOutputNodeFS.__to_binding(fs);
   }
   return binding.OutputFileSystemKind.Native;

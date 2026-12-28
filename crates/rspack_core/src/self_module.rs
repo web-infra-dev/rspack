@@ -1,10 +1,10 @@
 use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::RspackHashDigest;
+use rspack_util::concat_string;
 
 use crate::{
   BoxModule, BuildContext, ChunkUkey, CodeGenerationResultBuilder, Compilation, Context,
@@ -12,7 +12,6 @@ use crate::{
   ModuleGraph, ModuleIdentifier, ModuleType, RuntimeSpec, SourceType, impl_module_state,
 };
 
-#[cacheable]
 #[derive(Debug)]
 pub struct SelfModule {
   identifier: ModuleIdentifier,
@@ -23,7 +22,7 @@ pub struct SelfModule {
 
 impl SelfModule {
   pub fn new(module_identifier: ModuleIdentifier) -> Self {
-    let identifier = format!("self {module_identifier}");
+    let identifier = concat_string!("self ", module_identifier.as_str());
     let mut build_result = ModuleBuildResultState::default();
     build_result.get_mut().build_info_mut().strict = true;
     Self {
@@ -35,7 +34,6 @@ impl SelfModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for SelfModule {
   impl_module_state!();

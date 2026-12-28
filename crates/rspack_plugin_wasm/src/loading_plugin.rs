@@ -15,6 +15,21 @@ pub fn enable_wasm_loading_plugin(wasm_loading_type: WasmLoadingType) -> BoxPlug
   }
 }
 
+fn is_enabled_for_chunk(
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  expected: &WasmLoadingType,
+) -> bool {
+  let wasm_loading = compilation
+    .build_chunk_graph_artifact
+    .chunk_by_ukey
+    .expect_get(chunk_ukey)
+    .get_entry_options(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
+    .and_then(|options| options.wasm_loading.as_ref())
+    .unwrap_or(&compilation.options.output.wasm_loading);
+  matches!(wasm_loading, WasmLoading::Enable(ty) if ty == expected)
+}
+
 #[plugin]
 #[derive(Debug, Default)]
 pub struct FetchCompileAsyncWasmPlugin;
@@ -29,8 +44,9 @@ async fn fetch_compile_async_wasm_plugin_runtime_requirements_in_tree(
   runtime_requirements_mut: &mut RuntimeGlobals,
   runtime_modules_to_add: &mut Vec<(ChunkUkey, Box<dyn RuntimeModule>)>,
 ) -> Result<Option<()>> {
-  if !runtime_requirements.contains(RuntimeGlobals::INSTANTIATE_WASM)
-    && !runtime_requirements.contains(RuntimeGlobals::COMPILE_WASM)
+  if (!runtime_requirements.contains(RuntimeGlobals::INSTANTIATE_WASM)
+    && !runtime_requirements.contains(RuntimeGlobals::COMPILE_WASM))
+    || !is_enabled_for_chunk(compilation, chunk_ukey, &WasmLoadingType::Fetch)
   {
     return Ok(None);
   }
@@ -106,8 +122,9 @@ async fn read_file_compile_async_wasm_plugin_runtime_requirements_in_tree(
   _runtime_requirements_mut: &mut RuntimeGlobals,
   runtime_modules_to_add: &mut Vec<(ChunkUkey, Box<dyn RuntimeModule>)>,
 ) -> Result<Option<()>> {
-  if !runtime_requirements.contains(RuntimeGlobals::INSTANTIATE_WASM)
-    && !runtime_requirements.contains(RuntimeGlobals::COMPILE_WASM)
+  if (!runtime_requirements.contains(RuntimeGlobals::INSTANTIATE_WASM)
+    && !runtime_requirements.contains(RuntimeGlobals::COMPILE_WASM))
+    || !is_enabled_for_chunk(compilation, chunk_ukey, &WasmLoadingType::AsyncNode)
   {
     return Ok(None);
   }
@@ -174,27 +191,10 @@ async fn universal_compile_async_wasm_plugin_runtime_requirements_in_tree(
   _runtime_requirements_mut: &mut RuntimeGlobals,
   runtime_modules_to_add: &mut Vec<(ChunkUkey, Box<dyn RuntimeModule>)>,
 ) -> Result<Option<()>> {
-  if !runtime_requirements.contains(RuntimeGlobals::INSTANTIATE_WASM)
-    && !runtime_requirements.contains(RuntimeGlobals::COMPILE_WASM)
+  if (!runtime_requirements.contains(RuntimeGlobals::INSTANTIATE_WASM)
+    && !runtime_requirements.contains(RuntimeGlobals::COMPILE_WASM))
+    || !is_enabled_for_chunk(compilation, chunk_ukey, &WasmLoadingType::Universal)
   {
-    return Ok(None);
-  }
-
-  let chunk = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .expect_get(chunk_ukey);
-  let wasm_loading = chunk
-    .get_entry_options(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
-    .and_then(|options| options.wasm_loading.clone())
-    .unwrap_or_else(|| compilation.options.output.wasm_loading.clone());
-
-  let is_enabled_for_chunk = matches!(
-    wasm_loading,
-    WasmLoading::Enable(WasmLoadingType::Universal)
-  );
-
-  if !is_enabled_for_chunk {
     return Ok(None);
   }
 

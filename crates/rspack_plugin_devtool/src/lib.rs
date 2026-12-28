@@ -11,9 +11,11 @@ use std::sync::{Arc, LazyLock};
 pub use eval_dev_tool_module_plugin::*;
 pub use eval_source_map_dev_tool_plugin::*;
 use futures::future::BoxFuture;
-use rspack_core::{Compilation, ModuleIdentifier, runtime_mode::RuntimeMode};
+use rspack_core::{
+  Compilation, ModuleIdentifier, RuntimeCodeTemplate, RuntimeGlobals, runtime_mode::RuntimeMode,
+};
 use rspack_error::Result;
-use rspack_util::identifier::make_paths_absolute;
+use rspack_util::{concat_string, identifier::make_paths_absolute};
 pub use source_map_dev_tool_module_options_plugin::*;
 pub use source_map_dev_tool_plugin::*;
 
@@ -49,6 +51,19 @@ pub(crate) fn default_source_map_fallback_module_filename_template(
   match runtime_mode {
     RuntimeMode::Webpack => &WEBPACK_SOURCE_MAP_MODULE_FILENAME_TEMPLATE_WITH_HASH,
     RuntimeMode::Rspack => &RSPACK_SOURCE_MAP_MODULE_FILENAME_TEMPLATE_WITH_HASH,
+  }
+}
+
+fn render_eval(
+  module_content: &str,
+  runtime_template: &RuntimeCodeTemplate,
+  trusted_types: bool,
+) -> String {
+  if trusted_types {
+    let create_script = runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_SCRIPT);
+    concat_string!("eval(", create_script, "(", module_content, "));")
+  } else {
+    concat_string!("eval(", module_content, ");")
   }
 }
 

@@ -1,0 +1,19 @@
+[package]
+authors     = ["Rspack Teams"]
+description = "Prefer json_stringify_str when serializing a single string"
+edition     = "2024"
+name        = "rspack_json_stringify_str"
+publish     = false
+version     = "0.1.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+clippy_utils   = { git = "https://github.com/rust-lang/rust-clippy", rev = "2dd71153b54873bce06a89b65653f346fb528d13" }
+dylint_linting = "6.4.0"
+
+[workspace]
+
+[package.metadata.rust-analyzer]
+rustc_private = true

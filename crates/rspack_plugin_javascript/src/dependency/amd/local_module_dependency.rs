@@ -53,7 +53,6 @@ impl AsModuleDependency for LocalModuleDependency {}
 
 impl AsContextDependency for LocalModuleDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct LocalModuleDependencyTemplate;
 

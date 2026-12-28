@@ -2,7 +2,6 @@
 
 use std::sync::LazyLock;
 
-use concat_string::concat_string;
 use rspack_core::{
   ChunkInitFragments, ChunkUkey, CodeGenerationDataFilename, Compilation, CompilationParams,
   CompilerCompilation, DependencyId, ImportMetaKnownProperties, JavascriptParserUrl, Module,
@@ -13,7 +12,7 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::placeholder::PlaceholderFinder;
+use rspack_util::{concat_string, placeholder::PlaceholderFinder};
 
 use crate::{
   JavascriptModulesRenderModuleContent, JsPlugin, RenderSource,
@@ -119,7 +118,7 @@ pub async fn replace_static_url_placeholders(
           .build_chunk_graph_artifact
           .chunk_graph
           .get_block_chunk_group(
-            block,
+            &block,
             &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
           )
       })
@@ -171,7 +170,7 @@ async fn compilation(
   Ok(())
 }
 #[plugin_hook(NormalModuleFactoryParser for URLPlugin)]
-async fn normal_module_factory_parser(
+fn normal_module_factory_parser(
   &self,
   _module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,
@@ -215,13 +214,17 @@ async fn render_module_content(
     .code_generation_results
     .get(&module.identifier(), Some(runtime));
   if codegen_result.data().contains::<URLStaticMode>() {
-    let output_path = get_chunk_output_path(compilation, *chunk_ukey).await?;
-    render_source.source = replace_static_url_placeholders(
-      compilation,
-      Some(runtime),
-      &output_path,
-      render_source.source.clone(),
-    )
+    // Keep the placeholder replacement future out of the per-module hook future.
+    render_source.source = Box::pin(async {
+      let output_path = get_chunk_output_path(compilation, *chunk_ukey).await?;
+      replace_static_url_placeholders(
+        compilation,
+        Some(runtime),
+        &output_path,
+        render_source.source.clone(),
+      )
+      .await
+    })
     .await?;
   }
   Ok(())

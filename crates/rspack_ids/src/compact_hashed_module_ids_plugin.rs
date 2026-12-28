@@ -6,16 +6,14 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result, error};
 use rspack_hook::{plugin, plugin_hook};
+use rspack_util::sort::SortExt;
 
 use crate::{
   compact_hashed_id::{
     CompactHashedIdAssigner, FULL_IDENTIFIER_LENGTH, MAX_REHASH_ATTEMPTS, hash_identifier,
     normalize_min_length, validate_min_length,
   },
-  id_helpers::{
-    compare_modules_by_pre_order_index_or_identifier, get_full_module_name,
-    get_used_module_ids_and_modules_with_artifact,
-  },
+  id_helpers::{PreOrderIndexOrIdKey, collect_used_module_ids_and_modules, get_full_module_name},
 };
 
 #[derive(Debug, Clone, Default)]
@@ -71,8 +69,7 @@ async fn module_ids(
     "CompactHashedModuleIdsPlugin",
   )?;
 
-  let (used_ids, modules) =
-    get_used_module_ids_and_modules_with_artifact(compilation, module_ids, None);
+  let (used_ids, modules) = collect_used_module_ids_and_modules(compilation, module_ids);
 
   let mut module_ids_map = std::mem::take(module_ids);
   let context = compilation.options.context.as_ref();
@@ -92,11 +89,13 @@ async fn module_ids(
     })
     .collect::<Vec<_>>();
 
-  modules_with_hashes.sort_unstable_by(|(a, _, _), (b, _, _)| {
-    compare_modules_by_pre_order_index_or_identifier(module_graph, &a.identifier(), &b.identifier())
+  modules_with_hashes.sort_introsort_by_cached_key(|(module, _, _)| {
+    PreOrderIndexOrIdKey::new(module_graph, &module.identifier())
   });
 
-  let mut id_assigner = CompactHashedIdAssigner::new(self.min_length, used_ids);
+  module_ids_map.reserve(modules_with_hashes.len());
+  let mut id_assigner =
+    CompactHashedIdAssigner::new(self.min_length, used_ids, modules_with_hashes.len());
   for (module, hash, name) in modules_with_hashes {
     let Some(module_id) = id_assigner.assign(&name, hash, hash_name) else {
       return Err(error!(
@@ -105,7 +104,7 @@ async fn module_ids(
       ));
     };
 
-    ChunkGraph::set_module_id(&mut module_ids_map, module.identifier(), module_id.into());
+    ChunkGraph::set_module_id(&mut module_ids_map, module.identifier(), module_id);
   }
 
   *module_ids = module_ids_map;

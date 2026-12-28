@@ -6,7 +6,6 @@ use std::{
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use rspack_cacheable::cacheable;
 use rspack_collections::Identifier;
 use rspack_error::Result;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
@@ -100,14 +99,12 @@ impl BitOrAssign for RuntimeModuleRuntimeRequirements {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Default, Clone)]
 pub struct RuntimeModuleCommon {
   pub id: Identifier,
   pub chunk: Option<ChunkUkey>,
   pub source_map_kind: SourceMapKind,
   pub custom_source: Option<String>,
-  #[cacheable(with=rspack_cacheable::with::Skip)]
   pub cached_generated_code: Arc<OnceCell<BoxSource>>,
 }
 
@@ -375,7 +372,6 @@ pub trait CustomSourceRuntimeModule {
 
 pub type BoxRuntimeModule = Box<dyn RuntimeModule>;
 
-#[cacheable]
 #[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RuntimeModuleStage {
   #[default]

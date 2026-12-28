@@ -76,8 +76,8 @@ it("should handle multiple dynamic sources correctly", () => {
 
 it("should preserve dynamic reexport semantics in the shared runtime", () => {
 	const names = "abcdefghijklmnop".split("");
-	const expectedInlineKeys = [...names.slice(0, -1), "local", "setA"].sort();
-	const expectedRuntimeKeys = [...names, "local", "setA"].sort();
+	const expectedInlineKeys = [...names.slice(0, -1), "__proto__", "local", "setA"].sort();
+	const expectedRuntimeKeys = [...names, "__proto__", "local", "setA"].sort();
 
 	expect(Object.keys(InlineDynamicReexports).sort()).toEqual(
 		expectedInlineKeys
@@ -106,6 +106,18 @@ it("should preserve dynamic reexport semantics in the shared runtime", () => {
 	expect(InlineDynamicReexports.a).toBe(101);
 	expect(RuntimeDynamicReexports.a).toBe(101);
 	InlineDynamicReexports.setA(1);
+});
+
+it("should keep __proto__ live in reexports and dynamic import namespaces", async () => {
+	const imported = await import("./shared-dynamic-runtime/source?a=1");
+	const namespaces = [InlineDynamicReexports, RuntimeDynamicReexports, imported];
+	for (const ns of namespaces) {
+		expect(Object.hasOwn(ns, "__proto__")).toBe(true);
+		expect(ns.__proto__).toBe(1);
+	}
+	RuntimeDynamicReexports.setA(42);
+	for (const ns of namespaces) expect(ns.__proto__).toBe(42);
+	RuntimeDynamicReexports.setA(1);
 });
 
 it("should handle renamed dynamic reexports", () => {

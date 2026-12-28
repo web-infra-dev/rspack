@@ -13,7 +13,7 @@ export default defineConfig({
   node: { __dirname: false },
   output: {
     chunkFilename: '[name].[contenthash:8].js',
-    sourceMapFilename: '[file].[contenthash:8].map',
+    sourceMapFilename: '[file].map',
     crossOriginLoading: 'anonymous',
   },
   optimization: { minimize: false, realContentHash: true },

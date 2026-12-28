@@ -1,6 +1,6 @@
 mod asset_files;
 
-use std::{cmp::Ordering, fmt::Debug};
+use std::fmt::Debug;
 
 use itertools::Itertools;
 use rayon::prelude::*;
@@ -17,7 +17,7 @@ use crate::{
   Compilation, EntryOptions, Filename, ModuleIdentifier, ModuleIdsArtifact, RenderManifestEntry,
   RuntimeSpec, SourceType,
   chunk_graph_chunk::{ChunkId, IndexChunkIdMap},
-  compare_chunk_group, sort_group_by_index,
+  sort_chunk_groups_by_order, sort_group_by_index,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -550,6 +550,13 @@ impl Chunk {
       })
   }
 
+  fn has_child_groups(&self, chunk_group_by_ukey: &ChunkGroupByUkey) -> bool {
+    self
+      .groups
+      .iter()
+      .any(|key| !chunk_group_by_ukey.expect_get(key).children.is_empty())
+  }
+
   pub fn has_async_chunks(&self, chunk_group_by_ukey: &ChunkGroupByUkey) -> bool {
     // The reason why we don't just return !self.get_all_async_chunks(chunk_group_by_ukey).is_empty() here is
     // get_all_async_chunks will check the whether the chunk is inside Entrypoint, which cause the chunk not return
@@ -557,6 +564,9 @@ impl Chunk {
     // is about loading the async chunks, so even the chunk is inside Entrypoint but loading it indeed need the
     // chunk loading runtime.
     // For a real case checkout the test: `rspack-test-tools/configCases/chunk-loading/depend-on-with-chunk-load`
+    if !self.has_child_groups(chunk_group_by_ukey) {
+      return false;
+    }
     let mut queue = FxIndexSet::default();
 
     let initial_chunks = self
@@ -631,6 +641,9 @@ impl Chunk {
     &self,
     chunk_group_by_ukey: &ChunkGroupByUkey,
   ) -> FxIndexSet<ChunkUkey> {
+    if !self.has_child_groups(chunk_group_by_ukey) {
+      return FxIndexSet::default();
+    }
     let mut queue = FxIndexSet::default();
     let mut chunks = FxIndexSet::default();
 
@@ -673,12 +686,14 @@ impl Chunk {
       }
     }
 
-    for chunk_group_ukey in initial_queue.clone().iter() {
+    // add_to_queue visits newly inserted groups recursively.
+    for index in 0..initial_queue.len() {
+      let chunk_group_ukey = initial_queue[index];
       add_to_queue(
         chunk_group_by_ukey,
         &mut queue,
         &mut initial_queue,
-        chunk_group_ukey,
+        &chunk_group_ukey,
       );
     }
 
@@ -771,19 +786,17 @@ impl Chunk {
     // SAFETY: module identifier is unique
     modules.sort_unstable_by_key(|m| m.as_str());
 
-    hasher.with_buffered_writer(|writer| {
-      for module_identifier in modules {
-        if let Some(hash) = compilation
-          .code_generation_results
-          .get_hash(&module_identifier, Some(&self.runtime))
-        {
-          writer.write(hash.encoded().as_bytes());
-          if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
-            writer.write(&module_id.precomputed_hash().to_le_bytes());
-          }
+    for module_identifier in modules {
+      if let Some(hash) = compilation
+        .code_generation_results
+        .get_hash(&module_identifier, Some(&self.runtime))
+      {
+        hasher.write(hash.encoded().as_bytes());
+        if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
+          hasher.write(&module_id.precomputed_hash().to_le_bytes());
         }
       }
-    });
+    }
 
     if !runtime_modules.is_empty() {
       for (runtime_module_identifier, _) in
@@ -854,13 +867,13 @@ impl Chunk {
       return None;
     }
 
-    list.sort_by(|a, b| {
-      let order = b.0.cmp(&a.0);
-      match order {
-        Ordering::Equal => compare_chunk_group(&a.1, &b.1, compilation),
-        _ => order,
-      }
-    });
+    sort_chunk_groups_by_order(
+      &mut list,
+      |&(order, group_ukey, _)| (order, group_ukey),
+      chunk_group_by_ukey,
+      &compilation.build_chunk_graph_artifact.chunk_graph,
+      compilation.get_module_graph(),
+    );
 
     let mut result: FxIndexMap<ChunkGroupUkey, FxIndexSet<ChunkUkey>> = FxIndexMap::default();
     for (_, group_ukey, child_group_ukey) in list.iter() {
@@ -923,13 +936,13 @@ impl Chunk {
       }
     }
 
-    list.sort_by(|a, b| {
-      let order = b.0.cmp(&a.0);
-      match order {
-        Ordering::Equal => compare_chunk_group(&a.1, &b.1, compilation),
-        _ => order,
-      }
-    });
+    sort_chunk_groups_by_order(
+      &mut list,
+      |&(order, child_group_ukey)| (order, child_group_ukey),
+      &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+      &compilation.build_chunk_graph_artifact.chunk_graph,
+      compilation.get_module_graph(),
+    );
 
     let mut chunk_ids = vec![];
     for (_, child_group_ukey) in list.iter() {

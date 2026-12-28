@@ -177,7 +177,7 @@ async fn render_module_content(
           .module_filename_template
           .as_ref()
           .unwrap_or(default_module_filename_template);
-        let module_filenames = match module_filename_template {
+        let mut module_filenames = match module_filename_template {
           ModuleFilenameTemplate::String(s) => modules
             .map(|source_reference| {
               ModuleFilenameHelpers::create_filename_of_string_template(
@@ -208,11 +208,7 @@ async fn render_module_content(
               .collect::<Result<Vec<_>>>()?
           }
         };
-        let module_filenames =
-          ModuleFilenameHelpers::replace_duplicates(module_filenames, |mut filename, _, n| {
-            filename.extend(std::iter::repeat_n('*', n));
-            filename
-          });
+        ModuleFilenameHelpers::deduplicate_filenames(&mut module_filenames);
         map.set_sources(module_filenames);
       }
 
@@ -251,11 +247,11 @@ async fn render_module_content(
       } else {
         module_id.to_owned()
       };
-      map.set_file(Some(map_file.clone().into()));
 
       if self.debug_ids {
         map.set_debug_id(Some(generate_debug_id(&map_file, source.as_bytes()).into()));
       }
+      map.set_file(Some(map_file.into()));
       let module_content = {
         const SOURCE_MAPPING_URL_PREFIX: &str = "\n//# sourceMappingURL=";
         const SOURCE_URL_PREFIX: &str = "\n//# sourceURL=webpack-internal:///";
@@ -279,17 +275,10 @@ async fn render_module_content(
         body.push_str(BODY_SUFFIX);
         json_stringify_str(&body)
       };
-      RawStringSource::from(format!(
-        "eval({});",
-        if compilation.options.output.trusted_types.is_some() {
-          format!(
-            "{}({})",
-            runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_SCRIPT),
-            module_content
-          )
-        } else {
-          module_content
-        }
+      RawStringSource::from(crate::render_eval(
+        &module_content,
+        runtime_template,
+        compilation.options.output.trusted_types.is_some(),
       ))
       .boxed()
     };

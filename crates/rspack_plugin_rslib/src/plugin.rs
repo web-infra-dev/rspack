@@ -168,7 +168,7 @@ impl RslibPlugin {
 }
 
 #[plugin_hook(NormalModuleFactoryParser for RslibPlugin)]
-async fn nmf_parser(
+fn nmf_parser(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,

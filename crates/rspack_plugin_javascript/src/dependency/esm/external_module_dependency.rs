@@ -45,7 +45,6 @@ impl DependencyCodeGeneration for ExternalModuleDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ExternalModuleDependencyTemplate;
 

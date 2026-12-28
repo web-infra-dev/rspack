@@ -120,7 +120,8 @@ fn is_module_unchanged(compilation: &Compilation, chunk: &Chunk, module: ModuleI
 
 fn chunk_siblings(compilation: &Compilation) -> ChunkIdMap<ChunkIdSet> {
   let graph = &compilation.build_chunk_graph_artifact;
-  let mut result = ChunkIdMap::default();
+  let mut result =
+    ChunkIdMap::with_capacity_and_hasher(graph.chunk_by_ukey.len(), Default::default());
   for chunk in graph.chunk_by_ukey.values() {
     if chunk.kind() == ChunkKind::HotUpdate {
       continue;
@@ -173,7 +174,7 @@ async fn compilation(
 // css-related entries, and before the chunk-hash salt is applied to them, so
 // the digests change exactly when the chunk's css content does.
 #[plugin_hook(CompilationContentHash for HotModuleReplacementPlugin, stage = 100)]
-async fn content_hash(
+fn content_hash(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
@@ -251,21 +252,15 @@ async fn generate_hot_update(
   );
   let mut current_css_hashes = plugin.previous_css_hashes.borrow().clone();
   current_css_hashes.extend(collected);
-  let live_chunk_ids: ChunkIdSet = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .values()
-    .filter(|chunk| chunk.kind() != ChunkKind::HotUpdate)
-    .filter_map(|chunk| chunk.id().cloned())
-    .collect();
-  current_css_hashes
-    .retain(|chunk_id, css_hashes| !css_hashes.is_empty() && live_chunk_ids.contains(chunk_id));
+  let current_siblings = Arc::new(chunk_siblings(compilation));
+  current_css_hashes.retain(|chunk_id, css_hashes| {
+    !css_hashes.is_empty() && current_siblings.contains_key(chunk_id)
+  });
   let old_chunk_css_hashes = std::mem::replace(
     &mut *plugin.previous_css_hashes.borrow_mut(),
     current_css_hashes.clone(),
   );
 
-  let current_siblings = Arc::new(chunk_siblings(compilation));
   let old_siblings = {
     let recorded_hash = compilation
       .records
@@ -560,7 +555,8 @@ async fn generate_hot_update(
       }
     }
   }
-  let mut old_module_chunk_counts = HashMap::<ModuleId, usize>::default();
+  let mut old_module_chunk_counts =
+    ModuleIdMap::<usize>::with_capacity_and_hasher(old_all_modules.len(), Default::default());
   for (_, modules) in old_chunks.values() {
     for module_id in modules {
       *old_module_chunk_counts
@@ -1063,13 +1059,13 @@ To fix this, make sure to include [runtime] in the output.hotUpdateMainFilename 
 }
 
 #[plugin_hook(NormalModuleLoader for HotModuleReplacementPlugin)]
-async fn normal_module_loader(&self, context: &mut LoaderContext<RunnerContext>) -> Result<()> {
+fn normal_module_loader(&self, context: &mut LoaderContext<RunnerContext>) -> Result<()> {
   context.hot = true;
   Ok(())
 }
 
 #[plugin_hook(NormalModuleFactoryParser for HotModuleReplacementPlugin)]
-async fn normal_module_factory_parser(
+fn normal_module_factory_parser(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,
@@ -1126,7 +1122,7 @@ fn is_versioned(compilation: &Compilation, chunk: &Chunk) -> bool {
 }
 
 #[plugin_hook(CompilationAdditionalChunkRuntimeRequirements for HotModuleReplacementPlugin)]
-async fn additional_chunk_runtime_requirements(
+fn additional_chunk_runtime_requirements(
   &self,
   compilation: &Compilation,
   chunk_ukey: &ChunkUkey,

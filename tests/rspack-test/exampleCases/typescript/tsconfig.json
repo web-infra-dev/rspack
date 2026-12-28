@@ -1,5 +1,6 @@
 {
   "compilerOptions": {
-    "rootDir": "./"
+    "rootDir": "./",
+    "types": ["node"]
   }
 }

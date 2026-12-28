@@ -27,6 +27,7 @@ use rspack_plugin_javascript::{
   dependency::{
     CommonJsExportRequireDependencyTemplate, CommonJsFullRequireDependencyTemplate,
     CommonJsRequireDependencyTemplate, ImportDependencyTemplate, RequireHeaderDependencyTemplate,
+    is_static_url_target,
   },
   parser_and_generator::JavaScriptParserAndGenerator,
 };
@@ -116,7 +117,7 @@ impl EsmLibraryPlugin {
     let mut modules_map = IdentifierIndexMap::default();
     let modules = module_graph.modules();
     let mut modules = modules.collect::<Vec<_>>();
-    modules.sort_by_key(|(m1, _)| *m1);
+    modules.sort_unstable_by_key(|(m1, _)| *m1);
     let logger = compilation.get_logger("rspack.EsmLibraryPlugin");
 
     for (idx, (module_identifier, module)) in modules.into_iter().enumerate() {
@@ -128,7 +129,8 @@ impl EsmLibraryPlugin {
         &compilation.build_chunk_graph_artifact.chunk_graph,
       ) {
         logger.debug(format!(
-          "module {module_identifier} has bailout reason: {reason}",
+          "module {module_identifier} has bailout reason: {}",
+          reason.detail(*module_identifier, compilation),
         ));
         should_scope_hoisting = false;
       }
@@ -142,16 +144,18 @@ impl EsmLibraryPlugin {
         .map(|conn| module_graph.dependency_by_id(&conn.dependency_id))
         .any(|dep| {
           !is_esm_dep_like(dep)
-            && !matches!(
-              (dep.dependency_type(), dep.url_mode()),
-              (
-                DependencyType::Entry | DependencyType::DynamicImport | DependencyType::NewWorker,
-                _
-              ) | (
-                DependencyType::NewUrl,
-                Some(JavascriptParserUrl::NewUrlRelative)
-              )
-            )
+            && !match dep.dependency_type() {
+              DependencyType::Entry | DependencyType::DynamicImport | DependencyType::NewWorker => {
+                true
+              }
+              // A static `new URL()` reads only the emitted file name. Any other
+              // `new-url-relative` target is read from the module registry.
+              DependencyType::NewUrl => {
+                matches!(dep.url_mode(), Some(JavascriptParserUrl::NewUrlRelative))
+                  && is_static_url_target(module.as_ref())
+              }
+              _ => false,
+            }
         })
       {
         logger.debug(format!(
@@ -187,21 +191,13 @@ impl EsmLibraryPlugin {
 
         let relevant_exports = exports_info.get_relevant_exports(None);
         let unknown_exports = relevant_exports
-          .iter()
           .filter(|export_info| {
             export_info.is_reexport()
               && !matches!(
-                get_target(
-                  export_info,
-                  module_graph,
-                  exports_info_artifact,
-                  &|_| true,
-                  &mut Default::default()
-                ),
+                get_target(export_info, module_graph, exports_info_artifact, &|_| true),
                 Some(GetTargetResult::Target(_))
               )
           })
-          .copied()
           .collect::<Vec<_>>();
 
         if !unknown_exports.is_empty() {
@@ -448,7 +444,7 @@ async fn after_code_generation(
 #[plugin_hook(CompilationAdditionalModuleRuntimeRequirements for EsmLibraryPlugin)]
 async fn additional_module_runtime_requirements(
   &self,
-  _compilation: &Compilation,
+  compilation: &Compilation,
   module_identifier: &ModuleIdentifier,
   runtime_requirements: &mut RuntimeGlobals,
 ) -> Result<()> {
@@ -459,7 +455,10 @@ async fn additional_module_runtime_requirements(
 
   runtime_requirements.extend(*info.get_runtime_requirements());
 
-  if info.get_interop_default_access_used() {
+  if info.get_interop_default_access_used()
+    && !matches!(info, ModuleInfo::Concatenated(info)
+      if EsmLibraryPlugin::selected_external(info, compilation.get_module_graph()).is_some())
+  {
     runtime_requirements.insert(RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
   }
 
@@ -471,7 +470,7 @@ async fn additional_module_runtime_requirements(
 }
 
 #[plugin_hook(CompilationAdditionalChunkRuntimeRequirements for EsmLibraryPlugin)]
-async fn additional_chunk_runtime_requirements(
+fn additional_chunk_runtime_requirements(
   &self,
   _compilation: &Compilation,
   chunk_ukey: &ChunkUkey,
@@ -485,6 +484,13 @@ async fn additional_chunk_runtime_requirements(
       .any(|interop| interop.default_access.is_some())
   {
     runtime_requirements.insert(RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
+  }
+
+  if let Some(link) = self.links.borrow().get(chunk_ukey) {
+    let mut interops = link.required.values();
+    if interops.any(|i| i.namespace_object.is_some() || i.namespace_object2.is_some()) {
+      runtime_requirements.insert(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+    }
   }
 
   // Add REQUIRE_SCOPE only when runtime_requirements actually contain globals
@@ -718,7 +724,7 @@ async fn optimize_runtime_chunk_hook(&self, compilation: &mut Compilation) -> Re
 }
 
 #[plugin_hook(NormalModuleFactoryParser for EsmLibraryPlugin)]
-async fn parse(
+fn parse(
   &self,
   module_type: &ModuleType,
   parser: &mut Box<dyn ParserAndGenerator>,
@@ -733,7 +739,7 @@ async fn parse(
 }
 
 #[plugin_hook(NormalModuleFactoryAfterFactorize for EsmLibraryPlugin)]
-async fn after_factorize(
+fn after_factorize(
   &self,
   data: &mut ModuleFactoryCreateData,
   module: &mut BoxModule,

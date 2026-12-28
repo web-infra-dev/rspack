@@ -1,0 +1,5 @@
+@import "./shared.css";
+
+.layer-print {
+	color: purple !important;
+}

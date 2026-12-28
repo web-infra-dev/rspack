@@ -108,9 +108,11 @@ Starting with NestJS 12, the Nest CLI uses Rspack as the default bundler for mon
 <Tag color="geekblue">Web framework</Tag>
 <Tag color="purple">React</Tag>
 
-[Next.js](https://nextjs.org/) is a React framework for building full-stack web applications. You use React Components to build user interfaces, and Next.js for additional features and optimizations.
+[Next.js](https://nextjs.org/) is a React framework for building full-stack web applications.
 
-Rspack team and Next.js team have partnered to provide the `next-rspack` plugin. This plugin allows you to use Rspack as the bundler for Next.js, see [Next.js guide](/guide/integrations/next) for details.
+The Rspack team partnered with the Next.js team to introduce [`next-rspack`](https://www.npmjs.com/package/next-rspack), an experimental plugin that allows you to use Rspack as the bundler for Next.js 15.3 through 16.x.
+
+`next-rspack` relies on webpack support in Next.js. Since [Next.js 17 will remove webpack support](https://nextjs.org/blog/deprecating-webpack-support-as-nextjs-moves-to-turbopack), the plugin will no longer work with Next.js 17 or later.
 
 ### Nitro
 

@@ -1,10 +1,12 @@
 use std::{fmt::Debug, sync::Arc};
 
 use rspack_error::{Diagnostic, Result};
+use rspack_fs::ReadableFileSystem;
 use rspack_paths::{InternedPath, InternedPathSet};
 
 use crate::{
-  BoxModule, BuildContext, Context, DependencyRef, ModuleIdentifier, ModuleLayer, Resolve,
+  BoxModule, BuildContext, CompilationId, CompilerId, CompilerOptions, Context, DependencyRef,
+  ModuleIdentifier, ModuleLayer, Resolve, ResolverFactory, SharedPluginDriver,
 };
 
 #[derive(Debug)]
@@ -14,7 +16,7 @@ pub struct ModuleFactoryCreateData {
   pub request: String,
   pub context: Context,
   pub dependencies: Vec<DependencyRef>,
-  pub issuer: Option<Box<str>>,
+  pub issuer: Option<Arc<str>>,
   pub issuer_identifier: Option<ModuleIdentifier>,
   pub issuer_layer: Option<ModuleLayer>,
 
@@ -31,7 +33,7 @@ impl ModuleFactoryCreateData {
     resolve_options: Option<Arc<Resolve>>,
     original_module_context: Option<&Context>,
     dependencies: Vec<DependencyRef>,
-    issuer: Option<Box<str>>,
+    issuer: Option<Arc<str>>,
     issuer_identifier: Option<ModuleIdentifier>,
     issuer_layer: Option<ModuleLayer>,
   ) -> Self {
@@ -73,6 +75,30 @@ impl ModuleFactoryCreateData {
       missing_dependencies: Default::default(),
       diagnostics: Default::default(),
     }
+  }
+
+  pub fn compiler_id(&self) -> CompilerId {
+    self.build_context.compiler_id()
+  }
+
+  pub fn compilation_id(&self) -> CompilationId {
+    self.build_context.compilation_id()
+  }
+
+  pub fn compiler_options(&self) -> &Arc<CompilerOptions> {
+    self.build_context.compiler_options()
+  }
+
+  pub fn resolver_factory(&self) -> &Arc<ResolverFactory> {
+    self.build_context.resolver_factory()
+  }
+
+  pub fn plugin_driver(&self) -> &SharedPluginDriver {
+    self.build_context.plugin_driver()
+  }
+
+  pub fn fs(&self) -> &Arc<dyn ReadableFileSystem> {
+    self.build_context.fs()
   }
 
   pub fn add_file_dependencies<F: Into<InternedPath>>(

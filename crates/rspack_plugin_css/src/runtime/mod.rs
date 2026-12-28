@@ -11,7 +11,7 @@ use rspack_plugin_runtime::{
   define_runtime_module_templates, get_chunk_runtime_requirements, is_enabled_for_chunk,
   render_chunk_loading_hmr_state_expression, stringify_chunks,
 };
-use rspack_util::json_stringify;
+use rspack_util::json_stringify_str;
 
 define_runtime_module_templates! {
   entry: "./css_loading_entry.ejs",
@@ -321,9 +321,9 @@ impl RuntimeModule for CssLoadingRuntimeModule {
       });
       let data_rspack_prefix = with_inject_style.then(|| {
         if unique_name.is_empty() {
-          json_stringify("rspack:")
+          json_stringify_str("rspack:")
         } else {
-          json_stringify(&format!("{unique_name}:"))
+          json_stringify_str(&format!("{unique_name}:"))
         }
       });
       let script_nonce = (with_inject_style

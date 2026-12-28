@@ -74,7 +74,6 @@ impl DependencyCodeGeneration for AMDRequireItemDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct AMDRequireItemDependencyTemplate;
 

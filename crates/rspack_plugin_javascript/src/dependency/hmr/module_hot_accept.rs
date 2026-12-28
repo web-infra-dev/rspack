@@ -73,7 +73,6 @@ impl DependencyCodeGeneration for ModuleHotAcceptDependency {
 
 impl AsContextDependency for ModuleHotAcceptDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ModuleHotAcceptDependencyTemplate;
 

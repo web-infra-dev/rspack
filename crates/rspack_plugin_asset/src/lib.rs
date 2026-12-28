@@ -1,19 +1,17 @@
-use std::borrow::Cow;
-
 use asset_exports_dependency::AssetExportsDependency;
-use concat_string::concat_string;
 use rayon::prelude::*;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AssetBuildInfo, AssetGeneratorDataUrl, AssetGeneratorDataUrlFnCtx, AssetGeneratorImportMode,
-  AssetInfo, AssetParserDataUrl, BoxDependency, BuildMetaDefaultObject, BuildMetaExportsType,
-  ChunkGraph, ChunkUkey, CodeGenerationDataAssetInfo, CodeGenerationDataFilename,
-  CodeGenerationDataPreservedAssetImport, CodeGenerationDataUrl,
+  AssetInfo, AssetParserDataUrl, BoxDependency, BoxModule, BuildMetaDefaultObject,
+  BuildMetaExportsType, ChunkGraph, ChunkUkey, CodeGenerationDataAssetInfo,
+  CodeGenerationDataFilename, CodeGenerationDataPreservedAssetImport, CodeGenerationDataUrl,
   CodeGenerationPublicPathAutoReplace, Compilation, CompilationRenderManifest, CompilerOptions,
-  DependencyType, Filename, GenerateContext, GeneratorOptions, JavascriptParserUrl,
-  ManifestAssetType, Module, ModuleArgument, ModuleGraph, NAMESPACE_OBJECT_EXPORT, NormalModule,
-  ParseContext, ParserAndGenerator, ParserOptions, PathData, Plugin, PublicPath,
-  RenderManifestEntry, ResourceData, RuntimeGlobals, RuntimeSpec, SourceType,
+  ConcatenationBailout, DependencyType, Filename, GenerateContext, GeneratorOptions,
+  JavascriptParserUrl, ManifestAssetType, Module, ModuleArgument, ModuleExt,
+  ModuleFactoryCreateData, ModuleGraph, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule,
+  NormalModuleCreateData, NormalModuleFactoryCreateModuleClass, ParseContext, ParserAndGenerator,
+  ParserOptions, PathData, Plugin, PublicPath, RenderManifestEntry, ResourceData, RuntimeGlobals,
+  RuntimeSpec, SourceType,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, error};
@@ -21,7 +19,7 @@ use rspack_hash::{HashDigest, HashFunction, RspackHash, RspackHashDigest, Rspack
 use rspack_hook::{plugin, plugin_hook};
 use rspack_paths::Utf8PathBuf as PathBuf;
 use rspack_util::{
-  base64, fx_hash::FxHashSet, identifier::make_paths_relative, json_stringify_str,
+  base64, concat_string, fx_hash::FxHashSet, identifier::make_paths_relative, json_stringify_str,
 };
 
 mod asset_exports_dependency;
@@ -61,7 +59,6 @@ fn asset_import_binding(module: &dyn Module, compilation: &Compilation) -> Strin
   let digest = digest.encoded();
   format!("__rspack_asset_{digest}")
 }
-#[cacheable]
 #[derive(Debug, Clone)]
 enum DataUrlOptions {
   Inline(bool),
@@ -70,7 +67,6 @@ enum DataUrlOptions {
   Auto(Option<AssetParserDataUrl>),
 }
 
-#[cacheable]
 #[derive(Debug, Clone)]
 pub struct AssetParserAndGenerator {
   emit: bool,
@@ -328,7 +324,6 @@ impl AssetParserAndGenerator {
 // Webpack's default parser.dataUrlCondition.maxSize
 const DEFAULT_MAX_SIZE: f64 = 8096.0;
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for AssetParserAndGenerator {
   fn source_types(&self, module: &dyn Module, module_graph: &ModuleGraph) -> &[SourceType] {
@@ -530,23 +525,24 @@ impl ParserAndGenerator for AssetParserAndGenerator {
 
     match generate_context.requested_source_type {
       SourceType::JavaScript | SourceType::AssetUrl => {
+        let is_asset_url = generate_context.requested_source_type == SourceType::AssetUrl;
         let mut preserved_import_request = None;
         let exported_content = if parsed_asset_config.is_bytes() {
-          let mut encoded_source = base64::encode_to_string(source.buffer());
-          if generate_context.requested_source_type == SourceType::AssetUrl {
-            encoded_source = format!("data:application/octet-stream;base64,{encoded_source}");
+          let encoded_source = base64::encode_to_string(source.buffer());
+          if is_asset_url {
+            let url = concat_string!("data:application/octet-stream;base64,", encoded_source);
             generate_context
               .data
-              .insert(CodeGenerationDataUrl::new(encoded_source.clone()));
-            json_stringify_str(&encoded_source)
+              .insert(CodeGenerationDataUrl::new(url));
+            None
           } else {
-            format!(
+            Some(format!(
               "{}({})",
               generate_context
                 .runtime_template
                 .render_runtime_globals(&RuntimeGlobals::TO_BINARY),
               json_stringify_str(&encoded_source)
-            )
+            ))
           }
         } else if parsed_asset_config.is_inline() {
           let resource_data: &ResourceData = normal_module.resource_resolved_data();
@@ -562,21 +558,17 @@ impl ParserAndGenerator for AssetParserAndGenerator {
             let mimetype = self.get_mimetype(resource_data, data_url)?;
             let encoding = self.get_encoding(resource_data, data_url);
             let encoded_content = self.get_encoded_content(resource_data, &encoding, source)?;
-            encoded_source = format!(
-              r#"data:{mimetype}{},{encoded_content}"#,
-              if encoding.is_empty() {
-                String::new()
-              } else {
-                format!(";{encoding}")
-              }
-            );
+            let separator = if encoding.is_empty() { "" } else { ";" };
+            encoded_source =
+              concat_string!("data:", mimetype, separator, encoding, ",", encoded_content);
           }
 
+          let exported_content = (!is_asset_url).then(|| json_stringify_str(&encoded_source));
           generate_context
             .data
-            .insert(CodeGenerationDataUrl::new(encoded_source.clone()));
+            .insert(CodeGenerationDataUrl::new(encoded_source));
 
-          json_stringify_str(&encoded_source)
+          exported_content
         } else if parsed_asset_config.is_resource() {
           let contenthash = self.hash_for_source(source, &compilation.options);
           let contenthash = contenthash.rendered(compilation.options.output.hash_digest_length);
@@ -593,7 +585,6 @@ impl ParserAndGenerator for AssetParserAndGenerator {
             )
             .await?;
 
-          let is_asset_url = generate_context.requested_source_type == SourceType::AssetUrl;
           let asset_public_path = module_generator_options.and_then(|x| x.asset_public_path());
           let template_public_path = if (is_asset_url || !self.import_mode.is_preserve())
             && let Some(PublicPath::Filename(template)) = asset_public_path
@@ -614,27 +605,34 @@ impl ParserAndGenerator for AssetParserAndGenerator {
           };
 
           let asset_path = if is_asset_url {
-            String::new()
+            None
           } else if self.import_mode.is_preserve() {
             generate_context
               .data
               .insert(CodeGenerationPublicPathAutoReplace(true));
             let request = concat_string!(AUTO_PUBLIC_PATH_PLACEHOLDER, original_filename);
             preserved_import_request = Some(request.clone());
-            json_stringify_str(&request)
+            Some(json_stringify_str(&request))
           } else if let Some(public_path) = template_public_path {
-            json_stringify_str(&concat_string!(public_path, original_filename))
+            Some(json_stringify_str(&concat_string!(
+              public_path,
+              original_filename
+            )))
           } else if let Some(public_path @ PublicPath::Auto) = asset_public_path {
             let public_path = public_path.render(compilation, &filename).await;
-            json_stringify_str(&concat_string!(public_path, original_filename))
+            Some(json_stringify_str(&concat_string!(
+              public_path,
+              original_filename
+            )))
           } else {
-            format!(
-              r#"{} + "{}""#,
+            Some(concat_string!(
               generate_context
                 .runtime_template
                 .render_runtime_globals(&RuntimeGlobals::PUBLIC_PATH),
-              original_filename
-            )
+              " + \"",
+              original_filename,
+              "\""
+            ))
           };
 
           asset_info.set_source_filename(source_file_name);
@@ -665,14 +663,14 @@ impl ParserAndGenerator for AssetParserAndGenerator {
 
           asset_path
         } else if parsed_asset_config.is_source() {
-          format!(r"{:?}", source.source().into_string_lossy())
+          (!is_asset_url).then(|| format!(r"{:?}", source.source().into_string_lossy()))
         } else {
           unreachable!()
         };
 
-        if generate_context.requested_source_type == SourceType::AssetUrl {
+        let Some(exported_content) = exported_content else {
           return Ok(RawStringSource::from_static("").boxed());
-        }
+        };
 
         if self.import_mode.is_preserve() && parsed_asset_config.is_resource() {
           let is_module = compilation.options.output.module;
@@ -734,8 +732,13 @@ impl ParserAndGenerator for AssetParserAndGenerator {
           let supports_const = compilation.options.output.environment.supports_const();
           let declaration_kind = if supports_const { "const" } else { "var" };
           Ok(
-            RawStringSource::from(format!(
-              r#"{declaration_kind} {NAMESPACE_OBJECT_EXPORT} = {exported_content};"#
+            RawStringSource::from(concat_string!(
+              declaration_kind,
+              " ",
+              NAMESPACE_OBJECT_EXPORT,
+              " = ",
+              exported_content,
+              ";"
             ))
             .boxed(),
           )
@@ -804,7 +807,7 @@ impl ParserAndGenerator for AssetParserAndGenerator {
     _module: &dyn rspack_core::Module,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     None
   }
 
@@ -930,6 +933,28 @@ async fn render_manifest(
   Ok(())
 }
 
+#[plugin_hook(NormalModuleFactoryCreateModuleClass for AssetPlugin)]
+fn create_module_class(
+  &self,
+  create_data: &mut Option<NormalModuleCreateData>,
+  _resolve_data: &ModuleFactoryCreateData,
+) -> Result<Option<BoxModule>> {
+  let Some(data) = create_data.take_if(|data| {
+    matches!(
+      data.module_type,
+      ModuleType::Asset
+        | ModuleType::AssetInline
+        | ModuleType::AssetResource
+        | ModuleType::AssetSource
+        | ModuleType::AssetBytes
+    )
+  }) else {
+    return Ok(None);
+  };
+  let id = NormalModule::create_identifier(&data, &[]);
+  Ok(Some(NormalModule::new(id, data).boxed()))
+}
+
 impl Plugin for AssetPlugin {
   fn name(&self) -> &'static str {
     "asset"
@@ -937,12 +962,16 @@ impl Plugin for AssetPlugin {
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx
+      .normal_module_factory_hooks
+      .create_module_class
+      .tap(create_module_class::new(self));
+    ctx
       .compilation_hooks
       .render_manifest
       .tap(render_manifest::new(self));
 
     ctx.register_parser_and_generator_builder(
-      rspack_core::ModuleType::Asset,
+      ModuleType::Asset,
       Box::new(move |parser_options, generator_options| {
         let data_url_condition = parser_options
           .and_then(ParserOptions::get_asset)
@@ -961,12 +990,12 @@ impl Plugin for AssetPlugin {
     );
 
     ctx.register_parser_and_generator_builder(
-      rspack_core::ModuleType::AssetInline,
+      ModuleType::AssetInline,
       Box::new(|_, _| Box::new(AssetParserAndGenerator::with_inline())),
     );
 
     ctx.register_parser_and_generator_builder(
-      rspack_core::ModuleType::AssetResource,
+      ModuleType::AssetResource,
       Box::new(move |_, generator_options| {
         let options = generator_options.and_then(GeneratorOptions::get_asset_resource);
         let import_mode = generator_options.and_then(GeneratorOptions::asset_import_mode);
@@ -978,12 +1007,12 @@ impl Plugin for AssetPlugin {
     );
 
     ctx.register_parser_and_generator_builder(
-      rspack_core::ModuleType::AssetSource,
+      ModuleType::AssetSource,
       Box::new(move |_, _| Box::new(AssetParserAndGenerator::with_source())),
     );
 
     ctx.register_parser_and_generator_builder(
-      rspack_core::ModuleType::AssetBytes,
+      ModuleType::AssetBytes,
       Box::new(move |_, _| Box::new(AssetParserAndGenerator::with_bytes())),
     );
 

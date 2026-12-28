@@ -73,7 +73,6 @@ impl DependencyCodeGeneration for IsIncludeDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct IsIncludedDependencyTemplate;
 

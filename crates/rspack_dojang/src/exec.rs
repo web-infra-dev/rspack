@@ -1,9 +1,13 @@
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+  collections::{BTreeMap, hash_map::Entry},
+  sync::Mutex,
+};
 
 use html_escape::encode_safe;
 use rustc_hash::FxHashMap as HashMap;
+use serde_json::Value;
 #[cfg(test)]
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{context::*, eval::*, expr::*};
 
@@ -25,14 +29,12 @@ pub struct Executer {
 }
 
 impl Executer {
-  pub fn new(mut parser: Parser) -> Result<Self, String> {
-    let mut insts = Vec::new();
+  pub fn new(parser: Parser) -> Result<Self, String> {
+    let mut insts = Vec::with_capacity(parser.parse_tree.len());
 
-    while let Some(expr) = parser.parse_tree.pop() {
+    for expr in parser.parse_tree {
       insts.push(convert_expr_to_eval(expr)?)
     }
-
-    insts.reverse();
 
     let (jump_table, break_table) = Executer::compute_jump_table(&insts)?;
     Ok(Executer {
@@ -196,11 +198,8 @@ impl Executer {
     template: &str,
     includes: &mut Mutex<HashMap<String, String>>,
   ) -> Result<String, String> {
-    let mut rendered = String::new();
-    let mut for_index_counter = HashMap::default();
-
-    // Contains the range value of the for-loop.
-    let mut for_range_container = HashMap::default();
+    let mut rendered = String::with_capacity(template.len());
+    let mut for_loops = HashMap::default();
 
     let mut inst_index = 0;
     while inst_index < self.insts.len() {
@@ -235,36 +234,19 @@ impl Executer {
           }
         }
         Action::For(eval) => {
-          let iter_index = match for_index_counter.get(&inst_index) {
-            Some(index) => *index,
-            None => 0usize,
-          };
-
-          // The for loop is first encountered. Compute the "range" part.
-          if iter_index == 0 {
-            for_range_container.insert(
-              inst_index,
-              eval.run_for_range(context, templates, functions, includes)?,
-            );
-          }
-
-          for_index_counter.insert(inst_index, iter_index + 1);
-
-          let range = &for_range_container[&inst_index];
-          if !eval.run_for_loop(context, range, iter_index)? {
-            if let Some(next) = self.jump_table.get(&inst_index) {
-              // Reset the index counter.
-              for_index_counter.insert(inst_index, 0);
-
-              inst_index = *next;
-
-              continue;
-            } else {
-              return Err(format!(
-                "Jump of the if statement is not set: {:?} index : {}",
-                self.insts, inst_index
-              ));
+          let state = match for_loops.entry(inst_index) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+              entry.insert(eval.run_for_range(context, templates, functions, includes)?)
             }
+          };
+          if !state.advance(context)? {
+            for_loops.remove(&inst_index);
+            inst_index = *self
+              .jump_table
+              .get(&inst_index)
+              .ok_or_else(|| format!("Missing jump for loop at {inst_index}"))?;
+            continue;
           }
         }
         Action::End() => {
@@ -275,8 +257,7 @@ impl Executer {
         }
         Action::Do(eval) => match eval.get_keyword() {
           Some(Keyword::Break) => {
-            // Reset the iter counter of the loop that we escape.
-            for_index_counter.insert(self.break_table[&inst_index], 0);
+            for_loops.remove(&self.break_table[&inst_index]);
 
             inst_index = self.jump_table[&inst_index];
             continue;
@@ -286,7 +267,9 @@ impl Executer {
             continue;
           }
           _ => {
-            Executer::run_eval(context, templates, functions, eval, includes)?;
+            if !eval.is_empty() {
+              eval.run(context, templates, functions, includes)?;
+            }
           }
         },
         Action::Else() => {}
@@ -310,7 +293,10 @@ impl Executer {
       return Ok(String::new());
     }
 
-    Ok(eval.run(context, templates, functions, includes)?.to_str())
+    match eval.run(context, templates, functions, includes)? {
+      Operand::Value(Value::String(s)) => Ok(s),
+      value => Ok(value.to_str()),
+    }
   }
 }
 

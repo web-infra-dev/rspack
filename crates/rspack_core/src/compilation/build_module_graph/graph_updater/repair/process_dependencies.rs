@@ -1,10 +1,12 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
+use rspack_util::concat_string;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{TaskContext, factorize::FactorizeTask};
 use crate::{
   ContextDependency, DependencyId, Module, ModuleIdentifier, NormalModule,
+  module_declared_side_effect_free,
   utils::task_loop::{Task, TaskResult, TaskType},
 };
 
@@ -22,25 +24,35 @@ impl Task<TaskContext> for ProcessDependenciesTask {
   }
 
   async fn main_run(self: Box<Self>, context: &mut TaskContext) -> TaskResult<TaskContext> {
+    self.run(context)
+  }
+}
+
+impl ProcessDependenciesTask {
+  pub(super) fn run(self, context: &mut TaskContext) -> TaskResult<TaskContext> {
     let Self {
       original_module_identifier,
       dependencies,
       from_unlazy,
-    } = *self;
-    let mut sorted_dependencies = HashMap::default();
+    } = self;
+    let mut dependencies_by_resource = HashMap::default();
 
-    // First mark all dependencies as added
-    for dependency_id in &dependencies {
-      context
-        .artifact
-        .affected_dependencies
-        .mark_as_add(dependency_id);
+    if context.track_dependency_mutations {
+      for dependency_id in &dependencies {
+        context
+          .artifact
+          .affected_dependencies
+          .mark_as_add(dependency_id);
+      }
     }
 
     let module_graph = &context.artifact.module_graph;
+    let module = module_graph.module_by_identifier(&original_module_identifier);
+    let side_effect_free =
+      module.is_some_and(|module| module_declared_side_effect_free(module.as_ref()) == Some(true));
 
     for dependency_id in dependencies {
-      let dependency = module_graph.dependency_by_id(&dependency_id);
+      let dependency = module_graph.dependency_ref_by_id(&dependency_id);
       // FIXME: now only module/context dependency can put into resolve queue.
       // FIXME: should align webpack
       let resource_identifier = if let Some(module_dependency) = dependency.as_module_dependency() {
@@ -49,9 +61,9 @@ impl Task<TaskContext> for ProcessDependenciesTask {
         let id = if let Some(resource_identifier) = module_dependency.resource_identifier() {
           Cow::Borrowed(resource_identifier)
         } else {
-          Cow::Owned(format!(
-            "{}|{}",
-            module_dependency.dependency_type(),
+          Cow::Owned(concat_string!(
+            module_dependency.dependency_type().as_str(),
+            "|",
             module_dependency.request()
           ))
         };
@@ -63,32 +75,33 @@ impl Task<TaskContext> for ProcessDependenciesTask {
       };
 
       if let Some(resource_identifier) = resource_identifier {
-        let dependency = module_graph.dependency_ref_by_id(&dependency_id).clone();
-        sorted_dependencies
-          .entry(resource_identifier)
+        // Lazy re-exports get their own batch, so batches don't depend on build order
+        let lazyable_reexport = side_effect_free && dependency.lazy_role().is_some();
+        dependencies_by_resource
+          .entry((resource_identifier, lazyable_reexport))
           .or_insert(vec![])
-          .push(dependency);
+          .push(dependency.clone());
       }
     }
 
-    if sorted_dependencies.is_empty() {
+    if dependencies_by_resource.is_empty() {
       return Ok(Vec::new());
     }
 
-    let module = module_graph
-      .module_by_identifier(&original_module_identifier)
-      .expect("Module expected");
+    let module = module.expect("Module expected");
 
-    let resolve_options =
-      module.get_resolve_options(&context.build_context.compiler_options.module);
-    let mut res: Vec<Box<dyn Task<TaskContext>>> = vec![];
-    for dependencies in sorted_dependencies.into_values() {
-      let original_module_source = module
-        .downcast_ref::<NormalModule>()
-        .and_then(|m| m.build_result().source.clone());
+    let normal_module = module.downcast_ref::<NormalModule>();
+    let original_module_context = module.get_context();
+    let issuer_layer = module.get_layer();
+    let original_module_source = normal_module.and_then(|m| m.build_result().source.as_ref());
+    let resolve_options = module.get_resolve_options(&context.compiler_options().module);
+    let mut tasks: Vec<Box<dyn Task<TaskContext>>> =
+      Vec::with_capacity(dependencies_by_resource.len());
+    let mut issuer = normal_module.map(|m| Arc::<str>::from(m.name_for_condition_str()));
+    let mut groups = dependencies_by_resource.into_values();
+    while let Some(dependencies) = groups.next() {
       let dependency = &dependencies[0];
       let dependency_type = dependency.dependency_type();
-      // TODO move module_factory calculate to dependency factories
       let module_factory = context
         .dependency_factories
         .get(dependency_type)
@@ -100,21 +113,24 @@ impl Task<TaskContext> for ProcessDependenciesTask {
           )
         })
         .clone();
-      res.push(Box::new(FactorizeTask {
+      tasks.push(Box::new(FactorizeTask {
+        module_build_registry: context.module_build_registry.clone(),
         build_context: context.build_context.clone(),
         module_factory,
-        original_module_identifier: Some(module.identifier()),
-        original_module_context: module.get_context().cloned(),
-        original_module_source,
-        issuer: module
-          .downcast_ref::<NormalModule>()
-          .and_then(|module| module.name_for_condition()),
-        issuer_layer: module.get_layer().cloned(),
+        original_module_identifier: Some(original_module_identifier),
+        original_module_context: original_module_context.cloned(),
+        original_module_source: original_module_source.cloned(),
+        issuer: if groups.len() == 0 {
+          issuer.take()
+        } else {
+          issuer.clone()
+        },
+        issuer_layer: issuer_layer.cloned(),
         dependencies,
         resolve_options: resolve_options.clone(),
         from_unlazy,
       }));
     }
-    Ok(res)
+    Ok(tasks)
   }
 }

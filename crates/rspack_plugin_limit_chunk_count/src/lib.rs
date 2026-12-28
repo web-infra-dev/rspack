@@ -2,8 +2,8 @@ mod chunk_combination;
 
 use chunk_combination::{ChunkCombination, ChunkCombinationBucket, ChunkCombinationUkey};
 use rspack_core::{
-  ChunkSizeOptions, ChunkUkey, Compilation, CompilationOptimizeChunks, Plugin,
-  compare_chunks_with_graph, incremental::Mutation,
+  CachedChunkCompareKey, ChunkSizeOptions, ChunkUkey, Compilation, CompilationOptimizeChunks,
+  Plugin, incremental::Mutation,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -150,7 +150,7 @@ impl ChunkSizeCache {
 fn plan_merges(
   options: &LimitChunkCountPluginOptions,
   compilation: &Compilation,
-  mut chunks_ukeys: Vec<ChunkUkey>,
+  chunks_ukeys: Vec<ChunkUkey>,
 ) -> Vec<(ChunkUkey, ChunkUkey)> {
   let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
   let chunk_group_by_ukey = &compilation.build_chunk_graph_artifact.chunk_group_by_ukey;
@@ -159,7 +159,18 @@ fn plan_merges(
   let mut remaining_chunks_to_merge = (chunks_ukeys.len() - options.max_chunks) as i64;
 
   // order chunks in a deterministic way
-  chunks_ukeys.sort_by(|a, b| compare_chunks_with_graph(chunk_graph, module_graph, a, b));
+  let mut keyed_chunks = chunks_ukeys
+    .into_iter()
+    .map(|ukey| {
+      let key = CachedChunkCompareKey::new(chunk_graph, module_graph, &ukey);
+      (ukey, key)
+    })
+    .collect::<Vec<_>>();
+  keyed_chunks.sort_by(|(_, a), (_, b)| a.cmp(b));
+  let chunks_ukeys = keyed_chunks
+    .into_iter()
+    .map(|(ukey, _)| ukey)
+    .collect::<Vec<_>>();
 
   let sizes = ChunkSizeCache::new(
     &chunks_ukeys,

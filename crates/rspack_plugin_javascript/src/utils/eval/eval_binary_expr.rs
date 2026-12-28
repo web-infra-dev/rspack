@@ -1,5 +1,6 @@
 use rspack_core::DependencyRange;
-use rspack_util::{SpanExt, ryu_js};
+use rspack_util::{SpanExt, concat_string, ryu_js};
+use smallvec::{SmallVec, smallvec};
 use swc_next_ecma_ast::{
   BinaryExpression, BinaryOperator, GetSpan, LogicalExpression, LogicalOperator,
 };
@@ -308,7 +309,7 @@ fn handle_add<'parser>(
   let had_side_effects = left.could_have_side_effects() || right.could_have_side_effects();
   if left.is_string() {
     if right.is_string() {
-      res.set_string(format!("{}{}", left.string(), right.string()));
+      res.set_string(concat_string!(left.string(), right.string()));
     } else if right.is_number() {
       res.set_string(format!(
         "{}{}",
@@ -323,7 +324,7 @@ fn handle_add<'parser>(
       {
         let (start, end) = join_locations(left.range_ref(), prefix.range_ref());
         let mut left_prefix = BasicEvaluatedExpression::with_range(start, end);
-        left_prefix.set_string(format!("{}{}", left.string(), prefix.string()));
+        left_prefix.set_string(concat_string!(left.string(), prefix.string()));
         res.set_wrapped(Some(left_prefix), right_postfix, right_inner_expressions)
       } else {
         res.set_wrapped(Some(left), right_postfix, right_inner_expressions);
@@ -361,7 +362,7 @@ fn handle_add<'parser>(
     {
       let range = join_locations(postfix.range_ref(), right.range_ref());
       let mut right_postfix = BasicEvaluatedExpression::with_range(range.0, range.1);
-      right_postfix.set_string(format!("{}{}", postfix.string(), right.string()));
+      right_postfix.set_string(concat_string!(postfix.string(), right.string()));
       res.set_wrapped(
         left_prefix.take(),
         Some(right_postfix),
@@ -593,7 +594,7 @@ pub fn eval_binary_expression<'parser>(
   expr: BinaryExpression,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
   let ast = scanner.ast.ast;
-  let mut stack = vec![expr];
+  let mut stack: SmallVec<[_; 4]> = smallvec![expr];
   let mut left_expression = expr.left(ast);
   while let Some(bin) = left_expression.as_binary_expression(ast) {
     stack.push(bin);
@@ -630,7 +631,7 @@ pub fn eval_logical_expression<'parser>(
   expr: LogicalExpression,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
   let ast = scanner.ast.ast;
-  let mut stack = vec![expr];
+  let mut stack: SmallVec<[_; 4]> = smallvec![expr];
   let mut left_expression = expr.left(ast);
   while let Some(logical) = left_expression.as_logical_expression(ast) {
     stack.push(logical);

@@ -31,7 +31,6 @@ pub(crate) fn css_export_name(module: &dyn Module, name: &str) -> SmolStr {
     return unescaped.as_ref().into();
   }
   export_locals_convention(unescaped.as_ref(), css.exports_convention)
-    .into_iter()
     .find(|name| css.exports.contains_key(name.as_str()))
     .map_or_else(|| name.into(), SmolStr::from)
 }

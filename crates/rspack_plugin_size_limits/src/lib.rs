@@ -30,26 +30,28 @@ impl SizeLimitsPlugin {
     Self::new_inner(options)
   }
 
-  async fn asset_filter(&self, name: &str, asset: &CompilationAsset) -> bool {
+  async fn asset_filter(&self, name: &str, asset: &CompilationAsset) -> Result<bool> {
     let asset_filter = &self.options.asset_filter;
 
     if let Some(asset_filter) = asset_filter {
-      asset_filter(name)
-        .await
-        .expect("run SizeLimitsPlugin asset filter error")
+      asset_filter(name).await
     } else {
-      !asset.info.development.unwrap_or(false)
+      Ok(!asset.info.development.unwrap_or(false))
     }
   }
 
-  async fn get_entrypoint_size(&self, entrypoint: &ChunkGroup, compilation: &Compilation) -> f64 {
+  async fn get_entrypoint_size(
+    &self,
+    entrypoint: &ChunkGroup,
+    compilation: &Compilation,
+  ) -> Result<f64> {
     let mut size = 0.0;
 
     for filename in entrypoint.get_files(&compilation.build_chunk_graph_artifact.chunk_by_ukey) {
       let asset = compilation.assets().get(&filename);
 
       if let Some(asset) = asset {
-        if !self.asset_filter(&filename, asset).await {
+        if !self.asset_filter(&filename, asset).await? {
           continue;
         }
 
@@ -61,7 +63,7 @@ impl SizeLimitsPlugin {
       }
     }
 
-    size
+    Ok(size)
   }
 
   fn add_diagnostic(
@@ -146,21 +148,23 @@ async fn after_emit(&self, compilation: &mut Compilation) -> Result<()> {
       let s = unsafe { token.used((&self, asset, name, max_asset_size)) };
 
       s.spawn(|(plugin, asset, name, max_asset_size)| async move {
-        if !plugin.asset_filter(name, asset).await {
-          return None;
+        if !plugin.asset_filter(name, asset).await? {
+          return Ok(None);
         }
 
-        let source = asset.get_source()?;
+        let Some(source) = asset.get_source() else {
+          return Ok(None);
+        };
 
         let size = source.size() as f64;
         let is_over_size_limit = size > max_asset_size;
-        Some((name.clone(), size, is_over_size_limit))
+        Ok(Some((name.clone(), size, is_over_size_limit)))
       })
     })
   })
   .await
   .into_iter()
-  .map(|res| res.to_rspack_result())
+  .map(|res| res.to_rspack_result()?)
   .collect::<Result<Vec<_>>>()?;
 
   for (name, size, is_over_size_limit) in asset_sizes.into_iter().flatten() {
@@ -177,7 +181,7 @@ async fn after_emit(&self, compilation: &mut Compilation) -> Result<()> {
       .build_chunk_graph_artifact
       .chunk_group_by_ukey
       .expect_get(ukey);
-    let size = self.get_entrypoint_size(entry, compilation).await;
+    let size = self.get_entrypoint_size(entry, compilation).await?;
     let is_over_size_limit = size > max_entrypoint_size;
 
     checked_chunk_groups.insert(ukey.to_owned(), is_over_size_limit);
@@ -188,7 +192,7 @@ async fn after_emit(&self, compilation: &mut Compilation) -> Result<()> {
         let asset = compilation.assets().get(&filename);
 
         if let Some(asset) = asset
-          && self.asset_filter(&filename, asset).await
+          && self.asset_filter(&filename, asset).await?
         {
           files.push(filename);
         }

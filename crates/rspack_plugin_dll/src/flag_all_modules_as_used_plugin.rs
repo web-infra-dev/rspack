@@ -1,21 +1,22 @@
 use rspack_collections::IdentifierSet;
 use rspack_core::{
   BoxModule, Compilation, CompilationBuildModule, CompilationId, CompilationOptimizeDependencies,
-  CompilerId, ExportsInfoArtifact, FactoryMeta, Plugin, RuntimeSpec, SideEffectsOptimizeArtifact,
-  build_module_graph::BuildModuleGraphArtifact, get_entry_runtime,
+  CompilerId, ExportsInfoArtifact, FactoryMeta, ModuleConcatenationBailout, Plugin, RuntimeSpec,
+  SideEffectsOptimizeArtifact, build_module_graph::BuildModuleGraphArtifact, get_entry_runtime,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
+use rspack_intern::Atom;
 
 #[plugin]
 #[derive(Debug, Default)]
 pub struct FlagAllModulesAsUsedPlugin {
-  explanation: String,
+  explanation: Atom,
 }
 
 impl FlagAllModulesAsUsedPlugin {
   pub fn new(explanation: String) -> Self {
-    Self::new_inner(explanation)
+    Self::new_inner(explanation.into())
   }
 }
 
@@ -85,16 +86,14 @@ async fn build_module(
     side_effect_free: Some(false),
   });
 
-  let module_identifier = module.identifier();
   let build_info = module.build_result_mut().build_info_mut();
   if build_info.module_concatenation_bailout.is_none() {
     // webpack avoid those modules be concatenated using add a virtual module_graph_connection.
     // see: https://github.com/webpack/webpack/blob/4b4ca3bb53f36a5b8fc6bc1bd976ed7af161bd80/lib/FlagAllModulesAsUsedPlugin.js#L42
     // Rspack need incremental build, so we should not add virtual connection to module.
     // We can add a bail reason to avoid those modules be concatenated.
-    build_info.module_concatenation_bailout = Some(format!(
-      "Module {} is referenced by {}",
-      module_identifier, self.explanation
+    build_info.module_concatenation_bailout = Some(ModuleConcatenationBailout::ReferencedBy(
+      self.explanation.clone(),
     ));
   }
 

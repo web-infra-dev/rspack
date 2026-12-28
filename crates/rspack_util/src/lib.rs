@@ -1,3 +1,4 @@
+mod concat_string;
 mod merge;
 
 pub mod asset_condition;
@@ -30,6 +31,7 @@ pub use merge::{MergeFrom, merge_from_optional_with};
 use regex::Regex;
 #[cfg(allocative)]
 pub use rspack_allocative;
+pub use rspack_sort as sort;
 pub use span::SpanExt;
 pub use time::current_time;
 
@@ -77,6 +79,29 @@ pub fn json_stringify_pretty<T: ?Sized + serde::Serialize + std::fmt::Debug>(v: 
 #[inline]
 pub fn json_stringify_str(s: &str) -> String {
   json_escape_simd::escape(s)
+}
+
+/// Append a quoted and escaped JSON string to an existing byte buffer.
+#[inline]
+pub fn json_stringify_str_into(s: &str, buf: &mut Vec<u8>) {
+  json_escape_simd::escape_into(s, buf);
+}
+
+/// Serialize a slice of strings as a JSON array, escaping directly into one buffer.
+pub fn json_stringify_str_array(values: &[impl AsRef<str>]) -> String {
+  let mut buf = Vec::with_capacity(128);
+  buf.push(b'[');
+  if let Some((first, rest)) = values.split_first() {
+    json_stringify_str_into(first.as_ref(), &mut buf);
+    for value in rest {
+      buf.push(b',');
+      json_stringify_str_into(value.as_ref(), &mut buf);
+    }
+  }
+  buf.push(b']');
+  // SAFETY: `json_stringify_str_into` appends valid UTF-8 JSON strings.
+  // The only other bytes we write are ASCII brackets and commas.
+  unsafe { String::from_utf8_unchecked(buf) }
 }
 
 /// Parse a string as a valid non-negative chunk/module ID suitable for rendering

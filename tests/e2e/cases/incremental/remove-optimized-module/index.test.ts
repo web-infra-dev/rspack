@@ -1,10 +1,23 @@
+import path from 'node:path';
 import { test, expect } from '@/fixtures';
 
 test('remove optimized module should not panic', async ({
   page,
   fileAction,
+  rspack,
 }) => {
   await expect(page.locator('#main')).toHaveText('Button');
+
+  // Watchpack cannot report a removal until its initial scan has seen the file.
+  const button = path.join(rspack.projectDir, 'comp/Button.js');
+  await expect
+    .poll(() => {
+      const entry = rspack.compiler.watchFileSystem
+        ?.getTimeInfoEntries?.()
+        .get(button);
+      return entry && entry !== 'ignore' ? entry.timestamp : undefined;
+    })
+    .toEqual(expect.any(Number));
 
   fileAction.deleteFile('comp/Button.js');
 

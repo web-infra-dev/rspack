@@ -39,23 +39,28 @@ impl JavascriptParser<'_> {
     let source = ast
       .get_wtf8(declaration.source(ast).value(ast))
       .to_string_lossy();
+    let source = Atom::from(source.as_ref());
     drive.import(self, declaration, &source);
-    let specifiers = declaration.specifiers(ast);
-    if specifiers.is_empty() {
-      return;
-    }
-    let source_atom = Atom::from(source.as_ref());
-    for specifier in ast.nodes(specifiers) {
+    for specifier in ast.nodes(declaration.specifiers(ast)) {
       match ast.import_declaration_specifier_data(specifier) {
         ImportDeclarationSpecifierData::ImportSpecifier(named) => {
           let local = named.local(ast);
-          let identifier_name = Atom::from(ast.get_utf8(local.name(ast)));
-          let export_name = module_export_name_to_atom(ast, named.imported(ast));
+          let local_name = local.name(ast);
+          let identifier_name = Atom::from(ast.get_utf8(local_name));
+          let imported = named.imported(ast);
+          let export_name = if imported
+            .as_identifier_name(ast)
+            .is_some_and(|id| id.name(ast) == local_name)
+          {
+            &identifier_name
+          } else {
+            &module_export_name_to_atom(ast, imported)
+          };
           drive.import_specifier(
             self,
             declaration,
-            &source_atom,
-            Some(&export_name),
+            &source,
+            Some(export_name),
             &identifier_name,
             local,
           );
@@ -65,7 +70,7 @@ impl JavascriptParser<'_> {
           drive.import_specifier(
             self,
             declaration,
-            &source_atom,
+            &source,
             Some(&JS_DEFAULT_KEYWORD),
             &identifier_name,
             default.local(ast),
@@ -76,7 +81,7 @@ impl JavascriptParser<'_> {
           drive.import_specifier(
             self,
             declaration,
-            &source_atom,
+            &source,
             None,
             &identifier_name,
             namespace.local(ast),

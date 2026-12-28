@@ -16,7 +16,6 @@ once_cell                       = { workspace = true }
 pathdiff                        = { workspace = true, features = ["camino"] }
 rayon                           = { workspace = true }
 regex                           = { workspace = true }
-rspack_cacheable                = { workspace = true }
 rspack_collections              = { workspace = true }
 rspack_core                     = { workspace = true }
 rspack_error                    = { workspace = true }

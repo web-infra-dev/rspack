@@ -69,7 +69,7 @@ Whether to automatically remove the unused local idents of CSS Modules, includin
 
 For example, in the following CSS Modules, class names a and b are exported, but only class name a is used in the js file:
 
-```css title=index.module.css
+```css filename="index.module.css"
 .a {
   color: red;
 }
@@ -79,7 +79,7 @@ For example, in the following CSS Modules, class names a and b are exported, but
 }
 ```
 
-```js title=index.js
+```js filename="index.js"
 import * as styles from './index.module.css';
 document.body.className = styles.a;
 ```

@@ -44,12 +44,9 @@ pub(crate) fn extract_tla_shared_modules(compilation: &mut Compilation) -> bool 
     if !module.build_meta().has_top_level_await() {
       continue;
     }
-    let mut blocks = module.get_blocks().to_vec();
-    while let Some(block_id) = blocks.pop() {
-      let Some(block) = module_graph.block_by_id(&block_id) else {
-        continue;
-      };
-      blocks.extend_from_slice(block.get_blocks());
+    let mut blocks = module.get_blocks().iter().collect::<Vec<_>>();
+    while let Some(block) = blocks.pop() {
+      blocks.extend(block.get_blocks());
       for dep in block.get_dependencies() {
         if dep.dependency_type() != &DependencyType::DynamicImport {
           continue;
@@ -178,7 +175,7 @@ pub(crate) fn extract_tla_shared_modules(compilation: &mut Compilation) -> bool 
   let mut chunk_group_map: FxHashMap<Vec<ChunkUkey>, Vec<ModuleIdentifier>> = FxHashMap::default();
   for (module_id, source_chunks) in &modules_to_extract {
     let mut sorted: Vec<ChunkUkey> = source_chunks.iter().copied().collect();
-    sorted.sort();
+    sorted.sort_unstable();
     chunk_group_map.entry(sorted).or_default().push(*module_id);
   }
 
@@ -575,12 +572,9 @@ pub(crate) fn analyze_dyn_import_targets(
     if !concatenated_modules.contains(module_id) {
       continue;
     }
-    let mut blocks = module.get_blocks().to_vec();
-    while let Some(block_id) = blocks.pop() {
-      let Some(block) = module_graph.block_by_id(&block_id) else {
-        continue;
-      };
-      blocks.extend_from_slice(block.get_blocks());
+    let mut blocks = module.get_blocks().iter().collect::<Vec<_>>();
+    while let Some(block) = blocks.pop() {
+      blocks.extend(block.get_blocks());
       for dep in block.get_dependencies() {
         if dep.dependency_type() != &DependencyType::DynamicImport {
           continue;
@@ -687,7 +681,7 @@ pub(crate) fn analyze_dyn_import_targets(
   {
     let mut ns_map = dyn_import_ns_map.borrow_mut();
     let mut sorted_targets: Vec<_> = all_dyn_targets.iter().copied().collect();
-    sorted_targets.sort();
+    sorted_targets.sort_unstable();
 
     // Step 1: Collect export names per module per chunk (for non-strict, non-external,
     // concatenated modules) to detect export name conflicts between modules sharing a chunk.

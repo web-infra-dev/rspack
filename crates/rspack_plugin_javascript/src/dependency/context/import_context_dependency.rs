@@ -142,7 +142,6 @@ impl DependencyCodeGeneration for ImportContextDependency {
 
 impl AsModuleDependency for ImportContextDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ImportContextDependencyTemplate;
 

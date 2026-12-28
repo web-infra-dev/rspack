@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
-  DependencyCodeGeneration, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
+  DependencyCodeGeneration, DependencyId, DependencyRange, DependencyTemplate,
   DependencyTemplateType, TemplateContext, TemplateReplaceSource,
 };
 
@@ -12,7 +12,6 @@ pub struct ESMAcceptDependency {
   range: DependencyRange,
   has_callback: bool,
   dependency_ids: Vec<DependencyId>,
-  loc: Option<DependencyLocation>,
 }
 
 impl ESMAcceptDependency {
@@ -20,13 +19,11 @@ impl ESMAcceptDependency {
     range: DependencyRange,
     has_callback: bool,
     dependency_ids: Vec<DependencyId>,
-    loc: Option<DependencyLocation>,
   ) -> Self {
     Self {
       range,
       has_callback,
       dependency_ids,
-      loc,
     }
   }
 }
@@ -38,7 +35,6 @@ impl DependencyCodeGeneration for ESMAcceptDependency {
   }
 }
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ESMAcceptDependencyTemplate;
 
@@ -72,9 +68,12 @@ impl DependencyTemplate for ESMAcceptDependencyTemplate {
     let mut content = String::new();
     let module_graph = compilation.get_module_graph();
     for id in &dep.dependency_ids {
-      let Some(bindings) = module_graph
-        .module_identifier_by_dependency_id(id)
-        .and_then(|target| emitted_imports.as_ref()?.get(target))
+      let Some(target) = module_graph.module_identifier_by_dependency_id(id) else {
+        continue;
+      };
+      let Some(bindings) = emitted_imports
+        .as_ref()
+        .and_then(|imports| imports.get(target))
       else {
         continue;
       };
@@ -83,6 +82,7 @@ impl DependencyTemplate for ESMAcceptDependencyTemplate {
         .dependency_by_id(id)
         .as_module_dependency()
         .expect("should be module dependency");
+      let target_module = module_graph.module_by_identifier(target);
       for binding in bindings {
         let condition = runtime_template.runtime_condition_expression(
           &compilation.build_chunk_graph_artifact.chunk_graph,
@@ -92,14 +92,14 @@ impl DependencyTemplate for ESMAcceptDependencyTemplate {
         let (mut stmts, default_interop) = runtime_template.import_statement(
           *module,
           compilation,
-          id,
+          target_module,
           &binding.import_var,
           module_dependency.request(),
           binding.phase,
           true,
         );
         if default_interop {
-          runtime_template.default_interop_var(&binding.import_var);
+          runtime_template.mark_default_interop(&binding.import_var);
           stmts.push_str(&runtime_template.default_interop_statement(&binding.import_var, true));
         }
         if condition == "true" {

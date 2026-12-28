@@ -258,7 +258,7 @@ As some StatsOutput test cases contain hashes, when you modify the output code, 
 
 This test uses `tests/rspack-test/fixtures` as the source code for the build, so the test case is written as a single file. Its structure is as follows:
 
-```js title="{case}.js"
+```js filename="{case}.js"
 type TStatsAPICaseConfig = {
   description: string, // Case description
   options?: (context: ITestContext) => TCompilerOptions<T>, // Case build configuration
@@ -346,18 +346,18 @@ Import GC and compiler helpers from `@rspack/test-tools/helper/lifecycle`. GC sc
 
 ### Defaults
 
-| Entry File            | `Defaults.test.js`                                                                                        |
-| --------------------- | --------------------------------------------------------------------------------------------------------- |
-| Case Directory        | [`tests/defaultCases`](https://github.com/web-infra-dev/rspack/tree/main/tests/rspack-test/defaultCases)  |
-| Output Directory      | None                                                                                                      |
-| Default Configuration | [None](https://github.com/web-infra-dev/rspack/blob/main/packages/rspack-test-tools/src/case/defaults.ts) |
-| Run Output            | No                                                                                                        |
+| Entry File            | `Defaults.test.js`                                                                                         |
+| --------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Case Directory        | [`tests/defaultsCases`](https://github.com/web-infra-dev/rspack/tree/main/tests/rspack-test/defaultsCases) |
+| Output Directory      | None                                                                                                       |
+| Default Configuration | [None](https://github.com/web-infra-dev/rspack/blob/main/packages/rspack-test-tools/src/case/defaults.ts)  |
+| Run Output            | No                                                                                                         |
 
 This test does not execute real builds; it only generates build configurations and observes the differences from the default configuration. The basic default configuration will be snapshot and stored in `tests/rspack-test/__snapshots__/Defaults.test.js.snap`.
 
 This test uses `tests/rspack-test/fixtures` as the source code for the build, so the test case is written as a single file. Its structure is as follows:
 
-```js title="{case}.js"
+```js filename="{case}.js"
 interface TDefaultsCaseConfig {
   description: string; // Description of the test case
   cwd?: string; // process.cwd for generating the build configuration of the test case, default is the `tests/rspack-test` directory
@@ -388,7 +388,7 @@ The details for the Error test are as follows:
 
 This test uses `tests/rspack-test/fixtures` as the source code for the build, so the test case is written as a single file. Its structure is as follows:
 
-```js title="{case}.js"
+```js filename="{case}.js"
 interface TErrorCaseConfig {
   description: string; // Description of the test case
   options?: (
@@ -419,7 +419,7 @@ This test records the input and output of the hook and stores it in the snapshot
 
 This test uses `tests/rspack-test/fixtures` as the source code for the build, so the test case is written as a single file. Its structure is as follows:
 
-```js title="{case}/test.js"
+```js filename="{case}/test.js"
 interface THookCaseConfig {
   description: string; // Description of the test case
   options?: (

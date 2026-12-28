@@ -307,45 +307,37 @@ impl<'a> ContextModuleGlobMatcher<'a> {
   }
 
   pub(super) fn match_request(&self, path: &str) -> Option<String> {
-    let user_request = self
+    // Each file has at most two request forms, shared by positive and negative patterns.
+    let mut relative = None;
+    let mut root = None;
+    let mut matches = |pattern: &ContextModuleGlobPattern| {
+      let (slot, context) = if pattern.root_relative {
+        (&mut root, self.compiler_context)
+      } else {
+        (&mut relative, self.context)
+      };
+      let request = slot
+        .get_or_insert_with(|| context_relative_glob_request(path, context, pattern.root_relative));
+      glob_pattern_matches(pattern, request, self.exhaustive, self.case_sensitive)
+    };
+
+    let matched = self
       .patterns
       .iter()
-      .filter(|pattern| !pattern.negative)
-      .find_map(|pattern| {
-        let request = context_relative_glob_request(
-          path,
-          if pattern.root_relative {
-            self.compiler_context
-          } else {
-            self.context
-          },
-          pattern.root_relative,
-        );
-        glob_pattern_matches(pattern, &request, self.exhaustive, self.case_sensitive)
-          .then_some(request)
-      })?;
-
+      .find(|pattern| !pattern.negative && matches(pattern))?;
     if self
       .patterns
       .iter()
-      .filter(|pattern| pattern.negative)
-      .any(|pattern| {
-        let request = context_relative_glob_request(
-          path,
-          if pattern.root_relative {
-            self.compiler_context
-          } else {
-            self.context
-          },
-          pattern.root_relative,
-        );
-        glob_pattern_matches(pattern, &request, self.exhaustive, self.case_sensitive)
-      })
+      .any(|pattern| pattern.negative && matches(pattern))
     {
       return None;
     }
 
-    Some(user_request)
+    if matched.root_relative {
+      root
+    } else {
+      relative
+    }
   }
 
   pub(super) fn should_visit_dir(&self, path: &str) -> bool {
@@ -412,10 +404,10 @@ fn is_same_or_descendant(path: &str, base: &str) -> bool {
 }
 
 fn context_relative_glob_request(path: &str, context: &str, root_relative: bool) -> String {
-  let relative_path = Utf8Path::new(path).relative(context);
-  let relative_path = normalize_path_separators_for_path(relative_path.as_str());
+  let relative_path = Utf8Path::new(path).relative_cow(context);
+  let relative_path = relative_path.as_str().cow_replace('\\', "/");
   if root_relative {
-    format!("/{}", relative_path.trim_start_matches('/'))
+    rspack_util::concat_string!("/", relative_path.trim_start_matches('/'))
   } else {
     relative_path_to_request(&relative_path).into_owned()
   }

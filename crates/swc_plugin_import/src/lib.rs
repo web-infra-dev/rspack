@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::Deserialize;
 use swc_core::{
   atoms::Wtf8Atom,
-  common::{BytePos, DUMMY_SP, Span, SyntaxContext, errors::HANDLER, util::take::Take},
+  common::{DUMMY_SP, errors::HANDLER, util::take::Take},
   ecma::{
     ast::{
       Ident, ImportDecl, ImportDefaultSpecifier, ImportNamedSpecifier, ImportPhase,
@@ -106,10 +106,12 @@ pub enum StyleConfig {
   None,
 }
 
+type TransformFn = dyn Sync + Send + Fn(&str) -> Option<String>;
+
 #[derive(Deserialize)]
 pub enum CustomTransform {
   #[serde(skip)]
-  Fn(Box<dyn Sync + Send + Fn(String) -> Option<String>>),
+  Fn(Box<TransformFn>),
   Tpl(String),
 }
 
@@ -229,10 +231,9 @@ pub fn plugin_import(
 #[derive(Debug)]
 struct EsSpec {
   source: String,
-  default_spec: String,
-  as_name: Option<String>,
+  local: Ident,
+  imported: Option<Atom>,
   use_default_import: bool,
-  mark: u32,
 }
 
 pub struct ImportPlugin<'a> {
@@ -242,11 +243,11 @@ pub struct ImportPlugin<'a> {
 
 impl ImportPlugin<'_> {
   // return (import_es, import_css)
-  fn transform(&self, name: String, config: &ImportOptions) -> (Option<String>, Option<String>) {
+  fn transform(&self, name: &str, config: &ImportOptions) -> (Option<String>, Option<String>) {
     let should_ignore = &config
       .ignore_es_component
       .as_ref()
-      .is_some_and(|list| list.iter().any(|c| c == &name));
+      .is_some_and(|list| list.iter().any(|c| c == name));
 
     if *should_ignore {
       return (None, None);
@@ -255,22 +256,22 @@ impl ImportPlugin<'_> {
     let should_ignore_css = &config
       .ignore_style_component
       .as_ref()
-      .is_some_and(|list| list.iter().any(|c| c == &name));
+      .is_some_and(|list| list.iter().any(|c| c == name));
 
     let transformed_name = if config.camel_to_dash_component_name.unwrap_or(true) {
       name.to_kebab_case()
     } else {
-      name.clone()
+      name.to_owned()
     };
 
     let path = if let Some(transform) = &config.custom_name {
       match transform {
-        CustomTransform::Fn(f) => Ok(f(name.clone())),
+        CustomTransform::Fn(f) => Ok(f(name)),
         CustomTransform::Tpl(_) => self
           .renderer
           .render(
             format!("{}{}", config.library_name, CUSTOM_JS).as_str(),
-            &render_context(name.clone()),
+            &render_context(name),
           )
           .map(Some),
       }
@@ -328,12 +329,12 @@ impl ImportPlugin<'_> {
           config.library_name, lib, transformed_name
         )),
         StyleConfig::Custom(custom) => match custom {
-          CustomTransform::Fn(f) => f(js_source.clone()),
+          CustomTransform::Fn(f) => f(&js_source),
           CustomTransform::Tpl(_) => self
             .renderer
             .render(
               &format!("{}{}", config.library_name, CUSTOM_STYLE),
-              &render_context(js_source.clone()),
+              &render_context(&js_source),
             )
             .map_or_else(
               |err| {
@@ -399,29 +400,20 @@ impl VisitMut for ImportPlugin<'_> {
           for (specifier_idx, specifier) in var.specifiers.iter().enumerate() {
             match specifier {
               ImportSpecifier::Named(s) => {
-                let imported = s.imported.as_ref().map(|imported| match imported {
-                  ModuleExportName::Ident(ident) => ident.sym.to_string(),
-                  ModuleExportName::Str(str) => str.value.to_string_lossy().to_string(),
-                });
-
-                let as_name: Option<String> = imported.is_some().then(|| s.local.sym.to_string());
-                let ident: String = imported.unwrap_or_else(|| s.local.sym.to_string());
-
-                let mark = s.local.ctxt.as_u32();
-
                 if ident_referenced(&s.local) {
-                  let use_default_import = child_config.transform_to_default_import.unwrap_or(true);
-
-                  let (import_es_source, import_css_source) =
-                    self.transform(ident.clone(), child_config);
+                  let imported = s.imported.as_ref().map(|imported| match imported {
+                    ModuleExportName::Ident(ident) => ident.sym.clone(),
+                    ModuleExportName::Str(str) => Atom::from(str.value.to_string_lossy().as_ref()),
+                  });
+                  let name = imported.as_ref().unwrap_or(&s.local.sym);
+                  let (import_es_source, import_css_source) = self.transform(name, child_config);
 
                   if let Some(source) = import_es_source {
                     specifiers_es.push(EsSpec {
                       source,
-                      default_spec: ident,
-                      as_name,
-                      use_default_import,
-                      mark,
+                      local: Ident::new(s.local.sym.clone(), DUMMY_SP, s.local.ctxt),
+                      imported,
+                      use_default_import: child_config.transform_to_default_import.unwrap_or(true),
                     });
                     rm_specifier.insert(specifier_idx);
                   }
@@ -467,45 +459,28 @@ impl VisitMut for ImportPlugin<'_> {
 
     let body = &mut module.body;
 
-    for js_source in specifiers_es {
-      let js_source_ref = js_source.source.as_str();
+    for spec in specifiers_es {
+      let specifier = if spec.use_default_import {
+        ImportSpecifier::Default(ImportDefaultSpecifier {
+          span: DUMMY_SP,
+          local: spec.local,
+        })
+      } else {
+        ImportSpecifier::Named(ImportNamedSpecifier {
+          span: DUMMY_SP,
+          imported: spec
+            .imported
+            .map(|sym| ModuleExportName::Ident(Ident::new_no_ctxt(sym, DUMMY_SP))),
+          local: spec.local,
+          is_type_only: false,
+        })
+      };
       let dec = ModuleItem::ModuleDecl(ModuleDecl::Import(ImportDecl {
         span: DUMMY_SP,
-        specifiers: if js_source.use_default_import {
-          vec![ImportSpecifier::Default(ImportDefaultSpecifier {
-            span: DUMMY_SP,
-            local: Ident {
-              ctxt: SyntaxContext::from_u32(js_source.mark),
-              span: Span::new(BytePos::DUMMY, BytePos::DUMMY),
-              sym: Atom::from(js_source.as_name.unwrap_or(js_source.default_spec).as_str()),
-              optional: false,
-            },
-          })]
-        } else {
-          vec![ImportSpecifier::Named(ImportNamedSpecifier {
-            span: DUMMY_SP,
-            imported: if js_source.as_name.is_some() {
-              Some(ModuleExportName::Ident(Ident {
-                span: DUMMY_SP,
-                ctxt: Default::default(),
-                sym: Atom::from(js_source.default_spec.as_str()),
-                optional: false,
-              }))
-            } else {
-              None
-            },
-            local: Ident {
-              ctxt: SyntaxContext::from_u32(js_source.mark),
-              span: Span::new(BytePos::DUMMY, BytePos::DUMMY),
-              sym: Atom::from(js_source.as_name.unwrap_or(js_source.default_spec).as_str()),
-              optional: false,
-            },
-            is_type_only: false,
-          })]
-        },
+        specifiers: vec![specifier],
         src: Box::new(Str {
           span: DUMMY_SP,
-          value: Wtf8Atom::from(js_source_ref),
+          value: Wtf8Atom::from(spec.source.as_str()),
           raw: None,
         }),
         type_only: false,
@@ -533,7 +508,7 @@ impl VisitMut for ImportPlugin<'_> {
   }
 }
 
-fn render_context(s: String) -> HashMap<&'static str, String> {
+fn render_context(s: &str) -> HashMap<&'static str, &str> {
   let mut ctx = HashMap::default();
   ctx.insert("member", s);
   ctx

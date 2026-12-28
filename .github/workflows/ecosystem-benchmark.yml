@@ -10,12 +10,17 @@ on:
   push:
     branches:
       - main
-      - release/2.3.0
       - v1.x
     paths-ignore:
       - '**/*.md'
       - '.agents/**'
       - 'website/**'
+      - '**/tests/**'
+      - 'packages/rspack-test-tools/**'
+      - 'packages/create-rspack/**'
+      - '.github/workflows/ci*'
+      - '.github/workflows/reusable-*-test.yml'
+      - '.github/workflows/bench-rust.yml'
     tags-ignore:
       - '**'
 
@@ -96,11 +101,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/head', inputs.pr) || github.sha }}
-
-      - name: Clean
-        uses: ./.github/actions/clean
-        with:
-          target: x86_64-unknown-linux-gnu
 
       - name: Download bindings
         uses: ./.github/actions/artifact/download

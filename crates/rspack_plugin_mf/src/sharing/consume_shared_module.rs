@@ -1,14 +1,13 @@
 use std::{borrow::Cow, sync::Arc};
 
 use async_trait::async_trait;
-use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_collections::Identifier;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, BoxModule, BuildCachePolicy, BuildContext,
-  CodeGenerationResultBuilder, Compilation, CompilerOptions, Context, DependenciesBlock,
-  DependenciesBlockData, Etag, ExportsType, FactoryMetaStore, LibIdentOptions, Module,
-  ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier, ModuleLayer,
-  ModuleType, NeedBuildContext, NormalModule, RuntimeGlobals, RuntimeSpec, SourceType,
+  AsyncDependenciesBlock, AsyncDependenciesBlockId, BoxDependency, BoxModule, BuildCachePolicy,
+  BuildContext, CodeGenerationResultBuilder, Compilation, CompilerOptions, Context,
+  DependenciesBlock, DependenciesBlockData, Etag, ExportsType, FactoryMetaStore, LibIdentOptions,
+  Module, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleIdentifier,
+  ModuleLayer, ModuleType, NeedBuildContext, NormalModule, RuntimeGlobals, RuntimeSpec, SourceType,
   impl_module_state, module_update_hash,
   rspack_sources::{RawStringSource, SourceExt},
   runtime_mode::RuntimeMode,
@@ -26,7 +25,6 @@ use crate::{
   utils::{json_stringify, module_identifier_namespace},
 };
 
-#[cacheable]
 #[derive(Debug)]
 pub struct ConsumeSharedModule {
   build_result: ModuleBuildResultState,
@@ -68,15 +66,30 @@ impl ConsumeSharedModule {
     self.options.required_version.as_ref()
   }
 
+  pub(crate) fn has_fallback(&self) -> bool {
+    self.options.import.is_some()
+  }
+
+  pub(crate) fn is_singleton(&self) -> bool {
+    self.options.singleton
+  }
+
   pub fn new(context: Context, options: crate::ConsumeOptions, runtime_mode: RuntimeMode) -> Self {
     Self::new_enhanced(context, options.into(), runtime_mode)
   }
 
   pub fn new_enhanced(
     context: Context,
-    options: EnhancedConsumeOptions,
+    mut options: EnhancedConsumeOptions,
     runtime_mode: RuntimeMode,
   ) -> Self {
+    // A package self-reference and a wildcard dependency share one consumer
+    // and both emit "*". Keep its runtime hash independent of resolution order.
+    if let Some(ConsumeVersion::Version(version)) = &options.required_version
+      && version == "*"
+    {
+      options.required_version = None;
+    }
     let scopes_key = options.share_scope.key();
     let namespace = module_identifier_namespace(runtime_mode);
     let identity_key = SharedIdentity::new(
@@ -147,7 +160,6 @@ impl ConsumeSharedModule {
   }
 }
 
-#[cacheable_dyn]
 #[async_trait]
 impl Module for ConsumeSharedModule {
   impl_module_state!();
@@ -201,7 +213,6 @@ impl Module for ConsumeSharedModule {
       self
         .get_blocks()
         .first()
-        .and_then(|block_id| module_graph.block_by_id(block_id))
         .and_then(|block| block.get_dependency_ids().next())
     };
     let Some(fallback_module) =
@@ -241,7 +252,12 @@ impl Module for ConsumeSharedModule {
       if self.options.eager {
         dependencies.push(dep);
       } else {
-        let block = AsyncDependenciesBlock::new(self.identifier, None, None, vec![dep], None);
+        let block = AsyncDependenciesBlock::new(
+          AsyncDependenciesBlockId::next(self.identifier, &blocks),
+          None,
+          vec![dep],
+          None,
+        );
         blocks.push(Box::new(block));
       }
     }
@@ -296,7 +312,11 @@ impl Module for ConsumeSharedModule {
           compilation,
         )
       } else {
-        runtime_template.async_module_factory(&self.get_blocks()[0], fallback, compilation)
+        runtime_template.async_module_factory(
+          self.get_blocks().first().expect("expected async block"),
+          fallback,
+          compilation,
+        )
       }
     });
     code_generation_result.add(
@@ -308,7 +328,6 @@ impl Module for ConsumeSharedModule {
       self
         .get_blocks()
         .first()
-        .and_then(|block| module_graph.block_by_id(block))
         .and_then(|block| block.get_dependency_ids().next())
     });
     let resource = fallback_dependency

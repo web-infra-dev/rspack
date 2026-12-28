@@ -20,17 +20,20 @@ use rspack_core::{
   NormalModule, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeTemplateRenderMode,
   RuntimeVariable, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState, UsedName,
   UsedNameItem, all_runtime_module_variables, analyze_module_scope, find_target,
-  get_cached_readable_identifier, get_module_directives, get_module_hashbang, property_access,
-  property_name, reserved_names::RESERVED_NAMES_ATOM_SET, rspack_sources::ReplaceSource,
-  runtime_variable_name, to_normal_comment,
+  get_module_directives, get_module_hashbang, property_access,
+  reserved_names::RESERVED_NAMES_ATOM_SET, rspack_sources::ReplaceSource, runtime_variable_name,
+  to_normal_comment,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_intern::{Atom, AtomMap, IndexAtomSet};
 use rspack_plugin_javascript::{
-  JsPlugin, RenderSource, dependency::ESMExportImportedSpecifierDependency,
+  JS_DEFAULT_KEYWORD, JsPlugin, RenderSource, dependency::ESMExportImportedSpecifierDependency,
 };
 use rspack_plugin_runtime::should_export_webpack_require_for_module_chunk_loading;
-use rspack_util::fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet};
+use rspack_util::{
+  fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet},
+  sort::SortOwnedExt,
+};
 
 use crate::{
   EsmLibraryPlugin,
@@ -62,8 +65,11 @@ static START_EXPORTS: LazyLock<Atom> = LazyLock::new(|| "*".into());
 pub(crate) struct ExportsContext {
   exports: AtomMap<IndexAtomSet>,
   exported_symbols: FxHashSet<Atom>,
+  dynamic_names: FxHashSet<Atom>,
   re_exports: FxIndexMap<ReExportFrom, FxHashMap<Atom, FxHashSet<Atom>>>,
 }
+
+type EntrySources = FxHashMap<(ModuleIdentifier, Atom), (ChunkUkey, Atom)>;
 
 struct DeconflictSymbolsContext<'a> {
   runtime_module_used_names: &'a FxHashSet<Atom>,
@@ -96,7 +102,7 @@ impl EsmLibraryPlugin {
       }
     }
 
-    ordered_fragments.sort_by(|a, b| {
+    ordered_fragments.sort_unstable_by(|a, b| {
       let stage = a.0.cmp(&b.0);
       if !stage.is_eq() {
         return stage;
@@ -184,7 +190,7 @@ impl EsmLibraryPlugin {
       }
     }
 
-    ordered_fragments.sort_by(|a, b| {
+    ordered_fragments.sort_unstable_by(|a, b| {
       let stage = a.0.cmp(&b.0);
       if !stage.is_eq() {
         return stage;
@@ -298,18 +304,17 @@ impl EsmLibraryPlugin {
   }
 
   fn assign_external_candidate_name(
-    readable_identifier: &str,
+    identifier: &[Atom],
     name_allocator: &mut ConcatenationNameAllocator,
-    escaped_identifiers: &FxHashMap<String, Vec<Atom>>,
   ) -> Atom {
-    name_allocator.find_new_name("", &escaped_identifiers[readable_identifier])
+    name_allocator.find_new_name("", identifier)
   }
 
   fn register_preserved_asset_imports(
     compilation: &Compilation,
     chunk_link: &mut ChunkLinkContext,
     name_allocator: &mut ConcatenationNameAllocator,
-    escaped_identifiers: &FxHashMap<String, Vec<Atom>>,
+    concatenation_context: &ConcatenationContext,
   ) {
     // Follow module externals: imports are owned by the chunk link context, so their bindings are
     // allocated before bundled top-level declarations and participate in the same deconfliction.
@@ -336,14 +341,8 @@ impl EsmLibraryPlugin {
         .get(&source)
         .and_then(|import_spec| import_spec.default_import.clone())
         .unwrap_or_else(|| {
-          let readable_identifier = get_cached_readable_identifier(
-            &module,
-            compilation.get_module_graph(),
-            &compilation.module_static_cache,
-            &compilation.options.context,
-          );
           let binding =
-            name_allocator.find_new_name("", &escaped_identifiers[&readable_identifier]);
+            name_allocator.find_new_name("", concatenation_context.module_identifier(&module));
           chunk_link
             .raw_import_stmts
             .entry(source)
@@ -358,6 +357,10 @@ impl EsmLibraryPlugin {
 
   fn strict_export_chunk(&self, chunk: ChunkUkey) -> bool {
     self.strict_export_chunks.borrow().contains(&chunk)
+  }
+
+  fn skip_entry_export(&self, name: &Atom, chunk: ChunkUkey, entry: ChunkUkey) -> bool {
+    name == "__esModule" && (chunk == entry || self.strict_export_chunk(chunk))
   }
 
   fn add_chunk_export(
@@ -394,7 +397,9 @@ impl EsmLibraryPlugin {
     let ctx = chunk_exports.get_mut_unwrap(&chunk);
 
     // we've not exported this local symbol, check if we've already exported this symbol
-    if ctx.exported_symbols.contains(&exported) {
+    if ctx.exported_symbols.contains(&exported)
+      || !strict_exports && ctx.dynamic_names.contains(&exported)
+    {
       // the name is already exported and we know the exported_local is not the same
       if strict_exports {
         if let Some(already_exported_names) = ctx.exports.get(&local)
@@ -411,7 +416,7 @@ impl EsmLibraryPlugin {
       // we find another name to export this symbol
       let mut idx = 0;
       let mut new_export = Atom::new(format!("{exported}_{idx}"));
-      while ctx.exported_symbols.contains(&new_export) {
+      while ctx.exported_symbols.contains(&new_export) || ctx.dynamic_names.contains(&new_export) {
         idx += 1;
         new_export = format!("{exported}_{idx}").into();
       }
@@ -443,7 +448,9 @@ impl EsmLibraryPlugin {
       export_name
     } else {
       if strict_exports {
-        return None;
+        let from = ReExportFrom::Chunk(ref_chunk);
+        let names = exports_context.re_exports.get(&from)?;
+        return names.get(&local_name)?.get(&export_name);
       }
       let mut idx = 0;
       let mut new_export = Atom::new(format!("{export_name}_{idx}"));
@@ -484,6 +491,41 @@ impl EsmLibraryPlugin {
       .entry(imported_name)
       .or_default()
       .insert(export_name);
+  }
+
+  pub(super) fn selected_external<'a>(
+    info: &'a rspack_core::ConcatenatedModuleInfo,
+    module_graph: &'a ModuleGraph,
+  ) -> Option<(&'a Atom, &'a [String])> {
+    info.namespace_export_symbol.as_ref()?;
+    // A remapped namespace already has its own declaration and live getters.
+    if info
+      .internal_names
+      .contains_key(info.namespace_object_name.as_ref()?)
+    {
+      return None;
+    }
+    let path = module_graph
+      .module_by_identifier(&info.module)?
+      .downcast_ref::<ExternalModule>()?
+      .try_get_request()?
+      .rest()?;
+    let namespace = info
+      .import_map
+      .as_ref()
+      .and_then(|map| map.values().find_map(|import| import.namespace.as_ref()))
+      .or_else(|| {
+        info
+          .chunk_init_fragments
+          .iter()
+          .find(|fragment| matches!(fragment.key(), InitFragmentKey::ModuleExternal(_)))?
+          .top_level_decl_symbols()
+          .first()
+      })?;
+    Some((
+      info.internal_names.get(namespace).unwrap_or(namespace),
+      path,
+    ))
   }
 
   fn get_external_import_source_and_binding(
@@ -579,7 +621,7 @@ impl EsmLibraryPlugin {
     // Walk non-external modules in this chunk in DFS dependency source order starting from
     // pre-order roots so an importer's earlier requests stay ahead of a descendant module's
     // requests (and earlier local subtrees stay ahead of later requests in the importer).
-    let mut chunk_modules: IdentifierIndexSet = chunk_link
+    let chunk_modules: IdentifierIndexSet = chunk_link
       .hoisted_modules
       .iter()
       .chain(&chunk_link.decl_modules)
@@ -589,13 +631,12 @@ impl EsmLibraryPlugin {
           .module_by_identifier(module_id)
           .is_some_and(|module| !module.is::<ExternalModule>())
       })
+      .sort_by_key_owned(|module_id| {
+        module_graph
+          .get_pre_order_index(module_id)
+          .unwrap_or(u32::MAX)
+      })
       .collect();
-    chunk_modules.sort_by(|a, b| {
-      module_graph
-        .get_pre_order_index(a)
-        .unwrap_or(u32::MAX)
-        .cmp(&module_graph.get_pre_order_index(b).unwrap_or(u32::MAX))
-    });
 
     let mut visited = IdentifierSet::default();
     let mut stack = Vec::new();
@@ -758,11 +799,10 @@ impl EsmLibraryPlugin {
         decl_modules.sort_unstable();
 
         // sort scope-hoisted modules based on the post order index
-        hoisted_modules.sort_by(|m1, m2| {
-          let m1_index = module_graph.get_post_order_index(m1);
-          let m2_index = module_graph.get_post_order_index(m2);
-          m1_index.cmp(&m2_index)
-        });
+        let hoisted_modules: IdentifierIndexSet = hoisted_modules
+          .into_iter()
+          .sort_by_key_owned(|module_id| module_graph.get_post_order_index(module_id))
+          .collect();
 
         let chunk_link = ChunkLinkContext::new(*ukey, hoisted_modules, decl_modules);
 
@@ -998,11 +1038,7 @@ impl EsmLibraryPlugin {
                 }
               }
 
-              ns_obj.push(format!(
-                "\n  {}: {}",
-                property_name(&used_name).expect("should have property_name"),
-                runtime_template.returning_function(&binding.render(), "")
-              ));
+              ns_obj.push(runtime_template.export_getter(&used_name, &binding.render()));
             }
           }
           let name = namespace_name.expect("should have name_space_name");
@@ -1215,31 +1251,17 @@ var {} = {{}};
     chunk_link: &mut ChunkLinkContext,
     deconflict_context: &DeconflictSymbolsContext<'_>,
   ) {
-    let context = &compilation.options.context;
     let DeconflictSymbolsContext {
       runtime_module_used_names,
       concatenation_context,
     } = deconflict_context;
-    let escaped_identifiers = &concatenation_context.escaped_identifiers;
-
-    let module_graph = compilation.get_module_graph();
 
     let mut all_used_names: FxHashSet<Atom> = RESERVED_NAMES_ATOM_SET.clone();
     // Shared by the require bootstrap and deferred namespace runtime in both
     // runtime modes. Hoisted user bindings must not shadow this cache.
     all_used_names.insert("__rspack_deferred_exports".into());
     all_used_names.extend(runtime_module_used_names.iter().cloned());
-    all_used_names.extend(chunk_link.hoisted_modules.iter().flat_map(|m| {
-      let info = &concate_modules_map[m];
-      info
-        .as_concatenated()
-        .analysis
-        .iter()
-        .flat_map(|analysis| analysis.unresolved_references())
-        .map(|ident| ident.name.clone())
-    }));
-
-    // merge all all_used_names from hoisted modules
+    // Each module's `all_used_names` already includes the names of unresolved references.
     for id in &chunk_link.hoisted_modules {
       let concate_info = concate_modules_map[id].as_concatenated();
       all_used_names.extend(concate_info.all_used_names.iter().cloned());
@@ -1299,7 +1321,7 @@ var {} = {{}};
       compilation,
       chunk_link,
       &mut name_allocator,
-      escaped_identifiers,
+      concatenation_context,
     );
 
     // deconflict top level symbols
@@ -1335,6 +1357,7 @@ var {} = {{}};
             }
 
             if let Some(ns_import) = &imported_atoms.namespace {
+              name_allocator.insert(ns_import.clone());
               if let Some(existing_local) = existing_namespace_import.as_ref() {
                 if existing_local != ns_import {
                   concate_info
@@ -1445,9 +1468,9 @@ var {} = {{}};
     // Build a targeted set for external module name deconfliction:
     // Start from chunk_link.name_allocator (cross-chunk accumulated names) and add
     // names that will actually be emitted at the chunk top level. We intentionally
-    // avoid using the full name allocator directly because it also contains transient
-    // binding_to_ref keys (e.g. `cjs`, `foo`) that are rewritten during rendering
-    // and should not block external module names.
+    // avoid using the full name allocator because it also contains original binding
+    // names (e.g. `cjs`, `foo`) that are rewritten during rendering and should
+    // not block external module names.
     let mut emitted_external_name_allocator = chunk_link.name_allocator.clone();
     for module in chunk_link
       .hoisted_modules
@@ -1523,17 +1546,9 @@ var {} = {{}};
       };
 
       if info.name.is_none() {
-        let readable_identifier = get_cached_readable_identifier(
-          external_module,
-          module_graph,
-          &compilation.module_static_cache,
-          context,
-        );
-
         let name = Self::assign_external_candidate_name(
-          &readable_identifier,
+          concatenation_context.module_identifier(external_module),
           &mut external_candidate_name_allocator,
-          escaped_identifiers,
         );
         info.name = Some(name);
       }
@@ -1883,7 +1898,7 @@ var {} = {{}};
             .namespace_object_name
             .clone()
             .expect("should have namespace name"),
-          "default".to_string().into(),
+          JS_DEFAULT_KEYWORD.clone(),
           exports,
           !allow_rename && (entry_chunk == current_chunk || strict_current_chunk),
         );
@@ -1895,7 +1910,7 @@ var {} = {{}};
             entry_chunk,
             current_chunk,
             exported,
-            "default".to_string().into(),
+            JS_DEFAULT_KEYWORD.clone(),
             exports,
             !allow_rename,
           );
@@ -1904,7 +1919,7 @@ var {} = {{}};
       ModuleInfo::External(info) => {
         info.interop_default_access_used = true;
 
-        let chunk_link = link.get_mut_unwrap(&entry_chunk);
+        let chunk_link = link.get_mut_unwrap(&current_chunk);
         let required_info = Self::add_require(
           info.module,
           None,
@@ -1915,15 +1930,35 @@ var {} = {{}};
 
         required_info.default_access(&mut chunk_link.name_allocator);
         let symbol = required_info.default_exported(&mut chunk_link.name_allocator);
-        Self::add_chunk_export(
+        Self::add_entry_export(
+          (current_chunk, "default".into()),
           entry_chunk,
           symbol,
-          "default".to_string().into(),
+          JS_DEFAULT_KEYWORD.clone(),
           exports,
+          strict_current_chunk,
           !allow_rename,
         );
       }
     }
+  }
+
+  fn add_entry_export(
+    (chunk, source): (ChunkUkey, Atom),
+    entry: ChunkUkey,
+    local: Atom,
+    name: Atom,
+    exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
+    strict_chunk: bool,
+    strict_entry: bool,
+  ) -> Option<Atom> {
+    if chunk == entry {
+      return Self::add_chunk_export(entry, local, name, exports, strict_entry);
+    }
+    // Only the facade owns the alias. A dynamic import can expose the source chunk directly.
+    let strict = strict_entry && strict_chunk;
+    let exported = Self::add_chunk_export(chunk, local, source, exports, strict)?;
+    Self::add_chunk_re_export(entry, chunk, exported, name, exports, strict_entry).cloned()
   }
 
   fn get_same_chunk_inlined_export_binding(
@@ -1959,8 +1994,7 @@ var {} = {{}};
         .as_ref()
         .and_then(|map| map.get(&export_name[0]))
     {
-      let direct_export = Atom::new(direct_export.clone());
-      return info.get_internal_name(&direct_export).cloned();
+      return info.get_internal_name(direct_export.symbol()).cloned();
     }
 
     let target = find_target(
@@ -1989,24 +2023,13 @@ var {} = {{}};
     None
   }
 
-  #[allow(clippy::too_many_arguments)]
-  fn link_entry_module_exports(
-    &self,
+  fn collect_entry_exports(
     entry_module: ModuleIdentifier,
-    current_chunk: ChunkUkey,
-    entry_chunk: ChunkUkey,
     compilation: &Compilation,
-    binding_resolver: &mut ConcatenationBindingResolver,
-    required: &mut IdentifierIndexMap<ExternalInterop>,
-    link: &mut FxHashMap<ChunkUkey, ChunkLinkContext>,
-    needed_namespace_objects: &mut IdentifierIndexSet,
-    entry_imports: &mut IdentifierIndexMap<FxHashMap<Atom, Atom>>,
-    exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
-    allow_rename: bool,
+    binding_resolver: &ConcatenationBindingResolver,
     filter_unused: bool,
     re_export_star_cache: &mut IdentifierMap<FxIndexSet<Either<Atom, ModuleIdentifier>>>,
-  ) -> Vec<Diagnostic> {
-    let mut errors = vec![];
+  ) -> (FxIndexSet<Atom>, IdentifierIndexSet) {
     let module_graph = binding_resolver.context.module_graph;
 
     let exports_info = binding_resolver
@@ -2016,8 +2039,6 @@ var {} = {{}};
 
     // detect reexport star
     let mut star_re_exports_modules = IdentifierIndexSet::default();
-    let keep_export_name =
-      !allow_rename && (current_chunk == entry_chunk || self.strict_export_chunk(current_chunk));
 
     let mut entry_exports = exports_info
       .exports()
@@ -2051,6 +2072,31 @@ var {} = {{}};
       };
     });
 
+    (entry_exports, star_re_exports_modules)
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn link_entry_module_exports(
+    &self,
+    entry_module: ModuleIdentifier,
+    current_chunk: ChunkUkey,
+    entry_chunk: ChunkUkey,
+    compilation: &Compilation,
+    binding_resolver: &mut ConcatenationBindingResolver,
+    required: &mut FxHashMap<ChunkUkey, IdentifierIndexMap<ExternalInterop>>,
+    link: &mut FxHashMap<ChunkUkey, ChunkLinkContext>,
+    needed_namespace_objects: &mut IdentifierIndexSet,
+    sources: &EntrySources,
+    exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
+    allow_rename: bool,
+    filter: bool,
+    cache: &mut IdentifierMap<FxIndexSet<Either<Atom, ModuleIdentifier>>>,
+  ) -> Vec<Diagnostic> {
+    let mut errors = vec![];
+    let module_graph = binding_resolver.context.module_graph;
+
+    let (entry_exports, star_re_exports_modules) =
+      Self::collect_entry_exports(entry_module, compilation, binding_resolver, filter, cache);
     let module = module_graph
       .module_by_identifier(&entry_module)
       .expect("should have module");
@@ -2070,18 +2116,24 @@ var {} = {{}};
         entry_chunk,
         link,
         exports,
-        required,
+        required.entry(current_chunk).or_default(),
         self.strict_export_chunk(current_chunk),
         allow_rename,
       );
     } else {
       for name in entry_exports {
-        if keep_export_name && name == "__esModule" {
+        if !allow_rename && self.skip_entry_export(&name, current_chunk, entry_chunk) {
           // no need to keep __esModule for esm output
           continue;
         }
 
-        let chunk_link = link.get_mut_unwrap(&current_chunk);
+        let allow_rename = allow_rename
+          && (binding_resolver.module_to_info_map[&entry_module].is_external()
+            || !exports[&entry_chunk].dynamic_names.contains(&name));
+        let source = sources.get(&(entry_module, name.clone())).cloned();
+        let source_chunk = source.as_ref().map_or(current_chunk, |s| s.0);
+        let required = required.entry(source_chunk).or_default();
+        let chunk_link = link.get_mut_unwrap(&source_chunk);
         let Some(binding) = self.get_binding(
           None,
           binding_resolver,
@@ -2111,9 +2163,7 @@ var {} = {{}};
 
             match ref_info {
               ModuleInfo::External(_) => {
-                // import the ref chunk
-                entry_imports.entry(symbol_binding.module).or_default();
-
+                // The chunk rendering the require already imports the module factory.
                 let required_info = &mut required[&symbol_binding.module];
 
                 let export_name = if let Some(id) = symbol_binding.ids.first() {
@@ -2126,11 +2176,13 @@ var {} = {{}};
                   symbol_binding.symbol
                 };
 
-                let exported = Self::add_chunk_export(
+                let exported = Self::add_entry_export(
+                  source.unwrap_or_else(|| (current_chunk, name.clone())),
                   entry_chunk,
                   export_name,
                   name.clone(),
                   exports,
+                  self.strict_export_chunk(source_chunk),
                   !allow_rename,
                 );
 
@@ -2143,9 +2195,13 @@ var {} = {{}};
                   );
                 }
               }
-              ModuleInfo::Concatenated(_) => {
-                let local_name = if symbol_binding.ids.is_empty() {
-                  symbol_binding.render().into()
+              ModuleInfo::Concatenated(info) => {
+                // A configured external property may be absent at runtime. Keep
+                // the namespace lookup here, since a named re-export would fail to link.
+                let local_name = if symbol_binding.ids.is_empty()
+                  && info.interop_default_access_name.as_ref() != Some(&symbol_binding.symbol)
+                {
+                  symbol_binding.symbol
                 } else {
                   let ref_chunk_link = link.get_mut_unwrap(&ref_chunk);
                   let new_name = ref_chunk_link.name_allocator.find_new_name(&name, &[]);
@@ -2164,6 +2220,14 @@ var {} = {{}};
                   !allow_rename
                     && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk)),
                 );
+
+                // Several entry defaults can share a chunk. Only the one that
+                // retained the public name "default" determines its syntax.
+                if symbol_binding.is_live_binding
+                  && exported.as_ref().is_some_and(|name| name == "default")
+                {
+                  link.get_mut_unwrap(&ref_chunk).default_export_is_binding = true;
+                }
 
                 if exported.is_none()
                   && !allow_rename
@@ -2272,7 +2336,7 @@ var {} = {{}};
           entry_chunk,
           link,
           exports,
-          required,
+          required.entry(current_chunk).or_default(),
           self.strict_export_chunk(current_chunk),
           allow_rename,
         );
@@ -2304,7 +2368,7 @@ var {} = {{}};
         None,
         None,
         &mut ConcatenationNameAllocator::default(),
-        required,
+        required.entry(current_chunk).or_default(),
       );
     }
 
@@ -2348,6 +2412,9 @@ var {} = {{}};
     // const symbol = __rspack_require(module);
     let mut required = FxHashMap::<ChunkUkey, IdentifierIndexMap<ExternalInterop>>::default();
 
+    let graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+    let dynamic = self.all_dyn_targets.borrow();
+    let mut readers = IdentifierMap::default();
     // link entry direct exports
     for (entry_name, entrypoint_ukey) in compilation.build_chunk_graph_artifact.entrypoints.iter() {
       let entrypoint = compilation
@@ -2366,6 +2433,7 @@ var {} = {{}};
       // the entry modules may be moved to other chunks, in that case, we should re-export the entry exports from
       // other chunks
       let entry_data = &compilation.entries[entry_name];
+      let mut entries = FxIndexSet::default();
 
       for entry_module in entry_data
         .all_dependencies()
@@ -2408,18 +2476,155 @@ var {} = {{}};
         entry module sometimes are splitted to whatever chunk user needs,
         so the entry chunk maynot actually contains entry modules
          */
-        let required = required.entry(entry_module_chunk).or_default();
+        entries.insert((entry_module, entry_module_chunk));
+      }
 
+      // Only publishers can own eager reads. Prefer an existing namespace in
+      // the facade, but take property snapshots before the facade executes.
+      let mut sources = EntrySources::default();
+      let mut chunks = entries.iter().map(|e| e.1).collect::<FxIndexSet<_>>();
+      let cache = &mut re_export_star_cache;
+      if chunks.len() > 1 {
+        use ConcatenationBindingTarget as Target;
+        use Either::{Left as Value, Right as Namespace};
+        let mut requests = Vec::new();
+        let mut owners = FxHashMap::default();
+        let strict_esm = |id: &ModuleIdentifier| {
+          let m = module_graph.module_by_identifier(id).expect("known module");
+          m.build_meta().strict_esm_module()
+        };
+        // Visit static requests in render order. A dependency executes before its importer.
+        let mut seen = FxHashSet::default();
+        let mut order = FxIndexSet::default();
+        let mut stack: Vec<_> = chunks.iter().rev().map(|&c| (c, false)).collect();
+        stack.push((entry_chunk_ukey, false));
+        while let Some((chunk, exit)) = stack.pop() {
+          if exit {
+            order.insert(chunk);
+          } else if seen.insert(chunk) {
+            stack.push((chunk, true));
+            for src in link[&chunk].request_order.iter().rev() {
+              if let RawImportSource::Chunk(dep) = src {
+                stack.push((*dep, false));
+              }
+            }
+          }
+        }
+        let artifact = binding_resolver.context.exports_info_artifact;
+        for &(module, chunk) in &entries {
+          let strict = strict_esm(&module);
+          let rank = order.get_index_of(&chunk).map(std::cmp::Reverse);
+          let (names, _) =
+            Self::collect_entry_exports(module, compilation, binding_resolver, false, cache);
+          for name in &names {
+            if self.skip_entry_export(name, chunk, entry_chunk_ukey) {
+              continue;
+            }
+            let plan = binding_resolver.resolve(&module, vec![name.clone()], strict);
+            if binding_resolver.module_to_info_map[&plan.info_id].is_external() {
+              // Only plan actual ExternalInterop slots. Inline values have no accessor.
+              let accessor = match plan.target {
+                Target::External(Some(UsedName::Normal(ids))) => Value(ids.first().cloned()),
+                Target::InteropDefault => Value(None),
+                Target::InteropNamespace(k) => Namespace(Some(std::mem::discriminant(&k))),
+                Target::Namespace => Namespace(None),
+                _ => continue,
+              };
+              let kind = accessor.as_ref().right().copied().flatten();
+              let observer = kind.and_then(|kind| {
+                // Side-effect pruning can bypass the module that actually reads the namespace.
+                let mut seen = SsoHashSet::default();
+                std::iter::successors(Some((module, name.clone())), |(m, id)| {
+                  let exports = artifact.get_exports_info_data(m);
+                  let info = exports.get_export_info_without_mut_module_graph(id);
+                  if *m == plan.info_id || !seen.insert(info.id()) {
+                    return None;
+                  }
+                  let dep = info.get_max_target().values().next()?.dependency?;
+                  let next = *module_graph.get_resolved_module(&dep)?;
+                  let key = match module_graph.dependency_by_id(&dep).forward_id() {
+                    rspack_core::ForwardId::Id(id) => id,
+                    _ => id.clone(),
+                  };
+                  Some((next, key))
+                })
+                .find_map(|(m, id)| {
+                  let chunk = *graph.try_get_module_chunks(&m)?.iter().next()?;
+                  let data = compilation.code_generation_results.get_one(&m).data();
+                  let scope = data.get::<CodeGenerationDataConcatenationScopeOutput>()?;
+                  let uses = readers.entry(m).or_insert_with(|| {
+                    let mut uses = FxHashSet::default();
+                    let strict = strict_esm(&m);
+                    for (target, refs) in scope.refs() {
+                      for r in refs.values() {
+                        let p = binding_resolver.resolve(target, r.ids.clone(), strict);
+                        if let Target::InteropNamespace(k) = p.target {
+                          uses.insert((p.info_id, std::mem::discriminant(&k)));
+                        }
+                      }
+                    }
+                    uses
+                  });
+                  uses.contains(&(plan.info_id, kind)).then_some((chunk, id))
+                })
+              });
+              let (observed, facade) = (observer.is_some(), chunk == entry_chunk_ukey);
+              let priority = (observed, observed == facade, rank);
+              let source = (priority, observer.unwrap_or_else(|| (chunk, name.clone())));
+              let slot = (plan.info_id, accessor);
+              for alias in std::iter::once(None).chain(observed.then(|| Some(name.clone()))) {
+                let key = (slot.clone(), alias);
+                let owner = owners.entry(key).or_insert_with(|| source.clone());
+                if priority > owner.0 {
+                  *owner = source.clone();
+                }
+              }
+              requests.push((module, chunk, name.clone(), slot));
+            }
+          }
+        }
+        let mut roots = entries.iter().map(|e| RawImportSource::Chunk(e.1));
+        for (module, chunk, name, slot) in requests {
+          let owner @ (_, (publisher, _)) = &owners[&(slot.clone(), None)];
+          // When forwarding turns a re-export into a bare import, keep the original entry order.
+          if slot.1.is_left() && chunk != entry_chunk_ukey && chunk != *publisher {
+            let facade = link.get_mut_unwrap(&entry_chunk_ukey);
+            facade.request_order.extend(&mut roots);
+          }
+          let (_, source) = owners.get(&(slot, Some(name.clone()))).unwrap_or(owner);
+          chunks.insert(source.0);
+          sources.insert((module, name), source.clone());
+        }
+      }
+
+      // Reserve import() names before forwarding, without reordering CommonJS reads.
+      for &chunk in chunks.iter().filter(|&&c| !self.strict_export_chunk(c)) {
+        // Native import() invokes a callable "then" even for non-hoisted callers.
+        let ctx = exports.get_mut_unwrap(&chunk);
+        if !ctx.dynamic_names.insert("then".into()) || dynamic.is_empty() {
+          continue;
+        }
+        let modules = &link[&chunk].hoisted_modules;
+        for &id in modules.iter().filter(|id| dynamic.contains(*id)) {
+          if let Some(name) = self.dyn_import_ns_map.borrow().get(&id) {
+            Self::add_chunk_export(chunk, name.clone(), name.clone(), &mut exports, false);
+          } else {
+            let names = Self::collect_entry_exports(id, compilation, binding_resolver, true, cache);
+            exports.get_mut_unwrap(&chunk).dynamic_names.extend(names.0);
+          }
+        }
+      }
+      for (entry_module, entry_module_chunk) in entries {
         errors.extend(self.link_entry_module_exports(
           entry_module,
           entry_module_chunk,
           entry_chunk_ukey,
           compilation,
           binding_resolver,
-          required,
+          &mut required,
           link,
           needed_namespace,
-          entry_imports,
+          &sources,
           &mut exports,
           false,
           false,
@@ -2557,18 +2762,16 @@ var {} = {{}};
           .unwrap_or_else(|| panic!("should set imports for chunk {module_chunk:?}"));
         module_imports.entry(module_id).or_default();
 
-        let required = required.entry(module_chunk).or_default();
-
         errors.extend(self.link_entry_module_exports(
           module_id,
           module_chunk,
           module_chunk,
           compilation,
           binding_resolver,
-          required,
+          &mut required,
           link,
           needed_namespace,
-          module_imports,
+          &EntrySources::default(),
           &mut exports,
           false,
           false,
@@ -2599,7 +2802,7 @@ var {} = {{}};
       let dyn_targets = {
         let all_dyn_targets = self.all_dyn_targets.borrow();
         let mut targets = all_dyn_targets.iter().copied().collect::<Vec<_>>();
-        targets.sort();
+        targets.sort_unstable();
         targets
       };
 
@@ -2642,7 +2845,6 @@ var {} = {{}};
           .entry(target_chunk)
           .or_default();
         let target_imports = imports.entry(target_chunk).or_default();
-        let required = required.entry(target_chunk).or_default();
 
         target_imports.entry(dyn_target).or_default();
 
@@ -2668,10 +2870,10 @@ var {} = {{}};
             target_chunk,
             compilation,
             binding_resolver,
-            required,
+            &mut required,
             link,
             needed_namespace,
-            target_imports,
+            &EntrySources::default(),
             &mut exports,
             allow_rename,
             true,
@@ -2933,7 +3135,6 @@ var {} = {{}};
         }
       }
 
-      chunk_link.needed_namespace_objects = needed_namespace_objects.clone();
       chunk_link.refs = refs;
 
       // ensure imports external module
@@ -3037,8 +3238,7 @@ var {} = {{}};
             specifiers
               .default_import
               .as_ref()
-              .map(|atom| vec![(atom.clone(), "default".into())])
-              .unwrap_or(vec![]),
+              .map(|atom| (atom.clone(), JS_DEFAULT_KEYWORD.clone())),
           )
           .collect::<Vec<_>>();
 
@@ -3122,6 +3322,45 @@ var {} = {{}};
     } = binding_resolver.resolve(info_id, export_name, strict_esm_module);
     let module_to_info_map = &mut *binding_resolver.module_to_info_map;
 
+    let export_ref =
+      |export: rspack_core::ConcatenatedExport, local: Option<&Atom>, ids: &[Atom]| {
+        let is_binding = matches!(export, rspack_core::ConcatenatedExport::Binding(_));
+        let mut binding = SymbolRef::new(
+          info_id,
+          local.cloned().unwrap_or_else(|| export.into_symbol()),
+          ids,
+          Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
+        );
+        // A raw expression has no local identifier to put in an export list.
+        if local.is_none() && !is_binding {
+          return Ref::Inline(binding.render());
+        }
+        binding.is_live_binding = is_binding && ids.is_empty();
+        Ref::Symbol(binding)
+      };
+
+    let namespace_ref = |info: &rspack_core::ConcatenatedModuleInfo,
+                         mut ids: rspack_core::UsedNamePath| {
+      let mut symbol = info
+        .namespace_object_name
+        .as_ref()
+        .expect("should have namespace name");
+      // Import the namespace itself across chunks. Read its selected path on
+      // each use so reassignment by the external module remains observable.
+      if let Some((namespace, path)) =
+        Self::selected_external(info, binding_resolver.context.module_graph)
+      {
+        symbol = namespace;
+        ids.insert_many(0, path.iter().map(|key| Atom::from(key.as_str())));
+      }
+      Ref::Symbol(SymbolRef::new(
+        info.module,
+        symbol.clone(),
+        ids,
+        Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
+      ))
+    };
+
     match target {
       ConcatenationBindingTarget::InteropNamespace(kind) => {
         let info = &mut module_to_info_map[&info_id];
@@ -3172,6 +3411,8 @@ var {} = {{}};
       ConcatenationBindingTarget::InteropDefault => {
         let info = &mut module_to_info_map[&info_id];
         info.set_interop_default_access_used(true);
+        let live = matches!(info, ModuleInfo::Concatenated(info)
+          if Self::selected_external(info, binding_resolver.context.module_graph).is_some());
         let symbol = match info {
           ModuleInfo::External(info) => Self::add_require(
             info_id,
@@ -3193,7 +3434,7 @@ var {} = {{}};
           export_name,
           Arc::new(move |binding| {
             let default_access_name = &binding.symbol;
-            let default_export = if as_call {
+            let default_export = if as_call || (live && asi_safe.is_none()) {
               format!("{default_access_name}()")
             } else if let Some(true) = asi_safe {
               format!("({default_access_name}())")
@@ -3226,15 +3467,7 @@ var {} = {{}};
       ConcatenationBindingTarget::Namespace => match module_to_info_map.get_mut_unwrap(&info_id) {
         ModuleInfo::Concatenated(info) => {
           needed_namespace_objects.insert(info.module);
-          Some(Ref::Symbol(SymbolRef::new(
-            info.module,
-            info
-              .namespace_object_name
-              .clone()
-              .expect("should have namespace_object_name"),
-            export_name,
-            Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
-          )))
+          Some(namespace_ref(info, export_name.into()))
         }
         ModuleInfo::External(info) => Some(Ref::Symbol(SymbolRef::new(
           info.module,
@@ -3258,63 +3491,50 @@ var {} = {{}};
       ConcatenationBindingTarget::Direct { symbol, used_name } => match used_name {
         Some(UsedName::Normal(used_name)) => {
           let info = module_to_info_map[&info_id].as_concatenated();
-          let symbol = info
-            .get_internal_name(&symbol)
-            .unwrap_or_else(|| panic!("should set internal name for {symbol}"));
-          Some(Ref::Symbol(SymbolRef::new(
-            info_id,
-            symbol.clone(),
-            used_name[1..].to_vec(),
-            Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
-          )))
+          let local = info
+            .get_internal_name(symbol.symbol())
+            .unwrap_or_else(|| panic!("should set internal name for {symbol:?}"));
+          Some(export_ref(symbol, Some(local), &used_name[1..]))
         }
-        Some(UsedName::Inlined(inlined)) => Some(Ref::Inline(inlined.render(&to_normal_comment(
-          &format!("inlined export {}", property_access(&export_name, 0)),
-        )))),
+        Some(UsedName::Inlined(inlined)) => Some(render_inlined(
+          inlined.render(&to_normal_comment(&format!(
+            "inlined export {}",
+            property_access(&export_name, 0)
+          ))),
+          asi_safe,
+        )),
         None => Some(Ref::Inline("/* unused export */ undefined".into())),
       },
-      ConcatenationBindingTarget::Raw(symbol) => {
-        let info = module_to_info_map[&info_id].as_concatenated();
-        let name = info.get_internal_name(&symbol).unwrap_or(&symbol);
-        Some(Ref::Symbol(SymbolRef::new(
-          info_id,
-          name.clone(),
-          export_name[1..].to_vec(),
-          Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
-        )))
-      }
+      // Import deconfliction has already assigned the final name here.
+      ConcatenationBindingTarget::Raw(symbol) => Some(export_ref(symbol, None, &export_name[1..])),
       ConcatenationBindingTarget::Inlined(used_name) => {
         let UsedName::Inlined(inlined) = used_name else {
           unreachable!("inlined binding plan should contain an inlined used name")
         };
-        Some(Ref::Inline(inlined.inlined_value().render(
-          &to_normal_comment(&format!(
+        Some(render_inlined(
+          inlined.inlined_value().render(&to_normal_comment(&format!(
             "inlined export {}",
             property_access(&export_name, 0)
-          )),
-        )))
+          ))),
+          asi_safe,
+        ))
       }
       ConcatenationBindingTarget::NamespaceExport(used_name) => {
         let info = module_to_info_map[&info_id].as_concatenated();
         Some(match used_name {
-          UsedName::Normal(used_name) => Ref::Symbol(SymbolRef::new(
-            info_id,
-            info
-              .namespace_object_name
-              .clone()
-              .expect("should have namespace_object_name"),
-            used_name,
-            Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
-          )),
-          UsedName::Inlined(inlined) => Ref::Inline(inlined.render("")),
+          UsedName::Normal(used_name) => namespace_ref(info, used_name),
+          UsedName::Inlined(inlined) => render_inlined(inlined.render(""), asi_safe),
         })
       }
       ConcatenationBindingTarget::Missing(used_name) => {
         if let Some(UsedName::Inlined(inlined)) = used_name {
-          Some(Ref::Inline(inlined.render(&to_normal_comment(&format!(
-            "inlined export {}",
-            property_access(&export_name, 0)
-          )))))
+          Some(render_inlined(
+            inlined.render(&to_normal_comment(&format!(
+              "inlined export {}",
+              property_access(&export_name, 0)
+            ))),
+            asi_safe,
+          ))
         } else {
           None
         }
@@ -3337,13 +3557,25 @@ var {} = {{}};
             used_name,
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )),
-          Some(UsedName::Inlined(inlined)) => Ref::Inline(inlined.render(&to_normal_comment(
-            &format!("inlined export {}", property_access(&export_name, 0)),
-          ))),
+          Some(UsedName::Inlined(inlined)) => render_inlined(
+            inlined.render(&to_normal_comment(&format!(
+              "inlined export {}",
+              property_access(&export_name, 0)
+            ))),
+            asi_safe,
+          ),
           None => Ref::Inline("/* unused export */ undefined".into()),
         })
       }
     }
+  }
+}
+
+fn render_inlined(rendered: String, asi_safe: Option<bool>) -> Ref {
+  if asi_safe == Some(false) && rendered.starts_with('(') {
+    Ref::Inline(format!(";{rendered}"))
+  } else {
+    Ref::Inline(rendered)
   }
 }
 
@@ -3743,13 +3975,9 @@ mod tests {
     let mut candidate_used_names = ConcatenationNameAllocator::default();
     let mut chunk_used_names = ConcatenationNameAllocator::default();
     let mut required = Default::default();
-    let escaped_identifiers =
-      FxHashMap::from_iter([("./lib.js".to_string(), vec![Atom::from("lib")])]);
-
     let candidate = EsmLibraryPlugin::assign_external_candidate_name(
-      "./lib.js",
+      &[Atom::from("lib")],
       &mut candidate_used_names,
-      &escaped_identifiers,
     );
 
     assert_eq!(candidate.as_ref(), "lib");

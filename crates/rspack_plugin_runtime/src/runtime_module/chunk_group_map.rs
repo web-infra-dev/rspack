@@ -18,7 +18,6 @@ impl RuntimeModuleUpdateData for ChunkGroupMapData {}
 #[impl_runtime_module]
 #[derive(Debug)]
 pub struct ChunkGroupMapRuntimeModule {
-  #[cacheable(with=rspack_cacheable::with::Skip)]
   data: OnceLock<Arc<ChunkGroupMapData>>,
 }
 

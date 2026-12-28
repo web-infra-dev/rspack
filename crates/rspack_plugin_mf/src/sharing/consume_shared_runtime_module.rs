@@ -106,7 +106,7 @@ impl RuntimeModule for ConsumeSharedRuntimeModule {
         module_id_to_consume_data_mapping.insert(id, format!(
           "{{ shareScope: {}, shareKey: {}, import: {}, requiredVersion: {}, strictVersion: {}, singleton: {}, eager: {}{}, fallback: {}, treeShakingMode: {} }}",
           share_scope_json,
-          json_stringify(&data.share_key),
+          json_stringify_str(&data.share_key),
           json_stringify(&data.import),
           json_stringify_str(
             &data

@@ -1,16 +1,12 @@
-use std::{
-  borrow::Cow,
-  sync::{Arc, LazyLock},
-};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use regex::Regex;
-use rspack_cacheable::{cacheable, cacheable_dyn, with::Skip};
 use rspack_core::{
-  AsyncDependenciesBlockIdentifier, BuildMetaExportsType, COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY,
-  ChunkGraph, CollectedTypeScriptInfo, Compilation, DependenciesBlock, Dependency, GenerateContext,
-  Module, ModuleArgument, ModuleCodeTemplate, ModuleGraph, ModuleType, ParseContext, ParseResult,
-  ParserAndGenerator, RuntimeGlobals, RuntimeGlobalsRenderMode, RuntimeVariable,
-  SideEffectsBailoutItem, SourceType, TemplateContext, TemplateReplaceSource,
+  AsyncDependenciesBlock, BuildMetaExportsType, COLLECTED_TYPESCRIPT_INFO_PARSE_META_KEY,
+  ChunkGraph, CollectedTypeScriptInfo, Compilation, ConcatenationBailout, DependenciesBlock,
+  Dependency, GenerateContext, Module, ModuleArgument, ModuleCodeTemplate, ModuleGraph, ModuleType,
+  ParseContext, ParseResult, ParserAndGenerator, RuntimeGlobals, RuntimeGlobalsRenderMode,
+  RuntimeVariable, SideEffectsBailoutItem, SourceType, TemplateContext, TemplateReplaceSource,
   diagnostics::map_box_diagnostics_to_module_parse_diagnostics,
   remove_bom, render_init_fragments,
   rspack_sources::{BoxSource, ReplaceSource, Source, SourceExt},
@@ -85,6 +81,22 @@ fn append_swc_next_diagnostics(
 }
 
 impl ParserRuntimeRequirementsData {
+  fn for_template(runtime_template: &ModuleCodeTemplate) -> &'static Self {
+    // The parser only reads names determined by the render mode.
+    static WEBPACK: OnceLock<ParserRuntimeRequirementsData> = OnceLock::new();
+    static RSPACK_CONTEXT: OnceLock<ParserRuntimeRequirementsData> = OnceLock::new();
+    static RSPACK_LEXICAL: OnceLock<ParserRuntimeRequirementsData> = OnceLock::new();
+    static RSPACK_EXPORT: OnceLock<ParserRuntimeRequirementsData> = OnceLock::new();
+
+    let data = match runtime_template.render_mode() {
+      RuntimeGlobalsRenderMode::Webpack => &WEBPACK,
+      RuntimeGlobalsRenderMode::RspackContext => &RSPACK_CONTEXT,
+      RuntimeGlobalsRenderMode::RspackLexical => &RSPACK_LEXICAL,
+      RuntimeGlobalsRenderMode::RspackExport => &RSPACK_EXPORT,
+    };
+    data.get_or_init(|| Self::new(runtime_template))
+  }
+
   pub fn new(runtime_template: &ModuleCodeTemplate) -> Self {
     let require_name =
       runtime_template.render_runtime_globals_without_adding(&RuntimeGlobals::REQUIRE);
@@ -121,10 +133,8 @@ impl ParserRuntimeRequirementsData {
   }
 }
 
-#[cacheable]
 #[derive(Default)]
 pub struct JavaScriptParserAndGenerator {
-  #[cacheable(with=Skip)]
   parser_plugins: Vec<BoxJavascriptParserPlugin>,
 }
 
@@ -141,7 +151,7 @@ impl JavaScriptParserAndGenerator {
     &self,
     module: &dyn rspack_core::Module,
     allow_empty_commonjs: bool,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     // https://github.com/webpack/webpack/blob/b9fb99c63ca433b24233e0bbc9ce336b47872c08/lib/javascript/JavascriptGenerator.js#L65-L74
     // Only ESM eligibility may be skipped for a validated empty CommonJS candidate.
     // All other bailouts stay on the ordinary concatenation path.
@@ -153,13 +163,14 @@ impl JavaScriptParserAndGenerator {
           .iter()
           .any(|dep| dep.as_any().is::<ESMCompatibilityDependency>()))
     {
-      return Some("Module is not an ECMAScript module".into());
+      return Some(ConcatenationBailout::NotEsModule);
     }
 
-    if let Some(bailout) = module.build_info().module_concatenation_bailout.as_deref() {
-      return Some(format!("Module uses {bailout}").into());
-    }
-    None
+    module
+      .build_info()
+      .module_concatenation_bailout
+      .clone()
+      .map(ConcatenationBailout::Build)
   }
 
   pub fn add_parser_plugin(&mut self, parser_plugin: BoxJavascriptParserPlugin) {
@@ -169,22 +180,16 @@ impl JavaScriptParserAndGenerator {
   fn source_block(
     &self,
     compilation: &Compilation,
-    block_id: &AsyncDependenciesBlockIdentifier,
+    block: &AsyncDependenciesBlock,
     source: &mut TemplateReplaceSource,
     context: &mut TemplateContext,
   ) {
-    let module_graph = compilation.get_module_graph();
-    let block = module_graph
-      .block_by_id(block_id)
-      .expect("should have block");
-    //    let block = block_id.expect_get(compilation);
-    block.get_dependencies().iter().for_each(|dependency| {
-      self.source_dependency(compilation, dependency.as_ref(), source, context)
-    });
-    block
-      .get_blocks()
-      .iter()
-      .for_each(|block_id| self.source_block(compilation, block_id, source, context));
+    for dependency in block.get_dependencies() {
+      self.source_dependency(compilation, dependency.as_ref(), source, context);
+    }
+    for child in block.get_blocks() {
+      self.source_block(compilation, child, source, context);
+    }
   }
 
   fn source_dependency(
@@ -212,7 +217,6 @@ impl JavaScriptParserAndGenerator {
 
 static SOURCE_TYPES: &[SourceType; 1] = &[SourceType::JavaScript];
 
-#[cacheable_dyn]
 #[async_trait::async_trait]
 impl ParserAndGenerator for JavaScriptParserAndGenerator {
   fn source_types(&self, _module: &dyn Module, _module_graph: &ModuleGraph) -> &[SourceType] {
@@ -366,7 +370,6 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       semantic: &semantic,
       program,
     };
-    let parser_runtime_requirements = ParserRuntimeRequirementsData::new(runtime_template);
 
     let ScanDependenciesResult {
       dependencies,
@@ -390,7 +393,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       &mut semicolons,
       &mut self.parser_plugins,
       parse_meta,
-      &parser_runtime_requirements,
+      ParserRuntimeRequirementsData::for_template(runtime_template),
     ) {
       Ok(result) => result,
       Err(mut e) => {
@@ -407,9 +410,11 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
       if has_side_effects {
         build_info.deferred_pure_checks.clear();
       }
-      side_effects_bailout = side_effects_item.take().and_then(|item| -> Option<_> {
-        let msg = item.loc?.to_string();
-        Some(SideEffectsBailoutItem { msg, ty: item.ty })
+      side_effects_bailout = side_effects_item.take().and_then(|item| {
+        Some(SideEffectsBailoutItem {
+          loc: item.loc?,
+          ty: item.ty,
+        })
       });
     }
 
@@ -476,11 +481,15 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
         }
       }
 
-      module
-        .get_blocks()
-        .iter()
-        .for_each(|block_id| self.source_block(compilation, block_id, &mut source, &mut context));
+      for block in module.get_blocks() {
+        self.source_block(compilation, block, &mut source, &mut context);
+      }
       generate_context.concatenation_scope = context.concatenation_scope.take();
+      // Concatenated modules consume this intermediate source directly.
+      // Standalone modules need the ConcatSource wrapper for hashing.
+      if init_fragments.is_empty() && generate_context.concatenation_scope.is_some() {
+        return Ok(source.boxed());
+      }
       render_init_fragments(source.boxed(), init_fragments, generate_context)
     } else {
       panic!(
@@ -495,7 +504,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     module: &dyn rspack_core::Module,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
+  ) -> Option<ConcatenationBailout> {
     self.concatenation_bailout_reason(module, false)
   }
 }
@@ -552,7 +561,11 @@ impl<'view> AstScanner<'view> {
   }
 
   #[inline]
-  fn post_semi(&mut self, span: Span) {
+  fn post_semi(&mut self, span: Span, source: &[u8]) {
+    // An explicit semicolon ends the span, so no ASI check is needed.
+    if source.get(span.end.wrapping_sub(1) as usize) == Some(&b';') {
+      return;
+    }
     let Some(index) = self.next_token(span) else {
       return;
     };
@@ -584,10 +597,11 @@ impl<'view> AstScanner<'view> {
               property.key(ast).span(ast),
             ));
           }
-          self.post_semi(ast.span(node));
+          self.post_semi(ast.span(node), ast.source().as_bytes());
         }
         NodeKindData::UpdateExpression(_) => self.semi(ast.span(node)),
-        NodeKindData::ExpressionStatement(_)
+        NodeKindData::Directive(_)
+        | NodeKindData::ExpressionStatement(_)
         | NodeKindData::VariableDeclaration(_)
         | NodeKindData::ContinueStatement(_)
         | NodeKindData::BreakStatement(_)
@@ -598,7 +612,9 @@ impl<'view> AstScanner<'view> {
         | NodeKindData::ExportNamedDeclaration(_)
         | NodeKindData::ExportDefaultDeclaration(_)
         | NodeKindData::ExportAllDeclaration(_)
-        | NodeKindData::DebuggerStatement(_) => self.post_semi(ast.span(node)),
+        | NodeKindData::DebuggerStatement(_) => {
+          self.post_semi(ast.span(node), ast.source().as_bytes())
+        }
         _ => {}
       }
     }

@@ -3,7 +3,7 @@ use napi::{
   bindgen_prelude::{Object, ToNapiValue},
 };
 use napi_derive::napi;
-use rspack_core::{ModuleFactoryCreateData, NormalModuleCreateData, ResourceData, parse_resource};
+use rspack_core::{ModuleFactoryCreateData, NormalModuleCreateData};
 use rustc_hash::FxHashMap as HashMap;
 use serde::Serialize;
 
@@ -63,7 +63,7 @@ pub struct JsCreateData {
 impl From<&NormalModuleCreateData> for JsCreateData {
   fn from(value: &NormalModuleCreateData) -> Self {
     Self {
-      context: value.context.clone(),
+      context: value.context.as_ref().map(ToString::to_string),
       request: value.request.clone(),
       user_request: value.user_request.clone(),
       resource: value.resource_resolve_data().resource().to_owned(),
@@ -73,7 +73,7 @@ impl From<&NormalModuleCreateData> for JsCreateData {
 
 impl JsCreateData {
   pub fn update_nmf_data(self, create_data: &mut NormalModuleCreateData) {
-    create_data.context = self.context;
+    create_data.context = self.context.map(Into::into);
     create_data.request = self.request;
     create_data.user_request = self.user_request;
     create_data.update_resource_data(self.resource);

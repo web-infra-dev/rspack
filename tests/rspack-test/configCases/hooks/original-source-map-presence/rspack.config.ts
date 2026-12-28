@@ -34,6 +34,9 @@ export default ([false, 'source-map'] as const).map((devtool) =>
               );
               if (hasMap) {
                 const map = source.map()!;
+                if (name === 'mapped') {
+                  expect(map.sources).toEqual(['webpack://./original.js']);
+                }
                 expect(source.map()).toBe(map);
                 expect(source.sourceAndMap().map).toBe(map);
                 expect(map.mappings).toBe(

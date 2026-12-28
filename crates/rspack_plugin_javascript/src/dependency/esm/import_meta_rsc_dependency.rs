@@ -113,7 +113,6 @@ impl DependencyCodeGeneration for ImportMetaRscDependency {
 
 impl AsContextDependency for ImportMetaRscDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct ImportMetaRscDependencyTemplate;
 
@@ -157,10 +156,9 @@ impl DependencyTemplate for ImportMetaRscDependencyTemplate {
       runtime_template.module_raw(compilation, dependency.id(), dependency.request(), false);
     let importer = json_stringify_str(&dependency.importer);
 
-    init_fragments.push(Box::new(
-      NormalInitFragment::new(
-        format!(
-          r#"var {IMPORT_META_RSC_BINDING} = {{
+    init_fragments.push(Box::new(NormalInitFragment::new(
+      format!(
+        r#"var {IMPORT_META_RSC_BINDING} = {{
   loadCss: function() {{
     return (({rsc_manifest}.entryCssFiles[{importer}] || []).map(function(href) {{
       return {react}.createElement("link", Object.assign({{}}, {rsc_manifest}.cssLinkProps, {{
@@ -172,17 +170,15 @@ impl DependencyTemplate for ImportMetaRscDependencyTemplate {
   }}
 }};
 "#
-        ),
-        rspack_core::InitFragmentStage::StageProvides,
-        0,
-        rspack_core::InitFragmentKey::ModuleExternal(format!(
-          "import.meta.rspackRsc {}",
-          dependency.importer
-        )),
-        None,
-      )
-      .with_top_level_decl_symbols(vec![Atom::from(IMPORT_META_RSC_BINDING)]),
-    ));
+      ),
+      rspack_core::InitFragmentStage::StageProvides,
+      0,
+      rspack_core::InitFragmentKey::ModuleExternal(format!(
+        "import.meta.rspackRsc {}",
+        dependency.importer
+      )),
+      None,
+    )));
 
     if let Some(range) = dependency.range {
       source.replace_static(range.start, range.end, IMPORT_META_RSC_BINDING, None);

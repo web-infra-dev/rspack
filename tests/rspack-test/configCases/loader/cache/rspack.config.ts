@@ -39,7 +39,7 @@ export default defineConfig((_env, { testPath }) => {
     devtool: false as const,
     cache: {
       type: 'persistent' as const,
-      maxMemoryGenerations: 0,
+      maxMemoryGenerations: process.env.WASM ? undefined : 0,
       storage: { type: 'filesystem' as const, directory: cacheDir },
     },
     snapshot: {

@@ -65,25 +65,9 @@ permissions:
   contents: write
 
 jobs:
-  validate_inputs:
-    name: Validate Inputs
-    runs-on: ubuntu-latest
-    if: ${{ inputs.release_npm }}
-    steps:
-      - name: Validate npm tag confirmation
-        run: |
-          if [ "${{ inputs.npm_tag }}" != "${{ inputs.npm_tag_confirm }}" ]; then
-            echo "Error: npm_tag and npm_tag_confirm must match"
-            echo "npm_tag: ${{ inputs.npm_tag }}"
-            echo "npm_tag_confirm: ${{ inputs.npm_tag_confirm }}"
-            exit 1
-          fi
-          echo "npm_tag validation passed: ${{ inputs.npm_tag }}"
-
   release_npm:
     name: Release NPM Packages
     if: ${{ inputs.release_npm }}
-    needs: [validate_inputs]
     uses: ./.github/workflows/reusable-release-npm.yml
     with:
       tag: ${{ inputs.npm_tag }}

@@ -40,6 +40,9 @@ impl Parse for DefineHookInput {
     syn::parenthesized!(content in input);
     let args = content.parse_terminated(PatType::parse, Token![,])?;
     let exec_kind = match kind.as_str() {
+      "SyncBail" => ExecKind::SyncBail {
+        ret: ExecKind::parse_ret(input)?,
+      },
       "SeriesBail" => ExecKind::SeriesBail {
         ret: ExecKind::parse_ret(input)?,
       },
@@ -145,10 +148,12 @@ impl DefineHookInput {
         quote! { self.call_with_interceptors(#arg_names) }
       };
       quote! {
-        if self.common.interceptor_count() != 0 {
-          #slow_call
-        } else {
+        if self.interceptors.is_empty()
+          || matches!(self.interceptors.as_slice(), [only] if !only.is_enabled())
+        {
           #fast_body
+        } else {
+          #slow_call
         }
       }
     } else {
@@ -309,6 +314,7 @@ impl DefineHookInput {
 enum ExecKind {
   Series,
   Sync,
+  SyncBail { ret: Option<TypePath> },
   SeriesBail { ret: Option<TypePath> },
   SeriesWaterfall { ret: TypePath },
   Parallel,
@@ -316,7 +322,7 @@ enum ExecKind {
 
 impl ExecKind {
   fn is_async(&self) -> bool {
-    !matches!(self, Self::Sync)
+    !matches!(self, Self::Sync | Self::SyncBail { .. })
   }
 
   pub fn parse_ret(input: ParseStream) -> Result<Option<TypePath>> {
@@ -331,7 +337,7 @@ impl ExecKind {
 
   pub fn return_type(&self) -> TokenStream {
     match self {
-      Self::SeriesBail { ret } => {
+      Self::SyncBail { ret } | Self::SeriesBail { ret } => {
         if let Some(ret) = ret {
           quote! { ::rspack_hook::__macro_helper::Result<std::option::Option<#ret>> }
         } else {
@@ -347,10 +353,21 @@ impl ExecKind {
 
   fn replace_inferred_lifetimes(&mut self, replacer: &mut InferredLifetimeReplacer) {
     match self {
-      Self::SeriesBail { ret: Some(ret) } | Self::SeriesWaterfall { ret } => {
+      Self::SyncBail { ret: Some(ret) }
+      | Self::SeriesBail { ret: Some(ret) }
+      | Self::SeriesWaterfall { ret } => {
         replacer.visit_type_path_mut(ret);
       }
       _ => {}
+    }
+  }
+
+  fn run_bail_tap(&self, args: &Punctuated<&Ident, Comma>) -> TokenStream {
+    let maybe_await = self.is_async().then(|| quote! { .await });
+    quote! {
+      if let Some(res) = tap.run(#args) #maybe_await? {
+        return Ok(Some(res));
+      }
     }
   }
 
@@ -363,7 +380,10 @@ impl ExecKind {
     quote! {
       let mut additional_taps = std::vec::Vec::new();
       for interceptor in self.interceptors.iter() {
-        #call
+        // A single interceptor was already checked before entering the slow path.
+        if self.interceptors.len() == 1 || interceptor.is_enabled() {
+          #call
+        }
       }
       let additional_stages: std::vec::Vec<_> = additional_taps.iter().map(|tap| tap.stage()).collect();
     }
@@ -408,12 +428,11 @@ impl ExecKind {
           Ok(())
         }
       }
-      Self::SeriesBail { .. } => {
+      Self::SyncBail { .. } | Self::SeriesBail { .. } => {
+        let run_tap = self.run_bail_tap(args);
         quote! {
           for tap in &self.taps {
-            if let Some(res) = tap.run(#args).await? {
-              return Ok(Some(res));
-            }
+            #run_tap
           }
           Ok(None)
         }
@@ -468,14 +487,13 @@ impl ExecKind {
           Ok(())
         }
       }
-      Self::SeriesBail { .. } => {
+      Self::SyncBail { .. } | Self::SeriesBail { .. } => {
+        let run_tap = self.run_bail_tap(args);
         quote! {
           #additional_taps
           for index in ::rspack_hook::merged_tap_indices_by_stage(self.common.tap_stages(), &additional_stages) {
             #pick_tap
-            if let Some(res) = tap.run(#args).await? {
-              return Ok(Some(res));
-            }
+            #run_tap
           }
           Ok(None)
         }

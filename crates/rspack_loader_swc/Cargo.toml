@@ -24,7 +24,6 @@ hex                            = { workspace = true }
 indoc                          = { workspace = true }
 once_cell                      = { workspace = true }
 regex                          = { workspace = true }
-rspack_cacheable               = { workspace = true }
 rspack_core                    = { workspace = true }
 rspack_error                   = { workspace = true }
 rspack_hash                    = { workspace = true }

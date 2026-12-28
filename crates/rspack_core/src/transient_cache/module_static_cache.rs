@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use readable_identifier::*;
-use rspack_util::fx_hash::FxDashMap;
+use rspack_collections::IdentifierDashMap;
 
 pub type ModuleStaticCache = Arc<ModuleStaticCacheInner>;
 
@@ -27,11 +27,11 @@ impl ModuleStaticCacheInner {
     self.cache_enabled.store(false, Ordering::Release);
     self.readable_identifier_cache.clear();
   }
-  pub fn cached_readable_identifier<F: FnOnce() -> String>(
+  pub fn cached_readable_identifier<F: FnOnce() -> Arc<str>>(
     &self,
     key: ReadableIdentifierCacheKey,
     f: F,
-  ) -> String {
+  ) -> Arc<str> {
     if !self.cache_enabled.load(Ordering::Acquire) {
       return f();
     }
@@ -45,18 +45,34 @@ impl ModuleStaticCacheInner {
       }
     }
   }
+
+  pub fn ensure_cached_readable_identifier<F: FnOnce() -> Arc<str>>(
+    &self,
+    key: ReadableIdentifierCacheKey,
+    f: F,
+  ) {
+    if !self.cache_enabled.load(Ordering::Acquire) {
+      return;
+    }
+
+    if self.readable_identifier_cache.contains(&key) {
+      return;
+    }
+
+    let value = f();
+    self.readable_identifier_cache.set(key, value);
+  }
 }
 
 pub(super) mod readable_identifier {
   use super::*;
   use crate::ModuleIdentifier;
 
-  // When using compilation context, the context string should be `None`
-  pub type ReadableIdentifierCacheKey = (ModuleIdentifier, Option<String>);
+  pub type ReadableIdentifierCacheKey = ModuleIdentifier;
 
   #[derive(Debug, Default)]
   pub struct ReadableIdentifierCache {
-    cache: FxDashMap<ReadableIdentifierCacheKey, String>,
+    cache: IdentifierDashMap<Arc<str>>,
   }
 
   impl ReadableIdentifierCache {
@@ -64,11 +80,15 @@ pub(super) mod readable_identifier {
       self.cache.clear();
     }
 
-    pub fn get(&self, key: &ReadableIdentifierCacheKey) -> Option<String> {
+    pub fn get(&self, key: &ReadableIdentifierCacheKey) -> Option<Arc<str>> {
       self.cache.get(key).map(|value| value.value().clone())
     }
 
-    pub fn set(&self, key: ReadableIdentifierCacheKey, value: String) {
+    pub fn contains(&self, key: &ReadableIdentifierCacheKey) -> bool {
+      self.cache.contains_key(key)
+    }
+
+    pub fn set(&self, key: ReadableIdentifierCacheKey, value: Arc<str>) {
       self.cache.insert(key, value);
     }
   }

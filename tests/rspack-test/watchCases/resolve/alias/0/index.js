@@ -1,6 +1,10 @@
 import result from 'multi-alias';
+import other from './other';
+import sibling from './sibling';
 
 it('should update alias resolution when a higher-priority file is created in watch mode', () => {
+    expect(other).toBe(result);
+    expect(sibling).toBe(result);
     switch (WATCH_STEP) {
         case "0":
             // Initial build:

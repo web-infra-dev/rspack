@@ -44,7 +44,7 @@ impl<K: Deref<Target = u32>, V> DenseIdOverlayMap<K, V> {
     self.checkpointed = false;
   }
 
-  #[inline]
+  #[inline(always)]
   pub fn insert(&mut self, key: K, value: V) {
     let index = *key as usize;
     if self.checkpointed {

@@ -107,7 +107,6 @@ fn finish_sha512(hasher: Sha512) -> String {
 }
 
 // https://www.w3.org/TR/2016/REC-SRI-20160623/#cryptographic-hash-functions
-#[rspack_cacheable::cacheable]
 #[derive(Debug, Clone, Copy)]
 pub enum SubresourceIntegrityHashFunction {
   Sha256,

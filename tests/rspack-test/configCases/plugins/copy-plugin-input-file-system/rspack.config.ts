@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import path from 'node:path';
 import { defineConfig, definePlugin } from '@rspack/cli';
 import { CopyRspackPlugin, type InputFileSystem } from '@rspack/core';
@@ -28,12 +29,12 @@ function createStats(filePath: string) {
     isFile: () => isFile,
     isDirectory: () => isDirectory,
     isSymbolicLink: () => false,
-    atimeMs: 0,
-    mtimeMs: 0,
+    atimeMs: 1_600_000_000_000,
+    mtimeMs: 1_500_000_000_000,
     ctimeMs: 0,
     birthtimeMs: 0,
     size: isFile ? Buffer.byteLength(files.get(normalizedPath)!) : 0,
-    mode: isFile ? 0o100644 : 0o040755,
+    mode: isFile ? 0o100751 : 0o040755,
   };
 }
 
@@ -125,6 +126,19 @@ export default defineConfig({
         compiler.hooks.beforeCompile.tap('CopyPluginInputFileSystem', () => {
           compiler.inputFileSystem = inputFileSystem;
         });
+        // Later reads can update atime even when the copied bytes stay unchanged.
+        let accessTime: number | undefined;
+        compiler.hooks.assetEmitted.tap(
+          'CopyPluginInputFileSystem',
+          (name, { targetPath }) => {
+            if (name === 'copied/direct.txt') {
+              accessTime = statSync(targetPath).atimeMs;
+            }
+          },
+        );
+        compiler.hooks.afterEmit.tap('CopyPluginInputFileSystem', () => {
+          expect(accessTime).toBe(1_600_000_000_000);
+        });
       },
     }),
     new CopyRspackPlugin({
@@ -132,6 +146,8 @@ export default defineConfig({
         {
           from: 'virtual/direct.txt',
           to: 'copied/direct.txt',
+          preservePermissions: true,
+          preserveTimestamps: true,
         },
         {
           from: 'virtual/**/*',
@@ -145,5 +161,7 @@ export default defineConfig({
   ],
   output: {
     clean: true,
+    // Reading an existing output to compare its contents updates its atime.
+    compareBeforeEmit: false,
   },
 });

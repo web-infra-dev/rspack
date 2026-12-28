@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use napi::Either;
 use napi_derive::napi;
 use rspack_plugin_rsdoctor::{

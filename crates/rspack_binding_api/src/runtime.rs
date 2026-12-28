@@ -1,5 +1,3 @@
-use std::sync::LazyLock;
-
 use cow_utils::CowUtils;
 use heck::{ToLowerCamelCase, ToSnakeCase};
 use napi::Either;
@@ -8,7 +6,6 @@ use rspack_core::{Compilation, RuntimeGlobals};
 use rspack_plugin_runtime::{
   CreateLinkData, CreateScriptData, LinkPrefetchData, LinkPreloadData, RuntimeModuleChunkWrapper,
 };
-use rustc_hash::FxHashMap;
 
 use crate::chunk::ChunkWrapper;
 

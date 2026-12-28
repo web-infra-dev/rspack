@@ -111,7 +111,6 @@ impl DependencyCodeGeneration for AMDRequireContextDependency {
 
 impl AsModuleDependency for AMDRequireContextDependency {}
 
-#[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct AMDRequireContextDependencyTemplate;
 

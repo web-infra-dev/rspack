@@ -2,7 +2,7 @@ import { MessageChannel, type MessagePort } from 'node:worker_threads';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
 import { deserializeError } from '../../util/worker/error';
 import { WorkerRpcServer } from '../../util/worker/server';
-import { createLoaderTinypool } from '../service';
+import { createWorkerTinypool } from '../../worker/pool';
 import { checkCloneableProps } from '../utils';
 import type {
   HandleIncomingRequest,
@@ -18,7 +18,7 @@ const ensureParallelV1WorkerPool = () => {
   if (pool) {
     return pool;
   }
-  return (pool = createLoaderTinypool('parallelV1Worker.js'));
+  return (pool = createWorkerTinypool('parallelV1Worker.js'));
 };
 
 type RunOptions = Parameters<Tinypool['run']>[1];
