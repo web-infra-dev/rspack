@@ -77,10 +77,6 @@ Rspack 2.4 现已发布！改进了 lazy barrel 后，即使导出通过多层 `
 
 ### 提升 lazy barrel 构建性能 \{#lazy-barrel}
 
-@hai-x
-
-{/* TODO @hai-x 请补充一个多层 export * 的 lazy barrel benchmark 用例，对比 Rspack 2.3 和 2.4 的构建耗时及实际构建的模块数。 */}
-
 此前，当一个无副作用（`sideEffects: false`）的 barrel 文件通过 `export *` 再次导出另一个 barrel 时，即使入口只导入了一个符号，Rspack 也会向内层 barrel 请求全部导出，导致大量未使用的模块被构建。
 
 Rspack 2.4 现支持在 lazy barrel 模式下将实际请求的导出名称沿 `export *` 链路向内传播（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）。对于图标库、组件库等存在多层 barrel 重导出的场景，未用到的模块将保持延迟状态，跳过解析与分析：
@@ -97,6 +93,16 @@ export * from './all';
 export { default as Bolt } from './Bolt'; // 正常构建
 export { default as Camera } from './Camera'; // 跳过解析与分析
 ```
+
+我们对比了 [PR #17069](https://github.com/web-infra-dev/rspack/pull/17069) 合并前后的模块图构建耗时。
+
+| 场景                                                                                                                                                                   |     实际构建的模块数 |    构建模块图耗时 (ms) |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------: | ---------------------: |
+| `@ant-design/icons`（2 个图标） — `SearchOutlined`、`PlusOutlined`                                                                                                     |  1,719 → 15 (-99.1%) |  30.79 → 2.12 (-93.1%) |
+| `antd`（5 个组件）+ `@ant-design/icons`（4 个图标） — `Button`、`Input`、`Select`、`Table`、`Form`、`SearchOutlined`、`PlusOutlined`、`EditOutlined`、`DeleteOutlined` | 2,415 → 774 (-68.0%) | 45.13 → 18.17 (-59.7%) |
+| `motion/react`（`motion`、`AnimatePresence`）                                                                                                                          |   460 → 299 (-35.0%) |   9.60 → 7.12 (-25.8%) |
+| `zod`（`import * as z`） — `z.object`、`z.string`、`z.number`                                                                                                          |     96 → 25 (-74.0%) |   4.24 → 3.52 (-16.9%) |
+| `@sentry/react` — `Sentry.init`、`Sentry.captureException`                                                                                                             |    141 → 44 (-68.8%) |    7.49 → 6.98 (-6.8%) |
 
 ### 更多 tree shaking 优化 \{#tree-shaking}
 

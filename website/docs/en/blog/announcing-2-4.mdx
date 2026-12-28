@@ -77,10 +77,6 @@ Notable changes include:
 
 ### Faster builds with lazy barrels \{#lazy-barrel}
 
-@hai-x
-
-{/* TODO @hai-x Please add a lazy barrel benchmark with nested export * statements. Compare build times and the number of modules built in Rspack 2.3 and 2.4. */}
-
 Previously, when a side-effect-free barrel file re-exported another barrel with `export *`, importing a single symbol caused Rspack to request all exports from the nested barrel—building every re-exported module even when most were unused.
 
 Rspack 2.4 now propagates only the requested export names through `export *` chains in lazy barrel mode ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)). Unused modules behind nested barrels (such as icon packs or component libraries) stay lazy and skip parsing and analysis altogether:
@@ -97,6 +93,16 @@ export * from './all';
 export { default as Bolt } from './Bolt'; // built
 export { default as Camera } from './Camera'; // skipped (stays lazy)
 ```
+
+We compared module graph build times before and after [PR #17069](https://github.com/web-infra-dev/rspack/pull/17069).
+
+| Scenario                                                                                                                                                                 |        Modules built | Build module graph (ms) |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------: | ----------------------: |
+| `@ant-design/icons` (2 icons) — `SearchOutlined`, `PlusOutlined`                                                                                                         |  1,719 → 15 (-99.1%) |   30.79 → 2.12 (-93.1%) |
+| `antd` (5 components) + `@ant-design/icons` (4 icons) — `Button`, `Input`, `Select`, `Table`, `Form`, `SearchOutlined`, `PlusOutlined`, `EditOutlined`, `DeleteOutlined` | 2,415 → 774 (-68.0%) |  45.13 → 18.17 (-59.7%) |
+| `motion/react` (`motion`, `AnimatePresence`)                                                                                                                             |   460 → 299 (-35.0%) |    9.60 → 7.12 (-25.8%) |
+| `zod` (`import * as z`) — `z.object`, `z.string`, `z.number`                                                                                                             |     96 → 25 (-74.0%) |    4.24 → 3.52 (-16.9%) |
+| `@sentry/react` — `Sentry.init`, `Sentry.captureException`                                                                                                               |    141 → 44 (-68.8%) |     7.49 → 6.98 (-6.8%) |
 
 ### More tree shaking improvements \{#tree-shaking}
 
