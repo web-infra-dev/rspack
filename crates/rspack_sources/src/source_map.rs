@@ -403,7 +403,9 @@ impl SourceMap {
     outer_names: impl ExactSizeIterator<Item = BytesStr>,
   ) -> Self {
     let mut inner = Vec::with_capacity(self.mappings().len() / 5);
-    inner.extend(self.decoded_mappings());
+    self
+      .decoded_mappings()
+      .for_each(|mapping| inner.push(mapping));
     let mut encoder = FullMappingsEncoder::new();
     remap_tokens(&mut inner, outer, self.names().len() as u32, |token| {
       encoder.encode_segment(&token);
