@@ -559,11 +559,14 @@ fn macos_common_root_groups_per_top_level_subtree_and_respects_root_and_symlinks
     |_| false,
   );
   assert_eq!(
-    planned,
-    vec![
-      (ip("/"), false),
-      (ip("/Users/dev/app/src"), true),
-      (ip("/private/tmp/cache"), true),
+    planned
+      .iter()
+      .map(|(path, recursive)| (path.as_path(), *recursive))
+      .collect::<Vec<_>>(),
+    [
+      (Path::new("/"), false),
+      (Path::new("/Users/dev/app/src"), true),
+      (Path::new("/private/tmp/cache"), true),
     ]
   );
 
