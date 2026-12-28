@@ -232,7 +232,16 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
       if self.scan_context == ScanContext::TopLevel
         && self.is_next_rule_prelude
-        && token.kind != TokenKind::AtKeyword
+        && !matches!(
+          token.kind,
+          TokenKind::WhiteSpace
+            | TokenKind::Comment
+            | TokenKind::BadComment
+            | TokenKind::AtKeyword
+            | TokenKind::Semicolon
+            | TokenKind::RightCurlyBracket
+            | TokenKind::Eof
+        )
       {
         self.set_scan_context(stream, ScanContext::Selector);
       }
