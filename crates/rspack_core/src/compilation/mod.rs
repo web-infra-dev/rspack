@@ -1226,11 +1226,21 @@ impl Compilation {
       .build_chunk_graph_artifact
       .chunk_by_ukey
       .expect_get(chunk_ukey);
-    let runtime_module_identifier = ModuleIdentifier::from(concat_string!(
+    let mut runtime_module_key = concat_string!(
       get_runtime_key(chunk.runtime()),
       "/",
       module.identifier().as_str()
-    ));
+    );
+    // Entries that share a runtime chunk also share the runtime key, so tell their modules apart
+    // by chunk. HMR matches this key across rebuilds, so prefer the name over the ukey.
+    if !chunk.has_runtime(&self.build_chunk_graph_artifact.chunk_group_by_ukey) {
+      runtime_module_key.push('|');
+      match chunk.name() {
+        Some(name) => runtime_module_key.push_str(name),
+        None => runtime_module_key.push_str(&chunk_ukey.as_u32().to_string()),
+      }
+    }
+    let runtime_module_identifier = ModuleIdentifier::from(runtime_module_key);
     module.attach(*chunk_ukey);
 
     self
