@@ -1,9 +1,9 @@
 use smallvec::SmallVec;
 
 use super::{
-  LexDependencies,
+  LexDependencies, preceding_comment_range,
   properties::{is_reserved_container_query_ident, normalize_keyword},
-  state::{AtRuleKind, PureSelectorState, ScanContext, Scope},
+  state::{AtRuleKind, ModeData, PureSelectorState, ScanContext, Scope, WarningHandler},
 };
 use crate::{
   HandleWarning, Lexer, Pos,
@@ -11,7 +11,8 @@ use crate::{
     MAX_CSS_KEYWORD_LEN, dashed_ident_name, dashed_ident_name_start, strip_vendor_prefix,
   },
   dependency_types::{Dependency, LocalIdentKind, Range, Warning, WarningKind},
-  lexer::{Token, TokenFlags, TokenKind, TokenStream},
+  lexer::{FunctionKind, Token, TokenFlags, TokenKind, TokenStream},
+  parser::ComponentValues,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -67,6 +68,14 @@ impl ImportData<'_> {
       return None;
     };
     Some(range)
+  }
+
+  fn record_other_prelude(&mut self, start: Pos, end: Pos) {
+    if !self.in_supports() && self.url.is_none() {
+      self.prelude.push(ImportPreludeNode::Other {
+        range: Range::new(start, end),
+      });
+    }
   }
 }
 
@@ -135,6 +144,25 @@ pub(super) enum ImportDataLayer<'s> {
   EndLayer { value: &'s str, range: Range },
 }
 
+#[derive(Debug)]
+enum ImportStackItem {
+  Url {
+    start: Pos,
+    magic_comments: Option<Range>,
+  },
+  Layer {
+    start: Pos,
+    end: Pos,
+  },
+  Supports {
+    start: Pos,
+    end: Pos,
+  },
+  Paren,
+  Square,
+  Curly,
+}
+
 impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   fn classify_at_rule(name: &str, flags: TokenFlags) -> AtRuleKind {
     let mut normalized = [0; MAX_CSS_KEYWORD_LEN];
@@ -183,21 +211,40 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(media)
   }
 
-  fn lex_charset_at_rule(&mut self, stream: &mut TokenStream<'_, 's>, start: Pos) -> Option<()> {
-    let string = stream.next_parser_token().token;
-    if string.kind != TokenKind::QuotedString {
-      return Some(());
+  /// Consume the next parser token unless it is a structural delimiter (`{`, `}`, `;`, `Eof`),
+  /// which must remain in the stream for the main loop to track block depth and recovery.
+  fn next_non_structural_token(stream: &mut TokenStream<'_, 's>) -> Token {
+    let token = stream.peek_significant_skipping_comments(true).token;
+    if !matches!(
+      token.kind,
+      TokenKind::LeftCurlyBracket
+        | TokenKind::RightCurlyBracket
+        | TokenKind::Semicolon
+        | TokenKind::Eof
+    ) {
+      stream.next_parser_token();
     }
+    token
+  }
 
-    let next = stream.next_parser_token().token;
-    if next.kind == TokenKind::Semicolon {
-      self
-        .dependency_context
-        .push_dependency(Dependency::Charset {
-          value: stream.slice(string.value_range.start, string.value_range.end)?,
-          range: Range::new(start, next.range.end),
-        });
+  fn lex_charset_at_rule(&mut self, stream: &mut TokenStream<'_, 's>, start: Pos) -> Option<()> {
+    let string = stream.peek_significant_skipping_comments(true).token;
+    if string.kind != TokenKind::QuotedString {
+      return Self::skip_at_rule(stream, self.structural_block_depth > 0);
     }
+    stream.next_parser_token();
+
+    let next = stream.peek_significant_skipping_comments(true).token;
+    if next.kind != TokenKind::Semicolon {
+      return Self::skip_at_rule(stream, self.structural_block_depth > 0);
+    }
+    stream.next_parser_token();
+    self
+      .dependency_context
+      .push_dependency(Dependency::Charset {
+        value: stream.slice(string.value_range.start, string.value_range.end)?,
+        range: Range::new(start, next.range.end),
+      });
     Some(())
   }
 
@@ -225,7 +272,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     pure_global_message: &'static str,
     expected_pseudo_message: &'static str,
   ) -> Option<AtRuleModeWrapper> {
-    let first = stream.next_parser_token().token;
+    let first = Self::next_non_structural_token(stream);
     if first.kind != TokenKind::Colon {
       return Some(AtRuleModeWrapper::Name {
         token: first,
@@ -233,7 +280,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       });
     }
     let pseudo_start = first.range.start;
-    let pseudo_name = stream.next_parser_token().token;
+    let pseudo_name = Self::next_non_structural_token(stream);
     let pseudo_end = if matches!(pseudo_name.kind, TokenKind::Ident | TokenKind::Function) {
       pseudo_name.range.end
     } else {
@@ -273,7 +320,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       return Some(AtRuleModeWrapper::Invalid);
     }
     Some(AtRuleModeWrapper::Name {
-      token: stream.next_parser_token().token,
+      token: Self::next_non_structural_token(stream),
       is_function,
     })
   }
@@ -420,7 +467,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   }
 
   fn lex_local_counter_style_decl(&mut self, stream: &mut TokenStream<'_, 's>) -> Option<()> {
-    let name_token = stream.next_parser_token().token;
+    let name_token = Self::next_non_structural_token(stream);
     let start = name_token.range.start;
     if name_token.kind != TokenKind::Ident {
       self.warn_unexpected(
@@ -543,6 +590,541 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(())
   }
 
+  /// Consume an ignored at-rule prelude and optional `{ ... }` block per CSS Syntax Level 3.
+  /// Only leaves an outer closing `}` in the stream when inside an enclosing CSS block;
+  /// at stylesheet top level a stray `}` remains part of the prelude.
+  fn skip_at_rule(stream: &mut TokenStream<'_, 's>, in_block: bool) -> Option<()> {
+    let mut components = ComponentValues::default();
+    loop {
+      let kind = stream.peek(false).token.kind;
+      match kind {
+        TokenKind::Eof => return None,
+        TokenKind::Semicolon if !components.is_nested() => {
+          stream.next(false);
+          return Some(());
+        }
+        TokenKind::RightCurlyBracket if in_block && !components.is_nested() => {
+          return Some(());
+        }
+        TokenKind::LeftCurlyBracket if !components.is_nested() => {
+          stream.next(false);
+          return Self::skip_curly_block(stream);
+        }
+        _ => {
+          stream.next(false);
+          components.consume(kind);
+        }
+      }
+    }
+  }
+
+  /// Consume the remainder of a `{ ... }` block after its opening `{` has been consumed.
+  pub(super) fn skip_curly_block(stream: &mut TokenStream<'_, 's>) -> Option<()> {
+    let mut components = ComponentValues::default();
+    components.consume(TokenKind::LeftCurlyBracket);
+    while components.is_nested() {
+      match stream.next(false).token.kind {
+        TokenKind::Eof => return None,
+        kind => components.consume(kind),
+      }
+    }
+    Some(())
+  }
+
+  pub(super) fn restore_scan_context_for_scope(&mut self, stream: &mut TokenStream<'_, 's>) {
+    match self.scope {
+      Scope::TopLevel => {
+        self.set_scan_context(stream, ScanContext::TopLevel);
+        self.is_next_rule_prelude = true;
+      }
+      Scope::InBlock => {
+        self.set_scan_context(stream, ScanContext::BlockItem);
+      }
+    }
+  }
+
+  pub(super) fn handle_import_url(
+    handle_warning: &mut WarningHandler<'s, W>,
+    import_data: &mut ImportData<'s>,
+    lexer: &Lexer<'s>,
+    start: Pos,
+    end: Pos,
+    content_start: Pos,
+    content_end: Pos,
+  ) -> Option<()> {
+    if import_data.in_supports() {
+      return Some(());
+    }
+    if import_data.url.is_some() {
+      handle_warning.handle_warning(Warning {
+        range: Range::new(import_data.start, end),
+        kind: WarningKind::DuplicateUrl {
+          when: lexer.slice(import_data.start, end)?,
+        },
+      });
+      return Some(());
+    }
+    let value = lexer.slice(content_start, content_end)?;
+    let magic_comments = Self::magic_comments_before(lexer, start);
+    import_data.prelude.push(ImportPreludeNode::Url {
+      range: Range::new(start, end),
+    });
+    import_data.url = Some(value);
+    import_data.url_range = Some(Range::new(start, end));
+    import_data.magic_comments = magic_comments;
+    Some(())
+  }
+
+  pub(super) fn handle_import_string(
+    handle_warning: &mut WarningHandler<'s, W>,
+    import_data: &mut ImportData<'s>,
+    lexer: &Lexer<'s>,
+    start: Pos,
+    end: Pos,
+    inside_url: bool,
+    url_magic_comments: Option<Range>,
+  ) -> Option<()> {
+    // Do not parse URLs in `supports(...)`.
+    if import_data.in_supports() {
+      return Some(());
+    }
+    // Do not parse other strings if we already have a URL.
+    if !inside_url && import_data.url.is_some() {
+      return Some(());
+    }
+    if inside_url && import_data.url.is_some() {
+      handle_warning.handle_warning(Warning {
+        range: Range::new(import_data.start, end),
+        kind: WarningKind::DuplicateUrl {
+          when: lexer.slice(import_data.start, end)?,
+        },
+      });
+      return Some(());
+    }
+
+    let mut magic_comments = Self::magic_comments_before(lexer, start);
+    if magic_comments.is_none()
+      && let Some(range) = url_magic_comments
+    {
+      magic_comments = lexer.slice(range.start, range.end);
+    }
+
+    let value = lexer.slice(start + 1, end.saturating_sub(1))?;
+    import_data.url = Some(value);
+    import_data.magic_comments = magic_comments;
+    // For url("inside_url") url_range will be determined in right_parenthesis
+    if !inside_url {
+      import_data.prelude.push(ImportPreludeNode::Url {
+        range: Range::new(start, end),
+      });
+      import_data.url_range = Some(Range::new(start, end));
+    }
+    Some(())
+  }
+
+  pub(super) fn handle_import_function(
+    import_data: &mut ImportData<'s>,
+    stream: &mut TokenStream<'_, 's>,
+    function: FunctionKind,
+    at_import_top_level: bool,
+    start: Pos,
+    end: Pos,
+    magic_comments: Option<Range>,
+  ) -> Option<bool> {
+    if at_import_top_level && function == FunctionKind::Url {
+      import_data.prelude.push(ImportPreludeNode::Url {
+        range: Range::new(start, end),
+      });
+      import_data.magic_comments =
+        magic_comments.map(|range| stream.slice_trusted(range.start, range.end));
+    } else if at_import_top_level && function == FunctionKind::Layer {
+      import_data.prelude.push(ImportPreludeNode::Layer {
+        range: Range::new(start, end),
+      });
+    } else if at_import_top_level && function == FunctionKind::Supports {
+      import_data.prelude.push(ImportPreludeNode::Supports {
+        range: Range::new(start, end),
+      });
+      import_data.supports = ImportDataSupports::InSupports;
+    } else if at_import_top_level {
+      import_data.prelude.push(ImportPreludeNode::Other {
+        range: Range::new(start, end),
+      });
+    }
+
+    let layer_end = at_import_top_level && function == FunctionKind::Layer;
+    let supports_end = at_import_top_level && function == FunctionKind::Supports;
+    if layer_end || supports_end {
+      let Some(close) = stream.fast_forward(TokenKind::RightParenthesis) else {
+        return Some(false);
+      };
+      if layer_end {
+        import_data.layer = ImportDataLayer::EndLayer {
+          value: stream.slice(end, close.end.saturating_sub(1))?,
+          range: Range::new(start, close.end),
+        };
+      } else {
+        import_data.supports = ImportDataSupports::EndSupports {
+          value: stream.slice(end, close.end.saturating_sub(1))?,
+          range: Range::new(start, close.end),
+        };
+      }
+      return Some(true);
+    }
+    Some(false)
+  }
+
+  pub(super) fn handle_import_ident(
+    import_data: &mut ImportData<'s>,
+    stream: &TokenStream<'_, 's>,
+    start: Pos,
+    end: Pos,
+  ) {
+    if import_data.in_supports() {
+      return;
+    }
+
+    let ident = stream.slice_trusted(start, end);
+    if ident.eq_ignore_ascii_case("layer") {
+      import_data.prelude.push(ImportPreludeNode::Layer {
+        range: Range::new(start, end),
+      });
+      import_data.layer = ImportDataLayer::EndLayer {
+        value: "",
+        range: Range::new(start, end),
+      };
+    } else if import_data.url.is_none() && import_data.prelude.is_empty() {
+      import_data
+        .prelude
+        .push(ImportPreludeNode::IcssUrlCandidate {
+          name: ident,
+          range: Range::new(start, end),
+        });
+    } else if import_data.url.is_none() {
+      import_data.prelude.push(ImportPreludeNode::Other {
+        range: Range::new(start, end),
+      });
+    }
+  }
+
+  pub(super) fn finish_import_at_rule(
+    &mut self,
+    lexer: &Lexer<'s>,
+    import_data: &ImportData<'s>,
+    start: Pos,
+    end: Pos,
+  ) -> Option<()> {
+    let Some(url) = import_data.url else {
+      if let Some((name, name_range)) = import_data.prelude.icss_import_url() {
+        self
+          .dependency_context
+          .push_dependency(Dependency::ICSSImportUrl {
+            name,
+            range: Range::new(import_data.start, end),
+            name_range: *name_range,
+          });
+        return Some(());
+      }
+      self.handle_warning.handle_warning(Warning {
+        range: Range::new(import_data.start, end),
+        kind: WarningKind::ExpectedUrl {
+          when: lexer.slice(import_data.start, end)?,
+        },
+      });
+      return Some(());
+    };
+    let Some(url_range) = &import_data.url_range else {
+      self.handle_warning.handle_warning(Warning {
+        range: Range::new(start, end),
+        kind: WarningKind::Unexpected {
+          message: "Unexpected ';' during parsing of '@import url()'",
+        },
+      });
+      return Some(());
+    };
+    if let Some(range) = import_data.prelude.first_non_url_before(url_range) {
+      self.handle_warning.handle_warning(Warning {
+        range: *url_range,
+        kind: WarningKind::ExpectedUrlBefore {
+          when: lexer.slice(range.start, url_range.end)?,
+        },
+      });
+      return Some(());
+    }
+    let layer = match &import_data.layer {
+      ImportDataLayer::None => None,
+      ImportDataLayer::EndLayer { value, range } => {
+        if url_range.start > range.start {
+          self.handle_warning.handle_warning(Warning {
+            range: *url_range,
+            kind: WarningKind::ExpectedUrlBefore {
+              when: lexer.slice(range.start, url_range.end)?,
+            },
+          });
+          return Some(());
+        }
+        Some(*value)
+      }
+    };
+    let supports = match &import_data.supports {
+      ImportDataSupports::None => None,
+      ImportDataSupports::InSupports => {
+        self.handle_warning.handle_warning(Warning {
+          range: Range::new(start, end),
+          kind: WarningKind::Unexpected {
+            message: "Unexpected ';' during parsing of 'supports()'",
+          },
+        });
+        None
+      }
+      ImportDataSupports::EndSupports { value, range } => {
+        if url_range.start > range.start {
+          self.handle_warning.handle_warning(Warning {
+            range: *url_range,
+            kind: WarningKind::ExpectedUrlBefore {
+              when: lexer.slice(range.start, url_range.end)?,
+            },
+          });
+          return Some(());
+        }
+        Some(*value)
+      }
+    };
+    if let Some(layer_range) = import_data.layer_range()
+      && let Some(supports_range) = import_data.supports_range()
+      && layer_range.start > supports_range.start
+    {
+      self.handle_warning.handle_warning(Warning {
+        range: *layer_range,
+        kind: WarningKind::ExpectedLayerBefore {
+          when: lexer.slice(supports_range.start, layer_range.end)?,
+        },
+      });
+      return Some(());
+    }
+    let last_end = import_data
+      .supports_range()
+      .or_else(|| import_data.layer_range())
+      .unwrap_or(url_range)
+      .end;
+    let media = self.get_media(lexer, last_end, start.max(last_end));
+    self.dependency_context.push_import(
+      url,
+      Range::new(import_data.start, end),
+      layer,
+      supports,
+      media,
+      import_data.magic_comments,
+    );
+    Some(())
+  }
+
+  fn lex_import_at_rule(&mut self, stream: &mut TokenStream<'_, 's>, start: Pos) -> Option<()> {
+    let mut import_data = ImportData::new(start);
+    let mut stack: SmallVec<[ImportStackItem; 4]> = SmallVec::new();
+
+    loop {
+      let item = stream.next(false);
+      let token = item.token;
+      let tok_start = token.range.start;
+      let tok_end = token.range.end;
+      match token.kind {
+        TokenKind::Eof => {
+          if stack.is_empty() {
+            self.finish_import_at_rule(
+              stream.lexer(),
+              &import_data,
+              item.leading.range.start,
+              tok_end,
+            );
+          }
+          return None;
+        }
+        TokenKind::Semicolon => {
+          return self.finish_import_at_rule(stream.lexer(), &import_data, tok_start, tok_end);
+        }
+        TokenKind::LeftCurlyBracket => {
+          if stack.is_empty() {
+            return Self::skip_curly_block(stream);
+          }
+          stack.push(ImportStackItem::Curly);
+        }
+        TokenKind::RightCurlyBracket if matches!(stack.last(), Some(ImportStackItem::Curly)) => {
+          stack.pop();
+        }
+        TokenKind::LeftParenthesis => {
+          if stack.is_empty() {
+            import_data.record_other_prelude(tok_start, tok_end);
+          }
+          stack.push(ImportStackItem::Paren);
+        }
+        TokenKind::RightParenthesis
+          if !matches!(
+            stack.last(),
+            Some(ImportStackItem::Curly | ImportStackItem::Square) | None
+          ) =>
+        {
+          let Some(last) = stack.pop() else {
+            continue;
+          };
+          let not_in_supports = !import_data.in_supports();
+          match last {
+            ImportStackItem::Url { start, .. } if not_in_supports => {
+              import_data.url_range = Some(Range::new(start, tok_end));
+            }
+            ImportStackItem::Layer { start, end } if not_in_supports => {
+              import_data.layer = ImportDataLayer::EndLayer {
+                value: stream.slice(end, tok_end - 1)?,
+                range: Range::new(start, tok_end),
+              };
+            }
+            ImportStackItem::Supports { start, end } => {
+              import_data.supports = ImportDataSupports::EndSupports {
+                value: stream.slice(end, tok_end - 1)?,
+                range: Range::new(start, tok_end),
+              };
+            }
+            _ => {}
+          }
+        }
+        TokenKind::LeftSquareBracket => {
+          if stack.is_empty() {
+            import_data.record_other_prelude(tok_start, tok_end);
+          }
+          stack.push(ImportStackItem::Square);
+        }
+        TokenKind::RightSquareBracket if matches!(stack.last(), Some(ImportStackItem::Square)) => {
+          stack.pop();
+        }
+        TokenKind::Function => {
+          let function = stream.function_kind();
+          let at_import_top_level = stack.is_empty();
+          let magic_comments = (at_import_top_level && function == FunctionKind::Url)
+            .then(|| preceding_comment_range(stream.slice_trusted(0, tok_start)))
+            .flatten();
+          if Self::handle_import_function(
+            &mut import_data,
+            stream,
+            function,
+            at_import_top_level,
+            tok_start,
+            tok_end,
+            magic_comments,
+          )? {
+            continue;
+          }
+          let item = if at_import_top_level {
+            match function {
+              FunctionKind::Url => ImportStackItem::Url {
+                start: tok_start,
+                magic_comments,
+              },
+              FunctionKind::Layer => ImportStackItem::Layer {
+                start: tok_start,
+                end: tok_end,
+              },
+              FunctionKind::Supports => ImportStackItem::Supports {
+                start: tok_start,
+                end: tok_end,
+              },
+              _ => ImportStackItem::Paren,
+            }
+          } else {
+            ImportStackItem::Paren
+          };
+          stack.push(item);
+        }
+        TokenKind::Url if stack.is_empty() => {
+          Self::handle_import_url(
+            &mut self.handle_warning,
+            &mut import_data,
+            stream.lexer(),
+            tok_start,
+            tok_end,
+            token.value_range.start,
+            token.value_range.end,
+          )?;
+        }
+        TokenKind::QuotedString => {
+          let (inside_url, url_magic_comments) = match stack.last() {
+            Some(ImportStackItem::Url { magic_comments, .. }) => (true, *magic_comments),
+            None => (false, None),
+            _ => continue,
+          };
+          Self::handle_import_string(
+            &mut self.handle_warning,
+            &mut import_data,
+            stream.lexer(),
+            tok_start,
+            tok_end,
+            inside_url,
+            url_magic_comments,
+          )?;
+        }
+        TokenKind::Ident if stack.is_empty() => {
+          Self::handle_import_ident(&mut import_data, stream, tok_start, tok_end);
+        }
+        TokenKind::WhiteSpace | TokenKind::Comment | TokenKind::BadComment => {}
+        _ if stack.is_empty() => import_data.record_other_prelude(tok_start, tok_end),
+        _ => {}
+      }
+    }
+  }
+
+  /// Skip only the immediate `url(...)` resource argument of an ignored
+  /// `@import` / `@namespace` token (plus an optional `@namespace` prefix ident
+  /// when directly followed by `url(...)`), leaving any subsequent tokens in
+  /// the surrounding prelude untouched.
+  fn skip_ignored_at_rule_url_argument(
+    &self,
+    stream: &mut TokenStream<'_, 's>,
+    kind: AtRuleKind,
+  ) -> Option<()> {
+    let keep_comments = self.mode_data.as_ref().is_some_and(ModeData::is_pure_mode);
+    let (first, first_fn) = stream.peek_nth_significant_skipping_comments(0);
+    let consume_url_function = if first.kind == TokenKind::Url {
+      stream.next_parser_token();
+      return Some(());
+    } else if first.kind == TokenKind::Function && first_fn == FunctionKind::Url {
+      true
+    } else if kind == AtRuleKind::Namespace && first.kind == TokenKind::Ident {
+      let (second, second_fn) = stream.peek_nth_significant_skipping_comments(1);
+      if second.kind == TokenKind::Url {
+        stream.next_parser_token();
+        stream.next_parser_token();
+        return Some(());
+      } else if second.kind == TokenKind::Function && second_fn == FunctionKind::Url {
+        stream.next_parser_token();
+        true
+      } else {
+        false
+      }
+    } else {
+      false
+    };
+    if !consume_url_function {
+      return Some(());
+    }
+    stream.next_parser_token();
+    let mut components = ComponentValues::default();
+    components.consume(TokenKind::Function);
+    while components.is_nested() {
+      match stream.peek_next_kind(keep_comments) {
+        TokenKind::Eof => return None,
+        TokenKind::LeftCurlyBracket | TokenKind::RightCurlyBracket | TokenKind::Semicolon
+          if components.depth() == 1 =>
+        {
+          return Some(());
+        }
+        kind => {
+          stream.next(keep_comments);
+          components.consume(kind);
+        }
+      }
+    }
+    Some(())
+  }
+
   pub(super) fn handle_at_keyword(
     &mut self,
     stream: &mut TokenStream<'_, 's>,
@@ -552,27 +1134,46 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   ) -> Option<()> {
     let name = stream.slice_trusted(start, end);
     let kind = Self::classify_at_rule(name, flags);
-    self.set_scan_context(stream, ScanContext::AtRule(kind));
+    if self.selector_square_depth != 0
+      || self.balanced.last_component().is_some()
+      || !matches!(
+        self.scan_context,
+        ScanContext::TopLevel | ScanContext::BlockItem
+      )
+    {
+      if matches!(kind, AtRuleKind::Import | AtRuleKind::Namespace) {
+        return self.skip_ignored_at_rule_url_argument(stream, kind);
+      }
+      return Some(());
+    }
     if kind == AtRuleKind::Namespace {
-      self.scope = Scope::AtNamespaceInvalid;
       self.handle_warning.handle_warning(Warning {
         range: Range::new(start, end),
         kind: WarningKind::NamespaceNotSupportedInBundledCss,
       });
-    } else if kind == AtRuleKind::Import {
+      Self::skip_at_rule(stream, self.structural_block_depth > 0)?;
+      self.restore_scan_context_for_scope(stream);
+      return Some(());
+    }
+    if kind == AtRuleKind::Import {
       if !self.allow_import_at_rule {
-        self.scope = Scope::AtImportInvalid;
         self.handle_warning.handle_warning(Warning {
           range: Range::new(start, end),
           kind: WarningKind::NotPrecededAtImport,
         });
+        Self::skip_at_rule(stream, self.structural_block_depth > 0)?;
+        self.restore_scan_context_for_scope(stream);
         return Some(());
       }
-      self.scope = Scope::InAtImport(ImportData::new(start));
-    } else if kind == AtRuleKind::Charset {
-      self.lex_charset_at_rule(stream, start)?;
+      self.lex_import_at_rule(stream, start)?;
       self.set_scan_context(stream, ScanContext::TopLevel);
       self.is_next_rule_prelude = true;
+      return Some(());
+    }
+    self.set_scan_context(stream, ScanContext::AtRule(kind));
+    if kind == AtRuleKind::Charset {
+      self.lex_charset_at_rule(stream, start)?;
+      self.restore_scan_context_for_scope(stream);
     } else if self.mode_data.is_some() {
       let mut can_contain_rules = true;
       if kind == AtRuleKind::Value {

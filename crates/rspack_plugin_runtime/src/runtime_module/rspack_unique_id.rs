@@ -3,7 +3,7 @@ use rspack_core::{
   RuntimeTemplate, impl_runtime_module, runtime_module_template,
 };
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct RspackUniqueIdRuntimeModule {
   bundler_name: String,
@@ -22,10 +22,6 @@ impl RspackUniqueIdRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for RspackUniqueIdRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,

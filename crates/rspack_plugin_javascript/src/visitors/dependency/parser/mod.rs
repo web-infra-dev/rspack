@@ -40,6 +40,7 @@ use swc_next_ecma_ast::{
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
   SourceType, Span, SymbolId, ThisExpression,
 };
+use swc_next_ecma_semantic::scope::ScopeFlags;
 use walk_this::ThisFreeState;
 pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
@@ -1719,7 +1720,7 @@ impl<'parser> JavascriptParser<'parser> {
         .semantic
         .scope(self.definitions_db.semantic_context.scope)
         .flags
-        .strict
+        .contains(ScopeFlags::STRICT)
     {
       return;
     }

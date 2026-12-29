@@ -37,8 +37,9 @@ use crate::{
 pub struct LexDependencies<'s, W> {
   dependency_context: DependencyContext<'s>,
   mode_data: Option<ModeData<'s>>,
-  scope: Scope<'s>,
+  scope: Scope,
   block_nesting_level: u32,
+  structural_block_depth: u32,
   allow_import_at_rule: bool,
   balanced: BalancedStack,
   is_next_rule_prelude: bool,
@@ -69,6 +70,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       },
       scope: Scope::TopLevel,
       block_nesting_level: 0,
+      structural_block_depth: 0,
       allow_import_at_rule: true,
       balanced: Default::default(),
       is_next_rule_prelude: true,
@@ -230,7 +232,18 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
       if self.scan_context == ScanContext::TopLevel
         && self.is_next_rule_prelude
-        && token.kind != TokenKind::AtKeyword
+        && !matches!(
+          token.kind,
+          TokenKind::WhiteSpace
+            | TokenKind::Comment
+            | TokenKind::BadComment
+            | TokenKind::AtKeyword
+            | TokenKind::Semicolon
+            | TokenKind::RightCurlyBracket
+            | TokenKind::Eof
+            | TokenKind::Cdo
+            | TokenKind::Cdc
+        )
       {
         self.set_scan_context(stream, ScanContext::Selector);
       }
@@ -334,7 +347,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             stream.next(keep_comments);
           }
         }
-        TokenKind::Delim if scans_selectors => {
+        TokenKind::Delim | TokenKind::Cdo | TokenKind::Cdc if scans_selectors => {
           if self.block_nesting_level == 0
             && let Some(mode_data) = &mut self.mode_data
           {
@@ -421,9 +434,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         ScanContext::Selector | ScanContext::ScopePrelude if selector_fast_forward_enabled => {
           self.fast_forward_selector(stream, keep_comments, has_mode);
         }
-        ScanContext::AtRule(_)
-          if !matches!(self.scope, Scope::InAtImport(_) | Scope::AtImportInvalid) =>
-        {
+        ScanContext::AtRule(_) => {
           self.fast_forward_at_rule(stream, keep_comments);
         }
         ScanContext::SpecialValue(property) => {
@@ -710,8 +721,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   }
 
   /// Synchronize statement and block state in one place. Inner component
-  /// delimiters cannot end a declaration; @import retains its legacy recovery
-  /// at a semicolon even inside malformed url()/supports() functions.
+  /// delimiters cannot end a declaration or close an enclosing block.
   fn handle_recovery_boundary(
     &mut self,
     stream: &mut TokenStream<'_, 's>,
@@ -724,12 +734,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         .iter()
         .any(|item| !item.kind.is_mode_class())
       || stream.value_is_nested();
-    let import_semicolon = token.kind == TokenKind::Semicolon
-      && matches!(
-        self.scope,
-        Scope::InAtImport(_) | Scope::AtImportInvalid | Scope::AtNamespaceInvalid
-      );
-    match RecoveryBoundary::at(token.kind, nested && !import_semicolon) {
+    match RecoveryBoundary::at(token.kind, nested) {
       Some(RecoveryBoundary::Eof) => {
         if self.scan_context.scans_selectors()
           && let Some(unclosed) = self.balanced.last_component()
@@ -745,19 +750,13 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       }
       Some(RecoveryBoundary::Semicolon) => {
         stream.reset_value_scan_states();
-        self.handle_semicolon(stream.lexer_mut(), token.range.start, token.range.end)?;
-        if import_semicolon {
-          // A recovered import must not leave an unfinished function/mode
-          // stack attached to the next top-level rule.
-          while self.balanced.pop(self.mode_data.as_mut()).is_some() {}
-        }
+        self.handle_semicolon(stream.lexer_mut(), token.range.end)?;
         match self.scope {
           Scope::TopLevel => {
             self.set_scan_context(stream, ScanContext::TopLevel);
             self.is_next_rule_prelude = true;
           }
           Scope::InBlock => self.set_scan_context(stream, ScanContext::BlockItem),
-          _ => {}
         }
         Some(())
       }

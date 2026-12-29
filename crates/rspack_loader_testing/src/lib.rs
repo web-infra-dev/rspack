@@ -1,10 +1,7 @@
-use std::{
-  borrow::Cow,
-  sync::{LazyLock, Mutex},
-};
+use std::sync::{LazyLock, Mutex};
 
 use async_trait::async_trait;
-use rspack_core::{CompilerId, Loader, LoaderContext, RunnerContext};
+use rspack_core::{CompilerId, Loader, LoaderContext, LoaderRequest, RunnerContext};
 use rspack_error::Result;
 use rspack_loader_runner::{DisplayWithSuffix, Identifier};
 use rspack_util::fx_hash::FxHashMap;
@@ -14,8 +11,10 @@ pub struct SimpleLoader;
 
 #[async_trait]
 impl Loader<RunnerContext> for SimpleLoader {
-  fn request(&self) -> Cow<'_, str> {
-    Cow::Borrowed(SIMPLE_LOADER_REQUEST)
+  fn request(&self) -> &LoaderRequest {
+    static REQUEST: LazyLock<LoaderRequest> =
+      LazyLock::new(|| LoaderRequest::builtin(SIMPLE_LOADER_REQUEST));
+    &REQUEST
   }
 
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -33,8 +32,10 @@ pub struct SimpleAsyncLoader;
 
 #[async_trait]
 impl Loader<RunnerContext> for SimpleAsyncLoader {
-  fn request(&self) -> Cow<'_, str> {
-    Cow::Borrowed(SIMPLE_ASYNC_LOADER_REQUEST)
+  fn request(&self) -> &LoaderRequest {
+    static REQUEST: LazyLock<LoaderRequest> =
+      LazyLock::new(|| LoaderRequest::builtin(SIMPLE_ASYNC_LOADER_REQUEST));
+    &REQUEST
   }
 
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -51,8 +52,10 @@ pub struct PitchingLoader;
 
 #[async_trait]
 impl Loader<RunnerContext> for PitchingLoader {
-  fn request(&self) -> Cow<'_, str> {
-    Cow::Borrowed(PITCHING_LOADER_REQUEST)
+  fn request(&self) -> &LoaderRequest {
+    static REQUEST: LazyLock<LoaderRequest> =
+      LazyLock::new(|| LoaderRequest::builtin(PITCHING_LOADER_REQUEST));
+    &REQUEST
   }
 
   async fn pitch(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -74,8 +77,10 @@ pub struct PassthroughLoader;
 
 #[async_trait]
 impl Loader<RunnerContext> for PassthroughLoader {
-  fn request(&self) -> Cow<'_, str> {
-    Cow::Borrowed(PASS_THROUGH_LOADER_REQUEST)
+  fn request(&self) -> &LoaderRequest {
+    static REQUEST: LazyLock<LoaderRequest> =
+      LazyLock::new(|| LoaderRequest::builtin(PASS_THROUGH_LOADER_REQUEST));
+    &REQUEST
   }
 
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -90,8 +95,10 @@ pub struct NoPassthroughLoader;
 
 #[async_trait]
 impl Loader<RunnerContext> for NoPassthroughLoader {
-  fn request(&self) -> Cow<'_, str> {
-    Cow::Borrowed(NO_PASS_THROUGH_LOADER_REQUEST)
+  fn request(&self) -> &LoaderRequest {
+    static REQUEST: LazyLock<LoaderRequest> =
+      LazyLock::new(|| LoaderRequest::builtin(NO_PASS_THROUGH_LOADER_REQUEST));
+    &REQUEST
   }
 
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
@@ -110,8 +117,10 @@ pub struct DependencyLoader;
 
 #[async_trait]
 impl Loader<RunnerContext> for DependencyLoader {
-  fn request(&self) -> Cow<'_, str> {
-    Cow::Borrowed(DEPENDENCY_LOADER_REQUEST)
+  fn request(&self) -> &LoaderRequest {
+    static REQUEST: LazyLock<LoaderRequest> =
+      LazyLock::new(|| LoaderRequest::builtin(DEPENDENCY_LOADER_REQUEST));
+    &REQUEST
   }
 
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {

@@ -3,7 +3,7 @@ use rspack_core::{
   impl_runtime_module, runtime_module_template,
 };
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct ChunkPrefetchPreloadFunctionRuntimeModule {
   runtime_function: RuntimeGlobals,
@@ -28,10 +28,6 @@ impl ChunkPrefetchPreloadFunctionRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for ChunkPrefetchPreloadFunctionRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   runtime_module_template!("runtime/chunk_prefetch_preload_function.ejs");
 
   async fn generate(

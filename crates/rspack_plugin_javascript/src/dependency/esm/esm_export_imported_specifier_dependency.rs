@@ -37,7 +37,8 @@ use rspack_util::{concat_string, json_stringify};
 use rustc_hash::{FxHashSet as HashSet, FxHasher};
 
 use super::{
-  esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
+  esm_import_dependency::{esm_import_dependency_get_linking_error, inlined_import_state},
+  esm_import_dependency_apply,
 };
 use crate::{
   Atom, JS_DEFAULT_KEYWORD, connection_active_inline_value_for_esm_export_imported_specifier,
@@ -531,7 +532,7 @@ impl ESMExportImportedSpecifierDependency {
             "/* empty/unused ESM star reexport */\n".to_string(),
             InitFragmentStage::StageESMExports,
             1,
-            InitFragmentKey::ESMEmptyReexport(import_var),
+            InitFragmentKey::ESMEmptyReexport(import_var.to_string()),
             None,
           )
           .boxed(),
@@ -542,7 +543,7 @@ impl ESMExportImportedSpecifierDependency {
           to_normal_comment("unused reexport *"),
           InitFragmentStage::StageESMExports,
           1,
-          InitFragmentKey::ESMUnusedReexport(import_var),
+          InitFragmentKey::ESMUnusedReexport(import_var.to_string()),
           None,
         )
         .boxed(),
@@ -800,7 +801,7 @@ impl ESMExportImportedSpecifierDependency {
               InitFragmentStage::StageESMImports
             },
             self.source_order,
-            InitFragmentKey::ESMDynamicReexport(import_var),
+            InitFragmentKey::ESMDynamicReexport(import_var.to_string()),
             None,
           )
           .boxed(),
@@ -1761,7 +1762,7 @@ impl DependencyConditionFn for ESMExportImportedSpecifierDependencyCondition {
     runtime: Option<&RuntimeSpec>,
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
-    _side_effects_state_artifact: &SideEffectsStateArtifact,
+    side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> ConnectionState {
     let dependency = module_graph.dependency_by_id(&connection.dependency_id);
@@ -1774,16 +1775,25 @@ impl DependencyConditionFn for ESMExportImportedSpecifierDependencyCondition {
       module_graph_cache,
       exports_info_artifact,
     );
-    let used = !matches!(mode, ExportMode::Unused | ExportMode::EmptyStar(_));
-    ConnectionState::Active(
-      used
-        && connection_active_inline_value_for_esm_export_imported_specifier(
-          &mode,
-          connection,
-          runtime,
-          module_graph,
-          exports_info_artifact,
-        ),
+    if matches!(mode, ExportMode::Unused | ExportMode::EmptyStar(_)) {
+      return ConnectionState::Active(false);
+    }
+    if connection_active_inline_value_for_esm_export_imported_specifier(
+      &mode,
+      connection,
+      runtime,
+      module_graph,
+      exports_info_artifact,
+    ) {
+      return ConnectionState::Active(true);
+    }
+    inlined_import_state(
+      connection,
+      runtime,
+      module_graph,
+      module_graph_cache,
+      side_effects_state_artifact,
+      exports_info_artifact,
     )
   }
 }

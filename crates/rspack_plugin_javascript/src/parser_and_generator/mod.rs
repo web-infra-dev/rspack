@@ -334,7 +334,6 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     // Keep the legacy SWC parser's permissive behavior for these semantic checks.
     let check_syntax = SyntaxChecks::all()
       - SyntaxChecks::REDECLARATIONS
-      - SyntaxChecks::TS_IMPORT_ALIAS_CONFLICTS
       - SyntaxChecks::REGEXP_LITERALS
       - SyntaxChecks::PRIVATE_NAME_REFERENCES
       - SyntaxChecks::DUPLICATE_PRIVATE_NAMES

@@ -65,6 +65,27 @@ fn streaming_tokenizer_reports_eof_tokens_after_unterminated_inputs() {
 }
 
 #[test]
+fn streaming_tokenizer_recognizes_cdo_and_cdc_tokens() {
+  let input = "<!-- --> --foo <";
+  let mut lexer = Lexer::new(input);
+  let tokens: Vec<_> = std::iter::from_fn(|| {
+    let token = lexer.next_token();
+    (token.kind != TokenKind::Eof).then_some((token.kind, token_text(input, token)))
+  })
+  .filter(|(kind, _)| *kind != TokenKind::WhiteSpace)
+  .collect();
+  assert_eq!(
+    tokens,
+    vec![
+      (TokenKind::Cdo, "<!--"),
+      (TokenKind::Cdc, "-->"),
+      (TokenKind::Ident, "--foo"),
+      (TokenKind::Delim, "<"),
+    ]
+  );
+}
+
+#[test]
 fn streaming_tokenizer_does_not_treat_string_comments_as_trivia() {
   let input = r#""/* not a comment */""#;
   let mut lexer = Lexer::new(input);
