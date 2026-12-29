@@ -431,9 +431,14 @@ const getDefault = compatGetDefaultExport(value);
 
 ### Rstest
 
-@9aoy
+With the release of Rstest 1.0, the core testing features, JavaScript API, and Reporter API are now stable.
 
-{/* TODO: Add Rstest updates before 2.4.0 stable release */}
+- **[Faster tests with lower memory usage](https://rstest.rs/blog/announcing-1-0#rspack-powered-execution).** Rstest analyzes dependencies and prebundles test environments at build time. In [**real-world migrations**](https://rstest.rs/blog/announcing-1-0#real-world-adoption), Redpanda Console cut integration test time by **72%**, and Khan Academy Perseus cut test time by **30%–47%** after migrating from Jest.
+- **[Reuse existing build configurations](https://rstest.rs/blog/announcing-1-0#reuse-build-config).** Adapters let you share configuration with Rsbuild, Rslib, Rspack, or a custom toolchain, avoiding duplicate setup.
+- **[One setup from unit tests to E2E](https://rstest.rs/blog/announcing-1-0#from-unit-to-e2e).** A single configuration covers Node.js and DOM tests, component tests in real browsers, Module Federation, and Playwright E2E tests.
+- **[Stability and performance improvements in 1.0](https://rstest.rs/blog/announcing-1-0#towards-stable-1-0).** Alongside the stable Reporter and JavaScript APIs, 1.0 cuts test time by 5%–16% across several benchmarks and reduces peak memory usage by over 30% in jsdom benchmarks compared with 0.12.6.
+
+For details, see the [Rstest 1.0 release post](https://rstest.rs/blog/announcing-1-0).
 
 ### Rspress
 

@@ -479,9 +479,14 @@ const getDefault = compatGetDefaultExport(value);
 
 ### Rstest
 
-@9aoy
+Rstest 1.0 发布，核心测试能力、JavaScript API 和 Reporter API 正式进入稳定阶段。
 
-{/* TODO: 2.4.0 正式发布前补充 Rstest 更新 */}
+- **[更快、更省内存](https://rstest.rs/zh/blog/announcing-1-0#rspack-powered-execution)**：把依赖分析与环境预打包前移到构建阶段。[**实际项目**](https://rstest.rs/zh/blog/announcing-1-0#real-world-adoption)中，Redpanda Console 集成测试耗时减少 **72%**，Khan Academy Perseus 从 Jest 迁移后测试耗时减少 **30%–47%**。
+- **[复用已有构建配置](https://rstest.rs/zh/blog/announcing-1-0#reuse-build-config)**：通过适配器直接继承 Rsbuild、Rslib、Rspack 或自定义工具链配置，减少重复维护。
+- **[覆盖完整测试链路](https://rstest.rs/zh/blog/announcing-1-0#from-unit-to-e2e)**：同一套配置覆盖 Node.js、DOM、真实浏览器组件测试、Module Federation 与 Playwright E2E。
+- **[1.0 稳定化与提速减内存](https://rstest.rs/zh/blog/announcing-1-0#towards-stable-1-0)**：稳定 Reporter API 与 JavaScript API，相比 0.12.6 多项典型场景耗时再降 5%–16%，jsdom 峰值内存降幅超 30%。
+
+详情请查看 [Rstest 1.0 发布博客](https://rstest.rs/zh/blog/announcing-1-0)。
 
 ### Rspress
 
