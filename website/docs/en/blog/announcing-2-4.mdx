@@ -212,8 +212,6 @@ react.useState(0);
 
 ### Rewrite matching paths with `module.rules[].as` \{#rules-as}
 
-@intellild
-
 Module rules now support `as`, a path template option using the `[resource-path]` placeholder ([#15917](https://github.com/web-infra-dev/rspack/pull/15917), [#16551](https://github.com/web-infra-dev/rspack/pull/16551)).
 
 When a rule with `as` matches, Rspack rewrites the matching path for subsequent and nested rules while keeping the original resource intact for file reading and loaders. This makes it straightforward to chain rules across virtual extensions without modifying the underlying file:

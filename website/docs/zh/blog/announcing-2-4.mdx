@@ -214,8 +214,6 @@ react.useState(0);
 
 ### 使用 `module.rules[].as` 改写匹配路径 \{#rules-as}
 
-@intellild
-
 模块规则现支持 `as` 路径模板配置（支持 `[resource-path]` 占位符）（[#15917](https://github.com/web-infra-dev/rspack/pull/15917)、[#16551](https://github.com/web-infra-dev/rspack/pull/16551)）。
 
 当带有 `as` 的规则命中后，Rspack 会为后续规则及嵌套规则改写匹配路径，同时保持文件读取与 loader 处理所使用的原始资源不变，便于按虚拟后缀串联多条规则：
