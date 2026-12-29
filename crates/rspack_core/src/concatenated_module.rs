@@ -1076,14 +1076,7 @@ impl Module for ConcatenatedModule {
                     .insert(ns_import, internal_ns_import.clone());
                 } else {
                   let new_name = if name_allocator.contains(&ns_import) {
-                    name_allocator.find_new_name(
-                      concatenation_context
-                        .escaped_names
-                        .get(&ns_import)
-                        .expect("should have escaped name")
-                        .as_ref(),
-                      &[],
-                    )
+                    name_allocator.find_new_name(&escape_name_atom_ref(&ns_import), &[])
                   } else {
                     name_allocator.insert(ns_import.clone());
                     ns_import.clone()
@@ -1191,9 +1184,8 @@ impl Module for ConcatenatedModule {
     // Move it off the critical path once naming is complete.
     drop(name_allocator);
 
-    // The escaped naming maps can retain a large amount of temporary state.
+    // The naming maps can retain a large amount of temporary state.
     // Move them off the critical path once naming is complete.
-    fast_set(&mut concatenation_context.escaped_names, HashMap::default());
     fast_set(
       &mut concatenation_context.source_identifiers,
       HashMap::default(),
@@ -2997,16 +2989,12 @@ pub fn split_readable_identifier(extra_info: &str) -> Vec<Atom> {
   splitted_info
 }
 
-pub fn escape_name_atom_ref(name: &Atom) -> Atom {
+pub fn escape_name_atom_ref(name: &Atom) -> Cow<'_, str> {
   if name == DEFAULT_EXPORT {
-    return Atom::default();
+    return Cow::Borrowed("");
   }
   if name == NAMESPACE_OBJECT_EXPORT {
-    return Atom::from("namespaceObject");
+    return Cow::Borrowed("namespaceObject");
   }
-
-  match escape_identifier(name.as_str()) {
-    Cow::Borrowed(_) => name.clone(),
-    Cow::Owned(name) => Atom::from(name),
-  }
+  escape_identifier(name)
 }
