@@ -256,7 +256,7 @@ export default {
 
 ### `nativeWatcher` 支持轮询和软链接 \{#rspack-watcher}
 
-`nativeWatcher` 是 Rspack 用 Rust 实现的文件监听器。重新构建时，Rspack 会复用同一个监听器实例，根据依赖的变化更新监听的文件和目录。
+`nativeWatcher` 是 Rspack 对标 [Watchpack](https://github.com/webpack/watchpack) 用 Rust 实现的文件监听器。重新构建时，Rspack 会复用同一个监听器实例，根据依赖的变化更新监听的文件和目录。
 
 目前，`nativeWatcher` 仍处于实验阶段，Rspack 默认使用 Watchpack。你可以将 [`experiments.nativeWatcher`](/zh/config/experiments#experimentsnativewatcher) 设为 `true` 来试用。
 
