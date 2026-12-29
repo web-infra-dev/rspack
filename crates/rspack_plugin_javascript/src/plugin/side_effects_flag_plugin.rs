@@ -418,29 +418,35 @@ async fn optimize_dependencies(
           continue;
         }
         let dep = module_graph.dependency_by_id(&connection.dependency_id);
-        if dep.is::<ESMExportImportedSpecifierDependency>() && modules.insert(original_module) {
+        // A redirect through require() also depends on the final module's exports type.
+        if (dep.is::<ESMExportImportedSpecifierDependency>()
+          || dep.is::<CommonJsExportRequireDependency>())
+          && modules.insert(original_module)
+        {
           affected_incoming_modules(&original_module, module_graph, modules);
         }
       }
     }
 
-    let modules: IdentifierSet = mutations.iter().fold(
-      IdentifierSet::default(),
-      |mut modules, mutation| match mutation {
-        Mutation::ModuleAdd { module } | Mutation::ModuleUpdate { module } => {
-          if modules.insert(*module) {
-            affected_incoming_modules(module, module_graph, &mut modules);
-          }
-          modules.extend(
-            module_graph
-              .get_outgoing_connections(module)
-              .map(|connection| *connection.module_identifier()),
-          );
-          modules
-        }
-        _ => modules,
-      },
-    );
+    let changed_modules = mutations.iter().filter_map(|mutation| match mutation {
+      Mutation::ModuleAdd { module } | Mutation::ModuleUpdate { module } => Some(module),
+      _ => None,
+    });
+    let mut modules = IdentifierSet::default();
+    // Walk re-exports before adding outgoing targets. Otherwise a second changed
+    // module can look visited just because the first one imports it.
+    for module in changed_modules.clone() {
+      if modules.insert(*module) {
+        affected_incoming_modules(module, module_graph, &mut modules);
+      }
+    }
+    for module in changed_modules {
+      modules.extend(
+        module_graph
+          .get_outgoing_connections(module)
+          .map(|connection| *connection.module_identifier()),
+      );
+    }
 
     tracing::debug!(target: incremental::TRACING_TARGET, passes = %IncrementalPasses::OPTIMIZE_DEPENDENCIES, %mutations, ?modules);
     let logger = compilation.get_logger("rspack.incremental.optimizeDependencies");
