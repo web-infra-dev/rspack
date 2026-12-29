@@ -1,7 +1,7 @@
 use std::{fmt::Debug, hash::Hash};
 
 use regex::RegexBuilder;
-use regex_syntax::hir::{Hir, HirKind, Look, literal::ExtractKind};
+use regex_syntax::hir::{Class, ClassUnicodeRange, Hir, HirKind, Look, literal::ExtractKind};
 use regress::Match;
 use rspack_error::{Error, error};
 
@@ -111,6 +111,10 @@ pub enum Algo {
     pats: Vec<String>,
     ignore_case: bool,
   },
+  PathSuffix {
+    unix: Box<[u8]>,
+    separators: Box<[usize]>,
+  },
   RustRegex(HashRustRegex),
   Regress(HashRegressRegex),
 }
@@ -151,6 +155,9 @@ impl Algo {
     }
 
     let hir = regex_syntax::parse(expr).ok()?;
+    if !ignore_case && let Some(algo) = try_compile_path_suffix(&hir) {
+      return Some(algo);
+    }
     let seq = regex_syntax::hir::literal::Extractor::new()
       .kind(ExtractKind::Suffix)
       .extract(&hir);
@@ -181,6 +188,25 @@ impl Algo {
 
   pub(crate) fn test(&self, str: &str) -> bool {
     match self {
+      Algo::PathSuffix { unix, separators } => {
+        let Some(start) = str.len().checked_sub(unix.len()) else {
+          return false;
+        };
+        let tail = &str.as_bytes()[start..];
+        // Match the common all-slash form with a single comparison.
+        if tail == unix.as_ref() {
+          return true;
+        }
+        // Check the filename first. Only separator classes may match a backslash.
+        let mut end = unix.len();
+        for &i in separators.iter().rev() {
+          if !matches!(tail[i], b'/' | b'\\') || tail[i + 1..end] != unix[i + 1..end] {
+            return false;
+          }
+          end = i;
+        }
+        true
+      }
       Algo::RustRegex(regex) => regex.regex.is_match(str),
       Algo::Regress(regex) => regex.find(str).is_some(),
       Algo::EndWith { pats, ignore_case } => {
@@ -192,16 +218,57 @@ impl Algo {
           if let [pat] = pats.as_slice() {
             return str.ends_with(pat);
           }
-          pats.iter().any(|pat| {
-            let Some(tail) = str.as_bytes().get(str.len().wrapping_sub(pat.len())..) else {
-              return false;
-            };
-            tail.first() == pat.as_bytes().first() && tail == pat.as_bytes()
-          })
+          pats.iter().any(|pat| str.ends_with(pat))
         }
       }
     }
   }
+}
+
+// Each separator class doubles the number of suffixes the extractor would emit.
+// Store one path and the offsets where either slash is allowed instead.
+fn try_compile_path_suffix(hir: &Hir) -> Option<Algo> {
+  let HirKind::Concat(nodes) = hir.kind() else {
+    return None;
+  };
+  let (end, nodes) = nodes.split_last()?;
+  let (parts, remainder) = nodes.as_chunks::<2>();
+  // Stay within regex-syntax's default limits of 250 literals and 100 bytes
+  // per literal. Eight separators would already produce 256 alternatives.
+  if !(2..=7).contains(&parts.len())
+    || !remainder.is_empty()
+    || end.kind() != &HirKind::Look(Look::End)
+  {
+    return None;
+  }
+
+  let mut unix = Vec::new();
+  let mut separators = Vec::with_capacity(parts.len());
+  for [separator, literal] in parts {
+    let (HirKind::Class(Class::Unicode(class)), HirKind::Literal(lit)) =
+      (separator.kind(), literal.kind())
+    else {
+      return None;
+    };
+    if class.ranges()
+      != [
+        ClassUnicodeRange::new('/', '/'),
+        ClassUnicodeRange::new('\\', '\\'),
+      ]
+    {
+      return None;
+    }
+    if unix.len() + 1 + lit.0.len() > 100 {
+      return None;
+    }
+    separators.push(unix.len());
+    unix.push(b'/');
+    unix.extend_from_slice(&lit.0);
+  }
+  Some(Algo::PathSuffix {
+    unix: unix.into_boxed_slice(),
+    separators: separators.into_boxed_slice(),
+  })
 }
 
 fn is_ends_with_regex(hir: &Hir) -> bool {
@@ -242,7 +309,7 @@ mod test_algo {
     fn end_with_pats(&self) -> std::collections::HashSet<&str> {
       match self {
         Algo::EndWith { pats, .. } => pats.iter().map(|s| s.as_str()).collect(),
-        Algo::Regress(_) | Algo::RustRegex(_) => panic!("expect EndWith"),
+        Algo::PathSuffix { .. } | Algo::Regress(_) | Algo::RustRegex(_) => panic!("expect EndWith"),
       }
     }
 

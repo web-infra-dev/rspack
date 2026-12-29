@@ -8,3 +8,11 @@ it("should match rule with resource query", function () {
 	var a4 = require('data:application/node,module.exports = ["a"];');
 	expect(a4).toEqual(["a"]);
 });
+
+it("should match path suffixes with either separator in resource queries", function () {
+	expect(require("./a?path=/src/worker.js")).toEqual(["a", "?worker"]);
+	expect(require("./a?path=\\src\\worker.js")).toEqual(["a", "?worker"]);
+	expect(require("./a?path=/src\\worker.js")).toEqual(["a", "?worker"]);
+	expect(require("./a?path=/other/worker.js")).toEqual(["a"]);
+	expect(require("./a?path=/src/worker.jsx")).toEqual(["a"]);
+});
