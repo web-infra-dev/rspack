@@ -29,7 +29,10 @@ static WORKER_STATIC_URL_MATCHER: LazyLock<PlaceholderFinder> =
 #[derive(Debug, Default)]
 pub struct URLPlugin {}
 
-async fn get_chunk_output_path(compilation: &Compilation, chunk_ukey: ChunkUkey) -> Result<String> {
+pub async fn get_chunk_output_path(
+  compilation: &Compilation,
+  chunk_ukey: ChunkUkey,
+) -> Result<String> {
   let chunk = compilation
     .build_chunk_graph_artifact
     .chunk_by_ukey

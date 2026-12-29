@@ -19,11 +19,12 @@ use rspack_core::{
   rspack_sources::{ReplaceSource, Source},
 };
 use rspack_error::{Diagnostic, Result};
+use rspack_hash::{RspackHash, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
 use rspack_paths::{Utf8PathBuf as PathBuf, Utf8PathExt};
 use rspack_plugin_javascript::{
-  JavascriptModulesRenderChunkContent, JsPlugin, RenderSource,
+  JavascriptModulesChunkHash, JavascriptModulesRenderChunkContent, JsPlugin, RenderSource,
   dependency::{
     CommonJsExportRequireDependencyTemplate, CommonJsFullRequireDependencyTemplate,
     CommonJsRequireDependencyTemplate, ImportDependencyTemplate, RequireHeaderDependencyTemplate,
@@ -305,6 +306,7 @@ async fn compilation(
     Arc::new(ExternalBindingBailout),
   );
   JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks.chunk_hash.tap(js_chunk_hash::new(plugin));
     hooks
       .render_chunk_content
       .tap(render_chunk_content::new(plugin));
@@ -349,6 +351,28 @@ async fn compilation(
       template: worker_template,
     }),
   );
+  Ok(())
+}
+
+#[plugin_hook(JavascriptModulesChunkHash for EsmLibraryPlugin)]
+async fn js_chunk_hash(
+  &self,
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  hasher: &mut RspackHasher,
+) -> Result<()> {
+  // Changes to a moved entry must invalidate the facade's cached JavaScript.
+  if let Some(link) = self.links.borrow().get(chunk_ukey) {
+    for (owner, request) in &link.facade_star_exports {
+      compilation
+        .build_chunk_graph_artifact
+        .chunk_by_ukey
+        .expect_get(owner)
+        .id()
+        .hash(hasher);
+      request.hash(hasher);
+    }
+  }
   Ok(())
 }
 

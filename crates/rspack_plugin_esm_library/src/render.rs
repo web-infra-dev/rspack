@@ -1,6 +1,6 @@
 mod runtime_mode;
 
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, collections::hash_map::Entry, sync::Arc};
 
 use rspack_collections::IdentifierIndexSet;
 use rspack_core::{
@@ -12,14 +12,16 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_intern::Atom;
+use rspack_paths::Utf8PathExt;
 use rspack_plugin_javascript::{
   JsPlugin, RenderSource,
   runtime::{AUTO_PUBLIC_PATH_MATCHER, render_module, render_runtime_modules},
-  url_plugin::replace_static_url_placeholders,
+  url_plugin::{get_chunk_output_path, replace_static_url_placeholders},
 };
 use rspack_util::{
   SpanExt,
   fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet},
+  identifier::relative_path_to_request,
 };
 
 use self::runtime_mode::{RuntimeImportRenderContext, RuntimeRenderContext, renderer_for};
@@ -88,9 +90,22 @@ use crate::EsmLibraryPlugin;
 pub(super) struct RequestSlot {
   pub imports: ConcatSource,
   pub re_exports: ConcatSource,
+  has_star_export: bool,
 }
 
 type RequestSlots = FxIndexMap<RawImportSource, RequestSlot>;
+
+impl RequestSlot {
+  fn add_star_export(&mut self, source: &str) {
+    if !self.has_star_export {
+      self.has_star_export = true;
+      self.re_exports.add(RawStringSource::from(format!(
+        "export * from {};\n",
+        rspack_util::json_stringify_str(source)
+      )));
+    }
+  }
+}
 
 impl EsmLibraryPlugin {
   fn get_entrypoint(chunk_ukey: ChunkUkey, compilation: &Compilation) -> Option<&ChunkGroup> {
@@ -616,11 +631,9 @@ var {} = {{}};
       let Some(source) = Self::parse_external_request(&contents.start) else {
         continue;
       };
-      request_slots
-        .entry(source)
-        .or_default()
-        .imports
-        .add(RawStringSource::from(contents.start));
+      let slot = request_slots.entry(source).or_default();
+      slot.has_star_export |= Self::is_rslib_star_reexport_fragment(fragment.key());
+      slot.imports.add(RawStringSource::from(contents.start));
       moved_fragment_keys.insert(fragment.key().clone());
     }
     chunk_init_fragments.retain(|fragment| !moved_fragment_keys.contains(fragment.key()));
@@ -639,10 +652,7 @@ var {} = {{}};
         .or_default();
       for name in export_names {
         if name == "*" {
-          slot.re_exports.add(RawStringSource::from(format!(
-            "export * from {};\n",
-            rspack_util::json_stringify_str(source)
-          )));
+          slot.add_star_export(source);
         } else {
           let name_str = export_name(name).expect("should have export_name");
           slot.re_exports.add(RawStringSource::from(format!(
@@ -697,6 +707,33 @@ var {} = {{}};
       stmt.push_str(&rspack_util::json_stringify_str(&from_str));
       stmt.push_str(";\n");
       slot.re_exports.add(RawStringSource::from(stmt));
+    }
+
+    // Request the original chunks first to preserve evaluation order. Relative
+    // externals must still resolve to the same file as in the shared chunk.
+    let mut directories = FxHashMap::default();
+    for (owner, request) in &chunk_link.facade_star_exports {
+      let source = if request.starts_with("./") || request.starts_with("../") {
+        let (from, target) = match directories.entry(*owner) {
+          Entry::Occupied(entry) => entry.into_mut(),
+          Entry::Vacant(entry) => {
+            let root = &compilation.options.output.path;
+            let mut from = root.join(&output_path);
+            from.pop();
+            let mut target = root.join(get_chunk_output_path(compilation, *owner).await?);
+            target.pop();
+            entry.insert((from, target))
+          }
+        };
+        let relative = target.join(request).relative(from);
+        Cow::Owned(relative_path_to_request(&relative.to_slash()).into_owned())
+      } else {
+        Cow::Borrowed(request.as_str())
+      };
+      request_slots
+        .entry(RawImportSource::Source((source.to_string(), None)))
+        .or_default()
+        .add_star_export(&source);
     }
 
     let mut re_export_source = ConcatSource::default();
