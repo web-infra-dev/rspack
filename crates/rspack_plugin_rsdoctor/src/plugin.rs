@@ -33,15 +33,14 @@ use crate::{
   RsdoctorExportUsageDependency, RsdoctorModuleGraph, RsdoctorModuleIdsPatch,
   RsdoctorModuleSourcesPatch, RsdoctorPluginHooks, RsdoctorStatsModuleIssuer,
   chunk_graph::{
-    collect_assets, collect_chunk_assets, collect_chunk_dependencies, collect_chunk_modules,
-    collect_chunks, collect_entrypoint_assets, collect_entrypoints,
+    collect_assets, collect_chunk_assets, collect_chunk_modules, collect_chunks,
+    collect_entrypoint_assets, collect_entrypoints,
   },
   module_graph::{
     collect_active_export_usage_dependencies, collect_concatenated_modules,
     collect_connections_only_imports, collect_export_usage_dependencies,
-    collect_export_usage_edges, collect_json_module_sizes, collect_module_dependencies,
-    collect_module_ids, collect_module_original_sources, collect_module_side_effects_locations,
-    collect_modules,
+    collect_export_usage_edges, collect_json_module_sizes, collect_module_connections,
+    collect_module_ids, collect_module_original_sources, collect_modules,
   },
 };
 
@@ -307,17 +306,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
   // 1. collect chunks
   rsd_chunks.extend(collect_chunks(&chunks, chunk_graph, chunk_group_by_ukey));
 
-  // 2. collect chunk dependencies
-  let chunk_dependencies =
-    collect_chunk_dependencies(&chunks, &rsd_chunks, chunk_group_by_ukey, chunk_by_ukey);
-  for (chunk_id, (parents, children)) in chunk_dependencies {
-    if let Some(rsd_chunk) = rsd_chunks.get_mut(&chunk_id) {
-      rsd_chunk.imported.extend(parents);
-      rsd_chunk.dependencies.extend(children);
-    }
-  }
-
-  // 3. collect entrypoints
+  // 2. collect entrypoints
   rsd_entrypoints.extend(collect_entrypoints(
     &compilation.build_chunk_graph_artifact.entrypoints,
     &rsd_chunks,
@@ -431,9 +420,22 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
   }
 
   // 4. collect module dependencies
-  let dependency_infos = collect_module_dependencies(&modules, &module_ukey_map, module_graph);
-  for (origin_module_id, dependencies) in dependency_infos {
-    for (dep_module_id, (dep_id, dependency)) in dependencies {
+  let connections = collect_module_connections(
+    &modules,
+    &module_ukey_map,
+    module_graph,
+    &compilation.module_graph_cache_artifact,
+    &compilation
+      .build_module_graph_artifact
+      .side_effects_state_artifact,
+    &compilation.exports_info_artifact,
+  );
+  let mut imports = HashMap::default();
+  for (origin_module_id, info) in connections {
+    for (target, import) in info.imports {
+      imports.entry(target).or_insert_with(Vec::new).push(import);
+    }
+    for (dep_module_id, (dep_id, dependency)) in info.dependencies {
       if let Some(rsd_module) = rsd_modules.get_mut(&dep_module_id) {
         rsd_module.imported.insert(dependency.module);
       }
@@ -471,30 +473,12 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
     }
   }
 
-  // 6. collect side_effects locations
-  let side_effects_locations_map =
-    collect_module_side_effects_locations(&modules, &module_ukey_map, module_graph);
-  for (module_id, locations) in side_effects_locations_map {
-    if let Some(rsd_module) = rsd_modules.get_mut(&module_id) {
-      rsd_module.side_effects_locations = locations;
-    }
-  }
-
+  // 6. collect single imports
   let module_ukey_to_info: HashMap<ModuleUkey, (String, bool)> = rsd_modules
     .values()
     .map(|m| (m.ukey, (m.path.clone(), m.is_entry)))
     .collect();
-  let connections_only_imports = collect_connections_only_imports(
-    &modules,
-    &module_ukey_map,
-    module_graph,
-    &compilation.module_graph_cache_artifact,
-    &compilation
-      .build_module_graph_artifact
-      .side_effects_state_artifact,
-    &compilation.exports_info_artifact,
-    &module_ukey_to_info,
-  );
+  let connections_only_imports = collect_connections_only_imports(imports, &module_ukey_to_info);
 
   // 7. collect chunk modules
   let chunk_modules =
