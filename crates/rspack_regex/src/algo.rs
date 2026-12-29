@@ -136,16 +136,59 @@ impl Segment {
   }
 }
 
+/// A masked comparison for up to eight trailing bytes. Cloning an Algo copies
+/// these two words so the matcher can be reused without cloning a string.
+#[derive(Clone, Debug, Hash)]
+pub struct ShortSuffix {
+  mask: u64,
+  value: u64,
+}
+
+impl ShortSuffix {
+  fn new(bytes: &[u8], ignore_case: bool) -> Self {
+    // Store the suffix in the low bytes in the same order as tail_word.
+    let mut mask = 0;
+    let mut value = 0;
+    for &byte in bytes {
+      // Clear the ASCII case bit only at letters, keeping punctuation exact.
+      let bits = if ignore_case && byte.is_ascii_alphabetic() {
+        0xdf
+      } else {
+        0xff
+      };
+      mask = (mask << 8) | u64::from(bits);
+      value = (value << 8) | u64::from(byte & bits);
+    }
+    Self { mask, value }
+  }
+
+  #[inline]
+  fn matches(&self, tail: u64) -> bool {
+    tail & self.mask == self.value
+  }
+}
+
+#[inline]
+fn tail_word(text: &str) -> u64 {
+  let bytes = text.as_bytes();
+  if let Some(tail) = bytes.last_chunk::<8>() {
+    return u64::from_be_bytes(*tail);
+  }
+  // Zero padding cannot match a missing byte because short suffixes exclude NUL.
+  bytes.iter().fold(0, |word, &b| (word << 8) | u64::from(b))
+}
+
 #[derive(Clone, Debug, Hash)]
 pub enum Algo {
   /// Regress is considered having the same behaviors as RegExp in JS.
   /// But Regress has poor performance. To improve performance of regex matching,
   /// we would try to use some fast algo to do matching, when we detect some special pattern.
   /// See details at https://github.com/web-infra-dev/rspack/pull/3113
-  EndWith {
-    pats: Vec<String>,
-    ignore_case: bool,
-  },
+  EndWith(Box<[String]>),
+  EndWithIgnoreCase(Box<[String]>),
+  // Inline the common single suffix so it needs no separate allocation.
+  ShortSuffix(ShortSuffix),
+  ShortSuffixes(Box<[ShortSuffix]>),
   Segment(Segment),
   RustRegex(HashRustRegex),
   Regress(HashRegressRegex),
@@ -203,24 +246,36 @@ impl Algo {
       .extract(&hir);
     if is_ends_with_regex(&hir) && seq.is_exact() {
       let literals = seq.literals()?;
-      let mut pats = Vec::with_capacity(literals.len());
-
-      if ignore_case {
-        // Only use case-insensitive fast path when all suffix literals are ASCII.
-        for item in literals.iter() {
-          let bytes = item.as_bytes();
-          if !bytes.iter().all(u8::is_ascii) {
-            return None;
-          }
-          pats.push(String::from_utf8_lossy(bytes).to_string());
+      if literals.iter().all(|lit| {
+        let bytes = lit.as_bytes();
+        (1..=8).contains(&bytes.len()) && bytes.is_ascii() && !bytes.contains(&0)
+      }) {
+        if let [lit] = literals {
+          return Some(Self::ShortSuffix(ShortSuffix::new(
+            lit.as_bytes(),
+            ignore_case,
+          )));
         }
-      } else {
-        for item in literals.iter() {
-          pats.push(String::from_utf8_lossy(item.as_bytes()).to_string());
-        }
+        let suffixes = literals
+          .iter()
+          .map(|lit| ShortSuffix::new(lit.as_bytes(), ignore_case))
+          .collect();
+        return Some(Self::ShortSuffixes(suffixes));
       }
 
-      Some(Algo::EndWith { pats, ignore_case })
+      if ignore_case && !literals.iter().all(|lit| lit.as_bytes().is_ascii()) {
+        return None;
+      }
+
+      let pats = literals
+        .iter()
+        .map(|lit| String::from_utf8_lossy(lit.as_bytes()).into_owned())
+        .collect();
+      Some(if ignore_case {
+        Self::EndWithIgnoreCase(pats)
+      } else {
+        Self::EndWith(pats)
+      })
     } else {
       None
     }
@@ -228,18 +283,20 @@ impl Algo {
 
   pub(crate) fn test(&self, str: &str) -> bool {
     match self {
+      Algo::ShortSuffix(suffix) => suffix.matches(tail_word(str)),
+      Algo::ShortSuffixes(suffixes) => {
+        let tail = tail_word(str);
+        suffixes.iter().any(|suffix| suffix.matches(tail))
+      }
       Algo::Segment(segment) => segment.find(str).is_some(),
       Algo::RustRegex(regex) => regex.regex.is_match(str),
       Algo::Regress(regex) => regex.find(str).is_some(),
-      Algo::EndWith { pats, ignore_case } => {
-        if *ignore_case {
-          pats
-            .iter()
-            .any(|pat| ends_with_ascii_case_insensitive(str, pat))
-        } else {
-          pats.iter().any(|pat| str.ends_with(pat))
-        }
-      }
+      Algo::EndWith(pats) => pats
+        .iter()
+        .any(|pat| str.as_bytes().ends_with(pat.as_bytes())),
+      Algo::EndWithIgnoreCase(pats) => pats
+        .iter()
+        .any(|pat| ends_with_ascii_case_insensitive(str, pat)),
     }
   }
 }
@@ -279,15 +336,14 @@ mod test_algo {
   use super::*;
 
   impl Algo {
-    fn end_with_pats(&self) -> std::collections::HashSet<&str> {
-      match self {
-        Algo::EndWith { pats, .. } => pats.iter().map(|s| s.as_str()).collect(),
-        Algo::Regress(_) | Algo::RustRegex(_) | Algo::Segment(_) => panic!("expect EndWith"),
-      }
-    }
-
     fn is_end_with(&self) -> bool {
-      matches!(self, Self::EndWith { .. })
+      matches!(
+        self,
+        Self::EndWith(_)
+          | Self::EndWithIgnoreCase(_)
+          | Self::ShortSuffix(_)
+          | Self::ShortSuffixes(_)
+      )
     }
 
     fn is_regress(&self) -> bool {
@@ -332,16 +388,20 @@ mod test_algo {
 
   #[test]
   fn correct_end_with() {
-    use std::collections::HashSet;
-    let algo = Algo::new("\\.js$", "").unwrap();
-    assert_eq!(algo.end_with_pats(), HashSet::from([".js"]));
-    let algo = Algo::new("\\.(jsx?|tsx?)$", "").unwrap();
-    assert_eq!(
-      algo.end_with_pats(),
-      HashSet::from([".jsx", ".tsx", ".js", ".ts"])
-    );
-    let algo = Algo::new("\\.(svg|png)$", "").unwrap();
-    assert_eq!(algo.end_with_pats(), HashSet::from([".svg", ".png"]));
+    for (pattern, suffixes) in [
+      (r"\.js$", &[".js"][..]),
+      (r"\.(jsx?|tsx?)$", &[".jsx", ".tsx", ".js", ".ts"]),
+      (r"\.(svg|png)$", &[".svg", ".png"]),
+    ] {
+      let algo = Algo::new(pattern, "").unwrap();
+      assert!(algo.is_end_with());
+      for suffix in suffixes {
+        assert!(algo.test(suffix));
+        assert!(algo.test(&format!("src/index{suffix}")));
+        assert!(!algo.test(&suffix[1..]));
+        assert!(!algo.test(&format!("src/index{suffix}.map")));
+      }
+    }
   }
 
   #[test]
