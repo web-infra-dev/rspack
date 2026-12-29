@@ -304,6 +304,10 @@ impl CachedPathImpl {
       .map(|m| m.metadata)
   }
 
+  pub fn is_missing(&self) -> bool {
+    matches!(self.meta.get(), Some(None))
+  }
+
   pub async fn is_file(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
     if let Some(meta) = self.meta(fs).await {
       ctx.add_file_dependency(self);
@@ -429,7 +433,8 @@ impl CachedPathImpl {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct PackageLookup {
   directory: Weak<CachedPathImpl>,
-  package: Option<Arc<PackageJson>>,
+  // Number of directories before the nearest manifest, or the full chain on a miss.
+  misses: usize,
 }
 
 impl CachedPath {
@@ -444,7 +449,7 @@ impl CachedPath {
     fs: &(dyn FileSystem + Send + Sync),
     options: &ResolveOptions,
     ctx: &mut Ctx,
-  ) -> Result<Option<Arc<PackageJson>>, ResolveError> {
+  ) -> Result<Option<&Arc<PackageJson>>, ResolveError> {
     let mut cache_value = self;
     // Go up directories when the querying path is not a directory
     while !cache_value.is_dir(fs, ctx).await {
@@ -456,18 +461,25 @@ impl CachedPath {
     }
     // The same starting directory has the same parent chain. The previous
     // lookup already recorded both found and missing manifests in this context.
+    let mut dirs = std::iter::successors(Some(cache_value), |dir| dir.parent());
     if std::ptr::eq(ctx.last_package.directory.as_ptr(), cache_value.as_ref()) {
-      return Ok(ctx.last_package.package.clone());
+      // Borrow from the same initialized cell as a normal lookup.
+      return Ok(
+        dirs
+          .nth(ctx.last_package.misses)
+          .and_then(|dir| dir.package_json.get())
+          .and_then(Option::as_ref),
+      );
     }
 
-    let mut current = Some(cache_value);
+    let mut misses = 0;
     let mut package = None;
-    while let Some(dir) = current {
+    for dir in dirs {
       package = dir.package_json(fs, options, ctx).await?;
       if package.is_some() {
         break;
       }
-      current = dir.parent();
+      misses += 1;
     }
 
     // Sibling probes check alias fields on each extension. Without dependency
@@ -475,7 +487,7 @@ impl CachedPath {
     if ctx.missing_dependencies.is_some() && !options.alias_fields.is_empty() {
       ctx.last_package = PackageLookup {
         directory: Arc::downgrade(&cache_value.0),
-        package: package.clone(),
+        misses,
       };
     }
     Ok(package)
@@ -494,7 +506,7 @@ impl CachedPathImpl {
     fs: &(dyn FileSystem + Send + Sync),
     options: &ResolveOptions,
     ctx: &mut Ctx,
-  ) -> Result<Option<Arc<PackageJson>>, ResolveError> {
+  ) -> Result<Option<&Arc<PackageJson>>, ResolveError> {
     if let Some(pkg) = self.package_json.get() {
       // Preserve ctx dependency tracking on cache hit.
       match pkg {
@@ -505,7 +517,7 @@ impl CachedPathImpl {
           }
         }
       }
-      return Ok(pkg.clone());
+      return Ok(pkg.as_ref());
     }
     // Change to `std::sync::OnceLock::get_or_try_init` when it is stable.
     let result = self
@@ -553,7 +565,7 @@ impl CachedPathImpl {
         }
       })
       .await
-      .cloned();
+      .map(Option::as_ref);
 
     // https://github.com/webpack/enhanced-resolve/blob/58464fc7cb56673c9aa849e68e6300239601e615/lib/DescriptionFileUtils.js#L68-L82
     match &result {

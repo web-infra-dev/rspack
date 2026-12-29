@@ -1,9 +1,18 @@
+mod file_lock;
 mod turbo;
 
+use rspack_error::Error;
 pub use turbo::{CacheKeys, TurboDatabase as Database};
 pub use turbo_persistence::hash_key;
 
 use super::CacheKey;
+
+const STALE_DIRECTORY: &str = "_stale";
+
+pub enum OpenResult {
+  Opened(Database),
+  Recovered(Database, Error),
+}
 
 pub enum DatabaseWrite {
   Put(DatabaseFamily, CacheKey, Vec<u8>),
