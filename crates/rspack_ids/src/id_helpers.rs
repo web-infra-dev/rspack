@@ -399,8 +399,7 @@ pub fn shorten_long_string(string: String, delimiter: &str) -> String {
   if string.len() < 100 {
     string
   } else {
-    format!(
-      "{}{}{}",
+    concat_string!(
       &string[..(100 - 6 - delimiter.len())],
       delimiter,
       get_hash(&string, 6)
@@ -722,6 +721,22 @@ fn compare_chunks_by_groups(
     .find_position(|child| **child == b.ukey());
 
   a_in_children.cmp(&b_in_children)
+}
+
+pub(crate) fn natural_chunk_comparator(
+  compilation: &Compilation,
+) -> impl FnMut(&&Chunk, &&Chunk) -> Ordering {
+  let mut cache = NaturalChunkCompareCache::default();
+  move |a, b| {
+    compare_chunks_natural(
+      &compilation.build_chunk_graph_artifact.chunk_graph,
+      &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+      &compilation.module_ids_artifact,
+      a,
+      b,
+      &mut cache,
+    )
+  }
 }
 
 pub fn compare_chunks_natural<'a>(

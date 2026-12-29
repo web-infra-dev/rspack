@@ -583,10 +583,14 @@ impl EntryOptions {
     b: Option<&T>,
     key: &str,
   ) -> Result<bool> {
+    #[cold]
+    #[inline(never)]
+    fn conflict(key: &str, a: &dyn fmt::Debug, b: &dyn fmt::Debug) -> rspack_error::Error {
+      error!("Conflicting entry option {key} = ${a:?} vs ${b:?}")
+    }
+
     match (a, b) {
-      (Some(a), Some(b)) if a != b => {
-        Err(error!("Conflicting entry option {key} = ${a:?} vs ${b:?}"))
-      }
+      (Some(a), Some(b)) if a != b => Err(conflict(key, a, b)),
       (None, Some(_)) => Ok(true),
       _ => Ok(false),
     }

@@ -217,36 +217,34 @@ impl TsConfig {
       || {
         let mut longest_prefix_length = 0;
         let mut longest_suffix_length = 0;
-        let mut best_key: Option<&String> = None;
+        let mut best_paths = None;
 
-        for key in paths_map.keys() {
+        for (key, paths) in paths_map {
           if let Some((prefix, suffix)) = key.split_once('*') {
-            if (best_key.is_none() || prefix.len() > longest_prefix_length)
+            if (best_paths.is_none() || prefix.len() > longest_prefix_length)
               && specifier.starts_with(prefix)
               && specifier.ends_with(suffix)
             {
               longest_prefix_length = prefix.len();
               longest_suffix_length = suffix.len();
-              best_key.replace(key);
+              best_paths = Some(paths);
             }
           }
         }
 
-        best_key
-          .and_then(|key| paths_map.get(key))
-          .map_or_else(Vec::new, |paths| {
-            paths
-              .iter()
-              .map(|path| {
-                path
-                  .cow_replace(
-                    '*',
-                    &specifier[longest_prefix_length..specifier.len() - longest_suffix_length],
-                  )
-                  .into_owned()
-              })
-              .collect::<Vec<_>>()
-          })
+        best_paths.map_or_else(Vec::new, |paths| {
+          paths
+            .iter()
+            .map(|path| {
+              path
+                .cow_replace(
+                  '*',
+                  &specifier[longest_prefix_length..specifier.len() - longest_suffix_length],
+                )
+                .into_owned()
+            })
+            .collect::<Vec<_>>()
+        })
       },
       Clone::clone,
     );

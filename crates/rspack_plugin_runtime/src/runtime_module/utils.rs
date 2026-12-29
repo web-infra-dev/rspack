@@ -7,6 +7,7 @@ use rspack_core::{
   get_js_chunk_filename_template, get_undo_path,
 };
 use rspack_util::{
+  concat_string,
   fx_hash::{FxIndexMap, FxIndexSet},
   test::is_hot_test,
 };
@@ -210,7 +211,7 @@ where
       if use_id {
         format!("({map}[chunkId] || chunkId)")
       } else {
-        format!("{map}[chunkId]")
+        concat_string!(map, "[chunkId]")
       }
     }
   };
@@ -274,9 +275,9 @@ pub(super) fn javascript_hmr_runtime_data(
   serde_json::json!({
     "state": render_hmr_runtime_state_expression(runtime_template, method),
     "loading_method": method,
-    "installed_chunks": format!("{method}InstalledChunks"),
+    "installed_chunks": concat_string!(method, "InstalledChunks"),
     "loaded_chunk_state": if matches!(method, "require" | "importScripts") { 1 } else { 0 },
-    "load_update_chunk": format!("{method}LoadUpdateChunk"),
+    "load_update_chunk": concat_string!(method, "LoadUpdateChunk"),
     "install_full_chunks": match method {
       "jsonp" => "__rspack_jsonp(0, [fullChunkIds, {}])".to_string(),
       "importScripts" => "importScriptsInstallChunk([fullChunkIds, {}])".to_string(),

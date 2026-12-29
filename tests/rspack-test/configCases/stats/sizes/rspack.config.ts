@@ -23,6 +23,7 @@ export default {
           const options: StatsOptions = {
             all: false,
             modules: true,
+            cachedModules: true,
             chunks: true,
             chunkModules: true,
             dependentModules: true,

@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use rspack_collections::SsoHashSet;
 use rspack_intern::Atom;
 use rustc_hash::FxHashSet as HashSet;
@@ -84,7 +82,7 @@ pub fn find_target(
   export_info: &ExportInfoData,
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
-  valid_target_module_filter: Arc<impl Fn(&ModuleIdentifier) -> bool>,
+  valid_target_module_filter: &impl Fn(&ModuleIdentifier) -> bool,
   visited: &mut HashSet<ExportInfo>,
 ) -> FindTargetResult {
   if !export_info.target_is_set() || export_info.target().is_empty() {
@@ -125,7 +123,7 @@ pub fn find_target(
       &export_info,
       mg,
       exports_info_artifact,
-      valid_target_module_filter.clone(),
+      valid_target_module_filter,
       visited,
     );
     let new_target = match new_target {

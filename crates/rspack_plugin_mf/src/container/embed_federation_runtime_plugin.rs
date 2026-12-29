@@ -170,12 +170,10 @@ async fn compilation(
     .tap(collector);
 
   // Register render startup hook, patches entrypoints
-  let js_hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-  js_hooks
-    .write()
-    .await
-    .render_startup
-    .tap(render_startup::new(self));
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks.render_startup.tap(render_startup::new(plugin));
+  })
+  .await;
 
   Ok(())
 }

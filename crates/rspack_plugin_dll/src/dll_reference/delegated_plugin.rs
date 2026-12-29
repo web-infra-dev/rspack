@@ -1,7 +1,7 @@
 use rspack_core::{
   BoxModule, Compilation, CompilationParams, CompilerCompilation, Context, DependencyType,
-  LibIdentOptions, ModuleExt, ModuleFactoryCreateData, NormalModuleCreateData,
-  NormalModuleFactoryFactorize, NormalModuleFactoryModule, Plugin,
+  LibIdentOptions, ModuleExt, ModuleFactoryCreateData, NormalModuleFactoryFactorize,
+  NormalModuleFactoryModule, NormalModuleFactoryModuleData, Plugin,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -119,10 +119,10 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
 }
 
 #[plugin_hook(NormalModuleFactoryModule for DelegatedPlugin)]
-async fn nmf_module(
+async fn nmf_module<'a>(
   &self,
   _data: &mut ModuleFactoryCreateData,
-  _create_data: &NormalModuleCreateData,
+  _module_data: &NormalModuleFactoryModuleData<'a>,
   module: &mut BoxModule,
 ) -> Result<()> {
   if self.options.scope.is_none()

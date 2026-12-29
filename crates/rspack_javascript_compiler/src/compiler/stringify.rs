@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 use swc_core::{
   common::{
     BytePos, FileName, LineCol, SourceFile, SourceMap as SwcSourceMap,
-    comments::Comments,
+    comments::{Comments, SingleThreadedComments},
     source_map::{MultiByteChar, SmallPos},
     sync::Lrc,
   },
@@ -81,7 +81,7 @@ pub struct PrintOptions<'a> {
   /// The SWC file that contains all source-backed spans in the program, if known.
   pub single_source_file: Option<&'a SourceFile>,
   pub minify: bool,
-  pub comments: Option<&'a dyn Comments>,
+  pub comments: &'a SingleThreadedComments,
   pub preamble: &'a str,
   pub ascii_only: bool,
   pub inline_script: bool,
@@ -111,8 +111,17 @@ impl JavaScriptCompiler {
 
       node.visit_with(&mut v);
 
+      // Start on the normal Vec growth sequence using the known identifier count.
+      if !v.names.is_empty() {
+        src_map_buf.reserve(v.names.len().next_power_of_two());
+      }
       source_map_config.names = v.names;
     }
+
+    let comments = {
+      let (leading, trailing) = comments.borrow_all();
+      (!leading.is_empty() || !trailing.is_empty()).then_some(comments as &dyn Comments)
+    };
 
     let src = {
       let mut buf = Vec::with_capacity(source_len as usize);
@@ -125,23 +134,29 @@ impl JavaScriptCompiler {
         );
 
         w.preamble(preamble)?;
-        let mut wr = Box::new(w) as Box<dyn WriteJs>;
-
+        let cfg = codegen::Config::default()
+          .with_minify(minify)
+          .with_target(target)
+          .with_ascii_only(ascii_only)
+          .with_inline_script(inline_script);
+        let cm = source_map.clone();
+        // Reuse the existing Box<JsWriter> specialization for faster emission.
+        // Keep dynamic dispatch for minified output to avoid increasing binary size.
         if minify {
-          wr = Box::new(text_writer::omit_trailing_semi(wr));
+          node.emit_with(&mut Emitter {
+            cfg,
+            comments,
+            cm,
+            wr: Box::new(text_writer::omit_trailing_semi(w)) as Box<dyn WriteJs>,
+          })?;
+        } else {
+          node.emit_with(&mut Emitter {
+            cfg,
+            comments,
+            cm,
+            wr: Box::new(w),
+          })?;
         }
-
-        let mut emitter = Emitter {
-          cfg: codegen::Config::default()
-            .with_minify(minify)
-            .with_target(target)
-            .with_ascii_only(ascii_only)
-            .with_inline_script(inline_script),
-          comments,
-          cm: source_map.clone(),
-          wr,
-        };
-        node.emit_with(&mut emitter)?;
       }
       // SAFETY: SWC will emit valid utf8 for sure
       unsafe { String::from_utf8_unchecked(buf) }
@@ -156,7 +171,7 @@ impl JavaScriptCompiler {
       let mut previous_unnamed = None;
       let mut names = FxIndexSet::default();
       let mut mappings = Vec::with_capacity(src_map_buf.len());
-      mappings.extend(src_map_buf.into_iter().filter_map(|(pos, dst)| {
+      let mapped = src_map_buf.into_iter().filter_map(|(pos, dst)| {
         if pos.is_reserved_for_comments() || (pos.is_dummy() && dst.line == 0 && dst.col == 0) {
           return None;
         }
@@ -167,7 +182,7 @@ impl JavaScriptCompiler {
         } else {
           return None;
         };
-        let name = source_map_config.name_for_bytepos(pos);
+        let name = source_map_config.names.get(&pos);
         // The standalone SWC map encoder coalesces adjacent unnamed mappings
         // to the same input position on a generated line.
         let unnamed = name.is_none().then_some((dst.line, line, column));
@@ -185,10 +200,11 @@ impl JavaScriptCompiler {
             name_index: name.map(|name| names.insert_full(name).0 as u32),
           }),
         })
-      }));
+      });
+      mapped.for_each(|mapping| mappings.push(mapping));
       Some(map.compose(
         mappings.into_iter(),
-        names.into_iter().map(BytesStr::from_str_slice),
+        names.into_iter().map(|name| BytesStr::from_str_slice(name)),
       ))
     } else {
       build_rspack_source_map(
@@ -336,6 +352,7 @@ impl SourceMapPositionConverter {
   /// Converts SWC UTF-8 byte positions to source-map positions. The source map
   /// specification requires columns to use zero-based UTF-16 code units.
   fn convert(&mut self, file: &SourceFile, pos: BytePos) -> Option<(u32, u32)> {
+    let analysis = file.analyze();
     let (line, line_start, line_end) = match &self.state {
       Some(state)
         if state.file_start == file.start_pos
@@ -344,9 +361,21 @@ impl SourceMapPositionConverter {
       {
         (state.line, state.line_start, state.line_end)
       }
+      Some(state)
+        if state.file_start == file.start_pos
+          && pos >= state.line_end
+          && let Some(&end) = analysis.lines.get(state.line as usize + 2)
+          && pos < end =>
+      {
+        (state.line + 1, state.line_end, end)
+      }
       _ => {
-        let line = file.lookup_line(pos)?;
-        let (line_start, line_end) = file.line_bounds(line);
+        let lines = &analysis.lines;
+        let line = lines
+          .partition_point(|&start| start <= pos)
+          .checked_sub(1)?;
+        let line_start = lines[line];
+        let line_end = lines.get(line + 1).copied().unwrap_or(file.end_pos);
         debug_assert!(
           u32::try_from(line).is_ok(),
           "{}: line index {line} exceeds u32::MAX",
@@ -370,7 +399,7 @@ impl SourceMapPositionConverter {
       return None;
     }
 
-    let multibyte_chars = &file.analyze().multibyte_chars;
+    let multibyte_chars = &analysis.multibyte_chars;
     let (mut state_pos, mut utf8_to_utf16_diff, mut multibyte_index) = match &self.state {
       Some(state) if state.file_start == file.start_pos => {
         (state.pos, state.utf8_to_utf16_diff, state.multibyte_index)

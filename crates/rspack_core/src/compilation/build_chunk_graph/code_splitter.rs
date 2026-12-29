@@ -117,6 +117,39 @@ struct PreparedConnectionScratch {
   group_index_by_key: HashMap<(DependenciesBlockIdentifier, ModuleIdentifier), usize>,
 }
 
+pub(crate) fn collect_entry_depths(
+  all_modules: &[ModuleIdentifier],
+  compilation: &Compilation,
+) -> Vec<IdentifierMap<usize>> {
+  let module_graph = compilation.get_module_graph();
+  let entries = compilation.entries.values().collect::<Vec<_>>();
+  let initial_depth_capacity = all_modules
+    .len()
+    .checked_div(entries.len())
+    .unwrap_or_default();
+  entries
+    .par_iter()
+    .map(|entry| {
+      let modules = compilation
+        .global_entry
+        .all_dependencies()
+        .chain(entry.all_dependencies())
+        .filter_map(|dep| module_graph.module_identifier_by_dependency_id(dep))
+        .collect::<Vec<_>>();
+      let initial_depth_capacity = initial_depth_capacity.max(modules.len());
+      let mut assign_depths_map =
+        IdentifierMap::with_capacity_and_hasher(initial_depth_capacity, Default::default());
+      assign_depths(
+        &mut assign_depths_map,
+        modules.iter().copied(),
+        module_graph,
+        initial_depth_capacity,
+      );
+      assign_depths_map
+    })
+    .collect()
+}
+
 fn prepare_module_connection_map(
   module: ModuleIdentifier,
   module_graph: &ModuleGraph,
@@ -1098,7 +1131,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
 
   pub fn prepare_input_entrypoints_and_modules(
     &mut self,
-    all_modules: &[ModuleIdentifier],
+    assign_depths_maps: Vec<IdentifierMap<usize>>,
     compilation: &mut Compilation,
   ) -> Result<FxIndexMap<ChunkGroupUkey, Vec<ModuleIdentifier>>> {
     let mut input_entrypoints_and_modules: FxIndexMap<ChunkGroupUkey, Vec<ModuleIdentifier>> =
@@ -1110,29 +1143,6 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .iter()
       .map(|name| self.prepare_entry_input(name, compilation))
       .collect::<Result<Vec<_>>>()?;
-    let initial_depth_capacity = all_modules
-      .len()
-      .checked_div(entries.len())
-      .unwrap_or_default();
-
-    let assign_depths_maps = {
-      let module_graph = compilation.get_module_graph();
-      assign_tasks
-        .par_iter()
-        .map(|(_, modules)| {
-          let initial_depth_capacity = initial_depth_capacity.max(modules.len());
-          let mut assign_depths_map =
-            IdentifierMap::with_capacity_and_hasher(initial_depth_capacity, Default::default());
-          assign_depths(
-            &mut assign_depths_map,
-            modules.iter(),
-            module_graph,
-            initial_depth_capacity,
-          );
-          assign_depths_map
-        })
-        .collect::<Vec<_>>()
-    };
 
     for (entry_point, modules) in assign_tasks {
       input_entrypoints_and_modules.insert(entry_point, modules);
@@ -1839,7 +1849,6 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .chunk_group_infos
       .get(&item.chunk_group_info)
       .expect("should have cgi");
-    let min_available_modules = chunk_group_info.min_available_modules.clone();
 
     if chunk_group_info.resulting_available_modules.is_some() || item.block.as_async().is_some() {
       // Ordinary named imports reuse one group. Defensively cover name collisions
@@ -1891,7 +1900,11 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         }
       }
 
-      if active_state.is_true() && min_available_modules.contains(ordinal as usize) {
+      if active_state.is_true()
+        && chunk_group_info
+          .min_available_modules
+          .contains(ordinal as usize)
+      {
         // already in parent chunks, skip it for now
         chunk_group_info.skipped_items.insert(*module);
         continue;
@@ -3054,7 +3067,11 @@ fn extract_block_modules(
     let root_cached = map.contains_key(&block);
     let async_block = first.map(|block| block.identifier().into());
     let async_cached = async_block.is_some_and(|block| map.contains_key(&block));
-    let root_count = connections.iter().filter(|c| c.block == block).count();
+    let root_count = if first.is_none() {
+      connections.len()
+    } else {
+      connections.iter().filter(|c| c.block == block).count()
+    };
     let mut root_modules = Vec::with_capacity(if root_cached { 0 } else { root_count });
     let mut async_modules = Vec::with_capacity(if async_cached {
       0

@@ -7,6 +7,7 @@ repository        = "https://github.com/web-infra-dev/rspack"
 version.workspace = true
 
 [dependencies]
+arc-swap                 = { workspace = true }
 async-trait              = { workspace = true }
 atomic_refcell           = { workspace = true }
 css-module-lexer         = { workspace = true }

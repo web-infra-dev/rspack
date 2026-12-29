@@ -130,12 +130,14 @@ impl Error {
   }
 
   #[allow(clippy::self_named_constructors)]
+  #[inline(never)]
   pub fn error(message: String) -> Self {
     Self::new(ErrorData {
       message,
       ..Default::default()
     })
   }
+  #[inline(never)]
   pub fn warning(message: String) -> Self {
     Self::new(ErrorData {
       severity: Severity::Warning,

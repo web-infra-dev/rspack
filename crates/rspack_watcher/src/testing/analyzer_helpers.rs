@@ -427,10 +427,11 @@ pub(super) fn link_nested_external_dirs(engine: &mut WatcherEngine) {
     .collect();
   for (parent_id, _, child_path) in candidates {
     if let Some(parent_dw) = engine.dirs.get_mut(parent_id) {
-      parent_dw
-        .directories
-        .insert(child_path.clone(), ChildDirState::KnownOnly);
+      parent_dw.directories.insert(
+        child_path.clone(),
+        ChildDirState::KnownOnly { real_path: None },
+      );
     }
-    engine.attach_nested_child(parent_id, child_path.clone(), child_path, None, false);
+    engine.attach_nested_child(parent_id, child_path, None, false);
   }
 }

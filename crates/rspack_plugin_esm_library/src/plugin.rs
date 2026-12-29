@@ -37,6 +37,7 @@ use rspack_plugin_rslib::{
 };
 use rspack_plugin_split_chunks::CacheGroup;
 use rspack_util::{
+  concat_string,
   fx_hash::{FxHashMap, FxHashSet},
   placeholder::PlaceholderFinder,
 };
@@ -129,7 +130,8 @@ impl EsmLibraryPlugin {
         &compilation.build_chunk_graph_artifact.chunk_graph,
       ) {
         logger.debug(format!(
-          "module {module_identifier} has bailout reason: {reason}",
+          "module {module_identifier} has bailout reason: {}",
+          reason.detail(*module_identifier, compilation),
         ));
         should_scope_hoisting = false;
       }
@@ -302,12 +304,12 @@ async fn compilation(
     ExternalBindingBailout::template_type(),
     Arc::new(ExternalBindingBailout),
   );
-  let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-  let mut hooks = hooks.write().await;
-  hooks
-    .render_chunk_content
-    .tap(render_chunk_content::new(self));
-  drop(hooks);
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks
+      .render_chunk_content
+      .tap(render_chunk_content::new(plugin));
+  })
+  .await;
 
   compilation.set_dependency_template(
     ImportDependencyTemplate::template_type(),
@@ -485,6 +487,13 @@ fn additional_chunk_runtime_requirements(
     runtime_requirements.insert(RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
   }
 
+  if let Some(link) = self.links.borrow().get(chunk_ukey) {
+    let mut interops = link.required.values();
+    if interops.any(|i| i.namespace_object.is_some() || i.namespace_object2.is_some()) {
+      runtime_requirements.insert(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+    }
+  }
+
   // Add REQUIRE_SCOPE only when runtime_requirements actually contain globals
   // that live on the __rspack_require object (same check the runtime plugin
   // uses in handle_scope_globals). This avoids pulling in an empty
@@ -630,15 +639,15 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             chunk_id
           ));
         }
-        let chunk_path = output_path.join(js_files.first().expect("have at least one file"));
-        let relative = chunk_path.relative(self_path.as_path());
+        let chunk_path = output_path.join_child(js_files.first().expect("have at least one file"));
+        let relative = chunk_path.relative_cow(self_path.as_path());
         let relative = relative.to_slash();
 
         // change relative path to unix style
         let import_str = if relative.starts_with("./") || relative.starts_with("../") {
           relative
         } else {
-          std::borrow::Cow::Owned(format!("./{relative}"))
+          std::borrow::Cow::Owned(concat_string!("./", relative))
         };
         replace_source.replace(start, end, import_str.into_owned(), None);
       }

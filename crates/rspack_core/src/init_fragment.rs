@@ -112,7 +112,16 @@ impl RspackHash for InitFragmentKey {
 }
 
 impl InitFragmentKey {
+  #[inline(always)]
   pub fn merge_fragments(&self, fragments: Vec<BoxInitFragment>) -> BoxInitFragment {
+    if fragments.len() == 1 {
+      first(fragments)
+    } else {
+      self.merge_multiple_fragments(fragments)
+    }
+  }
+
+  fn merge_multiple_fragments(&self, fragments: Vec<BoxInitFragment>) -> BoxInitFragment {
     match self {
       InitFragmentKey::ESMImport(_) => {
         let mut iter = fragments.into_iter();
@@ -219,6 +228,7 @@ impl InitFragmentKey {
   }
 }
 
+#[inline]
 fn first(fragments: Vec<BoxInitFragment>) -> BoxInitFragment {
   fragments
     .into_iter()
@@ -831,11 +841,7 @@ impl InitFragment for DefaultInteropInitFragment {
 }
 
 fn wrap_in_condition(condition: &str, source: &str) -> String {
-  format!(
-    r#"if ({condition}) {{
-  {source}
-}}"#
-  )
+  rspack_util::concat_string!("if (", condition, ") {\n  ", source, "\n}")
 }
 
 #[cacheable]

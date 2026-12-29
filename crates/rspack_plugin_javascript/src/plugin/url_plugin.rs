@@ -161,12 +161,12 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-  hooks
-    .write()
-    .await
-    .render_module_content
-    .tap(render_module_content::new(self));
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks
+      .render_module_content
+      .tap(render_module_content::new(plugin));
+  })
+  .await;
   Ok(())
 }
 #[plugin_hook(NormalModuleFactoryParser for URLPlugin)]

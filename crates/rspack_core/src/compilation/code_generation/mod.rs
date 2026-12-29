@@ -130,9 +130,9 @@ async fn code_generation_modules(
       .expect("should have cgm.hash in code generation");
     let first_job = CodeGenerationJob {
       module,
-      hash: first_hash.clone(),
+      hash: first_hash,
       runtime: first_runtime,
-      runtimes: vec![first_runtime.clone()],
+      runtimes: vec![get_runtime_key(first_runtime).clone()],
       scope: if has_scope_taps {
         scope_hook.call(compilation, module).await?.map(Box::new)
       } else {
@@ -145,7 +145,7 @@ async fn code_generation_modules(
     }
 
     let mut map = HashMap::default();
-    map.insert(first_hash.clone(), first_job);
+    map.insert(first_hash, first_job);
     // Deduplicate runtimes per module, reusing the set's allocation across modules.
     seen_runtimes.clear();
     seen_runtimes.insert(get_runtime_key(first_runtime));
@@ -162,15 +162,15 @@ async fn code_generation_modules(
       let hash = ChunkGraph::get_module_hash(compilation, module, runtime)
         .expect("should have cgm.hash in code generation");
       if let Some(job) = map.get_mut(hash) {
-        job.runtimes.push(runtime.clone());
+        job.runtimes.push(get_runtime_key(runtime).clone());
       } else {
         map.insert(
-          hash.clone(),
+          hash,
           CodeGenerationJob {
             module,
-            hash: hash.clone(),
+            hash,
             runtime,
-            runtimes: vec![runtime.clone()],
+            runtimes: vec![get_runtime_key(runtime).clone()],
             scope: scope.map(Box::new),
           },
         );
@@ -220,7 +220,7 @@ async fn code_generation_modules(
             // fingerprints the generated module bodies, so we only need
             // to fold in the remaining codegen metadata.
             codegen_result_builder.set_hash_for_concatenated_module(
-              &job.hash,
+              job.hash,
               &options.output.hash_function,
               &options.output.hash_digest,
               &options.output.hash_salt,
@@ -234,17 +234,19 @@ async fn code_generation_modules(
           }
           Ok(codegen_result_builder.build())
         };
+        let mut code_generated = true;
         let codegen_res: Result<CodeGenerationResult> = if let Some(cache) = cache {
           let etag = Etag::from(job.hash.encoded());
           let items = MultiItemCache::new(job.runtimes.iter().map(|runtime| {
             cache.get_item_cache_with_suffix(
               job.module.as_str(),
-              get_runtime_key(runtime).as_str(),
+              runtime.as_str(),
               Some(etag.clone()),
             )
           }));
           if let Some(cached) = items.get::<CodeGenerationResult>() {
             cache.record_reuse();
+            code_generated = false;
             Ok((*cached).clone())
           } else {
             generator
@@ -255,7 +257,7 @@ async fn code_generation_modules(
           generator.await
         };
 
-        (job.module, job.runtimes, codegen_res)
+        (job.module, job.runtimes, codegen_res, code_generated)
       })
     })
   })
@@ -266,8 +268,13 @@ async fn code_generation_modules(
     .collect::<Result<Vec<_>>>()?;
 
   compilation.code_generation_results.reserve(module_count);
-  compilation.code_generated_modules.reserve(module_count);
-  for (module, runtimes, codegen_res) in results {
+  compilation.code_generated_modules.reserve(
+    results
+      .iter()
+      .filter(|(_, _, _, code_generated)| *code_generated)
+      .count(),
+  );
+  for (module, runtimes, codegen_res, code_generated) in results {
     let codegen_res = match codegen_res {
       Ok(codegen_res) => codegen_res,
       Err(err) => {
@@ -286,7 +293,9 @@ async fn code_generation_modules(
     compilation
       .code_generation_results
       .insert(module, codegen_res, runtimes);
-    compilation.code_generated_modules.insert(module);
+    if code_generated {
+      compilation.code_generated_modules.insert(module);
+    }
   }
   Ok(())
 }

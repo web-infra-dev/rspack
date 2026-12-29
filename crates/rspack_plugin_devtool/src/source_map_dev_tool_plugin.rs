@@ -668,6 +668,17 @@ impl SourceMapDevToolPlugin {
     reference_to_source_name_mapping: &mut ReferenceToSourceNameMapping,
   ) -> Result<()> {
     let output_options = &compilation.options.output;
+    // Only collisions need a stable order to choose which source keeps its name.
+    let mut seen =
+      HashSet::with_capacity_and_hasher(reference_to_source_name_mapping.len(), FxBuildHasher);
+    if reference_to_source_name_mapping
+      .values()
+      .all(|entry| seen.insert(&entry.source_name))
+    {
+      return Ok(());
+    }
+    drop(seen);
+
     let mut used_names_set = HashSet::<&SourceName>::with_capacity_and_hasher(
       reference_to_source_name_mapping.len(),
       Default::default(),

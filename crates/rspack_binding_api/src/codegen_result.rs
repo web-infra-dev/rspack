@@ -1,5 +1,5 @@
 use napi_derive::napi;
-use rspack_core::{CodeGenerationResult, CodeGenerationResults, RuntimeKeyMap, get_runtime_key};
+use rspack_core::{CodeGenerationResult, CodeGenerationResults, RuntimeKeyMap};
 use rustc_hash::FxHashMap as HashMap;
 
 #[napi(object)]
@@ -45,7 +45,7 @@ impl From<&CodeGenerationResults> for JsCodegenerationResults {
             rspack_core::RuntimeMode::Empty => {}
             rspack_core::RuntimeMode::SingleEntry => {
               runtime_map.insert(
-                get_runtime_key(runtime_result_map.single_runtime.as_ref().expect("exist")).clone(),
+                runtime_result_map.single_runtime.clone().expect("exist"),
                 runtime_result_map
                   .single_value
                   .as_ref()

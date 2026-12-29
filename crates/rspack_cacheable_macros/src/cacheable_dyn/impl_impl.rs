@@ -66,7 +66,7 @@ pub fn impl_impl(mut input: ItemImpl, args: DynArgs) -> TokenStream {
           };
           use #crate_path::{
               r#dyn::{
-                  validation::{default_check_bytes_dyn, CheckBytesEntry},
+                  validation::default_check_bytes_dyn,
                   DeserializeDyn, DynEntry, VTablePtr,
               },
               Error, Deserializer,
@@ -77,8 +77,10 @@ pub fn impl_impl(mut input: ItemImpl, args: DynArgs) -> TokenStream {
                   core::ptr::null::<Archived<#target_ident>>() as *const <dyn #trait_ident as ArchiveUnsized>::Archived
               ))
           }
-          inventory::submit! { DynEntry::new(#dyn_id_ident, get_vtable()) }
-          inventory::submit! { CheckBytesEntry::new(get_vtable(), default_check_bytes_dyn::<Archived<#target_ident>>) }
+          inventory::submit! {
+              DynEntry::new(#dyn_id_ident, get_vtable())
+                  .with_check_bytes(default_check_bytes_dyn::<Archived<#target_ident>>)
+          }
 
           impl DeserializeDyn<dyn #trait_ident> for #archived_target_ident
           where

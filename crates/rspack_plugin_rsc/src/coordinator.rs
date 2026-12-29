@@ -88,12 +88,16 @@ impl Coordinator {
     next: State,
     context: &'static str,
   ) -> Result<()> {
+    #[cold]
+    #[inline(never)]
+    fn invalid_state(context: &str, current: &State) -> Error {
+      rspack_error::error!("Invalid RSC coordinator state in {context}: {current:?}")
+    }
+
     let mut state = self.state.lock().await;
     let current = state.as_ref().map_err(Clone::clone)?;
     if !expected(current) {
-      return Err(rspack_error::error!(
-        "Invalid RSC coordinator state in {context}: {current:?}"
-      ));
+      return Err(invalid_state(context, current));
     }
     *state = Ok(next);
     self.state_notify.notify_waiters();

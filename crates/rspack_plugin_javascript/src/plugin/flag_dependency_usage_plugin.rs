@@ -502,11 +502,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
               continue;
             }
 
-            let changed_flag = export_info.set_used_conditionally(
-              |v| v != &UsageState::Used,
-              UsageState::Used,
-              runtime.as_deref(),
-            );
+            let changed_flag = export_info.set_used(UsageState::Used, runtime.as_deref());
             if changed_flag {
               let current_module = if current_exports_info == mgm_exports_info {
                 Some(module_id)
@@ -609,6 +605,13 @@ fn merge_referenced_exports(
   }
 
   if let ProcessModuleReferencedExports::ExtendRef(items) = old {
+    if let ([current], [next]) = (items.as_mut_slice(), referenced_exports.as_slice())
+      && current.name == next.name
+    {
+      current.flags.merge(next.flags);
+      return;
+    }
+
     *old = ProcessModuleReferencedExports::Map(
       std::mem::take(items)
         .into_iter()
@@ -775,11 +778,7 @@ fn process_referenced_module_without_nested(
     } else if export_info.can_inline_use() == Some(CanInlineUse::HasInfo) {
       export_info.set_can_inline_use(Some(CanInlineUse::Yes));
     }
-    changed |= export_info.set_used_conditionally(
-      |v| v != &UsageState::Used,
-      UsageState::Used,
-      runtime.as_deref(),
-    );
+    changed |= export_info.set_used(UsageState::Used, runtime.as_deref());
   }
   changed.then_some((block, runtime, false))
 }

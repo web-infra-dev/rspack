@@ -8,7 +8,10 @@ use rspack_core::{
   RuntimeTemplate, SourceType, StringTemplatePlaceholder, impl_runtime_module,
   runtime_module_template,
 };
-use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
+use rspack_util::{
+  concat_string,
+  fx_hash::{FxIndexMap, FxIndexSet},
+};
 use rustc_hash::FxHashMap;
 
 use super::{hoisted_map_param, stringify_dynamic_chunk_map, stringify_static_chunk_map};
@@ -96,7 +99,7 @@ fn render_filename<'a>(
   runtime_template.concatenation(&concatenation)
 }
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 pub struct GetChunkFilenameRuntimeModule {
   content_type: &'static str,
   source_type: SourceType,
@@ -141,7 +144,7 @@ impl GetChunkFilenameRuntimeModule {
     let (content_type, name) = kind;
     Self::with_name(
       runtime_template,
-      &format!("get {name} chunk filename"),
+      &concat_string!("get ", name, " chunk filename"),
       content_type,
       source_type,
       global,
@@ -221,10 +224,6 @@ impl GetChunkFilenameRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for GetChunkFilenameRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     compilation: &Compilation,

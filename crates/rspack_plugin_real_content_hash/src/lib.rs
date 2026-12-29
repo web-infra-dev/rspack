@@ -464,7 +464,7 @@ impl<'a> AssetData<'a> {
         {
           let mut edited = ReplaceSource::new(Arc::clone(self.old_source));
           for (start, end, replacement) in replacements {
-            edited.replace(start as u32, end as u32, replacement.to_owned(), None);
+            edited.replace_str(start as u32, end as u32, replacement);
           }
           return edited.boxed();
         }

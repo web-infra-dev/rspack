@@ -91,11 +91,6 @@ where
     &self.removed
   }
 
-  /// Get active data (newly added + updated data).
-  pub fn active(&self) -> impl Iterator<Item = &T> {
-    self.added.iter().chain(self.updated.iter())
-  }
-
   /// Get dirty data (removed + updated data).
   pub fn dirty(&self) -> impl Iterator<Item = &T> {
     self.removed.iter().chain(self.updated.iter())

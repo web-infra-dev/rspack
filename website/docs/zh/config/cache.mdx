@@ -34,6 +34,7 @@ type CacheOptions =
       maxVersions?: number;
       portable?: boolean;
       readonly?: boolean;
+      /** @deprecated 请改用顶层的 snapshot 配置。 */
       snapshot?: SnapshotOptions;
       storage?: {
         type: 'filesystem';
@@ -252,75 +253,11 @@ export default {
 
 ### snapshot
 
+<ApiMeta stability={Stability.Deprecated} />
+
 - **类型：** `SnapshotOptions`
-- **默认值：** `{ immutablePaths: [], managedPaths: [/[\\/]node_modules[\\/][^.]/], unmanagedPaths: [] }`
 
-配置持久化缓存的快照策略，用于判断自上次构建以来哪些依赖发生了变化。
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      managedPaths: [/[\\/]node_modules[\\/]/],
-    },
-  },
-};
-```
-
-#### snapshot.immutablePaths
-
-- **类型：** `(RegExp | string)[]`
-- **默认值：** `[]`
-
-不可变路径数组。从持久化缓存恢复时，Rspack 会将匹配的路径视为未变化，并且不会重新检查其内容。适用于写入后保证不再变化的内容寻址路径。
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      immutablePaths: [/[\\/]\.yarn[\\/]cache[\\/]/],
-    },
-  },
-};
-```
-
-#### snapshot.managedPaths
-
-- **类型：** `(RegExp | string)[]`
-- **默认值：** `[/[\\/]node_modules[\\/][^.]/]`
-
-包管理器管理的路径数组。从持久化缓存恢复时，Rspack 会通过对应 `package.json` 中的 `version` 字段判断包是否发生变化，而不是对文件内容进行哈希。这可以加速对仅通过包管理器更新的依赖包的缓存校验。
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      managedPaths: [/[\\/]node_modules[\\/]/],
-    },
-  },
-};
-```
-
-#### snapshot.unmanagedPaths
-
-- **类型：** `(RegExp | string)[]`
-- **默认值：** `[]`
-
-指定 [`cache.snapshot.managedPaths`](#snapshotmanagedpaths) 中不应被视为包管理器管理的路径。这些路径下的文件会回退到基于内容哈希的缓存校验。
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      unmanagedPaths: [/[\\/]node_modules[\\/]my-linked-package[\\/]/],
-    },
-  },
-};
-```
+请将 `cache.snapshot` 移至顶层 [`snapshot`](/config/snapshot)。如果两处都配置了同一字段，顶层配置优先。
 
 ### storage
 
@@ -390,7 +327,7 @@ export default {
 // cache.storage.location 的默认值为 '/project/.rspack-cache/client'。
 ```
 
-如需覆盖推导出的路径，可以显式设置 `storage.location`：
+显式设置 `cache.storage.location` 后，修改 `cache.name` 不会改变缓存路径。
 
 ```js filename="rspack.config.mjs"
 export default {
@@ -403,6 +340,15 @@ export default {
   },
 };
 ```
+
+### 并行构建时的缓存配置 \{#cache-configuration-for-parallel-builds}
+
+多个构建不能同时写入同一份持久化缓存。如果缓存已被占用，Rspack 会发出警告，并在本次会话中跳过这份缓存。构建会继续，内存缓存不受影响。
+
+- 使用默认路径时，为每个编译器设置不同的 [`cache.name`](#name)，例如 `client` 和 `server`。
+- 自定义路径时，将各编译器的 [`cache.storage.location`](#storagelocation) 设为不同的目录，例如 `.custom-cache/client` 和 `.custom-cache/server`。
+
+同一进程内的编译器可以共享 `<storage.directory>/loader` 下的 loader 缓存。要让各进程独立写入 loader 缓存，请为每个进程设置不同的 [`cache.storage.directory`](#storagedirectory)。如果未指定 `cache.storage.location`，各进程也会使用独立的编译器缓存。
 
 ### 查看持久化缓存日志
 

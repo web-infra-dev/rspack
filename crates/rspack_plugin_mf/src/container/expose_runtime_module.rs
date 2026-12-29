@@ -6,7 +6,7 @@ use rspack_core::{
 use super::container_entry_module::CodeGenerationDataExpose;
 use crate::utils::{json_stringify, module_require_scope_name, runtime_require_scope_requirement};
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct ExposeRuntimeModule {}
 
@@ -54,10 +54,6 @@ impl ExposeRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for ExposeRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     compilation: &Compilation,

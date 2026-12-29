@@ -168,13 +168,19 @@ pub(crate) fn create_recommended_watcher(
   .expect("Failed to create disk watcher")
 }
 
+fn normalized_watch_path(path: &InternedPath) -> InternedPath {
+  #[cfg(windows)]
+  if path.as_str().starts_with(r"\\?\") {
+    return normalize_dir_path(&InternedPath::from(strip_windows_verbatim(
+      path.as_str().into(),
+    )));
+  }
+  normalize_dir_path(path)
+}
+
 pub(crate) fn canonical_dir_key(path: &InternedPath) -> InternedPath {
   std::fs::canonicalize(os_dir_path(path).as_ref()).map_or_else(
-    |_| {
-      normalize_dir_path(&InternedPath::from(strip_windows_verbatim(
-        path.as_str().into(),
-      )))
-    },
+    |_| normalized_watch_path(path),
     |real| {
       normalize_dir_path(&InternedPath::from(strip_windows_verbatim(
         real.assert_utf8(),
@@ -187,10 +193,7 @@ pub(crate) fn os_watch_path(
   logical_path: &InternedPath,
   canonical_path: &InternedPath,
 ) -> InternedPath {
-  let stripped_logical = normalize_dir_path(&InternedPath::from(strip_windows_verbatim(
-    logical_path.as_str().into(),
-  )));
-  if stripped_logical == *canonical_path {
+  if normalized_watch_path(logical_path) == *canonical_path {
     logical_path.clone()
   } else {
     canonical_path.clone()
