@@ -1,4 +1,5 @@
 use std::{
+  cell::Cell,
   fmt, fs,
   sync::{Arc, LazyLock},
 };
@@ -10,6 +11,7 @@ use swc_next_plugin_runtime::{
   InstantiatedWasmPlugin, PLUGIN_OPTIONS_IMPORT_MODULE, PLUGIN_OPTIONS_IMPORT_NAME, Runtime, Value,
   WasmPlugin, WasmPluginInstance, WasmPluginRuntime, compose::Prepared,
 };
+use thread_local::ThreadLocal;
 use wasmtime::{Caller, Engine, Extern, Func, Linker, Memory, Module, Store, Val, ValType};
 
 use super::plugins::PluginFile;
@@ -58,11 +60,15 @@ fn plugin_options(mut caller: Caller<'_, PluginOptions>, index: u32) -> Result<u
 
 type Guest = WasmPluginInstance<WasmtimeRuntime>;
 type Transform = InstantiatedWasmPlugin<WasmtimeRuntime>;
+type PluginInstance = (Guest, Vec<Transform>);
 
 pub(super) struct CompiledModule {
   runtime: WasmPluginRuntime<WasmtimeRuntime>,
   plugins: Vec<WasmPlugin>,
   options: Vec<String>,
+  // Keep instances local to both the worker and this revision of the plugin chain.
+  instances: ThreadLocal<Cell<Option<PluginInstance>>>,
+  trapped: Arc<ThreadLocal<Cell<bool>>>,
 }
 
 impl fmt::Debug for CompiledModule {
@@ -79,10 +85,12 @@ impl CompiledModule {
     configs: &[PluginConfig],
     #[cfg_attr(not(unix), allow(unused_variables))] cache_root: Option<&str>,
   ) -> Result<Self> {
+    let trapped = Arc::new(ThreadLocal::new());
     let runtime = WasmPluginRuntime::new(WasmtimeRuntime {
       module: OnceCell::new(),
       #[cfg(unix)]
       cache_root: cache_root.map(str::to_owned),
+      trapped: Arc::clone(&trapped),
     })?;
     let mut plugins = Vec::with_capacity(configs.len());
     let mut options = Vec::with_capacity(configs.len());
@@ -100,6 +108,8 @@ impl CompiledModule {
       runtime,
       plugins,
       options,
+      instances: ThreadLocal::new(),
+      trapped,
     })
   }
 
@@ -107,11 +117,22 @@ impl CompiledModule {
     &self,
     transform: impl FnOnce(&Guest, &[Transform]) -> rspack_error::Result<()>,
   ) -> rspack_error::Result<()> {
-    let (guest, transforms) = self
-      .runtime
-      .instantiation(&self.plugins, self.options.clone())
-      .context("instantiating SWC Next Wasm plugins")?;
-    transform(&guest, &transforms)
+    let slot = self.instances.get_or_default();
+    let (guest, transforms) = match slot.take() {
+      Some(guest) => guest,
+      None => self
+        .runtime
+        .instantiation(&self.plugins, self.options.clone())
+        .context("instantiating SWC Next Wasm plugins")?,
+    };
+    let trapped = self.trapped.get_or_default();
+    trapped.set(false);
+    transform(&guest, &transforms)?;
+    // The runtime also calls into Wasm from AstHandle::drop, which cannot return errors.
+    if !trapped.get() {
+      slot.set(Some((guest, transforms)));
+    }
+    Ok(())
   }
 }
 
@@ -119,6 +140,7 @@ pub(super) struct WasmtimeRuntime {
   module: OnceCell<Module>,
   #[cfg(unix)]
   cache_root: Option<String>,
+  trapped: Arc<ThreadLocal<Cell<bool>>>,
 }
 
 pub(super) struct WasmtimeInstance {
@@ -234,7 +256,9 @@ unsafe impl Runtime for WasmtimeRuntime {
         Value::I64(value) => Val::I64(value as i64),
       })
       .collect::<Vec<_>>();
-    function.call(&mut instance.store, &args, result.as_mut_slice())?;
+    function
+      .call(&mut instance.store, &args, result.as_mut_slice())
+      .inspect_err(|_| self.trapped.get_or_default().set(true))?;
     match result {
       None => Ok(None),
       Some(Val::I32(value)) => Ok(Some(Value::I32(value as u32))),

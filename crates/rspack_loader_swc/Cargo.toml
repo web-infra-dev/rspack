@@ -20,6 +20,7 @@ plugin = [
   "dep:swc_next_ecma_parser",
   "dep:swc_next_plugin_runtime",
   "dep:tempfile",
+  "dep:thread_local",
   "dep:wasmtime",
   "rspack_util/plugin",
   # plugin_transform_host_native cannot be enabled directly to avoid wasmer dependency
@@ -68,6 +69,7 @@ swc_next_ecma_ast       = { workspace = true, optional = true }
 swc_next_ecma_codegen   = { workspace = true, optional = true }
 swc_next_ecma_parser    = { workspace = true, optional = true }
 swc_next_plugin_runtime = { workspace = true, optional = true }
+thread_local            = { version = "1.1.10", optional = true }
 wasmtime                = { workspace = true, optional = true }
 
 [target.'cfg(all(unix, target_endian = "little"))'.dependencies]
