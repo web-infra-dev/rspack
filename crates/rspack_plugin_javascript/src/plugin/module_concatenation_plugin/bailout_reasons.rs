@@ -139,7 +139,7 @@ fn collect_ungrouped_root_imports(
 ) -> Vec<UngroupedRootImports> {
   let mg = compilation.get_module_graph();
   filter_map_batches(candidates, 16, |candidate| {
-    let root = candidate.id;
+    let root = candidate.identifier;
     if !candidate.can_be_root || candidate.is_grouped {
       return None;
     }

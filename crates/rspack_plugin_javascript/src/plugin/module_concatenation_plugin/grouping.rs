@@ -25,7 +25,11 @@ pub(super) fn build_groups(
   candidates: &mut [ModuleCandidate],
   empty_star_exports: &HashSet<DependencyId>,
 ) -> (Vec<ConcatConfiguration>, IdentifierMap<u32>) {
-  let module_indices = candidates.iter().zip(0..).map(|(n, i)| (n.id, i)).collect();
+  let module_indices = candidates
+    .iter()
+    .zip(0..)
+    .map(|(n, i)| (n.identifier, i))
+    .collect();
 
   let analysis = ImporterAnalysis {
     compilation,
@@ -51,10 +55,10 @@ pub(super) fn build_groups(
         continue;
       }
       *row = analysis.eligible_importers(
-        candidate.id,
-        &module_runtime(compilation, candidate.id),
+        candidate.identifier,
+        &module_runtime(compilation, candidate.identifier),
         ImporterPlacement::Module(&scope_index),
-        &mut mg.get_incoming_connections(&candidate.id),
+        &mut mg.get_incoming_connections(&candidate.identifier),
         &mut seen,
       );
     }
@@ -115,7 +119,7 @@ pub(super) fn build_groups(
 
   let build_group = |v, resolved: &IndexList| {
     let root = scope_index.module_index(v);
-    let root_id = candidates[root as usize].id;
+    let root_id = candidates[root as usize].identifier;
     let mut replacement_chunks = None;
     if let Some(scopes) = scope_index.scopes_by_module.get(&root) {
       // Reconciliation already made all exposed copies identical. Emit once.
@@ -138,12 +142,12 @@ pub(super) fn build_groups(
     let mut ids = SmallVec::<[_; 3]>::with_capacity(resolved.len());
     for m in std::iter::once(root).chain(resolved.iter().map(|&v| scope_index.module_index(v))) {
       if m != root {
-        ids.push(candidates[m as usize].id);
+        ids.push(candidates[m as usize].identifier);
       }
       if !scope_index.shared.members.is_empty()
         && let Some(extra) = scope_index.shared.members.get(&m)
       {
-        ids.extend(extra.iter().map(|&i| candidates[i as usize].id));
+        ids.extend(extra.iter().map(|&i| candidates[i as usize].identifier));
       }
     }
     ids.sort_introsort();
@@ -222,7 +226,7 @@ impl ImporterAnalysis<'_> {
     }
     let artifact = &self.compilation.build_chunk_graph_artifact;
     let mg = self.compilation.get_module_graph();
-    let keys = artifact.chunk_graph.get_module_chunks(candidate.id);
+    let keys = artifact.chunk_graph.get_module_chunks(candidate.identifier);
     // Chunks with overlapping runtime sets need the full partition first.
     if keys
       .iter()
@@ -231,10 +235,10 @@ impl ImporterAnalysis<'_> {
       return None;
     }
     let parents = self.eligible_importers(
-      candidate.id,
-      &module_runtime(self.compilation, candidate.id),
+      candidate.identifier,
+      &module_runtime(self.compilation, candidate.identifier),
       ImporterPlacement::IdenticalChunks(keys),
-      &mut mg.get_incoming_connections(&candidate.id),
+      &mut mg.get_incoming_connections(&candidate.identifier),
       &mut IdentifierSet::default(),
     );
     // A parent that cannot host a group might turn its dependency into
@@ -318,7 +322,7 @@ impl ImporterAnalysis<'_> {
     // same runtime. Compute its distinct destinations once for this target.
     let mut destinations = IdentifierMap::default();
     let mut last_origin = vec![None; parts.len()];
-    for edge in mg.get_incoming_connections(&candidate.id) {
+    for edge in mg.get_incoming_connections(&candidate.identifier) {
       let Some(origin) = edge.original_module_identifier else {
         return empty();
       };
@@ -352,7 +356,7 @@ impl ImporterAnalysis<'_> {
         (
           p.vertex,
           self.eligible_importers(
-            candidate.id,
+            candidate.identifier,
             &p.runtime,
             ImporterPlacement::RuntimeScope(scope_index, &p.chunks),
             &mut row.into_iter(),
@@ -559,7 +563,9 @@ impl RuntimeScopeIndex {
         return None;
       }
       let i = i as usize;
-      let keys = artifact.chunk_graph.get_module_chunks(candidates[i].id);
+      let keys = artifact
+        .chunk_graph
+        .get_module_chunks(candidates[i].identifier);
       let runtime = |key| artifact.chunk_by_ukey.expect_get(key).runtime();
       let mut scopes = Vec::<RuntimeScope>::new();
       if keys.iter().all(|k| runtime(k).len() == 1) {

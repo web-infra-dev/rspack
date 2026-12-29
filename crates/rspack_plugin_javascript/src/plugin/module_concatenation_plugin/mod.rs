@@ -210,7 +210,7 @@ struct ConcatenationCandidates {
 /// sequence stays intact until all indices have been validated.
 #[derive(Clone, Copy)]
 struct ModuleCandidate {
-  id: ModuleIdentifier,
+  identifier: ModuleIdentifier,
   can_be_root: bool,
   can_be_inner: bool,
   may_span_runtimes: bool,
@@ -229,7 +229,7 @@ struct CandidateEligibility {
 
 impl CandidateEligibility {
   fn record_eligibility_bailouts(self, graph: &mut ModuleGraph) {
-    let module = self.candidate.id;
+    let module = self.candidate.identifier;
     let count =
       usize::from(self.reason.is_some()) + usize::from(self.entry) + usize::from(self.deferred);
     if count == 0 {
@@ -338,7 +338,7 @@ fn check_eligibility(
   empty_star_exports: &HashSet<DependencyId>,
 ) -> CandidateEligibility {
   let mut candidate = ModuleCandidate {
-    id: module_identifier,
+    identifier: module_identifier,
     can_be_root: false,
     can_be_inner: false,
     may_span_runtimes: false,
