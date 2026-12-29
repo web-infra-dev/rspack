@@ -40,8 +40,8 @@ use crate::{
   visitors::{
     CallHooksName, ExportedVariableInfo, HookMemberExpression, JavascriptParser, StatementPath,
     TagInfoData, VariableInfo, VariableInfoFlags, context_reg_exp, create_context_dependency,
-    create_traceable_error, expr_name, get_non_optional_member_chain_from_member,
-    get_non_optional_part, member_property_key_to_atom, resolve_call_trailing_comma_range,
+    create_traceable_error, expr_name, get_non_optional_part, member_property_key_to_atom,
+    resolve_call_trailing_comma_range,
   },
 };
 
@@ -1745,6 +1745,7 @@ impl CommonJsImportsParserPlugin {
     parser.add_dependency(BoxDependency::new(dep));
   }
 
+  #[allow(clippy::too_many_arguments)]
   fn chain_handler(
     &self,
     parser: &mut JavascriptParser,
@@ -1752,6 +1753,7 @@ impl CommonJsImportsParserPlugin {
     call_expr: CallExpression,
     members: &[Atom],
     members_optionals: &[bool],
+    member_ranges: &[Span],
     is_call: bool,
   ) -> Option<CommonJsFullRequireDependency> {
     let ast = parser.ast.ast;
@@ -1775,10 +1777,10 @@ impl CommonJsImportsParserPlugin {
     if non_optional_members.is_empty() {
       return None;
     }
-    let optional_count = members.len() - non_optional_members.len();
-    let is_call = is_call && optional_count == 0;
-    let target_span = if optional_count > 0 {
-      get_non_optional_member_chain_from_member(ast, member_expr, optional_count as i32).span(ast)
+    let has_optional_member = non_optional_members.len() < members.len();
+    let is_call = is_call && !has_optional_member;
+    let target_span = if has_optional_member {
+      member_ranges[non_optional_members.len()]
     } else {
       member_expr.span(ast)
     };
@@ -2664,6 +2666,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
         call_expr,
         members,
         members_optionals,
+        member_ranges,
         false,
       )
     {
@@ -2759,6 +2762,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
         inner_call_expr,
         members,
         members_optionals,
+        member_ranges,
         true,
       )
     {
