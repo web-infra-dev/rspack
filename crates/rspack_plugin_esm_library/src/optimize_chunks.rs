@@ -5,10 +5,14 @@ use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   ChunkGroupUkey, ChunkKind, ChunkUkey, Compilation, ConcatenationNameAllocator, DependenciesBlock,
-  DependencyType, ExportProvided, ExternalModule, ModuleIdentifier, UsageState,
-  get_cached_readable_identifier, incremental::Mutation, split_readable_identifier,
+  DependencyType, ExportMode, ExportProvided, ExportsType, ExternalModule, ModuleGraphConnection,
+  ModuleIdentifier, UsageState, get_cached_readable_identifier, incremental::Mutation,
+  split_readable_identifier,
 };
 use rspack_intern::Atom;
+use rspack_plugin_javascript::dependency::{
+  ESMExportImportedSpecifierDependency, ESMImportSideEffectDependency, ESMImportSpecifierDependency,
+};
 use rspack_util::{
   fx_hash::{FxDashSet, FxHashMap, FxHashSet},
   identifier::split_at_query_mark,
@@ -260,6 +264,90 @@ pub(crate) fn extract_tla_shared_modules(compilation: &mut Compilation) -> bool 
   true
 }
 
+/// Returns `true` when an active cross-entry connection from `caller_id` (in another
+/// entry chunk) to `target_id` (in `entry_chunk`) can force the linker to emit a
+/// non-public export on `entry_chunk` (e.g., an internal binding from a non-entry
+/// module or a synthetic namespace/interop object for the entry module).
+fn cross_entry_connection_may_leak_exports(
+  compilation: &Compilation,
+  concatenated_modules: &IdentifierSet,
+  caller_id: &ModuleIdentifier,
+  target_id: &ModuleIdentifier,
+  target_is_own_entry_module: bool,
+  connections: &[&ModuleGraphConnection],
+) -> bool {
+  // Wrapped modules are loaded via __rspack_require__ rather than cross-chunk ESM exports.
+  if !concatenated_modules.contains(target_id) {
+    return false;
+  }
+
+  let module_graph = compilation.get_module_graph();
+
+  if !target_is_own_entry_module {
+    return connections.iter().any(|conn| {
+      let dep = module_graph.dependency_by_id(&conn.dependency_id);
+      dep
+        .downcast_ref::<ESMImportSideEffectDependency>()
+        .is_none()
+    });
+  }
+
+  let target_module = module_graph
+    .module_by_identifier(target_id)
+    .expect("should have module");
+  let caller_module = module_graph
+    .module_by_identifier(caller_id)
+    .expect("should have module");
+  let exports_type = target_module.get_exports_type(
+    module_graph,
+    &compilation.module_graph_cache_artifact,
+    &compilation.exports_info_artifact,
+    caller_module.build_meta().strict_esm_module(),
+  );
+
+  connections.iter().any(|conn| {
+    let dep = module_graph.dependency_by_id(&conn.dependency_id);
+
+    if dep
+      .downcast_ref::<ESMImportSideEffectDependency>()
+      .is_some()
+    {
+      return false;
+    }
+
+    if !matches!(exports_type, ExportsType::Namespace) {
+      return true;
+    }
+
+    if let Some(import_spec_dep) = dep.downcast_ref::<ESMImportSpecifierDependency>() {
+      let ids = import_spec_dep.get_ids(module_graph);
+      return ids.is_empty()
+        || ((import_spec_dep.namespace_object_as_context
+          || import_spec_dep.evaluated_in_operator)
+          && ids.len() == 1);
+    }
+
+    if let Some(export_dep) = dep.downcast_ref::<ESMExportImportedSpecifierDependency>() {
+      let mode = export_dep.get_mode(
+        module_graph,
+        None,
+        &compilation.module_graph_cache_artifact,
+        &compilation.exports_info_artifact,
+      );
+      return matches!(
+        mode,
+        ExportMode::ReexportNamespaceObject(_)
+          | ExportMode::ReexportFakeNamespaceObject(_)
+          | ExportMode::ReexportNamedDefault(_)
+          | ExportMode::ReexportDynamicDefault(_)
+      );
+    }
+
+    // Dynamic imports of an entry chunk import the entry chunk directly (strict exports).
+    !matches!(dep.dependency_type(), DependencyType::DynamicImport)
+  })
+}
+
 /// Ensure that all entry chunks only export the exports used by other chunks,
 /// this requires no other chunks depend on the entry chunk to get exports
 ///
@@ -267,12 +355,16 @@ pub(crate) fn extract_tla_shared_modules(compilation: &mut Compilation) -> bool 
 /// entry chunk: a, b
 /// async chunk: c
 /// c depends on a, so entry chunk needs to re-export symbols from a
-pub(crate) fn ensure_entry_exports(compilation: &mut Compilation) {
+pub(crate) fn ensure_entry_exports(
+  compilation: &mut Compilation,
+  concatenated_modules: &IdentifierSet,
+) {
   let module_graph = compilation.get_module_graph();
   let mut entrypoint_chunks = FxHashMap::<ChunkUkey, ChunkGroupUkey>::default();
   let mut entry_module_belongs: IdentifierMap<FxHashSet<ChunkUkey>> = IdentifierMap::default();
+  let mut entrypoint_own_entry_modules: FxHashMap<ChunkUkey, IdentifierSet> = FxHashMap::default();
 
-  for entrypoint_ukey in compilation.entrypoints().values() {
+  for (entry_name, entrypoint_ukey) in compilation.entrypoints().iter() {
     let entrypoint = compilation
       .build_chunk_graph_artifact
       .chunk_group_by_ukey
@@ -295,17 +387,49 @@ pub(crate) fn ensure_entry_exports(compilation: &mut Compilation) {
         .or_default()
         .insert(entrypoint_chunk);
     }
+
+    let own_entry_modules = entrypoint_own_entry_modules
+      .entry(entrypoint_chunk)
+      .or_default();
+    if let Some(entry_data) = compilation.entries.get(entry_name) {
+      own_entry_modules.extend(
+        entry_data
+          .all_dependencies()
+          .chain(compilation.global_entry.all_dependencies())
+          .filter_map(|dep_id| module_graph.module_identifier_by_dependency_id(dep_id))
+          .copied(),
+      );
+    }
   }
 
   let dirty_chunks = FxDashSet::default();
+
+  // If another entrypoint's entry module lives in this entrypoint chunk (e.g. mutual/shared
+  // module sets reused by RemoveDuplicateModulesPlugin), that other entrypoint will re-export
+  // its entry module's bindings from this chunk, leaking non-public exports unless split.
+  for (&other_entry_chunk, own_modules) in &entrypoint_own_entry_modules {
+    for module_id in own_modules {
+      if let Some(owner_chunks) = entry_module_belongs.get(module_id) {
+        for &owner_chunk in owner_chunks {
+          if owner_chunk != other_entry_chunk
+            && !entrypoint_own_entry_modules
+              .get(&owner_chunk)
+              .is_some_and(|set| set.contains(module_id))
+          {
+            dirty_chunks.insert(owner_chunk);
+          }
+        }
+      }
+    }
+  }
 
   compilation
     .build_chunk_graph_artifact
     .chunk_by_ukey
     .iter()
     .par_bridge()
-    .filter(|(ukey, _)| !entrypoint_chunks.contains_key(ukey))
     .for_each(|(ukey, _)| {
+      let is_entrypoint_chunk = entrypoint_chunks.contains_key(ukey);
       let modules = compilation
         .build_chunk_graph_artifact
         .chunk_graph
@@ -323,16 +447,34 @@ pub(crate) fn ensure_entry_exports(compilation: &mut Compilation) {
             .side_effects_state_artifact,
           &compilation.exports_info_artifact,
         );
-        for outgoing in outgoings.keys() {
+        for (outgoing, connections) in &outgoings {
           if let Some(entry_chunks) = entry_module_belongs.get(outgoing) {
-            for entry_chunk in entry_chunks {
-              dirty_chunks.insert(*entry_chunk);
+            for &entry_chunk in entry_chunks {
+              if entry_chunk == *ukey {
+                continue;
+              }
+              if !is_entrypoint_chunk
+                || cross_entry_connection_may_leak_exports(
+                  compilation,
+                  concatenated_modules,
+                  m,
+                  outgoing,
+                  entrypoint_own_entry_modules
+                    .get(&entry_chunk)
+                    .is_some_and(|set| set.contains(outgoing)),
+                  connections,
+                )
+              {
+                dirty_chunks.insert(entry_chunk);
+              }
             }
-            break;
           }
         }
       }
     });
+
+  let mut dirty_chunks = dirty_chunks.into_iter().collect::<Vec<_>>();
+  dirty_chunks.sort_unstable();
 
   // the dirty chunks need to re-exports the needed exports,
   // so move all modules inside it into another chunk.
@@ -375,6 +517,14 @@ pub(crate) fn ensure_entry_exports(compilation: &mut Compilation) {
       entrypoint.set_runtime_chunk(new_chunk_ukey);
     }
 
+    let chunk_entry_modules: FxHashMap<ModuleIdentifier, ChunkGroupUkey> = compilation
+      .build_chunk_graph_artifact
+      .chunk_graph
+      .get_chunk_entry_modules_with_chunk_group_iterable(&entry_chunk_ukey)
+      .iter()
+      .map(|(m, g)| (*m, *g))
+      .collect();
+
     for m in entry_modules {
       compilation
         .build_chunk_graph_artifact
@@ -390,11 +540,12 @@ pub(crate) fn ensure_entry_exports(compilation: &mut Compilation) {
         .chunk_graph
         .connect_chunk_and_module(new_chunk_ukey, m);
 
-      let entrypoint = entrypoint_chunks[&entry_chunk_ukey];
-      compilation
-        .build_chunk_graph_artifact
-        .chunk_graph
-        .connect_chunk_and_entry_module(new_chunk_ukey, m, entrypoint);
+      if let Some(&entrypoint) = chunk_entry_modules.get(&m) {
+        compilation
+          .build_chunk_graph_artifact
+          .chunk_graph
+          .connect_chunk_and_entry_module(new_chunk_ukey, m, entrypoint);
+      }
     }
 
     let [Some(entry_chunk), Some(new_chunk)] = compilation

@@ -71,6 +71,16 @@ pub(crate) struct ExportsContext {
 
 type EntrySources = FxHashMap<(ModuleIdentifier, Atom), (ChunkUkey, Atom)>;
 
+struct DeferredCrossChunkEntryExport {
+  entry_module: ModuleIdentifier,
+  entry_chunk: ChunkUkey,
+  ref_chunk: ChunkUkey,
+  local_name: Atom,
+  name: Atom,
+  is_live_binding: bool,
+  allow_rename: bool,
+}
+
 struct DeconflictSymbolsContext<'a> {
   runtime_module_used_names: &'a FxHashSet<Atom>,
   concatenation_context: &'a ConcatenationContext<'a>,
@@ -2076,6 +2086,60 @@ var {} = {{}};
   }
 
   #[allow(clippy::too_many_arguments)]
+  fn emit_concatenated_entry_export(
+    &self,
+    entry_module: ModuleIdentifier,
+    entry_chunk: ChunkUkey,
+    ref_chunk: ChunkUkey,
+    local_name: Atom,
+    name: Atom,
+    is_live_binding: bool,
+    allow_rename: bool,
+    link: &mut FxHashMap<ChunkUkey, ChunkLinkContext>,
+    exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
+    errors: &mut Vec<Diagnostic>,
+  ) {
+    let exported = Self::add_chunk_export(
+      ref_chunk,
+      local_name,
+      name.clone(),
+      exports,
+      !allow_rename && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk)),
+    );
+
+    // Several entry defaults can share a chunk. Only the one that
+    // retained the public name "default" determines its syntax.
+    if is_live_binding && exported.as_ref().is_some_and(|name| name == "default") {
+      link.get_mut_unwrap(&ref_chunk).default_export_is_binding = true;
+    }
+
+    if exported.is_none()
+      && !allow_rename
+      && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk))
+    {
+      errors.push(
+        rspack_error::error!(
+          "Entry {entry_module} has conflict exports: {name} has already been exported"
+        )
+        .into(),
+      );
+    }
+
+    if ref_chunk != entry_chunk
+      && let Some(exported) = exported
+    {
+      Self::add_chunk_re_export(
+        entry_chunk,
+        ref_chunk,
+        exported,
+        name,
+        exports,
+        !allow_rename,
+      );
+    }
+  }
+
+  #[allow(clippy::too_many_arguments)]
   fn link_entry_module_exports(
     &self,
     entry_module: ModuleIdentifier,
@@ -2091,6 +2155,10 @@ var {} = {{}};
     allow_rename: bool,
     filter: bool,
     cache: &mut IdentifierMap<FxIndexSet<Either<Atom, ModuleIdentifier>>>,
+    mut deferred_cross_chunk_exports: Option<(
+      &FxHashSet<ChunkUkey>,
+      &mut Vec<DeferredCrossChunkEntryExport>,
+    )>,
   ) -> Vec<Diagnostic> {
     let mut errors = vec![];
     let module_graph = binding_resolver.context.module_graph;
@@ -2212,45 +2280,31 @@ var {} = {{}};
                   new_name
                 };
 
-                let exported = Self::add_chunk_export(
-                  ref_chunk,
-                  local_name,
-                  name.clone(),
-                  exports,
-                  !allow_rename
-                    && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk)),
-                );
-
-                // Several entry defaults can share a chunk. Only the one that
-                // retained the public name "default" determines its syntax.
-                if symbol_binding.is_live_binding
-                  && exported.as_ref().is_some_and(|name| name == "default")
-                {
-                  link.get_mut_unwrap(&ref_chunk).default_export_is_binding = true;
-                }
-
-                if exported.is_none()
-                  && !allow_rename
-                  && (ref_chunk == entry_chunk || self.strict_export_chunk(ref_chunk))
-                {
-                  errors.push(
-                    rspack_error::error!(
-                      "Entry {entry_module} has conflict exports: {name} has already been exported"
-                    )
-                    .into(),
-                  );
-                }
-
                 if ref_chunk != entry_chunk
-                  && let Some(exported) = exported
+                  && let Some((entry_chunks, deferred)) = deferred_cross_chunk_exports.as_mut()
+                  && entry_chunks.contains(&ref_chunk)
                 {
-                  Self::add_chunk_re_export(
+                  deferred.push(DeferredCrossChunkEntryExport {
+                    entry_module,
                     entry_chunk,
                     ref_chunk,
-                    exported,
+                    local_name,
                     name,
+                    is_live_binding: symbol_binding.is_live_binding,
+                    allow_rename,
+                  });
+                } else {
+                  self.emit_concatenated_entry_export(
+                    entry_module,
+                    entry_chunk,
+                    ref_chunk,
+                    local_name,
+                    name,
+                    symbol_binding.is_live_binding,
+                    allow_rename,
+                    link,
                     exports,
-                    !allow_rename,
+                    &mut errors,
                   );
                 }
               }
@@ -2415,6 +2469,19 @@ var {} = {{}};
     let graph = &compilation.build_chunk_graph_artifact.chunk_graph;
     let dynamic = self.all_dyn_targets.borrow();
     let mut readers = IdentifierMap::default();
+    let entry_chunk_ukey_set: FxHashSet<ChunkUkey> = compilation
+      .build_chunk_graph_artifact
+      .entrypoints
+      .values()
+      .map(|entrypoint_ukey| {
+        compilation
+          .build_chunk_graph_artifact
+          .chunk_group_by_ukey
+          .expect_get(entrypoint_ukey)
+          .get_entrypoint_chunk()
+      })
+      .collect();
+    let mut deferred_cross_chunk_exports = Vec::new();
     // link entry direct exports
     for (entry_name, entrypoint_ukey) in compilation.build_chunk_graph_artifact.entrypoints.iter() {
       let entrypoint = compilation
@@ -2629,8 +2696,27 @@ var {} = {{}};
           false,
           false,
           &mut re_export_star_cache,
+          Some((&entry_chunk_ukey_set, &mut deferred_cross_chunk_exports)),
         ));
       }
+    }
+
+    // Emit cross-chunk entry exports after all same-chunk entry exports have
+    // registered their public names, so cross-entry renamed re-exports reuse
+    // the target entry's existing export instead of adding an extra alias on it.
+    for deferred in deferred_cross_chunk_exports {
+      self.emit_concatenated_entry_export(
+        deferred.entry_module,
+        deferred.entry_chunk,
+        deferred.ref_chunk,
+        deferred.local_name,
+        deferred.name,
+        deferred.is_live_binding,
+        deferred.allow_rename,
+        link,
+        &mut exports,
+        &mut errors,
+      );
     }
 
     // Async entrypoints such as workers don't expose library exports, but their
@@ -2776,6 +2862,7 @@ var {} = {{}};
           false,
           false,
           &mut re_export_star_cache,
+          None,
         ));
       }
     }
@@ -2786,19 +2873,6 @@ var {} = {{}};
     // object and record it in dyn_import_ns_map so that the dyn import template
     // can render `.then(m => m.<ns_name>)`.
     {
-      let entry_chunk_ukey_set: FxHashSet<ChunkUkey> = compilation
-        .build_chunk_graph_artifact
-        .entrypoints
-        .values()
-        .map(|entrypoint_ukey| {
-          compilation
-            .build_chunk_graph_artifact
-            .chunk_group_by_ukey
-            .expect_get(entrypoint_ukey)
-            .get_entrypoint_chunk()
-        })
-        .collect();
-
       let dyn_targets = {
         let all_dyn_targets = self.all_dyn_targets.borrow();
         let mut targets = all_dyn_targets.iter().copied().collect::<Vec<_>>();
@@ -2878,6 +2952,7 @@ var {} = {{}};
             allow_rename,
             true,
             &mut re_export_star_cache,
+            None,
           ));
         }
       }

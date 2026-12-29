@@ -697,7 +697,6 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
     );
   }
 
-  ensure_entry_exports(compilation);
   let concate_modules_map = self.concatenated_modules_map.read().await;
   let concatenated_modules = concate_modules_map
     .iter()
@@ -705,6 +704,8 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
     .map(|(id, _)| *id)
     .collect::<IdentifierSet>();
   drop(concate_modules_map);
+
+  ensure_entry_exports(compilation, &concatenated_modules);
 
   let (strict_chunks, all_dyn_targets, namespace_targets) =
     analyze_dyn_import_targets(compilation, &concatenated_modules, &self.dyn_import_ns_map);

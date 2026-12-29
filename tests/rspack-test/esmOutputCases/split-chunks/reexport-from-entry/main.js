@@ -8,4 +8,5 @@ it("should allow reexporting bindings from another entry", async () => {
   expect(typeof main.a).toBe("object");
   expect(main.c).toBe(other.c);
   expect(typeof other.b).toBe("object");
+  expect(Object.keys(other).sort()).toEqual(["b", "c"]);
 });
