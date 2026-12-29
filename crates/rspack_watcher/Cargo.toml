@@ -24,7 +24,8 @@ tokio        = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 tracing      = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-tokio = { workspace = true, features = ["rt", "macros", "sync", "fs"] }
+tokio        = { workspace = true, features = ["rt", "macros", "sync", "fs"] }
+tokio-hrtime = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

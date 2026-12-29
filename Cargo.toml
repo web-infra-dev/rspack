@@ -124,6 +124,7 @@ termcolor           = { version = "1.4.1", default-features = false }
 textwrap            = { version = "0.16.1", default-features = false }
 thiserror           = { version = "2.0.24", default-features = false, features = ["std"] }
 tokio               = { version = "1.54.2", default-features = false, features = ["rt"] }
+tokio-hrtime        = { version = "0.1.10", default-features = false, features = ["rt"] }
 tracing             = { package = "rspack_tracing", version = "=0.104.0-rc.0", path = "crates/rspack_tracing", default-features = false }
 tracing-subscriber  = { version = "0.3.24", default-features = false, features = ["fmt", "registry"] }
 triomphe            = { version = "0.1.17", default-features = false, features = ["std"] }

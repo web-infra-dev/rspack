@@ -327,6 +327,8 @@ fn create_execute_aggregate_task(
   aggregate_time: Arc<AggregateTime>,
 ) -> tokio::task::JoinHandle<()> {
   let future = async move {
+    #[cfg(not(target_family = "wasm"))]
+    let mut hr_sleep: Option<tokio_hrtime::Sleep> = None;
     loop {
       let aggregate_rx = {
         // release the lock on exec_aggregate_rx
@@ -345,7 +347,24 @@ fn create_execute_aggregate_task(
         // events received while unpaused.
         let mut deadline = Instant::now() + timeout;
         let files = loop {
-          tokio::time::sleep_until(deadline).await;
+          if timeout.is_zero() {
+            tokio::time::sleep_until(deadline).await;
+          } else {
+            #[cfg(not(target_family = "wasm"))]
+            {
+              let target = deadline.into_std();
+              let sleep = match hr_sleep.as_mut() {
+                Some(sleep) => {
+                  sleep.reset(target);
+                  sleep
+                }
+                None => hr_sleep.insert(tokio_hrtime::sleep_until(target)),
+              };
+              sleep.await;
+            }
+            #[cfg(target_family = "wasm")]
+            tokio::time::sleep_until(deadline).await;
+          }
 
           // Check the timestamp and take the batch under the same lock used
           // when recording events, so a new change cannot slip between them.

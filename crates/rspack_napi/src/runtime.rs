@@ -166,7 +166,7 @@ fn create_runtime() -> tokio::runtime::Runtime {
       let id = ATOMIC_ID.fetch_add(1, Ordering::SeqCst);
       format!("tokio-{id}")
     })
-    .enable_all()
+    .enable_time()
     .build()
     .expect("Create tokio runtime failed")
 }
