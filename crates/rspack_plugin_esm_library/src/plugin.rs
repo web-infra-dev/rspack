@@ -9,16 +9,16 @@ use rspack_core::{
   ApplyContext, AssetInfo, AsyncModulesArtifact, BoxModule, BuildModuleGraphArtifact, ChunkUkey,
   Compilation, CompilationAdditionalChunkRuntimeRequirements,
   CompilationAdditionalModuleRuntimeRequirements, CompilationAdditionalTreeRuntimeRequirements,
-  CompilationAfterCodeGeneration, CompilationConcatenationScope, CompilationFinishModules,
-  CompilationOptimizeChunkModules, CompilationOptimizeChunks, CompilationOptimizeDependencies,
-  CompilationParams, CompilationProcessAssets, CompilationRuntimeRequirementInTree,
-  CompilerCompilation, ConcatenatedModuleInfo, ConcatenationScope, DependenciesBlock,
-  DependencyType, ExportsInfoArtifact, ExternalModule, ExternalModuleInfo, GetTargetResult,
-  JavascriptParserUrl, Logger, Module, ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier,
-  ModuleInfo, ModuleType, NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser,
-  ParserAndGenerator, ParserOptions, Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate,
-  RuntimeGlobals, RuntimeModule, SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target,
-  is_esm_dep_like,
+  CompilationAfterCodeGeneration, CompilationConcatenationScope, CompilationContentHash,
+  CompilationFinishModules, CompilationOptimizeChunkModules, CompilationOptimizeChunks,
+  CompilationOptimizeDependencies, CompilationParams, CompilationProcessAssets,
+  CompilationRuntimeRequirementInTree, CompilerCompilation, ConcatenatedModuleInfo,
+  ConcatenationScope, DependenciesBlock, DependencyType, ExportsInfoArtifact, ExternalModule,
+  ExternalModuleInfo, GetTargetResult, JavascriptParserUrl, Logger, Module,
+  ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleInfo, ModuleType,
+  NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions,
+  Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
+  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, SourceType, get_target, is_esm_dep_like,
   rspack_sources::{ReplaceSource, Source},
 };
 use rspack_error::{Diagnostic, Result};
@@ -367,6 +367,7 @@ async fn js_chunk_hash(
 ) -> Result<()> {
   // Changes to a moved entry must invalidate the facade's cached JavaScript.
   if let Some(link) = self.links.borrow().get(chunk_ukey) {
+    link.hash_shared_namespaces(compilation, hasher);
     for (owner, request) in &link.facade_star_exports {
       compilation
         .build_chunk_graph_artifact
@@ -376,6 +377,22 @@ async fn js_chunk_hash(
         .hash(hasher);
       request.hash(hasher);
     }
+  }
+  Ok(())
+}
+
+// Fixed filenames can reuse a cached JavaScript asset even when the chunk hash changes.
+#[plugin_hook(CompilationContentHash for EsmLibraryPlugin, stage = 100)]
+fn content_hash(
+  &self,
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  hashes: &mut FxHashMap<SourceType, RspackHasher>,
+) -> Result<()> {
+  if let Some(hasher) = hashes.get_mut(&SourceType::JavaScript)
+    && let Some(link) = self.links.borrow().get(chunk_ukey)
+  {
+    link.hash_shared_namespaces(compilation, hasher);
   }
   Ok(())
 }
@@ -994,6 +1011,11 @@ impl Plugin for EsmLibraryPlugin {
       .compilation_hooks
       .concatenation_scope
       .tap(concatenation_scope::new(self));
+
+    ctx
+      .compilation_hooks
+      .content_hash
+      .tap(content_hash::new(self));
 
     ctx
       .compilation_hooks

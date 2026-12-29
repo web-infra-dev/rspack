@@ -6,6 +6,7 @@ use rspack_core::{
   ModuleGraph, ModuleIdentifier, RuntimeCodeTemplate, RuntimeGlobals, UsedNamePath,
   rspack_sources::{ConcatSource, RawStringSource},
 };
+use rspack_hash::{RspackHash, RspackHasher};
 use rspack_intern::{Atom, AtomMap, IndexAtomMap, IndexAtomSet};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet};
 
@@ -364,6 +365,19 @@ impl ChunkLinkContext {
       module_external_namespace_imports: Default::default(),
       raw_star_exports: Default::default(),
       facade_star_exports: Default::default(),
+    }
+  }
+
+  // A consumer in another chunk can change the helper used by an unchanged module.
+  pub(crate) fn hash_shared_namespaces(
+    &self,
+    compilation: &Compilation,
+    hasher: &mut RspackHasher,
+  ) {
+    for interop in self.required.values().filter(|i| i.shared_namespace) {
+      ChunkGraph::get_module_id(&compilation.module_ids_artifact, interop.module).hash(hasher);
+      interop.namespace_object.hash(hasher);
+      interop.namespace_object2.hash(hasher);
     }
   }
 

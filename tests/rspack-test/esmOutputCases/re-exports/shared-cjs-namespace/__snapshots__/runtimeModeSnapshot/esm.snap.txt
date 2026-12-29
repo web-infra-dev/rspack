@@ -13,9 +13,12 @@ var numberother_namespace = /*#__PURE__*/createFakeNamespaceObject.cached(number
 
 
 
+
 it("should share CommonJS namespaces with a split import() target", async () => {
   const entry = await import(/* webpackIgnore: true */ "./main.mjs");
   const loaded = await import("./shared.mjs").then(m => m.publisher_namespaceObject);
+  expect(entry.captured).toBe(entry.read());
+  expect(entry.captured.value).toBe(1);
   expect(lib_namespace).toBe(entry.ns);
   expect(lib_namespace).toBe(loaded.ns);
   expect(number).toBeNaN();
@@ -25,6 +28,6 @@ it("should share CommonJS namespaces with a split import() target", async () => 
 });
 
 export { lib_namespace as ns, number_namespace as number };
-export { other } from "./shared.mjs";
+export { captured, other, read } from "./shared.mjs";
 
 ```
