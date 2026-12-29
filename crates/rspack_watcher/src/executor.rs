@@ -318,6 +318,38 @@ fn create_execute_task(
   crate::spawn_boxed(Box::pin(future))
 }
 
+enum AggregateTimer {
+  Zero,
+  HighRes(Option<crate::timer::Sleep>),
+}
+
+impl AggregateTimer {
+  fn new(timeout: Duration) -> Self {
+    if timeout.is_zero() {
+      Self::Zero
+    } else {
+      Self::HighRes(None)
+    }
+  }
+
+  async fn sleep_until(&mut self, deadline: Instant) {
+    match self {
+      Self::Zero => tokio::time::sleep_until(deadline).await,
+      Self::HighRes(slot) => {
+        let target = deadline.into_std();
+        let sleep = match slot {
+          Some(sleep) => {
+            sleep.reset(target);
+            sleep
+          }
+          None => slot.insert(crate::timer::sleep_until(target)),
+        };
+        sleep.await;
+      }
+    }
+  }
+}
+
 fn create_execute_aggregate_task(
   exec_tx: UnboundedSender<ExecEvent>,
   exec_aggregate_rx: ThreadSafetyReceiver<ExecAggregateEvent>,
@@ -327,6 +359,8 @@ fn create_execute_aggregate_task(
   aggregate_time: Arc<AggregateTime>,
 ) -> tokio::task::JoinHandle<()> {
   let future = async move {
+    let timeout = Duration::from_millis(aggregate_timeout);
+    let mut timer = AggregateTimer::new(timeout);
     loop {
       let aggregate_rx = {
         // release the lock on exec_aggregate_rx
@@ -340,12 +374,11 @@ fn create_execute_aggregate_task(
 
       if let ExecAggregateEvent::Execute = aggregate_rx {
         running.store(true, Ordering::Relaxed);
-        let timeout = Duration::from_millis(aggregate_timeout);
         // Keep the initial wait for a resume flush, and extend it only for
         // events received while unpaused.
         let mut deadline = Instant::now() + timeout;
         let files = loop {
-          tokio::time::sleep_until(deadline).await;
+          timer.sleep_until(deadline).await;
 
           // Check the timestamp and take the batch under the same lock used
           // when recording events, so a new change cannot slip between them.
