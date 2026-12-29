@@ -5,7 +5,7 @@ use rspack_core::{
   rspack_sources::{ConcatSource, RawStringSource, SourceExt},
 };
 use rspack_error::Result;
-use rspack_hash::{RspackHash, RspackHasher};
+use rspack_hash::RspackHasher;
 use rspack_hook::{plugin, plugin_hook};
 use rspack_plugin_javascript::{
   JavascriptModulesChunkHash, JavascriptModulesRenderChunk, JsPlugin, RenderSource,
@@ -15,7 +15,7 @@ use rspack_util::json_stringify_str;
 
 use crate::{
   generate_entry_startup, get_chunk_output_name, get_relative_path, get_runtime_chunk_output_name,
-  runtime_chunk_has_hash, update_hash_for_entry_startup,
+  runtime_chunk_has_hash, update_chunk_format_hash,
 };
 
 const PLUGIN_NAME: &str = "rspack.CommonJsChunkFormatPlugin";
@@ -46,26 +46,15 @@ fn additional_chunk_runtime_requirements(
   runtime_requirements: &mut RuntimeGlobals,
   _runtime_modules: &mut Vec<Box<dyn RuntimeModule>>,
 ) -> Result<()> {
-  let chunk = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .expect_get(chunk_ukey);
-
-  if chunk.has_runtime(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey) {
-    return Ok(());
-  }
-
-  if compilation
-    .build_chunk_graph_artifact
-    .chunk_graph
-    .get_number_of_entry_modules(chunk_ukey)
-    > 0
-  {
-    runtime_requirements.insert(RuntimeGlobals::REQUIRE);
-    runtime_requirements.insert(RuntimeGlobals::STARTUP_ENTRYPOINT);
-    runtime_requirements.insert(RuntimeGlobals::EXTERNAL_INSTALL_CHUNK);
-  }
-
+  crate::add_chunk_format_requirements(
+    compilation,
+    chunk_ukey,
+    runtime_requirements,
+    RuntimeGlobals::empty(),
+    RuntimeGlobals::REQUIRE
+      | RuntimeGlobals::EXTERNAL_INSTALL_CHUNK
+      | RuntimeGlobals::STARTUP_ENTRYPOINT,
+  );
   Ok(())
 }
 
@@ -76,26 +65,7 @@ async fn js_chunk_hash(
   chunk_ukey: &ChunkUkey,
   hasher: &mut RspackHasher,
 ) -> Result<()> {
-  let chunk = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .expect_get(chunk_ukey);
-  if chunk.has_runtime(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey) {
-    return Ok(());
-  }
-
-  PLUGIN_NAME.hash(hasher);
-
-  update_hash_for_entry_startup(
-    hasher,
-    compilation,
-    compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_chunk_entry_modules_with_chunk_group_iterable(chunk_ukey),
-    chunk_ukey,
-  );
-
+  update_chunk_format_hash(compilation, chunk_ukey, hasher, PLUGIN_NAME, None);
   Ok(())
 }
 

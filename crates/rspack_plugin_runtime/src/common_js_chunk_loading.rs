@@ -35,16 +35,7 @@ async fn additional_tree_runtime_requirements(
   } else {
     ChunkLoading::Enable(ChunkLoadingType::Require)
   };
-  let is_enabled_for_chunk = is_enabled_for_chunk(chunk_ukey, &chunk_loading_value, compilation);
-  if is_enabled_for_chunk
-    && compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .has_chunk_entry_dependent_chunks(
-        chunk_ukey,
-        &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
-      )
-  {
+  if crate::has_entry_chunk_dependencies(chunk_ukey, &chunk_loading_value, compilation) {
     runtime_requirements.insert(RuntimeGlobals::STARTUP_CHUNK_DEPENDENCIES);
     if self.async_chunk_loading {
       runtime_requirements.insert(RuntimeGlobals::ASYNC_STARTUP);
