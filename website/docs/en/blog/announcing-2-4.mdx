@@ -195,33 +195,35 @@ export default {
 
 ### More compact generated code \{#smaller-function-calls}
 
-Previously, Rspack emitted `(0, mod.fn)()` for imported function calls because calling `mod.fn()` directly would pass `mod` as `this`. Minifiers often cannot tell across module boundaries whether `fn` uses `this`, so the wrapper remained at every call site, including calls to React hooks, `jsx()`, and common utility functions.
+Rspack 2.4 analyzes ESM and CommonJS exports and emits `mod.fn()` directly instead of `(0, mod.fn)()` whenever the function does not use `this` ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)).
 
-Rspack 2.4 analyzes exported ESM and CommonJS functions and emits direct `mod.fn()` calls whenever a function does not use `this` ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)):
+Bundlers add `(0, ...)` to avoid passing `mod` as `this`, and minifiers cannot remove it across modules. This matters most for React apps: because `react` and `react/jsx-runtime` ship as CommonJS and cannot be concatenated, the wrapper used to stay on every `jsx()` and hook call:
 
 ```js
 // Input
-import { format } from './utils'; // ESM
 import { useState } from 'react'; // CommonJS
+import { jsx } from 'react/jsx-runtime'; // CommonJS
+import { format } from './utils'; // ESM
 
-format(1);
-useState(0);
+const [count] = useState(0);
+jsx('span', { children: format(count) });
 
 // Before
-(0, utils.format)(1);
-(0, react.useState)(0);
+const [count] = (0, react.useState)(0);
+(0, jsx_runtime.jsx)('span', { children: (0, utils.format)(count) });
 
 // After
-utils.format(1);
-react.useState(0);
+const [count] = react.useState(0);
+jsx_runtime.jsx('span', { children: utils.format(count) });
 ```
 
-We compared production builds with and without this optimization. The savings below cover all minified JavaScript chunks, including those loaded on demand.
+In production builds of three large React apps:
 
-| Project                                                                                     | Fewer wrapped calls | Minified JS saved |       gzip saved |     Brotli saved |
-| ------------------------------------------------------------------------------------------- | ------------------: | ----------------: | ---------------: | ---------------: |
-| [Grafana](https://github.com/grafana/grafana/tree/fdd5021a30f473d50fd9e1b7063fbb08b2a6883a) |      91,953 (86.5%) | 350.3 KiB (0.51%) | 40.9 KiB (0.22%) | 27.5 KiB (0.18%) |
-| [Sentry](https://github.com/getsentry/sentry/tree/9daf14768eedd421436cde835fde598ef6b4cb16) |     214,632 (96.1%) | 833.3 KiB (1.76%) | 76.2 KiB (0.56%) | 44.0 KiB (0.38%) |
+| Project | Wrapped calls removed | Minified JS saved |
+| ------- | --------------------: | ----------------: |
+| Grafana |        91,953 (86.5%) |     **350.3 KiB** |
+| Sentry  |       214,632 (96.1%) |     **833.3 KiB** |
+| Kibana  |       360,737 (94.1%) |   **1,387.2 KiB** |
 
 ## New features
 

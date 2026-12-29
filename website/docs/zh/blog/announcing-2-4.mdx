@@ -195,33 +195,35 @@ export default {
 
 ### 更精简的产物生成 \{#smaller-function-calls}
 
-在之前，调用导入的函数时，如果直接输出 `mod.fn()`，`mod` 会作为 `this` 传入，因此会将其编译为 `(0, mod.fn)()`。由于压缩器难以跨模块确认函数是否用到了 `this`，这层包裹会保留在每一个调用点（如 React Hook、`jsx()` 和常用工具函数）。
+Rspack 2.4 会分析 ESM 和 CommonJS 导出的函数，确认未使用 `this` 时移除 `(0, mod.fn)()` 包裹，直接输出 `mod.fn()`（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）。
 
-Rspack 2.4 会分析 ESM 和 CommonJS 导出的函数，在函数未使用 `this` 时直接输出 `mod.fn()`（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）：
+构建产物常见的 `(0, ...)` 用于避免将 `mod` 作为 `this` 传入，压缩器难以跨模块消除。对 React 应用来说，`react` 和 `react/jsx-runtime` 是无法被模块合并的 CommonJS 包，此前每次 `jsx()` 和 Hook 调用都会带上这层开销，现在都可以直接精简：
 
 ```js
 // 输入
-import { format } from './utils'; // ESM
 import { useState } from 'react'; // CommonJS
+import { jsx } from 'react/jsx-runtime'; // CommonJS
+import { format } from './utils'; // ESM
 
-format(1);
-useState(0);
+const [count] = useState(0);
+jsx('span', { children: format(count) });
 
 // 优化前
-(0, utils.format)(1);
-(0, react.useState)(0);
+const [count] = (0, react.useState)(0);
+(0, jsx_runtime.jsx)('span', { children: (0, utils.format)(count) });
 
 // 优化后
-utils.format(1);
-react.useState(0);
+const [count] = react.useState(0);
+jsx_runtime.jsx('span', { children: utils.format(count) });
 ```
 
-我们对比了启用这项优化前后的生产构建产物。下表统计了所有 JavaScript 分包（含按需加载的分包）经压缩后减少的 `(0, mod.fn)()` 调用数和节省的体积。
+以下是三个大型 React 项目在生产构建中的收益：
 
-| 项目                                                                                        | 减少的包装调用数 |    节省的 JS 体积 | gzip 后节省的体积 | Brotli 后节省的体积 |
-| ------------------------------------------------------------------------------------------- | ---------------: | ----------------: | ----------------: | ------------------: |
-| [Grafana](https://github.com/grafana/grafana/tree/fdd5021a30f473d50fd9e1b7063fbb08b2a6883a) |   91,953 (86.5%) | 350.3 KiB (0.51%) |  40.9 KiB (0.22%) |    27.5 KiB (0.18%) |
-| [Sentry](https://github.com/getsentry/sentry/tree/9daf14768eedd421436cde835fde598ef6b4cb16) |  214,632 (96.1%) | 833.3 KiB (1.76%) |  76.2 KiB (0.56%) |    44.0 KiB (0.38%) |
+| 项目    |      移除调用数 | Minified JS 体积减少 |
+| ------- | --------------: | -------------------: |
+| Grafana |  91,953 (86.5%) |        **350.3 KiB** |
+| Sentry  | 214,632 (96.1%) |        **833.3 KiB** |
+| Kibana  | 360,737 (94.1%) |      **1,387.2 KiB** |
 
 ## 新特性 \{#new-features}
 
