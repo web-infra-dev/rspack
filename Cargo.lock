@@ -5576,6 +5576,7 @@ version = "0.104.0-rc.0"
 dependencies = [
  "bytes",
  "bytes-str",
+ "castaway",
  "compact_str",
  "memchr",
  "rayon",
