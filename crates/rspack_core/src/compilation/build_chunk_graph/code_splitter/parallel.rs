@@ -16,19 +16,21 @@ use super::{
 };
 use crate::{AsyncDependenciesBlockId, ChunkGraph, ChunkUkey, Compilation, ModuleIdentifier};
 
-// Bound live DFS stacks and results independently of the number of imports in a route table.
+// Require independent work for more than one worker before entering Rayon.
 const MIN_BATCH: usize = 2;
+
+// Each chunk needs one bit in a module's ownership mask. This also bounds the
+// number of live DFS stacks and results for large route tables.
 const MAX_BATCH: usize = u64::BITS as usize;
-// Bound the scheduling probe even for cycles and high fan-out. Never evaluate
-// dependency conditions or materialize additional block data just to schedule.
-const PROBE_LIMIT: usize = 32;
 
 // A batch shares a runtime. Existing entries are read without locking. On a miss,
 // extract a root and all its nested blocks together, once even for shared subtrees.
 struct BatchModules<'a> {
   runtime: BlockRuntime,
   cached: Option<&'a BlockConnectionMap>,
-  missing: [Mutex<BlockConnectionMap>; 64],
+  // Allow one lock stripe per possible concurrent walk. Hash by root so all
+  // blocks extracted together use the same stripe.
+  missing: [Mutex<BlockConnectionMap>; MAX_BATCH],
 }
 
 impl BatchModules<'_> {
@@ -132,47 +134,29 @@ impl Traversal {
 }
 
 impl CodeSplitter {
-  // A long chain of import() calls can yield multiple roots every round while
-  // each DFS does almost no work. Look through synchronous connections only.
-  // An uncached root (e.g. a newly merged runtime) has unknown cost.
+  // A chain of import() calls can keep the queue wide while each walk visits
+  // only its root and possibly a leaf. Check for a synchronous branch or a
+  // continuation without walking the subtree twice.
   fn has_sync_work(&self, modules: &BlockModules, info: &ChunkGroupInfo) -> bool {
-    if modules.len() >= PROBE_LIMIT {
-      return true;
-    }
     let available = |id: &ModuleIdentifier| {
       info
         .min_available_modules
         .contains(self.ordinal_by_module[id] as usize)
     };
-    // Every push consumes at least one of the bounded probe steps.
-    let mut seen = ArrayVec::<_, PROBE_LIMIT>::new();
-    for (module, state, _) in modules {
-      if !state.is_false() && !available(module) {
-        seen.push(*module);
+    modules.iter().any(|(module, state, _)| {
+      if state.is_false() || available(module) {
+        return false;
       }
-    }
-    let mut remaining = PROBE_LIMIT - modules.len();
-    let mut cursor = 0;
-    while cursor < seen.len() {
-      let module = seen[cursor];
-      cursor += 1;
-      let Some(connections) = self.prepared_connection_map.get(&module) else {
-        continue;
+      let Some(connections) = self.prepared_connection_map.get(module) else {
+        return false;
       };
-      if connections.len() >= remaining {
-        return true;
-      }
-      remaining -= connections.len();
-      for connection in connections {
-        if connection.block == DependenciesBlockIdentifier::Module(module)
-          && !available(&connection.module)
-          && !seen.contains(&connection.module)
-        {
-          seen.push(connection.module);
-        }
-      }
-    }
-    false
+      let mut sync = connections.iter().filter(|c| {
+        c.block == DependenciesBlockIdentifier::Module(*module) && !available(&c.module)
+      });
+      sync.next().is_some_and(|first| {
+        self.prepared_connection_map.contains_key(&first.module) || sync.next().is_some()
+      })
+    })
   }
 
   // Only take a contiguous run of first visits. A repeated group (including
@@ -292,12 +276,13 @@ impl CodeSplitter {
 
   fn commit_membership(&self, results: &mut [Traversal], graph: &mut ChunkGraph) {
     let edges = results.iter().map(|r| r.modules.len()).sum::<usize>();
-    // Scanning all modules is only worthwhile when the batch has many more
-    // edges than modules. Otherwise write just the sparse list of new edges.
-    if edges >= 4096 && edges / 4 >= self.ordinal_by_module.len() {
-      // Transpose up to 64 ordered chunks into one word per module. A module
+    let module_count = self.ordinal_by_module.len();
+    // Only scan the full module graph when there are more edges than modules,
+    // so we know that at least some of this batch's modules are shared.
+    if edges > module_count {
+      // Transpose the ordered chunks into one word per module. A module
       // has a single writer, and low bits are always the earlier DFS roots.
-      let mut owners = vec![0u64; self.ordinal_by_module.len()];
+      let mut owners = vec![0u64; module_count];
       for (index, result) in results.iter().enumerate() {
         for module in &result.pre_order {
           owners[self.ordinal_by_module[module] as usize] |= 1 << index;
