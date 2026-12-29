@@ -659,6 +659,24 @@ impl<'parser> JavascriptParser<'parser> {
     self.walk_expression(stmt.expression(self.ast.ast));
   }
 
+  /// Requests like `require(test ? "./a" : "./b")` only get their strings replaced, the tests stay
+  /// in the output and can use imports.
+  pub(crate) fn walk_conditional_request_tests(&mut self, expr: Expr) {
+    let ast = self.ast.ast;
+    let Some(conditional) = expr.as_conditional_expression(ast) else {
+      return;
+    };
+    let test = conditional.test(ast);
+    let value = self.evaluate_expression(test).as_bool();
+    self.walk_expression(test);
+    if value != Some(false) {
+      self.walk_conditional_request_tests(conditional.consequent(ast));
+    }
+    if value != Some(true) {
+      self.walk_conditional_request_tests(conditional.alternate(ast));
+    }
+  }
+
   pub fn walk_expression(&mut self, expr: Expr) {
     match self.ast.ast.expr_data(expr) {
       ExprData::ArrayExpression(expr) => self.walk_array_expression(expr),
