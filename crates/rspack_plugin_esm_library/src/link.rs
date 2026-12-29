@@ -128,10 +128,12 @@ impl EsmLibraryPlugin {
       .collect()
   }
 
+  pub(super) fn is_rslib_star_reexport_fragment(key: &InitFragmentKey) -> bool {
+    matches!(key, InitFragmentKey::Const(key) if key.starts_with("esm_module_reexport_star_"))
+  }
+
   fn is_external_request_fragment(key: &InitFragmentKey) -> bool {
-    matches!(key, InitFragmentKey::ModuleExternal(_))
-      // Rslib preserves entry `export *` declarations as constant init fragments.
-      || matches!(key, InitFragmentKey::Const(key) if key.starts_with("esm_module_reexport_star_"))
+    matches!(key, InitFragmentKey::ModuleExternal(_)) || Self::is_rslib_star_reexport_fragment(key)
   }
 
   pub(super) fn parse_external_request(content: &str) -> Option<RawImportSource> {
@@ -2615,6 +2617,29 @@ var {} = {{}};
         }
       }
       for (entry_module, entry_module_chunk) in entries {
+        // Rslib cuts these stars out of the graph. Only forward those from this
+        // entry module, since the same chunk may contain unrelated entries.
+        if entry_module_chunk != entry_chunk_ukey
+          && let Some(fragments) = compilation
+            .code_generation_results
+            .get_one(&entry_module)
+            .data()
+            .get::<CodeGenerationDataChunkInitFragments>()
+        {
+          for fragment in fragments.inner() {
+            if Self::is_rslib_star_reexport_fragment(fragment.key())
+              && let Ok(contents) = fragment.clone().contents(&mut ChunkRenderContext {})
+              && let Some(RawImportSource::Source((request, _))) =
+                Self::parse_external_request(&contents.start)
+            {
+              link
+                .get_mut_unwrap(&entry_chunk_ukey)
+                .facade_star_exports
+                .push((entry_module_chunk, request));
+            }
+          }
+        }
+
         errors.extend(self.link_entry_module_exports(
           entry_module,
           entry_module_chunk,
