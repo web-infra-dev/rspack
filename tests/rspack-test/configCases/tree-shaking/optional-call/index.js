@@ -30,3 +30,9 @@ it("should only reference the export of an optional dynamic import call", async 
 	expect(imported.getUsed?.()).toBe(false);
 	expect(imported.notHere?.()).toBe(undefined);
 });
+
+it("should only reference the export of an optional call in an import().then() callback", () =>
+	import(/* webpackMode: "eager" */ "./imported-then").then((imported) => {
+		expect(imported.getUsed?.()).toBe(false);
+		expect(imported.notHere?.()).toBe(undefined);
+	}));
