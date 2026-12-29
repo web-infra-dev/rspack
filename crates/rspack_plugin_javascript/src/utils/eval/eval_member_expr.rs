@@ -31,8 +31,9 @@ pub fn eval_member_expression_with_info<'parser>(
   expression: Expr,
   info: Option<ExpressionExpressionInfo>,
 ) -> Option<BasicEvaluatedExpression<'parser>> {
+  let ast = parser.ast.ast;
   let result = if let Some(info) = info {
-    let span = member.span(parser.ast.ast);
+    let span = member.span(ast);
     let drive = parser.plugin_drive();
     let is_created_require_member = parser.javascript_options.is_create_require_enabled()
       && matches!(
@@ -61,6 +62,10 @@ pub fn eval_member_expression_with_info<'parser>(
         );
         Some(evaluated)
       })
+  } else if member.computed(ast) && member.object(ast).is_meta_property(ast) {
+    parser
+      .plugin_drive()
+      .evaluate(parser, Expr::MemberExpression(member))
   } else {
     None
   };

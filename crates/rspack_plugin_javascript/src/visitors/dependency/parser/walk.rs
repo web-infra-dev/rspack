@@ -1864,9 +1864,9 @@ impl<'parser> JavascriptParser<'parser> {
         .iter()
         .rev()
         .take_while(|member| !member.optional)
-        .map(|member| member.atom(ast))
-        .collect();
-      return (None, Some((call, members, await_expr)));
+        .map(|member| member.try_atom(ast))
+        .collect::<Option<AtomMembers>>();
+      return (None, members.map(|members| (call, members, await_expr)));
     }
     (
       self._get_member_expression_info(object, members, AllowedMemberTypes::all()),
