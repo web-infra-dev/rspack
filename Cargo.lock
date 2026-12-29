@@ -4244,6 +4244,7 @@ dependencies = [
  "fast-glob",
  "fixedbitset",
  "futures",
+ "hashbrown 0.17.2",
  "hashlink",
  "heck",
  "indexmap",

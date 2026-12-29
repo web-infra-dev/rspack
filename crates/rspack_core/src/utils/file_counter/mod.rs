@@ -1,8 +1,9 @@
-use std::{collections::hash_map::Entry, hash::BuildHasherDefault};
+use std::hash::BuildHasherDefault;
 
+use hashbrown::{HashMap, hash_map::EntryRef};
 use rspack_collections::{IdentifierSet, SsoHashSet};
-use rspack_paths::{InternedPath, InternedPathList, InternedPathMap};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rspack_paths::{InternedPath, InternedPathList};
+use rustc_hash::{FxBuildHasher, FxHashSet};
 use smallvec::SmallVec;
 use ustr::IdentityHasher;
 
@@ -103,7 +104,7 @@ impl PathResourceIds {
 }
 
 /// The dependencies recorded with one exact interned path list.
-type DependencyGroups = FxHashMap<InternedPathList, SsoHashSet<DependencyId>>;
+type DependencyGroups = HashMap<InternedPathList, SsoHashSet<DependencyId>, FxBuildHasher>;
 
 /// The resources that reference one path.
 pub struct RelatedResourceIds<'a> {
@@ -161,7 +162,7 @@ impl Iterator for DependencyIdsIter<'_> {
 /// Used to count file usage and track which modules/dependencies use each file
 #[derive(Debug, Default)]
 pub struct FileCounter {
-  inner: InternedPathMap<PathResourceIds>,
+  inner: HashMap<InternedPath, PathResourceIds, BuildHasherDefault<IdentityHasher>>,
   /// The dependency ids grouped by the interned list that recorded them.
   ///
   /// A dependency registers its file list at every path it mentions, but the
@@ -181,10 +182,10 @@ impl FileCounter {
     paths: impl IntoIterator<Item = &'a InternedPath>,
   ) {
     for path in paths {
-      let entry = self.inner.entry(path.clone()).or_default();
-      if entry.is_empty() {
+      let entry = self.inner.entry_ref(path).or_insert_with(|| {
         self.incremental_info.mark_as_add(path);
-      }
+        PathResourceIds::default()
+      });
       entry.modules.insert(module);
     }
   }
@@ -214,16 +215,16 @@ impl FileCounter {
     if list.is_empty() {
       return;
     }
-    match self.groups.entry(list.clone()) {
-      Entry::Occupied(mut group) => {
+    match self.groups.entry_ref(list) {
+      EntryRef::Occupied(mut group) => {
         group.get_mut().insert(dependency);
       }
-      Entry::Vacant(group) => {
+      EntryRef::Vacant(group) => {
         for path in list.as_slice() {
-          let entry = self.inner.entry(path.clone()).or_default();
-          if entry.is_empty() {
+          let entry = self.inner.entry_ref(path).or_insert_with(|| {
             self.incremental_info.mark_as_add(path);
-          }
+            PathResourceIds::default()
+          });
           entry.groups.push(list.clone());
         }
         group.insert(std::iter::once(dependency).collect());
