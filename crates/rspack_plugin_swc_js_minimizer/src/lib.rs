@@ -184,9 +184,8 @@ impl NormalizedExtractComments {
     }
 
     text.trim_start_matches('*').starts_with('!')
-      || text.contains("@lic")
-      || text.contains("@preserve")
-      || text.contains("@cc_on")
+      || (text.contains('@')
+        && (text.contains("@lic") || text.contains("@preserve") || text.contains("@cc_on")))
   }
 }
 
