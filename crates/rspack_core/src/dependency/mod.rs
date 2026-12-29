@@ -383,6 +383,44 @@ pub fn create_referenced_exports_by_referenced_specifiers(
   exports_info_artifact: &ExportsInfoArtifact,
   exports_info: &ExportsInfoData,
 ) -> Vec<ReferencedExport> {
+  create_referenced_exports_impl(
+    referenced_specifiers,
+    exports_type,
+    exports_info_artifact,
+    exports_info,
+    true,
+  )
+}
+
+/// `require()` returns `module.exports` as is, so unlike an import, `default` is
+/// an ordinary property of the exports object and must not be unwrapped:
+///
+/// ```js
+/// const lib = require("./lib.cjs");
+/// lib.default.a; // reference `default.a`, not `a`
+/// ```
+pub fn create_require_referenced_exports(
+  referenced_specifiers: &[ReferencedSpecifier],
+  exports_type: ExportsType,
+  exports_info_artifact: &ExportsInfoArtifact,
+  exports_info: &ExportsInfoData,
+) -> Vec<ReferencedExport> {
+  create_referenced_exports_impl(
+    referenced_specifiers,
+    exports_type,
+    exports_info_artifact,
+    exports_info,
+    false,
+  )
+}
+
+fn create_referenced_exports_impl(
+  referenced_specifiers: &[ReferencedSpecifier],
+  exports_type: ExportsType,
+  exports_info_artifact: &ExportsInfoArtifact,
+  exports_info: &ExportsInfoData,
+  default_interop: bool,
+) -> Vec<ReferencedExport> {
   let mut refs = vec![];
   for ReferencedSpecifier {
     names,
@@ -392,7 +430,8 @@ pub fn create_referenced_exports_by_referenced_specifiers(
   {
     let mut names = names.as_slice();
 
-    if let Some(id) = names.first()
+    if default_interop
+      && let Some(id) = names.first()
       && id == "default"
     {
       match exports_type {
