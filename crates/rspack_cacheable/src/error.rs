@@ -17,7 +17,7 @@ impl std::fmt::Display for Error {
         write!(f, "{msg}")
       }
       Self::DynCheckBytesNotRegister => {
-        write!(f, "cacheable_dyn check bytes not register")
+        write!(f, "invalid cacheable_dyn metadata or missing validator")
       }
       Self::NoContext => {
         write!(f, "no context")
