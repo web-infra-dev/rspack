@@ -394,10 +394,8 @@ export class IndependentSharedPlugin {
           shareRequestsMap,
           compiler.context,
         );
-        const builds = this.prepareFallbackBuilds(
-          buildRequests,
-          compiler.context,
-        );
+        const builds = this.prepareFallbackBuilds(buildRequests);
+        this.collectBuildAssets(builds, compiler.context);
         const logger = compiler.getInfrastructureLogger(this.name);
         logger.log('Start building shared fallback resources ...');
         await Promise.all(
@@ -406,6 +404,8 @@ export class IndependentSharedPlugin {
           ),
         );
         logger.log('All shared fallback have been compiled successfully!');
+        // Collect again now that the emitted filenames are known.
+        this.collectBuildAssets(builds, compiler.context);
         this.onBuildAssets?.(this.buildAssets, this.buildAssetVariants);
       },
     );
@@ -608,21 +608,36 @@ export class IndependentSharedPlugin {
     return uniqueBuildRequests;
   }
 
-  private prepareFallbackBuilds(
-    buildRequests: SharedBuildRequest[],
-    context: string,
-  ) {
+  private prepareFallbackBuilds(buildRequests: SharedBuildRequest[]) {
     const { outputDir } = this;
-    const buildAssets: ShareFallback = {};
-    const buildAssetRecords: SharedBuildAsset[] = [];
-    const buildAssetVariants: ShareFallbackVariants = {};
     const builds: SharedFallbackBuild[] = [];
 
     buildRequests.forEach((request) => {
       const sharedContainerPlugin = this.createSharedContainerPlugin(request);
-      const [shareFileName, globalName, sharedVersion] =
-        sharedContainerPlugin.getData();
+      const [shareFileName] = sharedContainerPlugin.getData();
       if (typeof shareFileName !== 'string') return;
+      builds.push({
+        request,
+        outputDir: resolveOutputDir(
+          outputDir,
+          request.shareKey,
+          request.artifactIdentity,
+        ),
+        plugin: sharedContainerPlugin,
+      });
+    });
+
+    return builds;
+  }
+
+  private collectBuildAssets(builds: SharedFallbackBuild[], context: string) {
+    const { outputDir } = this;
+    const buildAssets: ShareFallback = {};
+    const buildAssetRecords: SharedBuildAsset[] = [];
+    const buildAssetVariants: ShareFallbackVariants = {};
+
+    builds.forEach(({ request, plugin }) => {
+      const [shareFileName, globalName, sharedVersion] = plugin.getData();
       const entry = posix.join(
         resolvePublicOutputDir(
           outputDir,
@@ -644,21 +659,11 @@ export class IndependentSharedPlugin {
         resource: absoluteToRequest(context, request.request),
       });
       buildAssetRecords.push({ ...request, entry, globalName });
-      builds.push({
-        request,
-        outputDir: resolveOutputDir(
-          outputDir,
-          request.shareKey,
-          request.artifactIdentity,
-        ),
-        plugin: sharedContainerPlugin,
-      });
     });
 
     this.buildAssets = buildAssets;
     this.buildAssetRecords = buildAssetRecords;
     this.buildAssetVariants = buildAssetVariants;
-    return builds;
   }
 
   private createSharedContainerPlugin(request: SharedBuildRequest) {
