@@ -130,14 +130,18 @@ fn member_property_key_data_to_atom(ast: &Ast<'_>, key: PropertyKeyData) -> Opti
 fn member_property_key_data_can_be_atom(ast: &Ast<'_>, key: PropertyKeyData) -> bool {
   match key {
     PropertyKeyData::Expr(expr) => match ast.expr_data(expr) {
-      ExprData::StringLiteral(_)
-      | ExprData::BooleanLiteral(_)
+      ExprData::StringLiteral(string) => ast.get_wtf8(string.value(ast)).as_str().is_some(),
+      ExprData::BooleanLiteral(_)
       | ExprData::NullLiteral(_)
       | ExprData::NumericLiteral(_)
       | ExprData::BigIntLiteral(_)
       | ExprData::RegExpLiteral(_) => true,
       ExprData::TemplateLiteral(template) => {
-        template.expressions(ast).is_empty() && template.quasis(ast).len() == 1
+        template.expressions(ast).is_empty()
+          && template.quasis(ast).len() == 1
+          && ast.first(template.quasis(ast)).is_some_and(|quasi| {
+            quasi.is_cooked_undefined(ast) || ast.get_wtf8(quasi.cooked(ast)).as_str().is_some()
+          })
       }
       _ => false,
     },
