@@ -107,6 +107,7 @@ it("should defer the module until first use", () => {
 
 	reset();
 	assertIsNamespaceObject(dynamic_named_ns);
+	expect([].concat(dynamic_named_ns)[0]).toBe(dynamic_named_ns);
 	assertUntouched();
 	Reflect.get(dynamic_named_ns, "f");
 	assertTouched();
@@ -172,8 +173,15 @@ it("should defer the module until first use", () => {
 
 	reset();
 	assertIsNamespaceObject(esm_both_ns);
+	const modules = [].concat(esm_both_ns);
+	expect(modules[0]).toBe(esm_both_ns);
+	const key = Symbol();
+	expect(key in esm_both_ns).toBe(false);
+	expect(Object.hasOwn(esm_both_ns, key)).toBe(false);
+	expect(Reflect.defineProperty(esm_both_ns, key, {})).toBe(false);
+	expect(Reflect.defineProperty(esm_both_ns, "then", {})).toBe(false);
 	assertUntouched();
-	Reflect.get(esm_both_ns, "default");
+	expect(modules[0].x).toBe(1);
 	assertTouched();
 	expect(Reflect.get(esm_both_ns, "default")()).toBe("func");
 	expect(Reflect.get(esm_both_ns, "x")).toBe(1);
