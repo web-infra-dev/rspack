@@ -366,6 +366,7 @@ Please annotate your `impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ...` block
     _callee_members: &[Atom],
     _call_expr: CallExpression,
     _members: &[Atom],
+    _members_optionals: &[bool],
     _member_ranges: &[Span],
     _for_name: &str,
   ) -> Option<bool> {
@@ -380,6 +381,7 @@ Please annotate your `impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ...` block
     _callee_members: &[Atom],
     _inner_call_expr: CallExpression,
     _members: &[Atom],
+    _members_optionals: &[bool],
     _member_ranges: &[Span],
     _for_name: &str,
   ) -> Option<bool> {

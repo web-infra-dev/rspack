@@ -1377,6 +1377,7 @@ impl<'parser> JavascriptParser<'parser> {
                 &expr_info.callee_members,
                 expr_info.call,
                 &expr_info.members,
+                &expr_info.members_optionals,
                 &expr_info.member_ranges,
                 for_name,
               )
@@ -1762,6 +1763,7 @@ impl<'parser> JavascriptParser<'parser> {
                 &expr_info.callee_members,
                 expr_info.call,
                 &expr_info.members,
+                &expr_info.members_optionals,
                 &expr_info.member_ranges,
                 for_name,
               )
