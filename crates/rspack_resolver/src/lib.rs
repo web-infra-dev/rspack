@@ -906,6 +906,7 @@ impl ResolverInner {
       if let Some(package_json) = cached_path
         .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
         .await?
+        .filter(|pkg| pkg.has_browser_object || self.options.alias_fields != [["browser"]])
       {
         if let Some(path) = self
           .load_browser_field(cached_path, None, package_json, ctx)

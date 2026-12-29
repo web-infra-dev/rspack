@@ -28,7 +28,7 @@ use crate::{
   ModuleIdentifier, ModuleRef,
 };
 
-pub type ImportVarMap = HashMap<(Option<ModuleIdentifier>, bool), String /* import_var */>;
+pub type ImportVarMap = HashMap<(Option<ModuleIdentifier>, bool), Arc<str> /* import_var */>;
 
 pub type BuildDependency = (
   DependencyId,

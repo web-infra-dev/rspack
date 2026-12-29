@@ -24,7 +24,8 @@ use rustc_hash::FxHashSet;
 use smallvec::smallvec;
 
 use super::esm_import_dependency::{
-  apply_active_esm_import, esm_import_dependency_get_linking_error,
+  apply_active_esm_import, esm_import_dependency_get_linking_error, inlined_import_state,
+  last_import_evaluates_target,
 };
 use crate::{
   Atom, connection_active_inline_value_for_esm_import_specifier, connection_active_used_by_exports,
@@ -800,29 +801,48 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
     let module_graph = compilation.get_module_graph();
     let ids = dep.get_ids(module_graph);
     let connection = module_graph.connection_by_dependency_id(&dep.id);
-    let target_active = connection.is_none_or(|con| {
-      con.is_target_active(
-        module_graph,
-        runtime,
-        &compilation.module_graph_cache_artifact,
-        &compilation
-          .build_module_graph_artifact
-          .side_effects_state_artifact,
-        &compilation.exports_info_artifact,
-      )
-    });
-    // Early return if target is not active and export is not inlined
-    if let Some(con) = connection
-      && !target_active
-      && !is_export_inlined(
-        &compilation.exports_info_artifact,
-        con.module_identifier(),
-        ids,
-        runtime,
-      )
-    {
-      return;
-    }
+    let target_active = if let Some(con) = connection {
+      let inlined = || {
+        is_export_inlined(
+          &compilation.exports_info_artifact,
+          con.module_identifier(),
+          ids,
+          runtime,
+        )
+      };
+      // An unconditional import already evaluates the target for subsequent
+      // inlined reads. Render just the literal without rescanning used_by_exports.
+      if code_generatable_context.concatenation_scope.is_none()
+        && dep.phase == ImportPhase::Evaluation
+        && !compilation.hot
+        && runtime.is_none_or(|r| r.len() == 1)
+        && module_graph.get_dep_meta_if_existing(&dep.id).is_some()
+        && last_import_evaluates_target(
+          code_generatable_context,
+          dep.source_order,
+          *con.module_identifier(),
+        )
+        && inlined()
+      {
+        false
+      } else {
+        let active = con.is_target_active(
+          module_graph,
+          runtime,
+          &compilation.module_graph_cache_artifact,
+          &compilation
+            .build_module_graph_artifact
+            .side_effects_state_artifact,
+          &compilation.exports_info_artifact,
+        );
+        if !active && !inlined() {
+          return;
+        }
+        active
+      }
+    } else {
+      true
+    };
 
     if dep.evaluated_in_operator {
       return self.render_evaluated_in_operator(
@@ -933,6 +953,8 @@ struct ImportSpecifierConditions<'a> {
 pub(crate) fn import_specifier_conditions<'a>(
   runtime: Option<&'a RuntimeSpec>,
   module_graph: &'a ModuleGraph,
+  module_graph_cache: &'a ModuleGraphCacheArtifact,
+  side_effects_state_artifact: &'a SideEffectsStateArtifact,
   exports_info_artifact: &'a ExportsInfoArtifact,
 ) -> impl FnMut(&ModuleGraphConnection, &DependencyCondition) -> Option<ConnectionState> + 'a {
   let mut conditions = ImportSpecifierConditions::default();
@@ -942,54 +964,92 @@ pub(crate) fn import_specifier_conditions<'a>(
     if !condition.ptr_eq(import_condition) {
       return None;
     }
-    Some(ConnectionState::Active(
-      connection_active_for_esm_import_specifier(
-        connection,
-        runtime,
-        module_graph,
-        exports_info_artifact,
-        Some(&mut conditions),
-      ),
+    Some(import_specifier_state(
+      connection,
+      runtime,
+      module_graph,
+      module_graph_cache,
+      side_effects_state_artifact,
+      exports_info_artifact,
+      Some(&mut conditions),
     ))
   }
 }
 
-fn connection_active_for_esm_import_specifier<'a>(
+fn import_specifier_state<'a>(
   connection: &ModuleGraphConnection,
   runtime: Option<&RuntimeSpec>,
   module_graph: &'a ModuleGraph,
+  module_graph_cache: &ModuleGraphCacheArtifact,
+  side_effects_state_artifact: &SideEffectsStateArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
   conditions: Option<&mut ImportSpecifierConditions<'a>>,
-) -> bool {
+) -> ConnectionState {
   let dependency = module_graph
     .dependency_by_id(&connection.dependency_id)
     .downcast_ref::<ESMImportSpecifierDependency>()
     .expect("should be ESMImportSpecifierDependency");
-  let check_inline = || {
-    connection_active_inline_value_for_esm_import_specifier(
+  let inline_state = || {
+    if connection_active_inline_value_for_esm_import_specifier(
       dependency,
       connection,
       runtime,
       module_graph,
       exports_info_artifact,
-    )
-  };
-  // During usage collection, skip target lookups for unused imports.
-  // Later passes can short-circuit on exports that have already been inlined.
-  let Some(conditions) = conditions else {
-    return check_inline()
-      && connection_active_used_by_exports(
+    ) {
+      ConnectionState::Active(true)
+    } else {
+      inlined_import_state(
         connection,
         runtime,
         module_graph,
+        module_graph_cache,
+        side_effects_state_artifact,
         exports_info_artifact,
-        dependency.used_by_exports.as_deref(),
-      );
+      )
+    }
   };
+  // Only the source-side condition is shared. Inlining is per import.
+  let used_by_exports = |conditions| {
+    import_specifier_used_by_exports(
+      dependency,
+      connection,
+      runtime,
+      module_graph,
+      exports_info_artifact,
+      conditions,
+    )
+  };
+  // During usage collection, skip target lookups for unused imports.
+  if let Some(conditions) = conditions {
+    return if used_by_exports(Some(conditions)) {
+      inline_state()
+    } else {
+      ConnectionState::Active(false)
+    };
+  }
+  // Later passes can short-circuit on inactive inlined bindings.
+  let state = inline_state();
+  if state.is_false() || used_by_exports(None) {
+    state
+  } else {
+    ConnectionState::Active(false)
+  }
+}
+
+fn import_specifier_used_by_exports<'a>(
+  dependency: &'a ESMImportSpecifierDependency,
+  connection: &ModuleGraphConnection,
+  runtime: Option<&RuntimeSpec>,
+  module_graph: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+  conditions: Option<&mut ImportSpecifierConditions<'a>>,
+) -> bool {
   let Some(usage) = dependency.used_by_exports.as_deref() else {
-    return check_inline();
+    return true;
   };
-  if !usage.has_deferred_pure_checks()
+  if let Some(conditions) = conditions
+    && !usage.has_deferred_pure_checks()
     && let UsedByExportsCondition::Set(names) = usage.condition()
   {
     let parent = *module_graph
@@ -999,7 +1059,7 @@ fn connection_active_for_esm_import_specifier<'a>(
       && std::ptr::eq(prev, usage)
       && owner == parent
     {
-      return active && check_inline();
+      return active;
     }
     let active = crate::parser_plugin::inner_graph::any_export_used(
       exports_info_artifact,
@@ -1008,7 +1068,7 @@ fn connection_active_for_esm_import_specifier<'a>(
       names,
     );
     conditions.last = Some((usage, parent, active));
-    return active && check_inline();
+    return active;
   }
   connection_active_used_by_exports(
     connection,
@@ -1016,44 +1076,27 @@ fn connection_active_for_esm_import_specifier<'a>(
     module_graph,
     exports_info_artifact,
     Some(usage),
-  ) && check_inline()
+  )
 }
 
 impl DependencyConditionFn for ESMImportSpecifierDependencyCondition {
-  fn is_connection_active(
-    &self,
-    connection: &ModuleGraphConnection,
-    runtime: Option<&RuntimeSpec>,
-    module_graph: &ModuleGraph,
-    _module_graph_cache: &ModuleGraphCacheArtifact,
-    _side_effects_state_artifact: &SideEffectsStateArtifact,
-    exports_info_artifact: &ExportsInfoArtifact,
-  ) -> bool {
-    connection_active_for_esm_import_specifier(
-      connection,
-      runtime,
-      module_graph,
-      exports_info_artifact,
-      None,
-    )
-  }
-
   fn get_connection_state(
     &self,
     connection: &ModuleGraphConnection,
     runtime: Option<&RuntimeSpec>,
     module_graph: &ModuleGraph,
-    _module_graph_cache: &ModuleGraphCacheArtifact,
-    _side_effects_state_artifact: &SideEffectsStateArtifact,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> ConnectionState {
-    ConnectionState::Active(self.is_connection_active(
+    import_specifier_state(
       connection,
       runtime,
       module_graph,
-      _module_graph_cache,
-      _side_effects_state_artifact,
+      module_graph_cache,
+      side_effects_state_artifact,
       exports_info_artifact,
-    ))
+      None,
+    )
   }
 }

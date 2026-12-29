@@ -82,19 +82,8 @@ where
   C: Send,
 {
   fn from(loader: &Arc<dyn rspack_core::Loader<C>>) -> Self {
-    let request = loader.request();
-
-    if let Some((r#type, loader)) = request.split_once('|') {
-      return Self {
-        loader: loader.to_string(),
-        r#type: r#type.to_string(),
-        cache: false,
-        code_filter: None,
-        parallel: false,
-      };
-    }
     Self {
-      loader: request.into_owned(),
+      loader: loader.request().to_string(),
       r#type: String::default(),
       cache: false,
       code_filter: None,
