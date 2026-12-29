@@ -36,6 +36,7 @@ type CacheOptions =
       maxVersions?: number;
       portable?: boolean;
       readonly?: boolean;
+      /** @deprecated Use the top-level snapshot option instead. */
       snapshot?: SnapshotOptions;
       storage?: {
         type: 'filesystem';
@@ -266,75 +267,11 @@ export default {
 
 ### snapshot
 
+<ApiMeta stability={Stability.Deprecated} />
+
 - **Type:** `SnapshotOptions`
-- **Default:** `{ immutablePaths: [], managedPaths: [/[\\/]node_modules[\\/][^.]/], unmanagedPaths: [] }`
 
-Configure the snapshot strategy used by persistent cache to determine which dependencies have changed since the previous build.
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      managedPaths: [/[\\/]node_modules[\\/]/],
-    },
-  },
-};
-```
-
-#### snapshot.immutablePaths
-
-- **Type:** `(RegExp | string)[]`
-- **Default:** `[]`
-
-An array of immutable paths. When restoring from persistent cache, Rspack treats matching paths as unchanged and does not re-check their contents. This is suitable for content-addressed paths that never change after being written.
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      immutablePaths: [/[\\/]\.yarn[\\/]cache[\\/]/],
-    },
-  },
-};
-```
-
-#### snapshot.managedPaths
-
-- **Type:** `(RegExp | string)[]`
-- **Default:** `[/[\\/]node_modules[\\/][^.]/]`
-
-An array of paths managed by the package manager. When restoring from persistent cache, Rspack uses the `version` field in the corresponding `package.json` to determine whether a package has changed, instead of hashing file contents. This speeds up cache validation for packages that are only updated through the package manager.
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      managedPaths: [/[\\/]node_modules[\\/]/],
-    },
-  },
-};
-```
-
-#### snapshot.unmanagedPaths
-
-- **Type:** `(RegExp | string)[]`
-- **Default:** `[]`
-
-Specifies paths within [`cache.snapshot.managedPaths`](#snapshotmanagedpaths) that should not be treated as managed by the package manager. Files in these paths fall back to content-hash-based cache validation.
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-    snapshot: {
-      unmanagedPaths: [/[\\/]node_modules[\\/]my-linked-package[\\/]/],
-    },
-  },
-};
-```
+Move `cache.snapshot` to the top-level [`snapshot`](/config/snapshot) option. If you set the same field in both places, the top-level value takes precedence.
 
 ### storage
 
@@ -404,7 +341,7 @@ export default {
 // cache.storage.location defaults to '/project/.rspack-cache/client'.
 ```
 
-Set `storage.location` explicitly to override the derived path:
+If you set `cache.storage.location`, changing `cache.name` has no effect on the cache path.
 
 ```js filename="rspack.config.mjs"
 export default {
@@ -417,6 +354,15 @@ export default {
   },
 };
 ```
+
+### Cache configuration for parallel builds
+
+Only one build can write to a persistent cache at a time. If the cache is in use, Rspack issues a warning and skips that cache for the rest of the session. The build continues and uses the memory cache if enabled.
+
+- With the default path, give each compiler a unique [`cache.name`](#name), such as `client` or `server`.
+- For custom paths, set [`cache.storage.location`](#storagelocation) to a different directory for each compiler, such as `.custom-cache/client` or `.custom-cache/server`.
+
+Compilers in the same process can share the loader cache at `<storage.directory>/loader`. To keep loader caches separate, give each process its own [`cache.storage.directory`](#storagedirectory). If you omit `cache.storage.location`, each process also gets its own compiler cache.
 
 ### Inspect persistent cache logs
 

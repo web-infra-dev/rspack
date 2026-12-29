@@ -98,63 +98,71 @@ pub async fn render_chunk_modules(
     .runtime_template
     .create_module_code_template()
     .render_runtime_scope();
-  let module_sources = rspack_parallel::scope::<_, _>(|token| {
-    for &module in ordered_modules {
-      if inlined_modules.is_some_and(|entries| entries.contains_key(&module.identifier())) {
-        continue;
+  let is_inlined = |module: &dyn Module| {
+    inlined_modules.is_some_and(|entries| entries.contains_key(&module.identifier()))
+  };
+  let render = |module| {
+    render_module_parts(
+      compilation,
+      chunk_ukey,
+      module,
+      all_strict,
+      ModuleRenderMode::ChunkFactory,
+      true,
+      output_path,
+      hooks,
+      runtime_template,
+      Some(module_runtime_scope.as_ref()),
+    )
+  };
+  let mut module_code_array = Vec::with_capacity(ordered_modules.len());
+  let push_module = |(identifier, result): (_, Result<_>)| -> Result<()> {
+    if let Some((source, fragments)) = result? {
+      module_code_array.push((identifier, source, fragments));
+    }
+    Ok(())
+  };
+
+  let tasks = rayon::current_num_threads().saturating_mul(4).max(1);
+  let batch_size = ordered_modules.len().div_ceil(tasks).max(1);
+  if batch_size == 1 {
+    rspack_parallel::scope(|token| {
+      for &module in ordered_modules {
+        if is_inlined(module) {
+          continue;
+        }
+        let s = unsafe { token.used((&render, module)) };
+        s.spawn(|(render, module)| async move { (module.identifier(), render(module).await) });
       }
-
-      let s = unsafe {
-        token.used((
-          compilation,
-          chunk_ukey,
-          module,
-          all_strict,
-          output_path,
-          hooks,
-          runtime_template,
-          module_runtime_scope.as_ref(),
-        ))
-      };
-      s.spawn(
-        |(
-          compilation,
-          chunk_ukey,
-          module,
-          all_strict,
-          output_path,
-          hooks,
-          runtime_template,
-          module_runtime_scope,
-        )| async move {
-          render_module_parts(
-            compilation,
-            chunk_ukey,
-            module,
-            all_strict,
-            ModuleRenderMode::ChunkFactory,
-            true,
-            output_path,
-            hooks,
-            runtime_template,
-            Some(module_runtime_scope),
-          )
-          .await
-          .map(|result| result.map(|(source, fragments)| (module.identifier(), source, fragments)))
-        },
-      );
-    }
-  })
-  .await
-  .into_iter()
-  .map(|r| r.to_rspack_result())
-  .collect::<Result<Vec<_>>>()?;
-
-  let mut module_code_array = Vec::with_capacity(module_sources.len());
-  for item in module_sources {
-    if let Some(i) = item? {
-      module_code_array.push(i);
-    }
+    })
+    .await
+    .into_iter()
+    .map(|r| r.to_rspack_result())
+    .collect::<Result<Vec<_>>>()?
+    .into_iter()
+    .try_for_each(push_module)?;
+  } else {
+    rspack_parallel::scope(|token| {
+      for batch in ordered_modules.chunks(batch_size) {
+        let s = unsafe { token.used((&render, &is_inlined, batch)) };
+        s.spawn(|(render, is_inlined, batch)| async move {
+          let mut results = Vec::with_capacity(batch.len());
+          for &module in batch {
+            if !is_inlined(module) {
+              results.push((module.identifier(), render(module).await));
+            }
+          }
+          results
+        });
+      }
+    })
+    .await
+    .into_iter()
+    .map(|r| r.to_rspack_result())
+    .collect::<Result<Vec<_>>>()?
+    .into_iter()
+    .flatten()
+    .try_for_each(push_module)?;
   }
 
   if module_code_array.is_empty() {

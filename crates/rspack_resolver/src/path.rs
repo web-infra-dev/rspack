@@ -73,7 +73,19 @@ impl PathUtil for Utf8Path {
       return subpath.to_path_buf();
     }
 
-    let mut ret = self.to_path_buf();
+    // Skip a leading dot so ./foo can reserve space before appending foo.
+    let head = if matches!(head, Utf8Component::CurDir) {
+      components.next().unwrap_or(head)
+    } else {
+      head
+    };
+    let mut ret = if matches!(head, Utf8Component::Normal(_)) {
+      let mut path = Utf8PathBuf::with_capacity(self.as_str().len() + 1 + subpath.as_str().len());
+      path.push(self);
+      path
+    } else {
+      self.to_path_buf()
+    };
     for component in std::iter::once(head).chain(components) {
       match component {
         Utf8Component::CurDir => {}

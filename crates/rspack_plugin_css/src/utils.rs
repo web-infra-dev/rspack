@@ -9,7 +9,7 @@ use rspack_core::{
   ChunkGraph, Compilation, CompiledStringTemplate, CompilerOptions, CssExportType,
   CssExportsConvention, CssModuleGeneratorOptions, CssModuleRenderCondition, Dependency,
   FileReplacements, GeneratorOptions, ImportAttributes, LocalIdentName, Module, NormalModule,
-  NormalModuleCreateData, ParseContext, PathData, PlaceholderKind, ResourceData,
+  ParseContext, PathData, PlaceholderKind, ResourceData,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHashDigest, RspackHasher};
@@ -100,14 +100,6 @@ pub(crate) fn css_module_resource(module: &dyn Module) -> Option<&str> {
   module
     .downcast_ref::<NormalModule>()
     .map(|module| module.resource_resolved_data().resource())
-}
-
-pub(crate) fn append_css_export_type_key(
-  create_data: &mut NormalModuleCreateData,
-  export_type: CssExportType,
-) {
-  create_data.request.push_str("|css-export-type|");
-  create_data.request.push_str(&export_type.to_string());
 }
 
 pub(crate) fn css_attribute_export_type(

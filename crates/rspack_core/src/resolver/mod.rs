@@ -8,7 +8,7 @@ use std::{
 };
 
 use regex::Regex;
-use rspack_cacheable::{cacheable, with::AsPreset};
+use rspack_cacheable::cacheable;
 use rspack_error::{Error, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
 use rspack_loader_runner::{DescriptionData, FileResource, ResourceData};
@@ -49,50 +49,48 @@ pub struct ResolveArgs<'a> {
 #[cacheable]
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum ResolveResult {
-  Resource(Resource),
+  Resource(ResolvedFile),
   Ignored,
 }
 
-/// A successful path resolution.
-///
-/// Contains the raw `package.json` value if there is one.
+/// Only the path, query and fragment participate in equality.
 #[cacheable]
 #[derive(Clone)]
-pub struct Resource {
-  #[cacheable(with=AsPreset)]
-  pub path: Utf8PathBuf,
+pub struct ResolvedFile {
+  pub file: FileResource,
   pub query: String,
   pub fragment: String,
   pub description_data: Option<DescriptionData>,
 }
 
-impl fmt::Debug for Resource {
+impl fmt::Debug for ResolvedFile {
   fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-    write!(f, "{:?}", self.full_path())
+    self.full_path().fmt(f)
   }
 }
 
-impl PartialEq for Resource {
+impl PartialEq for ResolvedFile {
   fn eq(&self, other: &Self) -> bool {
-    self.path == other.path && self.query == other.query && self.fragment == other.fragment
+    self.file.path() == other.file.path()
+      && self.query == other.query
+      && self.fragment == other.fragment
   }
 }
-impl Eq for Resource {}
+impl Eq for ResolvedFile {}
 
-impl Resource {
-  /// Get the full path with query and fragment attached.
+impl ResolvedFile {
   pub fn full_path(&self) -> String {
-    format_resolved_resource(self.path.as_str(), &self.query, &self.fragment)
+    format_resolved_resource(self.file.path().as_str(), &self.query, &self.fragment)
   }
 }
 
-impl From<Resource> for ResourceData {
-  fn from(resource: Resource) -> Self {
-    let mut resource_data = Self::new(FileResource::new(resource.path));
-    resource_data.set_query(Some(resource.query));
-    resource_data.set_fragment(Some(resource.fragment));
-    resource_data.set_description(resource.description_data);
-    resource_data
+impl From<ResolvedFile> for ResourceData {
+  fn from(resource: ResolvedFile) -> Self {
+    let mut data = ResourceData::new(resource.file);
+    data.set_query(Some(resource.query));
+    data.set_fragment(Some(resource.fragment));
+    data.set_description(resource.description_data);
+    data
   }
 }
 
@@ -133,7 +131,7 @@ pub async fn resolve_for_error_hints(
     let resolver = plugin_driver.resolver_factory.get(dep);
     if let Ok(ResolveResult::Resource(resource)) = resolver.resolve(base_dir, args.specifier).await
     {
-      let relative_path = resource.path.relative(&args.context);
+      let relative_path = resource.file.path().relative(&args.context);
       let suggested_path = if let Some((_, [prefix])) = CURRENT_DIR_REGEX
         .captures_iter(args.specifier)
         .next()
@@ -149,7 +147,7 @@ pub async fn resolve_for_error_hints(
       } else {
         // If the specifier is a package name like or some arbitrary alias,
         // then we return the full path.
-        resource.path.as_str().to_string()
+        resource.file.path().as_str().to_string()
       };
       let suggestion =
         format_resolved_resource(&suggested_path, &resource.query, &resource.fragment);

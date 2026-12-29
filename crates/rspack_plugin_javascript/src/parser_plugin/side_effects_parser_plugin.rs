@@ -33,7 +33,7 @@ use super::{
   side_effects_analysis::{SideEffectsContext, may_have_side_effects, pure_global_call_arguments},
 };
 use crate::{
-  Atom, JavascriptParserPlugin,
+  Atom, JS_DEFAULT_KEYWORD, JavascriptParserPlugin,
   dependency::ESMImportSideEffectDependency,
   parser_plugin::esm_import_dependency_parser_plugin::{ESM_SPECIFIER_TAG, ESMSpecifierData},
   visitors::{JavascriptParser, TagInfoData, formal_parameters_are_simple_identifiers},
@@ -97,11 +97,20 @@ fn expr_ctx<'a, 'parser>(
 }
 
 fn has_pure_comment(comments: &RspackComments<'_>, pos: u32) -> bool {
-  comments.leading.get(&pos).is_some_and(|comment_list| {
-    comment_list
-      .iter()
-      .any(|comment| comment.kind == CommentKind::Block && PURE_COMMENTS.is_match(comment.text))
-  })
+  has_pure_comment_before(comments, pos, pos)
+}
+
+fn has_pure_comment_before(comments: &RspackComments<'_>, attached_to: u32, before: u32) -> bool {
+  comments
+    .leading
+    .get(&attached_to)
+    .is_some_and(|comment_list| {
+      comment_list.iter().any(|comment| {
+        comment.span.end <= before
+          && comment.kind == CommentKind::Block
+          && PURE_COMMENTS.is_match(comment.text)
+      })
+    })
 }
 
 fn top_level_scope(ast: &Ast<'_>) -> ScopeId {
@@ -155,7 +164,7 @@ fn collect_defined_configured_side_effects_free(
           _ => false,
         };
         if is_function {
-          defined.insert(Atom::from("default"));
+          defined.insert(JS_DEFAULT_KEYWORD.clone());
         }
       }
       _ => {}
@@ -244,7 +253,6 @@ fn collect_pure_annotations(
         }
       }
       StmtData::ExportDefaultDeclaration(export) => {
-        let default_name = Atom::from("default");
         match ast.export_default_declaration_kind_data(export.declaration(ast)) {
           ExportDefaultDeclarationKindData::Function(function)
             if has_no_side_effects_notation(comments, export.span(ast))
@@ -253,7 +261,7 @@ fn collect_pure_annotations(
             if let Some(identifier) = function.id(ast) {
               side_effects_free.insert(atom_from_binding(ast, identifier));
             }
-            side_effects_free.insert(default_name);
+            side_effects_free.insert(JS_DEFAULT_KEYWORD.clone());
           }
           ExportDefaultDeclarationKindData::Expr(expression) => match ast.expr_data(expression) {
             ExprData::Function(function)
@@ -263,13 +271,13 @@ fn collect_pure_annotations(
               if let Some(identifier) = function.id(ast) {
                 side_effects_free.insert(atom_from_binding(ast, identifier));
               }
-              side_effects_free.insert(default_name);
+              side_effects_free.insert(JS_DEFAULT_KEYWORD.clone());
             }
             ExprData::ArrowFunctionExpression(arrow)
               if has_no_side_effects_notation(comments, export.span(ast))
                 || has_no_side_effects_notation(comments, arrow.span(ast)) =>
             {
-              side_effects_free.insert(default_name);
+              side_effects_free.insert(JS_DEFAULT_KEYWORD.clone());
             }
             _ => {}
           },
@@ -671,7 +679,7 @@ fn try_extract_deferred_check<'key>(
   if tag_info.tag != ESM_SPECIFIER_TAG {
     return None;
   }
-  let data = ESMSpecifierData::downcast(tag_info.data.clone()?);
+  let data = ESMSpecifierData::downcast_ref(tag_info.data.as_deref()?);
   parser
     .get_dependencies()
     .iter()
@@ -789,8 +797,9 @@ impl<'a> PureChecker<'a> {
   ) -> bool {
     let ast = parser.ast.ast;
     let callee = call.callee(ast);
-    if has_pure_comment(self.comments, expression.span(ast).start)
-      || has_pure_comment(self.comments, callee.span(ast).start)
+    let call_start = expression.span(ast).start;
+    if has_pure_comment(self.comments, call_start)
+      || has_pure_comment_before(self.comments, callee.span(ast).start, call_start)
     {
       return self.arguments_are_pure(parser, ast.nodes(call.arguments(ast)), callees);
     }

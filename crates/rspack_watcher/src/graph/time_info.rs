@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use rspack_paths::{InternedPath, InternedPathSet};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet};
 use slotmap::{SecondaryMap, SlotMap};
@@ -51,11 +53,18 @@ fn is_known_subdir_entry(dw: &DirNode, path: &InternedPath) -> bool {
       .is_some_and(|rec| matches!(rec.reported, ReportedBaseline::Directory(_)))
 }
 
+#[derive(Default)]
+struct TimeInfoScratch {
+  safe_times: SecondaryMap<DirId, u64>,
+  visiting: FxHashSet<DirId>,
+}
+
 fn compute_dfs_safe_times(
   dirs: &SlotMap<DirId, DirNode>,
   subs: &SlotMap<SubId, Subscription>,
   accuracy: u64,
-) -> SecondaryMap<DirId, u64> {
+  scratch: &mut TimeInfoScratch,
+) {
   fn visit(
     dir_id: DirId,
     dirs: &SlotMap<DirId, DirNode>,
@@ -88,17 +97,31 @@ fn compute_dfs_safe_times(
     safe
   }
 
-  let mut memo = SecondaryMap::new();
-  let mut visiting = FxHashSet::default();
+  debug_assert!(scratch.visiting.is_empty());
   for dir_id in dirs.keys() {
-    visit(dir_id, dirs, subs, accuracy, &mut memo, &mut visiting);
+    visit(
+      dir_id,
+      dirs,
+      subs,
+      accuracy,
+      &mut scratch.safe_times,
+      &mut scratch.visiting,
+    );
   }
-  memo
 }
 
 pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
+  // Each watcher has a dedicated actor thread. Only traversal storage stays
+  // here; the returned draft can outlive both the next request and the actor.
+  thread_local! {
+    static SCRATCH: RefCell<TimeInfoScratch> = RefCell::default();
+  }
+  SCRATCH.with_borrow_mut(|scratch| collect_with_scratch(engine, scratch))
+}
+
+fn collect_with_scratch(engine: &WatcherEngine, scratch: &mut TimeInfoScratch) -> TimeInfoDraft {
   let accuracy = fs_accuracy();
-  let safe_times = compute_dfs_safe_times(&engine.dirs, &engine.subs, accuracy);
+  compute_dfs_safe_times(&engine.dirs, &engine.subs, accuracy, scratch);
 
   let mut file_timestamps = TimeInfoEntries::with_capacity(engine.dirs.len() * 4);
   let mut dir_summaries = Vec::new();
@@ -109,6 +132,12 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
   let mut missing_dir_entries = Vec::new();
 
   for (dir_id, dw) in &engine.dirs {
+    // Consume every live slot, even for skipped directories. Clearing the
+    // whole map would also scan vacant slots left by earlier watch sets.
+    let safe_time = scratch
+      .safe_times
+      .remove(dir_id)
+      .expect("DFS computes a safe time for every live directory");
     if is_internal_only_dir(dw, &engine.subs) {
       for (entry_path, sub_ids) in &dw.entry_subs {
         let is_non_followed_symlink_child = sub_ids.iter().any(|&id| {
@@ -130,14 +159,13 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       continue;
     }
 
-    let mut exported = InternedPathSet::default();
+    let exported = |path: &InternedPath| dw.files.get(path).is_some_and(|rec| rec.time.is_some());
     for (path, rec) in &dw.files {
       if let Some(ft) = rec.time {
         file_timestamps.push((
           path.as_str().to_owned(),
           ft.to_time_info_entry_with(accuracy),
         ));
-        exported.insert(path.clone());
       }
     }
 
@@ -170,10 +198,6 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       {
         logical_dirs.push(LogicalPath::new(dw.path.clone()));
       }
-      let safe_time = safe_times
-        .get(dir_id)
-        .copied()
-        .unwrap_or_else(|| dw.local_safe_time_with(accuracy));
       dir_summaries.push(DirTimeSummary {
         logical_dirs,
         exists: dw.exists,
@@ -185,12 +209,17 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
       }
       idx
     } else {
-      non_nested_subdirs.extend(dw.directories.keys().cloned());
+      non_nested_subdirs.extend(
+        dw.directories
+          .keys()
+          .filter(|path| !exported(path))
+          .cloned(),
+      );
       usize::MAX
     };
 
     for (entry_path, sub_ids) in &dw.entry_subs {
-      if exported.contains(entry_path) {
+      if exported(entry_path) {
         continue;
       }
       let mut has_file = false;
@@ -229,6 +258,7 @@ pub(crate) fn collect_time_info_draft(engine: &WatcherEngine) -> TimeInfoDraft {
     }
   }
 
+  debug_assert!(scratch.safe_times.is_empty());
   TimeInfoDraft {
     file_timestamps,
     dir_summaries,

@@ -193,7 +193,7 @@ async fn process_multiple(&self, items: Vec<Item>) -> Result<Vec<Result>>> {
 
 ### Rust tests
 
-Do not add inline `#[test]` functions or crate-local unit tests in ordinary changes. Add Rust test cases only when they belong in a dedicated test crate.
+Follow [Adding tests](../AGENTS.md#adding-tests) when choosing a test suite. For example, use a JavaScript integration test to check the paths in emitted assets. To check whether a relative path borrows its input, extend `crates/rspack_paths/tests/ext.rs`.
 
 ### JavaScript integration test
 

@@ -184,6 +184,8 @@ async fn async_ignored_removing_leaf_dir_does_not_demote_through_ignored_ancesto
 
 #[tokio::test]
 async fn unwatching_file_while_retaining_missing_keeps_cached_time_info() {
+  rspack_watcher::testing::setup_test_fs_accuracy();
+
   let tmp = tempfile::tempdir().expect("create tempdir");
   let root = tmp
     .path()

@@ -10,7 +10,7 @@ use rspack_core::{
 
 type GenerateFn = Arc<dyn Fn() -> BoxFuture<'static, rspack_error::Result<String>> + Send + Sync>;
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct RuntimeModuleFromJs {
   #[debug(skip)]
@@ -23,10 +23,6 @@ pub struct RuntimeModuleFromJs {
 
 #[async_trait::async_trait]
 impl RuntimeModule for RuntimeModuleFromJs {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   async fn generate(&self, _: &RuntimeModuleGenerateContext<'_>) -> rspack_error::Result<String> {
     let res = (self.generator)().await?;
     Ok(res)

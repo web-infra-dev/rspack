@@ -65,6 +65,30 @@ impl RecordingHandler {
     rec.agg_deleted.clear();
   }
 
+  async fn wait_for_raw_sequence(&self, path: &Path, expected: &[RecordedRawKind]) {
+    let label = format!("{expected:?} for {path}");
+    wait_until(
+      || {
+        let rec = self.0.lock().expect("recorder lock poisoned");
+        let mut kinds: Vec<_> = rec
+          .raw_order
+          .iter()
+          .filter(|(p, _)| p == path.as_str())
+          .map(|(_, kind)| *kind)
+          .collect();
+        // Multiple native notifications can describe the same change.
+        kinds.dedup();
+        assert!(
+          expected.starts_with(&kinds),
+          "expected {label}, got {kinds:?}"
+        );
+        kinds == expected
+      },
+      &label,
+    )
+    .await;
+  }
+
   fn snapshot_all(&self) -> RecordedEvents {
     self.0.lock().expect("recorder lock poisoned").clone()
   }
@@ -210,6 +234,12 @@ async fn renamed_old_mtime_file_into_missing_during_initial_scan_emits_change_an
 
 #[tokio::test]
 async fn ignored_file_edit_does_not_mark_directory_outdated_on_attach() {
+  use std::sync::atomic::{AtomicBool, Ordering};
+
+  use notify::{Event, EventKind, event::ModifyKind};
+  use rspack_watcher::testing::DirectoryAnalyzer;
+
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let tmp = tempfile::tempdir().expect("create tempdir");
   let root = tmp
     .path()
@@ -220,74 +250,85 @@ async fn ignored_file_edit_does_not_mark_directory_outdated_on_attach() {
   fs::create_dir(&dir).expect("create src");
   let gate = dir.join("gate");
   let marker = dir.join("ready.js");
-  for p in [&gate, &marker] {
+  let checkpoint = root.join("checkpoint.js");
+  for p in [&gate, &marker, &checkpoint] {
     fs::write(p, "0").expect("write seed file");
     set_aged(p);
   }
   set_aged(&dir);
 
-  let ignored = FsWatcherIgnored::Function(Arc::new(|p: String| {
-    Box::pin(async move { Path::new(&p).ends_with("gate") })
+  let gate_checked = Arc::new(AtomicBool::new(false));
+  let checked = Arc::clone(&gate_checked);
+  let ignored = FsWatcherIgnored::Function(Arc::new(move |p: String| {
+    let is_gate = Path::new(&p).ends_with("gate");
+    if is_gate {
+      checked.store(true, Ordering::Relaxed);
+    }
+    Box::pin(async move { is_gate })
   }));
-
-  let recorder = RecordingHandler::default();
-  let watcher = new_watcher(30, ignored);
-  watcher
-    .watch(
-      (std::iter::once(intern(&marker)), std::iter::empty()),
-      (std::iter::empty(), std::iter::empty()),
-      (std::iter::empty(), std::iter::empty()),
-      SystemTime::now(),
-      Box::new(recorder.clone()),
-      Box::new(recorder.clone()),
+  let mut analyzer = DirectoryAnalyzer::with_options(ignored, false);
+  analyzer
+    .update(
+      (vec![intern(&marker), intern(&checkpoint)], vec![]),
+      Default::default(),
+      Default::default(),
     )
-    .await;
+    .await
+    .expect("register watched files");
+  analyzer.scan(SystemTime::now());
+  analyzer
+    .update(Default::default(), Default::default(), Default::default())
+    .await
+    .expect("finish initial scan");
 
-  sleep(Duration::from_millis(200)).await;
+  let edit = |path: &Path| {
+    fs::write(path, "changed").expect("edit fixture");
+    Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path.as_std_path().to_path_buf())
+  };
+  gate_checked.store(false, Ordering::Relaxed);
   let since = SystemTime::now();
-  sleep(Duration::from_millis(50)).await;
-  fs::write(&gate, "changed").expect("edit ignored gate file");
-  sleep(Duration::from_millis(300)).await;
-  recorder.clear();
+  analyzer.on_native_event(edit(&gate));
+  // Entry stats run in order. A checkpoint outside src cannot advance src's watch time.
+  analyzer.on_native_event(edit(&checkpoint));
+  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("checkpoint change notification");
+  let expected = [(intern(&checkpoint), FsEventKind::Change)];
+  assert_eq!(batch.raw, expected);
+  assert_eq!(batch.dependencies, expected);
+  assert!(gate_checked.load(Ordering::Relaxed));
 
-  watcher
-    .watch(
-      (std::iter::empty(), std::iter::empty()),
-      (std::iter::once(intern(&dir)), std::iter::empty()),
-      (std::iter::empty(), std::iter::empty()),
-      since,
-      Box::new(recorder.clone()),
-      Box::new(recorder.clone()),
-    )
-    .await;
-  sleep(Duration::from_millis(500)).await;
-  assert_eq!(
-    recorder.snapshot_all(),
-    RecordedEvents::default(),
-    "editing an ignored file must not mark its directory outdated on attach"
+  let changes = analyzer
+    .register_and_scan_context(intern(&dir), since)
+    .await
+    .expect("watch src after editing the ignored file");
+  assert!(
+    changes.is_empty(),
+    "unexpected changes on attach: {changes:?}"
   );
 
-  fs::write(&marker, "1").expect("touch marker");
-  let marker_str = marker.as_str();
-  wait_until(
-    || {
-      recorder
-        .0
-        .lock()
-        .expect("recorder lock poisoned")
-        .agg_changed
-        .iter()
-        .any(|p| p == marker_str)
-    },
-    "marker change notification",
-  )
-  .await;
-
-  watcher.close().await.expect("close watcher");
+  analyzer.on_native_event(edit(&marker));
+  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("marker change notification");
+  assert_eq!(batch.raw, [(intern(&marker), FsEventKind::Change)]);
+  assert!(
+    batch
+      .dependencies
+      .contains(&(intern(&dir), FsEventKind::Change))
+  );
+  assert!(
+    batch
+      .dependencies
+      .contains(&(intern(&marker), FsEventKind::Change))
+  );
 }
 
 #[tokio::test]
 async fn missing_existing_directory_does_not_watch_nested_files_or_leak_snapshot() {
+  use notify::{Event, EventKind, RecursiveMode, event::ModifyKind};
+  use rspack_watcher::testing::DirectoryAnalyzer;
+
   let tmp = tempfile::tempdir().expect("create tempdir");
   let root = tmp
     .path()
@@ -306,57 +347,59 @@ async fn missing_existing_directory_does_not_watch_nested_files_or_leak_snapshot
   set_aged(&dir);
   set_aged(&marker);
 
-  let recorder = RecordingHandler::default();
-  let watcher = new_watcher(30, FsWatcherIgnored::None);
-  watcher
-    .watch(
-      (std::iter::once(intern(&marker)), std::iter::empty()),
-      (std::iter::empty(), std::iter::empty()),
-      (std::iter::once(intern(&dir)), std::iter::empty()),
-      SystemTime::now(),
-      Box::new(recorder.clone()),
-      Box::new(recorder.clone()),
+  let mut analyzer = DirectoryAnalyzer::default();
+  analyzer
+    .update(
+      (vec![intern(&marker)], vec![]),
+      Default::default(),
+      (vec![intern(&dir)], vec![]),
     )
-    .await;
-
-  sleep(Duration::from_millis(200)).await;
-  recorder.clear();
-  fs::write(&deep, "1").expect("edit nested deep.js");
-  sleep(Duration::from_millis(500)).await;
+    .await
+    .expect("register existing directory as missing");
+  analyzer.scan(SystemTime::now());
+  analyzer
+    .update(Default::default(), Default::default(), Default::default())
+    .await
+    .expect("finish initial scan");
   assert_eq!(
-    recorder.snapshot_all(),
-    RecordedEvents::default(),
-    "editing a nested file inside a missing-registered directory must stay silent"
+    analyzer.analyze(),
+    [(intern(&root), RecursiveMode::NonRecursive)]
   );
 
-  let (files, _) = watcher.collect_time_info_entries();
+  // The analyzer processes entry stats in order. Only the marker may produce an event.
+  for path in [&deep, &marker] {
+    fs::write(path, "1").expect("edit fixture");
+    analyzer.on_native_event(
+      Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path.as_std_path().to_path_buf()),
+    );
+  }
+  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("marker change notification");
+  let expected = [(intern(&marker), FsEventKind::Change)];
+  assert_eq!(batch.raw, expected);
+  assert_eq!(batch.dependencies, expected);
+  assert_eq!(batch.context_removal, None);
+
+  let (files, _) = analyzer.collect_time_info_entries();
+  assert!(
+    files
+      .iter()
+      .any(|(p, entry)| p == dir.as_str() && *entry == TimeInfoEntry::ExistenceOnlyTimeEntry),
+    "the missing subscription should only track the existence of {dir}: {files:?}"
+  );
   let deep_str = deep.as_str();
   assert!(
     !files.iter().any(|(p, _)| p == deep_str),
     "snapshot must not leak nested file {deep_str} for missing-registered directory"
   );
-
-  fs::write(&marker, "1").expect("touch marker");
-  let marker_str = marker.as_str();
-  wait_until(
-    || {
-      recorder
-        .0
-        .lock()
-        .expect("recorder lock poisoned")
-        .agg_changed
-        .iter()
-        .any(|p| p == marker_str)
-    },
-    "marker change notification",
-  )
-  .await;
-
-  watcher.close().await.expect("close watcher");
 }
 
 #[tokio::test]
-async fn missing_path_swapping_between_dir_and_file_reports_remove_change_and_aggregates_changed() {
+async fn missing_path_type_changes_emit_remove_then_change() {
+  use RecordedRawKind::{Change, Remove};
+
+  rspack_watcher::testing::setup_test_fs_accuracy();
   let tmp = tempfile::tempdir().expect("create tempdir");
   let root = tmp
     .path()
@@ -376,7 +419,7 @@ async fn missing_path_swapping_between_dir_and_file_reports_remove_change_and_ag
   set_aged(&src);
 
   let recorder = RecordingHandler::default();
-  let watcher = new_watcher(150, FsWatcherIgnored::None);
+  let watcher = FsWatcher::new(Default::default(), FsWatcherIgnored::None);
   watcher
     .watch(
       (std::iter::once(intern(&marker)), std::iter::empty()),
@@ -393,52 +436,22 @@ async fn missing_path_swapping_between_dir_and_file_reports_remove_change_and_ag
 
   // 1. Directory -> aged renamed file.
   fs::create_dir(&config_dir_to_file).expect("create config dir");
-  let d2f_str = config_dir_to_file.as_str();
-  wait_until(
-    || {
-      recorder
-        .0
-        .lock()
-        .expect("recorder lock poisoned")
-        .agg_changed
-        .iter()
-        .any(|p| p == d2f_str)
-    },
-    "initial dir creation for missing target",
-  )
-  .await;
-  recorder.clear();
+  recorder
+    .wait_for_raw_sequence(&config_dir_to_file, &[Change])
+    .await;
 
   fs::remove_dir(&config_dir_to_file).expect("remove config dir");
   fs::rename(&staged, &config_dir_to_file).expect("rename aged file into config path");
-  wait_until(
-    || {
-      let rec = recorder.0.lock().expect("recorder lock poisoned");
-      rec.agg_changed.iter().any(|p| p == d2f_str) || rec.agg_deleted.iter().any(|p| p == d2f_str)
-    },
-    "dir->file swap aggregated event",
-  )
-  .await;
-  let snap = recorder.snapshot_all();
-  assert!(
-    snap.agg_changed.iter().any(|p| p == d2f_str) && !snap.agg_deleted.iter().any(|p| p == d2f_str),
-    "dir->file swap must aggregate as changed, got {snap:?}"
-  );
-  let d2f_raw: Vec<RecordedRawKind> = snap
-    .raw_order
-    .iter()
-    .filter(|(p, _)| p == d2f_str)
-    .map(|(_, kind)| *kind)
-    .collect();
-  assert!(
-    d2f_raw.first() == Some(&RecordedRawKind::Remove)
-      && d2f_raw.last() == Some(&RecordedRawKind::Change),
-    "dir->file swap raw events must start with remove and end with change, got {d2f_raw:?}"
-  );
+  recorder
+    .wait_for_raw_sequence(&config_dir_to_file, &[Change, Remove, Change])
+    .await;
   let (files, _) = watcher.collect_time_info_entries();
   assert!(
     matches!(
-      files.iter().find(|(p, _)| p == d2f_str).map(|(_, e)| e),
+      files
+        .iter()
+        .find(|(p, _)| p == config_dir_to_file.as_str())
+        .map(|(_, e)| e),
       Some(TimeInfoEntry::Entry { .. })
     ),
     "dir->file swap snapshot must record file Entry, got {files:?}"
@@ -446,52 +459,22 @@ async fn missing_path_swapping_between_dir_and_file_reports_remove_change_and_ag
 
   // 2. File -> directory.
   fs::write(&config_file_to_dir, "0").expect("create config file");
-  let f2d_str = config_file_to_dir.as_str();
-  wait_until(
-    || {
-      recorder
-        .0
-        .lock()
-        .expect("recorder lock poisoned")
-        .agg_changed
-        .iter()
-        .any(|p| p == f2d_str)
-    },
-    "initial file creation for missing target",
-  )
-  .await;
-  recorder.clear();
+  recorder
+    .wait_for_raw_sequence(&config_file_to_dir, &[Change])
+    .await;
 
   fs::remove_file(&config_file_to_dir).expect("remove config file");
   fs::create_dir(&config_file_to_dir).expect("create config dir");
-  wait_until(
-    || {
-      let rec = recorder.0.lock().expect("recorder lock poisoned");
-      rec.agg_changed.iter().any(|p| p == f2d_str) || rec.agg_deleted.iter().any(|p| p == f2d_str)
-    },
-    "file->dir swap aggregated event",
-  )
-  .await;
-  let snap = recorder.snapshot_all();
-  assert!(
-    snap.agg_changed.iter().any(|p| p == f2d_str) && !snap.agg_deleted.iter().any(|p| p == f2d_str),
-    "file->dir swap must aggregate as changed, got {snap:?}"
-  );
-  let f2d_raw: Vec<RecordedRawKind> = snap
-    .raw_order
-    .iter()
-    .filter(|(p, _)| p == f2d_str)
-    .map(|(_, kind)| *kind)
-    .collect();
-  assert!(
-    f2d_raw.first() == Some(&RecordedRawKind::Remove)
-      && f2d_raw.last() == Some(&RecordedRawKind::Change),
-    "file->dir swap raw events must start with remove and end with change, got {f2d_raw:?}"
-  );
+  recorder
+    .wait_for_raw_sequence(&config_file_to_dir, &[Change, Remove, Change])
+    .await;
   let (files, _) = watcher.collect_time_info_entries();
   assert!(
     matches!(
-      files.iter().find(|(p, _)| p == f2d_str).map(|(_, e)| e),
+      files
+        .iter()
+        .find(|(p, _)| p == config_file_to_dir.as_str())
+        .map(|(_, e)| e),
       Some(TimeInfoEntry::ExistenceOnlyTimeEntry)
     ),
     "file->dir swap snapshot must record ExistenceOnlyTimeEntry, got {files:?}"

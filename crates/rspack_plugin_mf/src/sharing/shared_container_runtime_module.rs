@@ -5,7 +5,7 @@ use rspack_core::{
 
 use crate::utils::{runtime_require_scope_name, runtime_require_scope_requirement};
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct ShareContainerRuntimeModule {}
 
@@ -17,10 +17,6 @@ impl ShareContainerRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for ShareContainerRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,

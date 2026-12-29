@@ -9,6 +9,10 @@ impl<V: Default> LinearMap<V> {
     }
   }
 
+  pub(crate) fn as_slice(&self) -> &[V] {
+    &self.inner
+  }
+
   #[inline]
   pub fn get(&self, key: &u32) -> Option<&V> {
     self.inner.get(*key as usize)

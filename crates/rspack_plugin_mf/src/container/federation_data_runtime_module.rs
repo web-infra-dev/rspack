@@ -15,7 +15,7 @@ use rspack_plugin_javascript::impl_plugin_for_js_plugin::chunk_has_js;
 
 use crate::utils::{runtime_require_scope_name, runtime_require_scope_requirement};
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct FederationDataRuntimeModule {}
 
@@ -26,10 +26,6 @@ impl FederationDataRuntimeModule {
 }
 #[async_trait]
 impl RuntimeModule for FederationDataRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn stage(&self) -> RuntimeModuleStage {
     RuntimeModuleStage::Normal
   }

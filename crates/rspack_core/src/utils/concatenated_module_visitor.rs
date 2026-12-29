@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use compact_str::CompactString;
 use rspack_intern::Atom;
 use rspack_sources::ReplaceSource;
 use rspack_util::{SpanExt, concat_string};
@@ -80,11 +81,10 @@ impl ConcatenatedModuleAnalysis {
       if ident.shorthand {
         source.insert(ident.span.real_hi(), concat_string!(": ", name), None);
       } else {
-        source.replace(
+        source.replace_compact(
           ident.span.real_lo(),
           ident.span.real_hi(),
-          name.to_owned(),
-          None,
+          CompactString::new(name),
         );
       }
     }

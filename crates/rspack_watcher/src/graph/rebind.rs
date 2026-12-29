@@ -618,6 +618,7 @@ impl WatcherEngine {
             },
             false,
             None,
+            None,
             suppress_target_attach,
           )),
         };

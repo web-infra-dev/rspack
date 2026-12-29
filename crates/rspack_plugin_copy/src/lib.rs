@@ -420,9 +420,15 @@ impl CopyRspackPlugin {
 
       template_str
     } else {
-      filename.normalize().into_owned().into_string()
+      match filename.normalize() {
+        Cow::Borrowed(path) if std::ptr::eq(path, filename.as_path()) => filename.into_string(),
+        normalized => normalized.into_owned().into_string(),
+      }
     };
-    let filename = normalize_glob_path_separators(&filename).into_owned();
+    let filename = match normalize_glob_path_separators(&filename) {
+      Cow::Borrowed(_) => filename,
+      Cow::Owned(normalized) => normalized,
+    };
 
     Ok(Some(RunPatternResult {
       source_filename,

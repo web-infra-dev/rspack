@@ -42,7 +42,7 @@ impl<'a, 'ast> SideEffectsContext<'a, 'ast> {
       is_unresolved_ref_safe,
       has_module_semantic,
       in_strict: false,
-      remaining_depth: 4,
+      remaining_depth: 6,
     }
   }
 
