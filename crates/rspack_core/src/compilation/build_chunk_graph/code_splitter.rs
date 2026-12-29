@@ -28,7 +28,7 @@ use crate::{
   dependencies_block::AsyncDependenciesToInitialChunkError,
   get_entry_runtime,
   incremental::{IncrementalPasses, Mutation},
-  merge_runtime, partition_by_source_order,
+  partition_by_source_order,
 };
 
 pub(crate) type DependenciesBlockIdentifierMap<V> =
@@ -1360,7 +1360,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
           .chunk_by_ukey
           .get_mut(chunk_ukey)
         {
-          chunk.set_runtime(merge_runtime(chunk.runtime(), &cgi.runtime));
+          chunk.set_runtime(chunk.runtime().union(&cgi.runtime));
         }
       }
     }

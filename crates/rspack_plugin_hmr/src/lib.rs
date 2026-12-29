@@ -365,7 +365,7 @@ async fn generate_hot_update(
       .map(|key| graph.chunk_by_ukey.expect_get(key));
     let removed = current_chunk.map_or_else(
       || old_runtime.clone(),
-      |chunk| old_runtime.subtract(chunk.runtime()),
+      |chunk| old_runtime.difference(chunk.runtime()),
     );
     if removed.is_empty() {
       continue;
@@ -668,7 +668,7 @@ async fn generate_hot_update(
         .map(|(&module, _)| module)
         .collect::<Vec<_>>();
 
-      removed_from_runtime = old_runtime.subtract(&new_runtime);
+      removed_from_runtime = old_runtime.difference(&new_runtime);
     } else {
       removed_from_runtime = old_runtime.clone();
       new_runtime = old_runtime.clone();

@@ -35,7 +35,7 @@ impl RuntimeNameId {
   }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct RuntimeNameTable {
   names_by_id: Vec<SmolStr>,
   ids_by_name: Vec<RuntimeNameId>,
@@ -122,15 +122,9 @@ impl RuntimeNameTable {
     ids
   }
 
-  fn keys_for_bits(&self, bits: &TinyBitSet) -> RuntimeKey {
+  fn display_key(&self, bits: &TinyBitSet) -> RuntimeKey {
     let ids = self.sorted_ids(bits);
-    RuntimeNames::keys_from_names(ids.iter().map(|id| self.names_by_id[id.index()].as_str()))
-  }
-
-  fn for_each_sorted_name(&self, f: &mut impl FnMut(RuntimeNameId, &str)) {
-    for &id in &self.ids_by_name {
-      f(id, &self.names_by_id[id.index()]);
-    }
+    RuntimeNames::display_from_names(ids.iter().map(|id| self.names_by_id[id.index()].as_str()))
   }
 }
 
@@ -146,16 +140,9 @@ impl RuntimeNameTable {
 /// Compilations sharing a cache use the same name pool, including during
 /// incremental rebuilds. Readers share the read lock; only the first
 /// registration of a name takes the write lock.
+#[derive(Default)]
 pub struct RuntimeNames {
   table: RwLock<RuntimeNameTable>,
-}
-
-impl Default for RuntimeNames {
-  fn default() -> Self {
-    Self {
-      table: RwLock::new(RuntimeNameTable::default()),
-    }
-  }
 }
 
 impl std::fmt::Debug for RuntimeNames {
@@ -177,11 +164,8 @@ impl RuntimeNames {
 
   /// Interns `name`, returning its stable id.
   pub fn intern(&self, name: &str) -> RuntimeNameId {
-    {
-      let table = self.read_table();
-      if let Some(id) = table.get(name) {
-        return id;
-      }
+    if let Some(id) = self.get(name) {
+      return id;
     }
     self.table.write().insert(name)
   }
@@ -194,13 +178,6 @@ impl RuntimeNames {
   /// The name of `id`.
   pub fn name(&self, id: RuntimeNameId) -> SmolStr {
     self.read_table().name(id)
-  }
-
-  /// Visits a snapshot of the runtime names in sorted-name order. The callback
-  /// may intern more names without changing the current traversal.
-  pub fn for_each_sorted_name(&self, mut f: impl FnMut(RuntimeNameId, &str)) {
-    let table = self.read_table().clone();
-    table.for_each_sorted_name(&mut f);
   }
 
   /// Resolves the supplied IDs under one read lock, skipping unknown IDs.
@@ -221,17 +198,12 @@ impl RuntimeNames {
     read(&self.read_table())
   }
 
-  /// The display key of a runtime bitmap.
-  fn keys_for_bits(&self, bits: &TinyBitSet) -> RuntimeKey {
-    self.with_table(|table| table.keys_for_bits(bits))
-  }
-
   /// The joined runtime name exposed by the JavaScript API.
   pub fn display_key(&self, bits: &TinyBitSet) -> RuntimeKey {
-    self.keys_for_bits(bits)
+    self.read_table().display_key(bits)
   }
 
-  fn keys_from_names<'a>(names: impl Iterator<Item = &'a str>) -> RuntimeKey {
+  fn display_from_names<'a>(names: impl Iterator<Item = &'a str>) -> RuntimeKey {
     let mut display = SmolStrBuilder::new();
     for (index, name) in names.enumerate() {
       if index > 0 {
@@ -295,7 +267,7 @@ pub struct RuntimeSpec {
   /// Lazily built display key. The unambiguous identity key is derived on
   /// demand. Always kept in sync with `bits` by invalidating it on `extend`.
   #[cfg_attr(allocative, allocative(skip))]
-  keys: OnceCell<Box<RuntimeKey>>,
+  display_key: OnceCell<Box<RuntimeKey>>,
 }
 
 /// A borrowed runtime and the pool that resolves its bit indices to names.
@@ -320,7 +292,9 @@ impl std::fmt::Display for RuntimeSpecRef<'_> {
 impl RspackHash for RuntimeSpecRef<'_> {
   fn hash(&self, state: &mut RspackHasher) {
     let identity = self.spec.identity_key(self.names);
-    hash_runtime_key(identity.as_ref(), state);
+    state.write(b"{key:");
+    state.write(identity.as_bytes());
+    state.write(b"}");
   }
 }
 
@@ -338,12 +312,6 @@ impl PartialEq for RuntimeSpec {
 
 impl Eq for RuntimeSpec {}
 
-fn hash_runtime_key(key: &str, state: &mut RspackHasher) {
-  state.write(b"RuntimeSpec{key:");
-  state.write(key.as_bytes());
-  state.write(b"}");
-}
-
 impl RuntimeSpec {
   pub fn with_names<'a>(&'a self, names: &'a RuntimeNames) -> RuntimeSpecRef<'a> {
     RuntimeSpecRef { spec: self, names }
@@ -357,11 +325,7 @@ impl RuntimeSpec {
     runtime_names: &RuntimeNames,
     names: impl IntoIterator<Item = &'a str>,
   ) -> Self {
-    let mut bits = TinyBitSet::default();
-    for name in names {
-      bits.insert(runtime_names.intern(name).index());
-    }
-    Self::from_bits(bits)
+    Self::from_ids(names.into_iter().map(|name| runtime_names.intern(name)))
   }
 
   /// Builds a spec from runtime names that are already interned, without
@@ -375,21 +339,12 @@ impl RuntimeSpec {
     runtime_names: &RuntimeNames,
     names: impl IntoIterator<Item = &'a str>,
   ) -> Self {
-    let mut bits = TinyBitSet::default();
-    for name in names {
-      if let Some(id) = runtime_names.get(name) {
-        bits.insert(id.index());
-      }
-    }
-    Self::from_bits(bits)
+    Self::from_ids(names.into_iter().filter_map(|name| runtime_names.get(name)))
   }
 
   /// Single-name variant of [`RuntimeSpec::from_known_names`].
   pub fn from_known_name(runtime_names: &RuntimeNames, name: &str) -> Self {
-    match runtime_names.get(name) {
-      Some(id) => Self::from_id(id),
-      None => Self::default(),
-    }
+    Self::lookup_name(runtime_names, name).unwrap_or_default()
   }
 
   /// Looks up already interned runtime names without interning new ones,
@@ -411,8 +366,7 @@ impl RuntimeSpec {
 
   /// Single-name variant of [`RuntimeSpec::lookup_names`].
   pub fn lookup_name(runtime_names: &RuntimeNames, name: &str) -> Option<Self> {
-    let id = runtime_names.get(name)?;
-    Some(Self::from_id(id))
+    runtime_names.get(name).map(Self::from_id)
   }
 
   pub fn from_id(id: RuntimeNameId) -> Self {
@@ -432,7 +386,7 @@ impl RuntimeSpec {
   fn from_bits(bits: TinyBitSet) -> Self {
     Self {
       bits,
-      keys: OnceCell::new(),
+      display_key: OnceCell::new(),
     }
   }
 
@@ -534,7 +488,7 @@ impl RuntimeSpec {
       return;
     }
     self.bits.union_assign(&other.bits);
-    self.keys.take();
+    self.display_key.take();
   }
 
   pub fn union(&self, other: &Self) -> Self {
@@ -561,10 +515,6 @@ impl RuntimeSpec {
     Self::from_bits(self.bits.difference(&other.bits))
   }
 
-  pub fn subtract(&self, other: &Self) -> Self {
-    self.difference(other)
-  }
-
   pub fn is_subset(&self, other: &Self) -> bool {
     self.bits.is_subset(&other.bits)
   }
@@ -578,7 +528,10 @@ impl RuntimeSpec {
   }
 
   pub fn as_str(&self, names: &RuntimeNames) -> &str {
-    self.keys(names).as_str()
+    self
+      .display_key
+      .get_or_init(|| Box::new(names.display_key(&self.bits)))
+      .as_str()
   }
 
   /// An unambiguous encoding of the runtime names: sorted by name, with `\` and
@@ -589,21 +542,14 @@ impl RuntimeSpec {
   /// string has to identify the runtime set: cache keys, runtime module
   /// identifiers and deterministic output hashing.
   pub fn identity_key(&self, names: &RuntimeNames) -> Cow<'_, str> {
-    let display = self.keys(names);
+    let display = self.as_str(names);
     if !display.is_empty() && !display.bytes().any(|b| b == b'_' || b == b'\\') {
-      return Cow::Borrowed(display.as_str());
+      return Cow::Borrowed(display);
     }
     match names.identity_for_bits(&self.bits) {
       Some(identity) => Cow::Owned(identity),
-      None => Cow::Borrowed(display.as_str()),
+      None => Cow::Borrowed(display),
     }
-  }
-
-  fn keys(&self, names: &RuntimeNames) -> &RuntimeKey {
-    self
-      .keys
-      .get_or_init(|| Box::new(names.keys_for_bits(&self.bits)))
-      .as_ref()
   }
 }
 
@@ -638,57 +584,14 @@ pub type RuntimeKeyMap<T> = FxHashMap<RuntimeKey, T>;
 /// compilation and therefore do not need a string form.
 pub type RuntimeBitsMap<T> = FxHashMap<TinyBitSet, T>;
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RuntimeMode {
-  #[default]
-  Empty = 0,
-  SingleEntry = 1,
-  Map = 2,
-}
-
-pub fn is_runtime_equal(a: &RuntimeSpec, b: &RuntimeSpec) -> bool {
-  a == b
-}
-
 #[cacheable]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RuntimeCondition<T = RuntimeSpec> {
+pub enum RuntimeCondition {
   Boolean(bool),
-  Spec(T),
-}
-
-/// Init fragments are hashed outside a compilation and keep their condition by name.
-pub type NamedRuntimeCondition = RuntimeCondition<Vec<String>>;
-
-impl<T> RuntimeCondition<T> {
-  pub fn map_spec<U>(&self, f: impl FnOnce(&T) -> U) -> RuntimeCondition<U> {
-    match self {
-      Self::Boolean(b) => RuntimeCondition::Boolean(*b),
-      Self::Spec(s) => RuntimeCondition::Spec(f(s)),
-    }
-  }
-}
-
-impl RspackHash for NamedRuntimeCondition {
-  fn hash(&self, state: &mut RspackHasher) {
-    match self {
-      Self::Boolean(b) => RspackHash::hash(b, state),
-      Self::Spec(names) => {
-        let mut names: SmallVec<[&str; 4]> = names.iter().map(String::as_str).collect();
-        names.sort_unstable();
-        names.dedup();
-        let identity = RuntimeNames::identity_from_names(names.iter().copied());
-        hash_runtime_key(&identity, state);
-      }
-    }
-  }
+  Spec(RuntimeSpec),
 }
 
 impl RuntimeCondition {
-  pub fn by_name(&self, names: &RuntimeNames) -> NamedRuntimeCondition {
-    self.map_spec(|spec| spec.iter(names).map(|name| name.to_string()).collect())
-  }
-
   pub fn update_hash(&self, names: &RuntimeNames, state: &mut RspackHasher) {
     match self {
       Self::Boolean(b) => RspackHash::hash(b, state),
@@ -713,10 +616,6 @@ impl RuntimeCondition {
   }
 }
 
-pub fn merge_runtime(a: &RuntimeSpec, b: &RuntimeSpec) -> RuntimeSpec {
-  a.union(b)
-}
-
 pub fn filter_runtime(
   runtime: Option<&RuntimeSpec>,
   filter: impl Fn(Option<&RuntimeSpec>) -> bool,
@@ -737,21 +636,18 @@ fn filter_runtime_with(
     // An empty runtime spec has no names to resolve and matches no runtime.
     Some(runtime) if runtime.is_empty() => RuntimeCondition::Boolean(false),
     Some(runtime) => {
-      let mut some = false;
       let mut every = true;
       let mut result = TinyBitSet::default();
       for id in runtime.ids() {
         let cur = RuntimeSpec::from_id(id);
-        let v = filter(Some(&cur));
-        if v {
-          some = true;
+        if filter(Some(&cur)) {
           result.insert(id.index());
         } else {
           every = false;
         }
       }
 
-      if !some {
+      if result.is_empty() {
         RuntimeCondition::Boolean(false)
       } else if every {
         RuntimeCondition::Boolean(true)
@@ -762,25 +658,17 @@ fn filter_runtime_with(
   }
 }
 
-/// assert the runtime condition is not `False`
+/// Merges conditions that are known to be active.
 pub fn merge_runtime_condition_non_false(
   a: &RuntimeCondition,
   b: &RuntimeCondition,
   runtime: Option<&RuntimeSpec>,
 ) -> RuntimeCondition {
-  let merged = match (a, b) {
-    (RuntimeCondition::Boolean(true), _) => return RuntimeCondition::Boolean(true),
-    (RuntimeCondition::Boolean(false), _) => unreachable!(),
-    (_, RuntimeCondition::Boolean(false)) => unreachable!(),
-    (RuntimeCondition::Spec(_), RuntimeCondition::Boolean(true)) => {
-      return RuntimeCondition::Boolean(true);
-    }
-    (RuntimeCondition::Spec(a), RuntimeCondition::Spec(b)) => merge_runtime(a, b),
-  };
-  if runtime.map_or_default(|spec| spec.len()) == merged.len() {
-    return RuntimeCondition::Boolean(true);
+  match (a, b) {
+    (RuntimeCondition::Boolean(true), _) => RuntimeCondition::Boolean(true),
+    (RuntimeCondition::Boolean(false), _) | (_, RuntimeCondition::Boolean(false)) => unreachable!(),
+    _ => merge_runtime_condition(a, b, runtime),
   }
-  RuntimeCondition::Spec(merged)
 }
 
 pub fn merge_runtime_condition(
@@ -794,7 +682,7 @@ pub fn merge_runtime_condition(
     (_, RuntimeCondition::Boolean(true)) | (RuntimeCondition::Boolean(true), _) => {
       return RuntimeCondition::Boolean(true);
     }
-    (RuntimeCondition::Spec(a), RuntimeCondition::Spec(b)) => merge_runtime(a, b),
+    (RuntimeCondition::Spec(a), RuntimeCondition::Spec(b)) => a.union(b),
   };
   if runtime.map_or_default(|spec| spec.len()) == merged.len() {
     return RuntimeCondition::Boolean(true);
@@ -813,21 +701,13 @@ pub fn subtract_runtime_condition(
     (RuntimeCondition::Boolean(false), _) => return RuntimeCondition::Boolean(false),
     (RuntimeCondition::Spec(a), RuntimeCondition::Spec(b)) => a.difference(b),
     (RuntimeCondition::Boolean(true), RuntimeCondition::Spec(b)) => {
-      if let Some(a) = runtime {
-        a.difference(b)
-      } else {
-        RuntimeSpec::default()
-      }
+      runtime.map_or_default(|a| a.difference(b))
     }
   };
   if merged.is_empty() {
     return RuntimeCondition::Boolean(false);
   }
   RuntimeCondition::Spec(merged)
-}
-
-pub fn get_runtime_key<'a>(runtime: &'a RuntimeSpec, names: &RuntimeNames) -> &'a RuntimeKey {
-  runtime.keys(names)
 }
 
 /// Compares two runtime sets by their sorted runtime names.
@@ -921,13 +801,7 @@ impl<T> RuntimeSpecMap<T> {
       RuntimeSpecMap::SingleEntry {
         runtime: single_runtime,
         value,
-      } => {
-        if single_runtime == runtime.bits() {
-          Some(value)
-        } else {
-          None
-        }
-      }
+      } => (single_runtime == runtime.bits()).then_some(value),
       RuntimeSpecMap::Map { index, values } => index
         .get(runtime.bits())
         .map(|&slot| &values[slot as usize]),
@@ -940,13 +814,7 @@ impl<T> RuntimeSpecMap<T> {
       RuntimeSpecMap::SingleEntry {
         runtime: single_runtime,
         value,
-      } => {
-        if single_runtime == runtime.bits() {
-          Some(value)
-        } else {
-          None
-        }
-      }
+      } => (single_runtime == runtime.bits()).then_some(value),
       RuntimeSpecMap::Map { index, values } => index
         .get(runtime.bits())
         .map(|&slot| &mut values[slot as usize]),
@@ -1001,14 +869,13 @@ impl<T> RuntimeSpecMap<T> {
     }
   }
 
-  pub fn values(&self) -> RuntimeSpecMapValues<'_, T> {
-    match self {
-      RuntimeSpecMap::Empty => RuntimeSpecMapValues::Empty,
-      RuntimeSpecMap::SingleEntry { value, .. } => {
-        RuntimeSpecMapValues::SingleEntry(std::iter::once(value))
-      }
-      RuntimeSpecMap::Map { values, .. } => RuntimeSpecMapValues::Map(values.iter()),
-    }
+  pub fn values(&self) -> std::slice::Iter<'_, T> {
+    let values: &[T] = match self {
+      Self::Empty => &[],
+      Self::SingleEntry { value, .. } => std::slice::from_ref(value),
+      Self::Map { values, .. } => values,
+    };
+    values.iter()
   }
 
   pub fn iter(&self) -> RuntimeSpecMapIter<'_, T> {
@@ -1021,32 +888,6 @@ impl<T> RuntimeSpecMap<T> {
         index: index.iter(),
         values,
       },
-    }
-  }
-}
-
-pub enum RuntimeSpecMapValues<'a, T> {
-  Empty,
-  SingleEntry(std::iter::Once<&'a T>),
-  Map(std::slice::Iter<'a, T>),
-}
-
-impl<'a, T> Iterator for RuntimeSpecMapValues<'a, T> {
-  type Item = &'a T;
-
-  fn next(&mut self) -> Option<Self::Item> {
-    match self {
-      RuntimeSpecMapValues::Empty => None,
-      RuntimeSpecMapValues::SingleEntry(i) => i.next(),
-      RuntimeSpecMapValues::Map(i) => i.next(),
-    }
-  }
-
-  fn size_hint(&self) -> (usize, Option<usize>) {
-    match self {
-      RuntimeSpecMapValues::Empty => (0, Some(0)),
-      RuntimeSpecMapValues::SingleEntry(i) => i.size_hint(),
-      RuntimeSpecMapValues::Map(i) => i.size_hint(),
     }
   }
 }

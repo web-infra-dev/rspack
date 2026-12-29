@@ -1,15 +1,13 @@
 //! Runtime specs resolve their names through the compilation's runtime names.
 
-use std::{
-  cmp::Ordering,
-  sync::{Arc, mpsc},
-  time::Duration,
-};
+use std::{cmp::Ordering, sync::Arc};
 
 use rspack::builder::Builder;
 use rspack_core::{
-  ApplyContext, Compilation, CompilationParams, Compiler, CompilerThisCompilation, Plugin,
-  RuntimeCondition, RuntimeNameId, RuntimeNames, RuntimeSpec, RuntimeSpecSet,
+  ApplyContext, CodeGenerationDataChunkInitFragments, CodeGenerationDataItem, Compilation,
+  CompilationParams, Compiler, CompilerThisCompilation, ConditionalInitFragment, InitFragmentKey,
+  InitFragmentStage, Plugin, RuntimeCondition, RuntimeNameId, RuntimeNames, RuntimeSpec,
+  RuntimeSpecSet,
   cache::{CacheCodec, CacheCodecContext},
   compare_runtime,
 };
@@ -19,6 +17,12 @@ use rspack_hook::{plugin, plugin_hook};
 fn hash<T: RspackHash>(value: &T) -> u64 {
   let mut hasher = RspackHasher::new(&HashFunction::Xxhash64);
   RspackHash::hash(value, &mut hasher);
+  hasher.finish()
+}
+
+fn hash_condition(condition: &RuntimeCondition, names: &RuntimeNames) -> u64 {
+  let mut hasher = RspackHasher::new(&HashFunction::Xxhash64);
+  condition.update_hash(names, &mut hasher);
   hasher.finish()
 }
 
@@ -56,22 +60,6 @@ fn runtime_names_are_ordered_by_name() {
   assert_eq!(
     sparse.identity_key(&runtime_names),
     r"runtime\_0_runtime\_c"
-  );
-
-  // A visitor can register another name while traversing the snapshot.
-  let (tx, rx) = mpsc::channel();
-  std::thread::spawn(move || {
-    let mut visited = Vec::new();
-    runtime_names.for_each_sorted_name(|_, name| {
-      visited.push(name.to_owned());
-      runtime_names.intern("runtime_alias");
-    });
-    tx.send(visited).expect("send visited names");
-  });
-  assert_eq!(
-    rx.recv_timeout(Duration::from_secs(5))
-      .expect("visitor should finish"),
-    ["runtime_0", "runtime_a", "runtime_b", "runtime_c"]
   );
 }
 
@@ -162,12 +150,34 @@ fn cacheable_roundtrip_interns_into_the_context_names() {
   assert_ne!(other.bits(), spec.bits());
   assert_eq!(other.remap(&other_names, &runtime_names), spec);
 
-  let conditional = RuntimeCondition::Spec(spec).by_name(&runtime_names);
+  let conditional = RuntimeCondition::Spec(spec);
   let data = codec.encode(&conditional).expect("encode condition");
-  let restored: rspack_core::NamedRuntimeCondition =
-    other_codec.decode(&data).expect("decode condition");
-  assert_eq!(restored, conditional);
-  assert_eq!(hash(&restored), hash(&other.with_names(&other_names)));
+  let restored: RuntimeCondition = other_codec.decode(&data).expect("decode condition");
+  assert_eq!(
+    hash_condition(&restored, &other_names),
+    hash(&other.with_names(&other_names))
+  );
+  assert_eq!(restored, RuntimeCondition::Spec(other));
+
+  let mut fragments = CodeGenerationDataChunkInitFragments::default();
+  fragments
+    .inner_mut()
+    .push(Box::new(ConditionalInitFragment::new(
+      "import \"x\";".into(),
+      InitFragmentStage::StageESMImports,
+      0,
+      InitFragmentKey::ESMImport("x".into()),
+      None,
+      conditional,
+    )));
+  let data = codec.encode(&fragments).expect("encode fragments");
+  let restored: CodeGenerationDataChunkInitFragments =
+    other_codec.decode(&data).expect("decode fragments");
+  let mut before = RspackHasher::new(&HashFunction::Xxhash64);
+  let mut after = RspackHasher::new(&HashFunction::Xxhash64);
+  fragments.update_hash(&runtime_names, &mut before);
+  restored.update_hash(&other_names, &mut after);
+  assert_eq!(before.finish(), after.finish());
 }
 
 #[test]
@@ -233,16 +243,19 @@ fn runtime_condition_hash_distinguishes_sets_from_booleans() {
   let runtime_names = Arc::new(RuntimeNames::new());
   let spec = RuntimeSpec::from_name(&runtime_names, "true");
   assert_ne!(
-    hash(&RuntimeCondition::Spec(spec).by_name(&runtime_names)),
-    hash(&RuntimeCondition::Boolean(true).by_name(&runtime_names))
+    hash_condition(&RuntimeCondition::Spec(spec), &runtime_names),
+    hash_condition(&RuntimeCondition::Boolean(true), &runtime_names)
   );
 
-  // Ordinary runtime names hash like the derived `RuntimeSpec{key:…}` format
-  // did before the bitset representation.
-  let a_b = RuntimeSpec::from_names(&runtime_names, ["a", "b"]);
+  // Before the bitmap representation, only `key` participated in the derived hash.
+  #[derive(RspackHash)]
+  struct LegacyRuntimeSpec {
+    key: rspack_core::RuntimeKey,
+  }
+  let a_b = RuntimeSpec::from_names(&runtime_names, ["b", "a"]);
   assert_eq!(
     hash(&a_b.with_names(&runtime_names)),
-    hash(&"RuntimeSpec{key:a_b}")
+    hash(&LegacyRuntimeSpec { key: "a_b".into() })
   );
 }
 

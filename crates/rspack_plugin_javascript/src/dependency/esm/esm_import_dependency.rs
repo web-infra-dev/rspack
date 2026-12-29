@@ -241,7 +241,6 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
     }
   }
 
-  let runtime_condition = runtime_condition.by_name(&compilation.runtime_names);
   let interop_condition = default_interop.then(|| runtime_condition.clone());
   let is_async_module = matches!(target_module, Some(target_module) if ModuleGraph::is_async(&compilation.async_modules_artifact, &target_module.identifier()));
   init_fragments.push(Box::new(ConditionalInitFragment::new(

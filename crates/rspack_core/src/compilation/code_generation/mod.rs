@@ -224,16 +224,11 @@ async fn code_generation_modules(
             // to fold in the remaining codegen metadata.
             codegen_result_builder.set_hash_for_concatenated_module(
               job.hash,
-              &options.output.hash_function,
-              &options.output.hash_digest,
-              &options.output.hash_salt,
+              &options.output,
+              &this.runtime_names,
             );
           } else {
-            codegen_result_builder.set_hash(
-              &options.output.hash_function,
-              &options.output.hash_digest,
-              &options.output.hash_salt,
-            );
+            codegen_result_builder.set_hash(&options.output, &this.runtime_names);
           }
           Ok(codegen_result_builder.build())
         };
@@ -293,11 +288,7 @@ async fn code_generation_modules(
         diagnostic.module_identifier = Some(module);
         compilation.push_diagnostic(diagnostic);
         let mut codegen_result_builder = CodeGenerationResultBuilder::default();
-        codegen_result_builder.set_hash(
-          &compilation.options.output.hash_function,
-          &compilation.options.output.hash_digest,
-          &compilation.options.output.hash_salt,
-        );
+        codegen_result_builder.set_hash(&compilation.options.output, &compilation.runtime_names);
         codegen_result_builder.build()
       }
     };

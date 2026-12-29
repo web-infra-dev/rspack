@@ -727,7 +727,7 @@ impl ESMExportImportedSpecifierDependency {
                 self.source_order,
                 key,
                 None,
-                runtime_condition.by_name(&compilation.runtime_names),
+                runtime_condition,
               )));
           } else {
             let exports_info = exports_info_artifact.get_exports_info_data(imported_module);
