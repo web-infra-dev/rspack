@@ -705,14 +705,14 @@ fn has_uri_scheme(source: &str) -> bool {
 /// A final map needs only the generated end position. No text slices are emitted.
 pub(crate) fn stream_final_mappings(
   columns: bool,
-  end: GeneratedInfo,
+  generated_info: GeneratedInfo,
   source_map: &SourceMap,
   on_chunk: OnChunk,
   on_source: OnSource<'_>,
   on_name: OnName<'_>,
 ) -> GeneratedInfo {
-  if end.generated_line == 1 && end.generated_column == 0 {
-    return end;
+  if generated_info.generated_line == 1 && generated_info.generated_column == 0 {
+    return generated_info;
   }
   for (i, source) in source_map.sources().iter().enumerate() {
     on_source(
@@ -728,7 +728,10 @@ pub(crate) fn stream_final_mappings(
     let mut mapping_active_line = 0;
     source_map.decoded_mappings().for_each(|mapping| {
       if (mapping.generated_line, mapping.generated_column)
-        >= (end.generated_line, end.generated_column)
+        >= (
+          generated_info.generated_line,
+          generated_info.generated_column,
+        )
       {
         return;
       }
@@ -741,7 +744,7 @@ pub(crate) fn stream_final_mappings(
     });
   } else {
     // A trailing newline leaves the cursor on an empty line with no text to map.
-    let last_line = end.generated_line - u32::from(end.generated_column == 0);
+    let last_line = generated_info.generated_line - u32::from(generated_info.generated_column == 0);
     let mut next_line = 1;
     source_map.decoded_mappings().for_each(|mut mapping| {
       if let Some(original) = &mut mapping.original
@@ -754,7 +757,7 @@ pub(crate) fn stream_final_mappings(
       }
     });
   }
-  end
+  generated_info
 }
 
 fn stream_chunks_of_source_map_full<'chunk>(
