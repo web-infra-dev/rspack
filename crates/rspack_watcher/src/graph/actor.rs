@@ -35,15 +35,14 @@ pub(crate) fn spawn_engine_thread(
   options: &FsWatcherOptions,
   ignored: Arc<IgnoredMatcher>,
   mut executor: Executor,
-  mut control_rx: mpsc::UnboundedReceiver<EngineMsg>,
-  runtime_tx: mpsc::UnboundedSender<EngineMsg>,
-  mut runtime_rx: mpsc::UnboundedReceiver<EngineMsg>,
+  engine_tx: WeakEngineTx,
+  mut engine_rx: mpsc::UnboundedReceiver<EngineMsg>,
+  mut close_rx: mpsc::UnboundedReceiver<oneshot::Sender<rspack_error::Result<()>>>,
   resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   closed_tx: watch::Sender<bool>,
   closing: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
   let follow_symlinks = options.follow_symlinks;
-  let engine_tx = WeakEngineTx::new(&runtime_tx);
   let mut event_source: Box<dyn WatchEventSource> = match options.poll_interval.filter(|&ms| ms > 0)
   {
     Some(interval_ms) => Box::new(PollEventSource::new(
@@ -62,39 +61,63 @@ pub(crate) fn spawn_engine_thread(
   std::thread::Builder::new()
     .name("rspack-fs-watcher".to_string())
     .spawn(move || {
-      // Avoid allocating a Tokio runtime (which needs extra epoll/eventfd fds)
-      // when native watcher creation already failed (e.g. under EMFILE).
+      // Avoid enabling Tokio I/O or timer drivers (which need extra
+      // epoll/eventfd fds) when native watcher creation already failed (e.g.
+      // under EMFILE).
       if event_source.fatal_error().is_some() {
-        drop(runtime_tx);
-        drop(runtime_rx);
-        let mut close_dones = Vec::new();
-        while let Some(msg) = control_rx.blocking_recv() {
-          match msg {
-            EngineMsg::Watch {
-              aggregate_handler,
-              done,
-              ..
-            } => {
-              if let Some(err) = event_source.fatal_error() {
-                aggregate_handler.on_error(err);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+          .build()
+          .expect("create minimal watcher runtime");
+        let close_dones = runtime.block_on(async move {
+          let mut close_dones = Vec::new();
+          loop {
+            let msg = tokio::select! {
+              biased;
+              close = close_rx.recv() => match close {
+                Some(done) => EngineMsg::Close { done },
+                None => break,
+              },
+              msg = engine_rx.recv() => match msg {
+                Some(msg) => msg,
+                None => break,
+              },
+            };
+            match msg {
+              EngineMsg::Watch {
+                aggregate_handler,
+                done,
+                ..
+              } => {
+                if closing.load(Ordering::Acquire) {
+                  let _ = done.send(());
+                } else {
+                  if let Some(err) = event_source.fatal_error() {
+                    aggregate_handler.on_error(err);
+                  }
+                  drop(done);
+                }
               }
-              drop(done);
-            }
-            EngineMsg::Close { done } => {
-              event_source.close();
-              close_dones.push(done);
-              control_rx.close();
-              while let Ok(rem) = control_rx.try_recv() {
-                reject_or_collect_close(rem, &mut close_dones);
+              EngineMsg::Close { done } => {
+                close_dones.push(done);
+                close_rx.close();
+                engine_rx.close();
+                while let Ok(done) = close_rx.try_recv() {
+                  close_dones.push(done);
+                }
+                while let Ok(rem) = engine_rx.try_recv() {
+                  reject_or_collect_close(rem, &mut close_dones);
+                }
+                break;
               }
-              break;
+              EngineMsg::IndexSizes { reply } => reply.send((0, 0)),
+              EngineMsg::CollectTimeInfo { .. } => {}
+              _ => {}
             }
-            EngineMsg::IndexSizes { reply } => reply.send((0, 0)),
-            EngineMsg::CollectTimeInfo { .. } => {}
-            _ => {}
           }
-        }
-        event_source.close();
+          event_source.close();
+          close_dones
+        });
+        drop(runtime);
         drop(executor);
         drop(ignored);
         let _ = closed_tx.send(true);
@@ -111,7 +134,6 @@ pub(crate) fn spawn_engine_thread(
         .expect("create watcher runtime");
 
       let close_dones = runtime.block_on(async move {
-        let _runtime_tx = runtime_tx;
         let mut engine = WatcherEngine::new(
           ignored,
           follow_symlinks,
@@ -122,16 +144,17 @@ pub(crate) fn spawn_engine_thread(
         let mut close_dones = Vec::new();
         let mut pending_handlers: Option<PendingWatchHandlers> = None;
         loop {
-          // Prioritize API/control messages (especially `Close`) over
-          // background OS/scan/stat completions so shutdown cannot starve
-          // behind a backlog of runtime events.
+          // Prioritize shutdown (`close_rx`) over the FIFO `engine_rx` queue so
+          // `close()` / drop cannot starve behind a backlog of OS/scan/stat
+          // completions while preserving FIFO ordering between `Watch` and
+          // runtime events.
           let msg = tokio::select! {
             biased;
-            ctrl = control_rx.recv() => match ctrl {
-              Some(msg) => msg,
+            close = close_rx.recv() => match close {
+              Some(done) => EngineMsg::Close { done },
               None => break,
             },
-            rt = runtime_rx.recv() => match rt {
+            msg = engine_rx.recv() => match msg {
               Some(msg) => msg,
               None => break,
             },
@@ -146,12 +169,15 @@ pub(crate) fn spawn_engine_thread(
           )
           .await;
           if engine.closed {
-            control_rx.close();
-            runtime_rx.close();
+            close_rx.close();
+            engine_rx.close();
             for queued in engine.pending_control_ops.drain(..) {
               reject_or_collect_close(queued, &mut close_dones);
             }
-            while let Ok(rem) = control_rx.try_recv() {
+            while let Ok(done) = close_rx.try_recv() {
+              close_dones.push(done);
+            }
+            while let Ok(rem) = engine_rx.try_recv() {
               reject_or_collect_close(rem, &mut close_dones);
             }
             break;
@@ -160,7 +186,6 @@ pub(crate) fn spawn_engine_thread(
         if !engine.closed {
           close_engine(&mut engine, &mut executor).await;
         }
-        drop(_runtime_tx);
         close_dones
       });
 
@@ -180,13 +205,12 @@ fn reject_or_collect_close(
   close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
 ) {
   match msg {
-    EngineMsg::Watch {
-      aggregate_handler,
-      done,
-      ..
-    } => {
-      aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
-      drop(done);
+    EngineMsg::Watch { done, .. } => {
+      // `FsWatcher::watch` rejects post-close calls synchronously via `closing`;
+      // any `Watch` still queued in `engine_rx` or `pending_control_ops` was
+      // submitted before `close()` and preempted by `close_rx`, so resolve it
+      // cleanly without reporting `WATCHER_UNAVAILABLE`.
+      let _ = done.send(());
     }
     EngineMsg::Close { done } => close_dones.push(done),
     _ => {}
@@ -431,15 +455,14 @@ async fn handle_control_op(
       event_handler,
       done,
     } => {
-      if let Some(err) = engine.event_source.fatal_error() {
-        executor.detach_handlers().await;
-        aggregate_handler.on_error(err);
-        drop(done);
-        return;
-      }
       executor.detach_handlers().await;
       if closing.load(Ordering::Acquire) {
         let _ = done.send(());
+        return;
+      }
+      if let Some(err) = engine.event_source.fatal_error() {
+        aggregate_handler.on_error(err);
+        drop(done);
         return;
       }
       let events = engine.start_watch_batch(files, directories, missing, start_time, done);
