@@ -1,4 +1,8 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+  collections::BTreeMap,
+  ops::Range,
+  sync::{Arc, LazyLock, OnceLock},
+};
 
 use atomic_refcell::AtomicRefCell;
 use rspack_collections::{Identifier, IdentifierIndexMap, IdentifierMap, IdentifierSet};
@@ -16,9 +20,10 @@ use rspack_core::{
   ParserAndGenerator, ParserOptions, Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate,
   RuntimeGlobals, RuntimeModule, SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target,
   is_esm_dep_like,
-  rspack_sources::{ReplaceSource, Source},
+  rspack_sources::{ReplaceSource, Source, update_content_hash},
 };
 use rspack_error::{Diagnostic, Result};
+use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
 use rspack_paths::{Utf8PathBuf as PathBuf, Utf8PathExt};
@@ -31,6 +36,7 @@ use rspack_plugin_javascript::{
   },
   parser_and_generator::JavaScriptParserAndGenerator,
 };
+use rspack_plugin_real_content_hash::{RealContentHashPlugin, RealContentHashPluginUpdateHash};
 use rspack_plugin_rslib::{
   dyn_import_external::cutout_dyn_import_externals,
   worker_external::{ExternalWorkerDependencyTemplate, cutout_worker_externals},
@@ -66,6 +72,14 @@ use crate::{
 
 pub static RSPACK_ESM_RUNTIME_CHUNK: &str = "RSPACK_ESM_RUNTIME";
 
+/// What a chunk with a hashed filename contributes to the hash of the chunks importing it.
+#[derive(Debug)]
+pub(crate) struct ImportedChunkHash {
+  digest: RspackHashDigest,
+  /// ids of the chunks that can change the filename of this chunk
+  imports: Vec<String>,
+}
+
 #[plugin]
 #[derive(Debug, Default)]
 pub struct EsmLibraryPlugin {
@@ -81,6 +95,9 @@ pub struct EsmLibraryPlugin {
   pub(crate) concatenated_modules_map: RwLock<IdentifierIndexMap<ModuleInfo>>,
   pub(crate) links: AtomicRefCell<FxHashMap<ChunkUkey, ChunkLinkContext>>,
   pub(crate) chunk_ids_to_ukey: AtomicRefCell<FxHashMap<String, ChunkUkey>>,
+  /// chunk_id → hash, only for chunks with a hash in their filename. Computed on demand by
+  /// `update_hash` and reset on each compilation.
+  pub(crate) imported_chunk_hashes: AtomicRefCell<OnceLock<FxHashMap<String, ImportedChunkHash>>>,
   pub(crate) strict_export_chunks: AtomicRefCell<FxHashSet<ChunkUkey>>,
   pub(crate) all_dyn_targets: AtomicRefCell<IdentifierSet>,
   pub(crate) namespace_targets: AtomicRefCell<IdentifierSet>,
@@ -97,6 +114,7 @@ impl EsmLibraryPlugin {
     Self::new_inner(
       preserve_modules,
       split_chunks,
+      Default::default(),
       Default::default(),
       Default::default(),
       Default::default(),
@@ -311,6 +329,11 @@ async fn compilation(
   })
   .await;
 
+  RealContentHashPlugin::get_compilation_hooks_mut(compilation.id())
+    .borrow_mut()
+    .update_hash
+    .tap(update_hash::new(self));
+
   compilation.set_dependency_template(
     ImportDependencyTemplate::template_type(),
     Arc::new(DynamicImportDependencyTemplate {
@@ -437,6 +460,7 @@ async fn after_code_generation(
   }
 
   *self.chunk_ids_to_ukey.borrow_mut() = chunk_ids_to_ukey;
+  *self.imported_chunk_hashes.borrow_mut() = OnceLock::new();
 
   self.link(compilation, diagnostics).await?;
   Ok(())
@@ -560,6 +584,124 @@ async fn additional_tree_runtime_requirements(
 static RSPACK_ESM_CHUNK_PLACEHOLDER: LazyLock<PlaceholderFinder> =
   LazyLock::new(|| PlaceholderFinder::new("__RSPACK_ESM_CHUNK_"));
 
+/// Finds the chunk ids of the `__RSPACK_ESM_CHUNK_<id>` placeholders.
+fn find_chunk_placeholders(content: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+  RSPACK_ESM_CHUNK_PLACEHOLDER.find_all(content, |rest| {
+    let len = rest
+      .bytes()
+      .take_while(|b| !matches!(b, b'\'' | b'"' | b'\\'))
+      .count();
+    (len > 0).then(|| (len, &rest[..len]))
+  })
+}
+
+fn get_imported_chunk_ids(source: &dyn Source) -> Vec<String> {
+  find_chunk_placeholders(&source.source().into_string_lossy())
+    .map(|(_, chunk_id)| chunk_id.to_string())
+    .collect()
+}
+
+impl EsmLibraryPlugin {
+  fn create_imported_chunk_hashes(
+    &self,
+    compilation: &Compilation,
+  ) -> FxHashMap<String, ImportedChunkHash> {
+    let mut chunk_hashes = FxHashMap::default();
+
+    for (chunk_id, chunk_ukey) in self.chunk_ids_to_ukey.borrow().iter() {
+      let Some(chunk) = compilation
+        .build_chunk_graph_artifact
+        .chunk_by_ukey
+        .get(chunk_ukey)
+      else {
+        continue;
+      };
+      let Some((filename, info, source)) = chunk.files().iter().find_map(|filename| {
+        let asset = compilation.assets().get(filename)?;
+        let info = asset.get_info();
+        if !info.javascript_module.unwrap_or_default() {
+          return None;
+        }
+        Some((filename, info, asset.get_source()?))
+      }) else {
+        continue;
+      };
+
+      let mut hasher = RspackHasher::from(&compilation.options.output);
+      let imports = if !info.content_hash.is_empty() {
+        update_content_hash(source.as_ref(), &mut hasher);
+        get_imported_chunk_ids(source.as_ref())
+      } else if !info.chunk_hash.is_empty() || !info.full_hash.is_empty() {
+        // these hashes are final, and so is the filename
+        filename.hash(&mut hasher);
+        vec![]
+      } else {
+        // the filename never changes, so the importers don't either
+        continue;
+      };
+
+      chunk_hashes.insert(
+        chunk_id.clone(),
+        ImportedChunkHash {
+          digest: hasher.digest(&compilation.options.output.hash_digest),
+          imports,
+        },
+      );
+    }
+
+    chunk_hashes
+  }
+}
+
+/// The filenames of the imported chunks are written by `process_assets`, once all the hashes are
+/// final. Hash the content of all the reachable chunks instead, otherwise a chunk would keep its
+/// filename when an imported chunk is renamed. Using their content and not their new hash allows
+/// circular imports between chunks.
+///
+/// It runs after other taps because plugins like SRI use this hook to replace their own hashes.
+#[plugin_hook(RealContentHashPluginUpdateHash for EsmLibraryPlugin, stage = 100)]
+async fn update_hash(
+  &self,
+  compilation: &Compilation,
+  assets: &[Arc<dyn Source>],
+  old_hash: &str,
+) -> Result<Option<String>> {
+  let mut pending = assets
+    .iter()
+    .flat_map(|asset| get_imported_chunk_ids(asset.as_ref()))
+    .collect::<Vec<_>>();
+  if pending.is_empty() {
+    return Ok(None);
+  }
+
+  let chunk_hashes = self.imported_chunk_hashes.borrow();
+  let chunk_hashes = chunk_hashes.get_or_init(|| self.create_imported_chunk_hashes(compilation));
+
+  // sorted by chunk id to get a stable hash
+  let mut reachable = BTreeMap::new();
+  while let Some(chunk_id) = pending.pop() {
+    if let Some(chunk_hash) = chunk_hashes.get(&chunk_id)
+      && !reachable.contains_key(&chunk_id)
+    {
+      pending.extend(chunk_hash.imports.iter().cloned());
+      reachable.insert(chunk_id, &chunk_hash.digest);
+    }
+  }
+  if reachable.is_empty() {
+    return Ok(None);
+  }
+
+  let mut hasher = RspackHasher::from(&compilation.options.output);
+  for asset in assets {
+    update_content_hash(asset.as_ref(), &mut hasher);
+  }
+  for digest in reachable.values() {
+    digest.hash(&mut hasher);
+  }
+  let hash = hasher.digest(&compilation.options.output.hash_digest);
+  Ok(Some(hash.rendered(old_hash.len()).to_string()))
+}
+
 #[plugin_hook(CompilationProcessAssets for EsmLibraryPlugin, stage = Compilation::PROCESS_ASSETS_STAGE_AFTER_OPTIMIZE_HASH)]
 async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
   let mut replaced = vec![];
@@ -593,13 +735,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
 
       let chunk_ids_to_ukey = self.chunk_ids_to_ukey.borrow();
 
-      for (range, chunk_id) in RSPACK_ESM_CHUNK_PLACEHOLDER.find_all(&content, |rest| {
-        let len = rest
-          .bytes()
-          .take_while(|b| !matches!(b, b'\'' | b'"' | b'\\'))
-          .count();
-        (len > 0).then(|| (len, &rest[..len]))
-      }) {
+      for (range, chunk_id) in find_chunk_placeholders(&content) {
         let start = range.start as u32;
         let end = range.end as u32;
         let Some(chunk) = chunk_ids_to_ukey.get(chunk_id).map(|chunk_ukey| {
