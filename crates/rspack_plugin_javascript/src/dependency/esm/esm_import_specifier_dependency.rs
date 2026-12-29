@@ -31,7 +31,8 @@ use crate::{
   Atom, connection_active_inline_value_for_esm_import_specifier, connection_active_used_by_exports,
   define_plugin::VALUE_DEP_PREFIX,
   dependency::{
-    DependencyBranchGuard, compose_dependency_condition, is_dependency_export_presence_guarded,
+    DependencyBranchGuard, compose_dependency_condition, default_import_in_operator,
+    is_dependency_export_presence_guarded,
   },
   is_export_inlined,
   visitors::{AtomMembers, DestructuringAssignmentProperties},
@@ -742,11 +743,12 @@ impl ESMImportSpecifierDependencyTemplate {
     let value = match exports_type {
       ExportsType::DefaultWithNamed => {
         if first == "default" {
-          if ids.len() == 1 {
-            Some(ExportProvided::Provided)
-          } else {
-            exports_info.is_export_provided(&compilation.exports_info_artifact, &ids[1..])
-          }
+          default_import_in_operator(
+            module,
+            exports_info,
+            &compilation.exports_info_artifact,
+            &ids[1..],
+          )
         } else {
           exports_info.is_export_provided(&compilation.exports_info_artifact, ids)
         }
