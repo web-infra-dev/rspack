@@ -258,7 +258,7 @@ To emit source maps only for JavaScript while skipping CSS source maps, pass a s
 
 `nativeWatcher` is still experimental. Rspack uses Watchpack by default. To try `nativeWatcher`, set [`experiments.nativeWatcher`](/config/experiments#experimentsnativewatcher) to `true`.
 
-Starting with Rspack 2.4, `nativeWatcher` supports the following two Watchpack options.
+We recently refactored `nativeWatcher` so that it uses the same logic to follow symlinks whether it relies on file system notifications or polling. With the addition of polling and symlink support in Rspack 2.4, `nativeWatcher` now supports all the file watching options Rspack exposes.
 
 - **[Poll for changes](/config/watch#watchoptionspoll).** Native file watching can be unreliable on some Docker bind mounts or network file systems such as NFS. In these cases, you can switch to polling. For example, set `watchOptions.poll` to `1000` to check for changes every second ([#17965](https://github.com/web-infra-dev/rspack/pull/17965)).
 - **[Follow symlinks](/config/watch#watchoptionsfollowsymlinks).** Enable `watchOptions.followSymlinks` to watch a symlink itself or the directory it points to ([#17146](https://github.com/web-infra-dev/rspack/pull/17146)).
