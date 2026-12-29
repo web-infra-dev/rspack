@@ -165,7 +165,7 @@ In this case:
 
 ### Nested barrel files
 
-When imported names are not found in a barrel's named exports, Rspack has to build its `export *` targets, but it only requests the unmatched names rather than all of their exports.
+In a side-effect-free barrel file, when imported names other than `default` are not found in its named exports, Rspack has to build its `export *` targets, but it only requests those unmatched names rather than all of their exports.
 
 If one of those targets is itself a side-effect-free barrel file, lazy barrel applies to it as well, so any of its re-exported modules not needed for the requested names are still skipped.
 
