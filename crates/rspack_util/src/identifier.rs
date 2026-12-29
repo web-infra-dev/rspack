@@ -173,7 +173,7 @@ fn relative_to_context_fast_with_query<'a>(context: &str, path: &'a str) -> Opti
   Some(&path[relative_start..])
 }
 
-// Reuse suffix validation at the shared directory and keep the query in the borrowed slice.
+// `.` and `..` in the shared prefix normalize identically in both paths.
 #[cfg(unix)]
 fn sibling_request<'a>(mut context: &str, path: &'a str) -> Option<(usize, &'a str)> {
   let mut parents = 0;
@@ -186,11 +186,6 @@ fn sibling_request<'a>(mut context: &str, path: &'a str) -> Option<(usize, &'a s
     parents += 1;
   }
   if parents == 0 || context.ends_with('/') {
-    return None;
-  }
-  if memchr(b'.', context.as_bytes()).is_some()
-    && context.split('/').any(|s| matches!(s, "." | ".."))
-  {
     return None;
   }
   let suffix = relative_to_context_fast_with_query(context, path)?;
