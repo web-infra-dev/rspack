@@ -4,7 +4,6 @@ use std::{
   sync::atomic::AtomicU32,
 };
 
-use either::Either;
 use rspack_cacheable::{
   cacheable,
   with::{AsPreset, AsVec},
@@ -216,14 +215,7 @@ impl ExportProvided {
   }
 }
 
-#[derive(Debug, Hash, PartialEq, Eq, Default, Clone)]
-pub struct UsageKey(pub Vec<Either<Box<UsageKey>, UsageState>>);
-
-impl UsageKey {
-  pub fn add(&mut self, value: Either<Box<UsageKey>, UsageState>) {
-    self.0.push(value);
-  }
-}
+pub type UsageKey = Vec<UsageState>;
 
 #[derive(Debug, PartialEq, Copy, Clone, Default, Hash, PartialOrd, Ord, Eq)]
 pub enum UsageState {

@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use either::Either;
 use rspack_intern::Atom;
 use smallvec::smallvec;
 
@@ -232,17 +231,10 @@ impl ExportsInfoData {
   }
 
   pub fn get_usage_key(&self, runtime: Option<&RuntimeSpec>) -> UsageKey {
-    let mut key = UsageKey(Vec::with_capacity(self.exports().len() + 2));
-
-    key.add(Either::Right(self.other_exports_info().get_used(runtime)));
-    key.add(Either::Right(
-      self.side_effects_only_info().get_used(runtime),
-    ));
-
-    for export_info in self.exports().values() {
-      key.add(Either::Right(export_info.get_used(runtime)));
-    }
-
+    let mut key = Vec::with_capacity(self.exports().len() + 2);
+    key.push(self.other_exports_info().get_used(runtime));
+    key.push(self.side_effects_only_info().get_used(runtime));
+    key.extend(self.exports().values().map(|info| info.get_used(runtime)));
     key
   }
 
