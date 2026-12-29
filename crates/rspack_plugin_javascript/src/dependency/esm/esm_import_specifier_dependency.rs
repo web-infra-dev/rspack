@@ -965,7 +965,6 @@ fn connection_active_for_esm_import_specifier<'a>(
     .dependency_by_id(&connection.dependency_id)
     .downcast_ref::<ESMImportSpecifierDependency>()
     .expect("should be ESMImportSpecifierDependency");
-  // An unused import is inactive regardless of how its target is emitted.
   let check_inline = || {
     connection_active_inline_value_for_esm_import_specifier(
       dependency,
@@ -975,11 +974,22 @@ fn connection_active_for_esm_import_specifier<'a>(
       exports_info_artifact,
     )
   };
+  // During usage collection, skip target lookups for unused imports.
+  // Later passes can short-circuit on exports that have already been inlined.
+  let Some(conditions) = conditions else {
+    return check_inline()
+      && connection_active_used_by_exports(
+        connection,
+        runtime,
+        module_graph,
+        exports_info_artifact,
+        dependency.used_by_exports.as_deref(),
+      );
+  };
   let Some(usage) = dependency.used_by_exports.as_deref() else {
     return check_inline();
   };
-  if let Some(conditions) = conditions
-    && !usage.has_deferred_pure_checks()
+  if !usage.has_deferred_pure_checks()
     && let UsedByExportsCondition::Set(names) = usage.condition()
   {
     let parent = *module_graph
