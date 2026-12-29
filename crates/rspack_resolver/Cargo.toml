@@ -16,7 +16,7 @@ version.workspace    = true
 workspace = true
 
 [dependencies]
-dashmap           = { workspace = true }
+dashmap           = { workspace = true, features = ["raw-api"] }
 rspack-allocative = { workspace = true, optional = true }
 rspack_sort       = { workspace = true }
 serde             = { workspace = true, features = ["derive"] }            # derive for Deserialize from package.json
