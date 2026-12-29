@@ -79,7 +79,7 @@ Rspack 2.4 现已发布！以下是本次更新的主要变化。
 
 ### lazy barrel 优化 \{#lazy-barrel}
 
-[Lazy barrel](/zh/guide/advanced/lazy-barrel) 优化在构建时会跳过查找和解析无副作用 barrel 文件中未使用的重导出模块，但此前这项优化一旦遇到 `export *` 就会中断，导致所有深层 barrel 重导出的模块仍被全部构建。
+此前 Rspack 的 [Lazy barrel](/zh/guide/advanced/lazy-barrel) 优化在构建时会跳过查找和解析无副作用 barrel 文件中未使用的重导出模块，但此前一旦遇到 `export *` 就会中断，导致所有深层 barrel 重导出的模块仍被全部构建。
 
 在 Rspack 2.4 中，lazy barrel 可以穿透多层 `export *`，让深层 barrel 同样只构建实际需要的模块（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）：
 
@@ -122,7 +122,7 @@ Rspack 2.4 带来了全新的并行 loader 实现（[#17371](https://github.com/
 
 ![Parallel Loaders 模块访问对比，Rspack 2.4 允许工作线程直接访问 Rust 模块实例](/parallel-loaders-rust-access-zh.svg)
 
-在一个包含 6 万个文件的真实项目中，全新的并行 loader 实现带来了超过 15 秒的构建性能提升。详情及配置方式请参考 [并行 Loader](/zh/guide/features/loader#parallel-loader)。
+全新的并行 loader 实现带来了显著构建性能提升。详情及配置方式请参考 [并行 Loader](/zh/guide/features/loader#parallel-loader)。
 
 如果升级后遇到并行 loader 的兼容性问题，请向我们[提交 issue](https://github.com/web-infra-dev/rspack/issues/new?template=1-bug-report.en-US.yml) 并附上最小复现，方便我们定位问题，然后可以在启动构建前设置环境变量 `RSPACK_PARALLEL_LOADER=v1`，临时切回由主线程中转任务的旧实现。
 
@@ -140,15 +140,15 @@ Rspack 2.4 带来了全新的并行 loader 实现（[#17371](https://github.com/
 import * as Icons from './icons';
 
 const key = 'Bolt';
-render(Icons[key]); // 这里会追踪到 key 对应的具体值，只构建实际需要的导出
+render(Icons[key]); // 这里会追踪到 key 对应的具体值，只构建实际需要的 Bolt
 ```
 
 之前 Rspack 过于保守地处理对象访问，将所有对象访问都视为可能存在副作用，导致模块即使所有导出都没有被使用，仍然会保留进产物中，现在会识别到 ESM 命名空间静态属性访问，视为无副作用，如果对应模块中没有导出被用到，则整个模块会被安全移除。
 
 ```js
 import * as Icons from './icons';
-const bolt = Icons['Bolt'];
-export { bolt }; // bolt 没有被使用，则整个模块可以被移除
+const Bolt = Icons['Bolt'];
+export { Bolt }; // Bolt 如果没有被使用，则整个模块可以被移除
 ```
 
 并且对于动态导入暴露的命名空间静态属性访问，现在也会正确追踪到实际使用的导出。
@@ -229,10 +229,10 @@ react.useState(0);
 
 在配置 `module.rules` 时，规则按顺序匹配文件路径。这种机制在两类常见场景下不够灵活：
 
-1. **同一后缀容易被后续规则意外匹配**：例如通过 `import raw from './example.js' with { type: 'text' }` 希望按原文导入 `example.js` 作为示例展示，但它仍会命中后续的 `.js` 规则，被 `builtin:swc-loader` 意外转换，偏离原本的导入目的。
-2. **重复的规则配置**：例如用 `@mdx-js/loader` 把 `.mdx` 转成 JavaScript 后，如果希望继续走 `.js` 的编译流程，只能再重复写一遍 `builtin:swc-loader` 配置，或修改 `.js` 规则的 `test`。
+1. **同一后缀容易被后续规则意外匹配**：例如通过 `import raw from './example.js' with { type: 'text' }` 希望按原文导入 `example.js` 作为示例展示，但它仍会命中后续的 `.js` 规则，被意外转换，偏离原本的导入目的。
+2. **重复的规则配置**：例如用 `@mdx-js/loader` 把 `.mdx` 转成 JavaScript 后，如果希望继续走 `.js` 的编译流程，只能再重复写一遍配置，或修改 `.js` 规则的 `test`。
 
-Rspack 2.4 新增了 [`module.rules[].as`](/zh/config/module-rules#rulesas)（[#15917](https://github.com/web-infra-dev/rspack/pull/15917)、[#16551](https://github.com/web-infra-dev/rspack/pull/16551)），允许通过路径模板（支持 `[resource-path]` 占位符）指定用于匹配后续规则和嵌套规则的虚拟路径，同时保持文件读取与 loader 使用的原始资源不变：
+Rspack 2.4 新增了 [`module.rules[].as`](/zh/config/module-rules#rulesas)，允许通过路径模板（支持 `[resource-path]` 占位符）指定用于匹配后续规则和嵌套规则的虚拟路径，同时保持文件读取与 loader 使用的原始资源不变：
 
 1. **避免被后续规则意外匹配**：
 
@@ -281,7 +281,7 @@ export default {
 };
 ```
 
-Rspack 2.4 在内置的 `with: { type: 'text' }` 和 `with: { type: 'bytes' }` 默认规则中分别加上了 `as: '[resource-path].text'` 和 `as: '[resource-path].bytes'`，避免它们误命中后续 loader 或其他规则（[#16686](https://github.com/web-infra-dev/rspack/pull/16686)）。
+Rspack 2.4 在内置的 `with: { type: 'text' }` 和 `with: { type: 'bytes' }` 默认规则中分别加上了 `as: '[resource-path].text'` 和 `as: '[resource-path].bytes'`，避免它们误命中后续 loader 或其他规则。
 
 详情及更多示例请参考 [`module.rules[].as` 文档](/zh/config/module-rules#rulesas)。
 
@@ -313,11 +313,11 @@ export default {
 
 ## 提升 HMR 稳定性 \{#improved-hmr-reliability}
 
-近期我们改进了 HMR，减少了整页刷新，尽可能保留页面的状态，这也让 `lazy compilation` 更加可用。
+近期我们改进了 HMR 运行时的稳定性，减少了整页刷新，尽可能保留页面的状态，这也让 `lazy compilation` 更加可用。
 
-- **缩小更新范围。** 当最后一个可加载的 chunk 能唯一确定整组依赖时，Rspack 只在 `import()` 的调用处生成对这个 chunk ID 的引用。新增 `theme.js` 时，只需更新运行时的依赖映射，调用方的代码可以保持不变，从而减少不必要的 HMR 传播（[#16328](https://github.com/web-infra-dev/rspack/pull/16328)）。
-- **先加载新增依赖。** 对于已加载的产物，HMR 会在执行 `accept` 回调前加载新增的依赖 Chunk，确保更新后的代码能访问他所需要的所有依赖模块。
-- **避免混用不同版本的代码。** 如果另一次 `import()` 恰好与热更新同时发生，运行时会在安装 JavaScript chunk 前校验其内容哈希。版本不匹配时，运行时会尝试同步到最新构建并重新加载该 chunk（[#16585](https://github.com/web-infra-dev/rspack/pull/16585)）。
+- **减少分包结果改变造成的 HMR。** 曾经经常会因为改动某个模块后造成新的分包结果，导致模块产物发生改变，从而发生 HMR 传播，现在 Rspack 会在开发阶段尽量使用分包结果无关的运行时产物。
+- **加载新增依赖。** 假如分包结果改变导致新增依赖 Chunk，现在会在 HMR 运行时执行前先加载这些新增的依赖，确保更新后的代码能访问它所需要的所有依赖模块。
+- **使用一致的 chunk 产物版本。** 如果另一次 `import()` 恰好与热更新同时发生，就有可能匹配到不同版本的产物。当发现版本不匹配时，会尝试同步到最新构建并重新加载该 Chunk。
 
 ## 其他改进 \{#other-improvements}
 

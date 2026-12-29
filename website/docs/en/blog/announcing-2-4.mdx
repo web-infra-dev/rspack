@@ -79,7 +79,7 @@ Peak memory usage for cold builds fell from 1,366.5 MiB to 930.7 MiB, a **31.9% 
 
 ### Lazy barrel optimization \{#lazy-barrel}
 
-With [lazy barrel](/guide/advanced/lazy-barrel) enabled, Rspack skips resolving and parsing modules that a side-effect-free barrel file re-exports but the application never uses. Previously, this optimization stopped at `export *`, so Rspack still built every module re-exported by nested barrels.
+Before Rspack 2.4, [lazy barrel](/guide/advanced/lazy-barrel) could already skip resolving and parsing unused modules re-exported by a side-effect-free barrel file. But the optimization stopped at `export *`, so Rspack still built every module re-exported by nested barrels.
 
 In Rspack 2.4, lazy barrel works across multiple layers of `export *`, so nested barrels still build only the modules that are needed ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)):
 
@@ -122,7 +122,7 @@ Rspack 2.4 introduces a new parallel loader implementation ([#17371](https://git
 
 ![In Rspack 2.4, workers access Rust module instances directly](/parallel-loaders-rust-access.svg)
 
-In a real-world project with 60,000 files, the new parallel loader implementation cut build time by more than 15 seconds. See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
+The new parallel loader implementation can significantly reduce build times. See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
 
 If you run into compatibility issues with parallel loaders after upgrading, please [open an issue](https://github.com/web-infra-dev/rspack/issues/new?template=1-bug-report.en-US.yml) with a minimal reproduction so we can investigate. You can then set the `RSPACK_PARALLEL_LOADER=v1` environment variable before starting the build to temporarily switch back to the previous implementation, which routes tasks through the main thread.
 
@@ -140,15 +140,15 @@ In the following example, Rspack can determine the value of `key` at build time.
 import * as Icons from './icons';
 
 const key = 'Bolt';
-render(Icons[key]); // Rspack resolves key to 'Bolt' and keeps only the export it needs.
+render(Icons[key]); // Rspack resolves key to 'Bolt' and keeps only the Bolt export.
 ```
 
 Previously, Rspack treated property reads as potentially having side effects. That could keep a module in the bundle even when none of its exports were used. Rspack now recognizes that reading a statically known property of an ESM namespace has no side effects. If the module has no other side effects and none of its exports are used, Rspack can remove it entirely.
 
 ```js
 import * as Icons from './icons';
-const bolt = Icons['Bolt'];
-export { bolt }; // If nothing uses bolt, Rspack can remove this module.
+const Bolt = Icons['Bolt'];
+export { Bolt }; // If nothing uses Bolt, Rspack can remove this module.
 ```
 
 Rspack also tracks which exports you access through a namespace returned by a dynamic import.
@@ -229,10 +229,10 @@ We compared production builds with and without this optimization. The savings be
 
 In `module.rules`, rules match resources against their file paths in order. This becomes awkward in two common cases:
 
-1. **Unintended matches from later rules on the same extension.** For example, when importing `example.js` as raw text via `import raw from './example.js' with { type: 'text' }` to display as a code snippet, it could still match later `.js` rules and get unexpectedly transformed by `builtin:swc-loader`, defeating the purpose of the raw import.
-2. **Duplicated rule configuration.** For example, when `@mdx-js/loader` converts `.mdx` to JavaScript, running the output through the `.js` compilation pipeline previously required duplicating `builtin:swc-loader` options or widening the `.js` rule's `test`.
+1. **Later rules can transform a file unexpectedly.** For example, you might use `import raw from './example.js' with { type: 'text' }` to display the original source of `example.js` as a code snippet. A later `.js` rule could still match the file and transform the code before you display it.
+2. **Duplicated rule configuration.** After `@mdx-js/loader` converts an `.mdx` file to JavaScript, you may want to process the result just like a `.js` file. Previously, you had to duplicate the `.js` rule's configuration or change its `test` to also match `.mdx` files.
 
-Rspack 2.4 introduces [`module.rules[].as`](/config/module-rules#rulesas) ([#15917](https://github.com/web-infra-dev/rspack/pull/15917), [#16551](https://github.com/web-infra-dev/rspack/pull/16551)), which accepts a path template (using the `[resource-path]` placeholder) to specify a virtual path for matching subsequent and nested rules while keeping the original resource intact for file reading and loaders:
+Rspack 2.4 introduces [`module.rules[].as`](/config/module-rules#rulesas). It lets you specify a virtual path for matching subsequent and nested rules using a path template that supports the `[resource-path]` placeholder. Rspack still reads the original file and passes the original resource to loaders.
 
 1. **Avoid unintended matches from later rules.** Appending a virtual suffix prevents specific imports from hitting later rules:
 
@@ -281,7 +281,7 @@ export default {
 };
 ```
 
-Rspack 2.4 also applies `as: '[resource-path].text'` and `as: '[resource-path].bytes'` to its built-in `with: { type: 'text' }` and `with: { type: 'bytes' }` default rules so they do not accidentally trigger subsequent loaders or other rules ([#16686](https://github.com/web-infra-dev/rspack/pull/16686)).
+Rspack 2.4 also applies `as: '[resource-path].text'` and `as: '[resource-path].bytes'` to its built-in `with: { type: 'text' }` and `with: { type: 'bytes' }` default rules so they do not accidentally trigger subsequent loaders or other rules.
 
 See the [`module.rules[].as` documentation](/config/module-rules#rulesas) for details and more examples.
 
@@ -313,11 +313,11 @@ We [compared end-to-end HMR latency](https://github.com/stormslowly/build-tools-
 
 ## Improved HMR reliability
 
-Recent HMR improvements reduce full page reloads and help preserve page state during development. They also make lazy compilation more reliable.
+We improved the stability of the HMR runtime to reduce full page reloads and preserve page state more often during development. These changes also make lazy compilation more reliable.
 
-- **Keep updates local.** When the last loadable chunk uniquely identifies the entire group, Rspack emits only that chunk's ID at the `import()` call site. If the group gains a dependency such as `theme.js`, Rspack can update the runtime mapping without changing the importer. This prevents the update from propagating unnecessarily ([#16328](https://github.com/web-infra-dev/rspack/pull/16328)).
-- **Load new dependencies first.** When an already loaded chunk gains new dependencies, HMR loads the additional chunks before running the `accept` callback so the updated code can access all the modules it needs.
-- **Keep chunk versions consistent.** If an `import()` call overlaps with a hot update, the runtime checks the content hash of the JavaScript chunk before installing it. On a mismatch, it tries to catch up with the latest build and reload the chunk ([#16585](https://github.com/web-infra-dev/rspack/pull/16585)).
+- **Limit updates when chunk boundaries change.** Editing one module can change how Rspack splits code into chunks. Previously, this could change the generated code for other modules and trigger unnecessary hot updates. In development, Rspack now generates runtime code that stays the same across changes to chunk boundaries whenever possible.
+- **Load new dependencies first.** If a change in how code is split introduces new chunk dependencies, the HMR runtime loads them before applying the update. This ensures the updated code can access all the modules it needs.
+- **Keep chunk versions consistent.** If an `import()` call overlaps with a hot update, it can load a chunk from a different build. When the runtime detects a version mismatch, it tries to sync with the latest build and reload the chunk.
 
 ## Other improvements
 
