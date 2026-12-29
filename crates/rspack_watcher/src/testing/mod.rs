@@ -186,6 +186,54 @@ pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -
   .unwrap_or(false)
 }
 
+/// Injects a non-gone `OsEvent::DirError` (e.g. `MaxFilesWatch` / `ENOSPC`) for
+/// `dir` and returns `(exists, is_unreadable, has_os_watch)` after the actor
+/// processes it and any follow-up scan.
+pub fn inject_non_gone_dir_error_and_inspect(
+  watcher: &FsWatcher,
+  dir: &InternedPath,
+) -> Option<(bool, bool, bool)> {
+  let norm = normalize_dir_path(dir);
+  let norm_for_send = norm.clone();
+  inspect_engine(watcher, move |engine| {
+    if let Some(&dir_id) = engine.dir_by_path.get(&norm_for_send) {
+      engine.engine_tx.send(crate::graph::messages::EngineMsg::Os(
+        crate::event_source::OsEvent::DirError {
+          dir_id,
+          gone: false,
+        },
+      ));
+      engine.engine_tx.send(crate::graph::messages::EngineMsg::Os(
+        crate::event_source::OsEvent::RescanDirs(vec![dir_id]),
+      ));
+    }
+  })?;
+  // Allow the queued runtime messages to run before reading engine state.
+  std::thread::sleep(std::time::Duration::from_millis(100));
+  inspect_engine(watcher, move |engine| {
+    let dir_id = *engine.dir_by_path.get(&norm)?;
+    let dw = engine.dirs.get(dir_id)?;
+    Some((
+      dw.exists,
+      engine.unreadable_dirs.contains(&dir_id),
+      dw.os_watch.is_some(),
+    ))
+  })
+  .flatten()
+}
+
+/// Queues a burst of runtime `RescanAll` messages to verify `close()` is not
+/// starved behind background runtime work.
+pub fn flood_runtime_rescans(watcher: &FsWatcher, count: usize) {
+  let _ = inspect_engine(watcher, move |engine| {
+    for _ in 0..count {
+      engine.engine_tx.send(crate::graph::messages::EngineMsg::Os(
+        crate::event_source::OsEvent::RescanAll,
+      ));
+    }
+  });
+}
+
 pub fn verify_dir_node_removed_times_cap() {
   use std::time::{Duration, SystemTime};
   let now = SystemTime::now();

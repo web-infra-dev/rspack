@@ -6,8 +6,6 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use slotmap::SlotMap;
 
-#[cfg(feature = "testing")]
-use super::watch_plan::covering_recursive_watch;
 use super::{
   EventSink, OsEvent, WatchEventSource, WatchPlanError,
   common::{
@@ -15,8 +13,8 @@ use super::{
     format_watcher_init_error, is_notify_dir_gone, is_symlink_dir, os_watch_path,
   },
   watch_plan::{
-    WatchPlanOps, apply_watch_plan, collect_transitioned_dirs, plan_limited_watches,
-    record_invalidated_watches, snapshot_watch_coverage,
+    WatchPlanOps, apply_watch_plan, collect_transitioned_dirs, covering_recursive_watch,
+    plan_limited_watches, record_invalidated_watches, snapshot_watch_coverage,
   },
 };
 use crate::{
@@ -114,8 +112,12 @@ impl WatchEventSource for WindowsEventSource {
   }
 
   fn release(&mut self, id: OsWatchId) {
-    if self.watches.remove(id).is_some() {
-      self.plan_dirty = true;
+    if let Some(entry) = self.watches.remove(id) {
+      let is_covered = self.active_os_watches.contains_key(&entry.watch_path)
+        || covering_recursive_watch(&self.active_os_watches, &entry.watch_path).is_some();
+      if is_covered {
+        self.plan_dirty = true;
+      }
     }
   }
 
@@ -215,9 +217,9 @@ impl WatchEventSource for WindowsEventSource {
         }
       },
     );
-    if retained_fallback {
-      self.plan_dirty = true;
-    }
+    // Do not re-arm `plan_dirty` on fallback: retrying a failed watch on every
+    // subsequent `flush_plan()` without a watch topology change loops endlessly.
+    let _ = retained_fallback;
 
     self.watcher = Some(watcher);
     let reinstalled: InternedPathSet = pending_reinstalls

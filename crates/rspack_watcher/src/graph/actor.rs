@@ -1,4 +1,10 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+  sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  },
+  time::Duration,
+};
 
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
@@ -24,16 +30,20 @@ use crate::{
   },
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_engine_thread(
   options: &FsWatcherOptions,
   ignored: Arc<IgnoredMatcher>,
   mut executor: Executor,
-  engine_tx: WeakEngineTx,
-  mut engine_rx: mpsc::UnboundedReceiver<EngineMsg>,
+  mut control_rx: mpsc::UnboundedReceiver<EngineMsg>,
+  runtime_tx: mpsc::UnboundedSender<EngineMsg>,
+  mut runtime_rx: mpsc::UnboundedReceiver<EngineMsg>,
   resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   closed_tx: watch::Sender<bool>,
+  closing: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
   let follow_symlinks = options.follow_symlinks;
+  let engine_tx = WeakEngineTx::new(&runtime_tx);
   let mut event_source: Box<dyn WatchEventSource> = match options.poll_interval.filter(|&ms| ms > 0)
   {
     Some(interval_ms) => Box::new(PollEventSource::new(
@@ -55,8 +65,10 @@ pub(crate) fn spawn_engine_thread(
       // Avoid allocating a Tokio runtime (which needs extra epoll/eventfd fds)
       // when native watcher creation already failed (e.g. under EMFILE).
       if event_source.fatal_error().is_some() {
+        drop(runtime_tx);
+        drop(runtime_rx);
         let mut close_dones = Vec::new();
-        while let Some(msg) = engine_rx.blocking_recv() {
+        while let Some(msg) = control_rx.blocking_recv() {
           match msg {
             EngineMsg::Watch {
               aggregate_handler,
@@ -71,8 +83,8 @@ pub(crate) fn spawn_engine_thread(
             EngineMsg::Close { done } => {
               event_source.close();
               close_dones.push(done);
-              engine_rx.close();
-              while let Ok(rem) = engine_rx.try_recv() {
+              control_rx.close();
+              while let Ok(rem) = control_rx.try_recv() {
                 reject_or_collect_close(rem, &mut close_dones);
               }
               break;
@@ -82,6 +94,7 @@ pub(crate) fn spawn_engine_thread(
             _ => {}
           }
         }
+        event_source.close();
         drop(executor);
         drop(ignored);
         let _ = closed_tx.send(true);
@@ -98,6 +111,7 @@ pub(crate) fn spawn_engine_thread(
         .expect("create watcher runtime");
 
       let close_dones = runtime.block_on(async move {
+        let _runtime_tx = runtime_tx;
         let mut engine = WatcherEngine::new(
           ignored,
           follow_symlinks,
@@ -107,21 +121,37 @@ pub(crate) fn spawn_engine_thread(
         );
         let mut close_dones = Vec::new();
         let mut pending_handlers: Option<PendingWatchHandlers> = None;
-        while let Some(msg) = engine_rx.recv().await {
+        loop {
+          // Prioritize API/control messages (especially `Close`) over
+          // background OS/scan/stat completions so shutdown cannot starve
+          // behind a backlog of runtime events.
+          let msg = tokio::select! {
+            biased;
+            ctrl = control_rx.recv() => match ctrl {
+              Some(msg) => msg,
+              None => break,
+            },
+            rt = runtime_rx.recv() => match rt {
+              Some(msg) => msg,
+              None => break,
+            },
+          };
           dispatch_message(
             msg,
             &mut engine,
             &mut executor,
             &mut pending_handlers,
             &mut close_dones,
+            &closing,
           )
           .await;
           if engine.closed {
-            engine_rx.close();
+            control_rx.close();
+            runtime_rx.close();
             for queued in engine.pending_control_ops.drain(..) {
               reject_or_collect_close(queued, &mut close_dones);
             }
-            while let Ok(rem) = engine_rx.try_recv() {
+            while let Ok(rem) = control_rx.try_recv() {
               reject_or_collect_close(rem, &mut close_dones);
             }
             break;
@@ -130,6 +160,7 @@ pub(crate) fn spawn_engine_thread(
         if !engine.closed {
           close_engine(&mut engine, &mut executor).await;
         }
+        drop(_runtime_tx);
         close_dones
       });
 
@@ -174,22 +205,47 @@ async fn dispatch_message(
   executor: &mut Executor,
   pending_handlers: &mut Option<PendingWatchHandlers>,
   close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
+  closing: &AtomicBool,
 ) {
+  let is_closing = closing.load(Ordering::Acquire);
   match msg {
     msg @ EngineMsg::Close { .. } => {
       engine.active_watch_batch = None;
       pending_handlers.take();
-      handle_control_op(msg, engine, executor, pending_handlers, close_dones).await;
+      handle_control_op(
+        msg,
+        engine,
+        executor,
+        pending_handlers,
+        close_dones,
+        closing,
+      )
+      .await;
+    }
+    EngineMsg::Watch { done, .. } if is_closing && !engine.closed => {
+      // A close/drop was already initiated behind this watch; avoid installing
+      // OS watches or starting scans that are about to be torn down.
+      let _ = done.send(());
     }
     msg @ EngineMsg::Watch { .. } => {
       if engine.active_watch_batch.is_some() {
         engine.pending_control_ops.push_back(msg);
       } else {
-        handle_control_op(msg, engine, executor, pending_handlers, close_dones).await;
+        handle_control_op(
+          msg,
+          engine,
+          executor,
+          pending_handlers,
+          close_dones,
+          closing,
+        )
+        .await;
       }
     }
     EngineMsg::WatchItemReady { batch_id, item } => {
-      engine.on_watch_item_ready(batch_id, item);
+      if !is_closing {
+        engine.on_watch_item_ready(batch_id, item);
+      }
     }
     EngineMsg::WatchBatchDone {
       batch_id,
@@ -198,6 +254,10 @@ async fn dispatch_message(
       ignored_demote_paths,
       done,
     } => {
+      if is_closing {
+        let _ = done.send(());
+        return;
+      }
       let events =
         engine.on_watch_batch_done(batch_id, rebinds, hop_updates, ignored_demote_paths, done);
       if let Some((pending_id, aggregate_handler, event_handler)) = pending_handlers.take() {
@@ -213,13 +273,30 @@ async fn dispatch_message(
         engine.flush_waiting_watch_dones();
       }
       while !engine.closed
+        && !closing.load(Ordering::Acquire)
         && engine.active_watch_batch.is_none()
         && let Some(queued) = engine.pending_control_ops.pop_front()
       {
-        handle_control_op(queued, engine, executor, pending_handlers, close_dones).await;
+        handle_control_op(
+          queued,
+          engine,
+          executor,
+          pending_handlers,
+          close_dones,
+          closing,
+        )
+        .await;
       }
     }
     other => {
+      if is_closing
+        && !matches!(
+          other,
+          EngineMsg::CollectTimeInfo { .. } | EngineMsg::IndexSizes { .. }
+        )
+      {
+        return;
+      }
       let on_error = &mut |err| executor.report_error(err);
       handle_runtime_msg(other, engine, on_error);
     }
@@ -334,6 +411,7 @@ async fn handle_control_op(
   executor: &mut Executor,
   pending_handlers: &mut Option<PendingWatchHandlers>,
   close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
+  closing: &AtomicBool,
 ) {
   match msg {
     EngineMsg::Watch {
@@ -360,7 +438,19 @@ async fn handle_control_op(
         return;
       }
       executor.detach_handlers().await;
+      if closing.load(Ordering::Acquire) {
+        let _ = done.send(());
+        return;
+      }
       let events = engine.start_watch_batch(files, directories, missing, start_time, done);
+      if closing.load(Ordering::Acquire) {
+        engine.active_watch_batch = None;
+        engine.deferred_batch_scans = None;
+        for wait_done in engine.waiting_watch_dones.drain(..) {
+          let _ = wait_done.send(());
+        }
+        return;
+      }
       if let Some(batch) = &engine.active_watch_batch {
         *pending_handlers = Some((batch.batch_id, aggregate_handler, event_handler));
       } else {
@@ -504,7 +594,22 @@ fn handle_os_event(
         engine.dispatch_queue.extend(events);
         engine.apply_effects(effects);
       } else {
-        engine.enter_absent_state(dir_id, false);
+        let is_unreadable = engine.dirs.get(dir_id).is_some_and(|dw| {
+          let os_path = crate::paths::os_dir_path(&dw.path);
+          !crate::time::probe_directory(os_path.as_ref()).0
+            || std::fs::read_dir(os_path.as_ref()).is_err()
+        });
+        if is_unreadable {
+          engine.enter_absent_state(dir_id, false);
+        } else if let Some(dw) = engine.dirs.get_mut(dir_id)
+          && let Some(os_id) = dw.os_watch.take()
+        {
+          // The directory still exists and is readable on disk, so the failure
+          // came from the OS watch backend (e.g. MaxFilesWatch / ENOSPC).
+          // Avoid entering absent/unreadable recovery, which would immediately
+          // re-acquire the watch on the next scan and loop indefinitely.
+          engine.event_source.release(os_id);
+        }
       }
       flush_and_dispatch(engine, on_error);
     }

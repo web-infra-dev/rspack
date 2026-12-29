@@ -607,13 +607,22 @@ impl WatchEventSource for MacosEventSource {
         router.remove(&entry.logical_path, entry.dir_id);
       }
     }
-    let covered_with_remaining = self
-      .active_covering_recursive(&entry.watch_path, false)
-      .is_some_and(|rec_root| {
-        self.watches.values().any(|other| {
-          other.watch_path == rec_root || other.watch_path.as_path().starts_with(rec_root.as_path())
-        })
-      });
+    let directly_registered = self
+      .watch_state
+      .registered_os_watches
+      .contains_key(&entry.watch_path);
+    let covered_by_recursive = self.active_covering_recursive(&entry.watch_path, false);
+    if !directly_registered && covered_by_recursive.is_none() {
+      // Entry was never installed in the OS stream (e.g. failed with
+      // MaxFilesWatch or released before first flush); dropping it cannot
+      // require modifying active OS watches.
+      return;
+    }
+    let covered_with_remaining = covered_by_recursive.is_some_and(|rec_root| {
+      self.watches.values().any(|other| {
+        other.watch_path == rec_root || other.watch_path.as_path().starts_with(rec_root.as_path())
+      })
+    });
     if !covered_with_remaining {
       self.plan_dirty = true;
     }
@@ -751,9 +760,10 @@ impl WatchEventSource for MacosEventSource {
       },
     );
     let watcher_was_reset = ops.was_reset;
-    if retained_fallback {
-      self.plan_dirty = true;
-    }
+    // Do not re-arm `plan_dirty` on fallback: retrying a failed root or
+    // MaxFilesWatch plan on every subsequent `flush_plan()` without a watch
+    // topology change causes an infinite `reset_watcher()` + `RescanAll` loop.
+    let _ = retained_fallback;
 
     self.watcher = Some(watcher);
     if self.watches.is_empty() {

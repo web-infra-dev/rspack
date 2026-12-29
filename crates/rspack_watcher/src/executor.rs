@@ -58,6 +58,7 @@ pub struct Executor {
   aggregate_running: Arc<AtomicBool>,
   aggregate_time: Arc<AggregateTime>,
   start_waiting: bool,
+  forward_handle: Option<tokio::task::JoinHandle<()>>,
   execute_handle: Option<tokio::task::JoinHandle<()>>,
   execute_aggregate_handle: Option<tokio::task::JoinHandle<()>>,
 }
@@ -110,6 +111,7 @@ impl Executor {
       exec_aggregate_rx: Arc::new(Mutex::new(exec_aggregate_rx)),
       exec_rx: Arc::new(Mutex::new(exec_rx)),
       exec_tx,
+      forward_handle: None,
       execute_aggregate_handle: None,
       execute_handle: None,
       aggregate_timeout: aggregate_timeout.unwrap_or(DEFAULT_AGGREGATE_TIMEOUT),
@@ -151,8 +153,14 @@ impl Executor {
     }
   }
 
-  /// Abort all executor and close the receiver.
+  /// Abort all executor tasks.
   pub async fn close(&mut self) {
+    if let Some(forward_handle) = std::mem::take(&mut self.forward_handle) {
+      forward_handle.abort();
+      if let Err(err) = forward_handle.await {
+        debug_assert!(err.is_cancelled());
+      }
+    }
     self.detach_handlers().await;
   }
 
@@ -225,7 +233,7 @@ impl Executor {
         let _ = exec_tx.send(ExecEvent::Close);
       };
 
-      crate::spawn_boxed(Box::pin(future));
+      self.forward_handle = Some(crate::spawn_boxed(Box::pin(future)));
       self.start_waiting = true;
     }
 
@@ -338,48 +346,51 @@ fn create_execute_aggregate_task(
         }
       };
 
-      if let ExecAggregateEvent::Execute = aggregate_rx {
-        running.store(true, Ordering::Relaxed);
-        let timeout = Duration::from_millis(aggregate_timeout);
-        // Keep the initial wait for a resume flush, and extend it only for
-        // events received while unpaused.
-        let mut deadline = Instant::now() + timeout;
-        let files = loop {
-          tokio::time::sleep_until(deadline).await;
+      match aggregate_rx {
+        ExecAggregateEvent::Close => return,
+        ExecAggregateEvent::Execute => {
+          running.store(true, Ordering::Relaxed);
+          let timeout = Duration::from_millis(aggregate_timeout);
+          // Keep the initial wait for a resume flush, and extend it only for
+          // events received while unpaused.
+          let mut deadline = Instant::now() + timeout;
+          let files = loop {
+            tokio::time::sleep_until(deadline).await;
 
-          // Check the timestamp and take the batch under the same lock used
-          // when recording events, so a new change cannot slip between them.
-          let mut files = files.lock().expect("aggregated sets poisoned");
-          let candidate = aggregate_time.base
-            + Duration::from_nanos(aggregate_time.last_unpaused_event.load(Ordering::Relaxed))
-            + timeout;
-          if candidate > deadline {
-            deadline = candidate;
+            // Check the timestamp and take the batch under the same lock used
+            // when recording events, so a new change cannot slip between them.
+            let mut files = files.lock().expect("aggregated sets poisoned");
+            let candidate = aggregate_time.base
+              + Duration::from_nanos(aggregate_time.last_unpaused_event.load(Ordering::Relaxed))
+              + timeout;
+            if candidate > deadline {
+              deadline = candidate;
+              continue;
+            }
+            #[cfg(feature = "testing")]
+            if !files.is_empty() {
+              aggregate_time
+                .trace
+                .lock()
+                .expect("executor trace poisoned")
+                .push(crate::testing::ExecutorEvent::Aggregated {
+                  at: Instant::now().into_std(),
+                  changed_files: files.changed.clone(),
+                  deleted_files: files.deleted.clone(),
+                });
+            }
+            break std::mem::take(&mut *files);
+          };
+          if files.is_empty() {
+            running.store(false, Ordering::Relaxed);
             continue;
           }
-          #[cfg(feature = "testing")]
-          if !files.is_empty() {
-            aggregate_time
-              .trace
-              .lock()
-              .expect("executor trace poisoned")
-              .push(crate::testing::ExecutorEvent::Aggregated {
-                at: Instant::now().into_std(),
-                changed_files: files.changed.clone(),
-                deleted_files: files.deleted.clone(),
-              });
-          }
-          break std::mem::take(&mut *files);
-        };
-        if files.is_empty() {
-          running.store(false, Ordering::Relaxed);
-          continue;
-        }
 
-        // A path is in one set only: `Trigger` reports each event by the
-        // path's state on disk, and a later event replaces an earlier one.
-        let _ = exec_tx.send(ExecEvent::Aggregate(files));
-        running.store(false, Ordering::Relaxed);
+          // A path is in one set only: `Trigger` reports each event by the
+          // path's state on disk, and a later event replaces an earlier one.
+          let _ = exec_tx.send(ExecEvent::Aggregate(files));
+          running.store(false, Ordering::Relaxed);
+        }
       }
     }
   };
