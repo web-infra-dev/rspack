@@ -2985,7 +2985,26 @@ pub fn ensure_cached_readable_identifier(
 }
 
 pub fn split_readable_identifier(extra_info: &str) -> Vec<Atom> {
-  let extra_info = REGEX.replace_all(extra_info, "");
+  // Leading relative segments always match before any suffix.
+  let path = extra_info
+    .trim_start_matches("../")
+    .trim_start_matches("./");
+  let extra_info = if !path.contains("./")
+    && path
+      .bytes()
+      .all(|b| b.is_ascii_graphic() && !matches!(b, b'?' | b'+'))
+  {
+    Cow::Borrowed(match path.rsplit_once('.') {
+      Some((stem, ext))
+        if (1..=4).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+      {
+        stem.strip_suffix("/index").unwrap_or(stem)
+      }
+      _ => path,
+    })
+  } else {
+    REGEX.replace_all(path, "")
+  };
   let mut splitted_info: Vec<Atom> = extra_info
     .split('/')
     .map(|s| match escape_identifier(s) {
