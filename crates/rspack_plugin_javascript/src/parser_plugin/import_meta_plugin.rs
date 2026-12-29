@@ -41,7 +41,7 @@ use crate::{
     AllowedMemberTypes, ExportedVariableInfo, HookMemberExpression, JavascriptParser,
     MemberExpressionInfo, RootName, context_reg_exp, create_context_dependency,
     create_traceable_error, expr_name, get_non_optional_member_chain_from_expr,
-    member_property_key_to_atom, resolve_call_trailing_comma_range,
+    is_static_computed_member_key, member_property_key_to_atom, resolve_call_trailing_comma_range,
   },
 };
 
@@ -499,10 +499,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
           !Self::preserve_property(import_meta, Some(ast.get_utf8(identifier.name(ast))))
         }
         PropertyKeyValue::StringLiteral(string) if member_expr.computed(ast) => {
-          !Self::preserve_property(
-            import_meta,
-            Some(ast.get_wtf8(string.value(ast)).to_string_lossy().as_ref()),
-          )
+          !Self::preserve_property(import_meta, ast.get_wtf8(string.value(ast)).as_str())
         }
         _ if member_expr.computed(ast) => {
           member_property_key_to_atom(ast, member_expr.property(ast))
@@ -560,15 +557,21 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ImportMetaPlugin {
         let span = member.span(ast);
         return Some(eval::evaluate_to_undefined(span.real_lo(), span.real_hi()));
       }
-      if member.computed(ast)
-        && let Some(property) = member_property_key_to_atom(ast, member.property(ast))
-      {
+      if member.computed(ast) {
+        let key = member.property(ast);
+        let atom = member_property_key_to_atom(ast, key);
+        let property = atom.as_deref();
+        if property.is_none() && !is_static_computed_member_key(ast, key) {
+          return None;
+        }
         // Check for computed properties like import.meta["dirname"] and import.meta[`dirname`]
-        if ImportMetaBuiltinProperty::from_property(property.as_ref())
+        if property
+          .and_then(ImportMetaBuiltinProperty::from_property)
           .is_some_and(|property| property.skip_undefined_evaluation(parser))
-          || import_meta_runtime_api_from_property(property.as_ref())
+          || property
+            .and_then(import_meta_runtime_api_from_property)
             .is_some_and(|api| import_meta.is_known_property_enabled(api.property))
-          || Self::preserve_property(import_meta, Some(property.as_ref()))
+          || Self::preserve_property(import_meta, property)
         {
           return None;
         }

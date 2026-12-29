@@ -74,13 +74,9 @@ pub trait TagInfoData: Clone + Sized + 'static {
   fn downcast_mut(any: &mut dyn anymap::CloneAny) -> &mut Self;
 }
 
-fn atom_from_wtf8(value: &swc_next_allocator::wtf8::Wtf8) -> Atom {
-  Atom::from(value.to_string_lossy().as_ref())
-}
-
 pub(crate) fn member_property_to_atom(ast: &Ast<'_>, expr: Expr) -> Option<Atom> {
   Some(match ast.expr_data(expr) {
-    ExprData::StringLiteral(node) => atom_from_wtf8(ast.get_wtf8(node.value(ast))),
+    ExprData::StringLiteral(node) => Atom::from(ast.get_wtf8(node.value(ast)).as_str()?),
     ExprData::BooleanLiteral(node) => Atom::from(if node.value(ast) { "true" } else { "false" }),
     ExprData::NullLiteral(_) => Atom::from("null"),
     ExprData::NumericLiteral(node) => {
@@ -105,7 +101,7 @@ pub(crate) fn member_property_to_atom(ast: &Ast<'_>, expr: Expr) -> Option<Atom>
       if quasi.is_cooked_undefined(ast) {
         Atom::from(ast.get_utf8(quasi.raw(ast)))
       } else {
-        atom_from_wtf8(ast.get_wtf8(quasi.cooked(ast)))
+        Atom::from(ast.get_wtf8(quasi.cooked(ast)).as_str()?)
       }
     }
     _ => return None,
@@ -127,8 +123,8 @@ fn member_property_key_data_to_atom(ast: &Ast<'_>, key: PropertyKeyData) -> Opti
   }
 }
 
-fn member_property_key_data_can_be_atom(ast: &Ast<'_>, key: PropertyKeyData) -> bool {
-  match key {
+pub(crate) fn is_static_computed_member_key(ast: &Ast<'_>, key: PropertyKey) -> bool {
+  match ast.property_key_data(key) {
     PropertyKeyData::Expr(expr) => match ast.expr_data(expr) {
       ExprData::StringLiteral(_)
       | ExprData::BooleanLiteral(_)
@@ -188,11 +184,12 @@ struct RawMember {
 }
 
 impl RawMember {
-  fn atom(&self, ast: &Ast<'_>) -> Atom {
+  fn try_atom(&self, ast: &Ast<'_>) -> Option<Atom> {
     match ast.property_key_data(self.node.property(ast)) {
-      PropertyKeyData::IdentifierName(identifier) => Atom::from(ast.get_utf8(identifier.name(ast))),
-      property => member_property_key_data_to_atom(ast, property)
-        .expect("validated computed member property should convert to an atom"),
+      PropertyKeyData::IdentifierName(identifier) => {
+        Some(Atom::from(ast.get_utf8(identifier.name(ast))))
+      }
+      property => member_property_key_data_to_atom(ast, property),
     }
   }
 }
@@ -211,11 +208,22 @@ fn materialize_members(
   let mut optionals = OptionalMembers::with_capacity(members.len());
   let mut ranges = MemberRanges::with_capacity(members.len());
   for member in members {
-    atoms.push(member.atom(ast));
+    let Some(atom) = member.try_atom(ast) else {
+      break;
+    };
+    atoms.push(atom);
     optionals.push(member.optional);
     ranges.push(member.node.object(ast).span(ast));
   }
   (atoms, optionals, ranges)
+}
+
+fn try_materialize_members(
+  ast: &Ast<'_>,
+  members: &[RawMember],
+) -> Option<(AtomMembers, OptionalMembers, MemberRanges)> {
+  let (atoms, optionals, ranges) = materialize_members(ast, members);
+  (atoms.len() == members.len()).then_some((atoms, optionals, ranges))
 }
 
 #[derive(Debug)]
@@ -1357,10 +1365,10 @@ impl<'parser> JavascriptParser<'parser> {
         let root_members = root_members
           .iter()
           .rev()
-          .map(|member| member.atom(ast))
-          .collect();
+          .map(|member| member.try_atom(ast))
+          .collect::<Option<AtomMembers>>()?;
         let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, &members);
+          try_materialize_members(ast, &members)?;
         members.reverse();
         members_optionals.reverse();
         member_ranges.reverse();
@@ -1388,7 +1396,7 @@ impl<'parser> JavascriptParser<'parser> {
         } = self.get_name_info_from_root(object)?;
 
         let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, &members);
+          try_materialize_members(ast, &members)?;
         let name = object_and_members_to_name(resolved_root, &members);
         members.reverse();
         members_optionals.reverse();
@@ -1434,10 +1442,13 @@ impl<'parser> JavascriptParser<'parser> {
   pub fn extract_member_expression_chain(&self, expr: Expr) -> ExtractedMemberExpressionChainData {
     let RawExtractedMemberExpressionChainData { object, members } =
       self.extract_member_expression_chain_raw(expr);
-    let (members, members_optionals, member_ranges) = materialize_members(self.ast.ast, &members);
+    let (atoms, members_optionals, member_ranges) = materialize_members(self.ast.ast, &members);
+    let object = members
+      .get(atoms.len())
+      .map_or(object, |member| Expr::MemberExpression(member.node));
     ExtractedMemberExpressionChainData {
       object,
-      members,
+      members: atoms,
       members_optionals,
       member_ranges,
     }
@@ -1456,8 +1467,7 @@ impl<'parser> JavascriptParser<'parser> {
         ExprData::MemberExpression(expr) => {
           let property = expr.property(ast);
           if expr.computed(ast) {
-            let property_data = ast.property_key_data(property);
-            if !member_property_key_data_can_be_atom(ast, property_data) {
+            if !is_static_computed_member_key(ast, property) {
               break;
             }
           } else if property.as_identifier_name(ast).is_none() {

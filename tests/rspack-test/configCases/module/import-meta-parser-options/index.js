@@ -3,6 +3,7 @@ import emptyOptions from "./empty-options";
 const fs = require("fs");
 
 import.meta.UNKNOWN_PROPERTY = "runtime";
+import.meta["\uD800"] = "surrogate";
 const preservedUnknownProperty = import.meta.UNKNOWN_PROPERTY;
 let preservedComputedAccesses = 0;
 const getPreservedProperty = () => {
@@ -24,6 +25,10 @@ it("should treat an empty importMeta object like preserve-unknown", () => {
 
 it("should default to preserve-unknown for output modules", () => {
 	expect(preservedUnknownProperty).toBe("runtime");
+	if (typeof import.meta["\uD800"] === "undefined") {
+		throw new Error("Expected the lone surrogate key to be preserved");
+	}
+	expect(import.meta[`\uD800`]).toBe("surrogate");
 	expect(preservedComputedUrl).toBeTypeOf("string");
 	expect(preservedComputedAccesses).toBe(1);
 });
