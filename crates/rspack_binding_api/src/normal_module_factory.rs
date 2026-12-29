@@ -74,8 +74,7 @@ impl From<&NormalModuleCreateData> for JsCreateData {
 impl JsCreateData {
   pub fn update_nmf_data(self, create_data: &mut NormalModuleCreateData) {
     create_data.context = self.context.map(Into::into);
-    create_data.request = self.request;
-    create_data.user_request = self.user_request;
+    create_data.update_requests(self.request, self.user_request);
     create_data.update_resource_data(self.resource);
   }
 }

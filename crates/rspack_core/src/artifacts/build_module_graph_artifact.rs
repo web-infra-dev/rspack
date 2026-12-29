@@ -1,12 +1,12 @@
-use std::hash::BuildHasherDefault;
+use std::{collections::hash_map::Entry, hash::BuildHasherDefault};
 
-use rspack_collections::{IdentifierHasher, IdentifierSet};
+use rspack_collections::{IdentifierHasher, IdentifierMap, IdentifierSet};
 use rspack_error::Diagnostic;
 use rustc_hash::FxHashSet;
 
 use crate::{
   ArtifactExt, BuildDependency, DependencyId, FactorizationArtifact, FactorizeInfo, ModuleGraph,
-  ModuleIdentifier, SideEffectsStateArtifact,
+  ModuleIdentifier, NormalModule, SideEffectsStateArtifact,
   compilation::build_module_graph::{ModuleToLazyMake, module_build_cache::ModuleBuildCache},
   incremental::IncrementalPasses,
   incremental_info::IncrementalInfo,
@@ -25,6 +25,8 @@ pub struct BuildModuleGraphArtifact {
   ///
   /// Unlike `affected_modules`, modules restored from the build cache are excluded.
   pub(crate) built_modules: IdentifierSet,
+  /// Best alternative name per duplicate NormalModule, consumed at the end of make.
+  user_request_candidates: IdentifierMap<Option<Box<str>>>,
   /// BuildModuleGraph stage affected dependencies.
   ///
   /// Dependency additions are tracked only when mutations are writable.
@@ -64,6 +66,7 @@ impl BuildModuleGraphArtifact {
     Self {
       affected_modules: Default::default(),
       built_modules: Default::default(),
+      user_request_candidates: Default::default(),
       affected_dependencies: Default::default(),
       module_build_cache: None,
       module_graph: Default::default(),
@@ -187,6 +190,7 @@ impl BuildModuleGraphArtifact {
     }
 
     self.affected_modules.mark_as_remove(module_identifier);
+    self.user_request_candidates.remove(module_identifier);
     self.built_modules.remove(module_identifier);
     self.module_to_lazy_make.revoke_module(module_identifier);
     self.module_graph.revoke_module(module_identifier)
@@ -248,6 +252,33 @@ impl BuildModuleGraphArtifact {
     module_diagnostics.chain(dep_diagnostics).collect()
   }
 
+  /// A losing factory can publish its result before the build owner. Reduce
+  /// these requests independently, then compare with the owner once after make.
+  pub(crate) fn record_user_request(&mut self, id: ModuleIdentifier, candidate: Option<Box<str>>) {
+    // None (the resource itself) sorts first, then compare resolved requests.
+    match self.user_request_candidates.entry(id) {
+      Entry::Vacant(entry) => {
+        entry.insert(candidate);
+      }
+      Entry::Occupied(mut entry) if &candidate < entry.get() => {
+        entry.insert(candidate);
+      }
+      _ => {}
+    }
+  }
+
+  pub(crate) fn finalize_user_requests(&mut self, is_rebuild: bool) {
+    for (id, candidate) in std::mem::take(&mut self.user_request_candidates) {
+      // Never rename a module retained from a previous compilation.
+      if (!is_rebuild || self.built_modules.contains(&id))
+        && let Some(module) = self.module_graph.module_by_identifier(&id)
+        && let Some(normal) = module.downcast_ref::<NormalModule>()
+      {
+        normal.finalize_user_request(candidate);
+      }
+    }
+  }
+
   pub fn reset_temporary_data(&mut self) {
     self.affected_modules.reset();
     self.built_modules = Default::default();
@@ -275,6 +306,7 @@ impl ArtifactExt for BuildModuleGraphArtifact {
     if incremental.mutations_readable(Self::PASS) {
       std::mem::swap(new, old);
       new.module_build_cache = None;
+      new.user_request_candidates.clear();
       // Make hooks can read built modules before reset_temporary_data runs.
       new.affected_modules.reset();
       new.built_modules = Default::default();

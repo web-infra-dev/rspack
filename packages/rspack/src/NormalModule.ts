@@ -40,6 +40,7 @@ export class NormalModule extends Module {
   #resource: string | null = null;
   #request: string | null = null;
   #userRequest: string | null = null;
+  #refreshUserRequest = false;
   #rawRequest: string | null = null;
   #resourceResolveData: Readonly<binding.JsResourceData> | undefined | null =
     null;
@@ -76,12 +77,20 @@ export class NormalModule extends Module {
       enumerable: true,
       configurable: true,
       get(this: NormalModule): string {
-        if (this.#userRequest === null) {
-          this.#userRequest = binding.normalModuleGetUserRequest(this);
+        if (this.#userRequest === null || this.#refreshUserRequest) {
+          try {
+            this.#userRequest = binding.normalModuleGetUserRequest(this);
+            // Inline loaders and matchResource may get a different name after make.
+            this.#refreshUserRequest = this.#userRequest.includes('!');
+          } catch (error) {
+            // Preserve a previously read value if the module has been removed.
+            if (this.#userRequest === null) throw error;
+          }
         }
         return this.#userRequest;
       },
       set(this: NormalModule, value: string) {
+        this.#refreshUserRequest = false;
         this.#userRequest = value;
       },
     },

@@ -1,5 +1,5 @@
-import { defineConfig } from '@rspack/cli';
-import type { Compiler } from '@rspack/core';
+import { defineConfig, definePlugin } from '@rspack/cli';
+import type { Compiler, Module } from '@rspack/core';
 import path from 'node:path';
 
 class Plugin {
@@ -74,27 +74,83 @@ class Plugin {
   }
 }
 
+// #17105: both entries resolve to the same module. Make the inline request win
+// the build and read userRequest before the configured loader resolves.
+const inlineFirst = definePlugin((compiler) => {
+  const name = 'InlineFirst';
+  compiler.hooks.compilation.tap(
+    name,
+    (compilation, { normalModuleFactory }) => {
+      let release!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      normalModuleFactory.hooks.afterResolve.tapPromise(
+        name,
+        async ({ request }) => {
+          if (request === './index.js') await ready;
+        },
+      );
+      const built = (module: Module) => {
+        if (module instanceof compiler.rspack.NormalModule) {
+          const earlyRequest = module.userRequest;
+          release();
+          expect(earlyRequest).toContain('passthrough-loader.mjs!');
+        }
+      };
+      compilation.hooks.succeedModule.tap(name, built);
+      compilation.hooks.stillValidModule.tap(name, built);
+      compilation.hooks.finishModules.tap(name, (modules) => {
+        for (const module of modules) {
+          if (!(module instanceof compiler.rspack.NormalModule)) continue;
+          expect(module.userRequest).toBe(module.resource);
+          expect(module.readableIdentifier()).toBe('./index.js');
+          expect(module.libIdent({ context: compiler.context })).toBe(
+            './index.js',
+          );
+        }
+      });
+    },
+  );
+  compiler.hooks.done.tap(name, ({ compilation }) => {
+    const ids = [...compilation.modules].map((m) =>
+      compilation.chunkGraph.getModuleId(m),
+    );
+    expect(ids).toContain('./index.js');
+  });
+});
+
 export default defineConfig(
   (
     [
       ['javascript/auto', undefined],
       ['javascript/esm', undefined],
       ['javascript/auto', 'test-layer'],
-      ['javascript/auto', undefined, false],
+      ['javascript/auto', undefined, 'configured'],
+      ['javascript/auto', undefined, 'mixed'],
     ] as const
-  ).map(([type, layer, inline = true]) => ({
+  ).map(([type, layer, mode = 'inline']) => ({
     devtool: 'source-map',
-    entry: inline ? './passthrough-loader.mjs!./index.js' : './index.js',
+    entry:
+      mode === 'mixed'
+        ? ['!./passthrough-loader.mjs!./index.js', './index.js']
+        : mode === 'inline'
+          ? './passthrough-loader.mjs!./index.js'
+          : './index.js',
+    optimization: mode === 'mixed' ? { moduleIds: 'named' } : undefined,
     module: {
       rules: [
         {
           test: /index\.js$/,
           type,
           layer,
-          use: inline ? [] : ['./passthrough-loader.mjs'],
+          use: mode === 'inline' ? [] : ['./passthrough-loader.mjs'],
         },
       ],
     },
-    plugins: [new Plugin(type, layer, inline)],
+    plugins: [
+      new Plugin(type, layer, mode === 'inline'),
+      mode === 'mixed' && inlineFirst,
+    ],
   })),
 );

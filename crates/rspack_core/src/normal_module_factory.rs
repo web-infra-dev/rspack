@@ -610,6 +610,7 @@ module.exports = "data:,";
       raw_request,
       request,
       user_request,
+      custom_request: false,
       module_type: resolved_module_type,
       layer: resolved_module_layer,
       import_phase: dependency_phase,
@@ -856,6 +857,7 @@ pub struct NormalModuleCreateData {
   pub raw_request: String,
   pub request: String,
   pub user_request: String,
+  pub(crate) custom_request: bool,
   pub module_type: ModuleType,
   pub layer: Option<ModuleLayer>,
   pub import_phase: ImportPhase,
@@ -873,6 +875,15 @@ pub struct NormalModuleCreateData {
 }
 
 impl NormalModuleCreateData {
+  /// Plugin-provided names belong to the factory result that built the module.
+  pub fn update_requests(&mut self, request: String, user_request: String) {
+    if self.request != request || self.user_request != user_request {
+      self.custom_request = true;
+      self.request = request;
+      self.user_request = user_request;
+    }
+  }
+
   pub fn resource_resolve_data(&self) -> &ResourceData {
     &self.resource_resolve_data
   }
@@ -881,6 +892,7 @@ impl NormalModuleCreateData {
     let resource_data = Arc::get_mut(&mut self.resource_resolve_data)
       .expect("shared resource resolve data cannot be mutated after module creation");
     if resource_data.resource() != new_resource {
+      self.custom_request = true;
       let parsed = parse_resource(&new_resource);
       resource_data.update(
         new_resource,

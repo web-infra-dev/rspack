@@ -25,6 +25,9 @@ pub async fn finish_build_module_graph_pass(compilation: &mut Compilation) -> Re
   let exports_info_artifact = compilation.exports_info_artifact.steal();
   let update = finish_build_module_graph(compilation, make_artifact, exports_info_artifact).await;
   compilation.apply_module_graph_update(update)?;
+  compilation
+    .build_module_graph_artifact
+    .finalize_user_requests(compilation.is_rebuild);
   // sync assets to module graph from module_executor
   if let Some(module_executor) = &mut compilation.module_executor {
     let mut module_executor = std::mem::take(module_executor);

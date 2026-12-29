@@ -185,6 +185,9 @@ impl ModuleExecutor {
       !removed_module.contains(&k.origin_module_identifier) || self.executed_entry_deps.contains(v)
     });
     self.clean_entries(compilation).await?;
+    self
+      .make_artifact
+      .finalize_user_requests(compilation.is_rebuild);
 
     let mg = compilation.build_module_graph_artifact.get_module_graph();
     for mut entry in self.state.module_assets.iter_mut() {

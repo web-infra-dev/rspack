@@ -148,7 +148,8 @@ impl FactorizationOutcome {
     // All factory hooks have run. Only the build is scheduled once per ID.
     let id = module.identifier();
     if !registry.try_claim(id) {
-      return (Self::Resolved(ModuleBuild::ClaimedByOther(id)), None);
+      let edge = ModuleBuild::claimed_by_other(id, module);
+      return (Self::Resolved(edge), None);
     }
     let build = BuildTask {
       build_context: data.build_context.clone(),

@@ -1,4 +1,7 @@
-use std::{borrow::Cow, sync::Arc};
+use std::{
+  borrow::Cow,
+  sync::{Arc, OnceLock},
+};
 
 use derive_more::Debug;
 use rspack_collections::{IdentifierMap, SsoHashSet};
@@ -77,6 +80,14 @@ pub struct NormalModuleHooks {
   pub before_loaders: NormalModuleBeforeLoadersHook,
 }
 
+/// Only inline loaders and matchResource normally need a name other than the resource.
+/// Keep the factory value alive for readers that borrowed it before graph completion.
+#[derive(Debug)]
+struct UserRequest {
+  initial: Box<str>,
+  selected: OnceLock<Option<Box<str>>>,
+}
+
 #[derive(Debug)]
 pub struct NormalModule {
   id: ModuleIdentifier,
@@ -87,7 +98,8 @@ pub struct NormalModule {
   request: Option<Box<str>>,
   /// Request intended by user (without loaders from config)
   /// Omitted when identical to the resolved resource.
-  user_request: Option<Box<str>>,
+  user_request: Option<Box<UserRequest>>,
+  pub(crate) custom_request: bool,
   /// Request without resolving
   raw_request: Box<str>,
   /// The resolved module type of a module
@@ -168,8 +180,13 @@ impl NormalModule {
       id,
       context: data.context.unwrap_or_else(|| get_context(&resource_data)),
       request: (data.request != id.as_str()).then(|| data.request.into_boxed_str()),
-      user_request: (data.user_request != resource_data.resource())
-        .then(|| data.user_request.into_boxed_str()),
+      user_request: (data.user_request != resource_data.resource()).then(|| {
+        Box::new(UserRequest {
+          initial: data.user_request.into_boxed_str(),
+          selected: OnceLock::new(),
+        })
+      }),
+      custom_request: data.custom_request,
       raw_request: data.raw_request.into_boxed_str(),
       module_type: data.module_type,
       layer: data.layer,
@@ -217,10 +234,32 @@ impl NormalModule {
   }
 
   pub fn user_request(&self) -> &str {
-    self
-      .user_request
-      .as_deref()
-      .unwrap_or_else(|| self.resource_data.resource())
+    if let Some(request) = &self.user_request {
+      match request.selected.get() {
+        None => return &request.initial,
+        Some(Some(name)) => return name,
+        Some(None) => {}
+      }
+    }
+    self.resource_data.resource()
+  }
+
+  pub(crate) fn can_change_user_request(&self) -> bool {
+    !self.custom_request && self.user_request.is_some()
+  }
+
+  /// Move the candidate out of a factory result that lost the build claim.
+  pub(crate) fn take_user_request(&mut self) -> Option<Box<str>> {
+    self.user_request.take().map(|request| request.initial)
+  }
+
+  pub(crate) fn finalize_user_request(&self, candidate: Option<Box<str>>) {
+    if let Some(request) = &self.user_request
+      && candidate.as_deref() < Some(request.initial.as_ref())
+      && !self.custom_request
+    {
+      let _ = request.selected.set(candidate);
+    }
   }
 
   pub fn raw_request(&self) -> &str {
