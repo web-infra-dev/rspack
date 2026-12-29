@@ -1,0 +1,4 @@
+.local {
+  composes: token from './tokens.js';
+  color: red;
+}

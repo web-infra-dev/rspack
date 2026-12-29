@@ -50,10 +50,9 @@ pub(crate) fn find_css_export_target<'a>(
   compilation: &'a Compilation,
   id: &DependencyId,
 ) -> Option<&'a dyn Module> {
-  compilation
-    .get_module_graph()
-    .get_module_by_dependency_id(id)
-    .map(|module| module.as_ref())
+  let graph = compilation.get_module_graph();
+  let module_id = graph.get_resolved_module(id)?;
+  graph.module_by_identifier(module_id).map(AsRef::as_ref)
 }
 
 fn find_dashed_export(

@@ -1,0 +1,5 @@
+@value token from './tokens.js';
+
+.local {
+  color: token;
+}

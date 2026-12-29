@@ -13,9 +13,8 @@ const uniqueStyleIndex = (styles, needle) => {
 };
 
 it("should inject composed and ICSS-imported styles in cascade order before the importer", () => {
-  expect(first).toBe("first y js-token");
-  expect(second).toBe("second x y first y js-token");
-  expect(globalThis.__styleComposesJsEval).toBe(1);
+  expect(first).toBe("first y");
+  expect(second).toBe("second x y first y");
 
   const styles = getStyles();
   const importedIndex = uniqueStyleIndex(styles, "color: purple");

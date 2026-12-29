@@ -1,0 +1,68 @@
+"use strict";
+(self["rspackChunk"] = self["rspackChunk"] || []).push([["main"], {
+"./index.js"(__unused_rspack_module, __rspack_exports, __rspack_context) {
+__rspack_context.N(__rspack_exports);
+/* import */ var _composes_module_css__rspack_import_0 = __rspack_context.r("./composes.module.css");
+/* import */ var _import_module_css__rspack_import_1 = __rspack_context.r("./import.module.css");
+/* import */ var _value_module_css__rspack_import_2 = __rspack_context.r("./value.module.css");
+
+
+
+
+it('should report errors and skip runtime evaluation for non-CSS ICSS targets', () => {
+  expect({
+    composed: _composes_module_css__rspack_import_0,
+    imported: _import_module_css__rspack_import_1,
+    valued: _value_module_css__rspack_import_2,
+    jsEvaluated: globalThis.__cssNonCssTargetEvaluated,
+  }).toMatchFileSnapshotSync(`${__SNAPSHOT__}/exports.txt`);
+});
+
+
+},
+"./tokens.js"(__unused_rspack_module, __rspack_exports, __rspack_context) {
+__rspack_context.N(__rspack_exports);
+__rspack_context.d(__rspack_exports, {
+  token: () => (token)
+});
+globalThis.__cssNonCssTargetEvaluated = true;
+
+const token = 'js-token';
+
+
+},
+"./composes.module.css"(module, __unused_rspack_exports, __rspack_context) {
+var exports = {
+  "local": "composes.module_local",
+};
+
+__rspack_context.N(module.exports = exports);
+
+
+},
+"./import.module.css"(module, __unused_rspack_exports, __rspack_context) {
+var exports = {
+  "fromJs": "",
+};
+
+__rspack_context.N(module.exports = exports);
+
+
+},
+"./value.module.css"(module, __unused_rspack_exports, __rspack_context) {
+var exports = {
+  "token": "",
+  "local": "value.module_local",
+};
+
+__rspack_context.N(module.exports = exports);
+
+
+},
+
+},function(__rspack_context) {
+var __rspack_exec = function(moduleId) { return __rspack_context.r(__rspack_context.s = moduleId) }
+var __rspack_exports = (__rspack_exec("./index.js"));
+
+}
+]);
