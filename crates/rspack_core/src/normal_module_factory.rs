@@ -299,9 +299,9 @@ impl NormalModuleFactory {
           importer: importer.as_ref(),
           issuer: data.issuer.as_deref(),
           context: if !context_scheme.is_none() {
-            self.options.context.clone()
+            &self.options.context
           } else {
-            data.context.clone()
+            &data.context
           },
           specifier: unresolved_resource,
           dependency_type: &dependency_type,
