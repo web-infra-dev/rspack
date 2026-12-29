@@ -43,7 +43,7 @@ pub fn to_bytes<T, C: CacheableContext>(_value: &T, _ctx: &C) -> Result<Vec<u8>>
 }
 
 pub use context::{CacheableContext, ContextGuard};
-pub use deserialize::{Deserializer, Validator};
+pub use deserialize::{Deserializer, Validator, with_owned_archive};
 pub use error::{Error, Result};
 pub use rkyv;
 pub use serialize::Serializer;

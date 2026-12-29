@@ -7,6 +7,12 @@ use rspack_cacheable::cacheable;
 #[derive(Clone, Eq, PartialEq)]
 pub struct Etag(Arc<str>);
 
+impl ArchivedEtag {
+  pub(super) fn as_str(&self) -> &str {
+    &self.0
+  }
+}
+
 impl Etag {
   pub fn new(value: &str) -> Self {
     Self(Arc::from(value))

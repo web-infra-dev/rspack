@@ -29,6 +29,7 @@ impl CacheableContext for () {
 /// A context wrapper that provides shared context methods
 pub struct ContextGuard<'a> {
   context: &'a dyn CacheableContext,
+  pub(crate) archive: Option<&'a bytes::Bytes>,
 }
 
 impl<'a> Deref for ContextGuard<'a> {
@@ -40,7 +41,10 @@ impl<'a> Deref for ContextGuard<'a> {
 
 impl<'a> ContextGuard<'a> {
   pub fn new(context: &'a dyn CacheableContext) -> Self {
-    Self { context }
+    Self {
+      context,
+      archive: None,
+    }
   }
 
   pub fn add_to_sharing<S: Sharing<Error> + ?Sized>(&self, sharing: &mut S) -> Result<()> {

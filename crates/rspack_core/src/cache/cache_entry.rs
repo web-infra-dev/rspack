@@ -1,10 +1,10 @@
 use rspack_cacheable::{
   cacheable,
-  with::{As, AsPreset},
+  with::{As, AsPreset, AsSharedStr},
 };
 use rspack_sources::{
   BoxSource, Source, SourceExt, SourceMap, SourceMapSource,
-  cacheable::{AsStr, BytesStr, CacheableSourceMap, SourceMapInput},
+  cacheable::{BytesStr, CacheableSourceMap, SourceMapInput},
 };
 
 #[cacheable]
@@ -25,7 +25,7 @@ pub enum CachedMinimizeSource {
 #[cacheable]
 #[derive(Debug)]
 pub struct IndexedMinimizeSource {
-  #[cacheable(with=AsStr)]
+  #[cacheable(with=AsSharedStr)]
   code: BytesStr,
   map: CachedSourceMapDevToolPluginEntry,
   input_hash: u64,
@@ -84,7 +84,7 @@ pub struct CachedExtractedComments {
 #[cacheable]
 #[derive(Debug)]
 pub struct CachedSourceMapDevToolPluginEntry {
-  #[cacheable(with=As<CacheableSourceMap>)]
+  #[cacheable(with=As<CacheableSourceMap<AsSharedStr>>)]
   map: SourceMap,
   content_indices: Vec<u32>,
 }

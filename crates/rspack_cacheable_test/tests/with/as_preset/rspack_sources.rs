@@ -64,3 +64,80 @@ fn source_content_indices_round_trip() {
   );
   assert!(input.restore_contents(&mut restored_map, &[100]).is_none());
 }
+
+#[test]
+fn large_code_and_mappings_share_the_validated_archive() {
+  use rspack_cacheable::{
+    rkyv::{Deserialize, util::AlignedVec},
+    with::{As, AsSharedStr},
+    with_owned_archive,
+  };
+  use rspack_sources::cacheable::{BytesStr, CacheableSourceMap};
+
+  #[cacheable]
+  struct Entry {
+    #[cacheable(with=AsSharedStr)]
+    code: BytesStr,
+    #[cacheable(with=As<CacheableSourceMap<AsSharedStr>>)]
+    map: SourceMap,
+  }
+
+  let original = Entry {
+    code: "é".repeat(4096).into(),
+    map: SourceMap::new(
+      "AAAA;".repeat(1600).into(),
+      vec!["src.js".into()],
+      vec![],
+      vec![],
+    ),
+  };
+  let mut bytes = AlignedVec::<16>::new();
+  bytes.extend_from_slice(&to_bytes(&original, &()).unwrap());
+  let range = bytes.as_ptr_range();
+  let restored: Entry =
+    with_owned_archive::<Entry, _>(bytes, &(), Deserialize::deserialize).unwrap();
+  assert!(range.contains(&restored.code.as_ptr()));
+  assert!(range.contains(&restored.map.mappings().as_ptr()));
+  assert!(!range.contains(&restored.map.sources()[0].as_ptr()));
+  assert_eq!(restored.code, original.code);
+  assert_eq!(restored.map, original.map);
+
+  // A small field must not keep a much larger archive alive on its own.
+  for (len, segments) in [(2048, 1000), (4096, 4000)] {
+    let entry = Entry {
+      code: "x".repeat(len).into(),
+      map: SourceMap::new("AAAA;".repeat(segments).into(), vec![], vec![], vec![]),
+    };
+    let mut bytes = AlignedVec::<16>::new();
+    bytes.extend_from_slice(&to_bytes(&entry, &()).unwrap());
+    let range = bytes.as_ptr_range();
+    let restored: Entry =
+      with_owned_archive::<Entry, _>(bytes, &(), Deserialize::deserialize).unwrap();
+    assert!(!range.contains(&restored.code.as_ptr()));
+    assert!(range.contains(&restored.map.mappings().as_ptr()));
+    assert_eq!(restored.code, entry.code);
+  }
+
+  let mut invalid = to_bytes(&original, &()).unwrap();
+  let offset = invalid
+    .windows(2)
+    .position(|w| w == "é".as_bytes())
+    .unwrap();
+  invalid[offset] = 0xff;
+  assert!(with_owned_archive::<Entry, _>(invalid, &(), |_, _| Ok(())).is_err());
+
+  // The aligned copy must outlive the decoder, too.
+  struct Unaligned(AlignedVec<16>);
+  impl AsRef<[u8]> for Unaligned {
+    fn as_ref(&self) -> &[u8] {
+      &self.0[1..]
+    }
+  }
+  let mut bytes = AlignedVec::<16>::new();
+  bytes.push(0);
+  bytes.extend_from_slice(&to_bytes(&original, &()).unwrap());
+  let restored: Entry =
+    with_owned_archive::<Entry, _>(Unaligned(bytes), &(), Deserialize::deserialize).unwrap();
+  assert_eq!(restored.code, original.code);
+  assert_eq!(restored.map, original.map);
+}

@@ -6,7 +6,7 @@ use rspack_cacheable::{
 };
 use rspack_error::Result;
 
-use super::etag::Etag;
+use super::{db::DatabaseValue, etag::Etag};
 use crate::cache::CacheCodec;
 
 /// Shared immutable cache value.
@@ -75,7 +75,7 @@ where
 
 pub(super) type CacheValueEncoder = fn(&CacheEntry, &CacheCodec) -> Result<Vec<u8>>;
 pub(super) type CacheValueDecoder =
-  fn(&[u8], Option<&Etag>, &CacheCodec) -> Result<Option<ErasedCacheValue>>;
+  fn(DatabaseValue, Option<&Etag>, &CacheCodec) -> Result<Option<ErasedCacheValue>>;
 
 /// Type-erased value used only inside the shared cache layers.
 #[derive(Clone)]
@@ -162,10 +162,15 @@ fn encode_cache_entry<T: CacheValueData>(
 }
 
 fn decode_cache_entry<T: CacheValueData>(
-  bytes: &[u8],
+  bytes: DatabaseValue,
   etag: Option<&Etag>,
   codec: &CacheCodec,
 ) -> Result<Option<ErasedCacheValue>> {
-  let entry = codec.decode::<StoredCacheEntry<T>>(bytes)?;
-  Ok((entry.etag.as_ref() == etag).then(|| ErasedCacheValue::new(entry.value)))
+  codec.decode_entry::<StoredCacheEntry<T>, _>(bytes, |entry, de| {
+    if entry.etag.as_ref().map(|etag| etag.as_str()) != etag.map(Etag::as_str) {
+      return Ok(None);
+    }
+    let value: Arc<T> = entry.value.deserialize(de)?;
+    Ok(Some(ErasedCacheValue::new(value)))
+  })
 }

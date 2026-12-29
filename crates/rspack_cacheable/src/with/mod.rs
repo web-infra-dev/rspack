@@ -20,7 +20,7 @@ pub use as_inner::{AsInner, AsInnerConverter};
 pub use as_interned::{AsInterned, AsInternedConverter};
 pub use as_map::{AsMap, AsMapConverter};
 pub use as_owned::AsOwned;
-pub use as_preset::AsPreset;
+pub use as_preset::{AsPreset, AsSharedStr};
 pub use as_ref_str::{AsRefStr, AsRefStrConverter};
 pub use as_string::{AsString, AsStringConverter};
 pub use as_tuple2::AsTuple2;

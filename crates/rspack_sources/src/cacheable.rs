@@ -22,7 +22,7 @@ use crate::{
 
 /// Source map fields stored without an intermediate JSON representation.
 #[derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
-pub struct CacheableSourceMap {
+pub struct CacheableSourceMap<M = AsStr> {
   version: u8,
   #[rkyv(with = Map<AsStr>)]
   file: Option<BytesStr>,
@@ -32,8 +32,9 @@ pub struct CacheableSourceMap {
   sources_content: Vec<Option<BytesStr>>,
   #[rkyv(with = Map<AsStr>)]
   names: Vec<BytesStr>,
-  #[rkyv(with = AsStr)]
+  #[rkyv(with = M)]
   mappings: BytesStr,
+  marker: std::marker::PhantomData<M>,
   #[rkyv(with = Map<AsStr>)]
   source_root: Option<BytesStr>,
   #[rkyv(with = Map<AsStr>)]
@@ -69,7 +70,7 @@ impl<D: Fallible + ?Sized> DeserializeWith<ArchivedString, BytesStr, D> for AsSt
   }
 }
 
-impl From<&SourceMap> for CacheableSourceMap {
+impl<M> From<&SourceMap> for CacheableSourceMap<M> {
   fn from(map: &SourceMap) -> Self {
     Self {
       version: map.version,
@@ -78,6 +79,7 @@ impl From<&SourceMap> for CacheableSourceMap {
       sources_content: map.sources_content().to_vec(),
       names: map.names().to_vec(),
       mappings: map.mappings.clone(),
+      marker: std::marker::PhantomData,
       source_root: map.source_root.clone(),
       debug_id: map.debug_id.clone(),
       ignore_list: map.ignore_list().map(<[u32]>::to_vec),
@@ -85,8 +87,8 @@ impl From<&SourceMap> for CacheableSourceMap {
   }
 }
 
-impl From<CacheableSourceMap> for SourceMap {
-  fn from(map: CacheableSourceMap) -> Self {
+impl<M> From<CacheableSourceMap<M>> for SourceMap {
+  fn from(map: CacheableSourceMap<M>) -> Self {
     SourceMap {
       version: map.version,
       file: map.file,

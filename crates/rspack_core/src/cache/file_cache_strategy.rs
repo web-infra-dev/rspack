@@ -517,7 +517,7 @@ impl FileCacheHandle {
       }
     };
     let entry = entry?;
-    match decoder(&entry, etag, &self.codec) {
+    match decoder(entry, etag, &self.codec) {
       Ok(decoded) => decoded.inspect(|_| state.record_access(key)),
       Err(e) => {
         self

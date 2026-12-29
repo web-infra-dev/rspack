@@ -5,6 +5,8 @@ use rspack_cacheable::{
 use rspack_error::Result;
 use rspack_paths::{Utf8Path, Utf8PathBuf};
 
+use super::db::DatabaseValue;
+
 /// Internal cacheable context for serialization
 #[derive(Debug, Clone)]
 struct Context {
@@ -52,6 +54,25 @@ impl CacheCodec {
     T: for<'a> Serialize<Serializer<'a>>,
   {
     to_bytes(data, &self.context).map_err(rspack_error::Error::from_error)
+  }
+
+  pub(super) fn decode_entry<T, R>(
+    &self,
+    value: DatabaseValue,
+    restore: impl FnOnce(&T::Archived, &mut Deserializer) -> rspack_cacheable::Result<R>,
+  ) -> Result<R>
+  where
+    T: Archive,
+    T::Archived: for<'a> CheckBytes<Validator<'a>>,
+  {
+    struct EntryBytes(DatabaseValue);
+    impl AsRef<[u8]> for EntryBytes {
+      fn as_ref(&self) -> &[u8] {
+        &self.0
+      }
+    }
+    rspack_cacheable::with_owned_archive::<T, R>(EntryBytes(value), &self.context, restore)
+      .map_err(rspack_error::Error::from_error)
   }
 
   pub fn decode<T>(&self, bytes: &[u8]) -> Result<T>

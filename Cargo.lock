@@ -4154,6 +4154,7 @@ name = "rspack_cacheable"
 version = "0.104.0-rc.0"
 dependencies = [
  "arc-swap",
+ "bytes",
  "camino",
  "dashmap",
  "hashlink",
