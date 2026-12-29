@@ -40,7 +40,7 @@ impl Task<TaskContext> for FactorizeTask {
     let mut create_data = ModuleFactoryCreateData::new(
       self.build_context,
       self.resolve_options,
-      self.original_module_context.as_ref(),
+      self.original_module_context,
       self.dependencies,
       self.issuer,
       self.original_module_identifier,
