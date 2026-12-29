@@ -459,6 +459,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let mut ids = settings.ids;
     ids.extend(non_optional_members.iter().cloned());
     let direct_import = members.is_empty();
+    let is_full_chain = members.len() == non_optional_members.len();
     let range = DependencyRange::from(span);
     let ns_access = settings.namespace_import && !ids.is_empty();
     let mut dep = ESMImportSpecifierDependency::new(
@@ -487,7 +488,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .strict_this_context_on_imports
       .unwrap_or(false)
       && !direct_import
-      && members.len() == non_optional_members.len();
+      && is_full_chain;
+    dep.optional_call = call_expr.optional(ast) && !direct_import && is_full_chain;
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));

@@ -106,6 +106,7 @@ pub struct ESMImportSpecifierDependency {
   pub evaluated_in_operator: bool,
   loc: Option<DependencyLocation>,
   pub namespace_object_as_context: bool,
+  pub optional_call: bool,
   ns_access: bool,
 }
 
@@ -146,6 +147,7 @@ impl ESMImportSpecifierDependency {
       used_by_exports: None,
       evaluated_in_operator: false,
       namespace_object_as_context: false,
+      optional_call: false,
       ns_access,
       extras: (attributes.is_some() || referenced_properties_in_destructuring.is_some()).then(
         || {
@@ -389,10 +391,16 @@ impl Dependency for ESMImportSpecifierDependency {
       return None;
     }
 
+    let ids = self.get_ids(module_graph);
+    let ids = if self.optional_call {
+      &ids[..ids.len().saturating_sub(1)]
+    } else {
+      ids
+    };
     if let Some(diagnostic) = esm_import_dependency_get_linking_error(
       self,
       module,
-      self.get_ids(module_graph),
+      ids,
       module_graph,
       module_graph_cache,
       exports_info_artifact,
