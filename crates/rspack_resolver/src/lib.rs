@@ -823,9 +823,20 @@ impl ResolverInner {
     for extension in extensions {
       path_with_extension_buffer.truncate(base_len);
       path_with_extension_buffer.push_str(extension);
-      let cached_path = self
-        .cache
-        .value_with_parent(Utf8Path::new(&path_with_extension_buffer), path.parent());
+      let candidate = Utf8Path::new(&path_with_extension_buffer);
+      let cached_path = self.cache.value_with_parent(candidate, || {
+        // A separator or a trailing dot component can change the parent.
+        #[cfg(unix)]
+        if extension.contains('/') || base.ends_with('/') || base.ends_with("/.") || base == "." {
+          return None;
+        }
+        let dir = path.parent()?;
+        #[cfg(not(unix))]
+        if !cache::path_eq(candidate.parent()?, dir.path()) {
+          return None;
+        }
+        Some(dir.clone())
+      });
       if let Some(path) = self.load_alias_or_file(&cached_path, ctx).await? {
         return Ok(Some(path));
       }
