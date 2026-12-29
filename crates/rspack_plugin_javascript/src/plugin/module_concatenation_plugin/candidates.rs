@@ -1,0 +1,274 @@
+//! Check the two independent roles of a module before inspecting its importers.
+mod empty_commonjs;
+
+use rspack_collections::{IdentifierMap, SsoHashSet};
+use rspack_core::{
+  ChunkUkey, Compilation, ConcatenationBailout, DependencyId, ExportInfoData, ExportProvided,
+  GetTargetResult, ModuleGraph, ModuleIdentifier, NormalModule, OptimizationBailoutItem,
+  get_target,
+};
+use rustc_hash::FxHashSet as HashSet;
+
+use self::empty_commonjs::{empty_commonjs_modules, empty_star_exports};
+use super::batch::map_batches;
+use crate::parser_and_generator::JavaScriptParserAndGenerator;
+
+/// Dense module indices are shared by the planner and deferred diagnostics.
+pub(super) struct Candidates {
+  pub modules: Vec<ModuleCandidate>,
+  pub index: IdentifierMap<u32>,
+  pub empty_star_exports: HashSet<DependencyId>,
+}
+
+/// A root exposes the group's exports. An inner module gives up its own
+/// factory. A candidate can qualify for either role or both.
+/// Copy the identifier and flags into pre-order slots so the original
+/// sequence stays intact until all indices have been validated.
+#[derive(Clone, Copy)]
+pub(super) struct ModuleCandidate {
+  pub identifier: ModuleIdentifier,
+  pub can_be_root: bool,
+  pub can_be_inner: bool,
+  pub may_have_independent_copies: bool,
+  // Named imports from a module with a known export surface need no further check.
+  pub exports_known: bool,
+}
+
+struct CandidateEligibility {
+  candidate: ModuleCandidate,
+  reason: Option<ConcatenationBailout>,
+  entry: bool,
+  deferred: bool,
+}
+
+impl CandidateEligibility {
+  fn record_eligibility_bailouts(self, graph: &mut ModuleGraph) {
+    let module = self.candidate.identifier;
+    let count =
+      usize::from(self.reason.is_some()) + usize::from(self.entry) + usize::from(self.deferred);
+    if count == 0 {
+      return;
+    }
+    let bailouts = graph.get_optimization_bailout_mut(&module);
+    bailouts.reserve_exact(count);
+    let mut add = |reason| bailouts.push(OptimizationBailoutItem::Concatenation { module, reason });
+    if let Some(reason) = self.reason {
+      add(reason);
+    }
+    if self.entry {
+      add(ConcatenationBailout::Entry);
+    }
+    if self.deferred {
+      add(ConcatenationBailout::Deferred);
+    }
+  }
+}
+
+pub(super) fn select(compilation: &mut Compilation) -> Candidates {
+  let module_graph = compilation.get_module_graph();
+
+  let modules: Vec<_> = module_graph
+    .module_graph_modules()
+    .map(|(&id, _)| (id, module_graph.get_pre_order_index(&id)))
+    .collect();
+  let empty_commonjs = empty_commonjs_modules(compilation, &modules);
+  let empty_star_exports = empty_star_exports(compilation, &empty_commonjs);
+
+  let results = map_batches(modules.len(), 32, |range| {
+    modules[range]
+      .iter()
+      .map(|&(id, pre_order_index)| {
+        let check = check_eligibility(
+          compilation,
+          id,
+          empty_commonjs.contains(&id),
+          &empty_star_exports,
+        );
+        (check, pre_order_index)
+      })
+      .collect()
+  });
+
+  let module_graph = compilation.get_module_graph_mut();
+  let mut candidates = Vec::with_capacity(modules.len());
+  for (check, pre_order_index) in results.into_iter().flatten() {
+    let candidate = check.candidate;
+    check.record_eligibility_bailouts(module_graph);
+    if candidate.can_be_root || candidate.can_be_inner {
+      candidates.push((candidate, pre_order_index));
+    }
+  }
+
+  let modules = order_candidates_by_preorder(candidates);
+  let index = modules
+    .iter()
+    .map(|module| module.identifier)
+    .zip(0..)
+    .collect();
+  Candidates {
+    modules,
+    index,
+    empty_star_exports,
+  }
+}
+
+// Visit importers before their dependencies more often, so more group roots
+// can be resolved without DFS. Pre-order is only a layout hint.
+fn order_candidates_by_preorder(
+  candidates: Vec<(ModuleCandidate, Option<u32>)>,
+) -> Vec<ModuleCandidate> {
+  // Indices span the whole module graph. Bound scratch space by the number
+  // of candidates and keep the original order for sparse or invalid indices.
+  let last = candidates
+    .iter()
+    .filter_map(|(_, index)| *index)
+    .max()
+    .unwrap_or(0) as usize;
+  if last < candidates.len() * 2 {
+    let mut slots = vec![None; last + 1];
+    let valid = candidates.iter().all(|&(candidate, index)| {
+      index.is_some_and(|i| slots[i as usize].replace(candidate).is_none())
+    });
+    if valid {
+      return slots.into_iter().flatten().collect();
+    }
+  }
+  candidates
+    .into_iter()
+    .map(|(candidate, _)| candidate)
+    .collect()
+}
+
+fn check_eligibility(
+  compilation: &Compilation,
+  module_identifier: ModuleIdentifier,
+  empty_commonjs: bool,
+  empty_star_exports: &HashSet<DependencyId>,
+) -> CandidateEligibility {
+  let rejected = ModuleCandidate {
+    identifier: module_identifier,
+    can_be_root: false,
+    can_be_inner: false,
+    may_have_independent_copies: false,
+    exports_known: false,
+  };
+  let reject = |reason| CandidateEligibility {
+    candidate: rejected,
+    reason: Some(reason),
+    entry: false,
+    deferred: false,
+  };
+  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+  let module_graph = compilation.get_module_graph();
+  let module = module_graph
+    .module_by_identifier(&module_identifier)
+    .expect("should have module");
+  // Custom generators retain their own bailout checks; this exception belongs to JS only.
+  let bailout = if empty_commonjs
+    && let Some(generator) = module.downcast_ref::<NormalModule>().and_then(|module| {
+      module
+        .parser_and_generator()
+        .as_any()
+        .downcast_ref::<JavaScriptParserAndGenerator>()
+    }) {
+    generator.concatenation_bailout_reason(module.as_ref(), true)
+  } else {
+    module.get_concatenation_bailout_reason(module_graph, chunk_graph)
+  };
+
+  if let Some(reason) = bailout {
+    return reject(reason);
+  }
+  if ModuleGraph::is_async(&compilation.async_modules_artifact, &module_identifier) {
+    return reject(ConcatenationBailout::Async);
+  }
+  if !module.build_info().strict {
+    return reject(ConcatenationBailout::NotStrict);
+  }
+  let Some(chunks) = chunk_graph
+    .try_get_module_chunks(&module_identifier)
+    .filter(|chunks| !chunks.is_empty())
+  else {
+    return reject(ConcatenationBailout::NoChunks);
+  };
+
+  let exports_info = compilation
+    .exports_info_artifact
+    .get_exports_info_data(&module_identifier);
+  let mut unresolved = Vec::new();
+  let mut dynamic = Vec::new();
+  // A missing star export of a validated empty target is omitted by code generation.
+  for export_info in exports_info.get_relevant_exports(None) {
+    if export_info.is_reexport()
+      && !matches!(
+        get_target(
+          export_info,
+          module_graph,
+          &compilation.exports_info_artifact,
+          &|_| true,
+        ),
+        Some(GetTargetResult::Target(_))
+      )
+      && !is_empty_star_export(export_info, empty_star_exports)
+    {
+      unresolved.push(export_info.id());
+    } else if unresolved.is_empty()
+      && !matches!(export_info.provided(), Some(ExportProvided::Provided))
+      && !is_empty_star_export(export_info, empty_star_exports)
+    {
+      dynamic.push(export_info.id());
+    }
+  }
+  if !unresolved.is_empty() {
+    return reject(ConcatenationBailout::UnresolvedReexports(unresolved));
+  }
+  let entry = chunk_graph.is_entry_module(&module_identifier);
+  let deferred = compilation.options.experiments.defer_import
+    && module_graph.is_deferred(
+      &compilation.imported_by_defer_modules_artifact,
+      &module_identifier,
+    );
+  CandidateEligibility {
+    candidate: ModuleCandidate {
+      identifier: module_identifier,
+      can_be_root: !empty_commonjs && dynamic.is_empty(),
+      can_be_inner: !entry && !deferred,
+      may_have_independent_copies: may_have_independent_copies(compilation, chunks),
+      exports_known: matches!(
+        exports_info.other_exports_info().provided(),
+        Some(ExportProvided::NotProvided)
+      ),
+    },
+    reason: (!dynamic.is_empty()).then_some(ConcatenationBailout::DynamicExports(dynamic)),
+    entry,
+    deferred,
+  }
+}
+
+// A single chunk covering all runtimes ties every copy to the same factory.
+// Only test the first chunk here. The partitioner resolves transitive overlap.
+fn may_have_independent_copies(compilation: &Compilation, chunks: &SsoHashSet<ChunkUkey>) -> bool {
+  if chunks.len() < 2 {
+    return false;
+  }
+  let by_key = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
+  let mut runtimes = chunks.iter().map(|key| by_key.expect_get(key).runtime());
+  let first = runtimes.next().expect("multiple chunks");
+  runtimes.any(|other| !other.is_subset(first))
+}
+
+fn is_empty_star_export(
+  export_info: &ExportInfoData,
+  dependencies: &HashSet<DependencyId>,
+) -> bool {
+  if dependencies.is_empty() {
+    return false;
+  }
+  let targets = export_info.get_max_target();
+  !targets.is_empty()
+    && targets.values().all(|target| {
+      target
+        .dependency
+        .is_some_and(|dependency| dependencies.contains(&dependency))
+    })
+}

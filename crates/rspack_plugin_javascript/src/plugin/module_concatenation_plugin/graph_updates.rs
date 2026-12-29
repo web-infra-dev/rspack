@@ -10,7 +10,7 @@ use rspack_core::{
 use rustc_hash::FxHashSet as HashSet;
 use smallvec::SmallVec;
 
-use super::{ConcatConfiguration, map_batches};
+use super::{ConcatConfiguration, batch::map_batches};
 
 struct PreparedReplacement {
   module: BoxModule,
@@ -32,11 +32,12 @@ pub(super) fn apply_group_replacements(
 ) {
   // Prepare against the original graph in group order. Only the second
   // pass mutates the graph, after all references have been inspected.
-  let prepared = groups
+  let mut prepared: Vec<_> = groups
     .into_par_iter()
     .map(|group| prepare_replacement(compilation, group))
     .collect();
 
+  resolve_local_aliases(&mut prepared);
   register_and_rewire_groups(compilation, prepared);
 }
 
@@ -89,10 +90,7 @@ fn prepare_replacement(
   }
 }
 
-fn register_and_rewire_groups(compilation: &mut Compilation, prepared: Vec<PreparedReplacement>) {
-  let mut copies = Vec::new();
-  let mut moves = Vec::with_capacity(prepared.len());
-  let mut chunks = Vec::with_capacity(prepared.len());
+fn resolve_local_aliases(prepared: &mut [PreparedReplacement]) {
   // A connection has a single global target. Inside a group that absorbed
   // a copy of a public root, both the old and the new ID name that member.
   // Derive this from membership, independent of the import traversal order.
@@ -101,28 +99,37 @@ fn register_and_rewire_groups(compilation: &mut Compilation, prepared: Vec<Prepa
     .filter(|g| g.chunks.replacement_chunks.is_some())
     .map(|g| (g.chunks.root, g.chunks.replacement))
     .collect();
-  for mut group in prepared {
-    if !partial_replacements.is_empty() {
-      let local_module_aliases: IdentifierMap<_> = group
-        .chunks
-        .members
-        .iter()
-        .skip(1)
-        .filter_map(|id| {
-          partial_replacements
-            .get(id)
-            .map(|&replacement| (replacement, *id))
-        })
-        .collect();
-      if !local_module_aliases.is_empty() {
-        group
-          .module
-          .downcast_mut::<ConcatenatedModule>()
-          .expect("prepared concatenated module")
-          .set_local_module_aliases(local_module_aliases);
-      }
+  if partial_replacements.is_empty() {
+    return;
+  }
+  for group in prepared {
+    let local_module_aliases: IdentifierMap<_> = group
+      .chunks
+      .members
+      .iter()
+      .skip(1)
+      .filter_map(|id| {
+        partial_replacements
+          .get(id)
+          .map(|&replacement| (replacement, *id))
+      })
+      .collect();
+    if !local_module_aliases.is_empty() {
+      group
+        .module
+        .downcast_mut::<ConcatenatedModule>()
+        .expect("prepared concatenated module")
+        .set_local_module_aliases(local_module_aliases);
     }
-    let replacement = group.module.identifier();
+  }
+}
+
+fn register_and_rewire_groups(compilation: &mut Compilation, prepared: Vec<PreparedReplacement>) {
+  let mut copies = Vec::new();
+  let mut moves = Vec::with_capacity(prepared.len());
+  let mut chunks = Vec::with_capacity(prepared.len());
+  for group in prepared {
+    let replacement = group.chunks.replacement;
     compilation
       .get_module_graph_mut()
       .add_module_graph_module(ModuleGraphModule::new(replacement));
@@ -149,26 +156,32 @@ fn register_and_rewire_groups(compilation: &mut Compilation, prepared: Vec<Prepa
         update.apply(chunk_graph);
       }
     },
-    || {
-      module_graph.batch_set_connections_original_module(
-        moves
-          .iter()
-          .flat_map(|m| m.outgoing.iter().map(move |&id| (id, m.replacement))),
-      );
-      module_graph.batch_set_connections_module(
-        moves
-          .iter()
-          .flat_map(|m| m.incoming.iter().map(move |&id| (id, m.replacement))),
-      );
-      module_graph.batch_move_connections(
-        moves
-          .iter()
-          .map(|m| (m.root, m.replacement, &m.outgoing, &m.incoming)),
-      );
-      // Copies must point at the final targets, including other replaced roots.
-      module_graph.copy_connections_for_groups(copies);
-    },
+    || rewire_connections(module_graph, moves, copies),
   );
+}
+
+fn rewire_connections(
+  module_graph: &mut ModuleGraph,
+  moves: Vec<RootConnectionUpdate>,
+  copies: Vec<(ModuleIdentifier, Vec<ModuleGraphConnectionId>)>,
+) {
+  module_graph.batch_set_connections_original_module(
+    moves
+      .iter()
+      .flat_map(|m| m.outgoing.iter().map(move |&id| (id, m.replacement))),
+  );
+  module_graph.batch_set_connections_module(
+    moves
+      .iter()
+      .flat_map(|m| m.incoming.iter().map(move |&id| (id, m.replacement))),
+  );
+  module_graph.batch_move_connections(
+    moves
+      .iter()
+      .map(|m| (m.root, m.replacement, &m.outgoing, &m.incoming)),
+  );
+  // Copies must point at the final targets, including other replaced roots.
+  module_graph.copy_connections_for_groups(copies);
 }
 
 impl ChunkMembershipUpdate {
@@ -246,7 +259,7 @@ fn create_concatenated_module(
     .module_by_identifier(&root_module_identifier)
     .expect("should have module");
 
-  let root_module_ctxt = RootModuleContext {
+  let root_context = RootModuleContext {
     id: root_module_identifier,
     readable_identifier: get_cached_readable_identifier(
       &root_module_identifier,
@@ -275,7 +288,7 @@ fn create_concatenated_module(
     factory_meta: root_module.factory_meta().into(),
   };
   ConcatenatedModule::create_and_build(
-    root_module_ctxt,
+    root_context,
     &config.modules,
     Some(rspack_hash::HashFunction::Xxhash64),
     config.runtime.take(),

@@ -1,23 +1,27 @@
 //! Preserve the pre-concatenation graph facts needed by deferred stats messages.
+mod message;
+
 use std::sync::{
   Arc,
   atomic::{AtomicBool, Ordering},
 };
 
-use itertools::Itertools;
 use rayon::prelude::*;
-use rspack_collections::{IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet};
+use rspack_collections::{IdentifierIndexMap, IdentifierMap};
 use rspack_core::{
   ChunkUkey, Compilation, ConcatenationBailout, DependenciesBlock, ModuleGraph,
   ModuleGraphConnection, ModuleIdentifier, OptimizationBailoutItem, OptimizationBailoutReason,
-  RuntimeSpec, concatenated_module::is_esm_dep_like, get_cached_readable_identifier,
+  RuntimeSpec, concatenated_module::is_esm_dep_like,
 };
 use rspack_util::sort::SortExt;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::{
-  ConcatConfiguration, ModuleCandidate, filter_map_batches, for_each_batch, module_runtime,
+  ConcatConfiguration,
+  batch::{for_each_batch, map_batches},
+  candidates::Candidates,
+  module_runtime,
 };
 
 // Candidate reasons stay on the original module. A dynamic export surface
@@ -79,11 +83,31 @@ struct DeferredRootBailout {
 
 pub(super) fn record_group_bailouts(
   compilation: &mut Compilation,
-  candidates: &[ModuleCandidate],
+  candidates: &Candidates,
   groups: &[ConcatConfiguration],
-  module_indices: &IdentifierMap<u32>,
 ) {
-  let roots = collect_ungrouped_root_imports(compilation, candidates);
+  // A candidate may be private in several independent groups. Record its
+  // participation once, without modifying the selection phase's input.
+  let mut grouped = vec![false; candidates.modules.len()];
+  for group in groups {
+    for id in &group.modules {
+      grouped[candidates.index[id] as usize] = true;
+    }
+  }
+  let roots = map_batches(candidates.modules.len(), 16, |range| {
+    range
+      .filter_map(|index| {
+        let candidate = &candidates.modules[index];
+        if !candidate.can_be_root || grouped[index] {
+          return None;
+        }
+        ungrouped_imports(compilation, candidate.identifier)
+      })
+      .collect()
+  })
+  .into_iter()
+  .flatten()
+  .collect::<Vec<_>>();
   if roots.is_empty() {
     return;
   }
@@ -91,7 +115,7 @@ pub(super) fn record_group_bailouts(
     compilation,
     &roots,
     groups,
-    module_indices,
+    &candidates.index,
   ));
   let mg = compilation.get_module_graph_mut();
   for UngroupedRootImports {
@@ -133,46 +157,40 @@ fn is_active(
   )
 }
 
-fn collect_ungrouped_root_imports(
+fn ungrouped_imports(
   compilation: &Compilation,
-  candidates: &[ModuleCandidate],
-) -> Vec<UngroupedRootImports> {
+  root: ModuleIdentifier,
+) -> Option<UngroupedRootImports> {
   let mg = compilation.get_module_graph();
-  filter_map_batches(candidates, 16, |candidate| {
-    let root = candidate.identifier;
-    if !candidate.can_be_root || candidate.is_grouped {
-      return None;
+  let runtime = module_runtime(compilation, root);
+  let mut targets = SmallVec::<[_; 2]>::new();
+  for dep in mg
+    .module_by_identifier(&root)
+    .expect("root")
+    .get_dependencies()
+  {
+    if !is_esm_dep_like(dep.as_ref()) {
+      continue;
     }
-    let runtime = module_runtime(compilation, root);
-    let mut targets = SmallVec::<[_; 2]>::new();
-    for dep in mg
-      .module_by_identifier(&root)
-      .expect("root")
-      .get_dependencies()
+    let Some(edge) = mg.connection_by_dependency_id(dep.id()) else {
+      continue;
+    };
+    let target = *edge.module_identifier();
+    // Multiple specifier uses often follow the same side-effect import.
+    // Once an edge is active, the target is already present.
+    if target != root
+      && targets.last() != Some(&target)
+      && is_active(compilation, edge, Some(&runtime))
     {
-      if !is_esm_dep_like(dep.as_ref()) {
-        continue;
-      }
-      let Some(edge) = mg.connection_by_dependency_id(dep.id()) else {
-        continue;
-      };
-      let target = *edge.module_identifier();
-      // Multiple specifier uses often follow the same side-effect import.
-      // Once an edge is active, the target is already present.
-      if target != root
-        && targets.last() != Some(&target)
-        && is_active(compilation, edge, Some(&runtime))
-      {
-        targets.push(target);
-      }
+      targets.push(target);
     }
-    targets.sort_introsort();
-    targets.dedup();
-    (!targets.is_empty()).then(|| UngroupedRootImports {
-      root,
-      runtime: runtime.into_owned(),
-      targets,
-    })
+  }
+  targets.sort_introsort();
+  targets.dedup();
+  (!targets.is_empty()).then(|| UngroupedRootImports {
+    root,
+    runtime: runtime.into_owned(),
+    targets,
   })
 }
 
@@ -322,65 +340,15 @@ impl ModuleBailoutInfo {
     // Even inactive origins can explain a different bailout. Record them
     // before filtering connections for direct targets.
     let is_target = origins.is_some();
-    let capture = |edge: &ModuleGraphConnection| -> Option<IncomingReference> {
-      let origin = edge.original_module_identifier;
-      let dep = mg.dependency_by_id(&edge.dependency_id);
-      let unsupported = (!is_esm_dep_like(dep)).then(|| dep.dependency_type().as_str());
-      if !is_target
-        && unsupported.is_none()
-        && origin.and_then(|k| inner_module_bailout(mg, k)).is_none()
-      {
-        return None;
-      }
-      if runtime.is_empty() || origin.is_some_and(|mid| cg.get_number_of_module_chunks(mid) == 0) {
-        return None;
-      }
-      let invariant = edge.conditional
-        && dep
-          .downcast_ref::<crate::dependency::ESMImportSideEffectDependency>()
-          .is_some();
-      let test = |rt: &RuntimeSpec| {
-        if invariant {
-          *side_effect_active.get_or_init(|| is_active(compilation, edge, Some(rt)))
-        } else {
-          is_active(compilation, edge, Some(rt))
-        }
-      };
-      let active_runtimes = if runtime.len() == 1 {
-        if !test(&runtime)
-          || origin.is_some_and(|mid| {
-            !cg
-              .get_module_runtimes_iter(mid, &artifact.chunk_by_ukey)
-              .any(|rt| !rt.is_disjoint(&runtime))
-          })
-        {
-          return None;
-        }
-        None
-      } else {
-        let source = origin.map(|mid| module_runtime(compilation, mid));
-        let valid =
-          |rt: &RuntimeSpec| source.as_ref().is_none_or(|s| !s.is_disjoint(rt)) && test(rt);
-        let mut names = SmallVec::<[_; 4]>::new();
-        for spec in &specs {
-          if valid(spec) {
-            names.push(*spec.iter().next().expect("singleton runtime"));
-          }
-        }
-        if names.is_empty() {
-          return None;
-        }
-        if names.len() == specs.len() {
-          None
-        } else {
-          Some(Box::new(RuntimeSpec::from_iter(names)))
-        }
-      };
-      Some(IncomingReference {
-        origin,
-        unsupported,
-        active_runtimes,
-      })
+    let capture = |edge: &ModuleGraphConnection| {
+      IncomingReference::capture(
+        compilation,
+        edge,
+        is_target,
+        &runtime,
+        &specs,
+        &side_effect_active,
+      )
     };
     // In a single runtime, another supported reference from the same origin
     // cannot change the reason. Keep unsupported edges (their multiplicity is
@@ -445,175 +413,80 @@ impl ModuleBailoutInfo {
 }
 
 impl IncomingReference {
+  fn capture(
+    compilation: &Compilation,
+    edge: &ModuleGraphConnection,
+    is_target: bool,
+    runtime: &RuntimeSpec,
+    specs: &[RuntimeSpec],
+    side_effect_active: &std::sync::OnceLock<bool>,
+  ) -> Option<Self> {
+    let mg = compilation.get_module_graph();
+    let artifact = &compilation.build_chunk_graph_artifact;
+    let cg = &artifact.chunk_graph;
+    let origin = edge.original_module_identifier;
+    let dep = mg.dependency_by_id(&edge.dependency_id);
+    let unsupported = (!is_esm_dep_like(dep)).then(|| dep.dependency_type().as_str());
+    if !is_target
+      && unsupported.is_none()
+      && origin.and_then(|k| inner_module_bailout(mg, k)).is_none()
+    {
+      return None;
+    }
+    if runtime.is_empty() || origin.is_some_and(|mid| cg.get_number_of_module_chunks(mid) == 0) {
+      return None;
+    }
+    let invariant = edge.conditional
+      && dep
+        .downcast_ref::<crate::dependency::ESMImportSideEffectDependency>()
+        .is_some();
+    let test = |rt: &RuntimeSpec| {
+      if invariant {
+        *side_effect_active.get_or_init(|| is_active(compilation, edge, Some(rt)))
+      } else {
+        is_active(compilation, edge, Some(rt))
+      }
+    };
+    let active_runtimes = if runtime.len() == 1 {
+      if !test(runtime)
+        || origin.is_some_and(|mid| {
+          !cg
+            .get_module_runtimes_iter(mid, &artifact.chunk_by_ukey)
+            .any(|rt| !rt.is_disjoint(runtime))
+        })
+      {
+        return None;
+      }
+      None
+    } else {
+      let source = origin.map(|mid| module_runtime(compilation, mid));
+      let valid = |rt: &RuntimeSpec| source.as_ref().is_none_or(|s| !s.is_disjoint(rt)) && test(rt);
+      let mut names = SmallVec::<[_; 4]>::new();
+      for spec in specs {
+        if valid(spec) {
+          names.push(*spec.iter().next().expect("singleton runtime"));
+        }
+      }
+      if names.is_empty() {
+        return None;
+      }
+      if names.len() == specs.len() {
+        None
+      } else {
+        Some(Box::new(RuntimeSpec::from_iter(names)))
+      }
+    };
+    Some(IncomingReference {
+      origin,
+      unsupported,
+      active_runtimes,
+    })
+  }
+
   fn applies_to(&self, runtime: &RuntimeSpec) -> bool {
     self
       .active_runtimes
       .as_ref()
       .is_none_or(|spec| !spec.is_disjoint(runtime))
-  }
-}
-
-impl OptimizationBailoutReason for DeferredRootBailout {
-  fn message(
-    &self,
-    module: ModuleIdentifier,
-    graph: &ModuleGraph,
-    compilation: &Compilation,
-  ) -> String {
-    let prefix = format!("ModuleConcatenation bailout: Cannot concat with {module}");
-    let info = &self.snapshot.facts[&module];
-    if let Some(reason) = inner_module_bailout(graph, module) {
-      return format!("{prefix}: {}", reason.detail(module, compilation));
-    }
-    let root = &self.snapshot.facts[&self.root];
-    let readable = |id| {
-      get_cached_readable_identifier(
-        &id,
-        graph,
-        &compilation.module_static_cache,
-        &compilation.options.context,
-      )
-    };
-    let name = readable(module);
-    let chunk_name = |key: &ChunkUkey| {
-      self.snapshot.chunk_names[key]
-        .as_deref()
-        .unwrap_or("unnamed chunk(s)")
-    };
-    let missing = root
-      .chunks
-      .iter()
-      .filter(|k| !info.chunks.contains(k))
-      .map(chunk_name)
-      .sorted_unstable()
-      .collect::<Vec<_>>();
-    if !missing.is_empty() {
-      let chunks = info
-        .chunks
-        .iter()
-        .map(chunk_name)
-        .sorted_unstable()
-        .join(", ");
-      return format!(
-        "{prefix}: Module {name} is not in the same chunk(s) (expected in chunk(s) {}, module is in chunk(s) {chunks})",
-        missing.join(", ")
-      );
-    }
-
-    // A guarded use cannot make a full import from the same origin
-    // runtime-dependent. Keep unsupported syntax for the explanation below.
-    let mut covered = IdentifierSet::default();
-    if self.runtime.len() > 1 {
-      for edge in &info.incoming {
-        if let Some(origin) = edge.origin
-          && edge
-            .active_runtimes
-            .as_ref()
-            .is_none_or(|set| self.runtime.is_subset(set))
-        {
-          covered.insert(origin);
-        }
-      }
-    }
-    let mut others = IdentifierSet::default();
-    for edge in info.incoming.iter().filter(|e| e.applies_to(&self.runtime)) {
-      let Some(origin) = edge.origin else {
-        return format!("{prefix}: Module {name} is referenced");
-      };
-      if let Some(set) = &edge.active_runtimes
-        && !self.runtime.is_subset(set)
-        && !covered.contains(&origin)
-      {
-        return format!(
-          "{prefix}: Module {name} is runtime-dependent referenced by these modules: {} (expected runtime {}, module is only referenced in {set})",
-          readable(origin),
-          self.runtime
-        );
-      }
-      if origin != self.root && origin != module {
-        others.insert(origin);
-      }
-    }
-    let different = others
-      .iter()
-      .filter(|id| {
-        !root
-          .chunks
-          .iter()
-          .all(|k| self.snapshot.facts[*id].chunks.contains(k))
-      })
-      .map(|&id| readable(id))
-      .sorted()
-      .collect::<Vec<_>>();
-    if !different.is_empty() {
-      return format!(
-        "{prefix}: Module {name} is referenced from different chunks by these modules: {}",
-        different.join(", ")
-      );
-    }
-    self
-      .blocking_importer_reason(module, others, &prefix, readable, compilation)
-      .unwrap_or(prefix)
-  }
-}
-
-impl DeferredRootBailout {
-  fn blocking_importer_reason(
-    &self,
-    module: ModuleIdentifier,
-    others: IdentifierSet,
-    prefix: &str,
-    readable: impl Fn(ModuleIdentifier) -> Arc<str>,
-    compilation: &Compilation,
-  ) -> Option<String> {
-    // Direct importers can themselves be ungrouped targets. Follow their
-    // captured incoming edges as well, visiting a cycle only once.
-    let mut pending = IdentifierIndexSet::default();
-    pending.insert(module);
-    pending.extend(others.into_iter().sorted_unstable());
-    let mut next = 0;
-    while let Some(&id) = pending.get_index(next) {
-      next += 1;
-      let fact = &self.snapshot.facts[&id];
-      let (id, fact) = match fact.group_root {
-        Some(root) => (root, &self.snapshot.facts[&root]),
-        None => (id, fact),
-      };
-      if let Some(reason) = inner_module_bailout(compilation.get_module_graph(), id) {
-        return Some(format!(
-          "{prefix} because of {id}: {}",
-          reason.detail(id, compilation)
-        ));
-      }
-      let mut syntax: IdentifierMap<Vec<&'static str>> = IdentifierMap::default();
-      for edge in &fact.incoming {
-        let Some(origin) = edge.origin else { continue };
-        if origin == id || !edge.applies_to(&self.runtime) {
-          continue;
-        }
-        if let Some(kind) = edge.unsupported {
-          syntax.entry(origin).or_default().push(kind);
-        } else if id != module && origin != self.root && self.snapshot.facts.contains_key(&origin) {
-          pending.insert(origin);
-        }
-      }
-      if !syntax.is_empty() {
-        let list = syntax
-          .keys()
-          .copied()
-          .sorted_unstable()
-          .map(|id| {
-            let deps = syntax.get_mut(&id).expect("importer");
-            deps.sort_introsort();
-            format!("{} (referenced with {})", readable(id), deps.join(","))
-          })
-          .join(", ");
-        return Some(format!(
-          "{prefix}: Module {} is referenced from these modules with unsupported syntax: {list}",
-          readable(id)
-        ));
-      }
-    }
-    None
   }
 }
