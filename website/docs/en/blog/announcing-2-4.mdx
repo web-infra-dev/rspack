@@ -191,7 +191,7 @@ Rspack 2.4 removes the legacy cache backend. Memory and persistent caching now u
 - **[Loader caching](/guide/features/loader#loader-cache).** You can cache the output of an individual loader. For example, client and server builds can share the CSS that `less-loader` produces and avoid compiling the same Less file twice.
 - **A more extensible cache architecture.** Rspack now separates caching from incremental compilation. The cache backend manages storage in memory and on disk across build stages. We plan to cache more build stages, speed up cache reads and writes, and add portable caching so builds can share results across environments.
 
-When upgrading, remove the deprecated `experiments.newCache` option and keep your existing [`cache`](/config/cache) settings. Development mode still defaults to memory caching. Caching stays off by default in production and `none` modes. Set `cache: { type: 'persistent' }` to reuse results across processes.
+When upgrading, remove the deprecated `experiments.newCache` option and keep your existing [`cache`](/config/cache) settings. Rspack enables memory caching by default in development mode. To enable persistent caching, set `cache: { type: 'persistent' }` in your configuration.
 
 ### Native filesystem for default disk output \{#native-fs-emit}
 

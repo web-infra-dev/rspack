@@ -191,7 +191,7 @@ Rspack 2.4 移除了旧版缓存后端。内存缓存和持久化缓存现在都
 - **[Loader 缓存](/zh/guide/features/loader#loader-cache)。** 你可以单独缓存某个 loader 的转换结果。例如，客户端和服务端构建可以复用 `less-loader` 生成的 CSS，避免重复编译同一份 Less 文件。
 - **更易扩展的缓存架构。** 新版将缓存与增量构建解耦，由缓存后端统一管理各构建阶段的内存缓存和磁盘缓存。接下来，我们计划将缓存扩展到更多构建阶段，优化读写性能，并支持跨环境复用构建结果的 portable cache。
 
-升级时，删除已废弃的 `experiments.newCache`，保留现有的 [`cache`](/zh/config/cache) 配置。开发模式仍默认使用内存缓存，生产模式和 `none` 模式仍默认关闭缓存。如需跨进程复用构建结果，请设置 `cache: { type: 'persistent' }`。
+升级时，删除已废弃的 `experiments.newCache`，保留现有的 [`cache`](/zh/config/cache) 配置。开发模式默认开启内存缓存。如需启用持久化缓存，请手动设置 `cache: { type: 'persistent' }`。
 
 ### 默认磁盘输出改用原生文件系统 \{#native-fs-emit}
 
