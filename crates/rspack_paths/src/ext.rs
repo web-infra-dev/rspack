@@ -51,10 +51,7 @@ impl Utf8PathExt for Utf8Path {
     if base.is_absolute()
       && let Some(suffix) = self.as_str().strip_prefix(base.as_str())
       && let Some(suffix) = suffix.strip_prefix('/')
-      && suffix
-        .as_bytes()
-        .split(|&b| b == b'/')
-        .all(|part| !matches!(part, b"" | b"." | b".."))
+      && crate::is_clean_relative_path(suffix)
     {
       return Cow::Borrowed(Utf8Path::new(suffix));
     }
