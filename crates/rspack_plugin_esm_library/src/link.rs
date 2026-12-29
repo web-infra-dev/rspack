@@ -2522,7 +2522,7 @@ var {} = {{}};
             if self.skip_entry_export(name, chunk, entry_chunk_ukey) {
               continue;
             }
-            let plan = binding_resolver.resolve(&module, vec![name.clone()], strict);
+            let plan = binding_resolver.resolve(&module, vec![name.clone()].into(), strict);
             if binding_resolver.module_to_info_map[&plan.info_id].is_external() {
               // Only plan actual ExternalInterop slots. Inline values have no accessor.
               let accessor = match plan.target {
@@ -2559,7 +2559,7 @@ var {} = {{}};
                     let strict = strict_esm(&m);
                     for (target, refs) in scope.refs() {
                       for r in refs.values() {
-                        let p = binding_resolver.resolve(target, r.ids.clone(), strict);
+                        let p = binding_resolver.resolve(target, r.ids.clone().into(), strict);
                         if let Target::InteropNamespace(k) = p.target {
                           uses.insert((p.info_id, std::mem::discriminant(&k)));
                         }
@@ -3344,7 +3344,8 @@ var {} = {{}};
       export_name,
       target,
       ..
-    } = binding_resolver.resolve(info_id, export_name, strict_esm_module);
+    } = binding_resolver.resolve(info_id, export_name.into(), strict_esm_module);
+    let export_name = export_name.into_owned();
     let module_to_info_map = &mut *binding_resolver.module_to_info_map;
 
     let export_ref =
