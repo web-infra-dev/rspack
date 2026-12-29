@@ -2988,6 +2988,8 @@ pub fn split_readable_identifier(mut path: &str) -> Vec<Atom> {
   while let Some(rest) = path.strip_prefix("./").or_else(|| path.strip_prefix("../")) {
     path = rest;
   }
+  // Cow borrows the first nonempty slice and allocates only
+  // when joining multiple nonempty slices.
   let mut extra_info = Cow::Borrowed("");
   let mut start = 0;
   for m in REGEX.find_iter(path) {
