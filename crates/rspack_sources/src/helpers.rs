@@ -1249,10 +1249,11 @@ pub fn stream_chunks_of_combined_source_map<'chunk, 'source>(
               }
             } else if name_index >= 0
               && let Some(original_source_line) = original_source_line
+              // The outer map can refer to a name that does not exist.
+              && let Some(name) = outer_names.get(name_index as usize)
             {
               let name_index = name_index as u32;
               // An outer name can be used when it matches the original code.
-              let name = &outer_names[name_index as usize];
               let original_name = original_source_line.map_or("", |line| {
                 let start = inner_original_column as usize;
                 line.substring(start, start + utf16_len(name))
