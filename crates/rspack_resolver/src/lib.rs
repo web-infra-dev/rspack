@@ -895,7 +895,11 @@ impl ResolverInner {
 
   async fn load_alias_or_file(&self, cached_path: &CachedPath, ctx: &mut Ctx) -> ResolveResult {
     if !self.options.alias_fields.is_empty() {
-      if let Some(package_json) = cached_path.find_package_json(self, ctx).await? {
+      if let Some(package_json) = cached_path
+        .find_package_json(self, ctx)
+        .await?
+        .filter(|pkg| pkg.has_browser_object || self.options.alias_fields != [["browser"]])
+      {
         if let Some(path) = self
           .load_browser_field(cached_path, None, package_json, ctx)
           .await?

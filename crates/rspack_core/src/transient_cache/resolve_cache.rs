@@ -6,10 +6,10 @@ use tokio::sync::OnceCell;
 
 use crate::{
   Context, DependencyCategory, ModuleIdentifier, ResolveArgs, ResolveDependencies,
-  ResolveInnerError, Resolver, resolver::ResolveResultWithHint,
+  ResolveInnerError, ResolveResult, Resolver,
 };
 
-type Entry = Arc<OnceCell<Option<(ResolveResultWithHint, ResolveDependencies)>>>;
+type Entry = Arc<OnceCell<Option<(ResolveResult, ResolveDependencies)>>>;
 type Directories = FxDashMap<(Context, DependencyCategory), Directory>;
 
 #[derive(Debug)]
@@ -79,10 +79,10 @@ impl TransientResolveCache {
     resolver: &Resolver,
     args: &ResolveArgs<'_>,
   ) -> (
-    Result<ResolveResultWithHint, ResolveInnerError>,
+    Result<ResolveResult, ResolveInnerError>,
     ResolveDependencies,
   ) {
-    let resolve = || resolver.resolve_with_context_and_hint(args.context.as_path(), args.specifier);
+    let resolve = || resolver.resolve_with_context_cached(args.context.as_path(), args.specifier);
     let Some(entry) = self.entry(args) else {
       return resolve().await;
     };
@@ -92,9 +92,7 @@ impl TransientResolveCache {
     let shared = entry
       .get_or_init(|| async {
         match resolve().await {
-          (Ok(result @ ResolveResultWithHint::Resource(..)), dependencies) => {
-            Some((result, dependencies))
-          }
+          (Ok(result @ ResolveResult::Resource(..)), dependencies) => Some((result, dependencies)),
           other => {
             own_result = Some(other);
             None
