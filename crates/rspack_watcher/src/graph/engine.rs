@@ -13,7 +13,7 @@ use super::{
   rebind::CachedHopState,
   types::{
     ChangeKind, DirEvent, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub,
-    RealChain, SubConsumer, SubId, SubTarget, Subscription,
+    RealChain, ScopeId, SubConsumer, SubId, SubTarget, Subscription,
   },
 };
 use crate::{
@@ -67,7 +67,7 @@ impl DeferredBatchScans {
 }
 
 /// Single-threaded Actor state owning all `DirNode`s, `Subscription` edges,
-/// `WatchEventSource`, and `ScanScheduler`.
+/// `SymlinkScope`s, `WatchEventSource`, and `ScanScheduler`.
 pub(crate) struct WatcherEngine {
   pub(crate) dirs: SlotMap<DirId, DirNode>,
   pub(crate) dir_by_path: InternedPathMap<DirId>,
@@ -79,6 +79,8 @@ pub(crate) struct WatcherEngine {
   pub(crate) logical_dirs: LogicalPathMap<LogicalSub>,
   pub(crate) logical_missing: LogicalPathMap<LogicalSub>,
   pub(crate) logical_missing_by_norm: InternedPathMap<Vec<LogicalPath>>,
+
+  pub(crate) scopes: SlotMap<ScopeId, super::symlink_scope::SymlinkScope>,
 
   pub(crate) event_source: Box<dyn WatchEventSource>,
   pub(crate) scan_scheduler: ScanScheduler,
@@ -130,6 +132,7 @@ impl WatcherEngine {
       logical_dirs: LogicalPathMap::default(),
       logical_missing: LogicalPathMap::default(),
       logical_missing_by_norm: InternedPathMap::default(),
+      scopes: SlotMap::with_key(),
       event_source,
       scan_scheduler,
       dispatch_queue: VecDeque::new(),
@@ -412,10 +415,12 @@ impl WatcherEngine {
       consumer,
       parent_has_missing_for_self,
       None,
+      None,
       false,
     )
   }
 
+  #[allow(clippy::too_many_arguments)]
   pub(crate) fn watch_dir_with_chain(
     &mut self,
     dir_path: &InternedPath,
@@ -424,6 +429,7 @@ impl WatcherEngine {
     consumer: SubConsumer,
     parent_has_missing_for_self: bool,
     initial_chain: Option<RealChain>,
+    initial_scope: Option<ScopeId>,
   ) -> SubId {
     self.watch_dir_inner(
       dir_path,
@@ -432,6 +438,7 @@ impl WatcherEngine {
       consumer,
       parent_has_missing_for_self,
       initial_chain,
+      initial_scope,
       false,
     )
   }
@@ -445,10 +452,14 @@ impl WatcherEngine {
     consumer: SubConsumer,
     parent_has_missing_for_self: bool,
     initial_chain: Option<RealChain>,
+    initial_scope: Option<ScopeId>,
     suppress_attach_notice: bool,
   ) -> SubId {
     let norm = normalize_dir_path(dir_path);
     let (dir_id, created) = self.get_or_create_dir(&norm, None);
+    if let Some(sid) = initial_scope {
+      self.assign_dir_scope(dir_id, sid);
+    }
 
     let is_external = matches!(consumer, SubConsumer::ExternalDir { .. });
     let sub_id = self.subs.insert(Subscription {
@@ -462,7 +473,7 @@ impl WatcherEngine {
 
     let (is_symlink_dir, exists, has_guard) = {
       let dw = &mut self.dirs[dir_id];
-      if created && dw.real_chain.is_none() {
+      if dw.real_chain.is_none() {
         dw.real_chain = initial_chain;
       }
       dw.refs += 1;
@@ -682,14 +693,30 @@ impl WatcherEngine {
     if let Some(guard) = dw.parent_guard.take() {
       close_stack.push(guard);
     }
-    for (_, state) in dw.directories.drain() {
-      if let ChildDirState::Nested { sub, .. } = state {
+    for (entry_path, state) in dw.directories.drain() {
+      if let ChildDirState::Nested {
+        sub,
+        followed_real_path,
+      } = state
+      {
         close_stack.push(sub);
+        if let (Some(scope_id), Some(real_path)) = (dw.scope, followed_real_path) {
+          self.release_scope_target(scope_id, &real_path, dir_id, &entry_path);
+        }
       }
     }
     for (_, binding) in dw.symlink_file_targets.drain() {
       if let FileLinkTarget::Watched { sub, .. } = binding.target {
         close_stack.push(sub);
+      }
+    }
+    if let Some(scope_id) = dw.scope
+      && let Some(scope) = self.scopes.get_mut(scope_id)
+    {
+      scope.forget_waiting(dir_id, None);
+      scope.refs = scope.refs.saturating_sub(1);
+      if scope.refs == 0 {
+        self.scopes.remove(scope_id);
       }
     }
     for sub_id in dw

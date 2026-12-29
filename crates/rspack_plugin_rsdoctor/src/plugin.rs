@@ -1,6 +1,7 @@
 use std::{
   fmt,
   future::Future,
+  pin::Pin,
   sync::{Arc, LazyLock, Mutex},
 };
 
@@ -86,12 +87,13 @@ where
   T: Send + 'static,
   F: Future<Output = Result<T>> + Send + 'static,
 {
-  let handle = tokio::spawn(async move {
+  let task: Pin<Box<dyn Future<Output = Result<()>> + Send>> = Box::pin(async move {
     fut
       .await
       .map(|_| ())
       .map_err(|e| error!("rsdoctor send {what} failed: {e}"))
   });
+  let handle = tokio::spawn(task);
   PENDING_PATCHES
     .entry(compilation_id)
     .or_default()

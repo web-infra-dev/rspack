@@ -80,6 +80,12 @@ impl<W: Write> Write for CountingWriter<W> {
     Ok(n)
   }
 
+  fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+    self.inner.write_all(bytes)?;
+    self.written += bytes.len();
+    Ok(())
+  }
+
   fn flush(&mut self) -> io::Result<()> {
     self.inner.flush()
   }

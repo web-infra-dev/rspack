@@ -249,7 +249,7 @@ impl JavaScriptCompiler {
           input_source_map,
           single_source_file: Some(&fm),
           minify: opts.minify,
-          comments: Some(&comments),
+          comments: &comments,
           preamble: &opts.format.preamble,
           ascii_only: opts.format.ascii_only,
           inline_script: opts.format.inline_script,

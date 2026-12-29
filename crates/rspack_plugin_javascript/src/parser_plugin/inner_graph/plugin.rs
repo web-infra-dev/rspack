@@ -122,7 +122,9 @@ impl InnerGraphParserPlugin {
       .enumerate()
       .filter_map(|(index, symbol)| symbol.graph.is_some().then_some(index))
       .collect::<smallvec::SmallVec<[_; 8]>>();
-    let mut processed = vec![HashSet::default(); state.symbols.len()];
+    let mut processed = std::iter::repeat_with(HashSet::default)
+      .take(state.symbols.len())
+      .collect::<Vec<_>>();
     // Reuse a drained source set as the next propagation buffer.
     let mut new_set = HashSet::default();
 
@@ -225,9 +227,9 @@ impl InnerGraphParserPlugin {
     }
 
     for (index, symbol) in state.symbols.iter_mut().enumerate() {
-      if symbol.usages.is_empty() {
+      let Some(last_usage) = symbol.usages.pop() else {
         continue;
-      }
+      };
       let mut deferred_pure_checks = checks(index).to_vec();
       let usage = symbol.graph.as_ref();
       let used_by_exports = if let Some(usage) = usage {
@@ -259,6 +261,7 @@ impl InnerGraphParserPlugin {
       for cb in symbol.usages.drain(..) {
         apply(cb, Arc::clone(&used_by_exports));
       }
+      apply(last_usage, used_by_exports);
     }
   }
 

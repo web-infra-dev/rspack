@@ -253,10 +253,10 @@ async fn compilation(
   );
 
   // Register render hook for hashbang and directives handling during chunk generation
-  let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-  let mut hooks = hooks.write().await;
-  hooks.render.tap(render::new(self));
-  drop(hooks);
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks.render.tap(render::new(plugin));
+  })
+  .await;
 
   Ok(())
 }

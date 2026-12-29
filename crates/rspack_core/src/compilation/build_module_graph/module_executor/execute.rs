@@ -426,7 +426,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       compilation.code_generation_results.insert(
         *runtime_id,
         result,
-        std::iter::once(runtime.clone()),
+        std::iter::once(crate::get_runtime_key(&runtime).clone()),
       );
       compilation
         .code_generated_modules
@@ -439,7 +439,7 @@ impl Task<ExecutorTaskContext> for ExecuteTask {
       compilation.code_generation_results.insert(
         runtime_identifier,
         runtime_result,
-        std::iter::once(runtime.clone()),
+        std::iter::once(crate::get_runtime_key(&runtime).clone()),
       );
       compilation
         .code_generated_modules

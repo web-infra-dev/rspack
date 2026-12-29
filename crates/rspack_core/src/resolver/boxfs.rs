@@ -48,6 +48,24 @@ impl ResolverFileSystem for BoxFS {
     }
   }
 
+  async fn symlink_metadata_with_size(
+    &self,
+    path: &Path,
+  ) -> io::Result<(FileMetadata, Option<std::num::NonZeroU32>)> {
+    let meta = self.0.symlink_metadata(path).await.to_io_result()?;
+    let size_hint = if meta.is_file && !meta.is_symlink {
+      u32::try_from(meta.size)
+        .ok()
+        .and_then(std::num::NonZeroU32::new)
+    } else {
+      None
+    };
+    Ok((
+      FileMetadata::new(meta.is_file, meta.is_directory, meta.is_symlink),
+      size_hint,
+    ))
+  }
+
   async fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
     match self.0.canonicalize(path).await {
       Ok(path) => Ok(path),

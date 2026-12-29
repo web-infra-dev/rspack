@@ -1,6 +1,5 @@
 use super::{
   LexDependencies,
-  at_rules::{ImportDataLayer, ImportDataSupports},
   state::{
     AtRuleKind, BalancedItem, BalancedItemKind, PureSelectorState, ScanContext, Scope,
     SelectorIdentKind, SingleLocalClass,
@@ -76,27 +75,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           );
         }
         self.push_empty_replace(Range::new(replacement_start, end));
-      }
-    }
-    if let Scope::InAtImport(ref mut import_data) = self.scope {
-      let not_in_supports = !import_data.in_supports();
-      if matches!(last.kind, BalancedItemKind::Function(FunctionKind::Url)) && not_in_supports {
-        import_data.url_range = Some(Range::new(last.range.start, end));
-      } else if matches!(last.kind, BalancedItemKind::Function(FunctionKind::Layer))
-        && not_in_supports
-      {
-        import_data.layer = ImportDataLayer::EndLayer {
-          value: lexer.slice(last.range.end, end - 1)?,
-          range: Range::new(last.range.start, end),
-        };
-      } else if matches!(
-        last.kind,
-        BalancedItemKind::Function(FunctionKind::Supports)
-      ) {
-        import_data.supports = ImportDataSupports::EndSupports {
-          value: lexer.slice(last.range.end, end - 1)?,
-          range: Range::new(last.range.start, end),
-        }
       }
     }
     Some(())
@@ -189,10 +167,10 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     start: Pos,
     end: Pos,
   ) -> Option<()> {
-    if matches!(self.scope, Scope::InBlock)
-      && (self.selector_square_depth != 0
-        || self.balanced.last_component().is_some()
-        || matches!(
+    if self.selector_square_depth != 0
+      || self.balanced.last_component().is_some()
+      || (matches!(self.scope, Scope::InBlock)
+        && matches!(
           self.scan_context,
           ScanContext::GenericValue | ScanContext::SpecialValue(_)
         ))
@@ -206,6 +184,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     match self.scope {
       Scope::TopLevel => {
         self.allow_import_at_rule = false;
+        self.structural_block_depth += 1;
         self.scope = Scope::InBlock;
         if self.mode_data.is_none()
           || matches!(&self.mode_data, Some(mode_data) if !matches!(mode_data.composes_local_classes.is_single, SingleLocalClass::AtKeyword))
@@ -214,6 +193,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
         }
       }
       Scope::InBlock => {
+        self.structural_block_depth += 1;
         let is_at_rule_block = matches!(
             &self.mode_data,
             Some(mode_data)
@@ -223,7 +203,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           self.block_nesting_level += 1;
         }
       }
-      _ => return Some(()),
     }
     if self.mode_data.is_none() {
       self.set_scan_context(stream, ScanContext::BlockItem);
@@ -301,6 +280,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       mode_data.pure_block_depth -= 1;
       mode_data.pure_selector = PureSelectorState::Global(end);
     }
+    self.structural_block_depth = self.structural_block_depth.saturating_sub(1);
     if matches!(self.scope, Scope::InBlock) {
       self.finish_property_value(stream.lexer_mut(), end)?;
       if self.block_nesting_level > 0 {
@@ -320,6 +300,9 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       } else {
         self.set_scan_context(stream, ScanContext::BlockItem);
       }
+    } else {
+      self.set_scan_context(stream, ScanContext::TopLevel);
+      self.is_next_rule_prelude = true;
     }
     Some(())
   }
@@ -336,6 +319,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       if name.eq_ignore_ascii_case(":import(") {
         self.lex_icss_import(stream);
         self.push_empty_replace(Range::new(start, stream.consumed_pos()));
+        self.restore_scan_context_for_scope(stream);
         return Some(());
       }
       if name.eq_ignore_ascii_case(":global(") || name.eq_ignore_ascii_case(":local(") {
@@ -414,6 +398,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     if matches!(self.scope, Scope::TopLevel) && name.eq_ignore_ascii_case(":export") {
       self.lex_icss_export(stream)?;
       self.push_empty_replace(Range::new(start, stream.consumed_pos()));
+      self.restore_scan_context_for_scope(stream);
       return Some(());
     }
 

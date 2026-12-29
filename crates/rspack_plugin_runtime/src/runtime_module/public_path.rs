@@ -3,7 +3,7 @@ use rspack_core::{
   RuntimeTemplate, impl_runtime_module, runtime_module_template,
 };
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct PublicPathRuntimeModule {
   public_path: Box<Filename>,
@@ -17,10 +17,6 @@ impl PublicPathRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for PublicPathRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,

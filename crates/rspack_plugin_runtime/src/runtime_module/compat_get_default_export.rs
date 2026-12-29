@@ -6,7 +6,7 @@ use rspack_core::{
 static COMPAT_GET_DEFAULT_EXPORT_TEMPLATE: &str =
   include_str!("runtime/compat_get_default_export.ejs");
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct CompatGetDefaultExportRuntimeModule {}
 
@@ -18,10 +18,6 @@ impl CompatGetDefaultExportRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for CompatGetDefaultExportRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,

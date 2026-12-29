@@ -379,10 +379,11 @@ impl ResolverInner {
       debug_assert!(path.starts_with(package_json.directory()));
     }
     Ok(Resolution {
+      size_hint: cached_path.file_size_hint(),
       path,
       query: ctx.query.take(),
       fragment: ctx.fragment.take(),
-      package_json,
+      package_json: package_json.cloned(),
     })
   }
 
@@ -703,7 +704,7 @@ impl ResolverInner {
     // 3. If the SCOPE/package.json "imports" is null or undefined, return.
     // 4. let MATCH = PACKAGE_IMPORTS_RESOLVE(X, pathToFileURL(SCOPE), ["node", "require"]) defined in the ESM resolver.
     if let Some(path) = self
-      .package_imports_resolve(specifier, &package_json, ctx)
+      .package_imports_resolve(specifier, package_json, ctx)
       .await?
     {
       // 5. RESOLVE_ESM_MATCH(MATCH).
@@ -905,9 +906,10 @@ impl ResolverInner {
       if let Some(package_json) = cached_path
         .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
         .await?
+        .filter(|pkg| pkg.has_browser_object || self.options.alias_fields != [["browser"]])
       {
         if let Some(path) = self
-          .load_browser_field(cached_path, None, &package_json, ctx)
+          .load_browser_field(cached_path, None, package_json, ctx)
           .await?
         {
           return Ok(Some(path));
@@ -927,6 +929,10 @@ impl ResolverInner {
       .await?
     {
       return Ok(Some(path));
+    }
+    // The package lookup has already recorded an absent path.
+    if !self.options.alias_fields.is_empty() && cached_path.is_missing() {
+      return Ok(None);
     }
     if cached_path.is_file(self.cache.fs.as_ref(), ctx).await
       && self.check_restrictions(cached_path.path())
@@ -1056,7 +1062,9 @@ impl ResolverInner {
       // `normalize_with` requires a relative operand; subpaths begin with `/`.
       // A package location is a directory unless the map points to a single file.
       ModuleDir::Package(package_path) => (
-        package_path.path().normalize_with([".", subpath].concat()),
+        package_path
+          .path()
+          .normalize_with(Self::dotted_subpath(subpath).as_ref()),
         subpath.is_empty(),
       ),
     };
@@ -1339,10 +1347,14 @@ impl ResolverInner {
     // 4. If "exports" is null or undefined, return.
     // 5. let MATCH = PACKAGE_EXPORTS_RESOLVE(pathToFileURL(DIR/NAME), "." + SUBPATH,
     //    `package.json` "exports", ["node", "require"]) defined in the ESM resolver.
-    // Note: The subpath is not prepended with a dot on purpose
     for exports in package_json.exports_fields(&self.options.exports_fields) {
       if let Some(path) = self
-        .package_exports_resolve(cached_path.path(), &[".", subpath].concat(), exports, ctx)
+        .package_exports_resolve(
+          cached_path.path(),
+          &Self::dotted_subpath(subpath),
+          exports,
+          ctx,
+        )
         .await?
       {
         // 6. RESOLVE_ESM_MATCH(MATCH)
@@ -1378,11 +1390,9 @@ impl ResolverInner {
       // "." + X.slice("name".length), `package.json` "exports", ["node", "require"])
       // defined in the ESM resolver.
       let package_url = package_json.directory();
-      // Note: The subpath is not prepended with a dot on purpose
-      // because `package_exports_resolve` matches subpath without the leading dot.
       for exports in package_json.exports_fields(&self.options.exports_fields) {
         if let Some(cached_path) = self
-          .package_exports_resolve(package_url, &[".", subpath].concat(), exports, ctx)
+          .package_exports_resolve(package_url, &Self::dotted_subpath(subpath), exports, ctx)
           .await?
         {
           // 6. RESOLVE_ESM_MATCH(MATCH)
@@ -1391,7 +1401,7 @@ impl ResolverInner {
       }
     }
     self
-      .load_browser_field(cached_path, Some(specifier), &package_json, ctx)
+      .load_browser_field(cached_path, Some(specifier), package_json, ctx)
       .await
   }
 
@@ -2036,7 +2046,12 @@ impl ResolverInner {
     {
       for exports in package_json.exports_fields(&self.options.exports_fields) {
         if let Some(path) = self
-          .package_exports_resolve(cached_path.path(), &[".", subpath].concat(), exports, ctx)
+          .package_exports_resolve(
+            cached_path.path(),
+            &Self::dotted_subpath(subpath),
+            exports,
+            ctx,
+          )
           .await?
         {
           return Ok(Some(path));
@@ -2054,7 +2069,7 @@ impl ResolverInner {
         }
       }
     }
-    let subpath = [".", subpath].concat();
+    let subpath = Self::dotted_subpath(subpath);
     ctx.with_fully_specified(false);
     self.require(&cached_path, &subpath, ctx).await.map(Some)
   }
@@ -2077,7 +2092,6 @@ impl ResolverInner {
         ));
       }
       // 2. If subpath is equal to ".", then
-      // Note: subpath is not prepended with a dot when passed in.
       if subpath == "." {
         // enhanced-resolve appends query and fragment when resolving exports field
         // https://github.com/webpack/enhanced-resolve/blob/a998c7d218b7a9ec2461fc4fddd1ad5dd7687485/lib/ExportsFieldPlugin.js#L57-L62
@@ -2446,6 +2460,14 @@ impl ResolverInner {
       // 5. Otherwise throw an Invalid Package Target error.
     };
     Box::pin(fut)
+  }
+
+  fn dotted_subpath(subpath: &str) -> Cow<'static, str> {
+    if subpath.is_empty() {
+      Cow::Borrowed(".")
+    } else {
+      Cow::Owned([".", subpath].concat())
+    }
   }
 
   // Returns (module, subpath)

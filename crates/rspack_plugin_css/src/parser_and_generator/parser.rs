@@ -11,7 +11,9 @@ use rspack_core::{
   topological_sort,
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, Severity, TWithDiagnosticArray};
-use rspack_plugin_javascript::{RawMagicComment, try_extract_magic_comment_from_comments};
+use rspack_plugin_javascript::{
+  JS_DEFAULT_KEYWORD, RawMagicComment, try_extract_magic_comment_from_comments,
+};
 use rspack_util::{concat_string, fx_hash::FxIndexMap, sort::SortExt};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
@@ -379,7 +381,7 @@ impl<'context> CssModuleParser<'context> {
       Some(CssExportType::Text | CssExportType::CssStyleSheet)
     ) {
       self.add_dependency(StaticExportsDependency::new(
-        StaticExportsSpec::Array(vec!["default".into()]),
+        StaticExportsSpec::Array(vec![JS_DEFAULT_KEYWORD.clone()]),
         false,
       ));
     }

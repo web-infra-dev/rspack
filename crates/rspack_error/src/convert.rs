@@ -12,7 +12,12 @@ pub trait ToStringResultToRspackResultExt<T, E: ToString> {
 
 impl<T, E: ToString> ToStringResultToRspackResultExt<T, E> for std::result::Result<T, E> {
   fn to_rspack_result(self) -> Result<T> {
-    self.map_err(|e| crate::error!(e.to_string()))
+    #[cold]
+    #[inline(never)]
+    fn convert_error<E: ToString>(e: E) -> Error {
+      crate::error!(e.to_string())
+    }
+    self.map_err(convert_error)
   }
   fn to_rspack_result_with_message(self, formatter: impl FnOnce(E) -> String) -> Result<T> {
     self.map_err(|e| crate::error!(formatter(e)))

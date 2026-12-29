@@ -23,9 +23,9 @@ use crate::{
   DependenciesBlock, DependencyId, DependencyType, Environment, ExportsArgument,
   ExportsInfoArtifact, ExportsType, FakeNamespaceObjectMode, ImportPhase, InitFragment,
   InitFragmentExt, InitFragmentKey, InitFragmentStage, Module, ModuleArgument, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, NormalInitFragment, PathInfo,
-  RuntimeCondition, RuntimeGlobals, RuntimeSpec, UsedName, compile_boolean_matcher_from_lists,
-  contextify, escape_comment, property_access, render_comment,
+  ModuleGraphCacheArtifact, ModuleId, NormalInitFragment, PathInfo, RuntimeCondition,
+  RuntimeGlobals, RuntimeSpec, UsedName, compile_boolean_matcher_from_lists, contextify,
+  escape_comment, property_access, render_comment,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,
@@ -788,26 +788,6 @@ pub fn render_make_deferred_namespace_mode_from_exports_type(exports_type: Expor
   }
 }
 
-pub fn get_exports_type(
-  module_graph: &ModuleGraph,
-  module_graph_cache: &ModuleGraphCacheArtifact,
-  exports_info_artifact: &ExportsInfoArtifact,
-  id: &DependencyId,
-  parent_module: &ModuleIdentifier,
-) -> ExportsType {
-  let strict = module_graph
-    .module_by_identifier(parent_module)
-    .expect("should have mgm")
-    .get_strict_esm_module();
-  get_exports_type_with_strict(
-    module_graph,
-    module_graph_cache,
-    exports_info_artifact,
-    id,
-    strict,
-  )
-}
-
 pub fn get_exports_type_with_strict(
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
@@ -1458,18 +1438,23 @@ impl ModuleCodeTemplate {
     &mut self,
     module: &dyn Module,
     compilation: &Compilation,
-    id: &DependencyId,
+    target_module: Option<&crate::ModuleRef>,
     import_var: &str,
     request: &str,
     phase: ImportPhase,
     update: bool, // whether a new variable should be created or the existing one updated
   ) -> (String, bool) {
     let mg = compilation.get_module_graph();
-    let Some(target_module) = mg.get_module_by_dependency_id(id) else {
+    let Some(target_module) = target_module else {
       return (self.missing_module_statement(request), false);
     };
 
-    let module_id_expr = self.module_id(compilation, id, request, false);
+    let module_id_expr =
+      ChunkGraph::get_module_id(&compilation.module_ids_artifact, target_module.identifier())
+        .map_or_else(
+          || self.missing_module(request),
+          |id| self.module_id_expr(request, id),
+        );
 
     let opt_declaration = if update { "" } else { "var " };
 
@@ -1516,14 +1501,14 @@ impl ModuleCodeTemplate {
     request: &str,
     import_var: &str,
     export_name: &[Atom],
-    id: &DependencyId,
+    target_module: Option<&crate::ModuleRef>,
     is_call: bool,
     call_context: bool,
     asi_safe: Option<bool>,
     phase: ImportPhase,
   ) -> String {
     let mg = compilation.get_module_graph();
-    let Some(target_module) = mg.get_module_by_dependency_id(id) else {
+    let Some(target_module) = target_module else {
       return self.missing_module(request);
     };
 
@@ -1675,14 +1660,17 @@ impl ModuleCodeTemplate {
         }
       };
       let comment = if used_name.as_slice() != export_name {
-        to_normal_comment(&property_access(export_name, 0))
+        export_name
       } else {
-        String::new()
+        &[]
       };
       let suffix = if is_deferred { ".a" } else { "" };
       // Size for dot access. Quoted properties can grow the buffer as needed.
       let property_len = used_name.iter().map(|name| name.len() + 1).sum::<usize>();
-      let capacity = import_var.len() + suffix.len() + comment.len() + property_len;
+      let capacity = import_var.len()
+        + suffix.len()
+        + crate::property_access_comment_len(comment)
+        + property_len;
       let wrap = is_call && !call_context;
       let mut access = if wrap {
         let prefix = match asi_safe {
@@ -1698,7 +1686,7 @@ impl ModuleCodeTemplate {
       };
       access.push_str(import_var);
       access.push_str(suffix);
-      access.push_str(&comment);
+      crate::append_property_access_comment(&mut access, comment);
       crate::append_property_access(&mut access, &used_name);
       if wrap {
         access.push(')');
