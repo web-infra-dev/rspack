@@ -10,7 +10,7 @@ use rspack_core::{
 use rustc_hash::FxHashSet as HashSet;
 use smallvec::SmallVec;
 
-use super::{ConcatConfiguration, batch::map_batches};
+use super::ConcatConfiguration;
 
 struct PreparedReplacement {
   module: BoxModule,
@@ -302,34 +302,26 @@ fn collect_inner_outgoing_connections(
   graph: &ModuleGraph,
   group: &ConcatConfiguration,
 ) -> Vec<ModuleGraphConnectionId> {
-  let collect = |range: std::ops::Range<usize>| {
-    group.modules[range]
+  let outgoing = |&id: &ModuleIdentifier| {
+    graph
+      .module_graph_module_by_identifier(&id)
+      .expect("inner module")
+      .outgoing_connections()
       .iter()
-      .filter(|&&id| id != group.root_module)
-      .flat_map(|id| {
-        graph
-          .module_graph_module_by_identifier(id)
-          .expect("inner module")
-          .outgoing_connections()
-          .iter()
-          .filter_map(move |key| {
-            let edge = graph.connection_by_id(key).expect("outgoing connection");
-            let internal = group.modules.contains(edge.module_identifier())
-              && is_esm_dep_like(graph.dependency_by_id(&edge.dependency_id));
-            (edge.original_module_identifier == Some(*id) && !internal).then_some(*key)
-          })
+      .filter_map(move |key| {
+        let edge = graph.connection_by_id(key).expect("outgoing connection");
+        let internal = group.modules.contains(edge.module_identifier())
+          && is_esm_dep_like(graph.dependency_by_id(&edge.dependency_id));
+        (edge.original_module_identifier == Some(id) && !internal).then_some(*key)
       })
-      .collect()
   };
   // Small groups are already processed in parallel with their siblings.
-  let len = group.modules.len();
-  if len < 128 {
-    return collect(0..len);
+  let inner = &group.modules[1..];
+  if group.modules.len() < 128 {
+    inner.iter().flat_map(outgoing).collect()
+  } else {
+    inner.par_iter().flat_map_iter(outgoing).collect()
   }
-  map_batches(len, 64, collect)
-    .into_iter()
-    .flatten()
-    .collect()
 }
 
 // Redirect the root's external connections. A different group containing

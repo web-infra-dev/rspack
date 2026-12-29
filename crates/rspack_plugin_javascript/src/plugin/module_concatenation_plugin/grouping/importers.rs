@@ -2,6 +2,7 @@
 //! Every active reference must allow concatenation, including repeated uses
 //! from the same origin. A single unconditional use can cover a guarded use.
 
+use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   Compilation, ConnectionState, Dependency, ModuleGraphConnection, ModuleIdentifier, RuntimeSpec,
@@ -11,11 +12,8 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::{
-  super::{batch::for_each_batch, module_runtime},
-  Candidates, ChunkSet, RuntimeScopes, VertexList,
-  ownership::assign_owners,
-  same_chunks,
-  scopes::Partition,
+  super::module_runtime, Candidates, ChunkSet, RuntimeScopes, VertexList, ownership::assign_owners,
+  same_chunks, scopes::Partition,
 };
 
 pub(super) struct ImporterAnalysis<'a> {
@@ -47,13 +45,12 @@ impl ImporterAnalysis<'_> {
     }
     // Identical placements guarantee all eligible importers are in this graph.
     let local_index: FxHashMap<_, _> = partition_candidates.iter().copied().zip(0u32..).collect();
-    let mut rows = vec![VertexList::new(); partition_candidates.len()];
-    for_each_batch(&mut rows, 1, |offset, batch| {
-      let mut seen = IdentifierSet::default();
-      for (&module, row) in partition_candidates[offset..].iter().zip(batch) {
+    let rows: Vec<_> = partition_candidates
+      .par_iter()
+      .map_init(IdentifierSet::default, |seen, &module| {
         let candidate = self.candidates.modules[module as usize];
         if !candidate.can_be_inner {
-          continue;
+          return VertexList::new();
         }
         let artifact = &self.compilation.build_chunk_graph_artifact;
         let chunks = artifact.chunk_graph.get_module_chunks(candidate.identifier);
@@ -61,22 +58,23 @@ impl ImporterAnalysis<'_> {
           .iter()
           .any(|key| artifact.chunk_by_ukey.expect_get(key).runtime().len() != 1)
         {
-          continue;
+          return VertexList::new();
         }
         let mut parents =
-          self.module_importers(candidate.identifier, Placement::Shared(chunks), &mut seen);
+          self.module_importers(candidate.identifier, Placement::Shared(chunks), seen);
         // A parent that cannot host a group may force a new boundary.
         if parents
           .iter()
-          .all(|&parent| self.candidates.modules[parent as usize].can_be_root)
+          .any(|&parent| !self.candidates.modules[parent as usize].can_be_root)
         {
-          for parent in &mut parents {
-            *parent = local_index[parent];
-          }
-          *row = parents;
+          return VertexList::new();
         }
-      }
-    });
+        for parent in &mut parents {
+          *parent = local_index[parent];
+        }
+        parents
+      })
+      .collect();
     let owners = assign_owners(&rows, &|vertex| {
       self.candidates.modules[partition_candidates[vertex as usize] as usize].can_be_root
     });
@@ -95,23 +93,17 @@ impl ImporterAnalysis<'_> {
   pub fn scoped_importers(&self, scopes: &RuntimeScopes) -> Vec<VertexList> {
     let candidates = &self.candidates.modules;
     let mut rows = vec![VertexList::new(); scopes.vertex_count()];
-    for_each_batch(&mut rows[..candidates.len()], 16, |offset, batch| {
-      let mut seen = IdentifierSet::default();
-      // The partition candidates are in module order. Only probe the scope
-      // maps for those indices, advancing once per match within this batch.
-      let partitions = &self.candidates.partition_candidates;
-      let mut next = partitions.partition_point(|&index| index < offset as u32);
-      for (index, row) in batch.iter_mut().enumerate() {
-        let module = (offset + index) as u32;
-        if partitions.get(next) == Some(&module) {
-          next += 1;
-          if scopes.partition(module).is_some() || scopes.shared.root_of.contains_key(&module) {
-            continue;
-          }
-        }
-        let candidate = candidates[module as usize];
-        if !candidate.can_be_inner {
-          continue;
+    rows[..candidates.len()]
+      .par_iter_mut()
+      .enumerate()
+      .for_each_init(IdentifierSet::default, |seen, (index, row)| {
+        let candidate = candidates[index];
+        let module = index as u32;
+        if !candidate.can_be_inner
+          || scopes.partition(module).is_some()
+          || scopes.shared.root_of.contains_key(&module)
+        {
+          return;
         }
         let chunks = self
           .compilation
@@ -121,21 +113,21 @@ impl ImporterAnalysis<'_> {
         *row = self.module_importers(
           candidate.identifier,
           Placement::Scoped(scopes, chunks),
-          &mut seen,
+          seen,
         );
-      }
-    });
+      });
 
-    let mut split = vec![Vec::new(); scopes.partitions.len()];
-    for_each_batch(&mut split, 1, |offset, batch| {
-      let mut seen = IdentifierSet::default();
-      for (partition, result) in scopes.partitions[offset..].iter().zip(batch) {
+    let split: Vec<_> = scopes
+      .partitions
+      .par_iter()
+      .map_init(IdentifierSet::default, |seen, partition| {
         let candidate = candidates[partition.module() as usize];
-        if candidate.can_be_inner {
-          *result = self.partition_importers(candidate.identifier, partition, scopes, &mut seen);
+        if !candidate.can_be_inner {
+          return Vec::new();
         }
-      }
-    });
+        self.partition_importers(candidate.identifier, partition, scopes, seen)
+      })
+      .collect();
     for (partition, result) in scopes.partitions.iter().zip(split) {
       for (scope, importers) in partition.scopes.iter().zip(result) {
         rows[scope.vertex as usize] = importers;

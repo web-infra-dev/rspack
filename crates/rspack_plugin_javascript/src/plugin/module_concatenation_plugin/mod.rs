@@ -2,7 +2,6 @@
 //! Only the replacement phase changes module connections or chunk membership.
 
 mod bailout_reasons;
-mod batch;
 mod candidates;
 mod graph_updates;
 mod grouping;
@@ -59,7 +58,8 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
       compilation.push_diagnostic(diagnostic);
   }
 
-  self.concatenate_modules(compilation);
+  // Enter the Rayon pool once for all parallel passes in this synchronous phase.
+  rayon::scope(|_| self.concatenate_modules(compilation));
 
   Ok(None)
 }

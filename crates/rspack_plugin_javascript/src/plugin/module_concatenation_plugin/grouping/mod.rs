@@ -9,6 +9,7 @@ mod scopes;
 
 use std::borrow::Cow;
 
+use rayon::prelude::*;
 use rspack_collections::SsoHashSet;
 use rspack_core::{
   ChunkUkey, Compilation, ModuleIdentifier, RuntimeCondition, RuntimeSpec, filter_runtime,
@@ -21,9 +22,7 @@ use self::{
   importers::{ImporterAnalysis, SharedGroups},
   scopes::RuntimeScopes,
 };
-use super::{
-  ConcatConfiguration, batch::filter_map_batches, candidates::Candidates, module_runtime,
-};
+use super::{ConcatConfiguration, candidates::Candidates, module_runtime};
 
 type Vertex = u32;
 type VertexList = SmallVec<[Vertex; 2]>;
@@ -67,47 +66,50 @@ fn materialize(
     }
   }
 
-  let work: Vec<_> = members.into_iter().collect();
-  let mut result = filter_map_batches(&work, 1, |&(vertex, ref members)| {
-    let root = scopes.module(vertex);
-    let root_id = candidates.modules[root as usize].identifier;
-    let mut replacement_chunks = None;
-    if let Some(partition) = scopes.partition(root) {
-      // All public copies now have identical membership. Emit only the first.
-      let public = || partition.public_scopes(&owners);
-      if public().next()?.vertex != vertex {
-        return None;
-      }
-      if public().count() != partition.scopes.len() {
-        let mut chunks = ChunkSet::default();
-        for scope in public() {
-          chunks.extend(scope.chunks.iter().copied());
+  let mut result: Vec<_> = members
+    .into_par_iter()
+    .filter_map(|(vertex, members)| {
+      let root = scopes.module(vertex);
+      let root_id = candidates.modules[root as usize].identifier;
+      let mut replacement_chunks = None;
+      if let Some(partition) = scopes.partition(root) {
+        // All public copies now have identical membership. Emit only the first.
+        let public = || partition.public_scopes(&owners);
+        if public().next()?.vertex != vertex {
+          return None;
         }
-        replacement_chunks = Some(Box::new(chunks));
+        if public().count() != partition.scopes.len() {
+          let mut chunks = ChunkSet::default();
+          for scope in public() {
+            chunks.extend(scope.chunks.iter().copied());
+          }
+          replacement_chunks = Some(Box::new(chunks));
+        }
       }
-    }
 
-    let mut inner = SmallVec::<[_; 3]>::with_capacity(members.len());
-    for module in std::iter::once(root).chain(members.iter().map(|&member| scopes.module(member))) {
-      if module != root {
-        inner.push(candidates.modules[module as usize].identifier);
+      let mut inner = SmallVec::<[_; 3]>::with_capacity(members.len());
+      for module in std::iter::once(root).chain(members.iter().map(|&member| scopes.module(member)))
+      {
+        if module != root {
+          inner.push(candidates.modules[module as usize].identifier);
+        }
+        if let Some(shared) = scopes.shared.members.get(&module) {
+          inner.extend(
+            shared
+              .iter()
+              .map(|&index| candidates.modules[index as usize].identifier),
+          );
+        }
       }
-      if let Some(shared) = scopes.shared.members.get(&module) {
-        inner.extend(
-          shared
-            .iter()
-            .map(|&index| candidates.modules[index as usize].identifier),
-        );
-      }
-    }
-    inner.sort_introsort();
+      inner.sort_introsort();
 
-    let active = active_runtime(compilation, root_id, replacement_chunks.as_deref());
-    let mut group = ConcatConfiguration::with_capacity(root_id, active, inner.len() + 1);
-    group.modules.extend(inner);
-    group.replacement_chunks = replacement_chunks;
-    Some(group)
-  });
+      let active = active_runtime(compilation, root_id, replacement_chunks.as_deref());
+      let mut group = ConcatConfiguration::with_capacity(root_id, active, inner.len() + 1);
+      group.modules.extend(inner);
+      group.replacement_chunks = replacement_chunks;
+      Some(group)
+    })
+    .collect();
   result.sort_introsort_by_key(|group| group.root_module);
   result
 }

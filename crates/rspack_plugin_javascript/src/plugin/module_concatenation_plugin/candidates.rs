@@ -3,6 +3,7 @@ mod empty_commonjs;
 
 use std::sync::OnceLock;
 
+use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
   ChunkUkey, Compilation, ConcatenationBailout, DependencyId, ExportInfoData, ExportProvided,
@@ -12,7 +13,6 @@ use rspack_core::{
 use rustc_hash::FxHashSet as HashSet;
 
 use self::empty_commonjs::{empty_commonjs_modules, empty_star_exports};
-use super::batch::map_batches;
 use crate::parser_and_generator::JavaScriptParserAndGenerator;
 
 /// Dense module indices are shared by the planner and deferred diagnostics.
@@ -91,25 +91,22 @@ pub(super) fn select(compilation: &mut Compilation) -> Candidates {
       .contains(id)
   };
 
-  let results = map_batches(modules.len(), 32, |range| {
-    modules[range]
-      .iter()
-      .map(|&(id, pre_order_index)| {
-        let check = check_eligibility(
-          compilation,
-          id,
-          empty_commonjs.contains(&id),
-          &empty_star_exports,
-          &has_runtime_star_reexports,
-        );
-        (check, pre_order_index)
-      })
-      .collect()
-  });
+  let results: Vec<_> = modules
+    .par_iter()
+    .map(|&(id, _)| {
+      check_eligibility(
+        compilation,
+        id,
+        empty_commonjs.contains(&id),
+        &empty_star_exports,
+        &has_runtime_star_reexports,
+      )
+    })
+    .collect();
 
   let module_graph = compilation.get_module_graph_mut();
   let mut selected = Vec::with_capacity(modules.len());
-  for (check, pre_order_index) in results.into_iter().flatten() {
+  for (check, (_, pre_order_index)) in results.into_iter().zip(modules) {
     let module = check.candidate;
     if module.can_be_root || module.can_be_inner {
       selected.push(SelectedCandidate {

@@ -17,12 +17,7 @@ use rspack_util::sort::SortExt;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::{
-  ConcatConfiguration,
-  batch::{for_each_batch, map_batches},
-  candidates::Candidates,
-  module_runtime,
-};
+use super::{ConcatConfiguration, candidates::Candidates, module_runtime};
 
 // Candidate reasons stay on the original module. A dynamic export surface
 // only blocks the root role. An entry or deferred reason can follow it.
@@ -94,20 +89,17 @@ pub(super) fn record_group_bailouts(
       grouped[candidates.index[id] as usize] = true;
     }
   }
-  let roots = map_batches(candidates.modules.len(), 16, |range| {
-    range
-      .filter_map(|index| {
-        let candidate = &candidates.modules[index];
-        if !candidate.can_be_root || grouped[index] {
-          return None;
-        }
-        ungrouped_imports(compilation, candidate.identifier)
-      })
-      .collect()
-  })
-  .into_iter()
-  .flatten()
-  .collect::<Vec<_>>();
+  let roots: Vec<_> = candidates
+    .modules
+    .par_iter()
+    .zip(grouped)
+    .filter_map(|(candidate, grouped)| {
+      if !candidate.can_be_root || grouped {
+        return None;
+      }
+      ungrouped_imports(compilation, candidate.identifier)
+    })
+    .collect();
   if roots.is_empty() {
     return;
   }
@@ -223,11 +215,8 @@ impl BailoutSnapshot {
       seen[module_indices[&root.root] as usize].store(true, Ordering::Relaxed);
     }
 
-    // A few high fan-in targets can dominate the scan.
-    let min_len = (target_count / rayon::current_num_threads()).clamp(1, 4);
     let origins: Vec<_> = facts
       .par_iter_mut()
-      .with_min_len(min_len)
       .fold(Vec::new, |mut origins, (&id, info)| {
         *info = ModuleBailoutInfo::capture(compilation, id, Some(&mut origins));
         origins
@@ -287,7 +276,6 @@ impl BailoutSnapshot {
     // whose incoming edges are already covered by a group root.
     facts[target_count..]
       .par_iter_mut()
-      .with_min_len(32)
       .for_each(|(&id, info)| {
         if info.group_root.is_some() {
           info.chunks.extend(cg.get_module_chunks(id).iter().copied());
@@ -382,18 +370,7 @@ impl ModuleBailoutInfo {
       if let Some(origins) = origins {
         origins.extend(edges.iter().filter_map(|e| e.original_module_identifier));
       }
-      let mut batches: Vec<_> = edges.chunks(128).map(|chunk| (chunk, Vec::new())).collect();
-      for_each_batch(&mut batches, 1, |_, items| {
-        for (chunk, output) in items {
-          *output = collect(chunk);
-        }
-      });
-      info
-        .incoming
-        .reserve(batches.iter().map(|(_, rows)| rows.len()).sum());
-      for (_, rows) in batches {
-        info.incoming.extend(rows);
-      }
+      info.incoming = edges.par_chunks(128).flat_map_iter(collect).collect();
     } else {
       for edge in mg.get_incoming_connections(&id) {
         if let Some(origins) = &mut origins
