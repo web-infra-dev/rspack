@@ -198,7 +198,6 @@ pub async fn render_chunk_modules(
     let batches = modules
       .collect::<Vec<_>>()
       .into_par_iter()
-      .with_min_len(32)
       .fold(ConcatSource::default, |mut batch, module| {
         module.append_to(&mut batch);
         batch
@@ -502,6 +501,7 @@ async fn render_module_parts(
           .rspack_context_property_name()
           .expect("Rspack namespace helper");
         // A webpack interceptor can call the original factory with a replacement loader.
+        #[expect(clippy::unwrap_used)]
         write!(container_prefix,
           r#"if (typeof {scope} === "function") {scope} = (function(require) {{
   var context = Object.create(require, {{
@@ -515,7 +515,7 @@ async fn render_module_parts(
   }}) : context;
 }})({scope});
 "#
-        ).expect("writing to a String cannot fail");
+        ).unwrap();
       }
       let container = RenderedModule {
         prefix: container_prefix,
