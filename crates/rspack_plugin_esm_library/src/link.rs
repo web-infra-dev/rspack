@@ -1187,6 +1187,16 @@ var {} = {{}};
     }
 
     let mut links = self.links.borrow_mut();
+    // Another consumer can change the helper used by an otherwise untouched chunk.
+    if let Some(mut mutations) = compilation.incremental.mutations_write() {
+      for (&chunk, current) in &link {
+        if let Some(previous) = links.get(&chunk)
+          && current.shared_namespaces().ne(previous.shared_namespaces())
+        {
+          mutations.add(rspack_core::incremental::Mutation::ChunkUpdate { chunk });
+        }
+      }
+    }
     *links = link;
     Ok(())
   }

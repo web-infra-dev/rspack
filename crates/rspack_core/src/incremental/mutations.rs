@@ -40,6 +40,7 @@ pub enum Mutation {
   ModuleSetHashes { module: ModuleIdentifier },
   ChunkSetId { chunk: ChunkUkey },
   ChunkAdd { chunk: ChunkUkey },
+  ChunkUpdate { chunk: ChunkUkey },
   ChunkSplit { from: ChunkUkey, to: ChunkUkey },
   ChunksIntegrate { to: ChunkUkey },
   ChunkRemove { chunk: ChunkUkey },
@@ -60,6 +61,7 @@ impl fmt::Display for Mutation {
       Mutation::ModuleSetHashes { module } => write!(f, "set hashes module {module}"),
       Mutation::ChunkSetId { chunk } => write!(f, "set id chunk {}", chunk.as_u32()),
       Mutation::ChunkAdd { chunk } => write!(f, "add chunk {}", chunk.as_u32()),
+      Mutation::ChunkUpdate { chunk } => write!(f, "update chunk {}", chunk.as_u32()),
       Mutation::ChunkSplit { from, to } => {
         write!(f, "split chunk {} to {}", from.as_u32(), to.as_u32())
       }
@@ -226,7 +228,7 @@ impl Mutations {
                   .get_module_chunks(*module),
               );
             }
-            Mutation::ChunkAdd { chunk } => {
+            Mutation::ChunkAdd { chunk } | Mutation::ChunkUpdate { chunk } => {
               acc.insert(*chunk);
             }
             Mutation::ChunkSplit { from, to } => {

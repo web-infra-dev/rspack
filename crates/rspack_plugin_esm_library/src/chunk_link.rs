@@ -368,16 +368,31 @@ impl ChunkLinkContext {
     }
   }
 
-  // A consumer in another chunk can change the helper used by an unchanged module.
+  pub(crate) fn shared_namespaces(
+    &self,
+  ) -> impl Iterator<Item = (ModuleIdentifier, Option<&Atom>, Option<&Atom>)> {
+    self
+      .required
+      .values()
+      .filter(|i| i.shared_namespace)
+      .map(|i| {
+        (
+          i.module,
+          i.namespace_object.as_ref(),
+          i.namespace_object2.as_ref(),
+        )
+      })
+  }
+
   pub(crate) fn hash_shared_namespaces(
     &self,
     compilation: &Compilation,
     hasher: &mut RspackHasher,
   ) {
-    for interop in self.required.values().filter(|i| i.shared_namespace) {
-      ChunkGraph::get_module_id(&compilation.module_ids_artifact, interop.module).hash(hasher);
-      interop.namespace_object.hash(hasher);
-      interop.namespace_object2.hash(hasher);
+    for (module, namespace, namespace2) in self.shared_namespaces() {
+      ChunkGraph::get_module_id(&compilation.module_ids_artifact, module).hash(hasher);
+      namespace.hash(hasher);
+      namespace2.hash(hasher);
     }
   }
 

@@ -1,10 +1,12 @@
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
-  mode: 'production',
+  mode: 'development',
   cache: true,
-  incremental: false,
-  entry: { main: './main.mjs', other: './other.mjs' },
+  entry: {
+    main: './main.mjs',
+    other: { import: './other.mjs', dependOn: 'main' },
+  },
   output: {
     module: true,
     library: { type: 'modern-module' },
