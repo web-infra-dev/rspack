@@ -62,8 +62,13 @@ fn normalize_resolves_components_without_crossing_roots() {
     ("../src/./a.js", "../src/a.js"),
     ("src/../../a.js", "../a.js"),
     ("../a/../../b", "../../b"),
-    ("bar/foo../", "bar/foo.."),
-    ("src//lib///", "src/lib"),
+    ("bar/foo../", "bar/foo../"),
+    ("assets.v1/", "assets.v1/"),
+    ("a/../", "./"),
+    ("foo/.", "foo"),
+    ("//", "/"),
+    ("/foo/../", "/"),
+    ("src//lib///", "src/lib/"),
     ("/../../foo", "/foo"),
     ("/foo/..", "/"),
     (r"src\..\a.js", r"src\..\a.js"),
@@ -73,8 +78,20 @@ fn normalize_resolves_components_without_crossing_roots() {
     ("../src/./a.js", r"..\src\a.js"),
     ("src/../../a.js", r"..\a.js"),
     ("../a/../../b", r"..\..\b"),
-    ("bar/foo../", r"bar\foo.."),
-    ("src//lib///", r"src\lib"),
+    ("bar/foo../", r"bar\foo..\"),
+    ("assets.v1/", r"assets.v1\"),
+    (r"assets.v1\", r"assets.v1\"),
+    ("a/../", r".\"),
+    ("foo/.", "foo"),
+    ("C:/", r"C:\"),
+    (r"C:\", r"C:\"),
+    (r"C:/src\assets.v1\", r"C:\src\assets.v1\"),
+    (r"C:src\..\", r"C:.\"),
+    (r"\\?\C:\src\", r"\\?\C:\src\"),
+    (r"C:\foo\..\", r"C:\"),
+    (r"\\server\share\dir//", r"\\server\share\dir\"),
+    (r"\\server\share\", r"\\server\share\"),
+    ("src//lib///", r"src\lib\"),
     (r"C:\..\..\foo", r"C:\foo"),
     (r"C:\foo\..", r"C:\"),
     (r"C:/foo\src/../a.js", r"C:\foo\a.js"),
@@ -168,6 +185,13 @@ fn relative_paths_preserve_component_boundaries_and_spelling() {
 
 #[test]
 fn clean_paths_can_be_borrowed() {
+  let dir = if cfg!(windows) {
+    r"assets.v1\"
+  } else {
+    "assets.v1/"
+  };
+  assert!(matches!(Utf8Path::new(dir).normalize(), Cow::Borrowed(_)));
+
   #[cfg(not(windows))]
   let (base, paths) = ("/foo", ["/foo/bar.js", "/foo/bar/baz.js"]);
   #[cfg(windows)]
