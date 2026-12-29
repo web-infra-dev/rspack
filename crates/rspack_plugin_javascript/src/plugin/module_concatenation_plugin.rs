@@ -137,6 +137,58 @@ fn get_unknown_empty_commonjs_candidates(
     .collect()
 }
 
+/// Collects the modules to which `export *` adds names that are only known at runtime, either
+/// directly or through further ES modules.
+///
+/// Starts from the modules that reexport such names directly and only follows `export *` edges, each
+/// at most once, so neither long barrel chains nor other connections make it slow.
+fn get_modules_with_runtime_star_reexports(
+  module_graph: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+  safe_unknown_empty_commonjs_modules: &IdentifierSet,
+) -> IdentifierSet {
+  let has_unknown_exports = |module_id: &ModuleIdentifier| {
+    matches!(
+      exports_info_artifact
+        .get_exports_info_data(module_id)
+        .other_exports_info()
+        .provided(),
+      Some(ExportProvided::Unknown)
+    )
+  };
+
+  let mut result = IdentifierSet::default();
+  let mut queue = vec![];
+  // ES modules with unknown exports, and the modules that reexport them with `export *`.
+  let mut reexported_by: IdentifierMap<Vec<ModuleIdentifier>> = IdentifierMap::default();
+  for (module_id, module) in module_graph.modules() {
+    for dependency_id in &module.build_info().all_star_exports {
+      let Some(target) = module_graph.get_module_by_dependency_id(dependency_id) else {
+        continue;
+      };
+      let target_id = target.identifier();
+      if !has_unknown_exports(&target_id) {
+        continue;
+      }
+      if target.build_meta().esm() {
+        reexported_by.entry(target_id).or_default().push(*module_id);
+      } else if !safe_unknown_empty_commonjs_modules.contains(&target_id)
+        && result.insert(*module_id)
+      {
+        queue.push(*module_id);
+      }
+    }
+  }
+  while let Some(module_id) = queue.pop() {
+    for origin_id in reexported_by.get(&module_id).into_iter().flatten() {
+      if result.insert(*origin_id) {
+        queue.push(*origin_id);
+      }
+    }
+  }
+  result
+}
+
 fn get_ignorable_dynamic_star_export_dependencies(
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
@@ -537,7 +589,9 @@ impl<T> RuntimeIdentifierCache<T> {
         let capacity = std::mem::take(&mut self.first_runtime_capacity);
         let mut map = IdentifierMap::with_capacity_and_hasher(capacity, Default::default());
         map.insert(module, value);
-        self.runtime_map.set(runtime.clone(), map);
+        self
+          .runtime_map
+          .set(rspack_core::get_runtime_key(runtime).clone(), map);
       }
     } else {
       self.no_runtime_map.insert(module, value);
@@ -729,32 +783,23 @@ impl ModuleConcatenationPlugin {
       Some(importer) => Some(Arc::clone(&importer.chunks)),
       None => Some(Arc::new(chunk_graph.get_module_chunks(origin).clone())),
     };
+    let intersects_runtime = |origin, cache: Option<&NoRuntimeModuleCache>| match cache {
+      Some(importer) => !runtime.is_disjoint(&importer.runtime),
+      None => chunk_graph
+        .try_get_module_chunks(&origin)
+        .is_some_and(|chunks| {
+          chunks
+            .iter()
+            .any(|chunk| !runtime.is_disjoint(chunk_by_ukey.expect_get(chunk).runtime()))
+        }),
+    };
     let needs_runtime_condition = runtime.len() > 1;
     // Keep the common single-runtime path free of the per-origin connection vectors that the
     // multi-runtime condition analysis needs.
     if !needs_runtime_condition {
       for (origin_module, connections) in &cached.incomings.from_modules {
         let origin_cache = module_cache.get(origin_module);
-        let number_of_chunks = origin_cache.map_or_else(
-          || chunk_graph.get_number_of_module_chunks(*origin_module),
-          |module| module.number_of_chunks,
-        );
-
-        if number_of_chunks == 0 {
-          continue;
-        }
-
-        let is_intersect = if let Some(origin_runtime) = origin_cache.map(|module| &module.runtime)
-        {
-          !runtime.is_disjoint(origin_runtime)
-        } else {
-          let origin_runtime = RuntimeSpec::from_runtimes(
-            chunk_graph.get_module_runtimes_iter(*origin_module, chunk_by_ukey),
-          );
-          !runtime.is_disjoint(&origin_runtime)
-        };
-
-        if !is_intersect {
+        if !intersects_runtime(*origin_module, origin_cache) {
           continue;
         }
 
@@ -780,26 +825,7 @@ impl ModuleConcatenationPlugin {
         Vec::with_capacity(cached.incomings.from_modules.len());
       for (origin_module, connections) in &cached.incomings.from_modules {
         let origin_cache = module_cache.get(origin_module);
-        let number_of_chunks = origin_cache.map_or_else(
-          || chunk_graph.get_number_of_module_chunks(*origin_module),
-          |module| module.number_of_chunks,
-        );
-
-        if number_of_chunks == 0 {
-          continue;
-        }
-
-        let is_intersect = if let Some(origin_runtime) = origin_cache.map(|module| &module.runtime)
-        {
-          !runtime.is_disjoint(origin_runtime)
-        } else {
-          let origin_runtime = RuntimeSpec::from_runtimes(
-            chunk_graph.get_module_runtimes_iter(*origin_module, chunk_by_ukey),
-          );
-          !runtime.is_disjoint(&origin_runtime)
-        };
-
-        if !is_intersect {
+        if !intersects_runtime(*origin_module, origin_cache) {
           continue;
         }
 
@@ -1073,6 +1099,8 @@ impl ModuleConcatenationPlugin {
       &safe_unknown_empty_commonjs_modules,
       &compilation.exports_info_artifact,
     );
+    // Most builds have no module that needs this, so it is only computed on first use.
+    let modules_with_runtime_star_reexports = OnceLock::new();
     let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
     let res: Vec<_> = modules
       .into_par_iter()
@@ -1115,6 +1143,7 @@ impl ModuleConcatenationPlugin {
           .get_relevant_exports(None);
         let mut unresolved = Vec::new();
         let mut dynamic = Vec::new();
+        let mut has_runtime_star_reexports = false;
         // Code generation omits missing star exports from the validated empty targets.
         for export_info in relevant_exports {
           if export_info.is_reexport()
@@ -1140,6 +1169,22 @@ impl ModuleConcatenationPlugin {
               &ignorable_dynamic_star_export_dependencies,
             )
           {
+            // Concatenation code generation builds the namespace object of an inner module from
+            // static names, so names that only exist at runtime need a standalone module.
+            if export_info.name().is_none()
+              && !m.build_info().all_star_exports.is_empty()
+              && modules_with_runtime_star_reexports
+                .get_or_init(|| {
+                  get_modules_with_runtime_star_reexports(
+                    module_graph,
+                    &compilation.exports_info_artifact,
+                    &safe_unknown_empty_commonjs_modules,
+                  )
+                })
+                .contains(&module_id)
+            {
+              has_runtime_star_reexports = true;
+            }
             dynamic.push(export_info.id());
           }
         }
@@ -1155,7 +1200,7 @@ impl ModuleConcatenationPlugin {
           && module_graph.is_deferred(&compilation.imported_by_defer_modules_artifact, &module_id);
         let selection = ModuleSelection {
           can_be_root,
-          can_be_inner: !entry && !deferred,
+          can_be_inner: !entry && !deferred && !has_runtime_star_reexports,
           reason: (!dynamic.is_empty()).then_some(ConcatenationBailout::DynamicExports(dynamic)),
           entry,
           deferred,
@@ -1239,13 +1284,22 @@ impl ModuleConcatenationPlugin {
             .get_module_chunks(module_id)
             .clone(),
         );
-        let runtime = RuntimeSpec::from_runtimes(chunks.iter().map(|chunk| {
+        let runtimes = chunks.iter().map(|chunk| {
           compilation
             .build_chunk_graph_artifact
             .chunk_by_ukey
             .expect_get(chunk)
             .runtime()
-        }));
+        });
+        // A single runtime has no iteration order to reconstruct.
+        let runtime = if chunks.len() == 1
+          && let Some(runtime) = runtimes.clone().next()
+          && runtime.len() == 1
+        {
+          runtime.clone()
+        } else {
+          RuntimeSpec::from_runtimes(runtimes)
+        };
 
         let connections = module
           .get_dependencies()
@@ -1325,7 +1379,6 @@ impl ModuleConcatenationPlugin {
             incomings.from_non_modules.push(connection);
           }
         }
-        let number_of_chunks = chunks.len();
         (
           module_id,
           NoRuntimeModuleCache {
@@ -1334,7 +1387,6 @@ impl ModuleConcatenationPlugin {
             named_chunks: OnceLock::new(),
             connections,
             incomings,
-            number_of_chunks,
           },
         )
       })
@@ -1373,9 +1425,7 @@ impl ModuleConcatenationPlugin {
         RuntimeCondition::Spec(spec) => Some(spec),
       };
 
-      let mut current_configuration =
-        ConcatConfiguration::new(*current_root, active_runtime.clone());
-      let root_chunks = Arc::clone(root_chunks);
+      let mut current_configuration = ConcatConfiguration::new(*current_root, active_runtime);
 
       root_search_scratch.reset();
       let RootSearchScratch {
@@ -1397,7 +1447,7 @@ impl ModuleConcatenationPlugin {
           module_graph,
           &module_graph_artifacts,
           *current_root,
-          active_runtime.as_ref(),
+          current_configuration.runtime.as_ref(),
           &mut imports_cache,
           &modules_without_runtime_cache,
         )
@@ -1408,7 +1458,7 @@ impl ModuleConcatenationPlugin {
 
       let search_context = ConcatenationSearchContext {
         compilation,
-        root_chunks: &root_chunks,
+        root_chunks,
         runtime,
         possible_modules: &possible_inners,
         module_cache: &modules_without_runtime_cache,
@@ -1771,7 +1821,6 @@ pub struct NoRuntimeModuleCache {
   named_chunks: OnceLock<Arc<NamedChunks>>,
   connections: Vec<CachedOutgoingConnection>,
   incomings: IncomingConnections,
-  number_of_chunks: usize,
 }
 
 impl NoRuntimeModuleCache {
@@ -1791,11 +1840,11 @@ impl NoRuntimeModuleCache {
 
 fn create_concatenated_module(
   compilation: &Compilation,
-  config: &ConcatConfiguration,
+  config: &mut ConcatConfiguration,
 ) -> BoxModule {
   let module_graph = compilation.get_module_graph();
   let root_module_id = config.root_module;
-  let modules_set = config.get_modules();
+  let modules_set = &config.modules;
 
   let root_module = module_graph
     .module_by_identifier(&root_module_id)
@@ -1833,7 +1882,7 @@ fn create_concatenated_module(
     root_module_ctxt,
     modules_set,
     Some(rspack_hash::HashFunction::Xxhash64),
-    config.runtime.clone(),
+    config.runtime.take(),
     compilation,
   )
 }
@@ -1859,8 +1908,8 @@ struct ChunkUpdate {
   non_js: IdentifierMap<HashSet<SourceType>>,
 }
 
-fn prepare_group(compilation: &Compilation, config: ConcatConfiguration) -> PreparedGroup {
-  let module = create_concatenated_module(compilation, &config);
+fn prepare_group(compilation: &Compilation, mut config: ConcatConfiguration) -> PreparedGroup {
+  let module = create_concatenated_module(compilation, &mut config);
   let graph = compilation.get_module_graph();
   let replacement = module.identifier();
   let inner_outgoing = inner_connections_to_copy(graph, &config);

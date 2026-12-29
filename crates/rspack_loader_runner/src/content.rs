@@ -6,7 +6,7 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   rkyv::string::ArchivedString,
   utils::PortablePath,
-  with::{As, AsInterned, AsInternedConverter, AsPreset, Skip},
+  with::{As, AsConverter, AsInterned, AsOption, AsPreset, Skip},
 };
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -214,15 +214,16 @@ impl HttpUriResource {
 #[derive(Debug, Clone)]
 pub struct RawResource {
   resource: Box<str>,
-  path: Option<Box<str>>,
+  #[cacheable(with=AsOption<AsPreset>)]
+  path: Option<Utf8PathBuf>,
   mimetype: Option<Box<str>>,
 }
 
 impl RawResource {
-  pub fn new(resource: String, path: Option<String>, mimetype: Option<String>) -> Self {
+  pub fn new(resource: String, path: Option<Utf8PathBuf>, mimetype: Option<String>) -> Self {
     Self {
       resource: resource.into_boxed_str(),
-      path: path.map(String::into_boxed_str),
+      path,
       mimetype: mimetype.map(String::into_boxed_str),
     }
   }
@@ -231,7 +232,7 @@ impl RawResource {
     &self.resource
   }
 
-  pub fn path(&self) -> Option<&str> {
+  pub fn path(&self) -> Option<&Utf8Path> {
     self.path.as_deref()
   }
 
@@ -246,7 +247,7 @@ pub struct FileResource {
   #[cacheable(with=As<PortablePath>)]
   path: InternedPath,
   #[cacheable(with=Skip)]
-  cached_resource: OnceCell<Option<Box<str>>>,
+  size_hint: Option<std::num::NonZeroU32>,
 }
 
 impl FileResource {
@@ -255,12 +256,20 @@ impl FileResource {
     debug_assert!(!path.as_str().is_empty());
     Self {
       path,
-      cached_resource: OnceCell::new(),
+      size_hint: None,
     }
   }
 
   pub fn path(&self) -> &InternedPath {
     &self.path
+  }
+
+  pub fn into_path(self) -> InternedPath {
+    self.path
+  }
+
+  pub fn set_size_hint(&mut self, size_hint: Option<std::num::NonZeroU32>) {
+    self.size_hint = size_hint;
   }
 }
 
@@ -301,22 +310,22 @@ impl From<RawResource> for ResourceKind {
 
 fn classify_file_or_raw(
   resource: String,
-  path: Option<String>,
+  path: Option<Utf8PathBuf>,
   query: Option<&str>,
   fragment: Option<&str>,
   mimetype: Option<String>,
 ) -> ResourceKind {
   if get_scheme(&resource).is_none()
-    && let Some(path_str) = path.as_deref()
-    && Utf8Path::new(path_str).is_absolute()
+    && let Some(file_path) = path.as_deref()
+    && file_path.is_absolute()
     && matches_resolved_resource(
-      path_str,
+      file_path.as_str(),
       query.unwrap_or(""),
       fragment.unwrap_or(""),
       &resource,
     )
   {
-    FileResource::new(path_str).into()
+    FileResource::new(file_path).into()
   } else {
     RawResource::new(resource, path, mimetype).into()
   }
@@ -326,6 +335,8 @@ fn classify_file_or_raw(
 #[derive(Debug, Clone)]
 pub struct ResourceData {
   kind: ResourceKind,
+  #[cacheable(with=Skip)]
+  cached_resource: OnceCell<Option<Box<str>>>,
   // HTTP resources omit the leading `?` and `#` from these two fields.
   query: Option<Box<str>>,
   fragment: Option<Box<str>>,
@@ -337,6 +348,7 @@ impl ResourceData {
   pub fn new(kind: impl Into<ResourceKind>) -> Self {
     Self {
       kind: kind.into(),
+      cached_resource: OnceCell::new(),
       query: None,
       fragment: None,
       context: None,
@@ -347,7 +359,7 @@ impl ResourceData {
   /// Keeps the resource raw until a scheme plugin resolves it.
   pub fn parse_raw(resource: String) -> Self {
     let parsed = parse_resource(&resource);
-    let raw = RawResource::new(resource, Some(parsed.path.into_string()), None);
+    let raw = RawResource::new(resource, Some(parsed.path), None);
     Self {
       query: parsed.query.map(String::into_boxed_str),
       fragment: parsed.fragment.map(String::into_boxed_str),
@@ -376,7 +388,7 @@ impl ResourceData {
   fn from_parsed(resource: String, parsed: ResourceParsedData) -> Self {
     let kind = classify_file_or_raw(
       resource,
-      Some(parsed.path.into_string()),
+      Some(parsed.path),
       parsed.query.as_deref(),
       parsed.fragment.as_deref(),
       None,
@@ -394,19 +406,20 @@ impl ResourceData {
 
   pub fn set_kind(&mut self, kind: impl Into<ResourceKind>) {
     self.kind = kind.into();
+    self.cached_resource.take();
   }
 
   pub fn update(
     &mut self,
     resource: String,
-    path: Option<String>,
+    path: Option<Utf8PathBuf>,
     query: Option<String>,
     fragment: Option<String>,
   ) {
     if self.resource() == resource
       && path
         .as_deref()
-        .is_none_or(|p| self.path().map(Utf8Path::as_str) == Some(p))
+        .is_none_or(|p| self.path().map(Utf8Path::as_str) == Some(p.as_str()))
       && self.query() == query.as_deref()
       && self.fragment() == fragment.as_deref()
     {
@@ -418,18 +431,18 @@ impl ResourceData {
       ResourceKind::DataUri(data) if scheme.is_data() => {
         data.uri = resource.into_boxed_str();
         if let Some(path) = path {
-          data.path = path.into_boxed_str();
+          data.path = path.into_string().into_boxed_str();
         }
       }
       ResourceKind::HttpUri(http) if matches!(scheme, Scheme::Http | Scheme::Https) => {
         http.url = resource.into_boxed_str();
         if let Some(path) = path {
-          http.path = path.into_boxed_str();
+          http.path = path.into_string().into_boxed_str();
         }
       }
       _ => {
         let mimetype = self.mimetype().map(str::to_owned);
-        let path = path.or_else(|| self.path().map(|p| p.as_str().to_owned()));
+        let path = path.or_else(|| self.path().map(Utf8Path::to_path_buf));
         self.kind = classify_file_or_raw(
           resource,
           path,
@@ -478,7 +491,7 @@ impl ResourceData {
         let path_str = file.path.as_str();
         let query = self.query().unwrap_or_default();
         let fragment = self.fragment().unwrap_or_default();
-        file
+        self
           .cached_resource
           .get_or_init(|| {
             if query.is_empty() && fragment.is_empty() && !path_str.contains('#') {
@@ -496,12 +509,19 @@ impl ResourceData {
     }
   }
 
+  pub fn file_size_hint(&self) -> Option<std::num::NonZeroU32> {
+    match &self.kind {
+      ResourceKind::File(file) => file.size_hint,
+      _ => None,
+    }
+  }
+
   pub fn path(&self) -> Option<&Utf8Path> {
     match &self.kind {
       ResourceKind::File(file) => Some(file.path().as_path()),
       ResourceKind::DataUri(data) => Some(Utf8Path::new(&data.path)),
       ResourceKind::HttpUri(http) => Some(Utf8Path::new(&http.path)),
-      ResourceKind::Raw(raw) => raw.path.as_deref().map(Utf8Path::new),
+      ResourceKind::Raw(raw) => raw.path(),
     }
   }
 
@@ -511,9 +531,7 @@ impl ResourceData {
 
   pub fn set_query(&mut self, query: Option<String>) {
     self.query = query.map(String::into_boxed_str);
-    if let ResourceKind::File(file) = &mut self.kind {
-      file.cached_resource.take();
-    }
+    self.cached_resource.take();
   }
 
   pub fn fragment(&self) -> Option<&str> {
@@ -522,9 +540,7 @@ impl ResourceData {
 
   pub fn set_fragment(&mut self, fragment: Option<String>) {
     self.fragment = fragment.map(String::into_boxed_str);
-    if let ResourceKind::File(file) = &mut self.kind {
-      file.cached_resource.take();
-    }
+    self.cached_resource.take();
   }
 
   pub fn description(&self) -> Option<&DescriptionData> {
@@ -571,72 +587,88 @@ impl ResourceData {
 #[cacheable]
 #[derive(Debug, Clone)]
 pub struct DescriptionData {
-  /// Path to package.json
-  #[cacheable(with=As<PortablePath>)]
-  path: Utf8PathBuf,
-
-  /// Raw package.json
-  #[cacheable(with=AsInterned<AsPreset>)]
-  json: DescriptionJson,
+  #[cacheable(with=As<CachedDescription>)]
+  inner: DescriptionInner,
 }
 
-/// Compact metadata outlives the resolver without retaining its original input.
-/// Cache serialization materializes that object; cache reads use the owned variant.
 #[derive(Debug, Clone)]
-enum DescriptionJson {
+enum DescriptionInner {
   Package(Arc<PackageJsonData>),
-  Owned(Arc<serde_json::Value>),
+  Owned(Utf8PathBuf, Arc<serde_json::Value>),
 }
 
-impl AsInternedConverter for DescriptionJson {
-  type Inner = serde_json::Value;
+// Persist the same portable directory and interned JSON for both variants.
+#[cacheable]
+struct CachedDescription {
+  path: PortablePath,
+  #[cacheable(with=AsInterned<AsPreset>)]
+  json: Arc<serde_json::Value>,
+}
 
-  fn to_inner(&self) -> &Self::Inner {
-    match self {
-      Self::Package(package) => package.json(),
-      Self::Owned(json) => json,
-    }
+impl AsConverter<DescriptionInner> for CachedDescription {
+  fn serialize(
+    data: &DescriptionInner,
+    guard: &rspack_cacheable::ContextGuard,
+  ) -> rspack_cacheable::Result<Self> {
+    let (path, json) = match data {
+      DescriptionInner::Package(package) => (package.directory(), package.json()),
+      DescriptionInner::Owned(path, json) => (path.as_path(), json),
+    };
+    Ok(Self {
+      path: PortablePath::new(path, guard.project_root()),
+      json: Arc::clone(json),
+    })
   }
 
-  fn from_interned(json: Arc<Self::Inner>) -> Self {
-    Self::Owned(json)
+  fn deserialize(
+    self,
+    guard: &rspack_cacheable::ContextGuard,
+  ) -> rspack_cacheable::Result<DescriptionInner> {
+    Ok(DescriptionInner::Owned(
+      self.path.into_path_string(guard.project_root()).into(),
+      self.json,
+    ))
   }
 }
 
 impl DescriptionData {
   pub fn new(path: Utf8PathBuf, json: Arc<serde_json::Value>) -> Self {
     Self {
-      path,
-      json: DescriptionJson::Owned(json),
+      inner: DescriptionInner::Owned(path, json),
     }
   }
 
   pub fn from_package_json(package: &PackageJson) -> Self {
     Self {
-      path: package.directory().to_path_buf(),
-      json: DescriptionJson::Package(Arc::clone(package.description_data())),
+      inner: DescriptionInner::Package(Arc::clone(package.description_data())),
     }
   }
 
   pub fn path(&self) -> &Utf8Path {
-    &self.path
+    match &self.inner {
+      DescriptionInner::Package(package) => package.directory(),
+      DescriptionInner::Owned(path, _) => path,
+    }
   }
 
   pub fn json(&self) -> &serde_json::Value {
-    self.json.to_inner()
+    match &self.inner {
+      DescriptionInner::Package(package) => package.json(),
+      DescriptionInner::Owned(_, json) => json,
+    }
   }
 
   pub fn is_object(&self) -> bool {
-    match &self.json {
-      DescriptionJson::Package(package) => package.is_object(),
-      DescriptionJson::Owned(json) => json.is_object(),
+    match &self.inner {
+      DescriptionInner::Package(package) => package.is_object(),
+      DescriptionInner::Owned(_, json) => json.is_object(),
     }
   }
 
   pub fn keys(&self) -> Vec<&str> {
-    match &self.json {
-      DescriptionJson::Package(package) => package.keys(),
-      DescriptionJson::Owned(json) => json
+    match &self.inner {
+      DescriptionInner::Package(package) => package.keys(),
+      DescriptionInner::Owned(_, json) => json
         .as_object()
         .into_iter()
         .flat_map(|object| object.keys().map(String::as_str))
@@ -649,9 +681,9 @@ impl DescriptionData {
     &self,
     path: impl IntoIterator<Item = &'a str>,
   ) -> Option<Cow<'_, serde_json::Value>> {
-    match &self.json {
-      DescriptionJson::Package(package) => package.get(path).map(Cow::Borrowed),
-      DescriptionJson::Owned(json) => path
+    match &self.inner {
+      DescriptionInner::Package(package) => package.get(path).map(Cow::Borrowed),
+      DescriptionInner::Owned(_, json) => path
         .into_iter()
         .try_fold(json.as_ref(), |value, key| value.get(key))
         .map(Cow::Borrowed),
@@ -659,11 +691,13 @@ impl DescriptionData {
   }
 
   pub fn into_parts(self) -> (Utf8PathBuf, Arc<serde_json::Value>) {
-    let json = match self.json {
-      DescriptionJson::Package(package) => Arc::clone(package.json()),
-      DescriptionJson::Owned(json) => json,
-    };
-    (self.path, json)
+    match self.inner {
+      DescriptionInner::Package(package) => (
+        package.directory().to_path_buf(),
+        Arc::clone(package.json()),
+      ),
+      DescriptionInner::Owned(path, json) => (path, json),
+    }
   }
 }
 

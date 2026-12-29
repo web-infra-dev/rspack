@@ -3,7 +3,7 @@ use std::{
   fmt::Display,
   ops::Deref,
   sync::{
-    Arc, OnceLock,
+    Arc,
     atomic::{AtomicBool, Ordering},
   },
 };
@@ -15,7 +15,9 @@ use rspack_hash::RspackHasher;
 use rspack_paths::{InternedPath, Utf8Path, Utf8PathBuf};
 use rspack_util::identifier::{split_resource, strip_zero_width_space_for_fragment};
 
-use super::{Content, LoaderCacheMetadata, LoaderContext, LoaderFilter, LoaderMetadata};
+use super::{
+  Content, LoaderCacheMetadata, LoaderContext, LoaderFilter, LoaderMetadata, LoaderRequest,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoaderExecutionKind {
@@ -55,12 +57,8 @@ impl LoaderExecutionKind {
 pub struct LoaderItem<Context: Send> {
   #[debug("{}", loader.request())]
   loader: Arc<dyn Loader<Context>>,
-  /// Loader request
-  request: String,
-  parsed: OnceLock<ResourceParsedData>,
   /// Data shared between pitching and normal
   data: serde_json::Value,
-  r#type: Box<str>,
   metadata: Option<Arc<LoaderMetadata>>,
   execution_kind: LoaderExecutionKind,
   pitch_executed: AtomicBool,
@@ -87,27 +85,28 @@ impl<C: Send> LoaderItem<C> {
   }
 
   #[inline]
-  pub fn request(&self) -> &str {
-    &self.request
+  pub fn request(&self) -> &LoaderRequest {
+    self.loader.request()
   }
 
-  fn parsed(&self) -> &ResourceParsedData {
-    self.parsed.get_or_init(|| parse_resource(&self.request))
-  }
-
+  /// The resolved file path or the virtual path of a builtin loader.
   #[inline]
   pub fn path(&self) -> &Utf8Path {
-    &self.parsed().path
+    Utf8Path::new(self.request().specifier())
   }
 
+  /// Decode escaped `#` without changing the request passed to JavaScript.
   #[inline]
-  pub fn query(&self) -> Option<&str> {
-    self.parsed().query.as_deref()
+  pub fn query(&self) -> Option<Cow<'_, str>> {
+    self
+      .request()
+      .query()
+      .map(strip_zero_width_space_for_fragment)
   }
 
   #[inline]
   pub fn r#type(&self) -> &str {
-    &self.r#type
+    self.loader.r#type().unwrap_or_default()
   }
 
   #[inline]
@@ -241,7 +240,7 @@ impl<C: Send> LoaderItem<C> {
 
 impl<C: Send> Display for LoaderItem<C> {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(f, "{}", self.request)
+    self.request().fmt(f)
   }
 }
 
@@ -264,11 +263,12 @@ impl<Context: Send> Default for LoaderItemList<'_, Context> {
 
 pub trait DisplayWithSuffix: Display {
   fn display_with_suffix(&self, suffix: &str) -> String {
-    let s = self.to_string();
-    if s.is_empty() {
-      return suffix.to_string();
+    let mut request = self.to_string();
+    if !request.is_empty() {
+      request.push('!');
     }
-    self.to_string() + "!" + suffix
+    request.push_str(suffix);
+    request
   }
 }
 
@@ -276,14 +276,13 @@ impl<Context: Send> DisplayWithSuffix for LoaderItemList<'_, Context> {}
 impl<Context: Send> DisplayWithSuffix for LoaderItem<Context> {}
 impl<Context: Send> Display for LoaderItemList<'_, Context> {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    let s = self
-      .0
-      .iter()
-      .map(|item| item.to_string())
-      .collect::<Vec<_>>()
-      .join("!");
-
-    write!(f, "{s}")
+    for (index, loader) in self.0.iter().enumerate() {
+      if index != 0 {
+        f.write_str("!")?;
+      }
+      loader.fmt(f)?;
+    }
+    Ok(())
   }
 }
 
@@ -292,8 +291,7 @@ pub trait Loader<Context = ()>: Send + Sync
 where
   Context: Send,
 {
-  /// Returns the request string for this loader
-  fn request(&self) -> Cow<'_, str>;
+  fn request(&self) -> &LoaderRequest;
 
   async fn run(&self, loader_context: &mut LoaderContext<Context>) -> Result<()> {
     // If loader does not implement normal stage,
@@ -345,15 +343,10 @@ impl<C: Send> From<Arc<dyn Loader<C>>> for LoaderItem<C> {
 
 impl<C: Send> LoaderItem<C> {
   pub(crate) fn new(loader: Arc<dyn Loader<C>>, metadata: Option<Arc<LoaderMetadata>>) -> Self {
-    let request = loader.request().into_owned();
     let execution_kind = loader.execution_kind().resolve(metadata.as_deref());
-    let r#type = loader.r#type().unwrap_or_default().into();
     Self {
       loader,
-      request,
-      parsed: OnceLock::new(),
       data: serde_json::Value::Null,
-      r#type,
       metadata,
       execution_kind,
       pitch_executed: AtomicBool::new(false),
@@ -385,71 +378,42 @@ pub fn parse_resource(resource: &str) -> ResourceParsedData {
 
 #[cfg(test)]
 pub(crate) mod test {
-  use std::{borrow::Cow, sync::Arc};
+  use std::sync::Arc;
 
-  use rspack_paths::Utf8PathBuf;
+  use rspack_paths::Utf8Path;
 
-  use super::{Loader, LoaderItem};
+  use super::{Loader, LoaderItem, LoaderRequest};
 
-  #[allow(dead_code)]
-  pub(crate) struct Custom;
+  struct Custom(LoaderRequest);
+
   #[async_trait::async_trait]
   impl Loader<()> for Custom {
-    fn request(&self) -> Cow<'_, str> {
-      "/rspack/custom-loader-1/index.js?foo=1#baz".into()
+    fn request(&self) -> &LoaderRequest {
+      &self.0
     }
   }
 
-  #[allow(dead_code)]
-  pub(crate) struct Custom2;
-  #[async_trait::async_trait]
-  impl Loader<()> for Custom2 {
-    fn request(&self) -> Cow<'_, str> {
-      "/rspack/custom-loader-2/index.js?bar=2#baz".into()
-    }
-  }
-
-  #[allow(dead_code)]
-  pub(crate) struct Builtin;
-  #[async_trait::async_trait]
-  impl Loader<()> for Builtin {
-    fn request(&self) -> Cow<'_, str> {
-      "builtin:test-loader".into()
-    }
-  }
-
-  pub(crate) struct PosixNonLenBlankUnicode;
-
-  #[async_trait::async_trait]
-  impl Loader<()> for PosixNonLenBlankUnicode {
-    fn request(&self) -> Cow<'_, str> {
-      "/a/b/c.js?{\"c\": \"\u{200b}#foo\"}".into()
-    }
-  }
-
-  pub(crate) struct WinNonLenBlankUnicode;
-  #[async_trait::async_trait]
-  impl Loader<()> for WinNonLenBlankUnicode {
-    fn request(&self) -> Cow<'_, str> {
-      "\\a\\b\\c.js?{\"c\": \"\u{200b}#foo\"}".into()
-    }
+  fn loader_with_escaped_hash(path: &str) -> LoaderItem<()> {
+    let loader = Custom(LoaderRequest::File {
+      path: path.into(),
+      query: Some("?{\"c\": \"\u{200b}#foo\"}".into()),
+    });
+    LoaderItem::new(Arc::new(loader), None)
   }
 
   #[test]
   fn should_handle_posix_non_len_blank_unicode_correctly() {
-    let c1 = Arc::new(PosixNonLenBlankUnicode) as Arc<dyn Loader<()>>;
-    let l: LoaderItem<()> = c1.into();
-    assert_eq!(l.path(), Utf8PathBuf::from("/a/b/c.js"));
-    assert_eq!(l.query(), Some("?{\"c\": \"#foo\"}"));
-    assert_eq!(l.parsed().fragment, None);
+    let l = loader_with_escaped_hash("/a/b/c.js");
+    assert_eq!(l.path(), Utf8Path::new("/a/b/c.js"));
+    assert_eq!(l.query().as_deref(), Some("?{\"c\": \"#foo\"}"));
+    assert_eq!(l.request().query(), Some("?{\"c\": \"\u{200b}#foo\"}"));
   }
 
   #[test]
   fn should_handle_win_non_len_blank_unicode_correctly() {
-    let c1 = Arc::new(WinNonLenBlankUnicode) as Arc<dyn Loader<()>>;
-    let l: LoaderItem<()> = c1.into();
-    assert_eq!(l.path(), Utf8PathBuf::from(r#"\a\b\c.js"#));
-    assert_eq!(l.query(), Some("?{\"c\": \"#foo\"}"));
-    assert_eq!(l.parsed().fragment, None);
+    let l = loader_with_escaped_hash(r#"\a\b\c.js"#);
+    assert_eq!(l.path(), Utf8Path::new(r#"\a\b\c.js"#));
+    assert_eq!(l.query().as_deref(), Some("?{\"c\": \"#foo\"}"));
+    assert_eq!(l.request().query(), Some("?{\"c\": \"\u{200b}#foo\"}"));
   }
 }

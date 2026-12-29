@@ -154,11 +154,23 @@ impl<T: ?Sized> ArchivedDynMetadata<T> {
 pub struct DynEntry {
   dyn_id: u64,
   vtable: VTablePtr,
+  check_bytes_dyn: Option<validation::CheckBytesDyn>,
 }
 
 impl DynEntry {
   pub const fn new(dyn_id: u64, vtable: VTablePtr) -> Self {
-    Self { dyn_id, vtable }
+    Self {
+      dyn_id,
+      vtable,
+      check_bytes_dyn: None,
+    }
+  }
+
+  /// Register the validator with the same vtable in a single inventory entry.
+  #[doc(hidden)]
+  pub const fn with_check_bytes(mut self, check_bytes_dyn: validation::CheckBytesDyn) -> Self {
+    self.check_bytes_dyn = Some(check_bytes_dyn);
+    self
   }
 }
 

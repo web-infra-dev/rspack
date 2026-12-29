@@ -49,10 +49,17 @@
 extern crate napi_derive;
 extern crate rspack_allocator;
 
+// napi-derive constructs every class property through napi::bindgen_prelude.
+// Keep the registration adapter private to this binding.
+extern crate napi as napi_rs;
+extern crate self as napi;
+use napi_rs::{ctor, *};
+
 mod allocator;
 mod asset;
 mod asset_condition;
 mod async_dependency_block;
+mod bindgen_prelude;
 mod browserslist;
 mod build_info;
 mod cache;
@@ -116,7 +123,7 @@ use std::{
   sync::{Arc, RwLock},
 };
 
-use napi::{CallContext, bindgen_prelude::*};
+use napi_rs::bindgen_prelude::*;
 pub use raw_options::{CustomPluginBuilder, register_custom_plugin};
 use rspack_core::{
   Compilation, CompilationId, CompilerId, CompilerPlatform, DependencyRef, ModuleIdentifier,
@@ -190,6 +197,14 @@ pub(crate) fn upgrade_compiler(
   })
 }
 
+#[cold]
+#[inline(never)]
+fn compilation_access_error(compilation_id: CompilationId) -> napi::Error {
+  napi::Error::from_reason(format!(
+    "Unable to access compilation with id = {compilation_id:?} now. The Compilation has been removed on the Rust side or the Compiler has been garbage collected by JavaScript."
+  ))
+}
+
 pub(crate) fn with_compilation<R>(
   compilation_id: CompilationId,
   f: impl FnOnce(&Compilation) -> napi::Result<R>,
@@ -202,9 +217,7 @@ pub(crate) fn with_compilation<R>(
     .as_ref()
     .and_then(|compiler_reference| compiler_reference.get())
   else {
-    return Err(napi::Error::from_reason(format!(
-      "Unable to access compilation with id = {compilation_id:?} now. The Compilation has been removed on the Rust side or the Compiler has been garbage collected by JavaScript."
-    )));
+    return Err(compilation_access_error(compilation_id));
   };
 
   f(&compiler.compiler.compilation)
@@ -222,9 +235,7 @@ pub(crate) fn with_compilation_mut<R>(
     .as_mut()
     .and_then(|compiler_reference| compiler_reference.get_mut())
   else {
-    return Err(napi::Error::from_reason(format!(
-      "Unable to access compilation with id = {compilation_id:?} now. The Compilation has been removed on the Rust side or the Compiler has been garbage collected by JavaScript."
-    )));
+    return Err(compilation_access_error(compilation_id));
   };
 
   f(&mut compiler.compiler.compilation)

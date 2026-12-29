@@ -109,9 +109,10 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-  let mut hooks = hooks.write().await;
-  hooks.chunk_hash.tap(js_chunk_hash::new(self));
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks.chunk_hash.tap(js_chunk_hash::new(plugin));
+  })
+  .await;
   Ok(())
 }
 

@@ -154,7 +154,7 @@ async fn loader_cache_etag(
       .ok()?;
     rspack_hash::rspack_hash_object!(&mut hasher, {
       "cache_version" => loader.cache_version(),
-      "loader_query" => loader.query().filter(|query| !query.starts_with("??")),
+      "loader_query" => loader.query().as_deref().filter(|query| !query.starts_with("??")),
       "loader_version" => loader.loader().cache_version().unwrap_or(rspack_workspace::rspack_pkg_version!()),
       "has_loader_build_dependencies" => loader_build_dependencies_hash.is_some(),
       "loader_build_dependencies_hash" => loader_build_dependencies_hash,

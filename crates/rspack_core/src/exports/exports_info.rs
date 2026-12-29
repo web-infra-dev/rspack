@@ -47,15 +47,13 @@ pub struct ExportsInfoData {
 
 impl Default for ExportsInfoData {
   fn default() -> Self {
+    static SIDE_EFFECTS_ONLY: std::sync::LazyLock<Atom> =
+      std::sync::LazyLock::new(|| ExportInfoData::SIDE_EFFECTS_ONLY_NAME.into());
     let id = ExportsInfo::new();
     Self {
       exports: NamedExports::default(),
       other_exports_info: ExportInfoData::new(id, None, None),
-      side_effects_only_info: ExportInfoData::new(
-        id,
-        Some(ExportInfoData::SIDE_EFFECTS_ONLY_NAME.into()),
-        None,
-      ),
+      side_effects_only_info: ExportInfoData::new(id, Some(SIDE_EFFECTS_ONLY.clone()), None),
       id,
     }
   }

@@ -23,7 +23,7 @@ export default defineConfig({
           },
           {
             loader: './transform-loader.mjs',
-            ident: 'regexp-filter',
+            ident: 'regexp#filter',
             options: { value: 'regexp-hit' },
             codeFilter: /MARKER_A/,
             parallel: true,
