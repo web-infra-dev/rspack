@@ -843,6 +843,7 @@ impl<'parser> JavascriptParser<'parser> {
       AssignmentOperator::LogicalOrAssign | AssignmentOperator::NullishAssign
     ) && self.has_create_require_tag(ident_name, true)
     {
+      self.mark_mutated_binding(ident_name.into());
       return Some(true);
     }
     if expr.operator(ast) != AssignmentOperator::Assign {
@@ -860,6 +861,7 @@ impl<'parser> JavascriptParser<'parser> {
         })
         .flatten()
     }) {
+      self.mark_mutated_binding(ident_name.into());
       self.set_variable(
         ident_name.into(),
         ExportedVariableInfo::VariableInfo(variable),
@@ -871,6 +873,7 @@ impl<'parser> JavascriptParser<'parser> {
         .get_tag_data::<CreatedRequireTagData>(&rename_identifier, CREATED_REQUIRE_IDENTIFIER_TAG)
         .cloned()
     {
+      self.mark_mutated_binding(ident_name.into());
       self.tag_variable(
         ident_name.into(),
         CREATED_REQUIRE_IDENTIFIER_TAG,
@@ -885,6 +888,7 @@ impl<'parser> JavascriptParser<'parser> {
       return Some(true);
     }
     if is_create_require_namespace_member(self, right) {
+      self.mark_mutated_binding(ident_name.into());
       self.tag_variable_without_data(ident_name.into(), CREATE_REQUIRE_SPECIFIER_TAG);
       self.walk_expression(right);
       return Some(true);
@@ -892,6 +896,7 @@ impl<'parser> JavascriptParser<'parser> {
     if let Some(rename_identifier) = self.get_rename_identifier(right)
       && rename_identifier == CREATE_REQUIRE_EVALUATED_TAG
     {
+      self.mark_mutated_binding(ident_name.into());
       self.set_variable(
         ident_name.into(),
         ExportedVariableInfo::Name(rename_identifier),

@@ -1,4 +1,5 @@
-import value, { a, a as alias } from "./module.mjs";
+import { createRequire } from "node:module";
+import value, { a, a as alias, a as target } from "./module.mjs";
 import * as ns from "./module.mjs";
 
 try {
@@ -8,3 +9,4 @@ try {
 alias++;
 [value] = [1];
 for (ns of []) {}
+target = createRequire(import.meta.url);

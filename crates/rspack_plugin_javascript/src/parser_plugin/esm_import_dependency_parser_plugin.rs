@@ -10,6 +10,7 @@ use swc_next_ecma_ast::{
   ImportDeclaration, PropertyKeyData, ScopeId, Span, VariableDeclaration, VariableDeclarator,
   VariableKind,
 };
+use swc_next_ecma_semantic::SymbolFlags;
 
 use super::{
   InnerGraphParserPlugin, JavascriptParserPlugin,
@@ -70,28 +71,34 @@ fn check_import_phase(parser: &mut JavascriptParser, phase: ImportPhase) {
   }
 }
 
-fn check_import_assignments(
-  parser: &mut JavascriptParser,
-  identifier: BindingIdentifier,
-  name: &Atom,
-) {
+fn report_writes_to_imports(parser: &mut JavascriptParser) {
   let semantic = parser.ast.semantic;
-  let Some(symbol) = semantic.symbol_of(identifier.node_id()) else {
-    return;
-  };
-  for &id in semantic.uses(symbol) {
-    let reference = semantic.reference(id);
-    if reference.flags.is_write() {
-      parser.add_error(
-        create_traceable_error(
-          "JavaScript parse error".into(),
-          format!("Cannot assign to import '{name}'"),
-          parser.source.to_string(),
-          parser.ast.ast.span(reference.node).into(),
-        )
-        .into(),
-      );
+  let mut writes = Vec::new();
+  for name in &parser.build_info.mutated_bindings {
+    let Some(symbol) = semantic.binding(ScopeId::MODULE, name.as_bytes()) else {
+      continue;
+    };
+    if !semantic.symbol_flags(symbol).contains(SymbolFlags::IMPORT) {
+      continue;
     }
+    for &id in semantic.uses(symbol) {
+      let reference = semantic.reference(id);
+      if reference.flags.is_write() {
+        writes.push((parser.ast.ast.span(reference.node), name.clone()));
+      }
+    }
+  }
+  writes.sort_unstable_by_key(|(span, _)| span.start);
+  for (span, name) in writes {
+    parser.add_error(
+      create_traceable_error(
+        "JavaScript parse error".into(),
+        format!("Cannot assign to import '{name}'"),
+        parser.source.to_string(),
+        span.into(),
+      )
+      .into(),
+    );
   }
 }
 
@@ -159,7 +166,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     name: &Atom,
     identifier: BindingIdentifier,
   ) -> Option<bool> {
-    check_import_assignments(parser, identifier, name);
     let ast = parser.ast.ast;
     let is_create_require = is_create_require_import(parser, source, id);
     let phase = get_import_phase(parser, statement.phase(ast));
@@ -194,6 +200,13 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       tag_create_require(parser, name.clone());
     }
     Some(true)
+  }
+
+  fn finish(&self, parser: &mut JavascriptParser<'p>) -> Option<bool> {
+    if parser.last_esm_import_order > 0 && !parser.build_info.mutated_bindings.is_empty() {
+      report_writes_to_imports(parser);
+    }
+    None
   }
 
   fn pre_declarator(
