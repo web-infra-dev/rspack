@@ -40,8 +40,8 @@ use crate::{
   visitors::{
     CallHooksName, ExportedVariableInfo, HookMemberExpression, JavascriptParser, StatementPath,
     TagInfoData, VariableInfo, VariableInfoFlags, context_reg_exp, create_context_dependency,
-    create_traceable_error, expr_name, get_non_optional_part, member_property_key_to_atom,
-    resolve_call_trailing_comma_range,
+    create_traceable_error, expr_name, get_non_optional_member_chain_from_member,
+    get_non_optional_part, member_property_key_to_atom, resolve_call_trailing_comma_range,
   },
 };
 
@@ -1766,24 +1766,41 @@ impl CommonJsImportsParserPlugin {
     {
       return None;
     }
+    let mut members_optionals = parser
+      .extract_member_expression_chain(Expr::MemberExpression(member_expr))
+      .members_optionals;
+    members_optionals.reverse();
+    if let Some(optional) = members_optionals.last_mut() {
+      *optional = member_expr.optional(ast);
+    }
+    let non_optional_members = get_non_optional_part(members, &members_optionals);
+    if non_optional_members.is_empty() {
+      return None;
+    }
+    let optional_count = members.len() - non_optional_members.len();
+    let is_call = is_call && optional_count == 0;
+    let target_span = if optional_count > 0 {
+      get_non_optional_member_chain_from_member(ast, member_expr, optional_count as i32).span(ast)
+    } else {
+      member_expr.span(ast)
+    };
     let param = parser.evaluate_expression(argument_expression(ast, arg));
-    let member_span = member_expr.span(parser.ast.ast);
-    let range = DependencyRange::from(member_span);
+    let range = DependencyRange::from(target_span);
     let loc = parser.to_dependency_location(range);
     param.is_string().then(|| {
       CommonJsFullRequireDependency::new(
         param.string().to_owned(),
-        members.to_vec(),
-        member_span.into(),
+        non_optional_members.to_vec(),
+        range,
         loc,
         is_call,
         parser
           .javascript_options
           .strict_this_context_on_imports
           .unwrap_or(false)
-          && !members.is_empty(),
+          && is_call,
         parser.in_try,
-        !parser.is_asi_position(member_span.start),
+        !parser.is_asi_position(target_span.start),
       )
     })
   }
