@@ -67,4 +67,9 @@ it("should keep statements separated without semicolons", () => {
 it("should only reference the accessed export", () => {
 	expect(require("./optional-call.mjs").fn?.()).toBe(false);
 	expect(require("./optional-member.mjs").obj?.unusedIsUsed).toBe(false);
+	expect(
+		require("./cjs.cjs").nested.getObject?.(
+			require("./optional-argument.mjs").unusedIsUsed
+		)
+	).toEqual({ value: false });
 });

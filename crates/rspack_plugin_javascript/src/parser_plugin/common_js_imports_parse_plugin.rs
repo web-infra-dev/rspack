@@ -1751,6 +1751,7 @@ impl CommonJsImportsParserPlugin {
     member_expr: MemberExpression,
     call_expr: CallExpression,
     members: &[Atom],
+    members_optionals: &[bool],
     is_call: bool,
   ) -> Option<CommonJsFullRequireDependency> {
     let ast = parser.ast.ast;
@@ -1766,14 +1767,11 @@ impl CommonJsImportsParserPlugin {
     {
       return None;
     }
-    let mut members_optionals = parser
-      .extract_member_expression_chain(Expr::MemberExpression(member_expr))
-      .members_optionals;
-    members_optionals.reverse();
-    if let Some(optional) = members_optionals.last_mut() {
-      *optional = member_expr.optional(ast);
+    let (_, object_members) = members.split_last()?;
+    let mut non_optional_members = get_non_optional_part(object_members, members_optionals);
+    if non_optional_members.len() == object_members.len() && !member_expr.optional(ast) {
+      non_optional_members = members;
     }
-    let non_optional_members = get_non_optional_part(members, &members_optionals);
     if non_optional_members.is_empty() {
       return None;
     }
@@ -2627,6 +2625,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
     callee_members: &[Atom],
     call_expr: CallExpression,
     members: &[Atom],
+    members_optionals: &[bool],
     member_ranges: &[Span],
     for_name: &str,
   ) -> Option<bool> {
@@ -2659,7 +2658,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
     if callee_members.is_empty()
       && (for_name == expr_name::REQUIRE || for_name == expr_name::MODULE_REQUIRE)
       && should_parse_commonjs_require(parser)
-      && let Some(dep) = self.chain_handler(parser, member_expr, call_expr, members, false)
+      && let Some(dep) = self.chain_handler(
+        parser,
+        member_expr,
+        call_expr,
+        members,
+        members_optionals,
+        false,
+      )
     {
       parser.add_dependency(BoxDependency::new(dep));
       return Some(true);
@@ -2674,6 +2680,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
     callee_members: &[Atom],
     inner_call_expr: CallExpression,
     members: &[Atom],
+    members_optionals: &[bool],
     member_ranges: &[Span],
     for_name: &str,
   ) -> Option<bool> {
@@ -2746,7 +2753,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       && let Some(member) = call_expr
         .callee(parser.ast.ast)
         .as_member_expression(parser.ast.ast)
-      && let Some(dep) = self.chain_handler(parser, member, inner_call_expr, members, true)
+      && let Some(dep) = self.chain_handler(
+        parser,
+        member,
+        inner_call_expr,
+        members,
+        members_optionals,
+        true,
+      )
     {
       parser.add_dependency(BoxDependency::new(dep));
       let ast = parser.ast.ast;
