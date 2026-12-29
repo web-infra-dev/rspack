@@ -63,6 +63,7 @@ impl ModuleBuildCache {
         &build_context.file_system_info,
         &build_context.value_cache_versions,
         &build_context.compiler_options,
+        build_context.hot,
         force_build,
       ))
       .await?

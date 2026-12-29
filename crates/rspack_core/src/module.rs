@@ -44,6 +44,8 @@ pub struct BuildContext {
   pub compiler_id: CompilerId,
   pub compilation_id: CompilationId,
   pub compiler_options: Arc<CompilerOptions>,
+  /// Whether hot module replacement is enabled, see [`Compilation::hot`].
+  pub hot: bool,
   // Background task contexts can outlive a failed build and compiler.close().
   pub loader_cache: Weak<LoaderCache>,
   pub loader_build_dependencies_cache: Option<Arc<crate::LoaderBuildDependenciesCache>>,
@@ -253,6 +255,7 @@ pub struct NeedBuildContext<'a> {
   pub file_system_info: &'a FileSystemInfo,
   pub value_cache_versions: &'a ValueCacheVersions,
   pub compiler_options: &'a CompilerOptions,
+  pub hot: bool,
   pub force_build: bool,
 }
 
@@ -262,6 +265,7 @@ impl<'a> NeedBuildContext<'a> {
     file_system_info: &'a FileSystemInfo,
     value_cache_versions: &'a ValueCacheVersions,
     compiler_options: &'a CompilerOptions,
+    hot: bool,
     force_build: bool,
   ) -> Self {
     Self {
@@ -269,6 +273,7 @@ impl<'a> NeedBuildContext<'a> {
       file_system_info,
       value_cache_versions,
       compiler_options,
+      hot,
       force_build,
     }
   }
@@ -596,6 +601,9 @@ impl ModuleConcatenationBailout {
 pub struct BuildInfo {
   /// Whether the result is cacheable, i.e shared between builds.
   pub cacheable: bool,
+  /// Whether hot module replacement was enabled for this build. It changes what
+  /// parsers and loaders produce, so a cached result is only valid for the same value.
+  pub hot: bool,
   pub hash: Option<RspackHashDigest>,
   pub strict: bool,
   pub module_argument: ModuleArgument,
@@ -652,6 +660,7 @@ impl Default for BuildInfo {
   fn default() -> Self {
     Self {
       cacheable: true,
+      hot: false,
       hash: None,
       strict: false,
       module_argument: Default::default(),

@@ -65,6 +65,7 @@ impl TaskContext {
         compiler_id: compilation.compiler_id(),
         compilation_id: compilation.id(),
         compiler_options: compilation.options.clone(),
+        hot: compilation.hot,
         loader_cache: compilation.loader_cache(),
         loader_build_dependencies_cache: compilation.loader_build_dependencies_cache(),
         loader_cache_counters: compilation.loader_cache_counters(),
