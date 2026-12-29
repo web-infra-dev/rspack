@@ -8,7 +8,6 @@ mod link_resolver;
 mod paths;
 mod scan;
 mod time;
-mod timer;
 
 #[cfg(feature = "testing")]
 #[doc(hidden)]

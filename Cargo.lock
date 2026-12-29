@@ -5624,6 +5624,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rspack_timer"
+version = "0.104.0-rc.0"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "mio",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rspack_tracing"
 version = "0.104.0-rc.0"
 dependencies = [
@@ -5692,20 +5703,18 @@ version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
  "futures",
- "libc",
- "mio",
  "notify",
  "regex",
  "rspack_error",
  "rspack_paths",
  "rspack_regex",
+ "rspack_timer",
  "rspack_tracing",
  "rspack_util",
  "slotmap",
  "smallvec",
  "tempfile",
  "tokio",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

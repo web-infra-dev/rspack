@@ -328,7 +328,7 @@ fn create_execute_aggregate_task(
 ) -> tokio::task::JoinHandle<()> {
   let future = async move {
     let timeout = Duration::from_millis(aggregate_timeout);
-    let mut timer = crate::timer::sleep_until(std::time::Instant::now());
+    let mut timer = rspack_timer::sleep_until(std::time::Instant::now());
     loop {
       let aggregate_rx = {
         // release the lock on exec_aggregate_rx

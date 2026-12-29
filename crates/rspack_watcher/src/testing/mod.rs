@@ -21,15 +21,12 @@ pub use reduce_plan::{
 };
 pub use reduce_plan_probe::{NativeReducePlanProbe, ProbeWatchHandle};
 use rspack_paths::InternedPath;
+pub use rspack_timer::{Sleep as TestSleep, sleep as test_sleep, sleep_until as test_sleep_until};
 use rspack_util::fx_hash::FxHashSet;
 pub use scan_harness::ScanHarness;
 
 use crate::{FsEventKind, FsWatcher};
-pub use crate::{
-  link_resolver::LinkResolver,
-  paths::normalize_dir_path,
-  timer::{Sleep as TestSleep, sleep as test_sleep, sleep_until as test_sleep_until},
-};
+pub use crate::{link_resolver::LinkResolver, paths::normalize_dir_path};
 
 pub const TEST_FS_ACCURACY_MS: u64 = 10;
 

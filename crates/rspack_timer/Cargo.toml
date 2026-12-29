@@ -1,0 +1,30 @@
+[package]
+authors.workspace       = true
+categories.workspace    = true
+description             = "High-resolution async timers for Rspack"
+documentation.workspace = true
+edition.workspace       = true
+license.workspace       = true
+name                    = "rspack_timer"
+repository.workspace    = true
+version.workspace       = true
+
+[dependencies]
+cfg-if = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))'.dependencies]
+libc = { workspace = true }
+mio  = { workspace = true, features = ["os-poll", "os-ext"] }
+
+[target.'cfg(windows)'.dependencies]
+mio         = { workspace = true, features = ["os-poll"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
+
+[target.'cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly", windows)))'.dependencies]
+tokio = { workspace = true, features = ["time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

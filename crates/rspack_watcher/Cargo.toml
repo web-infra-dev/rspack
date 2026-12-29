@@ -17,6 +17,7 @@ regex        = { workspace = true }
 rspack_error = { workspace = true }
 rspack_paths = { workspace = true }
 rspack_regex = { workspace = true }
+rspack_timer = { workspace = true }
 rspack_util  = { workspace = true }
 slotmap      = { workspace = true }
 smallvec     = { workspace = true }
@@ -24,15 +25,7 @@ tokio        = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 tracing      = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-mio   = { workspace = true, features = ["os-poll"] }
 tokio = { workspace = true, features = ["rt", "macros", "sync", "fs"] }
-
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
-mio  = { workspace = true, features = ["os-poll", "os-ext"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
