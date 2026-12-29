@@ -109,19 +109,22 @@ The following cold-build benchmark imports two exports from each package:
 
 ### Faster parallel loaders \{#parallel-loaders}
 
-When you enable [`parallel: true`](/guide/features/loader#parallel-loader) for a JavaScript loader, Rspack distributes work across multiple worker threads. For example, several workers can run `less-loader` on different `.less` files at the same time, making use of multiple CPU cores.
+Rspack's [Parallel Loaders](/guide/features/loader#parallel-loader) lets you run loaders in parallel, taking advantage of multi-core CPUs to speed up builds. For example, several workers can run `less-loader` on different `.less` files at the same time. Previously, however, task dispatch, result collection, and module lookups from workers all had to pass through the Node.js main thread, which caused two issues:
 
-Previously, the Node.js main thread relayed tasks and results between Rust and workers. Suppose a worker finished compiling `button.less` while the main thread was running a synchronous plugin. Even if `card.less` was ready to compile, the worker had to wait for the main thread to send it the next task.
+1. **Main-thread blocking and extra memory copies.** Tasks and data had to be relayed and copied through the main thread. Suppose a worker finished compiling `button.less` while the main thread was running a synchronous plugin: even if `card.less` was ready to compile, the worker had to wait for the main thread to send it the next task.
+2. **Module lookups routed through the main thread.** Loaders running in a worker could not access the Rust module instance directly and had to proxy requests through the main thread.
 
-In Rspack 2.4, Rust sends tasks directly to workers and receives their results, reducing data copying. The worker can start compiling `card.less` while the plugin is still running.
+Rspack 2.4 introduces a new parallel loader implementation ([#17371](https://github.com/web-infra-dev/rspack/pull/17371)) that resolves both issues:
+
+1. **Direct task dispatch without extra memory copies.** Rust sends tasks to workers and receives results directly without relaying or copying data through the Node.js main thread, so a worker can start compiling `card.less` while the plugin is still running.
 
 ![In Rspack 2.4, Rust dispatches tasks directly to workers without going through the main thread](/parallel-loaders-dispatch.svg)
 
-**Workers can also read module information directly.** Previously, the main thread forwarded each request to Rust and sent the result back to the worker. Now the worker can access the Rust module instance directly.
+2. **Direct access to Rust module instances.** Loaders running in a worker can now access the Rust module instance directly, without routing requests through the Node.js main thread.
 
 ![In Rspack 2.4, workers access Rust module instances directly](/parallel-loaders-rust-access.svg)
 
-In a real-world project with 60,000 files, the new parallel loader implementation cut build time by more than 15 seconds ([#17371](https://github.com/web-infra-dev/rspack/pull/17371)). See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
+In a real-world project with 60,000 files, the new parallel loader implementation cut build time by more than 15 seconds. See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
 
 ## Bundle size optimizations \{#bundle-size-optimizations}
 
