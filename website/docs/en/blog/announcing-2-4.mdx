@@ -104,13 +104,20 @@ The following cold-build benchmark imports two exports from each package:
 
 ### More tree shaking improvements \{#tree-shaking}
 
-Consider the same icon library, this time with a namespace import. Rspack 2.4 can trace the local constant `key` to `'Bolt'` and mark only `Bolt` as used. If nothing else uses `Camera`, Rspack can remove it from the bundle ([#17027](https://github.com/web-infra-dev/rspack/pull/17027)).
+Consider the example above, this time with a namespace import. Rspack 2.4 can trace the local constant `key` to `'Bolt'` and mark only `Bolt` as used. If nothing else uses `Camera`, Rspack can remove it from the bundle ([#17027](https://github.com/web-infra-dev/rspack/pull/17027)).
 
 ```js
 import * as Icons from './icons';
 
 const key = 'Bolt';
 render(Icons[key]);
+```
+
+Rspack also treats direct reads of statically known properties on an ESM namespace as side-effect free. When you destructure a namespace from a dynamic import, Rspack can now track which of its exports you use. In the example below, it can tell that you only use `ns.used`.
+
+```js
+const { ns } = await import('./barrel.js');
+ns.used();
 ```
 
 ### Compact-hashed IDs by default \{#compact-hashed-ids}
@@ -294,8 +301,6 @@ export default {
 To emit source maps only for JavaScript while skipping CSS source maps, pass a single `{ type: 'javascript', use: 'source-map' }` entry.
 
 ## Improved HMR reliability
-
-@JSerFeng
 
 Recent HMR improvements reduce full page reloads and help preserve page state during development. They also make lazy compilation more reliable.
 

@@ -104,13 +104,20 @@ export { default as Camera } from './Camera'; // 跳过
 
 ### 更多 tree shaking 优化 \{#tree-shaking}
 
-继续使用上面的图标库为例。如果改用命名空间导入，并通过局部常量 `key` 选择图标，Rspack 2.4 能追踪到 `key` 的值是 `'Bolt'`，因此只将 `Bolt` 标记为已使用。只要其他地方没有用到 `Camera`，它就可以从产物中移除（[#17027](https://github.com/web-infra-dev/rspack/pull/17027)）。
+继续使用上面的代码为例。如果改用命名空间导入，并通过局部常量 `key` 选择图标，Rspack 2.4 能追踪到 `key` 的值是 `'Bolt'`，因此只将 `Bolt` 标记为已使用。只要其他地方没有用到 `Camera`，它就可以从产物中移除（[#17027](https://github.com/web-infra-dev/rspack/pull/17027)）。
 
 ```js
 import * as Icons from './icons';
 
 const key = 'Bolt';
 render(Icons[key]);
+```
+
+现在还会识别 ESM 命名空间静态属性访问，视为无副作用。对于动态导入暴露的命名空间静态属性访问，现在也会正确追踪。
+
+```js
+const { ns } = await import('./barrel.js');
+ns.used();
 ```
 
 ### 默认启用 compact-hashed ID \{#compact-hashed-ids}
@@ -296,8 +303,6 @@ export default {
 如果只需要为 JavaScript 生成 source map 而跳过 CSS，只需配置单条 `{ type: 'javascript', use: 'source-map' }` 即可。
 
 ## 提升 HMR 稳定性 \{#improved-hmr-reliability}
-
-@JSerFeng
 
 近期我们改进了 HMR，减少了整页刷新，尽可能保留页面的状态，这也让 `lazy compilation` 更加可用。
 
