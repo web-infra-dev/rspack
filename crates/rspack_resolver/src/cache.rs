@@ -53,7 +53,10 @@ impl Cache {
   }
 
   pub fn value(&self, path: &Utf8Path) -> CachedPath {
-    let hash = hash_path(path);
+    self.value_with_hash(path, hash_path(path))
+  }
+
+  fn value_with_hash(&self, path: &Utf8Path, hash: u64) -> CachedPath {
     if let Some(cache_entry) = self.paths.get((hash, path).borrow() as &dyn CacheKey) {
       return cache_entry.key().clone();
     }
@@ -71,6 +74,23 @@ impl Cache {
         cached
       }
     }
+  }
+
+  // Probing a dependency must not turn an unsuccessful candidate into a resolution error.
+  pub async fn file_dependency_target(&self, path: &InternedPath) -> Option<InternedPath> {
+    let cached = self.value_with_hash(path.as_path(), path.precomputed_hash());
+    let target = cached.realpath(self.fs.as_ref()).await.ok()?;
+    (!path_eq(target, path.as_path())).then(|| target.into())
+  }
+
+  pub async fn missing_dependency_target(&self, path: &InternedPath) -> Option<InternedPath> {
+    // Do not stat an absent leaf again. Its parent can itself have a missing suffix.
+    let parent = self.value(path.parent()?);
+    let target = parent.realpath(self.fs.as_ref()).await.ok()?;
+    if path_eq(target, parent.path()) {
+      return None;
+    }
+    Some(target.join_child(path.file_name()?).into())
   }
 
   pub async fn tsconfig<'a, F, Fut>(
@@ -207,24 +227,42 @@ impl CacheKey for CachedPath {
   }
 }
 
-struct CachedMetadata {
-  metadata: FileMetadata,
-  size_hint: Option<std::num::NonZeroU32>,
+enum CachedMetadata {
+  Found {
+    metadata: FileMetadata,
+    size_hint: Option<std::num::NonZeroU32>,
+  },
+  Missing,
+  DanglingSymlink,
+}
+
+impl CachedMetadata {
+  fn metadata(&self) -> Option<FileMetadata> {
+    match self {
+      Self::Found { metadata, .. } => Some(*metadata),
+      Self::Missing | Self::DanglingSymlink => None,
+    }
+  }
 }
 
 pub struct CachedPathImpl {
   hash: u64,
   path: Box<Utf8Path>,
   parent: Option<CachedPath>,
-  meta: OnceLock<Option<CachedMetadata>>,
+  meta: OnceLock<CachedMetadata>,
   canonicalized: OnceLock<Option<Utf8PathBuf>>,
   // Weak breaks the parent <-> node_modules Arc reference cycle while Cache owns the entry.
   node_modules: OnceLock<Option<Weak<CachedPathImpl>>>,
-  package_json: OnceLock<Option<Arc<PackageJson>>>,
-  /// Memoized `<self.path>/package.json` `InternedPath` for the
-  /// `missing_dependencies` push that fires on every `package_json` cache-hit
-  /// `None` (~97% of `package_json` calls in dep-tracking workloads).
-  package_json_dep_path: std::sync::OnceLock<InternedPath>,
+  package_json: std::sync::OnceLock<Box<PackageJsonCache>>,
+}
+
+// Only directories queried for package.json need these cells. Cloned resolvers share
+// paths but the directory stored on a parsed package depends on the symlinks option.
+#[derive(Default)]
+struct PackageJsonCache {
+  logical: OnceLock<Option<Arc<PackageJson>>>,
+  resolved: OnceLock<Option<Arc<PackageJson>>>,
+  dep_path: std::sync::OnceLock<InternedPath>,
 }
 
 impl From<&CachedPathImpl> for InternedPath {
@@ -245,18 +283,8 @@ impl CachedPathImpl {
       meta: OnceLock::new(),
       canonicalized: OnceLock::new(),
       node_modules: OnceLock::new(),
-      package_json: OnceLock::new(),
-      package_json_dep_path: std::sync::OnceLock::new(),
+      package_json: Default::default(),
     }
-  }
-
-  /// Without this cache, each `None` cache-hit on `package_json` would
-  /// re-`join` + re-allocate the `Arc<Path>` + re-hash on every push.
-  fn package_json_dep_path(&self) -> InternedPath {
-    self
-      .package_json_dep_path
-      .get_or_init(|| self.path.join_child("package.json").into())
-      .clone()
   }
 
   pub fn path(&self) -> &Utf8Path {
@@ -272,44 +300,46 @@ impl CachedPathImpl {
   }
 
   pub(crate) fn file_size_hint(&self) -> Option<std::num::NonZeroU32> {
-    self.meta.get()?.as_ref()?.size_hint
+    match self.meta.get()? {
+      CachedMetadata::Found { size_hint, .. } => *size_hint,
+      _ => None,
+    }
   }
 
-  async fn meta(&self, fs: &(dyn FileSystem + Send + Sync)) -> Option<FileMetadata> {
-    // Skip the Future state-machine + poll on cache hit. `tokio::sync::OnceCell::get`
-    // is sync and bypasses constructing the `get_or_init` future entirely.
+  async fn meta(&self, fs: &(dyn FileSystem + Send + Sync)) -> &CachedMetadata {
     if let Some(m) = self.meta.get() {
-      return m.as_ref().map(|m| m.metadata);
+      return m;
     }
     self
       .meta
       .get_or_init(|| async {
-        let (symlink_meta, size_hint) = fs.symlink_metadata_with_size(&self.path).await.ok()?;
-        if symlink_meta.is_symlink {
-          let mut target_meta = fs.metadata(&self.path).await.ok()?;
-          target_meta.is_symlink = true;
-          Some(CachedMetadata {
-            metadata: target_meta,
-            size_hint: None,
-          })
-        } else {
-          Some(CachedMetadata {
-            metadata: symlink_meta,
+        let Ok((metadata, size_hint)) = fs.symlink_metadata_with_size(&self.path).await else {
+          return CachedMetadata::Missing;
+        };
+        if !metadata.is_symlink {
+          return CachedMetadata::Found {
+            metadata,
             size_hint,
-          })
+          };
+        }
+        let Ok(mut target) = fs.metadata(&self.path).await else {
+          return CachedMetadata::DanglingSymlink;
+        };
+        target.is_symlink = true;
+        CachedMetadata::Found {
+          metadata: target,
+          size_hint: None,
         }
       })
       .await
-      .as_ref()
-      .map(|m| m.metadata)
   }
 
   pub fn is_missing(&self) -> bool {
-    matches!(self.meta.get(), Some(None))
+    self.meta.get().is_some_and(|m| m.metadata().is_none())
   }
 
   pub async fn is_file(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
-    if let Some(meta) = self.meta(fs).await {
+    if let Some(meta) = self.meta(fs).await.metadata() {
       ctx.add_file_dependency(self);
       meta.is_file
     } else {
@@ -319,7 +349,7 @@ impl CachedPathImpl {
   }
 
   pub async fn is_dir(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
-    self.meta(fs).await.map_or_else(
+    self.meta(fs).await.metadata().map_or_else(
       || {
         ctx.add_missing_dependency(self);
         false
@@ -328,11 +358,14 @@ impl CachedPathImpl {
     )
   }
 
-  pub async fn realpath(&self, fs: &(dyn FileSystem + Send + Sync)) -> io::Result<Utf8PathBuf> {
+  pub async fn realpath<'a>(
+    &'a self,
+    fs: &'a (dyn FileSystem + Send + Sync),
+  ) -> io::Result<&'a Utf8Path> {
     // Cache hit: avoid the heap-allocated `Box::pin` for the cache-miss state machine
     // by returning before delegating to the boxed recursive helper.
     if let Some(cached) = self.canonicalized.get() {
-      return Ok(cached.clone().unwrap_or_else(|| self.path.to_path_buf()));
+      return Ok(cached.as_deref().unwrap_or(&self.path));
     }
     self.realpath_uncached(fs).await
   }
@@ -340,23 +373,21 @@ impl CachedPathImpl {
   fn realpath_uncached<'a>(
     &'a self,
     fs: &'a (dyn FileSystem + Send + Sync),
-  ) -> BoxFuture<'a, io::Result<Utf8PathBuf>> {
+  ) -> BoxFuture<'a, io::Result<&'a Utf8Path>> {
     Box::pin(async move {
       self
         .canonicalized
         .get_or_try_init(|| async move {
           let is_symlink = match self.meta(fs).await {
-            Some(m) => m.is_symlink,
-            None => fs
-              .symlink_metadata(&self.path)
-              .await
-              .is_ok_and(|m| m.is_symlink),
+            CachedMetadata::Found { metadata, .. } => metadata.is_symlink,
+            CachedMetadata::Missing => false,
+            CachedMetadata::DanglingSymlink => true,
           };
           if is_symlink {
             return fs.canonicalize(&self.path).await.map(Some);
           }
           if let Some(parent) = self.parent() {
-            let mut real_path = parent.realpath(fs).await?;
+            let mut real_path = parent.realpath(fs).await?.to_path_buf();
             // Unnormalized paths (e.g. from alias values or absolute specifiers) can
             // end in `..`, where `file_name()` returns `None` and would silently drop
             // the component; POSIX semantics pop it after the parent is resolved.
@@ -372,8 +403,7 @@ impl CachedPathImpl {
           Ok(None)
         })
         .await
-        .cloned()
-        .map(|r| r.unwrap_or_else(|| self.path.to_path_buf()))
+        .map(|r| r.as_deref().unwrap_or(&self.path))
     })
   }
 
@@ -471,21 +501,32 @@ impl CachedPathImpl {
     options: &ResolveOptions,
     ctx: &mut Ctx,
   ) -> Result<Option<&Arc<PackageJson>>, ResolveError> {
-    if let Some(pkg) = self.package_json.get() {
+    let cache = self.package_json.get_or_init(Box::default);
+    let package = if options.symlinks {
+      &cache.resolved
+    } else {
+      &cache.logical
+    };
+    let dep_path = || {
+      cache
+        .dep_path
+        .get_or_init(|| self.path.join_child("package.json").into())
+        .clone()
+    };
+    if let Some(pkg) = package.get() {
       // Preserve ctx dependency tracking on cache hit.
       match pkg {
         Some(package_json) => ctx.add_file_dependency(&package_json.path),
         None => {
           if ctx.missing_dependencies.is_some() {
-            ctx.add_missing_dependency(self.package_json_dep_path());
+            ctx.add_missing_dependency(dep_path());
           }
         }
       }
       return Ok(pkg.as_ref());
     }
     // Change to `std::sync::OnceLock::get_or_try_init` when it is stable.
-    let result = self
-      .package_json
+    let result = package
       .get_or_try_init(|| async {
         let package_json_path = self.path.join_child("package.json");
         let Ok(package_json_string) = fs.read(&package_json_path).await else {
@@ -539,7 +580,7 @@ impl CachedPathImpl {
       Ok(None) => {
         // Avoid an allocation by making this lazy
         if ctx.missing_dependencies.is_some() {
-          ctx.add_missing_dependency(self.package_json_dep_path());
+          ctx.add_missing_dependency(dep_path());
         }
       }
       Err(_) => {

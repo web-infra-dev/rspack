@@ -326,12 +326,9 @@ impl ResolverInner {
     let mut ctx = Ctx::default();
     ctx.init_file_dependencies();
     let result = self.resolve_tracing(directory, specifier, &mut ctx).await;
-    if let Some(deps) = &mut ctx.file_dependencies {
-      resolve_context.file_dependencies.extend(deps.drain(..));
-    }
-    if let Some(deps) = &mut ctx.missing_dependencies {
-      resolve_context.missing_dependencies.extend(deps.drain(..));
-    }
+    ctx
+      .collect_dependencies(resolve_context, &self.cache, self.options.symlinks)
+      .await;
     result
   }
 
@@ -838,21 +835,17 @@ impl ResolverInner {
     ctx: &mut Ctx,
   ) -> Result<Utf8PathBuf, ResolveError> {
     if self.options.symlinks {
-      cached_path
-        .realpath(self.cache.fs.as_ref())
-        .await
-        .inspect(|path| {
-          // A successful file probe usually just recorded this exact path.
-          if let Some(deps) = &mut ctx.file_dependencies {
-            if deps
-              .last()
-              .is_none_or(|last| last.as_str() != path.as_str())
-            {
-              deps.push(path.into());
-            }
-          }
-        })
-        .map_err(ResolveError::from)
+      let path = cached_path.realpath(self.cache.fs.as_ref()).await?;
+      // Directory resolutions may not have recorded a file probe.
+      if let Some(deps) = &mut ctx.file_dependencies {
+        if deps
+          .last()
+          .is_none_or(|last| last.as_str() != cached_path.path().as_str())
+        {
+          deps.push(cached_path.as_ref().into());
+        }
+      }
+      Ok(path.to_path_buf())
     } else {
       Ok(cached_path.to_path_buf())
     }

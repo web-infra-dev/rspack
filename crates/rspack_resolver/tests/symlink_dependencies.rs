@@ -1,0 +1,133 @@
+#![cfg(unix)]
+
+use std::{fs, io, os::unix::fs::symlink};
+
+use rspack_paths::AssertUtf8;
+use rspack_resolver::{ResolveContext, ResolveError, ResolveOptions, Resolver, Utf8PathBuf};
+
+fn workspace() -> io::Result<(tempfile::TempDir, Utf8PathBuf)> {
+  let tmp = tempfile::tempdir()?;
+  let root = tmp.path().canonicalize()?.assert_utf8();
+  fs::create_dir_all(root.join("app/node_modules"))?;
+  fs::create_dir_all(root.join("packages/lib/src"))?;
+  fs::write(
+    root.join("packages/lib/package.json"),
+    r#"{"main":"./src/index"}"#,
+  )?;
+  fs::write(root.join("packages/lib/src/index.js"), "")?;
+  symlink("../../packages/lib", root.join("app/node_modules/lib"))?;
+  Ok((tmp, root))
+}
+
+#[tokio::test]
+async fn workspace_dependencies_follow_the_resolvers_symlink_option() -> io::Result<()> {
+  let (_tmp, root) = workspace()?;
+  let app = root.join("app");
+  let link = app.join("node_modules/lib");
+  let target = root.join("packages/lib");
+  let resolver = Resolver::new(ResolveOptions {
+    extensions: vec![".ts".into(), ".js".into()],
+    ..Default::default()
+  });
+  let logical = resolver.clone_with_options(ResolveOptions {
+    symlinks: false,
+    ..resolver.options().clone()
+  });
+
+  for resolver in [&resolver, &logical, &resolver, &logical] {
+    let follow = resolver.options().symlinks;
+    let mut ctx = ResolveContext::default();
+    let result = resolver
+      .resolve_with_context(&app, "lib", &mut ctx)
+      .await
+      .expect("resolve lib");
+    let expected = if follow { &target } else { &link };
+    assert_eq!(result.path(), expected.join("src/index.js"));
+    for path in ["package.json", "src/index.js"] {
+      assert!(ctx.file_dependencies.contains(&link.join(path).into()));
+      assert_eq!(
+        ctx.file_dependencies.contains(&target.join(path).into()),
+        follow,
+        "{path}"
+      );
+    }
+    for path in ["src/index.ts", "src/package.json"] {
+      assert!(ctx.missing_dependencies.contains(&link.join(path).into()));
+      assert_eq!(
+        ctx.missing_dependencies.contains(&target.join(path).into()),
+        follow,
+        "{path}"
+      );
+    }
+  }
+  fs::write(target.join("src/index.ts"), "")?;
+  resolver.clear_cache();
+  let mut ctx = ResolveContext::default();
+  let result = resolver
+    .resolve_with_context(&app, "lib", &mut ctx)
+    .await
+    .expect("resolve new entry");
+  assert_eq!(result.path(), target.join("src/index.ts"));
+  assert!(
+    ctx
+      .file_dependencies
+      .contains(&target.join("src/index.ts").into())
+  );
+  assert!(
+    !ctx
+      .missing_dependencies
+      .contains(&target.join("src/index.ts").into())
+  );
+  Ok(())
+}
+
+#[tokio::test]
+async fn failed_resolution_tracks_missing_suffix_through_nested_links() -> io::Result<()> {
+  let (_tmp, root) = workspace()?;
+  symlink("lib", root.join("app/node_modules/alias"))?;
+  fs::create_dir(root.join("shared"))?;
+  symlink("../../shared", root.join("packages/lib/generated"))?;
+  let resolver = Resolver::default();
+  let request = "alias/generated/deep/missing";
+  for _ in 0..2 {
+    let mut ctx = ResolveContext::default();
+    let result = resolver
+      .resolve_with_context(root.join("app"), request, &mut ctx)
+      .await;
+    assert!(matches!(result, Err(ResolveError::NotFound(_))));
+    for path in [
+      "app/node_modules/alias/generated/deep/missing.js",
+      "shared/deep/missing.js",
+    ] {
+      assert!(
+        ctx.missing_dependencies.contains(&root.join(path).into()),
+        "{path}"
+      );
+      assert!(!ctx.file_dependencies.contains(&root.join(path).into()));
+    }
+  }
+  Ok(())
+}
+
+#[tokio::test]
+async fn linked_package_json_is_a_file_dependency_even_on_parse_error() -> io::Result<()> {
+  let (_tmp, root) = workspace()?;
+  fs::write(root.join("invalid.json"), "{")?;
+  symlink("../invalid.json", root.join("app/package.json"))?;
+  let mut ctx = ResolveContext::default();
+  let result = Resolver::default()
+    .resolve_with_context(root.join("app"), "lib", &mut ctx)
+    .await;
+  assert!(matches!(result, Err(ResolveError::JSON(_))));
+  assert!(
+    ctx
+      .file_dependencies
+      .contains(&root.join("app/package.json").into())
+  );
+  assert!(
+    ctx
+      .file_dependencies
+      .contains(&root.join("invalid.json").into())
+  );
+  Ok(())
+}

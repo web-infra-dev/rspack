@@ -2,7 +2,7 @@ use std::ops::{AsyncFnOnce, Deref, DerefMut};
 
 use rspack_paths::InternedPath;
 
-use crate::error::ResolveError;
+use crate::{cache::Cache, error::ResolveError};
 
 #[derive(Debug, Default, Clone)]
 pub struct ResolveContext(ResolveContextImpl);
@@ -79,6 +79,34 @@ impl ResolveContext {
   pub fn init_file_dependencies(&mut self) {
     self.file_dependencies.replace(vec![]);
     self.missing_dependencies.replace(vec![]);
+  }
+
+  pub async fn collect_dependencies(
+    self,
+    context: &mut crate::ResolveContext,
+    cache: &Cache,
+    symlinks: bool,
+  ) {
+    if let Some(files) = self.0.file_dependencies {
+      if symlinks {
+        for path in &files {
+          if let Some(target) = cache.file_dependency_target(path).await {
+            context.file_dependencies.insert(target);
+          }
+        }
+      }
+      context.file_dependencies.extend(files);
+    }
+    if let Some(missing) = self.0.missing_dependencies {
+      if symlinks {
+        for path in &missing {
+          if let Some(target) = cache.missing_dependency_target(path).await {
+            context.missing_dependencies.insert(target);
+          }
+        }
+      }
+      context.missing_dependencies.extend(missing);
+    }
   }
 
   // Accepts anything convertible to `InternedPath`. The conversion (which
