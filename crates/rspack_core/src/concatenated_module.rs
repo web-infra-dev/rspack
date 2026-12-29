@@ -2984,57 +2984,20 @@ pub fn ensure_cached_readable_identifier(
   });
 }
 
-fn normalize_readable_identifier(path: &str) -> Cow<'_, str> {
-  // Avoid both prefix searches for bare requests.
-  let path = if path.starts_with('.') {
-    path.trim_start_matches("../").trim_start_matches("./")
-  } else {
-    path
-  };
-
-  // Handle concatenated module counts before scanning the path.
-  if path.ends_with(" modules") {
-    return REGEX.replace_all(path, "");
+pub fn split_readable_identifier(mut path: &str) -> Vec<Atom> {
+  while let Some(rest) = path.strip_prefix("./").or_else(|| path.strip_prefix("../")) {
+    path = rest;
   }
-
-  // Every remaining match needs a dot or a plus.
-  let bytes = path.as_bytes();
-  for pos in memchr::memchr2_iter(b'.', b'+', bytes) {
-    let tail = &bytes[pos + 1..];
-    if bytes[pos] == b'+' {
-      // A letter after '+' rules out a module count (e.g. pnpm's @scope+pkg).
-      if tail.first().is_some_and(u8::is_ascii_alphabetic) {
-        continue;
-      }
-      return REGEX.replace_all(path, "");
-    }
-    if tail.starts_with(b"/") {
-      return REGEX.replace_all(path, "");
-    }
-    if (1..=4).contains(&tail.len()) && tail.iter().all(u8::is_ascii_alphanumeric) {
-      let stem = &path[..pos];
-      return Cow::Borrowed(stem.strip_suffix("/index").unwrap_or(stem));
-    }
-    // An extension of up to four bytes can also end at whitespace or '?'.
-    if tail
-      .iter()
-      .take(5)
-      .any(|&b| b == b'?' || !b.is_ascii_graphic())
-    {
-      return REGEX.replace_all(path, "");
-    }
+  let mut extra_info = Cow::Borrowed("");
+  let mut start = 0;
+  for m in REGEX.find_iter(path) {
+    extra_info += &path[start..m.start()];
+    start = m.end();
   }
-  Cow::Borrowed(path)
-}
-
-pub fn split_readable_identifier(extra_info: &str) -> Vec<Atom> {
-  let extra_info = normalize_readable_identifier(extra_info);
+  extra_info += &path[start..];
   let mut splitted_info: Vec<Atom> = extra_info
     .split('/')
-    .map(|s| match escape_identifier(s) {
-      Cow::Borrowed(s) => Atom::from(s),
-      Cow::Owned(s) => Atom::from(s),
-    })
+    .map(|s| Atom::from(escape_identifier(s)))
     .collect();
   splitted_info.reverse();
   splitted_info
