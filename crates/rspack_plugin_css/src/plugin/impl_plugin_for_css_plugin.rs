@@ -7,15 +7,15 @@ use rspack_collections::IdentifierMap;
 use rspack_core::{
   AssetInfo, BoxModule, Chunk, ChunkGraph, ChunkKind, ChunkUkey, Compilation,
   CompilationContentHash, CompilationId, CompilationParams, CompilationRenderManifest,
-  CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssModuleRenderCondition,
-  DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
-  ModuleRuleEffect, ModuleType, NormalModuleCreateData, NormalModuleFactoryAfterResolve,
-  NormalModuleFactoryModule, ParserAndGenerator, PathData, Plugin, PublicPath, RenderManifestEntry,
-  RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
+  CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssConditionalImportKey,
+  CssExportType, DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
+  ModuleRuleEffect, ModuleType, NormalModule, NormalModuleCreateData,
+  NormalModuleFactoryCreateModuleClass, ParserAndGenerator, PathData, Plugin, PublicPath,
+  RenderManifestEntry, RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
   css_module_render_conditions_identifier, get_css_chunk_filename_template, is_source_equal,
   rspack_sources::{BoxSource, CachedSource, ReplaceSource, Source, SourceExt},
 };
-use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
+use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt, error};
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_hook::plugin_hook;
 use rspack_util::fx_hash::FxDashMap;
@@ -28,12 +28,11 @@ use crate::{
   parser_and_generator::{
     CodeGenerationDataUnusedLocalIdent, CssParserAndGenerator, CssSourceBuilder,
   },
-  plugin::{CssModulesPluginHooks, CssModulesRenderSource, CssPluginInner},
+  plugin::{CssModulesPluginHooks, CssModulesRenderSource},
   runtime::CssLoadingRuntimeModule,
   utils::{
-    AUTO_PUBLIC_PATH_MATCHER, append_css_export_type_key, css_dependency_meta,
-    css_module_has_charset, css_module_is_import_dependency, css_module_resource,
-    css_render_conditions_from_module,
+    AUTO_PUBLIC_PATH_MATCHER, css_dependency_meta, css_module_has_charset,
+    css_module_is_import_dependency, css_module_resource, css_render_conditions_from_module,
   },
 };
 
@@ -46,6 +45,9 @@ struct CssModuleRenderSources {
   source_before_hooks: BoxSource,
   rendered_source: BoxSource,
 }
+
+// Cap conditional @import nesting depth to prevent unbounded module-graph growth.
+const MAX_CSS_IMPORT_CONDITION_DEPTH: usize = 64;
 
 static COMPILATION_HOOKS_MAP: LazyLock<FxDashMap<CompilationId, ArcCssModulesPluginHooks>> =
   LazyLock::new(Default::default);
@@ -290,74 +292,120 @@ impl CssPlugin {
   }
 }
 
-#[plugin_hook(NormalModuleFactoryAfterResolve for CssPlugin)]
-async fn normal_module_factory_after_resolve(
+const CSS_MODULE_TYPES: [ModuleType; 4] = [
+  ModuleType::Css,
+  ModuleType::CssGlobal,
+  ModuleType::CssModule,
+  ModuleType::CssAuto,
+];
+
+#[plugin_hook(NormalModuleFactoryCreateModuleClass for CssPlugin)]
+fn create_module_class(
   &self,
-  data: &mut ModuleFactoryCreateData,
-  create_data: &mut NormalModuleCreateData,
-) -> Result<Option<bool>> {
-  let Some(dependency) = data.dependencies.first() else {
+  create_data: &mut Option<NormalModuleCreateData>,
+  resolve_data: &ModuleFactoryCreateData,
+) -> Result<Option<BoxModule>> {
+  use rspack_core::ModuleExt;
+
+  let Some(data) = create_data.take_if(|data| CSS_MODULE_TYPES.contains(&data.module_type)) else {
     return Ok(None);
   };
-  // Use the same dependency metadata as the module hook when constructing
-  // module identity.
+
+  let dependency = &resolve_data.dependencies[0];
   let (import, export_type) = css_dependency_meta(dependency.as_ref());
-
-  if let Some(import) = import
-    && let Some(conditions_key) =
-      css_module_render_conditions_identifier(import.render_conditions())
-  {
-    create_data.request.push_str("|css-render-conditions|");
-    create_data.request.push_str(&conditions_key);
-  }
-
-  let configured_export_type = create_data
-    .parser_options
+  let configured_export_type = data
+    .rule_options
+    .parser
     .as_deref()
     .and_then(|options| options.get_css_module())
     .and_then(|options| options.export_type);
-  // Match the module's effective export type for every incoming dependency so
-  // unconditional CSS imports, compositions and JS imports share an instance.
-  if let Some(export_type) = export_type.or(configured_export_type) {
-    append_css_export_type_key(create_data, export_type);
-  }
-
-  Ok(None)
-}
-
-#[plugin_hook(NormalModuleFactoryModule for CssPlugin)]
-async fn normal_module_factory_module(
-  &self,
-  data: &mut ModuleFactoryCreateData,
-  _create_data: &NormalModuleCreateData,
-  module: &mut BoxModule,
-) -> Result<()> {
-  let Some(dependency) = data.dependencies.first() else {
-    return Ok(());
-  };
-
-  let (import, export_type) = css_dependency_meta(dependency.as_ref());
-  if import.is_none()
-    && export_type.is_none()
-    && dependency
-      .downcast_ref::<CssIcssImportDependency>()
-      .is_none()
+  // Default-link @imports share a module with JS imports when exportType is unset.
+  let export_type =
+    export_type.filter(|&ty| ty != CssExportType::Link || configured_export_type.is_some());
+  let effective_export_type = export_type.or(configured_export_type);
+  let conditional_import = import.and_then(|import| {
+    let depth = import.render_conditions().count();
+    (depth > 0).then_some((import, depth))
+  });
+  let (id, inherited_render_conditions, conditional_import_ancestors) = if let Some((
+    import,
+    condition_depth,
+  )) = conditional_import
   {
-    return Ok(());
+    let incoming_ancestors = import.take_conditional_import_ancestors();
+    for extra_dep in &resolve_data.dependencies[1..] {
+      if let (Some(extra_import), _) = css_dependency_meta(extra_dep.as_ref()) {
+        extra_import.take_conditional_import_ancestors();
+      }
+    }
+
+    if condition_depth > MAX_CSS_IMPORT_CONDITION_DEPTH {
+      return Err(error!(
+        "Conditional CSS @import nesting depth exceeded the maximum of {MAX_CSS_IMPORT_CONDITION_DEPTH}"
+      ));
+    }
+
+    let ancestor_key = CssConditionalImportKey {
+      request: data.request.as_str().into(),
+      module_type: data.module_type,
+      layer: data.layer.as_deref().map(Box::from),
+      export_type: effective_export_type,
+    };
+    let conditional_import_ancestors = if let Some(ancestors) = &incoming_ancestors
+      && let Some(&ancestor_depth) = ancestors.get(&ancestor_key)
+    {
+      if condition_depth > ancestor_depth {
+        return Err(error!(
+          "Circular conditional CSS @import detected for '{}'",
+          data.raw_request
+        ));
+      }
+      Some(Arc::clone(ancestors))
+    } else {
+      let mut next_ancestors = incoming_ancestors.map_or_default(Arc::unwrap_or_clone);
+      next_ancestors.insert(ancestor_key, condition_depth);
+      Some(Arc::new(next_ancestors))
+    };
+
+    let conditions = css_module_render_conditions_identifier(import.render_conditions())
+      .expect("condition_depth > 0 implies non-empty render conditions");
+    let modifiers: &[&str] = match effective_export_type {
+      None => &["css-render-conditions", conditions.as_str()],
+      Some(ty) => &[
+        "css-render-conditions",
+        conditions.as_str(),
+        "css-export-type",
+        ty.as_str(),
+      ],
+    };
+    (
+      NormalModule::create_identifier(&data, modifiers),
+      import.render_conditions().cloned().collect(),
+      conditional_import_ancestors,
+    )
+  } else {
+    let modifiers: &[&str] = match effective_export_type {
+      None => &[],
+      Some(ty) => &["css-export-type", ty.as_str()],
+    };
+    (
+      NormalModule::create_identifier(&data, modifiers),
+      Vec::new(),
+      None,
+    )
+  };
+  let mut module = NormalModule::new(id, data);
+
+  if import.is_some() || export_type.is_some() || dependency.is::<CssIcssImportDependency>() {
+    module.build_result_mut().build_info_mut().css = Some(Box::new(CssBuildInfo {
+      inherited_render_conditions,
+      export_type,
+      css_import_dependency: import.is_some(),
+      conditional_import_ancestors,
+      ..Default::default()
+    }));
   }
-
-  let css_build_info = module
-    .build_result_mut()
-    .build_info_mut()
-    .css
-    .get_or_insert_with(|| Box::new(CssBuildInfo::default()));
-  css_build_info.inherited_render_conditions =
-    import.map_or_default(|dep| dep.render_conditions().cloned().collect());
-  css_build_info.render_condition = CssModuleRenderCondition::default();
-  css_build_info.export_type = export_type;
-  css_build_info.css_import_dependency = import.is_some();
-
-  Ok(())
+  Ok(Some(module.boxed()))
 }
 
 #[plugin_hook(CompilerCompilation for CssPlugin)]
@@ -391,12 +439,10 @@ async fn compilation(
 // stylesheet is imported. Otherwise the first stylesheet added via HMR is emitted but
 // never requested, because the runtime baked at the initial build lacks `hmrC.css`.
 fn has_css_module_rule(effects: &[ModuleRuleEffect]) -> bool {
-  effects.iter().any(|effect| {
-    matches!(
-      effect.r#type,
-      Some(ModuleType::Css | ModuleType::CssModule | ModuleType::CssAuto | ModuleType::CssGlobal)
-    )
-  })
+  effects
+    .iter()
+    .filter_map(|effect| effect.r#type)
+    .any(|ty| CSS_MODULE_TYPES.contains(&ty))
 }
 
 #[plugin_hook(CompilationRuntimeRequirementInTree for CssPlugin)]
@@ -634,12 +680,8 @@ impl Plugin for CssPlugin {
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx
       .normal_module_factory_hooks
-      .after_resolve
-      .tap(normal_module_factory_after_resolve::new(self));
-    ctx
-      .normal_module_factory_hooks
-      .module
-      .tap(normal_module_factory_module::new(self));
+      .create_module_class
+      .tap(create_module_class::new(self));
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx
       .compilation_hooks
@@ -654,12 +696,7 @@ impl Plugin for CssPlugin {
       .render_manifest
       .tap(render_manifest::new(self));
 
-    for module_type in [
-      ModuleType::Css,
-      ModuleType::CssGlobal,
-      ModuleType::CssModule,
-      ModuleType::CssAuto,
-    ] {
+    for module_type in CSS_MODULE_TYPES {
       ctx.register_parser_and_generator_builder(
         module_type,
         Box::new(|parser_options, generator_options| {

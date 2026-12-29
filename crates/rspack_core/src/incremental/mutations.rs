@@ -139,6 +139,8 @@ impl Mutations {
         let mg = compilation.get_module_graph();
         let mut modules = self.get_affected_modules_with_module_graph(mg);
         let mut chunks = FxHashSet::default();
+        let mut transitive_modules = Vec::new();
+        let mut transitive_visited = IdentifierSet::default();
         for mutation in self.iter() {
           match mutation {
             Mutation::ModuleSetAsync { module } => {
@@ -146,10 +148,9 @@ impl Mutations {
             }
             Mutation::ModuleSetId { module } => {
               modules.insert(*module);
-              modules.extend(
-                mg.get_incoming_connections(module)
-                  .filter_map(|c| c.original_module_identifier),
-              );
+              if transitive_visited.insert(*module) {
+                transitive_modules.push((*module, true));
+              }
             }
             Mutation::ChunkAdd { chunk } => {
               chunks.insert(chunk);
@@ -177,6 +178,24 @@ impl Mutations {
               );
             }
             _ => {}
+          }
+        }
+        while let Some((current, include_direct)) = transitive_modules.pop() {
+          for connection in mg.get_incoming_connections(&current) {
+            let Some(origin) = connection.original_module_identifier else {
+              continue;
+            };
+            let is_transitive = matches!(
+              mg.dependency_by_id(&connection.dependency_id)
+                .could_affect_referencing_module(),
+              AffectType::Transitive
+            );
+            if include_direct || is_transitive {
+              modules.insert(origin);
+            }
+            if is_transitive && transitive_visited.insert(origin) {
+              transitive_modules.push((origin, false));
+            }
           }
         }
         modules.extend(chunks.into_iter().flat_map(|chunk| {

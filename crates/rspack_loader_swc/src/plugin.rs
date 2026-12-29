@@ -68,9 +68,8 @@ pub(crate) async fn resolve_loader(
     }
 
     let loader = Arc::new(
-      SwcLoader::new(options)
-        .to_rspack_result_with_detail(options, "failed to parse builtin:swc-loader options")?
-        .with_request(loader_request.as_str().into()),
+      SwcLoader::new(loader_request, options)
+        .to_rspack_result_with_detail(options, "failed to parse builtin:swc-loader options")?,
     );
 
     SWC_LOADER_CACHE.write().await.insert(

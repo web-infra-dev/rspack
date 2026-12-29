@@ -507,3 +507,44 @@ async fn initial_missing_scan_clearing_missing_ancestor_reports_existing_sibling
     "expected previously present sibling existing.js removal before ancestor sweep clears snapshot, got {batch:?}"
   );
 }
+
+#[tokio::test]
+async fn stale_metadata_before_directory_removal_does_not_report_a_change() {
+  use notify::event::{MetadataKind, ModifyKind};
+
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let parent = temp
+    .path()
+    .canonicalize()
+    .expect("canonicalize")
+    .assert_utf8();
+  let child = parent.join("child");
+  fs::create_dir(&child).expect("create child");
+  let mut analyzer = DirectoryAnalyzer::default();
+  analyzer
+    .register_and_scan_context(intern(&parent), SystemTime::now())
+    .await
+    .expect("scan parent");
+  analyzer
+    .update(
+      (vec![intern(&child)], vec![]),
+      Default::default(),
+      Default::default(),
+    )
+    .await
+    .expect("watch child as an entry");
+
+  fs::remove_dir(&child).expect("remove child");
+  for kind in [
+    EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+    EventKind::Remove(RemoveKind::Folder),
+  ] {
+    analyzer.on_native_event(Event::new(kind).add_path(child.as_std_path().to_path_buf()));
+  }
+
+  let batch = tokio::time::timeout(Duration::from_secs(5), analyzer.next_event_batch())
+    .await
+    .expect("receive directory removal");
+  assert_eq!(batch.raw, vec![(intern(&child), FsEventKind::Remove)]);
+  assert_eq!(batch.context_removal, Some(intern(&child)));
+}

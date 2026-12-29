@@ -518,28 +518,38 @@ impl ChunkGraph {
       return vec![];
     }
 
-    chunk_graph_chunk
-      .modules
-      .iter()
-      .filter_map(|mid| {
-        if let Some(source_types) = source_types
-          && let Some(module_source_types) = source_types.get(mid)
-        {
-          if module_source_types.contains(&source_type) {
-            Some(*mid)
-          } else {
-            None
-          }
+    let mut identifiers = chunk_graph_chunk.modules.iter().filter_map(|mid| {
+      if let Some(source_types) = source_types
+        && let Some(module_source_types) = source_types.get(mid)
+      {
+        if module_source_types.contains(&source_type) {
+          Some(*mid)
         } else {
-          let module = module_graph.module_by_identifier(mid)?;
-          if module.source_types(module_graph).contains(&source_type) {
-            Some(module.identifier())
-          } else {
-            None
-          }
+          None
         }
-      })
-      .collect::<Vec<_>>()
+      } else {
+        let module = module_graph.module_by_identifier(mid)?;
+        if module.source_types(module_graph).contains(&source_type) {
+          Some(module.identifier())
+        } else {
+          None
+        }
+      }
+    });
+
+    // Most modules in a JavaScript chunk contribute to its content hash.
+    // Avoid growing the buffer repeatedly, but keep empty results allocation-free.
+    if source_type == SourceType::JavaScript {
+      let Some(first) = identifiers.next() else {
+        return vec![];
+      };
+      let mut modules = Vec::with_capacity(chunk_graph_chunk.modules.len());
+      modules.push(first);
+      modules.extend(identifiers);
+      modules
+    } else {
+      identifiers.collect()
+    }
   }
 
   pub fn get_number_of_chunk_modules(&self, chunk: &ChunkUkey) -> usize {

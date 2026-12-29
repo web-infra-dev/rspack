@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use napi::{Env, JsString, JsValue, bindgen_prelude::*};
+use napi::{Env, JsString, JsValue, Property, bindgen_prelude::*};
 use rspack_core::CompilerId;
 use rspack_napi::{OneShotRef, WeakRef};
 

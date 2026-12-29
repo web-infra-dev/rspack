@@ -153,3 +153,54 @@ async fn windows_dos_device_paths() {
     assert_eq!(resolution.fragment(), Some("#fragment"));
   }
 }
+
+#[tokio::test]
+async fn resolver_releases_package_json_after_clear_and_drop() {
+  use std::sync::Arc;
+
+  let temp = tempfile::tempdir().expect("tempdir should be created");
+  let root = temp.path().to_path_buf().assert_utf8();
+  let nm_pkg = root.join("node_modules/pkg");
+  std::fs::create_dir_all(&nm_pkg).expect("node_modules/pkg dir should be created");
+  std::fs::write(root.join("package.json"), r#"{"name":"root"}"#).expect("package.json written");
+  std::fs::write(root.join("index.js"), "").expect("index.js written");
+  std::fs::write(nm_pkg.join("index.js"), "").expect("pkg/index.js written");
+
+  let resolver = Resolver::new(ResolveOptions::default());
+
+  let res1 = resolver
+    .resolve(&root, "./index.js")
+    .await
+    .expect("index.js should resolve");
+  let weak_pkg1 = Arc::downgrade(res1.package_json().expect("package.json exists"));
+  drop(res1);
+  let pkg_res1 = resolver
+    .resolve(&root, "pkg")
+    .await
+    .expect("pkg should resolve");
+  drop(pkg_res1);
+
+  resolver.clear_cache();
+  assert!(
+    weak_pkg1.upgrade().is_none(),
+    "PackageJson should be released after clear_cache()"
+  );
+
+  let res2 = resolver
+    .resolve(&root, "./index.js")
+    .await
+    .expect("index.js should resolve after clear_cache");
+  let weak_pkg2 = Arc::downgrade(res2.package_json().expect("package.json exists"));
+  drop(res2);
+  let pkg_res2 = resolver
+    .resolve(&root, "pkg")
+    .await
+    .expect("pkg should resolve after clear_cache");
+  drop(pkg_res2);
+
+  drop(resolver);
+  assert!(
+    weak_pkg2.upgrade().is_none(),
+    "PackageJson should be released after drop(resolver)"
+  );
+}

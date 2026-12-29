@@ -5,6 +5,7 @@ use rspack_util::{
 };
 use smallvec::SmallVec;
 use swc_next_ecma_ast::*;
+use swc_next_ecma_semantic::scope::ScopeFlags;
 
 use super::{
   AllowedMemberTypes, CallHooksName, ExpressionExpressionInfo, JavascriptParser,
@@ -297,9 +298,11 @@ impl<'parser> JavascriptParser<'parser> {
   fn walk_with_statement(&mut self, stmt: WithStatement) {
     self.in_block_scope(true, |this| {
       this.walk_expression(stmt.object(this.ast.ast));
+      let old_in_with = std::mem::replace(&mut this.in_with, true);
       this.in_semantic_scope(stmt.node_id(), |this| {
         this.walk_nested_statement(stmt.body(this.ast.ast));
       });
+      this.in_with = old_in_with;
     });
   }
 
@@ -1565,7 +1568,7 @@ impl<'parser> JavascriptParser<'parser> {
           .semantic
           .scope(this.definitions_db.semantic_context.scope)
           .flags
-          .strict
+          .contains(ScopeFlags::STRICT)
       {
         for directive in ast.nodes(body.directives(ast)) {
           if ast.get_utf8(directive.value(ast)) == "use strict" {

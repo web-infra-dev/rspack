@@ -30,11 +30,11 @@ Rspack 默认提供两个缓存组：
 在生产模式下，Rspack 默认按以下条件拆分 chunk：
 
 - 拆分出的 chunk 可供多个 chunk 共享，或者包含来自 `node_modules` 的模块。
-- 拆分出的 chunk 体积至少为 20,000 字节，按代码压缩和 gzip 压缩前的模块体积计算。
+- `javascript` 和 `unknown` 的最小体积为 20,000 字节，按代码压缩和 gzip 压缩前的模块体积计算。CSS 等其他类型没有最小体积限制。
 - 按需加载时，并行请求数不超过 30。
 - 初始加载时，并行请求数不超过 30。
 
-在其他模式下，[`minSize`](#splitchunksminsize) 默认为 `10000` 字节，[`maxAsyncRequests`](#splitchunksmaxasyncrequests) 和 [`maxInitialRequests`](#splitchunksmaxinitialrequests) 均默认为 `Infinity`（不限制请求数量）。
+在其他模式下，`javascript` 和 `unknown` 的 [`minSize`](#splitchunksminsize) 默认降为 `10000` 字节。[`maxAsyncRequests`](#splitchunksmaxasyncrequests) 和 [`maxInitialRequests`](#splitchunksmaxinitialrequests) 均默认为 `Infinity`（不限制请求数量）。
 
 ## 示例
 
@@ -72,7 +72,7 @@ export default {
       chunks: 'async',
       dedupDepth: 1,
       minChunks: 1,
-      minSize: 20000,
+      minSize: { javascript: 20000, css: 0, unknown: 20000 },
       maxAsyncRequests: 30,
       maxInitialRequests: 30,
       cacheGroups: {
@@ -558,13 +558,14 @@ export default {
 
 source type 表示模块生成的内容类型，与缓存组 [`type`](#type) 匹配的模块类型（如 `javascript/auto`）不同。检查体积时，只考虑待抽离模块中存在的 source type，并分别比较各自的体积。因此，JavaScript 和 CSS 的体积不会相加，只有 JavaScript 的 chunk 也无需满足 CSS 的阈值。
 
-例如，添加 `wasm`，让 WebAssembly 也参与体积检查，同时用 `'...'` 保留默认的 source type：
+例如，添加 `wasm`，让数字形式的 `minSize` 也适用于 WebAssembly，同时用 `'...'` 保留默认的 source type：
 
 ```js filename="rspack.config.mjs"
 export default {
   optimization: {
     splitChunks: {
       defaultSizeTypes: ['wasm', '...'],
+      minSize: 20000,
     },
   },
 };
@@ -937,7 +938,9 @@ export default {
 ### splitChunks.minSize
 
 - **类型：** `number | Record<string, number>`
-- **默认值：** 生产环境下为 `20000`, 其余为 `10000`
+- **默认值：** 生产模式下为 `{ javascript: 20000, css: 0, unknown: 20000 }`，其他模式下为 `{ javascript: 10000, css: 0, unknown: 10000 }`。
+
+修改 `defaultSizeTypes` 不会改变这个对象。对象中未列出的类型（如 `wasm` 和 `css/mini-extract`）默认没有最小体积限制。
 
 设置待抽离模块的最小体积，单位为字节。设为数字时，同一阈值会分别应用于 [`defaultSizeTypes`](#splitchunksdefaultsizetypes) 中的各个 source type。例如，将阈值设为 100KB：
 

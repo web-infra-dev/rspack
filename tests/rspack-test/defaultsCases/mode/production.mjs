@@ -53,9 +53,12 @@ export default {
 			+       "maxAsyncRequests": 30,
 			+       "maxInitialRequests": 30,
 			@@ ... @@
-			-       "minSize": 10000,
+			-         "javascript": 10000,
+			-         "unknown": 10000,
+			+         "javascript": 20000,
+			+         "unknown": 20000,
+			@@ ... @@
 			-       "usedExports": false,
-			+       "minSize": 20000,
 			+       "usedExports": true,
 			@@ ... @@
 			-     "usedExports": false,

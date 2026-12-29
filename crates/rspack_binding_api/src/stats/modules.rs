@@ -213,8 +213,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
       .module_graph_module_by_identifier(&identifier)
       .unwrap_or_else(|| panic!("Could not find ModuleGraphModule by identifier: {identifier:?}"));
 
-    let affected = &self.build.affected_modules;
-    let built = affected.added().contains(&identifier) || affected.updated().contains(&identifier);
+    let built = self.build.built_modules().contains(&identifier);
     let code_generated = compilation.code_generated_modules.contains(&identifier);
     let sizes = module
       .source_types(module_graph)

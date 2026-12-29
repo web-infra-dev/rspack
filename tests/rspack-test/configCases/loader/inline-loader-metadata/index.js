@@ -6,11 +6,11 @@ it("should preserve codeFilter, parallel, and options for ??ident inline request
 	expect(require("!!./transform-loader.mjs??shared-js!./plain.js")).toEqual({
 		original: "plain"
 	});
-	expect(require("!!./transform-loader.mjs??regexp-filter!./marked-a.js")).toEqual({
+	expect(require("!!./transform-loader.mjs??regexp#filter!./marked-a.js")).toEqual({
 		value: "regexp-hit",
 		parallel: true
 	});
-	expect(require("!!./transform-loader.mjs??regexp-filter!./plain.js")).toEqual({
+	expect(require("!!./transform-loader.mjs??regexp#filter!./plain.js")).toEqual({
 		original: "plain"
 	});
 	expect(require("!!builtin:swc-loader??shared-swc!./shared.ts").default).toBe(42);

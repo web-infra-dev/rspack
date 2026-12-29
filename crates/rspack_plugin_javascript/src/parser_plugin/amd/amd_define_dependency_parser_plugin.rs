@@ -195,7 +195,7 @@ impl AMDDefineDependencyParserPlugin {
       } else if param_str == "exports" {
         Arc::new(AMDExportsDependency::new(range.into()))
       } else if param_str == "module" {
-        Arc::new(ModuleArgumentDependency::new(None, range.into(), None))
+        Arc::new(ModuleArgumentDependency::new(None, range.into()))
       } else if let Some(local_module) = parser.get_local_module_mut(
         &named_module
           .as_ref()

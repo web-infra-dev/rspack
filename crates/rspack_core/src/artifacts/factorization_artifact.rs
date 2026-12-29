@@ -27,11 +27,16 @@ impl FactorizeInfo {
       !related_dep_ids.is_empty(),
       "factorization should contain at least one dependency"
     );
+    let collect = |paths: InternedPathSet| {
+      let mut items = Vec::with_capacity(paths.len());
+      items.extend(paths);
+      InternedPathList::from_vec(items)
+    };
     Self {
       related_dep_ids,
-      file_dependencies: file_dependencies.into_iter().collect(),
-      context_dependencies: context_dependencies.into_iter().collect(),
-      missing_dependencies: missing_dependencies.into_iter().collect(),
+      file_dependencies: collect(file_dependencies),
+      context_dependencies: collect(context_dependencies),
+      missing_dependencies: collect(missing_dependencies),
       diagnostics,
     }
   }
@@ -68,6 +73,7 @@ impl FactorizeInfo {
 #[derive(Debug, Default)]
 pub(crate) struct FactorizationArtifact {
   infos: FxHashMap<DependencyId, FactorizeInfo>,
+  // The first dependency owns the record. Only its siblings need a reverse lookup.
   dependency_owners: FxHashMap<DependencyId, DependencyId>,
 }
 
@@ -80,7 +86,7 @@ impl FactorizationArtifact {
       "record_factorization should revoke the previous factorization before inserting"
     );
 
-    for dep_id in info.related_dep_ids() {
+    for dep_id in &info.related_dep_ids()[1..] {
       let previous_owner = self.dependency_owners.insert(*dep_id, owner_dep_id);
       debug_assert!(
         previous_owner.is_none() || previous_owner == Some(owner_dep_id),
@@ -91,17 +97,14 @@ impl FactorizationArtifact {
   }
 
   pub(crate) fn get(&self, dep_id: &DependencyId) -> Option<&FactorizeInfo> {
-    let owner_dep_id = self.dependency_owners.get(dep_id)?;
+    let owner_dep_id = self.dependency_owners.get(dep_id).unwrap_or(dep_id);
     self.infos.get(owner_dep_id)
   }
 
   pub(crate) fn revoke(&mut self, dep_id: &DependencyId) -> Option<(DependencyId, FactorizeInfo)> {
-    let owner_dep_id = *self.dependency_owners.get(dep_id)?;
-    let info = self
-      .infos
-      .remove(&owner_dep_id)
-      .expect("factorization owner should have info");
-    for related_dep_id in info.related_dep_ids() {
+    let owner_dep_id = *self.dependency_owners.get(dep_id).unwrap_or(dep_id);
+    let info = self.infos.remove(&owner_dep_id)?;
+    for related_dep_id in &info.related_dep_ids()[1..] {
       self.dependency_owners.remove(related_dep_id);
     }
     Some((owner_dep_id, info))

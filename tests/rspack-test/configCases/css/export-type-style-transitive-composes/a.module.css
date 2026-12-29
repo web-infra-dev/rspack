@@ -1,0 +1,4 @@
+.a {
+  composes: base from "./b.module.css";
+  margin: 1px;
+}

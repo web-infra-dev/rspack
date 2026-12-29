@@ -85,6 +85,14 @@ macro_rules! bail {
   };
 }
 
+macro_rules! bail_evaluated {
+  ($plugin:ident, $method:ident, ($parser:ident $(, $arg:expr)*)) => {
+    if let Some(result) = $plugin.$method($parser $(, $arg)*) {
+      return (!$parser.in_with || result.is_identifier()).then_some(result);
+    }
+  };
+}
+
 macro_rules! notify {
   ($plugin:ident, $method:ident, $args:tt) => {
     $plugin.$method $args;
@@ -580,7 +588,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
     parser: &mut JavascriptParser<'p>,
     expr: Expr,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    dispatch!(self, bail, Evaluate, evaluate, (parser, expr));
+    dispatch!(self, bail_evaluated, Evaluate, evaluate, (parser, expr));
     None
   }
 
@@ -624,7 +632,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
   ) -> Option<BasicEvaluatedExpression<'p>> {
     dispatch!(
       self,
-      bail,
+      bail_evaluated,
       EvaluateCallExpression,
       evaluate_call_expression,
       (parser, name, expr)
@@ -659,7 +667,7 @@ impl<'p: 'a, 'a> JavascriptParserPlugin<'p, 'a> for JavaScriptParserPluginDrive 
   ) -> Option<BasicEvaluatedExpression<'p>> {
     dispatch!(
       self,
-      bail,
+      bail_evaluated,
       EvaluateIdentifier,
       evaluate_identifier,
       (parser, for_name, member_expr_info, start, end)

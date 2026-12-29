@@ -12,7 +12,7 @@ use rspack_core::{
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_plugin_javascript::dependency::CommonJsRequireDependency;
-use rspack_util::json_stringify;
+use rspack_util::{concat_string, json_stringify};
 
 use crate::{
   dependency::{DependencyOptions, LazyCompilationDependency, ReservedExternalDependency},
@@ -81,7 +81,7 @@ impl LazyCompilationProxyModule {
     reserved_externals: Arc<[String]>,
     reserved_layer_externals: Arc<[ReservedLayerExternals]>,
   ) -> Self {
-    let lib_ident = lib_ident.map(|s| format!("{s}!lazy-compilation-proxy"));
+    let lib_ident = lib_ident.map(|s| concat_string!(s, "!lazy-compilation-proxy"));
 
     let original_dependency = &create_data.dependencies[0];
     let dep_options = DependencyOptions {
@@ -265,12 +265,16 @@ impl Module for LazyCompilationProxyModule {
 
     let block = self.get_blocks().first();
 
-    let client = format!(
-      "var client = {}(\"{}\");\nvar data = {};",
+    let client = concat_string!(
+      "var client = ",
       runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE),
+      "(\"",
       ChunkGraph::get_module_id(&compilation.module_ids_artifact, *client_module)
-        .expect("should have module id"),
-      simd_json::to_string(&self.identifier).expect("should serialize identifier")
+        .expect("should have module id")
+        .as_str(),
+      "\");\nvar data = ",
+      simd_json::to_string(&self.identifier).expect("should serialize identifier"),
+      ";"
     );
 
     let module_argument = runtime_template.render_module_argument(ModuleArgument::Module);

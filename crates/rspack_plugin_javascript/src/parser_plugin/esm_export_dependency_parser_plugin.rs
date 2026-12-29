@@ -5,7 +5,7 @@ use rspack_core::{
   BoxDependency, ConstDependency, DependencyRange, DependencyType, EvaluatedInlinableValue,
   ImportPhase,
 };
-use rspack_util::{SpanExt, ryu_js, swc::AstSubRangeExt};
+use rspack_util::{SpanExt, concat_string, ryu_js, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
   CommentKind, ExportDefaultDeclarationKind, ExportDefaultDeclarationKindData, ExprData, GetSpan,
   Span,
@@ -228,7 +228,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         inlinable,
         enum_value,
         this_free,
-        statement_span.into(),
         loc,
       ))
     };
@@ -345,7 +344,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         c.iter()
           .dedup()
           .map(|c| match c.kind {
-            CommentKind::Block => format!("/*{}*/", c.text),
+            CommentKind::Block => concat_string!("/*", c.text, "*/"),
             CommentKind::Line => format!("//{}\n", c.text),
           })
           .collect_vec()
@@ -364,13 +363,14 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         };
         Some(DeclarationId::Func(DeclarationInfo::new(
           DependencyRange::new(start, end),
-          format!(
-            "{}function{} ",
+          concat_string!(
             if f.r#async(ast) { "async " } else { "" },
+            "function",
             if f.generator(ast) { "*" } else { "" },
+            " "
           ),
-          format!(
-            r#"({}"#,
+          concat_string!(
+            "(",
             if params.items(ast).is_empty() && params.rest(ast).is_none() {
               ") "
             } else {

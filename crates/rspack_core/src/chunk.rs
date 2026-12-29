@@ -1,6 +1,6 @@
 mod asset_files;
 
-use std::fmt::Debug;
+use std::{cmp::Ordering, fmt::Debug};
 
 use itertools::Itertools;
 use rayon::prelude::*;
@@ -114,6 +114,13 @@ pub struct Chunk {
   auxiliary_files: HashSet<String>,
   chunk_reason: Option<String>,
   rendered: bool,
+}
+
+// Keep one comparator type so the different group iterators share the same slice sort.
+fn group_index_comparator(
+  chunk_group_by_ukey: &ChunkGroupByUkey,
+) -> impl Fn(&&ChunkGroupUkey, &&ChunkGroupUkey) -> Ordering {
+  move |a, b| sort_group_by_index(a, b, chunk_group_by_ukey)
 }
 
 impl Chunk {
@@ -340,7 +347,7 @@ impl Chunk {
     self
       .groups
       .iter()
-      .sorted_by(|a, b| sort_group_by_index(a, b, chunk_group_by_ukey))
+      .sorted_by(group_index_comparator(chunk_group_by_ukey))
   }
 
   pub fn get_entry_options<'a>(
@@ -584,7 +591,7 @@ impl Chunk {
         for child_ukey in chunk_group
           .children
           .iter()
-          .sorted_by(|a, b| sort_group_by_index(a, b, chunk_group_by_ukey))
+          .sorted_by(group_index_comparator(chunk_group_by_ukey))
         {
           if let Some(chunk_group) = chunk_group_by_ukey.get(child_ukey) {
             queue.insert(chunk_group.ukey);
@@ -672,7 +679,7 @@ impl Chunk {
         for child_ukey in chunk_group
           .children
           .iter()
-          .sorted_by(|a, b| sort_group_by_index(a, b, chunk_group_by_ukey))
+          .sorted_by(group_index_comparator(chunk_group_by_ukey))
         {
           if let Some(chunk_group) = chunk_group_by_ukey.get(child_ukey) {
             if chunk_group.is_initial() && !initial_queue.contains(&chunk_group.ukey) {
@@ -786,19 +793,17 @@ impl Chunk {
     // SAFETY: module identifier is unique
     modules.sort_unstable_by_key(|m| m.as_str());
 
-    hasher.with_buffered_writer(|writer| {
-      for module_identifier in modules {
-        if let Some(hash) = compilation
-          .code_generation_results
-          .get_hash(&module_identifier, Some(&self.runtime))
-        {
-          writer.write(hash.encoded().as_bytes());
-          if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
-            writer.write(&module_id.precomputed_hash().to_le_bytes());
-          }
+    for module_identifier in modules {
+      if let Some(hash) = compilation
+        .code_generation_results
+        .get_hash(&module_identifier, Some(&self.runtime))
+      {
+        hasher.write(hash.encoded().as_bytes());
+        if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
+          hasher.write(&module_id.precomputed_hash().to_le_bytes());
         }
       }
-    });
+    }
 
     if !runtime_modules.is_empty() {
       for (runtime_module_identifier, _) in
@@ -849,7 +854,7 @@ impl Chunk {
       for child_group_ukey in group
         .children
         .iter()
-        .sorted_by(|a, b| sort_group_by_index(a, b, chunk_group_by_ukey))
+        .sorted_by(group_index_comparator(chunk_group_by_ukey))
       {
         let child_group = chunk_group_by_ukey.expect_get(child_group_ukey);
         let order = child_group

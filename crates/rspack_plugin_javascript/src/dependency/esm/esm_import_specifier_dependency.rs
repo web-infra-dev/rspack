@@ -10,7 +10,7 @@ use rspack_core::{
   DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
   DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
   DependencyTemplate, DependencyTemplateType, DependencyType, ExportPresenceMode, ExportProvided,
-  ExportsInfoArtifact, ExportsType, ForwardId, ImportAttributes, ImportPhase,
+  ExportsInfoArtifact, ExportsInfoData, ExportsType, ForwardId, ImportAttributes, ImportPhase,
   JavascriptParserOptions, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleGraphConnection, ModuleIdentifier, ModuleRef, ModuleReferenceFlags, ReferencedExport,
   ReferencedExportPath, ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
@@ -20,12 +20,12 @@ use rspack_core::{
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_util::json_stringify_str;
+use rspack_util::{concat_string, json_stringify_str};
 use rustc_hash::FxHashSet;
 use smallvec::smallvec;
 
-use super::{
-  esm_import_dependency::esm_import_dependency_get_linking_error, esm_import_dependency_apply,
+use super::esm_import_dependency::{
+  apply_active_esm_import, esm_import_dependency_get_linking_error,
 };
 use crate::{
   Atom, connection_active_inline_value_for_esm_import_specifier, connection_active_used_by_exports,
@@ -35,8 +35,36 @@ use crate::{
     is_dependency_export_presence_guarded, is_provided_by_exports_object,
   },
   is_export_inlined,
-  visitors::DestructuringAssignmentProperties,
+  visitors::{AtomMembers, DestructuringAssignmentProperties},
 };
+
+#[cacheable]
+#[derive(Debug)]
+enum ImportIds {
+  Single(#[cacheable(with=AsPreset)] Atom),
+  Other(#[cacheable(with=AsVec<AsPreset>)] Box<[Atom]>),
+}
+
+impl ImportIds {
+  fn new(mut ids: AtomMembers) -> Self {
+    if ids.len() == 1 {
+      return Self::Single(ids.remove(0));
+    }
+    // Box a full inline pair directly. Going through Vec would allocate spare
+    // capacity and immediately shrink it again.
+    Self::Other(match ids.into_inner() {
+      Ok(pair) => Box::new(pair),
+      Err(ids) => ids.into_boxed_slice(),
+    })
+  }
+
+  fn as_slice(&self) -> &[Atom] {
+    match self {
+      Self::Single(id) => std::slice::from_ref(id),
+      Self::Other(ids) => ids,
+    }
+  }
+}
 
 /// Rare import metadata kept off the common dependency allocation.
 #[cacheable]
@@ -64,8 +92,7 @@ pub struct ESMImportSpecifierDependency {
   asi_safe: bool,
   space_safe: bool,
   range: DependencyRange,
-  #[cacheable(with=AsVec<AsPreset>)]
-  ids: Box<[Atom]>,
+  ids: ImportIds,
   call: bool,
   direct_import: bool,
   used_by_exports: Option<Arc<UsedByExports>>,
@@ -90,7 +117,7 @@ impl ESMImportSpecifierDependency {
     asi_safe: bool,
     space_safe: bool,
     range: DependencyRange,
-    ids: Vec<Atom>,
+    ids: impl Into<AtomMembers>,
     call: bool,
     direct_import: bool,
     ns_access: bool,
@@ -110,7 +137,7 @@ impl ESMImportSpecifierDependency {
       asi_safe,
       space_safe,
       range,
-      ids: ids.into_boxed_slice(),
+      ids: ImportIds::new(ids.into()),
       call,
       direct_import,
       export_presence_mode,
@@ -175,32 +202,32 @@ impl ESMImportSpecifierDependency {
     })
   }
 
-  fn is_this_free_call(&self, ids: &[Atom], compilation: &rspack_core::Compilation) -> bool {
+  fn is_this_free_call<'a>(
+    &self,
+    ids: &[Atom],
+    compilation: &rspack_core::Compilation,
+    get_exports_info: impl FnOnce() -> Option<&'a ExportsInfoData>,
+  ) -> bool {
     if compilation.hot || !self.call || !self.direct_import {
       return false;
     }
-    let module_graph = compilation.get_module_graph();
-    module_graph
-      .module_identifier_by_dependency_id(&self.id)
-      .is_some_and(|module| {
-        is_this_free_export(
-          compilation
-            .exports_info_artifact
-            .get_exports_info_data(module),
-          ids,
-          module_graph,
-          &compilation.exports_info_artifact,
-        )
-      })
+    get_exports_info().is_some_and(|exports_info| {
+      is_this_free_export(
+        exports_info,
+        ids,
+        compilation.get_module_graph(),
+        &compilation.exports_info_artifact,
+      )
+    })
   }
 
   pub fn get_ids<'a>(&'a self, mg: &'a ModuleGraph) -> &'a [Atom] {
     mg.get_dep_meta_if_existing(&self.id)
-      .map_or(self.ids.as_ref(), |meta| meta.ids.as_slice())
+      .map_or(self.ids.as_slice(), |meta| meta.ids.as_slice())
   }
 
   pub fn imported_name(&self) -> &Atom {
-    self.ids.first().unwrap_or(&self.name)
+    self.ids.as_slice().first().unwrap_or(&self.name)
   }
 
   fn destructuring_properties(&self) -> Option<&DestructuringAssignmentProperties> {
@@ -239,10 +266,13 @@ impl ESMImportSpecifierDependency {
       // A namespace write must retain the property used by the generated access.
       let namespace_write = self.namespace_object_as_context && !self.call;
       vec![
-        ReferencedExport::from(v)
-          .with_can_mangle(!namespace_write)
-          .with_can_inline(!self.phase.is_defer() && !namespace_write)
-          .with_ns_access(self.ns_access),
+        match v {
+          [name] => ReferencedExport::from(name),
+          _ => ReferencedExport::from(v),
+        }
+        .with_can_mangle(!namespace_write)
+        .with_can_inline(!self.phase.is_defer() && !namespace_write)
+        .with_ns_access(self.ns_access),
       ]
     } else {
       create_exports_object_referenced()
@@ -352,6 +382,7 @@ impl Dependency for ESMImportSpecifierDependency {
 
     if let Some(diagnostic) = esm_import_dependency_get_linking_error(
       self,
+      module,
       self.get_ids(module_graph),
       module_graph,
       module_graph_cache,
@@ -488,7 +519,7 @@ impl Dependency for ESMImportSpecifierDependency {
   }
 
   fn forward_id(&self) -> ForwardId {
-    match self.ids.as_ref() {
+    match self.ids.as_slice() {
       [] => ForwardId::All,
       [_] if self.call && self.namespace_object_as_context => ForwardId::All,
       [first, ..] => ForwardId::Id(first.clone()),
@@ -532,19 +563,22 @@ impl DependencyCodeGeneration for ESMImportSpecifierDependency {
     // when the target const value changes.
     let module_graph = compilation.get_module_graph();
     let ids = self.get_ids(module_graph);
-    let Some(module) = module_graph.get_module_by_dependency_id(&self.id) else {
+    let Some(module_id) = module_graph
+      .module_identifier_by_dependency_id(&self.id)
+      .filter(|id| module_graph.module_by_identifier(id).is_some())
+    else {
       return;
     };
     let exports_info = compilation
       .exports_info_artifact
-      .get_exports_info_data(&module.identifier());
-    if self.is_this_free_call(ids, compilation) {
+      .get_exports_info_data(module_id);
+    if self.is_this_free_call(ids, compilation, || Some(exports_info)) {
       self.range.hash(hasher);
       ids.hash(hasher);
       true.hash(hasher);
     }
-    if let Some(UsedName::Inlined(inlined)) =
-      exports_info.get_used_name(&compilation.exports_info_artifact, runtime, ids)
+    if let Some(inlined) =
+      exports_info.get_inlined_used_name(&compilation.exports_info_artifact, runtime, ids)
     {
       ids.hash(hasher);
       inlined.hash(hasher);
@@ -578,6 +612,13 @@ impl ESMImportSpecifierDependencyTemplate {
       concatenation_scope,
       ..
     } = code_generatable_context;
+    let get_exports_info = || {
+      connection.map(|con| {
+        compilation
+          .exports_info_artifact
+          .get_exports_info_data(con.module_identifier())
+      })
+    };
     if let Some(scope) = concatenation_scope
       && let Some(con) = connection
       && scope.is_module_in_scope(con.module_identifier())
@@ -603,29 +644,34 @@ impl ESMImportSpecifierDependencyTemplate {
           ModuleReferenceFlags {
             call: dep.call,
             direct_import: dep.direct_import,
-            this_free: dep.is_this_free_call(ids, compilation),
+            this_free: dep.is_this_free_call(ids, compilation, get_exports_info),
             ..flags
           },
         )
       }
     } else {
-      let mg = code_generatable_context.compilation.get_module_graph();
-      let target_module = mg.get_module_by_dependency_id(&dep.id);
-      let import_var = code_generatable_context.compilation.get_import_var(
+      let mg = compilation.get_module_graph();
+      let target_module =
+        connection.and_then(|con| mg.module_by_identifier(con.module_identifier()));
+      let import_var = compilation.get_import_var(
         code_generatable_context.module.identifier(),
         target_module,
         dep.user_request(),
         dep.phase,
         code_generatable_context.runtime,
       );
-      let this_free = dep.is_this_free_call(ids, code_generatable_context.compilation);
-      esm_import_dependency_apply(
-        dep,
-        dep.source_order,
-        dep.phase,
-        Some(&import_var),
-        code_generatable_context,
-      );
+      let this_free = dep.is_this_free_call(ids, compilation, get_exports_info);
+      if target_active {
+        apply_active_esm_import(
+          dep,
+          dep.source_order,
+          dep.phase,
+          Some(&import_var),
+          connection,
+          target_module,
+          code_generatable_context,
+        );
+      }
       let TemplateContext {
         compilation,
         module,
@@ -643,7 +689,7 @@ impl ESMImportSpecifierDependencyTemplate {
         &dep.request,
         &import_var,
         ids,
-        &dep.id,
+        target_module,
         dep.call,
         !dep.direct_import || this_free,
         Some(dep.shorthand || asi_safe),
@@ -757,7 +803,7 @@ impl ESMImportSpecifierDependencyTemplate {
             "{start}(function(object) {{ return ({{}}).toString.call(object) === \"[object Module]\" ? ({{}}).hasOwnProperty.call(object, {key}) : {key} in object; }})({code})"
           )
         } else {
-          format!("{key} in {code}")
+          concat_string!(key, " in ", code)
         };
         source.replace(dep.range.start, dep.range.end, content, None)
       }
@@ -828,7 +874,7 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
     );
 
     if dep.shorthand {
-      source.insert(dep.range.end, format!(": {export_expr}"), None);
+      source.insert(dep.range.end, concat_string!(": ", export_expr), None);
     } else {
       let export_expr = if dep.space_safe {
         export_expr

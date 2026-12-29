@@ -9,8 +9,8 @@ use rspack_loader_runner::State as LoaderState;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{
-  JsLoaderRspackPlugin, JsLoaderRspackPluginInner, JsLoaderRunRequest, JsLoaderRunResult,
-  JsLoaderRunState, context::SerializedLoaderData,
+  JsLoaderRspackPlugin, JsLoaderRunRequest, JsLoaderRunResult, JsLoaderRunState,
+  context::SerializedLoaderData,
 };
 use crate::js_tasks::{JsTask, dispatcher_for_owner};
 

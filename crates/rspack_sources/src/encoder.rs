@@ -1,6 +1,6 @@
 use std::mem::MaybeUninit;
 
-use crate::Mapping;
+use crate::{Mapping, SourceMap};
 
 const B64_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 // Covers common short mappings while keeping empty/no-map encoders cheap.
@@ -236,7 +236,15 @@ impl FullMappingsEncoder {
   }
 }
 
+/// Delta bases after the last emitted line, independent of trailing unmapped text.
+pub(crate) struct LineMappingEnd {
+  pub(crate) generated_line: u32,
+  source_index: u32,
+  original_line: u32,
+}
+
 pub(crate) struct LinesOnlyMappingsEncoder {
+  max_source_index: u32,
   last_written_line: u32,
   current_line: u32,
   current_source_index: u32,
@@ -247,6 +255,7 @@ pub(crate) struct LinesOnlyMappingsEncoder {
 impl LinesOnlyMappingsEncoder {
   pub fn new() -> Self {
     Self {
+      max_source_index: 0,
       last_written_line: 0,
       current_line: 1,
       current_source_index: 0,
@@ -257,15 +266,75 @@ impl LinesOnlyMappingsEncoder {
 }
 
 impl LinesOnlyMappingsEncoder {
+  pub(crate) fn mapping_end(&self, source_count: usize) -> Option<LineMappingEnd> {
+    // A cached stream with an invalid source index needs normal replay filtering.
+    ((self.max_source_index as usize) < source_count).then_some(LineMappingEnd {
+      generated_line: self.last_written_line,
+      source_index: self.current_source_index,
+      original_line: self.current_original_line,
+    })
+  }
+
+  pub(crate) fn append_cached_lines(
+    &mut self,
+    map: &SourceMap,
+    end: &LineMappingEnd,
+    line_offset: u32,
+    source_indices: &[u32],
+  ) {
+    let base = source_indices[0];
+    let mut mappings = map.decoded_mappings();
+    // A shared line may already have a mapping. Deduplication can also
+    // change source deltas. In either case apply the usual per-line rules.
+    if self.last_written_line > line_offset
+      || !source_indices
+        .iter()
+        .enumerate()
+        .all(|(i, &index)| index.checked_sub(base) == Some(i as u32))
+    {
+      for mut mapping in mappings {
+        mapping.generated_line += line_offset;
+        if let Some(original) = &mut mapping.original {
+          original.source_index = source_indices[original.source_index as usize];
+        }
+        self.encode(&mapping);
+      }
+      return;
+    }
+
+    // Only the first segment depends on the preceding child's delta bases.
+    // Lines-only maps have no name field and at most one segment per line.
+    let mut first = mappings.next().expect("cached line maps are non-empty");
+    first.generated_line += line_offset;
+    if let Some(original) = &mut first.original {
+      original.source_index += base;
+    }
+    self.encode(&first);
+    let segments = map.mappings().trim_start_matches(';');
+    if let Some(separator) = segments.find(';') {
+      self
+        .mappings
+        .extend_from_slice(&segments.as_bytes()[separator..]);
+    }
+    self.current_line = line_offset + end.generated_line;
+    self.last_written_line = self.current_line;
+    self.current_source_index = base + end.source_index;
+    self.max_source_index = self
+      .max_source_index
+      .max(source_indices[source_indices.len() - 1]);
+    self.current_original_line = end.original_line;
+  }
+
   #[inline(always)]
   #[allow(unsafe_code)]
-  fn encode(&mut self, mapping: &Mapping) {
+  pub(crate) fn encode(&mut self, mapping: &Mapping) {
     if let Some(original) = &mapping.original {
-      if self.last_written_line == mapping.generated_line {
-        // avoid writing multiple original mappings per line
+      if self.last_written_line >= mapping.generated_line {
+        // Keep the first original mapping per line and never move backwards.
         return;
       }
       self.last_written_line = mapping.generated_line;
+      self.max_source_index = self.max_source_index.max(original.source_index);
 
       let line_delta = mapping.generated_line - self.current_line;
       if line_delta > 0 {
@@ -318,7 +387,7 @@ impl LinesOnlyMappingsEncoder {
 
   #[allow(unsafe_code)]
   #[inline]
-  fn drain(&mut self) -> String {
+  pub(crate) fn drain(&mut self) -> String {
     unsafe {
       // SAFETY: The `mappings` field in the source map consists solely of ASCII characters.
       String::from_utf8_unchecked(std::mem::take(&mut self.mappings))

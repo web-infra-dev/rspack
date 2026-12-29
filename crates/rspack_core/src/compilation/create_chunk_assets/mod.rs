@@ -140,6 +140,7 @@ pub async fn create_chunk_assets(
   .await;
 
   let mut chunk_render_results = ChunkRenderArtifact::default();
+  chunk_render_results.reserve(results.len());
   for result in results {
     let item = result.to_rspack_result()?;
     let (key, value) = item?;

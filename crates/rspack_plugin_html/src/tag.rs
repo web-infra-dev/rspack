@@ -12,13 +12,12 @@ use swc_html::ast::{Attribute, Child, Element, Namespace, Text};
 
 use crate::config::{HtmlRspackPluginBaseOptions, HtmlScriptLoading};
 
-// attributes are presented as plain string.
-// namespace is not supported currently.
+// Attribute namespaces are not supported currently.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HtmlPluginAttribute {
   pub attr_name: String,
-  // None is ``
+  /// `None` represents a valueless attribute such as `defer`.
   pub attr_value: Option<String>,
 }
 
@@ -51,14 +50,16 @@ pub struct HtmlPluginTag {
   pub asset: Option<String>,
 }
 
-fn serialize_attributes<S>(x: &Vec<HtmlPluginAttribute>, s: S) -> Result<S::Ok, S::Error>
+fn serialize_attributes<S>(attrs: &[HtmlPluginAttribute], s: S) -> Result<S::Ok, S::Error>
 where
   S: Serializer,
 {
-  let mut map = s.serialize_map(Some(x.len()))?;
-  for attr in x {
-    let attr_value = attr.attr_value.clone().unwrap_or("true".to_string());
-    map.serialize_entry(&attr.attr_name, &attr_value)?;
+  let mut map = s.serialize_map(Some(attrs.len()))?;
+  for attr in attrs {
+    match &attr.attr_value {
+      Some(value) => map.serialize_entry(&attr.attr_name, value)?,
+      None => map.serialize_entry(&attr.attr_name, &true)?,
+    }
   }
   map.end()
 }
@@ -67,6 +68,13 @@ fn deserialize_attributes<'de, D>(d: D) -> Result<Vec<HtmlPluginAttribute>, D::E
 where
   D: Deserializer<'de>,
 {
+  #[derive(Deserialize)]
+  #[serde(untagged)]
+  enum AttributeValue {
+    String(String),
+    Bool(bool),
+  }
+
   struct DataVisitor;
 
   impl<'de> Visitor<'de> for DataVisitor {
@@ -82,10 +90,15 @@ where
     {
       let mut res = vec![];
 
-      while let Some((k, v)) = access.next_entry::<String, Option<String>>()? {
+      while let Some((attr_name, value)) = access.next_entry::<String, Option<AttributeValue>>()? {
+        let attr_value = match value {
+          Some(AttributeValue::String(value)) => Some(value),
+          Some(AttributeValue::Bool(true)) => None,
+          Some(AttributeValue::Bool(false)) | None => continue,
+        };
         res.push(HtmlPluginAttribute {
-          attr_name: k,
-          attr_value: v.filter(|value| value != "true"),
+          attr_name,
+          attr_value,
         });
       }
 

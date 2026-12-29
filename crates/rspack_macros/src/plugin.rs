@@ -221,35 +221,33 @@ pub fn expand_fn(args: HookArgs, input: syn::ItemFn) -> proc_macro::TokenStream 
   let run_body = if tracing_enabled {
     let tracing_name = syn::LitStr::new(&format!("{name}:{fn_ident}"), name.span());
     let plugin_name = syn::LitStr::new(&format!("{name}"), name.span());
+    let span = quote! {
+      let __rspack_tracing_span = ::rspack_hook::__macro_helper::PluginSpanSite {
+        plugin: #plugin_name,
+        target: module_path!(),
+        file: file!(),
+      }.span(#tracing_name, line!());
+    };
     if is_async {
       quote! {
-        let __rspack_tracing_span = ::rspack_hook::__macro_helper::tracing::info_span!(
-          #tracing_name,
-          perfetto.track_name = #plugin_name,
-          perfetto.process_name = "Plugin Analysis"
-        );
-        let __rspack_plugin = #name::from_inner(&self.inner);
+        #span
         ::rspack_hook::__macro_helper::tracing::Instrument::instrument(
-          #name::#fn_ident(&__rspack_plugin, #(#rest_args,)*),
+          #name::#fn_ident(&self.inner, #(#rest_args,)*),
           __rspack_tracing_span,
         )
         .await
       }
     } else {
       quote! {
-        let __rspack_tracing_span = ::rspack_hook::__macro_helper::tracing::info_span!(
-          #tracing_name,
-          perfetto.track_name = #plugin_name,
-          perfetto.process_name = "Plugin Analysis"
-        );
+        #span
         let _rspack_tracing_span_guard = __rspack_tracing_span.enter();
-        #name::#fn_ident(&#name::from_inner(&self.inner), #(#rest_args,)*)
+        #name::#fn_ident(&self.inner, #(#rest_args,)*)
       }
     }
   } else if is_async {
-    quote! { #name::#fn_ident(&#name::from_inner(&self.inner), #(#rest_args,)*).await }
+    quote! { #name::#fn_ident(&self.inner, #(#rest_args,)*).await }
   } else {
-    quote! { #name::#fn_ident(&#name::from_inner(&self.inner), #(#rest_args,)*) }
+    quote! { #name::#fn_ident(&self.inner, #(#rest_args,)*) }
   };
 
   let hook_deref = stage_uses_self.then(|| {
@@ -266,13 +264,13 @@ pub fn expand_fn(args: HookArgs, input: syn::ItemFn) -> proc_macro::TokenStream 
   let expanded = quote! {
     #[allow(non_camel_case_types)]
     #vis struct #fn_ident #impl_generics #where_clause {
-      #vis inner: ::std::sync::Arc<#inner_ident #ty_generics>,
+      inner: #name #ty_generics,
     }
 
     impl #impl_generics #fn_ident #ty_generics #where_clause {
       #vis fn new(plugin: &#name #ty_generics) -> Self {
         #fn_ident {
-          inner: ::std::sync::Arc::clone(plugin.inner()),
+          inner: #name::from_inner(plugin.inner()),
         }
       }
     }

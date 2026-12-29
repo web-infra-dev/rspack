@@ -16,6 +16,8 @@ use crate::{
   DependenciesBlock, Dependency, ExportInfo, ImportedByDeferModulesArtifact,
   ModuleGraphCacheArtifact, RuntimeSpec, SideEffectsStateArtifact, UsedNameItem,
 };
+mod concatenation_bailout;
+pub use concatenation_bailout::*;
 mod module;
 pub use module::*;
 mod connection;
@@ -26,7 +28,7 @@ use crate::{
   ModuleIdentifier, ModuleRef,
 };
 
-pub type ImportVarMap = HashMap<(Option<ModuleIdentifier>, bool), String /* import_var */>;
+pub type ImportVarMap = HashMap<(Option<ModuleIdentifier>, bool), Arc<str> /* import_var */>;
 
 pub type BuildDependency = (
   DependencyId,
@@ -676,8 +678,10 @@ impl ModuleGraph {
     self.add_dependency_ref(dependency.shareable());
   }
 
-  pub(crate) fn add_dependency_ref(&mut self, dependency: DependencyRef) {
-    self.inner.dependencies.insert(*dependency.id(), dependency);
+  pub(crate) fn add_dependency_ref(&mut self, dependency: DependencyRef) -> DependencyId {
+    let id = *dependency.id();
+    self.inner.dependencies.insert(id, dependency);
+    id
   }
 
   #[inline]
@@ -773,14 +777,13 @@ impl ModuleGraph {
       return Ok(());
     }
     let dependency = self.dependency_by_id(&dependency_id);
-    let is_module_dependency =
-      dependency.as_module_dependency().is_some() || dependency.as_context_dependency().is_some();
-    let condition = dependency
-      .as_module_dependency()
-      .and_then(|dep| dep.get_condition());
-    if !is_module_dependency {
+    let condition = if let Some(module_dependency) = dependency.as_module_dependency() {
+      module_dependency.get_condition()
+    } else if dependency.as_context_dependency().is_some() {
+      None
+    } else {
       return Ok(());
-    }
+    };
 
     let conditional = condition.is_some();
     let new_connection = ModuleGraphConnection::new(
@@ -846,13 +849,9 @@ impl ModuleGraph {
   ) -> impl Iterator<Item = &ModuleGraphConnection> {
     self
       .module_graph_module_by_identifier(module_identifier)
-      .map(|m| {
-        m.all_dependencies()
-          .iter()
-          .filter_map(|dep_id| self.connection_by_dependency_id(dep_id))
-      })
-      .into_iter()
-      .flatten()
+      .map_or_default(ModuleGraphModule::all_dependencies)
+      .iter()
+      .filter_map(|dep_id| self.connection_by_dependency_id(dep_id))
   }
 
   pub fn get_outgoing_deps_in_order(
@@ -861,13 +860,9 @@ impl ModuleGraph {
   ) -> impl Iterator<Item = &DependencyId> {
     self
       .module_graph_module_by_identifier(module_identifier)
-      .map(|m| {
-        m.all_dependencies()
-          .iter()
-          .filter(|dep_id| self.connection_by_dependency_id(dep_id).is_some())
-      })
-      .into_iter()
-      .flatten()
+      .map_or_default(ModuleGraphModule::all_dependencies)
+      .iter()
+      .filter(|dep_id| self.connection_by_dependency_id(dep_id).is_some())
   }
 
   #[inline(always)]

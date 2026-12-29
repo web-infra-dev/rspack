@@ -50,6 +50,15 @@ pub struct ModuleGraphConnection {
 }
 
 impl ModuleGraphConnection {
+  #[cold]
+  #[inline(never)]
+  fn removed_error(&self) -> napi::Error {
+    napi::Error::from_reason(format!(
+      "Unable to access ModuleGraphConnection with id = {:#?} now. The ModuleGraphConnection have been removed on the Rust side.",
+      self.connection_id
+    ))
+  }
+
   fn with_ref<R>(
     &self,
     f: impl FnOnce(&Compilation, &ModuleGraph) -> napi::Result<R>,
@@ -83,10 +92,7 @@ impl ModuleGraphConnection {
         let module = module_graph.module_by_identifier(connection.module_identifier());
         Ok(module.map(|m| ModuleObject::with_ref(m.as_ref(), compilation.compiler_id())))
       } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access ModuleGraphConnection with id = {:#?} now. The ModuleGraphConnection have been removed on the Rust side.",
-          self.connection_id
-        )))
+        Err(self.removed_error())
       }
     })
   }
@@ -98,10 +104,7 @@ impl ModuleGraphConnection {
         let module = module_graph.module_by_identifier(&connection.resolved_module);
         Ok(module.map(|m| ModuleObject::with_ref(m.as_ref(), compilation.compiler_id())))
       } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access ModuleGraphConnection with id = {:#?} now. The ModuleGraphConnection have been removed on the Rust side.",
-          self.connection_id
-        )))
+        Err(self.removed_error())
       }
     })
   }
@@ -117,10 +120,7 @@ impl ModuleGraphConnection {
           None => None,
         })
       } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access ModuleGraphConnection with id = {:#?} now. The ModuleGraphConnection have been removed on the Rust side.",
-          self.connection_id
-        )))
+        Err(self.removed_error())
       }
     })
   }
@@ -177,10 +177,7 @@ impl ModuleGraphConnection {
           ConnectionState::TransitiveOnly => JsConnectionState::TransitiveOnly,
         })
       } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access ModuleGraphConnection with id = {:#?} now. The ModuleGraphConnection have been removed on the Rust side.",
-          self.connection_id
-        )))
+        Err(self.removed_error())
       }
     })
   }
