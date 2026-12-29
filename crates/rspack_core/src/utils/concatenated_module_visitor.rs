@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use compact_str::CompactString;
 use rspack_intern::Atom;
 use rspack_sources::ReplaceSource;
 use rspack_util::{SpanExt, concat_string};
@@ -47,13 +48,15 @@ impl ConcatenatedModuleAnalysis {
       .symbols
       .iter()
       .map(|symbol| &symbol.name)
-      .chain(self.non_top_level_names.iter())
-      .chain(
-        self
-          .global_scope_ident
-          .iter()
-          .map(|reference| &reference.name),
-      )
+      .chain(self.names_to_avoid())
+  }
+
+  pub(crate) fn names_to_avoid(&self) -> impl Iterator<Item = &Atom> {
+    self.non_top_level_names().iter().chain(
+      self
+        .unresolved_references()
+        .map(|reference| &reference.name),
+    )
   }
 
   pub fn non_top_level_names(&self) -> &[Atom] {
@@ -78,11 +81,10 @@ impl ConcatenatedModuleAnalysis {
       if ident.shorthand {
         source.insert(ident.span.real_hi(), concat_string!(": ", name), None);
       } else {
-        source.replace(
+        source.replace_compact(
           ident.span.real_lo(),
           ident.span.real_hi(),
-          name.to_owned(),
-          None,
+          CompactString::new(name),
         );
       }
     }

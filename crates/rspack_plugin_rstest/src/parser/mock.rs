@@ -24,8 +24,8 @@ use super::{
 };
 use crate::{
   dependency::{
-    MockMethod, MockMethodDependency, MockModuleIdDependency, RstestDynamicImportOriginDependency,
-    RstestImportDependency,
+    MockIdKind, MockMethod, MockMethodDependency, MockModuleIdDependency,
+    RstestDynamicImportOriginDependency, RstestImportDependency,
   },
   init_fragment_ext::{
     RSTEST_ATTR_IMPORT_ACTUAL, RSTEST_ATTR_IMPORT_MOCK, make_rstest_import_attrs,
@@ -501,11 +501,17 @@ impl RstestParserPlugin {
           return;
         }
 
+        let kind = if spec.method == MockMethod::Unmock {
+          MockIdKind::Unmock
+        } else {
+          MockIdKind::MockFull
+        };
         let dep = MockModuleIdDependency::new(
           lit_str.clone(),
           first_arg.span(ast).into(),
           spec.category,
           spec.has_manual_mock_target.then(|| ", ".to_string()),
+          kind,
         );
         parser.add_dependency(BoxDependency::new(dep));
 
@@ -537,6 +543,7 @@ impl RstestParserPlugin {
               // Render the synthetic target id followed by the clean request
               // literal, yielding `rstest_mock(<id>, <targetId>, "X")`.
               Some(format!(", {}", json_stringify_str(&lit_str))),
+              MockIdKind::ManualOrRequireMock,
             )
             // `rs.mock('X')` first tries to resolve a manual mock target. If no
             // `__mocks__` file exists, fall back to Vitest-style automocking by
@@ -568,11 +575,24 @@ impl RstestParserPlugin {
           return;
         }
 
+        let kind = if spec.method == MockMethod::Unmock {
+          MockIdKind::Unmock
+        } else if second_arg.as_expr(ast).is_some_and(|expr| {
+          matches!(
+            ast.expr_data(expr),
+            ExprData::ArrowFunctionExpression(_) | ExprData::Function(_)
+          )
+        }) {
+          MockIdKind::MockInlineFactory
+        } else {
+          MockIdKind::MockFull
+        };
         let module_dep = MockModuleIdDependency::new(
           lit_str.clone(),
           first_arg.span(ast).into(),
           spec.category,
           None,
+          kind,
         );
 
         parser.add_presentational_dependency(Arc::new(
@@ -742,8 +762,8 @@ impl RstestParserPlugin {
           first_arg_range,
           DependencyCategory::CommonJS,
           Some(suffix),
+          MockIdKind::ManualOrRequireMock,
         )
-        .with_all_exports_referenced()
         .with_missing_module_fallback("null".to_string());
         parser.add_dependency(BoxDependency::new(dep));
         parser.add_presentational_dependency(Arc::new(ConstDependency::new(

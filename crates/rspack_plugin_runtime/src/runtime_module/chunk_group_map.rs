@@ -15,7 +15,7 @@ struct ChunkGroupMapData(BTreeMap<ChunkId, Vec<ChunkId>>);
 
 impl RuntimeModuleUpdateData for ChunkGroupMapData {}
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct ChunkGroupMapRuntimeModule {
   data: OnceLock<Arc<ChunkGroupMapData>>,
@@ -65,10 +65,6 @@ impl ChunkGroupMapRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for ChunkGroupMapRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn stage(&self) -> RuntimeModuleStage {
     RuntimeModuleStage::Basic
   }

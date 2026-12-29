@@ -135,6 +135,8 @@ pub enum TokenKind {
   PrefixMatch,
   SuffixMatch,
   SubstringMatch,
+  Cdo,
+  Cdc,
 }
 
 impl TokenKind {
@@ -703,6 +705,9 @@ impl<'s> Lexer<'s> {
           }
           position += 1;
         }
+        C_AT_SIGN if options.stop_at_top_level_left_curly => {
+          break;
+        }
         C_LEFT_CURLY
           if options.stop_at_top_level_left_curly && !value_is_nested(state, &block_item) =>
         {
@@ -1213,6 +1218,14 @@ impl<'s> Lexer<'s> {
       C_HYPHEN_MINUS => {
         if self.starts_number_at(start) {
           self.scan_numeric(start)
+        } else if self.value[start..].starts_with(b"-->") {
+          (
+            TokenKind::Cdc,
+            start + 3,
+            start,
+            start + 3,
+            TokenFlags::ascii(),
+          )
         } else if self.starts_ident_at(start) {
           self.scan_ident_like(start)
         } else {
@@ -1280,6 +1293,13 @@ impl<'s> Lexer<'s> {
         }
       }
       b'0'..=b'9' => self.scan_numeric(start),
+      b'<' if self.value[start..].starts_with(b"<!--") => (
+        TokenKind::Cdo,
+        start + 4,
+        start,
+        start + 4,
+        TokenFlags::ascii(),
+      ),
       b'$' if self.value[start..].starts_with(b"$=") => (
         TokenKind::SuffixMatch,
         start + 2,
@@ -2407,6 +2427,62 @@ impl<'a, 's> TokenStream<'a, 's> {
       if !matches!(item.token.kind, TokenKind::Comment | TokenKind::BadComment) {
         return item.into_item();
       }
+    }
+  }
+
+  #[inline]
+  fn probe_lexer(&self) -> Lexer<'s> {
+    Lexer {
+      value: self.lexer.value,
+      scan_pos: self.lexer.scan_pos,
+      function_kind: self.lexer.function_kind,
+    }
+  }
+
+  #[inline]
+  fn next_probe_token(probe: &mut Lexer<'s>, keep_comments: bool) -> (Token, FunctionKind) {
+    loop {
+      let token = probe.next_token();
+      if token.kind == TokenKind::WhiteSpace {
+        continue;
+      }
+      if !keep_comments && matches!(token.kind, TokenKind::Comment | TokenKind::BadComment) {
+        continue;
+      }
+      return (token, probe.function_kind);
+    }
+  }
+
+  /// Inspect the next token kind that `next(keep_comments)` would return
+  /// without mutating the stream buffer or lexer scan position.
+  pub(crate) fn peek_next_kind(&self, keep_comments: bool) -> TokenKind {
+    if let Some(front) = self.buffered.front() {
+      return front.token.kind;
+    }
+    let mut probe = self.probe_lexer();
+    Self::next_probe_token(&mut probe, keep_comments).0.kind
+  }
+
+  /// Inspect the `nth` non-comment significant token without mutating the
+  /// stream buffer or lexer scan position, so callers that choose not to
+  /// consume the token do not interfere with fast-forward scanning.
+  pub(crate) fn peek_nth_significant_skipping_comments(&self, nth: usize) -> (Token, FunctionKind) {
+    let mut seen = 0;
+    for item in &self.buffered {
+      if !matches!(item.token.kind, TokenKind::Comment | TokenKind::BadComment) {
+        if seen == nth || item.token.kind == TokenKind::Eof {
+          return (item.token, item.function);
+        }
+        seen += 1;
+      }
+    }
+    let mut probe = self.probe_lexer();
+    loop {
+      let (token, function) = Self::next_probe_token(&mut probe, false);
+      if seen == nth || token.kind == TokenKind::Eof {
+        return (token, function);
+      }
+      seen += 1;
     }
   }
 

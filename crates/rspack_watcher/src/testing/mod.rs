@@ -2,6 +2,7 @@
 
 mod analyzer;
 mod analyzer_helpers;
+mod executor;
 mod reduce_plan;
 mod reduce_plan_probe;
 mod scan_harness;
@@ -12,6 +13,7 @@ use std::{
 };
 
 pub use analyzer::DirectoryAnalyzer;
+pub use executor::pending_executor_snapshots;
 pub use reduce_plan::{
   MacosFlushHarness, MacosOpFailure, WatchPlanTraceOp, WindowsPlanHarness,
   is_notify_permission_denied_path_gone, plan_macos_common_root_paths, reduce_plan_paths,
@@ -155,6 +157,10 @@ pub fn watcher_counts(watcher: &FsWatcher) -> (usize, (usize, usize)) {
     (dir_count, (files_sum, logical_len))
   })
   .unwrap_or((0, (0, 0)))
+}
+
+pub fn symlink_scope_count(watcher: &FsWatcher) -> usize {
+  inspect_engine(watcher, |engine| engine.scopes.len()).unwrap_or(0)
 }
 
 pub fn context_index_len(watcher: &FsWatcher) -> usize {

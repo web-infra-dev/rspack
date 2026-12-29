@@ -373,19 +373,22 @@ impl ExecKind {
 
   fn additional_taps(&self) -> TokenStream {
     let call = if self.is_async() {
-      quote! { additional_taps.extend(interceptor.call(self).await?); }
+      quote! { interceptor.call(self).await? }
     } else {
-      quote! { additional_taps.extend(interceptor.call_blocking(self)?); }
+      quote! { interceptor.call_blocking(self)? }
     };
     quote! {
       let mut additional_taps = std::vec::Vec::new();
       for interceptor in self.interceptors.iter() {
         // A single interceptor was already checked before entering the slow path.
         if self.interceptors.len() == 1 || interceptor.is_enabled() {
-          #call
+          let taps = #call;
+          ::rspack_hook::__macro_helper::append_taps(&mut additional_taps, taps);
         }
       }
-      let additional_stages: std::vec::Vec<_> = additional_taps.iter().map(|tap| tap.stage()).collect();
+      let additional_stages = ::rspack_hook::__macro_helper::collect_stages(
+        additional_taps.iter().map(|tap| tap.stage()),
+      );
     }
   }
 

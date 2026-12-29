@@ -52,6 +52,7 @@ export default [
               const { modules } = stats.toJson({
                 all: false,
                 modules: true,
+                cachedModules: true,
                 ids: true,
                 groupModulesByType: false,
                 groupModulesByPath: false,

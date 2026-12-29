@@ -1,7 +1,5 @@
 use super::{
-  LexDependencies,
-  at_rules::{ImportDataLayer, ImportDataSupports, ImportPreludeNode},
-  is_ascii_keyword, preceding_comment_range,
+  LexDependencies, is_ascii_keyword, preceding_comment_range,
   properties::{
     PropertyKind, is_reserved_container_ident, is_reserved_grid_ident,
     is_reserved_view_transition_ident, parse_grid_template_area_ranges,
@@ -87,40 +85,11 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     end: Pos,
     content_start: Pos,
     content_end: Pos,
-    flags: TokenFlags,
   ) -> Option<()> {
-    let value = lexer.slice(content_start, content_end)?;
-    let can_be_dependency = match &self.scope {
-      Scope::InAtImport(import_data) => !import_data.in_supports(),
-      Scope::InBlock => true,
-      _ => false,
-    };
-    let magic_comments = can_be_dependency
-      .then(|| Self::magic_comments_before(lexer, start))
-      .flatten();
     match self.scope {
-      Scope::InAtImport(ref mut import_data) => {
-        if import_data.in_supports() {
-          return Some(());
-        }
-        if import_data.url.is_some() {
-          self.handle_warning.handle_warning(Warning {
-            range: Range::new(import_data.start, end),
-            kind: WarningKind::DuplicateUrl {
-              when: lexer.slice(import_data.start, end)?,
-            },
-          });
-          return Some(());
-        }
-        import_data.prelude.push(ImportPreludeNode::Url {
-          range: Range::new(start, end),
-        });
-        import_data.url = Some(value);
-        import_data.url_flags = flags;
-        import_data.url_range = Some(Range::new(start, end));
-        import_data.magic_comments = magic_comments;
-      }
       Scope::InBlock => {
+        let value = lexer.slice(content_start, content_end)?;
+        let magic_comments = Self::magic_comments_before(lexer, start);
         self.dependency_context.push_dependency(Dependency::Url {
           request: value,
           range: Range::new(start, end),
@@ -128,7 +97,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           magic_comments,
         });
       }
-      _ => {}
+      Scope::TopLevel => {}
     }
     Some(())
   }
@@ -138,63 +107,8 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     lexer: &mut Lexer<'s>,
     start: Pos,
     end: Pos,
-    flags: TokenFlags,
   ) -> Option<()> {
-    let inside_url = matches!(
-      self.balanced.last(),
-      Some(last) if matches!(last.kind, BalancedItemKind::Function(FunctionKind::Url))
-    );
-    let can_be_dependency = match &self.scope {
-      Scope::InAtImport(import_data) => {
-        !import_data.in_supports() && (inside_url || import_data.url.is_none())
-      }
-      Scope::InBlock => self
-        .balanced
-        .last()
-        .is_some_and(|last| last.kind.is_url_like()),
-      _ => false,
-    };
-    let mut magic_comments = can_be_dependency
-      .then(|| Self::magic_comments_before(lexer, start))
-      .flatten();
-    if magic_comments.is_none()
-      && let Some(range) = self.balanced.last().and_then(|item| item.magic_comments)
-    {
-      magic_comments = lexer.slice(range.start, range.end);
-    }
     match self.scope {
-      Scope::InAtImport(ref mut import_data) => {
-        // Do not parse URLs in `supports(...)`.
-        if import_data.in_supports() {
-          return Some(());
-        }
-        // Do not parse other strings if we already have a URL.
-        if !inside_url && import_data.url.is_some() {
-          return Some(());
-        }
-
-        if inside_url && import_data.url.is_some() {
-          self.handle_warning.handle_warning(Warning {
-            range: Range::new(import_data.start, end),
-            kind: WarningKind::DuplicateUrl {
-              when: lexer.slice(import_data.start, end)?,
-            },
-          });
-          return Some(());
-        }
-
-        let value = lexer.slice(start + 1, end - 1)?;
-        import_data.url = Some(value);
-        import_data.url_flags = flags;
-        import_data.magic_comments = magic_comments;
-        // For url("inside_url") url_range will determined in right_parenthesis
-        if !inside_url {
-          import_data.prelude.push(ImportPreludeNode::Url {
-            range: Range::new(start, end),
-          });
-          import_data.url_range = Some(Range::new(start, end));
-        }
-      }
       Scope::InBlock => {
         if self.balanced.is_empty()
           && let Some(mode_data) = &self.mode_data
@@ -218,6 +132,12 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           BalancedItemKind::Function(FunctionKind::ImageSet) => UrlRangeKind::Function,
           _ => return Some(()),
         };
+        let mut magic_comments = Self::magic_comments_before(lexer, start);
+        if magic_comments.is_none()
+          && let Some(range) = last.magic_comments
+        {
+          magic_comments = lexer.slice(range.start, range.end);
+        }
         let value = lexer.slice(start + 1, end - 1)?;
         self.dependency_context.push_dependency(Dependency::Url {
           request: value,
@@ -226,133 +146,13 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           magic_comments,
         });
       }
-      _ => {}
+      Scope::TopLevel => {}
     }
     Some(())
   }
 
-  pub(super) fn handle_semicolon(
-    &mut self,
-    lexer: &mut Lexer<'s>,
-    start: Pos,
-    end: Pos,
-  ) -> Option<()> {
+  pub(super) fn handle_semicolon(&mut self, lexer: &mut Lexer<'s>, end: Pos) -> Option<()> {
     match self.scope {
-      Scope::InAtImport(ref import_data) => {
-        let Some(url) = import_data.url else {
-          if let Some((name, name_range)) = import_data.prelude.icss_import_url() {
-            self
-              .dependency_context
-              .push_dependency(Dependency::ICSSImportUrl {
-                name,
-                range: Range::new(import_data.start, end),
-                name_range: *name_range,
-              });
-            self.scope = Scope::TopLevel;
-            return Some(());
-          }
-          self.handle_warning.handle_warning(Warning {
-            range: Range::new(import_data.start, end),
-            kind: WarningKind::ExpectedUrl {
-              when: lexer.slice(import_data.start, end)?,
-            },
-          });
-          self.scope = Scope::TopLevel;
-          return Some(());
-        };
-        let Some(url_range) = &import_data.url_range else {
-          self.handle_warning.handle_warning(Warning {
-            range: Range::new(start, end),
-            kind: WarningKind::Unexpected {
-              message: "Unexpected ';' during parsing of '@import url()'",
-            },
-          });
-          self.scope = Scope::TopLevel;
-          return Some(());
-        };
-        if let Some(range) = import_data.prelude.first_non_url_before(url_range) {
-          self.handle_warning.handle_warning(Warning {
-            range: *url_range,
-            kind: WarningKind::ExpectedUrlBefore {
-              when: lexer.slice(range.start, url_range.end)?,
-            },
-          });
-          self.scope = Scope::TopLevel;
-          return Some(());
-        }
-        let layer = match &import_data.layer {
-          ImportDataLayer::None => None,
-          ImportDataLayer::EndLayer { value, range } => {
-            if url_range.start > range.start {
-              self.handle_warning.handle_warning(Warning {
-                range: *url_range,
-                kind: WarningKind::ExpectedUrlBefore {
-                  when: lexer.slice(range.start, url_range.end)?,
-                },
-              });
-              self.scope = Scope::TopLevel;
-              return Some(());
-            }
-            Some(*value)
-          }
-        };
-        let supports = match &import_data.supports {
-          ImportDataSupports::None => None,
-          ImportDataSupports::InSupports => {
-            self.handle_warning.handle_warning(Warning {
-              range: Range::new(start, end),
-              kind: WarningKind::Unexpected {
-                message: "Unexpected ';' during parsing of 'supports()'",
-              },
-            });
-            None
-          }
-          ImportDataSupports::EndSupports { value, range } => {
-            if url_range.start > range.start {
-              self.handle_warning.handle_warning(Warning {
-                range: *url_range,
-                kind: WarningKind::ExpectedUrlBefore {
-                  when: lexer.slice(range.start, url_range.end)?,
-                },
-              });
-              self.scope = Scope::TopLevel;
-              return Some(());
-            }
-            Some(*value)
-          }
-        };
-        if let Some(layer_range) = import_data.layer_range()
-          && let Some(supports_range) = import_data.supports_range()
-          && layer_range.start > supports_range.start
-        {
-          self.handle_warning.handle_warning(Warning {
-            range: *layer_range,
-            kind: WarningKind::ExpectedLayerBefore {
-              when: lexer.slice(supports_range.start, layer_range.end)?,
-            },
-          });
-          self.scope = Scope::TopLevel;
-          return Some(());
-        }
-        let last_end = import_data
-          .supports_range()
-          .or_else(|| import_data.layer_range())
-          .unwrap_or(url_range)
-          .end;
-        let media = self.get_media(lexer, last_end, start);
-        self.dependency_context.push_import(
-          url,
-          Range::new(import_data.start, end),
-          layer,
-          supports,
-          media,
-          import_data.magic_comments,
-        );
-        self.scope = Scope::TopLevel;
-      }
-      Scope::AtImportInvalid | Scope::AtNamespaceInvalid => {
-        self.scope = Scope::TopLevel;
-      }
       Scope::InBlock => self.finish_property_value(lexer, end)?,
       Scope::TopLevel => {
         self.is_next_rule_prelude = true;
@@ -388,58 +188,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     if function == FunctionKind::Url {
       item.magic_comments = preceding_comment_range(stream.slice_trusted(0, start));
     }
-    let magic_comments = item.magic_comments;
-    let at_import_top_level =
-      matches!(self.scope, Scope::InAtImport(_)) && self.balanced.is_empty();
     self.balanced.push(item, self.mode_data.as_mut());
-
-    if let Scope::InAtImport(ref mut import_data) = self.scope {
-      if at_import_top_level && function == FunctionKind::Url {
-        import_data.prelude.push(ImportPreludeNode::Url {
-          range: Range::new(start, end),
-        });
-        import_data.magic_comments =
-          magic_comments.map(|range| stream.slice_trusted(range.start, range.end));
-      } else if at_import_top_level && function == FunctionKind::Layer {
-        import_data.prelude.push(ImportPreludeNode::Layer {
-          range: Range::new(start, end),
-        });
-      } else if at_import_top_level && function == FunctionKind::Supports {
-        import_data.prelude.push(ImportPreludeNode::Supports {
-          range: Range::new(start, end),
-        });
-        import_data.supports = ImportDataSupports::InSupports;
-      } else if at_import_top_level {
-        import_data.prelude.push(ImportPreludeNode::Other {
-          range: Range::new(start, end),
-        });
-      } else if function == FunctionKind::Supports {
-        import_data.supports = ImportDataSupports::InSupports;
-      }
-    }
-
-    if let Scope::InAtImport(ref mut import_data) = self.scope {
-      let layer_end = at_import_top_level && function == FunctionKind::Layer;
-      let supports_end = function == FunctionKind::Supports;
-      if layer_end || supports_end {
-        let Some(close) = stream.fast_forward(TokenKind::RightParenthesis) else {
-          return Some(());
-        };
-        self.balanced.pop(self.mode_data.as_mut());
-        if layer_end {
-          import_data.layer = ImportDataLayer::EndLayer {
-            value: stream.slice(end, close.end.saturating_sub(1))?,
-            range: Range::new(start, close.end),
-          };
-        } else {
-          import_data.supports = ImportDataSupports::EndSupports {
-            value: stream.slice(end, close.end.saturating_sub(1))?,
-            range: Range::new(start, close.end),
-          };
-        }
-        return Some(());
-      }
-    }
 
     match function {
       FunctionKind::Var if self.is_active_local_mode() => {
@@ -661,33 +410,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           return self.lex_composes(stream, local_classes, start);
         }
       }
-      Scope::InAtImport(ref mut import_data) => {
-        if !self.balanced.is_empty() || import_data.in_supports() {
-          return Some(());
-        }
-
-        let ident = stream.slice_trusted(start, end);
-        if ident.eq_ignore_ascii_case("layer") {
-          import_data.prelude.push(ImportPreludeNode::Layer {
-            range: Range::new(start, end),
-          });
-          import_data.layer = ImportDataLayer::EndLayer {
-            value: "",
-            range: Range::new(start, end),
-          }
-        } else if import_data.url.is_none() && import_data.prelude.is_empty() {
-          import_data
-            .prelude
-            .push(ImportPreludeNode::IcssUrlCandidate {
-              name: ident,
-              range: Range::new(start, end),
-            });
-        } else if import_data.url.is_none() {
-          import_data.prelude.push(ImportPreludeNode::Other {
-            range: Range::new(start, end),
-          });
-        }
-      }
       Scope::TopLevel => {
         let Some(mode_data) = &mut self.mode_data else {
           return Some(());
@@ -695,7 +417,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
         mode_data.composes_local_classes.invalidate();
       }
-      _ => {}
     }
     Some(())
   }

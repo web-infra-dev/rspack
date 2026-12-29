@@ -307,6 +307,11 @@ pub(crate) async fn run_directory_scan(
         };
         if is_ignored {
           entry.dir_link_real_path = None;
+          entry.kind = entry
+            .symlink_mtime
+            .map_or(ScannedEntryKind::Unreadable, |mtime| {
+              ScannedEntryKind::File { mtime }
+            });
         }
       }
     }

@@ -2,14 +2,16 @@ use asset_exports_dependency::AssetExportsDependency;
 use rayon::prelude::*;
 use rspack_core::{
   AssetBuildInfo, AssetGeneratorDataUrl, AssetGeneratorDataUrlFnCtx, AssetGeneratorImportMode,
-  AssetInfo, AssetParserDataUrl, BoxDependency, BuildMetaDefaultObject, BuildMetaExportsType,
-  ChunkGraph, ChunkUkey, CodeGenerationDataAssetInfo, CodeGenerationDataFilename,
-  CodeGenerationDataPreservedAssetImport, CodeGenerationDataUrl,
+  AssetInfo, AssetParserDataUrl, BoxDependency, BoxModule, BuildMetaDefaultObject,
+  BuildMetaExportsType, ChunkGraph, ChunkUkey, CodeGenerationDataAssetInfo,
+  CodeGenerationDataFilename, CodeGenerationDataPreservedAssetImport, CodeGenerationDataUrl,
   CodeGenerationPublicPathAutoReplace, Compilation, CompilationRenderManifest, CompilerOptions,
   ConcatenationBailout, DependencyType, Filename, GenerateContext, GeneratorOptions,
-  JavascriptParserUrl, ManifestAssetType, Module, ModuleArgument, ModuleGraph,
-  NAMESPACE_OBJECT_EXPORT, NormalModule, ParseContext, ParserAndGenerator, ParserOptions, PathData,
-  Plugin, PublicPath, RenderManifestEntry, ResourceData, RuntimeGlobals, RuntimeSpec, SourceType,
+  JavascriptParserUrl, ManifestAssetType, Module, ModuleArgument, ModuleExt,
+  ModuleFactoryCreateData, ModuleGraph, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule,
+  NormalModuleCreateData, NormalModuleFactoryCreateModuleClass, ParseContext, ParserAndGenerator,
+  ParserOptions, PathData, Plugin, PublicPath, RenderManifestEntry, ResourceData, RuntimeGlobals,
+  RuntimeSpec, SourceType,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
 };
 use rspack_error::{Diagnostic, IntoTWithDiagnosticArray, Result, error};
@@ -931,6 +933,28 @@ async fn render_manifest(
   Ok(())
 }
 
+#[plugin_hook(NormalModuleFactoryCreateModuleClass for AssetPlugin)]
+fn create_module_class(
+  &self,
+  create_data: &mut Option<NormalModuleCreateData>,
+  _resolve_data: &ModuleFactoryCreateData,
+) -> Result<Option<BoxModule>> {
+  let Some(data) = create_data.take_if(|data| {
+    matches!(
+      data.module_type,
+      ModuleType::Asset
+        | ModuleType::AssetInline
+        | ModuleType::AssetResource
+        | ModuleType::AssetSource
+        | ModuleType::AssetBytes
+    )
+  }) else {
+    return Ok(None);
+  };
+  let id = NormalModule::create_identifier(&data, &[]);
+  Ok(Some(NormalModule::new(id, data).boxed()))
+}
+
 impl Plugin for AssetPlugin {
   fn name(&self) -> &'static str {
     "asset"
@@ -938,12 +962,16 @@ impl Plugin for AssetPlugin {
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx
+      .normal_module_factory_hooks
+      .create_module_class
+      .tap(create_module_class::new(self));
+    ctx
       .compilation_hooks
       .render_manifest
       .tap(render_manifest::new(self));
 
     ctx.register_parser_and_generator_builder(
-      rspack_core::ModuleType::Asset,
+      ModuleType::Asset,
       Box::new(move |parser_options, generator_options| {
         let data_url_condition = parser_options
           .and_then(ParserOptions::get_asset)
@@ -962,12 +990,12 @@ impl Plugin for AssetPlugin {
     );
 
     ctx.register_parser_and_generator_builder(
-      rspack_core::ModuleType::AssetInline,
+      ModuleType::AssetInline,
       Box::new(|_, _| Box::new(AssetParserAndGenerator::with_inline())),
     );
 
     ctx.register_parser_and_generator_builder(
-      rspack_core::ModuleType::AssetResource,
+      ModuleType::AssetResource,
       Box::new(move |_, generator_options| {
         let options = generator_options.and_then(GeneratorOptions::get_asset_resource);
         let import_mode = generator_options.and_then(GeneratorOptions::asset_import_mode);
@@ -979,12 +1007,12 @@ impl Plugin for AssetPlugin {
     );
 
     ctx.register_parser_and_generator_builder(
-      rspack_core::ModuleType::AssetSource,
+      ModuleType::AssetSource,
       Box::new(move |_, _| Box::new(AssetParserAndGenerator::with_source())),
     );
 
     ctx.register_parser_and_generator_builder(
-      rspack_core::ModuleType::AssetBytes,
+      ModuleType::AssetBytes,
       Box::new(move |_, _| Box::new(AssetParserAndGenerator::with_bytes())),
     );
 

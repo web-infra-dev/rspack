@@ -1,5 +1,6 @@
-use std::{fmt::Debug, hash::Hash};
+use std::{fmt::Debug, hash::Hash, sync::Arc};
 
+use memchr::{memchr2, memmem::Finder};
 use regex::RegexBuilder;
 use regex_syntax::hir::{Hir, HirKind, Look, literal::ExtractKind};
 use regress::Match;
@@ -101,6 +102,40 @@ impl HashRustRegex {
   }
 }
 
+/// Share the compiled searcher without increasing the size of every Algo.
+#[derive(Clone, Debug)]
+pub struct Segment(Arc<Finder<'static>>);
+
+impl Hash for Segment {
+  fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+    self.0.needle().hash(state);
+  }
+}
+
+impl Segment {
+  fn new(segment: &str) -> Self {
+    Self(Arc::new(Finder::new(segment).into_owned()))
+  }
+
+  pub(super) fn find(&self, text: &str) -> Option<std::ops::Range<usize>> {
+    let bytes = text.as_bytes();
+    let len = self.0.needle().len();
+    let mut start = 0;
+    while bytes.len() - start >= len + 2 {
+      // Leave room for both separators. The offset points just before the literal.
+      let left = start + self.0.find(&bytes[start + 1..bytes.len() - 1])?;
+      let right = left + len + 1;
+      if matches!(bytes[left], b'/' | b'\\') && matches!(bytes[right], b'/' | b'\\') {
+        return Some(left..right + 1);
+      }
+      // The literal contains no separator, so no valid match can start
+      // before the next separator. It might be right at the end of the literal.
+      start = right + memchr2(b'/', b'\\', &bytes[right..])?;
+    }
+    None
+  }
+}
+
 #[derive(Clone, Debug, Hash)]
 pub enum Algo {
   /// Regress is considered having the same behaviors as RegExp in JS.
@@ -111,12 +146,24 @@ pub enum Algo {
     pats: Vec<String>,
     ignore_case: bool,
   },
+  Segment(Segment),
   RustRegex(HashRustRegex),
   Regress(HashRegressRegex),
 }
 
 impl Algo {
   pub(crate) fn new(expr: &str, flags: &str) -> Result<Algo, Error> {
+    // A literal path component between two separator classes.
+    if flags.is_empty()
+      && let Some(segment) = expr
+        .strip_prefix(r"[\\/]")
+        .and_then(|p| p.strip_suffix(r"[\\/]"))
+      && !segment.is_empty()
+      && !segment.contains('/')
+      && !segment.chars().any(regex_syntax::is_meta_character)
+    {
+      return Ok(Self::Segment(Segment::new(segment)));
+    }
     if let Some(algo) = Self::try_compile_to_end_with_fast_path(expr, flags) {
       Ok(algo)
     } else {
@@ -181,6 +228,7 @@ impl Algo {
 
   pub(crate) fn test(&self, str: &str) -> bool {
     match self {
+      Algo::Segment(segment) => segment.find(str).is_some(),
       Algo::RustRegex(regex) => regex.regex.is_match(str),
       Algo::Regress(regex) => regex.find(str).is_some(),
       Algo::EndWith { pats, ignore_case } => {
@@ -234,7 +282,7 @@ mod test_algo {
     fn end_with_pats(&self) -> std::collections::HashSet<&str> {
       match self {
         Algo::EndWith { pats, .. } => pats.iter().map(|s| s.as_str()).collect(),
-        Algo::Regress(_) | Algo::RustRegex(_) => panic!("expect EndWith"),
+        Algo::Regress(_) | Algo::RustRegex(_) | Algo::Segment(_) => panic!("expect EndWith"),
       }
     }
 

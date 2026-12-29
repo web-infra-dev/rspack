@@ -5,6 +5,7 @@ use rspack_util::{
 };
 use smallvec::SmallVec;
 use swc_next_ecma_ast::*;
+use swc_next_ecma_semantic::scope::ScopeFlags;
 
 use super::{
   AllowedMemberTypes, CallHooksName, ExpressionExpressionInfo, JavascriptParser,
@@ -1376,6 +1377,7 @@ impl<'parser> JavascriptParser<'parser> {
                 &expr_info.callee_members,
                 expr_info.call,
                 &expr_info.members,
+                &expr_info.members_optionals,
                 &expr_info.member_ranges,
                 for_name,
               )
@@ -1549,7 +1551,7 @@ impl<'parser> JavascriptParser<'parser> {
           .semantic
           .scope(this.definitions_db.semantic_context.scope)
           .flags
-          .strict
+          .contains(ScopeFlags::STRICT)
       {
         for directive in ast.nodes(body.directives(ast)) {
           if ast.get_utf8(directive.value(ast)) == "use strict" {
@@ -1761,6 +1763,7 @@ impl<'parser> JavascriptParser<'parser> {
                 &expr_info.callee_members,
                 expr_info.call,
                 &expr_info.members,
+                &expr_info.members_optionals,
                 &expr_info.member_ranges,
                 for_name,
               )

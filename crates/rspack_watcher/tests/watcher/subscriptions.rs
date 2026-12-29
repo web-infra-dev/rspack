@@ -80,8 +80,9 @@ fn an_attribute_only_event_on_a_context_file_is_dropped() {
   std::fs::create_dir_all(helper.join("ctx")).unwrap();
   helper.file("ctx/old");
   helper.file("sibling");
-  let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-  set_modified(helper.join("ctx/old"), an_hour_ago).unwrap();
+  // An odd millisecond narrows accuracy to 10 ms before we compare the two snapshots.
+  let old = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_001);
+  set_modified(helper.join("ctx/old"), old).unwrap();
   // Let the setup's own writes age out, so FSEvents cannot deliver them late.
   std::thread::sleep(std::time::Duration::from_millis(1000));
 

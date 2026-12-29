@@ -1,7 +1,7 @@
 use rspack_collections::IdentifierSet;
 use rspack_core::{
   Compilation, CssExportType, DependenciesBlock, Dependency, DependencyId, DependencyType, Module,
-  sort_by_source_order,
+  ModuleIdentifier, sort_by_source_order,
 };
 use rspack_error::Result;
 use rustc_hash::FxHashSet;
@@ -126,6 +126,10 @@ impl<'g> CssModuleGraphWalker<'g> {
       || crate::utils::css_module_export_type(module) != Some(CssExportType::Style)
   }
 
+  pub(super) fn is_active_import(&self, identifier: &ModuleIdentifier) -> bool {
+    self.active_imports.contains(identifier)
+  }
+
   /// Visit source imports in source order (respecting topological `composes`
   /// order when present). The sink controls global dedup and whether an import
   /// is embedded; recursively embedded CSS includes its own source imports
@@ -151,19 +155,7 @@ impl<'g> CssModuleGraphWalker<'g> {
     module: &dyn Module,
     include_import_sources: bool,
   ) -> Result<()> {
-    let dependencies = sort_by_source_order(
-      module
-        .get_dependencies()
-        .iter()
-        .filter(|dependency| {
-          matches!(
-            dependency.dependency_type(),
-            DependencyType::CssImport | DependencyType::CssIcssImport | DependencyType::CssUrl
-          )
-        })
-        .map(|dependency| (dependency.source_order(), dependency.as_ref())),
-    );
-    for dependency in dependencies {
+    for dependency in ordered_css_import_dependencies(module) {
       match dependency.dependency_type() {
         DependencyType::CssIcssImport => {
           self.visit_css_export_dependency(
@@ -206,6 +198,22 @@ impl<'g> CssModuleGraphWalker<'g> {
     }
     Ok(())
   }
+}
+
+// Sorting is independent of the sink used to walk the module graph.
+fn ordered_css_import_dependencies(module: &dyn Module) -> impl Iterator<Item = &dyn Dependency> {
+  sort_by_source_order(
+    module
+      .get_dependencies()
+      .iter()
+      .filter(|dependency| {
+        matches!(
+          dependency.dependency_type(),
+          DependencyType::CssImport | DependencyType::CssIcssImport | DependencyType::CssUrl
+        )
+      })
+      .map(|dependency| (dependency.source_order(), dependency.as_ref())),
+  )
 }
 
 pub(super) trait CssModuleGraphSink<'g>: Send {

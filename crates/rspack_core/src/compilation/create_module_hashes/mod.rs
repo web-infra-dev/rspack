@@ -61,7 +61,7 @@ async fn create_module_hashes_pass_impl(compilation: &mut Compilation) -> Result
           .single_runtime
           .as_ref()
           .expect("should have single runtime for single entry")
-          != first
+          != get_runtime_key(first)
           || runtimes.any(|r| r != first)
       } else {
         let keys = std::iter::once(first)
@@ -118,7 +118,7 @@ pub async fn create_module_hashes(
               .expect("should have module");
             for runtime in chunk_graph.get_module_runtimes_iter(module_identifier, chunk_by_ukey) {
               let hash = module.get_runtime_hash(compilation, Some(runtime)).await?;
-              hashes.set(runtime.clone(), hash);
+              hashes.set(get_runtime_key(runtime).clone(), hash);
             }
             Ok((module_identifier, hashes))
           };

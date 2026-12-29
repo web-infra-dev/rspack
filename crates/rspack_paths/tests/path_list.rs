@@ -1,6 +1,8 @@
 //! Tests for content-interned path lists: sharing, ordering, lifetime and the
 //! cacheable converter.
 
+use std::hash::{BuildHasher, RandomState};
+
 use rspack_paths::{InternedPath, InternedPathList};
 
 /// Whether both lists point at the same element buffer.
@@ -29,10 +31,15 @@ fn equal_lists_share_allocation() {
 }
 
 #[test]
-fn empty_lists_share_allocation() {
+fn empty_lists_are_equal_and_hash_identically() {
   let e1 = InternedPathList::new(&[]);
   let e2 = InternedPathList::from_vec(Vec::new());
-  assert!(same_allocation(&e1, &e2));
+  assert!(e1.is_empty());
+  assert!(e2.is_empty());
+  assert_eq!(e1, e2);
+
+  let hasher = RandomState::new();
+  assert_eq!(hasher.hash_one(&e1), hasher.hash_one(&e2));
 }
 
 /// The crate depends on rspack_cacheable only through the optional, default-on

@@ -77,3 +77,12 @@ fn test_cacheable_dyn_macro_with_generics() {
   assert_eq!(deserialize_data.animal_2.name(), "cat");
   assert_eq!(deserialize_data.animal_2.color(), "white");
 }
+
+#[test]
+fn test_rejects_wrong_generic_argument() {
+  let dog: Box<dyn Animal<&'static str>> = Box::new(Dog {
+    color: String::new(),
+  });
+  let bytes = to_bytes(&dog, &()).unwrap();
+  assert!(from_bytes::<Box<dyn Animal<String>>, _>(&bytes, &()).is_err());
+}

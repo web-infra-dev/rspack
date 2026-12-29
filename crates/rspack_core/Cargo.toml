@@ -13,6 +13,7 @@ arrayvec                   = { workspace = true }
 async-recursion            = { workspace = true }
 async-trait                = { workspace = true }
 bitflags                   = { workspace = true }
+compact_str                = { workspace = true }
 cow-utils                  = { workspace = true }
 dashmap                    = { workspace = true, features = ["rayon"] }
 data-encoding              = { workspace = true }
@@ -22,6 +23,7 @@ either                     = { workspace = true }
 fast-glob                  = { workspace = true }
 fixedbitset                = { workspace = true }
 futures                    = { workspace = true }
+hashbrown                  = { workspace = true }
 hashlink                   = { workspace = true }
 heck                       = { workspace = true }
 indexmap                   = { workspace = true, features = ["rayon"] }

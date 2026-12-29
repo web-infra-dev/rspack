@@ -1,0 +1,8 @@
+.base {
+  color: red;
+}
+
+.other {
+  composes: c from "./c.module.css";
+  color: blue;
+}

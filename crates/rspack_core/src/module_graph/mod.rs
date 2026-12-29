@@ -28,7 +28,7 @@ use crate::{
   ModuleIdentifier, ModuleRef,
 };
 
-pub type ImportVarMap = HashMap<(Option<ModuleIdentifier>, bool), String /* import_var */>;
+pub type ImportVarMap = HashMap<(Option<ModuleIdentifier>, bool), Arc<str> /* import_var */>;
 
 pub type BuildDependency = (
   DependencyId,
@@ -678,8 +678,10 @@ impl ModuleGraph {
     self.add_dependency_ref(dependency.shareable());
   }
 
-  pub(crate) fn add_dependency_ref(&mut self, dependency: DependencyRef) {
-    self.inner.dependencies.insert(*dependency.id(), dependency);
+  pub(crate) fn add_dependency_ref(&mut self, dependency: DependencyRef) -> DependencyId {
+    let id = *dependency.id();
+    self.inner.dependencies.insert(id, dependency);
+    id
   }
 
   #[inline]
@@ -775,14 +777,13 @@ impl ModuleGraph {
       return Ok(());
     }
     let dependency = self.dependency_by_id(&dependency_id);
-    let is_module_dependency =
-      dependency.as_module_dependency().is_some() || dependency.as_context_dependency().is_some();
-    let condition = dependency
-      .as_module_dependency()
-      .and_then(|dep| dep.get_condition());
-    if !is_module_dependency {
+    let condition = if let Some(module_dependency) = dependency.as_module_dependency() {
+      module_dependency.get_condition()
+    } else if dependency.as_context_dependency().is_some() {
+      None
+    } else {
       return Ok(());
-    }
+    };
 
     let conditional = condition.is_some();
     let new_connection = ModuleGraphConnection::new(

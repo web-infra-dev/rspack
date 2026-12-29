@@ -4,7 +4,7 @@ use rspack_core::{
 };
 use rspack_util::concat_string;
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct GetMainFilenameRuntimeModule {
   global: RuntimeGlobals,
@@ -29,10 +29,6 @@ impl GetMainFilenameRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for GetMainFilenameRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     compilation: &Compilation,

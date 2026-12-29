@@ -22,6 +22,7 @@ use rspack_core::{
   OptimizeCodeGenerationPass, OutputOptions, ProcessAssetsPass, RuntimeRequirementsPass,
   SideEffectsOptimizeArtifact, SourceType, UsedExportsOption, build_chunk_graph,
   build_module_graph::pass::BuildModuleGraphPhasePass,
+  get_runtime_key,
   incremental::IncrementalOptions,
   pass::PassExt,
   rspack_sources::{RawStringSource, SourceExt},
@@ -1867,11 +1868,10 @@ async fn compute_concatenated_module_codegen(
   let mut jobs = Vec::new();
 
   for &module_identifier in concatenated_modules {
-    let mut grouped_jobs = HashMap::<rspack_hash::RspackHashDigest, CodeGenerationJob>::new();
+    let mut grouped_jobs = HashMap::<&rspack_hash::RspackHashDigest, CodeGenerationJob>::new();
     for runtime in chunk_graph.get_module_runtimes_iter(module_identifier, chunk_by_ukey) {
       let hash = ChunkGraph::get_module_hash(compilation, module_identifier, runtime)
-        .expect("concatenated module should have a module hash")
-        .clone();
+        .expect("concatenated module should have a module hash");
       let scope = compilation
         .plugin_driver
         .clone()
@@ -1881,15 +1881,15 @@ async fn compute_concatenated_module_codegen(
         .await?;
 
       if let Some(job) = grouped_jobs.get_mut(&hash) {
-        job.runtimes.push(runtime.clone());
+        job.runtimes.push(get_runtime_key(runtime).clone());
       } else {
         grouped_jobs.insert(
-          hash.clone(),
+          hash,
           CodeGenerationJob {
             module: module_identifier,
             hash,
             runtime,
-            runtimes: vec![runtime.clone()],
+            runtimes: vec![get_runtime_key(runtime).clone()],
             scope: scope.map(Box::new),
           },
         );
@@ -1915,7 +1915,7 @@ async fn compute_concatenated_module_codegen(
       .runtime_requirements_mut()
       .extend(*runtime_template.runtime_requirements());
     code_generation_result.set_hash_for_concatenated_module(
-      &job.hash,
+      job.hash,
       &compilation.options.output.hash_function,
       &compilation.options.output.hash_digest,
       &compilation.options.output.hash_salt,

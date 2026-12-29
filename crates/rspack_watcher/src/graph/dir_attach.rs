@@ -29,12 +29,13 @@ pub(super) fn probe_entry_presence(path: &InternedPath) -> PathPresence {
   }
 }
 
-pub(super) fn probe_dir_presence(path: &InternedPath) -> PathPresence {
+pub(super) fn probe_dir_metadata(
+  path: &InternedPath,
+) -> std::io::Result<Option<std::fs::Metadata>> {
   match std::fs::metadata(os_dir_path(path).as_ref()) {
-    Ok(meta) if meta.is_dir() => PathPresence::Present,
-    Ok(_) => PathPresence::Missing,
-    Err(err) if is_path_missing_error(&err) => PathPresence::Missing,
-    Err(_) => PathPresence::Unknown,
+    Ok(meta) => Ok(meta.is_dir().then_some(meta)),
+    Err(err) if is_path_missing_error(&err) => Ok(None),
+    Err(err) => Err(err),
   }
 }
 
@@ -210,7 +211,7 @@ impl DirNode {
       if !self.scan.is_scanning()
         && !parent_has_missing_for_self
         && start_time <= self.scan.last_scan_finished_at()
-        && probe_dir_presence(&self.path) == PathPresence::Missing
+        && matches!(probe_dir_metadata(&self.path), Ok(None))
       {
         return vec![(self.path.clone(), ChangeKind::UnlinkDir, 0)];
       }

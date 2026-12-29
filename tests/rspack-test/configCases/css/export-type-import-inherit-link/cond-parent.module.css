@@ -1,0 +1,5 @@
+@import "./cond-child.module.css" layer(components) print;
+
+.condParent {
+  color: black;
+}

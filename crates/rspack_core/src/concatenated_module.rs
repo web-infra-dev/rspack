@@ -7,6 +7,7 @@ use std::{
   sync::{Arc, LazyLock},
 };
 
+use compact_str::CompactString;
 use rayon::prelude::*;
 use regex::Regex;
 use rspack_cacheable::{
@@ -24,7 +25,9 @@ use rspack_sources::{
   CachedSource, ConcatSource, RawStringSource, ReplaceSource, Source, SourceExt,
 };
 use rspack_util::{
-  SpanExt, concat_string, fx_hash::FxIndexMap, itoa, json_stringify, json_stringify_str,
+  SpanExt, concat_string,
+  fx_hash::{FxIndexMap, FxIndexSet},
+  itoa, json_stringify, json_stringify_str,
   swc::join_atom,
 };
 use rustc_hash::{FxBuildHasher, FxHashMap as HashMap, FxHashSet as HashSet};
@@ -42,13 +45,13 @@ use crate::{
   ImportedByDeferModulesArtifact, InitFragment, InitFragmentStage, LibIdentOptions, Module,
   ModuleBuildResult, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleLayer, ModuleOptions,
-  ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule, Resolve, RuntimeCondition,
-  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState,
-  UsedName, UsedNameItem, UsedNamePath, analyze_module_scope, escape_identifier, fast_set,
-  filter_runtime, get_runtime_key, merge_runtime_condition, merge_runtime_condition_non_false,
-  module_update_hash, property_access, render_make_deferred_namespace_mode_from_exports_type,
-  reserved_names::RESERVED_NAMES_ATOM_SET, subtract_runtime_condition, to_normal_comment,
-  utils::SourceSizeCache,
+  ModuleReferenceOptions, ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule,
+  Resolve, RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType,
+  URLStaticMode, UsageState, UsedName, UsedNameItem, UsedNamePath, analyze_module_scope_inner,
+  escape_identifier, fast_set, filter_runtime, get_runtime_key, merge_runtime_condition,
+  merge_runtime_condition_non_false, module_update_hash, property_access,
+  render_make_deferred_namespace_mode_from_exports_type, reserved_names::RESERVED_NAMES_ATOM_SET,
+  subtract_runtime_condition, to_normal_comment, utils::SourceSizeCache,
 };
 
 /// Queries share a fixed module graph and concatenation membership during code generation.
@@ -210,7 +213,6 @@ pub struct ConcatenatedModuleInfo {
   pub chunk_init_fragments: ChunkInitFragments,
   pub runtime_requirements: RuntimeGlobals,
   pub runtime_requirements_write: RuntimeGlobals,
-  pub has_ast: bool,
   /// Position of a missing final statement semicolon, before any trailing comments.
   pub trailing_semicolon_position: Option<u32>,
   pub source: Option<ReplaceSource>,
@@ -218,6 +220,8 @@ pub struct ConcatenatedModuleInfo {
   pub export_map: Option<AtomMap<ConcatenatedExport>>,
   pub raw_export_map: Option<AtomMap<ConcatenatedExport>>,
   pub import_map: ConcatenatedImportMap,
+  /// Module-local slots used by temporary identifiers during concatenation.
+  pub module_references: FxIndexSet<ModuleReferenceOptions>,
   pub namespace_object_name: Option<Atom>,
   pub interop_namespace_object_used: bool,
   pub interop_namespace_object_name: Option<Atom>,
@@ -759,12 +763,7 @@ impl ConcatenatedModule {
         .diagnostics
         .extend(module.diagnostics().into_owned());
 
-      // populate topLevelDeclarations
-      if let Some(decls) = &module_build_info.top_level_declarations
-        && let Some(top_level_declarations) = &mut build_info.top_level_declarations
-      {
-        top_level_declarations.extend(decls.iter().cloned());
-      } else {
+      if module_build_info.top_level_declarations.is_none() {
         build_info.top_level_declarations = None;
       }
 
@@ -946,6 +945,13 @@ impl Module for ConcatenatedModule {
       ..
     } = code_generation_context;
 
+    // Look up the codegen job's hash before narrowing its runtime. The temporary
+    // names remain in the inner ReplaceSource and must be stable across rebuilds.
+    let module_hash = runtime
+      .and_then(|runtime| ChunkGraph::get_module_hash(compilation, self.id, runtime))
+      .expect("concatenated module should have a hash for its code generation runtime");
+    let reference_prefix = ConcatenationScope::module_reference_prefix(module_hash);
+
     let runtime = if let Some(self_runtime) = &self.runtime
       && let Some(runtime) = runtime
     {
@@ -986,11 +992,20 @@ impl Module for ConcatenatedModule {
           continue;
         };
         // SAFETY: all tasks are awaited before leaving the scope.
-        let s = unsafe { token.used((self, *compilation, runtime, &arc_map, info)) };
+        let s = unsafe {
+          token.used((
+            self,
+            *compilation,
+            runtime,
+            &arc_map,
+            info,
+            &reference_prefix,
+          ))
+        };
         s.spawn(
-          move |(group, compilation, runtime, modules_map, info)| async move {
+          move |(group, compilation, runtime, modules_map, info, reference_prefix)| async move {
             let analyzed = group
-              .analyze_module(compilation, runtime, modules_map, info)
+              .analyze_module(compilation, runtime, modules_map, info, reference_prefix)
               .await?;
             Ok((position, analyzed))
           },
@@ -1002,12 +1017,25 @@ impl Module for ConcatenatedModule {
     .map(|r| r.to_rspack_result())
     .collect::<Result<Vec<_>>>()?;
 
+    let hook = &compilation
+      .plugin_driver
+      .concatenated_module_hooks
+      .concatenated_info;
     let mut all_used_names: HashSet<Atom> = RESERVED_NAMES_ATOM_SET.clone();
     let mut module_to_info_map = Arc::into_inner(arc_map).expect("reference count should be one");
     for result in analyzed {
       let (position, info) = result?;
-      if info.has_ast {
-        all_used_names.extend(info.all_used_names.iter().cloned());
+      if let Some(analysis) = &info.analysis {
+        if hook.is_empty() {
+          // References can repeat within a module and across modules.
+          for name in analysis.names_to_avoid() {
+            if !all_used_names.contains(name) {
+              all_used_names.insert(name.clone());
+            }
+          }
+        } else {
+          all_used_names.extend(info.all_used_names.iter().cloned());
+        }
       }
       module_to_info_map[position] = ModuleInfo::Concatenated(info);
     }
@@ -1017,10 +1045,6 @@ impl Module for ConcatenatedModule {
     let mut static_url_replace: bool = false;
     let mut runtime_requirements_write = CodeGenerationRuntimeRequirementsWrite::default();
 
-    let hook = &compilation
-      .plugin_driver
-      .concatenated_module_hooks
-      .concatenated_info;
     if !hook.is_empty() {
       for (id, info) in module_to_info_map.iter_mut() {
         if let ModuleInfo::Concatenated(info) = info {
@@ -1239,7 +1263,10 @@ impl Module for ConcatenatedModule {
           {
             changes[pos].0.clone()
           } else {
-            let Some(match_info) = ConcatenationScope::match_module_reference(name.as_str()) else {
+            let Some(match_info) =
+              ConcatenationScope::module_reference_slot(name.as_str(), &reference_prefix)
+                .and_then(|index| info.module_references.get_index(index))
+            else {
               continue;
             };
             *slot = Some((name, changes.len()));
@@ -1247,7 +1274,7 @@ impl Module for ConcatenatedModule {
             self.get_final_name(
               &binding_resolver,
               referenced_info_id,
-              match_info.ids,
+              Cow::Borrowed(&match_info.ids),
               match_info.deferred_import,
               match_info.call,
               !match_info.direct_import || match_info.this_free,
@@ -1286,7 +1313,7 @@ impl Module for ConcatenatedModule {
       let source = info.source.as_mut().expect("should have source");
       source.reserve_replacements(module_changes.len());
       for (name_result, (low, high)) in mem::take(module_changes) {
-        source.replace(low, high, name_result.name, None);
+        source.replace_compact(low, high, name_result.name);
       }
     }
 
@@ -1340,7 +1367,7 @@ impl Module for ConcatenatedModule {
         let final_name = self.get_final_name(
           &binding_resolver,
           &root_module_id,
-          [name].to_vec(),
+          Cow::Borrowed(&[name]),
           false,
           false,
           false,
@@ -1481,7 +1508,7 @@ impl Module for ConcatenatedModule {
           let final_name = self.get_final_name(
             &binding_resolver,
             &module_info_id,
-            vec![export_info.name().cloned().unwrap_or_else(|| "".into())],
+            Cow::Borrowed(&[export_info.name().cloned().unwrap_or_else(|| "".into())]),
             false,
             false,
             false,
@@ -2292,6 +2319,7 @@ impl ConcatenatedModule {
     runtime: Option<&RuntimeSpec>,
     modules_map: &Arc<IdentifierIndexMap<ModuleInfo>>,
     info: &ConcatenatedModuleInfo,
+    reference_prefix: &Arc<str>,
   ) -> Result<Box<ConcatenatedModuleInfo>> {
     let module_id = info.module;
     let mut concatenation_scope = ConcatenationScope::new(
@@ -2302,7 +2330,8 @@ impl ConcatenatedModule {
         module: module_id,
         ..Default::default()
       },
-    );
+    )
+    .with_module_reference_prefix(reference_prefix);
     concatenation_scope.local_module_aliases = self.local_module_aliases.clone();
     let module_graph = compilation.get_module_graph();
     let module = module_graph
@@ -2349,7 +2378,18 @@ impl ConcatenatedModule {
       })
       .unwrap_or(false);
 
-    analyze_module_scope(source_code.as_ref(), jsx, &mut module_info)?;
+    // Only the concatenated_info hook needs the per-module set.
+    let collect_used_names = !compilation
+      .plugin_driver
+      .concatenated_module_hooks
+      .concatenated_info
+      .is_empty();
+    analyze_module_scope_inner(
+      source_code.as_ref(),
+      jsx,
+      &mut module_info,
+      collect_used_names,
+    )?;
     let result_source = ReplaceSource::new(source);
     module_info.runtime_requirements = runtime_requirements;
     if let Some(runtime_requirements_write) = codegen_res
@@ -2463,7 +2503,7 @@ impl ConcatenatedModule {
     &self,
     binding_resolver: &ConcatenationBindingResolver,
     info: &ModuleIdentifier,
-    export_name: Vec<Atom>,
+    export_name: Cow<'_, [Atom]>,
     dep_deferred: bool,
     as_call: bool,
     call_context: bool,
@@ -2482,10 +2522,7 @@ impl ConcatenatedModule {
     let binding_info_id = final_binding_result.get_info_id();
     let FinalBindingResult {
       binding,
-      interop_namespace_object_used,
-      interop_namespace_object2_used,
-      interop_default_access_used,
-      deferred_namespace_object_used,
+      interop,
       needed_namespace_object,
     } = final_binding_result;
 
@@ -2514,39 +2551,44 @@ impl ConcatenatedModule {
         (name, &binding.ids, binding.ids.len() > 1)
       }
     };
-    // Size for dot access. Quoted properties can grow the buffer as needed.
-    let property_len = ids.iter().map(|id| id.len() + 1).sum::<usize>();
-    let capacity = name.len() + property_len;
-    let wrap = is_property_access && as_call && !call_context;
-    let mut reference = if wrap {
-      let prefix = match asi_safe {
-        Some(true) => "(0,",
-        Some(false) => ";(0,",
-        None => "/*#__PURE__*/Object(",
-      };
-      let mut result = String::with_capacity(capacity + prefix.len() + 1);
-      result.push_str(prefix);
-      result
+    // A bare identifier needs no assembly. Keep short names inline through
+    // cache hits and the final write to ReplaceSource.
+    let reference = if ids.is_empty() && !(asi_safe == Some(false) && name.starts_with('(')) {
+      CompactString::new(name.as_str())
     } else {
-      String::with_capacity(capacity)
-    };
-    reference.push_str(name);
-    crate::append_property_access(&mut reference, ids);
+      // Size for dot access. Quoted properties can grow the buffer as needed.
+      let property_len = ids.iter().map(|id| id.len() + 1).sum::<usize>();
+      let capacity = name.len() + property_len;
+      let wrap = is_property_access && as_call && !call_context;
+      let mut reference = if wrap {
+        let prefix = match asi_safe {
+          Some(true) => "(0,",
+          Some(false) => ";(0,",
+          None => "/*#__PURE__*/Object(",
+        };
+        let mut result = String::with_capacity(capacity + prefix.len() + 1);
+        result.push_str(prefix);
+        result
+      } else {
+        String::with_capacity(capacity)
+      };
+      reference.push_str(name);
+      crate::append_property_access(&mut reference, ids);
 
-    if wrap {
-      reference.push(')');
-    }
-    if asi_safe == Some(false) && reference.starts_with('(') {
-      reference.insert(0, ';');
-    }
+      if wrap {
+        reference.push(')');
+      }
+      if asi_safe == Some(false) && reference.starts_with('(') {
+        reference.insert(0, ';');
+      }
+
+      CompactString::from_string_buffer(reference)
+    };
 
     FinalNameResult {
       name: reference,
       info_id: binding_info_id,
-      interop_namespace_object_used,
-      interop_namespace_object2_used,
-      interop_default_access_used,
-      deferred_namespace_object_used,
+      interop,
       needed_namespace_object,
     }
   }
@@ -2556,7 +2598,7 @@ impl ConcatenatedModule {
     &self,
     binding_resolver: &ConcatenationBindingResolver,
     info_id: &ModuleIdentifier,
-    export_name: Vec<Atom>,
+    export_name: Cow<'_, [Atom]>,
     as_call: bool,
     dep_deferred: bool,
     strict_esm_module: bool,
@@ -2574,39 +2616,42 @@ impl ConcatenatedModule {
     let info = module_to_info_map
       .get(&info_id)
       .expect("should have module info");
-    let module = module_graph
-      .module_by_identifier(&info.id())
-      .expect("should have module");
+    let module = || {
+      module_graph
+        .module_by_identifier(&info.id())
+        .expect("should have module")
+    };
     let is_module_deferred = matches!(info, ModuleInfo::External(info) if info.deferred)
-      && !module.build_meta().has_top_level_await();
+      && !module().build_meta().has_top_level_await();
     let is_deferred = reexport_deferred.unwrap_or(dep_deferred) && is_module_deferred;
 
     match target {
       ConcatenationBindingTarget::InteropNamespace(kind) => {
         let needed_namespace_object = info.try_as_concatenated().map(|info| info.module);
-        let (raw_name, interop_namespace_object_used, interop_namespace_object2_used) =
-          if is_deferred {
-            (info.get_deferred_namespace_object_name(), None, None)
-          } else {
-            match kind {
-              ConcatenationInterop::Namespace => {
-                (info.get_interop_namespace_object_name(), Some(true), None)
-              }
-              ConcatenationInterop::Namespace2 => {
-                (info.get_interop_namespace_object2_name(), None, Some(true))
-              }
-            }
-          };
+        let (raw_name, usage) = if is_deferred {
+          (
+            info.get_deferred_namespace_object_name(),
+            InteropUsage::DeferredNamespace,
+          )
+        } else {
+          match kind {
+            ConcatenationInterop::Namespace => (
+              info.get_interop_namespace_object_name(),
+              InteropUsage::NamespaceWithNamed,
+            ),
+            ConcatenationInterop::Namespace2 => (
+              info.get_interop_namespace_object2_name(),
+              InteropUsage::NamespaceDefaultOnly,
+            ),
+          }
+        };
         FinalBindingResult {
           binding: Binding::Raw(RawBinding {
             info_id,
             raw_name: raw_name.cloned().expect("should have raw name"),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
           }),
-          interop_namespace_object_used,
-          interop_namespace_object2_used,
-          interop_default_access_used: None,
-          deferred_namespace_object_used: is_deferred.then_some(true),
+          interop: Some(usage),
           needed_namespace_object,
         }
       }
@@ -2619,7 +2664,7 @@ impl ConcatenatedModule {
             .expect("should have deferred_name");
           return FinalBindingResult::from_binding(Binding::Raw(RawBinding {
             raw_name: format!("{deferred_name}.a").into(),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id,
           }));
         }
@@ -2627,7 +2672,7 @@ impl ConcatenatedModule {
           let name = info.as_external().name.as_ref().expect("should have name");
           return FinalBindingResult::from_binding(Binding::Raw(RawBinding {
             raw_name: name.clone(),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id,
           }));
         }
@@ -2648,13 +2693,10 @@ impl ConcatenatedModule {
         FinalBindingResult {
           binding: Binding::Raw(RawBinding {
             raw_name: default_export.into(),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id,
           }),
-          interop_default_access_used: Some(true),
-          interop_namespace_object_used: None,
-          interop_namespace_object2_used: None,
-          deferred_namespace_object_used: None,
+          interop: Some(InteropUsage::DefaultAccess),
           needed_namespace_object: None,
         }
       }
@@ -2668,7 +2710,7 @@ impl ConcatenatedModule {
       ConcatenationBindingTarget::UnsupportedDefaultImport => {
         FinalBindingResult::from_binding(Binding::Raw(RawBinding {
           raw_name: "/* non-default import from default-exporting module */undefined".into(),
-          ids: export_name.into(),
+          ids: export_name.into_owned().into(),
           info_id,
         }))
       }
@@ -2679,14 +2721,11 @@ impl ConcatenatedModule {
               .namespace_object_name
               .clone()
               .expect("should have namespace_object_name"),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id: info.module,
           }),
           needed_namespace_object: Some(info.module),
-          interop_namespace_object_used: None,
-          interop_namespace_object2_used: None,
-          interop_default_access_used: None,
-          deferred_namespace_object_used: None,
+          interop: None,
         },
         ModuleInfo::External(info) => {
           if is_deferred {
@@ -2696,19 +2735,16 @@ impl ConcatenatedModule {
                   .deferred_namespace_object_name
                   .clone()
                   .expect("should have deferred_namespace_object_name"),
-                ids: export_name.into(),
+                ids: export_name.into_owned().into(),
                 info_id: info.module,
               }),
-              interop_namespace_object_used: None,
-              interop_namespace_object2_used: None,
-              interop_default_access_used: None,
-              deferred_namespace_object_used: Some(true),
+              interop: Some(InteropUsage::DeferredNamespace),
               needed_namespace_object: None,
             };
           }
           FinalBindingResult::from_binding(Binding::Raw(RawBinding {
             raw_name: info.name.clone().expect("should have raw name"),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id: info.module,
           }))
         }
@@ -2732,7 +2768,7 @@ impl ConcatenatedModule {
               .inlined_value()
               .render(&to_normal_comment(&concat_string!(
                 "inlined export ",
-                property_access(&export_name, 0)
+                property_access(export_name.as_ref(), 0)
               )))
               .into(),
             ids: inlined.suffix_ids().into(),
@@ -2761,7 +2797,7 @@ impl ConcatenatedModule {
             .inlined_value()
             .render(&to_normal_comment(&format!(
               "inlined export {}",
-              property_access(&export_name, 0)
+              property_access(export_name.as_ref(), 0)
             )))
             .into(),
           ids: inlined.suffix_ids().into(),
@@ -2785,7 +2821,7 @@ impl ConcatenatedModule {
               .inlined_value()
               .render(&to_normal_comment(&format!(
                 "inlined export {}",
-                property_access(&export_name, 0)
+                property_access(export_name.as_ref(), 0)
               )))
               .into(),
             ids: inlined.suffix_ids().into(),
@@ -2793,6 +2829,7 @@ impl ConcatenatedModule {
         })
       }
       ConcatenationBindingTarget::Missing(_) => {
+        let module = module();
         // A non-ESM module can join a concatenation only through the validated empty CommonJS
         // path. Missing properties are readable, but export-star getters must be omitted above.
         if !module.build_meta().esm() && module.build_info().module_exports_accessed == Some(false)
@@ -2813,21 +2850,26 @@ impl ConcatenatedModule {
         let info = info.as_external();
         let binding = match used_name {
           Some(UsedName::Normal(used_name)) => {
-            let comment = if used_name.as_slice() == export_name {
-              String::new()
+            let comment = if used_name.as_slice() != export_name {
+              export_name.as_ref()
             } else {
-              to_normal_comment(&property_access(&export_name, 0))
+              &[]
             };
-            let raw_name = if is_deferred {
-              let name = info.deferred_name.as_ref().expect("should have name");
-              concat_string!(name, ".a", comment).into()
+            let (name, suffix) = if is_deferred {
+              (info.deferred_name.as_ref().expect("should have name"), ".a")
             } else {
-              let name = info.name.as_ref().expect("should have name");
-              if comment.is_empty() {
-                name.clone()
-              } else {
-                concat_string!(name, comment).into()
-              }
+              (info.name.as_ref().expect("should have name"), "")
+            };
+            let raw_name = if suffix.is_empty() && comment.is_empty() {
+              name.clone()
+            } else {
+              let mut raw_name = String::with_capacity(
+                name.len() + suffix.len() + crate::property_access_comment_len(comment),
+              );
+              raw_name.push_str(name);
+              raw_name.push_str(suffix);
+              crate::append_property_access_comment(&mut raw_name, comment);
+              raw_name.into()
             };
             Binding::Raw(RawBinding {
               raw_name,
@@ -2845,7 +2887,7 @@ impl ConcatenatedModule {
                 .inlined_value()
                 .render(&to_normal_comment(&concat_string!(
                   "inlined export ",
-                  property_access(&export_name, 0)
+                  property_access(export_name.as_ref(), 0)
                 )))
                 .into(),
               ids: inlined.suffix_ids().into(),
@@ -2876,13 +2918,18 @@ pub fn is_esm_dep_like(dep: &dyn Dependency) -> bool {
   )
 }
 
+#[derive(Debug, Clone, Copy)]
+enum InteropUsage {
+  NamespaceWithNamed,
+  NamespaceDefaultOnly,
+  DefaultAccess,
+  DeferredNamespace,
+}
+
 #[derive(Debug)]
 struct FinalBindingResult {
   binding: Binding,
-  interop_namespace_object_used: Option<bool>,
-  interop_namespace_object2_used: Option<bool>,
-  interop_default_access_used: Option<bool>,
-  deferred_namespace_object_used: Option<bool>,
+  interop: Option<InteropUsage>,
   needed_namespace_object: Option<ModuleIdentifier>,
 }
 
@@ -2890,10 +2937,7 @@ impl FinalBindingResult {
   pub fn from_binding(binding: Binding) -> Self {
     Self {
       binding,
-      interop_namespace_object_used: None,
-      interop_namespace_object2_used: None,
-      interop_default_access_used: None,
-      deferred_namespace_object_used: None,
+      interop: None,
       needed_namespace_object: None,
     }
   }
@@ -2910,12 +2954,9 @@ impl FinalBindingResult {
 /// name and usage flags while keeping their own source range.
 #[derive(Debug, Clone)]
 struct FinalNameResult {
-  name: String,
+  name: CompactString,
   info_id: Identifier,
-  interop_namespace_object_used: Option<bool>,
-  interop_namespace_object2_used: Option<bool>,
-  interop_default_access_used: Option<bool>,
-  deferred_namespace_object_used: Option<bool>,
+  interop: Option<InteropUsage>,
   needed_namespace_object: Option<ModuleIdentifier>,
 }
 
@@ -2926,20 +2967,16 @@ impl FinalNameResult {
     needed_namespace_objects: &mut IdentifierIndexSet,
     needed_namespace_objects_queue: &mut VecDeque<ModuleIdentifier>,
   ) {
-    let info = module_to_info_map
-      .get_mut(&self.info_id)
-      .expect("should have concatenate module info");
-    if let Some(value) = self.interop_namespace_object_used {
-      info.set_interop_namespace_object_used(value);
-    }
-    if let Some(value) = self.interop_namespace_object2_used {
-      info.set_interop_namespace_object2_used(value);
-    }
-    if let Some(value) = self.interop_default_access_used {
-      info.set_interop_default_access_used(value);
-    }
-    if let Some(value) = self.deferred_namespace_object_used {
-      info.set_deferred_namespace_object_used(value);
+    if let Some(usage) = self.interop {
+      let info = module_to_info_map
+        .get_mut(&self.info_id)
+        .expect("should have concatenate module info");
+      match usage {
+        InteropUsage::NamespaceWithNamed => info.set_interop_namespace_object_used(true),
+        InteropUsage::NamespaceDefaultOnly => info.set_interop_namespace_object2_used(true),
+        InteropUsage::DefaultAccess => info.set_interop_default_access_used(true),
+        InteropUsage::DeferredNamespace => info.set_deferred_namespace_object_used(true),
+      }
     }
     if let Some(value) = self.needed_namespace_object
       && needed_namespace_objects.insert(value)

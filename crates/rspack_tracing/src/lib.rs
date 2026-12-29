@@ -45,6 +45,9 @@ pub mod __private {
     field::{StaticFields, debug, display},
     level::level_to_u8,
     span::lazy_span,
-    subscriber::{active, dispatch_event, dispatch_event_packed, new_span, new_span_packed},
+    subscriber::{
+      active, dispatch_event, dispatch_event_packed, new_span, new_span_after_level_check,
+      new_span_packed,
+    },
   };
 }

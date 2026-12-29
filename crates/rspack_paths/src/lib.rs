@@ -27,6 +27,16 @@ mod path_list;
 pub use ext::Utf8PathExt;
 pub use path_list::InternedPathList;
 
+/// Returns true if every slash-separated component is nonempty and neither `.` nor `..`.
+#[cfg(unix)]
+#[inline]
+pub fn is_clean_relative_path(path: &str) -> bool {
+  path
+    .as_bytes()
+    .split(|&b| b == b'/')
+    .all(|part| !matches!(part, b"" | b"." | b".."))
+}
+
 /// Returns the byte index immediately after a DOS device path prefix
 /// (`\\\\?\\` or `\\\\.\\`), or zero when `path` has no such prefix.
 ///

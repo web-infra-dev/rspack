@@ -7,21 +7,22 @@ use rspack_cacheable::{
   with::{AsCacheable, AsMap, AsOption, AsPreset, AsVec},
 };
 use rspack_collections::IdentifierIndexMap;
+use rspack_hash::RspackHashDigest;
 use rspack_intern::{Atom, AtomMap};
-use rspack_util::{fx_hash::FxIndexMap, itoa, json_stringify_str_array};
+use rspack_util::{concat_string, fx_hash::FxIndexMap, itoa, json_stringify_str_array};
 
 use crate::{
   ConcatenatedExport, ModuleIdentifier,
   concatenated_module::{
     ConcatenatedImportMap, ConcatenatedModuleInfo, LocalModuleAliases, ModuleInfo,
   },
+  escape_identifier,
 };
 
 pub static DEFAULT_EXPORT_ATOM: LazyLock<Atom> = LazyLock::new(|| "__rspack_default_export".into());
 pub const NAMESPACE_OBJECT_EXPORT: &str = "__rspack_ns_object";
 pub const DEFAULT_EXPORT: &str = "__rspack_default_export";
 const MODULE_REFERENCE_PREFIX: &str = "__rspack_module_ref";
-const MODULE_REFERENCE_PROPERTY_ACCESS_SUFFIX: &str = "._";
 
 /// Flags used when encoding a borrowed export path.
 #[derive(Default, Debug, Clone, Copy)]
@@ -33,9 +34,9 @@ pub struct ModuleReferenceFlags {
   pub asi_safe: Option<bool>,
 }
 
-/// Owned reference data decoded from an identifier or retained for ESM library linking.
+/// A reference is identified by its target, export path and call-site semantics.
 #[cacheable]
-#[derive(Default, Debug, Clone)]
+#[derive(Default, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ModuleReferenceOptions {
   #[cacheable(with=AsVec<AsPreset>)]
   pub ids: Vec<Atom>,
@@ -90,6 +91,7 @@ pub struct ConcatenationScope {
   pub data: anymap::Map<dyn CloneAny + Send + Sync>,
   pub refs: IdentifierIndexMap<FxIndexMap<String, ModuleReferenceOptions>>,
   pub(crate) local_module_aliases: LocalModuleAliases,
+  module_reference_prefix: Option<Arc<str>>,
   collect_codegen_data: bool,
 }
 
@@ -107,8 +109,22 @@ impl ConcatenationScope {
       data: Default::default(),
       refs: IdentifierIndexMap::default(),
       local_module_aliases: LocalModuleAliases::default(),
+      module_reference_prefix: None,
       collect_codegen_data: false,
     }
+  }
+
+  pub(crate) fn module_reference_prefix(hash: &RspackHashDigest) -> Arc<str> {
+    // The configured digest can contain characters such as '+' and '/' in base64.
+    let hash = escape_identifier(hash.encoded());
+    Arc::from(format!("{MODULE_REFERENCE_PREFIX}_{hash}_"))
+  }
+
+  /// Only ordinary concatenation can resolve module-local slots. The ESM library
+  /// linker merges reference keys across modules and needs the full encoding.
+  pub(crate) fn with_module_reference_prefix(mut self, prefix: &Arc<str>) -> Self {
+    self.module_reference_prefix = Some(Arc::clone(prefix));
+    self
   }
 
   /// Persist the codegen mutations that are consumed after module code
@@ -220,13 +236,51 @@ impl ConcatenationScope {
       .get(self.local_module_aliases.resolve(module))
       .expect("should have module info");
 
+    if let Some(prefix) = &self.module_reference_prefix
+      && !self.collect_codegen_data
+    {
+      // Repeated references share a slot only if their call-site semantics match.
+      let (slot, _) = self
+        .current_module
+        .module_references
+        .insert_full(ModuleReferenceOptions {
+          ids: ids.to_vec(),
+          call,
+          direct_import,
+          this_free,
+          deferred_import,
+          asi_safe,
+          index: info.index(),
+        });
+      return concat_string!(prefix.as_ref(), itoa::Buffer::new().format(slot), "__._");
+    }
+
     let export_data = (!ids.is_empty()).then(|| json_stringify_str_array(ids));
     let export_len = export_data.as_ref().map_or(2, |json| json.len() * 2);
 
     let mut index_buffer = itoa::Buffer::new();
     let index_str = index_buffer.format(info.index());
-    let mut module_ref = String::with_capacity(index_str.len() + export_len + 64);
-    module_ref.push_str("__rspack_module_ref");
+    let suffix = [
+      if call { "_call" } else { "" },
+      if direct_import { "_directImport" } else { "" },
+      if this_free { "_thisFree" } else { "" },
+      if deferred_import {
+        "_deferredImport"
+      } else {
+        ""
+      },
+      match asi_safe {
+        Some(true) => "_asiSafe1",
+        Some(false) => "_asiSafe0",
+        None => "",
+      },
+      "__._",
+    ];
+    let suffix_len = suffix.iter().map(|s| s.len()).sum::<usize>();
+    let mut module_ref = String::with_capacity(
+      MODULE_REFERENCE_PREFIX.len() + index_str.len() + 1 + export_len + suffix_len,
+    );
+    module_ref.push_str(MODULE_REFERENCE_PREFIX);
     module_ref.push_str(index_str);
     module_ref.push('_');
     if let Some(json) = export_data {
@@ -234,24 +288,9 @@ impl ConcatenationScope {
     } else {
       module_ref.push_str("ns");
     }
-    if call {
-      module_ref.push_str("_call");
+    for part in suffix {
+      module_ref.push_str(part);
     }
-    if direct_import {
-      module_ref.push_str("_directImport");
-    }
-    if this_free {
-      module_ref.push_str("_thisFree");
-    }
-    if deferred_import {
-      module_ref.push_str("_deferredImport");
-    }
-    if let Some(asi_safe) = asi_safe {
-      module_ref.push_str(if asi_safe { "_asiSafe1" } else { "_asiSafe0" });
-    }
-    module_ref.push_str("__._");
-    // Regular concatenation decodes references from the generated identifiers.
-    // Only the ESM library linker needs the reference map.
     if self.collect_codegen_data {
       self.refs.entry(*module).or_default().insert(
         module_ref.clone(),
@@ -270,17 +309,24 @@ impl ConcatenationScope {
     module_ref
   }
 
+  pub(crate) fn module_reference_slot(name: &str, prefix: &str) -> Option<usize> {
+    let slot = name.strip_prefix(prefix)?.strip_suffix("__")?;
+    if slot.len() > 1 && slot.starts_with('0') {
+      return None;
+    }
+    slot.parse().ok()
+  }
+
+  /// Decode a self-contained reference created without a module hash prefix.
   pub fn match_module_reference(name: &str) -> Option<ModuleReferenceOptions> {
-    let name = name
-      .strip_suffix(MODULE_REFERENCE_PROPERTY_ACCESS_SUFFIX)
-      .unwrap_or(name);
+    let name = name.strip_prefix(MODULE_REFERENCE_PREFIX)?;
     let encoded = name
-      .strip_prefix(MODULE_REFERENCE_PREFIX)?
-      .strip_suffix("__")?;
+      .strip_suffix("__")
+      .or_else(|| name.strip_suffix("__._"))?;
     let (index, encoded) = encoded.split_once('_')?;
     let index = index.parse().ok()?;
 
-    let export_data_len = encoded.find('_').unwrap_or(encoded.len());
+    let export_data_len = memchr::memchr(b'_', encoded.as_bytes()).unwrap_or(encoded.len());
     let (export_data, mut flags) = encoded.split_at(export_data_len);
     let ids = if export_data == "ns" {
       vec![]

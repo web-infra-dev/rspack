@@ -5,8 +5,9 @@ use std::{
 
 pub use lightningcss::targets::Browsers;
 use lightningcss::{
+  error::{Error, MinifyErrorKind, PrinterError},
   printer::PrinterOptions,
-  stylesheet::{MinifyOptions, ParserFlags, ParserOptions, StyleSheet},
+  stylesheet::{MinifyOptions, ParserFlags, ParserOptions, StyleSheet, ToCssResult},
   targets::{Features, Targets},
 };
 use rayon::prelude::*;
@@ -25,6 +26,25 @@ use rspack_util::asset_condition::{AssetConditions, AssetConditionsObject, match
 
 static CSS_ASSET_REGEXP: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"\.css(\?.*)?$").expect("Invalid RegExp"));
+
+// Keep both generic Lightning CSS operations in one crate to avoid duplicate code in callers.
+/// Minify a stylesheet, preserving typed errors for the loader's custom media recovery.
+#[inline(never)]
+pub fn minify_stylesheet(
+  stylesheet: &mut StyleSheet<'_>,
+  options: MinifyOptions,
+) -> Result<(), Error<MinifyErrorKind>> {
+  stylesheet.minify(options)
+}
+
+/// Serialize a stylesheet using the caller's formatting and source map options.
+#[inline(never)]
+pub fn print_stylesheet(
+  stylesheet: &StyleSheet<'_>,
+  options: PrinterOptions<'_>,
+) -> Result<ToCssResult, PrinterError> {
+  stylesheet.to_css(options)
+}
 
 #[derive(Debug, rspack_hash::RspackHash)]
 pub struct PluginOptions {
@@ -178,12 +198,14 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           {
             unused_symbols.extend(css_unused_idents.into_iter().map(String::from));
           }
-          stylesheet
-            .minify(MinifyOptions {
+          minify_stylesheet(
+            &mut stylesheet,
+            MinifyOptions {
               targets,
               unused_symbols,
-            })
-            .to_rspack_result()?;
+            },
+          )
+          .to_rspack_result()?;
           // FIXME: Disable the warnings for now, cause it cause too much positive-negative warnings,
           // enable when we have a better way to handle it. let warnings = warnings.read().expect("should lock");
           // all_warnings.write().expect("should lock").extend(
@@ -205,8 +227,9 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
           //     }
           //   }),
           // );
-          stylesheet
-            .to_css(PrinterOptions {
+          print_stylesheet(
+            &stylesheet,
+            PrinterOptions {
               minify: true,
               source_map: source_map.as_mut(),
               project_root: None,
@@ -221,8 +244,9 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
                 focus_visible: pseudo_classes.focus_visible.as_deref(),
                 focus_within: pseudo_classes.focus_within.as_deref(),
               }),
-            })
-            .to_rspack_result()?
+            },
+          )
+          .to_rspack_result()?
         };
 
         let minimized_source = if let Some(source_map) = source_map {

@@ -180,8 +180,8 @@ if (isNil(options.context)) {
 
 ### Rust testing
 
-- Do not add inline `#[test]` functions or crate-local unit tests in ordinary changes
-- Add Rust test cases only when they belong in a dedicated test crate
+- Follow [Adding tests](../AGENTS.md#adding-tests) to choose between JavaScript and Rust and decide where to put the test.
+- Keep `#[test]` functions and `#[cfg(test)]` modules out of production source files.
 - Use descriptive names: `test_<what>_<condition>_<expected>`
 - Use `assert_eq!`, `assert!`, etc.
 

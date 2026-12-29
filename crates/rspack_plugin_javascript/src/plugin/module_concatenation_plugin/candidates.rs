@@ -1,11 +1,13 @@
 //! Check the two independent roles of a module before inspecting its importers.
 mod empty_commonjs;
 
-use rspack_collections::{IdentifierMap, SsoHashSet};
+use std::sync::OnceLock;
+
+use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
   ChunkUkey, Compilation, ConcatenationBailout, DependencyId, ExportInfoData, ExportProvided,
-  GetTargetResult, ModuleGraph, ModuleIdentifier, NormalModule, OptimizationBailoutItem,
-  get_target,
+  ExportsInfoArtifact, GetTargetResult, ModuleGraph, ModuleIdentifier, NormalModule,
+  OptimizationBailoutItem, get_target,
 };
 use rustc_hash::FxHashSet as HashSet;
 
@@ -74,6 +76,20 @@ pub(super) fn select(compilation: &mut Compilation) -> Candidates {
   let empty_commonjs = empty_commonjs_modules(compilation, &modules);
   let empty_star_exports = empty_star_exports(compilation, &empty_commonjs);
 
+  // Only scan star reexports if a candidate has dynamic namespace exports.
+  let runtime_star_reexports = OnceLock::new();
+  let has_runtime_star_reexports = |id: &ModuleIdentifier| {
+    runtime_star_reexports
+      .get_or_init(|| {
+        get_modules_with_runtime_star_reexports(
+          module_graph,
+          &compilation.exports_info_artifact,
+          &empty_commonjs,
+        )
+      })
+      .contains(id)
+  };
+
   let results = map_batches(modules.len(), 32, |range| {
     modules[range]
       .iter()
@@ -83,6 +99,7 @@ pub(super) fn select(compilation: &mut Compilation) -> Candidates {
           id,
           empty_commonjs.contains(&id),
           &empty_star_exports,
+          &has_runtime_star_reexports,
         );
         (check, pre_order_index)
       })
@@ -139,11 +156,64 @@ fn order_candidates_by_preorder(
     .collect()
 }
 
+/// Collects the modules to which `export *` adds names that are only known at runtime, either
+/// directly or through further ES modules.
+///
+/// Starts from the modules that reexport such names directly and only follows `export *` edges, each
+/// at most once, so neither long barrel chains nor other connections make it slow.
+fn get_modules_with_runtime_star_reexports(
+  module_graph: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+  safe_unknown_empty_commonjs_modules: &IdentifierSet,
+) -> IdentifierSet {
+  let has_unknown_exports = |module_id: &ModuleIdentifier| {
+    matches!(
+      exports_info_artifact
+        .get_exports_info_data(module_id)
+        .other_exports_info()
+        .provided(),
+      Some(ExportProvided::Unknown)
+    )
+  };
+
+  let mut result = IdentifierSet::default();
+  let mut queue = vec![];
+  // ES modules with unknown exports, and the modules that reexport them with `export *`.
+  let mut reexported_by: IdentifierMap<Vec<ModuleIdentifier>> = IdentifierMap::default();
+  for (module_id, module) in module_graph.modules() {
+    for dependency_id in &module.build_info().all_star_exports {
+      let Some(target) = module_graph.get_module_by_dependency_id(dependency_id) else {
+        continue;
+      };
+      let target_id = target.identifier();
+      if !has_unknown_exports(&target_id) {
+        continue;
+      }
+      if target.build_meta().esm() {
+        reexported_by.entry(target_id).or_default().push(*module_id);
+      } else if !safe_unknown_empty_commonjs_modules.contains(&target_id)
+        && result.insert(*module_id)
+      {
+        queue.push(*module_id);
+      }
+    }
+  }
+  while let Some(module_id) = queue.pop() {
+    for origin_id in reexported_by.get(&module_id).into_iter().flatten() {
+      if result.insert(*origin_id) {
+        queue.push(*origin_id);
+      }
+    }
+  }
+  result
+}
+
 fn check_eligibility(
   compilation: &Compilation,
   module_identifier: ModuleIdentifier,
   empty_commonjs: bool,
   empty_star_exports: &HashSet<DependencyId>,
+  has_runtime_star_reexports: &impl Fn(&ModuleIdentifier) -> bool,
 ) -> CandidateEligibility {
   let rejected = ModuleCandidate {
     identifier: module_identifier,
@@ -197,6 +267,7 @@ fn check_eligibility(
     .get_exports_info_data(&module_identifier);
   let mut unresolved = Vec::new();
   let mut dynamic = Vec::new();
+  let mut needs_namespace = false;
   // A missing star export of a validated empty target is omitted by code generation.
   for export_info in exports_info.get_relevant_exports(None) {
     if export_info.is_reexport()
@@ -216,6 +287,10 @@ fn check_eligibility(
       && !matches!(export_info.provided(), Some(ExportProvided::Provided))
       && !is_empty_star_export(export_info, empty_star_exports)
     {
+      // Inner modules build their namespace from static names only.
+      if export_info.name().is_none() && !module.build_info().all_star_exports.is_empty() {
+        needs_namespace = has_runtime_star_reexports(&module_identifier);
+      }
       dynamic.push(export_info.id());
     }
   }
@@ -232,7 +307,7 @@ fn check_eligibility(
     candidate: ModuleCandidate {
       identifier: module_identifier,
       can_be_root: !empty_commonjs && dynamic.is_empty(),
-      can_be_inner: !entry && !deferred,
+      can_be_inner: !entry && !deferred && !needs_namespace,
       may_have_independent_copies: may_have_independent_copies(compilation, chunks),
       exports_known: matches!(
         exports_info.other_exports_info().provided(),

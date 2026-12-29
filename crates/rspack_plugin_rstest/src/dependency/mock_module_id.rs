@@ -2,11 +2,49 @@ use rspack_cacheable::{cacheable, cacheable_dyn};
 use rspack_core::{
   AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact,
-  ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport, RuntimeSpec,
-  TemplateContext, TemplateReplaceSource, create_exports_object_referenced,
+  ForwardId, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport,
+  RuntimeSpec, TemplateContext, TemplateReplaceSource, create_exports_object_referenced,
 };
 
 use super::import::module_id_rstest;
+
+#[cacheable]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MockIdKind {
+  /// Primary target of a 2-arg `mock`/`doMock`/`mockRequire`/`doMockRequire`
+  /// with an inline function factory. The factory replaces the target at runtime
+  /// without inspecting its original exports, so lazy barrel re-exports do not
+  /// need to be eagerly expanded.
+  MockInlineFactory,
+  /// Primary target of a 1-arg `mock`/`doMock`/`mockRequire`/`doMockRequire`
+  /// (which may fall back to `{ mock: true }` automocking) or a 2-arg call whose
+  /// second argument is not an inline function (e.g. `{ spy: true }`, `{ mock: true }`,
+  /// a variable, or a call expression).
+  MockFull,
+  /// Target of `unmock`/`doUnmock`/`unmockRequire`/`doUnmockRequire`.
+  /// Does not expand lazy barrel re-exports and does not disable `sideEffects`.
+  Unmock,
+  /// Synthetic manual mock target (`\0rstest_mock_target:\0X`) or literal
+  /// `requireMock`. Needs all exports expanded and marked as referenced.
+  ManualOrRequireMock,
+}
+
+impl MockIdKind {
+  fn forward_id(self) -> ForwardId {
+    match self {
+      Self::MockInlineFactory | Self::Unmock => ForwardId::Empty,
+      Self::MockFull | Self::ManualOrRequireMock => ForwardId::All,
+    }
+  }
+
+  fn is_mock_target(self) -> bool {
+    matches!(self, Self::MockInlineFactory | Self::MockFull)
+  }
+
+  fn all_exports_referenced(self) -> bool {
+    matches!(self, Self::ManualOrRequireMock)
+  }
+}
 
 #[cacheable]
 #[derive(Debug)]
@@ -17,7 +55,7 @@ pub struct MockModuleIdDependency {
   category: DependencyCategory,
   pub suffix: Option<String>,
   missing_module_fallback: Option<String>,
-  all_exports_referenced: bool,
+  kind: MockIdKind,
 }
 
 impl MockModuleIdDependency {
@@ -26,6 +64,7 @@ impl MockModuleIdDependency {
     range: DependencyRange,
     category: DependencyCategory,
     suffix: Option<String>,
+    kind: MockIdKind,
   ) -> Self {
     Self {
       range,
@@ -34,7 +73,7 @@ impl MockModuleIdDependency {
       category,
       suffix,
       missing_module_fallback: None,
-      all_exports_referenced: false,
+      kind,
     }
   }
 
@@ -46,7 +85,7 @@ impl MockModuleIdDependency {
       category: self.category,
       suffix: self.suffix.clone(),
       missing_module_fallback: self.missing_module_fallback.clone(),
-      all_exports_referenced: self.all_exports_referenced,
+      kind: self.kind,
     }
   }
 
@@ -55,13 +94,12 @@ impl MockModuleIdDependency {
     self
   }
 
-  pub fn with_all_exports_referenced(mut self) -> Self {
-    self.all_exports_referenced = true;
-    self
-  }
-
   pub fn has_missing_module_fallback(&self) -> bool {
     self.missing_module_fallback.is_some()
+  }
+
+  pub fn is_mock_target(&self) -> bool {
+    self.kind.is_mock_target()
   }
 }
 
@@ -90,11 +128,15 @@ impl Dependency for MockModuleIdDependency {
     _exports_info_artifact: &ExportsInfoArtifact,
     _runtime: Option<&RuntimeSpec>,
   ) -> Vec<ReferencedExport> {
-    if self.all_exports_referenced {
+    if self.kind.all_exports_referenced() {
       create_exports_object_referenced()
     } else {
       vec![]
     }
+  }
+
+  fn forward_id(&self) -> ForwardId {
+    self.kind.forward_id()
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {

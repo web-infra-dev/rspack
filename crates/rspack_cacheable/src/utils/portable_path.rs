@@ -33,13 +33,22 @@ impl PortablePath {
     if path.is_absolute()
       && let Some(portable_project_root) = portable_project_root
     {
-      return Self {
-        path: path
-          .as_std_path()
-          .relative(portable_project_root.as_std_path())
+      let relative = path
+        .as_std_path()
+        .relative(portable_project_root.as_std_path());
+      let path = if std::path::MAIN_SEPARATOR == '/' {
+        relative
+          .into_os_string()
+          .into_string()
+          .expect("expected UTF-8 path")
+      } else {
+        relative
           .to_slash()
           .expect("expected UTF-8 path")
-          .into_owned(),
+          .into_owned()
+      };
+      return Self {
+        path,
         transformed: true,
       };
     }
@@ -66,9 +75,10 @@ impl PortablePath {
       return self
         .path
         .absolutize_with(portable_project_root.as_std_path())
-        .to_str()
-        .expect("expected UTF-8 path")
-        .to_owned();
+        .into_owned()
+        .into_os_string()
+        .into_string()
+        .expect("expected UTF-8 path");
     }
     self.path
   }
