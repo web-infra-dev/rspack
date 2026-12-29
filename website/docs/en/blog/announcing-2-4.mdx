@@ -46,29 +46,17 @@ _December 29, 2026_
 {/* TODO: Replace with final v2.4 banner image */}
 ![Rspack 2.4 banner](https://assets.rspack.rs/rspack/rspack-banner-v2.4.png)
 
-Rspack 2.4 is now available! Compared with Rspack 2.3, it delivers faster builds and lower peak memory usage.
+Rspack 2.4 is now available! Here are the highlights of this release.
 
-In our [benchmark](https://github.com/rstackjs/build-tools-performance), **cold build time dropped by 44% on average**. React 5k saw the largest reduction at **63%**, from 3.14 seconds to 1.17 seconds.
-
-![Cold build times fell by 29% to 63% across four benchmarks from Rspack 2.3 to 2.4](/rspack-v2-4-cold-build.svg)
-
-Peak memory usage fell by **29%** on average for cold builds. With persistent caching enabled, peak memory usage fell by **55%** on average compared with 2.3 and by **78%** in the Popular Libs benchmark.
-
-![Peak build memory from Rspack 2.3 to 2.4 dropped by 29% on average without caching and 55% with caching](/rspack-v2-4-peak-memory.svg)
-
----
-
-Here are the highlights of this release.
-
-- Performance improvements
+- [Performance improvements](#performance)
   - [Lazy barrel optimization](#lazy-barrel)
   - [Direct dispatch for parallel loaders](#parallel-loaders)
-- Bundle size optimizations
-  - [More tree shaking improvements](#tree-shaking)
+- [Bundle size optimizations](#bundle-size-optimizations)
+  - [Tree shaking](#tree-shaking)
   - [Compact-hashed IDs by default](#compact-hashed-ids)
   - [Smaller function calls](#smaller-function-calls)
 - [New features](#new-features)
-  - [Rewrite matching paths with `module.rules[].as`](#rules-as)
+  - [Improved text and binary imports](#rules-as)
   - [Per-asset `devtool` arrays](#devtool-arrays)
   - [Polling and symlinks in `nativeWatcher`](#rspack-watcher)
 - [Improved HMR reliability](#improved-hmr-reliability)
@@ -79,6 +67,16 @@ Here are the highlights of this release.
   - [Rspress](#rspress)
 
 ## Performance improvements \{#performance}
+
+We compared production builds with [Rspack 2.3](https://github.com/rstackjs/build-tools-performance/tree/3515e73a9077baa13573f085d187ac533f43e4c4#react-dashboard) and [Rspack 2.4](https://github.com/rstackjs/build-tools-performance/tree/b1e197416d660a85f1e5a5f5531b8c643384f65a#react-dashboard) using [react-dashboard](https://github.com/rstackjs/build-tools-performance/tree/b1e197416d660a85f1e5a5f5531b8c643384f65a/cases/react-dashboard).
+
+Cold build time fell from 7.92 seconds to 5.14 seconds, a **35.1% reduction**. With persistent caching, build time dropped from 3.48 seconds to 2.14 seconds, a **38.4% reduction**.
+
+![Build time for react-dashboard fell by 35.1% without caching and 38.4% with caching](/rspack-v2-4-cold-build.svg)
+
+Peak memory usage for cold builds fell from 1,366.5 MiB to 930.7 MiB, a **31.9% reduction**.
+
+![Peak build memory for react-dashboard fell by 31.9% without caching](/rspack-v2-4-peak-memory.svg)
 
 ### Lazy barrel optimization \{#lazy-barrel}
 
@@ -110,43 +108,50 @@ The following cold-build benchmark imports two exports from each package:
 
 ### Direct dispatch for parallel loaders \{#parallel-loaders}
 
-Loaders configured to run in parallel now use [Parallel Loaders v2](/guide/features/loader#parallel-loader) by default ([#17371](https://github.com/web-infra-dev/rspack/pull/17371)). In a real-world project with 60,000 files, this cut build time by more than 15 seconds. Two changes let workers bypass the Node.js main thread.
+When you enable [`parallel: true`](/guide/features/loader#parallel-loader) for a JavaScript loader, Rspack distributes work across multiple worker threads. For example, several workers can run `less-loader` on different `.less` files at the same time, making use of multiple CPU cores.
 
-1. **Direct task dispatch without extra memory copies.** Rust sends tasks to workers and receives results directly without relaying or copying data through the Node.js main thread, so workers keep running even when the main thread is busy.
+Previously, the Node.js main thread passed tasks from Rust to workers and sent the results back to Rust. This required extra data copies. If a synchronous plugin kept the main thread busy, even an idle worker had to wait for the main thread to send its next task.
 
-![Parallel Loaders v1 vs v2 task dispatch and memory copy comparison](/parallel-loaders-dispatch.svg)
+On native platforms, Rspack 2.4 now uses **Parallel Loaders v2** by default when you enable `parallel`. This can significantly reduce build times.
 
-2. **Direct access to Rust module instances.** Loaders running in a worker can now access the Rust module instance directly, without routing requests through the Node.js main thread.
+1. **Direct task dispatch.** Rust sends tasks directly to workers and receives their results, reducing data copying. Idle workers can pick up new tasks even when the main thread is busy.
 
-![Worker direct access to Rust module instance comparison](/parallel-loaders-rust-access.svg)
+![In Rspack 2.4, Rust dispatches tasks directly to workers without going through the main thread](/parallel-loaders-dispatch.svg)
 
-See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
+2. **Direct module access.** When a loader needs information about the current module, the worker can access the Rust module instance directly. The main thread no longer needs to relay the request and response.
 
-## Bundle size optimizations
+![In Rspack 2.4, workers access Rust module instances directly](/parallel-loaders-rust-access.svg)
 
-### More tree shaking improvements \{#tree-shaking}
+## Bundle size optimizations \{#bundle-size-optimizations}
 
-Rspack now recognizes that `key` is always `'Bolt'`, so it marks only `Bolt` as used. If nothing else uses `Camera`, Rspack can remove it from the bundle ([#17027](https://github.com/web-infra-dev/rspack/pull/17027)).
+Rspack 2.4 reduces bundle size with better tree shaking, shorter module and chunk IDs by default, and less boilerplate in the generated code.
+
+### Tree shaking \{#tree-shaking}
+
+Rspack 2.4 improves constant propagation and tracks how code accesses ESM namespaces more precisely.
+
+In the following example, Rspack can determine the value of `key` at build time. It marks only `Bolt` as used, so other unused exports can be removed from the bundle.
 
 ```js
 import * as Icons from './icons';
 
 const key = 'Bolt';
-render(Icons[key]);
+render(Icons[key]); // Rspack resolves key to 'Bolt' and keeps only the export it needs.
 ```
 
-When checking a module for side effects, Rspack now treats reads of statically known properties on an ESM namespace as side-effect free.
+Previously, Rspack treated property reads as potentially having side effects. That could keep a module in the bundle even when none of its exports were used. Rspack now recognizes that reading a statically known property of an ESM namespace has no side effects. If the module has no other side effects and none of its exports are used, Rspack can remove it entirely.
 
 ```js
 import * as Icons from './icons';
-Icons['Bolt'];
+const bolt = Icons['Bolt'];
+export { bolt }; // If nothing uses bolt, Rspack can remove this module.
 ```
 
-Rspack also tracks statically known property accesses on namespaces exposed through dynamic imports. In this example, Rspack can tell that the code only accesses `ns.used`.
+Rspack also tracks which exports you access through a namespace returned by a dynamic import.
 
 ```js
 const { ns } = await import('./barrel.js');
-ns.used();
+ns.used(); // Only the 'used' export is needed. Rspack can drop the others.
 ```
 
 ### Compact-hashed IDs by default \{#compact-hashed-ids}
@@ -186,7 +191,7 @@ export default {
 
 ### More compact generated code \{#smaller-function-calls}
 
-Bundlers normally compile imported function calls as `(0, mod.fn)()` so `mod` is not passed as `this`. Because minifiers cannot tell across modules whether `fn` uses `this`, this wrapper stays at every call site, including React hooks, `jsx()`, and utility functions.
+Previously, Rspack emitted `(0, mod.fn)()` for imported function calls because calling `mod.fn()` directly would pass `mod` as `this`. Minifiers often cannot tell across module boundaries whether `fn` uses `this`, so the wrapper remained at every call site, including calls to React hooks, `jsx()`, and common utility functions.
 
 Rspack 2.4 analyzes exported ESM and CommonJS functions and emits direct `mod.fn()` calls whenever a function does not use `this` ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)):
 
@@ -209,33 +214,20 @@ react.useState(0);
 
 ## New features
 
-### Rewrite matching paths with `module.rules[].as` \{#rules-as}
+### Improved text and binary imports \{#rules-as}
 
-Module rules now support `as`, a path template option using the `[resource-path]` placeholder ([#15917](https://github.com/web-infra-dev/rspack/pull/15917), [#16551](https://github.com/web-infra-dev/rspack/pull/16551)).
+To display JavaScript source code on a documentation page, use `with { type: 'text' }` to import the file as a string. Use `type: 'bytes'` to read the original bytes.
 
-When a rule with `as` matches, Rspack rewrites the matching path for subsequent and nested rules while keeping the original resource intact for file reading and loaders. This makes it straightforward to chain rules across virtual extensions without modifying the underlying file:
-
-```js filename="rspack.config.mjs"
-export default {
-  module: {
-    rules: [
-      {
-        test: /\.svg$/,
-        type: 'asset/source',
-        as: '[resource-path].txt',
-      },
-      {
-        test: /\.txt$/,
-        use: './text-loader.js',
-        as: '[resource-path].processed',
-      },
-      { test: /\.processed$/, use: './processed-loader.js' },
-    ],
-  },
-};
+```js
+import source from './example.js' with { type: 'text' };
+import bytes from './example.js' with { type: 'bytes' };
 ```
 
-In this example, `bolt.svg` matches the first rule, then matches as `bolt.svg.txt`, and finally as `bolt.svg.txt.processed`, while both loaders still operate on the original `bolt.svg` file.
+Previously, if your project used SWC to compile `.js` files, both imports matched that rule. Your page could end up displaying compiled JavaScript, and `bytes` could contain the compiled code too ([#16571](https://github.com/web-infra-dev/rspack/issues/16571)).
+
+In Rspack 2.4, the default rules use [`module.rules[].as`](/config/module-rules#rulesas) so that subsequent rules see `example.js.text` and `example.js.bytes`, respectively. Both imports skip compilation rules that only match paths ending in `.js`, while Rspack still reads `example.js` from disk ([#16686](https://github.com/web-infra-dev/rspack/pull/16686)).
+
+If you want a loader to keep processing these imports, use [`module.rules[].with`](/config/module-rules#ruleswith) to match the import attribute directly, for example `with: { type: 'text' }`.
 
 ### Per-asset `devtool` arrays \{#devtool-arrays}
 

@@ -46,29 +46,17 @@ _2026 年 12 月 29 日_
 {/* TODO: 替换为 2.4 正式版 Banner 图 */}
 ![](https://assets.rspack.rs/rspack/rspack-banner-v2.4.png)
 
-Rspack 2.4 现已发布！相比 Rspack 2.3，Rspack 2.4 在构建性能、峰值内存占用都有显著提升。
+Rspack 2.4 现已发布！以下是本次更新的主要变化。
 
-在 [benchmark](https://github.com/rstackjs/build-tools-performance) 中，**冷构建耗时平均减少了 44%**。其中，React 5k 的冷构建耗时从 3.14 秒缩短至 1.17 秒，降幅达 **63%**。
-
-![Rspack 2.3 与 2.4 的冷构建耗时对比，四个场景的耗时减少了 29% 至 63%](/rspack-v2-4-cold-build.svg)
-
-冷构建的峰值内存平均降低了 **29%**。启用持久化缓存后，峰值内存相比 2.3 平均降低了 **55%**，在 Popular Libs 场景中降幅达到 **78%**。
-
-![Rspack 2.3 与 2.4 的构建峰值内存对比，未启用和启用缓存时的平均降幅分别为 29% 和 55%](/rspack-v2-4-peak-memory.svg)
-
----
-
-本次更新值得关注的变更如下：
-
-- 性能提升
+- [性能提升](#performance)
   - [lazy barrel 优化](#lazy-barrel)
   - [直接向 worker 分发 loader 任务](#parallel-loaders)
-- 产物体积优化
-  - [更多 tree shaking 优化](#tree-shaking)
+- [产物体积优化](#bundle-size-optimizations)
+  - [tree shaking](#tree-shaking)
   - [默认启用 compact-hashed ID](#compact-hashed-ids)
   - [更精简的函数调用代码](#smaller-function-calls)
 - [新特性](#new-features)
-  - [使用 `module.rules[].as` 改写匹配路径](#rules-as)
+  - [改进文本和二进制文件导入](#rules-as)
   - [按资源类型配置 `devtool` 数组](#devtool-arrays)
   - [`nativeWatcher` 支持轮询和软链接](#rspack-watcher)
 - [提升 HMR 稳定性](#improved-hmr-reliability)
@@ -80,9 +68,19 @@ Rspack 2.4 现已发布！相比 Rspack 2.3，Rspack 2.4 在构建性能、峰�
 
 ## 性能提升 \{#performance}
 
+对比 [Rspack 2.3](https://github.com/rstackjs/build-tools-performance/tree/3515e73a9077baa13573f085d187ac533f43e4c4#react-dashboard) 和 [Rspack 2.4](https://github.com/rstackjs/build-tools-performance/tree/b1e197416d660a85f1e5a5f5531b8c643384f65a#react-dashboard) 在 [react-dashboard](https://github.com/rstackjs/build-tools-performance/tree/b1e197416d660a85f1e5a5f5531b8c643384f65a/cases/react-dashboard) 上的生产构建表现。
+
+冷构建耗时从 7.92 秒缩短至 5.14 秒，**减少了 35.1%**。使用持久化缓存时，构建耗时从 3.48 秒缩短至 2.14 秒，**减少了 38.4%**。
+
+![react-dashboard 构建耗时对比，冷构建耗时减少 35.1%，使用缓存时减少 38.4%](/rspack-v2-4-cold-build.svg)
+
+冷构建的峰值内存从 1,366.5 MiB 降至 930.7 MiB，**降低了 31.9%**。
+
+![react-dashboard 构建峰值内存对比，冷构建降低 31.9%](/rspack-v2-4-peak-memory.svg)
+
 ### lazy barrel 优化 \{#lazy-barrel}
 
-[Lazy barrel](/zh/guide/advanced/lazy-barrel) 优化在构建时会跳过查找和解析无副作用 barrel 文件中未使用的重导出模块。但此前这项优化一旦遇到 `export *` 就会中断，导致所有深层 barrel 重导出的模块仍被全部构建。
+[Lazy barrel](/zh/guide/advanced/lazy-barrel) 优化在构建时会跳过查找和解析无副作用 barrel 文件中未使用的重导出模块，但此前这项优化一旦遇到 `export *` 就会中断，导致所有深层 barrel 重导出的模块仍被全部构建。
 
 在 Rspack 2.4 中，lazy barrel 可以穿透多层 `export *`，让深层 barrel 同样只构建实际需要的模块（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）：
 
@@ -110,45 +108,50 @@ export { default as Camera } from './Camera'; // 跳过
 
 ### 直接向 worker 分发 loader 任务 \{#parallel-loaders}
 
-并行执行的 loader 现在默认使用 [Parallel Loaders v2](/zh/guide/features/loader#parallel-loader)（[#17371](https://github.com/web-infra-dev/rspack/pull/17371)）。
-在一个包含 6 万个文件的真实项目中，该优化带来了超过 15 秒的构建性能提升。
-Rspack 主要通过以下两方面绕过了 Node.js 主线程瓶颈：
+为 JavaScript loader 设置 [`parallel: true`](/zh/guide/features/loader#parallel-loader) 后，Rspack 会把不同文件的处理任务分给多个 worker 线程。例如，多个 worker 可以同时用 `less-loader` 编译不同的 `.less` 文件，充分利用多核 CPU。
 
-1. **直接分发任务，减少内存复制**：Rust 直接向 worker 下发任务并接收结果，不再经由 Node.js 主线程中转和额外复制数据；即使主线程被同步 JS 插件占用，worker 也能持续执行。
+以前，Rust 和 worker 之间的任务和结果都要经过 Node.js 主线程中转，增加了数据复制的开销。如果主线程正在执行同步插件，worker 即使已经空闲，也得等主线程分发下一个任务。
 
-![Parallel Loaders v1 与 v2 任务分发与内存复制对比](/parallel-loaders-dispatch.svg)
+从 Rspack 2.4 开始，在原生平台上启用 `parallel` 时，Rspack 默认使用 **Parallel Loaders v2**，显著降低了构建时间。
 
-2. **Worker 直接访问 Rust module 实例**：loader 在 worker 中可直接访问对应的 Rust module 实例，不再像之前那样绕道 Node.js 主线程转发请求。
+1. **直接分发任务。** Rust 直接向 worker 分发任务并接收结果，减少了数据复制。即使主线程繁忙，空闲的 worker 也能继续接收新任务。
 
-![Worker 直接访问 Rust module 实例对比](/parallel-loaders-rust-access.svg)
+![Parallel Loaders 任务分发对比，Rspack 2.4 由 Rust 直接向工作线程分发任务，无需主线程中转](/parallel-loaders-dispatch-zh.svg)
 
-详情及配置方式请参考 [并行 Loader](/zh/guide/features/loader#parallel-loader)。
+2. **直接访问模块。** 当 loader 需要读取当前模块的信息时，worker 可以直接访问 Rust 中的模块实例，省去了通过主线程转发请求和结果的过程。
 
-## 产物体积优化
+![Parallel Loaders 模块访问对比，Rspack 2.4 允许工作线程直接访问 Rust 模块实例](/parallel-loaders-rust-access-zh.svg)
 
-### 更多 tree shaking 优化 \{#tree-shaking}
+## 产物体积优化 \{#bundle-size-optimizations}
 
-Rspack 现在能追踪到常量 `key` 的值是 `'Bolt'`，因此只将 `Bolt` 标记为已使用。只要其他地方没有用到 `Camera`，它就可以从产物中移除（[#17027](https://github.com/web-infra-dev/rspack/pull/17027)）。
+在 2.4 版本中通过进一步优化 tree shaking ，默认更小的产物 ID ，以及降低产物中样板代码生成冗余，改善了产物体积。
+
+### Tree shaking \{#tree-shaking}
+
+Rspack 在 2.4 版本中针对常量传播分析和 ESM 命名空间访问做了进一步优化。
+
+现在能追踪到常量 `key` 对应的具体值，只将真正使用到的值标记为已使用，其他未使用的导出就可以从产物中移除。
 
 ```js
 import * as Icons from './icons';
 
 const key = 'Bolt';
-render(Icons[key]);
+render(Icons[key]); // 这里会追踪到 key 对应的具体值，只构建实际需要的导出
 ```
 
-也会识别 ESM 命名空间静态属性访问，在判定模块是否有副作用时视为无副作用。
+之前 Rspack 过于保守地处理对象访问，将所有对象访问都视为可能存在副作用，导致模块即使所有导出都没有被使用，仍然会保留进产物中，现在会识别到 ESM 命名空间静态属性访问，视为无副作用，如果对应模块中没有导出被用到，则整个模块会被安全移除。
 
 ```js
 import * as Icons from './icons';
-Icons['Bolt'];
+const bolt = Icons['Bolt'];
+export { bolt }; // bolt 没有被使用，则整个模块可以被移除
 ```
 
-对于动态导入暴露的命名空间静态属性访问，现在也会正确追踪。
+并且对于动态导入暴露的命名空间静态属性访问，现在也会正确追踪到实际使用的导出。
 
 ```js
 const { ns } = await import('./barrel.js');
-ns.used();
+ns.used(); // 只会将 used 视为已使用，其他未使用的导出会被移除
 ```
 
 ### 默认启用 compact-hashed ID \{#compact-hashed-ids}
@@ -188,7 +191,7 @@ export default {
 
 ### 更精简的产物生成 \{#smaller-function-calls}
 
-调用导入的函数时，如果直接输出 `mod.fn()`，`mod` 会作为 `this` 传入，因此打包工具通常会将其编译为 `(0, mod.fn)()`。由于压缩器难以跨模块确认函数是否用到了 `this`，这层包裹会保留在每一个调用点（如 React Hook、`jsx()` 和常用工具函数）。
+在之前，调用导入的函数时，如果直接输出 `mod.fn()`，`mod` 会作为 `this` 传入，因此会将其编译为 `(0, mod.fn)()`。由于压缩器难以跨模块确认函数是否用到了 `this`，这层包裹会保留在每一个调用点（如 React Hook、`jsx()` 和常用工具函数）。
 
 Rspack 2.4 会分析 ESM 和 CommonJS 导出的函数，在函数未使用 `this` 时直接输出 `mod.fn()`（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）：
 
@@ -211,33 +214,20 @@ react.useState(0);
 
 ## 新特性 \{#new-features}
 
-### 使用 `module.rules[].as` 改写匹配路径 \{#rules-as}
+### 改进文本和二进制文件导入 \{#rules-as}
 
-模块规则现支持 `as` 路径模板配置（支持 `[resource-path]` 占位符）（[#15917](https://github.com/web-infra-dev/rspack/pull/15917)、[#16551](https://github.com/web-infra-dev/rspack/pull/16551)）。
+当你想在文档页面展示一段 JavaScript 源码时，可以用 `with { type: 'text' }` 将文件作为字符串导入。要读取文件的原始字节，则可以使用 `type: 'bytes'`。
 
-当带有 `as` 的规则命中后，Rspack 会为后续规则及嵌套规则改写匹配路径，同时保持文件读取与 loader 处理所使用的原始资源不变，便于按虚拟后缀串联多条规则：
-
-```js filename="rspack.config.mjs"
-export default {
-  module: {
-    rules: [
-      {
-        test: /\.svg$/,
-        type: 'asset/source',
-        as: '[resource-path].txt',
-      },
-      {
-        test: /\.txt$/,
-        use: './text-loader.js',
-        as: '[resource-path].processed',
-      },
-      { test: /\.processed$/, use: './processed-loader.js' },
-    ],
-  },
-};
+```js
+import source from './example.js' with { type: 'text' };
+import bytes from './example.js' with { type: 'bytes' };
 ```
 
-以上配置中，`bolt.svg` 会先匹配第一条规则，接着按 `bolt.svg.txt` 匹配第二条规则，最后按 `bolt.svg.txt.processed` 匹配第三条规则，而两个 loader 实际处理的仍是原始的 `bolt.svg` 文件。
+此前，如果项目使用 SWC 编译 `.js` 文件，这两种导入也会命中 SWC 规则。这样一来，`source` 和 `bytes` 拿到的就可能是编译后的代码（[#16571](https://github.com/web-infra-dev/rspack/issues/16571)）。
+
+Rspack 2.4 的默认规则通过 [`module.rules[].as`](/zh/config/module-rules#rulesas) 将后续规则用于匹配的路径分别改为 `example.js.text` 和 `example.js.bytes`。这样就能跳过只匹配 `.js` 后缀的编译规则，同时仍从磁盘读取 `example.js`（[#16686](https://github.com/web-infra-dev/rspack/pull/16686)）。
+
+如果你希望继续用 loader 处理这类导入，可以用 [`module.rules[].with`](/zh/config/module-rules#ruleswith) 直接匹配导入属性，例如 `with: { type: 'text' }`。
 
 ### 按资源类型配置 `devtool` 数组 \{#devtool-arrays}
 

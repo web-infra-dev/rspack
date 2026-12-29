@@ -1,0 +1,208 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 400" width="820" height="400" role="img" lang="zh-CN" aria-label="Parallel Loaders 任务分发对比，Rspack 2.4 由 Rust 直接向工作线程分发任务，无需主线程中转">
+  <defs>
+    <style>
+      :root {
+        --text: #172338;
+        --muted: #475569;
+        --node: #f8fafc;
+        --border: #cbd5e1;
+        --arrow: #64748b;
+        --rust: #a34008;
+        --busy: #b4232b;
+        --busy-bg: #fff1f2;
+        --busy-border: #fca5a5;
+        --accent: #046447;
+        --accent-bg: #ecfdf5;
+        --accent-border: #86d8bd;
+        --direct: #008762;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --text: #f1f5f9;
+          --muted: #b3bfcd;
+          --node: #202328;
+          --border: #3b424c;
+          --arrow: #8392a6;
+          --rust: #fdba74;
+          --busy: #fca5a5;
+          --busy-bg: #3f1d24;
+          --busy-border: #923b43;
+          --accent: #6ee7b7;
+          --accent-bg: #0f2922;
+          --accent-border: #1c644c;
+          --direct: #10b981;
+        }
+      }
+
+      .title { font: 600 13px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+      .label { font: 600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+      .sub { font: 500 11px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+      .badge { font: 600 11px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+    </style>
+
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--arrow)"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--direct)"/>
+    </marker>
+  </defs>
+
+  <!-- ==================== TOP PANEL: BEFORE (v1) ==================== -->
+  <rect x="18" y="16" width="784" height="172" rx="10" fill="none" stroke="var(--border)"/>
+  <rect x="30" y="28" width="64" height="22" rx="6" fill="var(--busy-bg)" stroke="var(--busy-border)"/>
+  <text x="62" y="43" text-anchor="middle" fill="var(--busy)" class="badge">优化前</text>
+  <text x="104" y="43" fill="var(--text)" class="title">主线程中转任务并复制数据</text>
+  <text x="786" y="43" text-anchor="end" fill="var(--muted)" class="sub">主线程繁忙时，工作线程只能等待</text>
+
+  <!-- v1 Paths -->
+  <path id="v1-rust-to-main" d="M 164 114 L 296 114" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#arrow-muted)"/>
+  <path id="v1-main-to-w1" d="M 496 102 C 544 102, 552 80, 606 80" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#arrow-muted)"/>
+  <path id="v1-main-to-w2" d="M 496 114 L 606 114" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#arrow-muted)"/>
+  <path id="v1-main-to-w3" d="M 496 126 C 544 126, 552 148, 606 148" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#arrow-muted)"/>
+
+  <!-- Copy labels on v1 arrows -->
+  <text x="230" y="104" text-anchor="middle" fill="var(--muted)" class="badge">复制</text>
+  <text x="548" y="104" text-anchor="middle" fill="var(--muted)" class="badge">复制</text>
+
+  <!-- v1 Rust Node -->
+  <rect x="40" y="84" width="120" height="60" rx="8" fill="var(--node)" stroke="#f97316" stroke-width="1.5"/>
+  <text x="100" y="110" text-anchor="middle" fill="var(--rust)" class="label">Rust 核心</text>
+  <text x="100" y="128" text-anchor="middle" fill="var(--muted)" class="sub">任务和缓冲区</text>
+
+  <!-- v1 Main Thread Node -->
+  <rect x="300" y="74" width="192" height="80" rx="8" fill="var(--node)" stroke="#ef4444" stroke-width="1.8">
+    <animate attributeName="stroke-opacity" values="1;0.45;1;1;0.45;1" dur="4.8s" repeatCount="indefinite"/>
+  </rect>
+  <text x="396" y="99" text-anchor="middle" fill="var(--text)" class="label">Node.js 主线程</text>
+  <rect x="320" y="110" width="152" height="24" rx="5" fill="var(--busy-bg)" stroke="#dc2626">
+    <animate attributeName="opacity" values="1;1;0.35;0.35;1" keyTimes="0;0.58;0.68;0.88;1" dur="4.8s" repeatCount="indefinite"/>
+  </rect>
+  <text x="396" y="126" text-anchor="middle" fill="var(--busy)" class="badge">
+    忙碌中，等待转发
+    <animate attributeName="opacity" values="1;1;0.35;0.35;1" keyTimes="0;0.58;0.68;0.88;1" dur="4.8s" repeatCount="indefinite"/>
+  </text>
+
+  <!-- v1 Workers -->
+  <g>
+    <rect x="610" y="64" width="166" height="28" rx="6" fill="var(--node)" stroke="var(--border)"/>
+    <circle cx="626" cy="78" r="4" fill="#64748b">
+      <animate attributeName="fill" values="#64748b;#64748b;#f59e0b;#64748b" keyTimes="0;0.74;0.82;0.96" dur="4.8s" repeatCount="indefinite"/>
+    </circle>
+    <text x="640" y="82" fill="var(--text)" class="label">工作线程 1</text>
+    <text x="764" y="82" text-anchor="end" fill="var(--muted)" class="badge">空闲</text>
+
+    <rect x="610" y="100" width="166" height="28" rx="6" fill="var(--node)" stroke="var(--border)"/>
+    <circle cx="626" cy="114" r="4" fill="#64748b"/>
+    <text x="640" y="118" fill="var(--text)" class="label">工作线程 2</text>
+    <text x="764" y="118" text-anchor="end" fill="var(--muted)" class="badge">空闲</text>
+
+    <rect x="610" y="136" width="166" height="28" rx="6" fill="var(--node)" stroke="var(--border)"/>
+    <circle cx="626" cy="150" r="4" fill="#64748b"/>
+    <text x="640" y="154" fill="var(--text)" class="label">工作线程 3</text>
+    <text x="764" y="154" text-anchor="end" fill="var(--muted)" class="badge">空闲</text>
+  </g>
+
+  <!-- v1 Blocked packets -->
+  <circle r="5.5" fill="#fb923c">
+    <animateMotion dur="4.8s" repeatCount="indefinite" keyPoints="0;0.86;0.86;1" keyTimes="0;0.18;0.62;0.72" calcMode="linear">
+      <mpath href="#v1-rust-to-main"/>
+    </animateMotion>
+    <animate attributeName="opacity" values="0;1;1;0;0" keyTimes="0;0.04;0.70;0.74;1" dur="4.8s" repeatCount="indefinite"/>
+  </circle>
+  <circle r="5.5" fill="#fb923c">
+    <animateMotion dur="4.8s" repeatCount="indefinite" keyPoints="0;0.72;0.72;0.86" keyTimes="0;0.26;0.68;0.82" calcMode="linear">
+      <mpath href="#v1-rust-to-main"/>
+    </animateMotion>
+    <animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.12;0.16;0.84;0.90" dur="4.8s" repeatCount="indefinite"/>
+  </circle>
+  <circle r="5.5" fill="#f59e0b">
+    <animateMotion dur="4.8s" repeatCount="indefinite" keyPoints="0;0;1;1" keyTimes="0;0.68;0.82;1" calcMode="linear">
+      <mpath href="#v1-main-to-w1"/>
+    </animateMotion>
+    <animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.67;0.69;0.82;0.85" dur="4.8s" repeatCount="indefinite"/>
+  </circle>
+
+  <!-- ==================== BOTTOM PANEL: AFTER (2.4 v2) ==================== -->
+  <rect x="18" y="200" width="784" height="184" rx="10" fill="none" stroke="var(--accent-border)"/>
+  <rect x="30" y="212" width="96" height="22" rx="6" fill="var(--accent-bg)" stroke="#059669"/>
+  <text x="78" y="227" text-anchor="middle" fill="var(--accent)" class="badge">Rspack 2.4</text>
+  <text x="136" y="227" fill="var(--text)" class="title">Rust 直接向工作线程分发任务</text>
+  <text x="786" y="227" text-anchor="end" fill="var(--accent)" class="sub">无需额外复制数据</text>
+
+  <!-- v2 Direct Paths -->
+  <path id="v2-to-w1" d="M 164 282 C 320 282, 430 264, 606 264" fill="none" stroke="var(--direct)" stroke-width="2" stroke-opacity="0.7" marker-end="url(#arrow-green)"/>
+  <path id="v2-to-w2" d="M 164 294 L 606 294" fill="none" stroke="var(--direct)" stroke-width="2" stroke-opacity="0.7" marker-end="url(#arrow-green)"/>
+  <path id="v2-to-w3" d="M 164 306 C 320 306, 430 324, 606 324" fill="none" stroke="var(--direct)" stroke-width="2" stroke-opacity="0.7" marker-end="url(#arrow-green)"/>
+
+  <path id="v2-from-w1" d="M 606 264 C 430 264, 320 282, 164 282" fill="none"/>
+  <path id="v2-from-w2" d="M 606 294 L 164 294" fill="none"/>
+  <path id="v2-from-w3" d="M 606 324 C 430 324, 320 306, 164 306" fill="none"/>
+
+  <!-- v2 Rust Node -->
+  <rect x="40" y="264" width="120" height="60" rx="8" fill="var(--node)" stroke="#f97316" stroke-width="1.5"/>
+  <text x="100" y="290" text-anchor="middle" fill="var(--rust)" class="label">Rust 核心</text>
+  <text x="100" y="308" text-anchor="middle" fill="var(--muted)" class="sub">直接分发</text>
+
+  <!-- v2 Workers -->
+  <g>
+    <rect x="610" y="248" width="166" height="28" rx="6" fill="var(--accent-bg)" stroke="var(--direct)" stroke-width="1.2"/>
+    <circle cx="626" cy="262" r="4" fill="#34d399">
+      <animate attributeName="opacity" values="1;0.4;1" dur="1.2s" repeatCount="indefinite"/>
+    </circle>
+    <text x="640" y="266" fill="var(--text)" class="label">工作线程 1</text>
+    <text x="764" y="266" text-anchor="end" fill="var(--accent)" class="badge">运行中</text>
+
+    <rect x="610" y="280" width="166" height="28" rx="6" fill="var(--accent-bg)" stroke="var(--direct)" stroke-width="1.2"/>
+    <circle cx="626" cy="294" r="4" fill="#34d399">
+      <animate attributeName="opacity" values="0.4;1;0.4" dur="1.2s" repeatCount="indefinite"/>
+    </circle>
+    <text x="640" y="298" fill="var(--text)" class="label">工作线程 2</text>
+    <text x="764" y="298" text-anchor="end" fill="var(--accent)" class="badge">运行中</text>
+
+    <rect x="610" y="312" width="166" height="28" rx="6" fill="var(--accent-bg)" stroke="var(--direct)" stroke-width="1.2"/>
+    <circle cx="626" cy="326" r="4" fill="#34d399">
+      <animate attributeName="opacity" values="1;0.4;1" dur="1.2s" begin="0.4s" repeatCount="indefinite"/>
+    </circle>
+    <text x="640" y="330" fill="var(--text)" class="label">工作线程 3</text>
+    <text x="764" y="330" text-anchor="end" fill="var(--accent)" class="badge">运行中</text>
+  </g>
+
+  <!-- v2 Decoupled Main Thread -->
+  <rect x="266" y="344" width="260" height="28" rx="6" fill="var(--node)" stroke="var(--arrow)" stroke-dasharray="4 3"/>
+  <circle cx="282" cy="358" r="4" fill="#ef4444"/>
+  <text x="294" y="362" fill="var(--text)" class="sub">Node.js 主线程繁忙，不影响任务分发</text>
+
+  <!-- v2 Smooth packets -->
+  <circle r="5" fill="#fb923c">
+    <animateMotion dur="1.6s" repeatCount="indefinite">
+      <mpath href="#v2-to-w1"/>
+    </animateMotion>
+  </circle>
+  <circle r="5" fill="#fb923c">
+    <animateMotion dur="1.6s" begin="-1.07s" repeatCount="indefinite">
+      <mpath href="#v2-to-w2"/>
+    </animateMotion>
+  </circle>
+  <circle r="5" fill="#fb923c">
+    <animateMotion dur="1.6s" begin="-0.54s" repeatCount="indefinite">
+      <mpath href="#v2-to-w3"/>
+    </animateMotion>
+  </circle>
+
+  <circle r="4.5" fill="#34d399">
+    <animateMotion dur="1.6s" begin="-0.8s" repeatCount="indefinite">
+      <mpath href="#v2-from-w1"/>
+    </animateMotion>
+  </circle>
+  <circle r="4.5" fill="#34d399">
+    <animateMotion dur="1.6s" begin="-0.27s" repeatCount="indefinite">
+      <mpath href="#v2-from-w2"/>
+    </animateMotion>
+  </circle>
+  <circle r="4.5" fill="#34d399">
+    <animateMotion dur="1.6s" begin="-1.34s" repeatCount="indefinite">
+      <mpath href="#v2-from-w3"/>
+    </animateMotion>
+  </circle>
+</svg>

@@ -1,68 +1,35 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="587" viewBox="0 0 1200 587" role="img" aria-labelledby="title desc">
-<title id="title">Rspack 2.3.0 vs 2.4.0 — Peak build memory</title>
-<desc id="desc">Production builds · MiB · Lower is better. React 5k cold peak 425.4 to 316.5, −25.6%. React 5k warm peak 423.1 to 266.5, −37.0%. React 10k cold peak 777 to 560, −27.9%. React 10k warm peak 742.7 to 481.4, −35.2%. UI Components cold peak 1062.6 to 619.2, −41.7%. UI Components warm peak 1251.1 to 376.9, −69.9%. Popular Libs cold peak 359.5 to 289.3, −19.5%. Popular Libs warm peak 528.6 to 115.3, −78.2%. https://github.com/rstackjs/build-tools-performance/actions/runs/40882896569 and https://github.com/rstackjs/build-tools-performance/actions/runs/51263990743</desc>
-<style>
-  :root { --text: #172338; --secondary: #4d5f75; --axis: #dce3eb; --previous: #788da9; --current: #f57c32; --change: #bb480f; }
-  @media (prefers-color-scheme: dark) {
-    :root { --text: #f4f6f9; --secondary: #bfcbdb; --axis: #364257; --previous: #90a1bd; --current: #ff9b57; --change: #ffad73; }
-  }
-  text{font-family:"Helvetica Neue",Arial,sans-serif;font-variant-numeric:tabular-nums}
-</style>
-<text x="42" y="73" font-size="43" font-weight="700" fill="var(--text)" text-anchor="start" letter-spacing="-1.25">Peak build memory</text>
-<text x="44" y="113" font-size="21" font-weight="500" fill="var(--secondary)" text-anchor="start" >Production builds · MiB · Lower is better</text>
-<rect x="929" y="97" width="25" height="14" rx="3" fill="var(--previous)"/>
-<text x="965" y="112" font-size="21" font-weight="600" fill="var(--text)" text-anchor="start" >2.3.0</text>
-<rect x="1063" y="97" width="25" height="14" rx="3" fill="var(--current)"/>
-<text x="1099" y="112" font-size="21" font-weight="600" fill="var(--text)" text-anchor="start" >2.4.0</text>
-<path d="M44 142L1156 142" fill="none" stroke="var(--axis)" stroke-width="1.3"/>
-<text x="240" y="179" font-size="22" font-weight="650" fill="var(--text)" text-anchor="start" >Without cache</text>
-<text x="719" y="179" font-size="22" font-weight="650" fill="var(--text)" text-anchor="start" >With cache</text>
-<path d="M690 160L690 565" fill="none" stroke="var(--axis)" stroke-width="1.3"/>
-<text x="44" y="251" font-size="22" font-weight="600" fill="var(--text)" text-anchor="start" letter-spacing="-.35">React 5k</text>
-<rect x="240" y="221" width="83.12" height="18" rx="3" fill="var(--previous)"/>
-<text x="333.12" y="237" font-size="19" font-weight="550" fill="var(--secondary)" text-anchor="start" >425.4</text>
-<rect x="240" y="249" width="61.84" height="18" rx="3" fill="var(--current)"/>
-<text x="311.84000000000003" y="265" font-size="19" font-weight="550" fill="var(--text)" text-anchor="start" >316.5</text>
-<text x="663" y="252" font-size="23" font-weight="700" fill="var(--change)" text-anchor="end" letter-spacing="-.55">−25.6%</text>
-<rect x="719" y="221" width="82.67" height="18" rx="3" fill="var(--previous)"/>
-<text x="811.67" y="237" font-size="19" font-weight="550" fill="var(--secondary)" text-anchor="start" >423.1</text>
-<rect x="719" y="249" width="52.07" height="18" rx="3" fill="var(--current)"/>
-<text x="781.07" y="265" font-size="19" font-weight="550" fill="var(--text)" text-anchor="start" >266.5</text>
-<text x="1156" y="252" font-size="23" font-weight="700" fill="var(--change)" text-anchor="end" letter-spacing="-.55">−37.0%</text>
-<text x="44" y="349" font-size="22" font-weight="600" fill="var(--text)" text-anchor="start" letter-spacing="-.35">React 10k</text>
-<path d="M44 293L1156 293" fill="none" stroke="var(--axis)" stroke-width="1.3"/>
-<rect x="240" y="319" width="151.81" height="18" rx="3" fill="var(--previous)"/>
-<text x="401.81" y="335" font-size="19" font-weight="550" fill="var(--secondary)" text-anchor="start" >777.0</text>
-<rect x="240" y="347" width="109.42" height="18" rx="3" fill="var(--current)"/>
-<text x="359.42" y="363" font-size="19" font-weight="550" fill="var(--text)" text-anchor="start" >560.0</text>
-<text x="663" y="350" font-size="23" font-weight="700" fill="var(--change)" text-anchor="end" letter-spacing="-.55">−27.9%</text>
-<rect x="719" y="319" width="145.11" height="18" rx="3" fill="var(--previous)"/>
-<text x="874.11" y="335" font-size="19" font-weight="550" fill="var(--secondary)" text-anchor="start" >742.7</text>
-<rect x="719" y="347" width="94.06" height="18" rx="3" fill="var(--current)"/>
-<text x="823.06" y="363" font-size="19" font-weight="550" fill="var(--text)" text-anchor="start" >481.4</text>
-<text x="1156" y="350" font-size="23" font-weight="700" fill="var(--change)" text-anchor="end" letter-spacing="-.55">−35.2%</text>
-<text x="44" y="447" font-size="22" font-weight="600" fill="var(--text)" text-anchor="start" letter-spacing="-.35">UI Components</text>
-<path d="M44 391L1156 391" fill="none" stroke="var(--axis)" stroke-width="1.3"/>
-<rect x="240" y="417" width="207.62" height="18" rx="3" fill="var(--previous)"/>
-<text x="457.62" y="433" font-size="19" font-weight="550" fill="var(--secondary)" text-anchor="start" >1,062.6</text>
-<rect x="240" y="445" width="120.98" height="18" rx="3" fill="var(--current)"/>
-<text x="370.98" y="461" font-size="19" font-weight="550" fill="var(--text)" text-anchor="start" >619.2</text>
-<text x="663" y="448" font-size="23" font-weight="700" fill="var(--change)" text-anchor="end" letter-spacing="-.55">−41.7%</text>
-<rect x="719" y="417" width="244.45" height="18" rx="3" fill="var(--previous)"/>
-<text x="973.45" y="433" font-size="19" font-weight="550" fill="var(--secondary)" text-anchor="start" >1,251.1</text>
-<rect x="719" y="445" width="73.64" height="18" rx="3" fill="var(--current)"/>
-<text x="802.64" y="461" font-size="19" font-weight="550" fill="var(--text)" text-anchor="start" >376.9</text>
-<text x="1156" y="448" font-size="23" font-weight="700" fill="var(--change)" text-anchor="end" letter-spacing="-.55">−69.9%</text>
-<text x="44" y="545" font-size="22" font-weight="600" fill="var(--text)" text-anchor="start" letter-spacing="-.35">Popular Libs</text>
-<path d="M44 489L1156 489" fill="none" stroke="var(--axis)" stroke-width="1.3"/>
-<rect x="240" y="515" width="70.24" height="18" rx="3" fill="var(--previous)"/>
-<text x="320.24" y="531" font-size="19" font-weight="550" fill="var(--secondary)" text-anchor="start" >359.5</text>
-<rect x="240" y="543" width="56.52" height="18" rx="3" fill="var(--current)"/>
-<text x="306.52" y="559" font-size="19" font-weight="550" fill="var(--text)" text-anchor="start" >289.3</text>
-<text x="663" y="546" font-size="23" font-weight="700" fill="var(--change)" text-anchor="end" letter-spacing="-.55">−19.5%</text>
-<rect x="719" y="515" width="103.28" height="18" rx="3" fill="var(--previous)"/>
-<text x="832.28" y="531" font-size="19" font-weight="550" fill="var(--secondary)" text-anchor="start" >528.6</text>
-<rect x="719" y="543" width="22.53" height="18" rx="3" fill="var(--current)"/>
-<text x="751.53" y="559" font-size="19" font-weight="550" fill="var(--text)" text-anchor="start" >115.3</text>
-<text x="1156" y="546" font-size="23" font-weight="700" fill="var(--change)" text-anchor="end" letter-spacing="-.55">−78.2%</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="200" viewBox="0 0 960 200" role="img" aria-labelledby="title desc">
+  <title id="title">Peak build memory on react-dashboard</title>
+  <desc id="desc">Without cache — Rspack 2.3: 1,366.5 MiB, Rspack 2.4: 930.7 MiB (−31.9%). Sources: https://github.com/rstackjs/build-tools-performance/actions/runs/47038700017 and https://github.com/rstackjs/build-tools-performance/actions/runs/51263990743</desc>
+  <defs>
+    <linearGradient id="current">
+      <stop stop-color="#ff5e00"/>
+      <stop offset="1" stop-color="#ff8b48"/>
+    </linearGradient>
+    <linearGradient id="previous">
+      <stop stop-color="#787879"/>
+      <stop offset="1" stop-color="#b6b6b8"/>
+    </linearGradient>
+    <style>
+      text { font-family: "Helvetica Neue", Arial, sans-serif; font-variant-numeric: tabular-nums; fill: #fafafa; }
+      .caption { font-size: 26px; font-weight: 600; letter-spacing: -.55px; }
+      .change { font-size: 31px; font-weight: 700; letter-spacing: -.7px; }
+      .label { font-size: 22px; font-weight: 500; }
+      .value { font-size: 23px; font-weight: 600; }
+      .unit { font-size: 19px; font-weight: 400; }
+      .accent { fill: #ff7524; font-weight: 700; }
+    </style>
+  </defs>
+  <rect width="960" height="200" fill="#1b1a19"/>
+
+  <g transform="translate(12 10)">
+    <text x="24" y="43" class="caption">Without cache</text>
+    <text x="912" y="44" text-anchor="end" class="change accent">−31.9%</text>
+    <text x="24" y="96" class="label accent">Rspack 2.4</text>
+    <rect x="181" y="76" width="356.33" height="24" rx="4" fill="url(#current)"/>
+    <text x="912" y="96" class="value accent" text-anchor="end">930.7<tspan class="unit"> MiB</tspan></text>
+    <text x="24" y="147" class="label">Rspack 2.3</text>
+    <rect x="181" y="127" width="523.17" height="24" rx="4" fill="url(#previous)"/>
+    <text x="912" y="147" class="value" text-anchor="end">1,366.5<tspan class="unit"> MiB</tspan></text>
+  </g>
 </svg>
