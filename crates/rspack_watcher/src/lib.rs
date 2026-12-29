@@ -207,6 +207,35 @@ pub struct FsWatcher {
 impl FsWatcher {
   /// Creates a new [`FsWatcher`] instance with the specified options and ignored paths.
   pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
+    Self::build_with_thread(
+      &options,
+      ignored,
+      |matcher, executor, engine_tx, engine_rx, resolved_tx, closed_tx| {
+        graph::actor::spawn_engine_thread(
+          &options,
+          matcher,
+          executor,
+          engine_tx,
+          engine_rx,
+          resolved_tx,
+          closed_tx,
+        )
+      },
+    )
+  }
+
+  fn build_with_thread(
+    options: &FsWatcherOptions,
+    ignored: FsWatcherIgnored,
+    spawn: impl FnOnce(
+      Arc<IgnoredMatcher>,
+      Executor,
+      graph::messages::WeakEngineTx,
+      mpsc::UnboundedReceiver<EngineMsg>,
+      mpsc::UnboundedSender<ResolvedEvents>,
+      tokio::sync::watch::Sender<bool>,
+    ) -> std::thread::JoinHandle<()>,
+  ) -> Self {
     let (resolved_tx, resolved_rx) = mpsc::unbounded_channel();
     let (engine_tx, engine_rx) = mpsc::unbounded_channel();
     let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);
@@ -218,8 +247,7 @@ impl FsWatcher {
     #[cfg(feature = "testing")]
     let executor_trace = executor.trace();
 
-    let handle = graph::actor::spawn_engine_thread(
-      &options,
+    let handle = spawn(
       matcher,
       executor,
       graph::messages::WeakEngineTx::new(&engine_tx),
@@ -237,6 +265,31 @@ impl FsWatcher {
       #[cfg(feature = "testing")]
       executor_trace,
     }
+  }
+
+  #[cfg(feature = "testing")]
+  pub(crate) fn new_with_event_source(
+    options: FsWatcherOptions,
+    ignored: FsWatcherIgnored,
+    event_source: Box<dyn event_source::WatchEventSource>,
+  ) -> Self {
+    let follow_symlinks = options.follow_symlinks;
+    Self::build_with_thread(
+      &options,
+      ignored,
+      |matcher, executor, engine_tx, engine_rx, resolved_tx, closed_tx| {
+        graph::actor::spawn_engine_thread_with_source(
+          follow_symlinks,
+          event_source,
+          matcher,
+          executor,
+          engine_tx,
+          engine_rx,
+          resolved_tx,
+          closed_tx,
+        )
+      },
+    )
   }
 
   /// watchpack's `aggregatedChanges` / `aggregatedRemovals`: the events that

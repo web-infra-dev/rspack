@@ -13,7 +13,9 @@ use super::{
 };
 use crate::{
   FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
-  event_source::{NativeEventSource, OsEvent, WatchEventSource, poll::PollEventSource},
+  event_source::{
+    NativeEventSource, OsEvent, WatchEventSource, WatchPlanError, poll::PollEventSource,
+  },
   executor::Executor,
   ignored::IgnoredMatcher,
   scan::{
@@ -25,9 +27,9 @@ use crate::{
 pub(crate) fn spawn_engine_thread(
   options: &FsWatcherOptions,
   ignored: Arc<IgnoredMatcher>,
-  mut executor: Executor,
+  executor: Executor,
   engine_tx: WeakEngineTx,
-  mut engine_rx: mpsc::UnboundedReceiver<EngineMsg>,
+  engine_rx: mpsc::UnboundedReceiver<EngineMsg>,
   resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   closed_tx: watch::Sender<bool>,
 ) -> std::thread::JoinHandle<()> {
@@ -46,6 +48,29 @@ pub(crate) fn spawn_engine_thread(
     }
   };
 
+  spawn_engine_thread_with_source(
+    follow_symlinks,
+    event_source,
+    ignored,
+    executor,
+    engine_tx,
+    engine_rx,
+    resolved_tx,
+    closed_tx,
+  )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_engine_thread_with_source(
+  follow_symlinks: bool,
+  event_source: Box<dyn WatchEventSource>,
+  ignored: Arc<IgnoredMatcher>,
+  mut executor: Executor,
+  engine_tx: WeakEngineTx,
+  mut engine_rx: mpsc::UnboundedReceiver<EngineMsg>,
+  resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
+  closed_tx: watch::Sender<bool>,
+) -> std::thread::JoinHandle<()> {
   std::thread::Builder::new()
     .name("rspack-fs-watcher".to_string())
     .spawn(move || {
@@ -311,6 +336,12 @@ async fn handle_control_op(
       event_handler,
       done,
     } => {
+      if let Some(err) = engine.event_source.fatal_error() {
+        executor.detach_handlers().await;
+        aggregate_handler.on_error(err);
+        drop(done);
+        return;
+      }
       executor.detach_handlers().await;
       let events = engine.start_watch_batch(files, directories, missing, start_time, done);
       if let Some(batch) = &engine.active_watch_batch {
@@ -772,20 +803,21 @@ async fn commit_watch_batch(
 
 fn first_external_watch_error(
   engine: &WatcherEngine,
-  errs: Vec<(DirId, rspack_error::Error)>,
+  errs: Vec<WatchPlanError>,
 ) -> Option<rspack_error::Error> {
-  errs.into_iter().find_map(|(dir_id, err)| {
-    engine
+  errs.into_iter().find_map(|err| match err {
+    WatchPlanError::Global(err) => Some(err),
+    WatchPlanError::Dir(dir_id, err) => engine
       .dirs
       .get(dir_id)
       .is_some_and(|dw| dw.has_any_external_sub(&engine.subs))
-      .then_some(err)
+      .then_some(err),
   })
 }
 
 fn report_external_watch_errors(
   engine: &WatcherEngine,
-  errs: Vec<(DirId, rspack_error::Error)>,
+  errs: Vec<WatchPlanError>,
   on_error: &mut dyn FnMut(rspack_error::Error),
 ) {
   if let Some(err) = first_external_watch_error(engine, errs) {

@@ -52,6 +52,24 @@ pub(crate) enum OsEvent {
   RescanAll,
 }
 
+/// Error produced while applying the OS watch plan.
+#[derive(Debug)]
+pub(crate) enum WatchPlanError {
+  /// Global watcher initialization or reset failure, not scoped to a directory.
+  Global(rspack_error::Error),
+  /// Per-directory watch registration failure.
+  Dir(DirId, rspack_error::Error),
+}
+
+impl WatchPlanError {
+  #[cfg(feature = "testing")]
+  pub(crate) fn into_error(self) -> rspack_error::Error {
+    match self {
+      Self::Global(err) | Self::Dir(_, err) => err,
+    }
+  }
+}
+
 pub(crate) trait WatchEventSource: Send {
   fn acquire(&mut self, dir_id: DirId, dir_path: InternedPath) -> OsWatchId;
   fn release(&mut self, id: OsWatchId);
@@ -61,7 +79,12 @@ pub(crate) trait WatchEventSource: Send {
   #[cfg(feature = "testing")]
   #[allow(dead_code)]
   fn is_covered_by_recursive(&self, id: OsWatchId) -> bool;
-  fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>>;
+  /// Returns an unrecoverable backend initialization error if the event source
+  /// failed to start.
+  fn fatal_error(&self) -> Option<rspack_error::Error> {
+    None
+  }
+  fn flush_plan(&mut self) -> Result<(), Vec<WatchPlanError>>;
   fn is_polling(&self) -> bool {
     false
   }
@@ -131,7 +154,7 @@ impl WatchEventSource for FakeEventSource {
     false
   }
 
-  fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>> {
+  fn flush_plan(&mut self) -> Result<(), Vec<WatchPlanError>> {
     Ok(())
   }
 
