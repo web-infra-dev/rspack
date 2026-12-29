@@ -63,6 +63,7 @@ Notable changes include:
 - [New features](#new-features)
   - [Rewrite matching paths with `module.rules[].as`](#rules-as)
   - [Per-asset `devtool` arrays](#devtool-arrays)
+  - [Polling and symlinks in `nativeWatcher`](#rspack-watcher)
 - [Improved HMR reliability](#improved-hmr-reliability)
 - [Ecosystem](#ecosystem)
   - [Rsbuild](#rsbuild)
@@ -293,6 +294,15 @@ export default {
 ```
 
 To emit source maps only for JavaScript while skipping CSS source maps, pass a single `{ type: 'javascript', use: 'source-map' }` entry.
+
+### Polling and symlinks in `nativeWatcher` \{#rspack-watcher}
+
+Starting with Rspack 2.4, `nativeWatcher` supports the following two Watchpack options.
+
+- **[Poll for changes](/config/watch#watchoptionspoll).** Native file watching can be unreliable on some Docker bind mounts or network file systems such as NFS. In these cases, you can switch to polling. For example, set `watchOptions.poll` to `1000` to check for changes every second ([#17965](https://github.com/web-infra-dev/rspack/pull/17965)).
+- **[Follow symlinks](/config/watch#watchoptionsfollowsymlinks).** Enable `watchOptions.followSymlinks` to watch a symlink itself or the directory it points to ([#17146](https://github.com/web-infra-dev/rspack/pull/17146)).
+
+We [compared end-to-end HMR latency](https://github.com/stormslowly/build-tools-performance/actions/runs/52424415301) with `nativeWatcher` and Watchpack across four React projects of different sizes on Linux. Switching from Watchpack to `nativeWatcher` reduced the time from editing a file to running the updated code in the browser by **9.7% to 18.1%**. In React Dashboard, HMR latency dropped from 47 ms to 38.5 ms.
 
 ## Improved HMR reliability
 

@@ -63,6 +63,7 @@ Rspack 2.4 现已发布！改进了 lazy barrel 后，即使导出通过多层 `
 - [新特性](#new-features)
   - [使用 `module.rules[].as` 改写匹配路径](#rules-as)
   - [按资源类型配置 `devtool` 数组](#devtool-arrays)
+  - [`nativeWatcher` 支持轮询和软链接](#rspack-watcher)
 - [提升 HMR 稳定性](#improved-hmr-reliability)
 - [生态](#ecosystem)
   - [Rsbuild](#rsbuild)
@@ -293,6 +294,15 @@ export default {
 ```
 
 如果只需要为 JavaScript 生成 source map 而跳过 CSS，只需配置单条 `{ type: 'javascript', use: 'source-map' }` 即可。
+
+### `nativeWatcher` 支持轮询和软链接 \{#rspack-watcher}
+
+从 Rspack 2.4 开始，`nativeWatcher` 支持以下两个 Watchpack 选项。
+
+- **[轮询文件变化](/zh/config/watch#watchoptionspoll)**。在某些 Docker 挂载目录或 NFS 等网络文件系统中，原生文件监听可能无法正常工作。此时可以改用轮询，例如将 `watchOptions.poll` 设为 `1000`，让 Rspack 每秒检查一次文件变化（[#17965](https://github.com/web-infra-dev/rspack/pull/17965)）。
+- **[跟踪软链接](/zh/config/watch#watchoptionsfollowsymlinks)**。如果需要监听软链接本身或其指向的目录，可以开启 `watchOptions.followSymlinks`（[#17146](https://github.com/web-infra-dev/rspack/pull/17146)）。
+
+我们在 Linux 上用四个不同规模的 React 项目进行了 [HMR 性能测试](https://github.com/stormslowly/build-tools-performance/actions/runs/52424415301)。从 Watchpack 切换到 `nativeWatcher` 后，端到端 HMR 耗时（从修改文件到浏览器执行新代码）缩短了 **9.7%～18.1%**。其中，React Dashboard 的 HMR 耗时从 47 ms 降至 38.5 ms。
 
 ## 提升 HMR 稳定性 \{#improved-hmr-reliability}
 
