@@ -49,7 +49,7 @@ Rspack 2.4 现已发布！以下是本次更新的主要变化。
 
 - [性能提升](#performance)
   - [lazy barrel 优化](#lazy-barrel)
-  - [直接向 worker 分发 loader 任务](#parallel-loaders)
+  - [更快的并行 Loader](#parallel-loaders)
 - [产物体积优化](#bundle-size-optimizations)
   - [tree shaking](#tree-shaking)
   - [默认启用 compact-hashed ID](#compact-hashed-ids)
@@ -107,7 +107,7 @@ export { default as Camera } from './Camera'; // 跳过
 | `motion/react`      |  460 → 299 (-35%) |     **-25.8%** |
 | `echarts/charts`    |  412 → 165 (-60%) |     **-45.8%** |
 
-### 直接向 worker 分发 loader 任务 \{#parallel-loaders}
+### 更快的并行 Loader \{#parallel-loaders}
 
 为 JavaScript loader 设置 [`parallel: true`](/zh/guide/features/loader#parallel-loader) 后，Rspack 会把不同文件的处理任务分给多个 worker 线程。例如，多个 worker 可以同时用 `less-loader` 编译不同的 `.less` 文件，充分利用多核 CPU。
 
@@ -120,6 +120,8 @@ export { default as Camera } from './Camera'; // 跳过
 **读取模块信息时也少了一次中转。** 以前，worker 需要通过主线程向 Rust 查询模块信息，再由主线程转发结果。现在，worker 可以直接访问 Rust 中的模块实例。
 
 ![Parallel Loaders 模块访问对比，Rspack 2.4 允许工作线程直接访问 Rust 模块实例](/parallel-loaders-rust-access-zh.svg)
+
+在一个包含 6 万个文件的真实项目中，全新的并行 loader 实现带来了超过 15 秒的构建性能提升（[#17371](https://github.com/web-infra-dev/rspack/pull/17371)）。详情及配置方式请参考 [并行 Loader](/zh/guide/features/loader#parallel-loader)。
 
 ## 产物体积优化 \{#bundle-size-optimizations}
 

@@ -49,7 +49,7 @@ Rspack 2.4 is now available! Here are the highlights of this release.
 
 - [Performance improvements](#performance)
   - [Lazy barrel optimization](#lazy-barrel)
-  - [Direct dispatch for parallel loaders](#parallel-loaders)
+  - [Faster parallel loaders](#parallel-loaders)
 - [Bundle size optimizations](#bundle-size-optimizations)
   - [Tree shaking](#tree-shaking)
   - [Compact-hashed IDs by default](#compact-hashed-ids)
@@ -107,7 +107,7 @@ The following cold-build benchmark imports two exports from each package:
 | `motion/react`      |  460 → 299 (-35%) |              **-25.8%** |
 | `echarts/charts`    |  412 → 165 (-60%) |              **-45.8%** |
 
-### Direct dispatch for parallel loaders \{#parallel-loaders}
+### Faster parallel loaders \{#parallel-loaders}
 
 When you enable [`parallel: true`](/guide/features/loader#parallel-loader) for a JavaScript loader, Rspack distributes work across multiple worker threads. For example, several workers can run `less-loader` on different `.less` files at the same time, making use of multiple CPU cores.
 
@@ -120,6 +120,8 @@ In Rspack 2.4, Rust sends tasks directly to workers and receives their results, 
 **Workers can also read module information directly.** Previously, the main thread forwarded each request to Rust and sent the result back to the worker. Now the worker can access the Rust module instance directly.
 
 ![In Rspack 2.4, workers access Rust module instances directly](/parallel-loaders-rust-access.svg)
+
+In a real-world project with 60,000 files, the new parallel loader implementation cut build time by more than 15 seconds ([#17371](https://github.com/web-infra-dev/rspack/pull/17371)). See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
 
 ## Bundle size optimizations \{#bundle-size-optimizations}
 
