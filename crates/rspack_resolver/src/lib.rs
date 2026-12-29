@@ -434,17 +434,19 @@ impl ResolverInner {
     }
 
     // enhanced-resolve: try alias
-    if let Some(path) = self
-      .load_alias(
-        cached_path,
-        specifier,
-        &self.options.alias,
-        &self.alias_trie,
-        ctx,
-      )
-      .await?
-    {
-      return Ok(path);
+    if !self.options.alias.is_empty() {
+      if let Some(path) = self
+        .load_alias(
+          cached_path,
+          specifier,
+          &self.options.alias,
+          &self.alias_trie,
+          ctx,
+        )
+        .await?
+      {
+        return Ok(path);
+      }
     }
 
     let result = match Utf8Path::new(specifier).components().next() {
@@ -476,7 +478,7 @@ impl ResolverInner {
     match result {
       Ok(_) => result,
       Err(err) => {
-        if err.is_ignore() {
+        if err.is_ignore() || self.options.fallback.is_empty() {
           return Err(err);
         }
         // enhanced-resolve: try fallback
@@ -917,18 +919,19 @@ impl ResolverInner {
       }
     }
     // enhanced-resolve: try file as alias
-    let alias_specifier = cached_path.path().as_str();
-    if let Some(path) = self
-      .load_alias(
-        cached_path,
-        alias_specifier,
-        &self.options.alias,
-        &self.alias_trie,
-        ctx,
-      )
-      .await?
-    {
-      return Ok(Some(path));
+    if !self.options.alias.is_empty() {
+      if let Some(path) = self
+        .load_alias(
+          cached_path,
+          cached_path.path().as_str(),
+          &self.options.alias,
+          &self.alias_trie,
+          ctx,
+        )
+        .await?
+      {
+        return Ok(Some(path));
+      }
     }
     // The package lookup has already recorded an absent path.
     if !self.options.alias_fields.is_empty() && cached_path.is_missing() {
@@ -1504,9 +1507,6 @@ impl ResolverInner {
     trie: &AliasTrie,
     ctx: &mut Ctx,
   ) -> ResolveResult {
-    if aliases.is_empty() {
-      return Ok(None);
-    }
     // The trie has already done all the prefix / `$`-exact / `SLASH_START`
     // bookkeeping that the previous strip_prefix loop hand-rolled; here we
     // only walk the matches in declared order and dispatch each one.
