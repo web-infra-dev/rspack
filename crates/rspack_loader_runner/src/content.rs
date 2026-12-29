@@ -6,7 +6,7 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   rkyv::string::ArchivedString,
   utils::PortablePath,
-  with::{As, AsInterned, AsInternedConverter, AsOption, AsPreset, Skip},
+  with::{As, AsConverter, AsInterned, AsOption, AsPreset, Skip},
 };
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -587,72 +587,88 @@ impl ResourceData {
 #[cacheable]
 #[derive(Debug, Clone)]
 pub struct DescriptionData {
-  /// Path to package.json
-  #[cacheable(with=As<PortablePath>)]
-  path: Utf8PathBuf,
-
-  /// Raw package.json
-  #[cacheable(with=AsInterned<AsPreset>)]
-  json: DescriptionJson,
+  #[cacheable(with=As<CachedDescription>)]
+  inner: DescriptionInner,
 }
 
-/// Compact metadata outlives the resolver without retaining its original input.
-/// Cache serialization materializes that object; cache reads use the owned variant.
 #[derive(Debug, Clone)]
-enum DescriptionJson {
+enum DescriptionInner {
   Package(Arc<PackageJsonData>),
-  Owned(Arc<serde_json::Value>),
+  Owned(Utf8PathBuf, Arc<serde_json::Value>),
 }
 
-impl AsInternedConverter for DescriptionJson {
-  type Inner = serde_json::Value;
+// Persist the same portable directory and interned JSON for both variants.
+#[cacheable]
+struct CachedDescription {
+  path: PortablePath,
+  #[cacheable(with=AsInterned<AsPreset>)]
+  json: Arc<serde_json::Value>,
+}
 
-  fn to_inner(&self) -> &Self::Inner {
-    match self {
-      Self::Package(package) => package.json(),
-      Self::Owned(json) => json,
-    }
+impl AsConverter<DescriptionInner> for CachedDescription {
+  fn serialize(
+    data: &DescriptionInner,
+    guard: &rspack_cacheable::ContextGuard,
+  ) -> rspack_cacheable::Result<Self> {
+    let (path, json) = match data {
+      DescriptionInner::Package(package) => (package.directory(), package.json()),
+      DescriptionInner::Owned(path, json) => (path.as_path(), json),
+    };
+    Ok(Self {
+      path: PortablePath::new(path, guard.project_root()),
+      json: Arc::clone(json),
+    })
   }
 
-  fn from_interned(json: Arc<Self::Inner>) -> Self {
-    Self::Owned(json)
+  fn deserialize(
+    self,
+    guard: &rspack_cacheable::ContextGuard,
+  ) -> rspack_cacheable::Result<DescriptionInner> {
+    Ok(DescriptionInner::Owned(
+      self.path.into_path_string(guard.project_root()).into(),
+      self.json,
+    ))
   }
 }
 
 impl DescriptionData {
   pub fn new(path: Utf8PathBuf, json: Arc<serde_json::Value>) -> Self {
     Self {
-      path,
-      json: DescriptionJson::Owned(json),
+      inner: DescriptionInner::Owned(path, json),
     }
   }
 
   pub fn from_package_json(package: &PackageJson) -> Self {
     Self {
-      path: package.directory().to_path_buf(),
-      json: DescriptionJson::Package(Arc::clone(package.description_data())),
+      inner: DescriptionInner::Package(Arc::clone(package.description_data())),
     }
   }
 
   pub fn path(&self) -> &Utf8Path {
-    &self.path
+    match &self.inner {
+      DescriptionInner::Package(package) => package.directory(),
+      DescriptionInner::Owned(path, _) => path,
+    }
   }
 
   pub fn json(&self) -> &serde_json::Value {
-    self.json.to_inner()
+    match &self.inner {
+      DescriptionInner::Package(package) => package.json(),
+      DescriptionInner::Owned(_, json) => json,
+    }
   }
 
   pub fn is_object(&self) -> bool {
-    match &self.json {
-      DescriptionJson::Package(package) => package.is_object(),
-      DescriptionJson::Owned(json) => json.is_object(),
+    match &self.inner {
+      DescriptionInner::Package(package) => package.is_object(),
+      DescriptionInner::Owned(_, json) => json.is_object(),
     }
   }
 
   pub fn keys(&self) -> Vec<&str> {
-    match &self.json {
-      DescriptionJson::Package(package) => package.keys(),
-      DescriptionJson::Owned(json) => json
+    match &self.inner {
+      DescriptionInner::Package(package) => package.keys(),
+      DescriptionInner::Owned(_, json) => json
         .as_object()
         .into_iter()
         .flat_map(|object| object.keys().map(String::as_str))
@@ -665,9 +681,9 @@ impl DescriptionData {
     &self,
     path: impl IntoIterator<Item = &'a str>,
   ) -> Option<Cow<'_, serde_json::Value>> {
-    match &self.json {
-      DescriptionJson::Package(package) => package.get(path).map(Cow::Borrowed),
-      DescriptionJson::Owned(json) => path
+    match &self.inner {
+      DescriptionInner::Package(package) => package.get(path).map(Cow::Borrowed),
+      DescriptionInner::Owned(_, json) => path
         .into_iter()
         .try_fold(json.as_ref(), |value, key| value.get(key))
         .map(Cow::Borrowed),
@@ -675,11 +691,13 @@ impl DescriptionData {
   }
 
   pub fn into_parts(self) -> (Utf8PathBuf, Arc<serde_json::Value>) {
-    let json = match self.json {
-      DescriptionJson::Package(package) => Arc::clone(package.json()),
-      DescriptionJson::Owned(json) => json,
-    };
-    (self.path, json)
+    match self.inner {
+      DescriptionInner::Package(package) => (
+        package.directory().to_path_buf(),
+        Arc::clone(package.json()),
+      ),
+      DescriptionInner::Owned(path, json) => (path, json),
+    }
   }
 }
 
