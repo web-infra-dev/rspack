@@ -22,7 +22,7 @@ struct CachedData {
   hash: OnceLock<u64>,
   size: OnceLock<usize>,
   is_ascii: OnceLock<bool>,
-  generated_end: OnceLock<GeneratedInfo>,
+  generated_info: OnceLock<GeneratedInfo>,
   chunks: OnceLock<Box<[&'static str]>>,
   columns_map: OnceLock<Option<SourceMap>>,
   line_only_map: OnceLock<Option<Box<CachedLineMap>>>,
@@ -133,10 +133,10 @@ impl CachedSource {
 
   // Edits can make the mapping stream's end differ from the rendered text.
   // Compute it from the rope only when replaying a decoded map.
-  fn generated_end(&self) -> GeneratedInfo {
+  fn generated_info(&self) -> GeneratedInfo {
     *self
       .cache
-      .generated_end
+      .generated_info
       .get_or_init(|| stream_chunks_of_raw_rope(self.inner.as_ref(), None))
   }
 
@@ -296,7 +296,7 @@ impl<'source> Chunks<'source> for CachedSourceChunks<'source> {
     match cached {
       Some(Some(map)) if options.final_source => stream_final_mappings(
         options.columns,
-        self.cache_source.generated_end(),
+        self.cache_source.generated_info(),
         map,
         on_chunk,
         on_source,
