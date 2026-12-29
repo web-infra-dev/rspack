@@ -77,8 +77,6 @@ Peak memory usage for cold builds fell from 1,366.5 MiB to 930.7 MiB, a **31.9% 
 
 ![Peak build memory for react-dashboard fell by 31.9% without caching](/rspack-v2-4-peak-memory.svg)
 
-These gains come from improvements to lazy barrel and parallel loaders, along with smaller optimizations to data structures and algorithms throughout the build.
-
 ### Lazy barrel optimization \{#lazy-barrel}
 
 With [lazy barrel](/guide/advanced/lazy-barrel) enabled, Rspack skips resolving and parsing modules that a side-effect-free barrel file re-exports but the application never uses. Previously, this optimization stopped at `export *`, so Rspack still built every module re-exported by nested barrels.
