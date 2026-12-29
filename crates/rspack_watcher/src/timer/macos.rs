@@ -86,19 +86,17 @@ impl OsTimer {
   }
 }
 
-#[allow(trivial_numeric_casts)]
 fn timer_event(flags: u16, fflags: u32, data: u128) -> libc::kevent {
   // SAFETY: `libc::kevent` is a plain C struct where zero-initialization is valid.
   let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
-  ev.ident = TIMER_IDENT as _;
+  ev.ident = TIMER_IDENT;
   ev.filter = libc::EVFILT_TIMER;
-  ev.flags = flags as _;
+  ev.flags = flags;
   ev.fflags = fflags;
-  ev.data = data.try_into().unwrap_or(isize::MAX as _);
+  ev.data = data.try_into().unwrap_or(isize::MAX);
   ev
 }
 
-#[cfg(target_vendor = "apple")]
 #[allow(deprecated)]
 fn build_timer_event(deadline: Instant) -> libc::kevent {
   static TIMEBASE: std::sync::OnceLock<(u128, u128)> = std::sync::OnceLock::new();
@@ -123,13 +121,4 @@ fn build_timer_event(deadline: Instant) -> libc::kevent {
     libc::NOTE_MACHTIME | libc::NOTE_CRITICAL | libc::NOTE_ABSOLUTE,
     ticks,
   )
-}
-
-#[cfg(not(target_vendor = "apple"))]
-fn build_timer_event(deadline: Instant) -> libc::kevent {
-  let nanos = deadline
-    .saturating_duration_since(Instant::now())
-    .as_nanos()
-    .max(1);
-  timer_event(libc::EV_ADD | libc::EV_ONESHOT, libc::NOTE_NSECONDS, nanos)
 }

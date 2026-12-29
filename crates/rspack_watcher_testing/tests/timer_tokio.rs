@@ -1,13 +1,4 @@
-#![cfg(any(
-  target_os = "linux",
-  target_os = "android",
-  target_vendor = "apple",
-  target_os = "freebsd",
-  target_os = "netbsd",
-  target_os = "openbsd",
-  target_os = "dragonfly",
-  windows
-))]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 use std::{
   pin::Pin,
