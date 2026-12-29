@@ -155,3 +155,28 @@ async fn drop_earliest_timer_does_not_block_later_timer() {
     "later timer fired early after earlier timer was dropped: {elapsed:?}"
   );
 }
+
+#[test]
+fn repeated_resets_compact_heap_and_fire_at_final_deadline() {
+  let mut timer = test_sleep(Duration::from_millis(500));
+  for i in 0_u64..120 {
+    timer.reset(Instant::now() + Duration::from_millis(500 + i));
+  }
+
+  let timeout = Duration::from_millis(5);
+  let start = Instant::now();
+  let final_deadline = start + timeout;
+  timer.reset(final_deadline);
+  block_on_std(&mut timer);
+
+  let now = Instant::now();
+  let elapsed = now.saturating_duration_since(start);
+  assert!(
+    now >= final_deadline,
+    "compacted timer fired early: elapsed={elapsed:?} < timeout={timeout:?}"
+  );
+  assert!(
+    elapsed < Duration::from_millis(200),
+    "compacted timer waited for stale pre-reset deadline: {elapsed:?}"
+  );
+}

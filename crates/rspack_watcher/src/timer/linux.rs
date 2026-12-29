@@ -2,7 +2,6 @@ use std::{
   io,
   os::fd::{AsRawFd, FromRawFd, OwnedFd},
   ptr,
-  sync::Arc,
   time::{Duration, Instant},
 };
 
@@ -17,7 +16,7 @@ pub(super) struct OsTimer {
 }
 
 impl OsTimer {
-  pub(super) fn new(registry: &mio::Registry, _waker: &Arc<mio::Waker>) -> io::Result<Self> {
+  pub(super) fn new(registry: &mio::Registry, _waker: &'static mio::Waker) -> io::Result<Self> {
     // SAFETY: `timerfd_create` returns either a new owned fd or `-1` with errno set.
     let raw_fd = unsafe {
       libc::timerfd_create(

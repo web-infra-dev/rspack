@@ -1,10 +1,9 @@
 use std::{
-  cmp::Reverse,
   collections::BinaryHeap,
   future::Future,
   io,
   pin::Pin,
-  sync::{Arc, Mutex, OnceLock},
+  sync::{Mutex, MutexGuard, OnceLock, PoisonError},
   task::{Context, Poll, Waker},
   time::Instant,
 };
@@ -17,24 +16,31 @@ pub(super) const TOKEN_WAKE: mio::Token = mio::Token(0);
 #[cfg(unix)]
 pub(super) const TOKEN_TIMER: mio::Token = mio::Token(1);
 
+const COMPACT_HEAP_BASE: usize = 64;
+
 new_key_type! {
   struct TimerKey;
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 struct Scheduled {
   deadline: Instant,
   key: TimerKey,
   generation: u64,
 }
 
+impl PartialEq for Scheduled {
+  fn eq(&self, other: &Self) -> bool {
+    self.deadline == other.deadline
+  }
+}
+
+impl Eq for Scheduled {}
+
 impl Ord for Scheduled {
   fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-    self
-      .deadline
-      .cmp(&other.deadline)
-      .then_with(|| self.generation.cmp(&other.generation))
-      .then_with(|| self.key.cmp(&other.key))
+    // Reverse comparison so `BinaryHeap` acts as a min-heap without `Reverse`.
+    other.deadline.cmp(&self.deadline)
   }
 }
 
@@ -53,70 +59,102 @@ struct TimerEntry {
 #[derive(Default)]
 struct DriverState {
   entries: SlotMap<TimerKey, TimerEntry>,
-  heap: BinaryHeap<Reverse<Scheduled>>,
+  heap: BinaryHeap<Scheduled>,
   armed_deadline: Option<Instant>,
 }
 
 struct MioTimerDriver {
   state: Mutex<DriverState>,
-  wake_waker: Arc<mio::Waker>,
+  wake_waker: mio::Waker,
 }
 
-static DRIVER: OnceLock<Arc<MioTimerDriver>> = OnceLock::new();
+static DRIVER: OnceLock<&'static MioTimerDriver> = OnceLock::new();
 
-fn shared_driver() -> &'static Arc<MioTimerDriver> {
+#[inline(never)]
+fn shared_driver() -> &'static MioTimerDriver {
   DRIVER.get_or_init(|| {
     let poll = mio::Poll::new().expect("create mio timer poll");
-    let wake_waker = Arc::new(
-      mio::Waker::new(poll.registry(), TOKEN_WAKE).expect("create mio timer wakeup waker"),
-    );
-    let os_timer =
-      OsTimer::new(poll.registry(), &wake_waker).expect("create OS high-resolution timer");
-    let driver = Arc::new(MioTimerDriver {
+    let wake_waker =
+      mio::Waker::new(poll.registry(), TOKEN_WAKE).expect("create mio timer wakeup waker");
+    let driver: &'static MioTimerDriver = Box::leak(Box::new(MioTimerDriver {
       state: Mutex::new(DriverState::default()),
       wake_waker,
-    });
-    let thread_driver = Arc::clone(&driver);
+    }));
+    let os_timer =
+      OsTimer::new(poll.registry(), &driver.wake_waker).expect("create OS high-resolution timer");
     std::thread::Builder::new()
       .name("rspack-timer".to_string())
-      .spawn(move || run_driver_loop(thread_driver, poll, os_timer))
+      .spawn(move || -> () { run_driver_loop(driver, poll, os_timer) })
       .expect("spawn shared timer thread");
     driver
   })
 }
 
+fn needs_compaction(state: &DriverState) -> bool {
+  state.heap.len()
+    > state
+      .entries
+      .len()
+      .saturating_mul(4)
+      .saturating_add(COMPACT_HEAP_BASE)
+}
+
+#[cold]
+#[inline(never)]
+fn compact_heap(state: &mut DriverState) {
+  state.heap.clear();
+  for (key, entry) in &state.entries {
+    if let Some(deadline) = entry.deadline {
+      state.heap.push(Scheduled {
+        deadline,
+        key,
+        generation: entry.generation,
+      });
+    }
+  }
+}
+
 impl MioTimerDriver {
-  fn alloc(&self) -> TimerKey {
-    let mut state = self.state.lock().expect("timer driver state poisoned");
-    state.entries.insert(TimerEntry {
-      deadline: None,
-      generation: 0,
-      waker: None,
-    })
+  fn lock_state(&self) -> MutexGuard<'_, DriverState> {
+    self.state.lock().unwrap_or_else(PoisonError::into_inner)
   }
 
-  fn arm(&self, key: TimerKey, deadline: Instant) {
-    let should_wake = {
-      let mut state = self.state.lock().expect("timer driver state poisoned");
+  #[inline(never)]
+  fn arm(&self, key: Option<TimerKey>, deadline: Instant) -> TimerKey {
+    let (key, should_wake) = {
+      let mut state = self.lock_state();
+      let key = key.unwrap_or_else(|| {
+        state.entries.insert(TimerEntry {
+          deadline: None,
+          generation: 0,
+          waker: None,
+        })
+      });
       let entry = &mut state.entries[key];
       entry.generation = entry.generation.wrapping_add(1);
       entry.deadline = Some(deadline);
       entry.waker = None;
       let generation = entry.generation;
-      state.heap.push(Reverse(Scheduled {
+      state.heap.push(Scheduled {
         deadline,
         key,
         generation,
-      }));
-      state.armed_deadline.is_none_or(|armed| deadline < armed)
+      });
+      if needs_compaction(&state) {
+        compact_heap(&mut state);
+      }
+      let should_wake = state.armed_deadline.is_none_or(|armed| deadline < armed);
+      (key, should_wake)
     };
     if should_wake {
       let _ = self.wake_waker.wake();
     }
+    key
   }
 
+  #[inline(never)]
   fn disarm(&self, key: TimerKey) {
-    let mut state = self.state.lock().expect("timer driver state poisoned");
+    let mut state = self.lock_state();
     if let Some(entry) = state.entries.get_mut(key) {
       entry.generation = entry.generation.wrapping_add(1);
       entry.deadline = None;
@@ -124,8 +162,9 @@ impl MioTimerDriver {
     }
   }
 
+  #[inline(never)]
   fn poll(&self, key: TimerKey, cx: &mut Context<'_>) -> Poll<()> {
-    let mut state = self.state.lock().expect("timer driver state poisoned");
+    let mut state = self.lock_state();
     let entry = &mut state.entries[key];
     let Some(deadline) = entry.deadline else {
       return Poll::Ready(());
@@ -142,22 +181,20 @@ impl MioTimerDriver {
     Poll::Pending
   }
 
+  #[inline(never)]
   fn remove(&self, key: TimerKey) {
-    let mut state = self.state.lock().expect("timer driver state poisoned");
+    let mut state = self.lock_state();
     state.entries.remove(key);
-    if state.heap.len() > state.entries.len().saturating_mul(4).saturating_add(64) {
-      let DriverState { entries, heap, .. } = &mut *state;
-      heap.retain(|Reverse(item)| {
-        entries.get(item.key).is_some_and(|entry| {
-          entry.generation == item.generation && entry.deadline == Some(item.deadline)
-        })
-      });
+    if state.entries.is_empty() {
+      state.heap.clear();
+    } else if needs_compaction(&state) {
+      compact_heap(&mut state);
     }
   }
 }
 
 fn drain_expired(state: &mut DriverState, now: Instant, ready: &mut Vec<Waker>) -> Option<Instant> {
-  while let Some(&Reverse(item)) = state.heap.peek() {
+  while let Some(&item) = state.heap.peek() {
     let Some(entry) = state.entries.get_mut(item.key) else {
       state.heap.pop();
       continue;
@@ -179,14 +216,18 @@ fn drain_expired(state: &mut DriverState, now: Instant, ready: &mut Vec<Waker>) 
   None
 }
 
-fn run_driver_loop(driver: Arc<MioTimerDriver>, mut poll: mio::Poll, mut os_timer: OsTimer) -> ! {
+fn run_driver_loop(
+  driver: &'static MioTimerDriver,
+  mut poll: mio::Poll,
+  mut os_timer: OsTimer,
+) -> ! {
   let mut events = mio::Events::with_capacity(8);
   let mut ready_wakers = Vec::new();
   let mut current_armed: Option<Instant> = None;
 
   loop {
     let next = {
-      let mut state = driver.state.lock().expect("timer driver state poisoned");
+      let mut state = driver.lock_state();
       let now = Instant::now();
       let next = drain_expired(&mut state, now, &mut ready_wakers);
       state.armed_deadline = next;
@@ -253,9 +294,7 @@ impl Sleep {
 
   fn arm_if_future(&mut self, deadline: Instant) {
     if Instant::now() < deadline {
-      let driver = shared_driver();
-      let key = *self.key.get_or_insert_with(|| driver.alloc());
-      driver.arm(key, deadline);
+      self.key = Some(shared_driver().arm(self.key, deadline));
       self.armed = true;
     }
   }

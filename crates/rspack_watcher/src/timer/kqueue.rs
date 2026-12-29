@@ -2,7 +2,6 @@ use std::{
   io,
   os::fd::{AsRawFd, FromRawFd, OwnedFd},
   ptr,
-  sync::Arc,
   time::Instant,
 };
 
@@ -17,7 +16,7 @@ pub(super) struct OsTimer {
 }
 
 impl OsTimer {
-  pub(super) fn new(registry: &mio::Registry, _waker: &Arc<mio::Waker>) -> io::Result<Self> {
+  pub(super) fn new(registry: &mio::Registry, _waker: &'static mio::Waker) -> io::Result<Self> {
     // SAFETY: `kqueue()` takes no arguments and returns a new fd or `-1`.
     let raw_fd = unsafe { libc::kqueue() };
     if raw_fd == -1 {
