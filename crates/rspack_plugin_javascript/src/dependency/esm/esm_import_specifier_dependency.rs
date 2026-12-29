@@ -965,19 +965,18 @@ fn connection_active_for_esm_import_specifier<'a>(
     .dependency_by_id(&connection.dependency_id)
     .downcast_ref::<ESMImportSpecifierDependency>()
     .expect("should be ESMImportSpecifierDependency");
-  // Only the source-side condition is shared. Inlining is per import.
-  if !connection_active_inline_value_for_esm_import_specifier(
-    dependency,
-    connection,
-    runtime,
-    module_graph,
-    exports_info_artifact,
-  ) {
-    return false;
-  }
-
+  // An unused import is inactive regardless of how its target is emitted.
+  let check_inline = || {
+    connection_active_inline_value_for_esm_import_specifier(
+      dependency,
+      connection,
+      runtime,
+      module_graph,
+      exports_info_artifact,
+    )
+  };
   let Some(usage) = dependency.used_by_exports.as_deref() else {
-    return true;
+    return check_inline();
   };
   if let Some(conditions) = conditions
     && !usage.has_deferred_pure_checks()
@@ -990,7 +989,7 @@ fn connection_active_for_esm_import_specifier<'a>(
       && std::ptr::eq(prev, usage)
       && owner == parent
     {
-      return active;
+      return active && check_inline();
     }
     let active = crate::parser_plugin::inner_graph::any_export_used(
       exports_info_artifact,
@@ -999,7 +998,7 @@ fn connection_active_for_esm_import_specifier<'a>(
       names,
     );
     conditions.last = Some((usage, parent, active));
-    return active;
+    return active && check_inline();
   }
   connection_active_used_by_exports(
     connection,
@@ -1007,7 +1006,7 @@ fn connection_active_for_esm_import_specifier<'a>(
     module_graph,
     exports_info_artifact,
     Some(usage),
-  )
+  ) && check_inline()
 }
 
 impl DependencyConditionFn for ESMImportSpecifierDependencyCondition {
