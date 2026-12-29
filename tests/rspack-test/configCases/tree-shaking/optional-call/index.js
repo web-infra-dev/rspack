@@ -1,4 +1,5 @@
 import * as barrel from "./barrel";
+import { inner } from "./barrel";
 import * as missing from "./missing";
 import * as namespace from "./namespace";
 
@@ -11,6 +12,7 @@ it("should keep an optional call of a missing export", () => {
 	expect(missing.notHere?.()).toBe(undefined);
 	expect(missing.notHere?.().value).toBe(undefined);
 	expect(barrel.inner.notHere?.()).toBe(undefined);
+	expect(inner.notHere?.()).toBe(undefined);
 	expect(missing.getUsed?.()).toBe(false);
 });
 
