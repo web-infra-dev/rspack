@@ -113,6 +113,21 @@ pub fn esm_import_dependency_apply<T: ModuleDependency>(
   );
 }
 
+const ESM_IMPORT_PREFIX: &str = "ESM import ";
+
+pub(super) fn last_import_evaluates_target(
+  ctxt: &TemplateContext,
+  source_order: i32,
+  target: ModuleIdentifier,
+) -> bool {
+  ctxt.init_fragments.last().is_some_and(|previous| {
+    previous.position() == source_order
+      && previous.is_unconditional_esm_import()
+      && matches!(previous.key(), InitFragmentKey::ESMImport(key)
+        if key.strip_prefix(ESM_IMPORT_PREFIX) == Some(target.as_str()))
+  })
+}
+
 /// Import specifiers already checked the connection while rendering the reference.
 pub(super) fn apply_active_esm_import<T: ModuleDependency>(
   module_dependency: &T,
@@ -198,7 +213,7 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
   let prefix = if phase.is_defer() {
     "deferred ESM import "
   } else {
-    "ESM import "
+    ESM_IMPORT_PREFIX
   };
   let key = concat_string!(prefix, module_key);
 
@@ -654,6 +669,32 @@ struct ESMImportSideEffectDependencyCondition;
 
 static ESM_IMPORT_SIDE_EFFECT_DEPENDENCY_CONDITION: LazyLock<DependencyCondition> =
   LazyLock::new(|| DependencyCondition::new(ESMImportSideEffectDependencyCondition));
+
+pub(super) fn inlined_import_state(
+  connection: &ModuleGraphConnection,
+  runtime: Option<&RuntimeSpec>,
+  module_graph: &ModuleGraph,
+  module_graph_cache: &ModuleGraphCacheArtifact,
+  side_effects_state_artifact: &SideEffectsStateArtifact,
+  exports_info_artifact: &ExportsInfoArtifact,
+) -> ConnectionState {
+  // Direct imports already evaluate the target via ESMImportSideEffectDependency.
+  // After SideEffectsFlagPlugin skips a barrel, only the specifier points at the target.
+  if module_graph
+    .get_dep_meta_if_existing(&connection.dependency_id)
+    .is_none()
+  {
+    return ConnectionState::Active(false);
+  }
+  ESMImportSideEffectDependencyCondition.get_connection_state(
+    connection,
+    runtime,
+    module_graph,
+    module_graph_cache,
+    side_effects_state_artifact,
+    exports_info_artifact,
+  )
+}
 
 impl DependencyConditionFn for ESMImportSideEffectDependencyCondition {
   fn get_connection_state(

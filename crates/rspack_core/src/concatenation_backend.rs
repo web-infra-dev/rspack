@@ -155,9 +155,9 @@ pub enum ConcatenationInterop {
   Namespace2,
 }
 
-pub struct ConcatenationBindingPlan {
+pub struct ConcatenationBindingPlan<'p> {
   pub info_id: ModuleIdentifier,
-  pub export_name: Vec<Atom>,
+  pub export_name: std::borrow::Cow<'p, [Atom]>,
   /// The defer flag on the re-export edge closest to the resolved target.
   pub reexport_deferred: Option<bool>,
   pub target: ConcatenationBindingTarget,
@@ -193,12 +193,12 @@ pub struct ConcatenationBindingResolver<'a> {
 }
 
 impl<'a> ConcatenationBindingResolver<'a> {
-  pub fn resolve(
+  pub fn resolve<'p>(
     &self,
     info_id: &ModuleIdentifier,
-    export_name: Vec<Atom>,
+    export_name: std::borrow::Cow<'p, [Atom]>,
     strict_esm_module: bool,
-  ) -> ConcatenationBindingPlan {
+  ) -> ConcatenationBindingPlan<'p> {
     self.resolve_inner(
       info_id,
       export_name,
@@ -207,13 +207,13 @@ impl<'a> ConcatenationBindingResolver<'a> {
     )
   }
 
-  fn resolve_inner(
+  fn resolve_inner<'p>(
     &self,
     info_id: &ModuleIdentifier,
-    mut export_name: Vec<Atom>,
+    mut export_name: std::borrow::Cow<'p, [Atom]>,
     strict_esm_module: bool,
     visited_exports: &mut SsoHashSet<ExportInfo>,
-  ) -> ConcatenationBindingPlan {
+  ) -> ConcatenationBindingPlan<'p> {
     let module_graph = self.context.module_graph;
     let module_graph_cache = self.context.module_graph_cache;
     let exports_info_artifact = self.context.exports_info_artifact;
@@ -233,7 +233,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
     );
 
     if let Some(normalize_export_name) = self.normalize_export_name {
-      normalize_export_name(module_graph, info_id, &mut export_name);
+      normalize_export_name(module_graph, info_id, export_name.to_mut());
     }
 
     if export_name.is_empty() {
@@ -260,7 +260,9 @@ impl<'a> ConcatenationBindingResolver<'a> {
       match exports_type {
         ExportsType::Namespace => {}
         ExportsType::DefaultWithNamed => match export_name.first().map(Atom::as_str) {
-          Some("default") => export_name = export_name[1..].to_vec(),
+          Some("default") => {
+            export_name.to_mut().remove(0);
+          }
           Some("__esModule") => {
             return ConcatenationBindingPlan {
               info_id: *info_id,
@@ -281,7 +283,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
             };
           }
 
-          let first_export = export_name.remove(0);
+          let first_export = export_name.to_mut().remove(0);
           if first_export != "default" {
             return ConcatenationBindingPlan {
               info_id: *info_id,
@@ -295,7 +297,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
           Some("default") => {
             return ConcatenationBindingPlan {
               info_id: *info_id,
-              export_name: export_name[1..].to_vec(),
+              export_name: export_name[1..].to_vec().into(),
               reexport_deferred: None,
               target: ConcatenationBindingTarget::InteropDefault,
             };
@@ -324,17 +326,6 @@ impl<'a> ConcatenationBindingResolver<'a> {
 
     let exports_info = exports_info_artifact.get_exports_info_data(&info.id());
     let export_info = exports_info.get_export_info_without_mut_module_graph(&export_name[0]);
-    let export_info_id = export_info.id();
-
-    if !visited_exports.insert(export_info_id) {
-      return ConcatenationBindingPlan {
-        info_id: info.id(),
-        export_name,
-        reexport_deferred: None,
-        target: ConcatenationBindingTarget::Circular,
-      };
-    }
-
     let used_name = || {
       // Implicit exports use the fallback entry for name resolution.
       let root = match &export_info {
@@ -391,6 +382,18 @@ impl<'a> ConcatenationBindingResolver<'a> {
           };
         }
 
+        // Only re-exports can lead back to a binding already being resolved.
+        let export_info_id = export_info.id();
+
+        if !visited_exports.insert(export_info_id) {
+          return ConcatenationBindingPlan {
+            info_id: info.module,
+            export_name,
+            reexport_deferred: None,
+            target: ConcatenationBindingTarget::Circular,
+          };
+        }
+
         match find_target(
           &export_info,
           module_graph,
@@ -421,10 +424,10 @@ impl<'a> ConcatenationBindingResolver<'a> {
           FindTargetResult::ValidTarget(reexport) => {
             if let Some(ref_info) = module_to_info_map.get(&reexport.module) {
               let target_export_name = if let Some(mut export) = reexport.export {
-                export.extend(export_name.into_iter().skip(1));
-                export
+                export.extend_from_slice(&export_name[1..]);
+                export.into()
               } else {
-                export_name.remove(0);
+                export_name.to_mut().remove(0);
                 export_name
               };
               let mut plan = self.resolve_inner(

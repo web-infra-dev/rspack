@@ -289,7 +289,7 @@ impl PackageJson {
           || std::sync::Arc::new(serde_json::Value::Null),
           Self::serde_json_from,
         );
-        std::sync::Arc::new(PackageJsonData::from_json(json))
+        std::sync::Arc::new(PackageJsonData::from_json(self.directory(), json))
       })
       .json()
   }
@@ -299,8 +299,13 @@ impl PackageJson {
   pub fn description_data(&self) -> &std::sync::Arc<PackageJsonData> {
     self.data.get_or_init(|| {
       std::sync::Arc::new(self.raw_json.borrow_dependent().as_object().map_or_else(
-        || PackageJsonData::from_json(std::sync::Arc::new(serde_json::Value::Null)),
-        PackageJsonData::from_object,
+        || {
+          PackageJsonData::from_json(
+            self.directory(),
+            std::sync::Arc::new(serde_json::Value::Null),
+          )
+        },
+        |object| PackageJsonData::from_object(self.directory(), object),
       ))
     })
   }

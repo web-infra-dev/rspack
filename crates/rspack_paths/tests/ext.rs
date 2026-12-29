@@ -209,18 +209,22 @@ fn absolutize_with_normalizes_the_joined_path_or_absolute_input() {
   #[cfg(not(windows))]
   let cases = [
     ("/foo", "", "/foo"),
+    ("/foo", "assets.v1/", "/foo/assets.v1"),
     ("/foo", "src/a.js", "/foo/src/a.js"),
     ("/foo/./src", "../a.js", "/foo/a.js"),
     ("/foo", "../../a.js", "/a.js"),
+    ("/foo", "/bar/", "/bar"),
     ("/foo", "/bar/./a.js", "/bar/a.js"),
   ];
   #[cfg(windows)]
   let cases = [
     (r"C:\foo", "", r"C:\foo"),
+    (r"C:\foo", "assets.v1/", r"C:\foo\assets.v1"),
     (r"C:\foo", "src/a.js", r"C:\foo\src\a.js"),
     (r"C:\foo\.\src", "../a.js", r"C:\foo\a.js"),
     (r"C:\foo", "../../a.js", r"C:\a.js"),
     (r"C:\foo", r"\bar\a.js", r"C:\bar\a.js"),
+    (r"C:\foo", r"D:\bar\", r"D:\bar"),
     (r"C:\foo", r"D:\bar\.\a.js", r"D:\bar\a.js"),
     (r"D:\base", "C:file", r"C:\file"),
     (r"\\server\share\dir", r"..\file", r"\\server\share\file"),
