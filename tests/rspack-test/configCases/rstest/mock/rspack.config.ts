@@ -398,4 +398,59 @@ export default defineConfig([
     },
   }),
   lazyBarrelEntry('./lazyBarrelMockFull.js', { expectIconB: true }),
+  (() => {
+    const config = rstestEntry('./lazyBarrelImportActualMocked.js');
+    return {
+      ...config,
+      entry: {
+        lazyBarrelImportActualMocked: './lazyBarrelImportActualMocked.js',
+        lazyBarrelImportActualUnmocked: './lazyBarrelImportActualUnmocked.js',
+      },
+      output: {
+        filename: '[name].js',
+      },
+      optimization: {
+        ...config.optimization,
+        sideEffects: true,
+        providedExports: true,
+        minimize: false,
+      },
+      plugins: [
+        ...(config.plugins ?? []),
+        definePlugin((compiler) => {
+          compiler.hooks.done.tap('AssertImportActualLazyBarrel', (stats) => {
+            const iconA = path.resolve(
+              compiler.context,
+              'src/lazy-barrel/iconA.js',
+            );
+            const iconB = path.resolve(
+              compiler.context,
+              'src/lazy-barrel/iconB.js',
+            );
+            const chunkModules = (name: string) => {
+              const chunk = [...stats.compilation.chunks].find(
+                (c) => c.name === name,
+              );
+              if (!chunk) {
+                throw new Error(`Expected chunk ${name}`);
+              }
+              return new Set(
+                stats.compilation.chunkGraph
+                  .getChunkModules(chunk)
+                  .map((m) => m.nameForCondition()),
+              );
+            };
+            const mockedModules = chunkModules('lazyBarrelImportActualMocked');
+            const unmockedModules = chunkModules(
+              'lazyBarrelImportActualUnmocked',
+            );
+            expect(mockedModules.has(iconA)).toBe(true);
+            expect(mockedModules.has(iconB)).toBe(true);
+            expect(unmockedModules.has(iconA)).toBe(true);
+            expect(unmockedModules.has(iconB)).toBe(false);
+          });
+        }),
+      ],
+    };
+  })(),
 ]);
