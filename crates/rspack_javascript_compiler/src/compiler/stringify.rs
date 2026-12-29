@@ -134,23 +134,29 @@ impl JavaScriptCompiler {
         );
 
         w.preamble(preamble)?;
-        let wr: Box<dyn WriteJs> = if minify {
-          Box::new(text_writer::omit_trailing_semi(w))
+        let cfg = codegen::Config::default()
+          .with_minify(minify)
+          .with_target(target)
+          .with_ascii_only(ascii_only)
+          .with_inline_script(inline_script);
+        let cm = source_map.clone();
+        // Reuse the existing Box<JsWriter> specialization for faster emission.
+        // Keep dynamic dispatch for minified output to avoid increasing binary size.
+        if minify {
+          node.emit_with(&mut Emitter {
+            cfg,
+            comments,
+            cm,
+            wr: Box::new(text_writer::omit_trailing_semi(w)) as Box<dyn WriteJs>,
+          })?;
         } else {
-          Box::new(w)
-        };
-
-        let mut emitter = Emitter {
-          cfg: codegen::Config::default()
-            .with_minify(minify)
-            .with_target(target)
-            .with_ascii_only(ascii_only)
-            .with_inline_script(inline_script),
-          comments,
-          cm: source_map.clone(),
-          wr,
-        };
-        node.emit_with(&mut emitter)?;
+          node.emit_with(&mut Emitter {
+            cfg,
+            comments,
+            cm,
+            wr: Box::new(w),
+          })?;
+        }
       }
       // SAFETY: SWC will emit valid utf8 for sure
       unsafe { String::from_utf8_unchecked(buf) }
