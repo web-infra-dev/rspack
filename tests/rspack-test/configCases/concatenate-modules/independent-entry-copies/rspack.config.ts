@@ -42,6 +42,19 @@ const cases = [
       b: [['require-mid'], chain],
     },
   },
+  // The edge into step originates at an inner member of the shared cycle.
+  // Only b needs step to remain a public factory.
+  {
+    a: 'import-cycle',
+    b: 'require-step',
+    groups: {
+      a: [['import-cycle', 'cycle', 'advance', 'step', 'counter']],
+      b: [
+        ['require-step', 'cycle', 'advance'],
+        ['step', 'counter'],
+      ],
+    },
+  },
   // The two paths to counter meet at the same root only in a.
   {
     a: 'import-branches',

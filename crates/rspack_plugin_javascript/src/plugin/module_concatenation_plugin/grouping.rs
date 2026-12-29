@@ -1,6 +1,6 @@
-//! Index eligible importers by runtime scope and reuse their group roots.
-//! A candidate has one module index. Independent copies can have separate
-//! vertices, while dependencies with equivalent importers share a representative.
+//! Group copies with the same placement and importer constraints first.
+//! Then solve the remaining edges between group roots in each runtime scope.
+//! Single-runtime modules go straight to the second pass.
 
 use std::borrow::Cow;
 
@@ -83,18 +83,7 @@ pub(super) fn build_groups(
       }
     }
   }
-  let mut root_by_vertex: Vec<_> = importers
-    .iter()
-    .enumerate()
-    .map(|(i, row)| {
-      if row.is_empty() {
-        i as u32
-      } else {
-        UNASSIGNED_INDEX
-      }
-    })
-    .collect();
-
+  let mut root_by_vertex = initial_roots(&importers);
   let can_be_root = |v| candidates[scope_index.module_index(v) as usize].can_be_root;
   assign_group_roots(&importers, &mut root_by_vertex, &can_be_root);
 
@@ -256,7 +245,7 @@ impl ImporterAnalysis<'_> {
     Some(parents)
   }
 
-  fn collect_shared_dependencies(
+  fn group_shared_dependencies(
     &self,
     candidates: &[ModuleCandidate],
     scope_candidates: &[u32],
@@ -267,108 +256,38 @@ impl ImporterAnalysis<'_> {
     if scope_candidates.len() < 2 || !self.empty_star_exports.is_empty() {
       return shared;
     }
-    let mg = self.compilation.get_module_graph();
-    let mut common: FxHashMap<_, _> = filter_map_batches(scope_candidates, 1, |&i| {
-      let parents = self.common_importers(candidates, i)?;
-      let pending = mg
-        .get_outgoing_connections(&candidates[i as usize].id)
-        .count();
-      Some((i, (parents, pending)))
-    })
-    .into_iter()
-    .collect();
-
-    // Peel the common DAG from its leaves. Keep cycles and paths back to
-    // runtime-specific rows explicit for the existing SCC solver.
-    let mut order: Vec<_> = common
-      .iter()
-      .filter_map(|(&i, &(_, n))| (n == 0).then_some(i))
-      .collect();
-    let mut cursor = 0;
-    while cursor < order.len() {
-      let id = candidates[order[cursor] as usize].id;
-      cursor += 1;
-      for edge in mg.get_incoming_connections(&id) {
-        if let Some(p) = edge
-          .original_module_identifier
-          .as_ref()
-          .and_then(|id| self.module_indices.get(id))
-          && let Some((_, n)) = common.get_mut(p)
-        {
-          *n -= 1;
-          if *n == 0 {
-            order.push(*p);
+    // Only identical placements with a single runtime per chunk participate.
+    // Every eligible importer therefore spans the same runtimes and has a
+    // slot in this compact graph. A runtime-specific row stays a provisional
+    // root, even when its dependencies can already be grouped under it.
+    let slots: FxHashMap<_, _> = scope_candidates.iter().copied().zip(0u32..).collect();
+    let mut rows = vec![IndexList::new(); scope_candidates.len()];
+    for_each_batch(&mut rows, 1, |offset, batch| {
+      for (j, row) in batch.iter_mut().enumerate() {
+        let i = scope_candidates[offset + j];
+        if let Some(mut parents) = self.common_importers(candidates, i) {
+          for p in &mut parents {
+            *p = slots[p];
           }
+          *row = parents;
         }
       }
-    }
+    });
 
-    // Peeling stops at a runtime-specific dependency. A prefix above it
-    // can still be shared when its root must stay public in every scope.
-    if order.len() < common.len() {
-      self.share_dependencies_of_fixed_roots(candidates, &common, &mut shared);
-    }
-
-    // In forward order an entire diamond can inherit one representative.
-    // A join with different representatives still needs per-scope resolution.
-    for i in order.into_iter().rev() {
-      let parents = &common[&i].0;
-      let representative = |p: &u32| shared.representative.get(p).copied().unwrap_or(*p);
-      let root = representative(&parents[0]);
-      if parents.iter().all(|p| representative(p) == root) {
-        shared.representative.insert(i, root);
-        shared.members.entry(root).or_default().push(i);
+    // A scope-specific edge in the middle of a chain separates two reusable
+    // groups. Keep both sides intact and resolve the edge between them later.
+    let mut roots = initial_roots(&rows);
+    assign_group_roots(&rows, &mut roots, &|v| {
+      candidates[scope_candidates[v as usize] as usize].can_be_root
+    });
+    for (&i, root) in scope_candidates.iter().zip(roots) {
+      let parent = scope_candidates[root as usize];
+      if i != parent {
+        shared.representative.insert(i, parent);
+        shared.members.entry(parent).or_default().push(i);
       }
     }
     shared
-  }
-
-  fn share_dependencies_of_fixed_roots(
-    &self,
-    candidates: &[ModuleCandidate],
-    common: &FxHashMap<u32, (IndexList, usize)>,
-    shared: &mut SharedDependencies,
-  ) {
-    // Only follow unpeeled rows with one proven importer in every scope.
-    // common_importers already checked placement, coverage and root eligibility.
-    let mut children = FxHashMap::<u32, IndexList>::default();
-    for (&i, (parents, pending)) in common {
-      if *pending != 0
-        && let [p] = parents.as_slice()
-      {
-        children.entry(*p).or_default().push(i);
-      }
-    }
-
-    let mg = self.compilation.get_module_graph();
-    for (&root, first) in &children {
-      if common.contains_key(&root) {
-        continue;
-      }
-      // A failed common check alone doesn't pin a root. With no ESM
-      // imports, eligible_importers cannot produce a parent in any scope.
-      let candidate = candidates[root as usize];
-      if candidate.can_be_inner
-        && mg
-          .get_incoming_connections(&candidate.id)
-          .any(|edge| is_esm_dep_like(mg.dependency_by_id(&edge.dependency_id)))
-      {
-        continue;
-      }
-      // Each child has one parent, so no cycle is reachable from a root.
-      // Use the member list as the queue and keep joins explicit.
-      let members = shared.members.entry(root).or_default();
-      members.extend_from_slice(first);
-      let mut cursor = 0;
-      while cursor < members.len() {
-        let i = members[cursor];
-        cursor += 1;
-        shared.representative.insert(i, root);
-        if let Some(next) = children.get(&i) {
-          members.extend_from_slice(next);
-        }
-      }
-    }
   }
 
   // Classify the origins by runtime
@@ -627,7 +546,7 @@ impl RuntimeScopeIndex {
       .enumerate()
       .filter_map(|(i, n)| n.may_span_runtimes.then_some(i as u32))
       .collect();
-    let shared = analysis.collect_shared_dependencies(candidates, &scope_candidates);
+    let shared = analysis.group_shared_dependencies(candidates, &scope_candidates);
     let mut scope_index = Self {
       module_count: candidates.len() as u32,
       extra_vertex_modules: Vec::new(),
@@ -731,7 +650,8 @@ impl RuntimeScopeIndex {
     if original.len() <= chunks.len() {
       return None;
     }
-    // An explicit join may import through a shared branch of a diamond.
+    // The incoming edge can originate at any member of the first-pass group.
+    // Resolve its root in the target's scope using the original placement.
     let i = self.shared.representative.get(&i).copied().unwrap_or(i);
     let &slot = self.scope_by_chunk.get(&(i, *chunks.iter().next()?))?;
     let scope = &self.scopes_by_module[&i][slot];
@@ -858,6 +778,14 @@ impl RuntimeScopeIndex {
       }
     }
   }
+}
+
+fn initial_roots(importers: &[IndexList]) -> Vec<u32> {
+  importers
+    .iter()
+    .zip(0u32..)
+    .map(|(row, i)| if row.is_empty() { i } else { UNASSIGNED_INDEX })
+    .collect()
 }
 
 // Follow edges towards importers. Tarjan finishes these components before
