@@ -21,7 +21,7 @@ pub(super) struct HashMatcher<'a> {
   patterns: Vec<&'a str>,
   engine: Box<Engine>,
   max_len: usize,
-  hex_prefix_len: Option<usize>,
+  skip_hex_free_prefix: bool,
   pub(super) has_empty_pattern: bool,
 }
 
@@ -35,12 +35,11 @@ impl<'a> HashMatcher<'a> {
       .expect("failed to build the content hash matcher");
     let max_len = trie.max_pattern_len();
     let has_empty_pattern = trie.min_pattern_len() == 0;
-    let hex_prefix_len = (trie.prefilter().is_none()
-      && trie.min_pattern_len() >= 6
+    let skip_hex_free_prefix = trie.prefilter().is_none()
+      && trie.min_pattern_len() >= 8
       && patterns
         .iter()
-        .all(|p| p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))))
-    .then_some(trie.min_pattern_len());
+        .all(|p| p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
 
     // Keep the original trie if the compact representation exceeds its size limit.
     let bytes: usize = patterns.iter().map(|p| p.len()).sum();
@@ -55,7 +54,7 @@ impl<'a> HashMatcher<'a> {
     };
     Self {
       engine: Box::new(engine),
-      hex_prefix_len,
+      skip_hex_free_prefix,
       has_empty_pattern,
       max_len,
       patterns,
@@ -110,12 +109,9 @@ impl MatchFinder for HashMatcher<'_> {
 
   fn for_each_match(&self, input: Input<'_>, limit: usize, mut on_match: impl FnMut(Match)) {
     // Short inputs cannot amortize a separate prefix scan.
-    let Some(len) = self
-      .hex_prefix_len
-      .filter(|_| input.get_span().len() >= 256)
-    else {
+    if !self.skip_hex_free_prefix || input.get_span().len() < 256 {
       return self.search(input, limit, on_match);
-    };
+    }
 
     // An ordinary number can look like a hash. Resume filtering after a
     // small search, growing the region when candidates are close together.
@@ -124,7 +120,7 @@ impl MatchFinder for HashMatcher<'_> {
     let mut start = input.start();
     let end = input.end();
     while start < end.min(limit) {
-      let skip = hex_prefix::skip(&input.haystack()[start..end], len);
+      let skip = hex_prefix::skip(&input.haystack()[start..end]);
       start += skip;
       if start >= end.min(limit) {
         break;

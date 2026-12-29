@@ -1,12 +1,9 @@
 use std::simd::{Simd, cmp::SimdPartialOrd};
 
-/// Look for a run of lowercase hex digits as long as the shortest hash, capped at eight.
-/// Return a conservative start for the next Aho-Corasick search.
+/// Return a conservative search start for a run of eight lowercase hex digits.
 // Keep the SIMD loop separate from the region search.
 #[inline(never)]
-pub(super) fn skip(bytes: &[u8], min_len: usize) -> usize {
-  // Overlap two runs of four by two, one or zero bytes.
-  let shift = min_len.min(8) - 4;
+pub(super) fn skip(bytes: &[u8]) -> usize {
   let (blocks, tail) = bytes.as_chunks::<16>();
   let mut mask = 0u32;
   for (i, block) in blocks.iter().enumerate() {
@@ -17,7 +14,7 @@ pub(super) fn skip(bytes: &[u8], min_len: usize) -> usize {
     mask = (mask >> 16) | (((digits | letters).to_bitmask() as u32) << 16);
     let pairs = mask & (mask >> 1);
     let fours = pairs & (pairs >> 2);
-    if fours & (fours >> shift) != 0 {
+    if fours & (fours >> 4) != 0 {
       return i.saturating_sub(1) * 16;
     }
   }
