@@ -38,6 +38,10 @@ impl ComponentValues {
     !self.closing.is_empty()
   }
 
+  pub(crate) fn depth(&self) -> usize {
+    self.closing.len()
+  }
+
   pub(crate) fn expects(&self, kind: TokenKind) -> bool {
     self.closing.last() == Some(&kind)
   }

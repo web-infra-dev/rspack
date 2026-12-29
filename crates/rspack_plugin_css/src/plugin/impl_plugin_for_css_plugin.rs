@@ -7,15 +7,15 @@ use rspack_collections::IdentifierMap;
 use rspack_core::{
   AssetInfo, BoxModule, Chunk, ChunkGraph, ChunkKind, ChunkUkey, Compilation,
   CompilationContentHash, CompilationId, CompilationParams, CompilationRenderManifest,
-  CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssExportType,
-  DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
+  CompilationRuntimeRequirementInTree, CompilerCompilation, CssBuildInfo, CssConditionalImportKey,
+  CssExportType, DependencyType, ManifestAssetType, Module, ModuleFactoryCreateData, ModuleGraph,
   ModuleRuleEffect, ModuleType, NormalModule, NormalModuleCreateData,
   NormalModuleFactoryCreateModuleClass, ParserAndGenerator, PathData, Plugin, PublicPath,
   RenderManifestEntry, RuntimeGlobals, RuntimeModule, RuntimeModuleExt, SourceType,
   css_module_render_conditions_identifier, get_css_chunk_filename_template, is_source_equal,
   rspack_sources::{BoxSource, CachedSource, ReplaceSource, Source, SourceExt},
 };
-use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt};
+use rspack_error::{Diagnostic, Result, ToStringResultToRspackResultExt, error};
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_hook::plugin_hook;
 use rspack_util::fx_hash::FxDashMap;
@@ -45,6 +45,9 @@ struct CssModuleRenderSources {
   source_before_hooks: BoxSource,
   rendered_source: BoxSource,
 }
+
+// Cap conditional @import nesting depth to prevent unbounded module-graph growth.
+const MAX_CSS_IMPORT_CONDITION_DEPTH: usize = 64;
 
 static COMPILATION_HOOKS_MAP: LazyLock<FxDashMap<CompilationId, ArcCssModulesPluginHooks>> =
   LazyLock::new(Default::default);
@@ -320,23 +323,85 @@ fn create_module_class(
   let export_type =
     export_type.filter(|&ty| ty != CssExportType::Link || configured_export_type.is_some());
   let effective_export_type = export_type.or(configured_export_type);
-  let conditions =
-    import.and_then(|dep| css_module_render_conditions_identifier(dep.render_conditions()));
-  let modifiers: &[&str] = match (conditions.as_deref(), effective_export_type) {
-    (None, None) => &[],
-    (Some(key), None) => &["css-render-conditions", key],
-    (None, Some(ty)) => &["css-export-type", ty.as_str()],
-    (Some(key), Some(ty)) => &["css-render-conditions", key, "css-export-type", ty.as_str()],
+  let conditional_import = import.and_then(|import| {
+    let depth = import.render_conditions().count();
+    (depth > 0).then_some((import, depth))
+  });
+  let (id, inherited_render_conditions, conditional_import_ancestors) = if let Some((
+    import,
+    condition_depth,
+  )) = conditional_import
+  {
+    let incoming_ancestors = import.take_conditional_import_ancestors();
+    for extra_dep in &resolve_data.dependencies[1..] {
+      if let (Some(extra_import), _) = css_dependency_meta(extra_dep.as_ref()) {
+        extra_import.take_conditional_import_ancestors();
+      }
+    }
+
+    if condition_depth > MAX_CSS_IMPORT_CONDITION_DEPTH {
+      return Err(error!(
+        "Conditional CSS @import nesting depth exceeded the maximum of {MAX_CSS_IMPORT_CONDITION_DEPTH}"
+      ));
+    }
+
+    let ancestor_key = CssConditionalImportKey {
+      request: data.request.as_str().into(),
+      module_type: data.module_type,
+      layer: data.layer.as_deref().map(Box::from),
+      export_type: effective_export_type,
+    };
+    let conditional_import_ancestors = if let Some(ancestors) = &incoming_ancestors
+      && let Some(&ancestor_depth) = ancestors.get(&ancestor_key)
+    {
+      if condition_depth > ancestor_depth {
+        return Err(error!(
+          "Circular conditional CSS @import detected for '{}'",
+          data.raw_request
+        ));
+      }
+      Some(Arc::clone(ancestors))
+    } else {
+      let mut next_ancestors = incoming_ancestors.map_or_default(Arc::unwrap_or_clone);
+      next_ancestors.insert(ancestor_key, condition_depth);
+      Some(Arc::new(next_ancestors))
+    };
+
+    let conditions = css_module_render_conditions_identifier(import.render_conditions())
+      .expect("condition_depth > 0 implies non-empty render conditions");
+    let modifiers: &[&str] = match effective_export_type {
+      None => &["css-render-conditions", conditions.as_str()],
+      Some(ty) => &[
+        "css-render-conditions",
+        conditions.as_str(),
+        "css-export-type",
+        ty.as_str(),
+      ],
+    };
+    (
+      NormalModule::create_identifier(&data, modifiers),
+      import.render_conditions().cloned().collect(),
+      conditional_import_ancestors,
+    )
+  } else {
+    let modifiers: &[&str] = match effective_export_type {
+      None => &[],
+      Some(ty) => &["css-export-type", ty.as_str()],
+    };
+    (
+      NormalModule::create_identifier(&data, modifiers),
+      Vec::new(),
+      None,
+    )
   };
-  let id = NormalModule::create_identifier(&data, modifiers);
   let mut module = NormalModule::new(id, data);
 
   if import.is_some() || export_type.is_some() || dependency.is::<CssIcssImportDependency>() {
     module.build_result_mut().build_info_mut().css = Some(Box::new(CssBuildInfo {
-      inherited_render_conditions: import
-        .map_or_default(|dep| dep.render_conditions().cloned().collect()),
+      inherited_render_conditions,
       export_type,
       css_import_dependency: import.is_some(),
+      conditional_import_ancestors,
       ..Default::default()
     }));
   }

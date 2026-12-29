@@ -191,6 +191,15 @@ impl NormalModule {
     self.id
   }
 
+  pub(crate) fn name_for_condition_str(&self) -> &str {
+    // Align with https://github.com/webpack/webpack/blob/8241da7f1e75c5581ba535d127fa66aeb9eb2ac8/lib/NormalModule.js#L375
+    let resource = self
+      .match_resource()
+      .unwrap_or_else(|| &self.resource_data)
+      .resource();
+    rspack_util::identifier::split_at_query_mark(resource).0
+  }
+
   pub fn match_resource(&self) -> Option<&ResourceData> {
     self.match_resource.as_deref()
   }
@@ -704,16 +713,7 @@ impl Module for NormalModule {
   }
 
   fn name_for_condition(&self) -> Option<Box<str>> {
-    // Align with https://github.com/webpack/webpack/blob/8241da7f1e75c5581ba535d127fa66aeb9eb2ac8/lib/NormalModule.js#L375
-    let resource = self
-      .match_resource()
-      .unwrap_or_else(|| &self.resource_data)
-      .resource();
-    Some(
-      rspack_util::identifier::split_at_query_mark(resource)
-        .0
-        .into(),
-    )
+    Some(self.name_for_condition_str().into())
   }
 
   fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {

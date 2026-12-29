@@ -1849,7 +1849,6 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .chunk_group_infos
       .get(&item.chunk_group_info)
       .expect("should have cgi");
-    let min_available_modules = chunk_group_info.min_available_modules.clone();
 
     if chunk_group_info.resulting_available_modules.is_some() || item.block.as_async().is_some() {
       // Ordinary named imports reuse one group. Defensively cover name collisions
@@ -1901,7 +1900,11 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         }
       }
 
-      if active_state.is_true() && min_available_modules.contains(ordinal as usize) {
+      if active_state.is_true()
+        && chunk_group_info
+          .min_available_modules
+          .contains(ordinal as usize)
+      {
         // already in parent chunks, skip it for now
         chunk_group_info.skipped_items.insert(*module);
         continue;
@@ -3064,7 +3067,11 @@ fn extract_block_modules(
     let root_cached = map.contains_key(&block);
     let async_block = first.map(|block| block.identifier().into());
     let async_cached = async_block.is_some_and(|block| map.contains_key(&block));
-    let root_count = connections.iter().filter(|c| c.block == block).count();
+    let root_count = if first.is_none() {
+      connections.len()
+    } else {
+      connections.iter().filter(|c| c.block == block).count()
+    };
     let mut root_modules = Vec::with_capacity(if root_cached { 0 } else { root_count });
     let mut async_modules = Vec::with_capacity(if async_cached {
       0

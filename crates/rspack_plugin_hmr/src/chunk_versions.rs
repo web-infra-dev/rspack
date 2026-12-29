@@ -67,7 +67,7 @@ fn push_version_delete(buf: &mut String, map: &str, id: &ChunkId) {
   buf.push_str("];\n");
 }
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct HotModuleReplacementChunkVersionsRuntimeModule {
   reachable_chunks: OnceLock<Box<[(ChunkId, ChunkUkey)]>>,
@@ -193,10 +193,6 @@ impl HotModuleReplacementChunkVersionsRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for HotModuleReplacementChunkVersionsRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn dependent_hash(&self) -> bool {
     true
   }

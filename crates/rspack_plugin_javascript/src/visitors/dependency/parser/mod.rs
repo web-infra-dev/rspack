@@ -17,6 +17,7 @@ use std::{
 
 use bitflags::bitflags;
 pub use call_hooks_name::CallHooksName;
+use compact_str::CompactString;
 use rspack_cacheable::{
   cacheable,
   with::{AsCacheable, AsOption, AsPreset, AsVec},
@@ -39,6 +40,7 @@ use swc_next_ecma_ast::{
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
   SourceType, Span, SymbolId, ThisExpression,
 };
+use swc_next_ecma_semantic::scope::ScopeFlags;
 use walk_this::ThisFreeState;
 pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
@@ -250,7 +252,7 @@ pub struct CallExpressionInfo {
 
 #[derive(Debug)]
 pub struct ExpressionExpressionInfo {
-  pub name: String,
+  pub name: CompactString,
   pub root_info: ExportedVariableInfo,
   pub members: AtomMembers,
   pub members_optionals: OptionalMembers,
@@ -263,7 +265,7 @@ pub enum ExportedVariableInfo {
   VariableInfo(BindingState),
 }
 
-fn object_and_members_to_name(object: &str, members_reversed: &[impl AsRef<str>]) -> String {
+fn object_and_members_to_name(object: &str, members_reversed: &[impl AsRef<str>]) -> CompactString {
   let total_len = object.len()
     + members_reversed.len()
     + members_reversed
@@ -271,7 +273,7 @@ fn object_and_members_to_name(object: &str, members_reversed: &[impl AsRef<str>]
       .map(|m| m.as_ref().len())
       .sum::<usize>();
 
-  let mut name = String::with_capacity(total_len);
+  let mut name = CompactString::with_capacity(total_len);
   name.push_str(object);
   let iter = members_reversed.iter();
   for member in iter.rev() {
@@ -1727,7 +1729,7 @@ impl<'parser> JavascriptParser<'parser> {
         .semantic
         .scope(self.definitions_db.semantic_context.scope)
         .flags
-        .strict
+        .contains(ScopeFlags::STRICT)
     {
       return;
     }

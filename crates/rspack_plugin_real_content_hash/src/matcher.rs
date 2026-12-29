@@ -66,17 +66,7 @@ impl<'a> HashMatcher<'a> {
   }
 
   pub(super) fn scan_content(&self, text: &str, on_match: impl FnMut(Match)) {
-    let start = if self.skip_hex_free_prefix {
-      hex_prefix::skip(text.as_bytes())
-    } else {
-      0
-    };
-    // A byte span preserves the original offsets even at a non-UTF-8 boundary.
-    self.for_each_match(
-      Input::new(text.as_bytes()).span(start..text.len()),
-      usize::MAX,
-      on_match,
-    );
+    self.for_each_match(Input::new(text.as_bytes()), usize::MAX, on_match);
   }
 
   pub(super) fn replace_all_with(
@@ -107,6 +97,14 @@ impl MatchFinder for HashMatcher<'_> {
         .for_each(on_match);
     }
 
+    let input = if self.skip_hex_free_prefix {
+      let start = input.start();
+      let end = input.end();
+      let skip = hex_prefix::skip(&input.haystack()[start..end]);
+      input.span(start + skip..end)
+    } else {
+      input
+    };
     // Dispatch once per input so the inner search loop uses a concrete automaton.
     match self.engine.as_ref() {
       Engine::Dfa(m) => scan(m, input, limit, on_match),

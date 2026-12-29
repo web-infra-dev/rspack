@@ -28,7 +28,7 @@ use crate::{
   ModuleIdentifier, ModuleRef,
 };
 
-pub type ImportVarMap = HashMap<(Option<ModuleIdentifier>, bool), String /* import_var */>;
+pub type ImportVarMap = HashMap<(Option<ModuleIdentifier>, bool), Arc<str> /* import_var */>;
 
 pub type BuildDependency = (
   DependencyId,
@@ -678,8 +678,10 @@ impl ModuleGraph {
     self.add_dependency_ref(dependency.shareable());
   }
 
-  pub(crate) fn add_dependency_ref(&mut self, dependency: DependencyRef) {
-    self.inner.dependencies.insert(*dependency.id(), dependency);
+  pub(crate) fn add_dependency_ref(&mut self, dependency: DependencyRef) -> DependencyId {
+    let id = *dependency.id();
+    self.inner.dependencies.insert(id, dependency);
+    id
   }
 
   #[inline]

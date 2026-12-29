@@ -202,9 +202,9 @@ fn build_diff_ops(
     .filter(|path| !desired.contains_key(*path))
     .cloned()
     .collect();
-  rec_watches.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-  unwatches.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-  non_rec_watches.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+  for paths in [&mut rec_watches, &mut unwatches, &mut non_rec_watches] {
+    paths.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+  }
 
   let mut ops = Vec::with_capacity(rec_watches.len() + unwatches.len() + non_rec_watches.len());
   for path in rec_watches {

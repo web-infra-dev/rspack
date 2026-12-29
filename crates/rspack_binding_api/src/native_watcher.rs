@@ -1,5 +1,6 @@
 use std::{
   boxed::Box,
+  rc::{Rc, Weak},
   sync::{Arc, Mutex},
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -11,9 +12,12 @@ use rspack_paths::InternedPath;
 use rspack_regex::RspackRegex;
 use rspack_watcher::{
   FsEventKind, FsWatcher, FsWatcherIgnored, FsWatcherIgnoredItem, FsWatcherOptions, IgnoredFn,
-  TimeInfoEntries, TimeInfoEntry,
+  TimeInfoEntries,
 };
 use rustc_hash::FxHashSet;
+
+mod time_info;
+use time_info::{PathCache, cache_time_info_table};
 
 type JsWatcherIgnoredItem = Either<String, RspackRegex>;
 type JsWatcherIgnored = Either5<
@@ -86,29 +90,30 @@ pub struct NativeWatchResult {
 /// `Entry` carries all three times, a directory's `OnlySafeTimeEntry` only
 /// `safe_time`, and an `ExistenceOnlyTimeEntry` sets `existence_only`.
 #[napi(object)]
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct NativeTimeInfoEntry {
   pub path: String,
   pub existence_only: bool,
-  #[serde(skip_serializing_if = "Option::is_none")]
   pub safe_time: Option<f64>,
-  #[serde(skip_serializing_if = "Option::is_none")]
   pub timestamp: Option<f64>,
-  #[serde(skip_serializing_if = "Option::is_none")]
   pub accuracy: Option<f64>,
 }
 
 #[napi(object)]
-#[derive(serde::Serialize)]
 pub struct NativeTimeInfoTable {
   pub entries: Vec<NativeTimeInfoEntry>,
   pub missing: Vec<String>,
 }
 
+#[derive(Default)]
+struct TimeInfoCache {
+  files: PathCache,
+  directories: PathCache,
+}
+
 /// Owns the timestamp snapshot so either table can be converted after the watcher closes.
 #[napi]
 pub struct NativeTimeInfoEntries {
+  cache: Weak<TimeInfoCache>,
   file_timestamps: TimeInfoEntries,
   directory_timestamps: TimeInfoEntries,
 }
@@ -121,11 +126,13 @@ impl NativeTimeInfoEntries {
     env: &'env Env,
     this: This<'env>,
   ) -> napi::Result<Object<'env>> {
+    let cache = self.cache.upgrade();
     cache_time_info_table(
       env,
       this,
       "fileTimestamps",
       std::mem::take(&mut self.file_timestamps),
+      cache.as_ref().map(|cache| &cache.files),
     )
   }
 
@@ -135,87 +142,15 @@ impl NativeTimeInfoEntries {
     env: &'env Env,
     this: This<'env>,
   ) -> napi::Result<Object<'env>> {
+    let cache = self.cache.upgrade();
     cache_time_info_table(
       env,
       this,
       "directoryTimestamps",
       std::mem::take(&mut self.directory_timestamps),
+      cache.as_ref().map(|cache| &cache.directories),
     )
   }
-}
-
-fn cache_time_info_table<'env>(
-  env: &'env Env,
-  mut this: This<'env>,
-  name: &str,
-  entries: TimeInfoEntries,
-) -> napi::Result<Object<'env>> {
-  let json = serde_json::to_string(&to_native_time_info_table(entries))
-    .map_err(|error| napi::Error::from_reason(error.to_string()))?;
-  let json_object: Object = env.get_global()?.get_named_property("JSON")?;
-  let parse: Function<String, Object<'env>> = json_object.get_named_property("parse")?;
-  let value = parse.call(json)?;
-  this.define_properties(&[Property::new()
-    .with_utf8_name(name)?
-    .with_value(&value)
-    .with_property_attributes(PropertyAttributes::Enumerable)])?;
-  Ok(value)
-}
-
-fn to_native_time_info_table(entries: TimeInfoEntries) -> NativeTimeInfoTable {
-  let missing_rows = {
-    let mut missing_paths = FxHashSet::default();
-    for (path, entry) in &entries {
-      if matches!(entry, TimeInfoEntry::Null) {
-        missing_paths.insert(path.as_str());
-      } else {
-        missing_paths.remove(path.as_str());
-      }
-    }
-    entries
-      .iter()
-      .map(|(path, entry)| {
-        matches!(entry, TimeInfoEntry::Null) && missing_paths.contains(path.as_str())
-      })
-      .collect::<Vec<_>>()
-  };
-  let mut table = NativeTimeInfoTable {
-    entries: Vec::new(),
-    missing: Vec::new(),
-  };
-  for ((path, entry), missing) in entries.into_iter().zip(missing_rows) {
-    if matches!(entry, TimeInfoEntry::Null) {
-      if missing {
-        table.missing.push(path);
-      }
-      continue;
-    }
-    let mut row = NativeTimeInfoEntry {
-      path,
-      existence_only: false,
-      safe_time: None,
-      timestamp: None,
-      accuracy: None,
-    };
-    match entry {
-      TimeInfoEntry::Entry {
-        safe_time,
-        timestamp,
-        accuracy,
-      } => {
-        row.safe_time = Some(safe_time as f64);
-        row.timestamp = Some(timestamp as f64);
-        row.accuracy = Some(accuracy as f64);
-      }
-      TimeInfoEntry::OnlySafeTimeEntry { safe_time } => {
-        row.safe_time = Some(safe_time as f64);
-      }
-      TimeInfoEntry::ExistenceOnlyTimeEntry => row.existence_only = true,
-      TimeInfoEntry::Null => unreachable!(),
-    }
-    table.entries.push(row);
-  }
-  table
 }
 
 /// A single, undelayed file system event delivered to the `callbackUndelayed`
@@ -228,11 +163,16 @@ pub struct NativeWatchUndelayedEvent {
   pub mtime: Option<Null>,
 }
 
+#[derive(Default)]
+struct ActiveWatcher {
+  time_info_cache: Rc<TimeInfoCache>,
+  delivery: Option<Arc<JsDeliveryStream>>,
+}
+
 #[napi]
 pub struct NativeWatcher {
   watcher: FsWatcher,
-  closed: bool,
-  delivery: Option<Arc<JsDeliveryStream>>,
+  active: Option<ActiveWatcher>,
 }
 
 fn timestamp_to_system_time(millis: u64) -> SystemTime {
@@ -254,8 +194,7 @@ impl NativeWatcher {
 
     Self {
       watcher,
-      closed: false,
-      delivery: None,
+      active: Some(ActiveWatcher::default()),
     }
   }
 
@@ -274,17 +213,17 @@ impl NativeWatcher {
     #[napi(ts_arg_type = "(event: NativeWatchUndelayedEvent) => void")]
     callback_undelayed: Function<'static>,
   ) -> napi::Result<()> {
-    if self.closed {
+    let Some(active) = &mut self.active else {
       return Err(napi::Error::from_reason(
         "The native watcher has been closed, cannot watch again.",
       ));
-    }
+    };
 
-    let delivery = match &self.delivery {
+    let delivery = match &active.delivery {
       Some(delivery) => Arc::clone(delivery),
       None => {
         let delivery = Arc::new(JsDeliveryStream::new(&env)?);
-        self.delivery = Some(Arc::clone(&delivery));
+        active.delivery = Some(Arc::clone(&delivery));
         delivery
       }
     };
@@ -334,10 +273,9 @@ impl NativeWatcher {
 
   #[napi(ts_return_type = "Promise<void>")]
   pub fn close<'env>(&mut self, env: &'env Env) -> napi::Result<PromiseRaw<'env, ()>> {
-    self.closed = true;
     // Handler references keep the stream alive until the ordered close aborts
     // both executor tasks. Already queued messages retain their own callbacks.
-    self.delivery.take();
+    self.active = None;
 
     // Call outside the async block: the synchronous enqueue keeps close
     // ordered behind preceding `watch` calls.
@@ -378,6 +316,10 @@ impl NativeWatcher {
   pub fn collect_time_info_entries(&self) -> NativeTimeInfoEntries {
     let (file_timestamps, directory_timestamps) = self.watcher.collect_time_info_entries();
     NativeTimeInfoEntries {
+      cache: self
+        .active
+        .as_ref()
+        .map_or_else(Weak::new, |active| Rc::downgrade(&active.time_info_cache)),
       file_timestamps,
       directory_timestamps,
     }

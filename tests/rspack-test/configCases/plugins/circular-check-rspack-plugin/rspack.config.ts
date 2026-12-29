@@ -119,6 +119,16 @@ export default defineConfig([
     [new CircularCheckRspackPlugin()],
     expectNoDiagnostics,
   ),
+  createCase(
+    'mixed-context',
+    ['./deps/h.js', './deps/mixed-context/a.js'],
+    [new CircularCheckRspackPlugin()],
+    (stats) => {
+      expect(getMessages(stats, 'errors')).toHaveLength(0);
+      expect(getMessages(stats, 'warnings')).toHaveLength(2);
+    },
+    { mode: 'production' },
+  ),
   (() => {
     let detectedPaths: string[] | undefined;
     return createCase(

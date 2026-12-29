@@ -1,9 +1,16 @@
-use std::{cell::OnceCell, fmt::Debug, marker::PhantomData, sync::Arc};
+use std::{
+  cell::{Cell, OnceCell},
+  fmt::Debug,
+  marker::PhantomData,
+  rc::Rc,
+  sync::Arc,
+};
 
+use futures::channel::oneshot as promise_channel;
 use napi::{
   Env, JsValue, Status, Unknown, ValueType,
   bindgen_prelude::{
-    FromNapiValue, Function, JsValuesTupleIntoVec, Promise, TypeName, ValidateNapiValue,
+    FromNapiValue, Function, JsValuesTupleIntoVec, Promise, PromiseRaw, TypeName, ValidateNapiValue,
   },
   sys::{self, napi_env, napi_value},
   threadsafe_function::{ThreadsafeFunction as RawThreadsafeFunction, ThreadsafeFunctionCallMode},
@@ -14,6 +21,8 @@ use rspack_error::{Error, Result};
 use crate::{JsCallback, NapiErrorToRspackErrorExt};
 
 type ErrorResolver = dyn FnOnce(Env);
+type PromiseReceiver<R> = promise_channel::Receiver<napi::Result<R>>;
+type PromiseHandler = dyn Fn(napi::Result<Unknown<'_>>) -> napi::Result<()>;
 type RawDynTsFn =
   RawThreadsafeFunction<DynJsArgs, Unknown<'static>, DynJsArgs, Status, false, true>;
 
@@ -151,17 +160,17 @@ impl ThreadsafeFunctionInner {
       .unwrap_or_else(|_| rspack_error::error!("{fallback}"))
   }
 
-  fn call_with_return<D: 'static + FromNapiValue>(
+  fn call_with_return<D: 'static>(
     &self,
     args: DynJsArgs,
+    convert: fn(Unknown<'_>) -> napi::Result<D>,
   ) -> Result<Receiver<Result<D>>> {
     let (tx, rx) = channel::<Result<D>>();
     let status = self.inner.call_with_return_value(
       args,
       ThreadsafeFunctionCallMode::NonBlocking,
       move |r: napi::Result<Unknown>, env| {
-        let r = convert_napi_return::<D>(r, &env);
-        let _ = tx.send(r);
+        let _ = tx.send(convert_return(r, &env, convert));
         Ok(())
       },
     );
@@ -171,25 +180,12 @@ impl ThreadsafeFunctionInner {
     Ok(rx)
   }
 
-  async fn await_tsfn_promise<R: 'static + FromNapiValue>(
-    &self,
-    rx: Receiver<Result<Promise<R>>>,
-  ) -> Result<R> {
-    match await_tsfn_receiver(rx).await {
-      Ok(r) => match r.await {
-        Ok(r) => Ok(r),
-        Err(err) => Err(self.resolve_error(err).await),
-      },
-      Err(err) => Err(err),
-    }
-  }
-
   async fn call_with_sync<T, R>(&self, value: T) -> Result<R>
   where
     T: 'static + JsValuesTupleIntoVec,
     R: 'static + FromNapiValue,
   {
-    let rx = self.call_with_return::<R>(DynJsArgs(Box::new(value)))?;
+    let rx = self.call_with_return(DynJsArgs(Box::new(value)), convert_callback_value::<R>)?;
     await_tsfn_receiver(rx).await
   }
 
@@ -198,23 +194,81 @@ impl ThreadsafeFunctionInner {
     T: 'static + JsValuesTupleIntoVec,
     R: 'static + FromNapiValue,
   {
-    let rx = self.call_with_return::<Promise<R>>(DynJsArgs(Box::new(value)))?;
-    self.await_tsfn_promise(rx).await
+    let rx = self.call_with_return(DynJsArgs(Box::new(value)), receive_promise::<R>)?;
+    self.await_promise(rx).await
+  }
+
+  // The arguments were already sent. Share both receiver waits and rejection
+  // handling across all argument types with the same return type.
+  #[inline(never)]
+  async fn await_promise<R>(&self, rx: Receiver<Result<PromiseReceiver<R>>>) -> Result<R> {
+    let promise = await_tsfn_receiver(rx).await?;
+    // Rejection and cancellation both resolve on the JS thread. Keep one
+    // await point for the resolver in each typed promise future.
+    let error = match promise.await {
+      Ok(Ok(value)) => return Ok(value),
+      Ok(Err(error)) => error,
+      Err(error) => napi::Error::new(Status::GenericFailure, error.to_string()),
+    };
+    Err(self.resolve_error(error).await)
   }
 }
 
-fn convert_napi_return<D: 'static + FromNapiValue>(
-  r: napi::Result<Unknown<'static>>,
+fn convert_callback_value<R: FromNapiValue>(value: Unknown<'_>) -> napi::Result<R> {
+  let raw = value.value();
+  // SAFETY: Both callback paths give us a live value in its originating JS env.
+  unsafe { R::from_napi_value(raw.env, raw.value) }
+}
+
+// Keep conversion separate from the type-specific channel send and drop
+// paths so callbacks returning values of the same layout can share it.
+#[inline(never)]
+fn convert_return<D>(
+  result: napi::Result<Unknown<'_>>,
   env: &Env,
+  convert: fn(Unknown<'_>) -> napi::Result<D>,
 ) -> Result<D> {
-  match r {
+  match result {
     Err(err) => Err(err.to_rspack_error(env)),
-    Ok(o) => {
-      let raw_env = env.raw();
-      let return_value = o.raw();
-      unsafe { D::from_napi_value(raw_env, return_value) }.map_err(|e| pretty_type_error(o, e))
-    }
+    Ok(value) => convert(value).map_err(|err| pretty_type_error(value, err)),
   }
+}
+
+// Keep conversion on the JS thread. Only the typed value or the rejection
+// crosses the channel. Both handlers share a single sender, even for thenables.
+fn receive_promise<R: 'static + FromNapiValue>(
+  value: Unknown<'_>,
+) -> napi::Result<PromiseReceiver<R>> {
+  let promise = PromiseRaw::from_unknown(value)?;
+  let (tx, rx) = promise_channel::channel();
+  let sender = Cell::new(Some(tx));
+  attach_promise_handlers(
+    promise,
+    Rc::new(move |result| {
+      // Conversion failures must reject the chained promise so catch sees them.
+      let result = match result {
+        Ok(value) => Ok(convert_callback_value::<R>(value)?),
+        Err(error) => Err(error),
+      };
+      if let Some(tx) = sender.take() {
+        let _ = tx.send(result);
+      }
+      Ok(())
+    }),
+  )?;
+  Ok(rx)
+}
+
+// Share the code for registering both N-API callbacks across all return types.
+fn attach_promise_handlers(
+  promise: PromiseRaw<'_, Unknown<'_>>,
+  settle: Rc<PromiseHandler>,
+) -> napi::Result<()> {
+  let resolve = Rc::clone(&settle);
+  promise
+    .then(move |ctx| resolve(Ok(ctx.value)))?
+    .catch(move |ctx| settle(Err(napi::Error::from_unknown_without_coercion(ctx.value))))?;
+  Ok(())
 }
 
 async fn await_tsfn_receiver<D>(rx: Receiver<Result<D>>) -> Result<D> {

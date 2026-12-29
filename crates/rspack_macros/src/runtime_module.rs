@@ -1,23 +1,34 @@
 use quote::quote;
 use syn::{ItemStruct, parse::Parser, parse_macro_input};
 
+syn::custom_keyword!(no_variables);
+
 pub fn impl_runtime_module(
   args: proc_macro::TokenStream,
   tokens: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
-  parse_macro_input!(args as syn::parse::Nothing);
+  let skip_variables = parse_macro_input!(args as Option<no_variables>).is_some();
   let mut input = parse_macro_input!(tokens as ItemStruct);
   let name = &input.ident;
   let generics = &input.generics;
   let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
   let origin_fields = input.fields.clone();
-  let runtime_module_variable_provider = generics.params.is_empty().then(|| {
-    quote! {
-      ::rspack_core::inventory::submit! {
-        ::rspack_core::RuntimeModuleVariableProvider {
-          variables: <#name as ::rspack_core::RuntimeModule>::runtime_module_variables,
+  let runtime_module_variable_provider =
+    (generics.params.is_empty() && !skip_variables).then(|| {
+      quote! {
+        ::rspack_core::inventory::submit! {
+          ::rspack_core::RuntimeModuleVariableProvider {
+            variables: <#name as ::rspack_core::RuntimeModule>::runtime_module_variables,
+          }
         }
       }
+    });
+  let check_variables = skip_variables.then(|| {
+    quote! {
+      debug_assert!(
+        <Self as ::rspack_core::RuntimeModule>::runtime_module_variables().is_empty(),
+        "remove no_variables to register runtime module variables"
+      );
     }
   });
 
@@ -37,6 +48,7 @@ pub fn impl_runtime_module(
   let with_default = quote! {
     #[allow(clippy::too_many_arguments)]
     fn with_default(runtime_template: &::rspack_core::RuntimeTemplate, #(#field_names: #field_tys,)*) -> Self {
+      #check_variables
       Self {
         common: ::rspack_core::RuntimeModuleCommon::with_default(runtime_template, stringify!(#name)),
         #(#field_names,)*
@@ -47,6 +59,7 @@ pub fn impl_runtime_module(
   let with_name = quote! {
     #[allow(clippy::too_many_arguments)]
     fn with_name(runtime_template: &::rspack_core::RuntimeTemplate, name: &str, #(#field_names: #field_tys,)*) -> Self {
+      #check_variables
       Self {
         common: ::rspack_core::RuntimeModuleCommon::with_name(runtime_template, name),
         #(#field_names,)*
@@ -78,6 +91,9 @@ pub fn impl_runtime_module(
     }
 
     impl #impl_generics ::rspack_core::CustomSourceRuntimeModule for #name #ty_generics #where_clause {
+      fn runtime_module_common(&self) -> Option<&::rspack_core::RuntimeModuleCommon> {
+        Some(&self.common)
+      }
       fn set_custom_source(&mut self, source: String) -> () {
         self.common.set_custom_source(source);
       }
@@ -144,27 +160,37 @@ pub fn impl_runtime_module(
         unreachable!()
       }
 
-      async fn code_generation(
-        &self,
-        code_generation_context: &mut ::rspack_core::ModuleCodeGenerationContext,
-      ) -> rspack_error::Result<::rspack_core::CodeGenerationResultBuilder> {
-        ::rspack_core::runtime_module_code_generation(self, &self.common, code_generation_context).await
+      // Match async_trait's signature and forward the already boxed futures.
+      fn code_generation<'m: 'f, 'ctx: 'f, 'f>(
+        &'m self,
+        code_generation_context: &'ctx mut ::rspack_core::ModuleCodeGenerationContext,
+      ) -> ::rspack_core::RuntimeModuleFuture<'f, ::rspack_core::CodeGenerationResultBuilder>
+      where
+        Self: 'f,
+      {
+        ::rspack_core::runtime_module_code_generation_boxed(self, &self.common, code_generation_context)
       }
 
-      async fn get_runtime_hash(
-        &self,
-        compilation: &::rspack_core::Compilation,
-        _runtime: Option<&::rspack_core::RuntimeSpec>,
-      ) -> rspack_error::Result<::rspack_hash::RspackHashDigest> {
-        ::rspack_core::runtime_module_get_runtime_hash(self, &self.common, compilation).await
+      fn get_runtime_hash<'m: 'f, 'c: 'f, 'r: 'f, 'f>(
+        &'m self,
+        compilation: &'c ::rspack_core::Compilation,
+        _runtime: Option<&'r ::rspack_core::RuntimeSpec>,
+      ) -> ::rspack_core::RuntimeModuleFuture<'f, ::rspack_hash::RspackHashDigest>
+      where
+        Self: 'f,
+      {
+        ::rspack_core::runtime_module_get_runtime_hash_boxed(self, &self.common, compilation)
       }
 
-      async fn build(
+      fn build<'c: 'f, 'f>(
         self: Box<Self>,
-        _build_context: ::std::sync::Arc<::rspack_core::BuildContext>,
-        _compilation: Option<&::rspack_core::Compilation>,
-      ) -> ::rspack_error::Result<::rspack_core::BoxModule> {
-        Ok(::rspack_core::BoxModule::new(self))
+        build_context: ::std::sync::Arc<::rspack_core::BuildContext>,
+        _compilation: Option<&'c ::rspack_core::Compilation>,
+      ) -> ::rspack_core::RuntimeModuleFuture<'f, ::rspack_core::BoxModule>
+      where
+        Self: 'f,
+      {
+        ::rspack_core::runtime_module_build(::rspack_core::BoxModule::new(self), build_context)
       }
     }
 

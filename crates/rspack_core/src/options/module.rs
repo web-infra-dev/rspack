@@ -1323,6 +1323,15 @@ impl RuleSetCondition {
     }
   }
 
+  #[inline]
+  pub(crate) fn try_match_str_sync(&self, data: &str) -> Option<Result<bool>> {
+    match self {
+      Self::String(s) => Some(Ok(data.starts_with(s))),
+      Self::Regexp(r) => Some(Ok(r.test(data))),
+      _ => self.try_match_sync(data.into()),
+    }
+  }
+
   pub fn try_match_sync(&self, data: DataRef<'_>) -> Option<Result<bool>> {
     match self {
       Self::String(s) => Some(Ok(
@@ -1661,7 +1670,7 @@ pub struct FuncUseCtx {
   pub real_resource: Option<String>,
   pub resource_query: Option<String>,
   pub resource_fragment: Option<String>,
-  pub issuer: Option<Box<str>>,
+  pub issuer: Option<Arc<str>>,
   pub issuer_layer: Option<String>,
 }
 

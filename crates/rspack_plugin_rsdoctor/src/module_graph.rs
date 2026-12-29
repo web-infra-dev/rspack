@@ -385,7 +385,7 @@ fn get_esm_export_imported_specifier_target_exports(
     match mode {
       ExportMode::Missing
       | ExportMode::LazyMake
-      | ExportMode::Unused(_)
+      | ExportMode::Unused
       | ExportMode::EmptyStar(_)
       | ExportMode::ReexportUndefined(_) => {
         return vec![];

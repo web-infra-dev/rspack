@@ -17,9 +17,13 @@ use rspack_util::{
 use tokio::sync::OnceCell;
 
 use crate::{
-  ChunkUkey, CodeGenerationResultBuilder, Compilation, Module, ModuleCodeGenerationContext,
-  RuntimeCodeTemplate, RuntimeGlobals, RuntimeTemplate, SourceType, runtime_mode::RuntimeMode,
+  BoxModule, BuildContext, ChunkUkey, CodeGenerationResultBuilder, Compilation, Module,
+  ModuleCodeGenerationContext, RuntimeCodeTemplate, RuntimeGlobals, RuntimeTemplate, SourceType,
+  runtime_mode::RuntimeMode,
 };
+
+#[doc(hidden)]
+pub type RuntimeModuleFuture<'a, T> = BoxFuture<'a, Result<T>>;
 
 pub struct RuntimeModuleGenerateContext<'a> {
   pub compilation: &'a Compilation,
@@ -200,6 +204,31 @@ pub fn runtime_module_get_generated_code<'a>(
   })
 }
 
+// Keep the allocation and future vtable in one place across all generated
+// RuntimeModule implementations, even with LTO.
+#[doc(hidden)]
+#[inline(never)]
+pub fn runtime_module_build(
+  module: BoxModule,
+  build_context: Arc<BuildContext>,
+) -> RuntimeModuleFuture<'static, BoxModule> {
+  // Keep the context alive until the future is polled or dropped.
+  async fn build(module: BoxModule, _build_context: Arc<BuildContext>) -> Result<BoxModule> {
+    Ok(module)
+  }
+  Box::pin(build(module, build_context))
+}
+
+#[doc(hidden)]
+#[inline(never)]
+pub fn runtime_module_code_generation_boxed<'a>(
+  module: &'a dyn RuntimeModule,
+  common: &'a RuntimeModuleCommon,
+  ctx: &'a mut ModuleCodeGenerationContext<'_>,
+) -> RuntimeModuleFuture<'a, CodeGenerationResultBuilder> {
+  Box::pin(runtime_module_code_generation(module, common, ctx))
+}
+
 pub async fn runtime_module_code_generation(
   module: &dyn RuntimeModule,
   common: &RuntimeModuleCommon,
@@ -209,6 +238,16 @@ pub async fn runtime_module_code_generation(
   let source = runtime_module_get_generated_code(module, common, ctx.compilation).await?;
   result.add(SourceType::Runtime, source);
   Ok(result)
+}
+
+#[doc(hidden)]
+#[inline(never)]
+pub fn runtime_module_get_runtime_hash_boxed<'a>(
+  module: &'a dyn RuntimeModule,
+  common: &'a RuntimeModuleCommon,
+  compilation: &'a Compilation,
+) -> RuntimeModuleFuture<'a, RspackHashDigest> {
+  Box::pin(runtime_module_get_runtime_hash(module, common, compilation))
 }
 
 pub async fn runtime_module_get_runtime_hash(
@@ -238,6 +277,12 @@ pub async fn runtime_module_get_runtime_hash(
   Ok(hasher.digest(&compilation.options.output.hash_digest))
 }
 
+#[doc(hidden)]
+#[inline(never)]
+pub fn runtime_module_single_template(id: &Identifier, source: &str) -> Vec<(String, String)> {
+  vec![(id.to_string(), source.to_owned())]
+}
+
 /// Registers the runtime module's templates and, for a template set, extracts its variables.
 #[doc(hidden)]
 #[macro_export]
@@ -246,7 +291,9 @@ macro_rules! runtime_module_template {
     $crate::runtime_module_template!(source = include_str!($path));
   };
   (source = $source:expr) => {
-    $crate::runtime_module_template!(self, source = ($source).to_string());
+    fn template(&self) -> Vec<(String, String)> {
+      $crate::runtime_module_single_template(self.id(), ($source).as_ref())
+    }
   };
   ($this:ident, source = $source:expr) => {
     fn template(&$this) -> Vec<(String, String)> {
@@ -300,10 +347,14 @@ pub trait RuntimeModule:
   ///
   /// Runtime modules backed by EJS templates should derive these names from top-level `var()` and
   /// `fn()` declarations. `#[impl_runtime_module]` registers the provider so the names can be
-  /// reserved before runtime module instances are created.
+  /// reserved before runtime module instances are created. Use `#[impl_runtime_module(no_variables)]`
+  /// for modules that never declare any names to skip registering an empty provider.
   fn runtime_module_variables() -> &'static [&'static str]
   where
-    Self: Sized;
+    Self: Sized,
+  {
+    &[]
+  }
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,
@@ -321,24 +372,52 @@ pub trait RuntimeModule:
   /// `None` uses the ordinary full source; `Some("")` explicitly emits no update code.
   /// This source uses the same scope and runtime requirements as `generate`, but
   /// must never replace the full source in codegen caches or runtime hashes.
-  async fn generate_update(
-    &self,
-    _context: &RuntimeModuleGenerateContext<'_>,
-    _previous: &dyn RuntimeModuleUpdateData,
-  ) -> rspack_error::Result<Option<String>> {
-    Ok(None)
+  fn generate_update<'m: 'f, 'ctx: 'f, 'data: 'f, 'prev: 'f, 'f>(
+    &'m self,
+    _context: &'ctx RuntimeModuleGenerateContext<'data>,
+    _previous: &'prev dyn RuntimeModuleUpdateData,
+  ) -> BoxFuture<'f, Result<Option<String>>>
+  where
+    Self: 'f,
+  {
+    // Share one future without storing an Option<String> in every allocation.
+    async fn no_update() -> Result<Option<String>> {
+      Ok(None)
+    }
+    Box::pin(no_update())
   }
 
-  async fn generate_with_custom(
-    &self,
-    context: &RuntimeModuleGenerateContext<'_>,
-  ) -> rspack_error::Result<String> {
-    if let Some(custom_source) = self.get_custom_source() {
-      Ok(custom_source)
-    } else {
-      self.generate(context).await
+  // Match async_trait's lifetime bounds so existing overrides remain compatible.
+  fn generate_with_custom<'m: 'f, 'ctx: 'f, 'data: 'f, 'f>(
+    &'m self,
+    context: &'ctx RuntimeModuleGenerateContext<'data>,
+  ) -> BoxFuture<'f, Result<String>>
+  where
+    Self: 'f,
+  {
+    fn copy_source(source: &str) -> BoxFuture<'_, Result<String>> {
+      Box::pin(async move { Ok(source.to_owned()) })
     }
+
+    if let Some(common) = self.runtime_module_common() {
+      // The shared borrow keeps the override stable. Forward the already boxed
+      // generator, or defer copying the override until the first poll.
+      return match &common.custom_source {
+        Some(source) => copy_source(source),
+        None => self.generate(context),
+      };
+    }
+
+    // Handwritten implementations may compute the override in their getter.
+    Box::pin(async move {
+      if let Some(source) = self.get_custom_source() {
+        Ok(source)
+      } else {
+        self.generate(context).await
+      }
+    })
   }
+
   fn runtime_requirements(&self, _compilation: &Compilation) -> RuntimeModuleRuntimeRequirements {
     Default::default()
   }
@@ -365,6 +444,11 @@ pub trait NamedRuntimeModule {
 }
 
 pub trait CustomSourceRuntimeModule {
+  #[doc(hidden)]
+  fn runtime_module_common(&self) -> Option<&RuntimeModuleCommon> {
+    None
+  }
+
   fn set_custom_source(&mut self, source: String);
   fn get_custom_source(&self) -> Option<String>;
   fn get_constructor_name(&self) -> String;

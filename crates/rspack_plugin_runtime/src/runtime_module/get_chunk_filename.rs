@@ -99,7 +99,7 @@ fn render_filename<'a>(
   runtime_template.concatenation(&concatenation)
 }
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 pub struct GetChunkFilenameRuntimeModule {
   content_type: &'static str,
   source_type: SourceType,
@@ -224,10 +224,6 @@ impl GetChunkFilenameRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for GetChunkFilenameRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     compilation: &Compilation,

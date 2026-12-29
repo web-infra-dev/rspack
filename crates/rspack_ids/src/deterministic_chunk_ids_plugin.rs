@@ -7,8 +7,7 @@ use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::id_helpers::{
-  NaturalChunkCompareCache, assign_deterministic_ids, compare_chunks_natural, get_full_chunk_name,
-  get_used_chunk_ids,
+  assign_deterministic_ids, get_full_chunk_name, get_used_chunk_ids, natural_chunk_comparator,
 };
 
 #[plugin]
@@ -84,8 +83,6 @@ async fn chunk_ids(
     })
     .collect::<Result<FxHashMap<_, _>>>()?;
 
-  let mut chunk_compare_cache = NaturalChunkCompareCache::default();
-
   assign_deterministic_ids(
     chunks,
     |chunk| {
@@ -94,16 +91,7 @@ async fn chunk_ids(
         .expect("should have generated full chunk name")
         .as_str()
     },
-    |a, b| {
-      compare_chunks_natural(
-        chunk_graph,
-        &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
-        &compilation.module_ids_artifact,
-        a,
-        b,
-        &mut chunk_compare_cache,
-      )
-    },
+    natural_chunk_comparator(compilation),
     |chunk, id| {
       let size = used_ids.len();
       used_ids.insert(id.to_string());

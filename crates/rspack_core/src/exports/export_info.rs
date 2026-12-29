@@ -163,8 +163,8 @@ impl ExportInfoData {
   }
 
   pub fn target(&self) -> &HashMap<Option<DependencyId>, ExportInfoTargetValue> {
-    static EMPTY: std::sync::LazyLock<HashMap<Option<DependencyId>, ExportInfoTargetValue>> =
-      std::sync::LazyLock::new(HashMap::default);
+    static EMPTY: HashMap<Option<DependencyId>, ExportInfoTargetValue> =
+      HashMap::with_hasher(rustc_hash::FxBuildHasher);
     self.target.as_deref().unwrap_or(&EMPTY)
   }
 
@@ -269,7 +269,7 @@ impl ExportInfoData {
     self.used_in_runtime.as_deref()
   }
 
-  pub fn used_in_runtime_mut(&mut self) -> &mut ustr::UstrMap<UsageState> {
+  pub(super) fn used_in_runtime_mut(&mut self) -> &mut ustr::UstrMap<UsageState> {
     self
       .used_in_runtime
       .get_or_insert_with(|| Box::new(ustr::UstrMap::default()))
@@ -335,7 +335,7 @@ impl ExportInfoData {
     self.global_used = value;
   }
 
-  pub fn set_used_in_runtime(&mut self, value: Option<ustr::UstrMap<UsageState>>) {
+  pub(super) fn set_used_in_runtime(&mut self, value: Option<ustr::UstrMap<UsageState>>) {
     self.used_in_runtime = value.map(Box::new);
   }
 
