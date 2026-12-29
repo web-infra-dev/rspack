@@ -60,8 +60,8 @@ it("should short-circuit optional members of a required ES module", () => {
 it("should keep statements separated without semicolons", () => {
 	let value = 1
 	require("./esm.mjs").undef?.value
-	require("./pkg.json").config?.port
-	expect(value).toBe(1);
+	require("./cjs.cjs").nested?.getObject(++value)
+	expect(value).toBe(2);
 });
 
 it("should only reference the accessed export", () => {
