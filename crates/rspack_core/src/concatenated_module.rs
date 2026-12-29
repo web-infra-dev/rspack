@@ -1250,7 +1250,7 @@ impl Module for ConcatenatedModule {
             self.get_final_name(
               &binding_resolver,
               referenced_info_id,
-              match_info.ids.clone(),
+              Cow::Borrowed(&match_info.ids),
               match_info.deferred_import,
               match_info.call,
               !match_info.direct_import || match_info.this_free,
@@ -1343,7 +1343,7 @@ impl Module for ConcatenatedModule {
         let final_name = self.get_final_name(
           &binding_resolver,
           &root_module_id,
-          [name].to_vec(),
+          Cow::Borrowed(&[name]),
           false,
           false,
           false,
@@ -1484,7 +1484,7 @@ impl Module for ConcatenatedModule {
           let final_name = self.get_final_name(
             &binding_resolver,
             &module_info_id,
-            vec![export_info.name().cloned().unwrap_or_else(|| "".into())],
+            Cow::Borrowed(&[export_info.name().cloned().unwrap_or_else(|| "".into())]),
             false,
             false,
             false,
@@ -2476,7 +2476,7 @@ impl ConcatenatedModule {
     &self,
     binding_resolver: &ConcatenationBindingResolver,
     info: &ModuleIdentifier,
-    export_name: Vec<Atom>,
+    export_name: Cow<'_, [Atom]>,
     dep_deferred: bool,
     as_call: bool,
     call_context: bool,
@@ -2571,7 +2571,7 @@ impl ConcatenatedModule {
     &self,
     binding_resolver: &ConcatenationBindingResolver,
     info_id: &ModuleIdentifier,
-    export_name: Vec<Atom>,
+    export_name: Cow<'_, [Atom]>,
     as_call: bool,
     dep_deferred: bool,
     strict_esm_module: bool,
@@ -2622,7 +2622,7 @@ impl ConcatenatedModule {
           binding: Binding::Raw(RawBinding {
             info_id,
             raw_name: raw_name.cloned().expect("should have raw name"),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
           }),
           interop: Some(usage),
           needed_namespace_object,
@@ -2637,7 +2637,7 @@ impl ConcatenatedModule {
             .expect("should have deferred_name");
           return FinalBindingResult::from_binding(Binding::Raw(RawBinding {
             raw_name: format!("{deferred_name}.a").into(),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id,
           }));
         }
@@ -2645,7 +2645,7 @@ impl ConcatenatedModule {
           let name = info.as_external().name.as_ref().expect("should have name");
           return FinalBindingResult::from_binding(Binding::Raw(RawBinding {
             raw_name: name.clone(),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id,
           }));
         }
@@ -2666,7 +2666,7 @@ impl ConcatenatedModule {
         FinalBindingResult {
           binding: Binding::Raw(RawBinding {
             raw_name: default_export.into(),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id,
           }),
           interop: Some(InteropUsage::DefaultAccess),
@@ -2683,7 +2683,7 @@ impl ConcatenatedModule {
       ConcatenationBindingTarget::UnsupportedDefaultImport => {
         FinalBindingResult::from_binding(Binding::Raw(RawBinding {
           raw_name: "/* non-default import from default-exporting module */undefined".into(),
-          ids: export_name.into(),
+          ids: export_name.into_owned().into(),
           info_id,
         }))
       }
@@ -2694,7 +2694,7 @@ impl ConcatenatedModule {
               .namespace_object_name
               .clone()
               .expect("should have namespace_object_name"),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id: info.module,
           }),
           needed_namespace_object: Some(info.module),
@@ -2708,7 +2708,7 @@ impl ConcatenatedModule {
                   .deferred_namespace_object_name
                   .clone()
                   .expect("should have deferred_namespace_object_name"),
-                ids: export_name.into(),
+                ids: export_name.into_owned().into(),
                 info_id: info.module,
               }),
               interop: Some(InteropUsage::DeferredNamespace),
@@ -2717,7 +2717,7 @@ impl ConcatenatedModule {
           }
           FinalBindingResult::from_binding(Binding::Raw(RawBinding {
             raw_name: info.name.clone().expect("should have raw name"),
-            ids: export_name.into(),
+            ids: export_name.into_owned().into(),
             info_id: info.module,
           }))
         }
@@ -2741,7 +2741,7 @@ impl ConcatenatedModule {
               .inlined_value()
               .render(&to_normal_comment(&concat_string!(
                 "inlined export ",
-                property_access(&export_name, 0)
+                property_access(export_name.as_ref(), 0)
               )))
               .into(),
             ids: inlined.suffix_ids().into(),
@@ -2770,7 +2770,7 @@ impl ConcatenatedModule {
             .inlined_value()
             .render(&to_normal_comment(&format!(
               "inlined export {}",
-              property_access(&export_name, 0)
+              property_access(export_name.as_ref(), 0)
             )))
             .into(),
           ids: inlined.suffix_ids().into(),
@@ -2794,7 +2794,7 @@ impl ConcatenatedModule {
               .inlined_value()
               .render(&to_normal_comment(&format!(
                 "inlined export {}",
-                property_access(&export_name, 0)
+                property_access(export_name.as_ref(), 0)
               )))
               .into(),
             ids: inlined.suffix_ids().into(),
@@ -2824,7 +2824,7 @@ impl ConcatenatedModule {
         let binding = match used_name {
           Some(UsedName::Normal(used_name)) => {
             let comment = if used_name.as_slice() != export_name {
-              export_name.as_slice()
+              export_name.as_ref()
             } else {
               &[]
             };
@@ -2860,7 +2860,7 @@ impl ConcatenatedModule {
                 .inlined_value()
                 .render(&to_normal_comment(&concat_string!(
                   "inlined export ",
-                  property_access(&export_name, 0)
+                  property_access(export_name.as_ref(), 0)
                 )))
                 .into(),
               ids: inlined.suffix_ids().into(),

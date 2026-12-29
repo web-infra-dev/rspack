@@ -31,7 +31,8 @@ use crate::{
   Atom, connection_active_inline_value_for_esm_import_specifier, connection_active_used_by_exports,
   define_plugin::VALUE_DEP_PREFIX,
   dependency::{
-    DependencyBranchGuard, compose_dependency_condition, is_dependency_export_presence_guarded,
+    DependencyBranchGuard, compose_dependency_condition, default_import_in_operator,
+    is_dependency_export_presence_guarded,
   },
   is_export_inlined,
   visitors::{AtomMembers, DestructuringAssignmentProperties},
@@ -76,6 +77,8 @@ struct ImportSpecifierExtras {
   branch_guard: Option<DependencyBranchGuard>,
   attributes: Option<ImportAttributes>,
   referenced_properties: Option<DestructuringAssignmentProperties>,
+  // The namespace access still runs when the local default binding is unused.
+  destructured_default_usage: Option<Arc<UsedByExports>>,
 }
 
 #[cacheable]
@@ -346,6 +349,13 @@ impl ESMImportSpecifierDependency {
     self.extras.get_or_insert_default().computed_export = Some(name);
   }
 
+  pub(crate) fn set_destructured_default_usage(&mut self, usage: Arc<UsedByExports>) {
+    self
+      .extras
+      .get_or_insert_default()
+      .destructured_default_usage = Some(usage);
+  }
+
   fn branch_guard(&self) -> Option<&DependencyBranchGuard> {
     self.extras.as_ref()?.branch_guard.as_ref()
   }
@@ -450,7 +460,7 @@ impl Dependency for ESMImportSpecifierDependency {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    runtime: Option<&RuntimeSpec>,
   ) -> Vec<ReferencedExport> {
     let mut ids = self.get_ids(module_graph);
     // namespace import
@@ -474,16 +484,33 @@ impl Dependency for ESMImportSpecifierDependency {
             .with_ns_access(true),
         ];
       }
-      return self.get_referenced_exports_in_awaitable_destructuring(
-        module_graph,
-        exports_info_artifact,
-        None,
-      );
-    }
-
-    // Only default imports and calls with a receiver depend on the target's exports type.
-    let is_default = ids[0] == "default";
-    if !is_default && (!self.call || self.direct_import) {
+      let Some(usage) = self
+        .extras
+        .as_ref()
+        .and_then(|e| e.destructured_default_usage.as_deref())
+      else {
+        return self.get_referenced_exports_in_awaitable_destructuring(
+          module_graph,
+          exports_info_artifact,
+          None,
+        );
+      };
+      if let Some(connection) = module_graph.connection_by_dependency_id(&self.id)
+        && !connection_active_used_by_exports(
+          connection,
+          runtime,
+          module_graph,
+          exports_info_artifact,
+          Some(usage),
+        )
+      {
+        return self.get_referenced_exports_in_awaitable_destructuring(
+          module_graph,
+          exports_info_artifact,
+          None,
+        );
+      }
+    } else if ids[0] != "default" && (!self.call || self.direct_import) {
       return self.get_referenced_exports_in_awaitable_destructuring(
         module_graph,
         exports_info_artifact,
@@ -508,7 +535,21 @@ impl Dependency for ESMImportSpecifierDependency {
       strict,
     );
 
-    if is_default {
+    if ids.is_empty() {
+      // Like ns.default, a destructured synthetic default exposes the whole exports object.
+      return match exports_type {
+        ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
+          create_exports_object_referenced()
+        }
+        _ => self.get_referenced_exports_in_awaitable_destructuring(
+          module_graph,
+          exports_info_artifact,
+          None,
+        ),
+      };
+    }
+
+    if ids[0] == "default" {
       match exports_type {
         ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
           if ids.len() == 1 {
@@ -775,11 +816,12 @@ impl ESMImportSpecifierDependencyTemplate {
     let value = match exports_type {
       ExportsType::DefaultWithNamed => {
         if first == "default" {
-          if ids.len() == 1 {
-            Some(ExportProvided::Provided)
-          } else {
-            exports_info.is_export_provided(&compilation.exports_info_artifact, &ids[1..])
-          }
+          default_import_in_operator(
+            module,
+            exports_info,
+            &compilation.exports_info_artifact,
+            &ids[1..],
+          )
         } else {
           exports_info.is_export_provided(&compilation.exports_info_artifact, ids)
         }
@@ -812,8 +854,10 @@ impl ESMImportSpecifierDependencyTemplate {
         source.replace_static(dep.range.start, dep.range.end, " false", None)
       }
       _ => {
-        let used_name_ids = if matches!(exports_type, ExportsType::DefaultWithNamed)
-          && first == "default"
+        let used_name_ids = if matches!(
+          exports_type,
+          ExportsType::DefaultOnly | ExportsType::DefaultWithNamed
+        ) && first == "default"
           && ids.len() > 1
         {
           &ids[1..]

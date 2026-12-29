@@ -1,5 +1,5 @@
 use std::{
-  borrow::{Borrow, Cow},
+  borrow::Cow,
   convert::AsRef,
   future::Future,
   hash::{BuildHasherDefault, Hash, Hasher},
@@ -54,8 +54,10 @@ impl Cache {
 
   pub fn value(&self, path: &Utf8Path) -> CachedPath {
     let hash = hash_path(path);
-    if let Some(cache_entry) = self.paths.get((hash, path).borrow() as &dyn CacheKey) {
-      return cache_entry.key().clone();
+    // CachedPath hashes with IdentityHasher, so the path hash also selects the shard.
+    let shard = &self.paths.shards()[self.paths.determine_shard(hash as usize)];
+    if let Some((cached, _)) = shard.read().get(hash, |(key, _)| path_eq(key.path(), path)) {
+      return cached.clone();
     }
     let parent = path.parent().map(|p| self.value(p));
     let data = CachedPath(Arc::new(CachedPathImpl::new(
@@ -189,21 +191,9 @@ impl CachedPath {
   }
 }
 
-impl<'a> Borrow<dyn CacheKey + 'a> for CachedPath {
-  fn borrow(&self) -> &(dyn CacheKey + 'a) {
-    self
-  }
-}
-
 impl AsRef<CachedPathImpl> for CachedPath {
   fn as_ref(&self) -> &CachedPathImpl {
     self.0.as_ref()
-  }
-}
-
-impl CacheKey for CachedPath {
-  fn tuple(&self) -> (u64, &Utf8Path) {
-    (self.hash, &self.path)
   }
 }
 
@@ -474,7 +464,14 @@ impl CachedPathImpl {
     if let Some(pkg) = self.package_json.get() {
       // Preserve ctx dependency tracking on cache hit.
       match pkg {
-        Some(package_json) => ctx.add_file_dependency(&package_json.path),
+        Some(package_json) => {
+          // Consecutive probes often visit the same package. Dependencies end up in a set.
+          if let Some(files) = &mut ctx.file_dependencies {
+            if files.last() != Some(&package_json.path) {
+              files.push(package_json.path.clone());
+            }
+          }
+        }
         None => {
           if ctx.missing_dependencies.is_some() {
             ctx.add_missing_dependency(self.package_json_dep_path());
@@ -549,37 +546,6 @@ impl CachedPathImpl {
       }
     }
     result
-  }
-}
-
-/// Memoized cache key, code adapted from <https://stackoverflow.com/a/50478038>.
-trait CacheKey {
-  fn tuple(&self) -> (u64, &Utf8Path);
-}
-
-impl Hash for dyn CacheKey + '_ {
-  fn hash<H: Hasher>(&self, state: &mut H) {
-    self.tuple().0.hash(state);
-  }
-}
-
-impl PartialEq for dyn CacheKey + '_ {
-  fn eq(&self, other: &Self) -> bool {
-    path_eq(self.tuple().1, other.tuple().1)
-  }
-}
-
-impl Eq for dyn CacheKey + '_ {}
-
-impl CacheKey for (u64, &Utf8Path) {
-  fn tuple(&self) -> (u64, &Utf8Path) {
-    (self.0, self.1)
-  }
-}
-
-impl<'a> Borrow<dyn CacheKey + 'a> for (u64, &'a Utf8Path) {
-  fn borrow(&self) -> &(dyn CacheKey + 'a) {
-    self
   }
 }
 

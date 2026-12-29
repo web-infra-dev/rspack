@@ -7,8 +7,8 @@ use rspack_core::{
   DependencyCondition, DependencyId, DependencyLocation, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ReferencedExport, ReferencedSpecifier, ResourceIdentifier, RuntimeSpec,
-  TemplateContext, TemplateReplaceSource, create_exports_object_referenced,
-  create_referenced_exports_by_referenced_specifiers,
+  TemplateContext, TemplateReplaceSource, create_commonjs_require_referenced_exports,
+  create_exports_object_referenced,
 };
 
 use super::create_resource_identifier_for_contextual_commonjs_dependency;
@@ -146,7 +146,7 @@ impl Dependency for CommonJsRequireDependency {
         exports_info_artifact,
         false,
       );
-      create_referenced_exports_by_referenced_specifiers(
+      create_commonjs_require_referenced_exports(
         referenced_specifiers,
         exports_type,
         exports_info_artifact,

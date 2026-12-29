@@ -194,20 +194,24 @@ impl ESMExportImportedSpecifierDependency {
           exports_info_artifact,
           strict,
         );
-      let ids = self.get_ids(module_graph);
+      let mut ids = self.get_ids(module_graph);
+      let is_default = ids.first().is_some_and(|id| id == "default");
 
-      // Special handling for reexporting the default export
-      // from non-namespace modules
-      if ids.first().map(|item| item.as_ref()) == Some("default") {
+      if is_default {
         match imported_exports_type {
           ExportsType::Dynamic => {
             return ExportMode::ReexportDynamicDefault(ExportModeReexportDynamicDefault { name });
           }
           ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
-            return ExportMode::ReexportNamedDefault(ExportModeReexportNamedDefault {
-              partial_namespace_export_info: export_info.id(),
-              name,
-            });
+            if ids.len() == 1 {
+              return ExportMode::ReexportNamedDefault(ExportModeReexportNamedDefault {
+                partial_namespace_export_info: export_info.id(),
+                name,
+              });
+            }
+            // A redirected require("./data.json").key reads a property of the
+            // default value. Forward the remaining path as a normal re-export.
+            ids = &ids[1..];
           }
           _ => {}
         }
@@ -240,7 +244,7 @@ impl ESMExportImportedSpecifierDependency {
       } else {
         // export { name as name }
         match imported_exports_type {
-          ExportsType::DefaultOnly => {
+          ExportsType::DefaultOnly if !is_default => {
             ExportMode::ReexportUndefined(ExportModeReexportUndefined { name })
           }
           _ => ExportMode::NormalReexport(ExportModeNormalReexport {
