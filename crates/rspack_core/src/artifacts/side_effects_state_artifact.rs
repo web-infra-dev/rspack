@@ -1,9 +1,10 @@
 use std::{
+  collections::hash_map::Entry,
   ops::{Deref, DerefMut},
   sync::Arc,
 };
 
-use rspack_collections::IdentifierMap;
+use rspack_collections::{IdentifierMap, IdentifierSet};
 
 use crate::{ConnectionState, Module, ModuleIdentifier, OptimizationBailoutItem};
 
@@ -18,6 +19,7 @@ pub struct SideEffectsState {
 pub struct SideEffectsStateArtifact {
   states: IdentifierMap<SideEffectsState>,
   module_evaluation_states: Arc<IdentifierMap<ConnectionState>>,
+  preserved_origins: IdentifierMap<IdentifierSet>,
 }
 
 impl Deref for SideEffectsStateArtifact {
@@ -39,6 +41,7 @@ impl From<IdentifierMap<SideEffectsState>> for SideEffectsStateArtifact {
     Self {
       states: value,
       module_evaluation_states: Default::default(),
+      preserved_origins: Default::default(),
     }
   }
 }
@@ -54,6 +57,7 @@ impl FromIterator<(ModuleIdentifier, SideEffectsState)> for SideEffectsStateArti
     Self {
       states: IdentifierMap::from_iter(iter),
       module_evaluation_states: Default::default(),
+      preserved_origins: Default::default(),
     }
   }
 }
@@ -82,6 +86,31 @@ impl SideEffectsStateArtifact {
     states: IdentifierMap<ConnectionState>,
   ) {
     self.module_evaluation_states = Arc::new(states);
+  }
+
+  pub fn preserve_side_effects_for_origins(
+    &mut self,
+    module: ModuleIdentifier,
+    origins: IdentifierSet,
+  ) {
+    match self.preserved_origins.entry(module) {
+      Entry::Occupied(mut entry) => entry.get_mut().extend(origins),
+      Entry::Vacant(entry) => {
+        entry.insert(origins);
+      }
+    }
+  }
+
+  pub fn is_side_effects_preserved(
+    &self,
+    module: &ModuleIdentifier,
+    origin: &ModuleIdentifier,
+  ) -> bool {
+    !self.preserved_origins.is_empty()
+      && self
+        .preserved_origins
+        .get(module)
+        .is_some_and(|origins| origins.contains(origin))
   }
 }
 

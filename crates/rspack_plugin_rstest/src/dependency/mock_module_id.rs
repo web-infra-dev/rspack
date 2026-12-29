@@ -42,7 +42,7 @@ impl MockIdKind {
   }
 
   fn all_exports_referenced(self) -> bool {
-    matches!(self, Self::ManualOrRequireMock)
+    matches!(self, Self::MockFull | Self::ManualOrRequireMock)
   }
 }
 
@@ -100,6 +100,10 @@ impl MockModuleIdDependency {
 
   pub fn is_mock_target(&self) -> bool {
     self.kind.is_mock_target()
+  }
+
+  pub fn is_unmock(&self) -> bool {
+    self.kind == MockIdKind::Unmock
   }
 }
 

@@ -233,6 +233,56 @@ const rstestEntry = (
   };
 };
 
+type DoneCompilation = Parameters<
+  Parameters<Compiler['hooks']['done']['tap']>[1]
+>[0]['compilation'];
+
+const entryChunkModules = (compilation: DoneCompilation, name: string) => {
+  const ep = compilation.entrypoints.get(name);
+  if (!ep) throw new Error(`Expected entrypoint ${name}`);
+  return new Set(
+    ep.chunks.flatMap((chunk) =>
+      compilation.chunkGraph
+        .getChunkModules(chunk)
+        .map((m) => m.nameForCondition()),
+    ),
+  );
+};
+
+const scopedMultiEntry = (
+  name: string,
+  entry: Configuration['entry'],
+  rstestPluginOptions: Partial<ConstructorParameters<typeof RstestPlugin>[0]>,
+  assert: (compilation: DoneCompilation, context: string) => void,
+  extra: Partial<Configuration> = {},
+): Configuration => {
+  const config = rstestEntry(
+    './lazyBarrelImportActualMocked.js',
+    rstestPluginOptions,
+  );
+  return {
+    ...config,
+    ...extra,
+    entry,
+    output: { filename: '[name].js', ...extra.output },
+    optimization: {
+      ...config.optimization,
+      sideEffects: 'flag',
+      providedExports: true,
+      minimize: false,
+      ...extra.optimization,
+    },
+    plugins: [
+      ...(config.plugins ?? []),
+      definePlugin((compiler) => {
+        compiler.hooks.done.tap(name, (stats) => {
+          assert(stats.compilation, compiler.context);
+        });
+      }),
+    ],
+  };
+};
+
 const lazyBarrelEntry = (
   entry: string,
   {
@@ -453,4 +503,248 @@ export default defineConfig([
       ],
     };
   })(),
+  // 1. Core multi-entry (sideEffects: 'flag'): inline + requireActual + mockFull vs unmocked + multi-star control
+  scopedMultiEntry(
+    'AssertScopedMockLazyBarrel',
+    {
+      scopedInline: './lazyBarrelInlineFactory.js',
+      scopedMockRequireActual: './scopedMockRequireActual.js',
+      scopedMockFull: './lazyBarrelMockFull.js',
+      scopedUnmocked: './lazyBarrelImportActualUnmocked.js',
+      scopedMultiStarUnmocked: './scopedMultiStarUnmocked.js',
+    },
+    { scopedMockSideEffects: true },
+    (compilation, context) => {
+      const barrelIndex = path.resolve(context, 'src/lazy-barrel/index.js');
+      const iconA = path.resolve(context, 'src/lazy-barrel/iconA.js');
+      const iconB = path.resolve(context, 'src/lazy-barrel/iconB.js');
+      const multiStar = path.resolve(context, 'src/scoped-mock/multi-star.js');
+      const other = path.resolve(context, 'src/scoped-mock/other.js');
+      for (const name of [
+        'scopedInline',
+        'scopedMockRequireActual',
+        'scopedMockFull',
+      ]) {
+        expect(entryChunkModules(compilation, name).has(barrelIndex)).toBe(
+          true,
+        );
+      }
+      const mockFullEntry = path.resolve(context, 'lazyBarrelMockFull.js');
+      const mockFullMod = [...compilation.modules].find(
+        (m) => m.nameForCondition() === mockFullEntry,
+      );
+      expect(mockFullMod).toBeDefined();
+      expect(
+        compilation.moduleGraph
+          .getOutgoingConnections(mockFullMod!)
+          .filter((c) => c.dependency?.type === 'esm import specifier')
+          .map((c) => c.module?.nameForCondition()),
+      ).toEqual([barrelIndex]);
+      const unmocked = entryChunkModules(compilation, 'scopedUnmocked');
+      expect(unmocked.has(iconA)).toBe(true);
+      expect(unmocked.has(barrelIndex)).toBe(false);
+      expect(unmocked.has(iconB)).toBe(false);
+      const multiStarUnmocked = entryChunkModules(
+        compilation,
+        'scopedMultiStarUnmocked',
+      );
+      expect(multiStarUnmocked.has(iconA)).toBe(true);
+      expect(multiStarUnmocked.has(other)).toBe(true);
+      expect(multiStarUnmocked.has(multiStar)).toBe(false);
+      expect(multiStarUnmocked.has(barrelIndex)).toBe(false);
+      expect(multiStarUnmocked.has(iconB)).toBe(false);
+    },
+  ),
+  // 2. Multi-hop export *, alias, export * as ns, circular barrel, and narrowed sibling-only check
+  scopedMultiEntry(
+    'AssertScopedMultiHop',
+    {
+      scopedMultiHopMocked: './scopedMultiHopMocked.js',
+      scopedMultiHopUnmocked: './scopedMultiHopUnmocked.js',
+      scopedSiblingOnly: './scopedSiblingOnly.js',
+    },
+    { scopedMockSideEffects: true },
+    (compilation, context) => {
+      const starTop = path.resolve(context, 'src/scoped-mock/star-top.js');
+      const starPass = path.resolve(context, 'src/scoped-mock/star-pass.js');
+      const top = path.resolve(context, 'src/scoped-mock/top.js');
+      const mid = path.resolve(context, 'src/scoped-mock/mid.js');
+      const other = path.resolve(context, 'src/scoped-mock/other.js');
+      const barrelIndex = path.resolve(context, 'src/lazy-barrel/index.js');
+      const iconA = path.resolve(context, 'src/lazy-barrel/iconA.js');
+      const iconB = path.resolve(context, 'src/lazy-barrel/iconB.js');
+
+      const unmocked = entryChunkModules(compilation, 'scopedMultiHopUnmocked');
+      expect(unmocked.has(iconA)).toBe(true);
+      for (const excluded of [
+        starTop,
+        starPass,
+        top,
+        mid,
+        other,
+        barrelIndex,
+        iconB,
+      ]) {
+        expect(unmocked.has(excluded)).toBe(false);
+      }
+
+      const sibling = entryChunkModules(compilation, 'scopedSiblingOnly');
+      expect(sibling.has(other)).toBe(true);
+      expect(sibling.has(top)).toBe(false);
+    },
+  ),
+  // 3. sideEffects: true smoke check with undeclared AST-analyzed pure wrapper bare import
+  scopedMultiEntry(
+    'AssertScopedSideEffectsTrue',
+    {
+      scopedSideEffectsTrueMocked: './scopedSideEffectsTrueMocked.js',
+      scopedSideEffectsTrueUnmocked: './scopedSideEffectsTrueUnmocked.js',
+    },
+    { scopedMockSideEffects: true },
+    (compilation, context) => {
+      const wrapper = path.resolve(context, 'src/pure-wrapper.js');
+      const barrelIndex = path.resolve(context, 'src/lazy-barrel/index.js');
+      const iconA = path.resolve(context, 'src/lazy-barrel/iconA.js');
+      const iconB = path.resolve(context, 'src/lazy-barrel/iconB.js');
+      const unmocked = entryChunkModules(
+        compilation,
+        'scopedSideEffectsTrueUnmocked',
+      );
+      expect(unmocked.has(iconA)).toBe(true);
+      expect(unmocked.has(wrapper)).toBe(false);
+      expect(unmocked.has(barrelIndex)).toBe(false);
+      expect(unmocked.has(iconB)).toBe(false);
+    },
+    { optimization: { sideEffects: true } },
+  ),
+  // 4. globalEntries (setup mock + setup dynamic import) vs omitted backward-compat
+  ...[
+    {
+      prefix: 'scopedGlobalEntries',
+      pluginOpts: {
+        scopedMockSideEffects: { globalEntries: ['scopedGlobalEntriesSetup'] },
+      },
+      expectMidScoped: true,
+    },
+    {
+      prefix: 'scopedLegacyDefault',
+      pluginOpts: {},
+      expectMidScoped: false,
+    },
+  ].map(({ prefix, pluginOpts, expectMidScoped }) =>
+    scopedMultiEntry(
+      `Assert_${prefix}`,
+      {
+        [`${prefix}Setup`]: './scopedSetupGlobal.js',
+        [`${prefix}MockMid`]: './scopedSetupMockMid.js',
+        [`${prefix}Unmocked`]: './scopedSetupUnmocked.js',
+      },
+      pluginOpts,
+      (compilation, context) => {
+        const barrelIndex = path.resolve(context, 'src/lazy-barrel/index.js');
+        const mid = path.resolve(context, 'src/scoped-mock/mid.js');
+        const setupComp = path.resolve(context, 'src/scoped-mock/setupComp.js');
+
+        const unmocked = entryChunkModules(compilation, `${prefix}Unmocked`);
+        expect(unmocked.has(barrelIndex)).toBe(true);
+        expect(unmocked.has(mid)).toBe(!expectMidScoped);
+
+        const setupCompMod = [...compilation.modules].find(
+          (m) => m.nameForCondition() === setupComp,
+        );
+        expect(setupCompMod).toBeDefined();
+        expect(
+          compilation.moduleGraph
+            .getOutgoingConnections(setupCompMod!)
+            .filter((c) => c.dependency?.type === 'esm import specifier')
+            .map((c) => c.module?.nameForCondition()),
+        ).toEqual([mid]);
+      },
+    ),
+  ),
+  // 5. usedExports + inlineExports smoke check (barrel + direct short leaf + MockInlineFactory isolation + unmocked inline control)
+  scopedMultiEntry(
+    'AssertScopedUsedExports',
+    {
+      scopedUsedExportsMocked: './scopedUsedExportsMocked.js',
+      scopedUsedExportsUnmocked: './scopedUsedExportsUnmocked.js',
+    },
+    { scopedMockSideEffects: true },
+    (compilation, context) => {
+      const barrelIndex = path.resolve(context, 'src/lazy-barrel/index.js');
+      const iconB = path.resolve(context, 'src/lazy-barrel/iconB.js');
+      const directShort = path.resolve(
+        context,
+        'src/scoped-mock/direct-short.js',
+      );
+      const shortBarrel = path.resolve(
+        context,
+        'src/scoped-mock/short-barrel.js',
+      );
+      const shortVal = path.resolve(context, 'src/scoped-mock/short-val.js');
+      const spyReal = path.resolve(context, 'src/scoped-mock/spy-real.js');
+      const spyHelper = path.resolve(context, 'src/scoped-mock/spy-helper.js');
+      const unmockedShort = path.resolve(
+        context,
+        'src/scoped-mock/unmocked-short.js',
+      );
+      const mocked = entryChunkModules(compilation, 'scopedUsedExportsMocked');
+      expect(mocked.has(barrelIndex)).toBe(true);
+      expect(mocked.has(iconB)).toBe(false);
+      expect(mocked.has(directShort)).toBe(true);
+      expect(mocked.has(shortBarrel)).toBe(true);
+      expect(mocked.has(spyReal)).toBe(true);
+      expect(mocked.has(spyHelper)).toBe(true);
+      const unmocked = entryChunkModules(
+        compilation,
+        'scopedUsedExportsUnmocked',
+      );
+      expect(unmocked.has(shortBarrel)).toBe(false);
+      expect(unmocked.has(shortVal)).toBe(false);
+      expect(unmocked.has(unmockedShort)).toBe(false);
+      expect(unmocked.has(iconB)).toBe(true);
+      expect(unmocked.has(barrelIndex)).toBe(false);
+    },
+    {
+      optimization: {
+        usedExports: true,
+        inlineExports: true,
+      },
+    },
+  ),
+  // 6. MockFull ({ spy: true }) + sideEffects: true + usedExports: true with bare-imported pure wrapper
+  scopedMultiEntry(
+    'AssertScopedMockFullUsedExports',
+    {
+      scopedMockFullUsedExportsMocked: './scopedMockFullUsedExportsMocked.js',
+      scopedMockFullUsedExportsUnmocked:
+        './scopedMockFullUsedExportsUnmocked.js',
+    },
+    { scopedMockSideEffects: true },
+    (compilation, context) => {
+      const pureSpyWrapper = path.resolve(context, 'src/pure-spy-wrapper.js');
+      const spyReal = path.resolve(context, 'src/scoped-mock/spy-real.js');
+      const spyHelper = path.resolve(context, 'src/scoped-mock/spy-helper.js');
+      const mocked = entryChunkModules(
+        compilation,
+        'scopedMockFullUsedExportsMocked',
+      );
+      expect(mocked.has(pureSpyWrapper)).toBe(true);
+      expect(mocked.has(spyReal)).toBe(true);
+      expect(mocked.has(spyHelper)).toBe(true);
+      const unmocked = entryChunkModules(
+        compilation,
+        'scopedMockFullUsedExportsUnmocked',
+      );
+      expect(unmocked.has(pureSpyWrapper)).toBe(false);
+      expect(unmocked.has(spyReal)).toBe(true);
+      expect(unmocked.has(spyHelper)).toBe(true);
+    },
+    {
+      optimization: {
+        sideEffects: true,
+        usedExports: true,
+      },
+    },
+  ),
 ]);
