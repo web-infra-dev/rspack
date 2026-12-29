@@ -55,7 +55,7 @@ Rspack 2.4 现已发布！以下是本次更新的主要变化。
   - [默认启用 compact-hashed ID](#compact-hashed-ids)
   - [更精简的函数调用代码](#smaller-function-calls)
 - [新特性](#new-features)
-  - [改进文本和二进制文件导入](#rules-as)
+  - [新增 `module.rules[].as` 选项](#rules-as)
   - [按资源类型配置 `devtool` 数组](#devtool-arrays)
   - [`nativeWatcher` 支持轮询和软链接](#rspack-watcher)
 - [提升 HMR 稳定性](#improved-hmr-reliability)
@@ -222,20 +222,65 @@ react.useState(0);
 
 ## 新特性 \{#new-features}
 
-### 改进文本和二进制文件导入 \{#rules-as}
+### 新增 `module.rules[].as` 选项 \{#rules-as}
 
-当你想在文档页面展示一段 JavaScript 源码时，可以用 `with { type: 'text' }` 将文件作为字符串导入。要读取文件的原始字节，则可以使用 `type: 'bytes'`。
+在配置 `module.rules` 时，规则按顺序匹配文件路径。这种机制在两类常见场景下不够灵活：
 
-```js
-import source from './example.js' with { type: 'text' };
-import bytes from './example.js' with { type: 'bytes' };
+1. **同一后缀容易被后续规则意外匹配**：例如通过 `import raw from './example.js' with { type: 'text' }` 希望按原文导入 `example.js` 作为示例展示，但它仍会命中后续的 `.js` 规则，被 `builtin:swc-loader` 意外转换，偏离原本的导入目的。
+2. **重复的规则配置**：例如用 `@mdx-js/loader` 把 `.mdx` 转成 JavaScript 后，如果希望继续走 `.js` 的编译流程，只能再重复写一遍 `builtin:swc-loader` 配置，或修改 `.js` 规则的 `test`。
+
+Rspack 2.4 新增了 [`module.rules[].as`](/zh/config/module-rules#rulesas)（[#15917](https://github.com/web-infra-dev/rspack/pull/15917)、[#16551](https://github.com/web-infra-dev/rspack/pull/16551)），允许通过路径模板（支持 `[resource-path]` 占位符）指定用于匹配后续规则和嵌套规则的虚拟路径，同时保持文件读取与 loader 使用的原始资源不变：
+
+1. **避免被后续规则意外匹配**：
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /\.js$/,
+        with: { type: 'text' },
+        type: 'asset/source',
+        // 加上虚拟后缀，避免继续命中下方的 .js 规则而被意外转换
+        as: '[resource-path].text',
+      },
+      {
+        test: /\.js$/,
+        loader: 'builtin:swc-loader',
+      },
+    ],
+  },
+};
 ```
 
-此前，如果项目使用 SWC 编译 `.js` 文件，这两种导入也会命中 SWC 规则。这样一来，`source` 和 `bytes` 拿到的就可能是编译后的代码（[#16571](https://github.com/web-infra-dev/rspack/issues/16571)）。
+2. **复用后续规则**：
 
-Rspack 2.4 的默认规则通过 [`module.rules[].as`](/zh/config/module-rules#rulesas) 将后续规则用于匹配的路径分别改为 `example.js.text` 和 `example.js.bytes`。这样就能跳过只匹配 `.js` 后缀的编译规则，同时仍从磁盘读取 `example.js`（[#16686](https://github.com/web-infra-dev/rspack/pull/16686)）。
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /\.mdx?$/,
+        enforce: 'pre',
+        loader: '@mdx-js/loader',
+        // 加上 .js 虚拟后缀，直接复用下方的 .js 规则，避免重复配置 swc-loader
+        as: '[resource-path].js',
+      },
+      {
+        test: /\.js$/,
+        loader: 'builtin:swc-loader',
+        options: {
+          jsc: { target: 'es2017' },
+        },
+      },
+    ],
+  },
+};
+```
 
-如果你希望继续用 loader 处理这类导入，可以用 [`module.rules[].with`](/zh/config/module-rules#ruleswith) 直接匹配导入属性，例如 `with: { type: 'text' }`。
+Rspack 2.4 在内置的 `with: { type: 'text' }` 和 `with: { type: 'bytes' }` 默认规则中分别加上了 `as: '[resource-path].text'` 和 `as: '[resource-path].bytes'`，避免它们误命中后续 loader 或其他规则（[#16686](https://github.com/web-infra-dev/rspack/pull/16686)）。
+
+详情及更多示例请参考 [`module.rules[].as` 文档](/zh/config/module-rules#rulesas)。
 
 ### 按资源类型配置 `devtool` 数组 \{#devtool-arrays}
 

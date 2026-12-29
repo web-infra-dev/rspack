@@ -55,7 +55,7 @@ Rspack 2.4 is now available! Here are the highlights of this release.
   - [Compact-hashed IDs by default](#compact-hashed-ids)
   - [Smaller function calls](#smaller-function-calls)
 - [New features](#new-features)
-  - [Improved text and binary imports](#rules-as)
+  - [New `module.rules[].as` option](#rules-as)
   - [Per-asset `devtool` arrays](#devtool-arrays)
   - [Polling and symlinks in `nativeWatcher`](#rspack-watcher)
 - [Improved HMR reliability](#improved-hmr-reliability)
@@ -222,20 +222,65 @@ We compared production builds with and without this optimization. The savings be
 
 ## New features
 
-### Improved text and binary imports \{#rules-as}
+### New `module.rules[].as` option \{#rules-as}
 
-To display JavaScript source code on a documentation page, use `with { type: 'text' }` to import the file as a string. Use `type: 'bytes'` to read the original bytes.
+In `module.rules`, rules match resources against their file paths in order. This becomes awkward in two common cases:
 
-```js
-import source from './example.js' with { type: 'text' };
-import bytes from './example.js' with { type: 'bytes' };
+1. **Unintended matches from later rules on the same extension.** For example, when importing `example.js` as raw text via `import raw from './example.js' with { type: 'text' }` to display as a code snippet, it could still match later `.js` rules and get unexpectedly transformed by `builtin:swc-loader`, defeating the purpose of the raw import.
+2. **Duplicated rule configuration.** For example, when `@mdx-js/loader` converts `.mdx` to JavaScript, running the output through the `.js` compilation pipeline previously required duplicating `builtin:swc-loader` options or widening the `.js` rule's `test`.
+
+Rspack 2.4 introduces [`module.rules[].as`](/config/module-rules#rulesas) ([#15917](https://github.com/web-infra-dev/rspack/pull/15917), [#16551](https://github.com/web-infra-dev/rspack/pull/16551)), which accepts a path template (using the `[resource-path]` placeholder) to specify a virtual path for matching subsequent and nested rules while keeping the original resource intact for file reading and loaders:
+
+1. **Avoid unintended matches from later rules.** Appending a virtual suffix prevents specific imports from hitting later rules:
+
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /\.js$/,
+        with: { type: 'text' },
+        type: 'asset/source',
+        // Append a virtual suffix to avoid matching the .js rule below and getting transformed
+        as: '[resource-path].text',
+      },
+      {
+        test: /\.js$/,
+        loader: 'builtin:swc-loader',
+      },
+    ],
+  },
+};
 ```
 
-Previously, if your project used SWC to compile `.js` files, both imports matched that rule. Your page could end up displaying compiled JavaScript, and `bytes` could contain the compiled code too ([#16571](https://github.com/web-infra-dev/rspack/issues/16571)).
+2. **Reuse later rules.** Setting `as: '[resource-path].js'` on the `.mdx` rule lets it automatically match the `builtin:swc-loader` rule below:
 
-In Rspack 2.4, the default rules use [`module.rules[].as`](/config/module-rules#rulesas) so that subsequent rules see `example.js.text` and `example.js.bytes`, respectively. Both imports skip compilation rules that only match paths ending in `.js`, while Rspack still reads `example.js` from disk ([#16686](https://github.com/web-infra-dev/rspack/pull/16686)).
+```js filename="rspack.config.mjs"
+export default {
+  module: {
+    rules: [
+      {
+        test: /\.mdx?$/,
+        enforce: 'pre',
+        loader: '@mdx-js/loader',
+        // Append .js to reuse the .js rule below and avoid duplicating swc-loader options
+        as: '[resource-path].js',
+      },
+      {
+        test: /\.js$/,
+        loader: 'builtin:swc-loader',
+        options: {
+          jsc: { target: 'es2017' },
+        },
+      },
+    ],
+  },
+};
+```
 
-If you want a loader to keep processing these imports, use [`module.rules[].with`](/config/module-rules#ruleswith) to match the import attribute directly, for example `with: { type: 'text' }`.
+Rspack 2.4 also applies `as: '[resource-path].text'` and `as: '[resource-path].bytes'` to its built-in `with: { type: 'text' }` and `with: { type: 'bytes' }` default rules so they do not accidentally trigger subsequent loaders or other rules ([#16686](https://github.com/web-infra-dev/rspack/pull/16686)).
+
+See the [`module.rules[].as` documentation](/config/module-rules#rulesas) for details and more examples.
 
 ### Per-asset `devtool` arrays \{#devtool-arrays}
 
