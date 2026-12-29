@@ -6,8 +6,9 @@ use rspack_core::{
 };
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
-  BinaryExpression, BinaryOperator, CallExpression, Expr, ExprData, GetSpan, ImportDeclaration,
-  PropertyKeyData, ScopeId, Span, VariableDeclaration, VariableDeclarator, VariableKind,
+  BinaryExpression, BinaryOperator, BindingIdentifier, CallExpression, Expr, ExprData, GetSpan,
+  ImportDeclaration, PropertyKeyData, ScopeId, Span, VariableDeclaration, VariableDeclarator,
+  VariableKind,
 };
 
 use super::{
@@ -30,8 +31,8 @@ use crate::{
   visitors::{
     AllowedMemberTypes, AtomMembers, ExportedVariableInfo, ExpressionExpressionInfo,
     HookMemberExpression, JavascriptParser, MemberExpressionInfo, TagInfoData,
-    get_non_optional_member_chain_from_expr, get_non_optional_member_chain_from_member,
-    get_non_optional_part,
+    create_traceable_error, get_non_optional_member_chain_from_expr,
+    get_non_optional_member_chain_from_member, get_non_optional_part,
   },
 };
 
@@ -66,6 +67,31 @@ fn check_import_phase(parser: &mut JavascriptParser, phase: ImportPhase) {
   }
   if !parser.compiler_options.experiments.source_import && phase == ImportPhase::Source {
     parser.add_error(rspack_error::error!("sourceImport is still an experimental feature. To continue using it, please enable 'experiments.sourceImport'.").into());
+  }
+}
+
+fn check_import_assignments(
+  parser: &mut JavascriptParser,
+  identifier: BindingIdentifier,
+  name: &Atom,
+) {
+  let semantic = parser.ast.semantic;
+  let Some(symbol) = semantic.symbol_of(identifier.node_id()) else {
+    return;
+  };
+  for &id in semantic.uses(symbol) {
+    let reference = semantic.reference(id);
+    if reference.flags.is_write() {
+      parser.add_error(
+        create_traceable_error(
+          "JavaScript parse error".into(),
+          format!("Cannot assign to import '{name}'"),
+          parser.source.to_string(),
+          parser.ast.ast.span(reference.node).into(),
+        )
+        .into(),
+      );
+    }
   }
 }
 
@@ -131,8 +157,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     source: &Atom,
     id: Option<&Atom>,
     name: &Atom,
-    identifier: swc_next_ecma_ast::BindingIdentifier,
+    identifier: BindingIdentifier,
   ) -> Option<bool> {
+    check_import_assignments(parser, identifier, name);
     let ast = parser.ast.ast;
     let is_create_require = is_create_require_import(parser, source, id);
     let phase = get_import_phase(parser, statement.phase(ast));
