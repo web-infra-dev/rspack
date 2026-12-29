@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import value, { a, a as alias, a as target } from "./module.mjs";
+import value, { a, a as alias, a as nested, a as target } from "./module.mjs";
 import * as ns from "./module.mjs";
 
 try {
@@ -9,4 +9,5 @@ try {
 alias++;
 [value] = [1];
 for (ns of []) {}
-target = createRequire(import.meta.url);
+const req = (nested = createRequire(import.meta.url));
+target = req;

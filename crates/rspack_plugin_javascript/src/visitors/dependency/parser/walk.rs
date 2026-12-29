@@ -587,25 +587,6 @@ impl<'parser> JavascriptParser<'parser> {
     for declarator in ast.nodes(decl.declarators(ast)) {
       let init = declarator.init(ast);
       let id = declarator.id(ast);
-      if self.javascript_options.is_create_require_enabled()
-        && let Some(init) = init
-        && let Some(assign) = init.as_assignment_expression(ast)
-        && assign.operator(ast) == AssignmentOperator::Assign
-        && let AssignmentTargetData::SimpleAssignmentTarget(simple) =
-          ast.assignment_target_data(assign.left(ast))
-        && let SimpleAssignmentTargetData::IdentifierReference(target) =
-          ast.simple_assignment_target_data(simple)
-        && let BindingPatternData::BindingIdentifier(binding) = ast.binding_pattern_data(id)
-        && self
-          .try_walk_created_require_assignment(assign, target)
-          .unwrap_or_default()
-      {
-        self.copy_create_require_assignment_result(
-          ast.get_utf8(binding.name(ast)),
-          ast.get_utf8(target.name(ast)),
-        );
-        continue;
-      }
       if let Some(init) = init
         && let Some(renamed_identifier) = self.get_rename_identifier(init)
         && let BindingPatternData::BindingIdentifier(ident) = ast.binding_pattern_data(id)
@@ -651,6 +632,19 @@ impl<'parser> JavascriptParser<'parser> {
         if let Some(init) = init {
           self.walk_expression(init);
         }
+      }
+      if self.javascript_options.is_create_require_enabled()
+        && let Some(init) = init
+        && let Some(assign) = init.as_assignment_expression(ast)
+        && assign.operator(ast) == AssignmentOperator::Assign
+        && let Some(simple) = assign.left(ast).as_simple_assignment_target(ast)
+        && let Some(target) = simple_assignment_target_identifier(ast, simple)
+        && let Some(binding) = id.as_binding_identifier(ast)
+      {
+        self.copy_create_require_assignment_result(
+          ast.get_utf8(binding.name(ast)),
+          ast.get_utf8(target.name(ast)),
+        );
       }
     }
   }
@@ -834,20 +828,18 @@ impl<'parser> JavascriptParser<'parser> {
   fn try_walk_created_require_assignment(
     &mut self,
     expr: AssignmentExpression,
-    ident: IdentifierReference,
-  ) -> Option<bool> {
+    ident_name: &str,
+  ) -> bool {
     let ast = self.ast.ast;
-    let ident_name = ast.get_utf8(ident.name(ast));
     if matches!(
       expr.operator(ast),
       AssignmentOperator::LogicalOrAssign | AssignmentOperator::NullishAssign
     ) && self.has_create_require_tag(ident_name, true)
     {
-      self.mark_mutated_binding(ident_name.into());
-      return Some(true);
+      return true;
     }
     if expr.operator(ast) != AssignmentOperator::Assign {
-      return None;
+      return false;
     }
     let right = expr.right(ast);
     if let Some(variable) = right.as_identifier_reference(ast).and_then(|rhs| {
@@ -861,19 +853,17 @@ impl<'parser> JavascriptParser<'parser> {
         })
         .flatten()
     }) {
-      self.mark_mutated_binding(ident_name.into());
       self.set_variable(
         ident_name.into(),
         ExportedVariableInfo::VariableInfo(variable),
       );
-      return Some(true);
+      return true;
     }
     if let Some(rename_identifier) = self.get_rename_identifier(right)
       && let Some(data) = self
         .get_tag_data::<CreatedRequireTagData>(&rename_identifier, CREATED_REQUIRE_IDENTIFIER_TAG)
         .cloned()
     {
-      self.mark_mutated_binding(ident_name.into());
       self.tag_variable(
         ident_name.into(),
         CREATED_REQUIRE_IDENTIFIER_TAG,
@@ -885,26 +875,24 @@ impl<'parser> JavascriptParser<'parser> {
       if !right.is_identifier_reference(ast) {
         self.walk_expression(right);
       }
-      return Some(true);
+      return true;
     }
     if is_create_require_namespace_member(self, right) {
-      self.mark_mutated_binding(ident_name.into());
       self.tag_variable_without_data(ident_name.into(), CREATE_REQUIRE_SPECIFIER_TAG);
       self.walk_expression(right);
-      return Some(true);
+      return true;
     }
     if let Some(rename_identifier) = self.get_rename_identifier(right)
       && rename_identifier == CREATE_REQUIRE_EVALUATED_TAG
     {
-      self.mark_mutated_binding(ident_name.into());
       self.set_variable(
         ident_name.into(),
         ExportedVariableInfo::Name(rename_identifier),
       );
       self.walk_expression(right);
-      return Some(true);
+      return true;
     }
-    None
+    false
   }
 
   fn copy_create_require_assignment_result<'binding, 'target>(
@@ -2006,8 +1994,6 @@ impl<'parser> JavascriptParser<'parser> {
   where
     F: FnOnce(&mut Self, PatternIdentifier) + Copy,
   {
-    let old = self.in_assignment_pattern;
-    self.in_assignment_pattern = true;
     let pattern = match self.ast.ast.assignment_target_data(target) {
       AssignmentTargetData::SimpleAssignmentTarget(target) => {
         BindingPattern::SimpleAssignmentTarget(target)
@@ -2016,7 +2002,6 @@ impl<'parser> JavascriptParser<'parser> {
       AssignmentTargetData::ObjectAssignmentTarget(object) => BindingPattern::ObjectPattern(object),
     };
     self.enter_assignment_target_pattern(pattern, on_ident);
-    self.in_assignment_pattern = old;
   }
 
   fn enter_assignment_target_pattern<F>(&mut self, pattern: BindingPattern, on_ident: F)
@@ -2064,19 +2049,28 @@ impl<'parser> JavascriptParser<'parser> {
       }
     };
     if let Some(identifier) = identifier {
-      if self.in_assignment_pattern {
-        self.mark_mutated_binding(Atom::from(identifier.name(ast)));
-      }
-      let drive = self.plugin_drive();
-      if !identifier
-        .call_hooks_name(self, |parser, for_name| {
-          drive.pattern(parser, identifier, for_name)
-        })
-        .unwrap_or_default()
-      {
-        on_ident(self, identifier);
-      }
+      self.mark_mutated_binding(Atom::from(identifier.name(ast)));
+      self.enter_assignment_identifier(identifier, on_ident);
     }
+  }
+
+  fn enter_assignment_identifier(
+    &mut self,
+    identifier: PatternIdentifier,
+    on_ident: impl FnOnce(&mut Self, PatternIdentifier),
+  ) {
+    let old = self.in_assignment_pattern;
+    self.in_assignment_pattern = true;
+    let drive = self.plugin_drive();
+    if !identifier
+      .call_hooks_name(self, |parser, for_name| {
+        drive.pattern(parser, identifier, for_name)
+      })
+      .unwrap_or_default()
+    {
+      on_ident(self, identifier);
+    }
+    self.in_assignment_pattern = old;
   }
 
   fn walk_assignment_expression(&mut self, expr: AssignmentExpression) {
@@ -2087,10 +2081,10 @@ impl<'parser> JavascriptParser<'parser> {
     if let Some(simple) = left.as_simple_assignment_target(ast)
       && let Some(ident) = simple_assignment_target_identifier(ast, simple)
     {
+      let name = ast.get_utf8(ident.name(ast));
+      self.mark_mutated_binding(name.into());
       if self.javascript_options.is_create_require_enabled()
-        && self
-          .try_walk_created_require_assignment(expr, ident)
-          .unwrap_or_default()
+        && self.try_walk_created_require_assignment(expr, name)
       {
         return;
       }
@@ -2102,9 +2096,6 @@ impl<'parser> JavascriptParser<'parser> {
           })
           .unwrap_or_default()
       {
-        // Rename fast-path still assigns the left-hand local; record mutation
-        // before set_variable replaces the binding with a FREE alias.
-        self.mark_mutated_binding(Atom::from(ast.get_utf8(ident.name(ast))));
         if !self
           .call_hooks_name(&rename_identifier, |this, for_name| {
             drive.rename(this, right, for_name)
@@ -2112,7 +2103,7 @@ impl<'parser> JavascriptParser<'parser> {
           .unwrap_or_default()
         {
           let variable = self.get_variable_alias(rename_identifier);
-          self.set_variable(Atom::from(ast.get_utf8(ident.name(ast))), variable);
+          self.set_variable(name.into(), variable);
         }
         return;
       }
@@ -2123,14 +2114,13 @@ impl<'parser> JavascriptParser<'parser> {
       {
         self.walk_expression(right);
       }
-      let name = ast.get_utf8(ident.name(ast));
       if self.javascript_options.is_create_require_enabled() {
         // The assignment target already gives us the canonical identifier
         // name. Clear any createRequire-derived tag here instead of trying to
         // reconstruct the name from a hook-facing span.
         self.clear_create_require_tag(name);
       }
-      self.enter_assignment_target(left, |this, identifier| {
+      self.enter_assignment_identifier(PatternIdentifier::Reference(ident), |this, identifier| {
         if !ident
           .call_hooks_name(this, |this, for_name| {
             drive.assign(this, expr, identifier.span(ast), for_name)
