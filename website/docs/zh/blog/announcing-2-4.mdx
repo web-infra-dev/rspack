@@ -1,6 +1,6 @@
 ---
 description: 'Rspack 2.4 提升了 lazy barrel 的构建性能，改进了 ESM 命名空间的 tree shaking，并通过默认启用 compact-hashed ID 和精简函数调用代码减小产物体积。'
-date: 2026-12-29 14:00:00
+date: 2026-12-30 14:00:00
 sidebar: false
 authors:
   - name: Yu Feng
@@ -39,11 +39,10 @@ import { BlogAuthors } from '@rstackjs/doc-ui/blog-authors';
 
 # Rspack 2.4 发布公告
 
-_2026 年 12 月 29 日_
+_2026 年 12 月 30 日_
 
 <BlogAuthors />
 
-{/* TODO: 替换为 2.4 正式版 Banner 图 */}
 ![](https://assets.rspack.rs/rspack/rspack-banner-v2.4.png)
 
 Rspack 2.4 现已发布！以下是本次更新的主要变化。
@@ -78,6 +77,8 @@ Rspack 2.4 现已发布！以下是本次更新的主要变化。
 
 ![react-dashboard 构建峰值内存对比，冷构建降低 31.9%](/rspack-v2-4-peak-memory.svg)
 
+这些优化来自于我们对 lazy barrel 的改进，内部的调度机制，各个阶段的细粒度数据结构和算法的微优化。
+
 ### lazy barrel 优化 \{#lazy-barrel}
 
 [Lazy barrel](/zh/guide/advanced/lazy-barrel) 优化在构建时会跳过查找和解析无副作用 barrel 文件中未使用的重导出模块，但此前这项优化一旦遇到 `export *` 就会中断，导致所有深层 barrel 重导出的模块仍被全部构建。
@@ -110,25 +111,23 @@ export { default as Camera } from './Camera'; // 跳过
 
 为 JavaScript loader 设置 [`parallel: true`](/zh/guide/features/loader#parallel-loader) 后，Rspack 会把不同文件的处理任务分给多个 worker 线程。例如，多个 worker 可以同时用 `less-loader` 编译不同的 `.less` 文件，充分利用多核 CPU。
 
-以前，Rust 和 worker 之间的任务和结果都要经过 Node.js 主线程中转，增加了数据复制的开销。如果主线程正在执行同步插件，worker 即使已经空闲，也得等主线程分发下一个任务。
+以前，Rust 和 worker 之间的任务和结果都要经过 Node.js 主线程中转。假设一个 worker 刚编译完 `button.less`，而主线程正在执行同步插件。即使 `card.less` 已经准备好，worker 也得等主线程空下来才能拿到下一个任务。
 
-从 Rspack 2.4 开始，在原生平台上启用 `parallel` 时，Rspack 默认使用 **Parallel Loaders v2**，显著降低了构建时间。
-
-1. **直接分发任务。** Rust 直接向 worker 分发任务并接收结果，减少了数据复制。即使主线程繁忙，空闲的 worker 也能继续接收新任务。
+在 Rspack 2.4 中，Rust 直接向 worker 分发任务并接收结果，减少了中转时的数据复制。即使主线程还在执行插件，worker 也能接着编译 `card.less`。
 
 ![Parallel Loaders 任务分发对比，Rspack 2.4 由 Rust 直接向工作线程分发任务，无需主线程中转](/parallel-loaders-dispatch-zh.svg)
 
-2. **直接访问模块。** 当 loader 需要读取当前模块的信息时，worker 可以直接访问 Rust 中的模块实例，省去了通过主线程转发请求和结果的过程。
+**读取模块信息时也少了一次中转。** 以前，worker 需要通过主线程向 Rust 查询模块信息，再由主线程转发结果。现在，worker 可以直接访问 Rust 中的模块实例。
 
 ![Parallel Loaders 模块访问对比，Rspack 2.4 允许工作线程直接访问 Rust 模块实例](/parallel-loaders-rust-access-zh.svg)
 
 ## 产物体积优化 \{#bundle-size-optimizations}
 
-在 2.4 版本中通过进一步优化 tree shaking ，默认更小的产物 ID ，以及降低产物中样板代码生成冗余，改善了产物体积。
+在 Rspack 2.4 版本中通过进一步优化 tree shaking ，默认更小的产物 ID ，以及降低产物中样板代码生成冗余，改善了产物体积。
 
 ### Tree shaking \{#tree-shaking}
 
-Rspack 在 2.4 版本中针对常量传播分析和 ESM 命名空间访问做了进一步优化。
+我们针对常量传播分析和 ESM 命名空间访问做了进一步优化。
 
 现在能追踪到常量 `key` 对应的具体值，只将真正使用到的值标记为已使用，其他未使用的导出就可以从产物中移除。
 

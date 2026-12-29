@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 360" width="820" height="360" role="img" aria-label="Parallel Loaders v1 vs v2: worker direct access to Rust module instance">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 360" width="820" height="360" role="img" aria-label="In Rspack 2.4, workers access Rust module instances directly without going through the Node.js main thread.">
   <defs>
     <style>
       :root {
