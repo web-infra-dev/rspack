@@ -267,16 +267,16 @@ pub trait SourceExt {
 }
 
 impl<T: Source + 'static> SourceExt for T {
-  fn boxed(mut self) -> BoxSource {
-    if let Some(source) = self.as_any().downcast_ref::<BoxSource>() {
-      return source.clone();
-    }
-    // The replacement list cannot be mutated after the source is shared.
-    // Compact it here instead of adding interior mutability to source()/map().
-    if let Some(source) = (&mut self as &mut dyn Any).downcast_mut::<ReplaceSource>() {
-      source.shrink_to_fit();
-    }
-    Arc::from(self)
+  fn boxed(self) -> BoxSource {
+    castaway::match_type!(self, {
+      BoxSource as source => source,
+      ReplaceSource as mut source => {
+        // Compact the replacement list before sharing it.
+        source.shrink_to_fit();
+        Arc::new(source)
+      },
+      source => Arc::new(source),
+    })
   }
 }
 
