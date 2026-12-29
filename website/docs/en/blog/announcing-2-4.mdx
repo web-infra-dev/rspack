@@ -124,6 +124,8 @@ Rspack 2.4 introduces a new parallel loader implementation ([#17371](https://git
 
 In a real-world project with 60,000 files, the new parallel loader implementation cut build time by more than 15 seconds. See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
 
+If you run into compatibility issues with parallel loaders after upgrading, please [open an issue](https://github.com/web-infra-dev/rspack/issues/new?template=1-bug-report.en-US.yml) with a minimal reproduction so we can investigate. You can then set the `RSPACK_PARALLEL_LOADER=v1` environment variable before starting the build to temporarily switch back to the previous implementation, which routes tasks through the main thread.
+
 ## Bundle size optimizations \{#bundle-size-optimizations}
 
 Rspack 2.4 reduces bundle size with better tree shaking, shorter module and chunk IDs by default, and less boilerplate in the generated code.

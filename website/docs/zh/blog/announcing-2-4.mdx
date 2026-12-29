@@ -124,6 +124,8 @@ Rspack 2.4 带来了全新的并行 loader 实现（[#17371](https://github.com/
 
 在一个包含 6 万个文件的真实项目中，全新的并行 loader 实现带来了超过 15 秒的构建性能提升。详情及配置方式请参考 [并行 Loader](/zh/guide/features/loader#parallel-loader)。
 
+如果升级后遇到并行 loader 的兼容性问题，请向我们[提交 issue](https://github.com/web-infra-dev/rspack/issues/new?template=1-bug-report.en-US.yml) 并附上最小复现，方便我们定位问题，然后可以在启动构建前设置环境变量 `RSPACK_PARALLEL_LOADER=v1`，临时切回由主线程中转任务的旧实现。
+
 ## 产物体积优化 \{#bundle-size-optimizations}
 
 在 Rspack 2.4 版本中通过进一步优化 tree shaking ，默认更小的产物 ID ，以及降低产物中样板代码生成冗余，改善了产物体积。
