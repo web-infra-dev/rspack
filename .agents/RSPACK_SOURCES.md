@@ -139,8 +139,10 @@ only mapping metadata is needed, and a mapping can have no original location.
 | `false`   | `true`         | final line-only mappings                             |
 
 `final_source` is crate-private and means "feeding the terminal map encoder"; it does not describe
-mutability. `get_map` sets it to `true`. `ReplaceSource` requests `false` because it must split
-actual spans.
+mutability. `get_map` sets it to `true`. `ReplaceSource` requests `false` so it can split actual
+spans. With no edits it skips the bookkeeping but still requests spans, drops empty ones, and clears
+name indices that have no entry. Keep those two checks out of the shared source map streams: other
+readers use empty spans as boundaries.
 
 A bare `SourceMapSource` without an inner map shares its supplied map and therefore does
 not normalize it for `columns: false`. Wrapping or combining it forces the specialized streaming
