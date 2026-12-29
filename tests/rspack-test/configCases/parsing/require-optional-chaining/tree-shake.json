@@ -1,0 +1,5 @@
+{
+	"name": "app",
+	"version": "1.0.0",
+	"unusedSecret": "SHOULD_BE_TREE_SHAKEN_JSON"
+}

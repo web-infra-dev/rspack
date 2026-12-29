@@ -6,8 +6,13 @@ it("should keep optional chaining", () => {
 	expect(typeof bb?.a).toBe("object");
 	expect(bb.call?.().c).toBe(1);
 	expect(bb.call?.().b?.a).toBe(undefined);
+	expect(bb.missing?.().c).toBe(undefined);
 	expect(bb.a?.call()).toBe(2);
 	expect(bb.a?.c?.b).toBe(undefined);
+	expect(require("./b").a?.c?.b).toBe(undefined);
+	expect(require("./b").missing?.a).toBe(undefined);
+	expect(require("./b")?.missing?.a).toBe(undefined);
+	expect(require("./b").missing?.().c).toBe(undefined);
 });
 
 it("should evaluate optional members", () => {

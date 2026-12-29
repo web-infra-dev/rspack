@@ -1332,6 +1332,7 @@ impl<'parser> JavascriptParser<'parser> {
     let ast = self.ast.ast;
     let drive = self.plugin_drive();
     let (expr_info, await_import_member) = self.get_member_expression_info_and_await_import(expr);
+    self.member_expr_in_optional_chain = false;
     if let Some(expr_info) = expr_info {
       match expr_info {
         MemberExpressionInfo::Expression(expr_info) => {
@@ -1377,6 +1378,7 @@ impl<'parser> JavascriptParser<'parser> {
                 &expr_info.callee_members,
                 expr_info.call,
                 &expr_info.members,
+                &expr_info.members_optionals,
                 &expr_info.member_ranges,
                 for_name,
               )
@@ -1423,7 +1425,6 @@ impl<'parser> JavascriptParser<'parser> {
       }
     }
 
-    self.member_expr_in_optional_chain = false;
     self.walk_member_parts(expr, None);
   }
 
@@ -1749,8 +1750,13 @@ impl<'parser> JavascriptParser<'parser> {
 
     let mut callee_expression_info = None;
     if let Some(member) = callee_member {
+      // Nested optional calls inside a longer chain (e.g. `a.b?.().c`) do not
+      // enter through `enter_optional_chain`, so reflect this call's own
+      // optional flag before extracting the callee member chain.
+      self.member_expr_in_optional_chain = expr.optional(ast);
       let (member_info, await_import_member) =
         self.get_member_expression_info_and_await_import(member);
+      self.member_expr_in_optional_chain = false;
       match member_info {
         Some(MemberExpressionInfo::Call(expr_info))
           if expr_info
@@ -1762,6 +1768,7 @@ impl<'parser> JavascriptParser<'parser> {
                 &expr_info.callee_members,
                 expr_info.call,
                 &expr_info.members,
+                &expr_info.members_optionals,
                 &expr_info.member_ranges,
                 for_name,
               )
