@@ -76,6 +76,8 @@ struct ImportSpecifierExtras {
   branch_guard: Option<DependencyBranchGuard>,
   attributes: Option<ImportAttributes>,
   referenced_properties: Option<DestructuringAssignmentProperties>,
+  // The namespace access still runs when the local default binding is unused.
+  destructured_default_usage: Option<Arc<UsedByExports>>,
 }
 
 #[cacheable]
@@ -297,6 +299,13 @@ impl ESMImportSpecifierDependency {
     self.extras.get_or_insert_default().computed_export = Some(name);
   }
 
+  pub(crate) fn set_destructured_default_usage(&mut self, usage: Arc<UsedByExports>) {
+    self
+      .extras
+      .get_or_insert_default()
+      .destructured_default_usage = Some(usage);
+  }
+
   fn branch_guard(&self) -> Option<&DependencyBranchGuard> {
     self.extras.as_ref()?.branch_guard.as_ref()
   }
@@ -401,7 +410,7 @@ impl Dependency for ESMImportSpecifierDependency {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    runtime: Option<&RuntimeSpec>,
   ) -> Vec<ReferencedExport> {
     let mut ids = self.get_ids(module_graph);
     // namespace import
@@ -425,12 +434,25 @@ impl Dependency for ESMImportSpecifierDependency {
             .with_ns_access(true),
         ];
       }
-      return self.get_referenced_exports_in_destructuring(None);
-    }
-
-    // Only default imports and calls with a receiver depend on the target's exports type.
-    let is_default = ids[0] == "default";
-    if !is_default && (!self.call || self.direct_import) {
+      let Some(usage) = self
+        .extras
+        .as_ref()
+        .and_then(|e| e.destructured_default_usage.as_deref())
+      else {
+        return self.get_referenced_exports_in_destructuring(None);
+      };
+      if let Some(connection) = module_graph.connection_by_dependency_id(&self.id)
+        && !connection_active_used_by_exports(
+          connection,
+          runtime,
+          module_graph,
+          exports_info_artifact,
+          Some(usage),
+        )
+      {
+        return self.get_referenced_exports_in_destructuring(None);
+      }
+    } else if ids[0] != "default" && (!self.call || self.direct_import) {
       return self.get_referenced_exports_in_destructuring(Some(ids));
     }
 
@@ -451,7 +473,17 @@ impl Dependency for ESMImportSpecifierDependency {
       strict,
     );
 
-    if is_default {
+    if ids.is_empty() {
+      // Like ns.default, a destructured synthetic default exposes the whole exports object.
+      return match exports_type {
+        ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
+          create_exports_object_referenced()
+        }
+        _ => self.get_referenced_exports_in_destructuring(None),
+      };
+    }
+
+    if ids[0] == "default" {
       match exports_type {
         ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
           if ids.len() == 1 {
