@@ -68,7 +68,6 @@ Notable changes include:
 - [Ecosystem](#ecosystem)
   - [Rsbuild](#rsbuild)
   - [Rslib](#rslib)
-  - [Rsdoctor](#rsdoctor)
   - [Rstest](#rstest)
   - [Rspress](#rspress)
 
@@ -78,13 +77,9 @@ Notable changes include:
 
 ### Faster builds with lazy barrels \{#lazy-barrel}
 
-@hai-x
+[Lazy barrel](/guide/advanced/lazy-barrel) optimization speeds up builds by skipping unused re-exports in side-effect-free barrel files. Previously, this optimization stopped at `export *`, causing all nested barrels to build every module they re-exported.
 
-{/* TODO @hai-x Please add a lazy barrel benchmark with nested export * statements. Compare build times and the number of modules built in Rspack 2.3 and 2.4. */}
-
-Previously, when a side-effect-free barrel file re-exported another barrel with `export *`, importing a single symbol caused Rspack to request all exports from the nested barrel—building every re-exported module even when most were unused.
-
-Rspack 2.4 now propagates only the requested export names through `export *` chains in lazy barrel mode ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)). Unused modules behind nested barrels (such as icon packs or component libraries) stay lazy and skip parsing and analysis altogether:
+In Rspack 2.4, lazy barrel works across multiple layers of `export *`, so nested barrels still build only the modules that are needed ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)):
 
 ```js
 // index.js
@@ -96,12 +91,21 @@ export * from './all';
 
 // icons/all.js (sideEffects: false)
 export { default as Bolt } from './Bolt'; // built
-export { default as Camera } from './Camera'; // skipped (stays lazy)
+export { default as Camera } from './Camera'; // skipped
 ```
+
+The following cold-build benchmark imports two exports from each package:
+
+| Package             |     Modules built | Module graph build time |
+| ------------------- | ----------------: | ----------------------: |
+| `@ant-design/icons` | 1,719 → 15 (-99%) |              **-92.8%** |
+| `@mui/material`     |  853 → 524 (-39%) |              **-38.3%** |
+| `motion/react`      |  460 → 299 (-35%) |              **-25.8%** |
+| `echarts/charts`    |  412 → 165 (-60%) |              **-45.8%** |
 
 ### More tree shaking improvements \{#tree-shaking}
 
-Consider the same icon library, this time with a namespace import. Rspack 2.4 can trace the local constant `key` to `'Bolt'` and mark only `Bolt` as used. If nothing else uses `Camera`, Rspack can remove it from the bundle ([#17027](https://github.com/web-infra-dev/rspack/pull/17027)).
+Consider the example above, this time with a namespace import. Rspack 2.4 can trace the local constant `key` to `'Bolt'` and mark only `Bolt` as used. If nothing else uses `Camera`, Rspack can remove it from the bundle ([#17027](https://github.com/web-infra-dev/rspack/pull/17027)).
 
 ```js
 import * as Icons from './icons';
@@ -110,13 +114,20 @@ const key = 'Bolt';
 render(Icons[key]);
 ```
 
+Rspack also treats direct reads of statically known properties on an ESM namespace as side-effect free. When you destructure a namespace from a dynamic import, Rspack can now track which of its exports you use. In the example below, it can tell that you only use `ns.used`.
+
+```js
+const { ns } = await import('./barrel.js');
+ns.used();
+```
+
 ### Compact-hashed IDs by default \{#compact-hashed-ids}
 
 @LingyuCoder
 
-In production builds (including builds where `mode` is omitted), [`optimization.chunkIds`](/config/optimization#optimizationchunkids) and [`optimization.moduleIds`](/config/optimization#optimizationmoduleids) now default to `'compact-hashed'` instead of `'deterministic'` ([#17194](https://github.com/web-infra-dev/rspack/pull/17194)).
+Starting in Rspack 2.4, [`optimization.chunkIds`](/config/optimization#optimizationchunkids) and [`optimization.moduleIds`](/config/optimization#optimizationmoduleids) default to `compact-hashed` in production builds, including when you omit `mode`.
 
-`compact-hashed` selects the shortest available prefix from a stable hash, keeping module and chunk IDs deterministic for long-term caching while taking up less space in emitted bundles:
+`compact-hashed` uses the shortest available prefix of a stable hash as the ID, reducing bundle size while supporting long-term caching.
 
 ```js
 // Before (deterministic)
@@ -136,7 +147,7 @@ var __webpack_modules__ = {
 };
 ```
 
-Because generated IDs and filenames containing `[id]` may change, you can opt back into the previous production ID algorithm explicitly if your build relies on numeric IDs:
+Upgrading may change IDs and filenames that use `[id]`. If your project relies on numeric IDs, you can switch back to `deterministic`.
 
 ```js filename="rspack.config.mjs"
 export default {
@@ -149,11 +160,9 @@ export default {
 
 ### Smaller output for function calls \{#smaller-function-calls}
 
-@hai-x
+Bundlers normally compile imported function calls as `(0, mod.fn)()` so `mod` is not passed as `this`. Because minifiers cannot tell across modules whether `fn` uses `this`, this wrapper stays at every call site, including React hooks, `jsx()`, and utility functions.
 
-Calls to imported functions are normally wrapped in `(0, mod.fn)()` so `this` does not refer to the module exports object. Most helper functions, React hooks, and `jsx()` calls never read `this`, so this wrapper adds bytes at every call site and is hard for minifiers to remove safely.
-
-Rspack now analyzes both ESM and CommonJS exports and drops the `(0, ...)` wrapper whenever the called function is `this`-free ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)):
+Rspack 2.4 analyzes exported ESM and CommonJS functions and emits direct `mod.fn()` calls whenever a function does not use `this` ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)):
 
 ```js
 // Input
@@ -164,11 +173,11 @@ format(1);
 useState(0);
 
 // Before
-(0, _utils__rspack_import_0.format)(1);
+(0, utils.format)(1);
 (0, react.useState)(0);
 
 // After
-_utils__rspack_import_0.format(1);
+utils.format(1);
 react.useState(0);
 ```
 
@@ -231,20 +240,17 @@ On native platforms, Rspack now writes assets directly from Rust when using the 
 
 @intellild
 
-Previously, Rust sent loader tasks to worker threads through the Node.js main thread. When the main thread was busy, idle workers had to wait for it to forward the next task.
+Rspack 2.4 enables [Parallel Loaders v2](/guide/features/loader#parallel-loader) by default for loaders with parallel execution enabled ([#17371](https://github.com/web-infra-dev/rspack/pull/17371)). In a real-world project with 60,000 files, this delivered a build-time improvement of over 15 seconds by removing the Node.js main-thread bottleneck in two ways:
 
-On native platforms, Rspack 2.4 uses [Parallel Loaders v2](/guide/features/loader#parallel-loader) by default for loaders with parallel execution enabled. Rust dispatches tasks directly to workers and receives their results, reducing the work on the main thread ([#17371](https://github.com/web-infra-dev/rspack/pull/17371)).
+1. **Direct task dispatch without extra memory copies**: Rust sends tasks to workers and receives results directly without relaying or copying data through the Node.js main thread, so workers keep running even when the main thread is busy.
 
-Loaders that already use `parallel: true` need no changes. To run the earlier `less-loader` example in parallel, update its entry in the `use` array as shown below. Pass `options: {}` even if the loader needs no additional options.
+![Parallel Loaders v1 vs v2 task dispatch and memory copy comparison](/parallel-loaders-dispatch.svg)
 
-```diff
-  {
-    loader: 'less-loader',
-+   parallel: true,
-+   options: {},
-    cache: { version: process.env.THEME_VERSION },
-  },
-```
+2. **Direct worker access to Rust module instances**: Workers now access the underlying Rust module instance directly instead of detouring through the Node.js main thread.
+
+![Worker direct access to Rust module instance comparison](/parallel-loaders-rust-access.svg)
+
+See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
 
 ## New features
 
@@ -306,8 +312,6 @@ We [compared end-to-end HMR latency](https://github.com/stormslowly/build-tools-
 
 ## Improved HMR reliability
 
-@JSerFeng
-
 Recent HMR improvements reduce full page reloads and help preserve page state during development. They also make lazy compilation more reliable.
 
 - **Keep updates local.** When the last loadable chunk uniquely identifies the entire group, Rspack emits only that chunk's ID at the `import()` call site. If the group gains a dependency such as `theme.js`, Rspack can update the runtime mapping without changing the importer. This prevents the update from propagating unnecessarily ([#16328](https://github.com/web-infra-dev/rspack/pull/16328)).
@@ -316,7 +320,7 @@ Recent HMR improvements reduce full page reloads and help preserve page state du
 
 ## Ecosystem
 
-Alongside Rspack 2.4, there are updates across the Rstack ecosystem, including Rsbuild, Rslib, Rsdoctor, Rstest, and Rspress.
+Alongside Rspack 2.4, there are updates across the Rstack ecosystem, including Rsbuild, Rslib, Rstest, and Rspress.
 
 ### Rsbuild
 
@@ -426,12 +430,6 @@ const getDefault = compatGetDefaultExport(value);
 
   </Tab>
 </Tabs>
-
-### Rsdoctor
-
-@yifancong
-
-{/* TODO: Add Rsdoctor updates before 2.4.0 stable release */}
 
 ### Rstest
 

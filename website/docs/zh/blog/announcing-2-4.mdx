@@ -56,7 +56,7 @@ Rspack 2.4 现已发布！改进了 lazy barrel 后，即使导出通过多层 `
   - [提升 lazy barrel 构建性能](#lazy-barrel)
   - [更多 tree shaking 优化](#tree-shaking)
   - [默认启用 compact-hashed ID](#compact-hashed-ids)
-  - [更精简的函数调用输出](#smaller-function-calls)
+  - [更精简的函数调用代码](#smaller-function-calls)
   - [默认启用新版缓存后端](#new-cache-backend)
   - [默认磁盘输出改用原生文件系统](#native-fs-emit)
   - [直接向 worker 分发 loader 任务](#parallel-loaders)
@@ -68,7 +68,6 @@ Rspack 2.4 现已发布！改进了 lazy barrel 后，即使导出通过多层 `
 - [生态](#ecosystem)
   - [Rsbuild](#rsbuild)
   - [Rslib](#rslib)
-  - [Rsdoctor](#rsdoctor)
   - [Rstest](#rstest)
   - [Rspress](#rspress)
 
@@ -78,13 +77,9 @@ Rspack 2.4 现已发布！改进了 lazy barrel 后，即使导出通过多层 `
 
 ### 提升 lazy barrel 构建性能 \{#lazy-barrel}
 
-@hai-x
+[Lazy barrel](/zh/guide/advanced/lazy-barrel) 优化在构建时会跳过无副作用 barrel 文件中未使用的重导出模块。但此前这项优化一旦遇到 `export *` 就会中断，导致所有深层 barrel 重导出的模块仍被全部构建。
 
-{/* TODO @hai-x 请补充一个多层 export * 的 lazy barrel benchmark 用例，对比 Rspack 2.3 和 2.4 的构建耗时及实际构建的模块数。 */}
-
-此前，当一个无副作用（`sideEffects: false`）的 barrel 文件通过 `export *` 再次导出另一个 barrel 时，即使入口只导入了一个符号，Rspack 也会向内层 barrel 请求全部导出，导致大量未使用的模块被构建。
-
-Rspack 2.4 现支持在 lazy barrel 模式下将实际请求的导出名称沿 `export *` 链路向内传播（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）。对于图标库、组件库等存在多层 barrel 重导出的场景，未用到的模块将保持延迟状态，跳过解析与分析：
+在 Rspack 2.4 中，lazy barrel 可以穿透多层 `export *`，让深层 barrel 同样只构建实际需要的模块（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）：
 
 ```js
 // index.js
@@ -95,13 +90,22 @@ render(Bolt);
 export * from './all';
 
 // icons/all.js (sideEffects: false)
-export { default as Bolt } from './Bolt'; // 正常构建
-export { default as Camera } from './Camera'; // 跳过解析与分析
+export { default as Bolt } from './Bolt'; // 构建
+export { default as Camera } from './Camera'; // 跳过
 ```
+
+以下是冷构建中从各包导入两个导出时的对比：
+
+| 依赖包              |        构建模块数 | 模块图构建耗时 |
+| ------------------- | ----------------: | -------------: |
+| `@ant-design/icons` | 1,719 → 15 (-99%) |     **-92.8%** |
+| `@mui/material`     |  853 → 524 (-39%) |     **-38.3%** |
+| `motion/react`      |  460 → 299 (-35%) |     **-25.8%** |
+| `echarts/charts`    |  412 → 165 (-60%) |     **-45.8%** |
 
 ### 更多 tree shaking 优化 \{#tree-shaking}
 
-继续使用上面的图标库为例。如果改用命名空间导入，并通过局部常量 `key` 选择图标，Rspack 2.4 能追踪到 `key` 的值是 `'Bolt'`，因此只将 `Bolt` 标记为已使用。只要其他地方没有用到 `Camera`，它就可以从产物中移除（[#17027](https://github.com/web-infra-dev/rspack/pull/17027)）。
+继续使用上面的代码为例。如果改用命名空间导入，并通过局部常量 `key` 选择图标，Rspack 2.4 能追踪到 `key` 的值是 `'Bolt'`，因此只将 `Bolt` 标记为已使用。只要其他地方没有用到 `Camera`，它就可以从产物中移除（[#17027](https://github.com/web-infra-dev/rspack/pull/17027)）。
 
 ```js
 import * as Icons from './icons';
@@ -110,13 +114,20 @@ const key = 'Bolt';
 render(Icons[key]);
 ```
 
+现在还会识别 ESM 命名空间静态属性访问，视为无副作用。对于动态导入暴露的命名空间静态属性访问，现在也会正确追踪。
+
+```js
+const { ns } = await import('./barrel.js');
+ns.used();
+```
+
 ### 默认启用 compact-hashed ID \{#compact-hashed-ids}
 
 @LingyuCoder
 
-在生产模式构建（包括未显式指定 `mode` 的构建）中，[`optimization.chunkIds`](/zh/config/optimization#optimizationchunkids) 和 [`optimization.moduleIds`](/zh/config/optimization#optimizationmoduleids) 现默认设为 `'compact-hashed'`，替代原有的 `'deterministic'`（[#17194](https://github.com/web-infra-dev/rspack/pull/17194)）。
+从 Rspack 2.4 起，生产模式下的 [`optimization.chunkIds`](/zh/config/optimization#optimizationchunkids) 和 [`optimization.moduleIds`](/zh/config/optimization#optimizationmoduleids) 默认使用 `compact-hashed`，未设置 `mode` 时也一样。
 
-`compact-hashed` 通过从稳定哈希中选取最短可用前缀作为 ID，在保持模块与 chunk ID 确定性、利于长期缓存的同时，占用更小的产物体积：
+`compact-hashed` 取稳定哈希值的最短可用前缀作为 ID，既能减小产物体积，也有利于长期缓存。
 
 ```js
 // 优化前（deterministic）
@@ -136,7 +147,7 @@ var __webpack_modules__ = {
 };
 ```
 
-由于生成的 ID 以及包含 `[id]` 的文件名可能发生变化，如果你的构建依赖原先的数字 ID，可以显式切回 `'deterministic'`：
+升级后，ID 和包含 `[id]` 的文件名可能会变。如果项目依赖数字 ID，可以切回 `deterministic`。
 
 ```js filename="rspack.config.mjs"
 export default {
@@ -147,13 +158,11 @@ export default {
 };
 ```
 
-### 更精简的函数调用输出 \{#smaller-function-calls}
+### 更精简的函数调用代码 \{#smaller-function-calls}
 
-@hai-x
+调用导入的函数时，如果直接输出 `mod.fn()`，`mod` 会作为 `this` 传入，因此打包工具通常会将其编译为 `(0, mod.fn)()`。由于压缩器难以跨模块确认函数是否用到了 `this`，这层包裹会保留在每一个调用点（如 React Hook、`jsx()` 和常用工具函数）。
 
-调用从外部模块导入的函数时，打包产物通常会生成 `(0, mod.fn)()` 包裹，以确保被调函数的 `this` 不指向模块导出对象。但大多数工具函数、React hooks 以及 `jsx()` 等并不依赖 `this`，这层包裹不仅增加了每个调用点的体积，也让压缩器难以进一步优化。
-
-Rspack 现对 ESM 与 CommonJS 导出函数进行 `this` 引用分析，对不依赖 `this` 的导入函数调用直接移除 `(0, ...)` 包裹（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）：
+Rspack 2.4 会分析 ESM 和 CommonJS 导出的函数，在函数未使用 `this` 时直接输出 `mod.fn()`（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）：
 
 ```js
 // 输入
@@ -164,11 +173,11 @@ format(1);
 useState(0);
 
 // 优化前
-(0, _utils__rspack_import_0.format)(1);
+(0, utils.format)(1);
 (0, react.useState)(0);
 
 // 优化后
-_utils__rspack_import_0.format(1);
+utils.format(1);
 react.useState(0);
 ```
 
@@ -231,20 +240,19 @@ export default {
 
 @intellild
 
-以前，Rust 需要通过 Node.js 主线程向 worker 线程分发 loader 任务。如果主线程正忙，即使有空闲的 worker，也得等待主线程转发下一个任务。
+并行执行的 loader 现在默认使用 [Parallel Loaders v2](/zh/guide/features/loader#parallel-loader)（[#17371](https://github.com/web-infra-dev/rspack/pull/17371)）。
+在一个包含 6 万个文件的真实项目中，该优化带来了超过 15 秒的构建性能提升。
+Rspack 主要通过以下两方面绕过了 Node.js 主线程瓶颈：
 
-在原生平台上，已启用并行执行的 loader 现在默认使用 [Parallel Loaders v2](/zh/guide/features/loader#parallel-loader)。Rust 直接向 worker 分发任务并接收结果，省去了主线程转发任务和结果的开销（[#17371](https://github.com/web-infra-dev/rspack/pull/17371)）。
+1. **直接分发任务，减少内存复制**：Rust 直接向 worker 下发任务并接收结果，不再经由 Node.js 主线程中转和额外复制数据；即使主线程被同步 JS 插件占用，worker 也能持续执行。
 
-已配置 `parallel: true` 的 loader 无需修改。要为前面的 `less-loader` 开启并行执行，可以将 `use` 数组中的条目改为下面的写法。即使没有额外选项，也需要传入 `options: {}`。
+![Parallel Loaders v1 与 v2 任务分发与内存复制对比](/parallel-loaders-dispatch.svg)
 
-```diff
-  {
-    loader: 'less-loader',
-+   parallel: true,
-+   options: {},
-    cache: { version: process.env.THEME_VERSION },
-  },
-```
+2. **Worker 直接访问 Rust module 实例**：loader 在 worker 中可直接访问对应的 Rust module 实例，不再像之前那样绕道 Node.js 主线程转发请求。
+
+![Worker 直接访问 Rust module 实例对比](/parallel-loaders-rust-access.svg)
+
+详情及配置方式请参考 [并行 Loader](/zh/guide/features/loader#parallel-loader)。
 
 ## 新特性 \{#new-features}
 
@@ -306,8 +314,6 @@ export default {
 
 ## 提升 HMR 稳定性 \{#improved-hmr-reliability}
 
-@JSerFeng
-
 近期我们改进了 HMR，减少了整页刷新，尽可能保留页面的状态，这也让 `lazy compilation` 更加可用。
 
 - **缩小更新范围。** 当最后一个可加载的 chunk 能唯一确定整组依赖时，Rspack 只在 `import()` 的调用处生成对这个 chunk ID 的引用。新增 `theme.js` 时，只需更新运行时的依赖映射，调用方的代码可以保持不变，从而减少不必要的 HMR 传播（[#16328](https://github.com/web-infra-dev/rspack/pull/16328)）。
@@ -316,13 +322,59 @@ export default {
 
 ## 生态 \{#ecosystem}
 
-伴随 Rspack 2.4 的发布，Rstack 生态中的 Rsbuild、Rslib、Rsdoctor、Rstest 和 Rspress 也带来了以下更新。
+伴随 Rspack 2.4 的发布，Rstack 生态中的 Rsbuild、Rslib、Rstest 和 Rspress 也带来了以下更新。
 
 ### Rsbuild
 
-@chenjiahan
+#### 内置 CSS 支持 \{#rsbuild-builtin-css}
 
-{/* TODO: 2.4.0 正式发布前补充 Rsbuild 更新 */}
+Rsbuild 2.4 新增了 [内置 CSS 支持](https://rsbuild.rs/zh/config/css)。
+
+过去，Rsbuild 默认使用 JavaScript 实现的 `css-loader` 来处理 CSS 文件。现在，你可以通过一行配置启用 Rspack 内置的 Rust CSS 实现，减少 CSS 解析和转换的开销：
+
+```ts filename="rsbuild.config.ts"
+export default {
+  css: true,
+};
+```
+
+#### Solid 2 支持 \{#solid-2}
+
+随着 Solid 2.0 发布，我们也发布了 [`@rsbuild/plugin-solid`](https://github.com/rstackjs/rsbuild-plugin-solid) 2.0 版本，默认使用 Solid 的 Rust 编译器，JSX 编译速度相比 Babel 实现提升了 **10–20 倍**。
+
+使用 Solid 2 的项目也不再需要配置 Babel 插件：
+
+```diff filename="rsbuild.config.ts"
+  import { defineConfig } from '@rsbuild/core';
+- import { pluginBabel } from '@rsbuild/plugin-babel';
+  import { pluginSolid } from '@rsbuild/plugin-solid';
+
+  export default defineConfig({
+    plugins: [
+-     pluginBabel({ include: /\.(?:jsx|tsx)$/ }),
+      pluginSolid(),
+    ],
+  });
+```
+
+我们还发布了独立的 [`solid-loader`](https://www.npmjs.com/package/solid-loader)，它是 `@rsbuild/plugin-solid` 的底层实现。如果你直接使用 Rspack 构建项目，也可以通过 `solid-loader` 接入 Solid 2。
+
+#### 全栈应用部署 \{#full-stack-deployment}
+
+[Nitro](https://nitro.build/docs/rsbuild) 现已支持 Rsbuild。Nitro 是一个 JavaScript 服务端框架，提供了 API 路由、服务端渲染（SSR）和 WebSocket 等能力。
+
+通过 `nitro/rsbuild` 插件，你可以在同一个 Rsbuild 项目中开发和构建前后端代码，也可以在已有的 [TanStack Start 应用中集成 Nitro](https://nitro.build/examples/rsbuild-ssr-tss-react)。借助 Nitro 内置的[部署预设](https://nitro.build/deploy)，你可以将应用部署到 Node.js、Cloudflare Workers、Vercel 和 Netlify 等平台。
+
+```ts filename="rsbuild.config.ts"
+import { defineConfig } from '@rsbuild/core';
+import { nitro } from 'nitro/rsbuild';
+
+export default defineConfig({
+  plugins: [nitro()],
+});
+```
+
+如果你使用 Cloudflare Workers，也可以尝试社区提供的 [rsbuild-plugin-cloudflare](https://github.com/james-elicx/rsbuild-plugin-cloudflare) 插件。它支持在本地开发和预览时使用 Cloudflare Workers 的运行时 `workerd`，并生成可直接部署到 Cloudflare 的构建产物。
 
 ### Rslib
 
@@ -375,7 +427,7 @@ export default defineConfig({
 
 #### 新的运行时产物格式 \{#new-runtime-mode}
 
-Rslib 1.1 默认采用 Rspack 新的[运行时产物格式](/config/experiments#experimentsruntimemode)。在原有的产物格式（`runtimeMode: 'webpack'`）中，运行时导出的是一个挂载了多个辅助函数的 `__webpack_require__`。在新的产物格式（`runtimeMode: 'rspack'`）下，加载函数、模块工厂和辅助函数分别作为具名 ESM 绑定导出，每个产物 chunk 只需导入用到的绑定，便于下游打包工具进行静态分析和 tree shaking，移除未使用的运行时代码。
+Rslib 1.1 默认采用 Rspack 新的[运行时产物格式](/zh/config/experiments#experimentsruntimemode)。在原有的产物格式（`runtimeMode: 'webpack'`）中，运行时导出的是一个挂载了多个辅助函数的 `__webpack_require__`。在新的产物格式（`runtimeMode: 'rspack'`）下，加载函数、模块工厂和辅助函数分别作为具名 ESM 绑定导出，每个产物 chunk 只需导入用到的绑定，便于下游打包工具进行静态分析和 tree shaking，移除未使用的运行时代码。
 
 下面展示了两种模式下生成的运行时代码及使用它的 chunk 的组织方式（代码经过简化）。
 
@@ -426,12 +478,6 @@ const getDefault = compatGetDefaultExport(value);
 
   </Tab>
 </Tabs>
-
-### Rsdoctor
-
-@yifancong
-
-{/* TODO: 2.4.0 正式发布前补充 Rsdoctor 更新 */}
 
 ### Rstest
 
