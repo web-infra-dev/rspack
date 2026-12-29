@@ -58,7 +58,7 @@ impl RspackRegex {
         if index != 0 {
           return None;
         }
-        algo::find_segment(text, segment)?
+        segment.find(text)?
       }
       Algo::EndWith { .. } => {
         // The suffix optimization only retains the information needed by test().
