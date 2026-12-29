@@ -318,6 +318,54 @@ fn create_execute_task(
   crate::spawn_boxed(Box::pin(future))
 }
 
+#[cfg(not(target_family = "wasm"))]
+enum AggregateTimer {
+  Zero,
+  HighRes(Option<tokio_hrtime::Sleep>),
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl AggregateTimer {
+  fn new(timeout: Duration) -> Self {
+    if timeout.is_zero() {
+      Self::Zero
+    } else {
+      Self::HighRes(None)
+    }
+  }
+
+  async fn sleep_until(&mut self, deadline: Instant) {
+    match self {
+      Self::Zero => tokio::time::sleep_until(deadline).await,
+      Self::HighRes(sleep) => {
+        let target = deadline.into_std();
+        let sleep = match sleep.as_mut() {
+          Some(sleep) => {
+            sleep.reset(target);
+            sleep
+          }
+          None => sleep.insert(tokio_hrtime::sleep_until(target)),
+        };
+        sleep.await;
+      }
+    }
+  }
+}
+
+#[cfg(target_family = "wasm")]
+struct AggregateTimer;
+
+#[cfg(target_family = "wasm")]
+impl AggregateTimer {
+  fn new(_timeout: Duration) -> Self {
+    Self
+  }
+
+  async fn sleep_until(&mut self, deadline: Instant) {
+    tokio::time::sleep_until(deadline).await;
+  }
+}
+
 fn create_execute_aggregate_task(
   exec_tx: UnboundedSender<ExecEvent>,
   exec_aggregate_rx: ThreadSafetyReceiver<ExecAggregateEvent>,
@@ -327,8 +375,8 @@ fn create_execute_aggregate_task(
   aggregate_time: Arc<AggregateTime>,
 ) -> tokio::task::JoinHandle<()> {
   let future = async move {
-    #[cfg(not(target_family = "wasm"))]
-    let mut hr_sleep: Option<tokio_hrtime::Sleep> = None;
+    let timeout = Duration::from_millis(aggregate_timeout);
+    let mut timer = AggregateTimer::new(timeout);
     loop {
       let aggregate_rx = {
         // release the lock on exec_aggregate_rx
@@ -342,29 +390,11 @@ fn create_execute_aggregate_task(
 
       if let ExecAggregateEvent::Execute = aggregate_rx {
         running.store(true, Ordering::Relaxed);
-        let timeout = Duration::from_millis(aggregate_timeout);
         // Keep the initial wait for a resume flush, and extend it only for
         // events received while unpaused.
         let mut deadline = Instant::now() + timeout;
         let files = loop {
-          if timeout.is_zero() {
-            tokio::time::sleep_until(deadline).await;
-          } else {
-            #[cfg(not(target_family = "wasm"))]
-            {
-              let target = deadline.into_std();
-              let sleep = match hr_sleep.as_mut() {
-                Some(sleep) => {
-                  sleep.reset(target);
-                  sleep
-                }
-                None => hr_sleep.insert(tokio_hrtime::sleep_until(target)),
-              };
-              sleep.await;
-            }
-            #[cfg(target_family = "wasm")]
-            tokio::time::sleep_until(deadline).await;
-          }
+          timer.sleep_until(deadline).await;
 
           // Check the timestamp and take the batch under the same lock used
           // when recording events, so a new change cannot slip between them.
