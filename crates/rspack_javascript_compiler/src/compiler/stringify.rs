@@ -12,7 +12,7 @@ use swc_core::{
   common::{
     BytePos, FileName, LineCol, SourceFile, SourceMap as SwcSourceMap,
     comments::{Comments, SingleThreadedComments},
-    source_map::{MultiByteChar, SmallPos},
+    source_map::{MultiByteChar, SmallPos, SourceFileAnalysis},
     sync::Lrc,
   },
   ecma::{
@@ -167,6 +167,7 @@ impl JavaScriptCompiler {
     } else if let (Some(map), Some(file)) = (input_source_map.as_ref(), single_source_file)
       && map.source_root().is_none()
     {
+      let analysis = file.analyze();
       let mut converter = SourceMapPositionConverter::default();
       let mut previous_unnamed = None;
       let mut names = FxIndexSet::default();
@@ -178,7 +179,7 @@ impl JavaScriptCompiler {
         let (line, column) = if pos == BytePos(u32::MAX) {
           (1, 0)
         } else if pos >= file.start_pos && pos <= file.end_pos {
-          converter.convert(file, pos)?
+          converter.convert(file, pos, analysis)?
         } else {
           return None;
         };
@@ -293,7 +294,7 @@ fn build_rspack_source_map(
       return None;
     }
 
-    let (original_line, original_column) = position_converter.convert(file, pos)?;
+    let (original_line, original_column) = position_converter.convert(file, pos, file.analyze())?;
 
     let name_index = config
       .name_for_bytepos(pos)
@@ -351,8 +352,12 @@ struct SourceMapPositionState {
 impl SourceMapPositionConverter {
   /// Converts SWC UTF-8 byte positions to source-map positions. The source map
   /// specification requires columns to use zero-based UTF-16 code units.
-  fn convert(&mut self, file: &SourceFile, pos: BytePos) -> Option<(u32, u32)> {
-    let analysis = file.analyze();
+  fn convert(
+    &mut self,
+    file: &SourceFile,
+    pos: BytePos,
+    analysis: &SourceFileAnalysis,
+  ) -> Option<(u32, u32)> {
     let (line, line_start, line_end) = match &self.state {
       Some(state)
         if state.file_start == file.start_pos
@@ -483,9 +488,10 @@ impl SourceMapPositionConverter {
 #[doc(hidden)]
 pub fn benchmark_source_map_position_conversion(file: &SourceFile, positions: &[BytePos]) -> u64 {
   let mut converter = SourceMapPositionConverter::default();
+  let analysis = file.analyze();
   positions.iter().fold(0, |checksum, &pos| {
     let (line, column) = converter
-      .convert(file, pos)
+      .convert(file, pos, analysis)
       .expect("benchmark positions should be valid");
     checksum.wrapping_add((u64::from(line) << 32) | u64::from(column))
   })
