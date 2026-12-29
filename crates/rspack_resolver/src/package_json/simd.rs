@@ -168,8 +168,6 @@ pub struct PackageJson {
 
   raw_json: std::sync::Arc<JSONCell>,
   default_exports_keys: OnceLock<ExportsKeys>,
-  #[cfg(feature = "package_json_raw_json_api")]
-  description_directory: OnceLock<std::sync::Arc<Utf8PathBuf>>,
 
   #[cfg(feature = "package_json_raw_json_api")]
   data: std::sync::OnceLock<std::sync::Arc<PackageJsonData>>,
@@ -244,8 +242,6 @@ impl PackageJson {
       raw_json: std::sync::Arc::new(json_cell),
       default_exports_keys: OnceLock::new(),
       #[cfg(feature = "package_json_raw_json_api")]
-      description_directory: OnceLock::new(),
-      #[cfg(feature = "package_json_raw_json_api")]
       data: std::sync::OnceLock::new(),
     })
   }
@@ -293,7 +289,7 @@ impl PackageJson {
           || std::sync::Arc::new(serde_json::Value::Null),
           Self::serde_json_from,
         );
-        std::sync::Arc::new(PackageJsonData::from_json(json))
+        std::sync::Arc::new(PackageJsonData::from_json(self.directory(), json))
       })
       .json()
   }
@@ -303,8 +299,13 @@ impl PackageJson {
   pub fn description_data(&self) -> &std::sync::Arc<PackageJsonData> {
     self.data.get_or_init(|| {
       std::sync::Arc::new(self.raw_json.borrow_dependent().as_object().map_or_else(
-        || PackageJsonData::from_json(std::sync::Arc::new(serde_json::Value::Null)),
-        PackageJsonData::from_object,
+        || {
+          PackageJsonData::from_json(
+            self.directory(),
+            std::sync::Arc::new(serde_json::Value::Null),
+          )
+        },
+        |object| PackageJsonData::from_object(self.directory(), object),
       ))
     })
   }
@@ -320,14 +321,6 @@ impl PackageJson {
       .description_data()
       .get(path)
       .map(std::borrow::Cow::Borrowed)
-  }
-
-  /// Shared directory for module descriptions derived from this manifest.
-  #[cfg(feature = "package_json_raw_json_api")]
-  pub fn description_directory(&self) -> &std::sync::Arc<Utf8PathBuf> {
-    self
-      .description_directory
-      .get_or_init(|| std::sync::Arc::new(self.directory().to_path_buf()))
   }
 
   /// Directory to `package.json`
