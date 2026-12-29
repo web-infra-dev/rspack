@@ -183,49 +183,15 @@ react.useState(0);
 
 ### 默认启用新版缓存后端 \{#new-cache-backend}
 
-@ahabhgk
+Rspack 2.4 移除了旧版缓存后端。内存缓存和持久化缓存现在都使用新版后端。
 
-[Rspack 2.3](/zh/blog/announcing-2-3#cache-improvements) 中以实验特性推出的新版缓存后端现已成为顶层 [`cache`](/zh/config/cache) 配置下内存缓存与持久化缓存的默认实现，旧版缓存后端已移除（[#17385](https://github.com/web-infra-dev/rspack/pull/17385)）。
+- **按模块复用构建结果。** 旧版会从磁盘恢复上次构建的整张模块图。新版按模块校验缓存，根据当前的依赖关系构建模块图。例如，移除一条 `import` 再加回来后，只要缓存仍然有效，Rspack 就能跳过该模块的重新构建。
+- **后台写入。** 编译器空闲时，Rspack 在后台批量序列化缓存并写入磁盘。开发时连续保存文件，下一次重建无需等上一次构建的缓存全部写完。
+- **压缩缓存文件。** Rspack 在写入磁盘前用 LZ4 压缩缓存数据。相比旧版，新版持久化缓存的磁盘占用减少了约 **75%**。
+- **[Loader 缓存](/zh/guide/features/loader#loader-cache)。** 你可以单独缓存某个 loader 的转换结果。例如，客户端和服务端构建可以复用 `less-loader` 生成的 CSS，避免重复编译同一份 Less 文件。
+- **更易扩展的缓存架构。** 新版将缓存与增量构建解耦，由缓存后端统一管理各构建阶段的内存缓存和磁盘缓存。接下来，我们计划将缓存扩展到更多构建阶段，优化读写性能，并支持跨环境复用构建结果的 portable cache。
 
-`experiments.newCache` 现已标记为废弃，继续配置时会输出警告。如需关闭缓存请使用 `cache: false`，如需开启持久化缓存直接配置 `cache: { type: 'persistent' }` 即可：
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-  },
-};
-```
-
-同时，loader 级缓存（`module.rules[].use.cache`）也迎来了两项实用改进（[#16842](https://github.com/web-infra-dev/rspack/pull/16842)）：
-
-- **独立的 loader 缓存版本**：`cache` 现支持 `{ version?: string }` 对象写法，可在不影响顶层 `cache.version` 的前提下单独控制某个 loader 的缓存失效。
-- **基于资源的缓存键**：缓存键改为基于资源信息与解析后的 loader 标识，不再绑定 `module_identifier`，从而支持在不同规则顺序以及客户端 / SSR 构建之间复用缓存结果。
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-  },
-  module: {
-    rules: [
-      {
-        test: /\.less$/,
-        use: [
-          {
-            loader: 'less-loader',
-            cache: {
-              version: process.env.THEME_VERSION,
-            },
-          },
-        ],
-      },
-    ],
-  },
-};
-```
-
-例如，客户端和 SSR 构建都需要编译 `theme.less`。如果两次构建共享缓存，且输入、loader 配置和依赖相同，第二次构建就可以直接复用第一次生成的 CSS。修改 `THEME_VERSION` 后，`less-loader` 会重新编译，无需清空其他 loader 的缓存。
+升级时，删除已废弃的 `experiments.newCache`，保留现有的 [`cache`](/zh/config/cache) 配置。开发模式仍默认使用内存缓存，生产模式和 `none` 模式仍默认关闭缓存。如需跨进程复用构建结果，请设置 `cache: { type: 'persistent' }`。
 
 ### 默认磁盘输出改用原生文件系统 \{#native-fs-emit}
 

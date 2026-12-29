@@ -183,49 +183,15 @@ react.useState(0);
 
 ### New cache backend by default \{#new-cache-backend}
 
-@ahabhgk
+Rspack 2.4 removes the legacy cache backend. Memory and persistent caching now use the same new backend.
 
-The new cache backend introduced experimentally in [Rspack 2.3](/blog/announcing-2-3#cache-improvements) is now the default for both memory and persistent caching via the top-level [`cache`](/config/cache) option, and the legacy cache backend has been removed ([#17385](https://github.com/web-infra-dev/rspack/pull/17385)).
+- **Module-level caching.** The legacy backend restored the previous build's entire module graph from disk. Rspack now validates cached results per module and builds the graph using current dependencies. When you remove an import and later add it back, Rspack can skip rebuilding that module if its cached result is still valid.
+- **Background writes.** While the compiler is idle, Rspack serializes cache entries in batches and writes them to disk in the background. When you save files in quick succession, the next rebuild can start before the previous build's cache writes finish.
+- **Cache compression.** Rspack uses LZ4 to compress cache data before writing it to disk. The new persistent cache uses about **75% less disk space** than the legacy cache.
+- **[Loader caching](/guide/features/loader#loader-cache).** You can cache the output of an individual loader. For example, client and server builds can share the CSS that `less-loader` produces and avoid compiling the same Less file twice.
+- **A more extensible cache architecture.** Rspack now separates caching from incremental compilation. The cache backend manages storage in memory and on disk across build stages. We plan to cache more build stages, speed up cache reads and writes, and add portable caching so builds can share results across environments.
 
-`experiments.newCache` is now deprecated and emits a warning when configured. Use `cache: false` to disable caching, or configure `cache: { type: 'persistent' }` directly without the experimental flag:
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-  },
-};
-```
-
-Alongside this switch, loader caching (`module.rules[].use.cache`) has been improved ([#16842](https://github.com/web-infra-dev/rspack/pull/16842)):
-
-- **Per-loader cache invalidation**: `cache` now accepts `{ version?: string }` so individual loaders can invalidate their own cache entries independently of the top-level `cache.version`.
-- **Resource-based cache keys**: Entries are now keyed by resource data and resolved loader identity rather than `module_identifier`, allowing cached loader results to be reused across different rule indices and client/SSR builds.
-
-```js filename="rspack.config.mjs"
-export default {
-  cache: {
-    type: 'persistent',
-  },
-  module: {
-    rules: [
-      {
-        test: /\.less$/,
-        use: [
-          {
-            loader: 'less-loader',
-            cache: {
-              version: process.env.THEME_VERSION,
-            },
-          },
-        ],
-      },
-    ],
-  },
-};
-```
-
-For example, a client build and an SSR build may both compile `theme.less`. If they share a cache and the inputs, loader options and dependencies match, the second build can reuse the CSS from the first. Changing `THEME_VERSION` invalidates the `less-loader` entries without clearing other loaders' caches.
+When upgrading, remove the deprecated `experiments.newCache` option and keep your existing [`cache`](/config/cache) settings. Development mode still defaults to memory caching. Caching stays off by default in production and `none` modes. Set `cache: { type: 'persistent' }` to reuse results across processes.
 
 ### Native filesystem for default disk output \{#native-fs-emit}
 
