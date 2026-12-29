@@ -77,9 +77,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
 
   fn apply(&mut self) {
     let module_graph = self.build_module_graph_artifact.get_module_graph();
-    // Usage propagation changes visibility but never writes inlined names.
-    // Recompute this on every pass in case an earlier plugin has inlined exports.
-    let has_inlined_exports = self.exports_info_artifact.reset_usage_and_check_inlining();
+    self.exports_info_artifact.reset_all_exports_info_used();
     let mut q = Queue::new();
 
     let mut global_runtime: Option<RuntimeSpec> = if self.global {
@@ -140,7 +138,6 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
               block_id,
               &runtime,
               force_side_effects,
-              has_inlined_exports,
               dependencies,
             )
           },
@@ -255,7 +252,6 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     block_id: ModuleOrAsyncDependenciesBlock,
     runtime: &SharedRuntimeSpec,
     force_side_effects: bool,
-    has_inlined_exports: bool,
     dependencies: &mut Vec<(DependencyId, ModuleIdentifier)>,
   ) -> ModuleTasks {
     let compilation = self.compilation;
@@ -268,7 +264,6 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       &self.build_module_graph_artifact.side_effects_state_artifact,
       self.exports_info_artifact,
       self.global,
-      has_inlined_exports,
       dependencies,
     );
     let mut map = IdentifierMap::with_capacity_and_hasher(dependencies.len(), Default::default());
@@ -646,7 +641,6 @@ fn collect_active_dependencies(
   side_effects_state_artifact: &SideEffectsStateArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
   global: bool,
-  has_inlined_exports: bool,
   dependencies: &mut Vec<(DependencyId, ModuleIdentifier)>,
 ) -> Vec<ProcessBlockTask> {
   let mut q = vec![];
@@ -660,7 +654,6 @@ fn collect_active_dependencies(
     module_graph_cache,
     side_effects_state_artifact,
     exports_info_artifact,
-    has_inlined_exports,
   );
   let mut current = match block_id {
     ModuleOrAsyncDependenciesBlock::Module(module) => {

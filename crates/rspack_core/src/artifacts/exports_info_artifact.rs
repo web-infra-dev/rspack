@@ -2,7 +2,7 @@ use rayon::prelude::*;
 use rspack_collections::IdentifierMap;
 
 use crate::{
-  ArtifactExt, ExportsInfo, ExportsInfoData, ModuleIdentifier, UsedNameItem,
+  ArtifactExt, ExportsInfo, ExportsInfoData, ModuleIdentifier,
   incremental::{Incremental, IncrementalPasses},
   module_graph::rollback,
 };
@@ -110,27 +110,15 @@ impl ExportsInfoArtifact {
   }
 
   pub fn reset_all_exports_info_used(&mut self) {
-    self.reset_usage_and_check_inlining();
-  }
-
-  /// Reset usage and report any inlined names reachable via export lookup.
-  /// Include nested tables and fallback names even if currently unused.
-  pub fn reset_usage_and_check_inlining(&mut self) -> bool {
-    self
-      .exports_info_map
-      .par_iter_mut()
-      .map(|(_, exports_info)| {
-        let mut has_inlined_exports = false;
+    self.exports_info_map.par_iter_mut().for_each(
+      |(_, exports_info): (&ExportsInfo, &mut ExportsInfoData)| {
         for export_info in exports_info.exports_mut().values_mut() {
           export_info.set_has_use_info();
-          has_inlined_exports |= matches!(export_info.used_name(), Some(UsedNameItem::Inlined(_)));
         }
         exports_info.side_effects_only_info_mut().set_has_use_info();
-        let other = exports_info.other_exports_info_mut();
-        other.set_has_use_info();
-        has_inlined_exports || matches!(other.used_name(), Some(UsedNameItem::Inlined(_)))
-      })
-      .reduce(|| false, |a, b| a || b)
+        exports_info.other_exports_info_mut().set_has_use_info();
+      },
+    );
   }
 }
 

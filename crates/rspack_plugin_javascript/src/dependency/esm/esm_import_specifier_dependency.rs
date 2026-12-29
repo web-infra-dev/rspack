@@ -944,8 +944,8 @@ static ESM_IMPORT_SPECIFIER_DEPENDENCY_CONDITION: LazyLock<DependencyCondition> 
 
 /// InnerGraph shares one UsedByExports per top-level symbol. Its uses tend to
 /// be adjacent, so only keep the last set evaluated in this read-only scan.
+#[derive(Default)]
 struct ImportSpecifierConditions<'a> {
-  has_inlined_exports: bool,
   last: Option<(&'a UsedByExports, ModuleIdentifier, bool)>,
 }
 
@@ -956,12 +956,8 @@ pub(crate) fn import_specifier_conditions<'a>(
   module_graph_cache: &'a ModuleGraphCacheArtifact,
   side_effects_state_artifact: &'a SideEffectsStateArtifact,
   exports_info_artifact: &'a ExportsInfoArtifact,
-  has_inlined_exports: bool,
 ) -> impl FnMut(&ModuleGraphConnection, &DependencyCondition) -> Option<ConnectionState> + 'a {
-  let mut conditions = ImportSpecifierConditions {
-    has_inlined_exports,
-    last: None,
-  };
+  let mut conditions = ImportSpecifierConditions::default();
   let import_condition = &*ESM_IMPORT_SPECIFIER_DEPENDENCY_CONDITION;
   move |connection, condition| {
     // A branch guard wraps the import in a distinct condition.
@@ -993,7 +989,10 @@ fn import_specifier_state<'a>(
     .dependency_by_id(&connection.dependency_id)
     .downcast_ref::<ESMImportSpecifierDependency>()
     .expect("should be ESMImportSpecifierDependency");
-  let state = if conditions.as_ref().is_some_and(|c| !c.has_inlined_exports)
+  // Only FlagDependencyUsagePlugin supplies `conditions`. Its scan runs before
+  // InlineExportsPlugin (stage 100), so no bindings have been inlined yet.
+  // Revisit this shortcut if usage analysis can run again after inlining.
+  let state = if conditions.is_some()
     || connection_active_inline_value_for_esm_import_specifier(
       dependency,
       connection,
