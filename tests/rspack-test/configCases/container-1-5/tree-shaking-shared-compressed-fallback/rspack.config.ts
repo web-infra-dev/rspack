@@ -11,22 +11,25 @@ class CompressFallbackPlugin {
     compiler.hooks.thisCompilation.tap(
       'CompressFallbackPlugin',
       (compilation) => {
-        compilation.hooks.processAssets.tap(
-          {
-            name: 'CompressFallbackPlugin',
-            stage: Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_TRANSFER,
-          },
-          (assets) => {
-            for (const name of Object.keys(assets)) {
-              if (!name.endsWith('share-entry.js')) continue;
+        const compress = (version: string, stage: number) => {
+          compilation.hooks.processAssets.tap(
+            { name: 'CompressFallbackPlugin', stage },
+            (assets) => {
+              const name = `${version}/share-entry.js`;
+              const source = assets[name];
+              if (!source) return;
               compilation.emitAsset(
                 `${name}.gz`,
-                new sources.RawSource(gzipSync(assets[name].buffer())),
+                new sources.RawSource(gzipSync(source.buffer())),
               );
               compilation.deleteAsset(name);
-            }
-          },
-        );
+            },
+          );
+        };
+
+        // Remove one version before hashing and the other after hashing.
+        compress('1.0.0', Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE);
+        compress('2.0.0', Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_TRANSFER);
       },
     );
   }
