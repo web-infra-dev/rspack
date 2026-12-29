@@ -17,6 +17,16 @@ impl ChunkBitmap {
     self.words[bit / 64] |= 1u64 << (bit % 64);
   }
 
+  pub(super) fn single_word(&self) -> u64 {
+    debug_assert_eq!(self.words.len(), 1);
+    self.words[0]
+  }
+
+  pub(super) fn set_single_word(&mut self, word: u64) {
+    debug_assert_eq!(self.words.len(), 1);
+    self.words[0] = word;
+  }
+
   pub(super) fn is_subset(&self, other: &Self) -> bool {
     debug_assert_eq!(self.words.len(), other.words.len());
     self
