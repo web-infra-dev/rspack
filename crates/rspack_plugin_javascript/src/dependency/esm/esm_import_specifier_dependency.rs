@@ -747,8 +747,10 @@ impl ESMImportSpecifierDependencyTemplate {
         source.replace_static(dep.range.start, dep.range.end, " false", None)
       }
       _ => {
-        let used_name_ids = if matches!(exports_type, ExportsType::DefaultWithNamed)
-          && first == "default"
+        let used_name_ids = if matches!(
+          exports_type,
+          ExportsType::DefaultOnly | ExportsType::DefaultWithNamed
+        ) && first == "default"
           && ids.len() > 1
         {
           &ids[1..]
