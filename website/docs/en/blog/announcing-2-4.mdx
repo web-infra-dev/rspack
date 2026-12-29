@@ -212,6 +212,13 @@ utils.format(1);
 react.useState(0);
 ```
 
+We compared production builds with and without this optimization. The savings below cover all minified JavaScript chunks, including those loaded on demand.
+
+| Project                                                                                     | Fewer wrapped calls | Minified JS saved |       gzip saved |     Brotli saved |
+| ------------------------------------------------------------------------------------------- | ------------------: | ----------------: | ---------------: | ---------------: |
+| [Grafana](https://github.com/grafana/grafana/tree/fdd5021a30f473d50fd9e1b7063fbb08b2a6883a) |      91,953 (86.5%) | 350.3 KiB (0.51%) | 40.9 KiB (0.22%) | 27.5 KiB (0.18%) |
+| [Sentry](https://github.com/getsentry/sentry/tree/9daf14768eedd421436cde835fde598ef6b4cb16) |     214,632 (96.1%) | 833.3 KiB (1.76%) | 76.2 KiB (0.56%) | 44.0 KiB (0.38%) |
+
 ## New features
 
 ### Improved text and binary imports \{#rules-as}
