@@ -246,16 +246,14 @@ export default {
 
 ### `nativeWatcher` 支持轮询和软链接 \{#rspack-watcher}
 
-`nativeWatcher` 是 Rspack 对标 [Watchpack](https://github.com/webpack/watchpack) 用 Rust 实现的文件监听器。重新构建时，Rspack 会复用同一个监听器实例，根据依赖的变化更新监听的文件和目录。
+`nativeWatcher` 是 Rspack 用 Rust 实现的文件监听器，对标 [Watchpack](https://github.com/webpack/watchpack)。它目前仍处于实验阶段，将 [`experiments.nativeWatcher`](/zh/config/experiments#experimentsnativewatcher) 设为 `true` 即可试用。
 
-目前，`nativeWatcher` 仍处于实验阶段，Rspack 默认使用 Watchpack。你可以将 [`experiments.nativeWatcher`](/zh/config/experiments#experimentsnativewatcher) 设为 `true` 来试用。
+在 Rspack 2.4 中，我们重构了 `nativeWatcher`，让它在使用文件系统通知或定时轮询时都能跟踪软链接。至此，`nativeWatcher` 已支持 Rspack 的全部文件监听选项。
 
-近期，我们重构了 `nativeWatcher`，让系统通知和定时轮询两种监听方式共用同一套软链接跟踪逻辑。随着 Rspack 2.4 新增对轮询和软链接的支持，`nativeWatcher` 已覆盖 Rspack 目前提供的所有文件监听选项。
-
-- **[轮询文件变化](/zh/config/watch#watchoptionspoll)**。在某些 Docker 挂载目录或 NFS 等网络文件系统中，原生文件监听可能无法正常工作。此时可以改用轮询，例如将 `watchOptions.poll` 设为 `1000`，让 Rspack 每秒检查一次文件变化（[#17965](https://github.com/web-infra-dev/rspack/pull/17965)）。
+- **[轮询文件变化](/zh/config/watch#watchoptionspoll)**。在某些 Docker 挂载目录或 NFS 等网络文件系统中，文件变更通知可能不可靠。这时可以改用轮询。例如，将 `watchOptions.poll` 设为 `1000`，Rspack 就会每秒检查一次文件变化（[#17965](https://github.com/web-infra-dev/rspack/pull/17965)）。
 - **[跟踪软链接](/zh/config/watch#watchoptionsfollowsymlinks)**。如果需要监听软链接本身或其指向的目录，可以开启 `watchOptions.followSymlinks`（[#17146](https://github.com/web-infra-dev/rspack/pull/17146)）。
 
-我们在 Linux 上用四个不同规模的 React 项目进行了 [HMR 性能测试](https://github.com/stormslowly/build-tools-performance/actions/runs/52424415301)。从 Watchpack 切换到 `nativeWatcher` 后，端到端 HMR 耗时（从修改文件到浏览器执行新代码）缩短了 **9.7%～18.1%**。其中，React Dashboard 的 HMR 耗时从 47 ms 降至 38.5 ms。
+我们在 Linux 上对四个不同规模的 React 项目进行了 [HMR 性能测试](https://github.com/stormslowly/build-tools-performance/actions/runs/52424415301)，测量从修改文件到浏览器执行新代码的时间。与 Watchpack 相比，`nativeWatcher` 将端到端 HMR 耗时缩短了 **9.7%～18.1%**。其中，React Dashboard 的 HMR 耗时从 47 ms 降至 38.5 ms。
 
 ## 提升 HMR 稳定性 \{#improved-hmr-reliability}
 
