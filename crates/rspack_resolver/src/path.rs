@@ -65,7 +65,7 @@ impl PathUtil for Utf8Path {
 
     #[cfg(unix)]
     {
-      use rspack_paths::Utf8PathExt;
+      use rspack_paths::{Utf8PathExt, is_clean_relative_path};
       let mut base = self;
       let mut name = subpath
         .as_str()
@@ -75,11 +75,7 @@ impl PathUtil for Utf8Path {
         base = base.parent().unwrap_or(base);
         name = rest;
       }
-      if name
-        .as_bytes()
-        .split(|&b| b == b'/')
-        .all(|part| !matches!(part, b"" | b"." | b".."))
-      {
+      if is_clean_relative_path(name) {
         return base.join_child(name);
       }
     }
