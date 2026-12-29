@@ -1,6 +1,6 @@
 ---
 description: 'Rspack 2.4 提升了 lazy barrel 的构建性能，改进了 ESM 命名空间的 tree shaking，并通过默认启用 compact-hashed ID 和精简函数调用代码减小产物体积。'
-date:
+date: 2026-12-29 14:00:00
 sidebar: false
 authors:
   - name: Yu Feng
@@ -37,29 +37,34 @@ import { Tabs, Tab } from '@theme';
 
 # Rspack 2.4 发布公告
 
-_2026 年 12 月 日_
+_2026 年 12 月 29 日_
 
 <BlogAuthors />
 
 {/* TODO: 替换为 2.4 正式版 Banner 图 */}
 ![](https://assets.rspack.rs/rspack/rspack-banner-v2.4.png)
 
-Rspack 2.4 现已发布！改进了 lazy barrel 后，即使导出通过多层 `export *` 转发，Rspack 也能跳过未使用的模块，提高构建性能。对于通过常量键访问的 ESM 命名空间，Rspack 现在能更精准地识别用到的导出。默认启用的 compact-hashed ID 和更精简的函数调用代码进一步减小了产物体积。
+Rspack 2.4 现已发布！相比 Rspack 2.3，Rspack 2.4 在构建性能、峰值内存占用都有显著提升。
 
-本次更新还默认启用了新版缓存实现，改进了并行 loader 的任务调度和 HMR 的稳定性。你还可以用 `module.rules[].as` 改写规则匹配路径，分别为 JavaScript 和 CSS 配置 `devtool`。
+在 [build-tools-performance](https://github.com/rstackjs/build-tools-performance) 中，**冷构建耗时平均减少了 44%**。其中，React 5k 的冷构建耗时从 3.14 秒缩短至 1.17 秒，降幅达 **63%**。
+
+![Rspack 2.3 与 2.4 的冷构建耗时对比，四个场景的耗时减少了 29% 至 63%](/rspack-v2-4-cold-build.svg)
+
+冷构建的峰值内存平均降低了 **29%**。启用持久化缓存后，峰值内存相比 2.3 平均降低了 **55%**，在 Popular Libs 场景中降幅达到 **78%**。
+
+![Rspack 2.3 与 2.4 的构建峰值内存对比，未启用和启用缓存时的平均降幅分别为 29% 和 55%](/rspack-v2-4-peak-memory.svg)
 
 ---
 
-值得关注的变更如下：
+本次更新值得关注的变更如下：
 
-- [性能与产物体积优化](#performance)
-  - [提升 lazy barrel 构建性能](#lazy-barrel)
+- 性能提升
+  - [lazy barrel 优化](#lazy-barrel)
+  - [直接向 worker 分发 loader 任务](#parallel-loaders)
+- 产物体积优化
   - [更多 tree shaking 优化](#tree-shaking)
   - [默认启用 compact-hashed ID](#compact-hashed-ids)
   - [更精简的函数调用代码](#smaller-function-calls)
-  - [默认启用新版缓存后端](#new-cache-backend)
-  - [默认磁盘输出改用原生文件系统](#native-fs-emit)
-  - [直接向 worker 分发 loader 任务](#parallel-loaders)
 - [新特性](#new-features)
   - [使用 `module.rules[].as` 改写匹配路径](#rules-as)
   - [按资源类型配置 `devtool` 数组](#devtool-arrays)
@@ -71,13 +76,11 @@ Rspack 2.4 现已发布！改进了 lazy barrel 后，即使导出通过多层 `
   - [Rstest](#rstest)
   - [Rspress](#rspress)
 
-## 性能与产物体积优化 \{#performance}
+## 性能提升 \{#performance}
 
-{/* TODO: 如后续有 2.3 -> 2.4 的整体构建耗时 / 内存 / 产物体积基准数据，可在此补充 */}
+### lazy barrel 优化 \{#lazy-barrel}
 
-### 提升 lazy barrel 构建性能 \{#lazy-barrel}
-
-[Lazy barrel](/zh/guide/advanced/lazy-barrel) 优化在构建时会跳过无副作用 barrel 文件中未使用的重导出模块。但此前这项优化一旦遇到 `export *` 就会中断，导致所有深层 barrel 重导出的模块仍被全部构建。
+[Lazy barrel](/zh/guide/advanced/lazy-barrel) 优化在构建时会跳过查找和解析无副作用 barrel 文件中未使用的重导出模块。但此前这项优化一旦遇到 `export *` 就会中断，导致所有深层 barrel 重导出的模块仍被全部构建。
 
 在 Rspack 2.4 中，lazy barrel 可以穿透多层 `export *`，让深层 barrel 同样只构建实际需要的模块（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）：
 
@@ -103,9 +106,27 @@ export { default as Camera } from './Camera'; // 跳过
 | `motion/react`      |  460 → 299 (-35%) |     **-25.8%** |
 | `echarts/charts`    |  412 → 165 (-60%) |     **-45.8%** |
 
+### 直接向 worker 分发 loader 任务 \{#parallel-loaders}
+
+并行执行的 loader 现在默认使用 [Parallel Loaders v2](/zh/guide/features/loader#parallel-loader)（[#17371](https://github.com/web-infra-dev/rspack/pull/17371)）。
+在一个包含 6 万个文件的真实项目中，该优化带来了超过 15 秒的构建性能提升。
+Rspack 主要通过以下两方面绕过了 Node.js 主线程瓶颈：
+
+1. **直接分发任务，减少内存复制**：Rust 直接向 worker 下发任务并接收结果，不再经由 Node.js 主线程中转和额外复制数据；即使主线程被同步 JS 插件占用，worker 也能持续执行。
+
+![Parallel Loaders v1 与 v2 任务分发与内存复制对比](/parallel-loaders-dispatch.svg)
+
+2. **Worker 直接访问 Rust module 实例**：loader 在 worker 中可直接访问对应的 Rust module 实例，不再像之前那样绕道 Node.js 主线程转发请求。
+
+![Worker 直接访问 Rust module 实例对比](/parallel-loaders-rust-access.svg)
+
+详情及配置方式请参考 [并行 Loader](/zh/guide/features/loader#parallel-loader)。
+
+## 产物体积优化
+
 ### 更多 tree shaking 优化 \{#tree-shaking}
 
-继续使用上面的代码为例。如果改用命名空间导入，并通过局部常量 `key` 选择图标，Rspack 2.4 能追踪到 `key` 的值是 `'Bolt'`，因此只将 `Bolt` 标记为已使用。只要其他地方没有用到 `Camera`，它就可以从产物中移除（[#17027](https://github.com/web-infra-dev/rspack/pull/17027)）。
+Rspack 现在能追踪到常量 `key` 的值是 `'Bolt'`，因此只将 `Bolt` 标记为已使用。只要其他地方没有用到 `Camera`，它就可以从产物中移除（[#17027](https://github.com/web-infra-dev/rspack/pull/17027)）。
 
 ```js
 import * as Icons from './icons';
@@ -114,7 +135,14 @@ const key = 'Bolt';
 render(Icons[key]);
 ```
 
-现在还会识别 ESM 命名空间静态属性访问，视为无副作用。对于动态导入暴露的命名空间静态属性访问，现在也会正确追踪。
+也会识别 ESM 命名空间静态属性访问，在判定模块是否有副作用时视为无副作用。
+
+```js
+import * as Icons from './icons';
+Icons['Bolt'];
+```
+
+对于动态导入暴露的命名空间静态属性访问，现在也会正确追踪。
 
 ```js
 const { ns } = await import('./barrel.js');
@@ -122,8 +150,6 @@ ns.used();
 ```
 
 ### 默认启用 compact-hashed ID \{#compact-hashed-ids}
-
-@LingyuCoder
 
 从 Rspack 2.4 起，生产模式下的 [`optimization.chunkIds`](/zh/config/optimization#optimizationchunkids) 和 [`optimization.moduleIds`](/zh/config/optimization#optimizationmoduleids) 默认使用 `compact-hashed`，未设置 `mode` 时也一样。
 
@@ -158,7 +184,7 @@ export default {
 };
 ```
 
-### 更精简的函数调用代码 \{#smaller-function-calls}
+### 更精简的产物生成 \{#smaller-function-calls}
 
 调用导入的函数时，如果直接输出 `mod.fn()`，`mod` 会作为 `this` 传入，因此打包工具通常会将其编译为 `(0, mod.fn)()`。由于压缩器难以跨模块确认函数是否用到了 `this`，这层包裹会保留在每一个调用点（如 React Hook、`jsx()` 和常用工具函数）。
 
@@ -180,45 +206,6 @@ useState(0);
 utils.format(1);
 react.useState(0);
 ```
-
-### 默认启用新版缓存后端 \{#new-cache-backend}
-
-Rspack 2.4 移除了旧版缓存后端。内存缓存和持久化缓存现在都使用新版后端。
-
-- **按模块复用构建结果。** 旧版会从磁盘恢复上次构建的整张模块图。新版按模块校验缓存，根据当前的依赖关系构建模块图。例如，移除一条 `import` 再加回来后，只要缓存仍然有效，Rspack 就能跳过该模块的重新构建。
-- **后台写入。** 编译器空闲时，Rspack 在后台批量序列化缓存并写入磁盘。开发时连续保存文件，下一次重建无需等上一次构建的缓存全部写完。
-- **压缩缓存文件。** Rspack 在写入磁盘前用 LZ4 压缩缓存数据。相比旧版，新版持久化缓存的磁盘占用减少了约 **75%**。
-- **[Loader 缓存](/zh/guide/features/loader#loader-cache)。** 你可以单独缓存某个 loader 的转换结果。例如，客户端和服务端构建可以复用 `less-loader` 生成的 CSS，避免重复编译同一份 Less 文件。
-- **更易扩展的缓存架构。** 新版将缓存与增量构建解耦，由缓存后端统一管理各构建阶段的内存缓存和磁盘缓存。接下来，我们计划将缓存扩展到更多构建阶段，优化读写性能，并支持跨环境复用构建结果的 portable cache。
-
-升级时，删除已废弃的 `experiments.newCache`，保留现有的 [`cache`](/zh/config/cache) 配置。开发模式默认开启内存缓存。如需启用持久化缓存，请手动设置 `cache: { type: 'persistent' }`。
-
-### 默认磁盘输出改用原生文件系统 \{#native-fs-emit}
-
-@LingyuCoder
-
-在原生平台上，Rspack 现在默认由 Rust 直接将构建产物写入磁盘（[#17278](https://github.com/web-infra-dev/rspack/pull/17278)）。例如，同时构建客户端和服务端时，即使一个编译器的同步 JavaScript loader 占用了 Node.js 主线程，另一个编译器也能继续写入 `main.js`。
-
-> [!NOTE]
-> 原生写盘会绕过在 Rspack 加载前或 `emit` 阶段对 `node:fs` 的 monkey patch。如果你的构建或插件需要拦截产物写入，请在调用 `run()` 或 `watch()` 之前设置自定义的 `compiler.outputFileSystem`。
-
-### 直接向 worker 分发 loader 任务 \{#parallel-loaders}
-
-@intellild
-
-并行执行的 loader 现在默认使用 [Parallel Loaders v2](/zh/guide/features/loader#parallel-loader)（[#17371](https://github.com/web-infra-dev/rspack/pull/17371)）。
-在一个包含 6 万个文件的真实项目中，该优化带来了超过 15 秒的构建性能提升。
-Rspack 主要通过以下两方面绕过了 Node.js 主线程瓶颈：
-
-1. **直接分发任务，减少内存复制**：Rust 直接向 worker 下发任务并接收结果，不再经由 Node.js 主线程中转和额外复制数据；即使主线程被同步 JS 插件占用，worker 也能持续执行。
-
-![Parallel Loaders v1 与 v2 任务分发与内存复制对比](/parallel-loaders-dispatch.svg)
-
-2. **Worker 直接访问 Rust module 实例**：loader 在 worker 中可直接访问对应的 Rust module 实例，不再像之前那样绕道 Node.js 主线程转发请求。
-
-![Worker 直接访问 Rust module 实例对比](/parallel-loaders-rust-access.svg)
-
-详情及配置方式请参考 [并行 Loader](/zh/guide/features/loader#parallel-loader)。
 
 ## 新特性 \{#new-features}
 
@@ -283,6 +270,11 @@ export default {
 - **缩小更新范围。** 当最后一个可加载的 chunk 能唯一确定整组依赖时，Rspack 只在 `import()` 的调用处生成对这个 chunk ID 的引用。新增 `theme.js` 时，只需更新运行时的依赖映射，调用方的代码可以保持不变，从而减少不必要的 HMR 传播（[#16328](https://github.com/web-infra-dev/rspack/pull/16328)）。
 - **先加载新增依赖。** 对于已加载的产物，HMR 会在执行 `accept` 回调前加载新增的依赖 Chunk，确保更新后的代码能访问他所需要的所有依赖模块。
 - **避免混用不同版本的代码。** 如果另一次 `import()` 恰好与热更新同时发生，运行时会在安装 JavaScript chunk 前校验其内容哈希。版本不匹配时，运行时会尝试同步到最新构建并重新加载该 chunk（[#16585](https://github.com/web-infra-dev/rspack/pull/16585)）。
+
+## 其他改进 \{#other-improvements}
+
+- Rspack 2.4 的[内存缓存和持久化缓存](/zh/config/cache)都已默认使用新版后端，升级时可移除 `experiments.newCache` 配置。
+- 在原生平台上，Rspack 现在默认由 Rust 直接将构建产物写入磁盘，无需等待 Node.js 主线程空闲（[#17278](https://github.com/web-infra-dev/rspack/pull/17278)）。
 
 ## 生态 \{#ecosystem}
 

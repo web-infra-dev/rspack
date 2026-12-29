@@ -1,6 +1,6 @@
 ---
 description: 'Rspack 2.4 speeds up builds with lazy barrels, improves tree shaking for ESM namespaces, and reduces bundle size with compact-hashed IDs and smaller function calls.'
-date:
+date: 2026-12-29 14:00:00
 sidebar: false
 authors:
   - name: Yu Feng
@@ -37,29 +37,34 @@ import { Tabs, Tab } from '@theme';
 
 # Announcing Rspack 2.4
 
-_December , 2026_
+_December 29, 2026_
 
 <BlogAuthors />
 
 {/* TODO: Replace with final v2.4 banner image */}
 ![Rspack 2.4 banner](https://assets.rspack.rs/rspack/rspack-banner-v2.4.png)
 
-Rspack 2.4 is now available! Improvements to lazy barrels speed up builds by letting Rspack skip unused modules even when their exports pass through multiple layers of `export *`. When you access an ESM namespace with a constant key, Rspack can now identify the exports you use more precisely. Compact-hashed IDs are now the default, and together with leaner function calls, they reduce bundle size.
+Rspack 2.4 is now available! Compared with Rspack 2.3, it builds faster and uses less memory.
 
-This release also uses the new cache implementation by default and improves parallel loader scheduling and HMR reliability. You can use `module.rules[].as` to rewrite paths for rule matching and configure `devtool` separately for JavaScript and CSS.
+In [build-tools-performance](https://github.com/rstackjs/build-tools-performance), **cold build time dropped by 44% on average**. React 5k saw the largest reduction at **63%**, from 3.14 seconds to 1.17 seconds.
+
+![Cold build times fell by 29% to 63% across four benchmarks from Rspack 2.3 to 2.4](/rspack-v2-4-cold-build.svg)
+
+Peak memory usage fell by **29%** on average for cold builds. With persistent caching enabled, peak memory usage fell by **55%** on average compared with 2.3 and by **78%** in the Popular Libs benchmark.
+
+![Peak build memory from Rspack 2.3 to 2.4 dropped by 29% on average without caching and 55% with caching](/rspack-v2-4-peak-memory.svg)
 
 ---
 
-Notable changes include:
+Here are the highlights of this release.
 
-- [Performance and bundle size](#performance)
-  - [Faster builds with lazy barrels](#lazy-barrel)
+- Performance improvements
+  - [Lazy barrel optimization](#lazy-barrel)
+  - [Direct dispatch for parallel loaders](#parallel-loaders)
+- Bundle size optimizations
   - [More tree shaking improvements](#tree-shaking)
   - [Compact-hashed IDs by default](#compact-hashed-ids)
-  - [Smaller output for function calls](#smaller-function-calls)
-  - [New cache backend by default](#new-cache-backend)
-  - [Native filesystem for default disk output](#native-fs-emit)
-  - [Direct dispatch for parallel loaders](#parallel-loaders)
+  - [Smaller function calls](#smaller-function-calls)
 - [New features](#new-features)
   - [Rewrite matching paths with `module.rules[].as`](#rules-as)
   - [Per-asset `devtool` arrays](#devtool-arrays)
@@ -71,13 +76,11 @@ Notable changes include:
   - [Rstest](#rstest)
   - [Rspress](#rspress)
 
-## Performance and bundle size \{#performance}
+## Performance improvements \{#performance}
 
-{/* TODO: Add overall 2.3 -> 2.4 build speed / memory / bundle size benchmark summary if available */}
+### Lazy barrel optimization \{#lazy-barrel}
 
-### Faster builds with lazy barrels \{#lazy-barrel}
-
-[Lazy barrel](/guide/advanced/lazy-barrel) optimization speeds up builds by skipping unused re-exports in side-effect-free barrel files. Previously, this optimization stopped at `export *`, causing all nested barrels to build every module they re-exported.
+With [lazy barrel](/guide/advanced/lazy-barrel) enabled, Rspack skips resolving and parsing modules that a side-effect-free barrel file re-exports but the application never uses. Previously, this optimization stopped at `export *`, so Rspack still built every module re-exported by nested barrels.
 
 In Rspack 2.4, lazy barrel works across multiple layers of `export *`, so nested barrels still build only the modules that are needed ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)):
 
@@ -103,9 +106,25 @@ The following cold-build benchmark imports two exports from each package:
 | `motion/react`      |  460 → 299 (-35%) |              **-25.8%** |
 | `echarts/charts`    |  412 → 165 (-60%) |              **-45.8%** |
 
+### Direct dispatch for parallel loaders \{#parallel-loaders}
+
+Loaders configured to run in parallel now use [Parallel Loaders v2](/guide/features/loader#parallel-loader) by default ([#17371](https://github.com/web-infra-dev/rspack/pull/17371)). In a real-world project with 60,000 files, this cut build time by more than 15 seconds. Two changes let workers bypass the Node.js main thread.
+
+1. **Direct task dispatch without extra memory copies.** Rust sends tasks to workers and receives results directly without relaying or copying data through the Node.js main thread, so workers keep running even when the main thread is busy.
+
+![Parallel Loaders v1 vs v2 task dispatch and memory copy comparison](/parallel-loaders-dispatch.svg)
+
+2. **Direct access to Rust module instances.** Loaders running in a worker can now access the Rust module instance directly, without routing requests through the Node.js main thread.
+
+![Worker direct access to Rust module instance comparison](/parallel-loaders-rust-access.svg)
+
+See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
+
+## Bundle size optimizations
+
 ### More tree shaking improvements \{#tree-shaking}
 
-Consider the example above, this time with a namespace import. Rspack 2.4 can trace the local constant `key` to `'Bolt'` and mark only `Bolt` as used. If nothing else uses `Camera`, Rspack can remove it from the bundle ([#17027](https://github.com/web-infra-dev/rspack/pull/17027)).
+Rspack now recognizes that `key` is always `'Bolt'`, so it marks only `Bolt` as used. If nothing else uses `Camera`, Rspack can remove it from the bundle ([#17027](https://github.com/web-infra-dev/rspack/pull/17027)).
 
 ```js
 import * as Icons from './icons';
@@ -114,7 +133,14 @@ const key = 'Bolt';
 render(Icons[key]);
 ```
 
-Rspack also treats direct reads of statically known properties on an ESM namespace as side-effect free. When you destructure a namespace from a dynamic import, Rspack can now track which of its exports you use. In the example below, it can tell that you only use `ns.used`.
+When checking a module for side effects, Rspack now treats reads of statically known properties on an ESM namespace as side-effect free.
+
+```js
+import * as Icons from './icons';
+Icons['Bolt'];
+```
+
+Rspack also tracks statically known property accesses on namespaces exposed through dynamic imports. In this example, Rspack can tell that the code only accesses `ns.used`.
 
 ```js
 const { ns } = await import('./barrel.js');
@@ -122,8 +148,6 @@ ns.used();
 ```
 
 ### Compact-hashed IDs by default \{#compact-hashed-ids}
-
-@LingyuCoder
 
 Starting in Rspack 2.4, [`optimization.chunkIds`](/config/optimization#optimizationchunkids) and [`optimization.moduleIds`](/config/optimization#optimizationmoduleids) default to `compact-hashed` in production builds, including when you omit `mode`.
 
@@ -158,7 +182,7 @@ export default {
 };
 ```
 
-### Smaller output for function calls \{#smaller-function-calls}
+### More compact generated code \{#smaller-function-calls}
 
 Bundlers normally compile imported function calls as `(0, mod.fn)()` so `mod` is not passed as `this`. Because minifiers cannot tell across modules whether `fn` uses `this`, this wrapper stays at every call site, including React hooks, `jsx()`, and utility functions.
 
@@ -180,43 +204,6 @@ useState(0);
 utils.format(1);
 react.useState(0);
 ```
-
-### New cache backend by default \{#new-cache-backend}
-
-Rspack 2.4 removes the legacy cache backend. Memory and persistent caching now use the same new backend.
-
-- **Module-level caching.** The legacy backend restored the previous build's entire module graph from disk. Rspack now validates cached results per module and builds the graph using current dependencies. When you remove an import and later add it back, Rspack can skip rebuilding that module if its cached result is still valid.
-- **Background writes.** While the compiler is idle, Rspack serializes cache entries in batches and writes them to disk in the background. When you save files in quick succession, the next rebuild can start before the previous build's cache writes finish.
-- **Cache compression.** Rspack uses LZ4 to compress cache data before writing it to disk. The new persistent cache uses about **75% less disk space** than the legacy cache.
-- **[Loader caching](/guide/features/loader#loader-cache).** You can cache the output of an individual loader. For example, client and server builds can share the CSS that `less-loader` produces and avoid compiling the same Less file twice.
-- **A more extensible cache architecture.** Rspack now separates caching from incremental compilation. The cache backend manages storage in memory and on disk across build stages. We plan to cache more build stages, speed up cache reads and writes, and add portable caching so builds can share results across environments.
-
-When upgrading, remove the deprecated `experiments.newCache` option and keep your existing [`cache`](/config/cache) settings. Rspack enables memory caching by default in development mode. To enable persistent caching, set `cache: { type: 'persistent' }` in your configuration.
-
-### Native filesystem for default disk output \{#native-fs-emit}
-
-@LingyuCoder
-
-On native platforms, Rspack now writes assets directly from Rust when using the default output filesystem ([#17278](https://github.com/web-infra-dev/rspack/pull/17278)). For example, when building a client and server together, one compiler can write `main.js` while the other runs a synchronous JavaScript loader on the Node.js main thread.
-
-> [!NOTE]
-> Native writes bypass `node:fs` patches installed before Rspack loads or during the `emit` hook. If your build or plugin intercepts asset writes, assign a custom `compiler.outputFileSystem` before calling `run()` or `watch()`.
-
-### Direct dispatch for parallel loaders \{#parallel-loaders}
-
-@intellild
-
-Rspack 2.4 enables [Parallel Loaders v2](/guide/features/loader#parallel-loader) by default for loaders with parallel execution enabled ([#17371](https://github.com/web-infra-dev/rspack/pull/17371)). In a real-world project with 60,000 files, this delivered a build-time improvement of over 15 seconds by removing the Node.js main-thread bottleneck in two ways:
-
-1. **Direct task dispatch without extra memory copies**: Rust sends tasks to workers and receives results directly without relaying or copying data through the Node.js main thread, so workers keep running even when the main thread is busy.
-
-![Parallel Loaders v1 vs v2 task dispatch and memory copy comparison](/parallel-loaders-dispatch.svg)
-
-2. **Direct worker access to Rust module instances**: Workers now access the underlying Rust module instance directly instead of detouring through the Node.js main thread.
-
-![Worker direct access to Rust module instance comparison](/parallel-loaders-rust-access.svg)
-
-See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
 
 ## New features
 
@@ -282,15 +269,66 @@ Recent HMR improvements reduce full page reloads and help preserve page state du
 - **Load new dependencies first.** When an already loaded chunk gains new dependencies, HMR loads the additional chunks before running the `accept` callback so the updated code can access all the modules it needs.
 - **Keep chunk versions consistent.** If an `import()` call overlaps with a hot update, the runtime checks the content hash of the JavaScript chunk before installing it. On a mismatch, it tries to catch up with the latest build and reload the chunk ([#16585](https://github.com/web-infra-dev/rspack/pull/16585)).
 
+## Other improvements
+
+- Rspack 2.4 uses the new backend by default for both [in-memory and persistent caching](/config/cache), so you can remove `experiments.newCache` from your configuration.
+- On native platforms, Rspack now writes build output directly to disk from Rust by default, without waiting for the Node.js main thread to be free ([#17278](https://github.com/web-infra-dev/rspack/pull/17278)).
+
 ## Ecosystem
 
 Alongside Rspack 2.4, there are updates across the Rstack ecosystem, including Rsbuild, Rslib, Rstest, and Rspress.
 
 ### Rsbuild
 
-@chenjiahan
+#### Built-in CSS support \{#rsbuild-builtin-css}
 
-{/* TODO: Add Rsbuild updates before 2.4.0 stable release */}
+Rsbuild 2.4 adds [built-in CSS support](https://rsbuild.rs/config/css).
+
+Previously, Rsbuild used the JavaScript-based `css-loader` to process CSS files by default. You can now enable Rspack's built-in Rust implementation with one line of configuration to reduce the time spent parsing and transforming CSS.
+
+```ts filename="rsbuild.config.ts"
+export default {
+  css: true,
+};
+```
+
+#### Solid 2 support \{#solid-2}
+
+Alongside Solid 2.0, we released version 2.0 of [`@rsbuild/plugin-solid`](https://github.com/rstackjs/rsbuild-plugin-solid). It uses Solid's Rust compiler by default, compiling JSX **10–20 times faster** than the Babel implementation.
+
+Solid 2 projects no longer need the Babel plugin.
+
+```diff filename="rsbuild.config.ts"
+  import { defineConfig } from '@rsbuild/core';
+- import { pluginBabel } from '@rsbuild/plugin-babel';
+  import { pluginSolid } from '@rsbuild/plugin-solid';
+
+  export default defineConfig({
+    plugins: [
+-     pluginBabel({ include: /\.(?:jsx|tsx)$/ }),
+      pluginSolid(),
+    ],
+  });
+```
+
+We also released [`solid-loader`](https://www.npmjs.com/package/solid-loader), the loader behind `@rsbuild/plugin-solid`, as a standalone package. If you use Rspack directly, you can use `solid-loader` to build Solid 2 projects.
+
+#### Full-stack deployment \{#full-stack-deployment}
+
+[Nitro](https://nitro.build/docs/rsbuild) now supports Rsbuild. Nitro is a JavaScript server framework that supports API routes, server-side rendering (SSR), and WebSockets.
+
+The `nitro/rsbuild` plugin lets you develop and build frontend and backend code in the same Rsbuild project. You can also [add Nitro to an existing TanStack Start app](https://nitro.build/examples/rsbuild-ssr-tss-react). Nitro's built-in [deployment presets](https://nitro.build/deploy) let you deploy to Node.js, Cloudflare Workers, Vercel, Netlify, and other platforms.
+
+```ts filename="rsbuild.config.ts"
+import { defineConfig } from '@rsbuild/core';
+import { nitro } from 'nitro/rsbuild';
+
+export default defineConfig({
+  plugins: [nitro()],
+});
+```
+
+For Cloudflare Workers, you can also try the community-maintained [rsbuild-plugin-cloudflare](https://github.com/james-elicx/rsbuild-plugin-cloudflare). It uses the Cloudflare Workers runtime, `workerd`, for local development and previews and generates output ready to deploy to Cloudflare.
 
 ### Rslib
 

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="545" viewBox="0 0 1200 545" role="img" aria-labelledby="title desc">
+<title id="title">Rspack 2.3.0 vs 2.4.0 — Cold build time</title>
+<desc id="desc">Production builds without cache · ms · Lower is better. React 5k cold time 3141 to 1167, −62.8%. React 10k cold time 3828 to 2110, −44.9%. UI Components cold time 6185 to 4392, −29.0%. Popular Libs cold time 2149 to 1302, −39.4%. https://github.com/rstackjs/build-tools-performance/actions/runs/40882896569 and https://github.com/rstackjs/build-tools-performance/actions/runs/51263990743</desc>
+<style>
+  :root { --text: #172338; --secondary: #4d5f75; --axis: #dce3eb; --previous: #788da9; --current: #f57c32; --change: #bb480f; }
+  @media (prefers-color-scheme: dark) {
+    :root { --text: #f4f6f9; --secondary: #bfcbdb; --axis: #364257; --previous: #90a1bd; --current: #ff9b57; --change: #ffad73; }
+  }
+  text{font-family:"Helvetica Neue",Arial,sans-serif;font-variant-numeric:tabular-nums}
+</style>
+<text x="42" y="73" font-size="43" font-weight="700" fill="var(--text)" text-anchor="start" letter-spacing="-1.25">Cold build time</text>
+<text x="44" y="113" font-size="21" font-weight="500" fill="var(--secondary)" text-anchor="start" >Production builds without cache · ms · Lower is better</text>
+<rect x="929" y="97" width="25" height="14" rx="3" fill="var(--previous)"/>
+<text x="965" y="112" font-size="21" font-weight="600" fill="var(--text)" text-anchor="start" >2.3.0</text>
+<rect x="1063" y="97" width="25" height="14" rx="3" fill="var(--current)"/>
+<text x="1099" y="112" font-size="21" font-weight="600" fill="var(--text)" text-anchor="start" >2.4.0</text>
+<path d="M44 142L1156 142" fill="none" stroke="var(--axis)" stroke-width="1.3"/>
+<text x="44" y="209" font-size="22" font-weight="600" fill="var(--text)" text-anchor="start" letter-spacing="-.35">React 5k</text>
+<rect x="240" y="179" width="341.64" height="18" rx="3" fill="var(--previous)"/>
+<text x="591.64" y="195" font-size="21" font-weight="550" fill="var(--secondary)" text-anchor="start" >3,141</text>
+<rect x="240" y="207" width="126.93" height="18" rx="3" fill="var(--current)"/>
+<text x="376.93" y="223" font-size="21" font-weight="550" fill="var(--text)" text-anchor="start" >1,167</text>
+<text x="1156" y="210" font-size="27" font-weight="700" fill="var(--change)" text-anchor="end" letter-spacing="-.55">−62.8%</text>
+<text x="44" y="307" font-size="22" font-weight="600" fill="var(--text)" text-anchor="start" letter-spacing="-.35">React 10k</text>
+<path d="M44 251L1156 251" fill="none" stroke="var(--axis)" stroke-width="1.3"/>
+<rect x="240" y="277" width="416.37" height="18" rx="3" fill="var(--previous)"/>
+<text x="666.37" y="293" font-size="21" font-weight="550" fill="var(--secondary)" text-anchor="start" >3,828</text>
+<rect x="240" y="305" width="229.5" height="18" rx="3" fill="var(--current)"/>
+<text x="479.5" y="321" font-size="21" font-weight="550" fill="var(--text)" text-anchor="start" >2,110</text>
+<text x="1156" y="308" font-size="27" font-weight="700" fill="var(--change)" text-anchor="end" letter-spacing="-.55">−44.9%</text>
+<text x="44" y="405" font-size="22" font-weight="600" fill="var(--text)" text-anchor="start" letter-spacing="-.35">UI Components</text>
+<path d="M44 349L1156 349" fill="none" stroke="var(--axis)" stroke-width="1.3"/>
+<rect x="240" y="375" width="672.74" height="18" rx="3" fill="var(--previous)"/>
+<text x="922.74" y="391" font-size="21" font-weight="550" fill="var(--secondary)" text-anchor="start" >6,185</text>
+<rect x="240" y="403" width="477.71" height="18" rx="3" fill="var(--current)"/>
+<text x="727.71" y="419" font-size="21" font-weight="550" fill="var(--text)" text-anchor="start" >4,392</text>
+<text x="1156" y="406" font-size="27" font-weight="700" fill="var(--change)" text-anchor="end" letter-spacing="-.55">−29.0%</text>
+<text x="44" y="503" font-size="22" font-weight="600" fill="var(--text)" text-anchor="start" letter-spacing="-.35">Popular Libs</text>
+<path d="M44 447L1156 447" fill="none" stroke="var(--axis)" stroke-width="1.3"/>
+<rect x="240" y="473" width="233.75" height="18" rx="3" fill="var(--previous)"/>
+<text x="483.75" y="489" font-size="21" font-weight="550" fill="var(--secondary)" text-anchor="start" >2,149</text>
+<rect x="240" y="501" width="141.62" height="18" rx="3" fill="var(--current)"/>
+<text x="391.62" y="517" font-size="21" font-weight="550" fill="var(--text)" text-anchor="start" >1,302</text>
+<text x="1156" y="504" font-size="27" font-weight="700" fill="var(--change)" text-anchor="end" letter-spacing="-.55">−39.4%</text>
+</svg>

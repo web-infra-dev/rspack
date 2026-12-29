@@ -1,6 +1,39 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 400" width="820" height="400" role="img" aria-label="Parallel Loaders v1 vs v2: direct task dispatch without main-thread relay and memory copy">
   <defs>
     <style>
+      :root {
+        --text: #172338;
+        --muted: #475569;
+        --node: #f8fafc;
+        --border: #cbd5e1;
+        --arrow: #64748b;
+        --rust: #a34008;
+        --busy: #b4232b;
+        --busy-bg: #fff1f2;
+        --busy-border: #fca5a5;
+        --accent: #046447;
+        --accent-bg: #ecfdf5;
+        --accent-border: #86d8bd;
+        --direct: #008762;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --text: #f1f5f9;
+          --muted: #b3bfcd;
+          --node: #202328;
+          --border: #3b424c;
+          --arrow: #8392a6;
+          --rust: #fdba74;
+          --busy: #fca5a5;
+          --busy-bg: #3f1d24;
+          --busy-border: #923b43;
+          --accent: #6ee7b7;
+          --accent-bg: #0f2922;
+          --accent-border: #1c644c;
+          --direct: #10b981;
+        }
+      }
+
       .title { font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
       .label { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
       .sub { font: 500 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
@@ -8,70 +41,66 @@
     </style>
 
     <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#475569"/>
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--arrow)"/>
     </marker>
     <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#10b981"/>
+      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--direct)"/>
     </marker>
   </defs>
 
-  <!-- Outer background -->
-  <rect x="0" y="0" width="820" height="400" rx="14" fill="#0f172a"/>
-  <rect x="0.5" y="0.5" width="819" height="399" rx="14" fill="none" stroke="#1e293b"/>
-
   <!-- ==================== TOP PANEL: BEFORE (v1) ==================== -->
-  <rect x="18" y="16" width="784" height="172" rx="10" fill="#111827" stroke="#1f2937"/>
-  <rect x="30" y="28" width="64" height="22" rx="6" fill="#3f1d24" stroke="#7f1d1d"/>
-  <text x="62" y="43" text-anchor="middle" fill="#fca5a5" class="badge">BEFORE</text>
-  <text x="104" y="43" fill="#e2e8f0" class="title">Task Dispatch &amp; Memory Copy via Main Thread</text>
-  <text x="786" y="43" text-anchor="end" fill="#94a3b8" class="sub">Extra copy + main-thread bottleneck</text>
+  <rect x="18" y="16" width="784" height="172" rx="10" fill="none" stroke="var(--border)"/>
+  <rect x="30" y="28" width="64" height="22" rx="6" fill="var(--busy-bg)" stroke="var(--busy-border)"/>
+  <text x="62" y="43" text-anchor="middle" fill="var(--busy)" class="badge">BEFORE</text>
+  <text x="104" y="43" fill="var(--text)" class="title">Task Dispatch &amp; Memory Copy via Main Thread</text>
+  <text x="786" y="43" text-anchor="end" fill="var(--muted)" class="sub">Extra copy + main-thread bottleneck</text>
 
   <!-- v1 Paths -->
-  <path id="v1-rust-to-main" d="M 164 114 L 296 114" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow-muted)"/>
-  <path id="v1-main-to-w1" d="M 496 102 C 544 102, 552 80, 606 80" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow-muted)"/>
-  <path id="v1-main-to-w2" d="M 496 114 L 606 114" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow-muted)"/>
-  <path id="v1-main-to-w3" d="M 496 126 C 544 126, 552 148, 606 148" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow-muted)"/>
+  <path id="v1-rust-to-main" d="M 164 114 L 296 114" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#arrow-muted)"/>
+  <path id="v1-main-to-w1" d="M 496 102 C 544 102, 552 80, 606 80" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#arrow-muted)"/>
+  <path id="v1-main-to-w2" d="M 496 114 L 606 114" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#arrow-muted)"/>
+  <path id="v1-main-to-w3" d="M 496 126 C 544 126, 552 148, 606 148" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#arrow-muted)"/>
 
   <!-- Copy labels on v1 arrows -->
-  <text x="230" y="104" text-anchor="middle" fill="#94a3b8" class="badge">copy</text>
-  <text x="548" y="104" text-anchor="middle" fill="#94a3b8" class="badge">copy</text>
+  <text x="230" y="104" text-anchor="middle" fill="var(--muted)" class="badge">copy</text>
+  <text x="548" y="104" text-anchor="middle" fill="var(--muted)" class="badge">copy</text>
 
   <!-- v1 Rust Node -->
-  <rect x="40" y="84" width="120" height="60" rx="8" fill="#1e293b" stroke="#f97316" stroke-width="1.5"/>
-  <text x="100" y="110" text-anchor="middle" fill="#fdba74" class="label">Rust Core</text>
-  <text x="100" y="128" text-anchor="middle" fill="#94a3b8" class="sub">Task + Buffer</text>
+  <rect x="40" y="84" width="120" height="60" rx="8" fill="var(--node)" stroke="#f97316" stroke-width="1.5"/>
+  <text x="100" y="110" text-anchor="middle" fill="var(--rust)" class="label">Rust Core</text>
+  <text x="100" y="128" text-anchor="middle" fill="var(--muted)" class="sub">Task + Buffer</text>
 
   <!-- v1 Main Thread Node -->
-  <rect x="300" y="74" width="192" height="80" rx="8" fill="#1e293b" stroke="#ef4444" stroke-width="1.8">
+  <rect x="300" y="74" width="192" height="80" rx="8" fill="var(--node)" stroke="#ef4444" stroke-width="1.8">
     <animate attributeName="stroke-opacity" values="1;0.45;1;1;0.45;1" dur="4.8s" repeatCount="indefinite"/>
   </rect>
-  <text x="396" y="99" text-anchor="middle" fill="#f8fafc" class="label">Node.js Main Thread</text>
-  <rect x="320" y="110" width="152" height="24" rx="5" fill="#450a0a" stroke="#dc2626">
+  <text x="396" y="99" text-anchor="middle" fill="var(--text)" class="label">Node.js Main Thread</text>
+  <rect x="320" y="110" width="152" height="24" rx="5" fill="var(--busy-bg)" stroke="#dc2626">
     <animate attributeName="opacity" values="1;1;0.35;0.35;1" keyTimes="0;0.58;0.68;0.88;1" dur="4.8s" repeatCount="indefinite"/>
   </rect>
-  <text x="396" y="126" text-anchor="middle" fill="#fca5a5" class="badge">
+  <text x="396" y="126" text-anchor="middle" fill="var(--busy)" class="badge">
     BUSY + RELAY COPY
     <animate attributeName="opacity" values="1;1;0.35;0.35;1" keyTimes="0;0.58;0.68;0.88;1" dur="4.8s" repeatCount="indefinite"/>
   </text>
 
   <!-- v1 Workers -->
   <g>
-    <rect x="610" y="64" width="166" height="28" rx="6" fill="#1e293b" stroke="#334155"/>
+    <rect x="610" y="64" width="166" height="28" rx="6" fill="var(--node)" stroke="var(--border)"/>
     <circle cx="626" cy="78" r="4" fill="#64748b">
       <animate attributeName="fill" values="#64748b;#64748b;#f59e0b;#64748b" keyTimes="0;0.74;0.82;0.96" dur="4.8s" repeatCount="indefinite"/>
     </circle>
-    <text x="640" y="82" fill="#cbd5e1" class="label">Worker 1</text>
-    <text x="764" y="82" text-anchor="end" fill="#64748b" class="badge">IDLE</text>
+    <text x="640" y="82" fill="var(--text)" class="label">Worker 1</text>
+    <text x="764" y="82" text-anchor="end" fill="var(--muted)" class="badge">IDLE</text>
 
-    <rect x="610" y="100" width="166" height="28" rx="6" fill="#1e293b" stroke="#334155"/>
+    <rect x="610" y="100" width="166" height="28" rx="6" fill="var(--node)" stroke="var(--border)"/>
     <circle cx="626" cy="114" r="4" fill="#64748b"/>
-    <text x="640" y="118" fill="#cbd5e1" class="label">Worker 2</text>
-    <text x="764" y="118" text-anchor="end" fill="#64748b" class="badge">IDLE</text>
+    <text x="640" y="118" fill="var(--text)" class="label">Worker 2</text>
+    <text x="764" y="118" text-anchor="end" fill="var(--muted)" class="badge">IDLE</text>
 
-    <rect x="610" y="136" width="166" height="28" rx="6" fill="#1e293b" stroke="#334155"/>
+    <rect x="610" y="136" width="166" height="28" rx="6" fill="var(--node)" stroke="var(--border)"/>
     <circle cx="626" cy="150" r="4" fill="#64748b"/>
-    <text x="640" y="154" fill="#cbd5e1" class="label">Worker 3</text>
-    <text x="764" y="154" text-anchor="end" fill="#64748b" class="badge">IDLE</text>
+    <text x="640" y="154" fill="var(--text)" class="label">Worker 3</text>
+    <text x="764" y="154" text-anchor="end" fill="var(--muted)" class="badge">IDLE</text>
   </g>
 
   <!-- v1 Blocked packets -->
@@ -95,54 +124,54 @@
   </circle>
 
   <!-- ==================== BOTTOM PANEL: AFTER (2.4 v2) ==================== -->
-  <rect x="18" y="200" width="784" height="184" rx="10" fill="#111827" stroke="#14532d"/>
-  <rect x="30" y="212" width="96" height="22" rx="6" fill="#064e3b" stroke="#059669"/>
-  <text x="78" y="227" text-anchor="middle" fill="#6ee7b7" class="badge">RSPACK 2.4</text>
-  <text x="136" y="227" fill="#e2e8f0" class="title">Direct Dispatch to Workers (No Main-Thread Relay)</text>
-  <text x="786" y="227" text-anchor="end" fill="#6ee7b7" class="sub">Zero extra copy</text>
+  <rect x="18" y="200" width="784" height="184" rx="10" fill="none" stroke="var(--accent-border)"/>
+  <rect x="30" y="212" width="96" height="22" rx="6" fill="var(--accent-bg)" stroke="#059669"/>
+  <text x="78" y="227" text-anchor="middle" fill="var(--accent)" class="badge">RSPACK 2.4</text>
+  <text x="136" y="227" fill="var(--text)" class="title">Direct Dispatch to Workers (No Main-Thread Relay)</text>
+  <text x="786" y="227" text-anchor="end" fill="var(--accent)" class="sub">Zero extra copy</text>
 
   <!-- v2 Direct Paths -->
-  <path id="v2-to-w1" d="M 164 282 C 320 282, 430 264, 606 264" fill="none" stroke="#10b981" stroke-width="2" stroke-opacity="0.7" marker-end="url(#arrow-green)"/>
-  <path id="v2-to-w2" d="M 164 294 L 606 294" fill="none" stroke="#10b981" stroke-width="2" stroke-opacity="0.7" marker-end="url(#arrow-green)"/>
-  <path id="v2-to-w3" d="M 164 306 C 320 306, 430 324, 606 324" fill="none" stroke="#10b981" stroke-width="2" stroke-opacity="0.7" marker-end="url(#arrow-green)"/>
+  <path id="v2-to-w1" d="M 164 282 C 320 282, 430 264, 606 264" fill="none" stroke="var(--direct)" stroke-width="2" stroke-opacity="0.7" marker-end="url(#arrow-green)"/>
+  <path id="v2-to-w2" d="M 164 294 L 606 294" fill="none" stroke="var(--direct)" stroke-width="2" stroke-opacity="0.7" marker-end="url(#arrow-green)"/>
+  <path id="v2-to-w3" d="M 164 306 C 320 306, 430 324, 606 324" fill="none" stroke="var(--direct)" stroke-width="2" stroke-opacity="0.7" marker-end="url(#arrow-green)"/>
 
   <path id="v2-from-w1" d="M 606 264 C 430 264, 320 282, 164 282" fill="none"/>
   <path id="v2-from-w2" d="M 606 294 L 164 294" fill="none"/>
   <path id="v2-from-w3" d="M 606 324 C 430 324, 320 306, 164 306" fill="none"/>
 
   <!-- v2 Rust Node -->
-  <rect x="40" y="264" width="120" height="60" rx="8" fill="#1e293b" stroke="#f97316" stroke-width="1.5"/>
-  <text x="100" y="290" text-anchor="middle" fill="#fdba74" class="label">Rust Core</text>
-  <text x="100" y="308" text-anchor="middle" fill="#94a3b8" class="sub">Direct dispatch</text>
+  <rect x="40" y="264" width="120" height="60" rx="8" fill="var(--node)" stroke="#f97316" stroke-width="1.5"/>
+  <text x="100" y="290" text-anchor="middle" fill="var(--rust)" class="label">Rust Core</text>
+  <text x="100" y="308" text-anchor="middle" fill="var(--muted)" class="sub">Direct dispatch</text>
 
   <!-- v2 Workers -->
   <g>
-    <rect x="610" y="248" width="166" height="28" rx="6" fill="#0f2922" stroke="#10b981" stroke-width="1.2"/>
+    <rect x="610" y="248" width="166" height="28" rx="6" fill="var(--accent-bg)" stroke="var(--direct)" stroke-width="1.2"/>
     <circle cx="626" cy="262" r="4" fill="#34d399">
       <animate attributeName="opacity" values="1;0.4;1" dur="1.2s" repeatCount="indefinite"/>
     </circle>
-    <text x="640" y="266" fill="#ecfdf5" class="label">Worker 1</text>
-    <text x="764" y="266" text-anchor="end" fill="#34d399" class="badge">RUNNING</text>
+    <text x="640" y="266" fill="var(--text)" class="label">Worker 1</text>
+    <text x="764" y="266" text-anchor="end" fill="var(--accent)" class="badge">RUNNING</text>
 
-    <rect x="610" y="280" width="166" height="28" rx="6" fill="#0f2922" stroke="#10b981" stroke-width="1.2"/>
+    <rect x="610" y="280" width="166" height="28" rx="6" fill="var(--accent-bg)" stroke="var(--direct)" stroke-width="1.2"/>
     <circle cx="626" cy="294" r="4" fill="#34d399">
       <animate attributeName="opacity" values="0.4;1;0.4" dur="1.2s" repeatCount="indefinite"/>
     </circle>
-    <text x="640" y="298" fill="#ecfdf5" class="label">Worker 2</text>
-    <text x="764" y="298" text-anchor="end" fill="#34d399" class="badge">RUNNING</text>
+    <text x="640" y="298" fill="var(--text)" class="label">Worker 2</text>
+    <text x="764" y="298" text-anchor="end" fill="var(--accent)" class="badge">RUNNING</text>
 
-    <rect x="610" y="312" width="166" height="28" rx="6" fill="#0f2922" stroke="#10b981" stroke-width="1.2"/>
+    <rect x="610" y="312" width="166" height="28" rx="6" fill="var(--accent-bg)" stroke="var(--direct)" stroke-width="1.2"/>
     <circle cx="626" cy="326" r="4" fill="#34d399">
       <animate attributeName="opacity" values="1;0.4;1" dur="1.2s" begin="0.4s" repeatCount="indefinite"/>
     </circle>
-    <text x="640" y="330" fill="#ecfdf5" class="label">Worker 3</text>
-    <text x="764" y="330" text-anchor="end" fill="#34d399" class="badge">RUNNING</text>
+    <text x="640" y="330" fill="var(--text)" class="label">Worker 3</text>
+    <text x="764" y="330" text-anchor="end" fill="var(--accent)" class="badge">RUNNING</text>
   </g>
 
   <!-- v2 Decoupled Main Thread -->
-  <rect x="266" y="344" width="260" height="28" rx="6" fill="#1e293b" stroke="#475569" stroke-dasharray="4 3"/>
+  <rect x="266" y="344" width="260" height="28" rx="6" fill="var(--node)" stroke="var(--arrow)" stroke-dasharray="4 3"/>
   <circle cx="282" cy="358" r="4" fill="#ef4444"/>
-  <text x="294" y="362" fill="#cbd5e1" class="sub">Node.js Main Thread: BUSY (bypassed)</text>
+  <text x="294" y="362" fill="var(--text)" class="sub">Node.js Main Thread: BUSY (bypassed)</text>
 
   <!-- v2 Smooth packets -->
   <circle r="5" fill="#fb923c">
@@ -151,28 +180,28 @@
     </animateMotion>
   </circle>
   <circle r="5" fill="#fb923c">
-    <animateMotion dur="1.6s" begin="0.53s" repeatCount="indefinite">
+    <animateMotion dur="1.6s" begin="-1.07s" repeatCount="indefinite">
       <mpath href="#v2-to-w2"/>
     </animateMotion>
   </circle>
   <circle r="5" fill="#fb923c">
-    <animateMotion dur="1.6s" begin="1.06s" repeatCount="indefinite">
+    <animateMotion dur="1.6s" begin="-0.54s" repeatCount="indefinite">
       <mpath href="#v2-to-w3"/>
     </animateMotion>
   </circle>
 
   <circle r="4.5" fill="#34d399">
-    <animateMotion dur="1.6s" begin="0.8s" repeatCount="indefinite">
+    <animateMotion dur="1.6s" begin="-0.8s" repeatCount="indefinite">
       <mpath href="#v2-from-w1"/>
     </animateMotion>
   </circle>
   <circle r="4.5" fill="#34d399">
-    <animateMotion dur="1.6s" begin="1.33s" repeatCount="indefinite">
+    <animateMotion dur="1.6s" begin="-0.27s" repeatCount="indefinite">
       <mpath href="#v2-from-w2"/>
     </animateMotion>
   </circle>
   <circle r="4.5" fill="#34d399">
-    <animateMotion dur="1.6s" begin="0.26s" repeatCount="indefinite">
+    <animateMotion dur="1.6s" begin="-1.34s" repeatCount="indefinite">
       <mpath href="#v2-from-w3"/>
     </animateMotion>
   </circle>
