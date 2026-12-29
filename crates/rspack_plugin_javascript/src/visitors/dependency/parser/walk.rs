@@ -1424,7 +1424,6 @@ impl<'parser> JavascriptParser<'parser> {
       }
     }
 
-    self.member_expr_in_optional_chain = false;
     self.walk_member_parts(expr, None);
   }
 
