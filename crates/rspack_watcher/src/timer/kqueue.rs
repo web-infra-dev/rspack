@@ -102,7 +102,7 @@ fn timer_event(flags: u16, fflags: u32, data: u128) -> libc::kevent {
 #[allow(deprecated)]
 fn build_timer_event(deadline: Instant) -> libc::kevent {
   static TIMEBASE: std::sync::OnceLock<(u128, u128)> = std::sync::OnceLock::new();
-  let &(numer, denom) = TIMEBASE.get_or_init(|| {
+  let &(numerator, denominator) = TIMEBASE.get_or_init(|| {
     let mut ti = std::mem::MaybeUninit::<libc::mach_timebase_info>::uninit();
     // SAFETY: `ti` points to valid uninitialized storage for `mach_timebase_info`.
     let rc = unsafe { libc::mach_timebase_info(ti.as_mut_ptr()) };
@@ -116,7 +116,7 @@ fn build_timer_event(deadline: Instant) -> libc::kevent {
   let offset = deadline.saturating_duration_since(Instant::now());
   // SAFETY: `mach_absolute_time` has no preconditions.
   let now = u128::from(unsafe { libc::mach_absolute_time() });
-  let ticks = now + (offset.as_nanos() * denom).div_ceil(numer);
+  let ticks = now + (offset.as_nanos() * denominator).div_ceil(numerator);
 
   timer_event(
     libc::EV_ADD | libc::EV_ONESHOT,

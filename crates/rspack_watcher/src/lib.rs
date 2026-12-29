@@ -169,6 +169,14 @@ pub(crate) fn spawn_boxed(
   tokio::spawn(fut)
 }
 
+#[inline(never)]
+pub(crate) fn spawn_named_thread(
+  name: &str,
+  f: Box<dyn FnOnce() + Send>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+  std::thread::Builder::new().name(name.to_string()).spawn(f)
+}
+
 #[cfg(feature = "testing")]
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
@@ -176,9 +184,9 @@ pub(crate) fn spawn_current_thread_runtime(
   fut: Pin<Box<dyn Future<Output = ()> + Send>>,
   after_runtime_drop: Option<Box<dyn FnOnce() + Send>>,
 ) -> std::thread::JoinHandle<()> {
-  std::thread::Builder::new()
-    .name(name.to_string())
-    .spawn(move || {
+  spawn_named_thread(
+    name,
+    Box::new(move || {
       let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(8)
         .enable_all()
@@ -190,8 +198,9 @@ pub(crate) fn spawn_current_thread_runtime(
       if let Some(after) = after_runtime_drop {
         after();
       }
-    })
-    .expect("spawn watcher thread")
+    }),
+  )
+  .expect("spawn watcher thread")
 }
 
 pub struct FsWatcher {

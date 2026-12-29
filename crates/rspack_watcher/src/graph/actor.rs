@@ -46,9 +46,9 @@ pub(crate) fn spawn_engine_thread(
     }
   };
 
-  std::thread::Builder::new()
-    .name("rspack-fs-watcher".to_string())
-    .spawn(move || {
+  crate::spawn_named_thread(
+    "rspack-fs-watcher",
+    Box::new(move || {
       let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(8)
         .enable_all()
@@ -98,8 +98,9 @@ pub(crate) fn spawn_engine_thread(
       for done in close_dones {
         let _ = done.send(Ok(()));
       }
-    })
-    .expect("spawn watcher thread")
+    }),
+  )
+  .expect("spawn watcher thread")
 }
 
 fn reject_or_collect_close(

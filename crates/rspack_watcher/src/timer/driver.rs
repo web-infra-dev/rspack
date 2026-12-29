@@ -1,5 +1,4 @@
 use std::{
-  collections::BinaryHeap,
   future::Future,
   io,
   pin::Pin,
@@ -8,58 +7,20 @@ use std::{
   time::Instant,
 };
 
-use slotmap::{SlotMap, new_key_type};
-
 use super::OsTimer;
 
 pub(super) const TOKEN_WAKE: mio::Token = mio::Token(0);
 #[cfg(unix)]
 pub(super) const TOKEN_TIMER: mio::Token = mio::Token(1);
 
-const COMPACT_HEAP_BASE: usize = 64;
-
-new_key_type! {
-  struct TimerKey;
-}
-
-#[derive(Clone, Copy)]
-struct Scheduled {
-  deadline: Instant,
-  key: TimerKey,
-  generation: u64,
-}
-
-impl PartialEq for Scheduled {
-  fn eq(&self, other: &Self) -> bool {
-    self.deadline == other.deadline
-  }
-}
-
-impl Eq for Scheduled {}
-
-impl Ord for Scheduled {
-  fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-    // Reverse comparison so `BinaryHeap` acts as a min-heap without `Reverse`.
-    other.deadline.cmp(&self.deadline)
-  }
-}
-
-impl PartialOrd for Scheduled {
-  fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-    Some(self.cmp(other))
-  }
-}
-
 struct TimerEntry {
   deadline: Option<Instant>,
-  generation: u64,
   waker: Option<Waker>,
 }
 
 #[derive(Default)]
 struct DriverState {
-  entries: SlotMap<TimerKey, TimerEntry>,
-  heap: BinaryHeap<Scheduled>,
+  entries: Vec<Option<TimerEntry>>,
   armed_deadline: Option<Instant>,
 }
 
@@ -70,48 +31,24 @@ struct MioTimerDriver {
 
 static DRIVER: OnceLock<&'static MioTimerDriver> = OnceLock::new();
 
+fn init_driver() -> io::Result<&'static MioTimerDriver> {
+  let poll = mio::Poll::new()?;
+  let wake_waker = mio::Waker::new(poll.registry(), TOKEN_WAKE)?;
+  let driver: &'static MioTimerDriver = Box::leak(Box::new(MioTimerDriver {
+    state: Mutex::new(DriverState::default()),
+    wake_waker,
+  }));
+  let os_timer = OsTimer::new(poll.registry(), &driver.wake_waker)?;
+  crate::spawn_named_thread(
+    "rspack-timer",
+    Box::new(move || -> () { run_driver_loop(driver, poll, os_timer) }),
+  )?;
+  Ok(driver)
+}
+
 #[inline(never)]
 fn shared_driver() -> &'static MioTimerDriver {
-  DRIVER.get_or_init(|| {
-    let poll = mio::Poll::new().expect("create mio timer poll");
-    let wake_waker =
-      mio::Waker::new(poll.registry(), TOKEN_WAKE).expect("create mio timer wakeup waker");
-    let driver: &'static MioTimerDriver = Box::leak(Box::new(MioTimerDriver {
-      state: Mutex::new(DriverState::default()),
-      wake_waker,
-    }));
-    let os_timer =
-      OsTimer::new(poll.registry(), &driver.wake_waker).expect("create OS high-resolution timer");
-    std::thread::Builder::new()
-      .name("rspack-timer".to_string())
-      .spawn(move || -> () { run_driver_loop(driver, poll, os_timer) })
-      .expect("spawn shared timer thread");
-    driver
-  })
-}
-
-fn needs_compaction(state: &DriverState) -> bool {
-  state.heap.len()
-    > state
-      .entries
-      .len()
-      .saturating_mul(4)
-      .saturating_add(COMPACT_HEAP_BASE)
-}
-
-#[cold]
-#[inline(never)]
-fn compact_heap(state: &mut DriverState) {
-  state.heap.clear();
-  for (key, entry) in &state.entries {
-    if let Some(deadline) = entry.deadline {
-      state.heap.push(Scheduled {
-        deadline,
-        key,
-        generation: entry.generation,
-      });
-    }
-  }
+  DRIVER.get_or_init(|| init_driver().expect("initialize shared mio timer"))
 }
 
 impl MioTimerDriver {
@@ -120,52 +57,53 @@ impl MioTimerDriver {
   }
 
   #[inline(never)]
-  fn arm(&self, key: Option<TimerKey>, deadline: Instant) -> TimerKey {
-    let (key, should_wake) = {
+  fn arm(&self, key: Option<usize>, deadline: Instant) -> usize {
+    let (idx, should_wake) = {
       let mut state = self.lock_state();
-      let key = key.unwrap_or_else(|| {
-        state.entries.insert(TimerEntry {
-          deadline: None,
-          generation: 0,
+      let idx = if let Some(idx) = key
+        && let Some(Some(entry)) = state.entries.get_mut(idx)
+      {
+        entry.deadline = Some(deadline);
+        entry.waker = None;
+        idx
+      } else if let Some(idx) = state.entries.iter().position(Option::is_none) {
+        state.entries[idx] = Some(TimerEntry {
+          deadline: Some(deadline),
           waker: None,
-        })
-      });
-      let entry = &mut state.entries[key];
-      entry.generation = entry.generation.wrapping_add(1);
-      entry.deadline = Some(deadline);
-      entry.waker = None;
-      let generation = entry.generation;
-      state.heap.push(Scheduled {
-        deadline,
-        key,
-        generation,
-      });
-      if needs_compaction(&state) {
-        compact_heap(&mut state);
-      }
+        });
+        idx
+      } else {
+        let idx = state.entries.len();
+        state.entries.push(Some(TimerEntry {
+          deadline: Some(deadline),
+          waker: None,
+        }));
+        idx
+      };
       let should_wake = state.armed_deadline.is_none_or(|armed| deadline < armed);
-      (key, should_wake)
+      (idx, should_wake)
     };
     if should_wake {
       let _ = self.wake_waker.wake();
     }
-    key
+    idx
   }
 
   #[inline(never)]
-  fn disarm(&self, key: TimerKey) {
+  fn disarm(&self, idx: usize) {
     let mut state = self.lock_state();
-    if let Some(entry) = state.entries.get_mut(key) {
-      entry.generation = entry.generation.wrapping_add(1);
+    if let Some(Some(entry)) = state.entries.get_mut(idx) {
       entry.deadline = None;
       entry.waker = None;
     }
   }
 
   #[inline(never)]
-  fn poll(&self, key: TimerKey, cx: &mut Context<'_>) -> Poll<()> {
+  fn poll(&self, idx: usize, cx: &mut Context<'_>) -> Poll<()> {
     let mut state = self.lock_state();
-    let entry = &mut state.entries[key];
+    let Some(Some(entry)) = state.entries.get_mut(idx) else {
+      return Poll::Ready(());
+    };
     let Some(deadline) = entry.deadline else {
       return Poll::Ready(());
     };
@@ -182,38 +120,33 @@ impl MioTimerDriver {
   }
 
   #[inline(never)]
-  fn remove(&self, key: TimerKey) {
+  fn remove(&self, idx: usize) {
     let mut state = self.lock_state();
-    state.entries.remove(key);
-    if state.entries.is_empty() {
-      state.heap.clear();
-    } else if needs_compaction(&state) {
-      compact_heap(&mut state);
+    if let Some(slot) = state.entries.get_mut(idx) {
+      *slot = None;
+    }
+    while matches!(state.entries.last(), Some(None)) {
+      state.entries.pop();
     }
   }
 }
 
 fn drain_expired(state: &mut DriverState, now: Instant, ready: &mut Vec<Waker>) -> Option<Instant> {
-  while let Some(&item) = state.heap.peek() {
-    let Some(entry) = state.entries.get_mut(item.key) else {
-      state.heap.pop();
+  let mut next: Option<Instant> = None;
+  for entry in state.entries.iter_mut().flatten() {
+    let Some(deadline) = entry.deadline else {
       continue;
     };
-    if entry.generation != item.generation || entry.deadline != Some(item.deadline) {
-      state.heap.pop();
-      continue;
-    }
-    if item.deadline <= now {
-      state.heap.pop();
+    if deadline <= now {
       entry.deadline = None;
       if let Some(waker) = entry.waker.take() {
         ready.push(waker);
       }
-      continue;
+    } else if next.is_none_or(|earliest| deadline < earliest) {
+      next = Some(deadline);
     }
-    return Some(item.deadline);
   }
-  None
+  next
 }
 
 fn run_driver_loop(
@@ -260,7 +193,7 @@ fn run_driver_loop(
 /// Runtime-agnostic future that completes at `deadline` using the shared `mio` timer thread.
 pub struct Sleep {
   deadline: Instant,
-  key: Option<TimerKey>,
+  key: Option<usize>,
   armed: bool,
 }
 
@@ -271,7 +204,7 @@ impl Sleep {
       key: None,
       armed: false,
     };
-    sleep.arm_if_future(deadline);
+    sleep.reset(deadline);
     sleep
   }
 
@@ -283,19 +216,13 @@ impl Sleep {
   pub fn reset(&mut self, deadline: Instant) {
     self.deadline = deadline;
     if Instant::now() < deadline {
-      self.arm_if_future(deadline);
+      self.key = Some(shared_driver().arm(self.key, deadline));
+      self.armed = true;
     } else if self.armed {
       if let Some(key) = self.key {
         shared_driver().disarm(key);
       }
       self.armed = false;
-    }
-  }
-
-  fn arm_if_future(&mut self, deadline: Instant) {
-    if Instant::now() < deadline {
-      self.key = Some(shared_driver().arm(self.key, deadline));
-      self.armed = true;
     }
   }
 }
