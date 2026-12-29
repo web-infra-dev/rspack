@@ -337,6 +337,11 @@ impl InnerGraphParserPlugin {
             dep.set_used_by_exports(Some(used_by_exports));
           }
         }
+        InnerGraphUsageOperation::DestructuredDefault(dep_idx) => {
+          if let Some(dep) = dependencies[dep_idx].downcast_mut::<ESMImportSpecifierDependency>() {
+            dep.set_destructured_default_usage(used_by_exports);
+          }
+        }
         InnerGraphUsageOperation::URLDependency(dep_idx) => {
           let Some(dep) = dependencies.get_mut(dep_idx) else {
             return;
