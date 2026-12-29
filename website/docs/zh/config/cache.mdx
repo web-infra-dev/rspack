@@ -327,7 +327,7 @@ export default {
 // cache.storage.location 的默认值为 '/project/.rspack-cache/client'。
 ```
 
-如需覆盖推导出的路径，可以显式设置 `storage.location`：
+显式设置 `cache.storage.location` 后，修改 `cache.name` 不会改变缓存路径。
 
 ```js filename="rspack.config.mjs"
 export default {
@@ -340,6 +340,15 @@ export default {
   },
 };
 ```
+
+### 并行构建时的缓存配置 \{#cache-configuration-for-parallel-builds}
+
+多个构建不能同时写入同一份持久化缓存。如果缓存已被占用，Rspack 会发出警告，并在本次会话中跳过这份缓存。构建会继续，内存缓存不受影响。
+
+- 使用默认路径时，为每个编译器设置不同的 [`cache.name`](#name)，例如 `client` 和 `server`。
+- 自定义路径时，将各编译器的 [`cache.storage.location`](#storagelocation) 设为不同的目录，例如 `.custom-cache/client` 和 `.custom-cache/server`。
+
+同一进程内的编译器可以共享 `<storage.directory>/loader` 下的 loader 缓存。要让各进程独立写入 loader 缓存，请为每个进程设置不同的 [`cache.storage.directory`](#storagedirectory)。如果未指定 `cache.storage.location`，各进程也会使用独立的编译器缓存。
 
 ### 查看持久化缓存日志
 

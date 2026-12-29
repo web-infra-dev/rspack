@@ -100,14 +100,14 @@ impl Utf8PathExt for Utf8Path {
   #[inline]
   fn absolutize_with<P: AsRef<Utf8Path>>(&self, base: P) -> Cow<'_, Utf8Path> {
     if self.is_absolute() {
-      return self.normalize();
+      return normalize_for_resolution(self);
     }
     let base = base.as_ref();
     #[cfg(unix)]
     if base.is_absolute() {
       let joined = base.join_child(self.as_str());
       // Keep the preallocated buffer when normalization returns the original path.
-      return Cow::Owned(match joined.normalize() {
+      return Cow::Owned(match normalize_for_resolution(&joined) {
         Cow::Borrowed(path) if std::ptr::eq(path, joined.as_path()) => joined,
         normalized => normalized.into_owned(),
       });
@@ -120,14 +120,7 @@ impl Utf8PathExt for Utf8Path {
 
   #[inline]
   fn normalize(&self) -> Cow<'_, Utf8Path> {
-    let path = self.as_std_path();
-    match path.normalize() {
-      // A clean path is already valid UTF-8. Other borrowed results (e.g. "." for
-      // an empty path) still need to be converted.
-      Cow::Borrowed(p) if std::ptr::eq(p, path) => Cow::Borrowed(self),
-      Cow::Borrowed(p) => Cow::Borrowed(p.assert_utf8()),
-      Cow::Owned(p) => Cow::Owned(p.assert_utf8()),
-    }
+    normalize_for_resolution(self)
   }
 
   #[inline]
@@ -141,5 +134,18 @@ impl Utf8PathExt for Utf8Path {
       reason = "The separator is present, so use str::replace's single-byte ASCII fast path."
     )]
     Cow::Owned(path.replace(std::path::MAIN_SEPARATOR, "/"))
+  }
+}
+
+// Resolution strips trailing separators except at the root, even when joining an empty child.
+#[inline]
+fn normalize_for_resolution(path: &Utf8Path) -> Cow<'_, Utf8Path> {
+  let std_path = path.as_std_path();
+  match std_path.normalize() {
+    // A clean path is already valid UTF-8. Other borrowed results (e.g. "." for
+    // an empty path) still need to be converted.
+    Cow::Borrowed(p) if std::ptr::eq(p, std_path) => Cow::Borrowed(path),
+    Cow::Borrowed(p) => Cow::Borrowed(p.assert_utf8()),
+    Cow::Owned(p) => Cow::Owned(p.assert_utf8()),
   }
 }

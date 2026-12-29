@@ -11,8 +11,9 @@ use crate::{
   BoxSource, MapOptions, RawBufferSource, Source, SourceExt, SourceMap,
   encoder::LineMappingEnd,
   helpers::{
-    Chunks, GeneratedInfo, StreamChunks, TextSpan, stream_and_get_source_and_map,
-    stream_chunks_of_raw_rope, stream_chunks_of_source_map,
+    Chunks, GeneratedInfo, StreamChunks, TextSpan, get_generated_source_info_from_rope,
+    stream_and_get_source_and_map, stream_chunks_of_raw_rope, stream_chunks_of_source_map,
+    stream_final_mappings,
   },
   source::SourceValue,
 };
@@ -22,6 +23,7 @@ struct CachedData {
   hash: OnceLock<u64>,
   size: OnceLock<usize>,
   is_ascii: OnceLock<bool>,
+  generated_info: OnceLock<GeneratedInfo>,
   chunks: OnceLock<Box<[&'static str]>>,
   columns_map: OnceLock<Option<SourceMap>>,
   line_only_map: OnceLock<Option<Box<CachedLineMap>>>,
@@ -128,6 +130,15 @@ impl CachedSource {
       self.inner.rope(&mut |chunk| is_ascii &= chunk.is_ascii());
       is_ascii
     })
+  }
+
+  // Edits can make the mapping stream's end differ from the rendered text.
+  // Compute it from the rope only when replaying a decoded map.
+  fn generated_info(&self) -> GeneratedInfo {
+    *self
+      .cache
+      .generated_info
+      .get_or_init(|| get_generated_source_info_from_rope(self.inner.as_ref()))
   }
 
   pub(crate) fn cached_line_map(&self) -> Option<(&SourceMap, &LineMappingEnd, u32)> {
@@ -284,6 +295,14 @@ impl<'source> Chunks<'source> for CachedSourceChunks<'source> {
         .map(|value| value.as_ref().map(|cached| &cached.map))
     };
     match cached {
+      Some(Some(map)) if options.final_source => stream_final_mappings(
+        options.columns,
+        self.cache_source.generated_info(),
+        map,
+        on_chunk,
+        on_source,
+        on_name,
+      ),
       Some(Some(map)) => {
         let source = self.get_or_init_source();
         stream_chunks_of_source_map(options, source, map, on_chunk, on_source, on_name)

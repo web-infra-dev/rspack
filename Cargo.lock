@@ -4244,6 +4244,7 @@ dependencies = [
  "fast-glob",
  "fixedbitset",
  "futures",
+ "hashbrown 0.17.2",
  "hashlink",
  "heck",
  "indexmap",
@@ -4502,6 +4503,7 @@ dependencies = [
  "rspack_error",
  "rspack_fs",
  "rspack_hash",
+ "rspack_intern",
  "rspack_paths",
  "rspack_regex",
  "rspack_resolver",
@@ -5521,6 +5523,7 @@ name = "rspack_regex"
 version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
+ "memchr",
  "napi",
  "regex",
  "regex-syntax",
@@ -5574,6 +5577,7 @@ version = "0.104.0-rc.0"
 dependencies = [
  "bytes",
  "bytes-str",
+ "castaway",
  "compact_str",
  "memchr",
  "rayon",
