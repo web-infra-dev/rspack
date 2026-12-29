@@ -38,6 +38,8 @@ pub struct CommonJsExportRequireDependency {
   ids: Vec<Atom>,
   result_used: bool,
   this_free: bool,
+  /// Whether the assignment always runs when the module does.
+  is_unconditional: bool,
 }
 
 impl CommonJsExportRequireDependency {
@@ -60,6 +62,7 @@ impl CommonJsExportRequireDependency {
       ids,
       result_used,
       this_free: false,
+      is_unconditional: false,
     }
   }
 }
@@ -199,7 +202,15 @@ impl CommonJsExportRequireDependency {
     self.this_free = true;
   }
 
-  fn is_all_exported_by_module_exports(&self) -> bool {
+  pub(crate) fn set_unconditional(&mut self) {
+    self.is_unconditional = true;
+  }
+
+  pub(crate) fn is_unconditional(&self) -> bool {
+    self.is_unconditional
+  }
+
+  pub(crate) fn is_all_exported_by_module_exports(&self) -> bool {
     self.base.is_module_exports() && self.names.is_empty()
   }
 }

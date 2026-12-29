@@ -524,6 +524,11 @@ pub struct JavascriptParser<'parser> {
   pub(crate) member_expr_in_optional_chain: bool,
   pub(crate) semicolons: &'parser mut FxHashSet<u32>,
   pub(crate) statement_path: Vec<StatementPath>,
+  /// How many statements at the start of `statement_path` are blocks and constant `if`s that
+  /// always run.
+  pub(crate) unconditional_depth: usize,
+  /// Whether a `return` of the module itself has been walked.
+  pub(crate) may_have_returned: bool,
   pub(crate) prev_statement: Option<StatementPath>,
   pub is_esm: bool,
   pub(crate) destructuring_assignment_properties: DestructuringAssignmentPropertiesMap,
@@ -735,6 +740,8 @@ impl<'parser> JavascriptParser<'parser> {
       created_require_references: Default::default(),
       semicolons,
       statement_path: Default::default(),
+      unconditional_depth: 0,
+      may_have_returned: false,
       current_tag_info: None,
       prev_statement: None,
       inner_graph: InnerGraphState::new(),

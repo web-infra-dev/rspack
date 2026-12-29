@@ -226,6 +226,21 @@ impl<'parser> JavascriptParser<'parser> {
     self.prev_statement = prev;
   }
 
+  /// Whether the current statement always runs when the module does.
+  pub(crate) fn is_unconditional_statement(&self) -> bool {
+    !self.may_have_returned && self.statement_path.len() == self.unconditional_depth + 1
+  }
+
+  /// Walk what is inside the current statement and always runs when the statement does.
+  fn in_unconditional_body(&mut self, f: impl FnOnce(&mut Self)) {
+    let old = self.unconditional_depth;
+    if self.statement_path.len() == old + 1 {
+      self.unconditional_depth += 1;
+    }
+    f(self);
+    self.unconditional_depth = old;
+  }
+
   pub(crate) fn walk_statement(&mut self, statement: Stmt) {
     let drive = self.plugin_drive();
     self.enter_statement(
@@ -234,7 +249,7 @@ impl<'parser> JavascriptParser<'parser> {
       |parser, _| drive.statement(parser, statement).unwrap_or_default(),
       |parser, _| match parser.ast.ast.kind_data(statement.node_id()) {
         NodeKindData::BlockStatement(stmt) => parser.in_semantic_scope(stmt.node_id(), |parser| {
-          parser.walk_block_statement(stmt);
+          parser.in_unconditional_body(|parser| parser.walk_block_statement(stmt));
         }),
         NodeKindData::Class(decl) => parser.walk_class_declaration(decl),
         NodeKindData::Function(decl) => parser.in_semantic_scope(decl.node_id(), |parser| {
@@ -400,6 +415,7 @@ impl<'parser> JavascriptParser<'parser> {
       self.walk_expression(arg);
     }
     if self.is_top_level_scope() {
+      self.may_have_returned = true;
       return;
     }
     // Mark current scope as terminated by return. This mirrors webpack's
@@ -426,11 +442,13 @@ impl<'parser> JavascriptParser<'parser> {
 
   fn walk_if_statement(&mut self, stmt: IfStatement) {
     if let Some(result) = self.plugin_drive().statement_if(self, stmt) {
-      if result {
-        self.walk_nested_statement(stmt.consequent(self.ast.ast));
-      } else if let Some(alt) = stmt.alternate(self.ast.ast) {
-        self.walk_nested_statement(alt);
-      }
+      self.in_unconditional_body(|this| {
+        if result {
+          this.walk_nested_statement(stmt.consequent(this.ast.ast));
+        } else if let Some(alt) = stmt.alternate(this.ast.ast) {
+          this.walk_nested_statement(alt);
+        }
+      });
     } else {
       // Unknown or non-constant condition – walk the test for side effects and
       // both branches, only keeping termination when *both* are terminated.

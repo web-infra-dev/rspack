@@ -6,16 +6,17 @@ use rspack_cacheable::{
 };
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
-  AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
-  DependencyCondition, DependencyConditionFn, DependencyDiagnosticsContext, DependencyId,
-  DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
-  ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsType, ForwardId,
-  ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
-  ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
-  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
-  UsedByExportsCondition, UsedName, create_exports_object_referenced, is_this_free_export,
-  property_access, should_reference_call_receiver, to_normal_comment,
+  AsContextDependency, ConnectionState, DependenciesBlock, Dependency, DependencyCategory,
+  DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
+  DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
+  DependencyTemplate, DependencyTemplateType, DependencyType, ExportPresenceMode, ExportProvided,
+  ExportsInfoArtifact, ExportsType, ForwardId, ImportAttributes, ImportPhase,
+  JavascriptParserOptions, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleGraphConnection, ModuleIdentifier, ModuleRef, ModuleReferenceFlags, ReferencedExport,
+  ReferencedExportPath, ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
+  TemplateReplaceSource, UsedByExports, UsedByExportsCondition, UsedName,
+  create_exports_object_referenced, is_this_free_export, property_access,
+  should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -30,8 +31,8 @@ use crate::{
   Atom, connection_active_inline_value_for_esm_import_specifier, connection_active_used_by_exports,
   define_plugin::VALUE_DEP_PREFIX,
   dependency::{
-    DependencyBranchGuard, compose_dependency_condition, is_dependency_export_presence_guarded,
-    is_provided_by_exports_object,
+    DependencyBranchGuard, commonjs::OBJECT_PROTOTYPE_METHODS, compose_dependency_condition,
+    is_dependency_export_presence_guarded, is_provided_by_exports_object,
   },
   is_export_inlined,
   visitors::DestructuringAssignmentProperties,
@@ -422,12 +423,30 @@ impl Dependency for ESMImportSpecifierDependency {
 
     if self.evaluated_in_operator && reads_exports_object(exports_type, ids) {
       // The key is looked up at runtime, so it keeps its name and no other export can get it.
-      return vec![
-        ReferencedExport::from(&ids[1..])
+      let object = &ids[1..ids.len() - 1];
+      let reference = |object: &[Atom], key: &Atom| {
+        let mut path = object.to_vec();
+        path.push(key.clone());
+        ReferencedExport::from(path)
           .with_can_mangle(false)
           .with_can_inline(false)
-          .with_ns_access(true),
-      ];
+          .with_ns_access(true)
+      };
+      let key = &ids[ids.len() - 1];
+      if is_provided_by_exports_object(module, module_graph, exports_info_artifact, &ids[1..])
+        .is_some()
+      {
+        return vec![reference(object, key)];
+      }
+      // `exports.__proto__ = value` changes which keys there are.
+      let proto = Atom::from("__proto__");
+      let mut references = vec![reference(object, key)];
+      references.extend((0..=object.len()).map(|depth| reference(&object[..depth], &proto)));
+      if can_inherit_key_from_namespace(module, module_graph, ids) {
+        // `__esModule` is what makes an ES module mark its namespace object.
+        references.push(reference(object, &Atom::from("__esModule")));
+      }
+      return references;
     }
 
     if is_default {
@@ -729,12 +748,18 @@ impl ESMImportSpecifierDependencyTemplate {
           target_active,
           code_generatable_context,
         );
-        source.replace(
-          dep.range.start,
-          dep.range.end,
-          format!("{} in {code}", json_stringify_str(used_name.as_str())),
-          None,
-        )
+        let key = json_stringify_str(used_name.as_str());
+        let content = if reads_exports_object(exports_type, ids)
+          && can_inherit_key_from_namespace(module, mg, ids)
+        {
+          let start = if dep.asi_safe { "" } else { ";" };
+          format!(
+            "{start}(function(object) {{ return ({{}}).toString.call(object) === \"[object Module]\" ? ({{}}).hasOwnProperty.call(object, {key}) : {key} in object; }})({code})"
+          )
+        } else {
+          format!("{key} in {code}")
+        };
+        source.replace(dep.range.start, dep.range.end, content, None)
       }
     }
   }
@@ -889,6 +914,24 @@ fn reads_exports_object(exports_type: ExportsType, ids: &[Atom]) -> bool {
       exports_type,
       ExportsType::DefaultWithNamed | ExportsType::DefaultOnly
     )
+}
+
+/// Whether the object that `"x" in` checks can be a namespace object of the output that has `x`
+/// from `Object.prototype`, which a real namespace does not inherit.
+fn can_inherit_key_from_namespace(
+  module: &ModuleRef,
+  module_graph: &ModuleGraph,
+  ids: &[Atom],
+) -> bool {
+  ids
+    .last()
+    .is_some_and(|key| OBJECT_PROTOTYPE_METHODS.contains(&key.as_str()))
+    && (!module.get_blocks().is_empty()
+      || module.get_dependency_ids().any(|dependency| {
+        module_graph
+          .module_identifier_by_dependency_id(dependency)
+          .is_some_and(|required| *required != module.identifier())
+      }))
 }
 
 /// InnerGraph shares one UsedByExports per top-level symbol. Its uses tend to

@@ -1,7 +1,9 @@
 import config from "./config.cjs";
 import data from "./data.cjs";
 import json from "./data.json";
+import inherited from "./inherited.cjs";
 import mutated from "./mutated.cjs";
+import proto from "./proto.cjs";
 
 it("should keep the prototype keys of a CommonJS default import", () => {
   expect(["foo" in data, "valueOf" in data, "toString" in data]).toEqual([
@@ -36,4 +38,9 @@ it("should check the keys of a JSON default import at runtime", () => {
     true,
   ]);
   expect("other" in json).toBe(false);
+});
+
+it("should keep the prototype a CommonJS module gives its exports", () => {
+  expect("toString" in proto).toBe(false);
+  expect(["foo" in inherited, "bar" in inherited]).toEqual([true, false]);
 });

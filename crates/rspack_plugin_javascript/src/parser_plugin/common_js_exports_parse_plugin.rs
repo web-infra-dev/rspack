@@ -196,7 +196,7 @@ fn handle_assign_export(
     let range: DependencyRange = assign_span.into();
     let result_used = !parser.is_statement_level_expression(assign_span);
     let has_ids = !ids.is_empty();
-    let dependency = CommonJsExportRequireDependency::new(
+    let mut dependency = CommonJsExportRequireDependency::new(
       arg.string().to_owned(),
       parser.in_try,
       range,
@@ -205,6 +205,9 @@ fn handle_assign_export(
       ids,
       result_used,
     );
+    if parser.is_unconditional_statement() && !result_used {
+      dependency.set_unconditional();
+    }
     track_export_require(parser, remaining, has_ids, result_used);
     parser.add_dependency(BoxDependency::new(dependency));
     return Some(true);

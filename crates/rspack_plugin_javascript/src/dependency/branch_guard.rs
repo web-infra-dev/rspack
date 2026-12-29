@@ -1,12 +1,16 @@
 use rspack_cacheable::{cacheable, with::AsInner};
+use rspack_collections::IdentifierSet;
 use rspack_core::{
-  BuildMetaExportsType, ConnectionState, Dependency, DependencyCondition, DependencyConditionFn,
-  DependencyId, EvaluatedInlinableValue, ExportProvided, ExportsInfoArtifact, ExportsType,
-  GetTargetResult, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleRef,
-  RuntimeSpec, SideEffectsStateArtifact, UsedName, get_target,
+  BuildMetaExportsType, ConnectionState, DependenciesBlock, Dependency, DependencyCondition,
+  DependencyConditionFn, DependencyId, EvaluatedInlinableValue, ExportProvided,
+  ExportsInfoArtifact, ExportsType, GetTargetResult, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleGraphConnection, ModuleRef, RuntimeSpec, SideEffectsStateArtifact, UsedName, get_target,
 };
 
-use super::{CommonJsRequireDependency, ESMImportSpecifierDependency, ImportDependency};
+use super::{
+  CommonJsExportRequireDependency, CommonJsRequireDependency, ESMImportSpecifierDependency,
+  ImportDependency,
+};
 use crate::{Atom, utils::eval::DependencyData};
 
 #[cacheable]
@@ -312,69 +316,76 @@ fn resolve_esm_imported_boolean_guard(
   }
 }
 
-/// Whether the path `object` in `module.exports` is the namespace of an ES module that is
-/// forwarded, e.g. `module.exports = require("./esm")` for an empty path.
-fn is_forwarded_namespace(
-  module: &ModuleRef,
-  module_graph: &ModuleGraph,
-  exports_info_artifact: &ExportsInfoArtifact,
-  object: &[Atom],
-) -> bool {
-  match module.build_meta().exports_type() {
-    BuildMetaExportsType::Namespace => return object.is_empty(),
-    // `module.exports` can also be something else.
-    BuildMetaExportsType::Unset => return false,
-    _ => {}
-  }
-  let exports_info = exports_info_artifact.get_exports_info_data(&module.identifier());
-  let es_module = Atom::from("__esModule");
-  let export_info = if object.is_empty() {
-    Some(exports_info.get_read_only_export_info(&es_module))
-  } else {
-    exports_info.get_read_only_export_info_recursive(exports_info_artifact, object)
-  };
-  let Some(GetTargetResult::Target(target)) = export_info.and_then(|export_info| {
-    get_target(export_info, module_graph, exports_info_artifact, &|_| true)
-  }) else {
-    return false;
-  };
-  let is_whole_module = match target.export.as_deref() {
-    None | Some([]) => !object.is_empty(),
-    Some([name]) => object.is_empty() && *name == es_module,
-    _ => false,
-  };
-  is_whole_module
-    && module_graph
-      .module_by_identifier(&target.module)
-      .is_some_and(|target| {
-        // `__esModule` already leads to the last module.
-        if object.is_empty() {
-          target.build_meta().exports_type() == BuildMetaExportsType::Namespace
-        } else {
-          is_forwarded_namespace(target, module_graph, exports_info_artifact, &[])
-        }
+/// The ES module that `module.exports` is the namespace of, if it is only assigned by one
+/// `module.exports = require("./esm")` that always runs.
+fn get_forwarded_namespace<'a>(
+  mut module: &'a ModuleRef,
+  module_graph: &'a ModuleGraph,
+) -> Option<&'a ModuleRef> {
+  let mut visited = IdentifierSet::default();
+  while visited.insert(module.identifier()) {
+    match module.build_meta().exports_type() {
+      BuildMetaExportsType::Namespace => return Some(module),
+      // `module.exports` can also be something else.
+      BuildMetaExportsType::Unset => return None,
+      _ => {}
+    }
+    let mut forwards = module
+      .get_dependency_ids()
+      .filter_map(|id| {
+        module_graph
+          .dependency_by_id(id)
+          .downcast_ref::<CommonJsExportRequireDependency>()
       })
+      .filter(|dependency| dependency.is_all_exported_by_module_exports());
+    let forward = forwards.next()?;
+    if forwards.next().is_some()
+      || !forward.is_unconditional()
+      || !forward.get_ids(module_graph).is_empty()
+    {
+      return None;
+    }
+    module = module_graph.get_module_by_dependency_id(forward.id())?;
+  }
+  None
 }
 
 /// Whether `module.exports` has the path `ids`, if that is known at build time.
 ///
-/// `module.exports` inherits `Object.prototype` and gains or loses keys at runtime, but the keys
-/// of an ES module namespace are known.
+/// `module.exports` inherits `Object.prototype` and gains, loses or replaces keys at runtime, but
+/// the namespace of an ES module does not.
 pub(crate) fn is_provided_by_exports_object(
   module: &ModuleRef,
   module_graph: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
   ids: &[Atom],
 ) -> Option<ExportProvided> {
-  let Some((_, object)) = ids.split_last() else {
+  let Some((key, object)) = ids.split_last() else {
     return Some(ExportProvided::Provided);
   };
-  if !is_forwarded_namespace(module, module_graph, exports_info_artifact, object) {
-    return None;
+  let namespace = get_forwarded_namespace(module, module_graph)?;
+  let exports_info = exports_info_artifact.get_exports_info_data(&namespace.identifier());
+  if object.is_empty() {
+    if key == "__esModule" {
+      return Some(ExportProvided::Provided);
+    }
+  } else {
+    // export * as object from "./esm";
+    let export_info =
+      exports_info.get_read_only_export_info_recursive(exports_info_artifact, object)?;
+    let Some(GetTargetResult::Target(target)) =
+      get_target(export_info, module_graph, exports_info_artifact, &|_| true)
+    else {
+      return None;
+    };
+    let target_module = module_graph.module_by_identifier(&target.module)?;
+    if target.export.is_some_and(|export| !export.is_empty())
+      || target_module.build_meta().exports_type() != BuildMetaExportsType::Namespace
+    {
+      return None;
+    }
   }
-  exports_info_artifact
-    .get_exports_info_data(&module.identifier())
-    .is_export_provided(exports_info_artifact, ids)
+  exports_info.is_export_provided(exports_info_artifact, ids)
 }
 
 fn resolve_esm_imported_in_operator_guard(
