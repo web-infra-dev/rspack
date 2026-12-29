@@ -38,7 +38,8 @@ enum Placement<'a> {
 impl ImporterAnalysis<'_> {
   /// Collapse edges that are valid in every copy. A runtime-specific edge
   /// ends a group, but its target can still absorb its own dependencies.
-  pub fn shared_groups(&self, partition_candidates: &[u32]) -> SharedGroups {
+  pub fn shared_groups(&self) -> SharedGroups {
+    let partition_candidates = &self.candidates.partition_candidates;
     let mut shared = SharedGroups::default();
     // Empty CommonJS star reexports may require splitting an internal edge.
     if partition_candidates.len() < 2 || !self.candidates.empty_star_exports.is_empty() {
@@ -96,13 +97,20 @@ impl ImporterAnalysis<'_> {
     let mut rows = vec![VertexList::new(); scopes.vertex_count()];
     for_each_batch(&mut rows[..candidates.len()], 16, |offset, batch| {
       let mut seen = IdentifierSet::default();
+      // The partition candidates are in module order. Only probe the scope
+      // maps for those indices, advancing once per match within this batch.
+      let partitions = &self.candidates.partition_candidates;
+      let mut next = partitions.partition_point(|&index| index < offset as u32);
       for (index, row) in batch.iter_mut().enumerate() {
         let module = (offset + index) as u32;
+        if partitions.get(next) == Some(&module) {
+          next += 1;
+          if scopes.partition(module).is_some() || scopes.shared.root_of.contains_key(&module) {
+            continue;
+          }
+        }
         let candidate = candidates[module as usize];
-        if !candidate.can_be_inner
-          || (candidate.may_have_independent_copies
-            && (scopes.partition(module).is_some() || scopes.shared.root_of.contains_key(&module)))
-        {
+        if !candidate.can_be_inner {
           continue;
         }
         let chunks = self

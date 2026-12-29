@@ -19,25 +19,26 @@ use crate::parser_and_generator::JavaScriptParserAndGenerator;
 pub(super) struct Candidates {
   pub modules: Vec<ModuleCandidate>,
   pub index: IdentifierMap<u32>,
+  /// Sorted indices of modules whose copies may join different
+  /// concatenation groups across runtimes.
+  pub partition_candidates: Vec<u32>,
   pub empty_star_exports: HashSet<DependencyId>,
 }
 
 /// A root exposes the group's exports. An inner module gives up its own
 /// factory. A candidate can qualify for either role or both.
-/// Copy the identifier and flags into pre-order slots so the original
-/// sequence stays intact until all indices have been validated.
 #[derive(Clone, Copy)]
 pub(super) struct ModuleCandidate {
   pub identifier: ModuleIdentifier,
   pub can_be_root: bool,
   pub can_be_inner: bool,
-  pub may_have_independent_copies: bool,
   // Named imports from a module with a known export surface need no further check.
   pub exports_known: bool,
 }
 
 struct CandidateEligibility {
   candidate: ModuleCandidate,
+  needs_partition_check: bool,
   reason: Option<ConcatenationBailout>,
   entry: bool,
   deferred: bool,
@@ -107,53 +108,66 @@ pub(super) fn select(compilation: &mut Compilation) -> Candidates {
   });
 
   let module_graph = compilation.get_module_graph_mut();
-  let mut candidates = Vec::with_capacity(modules.len());
+  let mut selected = Vec::with_capacity(modules.len());
   for (check, pre_order_index) in results.into_iter().flatten() {
-    let candidate = check.candidate;
+    let module = check.candidate;
+    if module.can_be_root || module.can_be_inner {
+      selected.push(SelectedCandidate {
+        module,
+        pre_order_index,
+        needs_partition_check: check.needs_partition_check,
+      });
+    }
     check.record_eligibility_bailouts(module_graph);
-    if candidate.can_be_root || candidate.can_be_inner {
-      candidates.push((candidate, pre_order_index));
-    }
   }
 
-  let modules = order_candidates_by_preorder(candidates);
-  let index = modules
-    .iter()
-    .map(|module| module.identifier)
-    .zip(0..)
-    .collect();
-  Candidates {
-    modules,
-    index,
+  // Assign both indices only once the final candidate order is known.
+  let mut candidates = Candidates {
+    modules: Vec::with_capacity(selected.len()),
+    index: IdentifierMap::with_capacity_and_hasher(selected.len(), Default::default()),
+    partition_candidates: Vec::new(),
     empty_star_exports,
-  }
-}
-
-// Visit importers before their dependencies more often, so more group roots
-// can be resolved without DFS. Pre-order is only a layout hint.
-fn order_candidates_by_preorder(
-  candidates: Vec<(ModuleCandidate, Option<u32>)>,
-) -> Vec<ModuleCandidate> {
-  // Indices span the whole module graph. Bound scratch space by the number
-  // of candidates and keep the original order for sparse or invalid indices.
-  let last = candidates
-    .iter()
-    .filter_map(|(_, index)| *index)
-    .max()
-    .unwrap_or(0) as usize;
-  if last < candidates.len() * 2 {
-    let mut slots = vec![None; last + 1];
-    let valid = candidates.iter().all(|&(candidate, index)| {
-      index.is_some_and(|i| slots[i as usize].replace(candidate).is_none())
-    });
-    if valid {
-      return slots.into_iter().flatten().collect();
+  };
+  let push = |candidate: &SelectedCandidate| {
+    let index = candidates.modules.len() as u32;
+    candidates.modules.push(candidate.module);
+    candidates.index.insert(candidate.module.identifier, index);
+    if candidate.needs_partition_check {
+      candidates.partition_candidates.push(index);
     }
+  };
+  if let Some(slots) = preorder_slots(&selected) {
+    slots.into_iter().flatten().for_each(push);
+  } else {
+    selected.iter().for_each(push);
   }
   candidates
-    .into_iter()
-    .map(|(candidate, _)| candidate)
-    .collect()
+}
+
+struct SelectedCandidate {
+  module: ModuleCandidate,
+  pre_order_index: Option<u32>,
+  needs_partition_check: bool,
+}
+
+// Visit importers first when possible. Sparse, missing or duplicate pre-order
+// indices fall back to the original order without changing candidate membership.
+fn preorder_slots(candidates: &[SelectedCandidate]) -> Option<Vec<Option<&SelectedCandidate>>> {
+  let last = candidates
+    .iter()
+    .filter_map(|candidate| candidate.pre_order_index)
+    .max()? as usize;
+  if last >= candidates.len() * 2 {
+    return None;
+  }
+  let mut slots = vec![None; last + 1];
+  for candidate in candidates {
+    let index = candidate.pre_order_index? as usize;
+    if slots[index].replace(candidate).is_some() {
+      return None;
+    }
+  }
+  Some(slots)
 }
 
 /// Collects the modules to which `export *` adds names that are only known at runtime, either
@@ -219,11 +233,11 @@ fn check_eligibility(
     identifier: module_identifier,
     can_be_root: false,
     can_be_inner: false,
-    may_have_independent_copies: false,
     exports_known: false,
   };
   let reject = |reason| CandidateEligibility {
     candidate: rejected,
+    needs_partition_check: false,
     reason: Some(reason),
     entry: false,
     deferred: false,
@@ -308,12 +322,12 @@ fn check_eligibility(
       identifier: module_identifier,
       can_be_root: !empty_commonjs && dynamic.is_empty(),
       can_be_inner: !entry && !deferred && !needs_namespace,
-      may_have_independent_copies: may_have_independent_copies(compilation, chunks),
       exports_known: matches!(
         exports_info.other_exports_info().provided(),
         Some(ExportProvided::NotProvided)
       ),
     },
+    needs_partition_check: may_have_independent_copies(compilation, chunks),
     reason: (!dynamic.is_empty()).then_some(ConcatenationBailout::DynamicExports(dynamic)),
     entry,
     deferred,

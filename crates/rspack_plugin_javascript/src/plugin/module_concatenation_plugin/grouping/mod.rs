@@ -38,14 +38,8 @@ pub(super) fn plan(compilation: &Compilation, candidates: &Candidates) -> Vec<Co
     compilation,
     candidates,
   };
-  let partition_candidates: Vec<_> = candidates
-    .modules
-    .iter()
-    .zip(0..)
-    .filter_map(|(candidate, index)| candidate.may_have_independent_copies.then_some(index))
-    .collect();
-  let shared = analysis.shared_groups(&partition_candidates);
-  let scopes = RuntimeScopes::build(compilation, candidates, &partition_candidates, shared);
+  let shared = analysis.shared_groups();
+  let scopes = RuntimeScopes::build(compilation, candidates, shared);
   let importers = analysis.scoped_importers(&scopes);
   let groups = Groups::resolve(compilation, candidates, &scopes, &importers);
   drop(importers);

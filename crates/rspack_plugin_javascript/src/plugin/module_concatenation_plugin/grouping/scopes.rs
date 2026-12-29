@@ -113,7 +113,6 @@ impl<'a> RuntimeScopes<'a> {
   pub fn build(
     compilation: &'a Compilation,
     candidates: &Candidates,
-    partition_candidates: &[u32],
     shared: SharedGroups,
   ) -> Self {
     let artifact = &compilation.build_chunk_graph_artifact;
@@ -125,7 +124,7 @@ impl<'a> RuntimeScopes<'a> {
       module_count: candidates.modules.len(),
       extra_modules: Vec::new(),
     };
-    for &module in partition_candidates {
+    for &module in &candidates.partition_candidates {
       if result.shared.root_of.contains_key(&module) {
         continue;
       }
