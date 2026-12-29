@@ -383,7 +383,7 @@ impl ResolverInner {
       path,
       query: ctx.query.take(),
       fragment: ctx.fragment.take(),
-      package_json,
+      package_json: package_json.cloned(),
     })
   }
 
@@ -704,7 +704,7 @@ impl ResolverInner {
     // 3. If the SCOPE/package.json "imports" is null or undefined, return.
     // 4. let MATCH = PACKAGE_IMPORTS_RESOLVE(X, pathToFileURL(SCOPE), ["node", "require"]) defined in the ESM resolver.
     if let Some(path) = self
-      .package_imports_resolve(specifier, &package_json, ctx)
+      .package_imports_resolve(specifier, package_json, ctx)
       .await?
     {
       // 5. RESOLVE_ESM_MATCH(MATCH).
@@ -906,9 +906,10 @@ impl ResolverInner {
       if let Some(package_json) = cached_path
         .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
         .await?
+        .filter(|pkg| pkg.has_browser_object || self.options.alias_fields != [["browser"]])
       {
         if let Some(path) = self
-          .load_browser_field(cached_path, None, &package_json, ctx)
+          .load_browser_field(cached_path, None, package_json, ctx)
           .await?
         {
           return Ok(Some(path));
@@ -928,6 +929,10 @@ impl ResolverInner {
       .await?
     {
       return Ok(Some(path));
+    }
+    // The package lookup has already recorded an absent path.
+    if !self.options.alias_fields.is_empty() && cached_path.is_missing() {
+      return Ok(None);
     }
     if cached_path.is_file(self.cache.fs.as_ref(), ctx).await
       && self.check_restrictions(cached_path.path())
@@ -1396,7 +1401,7 @@ impl ResolverInner {
       }
     }
     self
-      .load_browser_field(cached_path, Some(specifier), &package_json, ctx)
+      .load_browser_field(cached_path, Some(specifier), package_json, ctx)
       .await
   }
 

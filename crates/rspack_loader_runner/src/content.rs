@@ -6,7 +6,9 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   rkyv::string::ArchivedString,
   utils::PortablePath,
-  with::{As, AsInner, AsInnerConverter, AsInterned, AsInternedConverter, AsPreset, Skip},
+  with::{
+    As, AsInner, AsInnerConverter, AsInterned, AsInternedConverter, AsOption, AsPreset, Skip,
+  },
 };
 use rspack_error::{Error, Result, ToStringResultToRspackResultExt};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -214,15 +216,16 @@ impl HttpUriResource {
 #[derive(Debug, Clone)]
 pub struct RawResource {
   resource: Box<str>,
-  path: Option<Box<str>>,
+  #[cacheable(with=AsOption<AsPreset>)]
+  path: Option<Utf8PathBuf>,
   mimetype: Option<Box<str>>,
 }
 
 impl RawResource {
-  pub fn new(resource: String, path: Option<String>, mimetype: Option<String>) -> Self {
+  pub fn new(resource: String, path: Option<Utf8PathBuf>, mimetype: Option<String>) -> Self {
     Self {
       resource: resource.into_boxed_str(),
-      path: path.map(String::into_boxed_str),
+      path,
       mimetype: mimetype.map(String::into_boxed_str),
     }
   }
@@ -231,7 +234,7 @@ impl RawResource {
     &self.resource
   }
 
-  pub fn path(&self) -> Option<&str> {
+  pub fn path(&self) -> Option<&Utf8Path> {
     self.path.as_deref()
   }
 
@@ -247,8 +250,6 @@ pub struct FileResource {
   path: InternedPath,
   #[cacheable(with=Skip)]
   size_hint: Option<std::num::NonZeroU32>,
-  #[cacheable(with=Skip)]
-  cached_resource: OnceCell<Option<Box<str>>>,
 }
 
 impl FileResource {
@@ -258,7 +259,6 @@ impl FileResource {
     Self {
       path,
       size_hint: None,
-      cached_resource: OnceCell::new(),
     }
   }
 
@@ -266,9 +266,12 @@ impl FileResource {
     &self.path
   }
 
-  pub fn with_size_hint(mut self, size_hint: Option<std::num::NonZeroU32>) -> Self {
+  pub fn into_path(self) -> InternedPath {
+    self.path
+  }
+
+  pub fn set_size_hint(&mut self, size_hint: Option<std::num::NonZeroU32>) {
     self.size_hint = size_hint;
-    self
   }
 }
 
@@ -309,22 +312,22 @@ impl From<RawResource> for ResourceKind {
 
 fn classify_file_or_raw(
   resource: String,
-  path: Option<String>,
+  path: Option<Utf8PathBuf>,
   query: Option<&str>,
   fragment: Option<&str>,
   mimetype: Option<String>,
 ) -> ResourceKind {
   if get_scheme(&resource).is_none()
-    && let Some(path_str) = path.as_deref()
-    && Utf8Path::new(path_str).is_absolute()
+    && let Some(file_path) = path.as_deref()
+    && file_path.is_absolute()
     && matches_resolved_resource(
-      path_str,
+      file_path.as_str(),
       query.unwrap_or(""),
       fragment.unwrap_or(""),
       &resource,
     )
   {
-    FileResource::new(path_str).into()
+    FileResource::new(file_path).into()
   } else {
     RawResource::new(resource, path, mimetype).into()
   }
@@ -334,6 +337,8 @@ fn classify_file_or_raw(
 #[derive(Debug, Clone)]
 pub struct ResourceData {
   kind: ResourceKind,
+  #[cacheable(with=Skip)]
+  cached_resource: OnceCell<Option<Box<str>>>,
   // HTTP resources omit the leading `?` and `#` from these two fields.
   query: Option<Box<str>>,
   fragment: Option<Box<str>>,
@@ -345,6 +350,7 @@ impl ResourceData {
   pub fn new(kind: impl Into<ResourceKind>) -> Self {
     Self {
       kind: kind.into(),
+      cached_resource: OnceCell::new(),
       query: None,
       fragment: None,
       context: None,
@@ -355,7 +361,7 @@ impl ResourceData {
   /// Keeps the resource raw until a scheme plugin resolves it.
   pub fn parse_raw(resource: String) -> Self {
     let parsed = parse_resource(&resource);
-    let raw = RawResource::new(resource, Some(parsed.path.into_string()), None);
+    let raw = RawResource::new(resource, Some(parsed.path), None);
     Self {
       query: parsed.query.map(String::into_boxed_str),
       fragment: parsed.fragment.map(String::into_boxed_str),
@@ -384,7 +390,7 @@ impl ResourceData {
   fn from_parsed(resource: String, parsed: ResourceParsedData) -> Self {
     let kind = classify_file_or_raw(
       resource,
-      Some(parsed.path.into_string()),
+      Some(parsed.path),
       parsed.query.as_deref(),
       parsed.fragment.as_deref(),
       None,
@@ -402,19 +408,20 @@ impl ResourceData {
 
   pub fn set_kind(&mut self, kind: impl Into<ResourceKind>) {
     self.kind = kind.into();
+    self.cached_resource.take();
   }
 
   pub fn update(
     &mut self,
     resource: String,
-    path: Option<String>,
+    path: Option<Utf8PathBuf>,
     query: Option<String>,
     fragment: Option<String>,
   ) {
     if self.resource() == resource
       && path
         .as_deref()
-        .is_none_or(|p| self.path().map(Utf8Path::as_str) == Some(p))
+        .is_none_or(|p| self.path().map(Utf8Path::as_str) == Some(p.as_str()))
       && self.query() == query.as_deref()
       && self.fragment() == fragment.as_deref()
     {
@@ -426,18 +433,18 @@ impl ResourceData {
       ResourceKind::DataUri(data) if scheme.is_data() => {
         data.uri = resource.into_boxed_str();
         if let Some(path) = path {
-          data.path = path.into_boxed_str();
+          data.path = path.into_string().into_boxed_str();
         }
       }
       ResourceKind::HttpUri(http) if matches!(scheme, Scheme::Http | Scheme::Https) => {
         http.url = resource.into_boxed_str();
         if let Some(path) = path {
-          http.path = path.into_boxed_str();
+          http.path = path.into_string().into_boxed_str();
         }
       }
       _ => {
         let mimetype = self.mimetype().map(str::to_owned);
-        let path = path.or_else(|| self.path().map(|p| p.as_str().to_owned()));
+        let path = path.or_else(|| self.path().map(Utf8Path::to_path_buf));
         self.kind = classify_file_or_raw(
           resource,
           path,
@@ -486,7 +493,7 @@ impl ResourceData {
         let path_str = file.path.as_str();
         let query = self.query().unwrap_or_default();
         let fragment = self.fragment().unwrap_or_default();
-        file
+        self
           .cached_resource
           .get_or_init(|| {
             if query.is_empty() && fragment.is_empty() && !path_str.contains('#') {
@@ -516,7 +523,7 @@ impl ResourceData {
       ResourceKind::File(file) => Some(file.path().as_path()),
       ResourceKind::DataUri(data) => Some(Utf8Path::new(&data.path)),
       ResourceKind::HttpUri(http) => Some(Utf8Path::new(&http.path)),
-      ResourceKind::Raw(raw) => raw.path.as_deref().map(Utf8Path::new),
+      ResourceKind::Raw(raw) => raw.path(),
     }
   }
 
@@ -526,9 +533,7 @@ impl ResourceData {
 
   pub fn set_query(&mut self, query: Option<String>) {
     self.query = query.map(String::into_boxed_str);
-    if let ResourceKind::File(file) = &mut self.kind {
-      file.cached_resource.take();
-    }
+    self.cached_resource.take();
   }
 
   pub fn fragment(&self) -> Option<&str> {
@@ -537,9 +542,7 @@ impl ResourceData {
 
   pub fn set_fragment(&mut self, fragment: Option<String>) {
     self.fragment = fragment.map(String::into_boxed_str);
-    if let ResourceKind::File(file) = &mut self.kind {
-      file.cached_resource.take();
-    }
+    self.cached_resource.take();
   }
 
   pub fn description(&self) -> Option<&DescriptionData> {

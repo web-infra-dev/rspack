@@ -160,12 +160,14 @@ pub async fn resolve_matched_configs(
         compilation.push_diagnostic(error!("Can't resolve shared module {request}").into());
         continue;
       };
-      let resource_key =
-        RequestMatchKey::new(resource.path.as_str(), config.issuer_layer.as_deref());
+      let resource_key = RequestMatchKey::new(
+        resource.file.path().as_str(),
+        config.issuer_layer.as_deref(),
+      );
       resolved.insert(resource_key, config.clone());
       compilation
         .file_dependencies
-        .insert(resource.path.as_path().into());
+        .insert(resource.file.into_path());
     } else if ABSOLUTE_REQUEST.is_match(request) {
       resolved.insert(lookup_key, config.clone());
     } else if request.ends_with('/') {

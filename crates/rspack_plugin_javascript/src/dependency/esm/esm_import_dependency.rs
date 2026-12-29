@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::LazyLock};
+use std::sync::LazyLock;
 
 use itertools::Itertools;
 use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
@@ -170,21 +170,25 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
     RuntimeCondition::Boolean(true)
   };
 
+  let generated;
   let import_var = match import_var {
-    Some(name) => Cow::Borrowed(name),
-    None => Cow::Owned(compilation.get_import_var(
-      module.identifier(),
-      target_module,
-      module_dependency.user_request(),
-      phase,
-      *runtime,
-    )),
+    Some(name) => name,
+    None => {
+      generated = compilation.get_import_var(
+        module.identifier(),
+        target_module,
+        module_dependency.user_request(),
+        phase,
+        *runtime,
+      );
+      &generated
+    }
   };
   let (import_content, default_interop) = runtime_template.import_statement(
     *module,
     compilation,
     target_module,
-    &import_var,
+    import_var,
     module_dependency.request(),
     phase,
     false,
@@ -238,7 +242,7 @@ pub(super) fn apply_active_esm_import<T: ModuleDependency>(
   if let Some(runtime_condition) = interop_condition {
     init_fragments.push(
       DefaultInteropInitFragment::new(
-        import_var.into_owned(),
+        import_var.to_owned(),
         if is_async_module {
           InitFragmentStage::StageAsyncESMImports
         } else {

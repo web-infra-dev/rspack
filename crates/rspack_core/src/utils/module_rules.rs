@@ -91,6 +91,7 @@ pub async fn module_rules_matcher<'ctx>(
   }
 
   let mut resource_data = MatchResource::new(ctx.resource_data);
+  let mut resource_path = resource_data.path().unwrap_or_default();
   let mut pending = SmallVec::<[RuleList; 4]>::new();
   pending.push(RuleList::All(rules));
 
@@ -102,7 +103,7 @@ pub async fn module_rules_matcher<'ctx>(
       continue;
     };
     *rest = tail;
-    let matched = match match_conditions_sync(rule, ctx, &resource_data) {
+    let matched = match match_conditions_sync(resource_path, rule, ctx, &resource_data) {
       Some(result) => result?,
       None => match_conditions_async(rule, ctx, &resource_data).await?,
     };
@@ -113,6 +114,7 @@ pub async fn module_rules_matcher<'ctx>(
     matched_rules.push(rule.effect);
     if let Some(template) = &rule.r#as {
       resource_data.apply_rule_as(template);
+      resource_path = resource_data.path().unwrap_or_default();
     }
 
     // A rule with a nested oneOf only succeeds when one of its alternatives
@@ -177,6 +179,7 @@ async fn check_optional_async(
 }
 
 fn match_conditions_sync<'ctx>(
+  resource_path: &str,
   module_rule: &ModuleRule,
   ctx: &MatchContext<'ctx>,
   resource_data: &MatchResource<'ctx>,
@@ -186,10 +189,8 @@ fn match_conditions_sync<'ctx>(
     ensure_sync_matched!(test_rule.try_match_sync(resource_data.as_data_ref()));
   }
 
-  let resource_path = resource_data.path().unwrap_or_default();
-
   let test_unmatched = if let Some(test_rule) = &matcher.test {
-    match test_rule.try_match_sync(resource_path.into()) {
+    match test_rule.try_match_str_sync(resource_path) {
       Some(Ok(true)) => false,
       Some(Ok(false)) => true,
       Some(Err(err)) => return Some(Err(err)),
@@ -201,15 +202,15 @@ fn match_conditions_sync<'ctx>(
   if test_unmatched {
     return Some(Ok(false));
   } else if let Some(resource_rule) = &matcher.resource {
-    ensure_sync_matched!(resource_rule.try_match_sync(resource_path.into()));
+    ensure_sync_matched!(resource_rule.try_match_str_sync(resource_path));
   }
 
   if let Some(include_rule) = &matcher.include {
-    ensure_sync_matched!(include_rule.try_match_sync(resource_path.into()));
+    ensure_sync_matched!(include_rule.try_match_str_sync(resource_path));
   }
 
   if let Some(exclude_rule) = &matcher.exclude {
-    ensure_sync_not_matched!(exclude_rule.try_match_sync(resource_path.into()));
+    ensure_sync_not_matched!(exclude_rule.try_match_str_sync(resource_path));
   }
 
   if let Some(resource_query_rule) = &matcher.resource_query {

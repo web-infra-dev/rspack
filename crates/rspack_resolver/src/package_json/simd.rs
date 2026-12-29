@@ -154,6 +154,7 @@ pub struct PackageJson {
   ///
   /// <https://nodejs.org/api/packages.html#name>
   pub name: Option<String>,
+  pub(crate) has_browser_object: bool,
 
   /// The "type" field.
   ///
@@ -234,6 +235,10 @@ impl PackageJson {
       path: InternedPath::new(&path),
       realpath,
       name,
+      has_browser_object: json_object
+        .and_then(|o| o.get("browser"))
+        .and_then(|v| v.as_object())
+        .is_some(),
       r#type,
       side_effects,
       raw_json: std::sync::Arc::new(json_cell),
