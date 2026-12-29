@@ -2984,27 +2984,51 @@ pub fn ensure_cached_readable_identifier(
   });
 }
 
-pub fn split_readable_identifier(extra_info: &str) -> Vec<Atom> {
-  // Leading relative segments always match before any suffix.
-  let path = extra_info
-    .trim_start_matches("../")
-    .trim_start_matches("./");
-  let extra_info = if !path.contains("./")
-    && path
-      .bytes()
-      .all(|b| b.is_ascii_graphic() && !matches!(b, b'?' | b'+'))
-  {
-    Cow::Borrowed(match path.rsplit_once('.') {
-      Some((stem, ext))
-        if (1..=4).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric()) =>
-      {
-        stem.strip_suffix("/index").unwrap_or(stem)
-      }
-      _ => path,
-    })
+fn normalize_readable_identifier(path: &str) -> Cow<'_, str> {
+  // Avoid both prefix searches for bare requests.
+  let path = if path.starts_with('.') {
+    path.trim_start_matches("../").trim_start_matches("./")
   } else {
-    REGEX.replace_all(path, "")
+    path
   };
+
+  // Handle concatenated module counts before scanning the path.
+  if path.ends_with(" modules") {
+    return REGEX.replace_all(path, "");
+  }
+
+  // Every remaining match needs a dot or a plus.
+  let bytes = path.as_bytes();
+  for pos in memchr::memchr2_iter(b'.', b'+', bytes) {
+    let tail = &bytes[pos + 1..];
+    if bytes[pos] == b'+' {
+      // A letter after '+' rules out a module count (e.g. pnpm's @scope+pkg).
+      if tail.first().is_some_and(u8::is_ascii_alphabetic) {
+        continue;
+      }
+      return REGEX.replace_all(path, "");
+    }
+    if tail.starts_with(b"/") {
+      return REGEX.replace_all(path, "");
+    }
+    if (1..=4).contains(&tail.len()) && tail.iter().all(u8::is_ascii_alphanumeric) {
+      let stem = &path[..pos];
+      return Cow::Borrowed(stem.strip_suffix("/index").unwrap_or(stem));
+    }
+    // An extension of up to four bytes can also end at whitespace or '?'.
+    if tail
+      .iter()
+      .take(5)
+      .any(|&b| b == b'?' || !b.is_ascii_graphic())
+    {
+      return REGEX.replace_all(path, "");
+    }
+  }
+  Cow::Borrowed(path)
+}
+
+pub fn split_readable_identifier(extra_info: &str) -> Vec<Atom> {
+  let extra_info = normalize_readable_identifier(extra_info);
   let mut splitted_info: Vec<Atom> = extra_info
     .split('/')
     .map(|s| match escape_identifier(s) {
