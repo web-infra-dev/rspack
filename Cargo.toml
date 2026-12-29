@@ -70,8 +70,8 @@ itoa                = { version = "1.0.19", default-features = false }
 json                = { version = "0.12.4", default-features = false }
 json-escape-simd    = { version = "3.1.3", default-features = false }
 json-strip-comments = { version = "3.1.3", default-features = false }
-lightningcss        = { version = "1.0.0-alpha.72", default-features = false, features = ["serde"] }
 libc                = { version = "0.2.183", default-features = false }
+lightningcss        = { version = "1.0.0-alpha.72", default-features = false, features = ["serde"] }
 linked-hash-map     = { version = "0.5.6", default-features = false }
 md4                 = { version = "0.11.0", default-features = false }
 memchr              = { version = "2.8.4", default-features = false }

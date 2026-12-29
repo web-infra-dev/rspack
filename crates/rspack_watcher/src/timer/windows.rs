@@ -1,4 +1,12 @@
-use std::{ffi::c_void, io, ptr, time::Instant};
+use std::{
+  ffi::c_void,
+  io, ptr,
+  sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  },
+  time::Instant,
+};
 
 use windows_sys::Win32::{
   Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
@@ -9,20 +17,23 @@ use windows_sys::Win32::{
   },
 };
 
-use super::driver::TOKEN_TIMER;
+struct CallbackState {
+  waker: Arc<mio::Waker>,
+  fired: AtomicBool,
+}
 
 pub(super) struct OsTimer {
   timer: HANDLE,
   wait_handle: HANDLE,
-  waker: *mut mio::Waker,
+  callback_state: *mut CallbackState,
 }
 
 // SAFETY: `OsTimer` is constructed on the caller thread and immediately moved onto the
-// dedicated mio timer thread; `HANDLE`s and the pinned `mio::Waker` allocation are thread-safe.
+// dedicated mio timer thread; `HANDLE`s and `CallbackState` are thread-safe.
 unsafe impl Send for OsTimer {}
 
 impl OsTimer {
-  pub(super) fn new(registry: &mio::Registry) -> io::Result<Self> {
+  pub(super) fn new(_registry: &mio::Registry, waker: &Arc<mio::Waker>) -> io::Result<Self> {
     // SAFETY: Win32 handle creation with null security attributes and unnamed timer.
     let mut timer = unsafe {
       CreateWaitableTimerExW(
@@ -41,25 +52,28 @@ impl OsTimer {
       return Err(io::Error::last_os_error());
     }
 
-    let waker = Box::into_raw(Box::new(mio::Waker::new(registry, TOKEN_TIMER)?));
+    let callback_state = Box::into_raw(Box::new(CallbackState {
+      waker: Arc::clone(waker),
+      fired: AtomicBool::new(false),
+    }));
     let mut wait_handle: HANDLE = ptr::null_mut();
-    // SAFETY: `timer` is valid and `waker` outlives the wait registration (unregistered in `Drop`).
+    // SAFETY: `timer` is valid and `callback_state` outlives the wait registration (unregistered in `Drop`).
     let ok = unsafe {
       RegisterWaitForSingleObject(
         &raw mut wait_handle,
         timer,
         Some(wait_callback),
-        waker.cast(),
+        callback_state.cast(),
         INFINITE,
         WT_EXECUTEINWAITTHREAD,
       )
     };
     if ok == 0 {
       let err = io::Error::last_os_error();
-      // SAFETY: `timer` was created above and `waker` was never registered.
+      // SAFETY: `timer` was created above and `callback_state` was never registered.
       unsafe {
         CloseHandle(timer);
-        drop(Box::from_raw(waker));
+        drop(Box::from_raw(callback_state));
       }
       return Err(err);
     }
@@ -67,7 +81,7 @@ impl OsTimer {
     Ok(Self {
       timer,
       wait_handle,
-      waker,
+      callback_state,
     })
   }
 
@@ -98,25 +112,29 @@ impl OsTimer {
     }
   }
 
-  pub(super) fn clear(&mut self) {}
+  pub(super) fn handle_events(&mut self, _events: &mio::Events) -> bool {
+    // SAFETY: `self.callback_state` remains valid until `Drop` unregisters the wait callback.
+    unsafe { (*self.callback_state).fired.swap(false, Ordering::AcqRel) }
+  }
 }
 
 impl Drop for OsTimer {
   fn drop(&mut self) {
     // SAFETY: `INVALID_HANDLE_VALUE` blocks until any in-flight callback has completed.
     if unsafe { UnregisterWaitEx(self.wait_handle, INVALID_HANDLE_VALUE) } != 0 {
-      // SAFETY: Callback is unregistered, so `timer` and `waker` can be safely freed.
+      // SAFETY: Callback is unregistered, so `timer` and `callback_state` can be safely freed.
       unsafe {
         CloseHandle(self.timer);
-        drop(Box::from_raw(self.waker));
+        drop(Box::from_raw(self.callback_state));
       }
     }
   }
 }
 
 unsafe extern "system" fn wait_callback(param: *mut c_void, _timer_or_wait_fired: bool) {
-  // SAFETY: `param` points to the `mio::Waker` owned by `OsTimer`, which stays alive until
+  // SAFETY: `param` points to `CallbackState` owned by `OsTimer`, kept alive until
   // `UnregisterWaitEx(..., INVALID_HANDLE_VALUE)` completes.
-  let waker = unsafe { &*(param as *const mio::Waker) };
-  let _ = waker.wake();
+  let state = unsafe { &*(param as *const CallbackState) };
+  state.fired.store(true, Ordering::Release);
+  let _ = state.waker.wake();
 }

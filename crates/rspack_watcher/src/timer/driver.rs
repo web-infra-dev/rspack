@@ -14,6 +14,7 @@ use slotmap::{SlotMap, new_key_type};
 use super::OsTimer;
 
 pub(super) const TOKEN_WAKE: mio::Token = mio::Token(0);
+#[cfg(unix)]
 pub(super) const TOKEN_TIMER: mio::Token = mio::Token(1);
 
 new_key_type! {
@@ -58,7 +59,7 @@ struct DriverState {
 
 struct MioTimerDriver {
   state: Mutex<DriverState>,
-  wake_waker: mio::Waker,
+  wake_waker: Arc<mio::Waker>,
 }
 
 static DRIVER: OnceLock<Arc<MioTimerDriver>> = OnceLock::new();
@@ -66,9 +67,11 @@ static DRIVER: OnceLock<Arc<MioTimerDriver>> = OnceLock::new();
 fn shared_driver() -> &'static Arc<MioTimerDriver> {
   DRIVER.get_or_init(|| {
     let poll = mio::Poll::new().expect("create mio timer poll");
-    let wake_waker =
-      mio::Waker::new(poll.registry(), TOKEN_WAKE).expect("create mio timer wakeup waker");
-    let os_timer = OsTimer::new(poll.registry()).expect("create OS high-resolution timer");
+    let wake_waker = Arc::new(
+      mio::Waker::new(poll.registry(), TOKEN_WAKE).expect("create mio timer wakeup waker"),
+    );
+    let os_timer =
+      OsTimer::new(poll.registry(), &wake_waker).expect("create OS high-resolution timer");
     let driver = Arc::new(MioTimerDriver {
       state: Mutex::new(DriverState::default()),
       wake_waker,
@@ -207,11 +210,8 @@ fn run_driver_loop(driver: Arc<MioTimerDriver>, mut poll: mio::Poll, mut os_time
       }
     }
 
-    for event in &events {
-      if event.token() == TOKEN_TIMER {
-        os_timer.clear();
-        current_armed = None;
-      }
+    if os_timer.handle_events(&events) {
+      current_armed = None;
     }
   }
 }
