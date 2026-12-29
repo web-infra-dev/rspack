@@ -1,4 +1,4 @@
-import { defineConfig } from '@rspack/cli';
+import { defineConfig, definePlugin } from '@rspack/cli';
 import { type Compiler, type Configuration, rspack } from '@rspack/core';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -233,6 +233,54 @@ const rstestEntry = (
   };
 };
 
+const lazyBarrelEntry = (
+  entry: string,
+  {
+    expectIconB,
+    assertAsset,
+  }: { expectIconB: boolean; assertAsset?: (source: string) => void },
+): Configuration => {
+  const config = rstestEntry(entry);
+  return {
+    ...config,
+    optimization: {
+      ...config.optimization,
+      sideEffects: true,
+      providedExports: true,
+      minimize: false,
+    },
+    plugins: [
+      ...(config.plugins ?? []),
+      definePlugin((compiler) => {
+        compiler.hooks.done.tap('AssertLazyBarrel', (stats) => {
+          const resources = new Set(
+            [...stats.compilation.modules].map((m) => m.nameForCondition()),
+          );
+          expect(
+            resources.has(
+              path.resolve(compiler.context, 'src/lazy-barrel/iconA.js'),
+            ),
+          ).toBe(true);
+          expect(
+            resources.has(
+              path.resolve(compiler.context, 'src/lazy-barrel/iconB.js'),
+            ),
+          ).toBe(expectIconB);
+          if (assertAsset) {
+            const jsAsset = Object.keys(stats.compilation.assets).find((name) =>
+              name.endsWith('.js'),
+            );
+            if (!jsAsset) {
+              throw new Error(`Expected emitted JS asset for ${entry}`);
+            }
+            assertAsset(stats.compilation.assets[jsAsset].source().toString());
+          }
+        });
+      }),
+    ],
+  };
+};
+
 export default defineConfig([
   rstestEntry('./doMock.js'),
   rstestEntry('./mockFactory.js'),
@@ -340,4 +388,69 @@ export default defineConfig([
   rstestEntry('./hoistedWithDoMock.js'),
   rstestEntry('./topLevelAwaitImportMock.js'),
   rstestEntry('./unrelatedEsmImport.js'),
+  lazyBarrelEntry('./lazyBarrelInlineFactory.js', { expectIconB: false }),
+  lazyBarrelEntry('./lazyBarrelUnmock.js', {
+    expectIconB: false,
+    assertAsset: (source) => {
+      expect(source).toMatch(
+        /lazy_barrel__rspack_import_0 = [^;]+\("\.\/src\/lazy-barrel\/iconA\.js"\)/,
+      );
+    },
+  }),
+  lazyBarrelEntry('./lazyBarrelMockFull.js', { expectIconB: true }),
+  (() => {
+    const config = rstestEntry('./lazyBarrelImportActualMocked.js');
+    return {
+      ...config,
+      entry: {
+        lazyBarrelImportActualMocked: './lazyBarrelImportActualMocked.js',
+        lazyBarrelImportActualUnmocked: './lazyBarrelImportActualUnmocked.js',
+      },
+      output: {
+        filename: '[name].js',
+      },
+      optimization: {
+        ...config.optimization,
+        sideEffects: true,
+        providedExports: true,
+        minimize: false,
+      },
+      plugins: [
+        ...(config.plugins ?? []),
+        definePlugin((compiler) => {
+          compiler.hooks.done.tap('AssertImportActualLazyBarrel', (stats) => {
+            const iconA = path.resolve(
+              compiler.context,
+              'src/lazy-barrel/iconA.js',
+            );
+            const iconB = path.resolve(
+              compiler.context,
+              'src/lazy-barrel/iconB.js',
+            );
+            const chunkModules = (name: string) => {
+              const chunk = [...stats.compilation.chunks].find(
+                (c) => c.name === name,
+              );
+              if (!chunk) {
+                throw new Error(`Expected chunk ${name}`);
+              }
+              return new Set(
+                stats.compilation.chunkGraph
+                  .getChunkModules(chunk)
+                  .map((m) => m.nameForCondition()),
+              );
+            };
+            const mockedModules = chunkModules('lazyBarrelImportActualMocked');
+            const unmockedModules = chunkModules(
+              'lazyBarrelImportActualUnmocked',
+            );
+            expect(mockedModules.has(iconA)).toBe(true);
+            expect(mockedModules.has(iconB)).toBe(true);
+            expect(unmockedModules.has(iconA)).toBe(true);
+            expect(unmockedModules.has(iconB)).toBe(false);
+          });
+        }),
+      ],
+    };
+  })(),
 ]);
