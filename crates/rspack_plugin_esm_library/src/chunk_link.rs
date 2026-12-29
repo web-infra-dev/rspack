@@ -3,7 +3,7 @@ use std::{borrow::Cow, sync::Arc};
 use rspack_collections::{IdentifierIndexMap, IdentifierIndexSet, IdentifierMap, IdentifierSet};
 use rspack_core::{
   BoxChunkInitFragment, ChunkGraph, ChunkUkey, Compilation, ConcatenationNameAllocator, ImportSpec,
-  ModuleGraph, ModuleIdentifier, RuntimeCodeTemplate, RuntimeGlobals, UsedNamePath,
+  ModuleGraph, ModuleId, ModuleIdentifier, RuntimeCodeTemplate, RuntimeGlobals, UsedNamePath,
   rspack_sources::{ConcatSource, RawStringSource},
 };
 use rspack_hash::{RspackHash, RspackHasher};
@@ -107,6 +107,16 @@ fn get_or_create_interop_name(
 }
 
 impl ExternalInterop {
+  pub(crate) fn shared_namespace_call(
+    create: &str,
+    value: &str,
+    mode: u8,
+    id: &ModuleId,
+  ) -> String {
+    let key = rspack_util::json_stringify_str(&format!("{mode}:{}", id.as_str()));
+    format!("{create}.cached({value}, {mode}, {key})")
+  }
+
   pub fn namespace(&mut self, name_allocator: &mut ConcatenationNameAllocator) -> Atom {
     get_or_create_interop_name(
       &mut self.required_symbol,
@@ -199,8 +209,7 @@ impl ExternalInterop {
         let create =
           runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
         let call = if self.shared_namespace {
-          let key = rspack_util::json_stringify_str(&format!("{mode}:{}", module_id.as_str()));
-          format!("{create}.cached({name}, {mode}, {key})")
+          Self::shared_namespace_call(&create, name, mode, module_id)
         } else if mode == 0 {
           format!("{create}({name})")
         } else {
@@ -326,6 +335,7 @@ pub struct ChunkLinkContext {
   modules that needs wrapper
   */
   pub decl_modules: IdentifierIndexSet,
+  pub has_namespace_factory: bool,
 
   /**
   modules that needs wrapper
@@ -348,6 +358,7 @@ impl ChunkLinkContext {
       chunk: chunk_ukey,
       hoisted_modules,
       decl_modules,
+      has_namespace_factory: false,
       decl_before_exports: Default::default(),
       default_export_is_binding: false,
       exports: Default::default(),

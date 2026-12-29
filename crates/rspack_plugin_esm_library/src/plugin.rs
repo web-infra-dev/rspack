@@ -48,7 +48,7 @@ use rspack_util::{
 use tokio::sync::RwLock;
 
 use crate::{
-  chunk_link::ChunkLinkContext,
+  chunk_link::{ChunkLinkContext, ExternalInterop},
   dependency::{
     ExternalBindingBailout,
     commonjs_external::{
@@ -305,6 +305,7 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
+  compilation.runtime_template.namespace_renderer = Some(ExternalInterop::shared_namespace_call);
   compilation.set_dependency_template(
     ExternalBindingBailout::template_type(),
     Arc::new(ExternalBindingBailout),
@@ -595,9 +596,9 @@ async fn additional_tree_runtime_requirements(
       .get_all_referenced_chunks(&graph.chunk_group_by_ukey)
       .iter()
       .any(|chunk| {
-        links
-          .get(chunk)
-          .is_some_and(|link| link.required.values().any(|i| i.shared_namespace))
+        links.get(chunk).is_some_and(|link| {
+          link.has_namespace_factory || link.required.values().any(|i| i.shared_namespace)
+        })
       })
     {
       runtime_modules.push(Box::new(EsmSharedNamespaceRuntimeModule::new(

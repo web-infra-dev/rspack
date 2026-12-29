@@ -646,8 +646,15 @@ impl ESMExportImportedSpecifierDependency {
           return;
         }
 
-        let (namespace_cache, namespace_expr) =
-          self.get_reexport_fake_namespace_object_fragments(ctxt, key, &import_var, mode.fake_type);
+        let (namespace_cache, namespace_expr) = self.get_reexport_fake_namespace_object_fragments(
+          ctxt,
+          key,
+          &import_var,
+          target_module
+            .expect("a namespace re-export has a target")
+            .identifier(),
+          mode.fake_type,
+        );
         ctxt.init_fragments.push(namespace_cache.boxed());
         ctxt.init_fragments.push(namespace_expr.boxed());
       }
@@ -920,6 +927,7 @@ impl ESMExportImportedSpecifierDependency {
     ctxt: &mut TemplateContext,
     key: Atom,
     name: &str,
+    target: ModuleIdentifier,
     fake_type: u8,
   ) -> (NormalInitFragment, ESMExportInitFragment) {
     let TemplateContext {
@@ -931,14 +939,10 @@ impl ESMExportImportedSpecifierDependency {
     let is_circular_module = compilation
       .circular_modules
       .is_circular_module(&module.identifier());
+    let namespace =
+      runtime_template.create_fake_namespace_object(compilation, target, name, fake_type);
     let value = format!(
-      r"/* reexport fake namespace object from non-ESM */ {name}_namespace_cache || ({name}_namespace_cache = {}({name}{}))",
-      runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-      if fake_type == 0 {
-        String::new()
-      } else {
-        format!(", {fake_type}")
-      }
+      r"/* reexport fake namespace object from non-ESM */ {name}_namespace_cache || ({name}_namespace_cache = {namespace})"
     );
     let export_map = vec![(key, ESMExportBinding::Getter(value.into()))];
     let cache_var = format!("var {name}_namespace_cache;\n");

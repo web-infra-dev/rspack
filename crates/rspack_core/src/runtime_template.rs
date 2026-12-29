@@ -34,7 +34,11 @@ use crate::{
   to_normal_comment,
 };
 
+type NamespaceRenderer = fn(&str, &str, u8, &ModuleId) -> String;
+
 pub struct RuntimeTemplate {
+  /// Optional namespace interop for outputs that also create namespaces outside factories.
+  pub namespace_renderer: Option<NamespaceRenderer>,
   compiler_options: Arc<CompilerOptions>,
   render_mode: RuntimeTemplateRenderMode,
   dojang: Arc<Dojang>,
@@ -347,6 +351,7 @@ impl RuntimeTemplate {
       compiler_options,
       render_mode,
       dojang: Arc::new(dojang),
+      namespace_renderer: None,
     }
   }
 
@@ -1490,6 +1495,25 @@ impl ModuleCodeTemplate {
     (import_content, matches!(exports_type, ExportsType::Dynamic))
   }
 
+  pub fn create_fake_namespace_object(
+    &mut self,
+    compilation: &Compilation,
+    target: Identifier,
+    value: &str,
+    mode: u8,
+  ) -> String {
+    let create = self.render_runtime_globals_str(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+    if let Some(render) = compilation.runtime_template.namespace_renderer
+      && let Some(id) = ChunkGraph::get_module_id(&compilation.module_ids_artifact, target)
+    {
+      render(create, value, mode, id)
+    } else if mode == 0 {
+      format!("{create}({value})")
+    } else {
+      format!("{create}({value}, {mode})")
+    }
+  }
+
   #[allow(clippy::too_many_arguments)]
   pub fn export_from_import(
     &mut self,
@@ -1612,14 +1636,19 @@ impl ModuleCodeTemplate {
         } else {
           "Object"
         };
+        let mode = if matches!(exports_type, ExportsType::DefaultOnly) {
+          0
+        } else {
+          2
+        };
+        let namespace = self.create_fake_namespace_object(
+          compilation,
+          target_module.identifier(),
+          import_var,
+          mode,
+        );
         return format!(
-          "/*#__PURE__*/ {prefix}({import_var}_namespace_cache || ({import_var}_namespace_cache = {}({import_var}{})))",
-          self.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-          if matches!(exports_type, ExportsType::DefaultOnly) {
-            ""
-          } else {
-            ", 2"
-          }
+          "/*#__PURE__*/ {prefix}({import_var}_namespace_cache || ({import_var}_namespace_cache = {namespace}))"
         );
       }
     }
