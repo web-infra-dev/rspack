@@ -1,4 +1,7 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+  hash::Hasher,
+  sync::{Arc, LazyLock},
+};
 
 use atomic_refcell::AtomicRefCell;
 use rspack_collections::{Identifier, IdentifierIndexMap, IdentifierMap, IdentifierSet};
@@ -39,7 +42,7 @@ use rspack_plugin_rslib::{
 use rspack_plugin_split_chunks::CacheGroup;
 use rspack_util::{
   concat_string,
-  fx_hash::{FxHashMap, FxHashSet},
+  fx_hash::{FxHashMap, FxHashSet, FxHasher},
   placeholder::PlaceholderFinder,
 };
 use tokio::sync::RwLock;
@@ -581,8 +584,27 @@ async fn additional_tree_runtime_requirements(
   Ok(())
 }
 
-static RSPACK_ESM_CHUNK_PLACEHOLDER: LazyLock<PlaceholderFinder> =
-  LazyLock::new(|| PlaceholderFinder::new("__RSPACK_ESM_CHUNK_"));
+static RSPACK_ESM_PLACEHOLDER: LazyLock<PlaceholderFinder> =
+  LazyLock::new(|| PlaceholderFinder::new("__RSPACK_ESM_"));
+
+fn parse_chunk_placeholder(rest: &str) -> Option<(usize, (&str, Option<&str>))> {
+  if let Some(relative) = rest.strip_prefix("DIR_") {
+    // The length separates arbitrary chunk IDs from the relative specifier.
+    // Only consume leading directory segments. The rest of the JS string may
+    // contain escapes, and its query and fragment must stay verbatim.
+    let (len, value) = relative.split_once(':')?;
+    let (id, request) = value.split_at_checked(len.parse().ok()?)?;
+    let mut tail = request;
+    while let Some(next) = tail.strip_prefix("./").or_else(|| tail.strip_prefix("../")) {
+      tail = next;
+    }
+    let directory = request[..request.len() - tail.len()].strip_suffix('/')?;
+    return Some((rest.len() - tail.len() - 1, (id, Some(directory))));
+  }
+  let chunk = rest.strip_prefix("CHUNK_")?;
+  let id = chunk.split(['\'', '"', '\\']).next()?;
+  (!id.is_empty()).then_some(("CHUNK_".len() + id.len(), (id, None)))
+}
 
 #[plugin_hook(CompilationProcessAssets for EsmLibraryPlugin, stage = Compilation::PROCESS_ASSETS_STAGE_AFTER_OPTIMIZE_HASH)]
 async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
@@ -616,14 +638,11 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       self_path.pop();
 
       let chunk_ids_to_ukey = self.chunk_ids_to_ukey.borrow();
+      let mut directory_hash = None;
 
-      for (range, chunk_id) in RSPACK_ESM_CHUNK_PLACEHOLDER.find_all(&content, |rest| {
-        let len = rest
-          .bytes()
-          .take_while(|b| !matches!(b, b'\'' | b'"' | b'\\'))
-          .count();
-        (len > 0).then(|| (len, &rest[..len]))
-      }) {
+      for (range, (chunk_id, directory)) in
+        RSPACK_ESM_PLACEHOLDER.find_all(&content, parse_chunk_placeholder)
+      {
         let start = range.start as u32;
         let end = range.end as u32;
         let Some(chunk) = chunk_ids_to_ukey.get(chunk_id).map(|chunk_ukey| {
@@ -663,29 +682,49 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             chunk_id
           ));
         }
-        let chunk_path = output_path.join_child(js_files.first().expect("have at least one file"));
+        let mut chunk_path =
+          output_path.join_child(js_files.first().expect("have at least one file"));
+        if let Some(directory) = directory {
+          chunk_path.pop();
+          chunk_path.push(directory);
+        }
         let relative = chunk_path.relative_cow(self_path.as_path());
         let relative = relative.to_slash();
 
         // change relative path to unix style
-        let import_str = if relative.starts_with("./") || relative.starts_with("../") {
+        let import_str = if relative.is_empty() {
+          std::borrow::Cow::Borrowed(".")
+        } else if relative == ".." || relative.starts_with("./") || relative.starts_with("../") {
           relative
         } else {
           std::borrow::Cow::Owned(concat_string!("./", relative))
         };
+        // Incremental emit also checks the asset version after placeholder replacement.
+        if directory.is_some() && !asset.info.version.is_empty() {
+          std::hash::Hash::hash(
+            &import_str,
+            directory_hash.get_or_insert_with(FxHasher::default),
+          );
+        }
         replace_source.replace(start, end, import_str.into_owned(), None);
       }
       drop(chunk_ids_to_ukey);
 
-      replaced.push((asset_name.clone(), replace_source));
+      replaced.push((asset_name.clone(), replace_source, directory_hash));
     }
   }
-  for (replace_name, replace_source) in replaced {
-    compilation
+  for (replace_name, replace_source, directory_hash) in replaced {
+    let asset = compilation
       .assets_mut()
       .get_mut(&replace_name)
-      .expect("should have asset")
-      .set_source(Some(Arc::new(replace_source)));
+      .expect("should have asset");
+    if let Some(hash) = directory_hash {
+      asset
+        .info
+        .version
+        .push_str(&format!("-{:x}", hash.finish()));
+    }
+    asset.set_source(Some(Arc::new(replace_source)));
   }
   for remove_name in removed {
     compilation.assets_mut().remove(&remove_name);

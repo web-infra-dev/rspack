@@ -16,7 +16,7 @@ export default defineConfig({
   externalsType: 'modern-module',
   externals: {
     'node:events': 'node:events',
-    'relative-external': './other.mjs',
+    'relative-external': './other.mjs?path=x/../y#part/a/../b',
   },
   optimization: {
     minimize: false,

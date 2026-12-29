@@ -1,6 +1,6 @@
 mod runtime_mode;
 
-use std::{borrow::Cow, collections::hash_map::Entry, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
 use rspack_collections::IdentifierIndexSet;
 use rspack_core::{
@@ -12,16 +12,14 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_intern::Atom;
-use rspack_paths::Utf8PathExt;
 use rspack_plugin_javascript::{
   JsPlugin, RenderSource,
   runtime::{AUTO_PUBLIC_PATH_MATCHER, render_module, render_runtime_modules},
-  url_plugin::{get_chunk_output_path, replace_static_url_placeholders},
+  url_plugin::replace_static_url_placeholders,
 };
 use rspack_util::{
   SpanExt,
   fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet},
-  identifier::relative_path_to_request,
 };
 
 use self::runtime_mode::{RuntimeImportRenderContext, RuntimeRenderContext, renderer_for};
@@ -709,24 +707,12 @@ var {} = {{}};
       slot.re_exports.add(RawStringSource::from(stmt));
     }
 
-    // Request the original chunks first to preserve evaluation order. Relative
-    // externals must still resolve to the same file as in the shared chunk.
-    let mut directories = FxHashMap::default();
+    // Request the original chunks first to preserve evaluation order. The owner's
+    // directory can change even when this facade is reused from the render cache.
     for (owner, request) in &chunk_link.facade_star_exports {
       let source = if request.starts_with("./") || request.starts_with("../") {
-        let (from, target) = match directories.entry(*owner) {
-          Entry::Occupied(entry) => entry.into_mut(),
-          Entry::Vacant(entry) => {
-            let root = &compilation.options.output.path;
-            let mut from = root.join(&output_path);
-            from.pop();
-            let mut target = root.join(get_chunk_output_path(compilation, *owner).await?);
-            target.pop();
-            entry.insert((from, target))
-          }
-        };
-        let relative = target.join(request).relative(from);
-        Cow::Owned(relative_path_to_request(&relative.to_slash()).into_owned())
+        let id = get_chunk(compilation, *owner).expect_id().as_str();
+        Cow::Owned(format!("__RSPACK_ESM_DIR_{}:{id}{request}", id.len()))
       } else {
         Cow::Borrowed(request.as_str())
       };
