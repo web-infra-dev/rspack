@@ -1,1 +1,4 @@
-export default [[/first SWC Next Wasm plugin/], [/second SWC Next Wasm plugin/]];
+export default [/index\.ts/, /value\.ts/].flatMap((moduleName) => [
+	{ moduleName, message: /first SWC Next Wasm plugin/ },
+	{ moduleName, message: /second SWC Next Wasm plugin/ },
+]);

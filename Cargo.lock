@@ -4639,6 +4639,7 @@ dependencies = [
  "swc_next_ecma_parser",
  "swc_next_plugin_runtime",
  "tempfile",
+ "thread_local",
  "tokio",
  "wasmtime",
 ]

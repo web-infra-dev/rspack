@@ -1,10 +1,15 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+  cell::Cell,
+  fmt,
+  sync::{Arc, LazyLock},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use swc_next_plugin_runtime::{
   BaseInstance, FunctionIndex, Instance, PLUGIN_OPTIONS_IMPORT_MODULE, PLUGIN_OPTIONS_IMPORT_NAME,
   TrustedInstance, Value, compose::LinkedModule, instantiation,
 };
+use thread_local::ThreadLocal;
 use wasmtime::{Caller, Engine, Extern, Func, Linker, Memory, Module, Store, Val, ValType};
 
 type PluginOptions = Arc<[String]>;
@@ -49,11 +54,20 @@ fn plugin_options(mut caller: Caller<'_, PluginOptions>, index: u32) -> Result<u
   Ok(u64::from(pointer) | (u64::from(len) << 32))
 }
 
-#[derive(Debug)]
 pub(super) struct CompiledModule {
   module: Module,
   plugin_exports: Vec<String>,
   options: PluginOptions,
+  // Keep instances local to both the worker and this revision of the plugin chain.
+  instances: ThreadLocal<Cell<Option<Instance<WasmtimeInstance>>>>,
+}
+
+impl fmt::Debug for CompiledModule {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("CompiledModule")
+      .field("plugin_exports", &self.plugin_exports)
+      .finish_non_exhaustive()
+  }
 }
 
 fn linker() -> Result<&'static Linker<PluginOptions>> {
@@ -77,10 +91,30 @@ impl CompiledModule {
       module,
       plugin_exports: linked.plugin_exports,
       options: options.into(),
+      instances: ThreadLocal::new(),
     })
   }
 
-  pub(super) fn instantiate(&self) -> Result<Instance<WasmtimeInstance>> {
+  pub(super) fn with_instance(
+    &self,
+    transform: impl FnOnce(&Instance<WasmtimeInstance>) -> rspack_error::Result<()>,
+  ) -> rspack_error::Result<()> {
+    let slot = self.instances.get_or_default();
+    let guest = match slot.take() {
+      Some(guest) => guest,
+      None => self
+        .instantiate()
+        .context("instantiating SWC Next Wasm plugins")?,
+    };
+    transform(&guest)?;
+    // Dropping the AST handle inside the callback can itself fail in the guest.
+    if guest.is_usable() {
+      slot.set(Some(guest));
+    }
+    Ok(())
+  }
+
+  fn instantiate(&self) -> Result<Instance<WasmtimeInstance>> {
     let mut store = Store::new(self.module.engine(), Arc::clone(&self.options));
     let instance = linker()?.instantiate(&mut store, &self.module)?;
     let memory = instance

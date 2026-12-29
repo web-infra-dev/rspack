@@ -176,19 +176,18 @@ impl PluginLoader {
     } = parser.parse();
     emit_diagnostics(context, &source, diagnostics, "SWC Next parse error")?;
 
-    let guest = plugins
-      .module
-      .instantiate()
-      .context("instantiating SWC Next Wasm plugins")?;
-    let mut handle = guest.import_ast(&ast, &options.filename)?;
-    // The Next chain shares one guest AST. Each plugin sees the previous plugin's edits.
-    for (index, PluginConfig(name, _)) in configs.iter().enumerate() {
-      let diagnostics = guest
-        .transform(index as u32, &mut handle)
-        .with_context(|| format!("running SWC Next Wasm plugin {name}"))?;
-      emit_diagnostics(context, &source, diagnostics, "SWC Next Wasm plugin")?;
-    }
-    guest.export_ast(&mut ast, &handle)?;
+    plugins.module.with_instance(|guest| {
+      let mut handle = guest.import_ast(&ast, &options.filename)?;
+      // The Next chain shares one guest AST. Each plugin sees the previous plugin's edits.
+      for (index, PluginConfig(name, _)) in configs.iter().enumerate() {
+        let diagnostics = guest
+          .transform(index as u32, &mut handle)
+          .with_context(|| format!("running SWC Next Wasm plugin {name}"))?;
+        emit_diagnostics(context, &source, diagnostics, "SWC Next Wasm plugin")?;
+      }
+      guest.export_ast(&mut ast, &handle)?;
+      Ok(())
+    })?;
 
     let output = generate(
       &ast,
