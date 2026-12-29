@@ -382,6 +382,21 @@ export const createCompilationHooksRegisters: CreatePartialRegisters<
         };
       },
     ),
+    registerCompilationOptimizeChunksTaps: createTap(
+      binding.RegisterJsTapKind.CompilationOptimizeChunks,
+
+      function () {
+        return getCompiler().__internal__get_compilation()!.hooks
+          .optimizeChunks;
+      },
+
+      function (queried) {
+        return function () {
+          const compilation = getCompiler().__internal__get_compilation()!;
+          return queried.call(compilation.chunks, compilation.chunkGroups);
+        };
+      },
+    ),
     registerCompilationOptimizeTreeTaps: createTap(
       binding.RegisterJsTapKind.CompilationOptimizeTree,
 

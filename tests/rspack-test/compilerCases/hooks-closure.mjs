@@ -5,6 +5,7 @@ const succeedModule = rstest.fn();
 const finishModules = rstest.fn();
 const optimizeModules = rstest.fn();
 const afterOptimizeModules = rstest.fn();
+const optimizeChunks = rstest.fn();
 const optimizeTree = rstest.fn();
 const optimizeChunkModules = rstest.fn();
 const additionalTreeRuntimeRequirements = rstest.fn();
@@ -39,6 +40,10 @@ class MyPlugin {
             });
             compilation.hooks.afterOptimizeModules.tap("PLUGIN", () => {
                 afterOptimizeModules();
+                expect(localId).toBe(globalId);
+            });
+            compilation.hooks.optimizeChunks.tap("PLUGIN", () => {
+                optimizeChunks();
                 expect(localId).toBe(globalId);
             });
             compilation.hooks.optimizeTree.tap("PLUGIN", () => {
@@ -126,6 +131,7 @@ export default {
         expect(finishModules.mock.calls.length).toBeGreaterThanOrEqual(2);
         expect(optimizeModules.mock.calls.length).toBeGreaterThanOrEqual(2);
         expect(afterOptimizeModules.mock.calls.length).toBeGreaterThanOrEqual(2);
+        expect(optimizeChunks.mock.calls.length).toBeGreaterThanOrEqual(2);
         expect(optimizeTree.mock.calls.length).toBeGreaterThanOrEqual(2);
         expect(optimizeChunkModules.mock.calls.length).toBeGreaterThanOrEqual(2);
         expect(additionalTreeRuntimeRequirements.mock.calls.length).toBeGreaterThanOrEqual(2);

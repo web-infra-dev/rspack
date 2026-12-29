@@ -181,10 +181,10 @@ direction LR
     OptimizeModules --> OptimizeChunks["Optimize chunks"]
 
     subgraph OptimizeChunks
-    HookOptimizeChunks(hooks.optimizeChunks) <--> SplitChunks(<a href="/config/optimization#optimizationsplitchunks">Split chunks</a>)
+    HookOptimizeChunks(<a href="#optimizechunks">hooks.optimizeChunks</a>) <--> SplitChunks(<a href="/config/optimization#optimizationsplitchunks">Split chunks</a>)
     HookOptimizeChunks --> HookAfterOptimizeChunks(hooks.afterOptimizeChunks)
 
-    class HookOptimizeChunks,HookAfterOptimizeChunks flow-hook-non-support
+    class HookAfterOptimizeChunks flow-hook-non-support
     class SplitChunks flow-optimization
     end
 
@@ -517,6 +517,14 @@ Called after modules optimization has completed.
     <ModuleType />
   </CollapsePanel>
 </Collapse>
+
+## `optimizeChunks`
+
+<Badge text="Read-only" type="info" />
+
+Called during chunk optimization with the current chunks and chunk groups. Return `true` to restart the pass, `false` to stop it, or `undefined` to continue to the next tap.
+
+- **Type:** `SyncBailHook<[ReadonlySet<Chunk>, readonly ChunkGroup[]], boolean | void>`
 
 ## `optimizeTree`
 

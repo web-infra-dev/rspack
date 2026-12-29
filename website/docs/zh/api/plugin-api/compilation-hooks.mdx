@@ -182,10 +182,10 @@ direction LR
     OptimizeModules --> OptimizeChunks["优化 Chunk"]
 
     subgraph OptimizeChunks
-    HookOptimizeChunks(hooks.optimizeChunks) <--> SplitChunks(<a href="/zh/config/optimization#optimizationsplitchunks">拆分 Chunk 优化</a>)
+    HookOptimizeChunks(<a href="#optimizechunks">hooks.optimizeChunks</a>) <--> SplitChunks(<a href="/zh/config/optimization#optimizationsplitchunks">拆分 Chunk 优化</a>)
     HookOptimizeChunks --> HookAfterOptimizeChunks(hooks.afterOptimizeChunks)
 
-    class HookOptimizeChunks,HookAfterOptimizeChunks flow-hook-non-support
+    class HookAfterOptimizeChunks flow-hook-non-support
     class SplitChunks flow-optimization
     end
 
@@ -518,6 +518,14 @@ type ExecuteModuleContext = {
     <ModuleType />
   </CollapsePanel>
 </Collapse>
+
+## `optimizeChunks`
+
+<Badge text="只读" type="info" />
+
+在优化 Chunk 时调用，参数为当前的 Chunk 和 Chunk 分组。返回 `true` 重新开始本轮优化，返回 `false` 结束优化，返回 `undefined` 继续执行下一个回调。
+
+- **类型：** `SyncBailHook<[ReadonlySet<Chunk>, readonly ChunkGroup[]], boolean | void>`
 
 ## `optimizeTree`
 
