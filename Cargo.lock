@@ -5691,8 +5691,11 @@ dependencies = [
 name = "rspack_watcher"
 version = "0.104.0-rc.0"
 dependencies = [
+ "cfg-if",
  "cow-utils",
  "futures",
+ "libc",
+ "mio",
  "notify",
  "regex",
  "rspack_error",
@@ -5704,6 +5707,7 @@ dependencies = [
  "smallvec",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

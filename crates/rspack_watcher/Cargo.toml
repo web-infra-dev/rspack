@@ -10,6 +10,7 @@ version.workspace = true
 testing = []
 
 [dependencies]
+cfg-if       = { workspace = true }
 cow-utils    = { workspace = true }
 futures      = { workspace = true }
 notify       = { workspace = true, features = ["macos_fsevent"] }
@@ -25,6 +26,14 @@ tracing      = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "sync", "fs"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+mio  = { workspace = true, features = ["os-poll", "os-ext"] }
+
+[target.'cfg(windows)'.dependencies]
+mio         = { workspace = true, features = ["os-poll"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
