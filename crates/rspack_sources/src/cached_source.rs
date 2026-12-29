@@ -11,8 +11,9 @@ use crate::{
   BoxSource, MapOptions, RawBufferSource, Source, SourceExt, SourceMap,
   encoder::LineMappingEnd,
   helpers::{
-    Chunks, GeneratedInfo, StreamChunks, TextSpan, stream_and_get_source_and_map,
-    stream_chunks_of_raw_rope, stream_chunks_of_source_map, stream_final_mappings,
+    Chunks, GeneratedInfo, StreamChunks, TextSpan, get_generated_source_info_from_rope,
+    stream_and_get_source_and_map, stream_chunks_of_raw_rope, stream_chunks_of_source_map,
+    stream_final_mappings,
   },
   source::SourceValue,
 };
@@ -137,7 +138,7 @@ impl CachedSource {
     *self
       .cache
       .generated_info
-      .get_or_init(|| stream_chunks_of_raw_rope(self.inner.as_ref(), None))
+      .get_or_init(|| get_generated_source_info_from_rope(self.inner.as_ref()))
   }
 
   pub(crate) fn cached_line_map(&self) -> Option<(&SourceMap, &LineMappingEnd, u32)> {
@@ -306,10 +307,7 @@ impl<'source> Chunks<'source> for CachedSourceChunks<'source> {
         let source = self.get_or_init_source();
         stream_chunks_of_source_map(options, source, map, on_chunk, on_source, on_name)
       }
-      Some(None) => stream_chunks_of_raw_rope(
-        self.cache_source.inner.as_ref(),
-        (!options.final_source).then_some(on_chunk),
-      ),
+      Some(None) => stream_chunks_of_raw_rope(self.cache_source.inner.as_ref(), options, on_chunk),
       None => {
         let (generated_info, map, mapping_end) = stream_and_get_source_and_map(
           options,
