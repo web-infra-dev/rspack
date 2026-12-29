@@ -1,4 +1,4 @@
 exports.value = 1;
-exports.replace = () => {
-  module.exports = { value: 2 };
+exports.replace = (next = { value: 2 }) => {
+  module.exports = next;
 };
