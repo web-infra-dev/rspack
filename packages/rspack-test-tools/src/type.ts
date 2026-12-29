@@ -210,6 +210,8 @@ export type TTestConfig = {
   checkSteps?: boolean;
   // Only valid for Watch tests
   waitForInitialWatchFiles?: string[];
+  // Trigger one rebuild per fixture step with all its writes and deletions.
+  manualInvalidation?: boolean;
   ignoreNotFriendlyForIncrementalWarnings?: boolean;
   resourceLoader?: (
     url: string,

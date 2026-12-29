@@ -111,6 +111,12 @@ export function createWatchInitialProcessor(
           tempDir,
           nativeWatcher,
         );
+        if (testConfig.manualInvalidation) {
+          compilerOptions.watchOptions = {
+            ...compilerOptions.watchOptions,
+            ignored: /.*/,
+          };
+        }
         multiCompilerOptions.push(compilerOptions);
       }
 
@@ -147,7 +153,13 @@ export function createWatchInitialProcessor(
           Date.now() - longTimeAgo,
         );
       }
-      if (nativeWatcher && process.platform === 'darwin') {
+      const { manualInvalidation, waitForInitialWatchFiles: files } =
+        context.getTestConfig();
+      if (
+        !manualInvalidation &&
+        nativeWatcher &&
+        process.platform === 'darwin'
+      ) {
         await new Promise((resolve) =>
           setTimeout(resolve, MACOS_FIXTURE_SETTLE_MS),
         );
@@ -160,8 +172,7 @@ export function createWatchInitialProcessor(
       });
       compiler.watch();
       await task;
-      const files = context.getTestConfig().waitForInitialWatchFiles;
-      if (!nativeWatcher && files?.length) {
+      if (!manualInvalidation && !nativeWatcher && files?.length) {
         await waitForInitialWatchFiles(compiler.getCompiler()!, files);
       }
     },
@@ -341,6 +352,18 @@ export function createWatchStepProcessor(
         resolve(stats);
       });
     });
+    if (context.getTestConfig().manualInvalidation) {
+      const watching = compiler.getCompiler()!.watching!;
+      const changed = new Set<string>();
+      const removed = new Set<string>();
+      copyDiff(path.join(context.getSource(), step), tempDir, false, {
+        changed,
+        removed,
+      });
+      watching.invalidateWithChangesAndRemovals(changed, removed);
+      await task;
+      return;
+    }
     // wait compiler to ready watch the files and diretories
 
     // Native Watcher using [notify](https://github.com/notify-rs/notify) to watch files.
