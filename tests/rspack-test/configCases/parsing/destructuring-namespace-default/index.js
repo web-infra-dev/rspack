@@ -1,5 +1,6 @@
 import * as properties from "./properties";
 import * as nested from "./nested";
+import * as both from "./both.json";
 import * as mixed from "./mixed";
 import * as computed from "./computed.json";
 import * as data from "./data.json";
@@ -71,4 +72,11 @@ it("should read a computed key that is also replaced by another plugin", () => {
 	const { default: { [true ? "firstName" : "name"]: firstName } } = computed;
 
 	expect(firstName).toBe("Ann");
+});
+
+it("should read the same key directly and through `default`", () => {
+	let count = 0;
+	const { default: { [(count++ && false) || "firstName"]: name }, firstName } = both;
+
+	expect([name, firstName, both.lastName, count]).toEqual(["Ann", "Ann", "Lee", 1]);
 });

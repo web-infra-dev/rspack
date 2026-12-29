@@ -228,7 +228,6 @@ impl ESMImportSpecifierDependency {
         // Destructuring references cannot be inlined.
         refs.push(
           ReferencedExport::from(name)
-            .with_can_mangle(stack.iter().all(|p| p.can_mangle))
             .with_can_inline(false)
             .with_ns_access(self.ns_access),
         );
@@ -908,6 +907,11 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
 
         let comment = to_normal_comment(prop.id.as_str());
         let key = format!("{comment}{}", json_stringify_str(new_name.as_str()));
+        if prop.computed {
+          source.insert(prop.range.start, "(".to_string(), None);
+          source.insert(prop.range.end, format!(", {key})"), None);
+          return;
+        }
         let content = if prop.shorthand {
           format!("{key}: {}", prop.id)
         } else {

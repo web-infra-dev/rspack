@@ -23,6 +23,13 @@ it("should keep the other properties of `import.meta`", () => {
 	expect([typeof url, typeof webpack]).toEqual(["string", "number"]);
 });
 
+it("should keep the known properties of `import.meta` next to a rest pattern", () => {
+	let rest;
+	const { url, webpack } = { ...rest } = import.meta;
+
+	expect([typeof url, typeof webpack]).toEqual(["string", "number"]);
+});
+
 it("should not evaluate unused properties of a defined object", () => {
 	globalThis.definedCalls = 0;
 	const { [true ? "a" : "b"]: a } = DEFINED;

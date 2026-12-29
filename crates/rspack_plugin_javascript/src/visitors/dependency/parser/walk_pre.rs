@@ -290,7 +290,7 @@ impl JavascriptParser<'_> {
         range: key.span(ast).into(),
         pattern: self.collect_destructuring_assignment_properties(value),
         shorthand: property.shorthand(ast),
-        can_mangle: is_literal_property_key(ast, key),
+        computed: !is_literal_property_key(ast, key),
       });
     }
     Some(keys)
@@ -315,7 +315,7 @@ impl JavascriptParser<'_> {
         range: element.span(ast).into(),
         pattern: self.collect_destructuring_assignment_properties(element),
         shorthand: false,
-        can_mangle: true,
+        computed: false,
       });
     }
     Some(keys)

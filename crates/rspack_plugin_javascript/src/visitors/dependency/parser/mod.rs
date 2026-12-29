@@ -380,9 +380,9 @@ pub struct DestructuringAssignmentProperty {
   #[cacheable(omit_bounds, with=AsOption<AsCacheable>)]
   pub pattern: Option<DestructuringAssignmentProperties>,
   pub shorthand: bool,
-  /// Whether the key can be replaced with a mangled name. A computed key that is more than
-  /// literals has to stay, it may have side effects or be replaced by another plugin.
-  pub can_mangle: bool,
+  /// Whether the key is computed from more than literals. Such a key still has to be evaluated
+  /// when it is renamed, it may have side effects or be replaced by another plugin.
+  pub computed: bool,
 }
 
 #[cacheable]
@@ -454,26 +454,39 @@ impl DestructuringAssignmentProperties {
 }
 
 #[derive(Debug, Default)]
+struct DestructuringAssignmentChain {
+  known: Option<DestructuringAssignmentProperties>,
+  /// Whether a pattern in the chain can read any property.
+  has_unknown: bool,
+}
+
+#[derive(Debug, Default)]
 pub struct DestructuringAssignmentPropertiesMap {
-  /// `None` if a pattern in the assignment chain can read any property.
-  inner: FxHashMap<Span, Option<DestructuringAssignmentProperties>>,
+  inner: FxHashMap<Span, DestructuringAssignmentChain>,
 }
 
 impl DestructuringAssignmentPropertiesMap {
   pub fn add(&mut self, span: Span, props: Option<DestructuringAssignmentProperties>) {
-    let entry = self
-      .inner
-      .entry(span)
-      .or_insert_with(|| Some(Default::default()));
-    if let (Some(known), Some(props)) = (entry.as_mut(), props) {
-      known.extend(props);
+    let chain = self.inner.entry(span).or_default();
+    if let Some(props) = props {
+      chain
+        .known
+        .get_or_insert_with(Default::default)
+        .extend(props);
     } else {
-      *entry = None;
+      chain.has_unknown = true;
     }
   }
 
+  /// All properties that are read, `None` if any property can be read.
   pub fn get(&self, span: &Span) -> Option<&DestructuringAssignmentProperties> {
-    self.inner.get(span)?.as_ref()
+    let chain = self.inner.get(span)?;
+    chain.known.as_ref().filter(|_| !chain.has_unknown)
+  }
+
+  /// The properties known to be read, even if others can be read too.
+  pub fn get_known(&self, span: &Span) -> Option<&DestructuringAssignmentProperties> {
+    self.inner.get(span)?.known.as_ref()
   }
 }
 
