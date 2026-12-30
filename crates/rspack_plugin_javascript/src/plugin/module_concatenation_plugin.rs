@@ -1267,16 +1267,27 @@ impl ModuleConcatenationPlugin {
 
     let module_graph = compilation.get_module_graph();
     let module_graph_cache = &compilation.module_graph_cache_artifact;
+    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
     let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
-    // Every eligible module is in at least one chunk. If all chunks have the same
-    // singleton runtime, the module's union would produce that same runtime.
-    let shared_runtime = if cache_modules.is_empty() {
-      None
-    } else {
+    // Each eligible module belongs to at least one chunk. Only count memberships
+    // when the module count alone can't justify scanning all chunks.
+    let chunk_count = chunk_by_ukey.len();
+    let scan_chunks = cache_modules.len() >= chunk_count || {
+      let mut remaining = chunk_count;
+      cache_modules.iter().any(|&module_id| {
+        remaining = remaining.saturating_sub(chunk_graph.get_number_of_module_chunks(module_id));
+        remaining == 0
+      })
+    };
+    // If all chunks have the same singleton runtime, each module's union
+    // would produce that same runtime.
+    let shared_runtime = if scan_chunks {
       let mut chunk_runtimes = chunk_by_ukey.values().map(|chunk| chunk.runtime());
       chunk_runtimes.next().filter(|first| {
         first.len() == 1 && chunk_runtimes.all(|runtime| runtime.len() == 1 && runtime == *first)
       })
+    } else {
+      None
     };
     let modules_without_runtime_cache_entries = cache_modules
       .into_par_iter()
@@ -1291,13 +1302,7 @@ impl ModuleConcatenationPlugin {
         let module = module_graph
           .module_by_identifier(&module_id)
           .expect("should have module");
-        let chunks = Arc::new(
-          compilation
-            .build_chunk_graph_artifact
-            .chunk_graph
-            .get_module_chunks(module_id)
-            .clone(),
-        );
+        let chunks = Arc::new(chunk_graph.get_module_chunks(module_id).clone());
         let module_runtime = shared_runtime.is_none().then(|| {
           let runtimes = chunks
             .iter()
