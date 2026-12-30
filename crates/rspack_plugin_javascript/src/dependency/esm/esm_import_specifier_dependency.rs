@@ -255,7 +255,7 @@ impl ESMImportSpecifierDependency {
     if let Some(referenced_properties) = self.destructuring_properties() {
       let prefix = ids.unwrap_or_default();
       let mut properties = referenced_properties.iter();
-      let count = properties.size_hint().0;
+      let top_level_count = properties.size_hint().0;
       let mut flags = ReferencedExportFlags::CAN_MANGLE;
       flags.set(ReferencedExportFlags::NS_ACCESS, self.ns_access);
       if prefix.is_empty()
@@ -264,7 +264,13 @@ impl ESMImportSpecifierDependency {
       {
         return DependencyReferencedExports::Single(std::slice::from_ref(&prop.id), flags);
       }
-      let mut refs = Vec::with_capacity(count);
+      // A single property can yield multiple leaves. Keep Vec's initial
+      // growth for small patterns so the second leaf needn't reallocate.
+      let mut refs = if top_level_count < 4 {
+        Vec::new()
+      } else {
+        Vec::with_capacity(top_level_count)
+      };
       referenced_properties.traverse_on_leaf(&mut |stack| {
         // Keep short paths inline. Longer paths reuse the Vec allocation.
         let name = match (prefix, stack.as_slice()) {
