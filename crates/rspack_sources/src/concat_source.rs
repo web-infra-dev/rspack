@@ -143,7 +143,7 @@ impl ConcatSource {
 
     let concat_source = match source.as_any().downcast_ref::<BoxSource>() {
       Some(boxed) => boxed.as_ref().as_concat_source(),
-      None => source.as_concat_source(),
+      None => source.as_any().downcast_ref::<ConcatSource>(),
     };
     if let Some(concat_source) = concat_source {
       // Extend with existing children (cheap clone due to Arc)
