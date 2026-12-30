@@ -395,9 +395,8 @@ var {} = {{}};
       let create = module_runtime_template
         .render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
       // Preserve the original capture across replacements without retaining a history.
-      let source = if let Some(current) = current {
-        format!(
-          r#"var {ns}, {current};
+      render_source.add(RawStringSource::from(format!(
+        r#"var {ns}, {current};
 function {init}(value) {{
   if ({ns} && Object.is({ns}.default, value)) return {ns};
   if (!{current} || !Object.is({current}.default, value)) {current} = {create}(value, {mode});
@@ -405,13 +404,7 @@ function {init}(value) {{
   return {current};
 }}
 "#
-        )
-      } else {
-        format!(
-          "var {ns};\nfunction {init}(value) {{ return {ns} || ({ns} = {create}(value, {mode})); }}\n"
-        )
-      };
-      render_source.add(RawStringSource::from(source));
+      )));
     }
 
     // render namespace object before render module contents
