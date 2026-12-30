@@ -19,6 +19,7 @@ use rspack_paths::InternedPath;
 use rspack_paths::InternedPathMap;
 #[cfg(feature = "testing")]
 use slotmap::SlotMap;
+use smallvec::SmallVec;
 #[cfg(target_os = "windows")]
 pub(crate) use windows::WindowsEventSource as NativeEventSource;
 
@@ -39,6 +40,15 @@ pub(crate) enum OsEvent {
     filename: Option<String>,
     kind: FsEventKind,
     appeared: bool,
+  },
+  /// A remove or rename event coordinated across parent entries and any watched
+  /// directories, symlink logical paths, or folded descendants at/below `event_path`.
+  PathRemoved {
+    event_path: InternedPath,
+    filename: Option<String>,
+    kind: FsEventKind,
+    parent_dirs: SmallVec<[DirId; 2]>,
+    self_dirs: SmallVec<[DirId; 1]>,
   },
   /// Watch installation failed or directory became unreachable.
   DirError { dir_id: DirId, gone: bool },

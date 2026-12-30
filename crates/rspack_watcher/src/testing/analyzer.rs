@@ -167,6 +167,102 @@ impl DirectoryAnalyzer {
     })
   }
 
+  pub fn dir_symlink_guard_state(&self, dir: &InternedPath) -> Option<(bool, bool)> {
+    let norm = normalize_dir_path(dir);
+    self.inspect(move |engine| {
+      engine
+        .dir_by_path
+        .get(&norm)
+        .and_then(|id| engine.dirs.get(*id))
+        .map(|dw| (dw.is_symlink_dir, dw.parent_guard.is_some()))
+    })
+  }
+
+  pub fn dir_watch_id(&self, dir: &InternedPath) -> Option<u64> {
+    let norm = normalize_dir_path(dir);
+    self.inspect(move |engine| {
+      engine
+        .dir_by_path
+        .get(&norm)
+        .and_then(|id| engine.dirs.get(*id))
+        .and_then(|dw| dw.os_watch)
+        .map(|w| slotmap::Key::data(&w).as_ffi())
+    })
+  }
+
+  pub fn send_dir_self_removed(&self, dir: &InternedPath, event_path: &InternedPath) {
+    let norm = normalize_dir_path(dir);
+    let event_path = event_path.clone();
+    self.inspect_mut(move |engine| {
+      engine.scan_scheduler.set_auto_pump(true);
+      if let Some(&dir_id) = engine.dir_by_path.get(&norm) {
+        engine.engine_tx.send(EngineMsg::Os(OsEvent::PathRemoved {
+          filename: event_path.file_name().map(str::to_owned),
+          event_path,
+          kind: FsEventKind::Remove,
+          parent_dirs: smallvec::SmallVec::new(),
+          self_dirs: smallvec::SmallVec::from_elem(dir_id, 1),
+        }));
+      }
+    });
+  }
+
+  pub fn deliver_native_event_immediately(&self, event: Event) {
+    self.inspect_mut(move |engine| {
+      engine.scan_scheduler.set_auto_pump(true);
+      let routed = Mutex::new(Vec::new());
+      engine.event_source.route_test_notify(event, &|ev| {
+        routed.lock().expect("routed events poisoned").push(ev);
+      });
+      let mut on_err = |_err| {};
+      for ev in routed.into_inner().expect("routed events poisoned") {
+        handle_runtime_msg(EngineMsg::Os(ev), engine, &mut on_err);
+      }
+    });
+  }
+
+  pub fn entry_stat_recheck_flags(
+    &self,
+    parent: &InternedPath,
+    entry: &InternedPath,
+  ) -> Option<(bool, bool, bool, bool)> {
+    let norm = normalize_dir_path(parent);
+    let entry = entry.clone();
+    self.inspect(move |engine| {
+      engine
+        .dir_by_path
+        .get(&norm)
+        .and_then(|id| engine.dirs.get(*id))
+        .and_then(|dw| dw.active_stats.get(&entry))
+        .map(|active| {
+          let flags = active.pending.unwrap_or_default();
+          (
+            active.pending.is_some(),
+            flags.appeared,
+            flags.explicit_remove,
+            flags.skip_dir_sweep,
+          )
+        })
+    })
+  }
+
+  pub fn is_scanning_idle(&self) -> bool {
+    self.inspect(|engine| {
+      engine.scan_scheduler.is_idle() && engine.dirs.values().all(|dw| !dw.scan.is_scanning())
+    })
+  }
+
+  pub fn is_idle(&self) -> bool {
+    self.inspect(|engine| {
+      engine.scan_scheduler.is_idle()
+        && engine.active_watch_batch.is_none()
+        && engine
+          .dirs
+          .values()
+          .all(|dw| !dw.scan.is_scanning() && dw.active_stats.is_empty())
+    })
+  }
+
   /// Exercise recursive root replacement independently of directory analysis.
   pub fn recursive_root_watcher(
     &self,
@@ -277,6 +373,25 @@ impl DirectoryAnalyzer {
     wait_existing_scans(self).await;
     drain_channel(&self.events).await;
     Ok(())
+  }
+
+  pub async fn watch_update(
+    &self,
+    files: (Vec<InternedPath>, Vec<InternedPath>),
+    contexts: (Vec<InternedPath>, Vec<InternedPath>),
+    missing: (Vec<InternedPath>, Vec<InternedPath>),
+  ) {
+    let (done_tx, done_rx) = oneshot::channel();
+    let _ = self.engine_tx.send(EngineMsg::Watch {
+      files,
+      directories: contexts,
+      missing,
+      start_time: SystemTime::now(),
+      aggregate_handler: Box::new(NoopAgg),
+      event_handler: Box::new(NoopEv),
+      done: done_tx,
+    });
+    let _ = done_rx.await;
   }
 
   pub async fn register_and_scan_context(
@@ -524,6 +639,15 @@ impl DirectoryAnalyzer {
       .expect("event processor should remain active");
     events.into()
   }
+
+  pub fn drain_events(&mut self) -> Vec<AnalyzedEvents> {
+    let mut batches = Vec::new();
+    let rx = self.events.get_mut();
+    while let Ok(events) = rx.try_recv() {
+      batches.push(events.into());
+    }
+    batches
+  }
 }
 
 impl From<ResolvedEvents> for AnalyzedEvents {
@@ -619,6 +743,9 @@ fn drain_pending_os_events(pending: &mut VecDeque<OsEvent>, engine: &mut Watcher
     let blocked_by_active_stat = matches!(
       front,
       OsEvent::Entry {
+        filename: Some(_),
+        ..
+      } | OsEvent::PathRemoved {
         filename: Some(_),
         ..
       }

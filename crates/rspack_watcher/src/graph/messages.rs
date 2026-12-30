@@ -172,9 +172,6 @@ pub(crate) enum EngineMsg {
     ignored: bool,
   },
   EntryStatCompleted(EntryStatCompleted),
-  DirSelfRemoved {
-    dir_id: DirId,
-  },
   ScanCompleted(ScanCompleted),
   ParentChecked {
     child_id: DirId,
