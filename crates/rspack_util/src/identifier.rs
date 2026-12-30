@@ -95,7 +95,10 @@ fn byte_eq_mask(value: u64, pattern: u64) -> u64 {
 }
 
 #[inline(always)]
-fn relative_to_context_fast_with_query<'a>(context: &str, path: &'a str) -> Option<&'a str> {
+fn relative_to_context_fast_with_query<'a>(
+  context: &str,
+  path: &'a str,
+) -> Option<(bool, &'a str)> {
   // On Windows a leading slash can be root-relative and '\\' is a separator.
   if !cfg!(unix) {
     return None;
@@ -120,8 +123,8 @@ fn relative_to_context_fast_with_query<'a>(context: &str, path: &'a str) -> Opti
     return None;
   }
   match rest {
-    [] => return Some(""),
-    [b'?', ..] => return Some(&path[context_len..]),
+    [] => return Some((true, "")),
+    [b'?', ..] => return Some((true, &path[context_len..])),
     [b'/', ..] => {}
     _ => return None,
   }
@@ -145,7 +148,7 @@ fn relative_to_context_fast_with_query<'a>(context: &str, path: &'a str) -> Opti
           return None;
         }
         if path_bytes[delimiter] == b'?' {
-          return Some(&path[relative_start..]);
+          return Some((false, &path[relative_start..]));
         }
         segment_start = delimiter + 1;
         mask &= mask - 1;
@@ -159,7 +162,7 @@ fn relative_to_context_fast_with_query<'a>(context: &str, path: &'a str) -> Opti
           return None;
         }
         if byte == b'?' {
-          return Some(&path[relative_start..]);
+          return Some((false, &path[relative_start..]));
         }
         segment_start = index + 1;
       }
@@ -170,7 +173,7 @@ fn relative_to_context_fast_with_query<'a>(context: &str, path: &'a str) -> Opti
   if matches!(segment, b"" | b"." | b"..") {
     return None;
   }
-  Some(&path[relative_start..])
+  Some((false, &path[relative_start..]))
 }
 
 // `.` and `..` in the shared prefix normalize identically in both paths.
@@ -188,8 +191,8 @@ fn sibling_request<'a>(mut context: &str, path: &'a str) -> Option<(usize, &'a s
   if parents == 0 || context.ends_with('/') {
     return None;
   }
-  let suffix = relative_to_context_fast_with_query(context, path)?;
-  if suffix.is_empty() || suffix.starts_with('?') {
+  let (same, suffix) = relative_to_context_fast_with_query(context, path)?;
+  if same {
     return None;
   }
   Some((parents, suffix))
@@ -228,11 +231,11 @@ pub fn push_absolute_to_request(context: &str, maybe_absolute_path: &str, out: &
       return;
     }
 
-    if let Some(relative_resource) =
+    if let Some((same, relative_resource)) =
       relative_to_context_fast_with_query(context, maybe_absolute_path)
     {
       out.push_str("./");
-      if relative_resource.is_empty() || relative_resource.starts_with('?') {
+      if same {
         out.push('.');
       }
       out.push_str(relative_resource);
