@@ -193,7 +193,7 @@ pub(crate) fn create_module_ids_benchmark(c: &mut Criterion, rt: &Runtime) {
 pub(crate) fn create_named_module_ids_benchmark(c: &mut Criterion, rt: &Runtime) {
   let fs = Arc::new(MemoryFileSystem::default());
   let random_table = load_random_table();
-  let mut compiler = create_general_stage_compiler_with_ids(fs.clone(), "named", "deterministic");
+  let mut compiler = create_general_stage_compiler_with_ids(fs.clone(), "named", "compact-hashed");
 
   rt.block_on(async {
     fs.create_dir_all("/src".into())
@@ -467,7 +467,7 @@ pub(crate) fn create_chunk_ids_benchmark(c: &mut Criterion, rt: &Runtime) {
 pub(crate) fn create_named_chunk_ids_benchmark(c: &mut Criterion, rt: &Runtime) {
   let fs = Arc::new(MemoryFileSystem::default());
   let random_table = load_random_table();
-  let mut compiler = create_general_stage_compiler_with_ids(fs.clone(), "deterministic", "named");
+  let mut compiler = create_general_stage_compiler_with_ids(fs.clone(), "compact-hashed", "named");
 
   rt.block_on(async {
     fs.create_dir_all("/src".into())
@@ -1107,7 +1107,7 @@ fn load_random_table() -> Vec<Vec<usize>> {
 }
 
 fn create_general_stage_compiler(fs: Arc<MemoryFileSystem>) -> Compiler {
-  create_general_stage_compiler_with_ids(fs, "deterministic", "deterministic")
+  create_general_stage_compiler_with_ids(fs, "compact-hashed", "compact-hashed")
 }
 
 fn create_general_stage_compiler_with_ids(
@@ -1148,8 +1148,8 @@ fn create_mangle_exports_stage_compiler(fs: Arc<MemoryFileSystem>) -> Compiler {
         .provided_exports(true)
         .used_exports(UsedExportsOption::True)
         .mangle_exports(MangleExportsOption::Deterministic)
-        .module_ids("deterministic".to_string())
-        .chunk_ids("deterministic".to_string())
+        .module_ids("compact-hashed".to_string())
+        .chunk_ids("compact-hashed".to_string())
         .concatenate_modules(false),
     )
     .incremental(IncrementalOptions::empty_passes())
@@ -1177,8 +1177,8 @@ fn create_real_content_hash_stage_compiler(fs: Arc<MemoryFileSystem>) -> Compile
         .provided_exports(true)
         .used_exports(UsedExportsOption::True)
         .real_content_hash(true)
-        .module_ids("deterministic".to_string())
-        .chunk_ids("deterministic".to_string())
+        .module_ids("compact-hashed".to_string())
+        .chunk_ids("compact-hashed".to_string())
         .concatenate_modules(false),
     )
     .incremental(IncrementalOptions::empty_passes())
@@ -1203,8 +1203,8 @@ fn create_split_chunks_stage_compiler(
       Optimization::builder()
         .provided_exports(true)
         .used_exports(UsedExportsOption::True)
-        .module_ids("deterministic".to_string())
-        .chunk_ids("deterministic".to_string())
+        .module_ids("compact-hashed".to_string())
+        .chunk_ids("compact-hashed".to_string())
         .concatenate_modules(false),
     )
     .incremental(IncrementalOptions::empty_passes())
@@ -1234,8 +1234,8 @@ fn create_concatenate_stage_compiler(fs: Arc<MemoryFileSystem>) -> Compiler {
       Optimization::builder()
         .provided_exports(true)
         .used_exports(UsedExportsOption::True)
-        .module_ids("deterministic".to_string())
-        .chunk_ids("deterministic".to_string())
+        .module_ids("compact-hashed".to_string())
+        .chunk_ids("compact-hashed".to_string())
         .concatenate_modules(true),
     )
     .incremental(IncrementalOptions::empty_passes())
