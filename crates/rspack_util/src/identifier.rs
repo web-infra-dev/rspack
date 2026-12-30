@@ -179,8 +179,20 @@ fn relative_to_context_fast_with_query<'a>(
 // `.` and `..` in the shared prefix normalize identically in both paths.
 #[cfg(unix)]
 fn sibling_request<'a>(mut context: &str, path: &'a str) -> Option<(usize, &'a str)> {
+  // Skip matching blocks once so each parent check compares at most one more block.
+  const BLOCK_SIZE: usize = 16;
+  let matched_bytes = context
+    .as_bytes()
+    .chunks_exact(BLOCK_SIZE)
+    .zip(path.as_bytes().chunks_exact(BLOCK_SIZE))
+    .take_while(|(a, b)| a == b)
+    .count()
+    * BLOCK_SIZE;
+
   let mut parents = 0;
-  while !path.starts_with(context) {
+  while context.len() > matched_bytes
+    && !path.as_bytes()[matched_bytes..].starts_with(&context.as_bytes()[matched_bytes..])
+  {
     let (base, name) = context.rsplit_once('/')?;
     if matches!(name, "" | "." | "..") {
       return None;
