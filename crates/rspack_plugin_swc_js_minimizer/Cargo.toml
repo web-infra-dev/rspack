@@ -10,6 +10,7 @@ version.workspace = true
 
 [dependencies]
 cow-utils                  = { workspace = true }
+memchr                     = { workspace = true }
 once_cell                  = { workspace = true }
 rayon                      = { workspace = true }
 regex                      = { workspace = true }
