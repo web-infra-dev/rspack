@@ -297,6 +297,7 @@ impl SplitChunksPlugin {
           compilation,
           available_module_chunks,
           &chunk_index_map,
+          &module_sizes,
         )
         .await?;
       tracing::trace!("prepared module_group_map {:#?}", module_group_map);

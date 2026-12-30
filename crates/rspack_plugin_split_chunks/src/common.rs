@@ -307,6 +307,19 @@ impl ModuleSourceSizes {
     self.1
   }
 
+  pub(crate) fn single_exact_integer(&self) -> Option<(SourceType, u64)> {
+    let &[(ty, size)] = self.0.as_slice() else {
+      return None;
+    };
+    // All subtotals must be exact, nonnegative integers. The sign check also
+    // excludes -0, and the round trip excludes fractions and NaNs.
+    if size.is_sign_negative() || size > f64::from(u32::MAX) {
+      return None;
+    }
+    let integer = size as u32;
+    (f64::from(integer) == size).then_some((ty, u64::from(integer)))
+  }
+
   pub fn iter(&self) -> impl Iterator<Item = (&SourceType, &f64)> {
     self.0.iter().map(|(ty, size)| (ty, size))
   }

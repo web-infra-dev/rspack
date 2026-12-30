@@ -18,7 +18,8 @@ use itertools::{Either, Itertools};
 use rayon::prelude::*;
 use rspack_collections::SsoHashSet;
 use rspack_core::{
-  ChunkByUkey, ChunkUkey, Compilation, ExportsInfoArtifact, Module, ModuleIdentifier, UsageKey,
+  ChunkByUkey, ChunkUkey, Compilation, ExportsInfoArtifact, Module, ModuleIdentifier, SourceType,
+  UsageKey,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_util::{fx_hash::FxDashMap, tracing_preset::TRACING_BENCH_TARGET};
@@ -447,6 +448,12 @@ impl ChunkCombinations<'_> {
   }
 }
 
+#[derive(Clone, Default)]
+struct DirectGroupRow {
+  modules: Vec<usize>,
+  size: u64,
+}
+
 impl Combinator {
   fn candidates(&self, used_exports: bool) -> Option<&CandidateRelations> {
     if used_exports {
@@ -551,6 +558,7 @@ impl Combinator {
     matches: &[AtomicBool],
     all_modules: &[ModuleIdentifier],
     chunks_by_index: &[ChunkUkey],
+    module_sizes: &ModuleSizes,
   ) -> Vec<(ModuleGroupKey, ModuleGroup)> {
     let cache_group = indexed.cache_group;
     let candidates = self
@@ -562,7 +570,11 @@ impl Combinator {
       .enumerate()
       .map(|(i, key)| (*key, i))
       .collect();
-    let mut modules_by_row = vec![vec![]; rows.len()];
+    let mut modules_by_row = vec![DirectGroupRow::default(); rows.len()];
+    // Each module can occur at most once without used-export partitions. A
+    // u32 size times at most 2^21 modules fits in the exact integer f64 range.
+    let mut exact_sizes = !cache_group.used_exports && matches.len() <= 1 << 21;
+    let mut source_type: Option<SourceType> = None;
     for (module, matched) in matches.iter().enumerate() {
       if !matched.load(Ordering::Relaxed) {
         continue;
@@ -570,13 +582,20 @@ impl Combinator {
       if cache_group.used_exports {
         for key in &self.grouped_by_exports[module] {
           if let Some(row) = rows.get(key) {
-            modules_by_row[*row].push(module);
+            modules_by_row[*row].modules.push(module);
           }
         }
       } else if let Some(key) = self.non_used_exports_chunks_keys[module]
         && let Some(row) = rows.get(&key)
       {
-        modules_by_row[*row].push(module);
+        let row = &mut modules_by_row[*row];
+        row.modules.push(module);
+        if exact_sizes {
+          match module_sizes[&all_modules[module]].single_exact_integer() {
+            Some((ty, size)) if *source_type.get_or_insert(ty) == ty => row.size += size,
+            _ => exact_sizes = false,
+          }
+        }
       }
     }
     candidates
@@ -590,16 +609,27 @@ impl Combinator {
         // These rows and module keys belong to the current priority snapshot.
         // Candidate support already proves containment; no per-module chunk scan
         // is needed, and synthesized candidates never need an expanded cache row.
+        let mut total = 0;
         for row in support {
+          let row = &modules_by_row[*row];
           group.modules.extend(
-            modules_by_row[*row]
+            row
+              .modules
               .iter()
               .copied()
               .map(|module| all_modules[module]),
           );
+          total += row.size;
         }
         if group.modules.is_empty() {
           return None;
+        }
+        // Without used-export partitions, each module belongs to one original
+        // row. The support contains each row once. Nonnegative integers with
+        // a total <= 2^53 add exactly in any order, including the group's
+        // original hash-set iteration order. All other cases accumulate as before.
+        if exact_sizes && let Some(ty) = source_type {
+          group.set_initial_size_hint(ty, total);
         }
         group.chunks.extend(
           chunks
@@ -1227,6 +1257,7 @@ impl SplitChunksPlugin {
     compilation: &Compilation,
     module_chunks: &[SsoHashSet<ChunkUkey>],
     chunk_index_map: &FxHashMap<ChunkUkey, u32>,
+    module_sizes: &ModuleSizes,
   ) -> Result<ModuleGroupMap> {
     // Pretested anonymous groups with unchanged chunk sets can build one
     // candidate at a time in parallel, without a shared entry per module.
@@ -1657,6 +1688,7 @@ impl SplitChunksPlugin {
             matches,
             all_modules,
             &chunks_by_index,
+            module_sizes,
           ));
         }
       }

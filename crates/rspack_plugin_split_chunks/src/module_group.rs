@@ -54,10 +54,24 @@ impl<'a> IndexedCacheGroup<'a> {
   }
 }
 
-#[derive(Debug)]
 enum ModulesForCompare {
   Unsorted(Vec<ModuleIdentifier>),
   Sorted(Vec<ModuleIdentifier>),
+  // This state only exists before preparing the comparison snapshot. Keep it
+  // in the same storage as the yet-to-be-built snapshot.
+  InitialSize(SourceType, f64),
+}
+
+impl fmt::Debug for ModulesForCompare {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let (variant, modules) = match self {
+      Self::Unsorted(modules) => ("Unsorted", modules.as_slice()),
+      Self::Sorted(modules) => ("Sorted", modules.as_slice()),
+      // The comparison snapshot is still empty at this point.
+      Self::InitialSize(..) => ("Unsorted", &[][..]),
+    };
+    f.debug_tuple(variant).field(&modules).finish()
+  }
 }
 
 impl Default for ModulesForCompare {
@@ -70,6 +84,7 @@ impl ModulesForCompare {
   fn as_slice(&self) -> &[ModuleIdentifier] {
     match self {
       Self::Unsorted(modules) | Self::Sorted(modules) => modules,
+      Self::InitialSize(..) => &[],
     }
   }
 
@@ -84,6 +99,9 @@ impl ModulesForCompare {
   }
 
   fn sorted(&mut self) -> &[ModuleIdentifier] {
+    if matches!(self, Self::InitialSize(..)) {
+      return &[];
+    }
     if let Self::Unsorted(modules) = self {
       modules.sort_unstable_by_key(|module| module.precomputed_hash());
       *self = Self::Sorted(std::mem::take(modules));
@@ -742,8 +760,27 @@ impl ModuleGroup {
   pub fn prepare_modules_for_sizes_and_compare(&mut self) {
     self.chunk_mask = chunk_mask(self.chunks.iter());
     let modules = self.modules.iter().copied().collect::<Vec<_>>();
-    self.pending_initial_sizes = !modules.is_empty();
-    self.modules_for_compare.prepare(modules);
+    if let ModulesForCompare::InitialSize(ty, size) = self.modules_for_compare {
+      debug_assert!(!modules.is_empty() && self.uses_shared_module_chunks());
+      debug_assert!(self.sizes.is_empty() && self.removed.is_empty());
+      // The row subtotals already prove the same invariant as get_sizes.
+      debug_assert!((0.0..EXACT_SUM_LIMIT).contains(&size));
+      self.sizes.insert(ty, size);
+      self.size_reduction = size;
+      self.pending_initial_sizes = false;
+      self.candidate_flags |= Self::EXACT_SHARED_SIZE;
+      self.modules_for_compare = ModulesForCompare::Unsorted(modules);
+    } else {
+      self.pending_initial_sizes = !modules.is_empty();
+      self.modules_for_compare.prepare(modules);
+    }
+  }
+
+  pub(crate) fn set_initial_size_hint(&mut self, ty: SourceType, exact_total: u64) {
+    debug_assert!(
+      matches!(&self.modules_for_compare, ModulesForCompare::Unsorted(modules) if modules.is_empty())
+    );
+    self.modules_for_compare = ModulesForCompare::InitialSize(ty, exact_total as f64);
   }
 
   pub fn sorted_modules_for_compare(&mut self) -> &[ModuleIdentifier] {
