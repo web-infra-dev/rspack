@@ -6,7 +6,6 @@ use rspack_core::{
   ModuleGraph, ModuleIdentifier, RuntimeCodeTemplate, RuntimeGlobals, UsedNamePath,
   rspack_sources::{ConcatSource, RawStringSource},
 };
-use rspack_hash::{RspackHash, RspackHasher};
 use rspack_intern::{Atom, AtomMap, IndexAtomMap, IndexAtomSet};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet};
 
@@ -75,7 +74,6 @@ pub struct ExternalInterop {
   pub default_exported: Option<Atom>,
   pub namespace_object: Option<Atom>,
   pub namespace_object2: Option<Atom>,
-  pub shared_namespace: bool,
   pub property_access: IndexAtomMap<Atom>,
 }
 
@@ -198,16 +196,10 @@ impl ExternalInterop {
         let Some(namespace) = namespace else { continue };
         let create =
           runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
-        let call = if self.shared_namespace {
-          let key = rspack_util::json_stringify_str(&format!("{mode}:{}", module_id.as_str()));
-          format!("{create}.cached({name}, {mode}, {key})")
-        } else if mode == 0 {
-          format!("{create}({name})")
-        } else {
-          format!("{create}({name}, {mode})")
-        };
+        // Only the runtime changes when another chunk starts or stops sharing this namespace.
+        let key = rspack_util::json_stringify_str(&format!("{mode}:{}", module_id.as_str()));
         source.add(RawStringSource::from(format!(
-          "var {namespace} = /*#__PURE__*/{call};\n"
+          "var {namespace} = /*#__PURE__*/({create}.cached || {create})({name}, {mode}, {key});\n"
         )));
       }
 
@@ -365,34 +357,6 @@ impl ChunkLinkContext {
       module_external_namespace_imports: Default::default(),
       raw_star_exports: Default::default(),
       facade_star_exports: Default::default(),
-    }
-  }
-
-  pub(crate) fn shared_namespaces(
-    &self,
-  ) -> impl Iterator<Item = (ModuleIdentifier, Option<&Atom>, Option<&Atom>)> {
-    self
-      .required
-      .values()
-      .filter(|i| i.shared_namespace)
-      .map(|i| {
-        (
-          i.module,
-          i.namespace_object.as_ref(),
-          i.namespace_object2.as_ref(),
-        )
-      })
-  }
-
-  pub(crate) fn hash_shared_namespaces(
-    &self,
-    compilation: &Compilation,
-    hasher: &mut RspackHasher,
-  ) {
-    for (module, namespace, namespace2) in self.shared_namespaces() {
-      ChunkGraph::get_module_id(&compilation.module_ids_artifact, module).hash(hasher);
-      namespace.hash(hasher);
-      namespace2.hash(hasher);
     }
   }
 

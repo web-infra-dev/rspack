@@ -3,11 +3,11 @@ import { rspackRequire, createFakeNamespaceObject } from "./runtime.mjs";
 
 // ./index.mjs
 const lib = rspackRequire("./lib.cjs");
-var lib_namespace = /*#__PURE__*/createFakeNamespaceObject.cached(lib, 2, "2:./lib.cjs");
+var lib_namespace = /*#__PURE__*/(createFakeNamespaceObject.cached || createFakeNamespaceObject)(lib, 2, "2:./lib.cjs");
 const number = rspackRequire("./number.cjs");
-var number_namespace = /*#__PURE__*/createFakeNamespaceObject.cached(number, 2, "2:./number.cjs");
+var number_namespace = /*#__PURE__*/(createFakeNamespaceObject.cached || createFakeNamespaceObject)(number, 2, "2:./number.cjs");
 const numberother = rspackRequire("./number.cjs?other");
-var numberother_namespace = /*#__PURE__*/createFakeNamespaceObject.cached(numberother, 2, "2:./number.cjs?other");
+var numberother_namespace = /*#__PURE__*/(createFakeNamespaceObject.cached || createFakeNamespaceObject)(numberother, 2, "2:./number.cjs?other");
 
 
 

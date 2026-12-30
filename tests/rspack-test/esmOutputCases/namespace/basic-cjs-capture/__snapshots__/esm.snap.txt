@@ -14,7 +14,7 @@ exports.foo = 123;
 });
 // ./index.js
 const foo = __webpack_require__("./foo.js");
-var foo_namespace = /*#__PURE__*/__webpack_require__.t(foo, 2);
+var foo_namespace = /*#__PURE__*/(__webpack_require__.t.cached || __webpack_require__.t)(foo, 2, "2:./foo.js");
 
 
 const value = 234;

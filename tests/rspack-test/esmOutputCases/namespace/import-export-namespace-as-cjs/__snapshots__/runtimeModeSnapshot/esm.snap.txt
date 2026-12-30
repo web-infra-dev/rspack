@@ -23,7 +23,7 @@ it("should export an imported CommonJS namespace", async () => {
 });
 
 const foo = rspackRequire("./foo.js");
-var foo_namespace = /*#__PURE__*/createFakeNamespaceObject(foo, 2);
+var foo_namespace = /*#__PURE__*/(createFakeNamespaceObject.cached || createFakeNamespaceObject)(foo, 2, "2:./foo.js");
 
 export { foo_namespace as ns };
 

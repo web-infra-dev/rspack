@@ -1168,35 +1168,7 @@ var {} = {{}};
       chunk_link.namespace_object_sources.insert(module, source);
     }
 
-    // Include namespaces requested while rendering import() targets as well as
-    // static imports. Only repeated interop requests need a runtime cache.
-    let mut first = IdentifierMap::<&mut bool>::default();
-    for interop in link
-      .values_mut()
-      .flat_map(|chunk| chunk.required.values_mut())
-    {
-      if interop.namespace_object.is_some() || interop.namespace_object2.is_some() {
-        let shared = &mut interop.shared_namespace;
-        if let Some(previous) = first.get_mut(&interop.module) {
-          **previous = true;
-          *shared = true;
-        } else {
-          first.insert(interop.module, shared);
-        }
-      }
-    }
-
     let mut links = self.links.borrow_mut();
-    // Another consumer can change the helper used by an otherwise untouched chunk.
-    if let Some(mut mutations) = compilation.incremental.mutations_write() {
-      for (&chunk, current) in &link {
-        if let Some(previous) = links.get(&chunk)
-          && current.shared_namespaces().ne(previous.shared_namespaces())
-        {
-          mutations.add(rspack_core::incremental::Mutation::ChunkUpdate { chunk });
-        }
-      }
-    }
     *links = link;
     Ok(())
   }
@@ -1763,7 +1735,6 @@ var {} = {{}};
       default_exported: None,
       namespace_object: None,
       namespace_object2: None,
-      shared_namespace: false,
       property_access: Default::default(),
     });
 
