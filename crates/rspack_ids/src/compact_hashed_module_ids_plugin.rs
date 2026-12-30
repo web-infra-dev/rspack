@@ -6,14 +6,15 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result, error};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::sort::SortExt;
 
 use crate::{
   compact_hashed_id::{
     CompactHashedIdAssigner, FULL_IDENTIFIER_LENGTH, MAX_REHASH_ATTEMPTS, hash_identifier,
     normalize_min_length, validate_min_length,
   },
-  id_helpers::{PreOrderIndexOrIdKey, collect_used_module_ids_and_modules, get_full_module_name},
+  id_helpers::{
+    PreOrderIndexOrIdKey, collect_used_module_ids_and_candidates, get_full_module_name,
+  },
 };
 
 #[derive(Debug, Clone, Default)]
@@ -69,29 +70,27 @@ async fn module_ids(
     "CompactHashedModuleIdsPlugin",
   )?;
 
-  let (used_ids, modules) = collect_used_module_ids_and_modules(compilation, module_ids);
+  let module_graph = compilation.get_module_graph();
+  let (used_ids, mut modules) =
+    collect_used_module_ids_and_candidates(compilation, module_ids, |id, module| {
+      (PreOrderIndexOrIdKey::new(module_graph, &id), module)
+    });
+  // Sort before hashing to avoid moving full names. Indexed parallel collection
+  // preserves this order, which determines who gets the shortest prefix.
+  modules.sort_unstable_by_key(|(key, _)| *key);
 
   let mut module_ids_map = std::mem::take(module_ids);
   let context = compilation.options.context.as_ref();
-  let module_graph = compilation.get_module_graph();
-  let modules = modules
-    .into_iter()
-    .filter_map(|identifier| module_graph.module_by_identifier(&identifier))
-    .collect::<Vec<_>>();
 
   let hash_name = |name: &str| hash_identifier(name, self.salt);
-  let mut modules_with_hashes = modules
+  let modules_with_hashes = modules
     .into_par_iter()
-    .map(|module| {
+    .map(|(_, module)| {
       let name = get_full_module_name(module, context);
       let hash = hash_name(&name);
       (module, hash, name)
     })
     .collect::<Vec<_>>();
-
-  modules_with_hashes.sort_introsort_by_cached_key(|(module, _, _)| {
-    PreOrderIndexOrIdKey::new(module_graph, &module.identifier())
-  });
 
   module_ids_map.reserve(modules_with_hashes.len());
   let mut id_assigner =

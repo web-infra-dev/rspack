@@ -58,7 +58,13 @@ it("should extend compact-hashed module ids only when shorter prefixes collide",
 	expect(new Set(ids).size).toBe(ids.length);
 	expect(ids.some(id => id.length === 1)).toBe(true);
 	expect(ids.some(id => id.length > 1)).toBe(true);
+	// The entry comes first in pre-order, followed by its dependencies in require order.
+	const assigned = new Set([module.id]);
 	for (const id of ids) {
 		expect(id).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
+		for (let length = 1; length < id.length; length++) {
+			expect(assigned.has(id.slice(0, length))).toBe(true);
+		}
+		assigned.add(id);
 	}
 });
