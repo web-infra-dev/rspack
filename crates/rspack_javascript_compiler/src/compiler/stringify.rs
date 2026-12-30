@@ -167,42 +167,45 @@ impl JavaScriptCompiler {
     } else if let (Some(map), Some(file)) = (input_source_map.as_ref(), single_source_file)
       && map.source_root().is_none()
     {
-      let analysis = file.analyze();
-      let mut converter = SourceMapPositionConverter::default();
-      let mut previous_unnamed = None;
       let mut names = FxIndexSet::default();
       let mut mappings = Vec::with_capacity(src_map_buf.len());
-      let mapped = src_map_buf.into_iter().filter_map(|(pos, dst)| {
-        if pos.is_reserved_for_comments() || (pos.is_dummy() && dst.line == 0 && dst.col == 0) {
-          return None;
-        }
-        let (line, column) = if pos == BytePos(u32::MAX) {
-          (1, 0)
-        } else if pos >= file.start_pos && pos <= file.end_pos {
-          converter.convert(file, pos, analysis)?
-        } else {
-          return None;
-        };
-        let name = source_map_config.names.get(&pos);
-        // The standalone SWC map encoder coalesces adjacent unnamed mappings
-        // to the same input position on a generated line.
-        let unnamed = name.is_none().then_some((dst.line, line, column));
-        if unnamed.is_some() && unnamed == previous_unnamed {
-          return None;
-        }
-        previous_unnamed = unnamed;
-        Some(Mapping {
-          generated_line: dst.line + 1,
-          generated_column: dst.col,
-          original: Some(OriginalLocation {
-            source_index: 0,
-            original_line: line,
-            original_column: column,
-            name_index: name.map(|name| names.insert_full(name).0 as u32),
-          }),
-        })
-      });
-      mapped.for_each(|mapping| mappings.push(mapping));
+      // Minification can leave no mappings. Avoid analyzing the entire input in that case.
+      if !src_map_buf.is_empty() {
+        let analysis = file.analyze();
+        let mut converter = SourceMapPositionConverter::default();
+        let mut previous_unnamed = None;
+        let mapped = src_map_buf.into_iter().filter_map(|(pos, dst)| {
+          if pos.is_reserved_for_comments() || (pos.is_dummy() && dst.line == 0 && dst.col == 0) {
+            return None;
+          }
+          let (line, column) = if pos == BytePos(u32::MAX) {
+            (1, 0)
+          } else if pos >= file.start_pos && pos <= file.end_pos {
+            converter.convert(file, pos, analysis)?
+          } else {
+            return None;
+          };
+          let name = source_map_config.names.get(&pos);
+          // The standalone SWC map encoder coalesces adjacent unnamed mappings
+          // to the same input position on a generated line.
+          let unnamed = name.is_none().then_some((dst.line, line, column));
+          if unnamed.is_some() && unnamed == previous_unnamed {
+            return None;
+          }
+          previous_unnamed = unnamed;
+          Some(Mapping {
+            generated_line: dst.line + 1,
+            generated_column: dst.col,
+            original: Some(OriginalLocation {
+              source_index: 0,
+              original_line: line,
+              original_column: column,
+              name_index: name.map(|name| names.insert_full(name).0 as u32),
+            }),
+          })
+        });
+        mapped.for_each(|mapping| mappings.push(mapping));
+      }
       Some(map.compose(
         mappings.into_iter(),
         names.into_iter().map(|name| BytesStr::from_str_slice(name)),
