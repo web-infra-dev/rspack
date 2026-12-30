@@ -5601,7 +5601,7 @@ dependencies = [
  "rspack_hook",
  "rspack_intern",
  "rspack_util",
- "wasmparser 0.236.1",
+ "wasmparser",
 ]
 
 [[package]]
@@ -7719,7 +7719,7 @@ dependencies = [
  "swc_next_ecma_ast",
  "swc_next_ecma_ast_provider",
  "wasm-encoder",
- "wasmparser 0.264.0",
+ "wasmparser",
 ]
 
 [[package]]
@@ -8528,16 +8528,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "574848c680febb315739f766586b322da8ef271572c495ff5504c780d5de40ad"
 dependencies = [
  "leb128fmt",
- "wasmparser 0.264.0",
-]
-
-[[package]]
-name = "wasmparser"
-version = "0.236.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9b1e81f3eb254cf7404a82cee6926a4a3ccc5aad80cc3d43608a070c67aa1d7"
-dependencies = [
- "bitflags 2.13.2",
+ "wasmparser",
 ]
 
 [[package]]
@@ -8561,7 +8552,7 @@ checksum = "919b0b7c9ec22fd71b2691218d445b736c2d3a583ed7cb388403768c0159f7bd"
 dependencies = [
  "anyhow",
  "termcolor",
- "wasmparser 0.264.0",
+ "wasmparser",
 ]
 
 [[package]]
@@ -8589,7 +8580,7 @@ dependencies = [
  "serde_derive",
  "smallvec",
  "target-lexicon",
- "wasmparser 0.264.0",
+ "wasmparser",
  "wasmtime-environ",
  "wasmtime-internal-core",
  "wasmtime-internal-cranelift",
@@ -8625,7 +8616,7 @@ dependencies = [
  "smallvec",
  "target-lexicon",
  "wasm-encoder",
- "wasmparser 0.264.0",
+ "wasmparser",
  "wasmprinter",
  "wasmtime-internal-component-util",
  "wasmtime-internal-core",
@@ -8666,7 +8657,7 @@ dependencies = [
  "object 0.40.0",
  "smallvec",
  "target-lexicon",
- "wasmparser 0.264.0",
+ "wasmparser",
  "wasmtime-environ",
  "wasmtime-internal-core",
  "wasmtime-internal-unwinder",
