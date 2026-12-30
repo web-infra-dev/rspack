@@ -14,25 +14,25 @@ const MAX_FULL_SEGMENT_BYTES: usize = 1 + 5 * MAX_VLQ_BYTES;
 const MAX_LINES_ONLY_SEGMENT_BYTES: usize = 2 + 2 * MAX_VLQ_BYTES;
 
 #[inline(always)]
-fn encode_vlq_into(buf: &mut [MaybeUninit<u8>], mut pos: usize, a: u32, b: u32) -> usize {
+fn write_vlq(a: u32, b: u32, mut write_byte: impl FnMut(u8)) {
   if a == b {
-    buf[pos].write(b'A');
-    return pos + 1;
+    write_byte(b'A');
+    return;
   }
 
   // A delta between two u32 columns needs one more bit for its sign.
   let mut num = (u64::from(a.abs_diff(b)) << 1) | u64::from(a < b);
 
   if num < 0b100000 {
-    buf[pos].write(B64_CHARS[num as usize]);
-    return pos + 1;
+    write_byte(B64_CHARS[num as usize]);
+    return;
   }
 
   if num < (1 << 10) {
     // Fast path for 2-byte VLQ values (deltas up to +-511).
-    buf[pos].write(B64_CHARS[((num & 0b11111) | (1 << 5)) as usize]);
-    buf[pos + 1].write(B64_CHARS[(num >> 5) as usize]);
-    return pos + 2;
+    write_byte(B64_CHARS[((num & 0b11111) | (1 << 5)) as usize]);
+    write_byte(B64_CHARS[(num >> 5) as usize]);
+    return;
   }
 
   loop {
@@ -41,12 +41,19 @@ fn encode_vlq_into(buf: &mut [MaybeUninit<u8>], mut pos: usize, a: u32, b: u32) 
     if num > 0 {
       digit |= 1 << 5;
     }
-    buf[pos].write(B64_CHARS[digit as usize]);
-    pos += 1;
+    write_byte(B64_CHARS[digit as usize]);
     if num == 0 {
       break;
     }
   }
+}
+
+#[inline(always)]
+fn encode_vlq_into(buf: &mut [MaybeUninit<u8>], mut pos: usize, a: u32, b: u32) -> usize {
+  write_vlq(a, b, |byte| {
+    buf[pos].write(byte);
+    pos += 1;
+  });
   pos
 }
 
@@ -165,51 +172,60 @@ impl FullMappingsEncoder {
 
     self.mappings.reserve(MAX_FULL_SEGMENT_BYTES);
     let base_len = self.mappings.len();
-    let spare = &mut self.mappings.spare_capacity_mut()[..MAX_FULL_SEGMENT_BYTES];
+    let spare = self.mappings.spare_capacity_mut().as_mut_ptr();
     let mut pos = 0;
-    if write_comma {
-      spare[pos].write(b',');
+    let mut write_byte = |byte| {
+      // SAFETY: The Vec does not grow during emission. The reservation covers
+      // one optional comma and at most five VLQs of seven bytes each, all
+      // written consecutively starting at the first spare byte.
+      unsafe { spare.add(pos).write(MaybeUninit::new(byte)) };
       pos += 1;
+    };
+    if write_comma {
+      write_byte(b',');
     }
 
-    pos = encode_vlq_into(spare, pos, mapping.generated_column, self.current_column);
+    write_vlq(
+      mapping.generated_column,
+      self.current_column,
+      &mut write_byte,
+    );
     self.current_column = mapping.generated_column;
 
     if let Some(original) = &mapping.original {
       self.active_mapping = true;
       if original.source_index == self.current_source_index {
-        spare[pos].write(b'A');
-        pos += 1;
+        write_byte(b'A');
       } else {
-        pos = encode_vlq_into(spare, pos, original.source_index, self.current_source_index);
+        write_vlq(
+          original.source_index,
+          self.current_source_index,
+          &mut write_byte,
+        );
         self.current_source_index = original.source_index;
       }
       if original.original_line == self.current_original_line {
-        spare[pos].write(b'A');
-        pos += 1;
+        write_byte(b'A');
       } else {
-        pos = encode_vlq_into(
-          spare,
-          pos,
+        write_vlq(
           original.original_line,
           self.current_original_line,
+          &mut write_byte,
         );
         self.current_original_line = original.original_line;
       }
       if original.original_column == self.current_original_column {
-        spare[pos].write(b'A');
-        pos += 1;
+        write_byte(b'A');
       } else {
-        pos = encode_vlq_into(
-          spare,
-          pos,
+        write_vlq(
           original.original_column,
           self.current_original_column,
+          &mut write_byte,
         );
         self.current_original_column = original.original_column;
       }
       if let Some(name_index) = original.name_index {
-        pos = encode_vlq_into(spare, pos, name_index, self.current_name_index);
+        write_vlq(name_index, self.current_name_index, &mut write_byte);
         self.current_name_index = name_index;
         self.active_name = true;
       } else {
@@ -219,8 +235,8 @@ impl FullMappingsEncoder {
       self.active_mapping = false;
     }
 
-    // SAFETY: `spare[..pos]` was initialized above via `MaybeUninit::write` and
-    // `pos <= MAX_FULL_SEGMENT_BYTES <= spare_capacity_mut().len()`.
+    // SAFETY: `write_byte` initialized exactly `pos` bytes after `base_len`,
+    // all within the reserved capacity.
     unsafe {
       self.mappings.set_len(base_len + pos);
     }

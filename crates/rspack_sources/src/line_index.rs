@@ -268,6 +268,18 @@ impl<'text> LineIndex<'text> {
 }
 
 impl<'text> IndexedLine<'text, '_> {
+  /// Slice a nonempty in-bounds range on an ASCII line without clamping.
+  #[inline]
+  #[allow(unsafe_code)]
+  pub(crate) fn forward_ascii_substring(&self, start: usize, end: usize) -> Option<&'text str> {
+    if self.wide.is_some() || start >= end || end > self.line.len() {
+      return None;
+    }
+    // SAFETY: The line is ASCII and start < end <= its byte length, so both
+    // UTF-16 columns are also valid UTF-8 byte boundaries.
+    Some(unsafe { self.line.get_unchecked(start..end) })
+  }
+
   /// Slice by UTF-16 columns, rejecting ranges beyond the line ending.
   #[inline]
   #[allow(unsafe_code)]

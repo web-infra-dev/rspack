@@ -822,11 +822,40 @@ fn stream_chunks_of_source_map_full<'chunk>(
   let mut current_generated_line: u32 = 1;
   let mut current_generated_index_line = lines.get(0);
   let mut current_generated_column: u32 = 0;
-  let mut mapping_active = false;
   let mut active_mapping_original: Option<OriginalLocation> = None;
 
   let mut on_mapping = |mapping: Mapping| {
-    if mapping_active && let Some(line) = current_generated_index_line {
+    let original_before_end = || {
+      mapping.original.filter(|_| {
+        mapping.generated_line < final_line
+          || (mapping.generated_line == final_line && mapping.generated_column < final_column)
+      })
+    };
+    // A forward boundary on the same ASCII line emits exactly one nonempty
+    // span, whether the preceding span is mapped or generated-only.
+    if mapping.generated_line == current_generated_line
+      && let Some(line) = current_generated_index_line
+      && let Some(chunk) = line.forward_ascii_substring(
+        current_generated_column as usize,
+        mapping.generated_column as usize,
+      )
+    {
+      on_chunk(
+        Some(source.subspan(chunk)),
+        Mapping {
+          generated_line: current_generated_line,
+          generated_column: current_generated_column,
+          original: active_mapping_original,
+        },
+      );
+      current_generated_column = mapping.generated_column;
+      active_mapping_original = original_before_end();
+      return;
+    }
+
+    if let Some(original) = active_mapping_original
+      && let Some(line) = current_generated_index_line
+    {
       let chunk: &str;
       let mapping_line = current_generated_line;
       let mapping_column = current_generated_column;
@@ -848,11 +877,11 @@ fn stream_chunks_of_source_map_full<'chunk>(
           Mapping {
             generated_line: mapping_line,
             generated_column: mapping_column,
-            original: active_mapping_original,
+            original: Some(original),
           },
         )
       }
-      mapping_active = false;
+      active_mapping_original = None;
     }
     if mapping.generated_line > current_generated_line && current_generated_column > 0 {
       if let Some(line) = current_generated_index_line {
@@ -902,11 +931,7 @@ fn stream_chunks_of_source_map_full<'chunk>(
       }
       current_generated_column = mapping.generated_column;
     }
-    if let Some(original) = mapping.original.filter(|_| {
-      mapping.generated_line < final_line
-        || (mapping.generated_line == final_line && mapping.generated_column < final_column)
-    }) {
-      mapping_active = true;
+    if let Some(original) = original_before_end() {
       active_mapping_original = Some(original);
     }
   };
