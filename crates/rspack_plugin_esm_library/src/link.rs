@@ -1208,7 +1208,7 @@ var {} = {{}};
       })
       .collect();
     let mut requests = collections::BTreeMap::<_, Vec<_>>::new();
-    for (&chunk, link) in links.iter() {
+    for (&chunk, link) in links.iter_mut() {
       for (&module, interop) in &link.required {
         for (ns, mode) in [
           (&interop.namespace_object, 2),
@@ -1223,12 +1223,17 @@ var {} = {{}};
         }
       }
       for factory in &link.decl_modules {
-        if let Some(imports) = compilation
-          .code_generation_results
-          .get_one(factory)
+        let code = compilation.code_generation_results.get_one(factory);
+        if let Some(imports) = code
           .data()
           .get::<rspack_core::CodeGenerationDataNamespaceImports>()
         {
+          // Linked references can occur inside nested factory scopes.
+          if let Some(source) = code.get(&SourceType::JavaScript) {
+            let js = source.source().into_string_lossy();
+            let analysis = rspack_core::analyze_program_identifiers(&js, true)?;
+            link.name_allocator.extend(analysis.used_names().cloned());
+          }
           for (target, mode, _) in &imports.0 {
             requests
               .entry((*target, *mode))
@@ -1264,12 +1269,7 @@ var {} = {{}};
         }
         // A factory-only chunk must not run require() before the first reader.
         let source = links.get_mut_unwrap(&owner);
-        let base = if wrapped {
-          "__rspack_get_namespace__"
-        } else {
-          "getNamespace"
-        };
-        let name = source.name_allocator.find_new_name(base, &[]);
+        let name = source.name_allocator.find_new_name("getNamespace", &[]);
         let namespace = source.name_allocator.find_new_name("namespace", &[]);
         source
           .namespace_initializers
