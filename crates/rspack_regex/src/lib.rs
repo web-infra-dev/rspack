@@ -60,6 +60,12 @@ impl RspackRegex {
         }
         segment.find(text)?
       }
+      Algo::Literal(literal) => {
+        if index != 0 {
+          return None;
+        }
+        literal.find_literal(text)?
+      }
       Algo::EndWith(_) => {
         // The suffix optimization only retains the information needed by test().
         let regex = regress::Regex::with_flags(&self.source, self.flags.as_str())

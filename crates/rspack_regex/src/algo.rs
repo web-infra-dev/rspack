@@ -120,6 +120,11 @@ impl Segment {
     Self(Arc::new(Finder::new(segment).into_owned()))
   }
 
+  pub(super) fn find_literal(&self, text: &str) -> Option<std::ops::Range<usize>> {
+    let start = self.0.find(text.as_bytes())?;
+    Some(start..start + self.0.needle().len())
+  }
+
   pub(super) fn find(&self, text: &str) -> Option<std::ops::Range<usize>> {
     let bytes = text.as_bytes();
     let len = self.0.needle().len();
@@ -185,6 +190,7 @@ fn tail_word(text: &str) -> u64 {
 pub enum Algo {
   /// Exact suffixes can be tested without invoking the JS regex engine.
   EndWith(EndWith),
+  Literal(Segment),
   Segment(Segment),
   RustRegex(HashRustRegex),
   Regress(HashRegressRegex),
@@ -192,6 +198,10 @@ pub enum Algo {
 
 impl Algo {
   pub(crate) fn new(expr: &str, flags: &str) -> Result<Algo, Error> {
+    // A compiled finder uses more memory than the regex for zero or one byte.
+    if flags.is_empty() && expr.len() > 1 && !expr.chars().any(regex_syntax::is_meta_character) {
+      return Ok(Self::Literal(Segment::new(expr)));
+    }
     // A literal path component between two separator classes.
     if flags.is_empty()
       && let Some(segment) = expr
@@ -217,6 +227,7 @@ impl Algo {
   pub(crate) fn test(&self, text: &str) -> bool {
     match self {
       Self::EndWith(suffix) => suffix.test(text),
+      Self::Literal(literal) => literal.0.find(text.as_bytes()).is_some(),
       Self::Segment(segment) => segment.find(text).is_some(),
       Self::RustRegex(regex) => regex.regex.is_match(text),
       Self::Regress(regex) => regex.find(text).is_some(),
