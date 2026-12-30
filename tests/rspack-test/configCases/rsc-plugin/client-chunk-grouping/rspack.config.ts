@@ -161,6 +161,12 @@ export default defineConfig([
           const eagerRoot = getClient(clientPaths.eagerRoot);
           expect(eagerRoot.cssFiles).toEqual(['/main.css']);
           expect(eagerRoot.chunks).toEqual([]);
+          // RootOnlyA shares the initial JS chunk with EagerRoot, but still
+          // needs the async chunk containing RootOnlyB and the root styles.
+          expect(mainEntry.entryJsFiles).toContain('/root-clients.js');
+          expect(rootA.chunks).toContain('root-clients');
+          expect(rootA.chunks).toHaveLength(4);
+          expect(rootA.cssFiles).toEqual(rootB.cssFiles);
           expect(rootA.cssFiles).not.toContain('/main.css');
           expectSameChunks(rootA, rootB);
           expectDifferentChunks(rootA, pageOneA);
@@ -213,6 +219,7 @@ export default defineConfig([
     mode: 'development',
     target: 'web',
     output: {
+      filename: '[name].js',
       cssFilename: '[name].css',
     },
     entry: {
@@ -295,6 +302,12 @@ export default defineConfig([
       chunkIds: 'named',
       splitChunks: {
         cacheGroups: {
+          rootClients: {
+            test: /[\\/](?:EagerRoot|RootOnlyA)\.js$/,
+            chunks: 'all',
+            name: 'root-clients',
+            enforce: true,
+          },
           pageClients: {
             test: /[\\/]Page(?:OneClientA|TwoClient)\.js$/,
             name: 'page-clients',

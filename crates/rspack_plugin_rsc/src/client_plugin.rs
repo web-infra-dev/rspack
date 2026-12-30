@@ -194,22 +194,27 @@ fn record_entry_blocks(
     let css_files = chunk_group
       .map(|group| collect_css_files_from_chunk_group(module_loading, group, compilation));
     for dependency_id in block.get_dependency_ids() {
-      let Some(module_identifier) = module_graph.module_identifier_by_dependency_id(dependency_id)
-      else {
+      let Some(connection) = module_graph.connection_by_dependency_id(dependency_id) else {
         continue;
       };
-      // A static import can make just one reference in an async block initial.
-      // Its siblings still need the block's chunks, but this reference does not.
+      // SplitChunks can move a reference into an initial chunk while leaving
+      // its dependencies async. Check the entry's traversal before splitting
+      // and concatenation, using the originally resolved module.
       let is_initial = entrypoint
-        .chunks
-        .iter()
-        .any(|chunk| chunk_graph.is_module_in_chunk(module_identifier, *chunk));
+        .module_pre_order_index(&connection.resolved_module)
+        .is_some();
       let (css, chunks): (&[String], &[String]) = match css_files.as_deref() {
         Some(css) if !is_initial => (css, &required_chunks),
         // Inlined blocks also load with the entrypoint.
         _ => (&initial_css, &[]),
       };
-      record_module(module_identifier, css, compilation, chunks, entry_state);
+      record_module(
+        connection.module_identifier(),
+        css,
+        compilation,
+        chunks,
+        entry_state,
+      );
     }
 
     let Some(server_entry) = block.request().as_deref() else {
