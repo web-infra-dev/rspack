@@ -391,6 +391,21 @@ var {} = {{}};
       }
     }
 
+    // Keep a single binding in a factory-only chunk. A later replacement belongs
+    // to the importing module and must not overwrite the original binding.
+    for (init, (ns, mode, mutable)) in &chunk_link.namespace_initializers {
+      let create = module_runtime_template
+        .render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+      let same = if *mutable {
+        format!(" && Object.is({ns}.default, value)")
+      } else {
+        String::new()
+      };
+      render_source.add(RawStringSource::from(format!(
+        "var {ns};\nfunction {init}(value) {{\n  if ({ns}{same}) return {ns};\n  var result = {create}(value, {mode});\n  if (!{ns}) {ns} = result;\n  return result;\n}}\n"
+      )));
+    }
+
     // render namespace object before render module contents
     let mut namespace_object_sources = chunk_link
       .namespace_object_sources

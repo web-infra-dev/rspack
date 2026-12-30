@@ -64,16 +64,46 @@ impl SymbolRef {
   }
 }
 
+/// Cloned with ExternalInterop, sharing the interned local name.
+#[derive(Debug, Clone)]
+pub enum NamespaceImport {
+  Getter(Atom),
+  Capture(Atom),
+}
+
+impl NamespaceImport {
+  pub fn render(
+    import: Option<&Self>,
+    template: &RuntimeCodeTemplate,
+    value: &str,
+    mode: u8,
+  ) -> String {
+    if let Some(Self::Getter(get)) = import {
+      return format!("/*#__PURE__*/{get}({value})");
+    }
+    let create = template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+    let args = if mode == 0 { "" } else { ", 2" };
+    let call = format!("/*#__PURE__*/{create}({value}{args})");
+    if let Some(Self::Capture(ns)) = import {
+      format!("{ns} && Object.is({ns}.default, {value}) ? {ns} : {call}")
+    } else {
+      call
+    }
+  }
+}
+
 #[derive(Debug, Clone)]
 pub struct ExternalInterop {
   pub module: ModuleIdentifier,
   pub from_module: IdentifierSet,
   pub set_entry_module_id: bool,
   pub required_symbol: Option<Atom>,
+  pub uses_raw_exports: bool,
   pub default_access: Option<Atom>,
   pub default_exported: Option<Atom>,
   pub namespace_object: Option<Atom>,
   pub namespace_object2: Option<Atom>,
+  pub namespace_imports: AtomMap<NamespaceImport>,
   pub property_access: IndexAtomMap<Atom>,
 }
 
@@ -105,6 +135,11 @@ fn get_or_create_interop_name(
 }
 
 impl ExternalInterop {
+  pub fn raw_exports(&mut self) -> Atom {
+    self.uses_raw_exports = true;
+    self.required_symbol.clone().expect("should have symbol")
+  }
+
   pub fn namespace(&mut self, name_allocator: &mut ConcatenationNameAllocator) -> Atom {
     get_or_create_interop_name(
       &mut self.required_symbol,
@@ -194,12 +229,14 @@ impl ExternalInterop {
 
       for (namespace, mode) in [(&self.namespace_object, 2), (&self.namespace_object2, 0)] {
         let Some(namespace) = namespace else { continue };
-        let create =
-          runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
-        // Only the runtime changes when another chunk starts or stops sharing this namespace.
-        let key = rspack_util::json_stringify_str(&format!("{mode}:{}", module_id.as_str()));
+        let call = NamespaceImport::render(
+          self.namespace_imports.get(namespace),
+          runtime_template,
+          name,
+          mode,
+        );
         source.add(RawStringSource::from(format!(
-          "var {namespace} = /*#__PURE__*/({create}.cached || {create})({name}, {mode}, {key});\n"
+          "var {namespace} = {call};\n"
         )));
       }
 
@@ -301,6 +338,8 @@ pub struct ChunkLinkContext {
   */
   pub required: IdentifierIndexMap<ExternalInterop>,
 
+  pub namespace_links: Vec<(ModuleIdentifier, u8, bool, Atom, Atom)>,
+  pub namespace_initializers: IndexAtomMap<(Atom, u8, bool)>,
   pub namespace_object_sources: IdentifierMap<String>,
 
   pub init_fragments: Vec<BoxChunkInitFragment>,
@@ -346,6 +385,8 @@ impl ChunkLinkContext {
       re_exports: Default::default(),
       imports: Default::default(),
       required: Default::default(),
+      namespace_initializers: Default::default(),
+      namespace_links: Default::default(),
       namespace_object_sources: Default::default(),
       init_fragments: Default::default(),
       hashbang: None,
