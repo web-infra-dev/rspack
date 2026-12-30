@@ -361,7 +361,8 @@ impl<'source> Chunks<'source> for ConcatSourceChunks<'source> {
     let mut current_line_offset = 0;
     let mut current_column_offset = 0;
     let mut source_mapping: HashMap<BytesStr, u32> = HashMap::default();
-    let mut name_mapping: HashMap<BytesStr, u32> = HashMap::default();
+    let mut name_mapping =
+      hashbrown::HashMap::<BytesStr, u32, rustc_hash::FxBuildHasher>::default();
     let mut need_to_close_mapping = false;
 
     let source_index_mapping: RefCell<LinearMap<u32>> = RefCell::new(LinearMap::default());
@@ -430,16 +431,12 @@ impl<'source> Chunks<'source> for ConcatSourceChunks<'source> {
             .insert(i, global_index.unwrap());
         },
         &mut |i, name| {
-          let mut global_index = name_mapping.get(name).copied();
-          if global_index.is_none() {
-            let len = name_mapping.len() as u32;
-            name_mapping.insert(name.clone(), len);
-            on_name(len, name);
-            global_index = Some(len);
-          }
-          name_index_mapping
-            .borrow_mut()
-            .insert(i, global_index.unwrap());
+          let next = name_mapping.len() as u32;
+          let index = *name_mapping.entry_ref(name).or_insert_with(|| {
+            on_name(next, name);
+            next
+          });
+          name_index_mapping.borrow_mut().insert(i, index);
         },
       );
       if need_to_close_mapping && (generated_line != 1 || generated_column != 0) {
