@@ -41,6 +41,17 @@ mod test_regex {
     assert!(!extensions.test("file\x0eJS"));
     assert_eq!(extensions.capture("file.Js", 1), Some("Js"));
 
+    let mixed = regex!(r"\.(WebManifest|PDF|txt)$", i);
+    assert!(mixed.test("app.webMANIFEST"));
+    assert!(mixed.test("文.pdf"));
+    assert!(!mixed.test("app.webmanifest.js"));
+    assert_eq!(mixed.capture("app.PdF", 1), Some("PdF"));
+
+    let sensitive = regex!(r"\.(webmanifest|pdf)$");
+    assert!(sensitive.test("app.webmanifest"));
+    assert!(sensitive.test("app.pdf"));
+    assert!(!sensitive.test("app.PDF"));
+
     let nul = regex!(r"\x00js$");
     assert!(!nul.test("js"));
     assert!(nul.test("\0js"));

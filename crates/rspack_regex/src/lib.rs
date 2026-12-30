@@ -60,10 +60,7 @@ impl RspackRegex {
         }
         segment.find(text)?
       }
-      Algo::EndWith(_)
-      | Algo::EndWithIgnoreCase(_)
-      | Algo::ShortSuffix(_)
-      | Algo::ShortSuffixes(_) => {
+      Algo::EndWith(_) => {
         // The suffix optimization only retains the information needed by test().
         let regex = regress::Regex::with_flags(&self.source, self.flags.as_str())
           .expect("an existing regexp should compile");
