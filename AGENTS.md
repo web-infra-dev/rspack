@@ -24,6 +24,13 @@ Before testing changed code, build the artifacts those tests consume using the [
 - Follow [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md).
 - When updating docs, keep the English and Chinese versions in sync.
 
+Before writing or updating a PR description for `web-infra-dev/rspack`, check which repository hosts the source branch.
+
+- For branches in `web-infra-dev/rspack`, you may write the PR description.
+- For branches in a fork, the contributor must write the description. Explain this requirement and share the GitHub compare link so they can open the PR. You may provide technical details and test results. You may also review or translate the contributor's own draft.
+
+You may write code, tests, and commit messages in either case.
+
 ## References
 
 - [Concurrency](.agents/ARCHITECTURE.md#parallel-processing): read before changing parallel execution or task scheduling.

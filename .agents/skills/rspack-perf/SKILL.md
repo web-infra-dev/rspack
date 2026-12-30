@@ -138,14 +138,10 @@ If the user wants a PR:
 
 1. Switch to a branch whose name starts with `perf/`.
 2. Commit the optimization with a conventional performance commit, usually `perf(<scope>): <summary>` or `perf: <summary>`.
-3. Push the branch and create a PR whose title starts with `perf: `.
-4. Write the PR body around:
-   - what changed
-   - why the change should improve performance
-   - which hot path and data cardinality risk it addresses
-   - the expected CPU and/or allocation benefit
-5. Do not include a `Validation` section in the PR body.
-6. After the PR exists, automatically trigger the Ecosystem Benchmark workflow for the PR:
+3. Push the branch and check the [PR authorship rules](../../../AGENTS.md#pull-requests) before drafting the description. Use a title starting with `perf: `.
+4. For a fork PR, share the compare link and the performance findings with the contributor so they can write the description and open the PR. Resume the benchmark steps once the PR exists.
+5. For a same-repository PR, write the description and open the PR. Explain the hot path, data cardinality risk, what changed, and the expected CPU or allocation savings. Omit the `Validation` section.
+6. Once the PR exists, automatically trigger the Ecosystem Benchmark workflow for the PR:
 
 ```sh
 gh workflow run 'Ecosystem Benchmark' -f pr=<pr-number>
