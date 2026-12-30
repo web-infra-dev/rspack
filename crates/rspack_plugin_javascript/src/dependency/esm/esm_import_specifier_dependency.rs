@@ -12,7 +12,7 @@ use rspack_core::{
   ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsInfoData, ExportsType, ForwardId,
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
-  ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
+  ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeGlobals, RuntimeSpec,
   SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
   UsedByExportsCondition, UsedName, create_exports_object_referenced, is_this_free_export,
   property_access, should_reference_call_receiver, to_normal_comment,
@@ -91,6 +91,7 @@ pub struct ESMImportSpecifierDependency {
   name: Atom,
   source_order: i32,
   shorthand: bool,
+  pub(crate) is_write: bool,
   asi_safe: bool,
   space_safe: bool,
   range: DependencyRange,
@@ -137,6 +138,7 @@ impl ESMImportSpecifierDependency {
       name,
       source_order,
       shorthand,
+      is_write: false,
       asi_safe,
       space_safe,
       range,
@@ -275,7 +277,7 @@ impl ESMImportSpecifierDependency {
           _ => ReferencedExport::from(v),
         }
         .with_can_mangle(!namespace_write)
-        .with_can_inline(!self.phase.is_defer() && !namespace_write)
+        .with_can_inline(!self.is_write && !self.phase.is_defer() && !namespace_write)
         .with_ns_access(self.ns_access),
       ]
     } else {
@@ -899,14 +901,45 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
       );
     }
 
-    let export_expr = self.get_code_for_ids(
+    let mut export_expr = self.get_code_for_ids(
       ids,
       dep,
       connection,
-      dep.asi_safe,
+      dep.asi_safe || dep.is_write,
       target_active,
       code_generatable_context,
     );
+    if dep.is_write
+      && let Some(con) = connection
+    {
+      let target = con.module_identifier();
+      if let Some(scope) = &code_generatable_context.concatenation_scope
+        && scope.is_module_in_scope(target)
+        && scope.is_module_concatenated(target)
+      {
+        let prefix = if dep.asi_safe || dep.shorthand {
+          ""
+        } else {
+          ";"
+        };
+        let global = code_generatable_context
+          .runtime_template
+          .render_runtime_globals(&RuntimeGlobals::GLOBAL);
+        let message = json_stringify_str(&format!("Cannot assign to import '{}'", dep.name));
+        export_expr = format!(
+          "{prefix}({{ get v() {{ return ({export_expr}); }}, set v(_) {{ throw new {global}.TypeError({message}); }} }}).v"
+        );
+      } else if ids.is_empty()
+        || module_graph
+          .module_by_identifier(target)
+          .is_some_and(|module| !module.build_meta().esm())
+      {
+        let global = code_generatable_context
+          .runtime_template
+          .render_runtime_globals(&RuntimeGlobals::GLOBAL);
+        export_expr = format!("{global}.Object.freeze({{ v: {export_expr} }}).v");
+      }
+    }
 
     if dep.shorthand {
       source.insert(dep.range.end, concat_string!(": ", export_expr), None);
