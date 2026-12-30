@@ -44,7 +44,11 @@ impl HashRegressRegex {
   }
 
   fn find(&self, text: &str) -> Option<Match> {
-    self.regex.find(text)
+    if self.flags.is_empty() && text.is_ascii() {
+      self.regex.find_ascii(text)
+    } else {
+      self.regex.find(text)
+    }
   }
 }
 
