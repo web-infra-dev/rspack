@@ -84,6 +84,12 @@ impl<C: Send> LoaderItem<C> {
     &self.loader
   }
 
+  /// Replaces the loader, keeping the rule metadata and resetting loader data and execution state.
+  pub fn replace_loader(&mut self, loader: Arc<dyn Loader<C>>) {
+    let metadata = self.metadata.take();
+    *self = Self::new(loader, metadata);
+  }
+
   #[inline]
   pub fn request(&self) -> &LoaderRequest {
     self.loader.request()
