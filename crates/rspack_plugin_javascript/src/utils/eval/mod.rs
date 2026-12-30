@@ -52,10 +52,37 @@ struct MemberIdentifierData {
 }
 
 #[derive(Debug, Clone)]
-struct WrappedData<'a> {
-  prefix: Option<Box<BasicEvaluatedExpression<'a>>>,
-  postfix: Option<Box<BasicEvaluatedExpression<'a>>>,
-  inner_expressions: Vec<BasicEvaluatedExpression<'a>>,
+pub(crate) struct WrappedData<'a> {
+  pub(crate) prefix: Option<Box<BasicEvaluatedExpression<'a>>>,
+  pub(crate) prefix_parts: Vec<BasicEvaluatedExpression<'a>>,
+  pub(crate) postfix: Option<Box<BasicEvaluatedExpression<'a>>>,
+  pub(crate) postfix_parts: Vec<BasicEvaluatedExpression<'a>>,
+  pub(crate) inner_expressions: Vec<BasicEvaluatedExpression<'a>>,
+}
+
+impl<'a> WrappedData<'a> {
+  pub(crate) fn push_affix_to_inner(
+    affix: Option<Box<BasicEvaluatedExpression<'a>>>,
+    parts: Vec<BasicEvaluatedExpression<'a>>,
+    inner: &mut Vec<BasicEvaluatedExpression<'a>>,
+  ) {
+    if !parts.is_empty() {
+      inner.extend(parts);
+    } else if let Some(affix) = affix {
+      inner.push(*affix);
+    }
+  }
+
+  pub(crate) fn into_affix_parts(
+    affix: BasicEvaluatedExpression<'a>,
+    parts: Vec<BasicEvaluatedExpression<'a>>,
+  ) -> Vec<BasicEvaluatedExpression<'a>> {
+    if !parts.is_empty() {
+      parts
+    } else {
+      vec![affix]
+    }
+  }
 }
 
 #[derive(Debug, Clone)]
@@ -568,11 +595,17 @@ impl<'a> BasicEvaluatedExpression<'a> {
     postfix: Option<BasicEvaluatedExpression<'a>>,
     inner_expressions: Vec<BasicEvaluatedExpression<'a>>,
   ) {
-    self.payload = Payload::Wrapped(Box::new(WrappedData {
+    self.set_wrapped_data(WrappedData {
       prefix: prefix.map(Box::new),
+      prefix_parts: Vec::new(),
       postfix: postfix.map(Box::new),
+      postfix_parts: Vec::new(),
       inner_expressions,
-    }));
+    });
+  }
+
+  pub(crate) fn set_wrapped_data(&mut self, data: WrappedData<'a>) {
+    self.payload = Payload::Wrapped(Box::new(data));
     self.side_effects = true;
   }
 
@@ -664,11 +697,45 @@ impl<'a> BasicEvaluatedExpression<'a> {
     }
   }
 
+  pub(crate) fn prefix_ranges(&self) -> Vec<(u32, u32)> {
+    assert!(self.is_wrapped(), "prefix_ranges is only used in wrapped");
+    match &self.payload {
+      Payload::Wrapped(wrapped) => {
+        if !wrapped.prefix_parts.is_empty() {
+          wrapped.prefix_parts.iter().map(|p| p.range()).collect()
+        } else {
+          wrapped
+            .prefix
+            .as_deref()
+            .map_or_default(|p| vec![p.range()])
+        }
+      }
+      _ => panic!("prefix_ranges is only used in wrapped"),
+    }
+  }
+
   pub fn postfix(&self) -> Option<&BasicEvaluatedExpression<'a>> {
     assert!(self.is_wrapped(), "postfix is only used in wrapped");
     match &self.payload {
       Payload::Wrapped(wrapped) => wrapped.postfix.as_deref(),
       _ => panic!("postfix is only used in wrapped"),
+    }
+  }
+
+  pub(crate) fn postfix_ranges(&self) -> Vec<(u32, u32)> {
+    assert!(self.is_wrapped(), "postfix_ranges is only used in wrapped");
+    match &self.payload {
+      Payload::Wrapped(wrapped) => {
+        if !wrapped.postfix_parts.is_empty() {
+          wrapped.postfix_parts.iter().map(|p| p.range()).collect()
+        } else {
+          wrapped
+            .postfix
+            .as_deref()
+            .map_or_default(|p| vec![p.range()])
+        }
+      }
+      _ => panic!("postfix_ranges is only used in wrapped"),
     }
   }
 
@@ -732,6 +799,13 @@ impl<'a> BasicEvaluatedExpression<'a> {
   pub fn into_options(self) -> Option<Vec<BasicEvaluatedExpression<'a>>> {
     match self.payload {
       Payload::Conditional(options) => Some(options),
+      _ => None,
+    }
+  }
+
+  pub(crate) fn into_wrapped_data(self) -> Option<WrappedData<'a>> {
+    match self.payload {
+      Payload::Wrapped(tpl) => Some(*tpl),
       _ => None,
     }
   }
