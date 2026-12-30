@@ -38,7 +38,7 @@ pub(super) struct ModuleCandidate {
 
 struct CandidateEligibility {
   candidate: ModuleCandidate,
-  needs_partition_check: bool,
+  is_partition_candidate: bool,
   reason: Option<ConcatenationBailout>,
   entry: bool,
   deferred: bool,
@@ -112,7 +112,7 @@ pub(super) fn select(compilation: &mut Compilation) -> Candidates {
       selected.push(SelectedCandidate {
         module,
         pre_order_index,
-        needs_partition_check: check.needs_partition_check,
+        is_partition_candidate: check.is_partition_candidate,
       });
     }
     check.record_eligibility_bailouts(module_graph);
@@ -129,7 +129,7 @@ pub(super) fn select(compilation: &mut Compilation) -> Candidates {
     let index = candidates.modules.len() as u32;
     candidates.modules.push(candidate.module);
     candidates.index.insert(candidate.module.identifier, index);
-    if candidate.needs_partition_check {
+    if candidate.is_partition_candidate {
       candidates.partition_candidates.push(index);
     }
   };
@@ -144,7 +144,7 @@ pub(super) fn select(compilation: &mut Compilation) -> Candidates {
 struct SelectedCandidate {
   module: ModuleCandidate,
   pre_order_index: Option<u32>,
-  needs_partition_check: bool,
+  is_partition_candidate: bool,
 }
 
 // Visit importers first when possible. Sparse, missing or duplicate pre-order
@@ -234,7 +234,7 @@ fn check_eligibility(
   };
   let reject = |reason| CandidateEligibility {
     candidate: rejected,
-    needs_partition_check: false,
+    is_partition_candidate: false,
     reason: Some(reason),
     entry: false,
     deferred: false,
@@ -324,7 +324,7 @@ fn check_eligibility(
         Some(ExportProvided::NotProvided)
       ),
     },
-    needs_partition_check: may_have_independent_copies(compilation, chunks),
+    is_partition_candidate: may_have_independent_copies(compilation, chunks),
     reason: (!dynamic.is_empty()).then_some(ConcatenationBailout::DynamicExports(dynamic)),
     entry,
     deferred,
