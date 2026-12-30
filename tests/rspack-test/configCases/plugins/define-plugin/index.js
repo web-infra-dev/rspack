@@ -41,6 +41,24 @@ it("should define NUMBER", function() {
 	if (NUMBER !== 100.05) require("fail");
 	if (typeof NUMBER !== "number") require("fail");
 });
+it("should define non-finite numbers", function() {
+	expect(NOT_A_NUMBER).toBeNaN();
+	expect(POSITIVE_INFINITY).toBe(Infinity);
+	expect(NEGATIVE_INFINITY).toBe(-Infinity);
+	expect(NON_FINITE_VALUES.values[0]).toBeNaN();
+	expect(1 / NOT_A_NUMBER).toBeNaN();
+	expect(POSITIVE_INFINITY.toString()).toBe("Infinity");
+	expect(NEGATIVE_INFINITY.toString()).toBe("-Infinity");
+	expect(2-NEGATIVE_INFINITY).toBe(Infinity);
+	expect(1 / NEGATIVE_INFINITY).toBe(-0);
+	(function(NaN, Infinity) {
+		expect(NOT_A_NUMBER).not.toBe(1);
+		expect(POSITIVE_INFINITY).not.toBe(1);
+	})(1, 1);
+	if (typeof NOT_A_NUMBER !== "number") require("fail");
+	if (typeof POSITIVE_INFINITY !== "number") require("fail");
+	if (typeof NEGATIVE_INFINITY !== "number") require("fail");
+});
 it("should define ZERO", function() {
 	expect(ZERO).toBe(0);
 	expect(typeof ZERO).toBe("number");
