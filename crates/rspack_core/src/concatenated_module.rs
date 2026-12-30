@@ -42,16 +42,17 @@ use crate::{
   ConditionalInitFragment, ConnectionState, Context, DEFAULT_EXPORT, DEFAULT_EXPORT_ATOM,
   DependenciesBlock, Dependency, DependencyId, DependencyType, ExportInfo, ExportInfoData,
   ExportProvided, ExportsInfoArtifact, FactoryMeta, FactoryMetaStore,
-  ImportedByDeferModulesArtifact, InitFragment, InitFragmentStage, LibIdentOptions, Module,
-  ModuleBuildResult, ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleLayer, ModuleOptions,
-  ModuleReferenceOptions, ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule,
-  Resolve, RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType,
-  URLStaticMode, UsageState, UsedName, UsedNameItem, UsedNamePath, analyze_module_scope_inner,
-  escape_identifier, fast_set, filter_runtime, get_runtime_key, merge_runtime_condition,
-  merge_runtime_condition_non_false, module_update_hash, property_access,
-  render_make_deferred_namespace_mode_from_exports_type, reserved_names::RESERVED_NAMES_ATOM_SET,
-  subtract_runtime_condition, to_normal_comment, utils::SourceSizeCache,
+  ImportedByDeferModulesArtifact, InitFragment, InitFragmentExt, InitFragmentStage,
+  LibIdentOptions, Module, ModuleBuildResult, ModuleBuildResultState, ModuleCodeGenerationContext,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleLayer,
+  ModuleOptions, ModuleReferenceOptions, ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT,
+  NormalInitFragment, NormalModule, Resolve, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
+  SideEffectsStateArtifact, SourceType, URLStaticMode, UsageState, UsedName, UsedNameItem,
+  UsedNamePath, analyze_module_scope_inner, escape_identifier, fast_set, filter_runtime,
+  get_runtime_key, merge_runtime_condition, merge_runtime_condition_non_false, module_update_hash,
+  property_access, render_make_deferred_namespace_mode_from_exports_type,
+  reserved_names::RESERVED_NAMES_ATOM_SET, subtract_runtime_condition, to_normal_comment,
+  utils::SourceSizeCache,
 };
 
 /// Queries share a fixed module graph and concatenation membership during code generation.
@@ -1362,7 +1363,34 @@ impl Module for ConcatenatedModule {
     let mut should_add_esm_flag = false;
     let mut chunk_init_fragments: Vec<Box<dyn InitFragment>> = Vec::new();
 
-    for ((source, attr), import_spec) in import_stmts {
+    for ((source, attr), mut import_spec) in import_stmts {
+      if let Some(ns_import) = import_spec.ns_import.take() {
+        // External modules can declare the same binding with their own fragment. The key has to
+        // equal the one from `module_external_init_fragment`, or the binding is declared twice.
+        let content = render_imports(
+          &source,
+          attr.as_deref(),
+          &ImportSpec {
+            ns_import: Some(ns_import),
+            ..Default::default()
+          },
+        );
+        chunk_init_fragments.push(
+          NormalInitFragment::new(
+            content.clone(),
+            InitFragmentStage::StageESMImports,
+            0,
+            crate::InitFragmentKey::ModuleExternal(content),
+            None,
+          )
+          .boxed(),
+        );
+
+        if import_spec.default_import.is_none() && import_spec.atoms.is_empty() {
+          continue;
+        }
+      }
+
       let content = render_imports(&source, attr.as_deref(), &import_spec);
 
       chunk_init_fragments.push(Box::new(ConditionalInitFragment::new(
