@@ -547,22 +547,19 @@ pub fn split_into_lines(source: &str) -> impl Iterator<Item = &str> {
 }
 
 pub(crate) fn get_generated_source_info(source: TextSpan<'_>) -> GeneratedInfo {
-  let (generated_line, generated_column) = if source.ends_with('\n') {
-    (split_into_lines(source.as_str()).count() + 1, 0)
+  let text = source.as_str();
+  let bytes = text.as_bytes();
+  let (generated_line, last_line) = if let Some(last) = memchr::memrchr(b'\n', bytes) {
+    (
+      2 + memchr::memchr_iter(b'\n', &bytes[..last]).count(),
+      &text[last + 1..],
+    )
   } else {
-    let mut line_count = 0;
-    let mut last_line = "";
-
-    for line in split_into_lines(source.as_str()) {
-      line_count += 1;
-      last_line = line;
-    }
-
-    (line_count.max(1), source.utf16_len_of(last_line))
+    (1, text)
   };
   GeneratedInfo {
     generated_line: generated_line as u32,
-    generated_column: generated_column as u32,
+    generated_column: source.utf16_len_of(last_line) as u32,
   }
 }
 
