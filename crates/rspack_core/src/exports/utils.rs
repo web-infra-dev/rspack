@@ -12,7 +12,6 @@ use rspack_cacheable::{
 use rspack_hash::RspackHasher;
 use rspack_intern::Atom;
 use rspack_util::{concat_string, json_stringify_str, ryu_js};
-use rustc_hash::FxHashSet as HashSet;
 use smallvec::SmallVec;
 
 use crate::{DependencyId, property_access};
@@ -268,7 +267,7 @@ pub struct UsedByExports {
 }
 
 impl UsedByExports {
-  pub fn set(exports: HashSet<Atom>) -> Self {
+  pub fn set(exports: Vec<Atom>) -> Self {
     Self {
       condition: UsedByExportsCondition::Set(exports),
       deferred_pure_checks: Vec::new(),
@@ -311,7 +310,7 @@ impl UsedByExports {
 #[cacheable]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UsedByExportsCondition {
-  Set(#[cacheable(with=AsVec<AsPreset>)] HashSet<Atom>),
+  Set(#[cacheable(with=AsVec<AsPreset>)] Vec<Atom>),
   Bool(bool),
 }
 
