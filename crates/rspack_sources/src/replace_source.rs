@@ -236,6 +236,13 @@ impl ReplaceSource {
     self.replace_with_enforce(start, end, content, name, ReplacementEnforce::Normal);
   }
 
+  /// Copy borrowed text into a replacement at `[start, end)`, storing short text inline.
+  /// For string literals, prefer [`Self::replace_static`].
+  #[inline]
+  pub fn replace_str(&mut self, start: u32, end: u32, content: &str) {
+    self.replace_compact(start, end, CompactString::new(content));
+  }
+
   /// Replace a range with compact text, keeping short replacements inline.
   #[inline]
   pub fn replace_compact(&mut self, start: u32, end: u32, content: CompactString) {
@@ -438,8 +445,29 @@ impl Source for ReplaceSource {
 
     let mut size = inner_source_size;
     let mut inner_pos = 0u32;
+    let mut remaining = self.replacements.as_slice();
 
-    for replacement in &self.replacements {
+    // Each cached delta grows the result by at most i16::MAX. If all of them
+    // fit, the initial run of disjoint edits needs no per-edit overflow check.
+    // Stop at the first general edit: its growth is not covered by this bound.
+    if remaining
+      .len()
+      .checked_mul(i16::MAX as usize)
+      .and_then(|growth| size.checked_add(growth))
+      .is_some()
+    {
+      while let Some((replacement, rest)) = remaining.split_first()
+        && replacement.start >= inner_pos
+        && replacement.end as usize <= inner_source_size
+        && replacement.size_delta != i16::MIN
+      {
+        size = size.wrapping_add_signed(replacement.size_delta as isize);
+        inner_pos = replacement.end;
+        remaining = rest;
+      }
+    }
+
+    for replacement in remaining {
       // Disjoint in-bounds edits consume their whole range. Use its precomputed
       // change when possible and retain the general calculation for overlaps.
       if replacement.start >= inner_pos

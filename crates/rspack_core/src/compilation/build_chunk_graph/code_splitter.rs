@@ -28,7 +28,7 @@ use crate::{
   dependencies_block::AsyncDependenciesToInitialChunkError,
   get_entry_runtime,
   incremental::{IncrementalPasses, Mutation},
-  merge_runtime, partition_by_source_order,
+  partition_by_source_order,
 };
 
 pub(crate) type DependenciesBlockIdentifierMap<V> =
@@ -354,6 +354,9 @@ impl CgiUkey {
   }
 }
 
+// `RuntimeSpec`'s `OnceCell` only caches the derived key string; `Hash`/`Eq`
+// depend on its immutable bitmap, so using it as a map key is sound.
+#[allow(clippy::mutable_key_type)]
 pub(crate) type BlockModulesRuntimeMap = HashMap<Option<Arc<RuntimeSpec>>, BlockConnectionMap>;
 
 // Queue is used to debug code-splitting,
@@ -799,7 +802,12 @@ impl CodeSplitter {
     if created && let Some(mut mutations) = compilation.incremental.mutations_write() {
       mutations.add(Mutation::ChunkAdd { chunk: chunk_ukey });
     }
-    let runtime = get_entry_runtime(name, options, &compilation.entries);
+    let runtime = get_entry_runtime(
+      &compilation.runtime_names,
+      name,
+      options,
+      &compilation.entries,
+    );
     let chunk = compilation
       .build_chunk_graph_artifact
       .chunk_by_ukey
@@ -1352,7 +1360,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
           .chunk_by_ukey
           .get_mut(chunk_ukey)
         {
-          chunk.set_runtime(merge_runtime(chunk.runtime(), &cgi.runtime));
+          chunk.set_runtime(chunk.runtime().union(&cgi.runtime));
         }
       }
     }
@@ -1849,7 +1857,6 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .chunk_group_infos
       .get(&item.chunk_group_info)
       .expect("should have cgi");
-    let min_available_modules = chunk_group_info.min_available_modules.clone();
 
     if chunk_group_info.resulting_available_modules.is_some() || item.block.as_async().is_some() {
       // Ordinary named imports reuse one group. Defensively cover name collisions
@@ -1901,7 +1908,11 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         }
       }
 
-      if active_state.is_true() && min_available_modules.contains(ordinal as usize) {
+      if active_state.is_true()
+        && chunk_group_info
+          .min_available_modules
+          .contains(ordinal as usize)
+      {
         // already in parent chunks, skip it for now
         chunk_group_info.skipped_items.insert(*module);
         continue;
@@ -2093,7 +2104,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
           let cgi = ChunkGroupInfo::new(
             entrypoint.ukey,
             Arc::new(
-              RuntimeSpec::from_entry_options(&entry_options)
+              RuntimeSpec::from_entry_options(&compilation.runtime_names, &entry_options)
                 .expect("should have runtime for AsyncEntrypoint"),
             ),
             entry_options

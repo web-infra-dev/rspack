@@ -168,8 +168,10 @@ impl NormalModule {
       id,
       context: data.context.unwrap_or_else(|| get_context(&resource_data)),
       request: (data.request != id.as_str()).then(|| data.request.into_boxed_str()),
-      user_request: (data.user_request != resource_data.resource())
-        .then(|| data.user_request.into_boxed_str()),
+      user_request: data
+        .user_request
+        .filter(|s| s != resource_data.resource())
+        .map(String::into_boxed_str),
       raw_request: data.raw_request.into_boxed_str(),
       module_type: data.module_type,
       layer: data.layer,

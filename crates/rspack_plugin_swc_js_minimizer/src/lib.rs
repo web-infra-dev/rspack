@@ -183,10 +183,9 @@ impl NormalizedExtractComments {
       return condition.test(text);
     }
 
-    text.trim_start_matches('*').starts_with('!')
-      || text.contains("@lic")
-      || text.contains("@preserve")
-      || text.contains("@cc_on")
+    text.bytes().find(|&b| b != b'*') == Some(b'!')
+      || (memchr::memchr(b'@', text.as_bytes()).is_some()
+        && (text.contains("@lic") || text.contains("@preserve") || text.contains("@cc_on")))
   }
 }
 
@@ -215,9 +214,10 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-  let mut hooks = hooks.write().await;
-  hooks.chunk_hash.tap(js_chunk_hash::new(self));
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks.chunk_hash.tap(js_chunk_hash::new(plugin));
+  })
+  .await;
   Ok(())
 }
 

@@ -532,12 +532,18 @@ fn get_value_from_operand<'a>(
   context: &'a Context,
   operand: &'a Operand,
 ) -> Result<&'a Value, String> {
+  #[cold]
+  #[inline(never)]
+  fn invalid_operand(operand: &Operand) -> String {
+    format!("Unable to extract value from {operand:?}")
+  }
+
   if let Operand::Object(obj) = operand {
     context.get_variable(&obj.name)
   } else if let Operand::Value(v) = operand {
     Ok(v)
   } else {
-    Err(format!("Unable to extract value from {operand:?}"))
+    Err(invalid_operand(operand))
   }
 }
 

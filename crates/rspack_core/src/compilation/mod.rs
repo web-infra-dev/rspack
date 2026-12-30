@@ -44,7 +44,7 @@ use rspack_cacheable::{
   cacheable,
   with::{AsOption, AsPreset, AsVec},
 };
-use rspack_collections::{Identifier, IdentifierDashMap, IdentifierMap, IdentifierSet};
+use rspack_collections::{Identifier, IdentifierMap, IdentifierSet};
 use rspack_error::{Diagnostic, Result, Severity, ToStringResultToRspackResultExt};
 use rspack_fs::{ReadableFileSystem, WritableFileSystem};
 use rspack_hash::{RspackHashDigest, RspackHasher};
@@ -53,7 +53,11 @@ use rspack_paths::{InternedPath, InternedPathIndexSet, InternedPathSet};
 use rspack_sources::BoxSource;
 use rspack_tasks::CompilerContext;
 use rspack_util::{
-  concat_string, fx_hash::FxIndexMap, itoa, sort::SortExt, tracing_preset::TRACING_BENCH_TARGET,
+  concat_string,
+  fx_hash::{FxDashMap, FxIndexMap},
+  itoa,
+  sort::SortExt,
+  tracing_preset::TRACING_BENCH_TARGET,
 };
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet, FxHasher};
 use smol_str::SmolStr;
@@ -82,16 +86,15 @@ use crate::{
   ImportVarMap, ImportedByDeferModulesArtifact, LoaderBuildDependenciesCache, ModuleFactory,
   ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleStaticCache,
   PathData, ProcessRuntimeRequirementsCacheArtifact, ReferencedExport, ResolverFactory,
-  RuntimeGlobals, RuntimeKeyMap, RuntimeMode, RuntimeModule, RuntimeProxyMetadataArtifact,
-  RuntimeSpec, RuntimeSpecMap, RuntimeTemplate, SharedPluginDriver, SideEffectsOptimizeArtifact,
-  SideEffectsStateArtifact, SourceType, StealCell, ValueCacheVersions,
+  RuntimeGlobals, RuntimeModule, RuntimeNames, RuntimeProxyMetadataArtifact, RuntimeSpec,
+  RuntimeSpecMap, RuntimeTemplate, SharedPluginDriver, SideEffectsOptimizeArtifact,
+  SideEffectsStateArtifact, SourceType, StealCell, TinyBitSet, ValueCacheVersions,
   cache::{CacheFacade, CompilerCache, LoaderCache, namespace},
   compilation::build_module_graph::{
     BuildModuleGraphArtifact, ModuleExecutor, ModuleGraphUpdateResult, UpdateParam,
     expand_module_executor_results, update_module_graph,
   },
   compiler::{CompilationRecords, CompilerId},
-  get_runtime_key,
   incremental::{self, Incremental, IncrementalPasses, Mutation},
   is_source_equal, to_identifier,
 };
@@ -300,7 +303,7 @@ pub struct Compilation {
 
   pub value_cache_versions: ValueCacheVersions,
 
-  import_var_map: IdentifierDashMap<RuntimeKeyMap<ImportVarMap>>,
+  import_var_map: FxDashMap<(ModuleIdentifier, TinyBitSet), ImportVarMap>,
 
   // TODO move to MakeArtifact
   pub module_executor: Option<ModuleExecutor>,
@@ -320,6 +323,12 @@ pub struct Compilation {
   /// Rebuilds use incremental invalidation instead of restoring module build results.
   pub is_rebuild: bool,
   pub compiler_context: Arc<CompilerContext>,
+  /// The runtime names of this compilation.
+  ///
+  /// Every [`RuntimeSpec`] of this compilation resolves its ids through this
+  /// handle. A new compilation inherits it from the previous one, so the ids
+  /// stored in incremental artifacts keep their meaning across rebuilds.
+  pub runtime_names: Arc<RuntimeNames>,
 }
 
 impl Compilation {
@@ -356,6 +365,7 @@ impl Compilation {
     output_filesystem: Arc<dyn WritableFileSystem>,
     is_rebuild: bool,
     compiler_context: Arc<CompilerContext>,
+    runtime_names: Arc<RuntimeNames>,
   ) -> Self {
     let file_system_info = FileSystemInfo::new(
       input_filesystem.clone(),
@@ -410,7 +420,7 @@ impl Compilation {
       side_effects_optimize_artifact: StealCell::new(Default::default()),
       module_ids_artifact: StealCell::new(Default::default()),
       named_chunk_ids_artifact: StealCell::new(Default::default()),
-      code_generation_results: Default::default(),
+      code_generation_results: BindingCell::from(CodeGenerationResults::new(runtime_names.clone())),
       cgm_hash_artifact: StealCell::new(Default::default()),
       cgm_runtime_requirements_artifact: StealCell::new(Default::default()),
       cgc_runtime_requirements_artifact: StealCell::new(Default::default()),
@@ -439,7 +449,7 @@ impl Compilation {
 
       value_cache_versions: ValueCacheVersions::default(),
 
-      import_var_map: IdentifierDashMap::default(),
+      import_var_map: FxDashMap::default(),
 
       module_executor,
       in_finish_make: AtomicBool::new(false),
@@ -454,6 +464,7 @@ impl Compilation {
       output_filesystem,
       is_rebuild,
       compiler_context,
+      runtime_names,
     }
   }
 
@@ -627,11 +638,12 @@ impl Compilation {
     user_request: &str,
     phase: ImportPhase,
     runtime: Option<&RuntimeSpec>,
-  ) -> String {
-    let mut runtime_map = self.import_var_map.entry(module).or_default();
-    let import_var_map_of_module = runtime_map
-      .entry(runtime.map_or_default(|r| get_runtime_key(r).clone()))
-      .or_default();
+  ) -> Arc<str> {
+    let key = (
+      module,
+      runtime.map_or_default(|runtime| runtime.bits().clone()),
+    );
+    let mut import_var_map_of_module = self.import_var_map.entry(key).or_default();
     let len = import_var_map_of_module.len();
     let is_deferred = phase.is_defer()
       && !target_module
@@ -642,13 +654,22 @@ impl Compilation {
       hash_map::Entry::Occupied(occ) => occ.get().clone(),
       hash_map::Entry::Vacant(vac) => {
         let mut b = itoa::Buffer::new();
-        let import_var = concat_string!(
-          to_identifier(user_request),
-          "__rspack_",
-          if phase.is_defer() { "DEFERRED_" } else { "" },
-          "import_",
-          b.format(len)
-        );
+        let name = to_identifier(user_request);
+        let suffix = if phase.is_defer() {
+          "__rspack_DEFERRED_import_"
+        } else {
+          "__rspack_import_"
+        };
+        let index = b.format(len);
+        let mut buf = arrayvec::ArrayString::<128>::new();
+        let import_var: Arc<str> = if name.len() + suffix.len() + index.len() <= buf.capacity() {
+          buf.push_str(&name);
+          buf.push_str(suffix);
+          buf.push_str(index);
+          Arc::from(buf.as_str())
+        } else {
+          concat_string!(name, suffix, index).into()
+        };
         vac.insert(import_var.clone());
         import_var
       }
@@ -796,18 +817,18 @@ impl Compilation {
       BindingCell<AssetInfo>,
     ) -> Result<(BoxSource, BindingCell<AssetInfo>)>,
   ) -> Result<()> {
-    let missing_asset = || {
-      rspack_error::error!(
-        "Called Compilation.updateAsset for not existing filename {}",
-        filename
-      )
-    };
+    #[cold]
+    #[inline(never)]
+    fn missing_asset(filename: &str) -> rspack_error::Error {
+      rspack_error::error!("Called Compilation.updateAsset for not existing filename {filename}")
+    }
+
     let Some(CompilationAsset {
       source: Some(source),
       info,
     }) = self.assets.get(filename)
     else {
-      return Err(missing_asset());
+      return Err(missing_asset(filename));
     };
 
     // Keep the original asset and its relations intact if the updater fails.
@@ -815,7 +836,7 @@ impl Compilation {
     let (name, old_asset) = self
       .assets
       .remove_entry(filename)
-      .ok_or_else(missing_asset)?;
+      .ok_or_else(|| missing_asset(filename))?;
     self.set_asset_info(filename, Some(&new_info), Some(&old_asset.info));
     self.assets.insert(
       name,
@@ -979,6 +1000,18 @@ impl Compilation {
     self.diagnostics.iter().filter(|d| d.is_error())
   }
 
+  fn compare_diagnostics(a: &&Diagnostic, b: &&Diagnostic) -> std::cmp::Ordering {
+    let offset = |d: &Diagnostic| {
+      d.labels
+        .as_ref()
+        .and_then(|labels| labels.first())
+        .map_or_default(|label| label.offset)
+    };
+    a.module_identifier
+      .cmp(&b.module_identifier)
+      .then_with(|| offset(a).cmp(&offset(b)))
+  }
+
   /// Get sorted errors based on the factors as follows in order:
   /// - module identifier
   /// - error offset
@@ -986,18 +1019,7 @@ impl Compilation {
   ///   However, when it comes to the case that there are multiple errors with the same offset,
   ///   the order of these errors will not be guaranteed.
   pub fn get_errors_sorted(&self) -> impl Iterator<Item = &Diagnostic> {
-    let get_offset = |d: &Diagnostic| {
-      d.labels
-        .as_ref()
-        .and_then(|l| l.first())
-        .map_or_default(|l| l.offset)
-    };
-    self
-      .get_errors()
-      .sorted_by(|a, b| match a.module_identifier.cmp(&b.module_identifier) {
-        std::cmp::Ordering::Equal => get_offset(a).cmp(&get_offset(b)),
-        other => other,
-      })
+    self.get_errors().sorted_by(Self::compare_diagnostics)
   }
 
   pub fn get_warnings(&self) -> impl Iterator<Item = &Diagnostic> {
@@ -1011,18 +1033,7 @@ impl Compilation {
   ///   However, when it comes to the case that there are multiple errors with the same offset,
   ///   the order of these errors will not be guaranteed.
   pub fn get_warnings_sorted(&self) -> impl Iterator<Item = &Diagnostic> {
-    let get_offset = |d: &Diagnostic| {
-      d.labels
-        .as_ref()
-        .and_then(|l| l.first())
-        .map_or_default(|l| l.offset)
-    };
-    self
-      .get_warnings()
-      .sorted_by(|a, b| match a.module_identifier.cmp(&b.module_identifier) {
-        std::cmp::Ordering::Equal => get_offset(a).cmp(&get_offset(b)),
-        other => other,
-      })
+    self.get_warnings().sorted_by(Self::compare_diagnostics)
   }
 
   pub fn get_logging(&self) -> &CompilationLogging {
@@ -1223,7 +1234,7 @@ impl Compilation {
       .chunk_by_ukey
       .expect_get(chunk_ukey);
     let runtime_module_identifier = ModuleIdentifier::from(concat_string!(
-      get_runtime_key(chunk.runtime()),
+      chunk.runtime().identity_key(&self.runtime_names),
       "/",
       module.identifier().as_str()
     ));

@@ -64,7 +64,7 @@ where
     })
     .map_err(|err| napi::Error::new(ErrorCode::Napi(err.status), err.reason))?;
 
-  rspack_napi::runtime::spawn(async move {
+  spawn_callback(async move {
     let res = match AssertUnwindSafe(fut).catch_unwind().await {
       Ok(res) => res,
       Err(payload) => {
@@ -76,6 +76,17 @@ where
     tsfn.call(res, ThreadsafeFunctionCallMode::NonBlocking);
   });
   Ok(())
+}
+
+fn spawn_callback<F: Future<Output = ()> + Send + 'static>(task: F) {
+  // Match Tokio's auto-boxing thresholds. Share the task harness for large
+  // futures without adding a heap allocation to small, frequent resolver calls.
+  const BOX_THRESHOLD: usize = if cfg!(debug_assertions) { 2048 } else { 16384 };
+  if const { std::mem::size_of::<F>() > BOX_THRESHOLD } {
+    rspack_napi::runtime::spawn(task.boxed());
+  } else {
+    rspack_napi::runtime::spawn(task);
+  }
 }
 
 /// Preserve error-first arguments and custom error codes without TSFN's outer

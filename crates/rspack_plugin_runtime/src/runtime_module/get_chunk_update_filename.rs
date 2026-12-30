@@ -5,7 +5,7 @@ use rspack_core::{
 use rspack_util::concat_string;
 
 // TODO workaround for get_chunk_update_filename
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct GetChunkUpdateFilenameRuntimeModule {}
 
@@ -17,10 +17,6 @@ impl GetChunkUpdateFilenameRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for GetChunkUpdateFilenameRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     compilation: &Compilation,
@@ -79,7 +75,7 @@ impl RuntimeModule for GetChunkUpdateFilenameRuntimeModule {
               .as_str(),
             )
             .id("' + chunkId + '")
-            .runtime(chunk.runtime().as_str()),
+            .runtime(chunk.runtime().as_str(&compilation.runtime_names)),
         )
         .await?;
 

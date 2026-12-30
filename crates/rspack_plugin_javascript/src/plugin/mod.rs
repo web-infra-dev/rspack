@@ -47,7 +47,7 @@ use rspack_intern::AtomSet;
 #[cfg(allocative)]
 use rspack_util::rspack_allocative;
 pub use side_effects_flag_plugin::*;
-use tokio::sync::RwLock;
+use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 
 use crate::{
   Atom,
@@ -127,6 +127,28 @@ impl JsPlugin {
       .entry(id)
       .or_default()
       .clone()
+  }
+
+  // Let the guard own the existing Arc so plugins can share the lock acquisition
+  // without a separate allocation or a callback per registration.
+  #[inline(never)]
+  pub async fn write_compilation_hooks(
+    id: CompilationId,
+  ) -> OwnedRwLockWriteGuard<JavascriptModulesPluginHooks> {
+    Self::get_compilation_hooks_mut(id).write_owned().await
+  }
+
+  // Share both the lock future and guard cleanup across plugins. Registration
+  // runs once per plugin during compilation setup and cannot suspend with
+  // the lock held. Pass a function pointer to avoid a vtable per plugin.
+  #[inline(never)]
+  pub async fn register_compilation_hooks<P: Sync>(
+    id: CompilationId,
+    plugin: &P,
+    register: fn(&P, &mut JavascriptModulesPluginHooks),
+  ) {
+    let mut hooks = Self::write_compilation_hooks(id).await;
+    register(plugin, &mut hooks);
   }
 
   pub fn render_require<'me>(
@@ -479,7 +501,7 @@ var {} = {{}};
                     *origin_module,
                     &compilation.build_chunk_graph_artifact.chunk_by_ukey,
                   )
-                  .any(|runtime| runtime.intersection(chunk.runtime()).count() > 0)
+                  .any(|runtime| !runtime.intersect(chunk.runtime()).is_empty())
               })
           } {
             buf2.push(

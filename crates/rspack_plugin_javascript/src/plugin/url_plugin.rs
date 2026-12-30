@@ -56,7 +56,7 @@ async fn get_chunk_output_path(compilation: &Compilation, chunk_ukey: ChunkUkey)
           &SourceType::JavaScript,
           compilation.options.output.hash_digest_length,
         ))
-        .runtime(chunk.runtime().as_str()),
+        .runtime(chunk.runtime().as_str(&compilation.runtime_names)),
     )
     .await
 }
@@ -161,12 +161,12 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-  hooks
-    .write()
-    .await
-    .render_module_content
-    .tap(render_module_content::new(self));
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks
+      .render_module_content
+      .tap(render_module_content::new(plugin));
+  })
+  .await;
   Ok(())
 }
 #[plugin_hook(NormalModuleFactoryParser for URLPlugin)]

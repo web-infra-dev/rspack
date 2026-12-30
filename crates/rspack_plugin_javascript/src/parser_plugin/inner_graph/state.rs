@@ -111,6 +111,8 @@ impl<T> NodeMetadata<T> {
 pub(crate) struct InnerGraphState {
   /// Dense symbol data and usage state; slot zero is the global symbol.
   pub(super) symbols: Vec<TopLevelSymbolData>,
+  /// Namespace initializer span to its single default binding.
+  pub(crate) destructured_defaults: HashMap<Span, TopLevelSymbol>,
   current_top_level_symbol: Option<TopLevelSymbol>,
   enable: bool,
   pub(super) statement_with_top_level_symbol: NodeMetadata<TopLevelSymbol>,
@@ -149,6 +151,14 @@ impl InnerGraphState {
 
   pub(crate) fn enable(&mut self) {
     self.enable = true;
+  }
+
+  pub(crate) fn track_destructured_default(&mut self, span: Span, dep_idx: usize) {
+    if let Some(symbol) = self.destructured_defaults.remove(&span) {
+      self.symbols[symbol.index()]
+        .usages
+        .push(InnerGraphUsageOperation::DestructuredDefault(dep_idx));
+    }
   }
 
   pub(crate) fn bailout(&mut self) {
@@ -201,6 +211,7 @@ impl InnerGraphState {
 pub(crate) enum InnerGraphUsageOperation {
   PureExpression(usize),
   ESMImportSpecifier(usize),
+  DestructuredDefault(usize),
   URLDependency(usize),
   ImportDependency(DependencyId),
 }

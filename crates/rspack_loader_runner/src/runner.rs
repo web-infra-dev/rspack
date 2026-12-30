@@ -343,14 +343,19 @@ impl<Context: Send> LoaderResult<Context> {
 
 #[cfg(test)]
 mod test {
-  use std::{borrow::Cow, cell::RefCell, sync::Arc};
+  use std::{
+    cell::RefCell,
+    sync::{Arc, LazyLock},
+  };
 
   use rspack_error::{Diagnostic, Result};
   use rspack_fs::{NativeFileSystem, ReadableFileSystem};
   use rspack_sources::SourceMap;
 
   use super::{Loader, LoaderContext, ResourceData, create_loader_items, run_loaders};
-  use crate::{AdditionalData, LoaderDependencies, content::Content, plugin::LoaderRunnerPlugin};
+  use crate::{
+    AdditionalData, LoaderDependencies, LoaderRequest, content::Content, plugin::LoaderRunnerPlugin,
+  };
 
   struct TestContentPlugin;
 
@@ -383,8 +388,12 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Pitching {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/pitching-loader1".into()
+      fn request(&self) -> &LoaderRequest {
+        static REQUEST: LazyLock<LoaderRequest> = LazyLock::new(|| LoaderRequest::File {
+          path: "/rspack/pitching-loader1".into(),
+          query: None,
+        });
+        &REQUEST
       }
 
       async fn pitch(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
@@ -397,8 +406,12 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Pitching2 {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/pitching-loader2".into()
+      fn request(&self) -> &LoaderRequest {
+        static REQUEST: LazyLock<LoaderRequest> = LazyLock::new(|| LoaderRequest::File {
+          path: "/rspack/pitching-loader2".into(),
+          query: None,
+        });
+        &REQUEST
       }
 
       async fn pitch(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
@@ -411,8 +424,12 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/normal-loader1".into()
+      fn request(&self) -> &LoaderRequest {
+        static REQUEST: LazyLock<LoaderRequest> = LazyLock::new(|| LoaderRequest::File {
+          path: "/rspack/normal-loader1".into(),
+          query: None,
+        });
+        &REQUEST
       }
 
       async fn run(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
@@ -425,8 +442,12 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/normal-loader2".into()
+      fn request(&self) -> &LoaderRequest {
+        static REQUEST: LazyLock<LoaderRequest> = LazyLock::new(|| LoaderRequest::File {
+          path: "/rspack/normal-loader2".into(),
+          query: None,
+        });
+        &REQUEST
       }
 
       async fn run(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
@@ -439,8 +460,12 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormalBase {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/pitch-normal-base-loader".into()
+      fn request(&self) -> &LoaderRequest {
+        static REQUEST: LazyLock<LoaderRequest> = LazyLock::new(|| LoaderRequest::File {
+          path: "/rspack/pitch-normal-base-loader".into(),
+          query: None,
+        });
+        &REQUEST
       }
 
       async fn run(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
@@ -458,8 +483,12 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/pitch-normal-loader".into()
+      fn request(&self) -> &LoaderRequest {
+        static REQUEST: LazyLock<LoaderRequest> = LazyLock::new(|| LoaderRequest::File {
+          path: "/rspack/pitch-normal-loader".into(),
+          query: None,
+        });
+        &REQUEST
       }
 
       async fn run(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
@@ -478,8 +507,12 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for PitchNormal2 {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/pitch-normal-2-loader".into()
+      fn request(&self) -> &LoaderRequest {
+        static REQUEST: LazyLock<LoaderRequest> = LazyLock::new(|| LoaderRequest::File {
+          path: "/rspack/pitch-normal-2-loader".into(),
+          query: None,
+        });
+        &REQUEST
       }
 
       async fn run(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
@@ -556,8 +589,12 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/normal-loader1".into()
+      fn request(&self) -> &LoaderRequest {
+        static REQUEST: LazyLock<LoaderRequest> = LazyLock::new(|| LoaderRequest::File {
+          path: "/rspack/normal-loader1".into(),
+          query: None,
+        });
+        &REQUEST
       }
 
       async fn run(&self, loader_context: &mut LoaderContext<()>) -> Result<()> {
@@ -577,8 +614,12 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/normal-loader2".into()
+      fn request(&self) -> &LoaderRequest {
+        static REQUEST: LazyLock<LoaderRequest> = LazyLock::new(|| LoaderRequest::File {
+          path: "/rspack/normal-loader2".into(),
+          query: None,
+        });
+        &REQUEST
       }
 
       async fn run(&self, loader_context: &mut LoaderContext<()>) -> Result<()> {
@@ -616,8 +657,12 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Normal {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/normal-loader1".into()
+      fn request(&self) -> &LoaderRequest {
+        static REQUEST: LazyLock<LoaderRequest> = LazyLock::new(|| LoaderRequest::File {
+          path: "/rspack/normal-loader1".into(),
+          query: None,
+        });
+        &REQUEST
       }
 
       async fn run(&self, loader_context: &mut LoaderContext<()>) -> Result<()> {
@@ -635,8 +680,12 @@ mod test {
 
     #[async_trait::async_trait]
     impl Loader<()> for Normal2 {
-      fn request(&self) -> Cow<'_, str> {
-        "/rspack/normal-loader2".into()
+      fn request(&self) -> &LoaderRequest {
+        static REQUEST: LazyLock<LoaderRequest> = LazyLock::new(|| LoaderRequest::File {
+          path: "/rspack/normal-loader2".into(),
+          query: None,
+        });
+        &REQUEST
       }
 
       async fn run(&self, loader_context: &mut LoaderContext<()>) -> Result<()> {

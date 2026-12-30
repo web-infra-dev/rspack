@@ -7,6 +7,10 @@ export default defineConfig({
         resourceQuery: /^\?loader/,
         use: './loader.mjs?query',
       },
+      {
+        resourceQuery: /[\\/]src[\\/]/,
+        use: './loader.mjs?segment',
+      },
     ],
   },
 });

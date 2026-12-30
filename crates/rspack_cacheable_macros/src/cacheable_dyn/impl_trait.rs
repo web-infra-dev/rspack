@@ -23,6 +23,9 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
     Ident::new(&format!("Deserialize{trait_ident}"), trait_ident.span());
   let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
 
+  let predicates = where_clause.map(|clause| &clause.predicates);
+  let archive_where = quote!(where Self: 'static, #predicates);
+
   input
     .supertraits
     .push(parse_quote! { #crate_path::r#dyn::SerializeDyn });
@@ -53,7 +56,7 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
                 type Metadata = ptr_meta::DynMetadata<Self>;
             }
 
-            impl #ty_generics ArchiveUnsized for dyn #trait_ident #ty_generics #where_clause {
+            impl #impl_generics ArchiveUnsized for dyn #trait_ident #ty_generics #archive_where {
                 type Archived = dyn #deserialize_trait_ident #ty_generics;
 
                 fn archived_metadata(&self) -> ArchivedMetadata<Self> {
@@ -69,7 +72,7 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
                 }
             }
 
-            impl #ty_generics SerializeUnsized<Serializer<'_>> for dyn #trait_ident #ty_generics #where_clause {
+            impl #impl_generics SerializeUnsized<Serializer<'_>> for dyn #trait_ident #ty_generics #archive_where {
                 fn serialize_unsized(
                     &self,
                     serializer: &mut Serializer
@@ -85,24 +88,27 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
 
             impl<__T: DeserializeDyn<dyn #trait_ident #ty_generics> + Portable, #generic_params> #deserialize_trait_ident #ty_generics for __T #where_clause {}
 
-            impl #ty_generics ArchivePointee for dyn #deserialize_trait_ident #ty_generics #where_clause {
+            impl #impl_generics ArchivePointee for dyn #deserialize_trait_ident #ty_generics #archive_where {
                 type ArchivedMetadata = ArchivedDynMetadata<Self>;
 
+                #[inline]
                 fn pointer_metadata(
                     archived: &Self::ArchivedMetadata,
                 ) -> <Self as ptr_meta::Pointee>::Metadata {
-                    archived.lookup_metadata()
+                    archived.try_lookup_metadata().unwrap_or_else(|| {
+                        ptr_meta::metadata(::core::ptr::null::<#crate_path::r#dyn::InvalidDyn>() as *const Self)
+                    })
                 }
             }
 
 
-            impl #ty_generics DeserializeUnsized<dyn #trait_ident #ty_generics, Deserializer> for dyn #deserialize_trait_ident #ty_generics #where_clause {
+            impl #impl_generics DeserializeUnsized<dyn #trait_ident #ty_generics, Deserializer> for dyn #deserialize_trait_ident #ty_generics #archive_where {
                 unsafe fn deserialize_unsized(
                     &self,
                     deserializer: &mut Deserializer,
                     out: *mut dyn #trait_ident #ty_generics
                 ) -> Result<(), Error> {
-                    self.deserialize_dyn(deserializer, out)
+                    unsafe { self.deserialize_dyn(deserializer, out) }
                 }
 
                 fn deserialize_metadata(&self) -> <dyn #trait_ident #ty_generics as ptr_meta::Pointee>::Metadata {
@@ -119,7 +125,7 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
             }
 
             // CheckBytes
-            unsafe impl #ty_generics CheckBytes<Validator<'_>> for dyn #deserialize_trait_ident #ty_generics #where_clause {
+            unsafe impl #impl_generics CheckBytes<Validator<'_>> for dyn #deserialize_trait_ident #ty_generics #archive_where {
                 #[inline]
                 unsafe fn check_bytes(
                     value: *const Self,
@@ -127,7 +133,7 @@ pub fn impl_trait(mut input: ItemTrait, args: DynArgs) -> TokenStream {
                 ) -> Result<(), Error> {
                     let vtable = VTablePtr::new(ptr_meta::metadata(value));
                     if let Some(check_bytes_dyn) = CHECK_BYTES_REGISTRY.get(&vtable) {
-                        check_bytes_dyn(value.cast(), context)?;
+                        unsafe { check_bytes_dyn(value.cast(), context)? };
                         Ok(())
                     } else {
                         Err(Error::DynCheckBytesNotRegister)

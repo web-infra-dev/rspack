@@ -7,10 +7,11 @@ use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
 use slotmap::SlotMap;
 
 use super::{
-  EventSink, OsEvent, WatchEventSource,
+  EventSink, OsEvent, WatchEventSource, WatchPlanError,
   common::{
     NativeWatchEntry, RouterState, canonical_dir_key, create_recommended_watcher,
-    is_notify_dir_gone, is_notify_path_gone, is_symlink_dir, os_watch_path,
+    format_watcher_init_error, is_notify_dir_gone, is_notify_path_gone, is_symlink_dir,
+    os_watch_path,
   },
   watch_plan::{
     collect_transitioned_dirs, covering_recursive_watch, group_watches_by_path,
@@ -202,9 +203,9 @@ fn build_diff_ops(
     .filter(|path| !desired.contains_key(*path))
     .cloned()
     .collect();
-  rec_watches.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-  unwatches.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-  non_rec_watches.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+  for paths in [&mut rec_watches, &mut unwatches, &mut non_rec_watches] {
+    paths.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+  }
 
   let mut ops = Vec::with_capacity(rec_watches.len() + unwatches.len() + non_rec_watches.len());
   for path in rec_watches {
@@ -487,6 +488,7 @@ const MACOS_POST_RESTART_RESCAN_DELAY_MS: u64 = 200;
 /// watcher is rebuilt.
 pub(crate) struct MacosEventSource {
   watcher: Option<RecommendedWatcher>,
+  init_error: Option<String>,
   sink: EventSink,
   router: Arc<Mutex<RouterState>>,
   watches: SlotMap<OsWatchId, NativeWatchEntry>,
@@ -500,9 +502,14 @@ pub(crate) struct MacosEventSource {
 impl MacosEventSource {
   pub(crate) fn new(sink: EventSink) -> Self {
     let router = Arc::new(Mutex::new(RouterState::default()));
-    let watcher = create_recommended_watcher(Arc::clone(&router), Arc::clone(&sink));
+    let (watcher, init_error) =
+      match create_recommended_watcher(Arc::clone(&router), Arc::clone(&sink)) {
+        Ok(watcher) => (Some(watcher), None),
+        Err(err) => (None, Some(format_watcher_init_error(&err))),
+      };
     Self {
-      watcher: Some(watcher),
+      watcher,
+      init_error,
       sink,
       router,
       watches: SlotMap::with_key(),
@@ -636,7 +643,19 @@ impl WatchEventSource for MacosEventSource {
       })
   }
 
-  fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>> {
+  fn fatal_error(&self) -> Option<rspack_error::Error> {
+    self
+      .init_error
+      .as_deref()
+      .map(|msg| rspack_error::error!("{msg}"))
+  }
+
+  fn flush_plan(&mut self) -> Result<(), Vec<WatchPlanError>> {
+    if let Some(msg) = &self.init_error {
+      self.plan_dirty = false;
+      self.needs_rebuild = false;
+      return Err(vec![WatchPlanError::Global(rspack_error::error!("{msg}"))]);
+    }
     if !self.plan_dirty {
       return Ok(());
     }
@@ -653,7 +672,7 @@ impl WatchEventSource for MacosEventSource {
       Vec::new()
     };
 
-    let mut errors: Vec<(DirId, rspack_error::Error)> = Vec::new();
+    let mut errors: Vec<WatchPlanError> = Vec::new();
     let sink = &self.sink;
 
     struct NotifyMacosOps<'a> {
@@ -693,8 +712,15 @@ impl WatchEventSource for MacosEventSource {
       }
       fn reset_watcher(&mut self) {
         self.was_reset = true;
-        *self.watcher =
-          create_recommended_watcher(Arc::clone(&self.router), Arc::clone(&self.sink));
+        match create_recommended_watcher(Arc::clone(&self.router), Arc::clone(&self.sink)) {
+          Ok(watcher) => *self.watcher = watcher,
+          Err(err) => {
+            tracing::error!(
+              target: "rspack_watcher::event_source",
+              "failed to recreate macOS disk watcher: {err:?}"
+            );
+          }
+        }
       }
     }
 
@@ -717,7 +743,10 @@ impl WatchEventSource for MacosEventSource {
           gone,
         });
         if !gone {
-          errors.push((entry.dir_id, rspack_error::error!(err.to_string())));
+          errors.push(WatchPlanError::Dir(
+            entry.dir_id,
+            rspack_error::error!(err.to_string()),
+          ));
         }
       },
     );
@@ -759,6 +788,7 @@ impl WatchEventSource for MacosEventSource {
   }
 
   fn close(&mut self) {
+    self.init_error = None;
     if let Some(handle) = self.delayed_rescan.take() {
       handle.abort();
     }

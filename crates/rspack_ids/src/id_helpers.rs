@@ -42,6 +42,17 @@ pub(crate) fn collect_used_module_ids_and_modules<T>(
 where
   T: Eq + Hash + for<'a> From<&'a str>,
 {
+  collect_used_module_ids_and_candidates(compilation, module_ids_artifact, |id, _| id)
+}
+
+pub(crate) fn collect_used_module_ids_and_candidates<'a, T, C>(
+  compilation: &'a Compilation,
+  module_ids_artifact: &ModuleIdsArtifact,
+  mut candidate: impl FnMut(ModuleIdentifier, &'a ModuleRef) -> C,
+) -> (FxHashSet<T>, Vec<C>)
+where
+  T: Eq + Hash + for<'b> From<&'b str>,
+{
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let mut modules = vec![];
   let mut used_ids = FxHashSet::default();
@@ -64,7 +75,7 @@ where
       } else if chunk_graph.get_number_of_module_chunks(id) != 0
         || should_assign_module_id_without_chunk(module.as_ref())
       {
-        modules.push(id);
+        modules.push(candidate(id, module));
       }
     });
   (used_ids, modules)
@@ -723,7 +734,25 @@ fn compare_chunks_by_groups(
   a_in_children.cmp(&b_in_children)
 }
 
+pub(crate) fn natural_chunk_comparator(
+  compilation: &Compilation,
+) -> impl FnMut(&&Chunk, &&Chunk) -> Ordering {
+  let mut cache = NaturalChunkCompareCache::default();
+  move |a, b| {
+    compare_chunks_natural(
+      &compilation.runtime_names,
+      &compilation.build_chunk_graph_artifact.chunk_graph,
+      &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+      &compilation.module_ids_artifact,
+      a,
+      b,
+      &mut cache,
+    )
+  }
+}
+
 pub fn compare_chunks_natural<'a>(
+  runtime_names: &rspack_core::RuntimeNames,
   chunk_graph: &ChunkGraph,
   chunk_group_by_ukey: &ChunkGroupByUkey,
   module_ids: &'a ModuleIdsArtifact,
@@ -736,7 +765,7 @@ pub fn compare_chunks_natural<'a>(
     return name_ordering;
   }
 
-  let runtime_ordering = compare_runtime(a.runtime(), b.runtime());
+  let runtime_ordering = compare_runtime(a.runtime(), b.runtime(), runtime_names);
   if runtime_ordering != Ordering::Equal {
     return runtime_ordering;
   }

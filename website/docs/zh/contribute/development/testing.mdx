@@ -1,37 +1,26 @@
 ---
-description: '由于 Rspack 使用 Rust + TypeScript 代码混合编写，因此会针对两者使用不同的测试方案。'
+description: '了解在 Rspack 中何时使用 JavaScript 集成测试或 Rust 测试、在哪里添加用例以及如何运行测试。'
 ---
 
 # 测试指南 \{#testing}
 
-由于 Rspack 使用 Rust + TypeScript 代码混合编写，因此会针对两者使用不同的测试方案。
+对于用户可见的构建行为，例如产物中的路径，优先使用 JavaScript 集成测试。对于难以通过 JavaScript 验证的行为，例如不同平台上的路径处理方式或某个操作是否分配内存，可以使用 Rust 测试。
 
-## Rust 测试
+## Rust 测试 \{#rust-testing}
 
-:::tip
-Rust 测试仅适用于原子功能的单元测试，无法测试完整构建流程。如需测试完整构建流程，请编写 Node 测试用例
-:::
+### 运行 Rust 测试 \{#running-rust-tests}
 
-### 运行 Rust 测试
+在仓库根目录运行 `pnpm run test:rs` 即可运行 Rust 测试套件。如果只想运行路径扩展方法的测试，可以使用以下命令。
 
-通过 `./x test rust` 或者 `cargo test` 可运行 Rust 代码中的测试用例。
-
-### 编写 Rust 测试
-
-用例编写在 Rust 代码内部，用于对当前文件内的函数提供单元测试。如：
-
-```rust
-fn add(a: u8, b: u8) -> u8 {
-  a + b
-}
-
-#[test]
-fn test_add() {
-  assert_eq!(add(1, 2), 3);
-}
+```bash
+cargo test -p rspack_paths --test ext --no-default-features
 ```
 
-> 更多信息请参考：[Rust: How to Write Tests](https://doc.rust-lang.org/book/ch11-01-writing-tests.html)
+### 编写 Rust 测试 \{#writing-rust-tests}
+
+优先复用已有的独立测试 crate（例如 `crates/rspack_cacheable_test`），或在 `crates/<crate>/tests/` 下已有的集成测试套件中补充用例。例如，`crates/rspack_paths/tests/ext.rs` 会检查计算相对路径时是否借用了输入字符串。
+
+避免为简单的辅助函数和内部实现细节编写单元测试。不要在生产源码中新增内联的 `#[test]` 函数或 `#[cfg(test)]` 模块。
 
 ## Node 测试
 

@@ -165,7 +165,9 @@ In this case:
 
 ### Nested barrel files
 
-When an imported name is not found in the barrel's named exports, Rspack builds the star re-exported modules but only requests the names that were not found from them. If a star re-exported module is itself a side-effect-free barrel file, lazy barrel applies to it as well: a module it re-exports from is still skipped when none of the requested names come from that module.
+In a side-effect-free barrel file, when imported names other than `default` are not found in its named exports, Rspack has to build its `export *` targets, but it only requests those unmatched names rather than all of their exports.
+
+If one of those targets is itself a side-effect-free barrel file, lazy barrel applies to it as well, so any of its re-exported modules not needed for the requested names are still skipped.
 
 ```js title="components/index.js (barrel file)"
 export * from './Button';

@@ -1,12 +1,15 @@
+use std::sync::LazyLock;
+
 use rspack_cacheable::{cacheable, with::AsInner};
 use rspack_core::{
-  ConnectionState, Dependency, DependencyCondition, DependencyConditionFn, DependencyId,
-  EvaluatedInlinableValue, ExportProvided, ExportsInfoArtifact, ExportsType, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleGraphConnection, RuntimeSpec, SideEffectsStateArtifact, UsedName,
+  BuildMetaExportsType, ConnectionState, Dependency, DependencyCondition, DependencyConditionFn,
+  DependencyId, EvaluatedInlinableValue, ExportProvided, ExportsInfoArtifact, ExportsInfoData,
+  ExportsType, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleRef,
+  NormalModule, RuntimeSpec, SideEffectsStateArtifact, UsedName,
 };
 
 use super::{CommonJsRequireDependency, ESMImportSpecifierDependency, ImportDependency};
-use crate::utils::eval::DependencyData;
+use crate::{Atom, utils::eval::DependencyData};
 
 #[cacheable]
 #[derive(Debug, Clone)]
@@ -311,6 +314,37 @@ fn resolve_esm_imported_boolean_guard(
   }
 }
 
+/// Keep branch pruning and code generation in sync for `"key" in defaultImport`.
+pub(crate) fn default_import_in_operator(
+  module: &ModuleRef,
+  exports_info: &ExportsInfoData,
+  exports_info_artifact: &ExportsInfoArtifact,
+  path: &[Atom],
+) -> Option<ExportProvided> {
+  static PROTO_KEY: LazyLock<Atom> = LazyLock::new(|| Atom::from("__proto__"));
+
+  if path.is_empty() {
+    return Some(ExportProvided::Provided);
+  }
+  let provided = exports_info.is_export_provided(exports_info_artifact, path)?;
+  // A missing export can still be inherited or added to the CommonJS object.
+  // Whole-module require forwards use Dynamic metadata and may be namespaces.
+  if path.len() == 1
+    && matches!(provided, ExportProvided::NotProvided)
+    && module.build_meta().exports_type() == BuildMetaExportsType::Default
+    && module.module_type().is_js_like()
+    && module.is::<NormalModule>()
+    // An explicit prototype write may have been removed by tree shaking.
+    && matches!(
+      exports_info.get_read_only_export_info(&PROTO_KEY).provided(),
+      Some(ExportProvided::NotProvided)
+    )
+  {
+    return None;
+  }
+  Some(provided)
+}
+
 fn resolve_esm_imported_in_operator_guard(
   dependency: &ESMImportSpecifierDependency,
   dependency_id: &DependencyId,
@@ -335,11 +369,7 @@ fn resolve_esm_imported_in_operator_guard(
   let provided = match exports_type {
     ExportsType::DefaultWithNamed => {
       if first == "default" {
-        if ids.len() == 1 {
-          Some(ExportProvided::Provided)
-        } else {
-          exports_info.is_export_provided(exports_info_artifact, &ids[1..])
-        }
+        default_import_in_operator(module, exports_info, exports_info_artifact, &ids[1..])
       } else {
         exports_info.is_export_provided(exports_info_artifact, ids)
       }
