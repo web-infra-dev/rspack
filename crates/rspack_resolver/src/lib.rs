@@ -711,7 +711,9 @@ impl ResolverInner {
   #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = cached_path.path().as_str())))]
   async fn load_as_file(&self, cached_path: &CachedPath, ctx: &mut Ctx) -> ResolveResult {
     // enhanced-resolve feature: extension_alias
-    if let Some(path) = self.load_extension_alias(cached_path, ctx).await? {
+    if !self.options.extension_alias.is_empty()
+      && let Some(path) = self.load_extension_alias(cached_path, ctx).await?
+    {
       return Ok(Some(path));
     }
     if self.options.enforce_extension.is_disabled() {
@@ -1600,9 +1602,6 @@ impl ResolverInner {
   ///
   /// * [ResolveError::ExtensionAlias]: When all of the aliased extensions are not found
   async fn load_extension_alias(&self, cached_path: &CachedPath, ctx: &mut Ctx) -> ResolveResult {
-    if self.options.extension_alias.is_empty() {
-      return Ok(None);
-    }
     let Some(path_extension) = cached_path.path().extension() else {
       return Ok(None);
     };
