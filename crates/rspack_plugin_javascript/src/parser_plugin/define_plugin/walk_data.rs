@@ -116,6 +116,36 @@ impl DefineRecord {
       });
       (message, help)
     })?;
+    if evaluated.is_template_string()
+      && !evaluated.could_have_side_effects()
+      && let Some(value) = evaluated.as_string()
+    {
+      evaluated.set_string(value);
+    } else if evaluated.is_array()
+      && !evaluated.could_have_side_effects()
+      && let Some(items) = evaluated
+        .items()
+        .iter()
+        .map(|item| {
+          if item.is_null() || item.is_undefined() {
+            Some(String::new())
+          } else {
+            item.as_string()
+          }
+        })
+        .collect::<Option<Vec<String>>>()
+    {
+      evaluated.set_array(items);
+    } else if evaluated.is_wrapped()
+      || evaluated.is_template_string()
+      || evaluated.is_conditional()
+      || evaluated.is_array()
+    {
+      // Composite evaluated expressions keep child ranges and AST handles from
+      // the synthetic DefinePlugin snippet rather than the host module source.
+      return None;
+    }
+    evaluated.strip_member_path();
     evaluated.set_range(start, end);
     Some(evaluated)
   }
