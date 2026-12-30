@@ -3,10 +3,12 @@ use std::{borrow::Cow, cmp::Ordering, sync::Arc};
 use rayon::prelude::*;
 use rspack_collections::{IdentifierDashMap, IdentifierMap, IdentifierSet};
 use rspack_core::{
-  BoxRuntimeModule, BuildModuleGraphArtifact, ChunkGraph, ConcatenatedModule, ExportsInfoArtifact,
-  ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, ModuleIdsArtifact, ModuleRef, ModuleType,
+  BoxRuntimeModule, BuildModuleGraphArtifact, ChunkGraph, ConcatenatedModule, ConcatenationBailout,
+  DependenciesBlock, ExportsInfoArtifact, ImportPhase, ModuleGraphCacheArtifact, ModuleId,
+  ModuleIdentifier, ModuleIdsArtifact, ModuleRef, ModuleType, OptimizationBailoutItem,
   ProvidedExports, SideEffectsStateArtifact, SourceType, UsedExports,
-  build_module_graph::ExecutedRuntimeModule, rspack_sources::BoxSource,
+  build_module_graph::ExecutedRuntimeModule, concatenated_module::is_esm_dep_like,
+  rspack_sources::BoxSource,
 };
 use rspack_intern::Atom;
 use rspack_util::sort::SortExt;
@@ -294,13 +296,15 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     }
 
     if options.optimization_bailout {
-      stats.optimization_bailout = Some(
-        mgm
-          .optimization_bailout
-          .iter()
-          .map(|b| b.message(module_graph, compilation))
-          .collect(),
-      );
+      let mut messages = mgm
+        .optimization_bailout
+        .iter()
+        .map(|b| b.message(module_graph, compilation))
+        .collect();
+      if optimization.concatenate_modules && stats.orphan == Some(false) {
+        self.append_direct_bailouts(module, &mgm.optimization_bailout, &mut messages);
+      }
+      stats.optimization_bailout = Some(messages);
     }
 
     if options.nested_modules
@@ -321,6 +325,89 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     }
 
     stats
+  }
+
+  // Only ungrouped roots report failed imports. Entry and deferred modules
+  // cannot be inner modules, but can still be roots.
+  fn append_direct_bailouts(
+    &self,
+    module: &ModuleRef,
+    bailouts: &[OptimizationBailoutItem],
+    messages: &mut Vec<Cow<'a, str>>,
+  ) {
+    // The target's own reason survives graph rewrites. Diagnostics about
+    // other importers or chunk placement would need the original graph.
+    fn direct_reason(item: &OptimizationBailoutItem) -> Option<&ConcatenationBailout> {
+      use rspack_core::ModuleConcatenationBailout::{Eval, ModuleId, ModuleLoaded};
+
+      let OptimizationBailoutItem::Concatenation { reason, .. } = item else {
+        return None;
+      };
+      match reason {
+        ConcatenationBailout::NotEsModule
+        | ConcatenationBailout::Build(Eval | ModuleId | ModuleLoaded) => Some(reason),
+        _ => None,
+      }
+    }
+
+    if module.downcast_ref::<ConcatenatedModule>().is_some()
+      || bailouts.iter().any(|item| {
+        matches!(item,
+          OptimizationBailoutItem::Concatenation { reason, .. }
+          if !matches!(reason, ConcatenationBailout::Entry | ConcatenationBailout::Deferred)
+        )
+      })
+    {
+      return;
+    }
+
+    let graph = self.build.get_module_graph();
+    let chunks = self.stats.chunks();
+    let root = module.identifier();
+    let mut targets = Vec::new();
+    for dep in module.get_dependencies() {
+      if !is_esm_dep_like(dep.as_ref()) || dep.get_phase() != ImportPhase::Evaluation {
+        continue;
+      }
+      let Some(edge) = graph.connection_by_dependency_id(dep.id()) else {
+        continue;
+      };
+      let target = *edge.module_identifier();
+      if target == root || targets.last().is_some_and(|(id, _)| *id == target) {
+        continue;
+      }
+      let Some(reason) = graph
+        .get_optimization_bailout(&target)
+        .iter()
+        .find_map(direct_reason)
+      else {
+        continue;
+      };
+      if chunks
+        .chunk_graph
+        .get_module_runtimes_iter(root, &chunks.chunk_by_ukey)
+        .any(|runtime| {
+          edge.is_target_active(
+            graph,
+            Some(runtime),
+            self.cache,
+            self.side_effects,
+            self.exports,
+          )
+        })
+      {
+        targets.push((target, reason));
+      }
+    }
+    // Multiple specifier uses can refer to the same import.
+    targets.sort_introsort_by_key(|(id, _)| *id);
+    targets.dedup_by_key(|(id, _)| *id);
+    messages.extend(targets.into_iter().map(|(id, reason)| {
+      Cow::Owned(format!(
+        "ModuleConcatenation bailout: Cannot concat with {id}: {}",
+        reason.detail(id, self.stats.compilation)
+      ))
+    }));
   }
 
   fn runtime_module(
