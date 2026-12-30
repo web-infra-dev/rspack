@@ -132,7 +132,7 @@ Rspack 2.4 带来了全新的并行 loader 实现（[#17371](https://github.com/
 
 在 Rspack 2.4 版本中通过进一步优化 tree shaking ，默认更小的产物 ID ，以及降低产物中样板代码生成冗余，改善了产物体积。
 
-在 react-dashboard 项目中，生产构建的产物体积从 8,767.9 kB 降至 8,430.7 kB，**减少了 3.8%**。对每个文件分别进行 gzip 压缩后，总体积从 1,143.6 kB 降至 1,125.9 kB，**减少了 1.5%**。
+在 [react-dashboard](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467) 项目中，生产构建的产物体积**减少了 3.8%**。gzip 压缩后，总体积**减少了 1.5%**。
 
 ![react-dashboard 生产构建产物体积减少 3.8%，gzip 压缩后减少 1.5%](/rspack-v2-4-bundle-size.svg)
 
