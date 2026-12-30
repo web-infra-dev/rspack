@@ -504,6 +504,10 @@ impl Visit for IdentCollector {
   noop_visit_type!();
 
   fn visit_ident(&mut self, ident: &Ident) {
-    self.names.insert(ident.span.lo, ident.sym.clone());
+    self
+      .names
+      .entry(ident.span.lo)
+      .and_modify(|name| name.clone_from(&ident.sym))
+      .or_insert_with(|| ident.sym.clone());
   }
 }
