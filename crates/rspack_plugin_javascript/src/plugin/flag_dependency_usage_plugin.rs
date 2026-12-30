@@ -10,9 +10,10 @@ use rspack_core::{
   CompilationOptimizeDependencies, ConnectionState, ContextTypePrefix, DependenciesBlock,
   Dependency, DependencyId, DependencyType, ExportsInfo, ExportsInfoArtifact, ExportsInfoData,
   GroupOptions, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
-  ReferencedExportFlags, ReferencedExportPath, RuntimeSpec, SideEffectsOptimizeArtifact,
-  SideEffectsStateArtifact, UsageState, build_module_graph::BuildModuleGraphArtifact,
-  get_entry_runtime, incremental::IncrementalPasses, module_declared_side_effect_free,
+  ReferencedExportFlags, ReferencedExportPath, RuntimeNames, RuntimeSpec,
+  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, UsageState,
+  build_module_graph::BuildModuleGraphArtifact, get_entry_runtime, incremental::IncrementalPasses,
+  module_declared_side_effect_free,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -97,7 +98,8 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       let mut global_runtime = RuntimeSpec::default();
       for block in module_graph.blocks().values() {
         if let Some(GroupOptions::Entrypoint(options)) = block.get_group_options()
-          && let Some(runtime) = RuntimeSpec::from_entry_options(options)
+          && let Some(runtime) =
+            RuntimeSpec::from_entry_options(&self.compilation.runtime_names, options)
         {
           global_runtime.extend(&runtime);
         }
@@ -110,6 +112,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         None
       } else {
         Some(Arc::new(get_entry_runtime(
+          &self.compilation.runtime_names,
           entry_name,
           &entry.options,
           entries,
@@ -282,6 +285,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       self.exports_info_artifact,
       self.global,
       dependencies,
+      &compilation.runtime_names,
     );
     let mut map = IdentifierMap::with_capacity_and_hasher(dependencies.len(), Default::default());
 
@@ -306,7 +310,9 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
             module_graph,
             &compilation.module_graph_cache_artifact,
             self.exports_info_artifact,
-            runtime.as_deref(),
+            runtime
+              .as_deref()
+              .map(|r| r.with_names(&compilation.runtime_names)),
           );
           if has_hook {
             let _ = hook.call(
@@ -675,6 +681,7 @@ fn collect_active_dependencies(
   exports_info_artifact: &ExportsInfoArtifact,
   global: bool,
   dependencies: &mut Vec<(DependencyId, ModuleIdentifier)>,
+  runtime_names: &RuntimeNames,
 ) -> Vec<ProcessBlockTask> {
   let mut q = vec![];
   let mut queue = VecDeque::new();
@@ -728,7 +735,7 @@ fn collect_active_dependencies(
     }
     for block in blocks {
       if !global && let Some(GroupOptions::Entrypoint(options)) = block.get_group_options() {
-        let runtime = RuntimeSpec::from_entry_options(options).map(Arc::new);
+        let runtime = RuntimeSpec::from_entry_options(runtime_names, options).map(Arc::new);
         q.push((
           ModuleOrAsyncDependenciesBlock::AsyncDependenciesBlock(block.identifier()),
           runtime,
@@ -752,7 +759,7 @@ fn get_dependency_referenced_exports(
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-  runtime: Option<&RuntimeSpec>,
+  runtime: Option<rspack_core::RuntimeSpecRef<'_>>,
 ) -> Option<Vec<ReferencedExport>> {
   if let Some(md) = dep.as_module_dependency() {
     Some(md.get_referenced_exports(

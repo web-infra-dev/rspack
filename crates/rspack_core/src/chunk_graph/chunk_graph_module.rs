@@ -17,7 +17,7 @@ use ustr::Ustr;
 use crate::{
   AsyncDependenciesBlockId, ChunkByUkey, ChunkGraph, ChunkGroup, ChunkGroupByUkey, ChunkGroupUkey,
   ChunkUkey, Compilation, ExternalModule, Module, ModuleGraph, ModuleIdentifier, ModuleIdsArtifact,
-  RuntimeGlobals, RuntimeSpec, RuntimeSpecMap, RuntimeSpecSet, for_each_runtime, get_runtime_key,
+  RuntimeGlobals, RuntimeSpec, RuntimeSpecMap, RuntimeSpecSet,
 };
 
 pub type ModuleIdMap<V> =
@@ -354,6 +354,7 @@ impl ChunkGraph {
       .hash(&mut hasher);
 
     let root = module.identifier();
+    let mut singletons = None;
     let mut hash_modules = SmallVec::<[ModuleIdentifier; 8]>::new();
     let mut visited_modules: Option<IdentifierSet> = None;
 
@@ -399,24 +400,26 @@ impl ChunkGraph {
           visited_modules = Some(hash_modules.iter().copied().collect());
         }
         // The state above already covers the only runtime we would hash.
-        if runtime.is_none_or(|runtime| runtime.len() == 1) {
-          active_state.hash(&mut hasher);
-        } else {
-          for_each_runtime(
-            runtime,
-            |runtime| {
-              let runtime = runtime.map(|r| RuntimeSpec::from_iter([*r]));
-              let active_state = connection.active_state(
+        if let Some(runtime) = runtime.filter(|r| r.len() != 1) {
+          let singletons = singletons.get_or_insert_with(|| {
+            runtime
+              .sorted_ids(&compilation.runtime_names)
+              .map(RuntimeSpec::from_id)
+              .collect::<Vec<_>>()
+          });
+          for single in singletons.iter() {
+            connection
+              .active_state(
                 mg,
-                runtime.as_ref(),
+                Some(single),
                 mg_cache,
                 side_effects_state_artifact,
                 &compilation.exports_info_artifact,
-              );
-              active_state.hash(&mut hasher);
-            },
-            true,
-          );
+              )
+              .hash(&mut hasher);
+          }
+        } else {
+          active_state.hash(&mut hasher);
         }
       });
 
@@ -451,10 +454,7 @@ impl ChunkGraph {
     compilation
       .module_graph_cache_artifact
       .cached_module_graph_hash(
-        (
-          module.identifier(),
-          runtime.map(|r| get_runtime_key(r).clone()),
-        ),
+        (module.identifier(), runtime.map(|r| r.bits().clone())),
         || {
           let mut hasher = FxHasher::default();
           let module_identifier = module.identifier();

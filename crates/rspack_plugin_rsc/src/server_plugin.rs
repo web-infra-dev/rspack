@@ -391,7 +391,12 @@ impl RscServerPlugin {
         (
           Arc::<str>::from(name.as_str()),
           ServerEntryGraph {
-            runtime: get_entry_runtime(name, &entry.options, &compilation.entries),
+            runtime: get_entry_runtime(
+              &compilation.runtime_names,
+              name,
+              &entry.options,
+              &compilation.entries,
+            ),
             client_action_entries: Vec::new(),
             created_action_ids: FxHashSet::default(),
             client_entry: ClientEntry::default(),
