@@ -35,7 +35,7 @@ static CURRENT_DIR_REGEX: LazyLock<Regex> =
 pub struct ResolveArgs<'a> {
   pub importer: Option<&'a ModuleIdentifier>,
   pub issuer: Option<&'a str>,
-  pub context: Context,
+  pub context: &'a Context,
   pub specifier: &'a str,
   pub dependency_type: &'a DependencyType,
   pub dependency_category: &'a DependencyCategory,
@@ -131,7 +131,7 @@ pub async fn resolve_for_error_hints(
     let resolver = plugin_driver.resolver_factory.get(dep);
     if let Ok(ResolveResult::Resource(resource)) = resolver.resolve(base_dir, args.specifier).await
     {
-      let relative_path = resource.file.path().relative(&args.context);
+      let relative_path = resource.file.path().relative(args.context);
       let suggested_path = if let Some((_, [prefix])) = CURRENT_DIR_REGEX
         .captures_iter(args.specifier)
         .next()
@@ -241,7 +241,7 @@ which tries to resolve these kind of requests in the current directory too.",
             let path = parent_path.join(file);
             path.file_stem().and_then(|file_stem| {
               if requested_names.contains(&file_stem.to_string()) {
-                let mut suggestion = path.relative(&args.context);
+                let mut suggestion = path.relative(args.context);
 
                 if !suggestion.as_str().starts_with('.') {
                   suggestion = Utf8PathBuf::from(format!("./{suggestion}"));
