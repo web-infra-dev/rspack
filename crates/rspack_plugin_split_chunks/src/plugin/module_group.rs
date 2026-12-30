@@ -552,7 +552,7 @@ impl Combinator {
       || module_chunks.len() == 1
       || module_chunks
         .iter()
-        .map(|chunk| get_runtime_key(chunk_by_ukey.expect_get(chunk).runtime()))
+        .map(|chunk| chunk_by_ukey.expect_get(chunk).runtime())
         .all_equal()
     {
       let mut chunks = FxHashSet::default();

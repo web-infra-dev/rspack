@@ -1915,9 +1915,8 @@ async fn compute_concatenated_module_codegen(
       .extend(*runtime_template.runtime_requirements());
     code_generation_result.set_hash_for_concatenated_module(
       job.hash,
-      &compilation.options.output.hash_function,
-      &compilation.options.output.hash_digest,
-      &compilation.options.output.hash_salt,
+      &compilation.options.output,
+      &compilation.runtime_names,
     );
     black_box(code_generation_result);
     generated += 1;
