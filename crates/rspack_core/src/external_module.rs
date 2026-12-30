@@ -269,28 +269,6 @@ fn get_source_for_import(
   )
 }
 
-fn module_external_fragment_key(
-  base: &str,
-  attributes: &Option<ImportAttributes>,
-  phase: ImportPhase,
-) -> String {
-  let phase_str = if phase == ImportPhase::Evaluation {
-    String::new()
-  } else {
-    format!("|phase={}", phase.as_str())
-  };
-  if let Some(attributes) = attributes {
-    format!(
-      "{}{}|{}",
-      base,
-      phase_str,
-      simd_json::to_string(attributes).expect("json stringify failed")
-    )
-  } else {
-    format!("{base}{phase_str}")
-  }
-}
-
 fn module_external_import_statement(
   module_and_specifiers: &ExternalRequestValue,
   ident: &str,
@@ -317,6 +295,30 @@ fn module_external_import_statement(
   }
   import_statement.push_str(";\n");
   import_statement
+}
+
+/// Declares the namespace of a `module` external. The key is the whole statement, so a chunk
+/// declares each binding once, also when `ConcatenatedModule` renders the same import.
+fn module_external_init_fragment(
+  module_and_specifiers: &ExternalRequestValue,
+  ident: &str,
+  dependency_meta: &DependencyMeta,
+  position: i32,
+) -> NormalInitFragment {
+  let import_statement = module_external_import_statement(
+    module_and_specifiers,
+    ident,
+    &dependency_meta.attributes,
+    dependency_meta.phase,
+  );
+  NormalInitFragment::new(
+    import_statement.clone(),
+    InitFragmentStage::StageESMImports,
+    position,
+    InitFragmentKey::ModuleExternal(import_statement),
+    None,
+  )
+  .with_top_level_decl_symbols(vec![format!("__rspack_external_{ident}").into()])
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -423,23 +425,7 @@ fn get_source_for_module_external(
   runtime_template: &mut ModuleCodeTemplate,
 ) -> (Option<String>, String, ChunkInitFragments) {
   let external_module_id = format!("__rspack_external_{ident}");
-  let fragment = NormalInitFragment::new(
-    module_external_import_statement(
-      module_and_specifiers,
-      ident,
-      &dependency_meta.attributes,
-      dependency_meta.phase,
-    ),
-    InitFragmentStage::StageESMImports,
-    0,
-    InitFragmentKey::ModuleExternal(module_external_fragment_key(
-      module_and_specifiers.primary(),
-      &dependency_meta.attributes,
-      dependency_meta.phase,
-    )),
-    None,
-  )
-  .with_top_level_decl_symbols(vec![external_module_id.clone().into()]);
+  let fragment = module_external_init_fragment(module_and_specifiers, ident, dependency_meta, 0);
   let chunk_init_fragments: ChunkInitFragments = vec![fragment.boxed()];
 
   let base_access = format!(
@@ -1014,25 +1000,14 @@ impl ExternalModule {
                     )
                   } else {
                     let external_module_id = format!("__rspack_external_{id}");
-                    let fragment = NormalInitFragment::new(
-                      module_external_import_statement(
-                        request,
-                        id.as_ref(),
-                        &self.dependency_meta.attributes,
-                        self.dependency_meta.phase,
-                      ),
-                      InitFragmentStage::StageESMImports,
+                    let fragment = module_external_init_fragment(
+                      request,
+                      id.as_ref(),
+                      &self.dependency_meta,
                       module_graph
                         .get_pre_order_index(&self.identifier())
                         .map_or(0, |num| num as i32),
-                      InitFragmentKey::ModuleExternal(module_external_fragment_key(
-                        request.primary(),
-                        &self.dependency_meta.attributes,
-                        self.dependency_meta.phase,
-                      )),
-                      None,
-                    )
-                    .with_top_level_decl_symbols(vec![external_module_id.clone().into()]);
+                    );
                     chunk_init_fragments.push(fragment.boxed());
                     let namespace_export_with_name = format!(
                       "{}{}{}",
