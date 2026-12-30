@@ -1,4 +1,6 @@
 import * as ns from "./lib.cjs";
+import "./lib.cjs?side";
+import replace from "./replace.cjs";
 export * as direct from "./lib.cjs?direct";
 export const read = () => ns;
 
@@ -12,4 +14,11 @@ it("should keep namespace identity when another entry changes its imports", asyn
     expect(other.direct).toBe(main.direct);
     expect(other.ns).not.toBe(other.direct);
   }
+  const a = await import(/* webpackIgnore: true */ "./a.mjs");
+  replace();
+  const b = await import(/* webpackIgnore: true */ "./b.mjs");
+  expect(a.ns.x).toBe(1);
+  expect(b.ns.x).toBe(2);
+  expect(b.direct.x).toBe(2);
+  expect(main.direct.x).toBe(1);
 });

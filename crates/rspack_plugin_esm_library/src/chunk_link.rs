@@ -325,9 +325,9 @@ pub struct ChunkLinkContext {
   pub required: IdentifierIndexMap<ExternalInterop>,
 
   pub factory_requests: Vec<(ModuleIdentifier, u8)>,
-  pub factory_namespaces: FxHashMap<(ModuleIdentifier, u8), (Atom, bool)>,
+  pub factory_namespaces: FxHashMap<(ModuleIdentifier, u8), Atom>,
   pub namespace_links: Vec<(ModuleIdentifier, u8, bool, Atom, Atom)>,
-  pub namespace_initializers: IndexAtomMap<(Atom, u8, Option<Atom>)>,
+  pub namespace_initializers: IndexAtomMap<(Atom, u8, Atom)>,
   pub namespace_object_sources: IdentifierMap<String>,
 
   pub init_fragments: Vec<BoxChunkInitFragment>,

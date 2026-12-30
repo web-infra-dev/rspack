@@ -1,1 +1,1 @@
-module.exports = { x: 1 };
+exports.x = 1;

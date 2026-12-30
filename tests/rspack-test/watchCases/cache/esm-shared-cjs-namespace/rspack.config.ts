@@ -6,16 +6,13 @@ export default defineConfig({
   entry: {
     main: './main.mjs',
     other: { import: './other.mjs', dependOn: 'main' },
+    a: { import: './reader.mjs?a', dependOn: 'main' },
+    b: { import: './reader.mjs?b', dependOn: 'main' },
   },
   output: {
     module: true,
     library: { type: 'modern-module' },
     filename: '[name].mjs',
   },
-  optimization: {
-    minimize: false,
-    runtimeChunk: 'single',
-    chunkIds: 'named',
-    moduleIds: 'named',
-  },
+  optimization: { runtimeChunk: 'single' },
 });
