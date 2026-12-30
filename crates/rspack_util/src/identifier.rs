@@ -1,4 +1,9 @@
-use std::{borrow::Cow, ops::Range, sync::LazyLock};
+use std::{
+  borrow::Cow,
+  ops::Range,
+  simd::{Simd, cmp::SimdPartialEq},
+  sync::LazyLock,
+};
 
 use cow_utils::CowUtils;
 use memchr::{memchr, memchr2, memchr2_iter, memchr3};
@@ -88,10 +93,16 @@ fn is_windows_absolute_path(path: &str) -> bool {
 }
 
 #[inline]
-fn byte_eq_mask(value: u64, pattern: u64) -> u64 {
-  let x = value ^ pattern;
-  !(((x & 0x7f7f_7f7f_7f7f_7f7f).wrapping_add(0x7f7f_7f7f_7f7f_7f7f)) | x | 0x7f7f_7f7f_7f7f_7f7f)
-    & 0x8080_8080_8080_8080
+fn special_component_start(path: &[u8], index: usize) -> bool {
+  match path[index] {
+    b'/' => true,
+    b'.' => match path.get(index + 1) {
+      None | Some(b'/' | b'?') => true,
+      Some(b'.') => matches!(path.get(index + 2), None | Some(b'/' | b'?')),
+      _ => false,
+    },
+    _ => false,
+  }
 }
 
 #[inline]
@@ -133,53 +144,45 @@ fn relative_to_context_fast_with_query<'a>(
     return None;
   }
   let len = path_bytes.len();
-  let mut segment_start = relative_start;
   let mut index = relative_start;
-  while index < len {
-    if let Some(chunk) = path_bytes[index..].first_chunk::<8>() {
-      let word = u64::from_le_bytes(*chunk);
-      let mut mask =
-        byte_eq_mask(word, 0x2f2f_2f2f_2f2f_2f2f) | byte_eq_mask(word, 0x3f3f_3f3f_3f3f_3f3f);
+  const LANES: usize = 16;
+  // Only an empty or dot component can invalidate this already matched path.
+  // Look at each byte together with its predecessor instead of visiting every
+  // directory separator. The first '?' bounds the validation to the path.
+  while len > LANES && index < len {
+    let start = index.min(len - LANES);
+    let bytes = Simd::<u8, LANES>::from_slice(&path_bytes[start..start + LANES]);
+    let prev = Simd::<u8, LANES>::from_slice(&path_bytes[start - 1..start + LANES - 1]);
+    let slash = Simd::splat(b'/');
+    let events = bytes.simd_eq(Simd::splat(b'?'))
+      | (prev.simd_eq(slash) & (bytes.simd_eq(slash) | bytes.simd_eq(Simd::splat(b'.'))));
+    if events.any() {
+      // The final vector can overlap already checked bytes or the prefix.
+      let mut mask = events.to_bitmask() & (u64::MAX << (index - start));
       while mask != 0 {
-        let offset = (mask.trailing_zeros() / 8) as usize;
-        let delimiter = index + offset;
-        let segment = &path_bytes[segment_start..delimiter];
-        if segment.is_empty()
-          || (segment.len() == 1 && segment[0] == b'.')
-          || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
-        {
+        let at = start + mask.trailing_zeros() as usize;
+        if path_bytes[at] == b'?' {
+          return (path_bytes[at - 1] != b'/')
+            .then(|| (&path[relative_start..at], Some(&path[at..])));
+        }
+        if special_component_start(path_bytes, at) {
           return None;
         }
-        if path_bytes[delimiter] == b'?' {
-          return Some((&path[relative_start..delimiter], Some(&path[delimiter..])));
-        }
-        segment_start = delimiter + 1;
         mask &= mask - 1;
       }
-      index += 8;
-    } else {
-      let byte = path_bytes[index];
-      if byte == b'/' || byte == b'?' {
-        let segment = &path_bytes[segment_start..index];
-        if segment.is_empty()
-          || (segment.len() == 1 && segment[0] == b'.')
-          || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
-        {
-          return None;
-        }
-        if byte == b'?' {
-          return Some((&path[relative_start..index], Some(&path[index..])));
-        }
-        segment_start = index + 1;
-      }
-      index += 1;
+    }
+    index = start + LANES;
+  }
+
+  for at in index..len {
+    if path_bytes[at] == b'?' {
+      return (path_bytes[at - 1] != b'/').then(|| (&path[relative_start..at], Some(&path[at..])));
+    }
+    if path_bytes[at - 1] == b'/' && special_component_start(path_bytes, at) {
+      return None;
     }
   }
-  let segment = &path_bytes[segment_start..];
-  if segment.is_empty()
-    || (segment.len() == 1 && segment[0] == b'.')
-    || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
-  {
+  if path_bytes.last() == Some(&b'/') {
     return None;
   }
   Some((&path[relative_start..], None))

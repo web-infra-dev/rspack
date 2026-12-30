@@ -1,3 +1,5 @@
+#![feature(portable_simd)]
+
 mod concat_string;
 mod merge;
 
