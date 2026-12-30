@@ -68,6 +68,7 @@ pub(super) struct ModuleTable<'env> {
   modules: Array<'env>,
   top_initialized: Vec<bool>,
   snapshot_index_by_identifier: IdentifierMap<u32>,
+  orphan_snapshot_index_by_identifier: IdentifierMap<u32>,
   snapshot_indices: Vec<u32>,
   module_row_offsets: Vec<u32>,
   dependent: Vec<u8>,
@@ -112,6 +113,7 @@ impl<'env> ModuleTable<'env> {
       modules: env.create_array(top_level_module_count)?,
       top_initialized: vec![false; top_modules.len()],
       snapshot_index_by_identifier: IdentifierMap::default(),
+      orphan_snapshot_index_by_identifier: IdentifierMap::default(),
       snapshot_indices: Vec::new(),
       module_row_offsets: vec![0, top_level_module_count],
       dependent: vec![0; top_modules.len()],
@@ -122,13 +124,21 @@ impl<'env> ModuleTable<'env> {
     };
     for (module_row, module) in top_modules.iter().enumerate() {
       if let Some(key) = snapshot_key(module) {
-        table
-          .snapshot_index_by_identifier
-          .insert(key, index(module_row)?);
+        table.snapshot_map(module).insert(key, index(module_row)?);
       }
     }
     table.write_list(1, top_modules, reasons, snapshots)?;
     Ok(table)
+  }
+
+  // A nested member and a standalone factory can have the same identifier
+  // but different orphan flags.
+  fn snapshot_map(&mut self, module: &StatsModule<'_>) -> &mut IdentifierMap<u32> {
+    if module.orphan == Some(true) {
+      &mut self.orphan_snapshot_index_by_identifier
+    } else {
+      &mut self.snapshot_index_by_identifier
+    }
   }
 
   fn top_level_module_count(&self) -> u32 {
@@ -207,7 +217,7 @@ impl<'env> ModuleTable<'env> {
     } else {
       let snapshot_index = snapshot_key(&module).map_or(next_snapshot_index, |key| {
         *self
-          .snapshot_index_by_identifier
+          .snapshot_map(&module)
           .entry(key)
           .or_insert(next_snapshot_index)
       });

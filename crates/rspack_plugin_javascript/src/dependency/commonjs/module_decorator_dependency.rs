@@ -3,7 +3,7 @@ use rspack_core::{
   AsContextDependency, ChunkGraph, Compilation, Dependency, DependencyCodeGeneration, DependencyId,
   DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact, InitFragmentKey,
   InitFragmentStage, ModuleDependency, ModuleGraphCacheArtifact, NormalInitFragment,
-  RuntimeGlobals, RuntimeSpec, TemplateContext, TemplateReplaceSource,
+  RuntimeGlobals, RuntimeSpec, RuntimeSpecRef, TemplateContext, TemplateReplaceSource,
   create_exports_object_referenced, create_no_exports_referenced,
 };
 use rspack_hash::{RspackHash, RspackHasher};
@@ -71,7 +71,7 @@ impl Dependency for ModuleDecoratorDependency {
     _module_graph: &rspack_core::ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&rspack_core::RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<rspack_core::ReferencedExport> {
     if self.allow_exports_access {
       create_exports_object_referenced()

@@ -4,12 +4,15 @@ use rspack_core::{
 };
 use rspack_hash::{RspackHash, RspackHasher};
 
-fn entry_options_matches_runtime(options: &EntryOptions, runtime: &RuntimeSpec) -> bool {
+fn entry_options_matches_runtime(
+  options: &EntryOptions,
+  runtime: rspack_core::RuntimeSpecRef<'_>,
+) -> bool {
   let entry_runtime = match &options.runtime {
     Some(EntryRuntime::String(s)) if !s.is_empty() => Some(s.as_str()),
     _ => options.name.as_deref(),
   };
-  entry_runtime.is_some_and(|name| runtime.contains(&name.into()))
+  entry_runtime.is_some_and(|name| runtime.spec.contains(runtime.names, name))
 }
 
 /// Checks whether `module` is targeted by a classic browser worker entrypoint
@@ -20,7 +23,7 @@ fn entry_options_matches_runtime(options: &EntryOptions, runtime: &RuntimeSpec) 
 pub(super) fn is_worker_entry_module(
   mg: &ModuleGraph,
   module: ModuleIdentifier,
-  runtime: Option<&RuntimeSpec>,
+  runtime: Option<rspack_core::RuntimeSpecRef<'_>>,
 ) -> bool {
   for conn in mg.get_incoming_connections(&module) {
     let Some(block_id) = mg.get_parent_block(&conn.dependency_id) else {
