@@ -157,7 +157,10 @@ pub(super) fn is_ascii_identifier(name: &str) -> bool {
   let Some((&first, rest)) = name.as_bytes().split_first() else {
     return false;
   };
-  is_ident_first_safe(first) && rest.iter().all(|&b| is_ident_safe(b) || b == b'_')
+  is_ident_first_safe(first)
+    && rest
+      .iter()
+      .all(|&b| is_ident_first_safe(b) || b.is_ascii_digit())
 }
 
 pub(crate) fn to_identifier_with_escaped(v: &str) -> Cow<'_, str> {
