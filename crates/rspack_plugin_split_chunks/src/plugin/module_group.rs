@@ -279,6 +279,8 @@ struct PendingNameRequest {
 // Keep each N-API payload bounded while amortizing the fixed cost of crossing into JavaScript.
 const JS_CHUNK_NAME_BATCH_SIZE: usize = 128;
 const PARALLEL_MODULE_GROUP_THRESHOLD: usize = 1024;
+// A small single-group stage can avoid Rayon scheduling and concurrent-map overhead.
+const SERIAL_NATIVE_GROUP_MODULE_LIMIT: usize = 256;
 
 pub(super) fn cache_group_uses_intersections(
   cache_group: &CacheGroup,
@@ -452,6 +454,76 @@ impl Combinator {
     } else {
       self.non_used_exports_candidates.as_ref()
     }
+  }
+
+  fn prepare_single_native_group(
+    &self,
+    indexed: &IndexedCacheGroup<'_>,
+    matches: &FixedBitSet,
+    all_modules: &[ModuleIdentifier],
+    module_chunks: &[SsoHashSet<ChunkUkey>],
+  ) -> ModuleGroupMap {
+    let cache_group_index = indexed.cache_group_index;
+    let cache_group = indexed.cache_group;
+    let name = match &cache_group.name {
+      ChunkNameGetter::String(name) => Some(name),
+      ChunkNameGetter::Disabled => None,
+      ChunkNameGetter::Fn(_) => unreachable!("native group must have a static name or no name"),
+    };
+    let min_chunks = (cache_group.min_chunks as usize).max(1);
+    let mut named_group = None;
+    let mut anonymous_groups = FxHashMap::default();
+
+    for module_index in matches.ones() {
+      if module_chunks[module_index].len() < min_chunks {
+        continue;
+      }
+      let module = all_modules[module_index];
+      // Preserve the original row order, including subsets contributing to a named group.
+      for combination in self
+        .get_combinations(module_index, cache_group.used_exports, false)
+        .iter()
+      {
+        if combination.len() < min_chunks {
+          continue;
+        }
+        if let Some(name) = name {
+          let group = named_group.get_or_insert_with(|| {
+            ModuleGroup::new(Some(name.clone()), cache_group_index, cache_group)
+          });
+          group.add_module(module, combination.iter().copied());
+        } else {
+          let group = anonymous_groups
+            .entry(combination.key)
+            .or_insert_with(|| ModuleGroup::new(None, cache_group_index, cache_group));
+          group.add_module_with_shared_chunks(module, combination.iter().copied());
+        }
+      }
+    }
+
+    if let (Some(name), Some(group)) = (name, named_group) {
+      return ModuleGroupMap::from_iter([(
+        ModuleGroupKey::Named {
+          cache_group_index,
+          chunk_name: name.clone(),
+        },
+        group,
+      )]);
+    }
+    ordered_module_groups(
+      anonymous_groups
+        .into_iter()
+        .map(|(chunks_key, group)| {
+          (
+            ModuleGroupKey::Anonymous {
+              cache_group_index,
+              chunks_key,
+            },
+            group,
+          )
+        })
+        .collect(),
+    )
   }
 
   fn prepare_direct_groups(
@@ -934,6 +1006,13 @@ fn is_native_cache_group(group: &crate::CacheGroup) -> bool {
     && !matches!(group.name, ChunkNameGetter::Fn(_))
 }
 
+fn ordered_module_groups(mut groups: Vec<(ModuleGroupKey, ModuleGroup)>) -> ModuleGroupMap {
+  groups.sort_by(|a, b| a.0.cmp(&b.0));
+  let mut ordered = ModuleGroupMap::with_capacity_and_hasher(groups.len(), Default::default());
+  ordered.extend(groups);
+  ordered
+}
+
 impl SplitChunksPlugin {
   // #[tracing::instrument(skip_all)]
   pub(crate) fn find_best_module_group(
@@ -1096,6 +1175,21 @@ impl SplitChunksPlugin {
     module_chunks: &[SsoHashSet<ChunkUkey>],
     chunk_index_map: &FxHashMap<ChunkUkey, u32>,
   ) -> Result<ModuleGroupMap> {
+    // A pretested stage cannot have function filters or name callbacks. Keep
+    // generated intersections and the general async/parallel path separate.
+    if let ([indexed], Some([matches])) = (cache_groups.as_slice(), native_matches.as_deref())
+      && matches!(indexed.cache_group.chunk_filter, ChunkFilter::All)
+      && (self.dedup_depth == 0 || !cache_group_uses_intersections(indexed.cache_group, false))
+      && matches.count_ones(..) <= SERIAL_NATIVE_GROUP_MODULE_LIMIT
+    {
+      return Ok(combinator.prepare_single_native_group(
+        indexed,
+        matches,
+        all_modules,
+        module_chunks,
+      ));
+    }
+
     let module_graph = compilation.get_module_graph();
     let module_group_map: FxDashMap<ModuleGroupKey, ModuleGroup> = FxDashMap::default();
     // Only function filters use this preparation-scoped memo. Native-only
@@ -1469,12 +1563,7 @@ impl SplitChunksPlugin {
         }
       }
     }
-    let module_group_count = result.len();
-    result.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut ordered_result =
-      ModuleGroupMap::with_capacity_and_hasher(module_group_count, Default::default());
-    ordered_result.extend(result);
-    Ok(ordered_result)
+    Ok(ordered_module_groups(result))
   }
 
   // #[tracing::instrument(skip_all)]
