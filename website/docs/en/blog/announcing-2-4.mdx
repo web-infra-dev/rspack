@@ -45,7 +45,7 @@ _December 30, 2026_
 
 ![Rspack 2.4 banner](https://assets.rspack.rs/rspack/rspack-banner-v2.4.png)
 
-Rspack 2.4 is now available! Here are the highlights of this release.
+Rspack 2.4 is now available! This release brings faster builds, smaller bundles, more reliable hot module replacement (HMR), and several new features. Here are the highlights.
 
 - [Performance improvements](#performance)
   - [Lazy barrel optimization](#lazy-barrel)
@@ -67,9 +67,9 @@ Rspack 2.4 is now available! Here are the highlights of this release.
 
 ## Performance improvements \{#performance}
 
-We compared production builds with [Rspack 2.3](https://github.com/rstackjs/build-tools-performance/tree/3515e73a9077baa13573f085d187ac533f43e4c4#react-dashboard) and [Rspack 2.4](https://github.com/rstackjs/build-tools-performance/tree/b1e197416d660a85f1e5a5f5531b8c643384f65a#react-dashboard) using [react-dashboard](https://github.com/rstackjs/build-tools-performance/tree/b1e197416d660a85f1e5a5f5531b8c643384f65a/cases/react-dashboard).
+In our [react-dashboard](https://github.com/rstackjs/build-tools-performance/tree/3515e73a9077baa13573f085d187ac533f43e4c4#react-dashboard) benchmark, Rspack 2.4 significantly sped up both cold builds and builds with persistent caching.
 
-Cold build time fell from 7.92 seconds to 5.14 seconds, a **35.1% reduction**. With persistent caching, build time dropped from 3.48 seconds to 2.14 seconds, a **38.4% reduction**.
+Cold build time fell from 7.92 seconds in Rspack 2.3 to 5.14 seconds in Rspack 2.4, a **35.1% reduction**. With persistent caching, build time dropped from 3.48 seconds to 2.14 seconds, a **38.4% reduction**.
 
 ![Build time for react-dashboard fell by 35.1% without caching and 38.4% with caching](/rspack-v2-4-cold-build.svg)
 

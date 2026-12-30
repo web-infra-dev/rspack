@@ -45,7 +45,7 @@ _2026 年 12 月 30 日_
 
 ![](https://assets.rspack.rs/rspack/rspack-banner-v2.4.png)
 
-Rspack 2.4 现已发布！以下是本次更新的主要变化。
+Rspack 2.4 现已发布！本次更新带来了显著的性能提升，优化了产物体积，以及让 HMR 开发体验更加稳定可靠，并引入了一些新特性，以下是本次更新的主要变化。
 
 - [性能提升](#performance)
   - [lazy barrel 优化](#lazy-barrel)
@@ -67,9 +67,9 @@ Rspack 2.4 现已发布！以下是本次更新的主要变化。
 
 ## 性能提升 \{#performance}
 
-对比 [Rspack 2.3](https://github.com/rstackjs/build-tools-performance/tree/3515e73a9077baa13573f085d187ac533f43e4c4#react-dashboard) 和 [Rspack 2.4](https://github.com/rstackjs/build-tools-performance/tree/b1e197416d660a85f1e5a5f5531b8c643384f65a#react-dashboard) 在 [react-dashboard](https://github.com/rstackjs/build-tools-performance/tree/b1e197416d660a85f1e5a5f5531b8c643384f65a/cases/react-dashboard) 上的生产构建表现。
+本次更新带来了显著的性能提升，在 [react-dashboard](https://github.com/rstackjs/build-tools-performance/tree/3515e73a9077baa13573f085d187ac533f43e4c4#react-dashboard) 项目中我们的冷构建和使用缓存的构建性能都有明显改善。
 
-冷构建耗时从 7.92 秒缩短至 5.14 秒，**减少了 35.1%**。使用持久化缓存时，构建耗时从 3.48 秒缩短至 2.14 秒，**减少了 38.4%**。
+相较于 2.3 版本，Rspack 的冷构建耗时从 7.92 秒缩短至 5.14 秒，**减少了 35.1%**。使用持久化缓存时，构建耗时从 3.48 秒缩短至 2.14 秒，**减少了 38.4%**。
 
 ![react-dashboard 构建耗时对比，冷构建耗时减少 35.1%，使用缓存时减少 38.4%](/rspack-v2-4-cold-build.svg)
 
