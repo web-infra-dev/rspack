@@ -482,6 +482,9 @@ opt-level = "s"
 [profile.release.package.notify]
 opt-level = "s"
 
+[profile.release.package.rspack_watcher]
+opt-level = "s"
+
 [profile.release.package.parcel_sourcemap]
 opt-level = "s"
 

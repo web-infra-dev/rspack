@@ -529,6 +529,7 @@ struct ConcatenationSearchContext<'a> {
   compilation: &'a Compilation,
   root_chunks: &'a Arc<SsoHashSet<ChunkUkey>>,
   runtime: &'a RuntimeSpec,
+  shared_runtime: Option<&'a RuntimeSpec>,
   possible_modules: &'a IdentifierSet,
   module_cache: &'a IdentifierMap<NoRuntimeModuleCache>,
 }
@@ -658,6 +659,7 @@ impl ModuleConcatenationPlugin {
     artifacts: &ModuleGraphArtifacts,
     mi: ModuleIdentifier,
     runtime: Option<&RuntimeSpec>,
+    shared_runtime: Option<&RuntimeSpec>,
     imports_cache: &mut RuntimeIdentifierCache<SharedSlice<ModuleIdentifier>>,
     module_cache: &IdentifierMap<NoRuntimeModuleCache>,
   ) -> SharedSlice<ModuleIdentifier> {
@@ -671,7 +673,7 @@ impl ModuleConcatenationPlugin {
     let mut imports = Vec::with_capacity(cached.connections.len().min(LINEAR_LOOKUP_LIMIT));
     let mut lookups = 0;
     let mut seen: Option<IdentifierSet> = None;
-    let reuse = ConnectionActivityReuse::new(&cached.runtime, runtime);
+    let reuse = ConnectionActivityReuse::new(cached.runtime(shared_runtime), runtime);
     for connection in &cached.connections {
       if !connection.can_concatenate {
         continue;
@@ -771,7 +773,7 @@ impl ModuleConcatenationPlugin {
     let module_graph_artifacts = context.module_graph_artifacts();
     let mut modules = Vec::with_capacity(cached.incomings.from_modules.len());
 
-    let reuse = ConnectionActivityReuse::new(&cached.runtime, Some(runtime));
+    let reuse = ConnectionActivityReuse::new(cached.runtime(context.shared_runtime), Some(runtime));
     let is_active = |connection: &CachedIncomingConnection| {
       connection.is_active(&reuse, module_graph, runtime, &module_graph_artifacts)
     };
@@ -784,7 +786,9 @@ impl ModuleConcatenationPlugin {
       None => Some(Arc::new(chunk_graph.get_module_chunks(origin).clone())),
     };
     let intersects_runtime = |origin, cache: Option<&NoRuntimeModuleCache>| match cache {
-      Some(importer) => !runtime.is_disjoint(&importer.runtime),
+      Some(importer) => {
+        context.shared_runtime.is_some() || !runtime.is_disjoint(importer.runtime(None))
+      }
       None => chunk_graph
         .try_get_module_chunks(&origin)
         .is_some_and(|chunks| {
@@ -945,14 +949,11 @@ impl ModuleConcatenationPlugin {
       return Some(problem);
     }
 
-    let NoRuntimeModuleCache {
-      incomings,
-      runtime: cached_module_runtime,
-      ..
-    } = cached;
+    let incomings = &cached.incomings;
 
     if !incomings.from_non_modules.is_empty() {
-      let reuse = ConnectionActivityReuse::new(cached_module_runtime, Some(runtime));
+      let reuse =
+        ConnectionActivityReuse::new(cached.runtime(context.shared_runtime), Some(runtime));
       let has_active_non_modules_connections =
         incomings.from_non_modules.iter().any(|connection| {
           connection.is_active(&reuse, module_graph, runtime, &module_graph_artifacts)
@@ -1003,7 +1004,8 @@ impl ModuleConcatenationPlugin {
       .collect::<Vec<_>>();
 
     if !non_esm_modules.is_empty() {
-      let reuse = ConnectionActivityReuse::new(cached_module_runtime, Some(runtime));
+      let reuse =
+        ConnectionActivityReuse::new(cached.runtime(context.shared_runtime), Some(runtime));
       let problem = {
         let modules = non_esm_modules
           .iter()
@@ -1063,6 +1065,7 @@ impl ModuleConcatenationPlugin {
       &module_graph_artifacts,
       *module_id,
       Some(runtime),
+      context.shared_runtime,
       state.imports_cache,
       module_cache,
     );
@@ -1264,6 +1267,28 @@ impl ModuleConcatenationPlugin {
 
     let module_graph = compilation.get_module_graph();
     let module_graph_cache = &compilation.module_graph_cache_artifact;
+    let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+    let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
+    // Each eligible module belongs to at least one chunk. Only count memberships
+    // when the module count alone can't justify scanning all chunks.
+    let chunk_count = chunk_by_ukey.len();
+    let scan_chunks = cache_modules.len() >= chunk_count || {
+      let mut remaining = chunk_count;
+      cache_modules.iter().any(|&module_id| {
+        remaining = remaining.saturating_sub(chunk_graph.get_number_of_module_chunks(module_id));
+        remaining == 0
+      })
+    };
+    // If all chunks have the same singleton runtime, each module's union
+    // would produce that same runtime.
+    let shared_runtime = if scan_chunks {
+      let mut chunk_runtimes = chunk_by_ukey.values().map(|chunk| chunk.runtime());
+      chunk_runtimes.next().filter(|first| {
+        first.len() == 1 && chunk_runtimes.all(|runtime| runtime.len() == 1 && runtime == *first)
+      })
+    } else {
+      None
+    };
     let modules_without_runtime_cache_entries = cache_modules
       .into_par_iter()
       .map(|module_id| {
@@ -1277,29 +1302,24 @@ impl ModuleConcatenationPlugin {
         let module = module_graph
           .module_by_identifier(&module_id)
           .expect("should have module");
-        let chunks = Arc::new(
-          compilation
-            .build_chunk_graph_artifact
-            .chunk_graph
-            .get_module_chunks(module_id)
-            .clone(),
-        );
-        let runtimes = chunks.iter().map(|chunk| {
-          compilation
-            .build_chunk_graph_artifact
-            .chunk_by_ukey
-            .expect_get(chunk)
-            .runtime()
+        let chunks = Arc::new(chunk_graph.get_module_chunks(module_id).clone());
+        let module_runtime = shared_runtime.is_none().then(|| {
+          let runtimes = chunks
+            .iter()
+            .map(|chunk| chunk_by_ukey.expect_get(chunk).runtime());
+          // A single runtime has no iteration order to reconstruct.
+          if chunks.len() == 1
+            && let Some(runtime) = runtimes.clone().next()
+            && runtime.len() == 1
+          {
+            runtime.clone()
+          } else {
+            RuntimeSpec::from_runtimes(runtimes)
+          }
         });
-        // A single runtime has no iteration order to reconstruct.
-        let runtime = if chunks.len() == 1
-          && let Some(runtime) = runtimes.clone().next()
-          && runtime.len() == 1
-        {
-          runtime.clone()
-        } else {
-          RuntimeSpec::from_runtimes(runtimes)
-        };
+        let runtime = shared_runtime
+          .or(module_runtime.as_ref())
+          .expect("should have a module runtime");
 
         let connections = module
           .get_dependencies()
@@ -1330,7 +1350,7 @@ impl ModuleConcatenationPlugin {
               can_concatenate,
               active: con.is_target_active(
                 module_graph,
-                Some(&runtime),
+                Some(runtime),
                 module_graph_cache,
                 &compilation
                   .build_module_graph_artifact
@@ -1361,7 +1381,7 @@ impl ModuleConcatenationPlugin {
           let origin_module = connection.original_module_identifier;
           let connection = CachedIncomingConnection::new(
             connection,
-            &runtime,
+            runtime,
             module_graph,
             module_graph_cache,
             &compilation
@@ -1382,7 +1402,7 @@ impl ModuleConcatenationPlugin {
         (
           module_id,
           NoRuntimeModuleCache {
-            runtime,
+            module_runtime,
             chunks,
             named_chunks: OnceLock::new(),
             connections,
@@ -1406,13 +1426,11 @@ impl ModuleConcatenationPlugin {
         continue;
       }
 
-      let NoRuntimeModuleCache {
-        runtime,
-        chunks: root_chunks,
-        ..
-      } = modules_without_runtime_cache
+      let root_cache = modules_without_runtime_cache
         .get(current_root)
         .expect("should have module");
+      let runtime = root_cache.runtime(shared_runtime);
+      let root_chunks = &root_cache.chunks;
       let module_graph = compilation.get_module_graph();
       let module_graph_cache = &compilation.module_graph_cache_artifact;
       let exports_info = compilation
@@ -1448,6 +1466,7 @@ impl ModuleConcatenationPlugin {
           &module_graph_artifacts,
           *current_root,
           current_configuration.runtime.as_ref(),
+          shared_runtime,
           &mut imports_cache,
           &modules_without_runtime_cache,
         )
@@ -1460,6 +1479,7 @@ impl ModuleConcatenationPlugin {
         compilation,
         root_chunks,
         runtime,
+        shared_runtime,
         possible_modules: &possible_inners,
         module_cache: &modules_without_runtime_cache,
       };
@@ -1816,7 +1836,9 @@ impl CachedIncomingConnection {
 
 #[derive(Debug)]
 pub struct NoRuntimeModuleCache {
-  runtime: RuntimeSpec,
+  // The shared singleton is borrowed only by the search, not by the cache that
+  // is dropped on a Rayon worker after the search.
+  module_runtime: Option<RuntimeSpec>,
   chunks: Arc<SsoHashSet<ChunkUkey>>,
   named_chunks: OnceLock<Arc<NamedChunks>>,
   connections: Vec<CachedOutgoingConnection>,
@@ -1824,6 +1846,12 @@ pub struct NoRuntimeModuleCache {
 }
 
 impl NoRuntimeModuleCache {
+  fn runtime<'a>(&'a self, shared_runtime: Option<&'a RuntimeSpec>) -> &'a RuntimeSpec {
+    shared_runtime
+      .or(self.module_runtime.as_ref())
+      .expect("should have a module runtime")
+  }
+
   fn named_chunks(&self, compilation: &Compilation) -> Arc<NamedChunks> {
     Arc::clone(self.named_chunks.get_or_init(|| {
       let chunks = &compilation.build_chunk_graph_artifact.chunk_by_ukey;

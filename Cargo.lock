@@ -5473,6 +5473,7 @@ name = "rspack_plugin_swc_js_minimizer"
 version = "0.104.0-rc.0"
 dependencies = [
  "cow-utils",
+ "memchr",
  "once_cell",
  "rayon",
  "regex",

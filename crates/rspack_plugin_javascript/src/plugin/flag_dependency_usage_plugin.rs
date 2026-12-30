@@ -648,13 +648,8 @@ fn collect_active_dependencies(
   dependencies.clear();
   let runtime_spec = runtime.as_deref();
   // The same block may be revisited after usage changes or for another runtime.
-  let mut import_state = import_specifier_conditions(
-    runtime_spec,
-    module_graph,
-    module_graph_cache,
-    side_effects_state_artifact,
-    exports_info_artifact,
-  );
+  let mut import_state =
+    import_specifier_conditions(runtime_spec, module_graph, exports_info_artifact);
   let mut current = match block_id {
     ModuleOrAsyncDependenciesBlock::Module(module) => {
       let block = module_graph

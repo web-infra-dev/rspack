@@ -3,7 +3,6 @@ use rspack_core::{
   ModuleGraphConnection, ModuleIdentifier, ResolvedExportInfoTarget, RuntimeCondition, RuntimeSpec,
   UsageState, UsedByExports, UsedByExportsCondition, filter_runtime, get_target,
 };
-use rustc_hash::FxHashSet;
 
 use crate::Atom;
 
@@ -154,7 +153,7 @@ pub(crate) fn any_export_used(
   exports_info_artifact: &ExportsInfoArtifact,
   module_identifier: &ModuleIdentifier,
   runtime: Option<&RuntimeSpec>,
-  names: &FxHashSet<Atom>,
+  names: &[Atom],
 ) -> bool {
   let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
   names.iter().any(|name| {

@@ -222,11 +222,20 @@ impl Hash for dyn Source {
 
 pub trait AsAny {
   fn as_any(&self) -> &dyn Any;
+
+  #[doc(hidden)]
+  fn as_concat_source(&self) -> Option<&ConcatSource>;
 }
 
 impl<T: Any> AsAny for T {
   fn as_any(&self) -> &dyn Any {
     self
+  }
+
+  fn as_concat_source(&self) -> Option<&ConcatSource> {
+    // Downcast here while the concrete type is still known. A boxed source
+    // then needs one virtual call instead of first producing another trait object.
+    (self as &dyn Any).downcast_ref::<ConcatSource>()
   }
 }
 

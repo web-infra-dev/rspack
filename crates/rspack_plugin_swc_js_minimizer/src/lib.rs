@@ -183,10 +183,9 @@ impl NormalizedExtractComments {
       return condition.test(text);
     }
 
-    text.trim_start_matches('*').starts_with('!')
-      || text.contains("@lic")
-      || text.contains("@preserve")
-      || text.contains("@cc_on")
+    text.bytes().find(|&b| b != b'*') == Some(b'!')
+      || (memchr::memchr(b'@', text.as_bytes()).is_some()
+        && (text.contains("@lic") || text.contains("@preserve") || text.contains("@cc_on")))
   }
 }
 
