@@ -548,14 +548,21 @@ pub fn split_into_lines(source: &str) -> impl Iterator<Item = &str> {
 
 pub(crate) fn get_generated_source_info(source: TextSpan<'_>) -> GeneratedInfo {
   let text = source.as_str();
-  let bytes = text.as_bytes();
-  let (generated_line, last_line) = if let Some(last) = memchr::memrchr(b'\n', bytes) {
-    (
-      2 + memchr::memchr_iter(b'\n', &bytes[..last]).count(),
-      &text[last + 1..],
-    )
-  } else {
-    (1, text)
+  let mut newlines = memchr::memchr_iter(b'\n', text.as_bytes());
+  // Find the first newline before counting so a trailing newline on a long
+  // minified line doesn't require counting across the whole line.
+  let (generated_line, last_line) = match newlines.next() {
+    None => (1, text),
+    Some(_) if text.ends_with('\n') => {
+      return GeneratedInfo {
+        generated_line: (2 + newlines.count()) as u32,
+        generated_column: 0,
+      };
+    }
+    Some(first) => match newlines.next_back() {
+      None => (2, &text[first + 1..]),
+      Some(last) => (3 + newlines.count(), &text[last + 1..]),
+    },
   };
   GeneratedInfo {
     generated_line: generated_line as u32,
