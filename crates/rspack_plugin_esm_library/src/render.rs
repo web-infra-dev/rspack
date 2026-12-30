@@ -280,12 +280,13 @@ impl EsmLibraryPlugin {
           .get::<rspack_core::CodeGenerationDataNamespaceImports>()
         {
           for (target, mode, value) in &imports.0 {
-            let call = crate::chunk_link::render_namespace(
-              chunk_link.factory_namespaces.get(&(*target, *mode)),
-              module_runtime_template,
-              value,
-              *mode,
-            );
+            let call = match chunk_link.factory_namespaces.get(&(*target, *mode)) {
+              Some((binding, false)) => binding.to_string(),
+              getter => {
+                let get = getter.map(|(name, _)| name);
+                crate::chunk_link::render_namespace(get, module_runtime_template, value, *mode)
+              }
+            };
             module_source = replace_import_binding(
               module_source,
               &rspack_core::CodeGenerationDataNamespaceImports::placeholder(*mode, value),
@@ -419,8 +420,7 @@ var {} = {{}};
       let source = if let Some(current) = current {
         format!(
           r#"var {ns}, {current};
-function {init}(value, published) {{
-  if (!{ns}) {ns} = published;
+function {init}(value) {{
   if ({ns} && Object.is({ns}.default, value)) return {ns};
   if (!{current} || !Object.is({current}.default, value)) {current} = {create}(value, {mode});
   if (!{ns}) {ns} = {current};
@@ -430,7 +430,7 @@ function {init}(value, published) {{
         )
       } else {
         format!(
-          "var {ns};\nfunction {init}(value, published) {{ return published || {ns} || ({ns} = {create}(value, {mode})); }}\n"
+          "var {ns};\nfunction {init}(value) {{ return {ns} || ({ns} = {create}(value, {mode})); }}\n"
         )
       };
       render_source.add(RawStringSource::from(source));

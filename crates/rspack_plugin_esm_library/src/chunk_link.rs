@@ -65,15 +65,12 @@ impl SymbolRef {
 }
 
 pub fn render_namespace(
-  getter: Option<&(Atom, Option<Atom>)>,
+  getter: Option<&Atom>,
   template: &RuntimeCodeTemplate,
   value: &str,
   mode: u8,
 ) -> String {
-  if let Some((get, original)) = getter {
-    if let Some(original) = original {
-      return format!("/*#__PURE__*/{get}({value}, {original})");
-    }
+  if let Some(get) = getter {
     return format!("/*#__PURE__*/{get}({value})");
   }
   let create = template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
@@ -92,7 +89,7 @@ pub struct ExternalInterop {
   pub default_exported: Option<Atom>,
   pub namespace_object: Option<Atom>,
   pub namespace_object2: Option<Atom>,
-  pub namespace_getters: AtomMap<(Atom, Option<Atom>)>,
+  pub namespace_getters: AtomMap<Atom>,
   pub property_access: IndexAtomMap<Atom>,
 }
 
@@ -327,7 +324,8 @@ pub struct ChunkLinkContext {
   */
   pub required: IdentifierIndexMap<ExternalInterop>,
 
-  pub factory_namespaces: FxHashMap<(ModuleIdentifier, u8), (Atom, Option<Atom>)>,
+  pub factory_requests: Vec<(ModuleIdentifier, u8)>,
+  pub factory_namespaces: FxHashMap<(ModuleIdentifier, u8), (Atom, bool)>,
   pub namespace_links: Vec<(ModuleIdentifier, u8, bool, Atom, Atom)>,
   pub namespace_initializers: IndexAtomMap<(Atom, u8, Option<Atom>)>,
   pub namespace_object_sources: IdentifierMap<String>,
@@ -376,6 +374,7 @@ impl ChunkLinkContext {
       imports: Default::default(),
       required: Default::default(),
       namespace_initializers: Default::default(),
+      factory_requests: Default::default(),
       factory_namespaces: Default::default(),
       namespace_links: Default::default(),
       namespace_object_sources: Default::default(),

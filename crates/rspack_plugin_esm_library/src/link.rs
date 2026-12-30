@@ -851,6 +851,25 @@ impl EsmLibraryPlugin {
         chunk_link,
         &deconflict_context,
       );
+      for factory in &chunk_link.decl_modules {
+        let code = compilation.code_generation_results.get_one(factory);
+        if let Some(imports) = code
+          .data()
+          .get::<rspack_core::CodeGenerationDataNamespaceImports>()
+        {
+          // Linked references can occur inside nested factory scopes.
+          if let Some(source) = code.get(&SourceType::JavaScript) {
+            let js = source.source().into_string_lossy();
+            let analysis = rspack_core::analyze_program_identifiers(&js, true)?;
+            chunk_link
+              .name_allocator
+              .extend(analysis.used_names().cloned());
+          }
+          for (target, mode, _) in &imports.0 {
+            chunk_link.factory_requests.push((*target, *mode));
+          }
+        }
+      }
     }
 
     let mut binding_resolver = ConcatenationBindingResolver {
@@ -1195,14 +1214,18 @@ var {} = {{}};
   ) -> Result<()> {
     let graph = &compilation.build_chunk_graph_artifact;
     let groups = &graph.chunk_group_by_ukey;
-    let entries: FxHashSet<_> = graph
-      .entrypoints
-      .values()
-      .map(|e| groups.expect_get(e).get_entrypoint_chunk())
-      .collect();
+    let mut entries = FxHashSet::default();
+    let mut shared_entries = FxHashSet::default();
+    for key in graph.entrypoints.values() {
+      let entry = groups.expect_get(key);
+      entries.insert(entry.get_entrypoint_chunk());
+      for parent in entry.parents_iterable() {
+        shared_entries.insert(groups.expect_get(parent).get_entrypoint_chunk());
+      }
+    }
     let public_chunk = |chunk| entries.contains(&chunk) || self.strict_export_chunk(chunk);
     let mut requests = collections::BTreeMap::<_, Vec<_>>::new();
-    for (&chunk, link) in links.iter_mut() {
+    for (&chunk, link) in links.iter() {
       for (&module, interop) in &link.required {
         for (ns, mode) in [
           (&interop.namespace_object, 2),
@@ -1216,42 +1239,24 @@ var {} = {{}};
           }
         }
       }
-      for factory in &link.decl_modules {
-        let code = compilation.code_generation_results.get_one(factory);
-        if let Some(imports) = code
-          .data()
-          .get::<rspack_core::CodeGenerationDataNamespaceImports>()
-        {
-          // Linked references can occur inside nested factory scopes.
-          if let Some(source) = code.get(&SourceType::JavaScript) {
-            let js = source.source().into_string_lossy();
-            let analysis = rspack_core::analyze_program_identifiers(&js, true)?;
-            link.name_allocator.extend(analysis.used_names().cloned());
-          }
-          for (target, mode, _) in &imports.0 {
-            requests
-              .entry((*target, *mode))
-              .or_default()
-              .push((chunk, None));
-          }
-        }
+      for &key in &link.factory_requests {
+        requests.entry(key).or_default().push((chunk, None));
       }
     }
 
-    for ((module, mode), mut readers) in requests.into_iter().filter(|(_, r)| r.len() > 1) {
+    for ((module, mode), mut readers) in requests {
+      // Keep a dependOn parent's links stable when only a dependent changes its imports.
+      if readers.len() == 1 && !shared_entries.contains(&readers[0].0) {
+        continue;
+      }
       let owner = Self::get_module_chunk(module, compilation)?;
+      let cross_chunk = shared_entries.contains(&owner) || readers.iter().any(|(c, _)| *c != owner);
+      let public = cross_chunk && (public_chunk(owner) || self.preserve_modules.is_some());
       let local = readers
         .iter()
         .find(|(c, _)| *c == owner)
-        .and_then(|(_, n)| n.clone());
-      let cross_chunk = readers.iter().any(|(c, _)| *c != owner);
-      let public = cross_chunk && (public_chunk(owner) || self.preserve_modules.is_some());
-      let published = local
-        .as_ref()
-        .and_then(|n| exports[&owner].exports.get(n)?.first().cloned());
-      if public && local.is_some() && published.is_none() {
-        continue;
-      }
+        .and_then(|(_, n)| n.clone())
+        .filter(|name| !public || exports[&owner].exports.contains_key(name));
       let mutable = compilation
         .code_generation_results
         .get_one(&module)
@@ -1260,7 +1265,11 @@ var {} = {{}};
       // Keep require() lazy and share the current namespace if module.exports can change.
       // Public chunks must not expose an extra getter. Use their private runtime instead.
       let wrapped = readers.iter().any(|(_, n)| n.is_none());
-      let lazy = local.is_none() || mutable || wrapped;
+      let lazy = local.is_none()
+        || mutable
+        || readers
+          .iter()
+          .any(|(c, n)| n.is_none() && (!public || *c == owner));
       let provider = if lazy && public {
         Self::get_runtime_chunk(owner, compilation)
       } else {
@@ -1296,19 +1305,16 @@ var {} = {{}};
       // Requests are grouped by chunk, with the hoisted binding before any factories.
       readers.dedup_by_key(|(chunk, _)| *chunk);
       for (chunk, name) in readers {
-        // A public publisher must stay independent of changes to its dependents.
-        if chunk == owner && (public && name.is_some() || !lazy) {
+        if chunk == owner && !lazy {
           continue;
         }
         let link = links.get_mut_unwrap(&chunk);
-        let mut capture = None;
         let imported = if provider == chunk {
           binding.clone()
         } else {
-          let local = if lazy {
-            link.name_allocator.find_new_name(&binding, &[])
-          } else {
-            name.clone().expect("eager reader has a local name")
+          let local = match &name {
+            Some(name) if !lazy => name.clone(),
+            _ => link.name_allocator.find_new_name(&binding, &[]),
           };
           link
             .namespace_links
@@ -1317,15 +1323,6 @@ var {} = {{}};
             let imports = link.imports.entry(module).or_default();
             imports.insert(exported.clone(), local.clone());
           } else {
-            if let Some(export) = &published {
-              let binding = link.name_allocator.find_new_name("published", &[]);
-              let imports = link.imports.entry(module).or_default();
-              imports.insert(export.clone(), binding.clone());
-              link
-                .namespace_links
-                .push((module, mode, mutable, export.clone(), binding.clone()));
-              capture = Some(binding);
-            }
             let request = RawImportSource::Chunk(provider);
             let spec = link.raw_import_stmts.entry(request).or_default();
             spec.atoms.insert(exported.clone(), local.clone());
@@ -1335,12 +1332,12 @@ var {} = {{}};
         if wrapped {
           link
             .factory_namespaces
-            .insert((module, mode), (imported.clone(), capture.clone()));
+            .insert((module, mode), (imported.clone(), lazy));
         }
         let Some(name) = name else { continue };
         let interop = &mut link.required[&module];
         if lazy {
-          interop.namespace_getters.insert(name, (imported, capture));
+          interop.namespace_getters.insert(name, imported);
         } else if mode == 2 {
           interop.namespace_object = None;
         } else {
@@ -2221,17 +2218,14 @@ var {} = {{}};
     module: ModuleIdentifier,
     name: &Atom,
   ) -> Option<ModuleIdentifier> {
-    if !resolver.module_to_info_map[&module].is_external() {
+    let modules = &resolver.module_to_info_map;
+    if !modules[&module].is_external() {
       return None;
     }
     let ctx = resolver.context;
     let graph = ctx.module_graph;
-    let info = ctx
-      .exports_info_artifact
-      .get_exports_info_data(&module)
-      .exports()
-      .get(name)?;
-    let targets = info.get_max_target();
+    let info = ctx.exports_info_artifact.get_exports_info_data(&module);
+    let targets = info.exports().get(name)?.get_max_target();
     let target = targets.values().next()?;
     if targets.len() != 1 || target.export.is_some() {
       return None;
@@ -2246,11 +2240,7 @@ var {} = {{}};
       return None;
     }
     let target = graph.module_identifier_by_dependency_id(&id)?;
-    resolver
-      .module_to_info_map
-      .get(target)?
-      .is_external()
-      .then_some(*target)
+    modules.get(target)?.is_external().then_some(*target)
   }
 
   fn collect_entry_exports(
