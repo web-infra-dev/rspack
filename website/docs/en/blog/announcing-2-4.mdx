@@ -81,7 +81,7 @@ Average peak memory usage (RSS) for cold builds fell from 1,422.5 MiB to 1,033.4
 
 Before Rspack 2.4, [lazy barrel](/guide/advanced/lazy-barrel) could already skip resolving and parsing unused modules re-exported by a side-effect-free barrel file. But the optimization stopped at `export *`, so Rspack still built every module re-exported by nested barrels.
 
-In Rspack 2.4, lazy barrel works across multiple layers of `export *`, so nested barrels still build only the modules that are needed ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)):
+Rspack 2.4 follows chains of `export *` and builds only the modules it needs ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)):
 
 ```js
 // index.js
@@ -96,7 +96,7 @@ export { default as Bolt } from './Bolt'; // built
 export { default as Camera } from './Camera'; // skipped
 ```
 
-The following cold-build benchmark imports two exports from each package:
+The following cold-build benchmark uses two named imports from each package:
 
 | Package             |     Modules built | Module graph build time |
 | ------------------- | ----------------: | ----------------------: |
@@ -107,7 +107,7 @@ The following cold-build benchmark imports two exports from each package:
 
 ### Faster parallel loaders \{#parallel-loaders}
 
-Rspack's [Parallel Loaders](/guide/features/loader#parallel-loader) lets you run loaders in parallel, taking advantage of multi-core CPUs to speed up builds. For example, several workers can run `less-loader` on different `.less` files at the same time. Previously, however, task dispatch, result collection, and module lookups from workers all had to pass through the Node.js main thread, which caused two issues:
+Rspack's [parallel loaders](/guide/features/loader#parallel-loader) let you run loaders in parallel, taking advantage of multi-core CPUs to speed up builds. For example, several workers can run `less-loader` on different `.less` files at the same time. Previously, however, task dispatch, result collection, and module lookups from workers all had to pass through the Node.js main thread, which caused two issues:
 
 1. **Main-thread blocking and extra memory copies.** Tasks and data had to be relayed and copied through the main thread. Suppose a worker finished compiling `button.less` while the main thread was running a synchronous plugin: even if `card.less` was ready to compile, the worker had to wait for the main thread to send it the next task.
 2. **Module lookups routed through the main thread.** Loaders running in a worker could not access the Rust module instance directly and had to proxy requests through the main thread.
@@ -197,11 +197,11 @@ export default {
 };
 ```
 
-### More compact generated code \{#smaller-function-calls}
+### Smaller function calls \{#smaller-function-calls}
 
 Rspack 2.4 analyzes ESM and CommonJS exports and emits `mod.fn()` directly instead of `(0, mod.fn)()` whenever the function does not use `this` ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)).
 
-Bundlers add `(0, ...)` to avoid passing `mod` as `this`, and minifiers cannot remove it across modules. This matters most for React apps: because `react` and `react/jsx-runtime` ship as CommonJS and cannot be concatenated, the wrapper used to stay on every `jsx()` and hook call:
+Bundlers add `(0, ...)` to avoid passing `mod` as `this`, and minifiers often struggle to remove it across modules. This matters most for React apps: because `react` and `react/jsx-runtime` ship as CommonJS and cannot be concatenated, the wrapper used to stay on every `jsx()` and hook call:
 
 ```js
 // Input
@@ -223,7 +223,7 @@ jsx_runtime.jsx('span', { children: utils.format(count) });
 
 In production builds of three large React apps:
 
-| Project | Wrapped calls removed | Minified JS saved |
+| Project | Call wrappers removed | Minified JS saved |
 | ------- | --------------------: | ----------------: |
 | Grafana |        91,953 (86.5%) |     **350.3 KiB** |
 | Sentry  |       214,632 (96.1%) |     **833.3 KiB** |
@@ -322,7 +322,7 @@ We [compared end-to-end HMR latency](https://github.com/stormslowly/build-tools-
 
 ## Improved HMR reliability
 
-We improved the stability of the HMR runtime to reduce full page reloads and preserve page state more often during development. These changes also make lazy compilation more reliable.
+We improved the stability of the HMR runtime to reduce full-page reloads and preserve page state more often during development. These changes also make lazy compilation more reliable.
 
 - **Limit updates when chunk boundaries change.** Editing one module can change how Rspack splits code into chunks. Previously, this could change the generated code for other modules and trigger unnecessary hot updates. In development, Rspack now generates runtime code that stays the same across changes to chunk boundaries whenever possible.
 - **Load new dependencies first.** If a change in how code is split introduces new chunk dependencies, the HMR runtime loads them before applying the update. This ensures the updated code can access all the modules it needs.
