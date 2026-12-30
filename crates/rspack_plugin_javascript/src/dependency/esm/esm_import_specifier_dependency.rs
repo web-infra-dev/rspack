@@ -13,7 +13,7 @@ use rspack_core::{
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
   ReferencedExport, ReferencedExportFlags, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
-  SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
+  RuntimeSpecRef, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
   UsedByExportsCondition, UsedName, could_be_thenable, is_this_free_export, property_access,
   should_reference_call_receiver, to_normal_comment,
 };
@@ -487,14 +487,14 @@ impl Dependency for ESMImportSpecifierDependency {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-    runtime: Option<&RuntimeSpec>,
+    runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     self
       .referenced_exports(
         module_graph,
         module_graph_cache,
         exports_info_artifact,
-        runtime,
+        runtime.map(|r| r.spec),
       )
       .into_vec()
   }

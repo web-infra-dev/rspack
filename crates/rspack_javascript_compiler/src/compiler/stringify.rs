@@ -289,10 +289,6 @@ fn build_rspack_source_map(
       }
     };
 
-    if config.skip(&file.name) {
-      return None;
-    }
-
     if !config.emit_columns(&file.name) && lc.line == prev_dst_line {
       return None;
     }

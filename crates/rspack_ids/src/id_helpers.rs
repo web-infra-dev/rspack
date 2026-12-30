@@ -740,6 +740,7 @@ pub(crate) fn natural_chunk_comparator(
   let mut cache = NaturalChunkCompareCache::default();
   move |a, b| {
     compare_chunks_natural(
+      &compilation.runtime_names,
       &compilation.build_chunk_graph_artifact.chunk_graph,
       &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
       &compilation.module_ids_artifact,
@@ -751,6 +752,7 @@ pub(crate) fn natural_chunk_comparator(
 }
 
 pub fn compare_chunks_natural<'a>(
+  runtime_names: &rspack_core::RuntimeNames,
   chunk_graph: &ChunkGraph,
   chunk_group_by_ukey: &ChunkGroupByUkey,
   module_ids: &'a ModuleIdsArtifact,
@@ -763,7 +765,7 @@ pub fn compare_chunks_natural<'a>(
     return name_ordering;
   }
 
-  let runtime_ordering = compare_runtime(a.runtime(), b.runtime());
+  let runtime_ordering = compare_runtime(a.runtime(), b.runtime(), runtime_names);
   if runtime_ordering != Ordering::Equal {
     return runtime_ordering;
   }

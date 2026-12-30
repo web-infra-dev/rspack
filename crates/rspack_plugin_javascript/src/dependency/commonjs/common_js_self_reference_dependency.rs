@@ -7,8 +7,8 @@ use rspack_core::{
   AsContextDependency, ConnectionState, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
   ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  ReferencedExport, RuntimeSpec, SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource,
-  UsedName, property_access_with_optional,
+  ReferencedExport, RuntimeSpec, RuntimeSpecRef, SideEffectsStateArtifact, TemplateContext,
+  TemplateReplaceSource, UsedName, property_access_with_optional,
 };
 use rspack_hash::RspackHasher;
 use rspack_util::concat_string;
@@ -77,7 +77,7 @@ impl Dependency for CommonJsSelfReferenceDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     if self.is_call {
       if self.names.is_empty() {
