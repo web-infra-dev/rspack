@@ -7,10 +7,12 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use swc_next_plugin_runtime::{
   BaseInstance, FunctionIndex, Instance, PLUGIN_OPTIONS_IMPORT_MODULE, PLUGIN_OPTIONS_IMPORT_NAME,
-  TrustedInstance, Value, compose::LinkedModule, instantiation,
+  TrustedInstance, Value, instantiation,
 };
 use thread_local::ThreadLocal;
 use wasmtime::{Caller, Engine, Extern, Func, Linker, Memory, Module, Store, Val, ValType};
+
+use super::plugins::PluginChain;
 
 type PluginOptions = Arc<[String]>;
 
@@ -78,18 +80,24 @@ fn linker() -> Result<&'static Linker<PluginOptions>> {
 
 impl CompiledModule {
   pub(super) fn new(
-    linked: LinkedModule,
+    chain: PluginChain<'_>,
     options: Vec<String>,
     #[cfg_attr(not(unix), allow(unused_variables))] cache_root: Option<&str>,
   ) -> Result<Self> {
     let engine = linker()?.engine();
     #[cfg(unix)]
-    let module = super::cache::load_or_compile(engine, &linked.wasm, cache_root)?;
+    let (module, plugin_exports) = super::cache::load_or_compile(engine, &chain, cache_root)?;
     #[cfg(not(unix))]
-    let module = Module::from_binary(engine, &linked.wasm)?;
+    let (module, plugin_exports) = {
+      let linked = chain.link()?;
+      (
+        Module::from_binary(engine, &linked.wasm)?,
+        linked.plugin_exports,
+      )
+    };
     Ok(Self {
       module,
-      plugin_exports: linked.plugin_exports,
+      plugin_exports,
       options: options.into(),
       instances: ThreadLocal::new(),
     })

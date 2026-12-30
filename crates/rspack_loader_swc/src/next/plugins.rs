@@ -28,7 +28,7 @@ use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{Lang, Severity, SourceType};
 use swc_next_ecma_codegen::{Options as CodegenOptions, generate};
 use swc_next_ecma_parser::{NoTokenParserConfig, Options as ParserOptions, Parser};
-use swc_next_plugin_runtime::compose::Prepared;
+use swc_next_plugin_runtime::compose::{LinkedModule, Prepared};
 
 use super::runtime::CompiledModule;
 use crate::SWC_NEXT_LOADER_REQUEST;
@@ -45,6 +45,28 @@ static RESOLVER: LazyLock<CachingResolver<NodeModulesResolver>> = LazyLock::new(
 struct PluginFile {
   path: PathBuf,
   revision: Option<(SystemTime, u64)>,
+}
+
+pub(super) struct PluginChain<'a> {
+  configs: &'a [PluginConfig],
+  pub bytes: Vec<Vec<u8>>,
+}
+
+impl PluginChain<'_> {
+  pub(super) fn link(&self) -> Result<LinkedModule> {
+    let provider = PROVIDER
+      .as_ref()
+      .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let mut plugins = Vec::with_capacity(self.bytes.len());
+    for (bytes, PluginConfig(name, _)) in self.bytes.iter().zip(self.configs) {
+      // SAFETY: Configured plugins are trusted build dependencies chosen by
+      // the caller. The SWC Next SDK requires guests to preserve AST invariants.
+      let plugin = unsafe { provider.compile(bytes) }
+        .with_context(|| format!("loading SWC Next Wasm plugin {name}"))?;
+      plugins.push(plugin);
+    }
+    provider.relink(&plugins)
+  }
 }
 
 #[derive(Debug)]
@@ -94,24 +116,17 @@ impl PluginLoader {
       return Ok(Arc::clone(plugins));
     }
 
-    let provider = PROVIDER
-      .as_ref()
-      .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    let mut plugins = Vec::with_capacity(configs.len());
+    let mut bytes = Vec::with_capacity(configs.len());
     let mut options = Vec::with_capacity(configs.len());
     for (file, PluginConfig(name, config)) in files.iter().zip(configs) {
-      let bytes =
-        fs::read(&file.path).with_context(|| format!("reading SWC Next Wasm plugin {name}"))?;
-      // SAFETY: Configured plugins are trusted build dependencies chosen by
-      // the caller. The SWC Next SDK requires guests to preserve AST invariants.
-      let plugin = unsafe { provider.compile(&bytes) }
-        .with_context(|| format!("loading SWC Next Wasm plugin {name}"))?;
-      plugins.push(plugin);
+      bytes.push(
+        fs::read(&file.path).with_context(|| format!("reading SWC Next Wasm plugin {name}"))?,
+      );
       options.push(serde_json::to_string(config)?);
     }
     let plugins = Arc::new(LoadedPlugins {
       files,
-      module: CompiledModule::new(provider.relink(&plugins)?, options, cache_root)?,
+      module: CompiledModule::new(PluginChain { configs, bytes }, options, cache_root)?,
     });
     *loaded = Some(Arc::clone(&plugins));
     Ok(plugins)

@@ -198,6 +198,8 @@ export default {
 
 When multiple loaders within the same rule have `parallel` enabled, Rspack executes them sequentially inside the same worker until it encounters a non-parallel loader or a Rust-implemented builtin loader. This preserves the loader execution order while maximizing parallel efficiency.
 
+On Unix, Wasmtime checks the disk cache before linking the SWC Next plugin chain. On a hit it restores the compiled module and plugin exports directly. The cache uses `jsc.experimental.cacheRoot` (default `.swc`) independently of `NODE_COMPILE_CACHE`. Changes to plugin contents or order invalidate the entry. Plugin options are supplied at runtime. If the cache is missing, invalid, or incompatible, Rspack rebuilds the module.
+
 :::tip
 
 - When parallel execution is enabled, `options` must be an object. Even if the loader has no options, you must explicitly set `options: {}`. Omitting `options` causes a configuration error.
