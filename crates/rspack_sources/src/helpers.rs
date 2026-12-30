@@ -549,13 +549,18 @@ pub fn split_into_lines(source: &str) -> impl Iterator<Item = &str> {
 pub(crate) fn get_generated_source_info(source: TextSpan<'_>) -> GeneratedInfo {
   let text = source.as_str();
   let mut newlines = memchr::memchr_iter(b'\n', text.as_bytes());
-  // Find the first newline before counting so a trailing newline on a long
-  // minified line doesn't require counting across the whole line.
   let (generated_line, last_line) = match newlines.next() {
     None => (1, text),
     Some(_) if text.ends_with('\n') => {
+      // Generated fragments often have only a leading and a trailing newline.
+      // Search for the second one before counting the remaining newlines in bulk.
+      let generated_line = if newlines.next().is_some() {
+        3 + newlines.count()
+      } else {
+        2
+      };
       return GeneratedInfo {
-        generated_line: (2 + newlines.count()) as u32,
+        generated_line: generated_line as u32,
         generated_column: 0,
       };
     }
