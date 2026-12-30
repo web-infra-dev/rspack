@@ -2433,11 +2433,28 @@ impl<'a, 's> TokenStream<'a, 's> {
     if let DeclarationPreparation::Flat { end } = result {
       debug_assert!(self.block_item.is_none());
       debug_assert_eq!(self.lexer.scan_pos(), self.consumed);
-      // Leave the terminator for the normal recovery handler.
+      // Leave the terminator for the caller to consume.
       self.lexer.scan_pos = end;
       self.consumed = end;
     }
     result
+  }
+
+  /// Consume an effect-free terminator immediately after committing a flat value.
+  #[inline]
+  pub(crate) fn consume_flat_declaration_semicolon(&mut self) -> bool {
+    debug_assert!(self.buffered.is_empty() && self.block_item.is_none());
+    debug_assert_eq!(self.lexer.scan_pos(), self.consumed);
+    debug_assert!(!self.value_is_nested());
+    if self.byte_at(self.consumed) != Some(C_SEMICOLON) {
+      return false;
+    }
+
+    self.consumed += 1;
+    self.lexer.scan_pos = self.consumed;
+    self.lexer.function_kind = FunctionKind::Other;
+    self.function_kind = FunctionKind::Other;
+    true
   }
 
   /// Keep the test stream's peek-based interface without consuming the name.
