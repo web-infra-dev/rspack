@@ -117,6 +117,10 @@ impl Groups {
           return;
         };
         if target.is_some_and(|&module| {
+          // A single copy has one owner. Only split targets need a membership scan.
+          if scopes.partition(module).is_none() {
+            return self.owners[module as usize] == owner;
+          }
           scopes.module(owner) == module
             || members
               .iter()
