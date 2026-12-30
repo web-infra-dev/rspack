@@ -42,6 +42,17 @@ pub(crate) fn collect_used_module_ids_and_modules<T>(
 where
   T: Eq + Hash + for<'a> From<&'a str>,
 {
+  collect_used_module_ids_and_candidates(compilation, module_ids_artifact, |id, _| id)
+}
+
+pub(crate) fn collect_used_module_ids_and_candidates<'a, T, C>(
+  compilation: &'a Compilation,
+  module_ids_artifact: &ModuleIdsArtifact,
+  mut candidate: impl FnMut(ModuleIdentifier, &'a ModuleRef) -> C,
+) -> (FxHashSet<T>, Vec<C>)
+where
+  T: Eq + Hash + for<'b> From<&'b str>,
+{
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let mut modules = vec![];
   let mut used_ids = FxHashSet::default();
@@ -64,7 +75,7 @@ where
       } else if chunk_graph.get_number_of_module_chunks(id) != 0
         || should_assign_module_id_without_chunk(module.as_ref())
       {
-        modules.push(id);
+        modules.push(candidate(id, module));
       }
     });
   (used_ids, modules)
