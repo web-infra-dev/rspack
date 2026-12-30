@@ -179,30 +179,20 @@ impl FullMappingsEncoder {
         pos = encode_vlq_into(spare, pos, original.source_index, self.current_source_index);
         self.current_source_index = original.source_index;
       }
-      if original.original_line == self.current_original_line {
-        spare[pos].write(b'A');
-        pos += 1;
-      } else {
-        pos = encode_vlq_into(
-          spare,
-          pos,
-          original.original_line,
-          self.current_original_line,
-        );
-        self.current_original_line = original.original_line;
-      }
-      if original.original_column == self.current_original_column {
-        spare[pos].write(b'A');
-        pos += 1;
-      } else {
-        pos = encode_vlq_into(
-          spare,
-          pos,
-          original.original_column,
-          self.current_original_column,
-        );
-        self.current_original_column = original.original_column;
-      }
+      pos = encode_vlq_into(
+        spare,
+        pos,
+        original.original_line,
+        self.current_original_line,
+      );
+      self.current_original_line = original.original_line;
+      pos = encode_vlq_into(
+        spare,
+        pos,
+        original.original_column,
+        self.current_original_column,
+      );
+      self.current_original_column = original.original_column;
       if let Some(name_index) = original.name_index {
         pos = encode_vlq_into(spare, pos, name_index, self.current_name_index);
         self.current_name_index = name_index;
