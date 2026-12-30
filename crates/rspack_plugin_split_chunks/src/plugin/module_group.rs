@@ -18,8 +18,8 @@ use itertools::{Either, Itertools};
 use rayon::prelude::*;
 use rspack_collections::SsoHashSet;
 use rspack_core::{
-  ChunkByUkey, ChunkUkey, Compilation, ExportsInfoArtifact, Module, ModuleIdentifier, UsageKey,
-  get_runtime_key,
+  ChunkByUkey, ChunkUkey, Compilation, ExportsInfoArtifact, Module, ModuleIdentifier, NormalModule,
+  UsageKey, get_runtime_key,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_util::{fx_hash::FxDashMap, tracing_preset::TRACING_BENCH_TARGET};
@@ -281,6 +281,7 @@ const JS_CHUNK_NAME_BATCH_SIZE: usize = 128;
 const PARALLEL_MODULE_GROUP_THRESHOLD: usize = 1024;
 // A small single-group stage can avoid Rayon scheduling and concurrent-map overhead.
 const SERIAL_NATIVE_GROUP_MODULE_LIMIT: usize = 256;
+const SERIAL_NATIVE_TEST_MODULE_LIMIT: usize = 256;
 
 pub(super) fn cache_group_uses_intersections(
   cache_group: &CacheGroup,
@@ -1089,6 +1090,45 @@ impl SplitChunksPlugin {
     // Module conditions do not change between priorities. Each bitmap stores
     // the full type, layer and test match. Chunk membership is checked later.
     let module_graph = compilation.get_module_graph();
+    // When just one scalar test needs a bitmap on a small graph, avoid
+    // allocating worker-local bitmaps and merging them into the final one.
+    if all_modules.len() <= SERIAL_NATIVE_TEST_MODULE_LIMIT
+      && let Ok(stage_index) = eligible
+        .iter()
+        .positions(|&eligible| eligible)
+        .exactly_one()
+      && let [indexed] = stages[stage_index]
+      && is_default_module_type_filter(&indexed.cache_group.r#type)
+      && is_default_module_layer_filter(&indexed.cache_group.layer)
+    {
+      let matches_name = |name: &str| match &indexed.cache_group.test {
+        CacheGroupTest::String(test) => name.starts_with(test),
+        CacheGroupTest::RegExp(test) => test.test(name),
+        _ => unreachable!("only native module conditions should be precomputed"),
+      };
+      let mut matched = FixedBitSet::with_capacity(all_modules.len());
+      for (module_index, identifier) in all_modules.iter().enumerate() {
+        let module = module_graph
+          .module_by_identifier(identifier)
+          .expect("should have module");
+        let is_match = if let Some(module) = module.downcast_ref::<NormalModule>() {
+          matches_name(module.name_for_condition_str())
+        } else {
+          module
+            .name_for_condition()
+            .is_some_and(|name| matches_name(&name))
+        };
+        if is_match {
+          matched.insert(module_index);
+        }
+      }
+      let mut matches = vec![None; stages.len()];
+      if matched.count_ones(..) != all_modules.len() {
+        matches[stage_index] = Some(vec![matched]);
+      }
+      return matches;
+    }
+
     let modules_per_job = all_modules
       .len()
       .div_ceil(rayon::current_num_threads())
