@@ -364,9 +364,12 @@ impl Compiler {
       .await?;
     // The binding registers the JS `thisCompilation` taps with `cache = false,
     // skip = false`, so this call always waits for the JS thread to answer. No
-    // JS read of the previous assets that started before the swap is still in
-    // progress, so they can be freed now.
-    self.incremental_artifacts.free_previous_assets();
+    // JS read that started before the swap can still be using the old compilation.
+    if self.options.incremental.passes.is_empty() {
+      self.incremental_artifacts.free_previous_compilation();
+    } else {
+      self.incremental_artifacts.free_previous_assets();
+    }
     self
       .plugin_driver
       .compiler_hooks

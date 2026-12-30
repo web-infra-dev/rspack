@@ -11,7 +11,11 @@ pub fn fast_set<T>(dest: &mut T, src: T)
 where
   T: Send + 'static,
 {
-  let old = mem::replace(dest, src);
+  fast_drop(mem::replace(dest, src));
+}
+
+/// Drop expensive values off-thread under the same conditions as `fast_set`.
+pub(crate) fn fast_drop<T: Send + 'static>(old: T) {
   #[cfg(all(not(target_family = "wasm"), not(feature = "codspeed")))]
   spawn_blocking(|| {
     mem::drop(old);
