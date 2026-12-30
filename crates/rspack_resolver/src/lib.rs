@@ -424,9 +424,10 @@ impl ResolverInner {
     // tsconfig-paths
     // `paths` never applies to a relative specifier, so the tsconfig is
     // neither loaded nor a file dependency for one.
-    if !is_relative_specifier(specifier)
+    if let Some(tsconfig_options) = &self.options.tsconfig
+      && !is_relative_specifier(specifier)
       && let Some(path) = self
-        .load_tsconfig_paths(cached_path, specifier, ctx)
+        .load_tsconfig_paths(cached_path, specifier, tsconfig_options, ctx)
         .await?
     {
       return Ok(path);
@@ -1694,11 +1695,9 @@ impl ResolverInner {
     &self,
     cached_path: &CachedPath,
     specifier: &str,
+    tsconfig_options: &TsconfigOptions,
     ctx: &mut Ctx,
   ) -> ResolveResult {
-    let Some(tsconfig_options) = &self.options.tsconfig else {
-      return Ok(None);
-    };
     let tsconfig = self
       .load_tsconfig(
         /* root */ true,
