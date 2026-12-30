@@ -67,15 +67,17 @@ Rspack 2.4 is now available! This release brings faster builds, smaller bundles,
 
 ## Performance improvements \{#performance}
 
-In our [react-dashboard](https://github.com/rstackjs/build-tools-performance/tree/3515e73a9077baa13573f085d187ac533f43e4c4#react-dashboard) benchmark, Rspack 2.4 significantly sped up both cold builds and builds with persistent caching.
+In our [react-dashboard](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467) benchmark, Rspack 2.4 significantly sped up both cold builds and builds with persistent caching.
 
-Cold build time fell from 7.92 seconds in Rspack 2.3 to 5.14 seconds in Rspack 2.4, a **35.1% reduction**. With persistent caching, build time dropped from 3.48 seconds to 2.14 seconds, a **38.4% reduction**.
+Average cold build time fell from 5.73 seconds in Rspack 2.3 to 4.93 seconds in Rspack 2.4, a **14.0% reduction**. With persistent caching, average build time dropped from 2.56 seconds to 1.74 seconds, a **32.1% reduction**.
 
-![Build time for react-dashboard fell by 35.1% without caching and 38.4% with caching](/rspack-v2-4-cold-build.svg)
+In development mode, we measured HMR compilation time after editing a root component and a leaf component separately. Average compilation time fell from 40.76 ms to 33.04 ms, an **18.9% reduction**.
 
-Peak memory usage for cold builds fell from 1,366.5 MiB to 930.7 MiB, a **31.9% reduction**.
+![On react-dashboard, mean cold build time fell by 14.0% and cached build time by 32.1%. Mean HMR compilation time fell by 18.9%, from 40.76 ms to 33.04 ms.](/rspack-v2-4-cold-build.svg)
 
-![Peak build memory for react-dashboard fell by 31.9% without caching](/rspack-v2-4-peak-memory.svg)
+Average peak memory usage (RSS) for cold builds fell from 1,422.5 MiB to 1,033.4 MiB, a **27.4% reduction**.
+
+![Mean peak RSS for cold builds on react-dashboard decreased by 27.4%.](/rspack-v2-4-peak-memory.svg)
 
 ### Lazy barrel optimization \{#lazy-barrel}
 
@@ -129,6 +131,10 @@ If you run into compatibility issues with parallel loaders after upgrading, plea
 ## Bundle size optimizations \{#bundle-size-optimizations}
 
 Rspack 2.4 reduces bundle size with better tree shaking, shorter module and chunk IDs by default, and less boilerplate in the generated code.
+
+On react-dashboard, the production bundle shrank from 8,767.9 kB to 8,430.7 kB, a **3.8% reduction**. After compressing each file individually with gzip, the total size fell from 1,143.6 kB to 1,125.9 kB, a **1.5% reduction**.
+
+![Production bundle size on react-dashboard decreased by 3.8%. Gzipped size decreased by 1.5%.](/rspack-v2-4-bundle-size.svg)
 
 ### Tree shaking \{#tree-shaking}
 

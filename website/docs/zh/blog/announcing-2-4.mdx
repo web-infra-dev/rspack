@@ -67,15 +67,17 @@ Rspack 2.4 现已发布！本次更新带来了显著的性能提升，优化了
 
 ## 性能提升 \{#performance}
 
-本次更新带来了显著的性能提升，在 [react-dashboard](https://github.com/rstackjs/build-tools-performance/tree/3515e73a9077baa13573f085d187ac533f43e4c4#react-dashboard) 项目中我们的冷构建和使用缓存的构建性能都有明显改善。
+本次更新带来了显著的性能提升，在 [react-dashboard](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467) 项目中我们的冷构建和使用缓存的构建性能都有明显改善。
 
-相较于 2.3 版本，Rspack 的冷构建耗时从 7.92 秒缩短至 5.14 秒，**减少了 35.1%**。使用持久化缓存时，构建耗时从 3.48 秒缩短至 2.14 秒，**减少了 38.4%**。
+Rspack 2.4 的平均冷构建耗时从 2.3 的 5.73 秒缩短至 4.93 秒，**减少了 14.0%**。使用持久化缓存时，平均构建耗时从 2.56 秒缩短至 1.74 秒，**减少了 32.1%**。
 
-![react-dashboard 构建耗时对比，冷构建耗时减少 35.1%，使用缓存时减少 38.4%](/rspack-v2-4-cold-build.svg)
+在开发模式下，分别修改根组件和叶子组件，测得 HMR 的平均编译耗时从 40.76 ms 缩短至 33.04 ms，**减少了 18.9%**。
 
-冷构建的峰值内存从 1,366.5 MiB 降至 930.7 MiB，**降低了 31.9%**。
+![react-dashboard 平均冷构建耗时减少 14.0%，使用持久化缓存时减少 32.1%，HMR 编译耗时减少 18.9%（40.76 ms 降至 33.04 ms）](/rspack-v2-4-cold-build.svg)
 
-![react-dashboard 构建峰值内存对比，冷构建降低 31.9%](/rspack-v2-4-peak-memory.svg)
+冷构建时，平均峰值内存占用（RSS）从 1,422.5 MiB 降至 1,033.4 MiB，**降低了 27.4%**。
+
+![react-dashboard 冷构建峰值内存（RSS）平均减少 27.4%](/rspack-v2-4-peak-memory.svg)
 
 ### lazy barrel 优化 \{#lazy-barrel}
 
@@ -129,6 +131,10 @@ Rspack 2.4 带来了全新的并行 loader 实现（[#17371](https://github.com/
 ## 产物体积优化 \{#bundle-size-optimizations}
 
 在 Rspack 2.4 版本中通过进一步优化 tree shaking ，默认更小的产物 ID ，以及降低产物中样板代码生成冗余，改善了产物体积。
+
+在 react-dashboard 项目中，生产构建的产物体积从 8,767.9 kB 降至 8,430.7 kB，**减少了 3.8%**。对每个文件分别进行 gzip 压缩后，总体积从 1,143.6 kB 降至 1,125.9 kB，**减少了 1.5%**。
+
+![react-dashboard 生产构建产物体积减少 3.8%，gzip 压缩后减少 1.5%](/rspack-v2-4-bundle-size.svg)
 
 ### Tree shaking \{#tree-shaking}
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="200" viewBox="0 0 960 200" role="img" aria-labelledby="title desc">
-  <title id="title">Peak build memory on react-dashboard</title>
-  <desc id="desc">Without cache — Rspack 2.3: 1,366.5 MiB, Rspack 2.4: 930.7 MiB (−31.9%). Sources: https://github.com/rstackjs/build-tools-performance/actions/runs/47038700017 and https://github.com/rstackjs/build-tools-performance/actions/runs/51263990743</desc>
+  <title id="title">Peak RSS during a cold build on react-dashboard</title>
+  <desc id="desc">Mean of ten runs per version on one Linux runner. Cold build peak memory (RSS) — Rspack 2.3, 1,422.5 MiB. Rspack 2.4, 1,033.4 MiB (−27.4%). https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467</desc>
   <defs>
     <linearGradient id="current">
       <stop stop-color="#ff5e00"/>
@@ -21,15 +21,14 @@
     </style>
   </defs>
   <rect width="960" height="200" fill="#1b1a19"/>
-
   <g transform="translate(12 10)">
-    <text x="24" y="43" class="caption">Without cache</text>
-    <text x="912" y="44" text-anchor="end" class="change accent">−31.9%</text>
+    <text x="24" y="43" class="caption">Cold build peak memory (RSS)</text>
+    <text x="912" y="44" text-anchor="end" class="change accent">−27.4%</text>
     <text x="24" y="96" class="label accent">Rspack 2.4</text>
-    <rect x="181" y="76" width="356.33" height="24" rx="4" fill="url(#current)"/>
-    <text x="912" y="96" class="value accent" text-anchor="end">930.7<tspan class="unit"> MiB</tspan></text>
+    <rect x="234" y="76" width="355.98" height="24" rx="4" fill="url(#current)"/>
+    <text x="912" y="96" class="value accent" text-anchor="end">1,033.4<tspan class="unit"> MiB</tspan></text>
     <text x="24" y="147" class="label">Rspack 2.3</text>
-    <rect x="181" y="127" width="523.17" height="24" rx="4" fill="url(#previous)"/>
-    <text x="912" y="147" class="value" text-anchor="end">1,366.5<tspan class="unit"> MiB</tspan></text>
+    <rect x="234" y="127" width="490.00" height="24" rx="4" fill="url(#previous)"/>
+    <text x="912" y="147" class="value" text-anchor="end">1,422.5<tspan class="unit"> MiB</tspan></text>
   </g>
 </svg>

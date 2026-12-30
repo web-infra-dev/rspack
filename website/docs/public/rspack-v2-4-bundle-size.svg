@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="400" viewBox="0 0 960 400" role="img" aria-labelledby="title desc">
+  <title id="title">Production bundle size on react-dashboard</title>
+  <desc id="desc">Mean of ten runs per version on one Linux runner. All production assets except source maps, license text and JSON. Gzip is measured per file. Bundle size — Rspack 2.3, 8,767.9 kB. Rspack 2.4, 8,430.7 kB (−3.8%). Gzipped size — Rspack 2.3, 1,143.6 kB. Rspack 2.4, 1,125.9 kB (−1.5%). https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467</desc>
+  <defs>
+    <linearGradient id="current">
+      <stop stop-color="#ff5e00"/>
+      <stop offset="1" stop-color="#ff8b48"/>
+    </linearGradient>
+    <linearGradient id="previous">
+      <stop stop-color="#787879"/>
+      <stop offset="1" stop-color="#b6b6b8"/>
+    </linearGradient>
+    <style>
+      text { font-family: "Helvetica Neue", Arial, sans-serif; font-variant-numeric: tabular-nums; fill: #fafafa; }
+      .caption { font-size: 26px; font-weight: 600; letter-spacing: -.55px; }
+      .change { font-size: 31px; font-weight: 700; letter-spacing: -.7px; }
+      .label { font-size: 22px; font-weight: 500; }
+      .value { font-size: 23px; font-weight: 600; }
+      .unit { font-size: 19px; font-weight: 400; }
+      .accent { fill: #ff7524; font-weight: 700; }
+    </style>
+  </defs>
+  <rect width="960" height="400" fill="#1b1a19"/>
+  <path d="M36 200H924" stroke="#363636"/>
+  <g transform="translate(12 10)">
+    <text x="24" y="43" class="caption">Bundle size</text>
+    <text x="912" y="44" text-anchor="end" class="change accent">−3.8%</text>
+    <text x="24" y="96" class="label accent">Rspack 2.4</text>
+    <rect x="234" y="76" width="471.15" height="24" rx="4" fill="url(#current)"/>
+    <text x="912" y="96" class="value accent" text-anchor="end">8,430.7<tspan class="unit"> kB</tspan></text>
+    <text x="24" y="147" class="label">Rspack 2.3</text>
+    <rect x="234" y="127" width="490.00" height="24" rx="4" fill="url(#previous)"/>
+    <text x="912" y="147" class="value" text-anchor="end">8,767.9<tspan class="unit"> kB</tspan></text>
+  </g>
+  <g transform="translate(12 210)">
+    <text x="24" y="43" class="caption">Gzipped size</text>
+    <text x="912" y="44" text-anchor="end" class="change accent">−1.5%</text>
+    <text x="24" y="96" class="label accent">Rspack 2.4</text>
+    <rect x="234" y="76" width="62.92" height="24" rx="4" fill="url(#current)"/>
+    <text x="912" y="96" class="value accent" text-anchor="end">1,125.9<tspan class="unit"> kB</tspan></text>
+    <text x="24" y="147" class="label">Rspack 2.3</text>
+    <rect x="234" y="127" width="63.91" height="24" rx="4" fill="url(#previous)"/>
+    <text x="912" y="147" class="value" text-anchor="end">1,143.6<tspan class="unit"> kB</tspan></text>
+  </g>
+</svg>
