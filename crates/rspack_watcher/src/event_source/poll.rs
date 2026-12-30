@@ -9,7 +9,7 @@ use tokio::{
   time::{Instant, sleep_until},
 };
 
-use super::WatchEventSource;
+use super::{WatchEventSource, WatchPlanError};
 use crate::{
   graph::{DirId, EngineMsg, OsWatchId, WeakEngineTx},
   paths::normalize_dir_path,
@@ -247,7 +247,7 @@ impl WatchEventSource for PollEventSource {
     false
   }
 
-  fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>> {
+  fn flush_plan(&mut self) -> Result<(), Vec<WatchPlanError>> {
     Ok(())
   }
 

@@ -153,7 +153,7 @@ impl RouterState {
 pub(crate) fn create_recommended_watcher(
   router: Arc<Mutex<RouterState>>,
   sink: EventSink,
-) -> RecommendedWatcher {
+) -> notify::Result<RecommendedWatcher> {
   let config = notify::Config::default().with_follow_symlinks(false);
   RecommendedWatcher::new(
     move |result: notify::Result<Event>| match result {
@@ -165,7 +165,10 @@ pub(crate) fn create_recommended_watcher(
     },
     config,
   )
-  .expect("Failed to create disk watcher")
+}
+
+pub(crate) fn format_watcher_init_error(err: &notify::Error) -> String {
+  format!("Failed to create disk watcher: {err}")
 }
 
 fn normalized_watch_path(path: &InternedPath) -> InternedPath {
