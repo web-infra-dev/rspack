@@ -67,15 +67,17 @@ Rspack 2.4 现已发布！本次更新带来了显著的性能提升，优化了
 
 ## 性能提升 \{#performance}
 
-在 [react-dashboard](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467) 基准测试中，Rspack 2.4 的冷构建、缓存构建和 HMR 编译耗时均有所缩短。
+Rspack 2.4 相比 2.3 版本，在冷构建、缓存构建和 HMR 构建性能均有提升。
 
-Rspack 2.4 的平均冷构建耗时相比 2.3 **减少了 14.0%**。使用持久化缓存时，平均构建耗时**减少了 32.1%**。在开发模式下 HMR 的平均编译耗时**减少了 18.9%**。
+平均冷构建耗时相比 2.3 **减少了 14.0%**。使用持久化缓存时，平均构建耗时**减少了 32.1%**。在开发模式下 HMR 的平均编译耗时**减少了 18.9%**。
 
 ![react-dashboard 平均冷构建耗时减少 14.0%，使用持久化缓存时减少 32.1%，HMR 编译耗时减少 18.9%（40.76 ms 降至 33.04 ms）](/rspack-v2-4-cold-build.svg)
 
 冷构建时，平均峰值内存占用（RSS）从 1,422.5 MiB 降至 1,033.4 MiB，**降低了 27.4%**。
 
 ![react-dashboard 冷构建峰值内存（RSS）平均减少 27.4%](/rspack-v2-4-peak-memory.svg)
+
+[测试用例](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467)
 
 ### lazy barrel 优化 \{#lazy-barrel}
 
@@ -199,7 +201,7 @@ export default {
 
 ### 更精简的函数调用代码 \{#smaller-function-calls}
 
-Rspack 2.4 会分析 ESM 和 CommonJS 导出的函数，确认未使用 `this` 时移除 `(0, mod.fn)()` 包裹，直接输出 `mod.fn()`（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）。
+Rspack 现在会分析 ESM 和 CommonJS 导出的函数，确认未使用 `this` 时移除 `(0, mod.fn)()` 包裹，直接输出 `mod.fn()`（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）。
 
 构建产物常见的 `(0, ...)` 用于避免将 `mod` 作为 `this` 传入，压缩器难以跨模块消除。对 React 应用来说，`react` 和 `react/jsx-runtime` 是无法被模块合并的 CommonJS 包，此前每次 `jsx()` 和 Hook 调用都会带上这层开销，现在都可以直接精简：
 
