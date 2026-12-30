@@ -1,8 +1,9 @@
 use std::{
   collections::VecDeque,
   simd::{
-    Simd,
+    Select, Simd,
     cmp::{SimdPartialEq, SimdPartialOrd},
+    num::SimdUint,
   },
   str,
 };
@@ -39,6 +40,8 @@ const fn build_plain_ascii_name_byte_table() -> [bool; 256] {
 }
 
 const PLAIN_ASCII_NAME_BYTE: [bool; 256] = build_plain_ascii_name_byte_table();
+const ASCII_NAME_LANES: Simd<u8, 16> =
+  Simd::from_array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 
 const FLAT_PLAIN: u8 = 0;
 const FLAT_END: u8 = 1;
@@ -1312,7 +1315,7 @@ impl<'s> Lexer<'s> {
             TokenFlags::ascii(),
           )
         } else if self.starts_ident_at(start) {
-          self.scan_ident_like(start)
+          return self.scan_ident_like(start);
         } else {
           (
             TokenKind::Delim,
@@ -1366,7 +1369,7 @@ impl<'s> Lexer<'s> {
       }
       C_REVERSE_SOLIDUS => {
         if self.is_valid_escape_at(start) {
-          self.scan_ident_like(start)
+          return self.scan_ident_like(start);
         } else {
           (
             TokenKind::Delim,
@@ -1420,7 +1423,7 @@ impl<'s> Lexer<'s> {
         start + 2,
         TokenFlags::ascii(),
       ),
-      _ if self.starts_ident_at(start) => self.scan_ident_like(start),
+      _ if self.starts_ident_at(start) => return self.scan_ident_like(start),
       _ => (
         TokenKind::Delim,
         start + 1,
@@ -1558,12 +1561,18 @@ impl<'s> Lexer<'s> {
     }
   }
 
-  fn scan_ident_like(&mut self, start: usize) -> (TokenKind, usize, usize, usize, TokenFlags) {
-    let (name_end, name_flags) = self.scan_name_with_flags(start);
-    if self.value.get(name_end) != Some(&C_LEFT_PARENTHESIS) {
-      return (TokenKind::Ident, name_end, start, name_end, name_flags);
+  #[inline]
+  fn scan_ident_like(&mut self, start: usize) -> Token {
+    let (name_end, flags, next) = self.scan_name_impl(start, true);
+    if next == Some(C_LEFT_PARENTHESIS) {
+      return self.scan_function_like(start, name_end, flags);
     }
+    self.scan_pos = name_end as Pos;
+    let range = Range::new(start as Pos, self.scan_pos);
+    Token::with_flags(TokenKind::Ident, range, range, flags)
+  }
 
+  fn scan_function_like(&mut self, start: usize, name_end: usize, name_flags: TokenFlags) -> Token {
     let open_end = name_end + 1;
     let name = &self.value[start..name_end];
     // SAFETY: a scanned name starts and ends on UTF-8 boundaries.
@@ -1579,10 +1588,22 @@ impl<'s> Lexer<'s> {
         let (kind, end, value_start, value_end, url_flags) = self.scan_url(start, content_start);
         let mut flags = name_flags;
         flags.merge(url_flags);
-        return (kind, end, value_start, value_end, flags);
+        self.scan_pos = end as Pos;
+        return Token::with_flags(
+          kind,
+          Range::new(start as Pos, self.scan_pos),
+          Range::new(value_start as Pos, value_end as Pos),
+          flags,
+        );
       }
     }
-    (TokenKind::Function, open_end, start, name_end, name_flags)
+    self.scan_pos = open_end as Pos;
+    Token::with_flags(
+      TokenKind::Function,
+      Range::new(start as Pos, self.scan_pos),
+      Range::new(start as Pos, name_end as Pos),
+      name_flags,
+    )
   }
 
   fn scan_url(
@@ -1835,15 +1856,36 @@ impl<'s> Lexer<'s> {
   }
 
   #[inline]
-  fn scan_plain_ascii_name(&self, mut position: usize) -> usize {
-    while self
-      .value
-      .get(position)
-      .is_some_and(|byte| PLAIN_ASCII_NAME_BYTE[*byte as usize])
-    {
-      position += 1;
+  fn scan_plain_ascii_name(&self, position: usize) -> usize {
+    self.scan_ascii_name_prefix(position).0
+  }
+
+  #[inline]
+  fn scan_ascii_name_prefix(&self, mut position: usize) -> (usize, Option<u8>) {
+    let mut rest = self.value.get(position..).unwrap_or_default();
+    while let Some((block, tail)) = rest.split_first_chunk::<16>() {
+      let bytes = Simd::from_array(*block);
+      let lowercase = bytes | Simd::splat(0x20);
+      let letters = (lowercase - Simd::splat(b'a')).simd_le(Simd::splat(25));
+      let digits = (bytes - Simd::splat(b'0')).simd_le(Simd::splat(9));
+      let valid = letters
+        | digits
+        | bytes.simd_eq(Simd::splat(C_LOW_LINE))
+        | bytes.simd_eq(Simd::splat(C_HYPHEN_MINUS));
+      // Valid lanes cannot reduce the position of the first non-name byte.
+      let first_invalid = valid.select(Simd::splat(16), ASCII_NAME_LANES).reduce_min() as usize;
+      if first_invalid < 16 {
+        return (position + first_invalid, Some(block[first_invalid]));
+      }
+      position += 16;
+      rest = tail;
     }
-    position
+    for (offset, &byte) in rest.iter().enumerate() {
+      if !PLAIN_ASCII_NAME_BYTE[byte as usize] {
+        return (position + offset, Some(byte));
+      }
+    }
+    (position + rest.len(), None)
   }
 
   #[inline]
@@ -1890,11 +1932,23 @@ impl<'s> Lexer<'s> {
 
   #[inline]
   fn scan_name_with_flags(&self, position: usize) -> (usize, TokenFlags) {
-    self.scan_name_impl(position, true)
+    let (end, flags, _) = self.scan_name_impl(position, true);
+    (end, flags)
   }
 
   #[inline]
-  fn scan_name_impl(&self, mut position: usize, track_flags: bool) -> (usize, TokenFlags) {
+  fn scan_name_impl(&self, start: usize, track_flags: bool) -> (usize, TokenFlags, Option<u8>) {
+    let (position, next) = self.scan_ascii_name_prefix(start);
+    if matches!(next, Some(0 | C_REVERSE_SOLIDUS | 0x80..=u8::MAX)) {
+      // Continue at the first special byte; the ASCII run needs no flags.
+      let (end, flags) = self.scan_name_non_plain(position, track_flags);
+      return (end, flags, self.value.get(end).copied());
+    }
+    (position, TokenFlags::ascii(), next)
+  }
+
+  #[cold]
+  fn scan_name_non_plain(&self, mut position: usize, track_flags: bool) -> (usize, TokenFlags) {
     let bytes = self.value;
     let mut flags = TokenFlags::ascii();
     while position < bytes.len() {
