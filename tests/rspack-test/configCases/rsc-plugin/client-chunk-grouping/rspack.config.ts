@@ -18,6 +18,7 @@ const clientPaths = {
     'src/clients/PageOneDynamicClient.js',
   ),
   pageTwo: path.join(import.meta.dirname, 'src/clients/PageTwoClient.js'),
+  eagerRoot: path.join(import.meta.dirname, 'src/clients/EagerRoot.js'),
   rootA: path.join(import.meta.dirname, 'src/clients/RootOnlyA.js'),
   rootB: path.join(import.meta.dirname, 'src/clients/RootOnlyB.js'),
   sharedAcrossPages: path.join(
@@ -142,11 +143,25 @@ export default defineConfig([
           const sharedRootAndPage = getClient(clientPaths.sharedRootAndPage);
           const sharedServerChild = getClient(clientPaths.sharedServerChild);
 
+          // Both references share a JS chunk but belong to different route blocks.
+          expect(pageOneA.chunks).toContain('page-clients');
+          expect(pageTwo.chunks).toContain('page-clients');
+          expect(pageOneA.cssFiles).toEqual(
+            mainEntry.entryCssFiles[pageOnePath],
+          );
+          expect(pageTwo.cssFiles).toEqual(
+            mainEntry.entryCssFiles[pageTwoPath],
+          );
+
           expectSameChunks(pageOneA, pageOneB);
           expectDifferentChunks(pageOneA, pageOneDynamic);
           expectDifferentChunks(pageOneA, sharedServerChild);
           expectDifferentChunks(pageOneA, pageTwo);
 
+          const eagerRoot = getClient(clientPaths.eagerRoot);
+          expect(eagerRoot.cssFiles).toEqual(['/main.css']);
+          expect(eagerRoot.chunks).toEqual([]);
+          expect(rootA.cssFiles).not.toContain('/main.css');
           expectSameChunks(rootA, rootB);
           expectDifferentChunks(rootA, pageOneA);
 
@@ -166,17 +181,17 @@ export default defineConfig([
             ),
           ).toHaveLength(1);
 
-          expect(pageOneA.cssFiles).toBeDefined();
+          // SplitChunks extracts the shared stylesheet before each page's own CSS.
+          expect(pageOneA.cssFiles).toHaveLength(2);
+          expect(pageTwo.cssFiles).toHaveLength(2);
+          expect(pageOneA.cssFiles?.[0]).toBe(pageTwo.cssFiles?.[0]);
+          expect(pageOneA.cssFiles?.[1]).not.toBe(pageTwo.cssFiles?.[1]);
           expect(pageOneB.cssFiles).toBeDefined();
           expect(pageOneDynamic.cssFiles).toBeDefined();
           expect(sharedServerChild.cssFiles).toBeDefined();
-          expect(pageTwo.cssFiles).toBeDefined();
           expect(mainEntry.entryCssFiles[pageOnePath]).toBeDefined();
           expect(mainEntry.entryCssFiles[pageTwoPath]).toBeDefined();
 
-          expect(mainEntry.entryCssFiles[pageOnePath]).toEqual(
-            pageOneA.cssFiles,
-          );
           expect(mainEntry.entryCssFiles[pageOnePath]).toEqual(
             pageOneB.cssFiles,
           );
@@ -185,9 +200,6 @@ export default defineConfig([
           );
           expect(mainEntry.entryCssFiles[pageOnePath]).not.toEqual(
             sharedServerChild.cssFiles,
-          );
-          expect(mainEntry.entryCssFiles[pageTwoPath]).toEqual(
-            pageTwo.cssFiles,
           );
         },
       }),
@@ -200,6 +212,9 @@ export default defineConfig([
   {
     mode: 'development',
     target: 'web',
+    output: {
+      cssFilename: '[name].css',
+    },
     entry: {
       main: {
         import: './src/framework/entry.client.js',
@@ -251,6 +266,7 @@ export default defineConfig([
           expect(pageTwoCss).not.toContain('page-one-client-a-css');
           expect(pageTwoCss).not.toContain('shared-across-pages-client-css');
 
+          expect(findCssAsset(compilation, 'eager-root-css')).toBe('main.css');
           const rootCssFile = findCssAsset(compilation, 'root-client-a-css');
           const rootCss = readAsset(compilation, rootCssFile);
           expect(rootCssFile).not.toBe(pageOneCssFile);
@@ -277,6 +293,15 @@ export default defineConfig([
     optimization: {
       moduleIds: 'named',
       chunkIds: 'named',
+      splitChunks: {
+        cacheGroups: {
+          pageClients: {
+            test: /[\\/]Page(?:OneClientA|TwoClient)\.js$/,
+            name: 'page-clients',
+            enforce: true,
+          },
+        },
+      },
     },
   },
 ]);
