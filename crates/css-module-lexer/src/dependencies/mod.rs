@@ -29,7 +29,7 @@ use crate::{
   dependency_types::{
     Dependency, DependencyContext, LocalIdentKind, Mode, Range, Warning, WarningKind,
   },
-  lexer::{Token, TokenKind, TokenStream},
+  lexer::{DeclarationPreparation, Token, TokenKind, TokenStream},
   parser::{BlockItemKind, BlockItemProgress, RecoveryBoundary, resolve_block_item},
 };
 
@@ -139,10 +139,11 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     selector_fast_forward_enabled: bool,
   ) {
     loop {
+      let (item, progress) = stream.next_with_progress(keep_comments);
+      let token = item.token;
       if self.scan_context == ScanContext::BlockItem && stream.block_item.is_none() {
-        let first = stream.peek(keep_comments).token;
-        if first.kind == TokenKind::Ident {
-          let name = stream.slice_trusted(first.range.start, first.range.end);
+        if token.kind == TokenKind::Ident {
+          let name = stream.slice_trusted(token.range.start, token.range.end);
           let custom = dashed_ident_name_start(name).is_some();
           let property_local = has_mode
             && self
@@ -158,15 +159,33 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
               PropertyKind::Generic
             }
           } else {
-            Self::classify_property(name, first.flags, property_local)
+            Self::classify_property(name, token.flags, property_local)
           };
-          let (prepared, flat_probe_blocked_until) = stream.prepare_declaration(
-            first,
-            custom,
-            property == PropertyKind::Generic && self.icss_symbols.is_empty() && !keep_comments,
-            property_local,
-          );
-          if !prepared {
+          let flat =
+            property == PropertyKind::Generic && self.icss_symbols.is_empty() && !keep_comments;
+          let mut colon = token.range.end;
+          if flat
+            && !custom
+            && self.balanced.is_empty()
+            && stream.byte_at(colon).is_some_and(is_css_space_byte)
+          {
+            // Bound lookahead so a failed probe never walks a run of trivia twice.
+            colon += 1;
+          }
+          let preparation =
+            stream.prepare_declaration_after_ident(colon, custom, flat, property_local);
+          if let DeclarationPreparation::Flat { .. } = preparation {
+            // Match the state after a generic name, colon and value. The
+            // normal recovery path still handles the semicolon, '}' or EOF.
+            self.declaration.reset();
+            self.is_next_rule_prelude = false;
+            self.set_scan_context(stream, ScanContext::GenericValue);
+            continue;
+          }
+          if let DeclarationPreparation::Candidate {
+            flat_probe_blocked_until,
+          } = preparation
+          {
             self.block_item_checkpoint = Some(BlockItemCheckpoint {
               dependencies: self.dependency_context.checkpoint(),
               balanced: self.balanced.len(),
@@ -180,18 +199,24 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
               }),
             });
             self.handle_warning.deferred = true;
-            stream.begin_block_item(custom, has_mode, flat_probe_blocked_until);
+            stream.begin_block_item(item, custom, has_mode, flat_probe_blocked_until);
           }
           self.declaration.kind = property;
           self.declaration.phase = if property == PropertyKind::CustomProperty {
-            DeclarationPhase::PendingCustomProperty(first.range)
+            DeclarationPhase::PendingCustomProperty(token.range)
           } else {
             DeclarationPhase::None
           };
           self.is_next_rule_prelude = false;
           self.set_scan_context(stream, ScanContext::DeclarationName);
+          // Only composes needs the identifier handler. Other property
+          // names have no further semantic effects.
+          if property != PropertyKind::Composes {
+            self.declaration.important_pending = false;
+            continue;
+          }
         } else if !matches!(
-          first.kind,
+          token.kind,
           TokenKind::Comment
             | TokenKind::BadComment
             | TokenKind::AtKeyword
@@ -208,8 +233,6 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           self.set_scan_context(stream, ScanContext::Selector);
         }
       }
-      let (item, progress) = stream.next_with_progress(keep_comments);
-      let token = item.token;
       if self.apply_block_item_progress(stream, keep_comments, progress) {
         continue;
       }

@@ -785,3 +785,159 @@ fn flat_value_fast_path_preserves_local_vars_and_functions() {
   assert_local_var_dependency(global_input, &dependencies[2], "scoped", None);
   assert_eq!(dependencies.len(), 3);
 }
+
+#[test]
+fn flat_declarations_leave_boundaries_for_local_properties_and_following_rules() {
+  for ending in [";", "}", ""] {
+    let input = format!(
+      ".a{{margin:0;opacity:;--tone:red;color:var(--tone);top:1px}}.b{{inset:0;background:url(x.svg);left:2px{ending}"
+    );
+    let (dependencies, warnings) = collect_dependencies(&input, Mode::Local);
+    assert!(warnings.is_empty(), "{input}");
+    assert_eq!(dependencies.len(), 5);
+    assert_local_class_dependency(&input, &dependencies[0], ".a", false);
+    assert_local_var_decl_dependency(&input, &dependencies[1], "tone");
+    assert_local_var_dependency(&input, &dependencies[2], "tone", None);
+    assert_local_class_dependency(&input, &dependencies[3], ".b", false);
+    assert_url_dependency(
+      &input,
+      &dependencies[4],
+      "x.svg",
+      UrlRangeKind::Function,
+      "url(x.svg)",
+    );
+  }
+}
+
+#[test]
+fn nested_rule_replays_its_leading_icss_identifier() {
+  let input = indoc! {r#"
+    @value tag: button;
+    .a {
+      margin: 0;
+      /* before the type selector */ tag:hover .child { color: tag }
+      --tone /**/ : tag !important;
+      color: var(--tone);
+    }
+  "#};
+  let (dependencies, warnings) = collect_dependencies(input, Mode::Local);
+  assert!(warnings.is_empty());
+  assert_eq!(dependencies.len(), 9);
+  assert_local_class_dependency(input, &dependencies[2], ".a", false);
+  assert_icss_symbol_dependency(input, &dependencies[3], "tag", "tag");
+  assert_local_class_dependency(input, &dependencies[4], ".child", false);
+  assert_icss_symbol_dependency(input, &dependencies[5], "tag", "tag");
+  assert_local_var_decl_dependency(input, &dependencies[6], "tone");
+  assert_icss_symbol_dependency(input, &dependencies[7], "tag", "tag");
+  assert_local_var_dependency(input, &dependencies[8], "tone", None);
+}
+
+#[test]
+fn whitespace_before_colon_preserves_value_and_selector_dependencies() {
+  let input = indoc! {r#"
+    .outer {
+      padding : 0;
+      color /* gap */ : var(--accent);
+      a :hover .leaf { margin : 1px; background : url(icon.svg) }
+      span .other { width: 2px }
+    }
+  "#};
+  for mode in [Mode::Local, Mode::Pure] {
+    let (dependencies, warnings) = collect_dependencies(input, mode);
+    assert!(warnings.is_empty());
+    assert_eq!(dependencies.len(), 5);
+    assert_local_class_dependency(input, &dependencies[0], ".outer", false);
+    assert_local_var_dependency(input, &dependencies[1], "accent", None);
+    assert_local_class_dependency(input, &dependencies[2], ".leaf", false);
+    assert_url_dependency(
+      input,
+      &dependencies[3],
+      "icon.svg",
+      UrlRangeKind::Function,
+      "url(icon.svg)",
+    );
+    assert_local_class_dependency(input, &dependencies[4], ".other", false);
+  }
+}
+
+#[test]
+fn comma_lists_preserve_value_dependencies_and_nested_selector_arms() {
+  let input = indoc! {r#"
+    .a {
+      font-family: Arial, 宋体, \46 oo, var(--fallback);
+      background: none, none, url(icon.svg);
+      a:hover, b:focus .child { color: var(--text) }
+    }
+  "#};
+  for mode in [Mode::Local, Mode::Pure] {
+    let (dependencies, warnings) = collect_dependencies(input, mode);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(dependencies.len(), 5);
+    assert_local_class_dependency(input, &dependencies[0], ".a", false);
+    assert_local_var_dependency(input, &dependencies[1], "fallback", None);
+    assert_url_dependency(
+      input,
+      &dependencies[2],
+      "icon.svg",
+      UrlRangeKind::Function,
+      "url(icon.svg)",
+    );
+    assert_local_class_dependency(input, &dependencies[3], ".child", false);
+    assert_local_var_dependency(input, &dependencies[4], "text", None);
+  }
+}
+
+#[test]
+fn semicolon_after_nested_url_does_not_start_a_declaration() {
+  let input = ".a{--items:[url(a.svg);--inner:url(b.svg)];--next:url(c.svg)}";
+  for mode in [Mode::Css, Mode::Local, Mode::Pure] {
+    let (dependencies, warnings) = collect_dependencies(input, mode);
+    assert!(warnings.is_empty());
+    let mut deps = dependencies.iter();
+    if mode != Mode::Css {
+      assert_local_class_dependency(input, deps.next().expect("class"), ".a", false);
+      assert_local_var_decl_dependency(input, deps.next().expect("first property"), "items");
+    }
+    for (request, text) in [("a.svg", "url(a.svg)"), ("b.svg", "url(b.svg)")] {
+      assert_url_dependency(
+        input,
+        deps.next().expect("nested URL"),
+        request,
+        UrlRangeKind::Function,
+        text,
+      );
+    }
+    if mode != Mode::Css {
+      assert_local_var_decl_dependency(input, deps.next().expect("next property"), "next");
+    }
+    assert_url_dependency(
+      input,
+      deps.next().expect("final URL"),
+      "c.svg",
+      UrlRangeKind::Function,
+      "url(c.svg)",
+    );
+    assert!(deps.next().is_none());
+  }
+}
+
+#[test]
+fn pure_declarations_preserve_magic_comments_and_selector_warnings() {
+  let input = indoc! {r#"
+    :global(.host) {
+      box-shadow: 0 1px 2px #444, 0 2px 4px #222;
+      color: red /* cssmodules-pure-ignore */;
+      :global(.ignored) { margin: 0 }
+      :global(.checked) { padding: 0 }
+    }
+  "#};
+  let (_, warnings) = collect_dependencies(input, Mode::Pure);
+  assert_eq!(warnings.len(), 2, "{warnings:?}");
+  for (warning, selector) in warnings.iter().zip([":global(.host)", ":global(.checked)"]) {
+    assert!(
+      Lexer::slice_range(input, warning.range())
+        .expect("selector warning")
+        .contains(selector)
+    );
+  }
+}

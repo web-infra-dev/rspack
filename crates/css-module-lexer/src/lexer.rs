@@ -444,27 +444,36 @@ impl<'s> Lexer<'s> {
     {
       return None;
     }
-    // Each suffix byte is scanned by `scan_flat_value` at most once per
-    // block item: a failed probe from prepare_declaration or an earlier
-    // re-entry records the bailout position so overlapping retries are skipped.
-    if options.allow_flat_scan
-      && !options.keep_comments
-      && !options.preserve_strings
-      && !options.preserve_delimiters
-      && !value_is_nested(state, &block_item)
-      && let Some(candidate) = block_item.as_mut()
-      && position as Pos >= candidate.flat_probe_blocked_until
-    {
-      match self.scan_flat_value(position, !options.track_local_functions) {
-        Ok(end) => {
-          if end > position {
-            note_opaque_value(&mut block_item);
+    if !value_is_nested(state, &block_item) {
+      // A dependency such as url(...) often ends the value. Its terminator
+      // already belongs to the token stream, unless a component is open.
+      if matches!(
+        self.value.get(position),
+        Some(&C_SEMICOLON | &C_RIGHT_CURLY)
+      ) {
+        return None;
+      }
+      // Each suffix byte is scanned by `scan_flat_value` at most once per
+      // block item: a failed probe from probe_declaration or an earlier
+      // re-entry records the bailout position so overlapping retries are skipped.
+      if options.allow_flat_scan
+        && !options.keep_comments
+        && !options.preserve_strings
+        && !options.preserve_delimiters
+        && let Some(candidate) = block_item.as_mut()
+        && position as Pos >= candidate.flat_probe_blocked_until
+      {
+        match self.scan_flat_value(position, !options.track_local_functions) {
+          Ok(end) => {
+            if end > position {
+              note_opaque_value(&mut block_item);
+            }
+            self.scan_pos = end as Pos;
+            return None;
           }
-          self.scan_pos = end as Pos;
-          return None;
-        }
-        Err(bail_pos) => {
-          candidate.flat_probe_blocked_until = (bail_pos as Pos).saturating_add(1);
+          Err(bail_pos) => {
+            candidate.flat_probe_blocked_until = (bail_pos as Pos).saturating_add(1);
+          }
         }
       }
     }
@@ -475,16 +484,23 @@ impl<'s> Lexer<'s> {
       preserve_selector && options.property.is_none() && !options.preserve_delimiters;
     let preserve_delimiters =
       options.preserve_delimiters || (preserve_selector && !defer_rule_events);
+    // Custom properties only need identifier lookups for ICSS references.
+    // Functions and !important still use the normal special-value rules.
+    let candidate_property = options
+      .property
+      .filter(|property| *property != PropertyKind::CustomProperty || icss_symbols.is_some());
     let validating = block_item.is_some();
     let mut trivia_start = position;
     let mut trivia_comment = None;
     let mut trivia_whitespace = false;
-    while position < self.value.len() {
-      let byte = self.value[position];
+    while let Some(mut byte) = self.value.get(position).copied() {
       if is_white_space(byte) {
         trivia_whitespace = true;
-        position += 1;
-        continue;
+        position = self.skip_white_space(position + 1);
+        let Some(&next) = self.value.get(position) else {
+          break;
+        };
+        byte = next;
       }
 
       if byte == C_SOLIDUS && self.value.get(position + 1) == Some(&C_ASTERISK) {
@@ -530,28 +546,36 @@ impl<'s> Lexer<'s> {
         continue;
       }
 
+      // Only plain ASCII names can be skipped here. Hand escapes, NUL
+      // and non-ASCII starts to the tokenizer before advancing the cursor.
       let starts_ident = match byte {
-        C_HYPHEN_MINUS | C_REVERSE_SOLIDUS => self.starts_ident_at(position),
-        _ => is_name_start_byte(byte),
+        C_HYPHEN_MINUS => self.starts_ident_at(position),
+        C_REVERSE_SOLIDUS if self.starts_ident_at(position) => break,
+        0 | 0x80..=0xff => break,
+        _ => byte == C_LOW_LINE || byte.is_ascii_alphabetic(),
       };
       if starts_ident {
-        let end = self.scan_plain_ascii_name(position);
-        if end == position || self.raw_name_needs_tokenizer(end) {
+        let end = self.scan_plain_ascii_name(position + 1);
+        if self.raw_name_needs_tokenizer(end) {
           break;
         }
         let flags = TokenFlags::ascii();
         let name = unsafe { str::from_utf8_unchecked(&self.value[position..end]) };
         let is_function = self.value.get(end) == Some(&C_LEFT_PARENTHESIS);
+        let is_candidate = !flags.has_escape()
+          && (is_candidate(name)
+            || candidate_property
+              .is_some_and(|property| special_value_is_candidate(property, name, icss_symbols)));
+        // Plain url() always needs the tokenizer to distinguish a quoted
+        // function from a URL token. Leave the cursor at the start of its name.
+        if is_function && name.eq_ignore_ascii_case("url") {
+          break;
+        }
         let function = if is_function {
           FunctionKind::classify(name, flags)
         } else {
           FunctionKind::Other
         };
-        let is_candidate = !flags.has_escape()
-          && (is_candidate(name)
-            || options
-              .property
-              .is_some_and(|property| special_value_is_candidate(property, name, icss_symbols)));
         let is_dependency_function = is_function
           && if options.track_local_functions {
             function.is_dependency()
@@ -568,27 +592,24 @@ impl<'s> Lexer<'s> {
           || is_dependency_function
           || (is_function && preserve_delimiters)
         {
-          let is_url = function == FunctionKind::Url;
-          if !is_url {
-            let token_end = if is_function { end + 1 } else { end };
-            candidate_token = Some(BufferedToken::new(
-              TokenWithTrivia {
-                token: Token::with_flags(
-                  if is_function {
-                    TokenKind::Function
-                  } else {
-                    TokenKind::Ident
-                  },
-                  Range::new(position as Pos, token_end as Pos),
-                  Range::new(position as Pos, end as Pos),
-                  flags,
-                ),
-                leading,
-              },
-              function,
-            ));
-            position = token_end;
-          }
+          let token_end = if is_function { end + 1 } else { end };
+          candidate_token = Some(BufferedToken::new(
+            TokenWithTrivia {
+              token: Token::with_flags(
+                if is_function {
+                  TokenKind::Function
+                } else {
+                  TokenKind::Ident
+                },
+                Range::new(position as Pos, token_end as Pos),
+                Range::new(position as Pos, end as Pos),
+                flags,
+              ),
+              leading,
+            },
+            function,
+          ));
+          position = token_end;
           break;
         }
         if is_function {
@@ -1814,6 +1835,16 @@ impl<'s> Lexer<'s> {
 
   #[inline]
   fn scan_raw_numeric_end(&self, start: usize) -> Option<usize> {
+    // Two letters after a digit start a unit (e.g. 1em or 2px), never
+    // an exponent. Leave any trailing whitespace for the trivia scanner.
+    match &self.value[start..] {
+      [b'0'..=b'9', next, ..] if is_white_space(*next) => return Some(start + 1),
+      [b'0'..=b'9', a, b, ..] if a.is_ascii_alphabetic() && b.is_ascii_alphabetic() => {
+        let end = self.scan_plain_ascii_name(start + 3);
+        return (!self.raw_name_needs_tokenizer(end)).then_some(end);
+      }
+      _ => {}
+    }
     let end = self.scan_number_end(start);
     if self.value.get(end) == Some(&C_PERCENTAGE) {
       return Some(end + 1);
@@ -1974,6 +2005,17 @@ impl<'s> Lexer<'s> {
   }
 }
 
+/// How much of a possible declaration can be resolved without speculation.
+pub(crate) enum DeclarationPreparation {
+  /// A generic declaration with no dependency events before its terminator.
+  Flat { end: Pos },
+  /// The name identifies a custom property. Its value still needs parsing.
+  Custom,
+  /// Keep the rule alternative alive. Do not retry a failed flat scan before
+  /// the first position past its bailout byte.
+  Candidate { flat_probe_blocked_until: Pos },
+}
+
 /// The single forward stream used by dependency extraction.
 ///
 /// The stream owns the scanner, buffered lookahead, and the rule alternative
@@ -2003,7 +2045,6 @@ pub(crate) struct TokenStream<'a, 's> {
   pub(crate) block_item: Option<BlockItemCandidates>,
   rule_events: Vec<BufferedToken>,
   function_kind: FunctionKind,
-  parsed_value_end: Option<Pos>,
 }
 
 /// The raw scanner can save selector events without dispatching them through
@@ -2210,7 +2251,6 @@ impl<'a, 's> TokenStream<'a, 's> {
       block_item: None,
       rule_events: Vec::new(),
       function_kind: FunctionKind::Other,
-      parsed_value_end: None,
     }
   }
 
@@ -2268,11 +2308,65 @@ impl<'a, 's> TokenStream<'a, 's> {
       .map_or(BlockItemProgress::Continue, |candidate| candidate.progress)
   }
 
-  /// Resolve cheap prefixes with their semantic result. The validated range
-  /// is consumed by the value parser, so it never scans this text again.
-  /// Return whether the declaration is prepared and, on failure, the first
-  /// position past the failed flat scan's bailout so candidate parsing never
-  /// rescans overlapping suffixes.
+  /// Resolve a declaration prefix without advancing beyond the name.
+  /// The caller must have no outstanding lookahead after the identifier.
+  #[inline]
+  fn probe_declaration(
+    &self,
+    colon: Pos,
+    custom: bool,
+    flat: bool,
+    track_local_functions: bool,
+  ) -> DeclarationPreparation {
+    if (!custom && !flat) || self.byte_at(colon) != Some(C_COLON) {
+      return DeclarationPreparation::Candidate {
+        flat_probe_blocked_until: 0,
+      };
+    }
+    if flat {
+      match self
+        .lexer
+        .scan_flat_value(colon as usize + 1, !track_local_functions)
+      {
+        Ok(end) => return DeclarationPreparation::Flat { end: end as Pos },
+        Err(bail_pos) if !custom => {
+          return DeclarationPreparation::Candidate {
+            flat_probe_blocked_until: (bail_pos as Pos).saturating_add(1),
+          };
+        }
+        Err(_) => {}
+      }
+    }
+    DeclarationPreparation::Custom
+  }
+
+  /// Called immediately after consuming the identifier of a block item.
+  #[inline]
+  pub(crate) fn prepare_declaration_after_ident(
+    &mut self,
+    colon: Pos,
+    custom: bool,
+    flat: bool,
+    track_local_functions: bool,
+  ) -> DeclarationPreparation {
+    if !self.buffered.is_empty() {
+      return DeclarationPreparation::Candidate {
+        flat_probe_blocked_until: 0,
+      };
+    }
+    let result = self.probe_declaration(colon, custom, flat, track_local_functions);
+    if let DeclarationPreparation::Flat { end } = result {
+      debug_assert!(self.block_item.is_none());
+      debug_assert_eq!(self.lexer.scan_pos(), self.consumed);
+      // Leave the terminator for the normal recovery handler.
+      self.lexer.scan_pos = end;
+      self.consumed = end;
+    }
+    result
+  }
+
+  /// Keep the test stream's peek-based interface without consuming the name.
+  #[cfg(feature = "testing")]
   pub(crate) fn prepare_declaration(
     &mut self,
     ident: Token,
@@ -2280,44 +2374,42 @@ impl<'a, 's> TokenStream<'a, 's> {
     flat: bool,
     track_local_functions: bool,
   ) -> (bool, Pos) {
-    if self.byte_at(ident.range.end) != Some(C_COLON) {
-      return (false, 0);
-    }
-    if !custom && !flat {
-      return (false, 0);
-    }
-    // `peek` has already buffered the identifier. Its colon is read once too.
     if self.buffered.len() != 1 {
       return (false, 0);
     }
-    let end = if flat {
-      match self
-        .lexer
-        .scan_flat_value(ident.range.end as usize + 1, !track_local_functions)
-      {
-        Ok(end) => Some(end as Pos),
-        Err(_) if custom => None,
-        Err(bail_pos) => return (false, (bail_pos as Pos).saturating_add(1)),
+    match self.probe_declaration(ident.range.end, custom, flat, track_local_functions) {
+      DeclarationPreparation::Candidate {
+        flat_probe_blocked_until,
+      } => (false, flat_probe_blocked_until),
+      _ => {
+        let colon = self.read_significant(false);
+        debug_assert_eq!(colon.token.kind, TokenKind::Colon);
+        self.buffered.push_back(colon);
+        (true, 0)
       }
-    } else {
-      None
-    };
-    let colon = self.read_significant(false);
-    debug_assert_eq!(colon.token.kind, TokenKind::Colon);
-    self.buffered.push_back(colon);
-    self.parsed_value_end = end;
-    (true, 0)
+    }
   }
 
   pub(crate) fn begin_block_item(
     &mut self,
+    first: TokenWithTrivia,
     custom: bool,
     has_mode: bool,
     flat_probe_blocked_until: Pos,
   ) {
-    let mut candidate = BlockItemCandidates::new(custom, has_mode);
-    candidate.flat_probe_blocked_until = flat_probe_blocked_until;
-    self.block_item = Some(candidate);
+    // The name was consumed before either grammar was active. Keep its
+    // trivia for replay if the selector wins in CSS Modules mode.
+    debug_assert_eq!(first.token.kind, TokenKind::Ident);
+    if has_mode {
+      self
+        .rule_events
+        .push(BufferedToken::new(first, self.function_kind));
+    }
+    self.block_item = Some(BlockItemCandidates::after_ident(
+      custom,
+      has_mode,
+      flat_probe_blocked_until,
+    ));
   }
 
   /// Select the semantic result without re-tokenizing the source. A declaration
@@ -2578,12 +2670,6 @@ impl<'a, 's> TokenStream<'a, 's> {
     track_local_functions: bool,
   ) {
     if !self.buffered.is_empty() {
-      return;
-    }
-    if let Some(end) = self.parsed_value_end.take() {
-      debug_assert!(self.lexer.scan_pos() <= end);
-      self.lexer.scan_pos = end;
-      self.consumed = end;
       return;
     }
     let candidate = self.lexer.fast_forward_generic_value(

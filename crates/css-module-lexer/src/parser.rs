@@ -117,9 +117,6 @@ impl DeclarationCandidate {
       return;
     }
     self.state = match self.state {
-      DeclarationState::Colon if token.kind == TokenKind::Colon => {
-        DeclarationState::Value { has_value: false }
-      }
       DeclarationState::Value { .. }
       | DeclarationState::AfterCurly
       | DeclarationState::AfterImportant
@@ -187,7 +184,6 @@ pub(crate) struct BlockItemCandidates {
   declaration: DeclarationCandidate,
   rule: RuleCandidate,
   custom: bool,
-  first: bool,
   has_mode: bool,
   pub(crate) progress: BlockItemProgress,
   retain_next_atom: bool,
@@ -197,7 +193,8 @@ pub(crate) struct BlockItemCandidates {
 }
 
 impl BlockItemCandidates {
-  pub(crate) fn new(custom: bool, has_mode: bool) -> Self {
+  /// Both alternatives have consumed the leading identifier.
+  pub(crate) fn after_ident(custom: bool, has_mode: bool, flat_probe_blocked_until: Pos) -> Self {
     Self {
       declaration: DeclarationCandidate {
         state: DeclarationState::Colon,
@@ -205,13 +202,12 @@ impl BlockItemCandidates {
       },
       rule: RuleCandidate::Prelude,
       custom,
-      first: true,
       has_mode,
       progress: BlockItemProgress::Continue,
       retain_next_atom: true,
       retain_current_atom: true,
       preserve_next_ident: false,
-      flat_probe_blocked_until: 0,
+      flat_probe_blocked_until,
     }
   }
 
@@ -234,22 +230,30 @@ impl BlockItemCandidates {
         && source
           .get(token.range.start as usize)
           .is_some_and(|byte| matches!(byte, b'.' | b'#')));
+    // The first colon cannot resolve the rule alternative or change
+    // component nesting. A custom property commits immediately.
+    if token.kind == TokenKind::Colon && matches!(self.declaration.state, DeclarationState::Colon) {
+      self.declaration.state = DeclarationState::Value { has_value: false };
+      if self.custom {
+        self.progress = BlockItemProgress::Finished(BlockItemKind::Declaration);
+      }
+      return;
+    }
     // Ordinary atoms cannot select a rule or change nesting. The semantic
     // scanner already classified them; only the first value atom matters.
-    if !self.first
-      && matches!(
-        token.kind,
-        TokenKind::Ident
-          | TokenKind::Number
-          | TokenKind::Dimension
-          | TokenKind::Percentage
-          | TokenKind::Hash
-          | TokenKind::IdHash
-          | TokenKind::Url
-          | TokenKind::QuotedString
-          | TokenKind::Delim
-      )
-    {
+    if matches!(
+      token.kind,
+      TokenKind::Ident
+        | TokenKind::Number
+        | TokenKind::Dimension
+        | TokenKind::Percentage
+        | TokenKind::Hash
+        | TokenKind::IdHash
+        | TokenKind::Url
+        | TokenKind::QuotedString
+        | TokenKind::Delim
+        | TokenKind::Comma
+    ) {
       if let DeclarationState::Value { has_value } = &mut self.declaration.state {
         *has_value = true;
         return;
@@ -258,13 +262,18 @@ impl BlockItemCandidates {
         return;
       }
     }
+    // A component inside an ordinary value cannot select either
+    // grammar. Only EOF can end it without a matching closing token.
+    if matches!(self.declaration.state, DeclarationState::Value { .. })
+      && self.declaration.components.is_nested()
+      && token.kind != TokenKind::Eof
+    {
+      self.declaration.components.consume(token.kind);
+      return;
+    }
     self
       .rule
       .advance(token.kind, self.declaration.components.is_nested());
-    if self.first {
-      self.first = false;
-      return;
-    }
     self.declaration.advance(token, source);
     if self.declaration_rejected() && matches!(self.rule, RuleCandidate::Prelude) {
       self.declaration.components.consume(token.kind);
@@ -276,9 +285,6 @@ impl BlockItemCandidates {
         RuleCandidate::Rejected => BlockItemProgress::Finished(BlockItemKind::Invalid),
         RuleCandidate::Prelude => BlockItemProgress::ResolveRule,
       },
-      DeclarationState::Value { .. } if self.custom && token.kind == TokenKind::Colon => {
-        BlockItemProgress::Finished(BlockItemKind::Declaration)
-      }
       _ => BlockItemProgress::Continue,
     };
   }
