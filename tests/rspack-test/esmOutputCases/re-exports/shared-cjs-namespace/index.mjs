@@ -9,6 +9,11 @@ it("should share CommonJS namespaces with a split import() target", async () => 
   const loaded = await import("./publisher.mjs");
   expect(entry.captured).toBe(entry.read());
   expect(entry.captured.value).toBe(1);
+  const changed = await import(/* webpackIgnore: true */ "./changed.mjs");
+  expect(changed.ns.default.value).toBe(2);
+  entry.captured.default.replace(entry.captured.default);
+  const restored = await import(/* webpackIgnore: true */ "./restored.mjs");
+  expect(restored.ns).toBe(entry.captured);
   expect(ns).toBe(entry.ns);
   expect(ns).toBe(loaded.ns);
   expect(number.default).toBeNaN();

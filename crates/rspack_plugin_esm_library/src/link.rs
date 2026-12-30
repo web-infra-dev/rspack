@@ -766,7 +766,6 @@ impl EsmLibraryPlugin {
       .await?;
 
     // initialize data for link chunks
-    let mut namespace_factories = IdentifierSet::default();
     let mut link: FxHashMap<ChunkUkey, ChunkLinkContext> = compilation
       .build_chunk_graph_artifact
       .chunk_by_ukey
@@ -780,10 +779,13 @@ impl EsmLibraryPlugin {
         let mut decl_modules = IdentifierIndexSet::default();
         let mut hoisted_modules = IdentifierIndexSet::default();
 
-        let mut has_namespace_factory = false;
         for m in modules.iter() {
-          let codegen = compilation.code_generation_results.get_one(m);
-          if codegen.get(&SourceType::JavaScript).is_none() {
+          if compilation
+            .code_generation_results
+            .get_one(m)
+            .get(&SourceType::JavaScript)
+            .is_none()
+          {
             continue;
           }
 
@@ -795,13 +797,6 @@ impl EsmLibraryPlugin {
             hoisted_modules.insert(*m);
           } else {
             decl_modules.insert(*m);
-            if codegen
-              .runtime_requirements()
-              .contains(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT)
-            {
-              namespace_factories.insert(*m);
-              has_namespace_factory = true;
-            }
           }
         }
 
@@ -816,8 +811,7 @@ impl EsmLibraryPlugin {
           .sort_by_key_owned(|module_id| module_graph.get_post_order_index(module_id))
           .collect();
 
-        let mut chunk_link = ChunkLinkContext::new(*ukey, hoisted_modules, decl_modules);
-        chunk_link.has_namespace_factory = has_namespace_factory;
+        let chunk_link = ChunkLinkContext::new(*ukey, hoisted_modules, decl_modules);
 
         (*ukey, chunk_link)
       })
@@ -1177,32 +1171,6 @@ var {} = {{}};
       let chunk = Self::get_module_chunk(module, compilation)?;
       let chunk_link = link.get_mut_unwrap(&chunk);
       chunk_link.namespace_object_sources.insert(module, source);
-    }
-
-    // Include namespaces requested while rendering import() targets as well as
-    // static imports. Wrapped consumers also use the runtime namespace cache.
-    let mut first = IdentifierMap::<&mut bool>::default();
-    for interop in link
-      .values_mut()
-      .flat_map(|chunk| chunk.required.values_mut())
-    {
-      if interop.namespace_object.is_some() || interop.namespace_object2.is_some() {
-        let shared = &mut interop.shared_namespace;
-        if let Some(previous) = first.get_mut(&interop.module) {
-          **previous = true;
-          *shared = true;
-        } else {
-          *shared = !namespace_factories.is_empty()
-            && module_graph
-              .get_incoming_connections(&interop.module)
-              .any(|edge| {
-                edge
-                  .original_module_identifier
-                  .is_some_and(|origin| namespace_factories.contains(&origin))
-              });
-          first.insert(interop.module, shared);
-        }
-      }
     }
 
     let mut links = self.links.borrow_mut();
@@ -1772,7 +1740,6 @@ var {} = {{}};
       default_exported: None,
       namespace_object: None,
       namespace_object2: None,
-      shared_namespace: false,
       property_access: Default::default(),
     });
 

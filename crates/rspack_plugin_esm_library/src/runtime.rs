@@ -42,11 +42,19 @@ impl RuntimeModule for EsmSharedNamespaceRuntimeModule {
       .render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
     Ok(format!(
       r#"{create}.cached = (function() {{
-	var cache = Object.create(null);
+	var objects = Object.create(null), primitives = Object.create(null), negativeZero = {{}};
 	return function(value, mode, key) {{
-		var ns = cache[key];
-		if(ns && Object.is(ns.default, value)) return ns;
-		return cache[key] = {create}(value, mode);
+		var cache = value !== null && (typeof value === "object" || typeof value === "function")
+			? objects[key] || (objects[key] = new WeakMap())
+			: primitives[key] || (primitives[key] = new Map());
+		// Map treats +0 and -0 as the same key.
+		var id = Object.is(value, -0) ? negativeZero : value;
+		var ns = cache.get(id);
+		if(!ns) {{
+			ns = {create}(value, mode);
+			cache.set(id, ns);
+		}}
+		return ns;
 	}};
 }})();
 "#

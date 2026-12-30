@@ -3,11 +3,11 @@ import { __webpack_require__ } from "./runtime.mjs";
 
 // ./index.mjs
 const lib = __webpack_require__("./lib.cjs");
-var lib_namespace = /*#__PURE__*/__webpack_require__.t.cached(lib, 2, "2:./lib.cjs");
+var lib_namespace = /*#__PURE__*/(__webpack_require__.t.cached || __webpack_require__.t)(lib, 2, "2:./lib.cjs");
 const number = __webpack_require__("./number.cjs");
-var number_namespace = /*#__PURE__*/__webpack_require__.t.cached(number, 2, "2:./number.cjs");
+var number_namespace = /*#__PURE__*/(__webpack_require__.t.cached || __webpack_require__.t)(number, 2, "2:./number.cjs");
 const numberother = __webpack_require__("./number.cjs?other");
-var numberother_namespace = /*#__PURE__*/__webpack_require__.t.cached(numberother, 2, "2:./number.cjs?other");
+var numberother_namespace = /*#__PURE__*/(__webpack_require__.t.cached || __webpack_require__.t)(numberother, 2, "2:./number.cjs?other");
 
 
 
@@ -19,6 +19,11 @@ it("should share CommonJS namespaces with a split import() target", async () => 
   const loaded = await import("./shared.mjs").then(m => m.publisher_namespaceObject);
   expect(entry.captured).toBe(entry.read());
   expect(entry.captured.value).toBe(1);
+  const changed = await import(/* webpackIgnore: true */ "./changed.mjs");
+  expect(changed.ns.default.value).toBe(2);
+  entry.captured.default.replace(entry.captured.default);
+  const restored = await import(/* webpackIgnore: true */ "./restored.mjs");
+  expect(restored.ns).toBe(entry.captured);
   expect(lib_namespace).toBe(entry.ns);
   expect(lib_namespace).toBe(loaded.ns);
   expect(number).toBeNaN();

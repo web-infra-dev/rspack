@@ -6,7 +6,6 @@ use rspack_core::{
   ModuleGraph, ModuleId, ModuleIdentifier, RuntimeCodeTemplate, RuntimeGlobals, UsedNamePath,
   rspack_sources::{ConcatSource, RawStringSource},
 };
-use rspack_hash::{RspackHash, RspackHasher};
 use rspack_intern::{Atom, AtomMap, IndexAtomMap, IndexAtomSet};
 use rspack_util::fx_hash::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet};
 
@@ -75,7 +74,6 @@ pub struct ExternalInterop {
   pub default_exported: Option<Atom>,
   pub namespace_object: Option<Atom>,
   pub namespace_object2: Option<Atom>,
-  pub shared_namespace: bool,
   pub property_access: IndexAtomMap<Atom>,
 }
 
@@ -114,7 +112,8 @@ impl ExternalInterop {
     id: &ModuleId,
   ) -> String {
     let key = rspack_util::json_stringify_str(&format!("{mode}:{}", id.as_str()));
-    format!("{create}.cached({value}, {mode}, {key})")
+    // Only the runtime changes when another chunk starts or stops sharing this namespace.
+    format!("({create}.cached || {create})({value}, {mode}, {key})")
   }
 
   pub fn namespace(&mut self, name_allocator: &mut ConcatenationNameAllocator) -> Atom {
@@ -208,13 +207,7 @@ impl ExternalInterop {
         let Some(namespace) = namespace else { continue };
         let create =
           runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
-        let call = if self.shared_namespace {
-          Self::shared_namespace_call(&create, name, mode, module_id)
-        } else if mode == 0 {
-          format!("{create}({name})")
-        } else {
-          format!("{create}({name}, {mode})")
-        };
+        let call = Self::shared_namespace_call(&create, name, mode, module_id);
         source.add(RawStringSource::from(format!(
           "var {namespace} = /*#__PURE__*/{call};\n"
         )));
@@ -335,7 +328,6 @@ pub struct ChunkLinkContext {
   modules that needs wrapper
   */
   pub decl_modules: IdentifierIndexSet,
-  pub has_namespace_factory: bool,
 
   /**
   modules that needs wrapper
@@ -358,7 +350,6 @@ impl ChunkLinkContext {
       chunk: chunk_ukey,
       hoisted_modules,
       decl_modules,
-      has_namespace_factory: false,
       decl_before_exports: Default::default(),
       default_export_is_binding: false,
       exports: Default::default(),
@@ -376,19 +367,6 @@ impl ChunkLinkContext {
       module_external_namespace_imports: Default::default(),
       raw_star_exports: Default::default(),
       facade_star_exports: Default::default(),
-    }
-  }
-
-  // A consumer in another chunk can change the helper used by an unchanged module.
-  pub(crate) fn hash_shared_namespaces(
-    &self,
-    compilation: &Compilation,
-    hasher: &mut RspackHasher,
-  ) {
-    for interop in self.required.values().filter(|i| i.shared_namespace) {
-      ChunkGraph::get_module_id(&compilation.module_ids_artifact, interop.module).hash(hasher);
-      interop.namespace_object.hash(hasher);
-      interop.namespace_object2.hash(hasher);
     }
   }
 

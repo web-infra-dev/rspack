@@ -14,7 +14,7 @@ exports.foo = 123
 });
 // ./index.js
 const foo_0 = __webpack_require__("./foo.js");
-var foo_0_namespace = /*#__PURE__*/__webpack_require__.t(foo_0, 2);
+var foo_0_namespace = /*#__PURE__*/(__webpack_require__.t.cached || __webpack_require__.t)(foo_0, 2, "2:./foo.js");
 
 let foo = 234
 

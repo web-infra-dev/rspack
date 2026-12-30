@@ -10,7 +10,12 @@ export default defineConfig({
   optimization: {
     splitChunks: {
       cacheGroups: {
-        shared: { name: 'shared', test: /(index|reader)\.js$/, enforce: true },
+        shared: {
+          name: 'shared',
+          test: /(index|reader)\.js$|\.cjs/,
+          enforce: true,
+        },
+        factory: { name: 'factory', test: /wrapped\.js$/, enforce: true },
       },
     },
   },

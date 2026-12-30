@@ -13,7 +13,7 @@ exports.foo = 123
 });
 // ./index.js
 const foo_0 = rspackRequire("./foo.js");
-var foo_0_namespace = /*#__PURE__*/createFakeNamespaceObject(foo_0, 2);
+var foo_0_namespace = /*#__PURE__*/(createFakeNamespaceObject.cached || createFakeNamespaceObject)(foo_0, 2, "2:./foo.js");
 
 let foo = 234
 

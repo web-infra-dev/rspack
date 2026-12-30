@@ -1,1 +1,3 @@
-export default { snapshotFileFilter: file => file === 'main.mjs' };
+export default {
+  snapshotFileFilter: file => ["wrapped.mjs", "reversed.mjs", "observed.mjs"].includes(file),
+};

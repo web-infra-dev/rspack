@@ -9,16 +9,16 @@ use rspack_core::{
   ApplyContext, AssetInfo, AsyncModulesArtifact, BoxModule, BuildModuleGraphArtifact, ChunkUkey,
   Compilation, CompilationAdditionalChunkRuntimeRequirements,
   CompilationAdditionalModuleRuntimeRequirements, CompilationAdditionalTreeRuntimeRequirements,
-  CompilationAfterCodeGeneration, CompilationConcatenationScope, CompilationContentHash,
-  CompilationFinishModules, CompilationOptimizeChunkModules, CompilationOptimizeChunks,
-  CompilationOptimizeDependencies, CompilationParams, CompilationProcessAssets,
-  CompilationRuntimeRequirementInTree, CompilerCompilation, ConcatenatedModuleInfo,
-  ConcatenationScope, DependenciesBlock, DependencyType, ExportsInfoArtifact, ExternalModule,
-  ExternalModuleInfo, GetTargetResult, JavascriptParserUrl, Logger, Module,
-  ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier, ModuleInfo, ModuleType,
-  NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions,
-  Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModule,
-  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, SourceType, get_target, is_esm_dep_like,
+  CompilationAfterCodeGeneration, CompilationConcatenationScope, CompilationFinishModules,
+  CompilationOptimizeChunkModules, CompilationOptimizeChunks, CompilationOptimizeDependencies,
+  CompilationParams, CompilationProcessAssets, CompilationRuntimeRequirementInTree,
+  CompilerCompilation, ConcatenatedModuleInfo, ConcatenationScope, DependenciesBlock,
+  DependencyType, ExportsInfoArtifact, ExternalModule, ExternalModuleInfo, GetTargetResult,
+  JavascriptParserUrl, Logger, Module, ModuleFactoryCreateData, ModuleGraph, ModuleIdentifier,
+  ModuleInfo, ModuleType, NormalModuleFactoryAfterFactorize, NormalModuleFactoryParser,
+  ParserAndGenerator, ParserOptions, Plugin, REQUIRE_SCOPE_GLOBALS, RuntimeCodeTemplate,
+  RuntimeGlobals, RuntimeModule, SideEffectsOptimizeArtifact, SideEffectsStateArtifact, get_target,
+  is_esm_dep_like,
   rspack_sources::{ReplaceSource, Source},
 };
 use rspack_error::{Diagnostic, Result};
@@ -368,7 +368,6 @@ async fn js_chunk_hash(
 ) -> Result<()> {
   // Changes to a moved entry must invalidate the facade's cached JavaScript.
   if let Some(link) = self.links.borrow().get(chunk_ukey) {
-    link.hash_shared_namespaces(compilation, hasher);
     for (owner, request) in &link.facade_star_exports {
       compilation
         .build_chunk_graph_artifact
@@ -378,22 +377,6 @@ async fn js_chunk_hash(
         .hash(hasher);
       request.hash(hasher);
     }
-  }
-  Ok(())
-}
-
-// Fixed filenames can reuse a cached JavaScript asset even when the chunk hash changes.
-#[plugin_hook(CompilationContentHash for EsmLibraryPlugin, stage = 100)]
-fn content_hash(
-  &self,
-  compilation: &Compilation,
-  chunk_ukey: &ChunkUkey,
-  hashes: &mut FxHashMap<SourceType, RspackHasher>,
-) -> Result<()> {
-  if let Some(hasher) = hashes.get_mut(&SourceType::JavaScript)
-    && let Some(link) = self.links.borrow().get(chunk_ukey)
-  {
-    link.hash_shared_namespaces(compilation, hasher);
   }
   Ok(())
 }
@@ -590,14 +573,23 @@ async fn additional_tree_runtime_requirements(
   if runtime_requirements.contains(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT) {
     let graph = &compilation.build_chunk_graph_artifact;
     let links = self.links.borrow();
+    let mut seen = IdentifierSet::default();
     if graph
       .chunk_by_ukey
       .expect_get(chunk_ukey)
       .get_all_referenced_chunks(&graph.chunk_group_by_ukey)
       .iter()
-      .any(|chunk| {
-        links.get(chunk).is_some_and(|link| {
-          link.has_namespace_factory || link.required.values().any(|i| i.shared_namespace)
+      .filter_map(|chunk| links.get(chunk))
+      .any(|link| {
+        link.required.values().any(|interop| {
+          (interop.namespace_object.is_some() || interop.namespace_object2.is_some())
+            && !seen.insert(interop.module)
+        }) || link.decl_modules.iter().any(|id| {
+          compilation
+            .code_generation_results
+            .get_one(id)
+            .runtime_requirements()
+            .contains(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT)
         })
       })
     {
@@ -1012,11 +1004,6 @@ impl Plugin for EsmLibraryPlugin {
       .compilation_hooks
       .concatenation_scope
       .tap(concatenation_scope::new(self));
-
-    ctx
-      .compilation_hooks
-      .content_hash
-      .tap(content_hash::new(self));
 
     ctx
       .compilation_hooks
