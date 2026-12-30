@@ -1,6 +1,19 @@
 import { createRequire } from "node:module";
-import value, { a, a as alias, obj } from "./module.mjs";
+import { a, a as alias, obj } from "./module.mjs";
+import value from "./module.mjs?inline";
 import * as ns from "./module.mjs";
+import { separate } from "./separate.mjs";
+
+it("should only emit a throwing setter for a concatenated binding", () => {
+	const write = () => (value = 2);
+	const writeSeparate = () => (separate = 2);
+	expect(write.toString().includes("set v(")).toBe(__STATS_I__ >= 2);
+	expect(writeSeparate.toString()).not.toContain("set v(");
+	expect(write).toThrow(TypeError);
+	expect(writeSeparate).toThrow(TypeError);
+	expect(value).toBe(0);
+	expect(separate).toBe(1);
+});
 
 it("should evaluate the right hand side before rejecting an import write", () => {
 	let next = 1;
