@@ -993,12 +993,20 @@ struct ImportSpecifierConditions<'a> {
   last: Option<(&'a UsedByExports, ModuleIdentifier, bool)>,
 }
 
+fn import_specifier_dependency<'a>(
+  connection: &ModuleGraphConnection,
+  module_graph: &'a ModuleGraph,
+) -> &'a ESMImportSpecifierDependency {
+  module_graph
+    .dependency_by_id(&connection.dependency_id)
+    .downcast_ref::<ESMImportSpecifierDependency>()
+    .expect("should be ESMImportSpecifierDependency")
+}
+
 /// Keep the runtime and the graph snapshot fixed for the lifetime of the scan.
 pub(crate) fn import_specifier_conditions<'a>(
   runtime: Option<&'a RuntimeSpec>,
   module_graph: &'a ModuleGraph,
-  module_graph_cache: &'a ModuleGraphCacheArtifact,
-  side_effects_state_artifact: &'a SideEffectsStateArtifact,
   exports_info_artifact: &'a ExportsInfoArtifact,
 ) -> impl FnMut(&ModuleGraphConnection, &DependencyCondition) -> Option<ConnectionState> + 'a {
   let mut conditions = ImportSpecifierConditions::default();
@@ -1008,31 +1016,29 @@ pub(crate) fn import_specifier_conditions<'a>(
     if !condition.ptr_eq(import_condition) {
       return None;
     }
-    Some(import_specifier_state(
+    // FlagDependencyUsagePlugin runs before InlineExportsPlugin (stage 100).
+    // Revisit this shortcut if usage analysis can run again after inlining.
+    let dependency = import_specifier_dependency(connection, module_graph);
+    Some(ConnectionState::Active(import_specifier_used_by_exports(
+      dependency,
       connection,
       runtime,
       module_graph,
-      module_graph_cache,
-      side_effects_state_artifact,
       exports_info_artifact,
       Some(&mut conditions),
-    ))
+    )))
   }
 }
 
-fn import_specifier_state<'a>(
+fn import_specifier_state(
   connection: &ModuleGraphConnection,
   runtime: Option<&RuntimeSpec>,
-  module_graph: &'a ModuleGraph,
+  module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
   side_effects_state_artifact: &SideEffectsStateArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-  conditions: Option<&mut ImportSpecifierConditions<'a>>,
 ) -> ConnectionState {
-  let dependency = module_graph
-    .dependency_by_id(&connection.dependency_id)
-    .downcast_ref::<ESMImportSpecifierDependency>()
-    .expect("should be ESMImportSpecifierDependency");
+  let dependency = import_specifier_dependency(connection, module_graph);
   let state = if connection_active_inline_value_for_esm_import_specifier(
     dependency,
     connection,
@@ -1062,7 +1068,7 @@ fn import_specifier_state<'a>(
     runtime,
     module_graph,
     exports_info_artifact,
-    conditions,
+    None,
   ) {
     state
   } else {
@@ -1129,7 +1135,6 @@ impl DependencyConditionFn for ESMImportSpecifierDependencyCondition {
       module_graph_cache,
       side_effects_state_artifact,
       exports_info_artifact,
-      None,
     )
   }
 }
