@@ -163,6 +163,27 @@ pub enum TokenKind {
   Cdc,
 }
 
+// Whitespace and punctuation whose token kind never depends on the next byte.
+// Everything else uses the normal tokenizer, including comments and escapes.
+const SIMPLE_TOKEN_START: [Option<TokenKind>; 256] = {
+  let mut kinds = [None; 256];
+  kinds[C_SPACE as usize] = Some(TokenKind::WhiteSpace);
+  kinds[C_TAB as usize] = Some(TokenKind::WhiteSpace);
+  kinds[C_LINE_FEED as usize] = Some(TokenKind::WhiteSpace);
+  kinds[C_CARRIAGE_RETURN as usize] = Some(TokenKind::WhiteSpace);
+  kinds[C_FORM_FEED as usize] = Some(TokenKind::WhiteSpace);
+  kinds[C_COLON as usize] = Some(TokenKind::Colon);
+  kinds[C_SEMICOLON as usize] = Some(TokenKind::Semicolon);
+  kinds[C_COMMA as usize] = Some(TokenKind::Comma);
+  kinds[C_LEFT_PARENTHESIS as usize] = Some(TokenKind::LeftParenthesis);
+  kinds[C_RIGHT_PARENTHESIS as usize] = Some(TokenKind::RightParenthesis);
+  kinds[C_LEFT_SQUARE as usize] = Some(TokenKind::LeftSquareBracket);
+  kinds[C_RIGHT_SQUARE as usize] = Some(TokenKind::RightSquareBracket);
+  kinds[C_LEFT_CURLY as usize] = Some(TokenKind::LeftCurlyBracket);
+  kinds[C_RIGHT_CURLY as usize] = Some(TokenKind::RightCurlyBracket);
+  kinds
+};
+
 impl TokenKind {
   #[inline]
   pub fn is_trivia(self) -> bool {
@@ -2905,29 +2926,47 @@ impl<'a, 's> TokenStream<'a, 's> {
   #[inline(always)]
   fn read_significant(&mut self, keep_comments: bool) -> BufferedToken {
     let start = self.lexer.scan_pos();
-    let mut end = start;
-    let mut first_comment_start = None;
+    let mut position = start as usize;
+    let mut first_comment_start = Pos::MAX;
     let mut has_white_space = false;
-    loop {
+    let token = loop {
+      if let Some(kind) = self
+        .lexer
+        .value
+        .get(position)
+        .and_then(|byte| SIMPLE_TOKEN_START[*byte as usize])
+      {
+        if kind == TokenKind::WhiteSpace {
+          has_white_space = true;
+          position = self.lexer.skip_white_space(position + 1);
+          continue;
+        }
+
+        let end = position as Pos + 1;
+        self.lexer.scan_pos = end;
+        self.lexer.function_kind = FunctionKind::Other;
+        let range = Range::new(position as Pos, end);
+        break Token::new(kind, range, range);
+      }
+
+      self.lexer.scan_pos = position as Pos;
       let token = self.lexer.next_token();
-      debug_assert!(token.range.start >= end);
-      if token.kind == TokenKind::WhiteSpace {
-        has_white_space = true;
-        end = token.range.end;
-        continue;
-      }
+      debug_assert_eq!(token.range.start as usize, position);
       if !keep_comments && matches!(token.kind, TokenKind::Comment | TokenKind::BadComment) {
-        first_comment_start.get_or_insert(token.range.start);
-        end = token.range.end;
+        if first_comment_start == Pos::MAX {
+          first_comment_start = token.range.start;
+        }
+        position = token.range.end as usize;
         continue;
       }
-      let leading = Trivia {
-        range: Range::new(start, end),
-        end,
-        first_comment_start,
-        has_white_space,
-      };
-      return BufferedToken::new(TokenWithTrivia { token, leading }, self.lexer.function_kind);
+      break token;
+    };
+    BufferedToken {
+      token,
+      leading_start: start,
+      first_comment_start,
+      has_whitespace: has_white_space,
+      function: self.lexer.function_kind,
     }
   }
 }
