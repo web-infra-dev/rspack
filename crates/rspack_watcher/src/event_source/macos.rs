@@ -262,7 +262,7 @@ pub(crate) trait MacosBatchOps {
   fn unwatch_path_repointed(&self, _path: &InternedPath) -> bool {
     false
   }
-  fn reset_watcher(&mut self) -> Result<(), notify::Error>;
+  fn reset_watcher(&mut self);
 }
 
 #[derive(Default)]
@@ -300,11 +300,8 @@ fn rebuild_from_scratch<O: MacosBatchOps>(
   ops_backend: &mut O,
   on_watch_error: &mut impl FnMut(&NativeWatchEntry, &notify::Error, bool),
 ) -> bool {
-  if reset_watcher && let Err(err) = ops_backend.reset_watcher() {
-    state.registered_os_watches.clear();
-    state.stream_running = false;
-    report_uncovered_entries(state, watches, ops_backend, &err, on_watch_error);
-    return true;
+  if reset_watcher {
+    ops_backend.reset_watcher();
   }
   state.registered_os_watches.clear();
   state.stream_running = false;
@@ -683,7 +680,6 @@ impl WatchEventSource for MacosEventSource {
       router: Arc<Mutex<RouterState>>,
       sink: EventSink,
       was_reset: bool,
-      reset_error: Option<String>,
     }
     impl MacosBatchOps for NotifyMacosOps<'_> {
       fn update_paths(&mut self, ops: Vec<PathOp>) -> Result<(), MacosBatchError> {
@@ -714,16 +710,15 @@ impl WatchEventSource for MacosEventSource {
           Err(_) => false,
         }
       }
-      fn reset_watcher(&mut self) -> Result<(), notify::Error> {
+      fn reset_watcher(&mut self) {
+        self.was_reset = true;
         match create_recommended_watcher(Arc::clone(&self.router), Arc::clone(&self.sink)) {
-          Ok(watcher) => {
-            self.was_reset = true;
-            *self.watcher = watcher;
-            Ok(())
-          }
+          Ok(watcher) => *self.watcher = watcher,
           Err(err) => {
-            self.reset_error = Some(format_watcher_init_error(&err));
-            Err(err)
+            tracing::error!(
+              target: "rspack_watcher::event_source",
+              "failed to recreate macOS disk watcher: {err:?}"
+            );
           }
         }
       }
@@ -734,7 +729,6 @@ impl WatchEventSource for MacosEventSource {
       router: Arc::clone(&self.router),
       sink: Arc::clone(&self.sink),
       was_reset: false,
-      reset_error: None,
     };
     let needs_rebuild = std::mem::take(&mut self.needs_rebuild);
     let retained_fallback = flush_macos_plan(
@@ -756,9 +750,6 @@ impl WatchEventSource for MacosEventSource {
         }
       },
     );
-    if let Some(msg) = ops.reset_error.take() {
-      errors.insert(0, WatchPlanError::Global(rspack_error::error!("{msg}")));
-    }
     let watcher_was_reset = ops.was_reset;
     if retained_fallback {
       self.plan_dirty = true;

@@ -296,30 +296,12 @@ impl MacosFlushHarness {
 
   pub fn flush(
     &mut self,
-    is_symlink: impl FnMut(&InternedPath) -> bool,
-    fail_watch: impl FnMut(&InternedPath, bool) -> Option<MacosOpFailure>,
-  ) -> MacosFlushResult {
-    self.flush_inner(is_symlink, fail_watch, false)
-  }
-
-  pub fn flush_with_reset_error(
-    &mut self,
-    is_symlink: impl FnMut(&InternedPath) -> bool,
-    fail_watch: impl FnMut(&InternedPath, bool) -> Option<MacosOpFailure>,
-  ) -> MacosFlushResult {
-    self.flush_inner(is_symlink, fail_watch, true)
-  }
-
-  fn flush_inner(
-    &mut self,
     mut is_symlink: impl FnMut(&InternedPath) -> bool,
     mut fail_watch: impl FnMut(&InternedPath, bool) -> Option<MacosOpFailure>,
-    fail_reset: bool,
   ) -> MacosFlushResult {
     struct MockOps<'a, F> {
       reset_count: &'a mut usize,
       fail_watch: F,
-      fail_reset: bool,
     }
     impl<F: FnMut(&InternedPath, bool) -> Option<MacosOpFailure>> MacosBatchOps for MockOps<'_, F> {
       fn update_paths(&mut self, ops: Vec<PathOp>) -> Result<(), MacosBatchError> {
@@ -356,19 +338,14 @@ impl MacosFlushHarness {
         false
       }
 
-      fn reset_watcher(&mut self) -> Result<(), notify::Error> {
+      fn reset_watcher(&mut self) {
         *self.reset_count += 1;
-        if self.fail_reset {
-          return Err(notify::Error::generic("failed to recreate disk watcher"));
-        }
-        Ok(())
       }
     }
 
     let mut ops = MockOps {
       reset_count: &mut self.reset_count,
       fail_watch: &mut fail_watch,
-      fail_reset,
     };
     let mut errors = Vec::new();
     let retained_fallback = flush_macos_plan(
