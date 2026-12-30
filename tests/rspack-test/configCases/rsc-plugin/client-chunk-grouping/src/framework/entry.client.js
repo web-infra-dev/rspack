@@ -1,1 +1,2 @@
-// This entry mirrors the client compiler half of an RSC app.
+// The RSC root block also references this already loaded component.
+import '../clients/EagerRoot';

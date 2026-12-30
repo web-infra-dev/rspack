@@ -54,7 +54,13 @@ impl RspackRegex {
     let range = match self.algo.as_ref() {
       Algo::Regress(regex) => regex.regex.find(text)?.group(index)?,
       Algo::RustRegex(regex) => regex.regex.captures(text)?.get(index)?.range(),
-      Algo::EndWith { .. } => {
+      Algo::Segment(segment) => {
+        if index != 0 {
+          return None;
+        }
+        segment.find(text)?
+      }
+      Algo::EndWith(_) => {
         // The suffix optimization only retains the information needed by test().
         let regex = regress::Regex::with_flags(&self.source, self.flags.as_str())
           .expect("an existing regexp should compile");

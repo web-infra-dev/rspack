@@ -232,7 +232,18 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
 
       if self.scan_context == ScanContext::TopLevel
         && self.is_next_rule_prelude
-        && token.kind != TokenKind::AtKeyword
+        && !matches!(
+          token.kind,
+          TokenKind::WhiteSpace
+            | TokenKind::Comment
+            | TokenKind::BadComment
+            | TokenKind::AtKeyword
+            | TokenKind::Semicolon
+            | TokenKind::RightCurlyBracket
+            | TokenKind::Eof
+            | TokenKind::Cdo
+            | TokenKind::Cdc
+        )
       {
         self.set_scan_context(stream, ScanContext::Selector);
       }
@@ -336,7 +347,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
             stream.next(keep_comments);
           }
         }
-        TokenKind::Delim if scans_selectors => {
+        TokenKind::Delim | TokenKind::Cdo | TokenKind::Cdc if scans_selectors => {
           if self.block_nesting_level == 0
             && let Some(mode_data) = &mut self.mode_data
           {

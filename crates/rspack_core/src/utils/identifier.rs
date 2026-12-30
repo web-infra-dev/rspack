@@ -9,8 +9,6 @@ use rspack_util::{
 };
 use swc_core::ecma::utils::is_valid_prop_ident;
 
-use crate::BoxLoader;
-
 pub fn to_module_export_name(name: &str) -> String {
   if is_valid_prop_ident(name) {
     name.into()
@@ -233,28 +231,6 @@ fn escape_identifier_impl(v: &str, out: &mut String) -> bool {
   }
 
   false
-}
-
-pub fn stringify_loaders_and_resource<'a>(
-  loaders: &'a [BoxLoader],
-  resource: &'a str,
-) -> Cow<'a, str> {
-  if !loaders.is_empty() {
-    let mut s = String::new();
-    for loader in loaders {
-      let request = loader.request();
-      if let Some((_type, ident)) = request.split_once('|') {
-        s.push_str(ident);
-      } else {
-        s.push_str(&request);
-      }
-      s.push('!');
-    }
-    s.push_str(resource);
-    Cow::Owned(s)
-  } else {
-    Cow::Borrowed(resource)
-  }
 }
 
 #[test]

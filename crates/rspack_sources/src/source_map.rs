@@ -492,6 +492,9 @@ fn remap_tokens(
 /// At an exact column Rolldown chooses the first duplicate. Otherwise it takes
 /// the predecessor, clamping queries before the first column to that segment.
 fn find_segment(row: &[Mapping], column: u32) -> Option<&Mapping> {
+  if row.len() <= 1 || row[0].generated_column >= column {
+    return row.first();
+  }
   let index = match row.binary_search_by_key(&column, |m| m.generated_column) {
     Ok(mut index) => {
       while index > 0 && row[index - 1].generated_column == column {

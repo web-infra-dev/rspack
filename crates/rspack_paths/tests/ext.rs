@@ -1,57 +1,240 @@
-use rspack_paths::{Utf8Path, Utf8PathExt};
+use std::borrow::Cow;
+
+use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathExt};
 
 #[test]
-fn relative_cow_preserves_relative_path_spelling() {
-  for (base, target) in [
-    ("/foo", "/foo/bar.js"),
-    ("/foo", "/foo/bar/baz.js"),
-    ("/foo", "/foobar/a.js"),
-    ("/foo", "/foo/../bar.js"),
-    ("/foo", "/foo/./bar.js"),
-    ("/foo", "/foo//bar.js"),
-    ("/foo", "/foo"),
-    ("/", "/foo/bar.js"),
+fn join_child_preserves_path_spelling() {
+  #[cfg(not(windows))]
+  let cases = [
+    ("", "entry.js", "entry.js"),
+    ("/foo", "", "/foo/"),
+    ("/foo/", "入口 🌍.js", "/foo/入口 🌍.js"),
+    ("/foo", "./src/../a.js", "/foo/./src/../a.js"),
+    ("/foo", "/bar", "/bar"),
+  ];
+  #[cfg(windows)]
+  let cases = [
+    ("", "entry.js", "entry.js"),
+    (r"C:\foo", "", r"C:\foo\"),
+    (r"C:\foo\", "入口 🌍.js", r"C:\foo\入口 🌍.js"),
+    (r"C:\foo", "./src/../a.js", r"C:\foo\./src/../a.js"),
+    (r"C:\foo", r"\bar", r"C:\bar"),
+    (r"C:\foo", r"D:\bar", r"D:\bar"),
+  ];
+
+  for (base, child, expected) in cases {
+    assert_eq!(
+      Utf8Path::new(base).join_child(child).as_str(),
+      expected,
+      "joining {child:?} onto {base:?}"
+    );
+  }
+}
+
+#[test]
+fn to_slash_only_converts_native_separators() {
+  let path = Utf8Path::new("src//./入口 🌍.js");
+  assert!(matches!(
+    path.to_slash(),
+    Cow::Borrowed("src//./入口 🌍.js")
+  ));
+
+  #[cfg(unix)]
+  assert!(matches!(
+    Utf8Path::new(r"foo\bar").to_slash(),
+    Cow::Borrowed(r"foo\bar")
+  ));
+
+  #[cfg(windows)]
+  for (path, expected) in [
+    (r"C:\foo/src\..\a.js", "C:/foo/src/../a.js"),
+    (r"\\server\share\a.js", "//server/share/a.js"),
+    (r"\\?\C:\foo\a.js", "//?/C:/foo/a.js"),
   ] {
+    assert_eq!(Utf8Path::new(path).to_slash(), expected);
+  }
+}
+
+#[test]
+fn normalize_resolves_components_without_crossing_roots() {
+  #[cfg(not(windows))]
+  let cases = [
+    ("../src/./a.js", "../src/a.js"),
+    ("src/../../a.js", "../a.js"),
+    ("../a/../../b", "../../b"),
+    ("bar/foo../", "bar/foo.."),
+    ("src//lib///", "src/lib"),
+    ("/../../foo", "/foo"),
+    ("/foo/..", "/"),
+    (r"src\..\a.js", r"src\..\a.js"),
+  ];
+  #[cfg(windows)]
+  let cases = [
+    ("../src/./a.js", r"..\src\a.js"),
+    ("src/../../a.js", r"..\a.js"),
+    ("../a/../../b", r"..\..\b"),
+    ("bar/foo../", r"bar\foo.."),
+    ("src//lib///", r"src\lib"),
+    (r"C:\..\..\foo", r"C:\foo"),
+    (r"C:\foo\..", r"C:\"),
+    (r"C:/foo\src/../a.js", r"C:\foo\a.js"),
+    (r"\\server\share\..\a.js", r"\\server\share\a.js"),
+    (r"C:src\..", "C:."),
+  ];
+
+  for (path, expected) in [
+    ("", "."),
+    (".", "."),
+    ("a/..", "."),
+    ("./.env", ".env"),
+    ("...", "..."),
+    ("./src/../入口 🌍.js", "入口 🌍.js"),
+  ]
+  .into_iter()
+  .chain(cases)
+  {
+    assert_eq!(
+      Utf8Path::new(path).normalize().as_str(),
+      expected,
+      "{path:?}"
+    );
+  }
+}
+
+#[test]
+fn relative_paths_preserve_component_boundaries_and_spelling() {
+  #[cfg(not(windows))]
+  let cases = [
+    ("/foo", "/foo/bar.js", "bar.js"),
+    ("/foo", "/foo/bar/baz.js", "bar/baz.js"),
+    ("/foo", "/foobar/a.js", "../foobar/a.js"),
+    ("/foo", "/FOO/a.js", "../FOO/a.js"),
+    ("/foo", "/foo/../bar.js", "../bar.js"),
+    ("/foo", "/foo/./bar.js", "bar.js"),
+    ("/foo", "/foo//bar.js", "bar.js"),
+    ("/foo", "/foo/src//a.js", "src//a.js"),
+    ("/foo", "/foo/src/", "src/"),
+    ("/foo", "/foo", ""),
+    ("/foo/src", "/foo", ".."),
+    ("/var/lib", "/bin", "../../bin"),
+    ("/var/", "/var/lib", "lib"),
+    ("/", "/foo/bar.js", "foo/bar.js"),
+    ("/项目", "/项目/入口 🌍.js", "入口 🌍.js"),
+  ];
+  #[cfg(windows)]
+  let cases = [
+    (r"C:\foo", r"C:\foo\src\a.js", r"src\a.js"),
+    (r"C:\foo", r"C:\foo/src/a.js", r"src\a.js"),
+    (r"C:\foo", r"C:\foo\src/a.js", r"src\a.js"),
+    (r"C:\foo", r"C:\FOO\a.js", "a.js"),
+    (r"C:\foo", r"c:\foo\a.js", "a.js"),
+    (r"C:\foo", r"C:\foobar\a.js", r"..\foobar\a.js"),
+    (r"C:\foo", r"C:\foo\..\a.js", r"..\a.js"),
+    (r"C:\foo", r"C:\foo\.\a.js", "a.js"),
+    (r"C:\foo", r"C:\foo\\a.js", "a.js"),
+    (r"C:\foo", r"C:\foo", ""),
+    (r"C:\foo\src", r"C:\foo", ".."),
+    (r"C:\var\lib", r"C:\bin", r"..\..\bin"),
+    (r"C:\var\", r"C:\var\lib", "lib"),
+    (r"C:\", r"C:\foo\a.js", r"foo\a.js"),
+    (r"C:\foo", r"D:\foo\a.js", r"D:\foo\a.js"),
+    (r"\\server\share", r"\\server\share\src\a.js", r"src\a.js"),
+    (
+      r"\\server\share",
+      r"\\server\other\a.js",
+      r"\\server\other\a.js",
+    ),
+    (r"\\?\C:\foo", r"\\?\C:\foo\src\a.js", r"src\a.js"),
+  ];
+
+  // Path equality ignores some differences in separators and dot components.
+  for (base, target, expected) in [("src", "./src/a.js", "a.js"), ("src/./lib", "src", "..")]
+    .into_iter()
+    .chain(cases)
+  {
     let target = Utf8Path::new(target);
     assert_eq!(
-      target.relative_cow(base).as_str(),
       target.relative(base).as_str(),
+      expected,
+      "{target} relative to {base}"
+    );
+    assert_eq!(
+      target.relative_cow(base).as_str(),
+      expected,
       "{target} relative to {base}"
     );
   }
 }
 
-#[cfg(unix)]
 #[test]
-fn relative_cow_borrows_clean_descendants() {
-  for target in ["/foo/bar.js", "/foo/bar/baz.js"] {
-    assert!(matches!(
-      Utf8Path::new(target).relative_cow("/foo"),
-      std::borrow::Cow::Borrowed(_)
-    ));
+fn clean_paths_can_be_borrowed() {
+  #[cfg(not(windows))]
+  let (base, paths) = ("/foo", ["/foo/bar.js", "/foo/bar/baz.js"]);
+  #[cfg(windows)]
+  let (base, paths) = (r"C:\foo", [r"C:\foo\bar.js", r"C:\foo\src\a.js"]);
+
+  for path in paths {
+    let path = Utf8Path::new(path);
+    for result in [
+      path.normalize(),
+      path.absolutize(),
+      path.absolutize_with(base),
+    ] {
+      assert_eq!(result.as_str(), path.as_str());
+      assert!(matches!(result, Cow::Borrowed(_)), "{path}");
+    }
+    #[cfg(any(unix, windows))]
+    assert!(matches!(path.relative_cow(base), Cow::Borrowed(_)));
   }
 }
 
-#[cfg(windows)]
 #[test]
-fn relative_cow_handles_windows_drive_paths() {
-  let base = r"C:\foo";
-  let native = Utf8Path::new(r"C:\foo\src\a.js").relative_cow(base);
-  assert_eq!(native.as_str(), r"src\a.js");
-  assert!(matches!(native, std::borrow::Cow::Borrowed(_)));
+fn absolutize_resolves_relative_paths_from_the_current_directory() {
+  let cwd = std::env::current_dir()
+    .expect("current directory")
+    .assert_utf8();
+  let expected = cwd.join("entry.js");
+  assert_eq!(
+    Utf8Path::new("./src/../entry.js").absolutize().as_str(),
+    expected.as_str()
+  );
+  assert_eq!(
+    Utf8Path::new("../entry.js").absolutize_with("src").as_str(),
+    expected.as_str()
+  );
+}
 
-  for (target, expected) in [
-    (r"C:\foo/src/a.js", r"src\a.js"),
-    (r"C:\foo\src/a.js", r"src\a.js"),
-    (r"C:\FOO\a.js", "a.js"),
-    (r"C:\foobar\a.js", r"..\foobar\a.js"),
-    (r"C:\foo\..\a.js", r"..\a.js"),
-    (r"D:\foo\a.js", r"D:\foo\a.js"),
-  ] {
+#[test]
+fn absolutize_with_normalizes_the_joined_path_or_absolute_input() {
+  #[cfg(not(windows))]
+  let cases = [
+    ("/foo", "", "/foo"),
+    ("/foo", "assets.v1/", "/foo/assets.v1"),
+    ("/foo", "src/a.js", "/foo/src/a.js"),
+    ("/foo/./src", "../a.js", "/foo/a.js"),
+    ("/foo", "../../a.js", "/a.js"),
+    ("/foo", "/bar/", "/bar"),
+    ("/foo", "/bar/./a.js", "/bar/a.js"),
+  ];
+  #[cfg(windows)]
+  let cases = [
+    (r"C:\foo", "", r"C:\foo"),
+    (r"C:\foo", "assets.v1/", r"C:\foo\assets.v1"),
+    (r"C:\foo", "src/a.js", r"C:\foo\src\a.js"),
+    (r"C:\foo\.\src", "../a.js", r"C:\foo\a.js"),
+    (r"C:\foo", "../../a.js", r"C:\a.js"),
+    (r"C:\foo", r"\bar\a.js", r"C:\bar\a.js"),
+    (r"C:\foo", r"D:\bar\", r"D:\bar"),
+    (r"C:\foo", r"D:\bar\.\a.js", r"D:\bar\a.js"),
+    (r"D:\base", "C:file", r"C:\file"),
+    (r"\\server\share\dir", r"..\file", r"\\server\share\file"),
+  ];
+
+  for (base, path, expected) in cases {
     assert_eq!(
-      Utf8Path::new(target).relative_cow(base).as_str(),
+      Utf8Path::new(path).absolutize_with(base).as_str(),
       expected,
-      "{target} relative to {base}"
+      "{path:?} with base {base:?}"
     );
   }
 }

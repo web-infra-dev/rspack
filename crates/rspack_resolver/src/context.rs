@@ -9,6 +9,7 @@ pub struct ResolveContext(ResolveContextImpl);
 
 #[derive(Debug, Default, Clone)]
 pub struct ResolveContextImpl {
+  pub(crate) last_package: crate::cache::PackageLookup,
   pub fully_specified: bool,
 
   pub query: Option<String>,

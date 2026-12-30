@@ -319,6 +319,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
       if name.eq_ignore_ascii_case(":import(") {
         self.lex_icss_import(stream);
         self.push_empty_replace(Range::new(start, stream.consumed_pos()));
+        self.restore_scan_context_for_scope(stream);
         return Some(());
       }
       if name.eq_ignore_ascii_case(":global(") || name.eq_ignore_ascii_case(":local(") {
@@ -397,6 +398,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     if matches!(self.scope, Scope::TopLevel) && name.eq_ignore_ascii_case(":export") {
       self.lex_icss_export(stream)?;
       self.push_empty_replace(Range::new(start, stream.consumed_pos()));
+      self.restore_scan_context_for_scope(stream);
       return Some(());
     }
 
