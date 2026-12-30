@@ -1,6 +1,5 @@
 use std::{
   env, fs,
-  hash::{DefaultHasher, Hash, Hasher},
   io::{self, ErrorKind, Read, Write},
   os::unix::fs::{DirBuilderExt, MetadataExt},
   path::Path,
@@ -32,17 +31,11 @@ pub(super) fn load_or_compile(
   chain: &PluginChain<'_>,
   cache_root: Option<&str>,
 ) -> Result<(Module, Vec<String>)> {
-  let cache = ModuleCache::new(cache_root, chain, |hash| {
-    let mut compatibility = DefaultHasher::new();
-    engine
-      .precompile_compatibility_hash()
-      .hash(&mut compatibility);
-    format!("{:016x}-{hash}.cwasm", compatibility.finish())
-  });
+  let cache = ModuleCache::new(cache_root, chain, |hash| format!("{hash}.cwasm"));
   if let Some(cache) = &cache
     && let Some(entry) = cache.load()
-    // SAFETY: The entry authenticates Wasmtime's serialized code and export
-    // names for this engine, linker, and exact ordered plugin chain.
+    // SAFETY: The cache authenticates the unmodified Module::serialize output
+    // for this linker and plugin chain. Wasmtime rejects incompatible engines.
     && let Ok(module) = unsafe { Module::deserialize(engine, &entry.code) }
   {
     tracing::debug!(path = %cache.path, "Restored SWC Next Wasmtime module before relink");
