@@ -59,7 +59,7 @@ impl Cache {
     if let Some((cached, _)) = shard.read().get(hash, |(key, _)| path_eq(key.path(), path)) {
       return cached.clone();
     }
-    let parent = path.parent().map(|p| self.value(p));
+    let parent = parent_path(path).map(|p| self.value(p));
     let data = CachedPath(Arc::new(CachedPathImpl::new(
       hash,
       path.to_path_buf().into_boxed_path(),
@@ -152,6 +152,20 @@ impl Hash for CachedPath {
   fn hash<H: Hasher>(&self, state: &mut H) {
     self.0.hash.hash(state);
   }
+}
+
+fn parent_path(path: &Utf8Path) -> Option<&Utf8Path> {
+  // Use the last separator only when neither component needs trimming.
+  #[cfg(unix)]
+  if let Some((dir, name)) = path.as_str().rsplit_once('/')
+    && !dir.is_empty()
+    && !dir.ends_with('/')
+    && !dir.ends_with("/.")
+    && !matches!(name, "" | ".")
+  {
+    return Some(Utf8Path::new(dir));
+  }
+  path.parent()
 }
 
 /// Mirrors [`hash_path`]'s per-platform semantics while avoiding `Utf8Path::eq`'s unconditional
