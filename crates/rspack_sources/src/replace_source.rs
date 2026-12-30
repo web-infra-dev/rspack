@@ -413,11 +413,11 @@ impl Source for ReplaceSource {
         }
         on_chunk(edit.content());
         remaining = rest;
-        skip_until = skip_until.max(edit.end as usize);
-        if skip_until >= pos {
+        cursor = cursor.max(edit.end as usize);
+        if cursor >= pos {
+          skip_until = cursor;
           return;
         }
-        cursor = cursor.max(skip_until);
       }
       if cursor < pos {
         // SAFETY: cursor is within this chunk and lies on a UTF-8 boundary.
