@@ -280,7 +280,7 @@ impl EsmLibraryPlugin {
           .get::<rspack_core::CodeGenerationDataNamespaceImports>()
         {
           for (target, mode, value) in &imports.0 {
-            let call = crate::chunk_link::NamespaceImport::render(
+            let call = crate::chunk_link::render_namespace(
               chunk_link.factory_namespaces.get(&(*target, *mode)),
               module_runtime_template,
               value,
@@ -412,19 +412,28 @@ var {} = {{}};
       }
     }
 
-    // Keep a single binding in a factory-only chunk. A later replacement belongs
-    // to the importing module and must not overwrite the original binding.
-    for (init, (ns, mode, mutable)) in &chunk_link.namespace_initializers {
+    for (init, (ns, mode, current)) in &chunk_link.namespace_initializers {
       let create = module_runtime_template
         .render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
-      let same = if *mutable {
-        format!(" && Object.is({ns}.default, value)")
+      // Preserve the original capture across replacements without retaining a history.
+      let source = if let Some(current) = current {
+        format!(
+          r#"var {ns}, {current};
+function {init}(value, published) {{
+  if (!{ns}) {ns} = published;
+  if ({ns} && Object.is({ns}.default, value)) return {ns};
+  if (!{current} || !Object.is({current}.default, value)) {current} = {create}(value, {mode});
+  if (!{ns}) {ns} = {current};
+  return {current};
+}}
+"#
+        )
       } else {
-        String::new()
+        format!(
+          "var {ns};\nfunction {init}(value, published) {{ return published || {ns} || ({ns} = {create}(value, {mode})); }}\n"
+        )
       };
-      render_source.add(RawStringSource::from(format!(
-        "var {ns};\nfunction {init}(value) {{\n  if ({ns}{same}) return {ns};\n  var result = {create}(value, {mode});\n  if (!{ns}) {ns} = result;\n  return result;\n}}\n"
-      )));
+      render_source.add(RawStringSource::from(source));
     }
 
     // render namespace object before render module contents

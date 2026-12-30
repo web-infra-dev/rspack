@@ -64,32 +64,21 @@ impl SymbolRef {
   }
 }
 
-/// Cloned with ExternalInterop, sharing the interned local name.
-#[derive(Debug, Clone)]
-pub enum NamespaceImport {
-  Getter(Atom),
-  Capture(Atom),
-}
-
-impl NamespaceImport {
-  pub fn render(
-    import: Option<&Self>,
-    template: &RuntimeCodeTemplate,
-    value: &str,
-    mode: u8,
-  ) -> String {
-    if let Some(Self::Getter(get)) = import {
-      return format!("/*#__PURE__*/{get}({value})");
+pub fn render_namespace(
+  getter: Option<&(Atom, Option<Atom>)>,
+  template: &RuntimeCodeTemplate,
+  value: &str,
+  mode: u8,
+) -> String {
+  if let Some((get, original)) = getter {
+    if let Some(original) = original {
+      return format!("/*#__PURE__*/{get}({value}, {original})");
     }
-    let create = template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
-    let args = if mode == 0 { "" } else { ", 2" };
-    let call = format!("/*#__PURE__*/{create}({value}{args})");
-    if let Some(Self::Capture(ns)) = import {
-      format!("{ns} && Object.is({ns}.default, {value}) ? {ns} : {call}")
-    } else {
-      call
-    }
+    return format!("/*#__PURE__*/{get}({value})");
   }
+  let create = template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+  let args = if mode == 0 { "" } else { ", 2" };
+  format!("/*#__PURE__*/{create}({value}{args})")
 }
 
 #[derive(Debug, Clone)]
@@ -103,7 +92,7 @@ pub struct ExternalInterop {
   pub default_exported: Option<Atom>,
   pub namespace_object: Option<Atom>,
   pub namespace_object2: Option<Atom>,
-  pub namespace_imports: AtomMap<NamespaceImport>,
+  pub namespace_getters: AtomMap<(Atom, Option<Atom>)>,
   pub property_access: IndexAtomMap<Atom>,
 }
 
@@ -229,8 +218,8 @@ impl ExternalInterop {
 
       for (namespace, mode) in [(&self.namespace_object, 2), (&self.namespace_object2, 0)] {
         let Some(namespace) = namespace else { continue };
-        let call = NamespaceImport::render(
-          self.namespace_imports.get(namespace),
+        let call = render_namespace(
+          self.namespace_getters.get(namespace),
           runtime_template,
           name,
           mode,
@@ -338,9 +327,9 @@ pub struct ChunkLinkContext {
   */
   pub required: IdentifierIndexMap<ExternalInterop>,
 
-  pub factory_namespaces: FxHashMap<(ModuleIdentifier, u8), NamespaceImport>,
+  pub factory_namespaces: FxHashMap<(ModuleIdentifier, u8), (Atom, Option<Atom>)>,
   pub namespace_links: Vec<(ModuleIdentifier, u8, bool, Atom, Atom)>,
-  pub namespace_initializers: IndexAtomMap<(Atom, u8, bool)>,
+  pub namespace_initializers: IndexAtomMap<(Atom, u8, Option<Atom>)>,
   pub namespace_object_sources: IdentifierMap<String>,
 
   pub init_fragments: Vec<BoxChunkInitFragment>,

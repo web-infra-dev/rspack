@@ -37,10 +37,7 @@ use rspack_util::{
 
 use crate::{
   EsmLibraryPlugin,
-  chunk_link::{
-    ChunkLinkContext, ExternalInterop, NamespaceImport, RawImportSource, ReExportFrom, Ref,
-    SymbolRef,
-  },
+  chunk_link::{ChunkLinkContext, ExternalInterop, RawImportSource, ReExportFrom, Ref, SymbolRef},
 };
 
 pub(crate) trait GetMut<K, V> {
@@ -1197,16 +1194,13 @@ var {} = {{}};
     exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
   ) -> Result<()> {
     let graph = &compilation.build_chunk_graph_artifact;
+    let groups = &graph.chunk_group_by_ukey;
     let entries: FxHashSet<_> = graph
       .entrypoints
       .values()
-      .map(|e| {
-        graph
-          .chunk_group_by_ukey
-          .expect_get(e)
-          .get_entrypoint_chunk()
-      })
+      .map(|e| groups.expect_get(e).get_entrypoint_chunk())
       .collect();
+    let public_chunk = |chunk| entries.contains(&chunk) || self.strict_export_chunk(chunk);
     let mut requests = collections::BTreeMap::<_, Vec<_>>::new();
     for (&chunk, link) in links.iter_mut() {
       for (&module, interop) in &link.required {
@@ -1244,102 +1238,109 @@ var {} = {{}};
       }
     }
 
-    for ((module, mode), readers) in requests.into_iter().filter(|(_, r)| r.len() > 1) {
+    for ((module, mode), mut readers) in requests.into_iter().filter(|(_, r)| r.len() > 1) {
       let owner = Self::get_module_chunk(module, compilation)?;
       let local = readers
         .iter()
         .find(|(c, _)| *c == owner)
         .and_then(|(_, n)| n.clone());
-      let public = entries.contains(&owner)
-        || self.strict_export_chunk(owner)
-        || self.preserve_modules.is_some();
+      let cross_chunk = readers.iter().any(|(c, _)| *c != owner);
+      let public = cross_chunk && (public_chunk(owner) || self.preserve_modules.is_some());
+      let published = local
+        .as_ref()
+        .and_then(|n| exports[&owner].exports.get(n)?.first().cloned());
+      if public && local.is_some() && published.is_none() {
+        continue;
+      }
       let mutable = compilation
         .code_generation_results
         .get_one(&module)
         .runtime_requirements()
         .contains(RuntimeGlobals::MODULE);
-      // A factory with the module argument can replace module.exports between reads.
-      // Public chunks may only forward a binding that they already export.
-      let cross_chunk = readers.iter().any(|(c, _)| *c != owner);
+      // Keep require() lazy and share the current namespace if module.exports can change.
+      // Public chunks must not expose an extra getter. Use their private runtime instead.
       let wrapped = readers.iter().any(|(_, n)| n.is_none());
-      let lazy = local.is_none() || wrapped && !(public && cross_chunk);
+      let lazy = local.is_none() || mutable || wrapped;
+      let provider = if lazy && public {
+        Self::get_runtime_chunk(owner, compilation)
+      } else {
+        owner
+      };
+      let source = links.get_mut_unwrap(&provider);
       let binding = if lazy {
-        if public && cross_chunk {
+        if public && (provider == owner || public_chunk(provider)) {
           continue;
         }
-        // A factory-only chunk must not run require() before the first reader.
-        let source = links.get_mut_unwrap(&owner);
         let name = source.name_allocator.find_new_name("getNamespace", &[]);
         let namespace = source.name_allocator.find_new_name("namespace", &[]);
+        let current = mutable.then(|| source.name_allocator.find_new_name("currentNamespace", &[]));
         source
           .namespace_initializers
-          .insert(name.clone(), (namespace, mode, mutable));
+          .insert(name.clone(), (namespace, mode, current));
         name
       } else {
-        let name = local.expect("eager namespace has a local binding");
-        if public && !exports[&owner].exports.contains_key(&name) {
-          continue;
-        }
-        name
+        local.expect("eager namespace has a local binding")
       };
 
       let exported = if cross_chunk {
-        Self::add_chunk_export(owner, binding.clone(), binding.clone(), exports, false)
+        Self::add_chunk_export(provider, binding.clone(), binding.clone(), exports, false)
           .expect("non-strict export")
       } else {
         binding.clone()
       };
-      let source = links.get_mut_unwrap(&owner);
-      if !public {
+      if !public || lazy {
         source
           .namespace_links
           .push((module, mode, mutable, binding.clone(), exported.clone()));
       }
+      // Requests are grouped by chunk, with the hoisted binding before any factories.
+      readers.dedup_by_key(|(chunk, _)| *chunk);
       for (chunk, name) in readers {
+        // A public publisher must stay independent of changes to its dependents.
+        if chunk == owner && (public && name.is_some() || !lazy) {
+          continue;
+        }
         let link = links.get_mut_unwrap(&chunk);
-        let imported = if owner == chunk {
-          if !lazy {
-            continue;
-          }
+        let mut capture = None;
+        let imported = if provider == chunk {
           binding.clone()
-        } else if let Some(local) = link.imports.get(&module).and_then(|i| i.get(&exported)) {
-          local.clone()
         } else {
-          let local = if lazy || mutable {
+          let local = if lazy {
             link.name_allocator.find_new_name(&binding, &[])
           } else {
-            name
-              .clone()
-              .unwrap_or_else(|| link.name_allocator.find_new_name(&binding, &[]))
+            name.clone().expect("eager reader has a local name")
           };
           link
             .namespace_links
             .push((module, mode, mutable, exported.clone(), local.clone()));
-          link
-            .imports
-            .entry(module)
-            .or_default()
-            .insert(exported.clone(), local.clone());
+          if provider == owner {
+            let imports = link.imports.entry(module).or_default();
+            imports.insert(exported.clone(), local.clone());
+          } else {
+            if let Some(export) = &published {
+              let binding = link.name_allocator.find_new_name("published", &[]);
+              let imports = link.imports.entry(module).or_default();
+              imports.insert(export.clone(), binding.clone());
+              link
+                .namespace_links
+                .push((module, mode, mutable, export.clone(), binding.clone()));
+              capture = Some(binding);
+            }
+            let request = RawImportSource::Chunk(provider);
+            let spec = link.raw_import_stmts.entry(request).or_default();
+            spec.atoms.insert(exported.clone(), local.clone());
+          }
           local
         };
-        let Some(name) = name else {
-          let binding = if lazy {
-            NamespaceImport::Getter(imported)
-          } else {
-            NamespaceImport::Capture(imported)
-          };
-          link.factory_namespaces.insert((module, mode), binding);
-          continue;
-        };
+        if wrapped {
+          link
+            .factory_namespaces
+            .insert((module, mode), (imported.clone(), capture.clone()));
+        }
+        let Some(name) = name else { continue };
         let interop = &mut link.required[&module];
         if lazy {
-          interop
-            .namespace_imports
-            .insert(name, NamespaceImport::Getter(imported));
-        } else if mutable {
-          interop
-            .namespace_imports
-            .insert(name, NamespaceImport::Capture(imported));
+          interop.namespace_getters.insert(name, (imported, capture));
         } else if mode == 2 {
           interop.namespace_object = None;
         } else {
@@ -1922,7 +1923,7 @@ var {} = {{}};
       default_exported: None,
       namespace_object: None,
       namespace_object2: None,
-      namespace_imports: AtomMap::with_capacity(0),
+      namespace_getters: AtomMap::with_capacity(0),
       property_access: Default::default(),
     });
 

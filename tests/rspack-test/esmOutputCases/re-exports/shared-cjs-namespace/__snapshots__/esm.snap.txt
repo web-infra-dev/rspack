@@ -1,6 +1,6 @@
 ```mjs title=main.mjs
 import { __webpack_require__ } from "./runtime.mjs";
-import { number_namespace as number_namespace_0, lib_namespace, other as numberother_namespace_0 } from "./shared.mjs";
+import { getNamespace, getNamespace_0, lib_namespace } from "./shared.mjs";
 export { lib_namespace as ns, number_namespace as number };
 export { captured, other, read } from "./shared.mjs";
 ```
@@ -9,5 +9,5 @@ export { captured, other, read } from "./shared.mjs";
 import { __webpack_require__ } from "./runtime.mjs";
 const lib = __webpack_require__("./lib.cjs");
 var lib_namespace = /*#__PURE__*/__webpack_require__.t(lib, 2);
-export { lib_namespace, number_namespace, numberother_namespace as other, publisher_namespaceObject, read, replace_namespace as captured };
+export { getNamespace, getNamespace_0, getNamespace_1, lib_namespace, numberother_namespace as other, publisher_namespaceObject, read, replace_namespace as captured };
 ```

@@ -48,7 +48,7 @@ use rspack_util::{
 use tokio::sync::RwLock;
 
 use crate::{
-  chunk_link::{ChunkLinkContext, NamespaceImport},
+  chunk_link::ChunkLinkContext,
   dependency::{
     ExternalBindingBailout,
     commonjs_external::{
@@ -526,7 +526,7 @@ fn additional_chunk_runtime_requirements(
         [i.namespace_object.as_ref(), i.namespace_object2.as_ref()]
           .into_iter()
           .flatten()
-          .any(|n| !matches!(i.namespace_imports.get(n), Some(NamespaceImport::Getter(_))))
+          .any(|n| !i.namespace_getters.contains_key(n))
       })
     {
       runtime_requirements.insert(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);

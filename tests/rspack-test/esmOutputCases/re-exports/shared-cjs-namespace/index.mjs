@@ -11,6 +11,9 @@ it("should share CommonJS namespaces with a split import() target", async () => 
   expect(entry.captured.value).toBe(1);
   const changed = await import(/* webpackIgnore: true */ "./changed.mjs");
   expect(changed.ns.default.value).toBe(2);
+  const second = await import(/* webpackIgnore: true */ "./second.mjs");
+  expect(second.ns.default).toBe(changed.ns.default);
+  expect(second.ns).toBe(changed.ns);
   entry.captured.default.replace(entry.captured.default);
   const restored = await import(/* webpackIgnore: true */ "./restored.mjs");
   expect(restored.ns).toBe(entry.captured);
