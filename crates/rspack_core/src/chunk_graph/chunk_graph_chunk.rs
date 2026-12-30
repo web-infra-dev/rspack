@@ -15,8 +15,8 @@ use ustr::Ustr;
 use crate::{
   Chunk, ChunkByUkey, ChunkGraph, ChunkGraphModule, ChunkGroupByUkey, ChunkGroupUkey, ChunkUkey,
   Compilation, ExportsInfoArtifact, Module, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ModuleRef, RuntimeGlobals, RuntimeModule, SideEffectsStateArtifact, SourceType,
-  find_graph_roots,
+  ModuleGraphModule, ModuleIdentifier, ModuleRef, RuntimeGlobals, RuntimeModule,
+  SideEffectsStateArtifact, SourceType, find_graph_roots,
 };
 
 #[derive(Debug, Default)]
@@ -721,21 +721,20 @@ impl ChunkGraph {
     side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> Vec<ModuleIdentifier> {
-    let cgc = self.expect_chunk_graph_chunk(chunk);
-    let input = cgc.modules.iter().copied().collect::<Vec<_>>();
+    let members = self.expect_chunk_graph_chunk(chunk).modules();
+    if members.len() <= 1 {
+      return members.iter().copied().collect();
+    }
 
-    let mut modules = find_graph_roots(input, |module, add_dependency| {
+    let visit_dependencies = |mgm: &ModuleGraphModule, visit: &mut dyn FnMut(ModuleIdentifier)| {
       fn add_dependencies(
-        module: ModuleIdentifier,
+        mgm: &ModuleGraphModule,
         add_dependency: &mut dyn FnMut(ModuleIdentifier),
         module_graph: &ModuleGraph,
         module_graph_cache: &ModuleGraphCacheArtifact,
         side_effects_state_artifact: &SideEffectsStateArtifact,
         exports_info_artifact: &ExportsInfoArtifact,
       ) {
-        let Some(mgm) = module_graph.module_graph_module_by_identifier(&module) else {
-          return;
-        };
         // A plain loop keeps this hot path independent of whether the
         // `get_outgoing_connections` iterator adapters get inlined.
         for connection_id in mgm.outgoing_connections() {
@@ -755,14 +754,18 @@ impl ChunkGraph {
               continue;
             }
             crate::ConnectionState::TransitiveOnly => {
-              add_dependencies(
-                *connection.module_identifier(),
-                add_dependency,
-                module_graph,
-                module_graph_cache,
-                side_effects_state_artifact,
-                exports_info_artifact,
-              );
+              if let Some(target) =
+                module_graph.module_graph_module_by_identifier(connection.module_identifier())
+              {
+                add_dependencies(
+                  target,
+                  add_dependency,
+                  module_graph,
+                  module_graph_cache,
+                  side_effects_state_artifact,
+                  exports_info_artifact,
+                );
+              }
               continue;
             }
             _ => {}
@@ -772,13 +775,45 @@ impl ChunkGraph {
       }
 
       add_dependencies(
-        module,
-        add_dependency,
+        mgm,
+        visit,
         module_graph,
         module_graph_cache,
         side_effects_state_artifact,
         exports_info_artifact,
       );
+    };
+
+    let mut origin = None;
+    if members.iter().all(|&member| {
+      let Some(mgm) = module_graph.module_graph_module_by_identifier(&member) else {
+        return true;
+      };
+      mgm.outgoing_connections().is_empty() || origin.replace((member, mgm)).is_none()
+    }) {
+      // With at most one origin, every other member is a leaf. The origin is
+      // still a root if it references itself; no other member can reach it.
+      let mut roots: Vec<_> = match origin {
+        Some((origin, mgm)) => {
+          let mut roots = members.clone();
+          visit_dependencies(mgm, &mut |target| {
+            if target != origin {
+              roots.remove(&target);
+            }
+          });
+          roots.into_iter().collect()
+        }
+        None => members.iter().copied().collect(),
+      };
+      roots.sort_unstable();
+      return roots;
+    }
+
+    let input = members.iter().copied().collect::<Vec<_>>();
+    let mut modules = find_graph_roots(input, |module, add_dependency| {
+      if let Some(mgm) = module_graph.module_graph_module_by_identifier(&module) {
+        visit_dependencies(mgm, add_dependency);
+      }
     });
 
     modules.sort_unstable();
