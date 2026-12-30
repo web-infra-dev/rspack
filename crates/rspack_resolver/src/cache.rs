@@ -1,5 +1,5 @@
 use std::{
-  borrow::{Borrow, Cow},
+  borrow::Cow,
   convert::AsRef,
   future::Future,
   hash::{BuildHasherDefault, Hash, Hasher},
@@ -16,7 +16,7 @@ use rustc_hash::FxHasher;
 use tokio::sync::OnceCell as OnceLock;
 
 use crate::{
-  FileMetadata, FileSystem, JSONError, ResolveError, ResolveOptions, TsConfig,
+  FileMetadata, FileSystem, JSONError, ResolveError, ResolverInner, TsConfig,
   context::ResolveContext as Ctx,
   package_json::{PackageJson, off_to_location},
   package_map::PackageMapCache,
@@ -32,7 +32,7 @@ pub struct Cache {
   pub(crate) fs: Box<dyn FileSystem + Send + Sync>,
   paths: DashMap<CachedPath, (), BuildHasherDefault<IdentityHasher>>,
   tsconfigs: DashMap<Utf8PathBuf, CachedTsConfig, BuildHasherDefault<FxHasher>>,
-  /// Lazily loaded package maps of [ResolveOptions::package_map].
+  /// Lazily loaded package maps of [crate::ResolveOptions::package_map].
   pub(crate) package_map: PackageMapCache,
 }
 
@@ -57,8 +57,10 @@ impl Cache {
   }
 
   fn value_with_hash(&self, path: &Utf8Path, hash: u64) -> CachedPath {
-    if let Some(cache_entry) = self.paths.get((hash, path).borrow() as &dyn CacheKey) {
-      return cache_entry.key().clone();
+    // CachedPath hashes with IdentityHasher, so the path hash also selects the shard.
+    let shard = &self.paths.shards()[self.paths.determine_shard(hash as usize)];
+    if let Some((cached, _)) = shard.read().get(hash, |(key, _)| path_eq(key.path(), path)) {
+      return cached.clone();
     }
     let parent = path.parent().map(|p| self.value(p));
     let data = CachedPath(Arc::new(CachedPathImpl::new(
@@ -209,21 +211,9 @@ impl CachedPath {
   }
 }
 
-impl<'a> Borrow<dyn CacheKey + 'a> for CachedPath {
-  fn borrow(&self) -> &(dyn CacheKey + 'a) {
-    self
-  }
-}
-
 impl AsRef<CachedPathImpl> for CachedPath {
   fn as_ref(&self) -> &CachedPathImpl {
     self.0.as_ref()
-  }
-}
-
-impl CacheKey for CachedPath {
-  fn tuple(&self) -> (u64, &Utf8Path) {
-    (self.hash, &self.path)
   }
 }
 
@@ -287,6 +277,24 @@ impl CachedPathImpl {
     }
   }
 
+  fn package_json_cell(&self, symlinks: bool) -> &OnceLock<Option<Arc<PackageJson>>> {
+    let cache = self.package_json.get_or_init(Box::default);
+    if symlinks {
+      &cache.resolved
+    } else {
+      &cache.logical
+    }
+  }
+
+  fn package_json_dep_path(&self) -> InternedPath {
+    self
+      .package_json
+      .get_or_init(Box::default)
+      .dep_path
+      .get_or_init(|| self.path.join_child("package.json").into())
+      .clone()
+  }
+
   pub fn path(&self) -> &Utf8Path {
     &self.path
   }
@@ -339,9 +347,13 @@ impl CachedPathImpl {
   }
 
   pub async fn is_file(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
-    if let Some(meta) = self.meta(fs).await.metadata() {
+    let meta = match self.meta.get() {
+      Some(meta) => meta,
+      None => self.meta(fs).await,
+    };
+    if let Some(metadata) = meta.metadata() {
       ctx.add_file_dependency(self);
-      meta.is_file
+      metadata.is_file
     } else {
       ctx.add_missing_dependency(self);
       false
@@ -457,82 +469,139 @@ impl CachedPathImpl {
       }
     }
   }
+}
 
+/// The most recent completed package lookup in one resolution.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct PackageLookup {
+  directory: Weak<CachedPathImpl>,
+  // Number of directories before the nearest manifest, or the full chain on a miss.
+  misses: usize,
+}
+
+impl CachedPath {
   /// Find package.json of a path by traversing parent directories.
   ///
   /// # Errors
   ///
   /// * [ResolveError::JSON]
   #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = %self.path)))]
-  pub async fn find_package_json(
+  pub(super) async fn find_package_json(
     &self,
-    fs: &(dyn FileSystem + Send + Sync),
-    options: &ResolveOptions,
+    resolver: &ResolverInner,
     ctx: &mut Ctx,
   ) -> Result<Option<&Arc<PackageJson>>, ResolveError> {
-    let mut cache_value = self;
-    // Go up directories when the querying path is not a directory
-    while !cache_value.is_dir(fs, ctx).await {
-      if let Some(cv) = &cache_value.parent {
-        cache_value = cv.as_ref();
-      } else {
+    let mut directory = self;
+    // Avoid polling is_dir for known paths. Missing candidates still need
+    // to be registered even when the package lookup below is a hit.
+    loop {
+      let is_dir = match directory.meta.get() {
+        Some(CachedMetadata::Found { metadata, .. }) => metadata.is_dir,
+        _ => directory.is_dir(resolver.cache.fs.as_ref(), ctx).await,
+      };
+      if is_dir {
         break;
       }
+      let Some(parent) = directory.parent() else {
+        break;
+      };
+      directory = parent;
     }
-    let mut cache_value = Some(cache_value);
-    while let Some(cv) = cache_value {
-      if let Some(package_json) = cv.package_json(fs, options, ctx).await? {
-        return Ok(Some(package_json));
-      }
-      cache_value = cv.parent.as_deref();
-    }
-    Ok(None)
-  }
 
+    // The same starting directory has the same parent chain. The previous
+    // lookup already recorded both found and missing manifests in this context.
+    let mut dirs = std::iter::successors(Some(directory), |dir| dir.parent());
+    if std::ptr::eq(ctx.last_package.directory.as_ptr(), directory.as_ref()) {
+      // Borrow from the same initialized cell as a normal lookup.
+      return Ok(
+        dirs
+          .nth(ctx.last_package.misses)
+          .and_then(|dir| dir.package_json_cell(resolver.options.symlinks).get())
+          .and_then(Option::as_ref),
+      );
+    }
+
+    let mut misses = 0;
+    // Read initialized cells directly without creating a future per ancestor.
+    let mut package = None;
+    for dir in dirs {
+      package = match dir.package_json_cell(resolver.options.symlinks).get() {
+        Some(pkg) => dir.track_package_json(pkg.as_ref(), ctx),
+        None => dir.package_json_uncached(resolver, ctx).await?,
+      };
+      if package.is_some() {
+        break;
+      }
+      misses += 1;
+    }
+
+    // Sibling probes check alias fields on each extension. Without dependency
+    // tracking, retaining the result costs more than repeating the cached walk.
+    if ctx.missing_dependencies.is_some() && !resolver.options.alias_fields.is_empty() {
+      ctx.last_package = PackageLookup {
+        directory: Arc::downgrade(&directory.0),
+        misses,
+      };
+    }
+    Ok(package)
+  }
+}
+
+impl CachedPathImpl {
   /// Get package.json of the given path.
   ///
   /// # Errors
   ///
   /// * [ResolveError::JSON]
   #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = %self.path)))]
-  pub async fn package_json(
+  pub(super) async fn package_json(
     &self,
-    fs: &(dyn FileSystem + Send + Sync),
-    options: &ResolveOptions,
+    resolver: &ResolverInner,
     ctx: &mut Ctx,
   ) -> Result<Option<&Arc<PackageJson>>, ResolveError> {
-    let cache = self.package_json.get_or_init(Box::default);
-    let package = if options.symlinks {
-      &cache.resolved
-    } else {
-      &cache.logical
-    };
-    let dep_path = || {
-      cache
-        .dep_path
-        .get_or_init(|| self.path.join_child("package.json").into())
-        .clone()
-    };
-    if let Some(pkg) = package.get() {
-      // Preserve ctx dependency tracking on cache hit.
-      match pkg {
-        Some(package_json) => ctx.add_file_dependency(&package_json.path),
-        None => {
-          if ctx.missing_dependencies.is_some() {
-            ctx.add_missing_dependency(dep_path());
-          }
+    match self.package_json_cell(resolver.options.symlinks).get() {
+      Some(pkg) => Ok(self.track_package_json(pkg.as_ref(), ctx)),
+      None => self.package_json_uncached(resolver, ctx).await,
+    }
+  }
+
+  fn track_package_json<'a>(
+    &self,
+    package: Option<&'a Arc<PackageJson>>,
+    ctx: &mut Ctx,
+  ) -> Option<&'a Arc<PackageJson>> {
+    match package {
+      Some(pkg) => {
+        // Consecutive probes often visit the same package. Dependencies end up in a set.
+        if let Some(files) = &mut ctx.file_dependencies
+          && files.last() != Some(&pkg.path)
+        {
+          files.push(pkg.path.clone());
         }
       }
-      return Ok(pkg.as_ref());
+      None if ctx.missing_dependencies.is_some() => {
+        ctx.add_missing_dependency(self.package_json_dep_path())
+      }
+      None => {}
     }
+    package
+  }
+
+  async fn package_json_uncached(
+    &self,
+    resolver: &ResolverInner,
+    ctx: &mut Ctx,
+  ) -> Result<Option<&Arc<PackageJson>>, ResolveError> {
     // Change to `std::sync::OnceLock::get_or_try_init` when it is stable.
-    let result = package
+    let result = self
+      .package_json_cell(resolver.options.symlinks)
       .get_or_try_init(|| async {
+        let fs = resolver.cache.fs.as_ref();
         let package_json_path = self.path.join_child("package.json");
         let Ok(package_json_string) = fs.read(&package_json_path).await else {
           return Ok(None);
         };
-        let real_path = if options.symlinks {
+        let real_path = if resolver.options.symlinks {
           self.realpath(fs).await?.join("package.json")
         } else {
           package_json_path.clone()
@@ -573,54 +642,15 @@ impl CachedPathImpl {
       .map(Option::as_ref);
 
     // https://github.com/webpack/enhanced-resolve/blob/58464fc7cb56673c9aa849e68e6300239601e615/lib/DescriptionFileUtils.js#L68-L82
-    match &result {
-      Ok(Some(package_json)) => {
-        ctx.add_file_dependency(&package_json.path);
-      }
-      Ok(None) => {
-        // Avoid an allocation by making this lazy
-        if ctx.missing_dependencies.is_some() {
-          ctx.add_missing_dependency(dep_path());
-        }
-      }
-      Err(_) => {
+    match result {
+      Ok(package) => Ok(self.track_package_json(package, ctx)),
+      Err(err) => {
         if ctx.file_dependencies.is_some() {
           ctx.add_file_dependency(self.path.join_child("package.json"));
         }
+        Err(err)
       }
     }
-    result
-  }
-}
-
-/// Memoized cache key, code adapted from <https://stackoverflow.com/a/50478038>.
-trait CacheKey {
-  fn tuple(&self) -> (u64, &Utf8Path);
-}
-
-impl Hash for dyn CacheKey + '_ {
-  fn hash<H: Hasher>(&self, state: &mut H) {
-    self.tuple().0.hash(state);
-  }
-}
-
-impl PartialEq for dyn CacheKey + '_ {
-  fn eq(&self, other: &Self) -> bool {
-    path_eq(self.tuple().1, other.tuple().1)
-  }
-}
-
-impl Eq for dyn CacheKey + '_ {}
-
-impl CacheKey for (u64, &Utf8Path) {
-  fn tuple(&self) -> (u64, &Utf8Path) {
-    (self.0, self.1)
-  }
-}
-
-impl<'a> Borrow<dyn CacheKey + 'a> for (u64, &'a Utf8Path) {
-  fn borrow(&self) -> &(dyn CacheKey + 'a) {
-    self
   }
 }
 

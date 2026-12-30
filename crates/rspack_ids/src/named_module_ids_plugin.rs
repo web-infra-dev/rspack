@@ -1,5 +1,5 @@
 use rayon::prelude::*;
-use rspack_collections::{IdentifierIndexSet, IdentifierSet};
+use rspack_collections::IdentifierIndexSet;
 use rspack_core::{
   ChunkGraph, CompilationModuleIds, Logger, ModuleGraph, ModuleId, ModuleIdentifier,
   ModuleIdsArtifact, Plugin,
@@ -31,34 +31,21 @@ fn add_conflicted_module_name(
 
 #[tracing::instrument(skip_all)]
 fn assign_named_module_ids(
-  modules: IdentifierSet,
+  short_names: Vec<(ModuleIdentifier, ModuleId)>,
   context: &str,
   module_graph: &ModuleGraph,
   used_ids: &mut ModuleIdMap<ModuleIdentifier>,
   module_ids: &mut ModuleIdsArtifact,
   mutations: &mut Option<Mutations>,
 ) -> Vec<ModuleIdentifier> {
-  let item_name_pair: Vec<_> = modules
-    .into_par_iter()
-    .map(|item| {
-      let module = module_graph
-        .module_by_identifier(&item)
-        .expect("should have module");
-      let name = ModuleId::from(get_short_module_name_with_graph(
-        module,
-        context,
-        module_graph,
-      ));
-      (item, name)
-    })
-    .collect();
   // name_to_item keeps the common unique-name path allocation-light.
   // conflict_name_to_items stores only names that need long-name or suffix fallback.
   // name_to_items_keys is built lazily only when suffixed ids must avoid other pending names.
-  let mut name_to_item: ModuleIdMap<ModuleIdentifier> = ModuleIdMap::default();
+  let mut name_to_item =
+    ModuleIdMap::with_capacity_and_hasher(short_names.len(), Default::default());
   let mut conflict_name_to_items: ModuleIdMap<IdentifierIndexSet> = ModuleIdMap::default();
   let mut needs_name_to_items_keys = false;
-  for (item, name) in item_name_pair {
+  for (item, name) in short_names {
     if name.as_str().is_empty() {
       add_conflicted_module_name(&mut name_to_item, &mut conflict_name_to_items, name, item);
     } else if let Some(used_item) = used_ids.get(&name) {
@@ -237,36 +224,60 @@ async fn module_ids(
     });
   }
 
-  let modules: IdentifierSet = module_graph
-    .modules()
-    .filter(|&(module_identifier, module)| {
-      let not_used =
-        if let Some(module_id) = ChunkGraph::get_module_id(&module_ids, *module_identifier) {
-          !used_ids.contains_key(module_id)
-        } else {
-          true
-        };
-      not_used
-        && module.need_id()
-        && (compilation
-          .build_chunk_graph_artifact
-          .chunk_graph
-          .get_number_of_module_chunks(*module_identifier)
-          != 0
-          || should_assign_module_id_without_chunk(module.as_ref()))
-    })
-    .map(|(m, _)| *m)
-    .collect();
-  let modules_len = modules.len();
-
   let context: &str = compilation.options.context.as_ref();
   let mut mutations = compilation
     .incremental
     .mutations_writable()
     .then(Mutations::default);
+  let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+  let fresh = module_ids.is_empty();
+  let mut candidates = Vec::new();
+  if fresh {
+    candidates.reserve(module_graph.modules_len());
+  }
+  for (&id, module) in module_graph.modules() {
+    if !fresh
+      && let Some(module_id) = ChunkGraph::get_module_id(&module_ids, id)
+      && used_ids.contains_key(module_id)
+    {
+      continue;
+    }
+    if module.need_id()
+      && (chunk_graph.get_number_of_module_chunks(id) != 0
+        || should_assign_module_id_without_chunk(module.as_ref()))
+    {
+      candidates.push((id, module));
+    }
+  }
+  let short_names = candidates
+    .into_par_iter()
+    .map(|(id, module)| {
+      (
+        id,
+        ModuleId::from(get_short_module_name_with_graph(
+          module,
+          context,
+          module_graph,
+        )),
+      )
+    })
+    .collect::<Vec<_>>();
+  let modules_len = short_names.len();
+
+  if fresh && mutations.is_none() {
+    let mut unique = ModuleIdSet::with_capacity_and_hasher(modules_len, Default::default());
+    if short_names
+      .iter()
+      .all(|(_, name)| !name.as_str().is_empty() && unique.insert(name.clone()))
+    {
+      module_ids.extend(short_names);
+      *module_ids_artifact = module_ids;
+      return Ok(());
+    }
+  }
 
   let unnamed_modules = assign_named_module_ids(
-    modules,
+    short_names,
     context,
     module_graph,
     &mut used_ids,

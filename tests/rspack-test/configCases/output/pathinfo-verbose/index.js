@@ -23,3 +23,13 @@ it("should add all modules headers info above modules", () => {
 /*! runtime requirements: module */
     `.trim())
 })
+
+it("should sort the runtime names in each export usage comment", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const content = fs.readFileSync(path.join(__dirname, "index.js"), "utf-8");
+
+  expect(content.split("\n")).toContain(
+    "/*! exports [maybe provided (runtime-defined)] [maybe used in alpha, index (runtime-defined)] */",
+  );
+});

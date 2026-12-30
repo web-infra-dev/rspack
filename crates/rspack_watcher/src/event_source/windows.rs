@@ -9,10 +9,10 @@ use slotmap::SlotMap;
 #[cfg(feature = "testing")]
 use super::watch_plan::covering_recursive_watch;
 use super::{
-  EventSink, OsEvent, WatchEventSource,
+  EventSink, OsEvent, WatchEventSource, WatchPlanError,
   common::{
     NativeWatchEntry, RouterState, canonical_dir_key, create_recommended_watcher,
-    is_notify_dir_gone, is_symlink_dir, os_watch_path,
+    format_watcher_init_error, is_notify_dir_gone, is_symlink_dir, os_watch_path,
   },
   watch_plan::{
     WatchPlanOps, apply_watch_plan, collect_transitioned_dirs, plan_limited_watches,
@@ -52,6 +52,7 @@ where
 /// ancestors to `Recursive`.
 pub(crate) struct WindowsEventSource {
   watcher: Option<RecommendedWatcher>,
+  init_error: Option<String>,
   sink: EventSink,
   router: Arc<Mutex<RouterState>>,
   watches: SlotMap<OsWatchId, NativeWatchEntry>,
@@ -68,9 +69,14 @@ impl WindowsEventSource {
 
   pub(crate) fn with_watch_limit(sink: EventSink, watch_limit: usize) -> Self {
     let router = Arc::new(Mutex::new(RouterState::default()));
-    let watcher = create_recommended_watcher(Arc::clone(&router), Arc::clone(&sink));
+    let (watcher, init_error) =
+      match create_recommended_watcher(Arc::clone(&router), Arc::clone(&sink)) {
+        Ok(watcher) => (Some(watcher), None),
+        Err(err) => (None, Some(format_watcher_init_error(&err))),
+      };
     Self {
-      watcher: Some(watcher),
+      watcher,
+      init_error,
       sink,
       router,
       watches: SlotMap::with_key(),
@@ -135,7 +141,18 @@ impl WatchEventSource for WindowsEventSource {
     })
   }
 
-  fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>> {
+  fn fatal_error(&self) -> Option<rspack_error::Error> {
+    self
+      .init_error
+      .as_deref()
+      .map(|msg| rspack_error::error!("{msg}"))
+  }
+
+  fn flush_plan(&mut self) -> Result<(), Vec<WatchPlanError>> {
+    if let Some(msg) = &self.init_error {
+      self.plan_dirty = false;
+      return Err(vec![WatchPlanError::Global(rspack_error::error!("{msg}"))]);
+    }
     if !self.plan_dirty {
       return Ok(());
     }
@@ -151,7 +168,7 @@ impl WatchEventSource for WindowsEventSource {
       return Ok(());
     };
 
-    let mut errors: Vec<(DirId, rspack_error::Error)> = Vec::new();
+    let mut errors: Vec<WatchPlanError> = Vec::new();
     let sink = &self.sink;
 
     struct NotifyWatchOps<'a>(&'a mut RecommendedWatcher);
@@ -191,7 +208,10 @@ impl WatchEventSource for WindowsEventSource {
           gone,
         });
         if !gone {
-          errors.push((entry.dir_id, rspack_error::error!(err.to_string())));
+          errors.push(WatchPlanError::Dir(
+            entry.dir_id,
+            rspack_error::error!(err.to_string()),
+          ));
         }
       },
     );
@@ -221,6 +241,7 @@ impl WatchEventSource for WindowsEventSource {
   }
 
   fn close(&mut self) {
+    self.init_error = None;
     self.plan_dirty = false;
     self.active_os_watches.clear();
     self.reinstall_paths.clear();

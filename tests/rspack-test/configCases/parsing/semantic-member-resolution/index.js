@@ -9,6 +9,18 @@ it('reuses resolved member roots without losing aliases or computed keys', () =>
   expect(local?.nested.call()).toBe('local');
 });
 
+it('walks arguments and computed keys of local member chains', () => {
+  const local = { nested: { collect: (...args) => args } };
+  const values = local.nested.collect(
+    DEFINED.branch.value,
+    ...[require('./value').nested.value]
+  );
+  expect(values).toEqual(['defined', 'value']);
+  const lookup = { value: local };
+  expect(lookup[require('./value').nested.value].nested.collect(DEFINED.branch.value))
+    .toEqual(['defined']);
+});
+
 it('shares await-import member analysis for reads and calls', async () => {
   expect((await import('./value')).nested.value).toBe('value');
   expect((await import('./value')).nested.call()).toBe('value');

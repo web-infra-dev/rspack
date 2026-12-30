@@ -1,0 +1,3 @@
+{
+  "sideEffects": ["./config.js", "./settings.js", "./outer.js", "./unused.js"]
+}

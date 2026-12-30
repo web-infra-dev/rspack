@@ -74,11 +74,52 @@ fn discover_intersections(
   min_chunks: usize,
   chunk_count: usize,
 ) -> Vec<CandidateGenerator> {
+  // Copy one word per input once rather than walking heap-backed bitmaps
+  // for each pair. Only candidates that pass the predicates need scratch.
+  let single_word_inputs = (1..=64).contains(&chunk_count).then(|| {
+    (
+      bitmaps
+        .iter()
+        .map(ChunkBitmap::single_word)
+        .collect::<Vec<_>>(),
+      excluded.map_or(0, ChunkBitmap::single_word),
+    )
+  });
   let init = || (HashTable::new(), ChunkBitmap::new(chunk_count));
   let discover = |(mut candidates, mut scratch): (HashTable<CandidateGenerator>, ChunkBitmap),
                   i: usize| {
     let a_len = lengths[i];
-    if a_len > min_chunks {
+    let mut record = |bitmap: &ChunkBitmap, j| {
+      insert_candidate(
+        &mut candidates,
+        bitmap,
+        CandidateGenerator {
+          hash: bitmap_hash(bitmap),
+          order: (i, j),
+        },
+        bitmaps,
+        Some(known),
+      );
+    };
+    if a_len <= min_chunks {
+      return (candidates, scratch);
+    }
+    if let Some((words, excluded)) = &single_word_inputs {
+      let left = words[i];
+      for (j, &right) in words[..i].iter().enumerate() {
+        let common = left & right;
+        if common == 0
+          || common == left
+          || common == right
+          || common & excluded != 0
+          || (common.count_ones() as usize) < min_chunks
+        {
+          continue;
+        }
+        scratch.set_single_word(common);
+        record(&scratch, j);
+      }
+    } else {
       for (j, &b_len) in lengths[..i].iter().enumerate() {
         if b_len <= min_chunks {
           continue;
@@ -113,16 +154,7 @@ fn discover_intersections(
             continue;
           }
         }
-        insert_candidate(
-          &mut candidates,
-          &scratch,
-          CandidateGenerator {
-            hash: bitmap_hash(&scratch),
-            order: (i, j),
-          },
-          bitmaps,
-          Some(known),
-        );
+        record(&scratch, j);
       }
     }
     (candidates, scratch)

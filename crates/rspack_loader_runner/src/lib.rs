@@ -3,6 +3,7 @@ mod content;
 mod context;
 mod filter;
 mod loader;
+mod loader_request;
 mod metadata;
 mod plugin;
 mod runner;
@@ -18,6 +19,7 @@ pub use filter::LoaderFilter;
 pub use loader::{
   DisplayWithSuffix, Loader, LoaderExecutionKind, LoaderItem, ResourceParsedData, parse_resource,
 };
+pub use loader_request::LoaderRequest;
 pub use metadata::{LoaderCacheMetadata, LoaderMetadata, LoaderMetadataList};
 pub use plugin::LoaderRunnerPlugin;
 pub use rspack_collections::Identifier;

@@ -86,7 +86,7 @@ impl RuntimeModule for GetMainFilenameRuntimeModule {
               )
               .as_str(),
             )
-            .runtime(chunk.runtime().as_str()),
+            .runtime(chunk.runtime().as_str(&compilation.runtime_names)),
         )
         .await?;
 

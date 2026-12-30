@@ -65,7 +65,10 @@ impl From<&NormalModuleCreateData> for JsCreateData {
     Self {
       context: value.context.as_ref().map(ToString::to_string),
       request: value.request.clone(),
-      user_request: value.user_request.clone(),
+      user_request: value
+        .user_request
+        .clone()
+        .unwrap_or_else(|| value.resource_resolve_data().resource().to_owned()),
       resource: value.resource_resolve_data().resource().to_owned(),
     }
   }
@@ -75,7 +78,7 @@ impl JsCreateData {
   pub fn update_nmf_data(self, create_data: &mut NormalModuleCreateData) {
     create_data.context = self.context.map(Into::into);
     create_data.request = self.request;
-    create_data.user_request = self.user_request;
+    create_data.user_request = Some(self.user_request);
     create_data.update_resource_data(self.resource);
   }
 }

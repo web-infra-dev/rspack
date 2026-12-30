@@ -9,12 +9,12 @@ use parking_lot::RwLock;
 use rspack_cacheable::cacheable;
 use rspack_error::{Error, Severity, cyan, yellow};
 use rspack_fs::ReadableFileSystem;
-use rspack_loader_runner::DescriptionData;
+use rspack_loader_runner::{DescriptionData, FileResource};
 use rspack_paths::{InternedPathSet, Utf8Path as Path, Utf8PathBuf as PathBuf};
 use rspack_util::location::byte_line_column_to_offset;
 use rustc_hash::FxHasher;
 
-use super::{ResolveResult, ResolveResultWithHint, Resource, boxfs::BoxFS};
+use super::{ResolveResult, ResolvedFile, boxfs::BoxFS};
 use crate::{
   Alias, AliasMap, DependencyCategory, PackageMap, Resolve, ResolveArgs,
   ResolveOptionsWithDependencyType, ResolverCache,
@@ -192,7 +192,6 @@ impl Resolver {
     request: &str,
   ) -> Result<ResolveResult, ResolveInnerError> {
     map_resolution(self.resolver.resolve(path, request).await)
-      .map(ResolveResultWithHint::into_result)
   }
 
   async fn resolve_with_context_impl(
@@ -200,7 +199,7 @@ impl Resolver {
     path: &Path,
     request: &str,
   ) -> (
-    Result<ResolveResultWithHint, ResolveInnerError>,
+    Result<ResolveResult, ResolveInnerError>,
     ResolveDependencies,
   ) {
     let resolver = &self.resolver;
@@ -227,18 +226,15 @@ impl Resolver {
       ResolveDependencies,
     ),
   > {
-    Box::pin(async move {
-      let (result, dependencies) = self.resolve_with_context_and_hint(path, request).await;
-      (result.map(ResolveResultWithHint::into_result), dependencies)
-    })
+    Box::pin(self.resolve_with_context_cached(path, request))
   }
 
-  pub(crate) async fn resolve_with_context_and_hint(
+  pub(crate) async fn resolve_with_context_cached(
     &self,
     path: &Path,
     request: &str,
   ) -> (
-    Result<ResolveResultWithHint, ResolveInnerError>,
+    Result<ResolveResult, ResolveInnerError>,
     ResolveDependencies,
   ) {
     let cache = self.cache.read().clone();
@@ -261,21 +257,24 @@ impl Resolver {
 
 fn map_resolution(
   result: Result<rspack_resolver::Resolution, rspack_resolver::ResolveError>,
-) -> Result<ResolveResultWithHint, ResolveInnerError> {
+) -> Result<ResolveResult, ResolveInnerError> {
   match result {
-    Ok(r) => {
-      let size_hint = r.file_size_hint();
-      let resource = Resource {
-        query: r.query().unwrap_or_default().to_string(),
-        fragment: r.fragment().unwrap_or_default().to_string(),
-        description_data: r
-          .package_json()
-          .map(|d| DescriptionData::from_package_json(d)),
-        path: r.into_path_buf(),
-      };
-      Ok(ResolveResultWithHint::Resource(resource, size_hint))
+    Ok(resolution) => {
+      let size_hint = resolution.file_size_hint();
+      let description_data = resolution
+        .package_json()
+        .map(|d| DescriptionData::from_package_json(d));
+      let (path, query, fragment) = resolution.into_path_query_fragment();
+      let mut file = FileResource::new(path);
+      file.set_size_hint(size_hint);
+      Ok(ResolveResult::Resource(ResolvedFile {
+        file,
+        query: query.unwrap_or_default(),
+        fragment: fragment.unwrap_or_default(),
+        description_data,
+      }))
     }
-    Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResultWithHint::Ignored),
+    Err(rspack_resolver::ResolveError::Ignored(_)) => Ok(ResolveResult::Ignored),
     Err(error) => Err(ResolveInnerError::RspackResolver(error)),
   }
 }
@@ -513,7 +512,7 @@ fn map_package_map_error(
 /// `reason` tells why the request cannot be resolved, when the files on disk do not explain it.
 fn map_resolver_error(is_recursion: bool, reason: Option<String>, args: &ResolveArgs<'_>) -> Error {
   let request = &args.specifier;
-  let context = &args.context;
+  let context = args.context;
   let reason = reason.map_or_else(String::new, |reason| format!(", because {reason}"));
 
   let importer = args.importer;

@@ -8,7 +8,8 @@
     if (mode & 8) return exports;
     return <%- CREATE_FAKE_NAMESPACE_OBJECT %>(exports, mode);
   }
-  var init = <%- basicFunction("") %> {
+  var init = <%- basicFunction("name") %> {
+    if (typeof name === "symbol" || name === "then") return;
     ns = <%- REQUIRE %>(moduleId);
     <% if (_has_async) { %>
     if (<%- ASYNC_MODULE_EXPORT_SYMBOL %> in ns) ns = ns[<%- ASYNC_MODULE_EXPORT_SYMBOL %>];
@@ -35,7 +36,7 @@
         case Symbol.toStringTag: return "Deferred Module";
         case "then": return undefined;
       }
-      if (init) init();
+      if (init) init(name);
       return ns[name];
     },
     has: <%- basicFunction("_, name") %> {
@@ -44,7 +45,7 @@
     		case Symbol.toStringTag: return true;
     		case "then": return false;
     	}
-    	if (init) init();
+      if (init) init(name);
     	return name in ns;
     },
     ownKeys: <%- basicFunction("_") %> {
@@ -58,7 +59,7 @@
     		case Symbol.toStringTag: return { value: "Deferred Module", configurable: !(mode & 8) };
     		case "then": return undefined;
     	}
-    	if (init) init();
+      if (init) init(name);
     	var desc = Reflect.getOwnPropertyDescriptor(ns, name);
     	if (mode & 2 && name == "default" && !desc) {
     		desc = { value: ns, configurable: true };
@@ -66,7 +67,7 @@
     	return desc;
     },
     defineProperty: <%- basicFunction("_, name") %> {
-    	if (init) init();
+      if (init) init(name);
     	return false;
     },
     deleteProperty: <%- returningFunction("false", "") %>,
