@@ -6,11 +6,14 @@ use rspack_core::{
 };
 use rspack_error::{Diagnostic, Result, error};
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::number_hash::{get_number_hash_combined_from_state, get_number_hash_state};
+use rspack_util::{
+  itoa,
+  number_hash::{get_number_hash_combined_from_state, get_number_hash_state},
+};
 use rustc_hash::FxHashSet;
 
 use crate::id_helpers::{
-  ModuleFilterFn, assign_deterministic_ids_with_hash, collect_used_module_ids_and_modules,
+  ModuleFilterFn, assign_deterministic_ids_with_hash, collect_used_module_ids_and_candidates,
   compare_by_pre_order_index_or_id, get_deterministic_id_range,
   get_used_module_ids_and_modules_with_async_filter, push_full_module_name,
 };
@@ -81,11 +84,37 @@ async fn module_ids(
 
   // Use the sync path when no async test filter is provided (the common case),
   // avoiding unnecessary async overhead on the hot path.
+  let module_graph = compilation.get_module_graph();
   let (used_ids, modules) = if self.test.is_some() {
-    get_used_module_ids_and_modules_with_async_filter(compilation, module_ids, self.test.as_ref())
-      .await?
+    let (used_ids, modules) = get_used_module_ids_and_modules_with_async_filter(
+      compilation,
+      module_ids,
+      self.test.as_ref(),
+    )
+    .await?;
+    let modules = modules
+      .into_iter()
+      .filter_map(|identifier| {
+        module_graph
+          .module_by_identifier(&identifier)
+          .map(|module| {
+            (
+              identifier,
+              module,
+              module_graph.get_pre_order_index(&identifier),
+            )
+          })
+      })
+      .collect();
+    (used_ids, modules)
   } else {
-    collect_used_module_ids_and_modules(compilation, module_ids)
+    collect_used_module_ids_and_candidates(compilation, module_ids, |identifier, module| {
+      (
+        identifier,
+        module,
+        module_graph.get_pre_order_index(&identifier),
+      )
+    })
   };
 
   let mut module_ids_map = std::mem::take(module_ids);
@@ -95,21 +124,6 @@ async fn module_ids(
     .unwrap_or(compilation.options.context.as_ref());
   let mut conflicts = 0;
 
-  let module_graph = compilation.get_module_graph();
-  let modules = modules
-    .into_iter()
-    .filter_map(|identifier| {
-      module_graph
-        .module_by_identifier(&identifier)
-        .map(|module| {
-          (
-            identifier,
-            module,
-            module_graph.get_pre_order_index(&identifier),
-          )
-        })
-    })
-    .collect::<Vec<_>>();
   let used_ids_len = used_ids.len();
   let ranges = [10usize
     .checked_pow(self.max_length as u32)
@@ -142,6 +156,7 @@ async fn module_ids(
   used_module_ids.extend(used_ids.into_iter().map(ModuleId::from));
   module_ids_map.reserve(modules_with_hashes.len());
 
+  let mut id_buffer = itoa::Buffer::new();
   assign_deterministic_ids_with_hash(
     modules_with_hashes,
     |(a_identifier, a_pre_order_index, _), (b_identifier, b_pre_order_index, _)| {
@@ -153,7 +168,7 @@ async fn module_ids(
       )
     },
     |(module_identifier, _, _), id| {
-      let module_id: ModuleId = id.to_string().into();
+      let module_id = ModuleId::from(id_buffer.format(id));
       if !used_module_ids.insert(module_id.clone()) {
         conflicts += 1;
         return false;

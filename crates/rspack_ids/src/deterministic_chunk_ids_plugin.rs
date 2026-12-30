@@ -1,14 +1,15 @@
 use rayon::prelude::*;
 use rspack_core::{
-  ChunkByUkey, ChunkNamedIdArtifact, CompilationChunkIds, Plugin, incremental::IncrementalPasses,
+  ChunkByUkey, ChunkNamedIdArtifact, CompilationChunkIds, Plugin,
+  chunk_graph_chunk::{ChunkId, ChunkIdSet},
+  incremental::IncrementalPasses,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
+use rspack_util::itoa;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
-use crate::id_helpers::{
-  assign_deterministic_ids, get_full_chunk_name, get_used_chunk_ids, natural_chunk_comparator,
-};
+use crate::id_helpers::{assign_deterministic_ids, get_full_chunk_name, natural_chunk_comparator};
 
 #[plugin]
 #[derive(Debug, Default)]
@@ -41,7 +42,10 @@ async fn chunk_ids(
     diagnostics.push(diagnostic);
   }
 
-  let mut used_ids = get_used_chunk_ids(chunk_by_ukey);
+  let mut used_ids = chunk_by_ukey
+    .values()
+    .filter_map(|chunk| chunk.id().cloned())
+    .collect::<ChunkIdSet>();
   let used_ids_len = used_ids.len();
 
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
@@ -83,6 +87,7 @@ async fn chunk_ids(
     })
     .collect::<Result<FxHashMap<_, _>>>()?;
 
+  let mut id_buffer = itoa::Buffer::new();
   assign_deterministic_ids(
     chunks,
     |chunk| {
@@ -93,9 +98,8 @@ async fn chunk_ids(
     },
     natural_chunk_comparator(compilation),
     |chunk, id| {
-      let size = used_ids.len();
-      used_ids.insert(id.to_string());
-      if used_ids.len() == size {
+      let id = ChunkId::from(id_buffer.format(id));
+      if !used_ids.insert(id.clone()) {
         return false;
       }
 
@@ -110,7 +114,7 @@ async fn chunk_ids(
 
   for (chunk_ukey, id) in chunk_key_to_id {
     let chunk = chunk_by_ukey.expect_get_mut(&chunk_ukey);
-    chunk.set_id(id.to_string());
+    chunk.set_id(id);
   }
 
   Ok(())

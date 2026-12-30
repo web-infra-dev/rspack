@@ -819,96 +819,54 @@ fn stream_chunks_of_source_map_full<'chunk>(
   } else {
     source.utf16_len_of(last_line)
   } as u32;
-  let mut current_generated_line: u32 = 1;
-  let mut current_generated_index_line = lines.get(0);
-  let mut current_generated_column: u32 = 0;
-  let mut mapping_active = false;
-  let mut active_mapping_original: Option<OriginalLocation> = None;
+  let mut line = lines.get(0);
+  let mut current = Mapping {
+    generated_line: 1,
+    generated_column: 0,
+    original: None,
+  };
 
+  // Clamping and surrogate pairs can collapse distinct columns to the same
+  // byte. Keep generated-only boundaries, but never emit an empty mapped span.
   let mut on_mapping = |mapping: Mapping| {
-    if mapping_active && let Some(line) = current_generated_index_line {
-      let chunk: &str;
-      let mapping_line = current_generated_line;
-      let mapping_column = current_generated_column;
-      if mapping.generated_line != current_generated_line {
-        chunk = line.substring(current_generated_column as usize, usize::MAX);
-        current_generated_line += 1;
-        current_generated_index_line = lines.get((current_generated_line - 1) as usize);
-        current_generated_column = 0;
-      } else {
-        chunk = line.substring(
-          current_generated_column as usize,
+    while current.generated_line < mapping.generated_line {
+      if let Some(indexed) = line {
+        let chunk = if current.generated_column == 0 {
+          indexed.line
+        } else {
+          indexed.substring(current.generated_column as usize, usize::MAX)
+        };
+        if !chunk.is_empty() || current.original.is_none() {
+          on_chunk(Some(source.subspan(chunk)), current);
+        }
+      }
+      // An original mapping ends at the next line. Skipped lines are unmapped.
+      current.generated_line += 1;
+      current.generated_column = 0;
+      current.original = None;
+      line = lines.get((current.generated_line - 1) as usize);
+    }
+
+    if mapping.generated_column > current.generated_column {
+      if let Some(indexed) = line {
+        let chunk = indexed.substring(
+          current.generated_column as usize,
           mapping.generated_column as usize,
         );
-        current_generated_column = mapping.generated_column;
+        if !chunk.is_empty() || current.original.is_none() {
+          on_chunk(Some(source.subspan(chunk)), current);
+        }
       }
-      if !chunk.is_empty() {
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: mapping_line,
-            generated_column: mapping_column,
-            original: active_mapping_original,
-          },
-        )
-      }
-      mapping_active = false;
+      current.generated_column = mapping.generated_column;
+    } else if current.original.is_some() {
+      // Only a mapped span can move the cursor back for out-of-order columns.
+      current.generated_column = mapping.generated_column;
     }
-    if mapping.generated_line > current_generated_line && current_generated_column > 0 {
-      if let Some(line) = current_generated_index_line {
-        let chunk = line.substring(current_generated_column as usize, usize::MAX);
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: current_generated_column,
-            original: None,
-          },
-        );
-      }
-      current_generated_line += 1;
-      current_generated_index_line = lines.get((current_generated_line - 1) as usize);
-      current_generated_column = 0;
-    }
-    while mapping.generated_line > current_generated_line {
-      if let Some(line) = current_generated_index_line {
-        let chunk = line.line;
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: 0,
-            original: None,
-          },
-        );
-      }
-      current_generated_line += 1;
-      current_generated_index_line = lines.get((current_generated_line - 1) as usize);
-    }
-    if mapping.generated_column > current_generated_column {
-      if let Some(line) = current_generated_index_line {
-        let chunk = line.substring(
-          current_generated_column as usize,
-          mapping.generated_column as usize,
-        );
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: current_generated_column,
-            original: None,
-          },
-        )
-      }
-      current_generated_column = mapping.generated_column;
-    }
-    if let Some(original) = mapping.original.filter(|_| {
+
+    current.original = mapping.original.filter(|_| {
       mapping.generated_line < final_line
         || (mapping.generated_line == final_line && mapping.generated_column < final_column)
-    }) {
-      mapping_active = true;
-      active_mapping_original = Some(original);
-    }
+    });
   };
 
   source_map.decoded_mappings().for_each(&mut on_mapping);

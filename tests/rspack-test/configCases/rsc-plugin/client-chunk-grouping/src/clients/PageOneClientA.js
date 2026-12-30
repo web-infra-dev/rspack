@@ -1,5 +1,6 @@
 "use client";
 
+import './Shared.css';
 import './PageOneClientA.css';
 
 export function PageOneClientA() {

@@ -56,7 +56,7 @@ async fn get_chunk_output_path(compilation: &Compilation, chunk_ukey: ChunkUkey)
           &SourceType::JavaScript,
           compilation.options.output.hash_digest_length,
         ))
-        .runtime(chunk.runtime().as_str()),
+        .runtime(chunk.runtime().as_str(&compilation.runtime_names)),
     )
     .await
 }
