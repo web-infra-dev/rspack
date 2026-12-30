@@ -1190,11 +1190,15 @@ var {} = {{}};
   ) -> Result<()> {
     let graph = &compilation.build_chunk_graph_artifact;
     let groups = &graph.chunk_group_by_ukey;
-    let entries: FxHashSet<_> = graph
-      .entrypoints
-      .values()
-      .map(|e| groups.expect_get(e).get_entrypoint_chunk())
-      .collect();
+    let mut entries = FxHashSet::default();
+    let mut shared_entries = FxHashSet::default();
+    for key in graph.entrypoints.values() {
+      let entry = groups.expect_get(key);
+      entries.insert(entry.get_entrypoint_chunk());
+      for parent in entry.parents_iterable() {
+        shared_entries.insert(groups.expect_get(parent).get_entrypoint_chunk());
+      }
+    }
     let public_chunk = |chunk| entries.contains(&chunk) || self.strict_export_chunk(chunk);
     let mut requests = collections::BTreeMap::<_, Vec<_>>::new();
     for (&chunk, link) in links.iter() {
@@ -1213,19 +1217,18 @@ var {} = {{}};
       }
     }
 
-    for ((module, mode), readers) in requests.into_iter().filter(|(_, r)| r.len() > 1) {
+    for ((module, mode), readers) in requests {
+      // Keep a dependOn parent's links stable when only a dependent changes its imports.
+      if readers.len() == 1 && !shared_entries.contains(&readers[0].0) {
+        continue;
+      }
       let owner = Self::get_module_chunk(module, compilation)?;
+      let public = public_chunk(owner) || self.preserve_modules.is_some();
       let local = readers
         .iter()
         .find(|(c, _)| *c == owner)
-        .map(|(_, n)| n.clone());
-      let public = public_chunk(owner) || self.preserve_modules.is_some();
-      let published = local
-        .as_ref()
-        .and_then(|n| exports[&owner].exports.get(n)?.first().cloned());
-      if public && local.is_some() && published.is_none() {
-        continue;
-      }
+        .map(|(_, n)| n.clone())
+        .filter(|name| !public || exports[&owner].exports.contains_key(name));
       let mutable = compilation
         .code_generation_results
         .get_one(&module)
@@ -1264,12 +1267,10 @@ var {} = {{}};
           .push((module, mode, mutable, binding.clone(), exported.clone()));
       }
       for (chunk, name) in readers {
-        // A public publisher must stay independent of changes to its dependents.
-        if chunk == owner && (public || !lazy) {
+        if chunk == owner && !lazy {
           continue;
         }
         let link = links.get_mut_unwrap(&chunk);
-        let mut capture = None;
         let imported = if provider == chunk {
           binding.clone()
         } else {
@@ -1285,15 +1286,6 @@ var {} = {{}};
             let imports = link.imports.entry(module).or_default();
             imports.insert(exported.clone(), local.clone());
           } else {
-            if let Some(export) = &published {
-              let binding = link.name_allocator.find_new_name("published", &[]);
-              let imports = link.imports.entry(module).or_default();
-              imports.insert(export.clone(), binding.clone());
-              link
-                .namespace_links
-                .push((module, mode, mutable, export.clone(), binding.clone()));
-              capture = Some(binding);
-            }
             let request = RawImportSource::Chunk(provider);
             let spec = link.raw_import_stmts.entry(request).or_default();
             spec.atoms.insert(exported.clone(), local.clone());
@@ -1302,7 +1294,7 @@ var {} = {{}};
         };
         let interop = &mut link.required[&module];
         if lazy {
-          interop.namespace_getters.insert(name, (imported, capture));
+          interop.namespace_getters.insert(name, imported);
         } else if mode == 2 {
           interop.namespace_object = None;
         } else {

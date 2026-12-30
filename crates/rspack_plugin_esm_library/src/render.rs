@@ -398,8 +398,7 @@ var {} = {{}};
       let source = if let Some(current) = current {
         format!(
           r#"var {ns}, {current};
-function {init}(value, published) {{
-  if (!{ns}) {ns} = published;
+function {init}(value) {{
   if ({ns} && Object.is({ns}.default, value)) return {ns};
   if (!{current} || !Object.is({current}.default, value)) {current} = {create}(value, {mode});
   if (!{ns}) {ns} = {current};
