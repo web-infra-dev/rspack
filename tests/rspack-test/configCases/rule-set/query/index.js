@@ -9,6 +9,12 @@ it("should match rule with resource query", function () {
 	expect(a4).toEqual(["a"]);
 });
 
+it("should distinguish missing queries from explicit queries across modules", () => {
+	expect(require("./a#empty1")).toEqual(["a", "?empty"]);
+	expect(require("./a?other#empty1")).toEqual(["a"]);
+	expect(require("./a#empty2")).toEqual(["a", "?empty"]);
+});
+
 it("should match a complete path segment after a partial match", () => {
 	expect(require("./a?/srcsrc/src/file")).toEqual(["a", "?segment"]);
 	expect(require("./a?/src2\\src/file")).toEqual(["a", "?segment"]);

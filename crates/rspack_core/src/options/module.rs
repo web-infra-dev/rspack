@@ -1444,8 +1444,23 @@ impl RuleSetConditionWithEmpty {
     }
   }
 
+  #[inline]
   pub fn try_match_sync(&self, data: DataRef<'_>) -> Option<Result<bool>> {
-    self.condition.try_match_sync(data)
+    // Resolved files without a query or fragment pass an empty string. Only
+    // async conditions use this cell for missing fields in match_when_empty.
+    if !matches!(data, DataRef::Str("")) || !self.condition.can_sync() {
+      return self.condition.try_match_sync(data);
+    }
+    if let Some(&matched) = self.match_when_empty.get() {
+      return Some(Ok(matched));
+    }
+
+    let result = self.condition.try_match_sync(data);
+    if let Some(Ok(matched)) = result {
+      // Concurrent first matches can only compute the same result.
+      let _ = self.match_when_empty.set(matched);
+    }
+    result
   }
 
   pub async fn try_match(&self, data: DataRef<'_>) -> Result<bool> {
