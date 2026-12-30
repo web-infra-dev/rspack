@@ -433,15 +433,16 @@ impl ResolverInner {
     }
 
     // enhanced-resolve: try alias
-    if let Some(path) = self
-      .load_alias(
-        cached_path,
-        specifier,
-        &self.options.alias,
-        &self.alias_trie,
-        ctx,
-      )
-      .await?
+    if !self.options.alias.is_empty()
+      && let Some(path) = self
+        .load_alias(
+          cached_path,
+          specifier,
+          &self.options.alias,
+          &self.alias_trie,
+          ctx,
+        )
+        .await?
     {
       return Ok(path);
     }
@@ -475,7 +476,7 @@ impl ResolverInner {
     match result {
       Ok(_) => result,
       Err(err) => {
-        if err.is_ignore() {
+        if err.is_ignore() || self.options.fallback.is_empty() {
           return Err(err);
         }
         // enhanced-resolve: try fallback
@@ -911,16 +912,16 @@ impl ResolverInner {
       return Ok(Some(path));
     }
     // enhanced-resolve: try file as alias
-    let alias_specifier = cached_path.path().as_str();
-    if let Some(path) = self
-      .load_alias(
-        cached_path,
-        alias_specifier,
-        &self.options.alias,
-        &self.alias_trie,
-        ctx,
-      )
-      .await?
+    if !self.options.alias.is_empty()
+      && let Some(path) = self
+        .load_alias(
+          cached_path,
+          cached_path.path().as_str(),
+          &self.options.alias,
+          &self.alias_trie,
+          ctx,
+        )
+        .await?
     {
       return Ok(Some(path));
     }
@@ -1498,9 +1499,6 @@ impl ResolverInner {
     trie: &AliasTrie,
     ctx: &mut Ctx,
   ) -> ResolveResult {
-    if aliases.is_empty() {
-      return Ok(None);
-    }
     // The trie has already done all the prefix / `$`-exact / `SLASH_START`
     // bookkeeping that the previous strip_prefix loop hand-rolled; here we
     // only walk the matches in declared order and dispatch each one.
