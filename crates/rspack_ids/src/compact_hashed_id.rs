@@ -107,7 +107,6 @@ impl<const N: usize> CompactHashedIdAssigner<N> {
 // so the empty, one- and two-character prefixes fit in about 26 KiB.
 const RADIX: usize = IDENTIFIER_CONTINUE_CHARS.len();
 const PREFIX_ROWS: usize = 1 + RADIX + IDENTIFIER_START_CHARS.len() * RADIX;
-const MIN_MODULES_FOR_PREFIX_MASKS: usize = 256;
 
 pub(crate) struct ModuleIdAssigner {
   min_length: usize,
@@ -119,13 +118,12 @@ pub(crate) struct ModuleIdAssigner {
 impl ModuleIdAssigner {
   pub(crate) fn new(min_length: usize, mut used_ids: FxHashSet<SmolStr>, count: usize) -> Self {
     // Keep all short IDs in one place. Preset IDs already live in the string set.
-    let prefix_masks =
-      if used_ids.is_empty() && min_length <= 3 && count >= MIN_MODULES_FOR_PREFIX_MASKS {
-        vec![0; PREFIX_ROWS]
-      } else {
-        used_ids.reserve(count);
-        Vec::new()
-      };
+    let prefix_masks = if used_ids.is_empty() && min_length <= 3 {
+      vec![0; PREFIX_ROWS]
+    } else {
+      used_ids.reserve(count);
+      Vec::new()
+    };
     Self {
       min_length,
       used_hashes: FxHashSet::with_capacity_and_hasher(count, Default::default()),
