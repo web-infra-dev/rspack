@@ -65,7 +65,235 @@ fn insert_candidate(
   }
 }
 
-fn discover_intersections(
+// Each occurrence links to earlier rows with the same prefix chunk. A row's
+// links are contiguous, and never include itself or a later row.
+struct Posting {
+  row: usize,
+  previous: usize,
+}
+
+struct PrefixIndex {
+  offsets: Vec<usize>,
+  postings: Vec<Posting>,
+}
+
+enum SearchPlan {
+  Scan,
+  Empty,
+  Prefix(PrefixIndex),
+}
+
+impl SearchPlan {
+  fn build(
+    bitmaps: &[ChunkBitmap],
+    lengths: &[usize],
+    first: usize,
+    known: &KnownBitmaps<'_>,
+    min_chunks: usize,
+    counts: &[usize],
+  ) -> Self {
+    // A contiguous scan is particularly cheap for single-word bitmaps.
+    // Index them only for larger rounds with a greater reduction in work.
+    let (min_rows, min_reduction) = if counts.len() <= 64 {
+      (512, 8)
+    } else {
+      (128, 4)
+    };
+    if bitmaps.len() < min_rows {
+      return Self::Scan;
+    }
+
+    // Only pairs with a new row and two potentially proper supersets matter.
+    // Charge for building the index as well as walking its posting lists.
+    let mut rows = 0usize;
+    let mut pairs = 0usize;
+    let mut work = 0usize;
+    for (i, &len) in lengths.iter().enumerate() {
+      if len > min_chunks {
+        if i >= first {
+          pairs = pairs.saturating_add(rows);
+        }
+        rows += 1;
+        work = work.saturating_add(len);
+      }
+    }
+    let budget = pairs / min_reduction;
+    if work >= budget {
+      return Self::Scan;
+    }
+
+    let may_have_known_suffix = lengths.contains(&min_chunks);
+    let remaining = budget - work;
+    if first == 0 && !may_have_known_suffix {
+      // Without a known suffix, each row drops singletons and at most k - 1
+      // other chunks. The last k - 1 chunks in the global order never occur
+      // in a prefix. Spreading P postings evenly over L lists minimizes the
+      // number of visits, giving the lower bound P * (P - L) / (2 * L).
+      let singletons = counts.iter().filter(|&&count| count == 1).count();
+      let shared = counts.len() - singletons;
+      if shared < min_chunks {
+        return Self::Empty;
+      }
+      let lists = shared - (min_chunks - 1);
+      let postings = work
+        .saturating_sub(singletons)
+        .saturating_sub(rows * (min_chunks - 1));
+      let min_visits = postings.saturating_mul(postings.saturating_sub(lists)) / lists / 2;
+      if min_visits >= remaining {
+        return Self::Scan;
+      }
+    }
+
+    let mut visits = 0usize;
+    let mut suffix = may_have_known_suffix.then(|| ChunkBitmap::new(counts.len()));
+    // (latest posting, list length) per chunk. Each new occurrence visits
+    // exactly the previous list length, excluding old/old pairs in later rounds.
+    let mut heads = vec![(usize::MAX, 0usize); counts.len()];
+    let mut offsets = Vec::with_capacity(bitmaps.len() + 1);
+    let mut postings = Vec::new();
+    let mut chunks = Vec::new();
+    for (i, bitmap) in bitmaps.iter().enumerate() {
+      offsets.push(postings.len());
+      if lengths[i] <= min_chunks {
+        continue;
+      }
+      chunks.clear();
+      // A chunk in only one original row can never occur in a new intersection.
+      chunks.extend(bitmap.ones().filter(|&c| counts[c] > 1));
+      if chunks.len() < min_chunks {
+        continue;
+      }
+
+      // Under one total order, the first of k shared chunks lies in both
+      // prefixes. Partitioning at that boundary suffices, without a full sort.
+      let boundary = chunks.len() - min_chunks;
+      if min_chunks > 1 || suffix.is_some() {
+        chunks.select_nth_unstable_by_key(boundary, |&c| (counts[c], c));
+      }
+      let mut end = boundary + 1;
+      if let Some(suffix) = &mut suffix {
+        // An intersection confined to the last k chunks must equal this
+        // entire suffix to qualify. Skip it only if the round already knows it.
+        suffix.clear();
+        for &chunk in &chunks[boundary..] {
+          suffix.insert(chunk);
+        }
+        if known
+          .find(bitmap_hash(suffix), |&(row, _)| row == suffix)
+          .is_some()
+        {
+          end -= 1;
+        }
+      }
+
+      for &chunk in &chunks[..end] {
+        let (head, count) = &mut heads[chunk];
+        if i >= first {
+          visits = visits.saturating_add(*count);
+          if visits >= remaining {
+            return Self::Scan;
+          }
+        }
+        let previous = std::mem::replace(head, postings.len());
+        postings.push(Posting { row: i, previous });
+        *count += 1;
+      }
+    }
+    // Nonempty lists need not contain any matches for the current round.
+    if visits == 0 {
+      return Self::Empty;
+    }
+    offsets.push(postings.len());
+    Self::Prefix(PrefixIndex { offsets, postings })
+  }
+}
+
+impl PrefixIndex {
+  fn for_each_match(&self, i: usize, seen: &mut [usize], mut visit: impl FnMut(usize)) {
+    for posting in &self.postings[self.offsets[i]..self.offsets[i + 1]] {
+      let mut next = posting.previous;
+      while let Some(posting) = self.postings.get(next) {
+        // Use the current row as a generation so no per-row reset is needed.
+        if seen[posting.row] != i {
+          seen[posting.row] = i;
+          visit(posting.row);
+        }
+        next = posting.previous;
+      }
+    }
+  }
+}
+
+struct Worker {
+  candidates: HashTable<CandidateGenerator>,
+  scratch: ChunkBitmap,
+}
+
+impl Worker {
+  fn record(&mut self, order: (usize, usize), bitmaps: &[ChunkBitmap], known: &KnownBitmaps<'_>) {
+    insert_candidate(
+      &mut self.candidates,
+      &self.scratch,
+      CandidateGenerator {
+        hash: bitmap_hash(&self.scratch),
+        order,
+      },
+      bitmaps,
+      Some(known),
+    );
+  }
+}
+
+// Specialize the fold once per round so a scan carries no posting-list state.
+fn collect_candidates<Seen: Send>(
+  bitmaps: &[ChunkBitmap],
+  first: usize,
+  chunk_count: usize,
+  init_seen: impl Fn() -> Seen + Sync + Send,
+  visit: impl Fn(&mut Worker, &mut Seen, usize) + Sync + Send,
+) -> Vec<CandidateGenerator> {
+  let init = || {
+    (
+      Worker {
+        candidates: HashTable::new(),
+        scratch: ChunkBitmap::new(chunk_count),
+      },
+      init_seen(),
+    )
+  };
+  let discover = |(mut worker, mut seen), i| {
+    visit(&mut worker, &mut seen, i);
+    (worker, seen)
+  };
+  // Each task owns its scratch bitmap and deduplication table. Inputs stay
+  // immutable for this round, and workers do not contend on a lock.
+  let candidates = if bitmaps.len() - first < 128 {
+    (first..bitmaps.len()).fold(init(), discover).0.candidates
+  } else {
+    (first..bitmaps.len())
+      .into_par_iter()
+      .with_min_len(64)
+      .fold(init, discover)
+      .map(|(worker, _)| worker.candidates)
+      .reduce(HashTable::new, |mut left, mut right| {
+        if left.len() < right.len() {
+          std::mem::swap(&mut left, &mut right);
+        }
+        let mut scratch = ChunkBitmap::new(chunk_count);
+        for entry in right {
+          scratch.assign_intersection(&bitmaps[entry.order.0], &bitmaps[entry.order.1]);
+          insert_candidate(&mut left, &scratch, entry, bitmaps, None);
+        }
+        left
+      })
+  };
+  let mut candidates = candidates.into_iter().collect::<Vec<_>>();
+  // Preserve serial first-discovery order, including ties in the final sort.
+  candidates.sort_unstable_by_key(|entry| entry.order);
+  candidates
+}
+
+fn scan_intersections(
   bitmaps: &[ChunkBitmap],
   lengths: &[usize],
   first: usize,
@@ -85,106 +313,94 @@ fn discover_intersections(
       excluded.map_or(0, ChunkBitmap::single_word),
     )
   });
-  let init = || (HashTable::new(), ChunkBitmap::new(chunk_count));
-  let discover = |(mut candidates, mut scratch): (HashTable<CandidateGenerator>, ChunkBitmap),
-                  i: usize| {
-    let a_len = lengths[i];
-    let mut record = |bitmap: &ChunkBitmap, j| {
-      insert_candidate(
-        &mut candidates,
-        bitmap,
-        CandidateGenerator {
-          hash: bitmap_hash(bitmap),
-          order: (i, j),
-        },
-        bitmaps,
-        Some(known),
-      );
-    };
-    if a_len <= min_chunks {
-      return (candidates, scratch);
-    }
-    if let Some((words, excluded)) = &single_word_inputs {
-      let left = words[i];
-      for (j, &right) in words[..i].iter().enumerate() {
-        let common = left & right;
-        if common == 0
-          || common == left
-          || common == right
-          || common & excluded != 0
-          || (common.count_ones() as usize) < min_chunks
-        {
-          continue;
-        }
-        scratch.set_single_word(common);
-        record(&scratch, j);
+  collect_candidates(
+    bitmaps,
+    first,
+    chunk_count,
+    || (),
+    |worker, _, i| {
+      let a_len = lengths[i];
+      if a_len <= min_chunks {
+        return;
       }
-    } else {
-      for (j, &b_len) in lengths[..i].iter().enumerate() {
-        if b_len <= min_chunks {
-          continue;
+      if let Some((words, excluded)) = &single_word_inputs {
+        let left = words[i];
+        for (j, &right) in words[..i].iter().enumerate() {
+          let common = left & right;
+          if common == 0
+            || common == left
+            || common == right
+            || common & excluded != 0
+            || (common.count_ones() as usize) < min_chunks
+          {
+            continue;
+          }
+          worker.scratch.set_single_word(common);
+          worker.record((i, j), bitmaps, known);
         }
-        // AArch64 has efficient vector population counts; the predicate-only
-        // scan avoids their cost on targets without that instruction sequence.
-        if min_chunks == 1 && !cfg!(target_arch = "aarch64") {
-          let proper = if let Some(excluded) = excluded {
-            scratch.assign_nonempty_proper_intersection::<true>(&bitmaps[i], &bitmaps[j], excluded)
-          } else {
-            scratch.assign_nonempty_proper_intersection::<false>(
+      } else {
+        for (j, &b_len) in lengths[..i].iter().enumerate() {
+          if b_len > min_chunks
+            && worker.scratch.assign_proper_intersection(
               &bitmaps[i],
               &bitmaps[j],
-              &bitmaps[i],
+              excluded,
+              min_chunks,
+              a_len.min(b_len),
             )
-          };
-          if !proper {
-            continue;
-          }
-        } else {
-          let count = if let Some(excluded) = excluded {
-            let Some(count) =
-              scratch.assign_intersection_excluding(&bitmaps[i], &bitmaps[j], excluded)
-            else {
-              continue;
-            };
-            count
-          } else {
-            scratch.assign_intersection(&bitmaps[i], &bitmaps[j])
-          };
-          if count < min_chunks || count >= a_len || count >= b_len {
-            continue;
+          {
+            worker.record((i, j), bitmaps, known);
           }
         }
-        record(&scratch, j);
       }
+    },
+  )
+}
+
+fn discover_intersections(
+  bitmaps: &[ChunkBitmap],
+  lengths: &[usize],
+  first: usize,
+  known: &KnownBitmaps<'_>,
+  excluded: Option<&ChunkBitmap>,
+  min_chunks: usize,
+  counts: &[usize],
+) -> Vec<CandidateGenerator> {
+  let chunk_count = counts.len();
+  let index = match SearchPlan::build(bitmaps, lengths, first, known, min_chunks, counts) {
+    SearchPlan::Scan => {
+      return scan_intersections(
+        bitmaps,
+        lengths,
+        first,
+        known,
+        excluded,
+        min_chunks,
+        chunk_count,
+      );
     }
-    (candidates, scratch)
+    SearchPlan::Empty => return Vec::new(),
+    SearchPlan::Prefix(index) => index,
   };
-  // Each task owns its scratch bitmap and deduplication table. Inputs stay
-  // immutable for this round, and workers do not contend on a lock.
-  let candidates = if bitmaps.len() - first < 128 {
-    (first..bitmaps.len()).fold(init(), discover).0
-  } else {
-    (first..bitmaps.len())
-      .into_par_iter()
-      .with_min_len(64)
-      .fold(init, discover)
-      .map(|(candidates, _)| candidates)
-      .reduce(HashTable::new, |mut left, mut right| {
-        if left.len() < right.len() {
-          std::mem::swap(&mut left, &mut right);
+  collect_candidates(
+    bitmaps,
+    first,
+    chunk_count,
+    || vec![usize::MAX; bitmaps.len()],
+    |worker, seen, i| {
+      index.for_each_match(i, seen, |j| {
+        if worker.scratch.assign_proper_intersection(
+          &bitmaps[i],
+          &bitmaps[j],
+          excluded,
+          min_chunks,
+          lengths[i].min(lengths[j]),
+        ) {
+          worker.record((i, j), bitmaps, known);
         }
-        let mut scratch = ChunkBitmap::new(chunk_count);
-        for entry in right {
-          scratch.assign_intersection(&bitmaps[entry.order.0], &bitmaps[entry.order.1]);
-          insert_candidate(&mut left, &scratch, entry, bitmaps, None);
-        }
-        left
-      })
-  };
-  let mut candidates = candidates.into_iter().collect::<Vec<_>>();
-  // Preserve serial first-discovery order, including ties in the final sort.
-  candidates.sort_unstable_by_key(|entry| entry.order);
-  candidates
+      });
+    },
+  )
 }
 
 pub(super) fn collect_intersections(
@@ -252,13 +468,7 @@ pub(super) fn collect_intersections(
       known.insert_unique(hash, (bitmap, hash), |&(_, hash)| hash);
     }
     let next = discover_intersections(
-      &bitmaps,
-      &lengths,
-      first,
-      &known,
-      excluded,
-      min_chunks,
-      coordinates.len(),
+      &bitmaps, &lengths, first, &known, excluded, min_chunks, &counts,
     );
     drop(known);
     if next.is_empty() {

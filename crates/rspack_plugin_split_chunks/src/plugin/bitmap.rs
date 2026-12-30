@@ -13,6 +13,10 @@ impl ChunkBitmap {
     }
   }
 
+  pub(super) fn clear(&mut self) {
+    self.words.fill(0);
+  }
+
   pub(super) fn insert(&mut self, bit: usize) {
     self.words[bit / 64] |= 1u64 << (bit % 64);
   }
@@ -47,10 +51,41 @@ impl ChunkBitmap {
     count
   }
 
+  // Only proper intersections of at least min_chunks can be new candidates.
+  #[inline]
+  pub(super) fn assign_proper_intersection(
+    &mut self,
+    left: &Self,
+    right: &Self,
+    excluded: Option<&Self>,
+    min_chunks: usize,
+    smaller_len: usize,
+  ) -> bool {
+    // AArch64 has efficient vector population counts. The predicate-only
+    // scan avoids their cost on targets without that instruction sequence.
+    if min_chunks == 1 && !cfg!(target_arch = "aarch64") {
+      if let Some(excluded) = excluded {
+        self.assign_nonempty_proper_intersection::<true>(left, right, excluded)
+      } else {
+        self.assign_nonempty_proper_intersection::<false>(left, right, left)
+      }
+    } else {
+      let count = if let Some(excluded) = excluded {
+        let Some(count) = self.assign_intersection_excluding(left, right, excluded) else {
+          return false;
+        };
+        count
+      } else {
+        self.assign_intersection(left, right)
+      };
+      count >= min_chunks && count < smaller_len
+    }
+  }
+
   // minChunks = 1 needs three predicates, not a population count for every
   // word. Both differences must be nonempty to exclude either original set.
   // A rejected intersection leaves scratch incomplete and must not be used.
-  pub(super) fn assign_nonempty_proper_intersection<const EXCLUDE: bool>(
+  fn assign_nonempty_proper_intersection<const EXCLUDE: bool>(
     &mut self,
     left: &Self,
     right: &Self,
@@ -80,7 +115,7 @@ impl ChunkBitmap {
 
   // A rejected word proves that every supporting row together is too small.
   // On rejection the scratch contents are incomplete and must not be published.
-  pub(super) fn assign_intersection_excluding(
+  fn assign_intersection_excluding(
     &mut self,
     left: &Self,
     right: &Self,
