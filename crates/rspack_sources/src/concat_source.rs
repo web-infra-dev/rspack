@@ -205,7 +205,14 @@ impl Source for ConcatSource {
       .sum()
   }
 
+  fn mapped(&self) -> bool {
+    self.optimized_children().iter().any(|child| child.mapped())
+  }
+
   fn map(&self, options: &MapOptions) -> Option<SourceMap> {
+    if !self.mapped() {
+      return None;
+    }
     if !options.columns {
       let children = self.optimized_children();
       if children.len() > 1 {
