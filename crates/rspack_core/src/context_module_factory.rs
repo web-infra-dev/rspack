@@ -289,7 +289,7 @@ impl ContextModuleFactory {
       _ => specifier,
     };
     let resolve_args = ResolveArgs {
-      context: context.clone().into(),
+      context: &context.as_str().into(),
       importer: data.issuer_identifier.as_ref(),
       issuer: data.issuer.as_deref(),
       specifier,
