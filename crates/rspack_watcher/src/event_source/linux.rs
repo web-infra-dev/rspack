@@ -7,10 +7,10 @@ use rspack_paths::{InternedPath, InternedPathMap};
 use slotmap::SlotMap;
 
 use super::{
-  EventSink, OsEvent, WatchEventSource,
+  EventSink, OsEvent, WatchEventSource, WatchPlanError,
   common::{
     NativeWatchEntry, RouterState, canonical_dir_key, create_recommended_watcher,
-    is_notify_path_gone, os_watch_path,
+    format_watcher_init_error, is_notify_path_gone, os_watch_path,
   },
 };
 use crate::{
@@ -33,6 +33,7 @@ struct PendingRelease {
 /// directory is registered incrementally as `NonRecursive` with path refcounting.
 pub(crate) struct LinuxEventSource {
   watcher: Option<RecommendedWatcher>,
+  init_error: Option<String>,
   sink: EventSink,
   router: Arc<Mutex<RouterState>>,
   watches: SlotMap<OsWatchId, NativeWatchEntry>,
@@ -44,9 +45,14 @@ pub(crate) struct LinuxEventSource {
 impl LinuxEventSource {
   pub(crate) fn new(sink: EventSink) -> Self {
     let router = Arc::new(Mutex::new(RouterState::default()));
-    let watcher = create_recommended_watcher(Arc::clone(&router), Arc::clone(&sink));
+    let (watcher, init_error) =
+      match create_recommended_watcher(Arc::clone(&router), Arc::clone(&sink)) {
+        Ok(watcher) => (Some(watcher), None),
+        Err(err) => (None, Some(format_watcher_init_error(&err))),
+      };
     Self {
-      watcher: Some(watcher),
+      watcher,
+      init_error,
       sink,
       router,
       watches: SlotMap::with_key(),
@@ -56,7 +62,7 @@ impl LinuxEventSource {
     }
   }
 
-  fn install_direct(&mut self, id: OsWatchId) -> Result<(), (DirId, rspack_error::Error)> {
+  fn install_direct(&mut self, id: OsWatchId) -> Result<(), WatchPlanError> {
     let Some(watcher) = &mut self.watcher else {
       return Ok(());
     };
@@ -100,7 +106,10 @@ impl LinuxEventSource {
       let gone = is_notify_path_gone(&logical_path, &err);
       (self.sink)(OsEvent::DirError { dir_id, gone });
       if !gone {
-        return Err((dir_id, rspack_error::error!(err.to_string())));
+        return Err(WatchPlanError::Dir(
+          dir_id,
+          rspack_error::error!(err.to_string()),
+        ));
       }
       return Ok(());
     }
@@ -173,7 +182,19 @@ impl WatchEventSource for LinuxEventSource {
     false
   }
 
-  fn flush_plan(&mut self) -> Result<(), Vec<(DirId, rspack_error::Error)>> {
+  fn fatal_error(&self) -> Option<rspack_error::Error> {
+    self
+      .init_error
+      .as_deref()
+      .map(|msg| rspack_error::error!("{msg}"))
+  }
+
+  fn flush_plan(&mut self) -> Result<(), Vec<WatchPlanError>> {
+    if let Some(msg) = &self.init_error {
+      self.pending_release.clear();
+      self.pending_acquire.clear();
+      return Err(vec![WatchPlanError::Global(rspack_error::error!("{msg}"))]);
+    }
     let releases = std::mem::take(&mut self.pending_release);
     for rel in releases {
       self.uninstall_entry(rel);
@@ -193,6 +214,7 @@ impl WatchEventSource for LinuxEventSource {
   }
 
   fn close(&mut self) {
+    self.init_error = None;
     self.pending_acquire.clear();
     self.pending_release.clear();
     self.watched_refcounts.clear();

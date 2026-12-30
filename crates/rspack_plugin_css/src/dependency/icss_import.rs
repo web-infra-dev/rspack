@@ -2,7 +2,7 @@ use rspack_cacheable::{cacheable, cacheable_dyn, with::AsPreset};
 use rspack_core::{
   AsContextDependency, Compilation, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyId, DependencyRange, DependencyType, ExportsInfoArtifact, ModuleDependency,
-  ReferencedExport, RuntimeSpec,
+  ReferencedExport, RuntimeSpec, RuntimeSpecRef,
 };
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_intern::Atom;
@@ -90,7 +90,7 @@ impl Dependency for CssIcssImportDependency {
     module_graph: &rspack_core::ModuleGraph,
     _module_graph_cache: &rspack_core::ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     let name = module_graph
       .get_module_by_dependency_id(&self.id)

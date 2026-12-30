@@ -17,6 +17,7 @@ use crate::id_helpers::{
 #[tracing::instrument(skip_all)]
 #[allow(clippy::too_many_arguments)]
 fn assign_named_chunk_ids(
+  runtime_names: &rspack_core::RuntimeNames,
   chunks: FxHashSet<ChunkUkey>,
   chunk_by_ukey: &mut ChunkByUkey,
   chunk_graph: &ChunkGraph,
@@ -176,6 +177,7 @@ fn assign_named_chunk_ids(
         let a = chunk_by_ukey.expect_get(a);
         let b = chunk_by_ukey.expect_get(b);
         compare_chunks_natural(
+          runtime_names,
           chunk_graph,
           chunk_group_by_ukey,
           module_ids_artifact,
@@ -212,6 +214,7 @@ fn assign_named_chunk_ids(
     let a = chunk_by_ukey.expect_get(a);
     let b = chunk_by_ukey.expect_get(b);
     compare_chunks_natural(
+      runtime_names,
       chunk_graph,
       chunk_group_by_ukey,
       module_ids_artifact,
@@ -309,6 +312,7 @@ async fn chunk_ids(
   let module_graph = compilation.get_module_graph();
   let context = compilation.options.context.as_str();
   let unnamed_chunks = assign_named_chunk_ids(
+    &compilation.runtime_names,
     chunks,
     chunk_by_ukey,
     &compilation.build_chunk_graph_artifact.chunk_graph,

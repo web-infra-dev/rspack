@@ -376,8 +376,11 @@ impl ConcatenationProblem {
               format!(
                 "{} (expected runtime {}, module is only referenced in {})",
                 readable_identifier,
-                expected_runtime,
-                runtime_condition.as_spec().expect("should be spec")
+                expected_runtime.with_names(&compilation.runtime_names),
+                runtime_condition
+                  .as_spec()
+                  .expect("should be spec")
+                  .with_names(&compilation.runtime_names)
               )
             })
             .collect::<Vec<_>>()
@@ -590,9 +593,7 @@ impl<T> RuntimeIdentifierCache<T> {
         let capacity = std::mem::take(&mut self.first_runtime_capacity);
         let mut map = IdentifierMap::with_capacity_and_hasher(capacity, Default::default());
         map.insert(module, value);
-        self
-          .runtime_map
-          .set(rspack_core::get_runtime_key(runtime).clone(), map);
+        self.runtime_map.set(runtime.bits().clone(), map);
       }
     } else {
       self.no_runtime_map.insert(module, value);
