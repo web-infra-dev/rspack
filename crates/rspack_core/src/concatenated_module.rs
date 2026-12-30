@@ -2984,14 +2984,22 @@ pub fn ensure_cached_readable_identifier(
   });
 }
 
-pub fn split_readable_identifier(extra_info: &str) -> Vec<Atom> {
-  let extra_info = REGEX.replace_all(extra_info, "");
+pub fn split_readable_identifier(mut path: &str) -> Vec<Atom> {
+  while let Some(rest) = path.strip_prefix("./").or_else(|| path.strip_prefix("../")) {
+    path = rest;
+  }
+  // Cow borrows the first nonempty slice and allocates only
+  // when joining multiple nonempty slices.
+  let mut extra_info = Cow::Borrowed("");
+  let mut start = 0;
+  for m in REGEX.find_iter(path) {
+    extra_info += &path[start..m.start()];
+    start = m.end();
+  }
+  extra_info += &path[start..];
   let mut splitted_info: Vec<Atom> = extra_info
     .split('/')
-    .map(|s| match escape_identifier(s) {
-      Cow::Borrowed(s) => Atom::from(s),
-      Cow::Owned(s) => Atom::from(s),
-    })
+    .map(|s| Atom::from(escape_identifier(s)))
     .collect();
   splitted_info.reverse();
   splitted_info
