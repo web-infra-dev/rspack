@@ -222,11 +222,20 @@ impl Hash for dyn Source {
 
 pub trait AsAny {
   fn as_any(&self) -> &dyn Any;
+
+  #[doc(hidden)]
+  fn as_concat_source(&self) -> Option<&ConcatSource>;
 }
 
 impl<T: Any> AsAny for T {
   fn as_any(&self) -> &dyn Any {
     self
+  }
+
+  fn as_concat_source(&self) -> Option<&ConcatSource> {
+    // Downcast here while the concrete type is still known. A boxed source
+    // then needs one virtual call instead of first producing another trait object.
+    (self as &dyn Any).downcast_ref::<ConcatSource>()
   }
 }
 
@@ -267,16 +276,16 @@ pub trait SourceExt {
 }
 
 impl<T: Source + 'static> SourceExt for T {
-  fn boxed(mut self) -> BoxSource {
-    if let Some(source) = self.as_any().downcast_ref::<BoxSource>() {
-      return source.clone();
-    }
-    // The replacement list cannot be mutated after the source is shared.
-    // Compact it here instead of adding interior mutability to source()/map().
-    if let Some(source) = (&mut self as &mut dyn Any).downcast_mut::<ReplaceSource>() {
-      source.shrink_to_fit();
-    }
-    Arc::from(self)
+  fn boxed(self) -> BoxSource {
+    castaway::match_type!(self, {
+      BoxSource as source => source,
+      ReplaceSource as mut source => {
+        // Compact the replacement list before sharing it.
+        source.shrink_to_fit();
+        Arc::new(source)
+      },
+      source => Arc::new(source),
+    })
   }
 }
 

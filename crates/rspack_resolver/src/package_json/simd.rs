@@ -154,6 +154,7 @@ pub struct PackageJson {
   ///
   /// <https://nodejs.org/api/packages.html#name>
   pub name: Option<String>,
+  pub(crate) has_browser_object: bool,
 
   /// The "type" field.
   ///
@@ -232,6 +233,10 @@ impl PackageJson {
       path: InternedPath::new(&path),
       realpath,
       name,
+      has_browser_object: json_object
+        .and_then(|o| o.get("browser"))
+        .and_then(|v| v.as_object())
+        .is_some(),
       r#type,
       side_effects,
       raw_json: std::sync::Arc::new(json_cell),
@@ -284,7 +289,7 @@ impl PackageJson {
           || std::sync::Arc::new(serde_json::Value::Null),
           Self::serde_json_from,
         );
-        std::sync::Arc::new(PackageJsonData::from_json(json))
+        std::sync::Arc::new(PackageJsonData::from_json(self.directory(), json))
       })
       .json()
   }
@@ -294,8 +299,13 @@ impl PackageJson {
   pub fn description_data(&self) -> &std::sync::Arc<PackageJsonData> {
     self.data.get_or_init(|| {
       std::sync::Arc::new(self.raw_json.borrow_dependent().as_object().map_or_else(
-        || PackageJsonData::from_json(std::sync::Arc::new(serde_json::Value::Null)),
-        PackageJsonData::from_object,
+        || {
+          PackageJsonData::from_json(
+            self.directory(),
+            std::sync::Arc::new(serde_json::Value::Null),
+          )
+        },
+        |object| PackageJsonData::from_object(self.directory(), object),
       ))
     })
   }

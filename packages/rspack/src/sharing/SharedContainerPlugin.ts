@@ -77,7 +77,12 @@ export class SharedContainerPlugin extends RspackBuiltinPlugin {
     };
   }
   getData(): [string, string, string] {
-    return [this._options.fileName!, this._globalName, this._options.version];
+    return [
+      // Placeholders such as `[contenthash]` are only resolved in the emitted filename.
+      this.filename || this._options.fileName!,
+      this._globalName,
+      this._options.version,
+    ];
   }
 
   raw(compiler: Compiler): BuiltinPlugin {
@@ -94,39 +99,44 @@ export class SharedContainerPlugin extends RspackBuiltinPlugin {
     compiler.hooks.thisCompilation.tap(
       this.name,
       (compilation: Compilation) => {
+        const getFilename = (): string | undefined => {
+          const chunk = compilation.namedChunks.get(shareName);
+          assert(chunk, `Can not get shared ${shareName} chunk!`);
+
+          const files = Array.from(chunk.files).filter(
+            (file) =>
+              !file.includes(HOT_UPDATE_SUFFIX) && !file.endsWith('.css'),
+          );
+          assert(
+            files.length <= 1,
+            `shared ${shareName} chunk should not have multiple files!, current files: ${files.join(
+              ',',
+            )}`,
+          );
+          return files[0];
+        };
+
+        // Keep the original name in case compression removes the asset before hashing.
+        compilation.hooks.processAssets.tap('getShareContainerFile', () => {
+          assert(
+            compilation.entrypoints.has(shareName),
+            `Can not get shared ${shareName} entryPoint!`,
+          );
+          const filename = getFilename();
+          assert(filename, `no files found for shared ${shareName} chunk`);
+          this.filename = filename;
+        });
+
         compilation.hooks.processAssets.tap(
           {
-            name: 'getShareContainerFile',
+            name: 'updateShareContainerFile',
+            // Pick up the real content hash before transfer plugins run.
+            stage:
+              compiler.rspack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_HASH +
+              1,
           },
           () => {
-            const remoteEntryPoint = compilation.entrypoints.get(shareName);
-            assert(
-              remoteEntryPoint,
-              `Can not get shared ${shareName} entryPoint!`,
-            );
-            const remoteEntryNameChunk = compilation.namedChunks.get(shareName);
-            assert(
-              remoteEntryNameChunk,
-              `Can not get shared ${shareName} chunk!`,
-            );
-
-            const files = Array.from(
-              remoteEntryNameChunk.files as Iterable<string>,
-            ).filter(
-              (f: string) =>
-                !f.includes(HOT_UPDATE_SUFFIX) && !f.endsWith('.css'),
-            );
-            assert(
-              files.length > 0,
-              `no files found for shared ${shareName} chunk`,
-            );
-            assert(
-              files.length === 1,
-              `shared ${shareName} chunk should not have multiple files!, current files: ${files.join(
-                ',',
-              )}`,
-            );
-            this.filename = files[0];
+            this.filename = getFilename() ?? this.filename;
           },
         );
       },

@@ -13,7 +13,9 @@ use super::{
 };
 use crate::{
   FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
-  event_source::{NativeEventSource, OsEvent, WatchEventSource, poll::PollEventSource},
+  event_source::{
+    NativeEventSource, OsEvent, WatchEventSource, WatchPlanError, poll::PollEventSource,
+  },
   executor::Executor,
   ignored::IgnoredMatcher,
   scan::{
@@ -32,7 +34,8 @@ pub(crate) fn spawn_engine_thread(
   closed_tx: watch::Sender<bool>,
 ) -> std::thread::JoinHandle<()> {
   let follow_symlinks = options.follow_symlinks;
-  let event_source: Box<dyn WatchEventSource> = match options.poll_interval.filter(|&ms| ms > 0) {
+  let mut event_source: Box<dyn WatchEventSource> = match options.poll_interval.filter(|&ms| ms > 0)
+  {
     Some(interval_ms) => Box::new(PollEventSource::new(
       Duration::from_millis(u64::from(interval_ms)),
       engine_tx.clone(),
@@ -49,6 +52,45 @@ pub(crate) fn spawn_engine_thread(
   std::thread::Builder::new()
     .name("rspack-fs-watcher".to_string())
     .spawn(move || {
+      // Avoid allocating a Tokio runtime (which needs extra epoll/eventfd fds)
+      // when native watcher creation already failed (e.g. under EMFILE).
+      if event_source.fatal_error().is_some() {
+        let mut close_dones = Vec::new();
+        while let Some(msg) = engine_rx.blocking_recv() {
+          match msg {
+            EngineMsg::Watch {
+              aggregate_handler,
+              done,
+              ..
+            } => {
+              if let Some(err) = event_source.fatal_error() {
+                aggregate_handler.on_error(err);
+              }
+              drop(done);
+            }
+            EngineMsg::Close { done } => {
+              event_source.close();
+              close_dones.push(done);
+              engine_rx.close();
+              while let Ok(rem) = engine_rx.try_recv() {
+                reject_or_collect_close(rem, &mut close_dones);
+              }
+              break;
+            }
+            EngineMsg::IndexSizes { reply } => reply.send((0, 0)),
+            EngineMsg::CollectTimeInfo { .. } => {}
+            _ => {}
+          }
+        }
+        drop(executor);
+        drop(ignored);
+        let _ = closed_tx.send(true);
+        for done in close_dones {
+          let _ = done.send(Ok(()));
+        }
+        return;
+      }
+
       let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(8)
         .enable_all()
@@ -311,6 +353,12 @@ async fn handle_control_op(
       event_handler,
       done,
     } => {
+      if let Some(err) = engine.event_source.fatal_error() {
+        executor.detach_handlers().await;
+        aggregate_handler.on_error(err);
+        drop(done);
+        return;
+      }
       executor.detach_handlers().await;
       let events = engine.start_watch_batch(files, directories, missing, start_time, done);
       if let Some(batch) = &engine.active_watch_batch {
@@ -772,20 +820,21 @@ async fn commit_watch_batch(
 
 fn first_external_watch_error(
   engine: &WatcherEngine,
-  errs: Vec<(DirId, rspack_error::Error)>,
+  errs: Vec<WatchPlanError>,
 ) -> Option<rspack_error::Error> {
-  errs.into_iter().find_map(|(dir_id, err)| {
-    engine
+  errs.into_iter().find_map(|err| match err {
+    WatchPlanError::Global(err) => Some(err),
+    WatchPlanError::Dir(dir_id, err) => engine
       .dirs
       .get(dir_id)
       .is_some_and(|dw| dw.has_any_external_sub(&engine.subs))
-      .then_some(err)
+      .then_some(err),
   })
 }
 
 fn report_external_watch_errors(
   engine: &WatcherEngine,
-  errs: Vec<(DirId, rspack_error::Error)>,
+  errs: Vec<WatchPlanError>,
   on_error: &mut dyn FnMut(rspack_error::Error),
 ) {
   if let Some(err) = first_external_watch_error(engine, errs) {

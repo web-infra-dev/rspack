@@ -9,9 +9,9 @@ use crate::{
   AsContextDependency, AsDependencyCodeGeneration, Context, ContextModule, ContextNameSpaceObject,
   ContextTypePrefix, Dependency, DependencyCategory, DependencyId, DependencyType,
   ExportsInfoArtifact, ImportAttributes, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleLayer, ReferencedExport, ReferencedSpecifier, ResourceIdentifier, RuntimeSpec,
-  create_dynamic_import_referenced_exports, create_exports_object_referenced,
-  create_referenced_exports_by_referenced_specifiers,
+  ModuleLayer, ReferencedExport, ReferencedSpecifier, ResourceIdentifier, RuntimeSpecRef,
+  create_commonjs_require_referenced_exports, create_dynamic_import_referenced_exports,
+  create_exports_object_referenced, create_referenced_exports_by_referenced_specifiers,
 };
 
 #[cacheable]
@@ -80,7 +80,7 @@ impl Dependency for ContextElementDependency {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     if let Some(referenced_specifiers) = &self.referenced_specifiers {
       let Some(parent_module) = module_graph
@@ -115,6 +115,12 @@ impl Dependency for ContextElementDependency {
         DependencyType::ContextElement(ContextTypePrefix::Import)
       ) {
         create_dynamic_import_referenced_exports
+      } else if parent_module
+        .get_context_options()
+        .namespace_object
+        .is_false()
+      {
+        create_commonjs_require_referenced_exports
       } else {
         create_referenced_exports_by_referenced_specifiers
       };

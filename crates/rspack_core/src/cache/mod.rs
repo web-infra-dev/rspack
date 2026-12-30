@@ -29,7 +29,8 @@ pub use cache_entry::{
 pub use cache_facade::{CacheFacade, ItemCacheFacade, MultiItemCache};
 pub use cache_key::CacheKey;
 pub use cache_value::CacheValue;
-pub use codec::CacheCodec;
+pub(crate) use codec::runtime_names_of;
+pub use codec::{CacheCodec, CacheCodecContext};
 pub use etag::Etag;
 pub use file_cache_strategy::FileCacheStrategy;
 pub use idle_file_cache::IdleFileCache;
@@ -43,7 +44,7 @@ pub use snapshot::{FileSystemInfo, Snapshot, SnapshotValidationResult};
 pub use statistics::{CacheCounters, CacheInfo, CacheRecord};
 pub use storage::{Cache, CompilerCache};
 
-use crate::{CompilerOptions, InfrastructureLogSink, InfrastructureLogger};
+use crate::{CompilerOptions, InfrastructureLogSink, InfrastructureLogger, Logger, RuntimeNames};
 
 /// Creates cache storage independently of a compiler's namespace.
 pub fn create_cache(
@@ -55,19 +56,36 @@ pub fn create_cache(
     "rspack.cache",
     infrastructure_log_sink,
   ));
+  let runtime_names = Arc::new(RuntimeNames::default());
   let options = match &compiler_options.cache {
     crate::CacheOptions::Disabled => {
-      return Cache::new_disabled(logger);
+      return Cache::new(None, None, logger, runtime_names);
     }
     crate::CacheOptions::Memory { max_generations } => {
-      return Cache::new(Some(MemoryCache::new(*max_generations)), None, logger);
+      return Cache::new(
+        Some(MemoryCache::new(*max_generations)),
+        None,
+        logger,
+        runtime_names,
+      );
     }
     crate::CacheOptions::Persistent(options) => options,
   };
 
   let memory_cache = options.max_memory_generations.map(MemoryCache::new);
   if !IdleFileCache::SUPPORTED {
-    return Cache::new(memory_cache, None, logger);
+    return Cache::new(memory_cache, None, logger, runtime_names);
+  }
+
+  let crate::StorageOptions::FileSystem {
+    directory,
+    location,
+  } = &options.storage;
+  if location == directory || location == &directory.join("loader") {
+    logger.warn(format!(
+      "Cannot use {location} as a compiler cache: it overlaps the shared loader cache"
+    ));
+    return Cache::new(memory_cache, None, logger, runtime_names);
   }
 
   let file_system_info = FileSystemInfo::new(
@@ -77,12 +95,6 @@ pub fn create_cache(
     compiler_options.context.clone(),
     compiler_options.output.hash_function,
   );
-  let (base_path, database_path) = match &options.storage {
-    crate::StorageOptions::FileSystem {
-      directory,
-      location,
-    } => (directory.clone(), location.clone()),
-  };
   let strategy = FileCacheStrategy::new(
     options.readonly,
     (!options.readonly).then_some(options.max_age),
@@ -92,17 +104,17 @@ pub fn create_cache(
       .iter()
       .map(|path| InternedPath::from(path.as_path()))
       .collect(),
-    CacheCodec::new(None),
+    CacheCodec::new(None, CacheCodecContext::new(runtime_names.clone())),
     Some(file_system_info),
     logger.clone(),
   );
   let idle_file_cache = IdleFileCache::new(
-    (base_path, database_path),
+    (directory.clone(), location.clone()),
     strategy,
     logger.clone(),
     None,
     None,
     None,
   );
-  Cache::new(memory_cache, Some(idle_file_cache), logger)
+  Cache::new(memory_cache, Some(idle_file_cache), logger, runtime_names)
 }

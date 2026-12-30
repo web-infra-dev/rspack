@@ -170,8 +170,10 @@ it("should defer the module until first use", async () => {
 
 	reset();
 	assertIsNamespaceObject(esm_both_ns);
+	const modules = [].concat(esm_both_ns);
+	expect(modules[0]).toBe(esm_both_ns);
 	assertUntouched();
-	Reflect.get(esm_both_ns, "default");
+	expect(modules[0].x).toBe(1);
 	assertTouched();
 	expect(Reflect.get(esm_both_ns, "default")()).toBe("func");
 	expect(Reflect.get(esm_both_ns, "x")).toBe(1);

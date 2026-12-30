@@ -1,5 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
+use camino::{Utf8Path, Utf8PathBuf};
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 
@@ -31,13 +32,15 @@ impl Field {
 /// the resolver cache is cleared.
 #[derive(Debug)]
 pub struct PackageJsonData {
+  directory: Utf8PathBuf,
   fields: IndexMap<Box<str>, Field, FxBuildHasher>,
   json: OnceLock<Arc<serde_json::Value>>,
 }
 
 impl PackageJsonData {
-  pub(super) fn from_object(object: &JSONMap<'_>) -> Self {
+  pub(super) fn from_object(directory: &Utf8Path, object: &JSONMap<'_>) -> Self {
     Self {
+      directory: directory.to_path_buf(),
       fields: object
         .iter()
         .map(|(key, value)| {
@@ -56,11 +59,17 @@ impl PackageJsonData {
     }
   }
 
-  pub(super) fn from_json(json: Arc<serde_json::Value>) -> Self {
+  pub(super) fn from_json(directory: &Utf8Path, json: Arc<serde_json::Value>) -> Self {
     Self {
+      directory: directory.to_path_buf(),
       fields: IndexMap::default(),
       json: OnceLock::from(json),
     }
+  }
+
+  /// The package directory with the resolver's original path spelling.
+  pub fn directory(&self) -> &Utf8Path {
+    &self.directory
   }
 
   pub fn is_object(&self) -> bool {

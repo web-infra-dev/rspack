@@ -235,18 +235,18 @@ impl InnerGraphParserPlugin {
       let used_by_exports = if let Some(usage) = usage {
         match usage {
           InnerGraphMapValue::Set(set) => {
-            let mut finalized_set = HashSet::default();
+            let mut export_names = Vec::new();
             for item in set {
               match item {
                 InnerGraphMapSetValue::TopLevel(dep_symbol) => {
                   deferred_pure_checks.extend_from_slice(checks(dep_symbol.index()));
                 }
                 InnerGraphMapSetValue::Str(export_name) => {
-                  finalized_set.insert(export_name.clone());
+                  export_names.push(export_name.clone());
                 }
               }
             }
-            UsedByExports::set(finalized_set)
+            UsedByExports::set(export_names)
           }
           InnerGraphMapValue::True => UsedByExports::bool(true),
           InnerGraphMapValue::Nil => UsedByExports::bool(false),
@@ -335,6 +335,11 @@ impl InnerGraphParserPlugin {
           };
           if let Some(dep) = dep.downcast_mut::<ESMImportSpecifierDependency>() {
             dep.set_used_by_exports(Some(used_by_exports));
+          }
+        }
+        InnerGraphUsageOperation::DestructuredDefault(dep_idx) => {
+          if let Some(dep) = dependencies[dep_idx].downcast_mut::<ESMImportSpecifierDependency>() {
+            dep.set_destructured_default_usage(used_by_exports);
           }
         }
         InnerGraphUsageOperation::URLDependency(dep_idx) => {

@@ -74,19 +74,22 @@ pub fn impl_impl(mut input: ItemImpl, args: DynArgs) -> TokenStream {
 
           const fn get_vtable() -> VTablePtr {
               VTablePtr::new(ptr_meta::metadata(
-                  core::ptr::null::<Archived<#target_ident>>() as *const <dyn #trait_ident as ArchiveUnsized>::Archived
+                  ::core::ptr::null::<Archived<#target_ident>>() as *const <dyn #trait_ident as ArchiveUnsized>::Archived
               ))
           }
           inventory::submit! {
-              DynEntry::new(#dyn_id_ident, get_vtable())
-                  .with_check_bytes(default_check_bytes_dyn::<Archived<#target_ident>>)
+              // SAFETY: get_vtable and the validator use the same archived type.
+              unsafe {
+                  DynEntry::new(#dyn_id_ident, get_vtable())
+                      .with_check_bytes(default_check_bytes_dyn::<Archived<#target_ident>>)
+              }
           }
 
           impl DeserializeDyn<dyn #trait_ident> for #archived_target_ident
           where
               #archived_target_ident: Deserialize<#target_ident, Deserializer>,
           {
-              fn deserialize_dyn(
+              unsafe fn deserialize_dyn(
                   &self,
                   deserializer: &mut Deserializer,
                   out: *mut dyn #trait_ident
@@ -97,7 +100,7 @@ pub fn impl_impl(mut input: ItemImpl, args: DynArgs) -> TokenStream {
               }
 
               fn deserialized_pointer_metadata(&self) -> ptr_meta::DynMetadata<dyn #trait_ident> {
-                  ptr_meta::metadata(core::ptr::null::<#target_ident>() as *const dyn #trait_ident)
+                  ptr_meta::metadata(::core::ptr::null::<#target_ident>() as *const dyn #trait_ident)
               }
           }
       };

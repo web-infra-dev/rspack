@@ -3,7 +3,7 @@ use smallvec::SmallVec;
 use super::{
   LexDependencies, preceding_comment_range,
   properties::{is_reserved_container_query_ident, normalize_keyword},
-  state::{AtRuleKind, PureSelectorState, ScanContext, Scope, WarningHandler},
+  state::{AtRuleKind, ModeData, PureSelectorState, ScanContext, Scope, WarningHandler},
 };
 use crate::{
   HandleWarning, Lexer, Pos,
@@ -631,7 +631,7 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     Some(())
   }
 
-  fn restore_scan_context_for_scope(&mut self, stream: &mut TokenStream<'_, 's>) {
+  pub(super) fn restore_scan_context_for_scope(&mut self, stream: &mut TokenStream<'_, 's>) {
     match self.scope {
       Scope::TopLevel => {
         self.set_scan_context(stream, ScanContext::TopLevel);
@@ -1071,6 +1071,60 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
     }
   }
 
+  /// Skip only the immediate `url(...)` resource argument of an ignored
+  /// `@import` / `@namespace` token (plus an optional `@namespace` prefix ident
+  /// when directly followed by `url(...)`), leaving any subsequent tokens in
+  /// the surrounding prelude untouched.
+  fn skip_ignored_at_rule_url_argument(
+    &self,
+    stream: &mut TokenStream<'_, 's>,
+    kind: AtRuleKind,
+  ) -> Option<()> {
+    let keep_comments = self.mode_data.as_ref().is_some_and(ModeData::is_pure_mode);
+    let (first, first_fn) = stream.peek_nth_significant_skipping_comments(0);
+    let consume_url_function = if first.kind == TokenKind::Url {
+      stream.next_parser_token();
+      return Some(());
+    } else if first.kind == TokenKind::Function && first_fn == FunctionKind::Url {
+      true
+    } else if kind == AtRuleKind::Namespace && first.kind == TokenKind::Ident {
+      let (second, second_fn) = stream.peek_nth_significant_skipping_comments(1);
+      if second.kind == TokenKind::Url {
+        stream.next_parser_token();
+        stream.next_parser_token();
+        return Some(());
+      } else if second.kind == TokenKind::Function && second_fn == FunctionKind::Url {
+        stream.next_parser_token();
+        true
+      } else {
+        false
+      }
+    } else {
+      false
+    };
+    if !consume_url_function {
+      return Some(());
+    }
+    stream.next_parser_token();
+    let mut components = ComponentValues::default();
+    components.consume(TokenKind::Function);
+    while components.is_nested() {
+      match stream.peek_next_kind(keep_comments) {
+        TokenKind::Eof => return None,
+        TokenKind::LeftCurlyBracket | TokenKind::RightCurlyBracket | TokenKind::Semicolon
+          if components.depth() == 1 =>
+        {
+          return Some(());
+        }
+        kind => {
+          stream.next(keep_comments);
+          components.consume(kind);
+        }
+      }
+    }
+    Some(())
+  }
+
   pub(super) fn handle_at_keyword(
     &mut self,
     stream: &mut TokenStream<'_, 's>,
@@ -1080,9 +1134,16 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
   ) -> Option<()> {
     let name = stream.slice_trusted(start, end);
     let kind = Self::classify_at_rule(name, flags);
-    if matches!(kind, AtRuleKind::Import | AtRuleKind::Namespace)
-      && (self.selector_square_depth != 0 || self.balanced.last_component().is_some())
+    if self.selector_square_depth != 0
+      || self.balanced.last_component().is_some()
+      || !matches!(
+        self.scan_context,
+        ScanContext::TopLevel | ScanContext::BlockItem
+      )
     {
+      if matches!(kind, AtRuleKind::Import | AtRuleKind::Namespace) {
+        return self.skip_ignored_at_rule_url_argument(stream, kind);
+      }
       return Some(());
     }
     if kind == AtRuleKind::Namespace {

@@ -12,7 +12,7 @@ use swc_core::{
   common::{
     BytePos, FileName, LineCol, SourceFile, SourceMap as SwcSourceMap,
     comments::{Comments, SingleThreadedComments},
-    source_map::{MultiByteChar, SmallPos},
+    source_map::{MultiByteChar, SmallPos, SourceFileAnalysis},
     sync::Lrc,
   },
   ecma::{
@@ -134,23 +134,29 @@ impl JavaScriptCompiler {
         );
 
         w.preamble(preamble)?;
-        let wr: Box<dyn WriteJs> = if minify {
-          Box::new(text_writer::omit_trailing_semi(w))
+        let cfg = codegen::Config::default()
+          .with_minify(minify)
+          .with_target(target)
+          .with_ascii_only(ascii_only)
+          .with_inline_script(inline_script);
+        let cm = source_map.clone();
+        // Reuse the existing Box<JsWriter> specialization for faster emission.
+        // Keep dynamic dispatch for minified output to avoid increasing binary size.
+        if minify {
+          node.emit_with(&mut Emitter {
+            cfg,
+            comments,
+            cm,
+            wr: Box::new(text_writer::omit_trailing_semi(w)) as Box<dyn WriteJs>,
+          })?;
         } else {
-          Box::new(w)
-        };
-
-        let mut emitter = Emitter {
-          cfg: codegen::Config::default()
-            .with_minify(minify)
-            .with_target(target)
-            .with_ascii_only(ascii_only)
-            .with_inline_script(inline_script),
-          comments,
-          cm: source_map.clone(),
-          wr,
-        };
-        node.emit_with(&mut emitter)?;
+          node.emit_with(&mut Emitter {
+            cfg,
+            comments,
+            cm,
+            wr: Box::new(w),
+          })?;
+        }
       }
       // SAFETY: SWC will emit valid utf8 for sure
       unsafe { String::from_utf8_unchecked(buf) }
@@ -161,41 +167,45 @@ impl JavaScriptCompiler {
     } else if let (Some(map), Some(file)) = (input_source_map.as_ref(), single_source_file)
       && map.source_root().is_none()
     {
-      let mut converter = SourceMapPositionConverter::default();
-      let mut previous_unnamed = None;
       let mut names = FxIndexSet::default();
       let mut mappings = Vec::with_capacity(src_map_buf.len());
-      let mapped = src_map_buf.into_iter().filter_map(|(pos, dst)| {
-        if pos.is_reserved_for_comments() || (pos.is_dummy() && dst.line == 0 && dst.col == 0) {
-          return None;
-        }
-        let (line, column) = if pos == BytePos(u32::MAX) {
-          (1, 0)
-        } else if pos >= file.start_pos && pos <= file.end_pos {
-          converter.convert(file, pos)?
-        } else {
-          return None;
-        };
-        let name = source_map_config.names.get(&pos);
-        // The standalone SWC map encoder coalesces adjacent unnamed mappings
-        // to the same input position on a generated line.
-        let unnamed = name.is_none().then_some((dst.line, line, column));
-        if unnamed.is_some() && unnamed == previous_unnamed {
-          return None;
-        }
-        previous_unnamed = unnamed;
-        Some(Mapping {
-          generated_line: dst.line + 1,
-          generated_column: dst.col,
-          original: Some(OriginalLocation {
-            source_index: 0,
-            original_line: line,
-            original_column: column,
-            name_index: name.map(|name| names.insert_full(name).0 as u32),
-          }),
-        })
-      });
-      mapped.for_each(|mapping| mappings.push(mapping));
+      // Minification can leave no mappings. Avoid analyzing the entire input in that case.
+      if !src_map_buf.is_empty() {
+        let analysis = file.analyze();
+        let mut converter = SourceMapPositionConverter::default();
+        let mut previous_unnamed = None;
+        let mapped = src_map_buf.into_iter().filter_map(|(pos, dst)| {
+          if pos.is_reserved_for_comments() || (pos.is_dummy() && dst.line == 0 && dst.col == 0) {
+            return None;
+          }
+          let (line, column) = if pos == BytePos(u32::MAX) {
+            (1, 0)
+          } else if pos >= file.start_pos && pos <= file.end_pos {
+            converter.convert(file, pos, analysis)?
+          } else {
+            return None;
+          };
+          let name = source_map_config.names.get(&pos);
+          // The standalone SWC map encoder coalesces adjacent unnamed mappings
+          // to the same input position on a generated line.
+          let unnamed = name.is_none().then_some((dst.line, line, column));
+          if unnamed.is_some() && unnamed == previous_unnamed {
+            return None;
+          }
+          previous_unnamed = unnamed;
+          Some(Mapping {
+            generated_line: dst.line + 1,
+            generated_column: dst.col,
+            original: Some(OriginalLocation {
+              source_index: 0,
+              original_line: line,
+              original_column: column,
+              name_index: name.map(|name| names.insert_full(name).0 as u32),
+            }),
+          })
+        });
+        mapped.for_each(|mapping| mappings.push(mapping));
+      }
       Some(map.compose(
         mappings.into_iter(),
         names.into_iter().map(|name| BytesStr::from_str_slice(name)),
@@ -279,15 +289,11 @@ fn build_rspack_source_map(
       }
     };
 
-    if config.skip(&file.name) {
-      return None;
-    }
-
     if !config.emit_columns(&file.name) && lc.line == prev_dst_line {
       return None;
     }
 
-    let (original_line, original_column) = position_converter.convert(file, pos)?;
+    let (original_line, original_column) = position_converter.convert(file, pos, file.analyze())?;
 
     let name_index = config
       .name_for_bytepos(pos)
@@ -345,7 +351,12 @@ struct SourceMapPositionState {
 impl SourceMapPositionConverter {
   /// Converts SWC UTF-8 byte positions to source-map positions. The source map
   /// specification requires columns to use zero-based UTF-16 code units.
-  fn convert(&mut self, file: &SourceFile, pos: BytePos) -> Option<(u32, u32)> {
+  fn convert(
+    &mut self,
+    file: &SourceFile,
+    pos: BytePos,
+    analysis: &SourceFileAnalysis,
+  ) -> Option<(u32, u32)> {
     let (line, line_start, line_end) = match &self.state {
       Some(state)
         if state.file_start == file.start_pos
@@ -354,9 +365,21 @@ impl SourceMapPositionConverter {
       {
         (state.line, state.line_start, state.line_end)
       }
+      Some(state)
+        if state.file_start == file.start_pos
+          && pos >= state.line_end
+          && let Some(&end) = analysis.lines.get(state.line as usize + 2)
+          && pos < end =>
+      {
+        (state.line + 1, state.line_end, end)
+      }
       _ => {
-        let line = file.lookup_line(pos)?;
-        let (line_start, line_end) = file.line_bounds(line);
+        let lines = &analysis.lines;
+        let line = lines
+          .partition_point(|&start| start <= pos)
+          .checked_sub(1)?;
+        let line_start = lines[line];
+        let line_end = lines.get(line + 1).copied().unwrap_or(file.end_pos);
         debug_assert!(
           u32::try_from(line).is_ok(),
           "{}: line index {line} exceeds u32::MAX",
@@ -380,7 +403,7 @@ impl SourceMapPositionConverter {
       return None;
     }
 
-    let multibyte_chars = &file.analyze().multibyte_chars;
+    let multibyte_chars = &analysis.multibyte_chars;
     let (mut state_pos, mut utf8_to_utf16_diff, mut multibyte_index) = match &self.state {
       Some(state) if state.file_start == file.start_pos => {
         (state.pos, state.utf8_to_utf16_diff, state.multibyte_index)
@@ -464,9 +487,10 @@ impl SourceMapPositionConverter {
 #[doc(hidden)]
 pub fn benchmark_source_map_position_conversion(file: &SourceFile, positions: &[BytePos]) -> u64 {
   let mut converter = SourceMapPositionConverter::default();
+  let analysis = file.analyze();
   positions.iter().fold(0, |checksum, &pos| {
     let (line, column) = converter
-      .convert(file, pos)
+      .convert(file, pos, analysis)
       .expect("benchmark positions should be valid");
     checksum.wrapping_add((u64::from(line) << 32) | u64::from(column))
   })

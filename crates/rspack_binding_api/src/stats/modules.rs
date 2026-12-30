@@ -86,23 +86,9 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
 
   pub(super) fn get_modules(&self) -> Vec<StatsModule<'a>> {
     let module_graph = self.build.get_module_graph();
-    let mut concatenated_modules = IdentifierSet::default();
-    for (_, m) in module_graph.modules() {
-      let Some(m) = m.downcast_ref::<ConcatenatedModule>() else {
-        continue;
-      };
-      concatenated_modules.extend(m.get_modules().iter().map(|inner_module| inner_module.id));
-    }
-
     let mut modules: Vec<_> = module_graph
       .modules_par()
-      .map(|(_, module)| {
-        self.get_module(
-          module,
-          concatenated_modules.contains(&module.identifier()),
-          None,
-        )
-      })
+      .map(|(_, module)| self.get_module(module, false, None))
       .collect();
     modules.par_extend(
       self
@@ -201,7 +187,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
   pub(super) fn get_module(
     &self,
     module: &'a ModuleRef,
-    concatenated: bool,
+    nested: bool,
     root_modules: Option<&IdentifierSet>,
   ) -> StatsModule<'a> {
     let options = self.options;
@@ -232,15 +218,21 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     stats.layer = module.get_layer().map(|layer| layer.into());
     stats.depth = mgm.depth;
     if stats.built || stats.code_generated || options.cached_modules {
+      let graph = &self.stats.chunks().chunk_graph;
+      // A concatenated member can still have a standalone factory elsewhere.
+      // Ignore chunks that only retain its CSS or assets after concatenation.
       stats.orphan = Some(
         executed
-          || concatenated
-          || self
-            .stats
-            .chunks()
-            .chunk_graph
-            .get_number_of_module_chunks(identifier)
-            == 0,
+          || nested
+          || graph
+            .try_get_module_chunks(&identifier)
+            .is_none_or(|chunks| {
+              chunks.iter().all(|chunk| {
+                graph
+                  .get_chunk_module_source_types_override(chunk, identifier)
+                  .is_some_and(|types| !types.contains(&SourceType::JavaScript))
+              })
+            }),
       );
       stats.dependent = root_modules.map(|roots| !roots.contains(&identifier));
       let counts = self.counts.get(&identifier);

@@ -10,11 +10,12 @@ use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 
 use super::{
-  BlockConnectionMap, BlockModules, BlockRuntime, ChunkGroupInfo, CodeSplitter,
-  DependenciesBlockIdentifier, LeaveModule, ProcessBlock, QueueAction,
-  get_or_extract_block_modules,
+  BlockConnectionMap, BlockModules, ChunkGroupInfo, CodeSplitter, DependenciesBlockIdentifier,
+  LeaveModule, ProcessBlock, QueueAction, get_or_extract_block_modules,
 };
-use crate::{AsyncDependenciesBlockId, ChunkGraph, ChunkUkey, Compilation, ModuleIdentifier};
+use crate::{
+  AsyncDependenciesBlockId, ChunkGraph, ChunkUkey, Compilation, ModuleIdentifier, RuntimeSpec,
+};
 
 // Require independent work for more than one worker before entering Rayon.
 const MIN_BATCH: usize = 2;
@@ -26,7 +27,7 @@ const MAX_BATCH: usize = u64::BITS as usize;
 // A batch shares a runtime. Existing entries are read without locking. On a miss,
 // extract a root and all its nested blocks together, once even for shared subtrees.
 struct BatchModules<'a> {
-  runtime: BlockRuntime,
+  runtime: Arc<RuntimeSpec>,
   cached: Option<&'a BlockConnectionMap>,
   // Allow one lock stripe per possible concurrent walk. Hash by root so all
   // blocks extracted together use the same stripe.
@@ -46,7 +47,7 @@ impl BatchModules<'_> {
     let hash = block.get_root_block().precomputed_hash() as usize;
     get_or_extract_block_modules(
       block,
-      &self.runtime.0,
+      &self.runtime,
       compilation,
       &splitter.prepared_blocks_map,
       &splitter.prepared_connection_map,
@@ -172,7 +173,7 @@ impl CodeSplitter {
       };
       let info = self.chunk_group_info(&item.chunk_group_info);
       let (runtime, cached) = batch.get_or_insert_with(|| {
-        let runtime = BlockRuntime(info.runtime.clone());
+        let runtime = info.runtime.clone();
         let cached = self.block_modules_runtime_map.get(&runtime);
         (runtime, cached)
       });
@@ -182,7 +183,7 @@ impl CodeSplitter {
         || !info.async_chunks
         || !info.min_available_modules_init
         || info.resulting_available_modules.is_some()
-        || !runtime.matches(&info.runtime)
+        || *runtime != info.runtime
       {
         break;
       }
@@ -251,7 +252,7 @@ impl CodeSplitter {
         });
       }
 
-      let runtime = BlockRuntime(jobs[0].info.runtime.clone());
+      let runtime = jobs[0].info.runtime.clone();
       let cache = BatchModules {
         cached: self.block_modules_runtime_map.get(&runtime),
         runtime,

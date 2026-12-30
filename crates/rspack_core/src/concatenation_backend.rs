@@ -37,7 +37,6 @@ pub struct ConcatenationContext<'a> {
   pub exports_info_artifact: &'a ExportsInfoArtifact,
   pub runtime: Option<&'a RuntimeSpec>,
   pub compiler_context: &'a Context,
-  pub escaped_names: FxHashMap<Atom, Atom>,
   pub source_identifiers: FxHashMap<String, Vec<Atom>>,
   pub module_identifiers: IdentifierMap<Vec<Atom>>,
 }
@@ -155,9 +154,9 @@ pub enum ConcatenationInterop {
   Namespace2,
 }
 
-pub struct ConcatenationBindingPlan {
+pub struct ConcatenationBindingPlan<'p> {
   pub info_id: ModuleIdentifier,
-  pub export_name: Vec<Atom>,
+  pub export_name: std::borrow::Cow<'p, [Atom]>,
   /// The defer flag on the re-export edge closest to the resolved target.
   pub reexport_deferred: Option<bool>,
   pub target: ConcatenationBindingTarget,
@@ -193,12 +192,12 @@ pub struct ConcatenationBindingResolver<'a> {
 }
 
 impl<'a> ConcatenationBindingResolver<'a> {
-  pub fn resolve(
+  pub fn resolve<'p>(
     &self,
     info_id: &ModuleIdentifier,
-    export_name: Vec<Atom>,
+    export_name: std::borrow::Cow<'p, [Atom]>,
     strict_esm_module: bool,
-  ) -> ConcatenationBindingPlan {
+  ) -> ConcatenationBindingPlan<'p> {
     self.resolve_inner(
       info_id,
       export_name,
@@ -207,13 +206,13 @@ impl<'a> ConcatenationBindingResolver<'a> {
     )
   }
 
-  fn resolve_inner(
+  fn resolve_inner<'p>(
     &self,
     info_id: &ModuleIdentifier,
-    mut export_name: Vec<Atom>,
+    mut export_name: std::borrow::Cow<'p, [Atom]>,
     strict_esm_module: bool,
     visited_exports: &mut SsoHashSet<ExportInfo>,
-  ) -> ConcatenationBindingPlan {
+  ) -> ConcatenationBindingPlan<'p> {
     let module_graph = self.context.module_graph;
     let module_graph_cache = self.context.module_graph_cache;
     let exports_info_artifact = self.context.exports_info_artifact;
@@ -233,7 +232,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
     );
 
     if let Some(normalize_export_name) = self.normalize_export_name {
-      normalize_export_name(module_graph, info_id, &mut export_name);
+      normalize_export_name(module_graph, info_id, export_name.to_mut());
     }
 
     if export_name.is_empty() {
@@ -260,7 +259,9 @@ impl<'a> ConcatenationBindingResolver<'a> {
       match exports_type {
         ExportsType::Namespace => {}
         ExportsType::DefaultWithNamed => match export_name.first().map(Atom::as_str) {
-          Some("default") => export_name = export_name[1..].to_vec(),
+          Some("default") => {
+            export_name.to_mut().remove(0);
+          }
           Some("__esModule") => {
             return ConcatenationBindingPlan {
               info_id: *info_id,
@@ -281,7 +282,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
             };
           }
 
-          let first_export = export_name.remove(0);
+          let first_export = export_name.to_mut().remove(0);
           if first_export != "default" {
             return ConcatenationBindingPlan {
               info_id: *info_id,
@@ -295,7 +296,7 @@ impl<'a> ConcatenationBindingResolver<'a> {
           Some("default") => {
             return ConcatenationBindingPlan {
               info_id: *info_id,
-              export_name: export_name[1..].to_vec(),
+              export_name: export_name[1..].to_vec().into(),
               reexport_deferred: None,
               target: ConcatenationBindingTarget::InteropDefault,
             };
@@ -324,17 +325,6 @@ impl<'a> ConcatenationBindingResolver<'a> {
 
     let exports_info = exports_info_artifact.get_exports_info_data(&info.id());
     let export_info = exports_info.get_export_info_without_mut_module_graph(&export_name[0]);
-    let export_info_id = export_info.id();
-
-    if !visited_exports.insert(export_info_id) {
-      return ConcatenationBindingPlan {
-        info_id: info.id(),
-        export_name,
-        reexport_deferred: None,
-        target: ConcatenationBindingTarget::Circular,
-      };
-    }
-
     let used_name = || {
       // Implicit exports use the fallback entry for name resolution.
       let root = match &export_info {
@@ -391,6 +381,18 @@ impl<'a> ConcatenationBindingResolver<'a> {
           };
         }
 
+        // Only re-exports can lead back to a binding already being resolved.
+        let export_info_id = export_info.id();
+
+        if !visited_exports.insert(export_info_id) {
+          return ConcatenationBindingPlan {
+            info_id: info.module,
+            export_name,
+            reexport_deferred: None,
+            target: ConcatenationBindingTarget::Circular,
+          };
+        }
+
         match find_target(
           &export_info,
           module_graph,
@@ -421,10 +423,10 @@ impl<'a> ConcatenationBindingResolver<'a> {
           FindTargetResult::ValidTarget(reexport) => {
             if let Some(ref_info) = module_to_info_map.get(&reexport.module) {
               let target_export_name = if let Some(mut export) = reexport.export {
-                export.extend(export_name.into_iter().skip(1));
-                export
+                export.extend_from_slice(&export_name[1..]);
+                export.into()
               } else {
-                export_name.remove(0);
+                export_name.to_mut().remove(0);
                 export_name
               };
               let mut plan = self.resolve_inner(
@@ -483,14 +485,7 @@ impl ConcatenationNameAllocator {
     for symbol in analysis.symbol_groups() {
       let name = &symbol.name;
       let internal_name = if self.contains(name) {
-        self.find_new_name(
-          context
-            .escaped_names
-            .get(name)
-            .expect("should have escaped name")
-            .as_ref(),
-          escaped_identifier,
-        )
+        self.find_new_name(&escape_name_atom_ref(name), escaped_identifier)
       } else {
         self.insert(name.clone());
         name.clone()
@@ -521,11 +516,7 @@ impl ConcatenationNameAllocator {
         self.find_new_name("", context.source_identifier(source))
       } else {
         self.find_new_name(
-          context
-            .escaped_names
-            .get(imported_name)
-            .expect("should have escaped name")
-            .as_ref(),
+          &escape_name_atom_ref(imported_name),
           context.module_identifier(&module_info.module),
         )
       }
@@ -883,7 +874,6 @@ impl<'a> ConcatenationContext<'a> {
 
     #[derive(Default)]
     struct PreparedNames {
-      escaped_names: FxHashMap<Atom, Atom>,
       source_identifiers: FxHashMap<String, Vec<Atom>>,
       module_identifiers: Vec<(ModuleIdentifier, Vec<Atom>)>,
     }
@@ -902,35 +892,14 @@ impl<'a> ConcatenationContext<'a> {
           .module_identifiers
           .push((info.id(), split_readable_identifier(&readable_identifier)));
 
-        if let ModuleInfo::Concatenated(info) = info {
-          if let Some(analysis) = &info.analysis {
-            for symbol in analysis.symbol_groups() {
-              names
-                .escaped_names
-                .entry(symbol.name.clone())
-                .or_insert_with(|| escape_name_atom_ref(&symbol.name));
-            }
-          }
-
-          if let Some(import_map) = &info.import_map {
-            for ((source, _), imported) in import_map {
-              names
-                .source_identifiers
-                .entry(source.clone())
-                .or_insert_with(|| split_readable_identifier(source));
-              for atom in &imported.specifiers {
-                names
-                  .escaped_names
-                  .entry(atom.clone())
-                  .or_insert_with(|| escape_name_atom_ref(atom));
-              }
-              if let Some(namespace) = &imported.namespace {
-                names
-                  .escaped_names
-                  .entry(namespace.clone())
-                  .or_insert_with(|| escape_name_atom_ref(namespace));
-              }
-            }
+        if let ModuleInfo::Concatenated(info) = info
+          && let Some(import_map) = &info.import_map
+        {
+          for (source, _) in import_map.keys() {
+            names
+              .source_identifiers
+              .entry(source.clone())
+              .or_insert_with(|| split_readable_identifier(source));
           }
         }
 
@@ -940,11 +909,9 @@ impl<'a> ConcatenationContext<'a> {
 
     let mut module_identifiers =
       IdentifierMap::with_capacity_and_hasher(module_to_info_map.len(), Default::default());
-    let mut escaped_names = FxHashMap::default();
     let mut source_identifiers = FxHashMap::default();
     for names in partitions {
       module_identifiers.extend(names.module_identifiers);
-      escaped_names.extend(names.escaped_names);
       source_identifiers.extend(names.source_identifiers);
     }
 
@@ -955,7 +922,6 @@ impl<'a> ConcatenationContext<'a> {
       exports_info_artifact,
       runtime,
       compiler_context,
-      escaped_names,
       source_identifiers,
       module_identifiers,
     }

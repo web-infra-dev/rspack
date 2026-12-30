@@ -61,6 +61,8 @@ fn normalize_resolves_components_without_crossing_roots() {
   let cases = [
     ("../src/./a.js", "../src/a.js"),
     ("src/../../a.js", "../a.js"),
+    ("../a/../../b", "../../b"),
+    ("bar/foo../", "bar/foo.."),
     ("src//lib///", "src/lib"),
     ("/../../foo", "/foo"),
     ("/foo/..", "/"),
@@ -70,6 +72,8 @@ fn normalize_resolves_components_without_crossing_roots() {
   let cases = [
     ("../src/./a.js", r"..\src\a.js"),
     ("src/../../a.js", r"..\a.js"),
+    ("../a/../../b", r"..\..\b"),
+    ("bar/foo../", r"bar\foo.."),
     ("src//lib///", r"src\lib"),
     (r"C:\..\..\foo", r"C:\foo"),
     (r"C:\foo\..", r"C:\"),
@@ -112,6 +116,8 @@ fn relative_paths_preserve_component_boundaries_and_spelling() {
     ("/foo", "/foo/src/", "src/"),
     ("/foo", "/foo", ""),
     ("/foo/src", "/foo", ".."),
+    ("/var/lib", "/bin", "../../bin"),
+    ("/var/", "/var/lib", "lib"),
     ("/", "/foo/bar.js", "foo/bar.js"),
     ("/项目", "/项目/入口 🌍.js", "入口 🌍.js"),
   ];
@@ -128,6 +134,8 @@ fn relative_paths_preserve_component_boundaries_and_spelling() {
     (r"C:\foo", r"C:\foo\\a.js", "a.js"),
     (r"C:\foo", r"C:\foo", ""),
     (r"C:\foo\src", r"C:\foo", ".."),
+    (r"C:\var\lib", r"C:\bin", r"..\..\bin"),
+    (r"C:\var\", r"C:\var\lib", "lib"),
     (r"C:\", r"C:\foo\a.js", r"foo\a.js"),
     (r"C:\foo", r"D:\foo\a.js", r"D:\foo\a.js"),
     (r"\\server\share", r"\\server\share\src\a.js", r"src\a.js"),
@@ -201,19 +209,25 @@ fn absolutize_with_normalizes_the_joined_path_or_absolute_input() {
   #[cfg(not(windows))]
   let cases = [
     ("/foo", "", "/foo"),
+    ("/foo", "assets.v1/", "/foo/assets.v1"),
     ("/foo", "src/a.js", "/foo/src/a.js"),
     ("/foo/./src", "../a.js", "/foo/a.js"),
     ("/foo", "../../a.js", "/a.js"),
+    ("/foo", "/bar/", "/bar"),
     ("/foo", "/bar/./a.js", "/bar/a.js"),
   ];
   #[cfg(windows)]
   let cases = [
     (r"C:\foo", "", r"C:\foo"),
+    (r"C:\foo", "assets.v1/", r"C:\foo\assets.v1"),
     (r"C:\foo", "src/a.js", r"C:\foo\src\a.js"),
     (r"C:\foo\.\src", "../a.js", r"C:\foo\a.js"),
     (r"C:\foo", "../../a.js", r"C:\a.js"),
     (r"C:\foo", r"\bar\a.js", r"C:\bar\a.js"),
+    (r"C:\foo", r"D:\bar\", r"D:\bar"),
     (r"C:\foo", r"D:\bar\.\a.js", r"D:\bar\a.js"),
+    (r"D:\base", "C:file", r"C:\file"),
+    (r"\\server\share\dir", r"..\file", r"\\server\share\file"),
   ];
 
   for (base, path, expected) in cases {

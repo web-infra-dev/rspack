@@ -1,6 +1,6 @@
 use std::{
   collections::hash_map,
-  hash::{BuildHasherDefault, Hash, Hasher},
+  hash::BuildHasherDefault,
   sync::{Arc, LazyLock, atomic::AtomicU32},
 };
 
@@ -28,7 +28,7 @@ use crate::{
   dependencies_block::AsyncDependenciesToInitialChunkError,
   get_entry_runtime,
   incremental::{IncrementalPasses, Mutation},
-  merge_runtime, partition_by_source_order,
+  partition_by_source_order,
 };
 
 mod parallel;
@@ -356,31 +356,10 @@ impl CgiUkey {
   }
 }
 
-// RuntimeSpec's display key joins names with '_'. Different sets such as
-// {"a", "b_c"} and {"a_b", "c"} can share that key, but dependency conditions
-// must be evaluated and cached separately for each set.
-#[derive(Debug, Eq)]
-pub(crate) struct BlockRuntime(Arc<RuntimeSpec>);
-
-impl BlockRuntime {
-  fn matches(&self, other: &Arc<RuntimeSpec>) -> bool {
-    Arc::ptr_eq(&self.0, other) || (self.0.len() == other.len() && self.0.is_subset(other))
-  }
-}
-
-impl PartialEq for BlockRuntime {
-  fn eq(&self, other: &Self) -> bool {
-    self.matches(&other.0)
-  }
-}
-
-impl Hash for BlockRuntime {
-  fn hash<H: Hasher>(&self, state: &mut H) {
-    self.0.hash(state);
-  }
-}
-
-pub(crate) type BlockModulesRuntimeMap = HashMap<BlockRuntime, BlockConnectionMap>;
+// `RuntimeSpec`'s `OnceCell` only caches the derived key string; `Hash`/`Eq`
+// depend on its immutable bitmap, so using it as a map key is sound.
+#[allow(clippy::mutable_key_type)]
+pub(crate) type BlockModulesRuntimeMap = HashMap<Arc<RuntimeSpec>, BlockConnectionMap>;
 
 // Queue is used to debug code-splitting,
 // we store every op.
@@ -714,7 +693,7 @@ impl CodeSplitter {
         .get_number_of_module_chunks(module)
         > 0;
 
-    for (BlockRuntime(runtime), block_modules) in &self.block_modules_runtime_map {
+    for (runtime, block_modules) in &self.block_modules_runtime_map {
       if !block_modules.contains_key(&module_block) {
         continue;
       }
@@ -825,7 +804,12 @@ impl CodeSplitter {
     if created && let Some(mut mutations) = compilation.incremental.mutations_write() {
       mutations.add(Mutation::ChunkAdd { chunk: chunk_ukey });
     }
-    let runtime = get_entry_runtime(name, options, &compilation.entries);
+    let runtime = get_entry_runtime(
+      &compilation.runtime_names,
+      name,
+      options,
+      &compilation.entries,
+    );
     let chunk = compilation
       .build_chunk_graph_artifact
       .chunk_by_ukey
@@ -1382,7 +1366,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
           .chunk_by_ukey
           .get_mut(chunk_ukey)
         {
-          chunk.set_runtime(merge_runtime(chunk.runtime(), &cgi.runtime));
+          chunk.set_runtime(chunk.runtime().union(&cgi.runtime));
         }
       }
     }
@@ -2143,7 +2127,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
           let cgi = ChunkGroupInfo::new(
             entrypoint.ukey,
             Arc::new(
-              RuntimeSpec::from_entry_options(&entry_options)
+              RuntimeSpec::from_entry_options(&compilation.runtime_names, &entry_options)
                 .expect("should have runtime for AsyncEntrypoint"),
             ),
             entry_options
@@ -2352,13 +2336,11 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .get_mut(&group)
       .expect("should have cgi")
       .runtime;
-    let entry = self
-      .block_modules_runtime_map
-      .entry(BlockRuntime(runtime.clone()));
+    let entry = self.block_modules_runtime_map.entry(runtime.clone());
     // Independently merged groups can have identical runtime sets. Reuse the
     // cache key's Arc so subsequent blocks only need a pointer comparison.
-    if !Arc::ptr_eq(runtime, &entry.key().0) {
-      *runtime = entry.key().0.clone();
+    if !Arc::ptr_eq(runtime, entry.key()) {
+      *runtime = entry.key().clone();
     }
 
     get_or_extract_block_modules(

@@ -8,7 +8,8 @@ pub(super) type CheckBytesDyn = unsafe fn(*const u8, &mut Validator<'_>) -> Resu
 
 /// # Safety
 ///
-/// Run T::check_bytes
+/// `bytes` must be aligned for `T` and point to at least `size_of::<T>()`
+/// initialized bytes.
 pub unsafe fn default_check_bytes_dyn<T>(
   bytes: *const u8,
   context: &mut Validator<'_>,
@@ -25,8 +26,10 @@ pub struct CheckBytesEntry {
 }
 
 impl CheckBytesEntry {
+  /// # Safety
+  /// The validator must check the archived concrete type that supplied the vtable.
   #[doc(hidden)]
-  pub const fn new(vtable: VTablePtr, check_bytes_dyn: CheckBytesDyn) -> Self {
+  pub const unsafe fn new(vtable: VTablePtr, check_bytes_dyn: CheckBytesDyn) -> Self {
     Self {
       vtable,
       check_bytes_dyn,
