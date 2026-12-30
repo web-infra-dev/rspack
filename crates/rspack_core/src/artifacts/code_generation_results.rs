@@ -19,6 +19,23 @@ use crate::{
 };
 
 #[cacheable]
+#[derive(Debug, Default)]
+pub struct CodeGenerationDataNamespaceImports(pub Vec<(ModuleIdentifier, u8, String)>);
+
+impl CodeGenerationDataNamespaceImports {
+  pub fn placeholder(mode: u8, value: &str) -> String {
+    format!("__RSPACK_ESM_NAMESPACE_{mode}__({value})")
+  }
+}
+
+#[cacheable_dyn]
+impl CodeGenerationDataItem for CodeGenerationDataNamespaceImports {
+  fn update_hash(&self, hasher: &mut RspackHasher) {
+    std::hash::Hash::hash(&self.0, hasher);
+  }
+}
+
+#[cacheable]
 #[derive(Debug)]
 pub struct CodeGenerationDataUrl {
   inner: String,

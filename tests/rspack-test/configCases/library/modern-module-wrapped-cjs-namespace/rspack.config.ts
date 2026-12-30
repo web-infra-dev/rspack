@@ -1,7 +1,12 @@
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
-  entry: { main: ['./index.js', './left.js', './right.js'] },
+  entry: {
+    main: ['./alias.js', './index.js', './wrapped.js'],
+    wrapped: ['./index.js', './wrapped.js'],
+    reversed: ['./wrapped.js', './index.js'],
+    observed: ['./wrapped.js', './reader.js'],
+  },
   output: {
     filename: '[name].mjs',
     module: true,
@@ -11,7 +16,12 @@ export default defineConfig({
     runtimeChunk: 'single',
     splitChunks: {
       cacheGroups: {
-        shared: { name: 'shared', test: /right\.js$/, enforce: true },
+        shared: {
+          name: 'shared',
+          test: /(index|reader)\.js$|\.cjs/,
+          enforce: true,
+        },
+        factory: { name: 'factory', test: /wrapped\.js$/, enforce: true },
       },
     },
   },

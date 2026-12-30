@@ -37,7 +37,10 @@ use rspack_util::{
 
 use crate::{
   EsmLibraryPlugin,
-  chunk_link::{ChunkLinkContext, ExternalInterop, RawImportSource, ReExportFrom, Ref, SymbolRef},
+  chunk_link::{
+    ChunkLinkContext, ExternalInterop, NamespaceImport, RawImportSource, ReExportFrom, Ref,
+    SymbolRef,
+  },
 };
 
 pub(crate) trait GetMut<K, V> {
@@ -873,13 +876,14 @@ impl EsmLibraryPlugin {
 
     // link imported specifier with exported symbol
     let mut needed_namespace_objects_by_ukey = FxHashMap::default();
-    diagnostics.extend(self.link_imports_and_exports(
+    let (errors, mut exports) = self.link_imports_and_exports(
       compilation,
       &mut binding_resolver,
       &mut link,
       &runtime_chunks_exporting_require_via_runtime_module,
       &mut needed_namespace_objects_by_ukey,
-    ));
+    );
+    diagnostics.extend(errors);
 
     let mut namespace_object_sources: IdentifierMap<String> = IdentifierMap::default();
     let mut namespace_re_export_star_cache = IdentifierMap::default();
@@ -1158,6 +1162,14 @@ var {} = {{}};
       }
     }
 
+    // Namespace getters for import() targets can introduce additional interop bindings.
+    self.link_interop_namespaces(compilation, &mut link, &mut exports)?;
+    for (chunk, exports) in exports {
+      let link = link.get_mut(&chunk).expect("should have chunk");
+      *link.exports_mut() = exports.exports;
+      *link.re_exports_mut() = exports.re_exports;
+    }
+
     for (module, source) in namespace_object_sources {
       // Skip orphan modules — they are not in any chunk
       if compilation
@@ -1175,6 +1187,175 @@ var {} = {{}};
 
     let mut links = self.links.borrow_mut();
     *links = link;
+    Ok(())
+  }
+
+  fn link_interop_namespaces(
+    &self,
+    compilation: &Compilation,
+    links: &mut FxHashMap<ChunkUkey, ChunkLinkContext>,
+    exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
+  ) -> Result<()> {
+    let graph = &compilation.build_chunk_graph_artifact;
+    let entries: FxHashSet<_> = graph
+      .entrypoints
+      .values()
+      .map(|e| {
+        graph
+          .chunk_group_by_ukey
+          .expect_get(e)
+          .get_entrypoint_chunk()
+      })
+      .collect();
+    let mut requests = collections::BTreeMap::<_, Vec<_>>::new();
+    for (&chunk, link) in links.iter() {
+      for (&module, interop) in &link.required {
+        for (ns, mode) in [
+          (&interop.namespace_object, 2),
+          (&interop.namespace_object2, 0),
+        ] {
+          if let Some(name) = ns {
+            requests
+              .entry((module, mode))
+              .or_default()
+              .push((chunk, Some(name.clone())));
+          }
+        }
+      }
+      for factory in &link.decl_modules {
+        if let Some(imports) = compilation
+          .code_generation_results
+          .get_one(factory)
+          .data()
+          .get::<rspack_core::CodeGenerationDataNamespaceImports>()
+        {
+          for (target, mode, _) in &imports.0 {
+            requests
+              .entry((*target, *mode))
+              .or_default()
+              .push((chunk, None));
+          }
+        }
+      }
+    }
+
+    for ((module, mode), readers) in requests.into_iter().filter(|(_, r)| r.len() > 1) {
+      let owner = Self::get_module_chunk(module, compilation)?;
+      let local = readers
+        .iter()
+        .find(|(c, _)| *c == owner)
+        .and_then(|(_, n)| n.clone());
+      let public = entries.contains(&owner)
+        || self.strict_export_chunk(owner)
+        || self.preserve_modules.is_some();
+      let mutable = compilation
+        .code_generation_results
+        .get_one(&module)
+        .runtime_requirements()
+        .contains(RuntimeGlobals::MODULE);
+      // A factory with the module argument can replace module.exports between reads.
+      // Public chunks may only forward a binding that they already export.
+      let cross_chunk = readers.iter().any(|(c, _)| *c != owner);
+      let wrapped = readers.iter().any(|(_, n)| n.is_none());
+      let lazy = local.is_none() || wrapped && !(public && cross_chunk);
+      let binding = if lazy {
+        if public && cross_chunk {
+          continue;
+        }
+        // A factory-only chunk must not run require() before the first reader.
+        let source = links.get_mut_unwrap(&owner);
+        let base = if wrapped {
+          "__rspack_get_namespace__"
+        } else {
+          "getNamespace"
+        };
+        let name = source.name_allocator.find_new_name(base, &[]);
+        let namespace = source.name_allocator.find_new_name("namespace", &[]);
+        source
+          .namespace_initializers
+          .insert(name.clone(), (namespace, mode, mutable));
+        name
+      } else {
+        let name = local.expect("eager namespace has a local binding");
+        if public && !exports[&owner].exports.contains_key(&name) {
+          continue;
+        }
+        name
+      };
+
+      let exported = if cross_chunk {
+        Self::add_chunk_export(owner, binding.clone(), binding.clone(), exports, false)
+          .expect("non-strict export")
+      } else {
+        binding.clone()
+      };
+      let source = links.get_mut_unwrap(&owner);
+      if !public {
+        source
+          .namespace_links
+          .push((module, mode, mutable, binding.clone(), exported.clone()));
+      }
+      for (chunk, name) in readers {
+        let link = links.get_mut_unwrap(&chunk);
+        let imported = if owner == chunk {
+          if !lazy {
+            continue;
+          }
+          binding.clone()
+        } else if let Some(local) = link.imports.get(&module).and_then(|i| i.get(&exported)) {
+          local.clone()
+        } else {
+          let local = if lazy || mutable {
+            link.name_allocator.find_new_name(&binding, &[])
+          } else {
+            name
+              .clone()
+              .unwrap_or_else(|| link.name_allocator.find_new_name(&binding, &[]))
+          };
+          link
+            .namespace_links
+            .push((module, mode, mutable, exported.clone(), local.clone()));
+          link
+            .imports
+            .entry(module)
+            .or_default()
+            .insert(exported.clone(), local.clone());
+          local
+        };
+        let Some(name) = name else {
+          let binding = if lazy {
+            NamespaceImport::Getter(imported)
+          } else {
+            NamespaceImport::Capture(imported)
+          };
+          link.factory_namespaces.insert((module, mode), binding);
+          continue;
+        };
+        let interop = &mut link.required[&module];
+        if lazy {
+          interop
+            .namespace_imports
+            .insert(name, NamespaceImport::Getter(imported));
+        } else if mutable {
+          interop
+            .namespace_imports
+            .insert(name, NamespaceImport::Capture(imported));
+        } else if mode == 2 {
+          interop.namespace_object = None;
+        } else {
+          interop.namespace_object2 = None;
+        }
+        if !interop.uses_raw_exports
+          && !interop.set_entry_module_id
+          && interop.default_access.is_none()
+          && interop.property_access.is_empty()
+          && interop.namespace_object.is_none()
+          && interop.namespace_object2.is_none()
+        {
+          link.required.shift_remove(&module);
+        }
+      }
+    }
     Ok(())
   }
 
@@ -1736,10 +1917,12 @@ var {} = {{}};
       from_module: Default::default(),
       set_entry_module_id: false,
       required_symbol: None,
+      uses_raw_exports: false,
       default_access: None,
       default_exported: None,
       namespace_object: None,
       namespace_object2: None,
+      namespace_imports: AtomMap::with_capacity(0),
       property_access: Default::default(),
     });
 
@@ -2433,7 +2616,7 @@ var {} = {{}};
     link: &mut FxHashMap<ChunkUkey, ChunkLinkContext>,
     runtime_chunks_exporting_require_via_runtime_module: &FxHashSet<ChunkUkey>,
     needed_namespace_objects_by_ukey: &mut FxHashMap<ChunkUkey, IdentifierIndexSet>,
-  ) -> Vec<Diagnostic> {
+  ) -> (Vec<Diagnostic>, FxHashMap<ChunkUkey, ExportsContext>) {
     let mut errors = vec![];
     let module_graph = binding_resolver.context.module_graph;
 
@@ -3401,11 +3584,6 @@ var {} = {{}};
     }
 
     // put result into chunk_link context
-    for (chunk, exports) in exports {
-      let link = link.get_mut(&chunk).expect("should have chunk");
-      *link.exports_mut() = exports.exports;
-      *link.re_exports_mut() = exports.re_exports;
-    }
     for (chunk, imports) in imports {
       link.get_mut(&chunk).expect("should have chunk").imports = imports;
     }
@@ -3413,7 +3591,7 @@ var {} = {{}};
       link.get_mut(&chunk).expect("should have chunk").required = required;
     }
 
-    errors
+    (errors, exports)
   }
 
   // the final name is the exact symbol in ref chunk
@@ -3597,9 +3775,7 @@ var {} = {{}};
             name_allocator,
             required,
           )
-          .required_symbol
-          .clone()
-          .expect("should have name"),
+          .raw_exports(),
           export_name,
           Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
         ))),
@@ -3670,9 +3846,7 @@ var {} = {{}};
               name_allocator,
               required,
             )
-            .required_symbol
-            .clone()
-            .expect("should have symbol"),
+            .raw_exports(),
             used_name,
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )),

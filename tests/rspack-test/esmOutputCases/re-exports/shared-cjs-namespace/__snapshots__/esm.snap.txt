@@ -1,38 +1,13 @@
 ```mjs title=main.mjs
 import { __webpack_require__ } from "./runtime.mjs";
-
-// ./index.mjs
-const lib = __webpack_require__("./lib.cjs");
-var lib_namespace = /*#__PURE__*/(__webpack_require__.t.cached || __webpack_require__.t)(lib, 2, "2:./lib.cjs");
-const number = __webpack_require__("./number.cjs");
-var number_namespace = /*#__PURE__*/(__webpack_require__.t.cached || __webpack_require__.t)(number, 2, "2:./number.cjs");
-const numberother = __webpack_require__("./number.cjs?other");
-var numberother_namespace = /*#__PURE__*/(__webpack_require__.t.cached || __webpack_require__.t)(numberother, 2, "2:./number.cjs?other");
-
-
-
-
-
-
-it("should share CommonJS namespaces with a split import() target", async () => {
-  const entry = await import(/* webpackIgnore: true */ "./main.mjs");
-  const loaded = await import("./shared.mjs").then(m => m.publisher_namespaceObject);
-  expect(entry.captured).toBe(entry.read());
-  expect(entry.captured.value).toBe(1);
-  const changed = await import(/* webpackIgnore: true */ "./changed.mjs");
-  expect(changed.ns.default.value).toBe(2);
-  entry.captured.default.replace(entry.captured.default);
-  const restored = await import(/* webpackIgnore: true */ "./restored.mjs");
-  expect(restored.ns).toBe(entry.captured);
-  expect(lib_namespace).toBe(entry.ns);
-  expect(lib_namespace).toBe(loaded.ns);
-  expect(number).toBeNaN();
-  expect(number_namespace).toBe(loaded.number);
-  expect(numberother_namespace).toBe(loaded.other);
-  expect(loaded.other).not.toBe(number_namespace);
-});
-
+import { number_namespace as number_namespace_0, lib_namespace, other as numberother_namespace_0 } from "./shared.mjs";
 export { lib_namespace as ns, number_namespace as number };
 export { captured, other, read } from "./shared.mjs";
+```
 
+```mjs title=shared.mjs
+import { __webpack_require__ } from "./runtime.mjs";
+const lib = __webpack_require__("./lib.cjs");
+var lib_namespace = /*#__PURE__*/__webpack_require__.t(lib, 2);
+export { lib_namespace, number_namespace, numberother_namespace as other, publisher_namespaceObject, read, replace_namespace as captured };
 ```

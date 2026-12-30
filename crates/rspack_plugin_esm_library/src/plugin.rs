@@ -48,7 +48,7 @@ use rspack_util::{
 use tokio::sync::RwLock;
 
 use crate::{
-  chunk_link::{ChunkLinkContext, ExternalInterop},
+  chunk_link::{ChunkLinkContext, NamespaceImport},
   dependency::{
     ExternalBindingBailout,
     commonjs_external::{
@@ -65,7 +65,6 @@ use crate::{
   preserve_modules::preserve_modules,
   runtime::{
     EsmChunkLoadingRuntimeModule, EsmEnsureChunkRuntimeModule, EsmRegisterModuleRuntimeModule,
-    EsmSharedNamespaceRuntimeModule,
   },
 };
 
@@ -305,7 +304,7 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  compilation.runtime_template.namespace_renderer = Some(ExternalInterop::shared_namespace_call);
+  compilation.runtime_template.link_namespace_imports = true;
   compilation.set_dependency_template(
     ExternalBindingBailout::template_type(),
     Arc::new(ExternalBindingBailout),
@@ -368,6 +367,10 @@ async fn js_chunk_hash(
 ) -> Result<()> {
   // Changes to a moved entry must invalidate the facade's cached JavaScript.
   if let Some(link) = self.links.borrow().get(chunk_ukey) {
+    // A namespace import or export may change when only another chunk is rebuilt.
+    if !link.namespace_links.is_empty() {
+      std::hash::Hash::hash(&link.namespace_links, hasher);
+    }
     for (owner, request) in &link.facade_star_exports {
       compilation
         .build_chunk_graph_artifact
@@ -518,7 +521,14 @@ fn additional_chunk_runtime_requirements(
 
   if let Some(link) = self.links.borrow().get(chunk_ukey) {
     let mut interops = link.required.values();
-    if interops.any(|i| i.namespace_object.is_some() || i.namespace_object2.is_some()) {
+    if !link.namespace_initializers.is_empty()
+      || interops.any(|i| {
+        [i.namespace_object.as_ref(), i.namespace_object2.as_ref()]
+          .into_iter()
+          .flatten()
+          .any(|n| !matches!(i.namespace_imports.get(n), Some(NamespaceImport::Getter(_))))
+      })
+    {
       runtime_requirements.insert(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
     }
   }
@@ -566,38 +576,10 @@ async fn runtime_requirements_in_tree(
 async fn additional_tree_runtime_requirements(
   &self,
   compilation: &Compilation,
-  chunk_ukey: &ChunkUkey,
+  _chunk_ukey: &ChunkUkey,
   runtime_requirements: &mut RuntimeGlobals,
   runtime_modules: &mut Vec<Box<dyn RuntimeModule>>,
 ) -> Result<()> {
-  if runtime_requirements.contains(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT) {
-    let graph = &compilation.build_chunk_graph_artifact;
-    let links = self.links.borrow();
-    let mut seen = IdentifierSet::default();
-    if graph
-      .chunk_by_ukey
-      .expect_get(chunk_ukey)
-      .get_all_referenced_chunks(&graph.chunk_group_by_ukey)
-      .iter()
-      .filter_map(|chunk| links.get(chunk))
-      .any(|link| {
-        link.required.values().any(|interop| {
-          (interop.namespace_object.is_some() || interop.namespace_object2.is_some())
-            && !seen.insert(interop.module)
-        }) || link.decl_modules.iter().any(|id| {
-          compilation
-            .code_generation_results
-            .get_one(id)
-            .runtime_requirements()
-            .contains(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT)
-        })
-      })
-    {
-      runtime_modules.push(Box::new(EsmSharedNamespaceRuntimeModule::new(
-        &compilation.runtime_template,
-      )));
-    }
-  }
   if runtime_requirements.contains(RuntimeGlobals::ENSURE_CHUNK) {
     runtime_requirements.remove(RuntimeGlobals::ENSURE_CHUNK);
     runtime_modules.push(Box::new(EsmEnsureChunkRuntimeModule::new(

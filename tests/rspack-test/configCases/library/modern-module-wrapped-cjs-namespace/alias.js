@@ -11,6 +11,9 @@ it("should share a namespace when a named CommonJS export copies a value in a cy
   expect(entry.captured).toBe(entry.readCaptured());
   expect(entry.captured.value).toBe(1);
   expect(entry.x).toBe(1);
+  expect(entry.copied).toBe(1);
+  expect(entry.left).toBe(entry.mirror);
+  expect(entry.left).toBe(ns);
   expect(entry.ns.x).toBe(100);
   expect(entry.mirror).toBe(entry.ns);
   expect(entry.read()).toBe(entry.ns);

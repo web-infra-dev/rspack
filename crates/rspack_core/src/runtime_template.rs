@@ -34,11 +34,8 @@ use crate::{
   to_normal_comment,
 };
 
-type NamespaceRenderer = fn(&str, &str, u8, &ModuleId) -> String;
-
 pub struct RuntimeTemplate {
-  /// Optional namespace interop for outputs that also create namespaces outside factories.
-  pub namespace_renderer: Option<NamespaceRenderer>,
+  pub link_namespace_imports: bool,
   compiler_options: Arc<CompilerOptions>,
   render_mode: RuntimeTemplateRenderMode,
   dojang: Arc<Dojang>,
@@ -351,7 +348,7 @@ impl RuntimeTemplate {
       compiler_options,
       render_mode,
       dojang: Arc::new(dojang),
-      namespace_renderer: None,
+      link_namespace_imports: false,
     }
   }
 
@@ -1495,19 +1492,28 @@ impl ModuleCodeTemplate {
     (import_content, matches!(exports_type, ExportsType::Dynamic))
   }
 
-  pub fn create_fake_namespace_object(
+  pub fn namespace_import(
     &mut self,
     compilation: &Compilation,
+    data: &mut crate::CodeGenerationData,
     target: Identifier,
     value: &str,
     mode: u8,
   ) -> String {
     let create = self.render_runtime_globals_str(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
-    if let Some(render) = compilation.runtime_template.namespace_renderer
-      && let Some(id) = ChunkGraph::get_module_id(&compilation.module_ids_artifact, target)
-    {
-      render(create, value, mode, id)
-    } else if mode == 0 {
+    if compilation.runtime_template.link_namespace_imports {
+      use crate::CodeGenerationDataNamespaceImports as Imports;
+      if !data.contains::<Imports>() {
+        data.insert(Imports::default());
+      }
+      let imports = &mut data.get_mut::<Imports>().expect("just inserted").0;
+      let request = (target, mode, value.to_string());
+      if !imports.contains(&request) {
+        imports.push(request);
+      }
+      return Imports::placeholder(mode, value);
+    }
+    if mode == 0 {
       format!("{create}({value})")
     } else {
       format!("{create}({value}, {mode})")
@@ -1519,6 +1525,7 @@ impl ModuleCodeTemplate {
     &mut self,
     compilation: &Compilation,
     init_fragments: &mut Vec<Box<dyn InitFragment>>,
+    data: &mut crate::CodeGenerationData,
     origin_module: &dyn Module,
     runtime: Option<&RuntimeSpec>,
     default_interop: bool,
@@ -1641,14 +1648,15 @@ impl ModuleCodeTemplate {
         } else {
           2
         };
-        let namespace = self.create_fake_namespace_object(
+        let ns = self.namespace_import(
           compilation,
+          data,
           target_module.identifier(),
           import_var,
           mode,
         );
         return format!(
-          "/*#__PURE__*/ {prefix}({import_var}_namespace_cache || ({import_var}_namespace_cache = {namespace}))"
+          "/*#__PURE__*/ {prefix}({import_var}_namespace_cache || ({import_var}_namespace_cache = {ns}))"
         );
       }
     }

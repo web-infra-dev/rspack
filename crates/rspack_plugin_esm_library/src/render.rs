@@ -48,7 +48,7 @@ fn is_css_only_module(
     || module.identifier().starts_with("css|")
 }
 
-fn replace_preserved_asset_import_binding(
+fn replace_import_binding(
   source: BoxSource,
   original_binding: &str,
   final_binding: &str,
@@ -263,7 +263,7 @@ impl EsmLibraryPlugin {
             .ok_or_else(|| {
               rspack_error::error!("missing preserved asset import binding for module {m}")
             })?;
-          replace_preserved_asset_import_binding(
+          replace_import_binding(
             module_source,
             asset_import.binding().as_str(),
             binding.as_str(),
@@ -272,6 +272,27 @@ impl EsmLibraryPlugin {
           module_source
         };
 
+        let mut module_source = module_source;
+        if let Some(imports) = compilation
+          .code_generation_results
+          .get(m, Some(chunk.runtime()))
+          .data()
+          .get::<rspack_core::CodeGenerationDataNamespaceImports>()
+        {
+          for (target, mode, value) in &imports.0 {
+            let call = crate::chunk_link::NamespaceImport::render(
+              chunk_link.factory_namespaces.get(&(*target, *mode)),
+              module_runtime_template,
+              value,
+              *mode,
+            );
+            module_source = replace_import_binding(
+              module_source,
+              &rspack_core::CodeGenerationDataNamespaceImports::placeholder(*mode, value),
+              &call,
+            );
+          }
+        }
         chunk_init_fragments.extend(init_fragments);
         decl_inner.add(module_source.clone());
       }
@@ -389,6 +410,21 @@ var {} = {{}};
       {
         export_specifiers.insert(Cow::Owned(runtime_export));
       }
+    }
+
+    // Keep a single binding in a factory-only chunk. A later replacement belongs
+    // to the importing module and must not overwrite the original binding.
+    for (init, (ns, mode, mutable)) in &chunk_link.namespace_initializers {
+      let create = module_runtime_template
+        .render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+      let same = if *mutable {
+        format!(" && Object.is({ns}.default, value)")
+      } else {
+        String::new()
+      };
+      render_source.add(RawStringSource::from(format!(
+        "var {ns};\nfunction {init}(value) {{\n  if ({ns}{same}) return {ns};\n  var result = {create}(value, {mode});\n  if (!{ns}) {ns} = result;\n  return result;\n}}\n"
+      )));
     }
 
     // render namespace object before render module contents
