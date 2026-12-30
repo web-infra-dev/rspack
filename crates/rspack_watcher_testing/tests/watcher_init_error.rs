@@ -76,7 +76,6 @@ fn reports_native_emfile_init_error_via_on_error_and_closes_cleanly() {
   );
 
   let watcher = FsWatcher::new(FsWatcherOptions::default(), FsWatcherIgnored::None);
-  drop(held_fds);
 
   runtime.block_on(async move {
     let (tx1, rx1) = mpsc::channel();
@@ -161,4 +160,5 @@ fn reports_native_emfile_init_error_via_on_error_and_closes_cleanly() {
       "watch after close must invoke on_error only once"
     );
   });
+  drop(held_fds);
 }
