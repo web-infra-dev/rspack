@@ -69,15 +69,13 @@ Rspack 2.4 is now available! This release brings faster builds, smaller bundles,
 
 Cold builds, cached builds, and HMR compilation are all faster in Rspack 2.4 than in Rspack 2.3.
 
-Average cold build time fell by **14.0%**. With persistent caching enabled, average build time fell by **32.1%**. In development mode, average HMR compilation time dropped by **18.9%**.
+In our [benchmark](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467), average cold build time fell by **14.0%**. With persistent caching enabled, average build time fell by **32.1%**. In development mode, average HMR compilation time dropped by **18.9%**.
 
 ![On react-dashboard, mean cold build time fell by 14.0% and cached build time by 32.1%. Mean HMR compilation time fell by 18.9%, from 40.76 ms to 33.04 ms.](/rspack-v2-4-cold-build.svg)
 
 Average peak memory usage (RSS) for cold builds fell from 1,422.5 MiB to 1,033.4 MiB, a **27.4% reduction**.
 
 ![Mean peak RSS for cold builds on react-dashboard decreased by 27.4%.](/rspack-v2-4-peak-memory.svg)
-
-[Data source](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467)
 
 ### Lazy barrel optimization \{#lazy-barrel}
 
