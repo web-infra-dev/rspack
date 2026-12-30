@@ -495,16 +495,9 @@ fn find_segment(row: &[Mapping], column: u32) -> Option<&Mapping> {
   if row.len() <= 1 || row[0].generated_column >= column {
     return row.first();
   }
-  let index = match row.binary_search_by_key(&column, |m| m.generated_column) {
-    Ok(mut index) => {
-      while index > 0 && row[index - 1].generated_column == column {
-        index -= 1;
-      }
-      index
-    }
-    Err(index) => index.saturating_sub(1),
-  };
-  row.get(index)
+  let index = row.partition_point(|m| m.generated_column < column);
+  let exact = row.get(index).is_some_and(|m| m.generated_column == column);
+  row.get(index - usize::from(!exact))
 }
 
 impl std::fmt::Debug for SourceMap {
