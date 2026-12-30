@@ -81,6 +81,11 @@ LOG from rspack.EnsureChunkConditionsPlugin
 
 LOG from rspack.ModuleConcatenationPlugin
 <t> select relevant modules: xx ms
+<t> build shared groups: xx ms
+<t> build runtime scopes: xx ms
+<t> collect importers: xx ms
+<t> resolve groups: xx ms
+<t> materialize groups: xx ms
 <t> find modules to concatenate: xx ms
 <t> concatenate modules: xx ms
 

@@ -5,7 +5,8 @@ export default {
 		return {
 			incremental: false,
 			context: context.getSource(),
-			entry: "./fixtures/abc"
+			entry: "./fixtures/esm/abc",
+			optimization: { inlineExports: false }
 		};
 	},
 	async check(stats) {
@@ -56,7 +57,16 @@ export default {
 
 			LOG from rspack.ModuleConcatenationPlugin
 			<t> select relevant modules: X ms
+			<t> build shared groups: X ms
+			<t> build runtime scopes: X ms
+			<t> collect importers: X ms
+			<t> resolve groups: X ms
+			<t> materialize groups: X ms
 			<t> find modules to concatenate: X ms
+			<t> prepare replacements: X ms
+			<t> register modules: X ms
+			<t> update graphs: X ms
+			<t> apply replacements: X ms
 			<t> concatenate modules: X ms
 
 			LOG from rspack.RealContentHashPlugin

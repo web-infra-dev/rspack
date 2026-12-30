@@ -29,13 +29,15 @@ impl ModuleConcatenationPlugin {
     logger.time_end(start);
 
     let start = logger.time("find modules to concatenate");
-    let groups = grouping::plan(compilation, &candidates);
+    let groups = grouping::plan(compilation, &candidates, &logger);
     logger.time_end(start);
 
     drop(candidates);
 
     if !groups.is_empty() {
-      graph_updates::apply_group_replacements(compilation, groups);
+      let start = logger.time("apply replacements");
+      graph_updates::apply_group_replacements(compilation, groups, &logger);
+      logger.time_end(start);
     }
     logger.time_end(total);
   }

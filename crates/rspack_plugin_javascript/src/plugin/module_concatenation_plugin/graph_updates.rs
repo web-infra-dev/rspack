@@ -2,8 +2,8 @@
 use rayon::prelude::*;
 use rspack_collections::{IdentifierIndexSet, IdentifierMap, SsoHashSet};
 use rspack_core::{
-  BoxModule, ChunkGraph, ChunkUkey, Compilation, LibIdentOptions, ModuleGraph,
-  ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier, SourceType,
+  BoxModule, ChunkGraph, ChunkUkey, Compilation, CompilationLogger, LibIdentOptions, Logger,
+  ModuleGraph, ModuleGraphConnectionId, ModuleGraphModule, ModuleIdentifier, SourceType,
   concatenated_module::{ConcatenatedModule, RootModuleContext, is_esm_dep_like},
   get_cached_readable_identifier,
 };
@@ -29,16 +29,20 @@ struct RootConnectionUpdate {
 pub(super) fn apply_group_replacements(
   compilation: &mut Compilation,
   groups: Vec<ConcatConfiguration>,
+  logger: &CompilationLogger,
 ) {
   // Prepare against the original graph in group order. Only the second
   // pass mutates the graph, after all references have been inspected.
+  let start = logger.time("prepare replacements");
   let mut prepared: Vec<_> = groups
     .into_par_iter()
     .map(|group| prepare_replacement(compilation, group))
     .collect();
 
   resolve_local_aliases(&mut prepared);
-  register_and_rewire_groups(compilation, prepared);
+  logger.time_end(start);
+
+  register_and_rewire_groups(compilation, prepared, logger);
 }
 
 struct ChunkMembershipUpdate {
@@ -124,7 +128,12 @@ fn resolve_local_aliases(prepared: &mut [PreparedReplacement]) {
   }
 }
 
-fn register_and_rewire_groups(compilation: &mut Compilation, prepared: Vec<PreparedReplacement>) {
+fn register_and_rewire_groups(
+  compilation: &mut Compilation,
+  prepared: Vec<PreparedReplacement>,
+  logger: &CompilationLogger,
+) {
+  let start = logger.time("register modules");
   let mut copies = Vec::new();
   let mut moves = Vec::with_capacity(prepared.len());
   let mut chunks = Vec::with_capacity(prepared.len());
@@ -143,9 +152,11 @@ fn register_and_rewire_groups(compilation: &mut Compilation, prepared: Vec<Prepa
     moves.push(group.root_connections);
     chunks.push(group.chunks);
   }
+  logger.time_end(start);
 
   // All replacements are registered. Each branch now writes to only one
   // graph, in the original group order.
+  let start = logger.time("update graphs");
   let chunk_graph = &mut compilation.build_chunk_graph_artifact.chunk_graph;
   let module_graph = compilation
     .build_module_graph_artifact
@@ -158,6 +169,7 @@ fn register_and_rewire_groups(compilation: &mut Compilation, prepared: Vec<Prepa
     },
     || rewire_connections(module_graph, moves, copies),
   );
+  logger.time_end(start);
 }
 
 fn rewire_connections(

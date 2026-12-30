@@ -12,7 +12,8 @@ use std::borrow::Cow;
 use rayon::prelude::*;
 use rspack_collections::SsoHashSet;
 use rspack_core::{
-  ChunkUkey, Compilation, ModuleIdentifier, RuntimeCondition, RuntimeSpec, filter_runtime,
+  ChunkUkey, Compilation, CompilationLogger, Logger, ModuleIdentifier, RuntimeCondition,
+  RuntimeSpec, filter_runtime,
 };
 use rspack_util::sort::SortExt;
 use smallvec::SmallVec;
@@ -32,17 +33,37 @@ fn same_chunks(left: &ChunkSet, right: &ChunkSet) -> bool {
   left.len() == right.len() && left.is_subset(right)
 }
 
-pub(super) fn plan(compilation: &Compilation, candidates: &Candidates) -> Vec<ConcatConfiguration> {
+pub(super) fn plan(
+  compilation: &Compilation,
+  candidates: &Candidates,
+  logger: &CompilationLogger,
+) -> Vec<ConcatConfiguration> {
   let analysis = ImporterAnalysis {
     compilation,
     candidates,
   };
+
+  let start = logger.time("build shared groups");
   let shared = analysis.shared_groups();
+  logger.time_end(start);
+
+  let start = logger.time("build runtime scopes");
   let scopes = RuntimeScopes::build(compilation, candidates, shared);
+  logger.time_end(start);
+
+  let start = logger.time("collect importers");
   let importers = analysis.scoped_importers(&scopes);
+  logger.time_end(start);
+
+  let start = logger.time("resolve groups");
   let groups = Groups::resolve(compilation, candidates, &scopes, &importers);
+  logger.time_end(start);
   drop(importers);
-  materialize(compilation, candidates, &scopes, groups)
+
+  let start = logger.time("materialize groups");
+  let configurations = materialize(compilation, candidates, &scopes, groups);
+  logger.time_end(start);
+  configurations
 }
 
 fn materialize(
