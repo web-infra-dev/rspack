@@ -176,19 +176,22 @@ fn relative_to_context_fast_with_query<'a>(
   Some((false, &path[relative_start..]))
 }
 
+// Count only complete matching blocks. The byte offset may fall inside a UTF-8 character.
+#[cfg(unix)]
+#[inline]
+fn matching_prefix_bytes(a: &[u8], b: &[u8]) -> usize {
+  const BLOCK_SIZE: usize = 16;
+  a.chunks_exact(BLOCK_SIZE)
+    .zip(b.chunks_exact(BLOCK_SIZE))
+    .take_while(|(a, b)| a == b)
+    .count()
+    * BLOCK_SIZE
+}
+
 // `.` and `..` in the shared prefix normalize identically in both paths.
 #[cfg(unix)]
 fn sibling_request<'a>(mut context: &str, path: &'a str) -> Option<(usize, &'a str)> {
-  // Skip matching blocks once so each parent check compares at most one more block.
-  const BLOCK_SIZE: usize = 16;
-  let matched_bytes = context
-    .as_bytes()
-    .chunks_exact(BLOCK_SIZE)
-    .zip(path.as_bytes().chunks_exact(BLOCK_SIZE))
-    .take_while(|(a, b)| a == b)
-    .count()
-    * BLOCK_SIZE;
-
+  let matched_bytes = matching_prefix_bytes(context.as_bytes(), path.as_bytes());
   let mut parents = 0;
   while context.len() > matched_bytes
     && !path.as_bytes()[matched_bytes..].starts_with(&context.as_bytes()[matched_bytes..])
