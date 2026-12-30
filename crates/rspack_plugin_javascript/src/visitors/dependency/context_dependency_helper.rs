@@ -9,6 +9,10 @@ use super::{JavascriptParser, create_traceable_error};
 use crate::utils::eval::{BasicEvaluatedExpression, TemplateStringKind};
 
 fn walk_evaluated_expression(evaluated: &BasicEvaluatedExpression, parser: &mut JavascriptParser) {
+  debug_assert!(
+    evaluated.expression_ast().is_none(),
+    "context dependency should not walk synthetic AST expressions"
+  );
   let Some(expression) = evaluated.expression() else {
     return;
   };

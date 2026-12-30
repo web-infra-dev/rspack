@@ -349,6 +349,8 @@ impl<'a> BasicEvaluatedExpression<'a> {
       Some(self.string().to_owned())
     } else if self.is_number() {
       Some(ryu_js::Buffer::new().format(self.number()).to_owned())
+    } else if self.is_const_array() {
+      Some(self.array().join(","))
     } else if self.is_array() {
       let mut result = String::new();
       for (index, item) in self.items().iter().enumerate() {
@@ -516,6 +518,15 @@ impl<'a> BasicEvaluatedExpression<'a> {
       None => Payload::Identifier(name, root_info),
     };
     self.side_effects = true;
+  }
+
+  pub(crate) fn strip_member_path(&mut self) {
+    if matches!(self.payload, Payload::MemberIdentifier(_))
+      && let Payload::MemberIdentifier(member) =
+        std::mem::replace(&mut self.payload, Payload::Unknown)
+    {
+      self.payload = Payload::Identifier(member.identifier, member.root_info);
+    }
   }
 
   pub fn set_dependency(&mut self, dep_data: DependencyData) {
