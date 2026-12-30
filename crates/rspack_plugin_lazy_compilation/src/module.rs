@@ -85,7 +85,7 @@ impl LazyCompilationProxyModule {
 
     let original_dependency = &create_data.dependencies[0];
     let dep_options = DependencyOptions {
-      request: create_data.request.clone(),
+      request: create_data.request.to_string(),
       phase: original_dependency.get_phase(),
       attributes: original_dependency.get_attributes().cloned(),
       issuer: create_data.issuer.clone(),

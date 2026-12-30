@@ -3,7 +3,7 @@ use napi::{
   bindgen_prelude::{Object, ToNapiValue},
 };
 use napi_derive::napi;
-use rspack_core::{ModuleFactoryCreateData, NormalModuleCreateData};
+use rspack_core::{ModuleFactoryCreateData, NormalModuleCreateData, Request};
 use rustc_hash::FxHashMap as HashMap;
 use serde::Serialize;
 
@@ -101,7 +101,7 @@ impl JsResolveData {
     create_data: Option<&NormalModuleCreateData>,
   ) -> Self {
     JsResolveData {
-      request: data.request.clone(),
+      request: data.request.to_string(),
       context: data.context.to_string(),
       context_info: ContextInfo {
         issuer: data
@@ -129,8 +129,9 @@ impl JsResolveData {
     data: &mut ModuleFactoryCreateData,
     create_data: Option<&mut NormalModuleCreateData>,
   ) {
-    // only supports update request for now, `attributes` is read-only
-    data.request = self.request;
+    if data.request.as_str() != self.request {
+      data.request = Request::parse(&self.request);
+    }
     data.context = self.context.into();
     if let Some(new_data) = self.create_data
       && let Some(create_data) = create_data

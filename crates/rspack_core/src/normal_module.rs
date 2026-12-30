@@ -23,9 +23,9 @@ use crate::{
   ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType,
   NeedBuildContext, NormalModuleCreateData, OptimizationBailoutItem, OutputOptions, ParseContext,
-  ParseResult, ParserAndGenerator, ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext,
-  RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SnapshotValidationResult, SourceType,
-  ValueCacheVersions, cache::FileSystemInfo, contextify, contextify_source_map,
+  ParseResult, ParserAndGenerator, ParserOptions, Request, Resolve, RspackLoaderRunnerPlugin,
+  RunnerContext, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SnapshotValidationResult,
+  SourceType, ValueCacheVersions, cache::FileSystemInfo, contextify, contextify_source_map,
   contextify_source_url, diagnostics::ModuleBuildError, get_context, impl_module_state,
   module_analyzed_side_effect_free, module_declared_side_effect_free, module_update_hash,
   utils::SourceSizeCache,
@@ -89,7 +89,7 @@ pub struct NormalModule {
   /// Omitted when identical to the resolved resource.
   user_request: Option<Box<str>>,
   /// Request without resolving
-  raw_request: Box<str>,
+  raw_request: Request,
   /// The resolved module type of a module
   module_type: ModuleType,
   /// Layer of the module
@@ -172,7 +172,7 @@ impl NormalModule {
         .user_request
         .filter(|s| s != resource_data.resource())
         .map(String::into_boxed_str),
-      raw_request: data.raw_request.into_boxed_str(),
+      raw_request: data.raw_request,
       module_type: data.module_type,
       layer: data.layer,
       parser_and_generator: data.parser_and_generator,
@@ -225,7 +225,7 @@ impl NormalModule {
       .unwrap_or_else(|| self.resource_data.resource())
   }
 
-  pub fn raw_request(&self) -> &str {
+  pub fn raw_request(&self) -> &Request {
     &self.raw_request
   }
 
