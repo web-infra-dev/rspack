@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-use std::{fs::File, io::ErrorKind, process::Command, sync::mpsc, time::SystemTime};
+use std::{fs::File, process::Command, sync::mpsc, time::SystemTime};
 
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet;
@@ -10,6 +10,7 @@ use rspack_watcher::{
 
 const CHILD_ENV: &str = "RSPACK_WATCHER_EMFILE_CHILD";
 const TEST_NAME: &str = "reports_native_emfile_init_error_via_on_error_and_closes_cleanly";
+const EMFILE_ERRNO: i32 = 24;
 
 struct ErrorRecorder(mpsc::Sender<String>);
 
@@ -62,7 +63,7 @@ fn reports_native_emfile_init_error_via_on_error_and_closes_cleanly() {
   for _ in 0..1024 {
     match File::open("/dev/null") {
       Ok(file) => held_fds.push(file),
-      Err(err) if err.kind() == ErrorKind::TooManyOpenFiles => {
+      Err(err) if err.raw_os_error() == Some(EMFILE_ERRNO) => {
         hit_emfile = true;
         break;
       }
