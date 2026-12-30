@@ -32,6 +32,29 @@ mod test_regex {
     // ignore case
     assert!(ends_with_js_ignore_case.test(".js"));
     assert!(ends_with_js_ignore_case.test(".JS"));
+
+    let extensions = regex!(r"\.(js|longext)$", i);
+    assert!(extensions.test("文.JS"));
+    assert!(extensions.test(".LONGEXT"));
+    assert!(!extensions.test("longext"));
+    // The case bit distinguishes the dot from 0x0e and must be kept for punctuation.
+    assert!(!extensions.test("file\x0eJS"));
+    assert_eq!(extensions.capture("file.Js", 1), Some("Js"));
+
+    let mixed = regex!(r"\.(WebManifest|PDF|txt)$", i);
+    assert!(mixed.test("app.webMANIFEST"));
+    assert!(mixed.test("文.pdf"));
+    assert!(!mixed.test("app.webmanifest.js"));
+    assert_eq!(mixed.capture("app.PdF", 1), Some("PdF"));
+
+    let sensitive = regex!(r"\.(webmanifest|pdf)$");
+    assert!(sensitive.test("app.webmanifest"));
+    assert!(sensitive.test("app.pdf"));
+    assert!(!sensitive.test("app.PDF"));
+
+    let nul = regex!(r"\x00js$");
+    assert!(!nul.test("js"));
+    assert!(nul.test("\0js"));
   }
 
   #[test]

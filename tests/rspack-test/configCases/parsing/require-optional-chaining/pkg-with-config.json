@@ -1,0 +1,6 @@
+{
+	"name": "app",
+	"config": {
+		"port": 8080
+	}
+}

@@ -1377,6 +1377,7 @@ impl<'parser> JavascriptParser<'parser> {
                 &expr_info.callee_members,
                 expr_info.call,
                 &expr_info.members,
+                &expr_info.members_optionals,
                 &expr_info.member_ranges,
                 for_name,
               )
@@ -1423,7 +1424,6 @@ impl<'parser> JavascriptParser<'parser> {
       }
     }
 
-    self.member_expr_in_optional_chain = false;
     self.walk_member_parts(expr, None);
   }
 
@@ -1762,6 +1762,7 @@ impl<'parser> JavascriptParser<'parser> {
                 &expr_info.callee_members,
                 expr_info.call,
                 &expr_info.members,
+                &expr_info.members_optionals,
                 &expr_info.member_ranges,
                 for_name,
               )

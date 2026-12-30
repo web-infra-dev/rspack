@@ -525,10 +525,10 @@ impl CachedPathImpl {
     match package {
       Some(pkg) => {
         // Consecutive probes often visit the same package. Dependencies end up in a set.
-        if let Some(files) = &mut ctx.file_dependencies {
-          if files.last() != Some(&pkg.path) {
-            files.push(pkg.path.clone());
-          }
+        if let Some(files) = &mut ctx.file_dependencies
+          && files.last() != Some(&pkg.path)
+        {
+          files.push(pkg.path.clone());
         }
       }
       None if ctx.missing_dependencies.is_some() => {

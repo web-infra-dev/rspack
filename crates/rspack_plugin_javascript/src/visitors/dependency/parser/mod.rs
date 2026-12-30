@@ -524,7 +524,6 @@ pub struct JavascriptParser<'parser> {
   /// The key and whether the object is the call receiver while walking `obj[key]`.
   pub(crate) computed_member: Option<(IdentifierReference, bool)>,
   pub(crate) namespace_keys: Option<FxHashMap<SymbolId, &'parser str>>,
-  pub(crate) member_expr_in_optional_chain: bool,
   pub(crate) semicolons: &'parser mut FxHashSet<u32>,
   pub(crate) statement_path: Vec<StatementPath>,
   pub(crate) prev_statement: Option<StatementPath>,
@@ -732,7 +731,6 @@ impl<'parser> JavascriptParser<'parser> {
       parser_exports_state,
       worker_index: 0,
       module_identifier,
-      member_expr_in_optional_chain: false,
       destructuring_assignment_properties: Default::default(),
       dynamic_import_references: Default::default(),
       common_js_require_references: Default::default(),
@@ -1450,7 +1448,6 @@ impl<'parser> JavascriptParser<'parser> {
     let ast = self.ast.ast;
     let mut object = expr;
     let mut members = RawMembers::new();
-    let mut in_optional_chain = self.member_expr_in_optional_chain;
     loop {
       match ast.expr_data(object) {
         ExprData::MemberExpression(expr) => {
@@ -1466,15 +1463,13 @@ impl<'parser> JavascriptParser<'parser> {
           let member_object = expr.object(ast);
           members.push(RawMember {
             node: expr,
-            optional: in_optional_chain || expr.optional(ast),
+            optional: expr.optional(ast),
           });
           object = member_object;
-          in_optional_chain = false;
         }
         ExprData::ChainExpression(expr) => {
           let expression = expr.expression(ast);
           if let Some(member) = expression.as_member_expression(ast) {
-            in_optional_chain = member.optional(ast);
             object = Expr::MemberExpression(member);
           } else {
             break;
@@ -1588,22 +1583,15 @@ impl<'parser> JavascriptParser<'parser> {
     C: FnOnce(&mut Self, CallExpression) -> R,
     M: FnOnce(&mut Self, MemberExpression) -> R,
   {
-    let member_expr_in_optional_chain = self.member_expr_in_optional_chain;
     let ast = self.ast.ast;
     let expression = expr.expression(ast);
-    let ret = if let Some(call) = expression.as_call_expression(ast) {
-      if call.callee(ast).is_member_expression(ast) {
-        self.member_expr_in_optional_chain = call.optional(ast);
-      }
+    if let Some(call) = expression.as_call_expression(ast) {
       on_call(self, call)
     } else if let Some(member) = expression.as_member_expression(ast) {
-      self.member_expr_in_optional_chain = member.optional(ast);
       on_member(self, member)
     } else {
       unreachable!("chain expression must contain a call or member expression")
-    };
-    self.member_expr_in_optional_chain = member_expr_in_optional_chain;
-    ret
+    }
   }
 
   fn enter_declaration<F>(&mut self, decl: Decl, on_ident: F)
