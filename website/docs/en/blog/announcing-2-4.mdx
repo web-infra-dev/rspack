@@ -235,7 +235,7 @@ In production builds of three large React apps:
 
 In `module.rules`, rules match resources against their file paths in order. This becomes awkward in two common cases:
 
-1. **Later rules can transform a file unexpectedly.** For example, you might use `import raw from './example.js' with { type: 'text' }` to display the original source of `example.js` as a code snippet. A later `.js` rule could still match the file and transform the code before you display it.
+1. **Later rules can transform a file unexpectedly.** For example, you might use `import raw from './example.js' with { type: 'raw' }` to display the original source of `example.js` as a code snippet. A later `.js` rule could still match the file and transform the code before you display it.
 2. **Duplicated rule configuration.** After `@mdx-js/loader` converts an `.mdx` file to JavaScript, you may want to process the result just like a `.js` file. Previously, you had to duplicate the `.js` rule's configuration or change its `test` to also match `.mdx` files.
 
 Rspack 2.4 introduces [`module.rules[].as`](/config/module-rules#rulesas). It lets you specify a virtual path for matching subsequent and nested rules using a path template that supports the `[resource-path]` placeholder. Rspack still reads the original file and passes the original resource to loaders.
@@ -248,14 +248,17 @@ export default {
     rules: [
       {
         test: /\.js$/,
-        with: { type: 'text' },
+        with: { type: 'raw' },
         type: 'asset/source',
         // Append a virtual suffix to avoid matching the .js rule below and getting transformed
-        as: '[resource-path].text',
+        as: '[resource-path].raw',
       },
       {
         test: /\.js$/,
         loader: 'builtin:swc-loader',
+        options: {
+          jsc: { experimental: { keepImportAttributes: true } },
+        },
       },
     ],
   },

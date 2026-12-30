@@ -235,7 +235,7 @@ jsx_runtime.jsx('span', { children: utils.format(count) });
 
 在配置 `module.rules` 时，规则按顺序匹配文件路径。这种机制在两类常见场景下不够灵活：
 
-1. **同一后缀容易被后续规则意外匹配**：例如通过 `import raw from './example.js' with { type: 'text' }` 希望按原文导入 `example.js` 作为示例展示，但它仍会命中后续的 `.js` 规则，被意外转换，偏离原本的导入目的。
+1. **同一后缀容易被后续规则意外匹配**：例如通过 `import raw from './example.js' with { type: 'raw' }` 希望按原文导入 `example.js` 作为示例展示，但它仍会命中后续的 `.js` 规则，被意外转换，偏离原本的导入目的。
 2. **重复的规则配置**：例如用 `@mdx-js/loader` 把 `.mdx` 转成 JavaScript 后，如果希望继续走 `.js` 的编译流程，只能再重复写一遍配置，或修改 `.js` 规则的 `test`。
 
 Rspack 2.4 新增了 [`module.rules[].as`](/zh/config/module-rules#rulesas)，允许通过路径模板（支持 `[resource-path]` 占位符）指定用于匹配后续规则和嵌套规则的虚拟路径，同时保持文件读取与 loader 使用的原始资源不变：
@@ -248,14 +248,17 @@ export default {
     rules: [
       {
         test: /\.js$/,
-        with: { type: 'text' },
+        with: { type: 'raw' },
         type: 'asset/source',
         // 加上虚拟后缀，避免继续命中下方的 .js 规则而被意外转换
-        as: '[resource-path].text',
+        as: '[resource-path].raw',
       },
       {
         test: /\.js$/,
         loader: 'builtin:swc-loader',
+        options: {
+          jsc: { experimental: { keepImportAttributes: true } },
+        },
       },
     ],
   },
