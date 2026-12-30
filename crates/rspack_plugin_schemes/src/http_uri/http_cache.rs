@@ -43,7 +43,6 @@ pub trait HttpClient: Send + Sync + std::fmt::Debug {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct FetchResultMeta {
-  store_cache: bool,
   store_lock: bool,
   valid_until: u64,
   etag: Option<String>,
@@ -291,7 +290,7 @@ impl HttpCache {
     let location = headers.get("location").cloned();
     let cache_control = headers.get("cache-control").cloned();
 
-    let (store_lock, store_cache, valid_until) = parse_cache_control(&cache_control, request_time);
+    let (store_lock, valid_until) = parse_cache_control(&cache_control, request_time);
 
     // Handle 304 Not Modified (similar to webpack)
     if status == 304
@@ -302,7 +301,6 @@ impl HttpCache {
         meta: FetchResultMeta {
           fresh: true,
           store_lock,
-          store_cache,
           valid_until: new_valid_until,
           etag: etag.or(cached.meta.etag),
         },
@@ -318,7 +316,6 @@ impl HttpCache {
         meta: FetchResultMeta {
           fresh: true,
           store_lock,
-          store_cache,
           valid_until,
           etag,
         },
@@ -352,7 +349,6 @@ impl HttpCache {
       meta: FetchResultMeta {
         fresh: true,
         store_lock,
-        store_cache,
         valid_until,
         etag,
       },
@@ -388,7 +384,6 @@ impl HttpCache {
             .filter(|cached| cached.0 == entry.integrity)
             .map_or(
               FetchResultMeta {
-                store_cache: true,
                 store_lock: true,
                 valid_until: 0,
                 etag: None,
@@ -532,8 +527,8 @@ impl HttpCache {
   }
 }
 
-fn parse_cache_control(cache_control: &Option<String>, request_time: u64) -> (bool, bool, u64) {
-  cache_control.as_ref().map_or((true, true, 0), |header| {
+fn parse_cache_control(cache_control: &Option<String>, request_time: u64) -> (bool, u64) {
+  cache_control.as_ref().map_or((true, 0), |header| {
     let pairs: FxHashMap<_, _> = header
       .split(',')
       .filter_map(|part| {
@@ -546,7 +541,6 @@ fn parse_cache_control(cache_control: &Option<String>, request_time: u64) -> (bo
       .collect();
 
     let store_lock = !pairs.contains_key("no-cache");
-    let store_cache = !pairs.contains_key("no-cache");
     let valid_until = if pairs.contains_key("must-revalidate") {
       0
     } else {
@@ -556,7 +550,7 @@ fn parse_cache_control(cache_control: &Option<String>, request_time: u64) -> (bo
         .map_or(request_time, |seconds| request_time + seconds * 1000)
     };
 
-    (store_lock, store_cache, valid_until)
+    (store_lock, valid_until)
   })
 }
 

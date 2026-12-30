@@ -1,0 +1,5 @@
+@import "./layer-b.css" layer;
+
+.print-outer {
+	color: teal;
+}

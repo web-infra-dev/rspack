@@ -11,6 +11,7 @@ use rspack_plugin_runtime::{
   define_runtime_module_templates, get_chunk_runtime_requirements,
   render_chunk_loading_hmr_state_expression, stringify_chunks,
 };
+use rspack_util::sort::SortExt;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::plugin::{InsertType, MINI_CSS_CHUNK_FILENAME_EXPORT_GLOBAL, SOURCE_TYPE};
@@ -217,7 +218,7 @@ impl RuntimeModule for CssLoadingRuntimeModule {
 
     let mut attr = String::default();
     let mut attributes: Vec<(&String, &String)> = self.attributes.iter().collect::<Vec<_>>();
-    attributes.sort_unstable_by_key(|(k1, _)| *k1);
+    attributes.sort_insertion_by_key(|(k1, _)| *k1);
 
     for (attr_key, attr_value) in attributes {
       attr += &format!("linkTag.setAttribute({attr_key}, {attr_value});\n");

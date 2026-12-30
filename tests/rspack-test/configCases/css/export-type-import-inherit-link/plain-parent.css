@@ -1,0 +1,5 @@
+@import "./plain-child.css";
+
+.plain-parent {
+  color: olive;
+}

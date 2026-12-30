@@ -542,7 +542,7 @@ impl<'a> BuiltinPlugin<'a> {
           .into_iter()
           .map(Into::into)
           .collect();
-        provides.sort_unstable_by_key(|(k, _)| k.clone());
+        provides.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
         plugins.push(ProvideSharedPlugin::new_enhanced(provides).boxed())
       }
       BuiltinPluginName::CollectSharedEntryPlugin => {

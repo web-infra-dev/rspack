@@ -5,7 +5,7 @@ use rspack_core::{
 
 static DEFINE_PROPERTY_GETTERS_TEMPLATE: &str = include_str!("runtime/define_property_getters.ejs");
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct DefinePropertyGettersRuntimeModule {}
 
@@ -17,10 +17,6 @@ impl DefinePropertyGettersRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for DefinePropertyGettersRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,

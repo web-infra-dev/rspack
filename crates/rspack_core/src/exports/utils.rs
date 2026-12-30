@@ -4,15 +4,13 @@ use std::{
   sync::atomic::AtomicU32,
 };
 
-use either::Either;
 use rspack_cacheable::{
   cacheable,
   with::{AsPreset, AsVec},
 };
 use rspack_hash::RspackHasher;
 use rspack_intern::Atom;
-use rspack_util::{json_stringify_str, ryu_js};
-use rustc_hash::FxHashSet as HashSet;
+use rspack_util::{concat_string, json_stringify_str, ryu_js};
 use smallvec::SmallVec;
 
 use crate::{DependencyId, property_access};
@@ -96,6 +94,10 @@ impl EvaluatedInlinableValue {
   }
 
   pub fn render(&self, comment: &str) -> String {
+    self.render_with_suffix(comment, "")
+  }
+
+  fn render_with_suffix(&self, comment: &str, suffix: &str) -> String {
     let mut number_buffer = ryu_js::Buffer::new();
     let s: Cow<str> = match self {
       Self::Null => "null".into(),
@@ -104,7 +106,7 @@ impl EvaluatedInlinableValue {
       Self::Number(v) => ryu_js::format_number_literal(&mut number_buffer, *v).into(),
       Self::String(v) => json_stringify_str(v.as_str()).into(),
     };
-    format!("({comment}{s})")
+    concat_string!("(", comment, s.as_ref(), ")", suffix)
   }
 }
 
@@ -149,9 +151,9 @@ impl InlinedUsedName {
   }
 
   pub fn render(&self, comment: &str) -> String {
-    let mut inlined = self.value.render(comment);
-    inlined.push_str(&property_access(&self.suffix, 0));
-    inlined
+    self
+      .value
+      .render_with_suffix(comment, &property_access(&self.suffix, 0))
   }
 
   pub fn inlined_value(&self) -> &EvaluatedInlinableValue {
@@ -212,14 +214,7 @@ impl ExportProvided {
   }
 }
 
-#[derive(Debug, Hash, PartialEq, Eq, Default, Clone)]
-pub struct UsageKey(pub Vec<Either<Box<UsageKey>, UsageState>>);
-
-impl UsageKey {
-  pub fn add(&mut self, value: Either<Box<UsageKey>, UsageState>) {
-    self.0.push(value);
-  }
-}
+pub type UsageKey = Vec<UsageState>;
 
 #[derive(Debug, PartialEq, Copy, Clone, Default, Hash, PartialOrd, Ord, Eq)]
 pub enum UsageState {
@@ -264,7 +259,7 @@ pub struct UsedByExports {
 }
 
 impl UsedByExports {
-  pub fn set(exports: HashSet<Atom>) -> Self {
+  pub fn set(exports: Vec<Atom>) -> Self {
     Self {
       condition: UsedByExportsCondition::Set(exports),
       deferred_pure_checks: Vec::new(),
@@ -307,7 +302,7 @@ impl UsedByExports {
 #[cacheable]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UsedByExportsCondition {
-  Set(#[cacheable(with=AsVec<AsPreset>)] HashSet<Atom>),
+  Set(#[cacheable(with=AsVec<AsPreset>)] Vec<Atom>),
   Bool(bool),
 }
 

@@ -1,3 +1,4 @@
+use cow_utils::CowUtils;
 use rspack_core::{
   BoxDependency, Context, ContextGlobOptions, ContextMode, ContextModulePattern,
   ContextNameSpaceObject, ContextOptions, DependencyCategory, ReferencedSpecifier,
@@ -250,8 +251,8 @@ fn resolve_import_meta_glob_context(
 }
 
 fn absolute_path_to_glob_request(context: &str, absolute_path: &str) -> String {
-  let relative_path = Utf8Path::new(absolute_path).relative(context);
-  let relative_path = normalize_path_separators_for_path(relative_path.as_str());
+  let relative_path = Utf8Path::new(absolute_path).relative_cow(context);
+  let relative_path = relative_path.as_str().cow_replace('\\', "/");
   relative_path_to_request(&relative_path).into_owned()
 }
 

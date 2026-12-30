@@ -8,3 +8,10 @@ it("should match rule with resource query", function () {
 	var a4 = require('data:application/node,module.exports = ["a"];');
 	expect(a4).toEqual(["a"]);
 });
+
+it("should match a complete path segment after a partial match", () => {
+	expect(require("./a?/srcsrc/src/file")).toEqual(["a", "?segment"]);
+	expect(require("./a?/src2\\src/file")).toEqual(["a", "?segment"]);
+	expect(require("./a?/src2/not-src/file")).toEqual(["a"]);
+	expect(require("./a?/src")).toEqual(["a"]);
+});

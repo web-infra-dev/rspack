@@ -354,9 +354,27 @@ impl ModuleHandle {
     unsafe { module_bridge::unwrap(env, value) }
   }
 
-  fn module_removed_error(&self) -> napi::Error {
+  #[cold]
+  #[inline(never)]
+  pub(crate) fn module_removed_error(identifier: &ModuleIdentifier) -> napi::Error {
     napi::Error::from_reason(format!(
-      "Unable to access module with id = {} now. The module have been removed on the Rust side.",
+      "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
+    ))
+  }
+
+  #[cold]
+  #[inline(never)]
+  pub(crate) fn module_not_writable_error(identifier: &ModuleIdentifier) -> napi::Error {
+    napi::Error::from_reason(format!(
+      "Unable to modify module with id = {identifier}. Currently, you can only modify the module in the loader in Rspack."
+    ))
+  }
+
+  #[cold]
+  #[inline(never)]
+  fn worker_compilation_error(&self) -> napi::Error {
+    napi::Error::from_reason(format!(
+      "Unable to access compilation for module with id = {} on a parallel loader worker thread.",
       self.identifier
     ))
   }
@@ -383,9 +401,7 @@ impl ModuleHandle {
           if let Some(module) = compilation.module_by_identifier(identifier) {
             f(compilation, module.as_ref())
           } else {
-            Err(napi::Error::from_reason(format!(
-              "Unable to access module with id = {identifier} now. The module have been removed on the Rust side."
-            )))
+            Err(Self::module_removed_error(identifier))
           }
         })
       })
@@ -397,10 +413,7 @@ impl ModuleHandle {
     f: impl FnOnce(&Compilation) -> napi::Result<R>,
   ) -> napi::Result<R> {
     if self.worker {
-      return Err(napi::Error::from_reason(format!(
-        "Unable to access compilation for module with id = {} on a parallel loader worker thread.",
-        self.identifier
-      )));
+      return Err(self.worker_compilation_error());
     }
     COMPILER_REFERENCES
       .with(|references| {
@@ -423,7 +436,7 @@ impl ModuleHandle {
         // SAFETY: The caller keeps the module alive until the JS invocation has finished.
         f(compilation, unsafe { pointer.ptr.as_ref() })
       } else {
-        Err(self.module_removed_error())
+        Err(Self::module_removed_error(&self.identifier))
       }
     })
   }
@@ -434,7 +447,7 @@ impl ModuleHandle {
   ) -> napi::Result<R> {
     if self.worker {
       let Some(pointer) = self.pointer.get() else {
-        return Err(self.module_removed_error());
+        return Err(Self::module_removed_error(&self.identifier));
       };
       // SAFETY: The worker loader task owns the module exclusively until it
       // finishes and revokes direct access.
@@ -481,10 +494,7 @@ impl ModuleHandle {
     f: impl FnOnce(&mut dyn rspack_core::Module) -> napi::Result<R>,
   ) -> napi::Result<R> {
     let Some(mut pointer) = self.pointer.get().filter(|pointer| pointer.writable) else {
-      return Err(napi::Error::from_reason(format!(
-        "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
-        self.identifier
-      )));
+      return Err(Self::module_not_writable_error(&self.identifier));
     };
     if self.worker {
       // SAFETY: The worker loader task grants exclusive mutable access for this
@@ -494,10 +504,7 @@ impl ModuleHandle {
     self.with_compilation(|compilation| {
       if compilation.module_by_identifier(&self.identifier).is_some() {
         self.pointer.set(None);
-        return Err(napi::Error::from_reason(format!(
-          "Unable to modify module with id = {}. Currently, you can only modify the module in the loader in Rspack.",
-          self.identifier
-        )));
+        return Err(Self::module_not_writable_error(&self.identifier));
       }
       // SAFETY: The caller grants mutable access for this invocation. The
       // reference is used synchronously without calling back into JS.

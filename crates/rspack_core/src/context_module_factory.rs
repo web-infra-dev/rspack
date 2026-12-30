@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::Arc};
+use std::sync::Arc;
 
 use cow_utils::CowUtils;
 use derive_more::Debug;
@@ -169,7 +169,7 @@ impl ContextModuleFactory {
           resolver.inner_fs(),
         )
         .await?;
-        context_element_dependencies.sort_by_cached_key(|d| d.user_request.clone());
+        context_element_dependencies.sort_by(|a, b| a.user_request.cmp(&b.user_request));
 
         tracing::trace!(
           "resolving dependencies for {:?}",
@@ -230,31 +230,15 @@ impl ContextModuleFactory {
     let dependency = data.dependencies[0]
       .as_context_dependency()
       .expect("should be context dependency");
-    let hook_request = before_resolve_data.request.clone();
-    let request = before_resolve_data.request;
-    let (loader_request, specifier) = match request.rfind('!') {
+    let hook_request = before_resolve_data.request;
+    let (addon, specifier) = match hook_request.rfind('!') {
       Some(idx) => {
-        let mut loaders_prefix = String::new();
-        let mut i = 0;
-
-        let loaders_request = Cow::Borrowed(&request[..idx + 1]);
-        while i < loaders_request.len() && loaders_request.chars().nth(i) == Some('!') {
-          loaders_prefix.push('!');
-          i += 1;
-        }
-        let loaders_request = loaders_request.as_ref()[i..]
-          .trim_end_matches('!')
-          .cow_replace("!!", "!");
-
-        let loaders = if loaders_request.is_empty() {
-          vec![]
-        } else {
-          loaders_request.split('!').collect()
-        };
-        let resource = request[idx + 1..].to_string();
-
-        let mut loader_result = Vec::with_capacity(loaders.len());
-        for loader_request in loaders {
+        let (loaders, specifier) = hook_request.split_at(idx + 1);
+        let prefix_len = loaders.bytes().take_while(|&b| b == b'!').count();
+        let (prefix, loaders) = loaders.split_at(prefix_len);
+        let mut addon = prefix.to_owned();
+        let loaders = loaders.trim_end_matches('!').cow_replace("!!", "!");
+        for loader_request in loaders.split_terminator('!') {
           let (result, dependencies) = self
             .loader_resolver
             .resolve_with_context(data.context.as_ref(), loader_request)
@@ -271,28 +255,18 @@ impl ContextModuleFactory {
               data.context
             )
           })?;
-          match resolve_result {
-            ResolveResult::Resource(resource) => {
-              let resource = resource.full_path();
-              loader_result.push(resource);
-            }
-            ResolveResult::Ignored => {
-              let context = data.context.to_string();
-              return Err(error!(
-                "Failed to resolve loader: loader_request={loader_request}, context={context}"
-              ));
-            }
-          }
+          let ResolveResult::Resource(resource) = resolve_result else {
+            return Err(error!(
+              "Failed to resolve loader: loader_request={loader_request}, context={}",
+              data.context
+            ));
+          };
+          addon.push_str(&resource.full_path());
+          addon.push('!');
         }
-        let request = format!(
-          "{}{}{}",
-          loaders_prefix,
-          loader_result.join("!"),
-          if loader_result.is_empty() { "" } else { "!" }
-        );
-        (request, resource)
+        (addon, specifier)
       }
-      None => (String::new(), request),
+      None => (String::new(), hook_request.as_str()),
     };
 
     let context = before_resolve_data.context;
@@ -309,17 +283,16 @@ impl ContextModuleFactory {
             resolve_to_context: true,
             dependency_category: *dependency.category(),
           });
-        bare_context_module_glob_alias_request(patterns, &specifier, &resolver.options())
-          .map(str::to_string)
+        bare_context_module_glob_alias_request(patterns, specifier, &resolver.options())
           .unwrap_or(specifier)
       }
       _ => specifier,
     };
     let resolve_args = ResolveArgs {
-      context: context.clone().into(),
+      context: &context.as_str().into(),
       importer: data.issuer_identifier.as_ref(),
       issuer: data.issuer.as_deref(),
-      specifier: specifier.as_str(),
+      specifier,
       dependency_type: dependency.dependency_type(),
       dependency_category: dependency.category(),
       span: dependency.range(),
@@ -335,28 +308,28 @@ impl ContextModuleFactory {
     let (module, context_module_options) = match resource_data {
       Ok(ResolveResult::Resource(resource)) => {
         let mut dependency_options = dependency.options().clone();
-        dependency_options.request = hook_request.clone();
         dependency_options.recursive = recursive;
-        dependency_options.pattern = before_resolve_data.pattern.clone();
+        dependency_options.pattern = before_resolve_data.pattern;
         if let Some(glob) = dependency_options.glob.as_deref()
           && !specifier.starts_with('.')
           && !specifier.starts_with('/')
           && let ContextModulePattern::Glob(patterns) = &dependency_options.pattern
         {
-          let request = parse_resource(&specifier);
+          let request = parse_resource(specifier);
           dependency_options.pattern =
             ContextModulePattern::Glob(resolve_context_module_glob_alias(
               patterns,
               request.path.as_str(),
-              resource.path.as_str(),
+              resource.file.path().as_str(),
               glob.context.as_str(),
               glob.compiler_context.as_str(),
             ));
         }
 
+        dependency_options.request = hook_request;
         let options = ContextModuleOptions {
-          addon: loader_request.clone(),
-          resource: resource.path,
+          addon,
+          resource: resource.file.path().to_path_buf(),
           resource_query: resource.query,
           resource_fragment: resource.fragment,
           layer: data.issuer_layer.clone(),
@@ -377,10 +350,10 @@ impl ContextModuleFactory {
         let mut dependency_options = dependency.options().clone();
         dependency_options.request = hook_request;
         dependency_options.recursive = recursive;
-        dependency_options.pattern = before_resolve_data.pattern.clone();
+        dependency_options.pattern = before_resolve_data.pattern;
 
         let options = ContextModuleOptions {
-          addon: loader_request.clone(),
+          addon,
           resource: Default::default(),
           resource_query: Default::default(),
           resource_fragment: Default::default(),

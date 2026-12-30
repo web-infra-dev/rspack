@@ -22,6 +22,7 @@ use rspack_core::{
   OptimizeCodeGenerationPass, OutputOptions, ProcessAssetsPass, RuntimeRequirementsPass,
   SideEffectsOptimizeArtifact, SourceType, UsedExportsOption, build_chunk_graph,
   build_module_graph::pass::BuildModuleGraphPhasePass,
+  get_runtime_key,
   incremental::IncrementalOptions,
   pass::PassExt,
   rspack_sources::{RawStringSource, SourceExt},
@@ -192,7 +193,7 @@ pub(crate) fn create_module_ids_benchmark(c: &mut Criterion, rt: &Runtime) {
 pub(crate) fn create_named_module_ids_benchmark(c: &mut Criterion, rt: &Runtime) {
   let fs = Arc::new(MemoryFileSystem::default());
   let random_table = load_random_table();
-  let mut compiler = create_general_stage_compiler_with_ids(fs.clone(), "named", "deterministic");
+  let mut compiler = create_general_stage_compiler_with_ids(fs.clone(), "named", "compact-hashed");
 
   rt.block_on(async {
     fs.create_dir_all("/src".into())
@@ -466,7 +467,7 @@ pub(crate) fn create_chunk_ids_benchmark(c: &mut Criterion, rt: &Runtime) {
 pub(crate) fn create_named_chunk_ids_benchmark(c: &mut Criterion, rt: &Runtime) {
   let fs = Arc::new(MemoryFileSystem::default());
   let random_table = load_random_table();
-  let mut compiler = create_general_stage_compiler_with_ids(fs.clone(), "deterministic", "named");
+  let mut compiler = create_general_stage_compiler_with_ids(fs.clone(), "compact-hashed", "named");
 
   rt.block_on(async {
     fs.create_dir_all("/src".into())
@@ -1106,7 +1107,7 @@ fn load_random_table() -> Vec<Vec<usize>> {
 }
 
 fn create_general_stage_compiler(fs: Arc<MemoryFileSystem>) -> Compiler {
-  create_general_stage_compiler_with_ids(fs, "deterministic", "deterministic")
+  create_general_stage_compiler_with_ids(fs, "compact-hashed", "compact-hashed")
 }
 
 fn create_general_stage_compiler_with_ids(
@@ -1147,8 +1148,8 @@ fn create_mangle_exports_stage_compiler(fs: Arc<MemoryFileSystem>) -> Compiler {
         .provided_exports(true)
         .used_exports(UsedExportsOption::True)
         .mangle_exports(MangleExportsOption::Deterministic)
-        .module_ids("deterministic".to_string())
-        .chunk_ids("deterministic".to_string())
+        .module_ids("compact-hashed".to_string())
+        .chunk_ids("compact-hashed".to_string())
         .concatenate_modules(false),
     )
     .incremental(IncrementalOptions::empty_passes())
@@ -1176,8 +1177,8 @@ fn create_real_content_hash_stage_compiler(fs: Arc<MemoryFileSystem>) -> Compile
         .provided_exports(true)
         .used_exports(UsedExportsOption::True)
         .real_content_hash(true)
-        .module_ids("deterministic".to_string())
-        .chunk_ids("deterministic".to_string())
+        .module_ids("compact-hashed".to_string())
+        .chunk_ids("compact-hashed".to_string())
         .concatenate_modules(false),
     )
     .incremental(IncrementalOptions::empty_passes())
@@ -1202,8 +1203,8 @@ fn create_split_chunks_stage_compiler(
       Optimization::builder()
         .provided_exports(true)
         .used_exports(UsedExportsOption::True)
-        .module_ids("deterministic".to_string())
-        .chunk_ids("deterministic".to_string())
+        .module_ids("compact-hashed".to_string())
+        .chunk_ids("compact-hashed".to_string())
         .concatenate_modules(false),
     )
     .incremental(IncrementalOptions::empty_passes())
@@ -1233,8 +1234,8 @@ fn create_concatenate_stage_compiler(fs: Arc<MemoryFileSystem>) -> Compiler {
       Optimization::builder()
         .provided_exports(true)
         .used_exports(UsedExportsOption::True)
-        .module_ids("deterministic".to_string())
-        .chunk_ids("deterministic".to_string())
+        .module_ids("compact-hashed".to_string())
+        .chunk_ids("compact-hashed".to_string())
         .concatenate_modules(true),
     )
     .incremental(IncrementalOptions::empty_passes())
@@ -1867,11 +1868,10 @@ async fn compute_concatenated_module_codegen(
   let mut jobs = Vec::new();
 
   for &module_identifier in concatenated_modules {
-    let mut grouped_jobs = HashMap::<rspack_hash::RspackHashDigest, CodeGenerationJob>::new();
+    let mut grouped_jobs = HashMap::<&rspack_hash::RspackHashDigest, CodeGenerationJob>::new();
     for runtime in chunk_graph.get_module_runtimes_iter(module_identifier, chunk_by_ukey) {
       let hash = ChunkGraph::get_module_hash(compilation, module_identifier, runtime)
-        .expect("concatenated module should have a module hash")
-        .clone();
+        .expect("concatenated module should have a module hash");
       let scope = compilation
         .plugin_driver
         .clone()
@@ -1881,15 +1881,15 @@ async fn compute_concatenated_module_codegen(
         .await?;
 
       if let Some(job) = grouped_jobs.get_mut(&hash) {
-        job.runtimes.push(runtime.clone());
+        job.runtimes.push(get_runtime_key(runtime).clone());
       } else {
         grouped_jobs.insert(
-          hash.clone(),
+          hash,
           CodeGenerationJob {
             module: module_identifier,
             hash,
             runtime,
-            runtimes: vec![runtime.clone()],
+            runtimes: vec![get_runtime_key(runtime).clone()],
             scope: scope.map(Box::new),
           },
         );
@@ -1915,7 +1915,7 @@ async fn compute_concatenated_module_codegen(
       .runtime_requirements_mut()
       .extend(*runtime_template.runtime_requirements());
     code_generation_result.set_hash_for_concatenated_module(
-      &job.hash,
+      job.hash,
       &compilation.options.output.hash_function,
       &compilation.options.output.hash_digest,
       &compilation.options.output.hash_salt,

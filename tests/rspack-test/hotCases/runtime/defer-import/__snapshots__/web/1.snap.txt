@@ -7,7 +7,7 @@
 ## Asset Files
 - Bundle: bundle.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 28
-- Update: main.LAST_HASH.hot-update.js, size: 6081
+- Update: main.LAST_HASH.hot-update.js, size: 6165
 
 ## Manifest
 
@@ -128,7 +128,8 @@ __webpack_require__.z = (moduleId, mode) => {
     if (mode & 8) return exports;
     return __webpack_require__.t(exports, mode);
   }
-  var init = () => {
+  var init = (name) => {
+    if (typeof name === "symbol" || name === "then") return;
     ns = __webpack_require__(moduleId);
     
     init = null;
@@ -153,7 +154,7 @@ __webpack_require__.z = (moduleId, mode) => {
         case Symbol.toStringTag: return "Deferred Module";
         case "then": return undefined;
       }
-      if (init) init();
+      if (init) init(name);
       return ns[name];
     },
     has: (_, name) => {
@@ -162,7 +163,7 @@ __webpack_require__.z = (moduleId, mode) => {
     		case Symbol.toStringTag: return true;
     		case "then": return false;
     	}
-    	if (init) init();
+      if (init) init(name);
     	return name in ns;
     },
     ownKeys: (_) => {
@@ -176,7 +177,7 @@ __webpack_require__.z = (moduleId, mode) => {
     		case Symbol.toStringTag: return { value: "Deferred Module", configurable: !(mode & 8) };
     		case "then": return undefined;
     	}
-    	if (init) init();
+      if (init) init(name);
     	var desc = Reflect.getOwnPropertyDescriptor(ns, name);
     	if (mode & 2 && name == "default" && !desc) {
     		desc = { value: ns, configurable: true };
@@ -184,7 +185,7 @@ __webpack_require__.z = (moduleId, mode) => {
     	return desc;
     },
     defineProperty: (_, name) => {
-    	if (init) init();
+      if (init) init(name);
     	return false;
     },
     deleteProperty: () => (false),

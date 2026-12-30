@@ -233,7 +233,20 @@ pub(crate) fn new_span_from_metadata(
   fields: &mut Fields<'_>,
   parent: Option<SpanId>,
 ) -> Span {
-  if !active(metadata.level()) || !filter_enabled(metadata.level(), metadata.target()) {
+  if !active(metadata.level()) {
+    return Span::none();
+  }
+  new_span_after_level_check(metadata, fields, parent)
+}
+
+/// The caller has already checked `active` at the call site.
+#[inline]
+pub fn new_span_after_level_check(
+  metadata: &Metadata<'static>,
+  fields: &mut Fields<'_>,
+  parent: Option<SpanId>,
+) -> Span {
+  if !filter_enabled(metadata.level(), metadata.target()) {
     return Span::none();
   }
   new_span_enabled(metadata, fields, parent)

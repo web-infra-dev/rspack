@@ -8,6 +8,7 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
+use rspack_util::sort::SortExt;
 use rustc_hash::FxHashMap;
 use serde::{Serialize, Serializer, ser::SerializeMap};
 
@@ -288,13 +289,12 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
   let mut shared = shared_variants
     .iter_mut()
     .filter_map(|(share_key, variants)| {
-      variants.sort_unstable_by(|a, b| {
-        a.layer.cmp(&b.layer).then_with(|| {
-          a.share_scope
-            .identifier_key()
-            .cmp(&b.share_scope.identifier_key())
-        })
-      });
+      variants.sort_by_dyn(&|a, b| a.layer.cmp(&b.layer));
+      for run in variants.chunk_by_mut(|a, b| a.layer == b.layer) {
+        if run.len() > 1 {
+          run.sort_by_cached_key(|variant| variant.share_scope.identifier_key());
+        }
+      }
       let preferred = variants
         .iter()
         .find(|entry| entry.layer.is_none())
@@ -313,7 +313,7 @@ async fn finish_make(&self, compilation: &mut Compilation) -> Result<()> {
       ))
     })
     .collect::<Vec<_>>();
-  shared.sort_unstable_by(|a, b| a.0.cmp(b.0));
+  shared.sort_by_dyn(&|a, b| a.0.cmp(b.0));
 
   let json = serde_json::to_string_pretty(&CollectSharedEntries(&shared))
     .expect("CollectSharedEntryPlugin: failed to serialize share entries");

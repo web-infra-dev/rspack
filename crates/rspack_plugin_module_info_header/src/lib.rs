@@ -18,6 +18,7 @@ use rspack_plugin_css::{
 use rspack_plugin_javascript::{
   JavascriptModulesChunkHash, JavascriptModulesRenderModulePackage, JsPlugin, RenderSource,
 };
+use rspack_util::sort::SortExt;
 use rustc_hash::FxHashSet;
 
 #[plugin]
@@ -167,14 +168,13 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  {
-    let js_hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-    let mut js_hooks = js_hooks.write().await;
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, js_hooks| {
     js_hooks
       .render_module_package
-      .tap(render_js_module_package::new(self));
-    js_hooks.chunk_hash.tap(chunk_hash::new(self));
-  }
+      .tap(render_js_module_package::new(plugin));
+    js_hooks.chunk_hash.tap(chunk_hash::new(plugin));
+  })
+  .await;
 
   let css_hooks = CssPlugin::get_compilation_hooks_mut(compilation.id());
   css_hooks
@@ -281,7 +281,7 @@ async fn render_js_module_package(
           .iter()
           .map(|v| runtime_template.render_runtime_globals(&v))
           .collect::<Vec<_>>();
-        rr.sort_by(|a, b| b.cmp(a));
+        rr.sort_insertion_by(|a, b| b.cmp(a));
         rr.join(", ")
       };
 

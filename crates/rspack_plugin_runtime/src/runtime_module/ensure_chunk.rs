@@ -5,7 +5,7 @@ use rspack_core::{
 
 use crate::get_chunk_runtime_requirements;
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct EnsureChunkRuntimeModule {
   has_async_chunks: bool,
@@ -19,10 +19,6 @@ impl EnsureChunkRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for EnsureChunkRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   runtime_module_template!("runtime/ensure_chunk.ejs");
 
   async fn generate(

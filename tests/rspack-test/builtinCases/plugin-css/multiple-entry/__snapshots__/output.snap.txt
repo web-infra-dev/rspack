@@ -1,22 +1,10 @@
-```css title=async-one.css
+```css title=c_css-d_css.css
 body {
   background: blue;
 }
 
 body {
   background: yellow;
-}
-
-
-```
-
-```css title=async-two.css
-body {
-  background: yellow;
-}
-
-body {
-  background: blue;
 }
 
 

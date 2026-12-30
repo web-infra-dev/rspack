@@ -1,37 +1,26 @@
 ---
-description: 'Because Rspack uses a mix of Rust and Node.js code, different testing strategies are used for each'
+description: 'Learn when to use JavaScript integration tests or Rust tests in Rspack, where to add cases, and how to run them.'
 ---
 
 # Testing
 
-Because Rspack uses a mix of Rust and Node.js code, different testing strategies are used for each.
+Prefer JavaScript integration tests for user-visible bundler behavior, such as the paths in emitted assets. Use Rust tests for behavior that's hard to verify from JavaScript, such as platform-specific path handling or whether an operation allocates memory.
 
 ## Rust testing
 
-:::tip
-Rust test cases are only suitable for unit testing. To test the complete build process, please add Node.js test cases.
-:::
-
 ### Running Rust tests
 
-You can run the Rust code's test cases using `./x test rust` or `cargo test`.
+Run `pnpm run test:rs` from the repository root to run the Rust test suite. To run just the path extension tests, use the following command.
+
+```bash
+cargo test -p rspack_paths --test ext --no-default-features
+```
 
 ### Writing Rust tests
 
-Test cases are written within the Rust code. For example:
+Prefer an existing dedicated test crate such as `crates/rspack_cacheable_test`, or extend an existing integration test suite under `crates/<crate>/tests/`. For example, `crates/rspack_paths/tests/ext.rs` checks whether a relative path borrows its input.
 
-```rust
-fn add(a: u8, b: u8) -> u8 {
-  a + b
-}
-
-#[test]
-fn test_add() {
-  assert_eq!(add(1, 2), 3);
-}
-```
-
-> For more information, please refer to: [Rust: How to Write Tests](https://doc.rust-lang.org/book/ch11-01-writing-tests.html)
+Avoid unit tests for trivial helpers and implementation details. Do not add inline `#[test]` functions or `#[cfg(test)]` modules to production source files.
 
 ## Node.js testing
 

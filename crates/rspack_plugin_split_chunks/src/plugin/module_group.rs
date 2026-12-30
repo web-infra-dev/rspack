@@ -1,6 +1,7 @@
 use std::{
   hash::{Hash, Hasher},
   ops::Deref,
+  rc::Rc,
   sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -17,7 +18,8 @@ use itertools::{Either, Itertools};
 use rayon::prelude::*;
 use rspack_collections::SsoHashSet;
 use rspack_core::{
-  ChunkUkey, Compilation, Module, ModuleIdentifier, RuntimeKeyMap, UsageKey, get_runtime_key,
+  ChunkByUkey, ChunkUkey, Compilation, ExportsInfoArtifact, Module, ModuleIdentifier, UsageKey,
+  get_runtime_key,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_util::{fx_hash::FxDashMap, tracing_preset::TRACING_BENCH_TARGET};
@@ -534,10 +536,22 @@ impl Combinator {
     self.combinations.get(&key).expect("prepared combinations")
   }
 
+  fn has_single_runtime(
+    module_chunks: &SsoHashSet<ChunkUkey>,
+    chunk_by_ukey: &ChunkByUkey,
+  ) -> bool {
+    module_chunks.len() <= 1
+      || module_chunks
+        .iter()
+        .map(|chunk| get_runtime_key(chunk_by_ukey.expect_get(chunk).runtime()))
+        .all_equal()
+  }
+
   fn group_chunks_by_exports(
     module_identifier: &ModuleIdentifier,
     module_chunks: &SsoHashSet<ChunkUkey>,
-    compilation: &Compilation,
+    exports_info_artifact: &ExportsInfoArtifact,
+    chunk_by_ukey: &ChunkByUkey,
     chunk_index_map: &FxHashMap<ChunkUkey, u32>,
     single_runtime: bool,
   ) -> Vec<ChunkCombination> {
@@ -546,7 +560,7 @@ impl Combinator {
     }
     // A module's usage key only depends on the runtime. Keep the same chunk
     // insertion order as the grouping loop for function-valued cache groups.
-    if single_runtime || module_chunks.len() == 1 {
+    if single_runtime || Self::has_single_runtime(module_chunks, chunk_by_ukey) {
       let mut chunks = FxHashSet::default();
       for chunk in module_chunks.iter() {
         chunks.insert(*chunk);
@@ -558,35 +572,38 @@ impl Combinator {
       )];
     }
 
-    Self::usage_partitions(module_identifier, module_chunks, compilation)
-      .into_values()
-      .map(|chunks| {
-        ChunkCombination::new(
-          get_key(chunks.iter().copied(), chunk_index_map),
-          chunks,
-          chunk_index_map,
-        )
-      })
-      .collect()
+    Self::usage_partitions(
+      module_identifier,
+      module_chunks,
+      exports_info_artifact,
+      chunk_by_ukey,
+    )
+    .map(|chunks| {
+      ChunkCombination::new(
+        get_key(chunks.iter().copied(), chunk_index_map),
+        chunks,
+        chunk_index_map,
+      )
+    })
+    .collect()
   }
 
   fn usage_partitions(
     module_identifier: &ModuleIdentifier,
     module_chunks: &SsoHashSet<ChunkUkey>,
-    compilation: &Compilation,
-  ) -> FxHashMap<UsageKey, FxHashSet<ChunkUkey>> {
-    let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
-    let exports_info = compilation
-      .exports_info_artifact
-      .get_exports_info_data(module_identifier);
-    let mut grouped_by_used_exports: FxHashMap<UsageKey, FxHashSet<ChunkUkey>> = Default::default();
-    let mut runtime_key_map = RuntimeKeyMap::default();
+    exports_info_artifact: &ExportsInfoArtifact,
+    chunk_by_ukey: &ChunkByUkey,
+  ) -> impl ExactSizeIterator<Item = FxHashSet<ChunkUkey>> {
+    let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
+    let mut grouped_by_used_exports: FxHashMap<Rc<UsageKey>, FxHashSet<ChunkUkey>> =
+      Default::default();
+    let mut runtime_key_map = FxHashMap::default();
     for chunk_ukey in module_chunks.iter().copied() {
       let chunk = chunk_by_ukey.expect_get(&chunk_ukey);
       let runtime = chunk.runtime();
       let usage_key = runtime_key_map
-        .entry(get_runtime_key(runtime).clone())
-        .or_insert_with(|| exports_info.get_usage_key(Some(runtime)))
+        .entry(get_runtime_key(runtime))
+        .or_insert_with(|| Rc::new(exports_info.get_usage_key(Some(runtime))))
         .clone();
 
       grouped_by_used_exports
@@ -595,7 +612,28 @@ impl Combinator {
         .insert(chunk_ukey);
     }
 
-    grouped_by_used_exports
+    grouped_by_used_exports.into_values()
+  }
+
+  fn named_usage(
+    module: &ModuleIdentifier,
+    chunks: &SsoHashSet<ChunkUkey>,
+    exports_info_artifact: &ExportsInfoArtifact,
+    chunk_by_ukey: &ChunkByUkey,
+    min_chunks: usize,
+  ) -> NamedUsage {
+    if chunks.len() < min_chunks || Self::has_single_runtime(chunks, chunk_by_ukey) {
+      return NamedUsage::Original;
+    }
+    let partitions = Self::usage_partitions(module, chunks, exports_info_artifact, chunk_by_ukey);
+    if partitions.len() == 1 {
+      return NamedUsage::Original;
+    }
+    NamedUsage::Partitions(
+      partitions
+        .filter(|chunks| chunks.len() >= min_chunks)
+        .collect(),
+    )
   }
 
   fn get_combinations(
@@ -856,6 +894,7 @@ impl Combinator {
     intersection_preparation: IntersectionPreparation<'_>,
   ) {
     let compilation = intersection_preparation.compilation;
+    let exports_info_artifact = &compilation.exports_info_artifact;
     let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
     let intersection_min_chunks = intersection_preparation
       .settings
@@ -878,18 +917,12 @@ impl Combinator {
           .par_iter()
           .zip(module_chunks)
           .map(|(module, chunks)| {
-            if chunks.len() < min_chunks || chunks.len() <= 1 {
-              return NamedUsage::Original;
-            }
-            let partitions = Self::usage_partitions(module, chunks, compilation);
-            if partitions.len() == 1 {
-              return NamedUsage::Original;
-            }
-            NamedUsage::Partitions(
-              partitions
-                .into_values()
-                .filter(|chunks| chunks.len() >= min_chunks)
-                .collect(),
+            Self::named_usage(
+              module,
+              chunks,
+              exports_info_artifact,
+              chunk_by_ukey,
+              min_chunks,
             )
           })
           .collect();
@@ -910,7 +943,8 @@ impl Combinator {
         let grouped_chunks = Self::group_chunks_by_exports(
           module,
           chunks,
-          compilation,
+          exports_info_artifact,
+          chunk_by_ukey,
           chunk_index_map,
           single_runtime,
         );
@@ -1172,7 +1206,7 @@ impl SplitChunksPlugin {
         .module_by_identifier(&module_identifier)
         .expect("should have module")
         .as_ref();
-      let mut named_partitions = None;
+      let mut named_usage = None;
       let mut used_exports_combinations = [None, None];
       let mut non_used_exports_combinations = [None, None];
 
@@ -1242,7 +1276,22 @@ impl SplitChunksPlugin {
               let original = combinator.used_exports_combinations[key].original();
               add(Either::Right(original.iter()));
             }
-          } else if let Some(usage) = combinator.named_usage_snapshot.get(module_index) {
+          } else {
+            let usage = if let Some(snapshot) = combinator.named_usage_snapshot.get(module_index) {
+              snapshot
+            } else {
+              // Native groups share these partitions even if their minChunks differ.
+              debug_assert!(use_native_preparation);
+              named_usage.get_or_insert_with(|| {
+                Combinator::named_usage(
+                  &module_identifier,
+                  belong_to_chunks,
+                  &compilation.exports_info_artifact,
+                  &compilation.build_chunk_graph_artifact.chunk_by_ukey,
+                  1,
+                )
+              })
+            };
             match usage {
               NamedUsage::Original => add(Either::Left(belong_to_chunks.iter())),
               NamedUsage::Partitions(partitions) => {
@@ -1250,15 +1299,6 @@ impl SplitChunksPlugin {
                   add(Either::Right(chunks.iter()));
                 }
               }
-            }
-          } else {
-            // Only native groups run here. Compute partitions once per matched module.
-            debug_assert!(use_native_preparation);
-            let partitions = named_partitions.get_or_insert_with(|| {
-              Combinator::usage_partitions(&module_identifier, belong_to_chunks, compilation)
-            });
-            for chunks in partitions.values() {
-              add(Either::Right(chunks.iter()));
             }
           }
           continue;

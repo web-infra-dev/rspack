@@ -23,9 +23,9 @@ use crate::{
   DependenciesBlock, DependencyId, DependencyType, Environment, ExportsArgument,
   ExportsInfoArtifact, ExportsType, FakeNamespaceObjectMode, ImportPhase, InitFragment,
   InitFragmentExt, InitFragmentKey, InitFragmentStage, Module, ModuleArgument, ModuleGraph,
-  ModuleGraphCacheArtifact, ModuleId, ModuleIdentifier, NormalInitFragment, PathInfo,
-  RuntimeCondition, RuntimeGlobals, RuntimeSpec, UsedName, compile_boolean_matcher_from_lists,
-  contextify, escape_comment, property_access, render_comment,
+  ModuleGraphCacheArtifact, ModuleId, NormalInitFragment, PathInfo, RuntimeCondition,
+  RuntimeGlobals, RuntimeSpec, UsedName, compile_boolean_matcher_from_lists, contextify,
+  escape_comment, property_access, render_comment,
   runtime_globals::{
     RuntimeVariable, rspack_export_runtime_variable_name, rspack_runtime_variable_name,
     runtime_globals_to_string, runtime_variable_name,
@@ -382,7 +382,7 @@ impl RuntimeTemplate {
     } else {
       "rspack/runtime/"
     };
-    Identifier::from(format!("{prefix}{custom}"))
+    Identifier::from(concat_string!(prefix, custom))
   }
 
   /// Creates the template used to render runtime globals referenced by ordinary modules.
@@ -573,9 +573,10 @@ fn dojang_basic_function(
     .environment
     .supports_arrow_function()
   {
-    Operand::Value(Value::from(format!(
-      r#"({}) =>"#,
-      join_to_cow(&args, ", ", runtime_globals)
+    Operand::Value(Value::from(concat_string!(
+      "(",
+      join_to_cow(&args, ", ", runtime_globals),
+      ") =>"
     )))
   } else {
     Operand::Value(Value::from(format!(
@@ -596,10 +597,12 @@ fn dojang_returning_function(
     .environment
     .supports_arrow_function()
   {
-    Operand::Value(Value::from(format!(
-      "({}) => ({})",
+    Operand::Value(Value::from(concat_string!(
+      "(",
       join_to_cow(&args, ", ", runtime_globals),
-      to_cow(&return_value, runtime_globals)
+      ") => (",
+      to_cow(&return_value, runtime_globals),
+      ")"
     )))
   } else {
     Operand::Value(Value::from(format!(
@@ -621,10 +624,12 @@ fn dojang_expression_function(
     .environment
     .supports_arrow_function()
   {
-    Operand::Value(Value::from(format!(
-      "({}) => ({})",
+    Operand::Value(Value::from(concat_string!(
+      "(",
       join_to_cow(&args, ", ", runtime_globals),
-      to_cow(&expression, runtime_globals)
+      ") => (",
+      to_cow(&expression, runtime_globals),
+      ")"
     )))
   } else {
     Operand::Value(Value::from(format!(
@@ -652,13 +657,13 @@ fn register_runtime_module_declaration_functions(dojang: &mut Dojang) {
   dojang.functions.insert(
     "var".into(),
     FunctionContainer::F1(Box::new(|name: Operand| {
-      Operand::Value(Value::from(format!("var {}", String::from(name))))
+      Operand::Value(Value::from(concat_string!("var ", String::from(name))))
     })),
   );
   dojang.functions.insert(
     "fn".into(),
     FunctionContainer::F1(Box::new(|name: Operand| {
-      Operand::Value(Value::from(format!("function {}", String::from(name))))
+      Operand::Value(Value::from(concat_string!("function ", String::from(name))))
     })),
   );
 }
@@ -670,10 +675,12 @@ fn dojang_array_destructure(
   compiler_options: &Arc<CompilerOptions>,
 ) -> Operand {
   if compiler_options.output.environment.supports_destructuring() {
-    Operand::Value(Value::from(format!(
-      "var [{}] = {};",
+    Operand::Value(Value::from(concat_string!(
+      "var [",
       join_to_cow(&items, ", ", runtime_globals),
-      to_cow(&value, runtime_globals)
+      "] = ",
+      to_cow(&value, runtime_globals),
+      ";"
     )))
   } else {
     let value_name = to_cow(&value, runtime_globals).into_owned();
@@ -779,26 +786,6 @@ pub fn render_make_deferred_namespace_mode_from_exports_type(exports_type: Expor
     ExportsType::DefaultWithNamed => "2".to_string(),
     ExportsType::Dynamic => "6".to_string(),
   }
-}
-
-pub fn get_exports_type(
-  module_graph: &ModuleGraph,
-  module_graph_cache: &ModuleGraphCacheArtifact,
-  exports_info_artifact: &ExportsInfoArtifact,
-  id: &DependencyId,
-  parent_module: &ModuleIdentifier,
-) -> ExportsType {
-  let strict = module_graph
-    .module_by_identifier(parent_module)
-    .expect("should have mgm")
-    .get_strict_esm_module();
-  get_exports_type_with_strict(
-    module_graph,
-    module_graph_cache,
-    exports_info_artifact,
-    id,
-    strict,
-  )
 }
 
 pub fn get_exports_type_with_strict(
@@ -1451,18 +1438,23 @@ impl ModuleCodeTemplate {
     &mut self,
     module: &dyn Module,
     compilation: &Compilation,
-    id: &DependencyId,
+    target_module: Option<&crate::ModuleRef>,
     import_var: &str,
     request: &str,
     phase: ImportPhase,
     update: bool, // whether a new variable should be created or the existing one updated
   ) -> (String, bool) {
     let mg = compilation.get_module_graph();
-    let Some(target_module) = mg.get_module_by_dependency_id(id) else {
+    let Some(target_module) = target_module else {
       return (self.missing_module_statement(request), false);
     };
 
-    let module_id_expr = self.module_id(compilation, id, request, false);
+    let module_id_expr =
+      ChunkGraph::get_module_id(&compilation.module_ids_artifact, target_module.identifier())
+        .map_or_else(
+          || self.missing_module(request),
+          |id| self.module_id_expr(request, id),
+        );
 
     let opt_declaration = if update { "" } else { "var " };
 
@@ -1509,14 +1501,14 @@ impl ModuleCodeTemplate {
     request: &str,
     import_var: &str,
     export_name: &[Atom],
-    id: &DependencyId,
+    target_module: Option<&crate::ModuleRef>,
     is_call: bool,
     call_context: bool,
     asi_safe: Option<bool>,
     phase: ImportPhase,
   ) -> String {
     let mg = compilation.get_module_graph();
-    let Some(target_module) = mg.get_module_by_dependency_id(id) else {
+    let Some(target_module) = target_module else {
       return self.missing_module(request);
     };
 
@@ -1601,7 +1593,7 @@ impl ModuleCodeTemplate {
         exports_type,
         ExportsType::DefaultOnly | ExportsType::DefaultWithNamed
       ) {
-        let name = format!("var {import_var}_namespace_cache;\n");
+        let name = concat_string!("var ", import_var, "_namespace_cache;\n");
         init_fragments.push(
           NormalInitFragment::new(
             name.clone(),
@@ -1648,10 +1640,15 @@ impl ModuleCodeTemplate {
             !is_deferred,
             "can't inline the exports of defer imported module"
           );
-          return inlined.render(&to_normal_comment(&format!(
-            "inlined export {}",
+          let rendered = inlined.render(&to_normal_comment(&concat_string!(
+            "inlined export ",
             property_access(export_name, 0)
           )));
+          return if asi_safe == Some(false) {
+            format!(";{rendered}")
+          } else {
+            rendered
+          };
         }
         None => {
           let mut result = to_normal_comment(&format!(
@@ -1663,14 +1660,17 @@ impl ModuleCodeTemplate {
         }
       };
       let comment = if used_name.as_slice() != export_name {
-        to_normal_comment(&property_access(export_name, 0))
+        export_name
       } else {
-        String::new()
+        &[]
       };
       let suffix = if is_deferred { ".a" } else { "" };
       // Size for dot access. Quoted properties can grow the buffer as needed.
       let property_len = used_name.iter().map(|name| name.len() + 1).sum::<usize>();
-      let capacity = import_var.len() + suffix.len() + comment.len() + property_len;
+      let capacity = import_var.len()
+        + suffix.len()
+        + crate::property_access_comment_len(comment)
+        + property_len;
       let wrap = is_call && !call_context;
       let mut access = if wrap {
         let prefix = match asi_safe {
@@ -1686,7 +1686,7 @@ impl ModuleCodeTemplate {
       };
       access.push_str(import_var);
       access.push_str(suffix);
-      access.push_str(&comment);
+      crate::append_property_access_comment(&mut access, comment);
       crate::append_property_access(&mut access, &used_name);
       if wrap {
         access.push(')');
@@ -1867,7 +1867,7 @@ impl ModuleCodeTemplate {
           )
         );
       }
-      return format!("{promise}{appending}");
+      return concat_string!(promise, appending);
     }
 
     let mut fake_type = FakeNamespaceObjectMode::PROMISE_LIKE;
@@ -1879,10 +1879,8 @@ impl ModuleCodeTemplate {
             self.module_raw(compilation, dep_id, request, weak)
           )
         } else {
-          appending = format!(
-            ".then({})",
-            self.deferred_call(&RuntimeGlobals::REQUIRE, &module_id_expr)
-          );
+          let call = self.deferred_call(&RuntimeGlobals::REQUIRE, &module_id_expr);
+          appending = concat_string!(".then(", call, ")");
         }
       }
       _ => {
@@ -1941,19 +1939,20 @@ return {}
 }})"#
             );
           } else {
-            appending = format!(
-              ".then({})",
+            appending = concat_string!(
+              ".then(",
               self.deferred_call(
                 &RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT,
                 &format!("{module_id_expr}, {fake_type}"),
-              )
+              ),
+              ")"
             );
           }
         }
       }
     }
 
-    format!("{promise}{appending}")
+    concat_string!(promise, appending)
   }
 
   pub fn sync_module_factory(
@@ -2066,7 +2065,7 @@ impl RuntimeCodeTemplate {
 
   pub fn render_hmr_runtime_state_expression(&self, key: &str) -> String {
     let state_prefix = hmr_runtime_state_prefix(self.render_mode, self.runtime_globals);
-    format!("{state_prefix}_{key}")
+    concat_string!(state_prefix, "_", key)
   }
 
   pub fn render_runtime_variable(&self, runtime_variable: &RuntimeVariable) -> String {

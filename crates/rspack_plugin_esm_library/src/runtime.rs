@@ -7,7 +7,7 @@ use rspack_util::json_stringify_str;
 
 const ESM_CHUNK_LOADING_RUNTIME_MODULE_VARIABLES: &[&str] = &["esmInstalledChunks", "esmChunkMap"];
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub(crate) struct EsmRegisterModuleRuntimeModule {}
 
@@ -19,10 +19,6 @@ impl EsmRegisterModuleRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for EsmRegisterModuleRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,
@@ -53,7 +49,7 @@ impl RuntimeModule for EsmRegisterModuleRuntimeModule {
   }
 }
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub(crate) struct EsmEnsureChunkRuntimeModule {}
 
@@ -65,10 +61,6 @@ impl EsmEnsureChunkRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for EsmEnsureChunkRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   async fn generate(
     &self,
     context: &RuntimeModuleGenerateContext<'_>,

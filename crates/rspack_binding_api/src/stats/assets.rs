@@ -1,5 +1,6 @@
 use napi_derive::napi;
 use rspack_core::Chunk;
+use rspack_util::sort::SortExt;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{JsStatsChunkId, Stats, to_js_stats_chunk_id};
@@ -72,9 +73,9 @@ impl<'a> AssetChunks<'a> {
   }
 
   fn sort(&mut self) {
-    self.names.sort_unstable();
-    self.hints.sort_unstable();
-    self.ids.sort_unstable();
+    self.names.sort_introsort();
+    self.hints.sort_introsort();
+    self.ids.sort_introsort();
   }
 }
 
@@ -156,11 +157,11 @@ impl<'a> Stats<'a> {
         })
       })
       .collect::<Vec<_>>();
-    assets.sort_unstable_by(|a, b| b.size.total_cmp(&a.size).then_with(|| a.name.cmp(b.name)));
+    assets.sort_by_dyn(&|a, b| b.size.total_cmp(&a.size).then_with(|| a.name.cmp(b.name)));
     let assets_by_chunk_name = by_name
       .into_iter()
       .map(|(name, mut files)| {
-        files.sort_unstable();
+        files.sort_introsort();
         JsStatsAssetsByChunkName { name, files }
       })
       .collect();

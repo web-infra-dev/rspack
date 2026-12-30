@@ -1,8 +1,8 @@
 use rspack_hash::RspackHasher;
 
 use crate::{
-  DependencyId, ExportsInfoArtifact, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  RuntimeSpec, SideEffectsStateArtifact,
+  DependencyCondition, DependencyId, ExportsInfoArtifact, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleIdentifier, RuntimeSpec, SideEffectsStateArtifact,
 };
 
 /// A copyable connection identity allocated by its owning module graph.
@@ -131,17 +131,43 @@ impl ModuleGraphConnection {
     side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> ConnectionState {
-    if !self.conditional {
-      return ConnectionState::Active(self.active);
-    }
-
-    module_graph.get_condition_state(
-      self,
+    self.active_state_with(
+      module_graph,
       runtime,
       module_graph_cache,
       side_effects_state_artifact,
       exports_info_artifact,
+      |_, _| None,
     )
+  }
+
+  /// Let a scan specialize a known condition. On a miss, evaluate the same
+  /// condition normally without looking it up again.
+  #[inline]
+  pub fn active_state_with(
+    &self,
+    module_graph: &ModuleGraph,
+    runtime: Option<&RuntimeSpec>,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    side_effects_state_artifact: &SideEffectsStateArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+    specialize: impl FnOnce(&Self, &DependencyCondition) -> Option<ConnectionState>,
+  ) -> ConnectionState {
+    if !self.conditional {
+      return ConnectionState::Active(self.active);
+    }
+
+    let condition = module_graph.dependency_condition(&self.dependency_id);
+    specialize(self, condition).unwrap_or_else(|| {
+      condition.get_connection_state(
+        self,
+        runtime,
+        module_graph,
+        module_graph_cache,
+        side_effects_state_artifact,
+        exports_info_artifact,
+      )
+    })
   }
 
   #[inline]

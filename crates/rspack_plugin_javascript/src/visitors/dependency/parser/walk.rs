@@ -5,10 +5,11 @@ use rspack_util::{
 };
 use smallvec::SmallVec;
 use swc_next_ecma_ast::*;
+use swc_next_ecma_semantic::scope::ScopeFlags;
 
 use super::{
-  AllowedMemberTypes, CallHooksName, ExpressionExpressionInfo, JavascriptParser,
-  MemberExpressionInfo, PatRef, RootName, TopLevelScope,
+  AllowedMemberTypes, BindingState, CallHooksName, ExpressionExpressionInfo, JavascriptParser,
+  MemberChain, MemberExpressionInfo, PatRef, RawMembers, RootName, StatementPath, TopLevelScope,
   estree::{
     ExportDefaultDeclaration, formal_parameter_patterns, formal_parameter_patterns_with_defaults,
     formal_parameters_are_simple_identifiers, simple_assignment_target_identifier,
@@ -27,6 +28,13 @@ use crate::{
     AtomMembers, ExportedVariableInfo, PatternIdentifier, VariableInfo, VariableInfoFlags,
   },
 };
+
+enum MemberWalk {
+  Handled,
+  Info(MemberExpressionInfo),
+  AwaitImport(ImportExpression, AtomMembers, AwaitExpression),
+  Fallback,
+}
 
 fn is_create_require_tag(tag: &str, include_create_require_fn: bool) -> bool {
   tag == CREATED_REQUIRE_IDENTIFIER_TAG
@@ -246,9 +254,10 @@ impl<'parser> JavascriptParser<'parser> {
           // This is a bit different with webpack, so we can easily implement is_statement_level_expression
           // we didn't use pre_statement here like usual, this is referenced from walk_sequence_expression, which did the similar
           let old = parser.statement_path.pop().expect("should in statement");
-          parser
-            .statement_path
-            .push(stmt.expression(parser.ast.ast).span(parser.ast.ast).into());
+          parser.statement_path.push(StatementPath {
+            span: stmt.expression(parser.ast.ast).span(parser.ast.ast),
+            start: old.start,
+          });
           parser.walk_expression_statement(stmt);
           parser.statement_path.pop();
           parser.statement_path.push(old);
@@ -281,9 +290,11 @@ impl<'parser> JavascriptParser<'parser> {
   fn walk_with_statement(&mut self, stmt: WithStatement) {
     self.in_block_scope(true, |this| {
       this.walk_expression(stmt.object(this.ast.ast));
+      let old_in_with = std::mem::replace(&mut this.in_with, true);
       this.in_semantic_scope(stmt.node_id(), |this| {
         this.walk_nested_statement(stmt.body(this.ast.ast));
       });
+      this.in_with = old_in_with;
     });
   }
 
@@ -990,7 +1001,11 @@ impl<'parser> JavascriptParser<'parser> {
     {
       let prev = self.prev_statement;
       for expression in ast.nodes(expressions) {
-        self.statement_path.push(expression.span(ast).into());
+        // Only the first expression can be at the start of the statement.
+        self.statement_path.push(StatementPath {
+          span: expression.span(ast),
+          start: old.start,
+        });
         self.walk_expression(expression);
         self.prev_statement = self.statement_path.pop();
       }
@@ -1323,8 +1338,11 @@ impl<'parser> JavascriptParser<'parser> {
   fn walk_member_expression(&mut self, expr: MemberExpression) {
     let ast = self.ast.ast;
     let drive = self.plugin_drive();
-    let (expr_info, await_import_member) = self.get_member_expression_info_and_await_import(expr);
-    if let Some(expr_info) = expr_info {
+    let walk = self.member_walk(expr, false);
+    if let MemberWalk::Handled = walk {
+      return;
+    }
+    if let MemberWalk::Info(expr_info) = walk {
       match expr_info {
         MemberExpressionInfo::Expression(expr_info) => {
           if drive
@@ -1369,6 +1387,7 @@ impl<'parser> JavascriptParser<'parser> {
                 &expr_info.callee_members,
                 expr_info.call,
                 &expr_info.members,
+                &expr_info.members_optionals,
                 &expr_info.member_ranges,
                 for_name,
               )
@@ -1402,7 +1421,7 @@ impl<'parser> JavascriptParser<'parser> {
     }
 
     // (await import(...)).a.b
-    if let Some((call, members, await_expr)) = await_import_member {
+    if let MemberWalk::AwaitImport(call, members, await_expr) = walk {
       if self.is_top_level_scope() {
         self.plugin_drive().top_level_await_expr(self, await_expr);
       }
@@ -1415,7 +1434,6 @@ impl<'parser> JavascriptParser<'parser> {
       }
     }
 
-    self.member_expr_in_optional_chain = false;
     self.walk_member_parts(expr, None);
   }
 
@@ -1542,7 +1560,7 @@ impl<'parser> JavascriptParser<'parser> {
           .semantic
           .scope(this.definitions_db.semantic_context.scope)
           .flags
-          .strict
+          .contains(ScopeFlags::STRICT)
       {
         for directive in ast.nodes(body.directives(ast)) {
           if ast.get_utf8(directive.value(ast)) == "use strict" {
@@ -1556,8 +1574,11 @@ impl<'parser> JavascriptParser<'parser> {
       this.pre_walk_statements(statements);
       this.prev_statement = prev;
       this.block_pre_walk_statements(statements);
-      this.prev_statement = prev;
+      // A directive is not in `statements`, but it precedes the first one.
+      let directive = ast.nodes(body.directives(ast)).last();
+      this.prev_statement = directive.map(|it| it.span(ast).into()).or(prev);
       this.walk_statements(statements);
+      this.prev_statement = prev;
     });
   }
 
@@ -1738,10 +1759,12 @@ impl<'parser> JavascriptParser<'parser> {
 
     let mut callee_expression_info = None;
     if let Some(member) = callee_member {
-      let (member_info, await_import_member) =
-        self.get_member_expression_info_and_await_import(member);
-      match member_info {
-        Some(MemberExpressionInfo::Call(expr_info))
+      match self.member_walk(member, expr.optional(ast)) {
+        MemberWalk::Handled => {
+          self.walk_arguments(ast.nodes(arguments));
+          return;
+        }
+        MemberWalk::Info(MemberExpressionInfo::Call(expr_info))
           if expr_info
             .root_info
             .call_hooks_name(self, |this, for_name| {
@@ -1751,6 +1774,7 @@ impl<'parser> JavascriptParser<'parser> {
                 &expr_info.callee_members,
                 expr_info.call,
                 &expr_info.members,
+                &expr_info.members_optionals,
                 &expr_info.member_ranges,
                 for_name,
               )
@@ -1759,7 +1783,23 @@ impl<'parser> JavascriptParser<'parser> {
         {
           return;
         }
-        Some(MemberExpressionInfo::Expression(info)) => callee_expression_info = Some(info),
+        MemberWalk::Info(MemberExpressionInfo::Expression(info)) => {
+          callee_expression_info = Some(info)
+        }
+        // (await import(...)).a.b()
+        MemberWalk::AwaitImport(call, members, await_expr) => {
+          if self.is_top_level_scope() {
+            self.plugin_drive().top_level_await_expr(self, await_expr);
+          }
+          if self
+            .plugin_drive()
+            .import_call(self, call, None, Some((&members, true)))
+            .unwrap_or_default()
+          {
+            self.walk_arguments(ast.nodes(arguments));
+            return;
+          }
+        }
         _ => {}
       }
       // import(...).then(...)
@@ -1771,20 +1811,6 @@ impl<'parser> JavascriptParser<'parser> {
           .unwrap_or_default()
       {
         return;
-      }
-      // (await import(...)).a.b()
-      if let Some((call, members, await_expr)) = await_import_member {
-        if self.is_top_level_scope() {
-          self.plugin_drive().top_level_await_expr(self, await_expr);
-        }
-        if self
-          .plugin_drive()
-          .import_call(self, call, None, Some((&members, true)))
-          .unwrap_or_default()
-        {
-          self.walk_arguments(ast.nodes(arguments));
-          return;
-        }
       }
     }
     let evaluated_callee = if let Some(member) = callee_member {
@@ -1836,16 +1862,35 @@ impl<'parser> JavascriptParser<'parser> {
     self.walk_arguments(ast.nodes(arguments));
   }
 
-  fn get_member_expression_info_and_await_import(
-    &mut self,
-    expr: MemberExpression,
-  ) -> (
-    Option<MemberExpressionInfo>,
-    Option<(ImportExpression, AtomMembers, AwaitExpression)>,
-  ) {
+  fn member_walk(&mut self, expr: MemberExpression, optional_call: bool) -> MemberWalk {
     let ast = self.ast.ast;
-    let super::RawExtractedMemberExpressionChainData { object, members } =
-      self.extract_member_expression_chain_raw(Expr::MemberExpression(expr));
+    let mut chain = MemberChain::new(Expr::MemberExpression(expr));
+    let mut members = RawMembers::new();
+    while let Some(member) = chain.next(ast) {
+      if let ExprData::IdentifierReference(identifier) = ast.expr_data(chain.object) {
+        // Resolve once, before buffering the last segment of a plain local chain.
+        let state = self.resolve_member_root(identifier);
+        if matches!(state, Some(BindingState::Normal(_))) && chain.plain && !optional_call {
+          return MemberWalk::Handled;
+        }
+        let Some(root) = self.get_identifier_name_info(identifier, state) else {
+          return MemberWalk::Fallback;
+        };
+        members.push(member);
+        return MemberWalk::Info(Self::expression_member_info(ast, root, &members));
+      }
+      members.push(member);
+    }
+    let object = chain.object;
+    if let ExprData::MemberExpression(inner) = ast.expr_data(object) {
+      // A dynamic or private key prevents hooks on every outer static segment.
+      // Only that inner access (including its key) still needs walking.
+      if !members.is_empty() && chain.plain && !optional_call {
+        self.walk_member_expression(inner);
+        return MemberWalk::Handled;
+      }
+      return MemberWalk::Fallback;
+    }
     if let ExprData::AwaitExpression(await_expr) = ast.expr_data(object)
       && let Some(call) = await_expr.argument(ast).as_import_expression(ast)
     {
@@ -1855,12 +1900,11 @@ impl<'parser> JavascriptParser<'parser> {
         .take_while(|member| !member.optional)
         .map(|member| member.atom(ast))
         .collect();
-      return (None, Some((call, members, await_expr)));
+      return MemberWalk::AwaitImport(call, members, await_expr);
     }
-    (
-      self._get_member_expression_info(object, members, AllowedMemberTypes::all()),
-      None,
-    )
+    self
+      ._get_member_expression_info(object, members, AllowedMemberTypes::all())
+      .map_or(MemberWalk::Fallback, MemberWalk::Info)
   }
 
   pub fn walk_arguments<I>(&mut self, arguments: I)

@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use either::Either;
 use rspack_intern::Atom;
 use smallvec::smallvec;
 
@@ -71,8 +70,7 @@ impl ExportsInfoData {
       .values()
       .chain(std::iter::once(self.other_exports_info()))
       .filter(move |info| {
-        info.get_used(runtime) != UsageState::Unused
-          && !matches!(info.provided(), Some(ExportProvided::NotProvided))
+        info.is_used(runtime) && !matches!(info.provided(), Some(ExportProvided::NotProvided))
       })
   }
 
@@ -233,50 +231,80 @@ impl ExportsInfoData {
   }
 
   pub fn get_usage_key(&self, runtime: Option<&RuntimeSpec>) -> UsageKey {
-    let mut key = UsageKey(Vec::with_capacity(self.exports().len() + 2));
-
-    key.add(Either::Right(self.other_exports_info().get_used(runtime)));
-    key.add(Either::Right(
-      self.side_effects_only_info().get_used(runtime),
-    ));
-
-    for export_info in self.exports().values() {
-      key.add(Either::Right(export_info.get_used(runtime)));
-    }
-
+    let mut key = Vec::with_capacity(self.exports().len() + 2);
+    key.push(self.other_exports_info().get_used(runtime));
+    key.push(self.side_effects_only_info().get_used(runtime));
+    key.extend(self.exports().values().map(|info| info.get_used(runtime)));
     key
   }
 
+  /// Resolve only inlined values for dependency hashing.
+  #[inline]
+  pub fn get_inlined_used_name(
+    &self,
+    exports_info_artifact: &ExportsInfoArtifact,
+    runtime: Option<&RuntimeSpec>,
+    names: &[Atom],
+  ) -> Option<InlinedUsedName> {
+    let (first, suffix) = names.split_first()?;
+    let root = self.get_read_only_export_info(first);
+    // Only nested exports can introduce an inline value below a non-inlined root.
+    if !matches!(root.used_name(), Some(UsedNameItem::Inlined(_)))
+      && (suffix.is_empty() || root.exports_info().is_none())
+    {
+      return None;
+    }
+    match root.get_used_name_for_path(exports_info_artifact, runtime, first, suffix)? {
+      UsedName::Inlined(inlined) => Some(inlined),
+      UsedName::Normal(_) => None,
+    }
+  }
+
   /// `Option<UsedName>` correspond to webpack `string | string[] | false`
+  #[inline]
   pub fn get_used_name(
     &self,
     exports_info_artifact: &ExportsInfoArtifact,
     runtime: Option<&RuntimeSpec>,
     names: &[Atom],
   ) -> Option<UsedName> {
-    if names.is_empty() {
-      if !self.is_used(runtime) {
-        return None;
-      }
-      return Some(UsedName::Normal(smallvec![]));
-    }
+    let Some((name, suffix)) = names.split_first() else {
+      return self.is_used(runtime).then(|| UsedName::Normal(smallvec![]));
+    };
 
-    let export_info = self.get_read_only_export_info(&names[0]);
-    let first = export_info.get_used_name(Some(&names[0]), runtime)?;
+    self.get_read_only_export_info(name).get_used_name_for_path(
+      exports_info_artifact,
+      runtime,
+      name,
+      suffix,
+    )
+  }
+}
+
+impl ExportInfoData {
+  /// Resolve a path starting at this export. The name is the fallback for unnamed exports.
+  pub fn get_used_name_for_path(
+    &self,
+    exports_info_artifact: &ExportsInfoArtifact,
+    runtime: Option<&RuntimeSpec>,
+    name: &Atom,
+    suffix: &[Atom],
+  ) -> Option<UsedName> {
+    let first = self.get_used_name(Some(name), runtime)?;
     let mut arr = match first {
       UsedNameItem::Str(first) => UsedName::Normal(smallvec![first]),
       UsedNameItem::Inlined(inlined) => UsedName::Inlined(InlinedUsedName::new(inlined)),
     };
-    if names.len() == 1 {
+    if suffix.is_empty() {
       return Some(arr);
     }
 
-    if let Some(nested_exports_info) = export_info.exports_info()
-      && export_info.get_used(runtime) == UsageState::OnlyPropertiesUsed
+    if let Some(nested_exports_info) = self.exports_info()
+      && self.get_used(runtime) == UsageState::OnlyPropertiesUsed
     {
-      let nested_names = export_info.strip_self_default(&names[1..]);
-      if nested_names.len() + 1 < names.len() {
-        arr.append([names[1].clone()]);
+      let nested_names = self.strip_self_default(suffix);
+      if nested_names.len() < suffix.len() {
+        arr.append([suffix[0].clone()]);
       }
       if nested_names.is_empty() {
         return Some(arr);
@@ -292,7 +320,7 @@ impl ExportsInfoData {
       return Some(arr);
     }
 
-    arr.append(names.iter().skip(1).cloned());
+    arr.append(suffix.iter().cloned());
     Some(arr)
   }
 }

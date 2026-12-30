@@ -39,21 +39,8 @@ pub struct ESMImportDependencyParserPlugin;
 
 pub const ESM_SPECIFIER_TAG: &str = "_identifier__esm_specifier_tag__";
 
-// The dependency boxes these IDs. SmallVec::into_vec gives short inline
-// paths spare capacity that would immediately be shrunk again.
-fn into_import_ids(ids: AtomMembers) -> Vec<Atom> {
-  if ids.spilled() {
-    return ids.into_vec();
-  }
-  let mut result = Vec::with_capacity(ids.len());
-  for id in ids {
-    result.push(id);
-  }
-  result
-}
-
 fn is_esm_specifier_reference(
-  parser: &mut JavascriptParser,
+  parser: &JavascriptParser,
   for_name: &str,
   member_expr_info: Option<&ExpressionExpressionInfo>,
 ) -> bool {
@@ -188,8 +175,40 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     declarator: VariableDeclarator,
     declaration: VariableDeclaration,
   ) -> Option<bool> {
-    let keys = parser.namespace_keys.as_mut()?;
     let ast = parser.ast.ast;
+    // Only `const { default: local } = ns`. Mixed and nested patterns keep
+    // their existing per-property usage.
+    if parser.inner_graph.is_enabled()
+      && declaration.kind(ast) == VariableKind::Const
+      && let Some(object) = declarator.id(ast).as_object_pattern(ast)
+      && object.properties(ast).len() == 1
+      && object.rest(ast).is_none()
+      && !parser.is_detached_code()
+      && let Some(ns) = declarator.init(ast)?.as_identifier_reference(ast)
+      && let Some(props) = parser
+        .destructuring_assignment_properties
+        .get(&ns.span(ast))
+      && props.iter().next()?.id == "default"
+      && parser
+        .get_tag_data::<ESMSpecifierData>(ast.get_utf8(ns.name(ast)), ESM_SPECIFIER_TAG)?
+        .namespace_import
+    {
+      let binding = ast
+        .first(object.properties(ast))?
+        .value(ast)
+        .as_binding_identifier(ast)?;
+      let symbol = InnerGraphParserPlugin::tag_top_level_symbol(
+        parser,
+        ast.get_utf8(binding.name(ast)),
+        Some(binding),
+      );
+      parser
+        .inner_graph
+        .destructured_defaults
+        .insert(ns.span(ast), symbol);
+      return None;
+    }
+    let keys = parser.namespace_keys.as_mut()?;
     // Symbol IDs are local to the original AST. Never evaluate an initializer
     // just to infer a property name.
     if parser.active_synthetic_ast.is_none() && declaration.kind(ast) == VariableKind::Const {
@@ -257,7 +276,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       !parser.is_asi_position(expr_span.real_lo()),
       !parser.needs_space_before(range.start),
       range,
-      into_import_ids(ids),
+      ids,
       parser.in_tagged_template_tag,
       direct_import,
       namespace_import,
@@ -360,7 +379,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       !parser.is_asi_position(span.real_lo()),
       !parser.needs_space_before(range.start),
       range,
-      into_import_ids(settings.ids),
+      settings.ids,
       parser.in_tagged_template_tag,
       true,
       settings.namespace_import && referenced_properties_in_destructuring.is_some(),
@@ -387,6 +406,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     }
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
+    if settings.namespace_import
+      && !parser.inner_graph.destructured_defaults.is_empty()
+      && !parser.is_detached_code()
+    {
+      parser.inner_graph.track_destructured_default(span, dep_idx);
+    }
     parser.add_dependency(BoxDependency::new(dep));
 
     if let Some(in_guard) = parser.dependencies_in_branch_guard.as_mut() {
@@ -421,7 +446,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let settings = ESMSpecifierData::downcast_ref(tag_info.data.as_deref()?).clone();
 
     let non_optional_members = get_non_optional_part(members, members_optionals);
-    let span = if members.len() > non_optional_members.len() {
+    let has_optional_member = non_optional_members.len() < members.len();
+    let span = if has_optional_member {
       let expr = get_non_optional_member_chain_from_expr(
         ast,
         callee,
@@ -441,10 +467,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.name,
       settings.source_order,
       false,
-      !parser.is_asi_position(call_expr.span(ast).real_lo()),
+      !parser.is_asi_position(range.start),
       !parser.needs_space_before(range.start),
       range,
-      into_import_ids(ids),
+      ids,
       true,
       direct_import,
       ns_access,
@@ -462,7 +488,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .strict_this_context_on_imports
       .unwrap_or(false)
       && !direct_import
-      && members.len() == non_optional_members.len();
+      && !has_optional_member;
+    dep.optional_member_call = call_expr.optional(ast) && !direct_import && !has_optional_member;
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));
@@ -522,10 +549,10 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       settings.name,
       settings.source_order,
       false,
-      !parser.is_asi_position(member_expr.span(ast).real_lo()),
+      !parser.is_asi_position(range.start),
       !parser.needs_space_before(range.start),
       range,
-      into_import_ids(ids),
+      ids,
       false,
       false, // x.xx()
       ns_access,
@@ -563,9 +590,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     start: u32,
     end: u32,
   ) -> Option<BasicEvaluatedExpression<'p>> {
-    if is_esm_specifier_reference(parser, for_name, member_expr_info)
-      && let Some(deps_in_guard) = &parser.dependencies_in_branch_guard
+    if let Some(deps_in_guard) = &parser.dependencies_in_branch_guard
       && let Some(dep) = deps_in_guard.get(&DependencyRange::new(start, end))
+      && is_esm_specifier_reference(parser, for_name, member_expr_info)
     {
       let mut res = BasicEvaluatedExpression::with_range(start, end);
       res.set_dependency(DependencyData::Dependency(*dep));

@@ -101,7 +101,7 @@ export class Watching {
     }
 
     process.nextTick(() => {
-      if (this.#initial) this.#invalidate();
+      if (this.#initial && !this.#closed) this.#invalidate();
     });
   }
 

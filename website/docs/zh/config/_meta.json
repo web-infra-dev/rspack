@@ -32,6 +32,7 @@
   "plugins",
   "resolve",
   "resolve-loader",
+  "snapshot",
   "stats",
   "target",
   "watch",

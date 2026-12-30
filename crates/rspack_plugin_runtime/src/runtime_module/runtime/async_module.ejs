@@ -72,7 +72,7 @@
 		outerResolve = resolve;
 	});
 	promise[rspackExports] = exports;
-	promise[rspackQueues] = <%- basicFunction("fn") %> { queue && fn(queue), depQueues.forEach(fn), promise["catch"](<%- emptyFunction() %>); };
+	promise[rspackQueues] = <%- basicFunction("fn") %> { queue && fn(queue), depQueues.forEach(fn), body || promise["catch"](<%- emptyFunction() %>); };
 	module.exports = promise;
 	var asyncModule = module;
 	if (useModuleExports) {
@@ -99,5 +99,6 @@
 	};
 	var done = <%- expressionFunction("(err ? reject(promise[rspackError] = err) : (useModuleExports && (exports = promise[rspackExports] = asyncModule.exports), outerResolve(exports))), resolveQueue(queue), promise[rspackDone] = true", "err") %>;
 	body(handle, done, asyncModule);
+	body = 0;
 	queue && queue.d < 0 && (queue.d = 0);
 };

@@ -65,7 +65,7 @@ fn format_resource_path<'a>(path: &'a str, relative_to: Option<&Utf8Path>) -> Co
   let is_unc_path = path.starts_with(r"\\");
   let relative = relative_to
     .filter(|_| cfg!(windows) || (!windows_drive && !is_unc_path))
-    .map(|base| Utf8Path::new(path).relative(base));
+    .map(|base| Utf8Path::new(path).relative_cow(base));
   let path = relative.as_deref().map_or(path, Utf8Path::as_str);
   // A path can remain absolute when it is on a different Windows share.
   let normalized = if path.starts_with("//") || path.starts_with(r"\\") {

@@ -11,6 +11,7 @@ use rspack_core::{
   UsedName, property_access_with_optional,
 };
 use rspack_hash::RspackHasher;
+use rspack_util::concat_string;
 
 use super::{
   ExportsBase,
@@ -185,8 +186,7 @@ impl DependencyTemplate for CommonJsSelfReferenceDependencyTemplate {
       dep.range.start,
       dep.range.end,
       match used {
-        UsedName::Normal(used) => format!(
-          "{}{}",
+        UsedName::Normal(used) => concat_string!(
           base,
           property_access_with_optional(used, &dep.names_optionals, 0)
         ),

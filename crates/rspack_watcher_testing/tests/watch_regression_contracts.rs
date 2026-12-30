@@ -147,6 +147,7 @@ fn set_dir_mtime(path: &Path, mtime: SystemTime) {
 }
 
 #[cfg(unix)]
+#[cfg(not(windows))]
 async fn wait_for_recorded_path(recorder: &Recorder, path: &Path, label: &str) {
   let target = path.as_str().to_owned();
   let deadline = Instant::now() + Duration::from_secs(5);
@@ -160,6 +161,7 @@ async fn wait_for_recorded_path(recorder: &Recorder, path: &Path, label: &str) {
 }
 
 #[cfg(unix)]
+#[cfg(not(windows))]
 async fn drain_event_queue(watched_dir: &Path, recorder: &Recorder) {
   let marker = watched_dir.join("drain-marker");
   fs::write(&marker, "ready").expect("write event marker");
@@ -174,6 +176,9 @@ async fn drain_event_queue(watched_dir: &Path, recorder: &Recorder) {
 /// Windows `ReadDirectoryChangesW` holds an open handle on `views`, so NTFS
 /// rejects renaming its ancestor `docs` before `views` is unwatched.
 #[cfg(unix)]
+// Windows NTFS forbids renaming an ancestor (`docs`) while a descendant (`views`)
+// holds an open `ReadDirectoryChangesW` handle.
+#[cfg(not(windows))]
 #[tokio::test]
 async fn moving_intermediate_directory_and_unwatching_nested_context_clears_descendants() {
   rspack_watcher::testing::setup_test_fs_accuracy();

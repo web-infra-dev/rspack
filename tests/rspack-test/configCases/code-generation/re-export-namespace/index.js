@@ -74,7 +74,7 @@ it("should use/preserve accessor form for import object and namespaces", functio
 		: "__webpack_require__";
 	const module1Id = JSON.stringify(require.resolve("./module1"));
 	const module3Id = JSON.stringify(require.resolve("./module3"));
-	expectSourceToContain(source, `const ww = (${runtimeRequire}(${module1Id})/* .obj1.bing.bang */.obj1.bing.bang);`);
+	expectSourceToContain(source, `const ww = (${runtimeRequire}(${module1Id})/* .obj1.bing */.obj1.bing)?.bang;`);
 	expectSourceToContain(source, `const xx = (${runtimeRequire}(${module1Id})/* .obj1.pip.pop */.obj1.pip.pop)();`);
 	expectSourceToContain(source, `const yy = (${runtimeRequire}(${module3Id})/* .m_2.m_1.obj1.tip.top */.m_2.m_1.obj1.tip.top)();`);
 

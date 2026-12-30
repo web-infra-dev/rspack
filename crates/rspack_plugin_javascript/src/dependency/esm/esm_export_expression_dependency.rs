@@ -191,7 +191,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
           source.replace(
             func.range.start,
             func.range.end,
-            format!("{}{}{}", func.prefix, DEFAULT_EXPORT, func.suffix),
+            concat_string!(func.prefix, DEFAULT_EXPORT, func.suffix),
             None,
           );
           DEFAULT_EXPORT
@@ -225,9 +225,15 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
           && !is_deferred
           && !has_direct_eval
         {
-          ESMExportBinding::Value(Atom::from(format!("/* export default binding */ {name}")))
+          ESMExportBinding::Value(Atom::from(concat_string!(
+            "/* export default binding */ ",
+            name
+          )))
         } else {
-          ESMExportBinding::Getter(Atom::from(format!("/* export default binding */ {name}")))
+          ESMExportBinding::Getter(Atom::from(concat_string!(
+            "/* export default binding */ ",
+            name
+          )))
         };
         init_fragments.push(Box::new(ESMExportInitFragment::new(
           module.get_exports_argument(),
@@ -241,7 +247,7 @@ impl DependencyTemplate for ESMExportExpressionDependencyTemplate {
       source.replace(
         dep.range_stmt.start,
         dep.range.start,
-        format!("/* export default */ {}", dep.prefix),
+        concat_string!("/* export default */ ", dep.prefix),
         None,
       );
     } else {

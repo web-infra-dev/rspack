@@ -5,8 +5,6 @@ mod data;
 mod options;
 mod utils;
 
-use std::cmp::Ordering;
-
 use asset::{
   collect_assets_for_module, collect_assets_from_chunk, collect_usage_files_for_module,
   empty_assets_group, merge_assets_group, module_source_path, normalize_assets_group,
@@ -14,7 +12,7 @@ use asset::{
 use camino::Utf8Path as Path;
 use data::{
   BasicStatsMetaData, ManifestExpose, ManifestRemote, ManifestRoot, ManifestShared,
-  RemoteEntryMeta, StatsAssetsGroup, StatsExpose, StatsRemote, StatsShared, StatsSharedRequirement,
+  RemoteEntryMeta, StatsAssetsGroup, StatsExpose, StatsRemote, StatsShared,
 };
 pub use data::{StatsBuildInfo, StatsRoot};
 pub use options::{
@@ -30,7 +28,10 @@ use rspack_core::{
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
-use rspack_util::fx_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use rspack_util::{
+  fx_hash::{FxHashMap as HashMap, FxHashSet as HashSet},
+  sort::SortExt,
+};
 use utils::{
   ExposeIdentity, ExposeInfo, SharedInfo, collect_entry_files, collect_expose_requirements,
   compose_id_with_separator, compose_shared_id, ensure_configured_remotes, ensure_shared_entry,
@@ -41,35 +42,6 @@ use crate::{
   ConsumeSharedModule, ConsumeVersion, ProvideSharedModule, ShareScope, SharedIdentity,
   container::{container_entry_module::ContainerEntryModule, remote_module::RemoteModule},
 };
-
-// Keep scope-key formatting out of the inlined sorting algorithms.
-#[inline(never)]
-fn compare_required_shared(a: &StatsSharedRequirement, b: &StatsSharedRequirement) -> Ordering {
-  a.name
-    .cmp(&b.name)
-    .then_with(|| a.layer.cmp(&b.layer))
-    .then_with(|| {
-      a.share_scope
-        .as_ref()
-        .map(ShareScope::identifier_key)
-        .cmp(&b.share_scope.as_ref().map(ShareScope::identifier_key))
-    })
-}
-
-#[inline(never)]
-fn compare_shared_rows(a: &StatsShared, b: &StatsShared) -> Ordering {
-  a.id
-    .cmp(&b.id)
-    .then_with(|| a.name.cmp(&b.name))
-    .then_with(|| a.version.cmp(&b.version))
-    .then_with(|| a.layer.cmp(&b.layer))
-    .then_with(|| {
-      a.share_scope
-        .as_ref()
-        .map(ShareScope::identifier_key)
-        .cmp(&b.share_scope.as_ref().map(ShareScope::identifier_key))
-    })
-}
 
 #[plugin]
 #[derive(Debug)]
@@ -837,7 +809,16 @@ fn emit_manifest_assets(
         expose.requires.sort_unstable();
         expose
           .required_shared
-          .sort_unstable_by(compare_required_shared);
+          .sort_by_dyn(&|a, b| a.name.cmp(&b.name).then_with(|| a.layer.cmp(&b.layer)));
+        for run in expose
+          .required_shared
+          .chunk_by_mut(|a, b| a.name == b.name && a.layer == b.layer)
+        {
+          if run.len() > 1 {
+            run
+              .sort_by_cached_key(|item| item.share_scope.as_ref().map(ShareScope::identifier_key));
+          }
+        }
         expose
       })
       .collect::<Vec<_>>();
@@ -870,8 +851,21 @@ fn emit_manifest_assets(
       entry.share_scope = Some(ShareScope::Single("default".to_string()));
     }
   }
-  exposes.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.layer.cmp(&b.layer)));
-  shared.sort_unstable_by(compare_shared_rows);
+  exposes.sort_by_dyn(&|a, b| a.id.cmp(&b.id).then_with(|| a.layer.cmp(&b.layer)));
+  shared.sort_by_dyn(&|a, b| {
+    a.id
+      .cmp(&b.id)
+      .then_with(|| a.name.cmp(&b.name))
+      .then_with(|| a.version.cmp(&b.version))
+      .then_with(|| a.layer.cmp(&b.layer))
+  });
+  for run in shared.chunk_by_mut(|a, b| {
+    a.id == b.id && a.name == b.name && a.version == b.version && a.layer == b.layer
+  }) {
+    if run.len() > 1 {
+      run.sort_by_cached_key(|item| item.share_scope.as_ref().map(ShareScope::identifier_key));
+    }
+  }
   // Ensure all configured remotes exist in stats, add missing with defaults
   let mut remote_list = remote_list;
   ensure_configured_remotes(&mut remote_list, &options.remote_alias_map, container_name);

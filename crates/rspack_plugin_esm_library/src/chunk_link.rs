@@ -282,6 +282,9 @@ pub struct ChunkLinkContext {
    */
   pub raw_star_exports: FxIndexMap<String, IndexAtomSet>,
 
+  /// External stars preserved by Rslib on entry modules moved to other chunks.
+  pub facade_star_exports: Vec<(ChunkUkey, String)>,
+
   /**
   import order matters, it affects execution order
   */
@@ -360,6 +363,7 @@ impl ChunkLinkContext {
       request_order: Default::default(),
       module_external_namespace_imports: Default::default(),
       raw_star_exports: Default::default(),
+      facade_star_exports: Default::default(),
     }
   }
 

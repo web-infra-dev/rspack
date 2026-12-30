@@ -518,28 +518,38 @@ impl ChunkGraph {
       return vec![];
     }
 
-    chunk_graph_chunk
-      .modules
-      .iter()
-      .filter_map(|mid| {
-        if let Some(source_types) = source_types
-          && let Some(module_source_types) = source_types.get(mid)
-        {
-          if module_source_types.contains(&source_type) {
-            Some(*mid)
-          } else {
-            None
-          }
+    let mut identifiers = chunk_graph_chunk.modules.iter().filter_map(|mid| {
+      if let Some(source_types) = source_types
+        && let Some(module_source_types) = source_types.get(mid)
+      {
+        if module_source_types.contains(&source_type) {
+          Some(*mid)
         } else {
-          let module = module_graph.module_by_identifier(mid)?;
-          if module.source_types(module_graph).contains(&source_type) {
-            Some(module.identifier())
-          } else {
-            None
-          }
+          None
         }
-      })
-      .collect::<Vec<_>>()
+      } else {
+        let module = module_graph.module_by_identifier(mid)?;
+        if module.source_types(module_graph).contains(&source_type) {
+          Some(module.identifier())
+        } else {
+          None
+        }
+      }
+    });
+
+    // Most modules in a JavaScript chunk contribute to its content hash.
+    // Avoid growing the buffer repeatedly, but keep empty results allocation-free.
+    if source_type == SourceType::JavaScript {
+      let Some(first) = identifiers.next() else {
+        return vec![];
+      };
+      let mut modules = Vec::with_capacity(chunk_graph_chunk.modules.len());
+      modules.push(first);
+      modules.extend(identifiers);
+      modules
+    } else {
+      identifiers.collect()
+    }
   }
 
   pub fn get_number_of_chunk_modules(&self, chunk: &ChunkUkey) -> usize {
@@ -1128,6 +1138,20 @@ impl ChunkGraph {
     }
   }
 
+  /// Returns only the per-chunk override, without consulting the module graph.
+  pub fn get_chunk_module_source_types_override(
+    &self,
+    chunk: &ChunkUkey,
+    module: ModuleIdentifier,
+  ) -> Option<&FxHashSet<SourceType>> {
+    self
+      .chunk_graph_chunk_by_chunk_ukey
+      .get(chunk)?
+      .source_types_by_module
+      .as_ref()?
+      .get(&module)
+  }
+
   pub fn get_chunk_module_source_types(
     &self,
     chunk: &ChunkUkey,
@@ -1135,15 +1159,8 @@ impl ChunkGraph {
     module_graph: &ModuleGraph,
   ) -> FxHashSet<SourceType> {
     self
-      .chunk_graph_chunk_by_chunk_ukey
-      .get(chunk)
-      .and_then(|cgc| {
-        if let Some(source_types_by_module) = &cgc.source_types_by_module {
-          return source_types_by_module.get(&module.identifier()).cloned();
-        }
-
-        None
-      })
+      .get_chunk_module_source_types_override(chunk, module.identifier())
+      .cloned()
       .unwrap_or_else(|| module.source_types(module_graph).iter().copied().collect())
   }
 }

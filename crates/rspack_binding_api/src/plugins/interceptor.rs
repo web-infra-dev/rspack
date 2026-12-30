@@ -294,6 +294,17 @@ impl RegisterJsTapsInner {
       .is_none_or(|registers| registers.is_non_skippable(bit))
   }
 
+  // Pass a function pointer per batch so the poll code does not embed each
+  // tap's vtable. The loop still creates typed taps without indirect calls.
+  #[inline(never)]
+  fn register_taps<'a, T: 'a>(
+    &'a self,
+    stages: &'a [i32],
+    convert: fn(RegisterFunctionOutput) -> Vec<T>,
+  ) -> futures::future::BoxFuture<'a, rspack_error::Result<Vec<T>>> {
+    Box::pin(async move { self.call_register(stages).await.map(convert) })
+  }
+
   pub async fn call_register(
     &self,
     used_stages: &[i32],
@@ -325,8 +336,8 @@ impl RegisterJsTapsInner {
     &self,
     used_stages: &[i32],
   ) -> rspack_error::Result<RegisterFunctionOutput> {
+    debug_assert!(used_stages.is_sorted());
     let mut used_stages = used_stages.to_vec();
-    used_stages.sort_unstable();
     used_stages.dedup();
     self.register.call_with_sync(used_stages).await
   }
@@ -425,23 +436,33 @@ macro_rules! define_register {
     }
   };
   (@INTERCEPTOR $name:ident, $tap_name:ident, $tap_hook:ty, $cache:literal, $kind:expr) => {
-    #[async_trait]
     impl Interceptor<$tap_hook> for $name {
       fn is_enabled(&self) -> bool {
         // Evaluate at compile time so a hook that exceeds the bitmap fails to build.
         self.inner.is_enabled(const { $kind.bit() })
       }
 
-      async fn call(
-        &self,
-        hook: &$tap_hook,
-      ) -> rspack_error::Result<Vec<<$tap_hook as Hook>::Tap>> {
-        let js_taps = self.inner.call_register(hook.tap_stages()).await?;
-        let mut taps = Vec::with_capacity(js_taps.len());
-        for tap in js_taps {
-          taps.push(Box::new($tap_name::new(tap)) as <$tap_hook as Hook>::Tap);
+      // Match async_trait's boxed return while sharing the registration
+      // future across hooks. Only the final batch conversion is hook-specific.
+      fn call<'s, 'h, 'f>(
+        &'s self,
+        hook: &'h $tap_hook,
+      ) -> futures::future::BoxFuture<'f, rspack_error::Result<Vec<<$tap_hook as Hook>::Tap>>>
+      where
+        's: 'f,
+        'h: 'f,
+        Self: 'f,
+      {
+        fn into_taps(js_taps: RegisterFunctionOutput) -> Vec<<$tap_hook as Hook>::Tap> {
+          let mut taps = Vec::with_capacity(js_taps.len());
+          taps.extend(
+            js_taps
+              .into_iter()
+              .map(|tap| Box::new($tap_name::new(tap)) as <$tap_hook as Hook>::Tap),
+          );
+          taps
         }
-        Ok(taps)
+        self.inner.register_taps(hook.tap_stages(), into_taps)
       }
     }
   };
@@ -1801,7 +1822,7 @@ impl NormalModuleFactoryResolveForScheme for NormalModuleFactoryResolveForScheme
       .await?;
     resource_data.update(
       new_resource_data.resource,
-      new_resource_data.path,
+      new_resource_data.path.map(Into::into),
       new_resource_data.query,
       new_resource_data.fragment,
     );
@@ -1855,7 +1876,10 @@ impl NormalModuleFactoryCreateModule for NormalModuleFactoryCreateModuleTap {
           data.compiler_id(),
         ),
         context: data.context.to_string(),
-        match_resource: create_data.match_resource.clone(),
+        match_resource: create_data
+          .match_resource
+          .as_deref()
+          .map(|r| r.resource().to_owned()),
       })
       .await?;
     Ok(None)

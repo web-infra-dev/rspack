@@ -5,6 +5,7 @@ use rspack_util::time::current_time;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
+  dir_attach::probe_dir_metadata,
   engine::WatcherEngine,
   messages::{EngineMsg, WeakEngineTx},
   time_info::collect_time_info_draft,
@@ -12,7 +13,7 @@ use super::{
 };
 use crate::{
   FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
-  event_source::{OsEvent, WatchEventSource, native::NativeEventSource, poll::PollEventSource},
+  event_source::{NativeEventSource, OsEvent, WatchEventSource, poll::PollEventSource},
   executor::Executor,
   ignored::IgnoredMatcher,
   scan::{
@@ -414,8 +415,14 @@ fn handle_os_event(
         } else if kind == crate::FsEventKind::Change {
           let notify_dir = dw.exists && dw.nested_watching;
           if notify_dir {
-            if let Some(m) = crate::time::disk_mtime(&dir_path) {
-              crate::time::mtime_accuracy(m);
+            // A stale metadata event can arrive before the removal is processed.
+            let mtime = match probe_dir_metadata(&dir_path) {
+              Ok(None) => return,
+              Ok(Some(meta)) => crate::time::metadata_mtime(&meta),
+              Err(_) => None,
+            };
+            if let Some(mtime) = mtime {
+              crate::time::mtime_accuracy(mtime);
             }
             dw.scan.record_live_update(&dir_path);
             engine
@@ -452,6 +459,14 @@ fn handle_os_event(
         engine.enter_absent_state(dir_id, false);
       }
       flush_and_dispatch(engine, on_error);
+    }
+    OsEvent::PathInvalidated(path) => {
+      engine.event_source.invalidate_watch_path(&path);
+    }
+    OsEvent::RescanDirs(dir_ids) => {
+      for dir_id in dir_ids {
+        engine.schedule_scan(dir_id, ScanMode::Incremental);
+      }
     }
     OsEvent::RescanAll => {
       let dir_ids: Vec<DirId> = engine.dirs.keys().collect();
@@ -491,6 +506,7 @@ fn handle_dir_self_removed(
     if let Some(old_os_id) = dw.os_watch.take() {
       engine.event_source.release(old_os_id);
     }
+    engine.event_source.invalidate_watch_path(&dir_path);
     let new_os_id = engine.event_source.acquire(dir_id, dir_path);
     dw.os_watch = Some(new_os_id);
     for rec in dw.files.values_mut() {
@@ -514,15 +530,10 @@ fn handle_entry_stat_completed(
     return;
   }
   let dir_id = completed.dir_id;
-  let (recheck, next_flags) = {
-    let Some(dw) = engine.dirs.get_mut(dir_id) else {
-      engine.pump_next_injected();
-      flush_and_dispatch(engine, on_error);
-      return;
-    };
-    dw.active_stats
-      .remove(&completed.entry_path)
-      .unwrap_or_default()
+  let Some(active) = engine.finish_live_stat(&completed) else {
+    engine.pump_next_injected();
+    flush_and_dispatch(engine, on_error);
+    return;
   };
   let mut events = Vec::new();
   let mut effects = Vec::new();
@@ -580,7 +591,7 @@ fn handle_entry_stat_completed(
       engine.recover_directory(replaced_dir_id, current_time());
     }
   }
-  if recheck {
+  if let Some(next_flags) = active.pending {
     engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
   }
   engine.pump_next_injected();

@@ -42,6 +42,17 @@ pub(crate) fn collect_used_module_ids_and_modules<T>(
 where
   T: Eq + Hash + for<'a> From<&'a str>,
 {
+  collect_used_module_ids_and_candidates(compilation, module_ids_artifact, |id, _| id)
+}
+
+pub(crate) fn collect_used_module_ids_and_candidates<'a, T, C>(
+  compilation: &'a Compilation,
+  module_ids_artifact: &ModuleIdsArtifact,
+  mut candidate: impl FnMut(ModuleIdentifier, &'a ModuleRef) -> C,
+) -> (FxHashSet<T>, Vec<C>)
+where
+  T: Eq + Hash + for<'b> From<&'b str>,
+{
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let mut modules = vec![];
   let mut used_ids = FxHashSet::default();
@@ -56,16 +67,15 @@ where
   compilation
     .get_module_graph()
     .modules()
-    .map(|(_, module)| module)
-    .filter(|m| m.need_id())
-    .for_each(|module| {
-      let module_id = ChunkGraph::get_module_id(module_ids_artifact, module.identifier());
+    .filter(|(_, module)| module.need_id())
+    .for_each(|(&id, module)| {
+      let module_id = ChunkGraph::get_module_id(module_ids_artifact, id);
       if let Some(module_id) = module_id {
         used_ids.insert(T::from(module_id.as_str()));
-      } else if chunk_graph.get_number_of_module_chunks(module.identifier()) != 0
+      } else if chunk_graph.get_number_of_module_chunks(id) != 0
         || should_assign_module_id_without_chunk(module.as_ref())
       {
-        modules.push(module.identifier());
+        modules.push(candidate(id, module));
       }
     });
   (used_ids, modules)
@@ -302,6 +312,46 @@ pub(crate) fn compare_by_pre_order_index_or_id(
     .then_with(|| compare_ids(a_id, b_id))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreOrderIndexOrIdKey {
+  pre_order_index: Option<u32>,
+  identifier: ModuleIdentifier,
+}
+
+impl PreOrderIndexOrIdKey {
+  pub(crate) fn new(module_graph: &ModuleGraph, identifier: &ModuleIdentifier) -> Self {
+    Self {
+      pre_order_index: module_graph.get_pre_order_index(identifier),
+      identifier: *identifier,
+    }
+  }
+}
+
+impl PartialEq for PreOrderIndexOrIdKey {
+  fn eq(&self, other: &Self) -> bool {
+    self.cmp(other).is_eq()
+  }
+}
+
+impl Eq for PreOrderIndexOrIdKey {}
+
+impl PartialOrd for PreOrderIndexOrIdKey {
+  fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl Ord for PreOrderIndexOrIdKey {
+  fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    compare_by_pre_order_index_or_id(
+      self.pre_order_index,
+      self.identifier.as_str(),
+      other.pre_order_index,
+      other.identifier.as_str(),
+    )
+  }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn get_short_chunk_name(
   chunk: &Chunk,
@@ -360,8 +410,7 @@ pub fn shorten_long_string(string: String, delimiter: &str) -> String {
   if string.len() < 100 {
     string
   } else {
-    format!(
-      "{}{}{}",
+    concat_string!(
       &string[..(100 - 6 - delimiter.len())],
       delimiter,
       get_hash(&string, 6)
@@ -683,6 +732,22 @@ fn compare_chunks_by_groups(
     .find_position(|child| **child == b.ukey());
 
   a_in_children.cmp(&b_in_children)
+}
+
+pub(crate) fn natural_chunk_comparator(
+  compilation: &Compilation,
+) -> impl FnMut(&&Chunk, &&Chunk) -> Ordering {
+  let mut cache = NaturalChunkCompareCache::default();
+  move |a, b| {
+    compare_chunks_natural(
+      &compilation.build_chunk_graph_artifact.chunk_graph,
+      &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+      &compilation.module_ids_artifact,
+      a,
+      b,
+      &mut cache,
+    )
+  }
 }
 
 pub fn compare_chunks_natural<'a>(

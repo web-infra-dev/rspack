@@ -173,6 +173,10 @@ impl DependencyCondition {
     Self(Arc::new(f))
   }
 
+  pub fn ptr_eq(&self, other: &Self) -> bool {
+    Arc::ptr_eq(&self.0, &other.0)
+  }
+
   pub fn get_connection_state(
     &self,
     connection: &ModuleGraphConnection,
@@ -379,6 +383,44 @@ pub fn create_referenced_exports_by_referenced_specifiers(
   exports_info_artifact: &ExportsInfoArtifact,
   exports_info: &ExportsInfoData,
 ) -> Vec<ReferencedExport> {
+  create_referenced_exports_with_path_resolver(
+    referenced_specifiers,
+    exports_type,
+    exports_info_artifact,
+    exports_info,
+    |names| match names {
+      [first, rest @ ..] if first == "default" => match exports_type {
+        ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => rest,
+        ExportsType::Dynamic => &[],
+        ExportsType::Namespace => names,
+      },
+      _ => names,
+    },
+  )
+}
+
+pub fn create_commonjs_require_referenced_exports(
+  referenced_specifiers: &[ReferencedSpecifier],
+  exports_type: ExportsType,
+  exports_info_artifact: &ExportsInfoArtifact,
+  exports_info: &ExportsInfoData,
+) -> Vec<ReferencedExport> {
+  create_referenced_exports_with_path_resolver(
+    referenced_specifiers,
+    exports_type,
+    exports_info_artifact,
+    exports_info,
+    |names| names,
+  )
+}
+
+fn create_referenced_exports_with_path_resolver(
+  referenced_specifiers: &[ReferencedSpecifier],
+  exports_type: ExportsType,
+  exports_info_artifact: &ExportsInfoArtifact,
+  exports_info: &ExportsInfoData,
+  resolve_path: impl Fn(&[Atom]) -> &[Atom],
+) -> Vec<ReferencedExport> {
   let mut refs = vec![];
   for ReferencedSpecifier {
     names,
@@ -386,36 +428,22 @@ pub fn create_referenced_exports_by_referenced_specifiers(
     namespace_object_as_context,
   } in referenced_specifiers
   {
-    let mut names = names.as_slice();
-
-    if let Some(id) = names.first()
-      && id == "default"
-    {
-      match exports_type {
-        ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
-          if names.len() == 1 {
-            return create_exports_object_referenced();
-          }
-          names = &names[1..];
-        }
-        ExportsType::Dynamic => {
-          return create_exports_object_referenced();
-        }
-        _ => {}
-      }
+    let mut path = resolve_path(names);
+    if path.is_empty() && !names.is_empty() {
+      return create_exports_object_referenced();
     }
 
     if *is_call
       && (*namespace_object_as_context
-        || should_reference_call_receiver(names, exports_type, exports_info_artifact, exports_info))
+        || should_reference_call_receiver(path, exports_type, exports_info_artifact, exports_info))
     {
-      names = &names[..names.len().saturating_sub(1)];
-      if names.is_empty() {
+      path = &path[..path.len().saturating_sub(1)];
+      if path.is_empty() {
         return create_exports_object_referenced();
       }
     }
     refs.push(
-      ReferencedExport::from(names)
+      ReferencedExport::from(path)
         .with_can_mangle(false)
         .with_can_inline(false),
     );

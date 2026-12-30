@@ -99,7 +99,7 @@ impl FlameGraph {
       }
     }
     let mut children = self.children.iter().collect::<Vec<_>>();
-    children.sort_by_key(|(key, _)| *key);
+    children.sort_unstable_by_key(|(key, _)| *key);
     for (key, child) in children {
       stack.push(folded_frame_name(key));
       child.write_flame_graph_impl(stack, w);
@@ -183,7 +183,7 @@ impl TreeRef<'_> {
     }
     let mut children: Vec<(&Key, &TreeId)> = Vec::from_iter(&tree.children);
     let mut stack = stack.to_vec();
-    children.sort_by_key(|(k, _)| *k);
+    children.sort_unstable_by_key(|(k, _)| *k);
     for (key, child) in children {
       stack.push(key);
       let child = TreeRef {

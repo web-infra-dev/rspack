@@ -15,7 +15,7 @@ use rspack_core::{
   UsedName, property_access,
 };
 use rspack_hash::RspackHasher;
-use rspack_util::json_stringify_str;
+use rspack_util::{concat_string, json_stringify_str};
 
 use super::common_js_dependency_helpers::{is_worker_entry_this, update_worker_entry_this_hash};
 use crate::{Atom, dependency::commonjs::OBJECT_PROTOTYPE_METHODS};
@@ -42,9 +42,9 @@ impl ExportsBase {
       Self::Exports | Self::DefinePropertyExports => {
         Cow::Borrowed(runtime_template.render_exports_argument(module.get_exports_argument()))
       }
-      Self::ModuleExports | Self::DefinePropertyModuleExports => Cow::Owned(format!(
-        "{}.exports",
-        runtime_template.render_module_argument(module.get_module_argument())
+      Self::ModuleExports | Self::DefinePropertyModuleExports => Cow::Owned(concat_string!(
+        runtime_template.render_module_argument(module.get_module_argument()),
+        ".exports"
       )),
       Self::This | Self::DefinePropertyThis => Cow::Owned(if is_worker_entry {
         runtime_template.render_runtime_globals(&RuntimeGlobals::GLOBAL)
@@ -253,15 +253,16 @@ impl DependencyTemplate for CommonJsExportsDependencyTemplate {
         source.replace(
           dep.range.start,
           dep.range.end,
-          format!("{}{}", base, property_access(used, 0)),
+          concat_string!(base, property_access(used, 0)),
           None,
         );
       } else {
         // Export a inlinable const from cjs is not possible for now but we compat it here
         let is_inlined = matches!(used, Some(UsedName::Inlined(_)));
-        let placeholder_var = format!(
-          "__rspack_{}_export",
-          if is_inlined { "inlined" } else { "unused" }
+        let placeholder_var = concat_string!(
+          "__rspack_",
+          if is_inlined { "inlined" } else { "unused" },
+          "_export"
         );
         source.replace(
           dep.range.start,
@@ -271,7 +272,7 @@ impl DependencyTemplate for CommonJsExportsDependencyTemplate {
         );
         init_fragments.push(
           NormalInitFragment::new(
-            format!("var {placeholder_var};\n"),
+            concat_string!("var ", placeholder_var, ";\n"),
             InitFragmentStage::StageConstants,
             0,
             InitFragmentKey::CommonJsExports(placeholder_var),
@@ -287,11 +288,13 @@ impl DependencyTemplate for CommonJsExportsDependencyTemplate {
             source.replace(
               dep.range.start,
               value_range.start,
-              format!(
-                "Object.defineProperty({}{}, {}, (",
+              concat_string!(
+                "Object.defineProperty(",
                 base,
                 property_access(used[0..used.len() - 1].iter(), 0),
-                json_stringify_str(used.last().expect("Unexpected render define property base"))
+                ", ",
+                json_stringify_str(used.last().expect("Unexpected render define property base")),
+                ", ("
               ),
               None,
             );

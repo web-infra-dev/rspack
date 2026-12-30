@@ -19,6 +19,7 @@ use rspack_plugin_javascript::{
   JavascriptModulesChunkHash, JavascriptModulesEmbedInRuntimeBailout, JavascriptModulesRender,
   JavascriptModulesRenderStartup, JavascriptModulesStrictRuntimeBailout, JsPlugin, RenderSource,
 };
+use rspack_util::concat_string;
 
 use crate::utils::{COMMON_LIBRARY_NAME_MESSAGE, get_options_for_chunk};
 
@@ -192,17 +193,18 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  let hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-  let mut hooks = hooks.write().await;
-  hooks.render.tap(render::new(self));
-  hooks.render_startup.tap(render_startup::new(self));
-  hooks.chunk_hash.tap(js_chunk_hash::new(self));
-  hooks
-    .embed_in_runtime_bailout
-    .tap(embed_in_runtime_bailout::new(self));
-  hooks
-    .strict_runtime_bailout
-    .tap(strict_runtime_bailout::new(self));
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks.render.tap(render::new(plugin));
+    hooks.render_startup.tap(render_startup::new(plugin));
+    hooks.chunk_hash.tap(js_chunk_hash::new(plugin));
+    hooks
+      .embed_in_runtime_bailout
+      .tap(embed_in_runtime_bailout::new(plugin));
+    hooks
+      .strict_runtime_bailout
+      .tap(strict_runtime_bailout::new(plugin));
+  })
+  .await;
   Ok(())
 }
 
@@ -232,7 +234,7 @@ async fn render(
       ));
     }
     let mut source = ConcatSource::default();
-    source.add(RawStringSource::from(format!("var {base};\n")));
+    source.add(RawStringSource::from(concat_string!("var ", base, ";\n")));
     source.add(render_source.source.clone());
     render_source.source = source.boxed();
     return Ok(());
@@ -338,9 +340,12 @@ async fn render_startup(
       "if({exports}.__esModule) Object.defineProperty({exports_assign}, '__esModule', {{ value: true }});\n"
     )));
   } else {
-    source.add(RawStringSource::from(format!(
-      "{} = {exports_name}{export_access};\n",
-      access_with_init(&full_name_resolved, self.options.prefix.len(), false)
+    source.add(RawStringSource::from(concat_string!(
+      access_with_init(&full_name_resolved, self.options.prefix.len(), false),
+      " = ",
+      exports_name,
+      export_access,
+      ";\n"
     )));
   }
   render_source.source = source.boxed();
