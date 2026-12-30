@@ -1,6 +1,5 @@
 use std::{
   env, fs,
-  hash::{DefaultHasher, Hash, Hasher},
   io::{self, ErrorKind, Read, Write},
   os::unix::fs::{DirBuilderExt, MetadataExt},
   sync::LazyLock,
@@ -30,11 +29,11 @@ pub(super) fn load_or_compile(
   plugins: &[WasmPlugin],
   cache_root: Option<&str>,
 ) -> Result<Module> {
-  let cache = ModuleCache::new(engine, cache_root, provider, plugins);
+  let cache = ModuleCache::new(cache_root, provider, plugins);
   if let Some(cache) = &cache
     && let Some(entry) = cache.load()
     // SAFETY: The cache authenticates the unmodified Module::serialize output
-    // for this engine, linker and plugin chain.
+    // for this linker and plugin chain. Wasmtime rejects incompatible engines.
     && let Ok(module) = unsafe { Module::deserialize(engine, &entry) }
   {
     tracing::debug!(path = %cache.path, "Restored SWC Next Wasmtime module before relink");
@@ -58,12 +57,7 @@ struct ModuleCache {
 }
 
 impl ModuleCache {
-  fn new(
-    engine: &Engine,
-    cache_root: Option<&str>,
-    provider: &Prepared,
-    plugins: &[WasmPlugin],
-  ) -> Option<Self> {
+  fn new(cache_root: Option<&str>, provider: &Prepared, plugins: &[WasmPlugin]) -> Option<Self> {
     let key = CACHE_KEY.as_ref()?;
     // Options are supplied through the host import and do not affect linking.
     let runtime = option_env!("SWC_NEXT_LINKER_ID")?;
@@ -77,11 +71,7 @@ impl ModuleCache {
       hash.update(&(plugin.len() as u64).to_le_bytes());
       hash.update(plugin);
     }
-    let mut compatibility = DefaultHasher::new();
-    engine
-      .precompile_compatibility_hash()
-      .hash(&mut compatibility);
-    let filename = format!("{:016x}-{}.cwasm", compatibility.finish(), hash.finalize());
+    let filename = format!("{}.cwasm", hash.finalize());
     let directory = Utf8Path::new(cache_root.unwrap_or(".swc")).join("plugins/swc-next");
     let mut authentication = CacheHasher::new_keyed(key);
     authentication.update(filename.as_bytes());
