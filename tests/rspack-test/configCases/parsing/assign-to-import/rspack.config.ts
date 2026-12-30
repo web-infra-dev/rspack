@@ -1,8 +1,10 @@
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig(
-  [false, true].map((concatenateModules) => ({
-    module: { parser: { javascript: { createRequire: true } } },
-    optimization: { concatenateModules, emitOnErrors: true },
-  })),
+  [false, true].flatMap((concatenateModules) =>
+    [false, true].map((minimize) => ({
+      module: { parser: { javascript: { createRequire: true } } },
+      optimization: { concatenateModules, minimize },
+    })),
+  ),
 );

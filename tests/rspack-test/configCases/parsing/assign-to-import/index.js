@@ -1,18 +1,55 @@
-import { a, obj } from "./module.mjs";
+import { createRequire } from "node:module";
+import value, { a, a as alias, obj } from "./module.mjs";
+import * as ns from "./module.mjs";
 
-it("should reject writes to imported bindings at compile time", () => {
-	expect(() => require("./invalid.mjs")).toThrow(/Cannot assign to import/);
+it("should evaluate the right hand side before rejecting an import write", () => {
+	let next = 1;
+	let thrown;
+	try {
+		a = ++next;
+	} catch (error) {
+		thrown = error;
+	}
+	expect(thrown).toBeInstanceOf(TypeError);
+	expect(next).toBe(2);
+	expect(a).toBe(1);
+	expect(() => alias++).toThrow(TypeError);
+	expect(() => (a += 2)).toThrow(TypeError);
+	expect(ns.a).toBe(1);
 });
 
-let local = a;
-it("should skip writes to imports in branches removed by the parser", () => {
-	if (false) {
-		a = 2;
-	} else {
-		local = 2;
-	}
-	expect(local).toBe(2);
+it("should throw only when an assignment actually writes", () => {
+	expect((a ||= 2)).toBe(1);
+	expect((value &&= 2)).toBe(0);
+	expect(() => (a &&= 2)).toThrow(TypeError);
+	for (a of []) {}
+	expect(() => {
+		for (ns of [1]) {}
+	}).toThrow(TypeError);
+	expect(() => {
+		for (alias in { key: 1 }) {}
+	}).toThrow(TypeError);
+	expect(() => {
+		for ({ a } of [{ a: 2 }]) {}
+	}).toThrow(TypeError);
+	expect(() => ([value] = [1])).toThrow(TypeError);
+	expect(() => ({ a } = { a: 2 })).toThrow(TypeError);
 	expect(a).toBe(1);
+});
+
+it("should preserve the import when assigning a createRequire result", () => {
+	expect(() => {
+		const req = (a = createRequire(import.meta.url));
+		return req;
+	}).toThrow(TypeError);
+	expect(a).toBe(1);
+});
+
+it("should use the built-in TypeError even when the name is shadowed", () => {
+	function write(TypeError) {
+		a = 2;
+	}
+	expect(() => write(Error)).toThrow(TypeError);
 });
 
 it("should allow writes to shadowed bindings and properties of imported objects", () => {

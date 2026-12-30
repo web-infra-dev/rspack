@@ -6,11 +6,9 @@ use rspack_core::{
 };
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
-  BinaryExpression, BinaryOperator, BindingIdentifier, CallExpression, Expr, ExprData, GetSpan,
-  ImportDeclaration, PropertyKeyData, ScopeId, Span, VariableDeclaration, VariableDeclarator,
-  VariableKind,
+  BinaryExpression, BinaryOperator, CallExpression, Expr, ExprData, GetSpan, ImportDeclaration,
+  PropertyKeyData, ScopeId, Span, VariableDeclaration, VariableDeclarator, VariableKind,
 };
-use swc_next_ecma_semantic::SymbolFlags;
 
 use super::{
   InnerGraphParserPlugin, JavascriptParserPlugin,
@@ -30,10 +28,10 @@ use crate::{
     object_properties::get_import_attributes,
   },
   visitors::{
-    AllowedMemberTypes, AtomMembers, ExportedVariableInfo, ExpressionExpressionInfo,
+    AllowedMemberTypes, AtomMembers, BindingState, ExportedVariableInfo, ExpressionExpressionInfo,
     HookMemberExpression, JavascriptParser, MemberExpressionInfo, TagInfoData,
-    create_traceable_error, get_non_optional_member_chain_from_expr,
-    get_non_optional_member_chain_from_member, get_non_optional_part,
+    get_non_optional_member_chain_from_expr, get_non_optional_member_chain_from_member,
+    get_non_optional_part,
   },
 };
 
@@ -71,37 +69,6 @@ fn check_import_phase(parser: &mut JavascriptParser, phase: ImportPhase) {
   }
 }
 
-fn report_writes_to_imports(parser: &mut JavascriptParser) {
-  let semantic = parser.ast.semantic;
-  let mut writes = Vec::new();
-  for name in &parser.build_info.mutated_bindings {
-    let Some(symbol) = semantic.binding(ScopeId::MODULE, name.as_bytes()) else {
-      continue;
-    };
-    if !semantic.symbol_flags(symbol).contains(SymbolFlags::IMPORT) {
-      continue;
-    }
-    for &id in semantic.uses(symbol) {
-      let reference = semantic.reference(id);
-      if reference.flags.is_write() {
-        writes.push((parser.ast.ast.span(reference.node), name.clone()));
-      }
-    }
-  }
-  writes.sort_unstable_by_key(|(span, _)| span.start);
-  for (span, name) in writes {
-    parser.add_error(
-      create_traceable_error(
-        "JavaScript parse error".into(),
-        format!("Cannot assign to import '{name}'"),
-        parser.source.to_string(),
-        span.into(),
-      )
-      .into(),
-    );
-  }
-}
-
 #[derive(Debug, Clone)]
 pub struct ESMSpecifierData {
   pub name: Atom,
@@ -112,6 +79,89 @@ pub struct ESMSpecifierData {
   pub source_order: i32,
   pub phase: ImportPhase,
   pub attributes: Option<ImportAttributes>,
+}
+
+impl ESMImportDependencyParserPlugin {
+  pub(crate) fn handle_import_write(
+    parser: &mut JavascriptParser,
+    state: BindingState,
+    span: Span,
+  ) -> bool {
+    let Some(settings) = parser.get_variable_tag_data::<ESMSpecifierData>(state, ESM_SPECIFIER_TAG)
+    else {
+      return false;
+    };
+    let settings = settings.clone();
+    Self::add_import_reference(parser, span, settings, true);
+    true
+  }
+
+  fn add_import_reference(
+    parser: &mut JavascriptParser,
+    span: Span,
+    settings: ESMSpecifierData,
+    is_write: bool,
+  ) {
+    let referenced_properties_in_destructuring = parser
+      .destructuring_assignment_properties
+      .get(&span)
+      .cloned();
+    let range = DependencyRange::from(span);
+    let loc = parser.to_dependency_location(range);
+    let mut dep = ESMImportSpecifierDependency::new(
+      settings.source,
+      settings.name,
+      settings.source_order,
+      parser.in_short_hand,
+      !parser.is_asi_position(span.real_lo()),
+      !parser.needs_space_before(range.start),
+      range,
+      settings.ids,
+      !is_write && parser.in_tagged_template_tag,
+      true,
+      settings.namespace_import && referenced_properties_in_destructuring.is_some(),
+      ESMImportSpecifierDependency::create_export_presence_mode(parser.javascript_options),
+      referenced_properties_in_destructuring,
+      settings.phase,
+      settings.attributes,
+      settings.resource_identifier,
+      loc,
+    );
+    dep.is_write = is_write;
+    if !is_write
+      && settings.namespace_import
+      && settings.phase == ImportPhase::Evaluation
+      && parser.active_synthetic_ast.is_none()
+      && !parser.in_tagged_template_tag
+      && let Some((key, is_call)) = parser.computed_member
+      && !(is_call && parser.javascript_options.strict_this_context_on_imports == Some(true))
+      && let Some(keys) = &parser.namespace_keys
+      && let Some(reference) = parser.ast.semantic.reference_of(key.node_id())
+      && let Some(symbol) = parser.ast.semantic.reference(reference).symbol
+      && let Some(&name) = keys.get(&symbol)
+    {
+      dep.set_computed_export(Atom::from(name));
+      dep.namespace_object_as_context = is_call;
+    }
+    let dep_id = *dep.id();
+    let dep_idx = parser.next_dependency_idx();
+    if settings.namespace_import
+      && !parser.inner_graph.destructured_defaults.is_empty()
+      && !parser.is_detached_code()
+    {
+      parser.inner_graph.track_destructured_default(span, dep_idx);
+    }
+    parser.add_dependency(BoxDependency::new(dep));
+
+    if let Some(in_guard) = parser.dependencies_in_branch_guard.as_mut() {
+      in_guard.insert(range, dep_id);
+    }
+
+    InnerGraphParserPlugin::on_usage(
+      parser,
+      InnerGraphUsageOperation::ESMImportSpecifier(dep_idx),
+    );
+  }
 }
 
 #[rspack_macros::implemented_javascript_parser_hooks(builtin)]
@@ -164,7 +214,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     source: &Atom,
     id: Option<&Atom>,
     name: &Atom,
-    identifier: BindingIdentifier,
+    identifier: swc_next_ecma_ast::BindingIdentifier,
   ) -> Option<bool> {
     let ast = parser.ast.ast;
     let is_create_require = is_create_require_import(parser, source, id);
@@ -200,13 +250,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       tag_create_require(parser, name.clone());
     }
     Some(true)
-  }
-
-  fn finish(&self, parser: &mut JavascriptParser<'p>) -> Option<bool> {
-    if parser.last_esm_import_order > 0 && !parser.build_info.mutated_bindings.is_empty() {
-      report_writes_to_imports(parser);
-    }
-    None
   }
 
   fn pre_declarator(
@@ -405,64 +448,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .definitions_db
       .expect_get_tag_info(parser.current_tag_info?);
     let settings = ESMSpecifierData::downcast_ref(tag_info.data.as_deref()?).clone();
-    let referenced_properties_in_destructuring = parser
-      .destructuring_assignment_properties
-      .get(&span)
-      .cloned();
-    let range = DependencyRange::from(span);
-    let loc = parser.to_dependency_location(range);
-    let mut dep = ESMImportSpecifierDependency::new(
-      settings.source,
-      settings.name,
-      settings.source_order,
-      parser.in_short_hand,
-      !parser.is_asi_position(span.real_lo()),
-      !parser.needs_space_before(range.start),
-      range,
-      settings.ids,
-      parser.in_tagged_template_tag,
-      true,
-      settings.namespace_import && referenced_properties_in_destructuring.is_some(),
-      ESMImportSpecifierDependency::create_export_presence_mode(parser.javascript_options),
-      referenced_properties_in_destructuring,
-      settings.phase,
-      settings.attributes,
-      settings.resource_identifier,
-      loc,
-    );
-    if settings.namespace_import
-      && settings.phase == ImportPhase::Evaluation
-      && parser.active_synthetic_ast.is_none()
-      && !parser.in_tagged_template_tag
-      && let Some((key, is_call)) = parser.computed_member
-      && !(is_call && parser.javascript_options.strict_this_context_on_imports == Some(true))
-      && let Some(keys) = &parser.namespace_keys
-      && let Some(reference) = parser.ast.semantic.reference_of(key.node_id())
-      && let Some(symbol) = parser.ast.semantic.reference(reference).symbol
-      && let Some(&name) = keys.get(&symbol)
-    {
-      dep.set_computed_export(Atom::from(name));
-      dep.namespace_object_as_context = is_call;
-    }
-    let dep_id = *dep.id();
-    let dep_idx = parser.next_dependency_idx();
-    if settings.namespace_import
-      && !parser.inner_graph.destructured_defaults.is_empty()
-      && !parser.is_detached_code()
-    {
-      parser.inner_graph.track_destructured_default(span, dep_idx);
-    }
-    parser.add_dependency(BoxDependency::new(dep));
-
-    if let Some(in_guard) = parser.dependencies_in_branch_guard.as_mut() {
-      in_guard.insert(range, dep_id);
-    }
-
-    InnerGraphParserPlugin::on_usage(
-      parser,
-      InnerGraphUsageOperation::ESMImportSpecifier(dep_idx),
-    );
-
+    Self::add_import_reference(parser, span, settings, false);
     Some(true)
   }
 

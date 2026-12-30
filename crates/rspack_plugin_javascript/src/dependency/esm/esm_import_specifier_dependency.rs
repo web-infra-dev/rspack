@@ -12,7 +12,7 @@ use rspack_core::{
   ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsInfoData, ExportsType, ForwardId,
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
-  ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
+  ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeGlobals, RuntimeSpec,
   SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
   UsedByExportsCondition, UsedName, create_exports_object_referenced, is_this_free_export,
   property_access, should_reference_call_receiver, to_normal_comment,
@@ -91,6 +91,7 @@ pub struct ESMImportSpecifierDependency {
   name: Atom,
   source_order: i32,
   shorthand: bool,
+  pub(crate) is_write: bool,
   asi_safe: bool,
   space_safe: bool,
   range: DependencyRange,
@@ -137,6 +138,7 @@ impl ESMImportSpecifierDependency {
       name,
       source_order,
       shorthand,
+      is_write: false,
       asi_safe,
       space_safe,
       range,
@@ -903,10 +905,26 @@ impl DependencyTemplate for ESMImportSpecifierDependencyTemplate {
       ids,
       dep,
       connection,
-      dep.asi_safe,
+      dep.asi_safe || dep.is_write,
       target_active,
       code_generatable_context,
     );
+    let export_expr = if dep.is_write {
+      let prefix = if dep.asi_safe || dep.shorthand {
+        ""
+      } else {
+        ";"
+      };
+      let global = code_generatable_context
+        .runtime_template
+        .render_runtime_globals(&RuntimeGlobals::GLOBAL);
+      let message = json_stringify_str(&format!("Cannot assign to import '{}'", dep.name));
+      format!(
+        "{prefix}({{ get v() {{ return ({export_expr}); }}, set v(_) {{ throw new {global}.TypeError({message}); }} }}).v"
+      )
+    } else {
+      export_expr
+    };
 
     if dep.shorthand {
       source.insert(dep.range.end, concat_string!(": ", export_expr), None);

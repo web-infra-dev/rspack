@@ -21,7 +21,8 @@ use crate::{
   dependency::DependencyBranchGuard,
   parser_plugin::{
     CREATE_REQUIRE_EVALUATED_TAG, CREATE_REQUIRE_SPECIFIER_TAG, CREATED_REQUIRE_IDENTIFIER_TAG,
-    CreatedRequireTagData, JavascriptParserPlugin, SwitchMatch, is_create_require_namespace_member,
+    CreatedRequireTagData, ESM_SPECIFIER_TAG, ESMImportDependencyParserPlugin,
+    JavascriptParserPlugin, SwitchMatch, is_create_require_namespace_member,
   },
   utils::eval::{BasicEvaluatedExpression, DependencyData, eval_member_expression_with_info},
   visitors::{
@@ -552,8 +553,11 @@ impl<'parser> JavascriptParser<'parser> {
       ForStatementLeftData::AssignmentTarget(target) => {
         // `for (x of …)` / `for (x in …)` assign into the left-hand target;
         // enter_assignment_target records mutated_bindings for value-binding emit.
-        self.enter_assignment_target(target, |_, _| {});
-        self.walk_assignment_target(target);
+        self.enter_assignment_target(target, |this, ident| {
+          if let PatternIdentifier::Reference(ident) = ident {
+            this.walk_identifier(ident);
+          }
+        });
       }
     }
   }
@@ -705,21 +709,22 @@ impl<'parser> JavascriptParser<'parser> {
   fn walk_update_expression(&mut self, expr: UpdateExpression) {
     let ast = self.ast.ast;
     let argument = expr.argument(ast);
-    let updated_ident =
-      simple_assignment_target_identifier(ast, argument).map(|ident| ast.get_utf8(ident.name(ast)));
-    if let Some(name) = updated_ident {
-      self.mark_mutated_binding(Atom::from(name));
+    let updated_ident = simple_assignment_target_identifier(ast, argument);
+    if let Some(ident) = updated_ident
+      && self.walk_binding_write(PatternIdentifier::Reference(ident))
+    {
+      return;
     }
     if !self.javascript_options.is_create_require_enabled() {
       self.walk_simple_assign_target(argument);
       return;
     }
-    if let Some(name) = updated_ident {
-      self.clear_create_require_tag(name);
+    if let Some(ident) = updated_ident {
+      self.clear_create_require_tag(ast.get_utf8(ident.name(ast)));
     }
     self.walk_simple_assign_target(argument);
-    if let Some(name) = updated_ident {
-      self.clear_create_require_tag(name);
+    if let Some(ident) = updated_ident {
+      self.clear_create_require_tag(ast.get_utf8(ident.name(ast)));
     }
   }
 
@@ -736,13 +741,10 @@ impl<'parser> JavascriptParser<'parser> {
       let mut tag_info_id = variable_info.tag_info;
       while let Some(id) = tag_info_id {
         let tag_info = self.definitions_db.expect_get_tag_info(id);
-        if tag_info.tag == CREATED_REQUIRE_IDENTIFIER_TAG
-          || tag_info.tag == CREATE_REQUIRE_SPECIFIER_TAG
-          || tag_info.tag == CREATE_REQUIRE_EVALUATED_TAG
-        {
-          should_clear = true;
-          break;
+        if tag_info.tag == ESM_SPECIFIER_TAG {
+          return;
         }
+        should_clear |= is_create_require_tag(tag_info.tag, true);
         tag_info_id = tag_info.next;
       }
       if should_clear {
@@ -1990,6 +1992,15 @@ impl<'parser> JavascriptParser<'parser> {
     result.is_identifier().then(|| result.identifier().clone())
   }
 
+  fn walk_binding_write(&mut self, ident: PatternIdentifier) -> bool {
+    let ast = self.ast.ast;
+    let Some(state) = self.mark_mutated_binding(ident.name(ast).into()) else {
+      return false;
+    };
+    self.last_esm_import_order > 0
+      && ESMImportDependencyParserPlugin::handle_import_write(self, state, ident.span(ast))
+  }
+
   fn enter_assignment_target<F>(&mut self, target: AssignmentTarget, on_ident: F)
   where
     F: FnOnce(&mut Self, PatternIdentifier) + Copy,
@@ -2002,6 +2013,7 @@ impl<'parser> JavascriptParser<'parser> {
       AssignmentTargetData::ObjectAssignmentTarget(object) => BindingPattern::ObjectPattern(object),
     };
     self.enter_assignment_target_pattern(pattern, on_ident);
+    self.walk_pattern_with_identifiers(pattern, false);
   }
 
   fn enter_assignment_target_pattern<F>(&mut self, pattern: BindingPattern, on_ident: F)
@@ -2048,8 +2060,9 @@ impl<'parser> JavascriptParser<'parser> {
         None
       }
     };
-    if let Some(identifier) = identifier {
-      self.mark_mutated_binding(Atom::from(identifier.name(ast)));
+    if let Some(identifier) = identifier
+      && !self.walk_binding_write(identifier)
+    {
       self.enter_assignment_identifier(identifier, on_ident);
     }
   }
@@ -2081,8 +2094,11 @@ impl<'parser> JavascriptParser<'parser> {
     if let Some(simple) = left.as_simple_assignment_target(ast)
       && let Some(ident) = simple_assignment_target_identifier(ast, simple)
     {
+      if self.walk_binding_write(PatternIdentifier::Reference(ident)) {
+        self.walk_expression(right);
+        return;
+      }
       let name = ast.get_utf8(ident.name(ast));
-      self.mark_mutated_binding(name.into());
       if self.javascript_options.is_create_require_enabled()
         && self.try_walk_created_require_assignment(expr, name)
       {
@@ -2147,8 +2163,6 @@ impl<'parser> JavascriptParser<'parser> {
           this.definitions_db.define(Atom::from(name));
         }
       });
-      // Pattern hooks already visited the assignment identifiers.
-      self.walk_array_pattern(array, false);
     } else if let Some(object) = left.as_object_assignment_target(ast) {
       self.walk_expression(right);
       if self.javascript_options.is_create_require_enabled() {
@@ -2166,7 +2180,6 @@ impl<'parser> JavascriptParser<'parser> {
           this.definitions_db.define(Atom::from(name));
         }
       });
-      self.walk_object_pattern(object, false);
     } else if let Some(member) = left
       .as_simple_assignment_target(ast)
       .and_then(|target| target.as_member_expression(ast))
@@ -2327,7 +2340,7 @@ impl<'parser> JavascriptParser<'parser> {
         self.walk_rest_element(rest, walk_identifiers)
       }
       BindingPatternData::SimpleAssignmentTarget(target) => {
-        if walk_identifiers || !target.is_identifier_reference(ast) {
+        if walk_identifiers || simple_assignment_target_identifier(ast, target).is_none() {
           self.walk_simple_assign_target(target);
         }
       }

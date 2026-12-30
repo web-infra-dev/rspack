@@ -948,23 +948,26 @@ impl<'parser> JavascriptParser<'parser> {
     matches!(self.top_level_scope, TopLevelScope::Top)
   }
 
-  pub(crate) fn mark_mutated_binding(&mut self, name: Atom) {
-    let top_level_definitions = self.top_level_definitions;
-    let is_top_level = self
-      .get_variable_info(&name)
-      .is_some_and(|info| info.declared_scope == top_level_definitions);
-    if !is_top_level {
-      return;
+  pub(crate) fn mark_mutated_binding(&mut self, name: Atom) -> Option<BindingState> {
+    let state = self.definitions_db.resolve(&name)?;
+    if self
+      .definitions_db
+      .expect_get_variable(state)
+      .declared_scope
+      != self.top_level_definitions
+    {
+      return None;
     }
     // Compatibility renames (e.g. `__webpack_exports__`) are referenced under
     // the renamed identifier, so record that name as well.
     let renamed = self
-      .get_tag_data::<NestedRequireData>(&name, NESTED_IDENTIFIER_TAG)
+      .get_variable_tag_data::<NestedRequireData>(state, NESTED_IDENTIFIER_TAG)
       .map(|data| Atom::from(data.name.as_str()));
     if let Some(renamed) = renamed {
       self.build_info.mutated_bindings.insert(renamed);
     }
     self.build_info.mutated_bindings.insert(name);
+    Some(state)
   }
 
   pub fn is_top_level_this(&self) -> bool {
