@@ -12,10 +12,10 @@ use rspack_core::{
   ExportPresenceMode, ExportProvided, ExportsInfoArtifact, ExportsInfoData, ExportsType, ForwardId,
   ImportAttributes, ImportPhase, JavascriptParserOptions, ModuleDependency, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, ModuleReferenceFlags,
-  ReferencedExport, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
+  ReferencedExport, ReferencedExportFlags, ReferencedExportPath, ResourceIdentifier, RuntimeSpec,
   SideEffectsStateArtifact, TemplateContext, TemplateReplaceSource, UsedByExports,
-  UsedByExportsCondition, UsedName, create_exports_object_referenced, is_this_free_export,
-  property_access, should_reference_call_receiver, to_normal_comment,
+  UsedByExportsCondition, UsedName, is_this_free_export, property_access,
+  should_reference_call_receiver, to_normal_comment,
 };
 use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHasher};
@@ -31,8 +31,8 @@ use crate::{
   Atom, connection_active_inline_value_for_esm_import_specifier, connection_active_used_by_exports,
   define_plugin::VALUE_DEP_PREFIX,
   dependency::{
-    DependencyBranchGuard, compose_dependency_condition, default_import_in_operator,
-    is_dependency_export_presence_guarded,
+    DependencyBranchGuard, DependencyReferencedExports, compose_dependency_condition,
+    default_import_in_operator, is_dependency_export_presence_guarded,
   },
   is_export_inlined,
   visitors::{AtomMembers, DestructuringAssignmentProperties},
@@ -242,9 +242,35 @@ impl ESMImportSpecifierDependency {
     &self,
     ids: Option<&[Atom]>,
   ) -> Vec<ReferencedExport> {
+    self.referenced_exports_in_destructuring(ids).into_vec()
+  }
+
+  /// For destructuring, use the import path as a prefix for each leaf.
+  /// Without destructuring, keep the path itself or reference the entire
+  /// exports object if the import has no path.
+  fn referenced_exports_in_destructuring<'a>(
+    &'a self,
+    ids: Option<&'a [Atom]>,
+  ) -> DependencyReferencedExports<'a> {
     if let Some(referenced_properties) = self.destructuring_properties() {
       let prefix = ids.unwrap_or_default();
-      let mut refs = Vec::new();
+      let mut properties = referenced_properties.iter();
+      let top_level_count = properties.size_hint().0;
+      let mut flags = ReferencedExportFlags::CAN_MANGLE;
+      flags.set(ReferencedExportFlags::NS_ACCESS, self.ns_access);
+      if prefix.is_empty()
+        && let (Some(prop), None) = (properties.next(), properties.next())
+        && prop.pattern.is_none()
+      {
+        return DependencyReferencedExports::Single(std::slice::from_ref(&prop.id), flags);
+      }
+      // A single property can yield multiple leaves. Keep Vec's initial
+      // growth for small patterns so the second leaf needn't reallocate.
+      let mut refs = if top_level_count < 4 {
+        Vec::new()
+      } else {
+        Vec::with_capacity(top_level_count)
+      };
       referenced_properties.traverse_on_leaf(&mut |stack| {
         // Keep short paths inline. Longer paths reuse the Vec allocation.
         let name = match (prefix, stack.as_slice()) {
@@ -258,28 +284,22 @@ impl ESMImportSpecifierDependency {
             ReferencedExportPath::from_vec(name)
           }
         };
-        // Destructuring references cannot be inlined.
-        refs.push(
-          ReferencedExport::from(name)
-            .with_can_inline(false)
-            .with_ns_access(self.ns_access),
-        );
+        refs.push(ReferencedExport { name, flags });
       });
-      refs
+      DependencyReferencedExports::List(refs)
     } else if let Some(v) = ids {
       // A namespace write must retain the property used by the generated access.
       let namespace_write = self.namespace_object_as_context && !self.call;
-      vec![
-        match v {
-          [name] => ReferencedExport::from(name),
-          _ => ReferencedExport::from(v),
-        }
-        .with_can_mangle(!namespace_write)
-        .with_can_inline(!self.phase.is_defer() && !namespace_write)
-        .with_ns_access(self.ns_access),
-      ]
+      let mut flags = ReferencedExportFlags::default();
+      flags.set(ReferencedExportFlags::CAN_MANGLE, !namespace_write);
+      flags.set(
+        ReferencedExportFlags::CAN_INLINE,
+        !self.phase.is_defer() && !namespace_write,
+      );
+      flags.set(ReferencedExportFlags::NS_ACCESS, self.ns_access);
+      DependencyReferencedExports::Single(v, flags)
     } else {
-      create_exports_object_referenced()
+      DependencyReferencedExports::Single(&[], ReferencedExportFlags::default())
     }
   }
 
@@ -421,6 +441,40 @@ impl Dependency for ESMImportSpecifierDependency {
     exports_info_artifact: &ExportsInfoArtifact,
     runtime: Option<&RuntimeSpec>,
   ) -> Vec<ReferencedExport> {
+    self
+      .referenced_exports(
+        module_graph,
+        module_graph_cache,
+        exports_info_artifact,
+        runtime,
+      )
+      .into_vec()
+  }
+
+  fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
+    rspack_core::AffectType::True
+  }
+
+  fn forward_id(&self) -> ForwardId {
+    match self.ids.as_slice() {
+      [] => ForwardId::All,
+      [_] if self.call && self.namespace_object_as_context => ForwardId::All,
+      [first, ..] => ForwardId::Id(first.clone()),
+    }
+  }
+}
+
+impl ESMImportSpecifierDependency {
+  /// Share path resolution with the public dependency API while borrowing
+  /// single paths during usage analysis.
+  #[inline]
+  pub(crate) fn referenced_exports<'a>(
+    &'a self,
+    module_graph: &'a ModuleGraph,
+    module_graph_cache: &ModuleGraphCacheArtifact,
+    exports_info_artifact: &ExportsInfoArtifact,
+    runtime: Option<&RuntimeSpec>,
+  ) -> DependencyReferencedExports<'a> {
     let mut ids = self.get_ids(module_graph);
     // namespace import
     if ids.is_empty() {
@@ -436,19 +490,17 @@ impl Dependency for ESMImportSpecifierDependency {
         )
         && (!self.namespace_object_as_context || this_free)
       {
-        return vec![
-          ReferencedExport::from(name)
-            .with_can_mangle(false)
-            .with_can_inline(false)
-            .with_ns_access(true),
-        ];
+        return DependencyReferencedExports::Single(
+          std::slice::from_ref(name),
+          ReferencedExportFlags::NS_ACCESS,
+        );
       }
       let Some(usage) = self
         .extras
         .as_ref()
         .and_then(|e| e.destructured_default_usage.as_deref())
       else {
-        return self.get_referenced_exports_in_destructuring(None);
+        return self.referenced_exports_in_destructuring(None);
       };
       if let Some(connection) = module_graph.connection_by_dependency_id(&self.id)
         && !connection_active_used_by_exports(
@@ -459,10 +511,10 @@ impl Dependency for ESMImportSpecifierDependency {
           Some(usage),
         )
       {
-        return self.get_referenced_exports_in_destructuring(None);
+        return self.referenced_exports_in_destructuring(None);
       }
     } else if ids[0] != "default" && (!self.call || self.direct_import) {
-      return self.get_referenced_exports_in_destructuring(Some(ids));
+      return self.referenced_exports_in_destructuring(Some(ids));
     }
 
     let module = module_graph
@@ -486,9 +538,9 @@ impl Dependency for ESMImportSpecifierDependency {
       // Like ns.default, a destructured synthetic default exposes the whole exports object.
       return match exports_type {
         ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
-          create_exports_object_referenced()
+          DependencyReferencedExports::Single(&[], ReferencedExportFlags::default())
         }
-        _ => self.get_referenced_exports_in_destructuring(None),
+        _ => self.referenced_exports_in_destructuring(None),
       };
     }
 
@@ -496,12 +548,12 @@ impl Dependency for ESMImportSpecifierDependency {
       match exports_type {
         ExportsType::DefaultOnly | ExportsType::DefaultWithNamed => {
           if ids.len() == 1 {
-            return self.get_referenced_exports_in_destructuring(None);
+            return self.referenced_exports_in_destructuring(None);
           }
           ids = &ids[1..];
         }
         ExportsType::Dynamic => {
-          return create_exports_object_referenced();
+          return DependencyReferencedExports::Single(&[], ReferencedExportFlags::default());
         }
         _ => {}
       }
@@ -520,22 +572,10 @@ impl Dependency for ESMImportSpecifierDependency {
       // remove last one
       ids = &ids[..ids.len().saturating_sub(1)];
       if ids.is_empty() {
-        return create_exports_object_referenced();
+        return DependencyReferencedExports::Single(&[], ReferencedExportFlags::default());
       }
     }
-    self.get_referenced_exports_in_destructuring(Some(ids))
-  }
-
-  fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
-    rspack_core::AffectType::True
-  }
-
-  fn forward_id(&self) -> ForwardId {
-    match self.ids.as_slice() {
-      [] => ForwardId::All,
-      [_] if self.call && self.namespace_object_as_context => ForwardId::All,
-      [first, ..] => ForwardId::Id(first.clone()),
-    }
+    self.referenced_exports_in_destructuring(Some(ids))
   }
 }
 
