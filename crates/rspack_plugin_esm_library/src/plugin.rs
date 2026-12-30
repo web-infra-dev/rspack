@@ -364,6 +364,10 @@ async fn js_chunk_hash(
   chunk_ukey: &ChunkUkey,
   hasher: &mut RspackHasher,
 ) -> Result<()> {
+  // The ESM runtime exports can change without changing the shared bootstrap.
+  for global in crate::render::inline_runtime_exports(compilation, chunk_ukey) {
+    std::hash::Hash::hash(&global, hasher);
+  }
   // Changes to a moved entry must invalidate the facade's cached JavaScript.
   if let Some(link) = self.links.borrow().get(chunk_ukey) {
     for (owner, request) in &link.facade_star_exports {

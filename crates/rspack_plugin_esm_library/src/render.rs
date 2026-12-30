@@ -28,6 +28,24 @@ use crate::{
   plugin::RSPACK_ESM_RUNTIME_CHUNK,
 };
 
+pub(super) fn inline_runtime_exports(
+  compilation: &Compilation,
+  chunk: &ChunkUkey,
+) -> impl Iterator<Item = RuntimeGlobals> {
+  let renderer = renderer_for(
+    compilation
+      .runtime_template
+      .render_mode()
+      .chunk_render_mode(),
+  );
+  let requirements = if renderer.renders_inline_runtime_exports(compilation, chunk) {
+    *ChunkGraph::get_tree_runtime_requirements(compilation, chunk)
+  } else {
+    RuntimeGlobals::empty()
+  };
+  runtime_mode::runtime_global_definitions(requirements)
+}
+
 /// Returns `true` when the module produces only CSS output (native CSS via
 /// `experiments.css` or the synthetic `CssModule` from `CssExtractRspackPlugin`).
 /// These modules have no JS factory and must be skipped in the ESM render paths
