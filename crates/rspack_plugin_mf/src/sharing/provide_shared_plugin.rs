@@ -215,14 +215,18 @@ fn provide_dependencies(
 }
 
 #[plugin]
-#[derive(Debug)]
+#[derive(rspack_core::RspackDebug)]
 pub struct ProvideSharedPlugin {
   provides: Vec<(String, NormalizedProvideOptions)>,
+  #[debug_field(&self.resolved_provide_map as &RwLock<dyn std::fmt::Debug>)]
   resolved_provide_map: RwLock<FxHashMap<RequestMatchKey, Vec<VersionedProvideOptions>>>,
+  #[debug_field(&self.match_provides as &RwLock<dyn std::fmt::Debug>)]
   match_provides: RwLock<FxHashMap<RequestMatchKey, Vec<NormalizedProvideOptions>>>,
+  #[debug_field(&self.prefix_match_provides as &RwLock<dyn std::fmt::Debug>)]
   prefix_match_provides: RwLock<Vec<(RequestMatchKey, Vec<NormalizedProvideOptions>)>>,
   // Dependencies that requested each provider. They outlive a compilation so reused
   // modules keep their providers alive, and each is dropped once it leaves the graph.
+  #[debug_field(&self.discoveries as &RwLock<dyn std::fmt::Debug>)]
   discoveries: RwLock<FxHashMap<RequestMatchKey, FxHashSet<DependencyId>>>,
 }
 

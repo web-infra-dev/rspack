@@ -30,6 +30,17 @@ impl RayonParallelScheduler {
   }
 }
 
+// Both slice and Vec batches have an exact length. Collect directly into one
+// ordered buffer instead of building and flattening a list of per-job vectors.
+// Finish all parallel work before FromIterator can short-circuit on an error.
+fn collect_batch<T, Output: FromIterator<T>>(
+  items: impl IndexedParallelIterator<Item = T>,
+) -> Output {
+  let mut results = Vec::new();
+  items.collect_into_vec(&mut results);
+  results.into_iter().collect()
+}
+
 impl ParallelScheduler for RayonParallelScheduler {
   fn parallelism(&self) -> usize {
     rayon::current_num_threads()
@@ -120,13 +131,7 @@ impl ParallelScheduler for RayonParallelScheduler {
     if self.should_run_serially(items.len()) {
       return SerialScheduler.parallel_map_collect(items, f);
     }
-    items
-      .into_par_iter()
-      .map(f)
-      .collect_vec_list()
-      .into_iter()
-      .flatten()
-      .collect()
+    collect_batch(items.into_par_iter().map(f))
   }
 
   fn parallel_map_collect_owned<Item, PerItemResult, Output>(
@@ -142,13 +147,7 @@ impl ParallelScheduler for RayonParallelScheduler {
     if self.should_run_serially(items.len()) {
       return SerialScheduler.parallel_map_collect_owned(items, f);
     }
-    items
-      .into_par_iter()
-      .map(f)
-      .collect_vec_list()
-      .into_iter()
-      .flatten()
-      .collect()
+    collect_batch(items.into_par_iter().map(f))
   }
 }
 

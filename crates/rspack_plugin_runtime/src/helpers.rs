@@ -5,8 +5,8 @@ use regex::Regex;
 use rspack_collections::IdentifierLinkedMap;
 use rspack_core::{
   Chunk, ChunkGraph, ChunkGroupByUkey, ChunkGroupUkey, ChunkLoading, ChunkLoadingType, ChunkUkey,
-  Compilation, PathData, RuntimeCodeTemplate, RuntimeGlobals, RuntimeModuleRuntimeRequirements,
-  RuntimeVariable, SourceType,
+  Compilation, OutputOptions, PathData, RuntimeCodeTemplate, RuntimeGlobals,
+  RuntimeModuleRuntimeRequirements, RuntimeVariable, SourceType,
   chunk_graph_chunk::ChunkIdSet,
   get_js_chunk_filename_template,
   rspack_sources::{BoxSource, RawStringSource, SourceExt},
@@ -23,15 +23,73 @@ pub fn should_export_webpack_require_for_module_chunk_loading(
   chunk_ukey: &ChunkUkey,
   compilation: &Compilation,
 ) -> bool {
-  let chunk_loading = ChunkLoading::Enable(ChunkLoadingType::Import);
-  is_enabled_for_chunk(chunk_ukey, &chunk_loading, compilation)
-    && compilation
-      .build_chunk_graph_artifact
+  has_entry_chunk_dependencies(
+    chunk_ukey,
+    &ChunkLoading::Enable(ChunkLoadingType::Import),
+    compilation,
+  )
+}
+
+#[inline(never)]
+pub(crate) fn has_entry_chunk_dependencies(
+  chunk_ukey: &ChunkUkey,
+  loading: &ChunkLoading,
+  compilation: &Compilation,
+) -> bool {
+  let graph = &compilation.build_chunk_graph_artifact;
+  is_enabled_for_chunk(chunk_ukey, loading, compilation)
+    && graph
       .chunk_graph
-      .has_chunk_entry_dependent_chunks(
-        chunk_ukey,
-        &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
-      )
+      .has_chunk_entry_dependent_chunks(chunk_ukey, &graph.chunk_group_by_ukey)
+}
+
+#[inline(never)]
+pub(crate) fn add_chunk_format_requirements(
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  requirements: &mut RuntimeGlobals,
+  base: RuntimeGlobals,
+  entry: RuntimeGlobals,
+) {
+  let graph = &compilation.build_chunk_graph_artifact;
+  let chunk = graph.chunk_by_ukey.expect_get(chunk_ukey);
+  if chunk.has_runtime(&graph.chunk_group_by_ukey) {
+    return;
+  }
+  requirements.insert(base);
+  if graph.chunk_graph.get_number_of_entry_modules(chunk_ukey) > 0 {
+    requirements.insert(entry);
+  }
+}
+
+#[inline(never)]
+pub(crate) fn update_chunk_format_hash(
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  hasher: &mut RspackHasher,
+  plugin_name: &str,
+  array_push_output: Option<&OutputOptions>,
+) {
+  let graph = &compilation.build_chunk_graph_artifact;
+  let chunk = graph.chunk_by_ukey.expect_get(chunk_ukey);
+  if chunk.has_runtime(&graph.chunk_group_by_ukey) {
+    return;
+  }
+  plugin_name.hash(hasher);
+  if let Some(output) = array_push_output {
+    output.global_object.hash(hasher);
+    output.chunk_loading_global.hash(hasher);
+    output.hot_update_global.hash(hasher);
+    output.environment.logical_assignment.hash(hasher);
+  }
+  update_hash_for_entry_startup(
+    hasher,
+    compilation,
+    graph
+      .chunk_graph
+      .get_chunk_entry_modules_with_chunk_group_iterable(chunk_ukey),
+    chunk_ukey,
+  );
 }
 
 pub fn update_hash_for_entry_startup(

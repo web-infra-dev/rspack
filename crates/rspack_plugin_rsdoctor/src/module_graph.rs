@@ -71,6 +71,25 @@ pub fn collect_modules(
     .map(|(module_id, module)| {
       let ukey = module_ukey_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
       let depth = module_graph.get_depth(module_id);
+      let side_effects_locations = module_graph
+        .get_optimization_bailout(module_id)
+        .iter()
+        .filter_map(|item| match item {
+          OptimizationBailoutItem::SideEffects { node_type, loc, .. } => {
+            let request = module.downcast_ref::<NormalModule>().map_or_else(
+              || module.identifier().to_string(),
+              |normal| normal.request().to_string(),
+            );
+            Some(RsdoctorSideEffectLocation {
+              location: loc.to_string(),
+              node_type: node_type.to_string(),
+              module: ukey,
+              request,
+            })
+          }
+          _ => None,
+        })
+        .collect();
       let path = if let Some(module) = module.downcast_ref::<NormalModule>() {
         module.resource_resolved_data().resource().to_owned()
       } else if let Some(module) = module.downcast_ref::<ConcatenatedModule>() {
@@ -117,7 +136,7 @@ pub fn collect_modules(
           issuer_path: None,
           bailout_reason: HashSet::default(),
           side_effects: None,
-          side_effects_locations: Vec::new(),
+          side_effects_locations,
           exports_type: module.build_meta().exports_type(),
         },
       )
@@ -228,57 +247,85 @@ pub fn collect_module_original_sources(
     .collect::<Vec<_>>()
 }
 
-pub fn collect_module_dependencies(
+pub struct ModuleConnections {
+  pub dependencies: IdentifierMap<(DependencyId, RsdoctorDependency)>,
+  pub imports: Vec<(ModuleUkey, RsdoctorConnectionsOnlyImportConnection)>,
+}
+
+pub fn collect_module_connections(
   modules: &IdentifierMap<&ModuleRef>,
   module_ukeys: &IdentifierMap<ModuleUkey>,
   module_graph: &ModuleGraph,
-) -> IdentifierMap<IdentifierMap<(DependencyId, RsdoctorDependency)>> {
-  let dependency_ukey_counter = Arc::new(AtomicI32::new(0));
-
+  module_graph_cache: &ModuleGraphCacheArtifact,
+  side_effects_state_artifact: &SideEffectsStateArtifact,
+  exports_info_artifact: &ExportsInfoArtifact,
+) -> IdentifierMap<ModuleConnections> {
+  let dependency_ukey_counter = AtomicI32::new(0);
   modules
     .par_iter()
     .filter_map(|(module_id, _)| {
-      let rsd_module_ukey = module_ukeys.get(module_id)?;
-      let dependencies = module_graph
-        .get_outgoing_connections(module_id)
-        .filter_map(|conn| {
-          let dep = module_graph
-            .dependency_by_id(&conn.dependency_id)
-            .as_module_dependency()?;
-
-          if matches!(
+      let &module = module_ukeys.get(module_id)?;
+      let mut dependencies = IdentifierMap::default();
+      let mut imports = Vec::new();
+      for conn in module_graph.get_outgoing_connections(module_id) {
+        let dep = module_graph.dependency_by_id(&conn.dependency_id);
+        let module_dep = dep.as_module_dependency();
+        // Dependencies use the primary target and deduplicate by module. The
+        // single-import view must still see every resolved connection.
+        if let Some(dep) = module_dep
+          && !matches!(
             dep.dependency_type(),
             DependencyType::CjsSelfReference
               | DependencyType::EsmExportImportedSpecifier
               | DependencyType::EsmImportSpecifier
-          ) {
-            return None;
-          }
-
-          let dep_module = module_graph
-            .module_identifier_by_dependency_id(&conn.dependency_id)
-            .and_then(|mid| module_ukeys.get(mid).map(|ukey| (*mid, *ukey)))?;
-
-          let dep_ukey = dependency_ukey_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-          Some((
-            dep_module.0,
+          )
+          && let Some(target) = module_graph.module_identifier_by_dependency_id(&conn.dependency_id)
+          && let Some(&dependency) = module_ukeys.get(target)
+        {
+          dependencies.insert(
+            *target,
             (
               conn.dependency_id,
               RsdoctorDependency {
-                ukey: dep_ukey,
+                ukey: dependency_ukey_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 kind: *dep.dependency_type(),
                 request: dep.user_request().into(),
-                module: *rsd_module_ukey,
-                dependency: dep_module.1,
+                module,
+                dependency,
               },
             ),
-          ))
-        })
-        .collect::<IdentifierMap<(DependencyId, RsdoctorDependency)>>();
-
-      Some((module_id.to_owned(), dependencies))
+          );
+        }
+        if let Some(&resolved) = module_ukeys.get(&conn.resolved_module) {
+          imports.push((
+            resolved,
+            RsdoctorConnectionsOnlyImportConnection {
+              origin_module: conn
+                .original_module_identifier
+                .as_ref()
+                .and_then(|id| module_ukeys.get(id).copied()),
+              dependency_type: dep.dependency_type().to_string(),
+              user_request: module_dep.map_or_default(|d| d.user_request().to_string()),
+              active: conn.is_active(
+                module_graph,
+                None,
+                module_graph_cache,
+                side_effects_state_artifact,
+                exports_info_artifact,
+              ),
+            },
+          ));
+        }
+      }
+      Some((
+        *module_id,
+        ModuleConnections {
+          dependencies,
+          imports,
+        },
+      ))
     })
-    .collect::<IdentifierMap<IdentifierMap<(DependencyId, RsdoctorDependency)>>>()
+    .collect()
 }
 
 #[inline(never)]
@@ -739,105 +786,10 @@ pub fn collect_module_ids(
     .collect::<Vec<_>>()
 }
 
-pub fn collect_module_side_effects_locations(
-  modules: &IdentifierMap<&ModuleRef>,
-  module_ukeys: &IdentifierMap<ModuleUkey>,
-  module_graph: &ModuleGraph,
-) -> IdentifierMap<Vec<RsdoctorSideEffectLocation>> {
-  modules
-    .par_iter()
-    .filter_map(|(module_id, module)| {
-      let bailout_reasons = module_graph.get_optimization_bailout(module_id);
-      let module_ukey = module_ukeys.get(module_id)?;
-      let request = if let Some(normal_module) = module.downcast_ref::<NormalModule>() {
-        normal_module.request().to_string()
-      } else {
-        module.identifier().to_string()
-      };
-
-      let side_effect_locations: Vec<RsdoctorSideEffectLocation> = bailout_reasons
-        .iter()
-        .filter_map(|item| match item {
-          OptimizationBailoutItem::SideEffects { node_type, loc, .. } => {
-            Some(RsdoctorSideEffectLocation {
-              location: loc.to_string(),
-              node_type: node_type.to_string(),
-              module: *module_ukey,
-              request: request.clone(),
-            })
-          }
-          _ => None,
-        })
-        .collect();
-      if side_effect_locations.is_empty() {
-        None
-      } else {
-        Some((*module_id, side_effect_locations))
-      }
-    })
-    .collect::<IdentifierMap<Vec<RsdoctorSideEffectLocation>>>()
-}
-
 pub fn collect_connections_only_imports(
-  modules: &IdentifierMap<&ModuleRef>,
-  module_ukeys: &IdentifierMap<ModuleUkey>,
-  module_graph: &ModuleGraph,
-  module_graph_cache: &ModuleGraphCacheArtifact,
-  side_effects_state_artifact: &SideEffectsStateArtifact,
-  exports_info_artifact: &ExportsInfoArtifact,
+  grouped: HashMap<ModuleUkey, Vec<RsdoctorConnectionsOnlyImportConnection>>,
   module_ukey_to_info: &HashMap<ModuleUkey, (String, bool)>,
 ) -> Vec<RsdoctorConnectionsOnlyImport> {
-  let connections = modules
-    .par_iter()
-    .flat_map(|(module_id, _)| {
-      if module_ukeys.get(module_id).is_none() {
-        return vec![];
-      }
-
-      module_graph
-        .get_outgoing_connections(module_id)
-        .filter_map(|conn| {
-          let dep = module_graph.dependency_by_id(&conn.dependency_id);
-          let dependency_type = dep.dependency_type().to_string();
-          let user_request = dep
-            .as_module_dependency()
-            .map_or_default(|d| d.user_request().to_string());
-
-          let origin_module = conn
-            .original_module_identifier
-            .as_ref()
-            .and_then(|id| module_ukeys.get(id).copied());
-          let resolved_module = module_ukeys.get(&conn.resolved_module).copied()?;
-
-          let active = conn.is_active(
-            module_graph,
-            None,
-            module_graph_cache,
-            side_effects_state_artifact,
-            exports_info_artifact,
-          );
-
-          Some((
-            resolved_module,
-            RsdoctorConnectionsOnlyImportConnection {
-              origin_module,
-              dependency_type,
-              user_request,
-              active,
-            },
-          ))
-        })
-        .collect::<Vec<_>>()
-    })
-    .collect::<Vec<_>>();
-
-  let mut grouped: HashMap<ModuleUkey, Vec<RsdoctorConnectionsOnlyImportConnection>> =
-    HashMap::default();
-
-  for (resolved_module, connection) in connections {
-    grouped.entry(resolved_module).or_default().push(connection);
-  }
-
   grouped
     .into_iter()
     .filter_map(|(module_ukey, connections)| {

@@ -26,6 +26,33 @@ pub fn collect_chunks(
   chunks
     .par_iter()
     .map(|(chunk_id, chunk)| {
+      let mut parents = HashSet::default();
+      let mut children = HashSet::default();
+
+      for cg in chunk.groups() {
+        if let Some(cg) = chunk_group_by_ukey.get(cg) {
+          for p in &cg.parents {
+            if let Some(pg) = chunk_group_by_ukey.get(p) {
+              for c in &pg.chunks {
+                if chunks.contains_key(c) {
+                  parents.insert(c.as_u32() as RsdoctorChunkUkey);
+                }
+              }
+            }
+          }
+
+          for p in &cg.children {
+            if let Some(pg) = chunk_group_by_ukey.get(p) {
+              for c in &pg.chunks {
+                if chunks.contains_key(c) {
+                  children.insert(c.as_u32() as RsdoctorChunkUkey);
+                }
+              }
+            }
+          }
+        }
+      }
+
       let names = chunk.name().map_or_default(|n| vec![n.to_owned()]);
       let files: Vec<_> = {
         let mut vec = chunk.files().iter().cloned().collect::<Vec<_>>();
@@ -48,62 +75,9 @@ pub fn collect_chunks(
           name,
           initial: chunk.can_be_initial(chunk_group_by_ukey),
           entry: chunk.has_entry_module(chunk_graph),
-          dependencies: HashSet::default(),
-          imported: HashSet::default(),
+          dependencies: children,
+          imported: parents,
         },
-      )
-    })
-    .collect::<HashMap<_, _>>()
-}
-
-pub fn collect_chunk_dependencies(
-  chunks: &HashMap<ChunkUkey, &Chunk>,
-  rsd_chunks: &HashMap<ChunkUkey, RsdoctorChunk>,
-  chunk_group_by_ukey: &ChunkGroupByUkey,
-  chunk_by_ukey: &ChunkByUkey,
-) -> HashMap<ChunkUkey, (HashSet<RsdoctorChunkUkey>, HashSet<RsdoctorChunkUkey>)> {
-  chunks
-    .par_iter()
-    .map(|(chunk_id, chunk)| {
-      let mut parents = HashSet::default();
-      let mut children = HashSet::default();
-
-      for cg in chunk.groups() {
-        if let Some(cg) = chunk_group_by_ukey.get(cg) {
-          for p in &cg.parents {
-            if let Some(pg) = chunk_group_by_ukey.get(p) {
-              for c in &pg.chunks {
-                if chunk_by_ukey.get(c).is_some() {
-                  parents.insert(*c);
-                }
-              }
-            }
-          }
-
-          for p in &cg.children {
-            if let Some(pg) = chunk_group_by_ukey.get(p) {
-              for c in &pg.chunks {
-                if chunk_by_ukey.get(c).is_some() {
-                  children.insert(*c);
-                }
-              }
-            }
-          }
-        }
-      }
-
-      (
-        *chunk_id,
-        (
-          parents
-            .into_iter()
-            .filter_map(|c| rsd_chunks.get(&c).map(|c| c.ukey))
-            .collect::<HashSet<_>>(),
-          children
-            .into_iter()
-            .filter_map(|c| rsd_chunks.get(&c).map(|c| c.ukey))
-            .collect::<HashSet<_>>(),
-        ),
       )
     })
     .collect::<HashMap<_, _>>()

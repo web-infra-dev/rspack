@@ -183,7 +183,8 @@ impl<T: SliceInternable> InternedSlice<T> {
 }
 
 impl<T: SliceInternable> Drop for InternedSlice<T> {
-  #[inline]
+  // Share the handle decrement across path cleanup sites.
+  #[inline(never)]
   fn drop(&mut self) {
     // Elect exactly one final handle even when several Drop bodies run before
     // any of their ThinArc fields are released. Sampling strong_count here can

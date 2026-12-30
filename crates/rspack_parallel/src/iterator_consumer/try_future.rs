@@ -1,5 +1,6 @@
 use std::{future::Future, sync::Arc};
 
+use futures::FutureExt;
 use rspack_tasks::spawn_in_context;
 use tokio::{sync::mpsc::unbounded_channel, task::JoinHandle};
 
@@ -35,11 +36,12 @@ where
     let handles: Vec<JoinHandle<()>> = self
       .map(|fut| {
         let tx = tx.clone();
-        spawn_in_context(async move {
-          let data = fut.await;
+        // Map the result in place. An async block awaiting a captured future
+        // reserves space for both the capture and the suspended future.
+        spawn_in_context(fut.map(move |data| {
           // Ignore send errors: the channel may already be closed.
           tx.send(data).ok();
-        })
+        }))
       })
       .collect();
     // Drop our copy so the channel closes once all tasks finish.

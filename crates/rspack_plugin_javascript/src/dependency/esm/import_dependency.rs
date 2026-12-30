@@ -122,35 +122,14 @@ impl Dependency for ImportDependency {
     exports_info_artifact: &ExportsInfoArtifact,
     _runtime: Option<&rspack_core::RuntimeSpec>,
   ) -> Vec<rspack_core::ReferencedExport> {
-    if self.phase.is_source() {
-      return create_exports_object_referenced();
-    }
-    if let Some(referenced_specifiers) = &self.referenced_specifiers {
-      let module = module_graph
-        .get_module_by_dependency_id(&self.id)
-        .expect("should have module");
-      let parent_module = module_graph
-        .get_parent_module(&self.id)
-        .expect("should have parent module");
-      let strict = module_graph
-        .module_by_identifier(parent_module)
-        .expect("should have parent module")
-        .get_strict_esm_module();
-      let exports_type = module.get_exports_type(
-        module_graph,
-        module_graph_cache,
-        exports_info_artifact,
-        strict,
-      );
-      create_dynamic_import_referenced_exports(
-        referenced_specifiers,
-        exports_type,
-        exports_info_artifact,
-        exports_info_artifact.get_exports_info_data(&module.identifier()),
-      )
-    } else {
-      create_exports_object_referenced()
-    }
+    get_import_referenced_exports(
+      &self.id,
+      self.phase,
+      self.referenced_specifiers.as_deref(),
+      module_graph,
+      module_graph_cache,
+      exports_info_artifact,
+    )
   }
 
   fn could_affect_referencing_module(&self) -> rspack_core::AffectType {
@@ -176,6 +155,46 @@ impl ModuleDependency for ImportDependency {
     let inner_graph_condition =
       get_import_dependency_inner_graph_condition(self.used_by_exports.as_deref());
     compose_dependency_condition(inner_graph_condition, self.branch_guard.as_ref())
+  }
+}
+
+#[inline(never)]
+pub(super) fn get_import_referenced_exports(
+  id: &DependencyId,
+  phase: ImportPhase,
+  referenced_specifiers: Option<&[ReferencedSpecifier]>,
+  module_graph: &ModuleGraph,
+  module_graph_cache: &ModuleGraphCacheArtifact,
+  exports_info_artifact: &ExportsInfoArtifact,
+) -> Vec<rspack_core::ReferencedExport> {
+  if phase.is_source() {
+    return create_exports_object_referenced();
+  }
+  if let Some(referenced_specifiers) = referenced_specifiers {
+    let module = module_graph
+      .get_module_by_dependency_id(id)
+      .expect("should have module");
+    let parent_module = module_graph
+      .get_parent_module(id)
+      .expect("should have parent module");
+    let strict = module_graph
+      .module_by_identifier(parent_module)
+      .expect("should have parent module")
+      .get_strict_esm_module();
+    let exports_type = module.get_exports_type(
+      module_graph,
+      module_graph_cache,
+      exports_info_artifact,
+      strict,
+    );
+    create_dynamic_import_referenced_exports(
+      referenced_specifiers,
+      exports_type,
+      exports_info_artifact,
+      exports_info_artifact.get_exports_info_data(&module.identifier()),
+    )
+  } else {
+    create_exports_object_referenced()
   }
 }
 

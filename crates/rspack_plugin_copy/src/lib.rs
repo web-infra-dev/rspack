@@ -127,9 +127,10 @@ pub struct RunPatternResult {
 }
 
 #[plugin]
-#[derive(Debug)]
+#[derive(rspack_core::RspackDebug)]
 pub struct CopyRspackPlugin {
   pub patterns: Vec<CopyPattern>,
+  #[debug_field(&self.pattern_cache as &Mutex<dyn std::fmt::Debug>)]
   pattern_cache: Mutex<Vec<Option<CachedPatternResult>>>,
 }
 

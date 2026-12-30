@@ -147,7 +147,15 @@ impl ThreadsafeFunctionInner {
     })
   }
 
-  async fn resolve_error(&self, err: napi::Error) -> Error {
+  // Keep cancellation formatting and JS error resolution out of every typed
+  // promise receiver. The success path never needs to construct an error.
+  #[cold]
+  #[inline(never)]
+  async fn resolve_promise_error(
+    &self,
+    error: std::result::Result<napi::Error, promise_channel::Canceled>,
+  ) -> Error {
+    let err = error.unwrap_or_else(|e| napi::Error::new(Status::GenericFailure, e.to_string()));
     let fallback = err.to_string();
     let (tx, rx) = tokio::sync::oneshot::channel::<rspack_error::Error>();
     if !self.error_resolver.try_call(Box::new(move |env| {
@@ -186,7 +194,7 @@ impl ThreadsafeFunctionInner {
     R: 'static + FromNapiValue,
   {
     let rx = self.call_with_return(DynJsArgs(Box::new(value)), convert_callback_value::<R>)?;
-    await_tsfn_receiver(rx).await
+    rx.await.map_err(|_| tsfn_closed_error())?
   }
 
   async fn call_with_promise<T, R>(&self, value: T) -> Result<R>
@@ -202,15 +210,16 @@ impl ThreadsafeFunctionInner {
   // handling across all argument types with the same return type.
   #[inline(never)]
   async fn await_promise<R>(&self, rx: Receiver<Result<PromiseReceiver<R>>>) -> Result<R> {
-    let promise = await_tsfn_receiver(rx).await?;
+    // Await directly so cancellation only has one receiver state to drop.
+    let promise = rx.await.map_err(|_| tsfn_closed_error())??;
     // Rejection and cancellation both resolve on the JS thread. Keep one
     // await point for the resolver in each typed promise future.
     let error = match promise.await {
       Ok(Ok(value)) => return Ok(value),
-      Ok(Err(error)) => error,
-      Err(error) => napi::Error::new(Status::GenericFailure, error.to_string()),
+      Ok(Err(error)) => Ok(error),
+      Err(canceled) => Err(canceled),
     };
-    Err(self.resolve_error(error).await)
+    Err(self.resolve_promise_error(error).await)
   }
 }
 
@@ -269,10 +278,6 @@ fn attach_promise_handlers(
     .then(move |ctx| resolve(Ok(ctx.value)))?
     .catch(move |ctx| settle(Err(napi::Error::from_unknown_without_coercion(ctx.value))))?;
   Ok(())
-}
-
-async fn await_tsfn_receiver<D>(rx: Receiver<Result<D>>) -> Result<D> {
-  rx.await.map_err(|_| tsfn_closed_error())?
 }
 
 impl<T: 'static + JsValuesTupleIntoVec, R> FromNapiValue for ThreadsafeFunction<T, R> {

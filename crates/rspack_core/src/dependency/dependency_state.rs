@@ -4,9 +4,10 @@ use rspack_cacheable::{cacheable, rkyv::with::Lock};
 use rspack_error::Diagnostic;
 
 #[cacheable]
-#[derive(Debug, Default)]
+#[derive(rspack_macros::RspackDebug, Default)]
 pub struct DependencyCriticalState {
   #[cacheable(with=Lock)]
+  #[debug_field(&self.value as &RwLock<dyn std::fmt::Debug>)]
   value: RwLock<Option<Diagnostic>>,
 }
 

@@ -94,16 +94,8 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
       concatenated_modules.extend(m.get_modules().iter().map(|inner_module| inner_module.id));
     }
 
-    let mut modules: Vec<_> = module_graph
-      .modules_par()
-      .map(|(_, module)| {
-        self.get_module(
-          module,
-          concatenated_modules.contains(&module.identifier()),
-          None,
-        )
-      })
-      .collect();
+    let mut modules = Vec::new();
+    self.append_graph_modules(&mut modules, Some(&concatenated_modules));
     modules.par_extend(
       self
         .stats
@@ -125,12 +117,7 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
         executed: true,
         ..*self
       };
-      modules.par_extend(
-        build
-          .get_module_graph()
-          .modules_par()
-          .map(|(_, module)| executor.get_module(module, false, None)),
-      );
+      executor.append_graph_modules(&mut modules, None);
     }
     if let Some(executor) = &self.stats.compilation.module_executor {
       modules.par_extend(
@@ -146,6 +133,26 @@ impl<'ctx, 'a> ModuleCollector<'ctx, 'a> {
     }
     sort_modules(&mut modules);
     modules
+  }
+
+  // Use one Rayon pipeline for the compilation and executor graphs. Only
+  // the compilation graph has concatenated modules to mark as nested.
+  #[inline(never)]
+  fn append_graph_modules(
+    &self,
+    modules: &mut Vec<StatsModule<'a>>,
+    concatenated: Option<&IdentifierSet>,
+  ) {
+    modules.par_extend(
+      self
+        .build
+        .get_module_graph()
+        .modules_par()
+        .map(|(_, module)| {
+          let nested = concatenated.is_some_and(|ids| ids.contains(&module.identifier()));
+          self.get_module(module, nested, None)
+        }),
+    );
   }
 
   // Each graph has its own issuer cache. Store only identifiers here: names
