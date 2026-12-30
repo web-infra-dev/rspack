@@ -15,16 +15,24 @@ function notAnnotated() {
   globalThis.__NOT_ANNOTATED_CALLED__ = true;
 }
 
+export const preceding = 42; // @__NO_SIDE_EFFECTS__
+function afterTrailingComment() {
+  globalThis.__AFTER_TRAILING_COMMENT_CALLED__ = true;
+}
+
 const unused1 = foo13();
 const unused2 = foo19();
 const unused3 = unusedExportedPure();
 const unusedLocal = localPure();
 const unusedNotAnnotated = notAnnotated();
+const unusedAfterTrailingComment = afterTrailingComment();
 
 it("should support single-line @__NO_SIDE_EFFECTS__ and #__NO_SIDE_EFFECTS__ comments", () => {
   expect(usedObj.value).toBe(42);
   expect(globalThis.__NOT_ANNOTATED_CALLED__).toBe(true);
+  expect(globalThis.__AFTER_TRAILING_COMMENT_CALLED__).toBe(true);
   delete globalThis.__NOT_ANNOTATED_CALLED__;
+  delete globalThis.__AFTER_TRAILING_COMMENT_CALLED__;
   // Only entry `./index.js`, `./included.js`, and external `fs` should remain;
   // `./call.js`, `./decl.js`, and `./default-arrow.js` must be completely tree-shaken.
   expect(Reflect.ownKeys(__webpack_modules__).length).toBe(3);

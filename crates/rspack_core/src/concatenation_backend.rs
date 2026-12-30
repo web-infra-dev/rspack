@@ -10,6 +10,7 @@ use rspack_util::{
   SpanExt, concat_string,
   fx_hash::{FxHashMap, FxHashSet},
   itoa,
+  swc::analyze_swc_next,
 };
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
@@ -18,7 +19,7 @@ use swc_next_ecma_ast::{
   SourceType as SwcSourceType, Stmt, StmtData, Visit, VisitWith,
 };
 use swc_next_ecma_parser::{CommentMode, NoTokenParserConfig, Options as SwcParserOptions, Parser};
-use swc_next_ecma_semantic::{AnalyzeOptions, Semantic, analyze};
+use swc_next_ecma_semantic::{AnalyzeOptions, Semantic};
 
 use crate::{
   BuildMetaDefaultObject, BuildMetaExportsType, Compilation, ConcatenatedModuleAnalysis,
@@ -625,7 +626,7 @@ fn analyze_identifiers<T>(
     ));
   }
 
-  let (ast, semantic) = analyze(parse_return.ast, AnalyzeOptions::default())
+  let (ast, semantic) = analyze_swc_next(parse_return.ast, AnalyzeOptions::default())
     .semantic
     .into_parts();
   // SAFETY: Analysis only reads handles from this AST, which is never mutated.

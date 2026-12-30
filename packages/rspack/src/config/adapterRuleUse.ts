@@ -533,7 +533,10 @@ function getBuiltinLoaderOptions(
   o: RuleSetLoaderWithOptions['options'],
   options: ComposeJsUseOptions,
 ): RuleSetLoaderWithOptions['options'] {
-  if (identifier.startsWith(`${BUILTIN_LOADER_PREFIX}swc-loader`)) {
+  if (
+    identifier.startsWith(`${BUILTIN_LOADER_PREFIX}swc-loader`) ||
+    identifier.startsWith(`${BUILTIN_LOADER_PREFIX}swc-next-loader`)
+  ) {
     return getSwcLoaderOptions(o, options);
   }
 

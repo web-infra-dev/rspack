@@ -374,7 +374,11 @@ impl<'a> JavaScriptTransformer<'a> {
 
     let input_source_map = match upstream_source_map {
       Some(map) => Some(map),
-      None => self.input_source_map(&built_input.input_source_map)?,
+      None => JavaScriptCompiler::read_input_source_map(
+        &self.fm.name,
+        &self.fm.src,
+        &built_input.input_source_map,
+      )?,
     };
 
     let diagnostics = self.transform_with_built_input(&mut built_input, inspect_parsed_ast)?;
@@ -566,13 +570,15 @@ impl<'a> JavaScriptTransformer<'a> {
 
     result.map(|_| diagnostics)
   }
+}
 
-  pub fn input_source_map(
-    &self,
+impl JavaScriptCompiler {
+  #[doc(hidden)]
+  pub fn read_input_source_map(
+    name: &FileName,
+    source: &str,
     input_src_map: &InputSourceMap,
   ) -> Result<Option<RspackSourceMap>, anyhow::Error> {
-    let fm = &self.fm;
-    let name = &self.fm.name;
     let read_inline_sourcemap =
       |data_url: Option<&str>| -> Result<Option<RspackSourceMap>, anyhow::Error> {
         match data_url {
@@ -605,7 +611,7 @@ impl<'a> JavaScriptTransformer<'a> {
 
     let read_file_sourcemap =
       |data_url: Option<&str>| -> Result<Option<RspackSourceMap>, anyhow::Error> {
-        match name.as_ref() {
+        match name {
           FileName::Real(filename) => {
             use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
 
@@ -677,14 +683,14 @@ impl<'a> JavaScriptTransformer<'a> {
 
     let read_sourcemap = || -> Option<RspackSourceMap> {
       let s = "sourceMappingURL=";
-      let idx = fm.src.rfind(s);
+      let idx = source.rfind(s);
 
       let data_url = idx.map(|idx| {
         let data_idx = idx + s.len();
-        if let Some(end) = fm.src[data_idx..].find('\n').map(|i| i + data_idx + 1) {
-          &fm.src[data_idx..end]
+        if let Some(end) = source[data_idx..].find('\n').map(|i| i + data_idx + 1) {
+          &source[data_idx..end]
         } else {
-          &fm.src[data_idx..]
+          &source[data_idx..]
         }
       });
 

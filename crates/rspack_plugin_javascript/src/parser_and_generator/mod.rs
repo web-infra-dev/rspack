@@ -15,7 +15,7 @@ use rspack_error::{
   Diagnostic, Error, IntoTWithDiagnosticArray, Result, Severity as RspackSeverity,
   TWithDiagnosticArray,
 };
-use rspack_util::swc::RspackComments;
+use rspack_util::swc::{RspackComments, analyze_swc_next};
 use rustc_hash::FxHashSet;
 use swc_next_allocator::Allocator;
 use swc_next_ecma_ast::{
@@ -25,7 +25,7 @@ use swc_next_ecma_ast::{
 use swc_next_ecma_parser::{
   CommentMode, Options, ParseReturn, Parser, Token, TokenParserConfig, TokenTag,
 };
-use swc_next_ecma_semantic::{AnalyzeOptions, SemanticReturn, SyntaxChecks, analyze};
+use swc_next_ecma_semantic::{AnalyzeOptions, SemanticReturn, SyntaxChecks};
 
 use crate::{
   BoxJavascriptParserPlugin,
@@ -352,7 +352,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     let SemanticReturn {
       semantic,
       diagnostics: semantic_diagnostics,
-    } = analyze(ast, AnalyzeOptions { check_syntax });
+    } = analyze_swc_next(ast, AnalyzeOptions { check_syntax });
     if !semantic_diagnostics.is_empty() {
       append_swc_next_diagnostics(&mut diagnostics, &source_string, semantic_diagnostics);
       return default_with_diagnostics(source, diagnostics);
@@ -362,7 +362,7 @@ impl ParserAndGenerator for JavaScriptParserAndGenerator {
     // SAFETY: The dependency scan keeps handles with their owning AST and does not mutate it.
     let ast = unsafe { ast.ast() };
     let program = ast.root_program();
-    let comments = RspackComments::from_ast(ast);
+    let comments = RspackComments::from_ast(ast, &tokens);
     let parsed_ast = ParsedJavaScriptAst {
       ast,
       comments: &comments,

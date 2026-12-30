@@ -12,7 +12,7 @@ use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::FxHashMap;
 use tokio::sync::RwLock;
 
-use crate::{SWC_LOADER_REQUEST, SwcLoader};
+use crate::{SWC_LOADER_REQUEST, SWC_NEXT_LOADER_REQUEST, SwcLoader};
 
 #[plugin]
 #[derive(Debug)]
@@ -44,7 +44,7 @@ impl Plugin for SwcLoaderPlugin {
   }
 }
 
-type SwcLoaderCache<'a> = LazyLock<RwLock<FxHashMap<(Cow<'a, str>, Cow<'a, str>), Arc<SwcLoader>>>>;
+type SwcLoaderCache<'a> = LazyLock<RwLock<FxHashMap<(Cow<'a, str>, Cow<'a, str>), BoxLoader>>>;
 static SWC_LOADER_CACHE: SwcLoaderCache = LazyLock::new(|| RwLock::new(FxHashMap::default()));
 
 #[plugin_hook(NormalModuleFactoryResolveLoader for SwcLoaderPlugin)]
@@ -57,30 +57,55 @@ pub(crate) async fn resolve_loader(
 ) -> Result<Option<BoxLoader>> {
   let loader_request = &l.loader;
   let options = l.options.as_deref().unwrap_or("{}");
+  let is_next = loader_request.starts_with(SWC_NEXT_LOADER_REQUEST);
 
-  if loader_request.starts_with(SWC_LOADER_REQUEST) {
-    if let Some(loader) = SWC_LOADER_CACHE
-      .read()
-      .await
-      .get(&(Cow::Borrowed(loader_request), Cow::Borrowed(options)))
-    {
-      return Ok(Some(loader.clone()));
-    }
-
-    let loader = Arc::new(
-      SwcLoader::new(loader_request, options)
-        .to_rspack_result_with_detail(options, "failed to parse builtin:swc-loader options")?,
-    );
-
-    SWC_LOADER_CACHE.write().await.insert(
-      (
-        Cow::Owned(loader_request.to_owned()),
-        Cow::Owned(options.to_owned()),
-      ),
-      loader.clone(),
-    );
-    return Ok(Some(loader));
+  if !is_next && !loader_request.starts_with(SWC_LOADER_REQUEST) {
+    return Ok(None);
   }
 
-  Ok(None)
+  if let Some(loader) = SWC_LOADER_CACHE
+    .read()
+    .await
+    .get(&(Cow::Borrowed(loader_request), Cow::Borrowed(options)))
+  {
+    return Ok(Some(loader.clone()));
+  }
+
+  let loader: BoxLoader = if is_next {
+    #[cfg(all(
+      feature = "plugin",
+      not(target_family = "wasm"),
+      target_endian = "little"
+    ))]
+    {
+      Arc::new(
+        crate::SwcNextLoader::new(loader_request, options).to_rspack_result_with_detail(
+          options,
+          "failed to parse builtin:swc-next-loader options",
+        )?,
+      )
+    }
+    #[cfg(not(all(
+      feature = "plugin",
+      not(target_family = "wasm"),
+      target_endian = "little"
+    )))]
+    return Err(rspack_error::error!(
+      "{SWC_NEXT_LOADER_REQUEST} requires a little-endian native build with the `plugin` feature"
+    ));
+  } else {
+    Arc::new(
+      SwcLoader::new(loader_request, options)
+        .to_rspack_result_with_detail(options, "failed to parse builtin:swc-loader options")?,
+    )
+  };
+
+  SWC_LOADER_CACHE.write().await.insert(
+    (
+      Cow::Owned(loader_request.to_owned()),
+      Cow::Owned(options.to_owned()),
+    ),
+    loader.clone(),
+  );
+  Ok(Some(loader))
 }

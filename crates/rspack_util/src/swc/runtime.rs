@@ -5,11 +5,17 @@ use std::path::Path;
 use anyhow::Context;
 use once_cell::sync::OnceCell;
 use swc_plugin_runner::runtime;
+use wasi_common::{
+  WasiCtx,
+  sync::{Dir, WasiCtxBuilder, ambient_authority},
+};
+
+use super::wasi;
 
 /// Identifier for bytecode cache stored in local filesystem.
 ///
 /// This MUST be updated when bump up wasmtime.
-const MODULE_SERIALIZATION_IDENTIFIER: &str = concat!("wasmtime", "-", "v36");
+const MODULE_SERIALIZATION_IDENTIFIER: &str = "wasmtime-v52";
 
 static ENGINE: OnceCell<wasmtime::Engine> = OnceCell::new();
 static WASI_LINKER: OnceCell<wasmtime::Linker<WasmtimeTable>> = OnceCell::new();
@@ -27,11 +33,11 @@ struct WasmtimeTable {
   alloc_func: Option<wasmtime::TypedFunc<u32, u32>>,
   free_func: Option<wasmtime::TypedFunc<(u32, u32), u32>>,
 
-  wasi: wasi_common::WasiCtx,
+  wasi: WasiCtx,
 }
 
 struct WasmtimeInstance {
-  instance: wasmtime::Instance,
+  module: wasmtime::Module,
   store: wasmtime::Store<WasmtimeTable>,
 
   memory: wasmtime::Memory,
@@ -56,7 +62,7 @@ struct WasmtimeCallerRef<'a> {
 
 fn init_engine() -> anyhow::Result<wasmtime::Engine> {
   let config = wasmtime::Config::default();
-  wasmtime::Engine::new(&config)
+  Ok(wasmtime::Engine::new(&config)?)
 }
 
 fn swc_host_func_type(
@@ -152,12 +158,8 @@ impl runtime::Runtime for WasmtimeRuntime {
       runtime::Module::Bytes(buf) => wasmtime::Module::new(engine, buf)?,
     };
 
-    let current_dir = std::env::current_dir()?;
-    let dir = wasi_common::sync::Dir::open_ambient_dir(
-      &current_dir,
-      wasi_common::sync::ambient_authority(),
-    )?;
-    let wasi = wasi_common::sync::WasiCtxBuilder::new()
+    let dir = Dir::open_ambient_dir(std::env::current_dir()?, ambient_authority())?;
+    let wasi = WasiCtxBuilder::new()
       .envs(&envs)?
       .preopened_dir(dir, "/cwd")?
       .build();
@@ -173,14 +175,14 @@ impl runtime::Runtime for WasmtimeRuntime {
     let mut linker = WASI_LINKER
       .get_or_try_init(|| -> anyhow::Result<_> {
         let mut linker = wasmtime::Linker::new(engine);
-        wasi_common::sync::add_to_linker(&mut linker, |t: &mut WasmtimeTable| &mut t.wasi)?;
+        wasi::add_to_linker(&mut linker, |t: &mut WasmtimeTable| &mut t.wasi)?;
         Ok(linker)
       })?
       .clone();
     for (name, func) in imports {
       let ty = swc_host_func_type(engine, func.sign);
       linker.func_new("env", &name, ty, move |caller, input, output| {
-        wasmtime_func_call(caller, input, output, &func)
+        wasmtime_func_call(caller, input, output, &func).map_err(wasmtime::Error::from_anyhow)
       })?;
     }
 
@@ -207,7 +209,7 @@ impl runtime::Runtime for WasmtimeRuntime {
 
     Ok(Box::new(WasmtimeInstance {
       store,
-      instance,
+      module,
       memory,
       alloc_func,
       free_func,
@@ -224,7 +226,7 @@ impl runtime::Instance for WasmtimeInstance {
     unresolved_mark: u32,
     should_enable_comments_proxy: u32,
   ) -> anyhow::Result<u32> {
-    self.transform_func.call(
+    Ok(self.transform_func.call(
       &mut self.store,
       (
         program_ptr,
@@ -232,7 +234,7 @@ impl runtime::Instance for WasmtimeInstance {
         unresolved_mark,
         should_enable_comments_proxy,
       ),
-    )
+    )?)
   }
 
   fn caller(&mut self) -> anyhow::Result<Box<dyn runtime::Caller<'_> + '_>> {
@@ -245,8 +247,7 @@ impl runtime::Instance for WasmtimeInstance {
   }
 
   fn cache(&self) -> Option<runtime::ModuleCache> {
-    let module = self.instance.module(&self.store);
-    let cache = WasmtimeCache(module.clone());
+    let cache = WasmtimeCache(self.module.clone());
     Some(runtime::ModuleCache(Box::new(cache)))
   }
 }
@@ -263,11 +264,11 @@ impl<'a> runtime::Caller<'a> for WasmtimeCaller<'a> {
   }
 
   fn alloc(&mut self, size: u32) -> anyhow::Result<u32> {
-    self.alloc_func.call(&mut self.store, size)
+    Ok(self.alloc_func.call(&mut self.store, size)?)
   }
 
   fn free(&mut self, ptr: u32, size: u32) -> anyhow::Result<u32> {
-    self.free_func.call(&mut self.store, (ptr, size))
+    Ok(self.free_func.call(&mut self.store, (ptr, size))?)
   }
 }
 
@@ -283,11 +284,11 @@ impl<'a> runtime::Caller<'a> for WasmtimeCallerRef<'a> {
   }
 
   fn alloc(&mut self, size: u32) -> anyhow::Result<u32> {
-    self.alloc_func.call(&mut self.caller, size)
+    Ok(self.alloc_func.call(&mut self.caller, size)?)
   }
 
   fn free(&mut self, ptr: u32, size: u32) -> anyhow::Result<u32> {
-    self.free_func.call(&mut self.caller, (ptr, size))
+    Ok(self.free_func.call(&mut self.caller, (ptr, size))?)
   }
 }
 
