@@ -1,0 +1,25 @@
+```mjs title=shared.mjs
+import { rspackRequire, definePropertyGetters } from "./runtime.mjs";
+import * as __rspack_external_node_path_806ed179 from "node:path";
+import * as __rspack_external_fs from "fs";
+// virtual-path
+var __rspack_create_module_external_namespace_node_path_806ed179 = (y) => {
+var x = {};
+definePropertyGetters(x, y);
+return x;
+};
+var __rspack_wrap_module_external_namespace_node_path_806ed179 = (x) => (() => (x));
+var __rspack_module_external_namespace_node_path_806ed179 = __rspack_create_module_external_namespace_node_path_806ed179({["a"]: () => (__rspack_external_node_path_806ed179.basename)});
+// ./dep.js
+let value = 42;
+function increment() {
+  value++;
+}
+
+// fs-promises
+
+// fs-constants
+
+export { __rspack_module_external_namespace_node_path_806ed179, increment, value };
+
+```
