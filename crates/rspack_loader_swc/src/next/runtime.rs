@@ -170,7 +170,8 @@ unsafe impl Runtime for WasmtimeRuntime {
       #[cfg(unix)]
       return super::cache::load_or_compile(
         linker.engine(),
-        &provider.relink(plugins)?,
+        &provider,
+        plugins,
         self.cache_root.as_deref(),
       );
       #[cfg(not(unix))]

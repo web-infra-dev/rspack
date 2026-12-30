@@ -4605,6 +4605,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "blake3",
+ "cargo_toml",
  "either",
  "getrandom 0.4.3",
  "hex",

@@ -12,6 +12,7 @@ default = []
 plugin = [
   "dep:anyhow",
   "dep:blake3",
+  "dep:cargo_toml",
   "dep:getrandom",
   "dep:rustix",
   "dep:swc_next_allocator",
@@ -77,6 +78,9 @@ blake3    = { version = "1.5.5", optional = true }
 getrandom = { version = "0.4.3", optional = true }
 rustix    = { version = "1.1.7", default-features = false, features = ["fs", "process"], optional = true }
 tempfile  = { workspace = true, optional = true }
+
+[build-dependencies]
+cargo_toml = { workspace = true, optional = true }
 
 [dev-dependencies]
 swc_core = { workspace = true, features = ["testing_transform"] }
