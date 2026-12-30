@@ -15,7 +15,7 @@ use rustc_hash::FxHashSet as HashSet;
 use self::empty_commonjs::{empty_commonjs_modules, empty_star_exports};
 use crate::parser_and_generator::JavaScriptParserAndGenerator;
 
-/// Dense module indices are shared by the planner and deferred diagnostics.
+/// Dense module indices are shared across the grouping passes.
 pub(super) struct Candidates {
   pub modules: Vec<ModuleCandidate>,
   pub index: IdentifierMap<u32>,

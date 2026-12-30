@@ -1,6 +1,6 @@
 /** @type {import("@rspack/test-tools").TStatsAPICaseConfig} */
 export default {
-	description: "should explain unsupported syntax at an importer's group root",
+	description: "should keep a shared counter outside the group imported via require",
 	options(context) {
 		return {
 			context: context.getSource("./configCases/concatenate-modules/independent-entry-copies"),
@@ -11,10 +11,15 @@ export default {
 		};
 	},
 	check(stats) {
-		const { modules } = stats.toJson({ all: false, modules: true, optimizationBailout: true });
-		const entry = modules.find(m => m.name === "./step.js?entry");
-		expect(entry.optimizationBailout).toContainEqual(
-			expect.stringContaining("Module ./mid.js is referenced from these modules with unsupported syntax: ./require-mid.js (referenced with cjs require)")
+		const { modules } = stats.toJson({
+			all: false, modules: true, nestedModules: true, orphanModules: true, optimizationBailout: true
+		});
+		const importer = modules.find(m => m.name === "./require-mid.js");
+		expect(importer.optimizationBailout).toContain(
+			"ModuleConcatenation bailout: Module is not an ECMAScript module"
 		);
+		const group = modules.find(m => m.name === "./mid.js + 1 modules");
+		expect(group.modules.map(m => m.name).sort()).toEqual(["./mid.js", "./step.js"]);
+		expect(modules.find(m => m.name === "./counter.js").orphan).toBe(false);
 	}
 };

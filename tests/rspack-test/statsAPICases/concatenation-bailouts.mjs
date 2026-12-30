@@ -1,6 +1,6 @@
 /** @type {import("@rspack/test-tools").TStatsAPICaseConfig} */
 export default {
-	description: "should keep concatenation bailout reasons separate across runtimes",
+	description: "should report only local concatenation bailouts across runtimes",
 	options(context) {
 		return {
 			context: context.getSource("./fixtures/esm"),
@@ -17,16 +17,15 @@ export default {
 		const modules = read(true);
 		expect(read(true)).toEqual(modules);
 
-		// Only the require from the current entry is active in each runtime.
-		for (const entry of ["./shared-importer.js?a", "./shared-importer.js?b"]) {
-			const messages = modules.find(m => m.name === entry).optimizationBailout
-				.filter(message => message.includes("Cannot concat with"));
-			const reason = `Module ./abc.js is referenced from these modules with unsupported syntax: ${entry} (referenced with cjs require)`;
-			const expected = ["./a.js", "./b.js", "./c.js"].map(leaf => {
-				const { identifier } = modules.find(m => m.name === leaf);
-				return `ModuleConcatenation bailout: Cannot concat with ${identifier}: ${reason}`;
-			});
-			expect(messages).toEqual(expected);
+		// Both entries require abc. Its incoming edges are not reported on the entries.
+		for (const name of ["./shared-importer.js?a", "./shared-importer.js?b"]) {
+			const entry = modules.find(m => m.name === name);
+			const reasons = entry.optimizationBailout.filter(message =>
+				message.startsWith("ModuleConcatenation bailout:")
+			);
+			expect(reasons).toEqual([
+				"ModuleConcatenation bailout: Module is an entry point"
+			]);
 		}
 	}
 };

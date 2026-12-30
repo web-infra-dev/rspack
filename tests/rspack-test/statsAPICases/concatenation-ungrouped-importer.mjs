@@ -1,6 +1,6 @@
 /** @type {import("@rspack/test-tools").TStatsAPICaseConfig} */
 export default {
-	description: "should trace an ungrouped importer back to the blocking require",
+	description: "should keep all three factories reachable through a mixed importer",
 	options(context) {
 		return {
 			context: context.getSource("./configCases/concatenate-modules/independent-entry-copies"),
@@ -11,10 +11,10 @@ export default {
 		};
 	},
 	check(stats) {
-		const { modules } = stats.toJson({ all: false, modules: true, optimizationBailout: true });
+		const { modules } = stats.toJson({ all: false, modules: true, ids: true });
 		const entry = modules.find(m => m.name === "./mixed-imports.js");
-		expect(entry.optimizationBailout).toContainEqual(
-			expect.stringContaining("counter.js: Module ./mid.js is referenced from these modules with unsupported syntax: ./mixed-imports.js (referenced with cjs require)")
-		);
+		for (const name of ["./mid.js", "./step.js", "./counter.js"]) {
+			expect(modules.find(m => m.name === name).chunks).toEqual(entry.chunks);
+		}
 	}
 };

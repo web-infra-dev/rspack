@@ -1,7 +1,6 @@
 //! Plan one public factory per concatenation group against the original graphs.
 //! Only the replacement phase changes module connections or chunk membership.
 
-mod bailout_reasons;
 mod candidates;
 mod graph_updates;
 mod grouping;
@@ -33,8 +32,6 @@ impl ModuleConcatenationPlugin {
     let groups = grouping::plan(compilation, &candidates);
     logger.time_end(start);
 
-    // Diagnostics need the original connections, including ungrouped importers.
-    bailout_reasons::record_group_bailouts(compilation, &candidates, &groups);
     drop(candidates);
 
     if !groups.is_empty() {

@@ -38,6 +38,5 @@ export default defineConfig({
   stats: {
     modules: true,
     nestedModules: true,
-    optimizationBailout: true,
   },
 });

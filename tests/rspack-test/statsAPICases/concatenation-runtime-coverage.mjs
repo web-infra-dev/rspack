@@ -1,6 +1,6 @@
 /** @type {import("@rspack/test-tools").TStatsAPICaseConfig} */
 export default {
-	description: "should report require even with a guarded use of the same import",
+	description: "should keep guarded and required modules separate in the shared chunk",
 	options(context) {
 		return {
 			context: context.getSource("./configCases/concatenate-modules/cycle-initialization"),
@@ -9,6 +9,7 @@ export default {
 			resolve: { alias: { "./price$": "./mixed.js" } },
 			optimization: {
 				minimize: false,
+				chunkIds: "named",
 				splitChunks: {
 					chunks: "all",
 					cacheGroups: {
@@ -19,10 +20,9 @@ export default {
 		};
 	},
 	check(stats) {
-		const { modules } = stats.toJson({ all: false, modules: true, optimizationBailout: true });
-		const price = modules.find(m => m.name === "./mixed.js");
-		expect(price.optimizationBailout).toContainEqual(
-			expect.stringContaining("Module ./tax.js is referenced from these modules with unsupported syntax: ./mixed.js (referenced with cjs full require)")
-		);
+		const { modules } = stats.toJson({ all: false, modules: true, ids: true });
+		for (const name of ["./mixed.js", "./tax.js"]) {
+			expect(modules.find(m => m.name === name).chunks).toEqual(["shared"]);
+		}
 	}
 };

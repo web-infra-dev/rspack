@@ -39,7 +39,7 @@ pub(super) struct ConcatenationBenchmarkCase {
 //   creating concatenation configurations rather than rejecting candidates shared across chunks.
 // - Use `SharedRoots(Standard)` for changes that analyze the same modules from many roots, such as
 //   incoming-connection analysis, runtime-aware caches, or chunk-membership checks.
-// - Use `SharedRoots(Bailouts)` for changes to candidate rejection, failure caching/propagation, or
+// - Use `SharedRoots(Bailouts)` for changes to candidate rejection, importer boundaries, or
 //   graphs with many async chunks. This case intentionally contains more modules and chunks than
 //   `Standard`, so compare it with its own historical results instead of treating the difference
 //   between the two cases as the cost of bailouts alone.
@@ -103,8 +103,7 @@ pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 4] 
   //     `--import()--> panel-2.js --static--> { local-2, local-3 }
   //
   // `eval` makes the blocker ineligible for concatenation, while the panels place local modules in
-  // additional async chunks. Use this case for failure caching, failed-importer propagation, and
-  // rejection-heavy search. It exercises both `incorrect chunks of importer` and `importer failed`.
+  // additional async chunks. Both can prevent a local module from joining the entry group.
   ConcatenationBenchmarkCase {
     name: "rust@create_concatenate_module_bailouts",
     setup_label: "create_concatenate_module_bailouts setup",
