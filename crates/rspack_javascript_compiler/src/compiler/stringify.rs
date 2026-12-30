@@ -59,8 +59,8 @@ impl SourceMapConfig {
     self.source_map_kind.emit_columns()
   }
 
-  fn name_for_bytepos(&self, pos: BytePos) -> Option<&str> {
-    self.names.get(&pos).map(|v| &**v)
+  fn name_for_bytepos(&self, pos: BytePos) -> Option<&Atom> {
+    self.names.get(&pos)
   }
 
   fn skip(&self, f: &FileName) -> bool {
