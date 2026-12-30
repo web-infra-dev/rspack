@@ -22,14 +22,9 @@ Before testing changed code, build the artifacts those tests consume using the [
 ## Pull requests
 
 - Follow [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md).
+- For PRs from forks targeting `web-infra-dev/rspack`, contributors must write their own descriptions. You may review or translate their drafts and provide technical details.
+- For PRs from branches in `web-infra-dev/rspack`, you may write the description.
 - When updating docs, keep the English and Chinese versions in sync.
-
-Before writing or updating a PR description for `web-infra-dev/rspack`, check which repository hosts the source branch.
-
-- For branches in `web-infra-dev/rspack`, you may write the PR description.
-- For branches in a fork, the contributor must write the description. Explain this requirement and share the GitHub compare link so they can open the PR. You may provide technical details and test results. You may also review or translate the contributor's own draft.
-
-You may write code, tests, and commit messages in either case.
 
 ## References
 

@@ -5,9 +5,6 @@ Please read our [contributing guide](https://rspack.rs/zh/contribute/) before op
 We encourage you to use AI to help you research, implement, and review changes.
 However, you must review and thoroughly understand every change you submit.
 For this reason, **PR descriptions from external contributors must be written by a human**.
-
-Please keep each PR focused on one issue or feature and include tests for bug
-fixes and new behavior.
 -->
 
 ## Motivation
