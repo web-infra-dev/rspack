@@ -150,7 +150,7 @@ impl ChunkGraph {
 
     for chunk in cgm.chunks {
       let chunk_graph_chunk = self.expect_chunk_graph_chunk_mut(chunk);
-      chunk_graph_chunk.modules.remove(&module_identifier);
+      chunk_graph_chunk.remove_module(&module_identifier);
       chunk_graph_chunk.entry_modules.remove(&module_identifier);
     }
   }
@@ -161,7 +161,7 @@ impl ChunkGraph {
     chunk_ukey: ChunkUkey,
   ) -> bool {
     let chunk_graph_chunk = self.expect_chunk_graph_chunk(&chunk_ukey);
-    chunk_graph_chunk.modules.contains(module_identifier)
+    chunk_graph_chunk.modules().contains(module_identifier)
   }
 
   pub(crate) fn expect_chunk_graph_module_mut(

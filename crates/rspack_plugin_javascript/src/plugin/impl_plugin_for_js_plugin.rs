@@ -527,21 +527,22 @@ fn content_hash(
   }
 
   let module_graph = compilation.get_module_graph();
-  let mut ordered_modules = compilation
+  let ordered_modules = compilation
     .build_chunk_graph_artifact
     .chunk_graph
-    .get_chunk_modules_identifier_by_source_type(chunk_ukey, SourceType::JavaScript, module_graph);
-  // SAFETY: module identifier is unique
-  ordered_modules.sort_unstable();
+    .get_ordered_chunk_modules_identifier_by_source_type(
+      chunk_ukey,
+      SourceType::JavaScript,
+      module_graph,
+    );
 
   ordered_modules
-    .iter()
     .map(|mid| {
       (
         compilation
           .code_generation_results
-          .get_hash(mid, Some(chunk.runtime())),
-        ChunkGraph::get_module_id(&compilation.module_ids_artifact, *mid),
+          .get_hash(&mid, Some(chunk.runtime())),
+        ChunkGraph::get_module_id(&compilation.module_ids_artifact, mid),
       )
     })
     .for_each(|(current, id)| {

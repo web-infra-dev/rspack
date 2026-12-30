@@ -1,6 +1,6 @@
 //!  There are methods whose verb is `ChunkGraphChunk`
 
-use std::{collections::VecDeque, fmt, hash::BuildHasherDefault};
+use std::{collections::VecDeque, fmt, hash::BuildHasherDefault, sync::OnceLock};
 
 use hashlink::LinkedHashMap;
 use indexmap::IndexMap;
@@ -82,21 +82,81 @@ impl rspack_hash::RspackHash for ChunkId {
   }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct ChunkGraphChunk {
   /// URI of modules => ChunkGroupUkey
   ///
   /// use `LinkedHashMap` to keep the ordered from entry array.
   pub(super) entry_modules: IdentifierLinkedMap<ChunkGroupUkey>,
-  pub(super) modules: IdentifierSet,
+  modules: IdentifierSet,
+  // Both chunk and content hashing need the same order, but filter membership differently.
+  ordered_modules: OnceLock<Box<[ModuleIdentifier]>>,
   pub(super) runtime_modules: Vec<ModuleIdentifier>,
 
   pub(super) source_types_by_module: Option<IdentifierMap<FxHashSet<SourceType>>>,
 }
 
+impl Clone for ChunkGraphChunk {
+  fn clone(&self) -> Self {
+    Self {
+      entry_modules: self.entry_modules.clone(),
+      modules: self.modules.clone(),
+      // Derive the order on demand rather than copying a second list of identifiers.
+      ordered_modules: OnceLock::new(),
+      runtime_modules: self.runtime_modules.clone(),
+      source_types_by_module: self.source_types_by_module.clone(),
+    }
+  }
+}
+
 impl ChunkGraphChunk {
   pub fn modules(&self) -> &IdentifierSet {
     &self.modules
+  }
+
+  pub(crate) fn ordered_modules(&self) -> &[ModuleIdentifier] {
+    self.ordered_modules.get_or_init(|| {
+      let mut modules: Vec<_> = self.modules.iter().copied().collect();
+      // Identifier's Ord compares the underlying strings lexicographically.
+      modules.sort_unstable();
+      modules.into_boxed_slice()
+    })
+  }
+
+  fn insert_module(&mut self, module: ModuleIdentifier) {
+    if self.modules.insert(module) {
+      self.ordered_modules.take();
+    }
+  }
+
+  pub(super) fn remove_module(&mut self, module: &ModuleIdentifier) {
+    if self.modules.remove(module) {
+      self.ordered_modules.take();
+    }
+  }
+
+  fn take_modules(&mut self) -> IdentifierSet {
+    self.ordered_modules.take();
+    std::mem::take(&mut self.modules)
+  }
+
+  fn module_identifier_by_source_type(
+    &self,
+    mid: &ModuleIdentifier,
+    source_type: SourceType,
+    module_graph: &ModuleGraph,
+  ) -> Option<ModuleIdentifier> {
+    if let Some(source_types) = &self.source_types_by_module
+      && let Some(module_source_types) = source_types.get(mid)
+    {
+      module_source_types.contains(&source_type).then_some(*mid)
+    } else {
+      let module = module_graph.module_by_identifier(mid)?;
+      module
+        .source_types(module_graph)
+        .contains(&source_type)
+        .then(|| module.identifier())
+    }
   }
 
   pub(crate) fn runtime_modules(&self) -> &[ModuleIdentifier] {
@@ -159,8 +219,8 @@ impl ChunkGraph {
     // Using clone to avoid using mutable borrow and immutable borrow at the same time.
     for chunk in old_cgm.chunks.clone() {
       let cgc = self.expect_chunk_graph_chunk_mut(chunk);
-      cgc.modules.remove(old_module_id);
-      cgc.modules.insert(*new_module_id);
+      cgc.remove_module(old_module_id);
+      cgc.insert_module(*new_module_id);
       let new_cgm = self.expect_chunk_graph_module_mut(*new_module_id);
       new_cgm.chunks.insert(chunk);
     }
@@ -269,7 +329,7 @@ impl ChunkGraph {
     chunk_graph_module.chunks.remove(chunk);
 
     let chunk_graph_chunk = self.expect_chunk_graph_chunk_mut(*chunk);
-    chunk_graph_chunk.modules.remove(&module_identifier);
+    chunk_graph_chunk.remove_module(&module_identifier);
 
     if let Some(source_types_by_module) = &mut chunk_graph_chunk.source_types_by_module {
       source_types_by_module.remove(&module_identifier);
@@ -291,7 +351,7 @@ impl ChunkGraph {
       .chunk_graph_chunk_by_chunk_ukey
       .entry(chunk)
       .or_default();
-    chunk_graph_chunk.modules.insert(module_identifier);
+    chunk_graph_chunk.insert_module(module_identifier);
   }
 
   pub fn connect_chunk_and_runtime_module(
@@ -356,7 +416,7 @@ impl ChunkGraph {
     for chunk in chunks.iter() {
       let cgc = self.expect_chunk_graph_chunk_mut(*chunk);
       for module in modules.iter() {
-        cgc.modules.remove(module);
+        cgc.remove_module(module);
         if let Some(source_types_by_module) = &mut cgc.source_types_by_module {
           source_types_by_module.remove(module);
         }
@@ -377,7 +437,7 @@ impl ChunkGraph {
     }
     let cgc = self.expect_chunk_graph_chunk_mut(chunk);
     for module in modules.iter() {
-      cgc.modules.insert(*module);
+      cgc.insert_module(*module);
     }
   }
 
@@ -512,29 +572,13 @@ impl ChunkGraph {
     module_graph: &ModuleGraph,
   ) -> Vec<ModuleIdentifier> {
     let chunk_graph_chunk = self.expect_chunk_graph_chunk(chunk);
-    let source_types = &chunk_graph_chunk.source_types_by_module;
 
     if source_type == SourceType::Runtime {
       return vec![];
     }
 
     let mut identifiers = chunk_graph_chunk.modules.iter().filter_map(|mid| {
-      if let Some(source_types) = source_types
-        && let Some(module_source_types) = source_types.get(mid)
-      {
-        if module_source_types.contains(&source_type) {
-          Some(*mid)
-        } else {
-          None
-        }
-      } else {
-        let module = module_graph.module_by_identifier(mid)?;
-        if module.source_types(module_graph).contains(&source_type) {
-          Some(module.identifier())
-        } else {
-          None
-        }
-      }
+      chunk_graph_chunk.module_identifier_by_source_type(mid, source_type, module_graph)
     });
 
     // Most modules in a JavaScript chunk contribute to its content hash.
@@ -550,6 +594,26 @@ impl ChunkGraph {
     } else {
       identifiers.collect()
     }
+  }
+
+  /// Iterate over lexicographically ordered chunk module identifiers of the given source type.
+  #[doc(hidden)]
+  pub fn get_ordered_chunk_modules_identifier_by_source_type<'a>(
+    &'a self,
+    chunk: &ChunkUkey,
+    source_type: SourceType,
+    module_graph: &'a ModuleGraph,
+  ) -> impl Iterator<Item = ModuleIdentifier> + use<'a> {
+    let cgc = self.expect_chunk_graph_chunk(chunk);
+    let modules = if source_type == SourceType::Runtime {
+      &[]
+    } else {
+      cgc.ordered_modules()
+    };
+    // ModuleGraph keys each module by its identifier, so filtering preserves the order.
+    modules
+      .iter()
+      .filter_map(move |mid| cgc.module_identifier_by_source_type(mid, source_type, module_graph))
   }
 
   pub fn get_number_of_chunk_modules(&self, chunk: &ChunkUkey) -> usize {
@@ -786,7 +850,7 @@ impl ChunkGraph {
   ) {
     let chunk_ukey = &chunk.ukey();
     let cgc = self.expect_chunk_graph_chunk_mut(*chunk_ukey);
-    let cgc_modules = std::mem::take(&mut cgc.modules);
+    let cgc_modules = cgc.take_modules();
     for module in cgc_modules {
       let cgm = self.expect_chunk_graph_module_mut(module);
       cgm.chunks.remove(chunk_ukey);

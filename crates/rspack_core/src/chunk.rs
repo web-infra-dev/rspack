@@ -14,8 +14,8 @@ use ustr::Ustr;
 pub(crate) use self::asset_files::ChunkFileLookup;
 use crate::{
   ChunkGraph, ChunkGroupByUkey, ChunkGroupOrderKey, ChunkGroupUkey, ChunkHashesArtifact, ChunkUkey,
-  Compilation, EntryOptions, Filename, ModuleIdentifier, ModuleIdsArtifact, RenderManifestEntry,
-  RuntimeSpec, SourceType,
+  Compilation, EntryOptions, Filename, ModuleIdsArtifact, RenderManifestEntry, RuntimeSpec,
+  SourceType,
   chunk_graph_chunk::{ChunkId, IndexChunkIdMap},
   sort_chunk_groups_by_order, sort_group_by_index,
 };
@@ -769,31 +769,17 @@ impl Chunk {
     let runtime_modules = cgc.runtime_modules();
 
     let module_ids: &ModuleIdsArtifact = &compilation.module_ids_artifact;
-    let mut modules: Vec<ModuleIdentifier> = Vec::with_capacity(cgc.modules().len());
-    if runtime_modules.is_empty() {
-      modules.extend(cgc.modules().iter().copied());
-    } else if runtime_modules.len() <= 16 {
-      modules.extend(
-        cgc
-          .modules()
-          .iter()
-          .copied()
-          .filter(|mid| !runtime_modules.contains(mid)),
-      );
-    } else {
-      let runtime_module_set: IdentifierSet = runtime_modules.iter().copied().collect();
-      modules.extend(
-        cgc
-          .modules()
-          .iter()
-          .copied()
-          .filter(|mid| !runtime_module_set.contains(mid)),
-      );
-    }
-    // SAFETY: module identifier is unique
-    modules.sort_unstable_by_key(|m| m.as_str());
+    let runtime_module_set = (runtime_modules.len() > 16)
+      .then(|| runtime_modules.iter().copied().collect::<IdentifierSet>());
 
-    for module_identifier in modules {
+    for &module_identifier in cgc.ordered_modules() {
+      let is_runtime_module = match &runtime_module_set {
+        Some(set) => set.contains(&module_identifier),
+        None => runtime_modules.contains(&module_identifier),
+      };
+      if is_runtime_module {
+        continue;
+      }
       if let Some(hash) = compilation
         .code_generation_results
         .get_hash(&module_identifier, Some(&self.runtime))
