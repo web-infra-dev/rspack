@@ -1,4 +1,11 @@
-use std::{collections::VecDeque, str};
+use std::{
+  collections::VecDeque,
+  simd::{
+    Simd,
+    cmp::{SimdPartialEq, SimdPartialOrd},
+  },
+  str,
+};
 
 use bitflags::bitflags;
 use memchr::{memchr2, memchr3};
@@ -57,6 +64,23 @@ const fn build_flat_value_class_table() -> [u8; 256] {
 }
 
 const FLAT_VALUE_CLASS: [u8; 256] = build_flat_value_class_table();
+
+#[inline]
+fn flat_value_candidate_mask(block: &[u8; 16]) -> u16 {
+  // Bit 5 folds `[`, `\\`, `]` onto `{`, `|`, `}`. Only `|` itself is
+  // an extra candidate; the scalar classifier still treats it as plain.
+  let bytes = Simd::from_array(*block);
+  let folded = bytes | Simd::splat(0x20);
+  let parens = (bytes - Simd::splat(C_LEFT_PARENTHESIS)).simd_le(Simd::splat(1));
+  let brackets = (folded - Simd::splat(C_LEFT_CURLY)).simd_le(Simd::splat(2));
+  (parens
+    | brackets
+    | bytes.simd_eq(Simd::splat(C_QUOTATION_MARK))
+    | bytes.simd_eq(Simd::splat(C_APOSTROPHE))
+    | bytes.simd_eq(Simd::splat(C_SOLIDUS))
+    | bytes.simd_eq(Simd::splat(C_SEMICOLON)))
+  .to_bitmask() as u16
+}
 
 pub const C_LINE_FEED: u8 = b'\n';
 pub const C_CARRIAGE_RETURN: u8 = b'\r';
@@ -304,44 +328,63 @@ impl<'s> Lexer<'s> {
   /// callers never rescan overlapping suffixes.
   pub(crate) fn scan_flat_value(&self, start: usize, allow_parens: bool) -> Result<usize, usize> {
     let rest = &self.value[start..];
-    let mut index = 0usize;
     let mut paren_depth = 0u32;
-    while index < rest.len() {
-      match FLAT_VALUE_CLASS[rest[index] as usize] {
+    let mut handle_candidate = |index, byte: u8| {
+      match FLAT_VALUE_CLASS[byte as usize] {
         FLAT_PLAIN => {}
         FLAT_END => {
-          return if paren_depth == 0 {
+          return Some(if paren_depth == 0 {
             Ok(start + index)
           } else {
             Err(start + index)
-          };
+          });
         }
         FLAT_LPAREN => {
           if !allow_parens || is_url_or_image_set_before_paren(&rest[..index]) {
-            return Err(start + index);
+            return Some(Err(start + index));
           }
           let Some(next_depth) = paren_depth.checked_add(1) else {
-            return Err(start + index);
+            return Some(Err(start + index));
           };
           paren_depth = next_depth;
         }
         FLAT_RPAREN => {
           if !allow_parens {
-            return Err(start + index);
+            return Some(Err(start + index));
           }
           let Some(next_depth) = paren_depth.checked_sub(1) else {
-            return Err(start + index);
+            return Some(Err(start + index));
           };
           paren_depth = next_depth;
         }
         FLAT_SLASH => {
           if rest.get(index + 1) == Some(&C_ASTERISK) {
-            return Err(start + index);
+            return Some(Err(start + index));
           }
         }
-        _ => return Err(start + index),
+        _ => return Some(Err(start + index)),
       }
-      index += 1;
+      None
+    };
+
+    let (blocks, tail) = rest.as_chunks::<16>();
+    for (index, block) in blocks.iter().enumerate() {
+      let mut candidates = flat_value_candidate_mask(block);
+      // The lowest set lane is the next byte in source order, including
+      // when a parenthesis or comment prefix lies across a block boundary.
+      while candidates != 0 {
+        let lane = candidates.trailing_zeros() as usize;
+        candidates &= candidates - 1;
+        if let Some(result) = handle_candidate(index * 16 + lane, block[lane]) {
+          return result;
+        }
+      }
+    }
+    let tail_start = blocks.len() * 16;
+    for (index, &byte) in tail.iter().enumerate() {
+      if let Some(result) = handle_candidate(tail_start + index, byte) {
+        return result;
+      }
     }
     if paren_depth == 0 {
       Ok(start + rest.len())
