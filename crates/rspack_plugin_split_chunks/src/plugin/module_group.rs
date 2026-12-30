@@ -549,7 +549,13 @@ impl Combinator {
     }
     // A module's usage key only depends on the runtime. Keep the same chunk
     // insertion order as the grouping loop for function-valued cache groups.
-    if single_runtime || module_chunks.len() == 1 {
+    if single_runtime
+      || module_chunks.len() == 1
+      || module_chunks
+        .iter()
+        .map(|chunk| get_runtime_key(chunk_by_ukey.expect_get(chunk).runtime()))
+        .all_equal()
+    {
       let mut chunks = FxHashSet::default();
       for chunk in module_chunks.iter() {
         chunks.insert(*chunk);
