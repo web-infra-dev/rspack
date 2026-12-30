@@ -71,11 +71,11 @@ Rspack 2.4 相比 2.3 版本，在冷构建、缓存构建和 HMR 构建方面�
 
 在 [benchmark](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467) 中，平均冷构建耗时相比 2.3 **减少了 14.0%**。使用持久化缓存时，平均构建耗时**减少了 32.1%**。在开发模式下 HMR 的平均编译耗时**减少了 18.9%**。
 
-![react-dashboard 平均冷构建耗时减少 14.0%，使用持久化缓存时减少 32.1%，HMR 编译耗时减少 18.9%（40.76 ms 降至 33.04 ms）](/rspack-v2-4-cold-build.svg)
+![react-dashboard 平均冷构建耗时减少 14.0%，使用持久化缓存时减少 32.1%，HMR 编译耗时减少 18.9%（40.76 ms 降至 33.04 ms）](https://assets.rspack.rs/rspack/assets/rspack-v2-4-cold-build.svg)
 
 冷构建时，平均峰值内存占用（RSS）从 1,422.5 MiB 降至 1,033.4 MiB，**降低了 27.4%**。
 
-![react-dashboard 冷构建峰值内存（RSS）平均减少 27.4%](/rspack-v2-4-peak-memory.svg)
+![react-dashboard 冷构建峰值内存（RSS）平均减少 27.4%](https://assets.rspack.rs/rspack/assets/rspack-v2-4-peak-memory.svg)
 
 ### lazy barrel 优化 \{#lazy-barrel}
 
@@ -116,11 +116,11 @@ Rspack 2.4 带来了全新的并行 loader 实现（[#17371](https://github.com/
 
 1. **直接分发任务，减少内存复制**：Rust 直接向 worker 下发任务并接收结果，不再经由 Node.js 主线程中转和额外复制数据；即使主线程还在执行同步插件，worker 也能接着编译 `card.less`。
 
-![并行 loader 任务分发对比，Rspack 2.4 由 Rust 直接向 worker 分发任务，无需主线程中转](/parallel-loaders-dispatch-zh.svg)
+![并行 loader 任务分发对比，Rspack 2.4 由 Rust 直接向 worker 分发任务，无需主线程中转](https://assets.rspack.rs/rspack/assets/rspack-v2-4-parallel-loaders-dispatch-zh.svg)
 
 2. **worker 直接访问 Rust 模块实例**：loader 在 worker 中可直接访问对应的 Rust 模块实例，不再像之前那样绕道 Node.js 主线程转发请求。
 
-![并行 loader 模块访问对比，Rspack 2.4 允许 worker 直接访问 Rust 模块实例](/parallel-loaders-rust-access-zh.svg)
+![并行 loader 模块访问对比，Rspack 2.4 允许 worker 直接访问 Rust 模块实例](https://assets.rspack.rs/rspack/assets/rspack-v2-4-parallel-loaders-rust-access-zh.svg)
 
 全新的并行 loader 实现显著提升了构建性能。详情及配置方式请参考 [并行 Loader](/zh/guide/features/loader#parallel-loader)。
 
@@ -132,7 +132,7 @@ Rspack 2.4 带来了全新的并行 loader 实现（[#17371](https://github.com/
 
 在 [react-dashboard](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467) 项目中，生产构建的产物体积**减少了 3.8%**。gzip 压缩后，总体积**减少了 1.5%**。
 
-![react-dashboard 生产构建产物体积减少 3.8%，gzip 压缩后减少 1.5%](/rspack-v2-4-bundle-size.svg)
+![react-dashboard 生产构建产物体积减少 3.8%，gzip 压缩后减少 1.5%](https://assets.rspack.rs/rspack/assets/rspack-v2-4-bundle-size.svg)
 
 ### Tree shaking \{#tree-shaking}
 

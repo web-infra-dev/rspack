@@ -71,11 +71,11 @@ Cold builds, cached builds, and HMR compilation are all faster in Rspack 2.4 tha
 
 In our [benchmark](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467), average cold build time fell by **14.0%**. With persistent caching enabled, average build time fell by **32.1%**. In development mode, average HMR compilation time dropped by **18.9%**.
 
-![On react-dashboard, mean cold build time fell by 14.0% and cached build time by 32.1%. Mean HMR compilation time fell by 18.9%, from 40.76 ms to 33.04 ms.](/rspack-v2-4-cold-build.svg)
+![On react-dashboard, mean cold build time fell by 14.0% and cached build time by 32.1%. Mean HMR compilation time fell by 18.9%, from 40.76 ms to 33.04 ms.](https://assets.rspack.rs/rspack/assets/rspack-v2-4-cold-build.svg)
 
 Average peak memory usage (RSS) for cold builds fell from 1,422.5 MiB to 1,033.4 MiB, a **27.4% reduction**.
 
-![Mean peak RSS for cold builds on react-dashboard decreased by 27.4%.](/rspack-v2-4-peak-memory.svg)
+![Mean peak RSS for cold builds on react-dashboard decreased by 27.4%.](https://assets.rspack.rs/rspack/assets/rspack-v2-4-peak-memory.svg)
 
 ### Lazy barrel optimization \{#lazy-barrel}
 
@@ -116,11 +116,11 @@ Rspack 2.4 introduces a new parallel loader implementation ([#17371](https://git
 
 1. **Direct task dispatch without extra memory copies.** Rust sends tasks to workers and receives results directly without relaying or copying data through the Node.js main thread, so a worker can start compiling `card.less` while the plugin is still running.
 
-![In Rspack 2.4, Rust dispatches tasks directly to workers without going through the main thread](/parallel-loaders-dispatch.svg)
+![In Rspack 2.4, Rust dispatches tasks directly to workers without going through the main thread](https://assets.rspack.rs/rspack/assets/rspack-v2-4-parallel-loaders-dispatch.svg)
 
 2. **Direct access to Rust module instances.** Loaders running in a worker can now access the Rust module instance directly, without routing requests through the Node.js main thread.
 
-![In Rspack 2.4, workers access Rust module instances directly](/parallel-loaders-rust-access.svg)
+![In Rspack 2.4, workers access Rust module instances directly](https://assets.rspack.rs/rspack/assets/rspack-v2-4-parallel-loaders-rust-access.svg)
 
 The new parallel loader implementation can significantly reduce build times. See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
 
@@ -132,7 +132,7 @@ Rspack 2.4 reduces bundle size with better tree shaking, shorter module and chun
 
 On [react-dashboard](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467), the production bundle shrank by **3.8%**. After gzip compression, the total size fell by **1.5%**.
 
-![Production bundle size on react-dashboard decreased by 3.8%. Gzipped size decreased by 1.5%.](/rspack-v2-4-bundle-size.svg)
+![Production bundle size on react-dashboard decreased by 3.8%. Gzipped size decreased by 1.5%.](https://assets.rspack.rs/rspack/assets/rspack-v2-4-bundle-size.svg)
 
 ### Tree shaking \{#tree-shaking}
 
