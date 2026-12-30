@@ -26,6 +26,10 @@ impl<V: Default> LinearMap<V> {
   #[inline]
   pub fn insert(&mut self, key: u32, value: V) {
     let key = key as usize;
+    if key == self.inner.len() {
+      self.inner.push(value);
+      return;
+    }
     if key >= self.inner.len() {
       self.inner.resize_with(key + 1, Default::default);
     }
