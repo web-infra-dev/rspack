@@ -1,5 +1,5 @@
 use rayon::prelude::*;
-use rspack_collections::{IdentifierIndexSet, IdentifierSet};
+use rspack_collections::{IdentifierIndexSet, IdentifierMap, IdentifierSet};
 use rspack_core::{
   ChunkGraph, CompilationModuleIds, Logger, ModuleGraph, ModuleId, ModuleIdentifier,
   ModuleIdsArtifact, Plugin,
@@ -32,6 +32,7 @@ fn add_conflicted_module_name(
 #[tracing::instrument(skip_all)]
 fn assign_named_module_ids(
   modules: IdentifierSet,
+  short_names: Option<&IdentifierMap<ModuleId>>,
   context: &str,
   module_graph: &ModuleGraph,
   used_ids: &mut ModuleIdMap<ModuleIdentifier>,
@@ -41,6 +42,9 @@ fn assign_named_module_ids(
   let item_name_pair: Vec<_> = modules
     .into_par_iter()
     .map(|item| {
+      if let Some(short_names) = short_names {
+        return (item, short_names[&item].clone());
+      }
       let module = module_graph
         .module_by_identifier(&item)
         .expect("should have module");
@@ -237,36 +241,68 @@ async fn module_ids(
     });
   }
 
-  let modules: IdentifierSet = module_graph
-    .modules()
-    .filter(|&(module_identifier, module)| {
-      let not_used =
-        if let Some(module_id) = ChunkGraph::get_module_id(&module_ids, *module_identifier) {
-          !used_ids.contains_key(module_id)
-        } else {
-          true
-        };
-      not_used
-        && module.need_id()
-        && (compilation
-          .build_chunk_graph_artifact
-          .chunk_graph
-          .get_number_of_module_chunks(*module_identifier)
-          != 0
-          || should_assign_module_id_without_chunk(module.as_ref()))
-    })
-    .map(|(m, _)| *m)
-    .collect();
-  let modules_len = modules.len();
-
   let context: &str = compilation.options.context.as_ref();
   let mut mutations = compilation
     .incremental
     .mutations_writable()
     .then(Mutations::default);
+  let eligible_modules = || {
+    module_graph
+      .modules()
+      .filter(|&(module_identifier, module)| {
+        let not_used =
+          if let Some(module_id) = ChunkGraph::get_module_id(&module_ids, *module_identifier) {
+            !used_ids.contains_key(module_id)
+          } else {
+            true
+          };
+        not_used
+          && module.need_id()
+          && (compilation
+            .build_chunk_graph_artifact
+            .chunk_graph
+            .get_number_of_module_chunks(*module_identifier)
+            != 0
+            || should_assign_module_id_without_chunk(module.as_ref()))
+      })
+  };
+
+  let mut short_names = None;
+  if module_ids.is_empty() && mutations.is_none() {
+    let names = eligible_modules()
+      .collect::<Vec<_>>()
+      .into_par_iter()
+      .map(|(&id, module)| {
+        (
+          id,
+          ModuleId::from(get_short_module_name_with_graph(
+            module,
+            context,
+            module_graph,
+          )),
+        )
+      })
+      .collect::<Vec<_>>();
+    let mut unique = ModuleIdSet::with_capacity_and_hasher(names.len(), Default::default());
+    if names
+      .iter()
+      .all(|(_, name)| !name.as_str().is_empty() && unique.insert(name.clone()))
+    {
+      module_ids.extend(names);
+      *module_ids_artifact = module_ids;
+      return Ok(());
+    }
+    // Preserve the original candidate order for long-name and suffix conflicts,
+    // but don't compute the short names again.
+    short_names = Some(names.into_iter().collect());
+  }
+
+  let modules: IdentifierSet = eligible_modules().map(|(m, _)| *m).collect();
+  let modules_len = modules.len();
 
   let unnamed_modules = assign_named_module_ids(
     modules,
+    short_names.as_ref(),
     context,
     module_graph,
     &mut used_ids,
