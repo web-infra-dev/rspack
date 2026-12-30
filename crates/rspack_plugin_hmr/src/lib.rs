@@ -35,6 +35,7 @@ use rspack_plugin_javascript::{
   },
   parser_and_generator::JavaScriptParserAndGenerator,
 };
+use rspack_util::fx_hash::FxIndexMap;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// Safety with [atomic_refcell::AtomicRefCell]:
@@ -109,13 +110,8 @@ fn is_module_unchanged(compilation: &Compilation, chunk: &Chunk, module: ModuleI
     .iter()
     .filter(|(id, _)| {
       records.chunks.get(*id).is_some_and(|(runtimes, _)| {
-        runtimes.iter(&compilation.runtime_names).any(|runtime| {
-          records
-            .runtimes
-            .contains(&compilation.runtime_names, runtime.as_str())
-            && chunk
-              .runtime()
-              .contains(&compilation.runtime_names, runtime.as_str())
+        runtimes.ids().any(|runtime| {
+          records.runtimes.contains_id(runtime) && chunk.runtime().contains_id(runtime)
         })
       })
     })
@@ -300,10 +296,11 @@ async fn generate_hot_update(
     return Ok(());
   }
 
+  // Filename callbacks must see a stable order even when runtime IDs change.
   let mut hot_update_main_content_by_runtime = all_old_runtime
-    .iter(&compilation.runtime_names)
+    .sorted_ids(&compilation.runtime_names)
     .map(|runtime| (runtime, HotUpdateContent::default()))
-    .collect::<HashMap<_, HotUpdateContent>>();
+    .collect::<FxIndexMap<_, HotUpdateContent>>();
 
   if hot_update_main_content_by_runtime.is_empty() {
     return Ok(());
@@ -430,18 +427,14 @@ async fn generate_hot_update(
         changed_runtimes.extend(&chunk.runtime().intersect(removed));
       }
     }
-    for runtime in changed_runtimes.iter(&compilation.runtime_names) {
+    for runtime in changed_runtimes.ids() {
       let Some(content) = hot_update_main_content_by_runtime.get_mut(&runtime) else {
         continue;
       };
       let chunks = owners
         .iter()
         .map(|key| graph.chunk_by_ukey.expect_get(key))
-        .filter(|chunk| {
-          chunk
-            .runtime()
-            .contains(&compilation.runtime_names, runtime.as_str())
-        })
+        .filter(|chunk| chunk.runtime().contains_id(runtime))
         .collect::<Vec<_>>();
       // This runtime's surviving bootstrap chunk is necessarily installed.
       // Its ordinary update already covers the module, without extra metadata.
@@ -449,9 +442,7 @@ async fn generate_hot_update(
         chunk.has_runtime(&graph.chunk_group_by_ukey)
           && old_chunks
             .get(chunk.expect_id())
-            .is_some_and(|(runtimes, _)| {
-              runtimes.contains(&compilation.runtime_names, runtime.as_str())
-            })
+            .is_some_and(|(runtimes, _)| runtimes.contains_id(runtime))
       }) {
         continue;
       }
@@ -479,11 +470,8 @@ async fn generate_hot_update(
         let sibling = graph
           .chunk_by_ukey
           .expect_get(&current_chunk_ukeys[sibling_id]);
-        for runtime in chunk.runtime().iter(&compilation.runtime_names) {
-          if !sibling
-            .runtime()
-            .contains(&compilation.runtime_names, runtime.as_str())
-          {
+        for runtime in chunk.runtime().ids() {
+          if !sibling.runtime().contains_id(runtime) {
             continue;
           }
           if let Some(content) = hot_update_main_content_by_runtime.get_mut(&runtime) {
@@ -520,10 +508,8 @@ async fn generate_hot_update(
       {
         continue;
       }
-      for runtime in removed.iter(&compilation.runtime_names) {
-        let Some(spec) = RuntimeSpec::lookup_name(&compilation.runtime_names, &runtime) else {
-          continue;
-        };
+      for runtime in removed.ids() {
+        let spec = RuntimeSpec::from_id(runtime);
         if !connection.is_target_active(
           module_graph,
           Some(&spec),
@@ -541,21 +527,15 @@ async fn generate_hot_update(
         let owners = owners
           .iter()
           .map(|key| graph.chunk_by_ukey.expect_get(key))
-          .filter(|chunk| {
-            chunk
-              .runtime()
-              .contains(&compilation.runtime_names, runtime.as_str())
-          })
+          .filter(|chunk| chunk.runtime().contains_id(runtime))
           .collect::<Vec<_>>();
         for key in graph.chunk_graph.get_module_chunks(parent) {
           let importer = graph.chunk_by_ukey.expect_get(key);
           let importer_id = importer.expect_id();
-          if !importer
-            .runtime()
-            .contains(&compilation.runtime_names, runtime.as_str())
-            || !old_chunks.get(importer_id).is_some_and(|(runtimes, _)| {
-              runtimes.contains(&compilation.runtime_names, runtime.as_str())
-            })
+          if !importer.runtime().contains_id(runtime)
+            || !old_chunks
+              .get(importer_id)
+              .is_some_and(|(runtimes, _)| runtimes.contains_id(runtime))
           {
             continue;
           }
@@ -685,7 +665,7 @@ async fn generate_hot_update(
       new_css_hashes.and_then(|hashes| hashes.mini_css.as_ref()),
     );
 
-    for removed in removed_from_runtime.iter(&compilation.runtime_names) {
+    for removed in removed_from_runtime.ids() {
       if let Some(info) = hot_update_main_content_by_runtime.get_mut(&removed) {
         info.removed_chunk_ids.insert(chunk_id.clone());
         if old_css_hashes.is_some_and(|hashes| hashes.css.is_some()) {
@@ -700,7 +680,7 @@ async fn generate_hot_update(
     // Independent of whether the chunk carries updated js modules: a chunk
     // holding only extracted css has no js update when its stylesheet changes.
     if current_chunk.is_some() {
-      for runtime in new_runtime.iter(&compilation.runtime_names) {
+      for runtime in new_runtime.ids() {
         if let Some(info) = hot_update_main_content_by_runtime.get_mut(&runtime) {
           if css_update == CssUpdate::Removed {
             info.css_removed_chunk_ids.insert(chunk_id.clone());
@@ -752,10 +732,10 @@ async fn generate_hot_update(
           new_modules.push(*module_identifier);
         }
       }
-      for removed in removed_from_runtime.iter(&compilation.runtime_names) {
+      for removed in removed_from_runtime.ids() {
         if !runtimes
           .values()
-          .any(|runtime| runtime.contains(&compilation.runtime_names, removed.as_str()))
+          .any(|runtime| runtime.contains_id(removed))
           && let Some(content) = hot_update_main_content_by_runtime.get_mut(&removed)
         {
           content.removed_modules.insert(old_module_id.clone());
@@ -939,13 +919,11 @@ async fn generate_hot_update(
       }
 
       if !full {
-        new_runtime
-          .iter(&compilation.runtime_names)
-          .for_each(|runtime| {
-            if let Some(info) = hot_update_main_content_by_runtime.get_mut(&runtime) {
-              info.updated_chunk_ids.insert(chunk_id.clone());
-            }
-          });
+        for runtime in new_runtime.ids() {
+          if let Some(info) = hot_update_main_content_by_runtime.get_mut(&runtime) {
+            info.updated_chunk_ids.insert(chunk_id.clone());
+          }
+        }
       }
     }
   }
@@ -962,7 +940,8 @@ async fn generate_hot_update(
   }
 
   let mut hot_update_main_content_by_filename = HashMap::default();
-  for (runtime, content) in hot_update_main_content_by_runtime {
+  for (id, content) in hot_update_main_content_by_runtime {
+    let runtime = compilation.runtime_names.name(id);
     let filename = compilation
       .get_path(
         &compilation.options.output.hot_update_main_filename,

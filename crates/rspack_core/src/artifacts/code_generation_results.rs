@@ -8,7 +8,10 @@ use rspack_collections::IdentifierMap;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_intern::{Atom, AtomSet};
 use rspack_sources::BoxSource;
-use rspack_util::ext::{AsAny, IntoAny};
+use rspack_util::{
+  ext::{AsAny, IntoAny},
+  sort::SortExt,
+};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
@@ -450,8 +453,14 @@ impl CodeGenerationResults {
 
     if let Some(runtime) = runtime {
       return entry.get(runtime).ok_or_else(|| {
+        let requested = self.runtime_names.sorted_names(runtime.bits());
+        let mut available = entry
+          .iter()
+          .map(|(bits, _)| self.runtime_names.sorted_names(bits))
+          .collect::<Vec<_>>();
+        available.sort_introsort();
         rspack_error::error!(
-          "Failed to code generation result for {module_identifier} with runtime {runtime:?} \n {entry:?}"
+          "No code generation result for {module_identifier} with runtime {requested:?}. Available runtimes: {available:?}"
         )
       });
     }

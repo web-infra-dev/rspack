@@ -93,9 +93,7 @@ impl rspack_allocative::Allocative for TinyBitSet {
   fn visit<'a, 'b: 'a>(&self, visitor: &'a mut rspack_allocative::Visitor<'b>) {
     let mut visitor = visitor.enter_self_sized::<Self>();
     if let TinyBitSetRepr::Heap(set) = &self.0 {
-      // Visit the bitset through its `Allocative` adapter so its buffer is
-      // recorded as a separate heap allocation instead of inline bytes.
-      visitor.visit_field(rspack_allocative::Key::new("heap"), set.as_ref());
+      visitor.visit_field(rspack_allocative::Key::new("heap"), set);
     }
     visitor.exit();
   }

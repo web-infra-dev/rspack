@@ -43,7 +43,12 @@ export default defineConfig({
           const hash = chunkGraph.getModuleHash(shared, 'a');
           if (extractShared) {
             expect(hash).toBeNull();
-            expect(() => codeGenerationResults.get(shared, 'a')).toThrow();
+            expect(() => codeGenerationResults.get(shared, 'a')).toThrow(
+              'with runtime ["a"]. Available runtimes: [["a", "b"]]',
+            );
+            expect(() => codeGenerationResults.get(shared, 'a_b')).toThrow(
+              'Runtime ["a_b"] contains an unknown name',
+            );
           } else {
             expect(hash).toBeTruthy();
             expect(codeGenerationResults.get(shared, 'a')).toBeTruthy();

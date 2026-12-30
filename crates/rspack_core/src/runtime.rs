@@ -203,6 +203,15 @@ impl RuntimeNames {
     self.read_table().display_key(bits)
   }
 
+  pub(crate) fn sorted_names(&self, bits: &TinyBitSet) -> SmallVec<[SmolStr; 4]> {
+    let table = self.read_table();
+    table
+      .sorted_ids(bits)
+      .into_iter()
+      .map(|id| table.names_by_id[id.index()].clone())
+      .collect()
+  }
+
   fn display_from_names<'a>(names: impl Iterator<Item = &'a str>) -> RuntimeKey {
     let mut display = SmolStrBuilder::new();
     for (index, name) in names.enumerate() {
@@ -266,7 +275,6 @@ pub struct RuntimeSpec {
   bits: TinyBitSet,
   /// Lazily built display key. The unambiguous identity key is derived on
   /// demand. Always kept in sync with `bits` by invalidating it on `extend`.
-  #[cfg_attr(allocative, allocative(skip))]
   display_key: OnceCell<Box<RuntimeKey>>,
 }
 
@@ -472,15 +480,7 @@ impl RuntimeSpec {
 
   /// The runtime names of this spec, ordered by name.
   pub fn iter(&self, runtime_names: &RuntimeNames) -> impl Iterator<Item = SmolStr> + use<> {
-    runtime_names
-      .with_table(|table| {
-        table
-          .sorted_ids(&self.bits)
-          .into_iter()
-          .map(|id| table.names_by_id[id.index()].clone())
-          .collect::<SmallVec<[_; 4]>>()
-      })
-      .into_iter()
+    runtime_names.sorted_names(&self.bits).into_iter()
   }
 
   pub fn extend(&mut self, other: &Self) {

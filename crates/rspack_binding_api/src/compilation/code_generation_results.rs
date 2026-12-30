@@ -113,16 +113,15 @@ impl CodeGenerationResults {
       let rt: Option<rspack_core::RuntimeSpec> = match runtime {
         None => None,
         Some(val) => {
-          let spec = match val {
-            Either::A(name) => rspack_core::RuntimeSpec::lookup_name(runtime_names, &name),
-            Either::B(names) => rspack_core::RuntimeSpec::lookup_names(
-              runtime_names,
-              names.iter().map(String::as_str),
-            ),
+          let names = match &val {
+            Either::A(name) => std::slice::from_ref(name),
+            Either::B(names) => names.as_slice(),
           };
-          let Some(spec) = spec else {
+          let Some(spec) =
+            rspack_core::RuntimeSpec::lookup_names(runtime_names, names.iter().map(String::as_str))
+          else {
             return Err(napi::Error::from_reason(format!(
-              "Failed to find code generation result for {} with an unknown runtime",
+              "No code generation result for {}. Runtime {names:?} contains an unknown name",
               module.identifier
             )));
           };
