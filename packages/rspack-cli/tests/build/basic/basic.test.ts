@@ -182,6 +182,32 @@ describe('build command', () => {
     expect(mainJs).not.toContain('CONFIG');
   });
 
+  it('should bundle every repeated entry option in order', async () => {
+    const { exitCode, stderr, stdout } = await run(
+      __dirname,
+      [
+        '--entry',
+        './src/other.js',
+        '--entry',
+        './src/entry.js',
+        '--output-path',
+        'dist/multiple-entries',
+      ],
+      {},
+      {},
+      true,
+    );
+    const mainJs = await readFile(
+      resolve(__dirname, 'dist/multiple-entries/main.js'),
+      'utf-8',
+    );
+
+    expect(exitCode).toBe(0);
+    expect(stderr).toBeFalsy();
+    expect(stdout).toBeTruthy();
+    expect(mainJs).toMatch(/other[\s\S]*CONFIG/);
+  });
+
   it.each(['-o', '--output-path', '--outputPath'])(
     'output-path option %s should have higher priority than config',
     async (command) => {

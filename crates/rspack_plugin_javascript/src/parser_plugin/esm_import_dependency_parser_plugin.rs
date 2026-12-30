@@ -446,7 +446,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let settings = ESMSpecifierData::downcast_ref(tag_info.data.as_deref()?).clone();
 
     let non_optional_members = get_non_optional_part(members, members_optionals);
-    let span = if members.len() > non_optional_members.len() {
+    let has_optional_member = non_optional_members.len() < members.len();
+    let span = if has_optional_member {
       let expr = get_non_optional_member_chain_from_expr(
         ast,
         callee,
@@ -487,7 +488,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
       .strict_this_context_on_imports
       .unwrap_or(false)
       && !direct_import
-      && members.len() == non_optional_members.len();
+      && !has_optional_member;
+    dep.optional_member_call = call_expr.optional(ast) && !direct_import && !has_optional_member;
     let dep_id = *dep.id();
     let dep_idx = parser.next_dependency_idx();
     parser.add_dependency(BoxDependency::new(dep));

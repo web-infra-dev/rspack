@@ -2,7 +2,7 @@
 authors.workspace    = true
 categories           = ["development-tools"]
 description          = "ESM / CJS module resolution"
-edition              = "2021"
+edition.workspace    = true
 homepage.workspace   = true
 include              = ["/src"]
 keywords             = ["node", "resolve", "cjs", "esm", "enhanced-resolve"]
