@@ -19,6 +19,10 @@ export function ensureWorkerPool(): Promise<never> {
   return Promise.reject(new Error('Not support browser'));
 }
 
+export function runWorkerCall(): Promise<never> {
+  return Promise.reject(new Error('Not support browser'));
+}
+
 export function registerWorkerPool(): void {}
 
 export function registerParallelLoader(): void {}

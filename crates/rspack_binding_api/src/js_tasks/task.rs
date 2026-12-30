@@ -5,7 +5,10 @@ use std::{
   task::Poll,
 };
 
-use napi::bindgen_prelude::FromNapiValue;
+use napi::{
+  bindgen_prelude::{Buffer, BufferSlice, FromNapiValue, ToNapiValue},
+  sys,
+};
 use napi_derive::napi;
 use rspack_core::{LoaderContext, RunnerContext};
 use rspack_error::{Result, error};
@@ -14,12 +17,68 @@ use tokio::sync::{oneshot, watch};
 
 use crate::plugins::js_loader::{JsLoaderRunRequest, JsLoaderRunResult, WorkerLoaderContextData};
 
+#[napi(object, object_from_js = false)]
+pub struct JsCallRequest {
+  pub module: String,
+  pub method: String,
+  pub args: Buffer,
+}
+
+pub struct CallRequest {
+  module: String,
+  method: String,
+  args: Vec<u8>,
+  result: Option<oneshot::Sender<Result<CallResult>>>,
+}
+
+impl ToNapiValue for CallRequest {
+  unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
+    let request = JsCallRequest {
+      module: val.module,
+      method: val.method,
+      args: val.args.into(),
+    };
+    unsafe { ToNapiValue::to_napi_value(env, request) }
+  }
+}
+
+pub struct CallResult(pub Vec<u8>);
+
+impl FromNapiValue for CallResult {
+  unsafe fn from_napi_value(env: sys::napi_env, val: sys::napi_value) -> napi::Result<Self> {
+    let bytes = unsafe { BufferSlice::from_napi_value(env, val)? };
+    Ok(Self(bytes.to_vec()))
+  }
+}
+
+#[allow(clippy::large_enum_variant)]
 #[napi(object_from_js = false)]
 pub enum JsTask {
-  Loader { request: JsLoaderRunRequest },
+  Loader {
+    request: JsLoaderRunRequest,
+  },
+  Call {
+    #[napi(ts_type = "JsCallRequest")]
+    request: CallRequest,
+  },
 }
 
 impl JsTask {
+  pub(super) fn from_call(
+    module: String,
+    method: String,
+    args: Vec<u8>,
+  ) -> (Self, oneshot::Receiver<Result<CallResult>>) {
+    let (result, reply) = oneshot::channel();
+    let request = CallRequest {
+      module,
+      method,
+      args,
+      result: Some(result),
+    };
+    (Self::Call { request }, reply)
+  }
+
   pub(crate) fn try_from_loader_context(
     loader_context: &mut LoaderContext<RunnerContext>,
     execution_span: std::ops::Range<usize>,
@@ -94,6 +153,15 @@ impl JsTask {
           .call_worker(worker, cancel_rx, result)
           .await
       }
+      Self::Call { mut request } => {
+        let result = request
+          .result
+          .take()
+          .expect("call task is missing result channel");
+        Self::Call { request }
+          .call_worker(worker, cancel_rx, result)
+          .await
+      }
     }
   }
 
@@ -101,6 +169,11 @@ impl JsTask {
     match self {
       Self::Loader { mut request } => {
         if let Some(result) = request.context.take_worker_result() {
+          let _ = result.send(Err(error!("{message}")));
+        }
+      }
+      Self::Call { mut request } => {
+        if let Some(result) = request.result.take() {
           let _ = result.send(Err(error!("{message}")));
         }
       }

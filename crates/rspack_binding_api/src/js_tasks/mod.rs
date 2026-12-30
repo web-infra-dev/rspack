@@ -150,6 +150,27 @@ pub fn ensure_js_task_pool(env: Env, owner_thread_id: u32) -> napi::Result<()> {
   ensure_owner_dispatcher(&env, owner_thread_id)
 }
 
+#[napi(ts_return_type = "Promise<Buffer>")]
+pub fn run_js_call_task<'env>(
+  env: &'env Env,
+  owner_thread_id: u32,
+  module: String,
+  method: String,
+  args: BufferSlice<'_>,
+) -> napi::Result<PromiseRaw<'env, Buffer>> {
+  let dispatcher = dispatcher_for_owner(owner_thread_id)
+    .ok_or_else(|| napi::Error::from_reason("JS task pool is unavailable"))?;
+  let (task, reply) = JsTask::from_call(module, method, args.to_vec());
+  dispatcher.dispatch_worker(task);
+  rspack_napi::runtime::promise_from_future(env, async move {
+    let result = reply
+      .await
+      .map_err(|_| napi::Error::from_reason("JS task was cancelled"))?
+      .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+    Ok(result.0.into())
+  })
+}
+
 #[napi]
 pub fn close_js_task_pool(owner_thread_id: u32) {
   if !cfg!(target_family = "wasm") {

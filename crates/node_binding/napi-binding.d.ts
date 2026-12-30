@@ -748,6 +748,12 @@ export interface JsCacheGroupTestCtx {
   module: Module
 }
 
+export interface JsCallRequest {
+  module: string
+  method: string
+  args: Buffer
+}
+
 export interface JsChunkAssetArgs {
   chunk: Chunk
   filename: string
@@ -1646,6 +1652,7 @@ export interface JsTap {
 
 export type JsTask =
   | { type: 'Loader'; request: JsLoaderRunRequest }
+  | { type: 'Call'; request: JsCallRequest }
 
 export interface JsVirtualFile {
   path: string
@@ -3633,6 +3640,8 @@ export interface Restriction {
   path?: string
   regex?: string
 }
+
+export declare function runJsCallTask(ownerThreadId: number, module: string, method: string, args: Buffer): Promise<Buffer>
 
 export interface SourceMapDevToolPluginOptions {
   append?: (false | null) | string | Function

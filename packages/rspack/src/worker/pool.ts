@@ -1,12 +1,18 @@
 import { createRequire } from 'node:module';
 import { availableParallelism } from 'node:os';
 import path from 'node:path';
+import { deserialize, serialize } from 'node:v8';
 import { SHARE_ENV, threadId } from 'node:worker_threads';
-import { closeJsTaskPool, ensureJsTaskPool } from '@rspack/binding';
+import {
+  closeJsTaskPool,
+  ensureJsTaskPool,
+  runJsCallTask,
+} from '@rspack/binding';
 import type { Tinypool } from 'tinypool' with { 'resolution-mode': 'import' };
 import type { Compiler } from '../Compiler';
 import { isWasmBinding } from '../util/isWasmBinding';
-import type { WorkerThreadData } from './types';
+import { deserializeError } from '../util/worker/error';
+import type { WorkerCallResponse, WorkerThreadData } from './types';
 
 export function getOwnerThreadId(): number {
   return isWasmBinding() ? 0 : threadId;
@@ -126,6 +132,20 @@ export function ensureWorkerPool(): Promise<Tinypool> {
     console.warn('Failed to initialize worker pool:', error);
   });
   return pool;
+}
+
+export async function runWorkerCall(
+  module: string,
+  method: string,
+  args: unknown[],
+): Promise<unknown> {
+  const serializedArgs = serialize(args);
+  await ensureWorkerPool();
+  const response: WorkerCallResponse = deserialize(
+    await runJsCallTask(getOwnerThreadId(), module, method, serializedArgs),
+  );
+  if (!response.ok) throw deserializeError(response.error);
+  return response.value;
 }
 
 const registeredWorkerPoolCompilers = new WeakSet<Compiler>();

@@ -24,6 +24,12 @@ import type { CompilationParams } from './Compilation';
 import { Compilation, getCompilationByBinding } from './Compilation';
 import { ContextModuleFactory } from './ContextModuleFactory';
 import { bindingHelpers } from './util/bindingHelpers';
+import {
+  type CompilerWorker,
+  type CompilerWorkerModule,
+  type CompilerWorkerOptions,
+  CompilerWorkers,
+} from './worker/CompilerWorker';
 import { getOwnerThreadId } from './worker/pool';
 import type {
   EntryNormalized,
@@ -155,6 +161,8 @@ class Compiler {
   #registers?: binding.RegisterJsTaps;
 
   #ruleSet: RuleSetCompiler;
+
+  #workers?: CompilerWorkers;
 
   hooks: CompilerHooks;
 
@@ -818,6 +826,18 @@ class Compiler {
         return callback(null, this.#compilation);
       });
     });
+  }
+
+  worker<M extends object = CompilerWorkerModule>(
+    workerPath: string | URL,
+    options?: CompilerWorkerOptions,
+  ): CompilerWorker<M> {
+    if (this.isChild()) return this.root.worker<M>(workerPath, options);
+    this.#workers ??= new CompilerWorkers(this);
+    return this.#workers.get(
+      workerPath,
+      options,
+    ) as unknown as CompilerWorker<M>;
   }
 
   close(callback: (error?: Error | null) => void) {

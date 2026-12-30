@@ -78,6 +78,11 @@ export { ModuleFilenameHelpers };
 export const WebpackError = Error;
 
 export type { Watching } from './Watching';
+export type {
+  CompilerWorker,
+  CompilerWorkerModule,
+  CompilerWorkerOptions,
+} from './worker/CompilerWorker';
 
 import * as sources from './sources';
 

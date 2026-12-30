@@ -181,6 +181,67 @@ function getCache(name: string): CacheFacade;
   </CollapsePanel>
 </Collapse>
 
+### worker
+
+将一个模块绑定到共享的 JavaScript worker pool，使插件可以在 worker 线程上运行该模块的导出方法。worker pool 由进程内的所有 compiler 以及[并行 loader](/config/module-rules#rulesuseparallel) 共享，因此插件无需自行创建线程。
+
+```ts
+function worker<M extends object = CompilerWorkerModule>(
+  workerPath: string | URL,
+  options?: {
+    numWorkers?: number;
+  },
+): CompilerWorker<M>;
+
+interface CompilerWorker<M> {
+  run(method: string, ...args: any[]): Promise<any>;
+}
+```
+
+- `workerPath`：CommonJS 或 ES 模块的绝对路径或 `file:` URL。
+- `options.numWorkers`：设置为 `0` 时在主线程上运行调用。其他值都会使用 worker pool，且不会改变其大小，worker pool 的大小由 [`rspack.setGlobalOptions()`](/api/javascript-api/#rspacksetglobaloptions) 设置。
+
+`worker.run(method, ...args)` 会调用模块的导出方法，并返回其结果。例如，在 worker 线程上压缩产物：
+
+```js title="minify-worker.js"
+const { minify } = require('some-minifier');
+
+exports.minify = async (code, options) => (await minify(code, options)).code;
+```
+
+```js title="MinifyPlugin.js"
+class MinifyPlugin {
+  apply(compiler) {
+    const { Compilation, sources } = compiler.rspack;
+
+    compiler.hooks.compilation.tap('MinifyPlugin', (compilation) => {
+      compilation.hooks.processAssets.tapPromise(
+        {
+          name: 'MinifyPlugin',
+          stage: Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE,
+        },
+        async (assets) => {
+          const worker = compiler.worker(require.resolve('./minify-worker.js'));
+          const names = Object.keys(assets).filter((name) =>
+            name.endsWith('.js'),
+          );
+
+          await Promise.all(
+            names.map(async (name) => {
+              const source = assets[name].source().toString();
+              const code = await worker.run('minify', source, {
+                compress: true,
+              });
+              compilation.updateAsset(name, new sources.RawSource(code));
+            }),
+          );
+        },
+      );
+    });
+  }
+}
+```
+
 ### purgeInputFileSystem
 
 停止对文件系统的读取循环，它内部包含定时器，可能会导致 `compiler.close` 后进程依然无法退出。
