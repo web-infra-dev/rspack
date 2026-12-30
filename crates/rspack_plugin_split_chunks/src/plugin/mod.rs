@@ -609,10 +609,21 @@ impl SplitChunksPlugin {
 
         self.split_from_original_chunks(&used_chunks, new_chunk, compilation);
 
+        // A shared placement is a subset of the winner's modules. Only a
+        // complete placement can reuse the winner's already computed sum.
+        let placed_exact_size = match &placed_module_chunks {
+          ModuleChunkMap::Shared { modules, .. }
+            if !module_group_map.is_empty() && modules.len() == module_group.modules.len() =>
+          {
+            module_group.exact_shared_size()
+          }
+          _ => None,
+        };
         self.remove_all_modules_from_other_module_groups(
           &placed_module_chunks,
           &mut module_group_map,
           &module_sizes,
+          placed_exact_size,
           &mut ranking,
         );
 

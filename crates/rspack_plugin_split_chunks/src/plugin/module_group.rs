@@ -38,7 +38,9 @@ use crate::{
     is_default_module_type_filter,
   },
   min_size::remove_min_size_violating_modules,
-  module_group::{CandidateUpdate, IndexedCacheGroup, ModuleGroup, ModuleGroupKey},
+  module_group::{
+    CandidateUpdate, ExactSharedSize, IndexedCacheGroup, ModuleGroup, ModuleGroupKey,
+  },
   options::{
     cache_group::CacheGroup,
     cache_group_test::{CacheGroupTest, CacheGroupTestFnCtx},
@@ -1668,6 +1670,7 @@ impl SplitChunksPlugin {
     placed_module_chunks: &ModuleChunkMap,
     module_group_map: &mut ModuleGroupMap,
     module_sizes: &ModuleSizes,
+    placed_exact_size: Option<ExactSharedSize>,
     ranking: &mut GroupRanking,
   ) {
     if module_group_map.is_empty() {
@@ -1698,6 +1701,7 @@ impl SplitChunksPlugin {
           group,
           placed_module_chunks,
           module_sizes,
+          placed_exact_size,
           &mut duplicated_modules,
         ) {
           CandidateUpdate::Discard => invalid.push(key.clone()),
@@ -1729,6 +1733,7 @@ impl SplitChunksPlugin {
             group,
             placed_module_chunks,
             module_sizes,
+            placed_exact_size,
             duplicated_modules,
           ) {
             CandidateUpdate::Discard => Some(Either::Left(key.clone())),
@@ -1766,6 +1771,7 @@ impl SplitChunksPlugin {
     other_module_group: &mut ModuleGroup,
     placed_module_chunks: &ModuleChunkMap,
     module_sizes: &ModuleSizes,
+    placed_exact_size: Option<ExactSharedSize>,
     duplicated_modules: &mut Vec<ModuleIdentifier>,
   ) -> CandidateUpdate {
     duplicated_modules.clear();
@@ -1774,6 +1780,7 @@ impl SplitChunksPlugin {
       placed_module_chunks,
       cache_group,
       module_sizes,
+      placed_exact_size,
       duplicated_modules,
     ) {
       CandidateUpdate::Updated => {}

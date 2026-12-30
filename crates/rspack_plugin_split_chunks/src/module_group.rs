@@ -154,6 +154,15 @@ pub(crate) enum CandidateUpdate {
   Discard,
 }
 
+/// The unweighted sum of one source type, with exact integer arithmetic.
+#[derive(Clone, Copy)]
+pub(crate) struct ExactSharedSize {
+  ty: SourceType,
+  bytes: f64,
+}
+
+const EXACT_SUM_LIMIT: f64 = (1u64 << f64::MANTISSA_DIGITS) as f64;
+
 #[derive(Debug)]
 pub(crate) struct ModuleGroup {
   pub modules: IdentifierSet,
@@ -222,6 +231,7 @@ impl ModuleGroup {
   const SELECTABLE: u8 = 1 << 0;
   const PLACEMENT_CHANGED: u8 = 1 << 1;
   const SIZE_REDUCTION_STALE: u8 = 1 << 2;
+  const EXACT_SHARED_SIZE: u8 = 1 << 3;
 
   /// Only threshold-invalid candidates are skipped by selection. Cleanup can
   /// make them selectable again within this priority's existing queue.
@@ -410,9 +420,37 @@ impl ModuleGroup {
     }
   }
 
-  pub fn remove_shared_modules(&mut self, modules: &IdentifierSet) {
+  fn remove_shared_modules(
+    &mut self,
+    modules: &IdentifierSet,
+    removed_size: Option<ExactSharedSize>,
+  ) {
     debug_assert!(self.uses_shared_module_chunks());
     if self.modules.len() > modules.len() {
+      if let Some(removed) = removed_size
+        && let Some(current) = self.exact_shared_size()
+        && current.ty == removed.ty
+        && current.bytes >= removed.bytes
+      {
+        // The old removal walk uses this order. Only the complete set can
+        // reuse the winner's total; preserve the exact prefix on a partial hit.
+        let mut ordered = modules.iter().copied();
+        if let Some(prefix) = ordered.position(|module| !self.modules.remove(&module)) {
+          self.removed.extend(modules.iter().copied().take(prefix));
+          self.remove_modules(ordered);
+          return;
+        }
+
+        // Each old subtraction stays nonnegative and exactly representable,
+        // so its clamp is inert and the combined subtraction is identical.
+        let remaining = current.bytes - removed.bytes;
+        *self
+          .sizes
+          .get_mut(&current.ty)
+          .expect("exact shared source type should exist") = remaining;
+        self.size_reduction = remaining;
+        return;
+      }
       // The original intersection walks `modules` in this case. Remove while
       // walking the same set to avoid probing the group twice per match.
       self.remove_modules(modules.iter().copied());
@@ -498,6 +536,7 @@ impl ModuleGroup {
     placed: &ModuleChunkMap,
     cache: &CacheGroup,
     module_sizes: &ModuleSizes,
+    placed_exact_size: Option<ExactSharedSize>,
     scratch: &mut Vec<ModuleIdentifier>,
   ) -> CandidateUpdate {
     let minimum = (cache.min_chunks as usize).max(1);
@@ -642,7 +681,7 @@ impl ModuleGroup {
         } else {
           // The original module deletion is the viable or more beneficial update.
           let before = self.modules.len();
-          self.remove_shared_modules(modules);
+          self.remove_shared_modules(modules, placed_exact_size);
           changed = self.modules.len() != before;
         }
       }
@@ -741,21 +780,43 @@ impl ModuleGroup {
     self.size_reduction
   }
 
+  pub(crate) fn exact_shared_size(&self) -> Option<ExactSharedSize> {
+    if self.candidate_flags & Self::EXACT_SHARED_SIZE == 0
+      || !self.uses_shared_module_chunks()
+      || self.pending_initial_sizes
+      || !self.removed.is_empty()
+      || self.sizes.len() != 1
+    {
+      return None;
+    }
+    let (&ty, &bytes) = self.sizes.iter().next()?;
+    ((0.0..EXACT_SUM_LIMIT).contains(&bytes) && bytes.to_bits() == self.size_reduction.to_bits())
+      .then_some(ExactSharedSize { ty, bytes })
+  }
+
   pub fn get_sizes(&mut self, module_sizes: &ModuleSizes) -> &SplitChunkSizes {
     if !self.pending_initial_sizes && self.removed.is_empty() {
       return &self.sizes;
     }
+    let shared = self.uses_shared_module_chunks();
+    let mut exact_initial = shared
+      && self.pending_initial_sizes
+      && self.removed.is_empty()
+      && self.sizes.is_empty()
+      && self.size_reduction.to_bits() == 0;
     let mut sizes = SizeAccumulator {
       sizes: &mut self.sizes,
       cached: None,
     };
     let mut total_size = self.size_reduction;
     if self.pending_initial_sizes {
+      self.candidate_flags &= !Self::EXACT_SHARED_SIZE;
       // The comparison snapshot is captured before any module is removed and
       // before the first size comparison. It also supplies the initial size
       // accumulation in the original iteration order without a second copy.
       for module in self.modules_for_compare.as_slice() {
         let module_sizes = module_sizes.get(module).expect("should have module size");
+        exact_initial &= module_sizes.is_exact_single_source();
         self.has_modules_without_source_types |= module_sizes.is_empty();
         for (ty, s) in module_sizes.iter() {
           let size = sizes.get(*ty);
@@ -779,8 +840,13 @@ impl ModuleGroup {
 
     sizes.finish();
     // A named group keeps its own size reduction in the slot instead.
-    if self.uses_shared_module_chunks() {
+    if shared {
       self.size_reduction = total_size;
+      // Nonnegative integral additions are exact while the total is below
+      // the limit. This proof concerns the raw sum, not the weighted rank.
+      if exact_initial && self.sizes.len() == 1 && total_size < EXACT_SUM_LIMIT {
+        self.candidate_flags |= Self::EXACT_SHARED_SIZE;
+      }
     }
     &self.sizes
   }

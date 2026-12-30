@@ -265,15 +265,22 @@ pub fn get_module_sizes<T: ParallelIterator<Item = ModuleIdentifier>>(
         .module_by_identifier(&module)
         .expect("should have module");
       let sizes = match module.source_types(module_graph) {
-        [ty] => SmallVec::from_buf([(*ty, module.size(Some(ty)))]),
-        types => types
-          .iter()
-          .map(|ty| (*ty, module.size(Some(ty))))
-          .collect::<FxHashMap<_, _>>()
-          .into_iter()
-          .collect(),
+        [ty] => {
+          let size = module.size(Some(ty));
+          let exact = f64::from(size as u32).to_bits() == size.to_bits();
+          ModuleSourceSizes(SmallVec::from_buf([(*ty, size)]), exact)
+        }
+        types => ModuleSourceSizes(
+          types
+            .iter()
+            .map(|ty| (*ty, module.size(Some(ty))))
+            .collect::<FxHashMap<_, _>>()
+            .into_iter()
+            .collect(),
+          false,
+        ),
       };
-      (module.identifier(), ModuleSourceSizes(sizes))
+      (module.identifier(), sizes)
     })
     .collect::<IdentifierMap<_>>()
 }
@@ -292,9 +299,14 @@ pub struct FallbackCacheGroup {
 /// common single source type inline, retaining the original map's iteration
 /// order so size accumulation performs the same floating-point operations.
 #[derive(Debug)]
-pub struct ModuleSourceSizes(SmallVec<[(SourceType, f64); 1]>);
+pub struct ModuleSourceSizes(SmallVec<[(SourceType, f64); 1]>, bool);
 
 impl ModuleSourceSizes {
+  /// The sole contribution is an exactly representable nonnegative integer.
+  pub(crate) fn is_exact_single_source(&self) -> bool {
+    self.1
+  }
+
   pub fn iter(&self) -> impl Iterator<Item = (&SourceType, &f64)> {
     self.0.iter().map(|(ty, size)| (ty, size))
   }
