@@ -1270,7 +1270,9 @@ impl ModuleConcatenationPlugin {
     let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
     // Every eligible module is in at least one chunk. If all chunks have the same
     // singleton runtime, the module's union would produce that same runtime.
-    let shared_runtime = {
+    let shared_runtime = if cache_modules.is_empty() {
+      None
+    } else {
       let mut chunk_runtimes = chunk_by_ukey.values().map(|chunk| chunk.runtime());
       chunk_runtimes.next().filter(|first| {
         first.len() == 1 && chunk_runtimes.all(|runtime| runtime.len() == 1 && runtime == *first)
