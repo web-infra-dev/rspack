@@ -519,7 +519,8 @@ module.exports = "data:,";
       all_loaders
     };
 
-    let request = stringify_resolved_loaders_and_resource(None, &resolved_loaders, resource);
+    let request = stringify_resolved_loaders_and_resource(None, &resolved_loaders, resource)
+      .unwrap_or_else(|| resource.to_owned());
     let has_metadata = resolved_loaders
       .iter()
       .any(|resolved| resolved.metadata.is_some());
@@ -712,9 +713,9 @@ fn stringify_resolved_loaders_and_resource(
   match_resource: Option<&str>,
   loaders: &[ResolvedLoader],
   resource: &str,
-) -> String {
+) -> Option<String> {
   if loaders.is_empty() && match_resource.is_none() {
-    return resource.to_owned();
+    return None;
   }
   let size = match_resource.map_or(0, |s| s.len() + "!=!".len())
     + loaders
@@ -731,7 +732,7 @@ fn stringify_resolved_loaders_and_resource(
     write!(request, "{}!", resolved.loader.request()).expect("infallible write to String");
   }
   request.push_str(resource);
-  request
+  Some(request)
 }
 
 fn extract_loader_reference_ident(loader_request: &str) -> Option<Cow<'_, str>> {
@@ -827,7 +828,8 @@ async fn resolve_each_with_metadata(
 pub struct NormalModuleCreateData {
   pub raw_request: String,
   pub request: String,
-  pub user_request: String,
+  /// Absent when the original resource itself is the user request.
+  pub user_request: Option<String>,
   pub module_type: ModuleType,
   pub layer: Option<ModuleLayer>,
   pub import_phase: ImportPhase,
@@ -853,6 +855,9 @@ impl NormalModuleCreateData {
     if self.resource_resolve_data.resource() == new_resource {
       return;
     }
+    self
+      .user_request
+      .get_or_insert_with(|| self.resource_resolve_data.resource().to_owned());
     let parsed = parse_resource(&new_resource);
     Arc::make_mut(&mut self.resource_resolve_data).update(
       new_resource,
