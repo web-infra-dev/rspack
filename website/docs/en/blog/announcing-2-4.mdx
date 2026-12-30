@@ -67,15 +67,17 @@ Rspack 2.4 is now available! This release brings faster builds, smaller bundles,
 
 ## Performance improvements \{#performance}
 
-In our [react-dashboard](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467) benchmark, Rspack 2.4 significantly sped up cold builds, builds with persistent caching, and HMR compilation.
+Rspack 2.4 speeds up cold builds, cached builds, and HMR compilation compared with Rspack 2.3.
 
-Compared with Rspack 2.3, Rspack 2.4 reduced average cold build time by **14.0%** and average build time with persistent caching by **32.1%**. In development mode, average HMR compilation time fell by **18.9%**.
+Average cold build time fell by **14.0%**. With persistent caching enabled, average build time fell by **32.1%**. In development mode, average HMR compilation time dropped by **18.9%**.
 
 ![On react-dashboard, mean cold build time fell by 14.0% and cached build time by 32.1%. Mean HMR compilation time fell by 18.9%, from 40.76 ms to 33.04 ms.](/rspack-v2-4-cold-build.svg)
 
 Average peak memory usage (RSS) for cold builds fell from 1,422.5 MiB to 1,033.4 MiB, a **27.4% reduction**.
 
 ![Mean peak RSS for cold builds on react-dashboard decreased by 27.4%.](/rspack-v2-4-peak-memory.svg)
+
+[Data source](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467)
 
 ### Lazy barrel optimization \{#lazy-barrel}
 
@@ -199,7 +201,7 @@ export default {
 
 ### Smaller function calls \{#smaller-function-calls}
 
-Rspack 2.4 analyzes ESM and CommonJS exports and emits `mod.fn()` directly instead of `(0, mod.fn)()` whenever the function does not use `this` ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)).
+Rspack now analyzes functions exported by ESM and CommonJS modules. When it can confirm that a function does not use `this`, it simplifies `(0, mod.fn)()` to `mod.fn()` ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)).
 
 Bundlers add `(0, ...)` to avoid passing `mod` as `this`, and minifiers often struggle to remove it across modules. This matters most for React apps: because `react` and `react/jsx-runtime` ship as CommonJS and cannot be concatenated, the wrapper used to stay on every `jsx()` and hook call:
 
