@@ -16,7 +16,7 @@ use crate::{
   Chunk, ChunkByUkey, ChunkGraph, ChunkGraphModule, ChunkGroupByUkey, ChunkGroupUkey, ChunkUkey,
   Compilation, ExportsInfoArtifact, Module, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleIdentifier, ModuleRef, RuntimeGlobals, RuntimeModule, SideEffectsStateArtifact, SourceType,
-  find_graph_roots, merge_runtime,
+  find_graph_roots,
 };
 
 #[derive(Debug, Default)]
@@ -1080,7 +1080,7 @@ impl ChunkGraph {
     }
 
     // Merge runtime
-    chunk_a.set_runtime(merge_runtime(chunk_a.runtime(), chunk_b.runtime()));
+    chunk_a.set_runtime(chunk_a.runtime().union(chunk_b.runtime()));
 
     // Collect first because disconnect_chunk_and_module mutates the chunk's module set.
     for module in self.collect_chunk_modules(b, module_graph) {

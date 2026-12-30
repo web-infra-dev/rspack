@@ -5,17 +5,20 @@ use rspack_cacheable::{
   with::{AsCacheable, AsInner, AsMap, AsPreset, AsVec},
 };
 use rspack_collections::IdentifierMap;
-use rspack_hash::{HashDigest, HashFunction, HashSalt, RspackHash, RspackHashDigest, RspackHasher};
+use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_intern::{Atom, AtomSet};
 use rspack_sources::BoxSource;
-use rspack_util::ext::{AsAny, IntoAny};
+use rspack_util::{
+  ext::{AsAny, IntoAny},
+  sort::SortExt,
+};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
   ArchivedCodeGenerationDataConcatenationScopeOutput, ArtifactExt, AssetInfo, BindingCell,
   ChunkInitFragments, CodeGenerationDataConcatenationScopeOutput, ConcatenationScope,
-  ModuleIdentifier, RuntimeGlobals, RuntimeKey, RuntimeSpec, RuntimeSpecMap, SourceType,
-  incremental::IncrementalPasses,
+  ModuleIdentifier, OutputOptions, RuntimeGlobals, RuntimeNames, RuntimeSpec, RuntimeSpecMap,
+  SourceType, TinyBitSet, incremental::IncrementalPasses,
 };
 
 #[cacheable]
@@ -30,7 +33,7 @@ impl CodeGenerationDataNamespaceImports {
 
 #[cacheable_dyn]
 impl CodeGenerationDataItem for CodeGenerationDataNamespaceImports {
-  fn update_hash(&self, hasher: &mut RspackHasher) {
+  fn update_hash(&self, _names: &RuntimeNames, hasher: &mut RspackHasher) {
     std::hash::Hash::hash(&self.0, hasher);
   }
 }
@@ -149,7 +152,7 @@ impl CodeGenerationDataTopLevelDeclarations {
 
 #[cacheable_dyn]
 pub trait CodeGenerationDataItem: Debug + AsAny + IntoAny + Send + Sync {
-  fn update_hash(&self, _hasher: &mut RspackHasher) {}
+  fn update_hash(&self, _names: &RuntimeNames, _hasher: &mut RspackHasher) {}
 }
 
 #[cacheable]
@@ -174,12 +177,6 @@ impl From<ChunkInitFragments> for CodeGenerationDataChunkInitFragments {
   }
 }
 
-impl RspackHash for CodeGenerationDataChunkInitFragments {
-  fn hash(&self, state: &mut RspackHasher) {
-    self.inner.hash(state);
-  }
-}
-
 #[cacheable_dyn]
 impl CodeGenerationDataItem for CodeGenerationDataUrl {}
 
@@ -197,7 +194,7 @@ impl CodeGenerationDataItem for CodeGenerationDataAssetInfo {}
 
 #[cacheable_dyn]
 impl CodeGenerationDataItem for CodeGenerationDataPreservedAssetImport {
-  fn update_hash(&self, hasher: &mut RspackHasher) {
+  fn update_hash(&self, _names: &RuntimeNames, hasher: &mut RspackHasher) {
     RspackHash::hash(self, hasher);
   }
 }
@@ -207,8 +204,16 @@ impl CodeGenerationDataItem for CodeGenerationDataTopLevelDeclarations {}
 
 #[cacheable_dyn]
 impl CodeGenerationDataItem for CodeGenerationDataChunkInitFragments {
-  fn update_hash(&self, hasher: &mut RspackHasher) {
-    RspackHash::hash(self, hasher);
+  fn update_hash(&self, names: &RuntimeNames, hasher: &mut RspackHasher) {
+    // Match the RspackHash encoding of a vector.
+    hasher.write(b"[");
+    for (i, fragment) in self.inner.iter().enumerate() {
+      if i != 0 {
+        hasher.write(b",");
+      }
+      fragment.update_hash(names, hasher);
+    }
+    hasher.write(b"]");
   }
 }
 
@@ -262,9 +267,9 @@ impl CodeGenerationData {
     self.inner.is_empty()
   }
 
-  pub fn update_hash(&self, hasher: &mut RspackHasher) {
+  pub fn update_hash(&self, names: &RuntimeNames, hasher: &mut RspackHasher) {
     for item in &self.inner {
-      item.update_hash(hasher);
+      item.update_hash(names, hasher);
     }
   }
 }
@@ -353,20 +358,15 @@ impl CodeGenerationResultBuilder {
     debug_assert!(result.is_none());
   }
 
-  pub fn set_hash(
-    &mut self,
-    hash_function: &HashFunction,
-    hash_digest: &HashDigest,
-    hash_salt: &HashSalt,
-  ) {
-    let mut hasher = RspackHasher::with_salt(hash_function, hash_salt);
+  pub fn set_hash(&mut self, output: &OutputOptions, names: &RuntimeNames) {
+    let mut hasher = RspackHasher::with_salt(&output.hash_function, &output.hash_salt);
     for (source_type, source) in self.value.sources.as_ref() {
       source_type.hash(&mut hasher);
       std::hash::Hash::hash(source, &mut hasher);
     }
-    self.value.data.update_hash(&mut hasher);
+    self.value.data.update_hash(names, &mut hasher);
     self.value.runtime_requirements.hash(&mut hasher);
-    self.value.hash = Some(hasher.digest(hash_digest));
+    self.value.hash = Some(hasher.digest(&output.hash_digest));
   }
 
   /// Concatenated modules already encode the generated module bodies into
@@ -376,18 +376,17 @@ impl CodeGenerationResultBuilder {
   pub fn set_hash_for_concatenated_module(
     &mut self,
     runtime_hash: &RspackHashDigest,
-    hash_function: &HashFunction,
-    hash_digest: &HashDigest,
-    hash_salt: &HashSalt,
+    output: &OutputOptions,
+    names: &RuntimeNames,
   ) {
-    let mut hasher = RspackHasher::with_salt(hash_function, hash_salt);
+    let mut hasher = RspackHasher::with_salt(&output.hash_function, &output.hash_salt);
     runtime_hash.hash(&mut hasher);
     for source_type in self.value.sources.as_ref().keys() {
       source_type.hash(&mut hasher);
     }
-    self.value.data.update_hash(&mut hasher);
+    self.value.data.update_hash(names, &mut hasher);
     self.value.runtime_requirements.hash(&mut hasher);
-    self.value.hash = Some(hasher.digest(hash_digest));
+    self.value.hash = Some(hasher.digest(&output.hash_digest));
   }
 
   pub fn build(self) -> CodeGenerationResult {
@@ -397,9 +396,12 @@ impl CodeGenerationResultBuilder {
   }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct CodeGenerationResults {
   map: IdentifierMap<RuntimeSpecMap<BindingCell<CodeGenerationResult>>>,
+  /// The runtime names the stored runtimes belong to, kept so lookups that only
+  /// have the results can still resolve a runtime name.
+  runtime_names: Arc<RuntimeNames>,
 }
 
 impl ArtifactExt for CodeGenerationResults {
@@ -407,6 +409,13 @@ impl ArtifactExt for CodeGenerationResults {
 }
 
 impl CodeGenerationResults {
+  pub fn new(runtime_names: Arc<RuntimeNames>) -> Self {
+    Self {
+      map: Default::default(),
+      runtime_names,
+    }
+  }
+
   pub(crate) fn reserve(&mut self, additional: usize) {
     self.map.reserve(additional);
   }
@@ -419,7 +428,7 @@ impl CodeGenerationResults {
     &mut self,
     module_identifier: ModuleIdentifier,
     codegen_res: CodeGenerationResult,
-    runtimes: impl IntoIterator<Item = RuntimeKey>,
+    runtimes: impl IntoIterator<Item = TinyBitSet>,
   ) {
     for runtime in runtimes {
       self.add(
@@ -461,8 +470,14 @@ impl CodeGenerationResults {
 
     if let Some(runtime) = runtime {
       return entry.get(runtime).ok_or_else(|| {
+        let requested = self.runtime_names.sorted_names(runtime.bits());
+        let mut available = entry
+          .iter()
+          .map(|(bits, _)| self.runtime_names.sorted_names(bits))
+          .collect::<Vec<_>>();
+        available.sort_introsort();
         rspack_error::error!(
-          "Failed to code generation result for {module_identifier} with runtime {runtime:?} \n {entry:?}"
+          "No code generation result for {module_identifier} with runtime {requested:?}. Available runtimes: {available:?}"
         )
       });
     }
@@ -497,7 +512,7 @@ impl CodeGenerationResults {
   fn add(
     &mut self,
     module_identifier: ModuleIdentifier,
-    runtime: RuntimeKey,
+    runtime: TinyBitSet,
     result: BindingCell<CodeGenerationResult>,
   ) {
     match self.map.entry(module_identifier) {
@@ -533,6 +548,11 @@ impl CodeGenerationResults {
   pub fn inner(&self) -> &IdentifierMap<RuntimeSpecMap<BindingCell<CodeGenerationResult>>> {
     &self.map
   }
+
+  /// The runtime names the stored runtimes belong to.
+  pub fn runtime_names(&self) -> &RuntimeNames {
+    &self.runtime_names
+  }
 }
 
 #[derive(Debug)]
@@ -540,7 +560,8 @@ pub struct CodeGenerationJob<'a> {
   pub module: ModuleIdentifier,
   pub hash: &'a RspackHashDigest,
   pub runtime: &'a RuntimeSpec,
-  pub runtimes: Vec<RuntimeKey>,
+  /// Other chunk runtimes that share this module hash and generated result.
+  pub additional_runtimes: Vec<&'a RuntimeSpec>,
   // Most jobs have no scope. Keep it out of the queue's inline storage.
   pub scope: Option<Box<ConcatenationScope>>,
 }

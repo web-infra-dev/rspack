@@ -274,9 +274,10 @@ vizejs
 wasi
 WASI
 weapp
-webpack
 webmcp
+webpack
 wext
+workerd
 xcode
 xcrun
 xctrace

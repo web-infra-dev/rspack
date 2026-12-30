@@ -5,6 +5,7 @@ export default defineConfig({
   entry: {
     index: './index.js',
     sut: './sut.js',
+    alpha: './index.js',
   },
   output: {
     pathinfo: 'verbose',

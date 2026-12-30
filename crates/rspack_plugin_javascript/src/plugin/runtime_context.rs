@@ -409,7 +409,7 @@ function {}(moduleId) {{
                     *origin_module,
                     &compilation.build_chunk_graph_artifact.chunk_by_ukey,
                   )
-                  .any(|runtime| runtime.intersection(chunk.runtime()).count() > 0)
+                  .any(|runtime| !runtime.intersect(chunk.runtime()).is_empty())
               })
           } {
             buf2.push(

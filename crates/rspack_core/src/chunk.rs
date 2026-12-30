@@ -9,7 +9,6 @@ use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use ustr::Ustr;
 
 pub(crate) use self::asset_files::ChunkFileLookup;
 use crate::{
@@ -60,7 +59,7 @@ pub struct ChunkRenderResult {
 pub struct ChunkSplitData {
   groups: HashSet<ChunkGroupUkey>,
   id_name_hints: HashSet<String>,
-  runtimes: Vec<Ustr>,
+  runtime: RuntimeSpec,
 }
 
 impl ChunkSplitData {
@@ -68,29 +67,19 @@ impl ChunkSplitData {
     Self {
       groups: HashSet::with_capacity_and_hasher(groups, Default::default()),
       id_name_hints: HashSet::with_capacity_and_hasher(id_name_hints, Default::default()),
-      runtimes: Vec::new(),
+      runtime: RuntimeSpec::default(),
     }
   }
 
   fn add_runtime(&mut self, runtime: &RuntimeSpec) {
-    self.runtimes.extend(runtime.iter().copied());
+    self.runtime.extend(runtime);
   }
 
   pub fn apply_to(self, chunk: &mut Chunk) {
     chunk.groups.extend(self.groups);
     chunk.id_name_hints.extend(self.id_name_hints);
-    if !self.runtimes.is_empty() {
-      let runtime = if chunk.runtime.is_empty() {
-        self.runtimes.into_iter().collect::<RuntimeSpec>()
-      } else {
-        chunk
-          .runtime
-          .iter()
-          .copied()
-          .chain(self.runtimes)
-          .collect::<RuntimeSpec>()
-      };
-      chunk.runtime = runtime;
+    if !self.runtime.is_empty() {
+      chunk.runtime.extend(&self.runtime);
     }
   }
 }

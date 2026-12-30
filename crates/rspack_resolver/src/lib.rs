@@ -371,9 +371,7 @@ impl ResolverInner {
       return Err(ResolveError::NotFound(specifier.to_string()));
     }
 
-    let package_json = cached_path
-      .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
-      .await?;
+    let package_json = cached_path.find_package_json(self, ctx).await?;
     if let Some(package_json) = &package_json {
       // path must be inside the package.
       debug_assert!(path.starts_with(package_json.directory()));
@@ -424,9 +422,10 @@ impl ResolverInner {
     // tsconfig-paths
     // `paths` never applies to a relative specifier, so the tsconfig is
     // neither loaded nor a file dependency for one.
-    if !is_relative_specifier(specifier)
+    if let Some(tsconfig_options) = &self.options.tsconfig
+      && !is_relative_specifier(specifier)
       && let Some(path) = self
-        .load_tsconfig_paths(cached_path, specifier, ctx)
+        .load_tsconfig_paths(cached_path, specifier, tsconfig_options, ctx)
         .await?
     {
       return Ok(path);
@@ -695,10 +694,7 @@ impl ResolverInner {
   ) -> ResolveResult {
     // 1. Find the closest package scope SCOPE to DIR.
     // 2. If no scope was found, return.
-    let Some(package_json) = cached_path
-      .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
-      .await?
-    else {
+    let Some(package_json) = cached_path.find_package_json(self, ctx).await? else {
       return Ok(None);
     };
     // 3. If the SCOPE/package.json "imports" is null or undefined, return.
@@ -716,7 +712,9 @@ impl ResolverInner {
   #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = cached_path.path().as_str())))]
   async fn load_as_file(&self, cached_path: &CachedPath, ctx: &mut Ctx) -> ResolveResult {
     // enhanced-resolve feature: extension_alias
-    if let Some(path) = self.load_extension_alias(cached_path, ctx).await? {
+    if !self.options.extension_alias.is_empty()
+      && let Some(path) = self.load_extension_alias(cached_path, ctx).await?
+    {
       return Ok(Some(path));
     }
     if self.options.enforce_extension.is_disabled() {
@@ -743,10 +741,7 @@ impl ResolverInner {
     // 1. If X/package.json is a file,
     if !self.options.description_files.is_empty() {
       // a. Parse X/package.json, and look for "main" field.
-      if let Some(package_json) = cached_path
-        .package_json(self.cache.fs.as_ref(), &self.options, ctx)
-        .await?
-      {
+      if let Some(package_json) = cached_path.package_json(self, ctx).await? {
         // b. If "main" is a falsy value, GOTO 2.
         for main_field in package_json.main_fields(&self.options.main_fields) {
           // ref https://github.com/webpack/enhanced-resolve/blob/main/lib/MainFieldPlugin.js#L66-L67
@@ -902,7 +897,7 @@ impl ResolverInner {
   async fn load_alias_or_file(&self, cached_path: &CachedPath, ctx: &mut Ctx) -> ResolveResult {
     if !self.options.alias_fields.is_empty()
       && let Some(package_json) = cached_path
-        .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
+        .find_package_json(self, ctx)
         .await?
         .filter(|pkg| pkg.has_browser_object || self.options.alias_fields != [["browser"]])
       && let Some(path) = self
@@ -1332,10 +1327,7 @@ impl ResolverInner {
   ) -> ResolveResult {
     // 2. If X does not match this pattern or DIR/NAME/package.json is not a file,
     //    return.
-    let Some(package_json) = cached_path
-      .package_json(self.cache.fs.as_ref(), &self.options, ctx)
-      .await?
-    else {
+    let Some(package_json) = cached_path.package_json(self, ctx).await? else {
       return Ok(None);
     };
     // 3. Parse DIR/NAME/package.json, and look for "exports" field.
@@ -1368,10 +1360,7 @@ impl ResolverInner {
   ) -> ResolveResult {
     // 1. Find the closest package scope SCOPE to DIR.
     // 2. If no scope was found, return.
-    let Some(package_json) = cached_path
-      .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
-      .await?
-    else {
+    let Some(package_json) = cached_path.find_package_json(self, ctx).await? else {
       return Ok(None);
     };
     // 3. If the SCOPE/package.json "exports" is null or undefined, return.
@@ -1614,9 +1603,6 @@ impl ResolverInner {
   ///
   /// * [ResolveError::ExtensionAlias]: When all of the aliased extensions are not found
   async fn load_extension_alias(&self, cached_path: &CachedPath, ctx: &mut Ctx) -> ResolveResult {
-    if self.options.extension_alias.is_empty() {
-      return Ok(None);
-    }
     let Some(path_extension) = cached_path.path().extension() else {
       return Ok(None);
     };
@@ -1694,11 +1680,9 @@ impl ResolverInner {
     &self,
     cached_path: &CachedPath,
     specifier: &str,
+    tsconfig_options: &TsconfigOptions,
     ctx: &mut Ctx,
   ) -> ResolveResult {
-    let Some(tsconfig_options) = &self.options.tsconfig else {
-      return Ok(None);
-    };
     let tsconfig = self
       .load_tsconfig(
         /* root */ true,
@@ -2032,10 +2016,7 @@ impl ResolverInner {
     if !cached_path.is_dir(self.cache.fs.as_ref(), ctx).await {
       return Ok(None);
     }
-    if let Some(package_json) = cached_path
-      .package_json(self.cache.fs.as_ref(), &self.options, ctx)
-      .await?
-    {
+    if let Some(package_json) = cached_path.package_json(self, ctx).await? {
       for exports in package_json.exports_fields(&self.options.exports_fields) {
         if let Some(path) = self
           .package_exports_resolve(
