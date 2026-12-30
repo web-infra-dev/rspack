@@ -138,7 +138,7 @@ On [react-dashboard](https://github.com/rstackjs/build-tools-performance/actions
 
 ### Tree shaking \{#tree-shaking}
 
-We improved constant propagation and made Rspack more precise about which properties of an ESM namespace the code uses.
+Rspack 2.4 improves constant propagation and more precisely tracks which properties of an ESM namespace are used.
 
 In the following example, Rspack can determine the value of `key` at build time. It marks only `Bolt` as used, so other unused exports can be removed from the bundle.
 
