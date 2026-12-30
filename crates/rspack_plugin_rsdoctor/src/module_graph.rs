@@ -209,15 +209,11 @@ pub fn collect_module_original_sources(
 
       let mut source = source;
 
-      let map = compilation.code_generation_results.inner();
+      let results = &compilation.code_generation_results;
       let module_identifier = module.identifier();
-      let code_gen_key = if map.contains_key(&module_identifier) {
-        &module_identifier
-      } else {
-        module_id
-      };
-
-      if let Some(entry) = map.get(code_gen_key)
+      if let Some(entry) = results
+        .module_results(&module_identifier)
+        .or_else(|| results.module_results(module_id))
         && let Some(res) = entry.values().next()
       {
         source.size = res.sources().values().map(|s| s.size() as i32).sum();

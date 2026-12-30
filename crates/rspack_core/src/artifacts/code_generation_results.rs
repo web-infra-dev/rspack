@@ -1,5 +1,6 @@
 use std::{collections::hash_map::Entry, fmt::Debug, sync::Arc};
 
+use either::Either;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsCacheable, AsInner, AsMap, AsPreset, AsVec},
@@ -381,10 +382,49 @@ impl CodeGenerationResultBuilder {
 
 #[derive(Debug)]
 pub struct CodeGenerationResults {
-  map: IdentifierMap<RuntimeSpecMap<BindingCell<CodeGenerationResult>>>,
+  storage: CodeGenerationResultStorage,
   /// The runtime names the stored runtimes belong to, kept so lookups that only
   /// have the results can still resolve a runtime name.
   runtime_names: Arc<RuntimeNames>,
+}
+
+type CodegenCell = BindingCell<CodeGenerationResult>;
+
+#[derive(Debug)]
+enum CodeGenerationResultStorage {
+  Uniform {
+    runtime: Option<TinyBitSet>,
+    rows: IdentifierMap<CodegenCell>,
+  },
+  Mixed(IdentifierMap<RuntimeSpecMap<CodegenCell>>),
+}
+
+/// A borrowed module row, irrespective of how the artifact stores its runtime keys.
+pub struct CodeGenerationModuleResults<'a>(
+  Either<(&'a TinyBitSet, &'a CodegenCell), &'a RuntimeSpecMap<CodegenCell>>,
+);
+
+impl<'a> CodeGenerationModuleResults<'a> {
+  pub fn iter(&self) -> impl Iterator<Item = (&'a TinyBitSet, &'a CodegenCell)> {
+    match self.0 {
+      Either::Left(row) => Either::Left(std::iter::once(row)),
+      Either::Right(row) => Either::Right(row.iter()),
+    }
+  }
+
+  pub fn values(&self) -> std::slice::Iter<'a, CodegenCell> {
+    match self.0 {
+      Either::Left((_, value)) => std::slice::from_ref(value).iter(),
+      Either::Right(row) => row.values(),
+    }
+  }
+
+  fn get(&self, runtime: &RuntimeSpec) -> Option<&'a CodegenCell> {
+    match self.0 {
+      Either::Left((bits, value)) => (bits == runtime.bits()).then_some(value),
+      Either::Right(row) => row.get(runtime),
+    }
+  }
 }
 
 impl ArtifactExt for CodeGenerationResults {
@@ -394,17 +434,26 @@ impl ArtifactExt for CodeGenerationResults {
 impl CodeGenerationResults {
   pub fn new(runtime_names: Arc<RuntimeNames>) -> Self {
     Self {
-      map: Default::default(),
+      storage: CodeGenerationResultStorage::Uniform {
+        runtime: None,
+        rows: Default::default(),
+      },
       runtime_names,
     }
   }
 
   pub(crate) fn reserve(&mut self, additional: usize) {
-    self.map.reserve(additional);
+    match &mut self.storage {
+      CodeGenerationResultStorage::Uniform { rows, .. } => rows.reserve(additional),
+      CodeGenerationResultStorage::Mixed(rows) => rows.reserve(additional),
+    }
   }
 
   pub fn is_empty(&self) -> bool {
-    self.map.is_empty()
+    match &self.storage {
+      CodeGenerationResultStorage::Uniform { rows, .. } => rows.is_empty(),
+      CodeGenerationResultStorage::Mixed(rows) => rows.is_empty(),
+    }
   }
 
   pub fn insert(
@@ -423,7 +472,16 @@ impl CodeGenerationResults {
   }
 
   pub fn remove(&mut self, module_identifier: &ModuleIdentifier) -> Option<()> {
-    self.map.remove(module_identifier).map(|_| ())
+    match &mut self.storage {
+      CodeGenerationResultStorage::Uniform { runtime, rows } => {
+        let result = rows.remove(module_identifier).map(|_| ());
+        if rows.is_empty() {
+          *runtime = None;
+        }
+        result
+      }
+      CodeGenerationResultStorage::Mixed(rows) => rows.remove(module_identifier).map(|_| ()),
+    }
   }
 
   pub fn get(
@@ -443,13 +501,9 @@ impl CodeGenerationResults {
     module_identifier: &ModuleIdentifier,
     runtime: Option<&RuntimeSpec>,
   ) -> rspack_error::Result<&BindingCell<CodeGenerationResult>> {
-    let entry = self.map.get(module_identifier).ok_or_else(|| {
-      rspack_error::error!(
-        "No code generation entry for {} (existing entries: {:?})",
-        module_identifier,
-        self.map.keys().collect::<Vec<_>>()
-      )
-    })?;
+    let entry = self
+      .module_results(module_identifier)
+      .ok_or_else(|| self.missing_module(module_identifier))?;
 
     if let Some(runtime) = runtime {
       return entry.get(runtime).ok_or_else(|| {
@@ -486,8 +540,7 @@ impl CodeGenerationResults {
     module_identifier: &ModuleIdentifier,
   ) -> &BindingCell<CodeGenerationResult> {
     self
-      .map
-      .get(module_identifier)
+      .module_results(module_identifier)
       .and_then(|entry| entry.values().next())
       .unwrap_or_else(|| panic!("No code generation result for {module_identifier}"))
   }
@@ -498,7 +551,36 @@ impl CodeGenerationResults {
     runtime: TinyBitSet,
     result: BindingCell<CodeGenerationResult>,
   ) {
-    match self.map.entry(module_identifier) {
+    if let CodeGenerationResultStorage::Uniform {
+      runtime: common,
+      rows,
+    } = &mut self.storage
+    {
+      if common.as_ref().is_none_or(|bits| bits == &runtime) {
+        common.get_or_insert(runtime);
+        rows.insert(module_identifier, result);
+        return;
+      }
+      // Factor out the key only while every inserted row has exactly those bits.
+      // Restore the original representation before inserting a different key;
+      // move the existing results without touching their reflected values.
+      let common = common.take().expect("a row has the common runtime");
+      let mut mixed = IdentifierMap::with_capacity_and_hasher(rows.capacity(), Default::default());
+      mixed.extend(std::mem::take(rows).into_iter().map(|(id, value)| {
+        (
+          id,
+          RuntimeSpecMap::SingleEntry {
+            runtime: common.clone(),
+            value,
+          },
+        )
+      }));
+      self.storage = CodeGenerationResultStorage::Mixed(mixed);
+    }
+    let CodeGenerationResultStorage::Mixed(rows) = &mut self.storage else {
+      unreachable!("insertion of a uniform row returns above")
+    };
+    match rows.entry(module_identifier) {
       Entry::Occupied(mut record) => {
         record.get_mut().set(runtime, result);
       }
@@ -528,8 +610,68 @@ impl CodeGenerationResults {
     code_generation_result.hash()
   }
 
-  pub fn inner(&self) -> &IdentifierMap<RuntimeSpecMap<BindingCell<CodeGenerationResult>>> {
-    &self.map
+  /// Visit known module hashes in caller order, matching the runtime once for a uniform artifact.
+  pub fn for_each_hash<'a>(
+    &'a self,
+    runtime: &RuntimeSpec,
+    modules: impl IntoIterator<Item = ModuleIdentifier>,
+    mut visit: impl FnMut(ModuleIdentifier, Option<&'a RspackHashDigest>),
+  ) {
+    if let CodeGenerationResultStorage::Uniform {
+      runtime: Some(common),
+      rows,
+    } = &self.storage
+      && common == runtime.bits()
+    {
+      for module in modules {
+        let result = rows
+          .get(&module)
+          .unwrap_or_else(|| panic!("{}", self.missing_module(&module)));
+        visit(module, result.hash());
+      }
+    } else {
+      for module in modules {
+        visit(module, self.get_hash(&module, Some(runtime)));
+      }
+    }
+  }
+
+  #[cold]
+  fn missing_module(&self, module: &ModuleIdentifier) -> rspack_error::Error {
+    rspack_error::error!(
+      "No code generation entry for {} (existing entries: {:?})",
+      module,
+      self.modules().map(|(id, _)| id).collect::<Vec<_>>()
+    )
+  }
+
+  pub fn modules(
+    &self,
+  ) -> impl Iterator<Item = (&ModuleIdentifier, CodeGenerationModuleResults<'_>)> {
+    match &self.storage {
+      CodeGenerationResultStorage::Uniform { runtime, rows } => {
+        Either::Left(rows.iter().map(|(id, value)| {
+          let bits = runtime
+            .as_ref()
+            .expect("a nonempty artifact has a common runtime");
+          (id, CodeGenerationModuleResults(Either::Left((bits, value))))
+        }))
+      }
+      CodeGenerationResultStorage::Mixed(rows) => Either::Right(
+        rows
+          .iter()
+          .map(|(id, row)| (id, CodeGenerationModuleResults(Either::Right(row)))),
+      ),
+    }
+  }
+
+  pub fn module_results(&self, id: &ModuleIdentifier) -> Option<CodeGenerationModuleResults<'_>> {
+    Some(CodeGenerationModuleResults(match &self.storage {
+      CodeGenerationResultStorage::Uniform { runtime, rows } => {
+        Either::Left((runtime.as_ref()?, rows.get(id)?))
+      }
+      CodeGenerationResultStorage::Mixed(rows) => Either::Right(rows.get(id)?),
+    }))
   }
 
   /// The runtime names the stored runtimes belong to.

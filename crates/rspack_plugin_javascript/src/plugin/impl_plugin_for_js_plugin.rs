@@ -534,22 +534,17 @@ fn content_hash(
   // SAFETY: module identifier is unique
   ordered_modules.sort_unstable();
 
-  ordered_modules
-    .iter()
-    .map(|mid| {
-      (
-        compilation
-          .code_generation_results
-          .get_hash(mid, Some(chunk.runtime())),
-        ChunkGraph::get_module_id(&compilation.module_ids_artifact, *mid),
-      )
-    })
-    .for_each(|(current, id)| {
+  compilation.code_generation_results.for_each_hash(
+    chunk.runtime(),
+    ordered_modules,
+    |mid, current| {
+      let id = ChunkGraph::get_module_id(&compilation.module_ids_artifact, mid);
       if let Some(current) = current {
         current.hash(hasher);
         id.hash(hasher);
       }
-    });
+    },
+  );
 
   for (runtime_module_identifier, _) in compilation
     .build_chunk_graph_artifact

@@ -34,11 +34,9 @@ impl From<&CodeGenerationResult> for JsCodegenerationResult {
 
 impl From<&CodeGenerationResults> for JsCodegenerationResults {
   fn from(results: &CodeGenerationResults) -> Self {
-    let map = results.inner();
-
     Self {
-      map: map
-        .iter()
+      map: results
+        .modules()
         .map(|(module_id, runtime_result_map)| {
           let mut runtime_map: RuntimeKeyMap<JsCodegenerationResult> = Default::default();
           for (runtime, value) in runtime_result_map.iter() {

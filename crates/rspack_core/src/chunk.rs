@@ -782,17 +782,18 @@ impl Chunk {
     // SAFETY: module identifier is unique
     modules.sort_unstable_by_key(|m| m.as_str());
 
-    for module_identifier in modules {
-      if let Some(hash) = compilation
-        .code_generation_results
-        .get_hash(&module_identifier, Some(&self.runtime))
-      {
-        hasher.write(hash.encoded().as_bytes());
-        if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
-          hasher.write(&module_id.precomputed_hash().to_le_bytes());
+    compilation.code_generation_results.for_each_hash(
+      &self.runtime,
+      modules,
+      |module_identifier, hash| {
+        if let Some(hash) = hash {
+          hasher.write(hash.encoded().as_bytes());
+          if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
+            hasher.write(&module_id.precomputed_hash().to_le_bytes());
+          }
         }
-      }
-    }
+      },
+    );
 
     if !runtime_modules.is_empty() {
       for (runtime_module_identifier, _) in
