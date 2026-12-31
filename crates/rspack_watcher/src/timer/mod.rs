@@ -34,3 +34,21 @@ pub fn sleep(duration: Duration) -> Sleep {
 pub fn sleep_until(deadline: Instant) -> Sleep {
   Sleep::until(deadline)
 }
+
+impl Sleep {
+  pub(crate) async fn wait(&mut self) -> std::io::Result<()> {
+    std::future::poll_fn(|cx| self.poll_wait(cx)).await
+  }
+}
+
+#[cfg(feature = "testing")]
+impl Future for Sleep {
+  type Output = ();
+
+  fn poll(
+    mut self: std::pin::Pin<&mut Self>,
+    cx: &mut std::task::Context<'_>,
+  ) -> std::task::Poll<()> {
+    self.poll_wait(cx).map(|result| result.expect("test timer"))
+  }
+}

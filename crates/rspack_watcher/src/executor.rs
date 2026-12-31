@@ -329,7 +329,7 @@ fn create_execute_aggregate_task(
   let future = async move {
     let timeout = Duration::from_millis(aggregate_timeout);
     let mut timer = crate::timer::sleep(Duration::ZERO);
-    loop {
+    'batches: loop {
       let aggregate_rx = {
         // release the lock on exec_aggregate_rx
         // and wait for the next event
@@ -348,8 +348,12 @@ fn create_execute_aggregate_task(
         let files = loop {
           if timeout.is_zero() {
             tokio::time::sleep_until(timer.deadline().into()).await;
-          } else {
-            (&mut timer).await;
+          } else if let Err(err) = timer.wait().await {
+            running.store(false, Ordering::Relaxed);
+            let _ = exec_tx.send(ExecEvent::Error(rspack_error::error!(
+              "Failed to initialize watcher timer: {err}"
+            )));
+            continue 'batches;
           }
 
           // Check the timestamp and take the batch under the same lock used

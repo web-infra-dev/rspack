@@ -5698,6 +5698,7 @@ dependencies = [
  "libc",
  "mio",
  "notify",
+ "once_cell",
  "regex",
  "rspack_error",
  "rspack_paths",

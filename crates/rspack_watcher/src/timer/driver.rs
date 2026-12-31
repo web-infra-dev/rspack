@@ -1,11 +1,11 @@
 use std::{
-  future::Future,
   io,
-  pin::Pin,
-  sync::{LazyLock, Mutex},
+  sync::{Arc, Mutex},
   task::{Context, Poll, Waker},
   time::Instant,
 };
+
+use once_cell::sync::OnceCell;
 
 use super::OsTimer;
 
@@ -63,37 +63,33 @@ impl DriverState {
 }
 
 struct Driver {
-  state: Mutex<DriverState>,
-  signal: mio::Waker,
+  state: Arc<Mutex<DriverState>>,
+  signal: Arc<mio::Waker>,
 }
 
-static DRIVER: LazyLock<&'static Driver> =
-  LazyLock::new(|| Driver::start().expect("initialize shared mio timer"));
+static DRIVER: OnceCell<Driver> = OnceCell::new();
 
 impl Driver {
-  fn start() -> io::Result<&'static Self> {
+  fn start() -> io::Result<Self> {
     let poll = mio::Poll::new()?;
-    let signal = mio::Waker::new(poll.registry(), mio::Token(0))?;
-    let driver: &'static Self = Box::leak(Box::new(Self {
-      state: Mutex::default(),
-      signal,
-    }));
-    let os_timer = OsTimer::new(poll.registry(), &driver.signal)?;
-    let run: Box<dyn FnOnce() + Send> = Box::new(move || driver.run(poll, os_timer));
+    let signal = Arc::new(mio::Waker::new(poll.registry(), mio::Token(0))?);
+    let os_timer = OsTimer::new(poll.registry(), &signal)?;
+    let state = Arc::new(Mutex::new(DriverState::default()));
+    let shared = Arc::clone(&state);
+    let run: Box<dyn FnOnce() + Send> = Box::new(move || Self::run(shared, poll, os_timer));
     std::thread::Builder::new()
       .name("rspack-timer".into())
       .spawn(run)?;
-    Ok(driver)
+    Ok(Self { state, signal })
   }
 
-  fn run(&self, mut poll: mio::Poll, mut os_timer: OsTimer) {
+  fn run(state: Arc<Mutex<DriverState>>, mut poll: mio::Poll, mut os_timer: OsTimer) {
     let mut events = mio::Events::with_capacity(8);
     let mut ready = Vec::new();
     let mut armed = None;
 
     loop {
-      let next = self
-        .state
+      let next = state
         .lock()
         .expect("timer lock")
         .expire(Instant::now(), &mut ready);
@@ -147,27 +143,25 @@ impl Sleep {
   fn cancel(&mut self) {
     if let Some(index) = self.key.take() {
       // A task's destructor may drop another Sleep, so release its waker outside the lock.
-      let removed = DRIVER.state.lock().expect("timer lock").remove(index);
+      let driver = DRIVER.get().expect("registered timer has a driver");
+      let removed = driver.state.lock().expect("timer lock").remove(index);
       drop(removed);
     }
   }
-}
 
-impl Future for Sleep {
-  type Output = ();
-
-  fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+  pub(super) fn poll_wait(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
     if Instant::now() >= self.deadline {
       self.cancel();
-      return Poll::Ready(());
+      return Poll::Ready(Ok(()));
     }
 
+    let driver = DRIVER.get_or_try_init(Driver::start)?;
     let entry = Slot::Waiting {
       deadline: self.deadline,
       waker: cx.waker().clone(),
     };
     let (index, previous, notify) = {
-      let mut state = DRIVER.state.lock().expect("timer lock");
+      let mut state = driver.state.lock().expect("timer lock");
       let (index, previous) = state.register(self.key, entry);
       let notify = state
         .armed_deadline
@@ -177,7 +171,7 @@ impl Future for Sleep {
     self.key = Some(index);
     drop(previous);
     if notify {
-      DRIVER.signal.wake().expect("wake timer thread");
+      driver.signal.wake().expect("wake timer thread");
     }
     Poll::Pending
   }

@@ -1,7 +1,10 @@
 use std::{
   ffi::c_void,
   io, ptr,
-  sync::atomic::{AtomicBool, Ordering},
+  sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  },
   time::Instant,
 };
 
@@ -15,7 +18,7 @@ use windows_sys::Win32::{
 };
 
 struct CallbackState {
-  waker: &'static mio::Waker,
+  waker: Arc<mio::Waker>,
   fired: AtomicBool,
 }
 
@@ -30,7 +33,7 @@ pub(super) struct OsTimer {
 unsafe impl Send for OsTimer {}
 
 impl OsTimer {
-  pub(super) fn new(_registry: &mio::Registry, waker: &'static mio::Waker) -> io::Result<Self> {
+  pub(super) fn new(_registry: &mio::Registry, waker: &Arc<mio::Waker>) -> io::Result<Self> {
     // SAFETY: Win32 handle creation with null security attributes and unnamed timer.
     let mut timer = unsafe {
       CreateWaitableTimerExW(
@@ -50,7 +53,7 @@ impl OsTimer {
     }
 
     let callback_state = Box::into_raw(Box::new(CallbackState {
-      waker,
+      waker: Arc::clone(waker),
       fired: AtomicBool::new(false),
     }));
     let mut wait_handle: HANDLE = ptr::null_mut();

@@ -1,5 +1,5 @@
 use std::{
-  future::Future,
+  io,
   pin::Pin,
   task::{Context, Poll},
   time::Instant,
@@ -31,12 +31,8 @@ impl Sleep {
       .as_mut()
       .reset(tokio::time::Instant::from_std(deadline));
   }
-}
 
-impl Future for Sleep {
-  type Output = ();
-
-  fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-    self.inner.as_mut().poll(cx)
+  pub(super) fn poll_wait(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    self.inner.as_mut().poll(cx).map(Ok)
   }
 }
