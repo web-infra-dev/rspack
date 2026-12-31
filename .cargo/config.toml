@@ -2,7 +2,8 @@
 [env]
 CARGO_WORKSPACE_DIR = { value = "", relative = true }
 # Omit mimalloc's built-in heap profiler and detailed statistics from native builds.
-MIMALLOC_DEFINES = "MI_PROFILE=0 MI_STATS=0"
+# Leave transparent huge page selection to the OS without disabling it for Node.js.
+MIMALLOC_DEFINES = "MI_PROFILE=0 MI_STATS=0 MI_NO_THP=1 MI_DEFAULT_ALLOW_THP=1"
 
 [alias]
 lint = "clippy --workspace --all-targets -- --deny warnings"
