@@ -512,7 +512,7 @@ fn map_package_map_error(
 /// `reason` tells why the request cannot be resolved, when the files on disk do not explain it.
 fn map_resolver_error(is_recursion: bool, reason: Option<String>, args: &ResolveArgs<'_>) -> Error {
   let request = &args.specifier;
-  let context = &args.context;
+  let context = args.context;
   let reason = reason.map_or_else(String::new, |reason| format!(", because {reason}"));
 
   let importer = args.importer;

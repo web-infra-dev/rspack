@@ -6,7 +6,6 @@ use std::{
 
 use bytes_str::BytesStr;
 use compact_str::CompactString;
-use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
   BoxSource, CachedSource, DevToolMapSource, MapOptions, Mapping, OriginalLocation, OriginalSource,
@@ -350,17 +349,17 @@ impl ReplaceSource {
       enforce,
       insertion_order: self.replacements.len() as u32,
     };
-    if let Some(last) = self.replacements.last() {
-      let cmp = replacement.cmp(last);
-      if cmp == std::cmp::Ordering::Greater || cmp == std::cmp::Ordering::Equal {
-        self.replacements.push(replacement);
-      } else {
-        let insert_at = self
-          .replacements
-          .binary_search_by(|other| other.cmp(&replacement))
-          .unwrap_or_else(|e| e);
-        self.replacements.insert(insert_at, replacement);
-      }
+    if self
+      .replacements
+      .last()
+      .is_some_and(|last| replacement < *last)
+    {
+      // Compare the full ordering only for edits at the same offset.
+      let insert_at = self.replacements.partition_point(|other| {
+        other.start < replacement.start
+          || (other.start == replacement.start && other < &replacement)
+      });
+      self.replacements.insert(insert_at, replacement);
     } else {
       self.replacements.push(replacement);
     }
@@ -445,8 +444,29 @@ impl Source for ReplaceSource {
 
     let mut size = inner_source_size;
     let mut inner_pos = 0u32;
+    let mut remaining = self.replacements.as_slice();
 
-    for replacement in &self.replacements {
+    // Each cached delta grows the result by at most i16::MAX. If all of them
+    // fit, the initial run of disjoint edits needs no per-edit overflow check.
+    // Stop at the first general edit: its growth is not covered by this bound.
+    if remaining
+      .len()
+      .checked_mul(i16::MAX as usize)
+      .and_then(|growth| size.checked_add(growth))
+      .is_some()
+    {
+      while let Some((replacement, rest)) = remaining.split_first()
+        && replacement.start >= inner_pos
+        && replacement.end as usize <= inner_source_size
+        && replacement.size_delta != i16::MIN
+      {
+        size = size.wrapping_add_signed(replacement.size_delta as isize);
+        inner_pos = replacement.end;
+        remaining = rest;
+      }
+    }
+
+    for replacement in remaining {
       // Disjoint in-bounds edits consume their whole range. Use its precomputed
       // change when possible and retain the general calculation for overlaps.
       if replacement.start >= inner_pos
@@ -633,7 +653,16 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
     let mut generated_column_offset_line = 0;
     let source_content_lines: RefCell<LinearMap<Option<SourceContent>>> =
       RefCell::new(LinearMap::default());
-    let name_mapping: RefCell<HashMap<BytesStr, u32>> = RefCell::new(HashMap::default());
+    let name_mapping =
+      RefCell::new(hashbrown::HashMap::<BytesStr, u32, rustc_hash::FxBuildHasher>::default());
+    let intern_name = |name: &BytesStr| {
+      let mut names = name_mapping.borrow_mut();
+      let next = names.len() as u32;
+      *names.entry_ref(name).or_insert_with(|| {
+        on_name.borrow_mut()(next, name);
+        next
+      })
+    };
     let name_index_mapping: RefCell<LinearMap<u32>> = RefCell::new(LinearMap::default());
 
     // check if source_content[line][col] is equal to expect
@@ -802,15 +831,7 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
             .and_then(|name_index| name_index_mapping.borrow().get(&name_index).copied());
           if options.columns && mapping.original.is_some() {
             if let Some(name) = repl.name.as_deref() {
-              let mut name_mapping = name_mapping.borrow_mut();
-              let mut global_index = name_mapping.get(name).copied();
-              if global_index.is_none() {
-                let len = name_mapping.len() as u32;
-                name_mapping.insert(name.clone(), len);
-                on_name.borrow_mut()(len, name);
-                global_index = Some(len);
-              }
-              replacement_name_index = global_index;
+              replacement_name_index = Some(intern_name(name));
             }
           }
           let content = repl.content.as_str();
@@ -976,17 +997,9 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
         on_source(source_index, source, source_content);
       },
       &mut |name_index, name| {
-        let mut name_mapping = name_mapping.borrow_mut();
-        let mut global_index = name_mapping.get(name).copied();
-        if global_index.is_none() {
-          let len = name_mapping.len() as u32;
-          name_mapping.insert(name.clone(), len);
-          on_name.borrow_mut()(len, name);
-          global_index = Some(len);
-        }
         name_index_mapping
           .borrow_mut()
-          .insert(name_index, global_index.unwrap());
+          .insert(name_index, intern_name(name));
       },
     );
 

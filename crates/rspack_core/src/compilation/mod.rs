@@ -86,16 +86,15 @@ use crate::{
   ImportVarMap, ImportedByDeferModulesArtifact, LoaderBuildDependenciesCache, ModuleFactory,
   ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, ModuleIdsArtifact, ModuleStaticCache,
   PathData, ProcessRuntimeRequirementsCacheArtifact, ReferencedExport, ResolverFactory,
-  RuntimeGlobals, RuntimeKey, RuntimeMode, RuntimeModule, RuntimeProxyMetadataArtifact,
-  RuntimeSpec, RuntimeSpecMap, RuntimeTemplate, SharedPluginDriver, SideEffectsOptimizeArtifact,
-  SideEffectsStateArtifact, SourceType, StealCell, ValueCacheVersions,
+  RuntimeGlobals, RuntimeModule, RuntimeNames, RuntimeProxyMetadataArtifact, RuntimeSpec,
+  RuntimeSpecMap, RuntimeTemplate, SharedPluginDriver, SideEffectsOptimizeArtifact,
+  SideEffectsStateArtifact, SourceType, StealCell, TinyBitSet, ValueCacheVersions,
   cache::{CacheFacade, CompilerCache, LoaderCache, namespace},
   compilation::build_module_graph::{
     BuildModuleGraphArtifact, ModuleExecutor, ModuleGraphUpdateResult, UpdateParam,
     expand_module_executor_results, update_module_graph,
   },
   compiler::{CompilationRecords, CompilerId},
-  get_runtime_key,
   incremental::{self, Incremental, IncrementalPasses, Mutation},
   is_source_equal, to_identifier,
 };
@@ -304,7 +303,7 @@ pub struct Compilation {
 
   pub value_cache_versions: ValueCacheVersions,
 
-  import_var_map: FxDashMap<(ModuleIdentifier, RuntimeKey), ImportVarMap>,
+  import_var_map: FxDashMap<(ModuleIdentifier, TinyBitSet), ImportVarMap>,
 
   // TODO move to MakeArtifact
   pub module_executor: Option<ModuleExecutor>,
@@ -324,6 +323,12 @@ pub struct Compilation {
   /// Rebuilds use incremental invalidation instead of restoring module build results.
   pub is_rebuild: bool,
   pub compiler_context: Arc<CompilerContext>,
+  /// The runtime names of this compilation.
+  ///
+  /// Every [`RuntimeSpec`] of this compilation resolves its ids through this
+  /// handle. A new compilation inherits it from the previous one, so the ids
+  /// stored in incremental artifacts keep their meaning across rebuilds.
+  pub runtime_names: Arc<RuntimeNames>,
 }
 
 impl Compilation {
@@ -360,6 +365,7 @@ impl Compilation {
     output_filesystem: Arc<dyn WritableFileSystem>,
     is_rebuild: bool,
     compiler_context: Arc<CompilerContext>,
+    runtime_names: Arc<RuntimeNames>,
   ) -> Self {
     let file_system_info = FileSystemInfo::new(
       input_filesystem.clone(),
@@ -414,7 +420,7 @@ impl Compilation {
       side_effects_optimize_artifact: StealCell::new(Default::default()),
       module_ids_artifact: StealCell::new(Default::default()),
       named_chunk_ids_artifact: StealCell::new(Default::default()),
-      code_generation_results: Default::default(),
+      code_generation_results: BindingCell::from(CodeGenerationResults::new(runtime_names.clone())),
       cgm_hash_artifact: StealCell::new(Default::default()),
       cgm_runtime_requirements_artifact: StealCell::new(Default::default()),
       cgc_runtime_requirements_artifact: StealCell::new(Default::default()),
@@ -458,6 +464,7 @@ impl Compilation {
       output_filesystem,
       is_rebuild,
       compiler_context,
+      runtime_names,
     }
   }
 
@@ -634,7 +641,7 @@ impl Compilation {
   ) -> Arc<str> {
     let key = (
       module,
-      runtime.map_or_default(|r| get_runtime_key(r).clone()),
+      runtime.map_or_default(|runtime| runtime.bits().clone()),
     );
     let mut import_var_map_of_module = self.import_var_map.entry(key).or_default();
     let len = import_var_map_of_module.len();
@@ -1227,7 +1234,7 @@ impl Compilation {
       .chunk_by_ukey
       .expect_get(chunk_ukey);
     let runtime_module_identifier = ModuleIdentifier::from(concat_string!(
-      get_runtime_key(chunk.runtime()),
+      chunk.runtime().identity_key(&self.runtime_names),
       "/",
       module.identifier().as_str()
     ));

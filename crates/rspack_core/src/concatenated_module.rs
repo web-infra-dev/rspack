@@ -48,7 +48,7 @@ use crate::{
   ModuleReferenceOptions, ModuleStaticCache, ModuleType, NAMESPACE_OBJECT_EXPORT, NormalModule,
   Resolve, RuntimeCondition, RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SourceType,
   URLStaticMode, UsageState, UsedName, UsedNameItem, UsedNamePath, analyze_module_scope_inner,
-  escape_identifier, fast_set, filter_runtime, get_runtime_key, merge_runtime_condition,
+  escape_identifier, fast_set, filter_runtime, merge_runtime_condition,
   merge_runtime_condition_non_false, module_update_hash, property_access,
   render_make_deferred_namespace_mode_from_exports_type, reserved_names::RESERVED_NAMES_ATOM_SET,
   subtract_runtime_condition, to_normal_comment, utils::SourceSizeCache,
@@ -934,12 +934,7 @@ impl Module for ConcatenatedModule {
     let runtime = if let Some(self_runtime) = &self.runtime
       && let Some(runtime) = runtime
     {
-      Some(Cow::Owned(
-        runtime
-          .intersection(self_runtime)
-          .copied()
-          .collect::<RuntimeSpec>(),
-      ))
+      Some(Cow::Owned(runtime.intersect(self_runtime)))
     } else {
       runtime.map(Cow::Borrowed)
     };
@@ -1076,14 +1071,7 @@ impl Module for ConcatenatedModule {
                     .insert(ns_import, internal_ns_import.clone());
                 } else {
                   let new_name = if name_allocator.contains(&ns_import) {
-                    name_allocator.find_new_name(
-                      concatenation_context
-                        .escaped_names
-                        .get(&ns_import)
-                        .expect("should have escaped name")
-                        .as_ref(),
-                      &[],
-                    )
+                    name_allocator.find_new_name(&escape_name_atom_ref(&ns_import), &[])
                   } else {
                     name_allocator.insert(ns_import.clone());
                     ns_import.clone()
@@ -1191,9 +1179,8 @@ impl Module for ConcatenatedModule {
     // Move it off the critical path once naming is complete.
     drop(name_allocator);
 
-    // The escaped naming maps can retain a large amount of temporary state.
+    // The naming maps can retain a large amount of temporary state.
     // Move them off the critical path once naming is complete.
-    fast_set(&mut concatenation_context.escaped_names, HashMap::default());
     fast_set(
       &mut concatenation_context.source_identifiers,
       HashMap::default(),
@@ -1634,7 +1621,7 @@ impl Module for ConcatenatedModule {
             )));
 
             let condition = runtime_template.runtime_condition_expression(
-              &compilation.build_chunk_graph_artifact.chunk_graph,
+              compilation,
               Some(&reference_info.runtime_condition),
               runtime,
             );
@@ -1783,12 +1770,7 @@ impl Module for ConcatenatedModule {
     let runtime = if let Some(self_runtime) = &self.runtime
       && let Some(generation_runtime) = generation_runtime
     {
-      Some(Cow::Owned(
-        generation_runtime
-          .intersection(self_runtime)
-          .copied()
-          .collect::<RuntimeSpec>(),
-      ))
+      Some(Cow::Owned(generation_runtime.intersect(self_runtime)))
     } else {
       generation_runtime.map(Cow::Borrowed)
     };
@@ -1972,7 +1954,7 @@ impl ConcatenatedModule {
       exports_info_artifact,
     };
     mg_cache.cached_concatenated_module_entries(
-      (self.id, runtime.map(|r| get_runtime_key(r).clone())),
+      (self.id, runtime.map(|r| r.bits().clone())),
       || {
         let root_module = self.root_module_ctxt.id;
         let module_set: IdentifierIndexSet = self.modules.iter().map(|item| item.id).collect();
@@ -2984,29 +2966,33 @@ pub fn ensure_cached_readable_identifier(
   });
 }
 
-pub fn split_readable_identifier(extra_info: &str) -> Vec<Atom> {
-  let extra_info = REGEX.replace_all(extra_info, "");
+pub fn split_readable_identifier(mut path: &str) -> Vec<Atom> {
+  while let Some(rest) = path.strip_prefix("./").or_else(|| path.strip_prefix("../")) {
+    path = rest;
+  }
+  // Cow borrows the first nonempty slice and allocates only
+  // when joining multiple nonempty slices.
+  let mut extra_info = Cow::Borrowed("");
+  let mut start = 0;
+  for m in REGEX.find_iter(path) {
+    extra_info += &path[start..m.start()];
+    start = m.end();
+  }
+  extra_info += &path[start..];
   let mut splitted_info: Vec<Atom> = extra_info
     .split('/')
-    .map(|s| match escape_identifier(s) {
-      Cow::Borrowed(s) => Atom::from(s),
-      Cow::Owned(s) => Atom::from(s),
-    })
+    .map(|s| Atom::from(escape_identifier(s)))
     .collect();
   splitted_info.reverse();
   splitted_info
 }
 
-pub fn escape_name_atom_ref(name: &Atom) -> Atom {
+pub fn escape_name_atom_ref(name: &Atom) -> Cow<'_, str> {
   if name == DEFAULT_EXPORT {
-    return Atom::default();
+    return Cow::Borrowed("");
   }
   if name == NAMESPACE_OBJECT_EXPORT {
-    return Atom::from("namespaceObject");
+    return Cow::Borrowed("namespaceObject");
   }
-
-  match escape_identifier(name.as_str()) {
-    Cow::Borrowed(_) => name.clone(),
-    Cow::Owned(name) => Atom::from(name),
-  }
+  escape_identifier(name)
 }

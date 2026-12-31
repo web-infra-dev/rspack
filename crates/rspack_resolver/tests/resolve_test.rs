@@ -25,6 +25,27 @@ async fn chinese() {
   );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn resolve_through_parent_directories() {
+  let root = dir();
+  let resolver = Resolver::new(ResolveOptions {
+    symlinks: false,
+    ..ResolveOptions::default()
+  });
+  let base = root.join("fixtures/misc//./中文/");
+  for request in ["../../misc/中文/中文.js", "./../../misc/./中文/中文.js"] {
+    let resolved = resolver
+      .resolve(&base, request)
+      .await
+      .expect("relative request should resolve");
+    assert_eq!(
+      resolved.path().as_str(),
+      root.join("fixtures/misc/中文/中文.js").as_str()
+    );
+  }
+}
+
 #[tokio::test]
 async fn styled_components() {
   let dir = dir();

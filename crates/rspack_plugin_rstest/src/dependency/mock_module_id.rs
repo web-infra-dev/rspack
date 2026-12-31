@@ -3,7 +3,7 @@ use rspack_core::{
   AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportsInfoArtifact,
   ForwardId, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport,
-  RuntimeSpec, TemplateContext, TemplateReplaceSource, create_exports_object_referenced,
+  RuntimeSpecRef, TemplateContext, TemplateReplaceSource, create_exports_object_referenced,
 };
 
 use super::import::module_id_rstest;
@@ -126,7 +126,7 @@ impl Dependency for MockModuleIdDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     if self.kind.all_exports_referenced() {
       create_exports_object_referenced()

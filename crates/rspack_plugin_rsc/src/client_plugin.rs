@@ -4,11 +4,11 @@ use atomic_refcell::AtomicRefCell;
 use derive_more::Debug;
 use rspack_collections::IdentifierSet;
 use rspack_core::{
-  AsyncDependenciesBlock, BoxDependency, ChunkGraph, ChunkGroup, ChunkGroupUkey, ChunkUkey,
-  Compilation, CompilationAfterProcessAssets, CompilationParams, CompilerCompilation,
-  CompilerFailed, CompilerFinishMake, CompilerId, CompilerMake, ConcatenatedModule,
-  CrossOriginLoading, DependenciesBlock, DependencyId, DependencyType, EntryDependency, Logger,
-  ModuleGraph, ModuleId, ModuleIdentifier, Plugin,
+  AsyncDependenciesBlock, BoxDependency, ChunkGraph, ChunkGroup, ChunkUkey, Compilation,
+  CompilationAfterProcessAssets, CompilationParams, CompilerCompilation, CompilerFailed,
+  CompilerFinishMake, CompilerId, CompilerMake, ConcatenatedModule, CrossOriginLoading,
+  DependenciesBlock, DependencyId, DependencyType, EntryDependency, Logger, ModuleGraph,
+  ModuleIdentifier, Plugin,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -83,18 +83,29 @@ fn prefixed_asset_path(prefix: &str, file: &str) -> String {
   format!("{prefix}{}", encode_uri_path(file))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn record_module(
-  module_loading: &ModuleLoading,
-  module_id: &ModuleId,
   module_identifier: &ModuleIdentifier,
-  chunk_ukey: &ChunkUkey,
+  css_files: &[String],
   compilation: &Compilation,
   required_chunks: &[String],
   entry_state: &mut EntryState,
 ) {
-  let Some(module) = compilation.module_by_identifier(module_identifier) else {
+  let module_graph = compilation.get_module_graph();
+  let Some(module) = module_graph.module_by_identifier(module_identifier) else {
     return;
+  };
+  let Some(module_id) =
+    ChunkGraph::get_module_id(&compilation.module_ids_artifact, module.identifier())
+  else {
+    return;
+  };
+  let module = if let Some(concatenated) = module.downcast_ref::<ConcatenatedModule>() {
+    let Some(root) = module_graph.module_by_identifier(&concatenated.get_root()) else {
+      return;
+    };
+    root
+  } else {
+    module
   };
 
   let resource = get_module_resource(module.as_ref());
@@ -106,27 +117,14 @@ fn record_module(
     return;
   }
 
-  let is_async = ModuleGraph::is_async(&compilation.async_modules_artifact, module_identifier);
-  let css_files: Vec<String> = compilation
-    .build_chunk_graph_artifact
-    .chunk_by_ukey
-    .get(chunk_ukey)
-    .map_or_default(|chunk| {
-      let prefix = &module_loading.prefix;
-      chunk
-        .files()
-        .iter()
-        .filter(|file| file.ends_with(".css"))
-        .map(|file| prefixed_asset_path(prefix, file))
-        .collect()
-    });
+  let is_async = ModuleGraph::is_async(&compilation.async_modules_artifact, &module.identifier());
   entry_state.client_modules.insert(
     resource.to_string(),
     ManifestExport {
       id: module_id.to_string(),
       name: "*".to_string(),
       chunks: required_chunks.to_vec(),
-      css_files,
+      css_files: css_files.to_vec(),
       r#async: Some(is_async),
     },
   );
@@ -147,11 +145,12 @@ fn collect_css_files_from_chunks<'a>(
 ) -> Vec<String> {
   let prefix = &module_loading.prefix;
   let chunk_by_ukey = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
+  let mut seen = FxHashSet::default();
   chunk_ukeys
     .into_iter()
     .filter_map(|chunk_ukey| chunk_by_ukey.get(chunk_ukey))
     .flat_map(|chunk| chunk.files().iter())
-    .filter(|file| file.ends_with(".css"))
+    .filter(|file| file.ends_with(".css") && seen.insert(file.as_str()))
     .map(|file| prefixed_asset_path(prefix, file))
     .collect()
 }
@@ -172,7 +171,8 @@ fn collect_css_files_from_block_modules(
     .collect()
 }
 
-fn collect_server_entry_css_files(
+fn record_entry_blocks(
+  entrypoint: &ChunkGroup,
   module_loading: &ModuleLoading,
   rsc_entry_module: &RscEntryModule,
   compilation: &Compilation,
@@ -180,7 +180,43 @@ fn collect_server_entry_css_files(
 ) {
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
   let chunk_group_by_ukey = &compilation.build_chunk_graph_artifact.chunk_group_by_ukey;
+  let module_graph = compilation.get_module_graph();
+  let initial_css = collect_css_files_from_chunk_group(module_loading, entrypoint, compilation);
+  let mut required_chunks = Vec::new();
   for block in rsc_entry_module.get_blocks() {
+    // SplitChunks can put references from different routes in the same JS chunk.
+    // Resolve both JS and CSS from the block that imports each reference.
+    let chunk_group = chunk_graph.get_block_chunk_group(&block.identifier(), chunk_group_by_ukey);
+    required_chunks.clear();
+    if let Some(group) = chunk_group {
+      extend_required_chunks(group, compilation, &mut required_chunks);
+    }
+    let css_files = chunk_group
+      .map(|group| collect_css_files_from_chunk_group(module_loading, group, compilation));
+    for dependency_id in block.get_dependency_ids() {
+      let Some(connection) = module_graph.connection_by_dependency_id(dependency_id) else {
+        continue;
+      };
+      // SplitChunks can move a reference into an initial chunk while leaving
+      // its dependencies async. Check the entry's traversal before splitting
+      // and concatenation, using the originally resolved module.
+      let is_initial = entrypoint
+        .module_pre_order_index(&connection.resolved_module)
+        .is_some();
+      let (css, chunks): (&[String], &[String]) = match css_files.as_deref() {
+        Some(css) if !is_initial => (css, &required_chunks),
+        // Inlined blocks also load with the entrypoint.
+        _ => (&initial_css, &[]),
+      };
+      record_module(
+        connection.module_identifier(),
+        css,
+        compilation,
+        chunks,
+        entry_state,
+      );
+    }
+
     let Some(server_entry) = block.request().as_deref() else {
       continue;
     };
@@ -202,10 +238,8 @@ fn collect_server_entry_css_files(
       continue;
     }
 
-    let css_files = if let Some(chunk_group) =
-      chunk_graph.get_block_chunk_group(&block.identifier(), chunk_group_by_ukey)
-    {
-      collect_css_files_from_chunk_group(module_loading, chunk_group, compilation)
+    let css_files = if let Some(css_files) = css_files {
+      css_files
     } else {
       // Async CSS blocks can be inlined when async chunks or chunk loading are
       // disabled. In that case no block chunk group is created, but the CSS
@@ -240,103 +274,6 @@ fn collect_server_entry_css_files(
           .extend(css_files.iter().cloned());
       }
     }
-  }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn record_chunk_group(
-  module_loading: &ModuleLoading,
-  client_entry_modules: &IdentifierSet,
-  chunk_group: &ChunkGroup,
-  compilation: &Compilation,
-  required_chunks: &mut Vec<String>,
-  checked_chunk_groups: &mut FxHashSet<ChunkGroupUkey>,
-  checked_chunks: &mut FxHashSet<ChunkUkey>,
-  entry_state: &mut EntryState,
-) {
-  // Ensure recursion is stopped if we've already checked this chunk group.
-  if checked_chunk_groups.contains(&chunk_group.ukey) {
-    return;
-  }
-  checked_chunk_groups.insert(chunk_group.ukey);
-
-  let module_graph = compilation.get_module_graph();
-
-  // Only apply following logic to client module requests from client entry,
-  // or if the module is marked as client module. That's because other
-  // client modules don't need to be in the manifest at all as they're
-  // never be referenced by the server/client boundary.
-  // This saves a lot of bytes in the manifest.
-  for chunk_ukey in &chunk_group.chunks {
-    // Ensure recursion is stopped if we've already checked this chunk.
-    if checked_chunks.contains(chunk_ukey) {
-      continue;
-    }
-    checked_chunks.insert(*chunk_ukey);
-
-    let chunk_modules = compilation
-      .build_chunk_graph_artifact
-      .chunk_graph
-      .get_chunk_modules_identifier(chunk_ukey);
-    for module_identifier in chunk_modules {
-      if !client_entry_modules.contains(module_identifier) {
-        continue;
-      }
-      let Some(module_id) =
-        ChunkGraph::get_module_id(&compilation.module_ids_artifact, *module_identifier)
-      else {
-        continue;
-      };
-      let Some(module) = module_graph.module_by_identifier(module_identifier) else {
-        continue;
-      };
-
-      if let Some(concatenated_module) = module.downcast_ref::<ConcatenatedModule>() {
-        record_module(
-          module_loading,
-          module_id,
-          &concatenated_module.get_root(),
-          chunk_ukey,
-          compilation,
-          required_chunks,
-          entry_state,
-        );
-      } else {
-        record_module(
-          module_loading,
-          module_id,
-          module_identifier,
-          chunk_ukey,
-          compilation,
-          required_chunks,
-          entry_state,
-        );
-      }
-    }
-  }
-
-  // Walk through all children chunk groups too.
-  for child_ukey in chunk_group.children_iterable() {
-    let Some(child) = compilation
-      .build_chunk_graph_artifact
-      .chunk_group_by_ukey
-      .get(child_ukey)
-    else {
-      continue;
-    };
-    let start_len = required_chunks.len();
-    extend_required_chunks(child, compilation, required_chunks);
-    record_chunk_group(
-      module_loading,
-      client_entry_modules,
-      child,
-      compilation,
-      required_chunks,
-      checked_chunk_groups,
-      checked_chunks,
-      entry_state,
-    );
-    required_chunks.truncate(start_len);
   }
 }
 
@@ -516,89 +453,40 @@ impl RscClientPlugin {
       _ => None,
     };
 
-    plugin_state.module_loading = Some(ModuleLoading {
+    let module_loading = plugin_state.module_loading.insert(ModuleLoading {
       prefix,
       cross_origin,
     });
 
-    let mut client_entry_modules: IdentifierSet = Default::default();
     let module_graph = compilation.get_module_graph();
-    let module_loading = plugin_state
-      .module_loading
-      .as_ref()
-      .expect("module_loading should be initialized before recording modules")
-      .clone();
+    let graph = &compilation.build_chunk_graph_artifact;
     for (entry_name, entry_data) in &compilation.entries {
+      let Some(entry_state) = plugin_state.entries.get_mut(entry_name.as_str()) else {
+        continue;
+      };
+      let Some(entrypoint) = graph
+        .entrypoints
+        .get(entry_name.as_str())
+        .and_then(|key| graph.chunk_group_by_ukey.get(key))
+      else {
+        continue;
+      };
       for dependency_id in &entry_data.include_dependencies {
-        let Some(module_identifier) =
-          module_graph.module_identifier_by_dependency_id(dependency_id)
-        else {
+        let Some(module) = module_graph.get_module_by_dependency_id(dependency_id) else {
           continue;
         };
-        let Some(module) = module_graph.module_by_identifier(module_identifier) else {
-          continue;
-        };
-
-        // Check if the module is a RscEntryModule (our custom virtual module)
         let Some(rsc_entry_module) = module.downcast_ref::<RscEntryModule>() else {
           continue;
         };
 
-        if let Some(entry_state) = plugin_state.entries.get_mut(entry_name.as_str()) {
-          collect_server_entry_css_files(
-            &module_loading,
-            rsc_entry_module,
-            compilation,
-            entry_state,
-          );
-        }
-
-        // Traverse the blocks of the RscEntryModule to find the actual client modules
-        for block in module.get_blocks() {
-          for dep_id in block.get_dependency_ids() {
-            if let Some(conn) = module_graph.connection_by_dependency_id(dep_id) {
-              client_entry_modules.insert(*conn.module_identifier());
-            }
-          }
-        }
+        record_entry_blocks(
+          entrypoint,
+          module_loading,
+          rsc_entry_module,
+          compilation,
+          entry_state,
+        );
       }
-    }
-
-    let mut required_chunks: Vec<String> = Default::default();
-    let mut checked_chunk_groups: FxHashSet<ChunkGroupUkey> = Default::default();
-    let mut checked_chunks: FxHashSet<ChunkUkey> = Default::default();
-
-    for (entry_name, entrypoint_ukey) in &compilation.build_chunk_graph_artifact.entrypoints {
-      let module_loading = plugin_state
-        .module_loading
-        .as_ref()
-        .expect("module_loading should be initialized before recording modules");
-      let Some(entry_state) = plugin_state.entries.get_mut(entry_name.as_str()) else {
-        continue;
-      };
-
-      let Some(entrypoint) = compilation
-        .build_chunk_graph_artifact
-        .chunk_group_by_ukey
-        .get(entrypoint_ukey)
-      else {
-        continue;
-      };
-
-      required_chunks.clear();
-      checked_chunk_groups.clear();
-      checked_chunks.clear();
-
-      record_chunk_group(
-        module_loading,
-        &client_entry_modules,
-        entrypoint,
-        compilation,
-        &mut required_chunks,
-        &mut checked_chunk_groups,
-        &mut checked_chunks,
-        entry_state,
-      );
     }
 
     Ok(())

@@ -62,7 +62,7 @@ impl NativeReducePlanProbe {
     self
       .source
       .flush_plan()
-      .map_err(|mut errs| errs.remove(0).1)
+      .map_err(|mut errs| errs.remove(0).into_error())
   }
 
   pub fn watched_paths(&self) -> Vec<InternedPath> {

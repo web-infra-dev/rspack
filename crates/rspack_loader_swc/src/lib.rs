@@ -275,13 +275,12 @@ impl SwcLoader {
     // When compiling target modules, SWC retrieves the source map via sourceMapUrl.
     // The sources paths in the source map are relative to the target module. We need to resolve these paths
     // to absolute paths using the resource path to avoid incorrect project path references.
-    if let (Some(map), Some(resource_dir)) = (
-      map.as_mut(),
-      loader_context.resource_path().and_then(Path::parent),
-    ) && map
-      .sources()
-      .iter()
-      .any(|source| Path::new(source.as_str()).is_relative())
+    if let Some(map) = map.as_mut()
+      && map
+        .sources()
+        .iter()
+        .any(|source| Path::new(source.as_str()).is_relative())
+      && let Some(resource_dir) = loader_context.resource_path().and_then(Path::parent)
     {
       map.set_sources(
         map

@@ -25,7 +25,7 @@ pub struct ManifestExport {
   pub name: String,
   /// JS chunks required for the module.
   pub chunks: Vec<String>,
-  /// CSS files emitted with the client module chunk.
+  /// CSS files required by the client module's chunk group.
   #[serde(rename = "cssFiles", skip_serializing_if = "Vec::is_empty")]
   pub css_files: Vec<String>,
   /// If chunk contains async module

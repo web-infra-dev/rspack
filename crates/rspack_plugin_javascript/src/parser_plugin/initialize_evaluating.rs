@@ -6,7 +6,10 @@ use smallvec::SmallVec;
 use swc_next_ecma_ast::{CallExpression, GetSpan};
 
 use super::JavascriptParserPlugin;
-use crate::{utils::eval::BasicEvaluatedExpression, visitors::JavascriptParser};
+use crate::{
+  utils::eval::{BasicEvaluatedExpression, WrappedData},
+  visitors::JavascriptParser,
+};
 
 const SLICE_METHOD_NAME: &str = "slice";
 const REPLACE_METHOD_NAME: &str = "replace";
@@ -159,8 +162,8 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
       if param.is_string() && param.could_have_side_effects() {
         return None;
       }
-      let mut suffix_parts: SmallVec<[String; 4]> = SmallVec::new();
-      let mut suffix_range: Option<(u32, u32)> = None;
+      let mut suffix_strings: SmallVec<[String; 4]> = SmallVec::new();
+      let mut suffix_exprs: Vec<BasicEvaluatedExpression<'p>> = Vec::new();
       let mut has_unknown_params = false;
       let mut inner_exprs: Vec<BasicEvaluatedExpression<'p>> = Vec::new();
       for arg in ast.nodes(args).rev() {
@@ -174,16 +177,15 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
           continue;
         }
         let value = arg_expr.as_string()?;
-        let range = arg_expr.range();
-        suffix_range = Some((range.0, suffix_range.map_or(range.1, |range| range.1)));
-        suffix_parts.push(value);
+        suffix_strings.push(value);
+        suffix_exprs.push(arg_expr);
       }
-      // Keep reverse argument evaluation, but copy the constant suffix only once.
       let join_suffix = |prefix: &str| {
-        let mut value =
-          String::with_capacity(prefix.len() + suffix_parts.iter().map(String::len).sum::<usize>());
+        let mut value = String::with_capacity(
+          prefix.len() + suffix_strings.iter().map(String::len).sum::<usize>(),
+        );
         value.push_str(prefix);
-        for part in suffix_parts.iter().rev() {
+        for part in suffix_strings.iter().rev() {
           value.push_str(part);
         }
         value
@@ -193,34 +195,83 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for InitializeEvaluating {
         eval.set_string(join_suffix(param.string()));
         return Some(eval);
       }
-      let string_suffix = suffix_range.map(|range| {
-        let mut eval = BasicEvaluatedExpression::with_range(range.0, range.1);
-        eval.set_string(join_suffix(""));
-        eval
-      });
+      suffix_exprs.reverse();
+      let (string_suffix, string_suffix_parts) = if let Some(first) = suffix_exprs.first() {
+        let range = first.range();
+        let mut suffix = BasicEvaluatedExpression::with_range(range.0, range.1);
+        suffix.set_string(join_suffix(""));
+        let parts = if suffix_exprs.len() > 1 {
+          suffix_exprs
+        } else {
+          Vec::new()
+        };
+        (Some(Box::new(suffix)), parts)
+      } else {
+        (None, Vec::new())
+      };
       if has_unknown_params {
-        let (prefix, inner) = if param.is_string() {
+        let (prefix, prefix_parts, inner) = if param.is_string() {
           inner_exprs.reverse();
-          (Some(param.clone()), inner_exprs)
+          (Some(Box::new(param.clone())), Vec::new(), inner_exprs)
         } else if param.is_wrapped() {
-          let (prefix, _, mut wrapped_inner_exprs) =
-            param.clone().into_wrapped().expect("checked wrapped");
+          let WrappedData {
+            prefix,
+            prefix_parts,
+            postfix,
+            postfix_parts,
+            inner_expressions: mut wrapped_inner_exprs,
+          } = param.clone().into_wrapped_data().expect("checked wrapped");
+          WrappedData::push_affix_to_inner(postfix, postfix_parts, &mut wrapped_inner_exprs);
           inner_exprs.reverse();
           wrapped_inner_exprs.extend(inner_exprs);
-          (prefix, wrapped_inner_exprs)
+          (prefix, prefix_parts, wrapped_inner_exprs)
         } else {
           inner_exprs.reverse();
-          (None, inner_exprs)
+          (None, Vec::new(), inner_exprs)
         };
         let mut eval = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
-        eval.set_wrapped(prefix, string_suffix, inner);
+        eval.set_wrapped_data(WrappedData {
+          prefix,
+          prefix_parts,
+          postfix: string_suffix,
+          postfix_parts: string_suffix_parts,
+          inner_expressions: inner,
+        });
         return Some(eval);
       } else if param.is_wrapped() {
-        let (prefix, postfix, mut inner) = param.clone().into_wrapped().expect("checked wrapped");
-        let postfix = string_suffix.or(postfix);
-        inner.extend(inner_exprs);
+        let WrappedData {
+          prefix,
+          prefix_parts,
+          postfix,
+          postfix_parts,
+          inner_expressions: mut inner,
+        } = param.clone().into_wrapped_data().expect("checked wrapped");
+        let (postfix, postfix_parts) = match (postfix, string_suffix) {
+          (Some(old_postfix), Some(new_suffix)) if old_postfix.is_string() => {
+            let range = old_postfix.range();
+            let mut combined = BasicEvaluatedExpression::with_range(range.0, range.1);
+            combined.set_string(join_suffix(old_postfix.string()));
+            let mut parts = WrappedData::into_affix_parts(*old_postfix, postfix_parts);
+            parts.extend(WrappedData::into_affix_parts(
+              *new_suffix,
+              string_suffix_parts,
+            ));
+            (Some(Box::new(combined)), parts)
+          }
+          (old_postfix, Some(new_suffix)) => {
+            WrappedData::push_affix_to_inner(old_postfix, postfix_parts, &mut inner);
+            (Some(new_suffix), string_suffix_parts)
+          }
+          (old_postfix, None) => (old_postfix, postfix_parts),
+        };
         let mut eval = BasicEvaluatedExpression::with_range(span.real_lo(), span.real_hi());
-        eval.set_wrapped(prefix, postfix, inner);
+        eval.set_wrapped_data(WrappedData {
+          prefix,
+          prefix_parts,
+          postfix,
+          postfix_parts,
+          inner_expressions: inner,
+        });
         return Some(eval);
       }
     } else if property == SPLIT_METHOD_NAME && param.is_string() && args.len() == 1 {
