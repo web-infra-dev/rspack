@@ -691,26 +691,26 @@ impl CachedPath {
     Some(package)
   }
 
-  async fn load_package_json(
-    &self,
-    resolver: &ResolverInner,
-    ctx: &mut Ctx,
-  ) -> Result<Option<&Arc<PackageJson>>, ResolveError> {
-    let result = self.package_json_uncached(resolver).await;
-    if ctx.file_dependencies.is_some() {
-      let path = self.package_json_path(&resolver.cache);
-      if matches!(result, Ok(None)) {
-        ctx
-          .add_missing_dependency(&path, resolver.cache.fs.as_ref())
-          .await;
-      } else {
-        // Even a malformed manifest can be fixed on the next build.
-        ctx
-          .add_file_dependency(&path, resolver.cache.fs.as_ref())
-          .await;
+  // Keep the manifest reader out of the futures used for cached lookups.
+  fn load_package_json<'a, 'path: 'a>(
+    &'path self,
+    resolver: &'a ResolverInner,
+    ctx: &'a mut Ctx,
+  ) -> BoxFuture<'a, Result<Option<&'path Arc<PackageJson>>, ResolveError>> {
+    Box::pin(async move {
+      let result = self.package_json_uncached(resolver).await;
+      if ctx.file_dependencies.is_some() {
+        let path = self.package_json_path(&resolver.cache);
+        let fs = resolver.cache.fs.as_ref();
+        if matches!(result, Ok(None)) {
+          ctx.add_missing_dependency(&path, fs).await;
+        } else {
+          // Even a malformed manifest can be fixed on the next build.
+          ctx.add_file_dependency(&path, fs).await;
+        }
       }
-    }
-    result
+      result
+    })
   }
 
   fn package_json_path(&self, cache: &Cache) -> CachedPath {
