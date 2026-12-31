@@ -36,6 +36,12 @@ const cases = [
     expectedSource: 'upstream.ts',
   },
   {
+    name: 'implicit-sidecar',
+    extractSourceMap: false,
+    inputSourceMap: true,
+    expectedSource: 'sidecar.ts',
+  },
+  {
     name: 'devtool-disabled',
     extractSourceMap: true,
     inputSourceMap: 'invalid JSON',
@@ -44,13 +50,14 @@ const cases = [
 
 export default defineConfig(
   cases.map(({ name, extractSourceMap, inputSourceMap, expectedSource }) => ({
+    entry: name === 'implicit-sidecar' ? './sidecar.js' : './index.js',
     mode: 'development',
     devtool: expectedSource ? 'source-map' : false,
     output: { filename: `${name}.js` },
     module: {
       rules: [
         {
-          test: /index\.js$/,
+          test: /(?:index|sidecar)\.js$/,
           extractSourceMap,
           loader: 'builtin:swc-loader',
           options: { inputSourceMap },

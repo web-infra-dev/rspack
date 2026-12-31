@@ -573,35 +573,12 @@ impl<'a> JavaScriptTransformer<'a> {
   ) -> Result<Option<RspackSourceMap>, anyhow::Error> {
     let fm = &self.fm;
     let name = &self.fm.name;
-    let read_inline_sourcemap =
-      |data_url: Option<&str>| -> Result<Option<RspackSourceMap>, anyhow::Error> {
-        match data_url {
-          Some(data_url) => {
-            let url = Url::parse(data_url)
-              .with_context(|| format!("failed to parse inline source map url\n{data_url}"))?;
-
-            let idx = match url.path().find("base64,") {
-              Some(v) => v,
-              None => {
-                bail!("failed to parse inline source map: not base64: {url:?}")
-              }
-            };
-
-            let content = url.path()[idx + "base64,".len()..].trim();
-
-            let res = base64::decode_to_vec(content.as_bytes())
-              .context("failed to decode base64-encoded source map")?;
-
-            Ok(Some(RspackSourceMap::from_bytes(res).context(
-              "failed to read input source map from inlined base64 encoded \
-                                string",
-            )?))
-          }
-          None => {
-            bail!("failed to parse inline source map: `sourceMappingURL` not found")
-          }
-        }
-      };
+    let read_inline_sourcemap = |data_url: &str| -> Option<RspackSourceMap> {
+      let url = Url::parse(data_url).ok()?;
+      let (_, content) = url.path().split_once("base64,")?;
+      let bytes = base64::decode_to_vec(content.trim().as_bytes()).ok()?;
+      RspackSourceMap::from_bytes(bytes).ok()
+    };
 
     let read_file_sourcemap =
       |data_url: Option<&str>| -> Result<Option<RspackSourceMap>, anyhow::Error> {
@@ -610,15 +587,11 @@ impl<'a> JavaScriptTransformer<'a> {
             use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
 
             let filename = filename.as_path().assert_utf8();
-            let dir = match filename.parent() {
-              Some(v) => v,
-              None => {
-                bail!("unexpected: root directory is given as a input file")
-              }
-            };
-
             let map_path = match data_url {
               Some(data_url) => {
+                let dir = filename
+                  .parent()
+                  .context("unexpected: root directory is given as an input file")?;
                 let mut map_path = dir.join(data_url);
                 if !map_path.exists() {
                   // Old behavior. This check would prevent
@@ -644,7 +617,8 @@ impl<'a> JavaScriptTransformer<'a> {
               None => {
                 // Old behavior.
                 let map_path = PathBuf::from(concat_string!(filename.as_str(), ".map"));
-                if map_path.exists() {
+                // Only validate the input path when there is a map to read.
+                if map_path.exists() && filename.parent().is_some() {
                   Some(map_path)
                 } else {
                   None
@@ -688,13 +662,9 @@ impl<'a> JavaScriptTransformer<'a> {
         }
       });
 
-      match read_inline_sourcemap(data_url) {
-        Ok(r) => r,
-        Err(_err) => {
-          // Load original source map if possible
-          read_file_sourcemap(data_url).unwrap_or(None)
-        }
-      }
+      data_url
+        .and_then(read_inline_sourcemap)
+        .or_else(|| read_file_sourcemap(data_url).unwrap_or(None))
     };
 
     // Load original source map
