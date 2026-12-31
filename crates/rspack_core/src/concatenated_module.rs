@@ -716,11 +716,12 @@ impl ConcatenatedModule {
     // the root's pure exports so concatenation cannot reactivate unused imports.
     build_info.side_effects_free = root_module.build_info().side_effects_free.clone();
 
-    // Even small groups can have many external imports per module. Let Rayon
-    // split the scan while collecting dependencies in module order.
+    // Groups already run in parallel. Keep the inner scan coarse enough
+    // to avoid scheduling tiny batches of modules.
     let external_dependencies = self
       .modules
       .par_iter()
+      .with_min_len(64)
       .flat_map_iter(|item| {
         let module = module_graph
           .module_by_identifier(&item.id)

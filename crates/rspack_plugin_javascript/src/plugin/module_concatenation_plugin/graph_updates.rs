@@ -332,7 +332,11 @@ fn collect_inner_outgoing_connections(
   if group.modules.len() < 128 {
     inner.iter().flat_map(outgoing).collect()
   } else {
-    inner.par_iter().flat_map_iter(outgoing).collect()
+    inner
+      .par_iter()
+      .with_min_len(64)
+      .flat_map_iter(outgoing)
+      .collect()
   }
 }
 
