@@ -337,7 +337,10 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
 
 impl Plugin for ExternalsPlugin {
   fn name(&self) -> &'static str {
-    "rspack.ExternalsPlugin"
+    match &self.externals {
+      Externals::Http(_) => "rspack.HttpExternalsPlugin",
+      Externals::Items(_) => "rspack.ExternalsPlugin",
+    }
   }
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {

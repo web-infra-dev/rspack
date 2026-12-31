@@ -80,11 +80,14 @@ pub struct MatchContext<'ctx> {
   pub attributes: Option<&'ctx ImportAttributes>,
 }
 
+/// Returns whether the result is independent of the issuer and JS callbacks.
+/// Rules under an unmatched parent have no bearing on this resource.
 pub async fn module_rules_matcher<'ctx>(
   rules: &[ModuleRule],
   ctx: &MatchContext<'ctx>,
   matched_rules: &mut ModuleRuleEffectIndices,
-) -> Result<()> {
+) -> Result<bool> {
+  let mut cacheable = true;
   enum RuleList<'a> {
     All(&'a [ModuleRule]),
     OneOf(&'a [ModuleRule]),
@@ -103,9 +106,13 @@ pub async fn module_rules_matcher<'ctx>(
       continue;
     };
     *rest = tail;
+    cacheable &= rule.matcher.issuer.is_none();
     let matched = match match_conditions_sync(resource_path, rule, ctx, &resource_data) {
       Some(result) => result?,
-      None => match_conditions_async(rule, ctx, &resource_data).await?,
+      None => {
+        cacheable = false;
+        match_conditions_async(rule, ctx, &resource_data).await?
+      }
     };
     if !matched {
       continue;
@@ -133,7 +140,7 @@ pub async fn module_rules_matcher<'ctx>(
       pending.push(RuleList::All(children));
     }
   }
-  Ok(())
+  Ok(cacheable)
 }
 
 macro_rules! ensure_sync_matched {

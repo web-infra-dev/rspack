@@ -24,6 +24,8 @@ pub struct ModuleFactoryCreateData {
   pub context_dependencies: InternedPathSet,
   pub missing_dependencies: InternedPathSet,
   pub diagnostics: Vec<Diagnostic>,
+  /// An issuer-sensitive rule or callback invalidates cross-importer reuse.
+  pub(crate) reusable: bool,
 }
 
 impl ModuleFactoryCreateData {
@@ -68,6 +70,7 @@ impl ModuleFactoryCreateData {
       context_dependencies: Default::default(),
       missing_dependencies: Default::default(),
       diagnostics: Default::default(),
+      reusable: false,
     }
   }
 
@@ -129,5 +132,9 @@ impl ModuleFactoryResult {
 
 #[async_trait::async_trait]
 pub trait ModuleFactory: Debug + Sync + Send {
+  fn can_reuse_esm_imports(&self) -> bool {
+    false
+  }
+
   async fn create(&self, data: &mut ModuleFactoryCreateData) -> Result<ModuleFactoryResult>;
 }

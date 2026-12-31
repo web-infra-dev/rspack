@@ -16,8 +16,8 @@ use rspack_util::identifier::{split_at_query_mark, strip_zero_width_space_for_fr
 use smallvec::SmallVec;
 
 use crate::{
-  BoxLoader, BoxModule, CompilerOptions, Context, Dependency, DependencyType, FactoryMeta,
-  FuncUseCtx, ImportPhase, MatchContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
+  BoxLoader, BoxModule, CompilerOptions, Context, DependencyType, FactoryMeta, FuncUseCtx,
+  ImportPhase, MatchContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
   ModuleFactoryResult, ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices,
   ModuleRuleEnforce, ModuleRuleOptions, ModuleRuleUse, ModuleRuleUseLoader, ModuleType,
   ParserAndGenerator, ParserOptions, RawModule, ResolveArgs, ResolveResult, Resolver,
@@ -68,6 +68,24 @@ pub struct NormalModuleFactoryHooks {
   // should move to ResolverFactory?
   pub resolve_loader: NormalModuleFactoryResolveLoaderHook,
   pub after_factorize: NormalModuleFactoryAfterFactorizeHook,
+  pub(crate) has_unrecognized_taps: bool,
+}
+
+impl NormalModuleFactoryHooks {
+  // These are the hooks a bare ESM request can encounter. Scheme hooks are
+  // excluded by the key. Check JS interceptors on lookup, as taps can change.
+  pub(crate) fn esm_tap_count(&self) -> usize {
+    self.before_resolve.taps.len()
+      + self.factorize.taps.len()
+      + self.resolve.taps.len()
+      + self.after_resolve.taps.len()
+      + self.create_module.taps.len()
+      + self.create_module_class.taps.len()
+      + self.module.taps.len()
+      + self.parser.taps.len()
+      + self.resolve_loader.taps.len()
+      + self.after_factorize.taps.len()
+  }
 }
 
 #[derive(Debug)]
@@ -79,6 +97,16 @@ pub struct NormalModuleFactory {
 
 #[async_trait::async_trait]
 impl ModuleFactory for NormalModuleFactory {
+  fn can_reuse_esm_imports(&self) -> bool {
+    let h = &self.plugin_driver.normal_module_factory_hooks;
+    !h.has_unrecognized_taps
+      && !h.before_resolve.interceptors.iter().any(|i| i.is_enabled())
+      && !h.factorize.interceptors.iter().any(|i| i.is_enabled())
+      && !h.resolve.interceptors.iter().any(|i| i.is_enabled())
+      && !h.after_resolve.interceptors.iter().any(|i| i.is_enabled())
+      && !h.create_module.interceptors.iter().any(|i| i.is_enabled())
+  }
+
   async fn create(&self, data: &mut ModuleFactoryCreateData) -> Result<ModuleFactoryResult> {
     if let Some(before_resolve_data) = self.before_resolve(data).await? {
       return Ok(before_resolve_data);
@@ -379,9 +407,7 @@ module.exports = "data:,";
           } else {
             &resource_data
           },
-          data.dependencies[0].as_ref(),
-          data.issuer.as_deref(),
-          data.issuer_layer.as_deref(),
+          data,
         )
         .await?
     };
@@ -422,6 +448,7 @@ module.exports = "data:,";
             Cow::Borrowed(array_use.as_slice())
           }
           ModuleRuleUse::Func(func_use) => {
+            data.reusable = false;
             let resource_data_for_rules = match_resource_data.as_ref().unwrap_or(&resource_data);
             let context = FuncUseCtx {
               // align with webpack https://github.com/webpack/webpack/blob/899f06934391baede59da3dcd35b5ef51c675dbe/lib/NormalModuleFactory.js#L576
@@ -631,20 +658,20 @@ module.exports = "data:,";
   async fn match_rule_effects(
     &self,
     resource_data: &ResourceData,
-    dependency: &dyn Dependency,
-    issuer: Option<&str>,
-    issuer_layer: Option<&str>,
+    data: &mut ModuleFactoryCreateData,
   ) -> Result<ModuleRuleEffectIndices> {
+    let dependency = &data.dependencies[0];
     let mut effect_indices = ModuleRuleEffectIndices::new();
     let match_ctx = MatchContext {
       resource_data,
-      issuer,
-      issuer_layer,
+      issuer: data.issuer.as_deref(),
+      issuer_layer: data.issuer_layer.as_deref(),
       dependency: *dependency.category(),
       phase: dependency.get_phase(),
       attributes: dependency.get_attributes(),
     };
-    module_rules_matcher(&self.options.module.rules, &match_ctx, &mut effect_indices).await?;
+    data.reusable =
+      module_rules_matcher(&self.options.module.rules, &match_ctx, &mut effect_indices).await?;
     Ok(effect_indices)
   }
 

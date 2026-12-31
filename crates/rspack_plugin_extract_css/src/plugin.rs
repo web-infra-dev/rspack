@@ -738,6 +738,10 @@ fn nmf_parser(
 }
 
 impl Plugin for PluginCssExtract {
+  fn name(&self) -> &'static str {
+    PLUGIN_NAME
+  }
+
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx

@@ -5,7 +5,12 @@ use rspack_error::Diagnostic;
 use rspack_sources::BoxSource;
 use smallvec::SmallVec;
 
-use super::{TaskContext, add::ModuleBuild, build::BuildTask};
+use super::{
+  TaskContext,
+  add::ModuleBuild,
+  build::BuildTask,
+  factorization_cache::{FactorizationCache, FactorizationKey},
+};
 use crate::{
   BoxModule, BuildContext, Context, DependencyRef, FactorizeInfo, ImportPhase, ModuleFactory,
   ModuleFactoryCreateData, ModuleIdentifier, ModuleLayer, NormalModule, Resolve, SelfModule,
@@ -46,6 +51,33 @@ impl Task<TaskContext> for FactorizeTask {
       self.original_module_identifier,
       self.issuer_layer,
     );
+    let cache = self
+      .module_build_registry
+      .as_ref()
+      .filter(|_| !self.from_unlazy)
+      .and_then(|registry| {
+        FactorizationKey::new(&create_data).map(|key| (&registry.completed, key))
+      })
+      .filter(|_| self.module_factory.can_reuse_esm_imports());
+    if let Some((entries, key)) = &cache
+      && let Some(entry) = entries.get(key)
+    {
+      let (id, info) = entry.value();
+      let ids = create_data
+        .dependencies
+        .iter()
+        .map(|dep| *dep.id())
+        .collect();
+      return Ok(vec![Box::new(FactorizeResultTask {
+        build_context: create_data.build_context,
+        original_module_identifier: self.original_module_identifier,
+        outcome: FactorizationOutcome::Resolved(ModuleBuild::ClaimedByOther(*id)),
+        dependencies: create_data.dependencies,
+        factorize_info: info.for_dependencies(ids),
+        from_unlazy: false,
+      })]);
+    }
+
     let module = match self.module_factory.create(&mut create_data).await {
       Ok(result) => result.module,
       Err(mut e) => {
@@ -83,6 +115,19 @@ impl Task<TaskContext> for FactorizeTask {
       create_data.context_dependencies,
       create_data.missing_dependencies,
     );
+    // Publish after the build claim. Errors and diagnostics belong to the
+    // current importer, and deferred edges must keep their own semantics.
+    if let Some((entries, key)) = cache
+      && create_data.reusable
+      && factorize_info.is_success()
+      && let FactorizationOutcome::Resolved(
+        ModuleBuild::BuildOwner(id) | ModuleBuild::ClaimedByOther(id),
+      ) = &outcome
+    {
+      entries
+        .entry(key)
+        .or_insert_with(|| (*id, factorize_info.clone()));
+    }
     let result = Box::new(FactorizeResultTask {
       build_context: create_data.build_context,
       original_module_identifier: self.original_module_identifier,
@@ -103,6 +148,7 @@ impl Task<TaskContext> for FactorizeTask {
 #[derive(Debug)]
 pub(crate) struct ModuleBuildRegistry {
   claimed_modules: IdentifierDashSet,
+  completed: FactorizationCache,
   // Share the cache handle across workers and clone it only for the build owner.
   module_build_cache: Option<ModuleBuildCache>,
 }
@@ -111,6 +157,7 @@ impl ModuleBuildRegistry {
   pub(super) fn new(module_build_cache: Option<ModuleBuildCache>) -> Self {
     Self {
       claimed_modules: Default::default(),
+      completed: Default::default(),
       module_build_cache,
     }
   }

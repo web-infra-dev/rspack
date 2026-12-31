@@ -41,6 +41,18 @@ impl FactorizeInfo {
     }
   }
 
+  /// Only the interned path lists are shared across importers.
+  pub(crate) fn for_dependencies(&self, related_dep_ids: DependencyIdList) -> Self {
+    debug_assert!(self.is_success());
+    Self {
+      related_dep_ids,
+      file_dependencies: self.file_dependencies.clone(),
+      context_dependencies: self.context_dependencies.clone(),
+      missing_dependencies: self.missing_dependencies.clone(),
+      diagnostics: Vec::new(),
+    }
+  }
+
   pub fn owner_dep_id(&self) -> DependencyId {
     self.related_dep_ids[0]
   }

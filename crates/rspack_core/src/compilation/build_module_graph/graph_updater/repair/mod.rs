@@ -1,6 +1,7 @@
 pub mod add;
 pub mod build;
 pub mod context;
+mod factorization_cache;
 pub mod factorize;
 pub mod lazy;
 pub mod process_dependencies;
