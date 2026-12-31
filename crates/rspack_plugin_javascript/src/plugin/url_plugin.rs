@@ -239,8 +239,7 @@ impl Plugin for URLPlugin {
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx
       .normal_module_factory_hooks
-      .parser
-      .tap(normal_module_factory_parser::new(self));
+      .tap_reusable_parser(normal_module_factory_parser::new(self));
     Ok(())
   }
 }

@@ -53,37 +53,9 @@ impl PluginDriver {
       compiler_options: &options,
     };
     for plugin in &plugins {
-      let count = apply_context.normal_module_factory_hooks.esm_tap_count();
       plugin
         .apply(&mut apply_context)
         .expect("should apply plugin successfully");
-      let hooks = &mut *apply_context.normal_module_factory_hooks;
-      // Unknown factory taps may observe individual requests, even if they
-      // never change the module. Unrelated plugins do not affect reuse.
-      if count != hooks.esm_tap_count()
-        && !matches!(
-          plugin.name(),
-          "javascript"
-            | "css"
-            | "asset"
-            | "json"
-            | "rspack.AsyncWebAssemblyModulesPlugin"
-            | "SideEffectsFlagPlugin"
-            | "rspack.URLPlugin"
-            | "rspack.DefinePlugin"
-            | "rspack.ProvidePlugin"
-            | "css-extract-rspack-plugin"
-            | "rspack.HttpExternalsPlugin"
-            | "SwcLoaderPlugin"
-            | "ReactRefreshLoaderPlugin"
-            | "PreactRefreshLoaderPlugin"
-            | "LightningcssLoaderPlugin"
-            | "ActionEntryLoaderPlugin"
-            | "rspack.JsLoaderRspackPlugin"
-        )
-      {
-        hooks.has_unrecognized_taps = true;
-      }
     }
 
     Arc::new(Self {

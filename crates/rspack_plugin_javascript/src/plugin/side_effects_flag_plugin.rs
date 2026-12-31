@@ -804,8 +804,7 @@ impl Plugin for SideEffectsFlagPlugin {
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx
       .normal_module_factory_hooks
-      .module
-      .tap(nmf_module::new(self));
+      .tap_reusable_module(nmf_module::new(self));
 
     ctx
       .compilation_hooks

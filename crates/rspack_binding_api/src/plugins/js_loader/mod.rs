@@ -177,8 +177,7 @@ impl Plugin for JsLoaderRspackPlugin {
 
     ctx
       .normal_module_factory_hooks
-      .resolve_loader
-      .tap(resolver::resolve_loader::new(self));
+      .tap_reusable_resolve_loader(resolver::resolve_loader::new(self));
 
     ctx
       .normal_module_hooks

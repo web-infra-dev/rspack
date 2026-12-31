@@ -697,8 +697,7 @@ impl Plugin for JsPlugin {
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx
       .normal_module_factory_hooks
-      .create_module_class
-      .tap(create_module_class::new(self));
+      .tap_reusable_create_module_class(create_module_class::new(self));
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx
       .compilation_hooks
@@ -719,7 +718,7 @@ impl Plugin for JsPlugin {
       .tap(render_manifest::new(self));
 
     for module_type in [ModuleType::JsAuto, ModuleType::JsEsm, ModuleType::JsDynamic] {
-      ctx.register_parser_and_generator_builder(
+      ctx.register_reusable_parser_and_generator_builder(
         module_type,
         Box::new(|_, _| Box::<JavaScriptParserAndGenerator>::default()),
       );

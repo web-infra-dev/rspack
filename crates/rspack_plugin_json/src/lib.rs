@@ -275,9 +275,8 @@ impl Plugin for JsonPlugin {
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx
       .normal_module_factory_hooks
-      .create_module_class
-      .tap(JsonPlugin);
-    ctx.register_parser_and_generator_builder(
+      .tap_reusable_create_module_class(JsonPlugin);
+    ctx.register_reusable_parser_and_generator_builder(
       ModuleType::Json,
       Box::new(|parser_options, generator_options| {
         let p = parser_options

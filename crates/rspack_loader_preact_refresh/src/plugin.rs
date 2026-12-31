@@ -33,8 +33,7 @@ impl Plugin for PreactRefreshLoaderPlugin {
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx
       .normal_module_factory_hooks
-      .resolve_loader
-      .tap(resolve_loader::new(self));
+      .tap_reusable_resolve_loader(resolve_loader::new(self));
     Ok(())
   }
 }

@@ -1161,8 +1161,7 @@ impl Plugin for HotModuleReplacementPlugin {
       .tap(normal_module_loader::new(self));
     ctx
       .normal_module_factory_hooks
-      .parser
-      .tap(normal_module_factory_parser::new(self));
+      .tap_reusable_parser(normal_module_factory_parser::new(self));
     ctx
       .compilation_hooks
       .additional_tree_runtime_requirements

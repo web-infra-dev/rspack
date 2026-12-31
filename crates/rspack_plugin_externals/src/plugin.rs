@@ -337,17 +337,30 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
 
 impl Plugin for ExternalsPlugin {
   fn name(&self) -> &'static str {
-    match &self.externals {
-      Externals::Http(_) => "rspack.HttpExternalsPlugin",
-      Externals::Items(_) => "rspack.ExternalsPlugin",
-    }
+    "rspack.ExternalsPlugin"
   }
 
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
-    ctx
-      .normal_module_factory_hooks
-      .factorize
-      .tap(factorize::new(self));
+    // Bare ESM imports cannot match the HTTP preset. Static entries only
+    // inspect the request and layer. Never skip a user callback.
+    let reusable = match &self.externals {
+      Externals::Http(_) => true,
+      Externals::Items(items) => items.iter().all(|item| {
+        matches!(
+          item,
+          ExternalItem::Object(_)
+            | ExternalItem::ByLayer(_)
+            | ExternalItem::String(_)
+            | ExternalItem::RegExp(_)
+        )
+      }),
+    };
+    let tap = factorize::new(self);
+    if reusable {
+      ctx.normal_module_factory_hooks.tap_reusable_factorize(tap);
+    } else {
+      ctx.normal_module_factory_hooks.factorize.tap(tap);
+    }
     Ok(())
   }
 }

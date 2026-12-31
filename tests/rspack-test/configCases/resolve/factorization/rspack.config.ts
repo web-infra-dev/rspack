@@ -1,5 +1,5 @@
 import { defineConfig, definePlugin } from '@rspack/cli';
-import { rspack } from '@rspack/core';
+import { type Configuration, rspack } from '@rspack/core';
 
 const observeImports = definePlugin({
   apply(compiler) {
@@ -16,9 +16,23 @@ const observeImports = definePlugin({
   },
 });
 
+const externalByIssuer: Configuration['externals'] = [
+  { unrelated: 'commonjs unrelated' },
+  ({ request, contextInfo }, callback) => {
+    if (request === 'shared' && contextInfo?.issuer.endsWith('sibling.js')) {
+      return callback(undefined, 'var "external"');
+    }
+    return callback();
+  },
+];
+
 export default defineConfig(
-  ['plain', 'issuer', 'hook'].map((mode) => ({
+  ['plain', 'issuer', 'hook', 'external'].map((mode) => ({
     cache: false as const,
+    externals:
+      mode === 'external'
+        ? externalByIssuer
+        : { unrelated: 'commonjs unrelated' },
     resolve: { alias: { shared: './value.js' } },
     module: {
       rules:
@@ -29,10 +43,18 @@ export default defineConfig(
                 oneOf: [{ issuer: /sibling\.js$/, type: 'asset/source' }],
               },
             ]
-          : [],
+          : [{ test: /\.css$/, issuer: /sibling\.js$/, type: 'asset/source' }],
     },
     plugins: [
-      new rspack.DefinePlugin({ AS_SOURCE: JSON.stringify(mode === 'issuer') }),
+      new rspack.DefinePlugin({
+        EXPECTED: JSON.stringify(
+          mode === 'issuer'
+            ? 'export default "value";'
+            : mode === 'external'
+              ? 'external'
+              : 'value',
+        ),
+      }),
       mode === 'hook' && observeImports,
     ],
   })),

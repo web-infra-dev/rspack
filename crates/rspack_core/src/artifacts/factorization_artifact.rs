@@ -9,10 +9,26 @@ use crate::{DependencyId, DependencyIdList};
 #[derive(Debug, Clone)]
 pub struct FactorizeInfo {
   related_dep_ids: DependencyIdList,
+  pub(crate) paths: FactorizePaths,
+  diagnostics: Vec<Diagnostic>,
+}
+
+/// Only the three reference-counted path lists are shared across importers.
+#[derive(Debug, Clone)]
+pub(crate) struct FactorizePaths {
   file_dependencies: InternedPathList,
   context_dependencies: InternedPathList,
   missing_dependencies: InternedPathList,
-  diagnostics: Vec<Diagnostic>,
+}
+
+impl FactorizePaths {
+  pub(crate) fn for_dependencies(self, related_dep_ids: DependencyIdList) -> FactorizeInfo {
+    FactorizeInfo {
+      related_dep_ids,
+      paths: self,
+      diagnostics: Vec::new(),
+    }
+  }
 }
 
 impl FactorizeInfo {
@@ -34,22 +50,12 @@ impl FactorizeInfo {
     };
     Self {
       related_dep_ids,
-      file_dependencies: collect(file_dependencies),
-      context_dependencies: collect(context_dependencies),
-      missing_dependencies: collect(missing_dependencies),
+      paths: FactorizePaths {
+        file_dependencies: collect(file_dependencies),
+        context_dependencies: collect(context_dependencies),
+        missing_dependencies: collect(missing_dependencies),
+      },
       diagnostics,
-    }
-  }
-
-  /// Only the interned path lists are shared across importers.
-  pub(crate) fn for_dependencies(&self, related_dep_ids: DependencyIdList) -> Self {
-    debug_assert!(self.is_success());
-    Self {
-      related_dep_ids,
-      file_dependencies: self.file_dependencies.clone(),
-      context_dependencies: self.context_dependencies.clone(),
-      missing_dependencies: self.missing_dependencies.clone(),
-      diagnostics: Vec::new(),
     }
   }
 
@@ -66,15 +72,15 @@ impl FactorizeInfo {
   }
 
   pub fn file_dependencies(&self) -> &InternedPathList {
-    &self.file_dependencies
+    &self.paths.file_dependencies
   }
 
   pub fn context_dependencies(&self) -> &InternedPathList {
-    &self.context_dependencies
+    &self.paths.context_dependencies
   }
 
   pub fn missing_dependencies(&self) -> &InternedPathList {
-    &self.missing_dependencies
+    &self.paths.missing_dependencies
   }
 
   pub fn diagnostics(&self) -> &[Diagnostic] {

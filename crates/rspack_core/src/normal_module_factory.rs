@@ -68,28 +68,73 @@ pub struct NormalModuleFactoryHooks {
   // should move to ResolverFactory?
   pub resolve_loader: NormalModuleFactoryResolveLoaderHook,
   pub after_factorize: NormalModuleFactoryAfterFactorizeHook,
-  pub(crate) has_unrecognized_taps: bool,
+  reusable_taps: usize,
+  pub(crate) has_custom_parser_builder: bool,
 }
 
 impl NormalModuleFactoryHooks {
-  // These are the hooks a bare ESM request can encounter. Scheme hooks are
-  // excluded by the key. Check JS interceptors on lookup, as taps can change.
-  pub(crate) fn esm_tap_count(&self) -> usize {
-    self.before_resolve.taps.len()
-      + self.factorize.taps.len()
-      + self.resolve.taps.len()
-      + self.after_resolve.taps.len()
-      + self.create_module.taps.len()
-      + self.create_module_class.taps.len()
-      + self.module.taps.len()
-      + self.parser.taps.len()
-      + self.resolve_loader.taps.len()
-      + self.after_factorize.taps.len()
+  // Only taps that depend on the resolved resource and static options and
+  // have no per-edge effects may opt in. Ordinary registrations opt out.
+  pub fn tap_reusable_factorize(
+    &mut self,
+    tap: impl NormalModuleFactoryFactorize + Send + Sync + 'static,
+  ) {
+    self.factorize.tap(tap);
+    self.reusable_taps += 1;
+  }
+
+  pub fn tap_reusable_module(
+    &mut self,
+    tap: impl NormalModuleFactoryModule + Send + Sync + 'static,
+  ) {
+    self.module.tap(tap);
+    self.reusable_taps += 1;
+  }
+
+  pub fn tap_reusable_parser(
+    &mut self,
+    tap: impl NormalModuleFactoryParser + Send + Sync + 'static,
+  ) {
+    self.parser.tap(tap);
+    self.reusable_taps += 1;
+  }
+
+  pub fn tap_reusable_create_module_class(
+    &mut self,
+    tap: impl NormalModuleFactoryCreateModuleClass + Send + Sync + 'static,
+  ) {
+    self.create_module_class.tap(tap);
+    self.reusable_taps += 1;
+  }
+
+  pub fn tap_reusable_resolve_loader(
+    &mut self,
+    tap: impl NormalModuleFactoryResolveLoader + Send + Sync + 'static,
+  ) {
+    self.resolve_loader.tap(tap);
+    self.reusable_taps += 1;
+  }
+
+  // Scheme hooks cannot run for the bare package imports we cache.
+  fn supports_esm_reuse(&self) -> bool {
+    !self.has_custom_parser_builder
+      && self.before_resolve.taps.is_empty()
+      && self.resolve.taps.is_empty()
+      && self.after_resolve.taps.is_empty()
+      && self.create_module.taps.is_empty()
+      && self.after_factorize.is_empty()
+      && self.reusable_taps
+        == self.factorize.taps.len()
+          + self.module.taps.len()
+          + self.parser.taps.len()
+          + self.create_module_class.taps.len()
+          + self.resolve_loader.taps.len()
   }
 }
 
 #[derive(Debug)]
 pub struct NormalModuleFactory {
+  reuse_esm_imports: bool,
   options: Arc<CompilerOptions>,
   loader_resolver: Arc<Resolver>,
   plugin_driver: SharedPluginDriver,
@@ -99,7 +144,8 @@ pub struct NormalModuleFactory {
 impl ModuleFactory for NormalModuleFactory {
   fn can_reuse_esm_imports(&self) -> bool {
     let h = &self.plugin_driver.normal_module_factory_hooks;
-    !h.has_unrecognized_taps
+    // JS taps can be enabled after factory construction.
+    self.reuse_esm_imports
       && !h.before_resolve.interceptors.iter().any(|i| i.is_enabled())
       && !h.factorize.interceptors.iter().any(|i| i.is_enabled())
       && !h.resolve.interceptors.iter().any(|i| i.is_enabled())
@@ -150,6 +196,9 @@ impl NormalModuleFactory {
     plugin_driver: SharedPluginDriver,
   ) -> Self {
     Self {
+      reuse_esm_imports: plugin_driver
+        .normal_module_factory_hooks
+        .supports_esm_reuse(),
       options,
       loader_resolver,
       plugin_driver,

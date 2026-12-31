@@ -41,6 +41,16 @@ impl ApplyContext<'_> {
     module_type: ModuleType,
     parser_and_generator_builder: BoxedParserAndGeneratorBuilder,
   ) {
+    self.normal_module_factory_hooks.has_custom_parser_builder = true;
+    self.register_reusable_parser_and_generator_builder(module_type, parser_and_generator_builder);
+  }
+
+  /// Opt in only if skipping the builder for repeated imports has no observable effects.
+  pub fn register_reusable_parser_and_generator_builder(
+    &mut self,
+    module_type: ModuleType,
+    parser_and_generator_builder: BoxedParserAndGeneratorBuilder,
+  ) {
     self
       .registered_parser_and_generator_builder
       .insert(module_type, parser_and_generator_builder);

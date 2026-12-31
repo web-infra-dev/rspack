@@ -963,14 +963,13 @@ impl Plugin for AssetPlugin {
   fn apply(&self, ctx: &mut rspack_core::ApplyContext<'_>) -> Result<()> {
     ctx
       .normal_module_factory_hooks
-      .create_module_class
-      .tap(create_module_class::new(self));
+      .tap_reusable_create_module_class(create_module_class::new(self));
     ctx
       .compilation_hooks
       .render_manifest
       .tap(render_manifest::new(self));
 
-    ctx.register_parser_and_generator_builder(
+    ctx.register_reusable_parser_and_generator_builder(
       ModuleType::Asset,
       Box::new(move |parser_options, generator_options| {
         let data_url_condition = parser_options
@@ -989,12 +988,12 @@ impl Plugin for AssetPlugin {
       }),
     );
 
-    ctx.register_parser_and_generator_builder(
+    ctx.register_reusable_parser_and_generator_builder(
       ModuleType::AssetInline,
       Box::new(|_, _| Box::new(AssetParserAndGenerator::with_inline())),
     );
 
-    ctx.register_parser_and_generator_builder(
+    ctx.register_reusable_parser_and_generator_builder(
       ModuleType::AssetResource,
       Box::new(move |_, generator_options| {
         let options = generator_options.and_then(GeneratorOptions::get_asset_resource);
@@ -1006,12 +1005,12 @@ impl Plugin for AssetPlugin {
       }),
     );
 
-    ctx.register_parser_and_generator_builder(
+    ctx.register_reusable_parser_and_generator_builder(
       ModuleType::AssetSource,
       Box::new(move |_, _| Box::new(AssetParserAndGenerator::with_source())),
     );
 
-    ctx.register_parser_and_generator_builder(
+    ctx.register_reusable_parser_and_generator_builder(
       ModuleType::AssetBytes,
       Box::new(move |_, _| Box::new(AssetParserAndGenerator::with_bytes())),
     );

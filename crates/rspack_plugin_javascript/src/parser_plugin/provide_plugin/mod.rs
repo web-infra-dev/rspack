@@ -103,8 +103,7 @@ impl Plugin for ProvidePlugin {
     ctx.compiler_hooks.compilation.tap(compilation::new(self));
     ctx
       .normal_module_factory_hooks
-      .parser
-      .tap(nmf_parser::new(self));
+      .tap_reusable_parser(nmf_parser::new(self));
     Ok(())
   }
 }

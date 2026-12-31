@@ -106,14 +106,14 @@ pub async fn module_rules_matcher<'ctx>(
       continue;
     };
     *rest = tail;
-    cacheable &= rule.matcher.issuer.is_none();
-    let matched = match match_conditions_sync(resource_path, rule, ctx, &resource_data) {
-      Some(result) => result?,
-      None => {
-        cacheable = false;
-        match_conditions_async(rule, ctx, &resource_data).await?
-      }
-    };
+    let matched =
+      match match_conditions_sync(resource_path, rule, ctx, &resource_data, &mut cacheable) {
+        Some(result) => result?,
+        None => {
+          cacheable = false;
+          match_conditions_async(rule, ctx, &resource_data).await?
+        }
+      };
     if !matched {
       continue;
     }
@@ -190,6 +190,7 @@ fn match_conditions_sync<'ctx>(
   module_rule: &ModuleRule,
   ctx: &MatchContext<'ctx>,
   resource_data: &MatchResource<'ctx>,
+  cacheable: &mut bool,
 ) -> Option<Result<bool>> {
   let matcher = &module_rule.matcher;
   if let Some(test_rule) = &matcher.rspack_resource {
@@ -250,6 +251,8 @@ fn match_conditions_sync<'ctx>(
   }
 
   if let Some(issuer_rule) = &matcher.issuer {
+    // Even a failed issuer check can succeed for the next importer.
+    *cacheable = false;
     ensure_sync_matched!(check_optional_sync(issuer_rule, ctx.issuer.map(Into::into),));
   }
 
