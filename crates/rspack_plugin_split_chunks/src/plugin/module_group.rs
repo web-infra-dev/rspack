@@ -487,17 +487,25 @@ impl Combinator {
     let mut matched = matches
       .ones()
       .filter(|&i| module_chunks[i].len() >= min_chunks)
-      .map(|i| (i, self.get_non_used_exports_combs(i)))
-      .peekable();
-    if matched.peek().is_none() {
+      .map(|i| (i, self.get_non_used_exports_combs(i)));
+
+    // Compare the sparse loop's candidate visits with a full row scan. Only
+    // eligible modules count, and one module can visit many original subsets.
+    // Buffer through the first over-budget module so neither path rescans hits.
+    let mut prefix = SmallVec::<[_; 4]>::new();
+    let remaining = matched.try_fold(row_count, |budget, (i, combinations)| {
+      prefix.push((i, combinations));
+      budget.checked_sub(combinations.original_len)
+    });
+    if prefix.is_empty() {
       return Vec::new();
     }
 
     // Sparse cache groups can touch just one of thousands of original rows.
     // Build only their hits in module order and avoid a parallel scan per group.
-    if matches.count_ones(..) <= row_count {
+    if remaining.is_some() {
       let mut groups = FxHashMap::default();
-      for (module_index, combinations) in matched {
+      for (module_index, combinations) in prefix {
         for combination in combinations.get(false) {
           if combination.len() < min_chunks {
             continue;
@@ -516,7 +524,7 @@ impl Combinator {
     }
 
     let mut matched_rows = (0..row_count).map(|_| None).collect::<Vec<_>>();
-    for (module_index, combinations) in matched {
+    for (module_index, combinations) in prefix.into_iter().chain(matched) {
       let row = matched_rows[combinations.original_index].get_or_insert_with(|| MatchedRow {
         combinations,
         modules: SmallVec::new(),
@@ -1165,6 +1173,7 @@ impl SplitChunksPlugin {
   pub(crate) fn prepare_native_cache_group_matches(
     &self,
     all_modules: &[ModuleIdentifier],
+    module_chunks: &[SsoHashSet<ChunkUkey>],
     stages: &[&[IndexedCacheGroup<'_>]],
     compilation: &Compilation,
   ) -> Vec<Option<Vec<FixedBitSet>>> {
@@ -1191,12 +1200,20 @@ impl SplitChunksPlugin {
         })
         .collect::<Vec<_>>()
     };
-    if !eligible.iter().any(|&eligible| eligible) {
+    // Priorities only remove original memberships. A module below every
+    // native group's minimum can never qualify, even at a later priority.
+    let Some(min_chunks) = stages
+      .iter()
+      .zip(&eligible)
+      .filter(|(_, eligible)| **eligible)
+      .flat_map(|(groups, _)| groups.iter())
+      .map(|indexed| indexed.cache_group.min_chunks as usize)
+      .min()
+    else {
       return allocate_matches(all_modules.len());
-    }
+    };
 
-    // Module conditions do not change between priorities. Each bitmap stores
-    // the full type, layer and test match. Chunk membership is checked later.
+    // Retest each group's own minimum against the remaining chunks later.
     let module_graph = compilation.get_module_graph();
     let modules_per_job = all_modules
       .len()
@@ -1204,9 +1221,13 @@ impl SplitChunksPlugin {
       .max(1);
     let matched_chunks = all_modules
       .par_chunks(modules_per_job)
-      .map(|modules| {
+      .zip(module_chunks.par_chunks(modules_per_job))
+      .map(|(modules, chunks)| {
         let mut matches = allocate_matches(modules.len());
         for (module_index, identifier) in modules.iter().enumerate() {
+          if chunks[module_index].len() < min_chunks {
+            continue;
+          }
           let module = module_graph
             .module_by_identifier(identifier)
             .expect("should have module");

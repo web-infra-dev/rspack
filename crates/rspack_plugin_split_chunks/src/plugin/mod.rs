@@ -192,7 +192,7 @@ impl SplitChunksPlugin {
       .map(|(_, groups)| groups.as_slice())
       .collect::<Vec<_>>();
     let native_matches =
-      self.prepare_native_cache_group_matches(&all_modules, &stages, compilation);
+      self.prepare_native_cache_group_matches(&all_modules, &module_chunks, &stages, compilation);
     let priority_len = priority_cache_groups.len();
     for (index, ((_, cache_groups), native_matches)) in priority_cache_groups
       .into_iter()
