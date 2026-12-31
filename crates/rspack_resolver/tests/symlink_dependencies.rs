@@ -219,3 +219,41 @@ async fn failed_directory_probe_keeps_link_targets_when_a_sibling_file_wins() ->
   }
   Ok(())
 }
+
+#[tokio::test]
+async fn realpath_preserves_normalization_across_cache_hits() -> io::Result<()> {
+  let (_tmp, root) = workspace()?;
+  // Use native path traversal so PnP does not collapse `src-link/..` before the probe.
+  let fs = rspack_resolver::FileSystemOs::new(rspack_resolver::FileSystemOptions {
+    #[cfg(feature = "yarn_pnp")]
+    enable_pnp: false,
+  });
+  let resolver = Resolver::new_with_file_system(fs, ResolveOptions::default());
+  let target = root.join("packages/lib/src/index.js");
+  symlink(
+    "../../packages/lib/src",
+    root.join("app/node_modules/src-link"),
+  )?;
+  for request in [
+    "packages/lib/src/index.js",
+    "packages/lib//src/./index.js",
+    "app/node_modules/lib/src/../src/index.js",
+    "app/node_modules/src-link/../src/index.js",
+  ] {
+    let request = root.join(request);
+    for _ in 0..2 {
+      let mut ctx = ResolveContext::default();
+      let result = resolver
+        .resolve_with_context(&root, request.as_str(), &mut ctx)
+        .await
+        .expect("resolve the normalized workspace entry");
+      assert_eq!(result.path().as_str(), target.as_str(), "{request}");
+      assert!(
+        ctx
+          .file_dependencies
+          .contains(&rspack_resolver::InternedPath::from(&target))
+      );
+    }
+  }
+  Ok(())
+}

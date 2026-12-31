@@ -10,7 +10,7 @@ use std::{
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use dashmap::{DashMap, Entry};
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, Either, ready};
 use rspack_paths::{InternedPath, Utf8PathExt, hash_path};
 use rustc_hash::FxHasher;
 use tokio::sync::OnceCell as OnceLock;
@@ -246,12 +246,38 @@ impl CachedMetadata {
   }
 }
 
+enum Realpath {
+  Unchanged,
+  // Different separators on Windows can denote the same dependency.
+  Normalized(Utf8PathBuf),
+  Redirected(Utf8PathBuf),
+}
+
+impl Realpath {
+  fn classify(original: &Utf8Path, target: Utf8PathBuf) -> Self {
+    if original.as_str() == target.as_str() {
+      Self::Unchanged
+    } else if path_eq(original, &target) {
+      Self::Normalized(target)
+    } else {
+      Self::Redirected(target)
+    }
+  }
+
+  fn path<'a>(&'a self, original: &'a Utf8Path) -> &'a Utf8Path {
+    match self {
+      Self::Unchanged => original,
+      Self::Normalized(path) | Self::Redirected(path) => path,
+    }
+  }
+}
+
 pub struct CachedPathImpl {
   hash: u64,
   path: Box<Utf8Path>,
   parent: Option<CachedPath>,
   meta: OnceLock<CachedMetadata>,
-  canonicalized: OnceLock<Option<Utf8PathBuf>>,
+  canonicalized: OnceLock<Realpath>,
   // Weak breaks the parent <-> node_modules Arc reference cycle while Cache owns the entry.
   node_modules: OnceLock<Option<Weak<CachedPathImpl>>>,
   package_json: std::sync::OnceLock<Box<PackageJsonCache>>,
@@ -361,27 +387,14 @@ impl CachedPathImpl {
     &self,
     fs: &(dyn FileSystem + Send + Sync),
   ) -> Option<InternedPath> {
-    // An ordinary child needs no separate target when the parent path is unchanged.
-    if self.canonicalized.get().is_none()
-      && let Some(name) = self.path().file_name()
-      && !self.meta(fs).await.is_symlink()
-    {
-      let directory = self.parent()?.redirected_path(fs).await?;
-      let target = self
-        .canonicalized
-        .get_or_init(|| async { Some(directory.join_child(name)) })
-        .await;
-      return target.as_deref().map(InternedPath::from);
-    }
     self.redirected_path(fs).await.map(InternedPath::from)
   }
 
   pub(super) fn may_redirect(&self) -> bool {
-    match self.canonicalized.get() {
-      None => true,
-      Some(None) => false,
-      Some(Some(target)) => !path_eq(target, self.path()),
-    }
+    matches!(
+      self.canonicalized.get(),
+      None | Some(Realpath::Redirected(_))
+    )
   }
 
   pub(super) async fn missing_child_target(
@@ -433,50 +446,81 @@ impl CachedPathImpl {
     &'a self,
     fs: &'a (dyn FileSystem + Send + Sync),
   ) -> Option<&'a Utf8Path> {
-    let target = self.realpath(fs).await.ok()?;
-    (!path_eq(target, self.path())).then_some(target)
+    match self.cached_realpath(fs).await.ok()? {
+      Realpath::Redirected(path) => Some(path),
+      _ => None,
+    }
   }
 
   pub async fn realpath<'a>(
     &'a self,
     fs: &'a (dyn FileSystem + Send + Sync),
   ) -> io::Result<&'a Utf8Path> {
-    // Cache hit: avoid the heap-allocated `Box::pin` for the cache-miss state machine
-    // by returning before delegating to the boxed recursive helper.
-    if let Some(cached) = self.canonicalized.get() {
-      return Ok(cached.as_deref().unwrap_or(&self.path));
+    Ok(self.cached_realpath(fs).await?.path(&self.path))
+  }
+
+  fn cached_realpath<'a>(
+    &'a self,
+    fs: &'a (dyn FileSystem + Send + Sync),
+  ) -> impl Future<Output = io::Result<&'a Realpath>> + Send + 'a {
+    match self.canonicalized.get() {
+      Some(cached) => Either::Left(ready(Ok(cached))),
+      None => Either::Right(self.realpath_uncached(fs)),
     }
-    self.realpath_uncached(fs).await
   }
 
   fn realpath_uncached<'a>(
     &'a self,
     fs: &'a (dyn FileSystem + Send + Sync),
-  ) -> BoxFuture<'a, io::Result<&'a Utf8Path>> {
-    Box::pin(async move {
-      self
-        .canonicalized
-        .get_or_try_init(|| async move {
-          if self.meta(fs).await.is_symlink() {
-            return fs.canonicalize(&self.path).await.map(Some);
+  ) -> BoxFuture<'a, io::Result<&'a Realpath>> {
+    Box::pin(self.canonicalized.get_or_try_init(move || async move {
+      if self.meta(fs).await.is_symlink() {
+        return fs
+          .canonicalize(&self.path)
+          .await
+          .map(|p| Realpath::classify(&self.path, p));
+      }
+      let Some(parent) = self.parent() else {
+        return Ok(Realpath::Unchanged);
+      };
+      let resolved = parent.cached_realpath(fs).await?;
+      let directory = resolved.path(parent.path());
+      let path = match self.path.components().next_back() {
+        Some(Utf8Component::Normal(name)) => {
+          if matches!(resolved, Realpath::Unchanged) && self.is_direct_child(directory, name) {
+            return Ok(Realpath::Unchanged);
           }
-          if let Some(parent) = self.parent() {
-            let directory = parent.realpath(fs).await?;
-            let path = match self.path.components().next_back() {
-              Some(Utf8Component::Normal(name)) => directory.join_child(name),
-              // Apply `..` after resolving the parent, which may itself be a link.
-              Some(Utf8Component::ParentDir) => {
-                directory.parent().unwrap_or(directory).to_path_buf()
-              }
-              _ => directory.to_path_buf(),
-            };
-            return Ok(Some(path));
-          }
-          Ok(None)
-        })
-        .await
-        .map(|r| r.as_deref().unwrap_or(&self.path))
-    })
+          directory.join_child(name)
+        }
+        // Apply `..` after resolving the parent, which may itself be a link.
+        Some(Utf8Component::ParentDir) => directory.parent().unwrap_or(directory).to_path_buf(),
+        _ => directory.to_path_buf(),
+      };
+      Ok(Realpath::classify(&self.path, path))
+    }))
+  }
+
+  // Components discard repeated separators and trailing dots. Only reuse the original
+  // spelling if joining this component to its parent would reproduce it exactly.
+  fn is_direct_child(&self, directory: &Utf8Path, name: &str) -> bool {
+    let base = directory.as_str();
+    #[cfg(unix)]
+    {
+      // Unix cache keys are byte-exact, so the parent and final component already match.
+      let separator = usize::from(!base.is_empty() && base != "/");
+      self.path.as_str().len() == base.len() + separator + name.len()
+    }
+    #[cfg(not(unix))]
+    {
+      let Some(suffix) = self.path.as_str().strip_prefix(base) else {
+        return false;
+      };
+      if base.is_empty() || base.ends_with(std::path::MAIN_SEPARATOR) {
+        suffix == name
+      } else {
+        suffix.strip_prefix(std::path::MAIN_SEPARATOR) == Some(name)
+      }
+    }
   }
 }
 
