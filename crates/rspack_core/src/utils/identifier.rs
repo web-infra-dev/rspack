@@ -123,7 +123,7 @@ fn is_ident_first_safe(b: u8) -> bool {
 }
 
 #[inline]
-fn is_ident_safe(b: u8) -> bool {
+const fn is_ident_safe(b: u8) -> bool {
   matches!(b, b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'$')
 }
 
@@ -184,12 +184,27 @@ pub fn escape_identifier(v: &str) -> Cow<'_, str> {
   }
 }
 
+#[inline]
 fn escape_identifier_impl(v: &str, out: &mut String) -> bool {
+  const SAFE_BYTES: [bool; 256] = {
+    let mut safe = [false; 256];
+    let mut i = 0;
+    while i < safe.len() {
+      safe[i] = is_ident_safe(i as u8);
+      i += 1;
+    }
+    safe
+  };
+
+  let is_safe_byte = |b: u8| SAFE_BYTES[b as usize];
   let vstr = v;
   let v = v.as_bytes();
 
-  // hot path
-  let Some(first_invalid) = v.iter().position(|&b| !is_ident_safe(b)) else {
+  // Borrow names like `node_modules`. An underscore followed by another
+  // byte that needs escaping still starts a run that collapses to one '_'.
+  let Some(first_invalid) = v.iter().enumerate().position(|(i, &b)| {
+    !is_safe_byte(b) && (b != b'_' || v.get(i + 1).is_some_and(|&next| !is_safe_byte(next)))
+  }) else {
     return true;
   };
 
@@ -206,7 +221,7 @@ fn escape_identifier_impl(v: &str, out: &mut String) -> bool {
   let mut pos = start;
   let mut is_safe = false;
   for i in start..v.len() {
-    if is_ident_safe(v[i]) {
+    if is_safe_byte(v[i]) {
       if !is_safe {
         pos = i;
         is_safe = true;
