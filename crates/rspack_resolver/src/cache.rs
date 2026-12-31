@@ -682,9 +682,10 @@ impl CachedPath {
       } else {
         None
       };
-      let logical = path.interned();
-      if deps.last() != Some(logical) {
-        Ctx::push_dependency(deps, logical, target.cloned());
+      if Ctx::record_logical(deps, path.interned())
+        && let Some(target) = target
+      {
+        Ctx::record_target(deps, target.clone());
       }
     }
     Some(package)

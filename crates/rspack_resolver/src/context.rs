@@ -122,16 +122,18 @@ impl ResolveContext {
   }
 
   #[inline]
-  pub(super) fn push_dependency(
-    deps: &mut Vec<InternedPath>,
-    logical: &InternedPath,
-    target: Option<InternedPath>,
-  ) {
-    if let Some(target) = target {
-      deps.push(target);
+  pub(super) fn record_logical(deps: &mut Vec<InternedPath>, logical: &InternedPath) -> bool {
+    if deps.last() == Some(logical) {
+      return false;
     }
-    // Keep the logical path last so the next probe can skip the entire pair.
     deps.push(logical.clone());
+    true
+  }
+
+  // Keep the logical path last so the next probe can skip the entire pair.
+  #[inline]
+  pub(super) fn record_target(deps: &mut Vec<InternedPath>, target: InternedPath) {
+    deps.insert(deps.len() - 1, target);
   }
 
   #[inline]
@@ -144,14 +146,11 @@ impl ResolveContext {
     let Some(deps) = deps else {
       return;
     };
-    let logical = path.interned();
-    if deps.last() != Some(logical) {
-      let target = if symlinks {
-        path.dependency_target(fs).await
-      } else {
-        None
-      };
-      Self::push_dependency(deps, logical, target);
+    if Self::record_logical(deps, path.interned())
+      && symlinks
+      && let Some(target) = path.dependency_target(fs).await
+    {
+      Self::record_target(deps, target);
     }
   }
 
