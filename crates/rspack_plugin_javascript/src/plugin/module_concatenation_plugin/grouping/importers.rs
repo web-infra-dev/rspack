@@ -178,8 +178,8 @@ impl ImporterAnalysis<'_> {
         let mut scope_indices = SmallVec::<[usize; 2]>::new();
         if cg.get_number_of_module_chunks(origin) != 0 {
           for spec in cg.get_module_runtimes_iter(origin, &artifact.chunk_by_ukey) {
-            for r in spec.iter() {
-              if let Some(&i) = partition.by_runtime.get(r)
+            for id in spec.ids() {
+              if let Some(&i) = partition.by_runtime.get(&id)
                 && last_origin[i] != Some(origin)
               {
                 last_origin[i] = Some(origin);
@@ -352,12 +352,9 @@ impl EdgeConditions {
       state(runtime)
     };
     let partial = if edge.conditional && !invariant && runtime.len() > 1 {
-      let specs = self.singletons.get_or_insert_with(|| {
-        runtime
-          .iter()
-          .map(|&r| RuntimeSpec::from_iter([r]))
-          .collect::<Vec<_>>()
-      });
+      let specs = self
+        .singletons
+        .get_or_insert_with(|| runtime.ids().map(RuntimeSpec::from_id).collect::<Vec<_>>());
       specs.iter().any(|spec| state(spec) != active)
     } else {
       false

@@ -1,4 +1,3 @@
-use rspack_core::DependencyRange;
 use rspack_util::{SpanExt, concat_string, ryu_js};
 use smallvec::{SmallVec, smallvec};
 use swc_next_ecma_ast::{
@@ -6,7 +5,8 @@ use swc_next_ecma_ast::{
 };
 
 use crate::{
-  parser_plugin::JavascriptParserPlugin, utils::eval::BasicEvaluatedExpression,
+  parser_plugin::JavascriptParserPlugin,
+  utils::eval::{BasicEvaluatedExpression, WrappedData},
   visitors::JavascriptParser,
 };
 
@@ -304,8 +304,8 @@ fn handle_add<'parser>(
   let ast = scanner.ast.ast;
   assert_eq!(expr.operator(ast), BinaryOperator::Add);
   let right = scanner.evaluate_expression(expr.right(ast));
-  let mut res =
-    BasicEvaluatedExpression::with_range(expr.span(ast).real_lo(), expr.span(ast).real_hi());
+  let outer_span = expr.span(ast);
+  let mut res = BasicEvaluatedExpression::with_range(outer_span.real_lo(), outer_span.real_hi());
   let had_side_effects = left.could_have_side_effects() || right.could_have_side_effects();
   if left.is_string() {
     if right.is_string() {
@@ -317,17 +317,44 @@ fn handle_add<'parser>(
         ryu_js::Buffer::new().format(right.number())
       ));
     } else if right.is_wrapped() {
-      let (right_prefix, right_postfix, right_inner_expressions) =
-        right.into_wrapped().expect("right should be wrapped");
-      if let Some(prefix) = right_prefix.as_ref()
-        && prefix.is_string()
+      let WrappedData {
+        prefix: right_prefix,
+        prefix_parts: right_prefix_parts,
+        postfix: right_postfix,
+        postfix_parts: right_postfix_parts,
+        mut inner_expressions,
+      } = right.into_wrapped_data().expect("right should be wrapped");
+      if right_prefix
+        .as_deref()
+        .is_some_and(BasicEvaluatedExpression::is_string)
       {
-        let (start, end) = join_locations(left.range_ref(), prefix.range_ref());
-        let mut left_prefix = BasicEvaluatedExpression::with_range(start, end);
+        let prefix = right_prefix.expect("checked some");
+        let left_range = left.range();
+        let mut left_prefix = BasicEvaluatedExpression::with_range(left_range.0, left_range.1);
         left_prefix.set_string(concat_string!(left.string(), prefix.string()));
-        res.set_wrapped(Some(left_prefix), right_postfix, right_inner_expressions)
+        let mut prefix_parts = Vec::with_capacity(1 + right_prefix_parts.len().max(1));
+        prefix_parts.push(left);
+        prefix_parts.extend(WrappedData::into_affix_parts(*prefix, right_prefix_parts));
+        res.set_wrapped_data(WrappedData {
+          prefix: Some(Box::new(left_prefix)),
+          prefix_parts,
+          postfix: right_postfix,
+          postfix_parts: right_postfix_parts,
+          inner_expressions,
+        });
       } else {
-        res.set_wrapped(Some(left), right_postfix, right_inner_expressions);
+        if let Some(prefix) = right_prefix {
+          let mut prefix_parts = WrappedData::into_affix_parts(*prefix, right_prefix_parts);
+          prefix_parts.append(&mut inner_expressions);
+          inner_expressions = prefix_parts;
+        }
+        res.set_wrapped_data(WrappedData {
+          prefix: Some(Box::new(left)),
+          prefix_parts: Vec::new(),
+          postfix: right_postfix,
+          postfix_parts: right_postfix_parts,
+          inner_expressions,
+        });
       }
     } else {
       res.set_wrapped(Some(left), None, vec![right])
@@ -354,83 +381,130 @@ fn handle_add<'parser>(
     }
     return None;
   } else if left.is_wrapped() {
-    let (mut left_prefix, mut left_postfix, mut left_inner_expressions) =
-      left.into_wrapped().expect("left should be wrapped");
-    if let Some(postfix) = left_postfix.as_ref()
-      && postfix.is_string()
-      && right.is_string()
+    let WrappedData {
+      prefix: left_prefix,
+      prefix_parts: left_prefix_parts,
+      postfix: left_postfix,
+      postfix_parts: left_postfix_parts,
+      inner_expressions: mut left_inner_expressions,
+    } = left.into_wrapped_data().expect("left should be wrapped");
+    if left_postfix
+      .as_deref()
+      .is_some_and(BasicEvaluatedExpression::is_string)
+      && (right.is_string() || right.is_number())
     {
-      let range = join_locations(postfix.range_ref(), right.range_ref());
-      let mut right_postfix = BasicEvaluatedExpression::with_range(range.0, range.1);
-      right_postfix.set_string(concat_string!(postfix.string(), right.string()));
-      res.set_wrapped(
-        left_prefix.take(),
-        Some(right_postfix),
-        std::mem::take(&mut left_inner_expressions),
-      )
-    } else if let Some(postfix) = left_postfix.as_ref()
-      && postfix.is_string()
-      && right.is_number()
-    {
-      let range = join_locations(postfix.range_ref(), right.range_ref());
-      let mut right_postfix = BasicEvaluatedExpression::with_range(range.0, range.1);
-      right_postfix.set_string(format!(
-        "{}{}",
-        postfix.string(),
-        ryu_js::Buffer::new().format(right.number())
-      ));
-      res.set_wrapped(
-        left_prefix.take(),
-        Some(right_postfix),
-        std::mem::take(&mut left_inner_expressions),
-      )
+      let postfix = left_postfix.expect("checked some");
+      let postfix_range = postfix.range();
+      let mut right_postfix =
+        BasicEvaluatedExpression::with_range(postfix_range.0, postfix_range.1);
+      if right.is_string() {
+        right_postfix.set_string(concat_string!(postfix.string(), right.string()));
+      } else {
+        right_postfix.set_string(format!(
+          "{}{}",
+          postfix.string(),
+          ryu_js::Buffer::new().format(right.number())
+        ));
+      }
+      let mut postfix_parts = WrappedData::into_affix_parts(*postfix, left_postfix_parts);
+      postfix_parts.push(right);
+      res.set_wrapped_data(WrappedData {
+        prefix: left_prefix,
+        prefix_parts: left_prefix_parts,
+        postfix: Some(Box::new(right_postfix)),
+        postfix_parts,
+        inner_expressions: left_inner_expressions,
+      });
     } else if right.is_string() {
-      res.set_wrapped(
-        left_prefix.take(),
-        Some(right),
-        std::mem::take(&mut left_inner_expressions),
+      WrappedData::push_affix_to_inner(
+        left_postfix,
+        left_postfix_parts,
+        &mut left_inner_expressions,
       );
+      res.set_wrapped_data(WrappedData {
+        prefix: left_prefix,
+        prefix_parts: left_prefix_parts,
+        postfix: Some(Box::new(right)),
+        postfix_parts: Vec::new(),
+        inner_expressions: left_inner_expressions,
+      });
     } else if right.is_number() {
+      WrappedData::push_affix_to_inner(
+        left_postfix,
+        left_postfix_parts,
+        &mut left_inner_expressions,
+      );
       let range = right.range();
       let mut postfix = BasicEvaluatedExpression::with_range(range.0, range.1);
       postfix.set_string(ryu_js::Buffer::new().format(right.number()).to_owned());
-      res.set_wrapped(
-        left_prefix.take(),
-        Some(postfix),
-        std::mem::take(&mut left_inner_expressions),
-      )
+      res.set_wrapped_data(WrappedData {
+        prefix: left_prefix,
+        prefix_parts: left_prefix_parts,
+        postfix: Some(Box::new(postfix)),
+        postfix_parts: Vec::new(),
+        inner_expressions: left_inner_expressions,
+      });
     } else if right.is_wrapped() {
-      let (right_prefix, right_postfix, mut right_inner_expression) =
-        right.into_wrapped().expect("right should be wrapped");
-      let mut inner_expressions = std::mem::take(&mut left_inner_expressions);
-      if let Some(postfix) = left_postfix.take() {
-        inner_expressions.push(postfix);
-      }
-      if let Some(prefix) = right_prefix {
-        inner_expressions.push(prefix);
-      }
-      inner_expressions.append(&mut right_inner_expression);
-      res.set_wrapped(left_prefix.take(), right_postfix, inner_expressions);
+      let WrappedData {
+        prefix: right_prefix,
+        prefix_parts: right_prefix_parts,
+        postfix: right_postfix,
+        postfix_parts: right_postfix_parts,
+        inner_expressions: mut right_inner_expression,
+      } = right.into_wrapped_data().expect("right should be wrapped");
+      WrappedData::push_affix_to_inner(
+        left_postfix,
+        left_postfix_parts,
+        &mut left_inner_expressions,
+      );
+      WrappedData::push_affix_to_inner(
+        right_prefix,
+        right_prefix_parts,
+        &mut left_inner_expressions,
+      );
+      left_inner_expressions.append(&mut right_inner_expression);
+      res.set_wrapped_data(WrappedData {
+        prefix: left_prefix,
+        prefix_parts: left_prefix_parts,
+        postfix: right_postfix,
+        postfix_parts: right_postfix_parts,
+        inner_expressions: left_inner_expressions,
+      });
     } else {
-      let mut inner_expressions = std::mem::take(&mut left_inner_expressions);
-      if let Some(postfix) = left_postfix.take() {
-        inner_expressions.push(postfix);
-      }
-      inner_expressions.push(right);
-      res.set_wrapped(left_prefix.take(), None, inner_expressions)
+      WrappedData::push_affix_to_inner(
+        left_postfix,
+        left_postfix_parts,
+        &mut left_inner_expressions,
+      );
+      left_inner_expressions.push(right);
+      res.set_wrapped_data(WrappedData {
+        prefix: left_prefix,
+        prefix_parts: left_prefix_parts,
+        postfix: None,
+        postfix_parts: Vec::new(),
+        inner_expressions: left_inner_expressions,
+      });
     }
   } else if right.is_string() {
     res.set_wrapped(None, Some(right), vec![left]);
   } else if right.is_wrapped() {
-    let (right_prefix, right_postfix, mut right_inner_expressions) =
-      right.into_wrapped().expect("right should be wrapped");
-    let mut inner_expressions = if let Some(right_prefix) = right_prefix {
-      vec![left, right_prefix]
-    } else {
-      vec![left]
-    };
+    let WrappedData {
+      prefix: right_prefix,
+      prefix_parts: right_prefix_parts,
+      postfix: right_postfix,
+      postfix_parts: right_postfix_parts,
+      inner_expressions: mut right_inner_expressions,
+    } = right.into_wrapped_data().expect("right should be wrapped");
+    let mut inner_expressions = vec![left];
+    WrappedData::push_affix_to_inner(right_prefix, right_prefix_parts, &mut inner_expressions);
     inner_expressions.append(&mut right_inner_expressions);
-    res.set_wrapped(None, right_postfix, inner_expressions);
+    res.set_wrapped_data(WrappedData {
+      prefix: None,
+      prefix_parts: Vec::new(),
+      postfix: right_postfix,
+      postfix_parts: right_postfix_parts,
+      inner_expressions,
+    });
   } else {
     return None;
   }
@@ -653,27 +727,4 @@ pub fn eval_logical_expression<'parser>(
     });
   }
   evaluated
-}
-
-fn join_locations(start: Option<&DependencyRange>, end: Option<&DependencyRange>) -> (u32, u32) {
-  match (start, end) {
-    (None, None) => unreachable!("invalid range"),
-    (None, Some(end)) => (end.start, end.end),
-    (Some(start), None) => (start.start, start.end),
-    (Some(start), Some(end)) => {
-      join_ranges(Some((start.start, start.end)), Some((end.start, end.end)))
-    }
-  }
-}
-
-fn join_ranges(start: Option<(u32, u32)>, end: Option<(u32, u32)>) -> (u32, u32) {
-  match (start, end) {
-    (None, None) => unreachable!("invalid range"),
-    (None, Some(end)) => end,
-    (Some(start), None) => start,
-    (Some(start), Some(end)) => {
-      assert!(start.0 <= end.1);
-      (start.0, end.1)
-    }
-  }
 }

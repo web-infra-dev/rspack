@@ -9,6 +9,10 @@ use super::{JavascriptParser, create_traceable_error};
 use crate::utils::eval::{BasicEvaluatedExpression, TemplateStringKind};
 
 fn walk_evaluated_expression(evaluated: &BasicEvaluatedExpression, parser: &mut JavascriptParser) {
+  debug_assert!(
+    evaluated.expression_ast().is_none(),
+    "context dependency should not walk synthetic AST expressions"
+  );
   let Some(expression) = evaluated.expression() else {
     return;
   };
@@ -134,17 +138,15 @@ pub fn create_context_dependency(
       .unwrap_or_default()
     && (prefix_is_string || postfix_is_string)
   {
-    let (prefix_raw, prefix_range) = if prefix_is_string {
-      let prefix = param.prefix().expect("must exist");
-      (Cow::Borrowed(prefix.string()), Some(prefix.range()))
+    let prefix_raw = if prefix_is_string {
+      Cow::Borrowed(param.prefix().expect("must exist").string())
     } else {
-      (Cow::Owned(String::new()), None)
+      Cow::Owned(String::new())
     };
-    let (postfix_raw, postfix_range) = if postfix_is_string {
-      let postfix = param.postfix().expect("must exist");
-      (Cow::Borrowed(postfix.string()), Some(postfix.range()))
+    let postfix_raw = if postfix_is_string {
+      Cow::Borrowed(param.postfix().expect("must exist").string())
     } else {
-      (Cow::Owned(String::new()), None)
+      Cow::Owned(String::new())
     };
 
     let (context, prefix) = split_context_from_prefix(prefix_raw.to_string());
@@ -160,15 +162,25 @@ pub fn create_context_dependency(
     );
 
     let mut replaces = Vec::new();
-    if let Some(prefix_range) = prefix_range {
-      replaces.push((json_stringify_str(&prefix), prefix_range.0, prefix_range.1))
+    if prefix_is_string {
+      for (i, prefix_range) in param.prefix_ranges().into_iter().enumerate() {
+        let value = if i == 0 {
+          json_stringify_str(&prefix)
+        } else {
+          "\"\"".to_owned()
+        };
+        replaces.push((value, prefix_range.0, prefix_range.1));
+      }
     }
-    if let Some(postfix_range) = postfix_range {
-      replaces.push((
-        json_stringify_str(&postfix),
-        postfix_range.0,
-        postfix_range.1,
-      ))
+    if postfix_is_string {
+      for (i, postfix_range) in param.postfix_ranges().into_iter().enumerate() {
+        let value = if i == 0 {
+          json_stringify_str(&postfix)
+        } else {
+          "\"\"".to_owned()
+        };
+        replaces.push((value, postfix_range.0, postfix_range.1));
+      }
     }
 
     let critical = wrapped_warning(parser);

@@ -109,10 +109,25 @@ impl CodeGenerationResults {
   )]
   pub fn get(&self, module: ModuleObjectRef, runtime: JsRuntimeSpec) -> napi::Result<Reflector> {
     self.with_ref(|code_generation_results| {
-      let rt: Option<rspack_core::RuntimeSpec> = runtime.map(|val| match val {
-        Either::A(str) => std::iter::once(str).map(Into::into).collect(),
-        Either::B(vec) => vec.into_iter().map(Into::into).collect(),
-      });
+      let runtime_names = code_generation_results.runtime_names();
+      let rt: Option<rspack_core::RuntimeSpec> = match runtime {
+        None => None,
+        Some(val) => {
+          let names = match &val {
+            Either::A(name) => std::slice::from_ref(name),
+            Either::B(names) => names.as_slice(),
+          };
+          let Some(spec) =
+            rspack_core::RuntimeSpec::lookup_names(runtime_names, names.iter().map(String::as_str))
+          else {
+            return Err(napi::Error::from_reason(format!(
+              "No code generation result for {}. Runtime {names:?} contains an unknown name",
+              module.identifier
+            )));
+          };
+          Some(spec)
+        }
+      };
 
       let code_generation_result = code_generation_results
         .try_get(&module.identifier, rt.as_ref())

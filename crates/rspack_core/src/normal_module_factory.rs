@@ -163,8 +163,6 @@ impl NormalModuleFactory {
     let importer = data.issuer_identifier;
     let raw_request = data.request.clone();
 
-    let context = data.context.clone();
-
     let plugin_driver = &self.plugin_driver;
     let loader_resolver = &self.loader_resolver;
 
@@ -176,7 +174,7 @@ impl NormalModuleFactory {
     let mut no_pre_post_auto_loaders = false;
 
     let mut scheme = get_scheme(&raw_request);
-    let context_scheme = get_scheme(context.as_str());
+    let context_scheme = get_scheme(data.context.as_str());
     let mut unresolved_resource = raw_request.as_str();
     // Only match resources and inline loaders can change the request here.
     // Empty requests still need the validation below.
@@ -264,6 +262,7 @@ impl NormalModuleFactory {
       }
     }
 
+    let loader_context = (!inline_loaders.is_empty()).then(|| data.context.clone());
     let resource_data = if !scheme.is_none() {
       // resource with scheme
       let mut resource_data =
@@ -299,9 +298,9 @@ impl NormalModuleFactory {
           importer: importer.as_ref(),
           issuer: data.issuer.as_deref(),
           context: if !context_scheme.is_none() {
-            self.options.context.clone()
+            &self.options.context
           } else {
-            data.context.clone()
+            &data.context
           },
           specifier: unresolved_resource,
           dependency_type: &dependency_type,
@@ -388,12 +387,14 @@ module.exports = "data:,";
     };
     let module_options = &self.options.module;
     let mut resolved_inline_loaders = Vec::with_capacity(inline_loaders.len());
-    for r in inline_loaders {
-      let l = resolve_inline_loader(r, module_options);
-      resolved_inline_loaders.push(
-        resolve_each_with_resolved_metadata(plugin_driver, &context, loader_resolver, &l, data)
-          .await?,
-      );
+    if let Some(context) = loader_context {
+      for r in inline_loaders {
+        let l = resolve_inline_loader(r, module_options);
+        resolved_inline_loaders.push(
+          resolve_each_with_resolved_metadata(plugin_driver, &context, loader_resolver, &l, data)
+            .await?,
+        );
+      }
     }
 
     let resource = resource_data.resource();
@@ -518,7 +519,8 @@ module.exports = "data:,";
       all_loaders
     };
 
-    let request = stringify_resolved_loaders_and_resource(None, &resolved_loaders, resource);
+    let request = stringify_resolved_loaders_and_resource(None, &resolved_loaders, resource)
+      .unwrap_or_else(|| resource.to_owned());
     let has_metadata = resolved_loaders
       .iter()
       .any(|resolved| resolved.metadata.is_some());
@@ -711,9 +713,9 @@ fn stringify_resolved_loaders_and_resource(
   match_resource: Option<&str>,
   loaders: &[ResolvedLoader],
   resource: &str,
-) -> String {
+) -> Option<String> {
   if loaders.is_empty() && match_resource.is_none() {
-    return resource.to_owned();
+    return None;
   }
   let size = match_resource.map_or(0, |s| s.len() + "!=!".len())
     + loaders
@@ -730,7 +732,7 @@ fn stringify_resolved_loaders_and_resource(
     write!(request, "{}!", resolved.loader.request()).expect("infallible write to String");
   }
   request.push_str(resource);
-  request
+  Some(request)
 }
 
 fn extract_loader_reference_ident(loader_request: &str) -> Option<Cow<'_, str>> {
@@ -826,7 +828,8 @@ async fn resolve_each_with_metadata(
 pub struct NormalModuleCreateData {
   pub raw_request: String,
   pub request: String,
-  pub user_request: String,
+  /// Absent when the original resource itself is the user request.
+  pub user_request: Option<String>,
   pub module_type: ModuleType,
   pub layer: Option<ModuleLayer>,
   pub import_phase: ImportPhase,
@@ -852,6 +855,9 @@ impl NormalModuleCreateData {
     if self.resource_resolve_data.resource() == new_resource {
       return;
     }
+    self
+      .user_request
+      .get_or_insert_with(|| self.resource_resolve_data.resource().to_owned());
     let parsed = parse_resource(&new_resource);
     Arc::make_mut(&mut self.resource_resolve_data).update(
       new_resource,

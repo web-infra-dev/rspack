@@ -3,12 +3,10 @@
 
 use std::borrow::Cow;
 
-use rspack_core::{ChunkByUkey, Compilation, RuntimeSpec};
+use rspack_core::{ChunkByUkey, Compilation, RuntimeNameId, RuntimeSpec};
 use rustc_hash::FxHashMap;
 
 use super::{Candidates, ChunkSet, SharedGroups, Vertex, same_chunks};
-
-type RuntimeName = <RuntimeSpec as IntoIterator>::Item;
 
 pub(super) struct Scope<'a> {
   pub vertex: Vertex,
@@ -20,7 +18,7 @@ pub(super) struct Scope<'a> {
 /// serves both incoming edge dispatch and lookup of an importer's copy.
 pub(super) struct Partition<'a> {
   pub scopes: Vec<Scope<'a>>,
-  pub by_runtime: FxHashMap<RuntimeName, usize>,
+  pub by_runtime: FxHashMap<RuntimeNameId, usize>,
 }
 
 impl<'a> Partition<'a> {
@@ -45,8 +43,8 @@ impl<'a> Partition<'a> {
       // The common case has no overlapping sets to merge.
       for key in chunks {
         let spec = runtime(key);
-        let name = *spec.iter().next().expect("one runtime");
-        let slot = *by_runtime.entry(name).or_insert_with(|| {
+        let id = spec.ids().next().expect("one runtime");
+        let slot = *by_runtime.entry(id).or_insert_with(|| {
           scopes.push(Scope {
             vertex: module,
             chunks: ChunkSet::default(),
@@ -91,7 +89,7 @@ impl<'a> Partition<'a> {
         return None;
       }
       for (slot, scope) in scopes.iter().enumerate() {
-        by_runtime.extend(scope.runtime.iter().map(|&name| (name, slot)));
+        by_runtime.extend(scope.runtime.ids().map(|id| (id, slot)));
       }
     }
     Some(Self { scopes, by_runtime })
@@ -179,13 +177,13 @@ impl<'a> RuntimeScopes<'a> {
     let partition = self.partition(root)?;
     // Any runtime of any target chunk identifies the only possible component.
     // Equal runtime names alone do not imply equal chunk placement.
-    let name = self
+    let id = self
       .chunks
       .expect_get(target.iter().next()?)
       .runtime()
-      .iter()
+      .ids()
       .next()?;
-    let scope = &partition.scopes[*partition.by_runtime.get(name)?];
+    let scope = &partition.scopes[*partition.by_runtime.get(&id)?];
     same_chunks(target, &scope.chunks).then_some(scope.vertex)
   }
 }

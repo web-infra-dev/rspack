@@ -7,16 +7,40 @@ use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use crate::{
-  CacheGroup,
+  CacheGroup, ChunkNameGetter,
   common::{ModuleChunkMap, ModuleSizes, SplitChunkSizes, chunk_mask},
 };
 
 pub(crate) struct IndexedCacheGroup<'a> {
   pub cache_group_index: u32,
   pub cache_group: &'a CacheGroup,
+  pub has_name_batch_getter: bool,
 }
 
 impl<'a> IndexedCacheGroup<'a> {
+  /// Name and chunk callbacks must still observe the original subset enumeration.
+  pub fn direct_name(&self) -> Option<&str> {
+    if let ChunkNameGetter::String(name) = &self.cache_group.name
+      && !self.has_name_batch_getter
+      && !self.cache_group.chunk_filter.is_func()
+    {
+      Some(name)
+    } else {
+      None
+    }
+  }
+
+  pub fn uses_intersections(&self) -> bool {
+    matches!(self.cache_group.name, ChunkNameGetter::Disabled)
+      && !self.has_name_batch_getter
+      && (self.cache_group.min_size.values().any(|size| *size > 0.0)
+        || self
+          .cache_group
+          .min_size_reduction
+          .values()
+          .any(|size| *size > 0.0))
+  }
+
   pub fn compare_by_priority(&self, other: &Self) -> Ordering {
     self
       .cache_group

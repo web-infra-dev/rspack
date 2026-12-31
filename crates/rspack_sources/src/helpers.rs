@@ -511,58 +511,56 @@ pub fn split_into_potential_tokens<'a>(text: &'a str) -> PotentialTokens<'a> {
   PotentialTokens { text }
 }
 
-/// Split the string with a needle, each string will contain the needle.
-///
-/// Copied and modified from https://github.com/rust-lang/cargo/blob/30efe860c0e4adc1a6d7057ad223dc6e47d34edf/src/cargo/sources/registry/index.rs#L1048-L1072
-fn split(haystack: &str, needle: u8) -> impl Iterator<Item = &str> {
-  #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
-  struct Split<'a> {
-    #[cfg_attr(allocative, allocative(skip))]
-    haystack: &'a str,
-    needle: u8,
-  }
-
-  impl<'a> Iterator for Split<'a> {
-    type Item = &'a str;
-
-    fn next(&mut self) -> Option<&'a str> {
-      if self.haystack.is_empty() {
-        return None;
-      }
-      let (ret, remaining) = match memchr::memchr(self.needle, self.haystack.as_bytes()) {
-        Some(pos) => (&self.haystack[..=pos], &self.haystack[pos + 1..]),
-        None => (self.haystack, ""),
-      };
-      self.haystack = remaining;
-      Some(ret)
+/// Keep the newline on each line and omit the empty tail after a trailing newline.
+pub fn split_into_lines(mut source: &str) -> impl Iterator<Item = &str> {
+  std::iter::from_fn(move || {
+    if source.is_empty() {
+      return None;
     }
-  }
-
-  Split { haystack, needle }
-}
-
-// /[^\n]+\n?|\n/g
-pub fn split_into_lines(source: &str) -> impl Iterator<Item = &str> {
-  split(source, b'\n')
+    let (line, rest) = match memchr::memchr(b'\n', source.as_bytes()) {
+      Some(pos) => {
+        // SAFETY: A newline is a single ASCII byte, so the next offset is a UTF-8 boundary.
+        #[allow(unsafe_code)]
+        unsafe {
+          (
+            source.get_unchecked(..pos + 1),
+            source.get_unchecked(pos + 1..),
+          )
+        }
+      }
+      None => (source, ""),
+    };
+    source = rest;
+    Some(line)
+  })
 }
 
 pub(crate) fn get_generated_source_info(source: TextSpan<'_>) -> GeneratedInfo {
-  let (generated_line, generated_column) = if source.ends_with('\n') {
-    (split_into_lines(source.as_str()).count() + 1, 0)
-  } else {
-    let mut line_count = 0;
-    let mut last_line = "";
-
-    for line in split_into_lines(source.as_str()) {
-      line_count += 1;
-      last_line = line;
+  let text = source.as_str();
+  let mut newlines = memchr::memchr_iter(b'\n', text.as_bytes());
+  let (generated_line, last_line) = match newlines.next() {
+    None => (1, text),
+    Some(_) if text.ends_with('\n') => {
+      // Generated fragments often have only a leading and a trailing newline.
+      // Search for the second one before counting the remaining newlines in bulk.
+      let generated_line = if newlines.next().is_some() {
+        3 + newlines.count()
+      } else {
+        2
+      };
+      return GeneratedInfo {
+        generated_line: generated_line as u32,
+        generated_column: 0,
+      };
     }
-
-    (line_count.max(1), source.utf16_len_of(last_line))
+    Some(first) => match newlines.next_back() {
+      None => (2, &text[first + 1..]),
+      Some(last) => (3 + newlines.count(), &text[last + 1..]),
+    },
   };
   GeneratedInfo {
     generated_line: generated_line as u32,
-    generated_column: generated_column as u32,
+    generated_column: source.utf16_len_of(last_line) as u32,
   }
 }
 
@@ -819,96 +817,54 @@ fn stream_chunks_of_source_map_full<'chunk>(
   } else {
     source.utf16_len_of(last_line)
   } as u32;
-  let mut current_generated_line: u32 = 1;
-  let mut current_generated_index_line = lines.get(0);
-  let mut current_generated_column: u32 = 0;
-  let mut mapping_active = false;
-  let mut active_mapping_original: Option<OriginalLocation> = None;
+  let mut line = lines.get(0);
+  let mut current = Mapping {
+    generated_line: 1,
+    generated_column: 0,
+    original: None,
+  };
 
+  // Clamping and surrogate pairs can collapse distinct columns to the same
+  // byte. Keep generated-only boundaries, but never emit an empty mapped span.
   let mut on_mapping = |mapping: Mapping| {
-    if mapping_active && let Some(line) = current_generated_index_line {
-      let chunk: &str;
-      let mapping_line = current_generated_line;
-      let mapping_column = current_generated_column;
-      if mapping.generated_line != current_generated_line {
-        chunk = line.substring(current_generated_column as usize, usize::MAX);
-        current_generated_line += 1;
-        current_generated_index_line = lines.get((current_generated_line - 1) as usize);
-        current_generated_column = 0;
-      } else {
-        chunk = line.substring(
-          current_generated_column as usize,
+    while current.generated_line < mapping.generated_line {
+      if let Some(indexed) = line {
+        let chunk = if current.generated_column == 0 {
+          indexed.line
+        } else {
+          indexed.substring(current.generated_column as usize, usize::MAX)
+        };
+        if !chunk.is_empty() || current.original.is_none() {
+          on_chunk(Some(source.subspan(chunk)), current);
+        }
+      }
+      // An original mapping ends at the next line. Skipped lines are unmapped.
+      current.generated_line += 1;
+      current.generated_column = 0;
+      current.original = None;
+      line = lines.get((current.generated_line - 1) as usize);
+    }
+
+    if mapping.generated_column > current.generated_column {
+      if let Some(indexed) = line {
+        let chunk = indexed.substring(
+          current.generated_column as usize,
           mapping.generated_column as usize,
         );
-        current_generated_column = mapping.generated_column;
+        if !chunk.is_empty() || current.original.is_none() {
+          on_chunk(Some(source.subspan(chunk)), current);
+        }
       }
-      if !chunk.is_empty() {
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: mapping_line,
-            generated_column: mapping_column,
-            original: active_mapping_original,
-          },
-        )
-      }
-      mapping_active = false;
+      current.generated_column = mapping.generated_column;
+    } else if current.original.is_some() {
+      // Only a mapped span can move the cursor back for out-of-order columns.
+      current.generated_column = mapping.generated_column;
     }
-    if mapping.generated_line > current_generated_line && current_generated_column > 0 {
-      if let Some(line) = current_generated_index_line {
-        let chunk = line.substring(current_generated_column as usize, usize::MAX);
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: current_generated_column,
-            original: None,
-          },
-        );
-      }
-      current_generated_line += 1;
-      current_generated_index_line = lines.get((current_generated_line - 1) as usize);
-      current_generated_column = 0;
-    }
-    while mapping.generated_line > current_generated_line {
-      if let Some(line) = current_generated_index_line {
-        let chunk = line.line;
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: 0,
-            original: None,
-          },
-        );
-      }
-      current_generated_line += 1;
-      current_generated_index_line = lines.get((current_generated_line - 1) as usize);
-    }
-    if mapping.generated_column > current_generated_column {
-      if let Some(line) = current_generated_index_line {
-        let chunk = line.substring(
-          current_generated_column as usize,
-          mapping.generated_column as usize,
-        );
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: current_generated_column,
-            original: None,
-          },
-        )
-      }
-      current_generated_column = mapping.generated_column;
-    }
-    if let Some(original) = mapping.original.filter(|_| {
+
+    current.original = mapping.original.filter(|_| {
       mapping.generated_line < final_line
         || (mapping.generated_line == final_line && mapping.generated_column < final_column)
-    }) {
-      mapping_active = true;
-      active_mapping_original = Some(original);
-    }
+    });
   };
 
   source_map.decoded_mappings().for_each(&mut on_mapping);

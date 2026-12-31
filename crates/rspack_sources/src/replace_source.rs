@@ -350,17 +350,17 @@ impl ReplaceSource {
       enforce,
       insertion_order: self.replacements.len() as u32,
     };
-    if let Some(last) = self.replacements.last() {
-      let cmp = replacement.cmp(last);
-      if cmp == std::cmp::Ordering::Greater || cmp == std::cmp::Ordering::Equal {
-        self.replacements.push(replacement);
-      } else {
-        let insert_at = self
-          .replacements
-          .binary_search_by(|other| other.cmp(&replacement))
-          .unwrap_or_else(|e| e);
-        self.replacements.insert(insert_at, replacement);
-      }
+    if self
+      .replacements
+      .last()
+      .is_some_and(|last| replacement < *last)
+    {
+      // Compare the full ordering only for edits at the same offset.
+      let insert_at = self.replacements.partition_point(|other| {
+        other.start < replacement.start
+          || (other.start == replacement.start && other < &replacement)
+      });
+      self.replacements.insert(insert_at, replacement);
     } else {
       self.replacements.push(replacement);
     }
@@ -445,8 +445,29 @@ impl Source for ReplaceSource {
 
     let mut size = inner_source_size;
     let mut inner_pos = 0u32;
+    let mut remaining = self.replacements.as_slice();
 
-    for replacement in &self.replacements {
+    // Each cached delta grows the result by at most i16::MAX. If all of them
+    // fit, the initial run of disjoint edits needs no per-edit overflow check.
+    // Stop at the first general edit: its growth is not covered by this bound.
+    if remaining
+      .len()
+      .checked_mul(i16::MAX as usize)
+      .and_then(|growth| size.checked_add(growth))
+      .is_some()
+    {
+      while let Some((replacement, rest)) = remaining.split_first()
+        && replacement.start >= inner_pos
+        && replacement.end as usize <= inner_source_size
+        && replacement.size_delta != i16::MIN
+      {
+        size = size.wrapping_add_signed(replacement.size_delta as isize);
+        inner_pos = replacement.end;
+        remaining = rest;
+      }
+    }
+
+    for replacement in remaining {
       // Disjoint in-bounds edits consume their whole range. Use its precomputed
       // change when possible and retain the general calculation for overlaps.
       if replacement.start >= inner_pos

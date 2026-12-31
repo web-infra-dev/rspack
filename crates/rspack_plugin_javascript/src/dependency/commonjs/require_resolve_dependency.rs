@@ -3,7 +3,7 @@ use rspack_core::{
   AsContextDependency, Context, Dependency, DependencyCategory, DependencyCodeGeneration,
   DependencyId, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
   ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport,
-  ResourceIdentifier, RuntimeSpec, TemplateContext, TemplateReplaceSource,
+  ResourceIdentifier, RuntimeSpecRef, TemplateContext, TemplateReplaceSource,
 };
 
 use super::create_resource_identifier_for_contextual_commonjs_dependency;
@@ -88,7 +88,7 @@ impl Dependency for RequireResolveDependency {
     _module_graph: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     _exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     vec![]
   }

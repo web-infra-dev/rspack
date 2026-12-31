@@ -37,7 +37,6 @@ pub struct ConcatenationContext<'a> {
   pub exports_info_artifact: &'a ExportsInfoArtifact,
   pub runtime: Option<&'a RuntimeSpec>,
   pub compiler_context: &'a Context,
-  pub escaped_names: FxHashMap<Atom, Atom>,
   pub source_identifiers: FxHashMap<String, Vec<Atom>>,
   pub module_identifiers: IdentifierMap<Vec<Atom>>,
   pub(crate) local_module_aliases: crate::concatenated_module::LocalModuleAliases,
@@ -490,14 +489,7 @@ impl ConcatenationNameAllocator {
     for symbol in analysis.symbol_groups() {
       let name = &symbol.name;
       let internal_name = if self.contains(name) {
-        self.find_new_name(
-          context
-            .escaped_names
-            .get(name)
-            .expect("should have escaped name")
-            .as_ref(),
-          escaped_identifier,
-        )
+        self.find_new_name(&escape_name_atom_ref(name), escaped_identifier)
       } else {
         self.insert(name.clone());
         name.clone()
@@ -528,11 +520,7 @@ impl ConcatenationNameAllocator {
         self.find_new_name("", context.source_identifier(source))
       } else {
         self.find_new_name(
-          context
-            .escaped_names
-            .get(imported_name)
-            .expect("should have escaped name")
-            .as_ref(),
+          &escape_name_atom_ref(imported_name),
           context.module_identifier(&module_info.module),
         )
       }
@@ -890,7 +878,6 @@ impl<'a> ConcatenationContext<'a> {
 
     #[derive(Default)]
     struct PreparedNames {
-      escaped_names: FxHashMap<Atom, Atom>,
       source_identifiers: FxHashMap<String, Vec<Atom>>,
       module_identifiers: Vec<(ModuleIdentifier, Vec<Atom>)>,
     }
@@ -909,35 +896,14 @@ impl<'a> ConcatenationContext<'a> {
           .module_identifiers
           .push((info.id(), split_readable_identifier(&readable_identifier)));
 
-        if let ModuleInfo::Concatenated(info) = info {
-          if let Some(analysis) = &info.analysis {
-            for symbol in analysis.symbol_groups() {
-              names
-                .escaped_names
-                .entry(symbol.name.clone())
-                .or_insert_with(|| escape_name_atom_ref(&symbol.name));
-            }
-          }
-
-          if let Some(import_map) = &info.import_map {
-            for ((source, _), imported) in import_map {
-              names
-                .source_identifiers
-                .entry(source.clone())
-                .or_insert_with(|| split_readable_identifier(source));
-              for atom in &imported.specifiers {
-                names
-                  .escaped_names
-                  .entry(atom.clone())
-                  .or_insert_with(|| escape_name_atom_ref(atom));
-              }
-              if let Some(namespace) = &imported.namespace {
-                names
-                  .escaped_names
-                  .entry(namespace.clone())
-                  .or_insert_with(|| escape_name_atom_ref(namespace));
-              }
-            }
+        if let ModuleInfo::Concatenated(info) = info
+          && let Some(import_map) = &info.import_map
+        {
+          for (source, _) in import_map.keys() {
+            names
+              .source_identifiers
+              .entry(source.clone())
+              .or_insert_with(|| split_readable_identifier(source));
           }
         }
 
@@ -947,11 +913,9 @@ impl<'a> ConcatenationContext<'a> {
 
     let mut module_identifiers =
       IdentifierMap::with_capacity_and_hasher(module_to_info_map.len(), Default::default());
-    let mut escaped_names = FxHashMap::default();
     let mut source_identifiers = FxHashMap::default();
     for names in partitions {
       module_identifiers.extend(names.module_identifiers);
-      escaped_names.extend(names.escaped_names);
       source_identifiers.extend(names.source_identifiers);
     }
 
@@ -962,7 +926,6 @@ impl<'a> ConcatenationContext<'a> {
       exports_info_artifact,
       runtime,
       compiler_context,
-      escaped_names,
       source_identifiers,
       module_identifiers,
       local_module_aliases: Default::default(),

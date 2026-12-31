@@ -107,8 +107,7 @@ impl ConcatConfiguration {
 }
 
 // A module can appear in many async chunks sharing the same runtime.
-// Borrow the first set if it already covers the union. Compare members
-// directly because distinct runtime names can share a joined runtime key.
+// Borrow the first set if it already covers the union.
 fn module_runtime(compilation: &Compilation, id: ModuleIdentifier) -> Cow<'_, RuntimeSpec> {
   let artifact = &compilation.build_chunk_graph_artifact;
   let runtimes = || {

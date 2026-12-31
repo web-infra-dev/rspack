@@ -162,6 +162,10 @@ impl SplitChunksPlugin {
       .map(|v| IndexedCacheGroup {
         cache_group_index: u32::try_from(v.0).expect("cache group index should fit in u32"),
         cache_group: v.1,
+        has_name_batch_getter: self
+          .name_batch_getters
+          .as_ref()
+          .is_some_and(|getters| getters[v.0].is_some()),
       })
       .sorted_by(|a, b| match b.compare_by_priority(a) {
         Ordering::Equal => a.compare_by_index(b),
@@ -206,11 +210,7 @@ impl SplitChunksPlugin {
       let has_lower_priority = index != priority_len - 1;
       let has_named_groups = cache_groups.iter().any(|indexed| {
         !matches!(&indexed.cache_group.name, ChunkNameGetter::Disabled)
-          || self.name_batch_getters.as_deref().is_some_and(|getters| {
-            getters
-              .get(indexed.cache_group_index as usize)
-              .is_some_and(Option::is_some)
-          })
+          || indexed.has_name_batch_getter
       });
       let available_module_chunks = &module_chunks;
       // Precompute once for this priority, then reuse the prepared combinations
@@ -223,15 +223,8 @@ impl SplitChunksPlugin {
         }
         let intersection_cache_groups = cache_groups
           .iter()
-          .filter(|indexed_cache_group| {
-            let cache_group = indexed_cache_group.cache_group;
-            let has_name_batch_getter = self.name_batch_getters.as_deref().is_some_and(|getters| {
-              getters
-                .get(indexed_cache_group.cache_group_index as usize)
-                .is_some_and(Option::is_some)
-            });
-            cache_group.used_exports == used_exports
-              && module_group::cache_group_uses_intersections(cache_group, has_name_batch_getter)
+          .filter(|group| {
+            group.cache_group.used_exports == used_exports && group.uses_intersections()
           })
           .collect::<Vec<_>>();
         let min_chunks = intersection_cache_groups
@@ -248,15 +241,13 @@ impl SplitChunksPlugin {
           )
         })
       };
-      let non_used_exports_intersection_settings = intersection_settings(false);
-      let used_exports_intersection_settings = intersection_settings(true);
-      let non_used_exports_min_chunks = cache_groups
+      // Direct names read module_chunks directly and never query this index.
+      if let Some(min_chunks) = cache_groups
         .iter()
-        .filter(|cache_group| !cache_group.cache_group.used_exports)
-        .map(|cache_group| cache_group.cache_group.min_chunks as usize)
-        .min();
-
-      if let Some(min_chunks) = non_used_exports_min_chunks {
+        .filter(|group| !group.cache_group.used_exports && group.direct_name().is_none())
+        .map(|group| group.cache_group.min_chunks as usize)
+        .min()
+      {
         combinator.prepare_group_by_chunks(
           &all_modules,
           available_module_chunks,
@@ -264,7 +255,7 @@ impl SplitChunksPlugin {
           min_chunks,
           module_group::IntersectionPreparation {
             dedup_depth: self.dedup_depth,
-            settings: non_used_exports_intersection_settings,
+            settings: intersection_settings(false),
             module_sizes: &module_sizes,
             compilation,
             native_matches: native_matches.as_deref(),
@@ -272,6 +263,7 @@ impl SplitChunksPlugin {
         );
       }
 
+      // Include direct names here because they reuse the prepared usage partitions.
       if let Some(min_chunks) = cache_groups
         .iter()
         .filter(|group| group.cache_group.used_exports)
@@ -283,9 +275,10 @@ impl SplitChunksPlugin {
           available_module_chunks,
           &chunk_index_map,
           min_chunks,
+          &cache_groups,
           module_group::IntersectionPreparation {
             dedup_depth: self.dedup_depth,
-            settings: used_exports_intersection_settings,
+            settings: intersection_settings(true),
             module_sizes: &module_sizes,
             compilation,
             native_matches: native_matches.as_deref(),
