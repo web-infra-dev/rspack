@@ -16,7 +16,7 @@ use crate::{
   Chunk, ChunkByUkey, ChunkGraph, ChunkGraphModule, ChunkGroupByUkey, ChunkGroupUkey, ChunkUkey,
   Compilation, ExportsInfoArtifact, Module, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleGraphModule, ModuleIdentifier, ModuleRef, RuntimeGlobals, RuntimeModule,
-  SideEffectsStateArtifact, SourceType, find_graph_roots,
+  SideEffectsStateArtifact, SourceType, find_sorted_graph_roots,
 };
 
 #[derive(Debug, Default)]
@@ -810,15 +810,11 @@ impl ChunkGraph {
     }
 
     let input = members.iter().copied().collect::<Vec<_>>();
-    let mut modules = find_graph_roots(input, |module, add_dependency| {
+    find_sorted_graph_roots(input, |module, add_dependency| {
       if let Some(mgm) = module_graph.module_graph_module_by_identifier(&module) {
         visit_dependencies(mgm, add_dependency);
       }
-    });
-
-    modules.sort_unstable();
-
-    modules
+    })
   }
   pub fn disconnect_chunk(
     &mut self,

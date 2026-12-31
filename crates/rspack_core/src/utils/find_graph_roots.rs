@@ -37,6 +37,9 @@ trait Dependencies: Default + Send {
   fn is_empty(&self) -> bool;
   fn cursor<const REVERSE: bool>(&self) -> usize;
   fn next<const REVERSE: bool>(&self, cursor: &mut usize) -> Option<NodeId>;
+  fn as_mask(&self) -> Option<usize> {
+    None
+  }
 }
 
 impl Dependencies for Vec<NodeId> {
@@ -85,6 +88,10 @@ impl Dependencies for DependencyMask {
 
   fn is_empty(&self) -> bool {
     self.0 == 0
+  }
+
+  fn as_mask(&self) -> Option<usize> {
+    Some(self.0)
   }
 
   fn cursor<const REVERSE: bool>(&self) -> usize {
@@ -136,20 +143,40 @@ pub fn find_graph_roots<
   items: Vec<Item>,
   get_dependencies: impl Sync + Fn(Item, &mut dyn FnMut(Item)),
 ) -> Vec<Item> {
+  find_graph_roots_impl::<Item, false>(items, get_dependencies)
+}
+
+pub(crate) fn find_sorted_graph_roots<
+  Item: Clone + Copy + Debug + PartialEq + Eq + Hash + Send + Sync + Ord + 'static,
+>(
+  items: Vec<Item>,
+  get_dependencies: impl Sync + Fn(Item, &mut dyn FnMut(Item)),
+) -> Vec<Item> {
+  find_graph_roots_impl::<Item, true>(items, get_dependencies)
+}
+
+fn find_graph_roots_impl<
+  Item: Clone + Copy + Debug + PartialEq + Eq + Hash + Send + Sync + Ord + 'static,
+  const SORTED: bool,
+>(
+  items: Vec<Item>,
+  get_dependencies: impl Sync + Fn(Item, &mut dyn FnMut(Item)),
+) -> Vec<Item> {
   // early exit when there is only a single item
   if items.len() <= 1 {
     return items;
   }
   if items.len() <= usize::BITS as usize {
-    find_graph_roots_with::<Item, DependencyMask>(items, get_dependencies)
+    find_graph_roots_with::<Item, DependencyMask, SORTED>(items, get_dependencies)
   } else {
-    find_graph_roots_with::<Item, Vec<NodeId>>(items, get_dependencies)
+    find_graph_roots_with::<Item, Vec<NodeId>, SORTED>(items, get_dependencies)
   }
 }
 
 fn find_graph_roots_with<
   Item: Clone + Copy + Debug + PartialEq + Eq + Hash + Send + Sync + Ord + 'static,
   D: Dependencies,
+  const SORTED: bool,
 >(
   items: Vec<Item>,
   get_dependencies: impl Sync + Fn(Item, &mut dyn FnMut(Item)),
@@ -177,6 +204,10 @@ fn find_graph_roots_with<
     });
     node.dependencies.finish();
   });
+
+  if SORTED && let Some(roots) = forward_roots(&nodes) {
+    return roots;
+  }
 
   // Set of current root modules
   // items will be removed if a new reference to it has been found
@@ -327,7 +358,39 @@ fn find_graph_roots_with<
     panic!("Implementation of findGraphRoots is broken")
   }
 
-  roots.into_iter().map(|root| nodes[root].item).collect()
+  let mut roots: Vec<_> = roots.into_iter().map(|root| nodes[root].item).collect();
+  if SORTED {
+    roots.sort_unstable();
+  }
+  roots
+}
+
+/// The sorted ordinals are a topological order if every edge points forward.
+/// In that case the DFS cannot find cycles and its roots have no incoming edge.
+fn forward_roots<Item: Hash + Eq + Copy, D: Dependencies>(
+  nodes: &[Node<Item, D>],
+) -> Option<Vec<Item>> {
+  if nodes.len() > usize::BITS as usize {
+    return None;
+  }
+  let mut incoming = 0usize;
+  for (ordinal, node) in nodes.iter().enumerate() {
+    let targets = node.dependencies.as_mask()?;
+    // The lowest set bit is the earliest target; an empty word yields BITS.
+    if targets.trailing_zeros() as usize <= ordinal {
+      return None;
+    }
+    incoming |= targets;
+  }
+
+  let live = usize::MAX >> (usize::BITS as usize - nodes.len());
+  let mut roots = live & !incoming;
+  let mut result = Vec::with_capacity(roots.count_ones() as usize);
+  while roots != 0 {
+    result.push(nodes[roots.trailing_zeros() as usize].item);
+    roots &= roots - 1;
+  }
+  Some(result)
 }
 
 #[cfg(test)]
