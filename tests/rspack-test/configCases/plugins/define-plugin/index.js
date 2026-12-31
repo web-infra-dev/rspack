@@ -42,6 +42,10 @@ it("should define NUMBER", function() {
 	if (typeof NUMBER !== "number") require("fail");
 });
 it("should define non-finite numbers", function() {
+	(donotcallme)
+	NOT_A_NUMBER;
+	(donotcallme)
+	NEGATIVE_INFINITY;
 	expect(NOT_A_NUMBER).toBeNaN();
 	expect(POSITIVE_INFINITY).toBe(Infinity);
 	expect(NEGATIVE_INFINITY).toBe(-Infinity);
