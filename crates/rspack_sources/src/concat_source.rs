@@ -205,19 +205,15 @@ impl Source for ConcatSource {
       .sum()
   }
 
-  fn mapped(&self) -> bool {
-    self.optimized_children().iter().any(|child| child.mapped())
-  }
-
   fn map(&self, options: &MapOptions) -> Option<SourceMap> {
-    if !self.mapped() {
+    // DevTool calls mapped() before dispatching parallel work. Keep child
+    // optimization (including merging raw strings) inside the map task.
+    let children = self.optimized_children();
+    if !children.iter().any(child_mapped) {
       return None;
     }
-    if !options.columns {
-      let children = self.optimized_children();
-      if children.len() > 1 {
-        return concat_line_maps(children);
-      }
+    if !options.columns && children.len() > 1 {
+      return concat_line_maps(children);
     }
     let chunks = self.stream_chunks();
     get_map(chunks.as_ref(), options)
@@ -246,6 +242,16 @@ impl PartialEq for ConcatSource {
   }
 }
 impl Eq for ConcatSource {}
+
+// add() flattens nested concatenations unless they are wrapped in a cache.
+fn child_mapped(child: &BoxSource) -> bool {
+  if let Some(cached) = child.as_ref().as_any().downcast_ref::<CachedSource>()
+    && let Some(concat) = cached.inner().as_ref().as_concat_source()
+  {
+    return concat.optimized_children().iter().any(child_mapped);
+  }
+  child.mapped()
+}
 
 /// Final line-only output needs neither text spans nor column and name offsets.
 /// Keep transforms and full maps on the ordinary Chunks path.
