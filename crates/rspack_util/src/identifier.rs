@@ -181,11 +181,9 @@ fn relative_to_context_fast_with_query<'a>(
 #[inline]
 fn matching_prefix_bytes(a: &[u8], b: &[u8]) -> usize {
   const BLOCK_SIZE: usize = 16;
-  a.chunks_exact(BLOCK_SIZE)
-    .zip(b.chunks_exact(BLOCK_SIZE))
-    .take_while(|(a, b)| a == b)
-    .count()
-    * BLOCK_SIZE
+  let (a, _) = a.as_chunks::<BLOCK_SIZE>();
+  let (b, _) = b.as_chunks::<BLOCK_SIZE>();
+  a.iter().zip(b).take_while(|(a, b)| a == b).count() * BLOCK_SIZE
 }
 
 // `.` and `..` in the shared prefix normalize identically in both paths.
