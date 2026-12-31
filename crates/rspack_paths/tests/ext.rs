@@ -1,6 +1,38 @@
 use std::borrow::Cow;
 
-use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathExt};
+use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathExt, parent_path};
+
+#[test]
+fn parent_path_preserves_parent_spelling() {
+  for input in [
+    "",
+    "/",
+    "///",
+    "/./.",
+    "entry.js",
+    "/entry.js",
+    ".",
+    "..",
+    "./entry.js",
+    "../src/..",
+    "/src/../entry.js",
+    "src//./entry.js/./",
+    "/./src//lib/entry.js",
+    "src/.../.hidden",
+    "目录/入口 🌍.js",
+    r"src/dir\entry.js",
+    r"C:\src\entry.js",
+    r"\\server\share\entry.js",
+  ] {
+    let path = Utf8Path::new(input);
+    // Compare strings because Unix cache keys retain separators and dots that path equality ignores.
+    assert_eq!(
+      parent_path(path).map(Utf8Path::as_str),
+      path.parent().map(Utf8Path::as_str),
+      "{input:?}"
+    );
+  }
+}
 
 #[test]
 fn join_child_preserves_path_spelling() {
