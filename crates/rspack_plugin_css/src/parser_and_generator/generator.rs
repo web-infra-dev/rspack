@@ -91,7 +91,12 @@ pub(super) struct CssExportValue<'a> {
 }
 
 impl<'a> CssExportValue<'a> {
-  fn append_text(&mut self, text: Cow<'a, str>, requirements: CssExportRequirements) {
+  fn append_text(
+    &mut self,
+    text: Cow<'a, str>,
+    requirements: CssExportRequirements,
+    escape_css: bool,
+  ) {
     if requirements.js {
       self
         .js
@@ -99,7 +104,15 @@ impl<'a> CssExportValue<'a> {
         .push(Cow::Owned(json_stringify_str(&text)));
     }
     if requirements.css {
-      self.css.get_or_insert_with(Vec::new).push(text);
+      let css_text = if escape_css {
+        match escape_identifier(&text) {
+          Cow::Borrowed(_) => text,
+          Cow::Owned(escaped) => Cow::Owned(escaped),
+        }
+      } else {
+        text
+      };
+      self.css.get_or_insert_with(Vec::new).push(css_text);
     }
   }
 }
@@ -1130,10 +1143,9 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     walker: &mut CssModuleGraphWalker<'g>,
     id: DependencyId,
     import_name: &str,
-    css_value: &mut Option<Vec<Cow<'g, str>>>,
   ) -> Result<String> {
     if self.generate_context.concatenation_scope.is_some() {
-      return self.render_concat_reexport(walker, import_name, &id, css_value);
+      return self.render_concat_reexport(walker, import_name, &id);
     }
 
     let (target_identifier, export_name) = {
@@ -1151,7 +1163,6 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
     walker: &mut CssModuleGraphWalker<'g>,
     ident: &str,
     id: &DependencyId,
-    css_value: &mut Option<Vec<Cow<'g, str>>>,
   ) -> Result<String> {
     let compilation = self.generate_context.compilation;
     let module = self.module;
@@ -1211,29 +1222,24 @@ impl<'a, 'g> CssModuleGenerator<'a, 'g> {
       .source_types(module_graph)
       .contains(&SourceType::JavaScript)
     {
-      // Only a static fallback needs the target's CSS value. Runtime module
+      // Only a static fallback needs the target's JS value. Runtime module
       // references must not recursively expand an unused representation.
-      if css_value.is_none() {
-        let export = find_export(from.as_ref(), ident).expect("should have CSS export");
-        *css_value = self
-          .visit_imported_css_export(
-            walker,
-            from.as_ref(),
-            export,
-            CssExportRequirements {
-              css: true,
-              js: false,
-            },
-            true,
-          )?
-          .css;
-      }
-      Ok(json_stringify_str(
-        &css_value
-          .as_ref()
-          .expect("should resolve static css export")
-          .join(""),
-      ))
+      let export = find_export(from.as_ref(), ident).expect("should have CSS export");
+      let value = self.visit_imported_css_export(
+        walker,
+        from.as_ref(),
+        export,
+        CssExportRequirements {
+          css: false,
+          js: true,
+        },
+        true,
+      )?;
+      Ok(
+        value
+          .js
+          .map_or_else(|| json_stringify_str(""), |parts| parts.join(" + ")),
+      )
     } else {
       let from_used_name = self.stringified_used_export_name(
         from.identifier(),
@@ -1326,7 +1332,7 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
     let mut resolved = CssExportValue::default();
     if requirements.css || requirements.js {
       let text = self.replace_self_module_id_placeholder(&export.value);
-      resolved.append_text(text, requirements);
+      resolved.append_text(text, requirements, true);
     }
     resolved
   }
@@ -1337,7 +1343,11 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
     text: &'g str,
     requirements: CssExportRequirements,
   ) {
-    value.append_text(self.replace_self_module_id_placeholder(text), requirements);
+    value.append_text(
+      self.replace_self_module_id_placeholder(text),
+      requirements,
+      false,
+    );
   }
 
   fn append_reference(&self, value: &mut Self::ExportValue, reference: Self::ExportValue) {
@@ -1414,7 +1424,6 @@ impl<'g> CssModuleGraphSink<'g> for CssModuleGenerator<'_, 'g> {
         walker,
         id,
         import.import_name(),
-        &mut value.css,
       )?)]);
     }
     if !requirements.css {
