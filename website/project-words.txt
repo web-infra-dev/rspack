@@ -244,6 +244,7 @@ sxzz
 systemjs
 tailwind
 tailwindcss
+tarojs
 Terser
 threejs
 tiktok
