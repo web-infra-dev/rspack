@@ -47,7 +47,7 @@ describe('Resolver.withOptions', () => {
 });
 
 describe('Resolver.resolve', () => {
-  it('only tracks absent node_modules paths as missing across concurrent and cached lookups', async () => {
+  it('distinguishes missing node_modules paths from files on concurrent and cached lookups', async () => {
     const root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'rspack-node-modules-')),
     );
@@ -63,13 +63,18 @@ describe('Resolver.resolve', () => {
       const resolver = factory.get('normal');
       const resolve = promisify(resolver.resolve.bind(resolver));
       const check = async () => {
+        const fileDependencies = new Set<string>();
         const missingDependencies = new Set<string>();
-        const result = await resolve({}, dir, 'pkg', { missingDependencies });
+        const result = await resolve({}, dir, 'pkg', {
+          fileDependencies,
+          missingDependencies,
+        });
         expect(result).toBe(target);
         expect(missingDependencies.has(path.join(dir, 'node_modules'))).toBe(
           true,
         );
         expect(missingDependencies.has(file)).toBe(false);
+        expect(fileDependencies.has(file)).toBe(true);
       };
 
       await Promise.all([check(), check()]);

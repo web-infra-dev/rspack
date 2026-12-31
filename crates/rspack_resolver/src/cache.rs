@@ -205,7 +205,7 @@ struct CachedMetadata {
 enum CachedNodeModules {
   // A strong reference would create a cycle through the child's parent.
   Directory(Weak<CachedPathImpl>),
-  NotDirectory,
+  NotDirectory(std::sync::OnceLock<InternedPath>),
   Missing(std::sync::OnceLock<InternedPath>),
 }
 
@@ -403,7 +403,13 @@ impl CachedPathImpl {
         }
         None
       }
-      Some(CachedNodeModules::NotDirectory) => None,
+      Some(CachedNodeModules::NotDirectory(dep_path)) => {
+        if ctx.file_dependencies.is_some() {
+          let path = dep_path.get_or_init(|| self.path.join_child("node_modules").into());
+          ctx.add_file_dependency(path);
+        }
+        None
+      }
       None => self.lookup_node_modules(cache, ctx).await,
     }
   }
@@ -416,7 +422,10 @@ impl CachedPathImpl {
         CachedNodeModules::Directory(Arc::downgrade(&child.0)),
         Some(child),
       ),
-      Some(_) => (CachedNodeModules::NotDirectory, None),
+      Some(_) => {
+        ctx.add_file_dependency(child.as_ref());
+        (CachedNodeModules::NotDirectory(Default::default()), None)
+      }
       None => {
         ctx.add_missing_dependency(child.as_ref());
         (CachedNodeModules::Missing(Default::default()), None)
