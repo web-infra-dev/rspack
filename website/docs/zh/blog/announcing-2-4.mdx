@@ -296,8 +296,6 @@ export default {
 };
 ```
 
-Rspack 2.4 的内置规则也采用了第一种做法。使用 `with { type: 'text' }` 或 `with { type: 'bytes' }` 导入文件时，Rspack 会在匹配路径末尾分别加上 `.text` 或 `.bytes`，避免意外命中后续规则。
-
 详情及更多示例请参考 [`module.rules[].as` 文档](/zh/config/module-rules#rulesas)。
 
 ### 按资源类型配置 `devtool` 数组 \{#devtool-arrays}
