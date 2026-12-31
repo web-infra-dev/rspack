@@ -167,3 +167,55 @@ async fn file_and_directory_dependencies_under_a_symlink() -> io::Result<()> {
   }
   Ok(())
 }
+
+#[tokio::test]
+async fn missing_node_modules_under_linked_context_survives_cache_hits() -> io::Result<()> {
+  let (_tmp, root) = workspace()?;
+  let link = root.join("app/node_modules/lib/src");
+  let target = root.join("packages/lib/src");
+  let resolver = Resolver::default();
+  for _ in 0..2 {
+    let mut ctx = ResolveContext::default();
+    let result = resolver
+      .resolve_with_context(&link, "absent-package", &mut ctx)
+      .await;
+    assert!(matches!(result, Err(ResolveError::NotFound(_))));
+    for parent in [&link, &target] {
+      assert!(
+        ctx
+          .missing_dependencies
+          .contains(&parent.join("node_modules").into())
+      );
+    }
+  }
+  Ok(())
+}
+
+#[tokio::test]
+async fn failed_directory_probe_keeps_link_targets_when_a_sibling_file_wins() -> io::Result<()> {
+  let (_tmp, root) = workspace()?;
+  let target = root.join("packages/lib");
+  fs::write(target.join("package.json"), r#"{"main":"./src/missing"}"#)?;
+  let fallback = root.join("app/node_modules/lib.js");
+  fs::write(&fallback, "")?;
+  let resolver = Resolver::default();
+  for _ in 0..2 {
+    let mut ctx = ResolveContext::default();
+    let result = resolver
+      .resolve_with_context(root.join("app"), "lib", &mut ctx)
+      .await
+      .expect("resolve the sibling file");
+    assert_eq!(result.path(), fallback);
+    assert!(
+      ctx
+        .file_dependencies
+        .contains(&target.join("package.json").into())
+    );
+    assert!(
+      ctx
+        .missing_dependencies
+        .contains(&target.join("src/missing.js").into())
+    );
+  }
+  Ok(())
+}

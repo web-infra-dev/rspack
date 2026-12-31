@@ -323,12 +323,9 @@ impl ResolverInner {
     specifier: &str,
     resolve_context: &mut ResolveContext,
   ) -> Result<Resolution, ResolveError> {
-    let mut ctx = Ctx::default();
-    ctx.init_file_dependencies();
+    let mut ctx = Ctx::tracking_dependencies(self.options.symlinks);
     let result = self.resolve_tracing(directory, specifier, &mut ctx).await;
-    ctx
-      .collect_dependencies(resolve_context, &self.cache, self.options.symlinks)
-      .await;
+    ctx.collect_dependencies(resolve_context, &self.cache).await;
     result
   }
 
@@ -792,13 +789,7 @@ impl ResolverInner {
     if self.options.symlinks {
       let path = cached_path.realpath(self.cache.fs.as_ref()).await?;
       // Directory resolutions may not have recorded a file probe.
-      if let Some(deps) = &mut ctx.file_dependencies
-        && deps
-          .last()
-          .is_none_or(|last| last.as_str() != cached_path.path().as_str())
-      {
-        deps.push(cached_path.as_ref().into());
-      }
+      ctx.add_cached_file(cached_path);
       Ok(path.to_path_buf())
     } else {
       Ok(cached_path.to_path_buf())

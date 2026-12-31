@@ -2,10 +2,24 @@ use std::ops::{AsyncFnOnce, Deref, DerefMut};
 
 use rspack_paths::InternedPath;
 
-use crate::{cache::Cache, error::ResolveError};
+use crate::{
+  cache::{Cache, CachedPath},
+  error::ResolveError,
+};
 
 #[derive(Debug, Default, Clone)]
 pub struct ResolveContext(ResolveContextImpl);
+
+#[derive(Debug, Clone)]
+enum PendingLink {
+  CachedFile(CachedPath),
+  FilePath(InternedPath),
+  MissingChild {
+    parent: CachedPath,
+    path: InternedPath,
+  },
+  MissingPath(InternedPath),
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct ResolveContextImpl {
@@ -21,6 +35,9 @@ pub struct ResolveContextImpl {
 
   /// Files that were not found on file system
   pub missing_dependencies: Option<Vec<InternedPath>>,
+
+  // Only enabled when tracking dependencies with symlink resolution.
+  pending_links: Option<Vec<PendingLink>>,
 
   /// The current resolving alias for bailing recursion alias.
   pub resolving_alias: Option<String>,
@@ -51,13 +68,16 @@ impl ResolveContext {
   ) -> Result<Option<T>, ResolveError> {
     let file_dependencies = self.file_dependencies.take();
     let missing_dependencies = self.missing_dependencies.take();
+    let pending_links = self.pending_links.take();
     let mut ctx = self.clone();
+    ctx.pending_links = pending_links;
     ctx.file_dependencies = file_dependencies;
     ctx.missing_dependencies = missing_dependencies;
     let result = resolve(&mut ctx).await;
     if matches!(result, Ok(Some(_))) {
       *self = ctx;
     } else {
+      self.pending_links = ctx.pending_links.take();
       self.file_dependencies = ctx.file_dependencies.take();
       self.missing_dependencies = ctx.missing_dependencies.take();
     }
@@ -82,47 +102,102 @@ impl ResolveContext {
     self.missing_dependencies.replace(vec![]);
   }
 
-  pub async fn collect_dependencies(
-    self,
-    context: &mut crate::ResolveContext,
-    cache: &Cache,
-    symlinks: bool,
-  ) {
+  pub fn tracking_dependencies(symlinks: bool) -> Self {
+    let mut ctx = Self::default();
+    ctx.init_file_dependencies();
+    ctx.pending_links = symlinks.then(Vec::new);
+    ctx
+  }
+
+  pub async fn collect_dependencies(self, context: &mut crate::ResolveContext, cache: &Cache) {
     if let Some(files) = self.0.file_dependencies {
-      if symlinks {
-        for path in &files {
-          if let Some(target) = cache.file_dependency_target(path).await {
-            context.file_dependencies.insert(target);
-          }
-        }
-      }
       context.file_dependencies.extend(files);
     }
     if let Some(missing) = self.0.missing_dependencies {
-      if symlinks {
-        for path in &missing {
-          if let Some(target) = cache.missing_dependency_target(path).await {
-            context.missing_dependencies.insert(target);
-          }
-        }
-      }
       context.missing_dependencies.extend(missing);
     }
-  }
-
-  // Accepts anything convertible to `InternedPath`. The conversion (which
-  // interns `&Utf8Path` / `Utf8PathBuf` callers, or reuses the precomputed
-  // hash for `&CachedPathImpl`) only runs inside the `Some` branch, so
-  // `resolve()` calls without a context still pay zero.
-  pub fn add_file_dependency<P: Into<InternedPath>>(&mut self, dep: P) {
-    if let Some(deps) = &mut self.file_dependencies {
-      deps.push(dep.into());
+    let Some(links) = self.0.pending_links else {
+      return;
+    };
+    let fs = cache.fs.as_ref();
+    for link in links {
+      let (deps, target) = match link {
+        PendingLink::CachedFile(file) => (
+          &mut context.file_dependencies,
+          file.file_dependency_target(fs).await,
+        ),
+        PendingLink::FilePath(path) => (
+          &mut context.file_dependencies,
+          cache.file_dependency_target(&path).await,
+        ),
+        PendingLink::MissingChild { parent, path } => (
+          &mut context.missing_dependencies,
+          parent.missing_child_target(&path, fs).await,
+        ),
+        PendingLink::MissingPath(path) => (
+          &mut context.missing_dependencies,
+          cache.missing_dependency_target(&path).await,
+        ),
+      };
+      if let Some(target) = target {
+        deps.insert(target);
+      }
     }
   }
 
-  pub fn add_missing_dependency<P: Into<InternedPath>>(&mut self, dep: P) {
-    if let Some(deps) = &mut self.missing_dependencies {
-      deps.push(dep.into());
+  pub fn add_cached_file(&mut self, file: &CachedPath) {
+    let Some(files) = &mut self.0.file_dependencies else {
+      return;
+    };
+    if files
+      .last()
+      .is_some_and(|last| last.as_str() == file.path().as_str())
+    {
+      return;
+    }
+    files.push(file.as_ref().into());
+    if let Some(links) = &mut self.0.pending_links
+      && file.may_redirect()
+    {
+      links.push(PendingLink::CachedFile(file.clone()));
+    }
+  }
+
+  pub fn add_missing_child(&mut self, parent: &CachedPath, path: impl Into<InternedPath>) {
+    let Some(missing) = &mut self.0.missing_dependencies else {
+      return;
+    };
+    let path = path.into();
+    if let Some(links) = &mut self.0.pending_links
+      && parent.may_redirect()
+    {
+      links.push(PendingLink::MissingChild {
+        parent: parent.clone(),
+        path: path.clone(),
+      });
+    }
+    missing.push(path);
+  }
+
+  pub fn add_file_dependency<P: Into<InternedPath>>(&mut self, dep: P) {
+    if let Some(files) = &mut self.0.file_dependencies {
+      let path = dep.into();
+      if files.last() != Some(&path) {
+        if let Some(links) = &mut self.0.pending_links {
+          links.push(PendingLink::FilePath(path.clone()));
+        }
+        files.push(path);
+      }
+    }
+  }
+
+  pub fn add_missing_dependency(&mut self, path: impl Into<InternedPath>) {
+    if let Some(missing) = &mut self.0.missing_dependencies {
+      let path = path.into();
+      if let Some(links) = &mut self.0.pending_links {
+        links.push(PendingLink::MissingPath(path.clone()));
+      }
+      missing.push(path);
     }
   }
 

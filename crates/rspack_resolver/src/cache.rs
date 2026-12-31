@@ -81,27 +81,13 @@ impl Cache {
   // Probing a dependency must not turn an unsuccessful candidate into a resolution error.
   pub async fn file_dependency_target(&self, path: &InternedPath) -> Option<InternedPath> {
     let cached = self.value_with_hash(path.as_path(), path.precomputed_hash());
-    let fs = self.fs.as_ref();
-    // An ordinary child needs no separate target when the parent path is unchanged.
-    if cached.canonicalized.get().is_none()
-      && let Some(name) = cached.path().file_name()
-      && !cached.meta(fs).await.is_symlink()
-    {
-      let directory = cached.parent()?.redirected_path(fs).await?;
-      let target = cached
-        .canonicalized
-        .get_or_init(|| async { Some(directory.join_child(name)) })
-        .await;
-      return target.as_deref().map(InternedPath::from);
-    }
-    cached.redirected_path(fs).await.map(InternedPath::from)
+    cached.file_dependency_target(self.fs.as_ref()).await
   }
 
   pub async fn missing_dependency_target(&self, path: &InternedPath) -> Option<InternedPath> {
     // Do not stat an absent leaf again. Its parent can itself have a missing suffix.
     let parent = self.value(path.parent()?);
-    let target = parent.redirected_path(self.fs.as_ref()).await?;
-    Some(target.join_child(path.file_name()?).into())
+    parent.missing_child_target(path, self.fs.as_ref()).await
   }
 
   pub async fn tsconfig<'a, F, Fut>(
@@ -124,7 +110,7 @@ impl Cache {
     };
     let path = path.as_ref();
     if let Some(cached) = self.tsconfigs.get(path) {
-      if let Some(deps) = &mut ctx.file_dependencies {
+      if ctx.file_dependencies.is_some() {
         let paths = cached.dependencies.get_or_init(|| {
           cached
             .config
@@ -133,7 +119,9 @@ impl Cache {
             .map(InternedPath::from)
             .collect()
         });
-        deps.extend_from_slice(paths);
+        for path in paths.iter() {
+          ctx.add_file_dependency(path);
+        }
       }
       return Ok(Arc::clone(&cached.config));
     }
@@ -176,6 +164,12 @@ impl Cache {
 
 #[derive(Clone)]
 pub struct CachedPath(Arc<CachedPathImpl>);
+
+impl std::fmt::Debug for CachedPath {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    self.path().fmt(f)
+  }
+}
 
 impl Hash for CachedPath {
   fn hash<H: Hasher>(&self, state: &mut H) {
@@ -363,16 +357,62 @@ impl CachedPathImpl {
     self.meta.get().is_some_and(|m| m.metadata().is_none())
   }
 
+  pub(super) async fn file_dependency_target(
+    &self,
+    fs: &(dyn FileSystem + Send + Sync),
+  ) -> Option<InternedPath> {
+    // An ordinary child needs no separate target when the parent path is unchanged.
+    if self.canonicalized.get().is_none()
+      && let Some(name) = self.path().file_name()
+      && !self.meta(fs).await.is_symlink()
+    {
+      let directory = self.parent()?.redirected_path(fs).await?;
+      let target = self
+        .canonicalized
+        .get_or_init(|| async { Some(directory.join_child(name)) })
+        .await;
+      return target.as_deref().map(InternedPath::from);
+    }
+    self.redirected_path(fs).await.map(InternedPath::from)
+  }
+
+  pub(super) fn may_redirect(&self) -> bool {
+    match self.canonicalized.get() {
+      None => true,
+      Some(None) => false,
+      Some(Some(target)) => !path_eq(target, self.path()),
+    }
+  }
+
+  pub(super) async fn missing_child_target(
+    &self,
+    path: &InternedPath,
+    fs: &(dyn FileSystem + Send + Sync),
+  ) -> Option<InternedPath> {
+    let target = self.redirected_path(fs).await?;
+    Some(target.join_child(path.file_name()?).into())
+  }
+
+  fn track_missing(&self, ctx: &mut Ctx) {
+    if let Some(parent) = self.parent() {
+      ctx.add_missing_child(parent, self);
+    } else {
+      ctx.add_missing_dependency(self);
+    }
+  }
+}
+
+impl CachedPath {
   pub async fn is_file(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
     let meta = match self.meta.get() {
       Some(meta) => meta,
       None => self.meta(fs).await,
     };
     if let Some(metadata) = meta.metadata() {
-      ctx.add_file_dependency(self);
+      ctx.add_cached_file(self);
       metadata.is_file
     } else {
-      ctx.add_missing_dependency(self);
+      self.track_missing(ctx);
       false
     }
   }
@@ -380,13 +420,15 @@ impl CachedPathImpl {
   pub async fn is_dir(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
     self.meta(fs).await.metadata().map_or_else(
       || {
-        ctx.add_missing_dependency(self);
+        self.track_missing(ctx);
         false
       },
       |meta| meta.is_dir,
     )
   }
+}
 
+impl CachedPathImpl {
   async fn redirected_path<'a>(
     &'a self,
     fs: &'a (dyn FileSystem + Send + Sync),
@@ -436,7 +478,9 @@ impl CachedPathImpl {
         .map(|r| r.as_deref().unwrap_or(&self.path))
     })
   }
+}
 
+impl CachedPath {
   pub async fn module_directory(
     &self,
     module_name: &str,
@@ -478,10 +522,9 @@ impl CachedPathImpl {
         None => self.module_directory("node_modules", cache, ctx).await,
       },
       None => {
-        // Replay ctx tracking from the cold path: module_directory -> is_dir calls
-        // ctx.add_missing_dependency when node_modules doesn't exist on disk.
+        // Replay the missing directory probe even when the lookup was cached.
         if ctx.missing_dependencies.is_some() {
-          ctx.add_missing_dependency(self.path.join_child("node_modules"));
+          ctx.add_missing_child(self, self.path.join_child("node_modules"));
         }
         None
       }
@@ -563,9 +606,7 @@ impl CachedPath {
     }
     Ok(package)
   }
-}
 
-impl CachedPathImpl {
   /// Get package.json of the given path.
   ///
   /// # Errors
@@ -589,16 +630,9 @@ impl CachedPathImpl {
     ctx: &mut Ctx,
   ) -> Option<&'a Arc<PackageJson>> {
     match package {
-      Some(pkg) => {
-        // Consecutive probes often visit the same package. Dependencies end up in a set.
-        if let Some(files) = &mut ctx.file_dependencies
-          && files.last() != Some(&pkg.path)
-        {
-          files.push(pkg.path.clone());
-        }
-      }
+      Some(pkg) => ctx.add_file_dependency(&pkg.path),
       None if ctx.missing_dependencies.is_some() => {
-        ctx.add_missing_dependency(self.package_json_dep_path())
+        ctx.add_missing_child(self, self.package_json_dep_path())
       }
       None => {}
     }

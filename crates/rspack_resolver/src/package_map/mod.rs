@@ -58,13 +58,10 @@ impl LoadedPackageMap {
     package_name: &str,
     ctx: &mut Ctx,
   ) -> Result<Option<&Utf8Path>, ResolveError> {
-    let dependencies = if self.missing {
-      &mut ctx.missing_dependencies
+    if self.missing {
+      ctx.add_missing_dependency(&self.path);
     } else {
-      &mut ctx.file_dependencies
-    };
-    if let Some(dependencies) = dependencies {
-      dependencies.push(self.path.clone());
+      ctx.add_file_dependency(&self.path);
     }
     match &self.result {
       Ok(package_map) => package_map.target(importer, specifier, package_name),
