@@ -648,6 +648,9 @@ verbose_file_reads              = "warn"
 # https://github.com/rustwasm/wasm-bindgen/issues/3944
 #mem_forget                      = "warn"
 
+# nursery
+collection_is_never_read = "warn"
+
 # performance
 iter_filter_is_ok       = "warn"
 iter_filter_is_some     = "warn"
