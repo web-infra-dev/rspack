@@ -604,16 +604,15 @@ impl Chunk {
         }
       }
       for group_ukey in chunk_group.children.iter() {
-        if !visit_chunk_groups.contains(group_ukey) {
-          visit_chunk_groups.insert(*group_ukey);
-          if check_chunks(
+        if visit_chunk_groups.insert(*group_ukey)
+          && check_chunks(
             chunk_group_by_ukey,
             initial_chunks,
             group_ukey,
             visit_chunk_groups,
-          ) {
-            return true;
-          }
+          )
+        {
+          return true;
         }
       }
       false
@@ -708,8 +707,7 @@ impl Chunk {
         }
 
         for group_ukey in chunk_group.children.iter() {
-          if !visit_chunk_groups.contains(group_ukey) {
-            visit_chunk_groups.insert(*group_ukey);
+          if visit_chunk_groups.insert(*group_ukey) {
             add_chunks(
               chunk_group_by_ukey,
               chunks,

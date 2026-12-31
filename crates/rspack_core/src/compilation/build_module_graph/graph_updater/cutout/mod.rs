@@ -161,6 +161,10 @@ impl Cutout {
     }
     // add entry dependencies
     for dep in next_entry_dependencies.iter() {
+      #[expect(
+        clippy::set_contains_or_insert,
+        reason = "Checking unchanged entry dependencies is faster with contains on rebuilds."
+      )]
       if !entry_dependencies.contains(dep) {
         build_deps.insert((*dep, None));
         entry_dependencies.insert(*dep);

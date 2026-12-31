@@ -654,6 +654,7 @@ iter_filter_is_some     = "warn"
 iter_with_drain         = "warn"
 redundant_clone         = "warn"
 regex_creation_in_loops = "warn"
+set_contains_or_insert  = "warn"
 
 # regex
 invalid_regex = "warn"

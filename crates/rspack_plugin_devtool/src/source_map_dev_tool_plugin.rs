@@ -714,6 +714,10 @@ impl SourceMapDevToolPlugin {
         });
 
     for (source_reference, source_name_entry) in sorted_iter {
+      #[expect(
+        clippy::set_contains_or_insert,
+        reason = "Inserting first would borrow the name across its replacement on collision."
+      )]
       if !used_names_set.contains(&source_name_entry.source_name) {
         used_names_set.insert(&source_name_entry.source_name);
         continue;

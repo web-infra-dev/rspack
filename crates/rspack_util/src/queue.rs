@@ -22,6 +22,10 @@ impl<T: Hash + PartialEq + Eq + Clone> Queue<T> {
   }
 
   pub fn enqueue(&mut self, item: T) {
+    #[expect(
+      clippy::set_contains_or_insert,
+      reason = "Check membership before cloning so duplicate items are never cloned."
+    )]
     if !self.set.contains(&item) {
       self.q.push_back(item.clone());
       self.set.insert(item);
