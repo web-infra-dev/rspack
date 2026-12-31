@@ -2,9 +2,12 @@ use std::{fmt::Debug, hash::Hash, sync::Arc};
 
 use memchr::{memchr2, memmem::Finder};
 use regex::RegexBuilder;
-use regex_syntax::hir::{
-  Hir, HirKind, Look,
-  literal::{ExtractKind, Literal},
+use regex_syntax::{
+  hir::{
+    Hir, HirKind, Look,
+    literal::{ExtractKind, Literal},
+  },
+  is_meta_character,
 };
 use regress::Match;
 use rspack_error::{Error, error};
@@ -107,20 +110,25 @@ impl HashRustRegex {
 
 /// Share the compiled searcher without increasing the size of every Algo.
 #[derive(Clone, Debug)]
-pub struct Segment(Arc<Finder<'static>>);
+pub struct LiteralSearcher(Arc<Finder<'static>>);
 
-impl Hash for Segment {
+impl Hash for LiteralSearcher {
   fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
     self.0.needle().hash(state);
   }
 }
 
-impl Segment {
-  fn new(segment: &str) -> Self {
-    Self(Arc::new(Finder::new(segment).into_owned()))
+impl LiteralSearcher {
+  fn new(needle: &[u8]) -> Self {
+    Self(Arc::new(Finder::new(needle).into_owned()))
   }
 
   pub(super) fn find(&self, text: &str) -> Option<std::ops::Range<usize>> {
+    let start = self.0.find(text.as_bytes())?;
+    Some(start..start + self.0.needle().len())
+  }
+
+  pub(super) fn find_segment(&self, text: &str) -> Option<std::ops::Range<usize>> {
     let bytes = text.as_bytes();
     let len = self.0.needle().len();
     let mut start = 0;
@@ -185,28 +193,60 @@ fn tail_word(text: &str) -> u64 {
 pub enum Algo {
   /// Exact suffixes can be tested without invoking the JS regex engine.
   EndWith(EndWith),
-  Segment(Segment),
+  Contains(LiteralSearcher),
+  Segment(LiteralSearcher),
   RustRegex(HashRustRegex),
   Regress(HashRegressRegex),
 }
 
 impl Algo {
   pub(crate) fn new(expr: &str, flags: &str) -> Result<Algo, Error> {
-    // A literal path component between two separator classes.
-    if flags.is_empty()
-      && let Some(segment) = expr
+    if let Some(algo) = Self::try_compile(expr, flags) {
+      return Ok(algo);
+    }
+    HashRegressRegex::new(expr, flags).map(Algo::Regress)
+  }
+
+  fn try_compile(expr: &str, flags: &str) -> Option<Self> {
+    // Avoid building HIR for plain path segments and unescaped literals.
+    if flags.is_empty() {
+      if let Some(segment) = expr
         .strip_prefix(r"[\\/]")
         .and_then(|p| p.strip_suffix(r"[\\/]"))
-      && !segment.is_empty()
-      && !segment.contains('/')
-      && !segment.chars().any(regex_syntax::is_meta_character)
-    {
-      return Ok(Self::Segment(Segment::new(segment)));
+        && !segment.is_empty()
+        && !segment.contains('/')
+        && !segment.chars().any(is_meta_character)
+      {
+        return Some(Self::Segment(LiteralSearcher::new(segment.as_bytes())));
+      }
+      // A finder uses more memory than the regex for zero or one byte.
+      if expr.len() > 1 && !expr.chars().any(is_meta_character) {
+        return Some(Self::Contains(LiteralSearcher::new(expr.as_bytes())));
+      }
     }
-    if let Some(suffix) = EndWith::try_compile(expr, flags) {
-      Ok(Self::EndWith(suffix))
-    } else {
-      HashRegressRegex::new(expr, flags).map(Algo::Regress)
+
+    // Only suffix tests support 'g' and 'i'. Sticky and other flags need JS semantics.
+    let mut ignore_case = false;
+    for flag in flags.chars() {
+      match flag {
+        'i' => ignore_case = true,
+        'g' => {}
+        _ => return None,
+      }
+    }
+
+    let hir = regex_syntax::parse(expr).ok()?;
+    match hir.kind() {
+      HirKind::Literal(lit) if flags.is_empty() && lit.0.len() > 1 && is_escaped_literal(expr) => {
+        Some(Self::Contains(LiteralSearcher::new(&lit.0)))
+      }
+      HirKind::Concat(parts)
+        if parts[0].kind() != &HirKind::Look(Look::Start)
+          && parts[parts.len() - 1].kind() == &HirKind::Look(Look::End) =>
+      {
+        EndWith::try_compile(&hir, ignore_case).map(Self::EndWith)
+      }
+      _ => None,
     }
   }
 
@@ -217,7 +257,8 @@ impl Algo {
   pub(crate) fn test(&self, text: &str) -> bool {
     match self {
       Self::EndWith(suffix) => suffix.test(text),
-      Self::Segment(segment) => segment.find(text).is_some(),
+      Self::Contains(literal) => literal.0.find(text.as_bytes()).is_some(),
+      Self::Segment(segment) => segment.find_segment(text).is_some(),
       Self::RustRegex(regex) => regex.regex.is_match(text),
       Self::Regress(regex) => regex.find(text).is_some(),
     }
@@ -238,35 +279,10 @@ pub enum EndWith {
 }
 
 impl EndWith {
-  fn try_compile(expr: &str, flags: &str) -> Option<Self> {
-    // Only optimize when flags are a subset of those that do not affect simple
-    // suffix semantics for the inputs we care about (paths/extensions).
-    // - 'g' doesn't affect a single `test()` call.
-    // - 'i' is handled explicitly via `ignore_case`.
-    // - 'y' (sticky) changes the allowed start position of matches, so we must
-    //   conservatively bail out of this fast path when it is present.
-    let mut ignore_case = false;
-    for flag in flags.chars() {
-      match flag {
-        'i' => {
-          ignore_case = true;
-        }
-        'g' => {}
-        // Any other flag (including 'y' sticky) is unsupported for the fast
-        // path; fall back to Regress for full JS semantics.
-        _ => {
-          return None;
-        }
-      }
-    }
-
-    let hir = regex_syntax::parse(expr).ok()?;
-    if !is_ends_with_regex(&hir) {
-      return None;
-    }
+  fn try_compile(hir: &Hir, ignore_case: bool) -> Option<Self> {
     let seq = regex_syntax::hir::literal::Extractor::new()
       .kind(ExtractKind::Suffix)
-      .extract(&hir);
+      .extract(hir);
     if !seq.is_exact() {
       return None;
     }
@@ -323,13 +339,20 @@ impl EndWith {
   }
 }
 
-fn is_ends_with_regex(hir: &Hir) -> bool {
-  if let HirKind::Concat(list) = hir.kind() {
-    list[0].kind() != &HirKind::Look(Look::Start)
-      && list[list.len() - 1].kind() == &HirKind::Look(Look::End)
-  } else {
-    false
+// HIR can fold other syntax into a literal. Only accept plain text and
+// escaped punctuation: e.g. `\a` means "a" in JS but a bell in regex-syntax.
+fn is_escaped_literal(expr: &str) -> bool {
+  let mut chars = expr.chars();
+  while let Some(c) = chars.next() {
+    if c == '\\' {
+      if !matches!(chars.next(), Some(c) if c == '/' || is_meta_character(c)) {
+        return false;
+      }
+    } else if is_meta_character(c) {
+      return false;
+    }
   }
+  true
 }
 
 fn ends_with_ascii_case_insensitive(s: &str, lowercase_pat: &str) -> bool {

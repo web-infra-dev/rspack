@@ -1,8 +1,9 @@
 use std::{
   collections::VecDeque,
   simd::{
-    Simd,
+    Select, Simd,
     cmp::{SimdPartialEq, SimdPartialOrd},
+    num::SimdUint,
   },
   str,
 };
@@ -39,6 +40,8 @@ const fn build_plain_ascii_name_byte_table() -> [bool; 256] {
 }
 
 const PLAIN_ASCII_NAME_BYTE: [bool; 256] = build_plain_ascii_name_byte_table();
+const ASCII_NAME_LANES: Simd<u8, 16> =
+  Simd::from_array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 
 const FLAT_PLAIN: u8 = 0;
 const FLAT_END: u8 = 1;
@@ -162,6 +165,27 @@ pub enum TokenKind {
   Cdo,
   Cdc,
 }
+
+// Whitespace and punctuation whose token kind never depends on the next byte.
+// Everything else uses the normal tokenizer, including comments and escapes.
+const SIMPLE_TOKEN_START: [Option<TokenKind>; 256] = {
+  let mut kinds = [None; 256];
+  kinds[C_SPACE as usize] = Some(TokenKind::WhiteSpace);
+  kinds[C_TAB as usize] = Some(TokenKind::WhiteSpace);
+  kinds[C_LINE_FEED as usize] = Some(TokenKind::WhiteSpace);
+  kinds[C_CARRIAGE_RETURN as usize] = Some(TokenKind::WhiteSpace);
+  kinds[C_FORM_FEED as usize] = Some(TokenKind::WhiteSpace);
+  kinds[C_COLON as usize] = Some(TokenKind::Colon);
+  kinds[C_SEMICOLON as usize] = Some(TokenKind::Semicolon);
+  kinds[C_COMMA as usize] = Some(TokenKind::Comma);
+  kinds[C_LEFT_PARENTHESIS as usize] = Some(TokenKind::LeftParenthesis);
+  kinds[C_RIGHT_PARENTHESIS as usize] = Some(TokenKind::RightParenthesis);
+  kinds[C_LEFT_SQUARE as usize] = Some(TokenKind::LeftSquareBracket);
+  kinds[C_RIGHT_SQUARE as usize] = Some(TokenKind::RightSquareBracket);
+  kinds[C_LEFT_CURLY as usize] = Some(TokenKind::LeftCurlyBracket);
+  kinds[C_RIGHT_CURLY as usize] = Some(TokenKind::RightCurlyBracket);
+  kinds
+};
 
 impl TokenKind {
   #[inline]
@@ -1291,7 +1315,7 @@ impl<'s> Lexer<'s> {
             TokenFlags::ascii(),
           )
         } else if self.starts_ident_at(start) {
-          self.scan_ident_like(start)
+          return self.scan_ident_like(start);
         } else {
           (
             TokenKind::Delim,
@@ -1345,7 +1369,7 @@ impl<'s> Lexer<'s> {
       }
       C_REVERSE_SOLIDUS => {
         if self.is_valid_escape_at(start) {
-          self.scan_ident_like(start)
+          return self.scan_ident_like(start);
         } else {
           (
             TokenKind::Delim,
@@ -1399,7 +1423,7 @@ impl<'s> Lexer<'s> {
         start + 2,
         TokenFlags::ascii(),
       ),
-      _ if self.starts_ident_at(start) => self.scan_ident_like(start),
+      _ if self.starts_ident_at(start) => return self.scan_ident_like(start),
       _ => (
         TokenKind::Delim,
         start + 1,
@@ -1537,12 +1561,18 @@ impl<'s> Lexer<'s> {
     }
   }
 
-  fn scan_ident_like(&mut self, start: usize) -> (TokenKind, usize, usize, usize, TokenFlags) {
-    let (name_end, name_flags) = self.scan_name_with_flags(start);
-    if self.value.get(name_end) != Some(&C_LEFT_PARENTHESIS) {
-      return (TokenKind::Ident, name_end, start, name_end, name_flags);
+  #[inline]
+  fn scan_ident_like(&mut self, start: usize) -> Token {
+    let (name_end, flags, next) = self.scan_name_impl(start, true);
+    if next == Some(C_LEFT_PARENTHESIS) {
+      return self.scan_function_like(start, name_end, flags);
     }
+    self.scan_pos = name_end as Pos;
+    let range = Range::new(start as Pos, self.scan_pos);
+    Token::with_flags(TokenKind::Ident, range, range, flags)
+  }
 
+  fn scan_function_like(&mut self, start: usize, name_end: usize, name_flags: TokenFlags) -> Token {
     let open_end = name_end + 1;
     let name = &self.value[start..name_end];
     // SAFETY: a scanned name starts and ends on UTF-8 boundaries.
@@ -1558,10 +1588,22 @@ impl<'s> Lexer<'s> {
         let (kind, end, value_start, value_end, url_flags) = self.scan_url(start, content_start);
         let mut flags = name_flags;
         flags.merge(url_flags);
-        return (kind, end, value_start, value_end, flags);
+        self.scan_pos = end as Pos;
+        return Token::with_flags(
+          kind,
+          Range::new(start as Pos, self.scan_pos),
+          Range::new(value_start as Pos, value_end as Pos),
+          flags,
+        );
       }
     }
-    (TokenKind::Function, open_end, start, name_end, name_flags)
+    self.scan_pos = open_end as Pos;
+    Token::with_flags(
+      TokenKind::Function,
+      Range::new(start as Pos, self.scan_pos),
+      Range::new(start as Pos, name_end as Pos),
+      name_flags,
+    )
   }
 
   fn scan_url(
@@ -1814,15 +1856,36 @@ impl<'s> Lexer<'s> {
   }
 
   #[inline]
-  fn scan_plain_ascii_name(&self, mut position: usize) -> usize {
-    while self
-      .value
-      .get(position)
-      .is_some_and(|byte| PLAIN_ASCII_NAME_BYTE[*byte as usize])
-    {
-      position += 1;
+  fn scan_plain_ascii_name(&self, position: usize) -> usize {
+    self.scan_ascii_name_prefix(position).0
+  }
+
+  #[inline]
+  fn scan_ascii_name_prefix(&self, mut position: usize) -> (usize, Option<u8>) {
+    let mut rest = self.value.get(position..).unwrap_or_default();
+    while let Some((block, tail)) = rest.split_first_chunk::<16>() {
+      let bytes = Simd::from_array(*block);
+      let lowercase = bytes | Simd::splat(0x20);
+      let letters = (lowercase - Simd::splat(b'a')).simd_le(Simd::splat(25));
+      let digits = (bytes - Simd::splat(b'0')).simd_le(Simd::splat(9));
+      let valid = letters
+        | digits
+        | bytes.simd_eq(Simd::splat(C_LOW_LINE))
+        | bytes.simd_eq(Simd::splat(C_HYPHEN_MINUS));
+      // Valid lanes cannot reduce the position of the first non-name byte.
+      let first_invalid = valid.select(Simd::splat(16), ASCII_NAME_LANES).reduce_min() as usize;
+      if first_invalid < 16 {
+        return (position + first_invalid, Some(block[first_invalid]));
+      }
+      position += 16;
+      rest = tail;
     }
-    position
+    for (offset, &byte) in rest.iter().enumerate() {
+      if !PLAIN_ASCII_NAME_BYTE[byte as usize] {
+        return (position + offset, Some(byte));
+      }
+    }
+    (position + rest.len(), None)
   }
 
   #[inline]
@@ -1869,11 +1932,23 @@ impl<'s> Lexer<'s> {
 
   #[inline]
   fn scan_name_with_flags(&self, position: usize) -> (usize, TokenFlags) {
-    self.scan_name_impl(position, true)
+    let (end, flags, _) = self.scan_name_impl(position, true);
+    (end, flags)
   }
 
   #[inline]
-  fn scan_name_impl(&self, mut position: usize, track_flags: bool) -> (usize, TokenFlags) {
+  fn scan_name_impl(&self, start: usize, track_flags: bool) -> (usize, TokenFlags, Option<u8>) {
+    let (position, next) = self.scan_ascii_name_prefix(start);
+    if matches!(next, Some(0 | C_REVERSE_SOLIDUS | 0x80..=u8::MAX)) {
+      // Continue at the first special byte; the ASCII run needs no flags.
+      let (end, flags) = self.scan_name_non_plain(position, track_flags);
+      return (end, flags, self.value.get(end).copied());
+    }
+    (position, TokenFlags::ascii(), next)
+  }
+
+  #[cold]
+  fn scan_name_non_plain(&self, mut position: usize, track_flags: bool) -> (usize, TokenFlags) {
     let bytes = self.value;
     let mut flags = TokenFlags::ascii();
     while position < bytes.len() {
@@ -2358,11 +2433,28 @@ impl<'a, 's> TokenStream<'a, 's> {
     if let DeclarationPreparation::Flat { end } = result {
       debug_assert!(self.block_item.is_none());
       debug_assert_eq!(self.lexer.scan_pos(), self.consumed);
-      // Leave the terminator for the normal recovery handler.
+      // Leave the terminator for the caller to consume.
       self.lexer.scan_pos = end;
       self.consumed = end;
     }
     result
+  }
+
+  /// Consume an effect-free terminator immediately after committing a flat value.
+  #[inline]
+  pub(crate) fn consume_flat_declaration_semicolon(&mut self) -> bool {
+    debug_assert!(self.buffered.is_empty() && self.block_item.is_none());
+    debug_assert_eq!(self.lexer.scan_pos(), self.consumed);
+    debug_assert!(!self.value_is_nested());
+    if self.byte_at(self.consumed) != Some(C_SEMICOLON) {
+      return false;
+    }
+
+    self.consumed += 1;
+    self.lexer.scan_pos = self.consumed;
+    self.lexer.function_kind = FunctionKind::Other;
+    self.function_kind = FunctionKind::Other;
+    true
   }
 
   /// Keep the test stream's peek-based interface without consuming the name.
@@ -2905,29 +2997,47 @@ impl<'a, 's> TokenStream<'a, 's> {
   #[inline(always)]
   fn read_significant(&mut self, keep_comments: bool) -> BufferedToken {
     let start = self.lexer.scan_pos();
-    let mut end = start;
-    let mut first_comment_start = None;
+    let mut position = start as usize;
+    let mut first_comment_start = Pos::MAX;
     let mut has_white_space = false;
-    loop {
+    let token = loop {
+      if let Some(kind) = self
+        .lexer
+        .value
+        .get(position)
+        .and_then(|byte| SIMPLE_TOKEN_START[*byte as usize])
+      {
+        if kind == TokenKind::WhiteSpace {
+          has_white_space = true;
+          position = self.lexer.skip_white_space(position + 1);
+          continue;
+        }
+
+        let end = position as Pos + 1;
+        self.lexer.scan_pos = end;
+        self.lexer.function_kind = FunctionKind::Other;
+        let range = Range::new(position as Pos, end);
+        break Token::new(kind, range, range);
+      }
+
+      self.lexer.scan_pos = position as Pos;
       let token = self.lexer.next_token();
-      debug_assert!(token.range.start >= end);
-      if token.kind == TokenKind::WhiteSpace {
-        has_white_space = true;
-        end = token.range.end;
-        continue;
-      }
+      debug_assert_eq!(token.range.start as usize, position);
       if !keep_comments && matches!(token.kind, TokenKind::Comment | TokenKind::BadComment) {
-        first_comment_start.get_or_insert(token.range.start);
-        end = token.range.end;
+        if first_comment_start == Pos::MAX {
+          first_comment_start = token.range.start;
+        }
+        position = token.range.end as usize;
         continue;
       }
-      let leading = Trivia {
-        range: Range::new(start, end),
-        end,
-        first_comment_start,
-        has_white_space,
-      };
-      return BufferedToken::new(TokenWithTrivia { token, leading }, self.lexer.function_kind);
+      break token;
+    };
+    BufferedToken {
+      token,
+      leading_start: start,
+      first_comment_start,
+      has_whitespace: has_white_space,
+      function: self.lexer.function_kind,
     }
   }
 }

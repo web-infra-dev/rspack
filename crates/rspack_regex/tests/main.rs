@@ -23,6 +23,53 @@ mod test_regex {
   }
 
   #[test]
+  fn literal_substring() {
+    let literal = regex!("node_modules");
+    assert!(literal.test("my_node_modules_backup"));
+    assert!(!literal.test("NODE_MODULES"));
+    assert_eq!(literal.capture("src/index.js", 0), None);
+
+    let unicode = regex!("模块");
+    let text = "📦我的模块名";
+    assert!(unicode.test(text));
+    assert_eq!(unicode.capture(text, 0), Some("模块"));
+    assert_eq!(unicode.capture(text, 1), None);
+  }
+
+  #[test]
+  fn preserve_flags_and_metacharacters() {
+    assert_eq!(regex!("foo", i).capture("aFOOb", 0), Some("FOO"));
+    assert_eq!(regex!("f(o+)").capture("fooo", 1), Some("ooo"));
+
+    let escaped = regex!(r"foo\.js");
+    assert!(escaped.test("foo.js"));
+    assert!(!escaped.test("fooXjs"));
+  }
+
+  #[test]
+  fn escaped_literal_captures() {
+    let path = regex!(r"\/node_modules\/");
+    assert_eq!(
+      path.capture("📦/node_modules/pkg", 0),
+      Some("/node_modules/")
+    );
+    assert!(!path.test(r"src\node_modules\pkg"));
+    assert_eq!(
+      regex!(r"foo\\bar").capture(r"src\foo\bar", 0),
+      Some(r"foo\bar")
+    );
+  }
+
+  #[test]
+  fn preserve_js_escape_semantics() {
+    let identity = regex!(r"foo\a");
+    assert_eq!(identity.capture("fooa", 0), Some("fooa"));
+    assert!(!identity.test("foo\x07"));
+    // In JS without the v flag, '&' is a member of this character class.
+    assert_eq!(regex!(r"[a&&a]b").capture("&b", 0), Some("&b"));
+  }
+
+  #[test]
   fn case() {
     let ends_with_js = regex!("\\.js$");
     let ends_with_js_ignore_case = regex!("\\.js$", i);
