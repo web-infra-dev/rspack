@@ -690,15 +690,16 @@ export const mergeToObject = <T extends { name: string }>(
 
 export const errorsSpaceLimit = (errors: StatsError[], max: number) => {
   let filtered = 0;
+  const withoutDetails = (error: StatsError): StatsError => {
+    if (typeof error === 'string' || !error.details) return error;
+    filtered++;
+    return { ...error, details: '' };
+  };
   // Can not fit into limit
   // print only messages
   if (errors.length + 1 >= max) {
     return {
-      errors: errors.map((error) => {
-        if (typeof error === 'string' || !error.details) return error;
-        filtered++;
-        return { ...error, details: '' };
-      }),
+      errors: errors.map(withoutDetails),
       filtered,
     };
   }
@@ -721,21 +722,15 @@ export const errorsSpaceLimit = (errors: StatsError[], max: number) => {
           details: splitted.slice(0, -overLimit).join('\n'),
           filteredDetails: overLimit,
         });
-        filtered = errors.length - i;
         for (; i < errors.length; i++) {
-          const error = errors[i];
-          if (typeof error === 'string' || !error.details) result.push(error);
-          result.push({ ...error, details: '' });
+          result.push(withoutDetails(errors[i]));
         }
         break;
       }
       if (fullLength === max) {
         result = errors.slice(0, ++i);
-        filtered = errors.length - i;
         for (; i < errors.length; i++) {
-          const error = errors[i];
-          if (typeof error === 'string' || !error.details) result.push(error);
-          result.push({ ...error, details: '' });
+          result.push(withoutDetails(errors[i]));
         }
         break;
       }
