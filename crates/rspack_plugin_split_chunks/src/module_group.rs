@@ -808,6 +808,7 @@ fn get_named_group_size_reduction(
     .sum()
 }
 
+#[inline(always)]
 pub(crate) fn compare_entries(
   (a_key, a): (&ModuleGroupKey, &mut ModuleGroup),
   (b_key, b): (&ModuleGroupKey, &mut ModuleGroup),
