@@ -502,7 +502,10 @@ impl Combinator {
     // For small graphs, a few extra insertions are cheaper than building
     // both row tables and scheduling a parallel scan for each cache group.
     const MIN_SPARSE_VISITS: usize = 32;
-    let budget = row_count.max(MIN_SPARSE_VISITS);
+    // Unrelated rows can make even a busy group look sparse. Limit serial
+    // hash insertions before switching to shared rows and parallel assembly.
+    const MAX_SPARSE_VISITS: usize = 512;
+    let budget = row_count.clamp(MIN_SPARSE_VISITS, MAX_SPARSE_VISITS);
     // Other groups at this priority can have a lower minChunks. Count only
     // the subsets this group will actually visit in the sparse loop.
     // Buffer through the first over-budget module so neither path rescans hits.
