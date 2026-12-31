@@ -90,20 +90,14 @@ pub struct PrintOptions<'a> {
   pub inline_script: bool,
 }
 
-// Keep a single emitter specialization for minified output with and without maps.
-fn emit_minified(
-  node: &SwcProgram,
-  cfg: codegen::Config,
-  cm: Arc<SwcSourceMap>,
-  comments: Option<&dyn Comments>,
-  writer: impl WriteJs,
-) -> std::io::Result<()> {
-  node.emit_with(&mut Emitter {
-    cfg,
-    comments,
-    cm,
-    wr: Box::new(text_writer::omit_trailing_semi(writer)) as Box<dyn WriteJs>,
-  })
+// Use one emitter specialization for all output modes. Wrap before boxing so
+// minified output only pays for one allocation and one layer of dispatch.
+fn boxed_writer<'a>(writer: impl WriteJs + 'a, minify: bool) -> Box<dyn WriteJs + 'a> {
+  if minify {
+    Box::new(text_writer::omit_trailing_semi(writer))
+  } else {
+    Box::new(writer)
+  }
 }
 
 impl JavaScriptCompiler {
@@ -150,35 +144,20 @@ impl JavaScriptCompiler {
           .with_target(target)
           .with_ascii_only(ascii_only)
           .with_inline_script(inline_script);
-        let cm = source_map.clone();
-        if source_map_config.enabled() {
+        let wr = if source_map_config.enabled() {
           let mut wr =
             text_writer::JsWriter::new(source_map.clone(), "\n", &mut buf, Some(&mut src_map_buf));
           wr.preamble(preamble)?;
-          // Reuse the existing Box<JsWriter> specialization for mapped output.
-          if minify {
-            emit_minified(node, cfg, cm, comments, wr)?;
-          } else {
-            node.emit_with(&mut Emitter {
-              cfg,
-              comments,
-              cm,
-              wr: Box::new(wr),
-            })?;
-          }
+          boxed_writer(wr, minify)
         } else {
-          let wr = PlainWriter::new(&mut buf, preamble);
-          if minify {
-            emit_minified(node, cfg, cm, comments, wr)?;
-          } else {
-            node.emit_with(&mut Emitter {
-              cfg,
-              comments,
-              cm,
-              wr,
-            })?;
-          }
-        }
+          boxed_writer(PlainWriter::new(&mut buf, preamble), minify)
+        };
+        node.emit_with(&mut Emitter {
+          cfg,
+          comments,
+          cm: source_map.clone(),
+          wr,
+        })?;
       }
       // SAFETY: SWC will emit valid utf8 for sure
       unsafe { String::from_utf8_unchecked(buf) }
