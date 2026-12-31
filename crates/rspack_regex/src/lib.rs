@@ -58,13 +58,13 @@ impl RspackRegex {
         if index != 0 {
           return None;
         }
-        segment.find(text)?
+        segment.find_segment(text)?
       }
-      Algo::Literal(literal) => {
+      Algo::Contains(literal) => {
         if index != 0 {
           return None;
         }
-        literal.find_literal(text)?
+        literal.find(text)?
       }
       Algo::EndWith(_) => {
         // The suffix optimization only retains the information needed by test().
