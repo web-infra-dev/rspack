@@ -1491,9 +1491,9 @@ impl From<RuleSetCondition> for RuleSetConditionWithEmpty {
 }
 
 pub struct RuleSetLogicalConditions {
-  pub and: Option<Vec<RuleSetCondition>>,
-  pub or: Option<Vec<RuleSetCondition>>,
-  pub not: Option<RuleSetCondition>,
+  and: Option<Vec<RuleSetCondition>>,
+  or: Option<Vec<RuleSetCondition>>,
+  not: Option<RuleSetCondition>,
   can_sync: bool,
 }
 
