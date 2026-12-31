@@ -31,15 +31,89 @@ impl Cycle {
   }
 }
 
-struct Node<T: Hash + Eq + Copy> {
+trait Dependencies: Default + Send {
+  fn push(&mut self, node: NodeId);
+  fn finish(&mut self);
+  fn is_empty(&self) -> bool;
+  fn cursor<const REVERSE: bool>(&self) -> usize;
+  fn next<const REVERSE: bool>(&self, cursor: &mut usize) -> Option<NodeId>;
+}
+
+impl Dependencies for Vec<NodeId> {
+  fn push(&mut self, node: NodeId) {
+    self.push(node);
+  }
+
+  fn finish(&mut self) {
+    self.sort_unstable();
+    self.dedup();
+  }
+
+  fn is_empty(&self) -> bool {
+    self.is_empty()
+  }
+
+  fn cursor<const REVERSE: bool>(&self) -> usize {
+    if REVERSE { self.len() } else { 0 }
+  }
+
+  fn next<const REVERSE: bool>(&self, cursor: &mut usize) -> Option<NodeId> {
+    if REVERSE {
+      if *cursor == 0 {
+        return None;
+      }
+      *cursor -= 1;
+      Some(self[*cursor])
+    } else {
+      let node = *self.get(*cursor)?;
+      *cursor += 1;
+      Some(node)
+    }
+  }
+}
+
+/// One bit per dense node id; only used if every node id fits in the word.
+#[derive(Default)]
+struct DependencyMask(usize);
+
+impl Dependencies for DependencyMask {
+  fn push(&mut self, node: NodeId) {
+    self.0 |= 1 << node;
+  }
+
+  fn finish(&mut self) {}
+
+  fn is_empty(&self) -> bool {
+    self.0 == 0
+  }
+
+  fn cursor<const REVERSE: bool>(&self) -> usize {
+    self.0
+  }
+
+  fn next<const REVERSE: bool>(&self, cursor: &mut usize) -> Option<NodeId> {
+    if *cursor == 0 {
+      return None;
+    }
+    let node = if REVERSE {
+      usize::BITS - 1 - cursor.leading_zeros()
+    } else {
+      cursor.trailing_zeros()
+    } as NodeId;
+    *cursor ^= 1 << node;
+    Some(node)
+  }
+}
+
+struct Node<T: Hash + Eq + Copy, D: Dependencies> {
   pub item: T,
-  pub dependencies: Vec<NodeId>,
+  pub dependencies: D,
   pub marker: Marker,
   pub cycle: Option<CycleId>,
   pub incoming: usize,
 }
 
-impl<T: Hash + Eq + Copy> Node<T> {
+impl<T: Hash + Eq + Copy, D: Dependencies> Node<T, D> {
   fn new(item: T) -> Self {
     Self {
       item,
@@ -53,7 +127,7 @@ impl<T: Hash + Eq + Copy> Node<T> {
 
 struct StackEntry<T> {
   node: T,
-  next_edge: usize,
+  edges: usize,
 }
 
 pub fn find_graph_roots<
@@ -62,15 +136,31 @@ pub fn find_graph_roots<
   items: Vec<Item>,
   get_dependencies: impl Sync + Fn(Item, &mut dyn FnMut(Item)),
 ) -> Vec<Item> {
-  use rayon::prelude::*;
   // early exit when there is only a single item
   if items.len() <= 1 {
     return items;
   }
+  if items.len() <= usize::BITS as usize {
+    find_graph_roots_with::<Item, DependencyMask>(items, get_dependencies)
+  } else {
+    find_graph_roots_with::<Item, Vec<NodeId>>(items, get_dependencies)
+  }
+}
 
+fn find_graph_roots_with<
+  Item: Clone + Copy + Debug + PartialEq + Eq + Hash + Send + Sync + Ord + 'static,
+  D: Dependencies,
+>(
+  items: Vec<Item>,
+  get_dependencies: impl Sync + Fn(Item, &mut dyn FnMut(Item)),
+) -> Vec<Item> {
+  use rayon::prelude::*;
   let mut items = items;
   items.sort_unstable();
-  let mut nodes = items.into_iter().map(Node::new).collect::<Vec<_>>();
+  let mut nodes = items
+    .into_iter()
+    .map(Node::<Item, D>::new)
+    .collect::<Vec<_>>();
 
   let mut cycle_db = Vec::<Cycle>::new();
   let mut item_to_node_id = FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default());
@@ -85,8 +175,7 @@ pub fn find_graph_roots<
         node.dependencies.push(*node_id);
       }
     });
-    node.dependencies.sort_unstable();
-    node.dependencies.dedup();
+    node.dependencies.finish();
   });
 
   // Set of current root modules
@@ -113,28 +202,22 @@ pub fn find_graph_roots<
       // keep a stack to avoid recursive walk
       stack.push(StackEntry {
         node: select_node,
-        next_edge: nodes[select_node].dependencies.len(),
+        edges: nodes[select_node].dependencies.cursor::<true>(),
       });
 
       // process the top item until stack is empty
       while !stack.is_empty() {
         let top_of_stack_idx = stack.len() - 1;
-
-        // Are there still edges unprocessed in the current node?
-        if stack[top_of_stack_idx].next_edge > 0 {
-          // Process one dependency
-          let dependency = {
-            let top_of_stack = &mut stack[top_of_stack_idx];
-            top_of_stack.next_edge -= 1;
-            nodes[top_of_stack.node].dependencies[top_of_stack.next_edge]
-          };
+        let top = &mut stack[top_of_stack_idx];
+        // Both dependency representations visit unique edges in descending order.
+        if let Some(dependency) = nodes[top.node].dependencies.next::<true>(&mut top.edges) {
           match nodes[dependency].marker {
             Marker::NoMarker => {
               // dependency has not be visited yet
               // mark it as in-progress and recurse
               stack.push(StackEntry {
                 node: dependency,
-                next_edge: nodes[dependency].dependencies.len(),
+                edges: nodes[dependency].dependencies.cursor::<true>(),
               });
               nodes[dependency].marker = Marker::InProgressMarker;
             }
@@ -219,9 +302,8 @@ pub fn find_graph_roots<
 
     let mut cycle_roots = Vec::new();
     for &node in &cycle.nodes {
-      let dependency_len = nodes[node].dependencies.len();
-      for dependency_idx in 0..dependency_len {
-        let dep = nodes[node].dependencies[dependency_idx];
+      let mut edges = nodes[node].dependencies.cursor::<false>();
+      while let Some(dep) = nodes[node].dependencies.next::<false>(&mut edges) {
         if cycle.nodes.contains(&dep) {
           nodes[dep].incoming += 1;
           let incoming = nodes[dep].incoming;
