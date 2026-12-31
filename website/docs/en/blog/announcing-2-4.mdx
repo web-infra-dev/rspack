@@ -59,7 +59,7 @@ Here are the highlights.
   - [Compact-hashed IDs by default](#compact-hashed-ids)
   - [Smaller function calls](#smaller-function-calls)
 - [New features](#new-features)
-  - [New `module.rules[].as` option](#rules-as)
+  - [Control rule matching with `module.rules[].as`](#rules-as)
   - [Per-asset `devtool` arrays](#devtool-arrays)
   - [Polling and symlinks in `nativeWatcher`](#rspack-watcher)
 - [Improved HMR reliability](#improved-hmr-reliability)
@@ -84,9 +84,13 @@ Average peak memory usage (RSS) for cold builds fell from 1,422.5 MiB to 1,033.4
 
 ### Lazy barrel optimization \{#lazy-barrel}
 
-Before Rspack 2.4, [lazy barrel](/guide/advanced/lazy-barrel) could already skip resolving and parsing unused modules re-exported by a side-effect-free barrel file. But the optimization stopped at `export *`, so Rspack still built every module re-exported by nested barrels.
+In JavaScript, a **barrel file** brings together exports from multiple modules. For example, icon libraries often re-export all their icons from a single `index.js` file so you can import just the icons you need.
 
-Rspack 2.4 follows chains of `export *` and builds only the modules it needs ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)):
+With its [**lazy barrel**](/guide/advanced/lazy-barrel) optimization, Rspack can skip building unused modules. If you import two icons from a library of thousands, Rspack can skip building the rest.
+
+Previously, this optimization stopped working when a barrel file used `export *` to re-export all the icons from another barrel file.
+
+Rspack 2.4 can now follow chains of `export *` and build only the modules it needs ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)).
 
 ```js
 // index.js
@@ -133,7 +137,7 @@ If you run into compatibility issues with parallel loaders after upgrading, plea
 
 ## Bundle size optimizations \{#bundle-size-optimizations}
 
-Rspack 2.4 reduces bundle size with better tree shaking, shorter module and chunk IDs by default, and less boilerplate in the generated code.
+Rspack 2.4 reduces bundle size by improving tree shaking, using shorter module and chunk IDs by default, and generating more compact function calls.
 
 On [react-dashboard](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467), the production bundle shrank by **3.8%**. After gzip compression, the total size fell by **1.5%**.
 
@@ -141,26 +145,26 @@ On [react-dashboard](https://github.com/rstackjs/build-tools-performance/actions
 
 ### Tree shaking \{#tree-shaking}
 
-Rspack 2.4 improves constant propagation and more precisely tracks which properties of an ESM namespace are used.
-
-In the following example, Rspack can determine the value of `key` at build time. It marks only `Bolt` as used, so other unused exports can be removed from the bundle.
+Rspack 2.4 can tell more precisely which exports you use. In the example below, constant propagation lets Rspack determine at build time that `key` is `'Bolt'`, so `Icons[key]` only uses the `Bolt` export. Rspack can drop the other unused exports from the bundle.
 
 ```js
 import * as Icons from './icons';
 
 const key = 'Bolt';
-render(Icons[key]); // Rspack resolves key to 'Bolt' and keeps only the Bolt export.
+render(Icons[key]);
 ```
 
-Previously, Rspack treated property reads as potentially having side effects. That could keep a module in the bundle even when none of its exports were used. Rspack now recognizes that reading a statically known property of an ESM namespace has no side effects. If the module has no other side effects and none of its exports are used, Rspack can remove it entirely.
+Previously, Rspack treated property reads as potentially having side effects. This could keep a module in the bundle even when nothing used its exports.
+
+In the example below, `Icons` is an ESM namespace. Rspack now recognizes that reading a statically known property like `Icons['Bolt']` has no side effects. If nothing uses the `Bolt` export and this module has no other side effects, Rspack can safely remove the entire module.
 
 ```js
 import * as Icons from './icons';
 const Bolt = Icons['Bolt'];
-export { Bolt }; // If nothing uses Bolt, Rspack can remove this module.
+export { Bolt };
 ```
 
-Rspack also tracks which exports you access through a namespace returned by a dynamic import.
+Rspack can also track which exports you use when you access a namespace through a dynamic import.
 
 ```js
 const { ns } = await import('./barrel.js');
@@ -204,9 +208,11 @@ export default {
 
 ### Smaller function calls \{#smaller-function-calls}
 
-Rspack now analyzes functions exported by ESM and CommonJS modules. When it can confirm that a function does not use `this`, it simplifies `(0, mod.fn)()` to `mod.fn()` ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)).
+Bundled JavaScript often contains calls like `(0, mod.fn)()`. The seemingly redundant `(0, ...)` prevents the call from passing `mod` as `this`, which could change how the function behaves.
 
-Bundlers add `(0, ...)` to avoid passing `mod` as `this`, and minifiers often struggle to remove it across modules. This matters most for React apps: because `react` and `react/jsx-runtime` ship as CommonJS and cannot be concatenated, the wrapper used to stay on every `jsx()` and hook call:
+Rspack 2.4 analyzes functions exported by ESM and CommonJS modules. When Rspack can confirm that a function doesn't rely on `this`, it can emit the shorter `mod.fn()` directly ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)).
+
+React apps benefit in particular because Rspack can simplify many calls to `jsx()` and React hooks.
 
 ```js
 // Input
@@ -226,26 +232,23 @@ const [count] = react.useState(0);
 jsx_runtime.jsx('span', { children: utils.format(count) });
 ```
 
-In production builds of three large React apps:
+In Kibana, for example, this optimization simplified over 360,000 function calls, saving about **1.35 MiB** of minified JavaScript.
 
-| Project | Call wrappers removed | Minified JS saved |
-| ------- | --------------------: | ----------------: |
-| Grafana |        91,953 (86.5%) |     **350.3 KiB** |
-| Sentry  |       214,632 (96.1%) |     **833.3 KiB** |
-| Kibana  |       360,737 (94.1%) |   **1,387.2 KiB** |
+| Project | Calls simplified | Minified JS saved |
+| ------- | ---------------: | ----------------: |
+| Grafana |   91,953 (86.5%) |     **350.3 KiB** |
+| Sentry  |  214,632 (96.1%) |     **833.3 KiB** |
+| Kibana  |  360,737 (94.1%) |   **1,387.2 KiB** |
 
 ## New features
 
-### New `module.rules[].as` option \{#rules-as}
+### Control rule matching with `module.rules[].as` \{#rules-as}
 
-In `module.rules`, rules match resources against their file paths in order. This becomes awkward in two common cases:
+Rspack checks the rules in `module.rules` in order. Sometimes you want later rules to match a file as if it had a different extension.
 
-1. **Later rules can transform a file unexpectedly.** For example, you might use `import raw from './example.js' with { type: 'raw' }` to display the original source of `example.js` as a code snippet. A later `.js` rule could still match the file and transform the code before you display it.
-2. **Duplicated rule configuration.** After `@mdx-js/loader` converts an `.mdx` file to JavaScript, you may want to process the result just like a `.js` file. Previously, you had to duplicate the `.js` rule's configuration or change its `test` to also match `.mdx` files.
+The experimental [`module.rules[].as`](/config/module-rules#rulesas) option, available since Rspack 2.3.2, lets you specify a virtual path for matching subsequent and nested rules. This path only affects rule matching. Rspack still reads the original file, and loaders still receive the original resource path.
 
-Rspack 2.4 introduces [`module.rules[].as`](/config/module-rules#rulesas). It lets you specify a virtual path for matching subsequent and nested rules using a path template that supports the `[resource-path]` placeholder. Rspack still reads the original file and passes the original resource to loaders.
-
-1. **Avoid unintended matches from later rules.** Appending a virtual suffix prevents specific imports from hitting later rules:
+1. **Avoid unintended matches.** Suppose you use `import raw from './example.js' with { type: 'raw' }` to display the original source code. Appending `.raw` to the matching path means later rules see `example.js.raw`, so the JavaScript loader below won't transform the source.
 
 ```js filename="rspack.config.mjs"
 export default {
@@ -270,7 +273,7 @@ export default {
 };
 ```
 
-2. **Reuse later rules.** Setting `as: '[resource-path].js'` on the `.mdx` rule lets it automatically match the `builtin:swc-loader` rule below:
+2. **Reuse an existing rule.** After `@mdx-js/loader` converts `example.mdx` to JavaScript, you may want SWC to process it. In `as: '[resource-path].js'`, the placeholder expands to the current matching path. Later rules see `example.mdx.js`, so your existing `.js` rule applies automatically.
 
 ```js filename="rspack.config.mjs"
 export default {
@@ -295,7 +298,7 @@ export default {
 };
 ```
 
-Rspack 2.4 also applies `as: '[resource-path].text'` and `as: '[resource-path].bytes'` to its built-in `with: { type: 'text' }` and `with: { type: 'bytes' }` default rules so they do not accidentally trigger subsequent loaders or other rules.
+Rspack 2.4 uses the first technique in its built-in rules. For imports that specify `with { type: 'text' }` or `with { type: 'bytes' }`, Rspack appends `.text` or `.bytes` to the matching path to prevent unintended matches with later rules.
 
 See the [`module.rules[].as` documentation](/config/module-rules#rulesas) for details and more examples.
 
@@ -327,11 +330,11 @@ We [compared end-to-end HMR latency](https://github.com/stormslowly/build-tools-
 
 ## Improved HMR reliability
 
-We improved the stability of the HMR runtime to reduce full-page reloads and preserve page state more often during development. These changes also make lazy compilation more reliable.
+We improved the hot module replacement (HMR) runtime so that fewer edits trigger a full-page reload. This helps preserve page state during development and makes lazy compilation more reliable.
 
-- **Limit updates when chunk boundaries change.** Editing one module can change how Rspack splits code into chunks. Previously, this could change the generated code for other modules and trigger unnecessary hot updates. In development, Rspack now generates runtime code that stays the same across changes to chunk boundaries whenever possible.
-- **Load new dependencies first.** If a change in how code is split introduces new chunk dependencies, the HMR runtime loads them before applying the update. This ensures the updated code can access all the modules it needs.
-- **Keep chunk versions consistent.** If an `import()` call overlaps with a hot update, it can load a chunk from a different build. When the runtime detects a version mismatch, it tries to sync with the latest build and reload the chunk.
+- **Avoid unnecessary hot updates.** Editing one module can change how Rspack splits code into chunks. That used to change the generated code for other modules, too. Rspack now keeps their runtime code unchanged whenever possible to avoid triggering extra updates.
+- **Load new dependencies before applying an update.** If a change in code splitting introduces new chunk dependencies, Rspack loads those chunks first so the updated code can access all the modules it needs.
+- **Avoid mixing chunk versions.** If an `import()` call overlaps with a hot update, the browser may load a chunk from a different build. When Rspack detects a version mismatch, it tries to sync with the latest build and reload the chunk.
 
 ## Other improvements
 
