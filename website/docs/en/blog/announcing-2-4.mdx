@@ -90,7 +90,7 @@ With its [**lazy barrel**](/guide/advanced/lazy-barrel) optimization, Rspack can
 
 Previously, this optimization stopped working when a barrel file used `export *` to re-export all the icons from another barrel file.
 
-Rspack 2.4 can now follow chains of `export *` and build only the modules it needs ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)).
+Rspack 2.4 can now follow chains of `export *` and build only the modules it needs.
 
 ```js
 // index.js
@@ -121,7 +121,7 @@ Rspack's [parallel loaders](/guide/features/loader#parallel-loader) let you run 
 1. **Main-thread blocking and extra memory copies.** Tasks and data had to be relayed and copied through the main thread. Suppose a worker finished compiling `button.less` while the main thread was running a synchronous plugin: even if `card.less` was ready to compile, the worker had to wait for the main thread to send it the next task.
 2. **Module lookups routed through the main thread.** Loaders running in a worker could not access the Rust module instance directly and had to proxy requests through the main thread.
 
-Rspack 2.4 introduces a new parallel loader implementation ([#17371](https://github.com/web-infra-dev/rspack/pull/17371)) that resolves both issues:
+Rspack 2.4 introduces a new parallel loader implementation that resolves both issues:
 
 1. **Direct task dispatch without extra memory copies.** Rust sends tasks to workers and receives results directly without relaying or copying data through the Node.js main thread, so a worker can start compiling `card.less` while the plugin is still running.
 
@@ -131,15 +131,13 @@ Rspack 2.4 introduces a new parallel loader implementation ([#17371](https://git
 
 ![In Rspack 2.4, workers access Rust module instances directly](https://assets.rspack.rs/rspack/assets/rspack-v2-4-parallel-loaders-rust-access.svg)
 
-The new parallel loader implementation can significantly reduce build times. See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
-
-If you run into compatibility issues with parallel loaders after upgrading, please [open an issue](https://github.com/web-infra-dev/rspack/issues/new?template=1-bug-report.en-US.yml) with a minimal reproduction so we can investigate. You can then set the `RSPACK_PARALLEL_LOADER=v1` environment variable before starting the build to temporarily switch back to the previous implementation, which routes tasks through the main thread.
+See [Parallel Loaders](/guide/features/loader#parallel-loader) for details and configuration.
 
 ## Bundle size optimizations \{#bundle-size-optimizations}
 
 Rspack 2.4 reduces bundle size by improving tree shaking, using shorter module and chunk IDs by default, and generating more compact function calls.
 
-On [react-dashboard](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467), the production bundle shrank by **3.8%**. After gzip compression, the total size fell by **1.5%**.
+In our [benchmark](https://github.com/rstackjs/build-tools-performance/actions/runs/52695899467), the production bundle shrank by **3.8%**. After gzip compression, the total size fell by **1.5%**.
 
 ![Production bundle size on react-dashboard decreased by 3.8%. Gzipped size decreased by 1.5%.](https://assets.rspack.rs/rspack/assets/rspack-v2-4-bundle-size.svg)
 
@@ -173,7 +171,7 @@ ns.used(); // Only the 'used' export is needed. Rspack can drop the others.
 
 ### Compact-hashed IDs by default \{#compact-hashed-ids}
 
-Starting in Rspack 2.4, [`optimization.chunkIds`](/config/optimization#optimizationchunkids) and [`optimization.moduleIds`](/config/optimization#optimizationmoduleids) default to `compact-hashed` in production builds, including when you omit `mode`.
+Starting in Rspack 2.4, `optimization.chunkIds` and `optimization.moduleIds` default to `compact-hashed` in production builds.
 
 `compact-hashed` uses the shortest available prefix of a stable hash as the ID, reducing bundle size while supporting long-term caching.
 
@@ -210,7 +208,7 @@ export default {
 
 Bundled JavaScript often contains calls like `(0, mod.fn)()`. The seemingly redundant `(0, ...)` prevents the call from passing `mod` as `this`, which could change how the function behaves.
 
-Rspack 2.4 analyzes functions exported by ESM and CommonJS modules. When Rspack can confirm that a function doesn't rely on `this`, it can emit the shorter `mod.fn()` directly ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)).
+Rspack 2.4 analyzes functions exported by ESM and CommonJS modules. When Rspack can confirm that a function doesn't rely on `this`, it can emit the shorter `mod.fn()` directly.
 
 React apps benefit in particular because Rspack can simplify many calls to `jsx()` and React hooks.
 
@@ -304,7 +302,7 @@ See the [`module.rules[].as` documentation](/config/module-rules#rulesas) for de
 
 ### Per-asset `devtool` arrays \{#devtool-arrays}
 
-[`devtool`](/config/devtool) now accepts an array of `{ type, use }` entries (`'javascript'`, `'css'`, or `'all'`), allowing JavaScript and built-in CSS assets to use different source map modes independently ([#17090](https://github.com/web-infra-dev/rspack/pull/17090)):
+[`devtool`](/config/devtool) now accepts an array of `{ type, use }` entries (`'javascript'`, `'css'`, or `'all'`), allowing JavaScript and built-in CSS assets to use different source map modes independently:
 
 ```js filename="rspack.config.mjs"
 export default {
@@ -339,7 +337,7 @@ We improved the hot module replacement (HMR) runtime so that fewer edits trigger
 ## Other improvements
 
 - Rspack 2.4 uses the new backend by default for both [in-memory and persistent caching](/config/cache), so you can remove `experiments.newCache` from your configuration.
-- On native platforms, Rspack now writes build output directly to disk from Rust by default, without waiting for the Node.js main thread to be free ([#17278](https://github.com/web-infra-dev/rspack/pull/17278)).
+- On native platforms, Rspack now writes build output directly to disk from Rust by default, without waiting for the Node.js main thread to be free.
 
 ## Ecosystem
 
@@ -401,9 +399,9 @@ For Cloudflare Workers, you can also try the community-maintained [rsbuild-plugi
 
 Rslib 1.1 is out with the following key updates:
 
-- **[Automatic package exports](https://rslib.rs/blog/v1-1#generate-exports).** Set `exports: true` to generate the `exports` field in `package.json` from the build output.
-- **[New runtime mode](https://rslib.rs/blog/v1-1#new-runtime-mode).** Rslib now defaults to `runtimeMode: 'rspack'`, making it easier for downstream bundlers to remove unused runtime code.
-- **[Faster declaration file parsing](https://rslib.rs/blog/v1-1#faster-declaration-parsing).** Switching to SWC Next reduces Rslib's install size by about 10% and cuts the time spent rewriting import paths by about 60%–70%.
+- **Automatic package exports.** Set `exports: true` to generate the `exports` field in `package.json` from the build output.
+- **New runtime mode.** Rslib now defaults to `runtimeMode: 'rspack'`, making it easier for downstream bundlers to remove unused runtime code.
+- **Faster declaration file parsing.** Switching to SWC Next reduces Rslib's install size by about 10% and cuts the time spent rewriting import paths by about 60%–70%.
 
 For details, see the [Rslib 1.1 release post](https://rslib.rs/blog/v1-1).
 
@@ -411,10 +409,10 @@ For details, see the [Rslib 1.1 release post](https://rslib.rs/blog/v1-1).
 
 With the release of Rstest 1.0, the core testing features, JavaScript API, and Reporter API are now stable.
 
-- **[Faster tests with lower memory usage](https://rstest.rs/blog/announcing-1-0#rspack-powered-execution).** Rstest analyzes dependencies and prebundles test environments at build time. In [**real-world migrations**](https://rstest.rs/blog/announcing-1-0#real-world-adoption), Redpanda Console cut integration test time by **72%**, and Khan Academy Perseus cut test time by **30%–47%** after migrating from Jest.
-- **[Reuse existing build configurations](https://rstest.rs/blog/announcing-1-0#reuse-build-config).** Adapters let you share configuration with Rsbuild, Rslib, Rspack, or a custom toolchain, avoiding duplicate setup.
-- **[One setup from unit tests to E2E](https://rstest.rs/blog/announcing-1-0#from-unit-to-e2e).** A single configuration covers Node.js and DOM tests, component tests in real browsers, Module Federation, and Playwright E2E tests.
-- **[Stability and performance improvements in 1.0](https://rstest.rs/blog/announcing-1-0#towards-stable-1-0).** Alongside the stable Reporter and JavaScript APIs, 1.0 cuts test time by 5%–16% across several benchmarks and reduces peak memory usage by over 30% in jsdom benchmarks compared with 0.12.6.
+- **Faster tests with lower memory usage.** Rstest analyzes dependencies and prebundles test environments at build time. In [real-world migrations](https://rstest.rs/blog/announcing-1-0#real-world-adoption), Redpanda Console cut integration test time by **72%**, and Khan Academy Perseus cut test time by **30%–47%** after migrating from Jest.
+- **Reuse existing build configurations.** Adapters let you share configuration with Rsbuild, Rslib, Rspack, or a custom toolchain, avoiding duplicate setup.
+- **One setup from unit tests to E2E.** A single configuration covers Node.js and DOM tests, component tests in real browsers, Module Federation, and Playwright E2E tests.
+- **Stability and performance improvements in 1.0.** Alongside the stable Reporter and JavaScript APIs, 1.0 cuts test time by 5%–16% across several benchmarks and reduces peak memory usage by over 30% in jsdom benchmarks compared with 0.12.6.
 
 For details, see the [Rstest 1.0 release post](https://rstest.rs/blog/announcing-1-0).
 
