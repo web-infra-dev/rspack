@@ -131,3 +131,39 @@ async fn linked_package_json_is_a_file_dependency_even_on_parse_error() -> io::R
   );
   Ok(())
 }
+
+#[tokio::test]
+async fn file_and_directory_dependencies_under_a_symlink() -> io::Result<()> {
+  let (_tmp, root) = workspace()?;
+  let link = root.join("app/node_modules/lib");
+  let target = root.join("packages/lib");
+  fs::write(root.join("manifest.json"), "{}")?;
+  symlink("../../../manifest.json", target.join("src/package.json"))?;
+
+  let resolver = Resolver::default();
+  for _ in 0..2 {
+    let mut ctx = ResolveContext::default();
+    let result = resolver
+      .resolve_with_context(root.join("app"), "lib/src", &mut ctx)
+      .await
+      .expect("resolve the directory entry");
+    assert_eq!(result.path(), target.join("src/index.js"));
+    for path in [
+      link.join("src"),
+      target.join("src"),
+      link.join("src/index.js"),
+      target.join("src/index.js"),
+      link.join("src/package.json"),
+      root.join("manifest.json"),
+    ] {
+      let path = rspack_resolver::InternedPath::from(path);
+      assert!(ctx.file_dependencies.contains(&path), "{path}");
+    }
+    assert!(
+      !ctx
+        .file_dependencies
+        .contains(&target.join("src/package.json").into())
+    );
+  }
+  Ok(())
+}

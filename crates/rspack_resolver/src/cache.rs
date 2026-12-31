@@ -81,17 +81,26 @@ impl Cache {
   // Probing a dependency must not turn an unsuccessful candidate into a resolution error.
   pub async fn file_dependency_target(&self, path: &InternedPath) -> Option<InternedPath> {
     let cached = self.value_with_hash(path.as_path(), path.precomputed_hash());
-    let target = cached.realpath(self.fs.as_ref()).await.ok()?;
-    (!path_eq(target, path.as_path())).then(|| target.into())
+    let fs = self.fs.as_ref();
+    // An ordinary child needs no separate target when the parent path is unchanged.
+    if cached.canonicalized.get().is_none()
+      && let Some(name) = cached.path().file_name()
+      && !cached.meta(fs).await.is_symlink()
+    {
+      let directory = cached.parent()?.redirected_path(fs).await?;
+      let target = cached
+        .canonicalized
+        .get_or_init(|| async { Some(directory.join_child(name)) })
+        .await;
+      return target.as_deref().map(InternedPath::from);
+    }
+    cached.redirected_path(fs).await.map(InternedPath::from)
   }
 
   pub async fn missing_dependency_target(&self, path: &InternedPath) -> Option<InternedPath> {
     // Do not stat an absent leaf again. Its parent can itself have a missing suffix.
     let parent = self.value(path.parent()?);
-    let target = parent.realpath(self.fs.as_ref()).await.ok()?;
-    if path_eq(target, parent.path()) {
-      return None;
-    }
+    let target = parent.redirected_path(self.fs.as_ref()).await?;
     Some(target.join_child(path.file_name()?).into())
   }
 
@@ -227,6 +236,14 @@ enum CachedMetadata {
 }
 
 impl CachedMetadata {
+  fn is_symlink(&self) -> bool {
+    match self {
+      Self::Found { metadata, .. } => metadata.is_symlink,
+      Self::Missing => false,
+      Self::DanglingSymlink => true,
+    }
+  }
+
   fn metadata(&self) -> Option<FileMetadata> {
     match self {
       Self::Found { metadata, .. } => Some(*metadata),
@@ -370,6 +387,14 @@ impl CachedPathImpl {
     )
   }
 
+  async fn redirected_path<'a>(
+    &'a self,
+    fs: &'a (dyn FileSystem + Send + Sync),
+  ) -> Option<&'a Utf8Path> {
+    let target = self.realpath(fs).await.ok()?;
+    (!path_eq(target, self.path())).then_some(target)
+  }
+
   pub async fn realpath<'a>(
     &'a self,
     fs: &'a (dyn FileSystem + Send + Sync),
@@ -390,27 +415,20 @@ impl CachedPathImpl {
       self
         .canonicalized
         .get_or_try_init(|| async move {
-          let is_symlink = match self.meta(fs).await {
-            CachedMetadata::Found { metadata, .. } => metadata.is_symlink,
-            CachedMetadata::Missing => false,
-            CachedMetadata::DanglingSymlink => true,
-          };
-          if is_symlink {
+          if self.meta(fs).await.is_symlink() {
             return fs.canonicalize(&self.path).await.map(Some);
           }
           if let Some(parent) = self.parent() {
-            let mut real_path = parent.realpath(fs).await?.to_path_buf();
-            // Unnormalized paths (e.g. from alias values or absolute specifiers) can
-            // end in `..`, where `file_name()` returns `None` and would silently drop
-            // the component; POSIX semantics pop it after the parent is resolved.
-            match self.path.components().next_back() {
-              Some(Utf8Component::Normal(segment)) => real_path.push(segment),
+            let directory = parent.realpath(fs).await?;
+            let path = match self.path.components().next_back() {
+              Some(Utf8Component::Normal(name)) => directory.join_child(name),
+              // Apply `..` after resolving the parent, which may itself be a link.
               Some(Utf8Component::ParentDir) => {
-                real_path.pop();
+                directory.parent().unwrap_or(directory).to_path_buf()
               }
-              _ => {}
-            }
-            return Ok(Some(real_path));
+              _ => directory.to_path_buf(),
+            };
+            return Ok(Some(path));
           }
           Ok(None)
         })
