@@ -37,6 +37,7 @@ const cases = [
   },
   {
     name: 'implicit-sidecar',
+    entry: './sidecar.js',
     extractSourceMap: false,
     inputSourceMap: true,
     expectedSource: 'sidecar.ts',
@@ -49,55 +50,65 @@ const cases = [
 ];
 
 export default defineConfig(
-  cases.map(({ name, extractSourceMap, inputSourceMap, expectedSource }) => ({
-    entry: name === 'implicit-sidecar' ? './sidecar.js' : './index.js',
-    mode: 'development',
-    devtool: expectedSource ? 'source-map' : false,
-    output: { filename: `${name}.js` },
-    module: {
-      rules: [
-        {
-          test: /(?:index|sidecar)\.js$/,
-          extractSourceMap,
-          loader: 'builtin:swc-loader',
-          options: { inputSourceMap },
-        },
-      ],
-    },
-    plugins: [
-      definePlugin((compiler) => {
-        compiler.hooks.afterEmit.tapPromise(
-          'CheckSwcInputSourceMap',
-          async (compilation) => {
-            const asset = compilation.getAsset(`${name}.js.map`);
-            if (!expectedSource) {
-              expect(asset).toBeUndefined();
-              return;
-            }
-            expect(asset).toBeDefined();
-            const code = compilation
-              .getAsset(`${name}.js`)!
-              .source.source()
-              .toString();
-            const offset = code.indexOf(marker);
-            expect(offset).toBeGreaterThanOrEqual(0);
-            const lines = code.slice(0, offset).split('\n');
-            const position = {
-              line: lines.length,
-              column: lines.at(-1)!.length,
-            };
-            await SourceMapConsumer.with(
-              asset!.source.source().toString(),
-              null,
-              (map) => {
-                const original = map.originalPositionFor(position);
-                expect(original.source?.split('/').at(-1)).toBe(expectedSource);
-                expect(original.line).toBe(3);
-              },
-            );
+  cases.map(
+    ({
+      name,
+      entry = './index.js',
+      extractSourceMap,
+      inputSourceMap,
+      expectedSource,
+    }) => ({
+      entry,
+      mode: 'development',
+      devtool: expectedSource ? 'source-map' : false,
+      output: { filename: `${name}.js` },
+      module: {
+        rules: [
+          {
+            test: /\.js$/,
+            extractSourceMap,
+            loader: 'builtin:swc-loader',
+            options: { inputSourceMap },
           },
-        );
-      }),
-    ],
-  })),
+        ],
+      },
+      plugins: [
+        definePlugin((compiler) => {
+          compiler.hooks.afterEmit.tapPromise(
+            'CheckSwcInputSourceMap',
+            async (compilation) => {
+              const asset = compilation.getAsset(`${name}.js.map`);
+              if (!expectedSource) {
+                expect(asset).toBeUndefined();
+                return;
+              }
+              expect(asset).toBeDefined();
+              const code = compilation
+                .getAsset(`${name}.js`)!
+                .source.source()
+                .toString();
+              const offset = code.indexOf(marker);
+              expect(offset).toBeGreaterThanOrEqual(0);
+              const lines = code.slice(0, offset).split('\n');
+              const position = {
+                line: lines.length,
+                column: lines.at(-1)!.length,
+              };
+              await SourceMapConsumer.with(
+                asset!.source.source().toString(),
+                null,
+                (map) => {
+                  const original = map.originalPositionFor(position);
+                  expect(original.source?.split('/').at(-1)).toBe(
+                    expectedSource,
+                  );
+                  expect(original.line).toBe(3);
+                },
+              );
+            },
+          );
+        }),
+      ],
+    }),
+  ),
 );
