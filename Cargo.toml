@@ -650,6 +650,7 @@ verbose_file_reads              = "warn"
 
 # nursery
 collection_is_never_read = "warn"
+same_length_and_capacity = "warn"
 
 # performance
 iter_filter_is_ok       = "warn"
