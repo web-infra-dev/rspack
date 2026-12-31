@@ -587,6 +587,9 @@ impl<'a> JavaScriptTransformer<'a> {
             use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
 
             let filename = filename.as_path().assert_utf8();
+            if filename.as_str().is_empty() {
+              return Ok(None);
+            }
             let map_path = match data_url {
               Some(data_url) => {
                 let dir = filename
