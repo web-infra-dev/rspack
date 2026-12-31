@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use rspack_core::{BoxDependency, DependencyRange};
 use rspack_plugin_javascript::{JavascriptParserPlugin, visitors::JavascriptParser};
 use rspack_util::fx_hash::FxDashMap;
@@ -20,7 +22,9 @@ pub struct CssExtractJsonData {
 
 #[derive(Debug, Default)]
 pub struct PluginCssExtractParserPlugin {
-  cache: FxDashMap<String, Vec<CssExtractJsonData>>,
+  // Registered for every JS-like module. Allocate the shards only when
+  // the loader actually supplies CSS extraction metadata.
+  cache: LazyLock<FxDashMap<String, Vec<CssExtractJsonData>>>,
 }
 
 #[rspack_plugin_javascript::implemented_javascript_parser_hooks]
