@@ -319,8 +319,8 @@ To emit source maps only for JavaScript while skipping CSS source maps, pass a s
 
 In Rspack 2.4, we refactored the watcher so it can follow symlinks whether it uses file system notifications or polling. It now supports all of Rspack's file watching options.
 
-- **[Poll for changes](/config/watch#watchoptionspoll).** If file system notifications are unreliable on a Docker bind mount or a network file system such as NFS, switch to polling. For example, set `watchOptions.poll` to `1000` to check for changes every second ([#17965](https://github.com/web-infra-dev/rspack/pull/17965)).
-- **[Follow symlinks](/config/watch#watchoptionsfollowsymlinks).** Enable `followSymlinks` to watch a symlink itself or the directory it points to ([#17146](https://github.com/web-infra-dev/rspack/pull/17146)).
+- **[Poll for changes](/config/watch#watchoptionspoll).** If file system notifications are unreliable on a Docker bind mount or a network file system such as NFS, switch to polling. For example, set `watchOptions.poll` to `1000` to check for changes every second.
+- **[Follow symlinks](/config/watch#watchoptionsfollowsymlinks).** Enable `followSymlinks` to watch a symlink itself or the directory it points to.
 
 We [compared end-to-end HMR latency](https://github.com/stormslowly/build-tools-performance/actions/runs/52424415301) with `nativeWatcher` and Watchpack across four React projects of different sizes on Linux. Switching from Watchpack to `nativeWatcher` reduced the time from editing a file to running the updated code in the browser by **9.7% to 18.1%**. In React Dashboard, HMR latency dropped from 47 ms to 38.5 ms.
 
