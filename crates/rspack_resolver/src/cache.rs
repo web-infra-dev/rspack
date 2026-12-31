@@ -11,7 +11,7 @@ use std::{
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use dashmap::{DashMap, Entry};
 use futures::future::BoxFuture;
-use rspack_paths::{InternedPath, Utf8PathExt, hash_path};
+use rspack_paths::{InternedPath, Utf8PathExt, hash_path, parent_path};
 use rustc_hash::FxHasher;
 use tokio::sync::OnceCell as OnceLock;
 
@@ -59,7 +59,7 @@ impl Cache {
     if let Some((cached, _)) = shard.read().get(hash, |(key, _)| path_eq(key.path(), path)) {
       return cached.clone();
     }
-    let parent = path.parent().map(|p| self.value(p));
+    let parent = parent_path(path).map(|p| self.value(p));
     let data = CachedPath(Arc::new(CachedPathImpl::new(
       hash,
       path.to_path_buf().into_boxed_path(),

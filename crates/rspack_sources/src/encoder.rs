@@ -87,7 +87,6 @@ pub(crate) struct FullMappingsEncoder {
   current_name_index: u32,
   active_mapping: bool,
   active_name: bool,
-  initial: bool,
   mappings: Vec<u8>,
 }
 
@@ -102,7 +101,6 @@ impl FullMappingsEncoder {
       current_name_index: 0,
       active_mapping: false,
       active_name: false,
-      initial: true,
       mappings: Vec::with_capacity(INITIAL_MAPPINGS_CAPACITY),
     }
   }
@@ -114,9 +112,9 @@ impl FullMappingsEncoder {
     if self.active_mapping && self.current_line == mapping.generated_line {
       // A mapping is still active
       if mapping.original.as_ref().is_some_and(|original| {
-        original.source_index == self.current_source_index
+        original.original_column == self.current_original_column
           && original.original_line == self.current_original_line
-          && original.original_column == self.current_original_column
+          && original.source_index == self.current_source_index
           && !self.active_name
           && original.name_index.is_none()
       }) {
@@ -149,13 +147,9 @@ impl FullMappingsEncoder {
       self.mappings.resize(new_len, b';');
       self.current_line = mapping.generated_line;
       self.current_column = 0;
-      self.initial = false;
-      false
-    } else if self.initial {
-      self.initial = false;
       false
     } else {
-      true
+      !self.mappings.is_empty()
     };
 
     self.mappings.reserve(MAX_FULL_SEGMENT_BYTES);

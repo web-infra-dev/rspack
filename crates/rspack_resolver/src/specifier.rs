@@ -13,8 +13,8 @@ pub struct Specifier<'a> {
 }
 
 impl<'a> Specifier<'a> {
-  pub fn path(&'a self) -> &'a str {
-    self.path.as_ref()
+  pub(super) fn into_path(self) -> Cow<'a, str> {
+    self.path
   }
 
   /// Parse a module specifier into path, query, and fragment.

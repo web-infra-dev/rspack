@@ -26,6 +26,10 @@ const normalizeValue = (
     if (Object.is(p, -0)) {
       return '-0';
     }
+    if (typeof p === 'number' && !Number.isFinite(p)) {
+      // Not valid in JSON, so pass them as code. `1e999` is a literal for Infinity.
+      return Number.isNaN(p) ? '(0/0)' : p > 0 ? '1e999' : '(-1e999)';
+    }
     if (p instanceof RegExp) {
       return p.toString();
     }

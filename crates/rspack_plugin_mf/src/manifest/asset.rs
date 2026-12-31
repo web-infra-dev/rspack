@@ -6,15 +6,14 @@ use super::{
   utils::is_hot_file,
 };
 
-pub fn collect_assets_from_chunk(
+/// The files that load together with a chunk, without the ones its async chunks bring.
+pub fn collect_sync_assets_from_chunk(
   compilation: &Compilation,
   chunk_key: &rspack_core::ChunkUkey,
   entry_point_names: &HashSet<String>,
 ) -> StatsAssetsGroup {
   let mut js_sync = HashSet::<String>::default();
-  let mut js_async = HashSet::<String>::default();
   let mut css_sync = HashSet::<String>::default();
-  let mut css_async = HashSet::<String>::default();
   let Some(chunk) = compilation
     .build_chunk_graph_artifact
     .chunk_by_ukey
@@ -63,6 +62,36 @@ pub fn collect_assets_from_chunk(
     }
   }
 
+  StatsAssetsGroup {
+    js: AssetsSplit {
+      sync: js_sync.into_iter().collect(),
+      r#async: Vec::new(),
+    },
+    css: AssetsSplit {
+      sync: css_sync.into_iter().collect(),
+      r#async: Vec::new(),
+    },
+  }
+}
+
+pub fn collect_assets_from_chunk(
+  compilation: &Compilation,
+  chunk_key: &rspack_core::ChunkUkey,
+  entry_point_names: &HashSet<String>,
+) -> StatsAssetsGroup {
+  let mut assets = collect_sync_assets_from_chunk(compilation, chunk_key, entry_point_names);
+  let Some(chunk) = compilation
+    .build_chunk_graph_artifact
+    .chunk_by_ukey
+    .get(chunk_key)
+  else {
+    return assets;
+  };
+  let mut js_async = HashSet::<String>::default();
+  let mut css_async = HashSet::<String>::default();
+  // Async chunks share most of their groups, so each group is read once.
+  let mut visited_groups = HashSet::default();
+
   for async_chunk_key in
     chunk.get_all_async_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
   {
@@ -78,6 +107,9 @@ pub fn collect_assets_from_chunk(
       }
     }
     for cg in async_chunk.groups() {
+      if !visited_groups.insert(*cg) {
+        continue;
+      }
       let group = compilation
         .build_chunk_graph_artifact
         .chunk_group_by_ukey
@@ -97,16 +129,9 @@ pub fn collect_assets_from_chunk(
     }
   }
 
-  StatsAssetsGroup {
-    js: AssetsSplit {
-      sync: js_sync.into_iter().collect(),
-      r#async: js_async.into_iter().collect(),
-    },
-    css: AssetsSplit {
-      sync: css_sync.into_iter().collect(),
-      r#async: css_async.into_iter().collect(),
-    },
-  }
+  assets.js.r#async = js_async.into_iter().collect();
+  assets.css.r#async = css_async.into_iter().collect();
+  assets
 }
 
 pub fn merge_assets_group(target: &mut StatsAssetsGroup, source: StatsAssetsGroup) {
