@@ -94,7 +94,8 @@ impl OsTimer {
 fn duration_to_timespec(duration: Duration) -> libc::timespec {
   libc::timespec {
     tv_sec: duration.as_secs().try_into().unwrap_or(libc::time_t::MAX),
-    tv_nsec: libc::c_long::from(duration.subsec_nanos()),
+    // The fractional part is below 1_000_000_000 even on targets with a 32-bit long.
+    tv_nsec: duration.subsec_nanos() as libc::c_long,
   }
 }
 
