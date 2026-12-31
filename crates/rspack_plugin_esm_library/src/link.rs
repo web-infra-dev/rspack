@@ -761,12 +761,11 @@ impl EsmLibraryPlugin {
       .await?;
 
     // initialize data for link chunks
-    let mut exposed_caches = rspack_core::RuntimeSpec::default();
     let mut link: FxHashMap<ChunkUkey, ChunkLinkContext> = compilation
       .build_chunk_graph_artifact
       .chunk_by_ukey
-      .iter()
-      .map(|(ukey, chunk)| {
+      .keys()
+      .map(|ukey| {
         let modules = compilation
           .build_chunk_graph_artifact
           .chunk_graph
@@ -776,13 +775,13 @@ impl EsmLibraryPlugin {
         let mut hoisted_modules = IdentifierIndexSet::default();
 
         for m in modules.iter() {
-          let code = compilation.code_generation_results.get_one(m);
-          if code.get(&SourceType::JavaScript).is_none() {
+          if compilation
+            .code_generation_results
+            .get_one(m)
+            .get(&SourceType::JavaScript)
+            .is_none()
+          {
             continue;
-          }
-          let requirements = code.runtime_requirements();
-          if requirements.contains(RuntimeGlobals::MODULE_CACHE) {
-            exposed_caches.extend(chunk.runtime());
           }
 
           let info = concate_modules_map
@@ -1156,7 +1155,7 @@ var {} = {{}};
     }
 
     // Namespace getters for import() targets can introduce additional interop bindings.
-    self.link_interop_namespaces(compilation, &mut link, &mut exports, &exposed_caches)?;
+    self.link_interop_namespaces(compilation, &mut link, &mut exports)?;
     for (chunk, exports) in exports {
       let link = link.get_mut(&chunk).expect("should have chunk");
       *link.exports_mut() = exports.exports;
@@ -1188,7 +1187,6 @@ var {} = {{}};
     compilation: &Compilation,
     links: &mut FxHashMap<ChunkUkey, ChunkLinkContext>,
     exports: &mut FxHashMap<ChunkUkey, ExportsContext>,
-    exposed_caches: &rspack_core::RuntimeSpec,
   ) -> Result<()> {
     let graph = &compilation.build_chunk_graph_artifact;
     let groups = &graph.chunk_group_by_ukey;
@@ -1205,77 +1203,56 @@ var {} = {{}};
     let mut requests = collections::BTreeMap::<_, Vec<_>>::new();
     for (&chunk, link) in links.iter() {
       for (&module, interop) in &link.required {
-        for (ns, mode) in [
-          (&interop.namespace_object, 2),
-          (&interop.namespace_object2, 0),
-        ] {
-          if let Some(name) = ns {
-            requests
-              .entry((module, mode))
-              .or_default()
-              .push((chunk, name.clone()));
-          }
+        for (_, mode) in interop.namespaces() {
+          requests.entry((module, mode)).or_default().push(chunk);
         }
       }
     }
 
     for ((module, mode), readers) in requests {
       // Keep a dependOn parent's links stable when only a dependent changes its imports.
-      if readers.len() == 1 && !shared_entries.contains(&readers[0].0) {
+      if readers.len() == 1 && !shared_entries.contains(&readers[0]) {
         continue;
       }
       let owner = Self::get_module_chunk(module, compilation)?;
       let public = public_chunk(owner) || self.preserve_modules.is_some();
-      let local = readers.iter().find(|(chunk, _)| *chunk == owner);
-      // Another module can replace even an exports-only factory's value through require.cache.
-      let code = compilation.code_generation_results.get_one(&module);
-      let mutable = code.runtime_requirements().contains(RuntimeGlobals::MODULE)
-        || !exposed_caches.is_disjoint(graph.chunk_by_ukey.expect_get(&owner).runtime());
-      // Keep public entries independent of changes in their dependents.
-      let lazy = public || local.is_none() || mutable;
       let provider = if public {
-        Self::get_runtime_chunk(owner, compilation)
+        let runtime = Self::get_runtime_chunk(owner, compilation);
+        if runtime == owner || public_chunk(runtime) {
+          continue;
+        }
+        runtime
       } else {
         owner
       };
+      // Each reader passes its own require result. Even an exports-only factory
+      // can gain keys or have its exports replaced through require.cache.
       let source = links.get_mut_unwrap(&provider);
-      let binding = if lazy {
-        if public && (provider == owner || public_chunk(provider)) {
-          continue;
-        }
-        let name = source.name_allocator.find_new_name("getNamespace", &[]);
-        let namespace = source.name_allocator.find_new_name("namespace", &[]);
-        let current = source.name_allocator.find_new_name("currentNamespace", &[]);
-        source
-          .namespace_initializers
-          .insert(name.clone(), (namespace, mode, current));
-        name
-      } else {
-        local.expect("missing local namespace").1.clone()
-      };
-
+      let names = &mut source.name_allocator;
+      let binding = names.find_new_name("getNamespace", &[]);
+      let first = names.find_new_name("namespace", &[]);
+      let current = names.find_new_name("currentNamespace", &[]);
+      if mode == 2 && source.namespace_refresh.is_none() {
+        source.namespace_refresh = Some(names.find_new_name("refreshNamespace", &[]));
+      }
+      source
+        .namespace_initializers
+        .insert(binding.clone(), (first, mode, current));
       let exported =
         Self::add_chunk_export(provider, binding.clone(), binding.clone(), exports, false)
           .expect("non-strict export");
       source
         .namespace_links
-        .push((module, mode, lazy, binding.clone(), exported.clone()));
-      for (chunk, name) in readers {
-        if chunk == owner && !lazy {
-          continue;
-        }
+        .push((module, mode, binding.clone(), exported.clone()));
+      for chunk in readers {
         let link = links.get_mut_unwrap(&chunk);
         let imported = if provider == chunk {
           binding.clone()
         } else {
-          let local = if lazy {
-            link.name_allocator.find_new_name(&binding, &[])
-          } else {
-            name.clone()
-          };
+          let local = link.name_allocator.find_new_name(&binding, &[]);
           link
             .namespace_links
-            .push((module, mode, lazy, exported.clone(), local.clone()));
+            .push((module, mode, exported.clone(), local.clone()));
           if provider == owner {
             let imports = link.imports.entry(module).or_default();
             imports.insert(exported.clone(), local.clone());
@@ -1286,23 +1263,7 @@ var {} = {{}};
           }
           local
         };
-        let interop = &mut link.required[&module];
-        if lazy {
-          interop.namespace_getters.insert(name, imported);
-        } else if mode == 2 {
-          interop.namespace_object = None;
-        } else {
-          interop.namespace_object2 = None;
-        }
-        if !interop.uses_raw_exports
-          && !interop.set_entry_module_id
-          && interop.default_access.is_none()
-          && interop.property_access.is_empty()
-          && interop.namespace_object.is_none()
-          && interop.namespace_object2.is_none()
-        {
-          link.required.shift_remove(&module);
-        }
+        link.namespace_getters.insert((module, mode), imported);
       }
     }
     Ok(())
@@ -1866,12 +1827,10 @@ var {} = {{}};
       from_module: Default::default(),
       set_entry_module_id: false,
       required_symbol: None,
-      uses_raw_exports: false,
       default_access: None,
       default_exported: None,
       namespace_object: None,
       namespace_object2: None,
-      namespace_getters: AtomMap::with_capacity(0),
       property_access: Default::default(),
     });
 
@@ -3636,7 +3595,9 @@ var {} = {{}};
             name_allocator,
             required,
           )
-          .raw_exports(),
+          .required_symbol
+          .clone()
+          .expect("should have name"),
           export_name,
           Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
         ))),
@@ -3707,7 +3668,9 @@ var {} = {{}};
               name_allocator,
               required,
             )
-            .raw_exports(),
+            .required_symbol
+            .clone()
+            .expect("should have symbol"),
             used_name,
             Arc::new(move |binding| normal_render(binding, as_call, call_context, asi_safe)),
           )),

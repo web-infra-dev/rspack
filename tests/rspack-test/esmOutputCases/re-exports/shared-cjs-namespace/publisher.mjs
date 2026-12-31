@@ -1,8 +1,11 @@
 export * as ns from "./lib.cjs";
 export * as number from "./number.cjs";
 export * as other from "./number.cjs?other";
+import * as local from "./lib.cjs";
 import * as captured from "./replace.cjs";
 import source from "./replace.cjs";
 export { captured };
+export const Function = null;
 export const read = () => captured;
+local.default.y = 2;
 source.replace();
