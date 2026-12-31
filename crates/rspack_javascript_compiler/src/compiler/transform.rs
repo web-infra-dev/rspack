@@ -584,17 +584,14 @@ impl<'a> JavaScriptTransformer<'a> {
       |data_url: Option<&str>| -> Result<Option<RspackSourceMap>, anyhow::Error> {
         match name.as_ref() {
           FileName::Real(filename) => {
-            use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
+            use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf, parent_path};
 
             let filename = filename.as_path().assert_utf8();
-            if filename.as_str().is_empty() {
+            let Some(dir) = parent_path(filename) else {
               return Ok(None);
-            }
+            };
             let map_path = match data_url {
               Some(data_url) => {
-                let dir = filename
-                  .parent()
-                  .context("unexpected: root directory is given as an input file")?;
                 let mut map_path = dir.join(data_url);
                 if !map_path.exists() {
                   // Old behavior. This check would prevent
@@ -620,8 +617,7 @@ impl<'a> JavaScriptTransformer<'a> {
               None => {
                 // Old behavior.
                 let map_path = PathBuf::from(concat_string!(filename.as_str(), ".map"));
-                // Only validate the input path when there is a map to read.
-                if map_path.exists() && filename.parent().is_some() {
+                if map_path.exists() {
                   Some(map_path)
                 } else {
                   None
