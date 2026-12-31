@@ -21,6 +21,7 @@ bytes             = { workspace = true }
 bytes-str         = { workspace = true }
 castaway          = { workspace = true }
 compact_str       = { workspace = true }
+hashbrown         = { workspace = true }
 memchr            = { workspace = true, features = ["std"] }
 rayon             = { workspace = true }
 rkyv              = { workspace = true, optional = true }

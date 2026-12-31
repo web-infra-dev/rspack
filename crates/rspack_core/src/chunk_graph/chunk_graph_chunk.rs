@@ -99,6 +99,12 @@ impl ChunkGraphChunk {
     &self.modules
   }
 
+  /// Transfer a first traversal's forward edges. The caller builds the reverse
+  /// edges in the same batch, partitioned by module for highly shared chunks.
+  pub(crate) fn set_initial_modules(&mut self, modules: IdentifierSet) {
+    self.modules = modules;
+  }
+
   pub(crate) fn runtime_modules(&self) -> &[ModuleIdentifier] {
     &self.runtime_modules
   }

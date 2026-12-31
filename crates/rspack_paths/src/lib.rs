@@ -37,6 +37,40 @@ pub fn is_clean_relative_path(path: &str) -> bool {
     .all(|part| !matches!(part, b"" | b"." | b".."))
 }
 
+/// Returns the same parent as [`Utf8Path::parent`], preserving its exact spelling.
+#[inline]
+pub fn parent_path(path: &Utf8Path) -> Option<&Utf8Path> {
+  #[cfg(unix)]
+  {
+    // Skip trailing separators and `.` components on both the path and its parent.
+    let path = trim_trailing_components(path.as_str());
+    if matches!(path, "" | "/") {
+      return None;
+    }
+    let parent = match memchr::memrchr(b'/', path.as_bytes()) {
+      None => "",
+      Some(0) => "/",
+      Some(i) => trim_trailing_components(&path[..i]),
+    };
+    Some(Utf8Path::new(parent))
+  }
+  #[cfg(not(unix))]
+  path.parent()
+}
+
+#[cfg(unix)]
+#[inline]
+fn trim_trailing_components(mut path: &str) -> &str {
+  // Preserve the root, a leading `.` and all `..` components.
+  while let Some(rest) = path.strip_suffix('/').or_else(|| path.strip_suffix("/.")) {
+    if rest.is_empty() {
+      return "/";
+    }
+    path = rest;
+  }
+  path
+}
+
 /// Returns the byte index immediately after a DOS device path prefix
 /// (`\\\\?\\` or `\\\\.\\`), or zero when `path` has no such prefix.
 ///
