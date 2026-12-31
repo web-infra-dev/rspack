@@ -195,7 +195,9 @@ pub(crate) fn spawn_current_thread_runtime(
 
 pub struct FsWatcher {
   paused: Arc<AtomicBool>,
+  closing: Arc<AtomicBool>,
   engine_tx: mpsc::UnboundedSender<EngineMsg>,
+  close_tx: mpsc::UnboundedSender<oneshot::Sender<Result<()>>>,
   closed: tokio::sync::watch::Receiver<bool>,
   actor_thread: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
   /// Shared with the executor so `getInfo()` / `peek_aggregated()` can drain synchronously.
@@ -204,15 +206,23 @@ pub struct FsWatcher {
   executor_trace: testing::ExecutorTrace,
 }
 
+impl Drop for FsWatcher {
+  fn drop(&mut self) {
+    self.closing.store(true, Ordering::Release);
+  }
+}
+
 impl FsWatcher {
   /// Creates a new [`FsWatcher`] instance with the specified options and ignored paths.
   pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
     let (resolved_tx, resolved_rx) = mpsc::unbounded_channel();
     let (engine_tx, engine_rx) = mpsc::unbounded_channel();
+    let (close_tx, close_rx) = mpsc::unbounded_channel();
     let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
     let paused = Arc::new(AtomicBool::new(false));
+    let closing = Arc::new(AtomicBool::new(false));
     let executor = Executor::new(resolved_rx, options.aggregate_timeout, Arc::clone(&paused));
     let aggregated = executor.aggregated();
     #[cfg(feature = "testing")]
@@ -224,13 +234,17 @@ impl FsWatcher {
       executor,
       graph::messages::WeakEngineTx::new(&engine_tx),
       engine_rx,
+      close_rx,
       resolved_tx,
       closed_tx,
+      Arc::clone(&closing),
     );
 
     Self {
       paused,
+      closing,
       engine_tx,
+      close_tx,
       closed: closed_rx,
       actor_thread: Arc::new(std::sync::Mutex::new(Some(handle))),
       aggregated,
@@ -306,6 +320,11 @@ impl FsWatcher {
     event_aggregate_handler: Box<dyn EventAggregateHandler + Send>,
     event_handler: Box<dyn EventHandler + Send>,
   ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    if self.closing.load(Ordering::Acquire) {
+      event_aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
+      return Box::pin(async {});
+    }
+
     let (done_tx, done_rx) = oneshot::channel();
 
     let send_result = self.engine_tx.send(EngineMsg::Watch {
@@ -332,11 +351,9 @@ impl FsWatcher {
 
   /// Closes the file system watcher, stopping all background tasks and releasing resources.
   pub fn close(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+    self.closing.store(true, Ordering::Release);
     let (done_tx, done_rx) = oneshot::channel();
-    let submitted = self
-      .engine_tx
-      .send(EngineMsg::Close { done: done_tx })
-      .is_ok();
+    let submitted = self.close_tx.send(done_tx).is_ok();
     let actor_thread = Arc::clone(&self.actor_thread);
     let mut closed = self.closed.clone();
 

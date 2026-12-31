@@ -1,4 +1,10 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+  sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  },
+  time::Duration,
+};
 
 use rspack_paths::InternedPath;
 use rspack_util::time::current_time;
@@ -24,14 +30,17 @@ use crate::{
   },
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_engine_thread(
   options: &FsWatcherOptions,
   ignored: Arc<IgnoredMatcher>,
   mut executor: Executor,
   engine_tx: WeakEngineTx,
   mut engine_rx: mpsc::UnboundedReceiver<EngineMsg>,
+  mut close_rx: mpsc::UnboundedReceiver<oneshot::Sender<rspack_error::Result<()>>>,
   resolved_tx: mpsc::UnboundedSender<ResolvedEvents>,
   closed_tx: watch::Sender<bool>,
+  closing: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
   let follow_symlinks = options.follow_symlinks;
   let mut event_source: Box<dyn WatchEventSource> = match options.poll_interval.filter(|&ms| ms > 0)
@@ -52,36 +61,63 @@ pub(crate) fn spawn_engine_thread(
   std::thread::Builder::new()
     .name("rspack-fs-watcher".to_string())
     .spawn(move || {
-      // Avoid allocating a Tokio runtime (which needs extra epoll/eventfd fds)
-      // when native watcher creation already failed (e.g. under EMFILE).
+      // Avoid enabling Tokio I/O or timer drivers (which need extra
+      // epoll/eventfd fds) when native watcher creation already failed (e.g.
+      // under EMFILE).
       if event_source.fatal_error().is_some() {
-        let mut close_dones = Vec::new();
-        while let Some(msg) = engine_rx.blocking_recv() {
-          match msg {
-            EngineMsg::Watch {
-              aggregate_handler,
-              done,
-              ..
-            } => {
-              if let Some(err) = event_source.fatal_error() {
-                aggregate_handler.on_error(err);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+          .build()
+          .expect("create minimal watcher runtime");
+        let close_dones = runtime.block_on(async move {
+          let mut close_dones = Vec::new();
+          loop {
+            let msg = tokio::select! {
+              biased;
+              close = close_rx.recv() => match close {
+                Some(done) => EngineMsg::Close { done },
+                None => break,
+              },
+              msg = engine_rx.recv() => match msg {
+                Some(msg) => msg,
+                None => break,
+              },
+            };
+            match msg {
+              EngineMsg::Watch {
+                aggregate_handler,
+                done,
+                ..
+              } => {
+                if closing.load(Ordering::Acquire) {
+                  let _ = done.send(());
+                } else {
+                  if let Some(err) = event_source.fatal_error() {
+                    aggregate_handler.on_error(err);
+                  }
+                  drop(done);
+                }
               }
-              drop(done);
-            }
-            EngineMsg::Close { done } => {
-              event_source.close();
-              close_dones.push(done);
-              engine_rx.close();
-              while let Ok(rem) = engine_rx.try_recv() {
-                reject_or_collect_close(rem, &mut close_dones);
+              EngineMsg::Close { done } => {
+                close_dones.push(done);
+                close_rx.close();
+                engine_rx.close();
+                while let Ok(done) = close_rx.try_recv() {
+                  close_dones.push(done);
+                }
+                while let Ok(rem) = engine_rx.try_recv() {
+                  reject_or_collect_close(rem, &mut close_dones);
+                }
+                break;
               }
-              break;
+              EngineMsg::IndexSizes { reply } => reply.send((0, 0)),
+              EngineMsg::CollectTimeInfo { .. } => {}
+              _ => {}
             }
-            EngineMsg::IndexSizes { reply } => reply.send((0, 0)),
-            EngineMsg::CollectTimeInfo { .. } => {}
-            _ => {}
           }
-        }
+          event_source.close();
+          close_dones
+        });
+        drop(runtime);
         drop(executor);
         drop(ignored);
         let _ = closed_tx.send(true);
@@ -107,19 +143,39 @@ pub(crate) fn spawn_engine_thread(
         );
         let mut close_dones = Vec::new();
         let mut pending_handlers: Option<PendingWatchHandlers> = None;
-        while let Some(msg) = engine_rx.recv().await {
+        loop {
+          // Prioritize shutdown (`close_rx`) over the FIFO `engine_rx` queue so
+          // `close()` / drop cannot starve behind a backlog of OS/scan/stat
+          // completions while preserving FIFO ordering between `Watch` and
+          // runtime events.
+          let msg = tokio::select! {
+            biased;
+            close = close_rx.recv() => match close {
+              Some(done) => EngineMsg::Close { done },
+              None => break,
+            },
+            msg = engine_rx.recv() => match msg {
+              Some(msg) => msg,
+              None => break,
+            },
+          };
           dispatch_message(
             msg,
             &mut engine,
             &mut executor,
             &mut pending_handlers,
             &mut close_dones,
+            &closing,
           )
           .await;
           if engine.closed {
+            close_rx.close();
             engine_rx.close();
             for queued in engine.pending_control_ops.drain(..) {
               reject_or_collect_close(queued, &mut close_dones);
+            }
+            while let Ok(done) = close_rx.try_recv() {
+              close_dones.push(done);
             }
             while let Ok(rem) = engine_rx.try_recv() {
               reject_or_collect_close(rem, &mut close_dones);
@@ -149,13 +205,12 @@ fn reject_or_collect_close(
   close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
 ) {
   match msg {
-    EngineMsg::Watch {
-      aggregate_handler,
-      done,
-      ..
-    } => {
-      aggregate_handler.on_error(rspack_error::error!("{WATCHER_UNAVAILABLE}"));
-      drop(done);
+    EngineMsg::Watch { done, .. } => {
+      // `FsWatcher::watch` rejects post-close calls synchronously via `closing`;
+      // any `Watch` still queued in `engine_rx` or `pending_control_ops` was
+      // submitted before `close()` and preempted by `close_rx`, so resolve it
+      // cleanly without reporting `WATCHER_UNAVAILABLE`.
+      let _ = done.send(());
     }
     EngineMsg::Close { done } => close_dones.push(done),
     _ => {}
@@ -174,22 +229,47 @@ async fn dispatch_message(
   executor: &mut Executor,
   pending_handlers: &mut Option<PendingWatchHandlers>,
   close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
+  closing: &AtomicBool,
 ) {
+  let is_closing = closing.load(Ordering::Acquire);
   match msg {
     msg @ EngineMsg::Close { .. } => {
       engine.active_watch_batch = None;
       pending_handlers.take();
-      handle_control_op(msg, engine, executor, pending_handlers, close_dones).await;
+      handle_control_op(
+        msg,
+        engine,
+        executor,
+        pending_handlers,
+        close_dones,
+        closing,
+      )
+      .await;
+    }
+    EngineMsg::Watch { done, .. } if is_closing && !engine.closed => {
+      // A close/drop was already initiated behind this watch; avoid installing
+      // OS watches or starting scans that are about to be torn down.
+      let _ = done.send(());
     }
     msg @ EngineMsg::Watch { .. } => {
       if engine.active_watch_batch.is_some() {
         engine.pending_control_ops.push_back(msg);
       } else {
-        handle_control_op(msg, engine, executor, pending_handlers, close_dones).await;
+        handle_control_op(
+          msg,
+          engine,
+          executor,
+          pending_handlers,
+          close_dones,
+          closing,
+        )
+        .await;
       }
     }
     EngineMsg::WatchItemReady { batch_id, item } => {
-      engine.on_watch_item_ready(batch_id, item);
+      if !is_closing {
+        engine.on_watch_item_ready(batch_id, item);
+      }
     }
     EngineMsg::WatchBatchDone {
       batch_id,
@@ -198,6 +278,10 @@ async fn dispatch_message(
       ignored_demote_paths,
       done,
     } => {
+      if is_closing {
+        let _ = done.send(());
+        return;
+      }
       let events =
         engine.on_watch_batch_done(batch_id, rebinds, hop_updates, ignored_demote_paths, done);
       if let Some((pending_id, aggregate_handler, event_handler)) = pending_handlers.take() {
@@ -213,13 +297,30 @@ async fn dispatch_message(
         engine.flush_waiting_watch_dones();
       }
       while !engine.closed
+        && !closing.load(Ordering::Acquire)
         && engine.active_watch_batch.is_none()
         && let Some(queued) = engine.pending_control_ops.pop_front()
       {
-        handle_control_op(queued, engine, executor, pending_handlers, close_dones).await;
+        handle_control_op(
+          queued,
+          engine,
+          executor,
+          pending_handlers,
+          close_dones,
+          closing,
+        )
+        .await;
       }
     }
     other => {
+      if is_closing
+        && !matches!(
+          other,
+          EngineMsg::CollectTimeInfo { .. } | EngineMsg::IndexSizes { .. }
+        )
+      {
+        return;
+      }
       let on_error = &mut |err| executor.report_error(err);
       handle_runtime_msg(other, engine, on_error);
     }
@@ -334,6 +435,7 @@ async fn handle_control_op(
   executor: &mut Executor,
   pending_handlers: &mut Option<PendingWatchHandlers>,
   close_dones: &mut Vec<oneshot::Sender<rspack_error::Result<()>>>,
+  closing: &AtomicBool,
 ) {
   match msg {
     EngineMsg::Watch {
@@ -353,14 +455,25 @@ async fn handle_control_op(
       event_handler,
       done,
     } => {
+      executor.detach_handlers().await;
+      if closing.load(Ordering::Acquire) {
+        let _ = done.send(());
+        return;
+      }
       if let Some(err) = engine.event_source.fatal_error() {
-        executor.detach_handlers().await;
         aggregate_handler.on_error(err);
         drop(done);
         return;
       }
-      executor.detach_handlers().await;
       let events = engine.start_watch_batch(files, directories, missing, start_time, done);
+      if closing.load(Ordering::Acquire) {
+        engine.active_watch_batch = None;
+        engine.deferred_batch_scans = None;
+        for wait_done in engine.waiting_watch_dones.drain(..) {
+          let _ = wait_done.send(());
+        }
+        return;
+      }
       if let Some(batch) = &engine.active_watch_batch {
         *pending_handlers = Some((batch.batch_id, aggregate_handler, event_handler));
       } else {
@@ -504,7 +617,22 @@ fn handle_os_event(
         engine.dispatch_queue.extend(events);
         engine.apply_effects(effects);
       } else {
-        engine.enter_absent_state(dir_id, false);
+        let is_unreadable = engine.dirs.get(dir_id).is_some_and(|dw| {
+          let os_path = crate::paths::os_dir_path(&dw.path);
+          !crate::time::probe_directory(os_path.as_ref()).0
+            || std::fs::read_dir(os_path.as_ref()).is_err()
+        });
+        if is_unreadable {
+          engine.enter_absent_state(dir_id, false);
+        } else if let Some(dw) = engine.dirs.get_mut(dir_id)
+          && let Some(os_id) = dw.os_watch.take()
+        {
+          // The directory still exists and is readable on disk, so the failure
+          // came from the OS watch backend (e.g. MaxFilesWatch / ENOSPC).
+          // Avoid entering absent/unreadable recovery, which would immediately
+          // re-acquire the watch on the next scan and loop indefinitely.
+          engine.event_source.release(os_id);
+        }
       }
       flush_and_dispatch(engine, on_error);
     }

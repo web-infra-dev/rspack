@@ -149,3 +149,89 @@ async fn concurrent_close_waits_for_runtime_drop() {
     .expect("watch_fut timed out");
   assert!(released.load(Ordering::SeqCst));
 }
+
+#[derive(Clone, Default)]
+struct ErrorCollector(Arc<Mutex<Vec<String>>>);
+
+impl EventHandler for ErrorCollector {}
+
+impl EventAggregateHandler for ErrorCollector {
+  fn on_event_handle(&self, _: FxHashSet<String>, _: FxHashSet<String>) {}
+
+  fn on_error(&self, error: rspack_error::Error) {
+    self
+      .0
+      .lock()
+      .expect("error collector lock poisoned")
+      .push(error.to_string());
+  }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn close_immediately_after_watching_many_dirs_completes_promptly() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let mut files = Vec::with_capacity(500);
+  for i in 0..500 {
+    let dir = temp.path().join(format!("dir{i}"));
+    std::fs::create_dir(&dir).expect("create subdir");
+    let file = dir.join("mod.js");
+    std::fs::write(&file, format!("export const v = {i};\n")).expect("write mod.js");
+    files.push(InternedPath::from(file.to_str().expect("utf8 path")));
+  }
+
+  let errors = ErrorCollector::default();
+  let watcher = FsWatcher::new(FsWatcherOptions::default(), FsWatcherIgnored::None);
+  let watch_fut = watcher.watch(
+    (files.into_iter(), std::iter::empty()),
+    (std::iter::empty(), std::iter::empty()),
+    (std::iter::empty(), std::iter::empty()),
+    SystemTime::now(),
+    Box::new(errors.clone()),
+    Box::new(NoopHandler),
+  );
+
+  timeout(Duration::from_secs(5), watcher.close())
+    .await
+    .expect("close timed out after 500-dir watch")
+    .expect("close failed");
+  timeout(Duration::from_secs(2), watch_fut)
+    .await
+    .expect("watch future timed out after close");
+  assert!(
+    errors.0.lock().expect("lock errors").is_empty(),
+    "pre-close watch should not report watcher-unavailable error"
+  );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn close_after_watching_many_dirs_completes_promptly() {
+  let temp = tempfile::tempdir().expect("create tempdir");
+  let mut files = Vec::with_capacity(500);
+  for i in 0..500 {
+    let dir = temp.path().join(format!("dir{i}"));
+    std::fs::create_dir(&dir).expect("create subdir");
+    let file = dir.join("mod.js");
+    std::fs::write(&file, format!("export const v = {i};\n")).expect("write mod.js");
+    files.push(InternedPath::from(file.to_str().expect("utf8 path")));
+  }
+
+  let watcher = FsWatcher::new(FsWatcherOptions::default(), FsWatcherIgnored::None);
+  timeout(
+    Duration::from_secs(10),
+    watcher.watch(
+      (files.into_iter(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(NoopHandler),
+      Box::new(NoopHandler),
+    ),
+  )
+  .await
+  .expect("watch timed out");
+
+  timeout(Duration::from_secs(5), watcher.close())
+    .await
+    .expect("close timed out after 500-dir watch completed")
+    .expect("close failed");
+}

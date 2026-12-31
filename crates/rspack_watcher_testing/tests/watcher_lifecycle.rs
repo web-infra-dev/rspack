@@ -8,7 +8,7 @@ use rspack_paths::{AssertUtf8, InternedPath};
 use rspack_util::fx_hash::FxHashSet;
 use rspack_watcher::{
   EventAggregateHandler, EventHandler, FsWatcher, FsWatcherIgnored, FsWatcherOptions, IgnoredFn,
-  testing::watcher_counts,
+  testing::{flood_runtime_rescans, inject_non_gone_dir_error_and_inspect, watcher_counts},
 };
 
 #[derive(Clone, Default)]
@@ -181,4 +181,83 @@ async fn double_close_and_watch_after_close_remain_safe() {
     "unexpected post-close watch error: {:?}",
     captured[0]
   );
+}
+
+#[tokio::test]
+async fn non_gone_dir_error_on_readable_dir_does_not_reacquire_or_loop() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let dir = root.join("src");
+  fs::create_dir(&dir).expect("create src");
+  let file = dir.join("entry.js");
+  fs::write(&file, "export default 1;").expect("write entry.js");
+
+  let watcher = FsWatcher::new(FsWatcherOptions::default(), FsWatcherIgnored::None);
+  watcher
+    .watch(
+      (
+        vec![InternedPath::from(&file)].into_iter(),
+        std::iter::empty(),
+      ),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(ErrorCapture::default()),
+      Box::new(ErrorCapture::default()),
+    )
+    .await;
+
+  let dir_path = InternedPath::from(&dir);
+  let state = inject_non_gone_dir_error_and_inspect(&watcher, &dir_path)
+    .expect("watched directory should remain present");
+  assert_eq!(
+    state,
+    (true, false, false),
+    "watch-limit DirError on readable dir must keep exists=true, unreadable=false, os_watch=None"
+  );
+
+  tokio::time::timeout(Duration::from_secs(3), watcher.close())
+    .await
+    .expect("close timed out after non-gone DirError")
+    .expect("close failed");
+}
+
+#[tokio::test]
+async fn close_is_not_starved_by_runtime_rescan_backlog() {
+  let temp = tempfile::tempdir().expect("tempdir");
+  let root = temp
+    .path()
+    .canonicalize()
+    .expect("canonical root")
+    .assert_utf8();
+  let mut files = Vec::with_capacity(64);
+  for i in 0..64 {
+    let dir = root.join(format!("d{i}"));
+    fs::create_dir(&dir).expect("create subdir");
+    let file = dir.join("mod.js");
+    fs::write(&file, format!("export const v = {i};\n")).expect("write mod.js");
+    files.push(InternedPath::from(&file));
+  }
+
+  let watcher = FsWatcher::new(FsWatcherOptions::default(), FsWatcherIgnored::None);
+  watcher
+    .watch(
+      (files.into_iter(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      (std::iter::empty(), std::iter::empty()),
+      SystemTime::now(),
+      Box::new(ErrorCapture::default()),
+      Box::new(ErrorCapture::default()),
+    )
+    .await;
+
+  flood_runtime_rescans(&watcher, 5_000);
+  tokio::time::timeout(Duration::from_secs(3), watcher.close())
+    .await
+    .expect("close was starved behind runtime rescan backlog")
+    .expect("close failed");
 }
