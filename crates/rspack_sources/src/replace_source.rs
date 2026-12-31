@@ -6,7 +6,6 @@ use std::{
 
 use bytes_str::BytesStr;
 use compact_str::CompactString;
-use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
   BoxSource, CachedSource, DevToolMapSource, MapOptions, Mapping, OriginalLocation, OriginalSource,
@@ -654,7 +653,16 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
     let mut generated_column_offset_line = 0;
     let source_content_lines: RefCell<LinearMap<Option<SourceContent>>> =
       RefCell::new(LinearMap::default());
-    let name_mapping: RefCell<HashMap<BytesStr, u32>> = RefCell::new(HashMap::default());
+    let name_mapping =
+      RefCell::new(hashbrown::HashMap::<BytesStr, u32, rustc_hash::FxBuildHasher>::default());
+    let intern_name = |name: &BytesStr| {
+      let mut names = name_mapping.borrow_mut();
+      let next = names.len() as u32;
+      *names.entry_ref(name).or_insert_with(|| {
+        on_name.borrow_mut()(next, name);
+        next
+      })
+    };
     let name_index_mapping: RefCell<LinearMap<u32>> = RefCell::new(LinearMap::default());
 
     // check if source_content[line][col] is equal to expect
@@ -823,15 +831,7 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
             .and_then(|name_index| name_index_mapping.borrow().get(&name_index).copied());
           if options.columns && mapping.original.is_some() {
             if let Some(name) = repl.name.as_deref() {
-              let mut name_mapping = name_mapping.borrow_mut();
-              let mut global_index = name_mapping.get(name).copied();
-              if global_index.is_none() {
-                let len = name_mapping.len() as u32;
-                name_mapping.insert(name.clone(), len);
-                on_name.borrow_mut()(len, name);
-                global_index = Some(len);
-              }
-              replacement_name_index = global_index;
+              replacement_name_index = Some(intern_name(name));
             }
           }
           let content = repl.content.as_str();
@@ -997,17 +997,9 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
         on_source(source_index, source, source_content);
       },
       &mut |name_index, name| {
-        let mut name_mapping = name_mapping.borrow_mut();
-        let mut global_index = name_mapping.get(name).copied();
-        if global_index.is_none() {
-          let len = name_mapping.len() as u32;
-          name_mapping.insert(name.clone(), len);
-          on_name.borrow_mut()(len, name);
-          global_index = Some(len);
-        }
         name_index_mapping
           .borrow_mut()
-          .insert(name_index, global_index.unwrap());
+          .insert(name_index, intern_name(name));
       },
     );
 

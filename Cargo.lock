@@ -5580,6 +5580,7 @@ dependencies = [
  "bytes-str",
  "castaway",
  "compact_str",
+ "hashbrown 0.17.2",
  "memchr",
  "rayon",
  "regex",
