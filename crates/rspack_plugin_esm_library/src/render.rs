@@ -391,6 +391,54 @@ var {} = {{}};
       }
     }
 
+    if let Some(refresh) = &chunk_link.namespace_refresh {
+      // The original getters stay live. Discover only names missing from the
+      // captured namespace, following the same prototype bounds as the runtime.
+      render_source.add(RawStringSource::from(format!(
+        r#"function {refresh}(ns) {{
+  if (!Object.isExtensible(ns)) return ns;
+  var value = ns.default, getProto = Object.getPrototypeOf;
+  var functionProto = getProto(getProto);
+  for (var obj = value; obj && (typeof obj === "object" || typeof obj === "function") &&
+      obj !== Object.prototype && obj !== Array.prototype && obj !== functionProto;
+      obj = getProto(obj)) {{
+    Object.getOwnPropertyNames(obj).forEach(function(key) {{
+      if (!(key in ns)) Object.defineProperty(ns, key, {{
+        enumerable: true, get: function() {{ return value[key]; }}
+      }});
+    }});
+  }}
+  return ns;
+}}
+"#
+      )));
+    }
+    for (init, (ns, mode, current)) in &chunk_link.namespace_initializers {
+      let create = module_runtime_template
+        .render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+      let reuse = if *mode == 2 {
+        let refresh = chunk_link
+          .namespace_refresh
+          .as_ref()
+          .expect("named namespace");
+        format!("{refresh}(existing)")
+      } else {
+        "existing".to_string()
+      };
+      render_source.add(RawStringSource::from(format!(
+        r#"var {ns}, {current};
+function {init}(value) {{
+  var existing = {ns} && Object.is({ns}.default, value) ? {ns} :
+    {current} && Object.is({current}.default, value) ? {current} : null;
+  if (existing) return {reuse};
+  {current} = {create}(value, {mode});
+  if (!{ns}) {ns} = {current};
+  return {current};
+}}
+"#
+      )));
+    }
+
     // render namespace object before render module contents
     let mut namespace_object_sources = chunk_link
       .namespace_object_sources
@@ -511,7 +559,7 @@ var {} = {{}};
       }
       if already_required.insert(*m) {
         runtime_requirements.insert(RuntimeGlobals::REQUIRE);
-        render_source.add(required_info.render(compilation, module_runtime_template));
+        render_source.add(required_info.render(compilation, chunk_link, module_runtime_template));
         render_source.add(RawStringSource::from_static("\n"));
       }
     }
@@ -918,7 +966,7 @@ var {} = {{}};
         continue;
       }
 
-      source.add(interop_info.render(compilation, runtime_template));
+      source.add(interop_info.render(compilation, chunk_link, runtime_template));
     }
 
     source
