@@ -20,6 +20,7 @@ impl Sleep {
   }
 
   /// Returns the current deadline.
+  #[cfg(feature = "testing")]
   pub fn deadline(&self) -> Instant {
     self.inner.deadline().into_std()
   }
