@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use rspack_paths::{InternedPath, InternedPathMap, InternedPathSet};
-use rspack_util::fx_hash::{FxHashMap, FxHashSet};
+use rspack_util::fx_hash::FxHashSet;
 use slotmap::SlotMap;
 use tokio::sync::mpsc;
 
@@ -15,6 +15,7 @@ use super::{
     ChangeKind, DirEvent, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub,
     RealChain, ScopeId, SubConsumer, SubId, SubTarget, Subscription,
   },
+  watch_batch::DeferredBatchScans,
 };
 use crate::{
   ResolvedEvents,
@@ -44,26 +45,6 @@ pub(crate) struct ActiveWatchBatch {
   pub(crate) deferred_initial_missing: Vec<DirEvent>,
   pub(crate) preexisting_external_entries: InternedPathSet,
   pub(crate) preexisting_external_dirs: InternedPathSet,
-}
-
-#[derive(Default)]
-pub(crate) struct DeferredBatchScans {
-  order: Vec<(DirId, ScanMode)>,
-  index: FxHashMap<DirId, usize>,
-}
-
-impl DeferredBatchScans {
-  fn push(&mut self, dir_id: DirId, mode: ScanMode) {
-    if let Some(&idx) = self.index.get(&dir_id) {
-      if mode.is_initial() {
-        self.order[idx].1 = ScanMode::Initial;
-      }
-    } else {
-      let idx = self.order.len();
-      self.index.insert(dir_id, idx);
-      self.order.push((dir_id, mode));
-    }
-  }
 }
 
 /// Single-threaded Actor state owning all `DirNode`s, `Subscription` edges,
@@ -238,32 +219,6 @@ impl WatcherEngine {
     }
 
     (id, true)
-  }
-
-  pub(crate) fn collect_preexisting_external_targets(&self) -> (InternedPathSet, InternedPathSet) {
-    let mut entries = InternedPathSet::default();
-    let mut dirs = InternedPathSet::default();
-    for sub in self.subs.values() {
-      if sub.closed {
-        continue;
-      }
-      match &sub.consumer {
-        SubConsumer::ExternalEntry { .. } => {
-          if let SubTarget::Entry(entry) = &sub.target {
-            entries.insert(entry.clone());
-          }
-        }
-        SubConsumer::ExternalDir { .. } => {
-          if let Some(dw) = self.dirs.get(sub.dir) {
-            dirs.insert(dw.path.clone());
-          }
-        }
-        SubConsumer::NestedChild { .. }
-        | SubConsumer::ParentGuard { .. }
-        | SubConsumer::SymlinkFileTarget { .. } => {}
-      }
-    }
-    (entries, dirs)
   }
 
   pub(crate) fn watch_entry(
@@ -494,10 +449,10 @@ impl WatcherEngine {
       self.attach_parent_guard(dir_id, !exists);
     }
 
-    let (effects, scan_action) = {
+    let (transition, scan_action) = {
       let dw = &mut self.dirs[dir_id];
       let was_nested_watching = dw.nested_watching;
-      let effects = dw.recompute_nesting(&self.subs, self.follow_symlinks);
+      let transition = dw.recompute_nesting_state(&self.subs);
       let scan_action = (!created
         && dw.scan.is_scanning()
         && (is_external || (!was_nested_watching && dw.nested_watching)))
@@ -529,7 +484,7 @@ impl WatcherEngine {
           });
         }
       }
-      (effects, scan_action)
+      (transition, scan_action)
     };
 
     if created {
@@ -538,7 +493,11 @@ impl WatcherEngine {
       self.dirs[dir_id].scan.request_again(mode);
     }
 
-    self.apply_effects(effects);
+    if let Some(transition) = transition {
+      let mut close_stack = Vec::new();
+      self.apply_nesting_transition(dir_id, transition, &mut close_stack);
+      self.close_subs(close_stack);
+    }
     sub_id
   }
 
@@ -619,14 +578,13 @@ impl WatcherEngine {
       touched_entries_seen.clear();
 
       for &dir_id in &touched_dirs {
-        let Some(dw) = self.dirs.get_mut(dir_id) else {
+        let Some(refs) = self.dirs.get(dir_id).map(|dw| dw.refs) else {
           continue;
         };
-        if dw.refs == 0 {
+        if refs == 0 {
           self.teardown_dir(dir_id, &mut stack);
         } else {
-          let effects = dw.recompute_nesting(&self.subs, self.follow_symlinks);
-          self.collect_effects_into_stack(effects, &mut stack);
+          self.recompute_dir_nesting(dir_id, &mut stack);
         }
       }
       touched_dirs.clear();
@@ -731,16 +689,31 @@ impl WatcherEngine {
     }
   }
 
-  pub(crate) fn begin_batch_scan_coalescing(&mut self) {
-    self.deferred_batch_scans = Some(DeferredBatchScans::default());
-  }
-
-  pub(crate) fn flush_deferred_batch_scans(&mut self) {
-    let Some(batch) = self.deferred_batch_scans.take() else {
+  pub(crate) fn enqueue_scan_request(&mut self, dir_id: DirId, scan_id: u64, mode: ScanMode) {
+    let Some(dw) = self.dirs.get(dir_id) else {
       return;
     };
-    for (dir_id, mode) in batch.order {
-      self.schedule_scan(dir_id, mode);
+    let req = ScanRequest {
+      dir_id,
+      dir_path: dw.path.clone(),
+      scan_id,
+      mode,
+      nested_watching: dw.nested_watching,
+      watched_entries: dw.watched_entry_paths(),
+      real_chain: dw.real_chain.clone(),
+    };
+    self.scan_scheduler.enqueue(req);
+  }
+
+  pub(crate) fn finish_scan_and_maybe_restart(&mut self, dir_id: DirId, scan_id: u64) {
+    let restart = self
+      .dirs
+      .get_mut(dir_id)
+      .and_then(|dw| dw.scan.finish(scan_id, !self.closed));
+    if let Some(restart) = restart {
+      self.enqueue_scan_request(dir_id, restart.scan_id, restart.mode);
+    } else {
+      self.event_source.on_scan_finished(dir_id);
     }
   }
 
@@ -760,16 +733,7 @@ impl WatcherEngine {
       return;
     }
     let scan_id = dw.scan.begin();
-    let req = ScanRequest {
-      dir_id,
-      dir_path: dw.path.clone(),
-      scan_id,
-      mode,
-      nested_watching: dw.nested_watching,
-      watched_entries: dw.watched_entry_paths(),
-      real_chain: dw.real_chain.clone(),
-    };
-    self.scan_scheduler.enqueue(req);
+    self.enqueue_scan_request(dir_id, scan_id, mode);
   }
 
   pub(crate) fn request_live_entry_stat(

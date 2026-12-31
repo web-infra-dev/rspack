@@ -6,10 +6,10 @@ use slotmap::SlotMap;
 use smallvec::SmallVec;
 
 use super::{
+  engine::WatcherEngine,
   live_stat::ActiveStat,
   types::{
-    DirEffect, DirId, FileLink, OsWatchId, RealChain, ScopeId, SubConsumer, SubId, SubTarget,
-    Subscription,
+    DirId, FileLink, OsWatchId, RealChain, ScopeId, SubConsumer, SubId, SubTarget, Subscription,
   },
 };
 use crate::{
@@ -388,11 +388,10 @@ impl DirNode {
   }
 
   /// Recomputes `watch_depth` & `nested_watching` after a `SelfDir` subscription is added or removed.
-  pub(crate) fn recompute_nesting(
+  pub(crate) fn recompute_nesting_state(
     &mut self,
     subs: &SlotMap<SubId, Subscription>,
-    follow_symlinks: bool,
-  ) -> Vec<DirEffect> {
+  ) -> Option<NestingTransition> {
     let next_depth = self
       .self_subs
       .iter()
@@ -406,115 +405,146 @@ impl DirNode {
       .unwrap_or(-1);
 
     if next_depth == self.watch_depth {
-      return Vec::new();
+      return None;
     }
     let was_descending = self.descends();
     self.watch_depth = next_depth;
-    let mut effects = Vec::new();
 
     if next_depth < 0 {
-      self.stop_descending(&mut effects);
       self.nested_watching = false;
+      let mut close_subs = Vec::new();
       for (_, binding) in self.symlink_file_targets.drain() {
         if let FileLinkTarget::Watched { sub, .. } = binding.target {
-          effects.push(DirEffect::CloseSub(sub));
+          close_subs.push(sub);
         }
       }
+      Some(NestingTransition::StopAll { close_subs })
     } else if !self.nested_watching {
       self.nested_watching = true;
       if self.descends() {
-        self.start_descending(follow_symlinks, &mut effects);
-        if (follow_symlinks || self.has_parent_guard_sub(subs))
-          && !self.scan.is_initial()
-          && !self.scan.is_scanning()
-        {
-          effects.push(DirEffect::ScheduleScan {
-            dir: self.id,
-            mode: ScanMode::Incremental,
-          });
-        }
+        Some(NestingTransition::StartDescending)
+      } else {
+        None
       }
     } else if next_depth == 0 {
-      self.stop_descending(&mut effects);
+      Some(NestingTransition::StopDescending)
     } else if !was_descending && self.descends() {
-      self.start_descending(follow_symlinks, &mut effects);
-      if (follow_symlinks || self.has_parent_guard_sub(subs))
-        && !self.scan.is_initial()
-        && !self.scan.is_scanning()
-      {
-        effects.push(DirEffect::ScheduleScan {
-          dir: self.id,
-          mode: ScanMode::Incremental,
-        });
-      }
+      Some(NestingTransition::StartDescending)
+    } else {
+      None
     }
+  }
+}
 
-    effects
+pub(crate) enum NestingTransition {
+  StopAll { close_subs: Vec<SubId> },
+  StopDescending,
+  StartDescending,
+}
+
+impl WatcherEngine {
+  pub(crate) fn recompute_dir_nesting(&mut self, dir_id: DirId, close_stack: &mut Vec<SubId>) {
+    let Some(transition) = self
+      .dirs
+      .get_mut(dir_id)
+      .and_then(|dw| dw.recompute_nesting_state(&self.subs))
+    else {
+      return;
+    };
+    self.apply_nesting_transition(dir_id, transition, close_stack);
   }
 
-  pub(super) fn queue_child_attach(
-    &self,
-    entry_path: &InternedPath,
-    real_path: Option<InternedPath>,
-    appeared: bool,
-    effects: &mut Vec<DirEffect>,
+  pub(crate) fn apply_nesting_transition(
+    &mut self,
+    dir_id: DirId,
+    transition: NestingTransition,
+    close_stack: &mut Vec<SubId>,
   ) {
-    if self.descends() {
-      effects.push(DirEffect::AttachNestedChild {
-        parent: self.id,
-        entry_path: entry_path.clone(),
-        real_path,
-        appeared,
-      });
-    }
-  }
-
-  fn start_descending(&self, follow_symlinks: bool, effects: &mut Vec<DirEffect>) {
-    for (entry_path, state) in &self.directories {
-      let ChildDirState::KnownOnly { real_path } = state else {
-        continue;
-      };
-      // While only files were watched, a directory may have become a symlink.
-      // Let the parent rescan resolve its target and apply ignored rules first.
-      if follow_symlinks
-        && real_path.is_none()
-        && !std::fs::symlink_metadata(os_dir_path(entry_path).as_ref()).is_ok_and(|m| m.is_dir())
-      {
-        continue;
+    match transition {
+      NestingTransition::StopAll { close_subs } => {
+        self.stop_descending(dir_id, close_stack);
+        close_stack.extend(close_subs);
       }
-      self.queue_child_attach(entry_path, real_path.clone(), false, effects);
-    }
-    if follow_symlinks && !self.scan.is_initial() {
-      effects.push(DirEffect::FollowKnownSymlinks { dir: self.id });
-    }
-  }
-
-  pub(crate) fn stop_descending(&mut self, effects: &mut Vec<DirEffect>) {
-    for (entry_path, state) in &mut self.directories {
-      if let ChildDirState::Nested {
-        sub,
-        followed_real_path,
-      } = state
-      {
-        effects.push(DirEffect::CloseSub(*sub));
-        if let (Some(scope), Some(real_path)) = (self.scope, followed_real_path.as_ref()) {
-          effects.push(DirEffect::ReleaseSymlinkScopeTarget {
-            scope,
-            real_path: real_path.clone(),
-            entry_path: entry_path.clone(),
-          });
+      NestingTransition::StopDescending => {
+        self.stop_descending(dir_id, close_stack);
+      }
+      NestingTransition::StartDescending => {
+        let should_rescan = self.dirs.get(dir_id).is_some_and(|dw| {
+          (self.follow_symlinks || dw.has_parent_guard_sub(&self.subs))
+            && !dw.scan.is_initial()
+            && !dw.scan.is_scanning()
+        });
+        self.start_descending(dir_id);
+        if should_rescan {
+          self.schedule_scan(dir_id, ScanMode::Incremental);
         }
-        *state = ChildDirState::KnownOnly {
-          real_path: followed_real_path.take(),
-        };
       }
     }
-    if let Some(scope) = self.scope {
-      effects.push(DirEffect::ForgetWaitingSymlink {
-        scope,
-        dir: self.id,
-        entry_path: None,
-      });
+  }
+
+  fn start_descending(&mut self, dir_id: DirId) {
+    let Some((children, should_follow_known)) = self.dirs.get(dir_id).map(|dw| {
+      let mut children = Vec::new();
+      for (entry_path, state) in &dw.directories {
+        let ChildDirState::KnownOnly { real_path } = state else {
+          continue;
+        };
+        // While only files were watched, a directory may have become a symlink.
+        // Let the parent rescan resolve its target and apply ignored rules first.
+        if self.follow_symlinks
+          && real_path.is_none()
+          && !std::fs::symlink_metadata(os_dir_path(entry_path).as_ref()).is_ok_and(|m| m.is_dir())
+        {
+          continue;
+        }
+        children.push((entry_path.clone(), real_path.clone()));
+      }
+      let should_follow_known = self.follow_symlinks && !dw.scan.is_initial();
+      (children, should_follow_known)
+    }) else {
+      return;
+    };
+
+    for (entry_path, real_path) in children {
+      self.attach_nested_child(dir_id, entry_path, real_path, false);
+    }
+    if should_follow_known {
+      self.follow_known_symlinks(dir_id);
+    }
+  }
+
+  pub(crate) fn stop_descending(&mut self, dir_id: DirId, close_stack: &mut Vec<SubId>) {
+    let Some((scope, scope_releases)) = self.dirs.get_mut(dir_id).map(|dw| {
+      let mut scope_releases = Vec::new();
+      for (entry_path, state) in &mut dw.directories {
+        if let ChildDirState::Nested {
+          sub,
+          followed_real_path,
+        } = state
+        {
+          close_stack.push(*sub);
+          if dw.scope.is_some()
+            && let Some(real_path) = followed_real_path.as_ref()
+          {
+            scope_releases.push((real_path.clone(), entry_path.clone()));
+          }
+          *state = ChildDirState::KnownOnly {
+            real_path: followed_real_path.take(),
+          };
+        }
+      }
+      (dw.scope, scope_releases)
+    }) else {
+      return;
+    };
+
+    if let Some(scope) = scope {
+      for (real_path, entry_path) in scope_releases {
+        self.release_scope_target(scope, &real_path, dir_id, &entry_path);
+      }
+      if let Some(scope_obj) = self.scopes.get_mut(scope) {
+        scope_obj.forget_waiting(dir_id, None);
+      }
     }
   }
 }

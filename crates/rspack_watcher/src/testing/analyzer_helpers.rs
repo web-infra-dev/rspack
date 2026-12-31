@@ -162,14 +162,10 @@ pub(super) fn refresh_missing_and_recover(engine: &mut WatcherEngine, emit_event
     };
     if !probe_directory(os_dir_path(&path).as_ref()).0 {
       let mut events = Vec::new();
-      let mut effects = Vec::new();
-      if let Some(dw) = engine.dirs.get_mut(dir_id) {
-        dw.on_directory_removed(true, &mut events, &mut effects);
-      }
+      engine.on_directory_removed(dir_id, true, &mut events);
       if emit_events {
         engine.dispatch_queue.extend(events);
       }
-      engine.apply_effects(effects);
     }
   }
 

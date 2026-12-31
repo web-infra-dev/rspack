@@ -6,8 +6,9 @@ use rspack_util::time::current_time;
 use super::{
   dir_node::{DirNode, FileLinkTarget, SymlinkFileBinding},
   dir_snapshot::FileTimeUpdate,
+  engine::WatcherEngine,
   engine_effects::is_path_missing_error,
-  types::{ChangeKind, DirEffect, DirEvent},
+  types::{ChangeKind, DirEvent, DirId, SubId},
 };
 use crate::{
   paths::{normalize_dir_path, os_dir_path},
@@ -52,49 +53,67 @@ pub(crate) enum AttachEntryCheck {
   NeedsScan,
 }
 
-impl DirNode {
+impl WatcherEngine {
   /// Applies a change or removal forwarded across a `SymlinkFileTarget` edge.
   pub(crate) fn apply_symlink_target_event(
     &mut self,
+    dir_id: DirId,
     link_path: &InternedPath,
     mtime: Option<SystemTime>,
     events: &mut Vec<DirEvent>,
   ) {
-    let Some(binding) = self.symlink_file_targets.get_mut(link_path) else {
-      return;
-    };
-    if binding.target.watched_path().is_none() {
-      return;
+    enum SymlinkTargetAction {
+      None,
+      SetFileTime(SystemTime),
     }
-    let missing = mtime.is_none();
-    if missing != binding.target_missing {
-      let Some(time) = mtime.or_else(|| self.files.get(link_path)?.time.map(|t| t.mtime)) else {
+
+    let action = {
+      let Some(dw) = self.dirs.get_mut(dir_id) else {
         return;
       };
-      binding.target_missing = missing;
-      self.record_reported_present(link_path, time, false);
-      let safe_time = current_time();
-      self.scan.record_live_update(link_path);
-      events.push(DirEvent::EntryChanged {
-        dir: self.id,
-        entry: link_path.clone(),
-        mtime: safe_time,
-        raw_mtime: Some(time),
-        initial: false,
-        kind: ChangeKind::Change,
-        is_symlink: false,
-      });
-      events.push(DirEvent::DirChanged {
-        dir: self.id,
-        item: link_path.clone(),
-        safe_time,
-        initial: false,
-        kind: ChangeKind::Change,
-      });
-    } else if let Some(time) = mtime {
-      self.scan.record_live_update(link_path);
-      let mut dummy_effects = Vec::new();
+      let Some(binding) = dw.symlink_file_targets.get_mut(link_path) else {
+        return;
+      };
+      if binding.target.watched_path().is_none() {
+        return;
+      }
+      let missing = mtime.is_none();
+      if missing != binding.target_missing {
+        let Some(time) = mtime.or_else(|| dw.files.get(link_path)?.time.map(|t| t.mtime)) else {
+          return;
+        };
+        binding.target_missing = missing;
+        dw.record_reported_present(link_path, time, false);
+        let safe_time = current_time();
+        dw.scan.record_live_update(link_path);
+        events.push(DirEvent::EntryChanged {
+          dir: dw.id,
+          entry: link_path.clone(),
+          mtime: safe_time,
+          raw_mtime: Some(time),
+          initial: false,
+          kind: ChangeKind::Change,
+          is_symlink: false,
+        });
+        events.push(DirEvent::DirChanged {
+          dir: dw.id,
+          item: link_path.clone(),
+          safe_time,
+          initial: false,
+          kind: ChangeKind::Change,
+        });
+        SymlinkTargetAction::None
+      } else if let Some(time) = mtime {
+        dw.scan.record_live_update(link_path);
+        SymlinkTargetAction::SetFileTime(time)
+      } else {
+        SymlinkTargetAction::None
+      }
+    };
+
+    if let SymlinkTargetAction::SetFileTime(time) = action {
       self.set_file_time(
+        dir_id,
         link_path,
         time,
         FileTimeUpdate {
@@ -106,17 +125,17 @@ impl DirNode {
           now: current_time(),
         },
         events,
-        &mut dummy_effects,
       );
     }
   }
+}
 
+impl DirNode {
   pub(crate) fn update_symlink_file_binding(
     &mut self,
     link_path: &InternedPath,
     next: Option<FileLinkTarget>,
-    effects: &mut Vec<DirEffect>,
-  ) {
+  ) -> Option<SubId> {
     if let Some(next_target) = next {
       if let Some(existing) = self.symlink_file_targets.get_mut(link_path) {
         let same = match (&existing.target, &next_target) {
@@ -130,9 +149,9 @@ impl DirNode {
         if same {
           existing.target_missing = false;
           if let FileLinkTarget::Watched { sub, .. } = next_target {
-            effects.push(DirEffect::CloseSub(sub));
+            return Some(sub);
           }
-          return;
+          return None;
         }
       }
       if let Some(old) = self.symlink_file_targets.insert(
@@ -143,13 +162,14 @@ impl DirNode {
         },
       ) && let FileLinkTarget::Watched { sub, .. } = old.target
       {
-        effects.push(DirEffect::CloseSub(sub));
+        return Some(sub);
       }
     } else if let Some(old) = self.symlink_file_targets.remove(link_path)
       && let FileLinkTarget::Watched { sub, .. } = old.target
     {
-      effects.push(DirEffect::CloseSub(sub));
+      return Some(sub);
     }
+    None
   }
 
   pub(crate) fn check_entry_on_attach(

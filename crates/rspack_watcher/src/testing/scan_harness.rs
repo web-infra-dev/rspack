@@ -521,27 +521,24 @@ impl ScanHarness {
       return false;
     };
     let mut events: Vec<DirEvent> = Vec::new();
-    let mut effects = Vec::new();
-    let recorded = if let Some(parent_dw) = guard.engine.dirs.get_mut(parent_id) {
-      if !initial {
-        parent_dw.scan.record_live_update(&norm);
-      }
-      parent_dw
-        .sync_subdirectory(
-          &norm,
-          birthtime,
-          mtime,
-          None,
-          initial,
-          &mut events,
-          &mut effects,
-        )
-        .has_transition()
-    } else {
-      false
-    };
+    if let Some(parent_dw) = guard.engine.dirs.get_mut(parent_id)
+      && !initial
+    {
+      parent_dw.scan.record_live_update(&norm);
+    }
+    let recorded = guard
+      .engine
+      .sync_subdirectory(
+        parent_id,
+        &norm,
+        birthtime,
+        mtime,
+        None,
+        initial,
+        &mut events,
+      )
+      .has_transition();
     guard.engine.dispatch_queue.extend(events);
-    guard.engine.apply_effects(effects);
     guard.absorb_scheduler_queue();
     recorded
   }

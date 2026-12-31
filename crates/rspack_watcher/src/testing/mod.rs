@@ -191,21 +191,34 @@ pub fn directory_watcher_has_no_files(watcher: &FsWatcher, dir: &InternedPath) -
 }
 
 pub fn verify_dir_node_removed_times_cap() {
-  use std::time::{Duration, SystemTime};
+  use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+  };
   let now = SystemTime::now();
   let earlier = now - Duration::from_secs(3600);
   let now_ms = rspack_util::time::current_time();
-  let mut dirs: slotmap::SlotMap<crate::graph::DirId, crate::graph::DirNode> =
-    slotmap::SlotMap::with_key();
-  let id = dirs.insert_with_key(|id| crate::graph::DirNode::new(id, "/r".into(), true, false));
-  let dw = &mut dirs[id];
+  let (engine_tx, _engine_rx) = tokio::sync::mpsc::unbounded_channel();
+  let (resolved_tx, _resolved_rx) = tokio::sync::mpsc::unbounded_channel();
+  let mut engine = crate::graph::WatcherEngine::new(
+    Arc::new(crate::ignored::IgnoredMatcher::new(
+      crate::FsWatcherIgnored::None,
+    )),
+    false,
+    Box::new(crate::event_source::FakeEventSource::default()),
+    crate::graph::messages::WeakEngineTx::new(&engine_tx),
+    resolved_tx,
+  );
+  engine.scan_scheduler.set_auto_pump(false);
+  let id = engine
+    .dirs
+    .insert_with_key(|id| crate::graph::DirNode::new(id, "/r".into(), true, false));
   let (child_file, subdir_slash, subdir_norm) = (
     InternedPath::from("/r/c"),
     InternedPath::from("/r/d/"),
     InternedPath::from("/r/d"),
   );
   let mut events = Vec::new();
-  let mut effects = Vec::new();
   let update = |initial, ignore_when_equal| crate::graph::dir_snapshot::FileTimeUpdate {
     initial,
     ignore_when_equal,
@@ -214,68 +227,60 @@ pub fn verify_dir_node_removed_times_cap() {
     is_symlink: false,
     now: now_ms,
   };
-  assert!(dw.set_file_time(
-    &child_file,
-    earlier,
-    update(true, false),
-    &mut events,
-    &mut effects
-  ));
-  assert!(!dw.set_file_time(
-    &child_file,
-    earlier,
-    update(false, true),
-    &mut events,
-    &mut effects
-  ));
+  assert!(engine.set_file_time(id, &child_file, earlier, update(true, false), &mut events));
+  assert!(!engine.set_file_time(id, &child_file, earlier, update(false, true), &mut events));
   assert_eq!(
-    dw.sync_subdirectory(
+    engine.sync_subdirectory(
+      id,
       &subdir_slash,
       earlier,
       Some(earlier),
       None,
       true,
       &mut events,
-      &mut effects
     ),
     crate::graph::dir_snapshot::SubdirSync::Appeared
   );
   assert_eq!(
-    dw.sync_subdirectory(
+    engine.sync_subdirectory(
+      id,
       &InternedPath::from("/r"),
       earlier,
       None,
       None,
       true,
       &mut events,
-      &mut effects
     ),
     crate::graph::dir_snapshot::SubdirSync::Skipped
   );
-  assert!(dw.set_missing(&child_file, false, &mut events, &mut effects));
-  assert!(dw.removed_times.contains_key(&child_file));
-  assert!(dw.set_file_time(
-    &child_file,
-    now,
-    update(false, false),
-    &mut events,
-    &mut effects
-  ));
-  assert!(!dw.removed_times.contains_key(&child_file));
-  assert!(dw.directory_safe_times.contains_key(&subdir_norm));
-  dw.on_directory_removed(true, &mut events, &mut effects);
-  assert!(!dw.exists);
+  assert!(engine.set_missing(id, &child_file, false, &mut events));
+  assert!(engine.dirs[id].removed_times.contains_key(&child_file));
+  assert!(engine.set_file_time(id, &child_file, now, update(false, false), &mut events));
+  assert!(!engine.dirs[id].removed_times.contains_key(&child_file));
+  assert!(
+    engine.dirs[id]
+      .directory_safe_times
+      .contains_key(&subdir_norm)
+  );
+  engine.on_directory_removed(id, true, &mut events);
+  assert!(!engine.dirs[id].exists);
 
-  dw.removed_times.clear();
-  dw.removed_times.insert(InternedPath::from("/r/old"), 0);
+  engine.dirs[id].removed_times.clear();
+  engine.dirs[id]
+    .removed_times
+    .insert(InternedPath::from("/r/old"), 0);
   for index in 0..1025 {
     let path = InternedPath::from(format!("/r/f{index}"));
-    assert!(dw.set_file_time(&path, now, update(false, false), &mut events, &mut effects));
-    assert!(dw.set_missing(&path, false, &mut events, &mut effects));
+    assert!(engine.set_file_time(id, &path, now, update(false, false), &mut events));
+    assert!(engine.set_missing(id, &path, false, &mut events));
     if index == 1023 {
-      assert_eq!(dw.removed_times.len(), 1024);
+      assert_eq!(engine.dirs[id].removed_times.len(), 1024);
     }
   }
-  assert_eq!(dw.removed_times.len(), 1);
-  assert!(!dw.removed_times.contains_key(&InternedPath::from("/r/old")));
+  assert_eq!(engine.dirs[id].removed_times.len(), 1);
+  assert!(
+    !engine.dirs[id]
+      .removed_times
+      .contains_key(&InternedPath::from("/r/old"))
+  );
 }

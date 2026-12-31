@@ -365,11 +365,7 @@ impl WatcherEngine {
                 if self.follow_symlinks {
                   dirty_affected_paths.push(entry.clone());
                 }
-                let mut effects = Vec::new();
-                if let Some(child_dw) = self.dirs.get_mut(child_dir) {
-                  child_dw.on_directory_removed(true, &mut followups, &mut effects);
-                }
-                self.apply_effects(effects);
+                self.on_directory_removed(child_dir, true, &mut followups);
               }
               SubConsumer::SymlinkFileTarget {
                 link_dir,
@@ -662,8 +658,6 @@ impl WatcherEngine {
     mtime: Option<SystemTime>,
     followups: &mut Vec<DirEvent>,
   ) {
-    if let Some(dw) = self.dirs.get_mut(link_dir) {
-      dw.apply_symlink_target_event(link_path, mtime, followups);
-    }
+    self.apply_symlink_target_event(link_dir, link_path, mtime, followups);
   }
 }

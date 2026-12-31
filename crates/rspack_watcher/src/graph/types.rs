@@ -3,7 +3,7 @@ use std::{sync::Arc, time::SystemTime};
 use rspack_paths::InternedPath;
 use smallvec::SmallVec;
 
-use crate::{FsEventKind, paths::LogicalPath, scan::ScanMode};
+use crate::{FsEventKind, paths::LogicalPath};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FileLink {
@@ -154,51 +154,6 @@ pub(crate) enum DirEvent {
   },
   DirInitialMissing {
     dir: DirId,
-  },
-}
-
-/// Cross-node side effects requested by a local `DirNode` mutation and executed by `WatcherEngine`.
-#[derive(Debug, Clone)]
-pub(crate) enum DirEffect {
-  ScheduleScan {
-    dir: DirId,
-    mode: ScanMode,
-  },
-  AttachNestedChild {
-    parent: DirId,
-    entry_path: InternedPath,
-    real_path: Option<InternedPath>,
-    appeared: bool,
-  },
-  FollowKnownSymlinks {
-    dir: DirId,
-  },
-  UpdateSymlinkFileTarget {
-    link_dir: DirId,
-    link_path: InternedPath,
-    next: Option<FileLink>,
-  },
-  CloseSub(SubId),
-  ReleaseSymlinkScopeTarget {
-    scope: ScopeId,
-    real_path: InternedPath,
-    entry_path: InternedPath,
-  },
-  ForgetWaitingSymlink {
-    scope: ScopeId,
-    dir: DirId,
-    entry_path: Option<InternedPath>,
-  },
-  EnterAbsentState {
-    dir: DirId,
-    gone: bool,
-  },
-  RecoverDirectory {
-    dir: DirId,
-    mtime: u64,
-  },
-  SweepMissingAncestors {
-    start: InternedPath,
   },
 }
 

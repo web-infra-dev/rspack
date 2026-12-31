@@ -18,14 +18,77 @@ use super::{
   },
   types::{
     ChangeKind, DirId, ExternalEntryKind, LogicalKind, LogicalSub, ResolvedTargets, SubConsumer,
+    SubTarget,
   },
 };
 use crate::{
   ResolvedEvents,
   link_resolver::LinkResolver,
   paths::{LogicalPath, os_dir_path},
+  scan::ScanMode,
   time::probe_directory,
 };
+
+#[derive(Default)]
+pub(crate) struct DeferredBatchScans {
+  order: Vec<(DirId, ScanMode)>,
+  index: FxHashMap<DirId, usize>,
+}
+
+impl DeferredBatchScans {
+  pub(crate) fn push(&mut self, dir_id: DirId, mode: ScanMode) {
+    if let Some(&idx) = self.index.get(&dir_id) {
+      if mode.is_initial() {
+        self.order[idx].1 = ScanMode::Initial;
+      }
+    } else {
+      let idx = self.order.len();
+      self.index.insert(dir_id, idx);
+      self.order.push((dir_id, mode));
+    }
+  }
+}
+
+impl WatcherEngine {
+  pub(crate) fn collect_preexisting_external_targets(&self) -> (InternedPathSet, InternedPathSet) {
+    let mut entries = InternedPathSet::default();
+    let mut dirs = InternedPathSet::default();
+    for sub in self.subs.values() {
+      if sub.closed {
+        continue;
+      }
+      match &sub.consumer {
+        SubConsumer::ExternalEntry { .. } => {
+          if let SubTarget::Entry(entry) = &sub.target {
+            entries.insert(entry.clone());
+          }
+        }
+        SubConsumer::ExternalDir { .. } => {
+          if let Some(dw) = self.dirs.get(sub.dir) {
+            dirs.insert(dw.path.clone());
+          }
+        }
+        SubConsumer::NestedChild { .. }
+        | SubConsumer::ParentGuard { .. }
+        | SubConsumer::SymlinkFileTarget { .. } => {}
+      }
+    }
+    (entries, dirs)
+  }
+
+  pub(crate) fn begin_batch_scan_coalescing(&mut self) {
+    self.deferred_batch_scans = Some(DeferredBatchScans::default());
+  }
+
+  pub(crate) fn flush_deferred_batch_scans(&mut self) {
+    let Some(batch) = self.deferred_batch_scans.take() else {
+      return;
+    };
+    for (dir_id, mode) in batch.order {
+      self.schedule_scan(dir_id, mode);
+    }
+  }
+}
 
 pub(crate) fn absolutize(base_dir: &mut Option<PathBuf>, path: InternedPath) -> LogicalPath {
   if path.is_absolute() {
@@ -630,12 +693,8 @@ impl WatcherEngine {
       if !is_dir || (is_sym && !self.follow_symlinks) {
         if !is_dir && current == start_path && self.dirs.get(dir_id).is_some_and(|dw| dw.exists) {
           let mut events = Vec::new();
-          let mut effects = Vec::new();
-          if let Some(dw) = self.dirs.get_mut(dir_id) {
-            dw.on_directory_removed(true, &mut events, &mut effects);
-          }
+          self.on_directory_removed(dir_id, true, &mut events);
           self.dispatch_queue.extend(events);
-          self.apply_effects(effects);
         }
         self.sweep_missing_ancestors(&current);
         return;
@@ -657,19 +716,15 @@ impl WatcherEngine {
         return;
       };
       let mut events = Vec::new();
-      let mut effects = Vec::new();
-      if let Some(parent_dw) = self.dirs.get_mut(parent_id) {
-        parent_dw.sync_subdirectory(
-          &child_path,
-          SystemTime::UNIX_EPOCH,
-          None,
-          None,
-          true,
-          &mut events,
-          &mut effects,
-        );
-      }
-      self.apply_effects(effects);
+      self.sync_subdirectory(
+        parent_id,
+        &child_path,
+        SystemTime::UNIX_EPOCH,
+        None,
+        None,
+        true,
+        &mut events,
+      );
     }
   }
 

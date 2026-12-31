@@ -6,9 +6,7 @@ use super::{
   engine::WatcherEngine,
   messages::EngineMsg,
   symlink_scope::{ClaimOutcome, SymlinkScope, is_same_or_ancestor},
-  types::{
-    ChangeKind, DirEffect, DirEvent, DirId, FileLink, RealChain, ScopeId, SubConsumer, SubId,
-  },
+  types::{ChangeKind, DirEvent, DirId, FileLink, RealChain, ScopeId, SubConsumer},
 };
 use crate::{
   link_resolver::strip_windows_verbatim,
@@ -286,75 +284,6 @@ impl WatcherEngine {
     }
   }
 
-  #[inline(never)]
-  pub(crate) fn apply_effects(&mut self, effects: Vec<DirEffect>) {
-    let mut close_stack = Vec::new();
-    self.collect_effects_into_stack(effects, &mut close_stack);
-    self.close_subs(close_stack);
-  }
-
-  pub(crate) fn collect_effects_into_stack(
-    &mut self,
-    effects: Vec<DirEffect>,
-    close_stack: &mut Vec<SubId>,
-  ) {
-    for effect in effects {
-      match effect {
-        DirEffect::ScheduleScan { dir, mode } => self.schedule_scan(dir, mode),
-        DirEffect::AttachNestedChild {
-          parent,
-          entry_path,
-          real_path,
-          appeared,
-        } => {
-          if !close_stack.is_empty() && self.dir_by_path.contains_key(&entry_path) {
-            self.close_subs(std::mem::take(close_stack));
-          }
-          self.attach_nested_child(parent, entry_path, real_path, appeared);
-        }
-        DirEffect::FollowKnownSymlinks { dir } => {
-          self.follow_known_symlinks(dir);
-        }
-        DirEffect::UpdateSymlinkFileTarget {
-          link_dir,
-          link_path,
-          next,
-        } => {
-          self.update_symlink_file_target(link_dir, link_path, next);
-        }
-        DirEffect::CloseSub(sub) => close_stack.push(sub),
-        DirEffect::ReleaseSymlinkScopeTarget {
-          scope,
-          real_path,
-          entry_path,
-        } => {
-          let owner = DirNode::owner_path(&entry_path).and_then(|parent_path| {
-            self
-              .dir_by_path
-              .get(&parent_path)
-              .copied()
-              .filter(|&id| self.dirs.get(id).is_some_and(|d| d.scope == Some(scope)))
-          });
-          if let Some(owner_id) = owner {
-            self.release_scope_target(scope, &real_path, owner_id, &entry_path);
-          }
-        }
-        DirEffect::ForgetWaitingSymlink {
-          scope,
-          dir,
-          entry_path,
-        } => {
-          if let Some(scope_obj) = self.scopes.get_mut(scope) {
-            scope_obj.forget_waiting(dir, entry_path.as_ref());
-          }
-        }
-        DirEffect::EnterAbsentState { dir, gone } => self.enter_absent_state(dir, gone),
-        DirEffect::RecoverDirectory { dir, mtime } => self.recover_directory(dir, mtime),
-        DirEffect::SweepMissingAncestors { start } => self.sweep_missing_ancestors(&start),
-      }
-    }
-  }
-
   pub(crate) fn sweep_missing_ancestors(&mut self, start: &InternedPath) {
     let mut top_missing = start.clone();
     for ancestor_path in start.as_path().ancestors().skip(1) {
@@ -389,18 +318,12 @@ impl WatcherEngine {
     let mut close_stack = Vec::new();
     for (_, dir_id) in targets {
       let mut events = Vec::new();
-      let mut effects = Vec::new();
-      if let Some(dw) = self.dirs.get_mut(dir_id)
-        && dw.exists
-      {
-        dw.on_directory_removed(gone, &mut events, &mut effects);
+      if self.dirs.get(dir_id).is_some_and(|dw| dw.exists) {
+        self.on_directory_removed_batched(dir_id, gone, &mut events, &mut close_stack);
       }
       self.dispatch_queue.extend(events);
-      self.collect_effects_into_stack(effects, &mut close_stack);
     }
-    while let Some(sub_id) = close_stack.pop() {
-      self.close_sub(sub_id);
-    }
+    self.close_subs(close_stack);
   }
 
   pub(crate) fn assign_dir_scope(&mut self, dir_id: DirId, scope_id: ScopeId) {
@@ -648,12 +571,15 @@ impl WatcherEngine {
       }
     };
 
-    let mut effects = Vec::new();
-    if let Some(dw) = self.dirs.get_mut(link_dir) {
-      dw.update_symlink_file_binding(&link_path, next_target, &mut effects);
+    let to_close = if let Some(dw) = self.dirs.get_mut(link_dir) {
+      dw.update_symlink_file_binding(&link_path, next_target)
     } else if let Some(FileLinkTarget::Watched { sub, .. }) = next_target {
-      effects.push(DirEffect::CloseSub(sub));
+      Some(sub)
+    } else {
+      None
+    };
+    if let Some(sub) = to_close {
+      self.close_sub(sub);
     }
-    self.apply_effects(effects);
   }
 }
