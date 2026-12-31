@@ -84,9 +84,13 @@ Average peak memory usage (RSS) for cold builds fell from 1,422.5 MiB to 1,033.4
 
 ### Lazy barrel optimization \{#lazy-barrel}
 
-Before Rspack 2.4, [lazy barrel](/guide/advanced/lazy-barrel) could already skip resolving and parsing unused modules re-exported by a side-effect-free barrel file. But the optimization stopped at `export *`, so Rspack still built every module re-exported by nested barrels.
+In JavaScript, a **barrel file** brings together exports from multiple modules. For example, icon libraries often re-export all their icons from a single `index.js` file so you can import just the icons you need.
 
-Rspack 2.4 follows chains of `export *` and builds only the modules it needs ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)):
+With its [**lazy barrel**](/guide/advanced/lazy-barrel) optimization, Rspack can skip building unused modules. If you import two icons from a library of thousands, Rspack can skip building the rest.
+
+Previously, this optimization stopped working when a barrel file used `export *` to re-export all the icons from another barrel file.
+
+Rspack 2.4 can now follow chains of `export *` and build only the modules it needs ([#17069](https://github.com/web-infra-dev/rspack/pull/17069)).
 
 ```js
 // index.js

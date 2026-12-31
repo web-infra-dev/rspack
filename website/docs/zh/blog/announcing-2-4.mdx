@@ -84,9 +84,13 @@ Rspack 2.4 相比 2.3 版本，在冷构建、缓存构建和 HMR 构建方面�
 
 ### lazy barrel 优化 \{#lazy-barrel}
 
-此前 Rspack 的 [Lazy barrel](/zh/guide/advanced/lazy-barrel) 优化在构建时会跳过查找和解析无副作用 barrel 文件中未使用的重导出模块，但一旦遇到 `export *`，这项优化就会中断，深层 barrel 重导出的所有模块仍会被构建。
+在 JavaScript 中，我们通常将集中导出其他模块内容的文件称为 **barrel 文件**。例如，图标库通常会通过一个 `index.js` 文件统一导出所有图标，方便用户按需导入。
 
-在 Rspack 2.4 中，lazy barrel 可以穿透多层 `export *`，让深层 barrel 同样只构建实际需要的模块（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）：
+Rspack 的 [**Lazy barrel**](/zh/guide/advanced/lazy-barrel) 优化可以避免构建未使用的模块。例如，当你从上千个图标中只导入两个时，Rspack 可以跳过其余图标的构建。
+
+但此前，如果 barrel 文件通过 `export *` 从另一个 barrel 文件中导出所有图标，这项优化就会失效。
+
+在 Rspack 2.4 中，Lazy barrel 优化可以穿透多层 `export *`，只构建实际需要的模块（[#17069](https://github.com/web-infra-dev/rspack/pull/17069)）。
 
 ```js
 // index.js
