@@ -5,7 +5,7 @@ use std::{
   hash::{BuildHasherDefault, Hash, Hasher},
   io,
   ops::Deref,
-  sync::{Arc, Weak},
+  sync::{Arc, OnceLock, Weak},
 };
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
@@ -13,7 +13,7 @@ use dashmap::{DashMap, Entry};
 use futures::future::BoxFuture;
 use rspack_paths::{InternedPath, Utf8PathExt, hash_path};
 use rustc_hash::FxHasher;
-use tokio::sync::OnceCell as OnceLock;
+use tokio::sync::OnceCell;
 
 use crate::{
   FileMetadata, FileSystem, JSONError, ResolveError, ResolverInner, TsConfig,
@@ -24,7 +24,7 @@ use crate::{
 
 struct CachedTsConfig {
   config: Arc<TsConfig>,
-  dependencies: std::sync::OnceLock<Arc<[CachedPath]>>,
+  dependencies: OnceLock<Arc<[CachedPath]>>,
 }
 
 pub struct Cache {
@@ -214,20 +214,18 @@ enum CachedMetadata {
     metadata: FileMetadata,
     size_hint: Option<std::num::NonZeroU32>,
   },
+  Symlink {
+    metadata: FileMetadata,
+    // Only following a link needs mutual exclusion across an await.
+    canonicalizing: Box<tokio::sync::Mutex<()>>,
+  },
   Missing,
 }
 
 impl CachedMetadata {
-  fn is_symlink(&self) -> bool {
-    match self {
-      Self::Found { metadata, .. } => metadata.is_symlink,
-      Self::Missing => false,
-    }
-  }
-
   fn metadata(&self) -> Option<FileMetadata> {
     match self {
-      Self::Found { metadata, .. } => Some(*metadata),
+      Self::Found { metadata, .. } | Self::Symlink { metadata, .. } => Some(*metadata),
       Self::Missing => None,
     }
   }
@@ -246,6 +244,13 @@ enum Realpath {
 }
 
 impl Realpath {
+  fn dependency(&self) -> Option<&InternedPath> {
+    match self {
+      Self::Redirected { dependency, .. } => Some(dependency),
+      _ => None,
+    }
+  }
+
   fn classify(original: &Utf8Path, target: Utf8PathBuf) -> Self {
     if original.as_str() == target.as_str() {
       return Self::Unchanged;
@@ -275,23 +280,33 @@ impl Realpath {
 pub struct CachedPathImpl {
   hash: u64,
   path: Box<Utf8Path>,
-  interned: std::sync::OnceLock<InternedPath>,
+  interned: OnceLock<InternedPath>,
   parent: Option<CachedPath>,
-  meta: OnceLock<CachedMetadata>,
+  meta: OnceCell<CachedMetadata>,
   canonicalized: OnceLock<Realpath>,
   // Keep the child even on a miss so repeated probes reuse its realpath. A weak
   // reference avoids a cycle through the child's parent.
-  node_modules: std::sync::OnceLock<Weak<CachedPathImpl>>,
-  package_json: std::sync::OnceLock<Box<PackageJsonCache>>,
+  node_modules: OnceLock<Weak<CachedPathImpl>>,
+  package_json: OnceLock<Box<PackageJsonCache>>,
 }
 
 // Only directories queried for package.json need these cells. Cloned resolvers share
 // paths but the directory stored on a parsed package depends on the symlinks option.
 #[derive(Default)]
 struct PackageJsonCache {
-  logical: OnceLock<Option<Arc<PackageJson>>>,
-  resolved: OnceLock<Option<Arc<PackageJson>>>,
-  path: std::sync::OnceLock<Weak<CachedPathImpl>>,
+  logical: OnceCell<Option<Arc<PackageJson>>>,
+  resolved: OnceCell<Option<Arc<PackageJson>>>,
+  path: OnceLock<Weak<CachedPathImpl>>,
+}
+
+impl PackageJsonCache {
+  fn cell(&self, symlinks: bool) -> &OnceCell<Option<Arc<PackageJson>>> {
+    if symlinks {
+      &self.resolved
+    } else {
+      &self.logical
+    }
+  }
 }
 
 impl CachedPathImpl {
@@ -308,19 +323,10 @@ impl CachedPathImpl {
       path,
       interned: Default::default(),
       parent,
-      meta: OnceLock::new(),
+      meta: OnceCell::new(),
       canonicalized: OnceLock::new(),
-      node_modules: std::sync::OnceLock::new(),
+      node_modules: OnceLock::new(),
       package_json: Default::default(),
-    }
-  }
-
-  fn package_json_cell(&self, symlinks: bool) -> &OnceLock<Option<Arc<PackageJson>>> {
-    let cache = self.package_json.get_or_init(Box::default);
-    if symlinks {
-      &cache.resolved
-    } else {
-      &cache.logical
     }
   }
 
@@ -329,7 +335,7 @@ impl CachedPathImpl {
     &self,
     name: &str,
     cache: &Cache,
-    slot: &std::sync::OnceLock<Weak<CachedPathImpl>>,
+    slot: &OnceLock<Weak<CachedPathImpl>>,
   ) -> CachedPath {
     if let Some(path) = slot.get().and_then(Weak::upgrade) {
       return CachedPath(path);
@@ -379,9 +385,9 @@ impl CachedPathImpl {
           return CachedMetadata::Missing;
         };
         target.is_symlink = true;
-        CachedMetadata::Found {
+        CachedMetadata::Symlink {
           metadata: target,
-          size_hint: None,
+          canonicalizing: Box::default(),
         }
       })
       .await
@@ -403,9 +409,7 @@ impl CachedPathImpl {
     &self,
     fs: &(dyn FileSystem + Send + Sync),
   ) -> Option<InternedPath> {
-    let Realpath::Redirected { dependency, .. } = self.cached_realpath(fs).await.ok()? else {
-      return None;
-    };
+    let dependency = self.cached_realpath(fs).await.ok()?.dependency()?;
     // A failed probe ending in `..` must not mark an existing ancestor as missing.
     if self.is_missing() {
       self.path().file_name()?;
@@ -455,19 +459,12 @@ impl CachedPathImpl {
     if let Some(real) = self.canonicalized.get() {
       return Ok(real);
     }
-    // Most probes already have both pieces of metadata. Avoid boxing the recursive
-    // future unless the parent or the link itself still needs filesystem work.
     if let Some(meta) = self.meta.get()
-      && !meta.is_symlink()
+      && !matches!(meta, CachedMetadata::Symlink { .. })
       && let Some(parent) = self.parent()
       && let Some(resolved) = parent.canonicalized.get()
     {
-      let _ = self
-        .canonicalized
-        .set(self.realpath_from_parent(parent, resolved));
-      if let Some(real) = self.canonicalized.get() {
-        return Ok(real);
-      }
+      return Ok(self.realpath_from_parent(parent, resolved));
     }
     self.realpath_uncached(fs).await
   }
@@ -476,33 +473,42 @@ impl CachedPathImpl {
     &'a self,
     fs: &'a (dyn FileSystem + Send + Sync),
   ) -> BoxFuture<'a, io::Result<&'a Realpath>> {
-    Box::pin(self.canonicalized.get_or_try_init(move || async move {
-      if self.meta(fs).await.is_symlink() {
-        return fs
-          .canonicalize(&self.path)
-          .await
-          .map(|p| Realpath::classify(&self.path, p));
+    Box::pin(async move {
+      if let CachedMetadata::Symlink { canonicalizing, .. } = self.meta(fs).await {
+        let _guard = canonicalizing.lock().await;
+        if let Some(real) = self.canonicalized.get() {
+          return Ok(real);
+        }
+        let target = fs.canonicalize(&self.path).await?;
+        return Ok(
+          self
+            .canonicalized
+            .get_or_init(|| Realpath::classify(&self.path, target)),
+        );
       }
       let Some(parent) = self.parent() else {
-        return Ok(Realpath::Unchanged);
+        return Ok(self.canonicalized.get_or_init(|| Realpath::Unchanged));
       };
       let resolved = parent.cached_realpath(fs).await?;
       Ok(self.realpath_from_parent(parent, resolved))
-    }))
+    })
   }
 
-  fn realpath_from_parent(&self, parent: &CachedPath, resolved: &Realpath) -> Realpath {
-    let directory = resolved.path(parent.path());
-    if matches!(resolved, Realpath::Unchanged) && self.is_direct_child(directory) {
-      return Realpath::Unchanged;
-    }
-    let path = match self.path.components().next_back() {
-      Some(Utf8Component::Normal(name)) => directory.join_child(name),
-      // Apply `..` after resolving the parent, which may itself be a link.
-      Some(Utf8Component::ParentDir) => directory.parent().unwrap_or(directory).to_path_buf(),
-      _ => directory.to_path_buf(),
-    };
-    Realpath::classify(&self.path, path)
+  #[inline]
+  fn realpath_from_parent(&self, parent: &CachedPath, resolved: &Realpath) -> &Realpath {
+    self.canonicalized.get_or_init(|| {
+      let directory = resolved.path(parent.path());
+      if matches!(resolved, Realpath::Unchanged) && self.is_direct_child(directory) {
+        return Realpath::Unchanged;
+      }
+      let path = match self.path.components().next_back() {
+        Some(Utf8Component::Normal(name)) => directory.join_child(name),
+        // Apply `..` after resolving the parent, which may itself be a link.
+        Some(Utf8Component::ParentDir) => directory.parent().unwrap_or(directory).to_path_buf(),
+        _ => directory.to_path_buf(),
+      };
+      Realpath::classify(&self.path, path)
+    })
   }
 
   // Components discard repeated separators and trailing dots. Reuse the input only
@@ -513,8 +519,8 @@ impl CachedPathImpl {
     {
       // The cached parent is a byte-exact prefix on Unix.
       let separator = usize::from(!base.is_empty() && base != "/");
-      let name = &self.path.as_str()[base.len() + separator..];
-      rspack_paths::is_clean_relative_path(name)
+      let name = &self.path.as_str().as_bytes()[base.len() + separator..];
+      !matches!(name, b"" | b"." | b"..") && memchr::memchr(b'/', name).is_none()
     }
     #[cfg(not(unix))]
     {
@@ -549,7 +555,7 @@ impl CachedPath {
 
   pub async fn cached_node_modules(&self, cache: &Cache, ctx: &mut Ctx) -> Option<CachedPath> {
     let child = self.cached_child("node_modules", cache, &self.node_modules);
-    if let Some(CachedMetadata::Found { metadata, .. }) = child.meta.get() {
+    if let Some(metadata) = child.meta.get().and_then(CachedMetadata::metadata) {
       return metadata.is_dir.then_some(child);
     }
     child.is_dir(cache.fs.as_ref(), ctx).await.then_some(child)
@@ -580,8 +586,8 @@ impl CachedPath {
     // Avoid polling is_dir for known paths. Missing candidates still need
     // to be registered even when the package lookup below is a hit.
     loop {
-      let is_dir = match directory.meta.get() {
-        Some(CachedMetadata::Found { metadata, .. }) => metadata.is_dir,
+      let is_dir = match directory.meta.get().and_then(CachedMetadata::metadata) {
+        Some(metadata) => metadata.is_dir,
         _ => directory.is_dir(resolver.cache.fs.as_ref(), ctx).await,
       };
       if is_dir {
@@ -601,7 +607,13 @@ impl CachedPath {
       return Ok(
         dirs
           .nth(ctx.last_package.misses)
-          .and_then(|dir| dir.package_json_cell(resolver.options.symlinks).get())
+          .and_then(|dir| {
+            dir
+              .package_json
+              .get()?
+              .cell(resolver.options.symlinks)
+              .get()
+          })
           .and_then(Option::as_ref),
       );
     }
@@ -609,7 +621,10 @@ impl CachedPath {
     let mut misses = 0;
     let mut package = None;
     for dir in dirs {
-      package = dir.package_json(resolver, ctx).await?;
+      package = match dir.cached_package_json(resolver, ctx) {
+        Some(pkg) => pkg.as_ref(),
+        None => dir.load_package_json(resolver, ctx).await?,
+      };
       if package.is_some() {
         break;
       }
@@ -639,11 +654,49 @@ impl CachedPath {
     resolver: &ResolverInner,
     ctx: &mut Ctx,
   ) -> Result<Option<&Arc<PackageJson>>, ResolveError> {
-    let cell = self.package_json_cell(resolver.options.symlinks);
-    let result = match cell.get() {
+    match self.cached_package_json(resolver, ctx) {
       Some(pkg) => Ok(pkg.as_ref()),
-      None => self.package_json_uncached(resolver).await,
+      None => self.load_package_json(resolver, ctx).await,
+    }
+  }
+
+  #[inline]
+  fn cached_package_json(
+    &self,
+    resolver: &ResolverInner,
+    ctx: &mut Ctx,
+  ) -> Option<&Option<Arc<PackageJson>>> {
+    let cache = self.package_json.get()?;
+    let package = cache.cell(resolver.options.symlinks).get()?;
+    let symlinks = ctx.symlinks;
+    let deps = if package.is_some() {
+      &mut ctx.file_dependencies
+    } else {
+      &mut ctx.missing_dependencies
     };
+    if let Some(deps) = deps {
+      let path = cache.path.get()?.upgrade()?;
+      // A previous lookup may have parsed the manifest without tracking links.
+      let target = if symlinks {
+        path.canonicalized.get()?.dependency()
+      } else {
+        None
+      };
+      if Ctx::record_logical(deps, path.interned())
+        && let Some(target) = target
+      {
+        deps.push(target.clone());
+      }
+    }
+    Some(package)
+  }
+
+  async fn load_package_json(
+    &self,
+    resolver: &ResolverInner,
+    ctx: &mut Ctx,
+  ) -> Result<Option<&Arc<PackageJson>>, ResolveError> {
+    let result = self.package_json_uncached(resolver).await;
     if ctx.file_dependencies.is_some() {
       let path = self.package_json_path(&resolver.cache);
       if matches!(result, Ok(None)) {
@@ -672,9 +725,10 @@ impl CachedPath {
     &self,
     resolver: &ResolverInner,
   ) -> Result<Option<&Arc<PackageJson>>, ResolveError> {
-    // Change to `std::sync::OnceLock::get_or_try_init` when it is stable.
     self
-      .package_json_cell(resolver.options.symlinks)
+      .package_json
+      .get_or_init(Box::default)
+      .cell(resolver.options.symlinks)
       .get_or_try_init(|| async {
         let fs = resolver.cache.fs.as_ref();
         let manifest = self.package_json_path(&resolver.cache);

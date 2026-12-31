@@ -22,7 +22,7 @@ pub struct ResolveContextImpl {
   /// Files that were not found on file system
   pub missing_dependencies: Option<Vec<InternedPath>>,
 
-  symlinks: bool,
+  pub(super) symlinks: bool,
 
   /// The current resolving alias for bailing recursion alias.
   pub resolving_alias: Option<String>,
@@ -122,6 +122,15 @@ impl ResolveContext {
   }
 
   #[inline]
+  pub(super) fn record_logical(deps: &mut Vec<InternedPath>, logical: &InternedPath) -> bool {
+    if deps.last() == Some(logical) {
+      return false;
+    }
+    deps.push(logical.clone());
+    true
+  }
+
+  #[inline]
   async fn record(
     deps: Option<&mut Vec<InternedPath>>,
     path: &CachedPath,
@@ -131,12 +140,10 @@ impl ResolveContext {
     let Some(deps) = deps else {
       return;
     };
-    let logical = path.interned();
-    if deps.last() == Some(logical) {
-      return;
-    }
-    deps.push(logical.clone());
-    if symlinks && let Some(target) = path.dependency_target(fs).await {
+    if Self::record_logical(deps, path.interned())
+      && symlinks
+      && let Some(target) = path.dependency_target(fs).await
+    {
       deps.push(target);
     }
   }
