@@ -1562,11 +1562,11 @@ impl SplitChunksPlugin {
       })
       .take(PARALLEL_MODULE_GROUP_THRESHOLD)
       .collect::<Vec<_>>();
+    let update_limit = module_group_map.len() / 4;
     let keys_of_invalid_group = if candidates.len() < PARALLEL_MODULE_GROUP_THRESHOLD {
       let mut duplicated_modules = Vec::new();
       let mut invalid = Vec::new();
       let mut updated = 0;
-      let count = module_group_map.len();
       for index in candidates {
         let (key, group) = module_group_map
           .get_index_mut(index)
@@ -1581,7 +1581,7 @@ impl SplitChunksPlugin {
           CandidateUpdate::Discard => invalid.push(key.clone()),
           CandidateUpdate::Updated if matches!(ranking, GroupRanking::Tournament(_)) => {
             updated += 1;
-            if updated > count / 4 {
+            if updated > update_limit {
               ranking.use_scan();
             } else {
               ranking.changed(index);
@@ -1592,13 +1592,13 @@ impl SplitChunksPlugin {
       }
       invalid
     } else {
-      // Many groups may share a chunk but no modules. Only a surviving
-      // update invalidates the tree here. Removals are handled below.
+      // Chunk mask hits can far outnumber actual changes. Collect surviving
+      // updates by slot and invalidate them before swap removals move groups.
       let tracking = matches!(ranking, GroupRanking::Tournament(_));
-      let updated = AtomicBool::new(false);
-      let invalid = module_group_map
+      let (invalid, updated): (Vec<_>, Vec<_>) = module_group_map
         .par_iter_mut()
-        .map_init(Vec::new, |duplicated_modules, (key, group)| {
+        .enumerate()
+        .map_init(Vec::new, |duplicated_modules, (index, (key, group))| {
           if !group.may_have_chunks_in_mask(placed_chunk_mask) {
             return None;
           }
@@ -1609,18 +1609,19 @@ impl SplitChunksPlugin {
             module_sizes,
             duplicated_modules,
           ) {
-            CandidateUpdate::Discard => Some(key.clone()),
-            CandidateUpdate::Updated if tracking => {
-              updated.store(true, Ordering::Relaxed);
-              None
-            }
+            CandidateUpdate::Discard => Some(Either::Left(key.clone())),
+            CandidateUpdate::Updated if tracking => Some(Either::Right(index)),
             _ => None,
           }
         })
         .filter_map(std::convert::identity)
-        .collect::<Vec<_>>();
-      if updated.into_inner() {
+        .partition_map(std::convert::identity);
+      if updated.len() > update_limit {
         ranking.use_scan();
+      } else {
+        for index in updated {
+          ranking.changed(index);
+        }
       }
       invalid
     };

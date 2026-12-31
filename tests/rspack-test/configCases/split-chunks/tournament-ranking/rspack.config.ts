@@ -38,6 +38,14 @@ export default defineConfig({
         default: false,
         defaultVendors: false,
         shared: { maxInitialRequests: 3 },
+        // These groups share A0 but only contain an AD0 module. When
+        // A0B0C0 wins, cleanup runs in parallel and only A0B0 loses rank.
+        ...Object.fromEntries(
+          Array.from({ length: 1024 }, (_, i) => [
+            `overlap-${i}`,
+            { test: /[\\/]m3\.js$/, maxInitialRequests: 3 },
+          ]),
+        ),
       },
     },
   },
