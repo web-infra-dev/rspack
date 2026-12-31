@@ -1,5 +1,5 @@
+mod aggregator;
 mod event_source;
-mod executor;
 #[allow(dead_code)]
 mod graph;
 mod ignored;
@@ -24,7 +24,7 @@ use std::{
   time::SystemTime,
 };
 
-use executor::{Aggregated, Executor};
+use aggregator::{Aggregated, Aggregator};
 use graph::messages::EngineMsg;
 use ignored::IgnoredMatcher;
 pub use ignored::{FsWatcherIgnored, FsWatcherIgnoredItem, IgnoredFn};
@@ -163,12 +163,6 @@ pub struct FsWatcherOptions {
 const WATCHER_UNAVAILABLE: &str =
   "The watcher has been stopped and cannot accept new watch requests";
 
-pub(crate) fn spawn_boxed(
-  fut: Pin<Box<dyn Future<Output = ()> + Send>>,
-) -> tokio::task::JoinHandle<()> {
-  tokio::spawn(fut)
-}
-
 #[cfg(feature = "testing")]
 #[inline(never)]
 pub(crate) fn spawn_current_thread_runtime(
@@ -199,7 +193,7 @@ pub struct FsWatcher {
   engine_tx: mpsc::UnboundedSender<EngineMsg>,
   closed: tokio::sync::watch::Receiver<bool>,
   actor_thread: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
-  /// Shared with the executor so `getInfo()` / `peek_aggregated()` can drain synchronously.
+  /// Shared with the aggregator so `getInfo()` / `peek_aggregated()` can drain synchronously.
   aggregated: Aggregated,
   #[cfg(feature = "testing")]
   executor_trace: testing::ExecutorTrace,
@@ -208,24 +202,22 @@ pub struct FsWatcher {
 impl FsWatcher {
   /// Creates a new [`FsWatcher`] instance with the specified options and ignored paths.
   pub fn new(options: FsWatcherOptions, ignored: FsWatcherIgnored) -> Self {
-    let (resolved_tx, resolved_rx) = mpsc::unbounded_channel();
     let (engine_tx, engine_rx) = mpsc::unbounded_channel();
     let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);
 
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
     let paused = Arc::new(AtomicBool::new(false));
-    let executor = Executor::new(resolved_rx, options.aggregate_timeout, Arc::clone(&paused));
-    let aggregated = executor.aggregated();
+    let aggregator = Aggregator::new(options.aggregate_timeout, Arc::clone(&paused));
+    let aggregated = aggregator.aggregated();
     #[cfg(feature = "testing")]
-    let executor_trace = executor.trace();
+    let executor_trace = aggregator.trace();
 
     let handle = graph::actor::spawn_engine_thread(
       &options,
       matcher,
-      executor,
+      aggregator,
       graph::messages::WeakEngineTx::new(&engine_tx),
       engine_rx,
-      resolved_tx,
       closed_tx,
     );
 

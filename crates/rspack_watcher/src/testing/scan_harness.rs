@@ -11,7 +11,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::{DirectoryScanState, ScanDelta, WatchOrderRecorder};
 use crate::{
-  FsEventKind, ResolvedEvents, TimeInfoEntries,
+  FsEventKind, TimeInfoEntries,
   event_source::FakeEventSource,
   graph::{
     DirEvent, LogicalKind, SubConsumer, WatcherEngine,
@@ -32,7 +32,6 @@ struct ScanHarnessInner {
   engine: WatcherEngine,
   _engine_tx: UnboundedSender<EngineMsg>,
   engine_rx: UnboundedReceiver<EngineMsg>,
-  resolved_rx: UnboundedReceiver<ResolvedEvents>,
   pending_scans: VecDeque<ScanRequest>,
 }
 
@@ -52,7 +51,7 @@ impl ScanHarnessInner {
   }
 
   fn drain_resolved(&mut self, out: &mut Vec<(InternedPath, FsEventKind)>) {
-    while let Ok(batch) = self.resolved_rx.try_recv() {
+    while let Some(batch) = self.engine.resolved_events.pop_front() {
       for ev in batch.raw {
         if let Some(kind) = ev.kind.as_fs_event_kind() {
           let kind = match kind {
@@ -81,13 +80,11 @@ impl ScanHarness {
   pub fn new(ignored: crate::FsWatcherIgnored, follow_symlinks: bool) -> Self {
     let matcher = Arc::new(IgnoredMatcher::new(ignored));
     let (engine_tx, engine_rx) = unbounded_channel();
-    let (resolved_tx, resolved_rx) = unbounded_channel();
     let mut engine = WatcherEngine::new(
       matcher,
       follow_symlinks,
       Box::new(FakeEventSource::default()),
       WeakEngineTx::new(&engine_tx),
-      resolved_tx,
     );
     engine.scan_scheduler.set_auto_pump(false);
     Self {
@@ -95,7 +92,6 @@ impl ScanHarness {
         engine,
         _engine_tx: engine_tx,
         engine_rx,
-        resolved_rx,
         pending_scans: VecDeque::new(),
       })),
     }

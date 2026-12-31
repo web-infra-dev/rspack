@@ -5,11 +5,11 @@ use std::sync::{
 
 use rspack_paths::InternedPath;
 use rspack_util::fx_hash::FxHashSet;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::Notify;
 
 use crate::{
   EventAggregateHandler, EventHandler, FsEvent, FsEventKind, RawEvent, ResolvedEvents,
-  executor::Executor,
+  aggregator::Aggregator,
 };
 
 struct Delivery(Arc<Notify>);
@@ -38,22 +38,19 @@ impl EventAggregateHandler for NoAggregate {
 pub async fn pending_executor_snapshots(
   events: impl IntoIterator<Item = (InternedPath, FsEventKind)>,
 ) -> Vec<(FxHashSet<String>, FxHashSet<String>)> {
-  let (tx, rx) = mpsc::unbounded_channel();
   let paused = Arc::new(AtomicBool::new(false));
-  let mut executor = Executor::new(rx, None, Arc::clone(&paused));
+  let mut aggregator = Aggregator::new(None, Arc::clone(&paused));
   let delivered = Arc::new(Notify::new());
-  executor
-    .wait_for_execute(
-      Box::new(NoAggregate),
-      Box::new(Delivery(Arc::clone(&delivered))),
-    )
-    .await;
+  aggregator.attach_handlers(
+    Box::new(NoAggregate),
+    Box::new(Delivery(Arc::clone(&delivered))),
+  );
   paused.store(true, Ordering::Relaxed);
 
-  let pending = executor.aggregated();
+  let pending = aggregator.aggregated();
   let mut snapshots = Vec::new();
   for (path, kind) in events {
-    tx.send(ResolvedEvents {
+    aggregator.push(ResolvedEvents {
       dependencies: vec![FsEvent {
         path: path.clone(),
         kind,
@@ -63,12 +60,11 @@ pub async fn pending_executor_snapshots(
         kind: kind.into(),
       }],
       recovered: Vec::new(),
-    })
-    .expect("executor should be listening");
+    });
     delivered.notified().await;
     let files = pending.lock().expect("aggregated sets poisoned");
     snapshots.push((files.changed.clone(), files.deleted.clone()));
   }
-  executor.close().await;
+  aggregator.close();
   snapshots
 }
