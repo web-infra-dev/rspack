@@ -6,8 +6,9 @@ mod options;
 mod utils;
 
 use asset::{
-  collect_assets_for_module, collect_assets_from_chunk, collect_usage_files_for_module,
-  empty_assets_group, merge_assets_group, module_source_path, normalize_assets_group,
+  collect_assets_for_module, collect_assets_from_chunk, collect_sync_assets_from_chunk,
+  collect_usage_files_for_module, empty_assets_group, merge_assets_group, module_source_path,
+  normalize_assets_group,
 };
 use camino::Utf8Path as Path;
 use data::{
@@ -654,13 +655,12 @@ fn emit_manifest_assets(
 
       let mut assets = empty_assets_group();
       for chunk_ukey in chunk_ids {
-        let chunk_assets = collect_assets_from_chunk(compilation, &chunk_ukey, entry_point_names);
+        let chunk_assets =
+          collect_sync_assets_from_chunk(compilation, &chunk_ukey, entry_point_names);
         assets.js.sync.extend(chunk_assets.js.sync);
         assets.css.sync.extend(chunk_assets.css.sync);
       }
       normalize_assets_group(&mut assets);
-      assets.js.r#async.clear();
-      assets.css.r#async.clear();
       shared_asset_files.extend(assets.js.sync.iter().cloned());
       shared_asset_files.extend(assets.css.sync.iter().cloned());
       shared.stats.assets = assets;
