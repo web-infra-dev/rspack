@@ -192,7 +192,7 @@ impl SplitChunksPlugin {
       .map(|(_, groups)| groups.as_slice())
       .collect::<Vec<_>>();
     let native_matches =
-      self.prepare_native_cache_group_matches(&all_modules, &stages, compilation);
+      self.prepare_native_cache_group_matches(&all_modules, &module_chunks, &stages, compilation);
     let priority_len = priority_cache_groups.len();
     for (index, ((_, cache_groups), native_matches)) in priority_cache_groups
       .into_iter()
@@ -297,6 +297,7 @@ impl SplitChunksPlugin {
           compilation,
           available_module_chunks,
           &chunk_index_map,
+          &module_sizes,
         )
         .await?;
       tracing::trace!("prepared module_group_map {:#?}", module_group_map);
@@ -609,10 +610,21 @@ impl SplitChunksPlugin {
 
         self.split_from_original_chunks(&used_chunks, new_chunk, compilation);
 
+        // A shared placement is a subset of the winner's modules. Only a
+        // complete placement can reuse the winner's already computed sum.
+        let placed_exact_size = match &placed_module_chunks {
+          ModuleChunkMap::Shared { modules, .. }
+            if !module_group_map.is_empty() && modules.len() == module_group.modules.len() =>
+          {
+            module_group.exact_shared_size()
+          }
+          _ => None,
+        };
         self.remove_all_modules_from_other_module_groups(
           &placed_module_chunks,
           &mut module_group_map,
           &module_sizes,
+          placed_exact_size,
           &mut ranking,
         );
 

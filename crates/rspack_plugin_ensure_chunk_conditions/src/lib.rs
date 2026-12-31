@@ -1,4 +1,8 @@
-use rspack_core::{Compilation, CompilationOptimizeChunks, ExternalModule, Logger, Plugin};
+use std::any::{Any, TypeId};
+
+use rspack_core::{
+  Compilation, CompilationOptimizeChunks, ExternalModule, Logger, NormalModule, Plugin, SelfModule,
+};
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -14,6 +18,17 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
   let start = logger.time("ensure chunk conditions");
   let mut source_module_chunks = HashMap::default();
   for (module_id, module) in compilation.get_module_graph().modules() {
+    let module_type = Any::type_id(module.as_ref());
+    if module_type == TypeId::of::<NormalModule>() || module_type == TypeId::of::<SelfModule>() {
+      // These concrete modules return None for every chunk. Do not enumerate
+      // memberships just to make that same query for each of their chunks.
+      #[cfg(debug_assertions)]
+      let _ = compilation
+        .build_chunk_graph_artifact
+        .chunk_graph
+        .get_module_chunks(module.identifier());
+      continue;
+    }
     let external_module = module.downcast_ref::<ExternalModule>();
     let module_chunks = compilation
       .build_chunk_graph_artifact

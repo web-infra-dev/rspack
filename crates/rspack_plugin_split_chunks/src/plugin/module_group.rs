@@ -18,11 +18,13 @@ use itertools::{Either, Itertools};
 use rayon::prelude::*;
 use rspack_collections::SsoHashSet;
 use rspack_core::{
-  ChunkByUkey, ChunkUkey, Compilation, ExportsInfoArtifact, Module, ModuleIdentifier, UsageKey,
+  ChunkByUkey, ChunkUkey, Compilation, ExportsInfoArtifact, Module, ModuleIdentifier, SourceType,
+  UsageKey,
 };
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_util::{fx_hash::FxDashMap, tracing_preset::TRACING_BENCH_TARGET};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use smallvec::SmallVec;
 use tokio::sync::OnceCell;
 use tracing::instrument;
 
@@ -37,7 +39,9 @@ use crate::{
     is_default_module_type_filter,
   },
   min_size::remove_min_size_violating_modules,
-  module_group::{CandidateUpdate, IndexedCacheGroup, ModuleGroup, ModuleGroupKey},
+  module_group::{
+    CandidateUpdate, ExactSharedSize, IndexedCacheGroup, ModuleGroup, ModuleGroupKey,
+  },
   options::{
     cache_group::CacheGroup,
     cache_group_test::{CacheGroupTest, CacheGroupTestFnCtx},
@@ -91,12 +95,24 @@ impl ChunkCombination {
 struct PreparedCombinations {
   values: Vec<ChunkCombination>,
   original_len: usize,
+  // Position of this row in the canonical (chunk count, key) order.
+  original_index: usize,
 }
 
 impl PreparedCombinations {
   fn original(&self) -> &ChunkCombination {
     // Both indexes append the original after its subsets, before any intersections.
     &self.values[self.original_len - 1]
+  }
+
+  fn eligible_originals(&self, min_chunks: usize) -> &[ChunkCombination] {
+    // Both subset indexes preserve ascending chunk count. Only groups with
+    // a stricter minimum than the first subset need to search for the cutoff.
+    let originals = self.get(false);
+    if originals[0].len() >= min_chunks {
+      return originals;
+    }
+    &originals[originals.partition_point(|candidate| candidate.len() < min_chunks)..]
   }
 
   fn get(&self, include_intersections: bool) -> &[ChunkCombination] {
@@ -442,6 +458,62 @@ impl ChunkCombinations<'_> {
   }
 }
 
+// First collect module indices by their original row, then collect the
+// contributing slices of indices by candidate row.
+struct RowBucket<'a, T> {
+  row: &'a PreparedCombinations,
+  items: SmallVec<[T; 4]>,
+}
+
+impl<'a, T> RowBucket<'a, T> {
+  fn push(buckets: &mut Vec<Self>, slots: &mut [usize], row: &'a PreparedCombinations, item: T) {
+    // Slots are reused across passes and cache groups. A stale slot is safe
+    // to reuse only if it points to this row in the current vector.
+    let slot = &mut slots[row.original_index];
+    if buckets
+      .get(*slot)
+      .is_none_or(|bucket| bucket.row.original_index != row.original_index)
+    {
+      *slot = buckets.len();
+      buckets.push(Self {
+        row,
+        items: SmallVec::new(),
+      });
+    }
+    buckets[*slot].items.push(item);
+  }
+}
+
+impl RowBucket<'_, &[usize]> {
+  fn into_group(
+    self,
+    indexed: &IndexedCacheGroup<'_>,
+    all_modules: &[ModuleIdentifier],
+  ) -> (ModuleGroupKey, ModuleGroup) {
+    let combination = self.row.original();
+    let mut group = indexed.new_anonymous_group();
+    // Merge sorted indices to preserve insertion order and the resulting
+    // hash-set iteration order used for floating-point size sums.
+    let insert = |&module: &usize| {
+      group.modules.insert(all_modules[module]);
+    };
+    match self.items.as_slice() {
+      [row] => row.iter().for_each(insert),
+      [a, b] => a.iter().merge(b.iter()).for_each(insert),
+      [a, b, c] => a.iter().merge(b.iter()).merge(c.iter()).for_each(insert),
+      rows => rows.iter().map(|row| row.iter()).kmerge().for_each(insert),
+    }
+    group.chunks.extend(combination.iter().copied());
+    (indexed.anonymous_key(combination.key), group)
+  }
+}
+
+#[derive(Clone, Default)]
+struct DirectGroupRow {
+  modules: Vec<usize>,
+  size: u64,
+}
+
 impl Combinator {
   fn candidates(&self, used_exports: bool) -> Option<&CandidateRelations> {
     if used_exports {
@@ -451,12 +523,84 @@ impl Combinator {
     }
   }
 
+  fn prepare_original_groups(
+    &self,
+    indexed: &IndexedCacheGroup<'_>,
+    matches: &FixedBitSet,
+    all_modules: &[ModuleIdentifier],
+    module_chunks: &[SsoHashSet<ChunkUkey>],
+    row_slots: &mut Vec<usize>,
+  ) -> Vec<(ModuleGroupKey, ModuleGroup)> {
+    let min_chunks = (indexed.cache_group.min_chunks as usize).max(1);
+    let row_count = self.combinations.len();
+    // Check actual membership before resolving the key, which can collide.
+    let mut matched = matches
+      .ones()
+      .filter(|&i| module_chunks[i].len() >= min_chunks)
+      .map(|i| (i, self.get_non_used_exports_combs(i)));
+
+    // Avoid parallel setup for small groups, but cap serial work even when
+    // many unrelated rows inflate the graph.
+    const MIN_SPARSE_VISITS: usize = 32;
+    const MAX_SPARSE_VISITS: usize = 512;
+    let budget = row_count.clamp(MIN_SPARSE_VISITS, MAX_SPARSE_VISITS);
+    // Count only eligible subsets. Keep the first over-budget match so the
+    // second path can resume the iterator without rescanning hits.
+    let mut prefix = SmallVec::<[_; 4]>::new();
+    let remaining = matched.try_fold(budget, |budget, (i, combinations)| {
+      prefix.push((i, combinations));
+      budget.checked_sub(combinations.eligible_originals(min_chunks).len())
+    });
+    if prefix.is_empty() {
+      return Vec::new();
+    }
+
+    if remaining.is_some() {
+      let mut groups = FxHashMap::default();
+      for (module_index, combinations) in prefix {
+        for combination in combinations.eligible_originals(min_chunks) {
+          groups
+            .entry(indexed.anonymous_key(combination.key))
+            .or_insert_with(|| indexed.new_anonymous_group())
+            .add_module_with_shared_chunks(all_modules[module_index], combination.iter().copied());
+        }
+      }
+      return groups.into_iter().collect();
+    }
+
+    row_slots.resize(row_count, 0);
+    let mut matched_rows = Vec::new();
+    for (module_index, row) in prefix.into_iter().chain(matched) {
+      RowBucket::push(&mut matched_rows, row_slots, row, module_index);
+    }
+
+    let mut candidates = Vec::with_capacity(matched_rows.len());
+    for bucket in &matched_rows {
+      for combination in bucket.row.eligible_originals(min_chunks) {
+        let row = &self.combinations[&combination.key];
+        RowBucket::push(&mut candidates, row_slots, row, bucket.items.as_slice());
+      }
+    }
+
+    // Sort compact candidates before expanding them into much larger groups.
+    // The final sort still handles sparse groups and mixed paths.
+    candidates.sort_unstable_by_key(|candidate| candidate.row.original().key);
+    let build_group =
+      |candidate: RowBucket<'_, &[usize]>| candidate.into_group(indexed, all_modules);
+    if candidates.len() <= 1 {
+      candidates.into_iter().map(build_group).collect()
+    } else {
+      candidates.into_par_iter().map(build_group).collect()
+    }
+  }
+
   fn prepare_direct_groups(
     &self,
     indexed: &IndexedCacheGroup<'_>,
     matches: &[AtomicBool],
     all_modules: &[ModuleIdentifier],
     chunks_by_index: &[ChunkUkey],
+    module_sizes: &ModuleSizes,
   ) -> Vec<(ModuleGroupKey, ModuleGroup)> {
     let cache_group = indexed.cache_group;
     let candidates = self
@@ -468,7 +612,11 @@ impl Combinator {
       .enumerate()
       .map(|(i, key)| (*key, i))
       .collect();
-    let mut modules_by_row = vec![vec![]; rows.len()];
+    let mut modules_by_row = vec![DirectGroupRow::default(); rows.len()];
+    // Each module can occur at most once without used-export partitions. A
+    // u32 size times at most 2^21 modules fits in the exact integer f64 range.
+    let mut exact_sizes = !cache_group.used_exports && matches.len() <= 1 << 21;
+    let mut source_type: Option<SourceType> = None;
     for (module, matched) in matches.iter().enumerate() {
       if !matched.load(Ordering::Relaxed) {
         continue;
@@ -476,13 +624,20 @@ impl Combinator {
       if cache_group.used_exports {
         for key in &self.grouped_by_exports[module] {
           if let Some(row) = rows.get(key) {
-            modules_by_row[*row].push(module);
+            modules_by_row[*row].modules.push(module);
           }
         }
       } else if let Some(key) = self.non_used_exports_chunks_keys[module]
         && let Some(row) = rows.get(&key)
       {
-        modules_by_row[*row].push(module);
+        let row = &mut modules_by_row[*row];
+        row.modules.push(module);
+        if exact_sizes {
+          match module_sizes[&all_modules[module]].single_exact_integer() {
+            Some((ty, size)) if *source_type.get_or_insert(ty) == ty => row.size += size,
+            _ => exact_sizes = false,
+          }
+        }
       }
     }
     candidates
@@ -492,20 +647,31 @@ impl Combinator {
         if chunks.len() < cache_group.min_chunks as usize {
           return None;
         }
-        let mut group = ModuleGroup::new(None, indexed.cache_group_index, cache_group);
+        let mut group = indexed.new_anonymous_group();
         // These rows and module keys belong to the current priority snapshot.
         // Candidate support already proves containment; no per-module chunk scan
         // is needed, and synthesized candidates never need an expanded cache row.
+        let mut total = 0;
         for row in support {
+          let row = &modules_by_row[*row];
           group.modules.extend(
-            modules_by_row[*row]
+            row
+              .modules
               .iter()
               .copied()
               .map(|module| all_modules[module]),
           );
+          total += row.size;
         }
         if group.modules.is_empty() {
           return None;
+        }
+        // Without used-export partitions, each module belongs to one original
+        // row. The support contains each row once. Nonnegative integers with
+        // a total <= 2^53 add exactly in any order, including the group's
+        // original hash-set iteration order. All other cases accumulate as before.
+        if exact_sizes && let Some(ty) = source_type {
+          group.set_initial_size_hint(ty, total);
         }
         group.chunks.extend(
           chunks
@@ -518,11 +684,7 @@ impl Combinator {
         for chunk in chunks {
           chunk.hash(&mut hasher);
         }
-        let key = ModuleGroupKey::Anonymous {
-          cache_group_index: indexed.cache_group_index,
-          chunks_key: hasher.finish(),
-        };
-        Some((key, group))
+        Some((indexed.anonymous_key(hasher.finish()), group))
       })
       .collect()
   }
@@ -666,7 +828,8 @@ impl Combinator {
     }
     let rows = chunk_sets_by_count
       .par_iter()
-      .map(|set| {
+      .enumerate()
+      .map(|(original_index, set)| {
         let mut values = chunk_sets_by_count
           .iter()
           .take_while(|candidate| candidate.len() < set.len())
@@ -678,6 +841,7 @@ impl Combinator {
           set.key,
           PreparedCombinations {
             original_len: values.len(),
+            original_index,
             values,
           },
         )
@@ -738,6 +902,7 @@ impl Combinator {
             originals[index].key,
             PreparedCombinations {
               original_len: values.len(),
+              original_index: index,
               values,
             },
           )
@@ -995,6 +1160,13 @@ fn is_native_cache_group(group: &crate::CacheGroup) -> bool {
     && !matches!(group.name, ChunkNameGetter::Fn(_))
 }
 
+fn order_module_groups(mut groups: Vec<(ModuleGroupKey, ModuleGroup)>) -> ModuleGroupMap {
+  groups.sort_by(|a, b| a.0.cmp(&b.0));
+  let mut ordered = ModuleGroupMap::with_capacity_and_hasher(groups.len(), Default::default());
+  ordered.extend(groups);
+  ordered
+}
+
 impl SplitChunksPlugin {
   fn can_prepare_native_cache_groups(cache_groups: &[IndexedCacheGroup<'_>]) -> bool {
     cache_groups
@@ -1005,6 +1177,7 @@ impl SplitChunksPlugin {
   pub(crate) fn prepare_native_cache_group_matches(
     &self,
     all_modules: &[ModuleIdentifier],
+    module_chunks: &[SsoHashSet<ChunkUkey>],
     stages: &[&[IndexedCacheGroup<'_>]],
     compilation: &Compilation,
   ) -> Vec<Option<Vec<FixedBitSet>>> {
@@ -1031,12 +1204,20 @@ impl SplitChunksPlugin {
         })
         .collect::<Vec<_>>()
     };
-    if !eligible.iter().any(|&eligible| eligible) {
+    // Priorities only remove original memberships. A module below every
+    // native group's minimum can never qualify, even at a later priority.
+    let Some(min_chunks) = stages
+      .iter()
+      .zip(&eligible)
+      .filter(|(_, eligible)| **eligible)
+      .flat_map(|(groups, _)| groups.iter())
+      .map(|indexed| indexed.cache_group.min_chunks as usize)
+      .min()
+    else {
       return allocate_matches(all_modules.len());
-    }
+    };
 
-    // Module conditions do not change between priorities. Each bitmap stores
-    // the full type, layer and test match. Chunk membership is checked later.
+    // Retest each group's own minimum against the remaining chunks later.
     let module_graph = compilation.get_module_graph();
     let modules_per_job = all_modules
       .len()
@@ -1044,9 +1225,13 @@ impl SplitChunksPlugin {
       .max(1);
     let matched_chunks = all_modules
       .par_chunks(modules_per_job)
-      .map(|modules| {
+      .zip(module_chunks.par_chunks(modules_per_job))
+      .map(|(modules, chunks)| {
         let mut matches = allocate_matches(modules.len());
         for (module_index, identifier) in modules.iter().enumerate() {
+          if chunks[module_index].len() < min_chunks {
+            continue;
+          }
           let module = module_graph
             .module_by_identifier(identifier)
             .expect("should have module");
@@ -1123,7 +1308,35 @@ impl SplitChunksPlugin {
     compilation: &Compilation,
     module_chunks: &[SsoHashSet<ChunkUkey>],
     chunk_index_map: &FxHashMap<ChunkUkey, u32>,
+    module_sizes: &ModuleSizes,
   ) -> Result<ModuleGroupMap> {
+    // Pretested anonymous groups with unchanged chunk sets can build one
+    // candidate at a time in parallel, without a shared entry per module.
+    if let Some(matches) = &native_matches
+      && Self::can_prepare_native_cache_groups(&cache_groups)
+      && cache_groups.iter().all(|indexed| {
+        let group = indexed.cache_group;
+        !group.used_exports
+          && matches!(group.chunk_filter, ChunkFilter::All)
+          && matches!(group.name, ChunkNameGetter::Disabled)
+          && (self.dedup_depth == 0 || !indexed.uses_intersections())
+      })
+    {
+      debug_assert_eq!(matches.len(), cache_groups.len());
+      let mut groups = Vec::new();
+      let mut row_slots = Vec::new();
+      for (indexed, matches) in cache_groups.iter().zip(matches) {
+        groups.extend(combinator.prepare_original_groups(
+          indexed,
+          matches,
+          all_modules,
+          module_chunks,
+          &mut row_slots,
+        ));
+      }
+      return Ok(order_module_groups(groups));
+    }
+
     let module_graph = compilation.get_module_graph();
     let module_group_map: FxDashMap<ModuleGroupKey, ModuleGroup> = FxDashMap::default();
     // Only function filters use this preparation-scoped memo. Native-only
@@ -1308,13 +1521,8 @@ impl SplitChunksPlugin {
             && !has_name_batch_getter
           {
             let mut module_group = module_group_map
-              .entry(ModuleGroupKey::Anonymous {
-                cache_group_index: indexed_cache_group.cache_group_index,
-                chunks_key: chunk_combination.key,
-              })
-              .or_insert_with(|| {
-                ModuleGroup::new(None, indexed_cache_group.cache_group_index, cache_group)
-              });
+              .entry(indexed_cache_group.anonymous_key(chunk_combination.key))
+              .or_insert_with(|| indexed_cache_group.new_anonymous_group());
             module_group.add_module_with_shared_chunks(
               module.identifier(),
               chunk_combination.iter().copied(),
@@ -1528,16 +1736,12 @@ impl SplitChunksPlugin {
             matches,
             all_modules,
             &chunks_by_index,
+            module_sizes,
           ));
         }
       }
     }
-    let module_group_count = result.len();
-    result.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut ordered_result =
-      ModuleGroupMap::with_capacity_and_hasher(module_group_count, Default::default());
-    ordered_result.extend(result);
-    Ok(ordered_result)
+    Ok(order_module_groups(result))
   }
 
   // #[tracing::instrument(skip_all)]
@@ -1546,6 +1750,7 @@ impl SplitChunksPlugin {
     placed_module_chunks: &ModuleChunkMap,
     module_group_map: &mut ModuleGroupMap,
     module_sizes: &ModuleSizes,
+    placed_exact_size: Option<ExactSharedSize>,
     ranking: &mut GroupRanking,
   ) {
     if module_group_map.is_empty() {
@@ -1576,6 +1781,7 @@ impl SplitChunksPlugin {
           group,
           placed_module_chunks,
           module_sizes,
+          placed_exact_size,
           &mut duplicated_modules,
         ) {
           CandidateUpdate::Discard => invalid.push(key.clone()),
@@ -1607,6 +1813,7 @@ impl SplitChunksPlugin {
             group,
             placed_module_chunks,
             module_sizes,
+            placed_exact_size,
             duplicated_modules,
           ) {
             CandidateUpdate::Discard => Some(Either::Left(key.clone())),
@@ -1644,6 +1851,7 @@ impl SplitChunksPlugin {
     other_module_group: &mut ModuleGroup,
     placed_module_chunks: &ModuleChunkMap,
     module_sizes: &ModuleSizes,
+    placed_exact_size: Option<ExactSharedSize>,
     duplicated_modules: &mut Vec<ModuleIdentifier>,
   ) -> CandidateUpdate {
     duplicated_modules.clear();
@@ -1652,6 +1860,7 @@ impl SplitChunksPlugin {
       placed_module_chunks,
       cache_group,
       module_sizes,
+      placed_exact_size,
       duplicated_modules,
     ) {
       CandidateUpdate::Updated => {}
