@@ -6,7 +6,7 @@ use std::{
 };
 
 use cow_utils::CowUtils;
-use memchr::{memchr, memchr2, memchr2_iter, memchr3};
+use memchr::{memchr, memchr_iter, memchr2, memchr2_iter, memchr3};
 use regex::Regex;
 #[cfg(windows)]
 use rspack_paths::dos_device_path_prefix_len;
@@ -402,8 +402,99 @@ fn push_relative_segments(
   push_absolute_to_request(context, &identifier[start..], out);
 }
 
+/// Validates the path components and the caller's outer segment delimiters in
+/// one scan. Queries and inputs requiring either splitter use the original
+/// path, including the special meanings of trailing slashes and separators.
+#[inline]
+fn single_relative_component<'a, const PIPE: bool>(
+  context: &str,
+  path: &'a str,
+) -> Option<&'a str> {
+  if !cfg!(unix) {
+    return None;
+  }
+  let rel = if context == "/" {
+    path.strip_prefix('/')?
+  } else {
+    if !context.starts_with('/') || context.ends_with('/') {
+      return None;
+    }
+    let complex_prefix = if PIPE {
+      memchr3(b'?', b'!', b'|', context.as_bytes())
+    } else {
+      memchr2(b'?', b'!', context.as_bytes())
+    };
+    if complex_prefix.is_some() {
+      return None;
+    }
+    path.strip_prefix(context)?.strip_prefix('/')?
+  };
+
+  let bytes = rel.as_bytes();
+  let (blocks, tail) = bytes.as_chunks::<16>();
+  let mut start = 0;
+  let mut offset = 0;
+  let bad_component = |start, end| matches!(&bytes[start..end], b"" | b"." | b"..");
+  for &block in blocks {
+    let block = Simd::from_array(block);
+    // '/' and '?' differ only in bit 4. The byte at an event still decides
+    // whether this is a directory boundary or a request for the legacy path.
+    let mut events =
+      (block | Simd::splat(0x10)).simd_eq(Simd::splat(b'?')) | block.simd_eq(Simd::splat(b'!'));
+    if PIPE {
+      events |= block.simd_eq(Simd::splat(b'|'));
+    }
+    let mut events = events.to_bitmask();
+    while events != 0 {
+      let at = offset + events.trailing_zeros() as usize;
+      if bytes[at] != b'/' || bad_component(start, at) {
+        return None;
+      }
+      start = at + 1;
+      events &= events - 1;
+    }
+    offset += 16;
+  }
+  for (i, &byte) in tail.iter().enumerate() {
+    match byte {
+      b'?' | b'!' => return None,
+      b'|' if PIPE => return None,
+      b'/' => {
+        let at = offset + i;
+        if bad_component(start, at) {
+          return None;
+        }
+        start = at + 1;
+      }
+      _ => {}
+    }
+  }
+  (!bad_component(start, bytes.len())).then_some(rel)
+}
+
+/// Context-relative loader request (split only on `!`, not `|`).
+#[doc(hidden)]
+pub fn contextify_loader_request(context: &str, request: &str) -> String {
+  if let Some(relative) = single_relative_component::<false>(context, request) {
+    return concat_string!("./", relative);
+  }
+  let mut result = String::with_capacity(request.len());
+  push_relative_segments(
+    context,
+    request,
+    memchr_iter(b'!', request.as_bytes()),
+    &mut result,
+  );
+  result
+}
+
 /// Appends the context-relative identifier without clearing `out`.
 pub fn push_make_paths_relative(context: &str, identifier: &str, out: &mut String) {
+  if let Some(relative) = single_relative_component::<true>(context, identifier) {
+    out.push_str("./");
+    out.push_str(relative);
+    return;
+  }
   let separators = memchr2_iter(b'|', b'!', identifier.as_bytes());
   push_relative_segments(context, identifier, separators, out);
 }

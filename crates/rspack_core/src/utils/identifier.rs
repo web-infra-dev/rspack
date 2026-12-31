@@ -1,11 +1,10 @@
 use std::borrow::Cow;
 
-use memchr::memchr_iter;
 use rspack_paths::Utf8Path;
 use rspack_sources::SourceMap;
 use rspack_util::{
   concat_string,
-  identifier::{make_paths_relative, push_absolute_to_request},
+  identifier::{contextify_loader_request, make_paths_relative},
 };
 use swc_core::ecma::utils::is_valid_prop_ident;
 
@@ -18,18 +17,7 @@ pub fn to_module_export_name(name: &str) -> String {
 }
 
 pub fn contextify(context: impl AsRef<Utf8Path>, request: &str) -> String {
-  let context = context.as_ref().as_str();
-  let mut result = String::with_capacity(request.len());
-  let mut last = 0;
-
-  for index in memchr_iter(b'!', request.as_bytes()) {
-    push_absolute_to_request(context, &request[last..index], &mut result);
-    result.push('!');
-    last = index + 1;
-  }
-
-  push_absolute_to_request(context, &request[last..], &mut result);
-  result
+  contextify_loader_request(context.as_ref().as_str(), request)
 }
 
 /// Converts a source path to a context-relative `webpack://` URL, preserving existing URLs.
