@@ -11,7 +11,7 @@ use std::{
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use dashmap::{DashMap, Entry};
 use futures::future::BoxFuture;
-use rspack_paths::{InternedPath, Utf8PathExt, hash_path};
+use rspack_paths::{InternedPath, Utf8PathExt, hash_path, parent_path};
 use rustc_hash::FxHasher;
 use tokio::sync::OnceCell as OnceLock;
 
@@ -152,20 +152,6 @@ impl Hash for CachedPath {
   fn hash<H: Hasher>(&self, state: &mut H) {
     self.0.hash.hash(state);
   }
-}
-
-fn parent_path(path: &Utf8Path) -> Option<&Utf8Path> {
-  // Use the last separator only when neither component needs trimming.
-  #[cfg(unix)]
-  if let Some((dir, name)) = path.as_str().rsplit_once('/')
-    && !dir.is_empty()
-    && !dir.ends_with('/')
-    && !dir.ends_with("/.")
-    && !matches!(name, "" | ".")
-  {
-    return Some(Utf8Path::new(dir));
-  }
-  path.parent()
 }
 
 /// Mirrors [`hash_path`]'s per-platform semantics while avoiding `Utf8Path::eq`'s unconditional

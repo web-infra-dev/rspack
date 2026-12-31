@@ -4651,6 +4651,7 @@ dependencies = [
  "camino",
  "dashmap",
  "indexmap",
+ "memchr",
  "rspack_cacheable",
  "rspack_intern",
  "rustc-hash",
