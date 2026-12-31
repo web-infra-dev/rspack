@@ -5,6 +5,7 @@ mod max_request;
 pub mod max_size;
 pub mod min_size;
 mod module_group;
+mod module_group_index;
 mod residual;
 
 use std::{borrow::Cow, cmp::Ordering, fmt::Debug, sync::Arc};
@@ -20,6 +21,7 @@ use rspack_util::{fx_hash::FxIndexMap, tracing_preset::TRACING_BENCH_TARGET};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::instrument;
 
+use self::module_group_index::ModuleGroupIndex;
 use crate::{
   CacheGroup, ChunkNameGetter, SplitChunkSizes,
   common::{FallbackCacheGroup, ModuleChunkMap},
@@ -304,9 +306,14 @@ impl SplitChunksPlugin {
         .for_each(|(_, module_group)| module_group.prepare_modules_for_sizes_and_compare());
       self.ensure_min_size_fit(&mut module_group_map, &module_sizes);
 
-      while let Some((module_group_key, mut module_group)) =
-        self.find_best_module_group(&mut module_group_map, &module_sizes)
-      {
+      let initial_len = module_group_map.len();
+      let mut group_index: Option<ModuleGroupIndex<'_>> = None;
+      let mut first_placement = true;
+      while let Some(best) = self.find_best_module_group(&mut module_group_map, &module_sizes) {
+        let (module_group_key, mut module_group) = module_group_map
+          .swap_remove_index(best)
+          .expect("winning group should exist");
+        let winner_id = group_index.as_mut().map(|index| index.swap_remove(best));
         tracing::trace!(
           "ModuleGroup({}) wins, {:?} `ModuleGroup` remains",
           module_group_key,
@@ -548,6 +555,9 @@ impl SplitChunksPlugin {
               module_group.rebuild_chunks();
               let _ = module_group.get_sizes(&module_sizes);
               module_group_map.insert(module_group_key, module_group);
+              if let (Some(index), Some(id)) = (&mut group_index, winner_id) {
+                index.reinsert(id);
+              }
             }
             continue;
           }
@@ -610,7 +620,15 @@ impl SplitChunksPlugin {
           &placed_module_chunks,
           &mut module_group_map,
           &module_sizes,
+          &mut group_index,
         );
+
+        // The first winner often removes common modules from every group.
+        // Build once, after this cleanup, to avoid indexing those memberships.
+        if first_placement {
+          first_placement = false;
+          group_index = ModuleGroupIndex::new(&module_group_map, &module_indices, initial_len);
+        }
 
         if has_named_groups && (has_lower_priority || !module_group_map.is_empty()) {
           match &placed_module_chunks {

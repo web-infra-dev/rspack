@@ -27,7 +27,7 @@ use tokio::sync::OnceCell;
 use tracing::instrument;
 
 use super::{
-  ModuleGroupMap,
+  ModuleGroupIndex, ModuleGroupMap,
   intersections::{Intersection, collect_intersections},
 };
 use crate::{
@@ -1003,7 +1003,7 @@ impl SplitChunksPlugin {
     &self,
     module_group_map: &mut ModuleGroupMap,
     module_sizes: &ModuleSizes,
-  ) -> Option<(ModuleGroupKey, ModuleGroup)> {
+  ) -> Option<usize> {
     let mut best_entry_index = module_group_map
       .iter()
       .position(|(_, group)| group.selectable())?;
@@ -1022,7 +1022,7 @@ impl SplitChunksPlugin {
       }
     }
 
-    module_group_map.swap_remove_index(best_entry_index)
+    Some(best_entry_index)
   }
 
   fn can_prepare_native_cache_groups(cache_groups: &[IndexedCacheGroup<'_>]) -> bool {
@@ -1570,29 +1570,42 @@ impl SplitChunksPlugin {
   }
 
   // #[tracing::instrument(skip_all)]
-  pub(crate) fn remove_all_modules_from_other_module_groups(
+  pub(super) fn remove_all_modules_from_other_module_groups(
     &self,
     placed_module_chunks: &ModuleChunkMap,
     module_group_map: &mut ModuleGroupMap,
     module_sizes: &ModuleSizes,
+    group_index: &mut Option<ModuleGroupIndex<'_>>,
   ) {
-    // remove all modules from other entries and update size
     let placed_chunk_mask = placed_module_chunks.chunk_mask();
-    let candidates = module_group_map
-      .values()
-      .enumerate()
-      .filter_map(|(index, module_group)| {
-        module_group
-          .may_have_chunks_in_mask(placed_chunk_mask)
-          .then_some(index)
-      })
-      .take(PARALLEL_MODULE_GROUP_THRESHOLD)
-      .collect::<Vec<_>>();
+    let scanned;
+    let candidates = if let Some(indices) = group_index.as_mut().and_then(|index| {
+      index.candidates(
+        placed_module_chunks,
+        module_group_map,
+        placed_chunk_mask,
+        PARALLEL_MODULE_GROUP_THRESHOLD,
+      )
+    }) {
+      indices
+    } else {
+      scanned = module_group_map
+        .values()
+        .enumerate()
+        .filter_map(|(index, module_group)| {
+          module_group
+            .may_have_chunks_in_mask(placed_chunk_mask)
+            .then_some(index)
+        })
+        .take(PARALLEL_MODULE_GROUP_THRESHOLD)
+        .collect::<Vec<_>>();
+      &scanned
+    };
     let keys_of_invalid_group = if candidates.len() < PARALLEL_MODULE_GROUP_THRESHOLD {
       let mut duplicated_modules = Vec::new();
       candidates
-        .into_iter()
-        .filter_map(|index| {
+        .iter()
+        .filter_map(|&index| {
           let (key, other_module_group) = module_group_map
             .get_index_mut(index)
             .expect("candidate index should be valid");
@@ -1627,7 +1640,13 @@ impl SplitChunksPlugin {
 
     let removed = keys_of_invalid_group
       .into_iter()
-      .filter_map(|key| module_group_map.swap_remove(&key))
+      .filter_map(|key| {
+        let (slot, _, group) = module_group_map.swap_remove_full(&key)?;
+        if let Some(index) = group_index {
+          index.swap_remove(slot);
+        }
+        Some(group)
+      })
       .collect::<Vec<_>>();
     if removed.len() >= PARALLEL_MODULE_GROUP_THRESHOLD {
       removed.into_par_iter().for_each(drop);
