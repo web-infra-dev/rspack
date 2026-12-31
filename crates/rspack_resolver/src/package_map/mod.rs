@@ -34,7 +34,9 @@ use rspack_paths::InternedPath;
 use tokio::sync::Mutex;
 
 use self::map::PackageMap;
-use crate::{FileSystem, ResolveError, context::ResolveContext as Ctx, path::PathUtil};
+use crate::{
+  FileSystem, ResolveError, cache::MissingRead, context::ResolveContext as Ctx, path::PathUtil,
+};
 
 /// The outcome of loading a package map, kept until the cache is cleared.
 pub(crate) struct LoadedPackageMap {
@@ -42,8 +44,8 @@ pub(crate) struct LoadedPackageMap {
   result: Result<PackageMap, String>,
   /// The map file, a dependency of every resolution that consults the map.
   path: InternedPath,
-  /// Whether the map file was missing, so that creating it invalidates the failed resolutions.
-  missing: bool,
+  /// Cache the missing map's dependency target until the map itself is reloaded.
+  missing: Option<Arc<MissingRead>>,
 }
 
 impl LoadedPackageMap {
@@ -58,8 +60,8 @@ impl LoadedPackageMap {
     package_name: &str,
     ctx: &mut Ctx,
   ) -> Result<Option<&Utf8Path>, ResolveError> {
-    if self.missing {
-      ctx.add_missing_dependency(&self.path);
+    if let Some(missing) = &self.missing {
+      ctx.add_missing_read(missing, None);
     } else {
       ctx.add_file_dependency(&self.path);
     }
@@ -129,10 +131,11 @@ impl PackageMapCache {
         }
         Err(reason) => (key.to_path_buf(), Err(reason.to_string())),
       };
+      let path = InternedPath::from(path);
       let loaded = LoadedPackageMap {
         result,
-        path: InternedPath::from(path.as_path()),
-        missing,
+        missing: missing.then(|| Arc::new(MissingRead::new(path.clone()))),
+        path,
       };
       let loaded = Arc::new(loaded);
       let mut maps = self.maps.write().expect("package map cache was poisoned");

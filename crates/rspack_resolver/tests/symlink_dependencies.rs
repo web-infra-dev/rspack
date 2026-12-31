@@ -257,3 +257,142 @@ async fn realpath_preserves_normalization_across_cache_hits() -> io::Result<()> 
   }
   Ok(())
 }
+
+#[tokio::test]
+async fn missing_targets_follow_a_relinked_workspace_after_cache_clear() -> io::Result<()> {
+  let (_tmp, root) = workspace()?;
+  let resolver = Resolver::default();
+  let app = root.join("app");
+  let link = app.join("node_modules/lib");
+  let first = root.join("packages/lib");
+  let second = root.join("packages/other");
+  fs::create_dir_all(second.join("src"))?;
+  fs::write(second.join("package.json"), r#"{"main":"./src/index"}"#)?;
+  fs::write(second.join("src/index.js"), "")?;
+  for target in [&first, &second] {
+    if target == &second {
+      fs::remove_file(&link)?;
+      symlink("../../packages/other", &link)?;
+      resolver.clear_cache();
+    }
+    for _ in 0..2 {
+      let mut ctx = ResolveContext::default();
+      let result = resolver
+        .resolve_with_context(&app, "lib", &mut ctx)
+        .await
+        .expect("resolve workspace");
+      assert_eq!(result.path(), target.join("src/index.js"));
+      for suffix in ["src/index", "src/package.json"] {
+        assert!(ctx.missing_dependencies.contains(&link.join(suffix).into()));
+        assert!(
+          ctx
+            .missing_dependencies
+            .contains(&target.join(suffix).into())
+        );
+        if target == &second {
+          assert!(
+            !ctx
+              .missing_dependencies
+              .contains(&first.join(suffix).into())
+          );
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+#[tokio::test]
+async fn missing_link_under_a_linked_directory_keeps_its_location() -> io::Result<()> {
+  let (_tmp, root) = workspace()?;
+  let resolver = Resolver::default();
+  let real = root.join("packages/lib/src/absent.js");
+  symlink("not-created.js", &real)?;
+  for _ in 0..2 {
+    let mut ctx = ResolveContext::default();
+    let result = resolver
+      .resolve_with_context(root.join("app"), "lib/src/absent.js", &mut ctx)
+      .await;
+    assert!(matches!(result, Err(ResolveError::NotFound(_))));
+    assert!(
+      ctx
+        .missing_dependencies
+        .contains(&rspack_resolver::InternedPath::from(&real))
+    );
+    assert!(
+      ctx
+        .missing_dependencies
+        .contains(&root.join("app/node_modules/lib/src/absent.js").into())
+    );
+  }
+  Ok(())
+}
+
+#[tokio::test]
+async fn missing_parent_component_does_not_mark_the_package_as_missing() -> io::Result<()> {
+  let (_tmp, root) = workspace()?;
+  let fs = rspack_resolver::FileSystemOs::new(rspack_resolver::FileSystemOptions {
+    #[cfg(feature = "yarn_pnp")]
+    enable_pnp: false,
+  });
+  let resolver = Resolver::new_with_file_system(
+    fs,
+    ResolveOptions {
+      alias_fields: vec![vec!["browser".into()]],
+      ..Default::default()
+    },
+  );
+  let specifier = root.join("app/node_modules/lib/absent/../nope.js");
+  for _ in 0..2 {
+    let mut ctx = ResolveContext::default();
+    let result = resolver
+      .resolve_with_context(&root, specifier.as_str(), &mut ctx)
+      .await;
+    assert!(matches!(result, Err(ResolveError::NotFound(_))));
+    assert!(
+      ctx
+        .missing_dependencies
+        .contains(&root.join("packages/lib/absent").into())
+    );
+    assert!(
+      !ctx
+        .missing_dependencies
+        .contains(&root.join("packages/lib").into()),
+      "{ctx:?}"
+    );
+  }
+  Ok(())
+}
+
+#[tokio::test]
+async fn missing_package_map_replays_link_target_until_created() -> io::Result<()> {
+  let (_tmp, root) = workspace()?;
+  let logical = root.join("app/node_modules/lib/map.json");
+  let target = root.join("packages/lib/map.json");
+  let resolver = Resolver::new(ResolveOptions {
+    package_map: Some(logical.clone()),
+    ..Default::default()
+  });
+  for present in [false, true] {
+    if present {
+      fs::write(&target, "{")?;
+      resolver.clear_cache();
+    }
+    for _ in 0..2 {
+      let mut ctx = ResolveContext::default();
+      let result = resolver
+        .resolve_with_context(root.join("app"), "lib", &mut ctx)
+        .await;
+      assert!(matches!(
+        result,
+        Err(ResolveError::PackageMapInvalid { .. })
+      ));
+      for path in [&logical, &target] {
+        let dep = rspack_resolver::InternedPath::from(path);
+        assert_eq!(ctx.missing_dependencies.contains(&dep), !present);
+        assert_eq!(ctx.file_dependencies.contains(&dep), present);
+      }
+    }
+  }
+  Ok(())
+}

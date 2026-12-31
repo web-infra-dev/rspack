@@ -1,9 +1,12 @@
-use std::ops::{AsyncFnOnce, Deref, DerefMut};
+use std::{
+  ops::{AsyncFnOnce, Deref, DerefMut},
+  sync::Arc,
+};
 
 use rspack_paths::InternedPath;
 
 use crate::{
-  cache::{Cache, CachedPath},
+  cache::{Cache, CachedPath, MissingRead, MissingTarget},
   error::ResolveError,
 };
 
@@ -14,11 +17,11 @@ pub struct ResolveContext(ResolveContextImpl);
 enum PendingLink {
   CachedFile(CachedPath),
   FilePath(InternedPath),
-  MissingChild {
-    parent: CachedPath,
-    path: InternedPath,
+  CachedMissing(CachedPath),
+  MissingRead {
+    dependency: Arc<MissingRead>,
+    parent: Option<CachedPath>,
   },
-  MissingPath(InternedPath),
 }
 
 #[derive(Debug, Default, Clone)]
@@ -130,13 +133,13 @@ impl ResolveContext {
           &mut context.file_dependencies,
           cache.file_dependency_target(&path).await,
         ),
-        PendingLink::MissingChild { parent, path } => (
+        PendingLink::CachedMissing(path) => (
           &mut context.missing_dependencies,
-          parent.missing_child_target(&path, fs).await,
+          path.missing_dependency_target(fs).await,
         ),
-        PendingLink::MissingPath(path) => (
+        PendingLink::MissingRead { dependency, parent } => (
           &mut context.missing_dependencies,
-          cache.missing_dependency_target(&path).await,
+          dependency.resolve(parent.as_ref(), cache).await,
         ),
       };
       if let Some(target) = target {
@@ -163,20 +166,18 @@ impl ResolveContext {
     }
   }
 
-  pub fn add_missing_child(&mut self, parent: &CachedPath, path: impl Into<InternedPath>) {
+  pub fn add_cached_missing(&mut self, path: &CachedPath) {
     let Some(missing) = &mut self.0.missing_dependencies else {
       return;
     };
-    let path = path.into();
-    if let Some(links) = &mut self.0.pending_links
-      && parent.may_redirect()
-    {
-      links.push(PendingLink::MissingChild {
-        parent: parent.clone(),
-        path: path.clone(),
-      });
+    missing.push(path.as_ref().into());
+    if let Some(links) = &mut self.0.pending_links {
+      match path.cached_missing_target() {
+        MissingTarget::Known(Some(target)) => missing.push(target),
+        MissingTarget::Known(None) => {}
+        MissingTarget::Pending => links.push(PendingLink::CachedMissing(path.clone())),
+      }
     }
-    missing.push(path);
   }
 
   pub fn add_file_dependency<P: Into<InternedPath>>(&mut self, dep: P) {
@@ -191,13 +192,25 @@ impl ResolveContext {
     }
   }
 
-  pub fn add_missing_dependency(&mut self, path: impl Into<InternedPath>) {
-    if let Some(missing) = &mut self.0.missing_dependencies {
-      let path = path.into();
-      if let Some(links) = &mut self.0.pending_links {
-        links.push(PendingLink::MissingPath(path.clone()));
-      }
-      missing.push(path);
+  pub(crate) fn add_missing_read(
+    &mut self,
+    dependency: &Arc<MissingRead>,
+    parent: Option<&CachedPath>,
+  ) {
+    let Some(missing) = &mut self.0.missing_dependencies else {
+      return;
+    };
+    missing.push(dependency.path.clone());
+    let Some(links) = &mut self.0.pending_links else {
+      return;
+    };
+    match dependency.cached_target(parent) {
+      MissingTarget::Known(Some(target)) => missing.push(target),
+      MissingTarget::Known(None) => {}
+      MissingTarget::Pending => links.push(PendingLink::MissingRead {
+        dependency: Arc::clone(dependency),
+        parent: parent.cloned(),
+      }),
     }
   }
 

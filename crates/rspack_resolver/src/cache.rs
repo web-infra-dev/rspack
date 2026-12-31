@@ -1,3 +1,5 @@
+mod missing;
+
 use std::{
   borrow::Cow,
   convert::AsRef,
@@ -11,6 +13,7 @@ use std::{
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use dashmap::{DashMap, Entry};
 use futures::future::{BoxFuture, Either, ready};
+pub(crate) use missing::{MissingRead, MissingTarget};
 use rspack_paths::{InternedPath, Utf8PathExt, hash_path};
 use rustc_hash::FxHasher;
 use tokio::sync::OnceCell as OnceLock;
@@ -82,12 +85,6 @@ impl Cache {
   pub async fn file_dependency_target(&self, path: &InternedPath) -> Option<InternedPath> {
     let cached = self.value_with_hash(path.as_path(), path.precomputed_hash());
     cached.file_dependency_target(self.fs.as_ref()).await
-  }
-
-  pub async fn missing_dependency_target(&self, path: &InternedPath) -> Option<InternedPath> {
-    // Do not stat an absent leaf again. Its parent can itself have a missing suffix.
-    let parent = self.value(path.parent()?);
-    parent.missing_child_target(path, self.fs.as_ref()).await
   }
 
   pub async fn tsconfig<'a, F, Fut>(
@@ -264,6 +261,13 @@ impl Realpath {
     }
   }
 
+  fn redirected(&self) -> Option<&Utf8Path> {
+    match self {
+      Self::Redirected(path) => Some(path),
+      Self::Unchanged | Self::Normalized(_) => None,
+    }
+  }
+
   fn path<'a>(&'a self, original: &'a Utf8Path) -> &'a Utf8Path {
     match self {
       Self::Unchanged => original,
@@ -278,8 +282,9 @@ pub struct CachedPathImpl {
   parent: Option<CachedPath>,
   meta: OnceLock<CachedMetadata>,
   canonicalized: OnceLock<Realpath>,
-  // Weak breaks the parent <-> node_modules Arc reference cycle while Cache owns the entry.
-  node_modules: OnceLock<Option<Weak<CachedPathImpl>>>,
+  // Keep the child even on a miss so repeated probes reuse its realpath. A weak
+  // reference avoids a cycle through the child's parent.
+  node_modules: std::sync::OnceLock<Weak<CachedPathImpl>>,
   package_json: std::sync::OnceLock<Box<PackageJsonCache>>,
 }
 
@@ -289,7 +294,7 @@ pub struct CachedPathImpl {
 struct PackageJsonCache {
   logical: OnceLock<Option<Arc<PackageJson>>>,
   resolved: OnceLock<Option<Arc<PackageJson>>>,
-  dep_path: std::sync::OnceLock<InternedPath>,
+  missing: std::sync::OnceLock<Arc<MissingRead>>,
 }
 
 impl From<&CachedPathImpl> for InternedPath {
@@ -309,7 +314,7 @@ impl CachedPathImpl {
       parent,
       meta: OnceLock::new(),
       canonicalized: OnceLock::new(),
-      node_modules: OnceLock::new(),
+      node_modules: std::sync::OnceLock::new(),
       package_json: Default::default(),
     }
   }
@@ -323,13 +328,16 @@ impl CachedPathImpl {
     }
   }
 
-  fn package_json_dep_path(&self) -> InternedPath {
+  fn missing_package_json(&self) -> &Arc<MissingRead> {
     self
       .package_json
       .get_or_init(Box::default)
-      .dep_path
-      .get_or_init(|| self.path.join_child("package.json").into())
-      .clone()
+      .missing
+      .get_or_init(|| {
+        Arc::new(MissingRead::new(
+          self.path.join_child("package.json").into(),
+        ))
+      })
   }
 
   pub fn path(&self) -> &Utf8Path {
@@ -396,23 +404,6 @@ impl CachedPathImpl {
       None | Some(Realpath::Redirected(_))
     )
   }
-
-  pub(super) async fn missing_child_target(
-    &self,
-    path: &InternedPath,
-    fs: &(dyn FileSystem + Send + Sync),
-  ) -> Option<InternedPath> {
-    let target = self.redirected_path(fs).await?;
-    Some(target.join_child(path.file_name()?).into())
-  }
-
-  fn track_missing(&self, ctx: &mut Ctx) {
-    if let Some(parent) = self.parent() {
-      ctx.add_missing_child(parent, self);
-    } else {
-      ctx.add_missing_dependency(self);
-    }
-  }
 }
 
 impl CachedPath {
@@ -425,7 +416,7 @@ impl CachedPath {
       ctx.add_cached_file(self);
       metadata.is_file
     } else {
-      self.track_missing(ctx);
+      ctx.add_cached_missing(self);
       false
     }
   }
@@ -433,7 +424,7 @@ impl CachedPath {
   pub async fn is_dir(&self, fs: &(dyn FileSystem + Send + Sync), ctx: &mut Ctx) -> bool {
     self.meta(fs).await.metadata().map_or_else(
       || {
-        self.track_missing(ctx);
+        ctx.add_cached_missing(self);
         false
       },
       |meta| meta.is_dir,
@@ -446,10 +437,7 @@ impl CachedPathImpl {
     &'a self,
     fs: &'a (dyn FileSystem + Send + Sync),
   ) -> Option<&'a Utf8Path> {
-    match self.cached_realpath(fs).await.ok()? {
-      Realpath::Redirected(path) => Some(path),
-      _ => None,
-    }
+    self.cached_realpath(fs).await.ok()?.redirected()
   }
 
   pub async fn realpath<'a>(
@@ -539,40 +527,18 @@ impl CachedPath {
   }
 
   pub async fn cached_node_modules(&self, cache: &Cache, ctx: &mut Ctx) -> Option<CachedPath> {
-    let nm = if let Some(nm) = self.node_modules.get() {
-      nm
-    } else {
-      let mut initialized = false;
-      let mut resolved = None;
-      let nm = self
-        .node_modules
-        .get_or_init(|| async {
-          initialized = true;
-          let dir = self.module_directory("node_modules", cache, ctx).await;
-          let weak = dir.as_ref().map(|p| Arc::downgrade(&p.0));
-          resolved = dir;
-          weak
-        })
-        .await;
-      if initialized {
-        return resolved;
-      }
-      nm
-    };
-
-    match nm {
-      Some(weak) => match weak.upgrade() {
-        Some(arc) => Some(CachedPath(arc)),
-        None => self.module_directory("node_modules", cache, ctx).await,
-      },
+    let child = match self.node_modules.get().and_then(Weak::upgrade) {
+      Some(path) => CachedPath(path),
       None => {
-        // Replay the missing directory probe even when the lookup was cached.
-        if ctx.missing_dependencies.is_some() {
-          ctx.add_missing_child(self, self.path.join_child("node_modules"));
-        }
-        None
+        let path = cache.value(&self.path.join_child("node_modules"));
+        let _ = self.node_modules.set(Arc::downgrade(&path.0));
+        path
       }
+    };
+    if let Some(CachedMetadata::Found { metadata, .. }) = child.meta.get() {
+      return metadata.is_dir.then_some(child);
     }
+    child.is_dir(cache.fs.as_ref(), ctx).await.then_some(child)
   }
 }
 
@@ -676,7 +642,7 @@ impl CachedPath {
     match package {
       Some(pkg) => ctx.add_file_dependency(&pkg.path),
       None if ctx.missing_dependencies.is_some() => {
-        ctx.add_missing_child(self, self.package_json_dep_path())
+        ctx.add_missing_read(self.missing_package_json(), Some(self))
       }
       None => {}
     }
