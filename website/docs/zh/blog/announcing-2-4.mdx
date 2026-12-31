@@ -208,15 +208,11 @@ export default {
 
 ### 更精简的函数调用代码 \{#smaller-function-calls}
 
-打包后，`format(count)` 为什么会变成 `(0, utils.format)(count)`？那个看似多余的 `0` 有什么用？
+打包后的 JavaScript 代码中，经常可以看到 `(0, mod.fn)()` 这样的函数调用。看似多余的 `(0, ...)` 是为了避免因将 `mod` 作为函数的 `this` 而改变原有的执行行为。
 
-关键在于 `this`。源码中，我们从 `./utils` 导入 `format`，然后直接调用它。如果打包后写成 `utils.format(count)`，就会把 `utils` 作为 `this` 传给函数，可能改变它的行为。
+Rspack 2.4 会分析 ESM 和 CommonJS 模块导出的函数。如果确认函数不依赖 `this`，就可以直接生成更简短的 `mod.fn()`（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）。
 
-为了保留原来的调用方式，打包工具会借助 JavaScript 的逗号运算符。`(0, utils.format)` 会丢弃左侧的 `0`，取出右侧的函数。接下来的 `(count)` 就能单独调用这个函数，和源码中的 `format(count)` 一样。
-
-压缩器通常很难跨模块判断一个函数是否依赖 `this`。Rspack 2.4 会在构建时分析 ESM 和 CommonJS 模块导出的函数。如果确认 `format` 不依赖 `this`，就可以省去这层包装，直接生成 `utils.format(count)`（[#16945](https://github.com/web-infra-dev/rspack/pull/16945)、[#17245](https://github.com/web-infra-dev/rspack/pull/17245)）。
-
-这项优化对 React 应用尤其有用。`react` 和 `react/jsx-runtime` 都是 CommonJS 包，无法参与模块合并。过去，打包后的 Hook 和 `jsx()` 调用往往会保留这层包装，现在也可以像 `format` 一样精简。
+这项优化对 React 应用尤其有效，因为大量的 `jsx()` 和 Hook 调用都可以从中受益。
 
 ```js
 // 输入
@@ -236,7 +232,7 @@ const [count] = react.useState(0);
 jsx_runtime.jsx('span', { children: utils.format(count) });
 ```
 
-每处调用只省下几个字符，累积起来却很可观。仅在 Kibana 的生产构建中，Rspack 就精简了超过 36 万处函数调用，使压缩后的 JavaScript 体积减少了约 **1.35 MiB**。
+以 Kibana 为例，这项优化精简了超过 36 万处函数调用，使压缩后的 JavaScript 体积减少了约 **1.35 MiB**。
 
 | 项目    |    精简的调用数 | JS 压缩后减少的体积 |
 | ------- | --------------: | ------------------: |

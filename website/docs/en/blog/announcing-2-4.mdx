@@ -208,15 +208,11 @@ export default {
 
 ### Smaller function calls \{#smaller-function-calls}
 
-Why does `format(count)` turn into `(0, utils.format)(count)` in a bundle? What does that extra `0` do?
+Bundled JavaScript often contains calls like `(0, mod.fn)()`. The seemingly redundant `(0, ...)` prevents the call from passing `mod` as `this`, which could change how the function behaves.
 
-It comes down to `this`. The source imports `format` from `./utils` and calls it as a standalone function. Writing `utils.format(count)` would pass `utils` as `this`, which could change how the function behaves.
+Rspack 2.4 analyzes functions exported by ESM and CommonJS modules. When Rspack can confirm that a function doesn't rely on `this`, it can emit the shorter `mod.fn()` directly ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)).
 
-To preserve the original behavior, bundlers use JavaScript's comma operator. In `(0, utils.format)`, it discards the `0` on the left and returns the function on the right. The trailing `(count)` then calls that function on its own, just like `format(count)` in the source.
-
-When a function comes from another module, a minifier often can't tell whether it relies on `this`. Rspack 2.4 analyzes functions exported by ESM and CommonJS modules at build time. If Rspack can confirm that `format` doesn't rely on `this`, it can drop the wrapper and emit `utils.format(count)` directly ([#16945](https://github.com/web-infra-dev/rspack/pull/16945), [#17245](https://github.com/web-infra-dev/rspack/pull/17245)).
-
-This is especially useful in React apps. Both `react` and `react/jsx-runtime` ship as CommonJS, so Rspack cannot concatenate them with the modules that import them. Calls to hooks and `jsx()` used to retain the wrapper. Rspack can now simplify those calls just as it does for `format`.
+React apps benefit in particular because Rspack can simplify many calls to `jsx()` and React hooks.
 
 ```js
 // Input
@@ -236,7 +232,7 @@ const [count] = react.useState(0);
 jsx_runtime.jsx('span', { children: utils.format(count) });
 ```
 
-Saving a few characters per call adds up in large React apps. In Kibana's production build alone, Rspack simplified over 360,000 calls, saving about **1.35 MiB** of minified JavaScript.
+In Kibana, for example, this optimization simplified over 360,000 function calls, saving about **1.35 MiB** of minified JavaScript.
 
 | Project | Calls simplified | Minified JS saved |
 | ------- | ---------------: | ----------------: |
