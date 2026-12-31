@@ -64,32 +64,16 @@ impl SymbolRef {
   }
 }
 
-pub fn render_namespace(
-  getter: Option<&Atom>,
-  template: &RuntimeCodeTemplate,
-  value: &str,
-  mode: u8,
-) -> String {
-  if let Some(get) = getter {
-    return format!("/*#__PURE__*/{get}({value})");
-  }
-  let create = template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
-  let args = if mode == 0 { "" } else { ", 2" };
-  format!("/*#__PURE__*/{create}({value}{args})")
-}
-
 #[derive(Debug, Clone)]
 pub struct ExternalInterop {
   pub module: ModuleIdentifier,
   pub from_module: IdentifierSet,
   pub set_entry_module_id: bool,
   pub required_symbol: Option<Atom>,
-  pub uses_raw_exports: bool,
   pub default_access: Option<Atom>,
   pub default_exported: Option<Atom>,
   pub namespace_object: Option<Atom>,
   pub namespace_object2: Option<Atom>,
-  pub namespace_getters: AtomMap<Atom>,
   pub property_access: IndexAtomMap<Atom>,
 }
 
@@ -121,11 +105,6 @@ fn get_or_create_interop_name(
 }
 
 impl ExternalInterop {
-  pub fn raw_exports(&mut self) -> Atom {
-    self.uses_raw_exports = true;
-    self.required_symbol.clone().expect("should have symbol")
-  }
-
   pub fn namespace(&mut self, name_allocator: &mut ConcatenationNameAllocator) -> Atom {
     get_or_create_interop_name(
       &mut self.required_symbol,
@@ -185,9 +164,16 @@ impl ExternalInterop {
     })
   }
 
+  pub fn namespaces(&self) -> impl Iterator<Item = (&Atom, u8)> {
+    [(&self.namespace_object, 2), (&self.namespace_object2, 0)]
+      .into_iter()
+      .filter_map(|(name, mode)| Some((name.as_ref()?, mode)))
+  }
+
   pub fn render(
     &self,
     compilation: &Compilation,
+    link: &ChunkLinkContext,
     runtime_template: &RuntimeCodeTemplate,
   ) -> ConcatSource {
     let mut source = ConcatSource::default();
@@ -213,14 +199,8 @@ impl ExternalInterop {
         module_id_expr
       )));
 
-      for (namespace, mode) in [(&self.namespace_object, 2), (&self.namespace_object2, 0)] {
-        let Some(namespace) = namespace else { continue };
-        let call = render_namespace(
-          self.namespace_getters.get(namespace),
-          runtime_template,
-          name,
-          mode,
-        );
+      for (namespace, mode) in self.namespaces() {
+        let call = link.render_namespace(self.module, runtime_template, name, mode);
         source.add(RawStringSource::from(format!(
           "var {namespace} = {call};\n"
         )));
@@ -325,8 +305,9 @@ pub struct ChunkLinkContext {
   pub required: IdentifierIndexMap<ExternalInterop>,
 
   pub factory_requests: Vec<(ModuleIdentifier, u8)>,
-  pub factory_namespaces: FxHashMap<(ModuleIdentifier, u8), Atom>,
-  pub namespace_links: Vec<(ModuleIdentifier, u8, bool, Atom, Atom)>,
+  pub namespace_getters: FxHashMap<(ModuleIdentifier, u8), Atom>,
+  pub namespace_links: Vec<(ModuleIdentifier, u8, Atom, Atom)>,
+  pub namespace_refresh: Option<Atom>,
   pub namespace_initializers: IndexAtomMap<(Atom, u8, Atom)>,
   pub namespace_object_sources: IdentifierMap<String>,
 
@@ -375,8 +356,9 @@ impl ChunkLinkContext {
       required: Default::default(),
       namespace_initializers: Default::default(),
       factory_requests: Default::default(),
-      factory_namespaces: Default::default(),
+      namespace_getters: Default::default(),
       namespace_links: Default::default(),
+      namespace_refresh: None,
       namespace_object_sources: Default::default(),
       init_fragments: Default::default(),
       hashbang: None,
@@ -389,6 +371,21 @@ impl ChunkLinkContext {
       raw_star_exports: Default::default(),
       facade_star_exports: Default::default(),
     }
+  }
+
+  pub fn render_namespace(
+    &self,
+    module: ModuleIdentifier,
+    template: &RuntimeCodeTemplate,
+    value: &str,
+    mode: u8,
+  ) -> String {
+    if let Some(get) = self.namespace_getters.get(&(module, mode)) {
+      return format!("/*#__PURE__*/{get}({value})");
+    }
+    let create = template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+    let args = if mode == 0 { "" } else { ", 2" };
+    format!("/*#__PURE__*/{create}({value}{args})")
   }
 
   pub fn exports(&self) -> &AtomMap<IndexAtomSet> {

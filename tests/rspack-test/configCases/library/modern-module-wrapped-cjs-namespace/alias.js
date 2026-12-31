@@ -32,3 +32,10 @@ it("should forward a namespace captured by a split reader", async () => {
   expect(entry.early).toBe(entry.readEarly());
   expect(entry.early.value).toBe(1);
 });
+
+it("should expose newly added names to a later factory", async () => {
+  a.y = 2;
+  const late = await import(/* webpackIgnore: true */ "./late.mjs");
+  expect(late.readWrapped()).toBe(ns);
+  expect(late.ns.y).toBe(2);
+});

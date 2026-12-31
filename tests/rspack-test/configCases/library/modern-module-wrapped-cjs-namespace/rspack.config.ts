@@ -6,6 +6,7 @@ export default defineConfig({
     wrapped: ['./index.js', './wrapped.js'],
     reversed: ['./wrapped.js', './index.js'],
     observed: ['./wrapped.js', './reader.js'],
+    late: './wrapped.js?late',
   },
   output: {
     filename: '[name].mjs',

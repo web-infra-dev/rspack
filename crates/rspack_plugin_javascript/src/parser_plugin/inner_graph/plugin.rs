@@ -122,7 +122,7 @@ impl InnerGraphParserPlugin {
       .enumerate()
       .filter_map(|(index, symbol)| symbol.graph.is_some().then_some(index))
       .collect::<smallvec::SmallVec<[_; 8]>>();
-    let mut processed = std::iter::repeat_with(HashSet::default)
+    let mut processed = std::iter::repeat_with(rspack_collections::SsoHashSet::default)
       .take(state.symbols.len())
       .collect::<Vec<_>>();
     // Reuse a drained source set as the next propagation buffer.
@@ -145,7 +145,10 @@ impl InnerGraphParserPlugin {
           let Some(InnerGraphMapValue::Set(mut names)) = state.symbols[key].graph.take() else {
             unreachable!("checked Set value before removing inner graph entry")
           };
-          already_processed.extend(names.iter().cloned());
+          already_processed.extend(names.iter().filter_map(|item| match item {
+            InnerGraphMapSetValue::TopLevel(symbol) => Some(*symbol),
+            InnerGraphMapSetValue::Str(_) => None,
+          }));
           for name in names.drain() {
             match name {
               InnerGraphMapSetValue::Str(v) => {
@@ -165,17 +168,13 @@ impl InnerGraphParserPlugin {
                   }
                   Some(InnerGraphMapValue::Set(item_value)) => {
                     for i in item_value {
-                      if matches!(i, InnerGraphMapSetValue::TopLevel(value) if value.index() == key)
-                      {
-                        continue;
-                      }
-                      if already_processed.contains(i) {
-                        continue;
-                      }
-                      new_set.insert(i.clone());
-                      if matches!(i, InnerGraphMapSetValue::TopLevel(_)) {
+                      if let InnerGraphMapSetValue::TopLevel(value) = i {
+                        if value.index() == key || already_processed.contains(value) {
+                          continue;
+                        }
                         is_terminal = false;
                       }
+                      new_set.insert(i.clone());
                     }
                   }
                   _ => {}

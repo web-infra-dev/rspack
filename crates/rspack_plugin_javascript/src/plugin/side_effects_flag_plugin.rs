@@ -11,10 +11,10 @@ use rspack_core::{
   CompilationOptimizeDependencies, ConnectionState, DependencyExtraMeta, DependencyId,
   ExportProvided, ExportsInfoArtifact, ExportsType, FactoryMeta, GetTargetResult, Logger, Module,
   ModuleFactoryCreateData, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection,
-  ModuleIdentifier, NormalModuleFactoryModule, NormalModuleFactoryModuleData,
-  OptimizationBailoutItem, Plugin, ResolveFilterFnTy, ResolvedExportInfoTarget,
-  SideEffectsDoOptimize, SideEffectsDoOptimizeMoveTarget, SideEffectsOptimizeArtifact,
-  SideEffectsState, SideEffectsStateArtifact,
+  ModuleIdentifier, NormalModuleFactoryModule, NormalModuleFactoryModuleData, Plugin,
+  ResolveFilterFnTy, ResolvedExportInfoTarget, SideEffectsDoOptimize,
+  SideEffectsDoOptimizeMoveTarget, SideEffectsOptimizeArtifact, SideEffectsState,
+  SideEffectsStateArtifact,
   build_module_graph::BuildModuleGraphArtifact,
   can_move_target, get_target,
   incremental::{self, IncrementalPasses, Mutation},
@@ -35,7 +35,6 @@ use crate::{
 };
 
 pub static SIDE_EFFECTS_FLAG_PLUGIN_STAGE: i32 = FLAG_DEPENDENCY_EXPORTS_STAGE + 10;
-const CALL_WITH_SIDE_EFFECTS_BAILOUT: &str = "Call with side effects";
 
 #[derive(Debug)]
 struct OwningSideEffects {
@@ -285,16 +284,7 @@ async fn finish_modules(
       *module_identifier,
       SideEffectsState {
         side_effect_free: baseline_side_effect_free && !has_impure_deferred_check,
-        optimization_bailouts_to_add: if has_impure_deferred_check {
-          vec![OptimizationBailoutItem::Message(String::from(
-            CALL_WITH_SIDE_EFFECTS_BAILOUT,
-          ))]
-        } else {
-          Vec::new()
-        },
-        optimization_bailouts_to_remove: vec![OptimizationBailoutItem::Message(String::from(
-          CALL_WITH_SIDE_EFFECTS_BAILOUT,
-        ))],
+        has_impure_deferred_check,
       },
     );
   }
