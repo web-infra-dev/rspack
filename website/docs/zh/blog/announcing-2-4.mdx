@@ -244,7 +244,7 @@ jsx_runtime.jsx('span', { children: utils.format(count) });
 
 Rspack 会依次检查文件路径是否匹配 `module.rules` 中的各条规则。有时，你希望后续规则按另一种扩展名来匹配这个文件。
 
-从 Rspack 2.3.2 起，你可以通过实验性选项 [`module.rules[].as`](/zh/config/module-rules#rulesas) 指定一个虚拟路径，用于匹配后续规则和嵌套规则。这个路径只影响规则匹配。Rspack 仍然读取原始文件，loader 拿到的资源路径也保持不变。
+现在你可以通过实验性选项 [`module.rules[].as`](/zh/config/module-rules#rulesas) 指定一个虚拟路径，用于匹配后续规则和嵌套规则。这个路径只影响规则匹配。Rspack 仍然读取原始文件，loader 拿到的资源路径也保持不变。
 
 1. **避免意外匹配后续规则**。假设你想用 `import raw from './example.js' with { type: 'raw' }` 导入源码用于展示。在匹配路径末尾加上 `.raw`，后续规则看到的就是 `example.js.raw`。这样，下面的 `.js` 规则就不会再转换这段源码。
 

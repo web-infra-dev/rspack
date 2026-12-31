@@ -244,7 +244,7 @@ In Kibana, for example, this optimization simplified over 360,000 function calls
 
 Rspack checks the rules in `module.rules` in order. Sometimes you want later rules to match a file as if it had a different extension.
 
-The experimental [`module.rules[].as`](/config/module-rules#rulesas) option, available since Rspack 2.3.2, lets you specify a virtual path for matching subsequent and nested rules. This path only affects rule matching. Rspack still reads the original file, and loaders still receive the original resource path.
+You can now use the experimental [`module.rules[].as`](/config/module-rules#rulesas) option to specify a virtual path for matching subsequent and nested rules. This path only affects rule matching. Rspack still reads the original file, and loaders still receive the original resource path.
 
 1. **Avoid unintended matches.** Suppose you use `import raw from './example.js' with { type: 'raw' }` to display the original source code. Appending `.raw` to the matching path means later rules see `example.js.raw`, so the JavaScript loader below won't transform the source.
 
