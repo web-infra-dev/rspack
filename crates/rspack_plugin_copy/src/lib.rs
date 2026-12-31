@@ -279,6 +279,8 @@ impl CopyRspackPlugin {
     };
 
     let filename = if filename.is_absolute() {
+      // Resolve ".." in callback results before pathdiff compares components with output_path.
+      let filename = normalize_for_resolution(&filename);
       if let Some(filename) = pathdiff::diff_utf8_paths(filename, output_path) {
         filename
       } else {

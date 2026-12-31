@@ -18,6 +18,7 @@ it("should emit copied assets with POSIX keys", () => {
 		])
 	);
 	for (const name of assetNames) {
+		expect(name).not.toMatch(/^\.\.\//);
 		expect(name).not.toContain("\\");
 	}
 

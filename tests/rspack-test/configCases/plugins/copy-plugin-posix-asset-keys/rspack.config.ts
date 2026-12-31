@@ -2,7 +2,7 @@ import { defineConfig } from '@rspack/cli';
 import { CopyRspackPlugin } from '@rspack/core';
 import path from 'node:path';
 
-export default defineConfig({
+export default defineConfig((_env, { testPath }) => ({
   entry: './index.js',
   target: 'node',
   plugins: [
@@ -39,10 +39,17 @@ export default defineConfig({
           to: 'template/[name][ext]',
         },
         {
+          // The same asset must not be overwritten through an absolute path alias.
+          from: 'assets/glob/nested/one.txt',
+          to: () =>
+            `${testPath}/../${path.basename(testPath)}/template/simple.txt`,
+          force: false,
+        },
+        {
           from: 'assets/template',
           to: 'template/[path][name][ext]',
         },
       ],
     }),
   ],
-});
+}));
