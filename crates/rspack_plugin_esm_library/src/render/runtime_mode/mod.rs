@@ -377,20 +377,25 @@ fn render_runtime_global_definition(
   }
 }
 
+pub(super) fn runtime_global_definitions(
+  requirements: RuntimeGlobals,
+) -> impl Iterator<Item = RuntimeGlobals> {
+  [
+    RuntimeGlobals::MODULE_FACTORIES,
+    RuntimeGlobals::MODULE_CACHE,
+    RuntimeGlobals::DEFERRED_MODULE_EXPORTS,
+    RuntimeGlobals::INTERCEPT_MODULE_EXECUTION,
+  ]
+  .into_iter()
+  .filter(move |global| requirements.contains(*global))
+}
+
 fn render_runtime_global_definitions(
   context: RuntimeRenderContext<'_>,
   should_export: bool,
 ) -> ConcatSource {
   let mut source = ConcatSource::default();
-  for runtime_global in [
-    RuntimeGlobals::MODULE_FACTORIES,
-    RuntimeGlobals::MODULE_CACHE,
-    RuntimeGlobals::DEFERRED_MODULE_EXPORTS,
-    RuntimeGlobals::INTERCEPT_MODULE_EXECUTION,
-  ] {
-    if !context.runtime_requirements.contains(runtime_global) {
-      continue;
-    }
+  for runtime_global in runtime_global_definitions(context.runtime_requirements) {
     source.add(render_runtime_global_definition(
       runtime_global,
       context.runtime_template,
