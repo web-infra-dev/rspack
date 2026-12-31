@@ -57,7 +57,7 @@ impl PluginDriver {
       plugin
         .apply(&mut apply_context)
         .expect("should apply plugin successfully");
-      let hooks = &mut apply_context.normal_module_factory_hooks;
+      let hooks = &mut *apply_context.normal_module_factory_hooks;
       // Unknown factory taps may observe individual requests, even if they
       // never change the module. Unrelated plugins do not affect reuse.
       if count != hooks.esm_tap_count()
