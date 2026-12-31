@@ -105,6 +105,16 @@ impl PreparedCombinations {
     &self.values[self.original_len - 1]
   }
 
+  fn eligible_originals(&self, min_chunks: usize) -> &[ChunkCombination] {
+    // Both subset indexes preserve ascending chunk count. Only groups with
+    // a stricter minimum than the first subset need to search for the cutoff.
+    let originals = self.get(false);
+    if originals[0].len() >= min_chunks {
+      return originals;
+    }
+    &originals[originals.partition_point(|candidate| candidate.len() < min_chunks)..]
+  }
+
   fn get(&self, include_intersections: bool) -> &[ChunkCombination] {
     if include_intersections {
       &self.values
@@ -489,13 +499,17 @@ impl Combinator {
       .filter(|&i| module_chunks[i].len() >= min_chunks)
       .map(|i| (i, self.get_non_used_exports_combs(i)));
 
-    // Compare the sparse loop's candidate visits with a full row scan. Only
-    // eligible modules count, and one module can visit many original subsets.
+    // For small graphs, a few extra insertions are cheaper than building
+    // both row tables and scheduling a parallel scan for each cache group.
+    const MIN_SPARSE_VISITS: usize = 32;
+    let budget = row_count.max(MIN_SPARSE_VISITS);
+    // Other groups at this priority can have a lower minChunks. Count only
+    // the subsets this group will actually visit in the sparse loop.
     // Buffer through the first over-budget module so neither path rescans hits.
     let mut prefix = SmallVec::<[_; 4]>::new();
-    let remaining = matched.try_fold(row_count, |budget, (i, combinations)| {
+    let remaining = matched.try_fold(budget, |budget, (i, combinations)| {
       prefix.push((i, combinations));
-      budget.checked_sub(combinations.original_len)
+      budget.checked_sub(combinations.eligible_originals(min_chunks).len())
     });
     if prefix.is_empty() {
       return Vec::new();
@@ -506,10 +520,7 @@ impl Combinator {
     if remaining.is_some() {
       let mut groups = FxHashMap::default();
       for (module_index, combinations) in prefix {
-        for combination in combinations.get(false) {
-          if combination.len() < min_chunks {
-            continue;
-          }
+        for combination in combinations.eligible_originals(min_chunks) {
           let key = ModuleGroupKey::Anonymous {
             cache_group_index: indexed.cache_group_index,
             chunks_key: combination.key,
@@ -533,57 +544,62 @@ impl Combinator {
     }
 
     let mut candidates = (0..row_count).map(|_| None).collect::<Vec<_>>();
+    let mut candidate_count = 0usize;
     // Transpose only populated rows, in canonical row order. Each candidate
     // borrows whole module buckets rather than copying each module association.
     for row in matched_rows.iter().flatten() {
-      for combination in row.combinations.get(false) {
-        if combination.len() < min_chunks {
-          continue;
-        }
+      for combination in row.combinations.eligible_originals(min_chunks) {
         let candidate_index = self.combinations[&combination.key].original_index;
-        let candidate = candidates[candidate_index].get_or_insert_with(|| OriginalCandidate {
-          combination,
-          support: SmallVec::new(),
+        let candidate = candidates[candidate_index].get_or_insert_with(|| {
+          candidate_count += 1;
+          OriginalCandidate {
+            combination,
+            support: SmallVec::new(),
+          }
         });
         candidate.support.push(row.modules.as_slice());
       }
     }
 
-    candidates
-      .into_par_iter()
-      .filter_map(|candidate| {
-        let OriginalCandidate {
-          combination,
-          support,
-        } = candidate?;
-        let mut group = ModuleGroup::new(None, indexed.cache_group_index, cache_group);
-        // Insert in module order without reserving/rebuilding the hash set:
-        // size totals are accumulated in its iteration order later.
-        let insert_module = |&module: &usize| {
-          group.modules.insert(all_modules[module]);
-        };
-        match support.as_slice() {
-          [row] => row.iter().for_each(insert_module),
-          [first, second] => first.iter().merge(second.iter()).for_each(insert_module),
-          [first, second, third] => first
-            .iter()
-            .merge(second.iter())
-            .merge(third.iter())
-            .for_each(insert_module),
-          _ => support
-            .iter()
-            .map(|row| row.iter())
-            .kmerge()
-            .for_each(insert_module),
-        }
-        group.chunks.extend(combination.iter().copied());
-        let key = ModuleGroupKey::Anonymous {
-          cache_group_index: indexed.cache_group_index,
-          chunks_key: combination.key,
-        };
-        Some((key, group))
-      })
-      .collect()
+    let build_group = |candidate: Option<OriginalCandidate<'_>>| {
+      let OriginalCandidate {
+        combination,
+        support,
+      } = candidate?;
+      let mut group = ModuleGroup::new(None, indexed.cache_group_index, cache_group);
+      // Insert in module order without reserving/rebuilding the hash set:
+      // size totals are accumulated in its iteration order later.
+      let insert_module = |&module: &usize| {
+        group.modules.insert(all_modules[module]);
+      };
+      match support.as_slice() {
+        [row] => row.iter().for_each(insert_module),
+        [first, second] => first.iter().merge(second.iter()).for_each(insert_module),
+        [first, second, third] => first
+          .iter()
+          .merge(second.iter())
+          .merge(third.iter())
+          .for_each(insert_module),
+        _ => support
+          .iter()
+          .map(|row| row.iter())
+          .kmerge()
+          .for_each(insert_module),
+      }
+      group.chunks.extend(combination.iter().copied());
+      let key = ModuleGroupKey::Anonymous {
+        cache_group_index: indexed.cache_group_index,
+        chunks_key: combination.key,
+      };
+      Some((key, group))
+    };
+    // A large number of modules can still contribute to a single candidate.
+    // There is no work to distribute across workers in that case.
+    if candidate_count <= 1 {
+      candidates.into_iter().filter_map(build_group).collect()
+    } else {
+      candidates.into_par_iter().filter_map(build_group).collect()
+    }
   }
 
   fn prepare_direct_groups(
