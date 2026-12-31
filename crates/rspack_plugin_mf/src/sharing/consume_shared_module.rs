@@ -14,7 +14,10 @@ use rspack_core::{
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
-use rspack_util::{identifier::absolute_to_request, json_stringify_str};
+use rspack_util::{
+  identifier::{absolute_to_request, make_paths_relative},
+  json_stringify_str,
+};
 
 use super::{
   consume_shared_fallback_dependency::ConsumeSharedFallbackDependency,
@@ -186,6 +189,20 @@ impl Module for ConsumeSharedModule {
 
   fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {
     Some(self.lib_ident.as_str().into())
+  }
+
+  fn id_name(&self, context: &str) -> String {
+    let Some(fallback) = &self.options.import_resolved else {
+      return self.identifier.to_string();
+    };
+    let marker = format!("(fallback: {fallback})");
+    match self.identifier.as_str().split_once(&marker) {
+      Some((before, after)) => format!(
+        "{before}(fallback: {}){after}",
+        make_paths_relative(context, fallback)
+      ),
+      None => self.identifier.to_string(),
+    }
   }
 
   fn get_layer(&self) -> Option<&ModuleLayer> {

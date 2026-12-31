@@ -12,6 +12,7 @@ use rspack_core::{
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHashDigest, RspackHasher};
+use rspack_util::identifier::make_paths_relative;
 
 use super::{
   provide_for_shared_dependency::ProvideForSharedDependency,
@@ -187,6 +188,17 @@ impl Module for ProvideSharedModule {
 
   fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {
     Some(self.lib_ident.as_str().into())
+  }
+
+  fn id_name(&self, context: &str) -> String {
+    let marker = format!(" = {} [identity:", self.request);
+    match self.identifier.as_str().split_once(&marker) {
+      Some((before, after)) => format!(
+        "{before} = {} [identity:{after}",
+        make_paths_relative(context, &self.request)
+      ),
+      None => self.identifier.to_string(),
+    }
   }
 
   fn get_layer(&self) -> Option<&ModuleLayer> {
