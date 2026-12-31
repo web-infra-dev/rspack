@@ -350,17 +350,17 @@ impl ReplaceSource {
       enforce,
       insertion_order: self.replacements.len() as u32,
     };
-    if let Some(last) = self.replacements.last() {
-      let cmp = replacement.cmp(last);
-      if cmp == std::cmp::Ordering::Greater || cmp == std::cmp::Ordering::Equal {
-        self.replacements.push(replacement);
-      } else {
-        let insert_at = self
-          .replacements
-          .binary_search_by(|other| other.cmp(&replacement))
-          .unwrap_or_else(|e| e);
-        self.replacements.insert(insert_at, replacement);
-      }
+    if self
+      .replacements
+      .last()
+      .is_some_and(|last| replacement < *last)
+    {
+      // Compare the full ordering only for edits at the same offset.
+      let insert_at = self.replacements.partition_point(|other| {
+        other.start < replacement.start
+          || (other.start == replacement.start && other < &replacement)
+      });
+      self.replacements.insert(insert_at, replacement);
     } else {
       self.replacements.push(replacement);
     }
