@@ -479,6 +479,7 @@ impl Combinator {
     matches: &FixedBitSet,
     all_modules: &[ModuleIdentifier],
     module_chunks: &[SsoHashSet<ChunkUkey>],
+    row_slots: &mut Vec<usize>,
   ) -> Vec<(ModuleGroupKey, ModuleGroup)> {
     struct MatchedRow<'a> {
       combinations: &'a PreparedCombinations,
@@ -499,8 +500,8 @@ impl Combinator {
       .filter(|&i| module_chunks[i].len() >= min_chunks)
       .map(|i| (i, self.get_non_used_exports_combs(i)));
 
-    // For small graphs, a few extra insertions are cheaper than building
-    // both row tables and scheduling a parallel scan for each cache group.
+    // For small graphs, a few extra insertions are cheaper than grouping
+    // modules by row and scheduling parallel work for each cache group.
     const MIN_SPARSE_VISITS: usize = 32;
     // Unrelated rows can make even a busy group look sparse. Limit serial
     // hash insertions before switching to shared rows and parallel assembly.
@@ -537,38 +538,52 @@ impl Combinator {
       return groups.into_iter().collect();
     }
 
-    let mut matched_rows = (0..row_count).map(|_| None).collect::<Vec<_>>();
+    // Reuse one index across both passes and all groups at this priority.
+    // A slot can be stale, so verify the row in the current compact vector
+    // before using it. This avoids clearing or scanning the full graph.
+    row_slots.resize(row_count, 0);
+    let mut matched_rows = Vec::<MatchedRow<'_>>::new();
     for (module_index, combinations) in prefix.into_iter().chain(matched) {
-      let row = matched_rows[combinations.original_index].get_or_insert_with(|| MatchedRow {
-        combinations,
-        modules: SmallVec::new(),
-      });
-      row.modules.push(module_index);
+      let index = combinations.original_index;
+      let slot = &mut row_slots[index];
+      if matched_rows
+        .get(*slot)
+        .is_none_or(|row| row.combinations.original_index != index)
+      {
+        *slot = matched_rows.len();
+        matched_rows.push(MatchedRow {
+          combinations,
+          modules: SmallVec::new(),
+        });
+      }
+      matched_rows[*slot].modules.push(module_index);
     }
 
-    let mut candidates = (0..row_count).map(|_| None).collect::<Vec<_>>();
-    let mut candidate_count = 0usize;
-    // Transpose only populated rows, in canonical row order. Each candidate
-    // borrows whole module buckets rather than copying each module association.
-    for row in matched_rows.iter().flatten() {
+    // Each candidate borrows whole buckets. Merging their sorted module
+    // indices below preserves module order regardless of row discovery order.
+    let mut candidates = Vec::<OriginalCandidate<'_>>::with_capacity(matched_rows.len());
+    for row in &matched_rows {
       for combination in row.combinations.eligible_originals(min_chunks) {
-        let candidate_index = self.combinations[&combination.key].original_index;
-        let candidate = candidates[candidate_index].get_or_insert_with(|| {
-          candidate_count += 1;
-          OriginalCandidate {
+        let slot = &mut row_slots[self.combinations[&combination.key].original_index];
+        if candidates
+          .get(*slot)
+          .is_none_or(|candidate| candidate.combination.key != combination.key)
+        {
+          *slot = candidates.len();
+          candidates.push(OriginalCandidate {
             combination,
             support: SmallVec::new(),
-          }
-        });
-        candidate.support.push(row.modules.as_slice());
+          });
+        }
+        candidates[*slot].support.push(row.modules.as_slice());
       }
     }
 
-    let build_group = |candidate: Option<OriginalCandidate<'_>>| {
+    let build_group = |candidate: OriginalCandidate<'_>| {
       let OriginalCandidate {
         combination,
         support,
-      } = candidate?;
+      } = candidate;
       let mut group = ModuleGroup::new(None, indexed.cache_group_index, cache_group);
       // Insert in module order without reserving/rebuilding the hash set:
       // size totals are accumulated in its iteration order later.
@@ -594,14 +609,14 @@ impl Combinator {
         cache_group_index: indexed.cache_group_index,
         chunks_key: combination.key,
       };
-      Some((key, group))
+      (key, group)
     };
     // A large number of modules can still contribute to a single candidate.
     // There is no work to distribute across workers in that case.
-    if candidate_count <= 1 {
-      candidates.into_iter().filter_map(build_group).collect()
+    if candidates.len() <= 1 {
+      candidates.into_iter().map(build_group).collect()
     } else {
-      candidates.into_par_iter().filter_map(build_group).collect()
+      candidates.into_par_iter().map(build_group).collect()
     }
   }
 
@@ -1339,12 +1354,14 @@ impl SplitChunksPlugin {
     {
       debug_assert_eq!(matches.len(), cache_groups.len());
       let mut groups = Vec::new();
+      let mut row_slots = Vec::new();
       for (indexed, matches) in cache_groups.iter().zip(matches) {
         groups.extend(combinator.prepare_original_groups(
           indexed,
           matches,
           all_modules,
           module_chunks,
+          &mut row_slots,
         ));
       }
       return Ok(order_module_groups(groups));
