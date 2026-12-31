@@ -6,6 +6,7 @@ pub mod max_size;
 pub mod min_size;
 mod module_group;
 mod residual;
+mod tournament;
 
 use std::{borrow::Cow, cmp::Ordering, fmt::Debug, sync::Arc};
 
@@ -20,6 +21,7 @@ use rspack_util::{fx_hash::FxIndexMap, tracing_preset::TRACING_BENCH_TARGET};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::instrument;
 
+use self::tournament::GroupRanking;
 use crate::{
   CacheGroup, ChunkNameGetter, SplitChunkSizes,
   common::{FallbackCacheGroup, ModuleChunkMap},
@@ -304,8 +306,9 @@ impl SplitChunksPlugin {
         .for_each(|(_, module_group)| module_group.prepare_modules_for_sizes_and_compare());
       self.ensure_min_size_fit(&mut module_group_map, &module_sizes);
 
+      let mut ranking = GroupRanking::Pending(module_group_map.len());
       while let Some((module_group_key, mut module_group)) =
-        self.find_best_module_group(&mut module_group_map, &module_sizes)
+        ranking.pop_best(&mut module_group_map, &module_sizes)
       {
         tracing::trace!(
           "ModuleGroup({}) wins, {:?} `ModuleGroup` remains",
@@ -610,6 +613,7 @@ impl SplitChunksPlugin {
           &placed_module_chunks,
           &mut module_group_map,
           &module_sizes,
+          &mut ranking,
         );
 
         if has_named_groups && (has_lower_priority || !module_group_map.is_empty()) {

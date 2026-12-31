@@ -27,7 +27,7 @@ use tokio::sync::OnceCell;
 use tracing::instrument;
 
 use super::{
-  ModuleGroupMap,
+  GroupRanking, ModuleGroupMap,
   intersections::{Intersection, collect_intersections},
 };
 use crate::{
@@ -37,9 +37,7 @@ use crate::{
     is_default_module_type_filter,
   },
   min_size::remove_min_size_violating_modules,
-  module_group::{
-    CandidateUpdate, IndexedCacheGroup, ModuleGroup, ModuleGroupKey, compare_entries,
-  },
+  module_group::{CandidateUpdate, IndexedCacheGroup, ModuleGroup, ModuleGroupKey},
   options::{
     cache_group::CacheGroup,
     cache_group_test::{CacheGroupTest, CacheGroupTestFnCtx},
@@ -998,33 +996,6 @@ fn is_native_cache_group(group: &crate::CacheGroup) -> bool {
 }
 
 impl SplitChunksPlugin {
-  // #[tracing::instrument(skip_all)]
-  pub(crate) fn find_best_module_group(
-    &self,
-    module_group_map: &mut ModuleGroupMap,
-    module_sizes: &ModuleSizes,
-  ) -> Option<(ModuleGroupKey, ModuleGroup)> {
-    let mut best_entry_index = module_group_map
-      .iter()
-      .position(|(_, group)| group.selectable())?;
-    for entry_index in best_entry_index + 1..module_group_map.len() {
-      let [(entry_key, entry), (best_entry_key, best_entry)] = module_group_map
-        .get_disjoint_indices_mut([entry_index, best_entry_index])
-        .expect("entry indices should be valid and unique");
-      if entry.selectable()
-        && compare_entries(
-          (entry_key, entry),
-          (best_entry_key, best_entry),
-          module_sizes,
-        ) > 0f64
-      {
-        best_entry_index = entry_index;
-      }
-    }
-
-    module_group_map.swap_remove_index(best_entry_index)
-  }
-
   fn can_prepare_native_cache_groups(cache_groups: &[IndexedCacheGroup<'_>]) -> bool {
     cache_groups
       .iter()
@@ -1570,13 +1541,16 @@ impl SplitChunksPlugin {
   }
 
   // #[tracing::instrument(skip_all)]
-  pub(crate) fn remove_all_modules_from_other_module_groups(
+  pub(super) fn remove_all_modules_from_other_module_groups(
     &self,
     placed_module_chunks: &ModuleChunkMap,
     module_group_map: &mut ModuleGroupMap,
     module_sizes: &ModuleSizes,
+    ranking: &mut GroupRanking,
   ) {
-    // remove all modules from other entries and update size
+    if module_group_map.is_empty() {
+      return;
+    }
     let placed_chunk_mask = placed_module_chunks.chunk_mask();
     let candidates = module_group_map
       .values()
@@ -1590,58 +1564,87 @@ impl SplitChunksPlugin {
       .collect::<Vec<_>>();
     let keys_of_invalid_group = if candidates.len() < PARALLEL_MODULE_GROUP_THRESHOLD {
       let mut duplicated_modules = Vec::new();
-      candidates
-        .into_iter()
-        .filter_map(|index| {
-          let (key, other_module_group) = module_group_map
-            .get_index_mut(index)
-            .expect("candidate index should be valid");
-          self
-            .is_invalid_after_placement(
-              key,
-              other_module_group,
-              placed_module_chunks,
-              module_sizes,
-              &mut duplicated_modules,
-            )
-            .then(|| key.clone())
-        })
-        .collect::<Vec<_>>()
+      let mut invalid = Vec::new();
+      let mut updated = 0;
+      let count = module_group_map.len();
+      for index in candidates {
+        let (key, group) = module_group_map
+          .get_index_mut(index)
+          .expect("candidate index should be valid");
+        match self.update_after_placement(
+          key,
+          group,
+          placed_module_chunks,
+          module_sizes,
+          &mut duplicated_modules,
+        ) {
+          CandidateUpdate::Discard => invalid.push(key.clone()),
+          CandidateUpdate::Updated if matches!(ranking, GroupRanking::Tournament(_)) => {
+            updated += 1;
+            if updated > count / 4 {
+              ranking.use_scan();
+            } else {
+              ranking.changed(index);
+            }
+          }
+          _ => {}
+        }
+      }
+      invalid
     } else {
-      module_group_map
+      // Many groups may share a chunk but no modules. Only a surviving
+      // update invalidates the tree here. Removals are handled below.
+      let tracking = matches!(ranking, GroupRanking::Tournament(_));
+      let updated = AtomicBool::new(false);
+      let invalid = module_group_map
         .par_iter_mut()
-        .map_init(Vec::new, |duplicated_modules, (key, other_module_group)| {
-          (other_module_group.may_have_chunks_in_mask(placed_chunk_mask)
-            && self.is_invalid_after_placement(
-              key,
-              other_module_group,
-              placed_module_chunks,
-              module_sizes,
-              duplicated_modules,
-            ))
-          .then(|| key.clone())
+        .map_init(Vec::new, |duplicated_modules, (key, group)| {
+          if !group.may_have_chunks_in_mask(placed_chunk_mask) {
+            return None;
+          }
+          match self.update_after_placement(
+            key,
+            group,
+            placed_module_chunks,
+            module_sizes,
+            duplicated_modules,
+          ) {
+            CandidateUpdate::Discard => Some(key.clone()),
+            CandidateUpdate::Updated if tracking => {
+              updated.store(true, Ordering::Relaxed);
+              None
+            }
+            _ => None,
+          }
         })
         .filter_map(std::convert::identity)
-        .collect::<Vec<_>>()
+        .collect::<Vec<_>>();
+      if updated.into_inner() {
+        ranking.use_scan();
+      }
+      invalid
     };
 
-    let removed = keys_of_invalid_group
-      .into_iter()
-      .filter_map(|key| module_group_map.swap_remove(&key))
-      .collect::<Vec<_>>();
+    let mut removed = Vec::with_capacity(keys_of_invalid_group.len());
+    for key in keys_of_invalid_group {
+      if let Some((slot, _, group)) = module_group_map.swap_remove_full(&key) {
+        ranking.removed(slot, module_group_map.len());
+        removed.push(group);
+      }
+    }
     if removed.len() >= PARALLEL_MODULE_GROUP_THRESHOLD {
       removed.into_par_iter().for_each(drop);
     }
   }
 
-  fn is_invalid_after_placement(
+  fn update_after_placement(
     &self,
     key: &ModuleGroupKey,
     other_module_group: &mut ModuleGroup,
     placed_module_chunks: &ModuleChunkMap,
     module_sizes: &ModuleSizes,
     duplicated_modules: &mut Vec<ModuleIdentifier>,
-  ) -> bool {
+  ) -> CandidateUpdate {
     duplicated_modules.clear();
     let cache_group = other_module_group.get_cache_group(&self.cache_groups);
     match other_module_group.update_candidate(
@@ -1650,14 +1653,13 @@ impl SplitChunksPlugin {
       module_sizes,
       duplicated_modules,
     ) {
-      CandidateUpdate::Unchanged => return false,
-      CandidateUpdate::Discard => return true,
       CandidateUpdate::Updated => {}
+      other => return other,
     }
 
     if other_module_group.modules.is_empty() {
       tracing::trace!("{key} is deleted for having empty modules");
-      return true;
+      return CandidateUpdate::Discard;
     }
 
     tracing::trace!("other_module_group: {other_module_group:#?}");
@@ -1672,7 +1674,7 @@ impl SplitChunksPlugin {
         "{key} is deleted for violating min_size {:#?}",
         cache_group.min_size,
       );
-      return true;
+      return CandidateUpdate::Discard;
     }
 
     other_module_group.rebuild_chunks();
@@ -1684,7 +1686,7 @@ impl SplitChunksPlugin {
         other_module_group.chunks.len(),
         cache_group.min_chunks
       );
-      return true;
+      return CandidateUpdate::Discard;
     }
 
     let chunks_len = other_module_group.chunks.len();
@@ -1699,17 +1701,17 @@ impl SplitChunksPlugin {
       if other_module_group.can_recover(cache_group, module_sizes, chunks_len) {
         other_module_group.set_selectable(false);
         other_module_group.mark_placement_changed();
-        return false;
+        return CandidateUpdate::Updated;
       }
       tracing::trace!(
         "{key} is deleted for violating min_size {:#?}",
         cache_group.min_size,
       );
-      return true;
+      return CandidateUpdate::Discard;
     }
 
     other_module_group.set_selectable(true);
-    false
+    CandidateUpdate::Updated
   }
 }
 
