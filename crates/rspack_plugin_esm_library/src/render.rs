@@ -129,17 +129,27 @@ impl EsmLibraryPlugin {
       .build_chunk_graph_artifact
       .chunk_by_ukey
       .expect_get(&chunk_ukey);
-    let group = chunk.groups().iter().next()?;
-    let group = compilation
-      .build_chunk_graph_artifact
-      .chunk_group_by_ukey
-      .expect_get(group);
-    if group.kind.is_entrypoint() {
+    let chunk_group_by_ukey = &compilation.build_chunk_graph_artifact.chunk_group_by_ukey;
+    let mut stack = Vec::new();
+    let mut fallback = None;
+
+    for group_ukey in chunk.groups() {
+      let group = chunk_group_by_ukey.expect_get(group_ukey);
+      if group.kind.is_entrypoint() {
+        if group.get_runtime_chunk(chunk_group_by_ukey) == chunk_ukey {
+          return Some(group);
+        }
+        fallback.get_or_insert(group);
+      } else {
+        stack.push(group);
+      }
+    }
+
+    if let Some(group) = fallback {
       return Some(group);
     }
-    let mut stack = vec![group];
-    let mut visited = FxHashSet::default();
 
+    let mut visited = FxHashSet::default();
     while let Some(group) = stack.pop() {
       if !visited.insert(group.ukey) {
         continue;
@@ -149,12 +159,11 @@ impl EsmLibraryPlugin {
         return Some(group);
       }
 
-      stack.extend(group.parents_iterable().map(|group| {
-        compilation
-          .build_chunk_graph_artifact
-          .chunk_group_by_ukey
-          .expect_get(group)
-      }));
+      stack.extend(
+        group
+          .parents_iterable()
+          .map(|group| chunk_group_by_ukey.expect_get(group)),
+      );
     }
 
     None
