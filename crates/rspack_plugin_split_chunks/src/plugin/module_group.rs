@@ -483,14 +483,40 @@ impl Combinator {
     let cache_group = indexed.cache_group;
     let min_chunks = (cache_group.min_chunks as usize).max(1);
     let row_count = self.combinations.len();
-    let mut matched_rows = (0..row_count).map(|_| None).collect::<Vec<_>>();
-    for module_index in matches.ones() {
-      // Keep the check on the module's actual chunks before resolving its key:
-      // a colliding key can resolve to a row of a different size.
-      if module_chunks[module_index].len() < min_chunks {
-        continue;
+    // Check actual membership before resolving the key, which can collide.
+    let mut matched = matches
+      .ones()
+      .filter(|&i| module_chunks[i].len() >= min_chunks)
+      .map(|i| (i, self.get_non_used_exports_combs(i)))
+      .peekable();
+    if matched.peek().is_none() {
+      return Vec::new();
+    }
+
+    // Sparse cache groups can touch just one of thousands of original rows.
+    // Build only their hits in module order and avoid a parallel scan per group.
+    if matches.count_ones(..) <= row_count {
+      let mut groups = FxHashMap::default();
+      for (module_index, combinations) in matched {
+        for combination in combinations.get(false) {
+          if combination.len() < min_chunks {
+            continue;
+          }
+          let key = ModuleGroupKey::Anonymous {
+            cache_group_index: indexed.cache_group_index,
+            chunks_key: combination.key,
+          };
+          groups
+            .entry(key)
+            .or_insert_with(|| ModuleGroup::new(None, indexed.cache_group_index, cache_group))
+            .add_module_with_shared_chunks(all_modules[module_index], combination.iter().copied());
+        }
       }
-      let combinations = self.get_non_used_exports_combs(module_index);
+      return groups.into_iter().collect();
+    }
+
+    let mut matched_rows = (0..row_count).map(|_| None).collect::<Vec<_>>();
+    for (module_index, combinations) in matched {
       let row = matched_rows[combinations.original_index].get_or_insert_with(|| MatchedRow {
         combinations,
         modules: SmallVec::new(),
