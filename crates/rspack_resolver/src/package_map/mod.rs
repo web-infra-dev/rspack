@@ -30,12 +30,14 @@ use std::{
 
 use camino::{Utf8Path, Utf8PathBuf};
 use futures::future::BoxFuture;
-use rspack_paths::InternedPath;
 use tokio::sync::Mutex;
 
 use self::map::PackageMap;
 use crate::{
-  FileSystem, ResolveError, cache::MissingRead, context::ResolveContext as Ctx, path::PathUtil,
+  ResolveError,
+  cache::{Cache, CachedPath},
+  context::ResolveContext as Ctx,
+  path::PathUtil,
 };
 
 /// The outcome of loading a package map, kept until the cache is cleared.
@@ -43,12 +45,21 @@ pub(crate) struct LoadedPackageMap {
   /// The map, or the reason why it is invalid.
   result: Result<PackageMap, String>,
   /// The map file, a dependency of every resolution that consults the map.
-  path: InternedPath,
-  /// Cache the missing map's dependency target until the map itself is reloaded.
-  missing: Option<Arc<MissingRead>>,
+  path: CachedPath,
+  missing: bool,
 }
 
 impl LoadedPackageMap {
+  pub(crate) async fn track_dependency(&self, ctx: &mut Ctx, cache: &Cache) {
+    if self.missing {
+      ctx
+        .add_missing_dependency(&self.path, cache.fs.as_ref())
+        .await;
+    } else {
+      ctx.add_file_dependency(&self.path, cache.fs.as_ref()).await;
+    }
+  }
+
   /// Finds the location of the package that `package_name` refers to in the package that contains
   /// the directory `importer`, see [PackageMap::target].
   ///
@@ -58,13 +69,7 @@ impl LoadedPackageMap {
     importer: &Utf8Path,
     specifier: &str,
     package_name: &str,
-    ctx: &mut Ctx,
   ) -> Result<Option<&Utf8Path>, ResolveError> {
-    if let Some(missing) = &self.missing {
-      ctx.add_missing_read(missing, None);
-    } else {
-      ctx.add_file_dependency(&self.path);
-    }
     match &self.result {
       Ok(package_map) => package_map.target(importer, specifier, package_name),
       Err(reason) => Err(ResolveError::PackageMapInvalid {
@@ -108,7 +113,7 @@ impl PackageMapCache {
   pub(crate) fn load<'a>(
     &'a self,
     key: &'a Utf8Path,
-    fs: &'a (dyn FileSystem + Send + Sync),
+    cache: &'a Cache,
   ) -> BoxFuture<'a, Arc<LoadedPackageMap>> {
     Box::pin(async move {
       let _guard = self.loading.lock().await;
@@ -120,22 +125,23 @@ impl PackageMapCache {
       let (path, result) = match absolute_path(key) {
         Ok(location) => {
           tracing::debug!(path = ?location, "load_package_map");
-          let result = match fs.read_to_string(&location).await {
+          let path = cache.value(&location);
+          let result = match cache.fs.read_to_string(&location).await {
             Ok(json) => PackageMap::parse(&location, &json),
             Err(error) => {
+              path.record_read_error(&error);
               missing = error.kind() == io::ErrorKind::NotFound;
               Err(format!("the file cannot be read: {error}"))
             }
           };
-          (location, result)
+          (path, result)
         }
-        Err(reason) => (key.to_path_buf(), Err(reason.to_string())),
+        Err(reason) => (cache.value(key), Err(reason.to_string())),
       };
-      let path = InternedPath::from(path);
       let loaded = LoadedPackageMap {
         result,
-        missing: missing.then(|| Arc::new(MissingRead::new(path.clone()))),
         path,
+        missing,
       };
       let loaded = Arc::new(loaded);
       let mut maps = self.maps.write().expect("package map cache was poisoned");
