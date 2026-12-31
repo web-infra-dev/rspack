@@ -1489,9 +1489,7 @@ impl ResolverInner {
         should_stop = true;
         ctx.with_fully_specified(false);
         match self.require(cached_path, new_specifier.as_ref(), ctx).await {
-          Err(ResolveError::NotFound(_) | ResolveError::MatchedAliasNotFound(_, _)) => {
-            continue;
-          }
+          Err(ResolveError::NotFound(_) | ResolveError::MatchedAliasNotFound(_, _)) => {}
           Ok(path) => return Ok(Some(path)),
           Err(err) => return Err(err),
         };
