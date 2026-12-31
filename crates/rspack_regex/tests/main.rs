@@ -23,6 +23,30 @@ mod test_regex {
   }
 
   #[test]
+  fn literal_substring() {
+    let literal = regex!("node_modules");
+    assert!(literal.test("my_node_modules_backup"));
+    assert!(!literal.test("NODE_MODULES"));
+    assert_eq!(literal.capture("src/index.js", 0), None);
+
+    let unicode = regex!("模块");
+    let text = "📦我的模块名";
+    assert!(unicode.test(text));
+    assert_eq!(unicode.capture(text, 0), Some("模块"));
+    assert_eq!(unicode.capture(text, 1), None);
+  }
+
+  #[test]
+  fn preserve_flags_and_metacharacters() {
+    assert_eq!(regex!("foo", i).capture("aFOOb", 0), Some("FOO"));
+    assert_eq!(regex!("f(o+)").capture("fooo", 1), Some("ooo"));
+
+    let escaped = regex!(r"foo\.js");
+    assert!(escaped.test("foo.js"));
+    assert!(!escaped.test("fooXjs"));
+  }
+
+  #[test]
   fn case() {
     let ends_with_js = regex!("\\.js$");
     let ends_with_js_ignore_case = regex!("\\.js$", i);
