@@ -18,6 +18,17 @@ pub(crate) struct IndexedCacheGroup<'a> {
 }
 
 impl<'a> IndexedCacheGroup<'a> {
+  pub fn anonymous_key(&self, chunks_key: u64) -> ModuleGroupKey {
+    ModuleGroupKey::Anonymous {
+      cache_group_index: self.cache_group_index,
+      chunks_key,
+    }
+  }
+
+  pub fn new_anonymous_group(&self) -> ModuleGroup {
+    ModuleGroup::new(None, self.cache_group_index, self.cache_group)
+  }
+
   /// Name and chunk callbacks must still observe the original subset enumeration.
   pub fn direct_name(&self) -> Option<&str> {
     if let ChunkNameGetter::String(name) = &self.cache_group.name
@@ -54,24 +65,14 @@ impl<'a> IndexedCacheGroup<'a> {
   }
 }
 
+#[derive(Debug)]
 enum ModulesForCompare {
   Unsorted(Vec<ModuleIdentifier>),
   Sorted(Vec<ModuleIdentifier>),
   // This state only exists before preparing the comparison snapshot. Keep it
   // in the same storage as the yet-to-be-built snapshot.
+  #[debug("Unsorted([])")]
   InitialSize(SourceType, f64),
-}
-
-impl fmt::Debug for ModulesForCompare {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    let (variant, modules) = match self {
-      Self::Unsorted(modules) => ("Unsorted", modules.as_slice()),
-      Self::Sorted(modules) => ("Sorted", modules.as_slice()),
-      // The comparison snapshot is still empty at this point.
-      Self::InitialSize(..) => ("Unsorted", &[][..]),
-    };
-    f.debug_tuple(variant).field(&modules).finish()
-  }
 }
 
 impl Default for ModulesForCompare {
@@ -88,29 +89,12 @@ impl ModulesForCompare {
     }
   }
 
-  fn prepare(&mut self, modules: Vec<ModuleIdentifier>) {
-    if modules.is_empty() {
-      return;
-    }
-
-    if matches!(self, Self::Unsorted(modules_for_compare) if modules_for_compare.is_empty()) {
-      *self = Self::Unsorted(modules);
-    }
-  }
-
   fn sorted(&mut self) -> &[ModuleIdentifier] {
-    if matches!(self, Self::InitialSize(..)) {
-      return &[];
-    }
     if let Self::Unsorted(modules) = self {
       modules.sort_unstable_by_key(|module| module.precomputed_hash());
       *self = Self::Sorted(std::mem::take(modules));
     }
-
-    let Self::Sorted(modules) = self else {
-      unreachable!("modules for compare should be sorted");
-    };
-    modules
+    self.as_slice()
   }
 }
 
@@ -758,6 +742,7 @@ impl ModuleGroup {
   }
 
   pub fn prepare_modules_for_sizes_and_compare(&mut self) {
+    debug_assert!(self.modules_for_compare.as_slice().is_empty());
     self.chunk_mask = chunk_mask(self.chunks.iter());
     let modules = self.modules.iter().copied().collect::<Vec<_>>();
     if let ModulesForCompare::InitialSize(ty, size) = self.modules_for_compare {
@@ -769,11 +754,10 @@ impl ModuleGroup {
       self.size_reduction = size;
       self.pending_initial_sizes = false;
       self.candidate_flags |= Self::EXACT_SHARED_SIZE;
-      self.modules_for_compare = ModulesForCompare::Unsorted(modules);
     } else {
       self.pending_initial_sizes = !modules.is_empty();
-      self.modules_for_compare.prepare(modules);
     }
+    self.modules_for_compare = ModulesForCompare::Unsorted(modules);
   }
 
   pub(crate) fn set_initial_size_hint(&mut self, ty: SourceType, exact_total: u64) {
@@ -853,7 +837,7 @@ impl ModuleGroup {
       // accumulation in the original iteration order without a second copy.
       for module in self.modules_for_compare.as_slice() {
         let module_sizes = module_sizes.get(module).expect("should have module size");
-        exact_initial &= module_sizes.is_exact_single_source();
+        exact_initial &= module_sizes.single_exact_integer().is_some();
         self.has_modules_without_source_types |= module_sizes.is_empty();
         for (ty, s) in module_sizes.iter() {
           let size = sizes.get(*ty);

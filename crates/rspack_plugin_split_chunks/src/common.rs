@@ -321,10 +321,6 @@ impl ModuleSourceSizes {
   }
 
   /// The sole contribution is an exactly representable nonnegative integer.
-  pub(crate) fn is_exact_single_source(&self) -> bool {
-    matches!(self.0, SourceSizes::Exact(..))
-  }
-
   pub(crate) fn single_exact_integer(&self) -> Option<(SourceType, u64)> {
     match self.0 {
       SourceSizes::Exact((ty, _), bytes) => Some((ty, u64::from(bytes))),
