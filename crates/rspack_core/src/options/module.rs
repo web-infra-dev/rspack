@@ -1433,32 +1433,33 @@ impl RuleSetCondition {
 #[derive(Debug)]
 pub struct RuleSetConditionWithEmpty {
   condition: RuleSetCondition,
-  match_when_empty: OnceCell<bool>,
+  // Sync conditions cache matches against an empty string.
+  // Async conditions cache matches for missing fields.
+  empty_match_cache: OnceCell<bool>,
 }
 
 impl RuleSetConditionWithEmpty {
   pub fn new(condition: RuleSetCondition) -> Self {
     Self {
       condition,
-      match_when_empty: OnceCell::new(),
+      empty_match_cache: OnceCell::new(),
     }
   }
 
   #[inline]
   pub fn try_match_sync(&self, data: DataRef<'_>) -> Option<Result<bool>> {
-    // Resolved files without a query or fragment pass an empty string. Only
-    // async conditions use this cell for missing fields in match_when_empty.
+    // Resolved files without a query or fragment pass an empty string.
     if !matches!(data, DataRef::Str("")) || !self.condition.can_sync() {
       return self.condition.try_match_sync(data);
     }
-    if let Some(&matched) = self.match_when_empty.get() {
+    if let Some(&matched) = self.empty_match_cache.get() {
       return Some(Ok(matched));
     }
 
     let result = self.condition.try_match_sync(data);
     if let Some(Ok(matched)) = result {
       // Concurrent first matches can only compute the same result.
-      let _ = self.match_when_empty.set(matched);
+      let _ = self.empty_match_cache.set(matched);
     }
     result
   }
@@ -1476,7 +1477,7 @@ impl RuleSetConditionWithEmpty {
       return result;
     }
     self
-      .match_when_empty
+      .empty_match_cache
       .get_or_try_init(|| async { self.condition.match_when_empty().await })
       .await
       .copied()
