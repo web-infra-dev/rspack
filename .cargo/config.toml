@@ -1,6 +1,8 @@
 # workaround for getting workspace root dir, reference: https://github.com/rust-lang/cargo/issues/3946
 [env]
 CARGO_WORKSPACE_DIR = { value = "", relative = true }
+# Omit mimalloc's built-in heap profiler and detailed statistics from native builds.
+MIMALLOC_DEFINES = "MI_PROFILE=0 MI_STATS=0"
 
 [alias]
 lint = "clippy --workspace --all-targets -- --deny warnings"
