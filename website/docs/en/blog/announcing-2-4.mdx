@@ -59,7 +59,7 @@ Here are the highlights.
   - [Compact-hashed IDs by default](#compact-hashed-ids)
   - [Smaller function calls](#smaller-function-calls)
 - [New features](#new-features)
-  - [Control rule matching with `module.rules[].as`](#rules-as)
+  - [Control rule matching](#rules-as)
   - [Per-asset `devtool` arrays](#devtool-arrays)
   - [Polling and symlinks in `nativeWatcher`](#rspack-watcher)
 - [Improved HMR reliability](#improved-hmr-reliability)
@@ -240,7 +240,7 @@ In Kibana, for example, this optimization simplified over 360,000 function calls
 
 ## New features
 
-### Control rule matching with `module.rules[].as` \{#rules-as}
+### Control rule matching \{#rules-as}
 
 Rspack checks the rules in `module.rules` in order. Sometimes you want later rules to match a file as if it had a different extension.
 
