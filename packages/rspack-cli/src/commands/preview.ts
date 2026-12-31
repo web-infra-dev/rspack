@@ -121,7 +121,7 @@ async function getPreviewConfig(
     item.devServer = {
       static: {
         directory: dir
-          ? path.join(item.context ?? process.cwd(), dir)
+          ? path.resolve(item.context ?? process.cwd(), dir)
           : (item.output?.path ??
             path.join(item.context ?? process.cwd(), DEFAULT_ROOT)),
         publicPath: options.publicPath ?? '/',
