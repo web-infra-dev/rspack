@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 pub mod minify;
 pub mod parse;
+mod plain_writer;
 mod source_map_builder;
 pub mod stringify;
 pub mod transform;

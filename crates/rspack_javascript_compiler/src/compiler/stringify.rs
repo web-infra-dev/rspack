@@ -26,7 +26,10 @@ use swc_core::{
   },
 };
 
-use super::{JavaScriptCompiler, TransformOutput, source_map_builder::SourceMapBuilder};
+use super::{
+  JavaScriptCompiler, TransformOutput, plain_writer::PlainWriter,
+  source_map_builder::SourceMapBuilder,
+};
 
 #[derive(Default, Clone, Debug)]
 pub struct SourceMapConfig {
@@ -87,6 +90,22 @@ pub struct PrintOptions<'a> {
   pub inline_script: bool,
 }
 
+// Keep a single emitter specialization for minified output with and without maps.
+fn emit_minified(
+  node: &SwcProgram,
+  cfg: codegen::Config,
+  cm: Arc<SwcSourceMap>,
+  comments: Option<&dyn Comments>,
+  writer: impl WriteJs,
+) -> std::io::Result<()> {
+  node.emit_with(&mut Emitter {
+    cfg,
+    comments,
+    cm,
+    wr: Box::new(text_writer::omit_trailing_semi(writer)) as Box<dyn WriteJs>,
+  })
+}
+
 impl JavaScriptCompiler {
   pub fn print(&self, node: &SwcProgram, options: PrintOptions<'_>) -> Result<TransformOutput> {
     let PrintOptions {
@@ -126,36 +145,39 @@ impl JavaScriptCompiler {
     let src = {
       let mut buf = Vec::with_capacity(source_len as usize);
       {
-        let mut w = text_writer::JsWriter::new(
-          source_map.clone(),
-          "\n",
-          &mut buf,
-          source_map_config.enabled().then_some(&mut src_map_buf),
-        );
-
-        w.preamble(preamble)?;
         let cfg = codegen::Config::default()
           .with_minify(minify)
           .with_target(target)
           .with_ascii_only(ascii_only)
           .with_inline_script(inline_script);
         let cm = source_map.clone();
-        // Reuse the existing Box<JsWriter> specialization for faster emission.
-        // Keep dynamic dispatch for minified output to avoid increasing binary size.
-        if minify {
-          node.emit_with(&mut Emitter {
-            cfg,
-            comments,
-            cm,
-            wr: Box::new(text_writer::omit_trailing_semi(w)) as Box<dyn WriteJs>,
-          })?;
+        if source_map_config.enabled() {
+          let mut wr =
+            text_writer::JsWriter::new(source_map.clone(), "\n", &mut buf, Some(&mut src_map_buf));
+          wr.preamble(preamble)?;
+          // Reuse the existing Box<JsWriter> specialization for mapped output.
+          if minify {
+            emit_minified(node, cfg, cm, comments, wr)?;
+          } else {
+            node.emit_with(&mut Emitter {
+              cfg,
+              comments,
+              cm,
+              wr: Box::new(wr),
+            })?;
+          }
         } else {
-          node.emit_with(&mut Emitter {
-            cfg,
-            comments,
-            cm,
-            wr: Box::new(w),
-          })?;
+          let wr = PlainWriter::new(&mut buf, preamble);
+          if minify {
+            emit_minified(node, cfg, cm, comments, wr)?;
+          } else {
+            node.emit_with(&mut Emitter {
+              cfg,
+              comments,
+              cm,
+              wr,
+            })?;
+          }
         }
       }
       // SAFETY: SWC will emit valid utf8 for sure
