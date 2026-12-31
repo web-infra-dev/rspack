@@ -181,8 +181,9 @@ export function setDefaultNodeEnv(
   options: { nodeEnv?: unknown },
   defaultEnv: string,
 ): void {
-  if (process.env.NODE_ENV === undefined) {
-    process.env.NODE_ENV =
-      typeof options.nodeEnv === 'string' ? options.nodeEnv : defaultEnv;
+  if (typeof options.nodeEnv === 'string') {
+    process.env.NODE_ENV = options.nodeEnv;
+  } else if (process.env.NODE_ENV === undefined) {
+    process.env.NODE_ENV = defaultEnv;
   }
 }

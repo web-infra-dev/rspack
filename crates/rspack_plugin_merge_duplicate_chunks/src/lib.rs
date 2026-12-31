@@ -1,7 +1,7 @@
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use rspack_core::{
   ChunkUkey, Compilation, CompilationOptimizeChunks, ExportsInfoData, Plugin, RuntimeSpec,
-  incremental::Mutation, is_runtime_equal,
+  incremental::Mutation,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -22,7 +22,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
     .copied()
     .collect::<Vec<_>>();
 
-  chunk_ukeys.sort_by_key(|ukey| {
+  chunk_ukeys.sort_by_cached_key(|ukey| {
     compilation
       .build_chunk_graph_artifact
       .chunk_by_ukey
@@ -114,7 +114,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
         {
           continue;
         }
-        if !is_runtime_equal(chunk.runtime(), other_chunk.runtime()) {
+        if chunk.runtime() != other_chunk.runtime() {
           let is_all_equal = compilation
             .build_chunk_graph_artifact
             .chunk_graph

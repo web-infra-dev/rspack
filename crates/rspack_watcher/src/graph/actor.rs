@@ -5,6 +5,7 @@ use rspack_util::time::current_time;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
+  dir_attach::probe_dir_metadata,
   engine::WatcherEngine,
   messages::{EngineMsg, WeakEngineTx},
   time_info::collect_time_info_draft,
@@ -12,7 +13,9 @@ use super::{
 };
 use crate::{
   FsWatcherOptions, ResolvedEvents, WATCHER_UNAVAILABLE,
-  event_source::{OsEvent, WatchEventSource, native::NativeEventSource, poll::PollEventSource},
+  event_source::{
+    NativeEventSource, OsEvent, WatchEventSource, WatchPlanError, poll::PollEventSource,
+  },
   executor::Executor,
   ignored::IgnoredMatcher,
   scan::{
@@ -31,7 +34,8 @@ pub(crate) fn spawn_engine_thread(
   closed_tx: watch::Sender<bool>,
 ) -> std::thread::JoinHandle<()> {
   let follow_symlinks = options.follow_symlinks;
-  let event_source: Box<dyn WatchEventSource> = match options.poll_interval.filter(|&ms| ms > 0) {
+  let mut event_source: Box<dyn WatchEventSource> = match options.poll_interval.filter(|&ms| ms > 0)
+  {
     Some(interval_ms) => Box::new(PollEventSource::new(
       Duration::from_millis(u64::from(interval_ms)),
       engine_tx.clone(),
@@ -48,6 +52,45 @@ pub(crate) fn spawn_engine_thread(
   std::thread::Builder::new()
     .name("rspack-fs-watcher".to_string())
     .spawn(move || {
+      // Avoid allocating a Tokio runtime (which needs extra epoll/eventfd fds)
+      // when native watcher creation already failed (e.g. under EMFILE).
+      if event_source.fatal_error().is_some() {
+        let mut close_dones = Vec::new();
+        while let Some(msg) = engine_rx.blocking_recv() {
+          match msg {
+            EngineMsg::Watch {
+              aggregate_handler,
+              done,
+              ..
+            } => {
+              if let Some(err) = event_source.fatal_error() {
+                aggregate_handler.on_error(err);
+              }
+              drop(done);
+            }
+            EngineMsg::Close { done } => {
+              event_source.close();
+              close_dones.push(done);
+              engine_rx.close();
+              while let Ok(rem) = engine_rx.try_recv() {
+                reject_or_collect_close(rem, &mut close_dones);
+              }
+              break;
+            }
+            EngineMsg::IndexSizes { reply } => reply.send((0, 0)),
+            EngineMsg::CollectTimeInfo { .. } => {}
+            _ => {}
+          }
+        }
+        drop(executor);
+        drop(ignored);
+        let _ = closed_tx.send(true);
+        for done in close_dones {
+          let _ = done.send(Ok(()));
+        }
+        return;
+      }
+
       let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(8)
         .enable_all()
@@ -310,6 +353,12 @@ async fn handle_control_op(
       event_handler,
       done,
     } => {
+      if let Some(err) = engine.event_source.fatal_error() {
+        executor.detach_handlers().await;
+        aggregate_handler.on_error(err);
+        drop(done);
+        return;
+      }
       executor.detach_handlers().await;
       let events = engine.start_watch_batch(files, directories, missing, start_time, done);
       if let Some(batch) = &engine.active_watch_batch {
@@ -414,8 +463,14 @@ fn handle_os_event(
         } else if kind == crate::FsEventKind::Change {
           let notify_dir = dw.exists && dw.nested_watching;
           if notify_dir {
-            if let Some(m) = crate::time::disk_mtime(&dir_path) {
-              crate::time::mtime_accuracy(m);
+            // A stale metadata event can arrive before the removal is processed.
+            let mtime = match probe_dir_metadata(&dir_path) {
+              Ok(None) => return,
+              Ok(Some(meta)) => crate::time::metadata_mtime(&meta),
+              Err(_) => None,
+            };
+            if let Some(mtime) = mtime {
+              crate::time::mtime_accuracy(mtime);
             }
             dw.scan.record_live_update(&dir_path);
             engine
@@ -452,6 +507,14 @@ fn handle_os_event(
         engine.enter_absent_state(dir_id, false);
       }
       flush_and_dispatch(engine, on_error);
+    }
+    OsEvent::PathInvalidated(path) => {
+      engine.event_source.invalidate_watch_path(&path);
+    }
+    OsEvent::RescanDirs(dir_ids) => {
+      for dir_id in dir_ids {
+        engine.schedule_scan(dir_id, ScanMode::Incremental);
+      }
     }
     OsEvent::RescanAll => {
       let dir_ids: Vec<DirId> = engine.dirs.keys().collect();
@@ -491,6 +554,7 @@ fn handle_dir_self_removed(
     if let Some(old_os_id) = dw.os_watch.take() {
       engine.event_source.release(old_os_id);
     }
+    engine.event_source.invalidate_watch_path(&dir_path);
     let new_os_id = engine.event_source.acquire(dir_id, dir_path);
     dw.os_watch = Some(new_os_id);
     for rec in dw.files.values_mut() {
@@ -514,15 +578,10 @@ fn handle_entry_stat_completed(
     return;
   }
   let dir_id = completed.dir_id;
-  let (recheck, next_flags) = {
-    let Some(dw) = engine.dirs.get_mut(dir_id) else {
-      engine.pump_next_injected();
-      flush_and_dispatch(engine, on_error);
-      return;
-    };
-    dw.active_stats
-      .remove(&completed.entry_path)
-      .unwrap_or_default()
+  let Some(active) = engine.finish_live_stat(&completed) else {
+    engine.pump_next_injected();
+    flush_and_dispatch(engine, on_error);
+    return;
   };
   let mut events = Vec::new();
   let mut effects = Vec::new();
@@ -580,7 +639,7 @@ fn handle_entry_stat_completed(
       engine.recover_directory(replaced_dir_id, current_time());
     }
   }
-  if recheck {
+  if let Some(next_flags) = active.pending {
     engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
   }
   engine.pump_next_injected();
@@ -761,20 +820,21 @@ async fn commit_watch_batch(
 
 fn first_external_watch_error(
   engine: &WatcherEngine,
-  errs: Vec<(DirId, rspack_error::Error)>,
+  errs: Vec<WatchPlanError>,
 ) -> Option<rspack_error::Error> {
-  errs.into_iter().find_map(|(dir_id, err)| {
-    engine
+  errs.into_iter().find_map(|err| match err {
+    WatchPlanError::Global(err) => Some(err),
+    WatchPlanError::Dir(dir_id, err) => engine
       .dirs
       .get(dir_id)
       .is_some_and(|dw| dw.has_any_external_sub(&engine.subs))
-      .then_some(err)
+      .then_some(err),
   })
 }
 
 fn report_external_watch_errors(
   engine: &WatcherEngine,
-  errs: Vec<(DirId, rspack_error::Error)>,
+  errs: Vec<WatchPlanError>,
   on_error: &mut dyn FnMut(rspack_error::Error),
 ) {
   if let Some(err) = first_external_watch_error(engine, errs) {

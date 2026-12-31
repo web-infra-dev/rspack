@@ -3,7 +3,7 @@ use rspack_core::{
   impl_runtime_module, runtime_module_template,
 };
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct StartupEntrypointRuntimeModule {
   async_chunk_loading: bool,
@@ -17,10 +17,6 @@ impl StartupEntrypointRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for StartupEntrypointRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   // All instances share the first template registered for this ID in a compilation.
   runtime_module_template!(
     self,

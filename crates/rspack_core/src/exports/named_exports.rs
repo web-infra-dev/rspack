@@ -196,8 +196,16 @@ impl NamedExports {
     self.iter().map(|(_, info)| info)
   }
 
+  /// Returns `true` when [`Self::values_unordered`] already yields entries in
+  /// ascending key order.
+  #[inline]
+  pub fn is_unordered_sorted(&self) -> bool {
+    matches!(self, Self::Inline(_))
+  }
+
   /// Skip allocating and sorting spilled entries for order-independent checks.
-  pub(super) fn values_unordered(&self) -> impl Iterator<Item = &ExportInfoData> {
+  #[inline]
+  pub fn values_unordered(&self) -> impl Iterator<Item = &ExportInfoData> {
     match self {
       Self::Inline(exports) => Either::Left(exports.iter().map(|(_, info)| info)),
       Self::Spilled(exports) => Either::Right(exports.values()),

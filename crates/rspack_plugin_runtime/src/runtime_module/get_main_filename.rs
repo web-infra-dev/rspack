@@ -2,8 +2,9 @@ use rspack_core::{
   Compilation, Filename, PathData, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
   RuntimeTemplate, SourceType, impl_runtime_module,
 };
+use rspack_util::concat_string;
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct GetMainFilenameRuntimeModule {
   global: RuntimeGlobals,
@@ -19,7 +20,7 @@ impl GetMainFilenameRuntimeModule {
   ) -> Self {
     Self::with_name(
       runtime_template,
-      &format!("get_main_filename/{content_type}"),
+      &concat_string!("get_main_filename/", content_type),
       global,
       filename,
     )
@@ -28,10 +29,6 @@ impl GetMainFilenameRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for GetMainFilenameRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     compilation: &Compilation,
@@ -82,23 +79,22 @@ impl RuntimeModule for GetMainFilenameRuntimeModule {
               compilation.options.output.hash_digest_length,
             ))
             .hash(
-              format!(
-                "\" + {}() + \"",
-                runtime_template.render_runtime_globals(&RuntimeGlobals::GET_FULL_HASH)
+              concat_string!(
+                "\" + ",
+                runtime_template.render_runtime_globals(&RuntimeGlobals::GET_FULL_HASH),
+                "() + \""
               )
               .as_str(),
             )
-            .runtime(chunk.runtime().as_str()),
+            .runtime(chunk.runtime().as_str(&compilation.runtime_names)),
         )
         .await?;
 
-      Ok(format!(
-        "{} = function () {{
-            return \"{}\";
-         }};
-        ",
+      Ok(concat_string!(
         runtime_template.render_runtime_global_definition(&self.global),
+        " = function () {\n            return \"",
         filename,
+        "\";\n         };\n        "
       ))
     } else {
       unreachable!("should attach chunk for get_main_filename")

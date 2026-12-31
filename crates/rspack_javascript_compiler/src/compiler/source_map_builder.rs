@@ -4,12 +4,13 @@ use bytes_str::BytesStr;
 use rspack_sources::SourceMap;
 use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
 use rustc_hash::FxHashSet;
+use swc_core::ecma::atoms::Atom;
 
 /// Intern sources and names in the order they first appear in the output.
 #[derive(Default)]
 pub(super) struct SourceMapBuilder<'a> {
   sources: FxIndexMap<BytesStr, Option<BytesStr>>,
-  names: FxIndexSet<&'a str>,
+  names: FxIndexSet<&'a Atom>,
   ignore_list: FxHashSet<u32>,
 }
 
@@ -21,7 +22,7 @@ impl<'a> SourceMapBuilder<'a> {
     index as u32
   }
 
-  pub(super) fn add_name(&mut self, name: &'a str) -> u32 {
+  pub(super) fn add_name(&mut self, name: &'a Atom) -> u32 {
     self.names.insert_full(name).0 as u32
   }
 
@@ -34,7 +35,7 @@ impl<'a> SourceMapBuilder<'a> {
     let names = self
       .names
       .into_iter()
-      .map(BytesStr::from_str_slice)
+      .map(|name| BytesStr::from_str_slice(name))
       .collect();
     let mut map = SourceMap::new(mappings.into(), sources, contents, names);
     if !self.ignore_list.is_empty() {

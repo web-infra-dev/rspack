@@ -4,6 +4,7 @@ use rayon::prelude::*;
 use rspack_core::{
   ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, RuntimeSpec,
 };
+use rspack_util::sort::SortExt;
 use rustc_hash::FxHashMap;
 
 use super::Stats;
@@ -33,12 +34,12 @@ pub struct StatsReasonViewRequest<'a> {
 }
 
 impl StatsReasonViewRequest<'_> {
-  // RuntimeSpec's joined key can collide (e.g. "a_b" and {"a", "b"}).
-  // Compare actual members without cloning or sorting a set per chunk.
+  // Both sides come from the same compilation: comparing the canonical bitmap
+  // (and its runtime name table) is enough, without sorting or lookups.
   pub(super) fn matches(&self, other: Option<&RuntimeSpec>) -> bool {
     match (self.runtime, other) {
       (None, None) => true,
-      (Some(a), Some(b)) => a.len() == b.len() && a.iter().all(|name| b.contains(name)),
+      (Some(a), Some(b)) => a == b,
       _ => false,
     }
   }
@@ -149,7 +150,7 @@ impl<'a> Stats<'a> {
             Self::reason_metadata(graph, connection, is_active(connection, first_runtime));
           entries.push((reason, connection));
         }
-        entries.sort_unstable_by(|a, b| compare_with_activity(&a.0, &b.0, a.0.active, b.0.active));
+        entries.sort_by_dyn(&|a, b| compare_with_activity(&a.0, &b.0, a.0.active, b.0.active));
 
         let multiple_views = request.views.len() > 1;
         let mut masks = FxHashMap::<Vec<u32>, usize>::default();
@@ -186,7 +187,7 @@ impl<'a> Stats<'a> {
               Vec::new()
             } else {
               let mut order = indices.collect::<Vec<_>>();
-              order.sort_unstable_by(|&a, &b| compare(a, b));
+              order.sort_by_dyn(&|&a, &b| compare(a, b));
               order
             }
           };

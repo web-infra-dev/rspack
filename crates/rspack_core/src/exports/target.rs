@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use rspack_collections::SsoHashSet;
 use rspack_intern::Atom;
 use rustc_hash::FxHashSet as HashSet;
@@ -84,7 +82,7 @@ pub fn find_target(
   export_info: &ExportInfoData,
   mg: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
-  valid_target_module_filter: Arc<impl Fn(&ModuleIdentifier) -> bool>,
+  valid_target_module_filter: &impl Fn(&ModuleIdentifier) -> bool,
   visited: &mut HashSet<ExportInfo>,
 ) -> FindTargetResult {
   if !export_info.target_is_set() || export_info.target().is_empty() {
@@ -125,7 +123,7 @@ pub fn find_target(
       &export_info,
       mg,
       exports_info_artifact,
-      valid_target_module_filter.clone(),
+      valid_target_module_filter,
       visited,
     );
     let new_target = match new_target {
@@ -175,6 +173,80 @@ pub fn get_target(
     resolve_filter,
     &mut SsoHashSet::new(),
   )
+}
+
+/// Resolve the module and nested exports info without materializing the path
+/// at each hop of an unfiltered, single-name re-export chain.
+pub fn get_target_exports_info(
+  export_info: &ExportInfoData,
+  mg: &ModuleGraph,
+  exports_info_artifact: &ExportsInfoArtifact,
+) -> (Option<ExportsInfo>, Option<ModuleIdentifier>) {
+  if !export_info.target_is_set() {
+    return (None, None);
+  }
+
+  let mut current = export_info;
+  let mut visited = SsoHashSet::new();
+  while current.target().len() == 1 {
+    let target = current.target().values().next().expect("one target");
+    let name = match target.export.as_deref() {
+      None | Some([]) => None,
+      Some([name]) => Some(name),
+      Some(_) => break,
+    };
+    let module = target
+      .dependency
+      .as_ref()
+      .and_then(|dep| mg.module_identifier_by_dependency_id(dep))
+      .expect("should have connection");
+    let exports = exports_info_artifact.get_exports_info_data(module);
+    let Some(name) = name else {
+      if visited.contains(&current.id()) {
+        return (None, None);
+      }
+      return (Some(exports.id()), Some(*module));
+    };
+    let next = exports.get_read_only_export_info(name);
+    let terminal = !next.target_is_set() || next.target().is_empty();
+    // An implicit re-export needs resolve_target to substitute the requested
+    // name in its targets. An implicit terminal has no targets to substitute.
+    if !terminal && (next.name().is_none() || next.target().len() > 1) {
+      break;
+    }
+    if !visited.insert(current.id()) {
+      return (None, None);
+    }
+    if terminal {
+      // A self-reference can reach the previous snapshot before the name
+      // exists. Check the requested name even when next is other_exports_info.
+      if visited.contains(&ExportInfo::named(exports.id(), name)) {
+        return (None, None);
+      }
+      return (next.exports_info(), Some(*module));
+    }
+    current = next;
+  }
+
+  let has_prefix = !visited.is_empty();
+  let Some(GetTargetResult::Target(target)) =
+    get_target_impl(current, mg, exports_info_artifact, &|_| true, &mut visited)
+  else {
+    return (None, None);
+  };
+  let exports = exports_info_artifact.get_exports_info_data(&target.module);
+  // When unwinding a single-name hop, resolve_target checks the returned
+  // name again. A conflicting branch can resolve to an already visited name.
+  if has_prefix
+    && let Some([name, ..]) = target.export.as_deref()
+    && visited.contains(&ExportInfo::named(exports.id(), name))
+  {
+    return (None, None);
+  }
+  let nested = exports
+    .get_nested_exports_info(exports_info_artifact, target.export.as_deref())
+    .map(|data| data.id());
+  (nested, Some(target.module))
 }
 
 fn get_target_impl(

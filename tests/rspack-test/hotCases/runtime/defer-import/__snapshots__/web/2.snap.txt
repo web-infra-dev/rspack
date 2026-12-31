@@ -8,7 +8,7 @@
 - Bundle: async_js.chunk.CURRENT_HASH.js
 - Bundle: bundle.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 28
-- Update: main.LAST_HASH.hot-update.js, size: 33105
+- Update: main.LAST_HASH.hot-update.js, size: 33208
 
 ## Manifest
 
@@ -152,7 +152,7 @@ __webpack_require__.a = (module, body, hasAwait, useModuleExports) => {
 		outerResolve = resolve;
 	});
 	promise[rspackExports] = exports;
-	promise[rspackQueues] = (fn) => { queue && fn(queue), depQueues.forEach(fn), promise["catch"](x => {}); };
+	promise[rspackQueues] = (fn) => { queue && fn(queue), depQueues.forEach(fn), body || promise["catch"](x => {}); };
 	module.exports = promise;
 	var asyncModule = module;
 	if (useModuleExports) {
@@ -179,6 +179,7 @@ __webpack_require__.a = (module, body, hasAwait, useModuleExports) => {
 	};
 	var done = (err) => ((err ? reject(promise[rspackError] = err) : (useModuleExports && (exports = promise[rspackExports] = asyncModule.exports), outerResolve(exports))), resolveQueue(queue), promise[rspackDone] = true);
 	body(handle, done, asyncModule);
+	body = 0;
 	queue && queue.d < 0 && (queue.d = 0);
 };
 
@@ -239,7 +240,8 @@ __webpack_require__.z = (moduleId, mode) => {
     if (mode & 8) return exports;
     return __webpack_require__.t(exports, mode);
   }
-  var init = () => {
+  var init = (name) => {
+    if (typeof name === "symbol" || name === "then") return;
     ns = __webpack_require__(moduleId);
     
     if (__webpack_require__.aE in ns) ns = ns[__webpack_require__.aE];
@@ -266,7 +268,7 @@ __webpack_require__.z = (moduleId, mode) => {
         case Symbol.toStringTag: return "Deferred Module";
         case "then": return undefined;
       }
-      if (init) init();
+      if (init) init(name);
       return ns[name];
     },
     has: (_, name) => {
@@ -275,7 +277,7 @@ __webpack_require__.z = (moduleId, mode) => {
     		case Symbol.toStringTag: return true;
     		case "then": return false;
     	}
-    	if (init) init();
+      if (init) init(name);
     	return name in ns;
     },
     ownKeys: (_) => {
@@ -289,7 +291,7 @@ __webpack_require__.z = (moduleId, mode) => {
     		case Symbol.toStringTag: return { value: "Deferred Module", configurable: !(mode & 8) };
     		case "then": return undefined;
     	}
-    	if (init) init();
+      if (init) init(name);
     	var desc = Reflect.getOwnPropertyDescriptor(ns, name);
     	if (mode & 2 && name == "default" && !desc) {
     		desc = { value: ns, configurable: true };
@@ -297,7 +299,7 @@ __webpack_require__.z = (moduleId, mode) => {
     	return desc;
     },
     defineProperty: (_, name) => {
-    	if (init) init();
+      if (init) init(name);
     	return false;
     },
     deleteProperty: () => (false),

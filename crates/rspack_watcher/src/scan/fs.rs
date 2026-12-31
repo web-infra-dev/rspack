@@ -25,6 +25,7 @@ pub(super) struct ScannedEntry {
   pub(super) is_symlink: bool,
   pub(super) link_target: Option<FileLink>,
   pub(super) dir_link_real_path: Option<InternedPath>,
+  pub(super) symlink_mtime: Option<SystemTime>,
   pub(super) path: InternedPath,
   pub(super) kind: ScannedEntryKind,
 }
@@ -106,6 +107,7 @@ fn stat_scanned_entry(
         is_symlink: false,
         link_target: None,
         dir_link_real_path: None,
+        symlink_mtime: None,
         path,
         kind: ScannedEntryKind::Unreadable,
       });
@@ -121,6 +123,7 @@ fn stat_scanned_entry(
           path,
           link_target: None,
           dir_link_real_path: Some(dir_real_path),
+          symlink_mtime: metadata_mtime(&own),
           kind: ScannedEntryKind::Directory {
             birthtime: metadata_birthtime(&meta),
             mtime: meta.modified().ok(),
@@ -139,6 +142,7 @@ fn stat_scanned_entry(
       path,
       link_target,
       dir_link_real_path: None,
+      symlink_mtime: None,
       kind: ScannedEntryKind::Directory {
         birthtime: metadata_birthtime(&own),
         mtime: own.modified().ok(),
@@ -157,6 +161,7 @@ fn stat_scanned_entry(
     path,
     link_target,
     dir_link_real_path: None,
+    symlink_mtime: None,
     kind: ScannedEntryKind::File { mtime },
   })
 }

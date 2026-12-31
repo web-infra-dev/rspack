@@ -16,7 +16,7 @@ mod vtable_ptr;
 use rustc_hash::FxHashMap;
 pub use vtable_ptr::VTablePtr;
 
-use crate::{Deserializer, Result, Serializer};
+use crate::{Deserializer, Error, Result, Serializer};
 
 /// A trait object that can be archived.
 pub trait SerializeDyn {
@@ -38,13 +38,43 @@ where
 /// See [`SerializeDyn`] for more information.
 pub trait DeserializeDyn<T: Pointee + ?Sized> {
   /// Deserializes this value into the given out pointer.
-  fn deserialize_dyn(&self, deserializer: &mut Deserializer, out: *mut T) -> Result<()>;
+  ///
+  /// # Safety
+  /// `out` must be non-null, properly aligned, and writable. Allocate it
+  /// using the layout described by `self.deserialized_pointer_metadata()`.
+  unsafe fn deserialize_dyn(&self, deserializer: &mut Deserializer, out: *mut T) -> Result<()>;
 
   /// Returns the pointer metadata for the deserialized form of this type.
   fn deserialized_pointer_metadata(&self) -> DynMetadata<T>;
 }
 
+// rkyv needs a typed vtable before CheckBytes can return an error. This
+// placeholder has no registered validator and is never deserialized.
+#[doc(hidden)]
+#[derive(Debug, Portable)]
+#[repr(C)]
+pub struct InvalidDyn;
+
+impl std::fmt::Display for InvalidDyn {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    std::fmt::Display::fmt(&Error::DynCheckBytesNotRegister, f)
+  }
+}
+
+impl std::error::Error for InvalidDyn {}
+
+impl<T: Pointee + ?Sized> DeserializeDyn<T> for InvalidDyn {
+  unsafe fn deserialize_dyn(&self, _: &mut Deserializer, _: *mut T) -> Result<()> {
+    Err(Error::DynCheckBytesNotRegister)
+  }
+
+  fn deserialized_pointer_metadata(&self) -> DynMetadata<T> {
+    panic!("invalid cacheable_dyn metadata")
+  }
+}
+
 /// The archived version of `DynMetadata`.
+#[repr(transparent)]
 pub struct ArchivedDynMetadata<T: ?Sized> {
   dyn_id: Archived<u64>,
   phantom: PhantomData<T>,
@@ -139,26 +169,49 @@ impl<T: ?Sized> ArchivedDynMetadata<T> {
       phantom: PhantomData,
     }
   }
+}
+
+impl<T: ?Sized + 'static> ArchivedDynMetadata<T> {
+  #[doc(hidden)]
+  #[inline]
+  pub fn try_lookup_metadata(&self) -> Option<DynMetadata<T>> {
+    DYN_REGISTRY.get(&self.dyn_id.to_native())?.try_cast()
+  }
 
   /// Returns the pointer metadata for the trait object this metadata refers to.
   pub fn lookup_metadata(&self) -> DynMetadata<T> {
-    unsafe {
-      DYN_REGISTRY
-        .get(&self.dyn_id.to_native())
-        .expect("attempted to get vtable for an unregistered impl")
-        .cast()
-    }
+    self
+      .try_lookup_metadata()
+      .expect("invalid cacheable_dyn metadata")
   }
 }
 
 pub struct DynEntry {
   dyn_id: u64,
   vtable: VTablePtr,
+  check_bytes_dyn: Option<validation::CheckBytesDyn>,
 }
 
 impl DynEntry {
   pub const fn new(dyn_id: u64, vtable: VTablePtr) -> Self {
-    Self { dyn_id, vtable }
+    Self {
+      dyn_id,
+      vtable,
+      check_bytes_dyn: None,
+    }
+  }
+
+  /// Register the validator with the same vtable in a single inventory entry.
+  ///
+  /// # Safety
+  /// The validator must check the archived concrete type that supplied the vtable.
+  #[doc(hidden)]
+  pub const unsafe fn with_check_bytes(
+    mut self,
+    check_bytes_dyn: validation::CheckBytesDyn,
+  ) -> Self {
+    self.check_bytes_dyn = Some(check_bytes_dyn);
+    self
   }
 }
 

@@ -1,5 +1,5 @@
 use rspack_intern::AtomRef;
-use rspack_util::{SpanExt, swc::AstSubRangeExt};
+use rspack_util::{SpanExt, sort::SortExt, swc::AstSubRangeExt};
 mod call_hooks_name;
 pub mod estree;
 mod location_advancer;
@@ -17,6 +17,7 @@ use std::{
 
 use bitflags::bitflags;
 pub use call_hooks_name::CallHooksName;
+use compact_str::CompactString;
 use rspack_cacheable::{
   cacheable,
   with::{AsCacheable, AsOption, AsPreset, AsVec},
@@ -39,6 +40,7 @@ use swc_next_ecma_ast::{
   MemberExpression, MetaProperty, NodeId, ObjectPattern, Program, PropertyKey, PropertyKeyData,
   SourceType, Span, SymbolId, ThisExpression,
 };
+use swc_next_ecma_semantic::scope::ScopeFlags;
 use walk_this::ThisFreeState;
 pub(crate) use walk_this::{is_this_free_function, is_this_free_function_expression};
 
@@ -88,7 +90,7 @@ pub(crate) fn member_property_to_atom(ast: &Ast<'_>, expr: Expr) -> Option<Atom>
     ExprData::RegExpLiteral(node) => {
       let pattern = ast.get_utf8(node.pattern(ast));
       let mut flags = ast.get_utf8(node.flags(ast)).chars().collect::<Vec<_>>();
-      flags.sort_unstable();
+      flags.sort_insertion();
       let mut property = String::with_capacity(pattern.len() + flags.len() + 2);
       property.push('/');
       property.push_str(pattern);
@@ -200,6 +202,51 @@ struct RawExtractedMemberExpressionChainData {
   members: RawMembers,
 }
 
+/// Advances from the outermost property towards the root, stopping at dynamic keys.
+struct MemberChain {
+  object: Expr,
+  plain: bool,
+}
+
+impl MemberChain {
+  fn new(object: Expr) -> Self {
+    Self {
+      object,
+      plain: true,
+    }
+  }
+
+  #[inline]
+  fn next(&mut self, ast: &Ast<'_>) -> Option<RawMember> {
+    let member = match ast.expr_data(self.object) {
+      ExprData::MemberExpression(member) => member,
+      ExprData::ChainExpression(chain) => {
+        let member = chain.expression(ast).as_member_expression(ast)?;
+        self.plain = false;
+        self.object = Expr::MemberExpression(member);
+        member
+      }
+      _ => return None,
+    };
+    let property = member.property(ast);
+    if member.computed(ast) {
+      if !member_property_key_data_can_be_atom(ast, ast.property_key_data(property)) {
+        return None;
+      }
+      self.plain = false;
+    } else {
+      property.as_identifier_name(ast)?;
+    }
+    let optional = member.optional(ast);
+    self.plain &= !optional;
+    self.object = member.object(ast);
+    Some(RawMember {
+      node: member,
+      optional,
+    })
+  }
+}
+
 /// Preserve extraction order (outermost first) for consumers that reverse it.
 fn materialize_members(
   ast: &Ast<'_>,
@@ -250,7 +297,7 @@ pub struct CallExpressionInfo {
 
 #[derive(Debug)]
 pub struct ExpressionExpressionInfo {
-  pub name: String,
+  pub name: CompactString,
   pub root_info: ExportedVariableInfo,
   pub members: AtomMembers,
   pub members_optionals: OptionalMembers,
@@ -263,7 +310,7 @@ pub enum ExportedVariableInfo {
   VariableInfo(BindingState),
 }
 
-fn object_and_members_to_name(object: &str, members_reversed: &[impl AsRef<str>]) -> String {
+fn object_and_members_to_name(object: &str, members_reversed: &[impl AsRef<str>]) -> CompactString {
   let total_len = object.len()
     + members_reversed.len()
     + members_reversed
@@ -271,7 +318,7 @@ fn object_and_members_to_name(object: &str, members_reversed: &[impl AsRef<str>]
       .map(|m| m.as_ref().len())
       .sum::<usize>();
 
-  let mut name = String::with_capacity(total_len);
+  let mut name = CompactString::with_capacity(total_len);
   name.push_str(object);
   let iter = members_reversed.iter();
   for member in iter.rev() {
@@ -351,6 +398,8 @@ pub enum TopLevelScope {
 #[derive(Debug, Clone, Copy)]
 pub struct StatementPath {
   span: Span,
+  /// Where the statement starts, including a `(` around its expression.
+  start: u32,
 }
 
 impl StatementPath {
@@ -361,7 +410,10 @@ impl StatementPath {
 
 impl StatementPath {
   fn from_span(span: Span) -> Self {
-    Self { span }
+    Self {
+      span,
+      start: span.start,
+    }
   }
 }
 
@@ -508,6 +560,7 @@ pub struct JavascriptParser<'parser> {
   pub(crate) top_level_scope: TopLevelScope,
   pub(crate) current_tag_info: Option<TagInfoId>,
   pub in_try: bool,
+  pub(crate) in_with: bool,
   pub(crate) terminated: bool,
   pub(crate) in_short_hand: bool,
   pub(crate) in_assignment_pattern: bool,
@@ -516,7 +569,6 @@ pub struct JavascriptParser<'parser> {
   /// The key and whether the object is the call receiver while walking `obj[key]`.
   pub(crate) computed_member: Option<(IdentifierReference, bool)>,
   pub(crate) namespace_keys: Option<FxHashMap<SymbolId, &'parser str>>,
-  pub(crate) member_expr_in_optional_chain: bool,
   pub(crate) semicolons: &'parser mut FxHashSet<u32>,
   pub(crate) statement_path: Vec<StatementPath>,
   pub(crate) prev_statement: Option<StatementPath>,
@@ -700,6 +752,7 @@ impl<'parser> JavascriptParser<'parser> {
       presentational_dependencies,
       blocks,
       in_try: false,
+      in_with: false,
       terminated: false,
       in_short_hand: false,
       in_assignment_pattern: false,
@@ -723,7 +776,6 @@ impl<'parser> JavascriptParser<'parser> {
       parser_exports_state,
       worker_index: 0,
       module_identifier,
-      member_expr_in_optional_chain: false,
       destructuring_assignment_properties: Default::default(),
       dynamic_import_references: Default::default(),
       common_js_require_references: Default::default(),
@@ -980,7 +1032,7 @@ impl<'parser> JavascriptParser<'parser> {
     let curr_path = self.statement_path.last().expect("Should in statement");
     if curr_path.span().end == pos && self.semicolons.contains(&pos) {
       true
-    } else if curr_path.span().start == pos
+    } else if curr_path.start == pos
       && let Some(prev) = &self.prev_statement
       && self.semicolons.contains(&prev.span().end)
     {
@@ -1157,14 +1209,27 @@ impl<'parser> JavascriptParser<'parser> {
     let ExprData::IdentifierReference(identifier) = self.ast.ast.expr_data(root) else {
       return self.get_name_info_from_variable(root.get_root_name(self.ast.ast)?);
     };
+    let state = self.resolve_member_root(identifier);
+    self.get_identifier_name_info(identifier, state)
+  }
+
+  #[inline]
+  fn resolve_member_root(&mut self, identifier: IdentifierReference) -> Option<BindingState> {
     let resolution = self
       .definitions_db
       .semantic_context
       .identifier_resolution(self.ast, identifier);
-    let Some(state) = self
+    self
       .definitions_db
       .resolve_identifier(self.ast, identifier, resolution)
-    else {
+  }
+
+  fn get_identifier_name_info(
+    &self,
+    identifier: IdentifierReference,
+    state: Option<BindingState>,
+  ) -> Option<NameInfo<'_>> {
+    let Some(state) = state else {
       let ast = self.ast.ast;
       return Some(NameInfo {
         name: ast.get_utf8(identifier.name(ast)),
@@ -1373,30 +1438,38 @@ impl<'parser> JavascriptParser<'parser> {
         if !allowed_types.contains(AllowedMemberTypes::Expression) {
           return None;
         }
-        let NameInfo {
-          name: resolved_root,
-          info: root_info,
-        } = self.get_name_info_from_root(object)?;
-
-        let (mut members, mut members_optionals, mut member_ranges) =
-          materialize_members(ast, &members);
-        let name = object_and_members_to_name(resolved_root, &members);
-        members.reverse();
-        members_optionals.reverse();
-        member_ranges.reverse();
-        Some(MemberExpressionInfo::Expression(ExpressionExpressionInfo {
-          name,
-          root_info: root_info.map_or_else(
-            || ExportedVariableInfo::Name(Atom::from(resolved_root)),
-            |i| ExportedVariableInfo::VariableInfo(i.binding_state()),
-          ),
-          members,
-          members_optionals,
-          member_ranges,
-        }))
+        let root = self.get_name_info_from_root(object)?;
+        Some(Self::expression_member_info(ast, root, &members))
       }
       _ => None,
     }
+  }
+
+  fn expression_member_info(
+    ast: &Ast<'_>,
+    root: NameInfo<'_>,
+    members: &[RawMember],
+  ) -> MemberExpressionInfo {
+    let NameInfo {
+      name: resolved_root,
+      info: root_info,
+    } = root;
+
+    let (mut members, mut members_optionals, mut member_ranges) = materialize_members(ast, members);
+    let name = object_and_members_to_name(resolved_root, &members);
+    members.reverse();
+    members_optionals.reverse();
+    member_ranges.reverse();
+    MemberExpressionInfo::Expression(ExpressionExpressionInfo {
+      name,
+      root_info: root_info.map_or_else(
+        || ExportedVariableInfo::Name(Atom::from(resolved_root)),
+        |i| ExportedVariableInfo::VariableInfo(i.binding_state()),
+      ),
+      members,
+      members_optionals,
+      member_ranges,
+    })
   }
 
   pub fn get_member_expression_info_from_expr(
@@ -1438,43 +1511,15 @@ impl<'parser> JavascriptParser<'parser> {
     &self,
     expr: Expr,
   ) -> RawExtractedMemberExpressionChainData {
-    let ast = self.ast.ast;
-    let mut object = expr;
+    let mut chain = MemberChain::new(expr);
     let mut members = RawMembers::new();
-    let mut in_optional_chain = self.member_expr_in_optional_chain;
-    loop {
-      match ast.expr_data(object) {
-        ExprData::MemberExpression(expr) => {
-          let property = expr.property(ast);
-          if expr.computed(ast) {
-            let property_data = ast.property_key_data(property);
-            if !member_property_key_data_can_be_atom(ast, property_data) {
-              break;
-            }
-          } else if property.as_identifier_name(ast).is_none() {
-            break;
-          }
-          let member_object = expr.object(ast);
-          members.push(RawMember {
-            node: expr,
-            optional: in_optional_chain || expr.optional(ast),
-          });
-          object = member_object;
-          in_optional_chain = false;
-        }
-        ExprData::ChainExpression(expr) => {
-          let expression = expr.expression(ast);
-          if let Some(member) = expression.as_member_expression(ast) {
-            in_optional_chain = member.optional(ast);
-            object = Expr::MemberExpression(member);
-          } else {
-            break;
-          }
-        }
-        _ => break,
-      }
+    while let Some(member) = chain.next(self.ast.ast) {
+      members.push(member);
     }
-    RawExtractedMemberExpressionChainData { object, members }
+    RawExtractedMemberExpressionChainData {
+      object: chain.object,
+      members,
+    }
   }
 
   fn enter_ident<F>(&mut self, ident: BindingIdentifier, on_ident: F)
@@ -1579,22 +1624,15 @@ impl<'parser> JavascriptParser<'parser> {
     C: FnOnce(&mut Self, CallExpression) -> R,
     M: FnOnce(&mut Self, MemberExpression) -> R,
   {
-    let member_expr_in_optional_chain = self.member_expr_in_optional_chain;
     let ast = self.ast.ast;
     let expression = expr.expression(ast);
-    let ret = if let Some(call) = expression.as_call_expression(ast) {
-      if call.callee(ast).is_member_expression(ast) {
-        self.member_expr_in_optional_chain = call.optional(ast);
-      }
+    if let Some(call) = expression.as_call_expression(ast) {
       on_call(self, call)
     } else if let Some(member) = expression.as_member_expression(ast) {
-      self.member_expr_in_optional_chain = member.optional(ast);
       on_member(self, member)
     } else {
       unreachable!("chain expression must contain a call or member expression")
-    };
-    self.member_expr_in_optional_chain = member_expr_in_optional_chain;
-    ret
+    }
   }
 
   fn enter_declaration<F>(&mut self, decl: Decl, on_ident: F)
@@ -1676,18 +1714,21 @@ impl<'parser> JavascriptParser<'parser> {
     if drive.program(self, program).is_none() {
       let ast = self.ast.ast;
       let body = program.body(ast);
+      // A directive is not in `body`, but it precedes the first statement.
+      let directive = ast.nodes(program.directives(ast)).last();
+      let prev = directive.map(|it| it.span(ast).into());
       if matches!(ast.source_type(), SourceType::Module) {
         self.set_strict(true);
-        self.prev_statement = None;
+        self.prev_statement = prev;
         self.module_pre_walk_module_items(body);
       } else {
         self.detect_mode(program);
       }
-      self.prev_statement = None;
+      self.prev_statement = prev;
       self.pre_walk_module_items(body);
-      self.prev_statement = None;
+      self.prev_statement = prev;
       self.block_pre_walk_module_items(body);
-      self.prev_statement = None;
+      self.prev_statement = prev;
       self.walk_module_items(body);
     }
     drive.finish(self);
@@ -1708,7 +1749,7 @@ impl<'parser> JavascriptParser<'parser> {
         .semantic
         .scope(self.definitions_db.semantic_context.scope)
         .flags
-        .strict
+        .contains(ScopeFlags::STRICT)
     {
       return;
     }
@@ -1841,7 +1882,7 @@ impl<'parser> JavascriptParser<'parser> {
         {
           call_hooks_name::call_hooks_info(state, self, evaluate)
         } else if name == "undefined" {
-          Some(eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
+          (!self.in_with).then(|| eval::evaluate_to_undefined(span.real_lo(), span.real_hi()))
         } else {
           evaluate(self, name)
         };

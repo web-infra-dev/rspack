@@ -1,5 +1,6 @@
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
+use rspack_sort::SortExt;
 use syn::{
   Attribute, Data, DeriveInput, Error, Fields, Generics, Ident, Index, Path, Result, Type,
   TypeParamBound, parse_quote,
@@ -405,7 +406,7 @@ fn is_option_type(ty: &Type) -> bool {
 }
 
 fn sort_fields(fields: &mut [FieldHash]) -> Result<()> {
-  fields.sort_by_key(|field| field.order);
+  fields.sort_insertion_by_key(|field| field.order);
   for window in fields.windows(2) {
     if window[0].order == window[1].order {
       return Err(Error::new_spanned(

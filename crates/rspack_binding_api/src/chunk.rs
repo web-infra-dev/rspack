@@ -8,8 +8,9 @@ use napi::{
   sys,
 };
 use napi_derive::napi;
-use rspack_core::{Compilation, CompilationId};
+use rspack_core::{ChunkUkey, Compilation, CompilationId};
 use rspack_napi::OneShotRef;
+use rspack_util::fx_hash::FxIndexSet;
 use rustc_hash::FxHashMap;
 
 use crate::{
@@ -23,6 +24,15 @@ pub struct Chunk {
 }
 
 impl Chunk {
+  #[cold]
+  #[inline(never)]
+  fn removed_error(&self) -> napi::Error {
+    napi::Error::from_reason(format!(
+      "Unable to access chunk with id = {:?} now. The chunk have been removed on the Rust side.",
+      self.chunk_ukey
+    ))
+  }
+
   fn with_compilation<R>(
     &self,
     f: impl FnOnce(&Compilation) -> napi::Result<R>,
@@ -42,10 +52,7 @@ impl Chunk {
       {
         f(compilation, chunk)
       } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access chunk with id = {:?} now. The chunk have been removed on the Rust side.",
-          self.chunk_ukey
-        )))
+        Err(self.removed_error())
       }
     })
   }
@@ -140,10 +147,10 @@ impl Chunk {
 
   #[napi(getter, js_name = "_runtime", ts_return_type = "Array<string>")]
   pub fn runtime<'a>(&self, env: &'a Env) -> napi::Result<Array<'a>> {
-    self.with_ref(|_, chunk| {
+    self.with_ref(|compilation, chunk| {
       let runtime = chunk.runtime();
       let mut array = env.create_array(runtime.len() as u32)?;
-      for (i, runtime) in runtime.iter().enumerate() {
+      for (i, runtime) in runtime.iter(&compilation.runtime_names).enumerate() {
         array.set(i as u32, runtime.as_str())?;
       }
       Ok(array)
@@ -242,39 +249,27 @@ impl Chunk {
   #[napi(ts_return_type = "Chunk[]")]
   pub fn get_all_async_chunks(&self) -> napi::Result<Vec<ChunkWrapper>> {
     self.with_ref(|compilation, chunk| {
-      Ok(
-        chunk
-          .get_all_async_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
-          .into_iter()
-          .map(|chunk_ukey| ChunkWrapper::new(chunk_ukey, compilation))
-          .collect::<Vec<_>>(),
-      )
+      let chunks =
+        chunk.get_all_async_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey);
+      Ok(ChunkWrapper::from_ukeys(chunks, compilation))
     })
   }
 
   #[napi(ts_return_type = "Chunk[]")]
   pub fn get_all_initial_chunks(&self) -> napi::Result<Vec<ChunkWrapper>> {
     self.with_ref(|compilation, chunk| {
-      Ok(
-        chunk
-          .get_all_initial_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
-          .into_iter()
-          .map(|chunk_ukey| ChunkWrapper::new(chunk_ukey, compilation))
-          .collect::<Vec<_>>(),
-      )
+      let chunks =
+        chunk.get_all_initial_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey);
+      Ok(ChunkWrapper::from_ukeys(chunks, compilation))
     })
   }
 
   #[napi(ts_return_type = "Chunk[]")]
   pub fn get_all_referenced_chunks(&self) -> napi::Result<Vec<ChunkWrapper>> {
     self.with_ref(|compilation, chunk| {
-      Ok(
-        chunk
-          .get_all_referenced_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey)
-          .into_iter()
-          .map(|chunk_ukey| ChunkWrapper::new(chunk_ukey, compilation))
-          .collect::<Vec<_>>(),
-      )
+      let chunks = chunk
+        .get_all_referenced_chunks(&compilation.build_chunk_graph_artifact.chunk_group_by_ukey);
+      Ok(ChunkWrapper::from_ukeys(chunks, compilation))
     })
   }
 
@@ -332,6 +327,15 @@ impl FromNapiValue for ChunkWrapper {
 }
 
 impl ChunkWrapper {
+  // Share the collection loop across the async, initial and referenced chunk queries.
+  #[inline(never)]
+  fn from_ukeys(chunks: FxIndexSet<ChunkUkey>, compilation: &Compilation) -> Vec<Self> {
+    chunks
+      .into_iter()
+      .map(|ukey| Self::new(ukey, compilation))
+      .collect()
+  }
+
   pub fn new(chunk_ukey: rspack_core::ChunkUkey, compilation: &Compilation) -> Self {
     Self {
       chunk_ukey,

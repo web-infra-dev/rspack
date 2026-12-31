@@ -1,0 +1,4 @@
+.aJs {
+  composes: bJs from "./b-js.module.css";
+  color: orange;
+}

@@ -16,6 +16,7 @@ use crate::{
 
 #[derive(Debug)]
 pub struct TaskContext {
+  pub(crate) track_dependency_mutations: bool,
   pub(crate) module_build_registry: Option<Arc<ModuleBuildRegistry>>,
   pub build_context: Arc<BuildContext>,
   pub buildtime_plugin_driver: SharedPluginDriver,
@@ -58,6 +59,7 @@ impl TaskContext {
     module_executor: Option<ModuleExecutorHandle>,
   ) -> Self {
     Self {
+      track_dependency_mutations: compilation.incremental.mutations_writable(),
       module_build_registry: None,
       build_context: Arc::new(BuildContext {
         compiler_id: compilation.compiler_id(),
@@ -74,6 +76,7 @@ impl TaskContext {
           .create_module_code_template(),
         plugin_driver: compilation.plugin_driver.clone(),
         fs: compilation.input_filesystem.clone(),
+        runtime_names: compilation.runtime_names.clone(),
       }),
       buildtime_plugin_driver: compilation.buildtime_plugin_driver.clone(),
       platform: compilation.platform.clone(),
@@ -140,6 +143,7 @@ impl TaskContext {
       self.output_fs.clone(),
       false,
       compiler_context,
+      self.build_context.runtime_names.clone(),
     );
     compilation.runtime_template =
       RuntimeTemplate::for_module_execution(self.compiler_options().clone());

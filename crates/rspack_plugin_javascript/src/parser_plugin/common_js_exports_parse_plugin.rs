@@ -658,7 +658,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
     }
 
     let span = expr.span(parser.ast.ast);
-    (for_name == "module" || for_name == "exports")
+    (for_name == "module" || (for_name == "exports" && !parser.in_with))
       .then(|| eval::evaluate_to_string("object", span.real_lo(), span.real_hi()))
   }
 }

@@ -4,6 +4,7 @@
 
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
+use rspack_sort::SortExt;
 use rustc_hash::{FxHashMap, FxHashSet};
 use syn::{
   ItemEnum, ItemImpl, ItemMod, ItemTrait, ItemUse, Type, UseTree, spanned::Spanned, visit::Visit,
@@ -87,7 +88,7 @@ fn instrument_file(
   let mut result = source.to_owned();
   instrumentation
     .insertions
-    .sort_unstable_by_key(|(position, _)| *position);
+    .sort_introsort_by_key(|(position, _)| *position);
   for (position, insertion) in instrumentation.insertions.into_iter().rev() {
     result.insert_str(position, &insertion);
   }

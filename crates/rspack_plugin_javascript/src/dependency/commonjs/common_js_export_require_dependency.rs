@@ -8,11 +8,12 @@ use rspack_core::{
   DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType, ExportNameOrSpec,
   ExportProvided, ExportSpec, ExportsInfoArtifact, ExportsOfExportsSpec, ExportsSpec, ExportsType,
   ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Nullable,
-  ReferencedExport, RuntimeSpec, TemplateContext, TemplateReplaceSource, UsageState, UsedName,
-  collect_referenced_export_items, create_exports_object_referenced, create_no_exports_referenced,
-  property_access, to_normal_comment,
+  ReferencedExport, RuntimeSpec, RuntimeSpecRef, TemplateContext, TemplateReplaceSource,
+  UsageState, UsedName, collect_referenced_export_items, create_exports_object_referenced,
+  create_no_exports_referenced, property_access, to_normal_comment,
 };
 use rspack_hash::RspackHasher;
+use rspack_util::concat_string;
 use rustc_hash::FxHashSet;
 
 use super::{
@@ -311,7 +312,7 @@ impl Dependency for CommonJsExportRequireDependency {
     mg: &ModuleGraph,
     _module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-    runtime: Option<&RuntimeSpec>,
+    runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     let ids = self.get_ids(mg);
     let get_full_result = || {
@@ -335,6 +336,7 @@ impl Dependency for CommonJsExportRequireDependency {
     if self.base.is_this() && is_worker_entry_module(mg, *parent_module, runtime) {
       return get_full_result();
     }
+    let runtime = runtime.map(|r| r.spec);
     let mut exports_info = exports_info_artifact.get_exports_info_data(parent_module);
 
     for name in &self.names {
@@ -502,8 +504,7 @@ impl CommonJsExportRequireDependencyTemplate {
     {
       match used_imported {
         UsedName::Normal(used_imported) => {
-          format!(
-            "{}{}{}",
+          concat_string!(
             runtime_template.module_raw(compilation, &dep.id, &dep.request, false,),
             to_normal_comment(&property_access(ids, 0)),
             property_access(used_imported, 0)
@@ -521,13 +522,13 @@ impl CommonJsExportRequireDependencyTemplate {
     if dep.base.is_expression() {
       let expr = match used {
         Some(UsedName::Normal(used)) => {
-          format!("{base}{} = {require_expr}", property_access(used, 0))
+          concat_string!(base, property_access(used, 0), " = ", require_expr)
         }
         Some(UsedName::Inlined(_)) => {
           // Export a inlinable const from cjs is not possible for now but we compat it here
           format!("/* inlined reexport */ {require_expr}")
         }
-        None => format!("/* unused reexport */ {require_expr}"),
+        None => concat_string!("/* unused reexport */ ", require_expr),
       };
       source.replace(dep.range.start, dep.range.end, expr, None)
     } else if dep.base.is_define_property() {

@@ -50,6 +50,15 @@ pub struct ModuleGraphConnection {
 }
 
 impl ModuleGraphConnection {
+  #[cold]
+  #[inline(never)]
+  fn removed_error(&self) -> napi::Error {
+    napi::Error::from_reason(format!(
+      "Unable to access ModuleGraphConnection with id = {:#?} now. The ModuleGraphConnection have been removed on the Rust side.",
+      self.connection_id
+    ))
+  }
+
   fn with_ref<R>(
     &self,
     f: impl FnOnce(&Compilation, &ModuleGraph) -> napi::Result<R>,
@@ -83,10 +92,7 @@ impl ModuleGraphConnection {
         let module = module_graph.module_by_identifier(connection.module_identifier());
         Ok(module.map(|m| ModuleObject::with_ref(m.as_ref(), compilation.compiler_id())))
       } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access ModuleGraphConnection with id = {:#?} now. The ModuleGraphConnection have been removed on the Rust side.",
-          self.connection_id
-        )))
+        Err(self.removed_error())
       }
     })
   }
@@ -98,10 +104,7 @@ impl ModuleGraphConnection {
         let module = module_graph.module_by_identifier(&connection.resolved_module);
         Ok(module.map(|m| ModuleObject::with_ref(m.as_ref(), compilation.compiler_id())))
       } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access ModuleGraphConnection with id = {:#?} now. The ModuleGraphConnection have been removed on the Rust side.",
-          self.connection_id
-        )))
+        Err(self.removed_error())
       }
     })
   }
@@ -117,10 +120,7 @@ impl ModuleGraphConnection {
           None => None,
         })
       } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access ModuleGraphConnection with id = {:#?} now. The ModuleGraphConnection have been removed on the Rust side.",
-          self.connection_id
-        )))
+        Err(self.removed_error())
       }
     })
   }
@@ -144,17 +144,14 @@ impl ModuleGraphConnection {
           // the optimization phase hasn't run yet.
           return Ok(JsConnectionState::Bool(true));
         };
-        let runtime_spec = runtime.map(|r| {
-          let mut set = ustr::UstrSet::default();
-          match r {
-            napi::Either::A(s) => {
-              set.insert(s.into());
-            }
-            napi::Either::B(vec) => {
-              set.extend(vec.iter().map(String::as_str).map(ustr::Ustr::from));
-            }
+        let runtime_spec = runtime.map(|r| match r {
+          napi::Either::A(name) => {
+            rspack_core::RuntimeSpec::from_known_name(&compilation.runtime_names, &name)
           }
-          rspack_core::RuntimeSpec::new(set)
+          napi::Either::B(names) => rspack_core::RuntimeSpec::from_known_names(
+            &compilation.runtime_names,
+            names.iter().map(String::as_str),
+          ),
         });
         let default_mgc: rspack_core::ModuleGraphCacheArtifact = Default::default();
         let module_graph_cache = compilation
@@ -177,10 +174,7 @@ impl ModuleGraphConnection {
           ConnectionState::TransitiveOnly => JsConnectionState::TransitiveOnly,
         })
       } else {
-        Err(napi::Error::from_reason(format!(
-          "Unable to access ModuleGraphConnection with id = {:#?} now. The ModuleGraphConnection have been removed on the Rust side.",
-          self.connection_id
-        )))
+        Err(self.removed_error())
       }
     })
   }

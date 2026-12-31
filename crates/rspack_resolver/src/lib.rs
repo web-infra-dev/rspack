@@ -371,18 +371,17 @@ impl ResolverInner {
       return Err(ResolveError::NotFound(specifier.to_string()));
     }
 
-    let package_json = cached_path
-      .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
-      .await?;
+    let package_json = cached_path.find_package_json(self, ctx).await?;
     if let Some(package_json) = &package_json {
       // path must be inside the package.
       debug_assert!(path.starts_with(package_json.directory()));
     }
     Ok(Resolution {
+      size_hint: cached_path.file_size_hint(),
       path,
       query: ctx.query.take(),
       fragment: ctx.fragment.take(),
-      package_json,
+      package_json: package_json.cloned(),
     })
   }
 
@@ -401,14 +400,34 @@ impl ResolverInner {
     let fut = async move {
       ctx.test_for_infinite_recursion()?;
 
-      // enhanced-resolve: parse
-      let (parsed, try_fragment_as_path) = self.load_parse(cached_path, specifier, ctx).await?;
-      if let Some(path) = try_fragment_as_path {
-        return Ok(path);
+      // enhanced-resolve: ParsePlugin.
+      //
+      // It's allowed to escape # as \0# to avoid parsing it as fragment.
+      // enhanced-resolve will try to resolve requests containing `#` as path and as fragment,
+      // so it will automatically figure out if `./some#thing` means `.../some.js#thing` or `.../some#thing.js`.
+      // When a # is resolved as path it will be escaped in the result. Here: `.../some\0#thing.js`.
+      //
+      // <https://github.com/webpack/enhanced-resolve#escaping>
+      let parsed = Specifier::parse(specifier).map_err(ResolveError::Specifier)?;
+      ctx.with_query_fragment(parsed.query, parsed.fragment);
+      let parsed = parsed.into_path();
+
+      // There is an edge-case where a request with # can be a path or a fragment -> try both
+      if ctx.fragment.is_some() && ctx.query.is_none() {
+        let specifier = parsed.as_ref();
+        let fragment = ctx
+          .fragment
+          .take()
+          .expect("fragment presence is checked above");
+        let path = format!("{specifier}{fragment}");
+        if let Ok(path) = self.require_without_parse(cached_path, &path, ctx).await {
+          return Ok(path);
+        }
+        ctx.fragment.replace(fragment);
       }
 
       self
-        .require_without_parse(cached_path, parsed.path(), ctx)
+        .require_without_parse(cached_path, parsed.as_ref(), ctx)
         .await
     };
     Box::pin(fut)
@@ -423,74 +442,81 @@ impl ResolverInner {
     // tsconfig-paths
     // `paths` never applies to a relative specifier, so the tsconfig is
     // neither loaded nor a file dependency for one.
-    if !is_relative_specifier(specifier) {
-      if let Some(path) = self
-        .load_tsconfig_paths(cached_path, specifier, ctx)
+    if let Some(tsconfig_options) = &self.options.tsconfig
+      && !is_relative_specifier(specifier)
+      && let Some(path) = self
+        .load_tsconfig_paths(cached_path, specifier, tsconfig_options, ctx)
         .await?
-      {
-        return Ok(path);
-      }
-    }
-
-    // enhanced-resolve: try alias
-    if let Some(path) = self
-      .load_alias(
-        cached_path,
-        specifier,
-        &self.options.alias,
-        &self.alias_trie,
-        ctx,
-      )
-      .await?
     {
       return Ok(path);
     }
 
-    let result = match Utf8Path::new(specifier).components().next() {
-      // 2. If X begins with '/'
-      Some(Utf8Component::RootDir | Utf8Component::Prefix(_)) => {
-        self.require_absolute(specifier, ctx).await
-      }
-      // 3. If X begins with './' or '/' or '../'
-      Some(Utf8Component::CurDir | Utf8Component::ParentDir) => {
-        self.require_relative(cached_path, specifier, ctx).await
-      }
-      // 4. If X begins with '#'
-      Some(Utf8Component::Normal(_)) if specifier.as_bytes()[0] == b'#' => {
-        self.require_hash(cached_path, specifier, ctx).await
-      }
-      _ => {
-        // 1. If X is a core module,
-        //   a. return the core module
-        //   b. STOP
-        self.require_core(specifier)?;
+    // enhanced-resolve: try alias
+    if !self.options.alias.is_empty()
+      && let Some(path) = self
+        .load_alias(
+          cached_path,
+          specifier,
+          &self.options.alias,
+          &self.alias_trie,
+          ctx,
+        )
+        .await?
+    {
+      return Ok(path);
+    }
 
-        // (ESM) 5. Otherwise,
-        // Note: specifier is now a bare specifier.
-        // Set resolved the result of PACKAGE_RESOLVE(specifier, parentURL).
-        self.require_bare(cached_path, specifier, ctx).await
+    // Keep the component iterator out of the future across await points.
+    let first = Utf8Path::new(specifier).components().next();
+    // A bare request or an unmatched package import continues to package resolution.
+    let result = match first {
+      Some(Utf8Component::RootDir | Utf8Component::Prefix(_)) => {
+        Some(self.require_absolute(specifier, ctx).await)
+      }
+      Some(Utf8Component::CurDir | Utf8Component::ParentDir) => {
+        Some(self.require_relative(cached_path, specifier, ctx).await)
+      }
+      Some(Utf8Component::Normal(_)) if specifier.starts_with('#') => self
+        .load_package_imports(cached_path, specifier, ctx)
+        .await
+        .transpose(),
+      _ => {
+        self.require_core(specifier)?;
+        if self.options.prefer_relative
+          && let Ok(path) = self.require_relative(cached_path, specifier, ctx).await
+        {
+          return Ok(path);
+        }
+        None
       }
     };
 
-    match result {
-      Ok(_) => result,
-      Err(err) => {
-        if err.is_ignore() {
-          return Err(err);
-        }
-        // enhanced-resolve: try fallback
+    let result = match result {
+      Some(result) => result,
+      None => {
         self
-          .load_alias(
-            cached_path,
-            specifier,
-            &self.options.fallback,
-            &self.fallback_trie,
-            ctx,
-          )
+          .load_package_self_or_node_modules(cached_path, specifier, ctx)
           .await
-          .and_then(|value| value.ok_or(err))
       }
+    };
+    let err = match result {
+      Ok(path) => return Ok(path),
+      Err(err) => err,
+    };
+    if err.is_ignore() || self.options.fallback.is_empty() {
+      return Err(err);
     }
+    // enhanced-resolve: try fallback
+    self
+      .load_alias(
+        cached_path,
+        specifier,
+        &self.options.fallback,
+        &self.fallback_trie,
+        ctx,
+      )
+      .await?
+      .ok_or(err)
   }
 
   // PACKAGE_RESOLVE(packageSpecifier, parentURL)
@@ -522,10 +548,10 @@ impl ResolverInner {
         .next()
         .is_some_and(|c| matches!(c, Utf8Component::RootDir | Utf8Component::Prefix(_)))
     );
-    if self.options.prefer_absolute {
-      if let Ok(Some(path)) = self.load_absolute(specifier, ctx).await {
-        return Ok(path);
-      }
+    if self.options.prefer_absolute
+      && let Ok(Some(path)) = self.load_absolute(specifier, ctx).await
+    {
+      return Ok(path);
     }
     if let Some(path) = self.load_roots(specifier, ctx).await {
       return Ok(path);
@@ -582,82 +608,6 @@ impl ResolverInner {
     Err(ResolveError::NotFound(specifier.to_string()))
   }
 
-  async fn require_hash(
-    &self,
-    cached_path: &CachedPath,
-    specifier: &str,
-    ctx: &mut Ctx,
-  ) -> Result<CachedPath, ResolveError> {
-    debug_assert_eq!(specifier.chars().next(), Some('#'));
-    // a. LOAD_PACKAGE_IMPORTS(X, dirname(Y))
-    if let Some(path) = self
-      .load_package_imports(cached_path, specifier, ctx)
-      .await?
-    {
-      return Ok(path);
-    }
-    self
-      .load_package_self_or_node_modules(cached_path, specifier, ctx)
-      .await
-  }
-
-  #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(specifier = specifier)))]
-  async fn require_bare(
-    &self,
-    cached_path: &CachedPath,
-    specifier: &str,
-    ctx: &mut Ctx,
-  ) -> Result<CachedPath, ResolveError> {
-    // Make sure no other path prefixes gets called
-    debug_assert!(
-      Utf8Path::new(specifier)
-        .components()
-        .next()
-        .is_some_and(|c| matches!(c, Utf8Component::Normal(_)))
-    );
-    if self.options.prefer_relative {
-      if let Ok(path) = self.require_relative(cached_path, specifier, ctx).await {
-        return Ok(path);
-      }
-    }
-    self
-      .load_package_self_or_node_modules(cached_path, specifier, ctx)
-      .await
-  }
-
-  /// enhanced-resolve: ParsePlugin.
-  ///
-  /// It's allowed to escape # as \0# to avoid parsing it as fragment.
-  /// enhanced-resolve will try to resolve requests containing `#` as path and as fragment,
-  /// so it will automatically figure out if `./some#thing` means `.../some.js#thing` or `.../some#thing.js`.
-  /// When a # is resolved as path it will be escaped in the result. Here: `.../some\0#thing.js`.
-  ///
-  /// <https://github.com/webpack/enhanced-resolve#escaping>
-  async fn load_parse<'s>(
-    &self,
-    cached_path: &CachedPath,
-    specifier: &'s str,
-    ctx: &mut Ctx,
-  ) -> Result<(Specifier<'s>, Option<CachedPath>), ResolveError> {
-    let parsed = Specifier::parse(specifier).map_err(ResolveError::Specifier)?;
-    ctx.with_query_fragment(parsed.query, parsed.fragment);
-
-    // There is an edge-case where a request with # can be a path or a fragment -> try both
-    if ctx.fragment.is_some() && ctx.query.is_none() {
-      let specifier = parsed.path();
-      let fragment = ctx
-        .fragment
-        .take()
-        .expect("fragment presence is checked above");
-      let path = format!("{specifier}{fragment}");
-      if let Ok(path) = self.require_without_parse(cached_path, &path, ctx).await {
-        return Ok((parsed, Some(path)));
-      }
-      ctx.fragment.replace(fragment);
-    }
-    Ok((parsed, None))
-  }
-
   #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(specifier = specifier, path = cached_path.path().as_str())))]
   async fn load_package_self_or_node_modules(
     &self,
@@ -674,6 +624,16 @@ impl ResolverInner {
       return Ok(path);
     }
     // 6. LOAD_PACKAGE_MAP(X, PARENT_PACKAGE_ID, PACKAGE_MAP) or LOAD_NODE_MODULES(X, dirname(Y))
+    #[cfg(feature = "yarn_pnp")]
+    {
+      if self.options.enable_pnp
+        && self.options.package_map.is_none()
+        && let Some(resolved_path) = self.load_pnp(cached_path, specifier, ctx).await?
+      {
+        return Ok(resolved_path);
+      }
+    }
+
     if let Some(path) = self.load_node_modules(cached_path, specifier, ctx).await? {
       return Ok(path);
     }
@@ -694,16 +654,13 @@ impl ResolverInner {
   ) -> ResolveResult {
     // 1. Find the closest package scope SCOPE to DIR.
     // 2. If no scope was found, return.
-    let Some(package_json) = cached_path
-      .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
-      .await?
-    else {
+    let Some(package_json) = cached_path.find_package_json(self, ctx).await? else {
       return Ok(None);
     };
     // 3. If the SCOPE/package.json "imports" is null or undefined, return.
     // 4. let MATCH = PACKAGE_IMPORTS_RESOLVE(X, pathToFileURL(SCOPE), ["node", "require"]) defined in the ESM resolver.
     if let Some(path) = self
-      .package_imports_resolve(specifier, &package_json, ctx)
+      .package_imports_resolve(specifier, package_json, ctx)
       .await?
     {
       // 5. RESOLVE_ESM_MATCH(MATCH).
@@ -715,7 +672,9 @@ impl ResolverInner {
   #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(path = cached_path.path().as_str())))]
   async fn load_as_file(&self, cached_path: &CachedPath, ctx: &mut Ctx) -> ResolveResult {
     // enhanced-resolve feature: extension_alias
-    if let Some(path) = self.load_extension_alias(cached_path, ctx).await? {
+    if !self.options.extension_alias.is_empty()
+      && let Some(path) = self.load_extension_alias(cached_path, ctx).await?
+    {
       return Ok(Some(path));
     }
     if self.options.enforce_extension.is_disabled() {
@@ -742,10 +701,7 @@ impl ResolverInner {
     // 1. If X/package.json is a file,
     if !self.options.description_files.is_empty() {
       // a. Parse X/package.json, and look for "main" field.
-      if let Some(package_json) = cached_path
-        .package_json(self.cache.fs.as_ref(), &self.options, ctx)
-        .await?
-      {
+      if let Some(package_json) = cached_path.package_json(self, ctx).await? {
         // b. If "main" is a falsy value, GOTO 2.
         for main_field in package_json.main_fields(&self.options.main_fields) {
           // ref https://github.com/webpack/enhanced-resolve/blob/main/lib/MainFieldPlugin.js#L66-L67
@@ -790,15 +746,15 @@ impl ResolverInner {
           .then(|| cached_path.clone()),
       );
     }
-    if !specifier.ends_with('/') {
-      if let Some(path) = self.load_as_file(cached_path, ctx).await? {
-        return Ok(Some(path));
-      }
+    if !specifier.ends_with('/')
+      && let Some(path) = self.load_as_file(cached_path, ctx).await?
+    {
+      return Ok(Some(path));
     }
-    if cached_path.is_dir(self.cache.fs.as_ref(), ctx).await {
-      if let Some(path) = self.load_as_directory(cached_path, ctx).await? {
-        return Ok(Some(path));
-      }
+    if cached_path.is_dir(self.cache.fs.as_ref(), ctx).await
+      && let Some(path) = self.load_as_directory(cached_path, ctx).await?
+    {
+      return Ok(Some(path));
     }
     Ok(None)
   }
@@ -841,7 +797,14 @@ impl ResolverInner {
         .realpath(self.cache.fs.as_ref())
         .await
         .inspect(|path| {
-          ctx.add_file_dependency(path.as_path());
+          // A successful file probe usually just recorded this exact path.
+          if let Some(deps) = &mut ctx.file_dependencies
+            && deps
+              .last()
+              .is_none_or(|last| last.as_str() != path.as_str())
+          {
+            deps.push(path.into());
+          }
         })
         .map_err(ResolveError::from)
     } else {
@@ -872,12 +835,11 @@ impl ResolverInner {
     for main_file in &self.options.main_files {
       let main_path = cached_path.path().normalize_with(main_file);
       let cached_path = self.cache.value(&main_path);
-      if self.options.enforce_extension.is_disabled() {
-        if let Some(path) = self.load_alias_or_file(&cached_path, ctx).await? {
-          if self.check_restrictions(path.path()) {
-            return Ok(Some(path));
-          }
-        }
+      if self.options.enforce_extension.is_disabled()
+        && let Some(path) = self.load_alias_or_file(&cached_path, ctx).await?
+        && self.check_restrictions(path.path())
+      {
+        return Ok(Some(path));
       }
       // 1. If X/index.js is a file, load X/index.js as JavaScript text. STOP
       // 2. If X/index.json is a file, parse X/index.json to a JavaScript object. STOP
@@ -893,32 +855,34 @@ impl ResolverInner {
   }
 
   async fn load_alias_or_file(&self, cached_path: &CachedPath, ctx: &mut Ctx) -> ResolveResult {
-    if !self.options.alias_fields.is_empty() {
-      if let Some(package_json) = cached_path
-        .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
+    if !self.options.alias_fields.is_empty()
+      && let Some(package_json) = cached_path
+        .find_package_json(self, ctx)
         .await?
-      {
-        if let Some(path) = self
-          .load_browser_field(cached_path, None, &package_json, ctx)
-          .await?
-        {
-          return Ok(Some(path));
-        }
-      }
-    }
-    // enhanced-resolve: try file as alias
-    let alias_specifier = cached_path.path().as_str();
-    if let Some(path) = self
-      .load_alias(
-        cached_path,
-        alias_specifier,
-        &self.options.alias,
-        &self.alias_trie,
-        ctx,
-      )
-      .await?
+        .filter(|pkg| pkg.has_browser_object || self.options.alias_fields != [["browser"]])
+      && let Some(path) = self
+        .load_browser_field(cached_path, None, package_json, ctx)
+        .await?
     {
       return Ok(Some(path));
+    }
+    // enhanced-resolve: try file as alias
+    if !self.options.alias.is_empty()
+      && let Some(path) = self
+        .load_alias(
+          cached_path,
+          cached_path.path().as_str(),
+          &self.options.alias,
+          &self.alias_trie,
+          ctx,
+        )
+        .await?
+    {
+      return Ok(Some(path));
+    }
+    // The package lookup has already recorded an absent path.
+    if !self.options.alias_fields.is_empty() && cached_path.is_missing() {
+      return Ok(None);
     }
     if cached_path.is_file(self.cache.fs.as_ref(), ctx).await
       && self.check_restrictions(cached_path.path())
@@ -935,30 +899,21 @@ impl ResolverInner {
     specifier: &str,
     ctx: &mut Ctx,
   ) -> ResolveResult {
-    #[cfg(feature = "yarn_pnp")]
-    {
-      if self.options.enable_pnp && self.options.package_map.is_none() {
-        if let Some(resolved_path) = self.load_pnp(cached_path, specifier, ctx).await? {
-          return Ok(Some(resolved_path));
-        }
-      }
-    }
-
     let (package_name, subpath) = Self::parse_package_specifier(specifier);
     // 1. let DIRS = NODE_MODULES_PATHS(START)
     // 2. for each DIR in DIRS:
     for module_name in &self.options.modules {
       // The package map takes the place of the `node_modules` hierarchy.
-      if module_name == "node_modules" {
-        if let Some(package_map) = &self.options.package_map {
-          if let Some(path) = self
-            .load_package_map(package_map, cached_path, specifier, false, ctx)
-            .await?
-          {
-            return Ok(Some(path));
-          }
-          continue;
+      if module_name == "node_modules"
+        && let Some(package_map) = &self.options.package_map
+      {
+        if let Some(path) = self
+          .load_package_map(package_map, cached_path, specifier, false, ctx)
+          .await?
+        {
+          return Ok(Some(path));
         }
+        continue;
       }
       for cached_path in std::iter::successors(Some(cached_path), |p| p.parent()) {
         // Skip if /path/to/node_modules does not exist
@@ -1026,12 +981,11 @@ impl ResolverInner {
         }
         // Skip if the directory leading to the scope package does not exist
         // i.e. `@scope` is not a directory for `@scope/package`
-        if package_name.starts_with('@') {
-          if let Some(path) = pkg_cached.parent() {
-            if !path.is_dir(self.cache.fs.as_ref(), ctx).await {
-              return Ok(None);
-            }
-          }
+        if package_name.starts_with('@')
+          && let Some(path) = pkg_cached.parent()
+          && !path.is_dir(self.cache.fs.as_ref(), ctx).await
+        {
+          return Ok(None);
         }
       }
     }
@@ -1048,7 +1002,9 @@ impl ResolverInner {
       // `normalize_with` requires a relative operand; subpaths begin with `/`.
       // A package location is a directory unless the map points to a single file.
       ModuleDir::Package(package_path) => (
-        package_path.path().normalize_with(format!(".{subpath}")),
+        package_path
+          .path()
+          .normalize_with(Self::dotted_subpath(subpath).as_ref()),
         subpath.is_empty(),
       ),
     };
@@ -1058,10 +1014,10 @@ impl ResolverInner {
       && !self.matches_extension_alias(file_cached.path())
       && file_cached.is_dir(self.cache.fs.as_ref(), ctx).await
     {
-      if self.options.enforce_extension.is_disabled() {
-        if let Some(path) = self.load_alias_or_file(&file_cached, ctx).await? {
-          return Ok(Some(path));
-        }
+      if self.options.enforce_extension.is_disabled()
+        && let Some(path) = self.load_alias_or_file(&file_cached, ctx).await?
+      {
+        return Ok(Some(path));
       }
       // Failed directory resolution can mutate query, fragment, and alias state.
       // Keep its dependencies without leaking those changes into file resolution.
@@ -1321,20 +1277,21 @@ impl ResolverInner {
   ) -> ResolveResult {
     // 2. If X does not match this pattern or DIR/NAME/package.json is not a file,
     //    return.
-    let Some(package_json) = cached_path
-      .package_json(self.cache.fs.as_ref(), &self.options, ctx)
-      .await?
-    else {
+    let Some(package_json) = cached_path.package_json(self, ctx).await? else {
       return Ok(None);
     };
     // 3. Parse DIR/NAME/package.json, and look for "exports" field.
     // 4. If "exports" is null or undefined, return.
     // 5. let MATCH = PACKAGE_EXPORTS_RESOLVE(pathToFileURL(DIR/NAME), "." + SUBPATH,
     //    `package.json` "exports", ["node", "require"]) defined in the ESM resolver.
-    // Note: The subpath is not prepended with a dot on purpose
     for exports in package_json.exports_fields(&self.options.exports_fields) {
       if let Some(path) = self
-        .package_exports_resolve(cached_path.path(), &format!(".{subpath}"), exports, ctx)
+        .package_exports_resolve(
+          cached_path.path(),
+          &Self::dotted_subpath(subpath),
+          exports,
+          ctx,
+        )
         .await?
       {
         // 6. RESOLVE_ESM_MATCH(MATCH)
@@ -1353,10 +1310,7 @@ impl ResolverInner {
   ) -> ResolveResult {
     // 1. Find the closest package scope SCOPE to DIR.
     // 2. If no scope was found, return.
-    let Some(package_json) = cached_path
-      .find_package_json(self.cache.fs.as_ref(), &self.options, ctx)
-      .await?
-    else {
+    let Some(package_json) = cached_path.find_package_json(self, ctx).await? else {
       return Ok(None);
     };
     // 3. If the SCOPE/package.json "exports" is null or undefined, return.
@@ -1370,11 +1324,9 @@ impl ResolverInner {
       // "." + X.slice("name".length), `package.json` "exports", ["node", "require"])
       // defined in the ESM resolver.
       let package_url = package_json.directory();
-      // Note: The subpath is not prepended with a dot on purpose
-      // because `package_exports_resolve` matches subpath without the leading dot.
       for exports in package_json.exports_fields(&self.options.exports_fields) {
         if let Some(cached_path) = self
-          .package_exports_resolve(package_url, &format!(".{subpath}"), exports, ctx)
+          .package_exports_resolve(package_url, &Self::dotted_subpath(subpath), exports, ctx)
           .await?
         {
           // 6. RESOLVE_ESM_MATCH(MATCH)
@@ -1383,7 +1335,7 @@ impl ResolverInner {
       }
     }
     self
-      .load_browser_field(cached_path, Some(specifier), &package_json, ctx)
+      .load_browser_field(cached_path, Some(specifier), package_json, ctx)
       .await
   }
 
@@ -1499,28 +1451,51 @@ impl ResolverInner {
       // failed to resolve.
       // <https://github.com/webpack/enhanced-resolve/blob/570337b969eee46120a18b62b72809a3246147da/lib/AliasPlugin.js#L65>
       let mut should_stop = false;
-      for r in specifiers {
-        match r {
-          AliasValue::Path(alias_value) => {
-            if let Some(path) = self
-              .load_alias_value(
-                cached_path,
-                alias_key,
-                alias_value,
-                specifier,
-                ctx,
-                &mut should_stop,
-              )
-              .await?
-            {
-              return Ok(Some(path));
-            }
-          }
-          AliasValue::Ignore => {
-            let path = cached_path.path().normalize_with(alias_key);
-            return Err(ResolveError::Ignored(path));
-          }
+      for value in specifiers {
+        let AliasValue::Path(alias_value) = value else {
+          let path = cached_path.path().normalize_with(alias_key);
+          return Err(ResolveError::Ignored(path));
+        };
+        if specifier == alias_value
+          || specifier
+            .strip_prefix(alias_value)
+            .is_some_and(|prefix| prefix.starts_with('/'))
+        {
+          continue;
         }
+
+        let tail = &specifier[alias_key.len()..];
+
+        let new_specifier = if tail.is_empty() {
+          Cow::Borrowed(alias_value)
+        } else {
+          let alias_path = Utf8Path::new(alias_value).normalize();
+          // Must not append anything to alias_value if it is a file.
+          let alias_value_cached_path = self.cache.value(&alias_path);
+          if alias_value_cached_path
+            .is_file(self.cache.fs.as_ref(), ctx)
+            .await
+          {
+            continue;
+          }
+
+          // Remove the leading slash so the final path is concatenated.
+          let tail = tail.trim_start_matches(SLASH_START);
+          if tail.is_empty() {
+            Cow::Borrowed(alias_value)
+          } else {
+            let normalized = alias_path.normalize_with(tail);
+            Cow::Owned(normalized.into_string())
+          }
+        };
+
+        should_stop = true;
+        ctx.with_fully_specified(false);
+        match self.require(cached_path, new_specifier.as_ref(), ctx).await {
+          Err(ResolveError::NotFound(_) | ResolveError::MatchedAliasNotFound(_, _)) => {}
+          Ok(path) => return Ok(Some(path)),
+          Err(err) => return Err(err),
+        };
       }
       if should_stop {
         return Err(ResolveError::MatchedAliasNotFound(
@@ -1528,56 +1503,6 @@ impl ResolverInner {
           alias_key.to_string(),
         ));
       }
-    }
-    Ok(None)
-  }
-
-  async fn load_alias_value(
-    &self,
-    cached_path: &CachedPath,
-    alias_key: &str,
-    alias_value: &str,
-    request: &str,
-    ctx: &mut Ctx,
-    should_stop: &mut bool,
-  ) -> ResolveResult {
-    if request != alias_value
-      && !request
-        .strip_prefix(alias_value)
-        .is_some_and(|prefix| prefix.starts_with('/'))
-    {
-      let tail = &request[alias_key.len()..];
-
-      let new_specifier = if tail.is_empty() {
-        Cow::Borrowed(alias_value)
-      } else {
-        let alias_path = Utf8Path::new(alias_value).normalize();
-        // Must not append anything to alias_value if it is a file.
-        let alias_value_cached_path = self.cache.value(&alias_path);
-        if alias_value_cached_path
-          .is_file(self.cache.fs.as_ref(), ctx)
-          .await
-        {
-          return Ok(None);
-        }
-
-        // Remove the leading slash so the final path is concatenated.
-        let tail = tail.trim_start_matches(SLASH_START);
-        if tail.is_empty() {
-          Cow::Borrowed(alias_value)
-        } else {
-          let normalized = alias_path.normalize_with(tail);
-          Cow::Owned(normalized.into_string())
-        }
-      };
-
-      *should_stop = true;
-      ctx.with_fully_specified(false);
-      return match self.require(cached_path, new_specifier.as_ref(), ctx).await {
-        Err(ResolveError::NotFound(_) | ResolveError::MatchedAliasNotFound(_, _)) => Ok(None),
-        Ok(path) => return Ok(Some(path)),
-        Err(err) => return Err(err),
-      };
     }
     Ok(None)
   }
@@ -1601,9 +1526,6 @@ impl ResolverInner {
   ///
   /// * [ResolveError::ExtensionAlias]: When all of the aliased extensions are not found
   async fn load_extension_alias(&self, cached_path: &CachedPath, ctx: &mut Ctx) -> ResolveResult {
-    if self.options.extension_alias.is_empty() {
-      return Ok(None);
-    }
     let Some(path_extension) = cached_path.path().extension() else {
       return Ok(None);
     };
@@ -1623,9 +1545,7 @@ impl ResolverInner {
 
     ctx.with_fully_specified(true);
     for extension in extensions {
-      let mut path_with_extension = path_without_extension.clone().into_string();
-      path_with_extension.reserve_exact(extension.len());
-      path_with_extension.push_str(extension);
+      let path_with_extension = [path_without_extension.as_str(), extension].concat();
       let cached_path = self.cache.value(Utf8Path::new(&path_with_extension));
       if let Some(path) = self.load_alias_or_file(&cached_path, ctx).await? {
         ctx.with_fully_specified(false);
@@ -1683,11 +1603,9 @@ impl ResolverInner {
     &self,
     cached_path: &CachedPath,
     specifier: &str,
+    tsconfig_options: &TsconfigOptions,
     ctx: &mut Ctx,
   ) -> ResolveResult {
-    let Some(tsconfig_options) = &self.options.tsconfig else {
-      return Ok(None);
-    };
     let tsconfig = self
       .load_tsconfig(
         /* root */ true,
@@ -1947,16 +1865,16 @@ impl ResolverInner {
     // 11. While parentURL is not the file system root,
     for module_name in &self.options.modules {
       // The package map takes the place of the `node_modules` hierarchy.
-      if module_name == "node_modules" {
-        if let Some(package_map) = &self.options.package_map {
-          if let Some(path) = self
-            .load_package_map(package_map, cached_path, specifier, true, ctx)
-            .await?
-          {
-            return Ok(Some(path));
-          }
-          continue;
+      if module_name == "node_modules"
+        && let Some(package_map) = &self.options.package_map
+      {
+        if let Some(path) = self
+          .load_package_map(package_map, cached_path, specifier, true, ctx)
+          .await?
+        {
+          return Ok(Some(path));
         }
+        continue;
       }
       for cached_path in std::iter::successors(Some(cached_path), |p| p.parent()) {
         // 1. Let packageURL be the URL resolution of "node_modules/" concatenated with packageSpecifier, relative to parentURL.
@@ -2021,13 +1939,15 @@ impl ResolverInner {
     if !cached_path.is_dir(self.cache.fs.as_ref(), ctx).await {
       return Ok(None);
     }
-    if let Some(package_json) = cached_path
-      .package_json(self.cache.fs.as_ref(), &self.options, ctx)
-      .await?
-    {
+    if let Some(package_json) = cached_path.package_json(self, ctx).await? {
       for exports in package_json.exports_fields(&self.options.exports_fields) {
         if let Some(path) = self
-          .package_exports_resolve(cached_path.path(), &format!(".{subpath}"), exports, ctx)
+          .package_exports_resolve(
+            cached_path.path(),
+            &Self::dotted_subpath(subpath),
+            exports,
+            ctx,
+          )
           .await?
         {
           return Ok(Some(path));
@@ -2045,7 +1965,7 @@ impl ResolverInner {
         }
       }
     }
-    let subpath = format!(".{subpath}");
+    let subpath = Self::dotted_subpath(subpath);
     ctx.with_fully_specified(false);
     self.require(&cached_path, &subpath, ctx).await.map(Some)
   }
@@ -2068,7 +1988,6 @@ impl ResolverInner {
         ));
       }
       // 2. If subpath is equal to ".", then
-      // Note: subpath is not prepended with a dot when passed in.
       if subpath == "." {
         // enhanced-resolve appends query and fragment when resolving exports field
         // https://github.com/webpack/enhanced-resolve/blob/a998c7d218b7a9ec2461fc4fddd1ad5dd7687485/lib/ExportsFieldPlugin.js#L57-L62
@@ -2437,6 +2356,14 @@ impl ResolverInner {
       // 5. Otherwise throw an Invalid Package Target error.
     };
     Box::pin(fut)
+  }
+
+  fn dotted_subpath(subpath: &str) -> Cow<'static, str> {
+    if subpath.is_empty() {
+      Cow::Borrowed(".")
+    } else {
+      Cow::Owned([".", subpath].concat())
+    }
   }
 
   // Returns (module, subpath)

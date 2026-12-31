@@ -1,10 +1,11 @@
 use futures::Future;
 use rspack_collections::Identifier;
 use rspack_error::Result;
+use rspack_util::concat_string;
 
 use crate::{
   ArtifactExt, CacheOptions, ChunkGraph, Compilation, CompilerOptions, MemoryCacheGenerations,
-  MemoryGCStorage, ModuleIdentifier, RuntimeGlobals, RuntimeSpec, get_runtime_key,
+  MemoryGCStorage, ModuleIdentifier, RuntimeGlobals, RuntimeSpec,
   incremental::{Incremental, IncrementalPasses},
 };
 
@@ -60,11 +61,12 @@ impl ProcessRuntimeRequirementsCacheArtifact {
 
     let hash = ChunkGraph::get_module_hash(compilation, module, runtime)
       .expect("should have cgm hash in process_runtime_requirements");
-    let cache_key = Identifier::from(format!(
-      "{}|{}|{}",
-      module,
+    let cache_key = Identifier::from(concat_string!(
+      module.as_str(),
+      "|",
       hash.encoded(),
-      get_runtime_key(runtime)
+      "|",
+      runtime.identity_key(&compilation.runtime_names)
     ));
 
     if let Some(value) = storage.get(&cache_key) {

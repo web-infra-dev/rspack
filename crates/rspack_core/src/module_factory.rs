@@ -16,7 +16,7 @@ pub struct ModuleFactoryCreateData {
   pub request: String,
   pub context: Context,
   pub dependencies: Vec<DependencyRef>,
-  pub issuer: Option<Box<str>>,
+  pub issuer: Option<Arc<str>>,
   pub issuer_identifier: Option<ModuleIdentifier>,
   pub issuer_layer: Option<ModuleLayer>,
 
@@ -31,25 +31,19 @@ impl ModuleFactoryCreateData {
   pub fn new(
     build_context: Arc<BuildContext>,
     resolve_options: Option<Arc<Resolve>>,
-    original_module_context: Option<&Context>,
+    original_module_context: Option<Context>,
     dependencies: Vec<DependencyRef>,
-    issuer: Option<Box<str>>,
+    issuer: Option<Arc<str>>,
     issuer_identifier: Option<ModuleIdentifier>,
     issuer_layer: Option<ModuleLayer>,
   ) -> Self {
     let dependency = &dependencies[0];
-    let context = if let Some(context) = dependency.get_context()
-      && !context.is_empty()
-    {
-      context
-    } else if let Some(context) = original_module_context
-      && !context.is_empty()
-    {
-      context
-    } else {
-      &build_context.compiler_options.context
-    }
-    .clone();
+    let context = dependency
+      .get_context()
+      .filter(|ctx| !ctx.is_empty())
+      .cloned()
+      .or_else(|| original_module_context.filter(|ctx| !ctx.is_empty()))
+      .unwrap_or_else(|| build_context.compiler_options.context.clone());
     let issuer_layer = dependency.get_layer().or(issuer_layer.as_ref()).cloned();
     let request = dependency
       .as_module_dependency()

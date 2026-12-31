@@ -9,7 +9,6 @@ use rspack_error::Diagnostic;
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
 use rspack_util::fx_hash::{FxIndexMap, FxIndexSet};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use ustr::Ustr;
 
 pub(crate) use self::asset_files::ChunkFileLookup;
 use crate::{
@@ -17,7 +16,7 @@ use crate::{
   Compilation, EntryOptions, Filename, ModuleIdentifier, ModuleIdsArtifact, RenderManifestEntry,
   RuntimeSpec, SourceType,
   chunk_graph_chunk::{ChunkId, IndexChunkIdMap},
-  compare_chunk_group, sort_group_by_index,
+  sort_chunk_groups_by_order, sort_group_by_index,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +59,7 @@ pub struct ChunkRenderResult {
 pub struct ChunkSplitData {
   groups: HashSet<ChunkGroupUkey>,
   id_name_hints: HashSet<String>,
-  runtimes: Vec<Ustr>,
+  runtime: RuntimeSpec,
 }
 
 impl ChunkSplitData {
@@ -68,29 +67,19 @@ impl ChunkSplitData {
     Self {
       groups: HashSet::with_capacity_and_hasher(groups, Default::default()),
       id_name_hints: HashSet::with_capacity_and_hasher(id_name_hints, Default::default()),
-      runtimes: Vec::new(),
+      runtime: RuntimeSpec::default(),
     }
   }
 
   fn add_runtime(&mut self, runtime: &RuntimeSpec) {
-    self.runtimes.extend(runtime.iter().copied());
+    self.runtime.extend(runtime);
   }
 
   pub fn apply_to(self, chunk: &mut Chunk) {
     chunk.groups.extend(self.groups);
     chunk.id_name_hints.extend(self.id_name_hints);
-    if !self.runtimes.is_empty() {
-      let runtime = if chunk.runtime.is_empty() {
-        self.runtimes.into_iter().collect::<RuntimeSpec>()
-      } else {
-        chunk
-          .runtime
-          .iter()
-          .copied()
-          .chain(self.runtimes)
-          .collect::<RuntimeSpec>()
-      };
-      chunk.runtime = runtime;
+    if !self.runtime.is_empty() {
+      chunk.runtime.extend(&self.runtime);
     }
   }
 }
@@ -114,6 +103,13 @@ pub struct Chunk {
   auxiliary_files: HashSet<String>,
   chunk_reason: Option<String>,
   rendered: bool,
+}
+
+// Keep one comparator type so the different group iterators share the same slice sort.
+fn group_index_comparator(
+  chunk_group_by_ukey: &ChunkGroupByUkey,
+) -> impl Fn(&&ChunkGroupUkey, &&ChunkGroupUkey) -> Ordering {
+  move |a, b| sort_group_by_index(a, b, chunk_group_by_ukey)
 }
 
 impl Chunk {
@@ -340,7 +336,7 @@ impl Chunk {
     self
       .groups
       .iter()
-      .sorted_by(|a, b| sort_group_by_index(a, b, chunk_group_by_ukey))
+      .sorted_by(group_index_comparator(chunk_group_by_ukey))
   }
 
   pub fn get_entry_options<'a>(
@@ -584,7 +580,7 @@ impl Chunk {
         for child_ukey in chunk_group
           .children
           .iter()
-          .sorted_by(|a, b| sort_group_by_index(a, b, chunk_group_by_ukey))
+          .sorted_by(group_index_comparator(chunk_group_by_ukey))
         {
           if let Some(chunk_group) = chunk_group_by_ukey.get(child_ukey) {
             queue.insert(chunk_group.ukey);
@@ -672,7 +668,7 @@ impl Chunk {
         for child_ukey in chunk_group
           .children
           .iter()
-          .sorted_by(|a, b| sort_group_by_index(a, b, chunk_group_by_ukey))
+          .sorted_by(group_index_comparator(chunk_group_by_ukey))
         {
           if let Some(chunk_group) = chunk_group_by_ukey.get(child_ukey) {
             if chunk_group.is_initial() && !initial_queue.contains(&chunk_group.ukey) {
@@ -786,19 +782,17 @@ impl Chunk {
     // SAFETY: module identifier is unique
     modules.sort_unstable_by_key(|m| m.as_str());
 
-    hasher.with_buffered_writer(|writer| {
-      for module_identifier in modules {
-        if let Some(hash) = compilation
-          .code_generation_results
-          .get_hash(&module_identifier, Some(&self.runtime))
-        {
-          writer.write(hash.encoded().as_bytes());
-          if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
-            writer.write(&module_id.precomputed_hash().to_le_bytes());
-          }
+    for module_identifier in modules {
+      if let Some(hash) = compilation
+        .code_generation_results
+        .get_hash(&module_identifier, Some(&self.runtime))
+      {
+        hasher.write(hash.encoded().as_bytes());
+        if let Some(module_id) = ChunkGraph::get_module_id(module_ids, module_identifier) {
+          hasher.write(&module_id.precomputed_hash().to_le_bytes());
         }
       }
-    });
+    }
 
     if !runtime_modules.is_empty() {
       for (runtime_module_identifier, _) in
@@ -849,7 +843,7 @@ impl Chunk {
       for child_group_ukey in group
         .children
         .iter()
-        .sorted_by(|a, b| sort_group_by_index(a, b, chunk_group_by_ukey))
+        .sorted_by(group_index_comparator(chunk_group_by_ukey))
       {
         let child_group = chunk_group_by_ukey.expect_get(child_group_ukey);
         let order = child_group
@@ -869,13 +863,13 @@ impl Chunk {
       return None;
     }
 
-    list.sort_by(|a, b| {
-      let order = b.0.cmp(&a.0);
-      match order {
-        Ordering::Equal => compare_chunk_group(&a.1, &b.1, compilation),
-        _ => order,
-      }
-    });
+    sort_chunk_groups_by_order(
+      &mut list,
+      |&(order, group_ukey, _)| (order, group_ukey),
+      chunk_group_by_ukey,
+      &compilation.build_chunk_graph_artifact.chunk_graph,
+      compilation.get_module_graph(),
+    );
 
     let mut result: FxIndexMap<ChunkGroupUkey, FxIndexSet<ChunkUkey>> = FxIndexMap::default();
     for (_, group_ukey, child_group_ukey) in list.iter() {
@@ -938,13 +932,13 @@ impl Chunk {
       }
     }
 
-    list.sort_by(|a, b| {
-      let order = b.0.cmp(&a.0);
-      match order {
-        Ordering::Equal => compare_chunk_group(&a.1, &b.1, compilation),
-        _ => order,
-      }
-    });
+    sort_chunk_groups_by_order(
+      &mut list,
+      |&(order, child_group_ukey)| (order, child_group_ukey),
+      &compilation.build_chunk_graph_artifact.chunk_group_by_ukey,
+      &compilation.build_chunk_graph_artifact.chunk_graph,
+      compilation.get_module_graph(),
+    );
 
     let mut chunk_ids = vec![];
     for (_, child_group_ukey) in list.iter() {

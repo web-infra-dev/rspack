@@ -212,7 +212,7 @@ export class RspackCLI {
     const internalBuildConfig = (item: RspackOptions) => {
       if (options.entry) {
         item.entry = {
-          main: options.entry.map((x) => path.resolve(process.cwd(), x))[0], // Fix me when entry supports array
+          main: options.entry.map((x) => path.resolve(process.cwd(), x)),
         };
       }
       // to set output.path

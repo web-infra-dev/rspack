@@ -6,9 +6,10 @@ use rspack_core::{
   AsContextDependency, Dependency, DependencyCategory, DependencyCodeGeneration, DependencyId,
   DependencyLocation, DependencyRange, DependencyTemplate, DependencyTemplateType, DependencyType,
   ExportsInfoArtifact, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ReferencedExport,
-  RuntimeGlobals, RuntimeSpec, TemplateContext, TemplateReplaceSource, UsedName, property_access,
-  should_reference_call_receiver, to_normal_comment,
+  RuntimeGlobals, RuntimeSpecRef, TemplateContext, TemplateReplaceSource, UsedName,
+  property_access, should_reference_call_receiver, to_normal_comment,
 };
+use rspack_util::concat_string;
 
 use crate::Atom;
 
@@ -93,7 +94,7 @@ impl Dependency for CommonJsFullRequireDependency {
     module_graph: &ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<ReferencedExport> {
     let mut names = self.names.as_slice();
     if self.is_call {
@@ -188,10 +189,11 @@ impl DependencyTemplate for CommonJsFullRequireDependencyTemplate {
       } {
       let mut require_expr = match used {
         UsedName::Normal(used) => {
-          format!(
-            "{}({}){}{}",
+          concat_string!(
             runtime_template.render_runtime_globals(&RuntimeGlobals::REQUIRE),
+            "(",
             runtime_template.module_id(compilation, &dep.id, &dep.request, false),
+            ")",
             to_normal_comment(&property_access(&dep.names, 0)),
             property_access(used, 0)
           )
@@ -202,7 +204,9 @@ impl DependencyTemplate for CommonJsFullRequireDependencyTemplate {
         ))),
       };
       if dep.asi_safe {
-        require_expr = format!("({require_expr})");
+        require_expr = concat_string!("(", require_expr, ")");
+      } else if require_expr.starts_with('(') {
+        require_expr.insert(0, ';');
       }
       require_expr
     } else {

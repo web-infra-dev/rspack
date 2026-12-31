@@ -11,9 +11,9 @@ use anyhow::{Context, bail};
 use indoc::formatdoc;
 use rspack_error::Result;
 use rspack_sources::SourceMap as RspackSourceMap;
-use rspack_util::{base64, source_map::SourceMapKind};
+use rspack_util::{base64, concat_string, source_map::SourceMapKind};
 use rustc_hash::FxHashSet as HashSet;
-use swc_config::{is_module::IsModule, merge::Merge};
+use swc_config::is_module::IsModule;
 pub use swc_core::base::config::Options as SwcOptions;
 use swc_core::{
   base::{
@@ -315,7 +315,6 @@ struct JavaScriptTransformer<'a> {
   options: SwcOptions,
   javascript_compiler: &'a JavaScriptCompiler,
   helpers: Helpers,
-  config: Config,
 }
 
 const SWC_MIETTE_DIAGNOSTIC_CODE: &str = "Builtin swc-loader error";
@@ -335,11 +334,8 @@ impl<'a> JavaScriptTransformer<'a> {
       options.unresolved_mark = Some(unresolved_mark);
     });
 
-    let config = get_swc_config_from_file(&fm.name);
     let helpers = GLOBALS.set(&compiler.globals, || {
-      let mut external_helpers = options.config.jsc.external_helpers;
-      external_helpers.merge(config.jsc.external_helpers);
-      Helpers::new(external_helpers.into())
+      Helpers::new(options.config.jsc.external_helpers.into())
     });
 
     Ok(Self {
@@ -348,7 +344,6 @@ impl<'a> JavaScriptTransformer<'a> {
       javascript_compiler: compiler,
       options,
       helpers,
-      config,
       comments,
     })
   }
@@ -397,7 +392,7 @@ impl<'a> JavaScriptTransformer<'a> {
       input_source_map,
       single_source_file: None,
       minify,
-      comments: Some(&self.comments as &dyn Comments),
+      comments: &self.comments,
       preamble: &built_input.output.preamble,
       ascii_only,
       inline_script: built_input.codegen_inline_script,
@@ -460,6 +455,7 @@ impl<'a> JavaScriptTransformer<'a> {
   {
     self.run(|| {
       try_with_handler(self.cm.clone(), Default::default(), |handler| {
+        let config = get_swc_config_from_file(&self.fm.name);
         self.options.build_as_input(
           &self.cm.clone(),
           &self.fm.name,
@@ -478,9 +474,9 @@ impl<'a> JavaScriptTransformer<'a> {
           self.options.output_path.as_deref(),
           self.options.source_root.clone(),
           source_file_name,
-          self.config.source_map_ignore_list.clone(),
+          config.source_map_ignore_list.clone(),
           handler,
-          Some(self.config.clone()),
+          Some(config),
           Some(&self.comments),
           before_pass,
         )
@@ -647,7 +643,7 @@ impl<'a> JavaScriptTransformer<'a> {
               }
               None => {
                 // Old behavior.
-                let map_path = PathBuf::from(format!("{filename}.map"));
+                let map_path = PathBuf::from(concat_string!(filename.as_str(), ".map"));
                 if map_path.exists() {
                   Some(map_path)
                 } else {

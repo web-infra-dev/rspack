@@ -216,7 +216,7 @@ pub async fn process_modules_runtime_requirements(
                 Ok(runtime_requirements)
               })
               .await?;
-            map.set(runtime.clone(), runtime_requirements);
+            map.set(runtime.bits().clone(), runtime_requirements);
           }
           Ok((module, map))
         };

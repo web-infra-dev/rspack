@@ -1,23 +1,17 @@
 use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
-use super::{
-  at_rules::ImportData,
-  properties::{AnimationReserved, InProperty, ListStyleReserved, PropertyKind},
-};
+use super::properties::{AnimationReserved, InProperty, ListStyleReserved, PropertyKind};
 use crate::{
   HandleWarning, Lexer, Pos,
   dependency_types::{Mode, Range, Warning},
   lexer::FunctionKind,
 };
 
-#[derive(Debug)]
-pub(super) enum Scope<'s> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
   TopLevel,
   InBlock,
-  InAtImport(ImportData<'s>),
-  AtImportInvalid,
-  AtNamespaceInvalid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

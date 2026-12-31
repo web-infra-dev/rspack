@@ -9,6 +9,7 @@ use rspack_cacheable::{
   with::{AsString, AsStringConverter},
 };
 use rspack_error::Error;
+use rspack_sort::SortExt;
 use swc_core::ecma::ast::Regex as SwcRegex;
 
 use self::algo::Algo;
@@ -53,7 +54,13 @@ impl RspackRegex {
     let range = match self.algo.as_ref() {
       Algo::Regress(regex) => regex.regex.find(text)?.group(index)?,
       Algo::RustRegex(regex) => regex.regex.captures(text)?.get(index)?.range(),
-      Algo::EndWith { .. } => {
+      Algo::Segment(segment) => {
+        if index != 0 {
+          return None;
+        }
+        segment.find(text)?
+      }
+      Algo::EndWith(_) => {
         // The suffix optimization only retains the information needed by test().
         let regex = regress::Regex::with_flags(&self.source, self.flags.as_str())
           .expect("an existing regexp should compile");
@@ -95,7 +102,7 @@ impl RspackRegex {
 
   pub fn with_flags(expr: &str, flags: &str) -> Result<Self, Error> {
     let mut chars = flags.chars().collect::<Vec<char>>();
-    chars.sort_unstable();
+    chars.sort_insertion();
     Ok(Self {
       flags: chars.into_iter().collect::<String>(),
       source: expr.to_string(),
@@ -105,7 +112,7 @@ impl RspackRegex {
 
   pub fn new_rust_regex(expr: &str, flags: &str) -> Result<Self, Error> {
     let mut chars = flags.chars().collect::<Vec<char>>();
-    chars.sort_unstable();
+    chars.sort_insertion();
     Ok(Self {
       flags: chars.into_iter().collect::<String>(),
       source: expr.to_string(),

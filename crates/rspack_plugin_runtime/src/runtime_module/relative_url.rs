@@ -3,7 +3,7 @@ use rspack_core::{
   impl_runtime_module, runtime_module_template,
 };
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct RelativeUrlRuntimeModule {}
 
@@ -15,10 +15,6 @@ impl RelativeUrlRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for RelativeUrlRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,

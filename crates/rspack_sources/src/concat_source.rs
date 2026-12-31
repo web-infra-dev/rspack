@@ -9,7 +9,8 @@ use bytes_str::BytesStr;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::{
-  BoxSource, MapOptions, RawStringSource, Source, SourceExt, SourceMap, SourceValue,
+  BoxSource, CachedSource, MapOptions, RawStringSource, Source, SourceExt, SourceMap, SourceValue,
+  encoder::LinesOnlyMappingsEncoder,
   helpers::{Chunks, GeneratedInfo, StreamChunks, get_map},
   linear_map::LinearMap,
   source_map::Mapping,
@@ -140,22 +141,11 @@ impl ConcatSource {
       *children = optimized_children;
     }
 
-    // First check if it's already a BoxSource containing a ConcatSource
-    if let Some(box_source) = source.as_any().downcast_ref::<BoxSource>() {
-      if let Some(concat_source) = box_source.as_ref().as_any().downcast_ref::<ConcatSource>() {
-        // Extend with existing children (cheap clone due to Arc)
-        let original_children = concat_source.children.lock().unwrap();
-        let other_children = match concat_source.is_optimized.get() {
-          Some(optimized_children) => optimized_children,
-          None => original_children.as_ref(),
-        };
-        children.extend(other_children.iter().cloned());
-        return;
-      }
-    }
-
-    // Check if the source itself is a ConcatSource
-    if let Some(concat_source) = source.as_any().downcast_ref::<ConcatSource>() {
+    let concat_source = match source.as_any().downcast_ref::<BoxSource>() {
+      Some(boxed) => boxed.as_ref().as_concat_source(),
+      None => source.as_any().downcast_ref::<ConcatSource>(),
+    };
+    if let Some(concat_source) = concat_source {
       // Extend with existing children (cheap clone due to Arc)
       let original_children = concat_source.children.lock().unwrap();
       let other_children = match concat_source.is_optimized.get() {
@@ -216,6 +206,12 @@ impl Source for ConcatSource {
   }
 
   fn map(&self, options: &MapOptions) -> Option<SourceMap> {
+    if !options.columns {
+      let children = self.optimized_children();
+      if children.len() > 1 {
+        return concat_line_maps(children);
+      }
+    }
     let chunks = self.stream_chunks();
     get_map(chunks.as_ref(), options)
   }
@@ -243,6 +239,87 @@ impl PartialEq for ConcatSource {
   }
 }
 impl Eq for ConcatSource {}
+
+/// Final line-only output needs neither text spans nor column and name offsets.
+/// Keep transforms and full maps on the ordinary Chunks path.
+fn concat_line_maps(children: &[BoxSource]) -> Option<SourceMap> {
+  const SAMPLE_SIZE: usize = 64;
+  const MAX_PREALLOCATED_SOURCES: usize = 8192;
+
+  let options = MapOptions {
+    columns: false,
+    final_source: true,
+  };
+  let mut encoder = LinesOnlyMappingsEncoder::new();
+  let mut line_offset = 0;
+  let mut sources = Vec::new();
+  let mut sources_content = Vec::new();
+  let mut source_indices = HashMap::default();
+  let local_to_global = RefCell::new(LinearMap::new());
+  for (i, child) in children.iter().enumerate() {
+    // Sample distinct paths once to avoid overallocating for wrappers and repeated sources.
+    if i == SAMPLE_SIZE && source_indices.len() >= SAMPLE_SIZE / 4 {
+      let distinct = source_indices.len().min(SAMPLE_SIZE);
+      let estimated = (children.len() / SAMPLE_SIZE * distinct).min(MAX_PREALLOCATED_SOURCES);
+      source_indices.reserve(estimated.saturating_sub(source_indices.len()));
+    }
+
+    let source = child.as_ref().as_any();
+    if let Some(raw) = source.downcast_ref::<RawStringSource>() {
+      line_offset += memchr::memchr_iter(b'\n', &raw.buffer()).count() as u32;
+      continue;
+    }
+
+    local_to_global.borrow_mut().clear();
+    let mut add_source = |local, path: &BytesStr, content: Option<&BytesStr>| {
+      let index = *source_indices.entry(path.clone()).or_insert_with(|| {
+        let index = sources.len();
+        sources.push(path.clone());
+        if let Some(content) = content {
+          sources_content.resize(index, None);
+          sources_content.push(Some(content.clone()));
+        }
+        index as u32
+      });
+      local_to_global.borrow_mut().insert(local, index);
+    };
+
+    if let Some(cached) = source.downcast_ref::<CachedSource>()
+      && let Some((map, end, newlines)) = cached.cached_line_map()
+    {
+      for (i, path) in map.sources().iter().enumerate() {
+        add_source(i as u32, path, map.get_source_content(i));
+      }
+      encoder.append_cached_lines(map, end, line_offset, local_to_global.borrow().as_slice());
+      line_offset += newlines;
+      continue;
+    }
+
+    let end = child.stream_chunks().stream(
+      &options,
+      &mut |_, mut mapping| {
+        let Some(original) = &mut mapping.original else {
+          return;
+        };
+        let Some(&index) = local_to_global.borrow().get(&original.source_index) else {
+          return;
+        };
+        original.source_index = index;
+        mapping.generated_line += line_offset;
+        encoder.encode(&mapping);
+      },
+      &mut add_source,
+      &mut |_, _| {},
+    );
+    line_offset += end.generated_line - 1;
+  }
+  if !sources_content.is_empty() {
+    sources_content.resize(sources.len(), None);
+  }
+  let mut mappings = encoder.drain();
+  mappings.shrink_to_fit();
+  (!mappings.is_empty()).then(|| SourceMap::new(mappings.into(), sources, sources_content, vec![]))
+}
 
 struct ConcatSourceChunks<'source> {
   children_chunks: Vec<Box<dyn Chunks<'source> + 'source>>,

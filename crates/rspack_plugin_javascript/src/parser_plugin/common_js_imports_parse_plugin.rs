@@ -84,11 +84,9 @@ struct PendingCreatedRequire {
 struct DeferredCreateRequireCallee {
   settings: ESMSpecifierData,
   range: DependencyRange,
-  ids: Vec<Atom>,
   asi_safe: bool,
   space_safe: bool,
   direct_import: bool,
-  ns_access: bool,
   branch_guard: Option<DependencyBranchGuard>,
 }
 
@@ -1066,32 +1064,26 @@ fn deferred_create_require_callee(
   call_span: Span,
 ) -> Option<DeferredCreateRequireCallee> {
   let ast = parser.ast.ast;
-  let (settings, range, ids, direct_import, ns_access) =
-    if let Some(ident) = callee.as_identifier_reference(ast) {
-      let settings = parser
-        .get_tag_data::<ESMSpecifierData>(ast.get_utf8(ident.name(ast)), ESM_SPECIFIER_TAG)?
-        .clone();
-      let ids = settings.ids.clone().into_vec();
-      (settings, ident.span(ast).into(), ids, true, false)
-    } else {
-      let member = callee.as_member_expression(ast)?;
-      let namespace = member.object(ast).as_identifier_reference(ast)?;
-      let settings = parser
-        .get_tag_data::<ESMSpecifierData>(ast.get_utf8(namespace.name(ast)), ESM_SPECIFIER_TAG)?
-        .clone();
-      let mut ids = settings.ids.clone().into_vec();
-      ids.push(static_member_name(ast, member)?);
-      let ns_access = settings.namespace_import && !ids.is_empty();
-      (settings, callee.span(ast).into(), ids, false, ns_access)
-    };
+  let (settings, range, direct_import) = if let Some(ident) = callee.as_identifier_reference(ast) {
+    let settings = parser
+      .get_tag_data::<ESMSpecifierData>(ast.get_utf8(ident.name(ast)), ESM_SPECIFIER_TAG)?
+      .clone();
+    (settings, ident.span(ast).into(), true)
+  } else {
+    let member = callee.as_member_expression(ast)?;
+    let namespace = member.object(ast).as_identifier_reference(ast)?;
+    let mut settings = parser
+      .get_tag_data::<ESMSpecifierData>(ast.get_utf8(namespace.name(ast)), ESM_SPECIFIER_TAG)?
+      .clone();
+    settings.ids.push(static_member_name(ast, member)?);
+    (settings, callee.span(ast).into(), false)
+  };
   Some(DeferredCreateRequireCallee {
     settings,
     range,
-    ids,
     asi_safe: !parser.is_asi_position(call_span.real_lo()),
     space_safe: !parser.needs_space_before(range.start),
     direct_import,
-    ns_access,
     branch_guard: parser.current_branch_guard.clone(),
   })
 }
@@ -1103,11 +1095,9 @@ fn add_deferred_create_require_callee_dependency(
   let DeferredCreateRequireCallee {
     settings,
     range,
-    ids,
     asi_safe,
     space_safe,
     direct_import,
-    ns_access,
     branch_guard,
   } = callee;
   let mut dep = ESMImportSpecifierDependency::new(
@@ -1118,10 +1108,10 @@ fn add_deferred_create_require_callee_dependency(
     asi_safe,
     space_safe,
     range,
-    ids,
+    settings.ids,
     true,
     direct_import,
-    ns_access,
+    !direct_import && settings.namespace_import,
     ESMImportSpecifierDependency::create_export_presence_mode(parser.javascript_options),
     None,
     settings.phase,
@@ -1755,12 +1745,15 @@ impl CommonJsImportsParserPlugin {
     parser.add_dependency(BoxDependency::new(dep));
   }
 
+  #[allow(clippy::too_many_arguments)]
   fn chain_handler(
     &self,
     parser: &mut JavascriptParser,
     member_expr: MemberExpression,
     call_expr: CallExpression,
     members: &[Atom],
+    members_optionals: &[bool],
+    member_ranges: &[Span],
     is_call: bool,
   ) -> Option<CommonJsFullRequireDependency> {
     let ast = parser.ast.ast;
@@ -1776,24 +1769,38 @@ impl CommonJsImportsParserPlugin {
     {
       return None;
     }
+    let (_, object_members) = members.split_last()?;
+    let mut non_optional_members = get_non_optional_part(object_members, members_optionals);
+    if non_optional_members.len() == object_members.len() && !member_expr.optional(ast) {
+      non_optional_members = members;
+    }
+    if non_optional_members.is_empty() {
+      return None;
+    }
+    let has_optional_member = non_optional_members.len() < members.len();
+    let is_call = is_call && !has_optional_member;
+    let target_span = if has_optional_member {
+      member_ranges[non_optional_members.len()]
+    } else {
+      member_expr.span(ast)
+    };
     let param = parser.evaluate_expression(argument_expression(ast, arg));
-    let member_span = member_expr.span(parser.ast.ast);
-    let range = DependencyRange::from(member_span);
+    let range = DependencyRange::from(target_span);
     let loc = parser.to_dependency_location(range);
     param.is_string().then(|| {
       CommonJsFullRequireDependency::new(
         param.string().to_owned(),
-        members.to_vec(),
-        member_span.into(),
+        non_optional_members.to_vec(),
+        range,
         loc,
         is_call,
         parser
           .javascript_options
           .strict_this_context_on_imports
           .unwrap_or(false)
-          && !members.is_empty(),
+          && is_call,
         parser.in_try,
-        !parser.is_asi_position(member_span.start),
+        !parser.is_asi_position(target_span.start),
       )
     })
   }
@@ -2620,6 +2627,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
     callee_members: &[Atom],
     call_expr: CallExpression,
     members: &[Atom],
+    members_optionals: &[bool],
     member_ranges: &[Span],
     for_name: &str,
   ) -> Option<bool> {
@@ -2652,7 +2660,15 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
     if callee_members.is_empty()
       && (for_name == expr_name::REQUIRE || for_name == expr_name::MODULE_REQUIRE)
       && should_parse_commonjs_require(parser)
-      && let Some(dep) = self.chain_handler(parser, member_expr, call_expr, members, false)
+      && let Some(dep) = self.chain_handler(
+        parser,
+        member_expr,
+        call_expr,
+        members,
+        members_optionals,
+        member_ranges,
+        false,
+      )
     {
       parser.add_dependency(BoxDependency::new(dep));
       return Some(true);
@@ -2667,6 +2683,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
     callee_members: &[Atom],
     inner_call_expr: CallExpression,
     members: &[Atom],
+    members_optionals: &[bool],
     member_ranges: &[Span],
     for_name: &str,
   ) -> Option<bool> {
@@ -2739,7 +2756,15 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsImportsParserPlugin {
       && let Some(member) = call_expr
         .callee(parser.ast.ast)
         .as_member_expression(parser.ast.ast)
-      && let Some(dep) = self.chain_handler(parser, member, inner_call_expr, members, true)
+      && let Some(dep) = self.chain_handler(
+        parser,
+        member,
+        inner_call_expr,
+        members,
+        members_optionals,
+        member_ranges,
+        true,
+      )
     {
       parser.add_dependency(BoxDependency::new(dep));
       let ast = parser.ast.ast;

@@ -29,7 +29,7 @@ const _: () = {
       traits::{ArchivePointee, LayoutRaw},
     },
     Deserializer, Error, Serializer, Validator,
-    r#dyn::{ArchivedDynMetadata, DeserializeDyn, validation::CHECK_BYTES_REGISTRY},
+    r#dyn::{ArchivedDynMetadata, DeserializeDyn, InvalidDyn, validation::CHECK_BYTES_REGISTRY},
   };
 
   unsafe impl ptr_meta::Pointee for dyn Animal {
@@ -69,7 +69,9 @@ const _: () = {
     fn pointer_metadata(
       archived: &Self::ArchivedMetadata,
     ) -> <Self as ptr_meta::Pointee>::Metadata {
-      archived.lookup_metadata()
+      archived
+        .try_lookup_metadata()
+        .unwrap_or_else(|| ptr_meta::metadata(core::ptr::null::<InvalidDyn>() as *const Self))
     }
   }
 
@@ -79,7 +81,7 @@ const _: () = {
       deserializer: &mut Deserializer,
       out: *mut dyn Animal,
     ) -> Result<(), Error> {
-      self.deserialize_dyn(deserializer, out)
+      unsafe { self.deserialize_dyn(deserializer, out) }
     }
 
     fn deserialize_metadata(&self) -> <dyn Animal as ptr_meta::Pointee>::Metadata {
@@ -148,13 +150,16 @@ const _: () = {
     ))
   }
   inventory::submit! { DynEntry::new(__DYN_ID_DOG_ANIMAL, get_vtable()) }
-  inventory::submit! { CheckBytesEntry::new(get_vtable(), default_check_bytes_dyn::<Archived<Dog>>) }
+  inventory::submit! {
+    // SAFETY: The validator and vtable refer to the same archived type.
+    unsafe { CheckBytesEntry::new(get_vtable(), default_check_bytes_dyn::<Archived<Dog>>) }
+  }
 
   impl DeserializeDyn<dyn Animal> for Archived<Dog>
   where
     ArchivedDog: Deserialize<Dog, Deserializer>,
   {
-    fn deserialize_dyn(
+    unsafe fn deserialize_dyn(
       &self,
       deserializer: &mut Deserializer,
       out: *mut dyn Animal,
@@ -210,13 +215,16 @@ const _: () = {
     ))
   }
   inventory::submit! { DynEntry::new(__DYN_ID_CAT_ANIMAL, get_vtable()) }
-  inventory::submit! { CheckBytesEntry::new(get_vtable(), default_check_bytes_dyn::<Archived<Cat>>) }
+  inventory::submit! {
+    // SAFETY: The validator and vtable refer to the same archived type.
+    unsafe { CheckBytesEntry::new(get_vtable(), default_check_bytes_dyn::<Archived<Cat>>) }
+  }
 
   impl DeserializeDyn<dyn Animal> for Archived<Cat>
   where
     ArchivedCat: Deserialize<Cat, Deserializer>,
   {
-    fn deserialize_dyn(
+    unsafe fn deserialize_dyn(
       &self,
       deserializer: &mut Deserializer,
       out: *mut dyn Animal,

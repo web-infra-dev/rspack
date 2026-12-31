@@ -53,6 +53,14 @@ pub trait FileSystem {
   /// napi env.
   async fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata>;
 
+  /// Report the allocation hint only when the lookup already provides a file size.
+  async fn symlink_metadata_with_size(
+    &self,
+    path: &Path,
+  ) -> io::Result<(FileMetadata, Option<std::num::NonZeroU32>)> {
+    Ok((self.symlink_metadata(path).await?, None))
+  }
+
   /// See [std::fs::canonicalize]
   ///
   /// # Errors

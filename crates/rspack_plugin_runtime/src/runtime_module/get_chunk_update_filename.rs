@@ -2,9 +2,10 @@ use rspack_core::{
   Compilation, PathData, RuntimeGlobals, RuntimeModule, RuntimeModuleGenerateContext,
   RuntimeTemplate, SourceType, impl_runtime_module, runtime_module_template,
 };
+use rspack_util::concat_string;
 
 // TODO workaround for get_chunk_update_filename
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct GetChunkUpdateFilenameRuntimeModule {}
 
@@ -16,10 +17,6 @@ impl GetChunkUpdateFilenameRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for GetChunkUpdateFilenameRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     compilation: &Compilation,
@@ -70,21 +67,22 @@ impl RuntimeModule for GetChunkUpdateFilenameRuntimeModule {
               compilation.options.output.hash_digest_length,
             ))
             .hash(
-              format!(
-                "' + {}() + '",
-                runtime_template.render_runtime_globals(&RuntimeGlobals::GET_FULL_HASH)
+              concat_string!(
+                "' + ",
+                runtime_template.render_runtime_globals(&RuntimeGlobals::GET_FULL_HASH),
+                "() + '"
               )
               .as_str(),
             )
             .id("' + chunkId + '")
-            .runtime(chunk.runtime().as_str()),
+            .runtime(chunk.runtime().as_str(&compilation.runtime_names)),
         )
         .await?;
 
       let source = runtime_template.render(
         self.id(),
         Some(serde_json::json!({
-          "_filename": format!("'{}'", filename),
+          "_filename": concat_string!("'", filename, "'"),
         })),
       )?;
 

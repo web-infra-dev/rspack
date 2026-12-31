@@ -8,7 +8,10 @@ Before testing changed code, build the artifacts those tests consume using the [
 
 ## Adding tests
 
-- **Rust:** Do not add new Rust tests in ordinary changes. New cases belong in dedicated test crates; do not add inline `#[test]` functions or crate-local unit tests.
+- **Rust:** Prefer JavaScript integration tests for user-visible bundler behavior.
+  - Use Rust tests for behavior that's hard to verify from JavaScript, such as platform-specific path handling or memory allocation. Avoid unit tests for trivial helpers and implementation details.
+  - Prefer an existing dedicated test crate or extend an existing integration test suite under `crates/<crate>/tests/`.
+  - Do not add inline `#[test]` functions or `#[cfg(test)]` modules to production source files.
 - **Core unit tests:** Use `packages/rspack/tests/**/*.test.ts` to test the behavior of a single function in isolation.
 - **CLI tests:** Add tests under `packages/rspack-cli/tests/` for behavior implemented by `@rspack/cli`, such as command handling and option parsing.
 - **JavaScript integration tests:** Add cases under `tests/rspack-test/{type}Cases/`.

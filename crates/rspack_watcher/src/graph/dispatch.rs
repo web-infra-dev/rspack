@@ -287,7 +287,8 @@ impl WatcherEngine {
                     change_to_fs_kind(kind, initial)
                   };
                 let p = logical.into_interned();
-                if let Some(m) = raw_mtime
+                if !is_symlink
+                  && let Some(m) = raw_mtime
                   && let Some(dw) = self.dirs.get_mut(dir)
                   && dw.directories.contains_key(&normalize_dir_path(&entry))
                 {

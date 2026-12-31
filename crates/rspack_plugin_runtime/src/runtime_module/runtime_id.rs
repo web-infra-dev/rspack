@@ -3,7 +3,7 @@ use rspack_core::{
   impl_runtime_module, runtime_module_template,
 };
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct RuntimeIdRuntimeModule {}
 
@@ -15,10 +15,6 @@ impl RuntimeIdRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for RuntimeIdRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,
@@ -43,7 +39,7 @@ impl RuntimeModule for RuntimeIdRuntimeModule {
     }
     let id = graph
       .chunk_graph
-      .get_runtime_id(runtime.iter().next().expect("At least one runtime"));
+      .get_runtime_id(runtime.as_str(&context.compilation.runtime_names));
     context
       .runtime_template
       .render(self.id(), Some(serde_json::json!({ "_runtime_id": id })))

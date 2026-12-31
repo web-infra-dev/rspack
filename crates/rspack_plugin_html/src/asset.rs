@@ -11,7 +11,7 @@ use rspack_core::{
 use rspack_error::{AnyhowResultToRspackResultExt, Result};
 use rspack_hash::{RspackHash, RspackHasher};
 use rspack_paths::{Utf8Path, Utf8PathBuf, Utf8PathExt};
-use rspack_util::fx_hash::FxHashMap;
+use rspack_util::{concat_string, fx_hash::FxHashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -100,7 +100,7 @@ impl HtmlPluginAssets {
       if let Some(extension) =
         Utf8Path::new(asset_name.split("?").next().unwrap_or_default()).extension()
       {
-        let mut asset_uri = format!("{}{}", assets.public_path, url_encode_path(&asset_name));
+        let mut asset_uri = concat_string!(assets.public_path, url_encode_path(&asset_name));
         if config.hash.unwrap_or_default()
           && let Some(hash) = compilation.get_hash()
         {
@@ -273,13 +273,12 @@ fn url_encode_path(file_path: &str) -> String {
   let (url_path, query_string) = rspack_util::identifier::split_at_query_mark(file_path);
   let query_string = query_string.unwrap_or_default();
 
-  format!(
-    "{}{}",
+  concat_string!(
     url_path
       .split('/')
       .map(|p| { urlencoding::encode(p) })
       .join("/"),
-    // element.outerHTML will escape '&' so need to add a placeholder here
+    // Use a placeholder so element.outerHTML doesn't escape '&'.
     query_string.cow_replace("&", "$$RSPACK_URL_AMP$$")
   )
 }

@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 
 use super::*;
-use crate::{compilation::pass::PassExt, logger::Logger};
+use crate::{TinyBitSet, compilation::pass::PassExt, logger::Logger};
 
 pub struct CreateModuleHashesPass;
 
@@ -52,23 +52,25 @@ async fn create_module_hashes_pass_impl(compilation: &mut Compilation) -> Result
       let mut runtimes = compilation
         .build_chunk_graph_artifact
         .chunk_graph
-        .get_module_runtimes_iter(*mi, &compilation.build_chunk_graph_artifact.chunk_by_ukey);
-      let Some(first) = runtimes.next() else {
-        continue;
-      };
-      let changed = if matches!(previous.mode, RuntimeMode::SingleEntry) {
-        previous
-          .single_runtime
-          .as_ref()
-          .expect("should have single runtime for single entry")
-          != first
-          || runtimes.any(|r| r != first)
-      } else {
-        let keys = std::iter::once(first)
-          .chain(runtimes)
-          .map(get_runtime_key)
-          .collect::<HashSet<_>>();
-        keys.len() != previous.map.len() || previous.map.keys().any(|k| !keys.contains(k))
+        .get_module_runtimes_iter(*mi, &compilation.build_chunk_graph_artifact.chunk_by_ukey)
+        .map(RuntimeSpec::bits);
+      let changed = match previous {
+        RuntimeSpecMap::SingleEntry {
+          runtime: existing, ..
+        } => runtimes.next() != Some(existing) || runtimes.any(|r| r != existing),
+        RuntimeSpecMap::Map { index, .. } => {
+          // Several chunks can contribute the same runtime.
+          let mut seen = TinyBitSet::default();
+          let all_known = runtimes.all(|runtime| {
+            let Some(&slot) = index.get(runtime) else {
+              return false;
+            };
+            seen.insert(slot as usize);
+            true
+          });
+          !all_known || seen.len() != index.len()
+        }
+        RuntimeSpecMap::Empty => runtimes.next().is_some(),
       };
       if changed {
         modules.insert(*mi);
@@ -118,7 +120,7 @@ pub async fn create_module_hashes(
               .expect("should have module");
             for runtime in chunk_graph.get_module_runtimes_iter(module_identifier, chunk_by_ukey) {
               let hash = module.get_runtime_hash(compilation, Some(runtime)).await?;
-              hashes.set(runtime.clone(), hash);
+              hashes.set(runtime.bits().clone(), hash);
             }
             Ok((module_identifier, hashes))
           };

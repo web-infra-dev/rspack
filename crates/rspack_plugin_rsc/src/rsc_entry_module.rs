@@ -250,7 +250,6 @@ impl Module for RscEntryModule {
             BoxDependency::new(ClientReferenceDependency::new(
               request.clone(),
               Default::default(),
-              self.is_server_side_rendering,
             ))
           }));
         }
@@ -260,7 +259,6 @@ impl Module for RscEntryModule {
             BoxDependency::new(ClientReferenceDependency::new(
               client_module.request.clone(),
               client_module.ids.clone(),
-              self.is_server_side_rendering,
             ))
           }));
         }
@@ -286,7 +284,6 @@ impl Module for RscEntryModule {
             BoxDependency::new(ClientReferenceDependency::new(
               client_module.request.clone(),
               client_module.ids.clone(),
-              self.is_server_side_rendering,
             ))
           })
           .collect::<Vec<_>>();
@@ -301,11 +298,8 @@ impl Module for RscEntryModule {
       }
 
       for client_module in &self.client_modules {
-        let dep = ClientReferenceDependency::new(
-          client_module.request.clone(),
-          client_module.ids.clone(),
-          self.is_server_side_rendering,
-        );
+        let dep =
+          ClientReferenceDependency::new(client_module.request.clone(), client_module.ids.clone());
         let block = AsyncDependenciesBlock::new(
           AsyncDependenciesBlockId::next(self.identifier, &blocks),
           None,

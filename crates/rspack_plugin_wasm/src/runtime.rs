@@ -4,7 +4,7 @@ use rspack_core::{
   RuntimeModuleStage, RuntimeTemplate, impl_runtime_module,
 };
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct AsyncWasmLoadingRuntimeModule {
   generate_load_binary_code: String,
@@ -45,7 +45,7 @@ impl AsyncWasmLoadingRuntimeModule {
   }
 }
 
-#[impl_runtime_module]
+#[impl_runtime_module(no_variables)]
 #[derive(Debug)]
 pub struct AsyncWasmCompileRuntimeModule {
   generate_load_binary_code: String,
@@ -88,10 +88,6 @@ impl AsyncWasmCompileRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for AsyncWasmCompileRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,
@@ -134,10 +130,6 @@ impl RuntimeModule for AsyncWasmCompileRuntimeModule {
 
 #[async_trait::async_trait]
 impl RuntimeModule for AsyncWasmLoadingRuntimeModule {
-  fn runtime_module_variables() -> &'static [&'static str] {
-    &[]
-  }
-
   fn runtime_requirements(
     &self,
     _compilation: &Compilation,

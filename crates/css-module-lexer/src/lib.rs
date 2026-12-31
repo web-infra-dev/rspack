@@ -1,3 +1,5 @@
+#![feature(portable_simd)]
+
 mod css_syntax;
 mod dependencies;
 mod dependency_types;

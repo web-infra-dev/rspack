@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::{
   MapOptions, SourceMap,
   decoder::MappingsDecoder,
-  encoder::create_encoder,
+  encoder::{LineMappingEnd, MappingsEncoder, create_encoder},
   line_index::LineIndex,
   linear_map::LinearMap,
   source_content_lines::SourceContentLines,
@@ -48,6 +48,9 @@ pub fn get_map<'a>(chunks: &dyn Chunks<'a>, options: &MapOptions) -> Option<Sour
     },
     // on_name
     &mut |name_index, name| {
+      if !options.columns {
+        return;
+      }
       let name_index = name_index as usize;
       if names.len() <= name_index {
         names.resize(name_index + 1, BytesStr::new());
@@ -302,7 +305,8 @@ pub fn stream_chunks_default<'chunk>(
 }
 
 /// `GeneratedSourceInfo` abstraction, see [webpack-sources GeneratedSourceInfo](https://github.com/webpack/webpack-sources/blob/9f98066311d53a153fdc7c633422a1d086528027/lib/helpers/getGeneratedSourceInfo.js)
-#[derive(Debug, PartialEq, Eq)]
+/// The position just past the generated text (1-based line, 0-based UTF-16 column).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GeneratedInfo {
   /// Generated line
   pub generated_line: u32,
@@ -338,6 +342,123 @@ pub fn utf8_column_to_utf16_column(line: &str, utf8_column: usize) -> Option<usi
   line.get(..utf8_column).map(utf16_len)
 }
 
+// Borrow propagation may flag bytes following a match, but the lowest set byte is always
+// a genuine match. Only use this mask for first-match detection with little-endian input.
+#[inline(always)]
+fn swar_boundary_mask(word: u64) -> u64 {
+  const LO: u64 = 0x0101_0101_0101_0101;
+  const HI: u64 = 0x8080_8080_8080_8080;
+  const NL: u64 = 0x0A0A_0A0A_0A0A_0A0A;
+  // `;` (0x3B) and `{` (0x7B) differ only in bit 6 (0x40), so `(b | 0x40) == b'{'`
+  // matches `{b';', b'{'}` and no other byte value.
+  const BIT40: u64 = 0x4040_4040_4040_4040;
+  const LBRACE: u64 = 0x7B7B_7B7B_7B7B_7B7B;
+  const RBRACE: u64 = 0x7D7D_7D7D_7D7D_7D7D;
+
+  let x0 = word ^ NL;
+  let x1 = (word | BIT40) ^ LBRACE;
+  let x2 = word ^ RBRACE;
+  ((x0.wrapping_sub(LO) & !x0) | (x1.wrapping_sub(LO) & !x1) | (x2.wrapping_sub(LO) & !x2)) & HI
+}
+
+#[inline]
+fn find_potential_token_boundary_swar(bytes: &[u8]) -> Option<usize> {
+  let (chunks, remainder) = bytes.as_chunks::<8>();
+  for (chunk_idx, &chunk) in chunks.iter().enumerate() {
+    let mask = swar_boundary_mask(u64::from_le_bytes(chunk));
+    if mask != 0 {
+      return Some(chunk_idx * 8 + (mask.trailing_zeros() >> 3) as usize);
+    }
+  }
+  if !remainder.is_empty() {
+    if let Some(&tail) = bytes.last_chunk::<8>() {
+      let mask = swar_boundary_mask(u64::from_le_bytes(tail));
+      if mask != 0 {
+        return Some(bytes.len() - 8 + (mask.trailing_zeros() >> 3) as usize);
+      }
+      return None;
+    }
+    for (offset, &b) in remainder.iter().enumerate() {
+      if b == b'\n' || (b | 0x40) == b'{' || b == b'}' {
+        return Some(offset);
+      }
+    }
+  }
+  None
+}
+
+#[cfg(all(
+  any(target_arch = "x86", target_arch = "x86_64"),
+  target_feature = "sse2"
+))]
+#[inline]
+#[allow(unsafe_code)]
+fn find_potential_token_boundary_sse2(bytes: &[u8]) -> Option<usize> {
+  #[cfg(target_arch = "x86")]
+  use std::arch::x86::*;
+  #[cfg(target_arch = "x86_64")]
+  use std::arch::x86_64::*;
+
+  let len = bytes.len();
+  if len < 16 {
+    return find_potential_token_boundary_swar(bytes);
+  }
+
+  let ptr = bytes.as_ptr();
+  // SAFETY: `cfg(target_feature = "sse2")` guarantees SSE2 support at compile time,
+  // and every unaligned 16-byte load below stays within `0..len` (with `len >= 16`).
+  unsafe {
+    let nl = _mm_set1_epi8(b'\n' as i8);
+    let bit40 = _mm_set1_epi8(0x40);
+    let lbrace = _mm_set1_epi8(b'{' as i8);
+    let rbrace = _mm_set1_epi8(b'}' as i8);
+
+    let mut i = 0;
+    while i + 16 <= len {
+      let v = _mm_loadu_si128(ptr.add(i).cast::<__m128i>());
+      let m0 = _mm_cmpeq_epi8(v, nl);
+      let m1 = _mm_cmpeq_epi8(_mm_or_si128(v, bit40), lbrace);
+      let m2 = _mm_cmpeq_epi8(v, rbrace);
+      let mask = _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(m0, m1), m2)) as u32;
+      if mask != 0 {
+        return Some(i + mask.trailing_zeros() as usize);
+      }
+      i += 16;
+    }
+
+    if i < len {
+      let tail_start = len - 16;
+      let v = _mm_loadu_si128(ptr.add(tail_start).cast::<__m128i>());
+      let m0 = _mm_cmpeq_epi8(v, nl);
+      let m1 = _mm_cmpeq_epi8(_mm_or_si128(v, bit40), lbrace);
+      let m2 = _mm_cmpeq_epi8(v, rbrace);
+      let mask = _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(m0, m1), m2)) as u32;
+      if mask != 0 {
+        return Some(tail_start + mask.trailing_zeros() as usize);
+      }
+    }
+  }
+  None
+}
+
+#[inline]
+fn find_potential_token_boundary(bytes: &[u8]) -> Option<usize> {
+  #[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse2"
+  ))]
+  {
+    find_potential_token_boundary_sse2(bytes)
+  }
+  #[cfg(not(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    target_feature = "sse2"
+  )))]
+  {
+    find_potential_token_boundary_swar(bytes)
+  }
+}
+
 #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
 pub struct PotentialTokens<'a> {
   #[cfg_attr(allocative, allocative(skip))]
@@ -347,6 +468,7 @@ pub struct PotentialTokens<'a> {
 impl<'a> Iterator for PotentialTokens<'a> {
   type Item = &'a str;
 
+  #[inline]
   #[allow(unsafe_code)]
   fn next(&mut self) -> Option<Self::Item> {
     if self.text.is_empty() {
@@ -354,27 +476,29 @@ impl<'a> Iterator for PotentialTokens<'a> {
     }
 
     let bytes = self.text.as_bytes();
-    let mut split_idx = bytes.len();
-
-    let primary = memchr::memchr3(b'\n', b';', b'{', bytes);
-    let limit = primary.unwrap_or(bytes.len());
-    let closing_brace = memchr::memchr(b'}', &bytes[..limit]);
-
-    if let Some(boundary) = closing_brace.or(primary) {
-      split_idx = boundary;
-
-      for &b in &bytes[boundary..] {
-        match b {
-          b';' | b' ' | b'{' | b'}' | b'\r' | b'\t' => split_idx += 1,
-          b'\n' => {
-            split_idx += 1;
-            break;
+    let split_idx = match find_potential_token_boundary(bytes) {
+      Some(boundary) => {
+        let mut split_idx = boundary + 1;
+        if bytes[boundary] != b'\n' {
+          while split_idx < bytes.len() {
+            match bytes[split_idx] {
+              b'\n' => {
+                split_idx += 1;
+                break;
+              }
+              b';' | b' ' | b'{' | b'}' | b'\r' | b'\t' => split_idx += 1,
+              _ => break,
+            }
           }
-          _ => break,
         }
+        split_idx
       }
-    }
+      None => bytes.len(),
+    };
 
+    // SAFETY: `split_idx` is either `bytes.len()` or immediately after an ASCII delimiter
+    // byte (`\n`, `;`, `{`, `}`, ` `, `\r`, `\t`), so it is always a valid UTF-8 boundary
+    // within `0..=self.text.len()`.
     let text = unsafe { self.text.get_unchecked(..split_idx) };
     self.text = unsafe { self.text.get_unchecked(split_idx..) };
 
@@ -387,58 +511,56 @@ pub fn split_into_potential_tokens<'a>(text: &'a str) -> PotentialTokens<'a> {
   PotentialTokens { text }
 }
 
-/// Split the string with a needle, each string will contain the needle.
-///
-/// Copied and modified from https://github.com/rust-lang/cargo/blob/30efe860c0e4adc1a6d7057ad223dc6e47d34edf/src/cargo/sources/registry/index.rs#L1048-L1072
-fn split(haystack: &str, needle: u8) -> impl Iterator<Item = &str> {
-  #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
-  struct Split<'a> {
-    #[cfg_attr(allocative, allocative(skip))]
-    haystack: &'a str,
-    needle: u8,
-  }
-
-  impl<'a> Iterator for Split<'a> {
-    type Item = &'a str;
-
-    fn next(&mut self) -> Option<&'a str> {
-      if self.haystack.is_empty() {
-        return None;
-      }
-      let (ret, remaining) = match memchr::memchr(self.needle, self.haystack.as_bytes()) {
-        Some(pos) => (&self.haystack[..=pos], &self.haystack[pos + 1..]),
-        None => (self.haystack, ""),
-      };
-      self.haystack = remaining;
-      Some(ret)
+/// Keep the newline on each line and omit the empty tail after a trailing newline.
+pub fn split_into_lines(mut source: &str) -> impl Iterator<Item = &str> {
+  std::iter::from_fn(move || {
+    if source.is_empty() {
+      return None;
     }
-  }
-
-  Split { haystack, needle }
-}
-
-// /[^\n]+\n?|\n/g
-pub fn split_into_lines(source: &str) -> impl Iterator<Item = &str> {
-  split(source, b'\n')
+    let (line, rest) = match memchr::memchr(b'\n', source.as_bytes()) {
+      Some(pos) => {
+        // SAFETY: A newline is a single ASCII byte, so the next offset is a UTF-8 boundary.
+        #[allow(unsafe_code)]
+        unsafe {
+          (
+            source.get_unchecked(..pos + 1),
+            source.get_unchecked(pos + 1..),
+          )
+        }
+      }
+      None => (source, ""),
+    };
+    source = rest;
+    Some(line)
+  })
 }
 
 pub(crate) fn get_generated_source_info(source: TextSpan<'_>) -> GeneratedInfo {
-  let (generated_line, generated_column) = if source.ends_with('\n') {
-    (split_into_lines(source.as_str()).count() + 1, 0)
-  } else {
-    let mut line_count = 0;
-    let mut last_line = "";
-
-    for line in split_into_lines(source.as_str()) {
-      line_count += 1;
-      last_line = line;
+  let text = source.as_str();
+  let mut newlines = memchr::memchr_iter(b'\n', text.as_bytes());
+  let (generated_line, last_line) = match newlines.next() {
+    None => (1, text),
+    Some(_) if text.ends_with('\n') => {
+      // Generated fragments often have only a leading and a trailing newline.
+      // Search for the second one before counting the remaining newlines in bulk.
+      let generated_line = if newlines.next().is_some() {
+        3 + newlines.count()
+      } else {
+        2
+      };
+      return GeneratedInfo {
+        generated_line: generated_line as u32,
+        generated_column: 0,
+      };
     }
-
-    (line_count.max(1), source.utf16_len_of(last_line))
+    Some(first) => match newlines.next_back() {
+      None => (2, &text[first + 1..]),
+      Some(last) => (3 + newlines.count(), &text[last + 1..]),
+    },
   };
   GeneratedInfo {
     generated_line: generated_line as u32,
-    generated_column: generated_column as u32,
+    generated_column: source.utf16_len_of(last_line) as u32,
   }
 }
 
@@ -495,25 +617,46 @@ impl<'source> Chunks<'source> for RawRopeChunks<'source> {
   }
 }
 
+pub(crate) fn get_generated_source_info_from_rope(source: &dyn crate::Source) -> GeneratedInfo {
+  let mut generated_line = 1;
+  let mut generated_column = 0;
+  source.rope(&mut |chunk| {
+    let bytes = chunk.as_bytes();
+    // Only the text after the last newline contributes to the final column.
+    if let Some(last) = memchr::memrchr(b'\n', bytes) {
+      generated_line += 1 + memchr::memchr_iter(b'\n', &bytes[..last]).count() as u32;
+      generated_column = utf16_len(&chunk[last + 1..]) as u32;
+    } else {
+      generated_column += utf16_len(chunk) as u32;
+    }
+  });
+  GeneratedInfo {
+    generated_line,
+    generated_column,
+  }
+}
+
 pub(crate) fn stream_chunks_of_raw_rope<'a>(
   source: &'a dyn crate::Source,
   options: &MapOptions,
   on_chunk: OnChunk<'_, 'a>,
 ) -> GeneratedInfo {
+  if options.final_source {
+    return get_generated_source_info_from_rope(source);
+  }
+
   let mut line = 1;
   let mut column = 0;
   source.rope(&mut |chunk| {
     for text in split_into_lines(chunk) {
-      if !options.final_source {
-        on_chunk(
-          Some(TextSpan::new(text)),
-          Mapping {
-            generated_line: line,
-            generated_column: column,
-            original: None,
-          },
-        );
-      }
+      on_chunk(
+        Some(TextSpan::new(text)),
+        Mapping {
+          generated_line: line,
+          generated_column: column,
+          original: None,
+        },
+      );
       if text.ends_with('\n') {
         line += 1;
         column = 0;
@@ -536,27 +679,20 @@ pub fn stream_chunks_of_source_map<'chunk>(
   on_source: OnSource<'_>,
   on_name: OnName<'_>,
 ) -> GeneratedInfo {
-  match options {
-    MapOptions {
-      columns: true,
-      final_source: true,
-      ..
-    } => stream_chunks_of_source_map_final(source, source_map, on_chunk, on_source, on_name),
-    MapOptions {
-      columns: true,
-      final_source: false,
-      ..
-    } => stream_chunks_of_source_map_full(source, source_map, on_chunk, on_source, on_name),
-    MapOptions {
-      columns: false,
-      final_source: true,
-      ..
-    } => stream_chunks_of_source_map_lines_final(source, source_map, on_chunk, on_source, on_name),
-    MapOptions {
-      columns: false,
-      final_source: false,
-      ..
-    } => stream_chunks_of_source_map_lines_full(source, source_map, on_chunk, on_source, on_name),
+  if options.final_source {
+    return stream_final_mappings(
+      options.columns,
+      get_generated_source_info(source),
+      source_map,
+      on_chunk,
+      on_source,
+      on_name,
+    );
+  }
+  if options.columns {
+    stream_chunks_of_source_map_full(source, source_map, on_chunk, on_source, on_name)
+  } else {
+    stream_chunks_of_source_map_lines_full(source, source_map, on_chunk, on_source, on_name)
   }
 }
 
@@ -585,16 +721,17 @@ fn has_uri_scheme(source: &str) -> bool {
     && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
 }
 
-fn stream_chunks_of_source_map_final<'chunk, 'source>(
-  source: TextSpan<'chunk>,
-  source_map: &'source SourceMap,
+/// A final map needs only the generated end position. No text slices are emitted.
+pub(crate) fn stream_final_mappings(
+  columns: bool,
+  generated_info: GeneratedInfo,
+  source_map: &SourceMap,
   on_chunk: OnChunk,
   on_source: OnSource<'_>,
   on_name: OnName<'_>,
 ) -> GeneratedInfo {
-  let result = get_generated_source_info(source);
-  if result.generated_line == 1 && result.generated_column == 0 {
-    return result;
+  if generated_info.generated_line == 1 && generated_info.generated_column == 0 {
+    return generated_info;
   }
   for (i, source) in source_map.sources().iter().enumerate() {
     on_source(
@@ -603,40 +740,43 @@ fn stream_chunks_of_source_map_final<'chunk, 'source>(
       source_map.get_source_content(i),
     )
   }
-  for (i, name) in source_map.names().iter().enumerate() {
-    on_name(i as u32, name);
+  if columns {
+    for (i, name) in source_map.names().iter().enumerate() {
+      on_name(i as u32, name);
+    }
+    let mut mapping_active_line = 0;
+    source_map.decoded_mappings().for_each(|mapping| {
+      if (mapping.generated_line, mapping.generated_column)
+        >= (
+          generated_info.generated_line,
+          generated_info.generated_column,
+        )
+      {
+        return;
+      }
+      if mapping.original.is_some() {
+        mapping_active_line = mapping.generated_line;
+      } else if mapping_active_line != mapping.generated_line {
+        return;
+      }
+      on_chunk(None, mapping);
+    });
+  } else {
+    // A trailing newline leaves the cursor on an empty line with no text to map.
+    let last_line = generated_info.generated_line - u32::from(generated_info.generated_column == 0);
+    let mut next_line = 1;
+    source_map.decoded_mappings().for_each(|mut mapping| {
+      if let Some(original) = &mut mapping.original
+        && (next_line..=last_line).contains(&mapping.generated_line)
+      {
+        mapping.generated_column = 0;
+        original.name_index = None;
+        next_line = mapping.generated_line + 1;
+        on_chunk(None, mapping);
+      }
+    });
   }
-  let mut mapping_active_line = 0;
-  let on_mapping = |mapping: Mapping| {
-    if mapping.generated_line >= result.generated_line
-      && (mapping.generated_column >= result.generated_column
-        || mapping.generated_line > result.generated_line)
-    {
-      return;
-    }
-    if let Some(original) = mapping.original {
-      on_chunk(
-        None,
-        Mapping {
-          generated_line: mapping.generated_line,
-          generated_column: mapping.generated_column,
-          original: Some(original),
-        },
-      );
-      mapping_active_line = mapping.generated_line;
-    } else if mapping_active_line == mapping.generated_line {
-      on_chunk(
-        None,
-        Mapping {
-          generated_line: mapping.generated_line,
-          generated_column: mapping.generated_column,
-          original: None,
-        },
-      );
-    }
-  };
-  source_map.decoded_mappings().for_each(on_mapping);
-  result
+  generated_info
 }
 
 fn stream_chunks_of_source_map_full<'chunk>(
@@ -677,96 +817,54 @@ fn stream_chunks_of_source_map_full<'chunk>(
   } else {
     source.utf16_len_of(last_line)
   } as u32;
-  let mut current_generated_line: u32 = 1;
-  let mut current_generated_index_line = lines.get(0);
-  let mut current_generated_column: u32 = 0;
-  let mut mapping_active = false;
-  let mut active_mapping_original: Option<OriginalLocation> = None;
+  let mut line = lines.get(0);
+  let mut current = Mapping {
+    generated_line: 1,
+    generated_column: 0,
+    original: None,
+  };
 
+  // Clamping and surrogate pairs can collapse distinct columns to the same
+  // byte. Keep generated-only boundaries, but never emit an empty mapped span.
   let mut on_mapping = |mapping: Mapping| {
-    if mapping_active && let Some(line) = current_generated_index_line {
-      let chunk: &str;
-      let mapping_line = current_generated_line;
-      let mapping_column = current_generated_column;
-      if mapping.generated_line != current_generated_line {
-        chunk = line.substring(current_generated_column as usize, usize::MAX);
-        current_generated_line += 1;
-        current_generated_index_line = lines.get((current_generated_line - 1) as usize);
-        current_generated_column = 0;
-      } else {
-        chunk = line.substring(
-          current_generated_column as usize,
+    while current.generated_line < mapping.generated_line {
+      if let Some(indexed) = line {
+        let chunk = if current.generated_column == 0 {
+          indexed.line
+        } else {
+          indexed.substring(current.generated_column as usize, usize::MAX)
+        };
+        if !chunk.is_empty() || current.original.is_none() {
+          on_chunk(Some(source.subspan(chunk)), current);
+        }
+      }
+      // An original mapping ends at the next line. Skipped lines are unmapped.
+      current.generated_line += 1;
+      current.generated_column = 0;
+      current.original = None;
+      line = lines.get((current.generated_line - 1) as usize);
+    }
+
+    if mapping.generated_column > current.generated_column {
+      if let Some(indexed) = line {
+        let chunk = indexed.substring(
+          current.generated_column as usize,
           mapping.generated_column as usize,
         );
-        current_generated_column = mapping.generated_column;
+        if !chunk.is_empty() || current.original.is_none() {
+          on_chunk(Some(source.subspan(chunk)), current);
+        }
       }
-      if !chunk.is_empty() {
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: mapping_line,
-            generated_column: mapping_column,
-            original: active_mapping_original,
-          },
-        )
-      }
-      mapping_active = false;
+      current.generated_column = mapping.generated_column;
+    } else if current.original.is_some() {
+      // Only a mapped span can move the cursor back for out-of-order columns.
+      current.generated_column = mapping.generated_column;
     }
-    if mapping.generated_line > current_generated_line && current_generated_column > 0 {
-      if let Some(line) = current_generated_index_line {
-        let chunk = line.substring(current_generated_column as usize, usize::MAX);
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: current_generated_column,
-            original: None,
-          },
-        );
-      }
-      current_generated_line += 1;
-      current_generated_index_line = lines.get((current_generated_line - 1) as usize);
-      current_generated_column = 0;
-    }
-    while mapping.generated_line > current_generated_line {
-      if let Some(line) = current_generated_index_line {
-        let chunk = line.line;
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: 0,
-            original: None,
-          },
-        );
-      }
-      current_generated_line += 1;
-      current_generated_index_line = lines.get((current_generated_line - 1) as usize);
-    }
-    if mapping.generated_column > current_generated_column {
-      if let Some(line) = current_generated_index_line {
-        let chunk = line.substring(
-          current_generated_column as usize,
-          mapping.generated_column as usize,
-        );
-        on_chunk(
-          Some(source.subspan(chunk)),
-          Mapping {
-            generated_line: current_generated_line,
-            generated_column: current_generated_column,
-            original: None,
-          },
-        )
-      }
-      current_generated_column = mapping.generated_column;
-    }
-    if let Some(original) = mapping.original.filter(|_| {
+
+    current.original = mapping.original.filter(|_| {
       mapping.generated_line < final_line
         || (mapping.generated_line == final_line && mapping.generated_column < final_column)
-    }) {
-      mapping_active = true;
-      active_mapping_original = Some(original);
-    }
+    });
   };
 
   source_map.decoded_mappings().for_each(&mut on_mapping);
@@ -779,48 +877,6 @@ fn stream_chunks_of_source_map_full<'chunk>(
     generated_line: final_line,
     generated_column: final_column,
   }
-}
-
-fn stream_chunks_of_source_map_lines_final<'chunk, 'source>(
-  source: TextSpan<'chunk>,
-  source_map: &'source SourceMap,
-  on_chunk: OnChunk,
-  on_source: OnSource<'_>,
-  _on_name: OnName,
-) -> GeneratedInfo {
-  let result = get_generated_source_info(source);
-  if result.generated_line == 1 && result.generated_column == 0 {
-    return GeneratedInfo {
-      generated_line: 1,
-      generated_column: 0,
-    };
-  }
-  for (i, source) in source_map.sources().iter().enumerate() {
-    on_source(
-      i as u32,
-      get_source(source_map, source).as_ref(),
-      source_map.get_source_content(i),
-    )
-  }
-  let final_line = if result.generated_column == 0 {
-    result.generated_line - 1
-  } else {
-    result.generated_line
-  };
-  let mut current_generated_line = 1;
-
-  let on_mapping = |mut mapping: Mapping| {
-    if let Some(original) = mapping.original.as_mut().filter(|_| {
-      current_generated_line <= mapping.generated_line && mapping.generated_line <= final_line
-    }) {
-      mapping.generated_column = 0;
-      original.name_index = None;
-      current_generated_line = mapping.generated_line + 1;
-      on_chunk(None, mapping);
-    }
-  };
-  source_map.decoded_mappings().for_each(on_mapping);
-  result
 }
 
 fn stream_chunks_of_source_map_lines_full<'chunk>(
@@ -1331,7 +1387,7 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
   on_chunk: OnChunk<'_, 'chunk>,
   on_source: OnSource<'_>,
   on_name: OnName<'_>,
-) -> (GeneratedInfo, Option<SourceMap>) {
+) -> (GeneratedInfo, Option<SourceMap>, Option<LineMappingEnd>) {
   let mut mappings_encoder = create_encoder(options.columns);
   let mut sources: Vec<BytesStr> = Vec::new();
   let mut sources_content: Vec<Option<BytesStr>> = Vec::new();
@@ -1339,7 +1395,12 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
 
   let generated_info = chunks.stream(
     options,
-    &mut |chunk, mapping| {
+    &mut |chunk, mut mapping| {
+      if !options.columns
+        && let Some(original) = &mut mapping.original
+      {
+        original.name_index = None;
+      }
       mappings_encoder.encode(&mapping);
       on_chunk(chunk, mapping);
     },
@@ -1358,6 +1419,9 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
       on_source(source_index, source, source_content);
     },
     &mut |name_index, name| {
+      if !options.columns {
+        return;
+      }
       let name_index2 = name_index as usize;
       while names.len() <= name_index2 {
         names.push(BytesStr::new());
@@ -1386,7 +1450,11 @@ pub fn stream_and_get_source_and_map<'source, 'chunk>(
       ignore_list: None,
     })
   };
-  (generated_info, map)
+  let mapping_end = match (&mappings_encoder, &map) {
+    (MappingsEncoder::LinesOnly(encoder), Some(map)) => encoder.mapping_end(map.sources().len()),
+    _ => None,
+  };
+  (generated_info, map, mapping_end)
 }
 
 #[cfg(test)]
@@ -1394,9 +1462,8 @@ mod tests {
   use std::sync::LazyLock;
 
   use super::{
-    GeneratedInfo, TextSpan, split_into_potential_tokens, stream_chunks_of_source_map_final,
-    stream_chunks_of_source_map_full, stream_chunks_of_source_map_lines_final,
-    stream_chunks_of_source_map_lines_full,
+    GeneratedInfo, TextSpan, split_into_potential_tokens, stream_chunks_of_source_map,
+    stream_chunks_of_source_map_full, stream_chunks_of_source_map_lines_full,
   };
   use crate::{Mapping, OriginalLocation, SourceMap};
 
@@ -1662,7 +1729,11 @@ mod tests {
     let source = UTF16_SOURCE;
     let source_map = &*UTF16_SOURCE_MAP;
 
-    let generated_info = stream_chunks_of_source_map_final(
+    let generated_info = stream_chunks_of_source_map(
+      &crate::MapOptions {
+        columns: true,
+        final_source: true,
+      },
       TextSpan::new(source),
       source_map,
       &mut |_chunk, _mapping| {},
@@ -1684,7 +1755,11 @@ mod tests {
     let source = UTF16_SOURCE;
     let source_map = &*UTF16_SOURCE_MAP;
 
-    let generated_info = stream_chunks_of_source_map_lines_final(
+    let generated_info = stream_chunks_of_source_map(
+      &crate::MapOptions {
+        columns: false,
+        final_source: true,
+      },
       TextSpan::new(source),
       source_map,
       &mut |_chunk, _mapping| {},

@@ -2,6 +2,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use itertools::Itertools as _;
 use rspack_core::{ConstDependency, RuntimeGlobals, RuntimeRequirementsDependency};
+use rspack_util::concat_string;
 use serde_json::{Value, json};
 
 use crate::visitors::{DestructuringAssignmentProperties, JavascriptParser};
@@ -58,6 +59,9 @@ pub fn code_to_string<'a>(
 
   match code {
     Value::Null => Cow::Borrowed("null"),
+    Value::String(s) if asi_safe == Some(false) && s.starts_with('(') => {
+      Cow::Owned(concat_string!(";", s))
+    }
     Value::String(s) => Cow::Borrowed(s),
     Value::Bool(b) => Cow::Borrowed(if *b { "true" } else { "false" }),
     Value::Number(n) => Cow::Owned(n.to_string()),

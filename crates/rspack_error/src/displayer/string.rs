@@ -1,5 +1,6 @@
 use std::io::Write;
 
+use rspack_sort::SortExt;
 use termcolor::{Buffer, WriteColor};
 
 use super::{Display, renderer::Renderer};
@@ -30,7 +31,7 @@ impl Display for StringDisplayer {
       diagnostic_strings.push(renderer.render(d)?);
     }
     if self.sorted {
-      diagnostic_strings.sort_unstable();
+      diagnostic_strings.sort_introsort();
     }
     if self.colored {
       let mut writer = Buffer::ansi();

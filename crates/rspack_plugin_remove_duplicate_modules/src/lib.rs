@@ -141,7 +141,7 @@ async fn optimize_chunks(&self, compilation: &mut Compilation) -> Result<Option<
   module_graph.modules_par().for_each(|(identifier, _)| {
     let chunks = chunk_graph.get_module_chunks(*identifier);
     let mut sorted_chunks = chunks.iter().copied().collect::<Vec<_>>();
-    sorted_chunks.sort();
+    sorted_chunks.sort_unstable();
     chunk_map
       .entry(sorted_chunks)
       .or_default()

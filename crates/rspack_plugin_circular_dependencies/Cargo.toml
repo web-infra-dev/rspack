@@ -17,8 +17,8 @@ rspack_error       = { workspace = true }
 rspack_hook        = { workspace = true }
 rspack_paths       = { workspace = true }
 rspack_regex       = { workspace = true }
+rspack_util        = { workspace = true }
 rustc-hash         = { workspace = true }
-
 [lints]
 workspace = true
 

@@ -7,6 +7,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures::future::BoxFuture;
 use json::JsonValue;
 use rspack_cacheable::{
   cacheable,
@@ -27,15 +28,15 @@ use swc_core::atoms::Wtf8Atom;
 
 use crate::{
   BindingCell, ChunkGraph, ChunkUkey, CodeGenerationResultBuilder, CollectedTypeScriptInfo,
-  Compilation, CompilationAssets, CompilationId, CompilerId, CompilerOptions, ConcatenationScope,
-  ConnectionState, Context, CssExportType, CssExportsConvention, DependenciesBlock,
-  DependenciesBlockData, DependencyCodeGenerationRef, DependencyId, ExportProvided,
-  ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase, LoaderCache,
-  ModuleCodeTemplate, ModuleExecutorHandle, ModuleGraph, ModuleGraphCacheArtifact, ModuleLayer,
-  ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory, RuntimeSpec,
-  SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType, TypeReexportPresenceMode,
-  cache::Etag, dependencies_block::dependencies_block_update_hash, get_target,
-  value_cache_versions::ValueCacheVersions,
+  Compilation, CompilationAssets, CompilationId, CompilerId, CompilerOptions, ConcatenationBailout,
+  ConcatenationScope, ConnectionState, Context, CssExportType, CssExportsConvention,
+  DependenciesBlock, DependenciesBlockData, DependencyCodeGenerationRef, DependencyId,
+  ExportProvided, ExportsInfoArtifact, FileSystemInfo, Filename, GetTargetResult, ImportPhase,
+  LoaderCache, ModuleCodeTemplate, ModuleExecutorHandle, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleLayer, ModuleOptions, ModuleType, OptimizationBailoutItem, Resolve, ResolverFactory,
+  RuntimeNames, RuntimeSpec, SharedPluginDriver, SideEffectsStateArtifact, Snapshot, SourceType,
+  TypeReexportPresenceMode, cache::Etag, dependencies_block::dependencies_block_update_hash,
+  get_target, value_cache_versions::ValueCacheVersions,
 };
 
 #[derive(Debug)]
@@ -54,6 +55,7 @@ pub struct BuildContext {
   pub runtime_template: ModuleCodeTemplate,
   pub plugin_driver: SharedPluginDriver,
   pub fs: Arc<dyn ReadableFileSystem>,
+  pub runtime_names: Arc<RuntimeNames>,
 }
 
 impl BuildContext {
@@ -418,6 +420,22 @@ pub fn push_css_module_identifier_part(identifier: &mut String, value: &str) {
   identifier.push_str(value);
 }
 
+/// Condition-independent identity of a CSS module used to detect circular
+/// conditional `@import` chains without conflating distinct layers, module
+/// types, or export types.
+///
+/// Implements `Clone` so branching conditional `@import` chains can
+/// copy-on-write clone the ancestor map via `Arc::unwrap_or_clone`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CssConditionalImportKey {
+  pub request: Box<str>,
+  pub module_type: ModuleType,
+  pub layer: Option<Box<str>>,
+  pub export_type: Option<CssExportType>,
+}
+
+pub type CssConditionalImportAncestors = HashMap<CssConditionalImportKey, usize>;
+
 #[cacheable]
 #[derive(Debug, Clone, Default)]
 pub struct CssBuildInfo {
@@ -435,6 +453,11 @@ pub struct CssBuildInfo {
   /// Rspack stores inherited conditions from outermost to innermost
   pub inherited_render_conditions: Vec<CssModuleRenderCondition>,
   pub render_condition: CssModuleRenderCondition,
+  /// Ancestor CSS modules and their condition depths along the current
+  /// conditional `@import` chain. Used only for cycle detection during module
+  /// graph building; excluded from hashing and cache persistence.
+  #[cacheable(with=Skip)]
+  pub conditional_import_ancestors: Option<Arc<CssConditionalImportAncestors>>,
 }
 
 impl CssBuildInfo {
@@ -537,6 +560,38 @@ impl ModuleBuildDependencies {
   }
 }
 
+/// Parser and plugin reasons kept in the module build cache.
+/// The graph retains its own copy of the tag or interned explanation for diagnostics.
+#[cacheable]
+#[derive(Debug, Clone)]
+pub enum ModuleConcatenationBailout {
+  Eval,
+  TopLevelReturn,
+  TopLevelUsing,
+  ModuleId,
+  ModuleLoaded,
+  ImportMetaMain,
+  HotModuleReplacement,
+  ReferencedBy(#[cacheable(with=AsPreset)] Atom),
+}
+
+impl ModuleConcatenationBailout {
+  pub fn message(&self, module: ModuleIdentifier) -> Cow<'static, str> {
+    match self {
+      Self::Eval => "Module uses eval()".into(),
+      Self::TopLevelReturn => "Module uses top-level return".into(),
+      Self::TopLevelUsing => "Module uses a top-level using declaration".into(),
+      Self::ModuleId => "Module uses module.id".into(),
+      Self::ModuleLoaded => "Module uses module.loaded".into(),
+      Self::ImportMetaMain => "Module uses import.meta.main".into(),
+      Self::HotModuleReplacement => "Module uses Hot Module Replacement".into(),
+      Self::ReferencedBy(explanation) => {
+        format!("Module uses Module {module} is referenced by {explanation}").into()
+      }
+    }
+  }
+}
+
 #[cacheable]
 #[derive(Debug)]
 pub struct BuildInfo {
@@ -573,7 +628,7 @@ pub struct BuildInfo {
   pub top_level_declarations: Option<AtomSet>,
   /// Bailouts produced during module builds, before compilation-specific optimizations.
   pub optimization_bailouts: Vec<OptimizationBailoutItem>,
-  pub module_concatenation_bailout: Option<String>,
+  pub module_concatenation_bailout: Option<ModuleConcatenationBailout>,
   #[cacheable(with=AsInner)]
   pub assets: BindingCell<crate::FreezeLock<CompilationAssets>>,
   pub module: bool,
@@ -1130,14 +1185,8 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     &self,
     _mg: &ModuleGraph,
     _cg: &ChunkGraph,
-  ) -> Option<Cow<'static, str>> {
-    Some(
-      format!(
-        "Module Concatenation is not implemented for {}",
-        self.module_type()
-      )
-      .into(),
-    )
+  ) -> Option<ConcatenationBailout> {
+    Some(ConcatenationBailout::UnsupportedModule(*self.module_type()))
   }
 
   /// Resolve options matched by module rules.
@@ -1176,18 +1225,29 @@ pub trait Module: Debug + Send + Sync + Any + AsAny + Diagnosable {
     BuildCachePolicy::Enabled(None)
   }
 
+  // Match async_trait's lifetime bounds for overrides, but keep the default
+  // futures independent of Self so every module can share their vtables.
   /// Returns whether this factory-created module must rebuild given the cached `context.build_result`.
-  async fn need_build(&self, _context: &NeedBuildContext<'_>) -> Result<bool> {
-    Ok(true)
+  fn need_build<'m: 'f, 'ctx: 'f, 'data: 'f, 'f>(
+    &'m self,
+    _context: &'ctx NeedBuildContext<'data>,
+  ) -> BoxFuture<'f, Result<bool>>
+  where
+    Self: 'f,
+  {
+    Box::pin(std::future::ready(Ok(true)))
   }
 
   /// Prepare module-specific validity data after `succeed_module` and module publication.
-  async fn prepare_build_cache(
-    &self,
-    _file_system_info: &FileSystemInfo,
+  fn prepare_build_cache<'m: 'f, 'fs: 'f, 'f>(
+    &'m self,
+    _file_system_info: &'fs FileSystemInfo,
     _build_start_time: u64,
-  ) -> Result<()> {
-    Ok(())
+  ) -> BoxFuture<'f, Result<()>>
+  where
+    Self: 'f,
+  {
+    Box::pin(std::future::ready(Ok(())))
   }
 
   /// Performs the synchronous rebuild decision used by incremental make.

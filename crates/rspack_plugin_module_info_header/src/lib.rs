@@ -3,8 +3,8 @@ use rspack_cacheable::with::AsVecConverter;
 use rspack_core::{
   BuildMetaExportsType, ChunkGraph, ChunkInitFragments, ChunkUkey, Compilation, CompilationParams,
   CompilerCompilation, ExportInfo, ExportProvided, ExportsInfoArtifact, ExportsInfoData,
-  GetTargetResult, Module, ModuleGraph, ModuleIdentifier, Plugin, RuntimeCodeTemplate, UsageState,
-  get_target,
+  GetTargetResult, Module, ModuleGraph, ModuleIdentifier, Plugin, RuntimeCodeTemplate,
+  RuntimeNames, UsageState, get_target,
   rspack_sources::{ConcatSource, RawStringSource, SourceExt},
   to_comment_with_nl,
 };
@@ -18,6 +18,7 @@ use rspack_plugin_css::{
 use rspack_plugin_javascript::{
   JavascriptModulesChunkHash, JavascriptModulesRenderModulePackage, JsPlugin, RenderSource,
 };
+use rspack_util::sort::SortExt;
 use rustc_hash::FxHashSet;
 
 #[plugin]
@@ -26,6 +27,7 @@ pub struct ModuleInfoHeaderPlugin {
   verbose: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn print_exports_info_to_source<F>(
   source: &mut ConcatSource,
   ident: &str,
@@ -34,6 +36,7 @@ fn print_exports_info_to_source<F>(
   already_printed: &mut FxHashSet<ExportInfo>,
   module_graph: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
+  runtime_names: &RuntimeNames,
 ) where
   F: Fn(&ModuleIdentifier) -> String,
 {
@@ -60,7 +63,7 @@ fn print_exports_info_to_source<F>(
   for export_info in &printed_exports {
     let export_name = export_info.name().map_or("null", |n| n.as_str());
     let provide_info = export_info.get_provided_info();
-    let usage_info = export_info.get_used_info();
+    let usage_info = export_info.get_used_info(runtime_names);
     let rename_info = export_info.get_rename_info();
 
     let target_desc = match get_target(export_info, module_graph, exports_info_artifact, &|_| true)
@@ -93,6 +96,7 @@ fn print_exports_info_to_source<F>(
         already_printed,
         module_graph,
         exports_info_artifact,
+        runtime_names,
       );
     }
   }
@@ -124,7 +128,7 @@ fn print_exports_info_to_source<F>(
       };
 
       let provide_info = other_exports_info.get_provided_info();
-      let used_info = other_exports_info.get_used_info();
+      let used_info = other_exports_info.get_used_info(runtime_names);
       let target_desc = match target {
         Some(GetTargetResult::Target(resolve_target)) => {
           format!(" -> {}", request_shortener(&resolve_target.module))
@@ -167,14 +171,13 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  {
-    let js_hooks = JsPlugin::get_compilation_hooks_mut(compilation.id());
-    let mut js_hooks = js_hooks.write().await;
+  JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, js_hooks| {
     js_hooks
       .render_module_package
-      .tap(render_js_module_package::new(self));
-    js_hooks.chunk_hash.tap(chunk_hash::new(self));
-  }
+      .tap(render_js_module_package::new(plugin));
+    js_hooks.chunk_hash.tap(chunk_hash::new(plugin));
+  })
+  .await;
 
   let css_hooks = CssPlugin::get_compilation_hooks_mut(compilation.id());
   css_hooks
@@ -264,6 +267,7 @@ async fn render_js_module_package(
         &mut FxHashSet::default(),
         module_graph,
         &compilation.exports_info_artifact,
+        &compilation.runtime_names,
       );
     }
 
@@ -281,7 +285,7 @@ async fn render_js_module_package(
           .iter()
           .map(|v| runtime_template.render_runtime_globals(&v))
           .collect::<Vec<_>>();
-        rr.sort_by(|a, b| b.cmp(a));
+        rr.sort_insertion_by(|a, b| b.cmp(a));
         rr.join(", ")
       };
 

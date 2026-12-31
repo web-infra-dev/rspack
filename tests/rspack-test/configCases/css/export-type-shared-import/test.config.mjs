@@ -14,12 +14,12 @@ export default {
 				path.basename(module.resource ?? "") === "shared.module.css"
 			);
 			const exportType = child.compilation.options.module.parser.css.exportType;
-			expect(shared.identifier().endsWith(`|css-export-type|${exportType}`))
+			expect(shared.identifier().endsWith(`(css-export-type|${exportType})`))
 				.toBe(exportType !== undefined);
 			const target = modules.find(module =>
 				path.basename(module.resource ?? "") === "target.module.css"
 			);
-			expect(target.identifier()).toMatch(/\|css-export-type\|link$/);
+			expect(target.identifier()).toMatch(/\(css-export-type\|link\)$/);
 		}
 	}
 };

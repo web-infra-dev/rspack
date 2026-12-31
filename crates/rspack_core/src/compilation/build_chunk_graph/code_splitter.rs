@@ -28,8 +28,10 @@ use crate::{
   dependencies_block::AsyncDependenciesToInitialChunkError,
   get_entry_runtime,
   incremental::{IncrementalPasses, Mutation},
-  merge_runtime,
+  partition_by_source_order,
 };
+
+mod parallel;
 
 pub(crate) type DependenciesBlockIdentifierMap<V> =
   std::collections::HashMap<DependenciesBlockIdentifier, V, BuildHasherDefault<FxHasher>>;
@@ -117,6 +119,39 @@ struct PreparedConnectionScratch {
   group_index_by_key: HashMap<(DependenciesBlockIdentifier, ModuleIdentifier), usize>,
 }
 
+pub(crate) fn collect_entry_depths(
+  all_modules: &[ModuleIdentifier],
+  compilation: &Compilation,
+) -> Vec<IdentifierMap<usize>> {
+  let module_graph = compilation.get_module_graph();
+  let entries = compilation.entries.values().collect::<Vec<_>>();
+  let initial_depth_capacity = all_modules
+    .len()
+    .checked_div(entries.len())
+    .unwrap_or_default();
+  entries
+    .par_iter()
+    .map(|entry| {
+      let modules = compilation
+        .global_entry
+        .all_dependencies()
+        .chain(entry.all_dependencies())
+        .filter_map(|dep| module_graph.module_identifier_by_dependency_id(dep))
+        .collect::<Vec<_>>();
+      let initial_depth_capacity = initial_depth_capacity.max(modules.len());
+      let mut assign_depths_map =
+        IdentifierMap::with_capacity_and_hasher(initial_depth_capacity, Default::default());
+      assign_depths(
+        &mut assign_depths_map,
+        modules.iter().copied(),
+        module_graph,
+        initial_depth_capacity,
+      );
+      assign_depths_map
+    })
+    .collect()
+}
+
 fn prepare_module_connection_map(
   module: ModuleIdentifier,
   module_graph: &ModuleGraph,
@@ -141,51 +176,38 @@ fn prepare_module_connection_map(
     unordered_dependencies,
     group_index_by_key,
   } = scratch;
-  ordered_dependencies.clear();
-  unordered_dependencies.clear();
   group_index_by_key.clear();
 
-  let mut ordered_dependencies_sorted = true;
-  let mut last_source_order = None;
-  for dependency_id in all_dependencies {
-    let dependency = module_graph.dependency_by_id(dependency_id);
-    let module_dependency = dependency.as_module_dependency();
-    if module_dependency.is_none() && dependency.as_context_dependency().is_none() {
-      continue;
-    }
-    if module_graph.is_lazy_dependency(dependency_id)
-      || module_dependency.is_some_and(|dependency| dependency.weak())
-    {
-      continue;
-    }
-    let Some(connection) = module_graph.connection_by_dependency_id(dependency_id) else {
-      continue;
-    };
-
-    let block = module_graph.get_parent_block(dependency_id).map_or(
-      DependenciesBlockIdentifier::Module(module),
-      DependenciesBlockIdentifier::AsyncDependenciesBlock,
-    );
-    let connection = PreparedBlockConnectionBuilder {
-      block,
-      module: *connection.module_identifier(),
-      dependency: *dependency_id,
-    };
-    if let Some(source_order) = dependency.source_order() {
-      if let Some(previous) = last_source_order
-        && source_order < previous
-      {
-        ordered_dependencies_sorted = false;
+  partition_by_source_order(
+    all_dependencies.iter().filter_map(|dependency_id| {
+      let dependency = module_graph.dependency_by_id(dependency_id);
+      let module_dependency = dependency.as_module_dependency();
+      if module_dependency.is_none() && dependency.as_context_dependency().is_none() {
+        return None;
       }
-      last_source_order = Some(source_order);
-      ordered_dependencies.push((source_order, connection));
-    } else {
-      unordered_dependencies.push(connection);
-    }
-  }
-  if !ordered_dependencies_sorted {
-    ordered_dependencies.sort_by_key(|(source_order, _)| *source_order);
-  }
+      if module_graph.is_lazy_dependency(dependency_id)
+        || module_dependency.is_some_and(|dependency| dependency.weak())
+      {
+        return None;
+      }
+      let connection = module_graph.connection_by_dependency_id(dependency_id)?;
+
+      let block = module_graph.get_parent_block(dependency_id).map_or(
+        DependenciesBlockIdentifier::Module(module),
+        DependenciesBlockIdentifier::AsyncDependenciesBlock,
+      );
+      Some((
+        dependency.source_order(),
+        PreparedBlockConnectionBuilder {
+          block,
+          module: *connection.module_identifier(),
+          dependency: *dependency_id,
+        },
+      ))
+    }),
+    ordered_dependencies,
+    unordered_dependencies,
+  );
 
   let connection_count = ordered_dependencies.len() + unordered_dependencies.len();
   if connection_count == 0 {
@@ -334,7 +356,10 @@ impl CgiUkey {
   }
 }
 
-pub(crate) type BlockModulesRuntimeMap = HashMap<Option<Arc<RuntimeSpec>>, BlockConnectionMap>;
+// `RuntimeSpec`'s `OnceCell` only caches the derived key string; `Hash`/`Eq`
+// depend on its immutable bitmap, so using it as a map key is sound.
+#[allow(clippy::mutable_key_type)]
+pub(crate) type BlockModulesRuntimeMap = HashMap<Arc<RuntimeSpec>, BlockConnectionMap>;
 
 // Queue is used to debug code-splitting,
 // we store every op.
@@ -692,7 +717,7 @@ impl CodeSplitter {
           if current.module != *cached_module
             || get_active_state_of_connections(
               &current.connections,
-              runtime.as_deref(),
+              Some(runtime),
               module_graph,
               module_graph_cache,
               side_effects_state_artifact,
@@ -779,7 +804,12 @@ impl CodeSplitter {
     if created && let Some(mut mutations) = compilation.incremental.mutations_write() {
       mutations.add(Mutation::ChunkAdd { chunk: chunk_ukey });
     }
-    let runtime = get_entry_runtime(name, options, &compilation.entries);
+    let runtime = get_entry_runtime(
+      &compilation.runtime_names,
+      name,
+      options,
+      &compilation.entries,
+    );
     let chunk = compilation
       .build_chunk_graph_artifact
       .chunk_by_ukey
@@ -1111,7 +1141,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
 
   pub fn prepare_input_entrypoints_and_modules(
     &mut self,
-    all_modules: &[ModuleIdentifier],
+    assign_depths_maps: Vec<IdentifierMap<usize>>,
     compilation: &mut Compilation,
   ) -> Result<FxIndexMap<ChunkGroupUkey, Vec<ModuleIdentifier>>> {
     let mut input_entrypoints_and_modules: FxIndexMap<ChunkGroupUkey, Vec<ModuleIdentifier>> =
@@ -1123,29 +1153,6 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .iter()
       .map(|name| self.prepare_entry_input(name, compilation))
       .collect::<Result<Vec<_>>>()?;
-    let initial_depth_capacity = all_modules
-      .len()
-      .checked_div(entries.len())
-      .unwrap_or_default();
-
-    let assign_depths_maps = {
-      let module_graph = compilation.get_module_graph();
-      assign_tasks
-        .par_iter()
-        .map(|(_, modules)| {
-          let initial_depth_capacity = initial_depth_capacity.max(modules.len());
-          let mut assign_depths_map =
-            IdentifierMap::with_capacity_and_hasher(initial_depth_capacity, Default::default());
-          assign_depths(
-            &mut assign_depths_map,
-            modules.iter(),
-            module_graph,
-            initial_depth_capacity,
-          );
-          assign_depths_map
-        })
-        .collect::<Vec<_>>()
-    };
 
     for (entry_point, modules) in assign_tasks {
       input_entrypoints_and_modules.insert(entry_point, modules);
@@ -1296,6 +1303,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     self.queue.reverse();
 
     let start = logger.time("process queue");
+    let mut delayed = false;
     // Iterative traversal of the Module graph
     // Recursive would be simpler to write but could result in Stack Overflows
     while !self.queue.is_empty()
@@ -1316,7 +1324,10 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         self.process_chunk_groups_for_adding(compilation);
       }
 
-      self.process_queue(compilation);
+      if delayed {
+        self.process_delayed_queue(compilation);
+      }
+      self.process_queue(compilation, 0);
 
       if !self.chunk_groups_for_combining.is_empty() {
         self.process_chunk_groups_for_combining(compilation);
@@ -1334,9 +1345,9 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         self.process_outdated_chunk_group_info(compilation);
       }
 
-      if self.queue.is_empty() {
-        let queue_delay = std::mem::take(&mut self.queue_delayed);
-        self.queue = queue_delay;
+      delayed = self.queue.is_empty() && !self.queue_delayed.is_empty();
+      if delayed {
+        self.queue = std::mem::take(&mut self.queue_delayed);
         self.queue.reverse();
       }
     }
@@ -1355,7 +1366,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
           .chunk_by_ukey
           .get_mut(chunk_ukey)
         {
-          chunk.set_runtime(merge_runtime(chunk.runtime(), &cgi.runtime));
+          chunk.set_runtime(chunk.runtime().union(&cgi.runtime));
         }
       }
     }
@@ -1367,7 +1378,6 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     for outdated in outdated_order_index_chunk_groups {
       let cgi = self.chunk_group_info(&outdated);
       let chunk_group_ukey = cgi.chunk_group;
-      let runtime = cgi.runtime.clone();
       let chunk_group = compilation
         .build_chunk_graph_artifact
         .chunk_group_by_ukey
@@ -1411,7 +1421,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
 
       let mut ctx = (0, 0, Default::default());
       for root in roots {
-        self.calculate_order_index(root, &runtime, &mut ctx, compilation);
+        self.calculate_order_index(root, outdated, &mut ctx, compilation);
 
         let chunk_group = compilation
           .build_chunk_graph_artifact
@@ -1501,7 +1511,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
   fn calculate_order_index(
     &mut self,
     module_identifier: ModuleIdentifier,
-    runtime: &Arc<RuntimeSpec>,
+    group: CgiUkey,
     ctx: &mut (u32, u32, IdentifierIndexMap<(u32, u32)>),
     compilation: &Compilation,
   ) {
@@ -1514,23 +1524,25 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     entry.insert((ctx.0, 0));
     ctx.0 += 1;
 
-    let block_modules =
-      self.get_block_modules(module_identifier.into(), Some(runtime.clone()), compilation);
+    let block_modules = self.get_block_modules(module_identifier.into(), group, compilation);
     for (module, state, _) in block_modules.iter() {
       if state.is_false() {
         continue;
       }
 
-      self.calculate_order_index(*module, runtime, ctx, compilation);
+      self.calculate_order_index(*module, group, ctx, compilation);
     }
 
     ctx.2[index].1 = ctx.1;
     ctx.1 += 1;
   }
 
-  pub(crate) fn process_queue(&mut self, compilation: &mut Compilation) {
+  // Finish the selected roots and anything they enqueue, leaving earlier
+  // stack entries for the next batch.
+  fn process_queue(&mut self, compilation: &mut Compilation, stop: usize) {
     tracing::trace!("process_queue");
-    while let Some(action) = self.queue.pop() {
+    while self.queue.len() > stop {
+      let action = self.queue.pop().expect("queue is nonempty");
       self.stat_processed_queue_items += 1;
 
       match action {
@@ -1700,6 +1712,13 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     }
   }
 
+  fn assign_order_index(index: &mut Option<u32>, next: &mut u32) {
+    if index.is_none() {
+      *index = Some(*next);
+      *next += 1;
+    }
+  }
+
   fn enter_module(&mut self, item: &EnterModule, compilation: &mut Compilation) {
     tracing::trace!("enter_module {:?}", item);
     let cgi = self.chunk_group_info(&item.chunk_group_info);
@@ -1728,10 +1747,10 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       let module_graph = compilation.get_module_graph_mut();
       let module = module_graph.module_graph_module_by_identifier_mut(&item.module);
 
-      if module.pre_order_index.is_none() {
-        module.pre_order_index = Some(self.next_free_module_pre_order_index);
-        self.next_free_module_pre_order_index += 1;
-      }
+      Self::assign_order_index(
+        &mut module.pre_order_index,
+        &mut self.next_free_module_pre_order_index,
+      );
     }
 
     self.queue.push(QueueAction::LeaveModule(LeaveModule {
@@ -1768,10 +1787,10 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     let module_graph = compilation.get_module_graph_mut();
     let module = module_graph.module_graph_module_by_identifier_mut(&item.module);
 
-    if module.post_order_index.is_none() {
-      module.post_order_index = Some(self.next_free_module_post_order_index);
-      self.next_free_module_post_order_index += 1;
-    }
+    Self::assign_order_index(
+      &mut module.post_order_index,
+      &mut self.next_free_module_post_order_index,
+    );
   }
 
   fn process_entry_block(&mut self, item: &ProcessEntryBlock, compilation: &mut Compilation) {
@@ -1806,13 +1825,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       }
     }
 
-    let chunk_group_info = self.chunk_group_info(&item.chunk_group_info);
-
-    let modules = self.get_block_modules(
-      item.block.into(),
-      Some(chunk_group_info.runtime.clone()),
-      compilation,
-    );
+    let modules = self.get_block_modules(item.block.into(), item.chunk_group_info, compilation);
 
     for (module, active_state, _) in modules.iter() {
       if active_state.is_true() {
@@ -1852,7 +1865,6 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       .chunk_group_infos
       .get(&item.chunk_group_info)
       .expect("should have cgi");
-    let min_available_modules = chunk_group_info.min_available_modules.clone();
 
     if chunk_group_info.resulting_available_modules.is_some() || item.block.as_async().is_some() {
       // Ordinary named imports reuse one group. Defensively cover name collisions
@@ -1875,26 +1887,52 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
       }
     }
 
-    let block_modules = self.get_block_modules(
-      item.block,
-      Some(chunk_group_info.runtime.clone()),
-      compilation,
-    );
+    let block_modules = self.get_block_modules(item.block, item.chunk_group_info, compilation);
 
-    for (module, active_state, connections) in block_modules.iter().rev() {
-      if compilation
+    Self::enqueue_block_modules(
+      item,
+      &block_modules,
+      compilation
         .build_chunk_graph_artifact
         .chunk_graph
-        .is_module_in_chunk(module, item.chunk)
-      {
+        .get_chunk_modules_identifier(&item.chunk),
+      &self.ordinal_by_module,
+      self
+        .chunk_group_infos
+        .get_mut(&item.chunk_group_info)
+        .expect("should have cgi"),
+      &mut self.queue,
+    );
+    for block in self.child_block_ids(&item.block) {
+      self.make_chunk_group(
+        block,
+        item.module,
+        item.chunk_group_info,
+        item.chunk,
+        compilation,
+      );
+    }
+  }
+
+  // Both DFS paths must prune inherited subtrees before discovering any of their
+  // async blocks, and retain conditional connections for later runtime changes.
+  fn enqueue_block_modules(
+    item: &ProcessBlock,
+    block_modules: &BlockModules,
+    chunk_modules: &IdentifierSet,
+    ordinal_by_module: &IdentifierMap<u64>,
+    chunk_group_info: &mut ChunkGroupInfo,
+    queue: &mut Vec<QueueAction>,
+  ) {
+    for (module, active_state, connections) in block_modules.iter().rev() {
+      if chunk_modules.contains(module) {
         // skip early if already connected
         continue;
       }
 
-      let ordinal = *self.ordinal_by_module.get(module).unwrap_or_else(|| {
+      let ordinal = *ordinal_by_module.get(module).unwrap_or_else(|| {
         panic!("expected a module ordinal for identifier '{module}', but none was found.")
       });
-      let chunk_group_info = self.chunk_group_info_mut(&item.chunk_group_info);
       if !active_state.is_true() {
         chunk_group_info
           .skipped_module_connections
@@ -1904,7 +1942,11 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
         }
       }
 
-      if active_state.is_true() && min_available_modules.contains(ordinal as usize) {
+      if active_state.is_true()
+        && chunk_group_info
+          .min_available_modules
+          .contains(ordinal as usize)
+      {
         // already in parent chunks, skip it for now
         chunk_group_info.skipped_items.insert(*module);
         continue;
@@ -1912,30 +1954,19 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
 
       if active_state.is_true() {
         // webpack use queueBuffer to rev
-        self
-          .queue
-          .push(QueueAction::AddAndEnterModule(AddAndEnterModule {
-            chunk: item.chunk,
-            chunk_group_info: item.chunk_group_info,
-            module: *module,
-          }));
+        queue.push(QueueAction::AddAndEnterModule(AddAndEnterModule {
+          chunk: item.chunk,
+          chunk_group_info: item.chunk_group_info,
+          module: *module,
+        }));
       } else {
-        self.queue.push(QueueAction::ProcessBlock(ProcessBlock {
+        queue.push(QueueAction::ProcessBlock(ProcessBlock {
           chunk: item.chunk,
           chunk_group_info: item.chunk_group_info,
           block: (*module).into(),
           module: item.module,
         }));
       }
-    }
-    for block in self.child_block_ids(&item.block) {
-      self.make_chunk_group(
-        block,
-        item.module,
-        item.chunk_group_info,
-        item.chunk,
-        compilation,
-      );
     }
   }
 
@@ -2096,7 +2127,7 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
           let cgi = ChunkGroupInfo::new(
             entrypoint.ukey,
             Arc::new(
-              RuntimeSpec::from_entry_options(&entry_options)
+              RuntimeSpec::from_entry_options(&compilation.runtime_names, &entry_options)
                 .expect("should have runtime for AsyncEntrypoint"),
             ),
             entry_options
@@ -2283,46 +2314,43 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
     }
   }
 
+  fn is_leaf_block(&self, block: DependenciesBlockIdentifier) -> bool {
+    matches!(block, DependenciesBlockIdentifier::Module(module)
+      if !self.prepared_blocks_map.contains_key(&block)
+        && !self.prepared_connection_map.contains_key(&module))
+  }
+
   #[allow(clippy::rc_buffer)]
   fn get_block_modules(
     &mut self,
     module: DependenciesBlockIdentifier,
-    runtime: Option<Arc<RuntimeSpec>>,
+    group: CgiUkey,
     compilation: &Compilation,
   ) -> Arc<BlockModules> {
-    if let DependenciesBlockIdentifier::Module(module_identifier) = module {
-      let block = module_identifier.into();
-      if !self.prepared_blocks_map.contains_key(&block)
-        && !self
-          .prepared_connection_map
-          .contains_key(&module_identifier)
-      {
-        return EMPTY_BLOCK_MODULES.clone();
-      }
+    if self.is_leaf_block(module) {
+      return EMPTY_BLOCK_MODULES.clone();
     }
 
-    let runtime_map = self
-      .block_modules_runtime_map
-      .entry(runtime.clone())
-      .or_default();
-
-    if let Some(modules) = runtime_map.get(&module) {
-      return modules.clone();
+    let runtime = &mut self
+      .chunk_group_infos
+      .get_mut(&group)
+      .expect("should have cgi")
+      .runtime;
+    let entry = self.block_modules_runtime_map.entry(runtime.clone());
+    // Independently merged groups can have identical runtime sets. Reuse the
+    // cache key's Arc so subsequent blocks only need a pointer comparison.
+    if !Arc::ptr_eq(runtime, entry.key()) {
+      *runtime = entry.key().clone();
     }
 
-    extract_block_modules(
-      module.get_root_block(),
+    get_or_extract_block_modules(
+      module,
       runtime,
       compilation,
       &self.prepared_blocks_map,
       &self.prepared_connection_map,
-      runtime_map,
-    );
-
-    runtime_map
-      .get(&module)
-      .expect("should have block modules")
-      .clone()
+      entry.or_default(),
+    )
   }
 
   fn process_connect_queue(&mut self, compilation: &mut Compilation) {
@@ -2395,18 +2423,13 @@ Or do you want to use the entrypoints '{name}' and '{runtime}' independently on 
             self.chunk_groups_with_pending_additions.insert(target_ukey);
           }
 
-          // get mutable reference to runtime
-          // if the runtime has been referenced, clone and create a new Arc
-          let target_runtime = if let Some(target_runtime) = Arc::get_mut(&mut target_cgi.runtime) {
-            target_runtime
-          } else {
-            target_cgi.runtime = Arc::new(target_cgi.runtime.as_ref().clone());
-            Arc::get_mut(&mut target_cgi.runtime).expect("should have runtime")
-          };
-
-          let runtime_len = target_runtime.len();
-          target_runtime.extend(&runtime);
-          (target_group, target_runtime.len() != runtime_len)
+          // A new child already shares its first parent's runtime.
+          let updated =
+            !Arc::ptr_eq(&target_cgi.runtime, &runtime) && !runtime.is_subset(&target_cgi.runtime);
+          if updated {
+            Arc::make_mut(&mut target_cgi.runtime).extend(&runtime);
+          }
+          (target_group, updated)
         };
         target_groups.push(target_group);
 
@@ -2967,7 +2990,8 @@ pub(crate) struct EnterModule {
   chunk: ChunkUkey,
 }
 
-#[derive(Debug, Hash, PartialEq, Eq)]
+/// The parallel DFS copies the root IDs onto its stack and keeps them for ordered replay.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub(crate) struct ProcessBlock {
   pub(crate) module: ModuleIdentifier,
   pub(crate) block: DependenciesBlockIdentifier,
@@ -3024,28 +3048,29 @@ pub(crate) struct LeaveModule {
   chunk_group_info: CgiUkey,
 }
 
-fn extract_block_modules(
-  module: ModuleIdentifier,
-  runtime: Option<Arc<RuntimeSpec>>,
+fn get_or_extract_block_modules(
+  requested: DependenciesBlockIdentifier,
+  runtime: &RuntimeSpec,
   compilation: &Compilation,
   prepared_blocks_map: &DependenciesBlockIdentifierMap<Vec<AsyncDependenciesBlockRef>>,
   prepared_connection_map: &IdentifierMap<PreparedBlockConnectionMap>,
   map: &mut BlockConnectionMap,
-) {
+) -> Arc<BlockModules> {
+  if let Some(modules) = map.get(&requested) {
+    return modules.clone();
+  }
+
+  let module = requested.get_root_block();
   let block = module.into();
   let blocks = prepared_blocks_map
     .get(&block)
     .map_or_default(Vec::as_slice);
   let connection_map = prepared_connection_map.get(&module);
 
-  if blocks.is_empty() && connection_map.is_none() {
-    return;
-  }
-
   let resolve_connection = |connection: &PreparedBlockConnection| {
     let active_state = get_active_state_of_connections(
       &connection.connections,
-      runtime.as_deref(),
+      Some(runtime),
       compilation.get_module_graph(),
       &compilation.module_graph_cache_artifact,
       &compilation
@@ -3067,7 +3092,11 @@ fn extract_block_modules(
     let root_cached = map.contains_key(&block);
     let async_block = first.map(|block| block.identifier().into());
     let async_cached = async_block.is_some_and(|block| map.contains_key(&block));
-    let root_count = connections.iter().filter(|c| c.block == block).count();
+    let root_count = if first.is_none() {
+      connections.len()
+    } else {
+      connections.iter().filter(|c| c.block == block).count()
+    };
     let mut root_modules = Vec::with_capacity(if root_cached { 0 } else { root_count });
     let mut async_modules = Vec::with_capacity(if async_cached {
       0
@@ -3095,7 +3124,7 @@ fn extract_block_modules(
     if let Some(block) = async_block {
       map.insert(block, Arc::new(async_modules));
     }
-    return;
+    return map[&requested].clone();
   }
 
   let mut module_map: DependenciesBlockIdentifierMap<BlockModules> =
@@ -3121,4 +3150,5 @@ fn extract_block_modules(
   for (block, modules) in module_map {
     map.insert(block, Arc::new(modules));
   }
+  map[&requested].clone()
 }

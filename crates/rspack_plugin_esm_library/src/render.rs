@@ -88,9 +88,22 @@ use crate::EsmLibraryPlugin;
 pub(super) struct RequestSlot {
   pub imports: ConcatSource,
   pub re_exports: ConcatSource,
+  has_star_export: bool,
 }
 
 type RequestSlots = FxIndexMap<RawImportSource, RequestSlot>;
+
+impl RequestSlot {
+  fn add_star_export(&mut self, source: &str) {
+    if !self.has_star_export {
+      self.has_star_export = true;
+      self.re_exports.add(RawStringSource::from(format!(
+        "export * from {};\n",
+        rspack_util::json_stringify_str(source)
+      )));
+    }
+  }
+}
 
 impl EsmLibraryPlugin {
   fn get_entrypoint(chunk_ukey: ChunkUkey, compilation: &Compilation) -> Option<&ChunkGroup> {
@@ -194,7 +207,7 @@ impl EsmLibraryPlugin {
             &SourceType::JavaScript,
             compilation.options.output.hash_digest_length,
           ))
-          .runtime(chunk.runtime().as_str()),
+          .runtime(chunk.runtime().as_str(&compilation.runtime_names)),
         asset_info,
       )
       .await?;
@@ -383,7 +396,7 @@ var {} = {{}};
       .namespace_object_sources
       .iter()
       .collect::<Vec<_>>();
-    namespace_object_sources.sort_by_key(|(a, _)| *a);
+    namespace_object_sources.sort_unstable_by_key(|(a, _)| *a);
     for (_, namespace) in namespace_object_sources {
       render_source.add(RawStringSource::from(format!("{namespace}\n")));
     }
@@ -616,11 +629,9 @@ var {} = {{}};
       let Some(source) = Self::parse_external_request(&contents.start) else {
         continue;
       };
-      request_slots
-        .entry(source)
-        .or_default()
-        .imports
-        .add(RawStringSource::from(contents.start));
+      let slot = request_slots.entry(source).or_default();
+      slot.has_star_export |= Self::is_rslib_star_reexport_fragment(fragment.key());
+      slot.imports.add(RawStringSource::from(contents.start));
       moved_fragment_keys.insert(fragment.key().clone());
     }
     chunk_init_fragments.retain(|fragment| !moved_fragment_keys.contains(fragment.key()));
@@ -639,10 +650,7 @@ var {} = {{}};
         .or_default();
       for name in export_names {
         if name == "*" {
-          slot.re_exports.add(RawStringSource::from(format!(
-            "export * from {};\n",
-            rspack_util::json_stringify_str(source)
-          )));
+          slot.add_star_export(source);
         } else {
           let name_str = export_name(name).expect("should have export_name");
           slot.re_exports.add(RawStringSource::from(format!(
@@ -656,7 +664,7 @@ var {} = {{}};
     // render re-exports
     for (re_export_from, export_symbols) in chunk_link.re_exports() {
       let mut export_symbols = export_symbols.iter().collect::<Vec<_>>();
-      export_symbols.sort_by(|a, b| a.0.cmp(b.0));
+      export_symbols.sort_unstable_by(|a, b| a.0.cmp(b.0));
 
       let source = match re_export_from {
         ReExportFrom::Chunk(chunk) => RawImportSource::Chunk(*chunk),
@@ -699,6 +707,21 @@ var {} = {{}};
       slot.re_exports.add(RawStringSource::from(stmt));
     }
 
+    // Request the original chunks first to preserve evaluation order. The owner's
+    // directory can change even when this facade is reused from the render cache.
+    for (owner, request) in &chunk_link.facade_star_exports {
+      let source = if request.starts_with("./") || request.starts_with("../") {
+        let id = get_chunk(compilation, *owner).expect_id().as_str();
+        Cow::Owned(format!("__RSPACK_ESM_DIR_{}:{id}{request}", id.len()))
+      } else {
+        Cow::Borrowed(request.as_str())
+      };
+      request_slots
+        .entry(RawImportSource::Source((source.to_string(), None)))
+        .or_default()
+        .add_star_export(&source);
+    }
+
     let mut re_export_source = ConcatSource::default();
     for (index, (_, slot)) in request_slots.into_iter().enumerate() {
       if slot.imports.size() != 0 {
@@ -735,7 +758,7 @@ var {} = {{}};
     )?);
 
     let mut exports = chunk_link.exports().iter().collect::<Vec<_>>();
-    exports.sort_by(|a, b| a.0.cmp(b.0));
+    exports.sort_unstable_by(|a, b| a.0.cmp(b.0));
     for decl_before_export in chunk_link.decl_before_exports.iter() {
       final_source.add(RawStringSource::from(decl_before_export.clone()));
     }

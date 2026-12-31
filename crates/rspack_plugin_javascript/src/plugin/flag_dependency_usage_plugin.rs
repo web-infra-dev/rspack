@@ -10,19 +10,27 @@ use rspack_core::{
   CompilationOptimizeDependencies, ConnectionState, ContextTypePrefix, DependenciesBlock,
   Dependency, DependencyId, DependencyType, ExportsInfo, ExportsInfoArtifact, ExportsInfoData,
   GroupOptions, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
-  ReferencedExportFlags, ReferencedExportPath, RuntimeSpec, SideEffectsOptimizeArtifact,
-  SideEffectsStateArtifact, UsageState, build_module_graph::BuildModuleGraphArtifact,
-  get_entry_runtime, incremental::IncrementalPasses, is_exports_object_referenced,
-  is_no_exports_referenced, module_declared_side_effect_free,
+  ReferencedExportFlags, ReferencedExportPath, RuntimeNames, RuntimeSpec,
+  SideEffectsOptimizeArtifact, SideEffectsStateArtifact, UsageState,
+  build_module_graph::BuildModuleGraphArtifact, get_entry_runtime, incremental::IncrementalPasses,
+  module_declared_side_effect_free,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_util::queue::Queue;
 use rustc_hash::FxHashMap as HashMap;
+use smallvec::SmallVec;
+
+use crate::dependency::{
+  DependencyReferencedExports, ESMImportSpecifierDependency, ReferencedExports,
+  import_specifier_conditions,
+};
 
 type SharedRuntimeSpec = Option<Arc<RuntimeSpec>>;
 type ProcessBlockTask = (ModuleOrAsyncDependenciesBlock, SharedRuntimeSpec, bool);
-type NonNestedTask = (SharedRuntimeSpec, bool, Vec<ReferencedExport>);
+type NonNestedTask = (SharedRuntimeSpec, bool, ReferencedExports);
+// Most targets receive just one task, which can enqueue at most one successor.
+type NonNestedTasks = SmallVec<[NonNestedTask; 1]>;
 type NestedTask = (
   SharedRuntimeSpec,
   bool,
@@ -37,33 +45,37 @@ struct ModuleTasks {
   non_nested: Vec<(ModuleIdentifier, NonNestedTask)>,
 }
 
+struct NonNestedWork {
+  module_id: ModuleIdentifier,
+  tasks: NonNestedTasks,
+  exports_info: ExportsInfoData,
+  successors: SmallVec<[ProcessBlockTask; 1]>,
+}
+
 #[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 enum ModuleOrAsyncDependenciesBlock {
   Module(ModuleIdentifier),
   AsyncDependenciesBlock(AsyncDependenciesBlockId),
 }
 
-#[derive(Debug, Clone)]
 enum ProcessModuleReferencedExports {
   Map(HashMap<ReferencedExportPath, ReferencedExportFlags>),
-  ExtendRef(Vec<ReferencedExport>),
+  ExtendRef(ReferencedExports),
 }
 
-#[allow(unused)]
 pub struct FlagDependencyUsagePluginProxy<'a> {
   global: bool,
   compilation: &'a Compilation,
-  build_module_graph_artifact: &'a mut BuildModuleGraphArtifact,
+  build_module_graph_artifact: &'a BuildModuleGraphArtifact,
   exports_info_artifact: &'a mut ExportsInfoArtifact,
   exports_info_module_map: HashMap<ExportsInfo, ModuleIdentifier>,
 }
 
-#[allow(unused)]
 impl<'a> FlagDependencyUsagePluginProxy<'a> {
   pub fn new(
     global: bool,
     compilation: &'a Compilation,
-    build_module_graph_artifact: &'a mut BuildModuleGraphArtifact,
+    build_module_graph_artifact: &'a BuildModuleGraphArtifact,
     exports_info_artifact: &'a mut ExportsInfoArtifact,
   ) -> Self {
     Self {
@@ -75,12 +87,10 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     }
   }
 
-  async fn apply(&mut self) {
-    let mut module_graph = self.build_module_graph_artifact.get_module_graph_mut();
+  fn apply(&mut self) {
+    let module_graph = self.build_module_graph_artifact.get_module_graph();
     self.exports_info_artifact.reset_all_exports_info_used();
-
     let mut q = Queue::new();
-    let mg = &mut *module_graph;
 
     let mut global_runtime: Option<RuntimeSpec> = if self.global {
       None
@@ -88,21 +98,21 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       let mut global_runtime = RuntimeSpec::default();
       for block in module_graph.blocks().values() {
         if let Some(GroupOptions::Entrypoint(options)) = block.get_group_options()
-          && let Some(runtime) = RuntimeSpec::from_entry_options(options)
+          && let Some(runtime) =
+            RuntimeSpec::from_entry_options(&self.compilation.runtime_names, options)
         {
           global_runtime.extend(&runtime);
         }
       }
       Some(global_runtime)
     };
-    // SAFETY: we can make sure that entries will not be used other place at the same time,
-    // this take is aiming to avoid use self ref and mut ref at the same time;
     let entries = &self.compilation.entries;
     for (entry_name, entry) in entries.iter() {
       let runtime = if self.global {
         None
       } else {
         Some(Arc::new(get_entry_runtime(
+          &self.compilation.runtime_names,
           entry_name,
           &entry.options,
           entries,
@@ -119,10 +129,10 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       }
     }
     let global_runtime = global_runtime.map(Arc::new);
-    for dep in self.compilation.global_entry.dependencies.clone() {
+    for &dep in &self.compilation.global_entry.dependencies {
       self.process_entry_dependency(dep, global_runtime.clone(), &mut q);
     }
-    for dep in self.compilation.global_entry.include_dependencies.clone() {
+    for &dep in &self.compilation.global_entry.include_dependencies {
       self.process_entry_dependency(dep, global_runtime.clone(), &mut q);
     }
 
@@ -130,7 +140,6 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       let batch = q.drain().collect::<Vec<_>>();
 
       self.compilation.module_graph_cache_artifact.freeze();
-      let module_graph = self.build_module_graph_artifact.get_module_graph();
 
       // Collect and partition referenced exports in one read-only parallel pass.
       let collected = batch
@@ -140,7 +149,6 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
           |dependencies, (block_id, runtime, force_side_effects)| {
             self.collect_module_tasks(
               module_graph,
-              &self.build_module_graph_artifact.side_effects_state_artifact,
               block_id,
               &runtime,
               force_side_effects,
@@ -151,7 +159,9 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         .collect::<Vec<_>>();
 
       let mut nested_tasks = vec![];
-      let mut non_nested_tasks: IdentifierMap<Vec<NonNestedTask>> =
+      // Keep the full batch size, including leaves. Changing the capacity can
+      // change target iteration order when entry runtimes overlap.
+      let mut non_nested_tasks: IdentifierMap<NonNestedTasks> =
         IdentifierMap::with_capacity_and_hasher(collected.len(), Default::default());
       for ModuleTasks {
         blocks,
@@ -168,70 +178,71 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         nested_tasks.extend(nested);
       }
 
-      // We can ensure that only the module's exports info data will be modified,
-      // so we can process these non-nested tasks parallelly by moving the exports info data out
-      // and setting it back after processing. This avoids cloning large exports info maps while
-      // preserving the original rayon work shape.
-      let non_nested_res = {
-        let mg = self.build_module_graph_artifact.get_module_graph();
-        let non_nested_tasks = non_nested_tasks
-          .into_iter()
-          .map(|(module_id, tasks)| {
-            let exports_info_id = self.exports_info_artifact.get_exports_info(&module_id);
-
-            // Move the data out at the call site instead of adding an artifact helper.
-            // Here each `module_id` owns a distinct exports info id, so two module
-            // ids won't take the same exports info data. The temporary default value is
-            // not read before the processed data is set back below.
-            let exports_info = std::mem::take(
-              self
-                .exports_info_artifact
-                .get_exports_info_mut_by_id(&exports_info_id),
-            );
-            (module_id, (tasks, exports_info))
-          })
-          .collect::<Vec<_>>();
-        non_nested_tasks
-          .into_par_iter()
-          .map(|(module_id, (tasks, mut exports_info))| {
-            let module = mg
-              .module_by_identifier(&module_id)
-              .expect("should have module");
-            let is_exports_type_unset = matches!(
-              module.build_meta().exports_type(),
-              BuildMetaExportsType::Unset
-            );
-            let is_side_effect_free =
-              module_declared_side_effect_free(module.as_ref()).unwrap_or_default();
-
-            let mut res = vec![];
-            for task in tasks {
-              process_referenced_module_without_nested(
-                module_id,
-                is_exports_type_unset,
-                is_side_effect_free,
-                &mut exports_info,
-                task,
-                &mut res,
-              );
-            }
-            (exports_info, res)
-          })
-          .collect::<Vec<_>>()
-      };
-
-      {
-        // after processing, we will set the exports info data back to the module graph
-        let mut mg = self.build_module_graph_artifact.get_module_graph_mut();
-        for (exports_info, res) in non_nested_res {
-          for i in res {
-            q.enqueue(i);
+      // Each target owns distinct exports info. Keep it in one slot while
+      // Rayon processes the batch so we don't move it into a second vector.
+      let mut work = non_nested_tasks
+        .into_iter()
+        .map(|(module_id, tasks)| {
+          let exports_info_id = self.exports_info_artifact.get_exports_info(&module_id);
+          // The temporary default is never read before we restore the data.
+          let exports_info = std::mem::take(
+            self
+              .exports_info_artifact
+              .get_exports_info_mut_by_id(&exports_info_id),
+          );
+          NonNestedWork {
+            module_id,
+            tasks,
+            exports_info,
+            successors: SmallVec::new(),
           }
+        })
+        .collect::<Vec<_>>();
 
-          self
-            .exports_info_artifact
-            .set_exports_info_by_id(exports_info.id(), exports_info);
+      work.par_iter_mut().for_each(|item| {
+        let module = module_graph
+          .module_by_identifier(&item.module_id)
+          .expect("should have module");
+        let is_exports_type_unset = matches!(
+          module.build_meta().exports_type(),
+          BuildMetaExportsType::Unset
+        );
+        let is_side_effect_free =
+          module_declared_side_effect_free(module.as_ref()).unwrap_or_default();
+
+        let process = |task| {
+          process_referenced_module_without_nested(
+            item.module_id,
+            is_exports_type_unset,
+            is_side_effect_free,
+            &mut item.exports_info,
+            task,
+          )
+        };
+        if item.tasks.len() == 1 {
+          if let Some(next) = item.tasks.pop().and_then(process) {
+            item.successors.push(next);
+          }
+        } else {
+          // Multiple tasks have already spilled. Let Vec reuse their allocation.
+          let tasks = std::mem::take(&mut item.tasks).into_vec();
+          item.successors = SmallVec::from_vec(tasks.into_iter().filter_map(process).collect());
         }
+      });
+
+      // Commit in the original target order, independent of worker completion.
+      for NonNestedWork {
+        exports_info,
+        successors,
+        ..
+      } in work
+      {
+        for task in successors {
+          q.enqueue(task);
+        }
+        self
+          .exports_info_artifact
+          .set_exports_info_by_id(exports_info.id(), exports_info);
       }
 
       // for nested tasks, just process them one by one to prevent conflicts while modifying the exports info data
@@ -258,7 +269,6 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
   fn collect_module_tasks(
     &self,
     module_graph: &ModuleGraph,
-    side_effects_state_artifact: &SideEffectsStateArtifact,
     block_id: ModuleOrAsyncDependenciesBlock,
     runtime: &SharedRuntimeSpec,
     force_side_effects: bool,
@@ -271,64 +281,73 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       runtime,
       module_graph,
       &compilation.module_graph_cache_artifact,
-      side_effects_state_artifact,
+      &self.build_module_graph_artifact.side_effects_state_artifact,
       self.exports_info_artifact,
       self.global,
       dependencies,
+      &compilation.runtime_names,
     );
     let mut map = IdentifierMap::with_capacity_and_hasher(dependencies.len(), Default::default());
 
+    let hook = &compilation
+      .plugin_driver
+      .compilation_hooks
+      .dependency_referenced_exports;
+    let has_hook = !hook.is_empty();
     for &(dep_id, module_id) in dependencies.iter() {
       let dep = module_graph.dependency_by_id(&dep_id);
-      let referenced_exports_result = get_dependency_referenced_exports(
-        dep,
-        module_graph,
-        &compilation.module_graph_cache_artifact,
-        self.exports_info_artifact,
-        runtime.as_deref(),
-      );
-
-      if !compilation
-        .plugin_driver
-        .compilation_hooks
-        .dependency_referenced_exports
-        .is_empty()
-      {
-        compilation
-          .plugin_driver
-          .compilation_hooks
-          .dependency_referenced_exports
-          .call(
-            compilation,
-            &dep_id,
-            &referenced_exports_result,
+      let referenced_exports =
+        if !has_hook && let Some(import) = dep.downcast_ref::<ESMImportSpecifierDependency>() {
+          import.referenced_exports(
+            module_graph,
+            &compilation.module_graph_cache_artifact,
+            self.exports_info_artifact,
             runtime.as_deref(),
-            Some(module_graph),
+          )
+        } else {
+          let references = get_dependency_referenced_exports(
+            dep,
+            module_graph,
+            &compilation.module_graph_cache_artifact,
+            self.exports_info_artifact,
+            runtime
+              .as_deref()
+              .map(|r| r.with_names(&compilation.runtime_names)),
           );
-      }
-
-      if let Some(referenced_exports) = referenced_exports_result {
-        // An active import() must evaluate its target even when no exports are
-        // read and package metadata declares the target side-effect-free.
-        let force_evaluation = matches!(
-          dep.dependency_type(),
-          DependencyType::DynamicImport
-            | DependencyType::DynamicImportEager
-            | DependencyType::DynamicImportWeak
-            | DependencyType::ContextElement(ContextTypePrefix::Import)
-        );
-        match map.entry(module_id) {
-          Entry::Occupied(mut occ) => {
-            let (old_exports, force_side_effects) = occ.get_mut();
-            *force_side_effects |= force_evaluation;
-            merge_referenced_exports(old_exports, referenced_exports);
+          if has_hook {
+            let _ = hook.call(
+              compilation,
+              &dep_id,
+              &references,
+              runtime.as_deref(),
+              Some(module_graph),
+            );
           }
-          Entry::Vacant(vac) => {
-            vac.insert((
-              ProcessModuleReferencedExports::ExtendRef(referenced_exports),
-              force_evaluation,
-            ));
-          }
+          let Some(references) = references else {
+            continue;
+          };
+          ReferencedExports::List(references)
+        };
+      // An active import() must evaluate its target even when no exports are
+      // read and package metadata declares the target side-effect-free.
+      let force_evaluation = matches!(
+        dep.dependency_type(),
+        DependencyType::DynamicImport
+          | DependencyType::DynamicImportEager
+          | DependencyType::DynamicImportWeak
+          | DependencyType::ContextElement(ContextTypePrefix::Import)
+      );
+      match map.entry(module_id) {
+        Entry::Occupied(mut occ) => {
+          let (old_exports, force_side_effects) = occ.get_mut();
+          *force_side_effects |= force_evaluation;
+          merge_referenced_exports(old_exports, referenced_exports);
+        }
+        Entry::Vacant(vac) => {
+          vac.insert((
+            ProcessModuleReferencedExports::ExtendRef(referenced_exports.into_owned()),
+            force_evaluation,
+          ));
         }
       }
     }
@@ -338,22 +357,25 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     for (module_id, (referenced_exports, force_evaluation)) in map {
       let force_side_effects = force_side_effects || force_evaluation;
       let exports = match referenced_exports {
-        ProcessModuleReferencedExports::Map(map) => map
-          .into_iter()
-          .map(|(name, flags)| ReferencedExport { name, flags })
-          .collect(),
+        ProcessModuleReferencedExports::Map(map) => ReferencedExports::List(
+          map
+            .into_iter()
+            .map(|(name, flags)| ReferencedExport { name, flags })
+            .collect(),
+        ),
         ProcessModuleReferencedExports::ExtendRef(extend_ref) => extend_ref,
       };
-      if exports.iter().any(|export| export.name.len() > 1) {
-        nested.push((
-          runtime.clone(),
-          force_side_effects,
-          module_id,
-          self.exports_info_artifact.get_exports_info(&module_id),
-          exports,
-        ));
-      } else {
-        non_nested.push((module_id, (runtime.clone(), force_side_effects, exports)));
+      match exports {
+        ReferencedExports::List(items) if items.iter().any(|item| item.name.len() > 1) => {
+          nested.push((
+            runtime.clone(),
+            force_side_effects,
+            module_id,
+            self.exports_info_artifact.get_exports_info(&module_id),
+            items,
+          ));
+        }
+        exports => non_nested.push((module_id, (runtime.clone(), force_side_effects, exports))),
       }
     }
     ModuleTasks {
@@ -374,14 +396,13 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       .get_module_graph()
       .module_graph_module_by_dependency_id(&dep)
     {
-      let mg = self.build_module_graph_artifact.get_module_graph();
       let exports_info = self
         .exports_info_artifact
         .get_exports_info(&module.module_identifier);
       self.process_referenced_module(
         exports_info,
         module.module_identifier,
-        vec![],
+        Vec::new(),
         runtime,
         true,
         queue,
@@ -411,7 +432,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     force_side_effects: bool,
     queue: &mut Queue<ProcessBlockTask>,
   ) {
-    let mut module_graph = self.build_module_graph_artifact.get_module_graph_mut();
+    let module_graph = self.build_module_graph_artifact.get_module_graph();
     let module = module_graph
       .module_by_identifier(&module_id)
       .expect("should have module");
@@ -513,11 +534,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
               continue;
             }
 
-            let changed_flag = export_info.set_used_conditionally(
-              |v| v != &UsageState::Used,
-              UsageState::Used,
-              runtime.as_deref(),
-            );
+            let changed_flag = export_info.set_used(UsageState::Used, runtime.as_deref());
             if changed_flag {
               let current_module = if current_exports_info == mgm_exports_info {
                 Some(module_id)
@@ -591,7 +608,7 @@ async fn optimize_dependencies(
     build_module_graph_artifact,
     exports_info_artifact,
   );
-  proxy.apply().await;
+  proxy.apply();
   Ok(None)
 }
 
@@ -607,21 +624,29 @@ impl Plugin for FlagDependencyUsagePlugin {
 
 fn merge_referenced_exports(
   old: &mut ProcessModuleReferencedExports,
-  referenced_exports: Vec<ReferencedExport>,
+  referenced_exports: DependencyReferencedExports<'_>,
 ) {
-  if matches!(old, ProcessModuleReferencedExports::ExtendRef(v) if is_no_exports_referenced(v))
-    || is_exports_object_referenced(&referenced_exports)
+  if matches!(old, ProcessModuleReferencedExports::ExtendRef(v) if v.is_empty())
+    || referenced_exports.is_exports_object()
   {
-    *old = ProcessModuleReferencedExports::ExtendRef(referenced_exports);
+    *old = ProcessModuleReferencedExports::ExtendRef(referenced_exports.into_owned());
     return;
   }
-  if is_no_exports_referenced(&referenced_exports) {
+  if referenced_exports.is_empty() {
     return;
   }
 
   if let ProcessModuleReferencedExports::ExtendRef(items) = old {
+    if let (Some((current, flags)), Some((next, next_flags))) =
+      (items.single_mut(), referenced_exports.single())
+      && current == next
+    {
+      flags.merge(next_flags);
+      return;
+    }
+
     *old = ProcessModuleReferencedExports::Map(
-      std::mem::take(items)
+      std::mem::replace(items, ReferencedExports::List(Vec::new()))
         .into_iter()
         .map(|item| (item.name, item.flags))
         .collect(),
@@ -629,11 +654,17 @@ fn merge_referenced_exports(
   }
 
   if let ProcessModuleReferencedExports::Map(map) = old {
-    for item in referenced_exports {
-      match map.entry(item.name) {
-        Entry::Occupied(mut occ) => occ.get_mut().merge(item.flags),
-        Entry::Vacant(vac) => {
-          vac.insert(item.flags);
+    let mut merge = |name, flags| {
+      map
+        .entry(name)
+        .and_modify(|current| current.merge(flags))
+        .or_insert(flags);
+    };
+    match referenced_exports {
+      DependencyReferencedExports::Single(path, flags) => merge(path.into(), flags),
+      DependencyReferencedExports::List(items) => {
+        for item in items {
+          merge(item.name, item.flags);
         }
       }
     }
@@ -650,11 +681,15 @@ fn collect_active_dependencies(
   exports_info_artifact: &ExportsInfoArtifact,
   global: bool,
   dependencies: &mut Vec<(DependencyId, ModuleIdentifier)>,
+  runtime_names: &RuntimeNames,
 ) -> Vec<ProcessBlockTask> {
   let mut q = vec![];
   let mut queue = VecDeque::new();
   dependencies.clear();
   let runtime_spec = runtime.as_deref();
+  // The same block may be revisited after usage changes or for another runtime.
+  let mut import_state =
+    import_specifier_conditions(runtime_spec, module_graph, exports_info_artifact);
   let mut current = match block_id {
     ModuleOrAsyncDependenciesBlock::Module(module) => {
       let block = module_graph
@@ -673,12 +708,13 @@ fn collect_active_dependencies(
       let Some(connection) = module_graph.connection_by_dependency_id(&dep_id) else {
         continue;
       };
-      let active_state = connection.active_state(
+      let active_state = connection.active_state_with(
         module_graph,
         runtime_spec,
         module_graph_cache,
         side_effects_state_artifact,
         exports_info_artifact,
+        &mut import_state,
       );
 
       match active_state {
@@ -699,7 +735,7 @@ fn collect_active_dependencies(
     }
     for block in blocks {
       if !global && let Some(GroupOptions::Entrypoint(options)) = block.get_group_options() {
-        let runtime = RuntimeSpec::from_entry_options(options).map(Arc::new);
+        let runtime = RuntimeSpec::from_entry_options(runtime_names, options).map(Arc::new);
         q.push((
           ModuleOrAsyncDependenciesBlock::AsyncDependenciesBlock(block.identifier()),
           runtime,
@@ -723,7 +759,7 @@ fn get_dependency_referenced_exports(
   module_graph: &ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
-  runtime: Option<&RuntimeSpec>,
+  runtime: Option<rspack_core::RuntimeSpecRef<'_>>,
 ) -> Option<Vec<ReferencedExport>> {
   if let Some(md) = dep.as_module_dependency() {
     Some(md.get_referenced_exports(
@@ -745,80 +781,44 @@ fn process_referenced_module_without_nested(
   is_side_effect_free: bool,
   exports_info: &mut ExportsInfoData,
   (runtime, force_side_effects, used_exports): NonNestedTask,
-  queue: &mut Vec<ProcessBlockTask>,
-) {
-  if !used_exports.is_empty() {
-    if is_exports_type_unset {
-      let flag = exports_info.set_used_without_info(runtime.as_deref());
-      if flag {
-        queue.push((
-          ModuleOrAsyncDependenciesBlock::Module(module_id),
-          None,
-          false,
-        ));
-      }
-      return;
-    }
-
-    for used_export_info in used_exports {
-      let can_mangle = used_export_info.can_mangle();
-      let can_inline = used_export_info.can_inline();
-      let ns_access = used_export_info.ns_access();
-      let used_exports = used_export_info.name;
-      if used_exports.is_empty() {
-        let flag = exports_info.set_used_in_unknown_way(runtime.as_deref());
-
-        if flag {
-          queue.push((
-            ModuleOrAsyncDependenciesBlock::Module(module_id),
-            runtime.clone(),
-            false,
-          ));
-        }
-      } else {
-        let used_export = &used_exports[0];
-        let export_info = exports_info.ensure_owned_export_info(used_export);
-        if ns_access {
-          export_info.set_ns_access(true);
-        }
-        if !can_mangle {
-          export_info.set_can_mangle_use(Some(false));
-        }
-        if export_info.can_inline_use() == Some(CanInlineUse::HasInfo) {
-          export_info.set_can_inline_use(Some(if can_inline {
-            CanInlineUse::Yes
-          } else {
-            CanInlineUse::No
-          }));
-        } else if !can_inline {
-          export_info.set_can_inline_use(Some(CanInlineUse::No));
-        }
-
-        let changed_flag = export_info.set_used_conditionally(
-          |v| v != &UsageState::Used,
-          UsageState::Used,
-          runtime.as_deref(),
-        );
-        if changed_flag {
-          queue.push((
-            ModuleOrAsyncDependenciesBlock::Module(module_id),
-            runtime.clone(),
-            false,
-          ));
-        }
-      }
-    }
-  } else {
+) -> Option<ProcessBlockTask> {
+  let block = ModuleOrAsyncDependenciesBlock::Module(module_id);
+  if used_exports.is_empty() {
     if !force_side_effects && is_side_effect_free {
-      return;
+      return None;
     }
-    let changed_flag = exports_info.set_used_for_side_effects_only(runtime.as_deref());
-    if changed_flag {
-      queue.push((
-        ModuleOrAsyncDependenciesBlock::Module(module_id),
-        runtime,
-        false,
-      ));
-    }
+    return exports_info
+      .set_used_for_side_effects_only(runtime.as_deref())
+      .then_some((block, runtime, false));
   }
+  if is_exports_type_unset {
+    return exports_info
+      .set_used_without_info(runtime.as_deref())
+      .then_some((block, None, false));
+  }
+
+  // A flat task only ever enqueues (block, runtime, false). Those consecutive
+  // duplicates collapse in Queue. Apply every update, including flags, before
+  // emitting the single possible successor. Nested paths can change owners.
+  let mut changed = false;
+  for reference in used_exports {
+    if reference.name.is_empty() {
+      changed |= exports_info.set_used_in_unknown_way(runtime.as_deref());
+      continue;
+    }
+    let export_info = exports_info.ensure_owned_export_info(&reference.name[0]);
+    if reference.ns_access() {
+      export_info.set_ns_access(true);
+    }
+    if !reference.can_mangle() {
+      export_info.set_can_mangle_use(Some(false));
+    }
+    if !reference.can_inline() {
+      export_info.set_can_inline_use(Some(CanInlineUse::No));
+    } else if export_info.can_inline_use() == Some(CanInlineUse::HasInfo) {
+      export_info.set_can_inline_use(Some(CanInlineUse::Yes));
+    }
+    changed |= export_info.set_used(UsageState::Used, runtime.as_deref());
+  }
+  changed.then_some((block, runtime, false))
 }
