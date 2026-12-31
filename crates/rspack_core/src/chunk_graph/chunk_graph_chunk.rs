@@ -2,6 +2,7 @@
 
 use std::{collections::VecDeque, fmt, hash::BuildHasherDefault};
 
+use hashbrown::HashTable;
 use hashlink::LinkedHashMap;
 use indexmap::IndexMap;
 use itertools::Itertools;
@@ -14,7 +15,7 @@ use ustr::Ustr;
 
 use crate::{
   Chunk, ChunkByUkey, ChunkGraph, ChunkGraphModule, ChunkGroupByUkey, ChunkGroupUkey, ChunkUkey,
-  Compilation, ExportsInfoArtifact, Module, ModuleGraph, ModuleGraphCacheArtifact,
+  Compilation, ConnectionState, ExportsInfoArtifact, Module, ModuleGraph, ModuleGraphCacheArtifact,
   ModuleGraphModule, ModuleIdentifier, ModuleRef, RuntimeGlobals, RuntimeModule,
   SideEffectsStateArtifact, SourceType, find_graph_roots,
 };
@@ -126,6 +127,50 @@ fn get_modules_size<'a>(
     }
   }
   size
+}
+
+struct ChunkRootDependencies<'a> {
+  module_graph: &'a ModuleGraph,
+  module_graph_cache: &'a ModuleGraphCacheArtifact,
+  side_effects_state_artifact: &'a SideEffectsStateArtifact,
+  exports_info_artifact: &'a ExportsInfoArtifact,
+}
+
+impl ChunkRootDependencies<'_> {
+  // Keep each visitor specialized so the single-origin callbacks don't
+  // introduce an indirect call per edge in the general graph search.
+  fn visit(
+    &self,
+    mgm: &ModuleGraphModule,
+    add_dependency: &mut (impl FnMut(ModuleIdentifier) + ?Sized),
+  ) {
+    // A plain loop keeps this hot path independent of whether the
+    // `get_outgoing_connections` iterator adapters get inlined.
+    for connection_id in mgm.outgoing_connections() {
+      let Some(connection) = self.module_graph.connection_by_id(connection_id) else {
+        continue;
+      };
+      // https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/ChunkGraph.js#L290
+      match connection.active_state(
+        self.module_graph,
+        None,
+        self.module_graph_cache,
+        self.side_effects_state_artifact,
+        self.exports_info_artifact,
+      ) {
+        ConnectionState::Active(false) => {}
+        ConnectionState::TransitiveOnly => {
+          if let Some(target) = self
+            .module_graph
+            .module_graph_module_by_identifier(connection.module_identifier())
+          {
+            self.visit(target, add_dependency);
+          }
+        }
+        _ => add_dependency(*connection.module_identifier()),
+      }
+    }
+  }
 }
 
 impl ChunkGraph {
@@ -721,100 +766,90 @@ impl ChunkGraph {
     side_effects_state_artifact: &SideEffectsStateArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
   ) -> Vec<ModuleIdentifier> {
-    let members = self.expect_chunk_graph_chunk(chunk).modules();
-    if members.len() <= 1 {
-      return members.iter().copied().collect();
+    // Splitting a chunk can leave a sparse set. Scan its buckets just once
+    // and reuse the compact buffer for both the fast path and the graph search.
+    let mut modules = self
+      .get_chunk_modules_identifier(chunk)
+      .iter()
+      .copied()
+      .collect::<Vec<_>>();
+    if modules.len() <= 1 {
+      return modules;
     }
 
-    let visit_dependencies = |mgm: &ModuleGraphModule, visit: &mut dyn FnMut(ModuleIdentifier)| {
-      fn add_dependencies(
-        mgm: &ModuleGraphModule,
-        add_dependency: &mut dyn FnMut(ModuleIdentifier),
-        module_graph: &ModuleGraph,
-        module_graph_cache: &ModuleGraphCacheArtifact,
-        side_effects_state_artifact: &SideEffectsStateArtifact,
-        exports_info_artifact: &ExportsInfoArtifact,
-      ) {
-        // A plain loop keeps this hot path independent of whether the
-        // `get_outgoing_connections` iterator adapters get inlined.
-        for connection_id in mgm.outgoing_connections() {
-          let Some(connection) = module_graph.connection_by_id(connection_id) else {
-            continue;
-          };
-          // https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/ChunkGraph.js#L290
-          let active_state = connection.active_state(
-            module_graph,
-            None,
-            module_graph_cache,
-            side_effects_state_artifact,
-            exports_info_artifact,
-          );
-          match active_state {
-            crate::ConnectionState::Active(false) => {
-              continue;
-            }
-            crate::ConnectionState::TransitiveOnly => {
-              if let Some(target) =
-                module_graph.module_graph_module_by_identifier(connection.module_identifier())
-              {
-                add_dependencies(
-                  target,
-                  add_dependency,
-                  module_graph,
-                  module_graph_cache,
-                  side_effects_state_artifact,
-                  exports_info_artifact,
-                );
-              }
-              continue;
-            }
-            _ => {}
-          }
-          add_dependency(*connection.module_identifier());
-        }
-      }
-
-      add_dependencies(
-        mgm,
-        visit,
-        module_graph,
-        module_graph_cache,
-        side_effects_state_artifact,
-        exports_info_artifact,
-      );
+    let dependencies = ChunkRootDependencies {
+      module_graph,
+      module_graph_cache,
+      side_effects_state_artifact,
+      exports_info_artifact,
     };
 
-    let mut origin = None;
-    if members.iter().all(|&member| {
-      let Some(mgm) = module_graph.module_graph_module_by_identifier(&member) else {
-        return true;
-      };
-      mgm.outgoing_connections().is_empty() || origin.replace((member, mgm)).is_none()
-    }) {
-      // With at most one origin, every other member is a leaf. The origin is
-      // still a root if it references itself; no other member can reach it.
-      let mut roots: Vec<_> = match origin {
-        Some((origin, mgm)) => {
-          let mut roots = members.clone();
-          visit_dependencies(mgm, &mut |target| {
-            if target != origin {
-              roots.remove(&target);
-            }
-          });
-          roots.into_iter().collect()
-        }
-        None => members.iter().copied().collect(),
-      };
-      roots.sort_unstable();
-      return roots;
-    }
-
-    let input = members.iter().copied().collect::<Vec<_>>();
-    let mut modules = find_graph_roots(input, |module, add_dependency| {
-      if let Some(mgm) = module_graph.module_graph_module_by_identifier(&module) {
-        visit_dependencies(mgm, add_dependency);
-      }
+    let mut origins = modules.iter().filter_map(|&id| {
+      let mgm = module_graph.module_graph_module_by_identifier(&id)?;
+      (!mgm.outgoing_connections().is_empty()).then_some((id, mgm))
     });
+    match (origins.next(), origins.next()) {
+      (Some((first, first_mgm)), Some((second, second_mgm))) => {
+        modules = find_graph_roots(modules, |module, visit| {
+          let mgm = if module == first {
+            Some(first_mgm)
+          } else if module == second {
+            Some(second_mgm)
+          } else {
+            module_graph.module_graph_module_by_identifier(&module)
+          };
+          if let Some(mgm) = mgm {
+            dependencies.visit(mgm, visit);
+          }
+        });
+      }
+      // Only the origin can reference another member. It remains a root
+      // even when it references itself.
+      (Some((origin, mgm)), None) => {
+        let mut roots = None;
+        let mut scan = true;
+        dependencies.visit(mgm, &mut |target| {
+          if target == origin || modules.len() == 1 {
+            return;
+          }
+
+          // One scan avoids building a table for a single dependency. Keep
+          // scanning only while a small chunk shrinks on every lookup.
+          if scan {
+            if let Some(index) = modules.iter().position(|&id| id == target) {
+              modules.swap_remove(index);
+              scan = modules.len() <= 64;
+            } else {
+              scan = false;
+            }
+            return;
+          }
+
+          let roots = roots.get_or_insert_with(|| {
+            // Size for the remaining members, with room for misses on cross-chunk
+            // edges. The original set may still own a much larger bucket array.
+            let mut roots = HashTable::with_capacity(modules.len() + modules.len() / 2);
+            for &id in &modules {
+              // The chunk's module set already guarantees uniqueness.
+              roots.insert_unique(
+                id.precomputed_hash(),
+                id,
+                ModuleIdentifier::precomputed_hash,
+              );
+            }
+            roots
+          });
+          if let Ok(entry) = roots.find_entry(target.precomputed_hash(), |&id| id == target) {
+            entry.remove();
+          }
+        });
+        if let Some(roots) = roots {
+          modules.clear();
+          modules.extend(roots);
+        }
+      }
+      (None, _) => {}
+    }
 
     modules.sort_unstable();
 
