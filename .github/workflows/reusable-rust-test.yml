@@ -110,7 +110,7 @@ jobs:
           tool: cargo-deny@0.22.3
       - name: Check licenses
         run: |
-          cargo deny --all-features check license bans
+          cargo deny --all-features check licenses bans
           cargo xtask deny-ext
 
       - uses: cargo-bins/cargo-binstall@7798e8ee46eeeed4ee36147331e6e758adb40222 # v1.31.0
