@@ -9,7 +9,7 @@ use compact_str::CompactString;
 
 use crate::{
   BoxSource, CachedSource, DevToolMapSource, MapOptions, Mapping, OriginalLocation, OriginalSource,
-  Source, SourceExt, SourceMap, SourceValue,
+  Source, SourceExt, SourceMap, SourceMapSource, SourceValue,
   helpers::{Chunks, GeneratedInfo, StreamChunks, TextSpan, get_map},
   linear_map::LinearMap,
   source_content_lines::SourceContentLines,
@@ -364,6 +364,37 @@ impl ReplaceSource {
       self.replacements.push(replacement);
     }
   }
+
+  #[allow(unsafe_code)]
+  fn rope_from_text<'a>(&'a self, text: &'a str, on_chunk: &mut dyn FnMut(&'a str)) {
+    let len = text.len();
+    let starts_in_text = |edit: &Replacement| (edit.start as usize) < len;
+    let in_text = if self.replacements.last().is_some_and(starts_in_text) {
+      self.replacements.len()
+    } else {
+      self.replacements.partition_point(starts_in_text)
+    };
+    let (inside, at_or_after_end) = self.replacements.split_at(in_text);
+    let mut cursor = 0;
+    for edit in inside {
+      let start = edit.start as usize;
+      if start > cursor {
+        // SAFETY: Selection of `inside` ensures start < len. The cursor and
+        // edit start are UTF-8 boundaries by the same edit contract as rope().
+        on_chunk(unsafe { text.get_unchecked(cursor..start) });
+        cursor = start;
+      }
+      on_chunk(edit.content());
+      cursor = cursor.max(edit.end as usize);
+    }
+    if cursor < len {
+      // SAFETY: The cursor is a UTF-8 boundary within the text.
+      on_chunk(unsafe { text.get_unchecked(cursor..) });
+    }
+    for edit in at_or_after_end {
+      on_chunk(edit.content());
+    }
+  }
 }
 
 impl Source for ReplaceSource {
@@ -387,6 +418,20 @@ impl Source for ReplaceSource {
   fn rope<'a>(&'a self, on_chunk: &mut dyn FnMut(&'a str)) {
     if self.replacements.is_empty() {
       return self.inner.rope(on_chunk);
+    }
+
+    // These built-in leaves emit their borrowed text as one chunk.
+    let inner = self.inner.as_ref().as_any();
+    if let Some(text) = inner
+      .downcast_ref::<OriginalSource>()
+      .map(OriginalSource::value)
+      .or_else(|| {
+        inner
+          .downcast_ref::<SourceMapSource>()
+          .map(SourceMapSource::value)
+      })
+    {
+      return self.rope_from_text(text, on_chunk);
     }
 
     let mut pos: usize = 0;
