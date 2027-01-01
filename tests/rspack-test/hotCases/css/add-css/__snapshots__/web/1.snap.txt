@@ -8,7 +8,7 @@
 - Bundle: lazy.chunk.CURRENT_HASH.js
 - Manifest: main.LAST_HASH.hot-update.json, size: 89
 - Update: lazy.LAST_HASH.hot-update.js, size: 334
-- Update: main.LAST_HASH.hot-update.js, size: 7950
+- Update: main.LAST_HASH.hot-update.js, size: 7958
 
 ## Manifest
 
@@ -86,15 +86,15 @@ var cssLoadStylesheet = (chunkId, url, done, hmr, fetchPriority) => {
 		var links = document.getElementsByTagName("link");
 		for (var i = 0; i < links.length; i++) {
 			var l = links[i];
+			if (l.rel != "stylesheet") continue;
 			var href = l.getAttribute("href") || l.href;
 			if (href && !href.startsWith(__webpack_require__.p)) {
 				href =
 					__webpack_require__.p + (href.startsWith("/") ? href.slice(1) : href);
 			}
 			if (
-				l.rel == "stylesheet" &&
-				((href && href.startsWith(url)) ||
-					l.getAttribute("data-rspack") == cssLoadingUniqueName + ":" + key)
+				(href && href.startsWith(url)) ||
+				l.getAttribute("data-rspack") == cssLoadingUniqueName + ":" + key
 			) {
 				link = l;
 				break;
