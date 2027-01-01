@@ -164,9 +164,16 @@ impl ExternalInterop {
     })
   }
 
+  pub fn namespaces(&self) -> impl Iterator<Item = (&Atom, u8)> {
+    [(&self.namespace_object, 2), (&self.namespace_object2, 0)]
+      .into_iter()
+      .filter_map(|(name, mode)| Some((name.as_ref()?, mode)))
+  }
+
   pub fn render(
     &self,
     compilation: &Compilation,
+    link: &ChunkLinkContext,
     runtime_template: &RuntimeCodeTemplate,
   ) -> ConcatSource {
     let mut source = ConcatSource::default();
@@ -192,21 +199,10 @@ impl ExternalInterop {
         module_id_expr
       )));
 
-      if let Some(namespace_object) = &self.namespace_object {
+      for (namespace, mode) in self.namespaces() {
+        let call = link.render_namespace(self.module, runtime_template, name, mode);
         source.add(RawStringSource::from(format!(
-          "var {} = /*#__PURE__*/{}({}, 2);\n",
-          namespace_object,
-          runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-          name
-        )));
-      }
-
-      if let Some(namespace_object) = &self.namespace_object2 {
-        source.add(RawStringSource::from(format!(
-          "var {} = /*#__PURE__*/{}({});\n",
-          namespace_object,
-          runtime_template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT),
-          name
+          "var {namespace} = {call};\n"
         )));
       }
 
@@ -308,6 +304,10 @@ pub struct ChunkLinkContext {
   */
   pub required: IdentifierIndexMap<ExternalInterop>,
 
+  pub namespace_getters: FxHashMap<(ModuleIdentifier, u8), Atom>,
+  pub namespace_links: Vec<(ModuleIdentifier, u8, Atom, Atom)>,
+  pub namespace_refresh: Option<Atom>,
+  pub namespace_initializers: IndexAtomMap<(Atom, u8, Atom)>,
   pub namespace_object_sources: IdentifierMap<String>,
 
   pub init_fragments: Vec<BoxChunkInitFragment>,
@@ -353,6 +353,10 @@ impl ChunkLinkContext {
       re_exports: Default::default(),
       imports: Default::default(),
       required: Default::default(),
+      namespace_initializers: Default::default(),
+      namespace_getters: Default::default(),
+      namespace_links: Default::default(),
+      namespace_refresh: None,
       namespace_object_sources: Default::default(),
       init_fragments: Default::default(),
       hashbang: None,
@@ -365,6 +369,21 @@ impl ChunkLinkContext {
       raw_star_exports: Default::default(),
       facade_star_exports: Default::default(),
     }
+  }
+
+  pub fn render_namespace(
+    &self,
+    module: ModuleIdentifier,
+    template: &RuntimeCodeTemplate,
+    value: &str,
+    mode: u8,
+  ) -> String {
+    if let Some(get) = self.namespace_getters.get(&(module, mode)) {
+      return format!("/*#__PURE__*/{get}({value})");
+    }
+    let create = template.render_runtime_globals(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+    let args = if mode == 0 { "" } else { ", 2" };
+    format!("/*#__PURE__*/{create}({value}{args})")
   }
 
   pub fn exports(&self) -> &AtomMap<IndexAtomSet> {

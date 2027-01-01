@@ -1,6 +1,38 @@
 use std::borrow::Cow;
 
-use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathExt};
+use rspack_paths::{AssertUtf8, Utf8Path, Utf8PathExt, parent_path};
+
+#[test]
+fn parent_path_preserves_parent_spelling() {
+  for input in [
+    "",
+    "/",
+    "///",
+    "/./.",
+    "entry.js",
+    "/entry.js",
+    ".",
+    "..",
+    "./entry.js",
+    "../src/..",
+    "/src/../entry.js",
+    "src//./entry.js/./",
+    "/./src//lib/entry.js",
+    "src/.../.hidden",
+    "目录/入口 🌍.js",
+    r"src/dir\entry.js",
+    r"C:\src\entry.js",
+    r"\\server\share\entry.js",
+  ] {
+    let path = Utf8Path::new(input);
+    // Compare strings because Unix cache keys retain separators and dots that path equality ignores.
+    assert_eq!(
+      parent_path(path).map(Utf8Path::as_str),
+      path.parent().map(Utf8Path::as_str),
+      "{input:?}"
+    );
+  }
+}
 
 #[test]
 fn join_child_preserves_path_spelling() {
@@ -62,8 +94,13 @@ fn normalize_resolves_components_without_crossing_roots() {
     ("../src/./a.js", "../src/a.js"),
     ("src/../../a.js", "../a.js"),
     ("../a/../../b", "../../b"),
-    ("bar/foo../", "bar/foo.."),
-    ("src//lib///", "src/lib"),
+    ("bar/foo../", "bar/foo../"),
+    ("assets.v1/", "assets.v1/"),
+    ("a/../", "./"),
+    ("foo/.", "foo"),
+    ("//", "/"),
+    ("/foo/../", "/"),
+    ("src//lib///", "src/lib/"),
     ("/../../foo", "/foo"),
     ("/foo/..", "/"),
     (r"src\..\a.js", r"src\..\a.js"),
@@ -73,8 +110,20 @@ fn normalize_resolves_components_without_crossing_roots() {
     ("../src/./a.js", r"..\src\a.js"),
     ("src/../../a.js", r"..\a.js"),
     ("../a/../../b", r"..\..\b"),
-    ("bar/foo../", r"bar\foo.."),
-    ("src//lib///", r"src\lib"),
+    ("bar/foo../", r"bar\foo..\"),
+    ("assets.v1/", r"assets.v1\"),
+    (r"assets.v1\", r"assets.v1\"),
+    ("a/../", r".\"),
+    ("foo/.", "foo"),
+    ("C:/", r"C:\"),
+    (r"C:\", r"C:\"),
+    (r"C:/src\assets.v1\", r"C:\src\assets.v1\"),
+    (r"C:src\..\", r"C:.\"),
+    (r"\\?\C:\src\", r"\\?\C:\src\"),
+    (r"C:\foo\..\", r"C:\"),
+    (r"\\server\share\dir//", r"\\server\share\dir\"),
+    (r"\\server\share\", r"\\server\share\"),
+    ("src//lib///", r"src\lib\"),
     (r"C:\..\..\foo", r"C:\foo"),
     (r"C:\foo\..", r"C:\"),
     (r"C:/foo\src/../a.js", r"C:\foo\a.js"),
@@ -168,6 +217,13 @@ fn relative_paths_preserve_component_boundaries_and_spelling() {
 
 #[test]
 fn clean_paths_can_be_borrowed() {
+  let dir = if cfg!(windows) {
+    r"assets.v1\"
+  } else {
+    "assets.v1/"
+  };
+  assert!(matches!(Utf8Path::new(dir).normalize(), Cow::Borrowed(_)));
+
   #[cfg(not(windows))]
   let (base, paths) = ("/foo", ["/foo/bar.js", "/foo/bar/baz.js"]);
   #[cfg(windows)]

@@ -6,7 +6,7 @@ use rspack_core::{
   AsyncModulesArtifact, BuildMetaExportsType, Compilation, CompilationFinishModules, DependencyId,
   EvaluatedInlinableValue, ExportInfo, ExportInfoData, ExportNameOrSpec, ExportProvided,
   ExportsInfo, ExportsInfoArtifact, ExportsInfoData, ExportsOfExportsSpec, ExportsSpec, Logger,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, Nullable, Plugin,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Nullable, Plugin,
   SideEffectsStateArtifact, get_target_exports_info,
   incremental::{self, IncrementalPasses},
 };
@@ -185,11 +185,11 @@ struct ExportUpdates {
 }
 
 /// Used for reducing nums of params
-#[derive(Debug, Clone)]
-pub struct DefaultExportInfo<'a> {
+#[derive(Debug, Clone, Copy)]
+pub struct DefaultExportInfo {
   can_mangle: Option<bool>,
   terminal_binding: bool,
-  from: Option<&'a ModuleGraphConnection>,
+  from: Option<DependencyId>,
   priority: Option<u8>,
 }
 
@@ -313,10 +313,9 @@ pub fn process_exports_spec(
   let mut dependencies = vec![];
   let exports = &export_desc.exports;
   let global_can_mangle = &export_desc.can_mangle;
-  let global_from = export_desc.from.as_ref();
+  let global_from = export_desc.from;
   let global_priority = &export_desc.priority;
   let global_terminal_binding = export_desc.terminal_binding.unwrap_or(false);
-  let export_dependencies = &export_desc.dependencies;
   if let Some(hide_export) = &export_desc.hide_export {
     let exports_info = exports_info_artifact.get_exports_info_data_mut(module_id);
     for name in hide_export.iter() {
@@ -392,10 +391,8 @@ pub fn process_exports_spec(
     }
   }
 
-  if let Some(export_dependencies) = export_dependencies {
-    for export_dep in export_dependencies {
-      dependencies.push((*export_dep, *module_id));
-    }
+  for &export_dep in &export_desc.dependencies {
+    dependencies.push((export_dep, *module_id));
   }
 
   (changed, dependencies)
@@ -419,10 +416,9 @@ fn process_exports_spec_without_nested(
 
   let exports = &export_desc.exports;
   let global_can_mangle = &export_desc.can_mangle;
-  let global_from = export_desc.from.as_ref();
+  let global_from = export_desc.from;
   let global_priority = &export_desc.priority;
   let global_terminal_binding = export_desc.terminal_binding.unwrap_or(false);
-  let export_dependencies = &export_desc.dependencies;
   if let Some(hide_export) = &export_desc.hide_export {
     for name in hide_export.iter() {
       exports_info
@@ -489,10 +485,8 @@ fn process_exports_spec_without_nested(
     }
   }
 
-  if let Some(export_dependencies) = export_dependencies {
-    for export_dep in export_dependencies {
-      dependencies.push((*export_dep, *module_id));
-    }
+  for &export_dep in &export_desc.dependencies {
+    dependencies.push((export_dep, *module_id));
   }
 
   changed
@@ -503,7 +497,7 @@ struct ParsedExportSpec<'a> {
   can_mangle: Option<bool>,
   terminal_binding: bool,
   exports: Option<&'a Vec<ExportNameOrSpec>>,
-  from: Option<&'a ModuleGraphConnection>,
+  from: Option<DependencyId>,
   from_export: Option<&'a Nullable<Vec<Atom>>>,
   priority: Option<u8>,
   hidden: bool,
@@ -540,7 +534,7 @@ impl<'a> ParsedExportSpec<'a> {
           .terminal_binding
           .unwrap_or(global_export_info.terminal_binding),
         exports: spec.exports.as_ref(),
-        from: spec.from.as_ref().or(global_export_info.from),
+        from: spec.from.or(global_export_info.from),
         from_export: spec.export.as_ref(),
         priority: spec.priority.or(global_export_info.priority),
         hidden: spec.hidden.unwrap_or(false),
@@ -557,7 +551,7 @@ impl<'a> ParsedExportSpec<'a> {
     inlinable: Option<&'a EvaluatedInlinableValue>,
     this_free: bool,
     non_callable: bool,
-    global_export_info: &DefaultExportInfo<'a>,
+    global_export_info: &DefaultExportInfo,
   ) -> Self {
     Self {
       name,
@@ -739,7 +733,7 @@ fn merge_export(
       module_id,
       export_info.clone(),
       exports,
-      global_export_info.clone(),
+      *global_export_info,
       dep_id,
     );
     changed |= merge_changed;
@@ -870,7 +864,7 @@ fn merge_nested_exports(
     module_id,
     nested_exports_info,
     exports,
-    global_export_info.clone(),
+    global_export_info,
     dep_id,
   );
   changed |= merge_changed;
@@ -881,7 +875,7 @@ fn merge_nested_exports(
 
 fn set_export_target(
   export_info: &mut ExportInfoData,
-  from: Option<&ModuleGraphConnection>,
+  from: Option<DependencyId>,
   from_export: Option<&Nullable<Vec<Atom>>>,
   priority: Option<u8>,
   hidden: bool,
@@ -900,12 +894,7 @@ fn set_export_target(
         Some(Nullable::Value(path)) => Some(path.as_slice()),
         None => Some(std::slice::from_ref(name)),
       };
-      export_info.set_target(
-        Some(dep_id),
-        Some(from.dependency_id),
-        export_name,
-        priority,
-      )
+      export_info.set_target(Some(dep_id), Some(from), export_name, priority)
     }
   }
   changed

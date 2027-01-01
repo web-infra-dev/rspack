@@ -235,7 +235,7 @@ impl Dependency for CommonJsExportRequireDependency {
       Some(ExportsSpec {
         exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::ExportSpec(ExportSpec {
           name: name.to_owned(),
-          from: Some(from.to_owned()),
+          from: Some(from.dependency_id),
           can_mangle: Some(!OBJECT_PROTOTYPE_METHODS.contains(&name.as_str())),
           export: Some(if ids.is_empty() {
             Nullable::Null
@@ -244,7 +244,7 @@ impl Dependency for CommonJsExportRequireDependency {
           }),
           ..Default::default()
         })]),
-        dependencies: Some(vec![*from.module_identifier()]),
+        dependencies: smallvec::smallvec![*from.module_identifier()],
         ..Default::default()
       })
     } else if self.names.is_empty() {
@@ -265,7 +265,7 @@ impl Dependency for CommonJsExportRequireDependency {
                 export.extend(vec![name.to_owned()]);
                 ExportNameOrSpec::ExportSpec(ExportSpec {
                   name: name.to_owned(),
-                  from: Some(from.to_owned()),
+                  from: Some(from.dependency_id),
                   export: Some(Nullable::Value(export)),
                   // `module.exports = require("./m")` can't be mangled
                   can_mangle: Some(!self.is_all_exported_by_module_exports()),
@@ -274,20 +274,16 @@ impl Dependency for CommonJsExportRequireDependency {
               })
               .collect_vec(),
           ),
-          dependencies: Some(vec![*from.module_identifier()]),
+          dependencies: smallvec::smallvec![*from.module_identifier()],
           ..Default::default()
         })
       } else {
         Some(ExportsSpec {
           exports: ExportsOfExportsSpec::UnknownExports,
-          from: if ids.is_empty() {
-            Some(from.to_owned())
-          } else {
-            None
-          },
+          from: ids.is_empty().then_some(from.dependency_id),
           // `module.exports = require("./m")` can't be mangled
           can_mangle: Some(!self.is_all_exported_by_module_exports()),
-          dependencies: Some(vec![*from.module_identifier()]),
+          dependencies: smallvec::smallvec![*from.module_identifier()],
           ..Default::default()
         })
       }
@@ -301,7 +297,7 @@ impl Dependency for CommonJsExportRequireDependency {
           can_mangle: Some(!OBJECT_PROTOTYPE_METHODS.contains(&name.as_str())),
           ..Default::default()
         })]),
-        dependencies: None,
+        dependencies: Default::default(),
         ..Default::default()
       })
     }

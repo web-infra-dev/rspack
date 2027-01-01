@@ -400,14 +400,34 @@ impl ResolverInner {
     let fut = async move {
       ctx.test_for_infinite_recursion()?;
 
-      // enhanced-resolve: parse
-      let (parsed, try_fragment_as_path) = self.load_parse(cached_path, specifier, ctx).await?;
-      if let Some(path) = try_fragment_as_path {
-        return Ok(path);
+      // enhanced-resolve: ParsePlugin.
+      //
+      // It's allowed to escape # as \0# to avoid parsing it as fragment.
+      // enhanced-resolve will try to resolve requests containing `#` as path and as fragment,
+      // so it will automatically figure out if `./some#thing` means `.../some.js#thing` or `.../some#thing.js`.
+      // When a # is resolved as path it will be escaped in the result. Here: `.../some\0#thing.js`.
+      //
+      // <https://github.com/webpack/enhanced-resolve#escaping>
+      let parsed = Specifier::parse(specifier).map_err(ResolveError::Specifier)?;
+      ctx.with_query_fragment(parsed.query, parsed.fragment);
+      let parsed = parsed.into_path();
+
+      // There is an edge-case where a request with # can be a path or a fragment -> try both
+      if ctx.fragment.is_some() && ctx.query.is_none() {
+        let specifier = parsed.as_ref();
+        let fragment = ctx
+          .fragment
+          .take()
+          .expect("fragment presence is checked above");
+        let path = format!("{specifier}{fragment}");
+        if let Ok(path) = self.require_without_parse(cached_path, &path, ctx).await {
+          return Ok(path);
+        }
+        ctx.fragment.replace(fragment);
       }
 
       self
-        .require_without_parse(cached_path, parsed.path(), ctx)
+        .require_without_parse(cached_path, parsed.as_ref(), ctx)
         .await
     };
     Box::pin(fut)
@@ -446,51 +466,57 @@ impl ResolverInner {
       return Ok(path);
     }
 
-    let result = match Utf8Path::new(specifier).components().next() {
-      // 2. If X begins with '/'
+    // Keep the component iterator out of the future across await points.
+    let first = Utf8Path::new(specifier).components().next();
+    // A bare request or an unmatched package import continues to package resolution.
+    let result = match first {
       Some(Utf8Component::RootDir | Utf8Component::Prefix(_)) => {
-        self.require_absolute(specifier, ctx).await
+        Some(self.require_absolute(specifier, ctx).await)
       }
-      // 3. If X begins with './' or '/' or '../'
       Some(Utf8Component::CurDir | Utf8Component::ParentDir) => {
-        self.require_relative(cached_path, specifier, ctx).await
+        Some(self.require_relative(cached_path, specifier, ctx).await)
       }
-      // 4. If X begins with '#'
-      Some(Utf8Component::Normal(_)) if specifier.as_bytes()[0] == b'#' => {
-        self.require_hash(cached_path, specifier, ctx).await
-      }
+      Some(Utf8Component::Normal(_)) if specifier.starts_with('#') => self
+        .load_package_imports(cached_path, specifier, ctx)
+        .await
+        .transpose(),
       _ => {
-        // 1. If X is a core module,
-        //   a. return the core module
-        //   b. STOP
         self.require_core(specifier)?;
-
-        // (ESM) 5. Otherwise,
-        // Note: specifier is now a bare specifier.
-        // Set resolved the result of PACKAGE_RESOLVE(specifier, parentURL).
-        self.require_bare(cached_path, specifier, ctx).await
+        if self.options.prefer_relative
+          && let Ok(path) = self.require_relative(cached_path, specifier, ctx).await
+        {
+          return Ok(path);
+        }
+        None
       }
     };
 
-    match result {
-      Ok(_) => result,
-      Err(err) => {
-        if err.is_ignore() || self.options.fallback.is_empty() {
-          return Err(err);
-        }
-        // enhanced-resolve: try fallback
+    let result = match result {
+      Some(result) => result,
+      None => {
         self
-          .load_alias(
-            cached_path,
-            specifier,
-            &self.options.fallback,
-            &self.fallback_trie,
-            ctx,
-          )
+          .load_package_self_or_node_modules(cached_path, specifier, ctx)
           .await
-          .and_then(|value| value.ok_or(err))
       }
+    };
+    let err = match result {
+      Ok(path) => return Ok(path),
+      Err(err) => err,
+    };
+    if err.is_ignore() || self.options.fallback.is_empty() {
+      return Err(err);
     }
+    // enhanced-resolve: try fallback
+    self
+      .load_alias(
+        cached_path,
+        specifier,
+        &self.options.fallback,
+        &self.fallback_trie,
+        ctx,
+      )
+      .await?
+      .ok_or(err)
   }
 
   // PACKAGE_RESOLVE(packageSpecifier, parentURL)
@@ -582,82 +608,6 @@ impl ResolverInner {
     Err(ResolveError::NotFound(specifier.to_string()))
   }
 
-  async fn require_hash(
-    &self,
-    cached_path: &CachedPath,
-    specifier: &str,
-    ctx: &mut Ctx,
-  ) -> Result<CachedPath, ResolveError> {
-    debug_assert_eq!(specifier.chars().next(), Some('#'));
-    // a. LOAD_PACKAGE_IMPORTS(X, dirname(Y))
-    if let Some(path) = self
-      .load_package_imports(cached_path, specifier, ctx)
-      .await?
-    {
-      return Ok(path);
-    }
-    self
-      .load_package_self_or_node_modules(cached_path, specifier, ctx)
-      .await
-  }
-
-  #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(specifier = specifier)))]
-  async fn require_bare(
-    &self,
-    cached_path: &CachedPath,
-    specifier: &str,
-    ctx: &mut Ctx,
-  ) -> Result<CachedPath, ResolveError> {
-    // Make sure no other path prefixes gets called
-    debug_assert!(
-      Utf8Path::new(specifier)
-        .components()
-        .next()
-        .is_some_and(|c| matches!(c, Utf8Component::Normal(_)))
-    );
-    if self.options.prefer_relative
-      && let Ok(path) = self.require_relative(cached_path, specifier, ctx).await
-    {
-      return Ok(path);
-    }
-    self
-      .load_package_self_or_node_modules(cached_path, specifier, ctx)
-      .await
-  }
-
-  /// enhanced-resolve: ParsePlugin.
-  ///
-  /// It's allowed to escape # as \0# to avoid parsing it as fragment.
-  /// enhanced-resolve will try to resolve requests containing `#` as path and as fragment,
-  /// so it will automatically figure out if `./some#thing` means `.../some.js#thing` or `.../some#thing.js`.
-  /// When a # is resolved as path it will be escaped in the result. Here: `.../some\0#thing.js`.
-  ///
-  /// <https://github.com/webpack/enhanced-resolve#escaping>
-  async fn load_parse<'s>(
-    &self,
-    cached_path: &CachedPath,
-    specifier: &'s str,
-    ctx: &mut Ctx,
-  ) -> Result<(Specifier<'s>, Option<CachedPath>), ResolveError> {
-    let parsed = Specifier::parse(specifier).map_err(ResolveError::Specifier)?;
-    ctx.with_query_fragment(parsed.query, parsed.fragment);
-
-    // There is an edge-case where a request with # can be a path or a fragment -> try both
-    if ctx.fragment.is_some() && ctx.query.is_none() {
-      let specifier = parsed.path();
-      let fragment = ctx
-        .fragment
-        .take()
-        .expect("fragment presence is checked above");
-      let path = format!("{specifier}{fragment}");
-      if let Ok(path) = self.require_without_parse(cached_path, &path, ctx).await {
-        return Ok((parsed, Some(path)));
-      }
-      ctx.fragment.replace(fragment);
-    }
-    Ok((parsed, None))
-  }
-
   #[cfg_attr(feature="enable_instrument", tracing::instrument(level=tracing::Level::DEBUG, skip_all, fields(specifier = specifier, path = cached_path.path().as_str())))]
   async fn load_package_self_or_node_modules(
     &self,
@@ -674,6 +624,16 @@ impl ResolverInner {
       return Ok(path);
     }
     // 6. LOAD_PACKAGE_MAP(X, PARENT_PACKAGE_ID, PACKAGE_MAP) or LOAD_NODE_MODULES(X, dirname(Y))
+    #[cfg(feature = "yarn_pnp")]
+    {
+      if self.options.enable_pnp
+        && self.options.package_map.is_none()
+        && let Some(resolved_path) = self.load_pnp(cached_path, specifier, ctx).await?
+      {
+        return Ok(resolved_path);
+      }
+    }
+
     if let Some(path) = self.load_node_modules(cached_path, specifier, ctx).await? {
       return Ok(path);
     }
@@ -939,16 +899,6 @@ impl ResolverInner {
     specifier: &str,
     ctx: &mut Ctx,
   ) -> ResolveResult {
-    #[cfg(feature = "yarn_pnp")]
-    {
-      if self.options.enable_pnp
-        && self.options.package_map.is_none()
-        && let Some(resolved_path) = self.load_pnp(cached_path, specifier, ctx).await?
-      {
-        return Ok(Some(resolved_path));
-      }
-    }
-
     let (package_name, subpath) = Self::parse_package_specifier(specifier);
     // 1. let DIRS = NODE_MODULES_PATHS(START)
     // 2. for each DIR in DIRS:
@@ -1501,28 +1451,51 @@ impl ResolverInner {
       // failed to resolve.
       // <https://github.com/webpack/enhanced-resolve/blob/570337b969eee46120a18b62b72809a3246147da/lib/AliasPlugin.js#L65>
       let mut should_stop = false;
-      for r in specifiers {
-        match r {
-          AliasValue::Path(alias_value) => {
-            if let Some(path) = self
-              .load_alias_value(
-                cached_path,
-                alias_key,
-                alias_value,
-                specifier,
-                ctx,
-                &mut should_stop,
-              )
-              .await?
-            {
-              return Ok(Some(path));
-            }
-          }
-          AliasValue::Ignore => {
-            let path = cached_path.path().normalize_with(alias_key);
-            return Err(ResolveError::Ignored(path));
-          }
+      for value in specifiers {
+        let AliasValue::Path(alias_value) = value else {
+          let path = cached_path.path().normalize_with(alias_key);
+          return Err(ResolveError::Ignored(path));
+        };
+        if specifier == alias_value
+          || specifier
+            .strip_prefix(alias_value)
+            .is_some_and(|prefix| prefix.starts_with('/'))
+        {
+          continue;
         }
+
+        let tail = &specifier[alias_key.len()..];
+
+        let new_specifier = if tail.is_empty() {
+          Cow::Borrowed(alias_value)
+        } else {
+          let alias_path = Utf8Path::new(alias_value).normalize();
+          // Must not append anything to alias_value if it is a file.
+          let alias_value_cached_path = self.cache.value(&alias_path);
+          if alias_value_cached_path
+            .is_file(self.cache.fs.as_ref(), ctx)
+            .await
+          {
+            continue;
+          }
+
+          // Remove the leading slash so the final path is concatenated.
+          let tail = tail.trim_start_matches(SLASH_START);
+          if tail.is_empty() {
+            Cow::Borrowed(alias_value)
+          } else {
+            let normalized = alias_path.normalize_with(tail);
+            Cow::Owned(normalized.into_string())
+          }
+        };
+
+        should_stop = true;
+        ctx.with_fully_specified(false);
+        match self.require(cached_path, new_specifier.as_ref(), ctx).await {
+          Err(ResolveError::NotFound(_) | ResolveError::MatchedAliasNotFound(_, _)) => {}
+          Ok(path) => return Ok(Some(path)),
+          Err(err) => return Err(err),
+        };
       }
       if should_stop {
         return Err(ResolveError::MatchedAliasNotFound(
@@ -1530,56 +1503,6 @@ impl ResolverInner {
           alias_key.to_string(),
         ));
       }
-    }
-    Ok(None)
-  }
-
-  async fn load_alias_value(
-    &self,
-    cached_path: &CachedPath,
-    alias_key: &str,
-    alias_value: &str,
-    request: &str,
-    ctx: &mut Ctx,
-    should_stop: &mut bool,
-  ) -> ResolveResult {
-    if request != alias_value
-      && !request
-        .strip_prefix(alias_value)
-        .is_some_and(|prefix| prefix.starts_with('/'))
-    {
-      let tail = &request[alias_key.len()..];
-
-      let new_specifier = if tail.is_empty() {
-        Cow::Borrowed(alias_value)
-      } else {
-        let alias_path = Utf8Path::new(alias_value).normalize();
-        // Must not append anything to alias_value if it is a file.
-        let alias_value_cached_path = self.cache.value(&alias_path);
-        if alias_value_cached_path
-          .is_file(self.cache.fs.as_ref(), ctx)
-          .await
-        {
-          return Ok(None);
-        }
-
-        // Remove the leading slash so the final path is concatenated.
-        let tail = tail.trim_start_matches(SLASH_START);
-        if tail.is_empty() {
-          Cow::Borrowed(alias_value)
-        } else {
-          let normalized = alias_path.normalize_with(tail);
-          Cow::Owned(normalized.into_string())
-        }
-      };
-
-      *should_stop = true;
-      ctx.with_fully_specified(false);
-      return match self.require(cached_path, new_specifier.as_ref(), ctx).await {
-        Err(ResolveError::NotFound(_) | ResolveError::MatchedAliasNotFound(_, _)) => Ok(None),
-        Ok(path) => return Ok(Some(path)),
-        Err(err) => return Err(err),
-      };
     }
     Ok(None)
   }

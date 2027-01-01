@@ -327,7 +327,9 @@ fn create_execute_aggregate_task(
   aggregate_time: Arc<AggregateTime>,
 ) -> tokio::task::JoinHandle<()> {
   let future = async move {
-    loop {
+    let timeout = Duration::from_millis(aggregate_timeout);
+    let mut timer = crate::timer::sleep(Duration::ZERO);
+    'batches: loop {
       let aggregate_rx = {
         // release the lock on exec_aggregate_rx
         // and wait for the next event
@@ -340,12 +342,19 @@ fn create_execute_aggregate_task(
 
       if let ExecAggregateEvent::Execute = aggregate_rx {
         running.store(true, Ordering::Relaxed);
-        let timeout = Duration::from_millis(aggregate_timeout);
         // Keep the initial wait for a resume flush, and extend it only for
         // events received while unpaused.
-        let mut deadline = Instant::now() + timeout;
+        timer.reset((Instant::now() + timeout).into_std());
         let files = loop {
-          tokio::time::sleep_until(deadline).await;
+          if timeout.is_zero() {
+            tokio::time::sleep_until(timer.deadline().into()).await;
+          } else if let Err(err) = timer.wait().await {
+            running.store(false, Ordering::Relaxed);
+            let _ = exec_tx.send(ExecEvent::Error(rspack_error::error!(
+              "Failed to initialize watcher timer: {err}"
+            )));
+            continue 'batches;
+          }
 
           // Check the timestamp and take the batch under the same lock used
           // when recording events, so a new change cannot slip between them.
@@ -353,8 +362,8 @@ fn create_execute_aggregate_task(
           let candidate = aggregate_time.base
             + Duration::from_nanos(aggregate_time.last_unpaused_event.load(Ordering::Relaxed))
             + timeout;
-          if candidate > deadline {
-            deadline = candidate;
+          if candidate.into_std() > timer.deadline() {
+            timer.reset(candidate.into_std());
             continue;
           }
           #[cfg(feature = "testing")]

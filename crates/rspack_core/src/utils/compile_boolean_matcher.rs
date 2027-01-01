@@ -21,6 +21,13 @@ pub fn compile_boolean_matcher_from_lists(
   positive_items: Vec<String>,
   negative_items: Vec<String>,
 ) -> BooleanMatcher {
+  compile_from_slices(&positive_items, &negative_items)
+}
+
+fn compile_from_slices<T: AsRef<str>>(
+  positive_items: &[T],
+  negative_items: &[T],
+) -> BooleanMatcher {
   if positive_items.is_empty() {
     BooleanMatcher::Matcher(Box::new(|_| "false".to_string()))
   } else if negative_items.is_empty() {
@@ -29,14 +36,14 @@ pub fn compile_boolean_matcher_from_lists(
     // Always compare against a string literal. A numeric literal would match any value that
     // coerces to the same number under loose equality, e.g. `0 == "00"`.
     // Keep loose equality to also accept chunk IDs serialized as numbers.
-    let item = rspack_util::json_stringify_str(&positive_items[0]);
+    let item = rspack_util::json_stringify_str(positive_items[0].as_ref());
     BooleanMatcher::Matcher(Box::new(move |value| concat_string!(item, " == ", value)))
   } else if negative_items.len() == 1 {
-    let item = rspack_util::json_stringify_str(&negative_items[0]);
-    BooleanMatcher::Matcher(Box::new(move |value| format!("{item} != {value}")))
+    let item = rspack_util::json_stringify_str(negative_items[0].as_ref());
+    BooleanMatcher::Matcher(Box::new(move |value| concat_string!(item, " != ", value)))
   } else {
-    let positive_regexp = items_to_regexp(positive_items);
-    let negative_regexp = items_to_regexp(negative_items);
+    let positive_regexp = items_to_regexp(positive_items.iter().map(AsRef::as_ref).collect());
+    let negative_regexp = items_to_regexp(negative_items.iter().map(AsRef::as_ref).collect());
 
     if positive_regexp.len() <= negative_regexp.len() {
       BooleanMatcher::Matcher(Box::new(move |value| {
@@ -51,58 +58,54 @@ pub fn compile_boolean_matcher_from_lists(
 }
 
 pub fn compile_boolean_matcher(map: &HashMap<String, bool>) -> BooleanMatcher {
-  let positive_items = map
-    .iter()
-    .filter(|(_, v)| **v)
-    .map(|(k, _)| k.to_owned())
-    .collect::<Vec<_>>();
-  if positive_items.is_empty() {
+  let positive_count = map.values().filter(|&&value| value).count();
+  if positive_count == 0 {
     return BooleanMatcher::Condition(false);
   }
-  let negative_items = map
-    .iter()
-    .filter(|(_, v)| !**v)
-    .map(|(k, _)| k.to_owned())
-    .collect::<Vec<_>>();
-  if negative_items.is_empty() {
+  if positive_count == map.len() {
     return BooleanMatcher::Condition(true);
   }
 
-  compile_boolean_matcher_from_lists(positive_items, negative_items)
+  let mut positive_items = Vec::with_capacity(positive_count);
+  let mut negative_items = Vec::with_capacity(map.len() - positive_count);
+  for (id, &value) in map {
+    if value {
+      positive_items.push(id.as_str());
+    } else {
+      negative_items.push(id.as_str());
+    }
+  }
+  compile_from_slices(&positive_items, &negative_items)
 }
 
 /// AOT regex optimization, copy from webpack https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/util/compileBooleanMatcher.js#L134-L233
-pub(crate) fn items_to_regexp(items_arr: Vec<String>) -> String {
+fn items_to_regexp(mut items_arr: Vec<&str>) -> String {
   if items_arr.len() == 1 {
-    return quote_meta(&items_arr[0]);
+    return quote_meta(items_arr[0]);
   }
 
   let mut finished_items = Vec::new();
-  let mut items_set: Vec<&str> = items_arr.iter().map(|s| s.as_str()).collect();
-  items_set.sort_unstable();
 
   // Merge single char items: (a|b|c|d|ef) => ([abcd]|ef)
-  let count_of_single_char_items = items_set
+  let count_of_single_char_items = items_arr
     .iter()
-    .filter(|&item| item.chars().count() == 1)
+    .filter(|item| item.chars().count() == 1)
     .count();
 
   // Special case for only single char items
-  if count_of_single_char_items == items_set.len() {
-    let items_arr = items_set.into_iter().collect::<Vec<_>>();
-    let single_char_items = items_arr.join("");
-    return concat_string!("[", quote_meta(&single_char_items), "]");
+  if count_of_single_char_items == items_arr.len() {
+    items_arr.sort_unstable();
+    return concat_string!("[", quote_meta(&items_arr.join("")), "]");
   }
 
-  // align with js insertion order https://github.com/webpack/webpack/blob/1f99ad6367f2b8a6ef17cce0e058f7a67fb7db18/lib/util/compileBooleanMatcher.js#L152
-  let mut items = items_arr.iter().cloned().collect::<BTreeSet<_>>();
+  let mut items = items_arr.into_iter().collect::<BTreeSet<_>>();
 
   if count_of_single_char_items > 2 {
     let mut single_char_items: String = String::new();
     let mut new_items = BTreeSet::new();
     for item in items {
       if item.chars().count() == 1 {
-        single_char_items += &item;
+        single_char_items += item;
         continue;
       }
       new_items.insert(item);
@@ -113,7 +116,7 @@ pub(crate) fn items_to_regexp(items_arr: Vec<String>) -> String {
 
   // Special case for 2 items with common prefix/suffix
   if finished_items.is_empty() && items.len() == 2 {
-    let prefix = get_common_prefix(items.iter().map(|item| item.as_str()));
+    let prefix = get_common_prefix(items.iter().copied());
     let suffix = get_common_suffix(items.iter().map(|item| &item[prefix.len()..]));
 
     if !prefix.is_empty() || !suffix.is_empty() {
@@ -127,8 +130,7 @@ pub(crate) fn items_to_regexp(items_arr: Vec<String>) -> String {
               .strip_prefix(prefix)
               .expect("should strip prefix")
               .strip_suffix(suffix)
-              .expect("should strip suffix")
-              .to_string())
+              .expect("should strip suffix"))
             .collect::<Vec<_>>()
         ),
         quote_meta(suffix)
@@ -152,10 +154,7 @@ pub(crate) fn items_to_regexp(items_arr: Vec<String>) -> String {
     {
       return format!(
         "{}{}",
-        items_to_regexp(vec![
-          a[0..a.len() - 1].to_string(),
-          b[0..b.len() - 1].to_string()
-        ]),
+        items_to_regexp(vec![&a[..a.len() - 1], &b[..b.len() - 1]]),
         quote_meta(&a[a.len() - 1..])
       );
     }
@@ -189,16 +188,13 @@ pub(crate) fn items_to_regexp(items_arr: Vec<String>) -> String {
   );
 
   for prefixed_items in prefixed {
-    let prefix = get_common_prefix(prefixed_items.iter().map(|item| item.as_str()));
+    let prefix = get_common_prefix(prefixed_items.iter().copied());
     finished_items.push(concat_string!(
       quote_meta(prefix),
       items_to_regexp(
         prefixed_items
           .iter()
-          .map(|item| item
-            .strip_prefix(prefix)
-            .expect("should strip prefix")
-            .to_string())
+          .map(|item| item.strip_prefix(prefix).expect("should strip prefix"))
           .collect::<Vec<_>>()
       )
     ));
@@ -242,15 +238,12 @@ pub(crate) fn items_to_regexp(items_arr: Vec<String>) -> String {
   );
 
   for suffixed_items in suffixed {
-    let suffix = get_common_suffix(suffixed_items.iter().map(|item| item.as_str()));
+    let suffix = get_common_suffix(suffixed_items.iter().copied());
     finished_items.push(concat_string!(
       items_to_regexp(
         suffixed_items
           .iter()
-          .map(|item| item
-            .strip_suffix(suffix)
-            .expect("should strip suffix")
-            .to_string())
+          .map(|item| item.strip_suffix(suffix).expect("should strip suffix"))
           .collect::<Vec<_>>()
       ),
       quote_meta(suffix)
@@ -272,7 +265,7 @@ pub(crate) fn items_to_regexp(items_arr: Vec<String>) -> String {
 
 fn pop_common_items<T, F, G>(items_set: &mut BTreeSet<T>, get_key: F, condition: G) -> Vec<Vec<T>>
 where
-  T: Clone + PartialEq + Eq + std::hash::Hash + Ord,
+  T: Copy + Ord,
   F: Fn(&T) -> Option<String>,
   G: Fn(&[T]) -> bool,
 {
@@ -281,7 +274,7 @@ where
   for item in items_set.iter() {
     if let Some(key) = get_key(item) {
       let list = map.entry(key).or_default();
-      list.push(item.clone());
+      list.push(*item);
     }
   }
 

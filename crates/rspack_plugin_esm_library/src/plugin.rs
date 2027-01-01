@@ -364,8 +364,20 @@ async fn js_chunk_hash(
   chunk_ukey: &ChunkUkey,
   hasher: &mut RspackHasher,
 ) -> Result<()> {
+  // The ESM runtime exports can change without changing the shared bootstrap.
+  for global in crate::render::inline_runtime_exports(compilation, chunk_ukey) {
+    std::hash::Hash::hash(&global, hasher);
+  }
   // Changes to a moved entry must invalidate the facade's cached JavaScript.
   if let Some(link) = self.links.borrow().get(chunk_ukey) {
+    // A namespace import or export may change when only another chunk is rebuilt.
+    if !link.namespace_links.is_empty() {
+      std::hash::Hash::hash(&link.namespace_links, hasher);
+      std::hash::Hash::hash(&link.namespace_refresh, hasher);
+      for initializer in link.namespace_initializers.values() {
+        std::hash::Hash::hash(initializer, hasher);
+      }
+    }
     for (owner, request) in &link.facade_star_exports {
       compilation
         .build_chunk_graph_artifact
@@ -514,11 +526,15 @@ fn additional_chunk_runtime_requirements(
     runtime_requirements.insert(RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
   }
 
-  if let Some(link) = self.links.borrow().get(chunk_ukey) {
-    let mut interops = link.required.values();
-    if interops.any(|i| i.namespace_object.is_some() || i.namespace_object2.is_some()) {
-      runtime_requirements.insert(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
-    }
+  if let Some(link) = self.links.borrow().get(chunk_ukey)
+    && (!link.namespace_initializers.is_empty()
+      || link.required.iter().any(|(&module, interop)| {
+        interop
+          .namespaces()
+          .any(|(_, mode)| !link.namespace_getters.contains_key(&(module, mode)))
+      }))
+  {
+    runtime_requirements.insert(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
   }
 
   // Add REQUIRE_SCOPE only when runtime_requirements actually contain globals

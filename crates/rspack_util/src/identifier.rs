@@ -94,11 +94,11 @@ fn byte_eq_mask(value: u64, pattern: u64) -> u64 {
     & 0x8080_8080_8080_8080
 }
 
-#[inline]
+#[inline(always)]
 fn relative_to_context_fast_with_query<'a>(
   context: &str,
   path: &'a str,
-) -> Option<(&'a str, Option<&'a str>)> {
+) -> Option<(bool, &'a str)> {
   // On Windows a leading slash can be root-relative and '\\' is a separator.
   if !cfg!(unix) {
     return None;
@@ -123,8 +123,8 @@ fn relative_to_context_fast_with_query<'a>(
     return None;
   }
   match rest {
-    [] => return Some(("", None)),
-    [b'?', ..] => return Some(("", Some(&path[context_len..]))),
+    [] => return Some((true, "")),
+    [b'?', ..] => return Some((true, &path[context_len..])),
     [b'/', ..] => {}
     _ => return None,
   }
@@ -144,14 +144,11 @@ fn relative_to_context_fast_with_query<'a>(
         let offset = (mask.trailing_zeros() / 8) as usize;
         let delimiter = index + offset;
         let segment = &path_bytes[segment_start..delimiter];
-        if segment.is_empty()
-          || (segment.len() == 1 && segment[0] == b'.')
-          || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
-        {
+        if matches!(segment, b"" | b"." | b"..") {
           return None;
         }
         if path_bytes[delimiter] == b'?' {
-          return Some((&path[relative_start..delimiter], Some(&path[delimiter..])));
+          return Some((false, &path[relative_start..]));
         }
         segment_start = delimiter + 1;
         mask &= mask - 1;
@@ -161,14 +158,11 @@ fn relative_to_context_fast_with_query<'a>(
       let byte = path_bytes[index];
       if byte == b'/' || byte == b'?' {
         let segment = &path_bytes[segment_start..index];
-        if segment.is_empty()
-          || (segment.len() == 1 && segment[0] == b'.')
-          || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
-        {
+        if matches!(segment, b"" | b"." | b"..") {
           return None;
         }
         if byte == b'?' {
-          return Some((&path[relative_start..index], Some(&path[index..])));
+          return Some((false, &path[relative_start..]));
         }
         segment_start = index + 1;
       }
@@ -176,14 +170,47 @@ fn relative_to_context_fast_with_query<'a>(
     }
   }
   let segment = &path_bytes[segment_start..];
-  if segment.is_empty()
-    || (segment.len() == 1 && segment[0] == b'.')
-    || (segment.len() == 2 && segment[0] == b'.' && segment[1] == b'.')
-  {
+  if matches!(segment, b"" | b"." | b"..") {
     return None;
   }
-  Some((&path[relative_start..], None))
+  Some((false, &path[relative_start..]))
 }
+
+// Count only complete matching blocks. The byte offset may fall inside a UTF-8 character.
+#[cfg(unix)]
+#[inline]
+fn matching_prefix_bytes(a: &[u8], b: &[u8]) -> usize {
+  const BLOCK_SIZE: usize = 16;
+  let (a, _) = a.as_chunks::<BLOCK_SIZE>();
+  let (b, _) = b.as_chunks::<BLOCK_SIZE>();
+  a.iter().zip(b).take_while(|(a, b)| a == b).count() * BLOCK_SIZE
+}
+
+// `.` and `..` in the shared prefix normalize identically in both paths.
+#[cfg(unix)]
+fn sibling_request<'a>(mut context: &str, path: &'a str) -> Option<(usize, &'a str)> {
+  let matched_bytes = matching_prefix_bytes(context.as_bytes(), path.as_bytes());
+  let mut parents = 0;
+  while context.len() > matched_bytes
+    && !path.as_bytes()[matched_bytes..].starts_with(&context.as_bytes()[matched_bytes..])
+  {
+    let (base, name) = context.rsplit_once('/')?;
+    if matches!(name, "" | "." | "..") {
+      return None;
+    }
+    context = base;
+    parents += 1;
+  }
+  if parents == 0 || context.ends_with('/') {
+    return None;
+  }
+  let (same, suffix) = relative_to_context_fast_with_query(context, path)?;
+  if same {
+    return None;
+  }
+  Some((parents, suffix))
+}
+
 #[inline]
 fn push_relative_path_to_request(rel: &str, out: &mut String) {
   let bytes = rel.as_bytes();
@@ -217,13 +244,24 @@ pub fn push_absolute_to_request(context: &str, maybe_absolute_path: &str, out: &
       return;
     }
 
-    if let Some((relative_resource, query_part)) =
+    if let Some((same, relative_resource)) =
       relative_to_context_fast_with_query(context, maybe_absolute_path)
     {
-      push_relative_path_to_request(relative_resource, out);
-      if let Some(query_part) = query_part {
-        out.push_str(query_part);
+      out.push_str("./");
+      if same {
+        out.push('.');
       }
+      out.push_str(relative_resource);
+      return;
+    }
+
+    #[cfg(unix)]
+    if let Some((parents, suffix)) = sibling_request(context, maybe_absolute_path) {
+      out.reserve(parents * 3 + suffix.len());
+      for _ in 0..parents {
+        out.push_str("../");
+      }
+      out.push_str(suffix);
       return;
     }
 

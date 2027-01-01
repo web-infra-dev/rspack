@@ -11,12 +11,12 @@ use rspack_core::{
   CompilationOptimizeDependencies, ConnectionState, DependencyExtraMeta, DependencyId,
   ExportProvided, ExportsInfoArtifact, ExportsType, FactoryMeta, GetTargetResult, Logger, Module,
   ModuleFactoryCreateData, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection,
-  ModuleIdentifier, NormalModuleFactoryModule, NormalModuleFactoryModuleData,
-  OptimizationBailoutItem, Plugin, ResolveFilterFnTy, ResolvedExportInfoTarget,
-  SideEffectsDoOptimize, SideEffectsDoOptimizeMoveTarget, SideEffectsOptimizeArtifact,
-  SideEffectsState, SideEffectsStateArtifact,
+  ModuleIdentifier, NormalModuleFactoryModule, NormalModuleFactoryModuleData, Plugin,
+  ResolveFilterFnTy, ResolvedExportInfoTarget, SideEffectsDoOptimize,
+  SideEffectsDoOptimizeMoveTarget, SideEffectsOptimizeArtifact, SideEffectsState,
+  SideEffectsStateArtifact, UsedNamePath,
   build_module_graph::BuildModuleGraphArtifact,
-  can_move_target, get_target,
+  can_move_target, copy_export_path, get_target,
   incremental::{self, IncrementalPasses, Mutation},
 };
 use rspack_error::{Diagnostic, Result};
@@ -35,7 +35,6 @@ use crate::{
 };
 
 pub static SIDE_EFFECTS_FLAG_PLUGIN_STAGE: i32 = FLAG_DEPENDENCY_EXPORTS_STAGE + 10;
-const CALL_WITH_SIDE_EFFECTS_BAILOUT: &str = "Call with side effects";
 
 #[derive(Debug)]
 struct OwningSideEffects {
@@ -285,16 +284,7 @@ async fn finish_modules(
       *module_identifier,
       SideEffectsState {
         side_effect_free: baseline_side_effect_free && !has_impure_deferred_check,
-        optimization_bailouts_to_add: if has_impure_deferred_check {
-          vec![OptimizationBailoutItem::Message(String::from(
-            CALL_WITH_SIDE_EFFECTS_BAILOUT,
-          ))]
-        } else {
-          Vec::new()
-        },
-        optimization_bailouts_to_remove: vec![OptimizationBailoutItem::Message(String::from(
-          CALL_WITH_SIDE_EFFECTS_BAILOUT,
-        ))],
+        has_impure_deferred_check,
       },
     );
   }
@@ -599,6 +589,16 @@ fn has_single_star_reexport(module: &dyn Module) -> bool {
       .all(|name| *name == *JS_DEFAULT_KEYWORD)
 }
 
+fn redirect_ids(export: Option<UsedNamePath>, ids: &[Atom]) -> UsedNamePath {
+  let suffix = ids.get(1..).unwrap_or_default();
+  let mut path = export.unwrap_or_default();
+  if !suffix.is_empty() {
+    path.reserve_exact(suffix.len());
+    path.extend(suffix.iter().cloned());
+  }
+  path
+}
+
 #[tracing::instrument("can_optimize_connection", level = "trace", skip_all)]
 fn can_optimize_connection(
   connection: &ModuleGraphConnection,
@@ -631,7 +631,7 @@ fn can_optimize_connection(
       return None;
     }
     return Some(SideEffectsDoOptimize {
-      ids: dep.get_ids(module_graph).to_vec(),
+      ids: copy_export_path(dep.get_ids(module_graph)),
       target_module,
       need_move_target: None,
     });
@@ -705,10 +705,10 @@ fn can_optimize_connection(
       _ => return Some(target),
     }
 
-    target
-      .export
-      .get_or_insert_with(Vec::new)
-      .insert(0, JS_DEFAULT_KEYWORD.clone());
+    let path = target.export.get_or_insert_default();
+    // Reserve for both the default prefix and the suffix appended by redirect_ids.
+    path.reserve_exact(ids.len().max(1));
+    path.insert(0, JS_DEFAULT_KEYWORD.clone());
     Some(target)
   };
 
@@ -726,24 +726,17 @@ fn can_optimize_connection(
     )?;
     let ids = dep.get_ids(module_graph);
     let target = esm_target(target, ids)?;
-    let processed_ids = target.export.as_ref().map_or_else(
-      || ids.get(1..).unwrap_or_default().to_vec(),
-      |item| {
-        let mut ret = item.clone();
-        ret.extend_from_slice(ids.get(1..).unwrap_or_default());
-        ret
-      },
-    );
+    // Moving the target must not include the suffix from the importing dependency.
     let need_move_target = match export_info {
       Cow::Borrowed(export_info) => Some(SideEffectsDoOptimizeMoveTarget {
         export_info: export_info.id(),
-        target_export: target.export,
+        target_export: target.export.as_deref().map(<[Atom]>::to_vec),
       }),
       Cow::Owned { .. } => None,
     };
 
     return Some(SideEffectsDoOptimize {
-      ids: processed_ids,
+      ids: redirect_ids(target.export, ids),
       target_module: target.module,
       need_move_target,
     });
@@ -780,16 +773,8 @@ fn can_optimize_connection(
     }
     let target = esm_target(target, ids)?;
 
-    let processed_ids = target.export.map_or_else(
-      || ids[1..].to_vec(),
-      |mut item| {
-        item.extend_from_slice(&ids[1..]);
-        item
-      },
-    );
-
     return Some(SideEffectsDoOptimize {
-      ids: processed_ids,
+      ids: redirect_ids(target.export, ids),
       target_module: target.module,
       need_move_target: None,
     });

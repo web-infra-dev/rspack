@@ -66,9 +66,6 @@ impl Compiler {
       let mut removed_files: InternedPathSet = InternedPathSet::default();
       removed_files.extend(deleted_files.iter().map(InternedPath::from));
 
-      let mut all_files = modified_files.clone();
-      all_files.extend(removed_files.iter().cloned());
-
       self.resolver_factory.clear_cache();
       self.loader_resolver_factory.clear_cache();
       self.plugin_driver.clear_cache(self.compilation.id());

@@ -4,6 +4,7 @@
 mod source_map_input;
 
 pub use bytes_str::BytesStr;
+use compact_str::CompactString;
 use rkyv::{
   Place,
   rancor::{Fallible, Source as RkyvSource},
@@ -111,7 +112,7 @@ pub struct CacheableReplacement {
   /// End offset.
   pub end: u32,
   /// Replacement content.
-  pub content: String,
+  pub content: CompactString,
   /// Replacement name.
   pub name: Option<String>,
   /// Enforce order: 0 = Pre, 1 = Normal, 2 = Post.
@@ -280,7 +281,7 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
       .map(|r| CacheableReplacement {
         start: r.start(),
         end: r.end(),
-        content: r.content().to_string(),
+        content: r.content().into(),
         name: r.name().map(|n| n.to_string()),
         enforce: match r.enforce() {
           ReplacementEnforce::Pre => 0,
@@ -351,7 +352,13 @@ pub fn from_cacheable(cacheable: CacheableSource) -> BoxSource {
             panic!("Invalid enforce value in cached replacement: {}", r.enforce)
           }
         };
-        source.replace_with_enforce(r.start, r.end, r.content, r.name, enforce);
+        source.add_replacement(
+          r.start,
+          r.end,
+          r.content,
+          r.name.map(|name| Box::new(name.into())),
+          enforce,
+        );
       }
       source.boxed()
     }
