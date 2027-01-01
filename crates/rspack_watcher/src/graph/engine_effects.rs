@@ -55,13 +55,16 @@ impl WatcherEngine {
     if parent_path == child_path {
       return;
     }
-    let guard_sub = self.watch_entry(
+    // Parent guards handle recovery via ParentChecked and entry events.
+    // They never consume attach notices, which may probe the path again.
+    let guard_sub = self.watch_entry_inner(
       &parent_path,
       child_path,
       1,
       SubConsumer::ParentGuard {
         child_dir: child_id,
       },
+      true,
     );
     if let Some(child_dw) = self.dirs.get_mut(child_id) {
       child_dw.parent_guard = Some(guard_sub);
