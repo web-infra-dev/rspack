@@ -493,10 +493,9 @@ async fn finish_modules(
 
   for (runtime, export, module_identifier) in runtime_info {
     if let Some(export) = export {
-      let export_info = exports_info_artifact
+      let info = exports_info_artifact
         .get_exports_info_data_mut(&module_identifier)
         .ensure_export_info(&(export.as_str()).into());
-      let info = export_info.as_data_mut(exports_info_artifact);
       info.set_used(UsageState::Used, Some(&runtime));
       info.set_can_mangle_use(Some(false));
       info.set_can_inline_use(Some(CanInlineUse::No));

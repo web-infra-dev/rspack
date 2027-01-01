@@ -697,7 +697,7 @@ fn merge_export(
     .as_data_mut(exports_info_artifact)
     .ensure_export_info(name);
   changed |= set_export_base_info(
-    export_info.as_data_mut(exports_info_artifact),
+    export_info,
     can_mangle,
     terminal_binding,
     inlinable,
@@ -705,6 +705,7 @@ fn merge_export(
     this_free,
   );
 
+  let export_info = export_info.id();
   if let Some(exports) = exports {
     let (merge_changed, merge_dependencies) = merge_nested_exports(
       mg,
