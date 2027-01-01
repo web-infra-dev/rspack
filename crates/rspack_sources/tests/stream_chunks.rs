@@ -1,5 +1,6 @@
 use rspack_sources::{
-  MapOptions, Mapping, SourceMap, encode_mappings, m,
+  ConcatSource, MapOptions, Mapping, OriginalSource, ReplaceSource, Source, SourceMap,
+  encode_mappings, m,
   stream_chunks::{GeneratedInfo, stream_chunks_default},
 };
 
@@ -75,4 +76,20 @@ fn collapsed_utf16_columns_keep_only_generated_empty_spans() {
     ]
   );
   assert_eq!((end.generated_line, end.generated_column), (3, 0));
+}
+
+#[test]
+fn overlapping_edits_across_empty_and_multibyte_chunks() {
+  let inner = ConcatSource::new(
+    ["ab", "", "🦀", "cd", "ef", "", "gh"].map(|text| OriginalSource::new(text, "input.js")),
+  );
+  let mut source = ReplaceSource::new(inner);
+  source.replace_str(1, 7, "X");
+  source.replace_str(2, 8, "Y");
+  source.replace_str(8, 9, "Z");
+  source.replace_str(11, 12, "!");
+
+  let mut chunks = Vec::new();
+  source.rope(&mut |chunk| chunks.push(chunk));
+  assert_eq!(chunks, ["a", "X", "Y", "Z", "f", "g", "!"]);
 }
