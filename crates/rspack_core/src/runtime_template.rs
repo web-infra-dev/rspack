@@ -1075,11 +1075,7 @@ impl ModuleCodeTemplate {
       runtime_ids(runtime_condition),
       runtime_ids(negative_runtime.as_ref().unwrap_or(runtime_condition)),
     )
-    .render(
-      self
-        .render_runtime_globals(&RuntimeGlobals::RUNTIME_ID)
-        .as_str(),
-    )
+    .render(self.render_runtime_globals_str(&RuntimeGlobals::RUNTIME_ID))
   }
 
   pub fn throw_missing_module_error_block(&self, request: &str) -> String {
