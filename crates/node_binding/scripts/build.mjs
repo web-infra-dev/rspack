@@ -88,6 +88,11 @@ async function build() {
 		if (values.profile === "release-debug") {
 			features.push("system-allocator");
 		}
+		if (values.profile === "profiling") {
+			// Limit ThinLTO function imports to reduce binding size.
+			// https://bugzilla.mozilla.org/show_bug.cgi?id=1592981
+			rustflags.push("-Cllvm-args=-import-instr-limit=10");
+		}
 		args.push("--no-dts-cache");
 		if (process.env.SFTRACE) {
 			features.push("sftrace-setup");

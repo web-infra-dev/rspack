@@ -11,7 +11,6 @@ use rspack_core::{ChunkUkey, Compilation, Module, ModuleIdentifier, SourceType};
 use rspack_error::Result;
 use rspack_regex::RspackRegex;
 use rustc_hash::{FxHashMap, FxHashSet};
-use smallvec::SmallVec;
 
 pub type ChunkFilterFunc =
   Arc<dyn Fn(&ChunkUkey, &Compilation) -> BoxFuture<'static, Result<bool>> + Sync + Send>;
@@ -265,13 +264,25 @@ pub fn get_module_sizes<T: ParallelIterator<Item = ModuleIdentifier>>(
         .module_by_identifier(&module)
         .expect("should have module");
       let sizes = match module.source_types(module_graph) {
-        [ty] => SmallVec::from_buf([(*ty, module.size(Some(ty)))]),
-        types => types
-          .iter()
-          .map(|ty| (*ty, module.size(Some(ty))))
-          .collect::<FxHashMap<_, _>>()
-          .into_iter()
-          .collect(),
+        [ty] => {
+          let size = module.size(Some(ty));
+          let bytes = size as u32;
+          // The bitwise round trip also excludes -0. Reuse the conversion
+          // across candidates while keeping the original f64 for normal sums.
+          if f64::from(bytes).to_bits() == size.to_bits() {
+            SourceSizes::Exact((*ty, size), bytes)
+          } else {
+            SourceSizes::Single((*ty, size))
+          }
+        }
+        types => SourceSizes::Other(
+          types
+            .iter()
+            .map(|ty| (*ty, module.size(Some(ty))))
+            .collect::<FxHashMap<_, _>>()
+            .into_iter()
+            .collect(),
+        ),
       };
       (module.identifier(), ModuleSourceSizes(sizes))
     })
@@ -288,24 +299,46 @@ pub struct FallbackCacheGroup {
   pub automatic_name_delimiter: String,
 }
 
-/// Immutable module sizes are traversed for many different candidates. Keep the
-/// common single source type inline, retaining the original map's iteration
-/// order so size accumulation performs the same floating-point operations.
+// Keep single entries inline. The exact byte count fits next to the enum
+// discriminant without adding a separate flag to every module's size record.
 #[derive(Debug)]
-pub struct ModuleSourceSizes(SmallVec<[(SourceType, f64); 1]>);
+enum SourceSizes {
+  Exact((SourceType, f64), u32),
+  Single((SourceType, f64)),
+  Other(Box<[(SourceType, f64)]>),
+}
+
+/// Immutable sizes retain the original map's iteration order for floating-point sums.
+#[derive(Debug)]
+pub struct ModuleSourceSizes(SourceSizes);
 
 impl ModuleSourceSizes {
+  fn as_slice(&self) -> &[(SourceType, f64)] {
+    match &self.0 {
+      SourceSizes::Exact(entry, _) | SourceSizes::Single(entry) => std::slice::from_ref(entry),
+      SourceSizes::Other(entries) => entries,
+    }
+  }
+
+  /// The sole contribution is an exactly representable nonnegative integer.
+  pub(crate) fn single_exact_integer(&self) -> Option<(SourceType, u64)> {
+    match self.0 {
+      SourceSizes::Exact((ty, _), bytes) => Some((ty, u64::from(bytes))),
+      _ => None,
+    }
+  }
+
   pub fn iter(&self) -> impl Iterator<Item = (&SourceType, &f64)> {
-    self.0.iter().map(|(ty, size)| (ty, size))
+    self.as_slice().iter().map(|(ty, size)| (ty, size))
   }
 
   pub fn values(&self) -> impl Iterator<Item = &f64> {
-    self.0.iter().map(|(_, size)| size)
+    self.as_slice().iter().map(|(_, size)| size)
   }
 
   pub fn get(&self, ty: &SourceType) -> Option<&f64> {
     self
-      .0
+      .as_slice()
       .iter()
       .find_map(|(source_type, size)| (source_type == ty).then_some(size))
   }
@@ -315,7 +348,7 @@ impl ModuleSourceSizes {
   }
 
   pub fn is_empty(&self) -> bool {
-    self.0.is_empty()
+    self.as_slice().is_empty()
   }
 }
 

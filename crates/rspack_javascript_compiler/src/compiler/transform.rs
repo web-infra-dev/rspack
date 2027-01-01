@@ -571,147 +571,62 @@ impl<'a> JavaScriptTransformer<'a> {
     &self,
     input_src_map: &InputSourceMap,
   ) -> Result<Option<RspackSourceMap>, anyhow::Error> {
-    let fm = &self.fm;
-    let name = &self.fm.name;
-    let read_inline_sourcemap =
-      |data_url: Option<&str>| -> Result<Option<RspackSourceMap>, anyhow::Error> {
-        match data_url {
-          Some(data_url) => {
-            let url = Url::parse(data_url)
-              .with_context(|| format!("failed to parse inline source map url\n{data_url}"))?;
-
-            let idx = match url.path().find("base64,") {
-              Some(v) => v,
-              None => {
-                bail!("failed to parse inline source map: not base64: {url:?}")
-              }
-            };
-
-            let content = url.path()[idx + "base64,".len()..].trim();
-
-            let res = base64::decode_to_vec(content.as_bytes())
-              .context("failed to decode base64-encoded source map")?;
-
-            Ok(Some(RspackSourceMap::from_bytes(res).context(
-              "failed to read input source map from inlined base64 encoded \
-                                string",
-            )?))
-          }
-          None => {
-            bail!("failed to parse inline source map: `sourceMappingURL` not found")
-          }
-        }
-      };
-
-    let read_file_sourcemap =
-      |data_url: Option<&str>| -> Result<Option<RspackSourceMap>, anyhow::Error> {
-        match name.as_ref() {
-          FileName::Real(filename) => {
-            use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf};
-
-            let filename = filename.as_path().assert_utf8();
-            let dir = match filename.parent() {
-              Some(v) => v,
-              None => {
-                bail!("unexpected: root directory is given as a input file")
-              }
-            };
-
-            let map_path = match data_url {
-              Some(data_url) => {
-                let mut map_path = dir.join(data_url);
-                if !map_path.exists() {
-                  // Old behavior. This check would prevent
-                  // regressions.
-                  // Perhaps it shouldn't be supported. Sometimes
-                  // developers don't want to expose their source
-                  // code.
-                  // Map files are for internal troubleshooting
-                  // convenience.
-                  map_path = PathBuf::from(format!("{filename}.map"));
-                  if !map_path.exists() {
-                    bail!(
-                      "failed to find input source map file {:?} in \
-                                                  {:?} file",
-                      map_path.as_str(),
-                      filename.as_str()
-                    )
-                  }
-                }
-
-                Some(map_path)
-              }
-              None => {
-                // Old behavior.
-                let map_path = PathBuf::from(concat_string!(filename.as_str(), ".map"));
-                if map_path.exists() {
-                  Some(map_path)
-                } else {
-                  None
-                }
-              }
-            };
-
-            match map_path {
-              Some(map_path) => {
-                let content = std::fs::read(&map_path);
-
-                // Old behavior.
-                let content = content?;
-
-                Ok(Some(RspackSourceMap::from_bytes(content).with_context(
-                  || {
-                    format!(
-                      "failed to read input source map
-                                  from file at {map_path}"
-                    )
-                  },
-                )?))
-              }
-              None => Ok(None),
-            }
-          }
-          _ => Ok(None),
-        }
-      };
-
-    let read_sourcemap = || -> Option<RspackSourceMap> {
-      let s = "sourceMappingURL=";
-      let idx = fm.src.rfind(s);
-
-      let data_url = idx.map(|idx| {
-        let data_idx = idx + s.len();
-        if let Some(end) = fm.src[data_idx..].find('\n').map(|i| i + data_idx + 1) {
-          &fm.src[data_idx..end]
-        } else {
-          &fm.src[data_idx..]
-        }
-      });
-
-      match read_inline_sourcemap(data_url) {
-        Ok(r) => r,
-        Err(_err) => {
-          // Load original source map if possible
-          read_file_sourcemap(data_url).unwrap_or(None)
-        }
+    match input_src_map {
+      InputSourceMap::Bool(false) => return Ok(None),
+      InputSourceMap::Str(s) if s != "inline" => {
+        return RspackSourceMap::from_json(s.clone())
+          .map(Some)
+          .context("failed to read input source map from user-provided sourcemap");
       }
+      _ => {}
+    }
+
+    let fm = &self.fm;
+    let marker = memchr::memmem::Finder::new("sourceMappingURL=");
+    let bytes = fm.src.as_bytes();
+    // Try the footer first. Search the entire input on a miss, including markers
+    // that straddle the start of the footer.
+    let footer = bytes.len().checked_sub(256);
+    let data_url = footer.into_iter().chain([0]).find_map(|offset| {
+      let index = marker.find_iter(&bytes[offset..]).last()?;
+      let url = &fm.src[offset + index + marker.needle().len()..];
+      Some(url.split_inclusive('\n').next().unwrap_or_default())
+    });
+
+    let read_inline_sourcemap = |data_url: &str| -> Option<RspackSourceMap> {
+      let url = Url::parse(data_url).ok()?;
+      let (_, content) = url.path().split_once("base64,")?;
+      let bytes = base64::decode_to_vec(content.trim().as_bytes()).ok()?;
+      RspackSourceMap::from_bytes(bytes).ok()
     };
 
-    // Load original source map
-    match input_src_map {
-      InputSourceMap::Bool(false) => Ok(None),
-      InputSourceMap::Bool(true) => Ok(read_sourcemap()),
-      InputSourceMap::Str(s) => {
-        if s == "inline" {
-          Ok(read_sourcemap())
-        } else {
-          // Load source map passed by user
-          Ok(Some(RspackSourceMap::from_json(s.clone()).context(
-            "failed to read input source map from user-provided sourcemap",
-          )?))
+    // Automatic source map discovery is best-effort, including malformed sidecars.
+    let read_file_sourcemap = || -> Option<RspackSourceMap> {
+      use rspack_paths::{AssertUtf8, Utf8PathBuf as PathBuf, parent_path};
+
+      let FileName::Real(filename) = fm.name.as_ref() else {
+        return None;
+      };
+      let filename = filename.as_path().assert_utf8();
+      let dir = parent_path(filename)?;
+      let path = match data_url.map(|url| dir.join(url)) {
+        Some(path) if path.exists() => path,
+        _ => {
+          let path = PathBuf::from(concat_string!(filename.as_str(), ".map"));
+          if !path.exists() {
+            return None;
+          }
+          path
         }
-      }
-    }
+      };
+      RspackSourceMap::from_bytes(std::fs::read(path).ok()?).ok()
+    };
+
+    Ok(
+      data_url
+        .and_then(read_inline_sourcemap)
+        .or_else(read_file_sourcemap),
+    )
   }
 }
 

@@ -121,17 +121,6 @@ impl CachedSource {
     })
   }
 
-  fn is_ascii(&self) -> bool {
-    *self.cache.is_ascii.get_or_init(|| {
-      if let Some(chunks) = self.cache.chunks.get() {
-        return chunks.iter().all(|chunk| chunk.is_ascii());
-      }
-      let mut is_ascii = true;
-      self.inner.rope(&mut |chunk| is_ascii &= chunk.is_ascii());
-      is_ascii
-    })
-  }
-
   // Edits can make the mapping stream's end differ from the rendered text.
   // Compute it from the rope only when replaying a decoded map.
   fn generated_info(&self) -> GeneratedInfo {
@@ -183,19 +172,8 @@ impl Source for CachedSource {
     }
 
     let mut string = String::with_capacity(self.size());
-    if self.cache.is_ascii.get().is_none() {
-      let mut is_ascii = true;
-      for chunk in chunks {
-        if is_ascii {
-          is_ascii = chunk.is_ascii();
-        }
-        string.push_str(chunk);
-      }
-      let _ = self.cache.is_ascii.set(is_ascii);
-    } else {
-      for chunk in chunks {
-        string.push_str(chunk);
-      }
+    for chunk in chunks {
+      string.push_str(chunk);
     }
     SourceValue::String(Cow::Owned(string))
   }
@@ -272,7 +250,11 @@ impl<'source> CachedSourceChunks<'source> {
     let source = self
       .source
       .get_or_init(|| self.cache_source.source().into_string_lossy());
-    let is_ascii = self.cache_source.is_ascii();
+    let is_ascii = *self
+      .cache_source
+      .cache
+      .is_ascii
+      .get_or_init(|| source.is_ascii());
     TextSpan::with_known(source.as_ref(), is_ascii)
   }
 }

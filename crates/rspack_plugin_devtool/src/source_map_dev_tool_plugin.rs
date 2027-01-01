@@ -1,5 +1,6 @@
 use std::{
   borrow::Cow,
+  cell::LazyCell,
   hash::BuildHasher,
   sync::{Arc, LazyLock},
 };
@@ -112,16 +113,6 @@ fn normalize_relative_source_name_url(
   let source_map_path = source_map_path?;
   let base_url = Url::from_file_path(source_map_path).ok()?;
   base_url.join(source_name).ok().map(|url| url.to_string())
-}
-
-fn relative_source_name_from_url(
-  source_url: &str,
-  source_map_path: Option<&Utf8Path>,
-) -> Option<String> {
-  let source_map_path = source_map_path?;
-  let source_map_url = Url::from_file_path(source_map_path).ok()?;
-  let source_url = Url::parse(source_url).ok()?;
-  source_map_url.make_relative(&source_url)
 }
 
 /// Compute source references from a source map's sources list.
@@ -256,16 +247,6 @@ impl SourceNameWithBaseUrl {
     Self {
       source_name,
       unresolved_source_map_path,
-    }
-  }
-
-  fn render_for_source_map<'a>(&'a self, source_map_path: Option<&Utf8Path>) -> Cow<'a, str> {
-    match &self.source_name {
-      SourceName::Verbatim(source_name) => Cow::Borrowed(source_name),
-      SourceName::CanonicalResourceUrl(source_url) => {
-        relative_source_name_from_url(source_url, source_map_path)
-          .map_or(Cow::Borrowed(source_url.as_str()), Cow::Owned)
-      }
     }
   }
 }
@@ -834,16 +815,21 @@ impl SourceMapDevToolPlugin {
     debug_id: Option<&str>,
   ) {
     // Update source_map with deduplicated source names
+    let source_map_url = LazyCell::new(|| Url::from_file_path(source_map_path?).ok());
     source_map.set_sources(source_references.iter().map(|source_reference| {
-      reference_to_source_name_mapping
+      let entry = reference_to_source_name_mapping
         .get(source_reference)
         .unwrap_or_else(|| {
           panic!(
             "SourceMapDevToolPlugin: missing source name for reference '{source_reference:?}' in asset '{asset_filename}'."
           )
-        })
-        .render_for_source_map(source_map_path)
-        .into_owned()
+        });
+      match &entry.source_name {
+        SourceName::Verbatim(name) => name.clone(),
+        SourceName::CanonicalResourceUrl(url) => source_map_url.as_ref()
+          .and_then(|base| base.make_relative(&Url::parse(url).ok()?))
+          .unwrap_or_else(|| url.clone()),
+      }
     }));
 
     if let Some(asset_conditions) = &self.ignore_list {

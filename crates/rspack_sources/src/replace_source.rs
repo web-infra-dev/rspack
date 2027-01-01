@@ -328,7 +328,7 @@ impl ReplaceSource {
   /// processing. It uses binary search to find the correct insertion point
   /// when needed, or appends to the end if the replacement comes after all
   /// existing ones.
-  fn add_replacement(
+  pub(crate) fn add_replacement(
     &mut self,
     start: u32,
     end: u32,
@@ -396,10 +396,11 @@ impl Source for ReplaceSource {
     self.inner.rope(&mut |chunk| {
       let base = pos;
       pos += chunk.len();
-      if skip_until >= pos {
+      let mut cursor = base.max(skip_until);
+      if cursor >= pos {
         return;
       }
-      let mut cursor = base.max(skip_until);
+
       while let Some((edit, rest)) = remaining.split_first() {
         let start = edit.start as usize;
         if start >= pos {
@@ -412,16 +413,16 @@ impl Source for ReplaceSource {
         }
         on_chunk(edit.content());
         remaining = rest;
-        skip_until = skip_until.max(edit.end as usize);
-        if skip_until >= pos {
+        let end = edit.end as usize;
+        if end >= pos {
+          skip_until = end;
           return;
         }
-        cursor = cursor.max(skip_until);
+        cursor = cursor.max(end);
       }
-      if cursor < pos {
-        // SAFETY: cursor is within this chunk and lies on a UTF-8 boundary.
-        on_chunk(unsafe { chunk.get_unchecked(cursor - base..) });
-      }
+      // SAFETY: cursor starts inside the chunk and only advances to UTF-8
+      // boundaries strictly before its end.
+      on_chunk(unsafe { chunk.get_unchecked(cursor - base..) });
     });
     for edit in remaining {
       on_chunk(edit.content());

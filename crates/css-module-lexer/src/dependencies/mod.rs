@@ -175,10 +175,21 @@ impl<'s, W: HandleWarning<'s>> LexDependencies<'s, W> {
           let preparation =
             stream.prepare_declaration_after_ident(colon, custom, flat, property_local);
           if let DeclarationPreparation::Flat { .. } = preparation {
-            // Match the state after a generic name, colon and value. The
-            // normal recovery path still handles the semicolon, '}' or EOF.
+            // With no mode or open component, a semicolon in a block finishes
+            // this generic declaration without additional dependency events.
             self.declaration.reset();
             self.is_next_rule_prelude = false;
+            if !has_mode
+              && self.scope == Scope::InBlock
+              && self.balanced.is_empty()
+              && self.selector_square_depth == 0
+              && stream.consume_flat_declaration_semicolon()
+            {
+              // We are already in BlockItem. Neither value scan state nor a
+              // candidate was created for this declaration.
+              continue;
+            }
+            // Other boundaries still go through normal recovery.
             self.set_scan_context(stream, ScanContext::GenericValue);
             continue;
           }

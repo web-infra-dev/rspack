@@ -14,7 +14,7 @@ use rspack_core::{
 };
 use rspack_error::{Result, impl_empty_diagnosable_trait};
 use rspack_hash::{RspackHash, RspackHashDigest, RspackHasher};
-use rspack_util::{identifier::absolute_to_request, json_stringify_str};
+use rspack_util::identifier::absolute_to_request;
 
 use super::{
   consume_shared_fallback_dependency::ConsumeSharedFallbackDependency,
@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
   ConsumeVersion, EnhancedConsumeOptions, ShareScope, SharedIdentity,
-  utils::{json_stringify, module_identifier_namespace},
+  utils::module_identifier_namespace,
 };
 
 #[derive(Debug)]
@@ -283,24 +283,6 @@ impl Module for ConsumeSharedModule {
       .runtime_requirements_mut()
       .insert(RuntimeGlobals::SHARE_SCOPE_MAP);
 
-    let mut function = String::from("loaders.load");
-    let mut args = vec![
-      json_stringify(&self.options.share_scope),
-      json_stringify_str(&self.options.share_key),
-    ];
-    if let Some(version) = &self.options.required_version {
-      if self.options.strict_version {
-        function += "Strict";
-      }
-      if self.options.singleton {
-        function += "Singleton";
-      }
-      let version = json_stringify_str(&version.to_string());
-      args.push(format!("loaders.parseRange({version})"));
-      function += "VersionCheck";
-    } else if self.options.singleton {
-      function += "Singleton";
-    }
     let factory = self.options.import.as_ref().map(|fallback| {
       if self.options.eager {
         runtime_template.sync_module_factory(

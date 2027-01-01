@@ -626,6 +626,7 @@ needless_continue            = "warn"
 no_effect_underscore_binding = "warn"
 ref_binding_to_reference     = "warn"
 ref_option_ref               = "warn"
+same_length_and_capacity     = "warn"
 stable_sort_primitive        = "warn"
 uninlined_format_args        = "warn"
 unnecessary_box_returns      = "warn"
@@ -647,6 +648,11 @@ rest_pat_in_fully_bound_structs = "warn"
 verbose_file_reads              = "warn"
 # https://github.com/rustwasm/wasm-bindgen/issues/3944
 #mem_forget                      = "warn"
+
+# nursery
+collection_is_never_read   = "warn"
+debug_assert_with_mut_call = "warn"
+read_zero_byte_vec         = "warn"
 
 # performance
 iter_filter_is_ok       = "warn"

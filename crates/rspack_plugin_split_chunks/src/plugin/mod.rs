@@ -6,6 +6,7 @@ pub mod max_size;
 pub mod min_size;
 mod module_group;
 mod residual;
+mod tournament;
 
 use std::{borrow::Cow, cmp::Ordering, fmt::Debug, sync::Arc};
 
@@ -20,6 +21,7 @@ use rspack_util::{fx_hash::FxIndexMap, tracing_preset::TRACING_BENCH_TARGET};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::instrument;
 
+use self::tournament::GroupRanking;
 use crate::{
   CacheGroup, ChunkNameGetter, SplitChunkSizes,
   common::{FallbackCacheGroup, ModuleChunkMap},
@@ -190,7 +192,7 @@ impl SplitChunksPlugin {
       .map(|(_, groups)| groups.as_slice())
       .collect::<Vec<_>>();
     let native_matches =
-      self.prepare_native_cache_group_matches(&all_modules, &stages, compilation);
+      self.prepare_native_cache_group_matches(&all_modules, &module_chunks, &stages, compilation);
     let priority_len = priority_cache_groups.len();
     for (index, ((_, cache_groups), native_matches)) in priority_cache_groups
       .into_iter()
@@ -295,6 +297,7 @@ impl SplitChunksPlugin {
           compilation,
           available_module_chunks,
           &chunk_index_map,
+          &module_sizes,
         )
         .await?;
       tracing::trace!("prepared module_group_map {:#?}", module_group_map);
@@ -304,8 +307,9 @@ impl SplitChunksPlugin {
         .for_each(|(_, module_group)| module_group.prepare_modules_for_sizes_and_compare());
       self.ensure_min_size_fit(&mut module_group_map, &module_sizes);
 
+      let mut ranking = GroupRanking::Pending(module_group_map.len());
       while let Some((module_group_key, mut module_group)) =
-        self.find_best_module_group(&mut module_group_map, &module_sizes)
+        ranking.pop_best(&mut module_group_map, &module_sizes)
       {
         tracing::trace!(
           "ModuleGroup({}) wins, {:?} `ModuleGroup` remains",
@@ -606,10 +610,22 @@ impl SplitChunksPlugin {
 
         self.split_from_original_chunks(&used_chunks, new_chunk, compilation);
 
+        // A shared placement is a subset of the winner's modules. Only a
+        // complete placement can reuse the winner's already computed sum.
+        let placed_exact_size = match &placed_module_chunks {
+          ModuleChunkMap::Shared { modules, .. }
+            if !module_group_map.is_empty() && modules.len() == module_group.modules.len() =>
+          {
+            module_group.exact_shared_size()
+          }
+          _ => None,
+        };
         self.remove_all_modules_from_other_module_groups(
           &placed_module_chunks,
           &mut module_group_map,
           &module_sizes,
+          placed_exact_size,
+          &mut ranking,
         );
 
         if has_named_groups && (has_lower_priority || !module_group_map.is_empty()) {
