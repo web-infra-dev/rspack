@@ -13,11 +13,13 @@
     window.secondScript = document.currentScript;
   </script>
   <title>test</title>
-  <style>
+  <style media="(min-width: 600px), print">
     .test {
-      background: red;
+      color: #ff0000;
     }
   </style>
+  <style>.example::after { content: "<\/StYle>"; }</style>
+  <style media="/* empty */">.invalid { color: red; invalid }</style>
 </head>
 <body>
 </body>
