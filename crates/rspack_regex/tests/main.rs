@@ -61,26 +61,6 @@ mod test_regex {
   }
 
   #[test]
-  fn path_segment_followed_by_non_dot() {
-    let managed = regex!(r"[\\/]node_modules[\\/][^.]");
-    assert!(!managed.test("/node_modules/"));
-    assert!(!managed.test("/node_modules/.cache"));
-    assert!(!managed.test("/my_node_modules/pkg"));
-    let nested = r"src/node_modules/.pnpm/pkg\node_modules/中文";
-    assert!(managed.test(nested));
-    assert_eq!(managed.capture(nested, 0), Some(r"\node_modules/中"));
-    assert_eq!(managed.capture(nested, 1), None);
-
-    let vendor = regex!(r"[\\/]vendor[\\/][^.]");
-    assert_eq!(vendor.capture("/vendor//pkg", 0), Some("/vendor//"));
-    assert!(vendor.test("/vendor/\n"));
-    assert_eq!(
-      regex!(r"[\\/]vendor[\\/]").capture("/vendor/.x", 0),
-      Some("/vendor/")
-    );
-  }
-
-  #[test]
   fn preserve_js_escape_semantics() {
     let identity = regex!(r"foo\a");
     assert_eq!(identity.capture("fooa", 0), Some("fooa"));

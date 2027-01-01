@@ -127,52 +127,17 @@ impl LiteralSearcher {
     let start = self.0.find(text.as_bytes())?;
     Some(start..start + self.0.needle().len())
   }
-}
 
-/// A literal path component between separators, optionally followed by [^.].
-#[derive(Clone, Debug, Hash)]
-pub struct Segment {
-  literal: LiteralSearcher,
-  require_non_dot: bool,
-}
-
-impl Segment {
-  fn try_compile(expr: &str) -> Option<Self> {
-    const SEP: &str = r"[\\/]";
-    let rest = expr.strip_prefix(SEP)?;
-    let (rest, require_non_dot) = match rest.strip_suffix("[^.]") {
-      Some(rest) => (rest, true),
-      None => (rest, false),
-    };
-    let segment = rest.strip_suffix(SEP)?;
-    if segment.is_empty() || segment.contains('/') || segment.chars().any(is_meta_character) {
-      return None;
-    }
-    Some(Self {
-      literal: LiteralSearcher::new(segment.as_bytes()),
-      require_non_dot,
-    })
-  }
-
-  pub(super) fn find(&self, text: &str) -> Option<std::ops::Range<usize>> {
+  pub(super) fn find_segment(&self, text: &str) -> Option<std::ops::Range<usize>> {
     let bytes = text.as_bytes();
-    let finder = &self.literal.0;
-    let len = finder.needle().len();
+    let len = self.0.needle().len();
     let mut start = 0;
     while bytes.len() - start >= len + 2 {
       // Leave room for both separators. The offset points just before the literal.
-      let left = start + finder.find(&bytes[start + 1..bytes.len() - 1])?;
+      let left = start + self.0.find(&bytes[start + 1..bytes.len() - 1])?;
       let right = left + len + 1;
       if matches!(bytes[left], b'/' | b'\\') && matches!(bytes[right], b'/' | b'\\') {
-        let end = right + 1;
-        if !self.require_non_dot {
-          return Some(left..end);
-        }
-        // [^.] consumes a character. A hidden directory can precede a later match.
-        let next = text[end..].chars().next()?;
-        if next != '.' {
-          return Some(left..end + next.len_utf8());
-        }
+        return Some(left..right + 1);
       }
       // The literal contains no separator, so no valid match can start
       // before the next separator. It might be right at the end of the literal.
@@ -229,7 +194,7 @@ pub enum Algo {
   /// Exact suffixes can be tested without invoking the JS regex engine.
   EndWith(EndWith),
   Contains(LiteralSearcher),
-  Segment(Segment),
+  Segment(LiteralSearcher),
   RustRegex(HashRustRegex),
   Regress(HashRegressRegex),
 }
@@ -245,8 +210,14 @@ impl Algo {
   fn try_compile(expr: &str, flags: &str) -> Option<Self> {
     // Avoid building HIR for plain path segments and unescaped literals.
     if flags.is_empty() {
-      if let Some(segment) = Segment::try_compile(expr) {
-        return Some(Self::Segment(segment));
+      if let Some(segment) = expr
+        .strip_prefix(r"[\\/]")
+        .and_then(|p| p.strip_suffix(r"[\\/]"))
+        && !segment.is_empty()
+        && !segment.contains('/')
+        && !segment.chars().any(is_meta_character)
+      {
+        return Some(Self::Segment(LiteralSearcher::new(segment.as_bytes())));
       }
       // A finder uses more memory than the regex for zero or one byte.
       if expr.len() > 1 && !expr.chars().any(is_meta_character) {
@@ -287,7 +258,7 @@ impl Algo {
     match self {
       Self::EndWith(suffix) => suffix.test(text),
       Self::Contains(literal) => literal.0.find(text.as_bytes()).is_some(),
-      Self::Segment(segment) => segment.find(text).is_some(),
+      Self::Segment(segment) => segment.find_segment(text).is_some(),
       Self::RustRegex(regex) => regex.regex.is_match(text),
       Self::Regress(regex) => regex.find(text).is_some(),
     }
