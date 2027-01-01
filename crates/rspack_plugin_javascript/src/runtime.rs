@@ -113,6 +113,7 @@ pub async fn render_chunk_modules(
       hooks,
       runtime_template,
       Some(module_runtime_scope.as_ref()),
+      None,
     )
   };
   let mut module_code_array = Vec::with_capacity(ordered_modules.len());
@@ -207,6 +208,7 @@ pub async fn render_module(
   hooks: &JavascriptModulesPluginHooks,
   runtime_template: &RuntimeCodeTemplate,
   module_runtime_scope: Option<&str>,
+  linked_source: Option<BoxSource>,
 ) -> Result<Option<(BoxSource, ChunkInitFragments)>> {
   let module_identifier = module.identifier();
   let chunk = compilation
@@ -216,7 +218,10 @@ pub async fn render_module(
   let code_gen_result = compilation
     .code_generation_results
     .get(&module_identifier, Some(chunk.runtime()));
-  let Some(origin_source) = code_gen_result.get(&SourceType::JavaScript) else {
+  let Some(origin_source) = linked_source
+    .as_ref()
+    .or_else(|| code_gen_result.get(&SourceType::JavaScript))
+  else {
     return Ok(None);
   };
 

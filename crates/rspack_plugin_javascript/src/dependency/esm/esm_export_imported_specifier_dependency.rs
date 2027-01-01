@@ -936,9 +936,7 @@ impl ESMExportImportedSpecifierDependency {
       .module_identifier_by_dependency_id(&self.id)
       .expect("namespace has a target");
     let ns = runtime_template.namespace_import(compilation, ctxt.data, *target, name, fake_type);
-    let value = format!(
-      r"/* reexport fake namespace object from non-ESM */ {name}_namespace_cache || ({name}_namespace_cache = {ns})"
-    );
+    let value = format!(r"/* reexport fake namespace object from non-ESM */ {ns}");
     let export_map = vec![(key, ESMExportBinding::Getter(value.into()))];
     let cache_var = format!("var {name}_namespace_cache;\n");
 

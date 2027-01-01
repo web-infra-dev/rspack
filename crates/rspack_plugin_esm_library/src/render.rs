@@ -66,7 +66,7 @@ fn is_css_only_module(
     || module.identifier().starts_with("css|")
 }
 
-fn replace_import_binding(
+fn replace_preserved_asset_import_binding(
   source: BoxSource,
   original_binding: &str,
   final_binding: &str,
@@ -245,12 +245,26 @@ impl EsmLibraryPlugin {
         let module = module_graph
           .module_by_identifier(m)
           .expect("should have module");
-        let preserved_asset_import = compilation
+        let code = compilation
           .code_generation_results
-          .get(m, Some(chunk.runtime()))
+          .get(m, Some(chunk.runtime()));
+        let preserved_asset_import = code
           .data()
           .get::<CodeGenerationDataPreservedAssetImport>()
           .cloned();
+        let mut linked = None;
+        if let Some(calls) = chunk_link.factory_calls.get(m)
+          && let Some(source) = code.get(&SourceType::JavaScript)
+        {
+          for (key, spans) in calls {
+            if let Some(getter) = chunk_link.namespace_getters.get(key) {
+              let output = linked.get_or_insert_with(|| ReplaceSource::new(source.clone()));
+              for span in spans {
+                output.replace_compact(span.start, span.end, getter.as_str().into());
+              }
+            }
+          }
+        }
 
         let hooks = hooks.read().await;
         let Some((module_source, init_fragments)) = render_module(
@@ -264,6 +278,7 @@ impl EsmLibraryPlugin {
           &hooks,
           module_runtime_template,
           Some(&module_runtime_scope),
+          linked.map(|source| source.boxed()),
         )
         .await?
         else {
@@ -281,7 +296,7 @@ impl EsmLibraryPlugin {
             .ok_or_else(|| {
               rspack_error::error!("missing preserved asset import binding for module {m}")
             })?;
-          replace_import_binding(
+          replace_preserved_asset_import_binding(
             module_source,
             asset_import.binding().as_str(),
             binding.as_str(),
@@ -290,22 +305,6 @@ impl EsmLibraryPlugin {
           module_source
         };
 
-        let mut module_source = module_source;
-        if let Some(imports) = compilation
-          .code_generation_results
-          .get(m, Some(chunk.runtime()))
-          .data()
-          .get::<rspack_core::CodeGenerationDataNamespaceImports>()
-        {
-          for (target, mode, value) in &imports.0 {
-            let call = chunk_link.render_namespace(*target, module_runtime_template, value, *mode);
-            module_source = replace_import_binding(
-              module_source,
-              &rspack_core::CodeGenerationDataNamespaceImports::placeholder(*mode, value),
-              &call,
-            );
-          }
-        }
         chunk_init_fragments.extend(init_fragments);
         decl_inner.add(module_source.clone());
       }

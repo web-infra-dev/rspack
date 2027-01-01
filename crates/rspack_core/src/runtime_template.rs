@@ -1456,23 +1456,23 @@ impl ModuleCodeTemplate {
     mode: u8,
   ) -> String {
     let create = self.render_runtime_globals_str(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
+    let args = if mode == 0 { "" } else { ", 2" };
+    let lhs = format!("{value}_namespace_cache = ");
+    let init = format!("{lhs}{create}({value}{args})");
     if compilation.runtime_template.link_namespace_imports {
       use crate::CodeGenerationDataNamespaceImports as Imports;
       if !data.contains::<Imports>() {
         data.insert(Imports::default());
       }
       let imports = &mut data.get_mut::<Imports>().expect("just inserted").0;
-      let request = (target, mode, value.to_string());
+      let start = lhs.len() as u32;
+      let callee = start..start + create.len() as u32;
+      let request = (target, mode, init.clone(), callee);
       if !imports.contains(&request) {
         imports.push(request);
       }
-      return Imports::placeholder(mode, value);
     }
-    if mode == 0 {
-      format!("{create}({value})")
-    } else {
-      format!("{create}({value}, {mode})")
-    }
+    format!("{value}_namespace_cache || ({init})")
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -1603,16 +1603,9 @@ impl ModuleCodeTemplate {
         } else {
           2
         };
-        let ns = self.namespace_import(
-          compilation,
-          data,
-          target_module.identifier(),
-          import_var,
-          mode,
-        );
-        return format!(
-          "/*#__PURE__*/ {prefix}({import_var}_namespace_cache || ({import_var}_namespace_cache = {ns}))"
-        );
+        let target = target_module.identifier();
+        let ns = self.namespace_import(compilation, data, target, import_var, mode);
+        return format!("/*#__PURE__*/ {prefix}({ns})");
       }
     }
 

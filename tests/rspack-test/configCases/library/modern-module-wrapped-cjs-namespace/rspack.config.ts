@@ -1,6 +1,8 @@
 import { defineConfig } from '@rspack/cli';
 
 export default defineConfig({
+  mode: 'development',
+  devtool: false,
   entry: {
     main: ['./alias.js', './index.js', './wrapped.js'],
     wrapped: ['./index.js', './wrapped.js'],

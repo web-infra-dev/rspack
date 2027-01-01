@@ -933,6 +933,7 @@ var {} = {{}};
           &hooks,
           runtime_template,
           None,
+          None,
         )
         .await?
         else {
@@ -1158,6 +1159,7 @@ var {} = {{}};
               output_path,
               hooks,
               runtime_template,
+              None,
               None,
             )
             .await

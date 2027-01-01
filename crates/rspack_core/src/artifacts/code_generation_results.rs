@@ -23,13 +23,9 @@ use crate::{
 
 #[cacheable]
 #[derive(Debug, Default)]
-pub struct CodeGenerationDataNamespaceImports(pub Vec<(ModuleIdentifier, u8, String)>);
-
-impl CodeGenerationDataNamespaceImports {
-  pub fn placeholder(mode: u8, value: &str) -> String {
-    format!("__RSPACK_ESM_NAMESPACE_{mode}__({value})")
-  }
-}
+pub struct CodeGenerationDataNamespaceImports(
+  pub Vec<(ModuleIdentifier, u8, String, std::ops::Range<u32>)>,
+);
 
 #[cacheable_dyn]
 impl CodeGenerationDataItem for CodeGenerationDataNamespaceImports {

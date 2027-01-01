@@ -252,6 +252,8 @@ pub enum RawImportSource {
   Source((String, Option<String>)),
 }
 
+type FactoryCalls = FxHashMap<(ModuleIdentifier, u8), Vec<std::ops::Range<u32>>>;
+
 #[derive(Debug, Clone)]
 pub struct ChunkLinkContext {
   pub chunk: ChunkUkey,
@@ -304,7 +306,7 @@ pub struct ChunkLinkContext {
   */
   pub required: IdentifierIndexMap<ExternalInterop>,
 
-  pub factory_requests: Vec<(ModuleIdentifier, u8)>,
+  pub factory_calls: IdentifierMap<FactoryCalls>,
   pub namespace_getters: FxHashMap<(ModuleIdentifier, u8), Atom>,
   pub namespace_links: Vec<(ModuleIdentifier, u8, Atom, Atom)>,
   pub namespace_refresh: Option<Atom>,
@@ -355,7 +357,7 @@ impl ChunkLinkContext {
       imports: Default::default(),
       required: Default::default(),
       namespace_initializers: Default::default(),
-      factory_requests: Default::default(),
+      factory_calls: Default::default(),
       namespace_getters: Default::default(),
       namespace_links: Default::default(),
       namespace_refresh: None,

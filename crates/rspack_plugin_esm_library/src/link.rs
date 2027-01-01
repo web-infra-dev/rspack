@@ -843,6 +843,7 @@ impl EsmLibraryPlugin {
       concatenation_context: &concatenation_context,
     };
 
+    let chunks = &compilation.build_chunk_graph_artifact.chunk_by_ukey;
     for chunk_link in link.values_mut() {
       self.deconflict_symbols(
         compilation,
@@ -851,22 +852,31 @@ impl EsmLibraryPlugin {
         chunk_link,
         &deconflict_context,
       );
+      let chunk = chunks.expect_get(&chunk_link.chunk);
       for factory in &chunk_link.decl_modules {
-        let code = compilation.code_generation_results.get_one(factory);
+        let code = compilation
+          .code_generation_results
+          .get(factory, Some(chunk.runtime()));
         if let Some(imports) = code
           .data()
           .get::<rspack_core::CodeGenerationDataNamespaceImports>()
+          && let Some(source) = code.get(&SourceType::JavaScript)
         {
-          // Linked references can occur inside nested factory scopes.
-          if let Some(source) = code.get(&SourceType::JavaScript) {
-            let js = source.source().into_string_lossy();
-            let analysis = rspack_core::analyze_program_identifiers(&js, true)?;
-            chunk_link
-              .name_allocator
-              .extend(analysis.used_names().cloned());
-          }
-          for (target, mode, _) in &imports.0 {
-            chunk_link.factory_requests.push((*target, *mode));
+          let js = source.source().into_string_lossy();
+          let analysis = rspack_core::analyze_program_identifiers(&js, true)?;
+          chunk_link
+            .name_allocator
+            .extend(analysis.used_names().cloned());
+          // Match the generated assignment at a reference to its factory-local binding.
+          let calls = chunk_link.factory_calls.entry(*factory).or_default();
+          for (target, mode, init, callee) in &imports.0 {
+            for ident in &analysis.references {
+              let start = ident.span.start;
+              if js[start as usize..].starts_with(init) {
+                let range = start + callee.start..start + callee.end;
+                calls.entry((*target, *mode)).or_default().push(range);
+              }
+            }
           }
         }
       }
@@ -1231,7 +1241,7 @@ var {} = {{}};
           requests.entry((module, mode)).or_default().push(chunk);
         }
       }
-      for &key in &link.factory_requests {
+      for &key in link.factory_calls.values().flat_map(|calls| calls.keys()) {
         requests.entry(key).or_default().push(chunk);
       }
     }

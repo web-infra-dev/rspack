@@ -824,6 +824,7 @@ impl JsPlugin {
           &hooks,
           runtime_template,
           None,
+          None,
         )
         .await?
         else {
