@@ -1,6 +1,6 @@
 use std::{
   borrow::Cow,
-  cell::RefCell,
+  cell::{Cell, RefCell},
   hash::{Hash, Hasher},
 };
 
@@ -642,6 +642,38 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
     on_source: crate::helpers::OnSource<'_>,
     on_name: crate::helpers::OnName<'_>,
   ) -> crate::helpers::GeneratedInfo {
+    let inner_options = MapOptions {
+      columns: options.columns,
+      final_source: false,
+    };
+    if self.replacements.is_empty() {
+      // Without edits only two effects of the general path remain visible: empty spans are
+      // dropped, and name indices without an entry are cleared. Do both here rather than in
+      // the shared source map streams, where other readers rely on empty spans as boundaries.
+      let name_count = Cell::new(0u32);
+      return self.chunks.stream(
+        &inner_options,
+        &mut |chunk, mut mapping| {
+          if chunk.is_some_and(|chunk| chunk.is_empty()) {
+            return;
+          }
+          if let Some(original) = &mut mapping.original
+            && original
+              .name_index
+              .is_some_and(|name_index| name_index >= name_count.get())
+          {
+            original.name_index = None;
+          }
+          on_chunk(chunk, mapping);
+        },
+        on_source,
+        &mut |name_index, name| {
+          name_count.set(name_count.get().max(name_index + 1));
+          on_name(name_index, name);
+        },
+      );
+    }
+
     let on_name = RefCell::new(on_name);
     let repls = &self.replacements;
     let mut pos: u32 = 0;
@@ -712,10 +744,7 @@ impl<'source> Chunks<'source> for ReplaceSourceChunks<'source> {
       };
 
     let result = self.chunks.stream(
-      &MapOptions {
-        columns: options.columns,
-        final_source: false,
-      },
+      &inner_options,
       &mut |chunk, mut mapping| {
         // SAFETY: final_source is false in ReplaceSource
         let chunk = chunk.unwrap();
