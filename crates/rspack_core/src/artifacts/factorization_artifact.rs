@@ -12,7 +12,9 @@ pub struct FactorizeInfo {
   file_dependencies: InternedPathList,
   context_dependencies: InternedPathList,
   missing_dependencies: InternedPathList,
-  diagnostics: Box<[Diagnostic]>,
+  // Keep the common case with no diagnostics to a single pointer.
+  #[allow(clippy::box_collection)]
+  diagnostics: Option<Box<Vec<Diagnostic>>>,
 }
 
 impl FactorizeInfo {
@@ -37,7 +39,7 @@ impl FactorizeInfo {
       file_dependencies: collect(file_dependencies),
       context_dependencies: collect(context_dependencies),
       missing_dependencies: collect(missing_dependencies),
-      diagnostics: diagnostics.into_boxed_slice(),
+      diagnostics: (!diagnostics.is_empty()).then(|| Box::new(diagnostics)),
     }
   }
 
@@ -46,7 +48,7 @@ impl FactorizeInfo {
   }
 
   pub fn is_success(&self) -> bool {
-    self.diagnostics.is_empty()
+    self.diagnostics.is_none()
   }
 
   pub fn related_dep_ids(&self) -> &[DependencyId] {
@@ -66,7 +68,7 @@ impl FactorizeInfo {
   }
 
   pub fn diagnostics(&self) -> &[Diagnostic] {
-    &self.diagnostics
+    self.diagnostics.as_deref().map_or(&[], Vec::as_slice)
   }
 }
 
