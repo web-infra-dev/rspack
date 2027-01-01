@@ -649,9 +649,6 @@ pub(crate) fn handle_scan_completed(
   } else {
     false
   };
-  if let ScanOutcome::Entries { entries, .. } = &completed.outcome {
-    engine.reconcile_replaced_children(dir_id, entries);
-  }
   if let Some(dw) = engine.dirs.get_mut(dir_id) {
     let was_exists = dw.exists;
     match completed.outcome {

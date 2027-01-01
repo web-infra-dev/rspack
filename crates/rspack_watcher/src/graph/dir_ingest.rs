@@ -74,7 +74,7 @@ impl DirNode {
     }
 
     match outcome {
-      EntryStatOutcome::Ignored(_) => unreachable!(),
+      EntryStatOutcome::Ignored(_) | EntryStatOutcome::Unreadable => unreachable!(),
       EntryStatOutcome::Missing { dir_missing } => {
         let already_absent = self
           .files
@@ -311,6 +311,17 @@ impl DirNode {
       if self.scan.is_live_updated(&item.path) || self.scan.is_live_updated(&norm) {
         continue;
       }
+      // An ancestor replacement invalidates old watches even when a child
+      // kept its name. Use the same scan result for both sides of the edge.
+      if replaced_on_disk
+        && let Some(ChildDirState::Nested { sub, .. }) = self.directories.get(&norm)
+      {
+        match &item.kind {
+          ScannedItemKind::Directory { .. } => effects.push(DirEffect::RestartNested(*sub)),
+          ScannedItemKind::File { .. } => effects.push(DirEffect::RemoveNested(*sub)),
+          ScannedItemKind::Unreadable => {}
+        }
+      }
       match item.kind {
         ScannedItemKind::Unreadable => {}
         ScannedItemKind::Directory {
@@ -419,6 +430,11 @@ impl DirNode {
       .cloned()
       .collect();
     for stale_dir in stale_dirs {
+      if replaced_on_disk
+        && let Some(ChildDirState::Nested { sub, .. }) = self.directories.get(&stale_dir)
+      {
+        effects.push(DirEffect::RemoveNested(*sub));
+      }
       self.set_missing(&stale_dir, initial, events, effects);
     }
 

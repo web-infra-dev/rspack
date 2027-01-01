@@ -322,6 +322,20 @@ impl WatcherEngine {
         } => {
           self.update_symlink_file_target(link_dir, link_path, next);
         }
+        DirEffect::RestartNested(sub) => {
+          if let Some(edge) = self.subs.get(sub)
+            && edge.is_active()
+          {
+            self.restart_directory(edge.dir, false);
+          }
+        }
+        DirEffect::RemoveNested(sub) => {
+          if let Some(edge) = self.subs.get(sub)
+            && edge.is_active()
+          {
+            self.remove_nested_tree(edge.dir);
+          }
+        }
         DirEffect::CloseSub(sub) => close_stack.push(sub),
         DirEffect::ReleaseSymlinkScopeTarget {
           scope,
@@ -387,22 +401,28 @@ impl WatcherEngine {
     self.remove_directories(targets, gone);
   }
 
-  pub(super) fn remove_directories(&mut self, mut targets: Vec<(usize, DirId)>, gone: bool) {
+  pub(super) fn remove_directories(&mut self, targets: Vec<(usize, DirId)>, gone: bool) {
+    let mut events = Vec::new();
+    let mut effects = Vec::new();
+    self.collect_directory_removals(targets, gone, &mut events, &mut effects);
+    self.dispatch_queue.extend(events);
+    self.apply_effects(effects);
+  }
+
+  pub(super) fn collect_directory_removals(
+    &mut self,
+    mut targets: Vec<(usize, DirId)>,
+    gone: bool,
+    events: &mut Vec<DirEvent>,
+    effects: &mut Vec<DirEffect>,
+  ) {
     targets.sort_by_key(|a| std::cmp::Reverse(a.0));
-    let mut close_stack = Vec::new();
     for (_, dir_id) in targets {
-      let mut events = Vec::new();
-      let mut effects = Vec::new();
       if let Some(dw) = self.dirs.get_mut(dir_id)
         && dw.exists
       {
-        dw.on_directory_removed(gone, &mut events, &mut effects);
+        dw.on_directory_removed(gone, events, effects);
       }
-      self.dispatch_queue.extend(events);
-      self.collect_effects_into_stack(effects, &mut close_stack);
-    }
-    while let Some(sub_id) = close_stack.pop() {
-      self.close_sub(sub_id);
     }
   }
 

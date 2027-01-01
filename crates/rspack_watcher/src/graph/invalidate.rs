@@ -6,8 +6,8 @@ use super::{
   dir_node::{ChildDirState, DirNode},
   engine::WatcherEngine,
   types::{
-    ChangeKind, DirEvent, DirId, EntryStatOutcome, LiveStatFlags, PresentEntry, ScannedItem,
-    ScannedItemKind,
+    ChangeKind, DirEffect, DirEvent, DirId, EntryStatOutcome, LiveStatFlags, PresentEntry,
+    SubConsumer,
   },
 };
 use crate::{FsEventKind, scan::ScanMode};
@@ -27,7 +27,6 @@ impl WatcherEngine {
       return false;
     };
     if !affected.contains(&child)
-      || self.dirs[child].is_symlink_dir
       || DirNode::owner_path(path).as_ref() != self.dirs.get(*parent).map(|p| &p.path)
       || affected.iter().any(|id| {
         self
@@ -56,6 +55,8 @@ impl WatcherEngine {
     path: &InternedPath,
     outcome: &EntryStatOutcome,
     affected: Box<[DirId]>,
+    events: &mut Vec<DirEvent>,
+    effects: &mut Vec<DirEffect>,
   ) -> bool {
     match outcome {
       EntryStatOutcome::Missing { dir_missing: false }
@@ -64,7 +65,9 @@ impl WatcherEngine {
           .iter()
           .filter_map(|&id| self.dirs.get(id).map(|d| (d.path.as_str().len(), id)))
           .collect();
-        self.remove_directories(targets, true);
+        // Apply all local changes before installing parent guards. Otherwise
+        // they would immediately re-check the stale parent snapshots.
+        self.collect_directory_removals(targets, true, events, effects);
       }
       EntryStatOutcome::Present(PresentEntry::Directory { .. }) => {
         for &id in &affected {
@@ -81,7 +84,7 @@ impl WatcherEngine {
       }
       _ => {
         for id in affected {
-          self.recheck_directory(id)
+          self.recheck_directory(id);
         }
         return false;
       }
@@ -90,12 +93,12 @@ impl WatcherEngine {
   }
 
   fn has_nested_parent(&self, dir: DirId) -> bool {
-    let path = &self.dirs[dir].path;
-    DirNode::owner_path(path)
-      .and_then(|p|self.dir_by_path.get(&p))
-      .and_then(|p|self.dirs.get(*p))
-      .and_then(|p|p.directories.get(path))
-      .is_some_and(|state|matches!(state,ChildDirState::Nested{sub,..} if self.subs.get(*sub).is_some_and(|s|s.dir==dir && s.is_active())))
+    self.dirs[dir].self_subs.iter().any(|sub| {
+      self
+        .subs
+        .get(*sub)
+        .is_some_and(|s| s.is_active() && matches!(s.consumer, SubConsumer::NestedChild { .. }))
+    })
   }
 
   pub(super) fn recheck_directory(&mut self, id: DirId) {
@@ -108,7 +111,7 @@ impl WatcherEngine {
     }
   }
 
-  fn restart_directory(&mut self, id: DirId, notify: bool) {
+  pub(super) fn restart_directory(&mut self, id: DirId, notify: bool) {
     let Some(dw) = self.dirs.get_mut(id) else {
       return;
     };
@@ -118,7 +121,7 @@ impl WatcherEngine {
     }
     let path = dw.path.clone();
     if let Some(old) = dw.os_watch.take() {
-      self.event_source.release(old)
+      self.event_source.release(old);
     }
     self.event_source.invalidate_watch_path(&path);
     dw.os_watch = Some(self.event_source.acquire(id, path.clone()));
@@ -138,35 +141,25 @@ impl WatcherEngine {
     self.schedule_scan(id, ScanMode::Incremental);
   }
 
-  /// A replacement may keep the same names but replace every OS watch below it.
-  /// Reuse the scan of each level for the next one.
-  pub(super) fn reconcile_replaced_children(&mut self, id: DirId, entries: &[ScannedItem]) {
-    let dw = &self.dirs[id];
-    if !dw.replaced_on_disk || dw.directories.is_empty() {
-      return;
-    }
-    let mut children = rspack_paths::InternedPathMap::default();
-    for (path, state) in &dw.directories {
-      if let ChildDirState::Nested { sub, .. } = state
-        && let Some(edge) = self.subs.get(*sub)
-        && edge.is_active()
-        && !dw.scan.is_live_updated(path)
-      {
-        children.insert(path.clone(), edge.dir);
-      }
-    }
-    for item in entries {
-      let Some(child) = children.remove(&item.path) else {
+  // Follow only the existing nested subscriptions. Repeated prefix sweeps
+  // would walk the entire arena for every missing sibling in one scan.
+  pub(super) fn remove_nested_tree(&mut self, root: DirId) {
+    let mut stack = vec![root];
+    let mut targets = Vec::new();
+    while let Some(id) = stack.pop() {
+      let Some(dw) = self.dirs.get(id) else {
         continue;
       };
-      match item.kind {
-        ScannedItemKind::Directory { .. } => self.restart_directory(child, false),
-        ScannedItemKind::Unreadable => self.schedule_scan(child, ScanMode::Incremental),
-        ScannedItemKind::File { .. } => self.sweep_existing_subtree(&item.path, true),
+      targets.push((dw.path.as_str().len(), id));
+      for state in dw.directories.values() {
+        if let ChildDirState::Nested { sub, .. } = state
+          && let Some(edge) = self.subs.get(*sub)
+          && edge.is_active()
+        {
+          stack.push(edge.dir);
+        }
       }
     }
-    for path in children.into_keys() {
-      self.sweep_existing_subtree(&path, true)
-    }
+    self.remove_directories(targets, true);
   }
 }

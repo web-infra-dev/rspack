@@ -178,6 +178,8 @@ pub(crate) enum DirEffect {
     link_path: InternedPath,
     next: Option<FileLink>,
   },
+  RestartNested(SubId),
+  RemoveNested(SubId),
   CloseSub(SubId),
   ReleaseSymlinkScopeTarget {
     scope: ScopeId,
@@ -281,6 +283,7 @@ pub(crate) enum PresentEntry {
 
 #[derive(Debug, Clone)]
 pub(crate) enum EntryStatOutcome {
+  Unreadable,
   Missing { dir_missing: bool },
   Ignored(IgnoredEntryState),
   Present(PresentEntry),

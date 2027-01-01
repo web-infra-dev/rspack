@@ -17,6 +17,7 @@ use crate::{
   graph::{
     DirId, EntryStatOutcome, FileLink, IgnoredEntryState, LiveStatFlags, PresentEntry, RealChain,
     ScanOutcome, ScannedItem, ScannedItemKind, SymlinkTarget,
+    engine_effects::is_path_missing_error,
   },
   ignored::IgnoredMatcher,
   link_resolver::strip_windows_verbatim,
@@ -391,13 +392,7 @@ pub(crate) fn spawn_entry_stat_job(
       }
     })
     .await
-    .unwrap_or_else(|| {
-      if entry_ignored {
-        EntryStatOutcome::Ignored(IgnoredEntryState::Missing { dir_missing: false })
-      } else {
-        EntryStatOutcome::Missing { dir_missing: false }
-      }
-    });
+    .unwrap_or(EntryStatOutcome::Unreadable);
 
     if !entry_ignored
       && let EntryStatOutcome::Present(PresentEntry::Symlink { target, .. }) = &mut outcome
@@ -443,6 +438,7 @@ fn stat_single_entry(
         attempt += 1;
         std::thread::sleep(Duration::from_millis(50 * u64::from(attempt)));
       }
+      Err(err) if !is_path_missing_error(&err) => return EntryStatOutcome::Unreadable,
       Err(_) => {
         return EntryStatOutcome::Missing {
           dir_missing: !os_dir_path(dir_path).is_dir(),
