@@ -4,7 +4,8 @@ Please read our [contributing guide](https://rspack.rs/zh/contribute/) before op
 
 We encourage you to use AI to help you research, implement, and review changes.
 However, you must review and thoroughly understand every change you submit.
-For this reason, **PR descriptions from external contributors must be written by a human**.
+**External contributors must write the Motivation section in their own words.**
+AI can help draft the rest of the PR description.
 -->
 
 ## Motivation
