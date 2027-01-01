@@ -435,6 +435,9 @@ module.exports = "data:,";
               issuer_layer: data.issuer_layer.clone(),
             };
             let uses = func_use(context).await?;
+            if uses.is_empty() {
+              continue;
+            }
             for loader in &uses {
               module_options.record_dynamic_loader_reference(loader);
             }
