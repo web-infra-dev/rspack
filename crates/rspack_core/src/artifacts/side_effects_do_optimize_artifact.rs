@@ -10,7 +10,7 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct SideEffectsDoOptimize {
-  pub ids: Vec<Atom>,
+  pub ids: crate::UsedNamePath,
   pub target_module: ModuleIdentifier,
   pub need_move_target: Option<SideEffectsDoOptimizeMoveTarget>,
 }

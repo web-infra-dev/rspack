@@ -621,7 +621,7 @@ fn can_optimize_connection(
       return None;
     }
     return Some(SideEffectsDoOptimize {
-      ids: dep.get_ids(module_graph).to_vec(),
+      ids: dep.get_ids(module_graph).iter().cloned().collect(),
       target_module,
       need_move_target: None,
     });
@@ -697,7 +697,7 @@ fn can_optimize_connection(
 
     target
       .export
-      .get_or_insert_with(Vec::new)
+      .get_or_insert_default()
       .insert(0, JS_DEFAULT_KEYWORD.clone());
     Some(target)
   };
@@ -716,18 +716,12 @@ fn can_optimize_connection(
     )?;
     let ids = dep.get_ids(module_graph);
     let target = esm_target(target, ids)?;
-    let processed_ids = target.export.as_ref().map_or_else(
-      || ids.get(1..).unwrap_or_default().to_vec(),
-      |item| {
-        let mut ret = item.clone();
-        ret.extend_from_slice(ids.get(1..).unwrap_or_default());
-        ret
-      },
-    );
+    let mut processed_ids = target.export.clone().unwrap_or_default();
+    processed_ids.extend(ids.iter().skip(1).cloned());
     let need_move_target = match export_info {
       Cow::Borrowed(export_info) => Some(SideEffectsDoOptimizeMoveTarget {
         export_info: export_info.id(),
-        target_export: target.export,
+        target_export: target.export.map(|ids| ids.to_vec()),
       }),
       Cow::Owned { .. } => None,
     };
@@ -770,13 +764,8 @@ fn can_optimize_connection(
     }
     let target = esm_target(target, ids)?;
 
-    let processed_ids = target.export.map_or_else(
-      || ids[1..].to_vec(),
-      |mut item| {
-        item.extend_from_slice(&ids[1..]);
-        item
-      },
-    );
+    let mut processed_ids = target.export.unwrap_or_default();
+    processed_ids.extend(ids[1..].iter().cloned());
 
     return Some(SideEffectsDoOptimize {
       ids: processed_ids,
