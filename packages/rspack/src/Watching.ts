@@ -25,6 +25,7 @@ import {
 } from './util/watchTimeInfo';
 
 type PendingWatchDelta = { added: Set<string>; removed: Set<string> };
+type WatchedDeps = Record<'file' | 'context' | 'missing', Set<string>>;
 
 // Merge an incremental `(added, removed)` delta into an accumulator, cancelling
 // a path that is added then removed (or vice-versa) across calls.
@@ -68,6 +69,7 @@ export class Watching {
     context: PendingWatchDelta;
     missing: PendingWatchDelta;
   };
+  #watchedDeps?: WatchedDeps;
   suspended: boolean;
 
   constructor(
@@ -399,6 +401,44 @@ export class Watching {
     );
   }
 
+  // Deliver this build's deltas merged with any carried from builds that did not
+  // reach `watch()`, then reset the accumulator.
+  #watchDependencies(deps: WatchedDeps): void {
+    const pending = this.#pendingWatchDeps!;
+    this.#pendingWatchDeps = undefined;
+    this.#watchedDeps = deps;
+    this.watch(
+      Object.assign(new Set(deps.file), pending.file),
+      Object.assign(new Set(deps.context), pending.context),
+      Object.assign(new Set(deps.missing), pending.missing),
+    );
+  }
+
+  // A failed rebuild leaves the watcher paused and has already consumed its
+  // changes. Keep them for the next build and start watching again.
+  #recoverFromError(): void {
+    const { modifiedFiles, removedFiles } = this.compiler;
+    const compilation = this.compiler._lastCompilation!;
+    const newerChanges = this.#collectedChangedFiles;
+    const newerRemovals = this.#collectedRemovedFiles;
+    this.#collectedChangedFiles = new Set(modifiedFiles);
+    this.#collectedRemovedFiles = new Set(removedFiles);
+    this.#mergeWithCollected(newerChanges, newerRemovals);
+    this.#accumulateWatchDeps(compilation);
+
+    process.nextTick(() => {
+      if (this.#closed || this.running) return;
+      // The failed build may not have collected all of its dependencies.
+      const { file, context, missing } = this.#watchedDeps!;
+      this.#watchDependencies({
+        file: new Set([...file, ...compilation.fileDependencies]),
+        context: new Set([...context, ...compilation.contextDependencies]),
+        missing: new Set([...missing, ...compilation.missingDependencies]),
+      });
+      if (this.invalid) this.#invalidate();
+    });
+  }
+
   /**
    * The reason why this is _done instead of #done, is that in Webpack,
    * it will rewrite this function to another function
@@ -409,6 +449,7 @@ export class Watching {
     let stats: undefined | Stats = undefined;
 
     const handleError = (err: Error, cbs?: Callback<Error, void>[]) => {
+      if (this.pausedWatcher) this.#recoverFromError();
       this.compiler.hooks.failed.call(err);
       this.compiler.cache.beginIdle();
       this.compiler.idle = true;
@@ -459,44 +500,12 @@ export class Watching {
       this.compiler.idle = true;
       process.nextTick(() => {
         if (!this.#closed) {
-          // Deliver this build's deltas merged with any carried from skipped
-          // coalesced builds, then reset the accumulator.
           this.#accumulateWatchDeps(compilation);
-          const pending = this.#pendingWatchDeps!;
-          this.#pendingWatchDeps = undefined;
-
-          const fileDependencies = new Set([
-            ...compilation.fileDependencies,
-          ]) as unknown as Iterable<string> & {
-            added?: Iterable<string>;
-            removed?: Iterable<string>;
-          };
-          fileDependencies.added = pending.file.added;
-          fileDependencies.removed = pending.file.removed;
-
-          const contextDependencies = new Set([
-            ...compilation.contextDependencies,
-          ]) as unknown as Iterable<string> & {
-            added?: Iterable<string>;
-            removed?: Iterable<string>;
-          };
-          contextDependencies.added = pending.context.added;
-          contextDependencies.removed = pending.context.removed;
-
-          const missingDependencies = new Set([
-            ...compilation.missingDependencies,
-          ]) as unknown as Iterable<string> & {
-            added?: Iterable<string>;
-            removed?: Iterable<string>;
-          };
-          missingDependencies.added = pending.missing.added;
-          missingDependencies.removed = pending.missing.removed;
-
-          this.watch(
-            fileDependencies,
-            contextDependencies,
-            missingDependencies,
-          );
+          this.#watchDependencies({
+            file: new Set(compilation.fileDependencies),
+            context: new Set(compilation.contextDependencies),
+            missing: new Set(compilation.missingDependencies),
+          });
         }
       });
       for (const cb of cbs) cb(null);
