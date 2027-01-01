@@ -26,7 +26,26 @@ permissions:
   contents: read
 
 jobs:
+  watchpack-drive-relative:
+    name: Watchpack drive-relative paths
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+      - name: Install pinned Watchpack releases
+        working-directory: ${{ runner.temp }}
+        run: npm install --ignore-scripts --no-save --no-audit wp281@npm:watchpack@2.8.1 wp290@npm:watchpack@2.9.0
+      - name: Watch the same filenames in separate directories
+        env:
+          NODE_PATH: ${{ runner.temp }}/node_modules
+        run: node .github/workflows/watchpack-drive-relative.cjs
+
   check-changed:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     name: Check Resolver Changed
     outputs:
@@ -132,7 +151,7 @@ jobs:
     # it succeeds directly when resolver files are unchanged.
     name: Resolver Required Check
     needs: [check-changed, test, check]
-    if: ${{ always() && !cancelled() }}
+    if: ${{ github.event_name != 'workflow_dispatch' && always() && !cancelled() }}
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Check resolver results
