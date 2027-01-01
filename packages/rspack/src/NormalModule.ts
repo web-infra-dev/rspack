@@ -161,7 +161,12 @@ export class NormalModule extends Module {
 
   constructor() {
     super();
-    Object.defineProperties(this, NormalModule.#properties);
+    const properties = NormalModule.#properties;
+    for (const key in properties) {
+      if (Object.hasOwn(properties, key)) {
+        Object.defineProperty(this, key, properties[key]);
+      }
+    }
   }
 
   static getCompilationHooks(
