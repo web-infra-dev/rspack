@@ -102,13 +102,11 @@ impl BannerPlugin {
   }
 
   fn update_source(&self, comment: String, old: BoxSource, footer: Option<bool>) -> BoxSource {
-    let old_source = old.clone();
-
     if let Some(footer) = footer
       && footer
     {
       ConcatSource::new([
-        old_source,
+        old,
         RawStringSource::from_static("\n").boxed(),
         RawStringSource::from(comment).boxed(),
       ])
@@ -117,7 +115,7 @@ impl BannerPlugin {
       ConcatSource::new([
         RawStringSource::from(comment).boxed(),
         RawStringSource::from_static("\n").boxed(),
-        old_source,
+        old,
       ])
       .boxed()
     }
@@ -162,14 +160,13 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
         .hash
         .as_ref()
         .expect("should have compilation.hash in process_assets hook")
-        .encoded()
-        .to_owned();
+        .encoded();
       // todo: support placeholder, such as [fullhash]、[chunkhash]
       let banner = match &self.config.banner {
         BannerContent::String(content) => self.wrap_comment(content),
         BannerContent::Fn(func) => {
           let res = func(BannerContentFnCtx {
-            hash: &hash,
+            hash,
             chunk,
             filename: file,
             compilation,
@@ -189,7 +186,7 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             ))
             .chunk_id_optional(chunk.id().map(|id| id.as_str()))
             .chunk_name_optional(chunk.name_for_filename_template())
-            .hash(&hash)
+            .hash(hash)
             .filename(file),
         )
         .await?;
