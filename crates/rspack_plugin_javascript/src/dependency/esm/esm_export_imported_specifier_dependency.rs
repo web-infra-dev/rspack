@@ -1247,11 +1247,11 @@ impl ESMExportImportedSpecifierDependency {
       ExportMode::EmptyStar(mode) => Some(ExportsSpec {
         exports: ExportsOfExportsSpec::Names(vec![]),
         hide_export: mode.hidden,
-        dependencies: Some(vec![
+        dependencies: smallvec::smallvec![
           *mg
             .module_identifier_by_dependency_id(self.id())
             .expect("should have module"),
-        ]),
+        ],
         ..Default::default()
       }),
       ExportMode::ReexportDynamicDefault(mode) => {
@@ -1266,7 +1266,7 @@ impl ESMExportImportedSpecifierDependency {
             ..Default::default()
           })]),
           priority: Some(1),
-          dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
+          dependencies: smallvec::smallvec![*from.expect("should have module").module_identifier()],
           ..Default::default()
         })
       }
@@ -1282,7 +1282,7 @@ impl ESMExportImportedSpecifierDependency {
             ..Default::default()
           })]),
           priority: Some(1),
-          dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
+          dependencies: smallvec::smallvec![*from.expect("should have module").module_identifier()],
           ..Default::default()
         })
       }
@@ -1296,7 +1296,7 @@ impl ESMExportImportedSpecifierDependency {
             ..Default::default()
           })]),
           priority: Some(1),
-          dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
+          dependencies: smallvec::smallvec![*from.expect("should have module").module_identifier()],
           ..Default::default()
         })
       }
@@ -1311,17 +1311,17 @@ impl ESMExportImportedSpecifierDependency {
             ..Default::default()
           })]),
           priority: Some(1),
-          dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
+          dependencies: smallvec::smallvec![*from.expect("should have module").module_identifier()],
           ..Default::default()
         })
       }
       ExportMode::ReexportUndefined(mode) => Some(ExportsSpec {
         exports: ExportsOfExportsSpec::Names(vec![ExportNameOrSpec::String(mode.name)]),
-        dependencies: Some(vec![
+        dependencies: smallvec::smallvec![
           *mg
             .module_identifier_by_dependency_id(self.id())
             .expect("should have module id"),
-        ]),
+        ],
         ..Default::default()
       }),
       ExportMode::NormalReexport(mode) => {
@@ -1343,7 +1343,7 @@ impl ESMExportImportedSpecifierDependency {
               })
               .collect::<Vec<_>>(),
           ),
-          dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
+          dependencies: smallvec::smallvec![*from.expect("should have module").module_identifier()],
           ..Default::default()
         })
       }
@@ -1361,7 +1361,7 @@ impl ESMExportImportedSpecifierDependency {
             }
             Some(exclude_exports)
           },
-          dependencies: Some(vec![*from.expect("should have module").module_identifier()]),
+          dependencies: smallvec::smallvec![*from.expect("should have module").module_identifier()],
           ..Default::default()
         })
       }

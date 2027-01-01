@@ -316,7 +316,6 @@ pub fn process_exports_spec(
   let global_from = export_desc.from;
   let global_priority = &export_desc.priority;
   let global_terminal_binding = export_desc.terminal_binding.unwrap_or(false);
-  let export_dependencies = &export_desc.dependencies;
   if let Some(hide_export) = &export_desc.hide_export {
     let exports_info = exports_info_artifact.get_exports_info_data_mut(module_id);
     for name in hide_export.iter() {
@@ -386,10 +385,8 @@ pub fn process_exports_spec(
     }
   }
 
-  if let Some(export_dependencies) = export_dependencies {
-    for export_dep in export_dependencies {
-      dependencies.push((*export_dep, *module_id));
-    }
+  for &export_dep in &export_desc.dependencies {
+    dependencies.push((export_dep, *module_id));
   }
 
   (changed, dependencies)
@@ -416,7 +413,6 @@ fn process_exports_spec_without_nested(
   let global_from = export_desc.from;
   let global_priority = &export_desc.priority;
   let global_terminal_binding = export_desc.terminal_binding.unwrap_or(false);
-  let export_dependencies = &export_desc.dependencies;
   if let Some(hide_export) = &export_desc.hide_export {
     for name in hide_export.iter() {
       exports_info
@@ -477,10 +473,8 @@ fn process_exports_spec_without_nested(
     }
   }
 
-  if let Some(export_dependencies) = export_dependencies {
-    for export_dep in export_dependencies {
-      dependencies.push((*export_dep, *module_id));
-    }
+  for &export_dep in &export_desc.dependencies {
+    dependencies.push((export_dep, *module_id));
   }
 
   changed
