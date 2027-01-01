@@ -14,7 +14,7 @@ version.workspace       = true
 [features]
 allocative       = ["dep:rspack-allocative"]
 codspeed         = []
-rspack_cacheable = ["dep:rkyv"]
+rspack_cacheable = ["dep:rkyv", "compact_str/rkyv"]
 
 [dependencies]
 bytes             = { workspace = true }
