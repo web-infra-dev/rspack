@@ -7,6 +7,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::{
   dir_attach::probe_dir_metadata,
   engine::WatcherEngine,
+  live_stat::handle_entry_stat_completed,
   messages::{EngineMsg, WeakEngineTx},
   time_info::collect_time_info_draft,
   types::{DirId, ScanOutcome},
@@ -20,7 +21,7 @@ use crate::{
   ignored::IgnoredMatcher,
   scan::{
     ScanMode,
-    pipeline::{EntryStatCompleted, ScanCompleted, ScanRequest},
+    pipeline::{ScanCompleted, ScanRequest},
   },
 };
 
@@ -508,8 +509,41 @@ fn handle_os_event(
       }
       flush_and_dispatch(engine, on_error);
     }
-    OsEvent::PathInvalidated(path) => {
+    OsEvent::DirectoryInvalidated {
+      path,
+      kind,
+      parents,
+      affected,
+    } => {
       engine.event_source.invalidate_watch_path(&path);
+      if engine.share_directory_stat(&path, kind, &parents, &affected) {
+        return;
+      }
+      // Aliased watches can name different logical entries for the same native path.
+      for dir_id in parents {
+        handle_os_event(
+          OsEvent::Entry {
+            dir_id,
+            filename: path.file_name().map(str::to_owned),
+            kind,
+            appeared: kind == crate::FsEventKind::Create,
+          },
+          engine,
+          on_error,
+        );
+      }
+      for dir_id in affected {
+        handle_os_event(
+          OsEvent::Entry {
+            dir_id,
+            filename: None,
+            kind: crate::FsEventKind::Remove,
+            appeared: false,
+          },
+          engine,
+          on_error,
+        );
+      }
     }
     OsEvent::RescanDirs(dir_ids) => {
       for dir_id in dir_ids {
@@ -530,119 +564,7 @@ fn handle_dir_self_removed(
   engine: &mut WatcherEngine,
   on_error: &mut dyn FnMut(rspack_error::Error),
 ) {
-  let Some(dw) = engine.dirs.get_mut(dir_id) else {
-    return;
-  };
-  let dir_path = dw.path.clone();
-  if !crate::paths::os_dir_path(&dir_path).is_dir() {
-    let mut events = Vec::new();
-    let mut effects = Vec::new();
-    if dw.exists {
-      dw.on_directory_removed(true, &mut events, &mut effects);
-    }
-    if let Some(parent_path) = crate::paths::owner_path(&dir_path)
-      && let Some(&parent_id) = engine.dir_by_path.get(&parent_path)
-      && let Some(parent_dw) = engine.dirs.get_mut(parent_id)
-    {
-      parent_dw.set_missing(&dir_path, false, &mut events, &mut effects);
-    }
-    effects.push(super::types::DirEffect::SweepMissingAncestors { start: dir_path });
-    engine.dispatch_queue.extend(events);
-    engine.apply_effects(effects);
-    flush_and_dispatch(engine, on_error);
-  } else {
-    if let Some(old_os_id) = dw.os_watch.take() {
-      engine.event_source.release(old_os_id);
-    }
-    engine.event_source.invalidate_watch_path(&dir_path);
-    let new_os_id = engine.event_source.acquire(dir_id, dir_path);
-    dw.os_watch = Some(new_os_id);
-    for rec in dw.files.values_mut() {
-      rec.reported = crate::time::ReportedBaseline::Unknown;
-    }
-    dw.replaced_on_disk = true;
-    engine.schedule_scan(dir_id, ScanMode::Incremental);
-    flush_and_dispatch(engine, on_error);
-  }
-}
-
-fn handle_entry_stat_completed(
-  completed: EntryStatCompleted,
-  engine: &mut WatcherEngine,
-  on_error: &mut dyn FnMut(rspack_error::Error),
-) {
-  if completed.flags.injected {
-    engine.injected.on_stat_finished();
-  }
-  if engine.closed {
-    return;
-  }
-  let dir_id = completed.dir_id;
-  let Some(active) = engine.finish_live_stat(&completed) else {
-    engine.pump_next_injected();
-    flush_and_dispatch(engine, on_error);
-    return;
-  };
-  let mut events = Vec::new();
-  let mut effects = Vec::new();
-  let norm = crate::paths::normalize_dir_path(&completed.entry_path);
-  let is_missing = completed.outcome.is_missing();
-  let is_present_dir = completed.outcome.is_present_dir();
-  if completed.flags.explicit_remove
-    && !is_missing
-    && engine
-      .dirs
-      .values()
-      .any(|dw| dw.exists && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path())))
-  {
-    engine.sweep_existing_subtree(&norm, false);
-    if let Some(dw) = engine.dirs.get_mut(dir_id) {
-      dw.set_missing(&completed.entry_path, false, &mut events, &mut effects);
-    }
-    if completed.flags.suppress_dir_events {
-      events.retain(|ev| !matches!(ev, super::types::DirEvent::DirChanged { .. }));
-    }
-    engine.dispatch_queue.extend(std::mem::take(&mut events));
-    engine.apply_effects(std::mem::take(&mut effects));
-    let resolved = engine.drain_dispatch();
-    engine.emit_resolved_if_any(resolved);
-  }
-  if let Some(dw) = engine.dirs.get_mut(dir_id) {
-    dw.apply_live_stat(
-      &completed.entry_path,
-      completed.outcome,
-      completed.flags,
-      engine.follow_symlinks,
-      &engine.subs,
-      &mut events,
-      &mut effects,
-    );
-  }
-  if completed.flags.suppress_dir_events {
-    events.retain(|ev| !matches!(ev, super::types::DirEvent::DirChanged { .. }));
-  }
-  engine.dispatch_queue.extend(events);
-  engine.apply_effects(effects);
-  if is_missing {
-    if engine
-      .dirs
-      .values()
-      .any(|dw| dw.exists && (dw.path == norm || dw.path.as_path().starts_with(norm.as_path())))
-    {
-      engine.sweep_missing_ancestors(&norm);
-    }
-  } else if is_present_dir {
-    engine.recover_unreadable_under(&norm);
-    if completed.flags.explicit_remove
-      && let Some(&replaced_dir_id) = engine.dir_by_path.get(&norm)
-    {
-      engine.recover_directory(replaced_dir_id, current_time());
-    }
-  }
-  if let Some(next_flags) = active.pending {
-    engine.request_live_entry_stat_with_flags(dir_id, completed.entry_path, next_flags);
-  }
-  engine.pump_next_injected();
+  engine.recheck_directory(dir_id);
   flush_and_dispatch(engine, on_error);
 }
 
@@ -727,6 +649,9 @@ pub(crate) fn handle_scan_completed(
   } else {
     false
   };
+  if let ScanOutcome::Entries { entries, .. } = &completed.outcome {
+    engine.reconcile_replaced_children(dir_id, entries);
+  }
   if let Some(dw) = engine.dirs.get_mut(dir_id) {
     let was_exists = dw.exists;
     match completed.outcome {
@@ -790,7 +715,10 @@ pub(crate) fn handle_scan_completed(
   }
 }
 
-fn flush_and_dispatch(engine: &mut WatcherEngine, on_error: &mut dyn FnMut(rspack_error::Error)) {
+pub(super) fn flush_and_dispatch(
+  engine: &mut WatcherEngine,
+  on_error: &mut dyn FnMut(rspack_error::Error),
+) {
   let events = engine.drain_dispatch();
   engine.emit_resolved_if_any(events);
   if let Err(errs) = engine.event_source.flush_plan() {

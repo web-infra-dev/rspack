@@ -621,7 +621,7 @@ fn drain_pending_os_events(pending: &mut VecDeque<OsEvent>, engine: &mut Watcher
       OsEvent::Entry {
         filename: Some(_),
         ..
-      }
+      } | OsEvent::DirectoryInvalidated { .. }
     ) && engine.dirs.values().any(|dw| !dw.active_stats.is_empty());
     if blocked_by_active_stat {
       break;

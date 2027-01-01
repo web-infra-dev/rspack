@@ -164,6 +164,15 @@ impl DirNode {
                 || self.directories.contains_key(&norm)
             }
           };
+        // A directory may also be watched as a file entry. Preserve the
+        // removal of that entry without closing a still-live nested watcher.
+        if explicit_remove
+          && is_dir
+          && self.directories.contains_key(&norm)
+          && self.has_file_level_sub(entry_path, subs)
+        {
+          self.record_entry_removal(&norm, ChangeKind::UnlinkDir, false, true, events);
+        }
         if is_watched_entry
           && !symlink_target_changed
           && !self.replaced_on_disk

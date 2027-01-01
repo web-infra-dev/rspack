@@ -7,6 +7,7 @@ pub(crate) mod dispatch;
 pub(crate) mod engine;
 pub(crate) mod engine_effects;
 pub(crate) mod injected;
+mod invalidate;
 mod live_stat;
 pub(crate) mod messages;
 pub(crate) mod rebind;

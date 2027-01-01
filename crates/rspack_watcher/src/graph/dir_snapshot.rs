@@ -405,7 +405,7 @@ impl DirNode {
     true
   }
 
-  fn record_entry_removal(
+  pub(super) fn record_entry_removal(
     &mut self,
     path: &InternedPath,
     kind: ChangeKind,

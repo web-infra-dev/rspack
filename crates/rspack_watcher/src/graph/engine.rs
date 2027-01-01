@@ -12,8 +12,8 @@ use super::{
   messages::{EngineMsg, WeakEngineTx},
   rebind::CachedHopState,
   types::{
-    ChangeKind, DirEvent, DirId, ExternalEntryKind, LiveStatFlags, LogicalKind, LogicalSub,
-    RealChain, ScopeId, SubConsumer, SubId, SubTarget, Subscription,
+    ChangeKind, DirEvent, DirId, ExternalEntryKind, LogicalKind, LogicalSub, RealChain, ScopeId,
+    SubConsumer, SubId, SubTarget, Subscription,
   },
 };
 use crate::{
@@ -21,11 +21,7 @@ use crate::{
   event_source::WatchEventSource,
   ignored::IgnoredMatcher,
   paths::{LogicalPath, LogicalPathMap, normalize_dir_path, os_dir_path},
-  scan::{
-    ScanMode,
-    pipeline::{ScanRequest, spawn_entry_stat_job},
-    scheduler::ScanScheduler,
-  },
+  scan::{ScanMode, pipeline::ScanRequest, scheduler::ScanScheduler},
   time::probe_directory,
 };
 
@@ -683,6 +679,16 @@ impl WatcherEngine {
       return;
     };
     self.dir_by_path.remove(&dw.path);
+    // A child can outlive the parent that started its stat.
+    for stat in dw.active_stats.into_values() {
+      if let Some(affected) = stat.affected {
+        for dir_id in affected {
+          self
+            .engine_tx
+            .send(super::EngineMsg::DirSelfRemoved { dir_id });
+        }
+      }
+    }
     if self.unreadable_dirs.remove(&dir_id) {
       self.remove_unreadable_parent(dir_id, &dw.path);
     }
@@ -770,53 +776,6 @@ impl WatcherEngine {
       real_chain: dw.real_chain.clone(),
     };
     self.scan_scheduler.enqueue(req);
-  }
-
-  pub(crate) fn request_live_entry_stat(
-    &mut self,
-    dir_id: DirId,
-    entry_path: InternedPath,
-    appeared: bool,
-  ) {
-    self.request_live_entry_stat_with_flags(
-      dir_id,
-      entry_path,
-      LiveStatFlags {
-        appeared,
-        ..LiveStatFlags::default()
-      },
-    );
-  }
-
-  pub(crate) fn request_live_entry_stat_with_flags(
-    &mut self,
-    dir_id: DirId,
-    entry_path: InternedPath,
-    flags: LiveStatFlags,
-  ) {
-    let Some(dw) = self.dirs.get_mut(dir_id) else {
-      return;
-    };
-    if !dw.begin_live_stat(&entry_path, flags) {
-      return;
-    }
-    if flags.injected {
-      self.injected.on_stat_started();
-    }
-    let follow_target_mtime =
-      !self.follow_symlinks && !self.event_source.is_polling() && dw.has_entry_sub(&entry_path);
-    let tx = self.engine_tx.clone();
-    spawn_entry_stat_job(
-      dir_id,
-      dw.path.clone(),
-      entry_path,
-      flags,
-      follow_target_mtime,
-      self.follow_symlinks,
-      dw.nested_watching,
-      Arc::clone(&self.ignored),
-      move |completed| tx.send(EngineMsg::EntryStatCompleted(completed)),
-    );
   }
 
   pub(crate) fn emit_resolved_if_any(&self, events: Option<ResolvedEvents>) {

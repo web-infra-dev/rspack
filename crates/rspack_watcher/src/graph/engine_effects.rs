@@ -376,7 +376,7 @@ impl WatcherEngine {
   }
 
   pub(crate) fn sweep_existing_subtree(&mut self, root: &InternedPath, gone: bool) {
-    let mut targets: Vec<(usize, DirId)> = self
+    let targets: Vec<(usize, DirId)> = self
       .dirs
       .iter()
       .filter(|(_, dw)| {
@@ -384,8 +384,11 @@ impl WatcherEngine {
       })
       .map(|(id, dw)| (dw.path.as_str().len(), id))
       .collect();
-    targets.sort_by_key(|a| std::cmp::Reverse(a.0));
+    self.remove_directories(targets, gone);
+  }
 
+  pub(super) fn remove_directories(&mut self, mut targets: Vec<(usize, DirId)>, gone: bool) {
+    targets.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut close_stack = Vec::new();
     for (_, dir_id) in targets {
       let mut events = Vec::new();

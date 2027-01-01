@@ -42,9 +42,14 @@ pub(crate) enum OsEvent {
   },
   /// Watch installation failed or directory became unreachable.
   DirError { dir_id: DirId, gone: bool },
-  /// A watched directory or folded ancestor path was removed or renamed on disk
-  /// so any active OS watch rooted at or below it must be reinstalled if kept.
-  PathInvalidated(InternedPath),
+  /// Keep both sides of the same native observation together until the
+  /// engine can match logical paths and decide which checks can be shared.
+  DirectoryInvalidated {
+    path: InternedPath,
+    kind: FsEventKind,
+    parents: smallvec::SmallVec<[DirId; 2]>,
+    affected: smallvec::SmallVec<[DirId; 1]>,
+  },
   /// Incremental rescan requested for directories whose OS watch coverage
   /// transitioned (e.g. folded into or unfolded from a recursive root).
   RescanDirs(Vec<DirId>),
