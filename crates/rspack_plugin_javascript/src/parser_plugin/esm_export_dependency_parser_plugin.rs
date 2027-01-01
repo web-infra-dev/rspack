@@ -66,7 +66,7 @@ fn create_default_exported_namespace_dependency(
   let dep = ESMExportImportedSpecifierDependency::new(
     settings.source,
     settings.source_order,
-    vec![],
+    Default::default(),
     Some(JS_DEFAULT_KEYWORD.clone()),
     None,
     statement_span.into(),
@@ -187,7 +187,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
       let dep = ESMExportImportedSpecifierDependency::new(
         source,
         source_order,
-        ids.into_vec(),
+        ids,
         Some(export_name.clone()),
         None,
         statement_span.into(),
@@ -279,7 +279,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     let dep = ESMExportImportedSpecifierDependency::new(
       source.clone(),
       parser.last_esm_import_order,
-      local_id.map_or_default(|id| vec![id.clone()]),
+      local_id.map_or_default(|id| smallvec::smallvec![id.clone()]),
       export_name.cloned(),
       star_export_index,
       statement_span.into(),
