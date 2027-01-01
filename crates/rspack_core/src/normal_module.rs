@@ -714,8 +714,8 @@ impl Module for NormalModule {
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 
-  fn name_for_condition(&self) -> Option<Box<str>> {
-    Some(self.name_for_condition_str().into())
+  fn name_for_condition(&self) -> Option<&str> {
+    Some(self.name_for_condition_str())
   }
 
   fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {

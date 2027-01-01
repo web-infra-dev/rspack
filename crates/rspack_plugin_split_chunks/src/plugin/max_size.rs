@@ -255,7 +255,7 @@ fn get_key(module: &dyn Module, delimiter: &str, compilation: &Compilation) -> S
   let name = if let Some(name_for_condition) = module.name_for_condition() {
     Cow::Owned(make_paths_relative(
       compilation.options.context.as_str(),
-      &name_for_condition,
+      name_for_condition,
     ))
   } else {
     MAX_SIZE_KEY_REGEX.replace_all(&ident, "")

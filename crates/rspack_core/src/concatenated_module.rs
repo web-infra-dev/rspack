@@ -1830,8 +1830,8 @@ impl Module for ConcatenatedModule {
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 
-  fn name_for_condition(&self) -> Option<Box<str>> {
-    self.root_module_ctxt.name_for_condition.clone()
+  fn name_for_condition(&self) -> Option<&str> {
+    self.root_module_ctxt.name_for_condition.as_deref()
   }
 
   fn lib_ident(&self, _options: LibIdentOptions) -> Option<Cow<'_, str>> {

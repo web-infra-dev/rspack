@@ -125,12 +125,12 @@ impl Module for CssModule {
     ))
   }
 
-  fn name_for_condition(&self) -> Option<Box<str>> {
+  fn name_for_condition(&self) -> Option<&str> {
     self
       .identifier
       .split('!')
       .next_back()
-      .map(|resource| split_at_query_mark(resource).0.into())
+      .map(|resource| split_at_query_mark(resource).0)
   }
 
   fn size(&self, _source_type: Option<&SourceType>) -> f64 {
