@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use async_trait::async_trait;
 
 use super::*;
@@ -33,9 +35,6 @@ async fn code_generation_pass_impl(compilation: &mut Compilation) -> Result<()> 
       Mutation::ModuleRemove { module } => Some(*module),
       _ => None,
     });
-    for revoked_module in revoked_modules {
-      compilation.code_generation_results.remove(&revoked_module);
-    }
     let modules: IdentifierSet = mutations
       .iter()
       .filter_map(|mutation| match mutation {
@@ -43,10 +42,10 @@ async fn code_generation_pass_impl(compilation: &mut Compilation) -> Result<()> 
         _ => None,
       })
       .collect();
-    // also cleanup for updated modules, for `insert(); insert();` the second insert() won't override the first insert() on code_generation_results
-    for module in &modules {
-      compilation.code_generation_results.remove(module);
-    }
+    // Updated modules can lose runtimes too. Retire both sets in one batch.
+    compilation
+      .code_generation_results
+      .remove_modules(revoked_modules.chain(modules.iter().copied()));
     tracing::debug!(target: incremental::TRACING_TARGET, passes = %IncrementalPasses::MODULES_CODEGEN, %mutations);
     let logger = compilation.get_logger("rspack.incremental.modulesCodegen");
     logger.log(format!(
@@ -65,6 +64,7 @@ async fn code_generation_pass_impl(compilation: &mut Compilation) -> Result<()> 
       .collect()
   };
   code_generation(compilation, code_generation_modules).await?;
+  compilation.code_generation_results.shrink_runtimes();
 
   let mut diagnostics = vec![];
   compilation
@@ -107,8 +107,10 @@ async fn code_generation_modules(
 ) -> Result<()> {
   let cache = compilation.get_cache(namespace::CODE_GENERATION);
   let chunk_graph = &compilation.build_chunk_graph_artifact.chunk_graph;
+  let hashes = &compilation.cgm_hash_artifact;
   let module_graph = compilation.get_module_graph();
   let mut module_count = 0;
+  let mut additional_runtime_count = 0;
   let mut jobs = Vec::new();
   let scope_hook = &compilation
     .plugin_driver
@@ -127,7 +129,8 @@ async fn code_generation_modules(
       continue;
     };
     module_count += 1;
-    let first_hash = ChunkGraph::get_module_hash(compilation, module, first_runtime)
+    let first_hash = hashes
+      .get(&module, first_runtime)
       .expect("should have cgm.hash in code generation");
     let first_job = CodeGenerationJob {
       module,
@@ -162,10 +165,12 @@ async fn code_generation_modules(
       if !seen_runtimes.insert(runtime.bits()) {
         continue;
       }
-      let hash = ChunkGraph::get_module_hash(compilation, module, runtime)
+      let hash = hashes
+        .get(&module, runtime)
         .expect("should have cgm.hash in code generation");
       if let Some(job) = map.get_mut(hash) {
         job.additional_runtimes.push(runtime);
+        additional_runtime_count += 1;
       } else {
         map.insert(
           hash,
@@ -183,13 +188,20 @@ async fn code_generation_modules(
   }
   drop(seen_runtimes);
 
+  // The worker result must be owned. Keep only the borrowed runtimes here so
+  // we can drop the job queue before inserting results, without cloning bitmaps.
+  let mut job_runtimes = Vec::with_capacity(jobs.len() + additional_runtime_count);
   let compilation_ref = &*compilation;
   let results = rspack_parallel::scope::<_, _>(|token| {
     jobs.into_iter().for_each(|job| {
+      let start = job_runtimes.len();
+      job_runtimes.push(job.runtime.bits());
+      job_runtimes.extend(job.additional_runtimes.iter().map(|runtime| runtime.bits()));
+      let range = start..job_runtimes.len();
       // SAFETY: await immediately and trust caller to poll future entirely
       let s = unsafe { token.used((compilation_ref, &module_graph, cache.as_ref(), job)) };
 
-      s.spawn(|(this, module_graph, cache, job)| async move {
+      s.spawn(move |(this, module_graph, cache, job)| async move {
         let options = &this.options;
 
         let module = module_graph
@@ -236,7 +248,7 @@ async fn code_generation_modules(
         let runtimes = std::iter::once(job.runtime).chain(job.additional_runtimes.iter().copied());
         let codegen_res: Result<CodeGenerationResult> = if let Some(cache) = cache {
           let etag = Etag::from(job.hash.encoded());
-          let items = MultiItemCache::new(runtimes.clone().map(|runtime| {
+          let items = MultiItemCache::new(runtimes.map(|runtime| {
             cache.get_item_cache_with_suffix(
               job.module.as_str(),
               runtime.identity_key(&this.runtime_names).as_ref(),
@@ -256,14 +268,7 @@ async fn code_generation_modules(
           generator.await
         };
 
-        (
-          job.module,
-          runtimes
-            .map(|runtime| runtime.bits().clone())
-            .collect::<Vec<_>>(),
-          codegen_res,
-          code_generated,
-        )
+        (job.module, range, codegen_res, code_generated)
       })
     })
   })
@@ -280,24 +285,29 @@ async fn code_generation_modules(
       .filter(|(_, _, _, code_generated)| *code_generated)
       .count(),
   );
-  for (module, runtimes, codegen_res, code_generated) in results {
+  let mut diagnostics = Vec::new();
+  for (module, range, codegen_res, code_generated) in results {
     let codegen_res = match codegen_res {
       Ok(codegen_res) => codegen_res,
       Err(err) => {
         let mut diagnostic = Diagnostic::from(err);
         diagnostic.module_identifier = Some(module);
-        compilation.push_diagnostic(diagnostic);
+        diagnostics.push(diagnostic);
         let mut codegen_result_builder = CodeGenerationResultBuilder::default();
         codegen_result_builder.set_hash(&compilation.options.output, &compilation.runtime_names);
         codegen_result_builder.build()
       }
     };
+    let runtimes = job_runtimes[range].iter().copied().map(Cow::Borrowed);
     compilation
       .code_generation_results
-      .insert(module, codegen_res, runtimes);
+      .insert_results(module, codegen_res, runtimes);
     if code_generated {
       compilation.code_generated_modules.insert(module);
     }
+  }
+  if !diagnostics.is_empty() {
+    compilation.extend_diagnostics(diagnostics);
   }
   Ok(())
 }

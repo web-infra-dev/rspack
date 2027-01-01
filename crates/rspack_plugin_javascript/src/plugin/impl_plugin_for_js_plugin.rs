@@ -538,10 +538,9 @@ fn content_hash(
     chunk.runtime(),
     ordered_modules,
     |mid, current| {
-      let id = ChunkGraph::get_module_id(&compilation.module_ids_artifact, mid);
       if let Some(current) = current {
         current.hash(hasher);
-        id.hash(hasher);
+        ChunkGraph::get_module_id(&compilation.module_ids_artifact, mid).hash(hasher);
       }
     },
   );

@@ -1,6 +1,7 @@
-use std::{collections::hash_map::Entry, fmt::Debug, sync::Arc};
+use std::{borrow::Cow, collections::hash_map::Entry, fmt::Debug, hash::BuildHasher, sync::Arc};
 
 use either::Either;
+use hashbrown::HashTable;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsCacheable, AsInner, AsMap, AsPreset, AsVec},
@@ -13,13 +14,13 @@ use rspack_util::{
   ext::{AsAny, IntoAny},
   sort::SortExt,
 };
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap as HashMap};
 
 use crate::{
   ArchivedCodeGenerationDataConcatenationScopeOutput, ArtifactExt, AssetInfo, BindingCell,
   ChunkInitFragments, CodeGenerationDataConcatenationScopeOutput, ConcatenationScope,
-  ModuleIdentifier, OutputOptions, RuntimeGlobals, RuntimeNames, RuntimeSpec, RuntimeSpecMap,
-  SourceType, TinyBitSet, incremental::IncrementalPasses,
+  ModuleIdentifier, OutputOptions, RuntimeGlobals, RuntimeNames, RuntimeSpec, SourceType,
+  TinyBitSet, incremental::IncrementalPasses,
 };
 
 #[cacheable]
@@ -382,48 +383,244 @@ impl CodeGenerationResultBuilder {
 
 #[derive(Debug)]
 pub struct CodeGenerationResults {
-  storage: CodeGenerationResultStorage,
-  /// The runtime names the stored runtimes belong to, kept so lookups that only
-  /// have the results can still resolve a runtime name.
+  rows: IdentifierMap<ModuleResults>,
+  runtimes: RuntimePool,
   runtime_names: Arc<RuntimeNames>,
 }
 
 type CodegenCell = BindingCell<CodeGenerationResult>;
+type SharedRuntime = Arc<InternedRuntime>;
+type RuntimeResult = (SharedRuntime, CodegenCell);
 
+// Pooled bitmaps have a stable address, even when the pool shrinks.
+// Only the pool and module rows own these handles. Views borrow the bitmap.
 #[derive(Debug)]
-enum CodeGenerationResultStorage {
-  Uniform {
-    runtime: Option<TinyBitSet>,
-    rows: IdentifierMap<CodegenCell>,
-  },
-  Mixed(IdentifierMap<RuntimeSpecMap<CodegenCell>>),
+struct InternedRuntime {
+  bits: TinyBitSet,
+  hash: u64,
 }
 
-/// A borrowed module row, irrespective of how the artifact stores its runtime keys.
-pub struct CodeGenerationModuleResults<'a>(
-  Either<(&'a TinyBitSet, &'a CodegenCell), &'a RuntimeSpecMap<CodegenCell>>,
-);
+#[derive(Debug, Default)]
+struct RuntimePool {
+  index: HashTable<SharedRuntime>,
+  // The first single-runtime key stays shared until its last row is removed.
+  common: Option<SharedRuntime>,
+}
+
+impl RuntimePool {
+  #[inline]
+  fn single(&mut self, bits: Cow<'_, TinyBitSet>, cell: CodegenCell) -> ModuleResults {
+    let key = match &self.common {
+      Some(key) if key.bits.same_storage(&bits) => key.clone(),
+      // Even heap bitmaps are cheap to clone. Only intern these on promotion.
+      Some(_) => return ModuleResults::Inline(bits.into_owned(), cell),
+      None => {
+        let key = self.intern(bits);
+        self.common = Some(key.clone());
+        key
+      }
+    };
+    ModuleResults::Shared((key, cell))
+  }
+
+  #[inline]
+  fn intern(&mut self, bits: Cow<'_, TinyBitSet>) -> SharedRuntime {
+    let hash = FxBuildHasher.hash_one(bits.as_ref());
+    self
+      .index
+      .entry(hash, |key| key.bits == *bits, |key| key.hash)
+      .or_insert_with(|| {
+        Arc::new(InternedRuntime {
+          bits: bits.into_owned(),
+          hash,
+        })
+      })
+      .get()
+      .clone()
+  }
+}
+
+// Rows only append or overwrite entries, and retire as a whole. A half-full
+// array of one-based positions needs neither tombstones nor a separate key.
+#[derive(Debug)]
+struct RowIndex {
+  positions: Box<[u32]>,
+}
+
+impl RowIndex {
+  fn new(entries: &[RuntimeResult], capacity: usize) -> Self {
+    let mut index = Self {
+      positions: vec![0; 2 * capacity.next_power_of_two()].into_boxed_slice(),
+    };
+    for (i, (key, _)) in entries.iter().enumerate() {
+      let bucket = index.bucket(key.hash, |_| false);
+      index.positions[bucket] = (i + 1) as u32;
+    }
+    index
+  }
+
+  #[inline]
+  fn bucket(&self, hash: u64, matches: impl Fn(usize) -> bool) -> usize {
+    let mask = self.positions.len() - 1;
+    // Mix again so high bits in singleton bitmaps also affect the starting bucket.
+    let mut pos = FxBuildHasher.hash_one(hash) as usize & mask;
+    while let Some(i) = self.positions[pos].checked_sub(1) {
+      if matches(i as usize) {
+        break;
+      }
+      pos = (pos + 1) & mask;
+    }
+    pos
+  }
+
+  fn position_or_insert(&mut self, entries: &[RuntimeResult], key: &SharedRuntime) -> usize {
+    let mut bucket = self.bucket(key.hash, |i| Arc::ptr_eq(&entries[i].0, key));
+    if let Some(i) = self.positions[bucket].checked_sub(1) {
+      return i as usize;
+    }
+    if entries.len() == self.positions.len() / 2 {
+      *self = Self::new(entries, entries.len() + 1);
+      bucket = self.bucket(key.hash, |_| false);
+    }
+    self.positions[bucket] =
+      u32::try_from(entries.len() + 1).expect("too many runtimes for one module");
+    entries.len()
+  }
+
+  #[inline]
+  fn find(&self, hash: u64, matches: impl Fn(usize) -> bool) -> Option<usize> {
+    self.positions[self.bucket(hash, matches)]
+      .checked_sub(1)
+      .map(|i| i as usize)
+  }
+}
+
+// Store a single result inline. Larger rows keep the cells in insertion order
+// and only add a lookup index once a linear search becomes expensive.
+#[derive(Debug)]
+enum ModuleResults {
+  Shared(RuntimeResult),
+  Inline(TinyBitSet, CodegenCell),
+  Multiple {
+    entries: Vec<RuntimeResult>,
+    index: Option<RowIndex>,
+    unique: bool,
+  },
+}
+
+impl ModuleResults {
+  const LINEAR_LIMIT: usize = 8;
+
+  // New rows start below the indexing threshold, including during promotion.
+  fn multiple(entries: Vec<RuntimeResult>, unique: bool) -> Self {
+    Self::Multiple {
+      entries,
+      index: None,
+      unique,
+    }
+  }
+
+  fn set(&mut self, pool: &mut RuntimePool, bits: Cow<'_, TinyBitSet>, cell: CodegenCell) {
+    match self {
+      Self::Inline(k, value) if *k == *bits => *value = cell,
+      Self::Shared((k, value)) if k.bits == *bits => *value = cell,
+      Self::Inline(..) | Self::Shared(_) => {
+        let old = std::mem::replace(self, Self::multiple(Vec::new(), true));
+        let first = match old {
+          Self::Shared(entry) => entry,
+          Self::Inline(k, value) => (pool.intern(Cow::Owned(k)), value),
+          Self::Multiple { .. } => unreachable!("matched a single result"),
+        };
+        let unique = first.1.has_same_value(&cell);
+        *self = Self::multiple(vec![first, (pool.intern(bits), cell)], unique);
+      }
+      Self::Multiple {
+        entries,
+        index,
+        unique,
+      } => {
+        let key = pool.intern(bits);
+        let position = match index {
+          Some(index) => index.position_or_insert(entries, &key),
+          None => entries
+            .iter()
+            .position(|(k, _)| Arc::ptr_eq(k, &key))
+            .unwrap_or(entries.len()),
+        };
+        if let Some((_, value)) = entries.get_mut(position) {
+          *value = cell;
+          *unique = entries[1..]
+            .iter()
+            .all(|(_, v)| entries[0].1.has_same_value(v));
+          return;
+        }
+        *unique = *unique && entries[0].1.has_same_value(&cell);
+        entries.push((key, cell));
+        if entries.len() == Self::LINEAR_LIMIT + 1 {
+          *index = Some(RowIndex::new(entries, entries.capacity()));
+        }
+      }
+    }
+  }
+
+  #[inline]
+  fn first(&self) -> &CodegenCell {
+    match self {
+      Self::Inline(_, cell) | Self::Shared((_, cell)) => cell,
+      Self::Multiple { entries, .. } => &entries[0].1,
+    }
+  }
+
+  #[inline]
+  fn pooled_entries(&self) -> &[RuntimeResult] {
+    match self {
+      Self::Inline(..) => &[],
+      Self::Shared(entry) => std::slice::from_ref(entry),
+      Self::Multiple { entries, .. } => entries,
+    }
+  }
+
+  #[inline]
+  fn lookup(
+    &self,
+    bits: &TinyBitSet,
+    hash: impl FnOnce() -> u64,
+    matches: impl Fn(&SharedRuntime) -> bool,
+  ) -> Option<&CodegenCell> {
+    match self {
+      Self::Shared((k, value)) => matches(k).then_some(value),
+      Self::Inline(k, value) => (k == bits).then_some(value),
+      Self::Multiple {
+        entries,
+        index: Some(index),
+        ..
+      } => index
+        .find(hash(), |i| matches(&entries[i].0))
+        .map(|i| &entries[i].1),
+      Self::Multiple { entries, .. } => entries.iter().find(|(k, _)| matches(k)).map(|(_, v)| v),
+    }
+  }
+}
+
+/// A borrowed view of one module's code generation results.
+pub struct CodeGenerationModuleResults<'a>(&'a ModuleResults);
 
 impl<'a> CodeGenerationModuleResults<'a> {
-  pub fn iter(&self) -> impl Iterator<Item = (&'a TinyBitSet, &'a CodegenCell)> {
+  pub fn iter(&self) -> impl Iterator<Item = (&'a TinyBitSet, &'a CodegenCell)> + use<'a> {
     match self.0 {
-      Either::Left(row) => Either::Left(std::iter::once(row)),
-      Either::Right(row) => Either::Right(row.iter()),
+      ModuleResults::Inline(bits, cell) => Either::Left(std::iter::once((bits, cell))),
+      row => Either::Right(
+        row
+          .pooled_entries()
+          .iter()
+          .map(|(key, value)| (&key.bits, value)),
+      ),
     }
   }
 
-  pub fn values(&self) -> std::slice::Iter<'a, CodegenCell> {
-    match self.0 {
-      Either::Left((_, value)) => std::slice::from_ref(value).iter(),
-      Either::Right(row) => row.values(),
-    }
-  }
-
-  fn get(&self, runtime: &RuntimeSpec) -> Option<&'a CodegenCell> {
-    match self.0 {
-      Either::Left((bits, value)) => (bits == runtime.bits()).then_some(value),
-      Either::Right(row) => row.get(runtime),
-    }
+  /// Values in insertion order, independent of the runtime lookup index.
+  pub fn values(&self) -> impl Iterator<Item = &'a CodegenCell> + use<'a> {
+    self.iter().map(|(_, value)| value)
   }
 }
 
@@ -434,26 +631,18 @@ impl ArtifactExt for CodeGenerationResults {
 impl CodeGenerationResults {
   pub fn new(runtime_names: Arc<RuntimeNames>) -> Self {
     Self {
-      storage: CodeGenerationResultStorage::Uniform {
-        runtime: None,
-        rows: Default::default(),
-      },
+      rows: Default::default(),
+      runtimes: Default::default(),
       runtime_names,
     }
   }
 
   pub(crate) fn reserve(&mut self, additional: usize) {
-    match &mut self.storage {
-      CodeGenerationResultStorage::Uniform { rows, .. } => rows.reserve(additional),
-      CodeGenerationResultStorage::Mixed(rows) => rows.reserve(additional),
-    }
+    self.rows.reserve(additional);
   }
 
   pub fn is_empty(&self) -> bool {
-    match &self.storage {
-      CodeGenerationResultStorage::Uniform { rows, .. } => rows.is_empty(),
-      CodeGenerationResultStorage::Mixed(rows) => rows.is_empty(),
-    }
+    self.rows.is_empty()
   }
 
   pub fn insert(
@@ -462,134 +651,158 @@ impl CodeGenerationResults {
     codegen_res: CodeGenerationResult,
     runtimes: impl IntoIterator<Item = TinyBitSet>,
   ) {
-    for runtime in runtimes {
-      self.add(
-        module_identifier,
-        runtime,
-        BindingCell::from(codegen_res.clone()),
-      );
+    self.insert_results(
+      module_identifier,
+      codegen_res,
+      runtimes.into_iter().map(Cow::Owned),
+    );
+  }
+
+  #[inline]
+  pub(crate) fn insert_results<'a>(
+    &mut self,
+    module_identifier: ModuleIdentifier,
+    codegen_res: CodeGenerationResult,
+    mut runtimes: impl Iterator<Item = Cow<'a, TinyBitSet>>,
+  ) {
+    let Some(mut current) = runtimes.next() else {
+      return;
+    };
+    let pool = &mut self.runtimes;
+    let row = match self.rows.entry(module_identifier) {
+      Entry::Occupied(record) => record.into_mut(),
+      Entry::Vacant(record) => {
+        let Some(second) = runtimes.next() else {
+          record.insert(pool.single(current, codegen_res.into()));
+          return;
+        };
+        let mut entries = Vec::with_capacity(runtimes.size_hint().0 + 2);
+        entries.push((pool.intern(current), codegen_res.clone().into()));
+        current = second;
+        record.insert(ModuleResults::multiple(entries, true))
+      }
+    };
+    // Keep one runtime pending so the last cell can take ownership of the result.
+    for next in runtimes {
+      row.set(pool, current, codegen_res.clone().into());
+      current = next;
     }
+    row.set(pool, current, codegen_res.into());
   }
 
   pub fn remove(&mut self, module_identifier: &ModuleIdentifier) -> Option<()> {
-    match &mut self.storage {
-      CodeGenerationResultStorage::Uniform { runtime, rows } => {
-        let result = rows.remove(module_identifier).map(|_| ());
-        if rows.is_empty() {
-          *runtime = None;
+    let removed = self.remove_modules([*module_identifier]);
+    self.shrink_runtimes();
+    removed.then_some(())
+  }
+
+  #[inline]
+  pub(crate) fn remove_modules(
+    &mut self,
+    modules: impl IntoIterator<Item = ModuleIdentifier>,
+  ) -> bool {
+    let pool = &mut self.runtimes;
+    let previous_len = self.rows.len();
+    // Don't let the single-runtime cache keep the last user alive. Restore
+    // it if the key is still shared after this batch.
+    let cached = pool.common.take().map(|key| Arc::downgrade(&key));
+    // A large batch can drop its rows and sweep the pool once. If the lower
+    // bound is inconclusive, count the entries as we remove the rows.
+    let modules = modules.into_iter();
+    let mut checks_left = pool.index.len();
+    // A vacant std entry can reserve space in a full map, even on a miss.
+    if modules.size_hint().0 >= checks_left && previous_len < self.rows.capacity() {
+      for id in modules {
+        if let Entry::Occupied(row) = self.rows.entry(id) {
+          row.remove();
         }
-        result
       }
-      CodeGenerationResultStorage::Mixed(rows) => rows.remove(module_identifier).map(|_| ()),
+      checks_left = 0;
+    } else {
+      for id in modules {
+        let Some(row) = self.rows.remove(&id) else {
+          continue;
+        };
+        let entries = row.pooled_entries();
+        checks_left = checks_left.saturating_sub(entries.len());
+        if checks_left == 0 {
+          continue;
+        }
+        for (key, _) in entries {
+          // The retiring row and the pool itself hold the last two handles.
+          if Arc::strong_count(key) == 2 {
+            pool
+              .index
+              .find_entry(key.hash, |k| Arc::ptr_eq(k, key))
+              .expect("live runtime")
+              .remove();
+          }
+        }
+      }
+    }
+    if self.rows.is_empty() {
+      pool.index.clear();
+    } else if checks_left == 0 && self.rows.len() != previous_len {
+      pool.index.retain(|k| Arc::strong_count(k) > 1);
+    }
+    pool.common = cached.and_then(|key| key.upgrade());
+    self.rows.len() != previous_len
+  }
+
+  pub(crate) fn shrink_runtimes(&mut self) {
+    let index = &mut self.runtimes.index;
+    if index.capacity() >= 64 && index.len() <= index.capacity() / 4 {
+      index.shrink_to_fit(|key| key.hash);
     }
   }
 
+  #[inline]
   pub fn get(
     &self,
     module_identifier: &ModuleIdentifier,
     runtime: Option<&RuntimeSpec>,
-  ) -> &BindingCell<CodeGenerationResult> {
+  ) -> &CodegenCell {
     self
       .try_get(module_identifier, runtime)
-      .unwrap_or_else(|error| {
-        panic!("{error}");
-      })
+      .unwrap_or_else(|error| panic!("{error}"))
   }
 
+  #[inline]
   pub fn try_get(
     &self,
     module_identifier: &ModuleIdentifier,
     runtime: Option<&RuntimeSpec>,
-  ) -> rspack_error::Result<&BindingCell<CodeGenerationResult>> {
-    let entry = self
-      .module_results(module_identifier)
+  ) -> rspack_error::Result<&CodegenCell> {
+    let row = self
+      .rows
+      .get(module_identifier)
       .ok_or_else(|| self.missing_module(module_identifier))?;
-
     if let Some(runtime) = runtime {
-      return entry.get(runtime).ok_or_else(|| {
-        let requested = self.runtime_names.sorted_names(runtime.bits());
-        let mut available = entry
-          .iter()
-          .map(|(bits, _)| self.runtime_names.sorted_names(bits))
-          .collect::<Vec<_>>();
-        available.sort_introsort();
-        rspack_error::error!(
-          "No code generation result for {module_identifier} with runtime {requested:?}. Available runtimes: {available:?}"
-        )
-      });
+      let bits = runtime.bits();
+      let result = row.lookup(bits, || FxBuildHasher.hash_one(bits), |k| k.bits == *bits);
+      return result.ok_or_else(|| self.missing_runtime(module_identifier, runtime));
     }
-
-    let mut values = entry.values();
-    let result = values
-      .next()
-      .ok_or_else(|| rspack_error::error!("Expected value exists"))?;
-    if values.any(|other| !result.has_same_value(other)) {
-      return Err(rspack_error::error!(
+    match row {
+      ModuleResults::Inline(_, cell) | ModuleResults::Shared((_, cell)) => Ok(cell),
+      ModuleResults::Multiple {
+        entries,
+        unique: true,
+        ..
+      } => Ok(&entries[0].1),
+      _ => Err(rspack_error::error!(
         "No unique code generation entry for unspecified runtime for {module_identifier} "
-      ));
+      )),
     }
-    Ok(result)
   }
 
-  /**
-   * This API should be used carefully, it will return one of the code generation result,
-   * make sure the module has the same code generation result for all runtimes.
-   */
-  pub fn get_one(
-    &self,
-    module_identifier: &ModuleIdentifier,
-  ) -> &BindingCell<CodeGenerationResult> {
+  /// Return the first stored result. Only use this if all runtimes are equivalent.
+  #[inline]
+  pub fn get_one(&self, module_identifier: &ModuleIdentifier) -> &CodegenCell {
     self
-      .module_results(module_identifier)
-      .and_then(|entry| entry.values().next())
+      .rows
+      .get(module_identifier)
       .unwrap_or_else(|| panic!("No code generation result for {module_identifier}"))
-  }
-
-  fn add(
-    &mut self,
-    module_identifier: ModuleIdentifier,
-    runtime: TinyBitSet,
-    result: BindingCell<CodeGenerationResult>,
-  ) {
-    if let CodeGenerationResultStorage::Uniform {
-      runtime: common,
-      rows,
-    } = &mut self.storage
-    {
-      if common.as_ref().is_none_or(|bits| bits == &runtime) {
-        common.get_or_insert(runtime);
-        rows.insert(module_identifier, result);
-        return;
-      }
-      // Factor out the key only while every inserted row has exactly those bits.
-      // Restore the original representation before inserting a different key;
-      // move the existing results without touching their reflected values.
-      let common = common.take().expect("a row has the common runtime");
-      let mut mixed = IdentifierMap::with_capacity_and_hasher(rows.capacity(), Default::default());
-      mixed.extend(std::mem::take(rows).into_iter().map(|(id, value)| {
-        (
-          id,
-          RuntimeSpecMap::SingleEntry {
-            runtime: common.clone(),
-            value,
-          },
-        )
-      }));
-      self.storage = CodeGenerationResultStorage::Mixed(mixed);
-    }
-    let CodeGenerationResultStorage::Mixed(rows) = &mut self.storage else {
-      unreachable!("insertion of a uniform row returns above")
-    };
-    match rows.entry(module_identifier) {
-      Entry::Occupied(mut record) => {
-        record.get_mut().set(runtime, result);
-      }
-      Entry::Vacant(record) => {
-        let mut spec_map = RuntimeSpecMap::new();
-        spec_map.set(runtime, result);
-        record.insert(spec_map);
-      }
-    };
+      .first()
   }
 
   pub fn get_runtime_requirements(
@@ -600,40 +813,54 @@ impl CodeGenerationResults {
     *self.get(module_identifier, runtime).runtime_requirements()
   }
 
+  #[inline]
   pub fn get_hash(
     &self,
     module_identifier: &ModuleIdentifier,
     runtime: Option<&RuntimeSpec>,
   ) -> Option<&RspackHashDigest> {
-    let code_generation_result = self.get(module_identifier, runtime);
-
-    code_generation_result.hash()
+    self.get(module_identifier, runtime).hash()
   }
 
-  /// Visit known module hashes in caller order, matching the runtime once for a uniform artifact.
+  /// Resolve the runtime once for the whole chunk, preserving module order.
   pub fn for_each_hash<'a>(
     &'a self,
     runtime: &RuntimeSpec,
     modules: impl IntoIterator<Item = ModuleIdentifier>,
     mut visit: impl FnMut(ModuleIdentifier, Option<&'a RspackHashDigest>),
   ) {
-    if let CodeGenerationResultStorage::Uniform {
-      runtime: Some(common),
-      rows,
-    } = &self.storage
-      && common == runtime.bits()
-    {
-      for module in modules {
-        let result = rows
-          .get(&module)
-          .unwrap_or_else(|| panic!("{}", self.missing_module(&module)));
-        visit(module, result.hash());
-      }
-    } else {
-      for module in modules {
-        visit(module, self.get_hash(&module, Some(runtime)));
-      }
+    let bits = runtime.bits();
+    let hash = FxBuildHasher.hash_one(bits);
+    let key = self.runtimes.index.find(hash, |k| k.bits == *bits);
+    let matches = |k: &SharedRuntime| key.is_some_and(|key| Arc::ptr_eq(k, key));
+    for module in modules {
+      let result = self
+        .rows
+        .get(&module)
+        .and_then(|row| row.lookup(bits, || hash, matches))
+        .unwrap_or_else(|| panic!("{}", self.missing_runtime(&module, runtime)));
+      visit(module, result.hash());
     }
+  }
+
+  #[cold]
+  fn missing_runtime(
+    &self,
+    module: &ModuleIdentifier,
+    runtime: &RuntimeSpec,
+  ) -> rspack_error::Error {
+    let Some(entry) = self.module_results(module) else {
+      return self.missing_module(module);
+    };
+    let requested = self.runtime_names.sorted_names(runtime.bits());
+    let mut available = entry
+      .iter()
+      .map(|(bits, _)| self.runtime_names.sorted_names(bits))
+      .collect::<Vec<_>>();
+    available.sort_introsort();
+    rspack_error::error!(
+      "No code generation result for {module} with runtime {requested:?}. Available runtimes: {available:?}"
+    )
   }
 
   #[cold]
@@ -648,30 +875,14 @@ impl CodeGenerationResults {
   pub fn modules(
     &self,
   ) -> impl Iterator<Item = (&ModuleIdentifier, CodeGenerationModuleResults<'_>)> {
-    match &self.storage {
-      CodeGenerationResultStorage::Uniform { runtime, rows } => {
-        Either::Left(rows.iter().map(|(id, value)| {
-          let bits = runtime
-            .as_ref()
-            .expect("a nonempty artifact has a common runtime");
-          (id, CodeGenerationModuleResults(Either::Left((bits, value))))
-        }))
-      }
-      CodeGenerationResultStorage::Mixed(rows) => Either::Right(
-        rows
-          .iter()
-          .map(|(id, row)| (id, CodeGenerationModuleResults(Either::Right(row)))),
-      ),
-    }
+    self
+      .rows
+      .iter()
+      .map(|(id, row)| (id, CodeGenerationModuleResults(row)))
   }
 
   pub fn module_results(&self, id: &ModuleIdentifier) -> Option<CodeGenerationModuleResults<'_>> {
-    Some(CodeGenerationModuleResults(match &self.storage {
-      CodeGenerationResultStorage::Uniform { runtime, rows } => {
-        Either::Left((runtime.as_ref()?, rows.get(id)?))
-      }
-      CodeGenerationResultStorage::Mixed(rows) => Either::Right(rows.get(id)?),
-    }))
+    self.rows.get(id).map(CodeGenerationModuleResults)
   }
 
   /// The runtime names the stored runtimes belong to.

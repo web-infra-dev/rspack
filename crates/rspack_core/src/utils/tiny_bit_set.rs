@@ -1,6 +1,7 @@
 use std::hash::Hash;
 
 use fixedbitset::FixedBitSet;
+use triomphe::Arc;
 
 /// The number of bits that fit into the inline `u64` representation.
 const TINY_BITS: usize = u64::BITS as usize;
@@ -17,32 +18,23 @@ const TINY_BITS: usize = u64::BITS as usize;
 ///
 /// The representation is private so callers cannot construct non-canonical
 /// values, which `Eq` and `Hash` rely on.
-#[derive(Debug)]
+/// Clones share heap storage until the first write.
+#[derive(Clone, Debug)]
 pub struct TinyBitSet(TinyBitSetRepr);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum TinyBitSetRepr {
   Tiny(u64),
   Single(usize),
   // Keep the heap representation out of line: the enum stays 16 bytes even
   // though a `FixedBitSet` is larger, which matters because runtime bitmaps
   // are used as hash-map keys.
-  Heap(Box<FixedBitSet>),
+  Heap(Arc<FixedBitSet>),
 }
 
 impl Default for TinyBitSet {
   fn default() -> Self {
     Self(TinyBitSetRepr::Tiny(0))
-  }
-}
-
-impl Clone for TinyBitSet {
-  fn clone(&self) -> Self {
-    match &self.0 {
-      TinyBitSetRepr::Tiny(bits) => Self(TinyBitSetRepr::Tiny(*bits)),
-      TinyBitSetRepr::Single(index) => Self(TinyBitSetRepr::Single(*index)),
-      TinyBitSetRepr::Heap(set) => clone_heap(set),
-    }
   }
 }
 
@@ -77,12 +69,6 @@ impl std::hash::Hash for TinyBitSet {
 
 #[cold]
 #[inline(never)]
-fn clone_heap(set: &FixedBitSet) -> TinyBitSet {
-  TinyBitSet(TinyBitSetRepr::Heap(Box::new(set.clone())))
-}
-
-#[cold]
-#[inline(never)]
 fn hash_heap<H: std::hash::Hasher>(set: &FixedBitSet, state: &mut H) {
   1u8.hash(state);
   set.hash(state);
@@ -100,6 +86,15 @@ impl rspack_allocative::Allocative for TinyBitSet {
 }
 
 impl TinyBitSet {
+  /// Constant-time cache check. Separately built heap sets may still be equal.
+  #[inline]
+  pub(crate) fn same_storage(&self, other: &Self) -> bool {
+    match (&self.0, &other.0) {
+      (TinyBitSetRepr::Heap(a), TinyBitSetRepr::Heap(b)) => Arc::ptr_eq(a, b),
+      _ => self == other,
+    }
+  }
+
   pub fn insert(&mut self, index: usize) {
     use TinyBitSetRepr::{Single, Tiny};
     match &mut self.0 {
@@ -110,7 +105,6 @@ impl TinyBitSet {
     }
   }
 
-  #[cold]
   #[inline(never)]
   fn insert_slow(&mut self, index: usize) {
     match &mut self.0 {
@@ -118,20 +112,25 @@ impl TinyBitSet {
         let mut set = FixedBitSet::with_capacity(index + 1);
         Self::insert_tiny(&mut set, *bits);
         set.insert(index);
-        self.0 = TinyBitSetRepr::Heap(Box::new(set));
+        self.0 = TinyBitSetRepr::Heap(Arc::new(set));
       }
       TinyBitSetRepr::Single(previous) => {
         let mut set = FixedBitSet::with_capacity(index.max(*previous) + 1);
         set.insert(*previous);
         set.insert(index);
-        self.0 = TinyBitSetRepr::Heap(Box::new(set));
+        self.0 = TinyBitSetRepr::Heap(Arc::new(set));
       }
-      TinyBitSetRepr::Heap(set) => {
-        if index >= set.len() {
-          set.grow(index + 1);
-        }
-        set.insert(index);
-      }
+      TinyBitSetRepr::Heap(set) => Self::insert_heap(set, index),
+    }
+  }
+
+  #[inline]
+  fn insert_heap(set: &mut Arc<FixedBitSet>, index: usize) {
+    // Only check for a redundant write when it can save a full copy.
+    if let Some(set) = Arc::get_mut(set) {
+      set.grow_and_insert(index);
+    } else if !set.contains(index) {
+      Arc::make_mut(set).grow_and_insert(index);
     }
   }
 
@@ -189,8 +188,7 @@ impl TinyBitSet {
 
   /// Adds every bit of `other` to `self` in place.
   ///
-  /// Unlike `union`, this does not clone a heap bitset of `self`, so repeated
-  /// unions into the same set stay linear.
+  /// Repeated unions reuse the heap bitmap once it is uniquely owned.
   pub fn union_assign(&mut self, other: &Self) {
     match (&mut self.0, &other.0) {
       (TinyBitSetRepr::Tiny(bits), TinyBitSetRepr::Tiny(other_bits)) => {
@@ -200,29 +198,33 @@ impl TinyBitSet {
     }
   }
 
-  #[cold]
   #[inline(never)]
   fn union_assign_slow(&mut self, other: &Self) {
+    use TinyBitSetRepr::{Heap, Single, Tiny};
     match (&mut self.0, &other.0) {
-      (_, TinyBitSetRepr::Single(index)) => self.insert(*index),
-      (TinyBitSetRepr::Single(index), _) => {
+      (Heap(set), Heap(other_set)) => {
+        if let Some(set) = Arc::get_mut(set) {
+          set.union_with(other_set);
+        } else if !Arc::ptr_eq(set, other_set) {
+          Arc::make_mut(set).union_with(other_set);
+        }
+      }
+      (_, Tiny(0)) => {}
+      (Tiny(0), _) => *self = other.clone(),
+      (Heap(set), Single(index)) => Self::insert_heap(set, *index),
+      (_, Single(index)) => self.insert(*index),
+      (Single(index), _) => {
         let index = *index;
         *self = other.clone();
         self.insert(index);
       }
-      (TinyBitSetRepr::Heap(set), TinyBitSetRepr::Tiny(bits)) => {
-        Self::insert_tiny(set, *bits);
+      (Heap(set), Tiny(bits)) => {
+        Self::insert_tiny(Arc::make_mut(set), *bits);
       }
-      (TinyBitSetRepr::Heap(set), TinyBitSetRepr::Heap(other_set)) => {
-        if other_set.len() > set.len() {
-          set.grow(other_set.len());
-        }
-        set.union_with(other_set);
-      }
-      (TinyBitSetRepr::Tiny(tiny), TinyBitSetRepr::Heap(set)) => {
+      (Tiny(tiny), Heap(set)) => {
         let mut set = set.as_ref().clone();
         Self::insert_tiny(&mut set, *tiny);
-        self.0 = TinyBitSetRepr::Heap(Box::new(set));
+        self.0 = Heap(Arc::new(set));
       }
       _ => unreachable!("inline union handled by caller"),
     }
@@ -409,13 +411,13 @@ impl TinyBitSet {
       return Self(TinyBitSetRepr::Single(max));
     }
     if max + 1 == set.len() {
-      return Self(TinyBitSetRepr::Heap(Box::new(set)));
+      return Self(TinyBitSetRepr::Heap(Arc::new(set)));
     }
     let mut canonical = FixedBitSet::with_capacity(max + 1);
     for bit in set.ones() {
       canonical.insert(bit);
     }
-    Self(TinyBitSetRepr::Heap(Box::new(canonical)))
+    Self(TinyBitSetRepr::Heap(Arc::new(canonical)))
   }
 }
 
