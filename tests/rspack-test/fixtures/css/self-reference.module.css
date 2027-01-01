@@ -1,0 +1,7 @@
+.title {
+  composes: base from './self-reference.module.css';
+}
+
+.base {
+  color: red;
+}

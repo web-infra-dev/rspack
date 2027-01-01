@@ -13,7 +13,9 @@ use rspack_util::{concat_string, fx_hash::FxIndexMap, itoa, json_stringify_str_a
 
 use crate::{
   ConcatenatedExport, ModuleIdentifier,
-  concatenated_module::{ConcatenatedImportMap, ConcatenatedModuleInfo, ModuleInfo},
+  concatenated_module::{
+    ConcatenatedImportMap, ConcatenatedModuleInfo, LocalModuleAliases, ModuleInfo,
+  },
   escape_identifier,
 };
 
@@ -88,6 +90,7 @@ pub struct ConcatenationScope {
   pub modules_map: Arc<IdentifierIndexMap<ModuleInfo>>,
   pub data: anymap::Map<dyn CloneAny + Send + Sync>,
   pub refs: IdentifierIndexMap<FxIndexMap<String, ModuleReferenceOptions>>,
+  pub(crate) local_module_aliases: LocalModuleAliases,
   module_reference_prefix: Option<Arc<str>>,
   collect_codegen_data: bool,
 }
@@ -105,6 +108,7 @@ impl ConcatenationScope {
       modules_map,
       data: Default::default(),
       refs: IdentifierIndexMap::default(),
+      local_module_aliases: LocalModuleAliases::default(),
       module_reference_prefix: None,
       collect_codegen_data: false,
     }
@@ -146,7 +150,9 @@ impl ConcatenationScope {
   }
 
   pub fn is_module_in_scope(&self, module: &ModuleIdentifier) -> bool {
-    self.modules_map.contains_key(module)
+    self
+      .modules_map
+      .contains_key(self.local_module_aliases.resolve(module))
   }
 
   /**
@@ -227,7 +233,7 @@ impl ConcatenationScope {
     } = flags;
     let info = self
       .modules_map
-      .get(module)
+      .get(self.local_module_aliases.resolve(module))
       .expect("should have module info");
 
     if let Some(prefix) = &self.module_reference_prefix

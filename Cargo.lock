@@ -5025,7 +5025,6 @@ dependencies = [
  "swc_next_ecma_parser",
  "swc_next_ecma_semantic",
  "tokio",
- "triomphe",
  "url",
 ]
 

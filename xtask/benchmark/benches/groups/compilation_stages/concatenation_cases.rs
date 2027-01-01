@@ -24,27 +24,11 @@ enum SharedRootsTopology {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ConcatenationStatistic {
-  IncorrectChunksOfImporter,
-  IncorrectModuleDependency,
-  ImporterFailed,
-}
-
-impl ConcatenationStatistic {
-  pub(super) const fn log_label(self) -> &'static str {
-    match self {
-      Self::IncorrectChunksOfImporter => "incorrect chunks of importer",
-      Self::IncorrectModuleDependency => "incorrect module dependency",
-      Self::ImporterFailed => "importer failed",
-    }
-  }
-}
-
-#[derive(Clone, Copy)]
 pub(super) struct ConcatenationBenchmarkCase {
   pub(super) name: &'static str,
   pub(super) setup_label: &'static str,
-  pub(super) expected_statistics: &'static [ConcatenationStatistic],
+  pub(super) expected_groups: usize,
+  pub(super) group_size: usize,
   topology: ConcatenationBenchmarkTopology,
 }
 
@@ -55,7 +39,7 @@ pub(super) struct ConcatenationBenchmarkCase {
 //   creating concatenation configurations rather than rejecting candidates shared across chunks.
 // - Use `SharedRoots(Standard)` for changes that analyze the same modules from many roots, such as
 //   incoming-connection analysis, runtime-aware caches, or chunk-membership checks.
-// - Use `SharedRoots(Bailouts)` for changes to candidate rejection, failure caching/propagation, or
+// - Use `SharedRoots(Bailouts)` for changes to candidate rejection, importer boundaries, or
 //   graphs with many async chunks. This case intentionally contains more modules and chunks than
 //   `Standard`, so compare it with its own historical results instead of treating the difference
 //   between the two cases as the cost of bailouts alone.
@@ -63,7 +47,7 @@ pub(super) struct ConcatenationBenchmarkCase {
 //   dependency handling. It keeps the standard shared-root pressure but adds a targeted CommonJS
 //   edge, without the extra lazy-panel graph used by `Bailouts`.
 //
-// Run all cases when changing shared candidate-search or `try_to_add` logic, since those changes
+// Run all cases when changing importer analysis or group planning, since those changes
 // can affect both successful concatenation and several independent bailout paths.
 pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 4] = [
   // Legacy / disjoint-groups benchmark (160 groups x 12 modules):
@@ -80,7 +64,8 @@ pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 4] 
   ConcatenationBenchmarkCase {
     name: "rust@create_concatenate_module",
     setup_label: "create_concatenate_module setup",
-    expected_statistics: &[],
+    expected_groups: 1,
+    group_size: 1 + CONCAT_GROUPS * (1 + CONCAT_MODULES_PER_GROUP),
     topology: ConcatenationBenchmarkTopology::DisjointGroups,
   },
   // Shared-roots benchmark (192 route chunks, 128 shared modules, window size 16):
@@ -104,7 +89,8 @@ pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 4] 
   ConcatenationBenchmarkCase {
     name: "rust@create_concatenate_module_shared_roots",
     setup_label: "create_concatenate_module_shared_roots setup",
-    expected_statistics: &[ConcatenationStatistic::IncorrectChunksOfImporter],
+    expected_groups: CONCAT_SHARED_ROOTS,
+    group_size: 1 + CONCAT_LOCAL_MODULES_PER_ROOT,
     topology: ConcatenationBenchmarkTopology::SharedRoots(SharedRootsTopology::Standard),
   },
   // Bailout-heavy variant: keep the shared-root graph above, then add this subtree to every route:
@@ -117,15 +103,12 @@ pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 4] 
   //     `--import()--> panel-2.js --static--> { local-2, local-3 }
   //
   // `eval` makes the blocker ineligible for concatenation, while the panels place local modules in
-  // additional async chunks. Use this case for failure caching, failed-importer propagation, and
-  // rejection-heavy search. It exercises both `incorrect chunks of importer` and `importer failed`.
+  // additional async chunks. Both can prevent a local module from joining the entry group.
   ConcatenationBenchmarkCase {
     name: "rust@create_concatenate_module_bailouts",
     setup_label: "create_concatenate_module_bailouts setup",
-    expected_statistics: &[
-      ConcatenationStatistic::IncorrectChunksOfImporter,
-      ConcatenationStatistic::ImporterFailed,
-    ],
+    expected_groups: CONCAT_SHARED_ROOTS,
+    group_size: CONCAT_LOCAL_MODULES_PER_ROOT - (CONCAT_LAZY_PANELS_PER_ROOT + 1),
     topology: ConcatenationBenchmarkTopology::SharedRoots(SharedRootsTopology::Bailouts),
   },
   // Unsupported-syntax variant: keep the standard shared-root graph and add one CommonJS edge per
@@ -141,7 +124,8 @@ pub(super) const CONCATENATION_BENCHMARK_CASES: [ConcatenationBenchmarkCase; 4] 
   ConcatenationBenchmarkCase {
     name: "rust@create_concatenate_module_unsupported_syntax",
     setup_label: "create_concatenate_module_unsupported_syntax setup",
-    expected_statistics: &[ConcatenationStatistic::IncorrectModuleDependency],
+    expected_groups: CONCAT_SHARED_ROOTS,
+    group_size: CONCAT_LOCAL_MODULES_PER_ROOT,
     topology: ConcatenationBenchmarkTopology::SharedRoots(SharedRootsTopology::UnsupportedSyntax),
   },
 ];
