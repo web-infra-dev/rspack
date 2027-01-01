@@ -3,7 +3,7 @@ use std::sync::{
   atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-use rspack_util::fx_hash::FxHashSet as HashSet;
+use rspack_util::{fx_hash::FxHashSet as HashSet, time::current_time};
 use tokio::{
   sync::{
     Mutex,
@@ -38,6 +38,8 @@ pub(crate) type Aggregated = Arc<std::sync::Mutex<FilesData>>;
 struct AggregateTime {
   base: Instant,
   last_unpaused_event: AtomicU64,
+  /// Wall-clock milliseconds, the unit safe times and build start times use.
+  last_change_ms: AtomicU64,
   #[cfg(feature = "testing")]
   trace: crate::testing::ExecutorTrace,
 }
@@ -100,6 +102,7 @@ impl Executor {
       aggregate_time: Arc::new(AggregateTime {
         base: Instant::now(),
         last_unpaused_event: AtomicU64::new(0),
+        last_change_ms: AtomicU64::new(0),
         #[cfg(feature = "testing")]
         trace: Default::default(),
       }),
@@ -189,6 +192,11 @@ impl Executor {
                   files.deleted.insert(path);
                 }
               }
+            }
+            if !events.dependencies.is_empty() {
+              aggregate_time
+                .last_change_ms
+                .store(current_time(), Ordering::Relaxed);
             }
             // Like Watchpack, only changes received while unpaused restart the
             // wait. An empty batch (e.g. an unwatched path removed under the
@@ -364,6 +372,14 @@ fn create_execute_aggregate_task(
             + timeout;
           if candidate.into_std() > timer.deadline() {
             timer.reset(candidate.into_std());
+            continue;
+          }
+          // A change stamped with the build's start time counts as newer than
+          // the build, so starting in the millisecond of the last change would
+          // build it twice. Compare for equality so a clock set back cannot
+          // hold the batch.
+          if current_time() == aggregate_time.last_change_ms.load(Ordering::Relaxed) {
+            timer.reset((Instant::now() + Duration::from_millis(1)).into_std());
             continue;
           }
           #[cfg(feature = "testing")]

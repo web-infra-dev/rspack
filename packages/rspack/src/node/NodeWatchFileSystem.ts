@@ -93,16 +93,17 @@ export default class NodeWatchFileSystem implements WatchFileSystem {
       this.watcher?.once('change', callbackUndelayed);
     }
 
+    let lastChangeTime: number | undefined;
+
     // Forward this cycle's watchpack events to the long-lived emitter so
     // `on`/`once` listeners keep working after the watcher is replaced.
     this.watcher?.on('change', (filename, mtime) => {
+      lastChangeTime = Date.now();
       this.#events.emit('change', filename, mtime);
     });
     this.watcher?.on('remove', (filename) => {
+      lastChangeTime = Date.now();
       this.#events.emit('remove', filename);
-    });
-    this.watcher?.on('aggregated', (changes, removals) => {
-      this.#events.emit('aggregated', changes, removals);
     });
 
     const fetchTimeInfo = () => {
@@ -114,7 +115,25 @@ export default class NodeWatchFileSystem implements WatchFileSystem {
       );
       return { fileTimeInfoEntries, contextTimeInfoEntries };
     };
-    this.watcher?.once('aggregated', (changes, removals) => {
+    this.watcher?.on('aggregated', (changes, removals) => {
+      // Times are compared in whole milliseconds, and a change stamped with the
+      // build's start time counts as newer than the build. Starting in the
+      // millisecond of the last change would therefore build it twice. Only a
+      // timeout of 0, which Node.js rounds up to 1, or 1 can fire that early.
+      // Compare for equality so a clock set back cannot hold the batch.
+      if (
+        this.watcher &&
+        options.aggregateTimeout! < 2 &&
+        Date.now() === lastChangeTime
+      ) {
+        this.watcher.aggregatedChanges = changes;
+        this.watcher.aggregatedRemovals = removals;
+        this.watcher._scheduleAggregated();
+        return;
+      }
+
+      this.#events.emit('aggregated', changes, removals);
+
       // pause emitting events (avoids clearing aggregated changes and removals on timeout)
       this.watcher?.pause();
 
