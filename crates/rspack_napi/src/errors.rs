@@ -95,8 +95,12 @@ fn try_extract_string_value_from_property<S: AsRef<str>>(
     "Failed to get the length of the underlying property (property: {property:?})"
   )?;
 
+  if str_len == 0 {
+    return Ok(String::new());
+  }
+
   str_len += 1;
-  let mut buf = Vec::with_capacity(str_len);
+  let mut buf = Vec::<u8>::with_capacity(str_len);
   let mut copied_len = 0;
 
   check_status!(
@@ -104,7 +108,7 @@ fn try_extract_string_value_from_property<S: AsRef<str>>(
       sys::napi_get_value_string_utf8(
         env.raw(),
         value_ptr,
-        buf.as_mut_ptr(),
+        buf.as_mut_ptr().cast(),
         str_len,
         &mut copied_len,
       )
@@ -112,9 +116,8 @@ fn try_extract_string_value_from_property<S: AsRef<str>>(
     "Failed to get value of the property (property: {property:?})"
   )?;
 
-  let mut buf = std::mem::ManuallyDrop::new(buf);
+  // SAFETY: Node-API initialized `copied_len` bytes in `buf`, excluding the trailing NUL.
+  unsafe { buf.set_len(copied_len) };
 
-  let buf = unsafe { Vec::from_raw_parts(buf.as_mut_ptr() as *mut u8, copied_len, copied_len) };
-
-  Ok(String::from_utf8_lossy(&buf).into_owned())
+  Ok(String::from_utf8_lossy_owned(buf))
 }
