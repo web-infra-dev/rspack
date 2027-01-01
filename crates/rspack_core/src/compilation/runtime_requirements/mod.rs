@@ -270,31 +270,41 @@ async fn process_chunks_runtime_requirements_impl(
 ) -> Result<()> {
   let logger = compilation.get_logger("rspack.Compilation");
   let start = logger.time("runtime requirements.chunks");
-  let chunk_requirements = chunks
-    .iter()
-    .chain(entries.iter())
-    .par_bridge()
-    .map(|chunk_ukey| {
-      let mut set = RuntimeGlobals::default();
-      for mid in compilation
+  let collect_requirements = |chunk_ukey: &ChunkUkey| {
+    let mut set = RuntimeGlobals::default();
+    for mid in compilation
+      .build_chunk_graph_artifact
+      .chunk_graph
+      .get_chunk_modules_identifier(chunk_ukey)
+    {
+      let chunk = compilation
         .build_chunk_graph_artifact
-        .chunk_graph
-        .get_chunk_modules_identifier(chunk_ukey)
+        .chunk_by_ukey
+        .expect_get(chunk_ukey);
+      if let Some(runtime_requirements) =
+        ChunkGraph::get_module_runtime_requirements(compilation, *mid, chunk.runtime())
       {
-        let chunk = compilation
-          .build_chunk_graph_artifact
-          .chunk_by_ukey
-          .expect_get(chunk_ukey);
-        if let Some(runtime_requirements) =
-          ChunkGraph::get_module_runtime_requirements(compilation, *mid, chunk.runtime())
-        {
-          set.insert(*runtime_requirements);
-        }
+        set.insert(*runtime_requirements);
       }
+    }
 
-      (*chunk_ukey, set)
-    })
-    .collect::<FxHashMap<_, _>>();
+    (*chunk_ukey, set)
+  };
+  // `importModule` gets here with a single chunk for every executed module, where handing the
+  // work to the rayon pool takes longer than the work itself.
+  let chunk_requirements = if chunks.len() <= 1 && entries.is_subset(&chunks) {
+    chunks
+      .iter()
+      .map(collect_requirements)
+      .collect::<FxHashMap<_, _>>()
+  } else {
+    chunks
+      .iter()
+      .chain(entries.iter())
+      .par_bridge()
+      .map(collect_requirements)
+      .collect::<FxHashMap<_, _>>()
+  };
 
   for (chunk_ukey, mut set) in chunk_requirements {
     let mut additional_runtime_modules = Vec::new();
