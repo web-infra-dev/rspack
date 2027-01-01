@@ -27,6 +27,20 @@ use crate::json_exports_dependency::JsonExportsDependency;
 mod json_exports_dependency;
 mod utils;
 
+#[derive(Default)]
+struct ByteCount(usize);
+
+impl std::io::Write for ByteCount {
+  fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+    self.0 += buf.len();
+    Ok(buf.len())
+  }
+
+  fn flush(&mut self) -> std::io::Result<()> {
+    Ok(())
+  }
+}
+
 #[derive(Debug)]
 struct JsonParserAndGenerator {
   pub exports_depth: u32,
@@ -40,11 +54,13 @@ impl ParserAndGenerator for JsonParserAndGenerator {
   }
 
   fn size(&self, module: &dyn Module, _source_type: Option<&SourceType>) -> f64 {
-    module
-      .build_info()
-      .json_data
-      .as_ref()
-      .map_or(0.0, |data| data.dump().len() as f64)
+    module.build_info().json_data.as_ref().map_or(0.0, |data| {
+      let mut size = ByteCount::default();
+      data
+        .write(&mut size)
+        .expect("counting JSON bytes cannot fail");
+      size.0 as f64
+    })
   }
 
   async fn parse<'a>(
