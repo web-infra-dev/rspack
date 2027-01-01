@@ -62,18 +62,24 @@ fn should_deliver_an_aggregate_after_the_millisecond_of_its_change() {
   // reach every offset within a millisecond.
   for edit in 0..1000 {
     watcher.trigger_event(&path, FsEventKind::Change);
-    let delivered = rx
+    let mut delivered = rx
       .recv_timeout(Duration::from_secs(10))
       .expect("the change should be aggregated");
-    let (files, _) = watcher.collect_time_info_entries();
-    let safe_time = files.iter().find_map(|(path, entry)| match entry {
-      TimeInfoEntry::Entry { safe_time, .. } if path == file.as_str() => Some(*safe_time),
-      _ => None,
-    });
-    assert!(
-      safe_time.is_some_and(|safe_time| safe_time < delivered),
-      "edit {edit}: changed at {safe_time:?}, delivered at {delivered}"
-    );
+    loop {
+      let (files, _) = watcher.collect_time_info_entries();
+      let safe_time = files.iter().find_map(|(path, entry)| match entry {
+        TimeInfoEntry::Entry { safe_time, .. } if path == file.as_str() => Some(*safe_time),
+        _ => None,
+      });
+      if safe_time.is_some_and(|safe_time| safe_time < delivered) {
+        break;
+      }
+      // A late file system event for the fixture is aggregated too. The safe
+      // time may belong to an aggregate that is still to come.
+      delivered = rx.recv_timeout(Duration::from_secs(1)).unwrap_or_else(|_| {
+        panic!("edit {edit}: changed at {safe_time:?}, delivered at {delivered}")
+      });
+    }
   }
 
   runtime.block_on(watcher.close()).expect("close watcher");
