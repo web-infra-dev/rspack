@@ -5,14 +5,28 @@ use rspack_intern::Atom;
 use rustc_hash::FxHashMap;
 
 use crate::{
-  ArtifactExt, DependencyId, ExportInfo, ModuleIdentifier, incremental::IncrementalPasses,
+  ArtifactExt, DependencyId, ExportInfo, ModuleIdentifier, UsedNamePath, copy_export_path,
+  incremental::IncrementalPasses,
 };
 
-#[derive(Debug, Clone)]
+/// Replaying a redirect needs an owned path so the original can stay in the
+/// artifact for incremental builds. Copy only the used elements of long paths.
+#[derive(Debug)]
 pub struct SideEffectsDoOptimize {
-  pub ids: Vec<Atom>,
+  pub ids: UsedNamePath,
   pub target_module: ModuleIdentifier,
   pub need_move_target: Option<SideEffectsDoOptimizeMoveTarget>,
+}
+
+impl Clone for SideEffectsDoOptimize {
+  #[inline]
+  fn clone(&self) -> Self {
+    Self {
+      ids: copy_export_path(&self.ids),
+      target_module: self.target_module,
+      need_move_target: self.need_move_target.clone(),
+    }
+  }
 }
 
 #[derive(Debug, Clone)]

@@ -2,7 +2,7 @@ import { format, version, label, literalDefault, data, raw } from "./lib.cjs";
 import * as bridge from "./bridge.js";
 import { ns } from "./ns.js";
 import direct from "./with-default.cjs";
-import { forwarded } from "./bridge.js";
+import { colors, forwarded } from "./bridge.js";
 import { formatFromAuto } from "./auto.js";
 
 it("should read the require result and its properties through a CommonJS re-export", () => {
@@ -16,6 +16,12 @@ it("should preserve the property path when an ESM re-export is kept", () => {
 	const { pretty, release } = { ...bridge };
 	expect(pretty("b")).toBe("<b>");
 	expect(release).toBe("1.2.0");
+});
+
+it("should keep a nested re-export separate from each access path", () => {
+	expect(colors.text.primary).toBe("blue");
+	expect(colors.accent).toBe("red");
+	expect({ ...bridge }.colors).toBe(colors);
 });
 
 it("should check properties on the JSON value using their emitted names", () => {

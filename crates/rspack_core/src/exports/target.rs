@@ -3,20 +3,14 @@ use rspack_intern::Atom;
 use rustc_hash::FxHashSet as HashSet;
 
 use crate::{
-  DependencyId, ExportInfo, ExportInfoData, ExportsInfo, ExportsInfoArtifact, ModuleGraph,
-  ModuleIdentifier,
+  DependencyId, ExportInfo, ExportInfoData, ExportInfoTargetValue, ExportsInfo,
+  ExportsInfoArtifact, ModuleGraph, ModuleIdentifier, UsedNamePath,
 };
 
 #[derive(Debug, Hash, Clone, PartialEq, Eq)]
 pub enum TerminalBinding {
   ExportInfo(ExportInfo),
   ExportsInfo(ExportsInfo),
-}
-
-#[derive(Debug, Clone)]
-pub struct UnResolvedExportInfoTarget {
-  pub dependency: Option<DependencyId>,
-  pub export: Option<Vec<Atom>>,
 }
 
 pub type ResolveFilterFnTy<'a> = dyn Fn(&ResolvedExportInfoTarget) -> bool + 'a;
@@ -30,7 +24,7 @@ pub enum GetTargetResult {
 #[derive(Clone, Debug, Eq)]
 pub struct ResolvedExportInfoTarget {
   pub module: ModuleIdentifier,
-  pub export: Option<Vec<Atom>>,
+  pub export: Option<UsedNamePath>,
   /// using dependency id to retrieve Connection
   pub dependency: DependencyId,
 }
@@ -53,6 +47,16 @@ pub struct FindTargetResultItem {
   pub module: ModuleIdentifier,
   pub export: Option<Vec<Atom>>,
   pub defer: bool,
+}
+
+/// Copy a known-length path without rounding spilled storage up to a power of two.
+#[inline]
+pub fn copy_export_path(ids: &[Atom]) -> UsedNamePath {
+  if ids.len() > UsedNamePath::new().inline_size() {
+    UsedNamePath::from_vec(ids.to_vec())
+  } else {
+    ids.iter().cloned().collect()
+  }
 }
 
 pub fn get_terminal_binding(
@@ -264,10 +268,7 @@ fn get_target_impl(
   }
 
   let max_target = export_info.get_max_target();
-  let mut values = max_target.values().map(|item| UnResolvedExportInfoTarget {
-    dependency: item.dependency,
-    export: item.export.clone(),
-  });
+  let mut values = max_target.values();
   let target = resolve_target(
     values.next()?,
     already_visited,
@@ -298,7 +299,7 @@ fn get_target_impl(
 }
 
 fn resolve_target(
-  input_target: UnResolvedExportInfoTarget,
+  input_target: &ExportInfoTargetValue,
   already_visited: &mut SsoHashSet<ExportInfo>,
   resolve_filter: &ResolveFilterFnTy<'_>,
   mg: &ModuleGraph,
@@ -310,7 +311,7 @@ fn resolve_target(
       .and_then(|dep_id| mg.connection_by_dependency_id(&dep_id))
       .expect("should have connection")
       .module_identifier(),
-    export: input_target.export,
+    export: input_target.export.as_deref().map(copy_export_path),
     dependency: input_target.dependency.expect("should have dependency"),
   };
   if target.export.is_none() {
@@ -355,10 +356,17 @@ fn resolve_target(
           target.module = t.module;
           target.dependency = t.dependency;
           target.export = if let Some(mut exports) = t.export {
-            exports.extend_from_slice(&target_exports[1..]);
+            // Multiple re-export hops can append to this path. Match Vec's
+            // amortized growth without rounding large suffixes up to a power of two.
+            let suffix = &target_exports[1..];
+            let required = exports.len() + suffix.len();
+            if required > exports.capacity() {
+              exports.grow(required.max(2 * exports.capacity()));
+            }
+            exports.extend(suffix.iter().cloned());
             Some(exports)
           } else {
-            Some(target_exports[1..].to_vec())
+            Some(copy_export_path(&target_exports[1..]))
           }
         }
       }
@@ -387,7 +395,7 @@ pub fn can_move_target(
     .next()
     .expect("should have export info target"); // refer https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/ExportsInfo.js#L1388-L1394
   if original_target.dependency.as_ref() == Some(&target.dependency)
-    && original_target.export == target.export
+    && original_target.export.as_deref() == target.export.as_deref()
   {
     return None;
   }
