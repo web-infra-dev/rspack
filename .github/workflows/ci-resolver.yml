@@ -26,7 +26,32 @@ permissions:
   contents: read
 
 jobs:
+  enhanced-resolve-drive-relative:
+    name: Resolve Windows drive-relative requests
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: webpack/enhanced-resolve
+          ref: 4b30474fcb14e9dff261822733026231e4fa4d2e
+          path: enhanced-resolve-main
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+      - name: Install enhanced-resolve release and shared dependencies
+        working-directory: ${{ runner.temp }}
+        run: npm install --ignore-scripts --no-save --no-audit enhanced-resolve@5.27.3
+      - name: Compare sync and async resolution
+        env:
+          NODE_PATH: ${{ runner.temp }}/node_modules
+        run: node .github/workflows/enhanced-resolve-drive-relative.cjs
+
   check-changed:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     name: Check Resolver Changed
     outputs:
@@ -132,7 +157,7 @@ jobs:
     # it succeeds directly when resolver files are unchanged.
     name: Resolver Required Check
     needs: [check-changed, test, check]
-    if: ${{ always() && !cancelled() }}
+    if: ${{ github.event_name != 'workflow_dispatch' && always() && !cancelled() }}
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Check resolver results
