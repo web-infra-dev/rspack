@@ -43,17 +43,24 @@ export default {
 			await firstBuild;
 			await wait(300);
 
-			// Stop the clock in the millisecond the change is seen, so a build
-			// that does not wait for it to move starts in that millisecond.
-			compiler.hooks.invalid.tap(CASE_NAME, (_file, changeTime) => {
-				if (Date.now !== now) return;
-				Date.now = () => changeTime;
+			let aggregated = 0;
+			compiler.watchFileSystem.watcher.on('aggregated', () => aggregated++);
+
+			// Stop the clock before the change and restart it after the change is
+			// seen, so a build that does not wait for it starts in the same
+			// millisecond.
+			const frozen = now();
+			Date.now = () => frozen;
+			compiler.hooks.invalid.tap(CASE_NAME, () => {
 				setTimeout(() => {
 					Date.now = now;
 				}, 100);
 			});
 			fs.writeFileSync(context.getValue('entry'), 'console.log(2);\n');
-			await wait(1500);
+			for (let i = 0; builds < 2 && i < 500; i++) await wait(20);
+			// Leave time for a second build of the same change.
+			await wait(500);
+			context.setValue('aggregated', aggregated);
 			context.setValue('builds', builds);
 		} finally {
 			Date.now = now;
@@ -64,5 +71,6 @@ export default {
 	},
 	async check({ context }) {
 		expect(context.getValue('builds')).toBe(2);
+		expect(context.getValue('aggregated')).toBe(1);
 	},
 };
