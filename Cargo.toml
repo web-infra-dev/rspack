@@ -649,8 +649,9 @@ verbose_file_reads              = "warn"
 #mem_forget                      = "warn"
 
 # nursery
-collection_is_never_read = "warn"
-read_zero_byte_vec       = "warn"
+collection_is_never_read   = "warn"
+debug_assert_with_mut_call = "warn"
+read_zero_byte_vec         = "warn"
 
 # performance
 iter_filter_is_ok       = "warn"
