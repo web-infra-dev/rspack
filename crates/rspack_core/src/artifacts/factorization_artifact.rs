@@ -12,7 +12,7 @@ pub struct FactorizeInfo {
   file_dependencies: InternedPathList,
   context_dependencies: InternedPathList,
   missing_dependencies: InternedPathList,
-  diagnostics: Vec<Diagnostic>,
+  diagnostics: Box<[Diagnostic]>,
 }
 
 impl FactorizeInfo {
@@ -37,7 +37,7 @@ impl FactorizeInfo {
       file_dependencies: collect(file_dependencies),
       context_dependencies: collect(context_dependencies),
       missing_dependencies: collect(missing_dependencies),
-      diagnostics,
+      diagnostics: diagnostics.into_boxed_slice(),
     }
   }
 
