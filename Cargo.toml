@@ -626,6 +626,7 @@ needless_continue            = "warn"
 no_effect_underscore_binding = "warn"
 ref_binding_to_reference     = "warn"
 ref_option_ref               = "warn"
+same_length_and_capacity     = "warn"
 stable_sort_primitive        = "warn"
 uninlined_format_args        = "warn"
 unnecessary_box_returns      = "warn"
@@ -650,7 +651,6 @@ verbose_file_reads              = "warn"
 
 # nursery
 collection_is_never_read = "warn"
-same_length_and_capacity = "warn"
 
 # performance
 iter_filter_is_ok       = "warn"
