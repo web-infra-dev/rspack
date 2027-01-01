@@ -122,7 +122,7 @@ impl JavaScriptCompiler {
       source.into(),
     );
     let javascript_transformer =
-      JavaScriptTransformer::new(self.cm.clone(), fm, comments, self, options)?;
+      JavaScriptTransformer::new(self.cm.clone(), fm, comments, self, &mut options)?;
 
     javascript_transformer.transform(
       inspect_parsed_ast,
@@ -312,7 +312,7 @@ struct JavaScriptTransformer<'a> {
   cm: Arc<SourceMap>,
   fm: Arc<SourceFile>,
   comments: std::rc::Rc<SingleThreadedComments>,
-  options: SwcOptions,
+  options: &'a mut SwcOptions,
   javascript_compiler: &'a JavaScriptCompiler,
   helpers: Helpers,
 }
@@ -325,7 +325,7 @@ impl<'a> JavaScriptTransformer<'a> {
     fm: Arc<SourceFile>,
     comments: std::rc::Rc<SingleThreadedComments>,
     compiler: &'a JavaScriptCompiler,
-    mut options: SwcOptions,
+    options: &'a mut SwcOptions,
   ) -> Result<Self> {
     GLOBALS.set(&compiler.globals, || {
       let top_level_mark = Mark::new();
@@ -349,7 +349,7 @@ impl<'a> JavaScriptTransformer<'a> {
   }
 
   fn transform<P>(
-    mut self,
+    self,
     inspect_parsed_ast: impl FnOnce(&Program, Mark),
     before_pass: impl FnOnce(&Program) -> P + 'a,
     module_source_map_kind: Option<SourceMapKind>,
@@ -359,7 +359,13 @@ impl<'a> JavaScriptTransformer<'a> {
     P: Pass + 'a,
   {
     let source_file_name = self.options.source_file_name.take();
-    let mut built_input = self.parse_built_input(source_file_name, before_pass)?;
+    // Share SWC's input builder across pass types without boxing the custom pass.
+    let mut pass = None;
+    let mut init = Some((before_pass, &mut pass));
+    let mut built_input = self.parse_built_input(source_file_name, &mut |program| {
+      let (create, slot) = init.take().expect("SWC creates the custom pass only once");
+      slot.insert(create(program))
+    })?;
 
     let target = built_input.target;
     let source_map_kind: SourceMapKind = match self.options.config.source_maps {
@@ -445,14 +451,11 @@ impl<'a> JavaScriptTransformer<'a> {
     res
   }
 
-  fn parse_built_input<P>(
-    &'a self,
+  fn parse_built_input<'p>(
+    &'p self,
     source_file_name: Option<String>,
-    before_pass: impl FnOnce(&Program) -> P + 'a,
-  ) -> Result<BuiltInput<impl Pass + 'a>>
-  where
-    P: Pass + 'a,
-  {
+    before_pass: &mut dyn FnMut(&Program) -> &'p mut dyn Pass,
+  ) -> Result<BuiltInput<Box<dyn Pass + 'p>>> {
     self.run(|| {
       try_with_handler(self.cm.clone(), Default::default(), |handler| {
         let config = get_swc_config_from_file(&self.fm.name);
