@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, path::MAIN_SEPARATOR};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use sugar_path::SugarPath;
@@ -21,6 +21,7 @@ pub trait Utf8PathExt {
 
   fn absolutize_with<P: AsRef<Utf8Path>>(&self, base: P) -> Cow<'_, Utf8Path>;
 
+  /// Normalizes path components and preserves a single trailing separator.
   fn normalize(&self) -> Cow<'_, Utf8Path>;
 
   fn to_slash(&self) -> Cow<'_, str>;
@@ -117,7 +118,18 @@ impl Utf8PathExt for Utf8Path {
 
   #[inline]
   fn normalize(&self) -> Cow<'_, Utf8Path> {
-    normalize_for_resolution(self)
+    let raw = self.as_str();
+    match raw.strip_suffix(MAIN_SEPARATOR) {
+      Some("") => Cow::Borrowed(self),
+      // Keep drive roots intact and leave room to convert mixed separators in place.
+      #[cfg(windows)]
+      Some(s) if s.ends_with(':') || s.contains('/') => normalize_directory(self, self),
+      Some(s) => normalize_directory(self, Utf8Path::new(s)),
+      // Windows accepts / as a separator outside verbatim paths.
+      #[cfg(windows)]
+      None if raw.ends_with('/') && !raw.starts_with(r"\\?\") => normalize_directory(self, self),
+      None => normalize_for_resolution(self),
+    }
   }
 
   #[inline]
@@ -134,9 +146,9 @@ impl Utf8PathExt for Utf8Path {
   }
 }
 
-// Resolution strips trailing separators except at the root, even when joining an empty child.
+/// Normalizes a resolved path, stripping trailing separators except at the root.
 #[inline]
-fn normalize_for_resolution(path: &Utf8Path) -> Cow<'_, Utf8Path> {
+pub fn normalize_for_resolution(path: &Utf8Path) -> Cow<'_, Utf8Path> {
   let std_path = path.as_std_path();
   match std_path.normalize() {
     // A clean path is already valid UTF-8. Other borrowed results (e.g. "." for
@@ -145,4 +157,21 @@ fn normalize_for_resolution(path: &Utf8Path) -> Cow<'_, Utf8Path> {
     Cow::Borrowed(p) => Cow::Borrowed(p.assert_utf8()),
     Cow::Owned(p) => Cow::Owned(p.assert_utf8()),
   }
+}
+
+// Exclude the final native separator when possible so clean directories can borrow the input.
+fn normalize_directory<'a>(path: &'a Utf8Path, prefix: &'a Utf8Path) -> Cow<'a, Utf8Path> {
+  let normalized = normalize_for_resolution(prefix);
+  if normalized.as_str().ends_with(MAIN_SEPARATOR) {
+    return normalized;
+  }
+  if normalized.as_str() == prefix.as_str() {
+    return Cow::Borrowed(path);
+  }
+  if normalized.as_str() == "." {
+    return Cow::Borrowed(Utf8Path::new(if cfg!(windows) { ".\\" } else { "./" }));
+  }
+  let mut result = normalized.into_owned().into_string();
+  result.push(MAIN_SEPARATOR);
+  Cow::Owned(result.into())
 }

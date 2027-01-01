@@ -1,6 +1,6 @@
 use rspack_core::{BuildInfo, IsolatedDts};
 use rspack_error::{Error, Result};
-use rspack_paths::{Utf8Path, Utf8PathExt};
+use rspack_paths::{Utf8Path, Utf8PathExt, normalize_for_resolution};
 
 use crate::SWC_LOADER_REQUEST;
 
@@ -16,7 +16,7 @@ pub(crate) fn set_build_info(
   let resource_path = if relative_resource_path.is_relative() {
     relative_resource_path
   } else {
-    resource_path.normalize()
+    normalize_for_resolution(resource_path)
   }
   .to_slash()
   .into_owned();
