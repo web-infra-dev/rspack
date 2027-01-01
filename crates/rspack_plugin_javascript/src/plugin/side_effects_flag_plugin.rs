@@ -14,9 +14,9 @@ use rspack_core::{
   ModuleIdentifier, NormalModuleFactoryModule, NormalModuleFactoryModuleData, Plugin,
   ResolveFilterFnTy, ResolvedExportInfoTarget, SideEffectsDoOptimize,
   SideEffectsDoOptimizeMoveTarget, SideEffectsOptimizeArtifact, SideEffectsState,
-  SideEffectsStateArtifact,
+  SideEffectsStateArtifact, UsedNamePath,
   build_module_graph::BuildModuleGraphArtifact,
-  can_move_target, get_target,
+  can_move_target, copy_export_path, get_target,
   incremental::{self, IncrementalPasses, Mutation},
 };
 use rspack_error::{Diagnostic, Result};
@@ -589,6 +589,16 @@ fn has_single_star_reexport(module: &dyn Module) -> bool {
       .all(|name| *name == *JS_DEFAULT_KEYWORD)
 }
 
+fn redirect_ids(export: Option<UsedNamePath>, ids: &[Atom]) -> UsedNamePath {
+  let suffix = ids.get(1..).unwrap_or_default();
+  let mut path = export.unwrap_or_default();
+  if !suffix.is_empty() {
+    path.reserve_exact(suffix.len());
+    path.extend(suffix.iter().cloned());
+  }
+  path
+}
+
 #[tracing::instrument("can_optimize_connection", level = "trace", skip_all)]
 fn can_optimize_connection(
   connection: &ModuleGraphConnection,
@@ -621,7 +631,7 @@ fn can_optimize_connection(
       return None;
     }
     return Some(SideEffectsDoOptimize {
-      ids: dep.get_ids(module_graph).iter().cloned().collect(),
+      ids: copy_export_path(dep.get_ids(module_graph)),
       target_module,
       need_move_target: None,
     });
@@ -695,10 +705,10 @@ fn can_optimize_connection(
       _ => return Some(target),
     }
 
-    target
-      .export
-      .get_or_insert_default()
-      .insert(0, JS_DEFAULT_KEYWORD.clone());
+    let path = target.export.get_or_insert_default();
+    // Reserve for both the default prefix and the suffix appended by redirect_ids.
+    path.reserve_exact(ids.len().max(1));
+    path.insert(0, JS_DEFAULT_KEYWORD.clone());
     Some(target)
   };
 
@@ -716,18 +726,17 @@ fn can_optimize_connection(
     )?;
     let ids = dep.get_ids(module_graph);
     let target = esm_target(target, ids)?;
-    let mut processed_ids = target.export.clone().unwrap_or_default();
-    processed_ids.extend(ids.iter().skip(1).cloned());
+    // Moving the target must not include the suffix from the importing dependency.
     let need_move_target = match export_info {
       Cow::Borrowed(export_info) => Some(SideEffectsDoOptimizeMoveTarget {
         export_info: export_info.id(),
-        target_export: target.export.map(|ids| ids.to_vec()),
+        target_export: target.export.as_deref().map(<[Atom]>::to_vec),
       }),
       Cow::Owned { .. } => None,
     };
 
     return Some(SideEffectsDoOptimize {
-      ids: processed_ids,
+      ids: redirect_ids(target.export, ids),
       target_module: target.module,
       need_move_target,
     });
@@ -764,11 +773,8 @@ fn can_optimize_connection(
     }
     let target = esm_target(target, ids)?;
 
-    let mut processed_ids = target.export.unwrap_or_default();
-    processed_ids.extend(ids[1..].iter().cloned());
-
     return Some(SideEffectsDoOptimize {
-      ids: processed_ids,
+      ids: redirect_ids(target.export, ids),
       target_module: target.module,
       need_move_target: None,
     });

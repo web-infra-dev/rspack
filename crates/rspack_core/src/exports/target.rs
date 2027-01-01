@@ -49,6 +49,16 @@ pub struct FindTargetResultItem {
   pub defer: bool,
 }
 
+/// Copy a known-length path without rounding spilled storage up to a power of two.
+#[inline]
+pub fn copy_export_path(ids: &[Atom]) -> UsedNamePath {
+  if ids.len() > UsedNamePath::new().inline_size() {
+    UsedNamePath::from_vec(ids.to_vec())
+  } else {
+    ids.iter().cloned().collect()
+  }
+}
+
 pub fn get_terminal_binding(
   export_info: &ExportInfoData,
   mg: &ModuleGraph,
@@ -301,10 +311,7 @@ fn resolve_target(
       .and_then(|dep_id| mg.connection_by_dependency_id(&dep_id))
       .expect("should have connection")
       .module_identifier(),
-    export: input_target
-      .export
-      .as_ref()
-      .map(|ids| ids.iter().cloned().collect()),
+    export: input_target.export.as_deref().map(copy_export_path),
     dependency: input_target.dependency.expect("should have dependency"),
   };
   if target.export.is_none() {
@@ -349,10 +356,17 @@ fn resolve_target(
           target.module = t.module;
           target.dependency = t.dependency;
           target.export = if let Some(mut exports) = t.export {
-            exports.extend(target_exports[1..].iter().cloned());
+            // Multiple re-export hops can append to this path. Match Vec's
+            // amortized growth without rounding large suffixes up to a power of two.
+            let suffix = &target_exports[1..];
+            let required = exports.len() + suffix.len();
+            if required > exports.capacity() {
+              exports.grow(required.max(2 * exports.capacity()));
+            }
+            exports.extend(suffix.iter().cloned());
             Some(exports)
           } else {
-            Some(target_exports[1..].iter().cloned().collect())
+            Some(copy_export_path(&target_exports[1..]))
           }
         }
       }
