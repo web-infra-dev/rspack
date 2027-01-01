@@ -217,43 +217,44 @@ fn to_cache_json(map: &SourceMap) -> String {
 
 /// Convert a [`Source`] trait object into a serializable [`CacheableSource`].
 pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
-  if let Some(s) = source.as_any().downcast_ref::<DevToolMapSource>() {
+  let source = source.as_any();
+  if let Some(s) = source.downcast_ref::<DevToolMapSource>() {
     return CacheableSource::DevToolMap {
       map: Box::new(s.original_map().into()),
     };
   }
-  if let Some(s) = source.as_any().downcast_ref::<DevToolCodeSource>() {
+  if let Some(s) = source.downcast_ref::<DevToolCodeSource>() {
     return CacheableSource::DevToolCode {
       inner: Box::new(to_cacheable(s.inner().as_ref())),
       suffix: s.suffix().source().into_string_lossy().into_owned(),
     };
   }
-  if let Some(s) = source.as_any().downcast_ref::<CachedSource>() {
+  if let Some(s) = source.downcast_ref::<CachedSource>() {
     return CacheableSource::Cached {
       inner: Box::new(to_cacheable(s.inner().as_ref())),
     };
   }
 
-  if let Some(s) = source.as_any().downcast_ref::<OriginalSource>() {
+  if let Some(s) = source.downcast_ref::<OriginalSource>() {
     return CacheableSource::Original {
       value: s.value().to_string(),
       name: s.name().to_string(),
     };
   }
 
-  if let Some(s) = source.as_any().downcast_ref::<RawStringSource>() {
+  if let Some(s) = source.downcast_ref::<RawStringSource>() {
     return CacheableSource::RawString {
       value: s.source().into_string_lossy().into_owned(),
     };
   }
 
-  if let Some(s) = source.as_any().downcast_ref::<RawBufferSource>() {
+  if let Some(s) = source.downcast_ref::<RawBufferSource>() {
     return CacheableSource::RawBuffer {
       buffer: s.buffer().into_owned(),
     };
   }
 
-  if let Some(s) = source.as_any().downcast_ref::<SourceMapSource>() {
+  if let Some(s) = source.downcast_ref::<SourceMapSource>() {
     return CacheableSource::SourceMap {
       value: s.value().to_string(),
       name: s.name().to_string(),
@@ -264,7 +265,7 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
     };
   }
 
-  if let Some(s) = source.as_any().downcast_ref::<ConcatSource>() {
+  if let Some(s) = source.downcast_ref::<ConcatSource>() {
     return CacheableSource::Concat {
       children: s
         .children()
@@ -274,7 +275,7 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
     };
   }
 
-  if let Some(s) = source.as_any().downcast_ref::<ReplaceSource>() {
+  if let Some(s) = source.downcast_ref::<ReplaceSource>() {
     let replacements = s
       .replacements()
       .iter()
