@@ -7,7 +7,7 @@ use std::{
 use indexmap::IndexMap;
 use rspack_cacheable::{
   cacheable, cacheable_dyn,
-  with::{AsOption, AsPreset, AsVec},
+  with::{AsOption, AsPreset},
 };
 use rspack_collections::{IdentifierMap, SsoHashSet};
 use rspack_core::{
@@ -39,9 +39,11 @@ use rustc_hash::{FxHashSet as HashSet, FxHasher};
 use super::{
   esm_import_dependency::{esm_import_dependency_get_linking_error, inlined_import_state},
   esm_import_dependency_apply,
+  esm_import_specifier_dependency::ImportIds,
 };
 use crate::{
   Atom, JS_DEFAULT_KEYWORD, connection_active_inline_value_for_esm_export_imported_specifier,
+  visitors::AtomMembers,
 };
 
 const DYNAMIC_REEXPORT_RUNTIME_THRESHOLD: usize = 16;
@@ -57,8 +59,7 @@ pub(crate) type StarExportAssignments = DetermineExportAssignmentsValue;
 #[derive(Debug)]
 pub struct ESMExportImportedSpecifierDependency {
   pub id: DependencyId,
-  #[cacheable(with=AsVec<AsPreset>)]
-  ids: Vec<Atom>,
+  ids: ImportIds,
   #[cacheable(with=AsOption<AsPreset>)]
   pub name: Option<Atom>,
   #[cacheable(with=AsPreset)]
@@ -79,7 +80,7 @@ impl ESMExportImportedSpecifierDependency {
   pub fn new(
     request: Atom,
     source_order: i32,
-    ids: Vec<Atom>,
+    ids: AtomMembers,
     name: Option<Atom>,
     star_export_index: Option<usize>,
     range: DependencyRange,
@@ -94,7 +95,7 @@ impl ESMExportImportedSpecifierDependency {
       source_order,
       name,
       request,
-      ids,
+      ids: ImportIds::new(ids),
       resource_identifier,
       star_export_index,
       range,
@@ -1555,7 +1556,7 @@ impl Dependency for ESMExportImportedSpecifierDependency {
     let is_star_export = self.name.is_none();
     if is_star_export {
       ForwardId::All
-    } else if let Some(id) = self.ids.first() {
+    } else if let Some(id) = self.ids.as_slice().first() {
       ForwardId::Id(id.clone())
     } else {
       ForwardId::All
