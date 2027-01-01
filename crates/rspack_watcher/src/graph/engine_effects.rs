@@ -449,7 +449,12 @@ impl WatcherEngine {
     let Some(parent_dw) = self.dirs.get(parent) else {
       return;
     };
-    if !parent_dw.descends() || !parent_dw.directories.contains_key(&entry_path) {
+    let Some(ChildDirState::KnownOnly { real_path: current }) =
+      parent_dw.directories.get(&entry_path)
+    else {
+      return;
+    };
+    if !parent_dw.descends() || current != &real_path {
       return;
     }
     let parent_depth = u32::try_from(parent_dw.watch_depth.saturating_sub(1)).unwrap_or(0);
@@ -507,8 +512,7 @@ impl WatcherEngine {
       None
     };
 
-    let target_norm = normalize_dir_path(&entry_path);
-    if let Some(&existing_id) = self.dir_by_path.get(&target_norm)
+    if let Some(&existing_id) = self.dir_by_path.get(&entry_path)
       && self.dirs.get(existing_id).is_some_and(|d| !d.exists)
       && probe_directory(os_dir_path(&entry_path).as_ref()).0
     {
