@@ -719,8 +719,9 @@ fn merge_export(
     dependencies.extend(merge_dependencies);
   }
 
+  let export_info_data = export_info.as_data_mut(exports_info_artifact);
   changed |= set_export_target(
-    export_info.as_data_mut(exports_info_artifact),
+    export_info_data,
     from,
     from_export,
     priority,
@@ -729,6 +730,9 @@ fn merge_export(
     name,
   );
 
+  if !export_info_data.target_is_set() {
+    return changed;
+  }
   let (target_exports_info, target_module) = get_target_exports_info(
     export_info.as_data(exports_info_artifact),
     mg,
@@ -738,10 +742,12 @@ fn merge_export(
     dependencies.push((target_module, *module_id));
   }
 
+  let Some(target_exports_info) = target_exports_info else {
+    return changed;
+  };
   let export_info_data = export_info.as_data_mut(exports_info_artifact);
   if export_info_data.exports_info_owned()
-    && export_info_data.exports_info() != target_exports_info
-    && let Some(target_exports_info) = target_exports_info
+    && export_info_data.exports_info() != Some(target_exports_info)
   {
     export_info_data.set_exports_info(Some(target_exports_info));
     changed = true;
