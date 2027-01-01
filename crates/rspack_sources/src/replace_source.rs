@@ -328,7 +328,7 @@ impl ReplaceSource {
   /// processing. It uses binary search to find the correct insertion point
   /// when needed, or appends to the end if the replacement comes after all
   /// existing ones.
-  fn add_replacement(
+  pub(crate) fn add_replacement(
     &mut self,
     start: u32,
     end: u32,
