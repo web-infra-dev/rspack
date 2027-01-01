@@ -103,6 +103,28 @@ jobs:
       - name: Run resolver doc test
         run: cargo test -p rspack_resolver --doc
 
+  windows-compat:
+    name: Windows absolute requests vs enhanced-resolve
+    needs: [check-changed]
+    if: ${{ needs.check-changed.outputs.changed == 'true' }}
+    runs-on: windows-latest
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/rustup
+        with:
+          key: resolver-windows-compat
+          save-if: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+      - name: Install enhanced-resolve
+        working-directory: crates/rspack_resolver/tests
+        run: npm install --no-save --ignore-scripts --no-audit enhanced-resolve@5.27.3
+      - name: Compare absolute requests
+        run: cargo test --locked -p rspack_resolver --test enhanced_resolve -- --ignored --nocapture
+
   check:
     name: Resolver check
     needs: [check-changed]
@@ -131,7 +153,7 @@ jobs:
     # this job is used as the required status check for branch protection;
     # it succeeds directly when resolver files are unchanged.
     name: Resolver Required Check
-    needs: [check-changed, test, check]
+    needs: [check-changed, test, windows-compat, check]
     if: ${{ always() && !cancelled() }}
     runs-on: ${{ fromJSON(vars.CI_LINUX_MINI_RUNNER || '"ubuntu-latest"') }}
     steps:
@@ -145,4 +167,5 @@ jobs:
           fi
           test "$CHANGED" = true
           test "${{ needs.test.result }}" = success
+          test "${{ needs.windows-compat.result }}" = success
           test "${{ needs.check.result }}" = success
