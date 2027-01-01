@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use rayon::iter::{IntoParallelIterator, ParallelBridge, ParallelIterator};
 use rspack_core::{
   ChunkByUkey, ChunkGraph, ChunkGroupByUkey, ChunkNamedIdArtifact, ChunkUkey, CompilationChunkIds,
@@ -13,6 +15,31 @@ use rustc_hash::FxHashSet;
 use crate::id_helpers::{
   NaturalChunkCompareCache, compare_chunks_natural, get_long_chunk_name, get_short_chunk_name,
 };
+
+struct NaturalChunkOrder<'a> {
+  runtime_names: &'a rspack_core::RuntimeNames,
+  chunk_graph: &'a ChunkGraph,
+  chunk_group_by_ukey: &'a ChunkGroupByUkey,
+  module_ids: &'a rspack_core::ModuleIdsArtifact,
+  cache: NaturalChunkCompareCache<'a>,
+}
+
+impl NaturalChunkOrder<'_> {
+  // Both sorts use this lookup. Inlining it duplicates the map probes at every
+  // comparison in the standard library's small sorting networks.
+  #[inline(never)]
+  fn compare(&mut self, chunks: &ChunkByUkey, a: &ChunkUkey, b: &ChunkUkey) -> Ordering {
+    compare_chunks_natural(
+      self.runtime_names,
+      self.chunk_graph,
+      self.chunk_group_by_ukey,
+      self.module_ids,
+      chunks.expect_get(a),
+      chunks.expect_get(b),
+      &mut self.cache,
+    )
+  }
+}
 
 #[tracing::instrument(skip_all)]
 #[allow(clippy::too_many_arguments)]
@@ -152,7 +179,13 @@ fn assign_named_chunk_ids(
     needs_name_to_items_keys.then(|| name_to_items.keys().cloned().collect::<ChunkIdSet>());
   let mut unnamed_items = vec![];
 
-  let mut chunk_compare_cache = NaturalChunkCompareCache::default();
+  let mut order = NaturalChunkOrder {
+    runtime_names,
+    chunk_graph,
+    chunk_group_by_ukey,
+    module_ids: module_ids_artifact,
+    cache: NaturalChunkCompareCache::default(),
+  };
 
   // Sort by name to ensure deterministic processing order
   let mut name_to_items_sorted: Vec<_> = name_to_items.into_iter().collect();
@@ -173,19 +206,7 @@ fn assign_named_chunk_ids(
       }
       used_ids.insert(name, item);
     } else {
-      items.sort_unstable_by(|a, b| {
-        let a = chunk_by_ukey.expect_get(a);
-        let b = chunk_by_ukey.expect_get(b);
-        compare_chunks_natural(
-          runtime_names,
-          chunk_graph,
-          chunk_group_by_ukey,
-          module_ids_artifact,
-          a,
-          b,
-          &mut chunk_compare_cache,
-        )
-      });
+      items.sort_unstable_by(|a, b| order.compare(chunk_by_ukey, a, b));
       let mut i = 0;
       for item in items {
         let mut i_buffer = itoa::Buffer::new();
@@ -210,19 +231,7 @@ fn assign_named_chunk_ids(
       }
     }
   }
-  unnamed_items.sort_unstable_by(|a, b| {
-    let a = chunk_by_ukey.expect_get(a);
-    let b = chunk_by_ukey.expect_get(b);
-    compare_chunks_natural(
-      runtime_names,
-      chunk_graph,
-      chunk_group_by_ukey,
-      module_ids_artifact,
-      a,
-      b,
-      &mut chunk_compare_cache,
-    )
-  });
+  unnamed_items.sort_unstable_by(|a, b| order.compare(chunk_by_ukey, a, b));
   unnamed_items
 }
 
