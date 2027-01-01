@@ -379,6 +379,7 @@ impl ImportMetaPlugin {
           self.process_import_meta_resolve_context(parser, option);
         }
       }
+      parser.walk_conditional_request_tests(argument_expr);
     } else if !self.process_import_meta_resolve_item(parser, &param) {
       self.process_import_meta_resolve_context(parser, &param);
     }

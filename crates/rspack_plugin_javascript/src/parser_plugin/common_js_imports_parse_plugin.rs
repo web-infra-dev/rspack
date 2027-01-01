@@ -1658,6 +1658,7 @@ impl CommonJsImportsParserPlugin {
           self.process_resolve_context(parser, option, weak, request_context.clone());
         }
       }
+      parser.walk_conditional_request_tests(argument_expr);
       parser.add_dependency(require_resolve_header_dependency);
     } else {
       if !self.process_resolve_item(parser, &param, weak, request_context.clone()) {
@@ -1952,6 +1953,7 @@ impl CommonJsImportsParserPlugin {
         }
       }
       if !is_expression {
+        parser.walk_conditional_request_tests(argument_expr);
         let range: DependencyRange = callee.span(parser.ast.ast).into();
         let loc = parser.to_dependency_location(range);
         parser.add_presentational_dependency(Arc::new(RequireHeaderDependency::new(range, loc)));

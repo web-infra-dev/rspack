@@ -37,3 +37,7 @@ it("should resolve dynamic requests with context modules", () => {
 	const templateId = require.resolve(`./dir/${getFile()}.js`);
 	expect(import.meta.resolve(flag ? "./a.js" : `./dir/${getFile()}.js`)).toBe(flag ? aId : templateId);
 });
+
+it("should resolve a require in the condition of the request", () => {
+	expect(import.meta.resolve(require("./dir/a.js") ? "./a.js" : "./b.js")).toBe(require.resolve("./a.js"));
+});
