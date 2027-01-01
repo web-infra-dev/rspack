@@ -2,7 +2,7 @@ use std::ops::{AsyncFnOnce, Deref, DerefMut};
 
 use rspack_paths::InternedPath;
 
-use crate::error::ResolveError;
+use crate::{FileSystem, cache::CachedPath, error::ResolveError};
 
 #[derive(Debug, Default, Clone)]
 pub struct ResolveContext(ResolveContextImpl);
@@ -21,6 +21,8 @@ pub struct ResolveContextImpl {
 
   /// Files that were not found on file system
   pub missing_dependencies: Option<Vec<InternedPath>>,
+
+  pub(super) symlinks: bool,
 
   /// The current resolving alias for bailing recursion alias.
   pub resolving_alias: Option<String>,
@@ -82,19 +84,73 @@ impl ResolveContext {
     self.missing_dependencies.replace(vec![]);
   }
 
-  // Accepts anything convertible to `InternedPath`. The conversion (which
-  // interns `&Utf8Path` / `Utf8PathBuf` callers, or reuses the precomputed
-  // hash for `&CachedPathImpl`) only runs inside the `Some` branch, so
-  // `resolve()` calls without a context still pay zero.
-  pub fn add_file_dependency<P: Into<InternedPath>>(&mut self, dep: P) {
-    if let Some(deps) = &mut self.file_dependencies {
-      deps.push(dep.into());
+  pub fn tracking_dependencies(symlinks: bool) -> Self {
+    let mut ctx = Self::default();
+    ctx.init_file_dependencies();
+    ctx.symlinks = symlinks;
+    ctx
+  }
+
+  pub fn collect_dependencies(self, context: &mut crate::ResolveContext) {
+    if let Some(files) = self.0.file_dependencies {
+      context.file_dependencies.extend(files);
+    }
+    if let Some(missing) = self.0.missing_dependencies {
+      context.missing_dependencies.extend(missing);
     }
   }
 
-  pub fn add_missing_dependency<P: Into<InternedPath>>(&mut self, dep: P) {
-    if let Some(deps) = &mut self.missing_dependencies {
-      deps.push(dep.into());
+  pub fn add_file_dependency(
+    &mut self,
+    path: &CachedPath,
+    fs: &(dyn FileSystem + Send + Sync),
+  ) -> impl Future<Output = ()> + Send {
+    Self::record(self.0.file_dependencies.as_mut(), path, fs, self.0.symlinks)
+  }
+
+  pub fn add_missing_dependency(
+    &mut self,
+    path: &CachedPath,
+    fs: &(dyn FileSystem + Send + Sync),
+  ) -> impl Future<Output = ()> + Send {
+    Self::record(
+      self.0.missing_dependencies.as_mut(),
+      path,
+      fs,
+      self.0.symlinks,
+    )
+  }
+
+  #[inline]
+  pub(super) fn record_logical(deps: &mut Vec<InternedPath>, logical: &InternedPath) -> bool {
+    if deps.last() == Some(logical) {
+      return false;
+    }
+    deps.push(logical.clone());
+    true
+  }
+
+  // Keep the logical path last so the next probe can skip the entire pair.
+  #[inline]
+  pub(super) fn record_target(deps: &mut Vec<InternedPath>, target: InternedPath) {
+    deps.insert(deps.len() - 1, target);
+  }
+
+  #[inline]
+  async fn record(
+    deps: Option<&mut Vec<InternedPath>>,
+    path: &CachedPath,
+    fs: &(dyn FileSystem + Send + Sync),
+    symlinks: bool,
+  ) {
+    let Some(deps) = deps else {
+      return;
+    };
+    if Self::record_logical(deps, path.interned())
+      && symlinks
+      && let Some(target) = path.dependency_target(fs).await
+    {
+      Self::record_target(deps, target);
     }
   }
 

@@ -323,15 +323,9 @@ impl ResolverInner {
     specifier: &str,
     resolve_context: &mut ResolveContext,
   ) -> Result<Resolution, ResolveError> {
-    let mut ctx = Ctx::default();
-    ctx.init_file_dependencies();
+    let mut ctx = Ctx::tracking_dependencies(self.options.symlinks);
     let result = self.resolve_tracing(directory, specifier, &mut ctx).await;
-    if let Some(deps) = &mut ctx.file_dependencies {
-      resolve_context.file_dependencies.extend(deps.drain(..));
-    }
-    if let Some(deps) = &mut ctx.missing_dependencies {
-      resolve_context.missing_dependencies.extend(deps.drain(..));
-    }
+    ctx.collect_dependencies(resolve_context);
     result
   }
 
@@ -793,20 +787,12 @@ impl ResolverInner {
     ctx: &mut Ctx,
   ) -> Result<Utf8PathBuf, ResolveError> {
     if self.options.symlinks {
-      cached_path
-        .realpath(self.cache.fs.as_ref())
-        .await
-        .inspect(|path| {
-          // A successful file probe usually just recorded this exact path.
-          if let Some(deps) = &mut ctx.file_dependencies
-            && deps
-              .last()
-              .is_none_or(|last| last.as_str() != path.as_str())
-          {
-            deps.push(path.into());
-          }
-        })
-        .map_err(ResolveError::from)
+      let path = cached_path.realpath(self.cache.fs.as_ref()).await?;
+      // Directory resolutions may not have recorded a file probe.
+      ctx
+        .add_file_dependency(cached_path, self.cache.fs.as_ref())
+        .await;
+      Ok(path.to_path_buf())
     } else {
       Ok(cached_path.to_path_buf())
     }
@@ -1054,17 +1040,11 @@ impl ResolverInner {
       let (package_name, subpath) = Self::parse_package_specifier(specifier);
       let package_map = match self.cache.package_map.get(package_map) {
         Some(package_map) => package_map,
-        None => {
-          self
-            .cache
-            .package_map
-            .load(package_map, self.cache.fs.as_ref())
-            .await
-        }
+        None => self.cache.package_map.load(package_map, &self.cache).await,
       };
+      package_map.track_dependency(ctx, &self.cache).await;
       // 2. to 6. Let PACKAGE_PATH be the resolved path of TARGET.
-      let Some(package_path) =
-        package_map.target(cached_path.path(), specifier, package_name, ctx)?
+      let Some(package_path) = package_map.target(cached_path.path(), specifier, package_name)?
       else {
         return Ok(None);
       };
@@ -1201,7 +1181,11 @@ impl ResolverInner {
       return Ok(None);
     };
     let (manifest_path, manifest) = pnp_data.as_ref();
-    ctx.add_file_dependency(manifest_path);
+    if ctx.file_dependencies.is_some() {
+      ctx
+        .add_file_dependency(&self.cache.value(manifest_path), self.cache.fs.as_ref())
+        .await;
+    }
 
     let mut path = cached_path.to_path_buf();
     path.push("");

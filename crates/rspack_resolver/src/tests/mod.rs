@@ -3,6 +3,7 @@ mod browser_field;
 mod builtins;
 mod cache;
 mod dependencies;
+mod dependency_pairs;
 mod exports_field;
 mod extension_alias;
 mod extensions;
