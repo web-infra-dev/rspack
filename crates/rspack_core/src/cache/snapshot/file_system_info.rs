@@ -153,8 +153,7 @@ impl FileSystemInfoInner {
       let end = start + NAME.len();
       start > 0
         && matches!(bytes[start - 1], b'/' | b'\\')
-        && matches!(bytes.get(end), Some(b'/' | b'\\'))
-        && bytes.get(end + 1).is_some_and(|&b| b != b'.')
+        && matches!(&bytes[end..], [b'/' | b'\\', next, ..] if *next != b'.')
     })
   }
 }
