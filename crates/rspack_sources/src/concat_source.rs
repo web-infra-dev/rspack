@@ -498,18 +498,22 @@ fn optimize(children: &mut Vec<BoxSource>) -> Vec<BoxSource> {
       .count();
     if count == 0 {
       new_children.push(child);
-      continue;
+    } else {
+      let capacity = child.size()
+        + children.as_slice()[..count]
+          .iter()
+          .map(|s| s.size())
+          .sum::<usize>();
+      let mut merged = String::with_capacity(capacity);
+      for source in std::iter::once(child).chain(children.by_ref().take(count)) {
+        source.rope(&mut |s| merged.push_str(s));
+      }
+      new_children.push(RawStringSource::from(merged).boxed());
     }
-    let capacity = child.size()
-      + children.as_slice()[..count]
-        .iter()
-        .map(|s| s.size())
-        .sum::<usize>();
-    let mut merged = String::with_capacity(capacity);
-    for source in std::iter::once(child).chain(children.by_ref().take(count)) {
-      source.rope(&mut |s| merged.push_str(s));
+    // The first child after the run was already checked by take_while.
+    if let Some(next) = children.next() {
+      new_children.push(next);
     }
-    new_children.push(RawStringSource::from(merged).boxed());
   }
   new_children
 }
