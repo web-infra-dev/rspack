@@ -112,7 +112,7 @@ pub struct ExportsSpec {
   pub can_mangle: Option<bool>,
   pub terminal_binding: Option<bool>,
   pub from: Option<DependencyId>,
-  pub dependencies: Option<Vec<ModuleIdentifier>>,
+  pub dependencies: smallvec::SmallVec<[ModuleIdentifier; 1]>,
   pub hide_export: Option<FxHashSet<Atom>>,
   pub exclude_exports: Option<FxHashSet<Atom>>,
 }
