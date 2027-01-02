@@ -68,6 +68,26 @@ const VLQ_1BYTE: [u32; 32] = [
   (-15i32) as u32,
 ];
 
+// A first byte can be decoded directly to a signed delta in -15..=15.
+// Keep continuation sextets intact and move delimiters and errors into
+// the gap between the two ranges. Subsequent bytes still use B64 for
+// their unsigned payload.
+const SPECIAL_OFFSET: i8 = 16 - SEM;
+const FIRST_BYTE: [i8; 256] = {
+  let mut table = B64;
+  let mut i = 0;
+  while i < table.len() {
+    let v = table[i];
+    if (v as u8) < 32 {
+      table[i] = VLQ_1BYTE[v as usize] as i8;
+    } else if v < 0 {
+      table[i] = v + SPECIAL_OFFSET;
+    }
+    i += 1;
+  }
+  table
+};
+
 #[cfg_attr(allocative, derive(rspack_allocative::Allocative))]
 pub(crate) struct MappingsDecoder<'a> {
   #[cfg_attr(allocative, allocative(skip))]
@@ -328,10 +348,9 @@ fn next_vlq(bytes: &[u8], idx: &mut usize) -> VlqStep {
   while *idx < len {
     let byte = bytes[*idx];
     *idx += 1;
-    let value = B64[byte as usize];
-    if (value as u8) < 32 {
-      // Fast path: 1-byte VLQ (0..=31).
-      return VlqStep::Value(VLQ_1BYTE[value as usize]);
+    let value = FIRST_BYTE[byte as usize];
+    if value <= 15 {
+      return VlqStep::Value(value as u32);
     }
     if value >= 32 {
       // Fast path: 2-byte VLQ (deltas up to +-511).
@@ -348,10 +367,10 @@ fn next_vlq(bytes: &[u8], idx: &mut usize) -> VlqStep {
       }
       return decode_vlq_multibyte_slow(bytes, idx, value);
     }
-    if value == COM {
+    if value == COM + SPECIAL_OFFSET {
       return VlqStep::Comma;
     }
-    if value == SEM {
+    if value == SEM + SPECIAL_OFFSET {
       return VlqStep::Semicolon;
     }
     // ERR is ignored, matching the original decoder.
