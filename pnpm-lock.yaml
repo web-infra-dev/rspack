@@ -446,8 +446,8 @@ catalogs:
       specifier: ^2.2.3
       version: 2.2.3
     less:
-      specifier: 4.9.1
-      version: 4.9.1
+      specifier: 4.10.0
+      version: 4.10.0
     less-loader:
       specifier: ^13.1.3
       version: 13.1.3
@@ -1325,10 +1325,10 @@ importers:
         version: 2.2.3
       less:
         specifier: 'catalog:'
-        version: 4.9.1(supports-color@8.1.1)
+        version: 4.10.0(supports-color@8.1.1)
       less-loader:
         specifier: 'catalog:'
-        version: 13.1.3(@rspack/core@packages+rspack)(less@4.9.1)
+        version: 13.1.3(@rspack/core@packages+rspack)(less@4.10.0)
       lodash:
         specifier: 'catalog:'
         version: 4.18.1
@@ -6166,8 +6166,8 @@ packages:
       webpack:
         optional: true
 
-  less@4.9.1:
-    resolution: {integrity: sha512-orp15PfJvvNDIqJdVWzMI9Sjpjp3VTiw3sfvbB+67LlISTEn8uVT2EdYSuyl02BLvaftv6sdk9Umnxmm5rckmg==}
+  less@4.10.0:
+    resolution: {integrity: sha512-V8TNj7nqlPS3roDT4rHFH2iPl8qMwfispCKCVDSjWbyb/uDH4bJKmbPn2GKES9dSKs2V/5w3hK1AVlHL5dtnUg==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -12707,14 +12707,14 @@ snapshots:
 
   layout-base@2.0.1: {}
 
-  less-loader@13.1.3(@rspack/core@packages+rspack)(less@4.9.1):
+  less-loader@13.1.3(@rspack/core@packages+rspack)(less@4.10.0):
     dependencies:
       '@types/less': 3.0.8
-      less: 4.9.1(supports-color@8.1.1)
+      less: 4.10.0(supports-color@8.1.1)
     optionalDependencies:
       '@rspack/core': link:packages/rspack
 
-  less@4.9.1(supports-color@8.1.1):
+  less@4.10.0(supports-color@8.1.1):
     dependencies:
       copy-anything: 3.0.5
       parse-node-version: 1.0.1
