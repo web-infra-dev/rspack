@@ -195,7 +195,7 @@ impl IntersectionPreparation<'_> {
         .is_some_and(|name| name.starts_with(test)),
       CacheGroupTest::RegExp(test) => item
         .name_for_condition()
-        .is_some_and(|name| test.test(&name)),
+        .is_some_and(|name| test.test(name)),
       CacheGroupTest::Fn(_) | CacheGroupTest::Enabled => true,
     })
   }
@@ -1254,9 +1254,7 @@ impl SplitChunksPlugin {
                     continue;
                   }
                 }
-                let name = name_for_condition
-                  .get_or_insert_with(|| module.name_for_condition())
-                  .as_deref();
+                let name = *name_for_condition.get_or_insert_with(|| module.name_for_condition());
                 let is_match = match &cache_group.test {
                   CacheGroupTest::String(test) => name.is_some_and(|name| name.starts_with(test)),
                   CacheGroupTest::RegExp(test) => name.is_some_and(|name| test.test(name)),
@@ -1421,7 +1419,7 @@ impl SplitChunksPlugin {
               .is_some_and(|name| name.starts_with(test)),
             CacheGroupTest::RegExp(test) => module
               .name_for_condition()
-              .is_some_and(|name| test.test(&name)),
+              .is_some_and(|name| test.test(name)),
             CacheGroupTest::Fn(test) => test(CacheGroupTestFnCtx {
               compilation,
               module,

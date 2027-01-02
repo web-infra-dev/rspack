@@ -1887,7 +1887,7 @@ fn create_concatenated_module(
       &compilation.module_static_cache,
       &compilation.options.context,
     ),
-    name_for_condition: root_module.name_for_condition(),
+    name_for_condition: root_module.name_for_condition().map(Into::into),
     lib_indent: root_module
       .lib_ident(LibIdentOptions {
         context: compilation.options.context.as_str(),
