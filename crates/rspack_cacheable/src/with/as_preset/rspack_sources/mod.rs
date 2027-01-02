@@ -5,8 +5,10 @@ use rkyv::{
   with::{ArchiveWith, DeserializeWith, SerializeWith},
 };
 use rspack_sources::{
-  BoxSource, SourceMap,
-  cacheable::{CacheableSource, CacheableSourceMap, from_cacheable, to_cacheable},
+  BoxSource, CachedSource, ConcatSource, SourceExt, SourceMap,
+  cacheable::{
+    ArchivedCacheableSource, CacheableSource, CacheableSourceMap, from_cacheable, to_cacheable,
+  },
 };
 
 use super::AsPreset;
@@ -49,8 +51,23 @@ where
     field: &Archived<CacheableSource>,
     deserializer: &mut D,
   ) -> Result<BoxSource> {
-    let cacheable: CacheableSource = field.deserialize(deserializer)?;
-    Ok(from_cacheable(cacheable))
+    // Restore wrappers directly so a concatenation does not need temporary
+    // vectors of owned cache nodes and boxed children.
+    match field {
+      ArchivedCacheableSource::Cached { inner } => {
+        let source: BoxSource = Self::deserialize_with(inner.as_ref(), deserializer)?;
+        Ok(CachedSource::new(source).boxed())
+      }
+      ArchivedCacheableSource::Concat { children } => {
+        let mut concat = ConcatSource::default();
+        for child in children.iter() {
+          let source: BoxSource = Self::deserialize_with(child, deserializer)?;
+          concat.add(source);
+        }
+        Ok(concat.boxed())
+      }
+      _ => Ok(from_cacheable(field.deserialize(deserializer)?)),
+    }
   }
 }
 
