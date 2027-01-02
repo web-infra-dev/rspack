@@ -1452,22 +1452,20 @@ impl ModuleCodeTemplate {
   ) -> String {
     let create = self.render_runtime_globals_str(&RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
     let args = if mode == 0 { "" } else { ", 2" };
-    let lhs = format!("{value}_namespace_cache = ");
-    let init = format!("{lhs}{create}({value}{args})");
+    let binding = format!("{value}_namespace_cache");
+    let init = format!("{binding} = {create}({value}{args})");
+    let expression = format!("{binding} || ({init})");
     if compilation.runtime_template.link_namespace_imports {
       use crate::CodeGenerationDataNamespaceImports as Imports;
       if !data.contains::<Imports>() {
         data.insert(Imports::default());
       }
-      let imports = &mut data.get_mut::<Imports>().expect("just inserted").0;
-      let start = lhs.len() as u32;
+      let bindings = &mut data.get_mut::<Imports>().expect("just inserted").by_binding;
+      let start = (binding.len() + " = ".len()) as u32;
       let callee = start..start + create.len() as u32;
-      let request = (target, mode, init.clone(), callee);
-      if !imports.contains(&request) {
-        imports.push(request);
-      }
+      bindings.insert(binding.into(), (target, mode, init, callee));
     }
-    format!("{value}_namespace_cache || ({init})")
+    expression
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -1593,11 +1591,8 @@ impl ModuleCodeTemplate {
         } else {
           "Object"
         };
-        let mode = if matches!(exports_type, ExportsType::DefaultOnly) {
-          0
-        } else {
-          2
-        };
+        let default_only = matches!(exports_type, ExportsType::DefaultOnly);
+        let mode = if default_only { 0 } else { 2 };
         let target = target_module.identifier();
         let ns = self.namespace_import(compilation, data, target, import_var, mode);
         return format!("/*#__PURE__*/ {prefix}({ns})");

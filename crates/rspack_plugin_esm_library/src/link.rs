@@ -867,10 +867,12 @@ impl EsmLibraryPlugin {
           chunk_link
             .name_allocator
             .extend(analysis.used_names().cloned());
-          // Match the generated assignment at a reference to its factory-local binding.
           let calls = chunk_link.factory_calls.entry(*factory).or_default();
-          for (target, mode, init, callee) in &imports.0 {
-            for ident in &analysis.references {
+          for symbol in analysis.symbol_groups() {
+            let Some((target, mode, init, callee)) = imports.by_binding.get(&symbol.name) else {
+              continue;
+            };
+            for ident in &analysis.references[symbol.references.clone()] {
               let start = ident.span.start;
               if js[start as usize..].starts_with(init) {
                 let range = start + callee.start..start + callee.end;
