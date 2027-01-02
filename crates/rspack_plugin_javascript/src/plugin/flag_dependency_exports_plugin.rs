@@ -710,7 +710,7 @@ fn merge_export(
       mg,
       exports_info_artifact,
       module_id,
-      export_info.clone(),
+      &export_info,
       exports,
       *global_export_info,
       dep_id,
@@ -807,36 +807,27 @@ fn merge_nested_exports(
   mg: &ModuleGraph,
   exports_info_artifact: &mut ExportsInfoArtifact,
   module_id: &ModuleIdentifier,
-  export_info: ExportInfo,
+  export_info: &ExportInfo,
   exports: &[ExportNameOrSpec],
   global_export_info: DefaultExportInfo,
   dep_id: DependencyId,
 ) -> (bool, Vec<(ModuleIdentifier, ModuleIdentifier)>) {
-  let mut changed = false;
-  let mut dependencies = vec![];
-  let nested_exports_info = if export_info
-    .as_data(exports_info_artifact)
-    .exports_info_owned()
-  {
+  let export_info = export_info.as_data_mut(exports_info_artifact);
+  let nested_exports_info = if export_info.exports_info_owned() {
     export_info
-      .as_data(exports_info_artifact)
       .exports_info()
       .expect("should have exports_info when exports_info is true")
   } else {
-    let export_info = export_info.as_data_mut(exports_info_artifact);
-    let new_exports_info = ExportsInfoData::default();
-    let new_exports_info_id = new_exports_info.id();
-    export_info.set_exports_info(Some(new_exports_info_id));
+    let mut nested = ExportsInfoData::default();
+    nested.set_has_provide_info();
+    let id = nested.id();
+    export_info.set_exports_info(Some(id));
     export_info.set_exports_info_owned(true);
-    exports_info_artifact.set_exports_info_by_id(new_exports_info_id, new_exports_info);
-
-    new_exports_info_id
-      .as_data_mut(exports_info_artifact)
-      .set_has_provide_info();
-    new_exports_info_id
+    exports_info_artifact.set_exports_info_by_id(id, nested);
+    id
   };
 
-  let (merge_changed, merge_dependencies) = merge_exports(
+  merge_exports(
     mg,
     exports_info_artifact,
     module_id,
@@ -844,11 +835,7 @@ fn merge_nested_exports(
     exports,
     global_export_info,
     dep_id,
-  );
-  changed |= merge_changed;
-  dependencies.extend(merge_dependencies);
-
-  (changed, dependencies)
+  )
 }
 
 fn set_export_target(
