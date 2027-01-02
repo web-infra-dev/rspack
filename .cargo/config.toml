@@ -1,6 +1,12 @@
 # workaround for getting workspace root dir, reference: https://github.com/rust-lang/cargo/issues/3946
 [env]
 CARGO_WORKSPACE_DIR = { value = "", relative = true }
+# Omit mimalloc's built-in heap profiler and detailed statistics from native builds.
+MIMALLOC_DEFINES = "MI_PROFILE=0 MI_STATS=0"
+# On Linux x64, let the kernel choose transparent huge pages without disabling them for Node.js.
+# cc-rs combines these hyphenated keys with the underscored CFLAGS_<target> set by NAPI.
+CFLAGS_x86_64-unknown-linux-gnu  = "-DMI_NO_THP=1 -DMI_DEFAULT_ALLOW_THP=1"
+CFLAGS_x86_64-unknown-linux-musl = "-DMI_NO_THP=1 -DMI_DEFAULT_ALLOW_THP=1"
 
 [alias]
 lint = "clippy --workspace --all-targets -- --deny warnings"
