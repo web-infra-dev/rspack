@@ -1,6 +1,7 @@
 ERROR in ./index.ts (./loader.cts!./index.ts)
   × Module Error (from <TEST_ROOT>/statsOutputCases/errors-space-mixed-error/loader.cts):Error with details
 detail one
++ 2 hidden lines
 
 ERROR in ./index.ts (./loader.cts!./index.ts)
   × Module Error (from <TEST_ROOT>/statsOutputCases/errors-space-mixed-error/loader.cts):Error without details

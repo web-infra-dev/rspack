@@ -602,6 +602,8 @@ const SIMPLE_PRINTERS: Record<
   'error.message': (message, { bold, formatError }) =>
     message.includes('\u001b[') ? message : bold(formatError(message)),
   'error.details': (details, { formatError }) => formatError(details),
+  'error.filteredDetails': (filteredDetails) =>
+    filteredDetails ? `+ ${filteredDetails} hidden lines` : undefined,
   'error.stack': (stack) => stack,
   'error.moduleTrace': (_moduleTrace) => undefined,
   'error.separator!': () => '\n',
@@ -692,6 +694,8 @@ const ERROR_PREFERRED_ORDER = [
   'message',
   'separator!',
   'details',
+  'separator!',
+  'filteredDetails',
   'separator!',
   'stack',
   'separator!',

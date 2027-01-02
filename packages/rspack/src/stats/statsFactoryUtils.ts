@@ -203,6 +203,7 @@ export type KnownStatsError = {
   moduleId?: string | number | null;
   moduleTrace?: StatsModuleTraceItem[];
   details?: any;
+  filteredDetails?: number;
   stack?: string;
 };
 
