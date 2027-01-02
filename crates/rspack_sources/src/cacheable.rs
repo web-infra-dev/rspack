@@ -344,6 +344,7 @@ pub fn from_cacheable(cacheable: CacheableSource) -> BoxSource {
     } => {
       let inner = from_cacheable(*inner);
       let mut source = ReplaceSource::new(inner);
+      source.reserve_replacements(replacements.len());
       for r in replacements {
         let enforce = match r.enforce {
           0 => ReplacementEnforce::Pre,
