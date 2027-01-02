@@ -268,6 +268,5 @@ define.lib({
 });
 
 define.test({
-  source: { define: { IS_BROWSER: 'false' } },
   include: ['tests/**/*.test.ts'],
 });

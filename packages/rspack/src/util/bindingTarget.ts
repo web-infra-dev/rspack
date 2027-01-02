@@ -8,4 +8,6 @@ export const IS_WASI_BINDING =
 
 // WASI restrictions on parallel loaders and workers apply only in Node.js.
 // The browser build has its own parallel loader and worker pool stubs.
-export const IS_NODE_WASI_BINDING = !IS_BROWSER && IS_WASI_BINDING;
+// Direct Node.js imports of the source have no build-time IS_BROWSER define.
+export const IS_NODE_WASI_BINDING =
+  (typeof IS_BROWSER === 'undefined' || !IS_BROWSER) && IS_WASI_BINDING;
