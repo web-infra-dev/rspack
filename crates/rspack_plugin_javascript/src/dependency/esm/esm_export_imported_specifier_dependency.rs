@@ -9,26 +9,26 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsOption, AsPreset},
 };
-use rspack_collections::{IdentifierMap, SsoHashSet};
+use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
   AsContextDependency, ChunkGraph, ConditionalInitFragment, ConnectionState, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
   DependencyDiagnosticsContext, DependencyId, DependencyLocation, DependencyRange,
-  DependencyTemplate, DependencyTemplateType, DependencyType, DetermineExportAssignmentsValue,
-  ESMExportBinding, ESMExportInitFragment, ExportMode, ExportModeDynamicReexport,
-  ExportModeEmptyStar, ExportModeFakeNamespaceObject, ExportModeNormalReexport,
-  ExportModeReexportDynamicDefault, ExportModeReexportNamedDefault,
+  DependencyTemplate, DependencyTemplateType, DependencyType, DetermineExportAssignments,
+  DetermineExportAssignmentsValue, ESMExportBinding, ESMExportInitFragment, ExportInfoData,
+  ExportMode, ExportModeDynamicReexport, ExportModeEmptyStar, ExportModeFakeNamespaceObject,
+  ExportModeNormalReexport, ExportModeReexportDynamicDefault, ExportModeReexportNamedDefault,
   ExportModeReexportNamespaceObject, ExportModeReexportUndefined, ExportNameOrSpec,
   ExportPresenceMode, ExportProvided, ExportSpec, ExportsInfoArtifact, ExportsInfoData,
-  ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, ImportAttributes, ImportPhase,
-  InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions, LazyRole,
-  ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier,
-  NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier, RuntimeCondition,
-  RuntimeGlobals, RuntimeSpec, RuntimeSpecRef, SideEffectsStateArtifact, StarReexportsInfo,
-  TemplateContext, TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
-  create_exports_object_referenced, create_no_exports_referenced, filter_runtime,
-  get_terminal_binding, property_access, render_make_deferred_namespace_mode_from_exports_type,
-  to_normal_comment,
+  ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, GetTargetResult, ImportAttributes,
+  ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions,
+  LazyRole, ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
+  ModuleIdentifier, NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier,
+  RuntimeCondition, RuntimeGlobals, RuntimeSpec, RuntimeSpecRef, SideEffectsStateArtifact,
+  StarReexportsInfo, TemplateContext, TemplateReplaceSource, UsageState, UsedName,
+  collect_referenced_export_items, create_exports_object_referenced, create_no_exports_referenced,
+  filter_runtime, get_target, get_terminal_binding, property_access,
+  render_make_deferred_namespace_mode_from_exports_type, to_normal_comment,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
@@ -373,10 +373,13 @@ impl ESMExportImportedSpecifierDependency {
     );
 
     let active_exports = self.active_exports(module_graph);
-    let is_hidden = |name: &Atom| {
-      previous
-        .as_ref()
-        .is_some_and(|stars| stars.name_index(name).is_some())
+    let is_hidden = |name: &Atom, info: &ExportInfoData| {
+      previous.as_ref().is_some_and(|stars| {
+        stars.is_hidden(
+          name,
+          matches!(info.provided(), Some(ExportProvided::Provided)),
+        )
+      })
     };
 
     if !no_extra_exports && !no_extra_imports {
@@ -385,10 +388,10 @@ impl ESMExportImportedSpecifierDependency {
       let hidden_exports = previous.as_ref().map(|stars| {
         stars
           .assignments
-          .0
+          .names
           .iter()
           .take(stars.names_len)
-          .filter(|name| !ignored_exports.contains(*name))
+          .filter(|name| !ignored_exports.contains(*name) && stars.is_hidden(name, false))
           .cloned()
           .collect::<HashSet<_>>()
       });
@@ -425,7 +428,7 @@ impl ESMExportImportedSpecifierDependency {
         }
 
         if let Some(hidden) = hidden.as_mut()
-          && is_hidden(export_name)
+          && is_hidden(export_name, imported_export_info)
         {
           hidden.insert(export_name.clone());
           continue;
@@ -461,7 +464,7 @@ impl ESMExportImportedSpecifierDependency {
           continue;
         }
         if let Some(hidden) = hidden.as_mut()
-          && is_hidden(imported_export_info_name)
+          && is_hidden(imported_export_info_name, imported_export_info)
         {
           hidden.insert(imported_export_info_name.clone());
           continue;
@@ -494,20 +497,19 @@ impl ESMExportImportedSpecifierDependency {
     shared_star_assignments: Option<&OnceCell<StarExportAssignments>>,
   ) -> Option<PreviousStarExports<'a>> {
     let index = self.star_export_index?;
-    if index == 0 {
+    let (parent, dependencies) = self.all_star_exports(module_graph)?;
+    if dependencies.len() < 2 {
       return None;
     }
-
-    let (parent, dependencies) = self.all_star_exports(module_graph)?;
     debug_assert_eq!(dependencies[index], self.id);
     let compute =
-      || determine_export_assignments(module_graph, exports_info_artifact, dependencies);
+      || determine_export_assignments(module_graph, exports_info_artifact, parent, dependencies);
     let assignments = match shared_star_assignments {
       Some(assignments) => assignments.get_or_init(compute).clone(),
       None => module_graph_cache.cached_determine_export_assignments(parent, compute),
     };
     Some(PreviousStarExports {
-      names_len: assignments.1[index - 1],
+      names_len: assignments.boundaries[..index].last().copied().unwrap_or(0),
       assignments,
       dependencies: &dependencies[..index],
     })
@@ -1149,10 +1151,24 @@ struct PreviousStarExports<'a> {
 }
 
 impl PreviousStarExports<'_> {
+  fn is_hidden(&self, name: &Atom, provided: bool) -> bool {
+    let Some(provider) = self.assignments.redirects.get(name) else {
+      return self.name_index(name).is_some();
+    };
+    let index = self.dependencies.len();
+    if provided {
+      *provider != Some(index)
+    } else {
+      // An unknown CommonJS export is still checked at runtime unless an
+      // earlier non-circular star has already provided it.
+      provider.is_some_and(|i| i < index)
+    }
+  }
+
   fn name_index(&self, name: &Atom) -> Option<usize> {
     self
       .assignments
-      .0
+      .names
       .get_index_of(name)
       .filter(|&index| index < self.names_len)
   }
@@ -1161,7 +1177,7 @@ impl PreviousStarExports<'_> {
     let index = self.name_index(name)?;
     // Each boundary is exclusive. Stars that add no names repeat the previous boundary.
     let provider =
-      self.assignments.1[..self.dependencies.len()].partition_point(|&end| end <= index);
+      self.assignments.boundaries[..self.dependencies.len()].partition_point(|&end| end <= index);
     self.dependencies.get(provider)
   }
 }
@@ -1601,10 +1617,124 @@ impl From<Option<UsedName>> for ValueKey {
 
 impl AsContextDependency for ESMExportImportedSpecifierDependency {}
 
-/// return (names, dependency_indices)
+// A batch reads one snapshot. A barrel can keep its current target or
+// switch to an earlier provider in the same round as its neighbors.
+enum StarTargets {
+  Current,
+  IncludingEarlierStars,
+}
+
+struct StarExportResolver<'a> {
+  graph: &'a ModuleGraph,
+  artifact: &'a ExportsInfoArtifact,
+  parent: ModuleIdentifier,
+  reexporters: OnceCell<IdentifierSet>,
+  alternatives: IdentifierMap<Vec<(usize, ModuleIdentifier)>>,
+}
+
+impl StarExportResolver<'_> {
+  // All sources are reachable from the parent. Only a source with a path
+  // back can share its cycle. Compute this once per assignment, across names.
+  fn reexporters(graph: &ModuleGraph, parent: ModuleIdentifier) -> IdentifierSet {
+    let mut seen = IdentifierSet::default();
+    let mut pending = vec![parent];
+    while let Some(id) = pending.pop() {
+      for edge in graph.get_incoming_connections(&id) {
+        if let Some(from) = edge.original_module_identifier
+          && matches!(
+            graph
+              .dependency_by_id(&edge.dependency_id)
+              .dependency_type(),
+            DependencyType::EsmExportImportedSpecifier
+          )
+          && seen.insert(from)
+        {
+          pending.push(from);
+        }
+      }
+    }
+    seen
+  }
+
+  fn reaches_parent(
+    &mut self,
+    source: ModuleIdentifier,
+    name: &Atom,
+    targets: StarTargets,
+  ) -> bool {
+    let graph = self.graph;
+    let reexporters = self
+      .reexporters
+      .get_or_init(|| Self::reexporters(graph, self.parent));
+    if !reexporters.contains(&source) {
+      return false;
+    }
+    let mut pending = vec![(source, name.clone())];
+    let mut seen = SsoHashSet::new();
+    while let Some((module, binding)) = pending.pop() {
+      if module == self.parent && &binding == name {
+        return true;
+      }
+      let info = self
+        .artifact
+        .get_exports_info_data(&module)
+        .get_read_only_export_info(&binding);
+      if !info.is_reexport() || !seen.insert(info.id()) {
+        continue;
+      }
+      // Inspect one live ESM edge at a time, including aliases. A CommonJS
+      // assignment can copy a value from a partially initialized module.
+      let Some(GetTargetResult::Target(t)) = get_target(info, graph, self.artifact, &|_| false)
+      else {
+        continue;
+      };
+      let (Some(dep), Some([id])) = (
+        graph
+          .dependency_by_id(&t.dependency)
+          .downcast_ref::<ESMExportImportedSpecifierDependency>(),
+        t.export.as_deref(),
+      ) else {
+        continue;
+      };
+      if reexporters.contains(&t.module) {
+        pending.push((t.module, id.clone()));
+      }
+      if matches!(targets, StarTargets::IncludingEarlierStars)
+        && let Some(index) = dep.star_export_index.filter(|&i| i > 0)
+        && let Some((barrel, stars)) = dep.all_star_exports(graph)
+      {
+        let choices = self.alternatives.entry(barrel).or_insert_with(|| {
+          stars
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+              let module = *graph.module_identifier_by_dependency_id(d)?;
+              reexporters.contains(&module).then_some((i, module))
+            })
+            .collect()
+        });
+        for &(i, candidate) in choices.iter() {
+          if i >= index {
+            break;
+          }
+          let exports = self.artifact.get_exports_info_data(&candidate);
+          if let Some(info) = exports.named_exports(id)
+            && matches!(info.provided(), Some(ExportProvided::Provided))
+          {
+            pending.push((candidate, id.clone()));
+          }
+        }
+      }
+    }
+    false
+  }
+}
+
+/// Record the first declaration for diagnostics and any redirects for emission.
 fn determine_export_assignments(
   module_graph: &ModuleGraph,
   exports_info_artifact: &ExportsInfoArtifact,
+  parent: ModuleIdentifier,
   dependencies: &[DependencyId],
 ) -> StarExportAssignments {
   // https://github.com/webpack/webpack/blob/ac7e531436b0d47cd88451f497cdfd0dad41535d/lib/dependencies/HarmonyExportImportedSpecifierDependency.js#L109
@@ -1624,24 +1754,71 @@ fn determine_export_assignments(
   let mut names = IndexAtomSet::with_capacity(estimated_capacity);
   let mut dependency_indices = Vec::with_capacity(dependencies.len());
 
-  for dependency in dependencies {
+  let mut resolver = StarExportResolver {
+    graph: module_graph,
+    artifact: exports_info_artifact,
+    parent,
+    reexporters: OnceCell::new(),
+    alternatives: IdentifierMap::default(),
+  };
+  let mut redirects = rustc_hash::FxHashMap::default();
+  let parent_exports = exports_info_artifact.get_exports_info_data(&parent);
+  for (index, dependency) in dependencies.iter().enumerate() {
     if let Some(module_identifier) = module_graph.module_identifier_by_dependency_id(dependency) {
       let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
 
       for export_info in exports_info.exports().values() {
-        // SAFETY: This is safe because a real export can't export empty string
-        let export_info_name = export_info.name().expect("export name is empty");
-        if matches!(export_info.provided(), Some(ExportProvided::Provided))
-          && export_info_name != "default"
-        {
-          names.insert(export_info_name.clone());
+        let name = export_info.name().expect("export name is empty");
+        if name == "default" || !matches!(export_info.provided(), Some(ExportProvided::Provided)) {
+          continue;
         }
+        let (position, first) = names.insert_full(name.clone());
+        if *module_identifier == parent
+          || export_info.is_reexport()
+            && resolver.reaches_parent(*module_identifier, name, StarTargets::Current)
+        {
+          if first {
+            redirects.insert(name.clone(), None);
+          }
+          continue;
+        }
+        if first {
+          continue;
+        }
+        if !matches!(redirects.get(name), Some(None)) {
+          // An established provider wins only if taking the earlier star
+          // would send this same binding back to the parent.
+          let Some(current) = parent_exports.named_exports(name) else {
+            continue;
+          };
+          if current.target().len() != 1 || !current.target().contains_key(&Some(*dependency)) {
+            continue;
+          }
+          let preferred = redirects
+            .get(name)
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| dependency_indices.partition_point(|&end| end <= position));
+          let Some(source) =
+            module_graph.module_identifier_by_dependency_id(&dependencies[preferred])
+          else {
+            continue;
+          };
+          if !resolver.reaches_parent(*source, name, StarTargets::IncludingEarlierStars) {
+            continue;
+          }
+        }
+        redirects.insert(name.clone(), Some(index));
       }
     }
     dependency_indices.push(names.len());
   }
 
-  Arc::new((names, dependency_indices))
+  Arc::new(DetermineExportAssignments {
+    names,
+    boundaries: dependency_indices,
+    redirects,
+  })
 }
 
 #[derive(Debug, Clone, Default)]

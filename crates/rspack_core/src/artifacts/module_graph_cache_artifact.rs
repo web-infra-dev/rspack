@@ -6,7 +6,7 @@ use std::sync::{
 use concatenated_module_entries::*;
 use determine_export_assignments::*;
 pub use determine_export_assignments::{
-  DetermineExportAssignmentsKey, DetermineExportAssignmentsValue,
+  DetermineExportAssignments, DetermineExportAssignmentsKey, DetermineExportAssignmentsValue,
 };
 use get_mode::*;
 use get_side_effects_connection_state::*;
@@ -305,8 +305,15 @@ pub(super) mod determine_export_assignments {
 
   /// All star re-exports of a module share its ordered dependency list.
   pub type DetermineExportAssignmentsKey = ModuleIdentifier;
-  /// Names in first-provider order and the cumulative name count after each dependency.
-  pub type DetermineExportAssignmentsValue = Arc<(IndexAtomSet, Vec<usize>)>;
+  /// Keep source order for conflict diagnostics. A circular first provider
+  /// can yield to a later star for a particular name, or have no replacement.
+  #[derive(Debug, Default)]
+  pub struct DetermineExportAssignments {
+    pub names: IndexAtomSet,
+    pub boundaries: Vec<usize>,
+    pub redirects: HashMap<Atom, Option<usize>>,
+  }
+  pub type DetermineExportAssignmentsValue = Arc<DetermineExportAssignments>;
 
   #[derive(Debug, Default)]
   pub struct DetermineExportAssignmentsCache {
