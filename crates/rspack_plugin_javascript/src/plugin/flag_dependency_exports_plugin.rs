@@ -4,10 +4,10 @@ use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   AsyncModulesArtifact, BuildMetaExportsType, Compilation, CompilationFinishModules, DependencyId,
-  EvaluatedInlinableValue, ExportInfo, ExportInfoData, ExportNameOrSpec, ExportProvided,
-  ExportsInfo, ExportsInfoArtifact, ExportsInfoData, ExportsOfExportsSpec, ExportsSpec, Logger,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Nullable, Plugin,
-  SideEffectsStateArtifact, get_target_exports_info,
+  EvaluatedInlinableValue, ExportInfoData, ExportNameOrSpec, ExportProvided, ExportsInfo,
+  ExportsInfoArtifact, ExportsInfoData, ExportsOfExportsSpec, ExportsSpec, Logger, ModuleGraph,
+  ModuleGraphCacheArtifact, ModuleIdentifier, Nullable, Plugin, SideEffectsStateArtifact,
+  get_target_exports_info,
   incremental::{self, IncrementalPasses},
 };
 use rspack_error::Result;
@@ -705,13 +705,27 @@ fn merge_export(
     this_free,
   );
 
-  let export_info = export_info.id();
+  let id = export_info.id();
   if let Some(exports) = exports {
-    let (merge_changed, merge_dependencies) = merge_nested_exports(
+    let nested_exports_info = if export_info.exports_info_owned() {
+      export_info
+        .exports_info()
+        .expect("should have exports_info when exports_info is true")
+    } else {
+      let mut nested = ExportsInfoData::default();
+      nested.set_has_provide_info();
+      let id = nested.id();
+      export_info.set_exports_info(Some(id));
+      export_info.set_exports_info_owned(true);
+      exports_info_artifact.set_exports_info_by_id(id, nested);
+      id
+    };
+
+    let (merge_changed, merge_dependencies) = merge_exports(
       mg,
       exports_info_artifact,
       module_id,
-      &export_info,
+      nested_exports_info,
       exports,
       *global_export_info,
       dep_id,
@@ -720,6 +734,7 @@ fn merge_export(
     dependencies.extend(merge_dependencies);
   }
 
+  let export_info = id;
   let export_info_data = export_info.as_data_mut(exports_info_artifact);
   changed |= set_export_target(
     export_info_data,
@@ -802,41 +817,6 @@ fn set_export_base_info(
     changed = true;
   }
   changed
-}
-
-fn merge_nested_exports(
-  mg: &ModuleGraph,
-  exports_info_artifact: &mut ExportsInfoArtifact,
-  module_id: &ModuleIdentifier,
-  export_info: &ExportInfo,
-  exports: &[ExportNameOrSpec],
-  global_export_info: DefaultExportInfo,
-  dep_id: DependencyId,
-) -> (bool, Vec<(ModuleIdentifier, ModuleIdentifier)>) {
-  let export_info = export_info.as_data_mut(exports_info_artifact);
-  let nested_exports_info = if export_info.exports_info_owned() {
-    export_info
-      .exports_info()
-      .expect("should have exports_info when exports_info is true")
-  } else {
-    let mut nested = ExportsInfoData::default();
-    nested.set_has_provide_info();
-    let id = nested.id();
-    export_info.set_exports_info(Some(id));
-    export_info.set_exports_info_owned(true);
-    exports_info_artifact.set_exports_info_by_id(id, nested);
-    id
-  };
-
-  merge_exports(
-    mg,
-    exports_info_artifact,
-    module_id,
-    nested_exports_info,
-    exports,
-    global_export_info,
-    dep_id,
-  )
 }
 
 fn set_export_target(
