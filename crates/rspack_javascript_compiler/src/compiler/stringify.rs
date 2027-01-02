@@ -39,12 +39,24 @@ impl SourceMapConfig {
     self.source_map_kind.source_map()
   }
 
-  fn file_name_to_source(&self, f: &FileName) -> String {
+  fn file_name_to_source(&self, f: &FileName) -> BytesStr {
+    let name = match f {
+      FileName::Real(path) => path.to_str(),
+      FileName::Custom(name) => Some(name.as_str()),
+      _ => None,
+    };
+    if let Some(name) = name {
+      let stripped = name
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(name);
+      return BytesStr::from_str_slice(stripped);
+    }
     let f = f.to_string();
     if f.starts_with('<') && f.ends_with('>') {
-      f[1..f.len() - 1].to_string()
+      BytesStr::from_str_slice(&f[1..f.len() - 1])
     } else {
-      f
+      f.into()
     }
   }
 
@@ -275,7 +287,7 @@ fn build_rspack_source_map(
         }
 
         cur_src_id = builder.add_source(
-          config.file_name_to_source(&file.name).into(),
+          config.file_name_to_source(&file.name),
           config
             .inline_sources_content(&file.name)
             .then(|| file.src.clone()),
