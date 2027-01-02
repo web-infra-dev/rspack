@@ -46,6 +46,7 @@ assets by status xx bytes [cached] 1 asset
 ERROR in ./index.js (./loader.mjs!./index.js)
   × Module Error (from <TEST_ROOT>/statsOutputCases/errors-space-error/loader.mjs):loader errorX
 stack1
++ 2 hidden lines
 
 ERROR in ./index.js (./loader.mjs!./index.js)
   × Module Error (from <TEST_ROOT>/statsOutputCases/errors-space-error/loader.mjs):loader error2
