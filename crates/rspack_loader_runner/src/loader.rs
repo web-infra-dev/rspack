@@ -1,11 +1,14 @@
 use std::{
   borrow::Cow,
   fmt::Display,
+  future::poll_fn,
   ops::Deref,
+  pin::Pin,
   sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
   },
+  task::Poll,
 };
 
 use async_trait::async_trait;
@@ -300,9 +303,17 @@ where
     Ok(())
   }
 
-  fn pitch(&self, _loader_context: &mut LoaderContext<Context>) -> Result<()> {
-    // noop
-    Ok(())
+  /// Implement this as `async fn pitch` with `#[async_trait]`.
+  /// The explicit signature matches the macro expansion so the default can box
+  /// a zero-sized future without allocating or capturing the loader context.
+  fn pitch<'loader: 'fut, 'context: 'fut, 'fut>(
+    &'loader self,
+    _loader_context: &'context mut LoaderContext<Context>,
+  ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'fut>>
+  where
+    Self: 'fut,
+  {
+    Box::pin(poll_fn(|_| Poll::Ready(Ok(()))))
   }
 
   /// Returns the loader type based on the module's package.json type field or file extension.
