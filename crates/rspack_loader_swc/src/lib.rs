@@ -281,7 +281,12 @@ impl SwcLoader {
       && resource_dir.is_absolute()
     {
       map.map_sources(|source| {
-        if is_relative_source_name(source) {
+        // Keep upstream bundles' virtual sources scoped to their directories.
+        // Otherwise identical URLs can merge or be resolved from the filesystem root.
+        if is_relative_source_name(source)
+          || source.starts_with("webpack://")
+          || source.starts_with("rspack://")
+        {
           Path::new(source.as_str())
             .absolutize_with(resource_dir)
             .into_owned()

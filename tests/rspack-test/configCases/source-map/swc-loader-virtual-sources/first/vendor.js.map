@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["webpack:///./src/index.ts", "rspack:///./src/other.ts"],
+  "sourcesContent": ["globalThis.__firstWebpack = 1;", "globalThis.__firstRspack = 2;"],
+  "names": [],
+  "mappings": "AAAA;ACAA"
+}
