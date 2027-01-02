@@ -286,6 +286,12 @@ impl SwcLoader {
         if is_relative_source_name(source)
           || source.starts_with("webpack://")
           || source.starts_with("rspack://")
+          // A single leading separator inherits the resource's drive on Windows.
+          // Leave UNC paths and scheme-relative URLs untouched.
+          || (cfg!(windows)
+            && source
+              .strip_prefix(['/', '\\'])
+              .is_some_and(|rest| !rest.starts_with(['/', '\\'])))
         {
           Path::new(source.as_str())
             .absolutize_with(resource_dir)

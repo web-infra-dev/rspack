@@ -1,0 +1,12 @@
+{
+  "version": 3,
+  "sources": [
+    "\\src\\first.ts",
+    "/src/second.ts",
+    "E:/src/third.ts",
+    "\\\\server\\share\\fourth.ts",
+    "//cdn.example.com/fifth.ts"
+  ],
+  "names": [],
+  "mappings": "AAAA;ACAA;ACAA;ACAA;ACAA"
+}
