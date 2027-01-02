@@ -70,6 +70,34 @@ impl<D: Fallible + ?Sized> DeserializeWith<ArchivedString, BytesStr, D> for AsSt
   }
 }
 
+/// Keep the immutable raw source alive through serialization and resolution.
+pub struct RawText(BoxSource);
+
+impl ArchiveWith<RawText> for AsStr {
+  type Archived = ArchivedString;
+  type Resolver = StringResolver;
+
+  fn resolve_with(field: &RawText, resolver: Self::Resolver, out: Place<Self::Archived>) {
+    ArchivedString::resolve_from_str(&field.0.source().into_string_lossy(), resolver, out);
+  }
+}
+
+impl<S> SerializeWith<RawText, S> for AsStr
+where
+  S: Writer + Fallible + ?Sized,
+  S::Error: RkyvSource,
+{
+  fn serialize_with(field: &RawText, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
+    ArchivedString::serialize_from_str(&field.0.source().into_string_lossy(), serializer)
+  }
+}
+
+impl<D: Fallible + ?Sized> DeserializeWith<ArchivedString, RawText, D> for AsStr {
+  fn deserialize_with(field: &ArchivedString, _: &mut D) -> Result<RawText, D::Error> {
+    Ok(RawText(RawStringSource::from(field.as_str()).boxed()))
+  }
+}
+
 impl From<&SourceMap> for CacheableSourceMap {
   fn from(map: &SourceMap) -> Self {
     Self {
@@ -139,7 +167,8 @@ pub enum CacheableSource {
   /// [`RawStringSource`]
   RawString {
     /// The string value.
-    value: String,
+    #[rkyv(with=AsStr)]
+    value: RawText,
   },
   /// [`OriginalSource`]
   Original {
@@ -216,8 +245,8 @@ fn to_cache_json(map: &SourceMap) -> String {
 }
 
 /// Convert a [`Source`] trait object into a serializable [`CacheableSource`].
-pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
-  let source = source.as_any();
+pub fn to_cacheable(boxed: &BoxSource) -> CacheableSource {
+  let source = boxed.as_ref().as_any();
   if let Some(s) = source.downcast_ref::<DevToolMapSource>() {
     return CacheableSource::DevToolMap {
       map: Box::new(s.original_map().into()),
@@ -225,13 +254,13 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
   }
   if let Some(s) = source.downcast_ref::<DevToolCodeSource>() {
     return CacheableSource::DevToolCode {
-      inner: Box::new(to_cacheable(s.inner().as_ref())),
+      inner: Box::new(to_cacheable(s.inner())),
       suffix: s.suffix().source().into_string_lossy().into_owned(),
     };
   }
   if let Some(s) = source.downcast_ref::<CachedSource>() {
     return CacheableSource::Cached {
-      inner: Box::new(to_cacheable(s.inner().as_ref())),
+      inner: Box::new(to_cacheable(s.inner())),
     };
   }
 
@@ -242,9 +271,9 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
     };
   }
 
-  if let Some(s) = source.downcast_ref::<RawStringSource>() {
+  if source.is::<RawStringSource>() {
     return CacheableSource::RawString {
-      value: s.source().into_string_lossy().into_owned(),
+      value: RawText(boxed.clone()),
     };
   }
 
@@ -267,11 +296,7 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
 
   if let Some(s) = source.downcast_ref::<ConcatSource>() {
     return CacheableSource::Concat {
-      children: s
-        .children()
-        .iter()
-        .map(|c| to_cacheable(c.as_ref()))
-        .collect(),
+      children: s.children().iter().map(to_cacheable).collect(),
     };
   }
 
@@ -292,7 +317,7 @@ pub fn to_cacheable(source: &dyn Source) -> CacheableSource {
       })
       .collect();
     return CacheableSource::Replace {
-      inner: Box::new(to_cacheable(s.inner().as_ref())),
+      inner: Box::new(to_cacheable(s.inner())),
       replacements,
     };
   }
@@ -312,7 +337,7 @@ pub fn from_cacheable(cacheable: CacheableSource) -> BoxSource {
     )
     .boxed(),
     CacheableSource::RawBuffer { buffer } => RawBufferSource::from(buffer).boxed(),
-    CacheableSource::RawString { value } => RawStringSource::from(value).boxed(),
+    CacheableSource::RawString { value } => value.0,
     CacheableSource::Original { value, name } => OriginalSource::new(value, name).boxed(),
     CacheableSource::SourceMap {
       value,
