@@ -127,7 +127,11 @@ impl<T> AsVecConverter for Box<[T]> {
     <[T]>::iter(self)
   }
   fn from(data: impl Iterator<Item = Result<Self::Item>>) -> Result<Self> {
-    data.collect()
+    let mut values = Vec::with_capacity(data.size_hint().0);
+    for value in data {
+      values.push(value?);
+    }
+    Ok(values.into_boxed_slice())
   }
 }
 
