@@ -5,7 +5,7 @@ export default defineConfig({
   module: {
     rules: [
       {
-        test: /\.(jsx?|tsx?)$/,
+        test: [/\.(jsx?|tsx?)$/, /^data:/],
         use: [
           {
             loader: 'builtin:swc-loader',
@@ -28,7 +28,9 @@ export default defineConfig({
           expect(sourceMap.sources).toEqual(
             expect.arrayContaining([
               sourceUrl('./node_modules/lib-with-source-map/main.js'),
+              'https://example.com/log.js',
               sourceUrl('./index.js'),
+              'data:text/javascript,console.log(42)',
             ]),
           );
         });

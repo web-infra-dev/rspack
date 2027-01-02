@@ -9,13 +9,11 @@ use rspack_paths::{Utf8Path, Utf8PathExt};
 use rspack_util::{
   identifier::{split_at_query_mark, split_resource},
   node_path::normalize_path_to_posix,
+  source_map::{starts_with_url_scheme, starts_with_windows_drive_letter},
 };
 use rustc_hash::FxHashMap as HashMap;
 
-use crate::{
-  ModuleFilenameTemplateFn, ModuleFilenameTemplateFnCtx, SourceReference,
-  source_map_dev_tool_plugin::{starts_with_url_scheme, starts_with_windows_drive_letter},
-};
+use crate::{ModuleFilenameTemplateFn, ModuleFilenameTemplateFnCtx, SourceReference};
 
 fn get_before<'a>(s: &'a str, token: &str) -> &'a str {
   match s.rfind(token) {

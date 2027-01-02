@@ -19,6 +19,7 @@ use rspack_hash::RspackHasher;
 use rspack_javascript_compiler::{JavaScriptCompiler, TransformOutput};
 use rspack_loader_runner::{Loader, LoaderContext, LoaderRequest};
 use rspack_paths::{Utf8Path as Path, Utf8PathExt};
+use rspack_util::source_map::is_relative_source_name;
 pub use rspack_workspace::rspack_swc_core_version;
 use swc_config::{merge::Merge, types::MergingOption};
 use swc_core::{
@@ -269,34 +270,27 @@ impl SwcLoader {
       );
     }
 
-    // When compiling target modules, SWC retrieves the source map via sourceMapUrl.
-    // The sources paths in the source map are relative to the target module. We need to resolve these paths
-    // to absolute paths using the resource path to avoid incorrect project path references.
+    // Resolve relative sources against the input file. URLs such as data: have no
+    // filesystem directory, even when their payload contains slashes.
     if let Some(map) = map.as_mut()
       && map
         .sources()
         .iter()
         .any(|source| Path::new(source.as_str()).is_relative())
       && let Some(resource_dir) = loader_context.resource_path().and_then(Path::parent)
+      && resource_dir.is_absolute()
     {
-      map.set_sources(
-        map
-          .sources()
-          .iter()
-          .map(|source| {
-            let source_path = Path::new(source.as_str());
-            if source_path.is_relative() {
-              source_path
-                .absolutize_with(resource_dir)
-                .into_owned()
-                .into_string()
-                .into()
-            } else {
-              source.clone()
-            }
-          })
-          .collect::<Vec<_>>(),
-      );
+      map.map_sources(|source| {
+        if is_relative_source_name(source) {
+          Path::new(source.as_str())
+            .absolutize_with(resource_dir)
+            .into_owned()
+            .into_string()
+            .into()
+        } else {
+          source.clone()
+        }
+      });
     }
 
     // Earlier loaders may collect metadata (for example, feature flags) for later loaders
