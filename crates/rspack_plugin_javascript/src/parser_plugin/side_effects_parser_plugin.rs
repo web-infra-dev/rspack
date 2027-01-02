@@ -1,9 +1,6 @@
 use std::{
   borrow::Cow,
-  sync::{
-    LazyLock,
-    atomic::{AtomicBool, Ordering},
-  },
+  sync::atomic::{AtomicBool, Ordering},
 };
 
 use rspack_core::{
@@ -38,10 +35,6 @@ use crate::{
   parser_plugin::esm_import_dependency_parser_plugin::{ESM_SPECIFIER_TAG, ESMSpecifierData},
   visitors::{JavascriptParser, TagInfoData, formal_parameters_are_simple_identifiers},
 };
-
-static PURE_COMMENTS: LazyLock<regex::Regex> = LazyLock::new(|| {
-  regex::Regex::new("(?s)^\\s*(#|@)__PURE__(?:\\s|$)").expect("Should create the regex")
-});
 
 pub struct SideEffectsParserPlugin {
   analyze_side_effects_free: bool,
@@ -108,7 +101,12 @@ fn has_pure_comment_before(comments: &RspackComments<'_>, attached_to: u32, befo
       comment_list.iter().any(|comment| {
         comment.span.end <= before
           && comment.kind == CommentKind::Block
-          && PURE_COMMENTS.is_match(comment.text)
+          && comment
+            .text
+            .trim_start()
+            .strip_prefix(['#', '@'])
+            .and_then(|text| text.strip_prefix("__PURE__"))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
       })
     })
 }
