@@ -1,11 +1,10 @@
 import binding from '@rspack/binding';
 
-const WASI_DISPOSE_SYMBOL = Symbol.for('napi.rs.wasi.dispose');
+// The generated WASI loaders mark the active binding, including automatic fallback.
+export const IS_WASI_BINDING =
+  '__napiBindingTarget' in binding &&
+  binding.__napiBindingTarget === 'wasm32-wasi';
 
 export function isWasmBinding(): boolean {
-  return (
-    !IS_BROWSER &&
-    (Boolean(process.env.WASM) ||
-      Boolean(binding && WASI_DISPOSE_SYMBOL in binding))
-  );
+  return !IS_BROWSER && IS_WASI_BINDING;
 }
