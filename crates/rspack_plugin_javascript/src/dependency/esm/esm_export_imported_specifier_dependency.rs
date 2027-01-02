@@ -9,7 +9,7 @@ use rspack_cacheable::{
   cacheable, cacheable_dyn,
   with::{AsOption, AsPreset},
 };
-use rspack_collections::{IdentifierMap, SsoHashSet};
+use rspack_collections::{IdentifierMap, IdentifierSet, SsoHashSet};
 use rspack_core::{
   AsContextDependency, ChunkGraph, ConditionalInitFragment, ConnectionState, Dependency,
   DependencyCategory, DependencyCodeGeneration, DependencyCondition, DependencyConditionFn,
@@ -23,17 +23,16 @@ use rspack_core::{
   ExportsOfExportsSpec, ExportsSpec, ExportsType, ForwardId, GetTargetResult, ImportAttributes,
   ImportPhase, InitFragmentExt, InitFragmentKey, InitFragmentStage, JavascriptParserOptions,
   LazyRole, ModuleCodeTemplate, ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, NormalInitFragment, NormalReexportItem, ReferencedExport,
-  ResolvedExportInfoTarget, ResourceIdentifier, RuntimeCondition, RuntimeGlobals, RuntimeSpec,
-  RuntimeSpecRef, SideEffectsStateArtifact, StarReexportsInfo, TemplateContext,
-  TemplateReplaceSource, UsageState, UsedName, collect_referenced_export_items,
-  create_exports_object_referenced, create_no_exports_referenced, filter_runtime, get_target,
-  get_terminal_binding, property_access, render_make_deferred_namespace_mode_from_exports_type,
-  to_normal_comment,
+  ModuleIdentifier, NormalInitFragment, NormalReexportItem, ReferencedExport, ResourceIdentifier,
+  RuntimeCondition, RuntimeGlobals, RuntimeSpec, RuntimeSpecRef, SideEffectsStateArtifact,
+  StarReexportsInfo, TemplateContext, TemplateReplaceSource, UsageState, UsedName,
+  collect_referenced_export_items, create_exports_object_referenced, create_no_exports_referenced,
+  filter_runtime, get_target, get_terminal_binding, property_access,
+  render_make_deferred_namespace_mode_from_exports_type, to_normal_comment,
 };
 use rspack_error::{Diagnostic, Error, Severity};
 use rspack_hash::{RspackHash, RspackHasher};
-use rspack_intern::{AtomMap, IndexAtomSet};
+use rspack_intern::IndexAtomSet;
 use rspack_util::{concat_string, json_stringify};
 use rustc_hash::{FxHashSet as HashSet, FxHasher};
 
@@ -1618,97 +1617,116 @@ impl From<Option<UsedName>> for ValueKey {
 
 impl AsContextDependency for ESMExportImportedSpecifierDependency {}
 
-// Star discovery and the look-ahead below must agree on which declarations
-// can provide a binding. A live ESM chain can return to this name, whereas
-// a CommonJS assignment can copy a value from a partially initialized module.
-fn star_candidates<'a>(
+// A batch reads one snapshot. A barrel can keep its current target or
+// switch to an earlier provider in the same round as its neighbors.
+enum StarTargets {
+  Current,
+  IncludingEarlierStars,
+}
+
+struct StarExportResolver<'a> {
   graph: &'a ModuleGraph,
   artifact: &'a ExportsInfoArtifact,
   parent: ModuleIdentifier,
-  source: ModuleIdentifier,
-) -> impl Iterator<Item = (&'a Atom, bool)> {
-  let exports = artifact.get_exports_info_data(&source);
-  exports.exports().values().filter_map(move |info| {
-    let name = info.name()?;
-    if name == "default" || !matches!(info.provided(), Some(ExportProvided::Provided)) {
-      return None;
-    }
-    let esm = |t: &ResolvedExportInfoTarget| {
-      matches!(
-        graph.dependency_by_id(&t.dependency).dependency_type(),
-        DependencyType::EsmExportImportedSpecifier
-      )
-    };
-    let returns = |t: &ResolvedExportInfoTarget| {
-      t.module == parent && matches!(t.export.as_deref(), Some([id]) if id == name)
-    };
-    let circular = source == parent
-      || info.is_reexport()
-        && match get_target(info, graph, artifact, &|t| esm(t) && !returns(t)) {
-          Some(GetTargetResult::Circular) => true,
-          Some(GetTargetResult::Target(t)) => esm(&t) && returns(&t),
-          None => false,
-        };
-    Some((name, circular))
-  })
+  reexporters: OnceCell<IdentifierSet>,
+  alternatives: IdentifierMap<Vec<(usize, ModuleIdentifier)>>,
 }
 
-// A batch reads one snapshot. Before switching providers, follow the first
-// eligible choices in that snapshot, including any simultaneous switches.
-fn would_return_to_parent(
-  graph: &ModuleGraph,
-  artifact: &ExportsInfoArtifact,
-  parent: ModuleIdentifier,
-  name: &Atom,
-  mut source: ModuleIdentifier,
-  choices: &mut IdentifierMap<AtomMap<ModuleIdentifier>>,
-) -> bool {
-  let mut binding = name.clone();
-  let mut seen = SsoHashSet::new();
-  loop {
-    if source == parent && &binding == name {
-      return true;
-    }
-    let info = artifact
-      .get_exports_info_data(&source)
-      .get_read_only_export_info(&binding);
-    if !info.is_reexport() || !seen.insert(info.id()) {
-      return false;
-    }
-    // Inspect one edge so a star can use this round's choice instead of the
-    // previous one. Named exports follow their exact target, including aliases.
-    let Some(GetTargetResult::Target(t)) = get_target(info, graph, artifact, &|_| false) else {
-      return false;
-    };
-    let (Some(dep), Some([id])) = (
-      graph
-        .dependency_by_id(&t.dependency)
-        .downcast_ref::<ESMExportImportedSpecifierDependency>(),
-      t.export.as_deref(),
-    ) else {
-      return false;
-    };
-    source = t.module;
-    binding = id.clone();
-    if dep.star_export_index.is_some_and(|i| i > 0)
-      && let Some((barrel, stars)) = dep.all_star_exports(graph)
-    {
-      let first = choices.entry(barrel).or_insert_with(|| {
-        let mut first = AtomMap::default();
-        for module in stars
-          .iter()
-          .filter_map(|d| graph.module_identifier_by_dependency_id(d))
+impl StarExportResolver<'_> {
+  // All sources are reachable from the parent. Only a source with a path
+  // back can share its cycle. Compute this once per assignment, across names.
+  fn reexporters(graph: &ModuleGraph, parent: ModuleIdentifier) -> IdentifierSet {
+    let mut seen = IdentifierSet::default();
+    let mut pending = vec![parent];
+    while let Some(id) = pending.pop() {
+      for edge in graph.get_incoming_connections(&id) {
+        if let Some(from) = edge.original_module_identifier
+          && matches!(
+            graph
+              .dependency_by_id(&edge.dependency_id)
+              .dependency_type(),
+            DependencyType::EsmExportImportedSpecifier
+          )
+          && seen.insert(from)
         {
-          for (key, circular) in star_candidates(graph, artifact, barrel, *module) {
-            if !circular {
-              first.entry(key.clone()).or_insert(*module);
-            }
+          pending.push(from);
+        }
+      }
+    }
+    seen
+  }
+
+  fn reaches_parent(
+    &mut self,
+    source: ModuleIdentifier,
+    name: &Atom,
+    targets: StarTargets,
+  ) -> bool {
+    let graph = self.graph;
+    let reexporters = self
+      .reexporters
+      .get_or_init(|| Self::reexporters(graph, self.parent));
+    if !reexporters.contains(&source) {
+      return false;
+    }
+    let mut pending = vec![(source, name.clone())];
+    let mut seen = SsoHashSet::new();
+    while let Some((module, binding)) = pending.pop() {
+      if module == self.parent && &binding == name {
+        return true;
+      }
+      let info = self
+        .artifact
+        .get_exports_info_data(&module)
+        .get_read_only_export_info(&binding);
+      if !info.is_reexport() || !seen.insert(info.id()) {
+        continue;
+      }
+      // Inspect one live ESM edge at a time, including aliases. A CommonJS
+      // assignment can copy a value from a partially initialized module.
+      let Some(GetTargetResult::Target(t)) = get_target(info, graph, self.artifact, &|_| false)
+      else {
+        continue;
+      };
+      let (Some(dep), Some([id])) = (
+        graph
+          .dependency_by_id(&t.dependency)
+          .downcast_ref::<ESMExportImportedSpecifierDependency>(),
+        t.export.as_deref(),
+      ) else {
+        continue;
+      };
+      if reexporters.contains(&t.module) {
+        pending.push((t.module, id.clone()));
+      }
+      if matches!(targets, StarTargets::IncludingEarlierStars)
+        && let Some(index) = dep.star_export_index.filter(|&i| i > 0)
+        && let Some((barrel, stars)) = dep.all_star_exports(graph)
+      {
+        let choices = self.alternatives.entry(barrel).or_insert_with(|| {
+          stars
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+              let module = *graph.module_identifier_by_dependency_id(d)?;
+              reexporters.contains(&module).then_some((i, module))
+            })
+            .collect()
+        });
+        for &(i, candidate) in choices.iter() {
+          if i >= index {
+            break;
+          }
+          let exports = self.artifact.get_exports_info_data(&candidate);
+          if let Some(info) = exports.named_exports(id)
+            && matches!(info.provided(), Some(ExportProvided::Provided))
+          {
+            pending.push((candidate, id.clone()));
           }
         }
-        first
-      });
-      source = first.get(id).copied().unwrap_or(t.module);
+      }
     }
+    false
   }
 }
 
@@ -1736,22 +1754,35 @@ fn determine_export_assignments(
   let mut names = IndexAtomSet::with_capacity(estimated_capacity);
   let mut dependency_indices = Vec::with_capacity(dependencies.len());
 
+  let mut resolver = StarExportResolver {
+    graph: module_graph,
+    artifact: exports_info_artifact,
+    parent,
+    reexporters: OnceCell::new(),
+    alternatives: IdentifierMap::default(),
+  };
   let mut redirects = rustc_hash::FxHashMap::default();
-  let mut pending = IdentifierMap::default();
   let parent_exports = exports_info_artifact.get_exports_info_data(&parent);
   for (index, dependency) in dependencies.iter().enumerate() {
     if let Some(module_identifier) = module_graph.module_identifier_by_dependency_id(dependency) {
-      for (name, circular) in star_candidates(
-        module_graph,
-        exports_info_artifact,
-        parent,
-        *module_identifier,
-      ) {
-        let first = names.insert(name.clone());
-        if first || circular {
-          if first && circular {
+      let exports_info = exports_info_artifact.get_exports_info_data(module_identifier);
+
+      for export_info in exports_info.exports().values() {
+        let name = export_info.name().expect("export name is empty");
+        if name == "default" || !matches!(export_info.provided(), Some(ExportProvided::Provided)) {
+          continue;
+        }
+        let (position, first) = names.insert_full(name.clone());
+        if *module_identifier == parent
+          || export_info.is_reexport()
+            && resolver.reaches_parent(*module_identifier, name, StarTargets::Current)
+        {
+          if first {
             redirects.insert(name.clone(), None);
           }
+          continue;
+        }
+        if first {
           continue;
         }
         if !matches!(redirects.get(name), Some(None)) {
@@ -1763,23 +1794,17 @@ fn determine_export_assignments(
           if current.target().len() != 1 || !current.target().contains_key(&Some(*dependency)) {
             continue;
           }
-          let preferred = redirects.get(name).copied().flatten().unwrap_or_else(|| {
-            let position = names.get_index_of(name).expect("duplicate name");
-            dependency_indices.partition_point(|&end| end <= position)
-          });
+          let preferred = redirects
+            .get(name)
+            .copied()
+            .flatten()
+            .unwrap_or_else(|| dependency_indices.partition_point(|&end| end <= position));
           let Some(source) =
             module_graph.module_identifier_by_dependency_id(&dependencies[preferred])
           else {
             continue;
           };
-          if !would_return_to_parent(
-            module_graph,
-            exports_info_artifact,
-            parent,
-            name,
-            *source,
-            &mut pending,
-          ) {
+          if !resolver.reaches_parent(*source, name, StarTargets::IncludingEarlierStars) {
             continue;
           }
         }
