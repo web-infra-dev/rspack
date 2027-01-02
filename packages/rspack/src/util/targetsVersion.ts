@@ -1,3 +1,7 @@
+export function sharesVersionsWithAndroid(browser: string) {
+  return browser === 'chrome' || browser === 'firefox';
+}
+
 export function encodeVersion(version: string) {
   const [major, minor = 0, patch = 0] = version
     .split('-')[0]
