@@ -24,9 +24,23 @@ pub fn to_bytes<T, C: CacheableContext>(value: &T, ctx: &C) -> Result<Vec<u8>>
 where
   T: for<'a> Serialize<Serializer<'a>>,
 {
+  to_bytes_with_capacity(value, ctx, 0)
+}
+
+/// Reserve space for a known minimum archive size.
+pub fn to_bytes_with_capacity<T, C: CacheableContext>(
+  value: &T,
+  ctx: &C,
+  capacity: usize,
+) -> Result<Vec<u8>>
+where
+  T: for<'a> Serialize<Serializer<'a>>,
+{
   let guard = ContextGuard::new(ctx);
+  let mut bytes = AlignedVec::new();
+  bytes.reserve(capacity);
   let mut arena = Arena::new();
-  let mut serializer = RkyvSerializer::new(AlignedVec::new(), arena.acquire(), Share::new());
+  let mut serializer = RkyvSerializer::new(bytes, arena.acquire(), Share::new());
   guard.add_to_sharing(&mut serializer)?;
 
   serialize_using(value, &mut serializer)?;

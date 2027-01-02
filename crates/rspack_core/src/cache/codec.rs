@@ -90,6 +90,14 @@ impl CacheCodec {
     to_bytes(data, &self.context).map_err(rspack_error::Error::from_error)
   }
 
+  pub(super) fn encode_with_capacity<T>(&self, data: &T, capacity: usize) -> Result<Vec<u8>>
+  where
+    T: for<'a> Serialize<Serializer<'a>>,
+  {
+    rspack_cacheable::to_bytes_with_capacity(data, &self.context, capacity)
+      .map_err(rspack_error::Error::from_error)
+  }
+
   /// Decodes a cached value; a cached [`crate::RuntimeSpec`] interns its names
   /// into the runtime names of this codec's [`CacheCodecContext`].
   pub fn decode<T>(&self, bytes: &[u8]) -> Result<T>
