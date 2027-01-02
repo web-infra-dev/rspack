@@ -1,0 +1,91 @@
+---
+description: Compare how Rspack, webpack, Rollup, Vite, Rolldown, Turbopack, and Parcel balance request counts, duplicate code, and unused downloads across four pages.
+---
+
+# Code splitting trade-offs
+
+The sales and inventory reports in your app both show charts and let you export a CSV file. When you switch from Sales to Inventory, the browser requests just one JavaScript file. Does it download the chart and export code again?
+
+The request count alone can't tell you. It depends on which modules the bundler put in that file.
+
+## Why three goals can conflict
+
+Suppose an app loads four pages on demand with [`import()`](/guide/optimization/code-splitting). Each page has its own code and imports one or both of these modules.
+
+| Page      | Modules            |
+| --------- | ------------------ |
+| Sales     | Charts, CSV export |
+| Inventory | Charts, CSV export |
+| Trends    | Charts             |
+| Orders    | CSV export         |
+
+We want as few requests as possible, one copy of each module in the build, and only the code each page needs. Each of these approaches gives something up.
+
+- **Give each shared module its own chunk.** No duplication, no unused downloads. But opening Sales takes three requests, one each for the page, charts, and CSV export.
+- **Bundle each page with its dependencies.** Each page takes one request, but the build contains three copies of each shared module. Switching reports downloads both again.
+- **Put both modules in one shared chunk.** Sales takes two requests and each module appears once. But Trends now downloads CSV export code, and Orders downloads chart code.
+
+Browsers download whole files. To avoid both duplication and unused downloads, **two modules can share a file only if exactly the same set of pages uses them**. In a large app, each new combination of pages can mean another small file.
+
+## How Rspack splits code
+
+Rspack's `SplitChunksPlugin` allows some duplication to avoid a separate request for every small module. Here, **only the two reports share a chunk**. Trends and Orders each keep a copy of the module they use.
+
+```text
+sales.js ─────┐
+              ├─ charts-csv.js
+inventory.js ─┘
+trends.js (includes charts)
+orders.js (includes CSV export)
+```
+
+At 12,000 bytes each, neither module reaches the default production [`splitChunks.minSize`](/plugins/split-chunks-plugin#splitchunksminsize) of 20,000 bytes. With [`splitChunks.dedupDepth`](/plugins/split-chunks-plugin#splitchunksdedupdepth) set to `1` by default, Rspack goes one step further and looks for pages that use both modules. The reports share 24,000 bytes, enough for a separate chunk.
+
+The build now contains two copies of the chart code. Whether users download both depends on the path they take.
+
+- **Sales → Inventory** takes two requests to open Sales, then one for Inventory's own code.
+- **Trends → Sales** takes one request to open Trends and skips CSV export. Opening Sales then downloads the chart code again as part of the shared chunk.
+
+## How bundlers split code by default
+
+With both modules at 12,000 bytes each, switching from Sales to Inventory took **one new request** in every build. What that request downloaded varied.
+
+| Bundler                      | Sales → Inventory                                            |
+| ---------------------------- | ------------------------------------------------------------ |
+| webpack 5, Turbopack, Parcel | 1 request for Sales. Inventory downloads both modules again. |
+| Rspack                       | 2 requests for Sales. Inventory downloads only its own code. |
+| Rollup, Vite 8, Rolldown     | 3 requests for Sales. Inventory downloads only its own code. |
+
+We counted only JavaScript requests for the pages and their dependencies, excluding the app entry and framework code. At 32,000 bytes per module, every bundler gave each module its own chunk.
+
+<details>
+<summary>Versions and test setup</summary>
+
+We tested Rspack 2.3.7, webpack 5.114.2, Rollup 4.71.1, Vite 8.4.5, Rolldown 1.5.1, Next.js 16.5.3 (Turbopack), and Parcel 2.16.4.
+
+The entry loads each page with a separate `import()`. Each page statically imports the modules in the first table and logs its name. Each module assigns a string to a different property on `globalThis`. We padded the strings to reach the source sizes above.
+
+We used default splitting options, ES module output for Rollup and Rolldown, and a Next.js Client Component importing the same entry for Turbopack. Starting with an empty cache in Chrome, we inspected the files requested at each step. The strings let us track module placement. Their source sizes don't predict transfer sizes.
+
+</details>
+
+### Why the results differ
+
+- **Rspack and [webpack](https://webpack.js.org/plugins/split-chunks-plugin/#splitchunksdedupdepth)** use `SplitChunksPlugin` to limit requests and avoid tiny shared chunks. In production, `dedupDepth` defaults to `1` in Rspack and `0` in webpack. Setting it to `1` in webpack produced the same split here.
+- **[Rollup](https://rollupjs.org/configuration-options/#output-experimentalminchunksize) and [Rolldown](https://rolldown.rs/in-depth/automatic-code-splitting#common-chunks)** group modules by the entries that use them. Charts and CSV export serve different sets of pages, so each gets its own chunk. [Vite 8](https://vite.dev/guide/build#chunking-strategy) uses Rolldown. To reduce requests, Rollup can merge small chunks at the cost of loading extra code if you raise `experimentalMinChunkSize`. Rolldown can copy small chunks into their importers with [`inlineChunks`](https://rolldown.rs/in-depth/inline-chunks).
+- **[Turbopack](https://nextjs.org/docs/app/api-reference/config/next-config-js/turbopackChunking)** weighs the requests a merge could save against the extra bytes users might download when switching pages. Raising `requestCost` favors fewer requests.
+- **[Parcel](https://parceljs.org/features/code-splitting/#configuration)** puts modules back into the bundles that use them if a shared bundle is too small or would exceed the parallel request limit.
+
+## Choosing a strategy for a large app
+
+If most users visit a single page, focus on initial requests and transferred bytes. If users often switch pages, check what they download again.
+
+**Consider Rspack when many lazy routes share overlapping sets of dependencies.** It can reduce duplication across some routes without making the others download an entire shared chunk.
+
+In [two large apps](/blog/announcing-2-3#split-chunks), enabling `dedupDepth: 1` reduced total Brotli-compressed output by 2.4% and 9.9%. How much a user downloads depends on the pages they visit.
+
+If users often go from Trends to Sales, try lowering `minSize` to `12000` in this example. The browser can then reuse the chart code, at the cost of one extra request to open Trends. Use [`cacheGroups`](/plugins/split-chunks-plugin#splitchunkscachegroups) to adjust the threshold for specific modules.
+
+Compare requests, transferred bytes, and load times in the browser's Network panel for both the first visit and common paths through your app.
+
+For more on how these choices affect long-term caching, see [Chunking](https://gitnation.com/contents/turbopack-updates-3607) by Tobias Koppers.

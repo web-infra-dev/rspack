@@ -1,1 +1,1 @@
-["production", "code-splitting", "tree-shaking"]
+["production", "code-splitting", "code-splitting-tradeoffs", "tree-shaking"]

@@ -33,6 +33,8 @@ console.log('bar.js');
 
 Building this project produces three chunks: `src_bar_js.js`, `src_foo_js.js`, and `main.js`. Inspecting them shows that `shared.js` exists in both `src_bar_js.js` and `src_foo_js.js`. We will cover how to remove duplicated modules later.
 
+Is it worth making an extra request to avoid this duplication? [Code splitting trade-offs](/guide/optimization/code-splitting-tradeoffs) compares how Rspack and other bundlers handle shared modules across four pages.
+
 :::tip
 
 1. Refer to [Module methods - Dynamic import()](/api/runtime-api/module-methods#dynamic-import) for the detailed dynamic import API, as well as how to use dynamic expressions and magic comments in dynamic import.
