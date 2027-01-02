@@ -224,18 +224,7 @@ impl ParserAndGenerator for JsonParserAndGenerator {
           )
         };
         let content = if self.json_parse && is_js_object && json_str.len() > 20 {
-          [
-            declaration,
-            name,
-            assignment,
-            "/*#__PURE__*/JSON.parse('",
-            json_str
-              .cow_replace('\\', r"\\")
-              .cow_replace('\'', r"\'")
-              .as_ref(),
-            "')",
-          ]
-          .concat()
+          utils::generate_json_parse(declaration, name, assignment, &json_str)
         } else {
           [
             declaration,
