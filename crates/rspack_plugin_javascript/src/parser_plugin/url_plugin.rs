@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rspack_core::{
   BoxDependency, ContextDependency, ContextMode, ContextOptions, DependencyCategory,
-  JavascriptParserUrl, RuntimeGlobals, RuntimeRequirementsDependency,
+  ImportMetaKnownProperties, RuntimeGlobals, RuntimeRequirementsDependency,
 };
 use rspack_util::{SpanExt, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
@@ -92,10 +92,7 @@ pub fn get_url_request(
   None
 }
 
-pub struct URLPlugin {
-  pub mode: Option<JavascriptParserUrl>,
-  pub import_meta_url_enabled: bool,
-}
+pub struct URLPlugin;
 
 #[rspack_macros::implemented_javascript_parser_hooks]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
@@ -120,7 +117,12 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
     let magic_comment_options = try_extract_magic_comment(parser, expr.span(ast), arg.span(ast));
     match magic_comment_options.get_ignore_value() {
       Some(MagicCommentValue::Bool(true)) => {
-        if arguments.len() != 2 || !self.import_meta_url_enabled {
+        if arguments.len() != 2
+          || !parser
+            .javascript_options
+            .import_meta()
+            .is_known_property_enabled(ImportMetaKnownProperties::URL)
+        {
           return None;
         }
         let arg2 = ast.second(arguments)?;
@@ -163,7 +165,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for URLPlugin {
         request.into(),
         expr.span(ast).into(),
         (start, end).into(),
-        self.mode,
+        parser.javascript_options.url,
       );
       let dep_idx = parser.next_dependency_idx();
       parser.add_dependency(BoxDependency::new(dep));
