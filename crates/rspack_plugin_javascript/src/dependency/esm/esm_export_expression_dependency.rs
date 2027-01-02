@@ -102,6 +102,7 @@ impl Dependency for ESMExportExpressionDependency {
         name: JS_DEFAULT_KEYWORD.clone(),
         inlinable: self.inlinable.clone(),
         this_free: self.this_free,
+        non_callable: false,
       },
       priority: Some(1),
       can_mangle: None,

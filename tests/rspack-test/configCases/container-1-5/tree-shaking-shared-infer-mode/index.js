@@ -110,6 +110,39 @@ it('should not tree shaking ui-lib-side-effect if not set sideEffect:false ', as
   expect(bundleContent).toContain('Badge');
 });
 
+it('should keep every export when the whole namespace is referenced next to a named export', async () => {
+  const { awaitedNamespace, awaitedCommonJs, wholeNamespace } =
+    await import('./App.js');
+  expect(await awaitedNamespace()).toEqual(['Button', 'List']);
+  expect(await awaitedCommonJs()).toEqual('List');
+  expect(wholeNamespace()).toEqual([
+    ['Badge', 'Button', 'List'],
+    'Button',
+    'List',
+  ]);
+
+  const { usedExports } = __webpack_require__.federation;
+  for (const name of ['ui-lib-awaited-namespace', 'ui-lib-whole-namespace']) {
+    expect(usedExports[name]).toEqual(['Badge', 'Button', 'List']);
+  }
+  expect(usedExports['ui-lib-awaited-cjs']).toEqual([
+    'Badge',
+    'Button',
+    'List',
+    'default',
+  ]);
+  expect(usedExports['ui-lib-whole-namespace-alias']).toEqual(['List']);
+});
+
+it('should only report the used exports of a CommonJS module that is imported as default', async () => {
+  const { commonJsDefault } = await import('./App.js');
+  expect(commonJsDefault()).toEqual('List');
+  expect(__webpack_require__.federation.usedExports['ui-lib-cjs']).toEqual([
+    'List',
+    'default',
+  ]);
+});
+
 it('should inject usedExports into entry chunk by default', async () => {
   expect(
     __webpack_require__.federation.usedExports['ui-lib'].sort(),

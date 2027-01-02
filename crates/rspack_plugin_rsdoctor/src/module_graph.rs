@@ -6,8 +6,8 @@ use rspack_core::{
   ChunkGraph, Compilation, ConcatenatedModule, Context, Dependency, DependencyId, DependencyType,
   ExportInfoData, ExportMode, ExportProvided, ExportsInfoArtifact, Module, ModuleGraph,
   ModuleGraphCacheArtifact, ModuleIdsArtifact, ModuleRef, ModuleType, NormalModule,
-  OptimizationBailoutItem, ReferencedExportPath, SideEffectsStateArtifact, UsageState,
-  UsedByExports, UsedByExportsCondition, collect_referenced_export_items,
+  OptimizationBailoutItem, ReferencedExport, ReferencedExportPath, SideEffectsStateArtifact,
+  UsageState, UsedByExports, UsedByExportsCondition, collect_referenced_export_items,
   rspack_sources::MapOptions,
 };
 use rspack_intern::Atom;
@@ -470,16 +470,10 @@ fn collect_referenced_target_exports(
   map_referenced_target_exports(referenced_exports)
 }
 
-fn map_referenced_target_exports(referenced_exports: Vec<Vec<&Atom>>) -> ExportUsageExports {
+fn map_referenced_target_exports(referenced_exports: Vec<ReferencedExport>) -> ExportUsageExports {
   referenced_exports
     .into_iter()
-    .map(|ids| {
-      if ids.is_empty() {
-        None
-      } else {
-        Some(ids.into_iter().cloned().collect())
-      }
-    })
+    .map(|export| (!export.name.is_empty()).then_some(export.name))
     .collect()
 }
 

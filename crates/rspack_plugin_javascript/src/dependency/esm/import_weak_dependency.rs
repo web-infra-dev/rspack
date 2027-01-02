@@ -117,6 +117,7 @@ impl Dependency for ImportWeakDependency {
       create_dynamic_import_referenced_exports(
         referenced_specifiers,
         exports_type,
+        module_graph,
         exports_info_artifact,
         exports_info_artifact.get_exports_info_data(&module.identifier()),
       )

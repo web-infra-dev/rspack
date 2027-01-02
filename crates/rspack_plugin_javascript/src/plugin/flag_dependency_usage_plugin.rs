@@ -330,12 +330,18 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         };
       // An active import() must evaluate its target even when no exports are
       // read and package metadata declares the target side-effect-free.
+      // The same goes for a namespace that is only read by an empty pattern,
+      // and for `exports.x = require("./m")`, which still requires `./m`
+      // when none of its exports is read.
       let force_evaluation = matches!(
         dep.dependency_type(),
         DependencyType::DynamicImport
           | DependencyType::DynamicImportEager
           | DependencyType::DynamicImportWeak
           | DependencyType::ContextElement(ContextTypePrefix::Import)
+          | DependencyType::EsmImportSpecifier
+          | DependencyType::EsmExportImportedSpecifier
+          | DependencyType::CjsExportRequire
       );
       match map.entry(module_id) {
         Entry::Occupied(mut occ) => {
@@ -365,18 +371,31 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         ),
         ProcessModuleReferencedExports::ExtendRef(extend_ref) => extend_ref,
       };
-      match exports {
-        ReferencedExports::List(items) if items.iter().any(|item| item.name.len() > 1) => {
-          nested.push((
-            runtime.clone(),
-            force_side_effects,
-            module_id,
-            self.exports_info_artifact.get_exports_info(&module_id),
-            items,
-          ));
+      let items = match exports {
+        ReferencedExports::List(items)
+          if items
+            .iter()
+            .any(|item| item.name.len() > 1 || item.only_properties()) =>
+        {
+          items
         }
-        exports => non_nested.push((module_id, (runtime.clone(), force_side_effects, exports))),
-      }
+        ReferencedExports::Single(_, flags)
+          if flags.contains(ReferencedExportFlags::ONLY_PROPERTIES) =>
+        {
+          exports.into_iter().collect()
+        }
+        exports => {
+          non_nested.push((module_id, (runtime.clone(), force_side_effects, exports)));
+          continue;
+        }
+      };
+      nested.push((
+        runtime.clone(),
+        force_side_effects,
+        module_id,
+        self.exports_info_artifact.get_exports_info(&module_id),
+        items,
+      ));
     }
     ModuleTasks {
       blocks,
@@ -460,6 +479,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
         let can_mangle = used_export_info.can_mangle();
         let can_inline = used_export_info.can_inline();
         let ns_access = used_export_info.ns_access();
+        let only_properties = used_export_info.only_properties();
         let used_exports = used_export_info.name;
         if used_exports.is_empty() {
           let flag = mgm_exports_info
@@ -506,8 +526,9 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
             //   [ns, default, x] -> next = 2, continue with `x`
             //   [ns, default]    -> next = 2 == len, `ns` is used as a whole
             // - for any other export `next` is `i + 1`.
+            // With `only_properties` the export at the end isn't used as a whole either.
             let next = len - export_info.strip_self_default(&used_exports[i + 1..]).len();
-            if next < len
+            if (next < len || only_properties)
               && let Some(nested_info) = export_info.exports_info()
             {
               let changed_flag = export_info.set_used_conditionally(

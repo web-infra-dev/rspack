@@ -439,6 +439,8 @@ pub struct DestructuringAssignmentProperty {
 pub struct DestructuringAssignmentProperties {
   #[cacheable(with=AsVec<AsCacheable>)]
   inner: FxIndexSet<DestructuringAssignmentProperty>,
+  /// The pattern destructures `await value`, which reads `value.then` first.
+  awaited: bool,
 }
 
 impl Hash for DestructuringAssignmentProperties {
@@ -446,6 +448,7 @@ impl Hash for DestructuringAssignmentProperties {
     for prop in &self.inner {
       prop.hash(state);
     }
+    self.awaited.hash(state);
   }
 }
 
@@ -456,6 +459,11 @@ impl DestructuringAssignmentProperties {
 
   pub fn extend(&mut self, other: Self) {
     self.inner.extend(other.inner);
+    self.awaited |= other.awaited;
+  }
+
+  pub fn awaited(&self) -> bool {
+    self.awaited
   }
 
   pub fn iter(&self) -> impl Iterator<Item = &DestructuringAssignmentProperty> {
@@ -1682,10 +1690,10 @@ impl<'parser> JavascriptParser<'parser> {
   ) -> Option<Expr> {
     let ast = self.ast.ast;
     let drive = self.plugin_drive();
-    let expr = if let Some(await_expr) = expr.as_await_expression(ast) {
-      await_expr.argument(ast)
+    let (expr, awaited) = if let Some(await_expr) = expr.as_await_expression(ast) {
+      (await_expr.argument(ast), true)
     } else {
-      expr
+      (expr, false)
     };
     let destructuring = if let Some(assign) = expr.as_assignment_expression(ast)
       && let Some(obj_pat) = assign.left(ast).as_object_assignment_target(ast)
@@ -1699,9 +1707,10 @@ impl<'parser> JavascriptParser<'parser> {
     };
     let destructuring_span = destructuring.map(|destructuring| destructuring.span(ast));
     if let Some(destructuring_span) = destructuring_span
-      && let Some(keys) =
+      && let Some(mut keys) =
         self.collect_destructuring_assignment_properties_from_object_pattern(pattern)
     {
+      keys.awaited = awaited;
       self
         .destructuring_assignment_properties
         .add(destructuring_span, keys);
