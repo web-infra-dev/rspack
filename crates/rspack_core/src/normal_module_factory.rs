@@ -1,6 +1,5 @@
 use std::{
   borrow::Cow,
-  fmt::Write,
   sync::{Arc, LazyLock, UniqueArc},
 };
 
@@ -732,7 +731,10 @@ fn stringify_resolved_loaders_and_resource(
     request.push_str("!=!");
   }
   for resolved in loaders {
-    write!(request, "{}!", resolved.loader.request()).expect("infallible write to String");
+    let loader = resolved.loader.request();
+    request.push_str(loader.specifier());
+    request.push_str(loader.query().unwrap_or_default());
+    request.push('!');
   }
   request.push_str(resource);
   Some(request)
