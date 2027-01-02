@@ -72,7 +72,9 @@ impl SwcLoader {
         swc_options.config.jsc = resource_specific_jsc;
       }
 
-      if swc_options.config.jsc.transform.as_ref().is_some() {
+      if let Some(transform) = swc_options.config.jsc.transform.as_ref()
+        && transform.react.development.is_none()
+      {
         let mut transform = TransformConfig::default();
         transform.react.development =
           Some(Mode::is_development(&loader_context.context.options().mode));
