@@ -109,53 +109,61 @@ impl<'a> MappingsDecoder<'a> {
       };
       d0 = d0.wrapping_add(d0_delta);
 
-      let d1_delta = match next_vlq(bytes, &mut idx) {
-        VlqStep::Value(v) => v,
-        VlqStep::Comma => {
-          if let ControlFlow::Break(b) = f(Mapping {
-            generated_line,
-            generated_column: d0,
-            original: None,
-          }) {
-            break ControlFlow::Break(b);
+      // Source index and original line deltas often fit in one byte each.
+      if let Some([a, b, ..]) = bytes.get(idx..)
+        && ((B64[*a as usize] | B64[*b as usize]) as u8) < 32
+      {
+        idx += 2;
+        d1 = d1.wrapping_add(VLQ_1BYTE[B64[*a as usize] as usize]);
+        d2 = d2.wrapping_add(VLQ_1BYTE[B64[*b as usize] as usize]);
+      } else {
+        let d1_delta = match next_vlq(bytes, &mut idx) {
+          VlqStep::Value(v) => v,
+          VlqStep::Comma => {
+            if let ControlFlow::Break(b) = f(Mapping {
+              generated_line,
+              generated_column: d0,
+              original: None,
+            }) {
+              break ControlFlow::Break(b);
+            }
+            continue;
           }
-          continue;
-        }
-        VlqStep::Semicolon => {
-          let mapping = Mapping {
-            generated_line,
-            generated_column: d0,
-            original: None,
-          };
-          generated_line += 1;
-          d0 = 0;
-          if let ControlFlow::Break(b) = f(mapping) {
-            break ControlFlow::Break(b);
+          VlqStep::Semicolon => {
+            let mapping = Mapping {
+              generated_line,
+              generated_column: d0,
+              original: None,
+            };
+            generated_line += 1;
+            d0 = 0;
+            if let ControlFlow::Break(b) = f(mapping) {
+              break ControlFlow::Break(b);
+            }
+            continue;
           }
-          continue;
-        }
-        VlqStep::Eof => {
-          break f(Mapping {
-            generated_line,
-            generated_column: d0,
-            original: None,
-          });
-        }
-      };
-      d1 = d1.wrapping_add(d1_delta);
+          VlqStep::Eof => {
+            break f(Mapping {
+              generated_line,
+              generated_column: d0,
+              original: None,
+            });
+          }
+        };
+        d1 = d1.wrapping_add(d1_delta);
 
-      let d2_delta = match next_vlq(bytes, &mut idx) {
-        VlqStep::Value(v) => v,
-        VlqStep::Comma => continue,
-        VlqStep::Semicolon => {
-          generated_line += 1;
-          d0 = 0;
-          continue;
-        }
-        VlqStep::Eof => break ControlFlow::Continue(()),
-      };
-      d2 = d2.wrapping_add(d2_delta);
-
+        let d2_delta = match next_vlq(bytes, &mut idx) {
+          VlqStep::Value(v) => v,
+          VlqStep::Comma => continue,
+          VlqStep::Semicolon => {
+            generated_line += 1;
+            d0 = 0;
+            continue;
+          }
+          VlqStep::Eof => break ControlFlow::Continue(()),
+        };
+        d2 = d2.wrapping_add(d2_delta);
+      }
       let d3_delta = match next_vlq(bytes, &mut idx) {
         VlqStep::Value(v) => v,
         VlqStep::Comma => continue,
