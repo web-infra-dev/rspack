@@ -705,6 +705,10 @@ fn merge_export(
     this_free,
   );
 
+  if exports.is_none() && from.is_none() && !export_info.target_is_set() {
+    return changed;
+  }
+
   let export_info = export_info.id();
   if let Some(exports) = exports {
     let (merge_changed, merge_dependencies) = merge_nested_exports(
