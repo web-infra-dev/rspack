@@ -173,7 +173,14 @@ pub fn normalize_for_resolution(path: &Utf8Path) -> Cow<'_, Utf8Path> {
     }
     normalize_unix_from(raw, raw.len() - remaining.len())
   }
-  #[cfg(not(unix))]
+  #[cfg(windows)]
+  {
+    if is_clean_windows_path(path.as_str().as_bytes()) {
+      return Cow::Borrowed(path);
+    }
+    normalize_windows(path)
+  }
+  #[cfg(not(any(unix, windows)))]
   {
     let std_path = path.as_std_path();
     match std_path.normalize() {
@@ -218,6 +225,97 @@ fn normalize_unix_from(raw: &str, start: usize) -> Cow<'_, Utf8Path> {
   } else {
     Cow::Owned(result.into())
   }
+}
+
+#[cfg(windows)]
+#[inline]
+fn is_clean_windows_path(bytes: &[u8]) -> bool {
+  // Only native relative, rooted and drive-absolute paths can borrow the input.
+  let mut rest = match bytes {
+    [] | [b'\\', b'\\', ..] => return false,
+    [drive, b':', tail @ ..] if drive.is_ascii_alphabetic() => {
+      let Some(tail) = tail.strip_prefix(b"\\") else {
+        return false;
+      };
+      tail
+    }
+    _ => bytes.strip_prefix(b"\\").unwrap_or(bytes),
+  };
+  // A trailing separator needs removing unless it belongs to the root.
+  if rest.ends_with(b"\\") {
+    return false;
+  }
+  loop {
+    if matches!(
+      rest,
+      b"." | b".." | [b'.', b'\\', ..] | [b'.', b'.', b'\\', ..]
+    ) {
+      return false;
+    }
+    let Some(i) = memchr::memchr2(b'\\', b'/', rest) else {
+      return true;
+    };
+    if i == 0 || rest[i] == b'/' {
+      return false;
+    }
+    rest = &rest[i + 1..];
+  }
+}
+
+#[cfg(windows)]
+fn normalize_windows(path: &Utf8Path) -> Cow<'_, Utf8Path> {
+  use camino::{Utf8Component, Utf8Prefix};
+
+  let mut result = String::with_capacity(path.as_str().len());
+  let mut root_end = 0;
+  let mut rooted = false;
+  let mut depth = 0;
+  for component in path.components() {
+    match component {
+      Utf8Component::Prefix(prefix) => {
+        // Convert ordinary UNC separators, but preserve verbatim and device prefixes.
+        if let Utf8Prefix::UNC(server, share) = prefix.kind() {
+          result.push_str(r"\\");
+          result.push_str(server);
+          result.push('\\');
+          result.push_str(share);
+        } else {
+          result.push_str(prefix.as_str());
+        }
+        root_end = result.len();
+      }
+      Utf8Component::RootDir => {
+        result.push('\\');
+        rooted = true;
+        root_end = result.len();
+      }
+      Utf8Component::CurDir => {}
+      Utf8Component::ParentDir if depth > 0 => {
+        let end = memchr::memrchr(b'\\', &result.as_bytes()[root_end..]).unwrap_or(0);
+        result.truncate(root_end + end);
+        depth -= 1;
+      }
+      Utf8Component::ParentDir if rooted => {}
+      Utf8Component::ParentDir | Utf8Component::Normal(_) => {
+        if result.len() > root_end {
+          result.push('\\');
+        }
+        result.push_str(component.as_str());
+        // Unresolved parents must survive subsequent ".." components.
+        if matches!(component, Utf8Component::Normal(_)) {
+          depth += 1;
+        }
+      }
+    }
+  }
+  if result.is_empty() {
+    return Cow::Borrowed(Utf8Path::new("."));
+  }
+  // A bare drive stays drive-relative ("C:."), while a namespace prefix gets a root.
+  if !rooted && result.len() == root_end {
+    result.push(if result.starts_with(r"\\") { '\\' } else { '.' });
+  }
+  Cow::Owned(result.into())
 }
 
 // Exclude the final native separator when possible so clean directories can borrow the input.
