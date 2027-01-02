@@ -2,9 +2,7 @@ use std::hash::BuildHasherDefault;
 
 use rayon::{iter::Either, prelude::*};
 use rspack_collections::{IdentifierIndexSet, IdentifierSet};
-use rspack_core::{
-  Compilation, DependenciesBlock, Filename, Module, ModuleGraph, ModuleIdentifier,
-};
+use rspack_core::{Compilation, DependenciesBlock, Module, ModuleGraph, ModuleIdentifier};
 use rspack_error::{Result, ToStringResultToRspackResultExt};
 use rspack_plugin_split_chunks::{
   CacheGroup, CacheGroupTest, CacheGroupTestFnCtx, ChunkNameGetter, ChunkNameGetterFnCtx,
@@ -19,7 +17,7 @@ struct MatchGroup {
   modules: IdentifierSet,
   added: Vec<ModuleIdentifier>,
   name_hint: Option<String>,
-  filename_template: Option<Filename>,
+  filename_group_index: Option<usize>,
 }
 
 impl MatchGroup {
@@ -117,8 +115,10 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
           }
 
           return Ok(match &group.name {
-            ChunkNameGetter::String(name) => Some((Either::Left(name.clone()), module_identifier)),
-            ChunkNameGetter::Disabled => Some((Either::Right(index), module_identifier)),
+            ChunkNameGetter::String(name) => {
+              Some((Either::Left(name.clone()), index, module_identifier))
+            }
+            ChunkNameGetter::Disabled => Some((Either::Right(index), index, module_identifier)),
             ChunkNameGetter::Fn(func) => {
               let name_res = func(ChunkNameGetterFnCtx {
                 module,
@@ -135,8 +135,8 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
               .await;
 
               match name_res {
-                Ok(Some(name)) => Some((Either::Left(name), module_identifier)),
-                Ok(None) => Some((Either::Right(index), module_identifier)),
+                Ok(Some(name)) => Some((Either::Left(name), index, module_identifier)),
+                Ok(None) => Some((Either::Right(index), index, module_identifier)),
                 Err(err) => return Err(err),
               }
             }
@@ -155,22 +155,29 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
     HashMap::with_capacity_and_hasher(results.len(), Default::default());
 
   for item in results {
-    let Some((index_or_name, module_identifier)) = item.to_rspack_result()?? else {
+    let Some((index_or_name, cache_group_index, module_identifier)) = item.to_rspack_result()??
+    else {
       continue;
     };
     modules_in_group.insert(module_identifier);
 
-    let cache_group = match &index_or_name {
-      Either::Left(_) => None,
-      Either::Right(index) => Some(&groups[*index]),
-    };
+    let cache_group = &groups[cache_group_index];
+    let unnamed = matches!(&index_or_name, Either::Right(_));
 
     let group = group_modules.entry(index_or_name).or_default();
 
     group.add_module(module_identifier);
-    if let Some(cache_group) = &cache_group {
+    if unnamed {
       group.name_hint = Some(cache_group.key.clone());
-      group.filename_template = cache_group.filename.clone();
+    }
+    // Several cache groups can share a chunk name. Keep the first matching
+    // group with a filename in priority order, not in module traversal order.
+    if cache_group.filename.is_some()
+      && group
+        .filename_group_index
+        .is_none_or(|index| cache_group_index < index)
+    {
+      group.filename_group_index = Some(cache_group_index);
     }
   }
 
@@ -265,8 +272,8 @@ pub(crate) async fn split(groups: &[CacheGroup], compilation: &mut Compilation) 
       .build_chunk_graph_artifact
       .chunk_by_ukey
       .expect_get_mut(&chunk_ukey);
-    if let Some(filename_template) = match_group.filename_template {
-      chunk.set_filename_template(Some(filename_template));
+    if let Some(index) = match_group.filename_group_index {
+      chunk.set_filename_template(groups[index].filename.clone());
     }
 
     if let Some(name_hint) = match_group.name_hint {
