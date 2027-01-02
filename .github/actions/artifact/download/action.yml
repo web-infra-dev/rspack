@@ -25,7 +25,7 @@ runs:
         path: ${{ inputs.path }}
     - name: Download artifact from lynx
       if: ${{ startsWith(runner.name, 'rspack') && inputs.force-use-github-only != 'true' }}
-      uses: lynx-infra/download-artifact@79d9914484f933089c2840552cf439bac85debad # https://github.com/lynx-infra/download-artifact/tree/dev
+      uses: lynx-infra/download-artifact@a0d406ef37948a4851e4b84af9749d93e1f6d575 # https://github.com/lynx-infra/download-artifact/tree/dev
       with:
         name: ${{ inputs.name }}
         path: ${{ inputs.path }}
