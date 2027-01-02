@@ -21,3 +21,8 @@ it("should match a complete path segment after a partial match", () => {
 	expect(require("./a?/src2/not-src/file")).toEqual(["a"]);
 	expect(require("./a?/src")).toEqual(["a"]);
 });
+
+it("distinguishes a missing mimetype from an empty query in logical conditions", function () {
+	expect(require("./a#logical")).toEqual(["a", "?logical"]);
+	expect(require("./a?other#logical")).toEqual(["a"]);
+});
