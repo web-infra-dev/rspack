@@ -87,18 +87,37 @@ export default class NodeWatchFileSystem implements WatchFileSystem {
 
     const oldWatcher = this.watcher;
     const Watchpack = require('watchpack');
-    this.watcher = new Watchpack(options);
+    const watcher: WatchpackInstance = new Watchpack(options);
+    this.watcher = watcher;
 
     if (callbackUndelayed) {
       this.watcher?.once('change', callbackUndelayed);
     }
 
+    // Times are compared in whole milliseconds, and a change stamped with the
+    // build's start time counts as newer than the build. Starting in the
+    // millisecond of the last change would therefore build it twice, so keep
+    // the batch in the watcher until the clock has moved. Only a timeout of 0,
+    // which Node.js rounds up to 1, or 1 can fire that early. Compare for
+    // equality so a clock set back cannot hold the batch.
+    let lastChangeTime: number | undefined;
+    const onTimeout = watcher._onTimeout;
+    watcher._onTimeout = () => {
+      if (watcher.aggregateTimeout < 2 && Date.now() === lastChangeTime) {
+        watcher._scheduleAggregated();
+      } else {
+        onTimeout();
+      }
+    };
+
     // Forward this cycle's watchpack events to the long-lived emitter so
     // `on`/`once` listeners keep working after the watcher is replaced.
     this.watcher?.on('change', (filename, mtime) => {
+      lastChangeTime = Date.now();
       this.#events.emit('change', filename, mtime);
     });
     this.watcher?.on('remove', (filename) => {
+      lastChangeTime = Date.now();
       this.#events.emit('remove', filename);
     });
     this.watcher?.on('aggregated', (changes, removals) => {
