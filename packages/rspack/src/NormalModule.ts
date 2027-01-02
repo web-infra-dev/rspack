@@ -162,11 +162,18 @@ export class NormalModule extends Module {
   constructor() {
     super();
     const properties = NormalModule.#properties;
-    for (const key in properties) {
-      if (Object.hasOwn(properties, key)) {
-        Object.defineProperty(this, key, properties[key]);
-      }
-    }
+    Object.defineProperty(this, 'resource', properties.resource);
+    Object.defineProperty(this, 'request', properties.request);
+    Object.defineProperty(this, 'userRequest', properties.userRequest);
+    Object.defineProperty(this, 'rawRequest', properties.rawRequest);
+    Object.defineProperty(
+      this,
+      'resourceResolveData',
+      properties.resourceResolveData,
+    );
+    Object.defineProperty(this, 'loaders', properties.loaders);
+    Object.defineProperty(this, 'matchResource', properties.matchResource);
+    Object.defineProperty(this, 'error', properties.error);
   }
 
   static getCompilationHooks(
