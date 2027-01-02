@@ -1755,9 +1755,7 @@ var {} = {{}};
                 let jsx = module
                   .as_ref()
                   .downcast_ref::<NormalModule>()
-                  .and_then(|normal_module| {
-                    normal_module.get_parser_options(&compilation.options.module)
-                  })
+                  .and_then(NormalModule::get_parser_options)
                   .and_then(|options| {
                     options
                       .get_javascript()

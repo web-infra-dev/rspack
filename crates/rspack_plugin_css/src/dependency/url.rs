@@ -58,7 +58,7 @@ impl CssUrlDependency {
         .module_by_identifier(identifier)
       && module
         .downcast_ref::<NormalModule>()
-        .and_then(|module| module.get_generator_options(&compilation.options.module))
+        .and_then(NormalModule::get_generator_options)
         .is_none_or(|options| options.asset_public_path().is_none())
     {
       let filename = code_gen_result
