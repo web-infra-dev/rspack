@@ -58,7 +58,7 @@ impl Loader<RunnerContext> for PitchingLoader {
     &REQUEST
   }
 
-  async fn pitch(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
+  fn pitch(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {
     loader_context.finish_with(
       [
         loader_context

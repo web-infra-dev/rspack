@@ -59,7 +59,7 @@ async fn run_pitch_chain<Context: Send>(cx: &mut LoaderContext<Context>) -> Resu
       let loader = cx.current_loader().loader().clone();
       let loader_span = info_span!("run_loader:pitch", resource = cx.resource());
       cx.reset_dependency_changes();
-      let result = loader.pitch(cx).instrument(loader_span).await;
+      let result = loader_span.in_scope(|| loader.pitch(cx));
       cx.merge_dependency_changes();
       result?;
       if cx.content.is_some() {
@@ -396,7 +396,7 @@ mod test {
         &REQUEST
       }
 
-      async fn pitch(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
+      fn pitch(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
         IDENTS.with(|i| i.borrow_mut().push("pitch1".to_string()));
         Ok(())
       }
@@ -414,7 +414,7 @@ mod test {
         &REQUEST
       }
 
-      async fn pitch(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
+      fn pitch(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
         IDENTS.with(|i| i.borrow_mut().push("pitch2".to_string()));
         Ok(())
       }
@@ -473,7 +473,7 @@ mod test {
         Ok(())
       }
 
-      async fn pitch(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
+      fn pitch(&self, _loader_context: &mut LoaderContext<()>) -> Result<()> {
         IDENTS.with(|i| i.borrow_mut().push("pitch-normal-base-pitch".to_string()));
         Ok(())
       }
@@ -496,7 +496,7 @@ mod test {
         Ok(())
       }
 
-      async fn pitch(&self, loader_context: &mut LoaderContext<()>) -> Result<()> {
+      fn pitch(&self, loader_context: &mut LoaderContext<()>) -> Result<()> {
         IDENTS.with(|i| i.borrow_mut().push("pitch-normal-pitch".to_string()));
         loader_context.content = Some(Content::Buffer(vec![]));
         Ok(())
@@ -520,7 +520,7 @@ mod test {
         Ok(())
       }
 
-      async fn pitch(&self, loader_context: &mut LoaderContext<()>) -> Result<()> {
+      fn pitch(&self, loader_context: &mut LoaderContext<()>) -> Result<()> {
         IDENTS.with(|i| i.borrow_mut().push("pitch-normal-pitch-2".to_string()));
         loader_context.content = Some(Content::Buffer(vec![]));
         Ok(())

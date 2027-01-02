@@ -300,7 +300,7 @@ where
     Ok(())
   }
 
-  async fn pitch(&self, _loader_context: &mut LoaderContext<Context>) -> Result<()> {
+  fn pitch(&self, _loader_context: &mut LoaderContext<Context>) -> Result<()> {
     // noop
     Ok(())
   }
