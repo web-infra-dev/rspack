@@ -155,10 +155,13 @@ fn encode_cache_entry<T: CacheValueData>(
 ) -> Result<Vec<u8>> {
   let value = Arc::downcast::<T>(entry.value.0.clone())
     .map_err(|_| rspack_error::error!("Cache value type mismatch"))?;
-  codec.encode(&StoredCacheEntry {
-    etag: entry.etag.clone(),
-    value,
-  })
+  codec.encode_with_capacity(
+    &StoredCacheEntry {
+      etag: entry.etag.clone(),
+      value,
+    },
+    std::mem::size_of::<T::Archived>(),
+  )
 }
 
 fn decode_cache_entry<T: CacheValueData>(

@@ -35,7 +35,15 @@ pub fn from_bytes<T, C: CacheableContext>(_bytes: &[u8], _context: &C) -> Result
 }
 
 #[cfg(not(feature = "noop"))]
-pub use serialize::to_bytes;
+pub use serialize::{to_bytes, to_bytes_with_capacity};
+#[cfg(feature = "noop")]
+pub fn to_bytes_with_capacity<T, C: CacheableContext>(
+  value: &T,
+  ctx: &C,
+  _capacity: usize,
+) -> Result<Vec<u8>> {
+  to_bytes(value, ctx)
+}
 #[cfg(feature = "noop")]
 pub fn to_bytes<T, C: CacheableContext>(_value: &T, _ctx: &C) -> Result<Vec<u8>> {
   let _ = serialize::to_bytes::<u8, C>;
