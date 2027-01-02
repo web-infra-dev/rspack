@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use rspack_util::{concat_string, quote_meta};
+use rspack_util::{concat_string, json_stringify_str, numeric_id_value, quote_meta};
 use rustc_hash::FxHashMap as HashMap;
 
 pub enum BooleanMatcher {
@@ -32,15 +32,21 @@ fn compile_from_slices<T: AsRef<str>>(
     BooleanMatcher::Matcher(Box::new(|_| "false".to_string()))
   } else if negative_items.is_empty() {
     BooleanMatcher::Matcher(Box::new(|_| "true".to_string()))
-  } else if positive_items.len() == 1 {
-    // Always compare against a string literal. A numeric literal would match any value that
-    // coerces to the same number under loose equality, e.g. `0 == "00"`.
-    // Keep loose equality to also accept chunk IDs serialized as numbers.
-    let item = rspack_util::json_stringify_str(positive_items[0].as_ref());
-    BooleanMatcher::Matcher(Box::new(move |value| concat_string!(item, " == ", value)))
-  } else if negative_items.len() == 1 {
-    let item = rspack_util::json_stringify_str(negative_items[0].as_ref());
-    BooleanMatcher::Matcher(Box::new(move |value| concat_string!(item, " != ", value)))
+  } else if positive_items.len() == 1 || negative_items.len() == 1 {
+    let (id, loose, strict) = if positive_items.len() == 1 {
+      (positive_items[0].as_ref(), " == ", " === ")
+    } else {
+      (negative_items[0].as_ref(), " != ", " !== ")
+    };
+    // Numeric IDs can arrive as numbers or strings. Other IDs must match
+    // exactly so that e.g. "05" never matches the numeric chunk ID 5.
+    let op = if numeric_id_value(id).is_some() {
+      loose
+    } else {
+      strict
+    };
+    let item = json_stringify_str(id);
+    BooleanMatcher::Matcher(Box::new(move |value| concat_string!(item, op, value)))
   } else {
     let positive_regexp = items_to_regexp(positive_items.iter().map(AsRef::as_ref).collect());
     let negative_regexp = items_to_regexp(negative_items.iter().map(AsRef::as_ref).collect());
