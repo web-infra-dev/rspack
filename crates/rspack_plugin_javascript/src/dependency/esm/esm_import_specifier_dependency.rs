@@ -1049,17 +1049,24 @@ pub(crate) fn import_specifier_conditions<'a>(
   runtime: Option<&'a RuntimeSpec>,
   module_graph: &'a ModuleGraph,
   exports_info_artifact: &'a ExportsInfoArtifact,
-) -> impl FnMut(&ModuleGraphConnection, &DependencyCondition) -> Option<ConnectionState> + 'a {
+) -> impl FnMut(
+  &ModuleGraphConnection,
+  &DependencyCondition,
+  &'a (dyn Dependency + 'static),
+) -> Option<ConnectionState>
++ 'a {
   let mut conditions = ImportSpecifierConditions::default();
   let import_condition = &*ESM_IMPORT_SPECIFIER_DEPENDENCY_CONDITION;
-  move |connection, condition| {
+  move |connection, condition, dependency| {
     // A branch guard wraps the import in a distinct condition.
     if !condition.ptr_eq(import_condition) {
       return None;
     }
     // FlagDependencyUsagePlugin runs before InlineExportsPlugin (stage 100).
     // Revisit this shortcut if usage analysis can run again after inlining.
-    let dependency = import_specifier_dependency(connection, module_graph);
+    let dependency = dependency
+      .downcast_ref::<ESMImportSpecifierDependency>()
+      .expect("should be ESMImportSpecifierDependency");
     Some(ConnectionState::Active(import_specifier_used_by_exports(
       dependency,
       connection,

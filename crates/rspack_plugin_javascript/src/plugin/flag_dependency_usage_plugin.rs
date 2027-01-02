@@ -8,9 +8,9 @@ use rspack_collections::IdentifierMap;
 use rspack_core::{
   AsyncDependenciesBlockId, BuildMetaExportsType, CanInlineUse, Compilation,
   CompilationOptimizeDependencies, ConnectionState, ContextTypePrefix, DependenciesBlock,
-  Dependency, DependencyId, DependencyType, ExportsInfo, ExportsInfoArtifact, ExportsInfoData,
-  GroupOptions, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin, ReferencedExport,
-  ReferencedExportFlags, ReferencedExportPath, RuntimeNames, RuntimeSpec,
+  Dependency, DependencyId, DependencyRef, DependencyType, ExportsInfo, ExportsInfoArtifact,
+  ExportsInfoData, GroupOptions, ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Plugin,
+  ReferencedExport, ReferencedExportFlags, ReferencedExportPath, RuntimeNames, RuntimeSpec,
   SideEffectsOptimizeArtifact, SideEffectsStateArtifact, UsageState,
   build_module_graph::BuildModuleGraphArtifact, get_entry_runtime, incremental::IncrementalPasses,
   module_declared_side_effect_free,
@@ -266,13 +266,13 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
     }
   }
 
-  fn collect_module_tasks(
+  fn collect_module_tasks<'g>(
     &self,
-    module_graph: &ModuleGraph,
+    module_graph: &'g ModuleGraph,
     block_id: ModuleOrAsyncDependenciesBlock,
     runtime: &SharedRuntimeSpec,
     force_side_effects: bool,
-    dependencies: &mut Vec<(DependencyId, ModuleIdentifier)>,
+    dependencies: &mut Vec<(&'g DependencyRef, ModuleIdentifier)>,
   ) -> ModuleTasks {
     let compilation = self.compilation;
 
@@ -294,8 +294,8 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
       .compilation_hooks
       .dependency_referenced_exports;
     let has_hook = !hook.is_empty();
-    for &(dep_id, module_id) in dependencies.iter() {
-      let dep = module_graph.dependency_by_id(&dep_id);
+    for &(dependency, module_id) in dependencies.iter() {
+      let dep = dependency.as_ref();
       let referenced_exports =
         if !has_hook && let Some(import) = dep.downcast_ref::<ESMImportSpecifierDependency>() {
           import.referenced_exports(
@@ -317,7 +317,7 @@ impl<'a> FlagDependencyUsagePluginProxy<'a> {
           if has_hook {
             let _ = hook.call(
               compilation,
-              &dep_id,
+              dep.id(),
               &references,
               runtime.as_deref(),
               Some(module_graph),
@@ -671,15 +671,15 @@ fn merge_referenced_exports(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn collect_active_dependencies(
+fn collect_active_dependencies<'g>(
   block_id: ModuleOrAsyncDependenciesBlock,
   runtime: &SharedRuntimeSpec,
-  module_graph: &ModuleGraph,
+  module_graph: &'g ModuleGraph,
   module_graph_cache: &ModuleGraphCacheArtifact,
   side_effects_state_artifact: &SideEffectsStateArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
   global: bool,
-  dependencies: &mut Vec<(DependencyId, ModuleIdentifier)>,
+  dependencies: &mut Vec<(&'g DependencyRef, ModuleIdentifier)>,
   runtime_names: &RuntimeNames,
 ) -> Vec<ProcessBlockTask> {
   let mut q = vec![];
@@ -694,17 +694,17 @@ fn collect_active_dependencies(
       let block = module_graph
         .module_by_identifier(&module)
         .expect("should have module");
-      (block.get_blocks(), block.get_dependency_ids())
+      (block.get_blocks(), block.get_dependencies())
     }
     ModuleOrAsyncDependenciesBlock::AsyncDependenciesBlock(id) => {
       let block = module_graph.block_by_id_expect(&id);
-      (block.get_blocks(), block.get_dependency_ids())
+      (block.get_blocks(), block.get_dependencies())
     }
   };
   loop {
     let (blocks, block_dependencies) = current;
-    for &dep_id in block_dependencies {
-      let Some(connection) = module_graph.connection_by_dependency_id(&dep_id) else {
+    for dependency in block_dependencies {
+      let Some(connection) = module_graph.connection_by_dependency_id(dependency.id()) else {
         continue;
       };
       let active_state = connection.active_state_with(
@@ -713,7 +713,7 @@ fn collect_active_dependencies(
         module_graph_cache,
         side_effects_state_artifact,
         exports_info_artifact,
-        &mut import_state,
+        |conn, condition| import_state(conn, condition, dependency.as_ref()),
       );
 
       match active_state {
@@ -730,7 +730,7 @@ fn collect_active_dependencies(
         }
         _ => {}
       }
-      dependencies.push((dep_id, *connection.module_identifier()));
+      dependencies.push((dependency, *connection.module_identifier()));
     }
     for block in blocks {
       if !global && let Some(GroupOptions::Entrypoint(options)) = block.get_group_options() {
@@ -747,7 +747,7 @@ fn collect_active_dependencies(
     let Some(next) = queue.pop_front() else {
       break;
     };
-    current = (next.get_blocks(), next.get_dependency_ids());
+    current = (next.get_blocks(), next.get_dependencies());
   }
 
   q
