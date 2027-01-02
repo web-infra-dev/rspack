@@ -16,13 +16,57 @@ use rustc_hash::FxHasher;
 use tokio::sync::OnceCell as OnceLock;
 
 use crate::{
-  FileMetadata, FileSystem, JSONError, ResolveError, ResolverInner, TsConfig,
+  FileMetadata, FileSystem, JSONError, ResolveError, ResolverInner, TsConfig, TsconfigReferences,
   context::ResolveContext as Ctx,
   package_json::{PackageJson, off_to_location},
   package_map::PackageMapCache,
 };
 
+/// How a cached tsconfig was expanded, which decides whether another load can reuse it.
+///
+/// A resolver made by `clone_with_options` shares the cache of the original, so
+/// the same file can be loaded with different `references` settings.
+#[derive(Clone, Copy)]
+pub(crate) enum TsconfigScope<'a> {
+  /// A tsconfig named by `extends`, loaded without its project references.
+  Extended,
+  /// A tsconfig named by the `references` of another tsconfig.
+  Reference,
+  /// The tsconfig of `ResolveOptions::tsconfig`, with the references setting that expanded it.
+  Root(&'a TsconfigReferences),
+}
+
+#[derive(PartialEq, Eq)]
+enum StoredScope {
+  Extended,
+  Reference,
+  Root(TsconfigReferences),
+}
+
+impl StoredScope {
+  fn matches(&self, scope: TsconfigScope<'_>) -> bool {
+    match (self, scope) {
+      (Self::Extended, TsconfigScope::Extended) | (Self::Reference, TsconfigScope::Reference) => {
+        true
+      }
+      (Self::Root(stored), TsconfigScope::Root(references)) => stored == references,
+      _ => false,
+    }
+  }
+}
+
+impl From<TsconfigScope<'_>> for StoredScope {
+  fn from(scope: TsconfigScope<'_>) -> Self {
+    match scope {
+      TsconfigScope::Extended => Self::Extended,
+      TsconfigScope::Reference => Self::Reference,
+      TsconfigScope::Root(references) => Self::Root(references.clone()),
+    }
+  }
+}
+
 struct CachedTsConfig {
+  scope: StoredScope,
   config: Arc<TsConfig>,
   // Intern only when dependency tracking needs to replay this config.
   dependencies: std::sync::OnceLock<Box<[InternedPath]>>,
@@ -31,7 +75,7 @@ struct CachedTsConfig {
 pub struct Cache {
   pub(crate) fs: Box<dyn FileSystem + Send + Sync>,
   paths: DashMap<CachedPath, (), BuildHasherDefault<IdentityHasher>>,
-  tsconfigs: DashMap<Utf8PathBuf, CachedTsConfig, BuildHasherDefault<FxHasher>>,
+  tsconfigs: DashMap<Utf8PathBuf, Vec<CachedTsConfig>, BuildHasherDefault<FxHasher>>,
   /// Lazily loaded package maps of [crate::ResolveOptions::package_map].
   pub(crate) package_map: PackageMapCache,
 }
@@ -75,16 +119,17 @@ impl Cache {
     }
   }
 
-  pub async fn tsconfig<'a, F, Fut>(
+  pub(crate) async fn tsconfig<'a, F, Fut>(
     &self,
     root: bool,
+    scope: TsconfigScope<'_>,
     path: &Utf8Path,
     ctx: &'a mut Ctx,
-    callback: F, // callback for modifying tsconfig with `extends`
+    callback: F, // callback for modifying tsconfig with `extends`; returns `(tsconfig, cacheable)`
   ) -> Result<Arc<TsConfig>, ResolveError>
   where
     F: FnOnce(TsConfig, &'a mut Ctx) -> Fut + Send,
-    Fut: Send + Future<Output = Result<TsConfig, ResolveError>>,
+    Fut: Send + Future<Output = Result<(TsConfig, bool), ResolveError>>,
   {
     // Like TypeScript, resolve the config file against cwd before deriving
     // baseUrl and paths. A relative config must not produce relative resources.
@@ -94,7 +139,9 @@ impl Cache {
       Cow::Owned(camino::absolute_utf8(path)?)
     };
     let path = path.as_ref();
-    if let Some(cached) = self.tsconfigs.get(path) {
+    if let Some(entries) = self.tsconfigs.get(path)
+      && let Some(cached) = entries.iter().find(|entry| entry.scope.matches(scope))
+    {
       if let Some(deps) = &mut ctx.file_dependencies {
         let paths = cached.dependencies.get_or_init(|| {
           cached
@@ -124,7 +171,7 @@ impl Cache {
       .await
       .map_err(|_| ResolveError::TsconfigNotFound(path.to_path_buf()))?;
     ctx.add_file_dependency(tsconfig_path.as_ref());
-    let mut tsconfig =
+    let tsconfig =
       TsConfig::parse(root, &tsconfig_path, &mut tsconfig_string).map_err(|error| {
         ResolveError::from_serde_json_error(
           tsconfig_path.to_path_buf(),
@@ -132,15 +179,18 @@ impl Cache {
           Some(tsconfig_string),
         )
       })?;
-    tsconfig = callback(tsconfig, ctx).await?;
+    let (tsconfig, cacheable) = callback(tsconfig, ctx).await?;
     let tsconfig = Arc::new(tsconfig.build());
-    self.tsconfigs.insert(
-      path.to_path_buf(),
-      CachedTsConfig {
-        config: Arc::clone(&tsconfig),
-        dependencies: Default::default(),
-      },
-    );
+    if cacheable {
+      let mut entries = self.tsconfigs.entry(path.to_path_buf()).or_default();
+      if !entries.iter().any(|entry| entry.scope.matches(scope)) {
+        entries.push(CachedTsConfig {
+          scope: scope.into(),
+          config: Arc::clone(&tsconfig),
+          dependencies: Default::default(),
+        });
+      }
+    }
     Ok(tsconfig)
   }
 }
