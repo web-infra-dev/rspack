@@ -150,6 +150,31 @@ fn normalize_resolves_components_without_crossing_roots() {
   }
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_normalization_preserves_prefixes_and_root_boundaries() {
+  for (input, normalized, resolved) in [
+    ("C:", "C:.", "C:."),
+    (r"c:项目\..\..\src/", r"c:..\src\", r"c:..\src"),
+    (r"\a\..\..\src\\", r"\src\", r"\src"),
+    (
+      r"//server/share/dir/../../",
+      r"\\server\share\",
+      r"\\server\share\",
+    ),
+    (r"\\.\pipe\foo\..\bar", r"\\.\pipe\bar", r"\\.\pipe\bar"),
+    (r"\\?\C:\a/b\", r"\\?\C:\a/b\", r"\\?\C:\a/b"),
+  ] {
+    let path = Utf8Path::new(input);
+    assert_eq!(path.normalize().as_str(), normalized, "{input}");
+    assert_eq!(
+      rspack_paths::normalize_for_resolution(path).as_str(),
+      resolved,
+      "{input}"
+    );
+  }
+}
+
 #[cfg(unix)]
 #[test]
 fn unix_normalization_preserves_unresolved_parents_and_root() {
