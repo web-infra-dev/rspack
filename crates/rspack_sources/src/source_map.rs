@@ -495,6 +495,18 @@ fn find_segment(row: &[Mapping], column: u32) -> Option<&Mapping> {
   if row.len() <= 1 || row[0].generated_column >= column {
     return row.first();
   }
+  if row.len() <= 16 {
+    for (index, mapping) in row.iter().enumerate().skip(1) {
+      if mapping.generated_column >= column {
+        return if mapping.generated_column == column {
+          Some(mapping)
+        } else {
+          row.get(index - 1)
+        };
+      }
+    }
+    return row.last();
+  }
   let index = match row.binary_search_by_key(&column, |m| m.generated_column) {
     Ok(mut index) => {
       while index > 0 && row[index - 1].generated_column == column {
