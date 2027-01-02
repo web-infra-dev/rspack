@@ -37,7 +37,6 @@
         "!napi{/,}**",
         "!ustr",
         "!textwrap",
-        "!owo-colors",
         "!miette",
         "!mimalloc",
         "!rkyv",
@@ -45,6 +44,13 @@
         "!rspack_resolver",
         "!inventory"
       ]
+    },
+    {
+      "description": "Review major changes to diagnostic colors manually.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["owo-colors"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
     },
     {
       "groupName": "swc",
@@ -107,7 +113,6 @@
       "matchPackageNames": [
         "ustr",
         "textwrap",
-        "owo-colors",
         "miette",
         "mimalloc",
         "rkyv",
