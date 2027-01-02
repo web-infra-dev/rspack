@@ -283,7 +283,6 @@ async fn run_loaders_impl<Context: Send>(
         } else {
           cx.run_normal_chain().await?;
         }
-        cx.reset_dependency_changes();
       }
       State::Finished => break,
     }
