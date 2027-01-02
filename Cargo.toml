@@ -149,7 +149,7 @@ napi-build  = { version = "2.6.0", default-features = false }
 napi-derive = { version = "3.6.13", default-features = false }
 
 # Serialize and Deserialize
-inventory = { version = "0.3.17", default-features = false }
+inventory = { version = "0.3.29", default-features = false }
 rkyv      = { version = "=0.8.18", default-features = false, features = ["std", "bytecheck", "smallvec-1"] }
 
 # Must be pinned with the same swc versions

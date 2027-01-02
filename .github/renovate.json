@@ -102,6 +102,13 @@
       "matchPackageNames": ["rspack_resolver"]
     },
     {
+      "description": "Allow standalone inventory patch updates and review larger changes to cache registration manually.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["inventory"],
+      "matchUpdateTypes": ["minor", "major"],
+      "enabled": false
+    },
+    {
       "groupName": "ignored crates",
       "matchManagers": ["cargo"],
       "matchPackageNames": [
@@ -111,8 +118,7 @@
         "miette",
         "mimalloc",
         "rkyv",
-        "qfilter",
-        "inventory"
+        "qfilter"
       ],
       "enabled": false
     },
