@@ -542,7 +542,7 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMImportDependencyParserPlugin 
     let ns_access = settings.namespace_import && !ids.is_empty();
     let referenced_properties_in_destructuring = parser
       .destructuring_assignment_properties
-      .get(&member_expr.span(ast))
+      .get(&span)
       .cloned();
     let mut dep = ESMImportSpecifierDependency::new(
       settings.source,
