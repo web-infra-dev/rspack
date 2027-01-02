@@ -20,7 +20,8 @@ use crate::{
   ContextModulePattern, DependencyId, DependencyRef, DependencyType, ModuleExt, ModuleFactory,
   ModuleFactoryCreateData, ModuleFactoryResult, OverrideStrict, ResolveArgs,
   ResolveContextModuleDependencies, ResolveInnerOptions, ResolveOptionsWithDependencyType,
-  ResolveResult, Resolver, ResolverFactory, SharedPluginDriver, resolve, walk_dir,
+  ResolveResult, Resolver, ResolverFactory, SharedPluginDriver, request::ContextRequest, resolve,
+  walk_dir,
 };
 
 mod glob;
@@ -231,43 +232,35 @@ impl ContextModuleFactory {
       .as_context_dependency()
       .expect("should be context dependency");
     let hook_request = before_resolve_data.request;
-    let (addon, specifier) = match hook_request.rfind('!') {
-      Some(idx) => {
-        let (loaders, specifier) = hook_request.split_at(idx + 1);
-        let prefix_len = loaders.bytes().take_while(|&b| b == b'!').count();
-        let (prefix, loaders) = loaders.split_at(prefix_len);
-        let mut addon = prefix.to_owned();
-        let loaders = loaders.trim_end_matches('!').cow_replace("!!", "!");
-        for loader_request in loaders.split_terminator('!') {
-          let (result, dependencies) = self
-            .loader_resolver
-            .resolve_with_context(data.context.as_ref(), loader_request)
-            .await;
-          data
-            .file_dependencies
-            .extend(dependencies.file_dependencies);
-          data
-            .missing_dependencies
-            .extend(dependencies.missing_dependencies);
-          let resolve_result = result.to_rspack_result_with_message(|e| {
-            format!(
-              "Failed to resolve loader: {loader_request} in {} {e}",
-              data.context
-            )
-          })?;
-          let ResolveResult::Resource(resource) = resolve_result else {
-            return Err(error!(
-              "Failed to resolve loader: loader_request={loader_request}, context={}",
-              data.context
-            ));
-          };
-          addon.push_str(&resource.full_path());
-          addon.push('!');
-        }
-        (addon, specifier)
-      }
-      None => (String::new(), hook_request.as_str()),
-    };
+    let request = ContextRequest::parse(&hook_request);
+    let mut addon = request.prefix.to_owned();
+    for loader_request in request.inline_loaders() {
+      let (result, dependencies) = self
+        .loader_resolver
+        .resolve_with_context(data.context.as_ref(), loader_request)
+        .await;
+      data
+        .file_dependencies
+        .extend(dependencies.file_dependencies);
+      data
+        .missing_dependencies
+        .extend(dependencies.missing_dependencies);
+      let resolve_result = result.to_rspack_result_with_message(|e| {
+        format!(
+          "Failed to resolve loader: {loader_request} in {} {e}",
+          data.context
+        )
+      })?;
+      let ResolveResult::Resource(resource) = resolve_result else {
+        return Err(error!(
+          "Failed to resolve loader: loader_request={loader_request}, context={}",
+          data.context
+        ));
+      };
+      addon.push_str(&resource.full_path());
+      addon.push('!');
+    }
+    let specifier = request.resource.as_str();
 
     let context = before_resolve_data.context;
     let recursive = before_resolve_data.recursive;

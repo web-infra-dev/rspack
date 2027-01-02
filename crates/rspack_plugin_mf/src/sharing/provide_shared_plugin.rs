@@ -548,7 +548,7 @@ async fn normal_module_factory_module<'a>(
     .collect();
   self
     .collect_providers(
-      &data.request,
+      data.request.as_str(),
       effective_layer.map(String::as_str),
       module_data.resource_data,
       &dependency_ids,

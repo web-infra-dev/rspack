@@ -290,14 +290,14 @@ async fn run_loaders_impl<Context: Send>(
   }
 
   if cx.content.is_none() {
-    if !cx.loader_items.is_empty() {
-      let loader = cx.loader_items[0].to_string();
+    if let Some(loader) = cx.loader_items.first() {
       return Err(error!(
         "Final loader({loader}) didn't return a Buffer or String"
       ));
-    } else {
-      panic!("content should be available");
     }
+    return Err(error!(
+      "Final loader (unknown) didn't return a Buffer or String"
+    ));
   }
 
   Ok(())

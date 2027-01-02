@@ -64,7 +64,7 @@ async fn compilation(
 
 #[plugin_hook(NormalModuleFactoryFactorize for ContainerReferencePlugin)]
 async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<BoxModule>> {
-  let request = &data.request;
+  let request = data.request.as_str();
   if !request.contains('!') {
     for (key, config) in &self.options.remotes {
       let key_len = key.len();

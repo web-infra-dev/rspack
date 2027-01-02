@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use rspack_core::{
-  Dependency, DependencyRef, ModuleFactoryCreateData, ResolveOptionsWithDependencyType,
+  Dependency, DependencyRef, ModuleFactoryCreateData, Request, ResolveOptionsWithDependencyType,
   ResolveResult, Resolver, resolver::ResolveInnerError,
 };
 
@@ -35,7 +35,10 @@ pub(crate) fn calc_default_mocked_target(value: &str, manual_mock_root: &str) ->
 }
 
 pub(crate) fn is_synthetic_mock_dep(data: &ModuleFactoryCreateData) -> bool {
-  data.request.starts_with(MOCK_TARGET_REQUEST_PREFIX)
+  data
+    .request
+    .as_str()
+    .starts_with(MOCK_TARGET_REQUEST_PREFIX)
     || data.dependencies.first().is_some_and(|dep| {
       dep
         .downcast_ref::<MockModuleIdDependency>()
@@ -100,9 +103,11 @@ pub(crate) async fn resolve_mock_request(
   let rstest_import_dep = dep.downcast_ref::<RstestImportDependency>();
   let has_missing_module_fallback = is_mock_module_id_with_fallback
     || rstest_import_dep.is_some_and(|dep| is_import_mock_attr(dep.get_attributes()));
-  let is_direct_manual_mock_target = (rstest_import_dep.is_some()
-    || is_mock_module_id_with_fallback)
-    && !data.request.starts_with(MOCK_TARGET_REQUEST_PREFIX);
+  let raw_request = data.request.clone();
+  let request = raw_request.as_str();
+  let mock_target = request.strip_prefix(MOCK_TARGET_REQUEST_PREFIX);
+  let is_direct_manual_mock_target =
+    (rstest_import_dep.is_some() || is_mock_module_id_with_fallback) && mock_target.is_none();
 
   let resolve_dep = ResolveOptionsWithDependencyType {
     resolve_options: data
@@ -119,22 +124,17 @@ pub(crate) async fn resolve_mock_request(
   // fall through to the runtime registry without manufacturing another
   // `__mocks__` path from the original request.
   if is_direct_manual_mock_target {
-    let direct_request = data.request.clone();
-    let result = resolve_with_deps(&resolver, data, &direct_request).await;
+    let result = resolve_with_deps(&resolver, data, request).await;
     if is_not_found_err(&result) {
       return Some(false);
     }
     return None;
   }
 
-  let request = data
-    .request
-    .strip_prefix(MOCK_TARGET_REQUEST_PREFIX)
-    .unwrap_or(&data.request)
-    .to_string();
-  let stripped = request.strip_prefix("node:").unwrap_or(&request);
+  let request = mock_target.unwrap_or(request);
+  let stripped = request.strip_prefix("node:").unwrap_or(request);
   let is_relative = stripped.starts_with('.');
-  let default_target = calc_default_mocked_target(&request, manual_mock_root);
+  let default_target = calc_default_mocked_target(request, manual_mock_root);
 
   let resolved_directory_target = if is_relative {
     let resolve_result = resolve_with_deps(&resolver, data, stripped).await;
@@ -193,7 +193,7 @@ pub(crate) async fn resolve_mock_request(
   {
     data.dependencies[0] = DependencyRef::new(dep.with_request(resolved_request.clone()));
   }
-  data.request = resolved_request;
+  data.request = Request::parse(&resolved_request);
 
   None
 }

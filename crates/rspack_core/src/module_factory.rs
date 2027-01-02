@@ -6,14 +6,14 @@ use rspack_paths::{InternedPath, InternedPathSet};
 
 use crate::{
   BoxModule, BuildContext, CompilationId, CompilerId, CompilerOptions, Context, DependencyRef,
-  ModuleIdentifier, ModuleLayer, Resolve, ResolverFactory, SharedPluginDriver,
+  ModuleIdentifier, ModuleLayer, Request, Resolve, ResolverFactory, SharedPluginDriver,
 };
 
 #[derive(Debug)]
 pub struct ModuleFactoryCreateData {
   pub build_context: Arc<BuildContext>,
   pub resolve_options: Option<Arc<Resolve>>,
-  pub request: String,
+  pub request: Request,
   pub context: Context,
   pub dependencies: Vec<DependencyRef>,
   pub issuer: Option<Arc<str>>,
@@ -47,18 +47,18 @@ impl ModuleFactoryCreateData {
     let issuer_layer = dependency.get_layer().or(issuer_layer.as_ref()).cloned();
     let request = dependency
       .as_module_dependency()
-      .map(|dependency| dependency.request().to_string())
+      .map(|dependency| dependency.request())
       .or_else(|| {
         dependency
           .as_context_dependency()
-          .map(|dependency| dependency.request().to_string())
+          .map(|dependency| dependency.request())
       })
       .unwrap_or_default();
 
     Self {
       build_context,
       resolve_options,
-      request,
+      request: Request::parse(request),
       context,
       dependencies,
       issuer,

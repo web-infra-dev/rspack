@@ -1870,7 +1870,7 @@ impl NormalModuleFactoryCreateModule for NormalModuleFactoryCreateModuleTap {
       .function
       .call_with_promise(JsNormalModuleFactoryCreateModuleArgs {
         dependency_type: data.dependencies[0].dependency_type().to_string(),
-        raw_request: create_data.raw_request.clone(),
+        raw_request: create_data.raw_request.to_string(),
         resource_resolve_data: JsResourceData::new(
           create_data.resource_resolve_data(),
           data.compiler_id(),

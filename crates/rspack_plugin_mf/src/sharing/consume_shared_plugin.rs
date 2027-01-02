@@ -477,7 +477,7 @@ async fn factorize(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<B
   ) {
     return Ok(None);
   }
-  let request = &data.request;
+  let request = data.request.as_str();
   let consumes = self.get_matched_consumes();
   if let Some(matched) =
     find_exact_match(&consumes.unresolved, request, data.issuer_layer.as_deref())

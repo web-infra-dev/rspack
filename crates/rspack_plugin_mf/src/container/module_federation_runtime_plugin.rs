@@ -78,10 +78,10 @@ fn is_mf_runtime_package(normal_module: &NormalModule) -> bool {
       return resource_data
         .path()
         .is_some_and(|path| is_enhanced_runtime_subpath(path, desc.path()))
-        || matches_mf_runtime_request(normal_module.raw_request());
+        || matches_mf_runtime_request(normal_module.raw_request().as_str());
     }
   }
-  matches_mf_runtime_request(normal_module.raw_request())
+  matches_mf_runtime_request(normal_module.raw_request().as_str())
 }
 
 /// Scope in which an unused bundler runtime include may be omitted.

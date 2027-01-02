@@ -63,7 +63,9 @@ impl IgnorePlugin {
 
 #[plugin_hook(NormalModuleFactoryBeforeResolve for IgnorePlugin)]
 async fn nmf_before_resolve(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<bool>> {
-  self.check_ignore(&data.request, &data.context).await
+  self
+    .check_ignore(data.request.as_str(), &data.context)
+    .await
 }
 
 #[plugin_hook(ContextModuleFactoryBeforeResolve for IgnorePlugin)]

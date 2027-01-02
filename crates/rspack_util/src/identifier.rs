@@ -303,6 +303,23 @@ pub fn split_resource(input: &str) -> (&str, Option<&str>, Option<&str>) {
   split_resource_impl(input, false)
 }
 
+/// Split an unresolved specifier without decoding resolver escapes. The leading
+/// hash in a package import (e.g. `#internal`) belongs to its name.
+pub fn split_request_resource(input: &str) -> (&str, Option<&str>, Option<&str>) {
+  let start = usize::from(input.starts_with('#'));
+  let (name, query, fragment) = split_resource_impl(&input[start..], true);
+  // The resolver still needs a trailing escape, which split_resource_impl
+  // drops when parsing an already resolved path or query.
+  match (query, fragment) {
+    (None, None) => (input, None, None),
+    (Some(_), None) => {
+      let (path, query) = input.split_at(start + name.len());
+      (path, Some(query), None)
+    }
+    _ => (&input[..start + name.len()], query, fragment),
+  }
+}
+
 /// Parses the virtual resource to the left of `!=!`, accepting the hash escape used by loaders.
 pub fn parse_match_resource(input: &str) -> (Cow<'_, str>, Option<Cow<'_, str>>, Option<&str>) {
   static HASH_ESCAPE: LazyLock<Regex> =

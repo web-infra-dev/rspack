@@ -2,7 +2,7 @@ use derive_more::Debug;
 use futures::future::BoxFuture;
 use rspack_core::{
   ModuleFactoryCreateData, NormalModuleCreateData, NormalModuleFactoryAfterResolve,
-  NormalModuleFactoryBeforeResolve, Plugin,
+  NormalModuleFactoryBeforeResolve, Plugin, Request,
 };
 use rspack_error::Result;
 use rspack_hook::{plugin, plugin_hook};
@@ -44,9 +44,9 @@ impl NormalModuleReplacementPlugin {
 
 #[plugin_hook(NormalModuleFactoryBeforeResolve for NormalModuleReplacementPlugin)]
 async fn nmf_before_resolve(&self, data: &mut ModuleFactoryCreateData) -> Result<Option<bool>> {
-  if self.resource_reg_exp.test(&data.request) {
+  if self.resource_reg_exp.test(data.request.as_str()) {
     match &self.new_resource {
-      NormalModuleReplacer::String(s) => data.request = s.clone(),
+      NormalModuleReplacer::String(s) => data.request = Request::parse(s),
       NormalModuleReplacer::Fn(f) => f(data, None).await?,
     }
   }
