@@ -439,12 +439,15 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for CommonJsExportsParserPlugin {
       }
       let names = vec![Atom::from(property)];
       parser.record_common_js_export_write(&names);
-      parser.add_dependency(BoxDependency::new(CommonJsExportsDependency::new(
+      let mut dependency = CommonJsExportsDependency::new(
         call_span.into(),
         Some(arg2.span(parser.ast.ast).into()),
         base,
         names,
-      )));
+      );
+      dependency.may_have_getter =
+        get_value_of_property_description(parser.ast.ast, arg2).is_none();
+      parser.add_dependency(BoxDependency::new(dependency));
 
       parser.walk_expression(arg2);
       return Some(true);

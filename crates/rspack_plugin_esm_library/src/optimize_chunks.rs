@@ -5,10 +5,11 @@ use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
   ChunkGroupUkey, ChunkKind, ChunkUkey, Compilation, ConcatenationNameAllocator, DependenciesBlock,
-  DependencyType, ExportProvided, ExternalModule, ModuleIdentifier, UsageState,
-  get_cached_readable_identifier, incremental::Mutation, split_readable_identifier,
+  DependencyType, ExportProvided, ExternalModule, GetTargetResult, ModuleIdentifier, UsageState,
+  get_cached_readable_identifier, get_target, incremental::Mutation, split_readable_identifier,
 };
 use rspack_intern::Atom;
+use rspack_plugin_javascript::dependency::CommonJsExportsDependency;
 use rspack_util::{
   fx_hash::{FxDashSet, FxHashMap, FxHashSet},
   identifier::split_at_query_mark,
@@ -260,6 +261,67 @@ pub(crate) fn extract_tla_shared_modules(compilation: &mut Compilation) -> bool 
   true
 }
 
+/// An imported entry can execute independently of its public facade. Keep
+/// potentially observable CommonJS accessor reads out of its shared body.
+pub(crate) fn entry_accessors(
+  compilation: &Compilation,
+  module: ModuleIdentifier,
+) -> FxHashSet<(ModuleIdentifier, Atom)> {
+  let mut names = FxHashSet::default();
+  let graph = compilation.get_module_graph();
+  if compilation.entries.len() < 2
+    || !graph
+      .get_incoming_connections(&module)
+      .any(|edge| edge.original_module_identifier.is_some())
+  {
+    return names;
+  }
+  let artifact = &compilation.exports_info_artifact;
+  let exports = artifact.get_exports_info_data(&module);
+  let mut properties = IdentifierMap::<FxHashSet<&Atom>>::default();
+  for info in exports.exports().values().filter(|info| info.is_reexport()) {
+    let Some(GetTargetResult::Target(target)) = get_target(info, graph, artifact, &|target| {
+      graph
+        .module_by_identifier(&target.module)
+        .is_some_and(|m| m.build_meta().esm())
+    }) else {
+      continue;
+    };
+    let Some([property]) = target.export.as_deref() else {
+      continue;
+    };
+    let Some(dep) = graph.module_by_identifier(&target.module) else {
+      continue;
+    };
+    if dep.build_meta().esm() || !dep.module_type().is_js_like() {
+      continue;
+    }
+    let exported = artifact
+      .get_exports_info_data(&target.module)
+      .get_export_info_without_mut_module_graph(property);
+    let accessors = properties.entry(target.module).or_insert_with(|| {
+      dep
+        .get_dependencies()
+        .iter()
+        .filter_map(|d| {
+          d.downcast_ref::<CommonJsExportsDependency>()?
+            .accessor_name()
+        })
+        .collect()
+    });
+    if accessors.contains(property)
+      || !matches!(exported.provided(), Some(ExportProvided::Provided))
+    {
+      let used = match exported.get_used_name(Some(property), None) {
+        Some(rspack_core::UsedNameItem::Str(used)) => used,
+        _ => property.clone(),
+      };
+      names.insert((target.module, used));
+    }
+  }
+  names
+}
+
 /// Ensure that all entry chunks only export the exports used by other chunks,
 /// this requires no other chunks depend on the entry chunk to get exports
 ///
@@ -333,6 +395,25 @@ pub(crate) fn ensure_entry_exports(compilation: &mut Compilation) {
         }
       }
     });
+
+  // The normal pass above excludes entry-to-entry imports. Isolate the
+  // public facade when another entry could otherwise run its accessors.
+  for chunk in entrypoint_chunks.keys() {
+    if compilation
+      .build_chunk_graph_artifact
+      .chunk_graph
+      .get_chunk_entry_modules_with_chunk_group_iterable(chunk)
+      .keys()
+      .any(|&id| {
+        entry_module_belongs
+          .get(&id)
+          .is_some_and(|owners| owners.contains(chunk))
+          && !entry_accessors(compilation, id).is_empty()
+      })
+    {
+      dirty_chunks.insert(*chunk);
+    }
+  }
 
   // the dirty chunks need to re-exports the needed exports,
   // so move all modules inside it into another chunk.
