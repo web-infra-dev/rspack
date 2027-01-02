@@ -11,11 +11,11 @@ import * as __rspack_external_path from "path";
 // ./lib3.js
 const lib3_lib3 = 42
 
-const lib_local = 24;
+const lib_local = 24
 
+;
 
-
-
+;
 // ./lib2.js
 
 

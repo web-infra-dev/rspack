@@ -37,9 +37,9 @@ it('should have strict export symbol', async () => {
 	const allExports = await import(/*webpackIgnore: true*/'./index.mjs')
 
 	expect(allExports).toHaveProperty('local')
-});
+})
 
-
+;
 
 export { local } from "./demo/index.mjs";
 

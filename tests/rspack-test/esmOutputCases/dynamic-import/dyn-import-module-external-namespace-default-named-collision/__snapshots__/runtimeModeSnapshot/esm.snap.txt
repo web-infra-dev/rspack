@@ -78,7 +78,7 @@ definePropertyGetters(b_namespaceObject, {
 
 const shared = 'a'
 
-
+;
 /* export default */ const a = (foo_runtime);
 
 // ./foo-runtime.mjs?ee16
@@ -86,9 +86,9 @@ const shared = 'a'
 // ./b.js
 
 
-const b_shared = 'b';
+const b_shared = 'b'
 
-
+;
 
 export { a_namespaceObject, b_namespaceObject };
 

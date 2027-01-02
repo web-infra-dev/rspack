@@ -19,11 +19,11 @@ import * as __rspack_external_fs from "fs";
 
 // ./lib.js
 // side effect
-console.log.bind(console);
+console.log.bind(console)
 
 
 // re-export star from unknown
-
+;
 
 // ./index.js
 // normal export
@@ -33,7 +33,7 @@ const index_a = (() => 42)()
 const index_b = 1
 
 // re-export star
-
+;
 
 
 it('should have correct exports', async () => {

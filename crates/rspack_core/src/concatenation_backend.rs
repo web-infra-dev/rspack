@@ -762,7 +762,11 @@ fn trailing_semicolon_position(ast: &Ast<'_>, source: &str) -> Option<u32> {
   let program = ast.root_program();
   let body = program.body(ast);
   if body.is_empty() {
-    return None;
+    // Directives are not in `body`. Their span includes an explicit semicolon.
+    let directives = program.directives(ast);
+    let directive = directives.get_node(ast, directives.len().checked_sub(1)?)?;
+    let end = directive.span(ast).real_hi();
+    return (source.as_bytes()[end as usize - 1] != b';').then_some(end);
   }
   let item = body.get_node(ast, body.len() - 1)?;
   let needs_semicolon = match ast.stmt_data(item) {

@@ -16,7 +16,7 @@ import * as __rspack_external_fs from "fs";
 
 
 
-;
+
 
 it('should compile and import success', async () => {
 	// make sure fs usedName is Namespace

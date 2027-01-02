@@ -7,9 +7,9 @@ import * as __rspack_external_fs from "fs";
 
 
 // access namespace
-console.log.bind(__rspack_external_fs);
+console.log.bind(__rspack_external_fs)
 
-
+;
 export { __rspack_external_fs as ns };
 
 ```
@@ -24,7 +24,7 @@ import fs, { readFile } from "fs";
 // ./other.js
 
 /* export default */ const other = (fs);
-
+;
 
 // fs?22cf
 

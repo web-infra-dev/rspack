@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use itertools::Itertools;
 use rspack_core::{
-  BoxDependency, ConstDependency, DependencyRange, DependencyType, EvaluatedInlinableValue,
-  ImportPhase,
+  BoxDependency, ConstDependency, DependencyLocation, DependencyRange, DependencyType,
+  EvaluatedInlinableValue, ImportPhase,
 };
 use rspack_util::{SpanExt, concat_string, ryu_js, swc::AstSubRangeExt};
 use swc_next_ecma_ast::{
@@ -79,6 +79,22 @@ fn create_default_exported_namespace_dependency(
   Some(dep)
 }
 
+/// Removes a whole export statement, keeping the semicolon that ASI inserted before it.
+fn remove_export_statement(
+  parser: &mut JavascriptParser,
+  span: Span,
+  loc: Option<DependencyLocation>,
+) {
+  let keep_semicolon = parser.is_asi_position(span.start);
+  parser.add_presentational_dependency(Arc::new(ESMExportHeaderDependency::new(
+    span.into(),
+    None,
+    keep_semicolon,
+    loc,
+  )));
+  parser.unset_asi_position(span.end);
+}
+
 #[rspack_macros::implemented_javascript_parser_hooks(builtin)]
 impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin {
   fn export(&self, parser: &mut JavascriptParser<'p>, statement: ExportLocal) -> Option<bool> {
@@ -86,11 +102,11 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     let statement_span = statement.span(ast);
     let range = DependencyRange::from(statement_span);
     let loc = parser.to_dependency_location(range);
-    let dep = ESMExportHeaderDependency::new(
-      statement_span.into(),
-      statement.declaration_span(ast).map(|span| span.into()),
-      loc,
-    );
+    let Some(declaration_span) = statement.declaration_span(ast) else {
+      remove_export_statement(parser, statement_span, loc);
+      return Some(true);
+    };
+    let dep = ESMExportHeaderDependency::new(range, Some(declaration_span.into()), false, loc);
     parser.add_presentational_dependency(Arc::new(dep));
     Some(true)
   }
@@ -104,10 +120,9 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     let ast = parser.ast.ast;
     let statement_span = statement.span(ast);
     parser.last_esm_import_order += 1;
-    let clean_dep = ConstDependency::new(statement_span.into(), "".into());
-    parser.add_presentational_dependency(Arc::new(clean_dep));
     let range = DependencyRange::from(statement_span);
     let loc = parser.to_dependency_location(range);
+    remove_export_statement(parser, statement_span, loc.clone());
     let attributes = get_import_attributes(ast, statement.attributes(ast));
     let resource_identifier = create_resource_identifier_for_esm_dependency(
       source,
@@ -231,10 +246,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
         loc,
       ))
     };
-    let is_asi_safe = !parser.is_asi_position(statement_span.start);
-    if !is_asi_safe {
-      parser.set_asi_position(statement_span.end);
-    }
     parser.add_dependency(dep);
     Some(true)
   }
@@ -291,10 +302,6 @@ impl<'p, 'a> JavascriptParserPlugin<'p, 'a> for ESMExportDependencyParserPlugin 
     );
     if export_name.is_none() {
       parser.build_info.all_star_exports.push(dep.id);
-    }
-    let is_asi_safe = !parser.is_asi_position(statement_span.start);
-    if !is_asi_safe {
-      parser.set_asi_position(statement_span.end);
     }
     parser.add_dependency(BoxDependency::new(dep));
     Some(true)

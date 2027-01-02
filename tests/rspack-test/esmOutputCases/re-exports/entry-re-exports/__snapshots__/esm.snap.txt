@@ -13,8 +13,8 @@ exports.M = 2
 },
 });
 // ./foo.js
-const foo_foo = 1;
-
+const foo_foo = 1
+;
 
 // ./index.js
 

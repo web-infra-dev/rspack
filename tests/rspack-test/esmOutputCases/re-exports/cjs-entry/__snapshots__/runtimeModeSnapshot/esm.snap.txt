@@ -18,7 +18,7 @@ exports.bar = 2
 makeNamespaceObject(exports);
 /* import */ var _bar__rspack_import_0 = /*#__PURE__*/ rspackRequire(/*! ./bar */ "./bar.js");
 const foo = 1
-
+;
 
 definePropertyGetters(exports, {
   bar: () => (/* reexport safe */ _bar__rspack_import_0.bar)

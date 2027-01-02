@@ -6,7 +6,7 @@ import { util } from "../shared/util.mjs";
 
 const feature = () => `feature:${util}`
 
-
+;
 /* export default */ const src_feature = (feature);
 
 var feature_answer = (/* inlined export .answer */42);
@@ -48,9 +48,9 @@ export { label };
 
 ```mjs title=outside_dep_js.mjs
 // ./outside/dep.js
-const outside = 'outside';
+const outside = 'outside'
 
-
+;
 
 export { outside };
 
@@ -63,9 +63,9 @@ import { outside } from "../outside_dep_js.mjs";
 
 
 const util = `util:${outside}`
-const answer = 42;
+const answer = 42
 
-
+;
 
 export { answer, util };
 
