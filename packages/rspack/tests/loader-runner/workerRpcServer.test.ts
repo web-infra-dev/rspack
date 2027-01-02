@@ -127,7 +127,6 @@ describe('loader-runner WorkerRpcServer lifecycle', () => {
   beforeAll(() => {
     rs.stubGlobal('WEBPACK_VERSION', '5.0.0');
     rs.stubGlobal('RSPACK_VERSION', '0.0.0');
-    rs.stubGlobal('IS_BROWSER', false);
   });
 
   afterAll(() => {

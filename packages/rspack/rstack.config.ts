@@ -268,5 +268,6 @@ define.lib({
 });
 
 define.test({
+  setupFiles: ['./tests/setup.ts'],
   include: ['tests/**/*.test.ts'],
 });

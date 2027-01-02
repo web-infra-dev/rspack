@@ -17,8 +17,8 @@ import type { InfrastructureLogging } from '../config';
 import { ThreadsafeOutputNodeFS } from '../FileSystem';
 import { createConsoleLogger } from '../logging/createConsoleLogger';
 import NativeWatchFileSystem from '../NativeWatchFileSystem';
+import { IS_WASI_BINDING } from '../util/bindingTarget';
 import type { InputFileSystem, OutputFileSystem } from '../util/fs';
-import { IS_WASI_BINDING } from '../util/isWasmBinding';
 import NodeWatchFileSystem from './NodeWatchFileSystem';
 import nodeConsole from './nodeConsole';
 
