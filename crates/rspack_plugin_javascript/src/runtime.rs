@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::{fmt::Write, sync::LazyLock};
 
 use rayon::prelude::*;
 use rspack_collections::IdentifierLinkedMap;
@@ -102,12 +102,12 @@ pub async fn render_chunk_modules(
     inlined_modules.is_some_and(|entries| entries.contains_key(&module.identifier()))
   };
   let render = |module| {
-    render_module(
+    render_module_parts(
       compilation,
       chunk_ukey,
       module,
       all_strict,
-      true,
+      ModuleRenderMode::ChunkFactory,
       true,
       output_path,
       hooks,
@@ -174,25 +174,95 @@ pub async fn render_chunk_modules(
   });
 
   let mut chunk_init_fragments = ChunkInitFragments::default();
-  let mut module_sources = Vec::with_capacity(module_code_array.len());
-  for (_, source, fragments) in module_code_array {
+  let modules = module_code_array.into_iter().map(|(_, module, fragments)| {
     chunk_init_fragments.extend(fragments);
-    module_sources.push(source);
-  }
-  let module_sources = module_sources
-    .into_par_iter()
-    .fold(ConcatSource::default, |mut output, source| {
-      output.add(source);
-      output
-    })
-    .collect::<Vec<ConcatSource>>();
+    module
+  });
 
   let mut sources = ConcatSource::default();
-  sources.add(RawStringSource::from_static("{\n"));
-  sources.add(ConcatSource::new(module_sources));
-  sources.add(RawStringSource::from_static("\n}"));
+  // The hook set and factory syntax are shared by every module in the chunk.
+  if !has_factory_hooks(hooks) {
+    // Every factory starts with the previous factory's closing delimiter.
+    // Only the first one needs the opening brace instead, once order is known.
+    let (_, closing) = factory_delimiters(compilation);
+    for (index, mut module) in modules.enumerate() {
+      if index == 0 {
+        debug_assert!(module.prefix.starts_with(closing));
+        module.prefix.replace_range(..closing.len(), "{\n");
+      }
+      module.append_to(&mut sources);
+    }
+    sources.add(RawStringSource::from(concat_string!(closing, "\n}")));
+  } else {
+    // A hook can return a large source tree. Flatten these in parallel, in order.
+    let batches = modules
+      .collect::<Vec<_>>()
+      .into_par_iter()
+      .fold(ConcatSource::default, |mut batch, module| {
+        module.append_to(&mut batch);
+        batch
+      })
+      .collect::<Vec<_>>();
+    sources.add(RawStringSource::from_static("{\n"));
+    for batch in batches {
+      sources.add(batch);
+    }
+    sources.add(RawStringSource::from_static("\n}"));
+  }
 
   Ok(Some((sources.boxed(), chunk_init_fragments)))
+}
+
+fn has_factory_hooks(hooks: &JavascriptModulesPluginHooks) -> bool {
+  !hooks.render_module_container.is_empty() || !hooks.render_module_package.is_empty()
+}
+
+// A factory is either `"id"(args) { ... },` or `"id": (function (args) { ... }),`.
+fn factory_delimiters(compilation: &Compilation) -> (&'static str, &'static str) {
+  if compilation
+    .options
+    .output
+    .environment
+    .supports_method_shorthand()
+  {
+    ("(", "\n\n},\n")
+  } else {
+    (": (function (", "\n\n}),\n")
+  }
+}
+
+enum ModuleRenderMode {
+  Inline,
+  Factory,
+  ChunkFactory,
+}
+
+struct RenderedModule {
+  prefix: String,
+  body: BoxSource,
+}
+
+impl RenderedModule {
+  fn from_source(body: BoxSource) -> Self {
+    Self {
+      prefix: String::new(),
+      body,
+    }
+  }
+
+  fn append_to(self, sources: &mut ConcatSource) {
+    sources.add(RawStringSource::from(self.prefix));
+    sources.add(self.body);
+  }
+
+  fn into_source(self) -> BoxSource {
+    if self.prefix.is_empty() {
+      return self.body;
+    }
+    let mut sources = ConcatSource::default();
+    self.append_to(&mut sources);
+    sources.boxed()
+  }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -208,6 +278,39 @@ pub async fn render_module(
   runtime_template: &RuntimeCodeTemplate,
   module_runtime_scope: Option<&str>,
 ) -> Result<Option<(BoxSource, ChunkInitFragments)>> {
+  let result = render_module_parts(
+    compilation,
+    chunk_ukey,
+    module,
+    all_strict,
+    if factory {
+      ModuleRenderMode::Factory
+    } else {
+      ModuleRenderMode::Inline
+    },
+    render_preserved_asset_import_fragment,
+    output_path,
+    hooks,
+    runtime_template,
+    module_runtime_scope,
+  )
+  .await?;
+  Ok(result.map(|(module, fragments)| (module.into_source(), fragments)))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn render_module_parts(
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  module: &dyn Module,
+  all_strict: bool,
+  mode: ModuleRenderMode,
+  render_preserved_asset_import_fragment: bool,
+  output_path: &str,
+  hooks: &JavascriptModulesPluginHooks,
+  runtime_template: &RuntimeCodeTemplate,
+  module_runtime_scope: Option<&str>,
+) -> Result<Option<(RenderedModule, ChunkInitFragments)>> {
   let module_identifier = module.identifier();
   let chunk = compilation
     .build_chunk_graph_artifact
@@ -287,18 +390,6 @@ pub async fn render_module(
     }
   };
 
-  /*
-  If supports method shorthand, render function factory as:
-  "./module.js"(module) { code }
-  Otherwise render as:
-  "./module.js": (function(module) { code })
-  */
-  let use_method_shorthand = compilation
-    .options
-    .output
-    .environment
-    .supports_method_shorthand();
-
   hooks
     .render_module_content
     .call(
@@ -312,11 +403,10 @@ pub async fn render_module(
     )
     .await?;
 
-  let sources = if factory {
-    let mut sources = ConcatSource::default();
+  let rendered = if !matches!(mode, ModuleRenderMode::Inline) {
     let module_id = ChunkGraph::get_module_id(&compilation.module_ids_artifact, module_identifier)
-      .expect("should have module_id in render_module");
-    sources.add(RawStringSource::from(module_id.to_json()));
+      .expect("should have module_id in render_module")
+      .to_json();
 
     let mut post_module_container = {
       let runtime_requirements = ChunkGraph::get_module_runtime_requirements(
@@ -376,20 +466,17 @@ pub async fn render_module(
         ("", "")
       };
 
-      // Without wrapper hooks the module ID and container can share one source.
-      let direct =
-        hooks.render_module_container.is_empty() && hooks.render_module_package.is_empty();
-      let mut container_sources = if direct {
-        std::mem::take(&mut sources)
+      let (opening, closing) = factory_delimiters(compilation);
+      let direct = !has_factory_hooks(hooks);
+      let concatenate = direct && matches!(mode, ModuleRenderMode::ChunkFactory);
+      let strict = if module.build_info().strict && !all_strict {
+        "\"use strict\";\n"
       } else {
-        ConcatSource::default()
+        ""
       };
-      let opening = if use_method_shorthand {
-        "("
-      } else {
-        ": (function ("
-      };
-      let container_prefix = concat_string!(
+      let mut container_prefix = concat_string!(
+        if concatenate { closing } else { "" },
+        if direct { module_id.as_str() } else { "" },
         opening,
         module_prefix,
         module_argument,
@@ -397,12 +484,9 @@ pub async fn render_module(
         exports_argument,
         require_prefix,
         require_argument,
-        ") {\n"
+        ") {\n",
+        strict,
       );
-      container_sources.add(RawStringSource::from(container_prefix));
-      if module.build_info().strict && !all_strict {
-        container_sources.add(RawStringSource::from_static("\"use strict\";\n"));
-      }
       if need_require
         && runtime_template.render_mode() == RuntimeGlobalsRenderMode::RspackContext
         && compilation
@@ -417,7 +501,8 @@ pub async fn render_module(
           .rspack_context_property_name()
           .expect("Rspack namespace helper");
         // A webpack interceptor can call the original factory with a replacement loader.
-        container_sources.add(RawStringSource::from(format!(
+        #[expect(clippy::unwrap_used)]
+        write!(container_prefix,
           r#"if (typeof {scope} === "function") {scope} = (function(require) {{
   var context = Object.create(require, {{
     r: {{ configurable: true, value: require }},
@@ -430,24 +515,26 @@ pub async fn render_module(
   }}) : context;
 }})({scope});
 "#
-        )));
+        ).unwrap();
       }
-      container_sources.add(render_source.source);
-
-      if use_method_shorthand {
-        container_sources.add(RawStringSource::from_static("\n\n},\n"));
-      } else {
-        container_sources.add(RawStringSource::from_static("\n\n}),\n"));
+      let container = RenderedModule {
+        prefix: container_prefix,
+        body: render_source.source,
+      };
+      if concatenate {
+        return Ok(Some((container, module_chunk_init_fragments)));
       }
-
+      let mut source = ConcatSource::default();
+      container.append_to(&mut source);
+      source.add(RawStringSource::from_static(closing));
       if direct {
         return Ok(Some((
-          container_sources.boxed(),
+          RenderedModule::from_source(source.boxed()),
           module_chunk_init_fragments,
         )));
       }
       RenderSource {
-        source: container_sources.boxed(),
+        source: source.boxed(),
       }
     };
 
@@ -477,8 +564,11 @@ pub async fn render_module(
       )
       .await?;
 
-    sources.add(post_module_package.source);
-    sources.boxed()
+    // The hooks see the complete function container without the module ID.
+    RenderedModule {
+      prefix: module_id,
+      body: post_module_package.source,
+    }
   } else {
     hooks
       .render_module_package
@@ -492,10 +582,10 @@ pub async fn render_module(
       )
       .await?;
 
-    render_source.source
+    RenderedModule::from_source(render_source.source)
   };
 
-  Ok(Some((sources, module_chunk_init_fragments)))
+  Ok(Some((rendered, module_chunk_init_fragments)))
 }
 
 pub async fn render_chunk_runtime_modules(
