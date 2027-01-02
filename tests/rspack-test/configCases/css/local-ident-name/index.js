@@ -73,3 +73,11 @@ it("should have correct local ident for css export locals", async () => {
   expect(hashLocalCustom).toMatchFileSnapshotSync(getSnapshotPath("hash-local-custom.txt"));
   expect(less).toMatchFileSnapshotSync(path.join(__SNAPSHOT__, "less.txt"));
 });
+
+it("should omit the trailing .module from the fileprefix placeholder", async () => {
+  const styles = await import("./style.module.css?fileprefix");
+  expect(styles.simple).toBe("style__style.module__simple");
+
+  const plain = await import("./style.theme.css?fileprefix");
+  expect(plain.simple).toBe("style.theme__style.theme__simple");
+});

@@ -71,6 +71,13 @@ const common = defineConfig({
             },
           },
           {
+            resourceQuery: /\?fileprefix$/,
+            type: 'css/module',
+            generator: {
+              localIdentName: '[fileprefix]__[name]__[local]',
+            },
+          },
+          {
             resourceQuery: /\?file-local$/,
             generator: {
               localIdentName: '[file]__[local]',
