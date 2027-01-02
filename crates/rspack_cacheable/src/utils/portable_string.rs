@@ -1,20 +1,23 @@
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 use camino::Utf8Path as Path;
 use regex::Regex;
 use sugar_path::SugarPath;
 
-use crate::{ContextGuard, Result, cacheable, with::AsConverter};
+use crate::{
+  ContextGuard, Result, cacheable,
+  with::{AsConverter, AsRefStr},
+};
 
 static PATH_REGEX: LazyLock<Regex> = LazyLock::new(|| {
   #[cfg(windows)]
   {
-    Regex::new(r"(^|[^a-zA-Z0-9./\\])([a-zA-Z]:\\([^/\\ \t\n\r?=,;:#&|!]+\\)*)")
+    Regex::new(r"(?:^|[^a-zA-Z0-9./\\])([a-zA-Z]:\\(?:[^/\\ \t\n\r?=,;:#&|!]+\\)*)")
       .expect("Invalid regex pattern")
   }
   #[cfg(not(windows))]
   {
-    Regex::new(r"(^|[^a-zA-Z0-9./\\])(/([^/\\ \t\n\r?=,;:#&|!]+/)*)")
+    Regex::new(r"(?:^|[^a-zA-Z0-9./\\])(/(?:[^/\\ \t\n\r?=,;:#&|!]+/)*)")
       .expect("Invalid regex pattern")
   }
 });
@@ -67,23 +70,29 @@ static PROJECT_ROOT_PATH_REGEX: LazyLock<Regex> = LazyLock::new(|| {
 #[cacheable(crate=crate, hashable)]
 pub struct PortableString {
   /// The string with paths converted to portable format using <project_root> placeholder
-  content: String,
+  #[cacheable(with=AsRefStr)]
+  content: Cow<'static, str>,
 }
 
 impl PortableString {
-  /// Create a portable string, converting absolute paths to use <project_root> placeholder
-  pub fn new(content: &str, project_root: Option<&Path>) -> Self {
+  /// Borrow interned identifiers when path conversion is disabled.
+  pub fn new(content: &'static str, project_root: Option<&Path>) -> Self {
     let Some(project_root) = project_root else {
       return Self {
-        content: content.to_string(),
+        content: Cow::Borrowed(content),
       };
     };
+    Self {
+      content: Cow::Owned(Self::portable(content, project_root)),
+    }
+  }
 
+  fn portable(content: &str, project_root: &Path) -> String {
     let mut result = String::with_capacity(content.len());
     let mut last_end = 0;
 
     for cap in PATH_REGEX.captures_iter(content) {
-      let path_match = cap.get(2).expect("PATH_REGEX should have capture group 2");
+      let path_match = cap.get(1).expect("PATH_REGEX should have capture group 1");
 
       result.push_str(&content[last_end..path_match.start()]);
 
@@ -107,17 +116,17 @@ impl PortableString {
     // Add remaining content
     result.push_str(&content[last_end..]);
 
-    Self { content: result }
+    result
   }
 
   /// Convert back to string, replacing <project_root> with actual project_root
   pub fn into_path_string(self, project_root: Option<&Path>) -> String {
     let Some(project_root) = project_root else {
-      return self.content;
+      return self.content.into_owned();
     };
 
     if !self.content.contains(PROJECT_ROOT_PLACEHOLDER) {
-      return self.content;
+      return self.content.into_owned();
     }
 
     let content = &self.content;
@@ -165,7 +174,13 @@ where
   where
     Self: Sized,
   {
-    Ok(Self::new(data.as_ref(), guard.project_root()))
+    let content = match guard.project_root() {
+      Some(root) => Self::portable(data.as_ref(), root),
+      None => data.as_ref().to_owned(),
+    };
+    Ok(Self {
+      content: Cow::Owned(content),
+    })
   }
 
   fn deserialize(self, guard: &ContextGuard) -> Result<T> {

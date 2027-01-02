@@ -102,16 +102,46 @@ pub struct RspackComment<'a> {
   pub text: &'a str,
 }
 
+#[derive(Debug)]
+pub enum CommentList<'a> {
+  One(RspackComment<'a>),
+  Many(Vec<RspackComment<'a>>),
+}
+
+impl<'a> std::ops::Deref for CommentList<'a> {
+  type Target = [RspackComment<'a>];
+
+  fn deref(&self) -> &Self::Target {
+    match self {
+      Self::One(comment) => std::slice::from_ref(comment),
+      Self::Many(comments) => comments,
+    }
+  }
+}
+
 #[derive(Debug, Default)]
 pub struct RspackComments<'a> {
-  pub leading: FxHashMap<u32, Vec<RspackComment<'a>>>,
-  pub trailing: FxHashMap<u32, Vec<RspackComment<'a>>>,
+  pub leading: FxHashMap<u32, CommentList<'a>>,
+  pub trailing: FxHashMap<u32, CommentList<'a>>,
 }
 
 impl<'a> RspackComments<'a> {
   pub fn from_ast(ast: &'a Ast<'a>) -> Self {
     let source = ast.source();
     let mut comments = Self::default();
+    let mut leading = 0;
+    let mut trailing = 0;
+    for group in ast
+      .comments()
+      .chunk_by(|a, b| a.attached_to == b.attached_to && a.position == b.position)
+    {
+      match group[0].position {
+        CommentPosition::Leading => leading += 1,
+        CommentPosition::Trailing => trailing += 1,
+      }
+    }
+    comments.leading.reserve(leading);
+    comments.trailing.reserve(trailing);
     for comment in ast.comments() {
       let value = ast.get_utf8(comment.value(source.as_bytes()));
       let item = RspackComment {
@@ -119,18 +149,21 @@ impl<'a> RspackComments<'a> {
         kind: comment.kind,
         text: value,
       };
-      match comment.position {
-        CommentPosition::Leading => comments
-          .leading
-          .entry(comment.attached_to)
-          .or_default()
-          .push(item),
-        CommentPosition::Trailing => comments
-          .trailing
-          .entry(comment.attached_to)
-          .or_default()
-          .push(item),
-      }
+      let map = match comment.position {
+        CommentPosition::Leading => &mut comments.leading,
+        CommentPosition::Trailing => &mut comments.trailing,
+      };
+      map
+        .entry(comment.attached_to)
+        .and_modify(|list| match list {
+          CommentList::One(first) => {
+            let mut items = Vec::with_capacity(4);
+            items.extend([*first, item]);
+            *list = CommentList::Many(items);
+          }
+          CommentList::Many(items) => items.push(item),
+        })
+        .or_insert(CommentList::One(item));
     }
     comments
   }
@@ -167,7 +200,7 @@ pub fn get_swc_next_comments(
     .get(&lo)
     .into_iter()
     .chain(comments.trailing.get(&hi))
-    .flatten()
+    .flat_map(|list| list.iter())
   {
     if visited.insert(comment.span) {
       result.push((

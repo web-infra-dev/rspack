@@ -2,8 +2,8 @@ use rspack_intern::Atom;
 use rustc_hash::FxHashSet;
 
 use crate::{
-  CanInlineUse, DependencyId, ExportInfo, ExportInfoData, ExportProvided, ExportsInfoData,
-  RuntimeSpec, UsageState,
+  CanInlineUse, DependencyId, ExportInfoData, ExportProvided, ExportsInfoData, RuntimeSpec,
+  UsageState,
 };
 
 impl ExportsInfoData {
@@ -173,7 +173,12 @@ impl ExportsInfoData {
     self.other_exports_info_mut().reset_provide_info();
   }
 
-  pub fn ensure_export_info(&mut self, name: &Atom) -> ExportInfo {
-    self.ensure_owned_export_info(name).id()
+  pub fn ensure_export_info(&mut self, name: &Atom) -> &mut ExportInfoData {
+    if name == ExportInfoData::SIDE_EFFECTS_ONLY_NAME {
+      // Keep the named entry, but resolve the reserved name to the side-effects slot.
+      self.ensure_owned_export_info(name);
+      return self.side_effects_only_info_mut();
+    }
+    self.ensure_owned_export_info(name)
   }
 }

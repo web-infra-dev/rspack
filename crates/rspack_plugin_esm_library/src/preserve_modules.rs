@@ -103,7 +103,7 @@ fn module_resource_path(module: &dyn Module) -> Option<PathBuf> {
   // path from `name_for_condition`, which strips the loader chain and query
   // string.
   let name = module.name_for_condition()?;
-  let path = PathBuf::from(name.as_ref());
+  let path = PathBuf::from(name);
   if path.is_absolute() { Some(path) } else { None }
 }
 

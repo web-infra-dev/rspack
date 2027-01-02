@@ -52,6 +52,9 @@ impl BuildChunkGraphArtifact {
     self.get_reuse_info_legacy(this_compilation)
   }
 
+  // `RuntimeSpec`'s `OnceCell` only caches the derived key string; `Hash`/`Eq`
+  // depend on its immutable bitmap, so keying a map by it is sound.
+  #[allow(clippy::mutable_key_type)]
   fn get_reuse_info_legacy(
     &self,
     this_compilation: &Compilation,

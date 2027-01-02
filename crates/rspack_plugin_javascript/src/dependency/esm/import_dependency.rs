@@ -9,8 +9,8 @@ use rspack_core::{
   DependencyCondition, DependencyConditionFn, DependencyId, DependencyRange, DependencyTemplate,
   DependencyTemplateType, DependencyType, ExportsInfoArtifact, ImportAttributes, ImportPhase,
   ModuleDependency, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection,
-  ReferencedSpecifier, ResourceIdentifier, RuntimeSpec, SideEffectsStateArtifact, TemplateContext,
-  TemplateReplaceSource, UsedByExports, UsedByExportsCondition,
+  ReferencedSpecifier, ResourceIdentifier, RuntimeSpec, RuntimeSpecRef, SideEffectsStateArtifact,
+  TemplateContext, TemplateReplaceSource, UsedByExports, UsedByExportsCondition,
   create_dynamic_import_referenced_exports, create_exports_object_referenced,
 };
 
@@ -120,7 +120,7 @@ impl Dependency for ImportDependency {
     module_graph: &rspack_core::ModuleGraph,
     module_graph_cache: &ModuleGraphCacheArtifact,
     exports_info_artifact: &ExportsInfoArtifact,
-    _runtime: Option<&rspack_core::RuntimeSpec>,
+    _runtime: Option<RuntimeSpecRef<'_>>,
   ) -> Vec<rspack_core::ReferencedExport> {
     if self.phase.is_source() {
       return create_exports_object_referenced();

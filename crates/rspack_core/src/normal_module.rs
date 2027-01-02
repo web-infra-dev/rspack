@@ -21,9 +21,9 @@ use crate::{
   ConcatenationBailout, ConnectionState, Context, DependenciesBlock, DependenciesBlockData,
   FactoryMetaStore, GenerateContext, GeneratorOptions, LibIdentOptions, Module,
   ModuleBuildResultState, ModuleCodeGenerationContext, ModuleGraph, ModuleGraphCacheArtifact,
-  ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices, ModuleType,
-  NeedBuildContext, NormalModuleCreateData, OptimizationBailoutItem, OutputOptions, ParseContext,
-  ParseResult, ParserAndGenerator, ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext,
+  ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleOptions, ModuleType, NeedBuildContext,
+  NormalModuleCreateData, OptimizationBailoutItem, OutputOptions, ParseContext, ParseResult,
+  ParserAndGenerator, ParserOptions, Resolve, RspackLoaderRunnerPlugin, RunnerContext,
   RuntimeGlobals, RuntimeSpec, SideEffectsStateArtifact, SnapshotValidationResult, SourceType,
   ValueCacheVersions, cache::FileSystemInfo, contextify, contextify_source_map,
   contextify_source_url, diagnostics::ModuleBuildError, get_context, impl_module_state,
@@ -105,8 +105,9 @@ pub struct NormalModule {
   loaders: Vec<BoxLoader>,
   loader_metadata: Option<LoaderMetadataList>,
 
-  /// Matched rule effects used to resolve parser, generator, and resolve options.
-  effect_indices: ModuleRuleEffectIndices,
+  /// Shared options resolved by the factory for the matched rules and module type.
+  #[debug(skip)]
+  rule_options: Arc<ModuleRuleOptions>,
   /// enable/disable extracting source map
   extract_source_map: Option<bool>,
 
@@ -168,13 +169,15 @@ impl NormalModule {
       id,
       context: data.context.unwrap_or_else(|| get_context(&resource_data)),
       request: (data.request != id.as_str()).then(|| data.request.into_boxed_str()),
-      user_request: (data.user_request != resource_data.resource())
-        .then(|| data.user_request.into_boxed_str()),
+      user_request: data
+        .user_request
+        .filter(|s| s != resource_data.resource())
+        .map(String::into_boxed_str),
       raw_request: data.raw_request.into_boxed_str(),
       module_type: data.module_type,
       layer: data.layer,
       parser_and_generator: data.parser_and_generator,
-      effect_indices: data.effect_indices,
+      rule_options: data.rule_options,
       match_resource: data.match_resource,
       resource_data,
       loaders: data.loaders,
@@ -271,21 +274,12 @@ impl NormalModule {
     hasher.digest(&output_options.hash_digest)
   }
 
-  pub fn get_parser_options(&self, module_options: &ModuleOptions) -> Option<Arc<ParserOptions>> {
-    module_options
-      .get_rule_options(&self.effect_indices, self.module_type)
-      .parser
-      .clone()
+  pub fn get_parser_options(&self) -> Option<&ParserOptions> {
+    self.rule_options.parser.as_deref()
   }
 
-  pub fn get_generator_options(
-    &self,
-    module_options: &ModuleOptions,
-  ) -> Option<Arc<GeneratorOptions>> {
-    module_options
-      .get_rule_options(&self.effect_indices, self.module_type)
-      .generator
-      .clone()
+  pub fn get_generator_options(&self) -> Option<&GeneratorOptions> {
+    self.rule_options.generator.as_deref()
   }
 
   pub fn asset_filename_override(&self) -> Option<crate::Filename> {
@@ -498,10 +492,7 @@ impl Module for NormalModule {
       return Ok(BoxModule::new(self));
     }
 
-    let rule_options = build_context
-      .compiler_options
-      .module
-      .get_rule_options(&self.effect_indices, self.module_type);
+    let rule_options = &self.rule_options;
     let is_binary = rule_options
       .generator
       .as_deref()
@@ -661,10 +652,7 @@ impl Module for NormalModule {
     }
 
     let module_graph = compilation.get_module_graph();
-    let rule_options = compilation
-      .options
-      .module
-      .get_rule_options(&self.effect_indices, self.module_type);
+    let rule_options = &self.rule_options;
     for source_type in self.source_types(module_graph) {
       let in_concatenation = concatenation_scope.is_some();
       let generation_result = self
@@ -712,8 +700,8 @@ impl Module for NormalModule {
     Ok(hasher.digest(&compilation.options.output.hash_digest))
   }
 
-  fn name_for_condition(&self) -> Option<Box<str>> {
-    Some(self.name_for_condition_str().into())
+  fn name_for_condition(&self) -> Option<&str> {
+    Some(self.name_for_condition_str())
   }
 
   fn lib_ident(&self, options: LibIdentOptions) -> Option<Cow<'_, str>> {
@@ -725,11 +713,8 @@ impl Module for NormalModule {
     Some(Cow::Owned(ident))
   }
 
-  fn get_resolve_options(&self, module_options: &ModuleOptions) -> Option<Arc<Resolve>> {
-    module_options
-      .get_rule_options(&self.effect_indices, self.module_type)
-      .resolve
-      .clone()
+  fn get_resolve_options(&self, _module_options: &ModuleOptions) -> Option<Arc<Resolve>> {
+    self.rule_options.resolve.clone()
   }
 
   fn get_context(&self) -> Option<&Context> {

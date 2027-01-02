@@ -43,6 +43,7 @@ pub enum OptimizationBailoutItem {
     #[cacheable(with=Unsupported)]
     reason: ConcatenationBailout,
   },
+  CallWithSideEffects,
 }
 
 impl OptimizationBailoutItem {
@@ -74,6 +75,7 @@ impl OptimizationBailoutItem {
         write!(message, "{loc}").expect("infallible write to String");
         Cow::Owned(message)
       }
+      Self::CallWithSideEffects => Cow::Borrowed("Call with side effects"),
     }
   }
 }

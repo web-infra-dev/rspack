@@ -214,9 +214,17 @@ pub fn module_get_original_source<'env>(
 }
 
 #[napi(ts_args_type = "module: Module")]
-pub fn module_get_name_for_condition(module: Object<'_>) -> Result<Either<String, ()>> {
+pub fn module_get_name_for_condition<'env>(
+  env: &'env Env,
+  module: Object<'env>,
+) -> Result<Either<JsString<'env>, ()>> {
   let module = unsafe { ModuleHandle::from_napi_ref(module.value().env, module.raw())? };
-  module.name_for_condition()
+  module.with_local_ref(|module| {
+    Ok(match module.name_for_condition() {
+      Some(name) => Either::A(env.create_string(name)?),
+      None => Either::B(()),
+    })
+  })
 }
 
 #[napi(
@@ -577,15 +585,6 @@ impl ModuleHandle {
     });
 
     Ok(Either::A(result))
-  }
-
-  pub fn name_for_condition(&self) -> napi::Result<Either<String, ()>> {
-    self.with_local_ref(|module| {
-      Ok(match module.name_for_condition() {
-        Some(s) => Either::A(s.into()),
-        None => Either::B(()),
-      })
-    })
   }
 
   pub fn blocks(&self) -> napi::Result<Vec<AsyncDependenciesBlockWrapper>> {

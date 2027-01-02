@@ -1,38 +1,32 @@
 mod plugin;
 
-use std::borrow::Cow;
-
 pub use plugin::ReactRefreshLoaderPlugin;
 use rspack_core::RunnerContext;
 use rspack_error::Result;
-use rspack_loader_runner::{Identifier, Loader, LoaderContext};
+use rspack_loader_runner::{Loader, LoaderContext, LoaderRequest};
 
 pub struct ReactRefreshLoader {
-  request: Identifier,
+  request: LoaderRequest,
 }
 
 impl Default for ReactRefreshLoader {
   fn default() -> Self {
-    Self {
-      request: REACT_REFRESH_LOADER_REQUEST.into(),
-    }
+    Self::new(REACT_REFRESH_LOADER_REQUEST)
   }
 }
 
 impl ReactRefreshLoader {
-  /// Panics:
-  /// Panics if `request` passed in is not starting with `builtin:react-refresh-loader`.
-  pub fn with_request(mut self, request: Identifier) -> Self {
-    debug_assert!(request.starts_with(REACT_REFRESH_LOADER_REQUEST));
-    self.request = request;
-    self
+  pub fn new(request: &str) -> Self {
+    Self {
+      request: LoaderRequest::builtin(request),
+    }
   }
 }
 
 #[async_trait::async_trait]
 impl Loader<RunnerContext> for ReactRefreshLoader {
-  fn request(&self) -> Cow<'_, str> {
-    Cow::Borrowed(self.request.as_str())
+  fn request(&self) -> &LoaderRequest {
+    &self.request
   }
 
   async fn run(&self, loader_context: &mut LoaderContext<RunnerContext>) -> Result<()> {

@@ -1,0 +1,15 @@
+```mjs title=main.mjs
+import { __webpack_require__ } from "./runtime.mjs";
+import { getNamespace, getNamespace_0, getNamespace_1 } from "./shared.mjs";
+const lib = __webpack_require__("./lib.cjs");
+var lib_namespace = /*#__PURE__*/getNamespace(lib);
+export { lib_namespace as ns, number_namespace as number };
+export { Function, captured, other, read } from "./shared.mjs";
+```
+
+```mjs title=shared.mjs
+import { __webpack_require__ } from "./runtime.mjs";
+const lib = __webpack_require__("./lib.cjs");
+var lib_namespace = /*#__PURE__*/getNamespace(lib);
+export { Function, getNamespace, getNamespace_0, getNamespace_1, getNamespace_2, numberother_namespace as other, publisher_namespaceObject, read, replace_namespace as captured };
+```

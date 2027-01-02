@@ -7,15 +7,16 @@ use std::{
 use rayon::prelude::*;
 use rspack_collections::{IdentifierMap, IdentifierSet};
 use rspack_core::{
-  AsyncModulesArtifact, BoxModule, Compilation, CompilationFinishModules,
+  AsyncModulesArtifact, BoxModule, BuildMetaExportsType, Compilation, CompilationFinishModules,
   CompilationOptimizeDependencies, ConnectionState, DependencyExtraMeta, DependencyId,
-  ExportProvided, ExportsInfoArtifact, FactoryMeta, GetTargetResult, Logger, Module,
-  ModuleFactoryCreateData, ModuleGraph, ModuleGraphConnection, ModuleIdentifier,
-  NormalModuleFactoryModule, NormalModuleFactoryModuleData, OptimizationBailoutItem, Plugin,
-  ResolvedExportInfoTarget, SideEffectsDoOptimize, SideEffectsDoOptimizeMoveTarget,
-  SideEffectsOptimizeArtifact, SideEffectsState, SideEffectsStateArtifact,
+  ExportProvided, ExportsInfoArtifact, ExportsType, FactoryMeta, GetTargetResult, Logger, Module,
+  ModuleFactoryCreateData, ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection,
+  ModuleIdentifier, NormalModuleFactoryModule, NormalModuleFactoryModuleData, Plugin,
+  ResolveFilterFnTy, ResolvedExportInfoTarget, SideEffectsDoOptimize,
+  SideEffectsDoOptimizeMoveTarget, SideEffectsOptimizeArtifact, SideEffectsState,
+  SideEffectsStateArtifact, UsedNamePath,
   build_module_graph::BuildModuleGraphArtifact,
-  can_move_target, get_target,
+  can_move_target, copy_export_path, get_target,
   incremental::{self, IncrementalPasses, Mutation},
 };
 use rspack_error::{Diagnostic, Result};
@@ -26,12 +27,14 @@ use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use crate::{
-  FLAG_DEPENDENCY_EXPORTS_STAGE, JS_DEFAULT_KEYWORD, deferred_pure_check_is_impure,
-  dependency::{ESMExportImportedSpecifierDependency, ESMImportSpecifierDependency},
+  Atom, FLAG_DEPENDENCY_EXPORTS_STAGE, JS_DEFAULT_KEYWORD, deferred_pure_check_is_impure,
+  dependency::{
+    CommonJsExportRequireDependency, ESMExportImportedSpecifierDependency,
+    ESMImportSpecifierDependency,
+  },
 };
 
 pub static SIDE_EFFECTS_FLAG_PLUGIN_STAGE: i32 = FLAG_DEPENDENCY_EXPORTS_STAGE + 10;
-const CALL_WITH_SIDE_EFFECTS_BAILOUT: &str = "Call with side effects";
 
 #[derive(Debug)]
 struct OwningSideEffects {
@@ -281,16 +284,7 @@ async fn finish_modules(
       *module_identifier,
       SideEffectsState {
         side_effect_free: baseline_side_effect_free && !has_impure_deferred_check,
-        optimization_bailouts_to_add: if has_impure_deferred_check {
-          vec![OptimizationBailoutItem::Message(String::from(
-            CALL_WITH_SIDE_EFFECTS_BAILOUT,
-          ))]
-        } else {
-          Vec::new()
-        },
-        optimization_bailouts_to_remove: vec![OptimizationBailoutItem::Message(String::from(
-          CALL_WITH_SIDE_EFFECTS_BAILOUT,
-        ))],
+        has_impure_deferred_check,
       },
     );
   }
@@ -310,7 +304,7 @@ async fn optimize_dependencies(
   let logger = compilation.get_logger("rspack.SideEffectsFlagPlugin");
   let start = logger.time("update connections");
 
-  let (side_effects_state_map, star_passthrough_targets) = {
+  let (side_effects_state_map, star_passthrough_targets, default_reexports) = {
     let module_graph = &build_module_graph_artifact.module_graph;
     let side_effects_state_artifact = &build_module_graph_artifact.side_effects_state_artifact;
 
@@ -339,20 +333,41 @@ async fn optimize_dependencies(
             .copied()
         })
         .flatten();
-        (*module_identifier, state, star_passthrough_target)
+        // Only these modules can confuse an interop default with a literal
+        // exports.default target. Keep ordinary ESM chains on the fast path.
+        let reexports_default = state == ConnectionState::Active(false)
+          && module.build_meta().exports_type() != BuildMetaExportsType::Namespace
+          && exports_info_artifact
+            .get_exports_info_data(module_identifier)
+            .get_read_only_export_info(&JS_DEFAULT_KEYWORD)
+            .target_is_set();
+        (
+          *module_identifier,
+          state,
+          star_passthrough_target,
+          reexports_default,
+        )
       })
       .collect();
 
     let mut side_effects_state_map: IdentifierMap<ConnectionState> =
       IdentifierMap::with_capacity_and_hasher(states.len(), Default::default());
     let mut star_passthrough_targets: IdentifierMap<ModuleIdentifier> = IdentifierMap::default();
-    for (module_identifier, state, star_passthrough_target) in states {
+    let mut default_reexports = IdentifierSet::default();
+    for (module_identifier, state, star_passthrough_target, reexports_default) in states {
+      if reexports_default {
+        default_reexports.insert(module_identifier);
+      }
       side_effects_state_map.insert(module_identifier, state);
       if let Some(target) = star_passthrough_target {
         star_passthrough_targets.insert(module_identifier, target);
       }
     }
-    (side_effects_state_map, star_passthrough_targets)
+    (
+      side_effects_state_map,
+      star_passthrough_targets,
+      default_reexports,
+    )
   };
   let module_graph = build_module_graph_artifact.get_module_graph();
 
@@ -393,29 +408,35 @@ async fn optimize_dependencies(
           continue;
         }
         let dep = module_graph.dependency_by_id(&connection.dependency_id);
-        if dep.is::<ESMExportImportedSpecifierDependency>() && modules.insert(original_module) {
+        // A redirect through require() also depends on the final module's exports type.
+        if (dep.is::<ESMExportImportedSpecifierDependency>()
+          || dep.is::<CommonJsExportRequireDependency>())
+          && modules.insert(original_module)
+        {
           affected_incoming_modules(&original_module, module_graph, modules);
         }
       }
     }
 
-    let modules: IdentifierSet = mutations.iter().fold(
-      IdentifierSet::default(),
-      |mut modules, mutation| match mutation {
-        Mutation::ModuleAdd { module } | Mutation::ModuleUpdate { module } => {
-          if modules.insert(*module) {
-            affected_incoming_modules(module, module_graph, &mut modules);
-          }
-          modules.extend(
-            module_graph
-              .get_outgoing_connections(module)
-              .map(|connection| *connection.module_identifier()),
-          );
-          modules
-        }
-        _ => modules,
-      },
-    );
+    let changed_modules = mutations.iter().filter_map(|mutation| match mutation {
+      Mutation::ModuleAdd { module } | Mutation::ModuleUpdate { module } => Some(module),
+      _ => None,
+    });
+    let mut modules = IdentifierSet::default();
+    // Walk re-exports before adding outgoing targets. Otherwise a second changed
+    // module can look visited just because the first one imports it.
+    for module in changed_modules.clone() {
+      if modules.insert(*module) {
+        affected_incoming_modules(module, module_graph, &mut modules);
+      }
+    }
+    for module in changed_modules {
+      modules.extend(
+        module_graph
+          .get_outgoing_connections(module)
+          .map(|connection| *connection.module_identifier()),
+      );
+    }
 
     tracing::debug!(target: incremental::TRACING_TARGET, passes = %IncrementalPasses::OPTIMIZE_DEPENDENCIES, %mutations, ?modules);
     let logger = compilation.get_logger("rspack.incremental.optimizeDependencies");
@@ -452,7 +473,9 @@ async fn optimize_dependencies(
           connection,
           &side_effects_state_map,
           &star_passthrough_targets,
+          &default_reexports,
           module_graph,
+          &compilation.module_graph_cache_artifact,
           exports_info_artifact,
         ),
       )
@@ -503,7 +526,9 @@ async fn optimize_dependencies(
           connection,
           &side_effects_state_map,
           &star_passthrough_targets,
+          &default_reexports,
           module_graph,
+          &compilation.module_graph_cache_artifact,
           exports_info_artifact,
         )
         .map(|i| (connection.dependency_id, i))
@@ -564,12 +589,24 @@ fn has_single_star_reexport(module: &dyn Module) -> bool {
       .all(|name| *name == *JS_DEFAULT_KEYWORD)
 }
 
+fn redirect_ids(export: Option<UsedNamePath>, ids: &[Atom]) -> UsedNamePath {
+  let suffix = ids.get(1..).unwrap_or_default();
+  let mut path = export.unwrap_or_default();
+  if !suffix.is_empty() {
+    path.reserve_exact(suffix.len());
+    path.extend(suffix.iter().cloned());
+  }
+  path
+}
+
 #[tracing::instrument("can_optimize_connection", level = "trace", skip_all)]
 fn can_optimize_connection(
   connection: &ModuleGraphConnection,
   side_effects_state_map: &IdentifierMap<ConnectionState>,
   star_passthrough_targets: &IdentifierMap<ModuleIdentifier>,
+  default_reexports: &IdentifierSet,
   module_graph: &ModuleGraph,
+  module_graph_cache: &ModuleGraphCacheArtifact,
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> Option<SideEffectsDoOptimize> {
   let original_module = connection.original_module_identifier?;
@@ -594,11 +631,86 @@ fn can_optimize_connection(
       return None;
     }
     return Some(SideEffectsDoOptimize {
-      ids: dep.get_ids(module_graph).to_vec(),
+      ids: copy_export_path(dep.get_ids(module_graph)),
       target_module,
       need_move_target: None,
     });
   }
+
+  let is_default_reexport = |target: &ResolvedExportInfoTarget| {
+    matches!(target.export.as_deref(), Some([first, ..]) if *first == *JS_DEFAULT_KEYWORD)
+      && default_reexports.contains(&target.module)
+      && module_graph
+        .dependency_by_id(&target.dependency)
+        .is::<ESMExportImportedSpecifierDependency>()
+  };
+  let side_effect_free = |target: &ResolvedExportInfoTarget| {
+    side_effects_state_map[&target.module] == ConnectionState::Active(false)
+  };
+  // Select the filter once per connection, outside the recursive target walk.
+  let resolve_filter: &ResolveFilterFnTy<'_> = if default_reexports.is_empty() {
+    &side_effect_free
+  } else {
+    &|target| side_effect_free(target) && !is_default_reexport(target)
+  };
+  let target_exports_type = |module: &ModuleIdentifier| {
+    let strict = module_graph
+      .module_by_identifier(&original_module)?
+      .get_strict_esm_module();
+    Some(module_graph.module_by_identifier(module)?.get_exports_type(
+      module_graph,
+      module_graph_cache,
+      exports_info_artifact,
+      strict,
+    ))
+  };
+  let esm_target = |mut target: ResolvedExportInfoTarget, ids: &[Atom]| {
+    if !module_graph.can_update_module(&dependency_id, &target.module) {
+      return None;
+    }
+    if !module_graph
+      .dependency_by_id(&target.dependency)
+      .is::<CommonJsExportRequireDependency>()
+    {
+      // A strict ESM bridge can expose the whole CJS object as its default
+      // while its consumer would read the literal exports.default (or vice versa).
+      if is_default_reexport(&target)
+        && let Some(parent) = module_graph.get_parent_module(&target.dependency)
+        && module_graph
+          .module_by_identifier(parent)?
+          .get_strict_esm_module()
+          != module_graph
+            .module_by_identifier(&original_module)?
+            .get_strict_esm_module()
+      {
+        return None;
+      }
+      return Some(target);
+    }
+
+    // A CJS re-export reads the value returned by require(). Express that value
+    // in the importing module's ESM interop mode before appending its property path.
+    let exports_type = target_exports_type(&target.module)?;
+    let first = target
+      .export
+      .as_deref()
+      .and_then(|path| path.first())
+      .or_else(|| ids.get(1));
+    let interop_property = first.is_some_and(|name| name == "default" || name == "__esModule");
+    match exports_type {
+      // Dynamic interop can unwrap a flagged module or synthesize __esModule.
+      ExportsType::Dynamic if interop_property => return None,
+      ExportsType::DefaultOnly => {}
+      ExportsType::DefaultWithNamed if first.is_none() || interop_property => {}
+      _ => return Some(target),
+    }
+
+    let path = target.export.get_or_insert_default();
+    // Reserve for both the default prefix and the suffix appended by redirect_ids.
+    path.reserve_exact(ids.len().max(1));
+    path.insert(0, JS_DEFAULT_KEYWORD.clone());
+    Some(target)
+  };
 
   if let Some(dep) = dep.downcast_ref::<ESMExportImportedSpecifierDependency>()
     && let Some(name) = &dep.name
@@ -606,38 +718,25 @@ fn can_optimize_connection(
     let exports_info = exports_info_artifact.get_exports_info_data(&original_module);
     let export_info = exports_info.get_export_info_without_mut_module_graph(name);
 
-    let resolve_filter = |target: &ResolvedExportInfoTarget| {
-      side_effects_state_map[&target.module] == ConnectionState::Active(false)
-    };
     let target = can_move_target(
       &export_info,
       module_graph,
       exports_info_artifact,
-      &resolve_filter,
+      resolve_filter,
     )?;
-    if !module_graph.can_update_module(&dependency_id, &target.module) {
-      return None;
-    }
-
     let ids = dep.get_ids(module_graph);
-    let processed_ids = target.export.as_ref().map_or_else(
-      || ids.get(1..).unwrap_or_default().to_vec(),
-      |item| {
-        let mut ret = item.clone();
-        ret.extend_from_slice(ids.get(1..).unwrap_or_default());
-        ret
-      },
-    );
+    let target = esm_target(target, ids)?;
+    // Moving the target must not include the suffix from the importing dependency.
     let need_move_target = match export_info {
       Cow::Borrowed(export_info) => Some(SideEffectsDoOptimizeMoveTarget {
         export_info: export_info.id(),
-        target_export: target.export,
+        target_export: target.export.as_deref().map(<[Atom]>::to_vec),
       }),
       Cow::Owned { .. } => None,
     };
 
     return Some(SideEffectsDoOptimize {
-      ids: processed_ids,
+      ids: redirect_ids(target.export, ids),
       target_module: target.module,
       need_move_target,
     });
@@ -651,32 +750,31 @@ fn can_optimize_connection(
     let exports_info = exports_info_artifact.get_exports_info_data(connection.module_identifier());
     let export_info = exports_info.get_export_info_without_mut_module_graph(&ids[0]);
 
-    let resolve_filter = |target: &ResolvedExportInfoTarget| {
-      side_effects_state_map[&target.module] == ConnectionState::Active(false)
-    };
     let Some(GetTargetResult::Target(target)) = get_target(
       &export_info,
       module_graph,
       exports_info_artifact,
-      &resolve_filter,
+      resolve_filter,
     ) else {
       return None;
     };
 
-    if !module_graph.can_update_module(&dependency_id, &target.module) {
+    // Import specifiers start resolution at the first property, before the
+    // filter sees the incoming ESM edge. This also covers repeated redirects.
+    if !default_reexports.is_empty()
+      && ids[0] == *JS_DEFAULT_KEYWORD
+      && default_reexports.contains(connection.module_identifier())
+      && matches!(
+        target_exports_type(connection.module_identifier())?,
+        ExportsType::DefaultOnly | ExportsType::DefaultWithNamed
+      )
+    {
       return None;
     }
-
-    let processed_ids = target.export.map_or_else(
-      || ids[1..].to_vec(),
-      |mut item| {
-        item.extend_from_slice(&ids[1..]);
-        item
-      },
-    );
+    let target = esm_target(target, ids)?;
 
     return Some(SideEffectsDoOptimize {
-      ids: processed_ids,
+      ids: redirect_ids(target.export, ids),
       target_module: target.module,
       need_move_target: None,
     });

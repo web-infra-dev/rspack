@@ -11,10 +11,7 @@ use rspack_loader_runner::{
   Loader, LoaderMetadata, LoaderMetadataList, Scheme, get_scheme, parse_resource,
 };
 use rspack_paths::{InternedPathSet, Utf8PathExt};
-use rspack_util::{
-  concat_string,
-  identifier::{split_resource, strip_zero_width_space_for_fragment},
-};
+use rspack_util::identifier::{split_at_query_mark, strip_zero_width_space_for_fragment};
 use smallvec::SmallVec;
 
 use crate::{
@@ -22,11 +19,9 @@ use crate::{
   FuncUseCtx, ImportPhase, MatchContext, ModuleExt, ModuleFactory, ModuleFactoryCreateData,
   ModuleFactoryResult, ModuleIdentifier, ModuleLayer, ModuleOptions, ModuleRuleEffectIndices,
   ModuleRuleEnforce, ModuleRuleOptions, ModuleRuleUse, ModuleRuleUseLoader, ModuleType,
-  ParserAndGenerator, ParserOptions, RawModule, ResolveArgs, Resolver, ResolverFactory,
-  ResourceData, RunnerContext, RuntimeGlobals, SharedPluginDriver,
-  diagnostics::EmptyDependency,
-  module_rules_matcher,
-  resolver::{ResolveResultWithHint, resolve_with_hint},
+  ParserAndGenerator, ParserOptions, RawModule, ResolveArgs, ResolveResult, Resolver,
+  ResolverFactory, ResourceData, RunnerContext, RuntimeGlobals, SharedPluginDriver,
+  diagnostics::EmptyDependency, module_rules_matcher, resolve,
 };
 
 define_hook!(NormalModuleFactoryBeforeResolve: SeriesBail(data: &mut ModuleFactoryCreateData) -> bool,tracing=false, intercept = true);
@@ -167,8 +162,6 @@ impl NormalModuleFactory {
     let importer = data.issuer_identifier;
     let raw_request = data.request.clone();
 
-    let context = data.context.clone();
-
     let plugin_driver = &self.plugin_driver;
     let loader_resolver = &self.loader_resolver;
 
@@ -180,7 +173,7 @@ impl NormalModuleFactory {
     let mut no_pre_post_auto_loaders = false;
 
     let mut scheme = get_scheme(&raw_request);
-    let context_scheme = get_scheme(context.as_str());
+    let context_scheme = get_scheme(data.context.as_str());
     let mut unresolved_resource = raw_request.as_str();
     // Only match resources and inline loaders can change the request here.
     // Empty requests still need the validation below.
@@ -268,6 +261,7 @@ impl NormalModuleFactory {
       }
     }
 
+    let loader_context = (!inline_loaders.is_empty()).then(|| data.context.clone());
     let resource_data = if !scheme.is_none() {
       // resource with scheme
       let mut resource_data =
@@ -303,9 +297,9 @@ impl NormalModuleFactory {
           importer: importer.as_ref(),
           issuer: data.issuer.as_deref(),
           context: if !context_scheme.is_none() {
-            self.options.context.clone()
+            &self.options.context
           } else {
-            data.context.clone()
+            &data.context
           },
           specifier: unresolved_resource,
           dependency_type: &dependency_type,
@@ -316,8 +310,7 @@ impl NormalModuleFactory {
           optional: dependency_optional,
         };
 
-        let (resource_data, resolve_dependencies) =
-          resolve_with_hint(resolve_args, plugin_driver).await;
+        let (resource_data, resolve_dependencies) = resolve(resolve_args, plugin_driver).await;
         merge_resolve_dependencies(
           &mut data.file_dependencies,
           resolve_dependencies.file_dependencies,
@@ -328,10 +321,8 @@ impl NormalModuleFactory {
         );
 
         match resource_data {
-          Ok(ResolveResultWithHint::Resource(resource, size_hint)) => {
-            UniqueArc::new(resource.into_resource_data(size_hint))
-          }
-          Ok(ResolveResultWithHint::Ignored) => {
+          Ok(ResolveResult::Resource(resource)) => UniqueArc::new(resource.into()),
+          Ok(ResolveResult::Ignored) => {
             let ident = format!("{}/{unresolved_resource}", data.context);
 
             let raw_module = if matches!(
@@ -395,26 +386,22 @@ module.exports = "data:,";
     };
     let module_options = &self.options.module;
     let mut resolved_inline_loaders = Vec::with_capacity(inline_loaders.len());
-    for r in inline_loaders {
-      let l = resolve_inline_loader(r, module_options);
-      resolved_inline_loaders.push(
-        resolve_each_with_resolved_metadata(plugin_driver, &context, loader_resolver, &l, data)
-          .await?,
-      );
+    if let Some(context) = loader_context {
+      for r in inline_loaders {
+        let l = resolve_inline_loader(r, module_options);
+        resolved_inline_loaders.push(
+          resolve_each_with_resolved_metadata(plugin_driver, &context, loader_resolver, &l, data)
+            .await?,
+        );
+      }
     }
 
-    let user_request = {
-      let suffix =
-        stringify_resolved_loaders_and_resource(&resolved_inline_loaders, resource_data.resource());
-      if let Some(match_resource_data) = &match_resource_data {
-        let mut resource = match_resource_data.resource().to_owned();
-        resource += "!=!";
-        resource += &*suffix;
-        resource
-      } else {
-        suffix.into_owned()
-      }
-    };
+    let resource = resource_data.resource();
+    let user_request = stringify_resolved_loaders_and_resource(
+      match_resource_data.as_ref().map(ResourceData::resource),
+      &resolved_inline_loaders,
+      resource,
+    );
 
     let resolved_loaders: Vec<ResolvedLoader> = {
       let mut pre_loaders: SmallVec<[Cow<'_, [ModuleRuleUseLoader]>; 2]> = SmallVec::new();
@@ -447,6 +434,9 @@ module.exports = "data:,";
               issuer_layer: data.issuer_layer.clone(),
             };
             let uses = func_use(context).await?;
+            if uses.is_empty() {
+              continue;
+            }
             for loader in &uses {
               module_options.record_dynamic_loader_reference(loader);
             }
@@ -531,24 +521,8 @@ module.exports = "data:,";
       all_loaders
     };
 
-    let resource = resource_data.resource();
-    let request = match resolved_loaders.as_slice() {
-      [] => resource.to_owned(),
-      [loader] => [loader.loader.request().as_ref(), "!", resource].concat(),
-      [first, second] => concat_string!(
-        first.loader.request(),
-        "!",
-        second.loader.request(),
-        "!",
-        resource
-      ),
-      loaders => loaders
-        .iter()
-        .map(|i| i.loader.request())
-        .chain(std::iter::once(Cow::Borrowed(resource)))
-        .collect::<Vec<_>>()
-        .join("!"),
-    };
+    let request = stringify_resolved_loaders_and_resource(None, &resolved_loaders, resource)
+      .unwrap_or_else(|| resource.to_owned());
     let has_metadata = resolved_loaders
       .iter()
       .any(|resolved| resolved.metadata.is_some());
@@ -619,7 +593,6 @@ module.exports = "data:,";
       resource_resolve_data: UniqueArc::into_arc(resource_data),
       parser_and_generator: resolved_parser_and_generator,
       rule_options,
-      effect_indices,
       loaders,
       loader_metadata,
       extract_source_map: resolved_extract_source_map,
@@ -629,7 +602,6 @@ module.exports = "data:,";
     }
 
     let created_module = hooks.create_module.call(data, &mut create_data).await?;
-    // Keep the resource unique until the hooks that update it have finished.
     let resource_data = Arc::clone(&create_data.resource_resolve_data);
     let module_data = NormalModuleFactoryModuleData {
       resource_data: &resource_data,
@@ -738,34 +710,39 @@ struct ResolvedLoader {
   metadata: Option<Arc<LoaderMetadata>>,
 }
 
-fn stringify_resolved_loaders_and_resource<'a>(
+fn stringify_resolved_loaders_and_resource(
+  match_resource: Option<&str>,
   loaders: &[ResolvedLoader],
-  resource: &'a str,
-) -> Cow<'a, str> {
-  if !loaders.is_empty() {
-    let mut s = String::new();
-    for resolved in loaders {
-      let request = resolved.loader.request();
-      if let Some((_type, ident)) = request.split_once('|') {
-        s.push_str(ident);
-      } else {
-        s.push_str(&request);
-      }
-      s.push('!');
-    }
-    s.push_str(resource);
-    Cow::Owned(s)
-  } else {
-    Cow::Borrowed(resource)
+  resource: &str,
+) -> Option<String> {
+  if loaders.is_empty() && match_resource.is_none() {
+    return None;
   }
+  let size = match_resource.map_or(0, |s| s.len() + "!=!".len())
+    + loaders
+      .iter()
+      .map(|resolved| resolved.loader.request().len() + 1)
+      .sum::<usize>()
+    + resource.len();
+  let mut request = String::with_capacity(size);
+  if let Some(match_resource) = match_resource {
+    request.push_str(match_resource);
+    request.push_str("!=!");
+  }
+  for resolved in loaders {
+    let loader = resolved.loader.request();
+    request.push_str(loader.specifier());
+    request.push_str(loader.query().unwrap_or_default());
+    request.push('!');
+  }
+  request.push_str(resource);
+  Some(request)
 }
 
 fn extract_loader_reference_ident(loader_request: &str) -> Option<Cow<'_, str>> {
-  let (_, query, _) = split_resource(loader_request);
+  // Like the JS loader runner, treat '#' as part of the loader query.
+  let (_, query) = split_at_query_mark(loader_request);
   let ident = query?.strip_prefix("??")?;
-  if ident.is_empty() {
-    return None;
-  }
   let ident = strip_zero_width_space_for_fragment(ident);
   (!ident.is_empty()).then_some(ident)
 }
@@ -855,7 +832,8 @@ async fn resolve_each_with_metadata(
 pub struct NormalModuleCreateData {
   pub raw_request: String,
   pub request: String,
-  pub user_request: String,
+  /// Absent when the original resource itself is the user request.
+  pub user_request: Option<String>,
   pub module_type: ModuleType,
   pub layer: Option<ModuleLayer>,
   pub import_phase: ImportPhase,
@@ -867,7 +845,6 @@ pub struct NormalModuleCreateData {
   pub loader_metadata: Option<LoaderMetadataList>,
   pub parser_and_generator: Box<dyn ParserAndGenerator>,
   pub rule_options: Arc<ModuleRuleOptions>,
-  pub effect_indices: ModuleRuleEffectIndices,
   pub side_effects: Option<bool>,
   pub extract_source_map: Option<bool>,
 }
@@ -878,17 +855,19 @@ impl NormalModuleCreateData {
   }
 
   pub fn update_resource_data(&mut self, new_resource: String) {
-    let resource_data = Arc::get_mut(&mut self.resource_resolve_data)
-      .expect("shared resource resolve data cannot be mutated after module creation");
-    if resource_data.resource() != new_resource {
-      let parsed = parse_resource(&new_resource);
-      resource_data.update(
-        new_resource,
-        Some(parsed.path.into_string()),
-        parsed.query,
-        parsed.fragment,
-      );
+    if self.resource_resolve_data.resource() == new_resource {
+      return;
     }
+    self
+      .user_request
+      .get_or_insert_with(|| self.resource_resolve_data.resource().to_owned());
+    let parsed = parse_resource(&new_resource);
+    Arc::make_mut(&mut self.resource_resolve_data).update(
+      new_resource,
+      Some(parsed.path),
+      parsed.query,
+      parsed.fragment,
+    );
   }
 }
 

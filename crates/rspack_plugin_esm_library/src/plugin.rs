@@ -1,4 +1,7 @@
-use std::sync::{Arc, LazyLock};
+use std::{
+  hash::Hasher,
+  sync::{Arc, LazyLock},
+};
 
 use atomic_refcell::AtomicRefCell;
 use rspack_collections::{Identifier, IdentifierIndexMap, IdentifierMap, IdentifierSet};
@@ -19,11 +22,12 @@ use rspack_core::{
   rspack_sources::{ReplaceSource, Source},
 };
 use rspack_error::{Diagnostic, Result};
+use rspack_hash::{RspackHash, RspackHasher};
 use rspack_hook::{plugin, plugin_hook};
 use rspack_intern::Atom;
 use rspack_paths::{Utf8PathBuf as PathBuf, Utf8PathExt};
 use rspack_plugin_javascript::{
-  JavascriptModulesRenderChunkContent, JsPlugin, RenderSource,
+  JavascriptModulesChunkHash, JavascriptModulesRenderChunkContent, JsPlugin, RenderSource,
   dependency::{
     CommonJsExportRequireDependencyTemplate, CommonJsFullRequireDependencyTemplate,
     CommonJsRequireDependencyTemplate, ImportDependencyTemplate, RequireHeaderDependencyTemplate,
@@ -38,7 +42,7 @@ use rspack_plugin_rslib::{
 use rspack_plugin_split_chunks::CacheGroup;
 use rspack_util::{
   concat_string,
-  fx_hash::{FxHashMap, FxHashSet},
+  fx_hash::{FxHashMap, FxHashSet, FxHasher},
   placeholder::PlaceholderFinder,
 };
 use tokio::sync::RwLock;
@@ -305,6 +309,7 @@ async fn compilation(
     Arc::new(ExternalBindingBailout),
   );
   JsPlugin::register_compilation_hooks(compilation.id(), self, |plugin, hooks| {
+    hooks.chunk_hash.tap(js_chunk_hash::new(plugin));
     hooks
       .render_chunk_content
       .tap(render_chunk_content::new(plugin));
@@ -322,7 +327,9 @@ async fn compilation(
     CommonJsExportRequireDependencyTemplate::template_type(),
     CommonJsFullRequireDependencyTemplate::template_type(),
   ] {
-    let template = compilation.get_dependency_template(template_type.clone());
+    let template = compilation
+      .get_dependency_template(template_type.clone())
+      .cloned();
     compilation.set_dependency_template(
       template_type,
       Arc::new(DirectCommonJsDependencyTemplate {
@@ -331,17 +338,20 @@ async fn compilation(
       }),
     );
   }
-  let require_header_template =
-    compilation.get_dependency_template(RequireHeaderDependencyTemplate::template_type());
+  let require_header_template = compilation
+    .get_dependency_template(RequireHeaderDependencyTemplate::template_type())
+    .cloned();
   compilation.set_dependency_template(
     RequireHeaderDependencyTemplate::template_type(),
     Arc::new(DirectRequireHeaderDependencyTemplate {
       template: require_header_template,
     }),
   );
-  let worker_template = compilation.get_dependency_template(
-    rspack_core::DependencyTemplateType::Dependency(DependencyType::NewWorker),
-  );
+  let worker_template = compilation
+    .get_dependency_template(rspack_core::DependencyTemplateType::Dependency(
+      DependencyType::NewWorker,
+    ))
+    .cloned();
   compilation.set_dependency_template(
     rspack_core::DependencyTemplateType::Dependency(DependencyType::NewWorker),
     Arc::new(ExternalWorkerDependencyTemplate {
@@ -349,6 +359,40 @@ async fn compilation(
       template: worker_template,
     }),
   );
+  Ok(())
+}
+
+#[plugin_hook(JavascriptModulesChunkHash for EsmLibraryPlugin)]
+async fn js_chunk_hash(
+  &self,
+  compilation: &Compilation,
+  chunk_ukey: &ChunkUkey,
+  hasher: &mut RspackHasher,
+) -> Result<()> {
+  // The ESM runtime exports can change without changing the shared bootstrap.
+  for global in crate::render::inline_runtime_exports(compilation, chunk_ukey) {
+    std::hash::Hash::hash(&global, hasher);
+  }
+  // Changes to a moved entry must invalidate the facade's cached JavaScript.
+  if let Some(link) = self.links.borrow().get(chunk_ukey) {
+    // A namespace import or export may change when only another chunk is rebuilt.
+    if !link.namespace_links.is_empty() {
+      std::hash::Hash::hash(&link.namespace_links, hasher);
+      std::hash::Hash::hash(&link.namespace_refresh, hasher);
+      for initializer in link.namespace_initializers.values() {
+        std::hash::Hash::hash(initializer, hasher);
+      }
+    }
+    for (owner, request) in &link.facade_star_exports {
+      compilation
+        .build_chunk_graph_artifact
+        .chunk_by_ukey
+        .expect_get(owner)
+        .id()
+        .hash(hasher);
+      request.hash(hasher);
+    }
+  }
   Ok(())
 }
 
@@ -487,11 +531,15 @@ fn additional_chunk_runtime_requirements(
     runtime_requirements.insert(RuntimeGlobals::COMPAT_GET_DEFAULT_EXPORT);
   }
 
-  if let Some(link) = self.links.borrow().get(chunk_ukey) {
-    let mut interops = link.required.values();
-    if interops.any(|i| i.namespace_object.is_some() || i.namespace_object2.is_some()) {
-      runtime_requirements.insert(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
-    }
+  if let Some(link) = self.links.borrow().get(chunk_ukey)
+    && (!link.namespace_initializers.is_empty()
+      || link.required.iter().any(|(&module, interop)| {
+        interop
+          .namespaces()
+          .any(|(_, mode)| !link.namespace_getters.contains_key(&(module, mode)))
+      }))
+  {
+    runtime_requirements.insert(RuntimeGlobals::CREATE_FAKE_NAMESPACE_OBJECT);
   }
 
   // Add REQUIRE_SCOPE only when runtime_requirements actually contain globals
@@ -557,8 +605,27 @@ async fn additional_tree_runtime_requirements(
   Ok(())
 }
 
-static RSPACK_ESM_CHUNK_PLACEHOLDER: LazyLock<PlaceholderFinder> =
-  LazyLock::new(|| PlaceholderFinder::new("__RSPACK_ESM_CHUNK_"));
+static RSPACK_ESM_PLACEHOLDER: LazyLock<PlaceholderFinder> =
+  LazyLock::new(|| PlaceholderFinder::new("__RSPACK_ESM_"));
+
+fn parse_chunk_placeholder(rest: &str) -> Option<(usize, (&str, Option<&str>))> {
+  if let Some(relative) = rest.strip_prefix("DIR_") {
+    // The length separates arbitrary chunk IDs from the relative specifier.
+    // Only consume leading directory segments. The rest of the JS string may
+    // contain escapes, and its query and fragment must stay verbatim.
+    let (len, value) = relative.split_once(':')?;
+    let (id, request) = value.split_at_checked(len.parse().ok()?)?;
+    let mut tail = request;
+    while let Some(next) = tail.strip_prefix("./").or_else(|| tail.strip_prefix("../")) {
+      tail = next;
+    }
+    let directory = request[..request.len() - tail.len()].strip_suffix('/')?;
+    return Some((rest.len() - tail.len() - 1, (id, Some(directory))));
+  }
+  let chunk = rest.strip_prefix("CHUNK_")?;
+  let id = chunk.split(['\'', '"', '\\']).next()?;
+  (!id.is_empty()).then_some(("CHUNK_".len() + id.len(), (id, None)))
+}
 
 #[plugin_hook(CompilationProcessAssets for EsmLibraryPlugin, stage = Compilation::PROCESS_ASSETS_STAGE_AFTER_OPTIMIZE_HASH)]
 async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
@@ -592,14 +659,11 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
       self_path.pop();
 
       let chunk_ids_to_ukey = self.chunk_ids_to_ukey.borrow();
+      let mut directory_hash = None;
 
-      for (range, chunk_id) in RSPACK_ESM_CHUNK_PLACEHOLDER.find_all(&content, |rest| {
-        let len = rest
-          .bytes()
-          .take_while(|b| !matches!(b, b'\'' | b'"' | b'\\'))
-          .count();
-        (len > 0).then(|| (len, &rest[..len]))
-      }) {
+      for (range, (chunk_id, directory)) in
+        RSPACK_ESM_PLACEHOLDER.find_all(&content, parse_chunk_placeholder)
+      {
         let start = range.start as u32;
         let end = range.end as u32;
         let Some(chunk) = chunk_ids_to_ukey.get(chunk_id).map(|chunk_ukey| {
@@ -639,29 +703,49 @@ async fn process_assets(&self, compilation: &mut Compilation) -> Result<()> {
             chunk_id
           ));
         }
-        let chunk_path = output_path.join_child(js_files.first().expect("have at least one file"));
+        let mut chunk_path =
+          output_path.join_child(js_files.first().expect("have at least one file"));
+        if let Some(directory) = directory {
+          chunk_path.pop();
+          chunk_path.push(directory);
+        }
         let relative = chunk_path.relative_cow(self_path.as_path());
         let relative = relative.to_slash();
 
         // change relative path to unix style
-        let import_str = if relative.starts_with("./") || relative.starts_with("../") {
+        let import_str = if relative.is_empty() {
+          std::borrow::Cow::Borrowed(".")
+        } else if relative == ".." || relative.starts_with("./") || relative.starts_with("../") {
           relative
         } else {
           std::borrow::Cow::Owned(concat_string!("./", relative))
         };
+        // Incremental emit also checks the asset version after placeholder replacement.
+        if directory.is_some() && !asset.info.version.is_empty() {
+          std::hash::Hash::hash(
+            &import_str,
+            directory_hash.get_or_insert_with(FxHasher::default),
+          );
+        }
         replace_source.replace(start, end, import_str.into_owned(), None);
       }
       drop(chunk_ids_to_ukey);
 
-      replaced.push((asset_name.clone(), replace_source));
+      replaced.push((asset_name.clone(), replace_source, directory_hash));
     }
   }
-  for (replace_name, replace_source) in replaced {
-    compilation
+  for (replace_name, replace_source, directory_hash) in replaced {
+    let asset = compilation
       .assets_mut()
       .get_mut(&replace_name)
-      .expect("should have asset")
-      .set_source(Some(Arc::new(replace_source)));
+      .expect("should have asset");
+    if let Some(hash) = directory_hash {
+      asset
+        .info
+        .version
+        .push_str(&format!("-{:x}", hash.finish()));
+    }
+    asset.set_source(Some(Arc::new(replace_source)));
   }
   for remove_name in removed {
     compilation.assets_mut().remove(&remove_name);
@@ -841,7 +925,6 @@ async fn optimize_chunk_modules(&self, compilation: &mut Compilation) -> Result<
           .get_exports_info_data_mut(&canonical_id);
 
         let info = exports_info.ensure_export_info(&name);
-        let info = info.as_data_mut(&mut compilation.exports_info_artifact);
         info.set_used(rspack_core::UsageState::Used, None);
       }
     }

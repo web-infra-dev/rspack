@@ -6,7 +6,7 @@ use rspack_core::{
   AsyncModulesArtifact, BuildMetaExportsType, Compilation, CompilationFinishModules, DependencyId,
   EvaluatedInlinableValue, ExportInfo, ExportInfoData, ExportNameOrSpec, ExportProvided,
   ExportsInfo, ExportsInfoArtifact, ExportsInfoData, ExportsOfExportsSpec, ExportsSpec, Logger,
-  ModuleGraph, ModuleGraphCacheArtifact, ModuleGraphConnection, ModuleIdentifier, Nullable, Plugin,
+  ModuleGraph, ModuleGraphCacheArtifact, ModuleIdentifier, Nullable, Plugin,
   SideEffectsStateArtifact, get_target_exports_info,
   incremental::{self, IncrementalPasses},
 };
@@ -185,11 +185,11 @@ struct ExportUpdates {
 }
 
 /// Used for reducing nums of params
-#[derive(Debug, Clone)]
-pub struct DefaultExportInfo<'a> {
+#[derive(Debug, Clone, Copy)]
+pub struct DefaultExportInfo {
   can_mangle: Option<bool>,
   terminal_binding: bool,
-  from: Option<&'a ModuleGraphConnection>,
+  from: Option<DependencyId>,
   priority: Option<u8>,
 }
 
@@ -313,10 +313,9 @@ pub fn process_exports_spec(
   let mut dependencies = vec![];
   let exports = &export_desc.exports;
   let global_can_mangle = &export_desc.can_mangle;
-  let global_from = export_desc.from.as_ref();
+  let global_from = export_desc.from;
   let global_priority = &export_desc.priority;
   let global_terminal_binding = export_desc.terminal_binding.unwrap_or(false);
-  let export_dependencies = &export_desc.dependencies;
   if let Some(hide_export) = &export_desc.hide_export {
     let exports_info = exports_info_artifact.get_exports_info_data_mut(module_id);
     for name in hide_export.iter() {
@@ -386,10 +385,8 @@ pub fn process_exports_spec(
     }
   }
 
-  if let Some(export_dependencies) = export_dependencies {
-    for export_dep in export_dependencies {
-      dependencies.push((*export_dep, *module_id));
-    }
+  for &export_dep in &export_desc.dependencies {
+    dependencies.push((export_dep, *module_id));
   }
 
   (changed, dependencies)
@@ -413,10 +410,9 @@ fn process_exports_spec_without_nested(
 
   let exports = &export_desc.exports;
   let global_can_mangle = &export_desc.can_mangle;
-  let global_from = export_desc.from.as_ref();
+  let global_from = export_desc.from;
   let global_priority = &export_desc.priority;
   let global_terminal_binding = export_desc.terminal_binding.unwrap_or(false);
-  let export_dependencies = &export_desc.dependencies;
   if let Some(hide_export) = &export_desc.hide_export {
     for name in hide_export.iter() {
       exports_info
@@ -477,10 +473,8 @@ fn process_exports_spec_without_nested(
     }
   }
 
-  if let Some(export_dependencies) = export_dependencies {
-    for export_dep in export_dependencies {
-      dependencies.push((*export_dep, *module_id));
-    }
+  for &export_dep in &export_desc.dependencies {
+    dependencies.push((export_dep, *module_id));
   }
 
   changed
@@ -491,7 +485,7 @@ struct ParsedExportSpec<'a> {
   can_mangle: Option<bool>,
   terminal_binding: bool,
   exports: Option<&'a Vec<ExportNameOrSpec>>,
-  from: Option<&'a ModuleGraphConnection>,
+  from: Option<DependencyId>,
   from_export: Option<&'a Nullable<Vec<Atom>>>,
   priority: Option<u8>,
   hidden: bool,
@@ -526,7 +520,7 @@ impl<'a> ParsedExportSpec<'a> {
           .terminal_binding
           .unwrap_or(global_export_info.terminal_binding),
         exports: spec.exports.as_ref(),
-        from: spec.from.as_ref().or(global_export_info.from),
+        from: spec.from.or(global_export_info.from),
         from_export: spec.export.as_ref(),
         priority: spec.priority.or(global_export_info.priority),
         hidden: spec.hidden.unwrap_or(false),
@@ -541,7 +535,7 @@ impl<'a> ParsedExportSpec<'a> {
     name: &'a Atom,
     inlinable: Option<&'a EvaluatedInlinableValue>,
     this_free: bool,
-    global_export_info: &DefaultExportInfo<'a>,
+    global_export_info: &DefaultExportInfo,
   ) -> Self {
     Self {
       name,
@@ -703,7 +697,7 @@ fn merge_export(
     .as_data_mut(exports_info_artifact)
     .ensure_export_info(name);
   changed |= set_export_base_info(
-    export_info.as_data_mut(exports_info_artifact),
+    export_info,
     can_mangle,
     terminal_binding,
     inlinable,
@@ -711,22 +705,24 @@ fn merge_export(
     this_free,
   );
 
+  let export_info = export_info.id();
   if let Some(exports) = exports {
     let (merge_changed, merge_dependencies) = merge_nested_exports(
       mg,
       exports_info_artifact,
       module_id,
-      export_info.clone(),
+      &export_info,
       exports,
-      global_export_info.clone(),
+      *global_export_info,
       dep_id,
     );
     changed |= merge_changed;
     dependencies.extend(merge_dependencies);
   }
 
+  let export_info_data = export_info.as_data_mut(exports_info_artifact);
   changed |= set_export_target(
-    export_info.as_data_mut(exports_info_artifact),
+    export_info_data,
     from,
     from_export,
     priority,
@@ -735,6 +731,9 @@ fn merge_export(
     name,
   );
 
+  if !export_info_data.target_is_set() {
+    return changed;
+  }
   let (target_exports_info, target_module) = get_target_exports_info(
     export_info.as_data(exports_info_artifact),
     mg,
@@ -744,10 +743,12 @@ fn merge_export(
     dependencies.push((target_module, *module_id));
   }
 
+  let Some(target_exports_info) = target_exports_info else {
+    return changed;
+  };
   let export_info_data = export_info.as_data_mut(exports_info_artifact);
   if export_info_data.exports_info_owned()
-    && export_info_data.exports_info() != target_exports_info
-    && let Some(target_exports_info) = target_exports_info
+    && export_info_data.exports_info() != Some(target_exports_info)
   {
     export_info_data.set_exports_info(Some(target_exports_info));
     changed = true;
@@ -807,53 +808,40 @@ fn merge_nested_exports(
   mg: &ModuleGraph,
   exports_info_artifact: &mut ExportsInfoArtifact,
   module_id: &ModuleIdentifier,
-  export_info: ExportInfo,
+  export_info: &ExportInfo,
   exports: &[ExportNameOrSpec],
   global_export_info: DefaultExportInfo,
   dep_id: DependencyId,
 ) -> (bool, Vec<(ModuleIdentifier, ModuleIdentifier)>) {
-  let mut changed = false;
-  let mut dependencies = vec![];
-  let nested_exports_info = if export_info
-    .as_data(exports_info_artifact)
-    .exports_info_owned()
-  {
+  let export_info = export_info.as_data_mut(exports_info_artifact);
+  let nested_exports_info = if export_info.exports_info_owned() {
     export_info
-      .as_data(exports_info_artifact)
       .exports_info()
       .expect("should have exports_info when exports_info is true")
   } else {
-    let export_info = export_info.as_data_mut(exports_info_artifact);
-    let new_exports_info = ExportsInfoData::default();
-    let new_exports_info_id = new_exports_info.id();
-    export_info.set_exports_info(Some(new_exports_info_id));
+    let mut nested = ExportsInfoData::default();
+    nested.set_has_provide_info();
+    let id = nested.id();
+    export_info.set_exports_info(Some(id));
     export_info.set_exports_info_owned(true);
-    exports_info_artifact.set_exports_info_by_id(new_exports_info_id, new_exports_info);
-
-    new_exports_info_id
-      .as_data_mut(exports_info_artifact)
-      .set_has_provide_info();
-    new_exports_info_id
+    exports_info_artifact.set_exports_info_by_id(id, nested);
+    id
   };
 
-  let (merge_changed, merge_dependencies) = merge_exports(
+  merge_exports(
     mg,
     exports_info_artifact,
     module_id,
     nested_exports_info,
     exports,
-    global_export_info.clone(),
+    global_export_info,
     dep_id,
-  );
-  changed |= merge_changed;
-  dependencies.extend(merge_dependencies);
-
-  (changed, dependencies)
+  )
 }
 
 fn set_export_target(
   export_info: &mut ExportInfoData,
-  from: Option<&ModuleGraphConnection>,
+  from: Option<DependencyId>,
   from_export: Option<&Nullable<Vec<Atom>>>,
   priority: Option<u8>,
   hidden: bool,
@@ -872,12 +860,7 @@ fn set_export_target(
         Some(Nullable::Value(path)) => Some(path.as_slice()),
         None => Some(std::slice::from_ref(name)),
       };
-      export_info.set_target(
-        Some(dep_id),
-        Some(from.dependency_id),
-        export_name,
-        priority,
-      )
+      export_info.set_target(Some(dep_id), Some(from), export_name, priority)
     }
   }
   changed

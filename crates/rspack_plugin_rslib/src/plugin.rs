@@ -210,9 +210,11 @@ async fn compilation(
   compilation: &mut Compilation,
   _params: &mut CompilationParams,
 ) -> Result<()> {
-  let import_template = compilation.get_dependency_template(
-    rspack_core::DependencyTemplateType::Dependency(DependencyType::DynamicImport),
-  );
+  let import_template = compilation
+    .get_dependency_template(rspack_core::DependencyTemplateType::Dependency(
+      DependencyType::DynamicImport,
+    ))
+    .cloned();
   compilation.set_dependency_template(
     rspack_core::DependencyTemplateType::Dependency(DependencyType::DynamicImport),
     Arc::new(ImportDependencyTemplate {
@@ -220,9 +222,11 @@ async fn compilation(
     }),
   );
 
-  let worker_template = compilation.get_dependency_template(
-    rspack_core::DependencyTemplateType::Dependency(DependencyType::NewWorker),
-  );
+  let worker_template = compilation
+    .get_dependency_template(rspack_core::DependencyTemplateType::Dependency(
+      DependencyType::NewWorker,
+    ))
+    .cloned();
   compilation.set_dependency_template(
     rspack_core::DependencyTemplateType::Dependency(DependencyType::NewWorker),
     Arc::new(ExternalWorkerDependencyTemplate {
@@ -231,9 +235,11 @@ async fn compilation(
     }),
   );
 
-  let url_template = compilation.get_dependency_template(
-    rspack_core::DependencyTemplateType::Dependency(DependencyType::NewUrl),
-  );
+  let url_template = compilation
+    .get_dependency_template(rspack_core::DependencyTemplateType::Dependency(
+      DependencyType::NewUrl,
+    ))
+    .cloned();
   compilation.set_dependency_template(
     rspack_core::DependencyTemplateType::Dependency(DependencyType::NewUrl),
     Arc::new(ExternalURLDependencyTemplate {
@@ -242,9 +248,11 @@ async fn compilation(
     }),
   );
 
-  let export_template = compilation.get_dependency_template(
-    rspack_core::DependencyTemplateType::Dependency(DependencyType::EsmExportImportedSpecifier),
-  );
+  let export_template = compilation
+    .get_dependency_template(rspack_core::DependencyTemplateType::Dependency(
+      DependencyType::EsmExportImportedSpecifier,
+    ))
+    .cloned();
   compilation.set_dependency_template(
     rspack_core::DependencyTemplateType::Dependency(DependencyType::EsmExportImportedSpecifier),
     Arc::new(ExportImportedDependencyTemplate {

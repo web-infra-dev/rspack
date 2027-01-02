@@ -15,7 +15,9 @@ pub(crate) use esm_import::{
 };
 pub(crate) use import::{ImportDependencyTemplate, RstestImportDependency};
 pub(crate) use mock_method::{MockMethod, MockMethodDependency, MockMethodDependencyTemplate};
-pub(crate) use mock_module_id::{MockModuleIdDependency, MockModuleIdDependencyTemplate};
+pub(crate) use mock_module_id::{
+  MockIdKind, MockModuleIdDependency, MockModuleIdDependencyTemplate,
+};
 pub(crate) use module_path_name::{
   ModulePathNameDependency, ModulePathNameDependencyTemplate, NameType,
 };

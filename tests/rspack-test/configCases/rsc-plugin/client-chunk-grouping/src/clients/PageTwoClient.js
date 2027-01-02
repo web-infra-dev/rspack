@@ -1,5 +1,6 @@
 "use client";
 
+import './Shared.css';
 import './PageTwoClient.css';
 
 export function PageTwoClient() {
