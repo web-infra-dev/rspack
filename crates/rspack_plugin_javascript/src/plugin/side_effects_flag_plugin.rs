@@ -472,6 +472,7 @@ async fn optimize_dependencies(
         can_optimize_connection(
           connection,
           &side_effects_state_map,
+          &build_module_graph_artifact.side_effects_state_artifact,
           &star_passthrough_targets,
           &default_reexports,
           module_graph,
@@ -525,6 +526,7 @@ async fn optimize_dependencies(
         can_optimize_connection(
           connection,
           &side_effects_state_map,
+          &build_module_graph_artifact.side_effects_state_artifact,
           &star_passthrough_targets,
           &default_reexports,
           module_graph,
@@ -600,9 +602,11 @@ fn redirect_ids(export: Option<UsedNamePath>, ids: &[Atom]) -> UsedNamePath {
 }
 
 #[tracing::instrument("can_optimize_connection", level = "trace", skip_all)]
+#[allow(clippy::too_many_arguments)]
 fn can_optimize_connection(
   connection: &ModuleGraphConnection,
   side_effects_state_map: &IdentifierMap<ConnectionState>,
+  side_effects_state_artifact: &SideEffectsStateArtifact,
   star_passthrough_targets: &IdentifierMap<ModuleIdentifier>,
   default_reexports: &IdentifierSet,
   module_graph: &ModuleGraph,
@@ -610,6 +614,12 @@ fn can_optimize_connection(
   exports_info_artifact: &ExportsInfoArtifact,
 ) -> Option<SideEffectsDoOptimize> {
   let original_module = connection.original_module_identifier?;
+  let is_preserved = |module: &ModuleIdentifier| {
+    side_effects_state_artifact.is_side_effects_preserved(module, &original_module)
+  };
+  if is_preserved(connection.module_identifier()) {
+    return None;
+  }
   let dependency_id = connection.dependency_id;
   let dep = module_graph.dependency_by_id(&dependency_id);
 
@@ -620,7 +630,9 @@ fn can_optimize_connection(
     // so they follow the connection once it is updated and need no move.
     let mut target_module = *connection.module_identifier();
     let mut hops = 0;
-    while let Some(next) = star_passthrough_targets.get(&target_module) {
+    while !is_preserved(&target_module)
+      && let Some(next) = star_passthrough_targets.get(&target_module)
+    {
       if hops == star_passthrough_targets.len() {
         return None;
       }
@@ -646,6 +658,7 @@ fn can_optimize_connection(
   };
   let side_effect_free = |target: &ResolvedExportInfoTarget| {
     side_effects_state_map[&target.module] == ConnectionState::Active(false)
+      && !is_preserved(&target.module)
   };
   // Select the filter once per connection, outside the recursive target walk.
   let resolve_filter: &ResolveFilterFnTy<'_> = if default_reexports.is_empty() {

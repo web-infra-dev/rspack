@@ -2,8 +2,15 @@ use derive_more::Debug;
 use napi::Either;
 use rspack_plugin_rstest::{
   RstestDynamicImportOriginOptions, RstestImportMetaResolveOriginOptions, RstestPluginOptions,
-  RstestRequireResolveOriginOptions,
+  RstestRequireResolveOriginOptions, RstestScopedMockSideEffectsOptions,
 };
+
+#[derive(Debug)]
+#[napi(object, object_to_js = false)]
+pub struct RawRstestScopedMockSideEffectsOptions {
+  /// Entry names whose runtime executes alongside every test entry (e.g. `setupFiles`).
+  pub global_entries: Option<Vec<String>>,
+}
 
 #[derive(Debug)]
 #[napi(object, object_to_js = false)]
@@ -85,6 +92,10 @@ pub struct RawRstestPluginOptions {
   #[napi(ts_type = "boolean | { functionName?: string }")]
   pub inject_import_meta_resolve_origin:
     Option<Either<bool, RawRstestImportMetaResolveOriginOptions>>,
+  /// Scope mock side-effects preservation to entries that reach a mock instead of
+  /// preserving mocked targets globally across all entries.
+  #[napi(ts_type = "boolean | { globalEntries?: string[] }")]
+  pub scoped_mock_side_effects: Option<Either<bool, RawRstestScopedMockSideEffectsOptions>>,
 }
 
 impl From<RawRstestPluginOptions> for RstestPluginOptions {
@@ -111,6 +122,13 @@ impl From<RawRstestPluginOptions> for RstestPluginOptions {
         function_name: opts.function_name,
       }),
     };
+    let scoped_mock_side_effects = match value.scoped_mock_side_effects {
+      None | Some(Either::A(false)) => None,
+      Some(Either::A(true)) => Some(RstestScopedMockSideEffectsOptions::default()),
+      Some(Either::B(opts)) => Some(RstestScopedMockSideEffectsOptions {
+        global_entries: opts.global_entries.unwrap_or_default(),
+      }),
+    };
     Self {
       module_path_name: value.inject_module_path_name,
       hoist_mock_module: value.hoist_mock_module,
@@ -124,6 +142,7 @@ impl From<RawRstestPluginOptions> for RstestPluginOptions {
       update_require_mock_api: value.update_require_mock_api.unwrap_or(false),
       inject_require_resolve_origin,
       inject_import_meta_resolve_origin,
+      scoped_mock_side_effects,
     }
   }
 }

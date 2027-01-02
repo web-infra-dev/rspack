@@ -3301,10 +3301,20 @@ export interface RawRstestPluginOptions {
    * resolution instead.
    */
   injectImportMetaResolveOrigin?: boolean | { functionName?: string }
+  /**
+   * Scope mock side-effects preservation to entries that reach a mock instead of
+   * preserving mocked targets globally across all entries.
+   */
+  scopedMockSideEffects?: boolean | { globalEntries?: string[] }
 }
 
 export interface RawRstestRequireResolveOriginOptions {
   functionName?: string
+}
+
+export interface RawRstestScopedMockSideEffectsOptions {
+  /** Entry names whose runtime executes alongside every test entry (e.g. `setupFiles`). */
+  globalEntries?: Array<string>
 }
 
 export interface RawRuleSetCondition {

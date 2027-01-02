@@ -2,10 +2,9 @@ use std::sync::{Arc, OnceLock};
 
 use rspack_core::{
   Compilation, CompilationOptimizeDependencies, CompilationParams, CompilationProcessAssets,
-  CompilerCompilation, ExportsInfoArtifact, FactoryMeta, ModuleFactoryCreateData, ModuleType,
+  CompilerCompilation, ExportsInfoArtifact, ModuleFactoryCreateData, ModuleType,
   NormalModuleFactoryBeforeResolve, NormalModuleFactoryParser, ParserAndGenerator, ParserOptions,
   Plugin, SideEffectsOptimizeArtifact, build_module_graph::BuildModuleGraphArtifact,
-  module_declared_side_effect_free,
 };
 use rspack_error::{Diagnostic, Result};
 use rspack_hook::{plugin, plugin_hook};
@@ -15,14 +14,14 @@ use rspack_plugin_javascript::{
 
 use crate::{
   dependency::{
-    ImportDependencyTemplate, MockMethodDependencyTemplate, MockModuleIdDependency,
-    MockModuleIdDependencyTemplate, ModulePathNameDependencyTemplate,
-    RstestDynamicImportOriginDependencyTemplate, RstestESMImportSideEffectDependencyTemplate,
-    RstestESMImportSpecifierDependencyTemplate, RstestRequireResolveOriginDependencyTemplate,
-    RstestUrlDependencyTemplate,
+    ImportDependencyTemplate, MockMethodDependencyTemplate, MockModuleIdDependencyTemplate,
+    ModulePathNameDependencyTemplate, RstestDynamicImportOriginDependencyTemplate,
+    RstestESMImportSideEffectDependencyTemplate, RstestESMImportSpecifierDependencyTemplate,
+    RstestRequireResolveOriginDependencyTemplate, RstestUrlDependencyTemplate,
   },
   mock_hoist::hoist_chunk_assets,
   mock_resolver::{is_synthetic_mock_dep, resolve_mock_request},
+  mock_side_effects::apply_mock_side_effects,
   options::{ResolvedRstestConfig, RstestPluginOptions},
   parser::RstestParserPlugin,
 };
@@ -172,25 +171,22 @@ async fn mock_hoist_process_assets(&self, compilation: &mut Compilation) -> Resu
 #[plugin_hook(CompilationOptimizeDependencies for RstestPlugin, stage = -1000)]
 async fn optimize_dependencies(
   &self,
-  _compilation: &Compilation,
+  compilation: &Compilation,
   _side_effects_optimize_artifact: &mut SideEffectsOptimizeArtifact,
   build_module_graph_artifact: &mut BuildModuleGraphArtifact,
-  _exports_info_artifact: &mut ExportsInfoArtifact,
+  exports_info_artifact: &mut ExportsInfoArtifact,
   _diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Option<bool>> {
-  let module_graph = build_module_graph_artifact.get_module_graph();
-  for (dep_id, dep) in module_graph.dependencies() {
-    if let Some(mock_dep) = dep.downcast_ref::<MockModuleIdDependency>()
-      && mock_dep.is_mock_target()
-      && let Some(module_id) = module_graph.module_identifier_by_dependency_id(&dep_id)
-      && let Some(module) = module_graph.module_by_identifier(module_id)
-      && module_declared_side_effect_free(module.as_ref()) == Some(true)
-    {
-      module.set_factory_meta(FactoryMeta {
-        side_effect_free: Some(false),
-      });
-    }
-  }
+  let global_entries = self
+    .resolved_config
+    .get()
+    .and_then(|config| config.scoped_mock_side_effects.as_ref());
+  apply_mock_side_effects(
+    compilation,
+    build_module_graph_artifact,
+    exports_info_artifact,
+    global_entries,
+  );
 
   Ok(None)
 }

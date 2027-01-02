@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use rspack_core::CompilerOptions;
+use rustc_hash::FxHashSet;
 
 #[derive(Debug)]
 pub struct RstestPluginOptions {
@@ -16,6 +17,13 @@ pub struct RstestPluginOptions {
   pub update_require_mock_api: bool,
   pub inject_require_resolve_origin: Option<RstestRequireResolveOriginOptions>,
   pub inject_import_meta_resolve_origin: Option<RstestImportMetaResolveOriginOptions>,
+  pub scoped_mock_side_effects: Option<RstestScopedMockSideEffectsOptions>,
+}
+
+#[derive(Debug, Default)]
+pub struct RstestScopedMockSideEffectsOptions {
+  /// Entry names whose runtime executes alongside every test entry (e.g. `setupFiles`).
+  pub global_entries: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -62,6 +70,9 @@ pub(crate) struct ResolvedRstestConfig {
   pub update_require_mock_api: bool,
   pub require_resolve_origin_callee: Option<Arc<str>>,
   pub import_meta_resolve_factory: Option<Arc<str>>,
+  /// `Some(global_entries)` enables entry-scoped mock side-effects preservation;
+  /// `None` preserves mocked targets globally for backward compatibility.
+  pub scoped_mock_side_effects: Option<FxHashSet<String>>,
 }
 
 impl ResolvedRstestConfig {
@@ -104,6 +115,11 @@ impl ResolvedRstestConfig {
           )
         });
 
+    let scoped_mock_side_effects = options
+      .scoped_mock_side_effects
+      .as_ref()
+      .map(|cfg| cfg.global_entries.iter().cloned().collect());
+
     Self {
       module_path_name: options.module_path_name,
       hoist_mock_module: options.hoist_mock_module,
@@ -116,6 +132,7 @@ impl ResolvedRstestConfig {
       update_require_mock_api: options.update_require_mock_api,
       require_resolve_origin_callee,
       import_meta_resolve_factory,
+      scoped_mock_side_effects,
     }
   }
 }
