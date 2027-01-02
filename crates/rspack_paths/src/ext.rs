@@ -149,13 +149,74 @@ impl Utf8PathExt for Utf8Path {
 /// Normalizes a resolved path, stripping trailing separators except at the root.
 #[inline]
 pub fn normalize_for_resolution(path: &Utf8Path) -> Cow<'_, Utf8Path> {
-  let std_path = path.as_std_path();
-  match std_path.normalize() {
-    // A clean path is already valid UTF-8. Other borrowed results (e.g. "." for
-    // an empty path) still need to be converted.
-    Cow::Borrowed(p) if std::ptr::eq(p, std_path) => Cow::Borrowed(path),
-    Cow::Borrowed(p) => Cow::Borrowed(p.assert_utf8()),
-    Cow::Owned(p) => Cow::Owned(p.assert_utf8()),
+  #[cfg(unix)]
+  {
+    let raw = path.as_str();
+    if raw.is_empty() {
+      return Cow::Borrowed(Utf8Path::new("."));
+    }
+    if raw == "/" {
+      return Cow::Borrowed(path);
+    }
+    // Only empty components, "." and ".." require rewriting. Skip the root slash.
+    let mut remaining = raw.strip_prefix('/').unwrap_or(raw).as_bytes();
+    while let Some((&first, rest)) = remaining.split_first() {
+      if first == b'/'
+        || (first == b'.' && matches!(rest, b"" | [b'/', ..] | b"." | [b'.', b'/', ..]))
+      {
+        break;
+      }
+      let Some(slash) = memchr::memchr(b'/', rest) else {
+        return Cow::Borrowed(path);
+      };
+      remaining = &rest[slash + 1..];
+    }
+    normalize_unix_from(raw, raw.len() - remaining.len())
+  }
+  #[cfg(not(unix))]
+  {
+    let std_path = path.as_std_path();
+    match std_path.normalize() {
+      // A clean path is already valid UTF-8. Other borrowed results (e.g. "." for
+      // an empty path) still need to be converted.
+      Cow::Borrowed(p) if std::ptr::eq(p, std_path) => Cow::Borrowed(path),
+      Cow::Borrowed(p) => Cow::Borrowed(p.assert_utf8()),
+      Cow::Owned(p) => Cow::Owned(p.assert_utf8()),
+    }
+  }
+}
+
+#[cfg(unix)]
+fn normalize_unix_from(raw: &str, start: usize) -> Cow<'_, Utf8Path> {
+  let root = usize::from(raw.starts_with('/'));
+  let mut result = String::with_capacity(raw.len());
+  // The prefix is already clean. Omit its last separator unless it is the root.
+  result.push_str(&raw[..start.saturating_sub(1).max(root)]);
+  let mut parent_boundary = root;
+  for part in raw[start..].split('/') {
+    match part {
+      "" | "." => continue,
+      ".." if result.len() > parent_boundary => {
+        let end = memchr::memrchr(b'/', result.as_bytes()).unwrap_or(0);
+        result.truncate(end.max(root));
+        continue;
+      }
+      ".." if root != 0 => continue,
+      _ => {}
+    }
+    if result.len() > root {
+      result.push('/');
+    }
+    result.push_str(part);
+    // Unresolved leading parents cannot be cancelled by later parents.
+    if part == ".." {
+      parent_boundary = result.len();
+    }
+  }
+  if result.is_empty() {
+    Cow::Borrowed(Utf8Path::new("."))
+  } else {
+    Cow::Owned(result.into())
   }
 }
 

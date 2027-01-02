@@ -150,6 +150,26 @@ fn normalize_resolves_components_without_crossing_roots() {
   }
 }
 
+#[cfg(unix)]
+#[test]
+fn unix_normalization_preserves_unresolved_parents_and_root() {
+  for (input, normalized, resolved) in [
+    ("src/..cache/.../", "src/..cache/.../", "src/..cache/..."),
+    ("项目/src/../../", "./", "."),
+    ("a/b/../../../c/../../", "../../", "../.."),
+    ("/项目/src/../../../.env//", "/.env/", "/.env"),
+    ("/a/b/../../../", "/", "/"),
+  ] {
+    let path = Utf8Path::new(input);
+    assert_eq!(path.normalize().as_str(), normalized, "{input}");
+    assert_eq!(
+      rspack_paths::normalize_for_resolution(path).as_str(),
+      resolved,
+      "{input}"
+    );
+  }
+}
+
 #[test]
 fn relative_paths_preserve_component_boundaries_and_spelling() {
   #[cfg(not(windows))]
