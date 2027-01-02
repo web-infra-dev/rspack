@@ -12,8 +12,62 @@ use crate::{DependencyId, ModuleIdentifier, utils::incremental_info::Incremental
 /// Tracks the modules and the dependency lists that currently reference a path.
 #[derive(Debug, Default)]
 struct PathResourceIds {
-  modules: IdentifierSet,
+  modules: PathModules,
   groups: GroupRefs,
+}
+
+// Most paths belong to just one module. Promote on a second distinct
+// module and keep the set for subsequent watch updates.
+#[derive(Debug)]
+enum PathModules {
+  One(Option<ModuleIdentifier>),
+  Many(IdentifierSet),
+}
+
+impl Default for PathModules {
+  fn default() -> Self {
+    Self::One(None)
+  }
+}
+
+impl PathModules {
+  fn insert(&mut self, module: ModuleIdentifier) {
+    match self {
+      Self::One(slot @ None) => *slot = Some(module),
+      Self::One(Some(prev)) => {
+        if *prev != module {
+          let mut modules = IdentifierSet::default();
+          modules.insert(*prev);
+          modules.insert(module);
+          *self = Self::Many(modules);
+        }
+      }
+      Self::Many(modules) => {
+        modules.insert(module);
+      }
+    }
+  }
+
+  fn remove(&mut self, module: &ModuleIdentifier) -> bool {
+    match self {
+      Self::One(slot) => slot.take_if(|id| id == module).is_some(),
+      Self::Many(modules) => modules.remove(module),
+    }
+  }
+
+  fn is_empty(&self) -> bool {
+    match self {
+      Self::One(slot) => slot.is_none(),
+      Self::Many(modules) => modules.is_empty(),
+    }
+  }
+
+  fn iter(&self) -> impl ExactSizeIterator<Item = &ModuleIdentifier> {
+    match self {
+      Self::One(slot) => either::Either::Left(slot.iter()),
+      Self::Many(modules) => either::Either::Right(modules.iter()),
+    }
+  }
 }
 
 /// The dependency lists that mention one path.
@@ -99,7 +153,7 @@ impl<'a> Iterator for GroupRefsIter<'a> {
 
 impl PathResourceIds {
   fn is_empty(&self) -> bool {
-    self.modules.is_empty() && self.groups.is_empty()
+    self.groups.is_empty() && self.modules.is_empty()
   }
 }
 
@@ -114,8 +168,8 @@ pub struct RelatedResourceIds<'a> {
 
 impl<'a> RelatedResourceIds<'a> {
   /// The modules that built with this path.
-  pub fn modules(&self) -> &IdentifierSet {
-    &self.entry.modules
+  pub fn modules(&self) -> impl ExactSizeIterator<Item = &ModuleIdentifier> {
+    self.entry.modules.iter()
   }
 
   /// Iterates the dependency ids whose factorize result lists this path.
@@ -433,7 +487,7 @@ mod test {
     let ids = counter
       .related_resource_ids(&file)
       .expect("should keep dependency after removing module");
-    assert!(ids.modules().is_empty());
+    assert_eq!(ids.modules().len(), 0);
     assert_eq!(ids.dependencies().count(), 1);
   }
 }

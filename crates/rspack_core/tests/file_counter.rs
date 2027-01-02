@@ -94,7 +94,7 @@ fn modules_and_dependencies_stay_separate() {
   let ids = counter
     .related_resource_ids(&a)
     .expect("kept by the dependency");
-  assert!(ids.modules().is_empty());
+  assert_eq!(ids.modules().len(), 0);
   assert_eq!(ids.dependencies().count(), 1);
 }
 
@@ -112,4 +112,28 @@ fn incremental_info_follows_the_grouped_paths() {
 
   counter.remove_dependency_files(dependency, &list);
   assert_eq!(counter.removed_files().count(), 2);
+}
+
+#[test]
+fn shared_path_tracks_distinct_modules_across_updates() {
+  let mut counter = FileCounter::default();
+  let a = path("/shared");
+  let first: ModuleIdentifier = "first".into();
+  let second: ModuleIdentifier = "second".into();
+
+  counter.add_module_files(first, [&a, &a]);
+  counter.add_module_files(second, [&a]);
+  counter.add_module_files(first, [&a]);
+  assert_eq!(counter.related_resource_ids(&a).unwrap().modules().len(), 2);
+
+  counter.remove_module_files(first, [&a]);
+  assert!(
+    counter
+      .related_resource_ids(&a)
+      .unwrap()
+      .modules()
+      .eq([&second])
+  );
+  counter.remove_module_files(second, [&a]);
+  assert!(counter.related_resource_ids(&a).is_none());
 }
