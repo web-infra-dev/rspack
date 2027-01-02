@@ -565,12 +565,12 @@ impl ResolverInner {
   // 2. If X begins with '/'
   //   a. set Y to be the file system root
   async fn load_absolute(&self, specifier: &str, ctx: &mut Ctx) -> ResolveResult {
+    // Collapse request components before a filesystem lookup can follow a symlink.
     let path = self.cache.value(
-      //
       #[cfg(windows)]
       &Utf8Path::new(specifier).normalize(),
       #[cfg(not(windows))]
-      Utf8Path::new(specifier),
+      &rspack_paths::Utf8PathExt::normalize(Utf8Path::new(specifier)),
     );
 
     self.load_as_file_or_directory(&path, specifier, ctx).await
