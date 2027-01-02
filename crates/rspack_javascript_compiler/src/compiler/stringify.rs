@@ -357,6 +357,26 @@ impl SourceMapPositionConverter {
     pos: BytePos,
     analysis: &SourceFileAnalysis,
   ) -> Option<(u32, u32)> {
+    // Between the previous position and the next multibyte character
+    // every byte advances the UTF-16 column by one. Keep the cursor at
+    // the last fully converted position.
+    if let Some(state) = &self.state
+      && state.file_start == file.start_pos
+      && state.line_start <= pos
+      && pos < state.line_end
+      && pos >= state.pos
+      && analysis
+        .multibyte_chars
+        .get(state.multibyte_index)
+        .is_none_or(|c| c.pos >= pos)
+    {
+      let column = (pos.0 - state.line_start.0).checked_sub(
+        state
+          .utf8_to_utf16_diff
+          .checked_sub(state.line_utf8_to_utf16_diff)?,
+      )?;
+      return Some((state.line + 1, column));
+    }
     let (line, line_start, line_end) = match &self.state {
       Some(state)
         if state.file_start == file.start_pos
