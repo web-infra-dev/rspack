@@ -2,8 +2,9 @@ import type { JsLoaderRunState } from '@rspack/binding';
 import { pickCustomBuildInfoFields } from '../BuildInfo';
 import type { Compiler } from '../Compiler';
 import { isNil } from '../util';
+import { IS_NODE_WASI_BINDING } from '../util/bindingTarget';
 import { getV8 } from '../util/v8Serializer';
-import { checkCloneableProps, extractLoaderName, isWasmBinding } from './utils';
+import { checkCloneableProps, extractLoaderName } from './utils';
 import type { WorkerCompilerOptions } from './workerShared';
 
 let cachedUseParallelLoaderV2: boolean | undefined;
@@ -11,7 +12,7 @@ let cachedUseParallelLoaderV2: boolean | undefined;
 export function useParallelLoaderV2(): boolean {
   if (cachedUseParallelLoaderV2 === undefined) {
     cachedUseParallelLoaderV2 =
-      !isWasmBinding() &&
+      !IS_NODE_WASI_BINDING &&
       process.env.RSPACK_PARALLEL_LOADER?.trim().toLowerCase() !== 'v1';
   }
   return cachedUseParallelLoaderV2;
@@ -34,7 +35,7 @@ export function hasParallelCompiler(compiler: Compiler): boolean {
 export function serializeLoaderOptionsForParallel(
   value: unknown,
 ): Buffer | undefined {
-  if (isWasmBinding()) return undefined;
+  if (IS_NODE_WASI_BINDING) return undefined;
   try {
     return getV8().serialize(value);
   } catch {
@@ -48,7 +49,7 @@ export function assertCloneableLoaderOptions(
 ): never {
   checkCloneableProps({ options }, loaderRequest);
   let cause: unknown;
-  if (!isWasmBinding()) {
+  if (!IS_NODE_WASI_BINDING) {
     try {
       getV8().serialize(options);
     } catch (error) {
@@ -76,7 +77,7 @@ function serializeWorkerCompilerOptions(compiler: Compiler): {
   serialized?: Buffer;
   error?: string;
 } {
-  if (isWasmBinding()) return {};
+  if (IS_NODE_WASI_BINDING) return {};
   const { output } = compiler.options;
   const value: WorkerCompilerOptions = {
     mode: compiler.options.mode,
@@ -140,7 +141,7 @@ export function warnWorkerCompilerOptionsFallback(
 
 export function readAdditionalData(state: JsLoaderRunState): unknown {
   if (!isNil(state.additionalData)) return state.additionalData;
-  if (state.additionalDataSerialized && !isWasmBinding()) {
+  if (state.additionalDataSerialized && !IS_NODE_WASI_BINDING) {
     return getV8().deserialize(state.additionalDataSerialized);
   }
   return undefined;
@@ -167,7 +168,7 @@ export function writeAdditionalData(
   ) {
     state.additionalData = value;
   }
-  if (isWasmBinding()) return;
+  if (IS_NODE_WASI_BINDING) return;
   try {
     state.additionalDataSerialized = getV8().serialize(value);
   } catch (error) {
@@ -185,7 +186,7 @@ export function assertCloneableBuildInfo(
   buildInfo: Record<string, unknown>,
   loaderRequest?: string,
 ): void {
-  if (isWasmBinding()) return;
+  if (IS_NODE_WASI_BINDING) return;
   const custom = pickCustomBuildInfoFields(buildInfo);
   if (Object.keys(custom).length === 0) return;
   checkCloneableProps({ 'module.buildInfo': custom }, loaderRequest ?? '');

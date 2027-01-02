@@ -221,8 +221,6 @@ export function extractLoaderName(loaderPath: string, cwd = ''): string {
   return res;
 }
 
-export { isWasmBinding } from '../util/isWasmBinding';
-
 const UNCLONEABLE_PATH_DEPTH = 6;
 
 function findUncloneablePath(
