@@ -9,8 +9,9 @@
  */
 
 import binding from '@rspack/binding';
-import { findConfig } from 'browserslist-load-config';
+import { findConfig, loadConfig } from 'browserslist-load-config';
 import { browsersToESVersion } from 'browserslist-to-es-version/core';
+import { isWasmBinding } from '../util/isWasmBinding';
 import { memoize } from '../util/memoize';
 import { decodeVersion, encodeVersion } from '../util/targetsVersion';
 import * as browserslistTargetHandler from './browserslistTargetHandler';
@@ -159,7 +160,22 @@ const TARGETS: [
     /^browserslist(?::(.+))?$/,
     (rest, context) => {
       const inlineQuery = rest ? rest.trim() : null;
-      const browsers = binding.loadBrowserslist(inlineQuery, context);
+      let browsers = binding.loadBrowserslist(inlineQuery, context);
+
+      if (!inlineQuery && browsers?.length === 0 && isWasmBinding()) {
+        // The WASI binding can resolve queries, but cannot discover config files.
+        const query = process.env.BROWSERSLIST;
+        const queries =
+          query === undefined
+            ? loadConfig({
+                path: context,
+                config: process.env.BROWSERSLIST_CONFIG,
+              })
+            : [query];
+        if (queries?.length) {
+          browsers = binding.loadBrowserslist(queries.join(', '), context);
+        }
+      }
 
       if (
         !browsers ||
