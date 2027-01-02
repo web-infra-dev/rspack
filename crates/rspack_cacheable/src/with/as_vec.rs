@@ -145,7 +145,11 @@ where
     self.iter()
   }
   fn from(data: impl Iterator<Item = Result<Self::Item>>) -> Result<Self> {
-    data.collect::<Result<std::collections::HashSet<T, S>>>()
+    let mut values = Self::with_capacity_and_hasher(data.size_hint().0, S::default());
+    for value in data {
+      values.insert(value?);
+    }
+    Ok(values)
   }
 }
 
